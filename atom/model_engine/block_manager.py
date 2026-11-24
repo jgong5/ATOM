@@ -8,7 +8,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import islice
 from math import inf, isinf
-from time import monotonic
 from weakref import WeakKeyDictionary
 
 import numpy as np
@@ -47,6 +46,7 @@ from atom.model_engine.state_runtime import (
     snap_midstep_position,
 )
 from atom.utils import envs
+from atom.utils.time_shim import read_monotonic as monotonic
 
 logger = logging.getLogger("atom")
 

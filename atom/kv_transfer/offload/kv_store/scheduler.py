@@ -33,7 +33,7 @@ from atom.kv_transfer.offload.kv_store.keys import (
 )
 from atom.kv_transfer.offload.lookup_client import LookupClient
 from atom.kv_transfer.offload.metadata import LMCacheReqMeta, LoadSpec, SaveSpec
-from atom.utils import envs
+from atom.utils import clock, envs
 
 logger = logging.getLogger("atom")
 
@@ -278,7 +278,7 @@ class KVStoreOffloadScheduler(ChunkedOffloadSchedulerBase):
         return True
 
     def _may_emit_save(self) -> bool:
-        if time.monotonic() < self._saves_paused_until:
+        if clock.now(time.monotonic) < self._saves_paused_until:
             return False
         cap = self._max_pending_saves
         return cap is None or len(self._save_inflight) < cap
@@ -305,7 +305,7 @@ class KVStoreOffloadScheduler(ChunkedOffloadSchedulerBase):
             _SAVE_RETRY_BASE_S * 2 ** min(self._failed_saves_in_a_row - 1, 16),
         )
         self._saves_paused_until = max(
-            self._saves_paused_until, time.monotonic() + pause
+            self._saves_paused_until, clock.now(time.monotonic) + pause
         )
         return True
 

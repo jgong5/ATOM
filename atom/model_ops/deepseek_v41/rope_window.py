@@ -469,26 +469,68 @@ def rope_quant_window(
     `[rows, head_dim]` BF16 tensor. `window_row` returns a row index in both
     layouts; the data and scale planes have their own row strides.
     """
-    tokens, heads, dim = query.shape
-    kv_half = ring is not None or qat is not None or values is not None
     pool, step, window = ring or (None, None, None)
+    query_values, query_scales = query_fp8 or (None, None)
+    _launch_rope_window(
+        query,
+        kv,
+        cos,
+        sin,
+        positions,
+        rope_dim=rope_dim,
+        qat=qat,
+        values=values,
+        scales=scales,
+        query_values=query_values,
+        query_scales=query_scales,
+        pool=pool,
+        batch_ids=None if step is None else step.batch_ids,
+        cu_seqlens_q=None if step is None else step.cu_seqlens_q,
+        slots=None if step is None else step.slots,
+        window=window,
+    )
+
+
+def _launch_rope_window(
+    query,
+    kv,
+    cos,
+    sin,
+    positions,
+    *,
+    rope_dim,
+    qat,
+    values,
+    scales,
+    query_values,
+    query_scales,
+    pool,
+    batch_ids,
+    cu_seqlens_q,
+    slots,
+    window,
+):
+    """`rope_quant_window`'s launch, its `ring` as the pool, the step's fields
+    it reads and the window: no `BatchStep`. `pool` None writes no ring."""
+    tokens, heads, dim = query.shape
+    write_ring = pool is not None
+    kv_half = write_ring or qat is not None or values is not None
     planar_ring = isinstance(pool, tuple)
     pool, pool_scale = pool if planar_ring else (pool, None)
     if pool is not None and not planar_ring and pool.dtype == torch.uint8:
         raise ValueError("Quantized rings require separate (data, scale) planes")
-    query_values, query_scales = query_fp8 or (None, None)
     # The tile's shape must be powers of two; anything else, a query-less KV
     # launch (no heads: slot 0 must stay the KV), and the MXFP8 query keep a
     # program a head.
     head_block = (
         _HEAD_BLOCK
-        and query_fp8 is None
+        and query_values is None
         and heads > 0
         and (heads & (heads - 1)) == 0
         and rope_dim >= 2
         and (rope_dim & (rope_dim - 1)) == 0
     )
-    fp8_heads = 1 if query_fp8 is None else _fp8_heads(tokens, heads, query.device)
+    fp8_heads = 1 if query_values is None else _fp8_heads(tokens, heads, query.device)
     query_programs = 1 if head_block else heads // fp8_heads
     _rope_window_kernel[(tokens * (query_programs + kv_half),)](
         query,
@@ -505,9 +547,9 @@ def rope_quant_window(
         None if query_scales is None else query_scales.view(torch.uint8),
         pool,
         pool_scale,
-        None if step is None else step.batch_ids,
-        None if step is None else step.cu_seqlens_q,
-        None if step is None else step.slots,
+        batch_ids,
+        cu_seqlens_q,
+        slots,
         0 if window is None else window.ring_start,
         kv.stride(0) if kv_half else 0,
         tokens,
@@ -521,8 +563,8 @@ def rope_quant_window(
         PLANAR_RING=planar_ring,
         EMIT_QAT=qat is not None,
         EMIT_PACKED=values is not None,
-        EMIT_QUERY_FP8=query_fp8 is not None,
-        WRITE_RING=ring is not None,
+        EMIT_QUERY_FP8=query_values is not None,
+        WRITE_RING=write_ring,
         HEAD_BLOCK=head_block,
         FP8_HEADS=fp8_heads,
         QUERY_PROGRAMS=query_programs,

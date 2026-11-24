@@ -13,7 +13,6 @@ import logging
 import numbers
 import queue
 import threading
-import time
 import uuid
 from typing import Any
 
@@ -66,6 +65,7 @@ from atom.entrypoints.openai.tool_parser.registry import (
     resolve_tool_call_parser,
 )
 from atom.model_engine.sequence import new_token_ids
+from atom.utils import time_shim as time
 
 logger = logging.getLogger("atom")
 
