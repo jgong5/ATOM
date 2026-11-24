@@ -180,7 +180,7 @@ class StandInPool:
         return 0
 
     def window(self, region: str, n_threads: int) -> int:
-        from atom.kv_transfer.offload.mooncake_store.pool import (
+        from atom.kv_transfer.offload.kv_store.pool import (
             _MIN_WINDOWS_PER_REGION,
         )
 

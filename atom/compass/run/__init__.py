@@ -1300,10 +1300,10 @@ def _launch_mooncake_store(config, run: dict, side: str | None) -> None:
     widths differ from those the entry was fitted at."""
     from atom.compass.kv import mooncake_store_server as store
     from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
+    from atom.kv_transfer.offload.kv_store.pool import _SLOT_ALIGN, _round_up
     from atom.kv_transfer.offload.mooncake_store.config import (
         parse_mooncake_store_config,
     )
-    from atom.kv_transfer.offload.mooncake_store.pool import _SLOT_ALIGN, _round_up
     from atom.utils import envs
 
     leaves = KVConnectorFactory.leaf_connectors(config) or ()
