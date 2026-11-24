@@ -1174,3 +1174,35 @@ def test_deployments_and_single_servers_are_not_one_cell(tmp_path):
 
     with pytest.raises(ValueError, match="the runs' servers wrote different sides"):
         grade(real, simulated)
+
+
+def test_prefill_join_keeps_each_prefill_instance_s_own_transfers(tmp_path):
+    """Above one prefill instance, each numbers its transfer ids from its own
+    sequence ids, so two instances' transfers meet: a prefill instance joins
+    the client's export through every decode instance's transfers that name
+    its handshake port (run.json), and through no other's."""
+    from atom.compass.parity import transfers
+    from atom.compass.validate.runs import deployment_side, prefill_join
+
+    for side in ("prefill0", "prefill1", "decode0", "decode1"):
+        (tmp_path / side / "steps").mkdir(parents=True)
+    instances = [{"name": "prefill0", "handshake_port": 11}]
+    instances += [{"name": "prefill1", "handshake_port": 22}]
+    (tmp_path / "run.json").write_text(json.dumps({"instances": instances}))
+    for d, (name, port) in enumerate((("a", 11), ("b", 22))):
+        line = {"response_id": name, "remote_dp_rank": 0, "transfer_id": 1}
+        line["remote_handshake_port"] = port
+        steps = tmp_path / f"decode{d}" / "steps"
+        (steps / TRANSFERS).write_text(json.dumps(line) + "\n")
+
+    decodes, fields = prefill_join(tmp_path / "prefill1")
+    assert [d.name for d in decodes] == ["decode0", "decode1"]
+    assert fields == {"remote_handshake_port": 22}
+    sent = {}
+    for d in decodes:
+        sent.update(transfers(d / "steps", fields))
+    assert sent == {(0, 1): "b"}
+    assert prefill_join(tmp_path / "decode0") is None
+    assert deployment_side(tmp_path / "prefill1")
+    assert deployment_side(tmp_path / "decode1")
+    assert not deployment_side(tmp_path)

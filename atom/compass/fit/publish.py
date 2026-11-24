@@ -60,7 +60,7 @@ from atom.compass.fit.samples import UNRECORDED, load, run_fields
 from atom.compass.parity import busy
 from atom.compass.run import step_grid
 from atom.compass.spec.layers import stack_of
-from atom.compass.validate.runs import SIDES, named_by_prefill
+from atom.compass.validate.runs import named_by_prefill, prefill_join
 
 #: What a trace run's profiler adds to a kernel shorter than it.
 FLOOR = "device.profiler_floor_s"
@@ -147,9 +147,9 @@ def inputs(args, sources, ops=()) -> tuple[list, dict]:
         flag = "--client-run" if rungs is None else "--ladder-run"
         if Path(record) not in runs:
             raise ValueError(f"{flag} names {record}, which is not a RECORD")
-        decode = Path(record).parent / SIDES[1]
-        if Path(record).name == SIDES[0] and decode.is_dir():
-            export = named_by_prefill(read_json(export), record, decode)["requests"]
+        joined = prefill_join(record)
+        if joined is not None:
+            export = named_by_prefill(read_json(export), record, *joined)["requests"]
         if rungs is not None:
             ladders.setdefault(Path(record), {})[len(runs[Path(record)])] = rungs
         runs[Path(record)].append(export)

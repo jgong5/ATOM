@@ -105,6 +105,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import re
 from itertools import permutations
 from pathlib import Path
 
@@ -245,12 +246,18 @@ def _end_to_end(export) -> dict:
     return {name: export[k][stat] for name, (k, stat) in END_TO_END.items()}
 
 
-def named_by_prefill(export, prefill, decode) -> dict:
+def named_by_prefill(export, prefill, decode, fields=None) -> dict:
     """`export`, whose names are decode's response ids, with each request
     renamed by the response id `prefill`'s record names it by: its prefill DP
     rank and request id join the decode response id in `decode`'s
-    `transfers`."""
-    sent = transfers(Path(decode) / "steps")
+    `transfers`. `decode` is one decode record directory or, where a
+    deployment runs several decode instances, all of them; `fields`, where it
+    runs several prefill instances, is `prefill`'s `INSTANCE_FIELDS` values,
+    which keep its own transfers (`prefill_join`)."""
+    decodes = [decode] if isinstance(decode, (str, Path)) else list(decode)
+    sent = {}
+    for d in decodes:
+        sent.update(transfers(Path(d) / "steps", fields))
     names = {}
     for rank, steps in read(Path(prefill) / "steps").items():
         for step in steps:
@@ -262,6 +269,39 @@ def named_by_prefill(export, prefill, decode) -> dict:
         return {names.get(n, n): r for n, r in (requests or {}).items()}
 
     return export | {k: renamed(export.get(k)) for k in ("requests", "warmup")}
+
+
+def prefill_join(record) -> tuple[list[Path], dict] | None:
+    """The decode instances and `record`'s `INSTANCE_FIELDS` values through which
+    `record`, a prefill-decode deployment's prefill instance, joins the client's
+    export (`named_by_prefill`): its deployment's one ``decode/`` and no fields,
+    or, above one instance of a side (``prefill<k>/``, ``decode<k>/``), every
+    decode instance and the handshake port its run.json states
+    (`report.split._instances`). None for any other record."""
+    from atom.compass.report.split import _instances
+
+    record = Path(record)
+    run = record.parent
+    if record.name == SIDES[0]:
+        decode = run / SIDES[1]
+        return ([decode], {}) if decode.is_dir() else None
+    if not re.fullmatch(rf"{SIDES[0]}\d+", record.name):
+        return None
+    meta = read_json(run / "run.json") if (run / "run.json").is_file() else {}
+    prefills, decodes = _instances(run, meta, simulated=False)
+    for path, fields in prefills:
+        if path.name == record.name and decodes:
+            return decodes, fields
+    return None
+
+
+def deployment_side(record) -> bool:
+    """Whether `record` is an instance of a prefill-decode deployment's side,
+    behind its router: ``prefill/`` or ``decode/``, or an indexed
+    ``prefill<k>/`` or ``decode<k>/``, beside a prefill side."""
+    record = Path(record)
+    named = re.fullmatch(rf"({'|'.join(SIDES)})\d*", record.name)
+    return bool(named) and any(p.is_dir() for p in record.parent.glob(f"{SIDES[0]}*"))
 
 
 def _client_run(cell, run, client, whole=False, simulated=False) -> tuple:
