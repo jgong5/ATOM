@@ -547,7 +547,8 @@ class HostDeviceRecurrence:
         at `end` and its target's at `target_end`: `W_post` after its launch
         and the wait that follows it, an output forward's for the previous
         output forward's target on a single stage that defers or its own on the last or one that does not, or
-        under `sync` for `end`; with `own_draft`, one waiting for its own target leaves no earlier than `end`."""
+        under `sync` for `end`; with `own_draft`, one waiting for its own target leaves no earlier than `end`.
+        """
         _, launch_end, output, post = self._held
         released = launch_end
         if self.sync:
@@ -1203,7 +1204,9 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     from atom.model_ops.attentions.kimi_mla_gdn_attn import _KimiMLAGDNCommon
 
     builder = runner.attn_metadata_builder
-    if isinstance(builder, (DeepseekV4AttentionMetadataBuilder, DeepseekV41MetadataBuilder)):
+    if isinstance(
+        builder, (DeepseekV4AttentionMetadataBuilder, DeepseekV41MetadataBuilder)
+    ):
         return runner.pool_plan.entry_bytes[STATE_SLOT_CLASS], False
     if isinstance(builder, _KimiMLAGDNCommon):
         cursor = torch.int32.itemsize if builder.replayssm else 0
@@ -1458,7 +1461,7 @@ class NonAllocatingRunner(
 ):
     """Overrides that construct a model runner without touching device memory."""
 
-    def _build_and_load_model(self, model_class: Any) -> None:
+    def _build_and_load_model(self, config: Any, model_class: Any, device: Any) -> Any:
         """Build the module tree on the meta device and read no checkpoint.
 
         The base class constructs the model with the default device set to this
@@ -1509,6 +1512,8 @@ class NonAllocatingRunner(
             "%s built on meta and no checkpoint read; no weight bytes on a device.",
             self.model.model_class_name,
         )
+        # ATOM's loader (`get_model`) takes the model from the return value.
+        return self.model
 
     def _maybe_warmup(self) -> None:
         """Skip warmup.
