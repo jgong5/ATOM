@@ -45,7 +45,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   ``store``; ``--on-refusal``;
   ``--step-roofline``; ``--padding none``, which prices a replayed graph's
   real rows; ``--local-grants``, on unless ``--no-local-grants``, which gives
-  grants their ceilings.
+  grants their ceilings; ``--rare-full-gc``, off unless given, which raises
+  every simulated process's generation-2 collection threshold
+  (`run.rare_full_gc`).
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
@@ -115,6 +117,7 @@ def add_arguments(parser) -> None:
     parser.add_argument(
         "--local-grants", action=argparse.BooleanOptionalAction, default=True
     )
+    parser.add_argument("--rare-full-gc", action="store_true")
 
 
 def spec(args, store: ArtifactStore, across: bool = False):
@@ -176,6 +179,7 @@ def build(args, atom_args, across: bool = False, env=None) -> dict:
         "on_refusal": args.on_refusal,
         "step_roofline": args.step_roofline,
         run.LOCAL_GRANTS: args.local_grants,
+        run.RARE_FULL_GC: args.rare_full_gc,
     }
     # Read back as the runner reads it, so a spec it would refuse refuses
     # before a server starts.
