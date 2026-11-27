@@ -296,6 +296,12 @@ HOST_LAW_KINDS = (*FORWARD_KINDS, DUMMY_KIND)
 ADMISSION_IN_E = (0.0, 0.0, 0.0)
 #: The format of a simulated run's `dp<r>.cost.jsonl`, its first line.
 COST_TABLE_VERSION = 1
+#: ``COMPASS_COST_WINDOW=1``: each cost line also states its forward's
+#: ``window``, `HostDeviceRecurrence.window` as the forward left it: its launch
+#: start and end and its device run's start and end, on the engine's clock,
+#: where the runner has a host recurrence. A diagnostic: it changes no price,
+#: and unset every line is as before.
+COST_WINDOW_ENV = "COMPASS_COST_WINDOW"
 
 
 def forward_shape(batch: Any) -> tuple[str, tuple]:
@@ -2415,8 +2421,8 @@ def _group_step_seconds(
     `group_s`, its DP group target; `terms`, each one's `name`, `seconds`
     and its provenance's `method`, `validated` and `source`, the target's
     then the draft's; `target_terms`, how many of them are the target's;
-    and `refused`,
-    the ``cost:`` reason or None. Above them, `forward` starts the file with
+    `refused`, the ``cost:`` reason or None; and under ``COST_WINDOW_ENV=1``,
+    `window`, the forward's launch and device run where it has one. Above them, `forward` starts the file with
     `{"version": COST_TABLE_VERSION}` as the record starts, replacing an
     earlier run's file, and keeps it open in `_cost_table` for the run.
     """
@@ -2630,6 +2636,9 @@ def _group_step_seconds(
         "target_terms": target_terms,
         "refused": refused,
     }
+    window = vars(runner).get("_device_window")
+    if window is not None and os.environ.get(COST_WINDOW_ENV) == "1":
+        line["window"] = list(window)
     runner._cost_table.write(json.dumps(line) + "\n")
     runner._cost_table.flush()
     return group_s
