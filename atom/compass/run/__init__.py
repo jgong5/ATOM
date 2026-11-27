@@ -748,6 +748,28 @@ def spec() -> dict | None:
     return run
 
 
+def _check_first_compiles(stalls: dict) -> None:
+    """Refuse this runner's process where it would charge `step_labels.FLYDSL_KEY`
+    stalls under another selection than they were counted under: another aiter
+    revision or bf16 table (`flydsl_signature.Selector.check`), or a seed file
+    (`flydsl_signature.SEED_ENV`) selected under another selector. Read where
+    the stalls are charged, in their own instance's env: a run file holds every
+    instance's host entry, and each instance checks them all (`_check_host`)."""
+    from atom.compass.backends.flydsl_signature import SEED_ENV, Selector, read_seed
+    from atom.compass.backends.step_labels import FLYDSL_KEY, STALLS
+
+    for v in stalls.values():
+        if v.get("key") != FLYDSL_KEY:
+            continue
+        selector = Selector.of_entry(v["selector"])
+        try:
+            selector.check()
+            if seed := os.environ.get(SEED_ENV):
+                read_seed(seed, selector)
+        except ValueError as e:
+            raise ValueError(f"host's {STALLS}: {e}") from None
+
+
 def _check_host(path, host: dict) -> None:
     """Refuse a ``host`` entry the runner would read as zero host time, or
     whose ``tokenizer`` or ``http_intake`` term the frontend would misread."""
@@ -818,16 +840,6 @@ def _check_host(path, host: dict) -> None:
             f"asks for {want}; refit them under {KEY_ENV}={want} or unset it "
             f"(keys: {FIRST_LAUNCH_KEYS})"
         )
-    from atom.compass.backends.flydsl_signature import SEED_ENV, Selector, read_seed
-
-    if FLYDSL_KEY in keys:
-        for v in stalls.values():
-            try:
-                Selector.of_entry(v["selector"]).check()
-                if seed := os.environ.get(SEED_ENV):
-                    read_seed(seed, Selector.of_entry(v["selector"]))
-            except ValueError as e:
-                raise ValueError(f"{path}: host's {STALLS}: {e}") from None
 
     if INGRESS in host:
         check_ingress(host[INGRESS], f"{path}: host's {INGRESS}")
@@ -2615,6 +2627,7 @@ def runner(model_runner, tree) -> None:
         slot = np.memmap(now, np.float64, "r", shape=(1,))
         host = run.get("host", {})
         refuse_unfitted_host(host, config, platform)
+        _check_first_compiles(host.get(STALLS) or {})
         launch = stated(host.get("key"))
         pp = getattr(config, "pipeline_parallel_size", 1)
         stage = (config.parallel_config.pipeline_parallel_rank, pp) if pp > 1 else None

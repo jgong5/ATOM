@@ -267,13 +267,16 @@ def test_a_run_file_takes_a_flydsl_entry_and_refuses_a_mismatch(monkeypatch):
     ):
         with pytest.raises(ValueError, match=STALLS):
             compass_run._check_host("run.json", {"laws": laws, STALLS: bad})
-    # The selector's own check refuses (another aiter): refused by name.
+    # The selector's own check refuses (another aiter) where the stalls are charged, not in every instance that
+    # reads the run file (a decode instance's env names its own bf16 table).
     def no(self):
         raise ValueError("another aiter")
 
     monkeypatch.setattr(fs.Selector, "check", no)
+    compass_run._check_host("run.json", {"laws": laws, STALLS: ENTRY})
     with pytest.raises(ValueError, match="another aiter"):
-        compass_run._check_host("run.json", {"laws": laws, STALLS: ENTRY})
+        compass_run._check_first_compiles(ENTRY)
+    compass_run._check_first_compiles({"replay": {"first_s": 0.1, "key": step_labels.FIRST_LAUNCH_KEY}})
 
 
 def _view(q=50, c=5000, prefill=True, dummy=False):
@@ -343,7 +346,7 @@ def test_a_seeded_runner_starts_from_the_seed(fake, tmp_path, monkeypatch):
     assert _charges(SimpleNamespace())[0] == 0.32
 
 
-def test_a_run_file_refuses_a_seed_from_another_selector(tmp_path, monkeypatch):
+def test_a_charging_runner_refuses_a_seed_from_another_selector(tmp_path, monkeypatch):
     laws = {"prefill": {"W_launch": [1e-3, 0, 0]}}
     monkeypatch.setattr(fs.Selector, "check", lambda self: None)
     monkeypatch.delenv(step_labels.KEY_ENV, raising=False)
@@ -351,7 +354,8 @@ def test_a_run_file_refuses_a_seed_from_another_selector(tmp_path, monkeypatch):
     f.write_text(json.dumps(fs.seed_document(SEL, set(), "rec", "p", [])))
     monkeypatch.setenv(fs.SEED_ENV, str(f))
     compass_run._check_host("run.json", {"laws": laws, STALLS: ENTRY})
+    compass_run._check_first_compiles(ENTRY)
     other = fs.Selector(**{**SEL.as_entry(), "router": (128, 6144), "cu_num": 304})
     f.write_text(json.dumps(fs.seed_document(other, set(), "rec", "p", [])))
     with pytest.raises(ValueError, match="selected under"):
-        compass_run._check_host("run.json", {"laws": laws, STALLS: ENTRY})
+        compass_run._check_first_compiles(ENTRY)
