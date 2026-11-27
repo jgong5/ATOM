@@ -3143,6 +3143,7 @@ def tokenizer(tok, config) -> None:
         if record := os.environ.get(parity.ENV):
             _record_host(tok, Path(record))
         return
+    _stamp_sim_intake()
     from tokenizers import Tokenizer
 
     from atom.compass.spec.rules import FingerprintMismatch
@@ -3204,6 +3205,33 @@ def tokenizer_term(run: dict, tok, config) -> tuple[dict, dict | None]:
             "order of magnitude apart on one tokenizer.json"
         )
     return host, term
+
+
+#: ``1``: a simulated frontend recording its steps (`parity.ENV`) stamps each
+#: HTTP request's intake into `INTAKE_RECORD` as a recorded one does, on its LP
+#: clock (`_stamp_sim_intake`); a diagnostic that charges nothing.
+SIM_INTAKE_STAMPS_ENV = "COMPASS_SIM_INTAKE_STAMPS"
+
+
+def _stamp_sim_intake() -> None:
+    """Under ``COMPASS_SIM_INTAKE_STAMPS=1`` on a simulated frontend that
+    records its steps, `_stamp_intake` on the LP clock (a station job's thread
+    reads its job's time), so a simulated burst's path through the frontend
+    (``app``, ``body``, ``tmpl``, ``prep``, ``send``, ``out``) reads as a
+    recorded one's. It only writes lines: no LP time is charged."""
+    from atom.compass import parity
+    from atom.utils import clock
+
+    record = os.environ.get(parity.ENV)
+    if (os.environ.get(SIM_INTAKE_STAMPS_ENV) or "0") != "1" or not record:
+        return
+
+    def lp_ns() -> int:
+        rt = clock.installed()
+        return time.monotonic_ns() if rt is None else round(rt.read_clock() * 1e9)
+
+    Path(record).mkdir(parents=True, exist_ok=True)
+    _stamp_intake(_LineFile(Path(record) / INTAKE_RECORD), now_ns=lp_ns)
 
 
 def _record_host(tok, record: Path) -> None:
@@ -3452,7 +3480,7 @@ def _recorded(call, kind: str, out: _LineFile, count):
     return timed
 
 
-def _stamp_intake(out: _LineFile) -> None:
+def _stamp_intake(out: _LineFile, now_ns=None) -> None:
     """Stamp each HTTP request's intake into `out` as
     ``scripts/compass/http_intake.py serve`` does, one line
     ``<end ns> <thread id> <kind> <start ns> <size> <end cpu ns> <start cpu ns>``
@@ -3466,7 +3494,12 @@ def _stamp_intake(out: _LineFile) -> None:
     each row of an engine output its output thread took in, and
     ``head``, an SSE response's head sent, size 0. Patches the
     classes, and every loaded module's binding of ``apply_chat_template``, for
-    the rest of the process."""
+    the rest of the process.
+
+    `now_ns`, given, is the clock the stamps read (a simulated frontend's LP
+    clock, `_stamp_sim_intake`), and the executor's ``wait`` is not stamped."""
+    sim = now_ns is not None
+    now_ns = now_ns or time.monotonic_ns
     import asyncio
     from concurrent.futures import ThreadPoolExecutor
 
@@ -3480,13 +3513,13 @@ def _stamp_intake(out: _LineFile) -> None:
 
     def stamp(kind: str, start: int, size: int, cpu: int) -> None:
         out.write(
-            f"{time.monotonic_ns()} {threading.get_ident()} {kind} {start} {size} "
+            f"{now_ns()} {threading.get_ident()} {kind} {start} {size} "
             f"{time.thread_time_ns()} {cpu}\n"
         )
 
     def timed(call, kind: str, size=lambda got: 0):
         def timed(*args, **kwargs):
-            start, cpu = time.monotonic_ns(), time.thread_time_ns()
+            start, cpu = now_ns(), time.thread_time_ns()
             got = call(*args, **kwargs)
             stamp(kind, start, size(got), cpu)
             return got
@@ -3497,7 +3530,7 @@ def _stamp_intake(out: _LineFile) -> None:
 
     def waited(receive):
         async def received():
-            start, cpu = time.monotonic_ns(), time.thread_time_ns()
+            start, cpu = now_ns(), time.thread_time_ns()
             try:
                 return await receive()
             finally:
@@ -3507,7 +3540,7 @@ def _stamp_intake(out: _LineFile) -> None:
 
     async def body(self):
         cached, receive = hasattr(self, "_body"), self._receive
-        start, cpu = time.monotonic_ns(), time.thread_time_ns()
+        start, cpu = now_ns(), time.thread_time_ns()
         if not cached:
             self._receive = waited(receive)
         try:
@@ -3520,13 +3553,13 @@ def _stamp_intake(out: _LineFile) -> None:
 
     async def app(self, scope, receive, send):
         if scope["type"] == "http":
-            stamp("app", time.monotonic_ns(), 0, time.thread_time_ns())
+            stamp("app", now_ns(), 0, time.thread_time_ns())
             send = heads(send)
         await handle(self, scope, receive, send)
 
     def heads(send):
         async def sent(message):
-            start, cpu = time.monotonic_ns(), time.thread_time_ns()
+            start, cpu = now_ns(), time.thread_time_ns()
             await send(message)
             if message["type"] == "http.response.start":
                 kind = dict(message.get("headers", [])).get(b"content-type", b"")
@@ -3554,7 +3587,7 @@ def _stamp_intake(out: _LineFile) -> None:
             # caller is `_submit_engine_requests`, which holds none, and a
             # `request_id = None` here hid the handler's from it.
             request_id = parity._caller_request_id()  # noqa: F841
-            start, cpu = time.monotonic_ns(), time.thread_time_ns()
+            start, cpu = now_ns(), time.thread_time_ns()
             got = add(*args, **kwargs)
             stamp("send", start, 0, cpu)
             return got
@@ -3575,10 +3608,12 @@ def _stamp_intake(out: _LineFile) -> None:
             finally:
                 stamp("wait", *self.since)
 
+    if sim:  # a simulated frontend's executor is its tokenizer station
+        return
     submit = ThreadPoolExecutor.submit
 
     def submitted(self, fn, /, *args, **kwargs):
-        since = time.monotonic_ns(), 0, time.thread_time_ns()
+        since = now_ns(), 0, time.thread_time_ns()
         job = submit(self, fn, *args, **kwargs)
         if getattr(fn, "__name__", None) != "do_preprocess":
             return job
