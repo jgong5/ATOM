@@ -14,6 +14,7 @@ from atom.compass.parity import (
     ENV,
     StepRecording,
     blocked,
+    diag,
     key_memory_formats_by_name,
     moe_keys,
     record_step,
@@ -34,6 +35,8 @@ class _Recording(StepRecording):
         moe_keys.install(self, os.environ[ENV])
         # Under `save_stamps.ENV`, each KV offload copy is stamped at its submit, start and end.
         save_stamps.install(os.environ[ENV])
+        # Under `diag.GC_ENV` / `diag.ALLOC_ENV`, the worker logs its collections / its allocator counters' moves.
+        diag.install(self, os.environ[ENV])
         super().__init__(*args, **kwargs)
         # Read once at startup, so no forward pays for it.
         self.host_key = host_key(self.config)
