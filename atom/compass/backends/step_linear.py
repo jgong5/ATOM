@@ -217,7 +217,12 @@ A draft law may also hold a `draft_kv` vector over `[1, seqs]`: on a decode
 step it adds the drafter's draft-KV pass, which runs before
 `forward_done_event`, so its terms are the target's. A draft law with
 `output_prefill_kv` true prices that pass on a prefill step that produces
-output by its prefill vector, whose terms there are the target's too.
+output by its prefill vector, whose terms there are the target's too. One
+stating `output_prefill_draft` ``propose`` (`step_linear_fit.DRAFT_MIDDLE_ENV`)
+prices nothing by its prefill vector on such a step: its `propose` vector,
+fitted on the step's whole draft label, is that step's draft, the drafter
+filling its KV inside the pass, and its prefill vector, fitted on the middle
+chunks alone, prices theirs. A law stating both is refused.
 A data-parallel rank's dummy forward (`BatchView.dp_dummy`) runs no draft-KV
 pass, so neither prices one there: its draft is the rest of the draft law's.
 A serial drafter's draft law may hold a `forward` vector over the prefill
@@ -815,6 +820,17 @@ class StepLinearLaw:
             "draft_kv", PROPOSE, law["draft_kv"]
         )
         self.output_prefill_kv = bool(law.get("output_prefill_kv"))
+        self.output_prefill_draft = law.get("output_prefill_draft")
+        if self.output_prefill_draft not in (None, "propose"):
+            raise ValueError(
+                f"output_prefill_draft {self.output_prefill_draft!r} is not 'propose'"
+            )
+        if self.output_prefill_draft and self.output_prefill_kv:
+            raise ValueError(
+                "the law states output_prefill_kv and output_prefill_draft: an output "
+                "prefill's draft-KV pass is priced by its prefill vector or held in "
+                "its propose vector, not both"
+            )
         self.forward = law.get("forward") and _Vector(
             "forward", PREFILL, law["forward"]
         )
@@ -995,6 +1011,8 @@ class StepLinearBackend(CostBackend):
         dummy = batch_view.dp_dummy
         if prefill and law.output_prefill_kv and batch_view.produces_output:
             terms, kv = [], ([] if dummy else terms)
+        if prefill and law.output_prefill_draft and batch_view.produces_output:
+            terms, kv = [], []
         seqs = (1, len(batch_view.requests))
         if prefill and law.propose is not None and batch_view.produces_output:
             propose = law.propose

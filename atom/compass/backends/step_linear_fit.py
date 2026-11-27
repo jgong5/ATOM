@@ -224,7 +224,10 @@ without them writes the law it wrote before them), each column counted by the
 `step_linear` function the backend prices it with: `row_padding` adds the decode
 column of that name to every rung (`ROW_PADDING_ENV`); `padded` adds the decode
 indicator of that name, a graph replayed with pad rows, to every rung, fitted 0
-where it never varies (`PADDED_ENV`); `decode_shared` fits the decode rungs in
+where it never varies (`PADDED_ENV`); `draft_middle` fits the draft law's
+prefill vector on the middle chunks alone and states `output_prefill_draft`,
+an output prefill's draft priced by `propose` alone (`DRAFT_MIDDLE_ENV`);
+`decode_shared` fits the decode rungs in
 the `shared` form's one solve, context and graph_padding slopes shared by every
 rung and an intercept (and under `padded` a `padded` coefficient) per rung,
 whatever the form, whose prefill vector it leaves as it is; like the shared
@@ -434,6 +437,21 @@ UNEVEN_ROWS_ENV = "COMPASS_FIT_UNEVEN_ROWS"
 #: Decode `padded` (`step_linear.padded`), at every rung: 1 on a step whose rows
 #: are fewer than its capture rung (a graph replayed with pad rows), else 0.
 PADDED_ENV = "COMPASS_FIT_PADDED"
+#: The draft law's prefill vector fitted on the middle chunks alone, an output
+#: prefill's draft priced by the `propose` vector alone (`DRAFT_MIDDLE`): for a
+#: drafter whose output prefill runs its draft-KV fill inside `propose`, after
+#: `forward_done_event`, so that the pass's own label (`d_draft_kv_ns`) is an
+#: empty marker. GLM-5.3-Flash's MTP stamps it at about 6 us on every output
+#: prefill (#752 cal.v2: median 5.9 us, max 11.8 us, 2,256 steps), and those
+#: near-zero labels, fitted beside the middle chunks' 7-18 ms under the
+#: relative-error solve, left the prefill vector at a flat ~11 ms over every
+#: history (`tokens` at 0, residual centre -15%) and priced each output
+#: prefill's empty pass at up to 7 ms.
+DRAFT_MIDDLE_ENV = "COMPASS_FIT_DRAFT_MIDDLE"
+#: The draft law's key under `DRAFT_MIDDLE_ENV`, in place of
+#: `output_prefill_kv`: on an output prefill its prefill vector prices nothing
+#: and its `propose` vector, fitted on the step's whole draft label, the draft.
+DRAFT_MIDDLE = "output_prefill_draft"
 #: The decode solve of the `shared` form (context and graph_padding slopes
 #: shared by every rung, an intercept per rung, and with `PADDED_ENV` a
 #: `padded` coefficient per rung) under any form, the prefill vector keeping
@@ -752,6 +770,8 @@ def env_options(environ=None) -> dict:
         out["row_padding"] = True
     if _switch(env, PADDED_ENV):
         out["padded"] = True
+    if _switch(env, DRAFT_MIDDLE_ENV):
+        out["draft_middle"] = True
     if (shared := env.get(DECODE_SHARED_ENV)) == "moe_tokens":
         out["decode_shared"] = "moe_tokens"
     elif shared not in (None, "", "0", "1"):
@@ -3211,7 +3231,9 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         "vectors": {k: {**v["fit"], "hull": v["hull"]} for k, v in vectors if v},
         "held_out": {},
     }
-    drafts, serial = _draft_samples(samples), [s for s in samples if s.passes_s]
+    middle = bool((options or {}).get("draft_middle"))
+    drafts = _draft_samples(samples, middle)
+    serial = [s for s in samples if s.passes_s]
     if serial and not drafts:
         law["draft"] = {
             "provenance": f"step_linear_fit draft passes on {len(runs) * dp} "
@@ -3234,7 +3256,10 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 why = "no step every rank of which ran it or a dummy forward"
                 law["draft"]["unfitted"][name] = why
         if any(s.view.prefill and s.draft_kv_s is not None for s in samples):
-            law["draft"]["output_prefill_kv"] = True
+            if middle and "propose" in law["draft"]:
+                law["draft"][DRAFT_MIDDLE] = "propose"
+            else:
+                law["draft"]["output_prefill_kv"] = True
     return law, report
 
 
@@ -3252,11 +3277,13 @@ def _draft_options(options, serial: bool) -> dict:
     return {**drafted, "form": "base"} if serial else drafted
 
 
-def _draft_samples(samples) -> list:
+def _draft_samples(samples, middle: bool = False) -> list:
     """The samples the draft law's prefill and decode vectors are fitted on,
     each labelled with its draft label (`_draft_kv`). Under an EAGLE3 drafter
     whose records time its passes, only the middle chunks: its decodes' and
-    output prefills' drafts are its passes and the rest of their draft."""
+    output prefills' drafts are its passes and the rest of their draft. With
+    `middle` (`DRAFT_MIDDLE_ENV`) no output prefill holding a draft-KV label
+    either: its `propose` label is its whole draft."""
     serial = any(s.passes_s for s in samples)
     return [
         dataclasses.replace(
@@ -3271,6 +3298,12 @@ def _draft_samples(samples) -> list:
         if s.draft_s is not None
         and _draft_kv(s) > 0
         and not (serial and (s.passes_s or s.view.produces_output))
+        and not (
+            middle
+            and s.view.prefill
+            and s.view.produces_output
+            and s.draft_kv_s is not None
+        )
     ]
 
 
@@ -3718,7 +3751,8 @@ def mark_held_out(
     if "draft" not in law or not (serial or dp > 1):
         return
     passes = [s for s in samples if s.passes_s]
-    drafts, mine = _draft_samples(samples), {"held_out": {}}
+    middle = bool((options or {}).get("draft_middle"))
+    drafts, mine = _draft_samples(samples, middle), {"held_out": {}}
     if len({s.provenance["run"] for s in drafts}) > 1:
         drafted = _draft_options(options, serial)
         mark_held_out(law["draft"], mine, drafts, drafted, seed, True)
