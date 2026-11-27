@@ -480,6 +480,134 @@ def signature_prices(
     return out
 
 
+#: How far a peer forward's tokens may sit from a first compile's, as a factor
+#: either side, to be its baseline in `stage_signature_prices` (same row count,
+#: context band within one power of 2).
+PEER_TOKENS = 1.25
+#: The fewest peers a first compile needs for a baseline; with fewer it is
+#: reported and not priced.
+MIN_PEERS = 3
+
+
+def _first_family_s(rows: list[dict], key: str) -> tuple[dict, dict, bool]:
+    """Per family the single first compiles' ``key`` values, and ``first_s``:
+    each family's median, or with fewer than `MIN_FAMILY_EVENTS` in any family
+    the median over all for each (shared)."""
+    from atom.compass.backends import flydsl_signature
+
+    single = {f: [r[key] for r in rows if r["new"] == {f: 1}] for f in flydsl_signature.FAMILIES}
+    pooled = [v for vs in single.values() for v in vs] or [
+        r[key] / sum(r["new"].values()) for r in rows
+    ]
+    shared = any(len(v) < MIN_FAMILY_EVENTS for v in single.values())
+    first_s = {
+        f: max(0.0, statistics.median(pooled if shared else single[f]))
+        for f in flydsl_signature.FAMILIES
+    }
+    return single, first_s, shared
+
+
+def stage_signature_prices(
+    runs: Iterable[list[list[dict]]], selector, laws: dict
+) -> dict[str, dict]:
+    """`signature_prices` for pipeline runs, each its stages' `lines` (stage
+    0's first, `record_stages`), priced on what every stage pays: a first
+    compile's excess on stage k is its own device time there (stage 0's
+    ``d_busy``, stage k's ``d_busy`` past stage k-1's, as the stages run
+    chained) past the median own time of that stage over its peers, the
+    forwards that build nothing new with the same row count, tokens within
+    `PEER_TOKENS` either side and context within one power of 2; its
+    ``excess_s`` is the mean over the stages, which a run charges each stage
+    (`runner.overrides.first_compiles`). On M3.1 Cell B's CAL a router-GEMM
+    build costs every stage alike (~75 ms), but an index scorer build often
+    costs stage 0 several times what it costs the stages after it, which find
+    the artifact stage 0 just compiled in the shared FlyDSL disk cache: the
+    first stage's launch excess alone would charge every later stage stage
+    0's compile. A first compile whose stage-0 launch window runs past
+    `FULL_COMPILE_S` over the laws' `W_launch` is a full compile
+    (``full_compiles``), one with fewer than `MIN_PEERS` peers is
+    ``unbaselined``; neither is priced."""
+    from atom.compass.backends import flydsl_signature
+    from atom.compass.backends.launch_features import path as launch_path
+
+    warm = flydsl_signature.warmed(selector)
+    got: dict = defaultdict(
+        lambda: {"forwards": 0, "rows": [], "full_compiles": [], "unbaselined": []}
+    )
+    for stages in runs:
+        by = [{s["step"]: s for s in lines if not s["is_dummy_run"]} for lines in stages]
+        own, info, seen = {}, [], set(warm)
+        for s in stages[0]:
+            rows = s.get("rows") or ()
+            if s["is_dummy_run"] or "t_launch_ns" not in s or all(r[2] for r in rows):
+                continue
+            busy = [b.get(s["step"], {}).get("d_busy_ns") for b in by]
+            if not all(busy):
+                continue
+            own[s["step"]] = [busy[0] / 1e9] + [
+                (busy[k] - busy[k - 1]) / 1e9 for k in range(1, len(busy))
+            ]
+            shapes = tuple(RequestShape(q, c, bool(d)) for q, c, d in rows)
+            view = BatchView(
+                shapes, capture_rung=s.get("rung"), produces_output=s["produces_output"]
+            )
+            new = [x for x in flydsl_signature.signatures(selector, shapes) if x not in seen]
+            seen.update(new)
+            tokens = sum(r.query_tokens for r in shapes)
+            band = min(max(r.context_tokens for r in shapes).bit_length(), 19)
+            info.append((s, view, new, (len(shapes), tokens, band)))
+        peers = [(k, own[s["step"]]) for s, _, new, k in info if not new]
+        for s, view, new, (nr, tokens, band) in info:
+            path = launch_path(view, s.get("launch", {}))
+            got[path]["forwards"] += 1
+            if not new:
+                continue
+            start, end = s["t_launch_ns"][:2]
+            law = laws[host_kind(view)]["W_launch"]
+            launch = (end - start) / 1e9 - sum(c * v for c, v in zip(law, (1, tokens, nr)))
+            row = {"step": s["step"], "new": dict(Counter(f for f, _ in new)), "launch_s": launch}
+            if launch > FULL_COMPILE_S:
+                got[path]["full_compiles"].append(row)
+                continue
+            mine = [
+                o
+                for (n2, t2, b2), o in peers
+                if n2 == nr and tokens / PEER_TOKENS <= t2 <= tokens * PEER_TOKENS and abs(b2 - band) <= 1
+            ]
+            if len(mine) < MIN_PEERS:
+                got[path]["unbaselined"].append(row)
+                continue
+            base = [statistics.median(o[k] for o in mine) for k in range(len(own[s["step"]]))]
+            stage = [a - b for a, b in zip(own[s["step"]], base)]
+            got[path]["rows"].append(
+                {**row, "stage_excess_s": stage, "excess_s": statistics.mean(stage), "peers": len(mine)}
+            )
+    out = {}
+    for path, p in sorted(got.items()):
+        if not p["rows"]:
+            continue
+        single, first_s, shared = _first_family_s(p["rows"], "excess_s")
+        out[path] = {
+            **{k: p[k] for k in ("forwards", "rows", "full_compiles", "unbaselined")},
+            "single": {f: len(v) for f, v in single.items()},
+            "shared": shared,
+            "first_s": first_s,
+        }
+    return out
+
+
+def record_stages(record) -> list[list[dict]]:
+    """The lines of each pipeline stage's record of the run in the directory
+    `record`, stage 0's ``steps/dp0.jsonl`` then ``steps/pp<k>.dp0.jsonl`` in
+    stage order; one list for a run with no pipeline."""
+    steps = Path(record) / "steps"
+    out, k = [read_jsonl(steps / "dp0.jsonl")], 1
+    while (f := steps / f"pp{k}.dp0.jsonl").is_file():
+        out.append(read_jsonl(f))
+        k += 1
+    return out
+
+
 def signature_entry(prices: dict[str, dict], selector) -> dict[str, dict]:
     """A host entry's `STALLS` from `signature_prices`: per path, each
     family's ``first_s``, the key `FLYDSL_KEY`, and the ``selector`` the

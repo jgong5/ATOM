@@ -359,3 +359,68 @@ def test_a_charging_runner_refuses_a_seed_from_another_selector(tmp_path, monkey
     f.write_text(json.dumps(fs.seed_document(other, set(), "rec", "p", [])))
     with pytest.raises(ValueError, match="selected under"):
         compass_run._check_first_compiles(ENTRY)
+
+
+# ---- a pipeline's fit: what every stage pays ---------------------------------------------------------------------
+
+
+def _stage_lines(spec):
+    """Four stages' lines from `spec`: (tokens, ctx, own ms per stage, stage-0 launch ms) per forward; d_busy chained
+    (stage k's = stage k-1's + its own), as P's PP records state it."""
+    stages = [[] for _ in range(4)]
+    for i, (q, c, own, w) in enumerate(spec):
+        busy = 0.0
+        for k in range(4):
+            busy += own[k]
+            line = _line(i, 0, w if k == 0 else 20, rows=((q, c, False),), flags=())
+            line["d_busy_ns"] = int(busy * MS_NS)
+            stages[k].append(line)
+    return stages
+
+
+MS_NS = 10**6
+
+
+def test_a_pipeline_first_compile_is_priced_on_every_stage_s_own_time(fake):
+    base = (20, 20, 20, 20)
+    spec = [(50, 5000, base, 20)] * 3
+    for t in (200, 300, 400, 500, 600):  # a router build on every stage alike: +60 ms each
+        spec += [(t, 5000, (80, 80, 80, 80), 80)] + [(t + 10, 5000, base, 20)] * 3
+    for c in (20000, 30000, 40000, 50000, 60000):  # a scorer build: stage 0 +200 ms, the others +40 ms
+        spec += [(50, c, (220, 60, 60, 60), 220)] + [(50, c + 100, base, 20)] * 3
+    spec += [(950, 5000, (1500, 80, 80, 80), 1520), (960, 5000, base, 20)]  # a full compile on stage 0
+    spec += [(3000, 5000, (90, 90, 90, 90), 90)]  # a build no peer can baseline
+    stages = _stage_lines(spec)
+    got = step_labels.stage_signature_prices([stages], SEL, LAWS)
+    p = got["replay"]
+    # The first forward (two peers) and the 3000-token build (none) go unbaselined.
+    assert len(p["rows"]) == 10 and len(p["full_compiles"]) == 1
+    assert [r["step"] for r in p["unbaselined"]] == [0, len(spec) - 1]
+    router = [r for r in p["rows"] if r["new"] == {"a16w16": 1}]
+    assert all(r["stage_excess_s"] == pytest.approx([0.06] * 4) for r in router)
+    scorer = [r for r in p["rows"] if r["new"] == {"index_score_prefill": 1}]
+    assert all(r["stage_excess_s"] == pytest.approx([0.2, 0.04, 0.04, 0.04]) for r in scorer)
+    assert p["first_s"] == pytest.approx({"a16w16": 0.06, "index_score_prefill": 0.08}) and not p["shared"]
+    # Stage 0's launch excess alone would charge every stage stage 0's compile.
+    first = step_labels.signature_prices([[stages[0]]], SEL, LAWS)["replay"]["first_s"]
+    assert first["index_score_prefill"] == pytest.approx(0.2)
+
+
+def test_a_host_fit_of_pipeline_records_prices_every_stage(tmp_path, monkeypatch, fake):
+    spec = [(50, 5000, (20, 20, 20, 20), 20)] * 3 + [(300, 5000, (80, 80, 80, 80), 80)] + [(310, 5000, (20,) * 4, 20)] * 3
+    stages = _stage_lines(spec)
+    steps = tmp_path / "rec" / "steps"
+    steps.mkdir(parents=True)
+    for k, lines in enumerate(stages):
+        name = "dp0.jsonl" if k == 0 else f"pp{k}.dp0.jsonl"
+        (steps / name).write_text("".join(json.dumps(x) + "\n" for x in lines))
+    record = tmp_path / "rec"
+    assert [len(x) for x in step_labels.record_stages(record)] == [7] * 4
+    monkeypatch.setattr(fit_host, "fit_host", lambda samples: ({"laws": LAWS}, {"unfitted": {}}))
+    monkeypatch.setattr(fit_host.publish, "runs", lambda samples: {})
+    monkeypatch.setattr(fs, "of_records", lambda records: SEL)
+    monkeypatch.setenv(step_labels.STALL_ENV, "1")
+    monkeypatch.setenv(step_labels.KEY_ENV, FLY)
+    host, report = fit_host.host_laws([], records=[record])
+    assert report[STALLS] == step_labels.stage_signature_prices([step_labels.record_stages(record)], SEL, LAWS)
+    assert host[STALLS]["replay"]["key"] == FLY

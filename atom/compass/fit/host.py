@@ -81,9 +81,11 @@ from atom.compass.backends.step_labels import (
     queue_depths,
     first_launch_key_name,
     record_ranks,
+    record_stages,
     ring_gated,
     signature_entry,
     signature_prices,
+    stage_signature_prices,
     stall_entry,
     stall_prices,
 )
@@ -205,8 +207,9 @@ def host_laws(samples, records=(), client_runs=(), steady=None) -> tuple[dict, d
     which a run charges (`runner.overrides.launch_stall`); with
     ``COMPASS_FIRST_LAUNCH_KEY=flydsl_signature`` (`step_labels.KEY_ENV`) it
     states instead what each new FlyDSL build of a family costs
-    (`step_labels.signature_prices`), selected as the records' P selected
-    (`flydsl_signature.of_records`)."""
+    (`step_labels.signature_prices`; for a pipeline's records, on every
+    stage's own device time, `step_labels.stage_signature_prices`), selected
+    as the records' P selected (`flydsl_signature.of_records`)."""
     from scipy.spatial import QhullError
 
     bare = sorted(
@@ -249,9 +252,14 @@ def host_laws(samples, records=(), client_runs=(), steady=None) -> tuple[dict, d
         # `step_labels.KEY_ENV` names FLYDSL_KEY: the records' FlyDSL first
         # compiles, priced per family on the host laws' launch excess.
         selector = flydsl_signature.of_records(records)
-        report[STALLS] = signature_prices(
-            map(record_ranks, records), selector, host["laws"]
-        )
+        stages = [record_stages(r) for r in records]
+        if all(len(s) > 1 for s in stages):
+            # A pipeline: priced on what every stage pays.
+            report[STALLS] = stage_signature_prices(stages, selector, host["laws"])
+        else:
+            report[STALLS] = signature_prices(
+                map(record_ranks, records), selector, host["laws"]
+            )
         host[STALLS] = signature_entry(report[STALLS], selector)
     elif launch_stall_on():
         # `step_labels.STALL_ENV`: the records' launch stalls, per launch path.
