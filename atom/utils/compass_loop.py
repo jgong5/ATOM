@@ -570,6 +570,8 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # `_give_turns` gives one turn at a time, and the request holds it
         # until it is counted handled, so the app gets them in that order.
         self.turns: list[tuple[tuple, asyncio.Future]] = []
+        # Hooks that say when released requests' bodies are in (`hand_over`).
+        self.accepts: list = []
         self.giving: asyncio.Task | None = None
         self.turn_over: asyncio.Future | None = None
         # Per output thread: its width-1 station, its open job, and the callbacks
@@ -733,6 +735,8 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
                 for (ch, seq), (a, _, ready) in self.held.items()
                 if rt.is_released(ch, seq)
             ]
+        for accept in self.accepts:  # COMPASS_HTTP_INTAKE_READ=ps (`HttpChannel._accept_ps`)
+            accept(self)
         if not all(ready.done() for ready, *_ in out):
             return False
         for *_, seq, ch in sorted((r.result(), a, s, c) for r, a, s, c in out):
@@ -924,6 +928,58 @@ GENERATION_PATHS = frozenset(
 #: while it is held (`CompassEventLoop.next_turn`).
 INTAKE_ORDER_ENV = "COMPASS_HTTP_INTAKE_ORDER"
 INTAKE_ORDERS = ("body", "send", "lock")
+#: ``ps``: a released request's body is in (the time its turn is ordered by,
+#: `HttpChannel._accept_ps`) as the frontend reads a burst: it takes the
+#: requests' heads in one at a time, as sent, ``fixed_s`` each, and reads the
+#: bodies it has taken in together, sharing one loop's ``1 / per_byte_s`` bytes
+#: a second; unset or empty, each body is in at its own ``fixed_s + bytes x
+#: per_byte_s`` from its arrival, as before.
+INTAKE_READ_ENV = "COMPASS_HTTP_INTAKE_READ"
+
+
+def intake_read() -> str:
+    """`INTAKE_READ_ENV`'s model, ``own`` when unset or empty; ``ps`` is the
+    other; any other value is refused."""
+    read = os.environ.get(INTAKE_READ_ENV) or "own"
+    if read not in ("own", "ps"):
+        raise ValueError(f"{INTAKE_READ_ENV}={read!r}; it takes own or ps")
+    return read
+
+
+def _shared_reads(starts, works) -> list:
+    """Processor sharing: job k starts at ``starts[k]`` with ``works[k]``
+    seconds of reading, all jobs in progress sharing one reader equally;
+    returns each job's end. Jobs in `starts` order."""
+    n = len(starts)
+    left = list(works)
+    end = [None] * n
+    active: list = []
+    t, i = (starts[0] if n else 0.0), 0
+    while i < n or active:
+        while i < n and starts[i] <= t:
+            active.append(i)
+            i += 1
+        if not active:
+            t = starts[i]
+            continue
+        k = len(active)
+        nxt = starts[i] if i < n else math.inf
+        least = min(left[j] for j in active)
+        if t + least * k <= nxt:
+            t += least * k
+            for j in active:
+                left[j] -= least
+            done = [j for j in active if left[j] <= 1e-15]
+            for j in done:
+                end[j] = t
+            active = [j for j in active if left[j] > 1e-15]
+        else:
+            share = (nxt - t) / k
+            for j in active:
+                left[j] -= share
+            t = nxt
+    return end
+
 
 
 def intake_order() -> str:
@@ -1075,6 +1131,12 @@ class HttpChannel:
         self.by_body = intake_order() in ("body", "lock")
         self.relay, self.per_event = relay(), http_stream()
         self.intake_end = -math.inf  # the LP time the last intake ended
+        # COMPASS_HTTP_INTAKE_READ=ps (`_accept_ps`): the released requests not
+        # yet in, (channel, seq) -> [arrival, relay service, when its body is
+        # in, its bytes plus jitter once read]; when the last head was taken in.
+        self.shared = intake_read() == "ps"
+        self.reading_ps: dict[tuple[str, int], list] = {}
+        self.head_end = -math.inf
         # http seq -> its hang-up, for each stamped request the app is serving
         self.hangups: dict[int, asyncio.Event] = {}
 
@@ -1121,9 +1183,15 @@ class HttpChannel:
             wake, ready = loop.create_future(), loop.create_future()
             # Its body leaves the socket as it comes, not at its turn.
             reading = asyncio.ensure_future(_body_messages(receive))
-            reading.add_done_callback(
-                partial(self._ready, ready, arrival, jitter, service)
-            )
+            if self.shared and self.by_body and relay_in is None:
+                if self._accept_ps not in loop.accepts:
+                    loop.accepts.append(self._accept_ps)
+                self.reading_ps[ch, seq] = [arrival, service, ready, None, jitter]
+                reading.add_done_callback(partial(self._read_ps, (ch, seq)))
+            else:
+                reading.add_done_callback(
+                    partial(self._ready, ready, arrival, jitter, service)
+                )
             loop.held[ch, seq] = (arrival, wake, ready)
             try:
                 await wake
@@ -1209,6 +1277,56 @@ class HttpChannel:
                 fixed = per_byte = 0.0
             nbytes = sum(len(m.get("body", b"")) for m in reading.result())
             ready.set_result(arrival + service + fixed + per_byte * (nbytes + jitter))
+
+
+    def _read_ps(self, key: tuple[str, int], reading) -> None:
+        """Under ``COMPASS_HTTP_INTAKE_READ=ps`` a request has its body read off
+        the socket: note its bytes (plus its jitter) for `_accept_ps`; one never
+        read is in at its arrival, a cancel after every request, as `_ready`."""
+        entry = self.reading_ps.get(key)
+        if entry is None:
+            return
+        if reading.cancelled() or reading.exception() is not None:
+            del self.reading_ps[key]
+            if not entry[2].done():
+                entry[2].set_result(entry[0])
+            return
+        body = reading.result()
+        if cancel_seq(body[0].get("body", b"")) is not None:
+            del self.reading_ps[key]
+            if not entry[2].done():
+                entry[2].set_result(math.inf)
+            return
+        entry[3] = sum(len(m.get("body", b"")) for m in body) + entry[4]
+
+    def _accept_ps(self, loop: "CompassEventLoop") -> None:
+        """``COMPASS_HTTP_INTAKE_READ=ps``: once every released request not yet
+        in has its body off the socket, say when each is in. Heads are taken in
+        one at a time, by ``(arrival, seq)``, each ``fixed_s`` after
+        ``max(its arrival plus its relay's service, the previous head)``; from
+        its head on, a body is read together with every other body being read,
+        the loop's ``1 / per_byte_s`` bytes a second shared equally
+        (`_shared_reads`). Depends on nothing the wall decides."""
+        rt = loop.rt
+        with rt.lock:
+            released = sorted(
+                (entry[0], seq, ch)
+                for (ch, seq), entry in self.reading_ps.items()
+                if rt.is_released(ch, seq)
+            )
+        if not released or any(self.reading_ps[ch, seq][3] is None for _, seq, ch in released):
+            return
+        fixed, per_byte, _ = self.intake or (0.0, 0.0, 0.0)
+        starts, works, readies = [], [], []
+        for _, seq, ch in released:
+            arrival, service, ready, nbytes, _ = self.reading_ps.pop((ch, seq))
+            self.head_end = max(arrival + service, self.head_end) + fixed
+            starts.append(self.head_end)
+            works.append(per_byte * nbytes)
+            readies.append(ready)
+        for ready, end in zip(readies, _shared_reads(starts, works)):
+            if not ready.done():
+                ready.set_result(end)
 
 
 def _intake_jitter(scope) -> float:
