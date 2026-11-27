@@ -299,6 +299,31 @@ def test_three_forms_are_scored_on_a_record_held_out_of_their_fit(tmp_path):
     assert cost.terms[-1].name == "prefill.history"
 
 
+def test_a_shared_decode_context_slope_is_opt_in_and_leaves_the_draft_and_prefill(
+    tmp_path,
+):
+    # COMPASS_FIT_DECODE_SHARED_CONTEXT=1: one context slope for every decode
+    # rung, an intercept each, no graph_padding; prefill as fitted without it.
+    records = [_record(tmp_path / "dp0.jsonl", _steps(0))]
+    base = _fit(records, "history")
+    labelled = label_records(records, 1)[0]
+    on = fit(labelled, {"form": "history", "decode_shared_context": True})[0]
+    assert len({v["coefficients"]["context"] for v in on["decode"].values()}) == 1
+    assert {v["coefficients"]["graph_padding"] for v in on["decode"].values()} == {0.0}
+    assert on["prefill"]["coefficients"] == base["prefill"]["coefficients"]
+    assert set(on["decode"]) == set(base["decode"])
+    assert "decode context shared" in on["provenance"]
+    StepLinearBackend(StepLinearLaw(on)).price(_view([(1, 900, True)], 2))
+    with pytest.raises(ValueError, match="already shares"):
+        fit(labelled, {"form": "shared", "decode_shared_context": True})
+    from atom.compass.backends.step_linear_fit import env_options
+
+    assert env_options({"COMPASS_FIT_DECODE_SHARED_CONTEXT": "1"}) == {
+        "decode_shared_context": True
+    }
+    assert env_options({"COMPASS_FIT_DECODE_SHARED_CONTEXT": "0"}) == {}
+
+
 def test_a_rung_a_mad_pass_drops_entirely_gets_coefficient_zero():
     # `shared` gives each rung its own intercept column (named `step@...`).
     # Rung B's two rows share a context feature but carry labels no single

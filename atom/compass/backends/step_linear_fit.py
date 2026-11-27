@@ -484,6 +484,15 @@ PEER_TOKENS_ENV = "COMPASS_FIT_PEER_TOKENS"
 #: The draft law's decode rungs that add `peer_tokens` above `dp` 1: ``1`` for
 #: every rung, else the rungs, comma separated.
 DRAFT_PEER_TOKENS_ENV = "COMPASS_FIT_DRAFT_PEER_TOKENS"
+#: Whether the target law's decode rungs share one context slope (``1`` on):
+#: one solve over every rung's steps, an intercept per rung (`step@<rung>`) and
+#: one `context` column, `graph_padding` 0; the draft law's rungs keep their
+#: own. A rung's own context slope reads whatever its calibration steps' context
+#: happens to follow there: on #777's step-B record (Qwen3.8-Flash-Next TP1)
+#: rung 128's steps hold 6-18k tokens a row (summed 0.5-2.1M), and its slope,
+#: 2.36 ns a token against 0-0.8 at the rungs beside it, prices a c=128 target's
+#: rung-128 decode (55-70k a row, summed ~5M) 21% over its real time.
+DECODE_SHARED_CONTEXT_ENV = "COMPASS_FIT_DECODE_SHARED_CONTEXT"
 #: The share of the routed experts past which a rung's median step's
 #: `moe_experts` count is saturated: past it the column barely moves with the
 #: group's tokens.
@@ -725,7 +734,8 @@ def env_options(environ=None) -> dict:
     `GRAPH_QUERY_CACHED_ENV` at ``1``, the
     `MOE_SELECT_ENV` rule, `MOE_BOTH_ENV` and `ROWMOD_VIF_ENV` at ``1``, the
     `MOE_FOLDS_ENV` cells, and the `PEER_TOKENS_ENV` and
-    `DRAFT_PEER_TOKENS_ENV` rungs; none set, none.
+    `DRAFT_PEER_TOKENS_ENV` rungs, and `DECODE_SHARED_CONTEXT_ENV` at ``1``;
+    none set, none.
     A switch set to anything but ``0`` or ``1`` is refused (`_switch`)."""
     env = os.environ if environ is None else environ
     out = {}
@@ -785,6 +795,8 @@ def env_options(environ=None) -> dict:
         out["draft_peer_tokens"] = (
             "all" if peers == "1" else tuple(int(r) for r in peers.split(","))
         )
+    if _switch(env, DECODE_SHARED_CONTEXT_ENV):
+        out["decode_shared_context"] = True
     return out
 
 
@@ -2933,6 +2945,11 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     select = (not draft and (options or {}).get("moe_select")) or MOE_SELECTS[0]
     both = not draft and bool((options or {}).get("moe_both"))
     gated = bool((options or {}).get("rowmod_vif"))
+    shared_context = not draft and bool((options or {}).get("decode_shared_context"))
+    if shared_context and form == "shared":
+        raise ValueError("the shared form already shares the decode context slope")
+    if shared_context and cols["row_padding"]:
+        raise ValueError("a shared decode context slope fits no row_padding column")
     moe_folds = (options or {}).get("moe_folds") or MOE_FOLDS[0]
     peers = (options or {}).get("draft_peer_tokens" if draft else "peer_tokens")
     if peers and dp == 1:
@@ -2983,7 +3000,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     prefill += list(EAGER_DUMMY) * eager
     law = {
         "provenance": f"step_linear_fit {form} on {len(runs) * dp} real records "
-        f"({', '.join(runs)})",
+        f"({', '.join(runs)})"
+        + (", decode context shared by every rung" if shared_context else ""),
         "form": form,
         "cut": cut,
         "runs": list(runs),
@@ -3006,6 +3024,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         solves.append(
             (None, ["context", "graph_padding"] + [f"step@{k}" for k in rungs])
         )
+    elif shared_context and rungs:
+        solves.append((None, ["context"] + [f"step@{k}" for k in rungs]))
     else:
         base = list(DECODE) + ["row_padding"] * cols["row_padding"]
         solves += [(k, base) for k in rungs]
@@ -3024,7 +3044,12 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             continue
         if key is None:
             solved = _fit_steps(
-                steps, names, lambda r: (*r[2][1:], *(r[1] == k for k in rungs))
+                steps,
+                names,
+                lambda r, n=len(names) - len(rungs): (
+                    *r[2][1 : 1 + n],
+                    *(r[1] == k for k in rungs),
+                ),
             )
         elif key == "prefill" and keep_tail:
             marks = [names.index(f) for f in PEER_SHARE]
@@ -3081,7 +3106,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             mine = np.array([r[1] == k for r in members])
             coef = solved["coef"]
             if key is None:
-                coef = (coef[2 + rungs.index(k)], *coef[:2])
+                n = len(names) - len(rungs)
+                coef = (coef[n + rungs.index(k)], *coef[:n], *(0.0,) * (2 - n))
             features = names if key else DECODE
             coefficients = dict(zip(features, map(float, coef)))
             priced = {"coefficients": coefficients}
