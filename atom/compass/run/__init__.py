@@ -742,11 +742,12 @@ def _check_host(path, host: dict) -> None:
     """Refuse a ``host`` entry the runner would read as zero host time, or
     whose ``tokenizer`` or ``http_intake`` term the frontend would misread."""
     from atom.compass.backends.launch_features import PATHS
-    from atom.compass.backends.step_labels import FIRST_LAUNCH_KEY, STALLS
+    from atom.compass.backends.step_labels import DECODE_QUEUED, FIRST_LAUNCH_KEY, STALLS
     from atom.compass.runner.overrides import ADMISSION_IN_E, HOST_LAW_KINDS, SEGMENTS
 
     laws, columns = host.get("laws", {}), host.get("columns", {})
     paths, stalls = host.get(PATHS, {}), host.get(STALLS, {})
+    queued = host.get(DECODE_QUEUED, {})
     if (
         set(host)
         - {
@@ -758,6 +759,7 @@ def _check_host(path, host: dict) -> None:
             "columns",
             PATHS,
             STALLS,
+            DECODE_QUEUED,
             *HOST_TERMS,
             INGRESS,
             RELAY_TERM,
@@ -784,6 +786,14 @@ def _check_host(path, host: dict) -> None:
             and v["first_s"] >= 0
             for v in stalls.values()
         )
+        or not isinstance(queued, dict)
+        or not all(
+            isinstance(k, str)
+            and k.isdigit()
+            and isinstance(v, (int, float))
+            and v >= 0
+            for k, v in queued.items()
+        )
     ):
         raise ValueError(
             f"{path}: host is {host!r}; it takes skip, a list of {SEGMENTS}, "
@@ -792,7 +802,9 @@ def _check_host(path, host: dict) -> None:
             f"{PATHS}, mapping them to segments their laws state to launch paths' "
             f"non-negative constants, {STALLS}, mapping launch paths to the "
             "non-negative first_s a first launch of a shape costs and the key "
-            f"{FIRST_LAUNCH_KEY} it was counted on, "
+            f"{FIRST_LAUNCH_KEY} it was counted on, {DECODE_QUEUED}, mapping "
+            "capture rungs to the non-negative seconds an MTP decode queues "
+            "ahead of its launch, "
             "admit, three coefficients on a forward's admissions or null, "
             "key, the host key the laws were fitted under, hops, the terms "
             f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, and {INGRESS}, "
@@ -2272,7 +2284,7 @@ def runner(model_runner, tree) -> None:
     from atom.compass.artifacts import machine_platform
     from atom.compass.backends.geometry import Parallelism
     from atom.compass.backends.launch_features import PATHS, stated
-    from atom.compass.backends.step_labels import STALLS
+    from atom.compass.backends.step_labels import DECODE_QUEUED, STALLS
     from atom.compass.backends.step_linear import StepLinearBackend, StepLinearLaw
     from atom.compass.backends.step_roofline import (
         StepFallbackBackend,
@@ -2458,6 +2470,7 @@ def runner(model_runner, tree) -> None:
             defer=getattr(processor, "is_deferred_out", True),
             paths=host.get(PATHS),
             stalls=host.get(STALLS),
+            queued=host.get(DECODE_QUEUED),
         )
         if replay is not None:
             replay.now = lambda: float(slot[0])

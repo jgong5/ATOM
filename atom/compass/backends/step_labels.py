@@ -246,6 +246,23 @@ STALLED = "stalled"
 #: path, ``first_s``, what a rank's first launch of a `first_launch_key` costs,
 #: and ``key``, `FIRST_LAUNCH_KEY`, which a run refuses any other of.
 STALLS = "stalls"
+#: The variable that, set to ``1``, has a host fit state `DECODE_QUEUED`
+#: (`decode_queued`) in its entry, which a run then charges; unset or ``0``,
+#: no entry states it and a run is as before.
+DECODE_QUEUED_ENV = "COMPASS_DECODE_QUEUED"
+#: A host entry's decode device gap under `DECODE_QUEUED_ENV`: by capture rung
+#: (a string), the median `d_gap_ns`, in seconds, of the records' MTP decode
+#: lines that follow a decode on their rank. A run's MTP decode queues it ahead
+#: of its launch as its `compass_queued_s` (`runner.overrides`), as the
+#: measured recurrence (`parity.recurrence.check`) charges each decode its own
+#: `d_gap_ns`. Without it a priced decode starts at the previous forward's
+#: device end: on #752's GLM-5.3-Flash step B record a rung-1 decode's period
+#: is its `d_busy_ns` plus a 0.13 ms gap (0.13-0.14 ms at rungs 1-8, 0.31 ms at
+#: 64, the same on its c1 and c8 targets), and the priced recurrence charged
+#: the record's decodes 0.82% under their periods at the median.
+DECODE_QUEUED = "decode_queued"
+#: The fewest decode lines a rung needs for `decode_queued` to state it.
+DECODE_QUEUED_MIN = 20
 #: The shape `first_launch_key` reads: a forward's prefill tokens, up to the
 #: next power of 2.
 FIRST_LAUNCH_KEY = "pow2_prefill_tokens"
@@ -276,6 +293,42 @@ def launch_stall_on() -> bool:
     if value not in ("0", "1"):
         raise ValueError(f"{STALL_ENV}={value!r} is not 0 or 1")
     return value == "1"
+
+
+def decode_queued_on() -> bool:
+    """Whether `DECODE_QUEUED_ENV` is on: ``1`` on, ``0`` or unset off, any
+    other refused."""
+    value = os.environ.get(DECODE_QUEUED_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{DECODE_QUEUED_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def decode_queued(runs: Iterable[Iterable[list[dict]]]) -> dict[str, float]:
+    """`DECODE_QUEUED` of `runs`, each a run's DP ranks' `lines`: per capture
+    rung, the median `d_gap_ns` in seconds over the MTP decode lines (every row
+    a decode, a `d_target_ns`, not a dummy) whose previous line on their rank is
+    such a decode too; a rung with fewer than `DECODE_QUEUED_MIN` is left out."""
+    gaps = defaultdict(list)
+    for ranks in runs:
+        for lines in ranks:
+            prev = False
+            for s in lines:
+                rows = s.get("rows") or []
+                decode = (
+                    bool(rows)
+                    and all(d for *_, d in rows)
+                    and not s.get("is_dummy_run")
+                    and "d_target_ns" in s
+                )
+                if decode and prev and "d_gap_ns" in s and s.get("rung") is not None:
+                    gaps[s["rung"]].append(s["d_gap_ns"] * 1e-9)
+                prev = decode
+    return {
+        str(r): statistics.median(v)
+        for r, v in sorted(gaps.items())
+        if len(v) >= DECODE_QUEUED_MIN
+    }
 
 
 def prefill_waits() -> bool:

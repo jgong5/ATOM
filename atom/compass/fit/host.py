@@ -65,7 +65,10 @@ from pathlib import Path
 
 from atom.compass.artifacts import Key, Kind, keyed_platform
 from atom.compass.backends.step_labels import (
+    DECODE_QUEUED,
     STALLS,
+    decode_queued,
+    decode_queued_on,
     digest,
     group_prefills,
     launch_stall_on,
@@ -107,7 +110,11 @@ def host_laws(samples, records=(), client_runs=(), steady=None) -> tuple[dict, d
     (`step_labels.STALL_ENV`) the entry also states `step_labels.STALLS`, per
     launch path what a rank's first launch of a shape costs
     (`step_labels.stall_prices`, which the report states with its counts),
-    which a run charges (`runner.overrides.launch_stall`)."""
+    which a run charges (`runner.overrides.launch_stall`). Under
+    ``COMPASS_DECODE_QUEUED=1`` (`step_labels.DECODE_QUEUED_ENV`) it also
+    states `step_labels.DECODE_QUEUED`, per capture rung the records' median
+    MTP decode device gap (`step_labels.decode_queued`), which a run's MTP
+    decode queues ahead of its launch."""
     from scipy.spatial import QhullError
 
     bare = sorted(
@@ -134,6 +141,10 @@ def host_laws(samples, records=(), client_runs=(), steady=None) -> tuple[dict, d
         # `step_labels.STALL_ENV`: the records' launch stalls, per launch path.
         report[STALLS] = stall_prices(map(record_ranks, records))
         host[STALLS] = stall_entry(report[STALLS])
+    if decode_queued_on():
+        # `step_labels.DECODE_QUEUED_ENV`: the records' decode device gap, per rung.
+        host[DECODE_QUEUED] = decode_queued(map(record_ranks, records))
+        report[DECODE_QUEUED] = dict(host[DECODE_QUEUED])
     stamped = [r for r in records if (Path(r) / "steps" / INTAKE_RECORD).is_file()]
     windows = None if steady is None else [steady.get(Path(r), []) for r in stamped]
     steps = [Path(r) / "steps" / INTAKE_RECORD for r in stamped]
