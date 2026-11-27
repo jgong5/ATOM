@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """store_compact.py: the Store plan's compaction pass (agx_run.sh, AGX_STORE_COMPACT=1), host python3 only, no root.
 
-  store_compact.py drive --probe HOST=probe.json ... --pool-gib G --pools N [--reserve-gib R] [--margin-gib M]
-                         [--cap-s S] [--harness H]
-On node A after the node probes (each taken after its own-file page-cache drop): the plan needs N x G GiB of free
-2 MiB blocks over the nodes' NUMA nodes (store_plan.py sizes the per_nic pools from them). When the probes' big blocks
-already hold N x G + M, nothing runs. When their free memory less the reserve R a NUMA node cannot hold it even
-compacted, it refuses at once (exit 4). Otherwise every NUMA node of every host is compacted at once, each for its
-share of the need (its free less R, in proportion, plus M over the nodes): `remote` over ssh, which faults that much
-as transparent huge pages bound to the node and frees it, so the kernel builds the 2 MiB blocks the owners pin next
-(compact_huge_pages.py's mechanism, store.sh's pass). Each reports its huge GiB every 5 s; once the sum of each node's
-huge GiB plus its rate to the cap S (default 420) can no longer reach the need, all stop and it refuses (exit 4); all
-stop at S. Exit 0 otherwise: agx_run.sh then probes again (no drop) and plans from those. --dry: the decision and
-the targets only.
+  store_compact.py drive --probe HOST=probe.json ... --plan "<store_plan.py args but the probes>" --pool-gib G --pools N
+                         [--reserve-gib R] [--cap-s S] [--harness H] [--dry]
+On node A after the node probes (each taken after its own-file page-cache drop). Every decision is store_plan.py's own
+arithmetic (the harness's, beside this file: role caps, reserves, file share, thp share, 64 GiB units), run on the
+probes with each NUMA node's free 2 MiB blocks set to a candidate. When it places the plan now, nothing runs. When it
+refuses even with every NUMA node compacted to its free memory less the reserve R (never past it: what lies beyond is
+other users' page cache), it refuses at once (exit 4). Otherwise the targets are the fewest GiB the planner still
+accepts (lowered from those ceilings in 64 GiB units, the largest compaction first, then one unit back as a margin);
+every NUMA node with a target over its blocks is compacted at once (`remote` over ssh: fault and free under
+MADV_HUGEPAGE bound to the node, kit store.sh's pass, no root). Every 15 s from 30 s on, the planner on the blocks
+each node will reach by the cap S (default 420) at its rate: a refusal stops them all (exit 4); at the end, the planner
+on what came. Exit 0: agx_run.sh then probes again (no drop) and plans from those. --dry: the decision and the targets.
 
   store_compact.py remote NODE GIB [CAP_S]
 On a host: bind to NUMA node NODE (CPUs and MPOL_BIND), fault GIB GiB under MADV_HUGEPAGE in 1 GiB steps, printing
@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import math
 import os
 import platform
 import re
@@ -129,27 +130,84 @@ def remote(node: int, gib: float, cap_s: float) -> int:
     return 0
 
 
+def planner(a, probes_raw: dict, big: dict) -> tuple[bool, str]:
+    """store_plan.py itself (the harness's, beside this file) on the probes with each NUMA node's big_free_gib set to
+    `big`: (it places the plan, its message). The planner's own arithmetic: caps by role, reserves, file share, thp
+    share, 64 GiB units."""
+    import tempfile
+    here = os.path.dirname(os.path.abspath(__file__))
+    with tempfile.TemporaryDirectory() as tmp:
+        args = []
+        for i, (host, probe) in enumerate(probes_raw.items()):
+            q = json.loads(json.dumps(probe))
+            for n, m in q["numa"].items():
+                m["big_free_gib"] = round(big[(host, int(n))], 1)
+            path = os.path.join(tmp, f"probe{i}.json")
+            with open(path, "w") as f:
+                json.dump(q, f)
+            args += ["--probe", f"{host}={path}"]
+        r = subprocess.run([sys.executable, os.path.join(here, "store_plan.py"), *a.plan.split(), *args],
+                           capture_output=True, text=True)
+    if r.returncode == 0:
+        return True, f"placed: {json.loads(r.stdout)['total_gib']} GiB"
+    return False, (r.stderr.strip().splitlines() or ["refused"])[-1]
+
+
+def capacity(a, probes_raw: dict, big: dict) -> str:
+    """The planner's most GiB a pool on `big` (its refusal of a pool too large to place names it)."""
+    import types
+    b = types.SimpleNamespace(plan=re.sub(r"--pool-gib\s+\S+", "--pool-gib 99999", a.plan))
+    ok, msg = planner(b, probes_raw, big)
+    m = re.search(r"at most (\d+) GiB a pool", msg)
+    return m.group(1) if m else msg
+
+
 def drive(a) -> int:
-    probes = {}
+    probes_raw = {}
     for w in a.probe:
         host, _, path = w.partition("=")
         with open(path) as f:
-            probes[host] = json.load(f)["numa"]
+            probes_raw[host] = json.load(f)
+    probes = {h: p["numa"] for h, p in probes_raw.items()}
     need = a.pool_gib * a.pools
-    room = {(h, int(n)): max(0.0, m["free_gib"] - a.reserve_gib) for h, numa in probes.items() for n, m in numa.items()}
-    big = {(h, int(n)): m["big_free_gib"] for h, numa in probes.items() for n, m in numa.items()}
     say = lambda s: print(f"[store-compact] {s}", flush=True)  # noqa: E731
-    say(f"need {need:.0f} GiB of 2 MiB blocks (+{a.margin_gib:.0f}); big now {sum(big.values()):.0f}; "
-        f"free less {a.reserve_gib:.0f} reserve a NUMA node: " + ", ".join(f"{h}/{n} {v:.0f}" for (h, n), v in sorted(room.items())))
-    if sum(big.values()) >= need + a.margin_gib:
-        say("the big blocks already hold the plan: no compaction"); return 0
-    if sum(room.values()) < need + a.margin_gib:
-        say(f"REFUSE: free less the reserve, {sum(room.values()):.0f} GiB, cannot hold {need + a.margin_gib:.0f} even compacted"); return 4
-    total = sum(room.values())
-    target = {k: min(v, v / total * (need + a.margin_gib) + a.margin_gib / len(room)) for k, v in room.items()}
+    big = {(h, int(n)): m["big_free_gib"] for h, numa in probes.items() for n, m in numa.items()}
+    # Never past free less the reserve: what is beyond is other users' page cache (not ours to evict).
+    ceil = {(h, int(n)): max(m["big_free_gib"], m["free_gib"] - a.reserve_gib) for h, numa in probes.items() for n, m in numa.items()}
+    fmt = lambda g: ", ".join(f"{h.split('-')[-1]}/{n} {v:.0f}" for (h, n), v in sorted(g.items()))  # noqa: E731
+    say(f"need {a.pools} x {a.pool_gib:.0f} GiB; big now {fmt(big)}; free less {a.reserve_gib:.0f} {fmt(ceil)}")
+    ok, msg = planner(a, probes_raw, big)
+    if ok:
+        say(f"the plan holds now ({msg}): no compaction"); return 0
+    say(f"the plan now: {msg}")
+    ok, msg = planner(a, probes_raw, ceil)
+    if not ok:
+        say(f"REFUSE: even compacted to free less the reserve the plan refuses: {msg}"); return 4
+    # The fewest GiB to compact: from the full ceilings, lower each NUMA node in 64 GiB units (the largest compaction
+    # first) while the planner still places the plan, then one unit back where there is room (a margin).
+    say(f"capacity at full compaction: {capacity(a, probes_raw, ceil)} GiB a pool")
+    target = dict(ceil)
+    unit = 64.0
+    changed = True
+    while changed:
+        changed = False
+        for k in sorted(target, key=lambda k: big[k] - target[k]):
+            if target[k] <= big[k]:
+                continue
+            trial = dict(target); trial[k] = max(big[k], target[k] - unit)
+            if planner(a, probes_raw, trial)[0]:
+                target, changed = trial, True
+    # One unit of margin on each NUMA node the plan binds on (lowering it a unit would refuse), where there is room.
+    for k in list(target):
+        if target[k] > big[k]:
+            trial = dict(target); trial[k] = max(big[k], target[k] - unit)
+            if not planner(a, probes_raw, trial)[0]:
+                target[k] = min(ceil[k], target[k] + unit)
+    say(f"targets (planner-checked, a {unit:.0f} GiB unit of margin where it binds): {fmt(target)}; {planner(a, probes_raw, target)[1]}")
     if a.dry:
-        say("dry run: would compact " + ", ".join(f"{h}/{n} {g:.0f} GiB" for (h, n), g in sorted(target.items())) + f", all at once, cap {a.cap_s:.0f} s")
+        say(f"dry run: would compact {fmt({k: v for k, v in target.items() if v > big[k]})}, all at once, cap {a.cap_s:.0f} s")
         return 0
+    target = {k: v for k, v in target.items() if v > big[k]}
     procs, got, rate = {}, {k: 0.0 for k in target}, {k: 0.0 for k in target}
     lock = threading.Lock()
     began = time.monotonic()
@@ -173,12 +231,15 @@ def drive(a) -> int:
         time.sleep(5)
         el = time.monotonic() - began
         with lock:
-            reach = sum(min(target[k], got[k] + rate[k] * max(0.0, a.cap_s - el)) for k in target)
+            proj = dict(big)
+            for k in target:
+                proj[k] = max(big[k], min(target[k], got[k] + rate[k] * max(0.0, a.cap_s - el)))
             have = sum(got.values())
+        reach_ok = planner(a, probes_raw, proj)[0] if el >= 30 and int(el) % 15 < 5 else True
         if all(p.poll() is not None for p in procs.values()):
             say(f"all done in {el:.0f} s: {have:.0f} GiB came as huge pages"); break
-        if el >= 30 and reach < need:
-            say(f"REFUSE at {el:.0f} s: {have:.0f} GiB huge so far, at most {reach:.0f} by the cap, under {need:.0f}"); rc = 4; break
+        if not reach_ok:
+            say(f"REFUSE at {el:.0f} s: at these rates the plan would still refuse by the cap: {planner(a, probes_raw, proj)[1]}"); rc = 4; break
         if el >= a.cap_s:
             say(f"cap {a.cap_s:.0f} s reached: {have:.0f} GiB huge"); break
     for (h, n), p in procs.items():
@@ -194,6 +255,12 @@ def drive(a) -> int:
         except subprocess.TimeoutExpired:
             p.kill()
     say("per node: " + ", ".join(f"{h}/{n} {got[(h, n)]:.0f}/{target[(h, n)]:.0f} GiB" for (h, n) in sorted(target)))
+    if rc == 0:
+        final = {k: max(big[k], got.get(k, 0.0)) for k in big}
+        ok, msg = planner(a, probes_raw, final)
+        say(f"the plan on what came: {msg}")
+        if not ok:
+            say("REFUSE: compaction did not bring the plan in by the cap"); rc = 4
     return rc
 
 
@@ -208,6 +275,7 @@ def main() -> int:
     d.add_argument("--reserve-gib", type=float, default=128); d.add_argument("--margin-gib", type=float, default=64)
     d.add_argument("--cap-s", type=float, default=420)
     d.add_argument("--dry", action="store_true", help="the decision and the targets only; nothing is compacted")
+    d.add_argument("--plan", required=True, help="store_plan.py's arguments but the probes (--topo --pools --cap-* --pool-gib)")
     d.add_argument("--harness", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     a = ap.parse_args()
     return remote(a.node, a.gib, a.cap_s) if a.mode == "remote" else drive(a)
