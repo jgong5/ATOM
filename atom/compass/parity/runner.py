@@ -19,6 +19,7 @@ from atom.compass.parity import (
     moe_keys,
     record_step,
     save_stamps,
+    stack_sample,
 )
 from atom.compass.run import host_key
 from atom.model_engine.model_runner import ModelRunner, RapidServeModelRunner
@@ -37,6 +38,8 @@ class _Recording(StepRecording):
         save_stamps.install(os.environ[ENV])
         # Under `diag.GC_ENV` / `diag.ALLOC_ENV`, the worker logs its collections / its allocator counters' moves.
         diag.install(self, os.environ[ENV])
+        # Under `stack_sample.ENV`, each forward call's Python stacks are sampled every 4 ms (item 23).
+        stack_sample.install(self, os.environ[ENV])
         super().__init__(*args, **kwargs)
         # Read once at startup, so no forward pays for it.
         self.host_key = host_key(self.config)
