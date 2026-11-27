@@ -2316,8 +2316,10 @@ def launch_stall(runner: Any, view: Any, host: Any) -> float:
     Added to the step's device time where `replayed_stall` adds a replayed
     one, it holds the DP group's `all_reduce(MAX)`, as a real group's MoE
     collectives wait on a rank whose host was late issuing its kernels. It
-    draws nothing at random: a run's charges follow from its own forwards."""
-    from atom.compass.backends.step_labels import first_launch_key
+    draws nothing at random: a run's charges follow from its own forwards.
+    Stalls counted on `step_labels.FLYDSL_KEY` charge each new FlyDSL build
+    instead (`first_compiles`)."""
+    from atom.compass.backends.step_labels import FLYDSL_KEY, first_launch_key
 
     stalls = getattr(host, "stalls", None)
     if not stalls or view is None or view.dp_dummy or not view.prefill:
@@ -2326,12 +2328,39 @@ def launch_stall(runner: Any, view: Any, host: Any) -> float:
     got = stalls.get(path)
     if got is None:
         return 0.0
+    if got["key"] == FLYDSL_KEY:
+        return first_compiles(runner, view, got)
     seen = vars(runner).setdefault("_launched_shapes", set())
     key = (path, first_launch_key(view.requests))
     if key in seen:
         return 0.0
     seen.add(key)
     return got["first_s"]
+
+
+def first_compiles(runner: Any, view: Any, got: dict) -> float:
+    """What this rank's prefill forward `view` charges under a host entry's
+    `step_labels.FLYDSL_KEY` stalls `got`: each FlyDSL ``(family,
+    signature)`` it builds that this runner, one process, has not built yet
+    (`flydsl_signature.signatures` under the entry's ``selector``; the set
+    starts at what ATOM's start-up warmup builds, `flydsl_signature.warmed`,
+    with a seed file's builds, `flydsl_signature.SEED_ENV`, at each
+    deployment) costs its family's ``first_s``, and joins the set.
+    Each pipeline stage is its own runner, so each builds, and is charged,
+    its own. Nothing is drawn: aiter's choice decides which forwards build."""
+    from atom.compass.backends import flydsl_signature
+
+    selector = flydsl_signature.Selector.of_entry(got["selector"])
+    seen = vars(runner).get("_built_signatures")
+    if seen is None:
+        seen = set(flydsl_signature.warmed(selector))
+        if path := os.environ.get(flydsl_signature.SEED_ENV):
+            # The record's earlier points' builds (`flydsl_signature.seed`).
+            seen |= flydsl_signature.read_seed(path, selector)
+        vars(runner)["_built_signatures"] = seen
+    new = [x for x in flydsl_signature.signatures(selector, view.requests) if x not in seen]
+    seen.update(new)
+    return sum(got["first_s"][f] for f, _ in new)
 
 
 def _group_step_seconds(
