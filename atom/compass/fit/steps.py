@@ -28,7 +28,7 @@ the fit labels whose label keeps that kernel's recorded length.
 `COMPASS_FIT_ROW_PADDING=1` (decode `row_padding`), `COMPASS_FIT_PADDED=1`
 (decode `padded`, a graph replayed with pad rows), `COMPASS_FIT_DECODE_SHARED=1`
 (the decode rungs in one solve, context and graph_padding shared, the prefill
-vector in its form), `COMPASS_FIT_GATHER_ROWS=1`
+vector in its form; ``moe_tokens``, each rung also a `moe_tokens` coefficient), `COMPASS_FIT_GATHER_ROWS=1`
 (prefill `gather_rows`; ``pad``, its pad rows alone, `gather_pad_rows`),
 `COMPASS_FIT_MOE_IMBALANCE=1` (prefill
 `moe_imbalance`, over `COMPASS_FIT_MOE_MIN_SPREAD`, 0.2 by default),

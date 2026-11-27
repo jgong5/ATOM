@@ -159,9 +159,43 @@ def test_the_shared_decode_solve_shares_the_slopes_and_keeps_a_padded_cost_per_r
         _fit(tmp_path / "r" / "dp0.jsonl", steps, decode_shared=True, row_padding=True)
 
 
+def test_the_shared_decode_solve_carries_each_rung_s_moe_tokens_when_asked(tmp_path):
+    rng = np.random.default_rng(2)
+    moe = {8: 4e-4, 16: 2e-4}
+    steps = []
+    for i in range(240):
+        rung = (8, 16)[i % 2]
+        lo, hi = ROWS[rung]
+        width = hi if i % 5 == 0 else int(rng.integers(lo, hi + 1))
+        contexts = [int(rng.integers(1_000, 200_000)) for _ in range(width)]
+        view = _view(contexts, rung)
+        seconds = _price(view, _truth(rung, shared=True)) + moe[rung] * width
+        steps.append(([(1, c, True) for c in contexts], rung, seconds))
+    law = _fit(
+        tmp_path / "run" / "dp0.jsonl",
+        steps,
+        padded=True,
+        decode_shared="moe_tokens",
+        moe_routing=(64, 4),
+    )
+    for rung in (8, 16):
+        got = law["decode"][str(rung)]["coefficients"]
+        assert list(got) == ["step", "context", "graph_padding", "padded", "moe_tokens"]
+        assert got == pytest.approx(_truth(rung, shared=True) | {"moe_tokens": moe[rung]}, rel=1e-5)
+    assert law["moe_routing"] == {"experts": 64, "top_k": 4}
+    backend = StepLinearBackend(StepLinearLaw(law), 1)
+    for rows, rung, seconds in steps[:30]:
+        priced = backend.price(_view([r[1] for r in rows], rung)).seconds
+        assert priced == pytest.approx(seconds, rel=1e-5)
+    with pytest.raises(ValueError, match="moe_routing turns on"):
+        _fit(tmp_path / "m" / "dp0.jsonl", steps, decode_shared="moe_tokens")
+
+
 def test_the_switches_read_from_the_environment():
     got = env_options({"COMPASS_FIT_PADDED": "1", "COMPASS_FIT_DECODE_SHARED": "1"})
     assert got == {"padded": True, "decode_shared": True}
+    shared = env_options({"COMPASS_FIT_DECODE_SHARED": "moe_tokens"})
+    assert shared == {"decode_shared": "moe_tokens"}
     assert env_options({"COMPASS_FIT_PADDED": "0", "COMPASS_FIT_DECODE_SHARED": ""}) == {}
     for name in ("COMPASS_FIT_PADDED", "COMPASS_FIT_DECODE_SHARED"):
         with pytest.raises(ValueError, match=f"{name}=yes is not 0 or 1"):

@@ -229,7 +229,8 @@ the `shared` form's one solve, context and graph_padding slopes shared by every
 rung and an intercept (and under `padded` a `padded` coefficient) per rung,
 whatever the form, whose prefill vector it leaves as it is; like the shared
 form it adopts no MoE column and states no `moe_routing`, and refuses
-`row_padding` and `peer_tokens` (`DECODE_SHARED_ENV`); `gather_rows` and
+`row_padding` and `peer_tokens`, but at ``moe_tokens`` each rung carries a
+`moe_tokens` coefficient over the records' routing (`DECODE_SHARED_ENV`); `gather_rows` and
 `moe_imbalance` add the prefill columns of those names above `dp` 1, the vector
 stating `ranks` and `moe_imbalance`'s `min_spread`, `gather_rows` ``pad`` the
 column `gather_pad_rows` in its place, the gather's pad rows alone, and
@@ -436,7 +437,10 @@ PADDED_ENV = "COMPASS_FIT_PADDED"
 #: The decode solve of the `shared` form (context and graph_padding slopes
 #: shared by every rung, an intercept per rung, and with `PADDED_ENV` a
 #: `padded` coefficient per rung) under any form, the prefill vector keeping
-#: its form's columns: `--form shared` would also drop `history` from it.
+#: its form's columns: `--form shared` would also drop `history` from it. At
+#: ``moe_tokens`` each rung also carries a `moe_tokens` coefficient, the step's
+#: real MoE tokens (fitted 0 at a rung where they never vary), over the
+#: records' `moe_routing`, which it then needs.
 DECODE_SHARED_ENV = "COMPASS_FIT_DECODE_SHARED"
 #: Prefill `tail_peers` (`step_linear.tail_peers`): a rank's real-row peers at a
 #: step its group runs a finishing prompt's tail at.
@@ -748,7 +752,11 @@ def env_options(environ=None) -> dict:
         out["row_padding"] = True
     if _switch(env, PADDED_ENV):
         out["padded"] = True
-    if _switch(env, DECODE_SHARED_ENV):
+    if (shared := env.get(DECODE_SHARED_ENV)) == "moe_tokens":
+        out["decode_shared"] = "moe_tokens"
+    elif shared not in (None, "", "0", "1"):
+        raise ValueError(f"{DECODE_SHARED_ENV}={shared} is not 0 or 1 (or moe_tokens)")
+    elif _switch(env, DECODE_SHARED_ENV):
         out["decode_shared"] = True
     if (gather := env.get(GATHER_ROWS_ENV)) == "pad":
         out["gather_rows"] = "pad"
@@ -2936,9 +2944,16 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
 
     form, dp = _options(options)
     # the shared decode solve (`DECODE_SHARED_ENV`) has no MoE column, as the
-    # shared form's: it reads no routing, and the law states none
-    decode_shared = not draft and bool((options or {}).get("decode_shared"))
-    routing = None if decode_shared else _routing(options)
+    # shared form's: it reads no routing, and the law states none; at
+    # ``moe_tokens`` it carries each rung's, over the records' routing
+    decode_shared = not draft and (options or {}).get("decode_shared") or False
+    shared_moe = decode_shared == "moe_tokens"
+    if shared_moe and not (options or {}).get("moe_routing"):
+        raise ValueError(
+            "the shared decode solve's moe_tokens reads each step's MoE tokens, "
+            "which the records' moe_routing turns on"
+        )
+    routing = _routing(options) if shared_moe or not decode_shared else None
     serial = _serial(samples, options)
     buckets = _buckets(options)
     eager = not draft and _eager_dummies(samples, options)
@@ -3024,7 +3039,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     pad = ["padded"] * bool(cols["padded"])
     if shared:
         names = ["context", "graph_padding"] + [f"step@{k}" for k in rungs]
-        solves.append((None, names + [f"padded@{k}" for k in rungs if pad]))
+        names += [f"padded@{k}" for k in rungs if pad]
+        solves.append((None, names + [f"moe_tokens@{k}" for k in rungs if shared_moe]))
     else:
         base = list(DECODE) + ["row_padding"] * cols["row_padding"] + pad
         solves += [(k, base) for k in rungs]
@@ -3049,6 +3065,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                     *r[2][1:3],
                     *(r[1] == k for k in rungs),
                     *(r[2][3] * (r[1] == k) for k in rungs if pad),
+                    *(r[6] * (r[1] == k) for k in rungs if shared_moe),
                 ),
             )
         elif key == "prefill" and keep_tail:
@@ -3106,9 +3123,15 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             mine = np.array([r[1] == k for r in members])
             coef = solved["coef"]
             if key is None:
-                at = rungs.index(k)
-                coef = (coef[2 + at], *coef[:2], *([coef[2 + len(rungs) + at]] if pad else []))
-            features = names if key else (*DECODE, *pad)
+                at, n = rungs.index(k), len(rungs)
+                whole = coef
+                coef = (whole[2 + at], *whole[:2])
+                if pad:
+                    coef += (whole[2 + n + at],)
+                if shared_moe:
+                    coef += (whole[2 + n * (1 + len(pad)) + at],)
+            moe = ["moe_tokens"] * shared_moe
+            features = names if key else (*DECODE, *pad, *moe)
             coefficients = dict(zip(features, map(float, coef)))
             priced = {"coefficients": coefficients}
             if rowmod_k:
