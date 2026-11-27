@@ -2344,7 +2344,8 @@ def first_compiles(runner: Any, view: Any, got: dict) -> float:
     signature)`` it builds that this runner, one process, has not built yet
     (`flydsl_signature.signatures` under the entry's ``selector``; the set
     starts at what ATOM's start-up warmup builds, `flydsl_signature.warmed`,
-    at each deployment) costs its family's ``first_s``, and joins the set.
+    with a seed file's builds, `flydsl_signature.SEED_ENV`, at each
+    deployment) costs its family's ``first_s``, and joins the set.
     Each pipeline stage is its own runner, so each builds, and is charged,
     its own. Nothing is drawn: aiter's choice decides which forwards build."""
     from atom.compass.backends import flydsl_signature
@@ -2352,7 +2353,11 @@ def first_compiles(runner: Any, view: Any, got: dict) -> float:
     selector = flydsl_signature.Selector.of_entry(got["selector"])
     seen = vars(runner).get("_built_signatures")
     if seen is None:
-        seen = vars(runner)["_built_signatures"] = set(flydsl_signature.warmed(selector))
+        seen = set(flydsl_signature.warmed(selector))
+        if path := os.environ.get(flydsl_signature.SEED_ENV):
+            # The record's earlier points' builds (`flydsl_signature.seed`).
+            seen |= flydsl_signature.read_seed(path, selector)
+        vars(runner)["_built_signatures"] = seen
     new = [x for x in flydsl_signature.signatures(selector, view.requests) if x not in seen]
     seen.update(new)
     return sum(got["first_s"][f] for f, _ in new)

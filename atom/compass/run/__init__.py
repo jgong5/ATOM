@@ -818,14 +818,17 @@ def _check_host(path, host: dict) -> None:
             f"asks for {want}; refit them under {KEY_ENV}={want} or unset it "
             f"(keys: {FIRST_LAUNCH_KEYS})"
         )
-    if FLYDSL_KEY in keys:
-        from atom.compass.backends.flydsl_signature import Selector
+    from atom.compass.backends.flydsl_signature import SEED_ENV, Selector, read_seed
 
+    if FLYDSL_KEY in keys:
         for v in stalls.values():
             try:
                 Selector.of_entry(v["selector"]).check()
+                if seed := os.environ.get(SEED_ENV):
+                    read_seed(seed, Selector.of_entry(v["selector"]))
             except ValueError as e:
                 raise ValueError(f"{path}: host's {STALLS}: {e}") from None
+
     if INGRESS in host:
         check_ingress(host[INGRESS], f"{path}: host's {INGRESS}")
     hops = host.get("hops", {})

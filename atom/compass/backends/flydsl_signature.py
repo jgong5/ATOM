@@ -27,7 +27,10 @@ eager): every forward the replay below names compiles in every stage process, an
 
 ATOM's start-up warmup (`ModelRunner._warmup_model`), which a simulated runner skips, runs the router GEMM at its
 token count (`Selector.warm_tokens`) before any request, and no index scorer (it runs before the KV cache exists):
-`warmed` is the set a server's first forward finds built. Other FlyDSL families (the sparse attention prefill's tiles,
+`warmed` is the set a server's first forward finds built. A simulated point that a record ran after other points (its
+pre-warm, earlier graded points) found more built: a seed file (`SEED_ENV`, `seed`) states what those points' forwards
+built, by this selection over the record's own forwards before the point's first send, and a run starts from it.
+Other FlyDSL families (the sparse attention prefill's tiles,
 the MXFP4 MoE's stage kernels at 512 tokens and up, the per-row top-k) also compile at first use, mostly in a point's
 pre-warm; they are not named here, so a run does not charge them.
 """
@@ -49,6 +52,10 @@ FAMILIES = ("a16w16", "index_score_prefill")
 #: The variable whose value the real P's env leaves unset (the recipe's p_env.sh unsets it, so aiter merges its
 #: per-model bf16 CSVs); a process that sets it reads another table, which `Selector.check` refuses.
 BF16_CONFIG_ENV = "AITER_CONFIG_GEMM_BF16"
+#: The variable naming a seed file (`seed`): the builds a simulated P's processes start with, besides `warmed`.
+SEED_ENV = "COMPASS_FIRST_COMPILE_SEED"
+#: A seed file's format.
+SEED_VERSION = 1
 #: The CU count of each stated device arch, from its datasheet (MI355X: 256 compute units), which aiter's tuned rows
 #: for it name (``gfx950,256,...``).
 DATASHEET_CUS = {"gfx950": 256}
@@ -250,3 +257,96 @@ def warmed(selector: Selector) -> frozenset[tuple[str, str]]:
     """What ATOM's start-up warmup built before a server's first forward: the router GEMM at its token count."""
     a = router_signature(selector, selector.warm_tokens)
     return frozenset() if a is None else frozenset({("a16w16", a)})
+
+
+def seed(selector: Selector, lines: Iterable[dict], before_ns: int) -> frozenset[tuple[str, str]]:
+    """What a P stage process had built when a point starting at `before_ns` (its first send, on the record's
+    clock) began: `warmed`, then every build of the record's own prefill forwards (`lines`, its first stage's step
+    record, in order, no dummy runs) that entered before it."""
+    from atom.compass.backends.shape import RequestShape
+
+    built = set(warmed(selector))
+    for s in lines:
+        rows = s.get("rows") or ()
+        if s.get("is_dummy_run") or s["t_enter_ns"] >= before_ns or all(r[2] for r in rows):
+            continue
+        built.update(signatures(selector, [RequestShape(q, c, bool(d)) for q, c, d in rows]))
+    return frozenset(built)
+
+
+def seed_document(selector: Selector, built: Iterable, record: str, point: str, before: list[str]) -> dict:
+    """A seed file's content: its format, the selector it was selected under, the record and the point it seeds,
+    the points before it whose forwards built it, and the builds, sorted."""
+    return {
+        "version": SEED_VERSION,
+        "selector": selector.as_entry(),
+        "record": str(record),
+        "point": point,
+        "before": list(before),
+        "built": sorted([list(x) for x in built]),
+    }
+
+
+def read_seed(path: str, selector: Selector) -> frozenset[tuple[str, str]]:
+    """The builds the seed file at `path` states; refused unless it is one, selected under `selector`."""
+    try:
+        doc = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{SEED_ENV}={path}: not a readable seed file: {e}") from None
+    if not isinstance(doc, dict) or doc.get("version") != SEED_VERSION or not isinstance(doc.get("built"), list):
+        raise ValueError(f"{SEED_ENV}={path}: not a version {SEED_VERSION} seed file")
+    if Selector.of_entry(doc.get("selector")) != selector:
+        raise ValueError(
+            f"{SEED_ENV}={path}: selected under {doc.get('selector')}, and the host entry's first compiles under "
+            f"{selector.as_entry()}; build the seed under the entry's selector"
+        )
+    out = set()
+    for x in doc["built"]:
+        if not (isinstance(x, list) and len(x) == 2 and x[0] in FAMILIES and isinstance(x[1], str)):
+            raise ValueError(f"{SEED_ENV}={path}: {x!r} is not a (family, signature) of {FAMILIES}")
+        out.add((x[0], x[1]))
+    return frozenset(out)
+
+
+def main(argv=None) -> int:
+    """``python -m atom.compass.backends.flydsl_signature seed RUN_DIR POINT --out FILE``: the seed of the record
+    run RUN_DIR (cal.sh's: RUN_DIR/real/prefill and RUN_DIR/<point>/artifacts/profile_export_raw.jsonl.gz) for its
+    point POINT, from every point that sent before it."""
+    import argparse
+    import gzip
+
+    from atom.compass.backends.json_file import read_jsonl
+
+    ap = argparse.ArgumentParser(prog="flydsl_signature")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sp = sub.add_parser("seed")
+    sp.add_argument("run_dir")
+    sp.add_argument("point")
+    sp.add_argument("--out", required=True)
+    a = ap.parse_args(argv)
+    run = Path(a.run_dir)
+    first = {}
+    for d in sorted(run.iterdir()):
+        f = d / "artifacts" / "profile_export_raw.jsonl.gz"
+        if not f.is_file():
+            continue
+        with gzip.open(f, "rt") as fh:
+            sends = [x["start_perf_ns"] for x in map(json.loads, fh) if x.get("start_perf_ns")]
+        if sends:
+            first[d.name] = min(sends)
+    if a.point not in first:
+        raise SystemExit(f"{run}: no point {a.point} with sends (points: {sorted(first)})")
+    before = sorted((p for p in first if first[p] < first[a.point]), key=first.get)
+    record = run / "real" / "prefill"
+    selector = of_records([record])
+    lines = read_jsonl(record / "steps" / "dp0.jsonl")
+    built = seed(selector, lines, first[a.point])
+    doc = seed_document(selector, built, str(record), a.point, before)
+    Path(a.out).write_text(json.dumps(doc, indent=1) + "\n")
+    extra = len(built - warmed(selector))
+    print(f"seed {a.out}: {len(built)} builds ({extra} past the warmup) before {a.point}, from {before}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

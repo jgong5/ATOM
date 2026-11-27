@@ -304,3 +304,54 @@ def test_a_runner_charges_each_new_build_once(fake):
     # The pow2 key's runs are untouched by it.
     pow2 = HostDeviceRecurrence({}, (), lambda: 0.0, stalls={"replay": {"first_s": 0.3, "key": step_labels.FIRST_LAUNCH_KEY}})
     assert overrides.launch_stall(SimpleNamespace(), _view(), pow2) == 0.3
+
+
+# ---- the seed: a point's history ---------------------------------------------------------------------------------
+
+
+def _entered(i, q, c):
+    return {"step": i, "is_dummy_run": False, "t_enter_ns": i * 10**9, "rows": [[q, c, False]]}
+
+
+def test_a_seed_is_what_the_record_built_before_the_point(fake, tmp_path, monkeypatch):
+    lines = [_entered(0, 50, 5000), _entered(1, 250, 25000), _entered(2, 450, 45000)]
+    # Before the point at 1.5 s: lines 0 and 1, and the warmup.
+    built = fs.seed(SEL, lines, int(1.5e9))
+    assert built == {("a16w16", "r81"), ("a16w16", "r0"), ("index_score_prefill", "i0"), ("a16w16", "r2"), ("index_score_prefill", "i2")}
+    doc = fs.seed_document(SEL, built, "rec", "c1:900", ["c8:300"])
+    f = tmp_path / "seed.json"
+    f.write_text(json.dumps(doc))
+    assert fs.read_seed(str(f), SEL) == built
+    other = fs.Selector(**{**SEL.as_entry(), "router": (128, 6144), "warm_tokens": 4096})
+    with pytest.raises(ValueError, match="selected under"):
+        fs.read_seed(str(f), other)
+    f.write_text(json.dumps({**doc, "built": [["moe", "x"]]}))
+    with pytest.raises(ValueError, match="family"):
+        fs.read_seed(str(f), SEL)
+    f.write_text("{")
+    with pytest.raises(ValueError, match="readable"):
+        fs.read_seed(str(f), SEL)
+
+
+def test_a_seeded_runner_starts_from_the_seed(fake, tmp_path, monkeypatch):
+    f = tmp_path / "seed.json"
+    f.write_text(json.dumps(fs.seed_document(SEL, {("a16w16", "r0"), ("index_score_prefill", "i0")}, "rec", "p", [])))
+    monkeypatch.setenv(fs.SEED_ENV, str(f))
+    # r0 / i0 seeded: the first view charges nothing, the rest as unseeded.
+    assert _charges(SimpleNamespace()) == [0.0, 0.0, 0.07, 0.25, 0.0, 0.0, 0.0, 0.32]
+    monkeypatch.delenv(fs.SEED_ENV)
+    assert _charges(SimpleNamespace())[0] == 0.32
+
+
+def test_a_run_file_refuses_a_seed_from_another_selector(tmp_path, monkeypatch):
+    laws = {"prefill": {"W_launch": [1e-3, 0, 0]}}
+    monkeypatch.setattr(fs.Selector, "check", lambda self: None)
+    monkeypatch.delenv(step_labels.KEY_ENV, raising=False)
+    f = tmp_path / "seed.json"
+    f.write_text(json.dumps(fs.seed_document(SEL, set(), "rec", "p", [])))
+    monkeypatch.setenv(fs.SEED_ENV, str(f))
+    compass_run._check_host("run.json", {"laws": laws, STALLS: ENTRY})
+    other = fs.Selector(**{**SEL.as_entry(), "router": (128, 6144), "cu_num": 304})
+    f.write_text(json.dumps(fs.seed_document(other, set(), "rec", "p", [])))
+    with pytest.raises(ValueError, match="selected under"):
+        compass_run._check_host("run.json", {"laws": laws, STALLS: ENTRY})
