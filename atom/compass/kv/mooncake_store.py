@@ -790,7 +790,8 @@ class StoreShell:
                 "price the copies on the stream; set one"
             )
         self._stage_terms = stage_stream.check_terms(entry)
-        pp = int(getattr(config.parallel_config, "pipeline_parallel_size", 1) or 1)
+        # ATOM keeps the stage count on the config itself ().
+        pp = int(getattr(config, "pipeline_parallel_size", 1) or 1)
         if self._world % pp:
             raise ValueError(f"world {self._world} is no multiple of {pp} stages")
         self._per_stage = self._world // pp
@@ -876,6 +877,10 @@ class StoreShell:
         note's margin ago; finish each copy ended, in end order."""
         now = self._rt.read_clock()
         for note in stage_stream.drain():
+            if not 0 < note.pp_rank < len(self._timelines):
+                raise ValueError(
+                    f"a note from pipeline stage {note.pp_rank}, of {len(self._timelines)}"
+                )
             timeline = self._timelines[note.pp_rank]
             if note.window is not None:
                 timeline.add(*note.window)
