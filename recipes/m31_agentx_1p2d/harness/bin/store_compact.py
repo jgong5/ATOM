@@ -11,7 +11,8 @@ share of the need (its free less R, in proportion, plus M over the nodes): `remo
 as transparent huge pages bound to the node and frees it, so the kernel builds the 2 MiB blocks the owners pin next
 (compact_huge_pages.py's mechanism, store.sh's pass). Each reports its huge GiB every 5 s; once the sum of each node's
 huge GiB plus its rate to the cap S (default 420) can no longer reach the need, all stop and it refuses (exit 4); all
-stop at S. Exit 0 otherwise: agx_run.sh then probes again (no drop) and plans from those.
+stop at S. Exit 0 otherwise: agx_run.sh then probes again (no drop) and plans from those. --dry: the decision and
+the targets only.
 
   store_compact.py remote NODE GIB [CAP_S]
 On a host: bind to NUMA node NODE (CPUs and MPOL_BIND), fault GIB GiB under MADV_HUGEPAGE in 1 GiB steps, printing
@@ -146,6 +147,9 @@ def drive(a) -> int:
         say(f"REFUSE: free less the reserve, {sum(room.values()):.0f} GiB, cannot hold {need + a.margin_gib:.0f} even compacted"); return 4
     total = sum(room.values())
     target = {k: min(v, v / total * (need + a.margin_gib) + a.margin_gib / len(room)) for k, v in room.items()}
+    if a.dry:
+        say("dry run: would compact " + ", ".join(f"{h}/{n} {g:.0f} GiB" for (h, n), g in sorted(target.items())) + f", all at once, cap {a.cap_s:.0f} s")
+        return 0
     procs, got, rate = {}, {k: 0.0 for k in target}, {k: 0.0 for k in target}
     lock = threading.Lock()
     began = time.monotonic()
@@ -203,6 +207,7 @@ def main() -> int:
     d.add_argument("--pool-gib", type=float, required=True); d.add_argument("--pools", type=int, default=4)
     d.add_argument("--reserve-gib", type=float, default=128); d.add_argument("--margin-gib", type=float, default=64)
     d.add_argument("--cap-s", type=float, default=420)
+    d.add_argument("--dry", action="store_true", help="the decision and the targets only; nothing is compacted")
     d.add_argument("--harness", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     a = ap.parse_args()
     return remote(a.node, a.gib, a.cap_s) if a.mode == "remote" else drive(a)

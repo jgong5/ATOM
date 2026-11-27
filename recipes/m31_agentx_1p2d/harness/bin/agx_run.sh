@@ -262,6 +262,13 @@ if [[ "${AGX_STORE_COMPACT:-0}" == 1 && -n "${AGX_STORE_POOL_GIB:-}" ]]; then
   cargs=()
   for i in "${!HOSTS[@]}"; do cargs+=(--probe "${HOSTS[i]}=${RUN}/probe-${NODE_SHORT[i]}.json"); done
   npools=1; [[ "${STORE_POOLS}" == per_nic ]] && npools=4
+  if [[ "${DRY_RUN}" == 1 ]]; then
+    python3 "${H}/bin/store_compact.py" drive "${cargs[@]}" --pool-gib "${AGX_STORE_POOL_GIB}" --pools "${npools}" \
+      --cap-s "${AGX_STORE_COMPACT_S:-420}" --harness "${H}" --dry 2>&1 | tee "${RUN}/store_compact.log"
+    drc=${PIPESTATUS[0]}
+    say "dry run: the compaction decided only (rc ${drc}); at the grant the plan reads the compacted probes; nothing started"
+    exit "${drc}"
+  fi
   python3 "${H}/bin/store_compact.py" drive "${cargs[@]}" --pool-gib "${AGX_STORE_POOL_GIB}" --pools "${npools}" \
     --cap-s "${AGX_STORE_COMPACT_S:-420}" --harness "${H}" 2>&1 | tee "${RUN}/store_compact.log"
   [[ ${PIPESTATUS[0]} == 0 ]] || { say "store plan refused: compaction cannot reach ${npools} x ${AGX_STORE_POOL_GIB} GiB (store_compact.log)"; exit 4; }
