@@ -3524,7 +3524,9 @@ def _stamp_intake(out: _LineFile, now_ns=None) -> None:
             stamp(kind, start, size(got), cpu)
             return got
 
-        return timed
+        # A simulated frontend's executor sorts its jobs by qualified name
+        # (`compass_loop.classify`): the wrapped call keeps the call's.
+        return functools.wraps(call)(timed) if sim else timed
 
     read, handle = Request.body, Starlette.__call__
 
