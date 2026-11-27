@@ -3688,6 +3688,12 @@ def _write_whole(path: Path, text: str) -> None:
     part.replace(path)
 
 
+#: The engine hand-in section that notes each Store load past its lease that
+#: asked the master under COMPASS_STORE_PAST_LEASE_GET=1 (served or failed, not a
+#: refusal); `atom.compass.kv.mooncake_store.PAST_LEASE_GETS`.
+PAST_LEASE_GETS = "past_lease_gets"
+
+
 def _hand_in(
     run: dict, lp: str, reasons: list, client_run: int | None = None, **sections
 ) -> None:
@@ -3712,6 +3718,10 @@ def _hand_in(
         sampler.write(out, lp)
     if diagnostics := getattr(clock.installed(), "diagnostics", 0):
         sections = {"diagnostics": diagnostics, **sections}
+    # COMPASS_STORE_PAST_LEASE_GET=1: the loads past their lease that asked the
+    # master (`mooncake_store.StoreShell._past_lease_get`), only when there are.
+    if notes := getattr(clock.installed(), PAST_LEASE_GETS, None):
+        sections = {**sections, PAST_LEASE_GETS: list(notes)}
     _write_whole(
         out / LP_FILE.format(lp), json.dumps({"refusals": reasons, **sections})
     )

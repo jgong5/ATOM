@@ -214,6 +214,10 @@ class StreamCopies:
         self._order = itertools.count()
         self._tail = [-math.inf] * len(workers)
         self._done: list = []
+        # Called with each copy as a worker takes it, its `start` set
+        # (`StoreShell._stage_started`, COMPASS_STORE_PAST_LEASE_GET=1); None:
+        # nothing is called.
+        self.on_start = None
 
     def __bool__(self) -> bool:
         return bool(self._events) or any(self._queues.values())
@@ -230,6 +234,8 @@ class StreamCopies:
             copy = queue.popleft()
             copy.slot, copy.start = slot, max(copy.handoff, free[slot])
             busy[slot] = True
+            if self.on_start is not None:
+                self.on_start(copy)
             if not copy.steps:  # nothing to copy: ends where it starts
                 self._end(copy, copy.start)
                 continue
