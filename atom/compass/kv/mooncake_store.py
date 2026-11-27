@@ -65,6 +65,16 @@ keeps every stage's ranks, and a later stage's queue lives in its own
 process. Without the three fields the run is refused
 (`mooncake_store_server.stream_terms`); unset, nothing changes.
 
+``COMPASS_STORE_STAGE_STREAM=1`` prices each copy on its own stage's forward
+stream instead (`atom.compass.kv.stage_stream`): a copy's windows on the
+entry's ``stage_stream`` floors, each kernel after the forwards its stage's
+host queued ahead of the running one, a save's first pack after its producer,
+every kernel after the copies queued before it on the rank's stream; a load
+fails at the window its reply did not find. Rank `k` of a later stage takes
+its copies at that stage's hand-off of the metadata, on that stage's forwards,
+as the stage reports both on its ``kv_status`` channel; a save's put is sent
+at its end. The two stream switches refuse each other.
+
 Under a pipelined prefill the writer ranks are every stage's (``world`` =
 stages x TP, ATOM's `pp_aware_rank_and_world`), all kept by the head stage's
 shell, the one that schedules: a request's lookup asks every rank's keys, a
@@ -92,6 +102,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 from types import SimpleNamespace
 
+from atom.compass.kv import stage_stream
 from atom.compass.kv.connector import SimulatedKVConnector
 
 logger = logging.getLogger(__name__)
@@ -477,6 +488,9 @@ class StoreShell:
             connector.DEVICE_WATCHERS.add(self)
             stream = (self._stream_windows, self._stream_backlog)
         self._lanes = Lanes(rt, self._ranks, terms, ENTRY, stream)
+        self._stage = None
+        if stage_stream.enabled():
+            self._init_stage_stream(config, entry, stream is not None)
         self._tp = KVOutputAggregator(world_size=self._world)
         self._held = None  # what the ranks reported at the previous call
         self._socks: dict = {}  # channel -> its DEALER
@@ -725,7 +739,11 @@ class StoreShell:
         """The head stage's forward returned: its launch and device run,
         `window` (`HostDeviceRecurrence.window`), join its queue. No copy
         starts before now, so the forwards launched before this one's start
-        are dropped."""
+        are dropped. Under ``COMPASS_STORE_STAGE_STREAM=1`` it joins the head
+        stage's timeline (`stage_stream.StageTimeline`)."""
+        if window is not None and getattr(self, "_stage", None) is not None:
+            self._timelines[0].add(*window)
+            return
         if window is not None:
             self._device.add(*window)
             self._device.forget_before(window[0])
@@ -756,6 +774,170 @@ class StoreShell:
             any(key not in present for key in keys[i : i + size])
             for i in range(0, len(keys), size)
         )
+
+    # -- COMPASS_STORE_STAGE_STREAM=1 -----------------------------------------
+
+    def _init_stage_stream(self, config, entry: dict, on_stream: bool) -> None:
+        """Each rank's copies on its stage's stream (`stage_stream`): the
+        entry's ``stage_stream`` floors, a timeline a stage (the head's from
+        its own forwards, a later stage's from its notes), the ranks'
+        workers."""
+        from atom.compass.kv import connector
+
+        if on_stream:
+            raise ValueError(
+                "COMPASS_STORE_ON_STREAM=1 and COMPASS_STORE_STAGE_STREAM=1 each "
+                "price the copies on the stream; set one"
+            )
+        self._stage_terms = stage_stream.check_terms(entry)
+        pp = int(getattr(config.parallel_config, "pipeline_parallel_size", 1) or 1)
+        if self._world % pp:
+            raise ValueError(f"world {self._world} is no multiple of {pp} stages")
+        self._per_stage = self._world // pp
+        self._timelines = [stage_stream.StageTimeline() for _ in range(pp)]
+        workers = [{"load": r.load_workers, "save": r.save_workers} for r in self._ranks]
+        self._stage = stage_stream.StreamCopies(
+            workers,
+            [self._timelines[k // self._per_stage] for k in range(self._world)],
+            self._stage_terms["share"],
+        )
+        self._stage_seq = itertools.count()
+        self._stage_pending: dict = {}  # seq -> {stage: [(rank, kind, req)]}
+        connector.DEVICE_WATCHERS.add(self)
+
+    def _stage_meta(self, meta) -> None:
+        """Number `meta` when it holds Store work; queue the head stage's
+        ranks' copies now, and hold a later stage's for its hand-off."""
+        work = [
+            (kind, req)
+            for req in meta.requests
+            for kind, spec in (("load", req.load_spec), ("save", req.save_spec))
+            if spec is not None
+        ]
+        if not work:
+            return
+        seq = next(self._stage_seq)
+        meta.compass_stage_seq = seq
+        now = self._rt.read_clock()
+        for k, rank in enumerate(self._ranks):
+            stage = k // self._per_stage
+            for kind, req in work:
+                if not (rank._do_load if kind == "load" else rank._do_save):
+                    continue
+                if stage == 0:
+                    self._stage_queue(k, kind, req, now)
+                else:
+                    held = self._stage_pending.setdefault(seq, {})
+                    held.setdefault(stage, []).append((k, kind, req))
+
+    def _stage_queue(self, k: int, kind: str, req, t: float) -> None:
+        """Queue rank `k`'s copy of `req`, handed over at `t`, its steps from
+        the request's last reply (`stage_stream.load_steps`, `save_steps`)."""
+        from atom.kv_transfer.offload.mooncake_store.keys import chunk_keys
+
+        first, end = self._chunks(kind, req)
+        n = end - first
+        deadline, present = self._leases.get(str(req.req_id), (-math.inf, {}))
+        keys = (
+            chunk_keys(self._namespace, k, self._world, req.chunk_hashes, first, end)
+            if n
+            else []
+        )
+        terms = self._stage_terms
+        if kind == "load":
+            size = terms["load_window"][k]
+            fails = next(
+                (
+                    w
+                    for w, i in enumerate(range(0, n, size))
+                    if any(key not in present for key in keys[i : i + size])
+                ),
+                None,
+            )
+            steps = stage_stream.load_steps(terms["load"][k], size, n, fails) if n else []
+        else:
+            size = terms["save_window"][k]
+            # ATOM's worker takes a save's windows highest first.
+            missing = [
+                sum(key not in present for key in keys[max(0, i - size) : i])
+                for i in range(n, 0, -size)
+            ]
+            steps = stage_stream.save_steps(terms["save"][k], missing) if n else []
+        lease = {"deadline": deadline, "present": present}
+        self._stage.queue(
+            stage_stream.Copy(
+                k, kind, req, t, steps, n, producer=kind == "save", extra=lease
+            )
+        )
+
+    def _stage_run_due(self) -> None:
+        """Take the later stages' notes: their forwards join their timelines,
+        their hand-offs queue their ranks' copies; decide every step due a
+        note's margin ago; finish each copy ended, in end order."""
+        now = self._rt.read_clock()
+        for note in stage_stream.drain():
+            timeline = self._timelines[note.pp_rank]
+            if note.window is not None:
+                timeline.add(*note.window)
+            if note.seq is not None:
+                held = self._stage_pending.get(note.seq, {})
+                for k, kind, req in held.pop(note.pp_rank, ()):
+                    self._stage_queue(k, kind, req, note.t)
+                if not held:
+                    self._stage_pending.pop(note.seq, None)
+        self._stage.advance(now - stage_stream.NOTE_MARGIN_S)
+        for timeline in self._timelines:
+            timeline.forget_before(now - 600.0)
+        for copy in self._stage.done():
+            self._stage_finish(copy)
+
+    def _stage_finish(self, copy) -> None:
+        """Run `copy` as its rank's worker runs it at its end: a save's put
+        goes to LP mooncake_store now, with its start and end; a load reads
+        its reply's answer, refused by name when it started past its lease."""
+        from atom.kv_transfer.offload.mooncake_store.keys import (
+            chunk_group_ids,
+            chunk_keys,
+        )
+
+        k, req, rank = copy.rank, copy.req, self._ranks[copy.rank]
+        logger.info(
+            "compass: %s %s of %s, %d chunks: queued at %r, from %r to %r, %r s "
+            "on the stream, rank %d",
+            ENTRY,
+            copy.kind,
+            req.req_id,
+            copy.chunks,
+            copy.handoff,
+            copy.start,
+            copy.end,
+            copy.waited,
+            k,
+        )
+        first, end = self._chunks(copy.kind, req)
+        if copy.kind == "save":
+            if end > first:
+                hashes = req.chunk_hashes
+                keys = chunk_keys(self._namespace, k, self._world, hashes, first, end)
+                groups = chunk_group_ids(self._namespace, hashes, first, end)
+                self._send(self._xfer, ("put", keys, groups, copy.start, copy.end))
+                self.counts["saves"] += k == 0
+            rank._guard("save", rank._do_save_req, req)
+            return
+        lease = copy.extra
+        if copy.start > lease["deadline"]:
+            self._past_lease(req, k, copy.start, lease["deadline"])
+        if k == 0 and end > first:
+            keys = chunk_keys(self._namespace, k, self._world, req.chunk_hashes, first, end)
+            self.counts["loads"] += 1
+            self.counts["foreign_loads"] += any(
+                lease["present"].get(key, self._me) != self._me for key in keys
+            )
+        self._client.answer = lease["present"]
+        try:
+            rank._guard("load", rank._do_load_req, req)
+        finally:
+            self._client.answer = {}
 
     def _chunks(self, kind: str, req) -> tuple[int, int]:
         """The chunks ``[first, end)`` ATOM's worker copies for `req`."""
@@ -799,6 +981,9 @@ class StoreShell:
         worker runs it, in end order: a load over its last reply's answer."""
         from atom.kv_transfer.offload.mooncake_store.keys import chunk_keys
 
+        if self._stage is not None:
+            self._stage_run_due()
+            return
         for k, kind, req, lease in self._lanes.due():
             rank = self._ranks[k]
             if kind == "save":
@@ -848,6 +1033,9 @@ class StoreShell:
             return ConnectorMetadata()
         meta = self._inner.build_connector_meta()
         self._run_due()
+        if self._stage is not None:
+            self._stage_meta(meta)
+            return meta
         for k, rank in enumerate(self._ranks):
             for req in meta.requests:
                 if req.load_spec is not None and rank._do_load:
@@ -877,6 +1065,8 @@ class StoreShell:
         self._flush()
         held = self._held is not None and not self._held.is_empty()
         pending = bool(self._lanes) or held or bool(self._offered)
+        if self._stage is not None:
+            pending = pending or bool(self._stage) or bool(self._stage_pending)
         return pending or self._inner.has_pending_work()
 
     def offload_statistics(self) -> dict:

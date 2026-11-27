@@ -105,6 +105,10 @@ CLIENT_RUN_FIELDS = ("clear_between_client_runs", "capacity_by_client_run")
 #: Under the switch they price the copies in place of ``store_s`` and
 #: ``load_s``, whose fits hold the record's mean wait.
 STREAM_FIELDS = ("store_floor_s", "load_floor_s", "stream_wait")
+#: An optional field only a run under ``COMPASS_STORE_STAGE_STREAM=1`` reads
+#: (`atom.compass.kv.stage_stream.check_terms`): each rank's copy floors, its
+#: windows' chunks and the share of the running forward each kind waits.
+STAGE_FIELD = "stage_stream"
 #: The entry's ``[fixed, per item]`` laws.
 LAWS = (*TERMS, "store_floor_s", "load_floor_s")
 #: The entry's fields a pipelined prefill's writer ranks may each state apart:
@@ -220,7 +224,7 @@ def check_entry(entry) -> argparse.Namespace:
             f"the run file's {ENTRY} entry lacks {', '.join(missing)}"
         )
     if extra := sorted(
-        entry.keys() - need - {"fit", *CLIENT_RUN_FIELDS, *STREAM_FIELDS}
+        entry.keys() - need - {"fit", *CLIENT_RUN_FIELDS, *STREAM_FIELDS, STAGE_FIELD}
     ):
         raise MooncakeStoreRefusal(
             f"the run file's {ENTRY} entry has unknown {', '.join(extra)}"

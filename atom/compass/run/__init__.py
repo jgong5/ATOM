@@ -3934,6 +3934,9 @@ def engine_loop(engine_core):
             from atom.compass.runner import pp_send
 
             pp_send.install(engine_core, _machine(run))
+            from atom.compass.kv import stage_stream
+
+            stage_stream.install(engine_core)  # COMPASS_STORE_STAGE_STREAM=1
         if run is not None and os.environ.get(QUEUE_ENV) == "1":
             _stamp_arrivals(engine_core)
         if run is not None and STEP_GRID in run:
