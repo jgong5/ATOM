@@ -75,6 +75,19 @@ its copies at that stage's hand-off of the metadata, on that stage's forwards,
 as the stage reports both on its ``kv_status`` channel; a save's put is sent
 at its end. The two stream switches refuse each other.
 
+``COMPASS_STORE_DRAFT_KEYS=1`` keeps the draft objects of
+``ATOM_MOONCAKE_STORE_DRAFT_WINDOW`` in the Store as ATOM's worker does
+(`kv_store.worker._save_draft_chunks`): a query and a renewal also ask the
+draft keys `_StoreLookup.lookup` and ``renew`` ask (the draft ranks' keys of
+the prompt's read window, `_draft_range`), so the master's reply answers them
+and `_gate_draft_rows` cuts a hit only where a draft object is missing; a
+draft rank's save also puts the draft objects of its request's
+``draft_chunks`` inside its chunks, each in a group of its own at the entry's
+``draft_chunk_bytes`` (`mooncake_store_server.DRAFT_FIELD`). Unset, the shell
+asks and puts the target ranks' keys only, so every hit reaching the read
+window is cut back to its first chunk, d0. Refused without a draft window or
+without the entry's field.
+
 Under a pipelined prefill the writer ranks are every stage's (``world`` =
 stages x TP, ATOM's `pp_aware_rank_and_world`), all kept by the head stage's
 shell, the one that schedules: a request's lookup asks every rank's keys, a
@@ -397,6 +410,10 @@ class StoreShell:
     """ATOM's `mooncake_store` scheduler half, its Store calls on LP
     ``mooncake_store`` and its ranks' copies on the step loop."""
 
+    #: The draft ranks whose draft objects the shell asks and puts under
+    #: ``COMPASS_STORE_DRAFT_KEYS=1``; None unset.
+    _draft_keyed: frozenset | None = None
+
     def __init__(self, config) -> None:
         from atom.compass import run as compass_run
         from atom.compass.kv import mooncake_store_server as store
@@ -465,6 +482,8 @@ class StoreShell:
         pool.client = self._client
         self.chunk, self._world = self._inner.chunk_size, backend._world
         self._namespace = self._inner._namespace
+        if os.environ.get("COMPASS_STORE_DRAFT_KEYS", "0") == "1":
+            self._draft_keyed = self._init_draft_keys(entry, backend)
         self._ranks = []
         for k in range(self._world):
             rank = MooncakeStoreOffloadConnector(config)
@@ -536,6 +555,61 @@ class StoreShell:
             keys += chunk_keys(self._namespace, rank, self._world, hashes, first, last)
         return keys
 
+    # -- COMPASS_STORE_DRAFT_KEYS=1 -------------------------------------------
+
+    @staticmethod
+    def _init_draft_keys(entry: dict, backend) -> frozenset:
+        """The draft ranks ATOM's lookup asks draft objects of; refused without
+        a draft window (``ATOM_MOONCAKE_STORE_DRAFT_WINDOW``) or without the
+        entry's ``draft_chunk_bytes``."""
+        from atom.compass.kv.mooncake_store_server import DRAFT_FIELD
+
+        if getattr(backend, "draft_window", None) is None:
+            raise ValueError(
+                "COMPASS_STORE_DRAFT_KEYS=1 keys the draft objects of a draft "
+                "window, and this engine runs none (ATOM_MOONCAKE_STORE_DRAFT_WINDOW "
+                "unset, or no DSpark draft reading a sliding window)"
+            )
+        if DRAFT_FIELD not in entry:
+            raise ValueError(
+                f"COMPASS_STORE_DRAFT_KEYS=1 puts draft objects, and the run file's "
+                f"{ENTRY} entry states no {DRAFT_FIELD} for their bytes"
+            )
+        return frozenset(backend.draft_ranks)
+
+    def _draft_lookup_keys(self, seq, first: int, last: int | None) -> list[str]:
+        """The draft keys ATOM's Store lookup asks with `seq`'s rank keys of
+        chunks ``[first, last)``: a query's (`last` None), the prompt's read
+        window ``_draft_range``; a renewal's, the window's chunks from
+        ``max(first, d0)`` to `last` (`_StoreLookup.renew`)."""
+        from atom.kv_transfer.offload.mooncake_store.keys import DIGEST_BYTES
+        from atom.kv_transfer.offload.mooncake_store.scheduler import (
+            prompt_chunk_hashes,
+        )
+
+        backend = self._lookup.backend
+        hashes = prompt_chunk_hashes(seq, self.chunk)
+        chunks = len(hashes) // DIGEST_BYTES
+        if last is None:
+            return backend._draft_keys(hashes, backend._draft_range(seq, chunks))
+        last = min(last, chunks)
+        d0 = backend._draft_range(seq, last).start
+        return backend._draft_keys(hashes, range(max(first, d0), last))
+
+    def _draft_save_keys(self, k: int, req, first: int, end: int) -> list[str]:
+        """Rank `k`'s draft objects a save of chunks ``[first, end)`` of `req`
+        puts, as ATOM's worker does (`_draft_chunks_of`): its ``draft_chunks``
+        inside them, a draft rank's only; none unset."""
+        from atom.kv_transfer.offload.mooncake_store.keys import draft_chunk_keys
+
+        span = getattr(req, "draft_chunks", None)
+        if self._draft_keyed is None or k not in self._draft_keyed or span is None:
+            return []
+        lo, hi = max(int(span[0]), first), min(int(span[1]), end)
+        if lo >= hi:
+            return []
+        return draft_chunk_keys(self._namespace, k, self._world, req.chunk_hashes, lo, hi)
+
     def _call(self, kind: str, fn, args) -> Future:
         """A query (`fn` ``_query``, `args` the sequence and its lookup id) or a
         renewal (``_renew``, the sequence and its tokens' range) the lookup
@@ -543,8 +617,13 @@ class StoreShell:
         future, rt, seq = _Reply(self), self._rt, args[0]
         if kind == "query":
             keys = self._keys(seq, 0, None)
+            if getattr(self, "_draft_keyed", None) is not None:
+                keys += self._draft_lookup_keys(seq, 0, None)
         else:
-            keys = self._keys(seq, args[1] // self.chunk, args[2] // self.chunk)
+            first, last = args[1] // self.chunk, args[2] // self.chunk
+            keys = self._keys(seq, first, last)
+            if getattr(self, "_draft_keyed", None) is not None:
+                keys += self._draft_lookup_keys(seq, first, last)
         if not keys or not rt.in_run:
             # Nothing a master would be asked, which ATOM answers itself (0),
             # or no clock to ask it on, outside the run: no answer, and a
@@ -925,6 +1004,10 @@ class StoreShell:
                 hashes = req.chunk_hashes
                 keys = chunk_keys(self._namespace, k, self._world, hashes, first, end)
                 groups = chunk_group_ids(self._namespace, hashes, first, end)
+                if getattr(self, "_draft_keyed", None) is not None:
+                    # A draft object is in no group: its own key is its group.
+                    draft = self._draft_save_keys(k, req, first, end)
+                    keys, groups = keys + draft, groups + draft
                 self._send(self._xfer, ("put", keys, groups, copy.start, copy.end))
                 self.counts["saves"] += k == 0
             rank._guard("save", rank._do_save_req, req)
@@ -978,6 +1061,9 @@ class StoreShell:
             hashes = req.chunk_hashes
             keys = chunk_keys(self._namespace, k, self._world, hashes, first, end)
             groups = chunk_group_ids(self._namespace, hashes, first, end)
+            if getattr(self, "_draft_keyed", None) is not None:
+                draft = self._draft_save_keys(k, req, first, end)
+                keys, groups = keys + draft, groups + draft
             self._send(self._xfer, ("put", keys, groups, start, stop))
             self.counts["saves"] += k == 0
 
