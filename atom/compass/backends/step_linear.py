@@ -158,6 +158,13 @@ rows' own rectangle less their context, `len.max N_KV - Sum N_KV`: how uneven
 the requests the step decodes are, apart from the slots its rung adds past them,
 which `graph_padding` also holds. At one data-parallel rank the two follow each
 other within a rung; a step whose rung a wider peer set separates them.
+After it a decode vector may add `padded` (`padded`), 1 on a step whose decode
+rows are fewer than its capture rung, a graph replayed with pad rows, else 0
+(0 eager). On GLM-5.3-Flash at TP4 with MTP3 (#3720, #752) a decode graph
+replayed with pad rows runs 11-18 ms longer than the same rung's full one at
+rungs 16-64, whatever the padding: a padding column, linear in the slots or in
+their context, prices the full rung's steps 50-66% slow. It is an indicator,
+no hull coordinate (`hull_axes`).
 After the MoE column it may add `peer_tokens` (`peer_tokens`), the real MoE
 tokens its data-parallel peers bring to the gather, `moe_tokens` less its own
 decode rows' tokens, 0 on one rank: at a rung whose `moe_experts` reaches
@@ -329,7 +336,7 @@ DECODE = ("step", "context", "graph_padding")
 #: The MoE columns a decode vector may add, over its step's real MoE tokens.
 MOE_COLUMNS = ("moe_tokens", "moe_experts")
 #: The decode vector's optional features, in the order they follow `DECODE`.
-DECODE_EXTRA = ("row_padding",) + MOE_COLUMNS + ("peer_tokens", "rowmod")
+DECODE_EXTRA = ("row_padding", "padded") + MOE_COLUMNS + ("peer_tokens", "rowmod")
 #: The prefill vector's columns over its data-parallel group's MoE gather that
 #: state the group's width, `ranks`.
 GATHER_COLUMNS = (
@@ -630,6 +637,13 @@ def row_padding(rows) -> int:
     return len(rows) * max(r.context_tokens for r in rows) - sum_context(rows)
 
 
+def padded(view: BatchView) -> int:
+    """1 when `view`'s decode rows are fewer than its capture rung, the graph
+    it replays running pad rows, else 0; 0 for an eager step (no rung)."""
+    rung = view.capture_rung
+    return int(rung is not None and len(view.decode) < rung)
+
+
 def peer_tokens(view: BatchView) -> int | None:
     """The real MoE tokens `view`'s data-parallel peers bring to its group's
     gather: `moe_tokens` less its own decode rows' tokens, 0 on one rank. None
@@ -643,14 +657,17 @@ def peer_tokens(view: BatchView) -> int | None:
 
 def hull_axes(features) -> tuple[int, ...]:
     """The positions in `features` of a vector's hull coordinates: all but the
-    intercept, first, the `EAGER_DUMMY` and `PEER_SHARE` indicators and the
-    `tail_peers` count of 0 to `ranks` less 1, which
+    intercept, first, the `EAGER_DUMMY` and `PEER_SHARE` indicators, the decode
+    `padded` indicator and the `tail_peers` count of 0 to `ranks` less 1, which
     a hull in their extra dimensions would only split into its 0 and 1 faces,
     at a cost qhull's facet count grows by."""
     return tuple(
         i
         for i, f in enumerate(features)
-        if i and f not in EAGER_DUMMY and f not in PEER_SHARE and f != "tail_peers"
+        if i
+        and f not in EAGER_DUMMY
+        and f not in PEER_SHARE
+        and f not in ("tail_peers", "padded")
     )
 
 
@@ -958,6 +975,8 @@ class StepLinearBackend(CostBackend):
             counts = (1, sum_context(decode), batch_view.graph_padding)
             if "row_padding" in vector.features:
                 counts += (row_padding(decode),)
+            if "padded" in vector.features:
+                counts += (padded(batch_view),)
             if moe := [f for f in MOE_COLUMNS if f in vector.features]:
                 tokens = moe_tokens(batch_view)
                 if tokens is None:

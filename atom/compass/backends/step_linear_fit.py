@@ -222,7 +222,14 @@ target's do.
 Opt-in columns and rules (`env_options`, each off unless asked for, so a fit
 without them writes the law it wrote before them), each column counted by the
 `step_linear` function the backend prices it with: `row_padding` adds the decode
-column of that name to every rung (`ROW_PADDING_ENV`); `gather_rows` and
+column of that name to every rung (`ROW_PADDING_ENV`); `padded` adds the decode
+indicator of that name, a graph replayed with pad rows, to every rung, fitted 0
+where it never varies (`PADDED_ENV`); `decode_shared` fits the decode rungs in
+the `shared` form's one solve, context and graph_padding slopes shared by every
+rung and an intercept (and under `padded` a `padded` coefficient) per rung,
+whatever the form, whose prefill vector it leaves as it is; like the shared
+form it adopts no MoE column and states no `moe_routing`, and refuses
+`row_padding` and `peer_tokens` (`DECODE_SHARED_ENV`); `gather_rows` and
 `moe_imbalance` add the prefill columns of those names above `dp` 1, the vector
 stating `ranks` and `moe_imbalance`'s `min_spread`, `gather_rows` ``pad`` the
 column `gather_pad_rows` in its place, the gather's pad rows alone, and
@@ -330,6 +337,7 @@ from atom.compass.backends.step_linear import (
     moe_column,
     moe_tokens,
     peer_share,
+    padded,
     peer_tokens,
     row_padding,
     rowmod,
@@ -422,6 +430,14 @@ ROW_PADDING_ENV = "COMPASS_FIT_ROW_PADDING"
 GATHER_ROWS_ENV = "COMPASS_FIT_GATHER_ROWS"
 MOE_IMBALANCE_ENV = "COMPASS_FIT_MOE_IMBALANCE"
 UNEVEN_ROWS_ENV = "COMPASS_FIT_UNEVEN_ROWS"
+#: Decode `padded` (`step_linear.padded`), at every rung: 1 on a step whose rows
+#: are fewer than its capture rung (a graph replayed with pad rows), else 0.
+PADDED_ENV = "COMPASS_FIT_PADDED"
+#: The decode solve of the `shared` form (context and graph_padding slopes
+#: shared by every rung, an intercept per rung, and with `PADDED_ENV` a
+#: `padded` coefficient per rung) under any form, the prefill vector keeping
+#: its form's columns: `--form shared` would also drop `history` from it.
+DECODE_SHARED_ENV = "COMPASS_FIT_DECODE_SHARED"
 #: Prefill `tail_peers` (`step_linear.tail_peers`): a rank's real-row peers at a
 #: step its group runs a finishing prompt's tail at.
 TAIL_PEERS_ENV = "COMPASS_FIT_TAIL_PEERS"
@@ -484,7 +500,7 @@ DRAFT_PEER_TOKENS_ENV = "COMPASS_FIT_DRAFT_PEER_TOKENS"
 #: group's tokens.
 SATURATED = 0.9
 #: The opt-in columns whose variance inflation factor a vector states (`_vif`).
-OPT_IN = ("row_padding", "peer_tokens", *GATHER_COLUMNS, *GRAPH_COLUMNS)
+OPT_IN = ("row_padding", "padded", "peer_tokens", *GATHER_COLUMNS, *GRAPH_COLUMNS)
 
 
 def _rung_key(rung: int | None) -> str:
@@ -650,6 +666,7 @@ def _columns(options, draft: bool = False) -> dict:
         raise ValueError(f"gather_rows is {gather!r}, not True or 'pad'")
     cols = {
         "row_padding": bool(options.get("row_padding")),
+        "padded": bool(options.get("padded")),
         "gather_rows": True if gather is True else None,
         "gather_pad_rows": True if gather == "pad" else None,
         "moe_imbalance": options.get("moe_imbalance"),
@@ -660,6 +677,7 @@ def _columns(options, draft: bool = False) -> dict:
     if draft:
         return {f: None for f in cols} | {
             "row_padding": False,
+            "padded": False,
             **dict.fromkeys(GRAPH_COLUMNS, False),
         }
     form, dp = _options(options)
@@ -693,6 +711,8 @@ def _columns(options, draft: bool = False) -> dict:
             )
     if cols["row_padding"] and form == "shared":
         raise ValueError("the shared form fits no row_padding column")
+    if cols["row_padding"] and options.get("decode_shared"):
+        raise ValueError("the shared decode solve fits no row_padding column")
     return cols
 
 
@@ -726,6 +746,10 @@ def env_options(environ=None) -> dict:
     out = {}
     if _switch(env, ROW_PADDING_ENV):
         out["row_padding"] = True
+    if _switch(env, PADDED_ENV):
+        out["padded"] = True
+    if _switch(env, DECODE_SHARED_ENV):
+        out["decode_shared"] = True
     if (gather := env.get(GATHER_ROWS_ENV)) == "pad":
         out["gather_rows"] = "pad"
     elif gather not in (None, "", "0", "1"):
@@ -903,6 +927,8 @@ def _features(
                 counts = (1, sum_context(view.decode), view.graph_padding)
                 if cols and cols["row_padding"]:
                     counts += (row_padding(view.decode),)
+                if cols and cols.get("padded"):
+                    counts += (padded(view),)
                 peers = peer_tokens(view)
                 if routing and (tokens := moe_tokens(view)) is None:
                     raise ValueError(
@@ -2909,7 +2935,10 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     from scipy.spatial import QhullError
 
     form, dp = _options(options)
-    routing = _routing(options)
+    # the shared decode solve (`DECODE_SHARED_ENV`) has no MoE column, as the
+    # shared form's: it reads no routing, and the law states none
+    decode_shared = not draft and bool((options or {}).get("decode_shared"))
+    routing = None if decode_shared else _routing(options)
     serial = _serial(samples, options)
     buckets = _buckets(options)
     eager = not draft and _eager_dummies(samples, options)
@@ -2929,7 +2958,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             "peer_tokens counts a data-parallel group's peers' tokens, and these "
             "records run one rank"
         )
-    if peers and form == "shared":
+    if peers and (form == "shared" or decode_shared):
         raise ValueError("the shared form fits no peer_tokens column")
     samples = [
         (
@@ -2991,12 +3020,13 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     rungs = [k for k in keys if k != "prefill"]
     # Each solve: its column names, its rows, and their design matrix.
     solves = [("prefill", prefill)]
-    if form == "shared" and rungs:
-        solves.append(
-            (None, ["context", "graph_padding"] + [f"step@{k}" for k in rungs])
-        )
+    shared = (form == "shared" or decode_shared) and bool(rungs)
+    pad = ["padded"] * bool(cols["padded"])
+    if shared:
+        names = ["context", "graph_padding"] + [f"step@{k}" for k in rungs]
+        solves.append((None, names + [f"padded@{k}" for k in rungs if pad]))
     else:
-        base = list(DECODE) + ["row_padding"] * cols["row_padding"]
+        base = list(DECODE) + ["row_padding"] * cols["row_padding"] + pad
         solves += [(k, base) for k in rungs]
     for key, names in solves:
         steps = [
@@ -3013,7 +3043,13 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             continue
         if key is None:
             solved = _fit_steps(
-                steps, names, lambda r: (*r[2][1:], *(r[1] == k for k in rungs))
+                steps,
+                names,
+                lambda r: (
+                    *r[2][1:3],
+                    *(r[1] == k for k in rungs),
+                    *(r[2][3] * (r[1] == k) for k in rungs if pad),
+                ),
             )
         elif key == "prefill" and keep_tail:
             marks = [names.index(f) for f in PEER_SHARE]
@@ -3070,8 +3106,9 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             mine = np.array([r[1] == k for r in members])
             coef = solved["coef"]
             if key is None:
-                coef = (coef[2 + rungs.index(k)], *coef[:2])
-            features = names if key else DECODE
+                at = rungs.index(k)
+                coef = (coef[2 + at], *coef[:2], *([coef[2 + len(rungs) + at]] if pad else []))
+            features = names if key else (*DECODE, *pad)
             coefficients = dict(zip(features, map(float, coef)))
             priced = {"coefficients": coefficients}
             if rowmod_k:
