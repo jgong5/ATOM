@@ -126,6 +126,11 @@ adopts features as columns on their held-out error per launch path
 (`_launch_columns`), their coefficients under the entry's
 `columns[kind][segment]`, and `_jit` solves `W_launch` with every one. A fit of
 one run holds out `RUN_BLOCKS` contiguous spans of its steps in place of runs.
+Under `launch_features.SHORT_ENV` the derived feature `launch_features.SHORT`
+is offered to no such choice: each law `launch_features.SHORT_LAWS` names
+takes it as a column after the ones it adopts, and no other law does; `_jit`
+solves with it too, so an output prefill of few tokens, whose launch runs
+longer, is no longer cut as a JIT compile for that alone.
 
 The same solver fits the host entry's ``tokenizer`` term on a recorded
 server's tokenizer calls (`fit_tokenizer`), and its ``http_intake`` term on its
@@ -1075,7 +1080,12 @@ def fit_host(samples) -> tuple[dict, dict]:
         for segment in HOST_SEGMENTS[: 3 if kind == "middle" else 4] + tuple(extra):
             members = [r for r in rows if r[:2] == (kind, segment) and r[3] > 0]
             try:
-                adopted, figures = _launch_columns(members, launch.features)
+                offered = [f for f in launch.features if f != launch_features.SHORT]
+                adopted, figures = _launch_columns(members, offered)
+                if launch.features != tuple(offered) and (kind, segment) in (
+                    launch_features.SHORT_LAWS
+                ):
+                    adopted = [*adopted, launch_features.SHORT]
                 columns = [(f, [r[5][f] for r in members]) for f in adopted]
                 coef, fitted = _host_law(
                     [r[2] for r in members],
@@ -1130,13 +1140,14 @@ def _fit_dummy(samples, launch, graphs, host, report) -> None:
                 f"a dummy forward at step {step} launched {observed}, and its "
                 f"launch provider predicts {predicted}"
             )
+    features = [f for f in launch.features if f != launch_features.SHORT]
     for segment in step_labels.DUMMY_SEGMENTS:
         members = [
             (_host_x_view(view), h[segment], observed)
             for _, view, h, observed in rows
             if h.get(segment, 0) > 0
         ]
-        columns = [(f, [m[2][f] for m in members]) for f in launch.features]
+        columns = [(f, [m[2][f] for m in members]) for f in features]
         try:
             coef, fitted = _host_law(
                 [m[0] for m in members],
@@ -1149,7 +1160,7 @@ def _fit_dummy(samples, launch, graphs, host, report) -> None:
             continue
         host["laws"].setdefault(DUMMY, {})[segment] = coef[: len(HOST_FEATURES)]
         if columns:
-            c = dict(zip(launch.features, coef[len(HOST_FEATURES) :]))
+            c = dict(zip(features, coef[len(HOST_FEATURES) :]))
             host.setdefault("columns", {}).setdefault(DUMMY, {})[segment] = c
         report[f"{DUMMY}.{segment}"] = fitted | {"forwards": len(members)}
 
