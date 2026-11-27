@@ -881,14 +881,26 @@ class HttpChannel:
     in place of ``fixed_s``. A ``host`` entry with no ``http_intake`` charges nothing.
     A body outside the bytes the term was fitted over
     (`atom.compass.run.http_intake_hull`) is charged nothing and is a run-summary
-    reason ``http:intake ...`` naming that hull.
+    reason ``http:intake ...`` naming that hull. Under
+    ``COMPASS_INTAKE_HULL_EXTRAP=<factor>`` (`atom.compass.run.http_intake_extrap`)
+    a body above the hull's top and at most the factor times it is charged the
+    term, as one inside, and handed in as extrapolated
+    (`atom.compass.run.intake_extrapolated`), not refused.
     """
 
     def __init__(self, app, stamp) -> None:
-        from atom.compass.run import http_intake, http_intake_hull, http_stream, relay
+        from atom.compass.run import (
+            http_intake,
+            http_intake_extrap,
+            http_intake_hull,
+            http_stream,
+            intake_extrapolated,
+            relay,
+        )
 
         self.app, self.stamp = app, stamp
         self.intake, self.hull = http_intake(), http_intake_hull()
+        self.extrap, self.extrapolated = http_intake_extrap(), intake_extrapolated
         self.relay, self.per_event = relay(), http_stream()
         self.intake_end = -math.inf  # the LP time the last intake ended
         # http seq -> its hang-up, for each stamped request the app is serving
@@ -959,6 +971,12 @@ class HttpChannel:
                         lo, hi = self.hull or (0, math.inf)
                         if lo <= nbytes <= hi:
                             charge(fixed + per_byte * nbytes)
+                        elif self.extrap is not None and hi < nbytes <= hi * self.extrap:
+                            at, cost = loop.time(), fixed + per_byte * nbytes
+                            charge(cost)
+                            self.extrapolated(
+                                rt.me.name, nbytes, (lo, hi), self.extrap, at, cost
+                            )
                         else:
                             rt.refusals.append(
                                 f"http:intake of a {nbytes}-byte body, outside the "
