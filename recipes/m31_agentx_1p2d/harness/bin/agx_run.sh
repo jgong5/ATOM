@@ -252,6 +252,26 @@ PY
   fi
 done
 
+# AGX_STORE_COMPACT=1 (opt-in, with AGX_STORE_POOL_GIB): the plan sizes the pools from the probes' free 2 MiB blocks,
+# taken right after the own-file page-cache drop; on a node whose free memory is fragmented they fall short of what it
+# could hold (TGT4 on g34+g52, 11-27 13:56Z: 2493 GiB big of 3736 free, refused for 3200). bin/store_compact.py drive
+# compacts every NUMA node of every host at once for its share (fault and free under MADV_HUGEPAGE, kit store.sh's
+# pass, no root), refusing at once when even compacted they cannot hold the plan, or as soon as their rates show they
+# will not by AGX_STORE_COMPACT_S (420); then each host is probed again (no drop) and the plan reads those.
+if [[ "${AGX_STORE_COMPACT:-0}" == 1 && -n "${AGX_STORE_POOL_GIB:-}" ]]; then
+  cargs=()
+  for i in "${!HOSTS[@]}"; do cargs+=(--probe "${HOSTS[i]}=${RUN}/probe-${NODE_SHORT[i]}.json"); done
+  npools=1; [[ "${STORE_POOLS}" == per_nic ]] && npools=4
+  python3 "${H}/bin/store_compact.py" drive "${cargs[@]}" --pool-gib "${AGX_STORE_POOL_GIB}" --pools "${npools}" \
+    --cap-s "${AGX_STORE_COMPACT_S:-420}" --harness "${H}" 2>&1 | tee "${RUN}/store_compact.log"
+  [[ ${PIPESTATUS[0]} == 0 ]] || { say "store plan refused: compaction cannot reach ${npools} x ${AGX_STORE_POOL_GIB} GiB (store_compact.log)"; exit 4; }
+  for i in "${!HOSTS[@]}"; do
+    mv "${RUN}/probe-${NODE_SHORT[i]}.json" "${RUN}/probe-${NODE_SHORT[i]}.precompact.json"
+    ssh -o BatchMode=yes "${HOSTS[i]}" "python3 ${H}/bin/node_probe.py --image ${IMAGE}" > "${RUN}/probe-${NODE_SHORT[i]}.json"
+    say "  ${HOSTS[i]} after compaction: $(python3 -c 'import json,sys;print(" ".join("numa%s free %s big %s" % (k, m["free_gib"], m["big_free_gib"]) for k, m in json.load(open(sys.argv[1]))["numa"].items()))' "${RUN}/probe-${NODE_SHORT[i]}.json")"
+  done
+fi
+
 # 4. Store owners sized from free DRAM; 5. the cell.
 probe_args=()
 for i in "${!HOSTS[@]}"; do probe_args+=(--probe "${HOSTS[i]}=${RUN}/probe-${NODE_SHORT[i]}.json"); done
