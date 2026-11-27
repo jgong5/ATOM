@@ -71,14 +71,19 @@ from collections import Counter
 from pathlib import Path
 
 from atom.compass.artifacts import Key, Kind, keyed_platform
+from atom.compass.backends import flydsl_signature
 from atom.compass.backends.step_labels import (
+    FLYDSL_KEY,
     STALLS,
     digest,
     group_prefills,
     launch_stall_on,
     queue_depths,
+    first_launch_key_name,
     record_ranks,
     ring_gated,
+    signature_entry,
+    signature_prices,
     stall_entry,
     stall_prices,
 )
@@ -197,7 +202,11 @@ def host_laws(samples, records=(), client_runs=(), steady=None) -> tuple[dict, d
     (`step_labels.STALL_ENV`) the entry also states `step_labels.STALLS`, per
     launch path what a rank's first launch of a shape costs
     (`step_labels.stall_prices`, which the report states with its counts),
-    which a run charges (`runner.overrides.launch_stall`)."""
+    which a run charges (`runner.overrides.launch_stall`); with
+    ``COMPASS_FIRST_LAUNCH_KEY=flydsl_signature`` (`step_labels.KEY_ENV`) it
+    states instead what each new FlyDSL build of a family costs
+    (`step_labels.signature_prices`), selected as the records' P selected
+    (`flydsl_signature.of_records`)."""
     from scipy.spatial import QhullError
 
     bare = sorted(
@@ -236,7 +245,15 @@ def host_laws(samples, records=(), client_runs=(), steady=None) -> tuple[dict, d
         }
     if steady is not None:
         host_blocks.refit(samples, host, report)
-    if launch_stall_on():
+    if launch_stall_on() and first_launch_key_name() == FLYDSL_KEY:
+        # `step_labels.KEY_ENV` names FLYDSL_KEY: the records' FlyDSL first
+        # compiles, priced per family on the host laws' launch excess.
+        selector = flydsl_signature.of_records(records)
+        report[STALLS] = signature_prices(
+            map(record_ranks, records), selector, host["laws"]
+        )
+        host[STALLS] = signature_entry(report[STALLS], selector)
+    elif launch_stall_on():
         # `step_labels.STALL_ENV`: the records' launch stalls, per launch path.
         report[STALLS] = stall_prices(map(record_ranks, records))
         host[STALLS] = stall_entry(report[STALLS])

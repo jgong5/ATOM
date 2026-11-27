@@ -752,7 +752,15 @@ def _check_host(path, host: dict) -> None:
     """Refuse a ``host`` entry the runner would read as zero host time, or
     whose ``tokenizer`` or ``http_intake`` term the frontend would misread."""
     from atom.compass.backends.launch_features import PATHS
-    from atom.compass.backends.step_labels import FIRST_LAUNCH_KEY, STALLS
+    from atom.compass.backends.step_labels import (
+        FIRST_LAUNCH_KEY,
+        FIRST_LAUNCH_KEYS,
+        FLYDSL_KEY,
+        KEY_ENV,
+        STALLS,
+        first_launch_key_name,
+        stall_entry_ok,
+    )
     from atom.compass.runner.overrides import ADMISSION_IN_E, HOST_LAW_KINDS, SEGMENTS
 
     laws, columns = host.get("laws", {}), host.get("columns", {})
@@ -786,14 +794,7 @@ def _check_host(path, host: dict) -> None:
         )
         or {len(c) for v in laws.values() for c in v.values()} - {3}
         or len(host.get("admit") or ADMISSION_IN_E) != 3
-        or not all(
-            isinstance(v, dict)
-            and set(v) == {"first_s", "key"}
-            and v["key"] == FIRST_LAUNCH_KEY
-            and isinstance(v["first_s"], (int, float))
-            and v["first_s"] >= 0
-            for v in stalls.values()
-        )
+        or not stall_entry_ok(stalls)
     ):
         raise ValueError(
             f"{path}: host is {host!r}; it takes skip, a list of {SEGMENTS}, "
@@ -802,12 +803,29 @@ def _check_host(path, host: dict) -> None:
             f"{PATHS}, mapping them to segments their laws state to launch paths' "
             f"non-negative constants, {STALLS}, mapping launch paths to the "
             "non-negative first_s a first launch of a shape costs and the key "
-            f"{FIRST_LAUNCH_KEY} it was counted on, "
+            f"{FIRST_LAUNCH_KEY} it was counted on, or to each FlyDSL family's "
+            f"first_s, the key {FLYDSL_KEY} and its selector, one key for all, "
             "admit, three coefficients on a forward's admissions or null, "
             "key, the host key the laws were fitted under, hops, the terms "
             f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, and {INGRESS}, "
             "the encoding ingress in front of the deployment (atom.compass.ingress)"
         )
+    keys = {v["key"] for v in stalls.values()}
+    want = first_launch_key_name(default=None)
+    if want is not None and keys and keys != {want}:
+        raise ValueError(
+            f"{path}: host's {STALLS} are counted on {sorted(keys)}, and {KEY_ENV}={want} "
+            f"asks for {want}; refit them under {KEY_ENV}={want} or unset it "
+            f"(keys: {FIRST_LAUNCH_KEYS})"
+        )
+    if FLYDSL_KEY in keys:
+        from atom.compass.backends.flydsl_signature import Selector
+
+        for v in stalls.values():
+            try:
+                Selector.of_entry(v["selector"]).check()
+            except ValueError as e:
+                raise ValueError(f"{path}: host's {STALLS}: {e}") from None
     if INGRESS in host:
         check_ingress(host[INGRESS], f"{path}: host's {INGRESS}")
     hops = host.get("hops", {})
