@@ -294,6 +294,9 @@ HOST_LAW_KINDS = (*FORWARD_KINDS, DUMMY_KIND)
 #: `admit` for a host entry fitted before admissions were priced apart, whose
 #: `E` laws hold them: they cost nothing on top.
 ADMISSION_IN_E = (0.0, 0.0, 0.0)
+#: The width of an `admit` that prices the DP group's parked offload-tier
+#: loads beside the admissions (`step_linear_fit.ADMIT_PARK_FEATURES`).
+ADMIT_PARK_WIDTH = 4
 #: The format of a simulated run's `dp<r>.cost.jsonl`, its first line.
 COST_TABLE_VERSION = 1
 
@@ -350,6 +353,10 @@ class HostDeviceRecurrence:
     `compass_admitted`, adds what its admissions cost to its `E`, except on a
     pipeline stage that receives its input; None, a fit that priced them apart
     and fitted no law for them, and `device_end` refuses a forward that admits.
+    Four coefficients (`step_linear_fit.ADMIT_PARK_FEATURES`) take
+    `admit_park_x` of it and the batch's `compass_parked`, the tokens of the
+    offload-tier loads its DP group parked at the step (`group_parked`); a
+    forward that admits without one is refused, naming ``admit.parked``.
     `columns[kind][segment]` prices launch features, a batch's `compass_launch`,
     which its caller sets from `predicted`; `launch`, the provider and graph
     sets predicting them, refuses a column naming a feature it lacks; a
@@ -492,6 +499,15 @@ class HostDeviceRecurrence:
         a = getattr(batch, "compass_admitted", None)
         if self.admit is None and a and a[0] and not self.recv and "E" not in self.skip:
             missing.append("admit")
+        if (
+            self.admit is not None
+            and len(self.admit) == ADMIT_PARK_WIDTH
+            and a
+            and a[0]
+            and not self.recv
+            and getattr(batch, "compass_parked", None) is None
+        ):
+            missing.append("admit.parked")
         if period is not None:
             missing = []  # its period prices every segment it runs
         if refuse and self.laws and missing:
@@ -570,13 +586,22 @@ class HostDeviceRecurrence:
         return path(view, features)
 
     def admit_s(self, batch: Any) -> float:
-        """What `batch`'s admissions add to its `E`."""
-        from atom.compass.backends.step_labels import admit_x
+        """What `batch`'s admissions add to its `E`; with four `admit`
+        coefficients, its group's parks too (`compass_parked`, 0 where unset,
+        which `device_end` refuses on a forward that admits)."""
+        from atom.compass.backends.step_labels import admit_park_x, admit_x
 
         a = getattr(batch, "compass_admitted", None)
         if not (self.admit and a) or self.recv:
             return 0.0
+        if len(self.admit) == ADMIT_PARK_WIDTH:
+            x = admit_park_x(a, getattr(batch, "compass_parked", None) or 0)
+            return float(np.dot(self.admit, x))
         return float(np.dot(self.admit, admit_x(a)))
+
+    def prices_parks(self) -> bool:
+        """Whether `admit` prices the group's parks (four coefficients)."""
+        return self.admit is not None and len(self.admit) == ADMIT_PARK_WIDTH
 
     def prepare_end(
         self,
@@ -1665,12 +1690,25 @@ class PipelineFrames:
 
 class OffloadDecisions:
     """The offload decisions each dispatch hands the worker, kept for the
-    parity record before ATOM's own dispatch runs."""
+    parity record before ATOM's own dispatch runs; under a `compass_host` whose
+    `admit` prices parks, the tokens of the loads among them
+    (`step_labels.parked_tokens` of what the record keeps) summed into
+    ``_compass_parked`` until the next priced step takes them
+    (`_group_parked`)."""
 
     def process_kvconnector_output(self, meta: Any) -> None:
         from atom.compass.parity import record_kv
 
         record_kv(self, meta)
+        host = getattr(self, "compass_host", None)
+        if isinstance(host, HostDeviceRecurrence) and host.prices_parks():
+            parked = sum(
+                max(0, int(ls.lmcache_cached_tokens) - int(ls.hbm_cached_tokens))
+                for req in getattr(meta, "requests", ())
+                if (ls := getattr(req, "load_spec", None)) is not None
+            )
+            held = vars(self).get("_compass_parked", 0)
+            vars(self)["_compass_parked"] = held + parked
         return super().process_kvconnector_output(meta)
 
 
@@ -2309,6 +2347,26 @@ def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
     return None if unstamped else own
 
 
+def _group_parked(runner: Any, mode: Any, host: Any) -> int | None:
+    """The tokens of the offload-tier loads this step's DP group parked, which a
+    `HostDeviceRecurrence` whose `admit` prices them adds to the `E` of a
+    forward that admits (`step_labels.group_parked`): this rank's, handed to
+    its worker since its last priced step (`OffloadDecisions`), taken here;
+    under DP the group's largest, every rank in one all_reduce, since every
+    rank waits at the prefill delayer's all_reduce for the slowest rank's
+    parks. None when the host prices no parks."""
+    if not isinstance(host, HostDeviceRecurrence) or not host.prices_parks():
+        return None
+    own = int(vars(runner).pop("_compass_parked", 0))
+    if mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1:
+        from atom.compass.runner.projection import dp_group
+
+        t = torch.tensor([own], dtype=torch.float64)
+        torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, dp_group())
+        own = int(round(t.item()))
+    return own
+
+
 def _group_step_seconds(
     runner: Any,
     batch: Any,
@@ -2449,6 +2507,9 @@ def _group_step_seconds(
         batch.compass_admitted = admitted(batch, seen, entry)
     dummies = dummy_ranks(batch, mode)
     queue = _engine_queue(runner, batch, mode, host)
+    parked = _group_parked(runner, mode, host)
+    if parked is not None:
+        batch.compass_parked = parked
     clock = getattr(host, "now", None)
     entered = None if clock is None else clock()
     duty = vars(runner).setdefault("_prefill_duty", PrefillDuty())

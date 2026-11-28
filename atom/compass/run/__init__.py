@@ -127,7 +127,9 @@ segment it runs and ``skip`` does not name is refused, that segment costing 0 s
 (`HostDeviceRecurrence.device_end`); ``key``, the `host_key` they were
 fitted under and the platform fields of their store key, which a run with
 laws must match; ``admit``, coefficients on
-a forward's admissions, which add to its ``E``, or null to refuse a forward
+a forward's admissions, which add to its ``E``, three, or four with the tokens
+of the offload-tier loads its DP group parked at its step
+(`step_labels.ADMIT_PARK_ENV`), or null to refuse a forward
 that admits a request, and absent from an entry whose ``E`` laws hold them;
 ``skip``, segments zeroed for a what-if run, which the graders refuse;
 ``columns``, per kind and segment, coefficients on launch features
@@ -745,7 +747,12 @@ def _check_host(path, host: dict) -> None:
     whose ``tokenizer`` or ``http_intake`` term the frontend would misread."""
     from atom.compass.backends.launch_features import PATHS
     from atom.compass.backends.step_labels import FIRST_LAUNCH_KEY, STALLS
-    from atom.compass.runner.overrides import ADMISSION_IN_E, HOST_LAW_KINDS, SEGMENTS
+    from atom.compass.runner.overrides import (
+        ADMISSION_IN_E,
+        ADMIT_PARK_WIDTH,
+        HOST_LAW_KINDS,
+        SEGMENTS,
+    )
 
     laws, columns = host.get("laws", {}), host.get("columns", {})
     paths, stalls = host.get(PATHS, {}), host.get(STALLS, {})
@@ -777,7 +784,7 @@ def _check_host(path, host: dict) -> None:
             for s, p in v.items()
         )
         or {len(c) for v in laws.values() for c in v.values()} - {3}
-        or len(host.get("admit") or ADMISSION_IN_E) != 3
+        or len(host.get("admit") or ADMISSION_IN_E) not in (3, ADMIT_PARK_WIDTH)
         or not all(
             isinstance(v, dict)
             and set(v) == {"first_s", "key"}
@@ -795,7 +802,8 @@ def _check_host(path, host: dict) -> None:
             f"non-negative constants, {STALLS}, mapping launch paths to the "
             "non-negative first_s a first launch of a shape costs and the key "
             f"{FIRST_LAUNCH_KEY} it was counted on, "
-            "admit, three coefficients on a forward's admissions or null, "
+            "admit, three coefficients on a forward's admissions, or four with "
+            "its DP group's parked offload loads, or null, "
             "key, the host key the laws were fitted under, hops, the terms "
             f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, and {INGRESS}, "
             "the encoding ingress in front of the deployment (atom.compass.ingress)"

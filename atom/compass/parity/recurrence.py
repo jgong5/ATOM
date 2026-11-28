@@ -363,6 +363,9 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
             total_seqs_num_prefill=len(view.prefill),
             produces_output=lambda out=s["produces_output"]: out,
             compass_admitted=None if kind == "idle" else admitted,
+            # One rank's record: its own parks (`step_labels.parked_tokens`),
+            # where a run takes its group's largest.
+            compass_parked=step_labels.parked_tokens(s),
             compass_launch=rec.predicted(view),
             compass_path=rec.path(view),
         )

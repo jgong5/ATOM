@@ -201,6 +201,11 @@ line states.
 A step's `admitted` is what its `E` spent admitting requests (`admissions`):
 the scheduler allocates a request's whole prompt the first time it schedules
 it, walking its prefix-cache hit and taking a fresh block for each one past it.
+Under `ADMIT_PARK_ENV` a step's `parked` is the tokens of the Store loads its
+DP group parked at it (`group_parked`): a request that loads its prefix from an
+offload tier is allocated and its load handed to the worker in the schedule of
+the step it parks at, not at its own first forward, which resumes it without a
+walk; its line names it under `kv` and not in its `batch`.
 
 `write_table` writes a record's labels beside it, `dp<r>.cost.jsonl`, for
 people: a first line `{"version": TABLE_VERSION}`, then per step `step`,
@@ -291,6 +296,21 @@ DP_PEER_CUT_ENV = "COMPASS_FIT_DP_PEER_CUT"
 #: 0.8 ms mean at an engine queue of 1, 7 ms at 8-15; E_out 0.23 ms p50).
 #: Unset or ``0``, a dummy's labels are its `DUMMY_SEGMENTS` alone.
 DUMMY_LOOP_ENV = "COMPASS_FIT_DUMMY_LOOP"
+#: The variable that, set to ``1``, gives each sample its step's `parked`
+#: (`group_parked`), the `admit` law's column on it (`admit_park_x`,
+#: `step_linear_fit.ADMIT_PARK_FEATURES`). ATOM's scheduler parks a request whose
+#: prefix an offload tier holds (`Scheduler._early_load_tier_prefixes`, any
+#: tick, before the prefill delayer's DP all_reduce; Phase 2 for the head): it
+#: walks and allocates the whole prompt and hands the load to the worker in that
+#: tick's schedule; the request's own first forward later resumes it
+#: (`offload_resume`), with no walk or allocation, so an `admit` law on its
+#: admissions alone charges the park at the resume and nothing at the park.
+#: #734's cell B P at DP2 (hi c307, burst recovery): the E of a forward that
+#: admits grew past the law with the group's parked tokens, -0.7 ms with none to
+#: +18 ms at 1-2M; leave-one-lane-out over CAL took admit's lane-sum error from
+#: 101% to 79%. Unset or ``0``, every sample's `parked` is 0 and a fit is as
+#: before.
+ADMIT_PARK_ENV = "COMPASS_FIT_ADMIT_PARK"
 
 
 def _prefill_label() -> str:
@@ -325,6 +345,38 @@ def dummy_loop_on() -> bool:
     if value not in ("0", "1"):
         raise ValueError(f"{DUMMY_LOOP_ENV}={value!r} is not 0 or 1")
     return value == "1"
+
+
+def admit_park_on() -> bool:
+    """Whether `ADMIT_PARK_ENV` is on: ``1`` on, ``0`` or unset off, any other
+    refused."""
+    value = os.environ.get(ADMIT_PARK_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{ADMIT_PARK_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def parked_tokens(line: dict) -> int:
+    """The tokens of the offload-tier loads a step line hands its worker, each a
+    request parked at that step (`parity.Recorder.note_kv`'s ``load`` entries:
+    its HBM-cached tokens, then the tier's): what each load covers, summed."""
+    return sum(
+        e[3] - e[2] for e in line.get("kv", ()) if e[1] == "load" and e[3] > e[2]
+    )
+
+
+def group_parked(ranks: list[list[dict]]) -> dict[int, int]:
+    """Per step of one run's DP rank records `ranks` (each its lines; one record
+    off DP), the most `parked_tokens` any rank's line there holds: a rank parks
+    in its schedule before the prefill delayer's all_reduce, which every rank of
+    the group then waits at, so each rank's forward enters after the slowest
+    rank's parks. A step no rank parks at is absent."""
+    out: dict[int, int] = {}
+    for lines in ranks:
+        for s in lines:
+            if n := parked_tokens(s):
+                out[s["step"]] = max(out.get(s["step"], 0), n)
+    return out
 
 
 def group_busy(ranks: list[list[dict]]) -> list[bool]:
@@ -530,6 +582,7 @@ class Sample:
     `ladder` holds the decode rungs a calibration ladder's client run calibrates,
     on a step within that client run's graded span (`fit.samples.load`); None on
     any other step, and wherever a record is labelled without its client runs.
+    `parked` is its step's `group_parked` under `ADMIT_PARK_ENV`, else 0.
     """
 
     step: int
@@ -551,6 +604,7 @@ class Sample:
     passes_s: tuple | None = None
     dummy_host: tuple = ()
     ladder: tuple | None = None
+    parked: int = 0
 
 
 class Floor:
@@ -721,6 +775,12 @@ def admit_x(admitted: tuple) -> tuple[int, int, int]:
     every request it admits."""
     requests, uncached, cached = admitted
     return min(requests, 1), uncached, cached
+
+
+def admit_park_x(admitted: tuple, parked: int) -> tuple[int, int, int, int]:
+    """`admit_x` and the step's `parked` (`group_parked`): the `admit` law's
+    features under `ADMIT_PARK_ENV`."""
+    return (*admit_x(admitted), parked)
 
 
 def group_tokens(lines) -> int | None:
@@ -1010,6 +1070,7 @@ def label(
         None,
         None,
         stalled=stalled,
+        parked=group_parked([lines]) if admit_park_on() else None,
     )
 
 
@@ -1038,6 +1099,7 @@ def label_run(
     stalled = launch_stalls(ranks) if launch_stall_on() else None
     cuts = dp_peer_cuts(ranks) if len(ranks) > 1 and dp_peer_cut_on() else None
     loop = group_busy(ranks) if len(ranks) > 1 and dummy_loop_on() else None
+    parked = group_parked(ranks) if admit_park_on() else None
     return [
         (
             ([], [])
@@ -1055,6 +1117,7 @@ def label_run(
                 stalled=stalled,
                 peer_cut=None if cuts is None else cuts[i],
                 group_busy=loop,
+                parked=parked,
             )
         )
         for i, (r, x) in enumerate(zip(records, ranks))
@@ -1148,6 +1211,7 @@ def _label(
     stalled=None,
     peer_cut=None,
     group_busy=None,
+    parked=None,
 ) -> tuple[list[Sample], list[dict]]:
     """`label` of `record`'s `lines`, each `E` from `starts` at the line before;
     `prefills` the steps its group prefills at (`group_prefills`), read from
@@ -1155,7 +1219,8 @@ def _label(
     (`launch_stalls`), none when None; `peer_cut` by step the ns each `W_pre`
     leaves out (`dp_peer_cuts`), none when None; `group_busy` by line index
     (`group_busy`), with which each dummy's engine loop is labelled too
-    (`DUMMY_LOOP_ENV`), none when None."""
+    (`DUMMY_LOOP_ENV`), none when None; `parked` by step each sample's
+    `parked` (`group_parked`), 0 when None."""
     path = Path(record)
     steps = [s for s in lines if not s["is_dummy_run"]]
     dummies = frozenset(s["step"] for s in lines if s["is_dummy_run"])
@@ -1325,6 +1390,7 @@ def _label(
                 {} if cut else s.get("floor", {}),
                 passes,
                 dummy_host,
+                parked=(parked or {}).get(s["step"], 0),
             )
         )
         gap_ns = s.get("d_gap_ns")

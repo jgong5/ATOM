@@ -118,7 +118,10 @@ on `step_labels.admit_x`, prices what the forwards of every kind that admit spen
 beyond it, fitted on their `E` with their kind's law as a fixed part. Records
 on too few such forwards give `admit` null, so a run refuses a forward that
 admits a request rather than charge it nothing, and the report says why under
-`unfitted`.
+`unfitted`. Under `step_labels.ADMIT_PARK_ENV` `admit` takes a fourth feature,
+the tokens of the offload-tier loads the forward's DP group parked at its step
+(`ADMIT_PARK_FEATURES`, `step_labels.group_parked`), which a run reads off the
+loads it hands its workers.
 
 Under a launch provider that declares features (`launch_features`), a step it
 predicts otherwise than its line observed refuses, naming it; each host law
@@ -403,6 +406,10 @@ TOKENIZER_FEATURES = ("fixed", "tokens", "chars")
 #: What a forward that admits requests spends once, per prompt token past the
 #: prefix-cache hit and per token within it (`step_labels.admit_x`).
 ADMIT_FEATURES = ("admits", "uncached", "cached")
+#: `ADMIT_FEATURES` and the tokens of the offload-tier loads the forward's DP
+#: group parked at its step (`step_labels.admit_park_x`), under
+#: `step_labels.ADMIT_PARK_ENV`.
+ADMIT_PARK_FEATURES = (*ADMIT_FEATURES, "parked")
 #: The host segments that take a queue column (opt-in; unset: none),
 #: ``Q0:kind.segment,...`` (e.g. ``16:prefill.E,prefill.W_pre``), groups with
 #: their own Q0 joined by ``;`` (``16:prefill.E;64:prefill.E_out``): each
@@ -1038,13 +1045,19 @@ def _host_price(host, kind, segment, x, launch) -> float | None:
     return None if c is None else float(np.dot(c, x)) + priced
 
 
-def _admit_rows(samples, host, launch_of=None) -> list[tuple]:
+def _admit_rows(samples, host, launch_of=None, park=False) -> list[tuple]:
     """(`admit_x` of admitted, `E` its kind's law prices, `E`) per sample
     that admits requests, has a positive `E` and a kind with an `E` law;
-    `launch_of` as `_host_rows` takes it."""
+    `launch_of` as `_host_rows` takes it. With `park`, `admit_park_x` of
+    admitted and the sample's `parked` in place of `admit_x`."""
     of = launch_of or (lambda s: s.launch)
+    x = (
+        (lambda s: step_labels.admit_park_x(s.admitted, s.parked))
+        if park
+        else (lambda s: step_labels.admit_x(s.admitted))
+    )
     return [
-        (step_labels.admit_x(s.admitted), base, s.host["E"])
+        (x(s), base, s.host["E"])
         for s in samples
         if s.admitted[0]
         and s.host.get("E", 0) > 0
@@ -1198,9 +1211,13 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
                 host.setdefault("columns", {}).setdefault(kind, {})[segment] = c
             report[f"{kind}.{segment}"] = fitted | figures
     _fit_dummy(samples, launch, graphs, host, report, queue)
-    a, base, labels = list(zip(*_admit_rows(kept, host, launch_of))) or [(), (), ()]
+    park = step_labels.admit_park_on()
+    rows = _admit_rows(kept, host, launch_of, park)
+    a, base, labels = list(zip(*rows)) or [(), (), ()]
     try:
-        host["admit"], report["admit"] = _host_law(a, labels, ADMIT_FEATURES, base)
+        host["admit"], report["admit"] = _host_law(
+            a, labels, ADMIT_PARK_FEATURES if park else ADMIT_FEATURES, base
+        )
     except (ValueError, QhullError) as e:
         host["admit"] = None  # a run refuses a forward that admits a request
         report["unfitted"]["admit"] = str(e).splitlines()[0]
@@ -4059,9 +4076,10 @@ def host_held_out(samples) -> dict:
             (f"{kind} {segment}", _host_price(host, kind, segment, x, launch), seconds)
             for kind, segment, x, seconds, _, launch in _host_rows(mine)
         ]
+        park = bool(admit) and len(admit) == len(ADMIT_PARK_FEATURES)
         rows += [
             ("admit E", admit and base + float(np.dot(admit, a)), e)
-            for a, base, e in _admit_rows(mine, host)
+            for a, base, e in _admit_rows(mine, host, park=park)
         ]
         for band, price, seconds in rows:
             if seconds > 0:
