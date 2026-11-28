@@ -189,6 +189,9 @@ adds `query_cached` after it, the prefill rows' summed query x cached history:
 a drafter whose pass attends those tokens over their rows' history.
 On an MTP record both prefill vectors, the target's and the draft's, add
 `seqs` and `out` (`StepLinearLaw`).
+Under `PREFILL_SHORT_ENV` at a token count K the target's prefill vector adds
+`short`, `max(0, K - tokens)`, last, and states `short_tokens` K: a short
+step's own slope beside the device-bound steps' (`StepLinearLaw`).
 Records whose decodes time an EAGLE3 drafter's passes (`passes_s`) fit the
 draft law's `forward` vector instead, each pass a sample at its own features
 (`serial_passes`), with `passes` the count every such step ran, and its
@@ -539,12 +542,20 @@ PROPOSE_TOKENS_ENV = "COMPASS_FIT_PROPOSE_TOKENS"
 #: TP4) an 8k-token pass took 8.2 ms on histories under 16k a row and 13.2 ms
 #: past 64k; over `[1, seqs, tokens]` one slope cannot hold both.
 PROPOSE_QUERY_CACHED_ENV = "COMPASS_FIT_PROPOSE_QUERY_CACHED"
+#: The token count K, a positive integer, at which the target law's prefill vector
+#: adds `short`, `max(0, K - tokens)` (`StepLinearLaw`); unset or ``0``, none.
+#: GLM-5.3-Flash's short prefills ran at their eager launch's ~70 ms pace, and
+#: over `[1, tokens, ...]` alone they lifted the intercept to 52 ms: on #752's CAL
+#: (cal.v2 + cal.add1, TP4) the vector priced 1-6k-token prefills 7-23% over
+#: their labels and the 8k middle chunks within 0.1%; at K = 2048 the
+#: 15-segment LOSO prefill MAE fell from 1.87% to 0.67% (#739, pre-registered).
+PREFILL_SHORT_ENV = "COMPASS_FIT_PREFILL_SHORT"
 #: The share of the routed experts past which a rung's median step's
 #: `moe_experts` count is saturated: past it the column barely moves with the
 #: group's tokens.
 SATURATED = 0.9
 #: The opt-in columns whose variance inflation factor a vector states (`_vif`).
-OPT_IN = ("row_padding", "padded", "peer_tokens", *GATHER_COLUMNS, *GRAPH_COLUMNS)
+OPT_IN = ("row_padding", "padded", "peer_tokens", *GATHER_COLUMNS, *GRAPH_COLUMNS, "short")
 
 
 def _rung_key(rung: int | None) -> str:
@@ -569,7 +580,8 @@ def _prefill_counts(
     refusal, as `_features` states them; under `eager` its `EAGER_DUMMY`,
     under `cold` its `cold_peer_rows`, the `GATHER_COLUMNS` `cols` turns on
     (`_gathered`), under `share` its `PEER_SHARE`, under `kda` its `KDA`
-    columns, and the `GRAPH_COLUMNS` `cols` holds."""
+    columns, the `GRAPH_COLUMNS` `cols` holds, and its `short` at the token
+    count `cols` states (`PREFILL_SHORT_ENV`)."""
     r = view.prefill
     counts = (1, sum_tokens(r), sum_query_square(r), sum_query_cached(r))
     if form == "history":
@@ -629,6 +641,8 @@ def _prefill_counts(
                 "runs it eagerly"
             )
         counts += got
+    if cols and cols.get("short"):
+        counts += (max(0, cols["short"] - sum_tokens(r)),)
     return counts
 
 
@@ -717,7 +731,11 @@ def _columns(options, draft: bool = False) -> dict:
         "uneven_rows": options.get("uneven_rows"),
         "tail_peers": True if options.get("tail_peers") else None,
         **{f: bool(options.get(f)) for f in GRAPH_COLUMNS},
+        "short": options.get("prefill_short") or None,
     }
+    short = cols["short"]
+    if short is not None and (not isinstance(short, int) or isinstance(short, bool) or short < 1):
+        raise ValueError(f"prefill_short is {short!r}, not a positive token count")
     if draft:
         return {f: None for f in cols} | {
             "row_padding": False,
@@ -785,8 +803,10 @@ def env_options(environ=None) -> dict:
     `MOE_SELECT_ENV` rule, `MOE_BOTH_ENV` and `ROWMOD_VIF_ENV` at ``1``, the
     `MOE_FOLDS_ENV` cells, and the `PEER_TOKENS_ENV` and
     `DRAFT_PEER_TOKENS_ENV` rungs, and `PROPOSE_TOKENS_ENV` and
-    `PROPOSE_QUERY_CACHED_ENV` at ``1``; none set, none.
-    A switch set to anything but ``0`` or ``1`` is refused (`_switch`)."""
+    `PROPOSE_QUERY_CACHED_ENV` at ``1``, and `PREFILL_SHORT_ENV`'s token count;
+    none set, none.
+    A switch set to anything but ``0`` or ``1`` is refused (`_switch`), and
+    `PREFILL_SHORT_ENV` at anything but ``0`` or a positive integer."""
     env = os.environ if environ is None else environ
     out = {}
     if _switch(env, ROW_PADDING_ENV):
@@ -859,6 +879,10 @@ def env_options(environ=None) -> dict:
         out["propose_tokens"] = True
     if _switch(env, PROPOSE_QUERY_CACHED_ENV):
         out["propose_query_cached"] = True
+    if (short := env.get(PREFILL_SHORT_ENV)) not in (None, "", "0"):
+        if not short.isdigit() or int(short) < 1:
+            raise ValueError(f"{PREFILL_SHORT_ENV}={short} is not 0 or a positive token count")
+        out["prefill_short"] = int(short)
     return out
 
 
@@ -3079,11 +3103,13 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     prefill += ["padding"] * bool(buckets)
     prefill += [f for f in GRAPH_COLUMNS if cols[f]]
     prefill += list(EAGER_DUMMY) * eager
+    prefill += ["short"] * bool(cols["short"])
     law = {
         "provenance": f"step_linear_fit {form} on {len(runs) * dp} real records "
         f"({', '.join(runs)})"
         + (", draft propose over prefill tokens" if propose_tokens else "")
-        + (" and query x cached" if propose_qc else ""),
+        + (" and query x cached" if propose_qc else "")
+        + (f", short prefill below {cols['short']} tokens" if cols["short"] else ""),
         "form": form,
         "cut": cut,
         "runs": list(runs),
@@ -3262,6 +3288,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                     vector["fit"]["peer_tail"] = int((solved["keep"] & past).sum())
                 if kda:
                     vector["kda_chunk"] = KDA_CHUNK
+                if cols["short"]:
+                    vector["short_tokens"] = cols["short"]
                 if gathered:
                     vector["ranks"] = dp
                 if (spread := _min_spread(cols)) is not None:

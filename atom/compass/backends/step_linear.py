@@ -129,6 +129,17 @@ prefill vector like any rank, and the group's step is the max over its ranks:
 on real DPA records it holds its peers for about as long as a full-budget
 prefill, whatever their tokens, which a one-token row's other features do not
 carry.
+Last of all a prefill vector may add `short` (`step_linear_fit.PREFILL_SHORT_ENV`):
+`max(0, K - tokens)` at the vector's `short_tokens` K, the tokens a short step
+falls below K. A short prefill's device labels sit on its host launch's pace
+(GLM-5.3-Flash's eager prefill launch runs ~70 ms whatever its tokens), so a
+vector over `[1, tokens, ...]` alone takes its intercept from them and prices
+the device-bound steps between them and the full step budget high: on #752's
+CAL (cal.v2 + cal.add1, TP4) 1-6k-token prefills read 7-23% over their labels
+in-sample, and the targets' middle chunks of 2-4k tokens 12-19% over. The
+column gives the short steps their own slope, so `step` and `tokens` follow the
+device-bound ones. A vector with it states `short_tokens`, a positive token
+count.
 
 A law prices one rank's step; the runner takes the group's step as the max
 over its ranks. Its parallel layout is its `engine_config`'s, which a run
@@ -259,6 +270,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
               "rowmod": k,    # a decode vector with a `rowmod` coefficient only
               "duty_tau": s,  # a prefill vector with a `cold_peer_rows` coefficient only
               "kda_chunk": c, # a prefill vector with `KDA` coefficients only
+              "short_tokens": k,  # a prefill vector with a `short` coefficient only
               "ranks": n,     # a prefill vector with a `GATHER_COLUMNS` column only
               "min_spread": f,  # a prefill vector with `moe_imbalance` or `uneven_rows` only
               "declared": "<where it was fitted>",  # optional
@@ -334,6 +346,7 @@ PREFILL_EXTRA = (
     "graph_query_cached",
     "eager_dummy",
     "eager_dummy_tail",
+    "short",
 )
 #: The prefill vector's columns over a DP dummy forward run eagerly (`eager_dummy`).
 EAGER_DUMMY = ("eager_dummy", "eager_dummy_tail")
@@ -416,6 +429,14 @@ class _Vector:
                 f"{spec.get('kda_chunk')!r} tokens; a view states its padding at "
                 f"{KDA_CHUNK}"
             )
+        self.short = None
+        if "short" in features:
+            self.short = spec.get("short_tokens")
+            if not isinstance(self.short, int) or isinstance(self.short, bool) or self.short < 1:
+                raise ValueError(
+                    f"the {name} vector carries short and states its short_tokens as "
+                    f"{self.short!r}, not a positive token count"
+                )
         self.buckets = None
         if "padding" in features:
             self.buckets = tuple(sorted(int(b) for b in spec.get("buckets") or ()))
@@ -1005,6 +1026,8 @@ class StepLinearBackend(CostBackend):
                         "which says whether its group runs the step eagerly",
                     )
                 counts += tuple(dict(zip(EAGER_DUMMY, got))[f] for f in eager)
+            if vector.short is not None:
+                counts += (max(0, vector.short - sum_tokens(prefill)),)
         else:
             rung, kind = batch_view.capture_rung, "decode"
             vector = law.decode.get(rung)
