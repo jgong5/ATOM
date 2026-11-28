@@ -275,6 +275,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _extra: ClassVar[dict] = {}
     _serve = None  # no stage serves its own writes
     _jobs: ClassVar[tuple] = ()
+    _ended: ClassVar[tuple] = ()  # COMPASS_KV_SERVE_SHARE_NIC: decided, still moving
 
     def __init__(self, config) -> None:
         import zmq
@@ -361,6 +362,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._serve = self._transfer[self._stage if self.is_producer else 0].serve
         self._queue = DeviceQueue()  # a serving stage's forwards
         self._jobs: list = []  # a serving stage's (StageServe, pair, transfer id)
+        self._ended: list = []  # COMPASS_KV_SERVE_SHARE_NIC: the ends of jobs let go
         if self._serve is not None and self._chunked:
             raise ValueError(
                 "the link states a stage's serving and this producer runs a "
@@ -1133,14 +1135,18 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         decided is done then, and its notice leaves for decode, to arrive
         the write-done latency after, no earlier than that after now."""
         left = []
-        if share_nic():
-            # Opt-in: the stage's transfers share its NIC (`settle_shared`).
-            settle_shared([job for job, *_ in self._jobs], now, self._queue)
+        shared = share_nic()
+        if shared:
+            # Opt-in: the stage's transfers share its NIC (`settle_shared`); a
+            # transfer let go once its last call was decided counts until it ends.
+            settle_shared([job for job, *_ in self._jobs], now, self._queue, self._ended)
         for job, pair, transfer_id, blocks in self._jobs:
             c = job.advance(now, self._queue)
             if c is None:
                 left.append((job, pair, transfer_id, blocks))
                 continue
+            if shared:
+                self._ended.append(c)
             sock = self._done_socks.get(pair)
             if sock is None:
                 raise UnboundSeam(
@@ -1159,6 +1165,11 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 c,
             )
         self._jobs = left
+        if shared:
+            # A later ask comes no earlier than the earliest undecided call, or a
+            # write request's arrival, taken within `SERVE_HORIZON_S` of now.
+            floor = min((job.next_ask() for job, *_ in left), default=now)
+            self._ended = [c for c in self._ended if c > min(floor, now) - SERVE_HORIZON_S]
         # A write request is taken at a poll after its arrival, well within
         # `SERVE_HORIZON_S`: its asks read no forward launched before that.
         self._queue.forget_before(

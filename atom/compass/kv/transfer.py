@@ -298,20 +298,21 @@ class StageServe:
             self.done = max(w[0] for w in self.writes)
 
 
-def settle_shared(jobs, now: float, queue: DeviceQueue) -> None:
+def settle_shared(jobs, now: float, queue: DeviceQueue, ended=()) -> None:
     """``COMPASS_KV_SERVE_SHARE_NIC=1``: decide every call asked by `now` of
     one stage's transfers `jobs` (`StageServe`), in ask order across them, each
     moving its bytes at the call rate over ``n``, the transfers in flight on the
-    stage at its ask: arrived by then and not done, or done later. A NIC moves
-    what one transfer's writes do at the call rate, split evenly among the
-    transfers on it; a transfer alone moves as `StageServe.advance` prices it.
-    The calls decided before are not revisited, as a call's time is fixed once
-    asked."""
+    stage at its ask: arrived by then and not done, or done later, with those
+    already decided and let go whose ends are `ended`. A NIC moves what one
+    transfer's writes do at the call rate, split evenly among the transfers on
+    it; a transfer alone moves as `StageServe.advance` prices it. The calls
+    decided before are not revisited, as a call's time is fixed once asked."""
     heap = [(job.next_ask(), i) for i, job in enumerate(jobs) if job.done is None]
     heapq.heapify(heap)
     while heap and heap[0][0] <= now:
         e, i = heapq.heappop(heap)
         n = sum(1 for j in jobs if j.a <= e and (j.done is None or j.done > e))
+        n += sum(1 for c in ended if c > e)
         jobs[i].step(queue, 1.0 / max(1, n))
         if jobs[i].done is None:
             heapq.heappush(heap, (jobs[i].next_ask(), i))

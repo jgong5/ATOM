@@ -80,3 +80,14 @@ def test_advance_after_settle_changes_nothing():
     assert (a.advance(1e9, DeviceQueue()), b.advance(1e9, DeviceQueue())) == done
     # b's two calls overlap a: each moves at half the rate.
     assert b.done == pytest.approx(3.0 + 0.1 + 4 / 1.0)
+
+
+def test_a_transfer_let_go_counts_until_it_ends():
+    a = StageServe(SERVE, 0.0, 40)
+    settle_shared([a], 1e9, DeviceQueue())  # decided: ends at 10.5
+    b = StageServe(SERVE, 1.0, 8)
+    settle_shared([b], 1e9, DeviceQueue(), ended=[a.done])
+    assert b.done == pytest.approx(1.0 + 0.1 + 4 / 1.0)  # moved at half the rate beside a
+    c = StageServe(SERVE, 11.0, 8)
+    settle_shared([c], 1e9, DeviceQueue(), ended=[a.done])
+    assert c.done == pytest.approx(_alone(11.0, 8))  # a had ended
