@@ -184,7 +184,9 @@ label less the draft-KV label.
 Under `PROPOSE_TOKENS_ENV` at ``1``, at `data_parallel_size` 1 without a
 serial drafter, the `propose` vector adds `tokens`, the step's prefill tokens
 (`PROPOSE_EXTRA`): a drafter whose output prefill's propose pass runs over
-every token the step computes.
+every token the step computes. With `PROPOSE_QUERY_CACHED_ENV` at ``1`` too it
+adds `query_cached` after it, the prefill rows' summed query x cached history:
+a drafter whose pass attends those tokens over their rows' history.
 On an MTP record both prefill vectors, the target's and the draft's, add
 `seqs` and `out` (`StepLinearLaw`).
 Records whose decodes time an EAGLE3 drafter's passes (`passes_s`) fit the
@@ -530,6 +532,13 @@ DRAFT_PEER_TOKENS_ENV = "COMPASS_FIT_DRAFT_PEER_TOKENS"
 #: alone it fits one 20.1 ms constant and drops 384 of 1,915 passes, and a
 #: short output prefill then holds the device ~16 ms past the real one.
 PROPOSE_TOKENS_ENV = "COMPASS_FIT_PROPOSE_TOKENS"
+#: Whether, under `PROPOSE_TOKENS_ENV`, the draft law's `propose` vector also
+#: adds `query_cached` (``1`` on; `PROPOSE_EXTRA`), the prefill rows' summed
+#: query x cached history: GLM-5.3-Flash's MTP attends every token of its
+#: output prefill over its row's history. On #752's CAL (cal.v2 + cal.add1,
+#: TP4) an 8k-token pass took 8.2 ms on histories under 16k a row and 13.2 ms
+#: past 64k; over `[1, seqs, tokens]` one slope cannot hold both.
+PROPOSE_QUERY_CACHED_ENV = "COMPASS_FIT_PROPOSE_QUERY_CACHED"
 #: The share of the routed experts past which a rung's median step's
 #: `moe_experts` count is saturated: past it the column barely moves with the
 #: group's tokens.
@@ -775,8 +784,8 @@ def env_options(environ=None) -> dict:
     `GRAPH_QUERY_CACHED_ENV` at ``1``, the
     `MOE_SELECT_ENV` rule, `MOE_BOTH_ENV` and `ROWMOD_VIF_ENV` at ``1``, the
     `MOE_FOLDS_ENV` cells, and the `PEER_TOKENS_ENV` and
-    `DRAFT_PEER_TOKENS_ENV` rungs, and `PROPOSE_TOKENS_ENV` at ``1``; none set,
-    none.
+    `DRAFT_PEER_TOKENS_ENV` rungs, and `PROPOSE_TOKENS_ENV` and
+    `PROPOSE_QUERY_CACHED_ENV` at ``1``; none set, none.
     A switch set to anything but ``0`` or ``1`` is refused (`_switch`)."""
     env = os.environ if environ is None else environ
     out = {}
@@ -848,6 +857,8 @@ def env_options(environ=None) -> dict:
         )
     if _switch(env, PROPOSE_TOKENS_ENV):
         out["propose_tokens"] = True
+    if _switch(env, PROPOSE_QUERY_CACHED_ENV):
+        out["propose_query_cached"] = True
     return out
 
 
@@ -2976,7 +2987,9 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     `PEER_SHARE` column marks on some rank (`_fit_form`'s `protect`); its
     `fit` then counts under `peer_tail` those kept past the MAD band.
     `propose_tokens`, false by default, adds `tokens` to the draft law's
-    `propose` vector, at `dp` 1 without a serial drafter (`PROPOSE_TOKENS_ENV`).
+    `propose` vector, at `dp` 1 without a serial drafter (`PROPOSE_TOKENS_ENV`);
+    `propose_query_cached`, only with it, `query_cached` after `tokens`
+    (`PROPOSE_QUERY_CACHED_ENV`).
     """
     from scipy.spatial import QhullError
 
@@ -3011,6 +3024,12 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             "prefill tokens at data_parallel_size 1 without a serial drafter; "
             "these records run "
             + (f"{dp} ranks" if dp > 1 else "a serial drafter")
+        )
+    propose_qc = not draft and bool((options or {}).get("propose_query_cached"))
+    if propose_qc and not propose_tokens:
+        raise ValueError(
+            "propose_query_cached adds query_cached after the propose vector's "
+            "tokens: set propose_tokens too"
         )
     moe_folds = (options or {}).get("moe_folds") or MOE_FOLDS[0]
     peers = (options or {}).get("draft_peer_tokens" if draft else "peer_tokens")
@@ -3063,7 +3082,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     law = {
         "provenance": f"step_linear_fit {form} on {len(runs) * dp} real records "
         f"({', '.join(runs)})"
-        + (", draft propose over prefill tokens" if propose_tokens else ""),
+        + (", draft propose over prefill tokens" if propose_tokens else "")
+        + (" and query x cached" if propose_qc else ""),
         "form": form,
         "cut": cut,
         "runs": list(runs),
@@ -3276,7 +3296,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     elif drafts:
         for name, mine in _pass_samples(samples).items():
             width = dp if name in GROUPED else 1
-            extra = PROPOSE_EXTRA if propose_tokens and name == "propose" else ()
+            extra = PROPOSE_EXTRA[: 1 + propose_qc] if propose_tokens else ()
+            extra = extra if name == "propose" else ()
             vector = mine and _propose(mine, PASSES[name], width, samples, extra)
             if vector:
                 law["draft"][name] = vector
@@ -3420,7 +3441,8 @@ def _propose(
     forwards `every` states, hulled at each step's priced rank, the steps it
     left out under its fit's `ranks`; None when it left out every step. At
     `dp` 1 it adds `extra`, of `PROPOSE_EXTRA` (`PROPOSE_TOKENS_ENV`): each
-    step's prefill tokens as `tokens`."""
+    step's prefill tokens as `tokens`, its prefill rows' summed query x cached
+    history as `query_cached` (`PROPOSE_QUERY_CACHED_ENV`)."""
     if extra and dp > 1:
         raise ValueError(f"a propose vector adds {list(extra)} at one rank only")
     if dp > 1:
@@ -3441,7 +3463,10 @@ def _propose(
                 "passes": s["passes"],
             },
         }
-    counts = {"tokens": lambda s: sum_tokens(s.view.prefill)}
+    counts = {
+        "tokens": lambda s: sum_tokens(s.view.prefill),
+        "query_cached": lambda s: sum_query_cached(s.view.prefill),
+    }
     x = np.array(
         [(1, len(s.view.requests), *(counts[f](s) for f in extra)) for s in samples],
         dtype=np.float64,

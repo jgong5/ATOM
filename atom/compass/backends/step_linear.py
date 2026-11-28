@@ -215,8 +215,11 @@ Beside `propose` it may hold a `short_propose` vector over `[1, seqs]` with a
 pass by it instead.
 Either may add `tokens` (`PROPOSE_EXTRA`), the step's prefill tokens: a
 drafter that runs its output prefill's propose pass over every token the step
-computes, as Qwen3.8-Flash-Next's MTP does. A serial drafter's `propose`,
-which prices the rest of a decode's draft too, adds none.
+computes, as Qwen3.8-Flash-Next's MTP does; and then `query_cached`, the
+prefill rows' summed query x cached history, the prefill vector's column: a
+drafter whose pass attends each of those tokens over its row's history, as
+GLM-5.3-Flash's MTP does. A serial drafter's `propose`, which prices the rest
+of a decode's draft too, adds none.
 A draft law may also hold a `draft_kv` vector over `[1, seqs]`: on a decode
 step it adds the drafter's draft-KV pass, which runs before
 `forward_done_event`, so its terms are the target's. A draft law with
@@ -359,8 +362,9 @@ GATHER_COLUMNS = (
 SPREAD_COLUMNS = ("moe_imbalance", "uneven_rows")
 PROPOSE = ("step", "seqs")
 #: The `propose` (and `short_propose`) vector's optional features, after
-#: `PROPOSE`: the step's prefill tokens.
-PROPOSE_EXTRA = ("tokens",)
+#: `PROPOSE`, in this order: the step's prefill tokens, and its prefill rows'
+#: summed query x cached history (`sum_query_cached`).
+PROPOSE_EXTRA = ("tokens", "query_cached")
 EAGER = "eager"
 SOURCE = "step-linear"
 EXTRAPOLATED = "step-linear-extrapolated"
@@ -1039,8 +1043,13 @@ class StepLinearBackend(CostBackend):
             propose = law.propose
             if law.short_propose and sum_tokens(prefill) < law.below:
                 propose = law.short_propose
-            extra = {"tokens": sum_tokens(prefill)}
-            counts = seqs + tuple(extra[f] for f in propose.features[len(PROPOSE) :])
+            extra = {
+                "tokens": lambda: sum_tokens(prefill),
+                "query_cached": lambda: sum_query_cached(prefill),
+            }
+            counts = seqs + tuple(
+                extra[f]() for f in propose.features[len(PROPOSE) :]
+            )
             terms += self._priced(law, propose, "propose", counts, what)
         if decode and law.draft_kv is not None and not dummy:
             kv = self._priced(law, law.draft_kv, "draft_kv", seqs, what)
