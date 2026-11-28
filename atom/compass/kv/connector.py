@@ -124,6 +124,8 @@ from atom.compass.kv.transfer import (
     StageServe,
     TransferModel,
     chunk_writes,
+    settle_shared,
+    share_nic,
 )
 from atom.kv_transfer.disaggregation.base import (
     KVConnectorBase,
@@ -1131,6 +1133,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         decided is done then, and its notice leaves for decode, to arrive
         the write-done latency after, no earlier than that after now."""
         left = []
+        if share_nic():
+            # Opt-in: the stage's transfers share its NIC (`settle_shared`).
+            settle_shared([job for job, *_ in self._jobs], now, self._queue)
         for job, pair, transfer_id, blocks in self._jobs:
             c = job.advance(now, self._queue)
             if c is None:

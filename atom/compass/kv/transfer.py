@@ -51,6 +51,18 @@ layers' writes on its own device's queue (`StageServe`, `DeviceQueue`), each
 write's calls gathered behind the forwards its host had enqueued, and tells
 decode when they are done; nothing then rides a `Link`.
 
+``COMPASS_KV_SERVE_SHARE_NIC=1`` (opt-in, `SHARE_NIC`; unset, nothing
+changes) makes a stage's concurrent transfers share its NIC
+(`settle_shared`): each call is decided in ask order across the stage's
+transfers and moves its bytes at the call rate times ``1 / n``, ``n`` the
+transfers in flight on the stage at its ask (arrived, last call not yet
+ended). The NIC's capacity is stated, not fitted: what one transfer's writes
+move at the call rate (``writes x serve_call_bandwidth_bytes_per_s``), so a
+transfer alone is priced as before. On MiniMax-M3.1's CAL addendum caladd1
+(#3720, item 36) a stage's transfers of 2 GB or more moved 22-25 GB/s alone,
+14-15 GB/s each beside one other, 9 beside two and 6 beside four or more,
+where the unshared serve model priced 19.7-21 GB/s at every overlap.
+
 Nothing in this module imports the engine or a tensor library. Reaching it
 through the package around it is not the same import: `atom.compass.kv` loads
 the connector beside it, and that brings the engine's connector interface, its
@@ -65,8 +77,18 @@ from __future__ import annotations
 import bisect
 import dataclasses
 import enum
+import heapq
 import math
+import os
 from dataclasses import dataclass
+
+#: Opt-in (`settle_shared`): a stage's concurrent transfers share its NIC.
+SHARE_NIC = "COMPASS_KV_SERVE_SHARE_NIC"
+
+
+def share_nic() -> bool:
+    """Whether ``COMPASS_KV_SERVE_SHARE_NIC=1`` is set in this process."""
+    return os.environ.get(SHARE_NIC, "0") == "1"
 
 
 class Scope(enum.Enum):
@@ -258,6 +280,41 @@ class StageServe:
             return None
         self.done = max(w[0] for w in self.writes)
         return self.done
+
+    def step(self, queue: DeviceQueue, share: float) -> None:
+        """Decide the earliest undecided call alone, its bytes moving at
+        `share` of the call rate (`settle_shared`); the transfer is done once
+        no write has bytes left."""
+        s = self.serve
+        w = min((w for w in self.writes if w[1] > 0), key=lambda w: w[0])
+        e = w[0]
+        wait = s.device_wait * (queue.reached(e) - e)
+        first = s.gather_s + s.gather_one_s / self.n if w[2] else 0.0
+        moved = min(float(s.chunk_bytes), w[1])
+        w[0] = e + wait + first + s.call_s + moved / (s.call_bandwidth_bytes_per_s * share)
+        w[1] -= moved
+        w[2] = False
+        if not any(w[1] > 0 for w in self.writes):
+            self.done = max(w[0] for w in self.writes)
+
+
+def settle_shared(jobs, now: float, queue: DeviceQueue) -> None:
+    """``COMPASS_KV_SERVE_SHARE_NIC=1``: decide every call asked by `now` of
+    one stage's transfers `jobs` (`StageServe`), in ask order across them, each
+    moving its bytes at the call rate over ``n``, the transfers in flight on the
+    stage at its ask: arrived by then and not done, or done later. A NIC moves
+    what one transfer's writes do at the call rate, split evenly among the
+    transfers on it; a transfer alone moves as `StageServe.advance` prices it.
+    The calls decided before are not revisited, as a call's time is fixed once
+    asked."""
+    heap = [(job.next_ask(), i) for i, job in enumerate(jobs) if job.done is None]
+    heapq.heapify(heap)
+    while heap and heap[0][0] <= now:
+        e, i = heapq.heappop(heap)
+        n = sum(1 for j in jobs if j.a <= e and (j.done is None or j.done > e))
+        jobs[i].step(queue, 1.0 / max(1, n))
+        if jobs[i].done is None:
+            heapq.heappush(heap, (jobs[i].next_ask(), i))
 
 
 @dataclass(frozen=True, slots=True)
