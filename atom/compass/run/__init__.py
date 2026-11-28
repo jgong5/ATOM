@@ -418,6 +418,14 @@ ACCEPTANCE_RECORD = "acceptance_record"
 AUTHORITY_FILE = "authority_endpoint.txt"
 #: Wall seconds the summary's writer waits for the server LPs' refusals.
 HAND_IN_WAIT_S = 300.0
+#: The hand-in section of an engine whose step a stop's ``+inf`` grant ended
+#: (`engine_loop`): where the grant came. Teardown only: the run's steps and
+#: refusals are those at the grant.
+ENDED_MID_STEP = "ended_mid_step"
+#: The hand-in section of an LP that read stamped frames a stop's ``+inf`` grant
+#: left unreleased (`clock.LPRuntime.cut_off`), ``[channel, seq, arrival]``
+#: each: sends logged after the stop had finished the run. Teardown only.
+CUT_OFF = "cut_off_at_end"
 #: Wall seconds a prefill-decode engine, LP lmcache or LP mooncake_store waits
 #: for every engine's planned block.
 PLANNED_BLOCK_WAIT_S = 300.0
@@ -3795,7 +3803,7 @@ def _hand_in(
     finish, first the Prometheus series its runtime sampled, if it did, with a
     final sample at the LP's clock, or at the clock it held before its
     ``+inf`` grant; a final sample that raises is skipped and named among
-    `reasons`."""
+    `reasons`. At the finish, the frames a stop cut off under `CUT_OFF`."""
     out = Path(run["out_dir"])
     if client_run is not None:
         out = out / CLIENT_DIR.format(client_run)
@@ -3814,6 +3822,8 @@ def _hand_in(
     # master (`mooncake_store.StoreShell._past_lease_get`), only when there are.
     if notes := getattr(clock.installed(), PAST_LEASE_GETS, None):
         sections = {**sections, PAST_LEASE_GETS: list(notes)}
+    if client_run is None and (cut := getattr(clock.installed(), "cut_off", None)):
+        sections = {**sections, CUT_OFF: [list(c) for c in cut]}
     _write_whole(
         out / LP_FILE.format(lp), json.dumps({"refusals": reasons, **sections})
     )
@@ -3837,7 +3847,9 @@ def engine_done(engine_core, **sections) -> None:
         _engine_hand_in(run, engine_core, sections)
 
 
-def _engine_hand_in(run: dict, engine_core, sections: dict, client_run=None) -> None:
+def _engine_hand_in(
+    run: dict, engine_core, sections: dict, client_run=None, said=None
+) -> None:
     """Hand in what the worker's steps cost and the memory it predicts, with
     `sections`, its command refusals and the engine's refused clock calls; a
     DP member that parked also hands in ``parks``: their count, CPU seconds, and
@@ -3849,8 +3861,9 @@ def _engine_hand_in(run: dict, engine_core, sections: dict, client_run=None) -> 
     An engine whose ``lmcache_offload`` or ``mooncake_store`` is simulated
     hands in ``offload``: `OffloadShell.offload_statistics` or
     `StoreShell.offload_statistics`, and under ``cache`` its prefix cache's
-    counters (`EngineStats.cache_statistics`)."""
-    said = _workers_say(engine_core)
+    counters (`EngineStats.cache_statistics`). `said`, what the workers said
+    (`_workers_say`) if they were asked already."""
+    said = _workers_say(engine_core) if said is None else dict(said)
     rt = clock.installed()
     lp = rt.me.name if _member is None else f"{rt.me.name}.{_member}"
     reasons = said.pop("refusals") + rt.refusals
@@ -4013,7 +4026,13 @@ def engine_loop(engine_core):
 
     In a run the engine ignores SIGTERM until it has handed in: ATOM's handler
     would stop the workers inside a clock call, before they say what their
-    steps cost. A stop reaches the engine as the ``+inf`` grant instead. The
+    steps cost. A stop reaches the engine as the ``+inf`` grant instead. One
+    that answers a TAR mid-step leaves the step at once (`LPRuntime.unwinds`):
+    the rest of it, its later group rounds and the worker calls after them,
+    falls past the run's end, and a worker the stop's group SIGTERM reached
+    takes no more step calls. The engine then hands in as at the finish, the
+    grant's place under `ENDED_MID_STEP`, when its workers say what their steps
+    cost; else as an exception, as below. The
     engine has ignored SIGTERM since it said READY (`engine`); the loop
     ignores it first too, before the run file's read, a pipeline stage's sends
     or the bundle's request, and however it leaves puts back the handler set
@@ -4056,6 +4075,7 @@ def engine_loop(engine_core):
             clock.installed().client_run_ended = lambda k: _engine_hand_in(
                 run, engine_core, sections, k
             )
+            clock.installed().unwinds = True
         elif os.environ.get(parity.ENV):
             clock.stamp_input(engine_core)
             stop = functools.partial(
@@ -4080,6 +4100,17 @@ def engine_loop(engine_core):
                 ask.join(10.0)
             said = box[0] if box else {}
             rt = clock.installed()
+            if isinstance(e, clock.LPRuntime.RunEnded) and rt.now == math.inf and said:
+                # A stop's +inf grant ended the run under the step: hand in
+                # as at the finish, what the step still had to do being past
+                # the run's end; `ENDED_MID_STEP` names where (teardown only).
+                ended_mid_step = {**sections, ENDED_MID_STEP: str(e)}
+                try:
+                    _engine_hand_in(run, engine_core, ended_mid_step, said=said)
+                except Exception:  # noqa: BLE001 - handed in below, as before
+                    traceback.print_exc()
+                else:
+                    return
             lp = rt.me.name if _member is None else f"{rt.me.name}.{_member}"
             reasons = said.pop("refusals", []) + rt.refusals
             ended = f"ended:{lp} raised {e!r}"
@@ -4165,13 +4196,18 @@ def frontend_done(llm_engine) -> bool:
 
 def _frontend_hand_in(run: dict, rt, client_run=None, stopped=None) -> None:
     """Hand in the frontend's executor's refused jobs and its refused clock
-    calls, and the signal that stopped it, if one did; and under
+    calls, and the signal that stopped it, if one did; under
     `EXTRAPOLATED_INTAKES` the intakes it priced past its hull, if it did
-    (`intake_extrapolated`): they are not refusals."""
+    (`intake_extrapolated`): they are not refusals; and at the finish, under
+    ``teardown``, a stop signal that came after the run's end and the requests
+    it cancelled (`CompassEventLoop.stop_run`)."""
     reasons = rt.loop.executor.refusals + rt.refusals
     sections = {} if stopped is None else {"stopped": stopped}
     if _extrapolated_intakes:
         sections[EXTRAPOLATED_INTAKES] = list(_extrapolated_intakes)
+    after = getattr(rt.loop, "after_end", None)
+    if client_run is None and after is not None:
+        sections["teardown"] = after
     _hand_in(run, rt.me.name, reasons, client_run, **sections)
 
 

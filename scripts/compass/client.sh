@@ -10,7 +10,9 @@
 #        client.sh OUT --sweep --traces A-B --stop
 #   OUT              the server's --out, whose server.json names its URL and,
 #                    for a simulated server, its run file; a deploy.sh OUT's
-#                    prefill/server.json names its prefill instance's URL
+#                    prefill/server.json names its prefill instance's URL, as
+#                    does the one beside the run file for an OUT that holds a
+#                    copy of a deploy.sh OUT's server.json
 #   --traces A-B     TRACES' traces A to B, each counted from 0
 #   --concurrency C  aiperf --concurrency
 #   --duration S     aiperf --benchmark-duration, seconds on the server's clock
@@ -197,13 +199,19 @@ if [[ -n $run_file ]]; then
     [[ $plugins == *compass_harness* ]] || fail "harness: the server is simulated, and $HARNESS_PYTHON has no compass-harness installed"
     export ATOM_COMPASS_RUN=$run_file
     # deploy.sh's prefill instance: behind a router that is no LP, the traffic
-    # LP posts each cancel there (compass_harness/traffic_lp.py).
-    if [[ -s $OUT/prefill/server.json ]]; then
+    # LP posts each cancel there (compass_harness/traffic_lp.py). Its
+    # server.json is in OUT when OUT is deploy.sh's, or else beside the run
+    # file, which deploy.sh writes in its OUT, for an OUT given a copy of the
+    # deployment's server.json alone: a cancel posted to the router is answered
+    # 400 and never reaches frontend-P, which then waits for it for ever.
+    for prefill in "$OUT/prefill/server.json" "$(dirname -- "$run_file")/prefill/server.json"; do
+        [[ -s $prefill ]] || continue
         COMPASS_HARNESS_PREFILL_URL=$(python3 -c 'import json, sys
-print(json.load(open(sys.argv[1]))["url"])' "$OUT/prefill/server.json") ||
-            fail "server: $OUT/prefill/server.json names no url"
+print(json.load(open(sys.argv[1]))["url"])' "$prefill") ||
+            fail "server: $prefill names no url"
         export COMPASS_HARNESS_PREFILL_URL
-    fi
+        break
+    done
     aiperf=(-m aiperf)
 else
     [[ $plugins != *compass_harness* ]] || fail "harness: the server is real, and $HARNESS_PYTHON has compass-harness installed"

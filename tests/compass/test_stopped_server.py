@@ -615,3 +615,86 @@ def test_an_engine_whose_input_thread_reads_shutdown_first_takes_the_released_re
         # server, a refused stop in the `finally` above included.
         server.close()
         ctx.destroy(linger=0)
+
+
+@pytest.mark.parametrize("workers", ["answer", "stopped"])
+def test_an_engine_whose_step_a_stop_ends_hands_in_as_at_the_finish(
+    monkeypatch, tmp_path, workers
+):
+    """A stop's ``+inf`` grant answers the TAR of an engine's priced forward:
+    the engine leaves its step there, asking none of its later rounds, and
+    hands in what its workers say their steps cost as at the finish, the
+    grant's place under `ENDED_MID_STEP`; with workers that say nothing it
+    hands in the exception, as before."""
+    run = {"bound_s": 100.0, "out_dir": str(tmp_path)}
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
+    monkeypatch.setattr(compass_run, "_member", None)
+    sent = []
+    conn = SimpleNamespace(send=sent.append, recv=lambda: (math.inf, {}))
+    engine = LPRuntime(compass_run.ENGINE, TABLE, conn)
+    engine.start_run()
+    monkeypatch.setattr(clock, "_installed", engine)
+    said = {"refused_commands": ["a refused command"], "predicted_memory": {}}
+    said["priced_steps"] = {"steps": 3, "seconds": 0.75}
+
+    def call_func(name, wait_out):
+        if workers == "stopped":
+            raise RuntimeError("the workers stopped")
+        return said[name]
+
+    ended = "engine: the +inf grant ended the run at its TAR to 0.25, from 0.0"
+    raised = pytest.raises(LPRuntime.RunEnded) if workers == "stopped" else None
+    loop = compass_run.engine_loop(
+        SimpleNamespace(runner_mgr=SimpleNamespace(call_func=call_func))
+    )
+    with raised or contextlib.nullcontext(), loop:
+        clock.charge(SimpleNamespace(predicted_s=0.25, out_s=0.05))
+        raise AssertionError("the step went on past the +inf grant")
+    assert sent == [("TAR", 0.25, [], math.inf)]
+    hand_in = json.loads((tmp_path / compass_run.LP_FILE.format("engine")).read_text())
+    if workers == "answer":
+        assert hand_in["refusals"] == ["a refused command"]
+        assert hand_in["priced"] == said["priced_steps"]
+        assert hand_in[compass_run.ENDED_MID_STEP] == ended
+    else:
+        assert hand_in["refusals"] == [f"ended:engine raised RunEnded({ended!r})"]
+        assert compass_run.ENDED_MID_STEP not in hand_in
+
+
+def test_a_frontend_hands_in_what_a_stop_signal_after_the_run_s_end_cancelled(
+    monkeypatch, tmp_path
+):
+    """At the finish, not at a client run's end, the frontend's hand-in names a
+    stop signal that came after the run's end and the requests it cancelled."""
+    run = {"bound_s": 100.0, "out_dir": str(tmp_path)}
+    monkeypatch.setattr(clock, "_installed", None)
+    frontend = LPRuntime(compass_run.FRONTEND, TABLE, None)
+    after = {"signal": "SIGTERM", "cancelled": 2}
+    frontend.loop = SimpleNamespace(executor=SimpleNamespace(refusals=[]), after_end=after)
+    compass_run._frontend_hand_in(run, frontend)
+    compass_run._frontend_hand_in(run, frontend, 0)
+    lp = compass_run.LP_FILE.format("frontend")
+    assert json.loads((tmp_path / lp).read_text()) == {"refusals": [], "teardown": after}
+    assert json.loads((tmp_path / compass_run.CLIENT_DIR.format(0) / lp).read_text()) == {
+        "refusals": []
+    }
+
+
+def test_an_lp_hands_in_the_frames_a_stop_cut_off_at_the_finish(monkeypatch, tmp_path):
+    """The frames a stop's +inf grant left unreleased are named in the LP's
+    hand-in at the finish (`CUT_OFF`), not at a client run's end."""
+    run = {"bound_s": 100.0, "out_dir": str(tmp_path)}
+    store = LPRuntime(compass_run.ENGINE, TABLE, None)  # LP mooncake_store, as it hands in
+    store.cut_off = [("engine-P-pp0->mooncake_store:transfer#dp0", 16036, 762.29)]
+    monkeypatch.setattr(clock, "_installed", store)
+    compass_run._hand_in(run, "mooncake_store", [])
+    compass_run._hand_in(run, "mooncake_store", [], 0)
+    lp = compass_run.LP_FILE.format("mooncake_store")
+    cut = [["engine-P-pp0->mooncake_store:transfer#dp0", 16036, 762.29]]
+    assert json.loads((tmp_path / lp).read_text()) == {
+        "refusals": [],
+        compass_run.CUT_OFF: cut,
+    }
+    client = tmp_path / compass_run.CLIENT_DIR.format(0) / lp
+    assert json.loads(client.read_text()) == {"refusals": []}

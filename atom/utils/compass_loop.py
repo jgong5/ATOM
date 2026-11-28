@@ -500,6 +500,10 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         self.set_default_executor(self.executor)
         self.rt.loop = self
         self.stopped = None  # the signal that stopped the run, by name
+        # After the run's end: uvicorn's server it asked to exit, and what a
+        # stop signal then did, ``{"signal", "cancelled"}`` (`stop_run`).
+        self.server = None
+        self.after_end = None
         self.handlers_before = {}  # each stop signal's handler before this loop's
         if threading.current_thread() is threading.main_thread():
             for sig in STOP_SIGNALS:
@@ -518,7 +522,7 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         for task in asyncio.all_tasks(self):
             coro = task.get_coro()
             if getattr(coro, "__qualname__", None) == "Server.serve":  # uvicorn's
-                server = coro.cr_frame.f_locals["self"]
+                server = self.server = coro.cr_frame.f_locals["self"]
                 server.should_exit = True
                 if self.stopped is not None:  # what is open, only a grant finishes
                     server.config.timeout_graceful_shutdown = 0
@@ -528,11 +532,24 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         self.stop()
 
     def stop_run(self, sig: int) -> None:
-        """Signal `sig` ends the run at the LP clock; outside it, nothing."""
+        """Signal `sig` ends the run at the LP clock. After the run's end, with
+        uvicorn shutting down, it cancels the requests uvicorn still serves, as
+        uvicorn's own graceful timeout would: the ``+inf`` grant, a stop's
+        elsewhere, left them open, and no grant can finish them now, so uvicorn
+        would wait on them for ever and the frontend never hand in
+        (`after_end` names the signal and how many it cancelled). Before the
+        run, nothing."""
         if self.rt.in_run:
             self.stopped = signal.Signals(sig).name
             self.rt.end_run()
             self.finish(self.rt.now)
+        elif self.ended is not None and self.server is not None:
+            open_ = [t for t in self.server.server_state.tasks if not t.done()]
+            if open_:  # uvicorn raises a caught signal again once it has left
+                name = signal.Signals(sig).name
+                self.after_end = {"signal": name, "cancelled": len(open_)}
+            for task in open_:
+                task.cancel(msg="the run ended at the +inf grant; a stop signal came")
 
     def job_begin(self, arrival: float) -> None:
         """A thread took a released frame: handling it is one job on its station."""
@@ -712,6 +729,12 @@ class CompassSelector(selectors.DefaultSelector):
     def select(self, timeout=None):
         loop, rt = self.loop, self.loop.rt
         if not rt.in_run:  # before the run, or after the +inf grant
+            ran = loop.executor.station is not None
+            if rt.now == math.inf and loop.ended is None and ran:
+                # A stop's +inf grant answered a TAR the loop's own charge
+                # asked in its run, not a select's request: it ends the run as
+                # that grant would.
+                loop.finish(rt.before_inf if rt.before_inf is not None else rt.now)
             return super().select(timeout)
         if loop.executor.station is None:
             loop.executor.start_run()
