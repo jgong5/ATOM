@@ -1197,7 +1197,7 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
                 c = dict(zip(adopted, coef[len(HOST_FEATURES) :]))
                 host.setdefault("columns", {}).setdefault(kind, {})[segment] = c
             report[f"{kind}.{segment}"] = fitted | figures
-    _fit_dummy(samples, launch, graphs, host, report)
+    _fit_dummy(samples, launch, graphs, host, report, queue)
     a, base, labels = list(zip(*_admit_rows(kept, host, launch_of))) or [(), (), ()]
     try:
         host["admit"], report["admit"] = _host_law(a, labels, ADMIT_FEATURES, base)
@@ -1212,7 +1212,7 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
 DUMMY = "dummy"
 
 
-def _fit_dummy(samples, launch, graphs, host, report) -> None:
+def _fit_dummy(samples, launch, graphs, host, report, queue=None) -> None:
     """Fit `DUMMY`'s laws into `host`, each of `step_labels.DUMMY_SEGMENTS` on
     the dummy forwards' labels the samples' `dummy_host` holds, one set per
     run and rank, as `_host_law` fits a kind's, its `report` entry under
@@ -1221,13 +1221,34 @@ def _fit_dummy(samples, launch, graphs, host, report) -> None:
     about 2 ms replayed, 27 ms past the largest prefill token graph or on an
     eager tail, 51 ms on both), so no held-out choice is made. A dummy whose
     features `launch` predicts otherwise than its line states refuses, as a
-    sample does; a segment too few dummies give is named under `unfitted`."""
+    sample does; a segment too few dummies give is named under `unfitted`.
+    Under `step_labels.DUMMY_LOOP_ENV` each of `step_labels.DUMMY_LOOP_SEGMENTS`
+    too, on its engine-loop labels, with no launch column and, where
+    `HOST_QUEUE_ENV` lists ``dummy.<segment>``, its queue column, the engine's
+    queue at the dummy's step from `queue` (by run and step, as `fit_host`
+    takes it): #734's cell B P chose that form on its calibration lanes (dummy
+    E's held-out error 233% at a constant, 221% with the launch columns, 130%
+    at ``queue_sat4``; E_out's 21% at a constant, within 2 points of every
+    other). `HOST_QUEUE_ENV` listing a dummy segment that is not fitted so
+    refuses."""
     from scipy.spatial import QhullError
 
+    loop = step_labels.dummy_loop_on()
+    queued = {
+        k: n for k, n in (host_queue_spec() or {}).items() if k.startswith(f"{DUMMY}.")
+    }
+    fitted_loop = {f"{DUMMY}.{x}" for x in step_labels.DUMMY_LOOP_SEGMENTS}
+    if bad := sorted(set(queued) - (fitted_loop if loop else set())):
+        raise ValueError(
+            f"{HOST_QUEUE_ENV} lists {bad}: only a dummy's "
+            f"{'/'.join(step_labels.DUMMY_LOOP_SEGMENTS)}, under "
+            f"{step_labels.DUMMY_LOOP_ENV}=1, takes a queue column"
+        )
     held = {}
     for s in samples:
         held.setdefault((s.provenance["run"], s.rank), s.dummy_host)
     rows = [row for hosts in held.values() for row in hosts]
+    runs = [run for (run, _), hosts in held.items() for _ in hosts]
     if not rows:
         return
     for step, view, _, observed in rows:
@@ -1258,6 +1279,43 @@ def _fit_dummy(samples, launch, graphs, host, report) -> None:
             c = dict(zip(launch.features, coef[len(HOST_FEATURES) :]))
             host.setdefault("columns", {}).setdefault(DUMMY, {})[segment] = c
         report[f"{DUMMY}.{segment}"] = fitted | {"forwards": len(members)}
+    for segment in step_labels.DUMMY_LOOP_SEGMENTS if loop else ():
+        members = [
+            (_host_x_view(view), h[segment], run, step)
+            for run, (step, view, h, _) in zip(runs, rows)
+            if h.get(segment, 0) > 0
+        ]
+        n = queued.get(f"{DUMMY}.{segment}")
+        columns, figures = [], {}
+        if n:
+
+            def depth(run, step):
+                got = (queue or {}).get(run, {}).get(step)
+                if got is None:
+                    raise ValueError(
+                        f"{HOST_QUEUE_ENV}: {run} step {step}, a dummy's, has no "
+                        "queue depth (its record's intake stamps)"
+                    )
+                return min(got, n)
+
+            column = f"{step_labels.QUEUE_COLUMN}{n}"
+            columns = [(column, [depth(m[2], m[3]) for m in members])]
+            figures = {"queue": {"column": column, "Q0": n}}
+        try:
+            coef, fitted = _host_law(
+                [m[0] for m in members],
+                [m[1] for m in members],
+                HOST_FEATURES,
+                columns=columns,
+            )
+        except (ValueError, QhullError) as e:
+            report["unfitted"][f"{DUMMY}.{segment}"] = str(e).splitlines()[0]
+            continue
+        host["laws"].setdefault(DUMMY, {})[segment] = coef[: len(HOST_FEATURES)]
+        if columns:
+            c = {columns[0][0]: coef[len(HOST_FEATURES)]}
+            host.setdefault("columns", {}).setdefault(DUMMY, {})[segment] = c
+        report[f"{DUMMY}.{segment}"] = fitted | {"forwards": len(members)} | figures
 
 
 def _host_x_view(view) -> tuple[int, int, int]:

@@ -280,6 +280,17 @@ FIRST_LAUNCH_KEY = "pow2_prefill_tokens"
 #: its own (`runner.overrides`' all_reduce of the device ends), so a law fitted
 #: on the uncut labels charges that wait twice. Unset or ``0``, no label is cut.
 DP_PEER_CUT_ENV = "COMPASS_FIT_DP_PEER_CUT"
+#: The variable that, set to ``1``, labels a DP dummy forward's engine loop
+#: beside its `DUMMY_SEGMENTS` (`DUMMY_LOOP_SEGMENTS`): its ``E``, from the
+#: latest pull over the ranks after the step before to its entry, as a
+#: forward's, where the gap of its group's prefilling rank is busy (a forward's
+#: own ``E`` is labelled only then), and its ``E_out``, from its exit to its
+#: next pull; `step_linear_fit._fit_dummy` then fits the dummy kind's ``E`` and
+#: ``E_out``, which a run otherwise takes from the decode kind's laws and a P/D
+#: producer, holding none, refuses (#734's cell B P at DP2: dummy E 0.9 ms p50,
+#: 0.8 ms mean at an engine queue of 1, 7 ms at 8-15; E_out 0.23 ms p50).
+#: Unset or ``0``, a dummy's labels are its `DUMMY_SEGMENTS` alone.
+DUMMY_LOOP_ENV = "COMPASS_FIT_DUMMY_LOOP"
 
 
 def _prefill_label() -> str:
@@ -305,6 +316,31 @@ def dp_peer_cut_on() -> bool:
     if value not in ("0", "1"):
         raise ValueError(f"{DP_PEER_CUT_ENV}={value!r} is not 0 or 1")
     return value == "1"
+
+
+def dummy_loop_on() -> bool:
+    """Whether `DUMMY_LOOP_ENV` is on: ``1`` on, ``0`` or unset off, any other
+    refused."""
+    value = os.environ.get(DUMMY_LOOP_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{DUMMY_LOOP_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def group_busy(ranks: list[list[dict]]) -> list[bool]:
+    """Per line index of one run's DP rank records `ranks` (each its lines, in
+    order), whether some rank's line there, a forward and no DP dummy, had a
+    busy gap before it (`busy_gaps`): its group's loop held a request across
+    the gap, so a dummy beside it waited for no arrival there either."""
+    flags = [busy_gaps(lines) for lines in ranks]
+    n = max(map(len, ranks), default=0)
+    return [
+        any(
+            i < len(lines) and not lines[i]["is_dummy_run"] and f[i]
+            for lines, f in zip(ranks, flags)
+        )
+        for i in range(n)
+    ]
 
 
 def prefill_exposed_max() -> int | None:
@@ -983,8 +1019,9 @@ def label_run(
     """`label` of each of `records`, one run's DP ranks, with each `E` from the
     latest pull over the ranks before the same forward, a trace run's drafter
     labels under `floored`, its busy lines less the profiler's floor
-    (`parity.busy.floored`), and under `DP_PEER_CUT_ENV` each `W_pre` less its
-    wait for a peer (`dp_peer_cuts`). A rank that ran only DP's dummy forwards gives no
+    (`parity.busy.floored`), under `DP_PEER_CUT_ENV` each `W_pre` less its
+    wait for a peer (`dp_peer_cuts`), and under `DUMMY_LOOP_ENV` each DP
+    dummy's engine loop (`_dummy_hosts`, `group_busy`). A rank that ran only DP's dummy forwards gives no
     sample and no row. Ranks whose line counts differ by more than the forward
     a stopped server leaves on some refuse."""
     ranks = [_read(r, floored) for r in records]
@@ -1000,6 +1037,7 @@ def label_run(
     tails, prefills = group_tails(ranks), group_prefills(ranks)
     stalled = launch_stalls(ranks) if launch_stall_on() else None
     cuts = dp_peer_cuts(ranks) if len(ranks) > 1 and dp_peer_cut_on() else None
+    loop = group_busy(ranks) if len(ranks) > 1 and dummy_loop_on() else None
     return [
         (
             ([], [])
@@ -1016,6 +1054,7 @@ def label_run(
                 prefills,
                 stalled=stalled,
                 peer_cut=None if cuts is None else cuts[i],
+                group_busy=loop,
             )
         )
         for i, (r, x) in enumerate(zip(records, ranks))
@@ -1051,16 +1090,27 @@ def _segments(s: dict, output: bool) -> dict:
 DUMMY_SEGMENTS = ("W_pre", "W_inputs", "W_launch", "W_post")
 
 
-def _dummy_hosts(lines, peaks, tails, peer_cut=None) -> tuple:
+#: The engine-loop segments a dummy forward's `dummy_host` holds under
+#: `DUMMY_LOOP_ENV`, beside its `DUMMY_SEGMENTS`.
+DUMMY_LOOP_SEGMENTS = ("E", "E_out")
+
+
+def _dummy_hosts(
+    lines, peaks, tails, peer_cut=None, starts=None, busy=None
+) -> tuple:
     """`Sample.dummy_host` of a rank's `lines`: each dummy forward at a step
     its group prefills, its line holding a prefill row, with its view, the
     group's fields from `peaks` and `tails` (`group_peaks`, `group_tails`), its
     `DUMMY_SEGMENTS` in seconds, `W_pre` less its `peer_cut` (`dp_peer_cuts`)
-    where one is given, and its line's launch features."""
+    where one is given, and its line's launch features. Given `busy`
+    (`group_busy`, by line index) and `starts` (`label_run`'s), its
+    `DUMMY_LOOP_SEGMENTS` too: ``E`` from the start before its line where
+    `busy` holds there, ``E_out`` where its line states its pull."""
     from atom.compass.backends.step_linear import dummy_view
 
     out = []
-    for s in lines:
+    keep = DUMMY_SEGMENTS + (DUMMY_LOOP_SEGMENTS if busy is not None else ())
+    for i, s in enumerate(lines):
         rows = s.get("rows") or ()
         if not (s["is_dummy_run"] and "t_launch_ns" in s and rows) or rows[0][2]:
             continue
@@ -1078,7 +1128,9 @@ def _dummy_hosts(lines, peaks, tails, peer_cut=None) -> tuple:
         host = _segments(s, s["produces_output"])
         if peer_cut:
             host["W_pre"] -= peer_cut.get(s["step"], 0)
-        host = {k: host[k] * 1e-9 for k in DUMMY_SEGMENTS if k in host}
+        if busy is not None and 0 < i < len(busy) and busy[i]:
+            host["E"] = s["t_enter_ns"] - starts[i - 1]
+        host = {k: host[k] * 1e-9 for k in keep if k in host}
         out.append((s["step"], view, host, s.get("launch", {})))
     return tuple(out)
 
@@ -1095,12 +1147,15 @@ def _label(
     prefills=None,
     stalled=None,
     peer_cut=None,
+    group_busy=None,
 ) -> tuple[list[Sample], list[dict]]:
     """`label` of `record`'s `lines`, each `E` from `starts` at the line before;
     `prefills` the steps its group prefills at (`group_prefills`), read from
     the rank records beside it when None; `stalled` the steps cut as `STALLED`
     (`launch_stalls`), none when None; `peer_cut` by step the ns each `W_pre`
-    leaves out (`dp_peer_cuts`), none when None."""
+    leaves out (`dp_peer_cuts`), none when None; `group_busy` by line index
+    (`group_busy`), with which each dummy's engine loop is labelled too
+    (`DUMMY_LOOP_ENV`), none when None."""
     path = Path(record)
     steps = [s for s in lines if not s["is_dummy_run"]]
     dummies = frozenset(s["step"] for s in lines if s["is_dummy_run"])
@@ -1136,7 +1191,9 @@ def _label(
             peers = [read_jsonl(p) for p in _peers(path)]
             dummy_ranks, peaks = group_dummies(peers), group_peaks(peers)
             tails = group_tails(peers)
-        dummy_host = _dummy_hosts(lines, peaks, tails or frozenset(), peer_cut)
+        dummy_host = _dummy_hosts(
+            lines, peaks, tails or frozenset(), peer_cut, starts, group_busy
+        )
     for i, s in enumerate(lines):
         if s["is_dummy_run"]:
             prev = s
