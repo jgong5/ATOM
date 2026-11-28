@@ -46,6 +46,22 @@ or renewal reply found, all or nothing; one whose lane starts past that
 reply's lease is refused by name (`PAST_LEASE`) and counted, and stops only a
 run whose ``on_refusal`` is ``abort``.
 
+``COMPASS_STORE_PAST_LEASE_GET=1`` (`mooncake_store_server.PAST_LEASE_GET`,
+opt-in) asks the master instead, as Mooncake's ``batch_get_into`` does with its
+own ``BatchQuery`` (the master's read path checks no lease; only eviction
+removes an object, and never one whose lease runs): a load whose copy starts
+past its reply's lease sends a ``get`` of its rank's keys on the lookup channel
+as its worker takes it (`StreamCopies.on_start`, under
+``COMPASS_STORE_STAGE_STREAM=1``; at its priced end on the lanes), waits for the
+reply at its end if it has not come, and runs ATOM's ``_do_load_req`` over that
+reply: what the master still holds is served, a key it evicted fails the
+all-or-nothing get (OBJECT_NOT_FOUND) and ATOM prefills the request from its HBM
+hit. No refusal: each such load is counted (``past_lease_loads``,
+``past_lease_gets``, ``past_lease_gets_failed``, the last two only once one is
+asked) and noted on the runtime (`PAST_LEASE_GETS`), which every hand-in of the
+engine carries. A load inside its lease reads its reply as before: an object
+leased cannot be evicted, so the reply is what its get would find.
+
 `process_completions` reports what the ranks' `get_finished`, aggregated over
 the TP group, gave at the previous call, as the engine's aggregation answers
 one poll behind.
@@ -125,7 +141,10 @@ ENTRY = "mooncake_store"
 #: What the shell counts: queries and renewals sent, rank 0's loads, those that
 #: read another instance's saves, its saves of one chunk or more, loads (of any
 #: rank) whose lane starts past their lease, and arrival-time offers, with the
-#: offers the owner stamped later than their message's arrival.
+#: offers the owner stamped later than their message's arrival. Under
+#: COMPASS_STORE_PAST_LEASE_GET=1, once a load past its lease has asked the
+#: master, also ``past_lease_gets`` and ``past_lease_gets_failed`` (those whose
+#: answer missed a key), added then, so a run without them counts as before.
 COUNTS = (
     "lookups",
     "renewals",
@@ -138,6 +157,12 @@ COUNTS = (
 )
 #: The refusal a load whose lane starts past its lease hands in.
 PAST_LEASE = "mooncake_store:a load starts past its lease"
+#: Under COMPASS_STORE_PAST_LEASE_GET=1, the runtime attribute and hand-in
+#: section (`atom.compass.run.PAST_LEASE_GETS`) that note each load whose copy
+#: started past its lease and asked the master: its request, rank, start, lease
+#: deadline, lateness, when it asked, the keys it asked and missed, and whether
+#: it was served.
+PAST_LEASE_GETS = "past_lease_gets"
 #: Wall seconds a shell waits for LP mooncake_store to name its endpoint, and
 #: how often it looks.
 ENDPOINT_WAIT_S, ENDPOINT_LOOK_S = 300.0, 0.05
@@ -510,6 +535,10 @@ class StoreShell:
         self._stage = None
         if stage_stream.enabled():
             self._init_stage_stream(config, entry, stream is not None)
+        # COMPASS_STORE_PAST_LEASE_GET=1: a load past its lease asks the master.
+        self._past_get = store.past_lease_get()
+        if self._past_get and self._stage is not None:
+            self._stage.on_start = self._stage_started
         self._tp = KVOutputAggregator(world_size=self._world)
         self._held = None  # what the ranks reported at the previous call
         self._socks: dict = {}  # channel -> its DEALER
@@ -772,6 +801,19 @@ class StoreShell:
         rid, start, deadline, present = reply
         with self._lock:
             kind, fn, args, future, keys = self._calls.pop(rid)
+        if kind == "get":  # COMPASS_STORE_PAST_LEASE_GET=1: a load's get
+            req, k = args
+            logger.info(
+                "compass: mooncake_store get of %s for rank %d at %r: %d of %d "
+                "keys present",
+                req.req_id,
+                k,
+                self._rt.now,
+                len(present),
+                len(keys),
+            )
+            future.set_result(present)
+            return
         seq = args[0]
         sid = args[1] if kind == "query" else str(seq.id)
         logger.info(
@@ -1013,15 +1055,19 @@ class StoreShell:
             rank._guard("save", rank._do_save_req, req)
             return
         lease = copy.extra
+        present = lease["present"]
         if copy.start > lease["deadline"]:
-            self._past_lease(req, k, copy.start, lease["deadline"])
+            if self.__dict__.get("_past_get"):
+                present = self._past_lease_get(req, k, copy.start, lease)
+            else:
+                self._past_lease(req, k, copy.start, lease["deadline"])
         if k == 0 and end > first:
             keys = chunk_keys(self._namespace, k, self._world, req.chunk_hashes, first, end)
             self.counts["loads"] += 1
             self.counts["foreign_loads"] += any(
                 lease["present"].get(key, self._me) != self._me for key in keys
             )
-        self._client.answer = lease["present"]
+        self._client.answer = present
         try:
             rank._guard("load", rank._do_load_req, req)
         finally:
@@ -1080,10 +1126,13 @@ class StoreShell:
             if kind == "save":
                 rank._guard(kind, rank._do_save_req, req)
                 continue
-            present = lease["present"]
+            present = answer = lease["present"]
             first, end = self._chunks(kind, req)
             if lease["start"] > lease["deadline"]:
-                self._past_lease(req, k, lease["start"], lease["deadline"])
+                if self.__dict__.get("_past_get"):
+                    answer = self._past_lease_get(req, k, lease["start"], lease)
+                else:
+                    self._past_lease(req, k, lease["start"], lease["deadline"])
             if k == 0 and end > first:
                 keys = chunk_keys(
                     self._namespace, k, self._world, req.chunk_hashes, first, end
@@ -1092,11 +1141,98 @@ class StoreShell:
                 self.counts["foreign_loads"] += any(
                     present.get(key, self._me) != self._me for key in keys
                 )
-            self._client.answer = present
+            self._client.answer = answer
             try:
                 rank._guard(kind, rank._do_load_req, req)
             finally:
                 self._client.answer = {}
+
+    # -- COMPASS_STORE_PAST_LEASE_GET=1 ---------------------------------------
+
+    def _load_keys(self, k: int, req) -> list[str]:
+        """Every key rank `k`'s load of `req` may get: its chunks' and its draft
+        objects', as ATOM's ``_do_load_req`` asks them window by window."""
+        rank = self._ranks[k]
+        first, end = self._chunks("load", req)
+        if end <= first:
+            return []
+        keys = rank._window_keys(req, range(first, end))
+        drafts = rank._draft_chunks_of(req, first, end)
+        return keys + (rank._draft_keys(req, drafts) if len(drafts) else [])
+
+    def _ask_get(self, k: int, req, lease: dict) -> None:
+        """Send rank `k`'s get of `req` to the master now (the shell's clock),
+        its future and keys kept on the copy's `lease`."""
+        keys = self._load_keys(k, req)
+        future, rt = _Reply(self), self._rt
+        lease["get"], lease["get_keys"], lease["asked_at"] = future, keys, rt.read_clock()
+        if not keys or not rt.in_run:
+            # Nothing to get (ATOM's load returns before any get) or no clock
+            # to ask on: an empty answer.
+            future.set_result({})
+            return
+        with self._lock:
+            rid = next(self._ids)
+            self._calls[rid] = ("get", None, (req, k), future, keys)
+        self._send_lookup(("get", rid, keys))
+
+    def _stage_started(self, copy) -> None:
+        """`StreamCopies.on_start`: a load a worker takes past its reply's
+        lease asks the master for its keys now, as its first window's get
+        would at this start (a poll after it, at most)."""
+        lease = copy.extra
+        if copy.kind == "load" and lease is not None and copy.start > lease["deadline"]:
+            self._ask_get(copy.rank, copy.req, lease)
+
+    def _past_lease_get(self, req, k: int, start: float, lease: dict) -> dict:
+        """The master's answer to rank `k`'s get of `req`, its copy started at
+        `start` past its reply's lease: asked now if its start did not ask it,
+        waited for if it has not come (an idle point, as a renewal's). Counted
+        and noted on the runtime (`PAST_LEASE_GETS`), not refused."""
+        if "get" not in lease:
+            self._ask_get(k, req, lease)
+        present = lease["get"].result()
+        keys = lease["get_keys"]
+        missing = sum(1 for key in keys if key not in present)
+        self.counts["past_lease_loads"] += 1
+        self.counts["past_lease_gets"] = self.counts.get("past_lease_gets", 0) + 1
+        self.counts["past_lease_gets_failed"] = self.counts.get(
+            "past_lease_gets_failed", 0
+        ) + bool(missing)
+        deadline = lease["deadline"]
+        note = {
+            "req": str(req.req_id),
+            "rank": k,
+            "start": start,
+            "deadline": deadline,
+            "late_s": start - deadline,
+            "asked_at": lease["asked_at"],
+            "keys": len(keys),
+            "missing": missing,
+            "served": not missing,
+        }
+        rt = self._rt
+        notes = getattr(rt, PAST_LEASE_GETS, None)
+        if notes is None:
+            notes = []
+            setattr(rt, PAST_LEASE_GETS, notes)
+        notes.append(note)
+        logger.info(
+            "compass: mooncake_store past-lease get: %s: rank %d's load of %s starts "
+            "at %r, %.6f s past its lease to %r; asked the master at %r: %d of %d "
+            "keys missing, %s",
+            self._me,
+            k,
+            req.req_id,
+            start,
+            start - deadline,
+            deadline,
+            lease["asked_at"],
+            missing,
+            len(keys),
+            "served" if not missing else "its get fails (OBJECT_NOT_FOUND)",
+        )
+        return present
 
     def _past_lease(self, req, k: int, start: float, deadline: float) -> None:
         """Refuse, by name, a load whose lane starts after its lease ran out:

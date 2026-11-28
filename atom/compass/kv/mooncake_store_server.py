@@ -41,19 +41,31 @@ socket carries; each payload is pickled:
   channel's queued queries. Its reply, ``(request id, start, lease deadline,
   {present key: publishing engine LP})``, leaves at its job's end, its start
   when it reached the master;
+- with ``COMPASS_STORE_PAST_LEASE_GET=1`` (`PAST_LEASE_GET`, opt-in) also on
+  ``lookup#dp<r>``: ``("get", request id, keys)``, the master call a load's
+  get makes (``batch_get_into``'s ``BatchQuery``) when its copy starts past
+  the lease of the reply it was armed on. It is served as a renewal is, ahead
+  of the queued queries; its reply, of the same form, holds the keys the
+  master holds at its job's end, each one's group leased again to that end
+  plus the TTL (``ReadReplicaList`` grants a fresh read lease): a key evicted
+  since is absent, and the load's all-or-nothing get fails on it
+  (OBJECT_NOT_FOUND);
 - on ``transfer#dp<r>``: ``("put", keys, groups, start, end)``, a save's keys,
   each one's group and the save lane's start and end. Its bytes are taken at
   the start and its objects published at the end, neither before its
   arrival; it gets no reply.
 
 The LP hands in its lookups, the keys they found present, those another
-engine LP published, its renewals and the objects it evicted (`COUNTS`).
+engine LP published, its renewals and the objects it evicted (`COUNTS`), and,
+only once it has served one, its gets (``gets``) and the keys they missed
+(``get_missing_keys``).
 
 With ``clear_between_client_runs`` the Store is emptied at the end of each
 client run, and mounted again at ``capacity_by_client_run``'s next size
 (`MooncakeStoreLP.clear`), as a record's launcher empties it between segments.
 
-What it does not model: contention at the owners, a get's own master call,
+What it does not model: contention at the owners, a get's own master call
+(unless ``COMPASS_STORE_PAST_LEASE_GET=1``, for a load past its lease),
 failures, soft pins, tenants, the owners' allocator and its fragmentation, and
 the eviction thread's phase. The master flags it reads are
 ``--default_kv_lease_ttl``, ``--eviction_high_watermark_ratio``,
@@ -72,6 +84,7 @@ import collections
 import heapq
 import itertools
 import math
+import os
 import pickle
 import re
 from collections import deque
@@ -175,6 +188,21 @@ COUNTS = ("lookups", "hit_keys", "foreign_hit_keys", "renewals", "evicted")
 ENDPOINT_FILE = "mooncake_store_endpoint.txt"
 #: The eviction thread's wakes and the eviction index's buckets, a second.
 TICKS_PER_S, BUCKETS_PER_S = 100, 10
+#: Set to 1 (opt-in; unset or 0: off), a load whose copy starts past the lease
+#: of the reply it was armed on asks the master for its keys then, as Mooncake's
+#: ``batch_get_into`` does (its own ``BatchQuery``; the read path checks no lease,
+#: master_service.cpp ReadReplicaList, v0.3.14 206d6340), in place of the
+#: shell's refusal (`mooncake_store.PAST_LEASE`): the keys the master still
+#: holds are served and leased again, those it evicted fail the load's get
+#: (OBJECT_NOT_FOUND) and ATOM prefills the request from its HBM hit. Read by
+#: the prefill engine's shell (SIM_P_ENV); this LP serves a ``get`` whatever
+#: its own environment says, and none is sent with the switch off.
+PAST_LEASE_GET = "COMPASS_STORE_PAST_LEASE_GET"
+
+
+def past_lease_get() -> bool:
+    """Whether `PAST_LEASE_GET` is set: a value other than empty or 0."""
+    return os.environ.get(PAST_LEASE_GET, "0") not in ("", "0")
 
 
 class MooncakeStoreRefusal(ValueError):
@@ -753,11 +781,14 @@ class MooncakeStoreLP(StationLP):
                 self._at_time(max(end, arrival), lambda t: self.master.publish(new, t))
 
             self._at_time(max(start, arrival), take)
-        elif kind in ("query", "renew"):
+        elif kind in ("query", "renew", "get"):
             calls = self.calls.setdefault(ch, deque())
             call = (kind, identity, *body, arrival)
-            if kind == "renew":  # behind the renewals ahead, before the queries
-                calls.insert(sum(1 for c in calls if c[0] == "renew"), call)
+            # A renewal, or a load's get (`PAST_LEASE_GET`), goes behind the
+            # renewals and gets ahead, before the queries.
+            if kind in ("renew", "get"):
+                ahead = sum(1 for c in calls if c[0] in ("renew", "get"))
+                calls.insert(ahead, call)
             else:
                 calls.append(call)
         else:
@@ -801,6 +832,14 @@ class MooncakeStoreLP(StationLP):
             present = self.master.exists(keys, end)
             if kind == "renew":
                 self.counts["renewals"] += 1
+            elif kind == "get":
+                # Counted only once one is served: a run without leaves the
+                # hand-in as it was.
+                missing = len(keys) - len(present)
+                self.counts["gets"] = self.counts.get("gets", 0) + 1
+                self.counts["get_missing_keys"] = (
+                    self.counts.get("get_missing_keys", 0) + missing
+                )
             else:
                 self.counts["lookups"] += 1
                 self.counts["hit_keys"] += len(present)
