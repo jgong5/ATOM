@@ -230,6 +230,11 @@ class LPRuntime:
         # owner leaves the step it was pricing at the run's end rather than
         # finish it past that end: an engine's (`atom.compass.run.engine_loop`).
         self.unwinds = False
+        # Stamped frames a stop's ``+inf`` grant left unreleased, read before
+        # or after it, as ``(channel, seq, arrival)``: each sender logged its
+        # send with a request that reached the authority after the stop had
+        # finished the run, so no grant releases it (`check_arrival`).
+        self.cut_off: list[tuple[str, int, float]] = []
 
     def start_run(self) -> None:
         self.in_run = True
@@ -555,7 +560,11 @@ class LPRuntime:
                 self.before_inf = self.now
             self.now = G
             late = [(a, ch, s) for (ch, s), a in self.unreleased.items() if a < G]
-            if late:
+            if late and G == math.inf:  # cut off by a stop, not late (`cut_off`)
+                self.cut_off += [(ch, s, a) for a, ch, s in sorted(late)]
+                for _, ch, s in late:
+                    del self.unreleased[ch, s]
+            elif late:
                 self._straggler(*min(late))
 
     def _straggler(self, arrival: float, ch: str, seq: int) -> None:
@@ -582,13 +591,18 @@ class LPRuntime:
     # ---- receive side ----
 
     def check_arrival(self, ch: str, arrival: float, seq: int) -> None:
-        """Called once per stamped frame read; frames may arrive in any order."""
+        """Called once per stamped frame read; frames may arrive in any order.
+        One read unreleased after the ``+inf`` grant is a send a stop cut off
+        (`cut_off`), never handed over; before it, past the clock, a straggler."""
         with self.lock:
             if seq in self.arrived[ch]:
                 raise RuntimeError(f"{ch} seq {seq} arrived twice")
             self.arrived[ch].add(seq)
             self.unread[ch].discard(seq)
             if seq not in self.released[ch]:
+                if self.now == math.inf:
+                    self.cut_off.append((ch, seq, arrival))
+                    return
                 self.unreleased[ch, seq] = arrival
                 if arrival < self.now:
                     self._straggler(arrival, ch, seq)

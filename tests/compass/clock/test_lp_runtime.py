@@ -548,3 +548,17 @@ def test_a_member_owes_no_round_past_a_stop_s_inf_grant():
     assert (rt.now, rt.owed, rt.in_run) == (INF, [], False)
     call(rt.settle)
     assert len(rt.conn.sent) == 1
+
+
+def test_a_send_a_stop_cut_off_is_named_at_the_run_s_end_not_a_straggler():
+    """A stop finishes the run while a sender has a send out whose log rides
+    its next request, which reaches the authority after the finish: no grant
+    releases that frame. Read before the ``+inf`` grant or after it, it is
+    named as cut off by the run's end, never handed over, not a straggler."""
+    rt, call = _runtime(ENGINE, (INF, {}))
+    rt.start_run()
+    rt.check_arrival(REQ, 10.1, 0)
+    assert call(rt.next_event, INF) == INF
+    rt.check_arrival(REQ, 10.15, 1)
+    assert rt.cut_off == [(REQ, 0, 10.1), (REQ, 1, 10.15)]
+    assert rt.unreleased == {} and not rt.released[REQ]

@@ -420,6 +420,10 @@ HAND_IN_WAIT_S = 300.0
 #: (`engine_loop`): where the grant came. Teardown only: the run's steps and
 #: refusals are those at the grant.
 ENDED_MID_STEP = "ended_mid_step"
+#: The hand-in section of an LP that read stamped frames a stop's ``+inf`` grant
+#: left unreleased (`clock.LPRuntime.cut_off`), ``[channel, seq, arrival]``
+#: each: sends logged after the stop had finished the run. Teardown only.
+CUT_OFF = "cut_off_at_end"
 #: Wall seconds a prefill-decode engine, LP lmcache or LP mooncake_store waits
 #: for every engine's planned block.
 PLANNED_BLOCK_WAIT_S = 300.0
@@ -3701,7 +3705,7 @@ def _hand_in(
     finish, first the Prometheus series its runtime sampled, if it did, with a
     final sample at the LP's clock, or at the clock it held before its
     ``+inf`` grant; a final sample that raises is skipped and named among
-    `reasons`."""
+    `reasons`. At the finish, the frames a stop cut off under `CUT_OFF`."""
     out = Path(run["out_dir"])
     if client_run is not None:
         out = out / CLIENT_DIR.format(client_run)
@@ -3716,6 +3720,8 @@ def _hand_in(
         sampler.write(out, lp)
     if diagnostics := getattr(clock.installed(), "diagnostics", 0):
         sections = {"diagnostics": diagnostics, **sections}
+    if client_run is None and (cut := getattr(clock.installed(), "cut_off", None)):
+        sections = {**sections, CUT_OFF: [list(c) for c in cut]}
     _write_whole(
         out / LP_FILE.format(lp), json.dumps({"refusals": reasons, **sections})
     )

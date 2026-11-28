@@ -679,3 +679,22 @@ def test_a_frontend_hands_in_what_a_stop_signal_after_the_run_s_end_cancelled(
     assert json.loads((tmp_path / compass_run.CLIENT_DIR.format(0) / lp).read_text()) == {
         "refusals": []
     }
+
+
+def test_an_lp_hands_in_the_frames_a_stop_cut_off_at_the_finish(monkeypatch, tmp_path):
+    """The frames a stop's +inf grant left unreleased are named in the LP's
+    hand-in at the finish (`CUT_OFF`), not at a client run's end."""
+    run = {"bound_s": 100.0, "out_dir": str(tmp_path)}
+    store = LPRuntime(compass_run.ENGINE, TABLE, None)  # LP mooncake_store, as it hands in
+    store.cut_off = [("engine-P-pp0->mooncake_store:transfer#dp0", 16036, 762.29)]
+    monkeypatch.setattr(clock, "_installed", store)
+    compass_run._hand_in(run, "mooncake_store", [])
+    compass_run._hand_in(run, "mooncake_store", [], 0)
+    lp = compass_run.LP_FILE.format("mooncake_store")
+    cut = [["engine-P-pp0->mooncake_store:transfer#dp0", 16036, 762.29]]
+    assert json.loads((tmp_path / lp).read_text()) == {
+        "refusals": [],
+        compass_run.CUT_OFF: cut,
+    }
+    client = tmp_path / compass_run.CLIENT_DIR.format(0) / lp
+    assert json.loads(client.read_text()) == {"refusals": []}
