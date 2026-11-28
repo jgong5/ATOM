@@ -493,6 +493,16 @@ DRAFT_PEER_TOKENS_ENV = "COMPASS_FIT_DRAFT_PEER_TOKENS"
 #: 2.36 ns a token against 0-0.8 at the rungs beside it, prices a c=128 target's
 #: rung-128 decode (55-70k a row, summed ~5M) 21% over its real time.
 DECODE_SHARED_CONTEXT_ENV = "COMPASS_FIT_DECODE_SHARED_CONTEXT"
+#: Whether, under `DECODE_SHARED_CONTEXT_ENV`, each decode rung whose rows vary
+#: (one above the rung below it plus more) also fits its own `moe_tokens`
+#: column (``1`` on): a padded graph runs the rung's rows whatever its batch
+#: holds, yet its MoE and attention work follow the rows it really holds. With
+#: rows in only through summed context, #777's CAL (Qwen3.8-Flash-Next TP1,
+#: q38a1r_slds) priced every rung's fewest-rows quarter 3-8% high and its
+#: fullest 3-6% low, which pooled errors over its uniform rows cancel; a c=8
+#: target's rung-16 steps all hold 9-10 rows (+8.9%), a c=64 target's rung 32
+#: 17-20 (+9.1%).
+DECODE_ROWS_ENV = "COMPASS_FIT_DECODE_ROWS"
 #: The share of the routed experts past which a rung's median step's
 #: `moe_experts` count is saturated: past it the column barely moves with the
 #: group's tokens.
@@ -734,8 +744,8 @@ def env_options(environ=None) -> dict:
     `GRAPH_QUERY_CACHED_ENV` at ``1``, the
     `MOE_SELECT_ENV` rule, `MOE_BOTH_ENV` and `ROWMOD_VIF_ENV` at ``1``, the
     `MOE_FOLDS_ENV` cells, and the `PEER_TOKENS_ENV` and
-    `DRAFT_PEER_TOKENS_ENV` rungs, and `DECODE_SHARED_CONTEXT_ENV` at ``1``;
-    none set, none.
+    `DRAFT_PEER_TOKENS_ENV` rungs, and `DECODE_SHARED_CONTEXT_ENV` and
+    `DECODE_ROWS_ENV` at ``1``; none set, none.
     A switch set to anything but ``0`` or ``1`` is refused (`_switch`)."""
     env = os.environ if environ is None else environ
     out = {}
@@ -797,6 +807,8 @@ def env_options(environ=None) -> dict:
         )
     if _switch(env, DECODE_SHARED_CONTEXT_ENV):
         out["decode_shared_context"] = True
+    if _switch(env, DECODE_ROWS_ENV):
+        out["decode_rows"] = True
     return out
 
 
@@ -2950,6 +2962,17 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         raise ValueError("the shared form already shares the decode context slope")
     if shared_context and cols["row_padding"]:
         raise ValueError("a shared decode context slope fits no row_padding column")
+    decode_rows = not draft and bool((options or {}).get("decode_rows"))
+    if decode_rows and not shared_context:
+        raise ValueError(
+            "decode_rows adds a rung's own rows column to the shared-context decode "
+            "solve: set decode_shared_context too"
+        )
+    if decode_rows and not routing:
+        raise ValueError(
+            "decode_rows counts a rung's rows as its moe_tokens, which records "
+            "state under moe_routing only"
+        )
     moe_folds = (options or {}).get("moe_folds") or MOE_FOLDS[0]
     peers = (options or {}).get("draft_peer_tokens" if draft else "peer_tokens")
     if peers and dp == 1:
@@ -3001,7 +3024,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     law = {
         "provenance": f"step_linear_fit {form} on {len(runs) * dp} real records "
         f"({', '.join(runs)})"
-        + (", decode context shared by every rung" if shared_context else ""),
+        + (", decode context shared by every rung" if shared_context else "")
+        + (", rows (moe_tokens) per rung whose rows vary" if decode_rows else ""),
         "form": form,
         "cut": cut,
         "runs": list(runs),
@@ -3025,7 +3049,14 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             (None, ["context", "graph_padding"] + [f"step@{k}" for k in rungs])
         )
     elif shared_context and rungs:
-        solves.append((None, ["context"] + [f"step@{k}" for k in rungs]))
+        solves.append(
+            (
+                None,
+                ["context"]
+                + [f"step@{k}" for k in rungs]
+                + [f"moe_tokens@{k}" for k in _row_rungs(rungs, groups) if decode_rows],
+            )
+        )
     else:
         base = list(DECODE) + ["row_padding"] * cols["row_padding"]
         solves += [(k, base) for k in rungs]
@@ -3042,13 +3073,18 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 else f"0 steps for {len(names)} coefficients"
             )
             continue
+        wide = [c.split("@", 1)[1] for c in names if c.startswith("moe_tokens@")]
         if key is None:
             solved = _fit_steps(
                 steps,
                 names,
-                lambda r, n=len(names) - len(rungs): (
+                lambda r, n=len(names) - len(rungs) - len(wide): (
                     *r[2][1 : 1 + n],
                     *(r[1] == k for k in rungs),
+                    *(
+                        moe_column("moe_tokens", r[6], routing, r[7]) * (r[1] == k)
+                        for k in wide
+                    ),
                 ),
             )
         elif key == "prefill" and keep_tail:
@@ -3106,9 +3142,10 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             mine = np.array([r[1] == k for r in members])
             coef = solved["coef"]
             if key is None:
-                n = len(names) - len(rungs)
-                coef = (coef[n + rungs.index(k)], *coef[:n], *(0.0,) * (2 - n))
-            features = names if key else DECODE
+                n = len(names) - len(rungs) - len(wide)
+                own = (coef[n + len(rungs) + wide.index(k)],) if k in wide else ()
+                coef = (coef[n + rungs.index(k)], *coef[:n], *(0.0,) * (2 - n), *own)
+            features = names if key else (*DECODE, *("moe_tokens",) * (k in wide))
             coefficients = dict(zip(features, map(float, coef)))
             priced = {"coefficients": coefficients}
             if rowmod_k:
@@ -3452,6 +3489,26 @@ def _held_out(samples, options, seed, warm=None, draft: bool = False, folds=None
                 error = max(price) / seconds - 1.0
             top = mine[priced_rank({j: (p, mine[j][0]) for j, p in enumerate(price)})]
             yield run, key, _band(key, top[0]), top, error
+
+
+def _row_rungs(rungs, groups=None) -> list:
+    """The decode rungs (keys, ascending) whose batches' rows vary: more than
+    one above the rung below (the first rung, above 0), and with `groups`, the
+    fit's step groups, only a rung whose steps there hold more than one MoE
+    token count (a rung its records reach at one row count alone fits none)."""
+    out, below = [], 0
+    for k in rungs:
+        if not k.isdigit():
+            continue
+        if int(k) - below > 1:
+            out.append(k)
+        below = int(k)
+    if groups is not None:
+        seen = {}
+        for g in groups:
+            seen.setdefault(g[0][1], set()).add(g[0][6])
+        out = [k for k in out if len(seen.get(k, ())) > 1]
+    return out
 
 
 def _counts(vector: dict, routing, counts, context, tokens, dummies, peers=0) -> tuple:
