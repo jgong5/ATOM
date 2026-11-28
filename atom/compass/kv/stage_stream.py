@@ -35,6 +35,18 @@ stage `k`'s forwards (`StageTimeline`) from that stage's hand-off, as ATOM's
 worker there takes them. The head takes the notes from ATOM's reads of that
 channel and from its own (`drain`); ATOM reads the rest as it did.
 
+``COMPASS_STORE_PP_REPORT=1`` (opt-in, `REPORT_ENV`, with this switch;
+unset, nothing changes): a later stage's rank's finished Store load reaches the
+head's scheduler as ATOM reports it (`ReportPath`), not at the copy's end. A
+later stage polls its workers' KV status (`_poll_and_send_kv_status`) after
+each forward returns, after a metadata with no request and on each idle pass
+of `PPEngineCoreProc._downstream_busy_loop`, whose ``recv_metadata`` waits 100
+ms (`_PP_IDLE_POLL_MS`, 1 ms, under a producer's chunked transfer), and sends
+it on ``kv_status``; the head ingests it at its next ``_poll_kv_transfer_
+progress`` (`PPKVAggregator`), and a load is done once every stage has. The
+head also notes each metadata it sends (`_install_head`), so it knows when a
+later stage cannot have woken.
+
 Importing this module loads no third-party package.
 """
 
@@ -63,6 +75,109 @@ NOTE_MARGIN_S = 1e-3
 
 def enabled() -> bool:
     return os.environ.get(ENV, "0") == "1"
+
+
+#: Opt-in, with `ENV` (`ReportPath`): a later stage's finished load reaches the
+#: head as ATOM reports it.
+REPORT_ENV = "COMPASS_STORE_PP_REPORT"
+#: ATOM's idle waits of a later stage's ``recv_metadata``
+#: (`PPEngineCoreProc._downstream_busy_loop`): ``_PP_IDLE_POLL_MS`` under a
+#: producer's chunked transfer, else 100 ms.
+IDLE_POLL_S, IDLE_POLL_CHUNKED_S = 0.1, 0.001
+#: A held report whose stage gives no word for this long is released (counted):
+#: a guard against a forward that sent no note, never reached on the line's runs.
+REPORT_GIVEUP_S = 30.0
+
+
+def report_enabled() -> bool:
+    return os.environ.get(REPORT_ENV, "0") == "1"
+
+
+def idle_poll_s(kv_config) -> float:
+    """A later stage's idle wait, as ATOM's ``metadata_poll_ms`` picks it: 1 ms
+    where a producer connector runs Mooncake's chunked transfer (a composite's
+    ``enable_chunked_transfer``), else 100 ms. `kv_config` is the engine's
+    ``kv_transfer_config`` (a dict or its JSON)."""
+    import json
+
+    if isinstance(kv_config, str):
+        kv_config = json.loads(kv_config) if kv_config else {}
+    kv_config = kv_config or {}
+    parts = kv_config.get("connectors") or [kv_config]
+    chunked = any(
+        bool(c.get("enable_chunked_transfer", False))
+        and c.get("kv_role", "kv_producer") == "kv_producer"
+        for c in parts
+    )
+    return IDLE_POLL_CHUNKED_S if chunked else IDLE_POLL_S
+
+
+class ReportPath:
+    """When the head learns that a later stage's rank finished a Store load
+    (`report_at`), from that stage's forwards (their notes' launch ``[l0,
+    l1]``: its host returns from a forward at ``l1`` and polls), its takes of
+    metadata with no request (their notes) and the metadata the head sent
+    (`sent`). A load that ends during a forward is reported at its return; one
+    that ends while the stage idles, at the next idle pass, ``idle_s`` after
+    the stage's last poll and every ``idle_s`` on, unless a metadata wakes it
+    first, which then reports at its forward's return or at its take. Decided
+    only once the head has heard of every batch it sent by then."""
+
+    def __init__(self, stages: int, idle_s: float) -> None:
+        self.idle_s = idle_s
+        self._l0 = [[] for _ in range(stages)]
+        self._l1 = [[] for _ in range(stages)]
+        self._takes = [[] for _ in range(stages)]  # metadata with no request
+        self._fwd_sent: list[float] = []  # head send times of batches with requests
+        self._empty_sent: dict = {}  # seq -> head send time, metadata with no request
+        self._open = [dict() for _ in range(stages)]  # seq -> send time, untaken
+
+    def sent(self, t: float, requests: bool, seq) -> None:
+        if requests:
+            self._fwd_sent.append(t)
+        elif seq is not None:
+            self._empty_sent[seq] = t
+            for o in self._open:
+                o[seq] = t
+
+    def forward(self, s: int, l0: float, l1: float) -> None:
+        self._l0[s].append(l0)
+        self._l1[s].append(l1)
+
+    def take(self, s: int, t: float, seq) -> None:
+        if seq in self._empty_sent:
+            bisect.insort(self._takes[s], t)
+            self._open[s].pop(seq, None)
+
+    def report_at(self, s: int, t_end: float, now: float) -> float | None:
+        """When stage `s`'s report of a load that ended at `t_end` reached the
+        head, decided at `now`; None while the head cannot yet know."""
+        l0, l1, tk = self._l0[s], self._l1[s], self._takes[s]
+        i = bisect.bisect_right(l0, t_end) - 1
+        if i >= 0 and l1[i] > t_end:
+            return l1[i]  # it ran a forward then: its return polls
+        j = bisect.bisect_right(tk, t_end) - 1
+        p = max(l1[i] if i >= 0 else -math.inf, tk[j] if j >= 0 else -math.inf)
+        if p == -math.inf:
+            p = t_end
+        if t_end <= p:
+            tick = p
+        else:
+            tick = p + self.idle_s * math.ceil((t_end - p) / self.idle_s - 1e-9)
+        wakes = []
+        if i + 1 < len(l0):
+            wakes.append((l0[i + 1], l1[i + 1]))
+        if j + 1 < len(tk):
+            wakes.append((tk[j + 1], tk[j + 1]))
+        if wakes:
+            woke, polled = min(wakes)
+            return tick if tick < woke else polled
+        # Nothing heard after it: every batch sent by the idle pass must have been.
+        if bisect.bisect_right(self._fwd_sent, tick) > len(l0):
+            return None
+        if any(t <= tick for t in self._open[s].values()):
+            return None
+        return tick if now - NOTE_MARGIN_S >= tick else None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -321,6 +436,7 @@ def save_steps(law, missing: list[int]) -> list:
 _NOTES: collections.deque = collections.deque()
 _HELD: list = []  # ATOM's own kv_status messages a `drain` read first
 _READ = None  # the head transport's own recv_kv_status
+_SENT: list = []  # COMPASS_STORE_PP_REPORT=1: the head's sends, (t, requests, seq)
 
 
 def _seq_of(meta) -> int | None:
@@ -355,6 +471,18 @@ def _install_head(transport) -> None:
     global _READ
     read = transport.recv_kv_status
     _READ = read
+    if report_enabled():
+        from atom.utils import clock
+
+        rt, send = clock.installed(), transport.send_metadata
+
+        def send_metadata(batch):
+            meta = getattr(batch, "connector_meta_output", None)
+            seq = _seq_of(meta) if meta is not None else None
+            _SENT.append((rt.read_clock(), bool(getattr(batch, "req_ids", None)), seq))
+            return send(batch)
+
+        transport.send_metadata = send_metadata
 
     def recv_kv_status(timeout_ms: int = 0):
         got, _HELD[:] = list(_HELD), []
@@ -380,6 +508,14 @@ def drain() -> list:
     notes = list(_NOTES)
     _NOTES.clear()
     return notes
+
+
+def drain_sent() -> list:
+    """``COMPASS_STORE_PP_REPORT=1``: the head's metadata sends since the last
+    call, ``(t, requests, seq)``."""
+    sent = list(_SENT)
+    _SENT.clear()
+    return sent
 
 
 def _install_stage(engine, transport) -> None:

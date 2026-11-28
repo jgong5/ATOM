@@ -104,6 +104,16 @@ asks and puts the target ranks' keys only, so every hit reaching the read
 window is cut back to its first chunk, d0. Refused without a draft window or
 without the entry's field.
 
+``COMPASS_STORE_PP_REPORT=1`` (opt-in, with ``COMPASS_STORE_STAGE_STREAM=1``
+on a pipelined prefill; `stage_stream.ReportPath`): a later stage's rank's
+finished load (or failed one) is held from the ranks' report until that stage
+has polled after the copy's end, as ATOM's `_downstream_busy_loop` polls (at a
+forward's return, a metadata with no request, an idle pass) and its head
+ingests (`PPKVAggregator`): the request is schedulable once every stage has.
+Counted as ``pp_report_held`` (and ``pp_report_forced``, released by
+`stage_stream.REPORT_GIVEUP_S`), added then. Unset, a load is reported at the
+head's poll after its last rank's end.
+
 Under a pipelined prefill the writer ranks are every stage's (``world`` =
 stages x TP, ATOM's `pp_aware_rank_and_world`), all kept by the head stage's
 shell, the one that schedules: a request's lookup asks every rank's keys, a
@@ -553,6 +563,8 @@ class StoreShell:
         self._offered: list = []
         self._lock = threading.Lock()
         self.counts = dict.fromkeys(COUNTS, 0)
+        if getattr(self, "_pp_path", None) is not None:
+            self.counts |= {"pp_report_held": 0, "pp_report_forced": 0}
         self.offered_late_s = 0.0  # the latest offer's lateness, at most
         if self._offer is None:
             self._install_flush()
@@ -926,6 +938,14 @@ class StoreShell:
         self._stage_seq = itertools.count()
         self._stage_pending: dict = {}  # seq -> {stage: [(rank, kind, req)]}
         connector.DEVICE_WATCHERS.add(self)
+        # COMPASS_STORE_PP_REPORT=1: a later stage's finished loads reach the
+        # scheduler as its polls report them (`stage_stream.ReportPath`).
+        self._pp_path = None
+        if stage_stream.report_enabled() and pp > 1:
+            kv = getattr(config, "kv_transfer_config", None)
+            self._pp_path = stage_stream.ReportPath(pp, stage_stream.idle_poll_s(kv))
+            self._pp_end: dict = {}  # (request, rank) -> its load's end
+            self._pp_hold: list = []  # (rank, stage, field, completion, end)
 
     def _stage_meta(self, meta) -> None:
         """Number `meta` when it holds Store work; queue the head stage's
@@ -997,6 +1017,10 @@ class StoreShell:
         their hand-offs queue their ranks' copies; decide every step due a
         note's margin ago; finish each copy ended, in end order."""
         now = self._rt.read_clock()
+        path = getattr(self, "_pp_path", None)  # COMPASS_STORE_PP_REPORT=1
+        if path is not None:
+            for t, requests, seq in stage_stream.drain_sent():
+                path.sent(t, requests, seq)
         for note in stage_stream.drain():
             if not 0 < note.pp_rank < len(self._timelines):
                 raise ValueError(
@@ -1005,6 +1029,10 @@ class StoreShell:
             timeline = self._timelines[note.pp_rank]
             if note.window is not None:
                 timeline.add(*note.window)
+                if path is not None:
+                    path.forward(note.pp_rank, note.window[0], note.window[1])
+            if note.seq is not None and path is not None:
+                path.take(note.pp_rank, note.t, note.seq)
             if note.seq is not None:
                 held = self._stage_pending.get(note.seq, {})
                 for k, kind, req in held.pop(note.pp_rank, ()):
@@ -1067,11 +1095,46 @@ class StoreShell:
             self.counts["foreign_loads"] += any(
                 lease["present"].get(key, self._me) != self._me for key in keys
             )
+        if getattr(self, "_pp_path", None) is not None and k // self._per_stage:
+            self._pp_end[(str(req.req_id), k)] = copy.end
         self._client.answer = present
         try:
             rank._guard("load", rank._do_load_req, req)
         finally:
             self._client.answer = {}
+
+    def _pp_report(self, outs: list) -> list:
+        """``COMPASS_STORE_PP_REPORT=1``: hold each later stage's rank's
+        finished or failed load from `outs` (the ranks' reports) until its
+        stage's poll has reported it (`stage_stream.ReportPath.report_at`)."""
+        from atom.kv_transfer.disaggregation.types import req_id_of
+
+        now = self._rt.read_clock()
+        for k, out in enumerate(outs):
+            if not k // self._per_stage:
+                continue
+            for name in ("finished_loading", "failed_loading"):
+                got = getattr(out, name)
+                for done in list(got):
+                    end = self._pp_end.pop((req_id_of(done), k), None)
+                    if end is None:
+                        continue
+                    got.discard(done)
+                    self._pp_hold.append((k, k // self._per_stage, name, done, end))
+                    self.counts["pp_report_held"] += 1
+        keep = []
+        for item in self._pp_hold:
+            k, stage, name, done, end = item
+            at = self._pp_path.report_at(stage, end, now)
+            if at is None and now - end > stage_stream.REPORT_GIVEUP_S:
+                at = now
+                self.counts["pp_report_forced"] += 1
+            if at is not None and at <= now:
+                getattr(outs[k], name).add(done)
+            else:
+                keep.append(item)
+        self._pp_hold = keep
+        return outs
 
     def _chunks(self, kind: str, req) -> tuple[int, int]:
         """The chunks ``[first, end)`` ATOM's worker copies for `req`."""
@@ -1278,7 +1341,10 @@ class StoreShell:
             return output
         self._flush()
         self._run_due()
-        held = self._tp.aggregate([rank.get_finished() for rank in self._ranks])
+        outs = [rank.get_finished() for rank in self._ranks]
+        if getattr(self, "_pp_path", None) is not None:
+            outs = self._pp_report(outs)
+        held = self._tp.aggregate(outs)
         held, self._held = self._held, held
         for field in dataclasses.fields(held) if held is not None else ():
             value = getattr(held, field.name)
@@ -1294,6 +1360,8 @@ class StoreShell:
         pending = bool(self._lanes) or held or bool(self._offered)
         if self._stage is not None:
             pending = pending or bool(self._stage) or bool(self._stage_pending)
+        if getattr(self, "_pp_path", None) is not None:
+            pending = pending or bool(self._pp_hold)
         return pending or self._inner.has_pending_work()
 
     def offload_statistics(self) -> dict:
