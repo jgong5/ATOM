@@ -186,6 +186,10 @@ output prefill's fits the draft law's prefill vector in place of its draft
 label, which, all after `forward_done_event`, fits the `propose` vector, and
 sets the draft law's `output_prefill_kv`. The target's vectors fit the device
 label less the draft-KV label.
+Under `PROPOSE_TOKENS_ENV` at ``1``, at `data_parallel_size` 1 without a
+serial drafter, the `propose` vector adds `tokens`, the step's prefill tokens
+(`PROPOSE_EXTRA`): a drafter whose output prefill's propose pass runs over
+every token the step computes.
 On an MTP record both prefill vectors, the target's and the draft's, add
 `seqs` and `out` (`StepLinearLaw`).
 Records whose decodes time an EAGLE3 drafter's passes (`passes_s`) fit the
@@ -323,6 +327,7 @@ from atom.compass.backends.step_linear import (
     PEER_SHARE,
     PREFILL,
     PROPOSE,
+    PROPOSE_EXTRA,
     SPREAD_COLUMNS,
     cached_seqs,
     cold_peer_rows,
@@ -503,6 +508,14 @@ DECODE_SHARED_CONTEXT_ENV = "COMPASS_FIT_DECODE_SHARED_CONTEXT"
 #: target's rung-16 steps all hold 9-10 rows (+8.9%), a c=64 target's rung 32
 #: 17-20 (+9.1%).
 DECODE_ROWS_ENV = "COMPASS_FIT_DECODE_ROWS"
+#: Whether the draft law's `propose` vector adds `tokens`, an output prefill's
+#: prefill tokens (``1`` on; `PROPOSE_EXTRA`), at `data_parallel_size` 1
+#: without a serial drafter: Qwen3.8-Flash-Next's MTP runs that pass over
+#: every token the step computes. On #777's CAL (TP1) it took 3.7 ms at
+#: 1-2k tokens, 7.9 at 4-6k and 20.1 at a full 16k step; over `[1, seqs]`
+#: alone it fits one 20.1 ms constant and drops 384 of 1,915 passes, and a
+#: short output prefill then holds the device ~16 ms past the real one.
+PROPOSE_TOKENS_ENV = "COMPASS_FIT_PROPOSE_TOKENS"
 #: The share of the routed experts past which a rung's median step's
 #: `moe_experts` count is saturated: past it the column barely moves with the
 #: group's tokens.
@@ -744,8 +757,8 @@ def env_options(environ=None) -> dict:
     `GRAPH_QUERY_CACHED_ENV` at ``1``, the
     `MOE_SELECT_ENV` rule, `MOE_BOTH_ENV` and `ROWMOD_VIF_ENV` at ``1``, the
     `MOE_FOLDS_ENV` cells, and the `PEER_TOKENS_ENV` and
-    `DRAFT_PEER_TOKENS_ENV` rungs, and `DECODE_SHARED_CONTEXT_ENV` and
-    `DECODE_ROWS_ENV` at ``1``; none set, none.
+    `DRAFT_PEER_TOKENS_ENV` rungs, and `DECODE_SHARED_CONTEXT_ENV`,
+    `DECODE_ROWS_ENV` and `PROPOSE_TOKENS_ENV` at ``1``; none set, none.
     A switch set to anything but ``0`` or ``1`` is refused (`_switch`)."""
     env = os.environ if environ is None else environ
     out = {}
@@ -809,6 +822,8 @@ def env_options(environ=None) -> dict:
         out["decode_shared_context"] = True
     if _switch(env, DECODE_ROWS_ENV):
         out["decode_rows"] = True
+    if _switch(env, PROPOSE_TOKENS_ENV):
+        out["propose_tokens"] = True
     return out
 
 
@@ -2940,6 +2955,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     its solve the slower steps a
     `PEER_SHARE` column marks on some rank (`_fit_form`'s `protect`); its
     `fit` then counts under `peer_tail` those kept past the MAD band.
+    `propose_tokens`, false by default, adds `tokens` to the draft law's
+    `propose` vector, at `dp` 1 without a serial drafter (`PROPOSE_TOKENS_ENV`).
     """
     from scipy.spatial import QhullError
 
@@ -2972,6 +2989,14 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         raise ValueError(
             "decode_rows counts a rung's rows as its moe_tokens, which records "
             "state under moe_routing only"
+        )
+    propose_tokens = not draft and bool((options or {}).get("propose_tokens"))
+    if propose_tokens and (dp > 1 or any(s.passes_s for s in samples)):
+        raise ValueError(
+            "propose_tokens prices an output prefill's propose pass over its "
+            "prefill tokens at data_parallel_size 1 without a serial drafter; "
+            "these records run "
+            + (f"{dp} ranks" if dp > 1 else "a serial drafter")
         )
     moe_folds = (options or {}).get("moe_folds") or MOE_FOLDS[0]
     peers = (options or {}).get("draft_peer_tokens" if draft else "peer_tokens")
@@ -3025,7 +3050,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         "provenance": f"step_linear_fit {form} on {len(runs) * dp} real records "
         f"({', '.join(runs)})"
         + (", decode context shared by every rung" if shared_context else "")
-        + (", rows (moe_tokens) per rung whose rows vary" if decode_rows else ""),
+        + (", rows (moe_tokens) per rung whose rows vary" if decode_rows else "")
+        + (", draft propose over prefill tokens" if propose_tokens else ""),
         "form": form,
         "cut": cut,
         "runs": list(runs),
@@ -3241,7 +3267,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     elif drafts:
         for name, mine in _pass_samples(samples).items():
             width = dp if name in GROUPED else 1
-            vector = mine and _propose(mine, PASSES[name], width, samples)
+            extra = PROPOSE_EXTRA if propose_tokens and name == "propose" else ()
+            vector = mine and _propose(mine, PASSES[name], width, samples, extra)
             if vector:
                 law["draft"][name] = vector
             elif mine:
@@ -3364,12 +3391,18 @@ def _pass_steps(samples, label: str, dp: int, every) -> tuple[list, int]:
     return steps, cut
 
 
-def _propose(samples, label: str = "propose_s", dp: int = 1, every=()) -> dict:
+def _propose(
+    samples, label: str = "propose_s", dp: int = 1, every=(), extra=()
+) -> dict:
     """The draft law's `propose` vector over `samples`' propose labels, or
     another `label`, on `PROPOSE`, solved and hulled as a step vector is; above
     `dp` 1 by max-affine regression over `_pass_steps` of them, whose dummy
     forwards `every` states, hulled at each step's priced rank, the steps it
-    left out under its fit's `ranks`; None when it left out every step."""
+    left out under its fit's `ranks`; None when it left out every step. At
+    `dp` 1 it adds `extra`, of `PROPOSE_EXTRA` (`PROPOSE_TOKENS_ENV`): each
+    step's prefill tokens as `tokens`."""
+    if extra and dp > 1:
+        raise ValueError(f"a propose vector adds {list(extra)} at one rank only")
     if dp > 1:
         steps, cut = _pass_steps(samples, label, dp, every)
         if not steps:
@@ -3388,8 +3421,13 @@ def _propose(samples, label: str = "propose_s", dp: int = 1, every=()) -> dict:
                 "passes": s["passes"],
             },
         }
-    x = np.array([(1, len(s.view.requests)) for s in samples], dtype=np.float64)
-    return _vector(x, np.array([getattr(s, label) for s in samples]), PROPOSE)
+    counts = {"tokens": lambda s: sum_tokens(s.view.prefill)}
+    x = np.array(
+        [(1, len(s.view.requests), *(counts[f](s) for f in extra)) for s in samples],
+        dtype=np.float64,
+    )
+    names = PROPOSE + tuple(extra)
+    return _vector(x, np.array([getattr(s, label) for s in samples]), names)
 
 
 def _vector(x, y, names) -> dict:
