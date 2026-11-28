@@ -570,6 +570,9 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # `_give_turns` gives one turn at a time, and the request holds it
         # until it is counted handled, so the app gets them in that order.
         self.turns: list[tuple[tuple, asyncio.Future]] = []
+        # Whether the interpreter lock held back the last intake charged on
+        # this loop (`HttpChannel`, under COMPASS_HTTP_INTAKE_ORDER=lock).
+        self.starved = False
         # Hooks that say when released requests' bodies are in (`hand_over`).
         self.accepts: list = []
         self.giving: asyncio.Task | None = None
@@ -775,7 +778,7 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
             intake_order() == "lock"
             and station is not None
             and station.gil
-            and station.held_at(self.time())
+            and (station.held_at(self.time()) or (getattr(self, "starved", False) and intake_read() == "ps"))
         ):
             sent = [i for i, (order, _) in enumerate(self.turns) if order[0] < math.inf]
             if sent:
@@ -1186,6 +1189,7 @@ class HttpChannel:
                         if arrival >= self.intake_end:
                             fixed = idle
                         lo, hi = self.hull or (0, math.inf)
+                        before = loop.time()
                         if lo <= nbytes <= hi:
                             charge(fixed + per_byte * nbytes)
                         elif self.extrap is not None and hi < nbytes <= hi * self.extrap:
@@ -1200,6 +1204,11 @@ class HttpChannel:
                                 f"{lo:.0f} to {hi:.0f} bytes its http_intake was "
                                 "fitted on"
                             )
+                        # Held back by the interpreter lock: the loop is
+                        # starved, and takes the next heads in as sent.
+                        loop.starved = (
+                            loop.time() - before > (fixed + per_byte * nbytes) * (1 + 1e-9) + 1e-12
+                        )
                         self.intake_end = loop.time()
                     with rt.lock:
                         rt.count_done_locked(ch, seq)
