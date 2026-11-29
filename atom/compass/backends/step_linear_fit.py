@@ -441,7 +441,7 @@ def host_equal_runs() -> frozenset:
     name that is not ``kind.segment``."""
     value = os.environ.get(HOST_EQUAL_RUNS_ENV, "")
     names = frozenset(x for x in value.split(",") if x)
-    if bad := sorted(x for x in names if x.count(".") != 1):
+    if bad := [x for x in sorted(names) if x.count(".") != 1]:
         raise ValueError(f"{HOST_EQUAL_RUNS_ENV}={value}: {bad} is not kind.segment")
     return names
 
@@ -2719,7 +2719,7 @@ def _covered(steps, cell) -> np.ndarray:
         [(max(int(r[2][1]) for r in s), int(s[0][6]), int(s[0][7])) for s in steps]
     )
     out = np.zeros(len(steps), dtype=bool)
-    for c in set(cell.tolist()):
+    for c in sorted(set(cell.tolist())):
         mine, other = cell == c, cell != c
         if not other.any():
             continue
