@@ -50,6 +50,7 @@ from atom.compass.backends.step_labels import HOST_SEGMENTS, Sample
 from atom.compass.backends.step_linear_fit import (
     fit_host,
     fit_intake,
+    fit_src,
     fit_tokenizer,
     label_records,
 )
@@ -131,7 +132,10 @@ def test_the_command_fits_a_decode_client_run_on_its_drains(tmp_path):
     )
     laws, _ = fit_host(_drained(label_records([a / "steps/dp0.jsonl"])[0]))
     platform = keyed_platform(Kind.HOST_LAWS, PLATFORM)
-    assert host == {**laws, "key": {**laws["key"], **platform}}
+    assert host == {
+        **laws,
+        "key": {**laws["key"], **platform, "fit_src": fit_src(laws)},
+    }
     assert host["laws"] != whole["laws"]
     report = member(
         tmp_path / "d" / "store", host_laws_key(HOST, tmp_path / "d"), "report"
