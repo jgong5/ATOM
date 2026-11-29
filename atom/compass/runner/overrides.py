@@ -1225,7 +1225,7 @@ def shared_mxfp8_fused_on_meta():
 
     Under ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4 a MoE of MiniMax-M3.1's Quark MXFP4
     export stages its shared expert's MXFP8 tensors as they load, and after the
-    load `Mxfp8SharedIntoMxfp4.fuse` re-quantizes them into the expert's MXFP4
+    load `SharedExpertStaging.fuse` re-quantizes them into the expert's MXFP4
     slot, which the MoE built with its routed experts, and frees the staging. A
     meta build loads nothing, so the fuse finds no tensor staged and refuses.
     Here a staging on meta is freed as the fuse frees it, and the slot keeps
@@ -1233,8 +1233,8 @@ def shared_mxfp8_fused_on_meta():
     before. Without the staging's module loaded nothing is swapped.
     """
     staging = getattr(
-        sys.modules.get("atom.model_ops.fused_moe.mxfp8_shared_into_mxfp4"),
-        "Mxfp8SharedIntoMxfp4",
+        sys.modules.get("atom.model_ops.fused_moe.shared_expert_staging"),
+        "SharedExpertStaging",
         None,
     )
     if staging is None:

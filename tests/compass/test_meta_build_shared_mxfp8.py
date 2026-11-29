@@ -23,7 +23,7 @@ H, I_LOCAL, ROUTED, SHARED, PAD = 64, 32, 2, 1, 16
 E, HALF = ROUTED + SHARED, I_LOCAL + PAD
 #: The bytes of the four MXFP4 buffers, the shared slot among them.
 SLOTS = E * 2 * HALF * (H // 2 + H // 32) + E * H * (I_LOCAL // 2 + I_LOCAL // 32)
-STAGING = "atom.model_ops.fused_moe.mxfp8_shared_into_mxfp4"
+STAGING = "atom.model_ops.fused_moe.shared_expert_staging"
 
 
 @pytest.fixture
@@ -73,9 +73,7 @@ def _experts(moe):
     layer.w2_weight = _slot(E, H, I_LOCAL // 2)
     layer.w2_weight_scale = _slot(E, H, I_LOCAL // 32)
     staging = importlib.import_module(STAGING)
-    layer.shared_mxfp8_into_mxfp4 = staging.Mxfp8SharedIntoMxfp4(
-        layer, None, H, I_LOCAL
-    )
+    layer.shared_expert_staging = staging.SharedExpertStaging(layer, None, H, I_LOCAL)
     return layer
 
 
@@ -93,12 +91,12 @@ def _holding(experts):
 def test_a_shared_expert_staged_on_meta_fuses_in_place(monkeypatch, tmp_path, moe):
     runner = _built(monkeypatch, tmp_path, _holding(lambda: _experts(moe)))
     experts = runner.model.tree.experts
-    assert experts.shared_mxfp8_into_mxfp4.staged is None
+    assert experts.shared_expert_staging.staged is None
     assert experts.w13_weight.is_meta
     assert tuple(experts.w13_weight.shape) == (E, 2 * HALF, H // 2)
     weights = runner.compass_readings.peak_torch.terms[0]
     assert weights.nbytes == SLOTS
-    fuse = importlib.import_module(STAGING).Mxfp8SharedIntoMxfp4.fuse
+    fuse = importlib.import_module(STAGING).SharedExpertStaging.fuse
     assert not hasattr(fuse, "__wrapped__")
 
 
@@ -107,14 +105,14 @@ def test_a_staging_of_real_bytes_fuses_as_before(moe):
     shared tensor loaded it refuses as on a real start."""
     from atom.compass.runner.overrides import shared_mxfp8_fused_on_meta
 
-    staging = importlib.import_module(STAGING).Mxfp8SharedIntoMxfp4
+    staging = importlib.import_module(STAGING).SharedExpertStaging
     experts, fuse = _experts(moe), staging.fuse
     with shared_mxfp8_fused_on_meta():
         assert staging.fuse is not fuse
         with pytest.raises(RuntimeError, match="were not loaded from the checkpoint"):
-            experts.shared_mxfp8_into_mxfp4.fuse(experts)
+            experts.shared_expert_staging.fuse(experts)
     assert staging.fuse is fuse
-    assert experts.shared_mxfp8_into_mxfp4.staged is not None
+    assert experts.shared_expert_staging.staged is not None
 
 
 def test_minimax_binds_its_drafter_into_the_meta_tree(arch):
