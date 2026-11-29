@@ -86,8 +86,8 @@ priced by `StepLinearBackend`; its ``platform``, the platform fields of its key,
 and its ``engine_config``, `step_grid.keyed` as it was fitted, refuse a run under
 any other, a run whose ladder is a prefix of the law's read at the law's, and a
 law missing either refuses; a runner that records prefill token-graph buckets
-refuses a law whose prefill vector, or else engine config, states none or others
-(`refuse_other_buckets`); a list of them is one per engine config, a process taking its own), ``step_grid`` (an artifact store's root and a
+refuses a law whose prefill vector, or else engine config, states none or others, and keeps
+one with no prefill vector, which prices no prefill step (`refuse_other_buckets`); a list of them is one per engine config, a process taking its own), ``step_grid`` (an artifact store's root and a
 bundle's key, priced by `StepGridBackend`; see `step_grid`), ``op_graph``
 (``true``: `OpGraphBackend` prices each step from the `op_graph` ``store``
 holds at its shape and output, traced under this process's torch, each file it
@@ -164,7 +164,8 @@ that admits a request, and absent from an entry whose ``E`` laws hold them;
 states, which the run takes as its own, since it records no graphs; a key stating
 other prefill token-graph buckets than its runner's refuses (`refuse_other_buckets`);
 ``tokenizer``, the served tokenizer's ``backend`` (``fast`` or ``slow``), the
-``fingerprint`` of the ``tokenizer.json`` it was fitted on, and, each
+``fingerprint`` of the ``tokenizer.json`` it was fitted on (null for a slow
+tokenizer, which loads none, as Kimi-K3.1's tiktoken one: `_fingerprint`), and, each
 optional, ``encode``, one-item calls, ``encode_batch``, a backend
 ``encode_batch`` of several items, ``decode``, and ``segment``, the segment
 tokenizer call's own work over the ids its ``encode_batch`` calls return, each ``fixed_s`` and a
@@ -593,9 +594,10 @@ def pick_fitted(run: dict, name: str, config) -> None:
 def refuse_unfitted_law(run: dict, config) -> None:
     """Refuse the run file's step linear law where `config` is not what it was
     fitted under: its engine config, at its ladder where this run's is a prefix
-    of it (`at_ladder`), which states its tensor-parallel width,
-    context-parallel width 1, a data-parallel group on one node, and its
-    platform, which the run file's machine spec must state."""
+    of it (`at_ladder`), which states its tensor-parallel and decode
+    context-parallel widths (`keyed`), prefill context-parallel width 1, a
+    data-parallel group on one node, and its platform, which the run file's
+    machine spec must state."""
     from atom.compass.artifacts import Kind, keyed_platform, machine_platform
     from atom.compass.backends.step_grid_plan import at_ladder
     from atom.compass.run.step_grid import differ, keyed
@@ -612,7 +614,7 @@ def refuse_unfitted_law(run: dict, config) -> None:
             "the step linear law was fitted under another engine config: "
             + "; ".join(named)
         )
-    refuse_context_parallel(STEP_LINEAR, config)
+    refuse_context_parallel(STEP_LINEAR, config, PREFILL_CONTEXT_PARALLEL)
     # A node running fewer ranks than the group holds is one of several, and
     # ATOM hands MoRI its ranks times the TP width as the GPUs per node
     # (`moe.py::FusedMoEParallelConfig.make`).
@@ -655,10 +657,15 @@ def refuse_other_buckets(config, buckets: tuple[int, ...], run=None) -> None:
     between a fit and a run, so one stating none says nothing of them; one
     stating them states ATOM's list, which a runner records only up to
     `warmup_max_tokens`, a bound no engine config keys, so a prefill vector's
-    are held to `buckets` either way. Above one pipeline stage, each stage's
-    part under ``stages`` (`fit.steps`) is held so, the first that fails
-    named. Host laws refuse where their key's graph sets state others; `run`
-    replaces `spec()`."""
+    are held to `buckets` either way. A law with no prefill vector is kept:
+    the buckets pad prefill steps alone, and it prices none (`StepLinearBackend`
+    refuses each where it meets one), so no bucket set misprices a step of
+    it. A prefill-decode deployment's decode side fits one: its records run no
+    prefill step a client run times, yet its runner records ATOM's buckets up
+    to its batch budget (#3720 cell B, 1P1D: [256, 512, 1024] on D). Above one
+    pipeline stage, each stage's part under ``stages`` (`fit.steps`) is held
+    so, the first that fails named. Host laws refuse where their key's graph
+    sets state others; `run` replaces `spec()`."""
     if not buckets or (run := spec() if run is None else run) is None:
         return
     from atom.compass.backends import launch_features
@@ -679,7 +686,9 @@ def refuse_other_buckets(config, buckets: tuple[int, ...], run=None) -> None:
     env = law["engine_config"]["env"]
     stages = law.get("stages")
     for k, part in enumerate(stages) if stages else [(None, law)]:
-        stated = sorted((part.get("prefill") or {}).get("buckets") or ())
+        if not part.get("prefill"):
+            continue
+        stated = sorted(part["prefill"].get("buckets") or ())
         if (stated or BUCKETS not in env) and stated != list(buckets):
             said = f"{BUCKETS}={env[BUCKETS]}" if BUCKETS in env else f"no {BUCKETS}"
             whose = "its" if k is None else f"pipeline stage {k}'s"
@@ -690,13 +699,19 @@ def refuse_other_buckets(config, buckets: tuple[int, ...], run=None) -> None:
             )
 
 
-def refuse_context_parallel(name: str, config) -> None:
-    """Refuse a context-parallel `config` for the run file's `name`, a law or a
-    bundle: neither's engine config states a context-parallel width."""
+#: The context-parallel widths, each a config field.
+CONTEXT_PARALLEL = ("prefill_context_parallel_size", "decode_context_parallel_size")
+#: Those a step linear law's engine config cannot state: the decode width it
+#: keys (`step_grid.keyed`), so `refuse_unfitted_law` holds it to this run's.
+PREFILL_CONTEXT_PARALLEL = CONTEXT_PARALLEL[:1]
+
+
+def refuse_context_parallel(name: str, config, widths=CONTEXT_PARALLEL) -> None:
+    """Refuse a `config` above width 1 in any of the context-parallel `widths`
+    for the run file's `name`, a law or a bundle, whose engine config states
+    none of them: a bundle states neither, a law no prefill width."""
     cp = {
-        width: getattr(config, width)
-        for width in ("prefill_context_parallel_size", "decode_context_parallel_size")
-        if getattr(config, width) != 1
+        width: getattr(config, width) for width in widths if getattr(config, width) != 1
     }
     if cp:
         raise ValueError(
@@ -833,9 +848,13 @@ def spec() -> dict | None:
 def _check_host(path, host: dict) -> None:
     """Refuse a ``host`` entry the runner would read as zero host time, or
     whose ``tokenizer`` or ``http_intake`` term the frontend would misread."""
+    from atom.compass.backends.launch_features import LONG_TOKENS, PATHS
+    from atom.compass.backends.step_labels import FIRST_LAUNCH_KEY, STALLS, WAITS
     from atom.compass.runner.overrides import ADMISSION_IN_E, HOST_LAW_KINDS, SEGMENTS
 
     laws, columns = host.get("laws", {}), host.get("columns", {})
+    paths, stalls = host.get(PATHS, {}), host.get(STALLS, {})
+    waits = host.get(WAITS, [])
     if (
         set(host)
         - {
@@ -845,21 +864,52 @@ def _check_host(path, host: dict) -> None:
             "admit",
             "hops",
             "columns",
+            PATHS,
+            STALLS,
+            WAITS,
+            LONG_TOKENS,
             *HOST_TERMS,
             INGRESS,
             RELAY_TERM,
             STREAM_TERM,
         }
         or set(host.get("skip", ())) - set(SEGMENTS)
-        or {*laws, *columns} - set(HOST_LAW_KINDS)
-        or {s for v in (*laws.values(), *columns.values()) for s in v} - set(SEGMENTS)
+        or {*laws, *columns, *paths} - set(HOST_LAW_KINDS)
+        or {s for v in (*laws.values(), *columns.values(), *paths.values()) for s in v}
+        - set(SEGMENTS)
+        or not all(
+            s in laws.get(k, {})
+            and isinstance(p, dict)
+            and all(isinstance(c, (int, float)) and c >= 0 for c in p.values())
+            for k, v in paths.items()
+            for s, p in v.items()
+        )
         or {len(c) for v in laws.values() for c in v.values()} - {3}
         or len(host.get("admit") or ADMISSION_IN_E) != 3
+        or not all(
+            isinstance(v, dict)
+            and set(v) == {"first_s", "key"}
+            and v["key"] == FIRST_LAUNCH_KEY
+            and isinstance(v["first_s"], (int, float))
+            and v["first_s"] >= 0
+            for v in stalls.values()
+        )
+        or not isinstance(waits, list)
+        or set(waits) - set(HOST_LAW_KINDS)
+        or not (
+            isinstance(host.get(LONG_TOKENS, 1), int) and host.get(LONG_TOKENS, 1) > 0
+        )
     ):
         raise ValueError(
             f"{path}: host is {host!r}; it takes skip, a list of {SEGMENTS}, "
             f"laws, mapping {HOST_LAW_KINDS} to segments to three coefficients, "
             "columns, mapping them to segments to launch features' coefficients, "
+            f"{PATHS}, mapping them to segments their laws state to launch paths' "
+            f"non-negative constants, {STALLS}, mapping launch paths to the "
+            "non-negative first_s a first launch of a shape costs and the key "
+            f"{FIRST_LAUNCH_KEY} it was counted on, {WAITS}, a list of the kinds "
+            "whose launch waits for the device end of the forward before it, "
+            f"{LONG_TOKENS}, the positive context bound of the long_context feature, "
             "admit, three coefficients on a forward's admissions or null, "
             "key, the host key the laws were fitted under, hops, the terms "
             f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, and {INGRESS}, "
@@ -880,12 +930,16 @@ def _check_host(path, host: dict) -> None:
         <= tok.keys()
         <= {"backend", "fingerprint", *TOKENIZER_KINDS}
         and tok["backend"] in ("fast", "slow")
-        and isinstance(tok["fingerprint"], str)
+        and (
+            isinstance(tok["fingerprint"], str)
+            or (tok["fingerprint"] is None and tok["backend"] == "slow")
+        )
         and all(_rate(tok[k], k) for k in TOKENIZER_KINDS if k in tok)
     ):
         raise ValueError(
             f"{path}: host's tokenizer is {tok!r}; it takes backend, fast or slow, "
-            "fingerprint, the tokenizer.json it was fitted on, and, each "
+            "fingerprint, the tokenizer.json it was fitted on (null for a slow "
+            "tokenizer, which loads none), and, each "
             "optional, encode, encode_batch, decode and segment, each fixed_s and a "
             "positive tokens_per_s, a segment optionally a positive chars_per_s "
             "too, a decode fixed_s and tokens, [lo, hi], in their place"
@@ -2368,7 +2422,8 @@ def runner(model_runner, tree) -> None:
         return
     from atom.compass.artifacts import machine_platform
     from atom.compass.backends.geometry import Parallelism
-    from atom.compass.backends.launch_features import stated
+    from atom.compass.backends.launch_features import LONG_TOKENS, PATHS, stated
+    from atom.compass.backends.step_labels import STALLS, WAITS
     from atom.compass.backends.step_linear import StepLinearBackend, StepLinearLaw
     from atom.compass.backends.step_roofline import (
         StepFallbackBackend,
@@ -2530,7 +2585,7 @@ def runner(model_runner, tree) -> None:
         slot = np.memmap(now, np.float64, "r", shape=(1,))
         host = run.get("host", {})
         refuse_unfitted_host(host, config, platform)
-        launch = stated(host.get("key"))
+        launch = stated(host.get("key"), host.get(LONG_TOKENS))
         pp = getattr(config, "pipeline_parallel_size", 1)
         stage = (config.parallel_config.pipeline_parallel_rank, pp) if pp > 1 else None
         # A drafter's runner waits for the last output's MTP status when it
@@ -2552,6 +2607,9 @@ def runner(model_runner, tree) -> None:
             columns=host.get("columns"),
             launch=launch,
             defer=getattr(processor, "is_deferred_out", True),
+            paths=host.get(PATHS),
+            stalls=host.get(STALLS),
+            waits=host.get(WAITS, ()),
         )
         if replay is not None:
             replay.now = lambda: float(slot[0])
@@ -3026,7 +3084,7 @@ def tokenizer(tok, config) -> None:
             SegmentTokenizer._encode_cached, term["segment"]
         )
         if "chars_per_s" in term["segment"]:
-            _on_search(lambda n: charge(n / term["segment"]["chars_per_s"]))
+            _on_search(lambda n: charge(n / term["segment"]["chars_per_s"], gil=True))
 
 
 def tokenizer_term(run: dict, tok, config) -> tuple[dict, dict | None]:

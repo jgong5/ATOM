@@ -358,7 +358,20 @@ class HostDeviceRecurrence:
     `columns[kind][segment]` prices launch features, a batch's `compass_launch`,
     which its caller sets from `predicted`; `launch`, the provider and graph
     sets predicting them, refuses a column naming a feature it lacks; a
-    pipeline stage refuses any column.
+    pipeline stage refuses any column. `paths[kind][segment]`, from a host
+    fit under `COMPASS_FIT_HOST_KIND_BLOCKS=1` (`fit.host_blocks`), maps a
+    launch path (`launch_features.path`), a batch's `compass_path`, which its
+    caller sets from `path`, to the constant that segment takes on it in
+    place of its law's own; a path it does not name keeps the law's. A
+    pipeline stage refuses them, as it does columns. `stalls`, a host entry's
+    `step_labels.STALLS`, maps a launch path to ``first_s``, what a rank's
+    first launch of a shape on it costs (`launch_stall`); `path` then names a
+    forward's path for them too. `waits`, a host entry's `step_labels.WAITS`
+    from a host fit under `COMPASS_FIT_LAUNCH_WAIT=1`, names the kinds whose
+    launch starts no earlier than the device end of the forward before it,
+    `ends[-1]`, as their real launch waits for it there, which their
+    `W_launch` laws then leave out; empty, every launch starts at its prepare
+    end, as before.
     With `own_draft`, true unless it defers, an output forward that waits for its own
     target leaves no earlier than its device end, as one that reads its own draft ids does.
     A batch whose `compass_dummy` is true, a DP rank's dummy forward at a step
@@ -390,9 +403,20 @@ class HostDeviceRecurrence:
         columns=None,
         launch=(None, None),
         defer=True,
+        paths=None,
+        stalls=None,
+        waits=(),
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
         self.admit, self.columns, self.launch = admit, columns or {}, launch
+        self.paths, self.stalls = paths or {}, stalls or {}
+        self.waits = frozenset(waits or ())
+        if self.paths and stage is not None:
+            raise ValueError(
+                "the host laws state launch-path constants, and a pipeline stage "
+                "posts its receive at a prepare end `pp_recv_posted` prices "
+                "without its forward's path"
+            )
         named = {f for v in self.columns.values() for c in v.values() for f in c}
         if lacks := sorted(named - set(getattr(launch[0], "features", ()))):
             raise ValueError(
@@ -413,8 +437,9 @@ class HostDeviceRecurrence:
         self.mtp = mtp
         self.own_draft = not defer
         # `prepare_end`'s segment seconds, by what they are priced from, and
-        # the laws, columns and skip they were priced under.
-        self._kept, self._kept_for = {}, (None, None, None)
+        # the laws, columns, skip and launch-path constants they were priced
+        # under.
+        self._kept, self._kept_for = {}, (None, None, None, None)
 
     def charge(
         self, batch: Any, device_s: float, draft_s: float, refuse: bool = True
@@ -477,7 +502,14 @@ class HostDeviceRecurrence:
         now = self.now()
         called, meta = getattr(batch, "compass_pp_host", (now, -math.inf))
         admit_s = self.admit_s(batch)
-        prepared, self.segments = self.prepare_end(called, kind, x, admit_s, features)
+        path = getattr(batch, "compass_path", None)
+        prepared, self.segments = self.prepare_end(
+            called, kind, x, admit_s, features, path
+        )
+        if kind in self.waits:
+            # `waits`: this kind's launch starts once the forward before it
+            # has left the device.
+            prepared = max(prepared, self.ends[-1])
         self.out_s = self.segments[OUT_SEGMENT] if out else None
         launch, post = self.segments["W_launch"], self.segments["W_post"]
         host = max(prepared, meta)
@@ -506,11 +538,30 @@ class HostDeviceRecurrence:
             return {**self.columns.get("decode", {}), **self.columns.get(kind, {})}
         return self.columns.get(kind, {})
 
+    def _paths(self, kind: str) -> dict:
+        """`kind`'s launch-path constants by segment, as `_law` takes its laws."""
+        if kind == DUMMY_KIND:
+            return {**self.paths.get("decode", {}), **self.paths.get(kind, {})}
+        return self.paths.get(kind, {})
+
     def predicted(self, view: Any) -> dict:
         """A step's launch features by `launch`'s provider, from its
         `BatchView` `view`; none where no law adopts a column."""
         provider, graphs = self.launch
         return provider.predict(view, graphs) if self.columns else {}
+
+    def path(self, view: Any) -> str | None:
+        """A step's launch path (`launch_features.path`) from its `BatchView`
+        `view` and the features `launch`'s provider predicts for it, which a
+        batch's `compass_path` holds; None where the laws state neither
+        `paths` nor `stalls`."""
+        from atom.compass.backends.launch_features import path
+
+        if not self.paths and not self.stalls:
+            return None
+        provider, graphs = self.launch
+        features = provider.predict(view, graphs) if graphs is not None else {}
+        return path(view, features)
 
     def admit_s(self, batch: Any) -> float:
         """What `batch`'s admissions add to its `E`."""
@@ -522,33 +573,49 @@ class HostDeviceRecurrence:
         return float(np.dot(self.admit, admit_x(a)))
 
     def prepare_end(
-        self, called: float, kind: str, x: tuple, admit_s: float = 0.0, features=None
+        self,
+        called: float,
+        kind: str,
+        x: tuple,
+        admit_s: float = 0.0,
+        features=None,
+        path=None,
     ) -> tuple[float, dict]:
         """A forward's prepare end, with `MTP_SEGMENT`, and each segment's seconds,
         `PP_RECV_SEGMENT`'s too; `admit_s` joins `E`, and each column a segment
-        adopts prices `features`' value of its feature, 0 where absent. The
-        seconds are those an earlier forward of the same kind, `x`, `admit_s`
-        and `features` got, kept for `KEPT` of them while `laws`, `columns`
-        and `skip` stay the same objects: one assigned anew, as a record's
-        grading assigns an idle forward's measured `E`, starts them again,
-        and none is changed in place. The dict is shared, so no caller
-        changes it."""
-        laws, columns, skip = self._kept_for
+        adopts prices `features`' value of its feature, 0 where absent. A
+        segment whose `paths` state a constant for the forward's launch `path`
+        takes it in place of its law's own constant, ``law[0]``, which prices
+        every other path. The seconds are those an earlier forward of the
+        same kind, `x`, `admit_s`, `features` and `path` got, kept for `KEPT`
+        of them while `laws`, `columns`, `skip` and `paths` stay the same
+        objects: one assigned anew, as a record's grading assigns an idle
+        forward's measured `E`, starts them again, and none is changed in
+        place. The dict is shared, so no caller changes it."""
+        laws, columns, skip, paths = self._kept_for
         if (
             laws is not self.laws
             or columns is not self.columns
             or skip is not self.skip
+            or paths is not self.paths
         ):
             self._kept.clear()
-            self._kept_for = self.laws, self.columns, self.skip
+            self._kept_for = self.laws, self.columns, self.skip, self.paths
         features = features or {}
-        key = (kind, x, admit_s, tuple(features.items()))
+        key = (kind, x, admit_s, tuple(features.items()), path)
         seg = self._kept.get(key)
         if seg is None:
             law, columns = self._law(kind), self._columns(kind)
+            paths = self._paths(kind)
+
+            def constant(s: str) -> float:
+                own = paths.get(s, {}).get(path)
+                return 0.0 if own is None or s not in law else own - law[s][0]
+
             seg = {
                 s: (
                     float(np.dot(law.get(s, (0, 0, 0)), x))
+                    + constant(s) * x[0]
                     + admit_s * (s == "E")
                     + sum(
                         c * features.get(f, 0.0) for f, c in columns.get(s, {}).items()
@@ -560,9 +627,20 @@ class HostDeviceRecurrence:
             if len(self._kept) >= KEPT:
                 self._kept.clear()
             self._kept[key] = seg
-        host = max(called + seg["E"], self.ends[0]) + seg["W_pre"]
+        start = max(called + seg["E"], self.ends[0])
+        waits = _prefill_waits()
+        if waits and kind == "middle":
+            # ATOM's middle chunk, past its staging gate, waits for the
+            # previous forward's device work; its W_pre labels hold only the
+            # host part after that (step_labels.take_prefill_wait)
+            start = max(start, self.ends[-1])
+        host = start + seg["W_pre"]
         if self.mtp and kind != "middle":  # output_end stays -inf on a PP stage
             host = max(host, self.output_end + seg[MTP_COPY])
+        if waits and self.mtp and kind == "prefill":
+            # an MTP output prefill, past its MTP status wait, waits for it
+            # too; its W_inputs labels hold only the host part after that
+            host = max(host, self.ends[-1])
         return host + seg[MTP_SEGMENT], seg
 
     def release(self, end: float, target_end: float) -> float:
@@ -594,6 +672,13 @@ class HostDeviceRecurrence:
             if self.own_draft:  # its own draft ids, read once its draft ends
                 return max(released + post, end)
         return released + post
+
+
+def _prefill_waits() -> bool:
+    """`step_labels.prefill_waits`, imported where it is read."""
+    from atom.compass.backends.step_labels import prefill_waits
+
+    return prefill_waits()
 
 
 def schedulable_bound(config: Any) -> int:
@@ -1087,22 +1172,101 @@ def mhc_packed_on_meta():
             setattr(m, name, pack)
 
 
+@contextlib.contextmanager
+def shared_mxfp8_fused_on_meta():
+    """An MXFP8 shared expert staged on meta is fused into its MXFP4 slot as on
+    the GPU: in place, so the weights left are the slots the build made.
+
+    Under ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4 a MoE of MiniMax-M3.1's Quark MXFP4
+    export stages its shared expert's MXFP8 tensors as they load, and after the
+    load `Mxfp8SharedIntoMxfp4.fuse` re-quantizes them into the expert's MXFP4
+    slot, which the MoE built with its routed experts, and frees the staging. A
+    meta build loads nothing, so the fuse finds no tensor staged and refuses.
+    Here a staging on meta is freed as the fuse frees it, and the slot keeps
+    the shape and dtype the fuse writes into; a staging of real bytes fuses as
+    before. Without the staging's module loaded nothing is swapped.
+    """
+    staging = getattr(
+        sys.modules.get("atom.model_ops.fused_moe.mxfp8_shared_into_mxfp4"),
+        "Mxfp8SharedIntoMxfp4",
+        None,
+    )
+    if staging is None:
+        yield
+        return
+    fuse = staging.fuse
+
+    @wraps(fuse)
+    def fused(self, layer):
+        staged = self.staged or {}
+        if not staged or not all(t.is_meta for t in staged.values()):
+            return fuse(self, layer)
+        self.staged = None
+
+    staging.fuse = fused
+    try:
+        yield
+    finally:
+        staging.fuse = fuse
+
+
 def process_weights_after_loading(tree: torch.nn.Module) -> None:
     """Run on a meta tree the post-load hooks `load_model` runs after a load.
 
     The same walk, parent first: each module's own hook, then its quant
     method's. The hooks re-lay weights (an MXFP4 MoE pads its expert scales),
     so the storages they leave are the ones a real start holds; a gather
-    across a process group answers with its shape (`gathers_by_shape`), and
-    V4.1's mHC pack packs as on the GPU (`mhc_packed_on_meta`). The
-    loader's `init_prepare_finalize` is not run: it sets up an MoE's dispatch
-    and holds no weight. A hook that fails on the meta device refuses the
-    start by name.
+    across a process group answers with its shape (`gathers_by_shape`),
+    V4.1's mHC pack packs as on the GPU (`mhc_packed_on_meta`), and an MXFP8
+    shared expert fuses into its MXFP4 slot in place
+    (`shared_mxfp8_fused_on_meta`). A hook that checks its module's load first
+    finds the whole checkpoint loaded (`loaded_whole`). The loader's
+    `init_prepare_finalize` is not run: it sets up an MoE's dispatch and holds
+    no weight. A hook that fails on the meta device refuses the start by name.
     """
     if not isinstance(tree, torch.nn.Module):
         return
-    with gathers_by_shape(), mhc_packed_on_meta():
+    loaded_whole(tree)
+    with gathers_by_shape(), mhc_packed_on_meta(), shared_mxfp8_fused_on_meta():
         _run_post_load_hooks(tree)
+
+
+#: Each module class whose loader records the checkpoint slices it took, and
+#: whose post-load hook refuses a load missing one: by its module and name, the
+#: attribute it records them in, and every slice a whole load takes.
+SLICE_RECORDS = (
+    # The fused q_a, kv_a, indexer wk and weights_proj projection of an MLA
+    # layer with a V3.2-style indexer (Kimi-K3.1's DSA layers).
+    (
+        "atom.models.deepseek_v2",
+        "FusedIndexerProjection",
+        "_checkpoint_shards",
+        {0, 1, 2, 3},
+    ),
+    # The fused KDA input projection of GLM-5.3-Flash's linear-attention
+    # layers: its q, k and v shards come from the checkpoint, its g shard is
+    # folded after load from the low-rank output gate.
+    (
+        "atom.models.glm5_next",
+        "Glm5NextKDAAttention",
+        "_loaded_input_shards",
+        {0, 1, 2},
+    ),
+)
+
+
+def loaded_whole(tree: torch.nn.Module) -> None:
+    """Record on each module of `tree` that `SLICE_RECORDS` names every slice a
+    whole checkpoint load gives it: a simulated start loads no checkpoint and
+    stands for a start that loaded all of it. A class whose module is not
+    loaded is in no tree."""
+    for module_name, name, field, whole in SLICE_RECORDS:
+        cls = getattr(sys.modules.get(module_name), name, None)
+        if cls is None:
+            continue
+        for module in tree.modules():
+            if isinstance(module, cls):
+                setattr(module, field, set(whole))
 
 
 def _run_post_load_hooks(tree: torch.nn.Module) -> None:
@@ -1214,6 +1378,13 @@ class UnbuiltModel(torch.nn.Module):
             "forward pass costs instead of running one, so there are no weights "
             "to call."
         )
+
+    def bind_mono_drafter(self, drafter: Any) -> None:
+        """Bind `drafter` into the tree's mono decode router, as MiniMax-M3's
+        installer binds a DSpark drafter into the loaded model after the build
+        (`install_mono_decode`). The router is built with the tree and never
+        runs a step here; a tree with no router refuses as the model would."""
+        self.tree.bind_mono_drafter(drafter)
 
 
 def publish_planned_transfer(runner: Any) -> None:
@@ -2132,6 +2303,74 @@ def replayed_stall(runner: Any, view: Any, host: Any) -> float:
     return seconds
 
 
+def launch_stall(runner: Any, view: Any, host: Any) -> float:
+    """The launch stall this rank's step `view` charges from its host laws'
+    `step_labels.STALLS` (`HostDeviceRecurrence.stalls`): a forward holding a
+    prefill row, not a DP dummy, on a launch path (`HostDeviceRecurrence.path`)
+    the stalls name, the first of its `step_labels.first_launch_key` on that
+    path on this runner (one process, so its set starts empty at each
+    deployment), costs the path's ``first_s``; any other forward, none.
+    Added to the step's device time where `replayed_stall` adds a replayed
+    one, it holds the DP group's `all_reduce(MAX)`, as a real group's MoE
+    collectives wait on a rank whose host was late issuing its kernels. It
+    draws nothing at random: a run's charges follow from its own forwards."""
+    from atom.compass.backends.step_labels import first_launch_key
+
+    stalls = getattr(host, "stalls", None)
+    if not stalls or view is None or view.dp_dummy or not view.prefill:
+        return 0.0
+    path = host.path(view)
+    got = stalls.get(path)
+    if got is None:
+        return 0.0
+    seen = vars(runner).setdefault("_launched_shapes", set())
+    key = (path, first_launch_key(view.requests))
+    if key in seen:
+        return 0.0
+    seen.add(key)
+    return got["first_s"]
+
+
+#: The step-linear prefill terms of a rank's attention over its rows' cached
+#: history (`step_linear`'s query_cached, history and query_square columns).
+HISTORY_TERMS = frozenset(
+    {"prefill.query_cached", "prefill.history", "prefill.query_square"}
+)
+
+
+def history_phase_wait(terms: Any, group: Any) -> float:
+    """The seconds this rank's prefill step waits, beyond its own price, for its
+    DP group's longest attention over cached history.
+
+    The group's `all_reduce(MAX)` prices a lockstep step as its slowest rank's
+    own sum. A real group waits at every layer's collectives, and the layers
+    differ in how much of their time is attention over the rows' cached
+    history: where one rank holds the group's longest history attention and
+    another its largest rest (new tokens, rows), the step runs for about the
+    longest history attention plus the largest rest, more than either rank's
+    sum. With ``COMPASS_PREFILL_PHASE_MAX=k`` (unset or 0: off) each rank adds
+    ``k`` x (the group's largest `HISTORY_TERMS` seconds - its own), one
+    `all_reduce(MAX)` on `group`, so at ``k`` = 1 the group's max is the
+    longest history attention plus the largest rest. `terms` are the rank's
+    target terms (none for a refused step); `group` the DP group of a step
+    some rank prefills, or None, which waits on nothing. Every rank of the
+    group calls it at the same steps.
+
+    #752 cell A v2 DPA4 (U4c law, priced on its records): prefill groups'
+    label/price - 1 grows with this premium, (phase - max)/max, on the
+    calibration records (+4.2% at 2-5%, +9.1% at 5-10%) and the targets alike
+    (c128: +0.4% under 0.5%, +2.5% at 2-5%, +10.4% over 10%); least squares
+    on the calibration records alone gives k = 1.04.
+    """
+    k = float(os.environ.get("COMPASS_PREFILL_PHASE_MAX") or 0)
+    if group is None or k <= 0:
+        return 0.0
+    own = sum(t.seconds for t in terms if t.name in HISTORY_TERMS)
+    top = torch.tensor([own], dtype=torch.float64)
+    torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)
+    return k * (top.item() - own)
+
+
 def _group_step_seconds(
     runner: Any,
     batch: Any,
@@ -2209,7 +2448,9 @@ def _group_step_seconds(
     later stage's receive, in seconds, each 0.0 where the law has none, and `skipped`,
     those its `skip` charged as 0; `device_s` and `draft_s`, the backend's
     target and draft price, the target's with any `replayed_stall`, which
-    ``replayed_stall_s`` then states; `charge_s`, those composed with host
+    ``replayed_stall_s`` then states, and any `history_phase_wait`, which
+    ``phase_wait_s`` states, and with any `launch_stall`, which
+    ``launch_stall_s`` states; `charge_s`, those composed with host
     time (their sum with no host);
     `group_s`, its DP group target; `terms`, each one's `name`, `seconds`
     and its provenance's `method`, `validated` and `source`, the target's
@@ -2285,6 +2526,7 @@ def _group_step_seconds(
             view = dataclasses.replace(view, **stated)
         if isinstance(host, HostDeviceRecurrence):
             batch.compass_launch = host.predicted(view)
+            batch.compass_path = host.path(view)
             batch.compass_dummy = bool(view.dp_dummy and view.prefill)
         cost = backend.price(view)
         if not drafts:
@@ -2309,12 +2551,18 @@ def _group_step_seconds(
         device_s, draft_s = cost.target_seconds, cost.draft_seconds
         terms, target_terms = (*cost.terms, *cost.draft_terms), len(cost.terms)
     stall_s = 0.0 if refused else replayed_stall(runner, view, host)
-    device_s += stall_s
+    first_s = 0.0 if refused else launch_stall(runner, view, host)
+    device_s += stall_s + first_s
     lookup_s, price_s = (lazy.get(k, 0) - w for k, w in zip(WALLS, walls))
     pricing_s = price_s - lookup_s
     # `decide` returns the collective's rows for a group of one too.
     many = mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1
     group = dp_group() if many else None
+    # A prefilling group's history attention and the rest wait at different
+    # collectives (`history_phase_wait`).
+    prefilling = many and not mode.running_tokens_are_unified
+    phase_s = history_phase_wait(terms[:target_terms], group if prefilling else None)
+    device_s += phase_s
     charge = getattr(host, "charge", None)
     if group is not None and isinstance(host, HostDeviceRecurrence):
 
@@ -2403,6 +2651,8 @@ def _group_step_seconds(
         "device_s": device_s,
         "draft_s": draft_s,
         **({"replayed_stall_s": stall_s} if stall_s else {}),
+        **({"phase_wait_s": phase_s} if phase_s else {}),
+        **({"launch_stall_s": first_s} if first_s else {}),
         "charge_s": charge_s,
         "group_s": group_s,
     }
