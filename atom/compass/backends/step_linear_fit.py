@@ -122,6 +122,10 @@ admits a request rather than charge it nothing, and the report says why under
 the tokens of the offload-tier loads the forward's DP group parked at its step
 (`ADMIT_PARK_FEATURES`, `step_labels.group_parked`), which a run reads off the
 loads it hands its workers.
+Under `step_labels.SAVE_POLL_ENV` the `prefill.E_out` law, fitted as
+always, gains `step_labels.SAVE_POLL_COLUMN` fitted on what it leaves of its labels
+(`_fit_save_poll`): the Store saves the forward's two previous forwards handed out,
+whose chunks' source-safe reports the engine loop applies in this poll.
 
 Under a launch provider that declares features (`launch_features`), a step it
 predicts otherwise than its line observed refuses, naming it; each host law
@@ -1036,6 +1040,43 @@ def _host_rows(samples, blocks: int = 0, launch_of=None) -> list[tuple]:
     return rows
 
 
+#: The host law `step_labels.SAVE_POLL_ENV` gives `step_labels.SAVE_POLL_COLUMN`:
+#: a producer's output prefill's `E_out`, the engine loop's poll after the
+#: forward.
+SAVE_POLL_SEGMENT = ("prefill", "E_out")
+
+
+def _with_save_poll(launch_of=None):
+    """`launch_of` (default: a sample's `launch`) with each sample's `save_q12`
+    under `step_labels.SAVE_POLL_COLUMN`."""
+    of = launch_of or (lambda s: s.launch)
+    return lambda s: {**of(s), step_labels.SAVE_POLL_COLUMN: s.save_q12}
+
+
+def _fit_save_poll(members, coef, adopted, weight, host) -> dict:
+    """`step_labels.SAVE_POLL_COLUMN`'s coefficient on `SAVE_POLL_SEGMENT`'s
+    labels `members` (`_host_rows`' rows) less the law just fitted on them
+    (`coef` on `HOST_FEATURES` and the `adopted` columns), by weighted least
+    squares with `weight` (None: each the same), at least 0; the law and its
+    other columns are kept as fitted, so the column takes only what they leave.
+    Added to `host`'s columns; returns the report's figures."""
+    n, k = len(members), len(HOST_FEATURES)
+    x = np.array([r[2] for r in members], dtype=float)
+    cols = np.array([[r[5][f] for f in adopted] for r in members], dtype=float)
+    price = x @ np.array(coef[:k]) + cols.reshape(n, len(adopted)) @ np.array(coef[k:])
+    q = np.array([r[5][step_labels.SAVE_POLL_COLUMN] for r in members], dtype=float)
+    w = np.ones(n) if weight is None else np.asarray(weight, dtype=float)
+    left = np.array([r[3] for r in members]) - price
+    den = float((w * q * q).sum())
+    c = max(0.0, float((w * q * left).sum()) / den) if den > 0 else 0.0
+    kind, segment = SAVE_POLL_SEGMENT
+    host.setdefault("columns", {}).setdefault(kind, {}).setdefault(segment, {})[
+        step_labels.SAVE_POLL_COLUMN
+    ] = c
+    column = step_labels.SAVE_POLL_COLUMN
+    return {"column": column, "coef": c, "samples": int((q > 0).sum())}
+
+
 def _host_price(host, kind, segment, x, launch) -> float | None:
     """What the host entry `host` prices a `kind` forward's `segment` at `x`
     that launched `launch`, its columns included; None with no law."""
@@ -1170,6 +1211,9 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
                 **{f"{step_labels.QUEUE_COLUMN}{n}": min(depth, n) for n in saturations},
             }
 
+    save_poll = step_labels.save_poll_on()
+    if save_poll:
+        launch_of = _with_save_poll(launch_of)
     # One run holds out spans of its own steps to choose its launch columns.
     one = len({s.provenance["run"] for s in kept}) == 1
     rows = _host_rows(kept, RUN_BLOCKS if one else 0, launch_of)
@@ -1209,6 +1253,10 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
             if adopted:
                 c = dict(zip(adopted, coef[len(HOST_FEATURES) :]))
                 host.setdefault("columns", {}).setdefault(kind, {})[segment] = c
+            if save_poll and (kind, segment) == SAVE_POLL_SEGMENT:
+                weight = weighed.get("weight")
+                poll = _fit_save_poll(members, coef, adopted, weight, host)
+                figures = figures | {"save_poll": poll}
             report[f"{kind}.{segment}"] = fitted | figures
     _fit_dummy(samples, launch, graphs, host, report, queue)
     park = step_labels.admit_park_on()
@@ -4072,9 +4120,10 @@ def host_held_out(samples) -> dict:
         host = fit_host(others)[0]
         admit = host.get("admit")
         mine = [s for s in samples if s.provenance["run"] == run]
+        of = _with_save_poll() if step_labels.save_poll_on() else None
         rows = [
             (f"{kind} {segment}", _host_price(host, kind, segment, x, launch), seconds)
-            for kind, segment, x, seconds, _, launch in _host_rows(mine)
+            for kind, segment, x, seconds, _, launch in _host_rows(mine, launch_of=of)
         ]
         park = bool(admit) and len(admit) == len(ADMIT_PARK_FEATURES)
         rows += [

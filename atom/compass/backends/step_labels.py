@@ -311,6 +311,24 @@ DUMMY_LOOP_ENV = "COMPASS_FIT_DUMMY_LOOP"
 #: 101% to 79%. Unset or ``0``, every sample's `parked` is 0 and a fit is as
 #: before.
 ADMIT_PARK_ENV = "COMPASS_FIT_ADMIT_PARK"
+#: The variable that, set to ``1``, gives each sample its `save_q12`
+#: (`save_poll_q`), the column `SAVE_POLL_COLUMN` a P/D producer's
+#: ``prefill.E_out`` law takes on its residual (`step_linear_fit`). ATOM's
+#: offload scheduler hands a Store save out with a forward for the request's
+#: tokens through it (`chunked_scheduler` build_connector_meta: [saved,
+#: aligned)), the worker saves after the forward, and the engine loop applies
+#: each saved chunk's source-safe report in the poll after a later forward
+#: (`EngineCore._poll_kv_transfer_progress` -> `_source_group_finished`), which
+#: on every chunk rebuilds the set of the whole save's blocks: work ~ the save's
+#: blocks x its chunks, its tokens squared. #734's cell B P at DP2 (py-spy CAL
+#: addendum caladdps, hi c307): E_out over 20 ms held 28-34% of E_out time, two
+#: thirds of it in that poll; E_out rose from 1.2 ms with no save handed out in
+#: the two forwards before to 30 ms past 262k saved tokens. Unset or ``0``,
+#: every sample's `save_q12` is 0 and a fit is as before.
+SAVE_POLL_ENV = "COMPASS_FIT_SAVE_POLL"
+#: The host-law column `SAVE_POLL_ENV` fits and a run prices
+#: (`HostDeviceRecurrence`): `save_poll_q`'s value.
+SAVE_POLL_COLUMN = "save_q12"
 
 
 def _prefill_label() -> str:
@@ -377,6 +395,44 @@ def group_parked(ranks: list[list[dict]]) -> dict[int, int]:
             if n := parked_tokens(s):
                 out[s["step"]] = max(out.get(s["step"], 0), n)
     return out
+
+
+def save_poll_on() -> bool:
+    """Whether `SAVE_POLL_ENV` is on: ``1`` on, ``0`` or unset off, any other
+    refused."""
+    value = os.environ.get(SAVE_POLL_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{SAVE_POLL_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def save_tokens(line: dict, context: dict) -> list[int]:
+    """The tokens of each Store save a step line hands its worker (its kv
+    ``save`` entries: request, ``save``, the tokens already saved, ...): the
+    request's context through this line's forward (`context`, by request, which
+    the caller has updated with this line's batch) less those saved, none below
+    0."""
+    return [
+        max(0, context.get(e[0], 0) - e[2])
+        for e in line.get("kv", ())
+        if e[1] == "save"
+    ]
+
+
+def save_poll_q(lines: list[dict]) -> list[float]:
+    """Per line of one rank's record (dummies too, in order), `SAVE_POLL_COLUMN`'s
+    value: the squares of the tokens of the saves its two previous lines handed
+    out (`save_tokens`), summed, in 1e9 tokens^2."""
+    context: dict = {}
+    per = []
+    for s in lines:
+        for b in s.get("batch") or ():
+            context[b[0]] = b[2]
+        per.append(sum(t * t for t in save_tokens(s, context)) / 1e9)
+    return [
+        (per[i - 1] if i >= 1 else 0.0) + (per[i - 2] if i >= 2 else 0.0)
+        for i in range(len(lines))
+    ]
 
 
 def group_busy(ranks: list[list[dict]]) -> list[bool]:
@@ -583,6 +639,7 @@ class Sample:
     on a step within that client run's graded span (`fit.samples.load`); None on
     any other step, and wherever a record is labelled without its client runs.
     `parked` is its step's `group_parked` under `ADMIT_PARK_ENV`, else 0.
+    `save_q12` is its line's `save_poll_q` under `SAVE_POLL_ENV`, else 0.
     """
 
     step: int
@@ -605,6 +662,7 @@ class Sample:
     dummy_host: tuple = ()
     ladder: tuple | None = None
     parked: int = 0
+    save_q12: float = 0.0
 
 
 class Floor:
@@ -1250,6 +1308,7 @@ def _label(
             [read_jsonl(p) for p in _peers(path)] if "moe_rows" in steps[0] else [lines]
         )
     duties = prefill_duties(lines, prefills)
+    save_q = save_poll_q(lines) if save_poll_on() else None
     dummy_host = ()
     if dummies and not traced and "moe_rows" in steps[0]:
         if dummy_ranks is None:
@@ -1391,6 +1450,7 @@ def _label(
                 passes,
                 dummy_host,
                 parked=(parked or {}).get(s["step"], 0),
+                save_q12=save_q[i] if save_q else 0.0,
             )
         )
         gap_ns = s.get("d_gap_ns")

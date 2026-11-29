@@ -416,12 +416,18 @@ class HostDeviceRecurrence:
         # A queue column (`step_labels.QUEUE_COLUMN`, fitted under
         # `step_linear_fit.HOST_QUEUE_ENV`) is no launch feature: a run's batch
         # states it (`_group_step_seconds`, from `compass_arrived`).
-        from atom.compass.backends.step_labels import queue_columns
+        from atom.compass.backends.step_labels import SAVE_POLL_COLUMN, queue_columns
 
         self._queue = queue_columns(named)
         named -= set(self._queue)
-        # Without a queue column, as before it: any column predicts the launch features.
-        self._launch_columns = bool(named) if self._queue else bool(self.columns)
+        # Nor is the save column (`step_labels.SAVE_POLL_ENV`): a run's batch
+        # states it (`_save_poll_q`).
+        self._save_poll = SAVE_POLL_COLUMN in named
+        named.discard(SAVE_POLL_COLUMN)
+        # Without a queue or save column, as before them: any column predicts
+        # the launch features.
+        stated = self._queue or self._save_poll
+        self._launch_columns = bool(named) if stated else bool(self.columns)
         if lacks := sorted(named - set(getattr(launch[0], "features", ()))):
             raise ValueError(
                 f"the host laws adopt launch features {lacks}, which this model's "
@@ -560,6 +566,10 @@ class HostDeviceRecurrence:
         if kind == DUMMY_KIND:
             return {**self.paths.get("decode", {}), **self.paths.get(kind, {})}
         return self.paths.get(kind, {})
+
+    def prices_save_poll(self) -> bool:
+        """Whether a law prices `step_labels.SAVE_POLL_COLUMN` (`_save_poll_q`)."""
+        return self._save_poll
 
     def queue_columns(self) -> dict[str, int]:
         """The queue columns (`step_labels.queue_columns`) any law names, each to
@@ -1694,7 +1704,9 @@ class OffloadDecisions:
     `admit` prices parks, the tokens of the loads among them
     (`step_labels.parked_tokens` of what the record keeps) summed into
     ``_compass_parked`` until the next priced step takes them
-    (`_group_parked`)."""
+    (`_group_parked`);
+    under a `compass_host` that prices `step_labels.SAVE_POLL_COLUMN`, its Store saves
+    too (`_save_poll_q`)."""
 
     def process_kvconnector_output(self, meta: Any) -> None:
         from atom.compass.parity import record_kv
@@ -1709,6 +1721,16 @@ class OffloadDecisions:
             )
             held = vars(self).get("_compass_parked", 0)
             vars(self)["_compass_parked"] = held + parked
+        poll = isinstance(host, HostDeviceRecurrence) and host.prices_save_poll()
+        if poll and self.rank == 0:
+            # The Store saves handed out with this step's forward, for
+            # `_save_poll_q` (TP rank 0 prices the step): (request, tokens
+            # already saved).
+            vars(self).setdefault("_compass_saves", []).extend(
+                (req.req_id, int(ss.skip_leading_tokens))
+                for req in getattr(meta, "requests", ())
+                if (ss := getattr(req, "save_spec", None)) is not None
+            )
         return super().process_kvconnector_output(meta)
 
 
@@ -2367,6 +2389,30 @@ def _group_parked(runner: Any, mode: Any, host: Any) -> int | None:
     return own
 
 
+def _save_poll_q(runner: Any, batch: Any, host: Any) -> float | None:
+    """`step_labels.SAVE_POLL_COLUMN`'s value for this step, as
+    `step_labels.save_poll_q` reads a record: the squares of the tokens of the
+    Store saves this rank handed out with its two previous forwards (dummies
+    too), summed, in 1e9 tokens^2. A save's tokens are its request's context
+    through the forward it went out with (this runner's batches' context
+    lengths) less those already saved (`OffloadDecisions`). None when the host
+    prices no such column."""
+    if not isinstance(host, HostDeviceRecurrence) or not host.prices_save_poll():
+        return None
+    from atom.compass.runner.projection import is_dummy
+
+    context = vars(runner).setdefault("_save_context", {})
+    if not is_dummy(batch):
+        for r, c in zip(batch.req_ids, batch.context_lens):
+            context[r] = int(c)
+    saves = vars(runner).pop("_compass_saves", [])
+    q = sum(max(0, context.get(r, 0) - saved) ** 2 for r, saved in saves) / 1e9
+    previous = vars(runner).setdefault("_save_q", collections.deque(maxlen=2))
+    value = float(sum(previous))
+    previous.append(q)
+    return value
+
+
 def _group_step_seconds(
     runner: Any,
     batch: Any,
@@ -2510,6 +2556,7 @@ def _group_step_seconds(
     parked = _group_parked(runner, mode, host)
     if parked is not None:
         batch.compass_parked = parked
+    save_q = _save_poll_q(runner, batch, host)
     clock = getattr(host, "now", None)
     entered = None if clock is None else clock()
     duty = vars(runner).setdefault("_prefill_duty", PrefillDuty())
@@ -2532,6 +2579,13 @@ def _group_step_seconds(
                 batch.compass_launch = {
                     **batch.compass_launch,
                     **{c: min(queue, n) for c, n in host.queue_columns().items()},
+                }
+            if save_q is not None:
+                from atom.compass.backends.step_labels import SAVE_POLL_COLUMN
+
+                batch.compass_launch = {
+                    **batch.compass_launch,
+                    SAVE_POLL_COLUMN: save_q,
                 }
             batch.compass_path = host.path(view)
             batch.compass_dummy = bool(view.dp_dummy and view.prefill)
