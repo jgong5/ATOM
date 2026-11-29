@@ -1217,7 +1217,9 @@ class HttpChannel:
                         lo, hi = self.hull or (0, math.inf)
                         if lo <= nbytes <= hi:
                             charge(fixed + per_byte * nbytes)
-                        elif self.extrap is not None and hi < nbytes <= hi * self.extrap:
+                        elif (
+                            self.extrap is not None and hi < nbytes <= hi * self.extrap
+                        ):
                             at, cost = loop.time(), fixed + per_byte * nbytes
                             charge(cost)
                             self.extrapolated(

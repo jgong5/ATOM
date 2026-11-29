@@ -37,20 +37,28 @@ def test_the_switch_lists_kind_segments(monkeypatch):
 
 def test_a_weight_counts_as_that_many_copies_and_unit_weights_change_nothing():
     rng = np.random.default_rng(7)
-    x = np.column_stack([np.ones(40), rng.integers(100, 4000, 40), rng.integers(1, 9, 40)]).astype(float)
+    x = np.column_stack(
+        [np.ones(40), rng.integers(100, 4000, 40), rng.integers(1, 9, 40)]
+    ).astype(float)
     y = x @ [1e-3, 2e-7, 4e-4] * rng.uniform(0.8, 1.25, 40)
     names = ("step", "tokens", "seqs")
     plain = _host_law(x, y, names)[0]
     assert _host_law(x, y, names, weight=np.ones(40))[0] == plain
     w = np.ones(40)
     w[:10] = 3.0
-    copies = _host_law(np.vstack([x, x[:10], x[:10]]), np.concatenate([y, y[:10], y[:10]]), names)[0]
-    assert _host_law(x, y, names, weight=w)[0] == pytest.approx(copies, rel=1e-6, abs=1e-12)
+    copies = _host_law(
+        np.vstack([x, x[:10], x[:10]]), np.concatenate([y, y[:10], y[:10]]), names
+    )[0]
+    assert _host_law(x, y, names, weight=w)[0] == pytest.approx(
+        copies, rel=1e-6, abs=1e-12
+    )
     assert _host_law(x, y, names, weight=w)[0] != pytest.approx(plain, rel=1e-6)
 
 
 def test_fit_host_weighs_only_the_listed_segment(tmp_path, monkeypatch):
-    records = _pair(tmp_path / "a", ((3,), (2,)))[0] + _pair(tmp_path / "b", ((2,), (3,)))[0]
+    records = (
+        _pair(tmp_path / "a", ((3,), (2,)))[0] + _pair(tmp_path / "b", ((2,), (3,)))[0]
+    )
     for r in records[2:]:  # another run: its records' bytes, so its name, differ
         lines = [json.loads(x) | {"run_b": 1} for x in r.read_text().splitlines()]
         r.write_text("".join(json.dumps(x) + "\n" for x in lines))

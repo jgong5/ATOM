@@ -449,7 +449,9 @@ def host_equal_runs() -> frozenset:
 def equal_run_weights(runs) -> np.ndarray:
     """Per row of `runs` (each row's run), its weight: each run's rows weigh
     the same in all, the weights averaging 1."""
-    names, index, counts = np.unique([repr(r) for r in runs], return_inverse=True, return_counts=True)
+    names, index, counts = np.unique(
+        [repr(r) for r in runs], return_inverse=True, return_counts=True
+    )
     return len(index) / (len(names) * counts[index])
 
 
@@ -464,12 +466,16 @@ def host_queue_spec() -> dict[str, int] | None:
         q0, _, segments = group.partition(":")
         segments = [x for x in segments.split(",") if x]
         if not q0.isdigit() or int(q0) < 1 or not segments:
-            raise ValueError(f"{HOST_QUEUE_ENV}={value} is not Q0:kind.segment,...[;...]")
+            raise ValueError(
+                f"{HOST_QUEUE_ENV}={value} is not Q0:kind.segment,...[;...]"
+            )
         for x in segments:
             if x in out:
                 raise ValueError(f"{HOST_QUEUE_ENV}={value} lists {x} twice")
             out[x] = int(q0)
     return out
+
+
 #: The figures `validate.cost` grades a kind by that a held-out run's are written
 #: under: the steps graded, the error on their totals, the step that contributes
 #: most to it and the error holding that step out, and the median per step.
@@ -1191,7 +1197,9 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
                 )
             return {
                 **s.launch,
-                **{f"{step_labels.QUEUE_COLUMN}{n}": min(depth, n) for n in saturations},
+                **{
+                    f"{step_labels.QUEUE_COLUMN}{n}": min(depth, n) for n in saturations
+                },
             }
 
     # One run holds out spans of its own steps to choose its launch columns.
@@ -1223,7 +1231,9 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
                 columns = [(f, [r[5][f] for r in members]) for f in adopted]
                 weighed = {}
                 if f"{kind}.{segment}" in equal:
-                    runs = [r[4][0] if isinstance(r[4], tuple) else r[4] for r in members]
+                    runs = [
+                        r[4][0] if isinstance(r[4], tuple) else r[4] for r in members
+                    ]
                     weighed = {"weight": equal_run_weights(runs)}
                     figures = figures | {"equal_runs": len(set(runs))}
                 coef, fitted = _host_law(
@@ -1335,7 +1345,7 @@ def _fit_dummy(samples, launch, graphs, host, report, queue=None) -> None:
         columns, figures = [], {}
         if n:
 
-            def depth(run, step):
+            def depth(run, step, n=n):
                 got = (queue or {}).get(run, {}).get(step)
                 if got is None:
                     raise ValueError(
@@ -2424,7 +2434,10 @@ def _fit_form(
 
     def per(s):
         """An equation's divisor: its scale, over its weight's root."""
-        return s if root is None else s / (root if s.shape == root.shape else root[keep])
+        return (
+            s if root is None else s / (root if s.shape == root.shape else root[keep])
+        )
+
     # An intercept, a column whose name starts with `kept`, is kept whatever
     # its variance; any other constant column is not.
     vary = [

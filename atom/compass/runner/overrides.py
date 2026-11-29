@@ -2442,7 +2442,7 @@ def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
     if mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1:
         t = torch.tensor([own, unstamped], dtype=torch.float64)
         torch.distributed.all_reduce(t, torch.distributed.ReduceOp.SUM, dp_group())
-        own, unstamped = (int(round(v)) for v in t.tolist())
+        own, unstamped = (round(v) for v in t.tolist())
     return None if unstamped else own
 
 

@@ -948,12 +948,14 @@ def dp_peer_cuts(ranks) -> list[dict[int, int]]:
         for s in lines:
             if "t_gate_ns" not in s or "t_launch_ns" not in s:
                 continue
-            peers = [p[s["step"]] for i, p in enumerate(at) if i != r and s["step"] in p]
+            peers = [
+                p[s["step"]] for i, p in enumerate(at) if i != r and s["step"] in p
+            ]
             if not peers:
                 continue
             g1, l0 = s["t_gate_ns"][1], s["t_launch_ns"][0]
             m0 = s.get("t_mtp_ns", (l0,))[0]
-            after = (l0 if m0 >= l0 else m0) - g1
+            after = min(l0, m0) - g1
             wait = max(arrival(p) for p in peers) - g1
             if (cut := min(wait, after)) > 0:
                 cuts[s["step"]] = cut

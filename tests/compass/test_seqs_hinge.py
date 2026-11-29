@@ -98,4 +98,6 @@ def test_the_switch_sets_the_hinge_and_is_off_by_default():
     with pytest.raises(ValueError, match="is not a positive integer"):
         env_options({"COMPASS_FIT_PREFILL_SEQS_HINGE": "1.5"})
     assert _columns({"form": "base", "seqs_hinge": 12})["seqs_hinge"] == 12
-    assert _columns({"form": "base", "seqs_hinge": 12}, draft=True)["seqs_hinge"] is None
+    assert (
+        _columns({"form": "base", "seqs_hinge": 12}, draft=True)["seqs_hinge"] is None
+    )

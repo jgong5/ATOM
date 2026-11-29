@@ -101,11 +101,11 @@ from atom.compass.backends.step_linear_fit import (
     fit_hops,
     fit_host,
     fit_intake,
-    host_queue_spec,
     fit_relay,
     fit_src,
     fit_stream,
     fit_tokenizer,
+    host_queue_spec,
     streams,
 )
 from atom.compass.fit import host_blocks, publish
@@ -142,7 +142,10 @@ def record_queue_depths(records) -> dict[str, dict[int, int]]:
             for w in (line.split() for line in stamps.read_text().splitlines())
             if len(w) > 2 and w[2] == "send"
         )
-        ranks = [[json.loads(x) for x in f.read_text().splitlines() if x.strip()] for f in files]
+        ranks = [
+            [json.loads(x) for x in f.read_text().splitlines() if x.strip()]
+            for f in files
+        ]
         out[", ".join(map(digest, files))] = queue_depths(sends, ranks)
     return out
 
@@ -156,7 +159,10 @@ def record_peer_cuts(records) -> dict[str, dict]:
         files = _rank_files(r)
         if len(files) < 2:
             continue
-        ranks = [[json.loads(x) for x in f.read_text().splitlines() if x.strip()] for f in files]
+        ranks = [
+            [json.loads(x) for x in f.read_text().splitlines() if x.strip()]
+            for f in files
+        ]
         cuts = sorted(ns for c in dp_peer_cuts(ranks) for ns in c.values())
         out[", ".join(map(digest, files))] = {
             "lines": len(cuts),

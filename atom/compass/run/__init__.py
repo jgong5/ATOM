@@ -3665,7 +3665,11 @@ def http_intake_extrap() -> float | None:
 
 
 def intake_extrapolated(
-    lp: str, nbytes: int, hull: tuple[float, float], factor: float, at: float,
+    lp: str,
+    nbytes: int,
+    hull: tuple[float, float],
+    factor: float,
+    at: float,
     charged_s: float,
 ) -> None:
     """Note that `lp`'s frontend priced an `nbytes` body past its http_intake
@@ -4036,7 +4040,11 @@ def _stamp_arrivals(engine_core) -> None:
             result[0].compass_arrived = arrived
         return result
 
-    scheduler.add, scheduler.extend, scheduler.schedule = counted_add, counted_extend, stamped
+    scheduler.add, scheduler.extend, scheduler.schedule = (
+        counted_add,
+        counted_extend,
+        stamped,
+    )
 
 
 @contextlib.contextmanager

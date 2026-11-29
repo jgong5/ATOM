@@ -48,7 +48,7 @@ def _run_file(monkeypatch, tmp_path, factor=None) -> None:
         monkeypatch.setenv(compass_run.INTAKE_EXTRAP_ENV, factor)
 
 
-def _served(run, monkeypatch, sizes):
+def _served(run, monkeypatch, sizes):  # noqa: F811
     """The burst of `sizes`' bodies: when each reached the app, the refusals
     then named, and the frontend's LP name."""
     entered, named, lp = [], [], []
@@ -64,12 +64,14 @@ def _served(run, monkeypatch, sizes):
 
 
 def test_a_body_past_the_top_within_the_factor_is_charged_and_flagged_not_refused(
-    run, monkeypatch, tmp_path, notes
+    run, monkeypatch, tmp_path, notes  # noqa: F811
 ):
     # Hull top 2000 x 1.6 = 3200: the 3000-byte body is priced by the term,
     # the 3500-byte one is refused as before.
     _run_file(monkeypatch, tmp_path, "1.6")
-    arrival, entered, refused, lp = _served(run, monkeypatch, {0: 1000, 1: 3000, 2: 3500})
+    arrival, entered, refused, lp = _served(
+        run, monkeypatch, {0: 1000, 1: 3000, 2: 3500}
+    )
     first = arrival + 2e-3 + 1000 * 1e-6
     second = first + 2e-3 + 3000 * 1e-6
     assert entered == pytest.approx([first, second, second])
@@ -88,7 +90,7 @@ def test_a_body_past_the_top_within_the_factor_is_charged_and_flagged_not_refuse
 
 
 def test_the_top_times_the_factor_is_the_last_body_priced(
-    run, monkeypatch, tmp_path, notes
+    run, monkeypatch, tmp_path, notes  # noqa: F811
 ):
     _run_file(monkeypatch, tmp_path, "1.5")
     _, _, refused, _ = _served(run, monkeypatch, {0: 3000, 1: 3001})
@@ -97,7 +99,7 @@ def test_the_top_times_the_factor_is_the_last_body_priced(
 
 
 def test_a_body_below_the_hull_is_refused_under_the_switch_too(
-    run, monkeypatch, tmp_path, notes
+    run, monkeypatch, tmp_path, notes  # noqa: F811
 ):
     _run_file(monkeypatch, tmp_path, "1.10")
     arrival, entered, refused, _ = _served(run, monkeypatch, {0: 100, 1: 1000})
@@ -109,7 +111,7 @@ def test_a_body_below_the_hull_is_refused_under_the_switch_too(
 
 @pytest.mark.parametrize("factor", [None, "1.10"], ids=["unset", "set"])
 def test_inside_the_hull_the_switch_changes_nothing(
-    run, monkeypatch, tmp_path, notes, factor
+    run, monkeypatch, tmp_path, notes, factor  # noqa: F811
 ):
     _run_file(monkeypatch, tmp_path, factor)
     arrival, entered, refused, _ = _served(run, monkeypatch, {0: 1000, 1: 2000})
@@ -119,7 +121,7 @@ def test_inside_the_hull_the_switch_changes_nothing(
 
 
 def test_unset_a_body_past_the_top_is_refused_as_before(
-    run, monkeypatch, tmp_path, notes
+    run, monkeypatch, tmp_path, notes  # noqa: F811
 ):
     _run_file(monkeypatch, tmp_path, None)
     arrival, entered, refused, _ = _served(run, monkeypatch, {0: 1000, 1: 2001})
@@ -159,7 +161,7 @@ def _frontend(name="frontend-D"):
 def test_the_hand_in_lists_the_extrapolated_intakes_and_only_when_there_are(
     tmp_path, notes
 ):
-    run = {"out_dir": str(tmp_path)}
+    run = {"out_dir": str(tmp_path)}  # noqa: F811
     lp = tmp_path / compass_run.LP_FILE.format("frontend-D")
     compass_run._frontend_hand_in(run, _frontend(), stopped="SIGTERM")
     # None extrapolated: the hand-in as before, byte for byte.
@@ -186,7 +188,7 @@ def test_the_hand_in_lists_the_extrapolated_intakes_and_only_when_there_are(
 
 
 def _summary(tmp_path, monkeypatch, **frontend):
-    run = {"admission_s": 0.54e-3, "ipc_s": 2.0**-10, "stream_s": 2.0**-9}
+    run = {"admission_s": 0.54e-3, "ipc_s": 2.0**-10, "stream_s": 2.0**-9}  # noqa: F811
     run.update(bound_s=100.0, client_runs=None, out_dir=str(tmp_path))
     monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
     authority = compass_run._RecordingAuthority(run)
@@ -199,9 +201,15 @@ def _summary(tmp_path, monkeypatch, **frontend):
 
 def test_the_summary_counts_them_apart_from_the_refusals(monkeypatch, tmp_path):
     def note(nbytes, hi):
-        return {"frontend": "frontend", "bytes": nbytes, "hull": [1, hi],
-                "overshoot_pct": round(100.0 * (nbytes / hi - 1.0), 4),
-                "factor": 1.1, "at": 1.0, "charged_s": 1e-3}
+        return {
+            "frontend": "frontend",
+            "bytes": nbytes,
+            "hull": [1, hi],
+            "overshoot_pct": round(100.0 * (nbytes / hi - 1.0), 4),
+            "factor": 1.1,
+            "at": 1.0,
+            "charged_s": 1e-3,
+        }
 
     notes = [note(3422900, 3412712), note(7687766, 7598664)]
     summary = _summary(tmp_path, monkeypatch, extrapolated_intakes=notes)
@@ -212,7 +220,9 @@ def test_the_summary_counts_them_apart_from_the_refusals(monkeypatch, tmp_path):
     }
     assert summary["coverage_report"] is False
     assert summary["schedule"]["refusals"]["reasons"] == []
-    assert 1.17 < notes[1]["overshoot_pct"] < 1.18 and math.isfinite(notes[0]["overshoot_pct"])
+    assert 1.17 < notes[1]["overshoot_pct"] < 1.18 and math.isfinite(
+        notes[0]["overshoot_pct"]
+    )
 
 
 def test_with_none_the_summary_holds_no_such_key(monkeypatch, tmp_path):
