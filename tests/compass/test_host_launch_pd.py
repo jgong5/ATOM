@@ -68,6 +68,15 @@ def test_a_run_takes_the_term_only_with_the_switch_on(monkeypatch):
         compass_run.host_launch_pd({"laws": LAWS})
 
 
+def test_a_run_file_s_host_entry_may_state_the_term_as_a_run_reads_it():
+    compass_run._check_host("run_file.json", {"laws": LAWS})
+    compass_run._check_host("run_file.json", {"laws": LAWS, LAUNCH_PD: TERM})
+    with pytest.raises(ValueError, match="cap"):
+        compass_run._check_host("run_file.json", {"laws": LAWS, LAUNCH_PD: {**TERM, "cap": 0}})
+    with pytest.raises(ValueError, match="host is"):
+        compass_run._check_host("run_file.json", {"laws": LAWS, "launch_mystery": TERM})
+
+
 def test_the_term_is_refused_unless_well_formed():
     assert launch_pd_entry(TERM) == {"W_launch": TERM["W_launch"], "coef_s": TERM["coef_s"], "cap": 8}
     for bad in ({**TERM, "cap": 0}, {**TERM, "cap": 2.5}, {**TERM, "cap": True}, {**TERM, "coef_s": -1e-3},

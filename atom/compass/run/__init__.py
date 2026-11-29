@@ -793,7 +793,13 @@ def _check_host(path, host: dict) -> None:
         first_launch_key_name,
         stall_entry_ok,
     )
-    from atom.compass.runner.overrides import ADMISSION_IN_E, HOST_LAW_KINDS, SEGMENTS
+    from atom.compass.runner.overrides import (
+        ADMISSION_IN_E,
+        HOST_LAW_KINDS,
+        LAUNCH_PD,
+        SEGMENTS,
+        launch_pd_entry,
+    )
 
     laws, columns = host.get("laws", {}), host.get("columns", {})
     paths, stalls = host.get(PATHS, {}), host.get(STALLS, {})
@@ -808,6 +814,7 @@ def _check_host(path, host: dict) -> None:
             "columns",
             PATHS,
             STALLS,
+            LAUNCH_PD,
             *HOST_TERMS,
             INGRESS,
             RELAY_TERM,
@@ -840,8 +847,14 @@ def _check_host(path, host: dict) -> None:
             "admit, three coefficients on a forward's admissions or null, "
             "key, the host key the laws were fitted under, hops, the terms "
             f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, and {INGRESS}, "
-            "the encoding ingress in front of the deployment (atom.compass.ingress)"
+            "the encoding ingress in front of the deployment (atom.compass.ingress), "
+            f"and {LAUNCH_PD}, the launch term COMPASS_HOST_LAUNCH_PD=1 prices"
         )
+    if LAUNCH_PD in host:
+        try:
+            launch_pd_entry(host[LAUNCH_PD])
+        except ValueError as e:
+            raise ValueError(f"{path}: {e}") from None
     keys = {v["key"] for v in stalls.values()}
     want = first_launch_key_name(default=None)
     if want is not None and keys and keys != {want}:
