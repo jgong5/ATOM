@@ -213,6 +213,10 @@ step it adds the drafter's draft-KV pass, which runs before
 output by its prefill vector, whose terms there are the target's too.
 A data-parallel rank's dummy forward (`BatchView.dp_dummy`) runs no draft-KV
 pass, so neither prices one there: its draft is the rest of the draft law's.
+Under ``COMPASS_DP_DUMMY_NO_DRAFT=1`` such a dummy at a prefill step that
+produces output, where an ``output_prefill_kv`` draft law leaves no rest, names
+`cost.DP_DUMMY_NO_DRAFT` among its treatments: its draft is none, not missing,
+so the runner charges its target's price rather than refusing it.
 A serial drafter's draft law may hold a `forward` vector over the prefill
 vector's base features, with `passes`, the draft forwards its `propose` runs.
 On a decode and on a prefill step that produces output it prices the draft
@@ -263,8 +267,10 @@ from collections.abc import Mapping
 
 from atom.compass.backends.base import CostBackend, Granularity
 from atom.compass.backends.cost import (
+    DP_DUMMY_NO_DRAFT,
     CostTerm,
     StepCost,
+    dp_dummy_no_draft,
     eager_beside_peer,
     idle_group_dummy,
 )
@@ -306,6 +312,7 @@ PREFILL_EXTRA = (
     "uneven_rows",
     "tail_peers",
     "seqs",
+    "seqs_over",
     "out",
     "peer_small",
     "peer_large",
@@ -393,6 +400,20 @@ class _Vector:
                 f"{spec.get('kda_chunk')!r} tokens; a view states its padding at "
                 f"{KDA_CHUNK}"
             )
+        self.seqs_hinge = None
+        if "seqs_over" in features:
+            self.seqs_hinge = spec.get("seqs_hinge")
+            if not isinstance(self.seqs_hinge, int) or self.seqs_hinge < 1:
+                raise ValueError(
+                    f"the {name} vector carries seqs_over over a seqs_hinge of "
+                    f"{self.seqs_hinge!r}; it states the sequences a rank counts "
+                    "under seqs, 1 or more, under seqs_hinge"
+                )
+            if "seqs" not in features:
+                raise ValueError(
+                    f"the {name} vector carries seqs_over and no seqs, the "
+                    "sequences up to its seqs_hinge"
+                )
         self.buckets = None
         if "padding" in features:
             self.buckets = tuple(sorted(int(b) for b in spec.get("buckets") or ()))
@@ -842,11 +863,23 @@ class StepLinearBackend(CostBackend):
         if idle is not None and batch_view.capture_rung not in self.law.decode:
             return idle
         terms, kv = self._terms(self.law, batch_view, "")
-        drafts = []
+        drafts, treatments = [], self.treatments
         if self.law.draft is not None:
             drafts, draft_kv = self._terms(self.law.draft, batch_view, "draft ")
             kv += draft_kv
-        return StepCost(terms + kv, self.treatments, drafts)
+            # A dummy beside an output prefill runs no draft-KV pass, which an
+            # output_prefill_kv draft law prices there and nothing else: no draft.
+            if (
+                not drafts
+                and not draft_kv
+                and self.law.draft.output_prefill_kv
+                and batch_view.dp_dummy
+                and prefill
+                and batch_view.produces_output
+                and dp_dummy_no_draft()
+            ):
+                treatments = (*treatments, DP_DUMMY_NO_DRAFT)
+        return StepCost(terms + kv, treatments, drafts)
 
     def _terms(self, law: StepLinearLaw, batch_view: BatchView, what: str) -> tuple:
         """`law`'s terms for the step, named for `what`, and apart its draft-KV
@@ -901,8 +934,11 @@ class StepLinearBackend(CostBackend):
                     )
                 counts += (got,)
             output = batch_view.produces_output
+            seqs = len(prefill) if output else 0
+            hinge = vector.seqs_hinge
             by_output = {
-                "seqs": len(prefill) if output else 0,
+                "seqs": seqs if hinge is None else min(seqs, hinge),
+                "seqs_over": 0 if hinge is None else max(seqs - hinge, 0),
                 "out": int(bool(output)),
             }
             mine = [f for f in by_output if f in vector.features]
