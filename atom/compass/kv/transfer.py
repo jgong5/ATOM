@@ -264,6 +264,30 @@ class StageServe:
         #: record's ``rdma`` call); None, nothing is logged.
         self.log: list | None = None
 
+    def spans_ahead(self, until: float, queue: DeviceQueue) -> list:
+        """``COMPASS_HOST_LAUNCH_PD=1``: the RDMA spans ``(start, end)`` of the
+        calls asked by `until` that are not decided yet, as `advance` will
+        decide them on `queue`, deciding nothing. A call's gather reads only
+        the forwards launched by its ask, which a stage's forwards returned so
+        far hold for any ask before its next launch, so the spans are the ones
+        `advance` logs later; under `settle_shared` a call's share is not
+        known before it is decided, and its span is taken alone."""
+        s = self.serve
+        out = []
+        if self.done is not None:
+            return out
+        for ask, left, first in self.writes:
+            while left > 0 and ask <= until:
+                e = ask
+                wait = s.device_wait * (queue.reached(e) - e)
+                f = s.gather_s + s.gather_one_s / self.n if first else 0.0
+                moved = min(float(s.chunk_bytes), left)
+                ask = e + wait + f + s.call_s + moved / s.call_bandwidth_bytes_per_s
+                out.append((e + wait + f, ask))
+                left -= moved
+                first = False
+        return out
+
     def next_ask(self) -> float:
         """The earliest call not yet decided."""
         return min(w[0] for w in self.writes if w[1] > 0)

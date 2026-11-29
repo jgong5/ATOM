@@ -157,10 +157,34 @@ def test_shared_calls_log_their_spans_too():
     assert all(e > s for s, e in a.log + b.log)
 
 
+def test_spans_ahead_are_the_spans_the_calls_get_once_decided():
+    serve = ServeModel(chunk_bytes=4, call_bandwidth_bytes_per_s=2.0, call_s=0.1, gather_s=0.5, gather_one_s=0.2,
+                       stagger_s=0.3, device_wait=0.5, writes=2)
+    queue = DeviceQueue()
+    queue.add(0.0, 0.5, 0.5, 3.0)  # a forward whose device runs past the first asks
+    seen, later = StageServe(serve, 1.0, 40), StageServe(serve, 1.0, 40)
+    later.log = []
+    ahead = seen.spans_ahead(1e9, queue)
+    assert seen.log is None and seen.done is None and seen.writes[0][1] == 20.0  # nothing decided
+    while later.advance(1e9, queue) is None:
+        pass
+    assert np.allclose(sorted(ahead), sorted(later.log))
+    part = StageServe(serve, 1.0, 40).spans_ahead(4.0, queue)  # only the calls asked by 4.0
+    assert 0 < len(part) < len(ahead)
+    assert all(any(np.allclose(c, a) for a in ahead) for c in part)
+    assert later.spans_ahead(1e9, queue) == []  # done: nothing ahead
+
+
 def test_the_connector_hands_the_calls_in_flight_and_forgets_the_ended(monkeypatch):
-    stage = SimpleNamespace(_calls=[(0.0, 1.0), (0.5, 3.0), (2.0, 4.0)])
+    stage = SimpleNamespace(_calls=[(0.0, 1.0), (0.5, 3.0), (2.0, 4.0)], _jobs=[], _queue=DeviceQueue())
     assert connector.SimulatedKVConnectorScheduler.pd_calls(stage, 2.5) == [(0.5, 3.0), (2.0, 4.0)]
     assert stage._calls == [(0.5, 3.0), (2.0, 4.0)]
+    # a write asked a call since the stage last decided: it is handed as it will be decided
+    job = StageServe(SERVE, 2.0, 16)
+    stage._jobs = [(job, None, 7, 1)]
+    got = connector.SimulatedKVConnectorScheduler.pd_calls(stage, 2.5)
+    assert (2.0 + 0.5, 2.0 + 0.5 + 0.1 + 2.0) in [tuple(np.round(c, 9)) for c in got]
+    assert job.done is None and job.writes[0][1] == 8.0
     class Fake:  # a serving stage (the set holds weak references)
         def pd_calls(self, now):
             return [(now, now + 1.0)]

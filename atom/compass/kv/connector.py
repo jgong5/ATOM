@@ -192,10 +192,18 @@ def launch_pd_on() -> bool:
     return os.environ.get(HOST_LAUNCH_PD, "0") not in ("", "0")
 
 
+#: How far past a forward's call `pd_calls` takes the calls asked and not yet
+#: decided: past any launch start the forward's prepare can reach (its
+#: staging gate waits for the device work `pp` forwards back).
+PD_CALLS_AHEAD_S = 2.0
+
+
 def pd_calls(now: float) -> tuple:
     """The P->D RDMA calls in flight on this process's serving stages' NICs at
-    `now` or later: each logged call's ``(start, end)`` with ``end > now``
-    (`HOST_LAUNCH_PD`)."""
+    `now` or later, each ``(start, end)`` with ``end > now``: the logged ones,
+    and those asked by ``now + PD_CALLS_AHEAD_S`` that are not decided yet
+    (`StageServe.spans_ahead`), which a stage decides only at its forwards'
+    returns and its polls (`HOST_LAUNCH_PD`)."""
     return tuple(c for stage in list(_SERVING) for c in stage.pd_calls(now))
 
 
@@ -1156,10 +1164,18 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._serve_settle(self._rt.now)
 
     def pd_calls(self, now: float) -> list:
-        """This serving stage's logged calls in flight at `now` or later, each
-        ``(start, end)``; the ended ones are forgotten (`HOST_LAUNCH_PD`)."""
+        """This serving stage's calls in flight at `now` or later, each
+        ``(start, end)``: the logged ones, the ended ones forgotten, then the
+        ones its writes have asked by ``now + PD_CALLS_AHEAD_S`` and it has not
+        decided (`HOST_LAUNCH_PD`), nothing decided by reading them."""
         self._calls[:] = [c for c in self._calls if c[1] > now]
-        return list(self._calls)
+        ahead = [
+            c
+            for job, *_ in self._jobs
+            for c in job.spans_ahead(now + PD_CALLS_AHEAD_S, self._queue)
+            if c[1] > now
+        ]
+        return list(self._calls) + ahead
 
     def _serve_settle(self, now: float) -> None:
         """Decide this stage's writes up to `now`; each whose last call is
