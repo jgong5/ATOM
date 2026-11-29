@@ -13,6 +13,7 @@ is lost part way through its stream.
 """
 
 import asyncio
+import gc
 
 import pytest
 import uvicorn
@@ -141,11 +142,18 @@ def _served(loop) -> tuple[list, int]:
         ran += 1
         run_handle(handle)
 
+    # A collection during the run can finalize garbage that schedules callbacks
+    # on this loop, so the run is counted with the collector off.
+    gc.collect()
+    enabled = gc.isenabled()
+    gc.disable()
     asyncio.Handle._run = counted_run
     try:
         loop.run_until_complete(asyncio.wait(list(state.tasks)))
     finally:
         asyncio.Handle._run = run_handle
+        if enabled:
+            gc.enable()
     return log, ran
 
 
