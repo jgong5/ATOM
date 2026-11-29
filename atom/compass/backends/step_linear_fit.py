@@ -135,10 +135,11 @@ The same solver fits the host entry's ``tokenizer`` term on a recorded
 server's tokenizer calls (`fit_tokenizer`), and its ``http_intake`` term on its
 HTTP intake stamps (`fit_intake`): ``per_byte_s`` and ``idle_s`` on the lone
 requests, ``fixed_s`` from the bursts or else ``idle_s``, and ``bytes`` over every
-request's body. On a prefill-decode deployment's two sides' stamps it fits the
-prefill host entry's ``relay`` term (`fit_relay`): what carrying a prefill's
-response through the router to decode's app call costs per request and per
-byte. On a streaming server's stamps it fits the ``http_stream`` term
+request's body; given spans to read them in, ``fixed_s`` from the loop's busy
+periods there instead (`_busy`). On a prefill-decode deployment's two sides'
+stamps it fits the prefill host entry's ``relay`` term (`fit_relay`): what
+carrying a prefill's response through the router to decode's app call costs per
+request and per byte. On a streaming server's stamps it fits the ``http_stream`` term
 (`fit_stream`): its API loop's CPU per SSE event its streamed responses send,
 from the loop thread's CPU clock over windows of the record.
 
@@ -414,6 +415,61 @@ TOKENIZER_FEATURES = ("fixed", "tokens", "chars")
 #: What a forward that admits requests spends once, per prompt token past the
 #: prefix-cache hit and per token within it (`step_labels.admit_x`).
 ADMIT_FEATURES = ("admits", "uncached", "cached")
+#: The host segments that take a queue column (opt-in; unset: none),
+#: ``Q0:kind.segment,...`` (e.g. ``16:prefill.E,prefill.W_pre``), groups with
+#: their own Q0 joined by ``;`` (``16:prefill.E;64:prefill.E_out``): each
+#: listed segment's law gains ``queue_sat<Q0>`` (`step_labels.QUEUE_COLUMN`),
+#: what each request in the engine's queue adds, up to Q0 of them
+#: (`step_labels.queue_depths` from the records' intake stamps, over every DP
+#: rank; a run's `step_labels.QueueDepth` under ``COMPASS_HOST_QUEUE=1``), a host
+#: cost that grows with the queue (#734's cell B P on hi: prefill E 1.3 ms mean
+#: at a queue of 0-1, 17.6 ms at 16-63), which a law without it prices at its
+#: mean at every load.
+HOST_QUEUE_ENV = "COMPASS_FIT_HOST_QUEUE"
+#: The host segments fitted with every run weighing the same (opt-in; unset:
+#: none), ``kind.segment,...``: each listed segment's forwards are weighted so
+#: that each run's (record's) rows weigh the same in all, in place of each
+#: forward the same, whose fit follows the record with the most forwards
+#: (#734's cell B P: hi 7495 prefill forwards against cal's 3020, hi's load
+#: at a given engine queue heavier than cal's). The launch columns are chosen
+#: as before, unweighted.
+HOST_EQUAL_RUNS_ENV = "COMPASS_FIT_HOST_EQUAL_RUNS"
+
+
+def host_equal_runs() -> frozenset:
+    """`HOST_EQUAL_RUNS_ENV`'s ``kind.segment`` names; empty unset. Raises on a
+    name that is not ``kind.segment``."""
+    value = os.environ.get(HOST_EQUAL_RUNS_ENV, "")
+    names = frozenset(x for x in value.split(",") if x)
+    if bad := sorted(x for x in names if x.count(".") != 1):
+        raise ValueError(f"{HOST_EQUAL_RUNS_ENV}={value}: {bad} is not kind.segment")
+    return names
+
+
+def equal_run_weights(runs) -> np.ndarray:
+    """Per row of `runs` (each row's run), its weight: each run's rows weigh
+    the same in all, the weights averaging 1."""
+    names, index, counts = np.unique([repr(r) for r in runs], return_inverse=True, return_counts=True)
+    return len(index) / (len(names) * counts[index])
+
+
+def host_queue_spec() -> dict[str, int] | None:
+    """`HOST_QUEUE_ENV`'s segments, each to its Q0; None unset. Raises when
+    malformed or when a segment is listed twice."""
+    value = os.environ.get(HOST_QUEUE_ENV, "")
+    if not value:
+        return None
+    out = {}
+    for group in value.split(";"):
+        q0, _, segments = group.partition(":")
+        segments = [x for x in segments.split(",") if x]
+        if not q0.isdigit() or int(q0) < 1 or not segments:
+            raise ValueError(f"{HOST_QUEUE_ENV}={value} is not Q0:kind.segment,...[;...]")
+        for x in segments:
+            if x in out:
+                raise ValueError(f"{HOST_QUEUE_ENV}={value} lists {x} twice")
+            out[x] = int(q0)
+    return out
 #: The figures `validate.cost` grades a kind by that a held-out run's are written
 #: under: the steps graded, the error on their totals, the step that contributes
 #: most to it and the error holding that step out, and the median per step.
@@ -437,6 +493,11 @@ UNEVEN_ROWS_ENV = "COMPASS_FIT_UNEVEN_ROWS"
 #: Prefill `tail_peers` (`step_linear.tail_peers`): a rank's real-row peers at a
 #: step its group runs a finishing prompt's tail at.
 TAIL_PEERS_ENV = "COMPASS_FIT_TAIL_PEERS"
+#: Prefill `seqs` counted up to `H` sequences a rank and `seqs_over` past them,
+#: each its own coefficient (`StepLinearLaw`'s `seqs_hinge`): a positive integer
+#: `H`, unset or 0 off. A rank's many short prompts cost less each than its
+#: few long ones; one column over both prices a burst of short ones high.
+SEQS_HINGE_ENV = "COMPASS_FIT_PREFILL_SEQS_HINGE"
 #: The target prefill vector fitted under the runner's phase-wise group rule
 #: (`COMPASS_PREFILL_PHASE_MAX`, `runner.overrides.history_phase_wait`): a
 #: positive blend `k`, unset or 0 off. A step then costs the max over its ranks
@@ -558,7 +619,11 @@ def _prefill_counts(
             counts += (got,)
     if out:
         output = bool(view.produces_output)
-        counts += (len(r) if output else 0, int(output))
+        seqs = len(r) if output else 0
+        if hinge := cols and cols.get("seqs_hinge"):
+            counts += (min(seqs, hinge), max(seqs - hinge, 0), int(output))
+        else:
+            counts += (seqs, int(output))
     if share:
         counts += peer_share(view)
     if kda:
@@ -671,6 +736,7 @@ def _columns(options, draft: bool = False) -> dict:
         "moe_imbalance": options.get("moe_imbalance"),
         "uneven_rows": options.get("uneven_rows"),
         "tail_peers": True if options.get("tail_peers") else None,
+        "seqs_hinge": options.get("seqs_hinge") or None,
         **{f: bool(options.get(f)) for f in GRAPH_COLUMNS},
     }
     if draft:
@@ -764,6 +830,10 @@ def env_options(environ=None) -> dict:
             out[key] = MOE_MIN_SPREAD if spread is None else float(spread)
     if _switch(env, TAIL_PEERS_ENV):
         out["tail_peers"] = True
+    if (hinge := env.get(SEQS_HINGE_ENV)) not in (None, "", "0"):
+        if not hinge.isdigit():
+            raise ValueError(f"{SEQS_HINGE_ENV}={hinge} is not a positive integer")
+        out["seqs_hinge"] = int(hinge)
     if (phase := env.get(PREFILL_PHASE_MAX_ENV)) not in (None, "", "0"):
         try:
             k = float(phase)
@@ -957,11 +1027,12 @@ def _host_x(s) -> tuple[int, int, int]:
 RUN_BLOCKS = 5
 
 
-def _host_rows(samples, blocks: int = 0) -> list[tuple]:
+def _host_rows(samples, blocks: int = 0, launch_of=None) -> list[tuple]:
     """(kind, segment, (1, tokens, seqs), seconds, run, launch) per host label
     of each sample, but the `E` of one that admits requests. With `blocks`,
     `run` is ``(run, block)``, the sample's step's block of `blocks` contiguous
-    spans of its run's steps."""
+    spans of its run's steps. `launch_of` (default: its `launch`) gives a
+    sample's launch features."""
     rows, last = [], {}
     for s in samples:
         run = s.provenance["run"]
@@ -970,8 +1041,9 @@ def _host_rows(samples, blocks: int = 0) -> list[tuple]:
         run = s.provenance["run"]
         if blocks:
             run = (run, s.step * blocks // last[run])
+        launch = s.launch if launch_of is None else launch_of(s)
         rows += [
-            (host_kind(s.view), k, _host_x(s), v, run, s.launch)
+            (host_kind(s.view), k, _host_x(s), v, run, launch)
             for k, v in s.host.items()
             if k != "E" or not s.admitted[0]
         ]
@@ -987,15 +1059,17 @@ def _host_price(host, kind, segment, x, launch) -> float | None:
     return None if c is None else float(np.dot(c, x)) + priced
 
 
-def _admit_rows(samples, host) -> list[tuple]:
+def _admit_rows(samples, host, launch_of=None) -> list[tuple]:
     """(`admit_x` of admitted, `E` its kind's law prices, `E`) per sample
-    that admits requests, has a positive `E` and a kind with an `E` law."""
+    that admits requests, has a positive `E` and a kind with an `E` law;
+    `launch_of` as `_host_rows` takes it."""
+    of = launch_of or (lambda s: s.launch)
     return [
         (step_labels.admit_x(s.admitted), base, s.host["E"])
         for s in samples
         if s.admitted[0]
         and s.host.get("E", 0) > 0
-        and (base := _host_price(host, host_kind(s.view), "E", _host_x(s), s.launch))
+        and (base := _host_price(host, host_kind(s.view), "E", _host_x(s), of(s)))
         is not None
     ]
 
@@ -1065,8 +1139,12 @@ def fit_src(laws: dict) -> str:
     return hashlib.sha256(json.dumps(fitted, sort_keys=True).encode()).hexdigest()
 
 
-def fit_host(samples) -> tuple[dict, dict]:
-    """The host laws over `samples`, as a run file's `host` entry, and their report."""
+def fit_host(samples, queue=None) -> tuple[dict, dict]:
+    """The host laws over `samples`, as a run file's `host` entry, and their
+    report. Under `HOST_QUEUE_ENV`, `queue` holds each sample's queue depth by
+    run and step (`step_labels.queue_depths`), the listed segments' column.
+    Under `HOST_EQUAL_RUNS_ENV` the listed segments weigh each run the same
+    (`equal_run_weights`)."""
     from scipy.spatial import QhullError
 
     held = {json.dumps(s.provenance["config"], sort_keys=True) for s in samples}
@@ -1098,9 +1176,27 @@ def fit_host(samples) -> tuple[dict, dict]:
     kept = [
         s for s in samples if (s.provenance["run"], s.rank, s.step) not in jit | after
     ]
+    queued = host_queue_spec()
+    equal = host_equal_runs()
+    launch_of = None
+    if queued is not None:
+        saturations = sorted(set(queued.values()))
+
+        def launch_of(s):
+            depth = (queue or {}).get(s.provenance["run"], {}).get(s.step)
+            if depth is None:
+                raise ValueError(
+                    f"{HOST_QUEUE_ENV}: {s.provenance['run']} step {s.step} has no "
+                    "queue depth (its record's intake stamps)"
+                )
+            return {
+                **s.launch,
+                **{f"{step_labels.QUEUE_COLUMN}{n}": min(depth, n) for n in saturations},
+            }
+
     # One run holds out spans of its own steps to choose its launch columns.
     one = len({s.provenance["run"] for s in kept}) == 1
-    rows = _host_rows(kept, RUN_BLOCKS if one else 0)
+    rows = _host_rows(kept, RUN_BLOCKS if one else 0, launch_of)
     host = {"key": json.loads(keys[0]), "laws": {}}
     if long:
         host[launch_features.LONG_TOKENS] = long
@@ -1120,12 +1216,22 @@ def fit_host(samples) -> tuple[dict, dict]:
             members = [r for r in rows if r[:2] == (kind, segment) and r[3] > 0]
             try:
                 adopted, figures = _launch_columns(members, launch.features)
+                if queued is not None and (n := queued.get(f"{kind}.{segment}")):
+                    column = f"{step_labels.QUEUE_COLUMN}{n}"
+                    adopted = [*adopted, column]
+                    figures = figures | {"queue": {"column": column, "Q0": n}}
                 columns = [(f, [r[5][f] for r in members]) for f in adopted]
+                weighed = {}
+                if f"{kind}.{segment}" in equal:
+                    runs = [r[4][0] if isinstance(r[4], tuple) else r[4] for r in members]
+                    weighed = {"weight": equal_run_weights(runs)}
+                    figures = figures | {"equal_runs": len(set(runs))}
                 coef, fitted = _host_law(
                     [r[2] for r in members],
                     [r[3] for r in members],
                     HOST_FEATURES,
                     columns=columns,
+                    **weighed,
                 )
             except (ValueError, QhullError) as e:
                 report["unfitted"][f"{kind}.{segment}"] = str(e).splitlines()[0]
@@ -1135,8 +1241,8 @@ def fit_host(samples) -> tuple[dict, dict]:
                 c = dict(zip(adopted, coef[len(HOST_FEATURES) :]))
                 host.setdefault("columns", {}).setdefault(kind, {})[segment] = c
             report[f"{kind}.{segment}"] = fitted | figures
-    _fit_dummy(samples, launch, graphs, host, report)
-    a, base, labels = list(zip(*_admit_rows(kept, host))) or [(), (), ()]
+    _fit_dummy(samples, launch, graphs, host, report, queue)
+    a, base, labels = list(zip(*_admit_rows(kept, host, launch_of))) or [(), (), ()]
     try:
         host["admit"], report["admit"] = _host_law(a, labels, ADMIT_FEATURES, base)
     except (ValueError, QhullError) as e:
@@ -1150,7 +1256,7 @@ def fit_host(samples) -> tuple[dict, dict]:
 DUMMY = "dummy"
 
 
-def _fit_dummy(samples, launch, graphs, host, report) -> None:
+def _fit_dummy(samples, launch, graphs, host, report, queue=None) -> None:
     """Fit `DUMMY`'s laws into `host`, each of `step_labels.DUMMY_SEGMENTS` on
     the dummy forwards' labels the samples' `dummy_host` holds, one set per
     run and rank, as `_host_law` fits a kind's, its `report` entry under
@@ -1161,13 +1267,33 @@ def _fit_dummy(samples, launch, graphs, host, report) -> None:
     features `launch` predicts otherwise than its line states refuses, as a
     sample does; a segment whose every label is 0 fits a zero law, its
     columns 0 too (`_zero_law`), and one too few dummies give is named under
-    `unfitted`."""
+    `unfitted`. Under `step_labels.DUMMY_LOOP_ENV` each of
+    `step_labels.DUMMY_LOOP_SEGMENTS` too, on its engine-loop labels, with no
+    launch column and, where `HOST_QUEUE_ENV` lists ``dummy.<segment>``, its
+    queue column, the engine's queue at the dummy's step from `queue` (by run
+    and step, as `fit_host` takes it): #734's cell B P chose that form on its
+    calibration lanes (dummy E's held-out error 233% at a constant, 221% with
+    the launch columns, 130% at ``queue_sat4``; E_out's 21% at a constant,
+    within 2 points of every other). `HOST_QUEUE_ENV` listing a dummy segment
+    that is not fitted so refuses."""
     from scipy.spatial import QhullError
 
+    loop = step_labels.dummy_loop_on()
+    queued = {
+        k: n for k, n in (host_queue_spec() or {}).items() if k.startswith(f"{DUMMY}.")
+    }
+    fitted_loop = {f"{DUMMY}.{x}" for x in step_labels.DUMMY_LOOP_SEGMENTS}
+    if bad := sorted(set(queued) - (fitted_loop if loop else set())):
+        raise ValueError(
+            f"{HOST_QUEUE_ENV} lists {bad}: only a dummy's "
+            f"{'/'.join(step_labels.DUMMY_LOOP_SEGMENTS)}, under "
+            f"{step_labels.DUMMY_LOOP_ENV}=1, takes a queue column"
+        )
     held = {}
     for s in samples:
         held.setdefault((s.provenance["run"], s.rank), s.dummy_host)
     rows = [row for hosts in held.values() for row in hosts]
+    runs = [run for (run, _), hosts in held.items() for _ in hosts]
     if not rows:
         return
     for step, view, _, observed in rows:
@@ -1199,6 +1325,43 @@ def _fit_dummy(samples, launch, graphs, host, report) -> None:
             c = dict(zip(launch.features, coef[len(HOST_FEATURES) :]))
             host.setdefault("columns", {}).setdefault(DUMMY, {})[segment] = c
         report[f"{DUMMY}.{segment}"] = fitted | {"forwards": len(members)}
+    for segment in step_labels.DUMMY_LOOP_SEGMENTS if loop else ():
+        members = [
+            (_host_x_view(view), h[segment], run, step)
+            for run, (step, view, h, _) in zip(runs, rows)
+            if h.get(segment, 0) > 0
+        ]
+        n = queued.get(f"{DUMMY}.{segment}")
+        columns, figures = [], {}
+        if n:
+
+            def depth(run, step):
+                got = (queue or {}).get(run, {}).get(step)
+                if got is None:
+                    raise ValueError(
+                        f"{HOST_QUEUE_ENV}: {run} step {step}, a dummy's, has no "
+                        "queue depth (its record's intake stamps)"
+                    )
+                return min(got, n)
+
+            column = f"{step_labels.QUEUE_COLUMN}{n}"
+            columns = [(column, [depth(m[2], m[3]) for m in members])]
+            figures = {"queue": {"column": column, "Q0": n}}
+        try:
+            coef, fitted = _host_law(
+                [m[0] for m in members],
+                [m[1] for m in members],
+                HOST_FEATURES,
+                columns=columns,
+            )
+        except (ValueError, QhullError) as e:
+            report["unfitted"][f"{DUMMY}.{segment}"] = str(e).splitlines()[0]
+            continue
+        host["laws"].setdefault(DUMMY, {})[segment] = coef[: len(HOST_FEATURES)]
+        if columns:
+            c = {columns[0][0]: coef[len(HOST_FEATURES)]}
+            host.setdefault("columns", {}).setdefault(DUMMY, {})[segment] = c
+        report[f"{DUMMY}.{segment}"] = fitted | {"forwards": len(members)} | figures
 
 
 def _zero_law(labels, columns=()) -> tuple[list, dict] | None:
@@ -1510,7 +1673,7 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     return lone, bursts, sizes
 
 
-def fit_intake(paths, calls=None, windows=None) -> tuple[dict, dict]:
+def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
     """The ``http_intake`` term over the intake stamps each record in `paths`
     holds (`_intakes`), each beside the tokenizer record `calls` names in the
     same order (none where `calls` is None), and its report: ``idle_s`` and ``per_byte_s`` by the
@@ -1522,7 +1685,20 @@ def fit_intake(paths, calls=None, windows=None) -> tuple[dict, dict]:
     or ``idle_s`` where that mean is negative or there is no burst, the
     report's ``fixed_s_is_idle_s`` saying which. Raises on too few lone
     requests. With `windows`, per record its host-clock spans or None, each
-    record's requests within them (`_intakes`)."""
+    record's requests within them (`_intakes`).
+
+    With `busy`, per record its host-clock spans, an empty list for none or
+    None for all of it, ``fixed_s`` is fitted on the loop's busy periods that
+    begin within them (`_busy`) in place of the bursts above, which a server
+    that renders its templates off the loop, as a chat prefill server does,
+    shows none of: what each period's later requests cost the loop while a
+    queue stood, ``sum(seconds - idle_s - per_byte_s x bytes) / sum(requests -
+    1)`` over the periods, a period's first request taking ``idle_s``, as
+    `atom.utils.compass_loop.HttpChannel` charges a request that finds no intake
+    under way; the report's ``busy`` gives the periods, their requests and the
+    p10, p50 and p90 of each one's value; ``idle_s`` where that is not positive
+    or there is no period, the report's ``fixed_s_is_idle_s`` saying which.
+    ``idle_s``, ``per_byte_s`` and ``bytes`` are as without it."""
     lone, bursts, bodies = [], [], []
     spans = windows or [None] * len(paths)
     for path, made, span in zip(paths, calls or [None] * len(paths), spans):
@@ -1534,6 +1710,8 @@ def fit_intake(paths, calls=None, windows=None) -> tuple[dict, dict]:
     x = np.column_stack([np.ones(len(nbytes)), nbytes])
     (idle, per_byte), report = _host_law(x, seconds, INTAKE_FEATURES)
     term = {"per_byte_s": per_byte, "idle_s": idle, "bytes": [min(bodies), max(bodies)]}
+    if busy is not None:
+        return _busy_fixed(paths, calls, busy, term, report)
     if not bursts:
         report["fixed_s_is_idle_s"] = f"no burst among {len(lone)} lone requests"
         return {"fixed_s": idle, **term}, report
@@ -1558,6 +1736,97 @@ def fit_intake(paths, calls=None, windows=None) -> tuple[dict, dict]:
         "p10_s": p10,
         "p90_s": p90,
     }
+    return {"fixed_s": fixed, **term}, report
+
+
+def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
+    """The loop's busy periods among the HTTP intake stamps `path` holds
+    (`atom.compass.run.INTAKE_RECORD`) that took in two requests or more, each
+    as ``(requests, body bytes, seconds)``, in order.
+
+    A request is in the loop's hands from its body's first read to its engine
+    send's end, counted by its body as `_intakes` counts it; a period opens at
+    the app call before a body read that finds none in hand and closes at the
+    send that leaves none. Its seconds are the loop thread's CPU from that app
+    call to that send, every request's work on the loop with whatever else
+    the loop did meanwhile, plus what a lone request's seconds take in beside
+    the loop's (`_intakes`): the CPU of each template render another thread
+    started in the period, and of each pool job started there whose thread
+    made no tokenizer call other than a decode by the tokenizer record at
+    `calls`, which no tokenizer law prices. A period still open at the
+    record's end is not given. With `windows`, host-clock spans (`within`),
+    only the periods whose app call is within one are given."""
+    ev = _stamps(path)
+    tokenized = _tokenizing(calls)
+    loops = {e[6] for e in ev if e[2] == "app"}
+    apps = np.array([e[0] for e in ev if e[2] == "app"], dtype=np.int64)
+    cpu = {e[0]: e[4] for e in ev if e[2] == "app"}
+    marks = []
+    for e in ev:
+        if e[2] == "body" and (k := int(np.searchsorted(apps, e[0]))) > 0:
+            marks.append((e[0], 1, e[3], int(apps[k - 1])))
+        elif e[2] == "send":
+            marks.append((e[1], -1, 0, e[5]))
+    # Work another thread does that a lone request's seconds hold (`_intakes`).
+    aside = []
+    for e in ev:
+        if e[6] in loops:
+            continue
+        if e[2] == "prep":
+            starts = np.asarray(tokenized.get(e[6], ((), ()))[0])
+            if np.any((e[0] <= starts) & (starts <= e[1])):
+                continue
+        elif e[2] != "tmpl":
+            continue
+        aside.append((e[0], e[5] - e[4]))
+    aside.sort()
+    at = np.array([a for a, _ in aside], dtype=np.int64)
+    spent = np.concatenate([[0], np.cumsum([c for _, c in aside])])
+    out, held, start = [], 0, None
+    for t, step, size, x in sorted(marks):
+        if step > 0:
+            if held == 0:
+                start, n, nbytes = x, 0, 0
+            held, n, nbytes = held + 1, n + 1, nbytes + size
+        elif held > 0:
+            held -= 1
+            if held == 0 and n > 1 and within(start, windows):
+                a, b = np.searchsorted(at, start), np.searchsorted(at, t)
+                out.append((n, nbytes, (x - cpu[start] + spent[b] - spent[a]) * 1e-9))
+    return out
+
+
+def _busy_fixed(paths, calls, busy, term: dict, report: dict) -> tuple[dict, dict]:
+    """`fit_intake`'s term `term` and report `report`, its ``fixed_s`` fitted on
+    the loop's busy periods (`_busy`) of each record in `paths` within its
+    spans in `busy` (None: all of it; an empty list: none)."""
+    periods = []
+    for path, made, span in zip(paths, calls or [None] * len(paths), busy):
+        if span is None or span:
+            periods += _busy(path, made, span)
+    idle, per_byte = term["idle_s"], term["per_byte_s"]
+    if not periods:
+        report["fixed_s_is_idle_s"] = "no busy period of two requests or more"
+        return {"fixed_s": idle, **term}, report
+    n, nbytes, seconds = np.array(periods, dtype=np.float64).T
+    rest = seconds - idle - per_byte * nbytes
+    fixed = rest.sum() / (n - 1).sum()
+    values = rest / (n - 1)
+    p10, p50, p90 = np.percentile(values, [10, 50, 90]).tolist()
+    report["busy"] = {
+        "periods": len(periods),
+        "requests": int(n.sum()),
+        "p10_s": p10,
+        "p50_s": p50,
+        "p90_s": p90,
+    }
+    if fixed <= 0:
+        report["fixed_s_is_idle_s"] = (
+            f"the {len(periods)} busy periods' later requests take {fixed:.3g} s "
+            "of the loop each, less idle_s for their first and per_byte_s times "
+            "their bodies"
+        )
+        return {"fixed_s": idle, **term}, report
     return {"fixed_s": fixed, **term}, report
 
 
@@ -1965,13 +2234,14 @@ def _hop_messages(intake: Path, client) -> dict:
     }
 
 
-def _host_law(x, y, names, offset=0.0, columns=()) -> tuple[list, dict]:
+def _host_law(x, y, names, offset=0.0, columns=(), weight=None) -> tuple[list, dict]:
     """The host law on `names` over the forwards `x` labelled `y`, the part
     `offset` of each label fixed, and its report. Every forward stays in the
     fit: one slowed by an idle CPU is no outlier, and a MAD test cannot tell it
     from scatter. Raises on too few forwards or no hull; with the last of
     `names` in a fixed proportion to the one before on every forward, it gets
-    zero. Each of `columns`, (feature, values), follows."""
+    zero. Each of `columns`, (feature, values), follows. `weight`, one per
+    forward, weights its equation (`_fit_form`); None, each the same."""
     x = np.array(x, dtype=np.float64).reshape(-1, len(names))
     if len(x) <= (k := len(names) + len(columns)):
         raise ValueError(f"{len(x)} forwards for {k} coefficients")
@@ -1981,7 +2251,9 @@ def _host_law(x, y, names, offset=0.0, columns=()) -> tuple[list, dict]:
         x[:, width] = 0.0
     wide = np.column_stack([x, *(v for _, v in columns)])
     names = [*names, *(f for f, _ in columns)]
-    s = _solve(wide, np.array(y), names, np.array(offset), names[0], drops=False)
+    s = _solve(
+        wide, np.array(y), names, np.array(offset), names[0], drops=False, weight=weight
+    )
     hull = _hull(x[s["keep"]][:, 1:width], names[1:width])
     return s["coef"].tolist(), {
         "hull": hull,
@@ -2065,12 +2337,24 @@ def _solve(
     offset=0.0,
     kept: str = "step",
     drops: bool = True,
+    weight=None,
 ) -> dict:
     """Non-negative least squares on relative error, MAD-dropped until settled
     unless `drops` is false; `offset` is a fixed part of each label's price,
-    outside the coefficients: `_fit_form` on one row per step."""
+    outside the coefficients: `_fit_form` on one row per step, `weight` its."""
+    if weight is None:
+        return _fit_form(
+            x[:, None], np.ones((len(y), 1), dtype=bool), y, names, offset, kept, drops
+        )
     return _fit_form(
-        x[:, None], np.ones((len(y), 1), dtype=bool), y, names, offset, kept, drops
+        x[:, None],
+        np.ones((len(y), 1), dtype=bool),
+        y,
+        names,
+        offset,
+        kept,
+        drops,
+        weight=weight,
     )
 
 
@@ -2084,6 +2368,7 @@ def _fit_form(
     drops: bool = True,
     protect: np.ndarray | None = None,
     phase: tuple | None = None,
+    weight=None,
 ) -> dict:
     """One form fitted by max-affine regression: step `i`'s label `y[i]` is the
     max over its ranks' rows `x[i, r]`, those `real[i, r]` holds, of their
@@ -2116,6 +2401,9 @@ def _fit_form(
     priced at no time, which no equation can be divided by, ends the
     reweighting, and a MAD round drops it.
 
+    With `weight`, one per step, each step's term of `F` is multiplied by its
+    weight (its equation by the weight's square root): a weighted Gamma fit.
+
     With `phase`, (`k`, a mask over `names`), a rank's price is its row's plus
     `k` x (the step's largest masked part over its ranks less its own), the
     runner's phase-wise group rule (`PREFILL_PHASE_MAX_ENV`): each pass solves
@@ -2132,6 +2420,11 @@ def _fit_form(
     n, width, k = x.shape
     flat = x.reshape(-1, k)
     scale = np.array(y, dtype=np.float64)
+    root = None if weight is None else np.sqrt(np.asarray(weight, dtype=np.float64))
+
+    def per(s):
+        """An equation's divisor: its scale, over its weight's root."""
+        return s if root is None else s / (root if s.shape == root.shape else root[keep])
     # An intercept, a column whose name starts with `kept`, is kept whatever
     # its variance; any other constant column is not.
     vary = [
@@ -2176,12 +2469,12 @@ def _fit_form(
             return 1.0 - y / priced(c)
 
     def cost(c):
-        return float((((priced(c) - y) / scale)[keep] ** 2).sum())
+        return float((((priced(c) - y) / per(scale))[keep] ** 2).sum())
 
     keep = np.ones(n, dtype=bool)
     c, cols = solve(
-        (x / scale[:, None, None])[real],
-        np.broadcast_to(((y - offset) / scale)[:, None], real.shape)[real],
+        (x / per(scale)[:, None, None])[real],
+        np.broadcast_to(((y - offset) / per(scale))[:, None], real.shape)[real],
     )
     start = relative(c)
 
@@ -2201,8 +2494,8 @@ def _fit_form(
             if phase is not None:
                 held = apart(c).argmax(axis=1)
                 rows = rows + blend * mask * (x[steps, held] - rows)
-            rows = rows[keep] / scale[keep, None]
-            full, solved = solve(rows, ((y - offset) / scale)[keep])
+            rows = rows[keep] / per(scale[keep])[:, None]
+            full, solved = solve(rows, ((y - offset) / per(scale))[keep])
             same = (price(full).argmax(axis=1)[keep] == pick[keep]).all()
             if phase is not None:
                 same = same and (apart(full).argmax(axis=1)[keep] == held[keep]).all()
@@ -3027,7 +3320,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     prefill += ["serial_moe_rows"] * serial + ["cold_peer_rows"] * cold
     gathered = _gathered(cols)
     prefill += gathered
-    prefill += ["seqs", "out"] * (draft or any(s.draft_s is not None for s in samples))
+    if draft or any(s.draft_s is not None for s in samples):
+        prefill += ["seqs", *["seqs_over"] * bool(cols.get("seqs_hinge")), "out"]
     prefill += list(PEER_SHARE) * share
     prefill += list(KDA) * kda
     prefill += ["padding"] * bool(buckets)
@@ -3190,6 +3484,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                     vector["fit"]["phase_max"] = blend
                 if buckets:
                     vector["buckets"] = list(buckets)
+                if "seqs_over" in features:
+                    vector["seqs_hinge"] = cols["seqs_hinge"]
                 if cold:
                     vector["duty_tau"] = DUTY_TAU
                 if keep_tail:

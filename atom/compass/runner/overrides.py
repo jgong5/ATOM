@@ -418,6 +418,15 @@ class HostDeviceRecurrence:
                 "without its forward's path"
             )
         named = {f for v in self.columns.values() for c in v.values() for f in c}
+        # A queue column (`step_labels.QUEUE_COLUMN`, fitted under
+        # `step_linear_fit.HOST_QUEUE_ENV`) is no launch feature: a run's batch
+        # states it (`_group_step_seconds`, from `compass_arrived`).
+        from atom.compass.backends.step_labels import queue_columns
+
+        self._queue = queue_columns(named)
+        named -= set(self._queue)
+        # Without a queue column, as before it: any column predicts the launch features.
+        self._launch_columns = bool(named) if self._queue else bool(self.columns)
         if lacks := sorted(named - set(getattr(launch[0], "features", ()))):
             raise ValueError(
                 f"the host laws adopt launch features {lacks}, which this model's "
@@ -465,7 +474,10 @@ class HostDeviceRecurrence:
         laws and `refuse`, a forward whose kind lacks one for a segment it runs
         is refused, naming each ``<kind>.<segment>``, the state as it was, as
         is one that admits a request with `admit` None, naming ``admit``;
-        without `refuse` that segment is 0. A segment in `skip` needs none, a
+        without `refuse` that segment is 0. A batch whose
+        ``compass_idle_period`` is set, an idle-group dummy under
+        `cost.IDLE_DP_GROUP_PERIOD_S`, asks no law: `idle_period_end` prices
+        its segments. A segment in `skip` needs none, a
         middle chunk runs no `W_post`, and only an output forward under `mtp`
         runs `MTP_SEGMENT`, and on a single stage `MTP_COPY`; a stage after the
         first runs `PP_RECV_SEGMENT`. Once any kind's law has `OUT_SEGMENT`
@@ -474,6 +486,8 @@ class HostDeviceRecurrence:
         dummy = getattr(batch, "compass_dummy", False) and kind == "decode"
         if dummy and DUMMY_KIND in self.laws:
             kind = DUMMY_KIND
+        # An idle-group dummy's whole period (`cost.IDLE_DP_GROUP_PERIOD_S`).
+        period = getattr(batch, "compass_idle_period", None)
         law = self._law(kind)
         ran = HOST_SEGMENTS[: 3 if kind == "middle" else 4]
         mtp = self.mtp and kind != "middle"
@@ -494,6 +508,8 @@ class HostDeviceRecurrence:
         a = getattr(batch, "compass_admitted", None)
         if self.admit is None and a and a[0] and not self.recv and "E" not in self.skip:
             missing.append("admit")
+        if period is not None:
+            missing = []  # its period prices every segment it runs
         if refuse and self.laws and missing:
             from atom.compass.backends.resolver import CostRefused, Refusal
 
@@ -503,13 +519,18 @@ class HostDeviceRecurrence:
         called, meta = getattr(batch, "compass_pp_host", (now, -math.inf))
         admit_s = self.admit_s(batch)
         path = getattr(batch, "compass_path", None)
-        prepared, self.segments = self.prepare_end(
-            called, kind, x, admit_s, features, path
-        )
-        if kind in self.waits:
-            # `waits`: this kind's launch starts once the forward before it
-            # has left the device.
-            prepared = max(prepared, self.ends[-1])
+        if period is None:
+            prepared, self.segments = self.prepare_end(
+                called, kind, x, admit_s, features, path
+            )
+            if kind in self.waits:
+                # `waits`: this kind's launch starts once the forward before it
+                # has left the device.
+                prepared = max(prepared, self.ends[-1])
+        else:
+            prepared, self.segments = self.idle_period_end(
+                called, kind, period, device_s, out
+            )
         self.out_s = self.segments[OUT_SEGMENT] if out else None
         launch, post = self.segments["W_launch"], self.segments["W_post"]
         host = max(prepared, meta)
@@ -544,11 +565,16 @@ class HostDeviceRecurrence:
             return {**self.paths.get("decode", {}), **self.paths.get(kind, {})}
         return self.paths.get(kind, {})
 
+    def queue_columns(self) -> dict[str, int]:
+        """The queue columns (`step_labels.queue_columns`) any law names, each to
+        its saturation; none on laws fitted without the queue."""
+        return self._queue
+
     def predicted(self, view: Any) -> dict:
         """A step's launch features by `launch`'s provider, from its
-        `BatchView` `view`; none where no law adopts a column."""
+        `BatchView` `view`; none where no law adopts a launch column."""
         provider, graphs = self.launch
-        return provider.predict(view, graphs) if self.columns else {}
+        return provider.predict(view, graphs) if self._launch_columns else {}
 
     def path(self, view: Any) -> str | None:
         """A step's launch path (`launch_features.path`) from its `BatchView`
@@ -642,6 +668,26 @@ class HostDeviceRecurrence:
             # too; its W_inputs labels hold only the host part after that
             host = max(host, self.ends[-1])
         return host + seg[MTP_SEGMENT], seg
+
+    def idle_period_end(
+        self, called: float, kind: str, period: float, device_s: float, out: bool
+    ) -> tuple[float, dict]:
+        """An idle-group dummy's prepare end and segments under
+        `cost.IDLE_DP_GROUP_PERIOD_S`: its `period` is `device_s` of device time,
+        launched at once, then `period` less that of engine loop, its
+        `OUT_SEGMENT` where `out` (the laws run one), else its ``W_post``; every
+        other segment 0. Raises on a `period` shorter than `device_s`."""
+        if period < device_s:
+            raise ValueError(
+                f"an idle-group dummy's period, {period:g} s, is shorter than its "
+                f"device time, {device_s:g} s"
+            )
+        seg = dict.fromkeys(SEGMENTS, 0.0)
+        seg[OUT_SEGMENT if out else "W_post"] = period - device_s
+        host = max(called, self.ends[0])
+        if self.mtp and kind != "middle":
+            host = max(host, self.output_end)
+        return host, seg
 
     def release(self, end: float, target_end: float) -> float:
         """The exit less `now` of the forward `device_end` priced, its device
@@ -2371,6 +2417,35 @@ def history_phase_wait(terms: Any, group: Any) -> float:
     return k * (top.item() - own)
 
 
+def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
+    """The engine's queue before `batch` (`step_labels.queue_depths`), which a
+    `HostDeviceRecurrence` law's queue column prices; None when no law names
+    one, or when some batch of the step carries no ``compass_arrived`` (a run
+    without ``COMPASS_HOST_QUEUE=1``, `run.engine_loop`), whose forwards a
+    queue column then refuses. Each rank counts its own part
+    (`step_labels.QueueDepth`: the arrivals its scheduler had taken less the
+    requests its earlier batches named; a dummy's, as at its last batch);
+    under DP the group sums them, every rank in one all_reduce, since the
+    queue is the engine's: the API server hands each request to one rank."""
+    if not isinstance(host, HostDeviceRecurrence) or not host.queue_columns():
+        return None
+    from atom.compass.backends.step_labels import QueueDepth
+    from atom.compass.runner.projection import dp_group, is_dummy
+
+    depth = vars(runner).setdefault("_queue_depth", QueueDepth())
+    arrived = getattr(batch, "compass_arrived", None)
+    if is_dummy(batch):
+        own, unstamped = depth.at(None), 0
+    else:
+        own = depth.at(arrived, batch.req_ids, batch.is_final_chunk)
+        unstamped = int(arrived is None)
+    if mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1:
+        t = torch.tensor([own, unstamped], dtype=torch.float64)
+        torch.distributed.all_reduce(t, torch.distributed.ReduceOp.SUM, dp_group())
+        own, unstamped = (int(round(v)) for v in t.tolist())
+    return None if unstamped else own
+
+
 def _group_step_seconds(
     runner: Any,
     batch: Any,
@@ -2432,9 +2507,12 @@ def _group_step_seconds(
     a speculative config, a step whose price holds no `draft_terms` is
     refused the same way, since the drafter runs after every target forward,
     unless it is priced under the `eager DP dummy` treatment, whose 0 s the
-    group's max already covers. ATOM builds the drafter on the last pipeline
-    stage alone, so an earlier stage needs no draft term and charges none
-    its price holds. A forward `compass_host` refuses takes the
+    group's max already covers, or `cost.DP_DUMMY_NO_DRAFT`'s, a dummy that
+    runs no draft. ATOM builds the drafter on the last pipeline stage alone,
+    so an earlier stage needs no draft term and charges none its price holds.
+    Under `cost.IDLE_DP_GROUP_PERIOD_S` an idle-group dummy's batch carries
+    ``compass_idle_period``, which `HostDeviceRecurrence` prices in place of
+    its laws. A forward `compass_host` refuses takes the
     same path, charged with each segment it named at 0; a step both refuse
     has one reason.
 
@@ -2479,11 +2557,13 @@ def _group_step_seconds(
             "each stage the whole model would count it once per stage"
         )
     from atom.compass.backends.cost import (
+        DP_DUMMY_NO_DRAFT,
         EAGER_DP_DUMMY,
         IDLE_DP_GROUP,
         ProvenanceMix,
         StepCost,
         fold_seconds,
+        idle_group_period,
     )
     from atom.compass.backends.resolver import CostRefused, Refusal
     from atom.compass.backends.shape import PrefillDuty
@@ -2499,6 +2579,12 @@ def _group_step_seconds(
     drafts = pp == 1 or runner.config.parallel_config.pipeline_parallel_rank == pp - 1
     terms, target_terms, refused = (), 0, None
     host = getattr(runner, "compass_host", None)
+    recurrence = isinstance(host, HostDeviceRecurrence)
+    period = idle_group_period() if recurrence else None
+    if period is not None:
+        # Set on each step's batch (a dummy batch may be reused): only an
+        # idle-group dummy's price below states it.
+        batch.compass_idle_period = None
     if isinstance(host, HostDeviceRecurrence) and host.admit != ADMISSION_IN_E:
         # A block-table entry holds a block's tokens on each DCP rank.
         entry = _config_field(runner, "kv_cache_block_size") * _config_field(
@@ -2507,6 +2593,7 @@ def _group_step_seconds(
         seen = vars(runner).setdefault("_admitted", set())
         batch.compass_admitted = admitted(batch, seen, entry)
     dummies = dummy_ranks(batch, mode)
+    queue = _engine_queue(runner, batch, mode, host)
     clock = getattr(host, "now", None)
     entered = None if clock is None else clock()
     duty = vars(runner).get("_prefill_duty") or vars(runner).setdefault(
@@ -2526,12 +2613,26 @@ def _group_step_seconds(
             view = dataclasses.replace(view, **stated)
         if isinstance(host, HostDeviceRecurrence):
             batch.compass_launch = host.predicted(view)
+            if queue is not None:
+                # The engine's queue before this batch (`_engine_queue`) at
+                # each queue column's saturation; none stamped, the column
+                # stays missing and the forward is refused.
+                batch.compass_queue = queue
+                batch.compass_launch = {
+                    **batch.compass_launch,
+                    **{c: min(queue, n) for c, n in host.queue_columns().items()},
+                }
             batch.compass_path = host.path(view)
             batch.compass_dummy = bool(view.dp_dummy and view.prefill)
         cost = backend.price(view)
         if not drafts:
             cost = StepCost(cost.terms, cost.treatments)
-        dummy = {EAGER_DP_DUMMY, IDLE_DP_GROUP} & set(cost.treatments)
+        if period is not None and IDLE_DP_GROUP in cost.treatments:
+            # `cost.IDLE_DP_GROUP_PERIOD_S`: the step's whole period, its loop
+            # after the device time, asking the host laws for nothing.
+            batch.compass_idle_period = period
+        draftless = {EAGER_DP_DUMMY, IDLE_DP_GROUP, DP_DUMMY_NO_DRAFT}
+        dummy = draftless & set(cost.treatments)
         # A draft whose work on this step is only its draft-KV pass (a producer's output prefill under a draft law
         # with output_prefill_kv, step_linear's module text) is priced among the target's terms, as `draft.` terms,
         # and states no draft_terms: that is a priced draft, not a missing one.
@@ -2653,6 +2754,8 @@ def _group_step_seconds(
         **({"replayed_stall_s": stall_s} if stall_s else {}),
         **({"phase_wait_s": phase_s} if phase_s else {}),
         **({"launch_stall_s": first_s} if first_s else {}),
+        # The engine queue a law's queue column priced it at (`_engine_queue`).
+        **({"queue": queue} if queue is not None else {}),
         "charge_s": charge_s,
         "group_s": group_s,
     }

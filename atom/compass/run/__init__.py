@@ -175,7 +175,9 @@ the characters its stored-prefix search compared, and a ``decode`` in their plac
 token counts outside which a decode is refused and charged 0 s; ``http_intake``,
 ``fixed_s`` and ``per_byte_s``, with ``idle_s`` optional and ``bytes``, the
 ``[lo, hi]`` body bytes it was fitted over, outside which an intake is refused
-and charged 0 s; a prefill-decode run's prefill entry's ``relay``,
+and charged 0 s, but for a body above ``hi`` and at most ``hi`` times the
+factor `INTAKE_EXTRAP_ENV` states, which is priced by the term and handed in
+as extrapolated (`http_intake_extrap`); a prefill-decode run's prefill entry's ``relay``,
 ``fixed_s`` and ``per_byte_s``, with ``bytes`` optional, the time a response
 takes from prefill's server to decode's app call through the router, whose
 part past ``router_s`` decode's API server loop serves each relayed response,
@@ -2220,6 +2222,8 @@ def engine(config):
         _offloads(config.kv_transfer_config, c) for c in ("lmcache_mp", ENTRY_STORE)
     ):
         _park_before_dispatch()
+        if wake := dp_wake_s():
+            _wake_before_pull(wake)
     rt = _runtime(lp, run, _member, _PublishedClock)
     rt.sampler = metrics.Sampler(
         rt, "engine", metrics.ROLES[side], _frontend_lp(config, run).name
@@ -2376,6 +2380,75 @@ def _park_before_dispatch() -> None:
         return out
 
     AsyncIOProcManager.call_func = parking
+    DPEngineCoreProc._sync_dp_state = synced
+
+
+#: The seconds each DP member of an engine offloading to a tier it looks
+#: requests up in waits back from its idle point, while its group was idle at
+#: its last DP state sync, before its input pull (`_wake_before_pull`); unset,
+#: empty or 0, none.
+DP_WAKE_ENV = "COMPASS_DP_WAKE_S"
+
+
+def dp_wake_s() -> float:
+    """`DP_WAKE_ENV`'s seconds, 0.0 when unset or empty; a negative or
+    non-numeric value is refused."""
+    value = os.environ.get(DP_WAKE_ENV) or "0"
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = -1.0
+    if not 0.0 <= seconds < math.inf:
+        raise ValueError(
+            f"{DP_WAKE_ENV}={value} is not a non-negative number of seconds"
+        )
+    return seconds
+
+
+def _wake_before_pull(seconds: float) -> None:
+    """While its DP group was idle at its last DP state sync (no rank ran a
+    request), a member back from its idle point waits `seconds` more there
+    before it pulls its input, the time a real loop takes from the receive
+    that wakes its group to the step's entry. The tier lookup the engine's
+    input thread offered at that receive answers within it, so the member
+    holding the request schedules it at once, its peers a DP dummy beside it,
+    as the records' wakes mostly do; with none it schedules at the receive
+    itself, the lookup still out, and the whole group first runs an idle
+    dummy (`COMPASS_IDLE_DP_GROUP_S`). Every member waits, each idle pass, at
+    the same rounds: the authority joins a group's rounds of one kind, so a
+    lone TAR before the sync's collective, where its peers make no call, would
+    never be granted. The wait counts as the pass's idle (`clock.idle`), so an
+    idle group still waits for its next event before the next one.
+
+    #734 DeepSeek-V4.1 Cell B P (DP2, Mooncake Store): the calibration
+    records' wakes on a short request, which no lookup holds, entered their
+    step a median 1.34 ms after the receive (cal and addp, 233 wakes); on a
+    request with a lookup, 12% of cal's and 15% of addp's wakes first ran a
+    whole-group dummy, and the simulated wakes 85-100%. A member hands in the
+    clock each wait ended at under ``wakes``."""
+    from atom.model_engine.engine_core import DPEngineCoreProc
+
+    sync = DPEngineCoreProc._sync_dp_state
+    pull = DPEngineCoreProc.pull_and_process_input_queue
+
+    @functools.wraps(pull)
+    def pulled(self, *args, **kwargs):
+        rt = clock.installed()
+        if getattr(self, "_compass_group_idle", True) and rt is not None and rt.in_run:
+            until = rt.now + seconds
+            while rt.in_run and rt.now < until:
+                rt.next_event(until)
+            rt.idle_calls = rt.calls
+            rt.__dict__.setdefault("dp_wakes", []).append(rt.now)
+        return pull(self, *args, **kwargs)
+
+    @functools.wraps(sync)
+    def synced(self, *args, **kwargs):
+        out = sync(self, *args, **kwargs)
+        self._compass_group_idle = not out[0]
+        return out
+
+    DPEngineCoreProc.pull_and_process_input_queue = pulled
     DPEngineCoreProc._sync_dp_state = synced
 
 
@@ -3552,9 +3625,65 @@ def http_stream() -> float | None:
 def http_intake_hull() -> tuple[float, float] | None:
     """The body bytes, ``(lo, hi)``, the ``http_intake`` term `http_intake`
     reads was fitted over, outside which `HttpChannel` refuses a request's
-    intake; None on a real run, with no term, or a term stating none."""
+    intake, but for a body `http_intake_extrap` allows; None on a real run,
+    with no term, or a term stating none."""
     term = _intake_term() or {}
     return tuple(term["bytes"]) if "bytes" in term else None
+
+
+#: A run's switch, a factor of at least 1 (e.g. ``1.10``): a body above the
+#: ``http_intake`` term's hull, ``bytes``' ``hi``, and at most ``hi`` times the
+#: factor, is priced by the term, ``fixed_s + bytes x per_byte_s``, linear in
+#: bytes as the HTTP body read and JSON parse it prices are, and handed in as
+#: extrapolated (`intake_extrapolated`), not refused. Unset, or a body inside
+#: the hull, changes nothing; a body past the factor, or below ``lo``, is refused
+#: as before.
+INTAKE_EXTRAP_ENV = "COMPASS_INTAKE_HULL_EXTRAP"
+#: The hand-in section, and the run summary's key, that lists them.
+EXTRAPOLATED_INTAKES = "extrapolated_intakes"
+#: This frontend's extrapolated intakes, in the order they were charged.
+_extrapolated_intakes: list[dict] = []
+
+
+def http_intake_extrap() -> float | None:
+    """The factor `INTAKE_EXTRAP_ENV` states, a finite number of at least 1;
+    None unset or empty, or on a real run. Raises on any other value, so a
+    mistyped switch stops the run rather than leaving it off."""
+    value = os.environ.get(INTAKE_EXTRAP_ENV, "")
+    if not value or spec() is None:
+        return None
+    try:
+        factor = float(value)
+    except ValueError:
+        factor = math.nan
+    if not (math.isfinite(factor) and factor >= 1.0):
+        raise ValueError(
+            f"{INTAKE_EXTRAP_ENV}={value}: it takes a factor of at least 1 on the "
+            "http_intake hull's top, e.g. 1.10"
+        )
+    return factor
+
+
+def intake_extrapolated(
+    lp: str, nbytes: int, hull: tuple[float, float], factor: float, at: float,
+    charged_s: float,
+) -> None:
+    """Note that `lp`'s frontend priced an `nbytes` body past its http_intake
+    hull `hull` by the term, under `factor`, at its LP time `at`, for
+    `charged_s` seconds; `_frontend_hand_in` hands the notes in under
+    `EXTRAPOLATED_INTAKES`."""
+    lo, hi = hull
+    _extrapolated_intakes.append(
+        {
+            "frontend": lp,
+            "bytes": nbytes,
+            "hull": [lo, hi],
+            "overshoot_pct": round(100.0 * (nbytes / hi - 1.0), 4),
+            "factor": factor,
+            "at": at,
+            "charged_s": charged_s,
+        }
+    )
 
 
 def _intake_term() -> dict | None:
@@ -3751,7 +3880,8 @@ def _engine_hand_in(run: dict, engine_core, sections: dict, client_run=None) -> 
     """Hand in what the worker's steps cost and the memory it predicts, with
     `sections`, its command refusals and the engine's refused clock calls; a
     DP member that parked also hands in ``parks``: their count, CPU seconds, and
-    each park's clock and the clock it left at; a DP member hands in ``owed``,
+    each park's clock and the clock it left at, and one that woke (`_wake_before_pull`)
+    ``wakes``, their count and clocks; a DP member hands in ``owed``,
     `LPRuntime.paid`. An engine whose offload
     scheduler keeps lookup counters hands in ``lookups``: its tier lookups,
     the prefetches among them, and the deferred prefetches it stopped
@@ -3767,6 +3897,8 @@ def _engine_hand_in(run: dict, engine_core, sections: dict, client_run=None) -> 
     if parks := getattr(rt, "parks", None):
         cpu_s, at = sum(p[2] for p in parks), [p[:2] for p in parks]
         sections = sections | {"parks": {"count": len(parks), "cpu_s": cpu_s, "at": at}}
+    if wakes := rt.__dict__.get("dp_wakes"):
+        sections = sections | {"wakes": {"count": len(wakes), "at": wakes}}
     if rt.member is not None:
         sections = sections | {"owed": dict(rt.paid)}
     kv = getattr(getattr(engine_core, "scheduler", None), "kv_connector", None)
@@ -3869,6 +4001,44 @@ def _raised_file(now: Path, rank) -> Path:
     return now.with_suffix(f".{rank}.raised")
 
 
+#: A run's switch (``1``) for stamping each scheduled batch with the requests its
+#: engine's scheduler had taken (`_stamp_arrivals`), which a host law's queue
+#: column prices from (`step_labels.QueueDepth`, `runner.overrides`): a law
+#: fitted under ``COMPASS_FIT_HOST_QUEUE`` refuses a forward without it.
+QUEUE_ENV = "COMPASS_HOST_QUEUE"
+
+
+def _stamp_arrivals(engine_core) -> None:
+    """Each batch `engine_core`'s scheduler schedules carries
+    ``compass_arrived``, the requests the scheduler had taken (every `add`, and
+    each of an `extend`'s, counted here: ATOM's own ``_arrived_requests``
+    restarts at each schedule) as it began scheduling it; an engine with no
+    scheduler stamps none."""
+    scheduler = getattr(engine_core, "scheduler", None)
+    if scheduler is None or not hasattr(scheduler, "schedule"):
+        return
+    taken = [0]
+    schedule, add, extend = scheduler.schedule, scheduler.add, scheduler.extend
+
+    def counted_add(seq, *args, **kwargs):
+        taken[0] += 1
+        return add(seq, *args, **kwargs)
+
+    def counted_extend(seqs, *args, **kwargs):
+        seqs = list(seqs)
+        taken[0] += len(seqs)
+        return extend(seqs, *args, **kwargs)
+
+    def stamped(*args, **kwargs):
+        arrived = taken[0]
+        result = schedule(*args, **kwargs)
+        if result is not None and result[0] is not None:
+            result[0].compass_arrived = arrived
+        return result
+
+    scheduler.add, scheduler.extend, scheduler.schedule = counted_add, counted_extend, stamped
+
+
 @contextlib.contextmanager
 def engine_loop(engine_core):
     """Around the engine's loop: `engine_done` once it leaves, which raises if
@@ -3907,6 +4077,8 @@ def engine_loop(engine_core):
             from atom.compass.runner import pp_send
 
             pp_send.install(engine_core, _machine(run))
+        if run is not None and os.environ.get(QUEUE_ENV) == "1":
+            _stamp_arrivals(engine_core)
         if run is not None and STEP_GRID in run:
             workers = engine_core.runner_mgr
             bundle = workers.call_func("step_grid_bundle", wait_out=True)
@@ -4031,9 +4203,13 @@ def frontend_done(llm_engine) -> bool:
 
 def _frontend_hand_in(run: dict, rt, client_run=None, stopped=None) -> None:
     """Hand in the frontend's executor's refused jobs and its refused clock
-    calls, and the signal that stopped it, if one did."""
+    calls, and the signal that stopped it, if one did; and under
+    `EXTRAPOLATED_INTAKES` the intakes it priced past its hull, if it did
+    (`intake_extrapolated`): they are not refusals."""
     reasons = rt.loop.executor.refusals + rt.refusals
     sections = {} if stopped is None else {"stopped": stopped}
+    if _extrapolated_intakes:
+        sections[EXTRAPOLATED_INTAKES] = list(_extrapolated_intakes)
     _hand_in(run, rt.me.name, reasons, client_run, **sections)
 
 
@@ -4252,6 +4428,21 @@ def _summary(
             }
     if offload:
         summary["offload"] = offload
+    # The intakes priced past their hull under `INTAKE_EXTRAP_ENV`, beyond those
+    # in `since`: flagged, not refusals, so they leave coverage_report alone.
+    intakes = [
+        e
+        for n, h in hand_ins.items()
+        for e in h.get(EXTRAPOLATED_INTAKES, [])[
+            len(since.get(n, {}).get(EXTRAPOLATED_INTAKES, [])) :
+        ]
+    ]
+    if intakes:
+        summary[EXTRAPOLATED_INTAKES] = {
+            "count": len(intakes),
+            "max_overshoot_pct": max(e["overshoot_pct"] for e in intakes),
+            "by_frontend": dict(Counter(e["frontend"] for e in intakes)),
+        }
     return summary
 
 
