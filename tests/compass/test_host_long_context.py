@@ -76,6 +76,7 @@ class _Sample:
     view: BatchView
     launch: dict
     provenance: dict = dataclasses.field(default_factory=lambda: {"config": {}})
+    stage: int = 0
 
 
 def test_samples_take_the_feature_as_a_run_predicts_it():

@@ -90,6 +90,7 @@ class _Sample:
     view: BatchView
     host: dict
     provenance: dict
+    stage: int = 0
 
 
 def _record(tmp_path):

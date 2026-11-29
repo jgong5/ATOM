@@ -70,7 +70,7 @@ def test_keyed_states_the_decode_width_and_its_knobs_only_above_one(tmp_path):
         "interleave_size": 1,
         "enable_query_replication": True,
         "enable_project_before_merge": True,
-        "comm_backend": "a2a",
+        "comm_backend": "auto",
     }
 
 

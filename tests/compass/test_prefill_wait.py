@@ -126,6 +126,7 @@ def _recurrence(mtp):
         [-math.inf, 0.5], maxlen=2
     )  # the previous device end, 0.5 s
     r.output_end = -math.inf
+    r._kept, r._kept_for = {}, (None, None, None, None)  # prepare_end's kept seconds
     return r
 
 

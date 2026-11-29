@@ -122,16 +122,20 @@ def test_a_decode_client_run_keeps_only_its_drains_and_their_dummies(tmp_path):
 def test_the_command_fits_a_decode_client_run_on_its_drains(tmp_path):
     a = _two_runs(tmp_path / "a")
     fit(tmp_path, "fit host", a, "--client-run", a, a / "steady.json")
-    whole = member(tmp_path / "store", host_laws_key(HOST), "params")
+    whole = member(tmp_path / "store", host_laws_key(HOST, tmp_path), "params")
     runs = ("--client-run", a, a / "steady.json", "--decode-client-run")
     fit(tmp_path / "d", "fit host", a, *runs, a, a / "decode.json")
 
-    host = member(tmp_path / "d" / "store", host_laws_key(HOST), "params")
+    host = member(
+        tmp_path / "d" / "store", host_laws_key(HOST, tmp_path / "d"), "params"
+    )
     laws, _ = fit_host(_drained(label_records([a / "steps/dp0.jsonl"])[0]))
     platform = keyed_platform(Kind.HOST_LAWS, PLATFORM)
     assert host == {**laws, "key": {**laws["key"], **platform}}
     assert host["laws"] != whole["laws"]
-    report = member(tmp_path / "d" / "store", host_laws_key(HOST), "report")
+    report = member(
+        tmp_path / "d" / "store", host_laws_key(HOST, tmp_path / "d"), "report"
+    )
     (run,) = report["decode_client_runs"]
     assert run["export"] == str(a / "decode.json") and run["span"] == [SPLIT, 239]
 
@@ -446,8 +450,8 @@ def test_the_switch_fits_the_paths_and_the_terms_within_the_steady_runs_windows(
     runs = ("--client-run", a, a / "steady.json", "--decode-client-run")
     fit(tmp_path, "fit host", a, *runs, a, a / "decode.json")
 
-    host = member(tmp_path / "store", host_laws_key(HOST), "params")
-    report = member(tmp_path / "store", host_laws_key(HOST), "report")
+    host = member(tmp_path / "store", host_laws_key(HOST, tmp_path), "params")
+    report = member(tmp_path / "store", host_laws_key(HOST, tmp_path), "report")
     samples = _drained(label_records([a / "steps/dp0.jsonl"])[0])
     laws, fitted = fit_host(samples)
     refit(samples, laws, fitted)
@@ -488,12 +492,16 @@ def test_a_record_with_no_steady_run_gives_no_tokenizer_or_intake_term(
     _on_the_stamps_clock(a)
     stamped(a, burst=(40_000, 600_000, 50_000))
     fit(tmp_path, "fit host", a, "--decode-client-run", a, a / "client.json")
-    whole = member(tmp_path / "store", host_laws_key(HOST), "params")
+    whole = member(tmp_path / "store", host_laws_key(HOST, tmp_path), "params")
     monkeypatch.setenv(KIND_BLOCKS_ENV, "1")
     fit(tmp_path / "k", "fit host", a, "--decode-client-run", a, a / "client.json")
 
-    host = member(tmp_path / "k" / "store", host_laws_key(HOST), "params")
-    report = member(tmp_path / "k" / "store", host_laws_key(HOST), "report")
+    host = member(
+        tmp_path / "k" / "store", host_laws_key(HOST, tmp_path / "k"), "params"
+    )
+    report = member(
+        tmp_path / "k" / "store", host_laws_key(HOST, tmp_path / "k"), "report"
+    )
     assert "http_intake" in whole and "http_intake" not in host
     assert "http_intake" in report["unfitted"]
     assert report["kind_blocks"]["body_decades"][str(a)]["requests"] == 0

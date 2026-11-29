@@ -722,7 +722,7 @@ def test_compass_fit_steps_reads_the_switches_from_the_environment(
         (tmp_path / name).mkdir()
         compass_fit(tmp_path / name, "fit steps", *LINEAR, *routing, run, *clients(run))
         store = tmp_path / name / "store"
-        laws[name] = member(store, law_key(engine=key["engine"]), "params")
+        laws[name] = member(store, law_key(store, engine=key["engine"]), "params")
     rung = "4"
     unset = laws["unset"]["decode"][rung]
     assert "row_padding" not in unset["coefficients"]

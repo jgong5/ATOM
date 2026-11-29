@@ -103,8 +103,8 @@ def test_fit_host_fits_fixed_s_on_the_intake_burst_runs_spans(tmp_path):
     burst = ("--intake-burst-run", a, a / "client.json")
     fit(tmp_path, "fit host", a, *clients(a), *burst)
 
-    host = member(tmp_path / "store", host_laws_key(key), "params")
-    report = member(tmp_path / "store", host_laws_key(key), "report")
+    host = member(tmp_path / "store", host_laws_key(key, tmp_path), "params")
+    report = member(tmp_path / "store", host_laws_key(key, tmp_path), "report")
     span = [T - 1000, T + 3 - 1000 + 5_000_000]
     assert report["intake_burst_runs"] == [[str(a), str(a / "client.json"), span]]
     assert report["http_intake"]["busy"]["requests"] == 4
