@@ -178,6 +178,27 @@ _CHUNKED: weakref.WeakSet[SimulatedKVConnectorScheduler] = weakref.WeakSet()
 #: The producer stages built in this process that serve their own writes (the
 #: link's `ServeModel`), each told of every forward's launch and device run.
 _SERVING: weakref.WeakSet[SimulatedKVConnectorScheduler] = weakref.WeakSet()
+#: ``COMPASS_HOST_LAUNCH_PD=1`` (opt-in; the run switch of
+#: `atom.compass.runner.overrides.LAUNCH_PD_ENV`, the same name, which this
+#: module does not import): a serving stage logs each decided call's RDMA span
+#: (`StageServe.log`), and the engine hands the spans in flight at a forward's
+#: call to its runner (`pd_calls`), whose launch the host entry's
+#: ``launch_pd`` prices.
+HOST_LAUNCH_PD = "COMPASS_HOST_LAUNCH_PD"
+
+
+def launch_pd_on() -> bool:
+    """`HOST_LAUNCH_PD` set to anything but 0."""
+    return os.environ.get(HOST_LAUNCH_PD, "0") not in ("", "0")
+
+
+def pd_calls(now: float) -> tuple:
+    """The P->D RDMA calls in flight on this process's serving stages' NICs at
+    `now` or later: each logged call's ``(start, end)`` with ``end > now``
+    (`HOST_LAUNCH_PD`)."""
+    return tuple(c for stage in list(_SERVING) for c in stage.pd_calls(now))
+
+
 #: Anything else built in this process told of every forward's launch and
 #: device run (``device_forward(window)``): the Mooncake Store's shell under
 #: ``COMPASS_STORE_ON_STREAM=1`` (`atom.compass.kv.mooncake_store`).
@@ -363,6 +384,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._queue = DeviceQueue()  # a serving stage's forwards
         self._jobs: list = []  # a serving stage's (StageServe, pair, transfer id)
         self._ended: list = []  # COMPASS_KV_SERVE_SHARE_NIC: the ends of jobs let go
+        self._calls: list = []  # COMPASS_HOST_LAUNCH_PD: the decided calls' RDMA spans
         if self._serve is not None and self._chunked:
             raise ValueError(
                 "the link states a stage's serving and this producer runs a "
@@ -1127,8 +1149,17 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         """This stage serves its layers' share of a write of `blocks` that
         arrived at `a` from decode rank pair `pair`."""
         nbytes = self._transfer[self._stage].bytes_moved(blocks)
-        self._jobs.append((StageServe(self._serve, a, nbytes), pair, transfer_id, blocks))
+        job = StageServe(self._serve, a, nbytes)
+        if launch_pd_on():
+            job.log = self._calls
+        self._jobs.append((job, pair, transfer_id, blocks))
         self._serve_settle(self._rt.now)
+
+    def pd_calls(self, now: float) -> list:
+        """This serving stage's logged calls in flight at `now` or later, each
+        ``(start, end)``; the ended ones are forgotten (`HOST_LAUNCH_PD`)."""
+        self._calls[:] = [c for c in self._calls if c[1] > now]
+        return list(self._calls)
 
     def _serve_settle(self, now: float) -> None:
         """Decide this stage's writes up to `now`; each whose last call is

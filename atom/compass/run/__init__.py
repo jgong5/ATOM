@@ -2433,6 +2433,12 @@ def _watch_forwards() -> None:
 
     @functools.wraps(call)
     def watched(self, func_name, *args, **kwargs):
+        if func_name == "forward" and args and connector.launch_pd_on():
+            # COMPASS_HOST_LAUNCH_PD: the P->D calls in flight at the call, which
+            # the forward's launch prices (`HostDeviceRecurrence._launch_pd`).
+            rt = clock.installed()
+            if rt is not None and rt.in_run:
+                args[0].compass_pd_calls = connector.pd_calls(rt.now)
         out = call(self, func_name, *args, **kwargs)
         if func_name in FORWARD_CALLS and getattr(out, "predicted_s", None) is not None:
             if func_name == "forward" and args:
@@ -2649,6 +2655,7 @@ def runner(model_runner, tree) -> None:
         # RapidServe's prefill_forward synchronizes its stream before it returns.
         rapid = getattr(config, "enable_rapidserve", False)
         processor = getattr(model_runner, "tokenID_processor", None)
+        launch_pd = host_launch_pd(host)
         model_runner.compass_host = replay or HostDeviceRecurrence(
             host.get("laws", {}),
             host.get("skip", ()),
@@ -2662,6 +2669,7 @@ def runner(model_runner, tree) -> None:
             defer=getattr(processor, "is_deferred_out", True),
             paths=host.get(PATHS),
             stalls=host.get(STALLS),
+            launch_pd=launch_pd,
         )
         if replay is not None:
             replay.now = lambda: float(slot[0])
@@ -2685,6 +2693,23 @@ def runner(model_runner, tree) -> None:
     model_runner.compass_memory = record(readings, tokens=warmup, memory=measured)
     if bundle is not None:
         model_runner.compass_step_grid = {**bundle, "describe": backend.describe()}
+
+
+def host_launch_pd(host: dict) -> dict | None:
+    """The host entry's launch term (`overrides.LAUNCH_PD`) under
+    ``COMPASS_HOST_LAUNCH_PD=1``, else None, whatever the entry states; with the
+    switch on, an entry that states none is refused."""
+    from atom.compass.runner.overrides import LAUNCH_PD, LAUNCH_PD_ENV, launch_pd_on
+
+    if not launch_pd_on():
+        return None
+    if host.get(LAUNCH_PD) is None:
+        raise ValueError(
+            f"{LAUNCH_PD_ENV}=1 prices each launch by the host laws' {LAUNCH_PD}, "
+            "which these host laws do not state; a fit under "
+            "COMPASS_FIT_HOST_LAUNCH_PD writes it"
+        )
+    return host[LAUNCH_PD]
 
 
 def ep_width(tree) -> int:

@@ -258,6 +258,11 @@ class StageServe:
             for j in range(serve.writes)
         ]
         self.done: float | None = a if nbytes <= 0 else None
+        #: ``COMPASS_HOST_LAUNCH_PD=1`` (`connector.HOST_LAUNCH_PD`): a list the
+        #: serving stage keeps, to which each decided call appends its RDMA
+        #: span ``(start, end)``, from its gather's end to its bytes' (the
+        #: record's ``rdma`` call); None, nothing is logged.
+        self.log: list | None = None
 
     def next_ask(self) -> float:
         """The earliest call not yet decided."""
@@ -276,6 +281,8 @@ class StageServe:
                 w[0] = e + wait + first + s.call_s + moved / s.call_bandwidth_bytes_per_s
                 w[1] -= moved
                 w[2] = False
+                if self.log is not None:
+                    self.log.append((e + wait + first, w[0]))
         if any(w[1] > 0 for w in self.writes):
             return None
         self.done = max(w[0] for w in self.writes)
@@ -294,6 +301,8 @@ class StageServe:
         w[0] = e + wait + first + s.call_s + moved / (s.call_bandwidth_bytes_per_s * share)
         w[1] -= moved
         w[2] = False
+        if self.log is not None:
+            self.log.append((e + wait + first, w[0]))
         if not any(w[1] > 0 for w in self.writes):
             self.done = max(w[0] for w in self.writes)
 

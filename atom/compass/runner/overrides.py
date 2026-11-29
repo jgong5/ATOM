@@ -302,6 +302,51 @@ COST_TABLE_VERSION = 1
 #: where the runner has a host recurrence. A diagnostic: it changes no price,
 #: and unset every line is as before.
 COST_WINDOW_ENV = "COMPASS_COST_WINDOW"
+#: ``COMPASS_HOST_LAUNCH_PD=1`` (opt-in; unset or 0, every launch as the laws
+#: price it): a forward's `W_launch` is the host entry's `LAUNCH_PD` field's,
+#: which only a fit under ``COMPASS_FIT_HOST_LAUNCH_PD`` writes
+#: (`atom.compass.fit.launch_pd`): its kind's constant plus ``coef_s`` for each
+#: P->D RDMA call in flight on its stage's NIC at its prepare end, up to
+#: ``cap``, the calls a batch's ``compass_pd_calls`` holds (their ``(start,
+#: end)``, which its serving connector had decided by the forward's call,
+#: `atom.compass.kv.connector.pd_calls`). A kind the field states no constant
+#: for keeps its law. MiniMax-M3.1's P on #3720's CAL (item 41): the launch's
+#: own part p50 20.5-28 ms with no call in flight, 42-103 ms on stage 0 with
+#: one or more (c120, caladd1 xf, caladd3 lb), rising with the calls; a
+#: constant `W_launch` left the sim's host 1-2 forwards further ahead of its
+#: device than the real's, which a replay with the real launches reproduces.
+LAUNCH_PD_ENV = "COMPASS_HOST_LAUNCH_PD"
+#: The host entry's field `LAUNCH_PD_ENV` prices launches by.
+LAUNCH_PD = "launch_pd"
+
+
+def launch_pd_on() -> bool:
+    """`LAUNCH_PD_ENV` set to anything but 0."""
+    return os.environ.get(LAUNCH_PD_ENV, "0") not in ("", "0")
+
+
+def launch_pd_entry(entry: Any) -> dict:
+    """`LAUNCH_PD`'s field as a recurrence prices it: ``W_launch`` (a constant
+    in seconds by kind), ``coef_s`` and ``cap``; anything else is refused."""
+    if not isinstance(entry, dict):
+        raise ValueError(f"the host laws' {LAUNCH_PD} is {entry!r}, not a mapping")
+    base = entry.get("W_launch")
+    if not isinstance(base, dict) or not base or not set(base) <= set(HOST_LAW_KINDS):
+        raise ValueError(
+            f"the host laws' {LAUNCH_PD} states W_launch {base!r}, not a constant "
+            f"by kind of {HOST_LAW_KINDS}"
+        )
+    coef, cap = entry.get("coef_s"), entry.get("cap")
+    if not isinstance(coef, (int, float)) or coef < 0 or any(
+        not isinstance(v, (int, float)) or v < 0 for v in base.values()
+    ):
+        raise ValueError(
+            f"the host laws' {LAUNCH_PD} states coef_s {coef!r} and W_launch "
+            f"{base!r}; each is seconds, not negative"
+        )
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
+        raise ValueError(f"the host laws' {LAUNCH_PD} states cap {cap!r}, not a count of calls")
+    return {"W_launch": {k: float(v) for k, v in base.items()}, "coef_s": float(coef), "cap": cap}
 
 
 def forward_shape(batch: Any) -> tuple[str, tuple]:
@@ -401,8 +446,13 @@ class HostDeviceRecurrence:
         defer=True,
         paths=None,
         stalls=None,
+        launch_pd=None,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
+        # `LAUNCH_PD_ENV`: the launch term, None as before; `pd_calls`, the calls
+        # in flight the last forward's launch priced, None where it priced none.
+        self.launch_pd = None if launch_pd is None else launch_pd_entry(launch_pd)
+        self.pd_calls = None
         self.admit, self.columns, self.launch = admit, columns or {}, launch
         self.paths, self.stalls = paths or {}, stalls or {}
         if self.paths and stage is not None:
@@ -524,6 +574,8 @@ class HostDeviceRecurrence:
         prepared, self.segments = self.prepare_end(
             called, kind, x, admit_s, features, path
         )
+        if self.launch_pd is not None:
+            self.pd_calls = self._launch_pd(batch, kind, prepared)
         self.out_s = self.segments[OUT_SEGMENT] if out else None
         launch, post = self.segments["W_launch"], self.segments["W_post"]
         host = max(prepared, meta)
@@ -545,6 +597,21 @@ class HostDeviceRecurrence:
         # (`kv.transfer.DeviceQueue`).
         self.window = (launch_end - launch, launch_end, self.target_end - device_s, end)
         return end
+
+    def _launch_pd(self, batch: Any, kind: str, prepared: float) -> int | None:
+        """`LAUNCH_PD_ENV`: set `segments`' `W_launch` to the launch term's
+        constant for `kind` plus its ``coef_s`` for each of the batch's
+        ``compass_pd_calls`` in flight at `prepared`, its launch's start, up to
+        ``cap``, and return their count; None, and the law's, for a kind the
+        term states no constant for."""
+        term = self.launch_pd
+        if kind not in term["W_launch"]:
+            return None
+        calls = getattr(batch, "compass_pd_calls", None) or ()
+        n = min(sum(1 for s, e in calls if s <= prepared < e), term["cap"])
+        if "W_launch" not in self.skip:
+            self.segments["W_launch"] = term["W_launch"][kind] + term["coef_s"] * n
+        return n
 
     def _law(self, kind: str) -> dict:
         """`kind`'s laws by segment, `DUMMY_KIND`'s over `decode`'s."""
@@ -2650,6 +2717,8 @@ def _group_step_seconds(
         **({"launch_stall_s": first_s} if first_s else {}),
         # The queue a law's queue column priced it at (`step_labels.QueueDepth`).
         **({"queue": batch.compass_queue} if hasattr(batch, "compass_queue") else {}),
+        # The P->D calls in flight its launch priced (`LAUNCH_PD_ENV`).
+        **({"pd_calls": host.pd_calls} if getattr(host, "pd_calls", None) is not None else {}),
         "charge_s": charge_s,
         "group_s": group_s,
         "terms": [
