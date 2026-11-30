@@ -20,7 +20,8 @@ curve is `[bytes, bytes per second]` points, both rising with the bytes.
 Every field is required except the optional provenance fields,
 `fp4_flops` and its derate, the bandwidth curve, the kernel and profiler
 floors, the pipeline send terms, a link's `link_setup_s` (zero when absent) and
-`nic_bandwidth_bytes_per_s` (no NIC shared when absent), the
+`nic_bandwidth_bytes_per_s` (no NIC shared when absent) and
+`slot_bandwidth_bytes_per_s` (the slot at the link's rate when absent), the
 `inter_node` link, which only a run across nodes reads, the
 `host_link` pair and `device.ptl`, the cards' PTL state (`disabled` when
 absent). An engine start's memory readings are no field here: `compass measure
@@ -158,6 +159,14 @@ FIELDS = (
         Kind.QUANTITY,
         required=False,
     ),
+    # What a transfer's state slot write attains on its own (attained, not a peak):
+    # stated, the slot moves at it (kv/transfer.py `TransferModel`); absent, at the
+    # link's rate as the blocks do.
+    Field(
+        "interconnect.intra_node.slot_bandwidth_bytes_per_s",
+        Kind.QUANTITY,
+        required=False,
+    ),
     # A pipeline stage's send, per carrier; a pipeline run requires them.
     *(
         Field(f"interconnect.intra_node.pp.{carrier}.{name}", kind, required=False)
@@ -183,6 +192,14 @@ FIELDS = (
     Field("interconnect.inter_node.link_setup_s", Kind.QUANTITY, required=False),
     Field(
         "interconnect.inter_node.nic_bandwidth_bytes_per_s",
+        Kind.QUANTITY,
+        required=False,
+    ),
+    # What a transfer's state slot write attains on its own (attained, not a peak):
+    # stated, the slot moves at it (kv/transfer.py `TransferModel`); absent, at the
+    # link's rate as the blocks do.
+    Field(
+        "interconnect.inter_node.slot_bandwidth_bytes_per_s",
         Kind.QUANTITY,
         required=False,
     ),

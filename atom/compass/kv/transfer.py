@@ -95,6 +95,12 @@ class TransferModel:
     #: What the writes into one NIC reach together, 0 when the link states no
     #: NIC: each write is then priced alone on its rank pair's `Link`.
     nic_bandwidth_bytes_per_s: float = 0.0
+    #: What the state slot's write attains on its own, 0 when the link states
+    #: none: the slot then moves at `bandwidth_bytes_per_s`, as the blocks do.
+    #: Mooncake writes a KDA slot as its own phase, after the pages, region by
+    #: region (`_execute_block_slot_transfer`), at a rate of its own (#752 GLM
+    #: Cell B CAL: 19 GB/s a rank beside the blocks' 7).
+    slot_bandwidth_bytes_per_s: float = 0.0
 
     def __post_init__(self) -> None:
         if self.latency_s < 0:
@@ -120,6 +126,11 @@ class TransferModel:
             raise ValueError(
                 "nic_bandwidth_bytes_per_s must not be negative, got "
                 f"{self.nic_bandwidth_bytes_per_s}"
+            )
+        if self.slot_bandwidth_bytes_per_s < 0:
+            raise ValueError(
+                "slot_bandwidth_bytes_per_s must not be negative, got "
+                f"{self.slot_bandwidth_bytes_per_s}"
             )
 
     @classmethod
@@ -157,12 +168,28 @@ class TransferModel:
             nic_bandwidth_bytes_per_s=spec.values.get(
                 f"{link}.nic_bandwidth_bytes_per_s", 0.0
             ),
+            slot_bandwidth_bytes_per_s=spec.values.get(
+                f"{link}.slot_bandwidth_bytes_per_s", 0.0
+            ),
         )
 
     def bytes_moved(self, blocks: int) -> int:
         """The bytes a transfer of *blocks* moves: its blocks, the state slot
         and the staging row."""
         return blocks * self.bytes_per_block + self.slot_bytes + self.staging_bytes
+
+    def move_s(self, blocks: int) -> float:
+        """The seconds the bytes of a transfer of *blocks* hold the link: all of
+        them at `bandwidth_bytes_per_s`, or, with `slot_bandwidth_bytes_per_s`
+        stated, the slot's at that rate and the rest at the link's."""
+        moved = self.bytes_moved(blocks)
+        if not self.slot_bandwidth_bytes_per_s or not self.slot_bytes:
+            return moved / self.bandwidth_bytes_per_s
+        rest = moved - self.slot_bytes
+        return (
+            rest / self.bandwidth_bytes_per_s
+            + self.slot_bytes / self.slot_bandwidth_bytes_per_s
+        )
 
     def writes(self, blocks: int) -> int:
         """The writes a transfer of *blocks* takes, each paying the latency:
@@ -187,10 +214,7 @@ class TransferModel:
                 "allocation, which would price a transfer that finishes "
                 "before it starts"
             )
-        return (
-            self.writes(blocks) * self.latency_s
-            + self.bytes_moved(blocks) / self.bandwidth_bytes_per_s
-        )
+        return self.writes(blocks) * self.latency_s + self.move_s(blocks)
 
     def release_at(self, issue_time_s: float, blocks: int) -> float:
         """The time this transfer may be reported finished, and not before."""
@@ -232,7 +256,7 @@ class Link:
         done = start + self._model.duration_s(blocks)
         # A second write leaves when the first write completes.
         gap = (self._model.writes(blocks) - 1) * self._model.latency_s
-        self._free = start + gap + moved / self._model.bandwidth_bytes_per_s
+        self._free = start + gap + self._model.move_s(blocks)
         return done
 
 
@@ -256,6 +280,11 @@ class SharedNic:
     def __init__(self, model: TransferModel) -> None:
         if model.nic_bandwidth_bytes_per_s <= 0:
             raise ValueError("a shared NIC needs nic_bandwidth_bytes_per_s above 0")
+        if model.slot_bandwidth_bytes_per_s:
+            raise ValueError(
+                "a shared NIC moves every byte at its shared rate; a link stating "
+                "slot_bandwidth_bytes_per_s prices its writes on a pair Link"
+            )
         self._model = model
         self._t = -math.inf  # how far the bytes have been moved
         self._last = -math.inf  # the latest arrival
