@@ -65,9 +65,10 @@
 #                  and the frontend refuses it as arrived twice
 #   ATOMESH        the router binary (default atomesh)
 #   SEED           the router LP's seed (default 20260707, client.sh's)
-#   WAIT_S         seconds each instance and the router have to answer, and,
-#                  once stopped, the prefill instances to leave, then, from the
-#                  decode instances' stop, the rest (default 600)
+#   WAIT_S         seconds each instance and the router have to answer, and
+#                  the deployment to leave once stopped: real, the prefill
+#                  instances to leave, then, from the decode instances' stop,
+#                  the rest (default 600)
 #   PREFIX_S       seconds --on's prefix has to start the decode's command,
 #                  to show its environment, to send it a stop, and to pair
 #                  its node's clock (default 60)
@@ -523,16 +524,21 @@ rc=$((!stopped))
 ((stopped)) || echo "deploy: a process of the deployment left before a stop" >&2
 # Each instance stops its server, whose frontend ends a simulated run through
 # the authority; the authority leaves once it has written the summary.
-# The prefill instances stop first, and the decode ones only once every prefill
-# one has left: a decode stopped sooner can deregister the KV memory a prefill
-# still writes into. One elsewhere has left when its prefix has, which ends with
-# its command. The router stops last: a router LP's run needs it until then.
+# The prefill instances stop first. Real, the decode ones stop only once every
+# prefill one has left: a decode stopped sooner can deregister the KV memory a
+# prefill still writes into. One elsewhere has left when its prefix has, which
+# ends with its command. Simulated, they stop with the prefill ones: a prefill's
+# stop ends the run, after which a decode's server leaves on its own, and a
+# SIGTERM then could end its command before it writes its run.json.
+# The router stops last: a router LP's run needs it until then.
 # A prefill instance the stop's trap reached is not stopped again: a second
 # SIGTERM after `compass record` has stopped its server would end it there.
 ((stopped)) || stop_prefills
+decodes_at=${pids[NP]}
+[[ $cmd == record ]] || decodes_at=${pids[0]}
 deadline=$((SECONDS + WAIT_S))
 for pid in "${pids[@]}" $authority $R; do
-    if ((pid == pids[NP])); then
+    if ((pid == decodes_at)); then
         for ((i = NP; i < ${#sides[@]}; i++)); do stop_instance "$i"; done
         deadline=$((SECONDS + WAIT_S))
     fi
