@@ -19,6 +19,10 @@ A message is a tuple, one of these shapes:
 * ``("REPORT", t, log, t_daemon, steps, ahead)`` -- a member's steps through
   the rounds granted ahead of it, which reach `t`, with its send log; it gets
   no reply;
+* ``(kind, t, log, t_daemon, steps, ahead, rounds, promises)`` -- any request
+  above that also promises, `promises` being ``[(channel, t)]``; a
+  ``("PROMISE", t, log, t_daemon, steps, ahead, rounds, promises)`` only
+  promises, with its send log, and gets no reply (a decode lead's, D3.7);
 * ``("GRANT", G, released)`` -- the reply, `released` being
   ``{channel: [(seq, arrival)]}`` and, when it has one, its ``ceiling``
   (`Released`); ``("GRANT", G, released, k)`` also marks the end of client
@@ -40,6 +44,7 @@ import math
 from atom.compass.clock import (
     NER,
     PARK,
+    PROMISE,
     REPORT,
     TAR,
     BackdatedEvent,
@@ -50,7 +55,7 @@ from atom.compass.clock import (
 )
 
 BIND, JOINED, GRANT, REFUSED = "BIND", "JOINED", "GRANT", "REFUSED"
-REQUESTS = (TAR, NER, PARK, REPORT)
+REQUESTS = (TAR, NER, PARK, REPORT, PROMISE)
 UNBOUNDED = {math.inf: "+inf", -math.inf: "-inf"}
 BOUNDS = {name: value for value, name in UNBOUNDED.items()}
 #: What a refusal can raise at the requester, most specific first.
@@ -134,7 +139,9 @@ def _row_in(fields: list) -> LpRow:
     )
 
 
-def _request_out(kind, t, log, t_daemon, steps=(), ahead=False, rounds=()) -> dict:
+def _request_out(
+    kind, t, log, t_daemon, steps=(), ahead=False, rounds=(), promises=()
+) -> dict:
     body = {
         "kind": kind,
         "t": _out(t),
@@ -147,6 +154,8 @@ def _request_out(kind, t, log, t_daemon, steps=(), ahead=False, rounds=()) -> di
         body["ahead"] = True
     if rounds:
         body["rounds"] = [_out(r) for r in rounds]
+    if promises:
+        body["promises"] = [[_channel(c), _out(p)] for c, p in promises]
     return body
 
 
@@ -157,13 +166,22 @@ def _request_in(body) -> tuple:
         [_entry(*e) for e in body["log"]],
         _in(body["t_daemon"]),
     )
-    if not {"steps", "ahead", "rounds"} & body.keys():
+    if not {"steps", "ahead", "rounds", "promises"} & body.keys():
         return request
     steps = [_step(*s) for s in body.get("steps", ())]
     request += (steps, body.get("ahead") is True)
-    if "rounds" not in body:
+    if not {"rounds", "promises"} & body.keys():
         return request
-    return (*request, [_in(r) for r in body["rounds"]])
+    request += ([_in(r) for r in body.get("rounds", ())],)
+    if "promises" not in body:
+        return request
+    return (*request, [(_channel(c), _in(p)) for c, p in body["promises"]])
+
+
+def _channel(name) -> str:
+    if not isinstance(name, str):
+        raise TypeError(f"a channel is named by a str, got {name!r}")
+    return name
 
 
 def _step(kind, t, g, n) -> tuple[str, float, float, int]:
