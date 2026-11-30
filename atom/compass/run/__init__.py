@@ -364,6 +364,8 @@ NOW_ENV, NOW_FILE = "ATOM_COMPASS_NOW", "now-{}.bin"
 FRONTEND, ENGINE, TRAFFIC = LpId("frontend"), LpId("engine"), LpId("traffic")
 ROUTER, LMCACHE = LpId("router"), LpId("lmcache")
 MOONCAKE_STORE = LpId("mooncake_store")
+#: LP `fabric`, where the run file's ``fabric`` entry runs it.
+FABRIC = LpId("fabric")
 #: The run-file key, and the connector name, of a shared Mooncake Store.
 ENTRY_STORE = MOONCAKE_STORE.name
 #: Run-file keys for how many deployments of each prefill-decode side run.
@@ -985,7 +987,33 @@ def channel_table(run: dict):
         store.check_entry(run[store.ENTRY])
         rpc_s = store.store_rpc_s(run[store.ENTRY])
         add_mooncake_store(table, engines, rpc_s, _dp(run, "P" if pd else None))
+    _add_fabric(run, table)
     return table
+
+
+def _add_fabric(run: dict, table) -> None:
+    """LP ``fabric`` and its channels, where the run file's ``fabric`` entry
+    has a term move anything (`atom.compass.kv.fabric.add_fabric`). Refused on
+    a run that is not prefill-decode: both terms price bytes between
+    deployments."""
+    from atom.compass.kv import fabric
+
+    entry = fabric.check_entry(run)
+    if entry is None:
+        return
+    if "router_s" not in run:
+        raise fabric.FabricRefusal(
+            f"the run file's {fabric.ENTRY} entry prices bytes between a prefill "
+            "and a decode deployment, and this run is not prefill-decode"
+        )
+    fabric.add_fabric(
+        table,
+        entry,
+        _dp(run, "P"),
+        _dp(run, "D"),
+        hop(run, "kv_write_req_s"),
+        _pp(run, "P"),
+    )
 
 
 def _lmcache_engine(run: dict) -> str:
@@ -1459,6 +1487,82 @@ def _launch_mooncake_store(config, run: dict, side: str | None) -> None:
         _start_lp(MOONCAKE_STORE_MAIN, str(config.kv_cache_block_size))
 
 
+def _launch_fabric(config, run: dict, side: str | None) -> None:
+    """Start LP `fabric` in a process of its own, from the first prefill
+    deployment's frontend, where the run file's ``fabric`` entry has a term
+    move anything."""
+    from atom.compass.kv import fabric
+
+    entry = fabric.check_entry(run)
+    if entry is None or not entry.lp or side != "P":
+        return
+    if (_pd_kv(config) or {}).get(INSTANCE_KEY, 0) == 0:
+        _start_lp(FABRIC_MAIN)
+
+
+#: LP `fabric`'s process.
+FABRIC_MAIN = "from atom.compass import run; run.fabric_lp()"
+
+
+def _link_rate(run: dict) -> float:
+    """The run's KV link rate, its spec peak times its derate, as
+    `TransferModel.from_spec` reads it; refused where the link states a NIC
+    bandwidth, which the NIC model replaces."""
+    from atom.compass.kv import fabric
+
+    machine, link = _machine(run), f"interconnect.{run['kv_link']}"
+    if machine.values.get(f"{link}.nic_bandwidth_bytes_per_s", 0.0) > 0:
+        raise fabric.FabricRefusal(
+            f"{link} states nic_bandwidth_bytes_per_s and the fabric entry is on; "
+            "the NIC model prices every NIC a write meets"
+        )
+    return machine.value(f"{link}.link_bandwidth_bytes_per_s") * machine.value(
+        f"{link}.derate"
+    )
+
+
+def fabric_lp() -> None:
+    """LP `fabric` (`atom.compass.kv.fabric`): every write the NIC model
+    moves and every window the Store owner model moves, on the run's clock
+    until its ``+inf`` grant, then its hand-in, which carries its counts as
+    ``fabric``. It serves at a port on the clock endpoint's host and names
+    that endpoint in the out_dir's `fabric.ENDPOINT_FILE`."""
+    import zmq
+
+    from atom.compass.kv import fabric
+
+    _outlive_the_group_stop()
+    run = spec()
+    entry = fabric.check_entry(run)
+    rt = _runtime(FABRIC, run)
+    store_entry = run.get(ENTRY_STORE) if entry.gets else None
+    model = fabric.Model(
+        entry.topology,
+        entry.params,
+        _link_rate(run) if entry.nic_model else None,
+        store_entry,
+        (entry.topology.store or {}).get("model"),
+    )
+    state = fabric.Fabric(model, answer_writes=entry.nic_model)
+    rt.client_run_ended = lambda k: _hand_in(
+        run, FABRIC.name, rt.refusals, k, fabric=dict(state.counts)
+    )
+    sock = zmq.Context.instance().socket(zmq.ROUTER)
+    sock.setsockopt(zmq.SNDHWM, 0)
+    host = run["clock_endpoint"].rpartition(":")[0]
+    port = sock.bind_to_random_port(host)
+    _write_whole(Path(run["out_dir"]) / fabric.ENDPOINT_FILE, f"{host}:{port}")
+    ended = []
+    try:
+        fabric.FabricLP.make(rt, sock, state).serve()
+    except BaseException as e:
+        ended = [f"ended:{FABRIC.name} raised {e!r}"]
+        raise
+    finally:
+        _hand_in(run, FABRIC.name, rt.refusals + ended, fabric=dict(state.counts))
+        sock.close(linger=0)
+
+
 #: LP `mooncake_store`'s process, given the deployment's KV block tokens.
 MOONCAKE_STORE_MAIN = (
     "import sys; from atom.compass import run; run.mooncake_store(int(sys.argv[1]))"
@@ -1900,6 +2004,7 @@ def frontend(config):
         _early_end.start()
     _launch_lmcache(config, run, side)
     _launch_mooncake_store(config, run, side)
+    _launch_fabric(config, run, side)
     # A co-hosting frontend reaches the authority in-process, with no socket.
     rt = _runtime(lp, run, cls=_StoppingClock, here=authority is not None)
     rt.client_run_ended = lambda k: _frontend_hand_in(run, rt, k)
