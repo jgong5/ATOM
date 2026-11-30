@@ -15,6 +15,8 @@ What each group defends:
   off by default, and it is part of the configuration.
 * **The decode frontend's relayed cancel.** It charges the least intake its LP
   declares from ``relay`` to ``control``, and nothing without a lead.
+* **The cancel's stamp.** It names its channel after its seq, which the
+  router LP holds it on, and still parses to its arrival and seq.
 """
 
 import dataclasses
@@ -26,6 +28,7 @@ from test_drive_runfile import build
 
 from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients
+from atom.compass.carriers import tracestate_jitter, tracestate_stamp, tracestate_with
 from atom.compass.clock import LpId
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import HttpChannel
@@ -131,3 +134,14 @@ def test_a_relayed_cancel_charges_the_least_intake_the_frontend_declares(lead):
     channel = HttpChannel(None, None)
     least = channel._cancel_s(rt, "router->frontend-D:relay")
     assert least == (pytest.approx(0.0018) if lead else 0.0)
+
+
+def test_a_cancel_s_stamp_names_its_channel_after_its_seq():
+    header = tracestate_with("k=v", 2.0, 3, channel="traffic->router:cancel")
+    assert header == "compass=a:2.0;s:3;c:traffic->router:cancel,k=v"
+    assert tracestate_stamp(header) == (2.0, 3)
+    jittered = tracestate_with(None, 2.0, 3, 12.5, "traffic->router:cancel")
+    assert jittered == "compass=a:2.0;s:3;j:12.5;c:traffic->router:cancel"
+    assert tracestate_jitter(jittered) == 12.5
+    with pytest.raises(ValueError, match="cannot ride"):
+        tracestate_with(None, 2.0, 3, channel="a;b")
