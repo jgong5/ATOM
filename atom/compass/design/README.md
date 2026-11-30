@@ -374,7 +374,8 @@ Final proof is **paired simulated and real execution of cc-traces proper**.
 |---|---|
 | **M1** | **[#627](https://github.com/jgong5/ATOM/issues/627) stages 1 and 1b: cc-traces end to end on a GPU-free simulated run** (`16` D95). Stage 1 drives cc-traces through agentx-harness at TP1; stage 1b adds atomesh at 1P+1D; each run ends by the finish. Built on the discrete-event foundation, fake models covering prefill, decode and KV need, and the test harness |
 | **M2 — v1** | **#627 stage 3: DeepSeek-V4-Pro 1P+1D on MI355X within the targets above**, first in the nightly configurations with expert parallelism off, then at EP8 — each step first the same scheduling decisions as the real engine, then the separable results of `08` D44 and the configuration-ranking gate; **the MI455 roofline projection** of stage 3c, held to the soundness checks of `16` D95 and then frozen; last, **stage 4: DeepSeek-V4.1-Flash measured on MI455 and graded by the step linear backend in two TP4 DSpark5 cells**, with the analytical bound checked on the same runs (`16` *Stage 4*, [#2138](https://github.com/jgong5/ATOM/issues/2138)). **First gate, #627 stage 2:** Qwen3.8-27B TP1 on MI308X, paired real and simulated cc-traces graded by `08` |
-| ~~M3–M7~~ | Retired by `16` D95, which maps each one to where its scope went. PP, EP beyond one node, and further models come after v1 |
+| **M3** | **v1 plus one month: DeepSeek-V4.1-Flash's C1228 recipe on pit2's MI355X**, its 8P16D deployment from a 1P1D record, its 1P1D sweep and a TP and EP point, each point lying on its freeze's real curve by `08` D45.1, with the split, the report and one page for every graded run, each whole client run simulated in at most 1.2 times the real one's wall time; adoption's exit is #4145's on MiniMax-M3.1-Flash, decodes A and B, graded the same way; MI455 by projection; two frozen commits, V4.1's and, after it, adoption's (`16` D95.3). Reuses the retired M3's name |
+| ~~M3–M7~~ | Retired by `16` D95, which maps each one to where its scope went. PP, EP beyond one node, and further models come after v1. The name M3 is reused by `16` D95.3 |
 | **M3-Agentic** | **[#3256](https://github.com/jgong5/ATOM/issues/3256): ATOM's MiniMax-M3 AgentX submission to InferenceX, simulated on MI355X**, every arm and point, each simulated curve lying on this branch's real one by `08` D45.1, with EAGLE3 and the `lmcache_offload` tier (`16` D95.1). Named for the model, not the retired M3 |
 | **DSv41-DPEP** | **[#3423](https://github.com/jgong5/ATOM/issues/3423): the DP points of ATOM's DeepSeek-V4.1-Flash AgentX submission to InferenceX, simulated on MI355X**, DTP2 and DEP2 with DSpark5, each point graded by `08` D45.1 on both backends (`16` D95.2) |
 
@@ -626,7 +627,7 @@ The documents use these precisely; a reader will bounce off without them.
 | D78 – D81 | `13` The Configuration Surface |
 | D82 – D87 (+ D87.1, D87.2) | `14` Speculative Decoding and MTP |
 | D88 – D94 (+ D90.1, D92.1) | `15` Parallelism Support (TP, DP, PP, EP) |
-| D95 (+ D95.1, D95.2) | `16` The Execution Plan |
+| D95 (+ D95.1, D95.2, D95.3) | `16` The Execution Plan |
 | D96 – D105 | `17` Step Grid Backend |
 | D107 | `18` One Pass Record and One Rule for Host-Paced Device Time |
 | D108 – D117 | `19` Adoption |
