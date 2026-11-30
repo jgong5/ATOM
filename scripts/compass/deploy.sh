@@ -63,6 +63,12 @@
 #                  and that seed, so each send order seed also draws the
 #                  router's tie-breaks; unset or 0, or with no send order
 #                  seed, the router LP's seed is SEED (any other value exits 2)
+#   COMPASS_NIC_MODEL, COMPASS_STORE_OWNER_MODEL
+#                  run only: 1 turns the term on (atom/compass/kv/fabric.py),
+#                  frozen into the run file's `fabric` entry with the
+#                  topology file COMPASS_TOPOLOGY names (refused if unset)
+#                  and the parameter file COMPASS_FABRIC_PARAMS names (default
+#                  networks/pit2-mi355x-fabric-b12.json)
 #   WAIT_S         seconds each instance and the router have to answer, and
 #                  the deployment to leave once stopped (default 600)
 #   PREFIX_S       seconds --on's prefix has to start the decode's command,
@@ -263,6 +269,7 @@ from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactRefusal
 from atom.compass.drive import runfile, serve
 from atom.compass.drive.run import side_env
+from atom.compass.kv import fabric as compass_fabric
 from atom.compass.spec import SpecRefusal
 
 # Python names a program read from stdin <stdin>, a file that a process this
@@ -319,6 +326,10 @@ try:
     for side, count in (("prefill_instances", np_), ("decode_instances", nd)):
         if count > 1:
             run[side] = count
+    # COMPASS_NIC_MODEL / COMPASS_STORE_OWNER_MODEL, frozen with the
+    # deployment's topology and the bench parameters (kv/fabric.py).
+    if (fab := compass_fabric.build_entry()) is not None:
+        run[compass_fabric.ENTRY] = fab
     lookaheads = "-"
     if router_lp:
         run["router"] = compass_run.router_binary(router_lp)
