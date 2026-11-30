@@ -102,6 +102,7 @@ from atom.compass import run as compass_run
 from atom.compass.clock import LpId
 from atom.utils.clock import DIAG_S, LPRuntime
 from compass_harness import ADDRESS_ENV
+from compass_harness.dispatch import Dispatch
 from compass_harness.transport import addresses, credit_key
 
 # The single-engine run's two channels; a run file names its own (`from_env`).
@@ -154,6 +155,7 @@ class TrafficLP:
         seed: str | None = None,
         jitter_median: float = INTAKE_JITTER_BYTES,
         ingress: compass_ingress.Ingress | None = None,
+        dispatch: Dispatch | None = None,
     ) -> None:
         # cancel_url: where each cancel goes, if not to its request's URL.
         # seed: the send order's (`SEND_ORDER_SEED_ENV`), or None.
@@ -164,6 +166,9 @@ class TrafficLP:
         self.also: tuple[str, ...] = ()
         self.cancel_url, self.seed = cancel_url, seed
         self.ingress = ingress
+        # COMPASS_CLIENT_DISPATCH: aiperf's dispatch of one instant's sends
+        # (`compass_harness.dispatch`), over the workers subscribed; or None.
+        self.dispatch, self.workers = dispatch, 1
         # Behind an ingress: each sent request's body bytes, None for none, as
         # its worker reported it; and each open one's arrival past the ingress.
         self._bodies: dict[tuple, int | None] = {}
@@ -245,6 +250,7 @@ class TrafficLP:
                 if entry is None
                 else compass_ingress.Ingress(entry, table.lookahead(http.name))
             ),
+            Dispatch.from_env(),
         )
         lp.also = tuple(c.name for c in also)
         return lp
@@ -321,11 +327,23 @@ class TrafficLP:
         at the ingress, which takes them in that order (`Ingress.admit`), each
         with the body size its worker reported.
         """
-        for rank, key in sorted(self._unstamped, key=lambda sent: self._place(sent[0])):
-            if self.ingress is None:
+        placed = sorted(self._unstamped, key=lambda sent: self._place(sent[0]))
+        if self.dispatch is None:
+            offsets = [0.0] * len(placed)
+        else:  # in credit order, each request's send after its worker built it
+            convs = [rank[1] if isinstance(rank, tuple) and len(rank) > 1 else rank for rank, _ in placed]
+            offsets = self.dispatch.offsets(
+                [(c, self._bodies.get(key)) for c, (_, key) in zip(convs, placed)], self.workers
+            )
+        for (rank, key), offset in zip(placed, offsets):
+            if self.ingress is None and self.dispatch is None:
                 arrival, seq = self._stamp()
+            elif self.ingress is None:
+                self._bodies.pop(key, None)
+                arrival, seq = self._stamp(self.rt.now + self.rt.table.lookahead(self.http) + offset)
+                self._arrivals[key] = arrival
             else:
-                start, at = self.ingress.admit(self.rt.now, self._bodies.pop(key))
+                start, at = self.ingress.admit(self.rt.now + offset, self._bodies.pop(key))
                 arrival, seq = self._stamp(at)
                 self._arrivals[key] = arrival
             self.open[key] = None
@@ -339,7 +357,7 @@ class TrafficLP:
     def _unsized(self) -> list[tuple]:
         """Behind an ingress, the requests sent at this instant whose body
         size no worker has reported yet."""
-        if self.ingress is None:
+        if self.ingress is None and self.dispatch is None:
             return []
         return [key for _, key in self._unstamped if key not in self._bodies]
 
@@ -387,8 +405,11 @@ class TrafficLP:
         self.closed.update(dict.fromkeys(keys))
         to = (self.cancel_url,) if self.cancel_url else ()
         for key in keys:
-            if self.ingress is None:
+            if self.ingress is None and self.dispatch is None:
                 arrival, seq = self._stamp()
+            elif self.ingress is None:  # no earlier than its dispatched request
+                at = self.rt.now + self.rt.table.lookahead(self.http)
+                arrival, seq = self._stamp(max(at, self._arrivals.pop(key, at)))
             else:
                 at = self.rt.now + self.ingress.lookahead_s
                 at = max(at, self._arrivals.pop(key))
@@ -429,6 +450,7 @@ class TrafficLP:
 
     async def subscribed(self, workers: int) -> None:
         """Wait until `workers` stamp subscriptions have reached the publisher."""
+        self.workers = workers
         while self._subscribers < workers:
             if (await self._pub.recv())[:1] == b"\x01":
                 self._subscribers += 1

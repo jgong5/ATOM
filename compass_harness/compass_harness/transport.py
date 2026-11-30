@@ -36,6 +36,7 @@ from aiperf.common.models import ErrorDetails
 from aiperf.transports.aiohttp_transport import AioHttpTransport
 
 from atom.compass import ingress
+from compass_harness import dispatch
 from atom.compass.carriers import cancel_body, sse_stamp, tracestate_with
 from compass_harness import ADDRESS_ENV
 from compass_harness.timesource import sim_ns as _ns
@@ -80,8 +81,9 @@ class CompassTransport(AioHttpTransport):
         self._sub.subscribe(b"")
         self._push = ctx.socket(zmq.PUSH)
         self._push.connect(reports)
-        # Behind an encoding ingress each request's body size goes ahead of it.
-        self._sizes = ingress.stated_here() is not None
+        # Behind an encoding ingress, or under COMPASS_CLIENT_DISPATCH (whose
+        # build time is per byte), each request's body size goes ahead of it.
+        self._sizes = ingress.stated_here() is not None or dispatch.enabled()
         self._reader = asyncio.create_task(self._read_stamps())
 
     @on_stop
