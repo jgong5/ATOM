@@ -192,6 +192,20 @@ def launch_pd_on() -> bool:
     return os.environ.get(HOST_LAUNCH_PD, "0") not in ("", "0")
 
 
+#: ``COMPASS_DEVICE_CONTEND_PD=1`` (opt-in; the run switch of
+#: `atom.compass.runner.overrides.DEVICE_CONTEND_ENV`, the same name): the
+#: serving stages log their calls and the engine hands the calls in flight to
+#: each forward (`pd_calls`) as under `HOST_LAUNCH_PD`, and the step law's
+#: ``contend_pd`` prices those in flight at its device start.
+DEVICE_CONTEND_PD = "COMPASS_DEVICE_CONTEND_PD"
+
+
+def pd_calls_on() -> bool:
+    """`HOST_LAUNCH_PD` or `DEVICE_CONTEND_PD` set to anything but 0: the
+    calls are logged and handed to each forward."""
+    return launch_pd_on() or os.environ.get(DEVICE_CONTEND_PD, "0") not in ("", "0")
+
+
 #: How far past a forward's call `pd_calls` takes the calls asked and not yet
 #: decided: past any launch start the forward's prepare can reach (its
 #: staging gate waits for the device work `pp` forwards back).
@@ -1158,7 +1172,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         arrived at `a` from decode rank pair `pair`."""
         nbytes = self._transfer[self._stage].bytes_moved(blocks)
         job = StageServe(self._serve, a, nbytes)
-        if launch_pd_on():
+        if pd_calls_on():
             job.log = self._calls
         self._jobs.append((job, pair, transfer_id, blocks))
         self._serve_settle(self._rt.now)

@@ -2446,9 +2446,10 @@ def _watch_forwards() -> None:
 
     @functools.wraps(call)
     def watched(self, func_name, *args, **kwargs):
-        if func_name == "forward" and args and connector.launch_pd_on():
-            # COMPASS_HOST_LAUNCH_PD: the P->D calls in flight at the call, which
-            # the forward's launch prices (`HostDeviceRecurrence._launch_pd`).
+        if func_name == "forward" and args and connector.pd_calls_on():
+            # COMPASS_HOST_LAUNCH_PD / COMPASS_DEVICE_CONTEND_PD: the P->D calls in
+            # flight at the call, which the forward's launch and device run price
+            # (`HostDeviceRecurrence._launch_pd`, `_contend_pd`).
             rt = clock.installed()
             if rt is not None and rt.in_run:
                 args[0].compass_pd_calls = connector.pd_calls(rt.now)
@@ -2669,6 +2670,7 @@ def runner(model_runner, tree) -> None:
         rapid = getattr(config, "enable_rapidserve", False)
         processor = getattr(model_runner, "tokenID_processor", None)
         launch_pd = host_launch_pd(host)
+        contend_pd = device_contend_pd(run.get(STEP_LINEAR))
         model_runner.compass_host = replay or HostDeviceRecurrence(
             host.get("laws", {}),
             host.get("skip", ()),
@@ -2683,6 +2685,7 @@ def runner(model_runner, tree) -> None:
             paths=host.get(PATHS),
             stalls=host.get(STALLS),
             launch_pd=launch_pd,
+            contend_pd=contend_pd,
         )
         if replay is not None:
             replay.now = lambda: float(slot[0])
@@ -2723,6 +2726,30 @@ def host_launch_pd(host: dict) -> dict | None:
             "COMPASS_FIT_HOST_LAUNCH_PD writes it"
         )
     return host[LAUNCH_PD]
+
+
+def device_contend_pd(law) -> dict | None:
+    """The step law's device term (`overrides.CONTEND_PD`) under
+    ``COMPASS_DEVICE_CONTEND_PD=1``, else None, whatever the law states; with
+    the switch on, a run priced by no step linear law, or by one that states
+    none, is refused."""
+    from atom.compass.runner.overrides import (
+        CONTEND_PD,
+        DEVICE_CONTEND_ENV,
+        contend_pd_entry,
+        device_contend_on,
+    )
+
+    if not device_contend_on():
+        return None
+    if not isinstance(law, dict) or law.get(CONTEND_PD) is None:
+        raise ValueError(
+            f"{DEVICE_CONTEND_ENV}=1 adds to each forward's device time the step "
+            f"linear law's {CONTEND_PD}, which this run's law does not state; a "
+            "fit under COMPASS_FIT_DEVICE_CONTEND writes it"
+        )
+    contend_pd_entry(law[CONTEND_PD])
+    return law[CONTEND_PD]
 
 
 def ep_width(tree) -> int:

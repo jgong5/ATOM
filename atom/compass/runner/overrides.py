@@ -349,6 +349,46 @@ def launch_pd_entry(entry: Any) -> dict:
     return {"W_launch": {k: float(v) for k, v in base.items()}, "coef_s": float(coef), "cap": cap}
 
 
+#: ``COMPASS_DEVICE_CONTEND_PD=1`` (opt-in; unset or 0, every forward's device
+#: time as the step law prices it): a forward's target device time is the step
+#: law's plus its `CONTEND_PD` field's ``coef_s`` for each P->D RDMA call in
+#: flight on its stage's NIC at its device start, up to ``cap``: the calls a
+#: batch's ``compass_pd_calls`` holds (`atom.compass.kv.connector.pd_calls`,
+#: logged and asked ahead by the forward's call), which read the stage GPU's
+#: HBM while its forward runs. Only a fit under ``COMPASS_FIT_DEVICE_CONTEND``
+#: writes the field (`atom.compass.fit.device_contend`), on the step law of a
+#: pipelined prefill. Per stage GPU and NIC, so defined for any xPyD; in 1P1D
+#: the calls are those to the one decode. MiniMax-M3.1's P on #3720's CAL
+#: (item 42; cal2 c24/c64/c120, caladd1 xf, caladd3 lb): real device time per
+#: forward rises with the P->D bytes read during it, mostly in the tail
+#: (stages 0-2 > 1 GB in the window: median +1.6..+6%, mean +9..+48%); the
+#: median-centred term (0.93 ms a call) is the one form that passed #739 per
+#: forward (leave one segment out) and the pipeline replay; the sim's device
+#: time otherwise ignores the copies that overlap it.
+DEVICE_CONTEND_ENV = "COMPASS_DEVICE_CONTEND_PD"
+#: The step law's field `DEVICE_CONTEND_ENV` prices device time by.
+CONTEND_PD = "contend_pd"
+
+
+def device_contend_on() -> bool:
+    """`DEVICE_CONTEND_ENV` set to anything but 0."""
+    return os.environ.get(DEVICE_CONTEND_ENV, "0") not in ("", "0")
+
+
+def contend_pd_entry(entry: Any) -> dict:
+    """`CONTEND_PD`'s field as a recurrence prices it: ``coef_s`` (seconds a
+    call, not negative) and ``cap`` (a count of calls); its ``centring`` and
+    anything else it states are the fit's record, not read."""
+    if not isinstance(entry, dict):
+        raise ValueError(f"the step law's {CONTEND_PD} is {entry!r}, not a mapping")
+    coef, cap = entry.get("coef_s"), entry.get("cap")
+    if not isinstance(coef, (int, float)) or isinstance(coef, bool) or coef < 0:
+        raise ValueError(f"the step law's {CONTEND_PD} states coef_s {coef!r}, not seconds")
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
+        raise ValueError(f"the step law's {CONTEND_PD} states cap {cap!r}, not a count of calls")
+    return {"coef_s": float(coef), "cap": cap}
+
+
 def forward_shape(batch: Any) -> tuple[str, tuple]:
     """A forward's kind in `FORWARD_KINDS` and its law features ``(1, tokens, seqs)``."""
     kind = "decode" if batch.total_seqs_num_prefill == 0 else "prefill"
@@ -447,8 +487,13 @@ class HostDeviceRecurrence:
         paths=None,
         stalls=None,
         launch_pd=None,
+        contend_pd=None,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
+        # `DEVICE_CONTEND_ENV`: the device term, None as before; `contend`, the
+        # last forward's (calls, seconds) it priced, None where it priced none.
+        self.contend_pd = None if contend_pd is None else contend_pd_entry(contend_pd)
+        self.contend = None
         # `LAUNCH_PD_ENV`: the launch term, None as before; `pd_calls`, the calls
         # in flight the last forward's launch priced, None where it priced none.
         self.launch_pd = None if launch_pd is None else launch_pd_entry(launch_pd)
@@ -585,6 +630,8 @@ class HostDeviceRecurrence:
         launch_end = max(prepared, meta - self.segments[PP_RECV_SEGMENT]) + launch
         release = getattr(batch, "compass_pp_release", -math.inf)
         queued_end = self.ends[-1] + getattr(batch, "compass_queued_s", 0.0)
+        if self.contend_pd is not None:
+            device_s += self._contend_pd(batch, max(queued_end, host, release))
         self.target_end = max(queued_end, host, release) + device_s
         self._held = now, launch_end, output, post
         if not draft_s:
@@ -612,6 +659,17 @@ class HostDeviceRecurrence:
         if "W_launch" not in self.skip:
             self.segments["W_launch"] = term["W_launch"][kind] + term["coef_s"] * n
         return n
+
+    def _contend_pd(self, batch: Any, start: float) -> float:
+        """`DEVICE_CONTEND_ENV`: the seconds the device term adds to a forward
+        whose device run starts at `start`: ``coef_s`` for each of the batch's
+        ``compass_pd_calls`` in flight then, up to ``cap``; `contend` keeps
+        the count and the seconds."""
+        term = self.contend_pd
+        calls = getattr(batch, "compass_pd_calls", None) or ()
+        n = min(sum(1 for s, e in calls if s <= start < e), term["cap"])
+        self.contend = (n, term["coef_s"] * n)
+        return self.contend[1]
 
     def _law(self, kind: str) -> dict:
         """`kind`'s laws by segment, `DUMMY_KIND`'s over `decode`'s."""
@@ -2719,6 +2777,13 @@ def _group_step_seconds(
         **({"queue": batch.compass_queue} if hasattr(batch, "compass_queue") else {}),
         # The P->D calls in flight its launch priced (`LAUNCH_PD_ENV`).
         **({"pd_calls": host.pd_calls} if getattr(host, "pd_calls", None) is not None else {}),
+        # The P->D calls in flight at its device start and the seconds the
+        # device term added for them (`DEVICE_CONTEND_ENV`).
+        **(
+            {"contend_calls": host.contend[0], "contend_s": host.contend[1]}
+            if getattr(host, "contend", None) is not None
+            else {}
+        ),
         "charge_s": charge_s,
         "group_s": group_s,
         "terms": [
