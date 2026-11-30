@@ -158,7 +158,8 @@ provokes ``c``, its earliest unreleased arrival plus the delay; running or in
 TAR, the least of ``N`` if an own event woke it since its last NER or a kind
 released to it since then provokes ``c``, else the later of ``N`` and that
 NER's least deadline, a timer pending there, and the same unreleased arrivals
-plus their delays. A ceiling's cycle starts a return on the LP's own promised
+plus their delays, but no sooner than ``N``: running, an unreleased message
+arrives at or past its clock, and in TAR its grant releases it. A ceiling's cycle starts a return on the LP's own promised
 channel at the later of the grant and the promise, and counts a first hop into
 such an LP waiting in TAR as the later of its static term and ``N[j]`` less the
 grant plus the least return over what the hop's kind provokes at ``j``, with
@@ -954,7 +955,9 @@ class ClockAuthority:
         else:
             # Running or in TAR: its N where an own event or a class released
             # since its last NER provokes the group, else no sooner than the
-            # timer pending at that NER; and the unreleased arrivals as above.
+            # timer pending at that NER; and the unreleased arrivals as above,
+            # none of which it answers before N: running, each arrives at or
+            # past its clock; in TAR, its grant releases it.
             n, live = self._nv[j], self._live[j]
             held = n if self._woke[j] else max(n, self._timer[j])
             for name, provoked in self._groups[j]:
@@ -964,6 +967,8 @@ class ClockAuthority:
                         s = n
                     if cfirst[k] + delay < s:  # noqa: PLR1730
                         s = cfirst[k] + delay
+                if s < n:  # noqa: PLR1730
+                    s = n
                 if name is not None and promise.get(name, -math.inf) > s:
                     s = promise[name]
                 starts.append(s)
