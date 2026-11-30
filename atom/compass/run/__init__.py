@@ -3231,7 +3231,24 @@ def _stamp_sim_intake() -> None:
         return time.monotonic_ns() if rt is None else round(rt.read_clock() * 1e9)
 
     Path(record).mkdir(parents=True, exist_ok=True)
-    _stamp_intake(_LineFile(Path(record) / INTAKE_RECORD), now_ns=lp_ns)
+    global _sim_intake
+    _sim_intake = (_LineFile(Path(record) / INTAKE_RECORD), lp_ns)
+    _stamp_intake(_sim_intake[0], now_ns=lp_ns)
+
+
+#: The simulated intake stamps' file and LP clock (`_stamp_sim_intake`), once on.
+_sim_intake = None
+
+
+def stamp_router_conn(arrival: float, new: bool, conn: int) -> None:
+    """Under ``COMPASS_SIM_INTAKE_STAMPS=1``, stamp a request's router
+    connection (``COMPASS_ROUTER_POOL=1``, `atom.utils.compass_loop.RouterPool`)
+    into the intake stamps: ``<LP ns> <thread> conn <its arrival ns> <1 new, 0
+    established> 0 <connection id>``. Writes a line only."""
+    if _sim_intake is None:
+        return
+    out, lp_ns = _sim_intake
+    out.write(f"{lp_ns()} {threading.get_ident()} conn {round(arrival * 1e9)} {int(new)} 0 {conn}\n")
 
 
 def _record_host(tok, record: Path) -> None:

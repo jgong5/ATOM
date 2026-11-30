@@ -976,6 +976,91 @@ def intake_read() -> str:
     return read
 
 
+#: ``1``: each HTTP channel a router feeds keeps that router's connection pool
+#: to this instance (`RouterPool`) on the LP clock and marks each stamped
+#: request as sent on a new or an established connection (`HttpChannel`), in
+#: the simulated intake stamps as ``conn`` (`atom.compass.run.stamp_router_conn`).
+#: A diagnostic until the frontend loop's accept model reads the marks: it
+#: charges nothing, and unset nothing changes.
+ROUTER_POOL_ENV = "COMPASS_ROUTER_POOL"
+#: atomesh's client to its workers (atom/mesh/src/app_context.rs `with_client`,
+#: :356-357): an idle connection is dropped after 50 s (`pool_idle_timeout`),
+#: and at most 500 are kept idle a host (`pool_max_idle_per_host`).
+ROUTER_POOL_IDLE_S, ROUTER_POOL_MAX_IDLE = 50.0, 500
+#: ATOM's API server closes a keep-alive connection idle this long, its
+#: ``--timeout-keep-alive`` default (api_server.py ``main``), when not given.
+SERVER_KEEP_ALIVE_DEFAULT_S = 5.0
+
+
+def router_pool() -> bool:
+    """Whether `ROUTER_POOL_ENV` is ``1``."""
+    return (os.environ.get(ROUTER_POOL_ENV) or "0") == "1"
+
+
+def server_keep_alive(argv=None) -> float:
+    """The seconds this API server keeps an idle connection open: its last
+    ``--timeout-keep-alive`` (``serve`` puts its own first and ATOM's arguments
+    after it, so the last one is the one argparse keeps), else ATOM's default."""
+    argv = sys.argv if argv is None else argv
+    out = SERVER_KEEP_ALIVE_DEFAULT_S
+    for i, a in enumerate(argv):
+        if a == "--timeout-keep-alive" and i + 1 < len(argv):
+            out = float(argv[i + 1])
+        elif a.startswith("--timeout-keep-alive="):
+            out = float(a.split("=", 1)[1])
+    return out
+
+
+class RouterPool:
+    """The connection pool atomesh's HTTP client keeps to one worker (reqwest
+    0.12 over hyper-util 0.1.21's legacy client), on the LP clock.
+
+    A request the router sends at `t` takes the connection idled most recently
+    that is still open and idle no longer than `idle_s` (pool.rs
+    ``IdlePopper::pop``: ``Vec::pop`` from the idle list, dropping closed
+    entries and ones past the timeout, ``Expiration::expires`` = idle strictly
+    longer than it). With none, the client connects (client.rs
+    ``one_connection_for``: the checkout races a connect, and a local or rack
+    connect completes in the kernel before any later release), and the request
+    is on a new connection, its id its connect order. A connection goes back
+    idle once its response is read (pool.rs ``PoolInner::put``) unless
+    `max_idle` are idle already, when it is closed. The server end closes one
+    idle past its keep-alive, so `idle_s` is the smaller of the two."""
+
+    def __init__(self, idle_s: float = ROUTER_POOL_IDLE_S, max_idle: int = ROUTER_POOL_MAX_IDLE):
+        self.idle_s, self.max_idle = idle_s, max_idle
+        self.idle: list[tuple[float, int]] = []  # (idle since, connection), most recent last
+        self.opened = 0  # connections made so far
+
+    def take(self, t: float) -> tuple[bool, int]:
+        """``(new, connection)`` for a request sent at `t`."""
+        while self.idle:
+            since, conn = self.idle.pop()
+            if t - since <= self.idle_s:
+                return False, conn
+        self.opened += 1
+        return True, self.opened - 1
+
+    def give(self, conn: int, t: float) -> None:
+        """Connection `conn`'s response was read at `t`."""
+        if len(self.idle) < self.max_idle:
+            self.idle.append((t, conn))
+
+    def apply(self, gives, takes) -> dict:
+        """Apply releases `gives`, ``(t, seq, conn)``, and requests `takes`,
+        ``(t, seq, key)``, in LP order, a release before a request at one
+        instant and each by seq at a tie; returns ``key -> (new, conn)``."""
+        out = {}
+        events = sorted([(t, 0, seq, c) for t, seq, c in gives] + [(t, 1, seq, k) for t, seq, k in takes],
+                        key=lambda e: e[:3])
+        for t, kind, _, x in events:
+            if kind == 0:
+                self.give(x, t)
+            else:
+                out[x] = self.take(t)
+        return out
+
+
 def _shared_reads(starts, works) -> list:
     """Processor sharing: job k starts at ``starts[k]`` with ``works[k]``
     seconds of reading, all jobs in progress sharing one reader equally;
@@ -1187,6 +1272,13 @@ class HttpChannel:
         self.head_end = -math.inf
         # http seq -> its hang-up, for each stamped request the app is serving
         self.hangups: dict[int, asyncio.Event] = {}
+        # COMPASS_ROUTER_POOL=1: the router's pool to this instance, the requests
+        # not yet given a connection ((channel, seq) -> (arrival, body read)),
+        # the releases not yet applied ((t, seq, conn)) and each one's mark.
+        self.pool = RouterPool(min(ROUTER_POOL_IDLE_S, server_keep_alive())) if router_pool() else None
+        self.pool_takes: dict[tuple[str, int], tuple] = {}
+        self.pool_gives: list[tuple[float, int, int]] = []
+        self.pool_marks: dict[tuple[str, int], tuple[bool, int]] = {}
 
     async def __call__(self, scope, receive, send):
         rt = clock.installed()
@@ -1241,6 +1333,10 @@ class HttpChannel:
                     partial(self._ready, ready, arrival, jitter, service)
                 )
             loop.held[ch, seq] = (arrival, wake, ready)
+            if self.pool is not None:
+                if self._take_pool not in loop.accepts:
+                    loop.accepts.append(self._take_pool)
+                self.pool_takes[ch, seq] = (arrival, reading)
             try:
                 await wake
                 async with loop.turn((ready.result(), arrival, seq, ch)):
@@ -1306,6 +1402,41 @@ class HttpChannel:
         finally:
             if hangup is not None:
                 del self.hangups[seq]
+            if self.pool is not None and got is not None and (ch, seq) in self.pool_marks:
+                # The router reads the response's end, and the connection is idle.
+                self.pool_gives.append((loop.time(), seq, self.pool_marks.pop((ch, seq))[1]))
+
+    def _take_pool(self, loop: "CompassEventLoop") -> None:
+        """``COMPASS_ROUTER_POOL=1``: as the loop hands requests over, give each
+        released request whose body is read (a cancel, which the traffic LP
+        posts to this instance directly, takes none) its connection from the
+        router's pool, after every release up to its arrival, in LP order
+        (`RouterPool.apply`); stamp each mark. Charges nothing."""
+        from atom.compass.run import stamp_router_conn
+
+        rt = loop.rt
+        with rt.lock:
+            ready = [
+                (key, arrival, reading)
+                for key, (arrival, reading) in self.pool_takes.items()
+                if rt.is_released(*key) and reading.done()
+            ]
+        takes = []
+        for key, arrival, reading in ready:
+            del self.pool_takes[key]
+            if reading.cancelled() or reading.exception() is not None:
+                continue
+            body = reading.result()
+            if body and cancel_seq(body[0].get("body", b"")) is not None:
+                continue
+            takes.append((arrival, key[1], key))
+        if not takes:
+            return
+        marks = self.pool.apply(self.pool_gives, takes)
+        self.pool_gives = []
+        for arrival, seq, key in sorted(takes, key=lambda x: x[:2]):
+            new, conn = self.pool_marks[key] = marks[key]
+            stamp_router_conn(arrival, new, conn)
 
     def _ready(
         self,
