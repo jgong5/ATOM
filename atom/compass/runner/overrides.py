@@ -349,6 +349,87 @@ def launch_pd_entry(entry: Any) -> dict:
     return {"W_launch": {k: float(v) for k, v in base.items()}, "coef_s": float(coef), "cap": cap}
 
 
+#: ``COMPASS_HOST_LAUNCH_PA=1`` (opt-in; unset or 0, every launch as the laws or
+#: `LAUNCH_PD_ENV` price it): a forward's `W_launch` is the host entry's
+#: `LAUNCH_PA` field's, which only a fit under ``COMPASS_FIT_HOST_LAUNCH_PA``
+#: writes (`atom.compass.fit.launch_pd.fit_pa`): its kind's constant plus
+#: ``coef_s`` times the share of its launch's base window ``[l0, l0 +
+#: window_s]`` during which at least one P->D RDMA call runs on its stage's NIC,
+#: ``l0`` the launch's start (a later stage's: once the stage before's metadata
+#: is in). The calls are a batch's ``compass_pd_calls_all``: what its serving
+#: connector logged and asks ahead, and the write requests released to it and
+#: not yet taken (`atom.compass.kv.connector.pd_calls_peek`). In the record the
+#: launch is the main thread's kernel launch, and the calls are the producer's
+#: send workers (`mooncake_connector` send executor: gathers and synchronous
+#: RDMA writes) in the same process; the two contend for its GIL. On
+#: MiniMax-M3.1's CAL (#3720 item 45; caladd3's stack sampler) a stage-0
+#: launch took 46 ms with no call in flight and 144-200 ms with one or more,
+#: the sampler losing 25 % of its ticks, and calls posted during a launch ran
+#: 25-50 % longer. Whether a call runs, not how many, is what slows the launch
+#: (#739 per forward and replay: this share beat the count at the start).
+#: Exclusive with `LAUNCH_PD_ENV`.
+LAUNCH_PA_ENV = "COMPASS_HOST_LAUNCH_PA"
+#: The host entry's field `LAUNCH_PA_ENV` prices launches by.
+LAUNCH_PA = "launch_pa"
+
+
+def launch_pa_on() -> bool:
+    """`LAUNCH_PA_ENV` set to anything but 0."""
+    return os.environ.get(LAUNCH_PA_ENV, "0") not in ("", "0")
+
+
+def launch_pa_entry(entry: Any) -> dict:
+    """`LAUNCH_PA`'s field as a recurrence prices it: ``W_launch`` (a constant
+    in seconds by kind), ``coef_s`` (seconds at a fully covered window) and
+    ``window_s`` (the base window, seconds); its ``centring`` and anything else
+    it states are the fit's record, not read."""
+    if not isinstance(entry, dict):
+        raise ValueError(f"the host laws' {LAUNCH_PA} is {entry!r}, not a mapping")
+    base = entry.get("W_launch")
+    if not isinstance(base, dict) or not base or not set(base) <= set(HOST_LAW_KINDS):
+        raise ValueError(
+            f"the host laws' {LAUNCH_PA} states W_launch {base!r}, not a constant "
+            f"by kind of {HOST_LAW_KINDS}"
+        )
+    coef, window = entry.get("coef_s"), entry.get("window_s")
+    if (
+        not isinstance(coef, (int, float))
+        or isinstance(coef, bool)
+        or coef < 0
+        or any(not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0 for v in base.values())
+    ):
+        raise ValueError(
+            f"the host laws' {LAUNCH_PA} states coef_s {coef!r} and W_launch "
+            f"{base!r}; each is seconds, not negative"
+        )
+    if not isinstance(window, (int, float)) or isinstance(window, bool) or not window > 0:
+        raise ValueError(f"the host laws' {LAUNCH_PA} states window_s {window!r}, not positive seconds")
+    return {
+        "W_launch": {k: float(v) for k, v in base.items()},
+        "coef_s": float(coef),
+        "window_s": float(window),
+    }
+
+
+def covered_share(calls, start: float, end: float) -> float:
+    """The share of ``[start, end]`` that the union of `calls`, each
+    ``(s, e)``, covers (0 to 1); 0 for an empty window."""
+    if end <= start:
+        return 0.0
+    spans = sorted((max(s, start), min(e, end)) for s, e in calls if e > start and s < end)
+    covered, cur_s, cur_e = 0.0, None, None
+    for s, e in spans:
+        if cur_e is None or s > cur_e:
+            if cur_e is not None:
+                covered += cur_e - cur_s
+            cur_s, cur_e = s, e
+        else:
+            cur_e = max(cur_e, e)
+    if cur_e is not None:
+        covered += cur_e - cur_s
+    return covered / (end - start)
+
+
 #: ``COMPASS_DEVICE_CONTEND_PD=1`` (opt-in; unset or 0, every forward's device
 #: time as the step law prices it): a forward's target device time is the step
 #: law's plus its `CONTEND_PD` field's ``coef_s`` for each P->D RDMA call in
@@ -488,6 +569,7 @@ class HostDeviceRecurrence:
         stalls=None,
         launch_pd=None,
         contend_pd=None,
+        launch_pa=None,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
         # `DEVICE_CONTEND_ENV`: the device term, None as before; `contend`, the
@@ -498,6 +580,16 @@ class HostDeviceRecurrence:
         # in flight the last forward's launch priced, None where it priced none.
         self.launch_pd = None if launch_pd is None else launch_pd_entry(launch_pd)
         self.pd_calls = None
+        # `LAUNCH_PA_ENV`: the launch-share term, None as before; `pd_share`, the
+        # share of the last forward's base window its launch priced, None where
+        # it priced none.
+        if launch_pd is not None and launch_pa is not None:
+            raise ValueError(
+                f"the launch is priced by {LAUNCH_PD} or by {LAUNCH_PA}, not both: "
+                f"set one of {LAUNCH_PD_ENV} and {LAUNCH_PA_ENV}"
+            )
+        self.launch_pa = None if launch_pa is None else launch_pa_entry(launch_pa)
+        self.pd_share = None
         self.admit, self.columns, self.launch = admit, columns or {}, launch
         self.paths, self.stalls = paths or {}, stalls or {}
         if self.paths and stage is not None:
@@ -621,6 +713,9 @@ class HostDeviceRecurrence:
         )
         if self.launch_pd is not None:
             self.pd_calls = self._launch_pd(batch, kind, prepared)
+        if self.launch_pa is not None:
+            start = max(prepared, meta - self.segments[PP_RECV_SEGMENT])
+            self.pd_share = self._launch_pa(batch, kind, start)
         self.out_s = self.segments[OUT_SEGMENT] if out else None
         launch, post = self.segments["W_launch"], self.segments["W_post"]
         host = max(prepared, meta)
@@ -659,6 +754,21 @@ class HostDeviceRecurrence:
         if "W_launch" not in self.skip:
             self.segments["W_launch"] = term["W_launch"][kind] + term["coef_s"] * n
         return n
+
+    def _launch_pa(self, batch: Any, kind: str, start: float) -> float | None:
+        """`LAUNCH_PA_ENV`: set `segments`' `W_launch` to the launch-share term's
+        constant for `kind` plus its ``coef_s`` times the share of ``[start,
+        start + window_s]`` the batch's ``compass_pd_calls_all`` cover, `start`
+        its launch's start, and return that share; None, and the law's, for a
+        kind the term states no constant for."""
+        term = self.launch_pa
+        if kind not in term["W_launch"]:
+            return None
+        calls = getattr(batch, "compass_pd_calls_all", None) or ()
+        share = covered_share(calls, start, start + term["window_s"])
+        if "W_launch" not in self.skip:
+            self.segments["W_launch"] = term["W_launch"][kind] + term["coef_s"] * share
+        return share
 
     def _contend_pd(self, batch: Any, start: float) -> float:
         """`DEVICE_CONTEND_ENV`: the seconds the device term adds to a forward
@@ -2777,6 +2887,8 @@ def _group_step_seconds(
         **({"queue": batch.compass_queue} if hasattr(batch, "compass_queue") else {}),
         # The P->D calls in flight its launch priced (`LAUNCH_PD_ENV`).
         **({"pd_calls": host.pd_calls} if getattr(host, "pd_calls", None) is not None else {}),
+        # The share of its launch's base window P->D calls covered (`LAUNCH_PA_ENV`).
+        **({"pd_share": host.pd_share} if getattr(host, "pd_share", None) is not None else {}),
         # The P->D calls in flight at its device start and the seconds the
         # device term added for them (`DEVICE_CONTEND_ENV`).
         **(
