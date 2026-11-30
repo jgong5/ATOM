@@ -650,11 +650,17 @@ class HostDeviceRecurrence:
         constant for `kind` plus its ``coef_s`` for each of the batch's
         ``compass_pd_calls`` in flight at `prepared`, its launch's start, up to
         ``cap``, and return their count; None, and the law's, for a kind the
-        term states no constant for."""
+        term states no constant for. Under ``COMPASS_LAUNCH_PD_PEEK=1`` the
+        batch's ``compass_pd_calls_launch`` (those and the released write
+        requests' calls, `connector.pd_calls_peek`) are counted instead."""
         term = self.launch_pd
         if kind not in term["W_launch"]:
             return None
-        calls = getattr(batch, "compass_pd_calls", None) or ()
+        # COMPASS_LAUNCH_PD_PEEK: the run hands the released write requests'
+        # calls too, as `compass_pd_calls_launch`; the device term keeps its list.
+        calls = getattr(batch, "compass_pd_calls_launch", None)
+        if calls is None:
+            calls = getattr(batch, "compass_pd_calls", None) or ()
         n = min(sum(1 for s, e in calls if s <= prepared < e), term["cap"])
         if "W_launch" not in self.skip:
             self.segments["W_launch"] = term["W_launch"][kind] + term["coef_s"] * n

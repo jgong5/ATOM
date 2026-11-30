@@ -206,6 +206,23 @@ def pd_calls_on() -> bool:
     return launch_pd_on() or os.environ.get(DEVICE_CONTEND_PD, "0") not in ("", "0")
 
 
+#: ``COMPASS_LAUNCH_PD_PEEK=1`` (opt-in, beside `HOST_LAUNCH_PD`; unset, nothing
+#: changes): the launch term counts, besides `pd_calls`, the calls of the write
+#: requests released to a serving stage and not yet taken (`pd_calls_peek`). A
+#: later stage takes its write requests only at its forwards' returns and its
+#: idle polls, where ATOM's producer serves one on arrival: Mooncake's
+#: ``mooncake-write-listener`` thread hands each write request to the send
+#: executor as it comes (`MooncakeConnectorWorker._write_listener`), so the
+#: record's calls in flight at a launch start include those. The device term's
+#: list (`pd_calls`) is not changed.
+LAUNCH_PD_PEEK = "COMPASS_LAUNCH_PD_PEEK"
+
+
+def launch_pd_peek_on() -> bool:
+    """`LAUNCH_PD_PEEK` set to anything but 0."""
+    return os.environ.get(LAUNCH_PD_PEEK, "0") not in ("", "0")
+
+
 #: How far past a forward's call `pd_calls` takes the calls asked and not yet
 #: decided: past any launch start the forward's prepare can reach (its
 #: staging gate waits for the device work `pp` forwards back).
@@ -219,6 +236,15 @@ def pd_calls(now: float) -> tuple:
     (`StageServe.spans_ahead`), which a stage decides only at its forwards'
     returns and its polls (`HOST_LAUNCH_PD`)."""
     return tuple(c for stage in list(_SERVING) for c in stage.pd_calls(now))
+
+
+def pd_calls_peek(now: float) -> tuple:
+    """`pd_calls` and, besides, the calls of the write requests released to
+    this process's serving stages by `now` and not yet taken (a later stage
+    takes its write requests only at its forwards' returns and its idle polls,
+    where Mooncake's listener serves one on arrival), as they would be decided
+    alone; nothing is taken or decided by reading them (`LAUNCH_PD_PEEK`)."""
+    return tuple(c for stage in list(_SERVING) for c in stage.pd_calls_peek(now))
 
 
 #: Anything else built in this process told of every forward's launch and
@@ -407,6 +433,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._jobs: list = []  # a serving stage's (StageServe, pair, transfer id)
         self._ended: list = []  # COMPASS_KV_SERVE_SHARE_NIC: the ends of jobs let go
         self._calls: list = []  # COMPASS_HOST_LAUNCH_PD: the decided calls' RDMA spans
+        # COMPASS_LAUNCH_PD_PEEK: per decode pair, the write requests a peek read
+        # off its socket (`pd_calls_peek`) and not yet taken, taken first.
+        self._peeked: dict = {}
         if self._serve is not None and self._chunked:
             raise ValueError(
                 "the link states a stage's serving and this producer runs a "
@@ -1008,8 +1037,13 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         """No block-lifetime state remains after the send claim is retired."""
 
     def _write_requests(self):
-        """Prefill: each write request released so far, pair by pair."""
+        """Prefill: each write request released so far, pair by pair; of a
+        pair, those a peek read off its socket first (`pd_calls_peek`), so each
+        pair's come in the order they were sent."""
         for other, sock in self._socks.items() if self.is_producer else ():
+            held = self._peeked.pop(other, None)
+            while held:
+                yield other, held.pop(0)
             while sock.poll(0):
                 yield other, pickle.loads(sock.recv())
 
@@ -1190,6 +1224,27 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             if c[1] > now
         ]
         return list(self._calls) + ahead
+
+    def pd_calls_peek(self, now: float) -> list:
+        """`pd_calls`, and the calls of the write requests released to this
+        serving stage by `now` and not yet taken, each as a lone `StageServe`
+        of its arrival would decide them by ``now + PD_CALLS_AHEAD_S`` on the
+        stage's queue (`LAUNCH_PD_PEEK`). The requests are read off their
+        sockets into `_peeked`, which the next take reads first, in each pair's
+        order; nothing is taken or decided, so the serving is as before."""
+        out = self.pd_calls(now)
+        if self._serve is None or not self.is_producer:
+            return out
+        for other, sock in self._socks.items():
+            while sock.poll(0):
+                self._peeked.setdefault(other, []).append(pickle.loads(sock.recv()))
+        for held in self._peeked.values():
+            for req_id, blocks, a, rank, *chunked in held:
+                if blocks is None or blocks == "release" or chunked or rank != self._dp_rank:
+                    continue  # no serving: a drop, a release, a chunked read, or refused at the take
+                job = StageServe(self._serve, a, self._transfer[self._stage].bytes_moved(blocks))
+                out += [c for c in job.spans_ahead(now + PD_CALLS_AHEAD_S, self._queue) if c[1] > now]
+        return out
 
     def _serve_settle(self, now: float) -> None:
         """Decide this stage's writes up to `now`; each whose last call is

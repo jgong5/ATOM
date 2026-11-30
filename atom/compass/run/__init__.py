@@ -2453,6 +2453,10 @@ def _watch_forwards() -> None:
             rt = clock.installed()
             if rt is not None and rt.in_run:
                 args[0].compass_pd_calls = connector.pd_calls(rt.now)
+                if connector.launch_pd_peek_on():
+                    # COMPASS_LAUNCH_PD_PEEK: the launch term's list, with the
+                    # released write requests' calls (`_launch_pd`).
+                    args[0].compass_pd_calls_launch = connector.pd_calls_peek(rt.now)
         out = call(self, func_name, *args, **kwargs)
         if func_name in FORWARD_CALLS and getattr(out, "predicted_s", None) is not None:
             if func_name == "forward" and args:
@@ -2714,10 +2718,18 @@ def runner(model_runner, tree) -> None:
 def host_launch_pd(host: dict) -> dict | None:
     """The host entry's launch term (`overrides.LAUNCH_PD`) under
     ``COMPASS_HOST_LAUNCH_PD=1``, else None, whatever the entry states; with the
-    switch on, an entry that states none is refused."""
+    switch on, an entry that states none is refused, and
+    ``COMPASS_LAUNCH_PD_PEEK=1`` is refused without it (the peek feeds only
+    this term)."""
+    from atom.compass.kv.connector import LAUNCH_PD_PEEK, launch_pd_peek_on
     from atom.compass.runner.overrides import LAUNCH_PD, LAUNCH_PD_ENV, launch_pd_on
 
     if not launch_pd_on():
+        if launch_pd_peek_on():
+            raise ValueError(
+                f"{LAUNCH_PD_PEEK}=1 hands the launch term of {LAUNCH_PD_ENV}=1 the "
+                "released write requests' calls; set it with that switch"
+            )
         return None
     if host.get(LAUNCH_PD) is None:
         raise ValueError(
