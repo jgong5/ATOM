@@ -132,6 +132,7 @@ from atom.compass.kv.transfer import (
     ChunkedSend,
     DeviceQueue,
     Link,
+    NicGets,
     NicTransfers,
     SharedNic,
     StageServe,
@@ -272,6 +273,40 @@ SERVE_LAST_WAIT = "COMPASS_KV_SERVE_LAST_WAIT"
 def serve_last_wait() -> bool:
     """`SERVE_LAST_WAIT` set to anything but 0."""
     return os.environ.get(SERVE_LAST_WAIT, "0") not in ("", "0")
+
+
+#: ``COMPASS_KV_SERVE_STORE_GETS=1`` (opt-in, item 46, #3720; with
+#: ``COMPASS_KV_SERVE_SHARE_NIC=1`` and ``COMPASS_STORE_STAGE_STREAM=1``): a
+#: serving stage's P->D calls share its NIC with the Store gets of the rank on
+#: it (`transfer.NicGets`), each get in service at a call's ask counting the
+#: link's ``serve_get_weight`` of a transfer (`settle_shared`'s ``extra``;
+#: written only by scripts/compass/fit_serve_get_weight.py from CAL records;
+#: the run hands it here, `set_serve_get_weight`). A stage knows a get once the
+#: Store's head has decided it and told it (`add_gets`). Unset, nothing changes.
+SERVE_STORE_GETS = "COMPASS_KV_SERVE_STORE_GETS"
+#: The weight the run read from the link (`set_serve_get_weight`).
+_GET_WEIGHT: list = []
+#: How long a serving stage keeps an ended get, past any call it could price.
+GETS_KEEP_S = 60.0
+
+
+def serve_store_gets() -> bool:
+    """`SERVE_STORE_GETS` set to anything but 0."""
+    return os.environ.get(SERVE_STORE_GETS, "0") not in ("", "0")
+
+
+def set_serve_get_weight(w: float) -> None:
+    """The run's ``serve_get_weight`` for this process's serving stage."""
+    _GET_WEIGHT[:] = [float(w)]
+
+
+def add_gets(gets) -> None:
+    """`SERVE_STORE_GETS`: Store gets ``(start, end)`` of the rank sharing this
+    process's serving stage's NIC, as the stage learns them."""
+    for stage in list(_SERVING):
+        if getattr(stage, "_gets", None) is not None:
+            for s, e in gets:
+                stage._gets.add(s, e)
 
 
 def notice_stops(rt, end: float, window=None) -> int:
@@ -447,6 +482,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _serve = None  # no stage serves its own writes
     _prequeued = None  # COMPASS_KV_NOTICE_AT_DONE: the window queued at its charge
     _queue_last = False  # COMPASS_KV_SERVE_LAST_WAIT: the last stage queues its forwards
+    _gets = None  # COMPASS_KV_SERVE_STORE_GETS: the rank's Store gets on this stage's NIC
+    _get_w = 0.0
     _jobs: ClassVar[tuple] = ()
     _ended: ClassVar[tuple] = ()  # COMPASS_KV_SERVE_SHARE_NIC: decided, still moving
 
@@ -537,6 +574,18 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             # The last stage's writes wait on its forwards as the others' do,
             # at its own share (the run prices its `ServeModel`).
             self._queue_last = True
+        if self._serve is not None and self.is_producer and serve_store_gets():
+            if not share_nic():
+                raise ValueError(
+                    f"{SERVE_STORE_GETS}=1 shares a stage's NIC with its rank's Store "
+                    "gets, which needs COMPASS_KV_SERVE_SHARE_NIC=1"
+                )
+            if not _GET_WEIGHT:
+                raise ValueError(
+                    f"{SERVE_STORE_GETS}=1 and the run handed no serve_get_weight: "
+                    "the KV link must state it (scripts/compass/fit_serve_get_weight.py)"
+                )
+            self._gets, self._get_w = NicGets(), _GET_WEIGHT[0]
         self._queue = DeviceQueue()  # a serving stage's forwards
         self._jobs: list = []  # a serving stage's (StageServe, pair, transfer id)
         self._ended: list = []  # COMPASS_KV_SERVE_SHARE_NIC: the ends of jobs let go
@@ -1328,10 +1377,19 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             return None
         twins = [_clone(job) for job, *_ in self._jobs]
         if share_nic():
-            settle_shared(twins, until, self._queue, list(self._ended))
+            settle_shared(twins, until, self._queue, list(self._ended), self._gets_extra())
         ends = [t.advance(until, self._queue) for t in twins]
         ends = [e for e in ends if e is not None and e <= until]
         return min(ends, default=None)
+
+    def _gets_extra(self):
+        """`SERVE_STORE_GETS`: what else shares the NIC at an ask, in
+        transfers (the rank's gets in service, weighted); None, unset."""
+        gets = self._gets
+        if gets is None:
+            return None
+        w = self._get_w
+        return lambda e: w * gets.in_service(e)
 
     def _serve_poll_any(self) -> None:
         """A stop of `notice_stops`, on any stage: take the write requests
@@ -1376,7 +1434,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         if shared:
             # Opt-in: the stage's transfers share its NIC (`settle_shared`); a
             # transfer let go once its last call was decided counts until it ends.
-            settle_shared([job for job, *_ in self._jobs], now, self._queue, self._ended)
+            settle_shared([job for job, *_ in self._jobs], now, self._queue, self._ended, self._gets_extra())
         for job, pair, transfer_id, blocks in self._jobs:
             c = job.advance(now, self._queue)
             if c is None:
@@ -1407,6 +1465,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._jobs = left
         if getattr(self, "_nic", None) is not None:
             self._nic.forget_before(now - GET_PD_KEEP_S)
+        if self._gets is not None:
+            self._gets.forget_before(now - GETS_KEEP_S)
         if shared:
             # A later ask comes no earlier than the earliest undecided call, or a
             # write request's arrival, taken within `SERVE_HORIZON_S` of now.

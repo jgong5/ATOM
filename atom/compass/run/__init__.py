@@ -1355,7 +1355,26 @@ def _planned_transfer() -> tuple:
 
     if kv_connector.serve_last_wait():
         models = last_stage_wait(models, machine, scope)
+    if kv_connector.serve_store_gets():
+        kv_connector.set_serve_get_weight(serve_get_weight(machine, scope))
     return models
+
+
+def serve_get_weight(machine, scope) -> float:
+    """``COMPASS_KV_SERVE_STORE_GETS=1`` (item 46): the weight in transfers of
+    a Store get in service on a serving stage's NIC, the link's
+    ``serve_get_weight``; refused when the link states none (written by
+    scripts/compass/fit_serve_get_weight.py from CAL records)."""
+    from atom.compass.kv import connector as kv_connector
+
+    field = f"interconnect.{scope.value}.serve_get_weight"
+    w = machine.values.get(field)
+    if w is None or not 0.0 <= float(w) < math.inf:
+        raise ValueError(
+            f"{kv_connector.SERVE_STORE_GETS}=1 and the KV link states {field} = {w!r}: "
+            "scripts/compass/fit_serve_get_weight.py writes it from CAL records"
+        )
+    return float(w)
 
 
 def last_stage_wait(models: tuple, machine, scope) -> tuple:

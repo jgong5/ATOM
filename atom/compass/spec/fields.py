@@ -206,6 +206,10 @@ FIELDS = (
     # The last stage's share under COMPASS_KV_SERVE_LAST_WAIT=1 (item 46), written
     # only by scripts/compass/fit_serve_last_wait.py from CAL records.
     Field("interconnect.inter_node.serve_device_wait_last", Kind.QUANTITY, required=False),
+    # A Store get's weight in transfers on its stage's NIC under
+    # COMPASS_KV_SERVE_STORE_GETS=1 (item 46), written only by
+    # scripts/compass/fit_serve_get_weight.py from CAL records.
+    Field("interconnect.inter_node.serve_get_weight", Kind.QUANTITY, required=False),
     # The device-to-host copy an lmcache server's stores and loads ride, as a
     # copy reaches it (not a peak); a run with an lmcache server requires it.
     Field(

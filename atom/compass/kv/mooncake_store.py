@@ -947,6 +947,10 @@ class StoreShell:
             self._get_pd = self._stage_terms["load_pd"]
             self._stage_nics = [None] + [NicTransfers() for _ in range(1, pp)]
             self._stage.get_scale = self._get_scale
+        if connector.serve_store_gets():
+            # COMPASS_KV_SERVE_STORE_GETS=1: each load window's get reaches the
+            # serving stage that shares the rank's NIC (`_record_get`).
+            self._stage.on_get = self._record_get
         # COMPASS_STORE_PP_REPORT=1: a later stage's finished loads reach the
         # scheduler as its polls report them (`stage_stream.ReportPath`).
         self._pp_path = None
@@ -955,6 +959,19 @@ class StoreShell:
             self._pp_path = stage_stream.ReportPath(pp, stage_stream.idle_poll_s(kv))
             self._pp_end: dict = {}  # (request, rank) -> its load's end
             self._pp_hold: list = []  # (rank, stage, field, completion, end)
+
+    def _record_get(self, k: int, start: float, end: float) -> None:
+        """``COMPASS_KV_SERVE_STORE_GETS=1``: rank `k`'s load window get
+        ``[start, end]``, to the serving stage on its NIC: the head's own at
+        once, a later stage's with the next Store metadata the head sends it
+        (`stage_stream.gets_out`)."""
+        from atom.compass.kv import connector
+
+        stage = k // self._per_stage
+        if stage == 0:
+            connector.add_gets([(start, end)])
+        else:
+            stage_stream.gets_out(stage, start, end)
 
     def _get_scale(self, k: int, t: float, ov: bool) -> float:
         """``COMPASS_STORE_GET_PD=1``: rank `k`'s get factor at `t`

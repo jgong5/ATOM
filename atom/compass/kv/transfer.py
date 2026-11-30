@@ -386,7 +386,33 @@ class StageServe:
             self.done = max(w[0] for w in self.writes)
 
 
-def settle_shared(jobs, now: float, queue: DeviceQueue, ended=()) -> None:
+class NicGets:
+    """``COMPASS_KV_SERVE_STORE_GETS=1`` (item 46, #3720): the Store gets of the
+    rank that shares a prefill stage's NIC, each ``(start, end)`` of a load
+    window's get, as the Store's head decided them and the stage learned them
+    (the head's own stage from its shell, a later stage from the Store metadata
+    the head sends it, `stage_stream`). `in_service(t)` counts those with
+    ``start <= t < end``: on MiniMax-M3.1's CAL a P->D call moves 25-50 % slower
+    with one or more of its rank's gets in flight on the NIC at equal P->D load
+    (the mirror of item 50's `NicTransfers` term), which `settle_shared` prices
+    as a share of the NIC (`extra`)."""
+
+    def __init__(self) -> None:
+        self._g: list = []
+
+    def add(self, start: float, end: float) -> None:
+        if end > start:
+            self._g.append((start, end))
+
+    def in_service(self, t: float) -> int:
+        return sum(1 for s, e in self._g if s <= t < e)
+
+    def forget_before(self, t: float) -> None:
+        """Drop the gets ended before `t`."""
+        self._g = [g for g in self._g if g[1] >= t]
+
+
+def settle_shared(jobs, now: float, queue: DeviceQueue, ended=(), extra=None) -> None:
     """``COMPASS_KV_SERVE_SHARE_NIC=1``: decide every call asked by `now` of
     one stage's transfers `jobs` (`StageServe`), in ask order across them, each
     moving its bytes at the call rate over ``n``, the transfers in flight on the
@@ -394,13 +420,21 @@ def settle_shared(jobs, now: float, queue: DeviceQueue, ended=()) -> None:
     already decided and let go whose ends are `ended`. A NIC moves what one
     transfer's writes do at the call rate, split evenly among the transfers on
     it; a transfer alone moves as `StageServe.advance` prices it. The calls
-    decided before are not revisited, as a call's time is fixed once asked."""
+    decided before are not revisited, as a call's time is fixed once asked.
+    `extra(e)`, given (``COMPASS_KV_SERVE_STORE_GETS=1``), is what else shares
+    the NIC at the ask, in transfers: the call's share is then over ``n`` plus
+    it."""
     heap = [(job.next_ask(), i) for i, job in enumerate(jobs) if job.done is None]
     heapq.heapify(heap)
     while heap and heap[0][0] <= now:
         e, i = heapq.heappop(heap)
         n = sum(1 for j in jobs if j.a <= e and (j.done is None or j.done > e))
         n += sum(1 for c in ended if c > e)
+        if extra is not None:
+            jobs[i].step(queue, 1.0 / max(1.0, n + extra(e)))
+            if jobs[i].done is None:
+                heapq.heappush(heap, (jobs[i].next_ask(), i))
+            continue
         jobs[i].step(queue, 1.0 / max(1, n))
         if jobs[i].done is None:
             heapq.heappush(heap, (jobs[i].next_ask(), i))

@@ -102,6 +102,7 @@ NETWORK = (
     "interconnect.inter_node.serve_stagger_s",
     "interconnect.inter_node.serve_device_wait",
     "interconnect.inter_node.serve_device_wait_last",
+    "interconnect.inter_node.serve_get_weight",
 )
 
 

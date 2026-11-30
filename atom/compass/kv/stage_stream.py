@@ -391,6 +391,10 @@ class StreamCopies:
         # get starts with the rank, the time and whether another load of the
         # rank is in service (`StoreShell._get_scale`); None: the floor alone.
         self.get_scale = None
+        # COMPASS_KV_SERVE_STORE_GETS=1: called with each load window's get as
+        # it is decided, its rank, start and end (`StoreShell._record_get`);
+        # None: nothing is called.
+        self.on_get = None
 
     def __bool__(self) -> bool:
         return bool(self._events) or any(self._queues.values())
@@ -426,6 +430,8 @@ class StreamCopies:
             if copy.gets is None:
                 copy.gets = []
             copy.gets.append(m)
+        if self.on_get is not None and copy.kind == "load":
+            self.on_get(copy.rank, t, t + copy.steps[i][0])
         heapq.heappush(self._events, (t + copy.steps[i][0], next(self._order), copy, i))
 
     def _end(self, copy: Copy, t: float) -> None:
@@ -504,6 +510,27 @@ _NOTES: collections.deque = collections.deque()
 _HELD: list = []  # ATOM's own kv_status messages a `drain` read first
 _READ = None  # the head transport's own recv_kv_status
 _SENT: list = []  # COMPASS_STORE_PP_REPORT=1: the head's sends, (t, requests, seq)
+#: COMPASS_KV_SERVE_STORE_GETS=1: the later stages' rank gets the head decided
+#: and has not yet sent, by stage (`gets_out`, `_install_head`).
+_GETS_OUT: dict = {}
+
+
+def gets_out(stage: int, start: float, end: float) -> None:
+    """``COMPASS_KV_SERVE_STORE_GETS=1``: a get of the rank on later stage
+    `stage`'s NIC, to ride the next Store metadata the head sends."""
+    _GETS_OUT.setdefault(stage, []).append((start, end))
+
+
+def _gets_of(meta) -> dict | None:
+    """The gets the head attached to `meta` (``compass_gets``), which may hold
+    them among a composite's (``metas``)."""
+    gets = getattr(meta, "compass_gets", None)
+    if gets is not None:
+        return gets
+    for sub in getattr(meta, "metas", None) or ():
+        if (gets := _gets_of(sub)) is not None:
+            return gets
+    return None
 
 
 def _seq_of(meta) -> int | None:
@@ -550,6 +577,22 @@ def _install_head(transport) -> None:
             return send(batch)
 
         transport.send_metadata = send_metadata
+    from atom.compass.kv import connector
+
+    if connector.serve_store_gets():
+        inner_send = transport.send_metadata
+
+        def send_metadata_gets(batch):
+            # COMPASS_KV_SERVE_STORE_GETS=1: the later stages' rank gets decided
+            # since the last send ride this metadata (as compass_stage_seq does);
+            # with no metadata object they wait for the next send.
+            meta = getattr(batch, "connector_meta_output", None)
+            if meta is not None and _GETS_OUT:
+                meta.compass_gets = {k: list(v) for k, v in _GETS_OUT.items()}
+                _GETS_OUT.clear()
+            return inner_send(batch)
+
+        transport.send_metadata = send_metadata_gets
 
     def recv_kv_status(timeout_ms: int = 0):
         got, _HELD[:] = list(_HELD), []
@@ -599,7 +642,17 @@ def _install_stage(engine, transport) -> None:
     def send(note: StageNote) -> None:
         transport._kv_status_send.send(pickle.dumps((rank, note)), copy=False)
 
+    from atom.compass.kv import connector
+
+    gets_on = connector.serve_store_gets()
+
     def call_func(func_name, *args, **kwargs):
+        if gets_on and func_name == "process_kvconnector_output" and args:
+            # COMPASS_KV_SERVE_STORE_GETS=1: this stage's rank's gets, known
+            # from the metadata the head sent with them.
+            gets = _gets_of(args[0])
+            if gets and gets.get(rank):
+                connector.add_gets(gets[rank])
         if func_name == "process_kvconnector_output" and args:
             seq, t = _seq_of(args[0]), rt.read_clock()
             out = inner(func_name, *args, **kwargs)
