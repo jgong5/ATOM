@@ -47,6 +47,21 @@ progress`` (`PPKVAggregator`), and a load is done once every stage has. The
 head also notes each metadata it sends (`_install_head`), so it knows when a
 later stage cannot have woken.
 
+``COMPASS_STORE_GET_PD=1`` (opt-in, `GET_PD_ENV`, with this switch; unset,
+nothing changes): a load's get of each window is priced at its floor times
+``(1 + ov x OV + n x min(N, cap)) / norm[k]``, read where the window's get
+starts: ``OV`` 1 when another load of the rank is in service, ``N`` the P->D
+transfers in service on the NIC its stage shares with the rank
+(`transfer.NicTransfers`: the head's own stage from its connector, a later
+stage's from its notes, `StageNote.pd`). The entry states the coefficients
+(``load_pd``: ``ov``, ``n``, ``cap``, ``norm``), fitted on the CAL alone: on
+MiniMax-M3.1's cal2 c64/c120 (item 22's load replay), caladd1 xf and caladd3 lb
+(#3720, item 50) a real get's time per chunk grows with the P->D transfers in
+flight on its stage's NIC and with the rank's other load worker (LOSO held-out
+MAE 46 vs 64 ms a load, better on all four segments); ``norm[k]`` is the rank's
+mean multiplier over those CAL loads, so ``load[k]``'s per-chunk floor keeps its
+CAL mean.
+
 Importing this module loads no third-party package.
 """
 
@@ -67,6 +82,24 @@ ENV = "COMPASS_STORE_STAGE_STREAM"
 FIELD = "stage_stream"
 #: The field's per-rank laws and their lengths.
 LAWS = {"load": 3, "save": 4}
+#: ``COMPASS_STORE_GET_PD=1`` (opt-in, with `ENV`): a load's get priced under
+#: the P->D transfers on its stage's NIC (`get_multiplier`); the entry states
+#: ``load_pd``.
+GET_PD_ENV = "COMPASS_STORE_GET_PD"
+
+
+def get_pd_enabled() -> bool:
+    """Whether ``COMPASS_STORE_GET_PD=1`` is set in this process."""
+    return os.environ.get(GET_PD_ENV, "0") == "1"
+
+
+def get_multiplier(load_pd: dict, k: int, ov: int, n: int) -> float:
+    """``(1 + ov x OV + n x min(N, cap)) / norm[k]``: rank `k`'s get floor's
+    factor with another load of the rank in service (`ov` 1) and `n` P->D
+    transfers in service on its stage's NIC."""
+    return (1.0 + load_pd["ov"] * (1 if ov else 0) + load_pd["n"] * min(n, load_pd["cap"])) / load_pd["norm"][k]
+
+
 #: The seconds a step is decided after its time, so every stage's note of a
 #: forward launched by then has arrived (the channel's lookahead is 57 us on
 #: the line's runs).
@@ -190,6 +223,9 @@ class StageNote:
     t: float
     seq: int | None = None
     window: tuple | None = None
+    #: ``COMPASS_STORE_GET_PD=1``: the stage's P->D transfer changes since its
+    #: last note (`connector.drain_pd_delta`); None otherwise.
+    pd: tuple | None = None
 
 
 class StageTimeline:
@@ -280,6 +316,22 @@ def check_terms(entry: dict) -> dict:
         and all(isinstance(v, (int, float)) and 0.0 <= v <= 1.0 for v in share.values())
     ):
         raise ValueError(f"{FIELD}.share is {share!r}, not a load and a save share in [0, 1]")
+    if get_pd_enabled():
+        pd = terms.get("load_pd")
+        if not (
+            isinstance(pd, dict)
+            and all(isinstance(pd.get(c), (int, float)) and 0.0 <= pd[c] < math.inf for c in ("ov", "n"))
+            and isinstance(pd.get("cap"), int)
+            and pd["cap"] > 0
+            and isinstance(pd.get("norm"), list)
+            and len(pd["norm"]) == world
+            and all(isinstance(v, (int, float)) and v > 0 for v in pd["norm"])
+        ):
+            raise ValueError(
+                f"{GET_PD_ENV}=1 prices a load's get under the P->D transfers on its "
+                f"stage's NIC, and {FIELD}.load_pd is {pd!r}, not ov and n >= 0, a "
+                f"positive cap and {world} positive norms"
+            )
     return terms
 
 
@@ -301,6 +353,8 @@ class Copy:
     end: float | None = None
     waited: float = 0.0  # on the stream
     slot: int = 0
+    #: ``COMPASS_STORE_GET_PD=1``: each window's get factor (`get_multiplier`).
+    gets: list | None = None
 
 
 class StreamCopies:
@@ -333,6 +387,10 @@ class StreamCopies:
         # (`StoreShell._stage_started`, COMPASS_STORE_PAST_LEASE_GET=1); None:
         # nothing is called.
         self.on_start = None
+        # COMPASS_STORE_GET_PD=1: a load window's get factor, called as its
+        # get starts with the rank, the time and whether another load of the
+        # rank is in service (`StoreShell._get_scale`); None: the floor alone.
+        self.get_scale = None
 
     def __bool__(self) -> bool:
         return bool(self._events) or any(self._queues.values())
@@ -358,7 +416,16 @@ class StreamCopies:
 
     def _push(self, copy: Copy, i: int, t: float) -> None:
         """Step `i` of `copy`, starting at `t`: decided at its kernel's
-        enqueue, ``pre`` later."""
+        enqueue, ``pre`` later (a load's ``pre``, its window's get, times
+        `get_scale` under ``COMPASS_STORE_GET_PD=1``)."""
+        if self.get_scale is not None and copy.kind == "load":
+            pre, kernel, post = copy.steps[i]
+            ov = sum(self._busy[(copy.rank, "load")]) > 1
+            m = self.get_scale(copy.rank, t, ov)
+            copy.steps[i] = (pre * m, kernel, post)
+            if copy.gets is None:
+                copy.gets = []
+            copy.gets.append(m)
         heapq.heappush(self._events, (t + copy.steps[i][0], next(self._order), copy, i))
 
     def _end(self, copy: Copy, t: float) -> None:
@@ -543,7 +610,12 @@ def _install_stage(engine, transport) -> None:
         if func_name == "forward":
             window = getattr(out, "device_window", None)
             if window is not None:
-                send(StageNote(rank, rt.read_clock(), window=tuple(window)))
+                pd = None
+                if get_pd_enabled():
+                    from atom.compass.kv import connector
+
+                    pd = tuple(connector.drain_pd_delta()) or None
+                send(StageNote(rank, rt.read_clock(), window=tuple(window), pd=pd))
         return out
 
     mgr.call_func = call_func

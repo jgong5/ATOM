@@ -938,6 +938,15 @@ class StoreShell:
         self._stage_seq = itertools.count()
         self._stage_pending: dict = {}  # seq -> {stage: [(rank, kind, req)]}
         connector.DEVICE_WATCHERS.add(self)
+        # COMPASS_STORE_GET_PD=1: each later stage's NIC transfers from its
+        # notes; the head's own stage's from its connector (`_get_scale`).
+        self._get_pd = None
+        if stage_stream.get_pd_enabled():
+            from atom.compass.kv.transfer import NicTransfers
+
+            self._get_pd = self._stage_terms["load_pd"]
+            self._stage_nics = [None] + [NicTransfers() for _ in range(1, pp)]
+            self._stage.get_scale = self._get_scale
         # COMPASS_STORE_PP_REPORT=1: a later stage's finished loads reach the
         # scheduler as its polls report them (`stage_stream.ReportPath`).
         self._pp_path = None
@@ -946,6 +955,17 @@ class StoreShell:
             self._pp_path = stage_stream.ReportPath(pp, stage_stream.idle_poll_s(kv))
             self._pp_end: dict = {}  # (request, rank) -> its load's end
             self._pp_hold: list = []  # (rank, stage, field, completion, end)
+
+    def _get_scale(self, k: int, t: float, ov: bool) -> float:
+        """``COMPASS_STORE_GET_PD=1``: rank `k`'s get factor at `t`
+        (`stage_stream.get_multiplier`), the P->D transfers in service at `t`
+        on its stage's NIC as the head knows them."""
+        from atom.compass.kv import connector
+
+        stage = k // self._per_stage
+        nic = connector.nic_transfers() if stage == 0 else self._stage_nics[stage]
+        n = nic.in_service(t) if nic is not None else 0
+        return stage_stream.get_multiplier(self._get_pd, k, ov, n)
 
     def _stage_meta(self, meta) -> None:
         """Number `meta` when it holds Store work; queue the head stage's
@@ -1027,6 +1047,8 @@ class StoreShell:
                     f"a note from pipeline stage {note.pp_rank}, of {len(self._timelines)}"
                 )
             timeline = self._timelines[note.pp_rank]
+            if self._get_pd is not None and getattr(note, "pd", None):
+                self._stage_nics[note.pp_rank].apply(note.pd)
             if note.window is not None:
                 timeline.add(*note.window)
                 if path is not None:
@@ -1042,6 +1064,9 @@ class StoreShell:
         self._stage.advance(now - stage_stream.NOTE_MARGIN_S)
         for timeline in self._timelines:
             timeline.forget_before(now - 600.0)
+        if self._get_pd is not None:
+            for nic in self._stage_nics[1:]:
+                nic.forget_before(now - 600.0)
         for copy in self._stage.done():
             self._stage_finish(copy)
 
@@ -1068,6 +1093,14 @@ class StoreShell:
             copy.waited,
             k,
         )
+        if copy.gets:  # COMPASS_STORE_GET_PD=1
+            logger.info(
+                "compass: %s load of %s, rank %d: get factors %s",
+                ENTRY,
+                req.req_id,
+                k,
+                " ".join(f"{m:.3f}" for m in copy.gets),
+            )
         first, end = self._chunks(copy.kind, req)
         if copy.kind == "save":
             if end > first:

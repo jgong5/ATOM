@@ -120,6 +120,7 @@ from atom.compass.kv.transfer import (
     ChunkedSend,
     DeviceQueue,
     Link,
+    NicTransfers,
     SharedNic,
     StageServe,
     TransferModel,
@@ -200,10 +201,44 @@ def launch_pd_on() -> bool:
 DEVICE_CONTEND_PD = "COMPASS_DEVICE_CONTEND_PD"
 
 
+def get_pd_on() -> bool:
+    """``COMPASS_STORE_GET_PD=1`` (`atom.compass.kv.stage_stream.GET_PD_ENV`):
+    each serving stage keeps its NIC's transfers (`transfer.NicTransfers`) and
+    hands their changes to the Store's head (`drain_pd_delta`)."""
+    return os.environ.get("COMPASS_STORE_GET_PD", "0") == "1"
+
+
+def nic_transfers():
+    """``COMPASS_STORE_GET_PD=1``: this process's serving stage's
+    `transfer.NicTransfers`, or None (none serving, or the switch off)."""
+    for stage in list(_SERVING):
+        if getattr(stage, "_nic", None) is not None:
+            return stage._nic
+    return None
+
+
+def drain_pd_delta() -> list:
+    """``COMPASS_STORE_GET_PD=1``: this process's serving stages' transfer
+    changes since the last call, each ``(transfer id, a, end or None, bytes)``."""
+    out = []
+    for stage in list(_SERVING):
+        delta = getattr(stage, "_pd_delta", None)
+        if delta:
+            out.extend(delta)
+            delta.clear()
+    return out
+
+
 def pd_calls_on() -> bool:
     """`HOST_LAUNCH_PD` or `DEVICE_CONTEND_PD` set to anything but 0: the
     calls are logged and handed to each forward."""
     return launch_pd_on() or os.environ.get(DEVICE_CONTEND_PD, "0") not in ("", "0")
+
+
+#: ``COMPASS_STORE_GET_PD=1``: how long a serving stage keeps an ended
+#: transfer (`transfer.NicTransfers.forget_before`), past any get the Store's
+#: head decides behind it.
+GET_PD_KEEP_S = 600.0
 
 
 #: How far past a forward's call `pd_calls` takes the calls asked and not yet
@@ -407,6 +442,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._jobs: list = []  # a serving stage's (StageServe, pair, transfer id)
         self._ended: list = []  # COMPASS_KV_SERVE_SHARE_NIC: the ends of jobs let go
         self._calls: list = []  # COMPASS_HOST_LAUNCH_PD: the decided calls' RDMA spans
+        # COMPASS_STORE_GET_PD=1: the stage NIC's transfers and their changes.
+        self._nic = NicTransfers() if get_pd_on() else None
+        self._pd_delta: list = []
         if self._serve is not None and self._chunked:
             raise ValueError(
                 "the link states a stage's serving and this producer runs a "
@@ -1174,6 +1212,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         job = StageServe(self._serve, a, nbytes)
         if pd_calls_on():
             job.log = self._calls
+        if self._nic is not None:
+            self._nic.taken(transfer_id, a, nbytes)
+            self._pd_delta.append((transfer_id, a, None, nbytes))
         self._jobs.append((job, pair, transfer_id, blocks))
         self._serve_settle(self._rt.now)
 
@@ -1208,6 +1249,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 continue
             if shared:
                 self._ended.append(c)
+            if self._nic is not None:
+                self._nic.ended(transfer_id, c)
+                self._pd_delta.append((transfer_id, job.a, c, 0.0))
             sock = self._done_socks.get(pair)
             if sock is None:
                 raise UnboundSeam(
@@ -1226,6 +1270,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 c,
             )
         self._jobs = left
+        if self._nic is not None:
+            self._nic.forget_before(now - GET_PD_KEEP_S)
         if shared:
             # A later ask comes no earlier than the earliest undecided call, or a
             # write request's arrival, taken within `SERVE_HORIZON_S` of now.
