@@ -1115,6 +1115,124 @@ def server_keep_alive(argv=None) -> float:
     return out
 
 
+#: ``auto``: a point simulated on its own starts with the router pool to its
+#: prefill instance in the state its record's earlier traffic left it
+#: (`router_pool_seed`: every client request of the record's segments sent
+#: before the point's first send, replayed through `RouterPool`'s rule), the
+#: record and point named by `ROUTER_POOL_SEED_RECORD_ENV` and
+#: `ROUTER_POOL_SEED_POINT_ENV`; workload history from the record itself, as a
+#: warm cache would be. It seeds the HTTP channel's pool (``COMPASS_ROUTER_POOL=1``'s,
+#: else the uvloop intake's own) at its first request; a relayed channel's pool
+#: is not seeded. Unset, empty or ``0``: an empty pool, as before. For a 1P
+#: record's points that do not simulate the traffic before them themselves.
+ROUTER_POOL_SEED_ENV = "COMPASS_ROUTER_POOL_SEED"
+ROUTER_POOL_SEED_RECORD_ENV = "COMPASS_ROUTER_POOL_SEED_RECORD"
+ROUTER_POOL_SEED_POINT_ENV = "COMPASS_ROUTER_POOL_SEED_POINT"
+
+
+def router_pool_seed_spec() -> tuple[str, str] | None:
+    """``(record dir, point)`` under ``COMPASS_ROUTER_POOL_SEED=auto``, None when
+    it is unset, empty or ``0``; refused for another value or without both."""
+    value = os.environ.get(ROUTER_POOL_SEED_ENV) or "0"
+    if value == "0":
+        return None
+    if value != "auto":
+        raise ValueError(f"{ROUTER_POOL_SEED_ENV}={value!r}; it takes 0 or auto")
+    record = os.environ.get(ROUTER_POOL_SEED_RECORD_ENV) or ""
+    point = os.environ.get(ROUTER_POOL_SEED_POINT_ENV) or ""
+    if not record or not point:
+        raise ValueError(
+            f"{ROUTER_POOL_SEED_ENV}=auto needs {ROUTER_POOL_SEED_RECORD_ENV} and {ROUTER_POOL_SEED_POINT_ENV}"
+        )
+    return record, point
+
+
+def _record_requests(art) -> list[tuple[int, int]]:
+    """``(send ns, first token ns)`` of every request in one segment's client
+    export `art` (``profile_export_raw.jsonl[.gz]`` for the send on the client's
+    monotonic clock, ``profile_export.jsonl`` for the time to first token; a
+    request with none is busy to its end)."""
+    import gzip
+    from pathlib import Path
+
+    art = Path(art)
+    ttft = {}
+    for line in open(art / "profile_export.jsonl"):
+        x = json.loads(line)
+        m = x["metadata"]
+        ttft[m["conversation_id"], m["turn_index"], m.get("benchmark_phase")] = (
+            x.get("metrics", {}).get("time_to_first_token") or {}
+        ).get("value")
+    raw = art / "profile_export_raw.jsonl.gz"
+    opener = (lambda: gzip.open(raw, "rt")) if raw.exists() else (lambda: open(art / "profile_export_raw.jsonl"))
+    out = []
+    with opener() as f:
+        for line in f:
+            x = json.loads(line)
+            m = x["metadata"]
+            t = ttft.get((m["conversation_id"], m["turn_index"], m.get("benchmark_phase")))
+            dur = t * 1e6 if t else (m["request_end_ns"] - m["request_start_ns"])
+            out.append((x["start_perf_ns"], x["start_perf_ns"] + int(dur)))
+    return out
+
+
+def router_pool_seed(
+    record, point: str, idle_s: float = 50.0, max_idle: int = 500
+) -> list[tuple[float, int]]:
+    """The idle connections the router's pool to a 1P record's prefill instance
+    held at segment `point`'s first send, replaying every client request of the
+    record's segments (each a directory with ``artifacts/profile_export_raw.
+    jsonl[.gz]``) sent before it, in send order, by `RouterPool`'s rule: a
+    request takes the connection idled most recently that has been idle no
+    longer than `idle_s` (atomesh's 50 s; the served server never closes one),
+    else a new one; a connection is busy from the request's send to its first
+    token (an upper bound of prefill's answer, M3.1 item 52's replay) and goes
+    back idle then unless `max_idle` are idle. Returns ``(idle since, relative
+    to that first send, s, <= 0; connection)``, most recent last, connections
+    numbered -1, -2, ... in connect order."""
+    from pathlib import Path
+
+    reqs, first = [], None
+    for art in sorted(Path(record).glob("*/artifacts")):
+        if not any((art / n).exists() for n in ("profile_export_raw.jsonl.gz", "profile_export_raw.jsonl")):
+            continue
+        got = _record_requests(art)
+        if art.parent.name == point and got:
+            first = min(s for s, _ in got)
+        reqs += got
+    if first is None:
+        raise ValueError(f"router pool seed: no segment {point!r} with client exports under {record}")
+    reqs.sort()
+    idle: list[tuple[float, int]] = []
+    busy: list[tuple[float, int]] = []
+    opened = 0
+
+    def release(upto: float) -> None:
+        while busy and busy[0][0] <= upto:
+            end, conn = heapq.heappop(busy)
+            if len(idle) < max_idle:
+                bisect.insort(idle, (end, conn))
+
+    for start, end in reqs:
+        if start >= first:
+            break
+        t = start / 1e9
+        release(t)
+        conn = None
+        while idle:
+            since, c = idle.pop()
+            if t - since <= idle_s:
+                conn = c
+                break
+        if conn is None:
+            opened += 1
+            conn = -opened
+        heapq.heappush(busy, (end / 1e9, conn))
+    t0 = first / 1e9
+    release(t0)
+    return [(since - t0, conn) for since, conn in idle if t0 - since <= idle_s]
+
+
 class RouterPool:
     """The connection pool atomesh's HTTP client keeps to one worker (reqwest
     0.12 over hyper-util 0.1.21's legacy client), on the LP clock.
@@ -1149,6 +1267,11 @@ class RouterPool:
         """Connection `conn`'s response was read at `t`."""
         if len(self.idle) < self.max_idle:
             self.idle.append((t, conn))
+
+    def seed(self, entries, t0: float) -> None:
+        """Add the idle connections `entries`, ``(idle since relative to t0,
+        connection)`` (`router_pool_seed`), as idle at LP time `t0` + each."""
+        self.idle = sorted([(t0 + rel, conn) for rel, conn in entries] + self.idle)
 
     def apply(self, gives, takes) -> dict:
         """Apply releases `gives`, ``(t, seq, conn)``, and requests `takes`,
@@ -1544,6 +1667,9 @@ class HttpChannel:
         # not yet given a connection ((channel, seq) -> (arrival, body read)),
         # the releases not yet applied ((t, seq, conn)) and each one's mark.
         self.pool = RouterPool(min(ROUTER_POOL_IDLE_S, server_keep_alive())) if router_pool() else None
+        # COMPASS_ROUTER_POOL_SEED=auto: the record's pool state at this point's
+        # first send, applied to this channel's pool at its first HTTP request.
+        self.seed_spec, self.seed_done = router_pool_seed_spec(), False
         self.pool_takes: dict[tuple[str, int], tuple] = {}
         self.pool_gives: list[tuple[float, int, int]] = []
         self.pool_marks: dict[tuple[str, int], tuple[bool, int]] = {}
@@ -1606,6 +1732,8 @@ class HttpChannel:
                 if self._take_pool not in loop.accepts:
                     loop.accepts.append(self._take_pool)
                 self.pool_takes[ch, seq] = (arrival, reading)
+                if relay_in is not None:
+                    self.seed_done = True  # a relayed channel's pool is not seeded
             uv = self.uvloop and relay_in is None
             try:
                 await wake
@@ -1721,6 +1849,7 @@ class HttpChannel:
             takes.append((arrival, key[1], key))
         if not takes:
             return
+        self._seed(self.pool, min(t for t, _, _ in takes))
         marks = self.pool.apply(self.pool_gives, takes)
         self.pool_gives = []
         for arrival, seq, key in sorted(takes, key=lambda x: x[:2]):
@@ -1744,8 +1873,28 @@ class HttpChannel:
         if self.pool is not None:
             mark = self.pool_marks.get(key)
             return True if mark is None else mark[0]
+        self._seed(self.uv_pool, arrival)
         new, self.uv_conns[key] = self.uv_pool.take(arrival)
         return new
+
+    def _seed(self, pool: RouterPool, t0: float) -> None:
+        """``COMPASS_ROUTER_POOL_SEED=auto``: once, at this HTTP channel's first
+        request (LP time `t0`), give `pool` the idle connections its record's
+        traffic before the point left (`router_pool_seed`), and log them."""
+        if getattr(self, "seed_spec", None) is None or self.seed_done:
+            return  # (a channel built without __init__, as a test's, has none)
+        self.seed_done = True
+        record, point = self.seed_spec
+        entries = router_pool_seed(record, point, pool.idle_s, pool.max_idle)
+        pool.seed(entries, t0)
+        ages = sorted(-rel for rel, _ in entries)
+        logger.info(
+            "router pool seed %s of %s: %d idle connections%s",
+            point,
+            record,
+            len(entries),
+            f", idle {ages[0]:.1f}-{ages[-1]:.1f} s" if ages else "",
+        )
 
     def _uv_charge(self, loop, arrival: float, nbytes: int, read: UvRead, n: int) -> None:
         """`UvRead.charge` under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: one read of
