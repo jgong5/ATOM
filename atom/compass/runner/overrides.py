@@ -570,6 +570,7 @@ class HostDeviceRecurrence:
         launch_pd=None,
         contend_pd=None,
         launch_pa=None,
+        ipc_sync=False,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
         # `DEVICE_CONTEND_ENV`: the device term, None as before; `contend`, the
@@ -580,6 +581,11 @@ class HostDeviceRecurrence:
         # in flight the last forward's launch priced, None where it priced none.
         self.launch_pd = None if launch_pd is None else launch_pd_entry(launch_pd)
         self.pd_calls = None
+        # `pp_send.EVENT_SYNC`: price a forward's interprocess-event synchronize
+        # (`compass_ipc_sync`); `ipc_synced`, where the last forward made one and
+        # was priced so, None where it made none.
+        self.ipc_sync = bool(ipc_sync)
+        self.ipc_synced = None
         # `LAUNCH_PA_ENV`: the launch-share term, None as before; `pd_share`, the
         # share of the last forward's base window its launch priced, None where
         # it priced none.
@@ -723,11 +729,19 @@ class HostDeviceRecurrence:
         # for no output (`_exit`).
         output = batch.produces_output() and not (dummy and self.last)
         launch_end = max(prepared, meta - self.segments[PP_RECV_SEGMENT]) + launch
+        start = launch_end - launch  # the launch's start, as the window states it
         release = getattr(batch, "compass_pp_release", -math.inf)
         queued_end = self.ends[-1] + getattr(batch, "compass_queued_s", 0.0)
         if self.contend_pd is not None:
             device_s += self._contend_pd(batch, max(queued_end, host, release))
         self.target_end = max(queued_end, host, release) + device_s
+        # `pp_send.EVENT_SYNC`: a launch in which the stage makes an interprocess
+        # event ends no earlier than its target's device end (ATOM's host waits
+        # there for the device to run all it queued, its own forward included);
+        # one that makes it after its launch leaves no earlier than it (`_exit`).
+        self.ipc_synced = getattr(batch, "compass_ipc_sync", None) if self.ipc_sync else None
+        if self.ipc_synced == "launch":
+            launch_end = max(launch_end, self.target_end)
         self._held = now, launch_end, output, post
         if not draft_s:
             end = max(self.target_end, launch_end)
@@ -737,7 +751,7 @@ class HostDeviceRecurrence:
         # Its launch, over which the host enqueues its work, and its device's
         # run: what a stage serving its KV writes queues their gathers behind
         # (`kv.transfer.DeviceQueue`).
-        self.window = (launch_end - launch, launch_end, self.target_end - device_s, end)
+        self.window = (start, launch_end, self.target_end - device_s, end)
         return end
 
     def _launch_pd(self, batch: Any, kind: str, prepared: float) -> int | None:
@@ -900,6 +914,8 @@ class HostDeviceRecurrence:
         """
         _, launch_end, output, post = self._held
         released = launch_end
+        if self.ipc_synced == "exit":
+            released = max(released, target_end)
         if self.sync:
             released = max(launch_end, end)
         elif output and self.last is None:
@@ -2893,6 +2909,8 @@ def _group_step_seconds(
         **({"queue": batch.compass_queue} if hasattr(batch, "compass_queue") else {}),
         # The P->D calls in flight its launch priced (`LAUNCH_PD_ENV`).
         **({"pd_calls": host.pd_calls} if getattr(host, "pd_calls", None) is not None else {}),
+        # Where it made an interprocess event, priced (`pp_send.EVENT_SYNC`).
+        **({"ipc_sync": host.ipc_synced} if getattr(host, "ipc_synced", None) else {}),
         # The share of its launch's base window P->D calls covered (`LAUNCH_PA_ENV`).
         **({"pd_share": host.pd_share} if getattr(host, "pd_share", None) is not None else {}),
         # The P->D calls in flight at its device start and the seconds the
