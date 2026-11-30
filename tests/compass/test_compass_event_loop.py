@@ -1496,9 +1496,11 @@ def test_a_station_lock_is_held_inside_its_sections_only():
 
 
 def _readdone_loop(held, starved):
-    """`_turns_loop` with the loop's `starved` flag set."""
+    """`_turns_loop` with the loop's `starved` flag set, and held back by 10 ms
+    (starved) or none."""
     fake = _turns_loop(held)
     fake.starved = starved
+    fake.starved_s = 10e-3 if starved else 0.0
     return fake
 
 
@@ -1520,6 +1522,29 @@ def test_readdone_order_takes_the_first_sent_only_while_the_loop_is_starved(
     # only a loop the lock starved takes the first sent.
     monkeypatch.setenv(INTAKE_ORDER_ENV, "lock_readdone")
     fake = _readdone_loop(held, starved)
+    assert [CompassEventLoop.next_turn(fake)[1] for _ in range(4)] == want
+
+
+@pytest.mark.parametrize(
+    "held_s, interval, want",
+    [
+        (4e-3, 5e-3, ["a", "b", "c", "cancel"]),
+        (6e-3, 5e-3, ["b", "c", "a", "cancel"]),
+        (4e-3, 2e-3, ["b", "c", "a", "cancel"]),
+    ],
+    ids=["4 ms under a 5 ms interval", "6 ms over 5 ms", "4 ms over 2 ms"],
+)
+def test_readdone_starved_means_held_back_past_the_switch_interval(
+    monkeypatch, held_s, interval, want
+):
+    # A lock that held the last intake charge back by less than the
+    # interpreter's switch interval is a hand-off, not starvation: body order.
+    import sys as _sys
+
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "lock_readdone")
+    monkeypatch.setattr(_sys, "getswitchinterval", lambda: interval)
+    fake = _readdone_loop(False, True)
+    fake.starved_s = held_s
     assert [CompassEventLoop.next_turn(fake)[1] for _ in range(4)] == want
 
 

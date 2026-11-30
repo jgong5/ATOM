@@ -571,8 +571,10 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # until it is counted handled, so the app gets them in that order.
         self.turns: list[tuple[tuple, asyncio.Future]] = []
         # Whether the interpreter lock held back the last intake charged on
-        # this loop (`HttpChannel`, under COMPASS_HTTP_INTAKE_ORDER=lock).
+        # this loop (`HttpChannel`, under COMPASS_HTTP_INTAKE_ORDER=lock), and
+        # by how long (``lock_readdone`` reads it).
         self.starved = False
+        self.starved_s = 0.0
         # Hooks that say when released requests' bodies are in (`hand_over`).
         self.accepts: list = []
         self.giving: asyncio.Task | None = None
@@ -790,14 +792,20 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         station's interpreter lock is held at this instant
         (`Station.held_at`), the first as sent, by ``(arrival, seq)``, of those
         not ordered after every other (a cancel's). Under ``lock_readdone``, the
-        first as sent only while the loop is starved (`starved`: the lock held
-        its last intake charge back), and the first in order otherwise, a lock
-        a tokenizer section holds at this instant included."""
+        first as sent only while the loop is starved: the lock held its last
+        intake charge back by more than the interpreter's switch interval
+        (`starved_s` against ``sys.getswitchinterval()``, CPython's 5 ms by
+        default: a thread that wants the lock gets it within one interval of
+        one holder, so a longer wait means a queue of holders ahead of it);
+        the first in order otherwise, a lock a tokenizer section holds at this
+        instant included."""
         station = self.executor.station
         order = intake_order()
         if order == "lock_readdone":
             as_sent = (
-                station is not None and station.gil and getattr(self, "starved", False)
+                station is not None
+                and station.gil
+                and getattr(self, "starved_s", 0.0) > sys.getswitchinterval()
             )
         else:
             as_sent = (
@@ -939,8 +947,9 @@ GENERATION_PATHS = frozenset(
 #: the default, smallest body (plus intake jitter) first; ``send``, as sent;
 #: ``lock``, ``body``'s while the interpreter lock is free at a turn and as sent
 #: while it is held (`CompassEventLoop.next_turn`); ``lock_readdone``, ``body``'s
-#: (under ``COMPASS_HTTP_INTAKE_READ=ps``, read completion) unless the lock
-#: starved the loop's last intake charge, and as sent while it does.
+#: (under ``COMPASS_HTTP_INTAKE_READ=ps``, read completion) unless the lock held
+#: the loop's last intake charge back by more than the interpreter's switch
+#: interval, and as sent while it does.
 INTAKE_ORDER_ENV = "COMPASS_HTTP_INTAKE_ORDER"
 INTAKE_ORDERS = ("body", "send", "lock", "lock_readdone")
 #: ``ps``: a released request's body is in (the time its turn is ordered by,
@@ -1076,8 +1085,10 @@ class HttpChannel:
 
     With ``COMPASS_HTTP_INTAKE_ORDER=lock_readdone`` (and the lock) a turn goes
     as sent only while the loop is starved, its last intake charge held back
-    by the lock (a cold burst's segment tokenizer work), and in ``body``'s
-    order otherwise, under ``COMPASS_HTTP_INTAKE_READ=ps`` the order the
+    by the lock (a cold burst's segment tokenizer work) by more than the
+    interpreter's switch interval (``sys.getswitchinterval()``, 5 ms unless
+    the process sets it: within one interval a thread that wants the lock
+    takes it from one holder), and in ``body``'s order otherwise, under ``COMPASS_HTTP_INTAKE_READ=ps`` the order the
     bodies' shared reads complete in, even while a tokenizer section holds
     the lock at the turn's instant. In MiniMax-M3.1's cal2 (#3720 item 49) a
     warm or part-warm burst (stored prompts found, prep p50 5-12 ms, the loop
@@ -1260,6 +1271,7 @@ class HttpChannel:
                         loop.starved = (
                             loop.time() - before > (fixed + per_byte * nbytes) * (1 + 1e-9) + 1e-12
                         )
+                        loop.starved_s = loop.time() - before - (fixed + per_byte * nbytes)
                         self.intake_end = loop.time()
                     with rt.lock:
                         rt.count_done_locked(ch, seq)
