@@ -5,8 +5,8 @@
 # with cctraces_sim.sh's arguments over traces A to B, or with InferenceX's
 # agentx client over every trace, then the run's export.
 #
-# Usage: client.sh OUT --traces A-B --concurrency C [--duration S] [--stop]
-#        client.sh OUT --agentx --concurrency C [--duration S] [--stop]
+# Usage: client.sh OUT --traces A-B --concurrency C [--duration S] [--after DIR]... [--stop]
+#        client.sh OUT --agentx --concurrency C [--duration S] [--after DIR]... [--stop]
 #        client.sh OUT --sweep --traces A-B --stop
 #   OUT              the server's --out, whose server.json names its URL and,
 #                    for a simulated server, its run file; a deploy.sh OUT's
@@ -28,6 +28,11 @@
 #                    the chat template applied, and against a real server
 #                    aiperf's scrape of its /metrics, which InferenceX takes
 #                    hit rates from
+#   --after DIR      DIR is the OUT of an earlier client.sh run against the
+#                    same servers, ended and its export written; the export
+#                    names it, relative to OUT, so grading takes the steps of
+#                    its requests, each before this run's first, as its, not
+#                    this run's (atom/compass/validate/runs.py)
 #   --stop           then SIGTERM the command that started the server, wait
 #                    WAIT_S (default 600) for it to write OUT/run.json and leave
 #                    (as a client run that fails once aiperf has run does too),
@@ -81,15 +86,19 @@
 # on bad arguments, 90 to 99 as _lib.sh's tree checks refuse, else 1 naming the
 # step that failed. aiperf exiting 1 with the scenario's coverage check as its
 # only exit error is no failure: this prints that check's line and goes on.
+# Ended early, by SIGTERM while aiperf runs, it gives aiperf its own graceful
+# stop, SIGINT, waits WAIT_S for it to leave, writes the export of the requests
+# aiperf recorded, then ends by SIGTERM; a request aiperf had in flight is in
+# no record, so the export cannot name it.
 set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
-USAGE="usage: client.sh OUT --traces A-B --concurrency C [--duration S] [--stop] | OUT --agentx --concurrency C [--duration S] [--warmup-per-lane N] [--stop] | OUT --sweep --traces A-B --stop"
+USAGE="usage: client.sh OUT --traces A-B --concurrency C [--duration S] [--after DIR]... [--stop] | OUT --agentx --concurrency C [--duration S] [--warmup-per-lane N] [--after DIR]... [--stop] | OUT --sweep --traces A-B --stop"
 bad() { echo "client: $1; $USAGE" >&2; exit 2; }
 fail() { echo "client: $1" >&2; exit 1; }
 ROOT=$(compass_tree_root) || exit $?
 (($#)) && [[ $1 != -* ]] || bad "no OUT"
-OUT=$1 stop=0 sweep=0 agentx=0
+OUT=$1 stop=0 sweep=0 agentx=0 after=()
 shift
 while (($#)); do
     case $1 in
@@ -104,6 +113,10 @@ while (($#)); do
     --sweep) sweep=1 ;;
     --agentx) agentx=1 ;;
     --warmup-per-lane) [[ ${2-} =~ ^(0|[1-9][0-9]*)$ ]] || bad "--warmup-per-lane takes a whole number"; warmup=$2; shift ;;
+    --after)
+        [[ -s ${2-}/artifacts/client_run.json ]] || bad "--after takes the OUT of an earlier client run that wrote its export"
+        after+=("$(realpath "$2")")
+        shift ;;
     *) bad "unknown argument $1" ;;
     esac
     shift
@@ -114,7 +127,7 @@ if ((agentx)); then
     [[ -n ${c-} ]] || bad "--concurrency is required"
     need=(MODEL TRACES HARNESS_PYTHON)
 elif ((sweep)); then
-    [[ -n ${first-} ]] && ((stop)) || bad "--sweep takes --traces and --stop"
+    [[ -n ${first-} ]] && ((stop)) && ((!${#after[@]})) || bad "--sweep takes --traces and --stop, and no --after"
     need=(TRACES)
 else
     [[ -n ${first-} && -n ${c-} ]] || bad "--traces and --concurrency are required"
@@ -253,24 +266,56 @@ trap 'set +e; kill -TERM $(jobs -p) 2>/dev/null; wait' EXIT
     --input-file "$OUT/client/traces" --artifact-dir "$OUT/artifacts" "${scrape[@]}" \
     --export-level raw "${args[@]}") \
     >"$OUT/client/aiperf.log" 2>&1 &
+aiperf=$!
 # A failure from here on stops a --stop server first: a caller waiting on the
 # command that started it, as a driver does, would otherwise wait for ever.
 stop_and_fail() {
     ((stop)) && (stop_server)
     fail "$1"
 }
+warn() { echo "client: $1" >&2; }
+# The export, naming each earlier client run --after gave by its path from OUT;
+# a failure goes to $1.
+write_export() {
+    (cd / && python3 -m atom.compass.parity.client_run "$OUT/artifacts") ||
+        { "$1" "export: atom.compass.parity.client_run exited $? on $OUT/artifacts"; return 1; }
+    ((${#after[@]})) || return 0
+    python3 - "$OUT" "${after[@]}" <<'EOF' || { "$1" "export: cannot name the earlier client runs in $OUT/artifacts/client_run.json"; return 1; }
+import json, os, sys
+from pathlib import Path
+
+out, *after = sys.argv[1:]
+path = Path(out, "artifacts/client_run.json")
+named = {"after": [os.path.relpath(a, out) for a in after]}
+path.write_text(json.dumps(json.loads(path.read_text()) | named, sort_keys=True))
+EOF
+}
+ended() {
+    local stat deadline=$((SECONDS + ${WAIT_S:-600}))
+    trap - TERM
+    set +e
+    kill -INT "$aiperf" 2>/dev/null
+    # Until it has exited; a zombie has.
+    while stat=$(cat "/proc/$aiperf/stat" 2>/dev/null) && [[ ${stat##*\) } != Z* ]]; do
+        ((SECONDS < deadline)) || { kill -KILL "$aiperf"; break; }
+        sleep 1
+    done
+    write_export warn
+    kill -TERM $$
+}
+trap ended TERM
 # The coverage check wants a first token or a request's end in the duration's
 # last 5%. A request in flight across that window, which aiperf cancels at the
 # cutoff and records nothing of, fails it with the export whole; and every run
 # here is already no valid submission of the scenario (--unsafe-override).
-wait $! || {
+wait $aiperf || {
     rc=$? log=$OUT/client/aiperf.log
     errors=$(sed -n '/AIPerf System Exit Errors/,/╰/s/^│    Error: \([^ ]*\).*/\1/p' "$log" | sort -u)
     ((rc == 1)) && [[ $errors == ProfileMetricCoverageError ]] || stop_and_fail "aiperf: exited $rc; see $log"
     echo "client: aiperf failed its coverage check alone: $(grep -om1 'Profiling metric coverage below .* duration' "$log")"
 }
-(cd / && python3 -m atom.compass.parity.client_run "$OUT/artifacts") ||
-    stop_and_fail "export: atom.compass.parity.client_run exited $? on $OUT/artifacts"
+trap - TERM
+write_export stop_and_fail
 if [[ -n $run_file && -n ${COMPASS_HARNESS_SEND_ORDER_SEED-} ]]; then
     python3 - "$OUT/artifacts/client_run.json" <<'EOF' || stop_and_fail "export: cannot name the send order seed in $OUT/artifacts/client_run.json"
 import json, os, sys

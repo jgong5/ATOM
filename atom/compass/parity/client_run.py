@@ -34,6 +34,13 @@ every field of each phase (concurrency, duration, grace period, warmup) and of
 the dataset but its path (its seed), the endpoint's `ENDPOINT` fields, and the
 scenario; and the export's ``benchmark_id``, which marks each conversation's
 first turn, so every prompt's length moves with it.
+
+An aiperf ended before it wrote its export leaves only the raw records each of
+its record processors wrote as requests finished (`PARTS`): the export then
+names each of them as above, and states no ``traces``, ``sessions`` or
+``arguments``, and a stripped record's request parameters as None, since only
+aiperf's export states them. A request in flight when aiperf ended is in no
+raw record, cancelled or not, so no export names it.
 """
 
 import argparse
@@ -41,6 +48,9 @@ import json
 from pathlib import Path
 
 RAW = "profile_export_raw.jsonl"
+#: The raw records aiperf's record processors write as requests finish, which
+#: aiperf joins into `RAW` once its run ends, and removes.
+PARTS = "raw_records/*.jsonl"
 #: aiperf's export, whose `input_config` names the dataset aiperf was given.
 AIPERF = "profile_export_aiperf.json"
 NAME = "client_run.json"
@@ -136,9 +146,13 @@ def write(artifacts) -> tuple[Path, dict, int]:
     """Write `artifacts`' export; its path, the export, and how many requests
     got no response id."""
     artifacts, named, unnamed = Path(artifacts), {PROFILING: {}, WARMUP: {}}, []
-    traces = given(artifacts)
-    args = arguments(artifacts)
-    for record in records(artifacts / RAW):
+    exported = (artifacts / AIPERF).is_file()
+    traces = given(artifacts) if exported else {}
+    args = arguments(artifacts) if exported else {}
+    raws = [artifacts / RAW]
+    if not raws[0].is_file() and not (raws := sorted(artifacts.glob(PARTS))):
+        raise ValueError(f"{artifacts} holds neither {RAW} nor {PARTS}")
+    for record in (r for path in raws for r in records(path)):
         meta = record["metadata"]
         if meta["benchmark_phase"] not in named:
             raise ValueError(
@@ -163,19 +177,22 @@ def write(artifacts) -> tuple[Path, dict, int]:
             continue
         if rid in named[PROFILING] or rid in named[WARMUP]:
             raise ValueError(f"two requests got response id {rid}")
-        payload = record.get("payload") or args["endpoint.extra"] or {}
+        payload = record.get("payload")
+        if not payload and exported:
+            payload = args["endpoint.extra"] or {}
         named[meta["benchmark_phase"]][rid] = {
             "trace": trace,
-            "sampling": {k: v for k, v in payload.items() if k not in NOT_SAMPLING},
+            "sampling": (
+                None
+                if payload is None
+                else {k: v for k, v in payload.items() if k not in NOT_SAMPLING}
+            ),
         }
-    export = {
-        "requests": named[PROFILING],
-        "warmup": named[WARMUP],
-        "unnamed": unnamed,
-        "traces": sorted(traces),
-        "sessions": {t: s for t, s in traces.items() if s is not None},
-        "arguments": args,
-    }
+    export = {"requests": named[PROFILING], "warmup": named[WARMUP], "unnamed": unnamed}
+    if exported:
+        export["traces"] = sorted(traces)
+        export["sessions"] = {t: s for t, s in traces.items() if s is not None}
+        export["arguments"] = args
     path = artifacts / NAME
     path.write_text(json.dumps(export, sort_keys=True))
     return path, export, len(unnamed)

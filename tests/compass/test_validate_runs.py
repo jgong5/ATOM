@@ -660,6 +660,106 @@ def test_a_step_of_a_request_neither_its_own_nor_its_warmup_s_before_them_refuse
         grade(real, simulated)
 
 
+#: Request `ke` of an earlier client run prefills and decodes before `WARMED`.
+EARLIER = [[(5, 20, 20, False)], [(5, 1, 21, True)], *WARMED]
+#: The keys of `EARLIER`'s requests.
+EARLIER_KEYS = {5: "ke", 6: "kw", 7: "ka", 8: "kb"}
+
+
+def _after(cell, sent=("ke",), written=True):
+    """`cell`'s export naming, as `client.sh --after` does, an earlier client
+    run against its servers beside it, `<cell>-earlier`, whose export names
+    `sent` as its profiling requests, by response id `id-<key>`, unless not
+    `written`."""
+    earlier = cell.parent / f"{cell.name}-earlier"
+    (earlier / "artifacts").mkdir(parents=True, exist_ok=True)
+    if written:
+        named = {f"id-{k}": {"trace": f"trace-{k}", "sampling": None} for k in sent}
+        export = {"requests": named, "warmup": {}, "unnamed": []}
+        (earlier / CLIENT_RUN).write_text(json.dumps(export))
+    path = cell / CLIENT_RUN
+    export = json.loads(path.read_text()) | {"after": [f"../{earlier.name}"]}
+    path.write_text(json.dumps(export))
+    return cell
+
+
+def _warmed(tmp_path, schedule, keys, after=None):
+    """`_four`'s cells of `schedule`, each `_recorded` with its warmup `kw`,
+    the simulated one also with `GRADED`; each passed to `after` if given."""
+    *real, simulated = _four(tmp_path, schedule, keys)
+    cells = [_recorded(c, sent={"ka", "kb"}, warmup={"kw"}) for c in real]
+    cells.append(_recorded(simulated, sent={"ka", "kb"}, warmup={"kw"}, **GRADED))
+    return [after(c) for c in cells] if after else cells
+
+
+def test_steps_of_an_earlier_client_run_ending_before_its_own_are_not_graded(
+    tmp_path,
+):
+    *real, simulated = _warmed(tmp_path / "one", WARMED, EARLIER_KEYS)
+    report = grade(real, simulated)
+    *real, simulated = _warmed(tmp_path / "after", EARLIER, EARLIER_KEYS, _after)
+
+    assert grade(real, simulated) == report
+
+
+#: `ke` decodes after the warmup has started.
+CROSSED = [EARLIER[0], WARMED[0], EARLIER[1], *WARMED[1:]]
+#: `ke` decodes in the client run's first step.
+SHARED_WITH_EARLIER = [
+    *EARLIER[:1],
+    *WARMED[:2],
+    [EARLIER[1][0], *WARMED[2]],
+    *WARMED[3:],
+]
+CROSSING = (
+    "steps from its first on, its warmup's included, hold a request of an earlier "
+    "client run, 1 from step {}, so that run had not ended when it started"
+)
+UNSENT = (
+    "steps of requests it did not send precede its own, {} from step {}, and no "
+    "earlier client run's export names them"
+)
+
+
+@pytest.mark.parametrize(
+    "schedule, written, why",
+    [
+        (CROSSED, True, [CROSSING.format(2)]),
+        (SHARED_WITH_EARLIER, True, [CROSSING.format(3)]),
+        ([[(9, 20, 20, False)], *EARLIER], True, [UNSENT.format(1, 0)]),
+        (
+            EARLIER,
+            False,
+            [
+                f"its earlier client run ../r0-earlier holds no {CLIENT_RUN}",
+                UNSENT.format(2, 0),
+            ],
+        ),
+    ],
+    ids=["crossing", "sharing", "unsent", "unwritten"],
+)
+def test_an_earlier_client_run_still_running_or_a_step_no_export_names_refuses(
+    tmp_path, schedule, written, why
+):
+    keys = EARLIER_KEYS | {9: "kx"}
+    cells = _warmed(tmp_path, schedule, keys, lambda c: _after(c, written=written))
+
+    with pytest.raises(
+        ValueError, match=f"r0 is not graded: {re.escape('; '.join(why))}$"
+    ):
+        grade(cells[:3], cells[3])
+
+
+def test_a_run_graded_whole_leaves_out_the_steps_of_an_earlier_client_run(tmp_path):
+    *real, simulated = _four(tmp_path / "one", WARMED, EARLIER_KEYS)
+    # r2 stays as `cctraces_sim.sh` wrote it, so every run is graded whole.
+    report = grade(real, simulated)
+    *real, simulated = _warmed(tmp_path / "after", EARLIER, EARLIER_KEYS, _after)
+    real[2] = _cell(tmp_path / "r2", WARMED, EARLIER_KEYS)
+
+    assert grade(real, simulated) == report
+
+
 @pytest.mark.parametrize("warmup", [None, ()])
 def test_a_client_run_whose_export_names_no_warmup_is_refused(tmp_path, warmup):
     *real, simulated = (_recorded(c) for c in _four(tmp_path))
@@ -1046,15 +1146,17 @@ def test_a_real_cctraces_sim_cell_whose_server_began_an_aiter_build_is_refused(
 RANK1 = {"ka": "kc", "kb": "kd"}
 
 
-def _deployed(cell, late=None, **run):
+def _deployed(cell, late=None, schedule=None, keys=None, **run):
     """`cell` as `deploy.sh` lays out a deployment: prefill/ and decode/ each
-    `_recorded`'s steps, with `run`'s entries in its run.json, on DP rank 0
+    `_recorded`'s steps of `schedule`, by default `_schedule()`'s, its requests
+    `keys`, with `run`'s `_recorded` arguments, on DP rank 0
     and again on rank 1 as requests `kc` and `kd`, the ranks stepping
     together; on side `late` rank 1 runs its warmup's step after its first own
     one. The client's export, naming all four, is beside them;
     their requests are named as `_named_as_deployed` names them."""
     for side in SIDES:
-        _recorded(_cell(cell / side, _schedule(), {7: "ka", 8: "kb"}), **run)
+        keys = keys or {7: "ka", 8: "kb"}
+        _recorded(_cell(cell / side, schedule or _schedule(), keys), **run)
         steps = cell / side / "steps"
         lines = [json.loads(x) for x in (steps / "dp0.jsonl").read_text().splitlines()]
         rank1 = json.loads(json.dumps(lines))
@@ -1135,6 +1237,24 @@ def test_a_deployment_is_graded_per_side_over_every_dp_rank(tmp_path):
         }
         assert {g["verdict"] for g in counts.values()} == {"exact"}
     assert report["end to end"]["ttft mean"]["verdict"] == "inside the real spread"
+
+
+def test_a_prefill_side_takes_an_earlier_client_run_s_steps_by_its_transfers(tmp_path):
+    """The earlier client run's export names decode's response ids, and
+    prefill's record a request by its own: the two join through decode's
+    transfers, as the graded export's requests do."""
+
+    def cells(name, schedule, after=None):
+        run = {"schedule": schedule, "keys": EARLIER_KEYS, "sent": {"ka", "kb"}}
+        out = [_deployed(tmp_path / name / f"r{i}", **run) for i in range(3)]
+        out.append(_deployed(tmp_path / name / "sim", **run, **GRADED))
+        return [after(c) for c in out] if after else out
+
+    *real, simulated = cells("one", WARMED)
+    report = grade(real, simulated)
+    *real, simulated = cells("after", EARLIER, _after)
+
+    assert grade(real, simulated) == report
 
 
 def test_a_deployment_side_whose_warmup_runs_on_past_its_first_own_step_on_any_rank_is_refused(
