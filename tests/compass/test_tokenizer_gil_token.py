@@ -107,3 +107,62 @@ def test_a_lone_job_takes_as_long_and_contending_jobs_wait_for_the_lock():
     assert place(Station(2, gil=True), [(0.0, split), (0.0, split)]) == [1.0, 1.4]
     assert place(Station(2), [(0.0, split), (0.0, split)]) == [1.0, 1.0]
     assert math.isclose(place(Station(2, gil=True), [(0.0, [(1.0, False)])])[0], 1.0)
+
+
+def _place2(station, jobs):
+    ks = []
+    for t, charges in jobs:
+        k = station.enqueue(t)
+        for d, gil in charges:
+            station.charge(k, d, gil)
+        ks.append(k)
+    for k in ks:
+        station.finish(k)
+    return [station.completion(k) for k in ks]
+
+
+def test_spread_one_is_the_locked_share_after_the_own_work():
+    from atom.utils.compass_loop import Station as St
+    jobs = [(0.0, [(1.0, False), (0.5, True)]), (0.0, [(1.0, False), (0.5, True)])]
+    assert _place2(St(2, gil=True, spread=1), jobs) == _place2(St(2, gil=True), jobs) == [1.5, 2.0]
+
+
+def test_spread_cuts_the_locked_share_between_slices_of_own_work():
+    from atom.utils.compass_loop import Station as St
+    # One job alone: 1 s own in 2 slices, 0.5 s locked in 2 pieces: 0.5 own, 0.25 lock, 0.5 own, 0.25 lock = 1.5 s.
+    station = St(2, gil=True, spread=2)
+    assert _place2(station, [(0.0, [(1.0, False), (0.5, True)])]) == [1.5]
+    assert station.gil_busy == [(0.5, 0.75), (1.25, 1.5)]
+    # Two together on two servers: their pieces contend from the first slice on.
+    station = St(2, gil=True, spread=2)
+    got = _place2(station, [(0.0, [(1.0, False), (0.5, True)]), (0.0, [(1.0, False), (0.5, True)])])
+    assert got == [1.5, 1.75]
+    # The event loop's work finds the lock held earlier than with the share at the end.
+    assert station.held_at(0.6)
+    end = St(2, gil=True)
+    _place2(end, [(0.0, [(1.0, False), (0.5, True)]), (0.0, [(1.0, False), (0.5, True)])])
+    assert not end.held_at(0.6) and end.held_at(1.2)
+
+
+@pytest.mark.parametrize("value, want", [(None, 1), ("", 1), ("1", 1), ("16", 16)])
+def test_the_spread_switch(monkeypatch, value, want):
+    from atom.utils.compass_loop import GIL_SPREAD_ENV, SimExecutor, gil_spread
+    if value is None:
+        monkeypatch.delenv(GIL_SPREAD_ENV, raising=False)
+    else:
+        monkeypatch.setenv(GIL_SPREAD_ENV, value)
+    assert gil_spread() == want
+    executor = SimExecutor(loop=None, max_workers=2)
+    try:
+        executor.start_run()
+        assert executor.station.spread == want
+    finally:
+        executor.shutdown(wait=False)
+
+
+@pytest.mark.parametrize("value", ["0", "-2", "x", "1.5"])
+def test_a_bad_spread_is_refused(monkeypatch, value):
+    from atom.utils.compass_loop import GIL_SPREAD_ENV, gil_spread
+    monkeypatch.setenv(GIL_SPREAD_ENV, value)
+    with pytest.raises(ValueError, match=GIL_SPREAD_ENV):
+        gil_spread()

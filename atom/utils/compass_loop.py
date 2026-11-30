@@ -50,7 +50,11 @@ Python side of a fast-tokenizer call, the ids handed back to the interpreter one
 object a token, runs under it while the backend's own encode releases it. A lone
 job's time is unchanged; only jobs and loop work that contend for the lock wait.
 Unset, empty or ``0``, encode charges hold no lock, as before; it acts only
-under ``COMPASS_TOKENIZER_GIL=1``. #734 Cell B DeepSeek-V4.1 1P1D (P at DP2):
+under ``COMPASS_TOKENIZER_GIL=1``. With ``COMPASS_TOKENIZER_GIL_SPREAD=<n>``
+(`GIL_SPREAD_ENV`) a job's locked share is cut into n equal pieces, each after
+an equal slice of its own work, as the segment tokenizer interleaves its Python
+work with each backend call; unset or ``1`` all of it follows the job's own
+work, as before. #734 Cell B DeepSeek-V4.1 1P1D (P at DP2):
 in the hi record's c307 burst the API loop takes ~40 requests a second for 5 s
 (heads 84 in the first second, then 37-48 a second), each request's body read
 stretching from 0.3 ms alone to 456 ms on average, while ~8 cores of tokenizer
@@ -145,6 +149,21 @@ def gil_token_s() -> float:
     return value
 
 
+#: The slices a station job's locked share is cut into, each after an equal
+#: slice of the job's own work (module docstring); unset, empty or ``1``: one,
+#: all of it after the job's own work.
+GIL_SPREAD_ENV = "COMPASS_TOKENIZER_GIL_SPREAD"
+
+
+def gil_spread() -> int:
+    """`GIL_SPREAD_ENV`'s slices, 1 when unset or empty; a value that is not
+    a positive integer is refused."""
+    raw = os.environ.get(GIL_SPREAD_ENV) or "1"
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError(f"{GIL_SPREAD_ENV}={raw!r} is not a positive integer")
+    return int(raw)
+
+
 #: How long a station's lock remembers its sections behind the latest one taken,
 #: and how often (in sections taken) it forgets the older ones.
 GIL_KEEP_S = 60.0
@@ -158,9 +177,13 @@ class Refused(Exception):
 class Station:
     """A FIFO with `width` servers, over the service time its jobs are charged."""
 
-    def __init__(self, width: int, diag_s: float = DIAG_S, gil: bool = False) -> None:
+    def __init__(
+        self, width: int, diag_s: float = DIAG_S, gil: bool = False, spread: int = 1
+    ) -> None:
         if width < 1:
             raise ValueError(f"a station needs at least one server, got {width}")
+        if spread < 1:
+            raise ValueError(f"a job's locked share is spread over at least one slice, got {spread}")
         self.diag_s = diag_s
         self.cv = threading.Condition()
         # One row per job: [submitted, charged, done, start, completion, of
@@ -173,6 +196,9 @@ class Station:
         self.gil = gil
         self.gil_busy: list[tuple[float, float]] = []
         self.gil_sections = 0
+        # The slices a job's locked share is cut into, between equal slices of
+        # its own work (`GIL_SPREAD_ENV`); 1: all of it after its own work.
+        self.spread = spread
 
     def enqueue(self, t: float) -> int:
         with self.cv:
@@ -232,7 +258,14 @@ class Station:
                 row = self.jobs[self.final]
                 row[3] = max(row[0], heapq.heappop(self.free))
                 row[4] = row[3] + row[1]
-                if self.gil and row[5] > 0:
+                if self.gil and row[5] > 0 and self.spread > 1:
+                    # Its own work in `spread` slices, each followed by an
+                    # equal piece of its locked share where that fits.
+                    own, piece, t = row[1] - row[5], row[5] / self.spread, row[3]
+                    for _ in range(self.spread):
+                        t = self._locked(t + own / self.spread, piece)
+                    row[4] = t
+                elif self.gil and row[5] > 0:
                     # Its own work first, then its locked share where it fits.
                     row[4] = self._locked(row[4] - row[5], row[5])
                 heapq.heappush(self.free, row[4])
@@ -356,6 +389,7 @@ class SimExecutor(ThreadPoolExecutor):
         self.station = Station(
             self._max_workers - self.passthrough,
             gil=(os.environ.get(GIL_ENV) or "0") == "1",
+            spread=gil_spread(),
         )
 
     def submit(self, fn, /, *args, **kwargs) -> Future:
