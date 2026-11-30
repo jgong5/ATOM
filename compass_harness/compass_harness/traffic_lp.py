@@ -49,6 +49,13 @@ frontend takes the exact intake order. A frontend under
 ``COMPASS_HTTP_INTAKE_ORDER=send`` takes one instant's requests in seq order,
 its bodies and their jitters ordering nothing (`atom.utils.compass_loop`).
 
+With ``CLIENT_CREDIT_ENV`` set to ``s`` (``COMPASS_CLIENT_CREDIT_S=0.00046``,
+bench 3 E5, #752), aiperf's credit issue is serial: each request the hold
+stamps leaves ``s`` after the one before it, in seq order, and a later
+instant's requests queue behind an earlier instant's still issuing, so a
+burst's sends spread as the real client's do (0.46 ms a credit). Unset or 0,
+every request sent at one instant leaves at that instant.
+
 A run file that states an encoding ingress (``ingress``, `atom.compass.ingress`)
 puts it in front of the HTTP channel's receiver, and the traffic LP prices its
 hop: each worker reports its request's body size before the request is sent,
@@ -115,6 +122,9 @@ PREFILL_URL_ENV = "COMPASS_HARNESS_PREFILL_URL"
 #: The seed of the order the requests sent at one instant are stamped in; unset
 #: or empty, they follow their ranks.
 SEND_ORDER_SEED_ENV = "COMPASS_HARNESS_SEND_ORDER_SEED"
+#: Seconds between two credits aiperf issues (`TrafficLP._stamp_sends`); unset
+#: or 0, none.
+CLIENT_CREDIT_ENV = "COMPASS_CLIENT_CREDIT_S"
 #: The median, in body bytes, of a seeded run's intake jitter (`TrafficLP.jitter`);
 #: unset or empty, `INTAKE_JITTER_BYTES`; 0, none.
 INTAKE_JITTER_ENV = "COMPASS_HARNESS_INTAKE_JITTER_BYTES"
@@ -154,7 +164,9 @@ class TrafficLP:
         seed: str | None = None,
         jitter_median: float = INTAKE_JITTER_BYTES,
         ingress: compass_ingress.Ingress | None = None,
+        credit_s: float = 0.0,
     ) -> None:
+        # credit_s: seconds between two credits aiperf issues, 0 for none.
         # cancel_url: where each cancel goes, if not to its request's URL.
         # seed: the send order's (`SEND_ORDER_SEED_ENV`), or None.
         # jitter_median: of a seeded request's intake jitter, in bytes.
@@ -171,6 +183,10 @@ class TrafficLP:
                 f"intake jitter median {jitter_median!r} is no count of bytes >= 0"
             )
         self.jitter_median = jitter_median
+        if not (math.isfinite(credit_s) and credit_s >= 0):
+            raise ValueError(f"client credit {credit_s!r} s is no time >= 0")
+        self.credit_s = credit_s
+        self._issue_free = -math.inf  # when the client issues its next credit
         stamps, reports = addresses(prefix)
         ctx = zmq.asyncio.Context.instance()
         self._pub = ctx.socket(zmq.XPUB)
@@ -238,6 +254,7 @@ class TrafficLP:
                 if entry is None
                 else compass_ingress.Ingress(entry, table.lookahead(http.name))
             ),
+            float(os.environ.get(CLIENT_CREDIT_ENV) or 0.0),
         )
 
     # ---- the clock ClockPacedLoopScheduler paces on ----
@@ -302,10 +319,15 @@ class TrafficLP:
         with the body size its worker reported.
         """
         for rank, key in sorted(self._unstamped, key=lambda sent: self._place(sent[0])):
-            if self.ingress is None:
+            issue = self._issue()
+            if self.ingress is None and issue is None:
                 arrival, seq = self.rt.stamp_send(self.http)
+            elif self.ingress is None:
+                at = issue + self.rt.table.lookahead(self.http)
+                arrival, seq = self.rt.stamp_send(self.http, at)
             else:
-                start, at = self.ingress.admit(self.rt.now, self._bodies.pop(key))
+                now = self.rt.now if issue is None else issue
+                start, at = self.ingress.admit(now, self._bodies.pop(key))
                 arrival, seq = self.rt.stamp_send(self.http, at)
                 self._arrivals[key] = arrival
             self.open[key] = None
@@ -315,6 +337,15 @@ class TrafficLP:
                 more += ("start", start)
             self._pub.send_pyobj((key, arrival, seq, *more))
         self._unstamped.clear()
+
+    def _issue(self) -> float | None:
+        """When the next credit leaves the client: None with no credit
+        time, else no earlier than now and one credit after the last."""
+        if not self.credit_s:
+            return None
+        issue = max(self.rt.now, self._issue_free)
+        self._issue_free = issue + self.credit_s
+        return issue
 
     def _unsized(self) -> list[tuple]:
         """Behind an ingress, the requests sent at this instant whose body
