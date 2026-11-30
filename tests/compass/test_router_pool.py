@@ -171,17 +171,25 @@ def test_under_the_pool_f10s_connection_flag_is_the_pools_mark(monkeypatch):
 
     monkeypatch.delenv(INTAKE_UVLOOP_CONN_ENV, raising=False)
     ch = HttpChannel.__new__(HttpChannel)
-    ch.pool, ch.pool_marks, ch.uv_conn, ch.idle_conns = RouterPool(), {("c:http", 4): (False, 2), ("c:http", 5): (True, 7)}, "keepalive", []
+    ch.pool, ch.pool_marks, ch.uv_conn = RouterPool(), {("c:http", 4): (False, 2), ("c:http", 5): (True, 7)}, "router"
+    ch.uv_pool, ch.uv_conns = RouterPool(), {}
+    ch.uv_pool.give(ch.uv_pool.take(0.0)[1], 9.0)  # the intake's own pool would reuse this one: the pool's mark wins
     assert ch._connection(10.0, ("c:http", 4)) is False
     assert ch._connection(10.0, ("c:http", 5)) is True
-    ch.idle_conns = [9.0]  # F10's keep-alive rule would reuse this one: the pool's mark wins
-    assert ch._connection(10.0, ("c:http", 5)) is True and ch.idle_conns == [9.0]
+    assert ch._connection(10.0, ("c:http", 6)) is True  # no mark: a new connection (c6's 071cd42998)
+    assert ch.uv_conns == {}
 
 
-def test_without_the_pool_f10s_own_rule_stays():
+def test_without_the_pool_f10_keeps_a_router_pool_of_its_own():
     ch = HttpChannel.__new__(HttpChannel)
-    ch.pool, ch.pool_marks, ch.uv_conn, ch.idle_conns = None, {}, "keepalive", [9.0]
-    assert ch._connection(10.0, ("c:http", 1)) is False  # F10: idle under KEEPALIVE_S -> reused
-    assert ch._connection(10.0, ("c:http", 2)) is True
+    ch.pool, ch.pool_marks, ch.uv_conn = None, {}, "router"
+    ch.uv_pool, ch.uv_conns = RouterPool(), {}
+    assert ch._connection(10.0, ("c:http", 1)) is True  # nothing idle: new
+    ch.uv_pool.give(ch.uv_conns.pop(("c:http", 1)), 11.0)
+    assert ch._connection(61.0, ("c:http", 2)) is False  # idle 50 s, not longer: reused
+    ch.uv_pool.give(ch.uv_conns.pop(("c:http", 2)), 62.0)
+    assert ch._connection(112.5, ("c:http", 3)) is True  # idle past the router's 50 s: dropped, new
     ch.uv_conn = "pooled"
-    assert ch._connection(10.0) is False
+    assert ch._connection(113.0, ("c:http", 4)) is False
+    ch.uv_conn = "new"
+    assert ch._connection(113.0, ("c:http", 5)) is True

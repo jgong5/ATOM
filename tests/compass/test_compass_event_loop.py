@@ -2249,7 +2249,7 @@ def _uvloop_entered(run, monkeypatch, tmp_path, sizes, value="1", new=False):
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, value)
     monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
-    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival: new)
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: new)
     return _entered_in_turns(run, monkeypatch, tmp_path, sizes)
 
 
@@ -2306,7 +2306,7 @@ def test_under_uvloop_the_idle_charge_and_a_request_released_inside_a_poll(
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
-    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival: False)
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: False)
     fixed, per_byte, idle = 2e-3, 1e-6, 5e-4
     _intake_run_file(monkeypatch, tmp_path, (fixed, per_byte, idle))
     sends, stamps = [0.0, 0.0, 1.0, 1.0001], queue.Queue()
@@ -2430,19 +2430,71 @@ def test_under_uvloop_new_connections_are_accepted_one_a_poll_phase(
     assert [t for _, t in entered] == pytest.approx([t1, t1 + 3e-3, t1 + 6e-3])
 
 
-def test_a_connection_idle_under_the_keep_alive_is_reused_the_last_first():
-    from atom.utils.compass_loop import KEEPALIVE_S
+def test_without_the_router_pool_a_connection_idle_up_to_50_s_is_reused_the_last_first(monkeypatch):
+    # COMPASS_ROUTER_POOL unset: the uvloop intake keeps the router's pool
+    # itself, with atomesh's 50 s idle drop (strictly longer expires) and no
+    # server-side close; the connection idled last goes first.
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV, ROUTER_POOL_IDLE_S
 
-    assert KEEPALIVE_S == 5.0
+    assert ROUTER_POOL_IDLE_S == 50.0
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.delenv(ROUTER_POOL_ENV, raising=False)
     channel = HttpChannel(lambda *a: None, _stamp)
-    channel.idle_conns = [0.0, 3.0]
-    assert channel._connection(4.0) is False and channel.idle_conns == [0.0]
-    assert channel._connection(4.0) is False and channel.idle_conns == []
-    assert channel._connection(4.0) is True
-    channel.idle_conns = [0.0, 1.0]
-    assert channel._connection(5.5) is False and channel.idle_conns == []
-    channel.idle_conns = [0.0]
-    assert channel._connection(5.0) is True
+    k = [("ch", i) for i in range(6)]
+    assert channel._connection(0.0, k[0]) is True and channel._connection(0.0, k[1]) is True
+    channel.uv_pool.give(channel.uv_conns.pop(k[0]), 1.0)
+    channel.uv_pool.give(channel.uv_conns.pop(k[1]), 2.0)
+    assert channel._connection(51.0, k[2]) is False and channel.uv_conns[k[2]] == 1
+    assert channel._connection(52.0, k[3]) is True  # connection 0 idle 51 s: dropped
+    channel.uv_pool.give(channel.uv_conns.pop(k[2]), 60.0)
+    assert channel._connection(110.0, k[4]) is False  # idle exactly 50 s: kept
+    assert channel._connection(110.0, k[5]) is True
+
+
+def test_under_the_router_pool_its_mark_is_the_connection(monkeypatch):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(ROUTER_POOL_ENV, "1")
+    channel = HttpChannel(lambda *a: None, _stamp)
+    channel.pool_marks[("ch", 0)] = (False, 3)
+    channel.pool_marks[("ch", 1)] = (True, 4)
+    assert channel._connection(0.0, ("ch", 0)) is False
+    assert channel._connection(0.0, ("ch", 1)) is True
+    assert channel._connection(0.0, ("ch", 2)) is True  # no mark: new
+    assert channel.uv_conns == {}  # its own pool stays unused
+
+
+def test_under_uvloop_and_the_router_pool_a_pooled_burst_is_read_in_one_phase(
+    run, monkeypatch, tmp_path
+):
+    # The router pool gives every request an established connection (its marks
+    # drive the accept model): the burst is read in one poll phase.
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV, RouterPool
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(ROUTER_POOL_ENV, "1")
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(RouterPool, "take", lambda self, t: (False, 0))
+    sizes = [1000, 1000, 1000]
+    entered, arrival = _entered_in_turns(run, monkeypatch, tmp_path, sizes)
+    end = arrival + 3 * (2e-3 + 1e-3)
+    assert [seq for seq, _ in entered] == [0, 1, 2]
+    assert [t for _, t in entered] == pytest.approx([end] * 3)
+
+
+def test_under_uvloop_and_the_router_pool_an_empty_pool_accepts_one_a_phase(
+    run, monkeypatch, tmp_path
+):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(ROUTER_POOL_ENV, "1")
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    sizes = [1000, 1000, 1000]
+    entered, arrival = _entered_in_turns(run, monkeypatch, tmp_path, sizes)
+    t1 = arrival + 2e-3 + 1e-3
+    assert [t for _, t in entered] == pytest.approx([t1, t1 + 3e-3, t1 + 6e-3])
 
 
 def test_under_uvloop_steps_the_two_later_steps_take_their_share_on_the_loop(
@@ -2458,7 +2510,7 @@ def test_under_uvloop_steps_the_two_later_steps_take_their_share_on_the_loop(
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, "0.25,0.25")
     monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
-    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival: False)
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: False)
     _intake_run_file(monkeypatch, tmp_path, (2e-3, 0.0))
     sent = {}
 
@@ -2489,15 +2541,16 @@ def test_bad_uvloop_step_shares_are_refused(monkeypatch, value):
 
 
 @pytest.mark.parametrize("value, want", [("pooled", False), ("new", True)])
-def test_a_stated_uvloop_connection_rule_overrides_the_keep_alive(monkeypatch, value, want):
-    from atom.utils.compass_loop import INTAKE_UVLOOP_CONN_ENV, INTAKE_UVLOOP_ENV
+def test_a_stated_uvloop_connection_rule_overrides_the_router_pool(monkeypatch, value, want):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_CONN_ENV, INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(INTAKE_UVLOOP_CONN_ENV, value)
+    monkeypatch.setenv(ROUTER_POOL_ENV, "1")
     channel = HttpChannel(lambda *a: None, _stamp)
-    channel.idle_conns = [0.0]
-    assert channel._connection(1.0) is want
-    assert channel._connection(100.0) is want
+    channel.pool_marks[("ch", 0)] = (not want, 0)
+    assert channel._connection(1.0, ("ch", 0)) is want
+    assert channel._connection(100.0, ("ch", 1)) is want
 
 
 def test_an_unknown_uvloop_connection_rule_is_refused(monkeypatch):
@@ -2520,7 +2573,7 @@ def test_under_uvloop_steps_a_poll_phase_waits_for_the_ready_phase_s_steps(
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, "0.25,0.25")
     monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
-    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival: True)
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: True)
     _intake_run_file(monkeypatch, tmp_path, (2e-3, 0.0))
     sent = {}
 
