@@ -2506,3 +2506,36 @@ def test_an_unknown_uvloop_connection_rule_is_refused(monkeypatch):
     monkeypatch.setenv(INTAKE_UVLOOP_CONN_ENV, "reuse")
     with pytest.raises(ValueError, match=INTAKE_UVLOOP_CONN_ENV):
         intake_uvloop_conn()
+
+
+def test_under_uvloop_steps_a_poll_phase_waits_for_the_ready_phase_s_steps(
+    run, monkeypatch, tmp_path
+):
+    # Two requests on new connections, steps 0.25,0.25 of a 2 ms fixed_s: phase
+    # 1 accepts request 0, phase 2 accepts 1 and reads 0 (1 ms); request 0's
+    # template and tokenizer steps (0.5 ms each) run before phase 3 reads
+    # request 1, so 0 is handed on at 2 ms and 1 at 4 ms.
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, INTAKE_UVLOOP_STEPS_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, "0.25,0.25")
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival: True)
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 0.0))
+    sent = {}
+
+    async def app(scope, receive, send):
+        loop, seq = asyncio.get_running_loop(), api_server._tracestate_stamp(scope)[1]
+
+        def apply_chat_template():
+            return None
+
+        def do_preprocess():
+            return None
+
+        await loop.run_in_executor(None, apply_chat_template)
+        await loop.run_in_executor(None, do_preprocess)
+        sent[seq] = loop.time()
+
+    arrival = _burst(run, monkeypatch, 2, app)
+    assert [sent[k] for k in range(2)] == pytest.approx([arrival + 2e-3, arrival + 4e-3])

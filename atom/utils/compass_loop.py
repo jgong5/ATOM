@@ -855,11 +855,17 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         :507-532), and uvloop runs ``connection_made``, which starts reading,
         from the ready queue (handles/basetransport.pyx:24-28, :153). An accept
         is charged nothing: the iterations it waits for are the loop's other
-        work. A request on an established connection is read in the next phase."""
+        work. A request on an established connection is read in the next phase.
+        A phase waits for the step turns open or due (`SimExecutor._step_then`)
+        to end, as a real loop runs its whole ready phase between polls."""
         try:
             phase = 0
             while self.reads:
                 await self.executor.placed()
+                # The ready phase runs to its end first: every step turn
+                # (COMPASS_HTTP_INTAKE_UVLOOP_STEPS) due by now, one at a time.
+                while self.giving is not None:
+                    await self.executor.placed()
                 # a request cancelled while it waited makes no more reads
                 self.reads = [r for r in self.reads if not r.done.cancelled()]
                 phase += 1
