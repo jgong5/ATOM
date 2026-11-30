@@ -215,6 +215,9 @@ class Link:
         self._last = -math.inf  # the latest arrival
         self._free = -math.inf  # when the link has moved every byte so far
         self._set_up = False  # whether a write that moves bytes has paid setup_s
+        # The last write's (start, when its bytes have moved, bytes moved):
+        # the interval its bytes cross the wire over (`copy_contention`).
+        self.moving = None
 
     def start(self, a: float, blocks: int) -> float:
         """A write of `blocks` arrives at `a`; when it completes."""
@@ -233,6 +236,7 @@ class Link:
         # A second write leaves when the first write completes.
         gap = (self._model.writes(blocks) - 1) * self._model.latency_s
         self._free = start + gap + moved / self._model.bandwidth_bytes_per_s
+        self.moving = (start, self._free, moved)
         return done
 
 

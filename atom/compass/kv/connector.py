@@ -74,6 +74,12 @@ engine of its own, so it frees its blocks no later than decode learns of
 them. Where only the Store owner model runs, decode keeps its links and posts
 each write's bytes on them to LP fabric, for the owners' egress.
 
+Under `copy_contention.RUN_ENV` naming ``write``, a producer adds each write
+it times on a rank pair's link, but one for an aborted request, to its
+engine's `copy_contention.Board`: the write's bytes over the link from its
+start to its last byte, which its forwards then pay for; a shared NIC or
+several prefill stages refuse.
+
 The worker half reports nothing. The engine still builds and polls it.
 """
 
@@ -192,6 +198,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _extra: ClassVar[dict] = {}
     _fabric_mode = None
     _awaiting: ClassVar[dict] = {}
+    _board = None
 
     def __init__(self, config) -> None:
         import zmq
@@ -233,6 +240,18 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             )
         self._nics = collections.defaultdict(lambda: SharedNic(self._transfer[0]))
         self._extra: dict = {}  # request -> what its due adds to its write-done
+        # `copy_contention.RUN_ENV` tracking writes: a producer hands its
+        # forwards the bytes its rank pairs' links move (`_write`).
+        if self.is_producer:
+            from atom.compass.backends import copy_contention
+
+            self._board = copy_contention.board("write")
+        if self._board is not None and (self._shared or len(self._transfer) > 1):
+            raise ValueError(
+                "COMPASS_COPY_CONTENTION tracks writes on a rank pair's link, "
+                "each write's interval fixed as it arrives; this deployment prices "
+                + ("a shared NIC" if self._shared else "several prefill stages")
+            )
         self._snapshot: list = []  # done at the last poll, reported at the next
         # Mooncake's send claim: a producer keeps a request's blocks from the
         # pool from `request_finished` until its write is reported done.
@@ -351,6 +370,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             done = self._written(pair, a, blocks)
             if req_id is not None:
                 self._due[req_id] = done + extra
+                if self._board is not None:
+                    # Shared by the producer rank's TP group (`copy_contention`).
+                    for link in self._links[pair]:
+                        self._board.add("write", *link.moving, rank=None)
             return
         # Decode's writes all share its own NIC; prefill's, its pair's.
         self._nics[None if not self.is_producer else pair].add(req_id, a, blocks)

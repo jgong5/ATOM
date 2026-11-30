@@ -2179,6 +2179,7 @@ def engine(config):
         substitute()
     _offload_tier(config, run)
     _store_shell(config, run)
+    _hand_copies()
     utils.LP_OF_RANK = dict.fromkeys(range(pc.data_parallel_size), lp)
     _member = f"dp{pc.data_parallel_rank}" if pc.data_parallel_size > 1 else None
     name = lp.name if _member is None else f"{lp.name}.{_member}"
@@ -2470,6 +2471,33 @@ def _watch_forwards() -> None:
 
     watched.compass_watched = True
     AsyncIOProcManager.call_func = watched
+
+
+def _hand_copies() -> None:
+    """Under `copy_contention.RUN_ENV`, have the engine's `call_func` hand each
+    forward it dispatches the copies in flight on its GPUs then, the Store's
+    loads and the producer's writes the engine has queued
+    (`copy_contention.Board`), as the batch's ``compass_copies``, which a
+    runner whose law states copy contention prices; once in a process. Unset,
+    nothing."""
+    from atom.compass.backends import copy_contention
+    from atom.model_engine.async_proc import AsyncIOProcManager
+
+    board = copy_contention.board()
+    call = AsyncIOProcManager.call_func
+    if board is None or getattr(call, "compass_copies", False):
+        return
+
+    @functools.wraps(call)
+    def handing(self, func_name, *args, **kwargs):
+        if func_name == "forward" and args:
+            rt = clock.installed()
+            now = rt.now if rt is not None and rt.in_run else -math.inf
+            args[0].compass_copies = board.snapshot(now)
+        return call(self, func_name, *args, **kwargs)
+
+    handing.compass_copies = True
+    AsyncIOProcManager.call_func = handing
 
 
 @contextlib.contextmanager
