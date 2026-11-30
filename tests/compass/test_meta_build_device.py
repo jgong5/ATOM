@@ -20,7 +20,10 @@ import torch
 from test_runner_non_allocating import Runner
 from test_vertical_slice import NEEDS_A_RUN, run_slice
 
-GPU = (os.environ.get("HIP_VISIBLE_DEVICES") or "0").split(",")[0]
+from atom.compass.drive.gpu import smi_gpus
+
+#: The first GPU `HIP_VISIBLE_DEVICES` names, as HIP numbers it.
+GPU = int((os.environ.get("HIP_VISIBLE_DEVICES") or "0").split(",")[0])
 SLACK_BYTES = 8 * 2**20
 
 
@@ -44,9 +47,10 @@ def test_a_factory_tensor_on_a_named_device_is_built_on_meta():
     ] * 3
 
 
-def _used_vram() -> int:
+def _used_vram(gpu: str) -> int:
+    """The used VRAM of rocm-smi's GPU `gpu`."""
     out = subprocess.run(
-        ["rocm-smi", "--showmeminfo", "vram", "-d", GPU, "--json"],
+        ["rocm-smi", "--showmeminfo", "vram", "-d", gpu, "--json"],
         capture_output=True,
         text=True,
         check=True,
@@ -57,12 +61,13 @@ def _used_vram() -> int:
 
 @NEEDS_A_RUN
 def test_a_simulated_server_leaves_its_gpu_at_idle(tmp_path):
-    idle = _used_vram()
+    gpu = smi_gpus((GPU,))
+    idle = _used_vram(gpu)
     used, done = [], threading.Event()
 
     def sample():
         while not done.is_set():
-            used.append(_used_vram())
+            used.append(_used_vram(gpu))
 
     sampler = threading.Thread(target=sample, daemon=True)
     sampler.start()
@@ -71,5 +76,5 @@ def test_a_simulated_server_leaves_its_gpu_at_idle(tmp_path):
     finally:
         done.set()
         sampler.join()
-    print(f"\nGPU {GPU}: idle {idle} B, peak {max(used)} B over {len(used)} reads")
+    print(f"\nGPU {gpu}: idle {idle} B, peak {max(used)} B over {len(used)} reads")
     assert max(used) - idle <= SLACK_BYTES

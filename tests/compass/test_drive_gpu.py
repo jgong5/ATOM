@@ -222,21 +222,22 @@ def _plant_unique(tmp_path, monkeypatch, mask):
         monkeypatch.setenv("ROCR_VISIBLE_DEVICES", mask)
 
 
-@pytest.mark.parametrize(
-    "mask, gpus, hip",
-    [
-        # A lease of GPUs 4-7, listed in KFD node order (6, 7, 8, 9).
-        (_uuids(7, 4, 6, 5), (4, 5, 6, 7), "1,3,2,0"),
-        # HIP numbers them in the mask's order, not their nodes'.
-        (_uuids(4, 5, 6, 7), (4, 5, 6, 7), "0,1,2,3"),
-        (_uuids(4, 5, 6, 7), (6, 4), "2,0"),
-        # Of GPUs 0-3, the four lowest nodes: as with no mask.
-        (_uuids(3, 0, 2, 1), (0, 1, 2, 3), "1,3,2,0"),
-        # ROCm's own ordinals 4-7: KFD nodes 6-9.
-        ("4,5,6,7", (4, 5, 6, 7), "1,3,2,0"),
-        (None, (4, 5, 6, 7), "5,7,6,4"),
-    ],
-)
+#: (ROCm's mask, rocm-smi GPUs, their HIP ordinals) on `GPU45`'s node.
+MASKED = [
+    # A lease of GPUs 4-7, listed in KFD node order (6, 7, 8, 9).
+    (_uuids(7, 4, 6, 5), (4, 5, 6, 7), "1,3,2,0"),
+    # HIP numbers them in the mask's order, not their nodes'.
+    (_uuids(4, 5, 6, 7), (4, 5, 6, 7), "0,1,2,3"),
+    (_uuids(4, 5, 6, 7), (6, 4), "2,0"),
+    # Of GPUs 0-3, the four lowest nodes: as with no mask.
+    (_uuids(3, 0, 2, 1), (0, 1, 2, 3), "1,3,2,0"),
+    # ROCm's own ordinals 4-7: KFD nodes 6-9.
+    ("4,5,6,7", (4, 5, 6, 7), "1,3,2,0"),
+    (None, (4, 5, 6, 7), "5,7,6,4"),
+]
+
+
+@pytest.mark.parametrize("mask, gpus, hip", MASKED)
 def test_under_rocm_s_mask_a_gpu_s_hip_ordinal_is_its_place_in_the_mask(
     tmp_path, monkeypatch, mask, gpus, hip
 ):
@@ -276,6 +277,68 @@ def test_a_mask_naming_a_gpu_twice_refuses(tmp_path, monkeypatch, entry):
     _plant_unique(tmp_path, monkeypatch, f"{_uuids(7, 4)},{entry}")
     with pytest.raises(GpuRefusal, match=f"'{entry}' names GPU 7 again$"):
         hip_visible((7,))
+
+
+@pytest.mark.parametrize("mask, gpus, hip", MASKED)
+def test_a_hip_ordinal_names_the_rocm_smi_gpu_at_its_place_among_hip_s_gpus(
+    tmp_path, monkeypatch, mask, gpus, hip
+):
+    _plant_unique(tmp_path, monkeypatch, mask)
+    ordinals = tuple(int(k) for k in hip.split(","))
+    assert drive_gpu.smi_gpus(ordinals) == ",".join(map(str, gpus))
+
+
+@pytest.mark.parametrize(
+    "mask, ordinals, seen, past",
+    [
+        (_uuids(7, 4, 6, 5), (0, 4), "[7, 4, 6, 5]", "[4]"),
+        # Set but blank, ROCm's mask shows HIP no GPU.
+        ("", (0,), "[]", "[0]"),
+        (None, (2, 8), "[3, 0, 2, 1, 7, 4, 6, 5]", "[8]"),
+    ],
+)
+def test_a_hip_ordinal_past_the_gpus_hip_numbers_refuses(
+    tmp_path, monkeypatch, mask, ordinals, seen, past
+):
+    _plant_unique(tmp_path, monkeypatch, mask)
+    with pytest.raises(GpuRefusal) as refused:
+        drive_gpu.smi_gpus(ordinals)
+    assert str(refused.value) == (
+        f"HIP numbers rocm-smi GPUs {seen} alone, and the run names HIP device {past}"
+    )
+
+
+def _compass_gpus(to: str, gpus: str) -> tuple[int, str, str]:
+    """`compass_gpus TO GPUS` from `_lib.sh`, run from /: its exit code, its
+    output and its error output."""
+    lib = PREFLIGHT.parent / "_lib.sh"
+    done = subprocess.run(
+        ["bash", "-c", f'source {lib}; compass_gpus "$0" "$1"', to, gpus],
+        cwd="/",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.returncode, done.stdout.strip(), done.stderr.strip()
+
+
+@pytest.mark.parametrize("mask, gpus, hip", MASKED)
+def test_the_scripts_map_gpus_both_ways_as_hip_visible_does(
+    tmp_path, monkeypatch, mask, gpus, hip
+):
+    _plant_unique(tmp_path, monkeypatch, mask)
+    smi = ",".join(map(str, gpus))
+    assert _compass_gpus("hip", smi) == (0, hip, "")
+    assert _compass_gpus("smi", hip) == (0, smi, "")
+
+
+def test_the_scripts_refuse_a_gpu_the_mask_hides_from_hip(tmp_path, monkeypatch):
+    _plant_unique(tmp_path, monkeypatch, _uuids(7, 4, 6, 5))
+    seen = "rocm-smi GPUs [7, 4, 6, 5] alone, and the run names"
+    hidden = f"compass_gpus: ROCR_VISIBLE_DEVICES shows HIP {seen} GPU [3]"
+    assert _compass_gpus("hip", "4,3") == (1, "", hidden)
+    past = f"compass_gpus: HIP numbers {seen} HIP device [4]"
+    assert _compass_gpus("smi", "0,4") == (1, "", past)
 
 
 def test_a_gpu_rocm_smi_does_not_list_refuses(tmp_path, monkeypatch):
@@ -477,4 +540,4 @@ def test_two_gpus_on_one_kfd_node_refuse(tmp_path, monkeypatch):
         check=False,
     )
     assert shell.returncode == 1
-    assert "to its own KFD node" in shell.stderr
+    assert "two GPUs on one KFD node" in shell.stderr

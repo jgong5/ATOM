@@ -600,20 +600,20 @@ compass_wait_up() {
 
 # compass_gpus hip|smi LIST: the comma-separated GPUs LIST names, as HIP's
 # ordinals (`hip`, LIST in rocm-smi's indexes) or as rocm-smi's indexes (`smi`,
-# LIST in HIP's ordinals), mapped as `atom/compass/drive/gpu.py::hip_visible`
-# maps them. A GPU it cannot map fails.
+# LIST in HIP's ordinals), mapped by `atom/compass/drive/gpu.py`'s
+# `hip_visible` and `smi_gpus`, which read ROCR_VISIBLE_DEVICES. A GPU they
+# cannot map, or one the mask hides from HIP, fails, naming why. Runs this
+# tree's atom from /, so neither the caller's directory nor its PYTHONPATH
+# picks another checkout's.
 compass_gpus() {
-    rocm-smi --showhw | awk '/^[0-9]+ +[0-9]+ /' | sort -k2,2n | awk -v to="$1" -v list="$2" '
-        NR > 1 && $2 == last { dup = 1 }
-        { last = $2; hip[$1] = NR - 1; smi[NR - 1] = $1 }
-        END {
-            k = split(list, want, ",")
-            for (i = 1; i <= k; i++) {
-                if (dup || (to == "hip" ? !(want[i] in hip) : !(want[i] in smi))) exit 1
-                out = out (i > 1 ? "," : "") (to == "hip" ? hip[want[i]] : smi[want[i]])
-            }
-            print out
-        }' || { echo "compass_gpus: rocm-smi --showhw does not map every GPU of $2 to its own KFD node" >&2; return 1; }
+    local root
+    root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd) || return 1
+    (cd / && PYTHONPATH=$root python3 -c 'import argparse, sys
+from atom.compass.drive.gpu import GpuRefusal, _gpus, hip_visible, smi_gpus
+try:
+    print({"hip": hip_visible, "smi": smi_gpus}[sys.argv[1]](_gpus(sys.argv[2])))
+except (GpuRefusal, argparse.ArgumentTypeError) as refused:
+    sys.exit(f"compass_gpus: {refused}")' "$1" "$2")
 }
 
 # compass_machine FILE: write to FILE the machine spec `compass run --device
