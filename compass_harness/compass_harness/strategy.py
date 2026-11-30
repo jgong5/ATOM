@@ -134,7 +134,8 @@ class ClockPhaseRunner(PhaseRunner):
         if event.is_set():
             return False
         self.info(f"Waiting for event '{name}' with timeout of {timeout}s on the clock")
-        left = self._lifecycle.time_left_in_seconds(include_grace_period=True)
+        lifecycle = getattr(self, "_lifecycle", None)
+        left = lifecycle and lifecycle.time_left_in_seconds(include_grace_period=True)
         if left is not None:  # the phase's grace deadline, its one cancel's time
             clock().phase_deadline(self, clock().now() + left)
         # One future both sides resolve in the task that sets the event or fires
