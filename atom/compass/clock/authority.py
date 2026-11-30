@@ -605,13 +605,11 @@ class ClockAuthority:
             self._sent[lp] += map(tuple, log)
         for name, at in promises:  # binding only the sends logged after them
             self._promise_on(lp, member, name, at)
-        if kind == PROMISE:
-            return self._address(self._grant_due())
         if owing is not None:  # its sends are logged: N may rise
             del self._owing[lp][member]
             self._nv[lp] = self._n(lp)
-            if kind == REPORT:
-                return self._address(self._grant_due())
+        if kind in (REPORT, PROMISE):  # no wait, no reply
+            return self._address(self._grant_due())
         self._asks[lp] = ahead and kind == NER
         if members:
             joined, parked = self._round[lp], self._parked[lp]
