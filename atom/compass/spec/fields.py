@@ -203,6 +203,9 @@ FIELDS = (
     ),
     # A share in (0, 1] of a device backlog, not a peak's derate.
     Field("interconnect.inter_node.serve_device_wait", Kind.QUANTITY, required=False),
+    # The last stage's share under COMPASS_KV_SERVE_LAST_WAIT=1 (item 46), written
+    # only by scripts/compass/fit_serve_last_wait.py from CAL records.
+    Field("interconnect.inter_node.serve_device_wait_last", Kind.QUANTITY, required=False),
     # The device-to-host copy an lmcache server's stores and loads ride, as a
     # copy reaches it (not a peak); a run with an lmcache server requires it.
     Field(

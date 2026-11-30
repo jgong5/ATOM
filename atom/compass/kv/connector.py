@@ -231,6 +231,20 @@ def notice_at_done() -> bool:
     return os.environ.get(NOTICE_AT_DONE, "0") not in ("", "0")
 
 
+#: ``COMPASS_KV_SERVE_LAST_WAIT=1`` (opt-in, item 46, #3720): the last prefill
+#: stage queues its forwards too, and its write calls wait the link's
+#: ``serve_device_wait_last`` of that queue's backlog (`atom.compass.run`
+#: prices the last stage's `ServeModel` with it; written only by
+#: scripts/compass/fit_serve_last_wait.py from CAL records). Unset, the last
+#: stage keeps no queue, as before.
+SERVE_LAST_WAIT = "COMPASS_KV_SERVE_LAST_WAIT"
+
+
+def serve_last_wait() -> bool:
+    """`SERVE_LAST_WAIT` set to anything but 0."""
+    return os.environ.get(SERVE_LAST_WAIT, "0") not in ("", "0")
+
+
 def notice_stops(rt, end: float, window=None) -> int:
     """`NOTICE_AT_DONE`: walk this process's clock toward `end`, the end of the
     charge the engine is about to advance through (a forward's return and its
@@ -397,6 +411,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _extra: ClassVar[dict] = {}
     _serve = None  # no stage serves its own writes
     _prequeued = None  # COMPASS_KV_NOTICE_AT_DONE: the window queued at its charge
+    _queue_last = False  # COMPASS_KV_SERVE_LAST_WAIT: the last stage queues its forwards
     _jobs: ClassVar[tuple] = ()
     _ended: ClassVar[tuple] = ()  # COMPASS_KV_SERVE_SHARE_NIC: decided, still moving
 
@@ -483,6 +498,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         # done, as a chunked transfer's stages do; decode posts its write
         # request to every stage and waits for each one's notice.
         self._serve = self._transfer[self._stage if self.is_producer else 0].serve
+        if self._serve is not None and self.is_producer and serve_last_wait():
+            # The last stage's writes wait on its forwards as the others' do,
+            # at its own share (the run prices its `ServeModel`).
+            self._queue_last = True
         self._queue = DeviceQueue()  # a serving stage's forwards
         self._jobs: list = []  # a serving stage's (StageServe, pair, transfer id)
         self._ended: list = []  # COMPASS_KV_SERVE_SHARE_NIC: the ends of jobs let go
@@ -1233,8 +1252,11 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         its writes are decided up to now. The last stage keeps no queue: on
         MiniMax-M3.1's CAL record (#3720) its writes moved at the link's pace
         however far its host had run ahead (49 GB in 0.67 s at c120, where
-        the middle stages' took 9.3 s), so its calls wait for no forward."""
-        if window is not None and self._stage < self._pp_size - 1:
+        the middle stages' took 9.3 s), so its calls wait for no forward;
+        under `SERVE_LAST_WAIT` it queues them, its calls waiting its own
+        share of the backlog (item 46: its writes spend the head's share of
+        their span between calls)."""
+        if window is not None and (self._stage < self._pp_size - 1 or self._queue_last):
             if window is self._prequeued:
                 self._prequeued = None  # queued at its charge's start (`notice_stops`)
             else:
@@ -1256,7 +1278,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         """The forward about to be charged: its launch and device run join the
         queue now, as a call asked inside the charge waits for it; its return
         (`served_forward`) does not queue it again."""
-        if window is not None and self._stage < self._pp_size - 1:
+        if window is not None and (self._stage < self._pp_size - 1 or self._queue_last):
             self._queue.add(*window)
             self._prequeued = window
 

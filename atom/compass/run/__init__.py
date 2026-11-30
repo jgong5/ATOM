@@ -1347,10 +1347,42 @@ def _planned_transfer() -> tuple:
     # decode deployment's TP.
     decode = [u for u in planned if u not in prefill]
     writes = planned[decode[0]][0]["tp"] if decode else 1
-    return tuple(
+    models = tuple(
         dataclasses.replace(m, serve=dataclasses.replace(m.serve, writes=writes))
         for m in models
     )
+    from atom.compass.kv import connector as kv_connector
+
+    if kv_connector.serve_last_wait():
+        models = last_stage_wait(models, machine, scope)
+    return models
+
+
+def last_stage_wait(models: tuple, machine, scope) -> tuple:
+    """``COMPASS_KV_SERVE_LAST_WAIT=1`` (item 46): the per-stage transfer
+    models with the last stage's calls waiting the link's
+    ``serve_device_wait_last`` of its device backlog (its connector queues its
+    forwards), the other stages the link's ``serve_device_wait``. Refused when
+    the link states none: scripts/compass/fit_serve_last_wait.py writes it
+    from CAL records."""
+    import dataclasses
+
+    from atom.compass.kv import connector as kv_connector
+
+    field = f"interconnect.{scope.value}.serve_device_wait_last"
+    last = machine.values.get(field)
+    if last is None:
+        raise ValueError(
+            f"{kv_connector.SERVE_LAST_WAIT}=1 and the KV link states no {field}: "
+            "scripts/compass/fit_serve_last_wait.py writes it from CAL records"
+        )
+    if not 0.0 <= float(last) <= 1.0:
+        raise ValueError(f"{field} is a share of a device backlog, got {last}")
+    m = models[-1]
+    if m.serve is None:
+        return models
+    tail = dataclasses.replace(m, serve=dataclasses.replace(m.serve, device_wait=float(last)))
+    return (*models[:-1], tail)
 
 
 def _lmcache_stations(run: dict) -> dict:
