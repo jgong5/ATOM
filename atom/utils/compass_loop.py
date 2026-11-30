@@ -307,6 +307,9 @@ class SimExecutor(ThreadPoolExecutor):
         self.done = queue.SimpleQueue()  # (k, settle) from the serving thread
         self.serial = ThreadPoolExecutor(1)  # service jobs, in submission order
         self.placing: asyncio.Future | None = None  # `placed`'s wait
+        # COMPASS_HTTP_INTAKE_UVLOOP_STEPS: job -> its bare name, kept only once
+        # the loop charges the steps those jobs' results resume (`uv_step_s`).
+        self.kinds: dict[int, str] = {}
 
     async def placed(self) -> None:
         """On the loop: until the loop is idle at the LP clock now, every service
@@ -341,6 +344,8 @@ class SimExecutor(ThreadPoolExecutor):
             cf.add_done_callback(lambda _: self.loop.call_soon_threadsafe(self._waited))
             return cf
         k = self.station.enqueue(self.loop.time())
+        if getattr(self.loop, "uv_step_s", None) is not None:
+            self.kinds[k] = job_name(fn).rpartition(".")[2]
         out = Future()
         self.serial.submit(self._serve, k, partial(fn, *args, **kwargs), out)
         return out
@@ -380,8 +385,34 @@ class SimExecutor(ThreadPoolExecutor):
             self.settle[k] = settle
             for j in self.station.finish(k):
                 done = self.settle.pop(j)
-                if done is not None:
+                step = self._uv_step(j)
+                if done is not None and step:
+                    self.loop.call_at(self.station.completion(j), self._step_then, j, step, done)
+                elif done is not None:
                     self.loop.call_at(self.station.completion(j), done)
+
+    def _uv_step(self, j: int) -> float:
+        """The loop's charge for the step job `j`'s result resumes, under
+        ``COMPASS_HTTP_INTAKE_UVLOOP_STEPS`` (`CompassEventLoop.uv_step_s`); 0.0
+        for any other job or with it unset."""
+        name, share = self.kinds.pop(j, None), getattr(self.loop, "uv_step_s", None)
+        if share is None or name not in UV_STEP_JOBS:
+            return 0.0
+        return share[UV_STEP_JOBS[name]]
+
+    def _step_then(self, j: int, d: float, done) -> None:
+        """At step job `j`'s completion: the step it resumes takes a turn on
+        the loop (`CompassEventLoop.turn`), ordered by when its job completed,
+        in which its own `d` seconds are charged and its result resumes it, so
+        the resumed coroutine runs up to its next await before the next step's
+        charge starts, as one ready callback runs before the next."""
+
+        async def step():
+            async with self.loop.turn((self.loop.time(), j)):
+                charge(d)
+                done()
+
+        self.loop.create_task(step())
 
     def idle(self) -> bool:
         """The loop is idle at the LP clock now: end `placed`'s wait, if there
@@ -585,6 +616,9 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # (`UvRead`), and the task that runs the poll phases (`_polls`).
         self.reads: list = []
         self.polling: asyncio.Task | None = None
+        # COMPASS_HTTP_INTAKE_UVLOOP_STEPS: the two later steps' loop seconds
+        # (`SimExecutor._uv_step`), set by the first HTTP request's channel.
+        self.uv_step_s: tuple[float, float] | None = None
         # Per output thread: its width-1 station, its open job, and the callbacks
         # that job posted.
         self.detok = threading.local()
@@ -812,14 +846,31 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         go on together once it has ended, in that order; a station job that
         completes inside it resumes its request after it, as a real loop runs
         the callbacks that came during a poll phase in the ready phase that
-        follows it. A request released inside a phase is read in the next."""
+        follows it. A request released inside a phase is read in the next.
+
+        A request on a new connection is read only once a poll phase has
+        accepted it, one connection a phase, the first waiting in turn order
+        (router-connect order), and a later phase reads it: libuv's server
+        stream takes one ``uv__accept`` a poll event (libuv 1.52 stream.c
+        :507-532), and uvloop runs ``connection_made``, which starts reading,
+        from the ready queue (handles/basetransport.pyx:24-28, :153). An accept
+        is charged nothing: the iterations it waits for are the loop's other
+        work. A request on an established connection is read in the next phase."""
         try:
+            phase = 0
             while self.reads:
                 await self.executor.placed()
                 # a request cancelled while it waited makes no more reads
                 self.reads = [r for r in self.reads if not r.done.cancelled()]
+                phase += 1
+                waiting = sorted(self.reads, key=lambda r: r.key)
+                pending = [r for r in waiting if r.new and r.accepted is None]
+                if pending:
+                    pending[0].accepted = phase
                 ended = []
-                for read in sorted(self.reads, key=lambda r: r.key):
+                for read in waiting:
+                    if read.new and (read.accepted is None or read.accepted >= phase):
+                        continue
                     for n in uv_reads(read.left) or [0]:
                         read.charge(read, n)
                         read.first = False
@@ -1198,17 +1249,51 @@ def uv_reads(left: int, unconsumed: int = 0) -> list[int]:
     return out
 
 
+#: Seconds prefill's API server keeps an idle keep-alive connection open: ATOM's
+#: ``--timeout-keep-alive`` default (api_server.py:3729-3731, handed to uvicorn
+#: at :4066), which the recipe leaves. uvicorn closes the connection then, so
+#: the router's next request to it opens a new one; the router's own pool drop
+#: after 50 s idle (atomesh app_context.rs:341) never comes first.
+KEEPALIVE_S = 5.0
+#: Under `INTAKE_UVLOOP_ENV`, ``c,d``: what of a request's ``fixed_s`` (or
+#: ``idle_s``) its two later loop steps take, the template result's resume
+#: (that submits its tokenizer job) and the tokenizer result's resume (that
+#: hands it to the engine), each charged on the loop as that step runs, the
+#: rest with its first read; unset or empty, all of it with its first read.
+INTAKE_UVLOOP_STEPS_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_STEPS"
+#: The station jobs whose results resume those two steps, by bare name.
+UV_STEP_JOBS = {"apply_chat_template": 0, "_prepare_prompt": 0, "do_preprocess": 1}
+
+
+def intake_uvloop_steps() -> tuple[float, float] | None:
+    """`INTAKE_UVLOOP_STEPS_ENV`'s two shares, None when unset or empty;
+    refused unless both are in [0, 1] and sum to at most 1."""
+    value = os.environ.get(INTAKE_UVLOOP_STEPS_ENV) or ""
+    if not value:
+        return None
+    try:
+        c, d = (float(x) for x in value.split(","))
+    except ValueError:
+        raise ValueError(f"{INTAKE_UVLOOP_STEPS_ENV}={value!r}; it takes two shares, c,d") from None
+    if not (0 <= c <= 1 and 0 <= d <= 1 and c + d <= 1):
+        raise ValueError(f"{INTAKE_UVLOOP_STEPS_ENV}={value!r}; shares in [0, 1] summing to at most 1")
+    return c, d
+
+
 class UvRead:
     """One request's reads under `INTAKE_UVLOOP_ENV`: its turn order `key`,
     the bytes `left` on its socket, whether its first read is still to come,
-    `charge(read, bytes)` (its intake for one read), and `done`, set once its
-    last read is made."""
+    `charge(read, bytes)` (its intake for one read), `done`, set once its last
+    read is made, and whether it came on a `new` connection, which a poll
+    phase must accept (`accepted`, that phase's number) before the next reads
+    it."""
 
-    __slots__ = ("key", "left", "first", "charge", "done")
+    __slots__ = ("key", "left", "first", "charge", "done", "new", "accepted")
 
-    def __init__(self, key, left: int, charge, done) -> None:
+    def __init__(self, key, left: int, charge, done, new: bool = False) -> None:
         self.key, self.left, self.first = key, left, True
         self.charge, self.done = charge, done
+        self.new, self.accepted = new, None
 
 
 def intake_order() -> str:
@@ -1382,6 +1467,17 @@ class HttpChannel:
     4.8 ms and the rest 0.74 ms apart, so prefill's first forward closed its
     next batch on 58 requests where the real one took 95. A relayed request
     (decode's) keeps its turn.
+
+    A request comes on a new connection unless one this server holds idle has
+    been idle less than `KEEPALIVE_S` (`_connection`: uvicorn closes it then),
+    and a poll phase accepts one new connection, the next one a later phase
+    reads (`CompassEventLoop._polls`): after an idle gap a burst's heads come
+    one an iteration, each iteration as long as the loop's other work in it.
+    With ``COMPASS_HTTP_INTAKE_UVLOOP_STEPS=c,d`` a request's first read takes
+    ``1 - c - d`` of its ``fixed_s`` (``idle_s``), and the steps its template
+    and tokenizer results resume take ``c`` and ``d`` of ``fixed_s`` on the
+    loop as they run (`SimExecutor._uv_step`); unset, all of it is the first
+    read's.
     """
 
     def __init__(self, app, stamp) -> None:
@@ -1409,6 +1505,11 @@ class HttpChannel:
         self.uvloop = intake_uvloop()
         self.shared = intake_read() in ("ps", "ps_heads") and not self.uvloop
         self.heads_shared = intake_read() == "ps_heads"
+        # Under it: the loop-step shares of fixed_s (INTAKE_UVLOOP_STEPS_ENV),
+        # and the LP times this server's idle keep-alive connections went idle,
+        # the last last (`_connection`).
+        self.uv_steps = intake_uvloop_steps() if self.uvloop else None
+        self.idle_conns: list[float] = []
         self.reading_ps: dict[tuple[str, int], list] = {}
         self.head_end = -math.inf
         # http seq -> its hang-up, for each stamped request the app is serving
@@ -1424,6 +1525,7 @@ class HttpChannel:
     async def __call__(self, scope, receive, send):
         rt = clock.installed()
         relay_in = relay_out = hangup = None
+        uv = False  # COMPASS_HTTP_INTAKE_UVLOOP: an HTTP request's reads, not a turn
         taken = [0]  # the request's body bytes, once taken in
         if rt is not None and scope["type"] == "http":
             relay_in = _relay(rt.table.channels_into(rt.me))
@@ -1478,7 +1580,6 @@ class HttpChannel:
                 if self._take_pool not in loop.accepts:
                     loop.accepts.append(self._take_pool)
                 self.pool_takes[ch, seq] = (arrival, reading)
-            # COMPASS_HTTP_INTAKE_UVLOOP: an HTTP request's reads, not a turn.
             uv = self.uvloop and relay_in is None
             try:
                 await wake
@@ -1492,6 +1593,8 @@ class HttpChannel:
                     if uv:
                         # read in the poll phases, charged read by read
                         charged = cancelled is None and self.intake is not None
+                        if charged and self.uv_steps is not None:
+                            loop.uv_step_s = tuple(x * self.intake[0] for x in self.uv_steps)
                         await loop.uv_read(
                             UvRead(
                                 order,
@@ -1500,6 +1603,7 @@ class HttpChannel:
                                 if charged
                                 else _no_read_charge,
                                 loop.create_future(),
+                                new=self._connection(arrival),
                             )
                         )
                     if service and cancelled is None and not uv:
@@ -1562,6 +1666,8 @@ class HttpChannel:
             if self.pool is not None and got is not None and (ch, seq) in self.pool_marks:
                 # The router reads the response's end, and the connection is idle.
                 self.pool_gives.append((loop.time(), seq, self.pool_marks.pop((ch, seq))[1]))
+            if uv:  # its response sent, the connection waits for the next
+                self.idle_conns.append(asyncio.get_running_loop().time())
 
     def _take_pool(self, loop: "CompassEventLoop") -> None:
         """``COMPASS_ROUTER_POOL=1``: as the loop hands requests over, give each
@@ -1595,6 +1701,18 @@ class HttpChannel:
             new, conn = self.pool_marks[key] = marks[key]
             stamp_router_conn(arrival, new, conn)
 
+    def _connection(self, arrival: float) -> bool:
+        """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: whether a request arriving at
+        `arrival` comes on a new connection. It takes the connection that went
+        idle last among those idle for less than `KEEPALIVE_S` (the router's
+        pool reuses the last one returned); with none, the router opens a new
+        one. The default until the router LP states each request's connection."""
+        self.idle_conns = [t for t in self.idle_conns if arrival - t < KEEPALIVE_S]
+        if self.idle_conns:
+            self.idle_conns.pop()
+            return False
+        return True
+
     def _uv_charge(self, loop, arrival: float, nbytes: int, read: UvRead, n: int) -> None:
         """`UvRead.charge` under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: one read of
         `n` bytes of a request of `nbytes` body bytes that arrived at `arrival`,
@@ -1605,6 +1723,8 @@ class HttpChannel:
         rt = loop.rt
         fixed, per_byte, idle = self.intake
         base = (idle if arrival >= self.intake_end else fixed) if read.first else 0.0
+        if self.uv_steps is not None:  # the rest is charged at its later steps
+            base *= 1.0 - sum(self.uv_steps)
         cost = base + per_byte * n
         lo, hi = self.hull or (0, math.inf)
         before = loop.time()

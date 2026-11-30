@@ -2240,14 +2240,16 @@ def test_a_stop_signal_after_the_run_s_end_cancels_what_uvicorn_still_serves(
 # COMPASS_HTTP_INTAKE_UVLOOP=1: the intake follows a uvloop loop's iterations.
 
 
-def _uvloop_entered(run, monkeypatch, tmp_path, sizes, value="1"):
+def _uvloop_entered(run, monkeypatch, tmp_path, sizes, value="1", new=False):
     """The (seq, LP time) each request of a same-instant burst of bodies of
     `sizes` bytes enters the app at under COMPASS_HTTP_INTAKE_UVLOOP=`value`
-    and the send order, an intake of 2 ms + 1 us a byte; and that arrival."""
+    and the send order, an intake of 2 ms + 1 us a byte, every request on an
+    established connection (`new` False) or a new one; and that arrival."""
     from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, value)
     monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival: new)
     return _entered_in_turns(run, monkeypatch, tmp_path, sizes)
 
 
@@ -2304,6 +2306,7 @@ def test_under_uvloop_the_idle_charge_and_a_request_released_inside_a_poll(
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival: False)
     fixed, per_byte, idle = 2e-3, 1e-6, 5e-4
     _intake_run_file(monkeypatch, tmp_path, (fixed, per_byte, idle))
     sends, stamps = [0.0, 0.0, 1.0, 1.0001], queue.Queue()
@@ -2412,3 +2415,74 @@ def test_under_uvloop_relays_still_take_decode_s_loop_one_service_at_a_time(monk
     assert [t for _, t in entered] == pytest.approx(
         [t0, t0 + 2e-3, t0 + 2e-3 + 4e-3, t1 + 3e-3]
     )
+
+
+def test_under_uvloop_new_connections_are_accepted_one_a_poll_phase(
+    run, monkeypatch, tmp_path
+):
+    # Three requests at once on new connections: the first poll phase accepts
+    # request 0 and reads nothing; each later one accepts the next and reads
+    # the one accepted before it, so each goes on one read after the last.
+    sizes = [1000, 1000, 1000]
+    entered, arrival = _uvloop_entered(run, monkeypatch, tmp_path, sizes, new=True)
+    t1 = arrival + 2e-3 + 1e-3
+    assert [seq for seq, _ in entered] == [0, 1, 2]
+    assert [t for _, t in entered] == pytest.approx([t1, t1 + 3e-3, t1 + 6e-3])
+
+
+def test_a_connection_idle_under_the_keep_alive_is_reused_the_last_first():
+    from atom.utils.compass_loop import KEEPALIVE_S
+
+    assert KEEPALIVE_S == 5.0
+    channel = HttpChannel(lambda *a: None, _stamp)
+    channel.idle_conns = [0.0, 3.0]
+    assert channel._connection(4.0) is False and channel.idle_conns == [0.0]
+    assert channel._connection(4.0) is False and channel.idle_conns == []
+    assert channel._connection(4.0) is True
+    channel.idle_conns = [0.0, 1.0]
+    assert channel._connection(5.5) is False and channel.idle_conns == []
+    channel.idle_conns = [0.0]
+    assert channel._connection(5.0) is True
+
+
+def test_under_uvloop_steps_the_two_later_steps_take_their_share_on_the_loop(
+    run, monkeypatch, tmp_path
+):
+    # COMPASS_HTTP_INTAKE_UVLOOP_STEPS=0.25,0.25: each first read takes half of
+    # fixed_s (1 ms), the template result's resume and the tokenizer result's a
+    # quarter each (0.5 ms), on the loop as they run, behind what is due first:
+    # both reads (to 2 ms), both template resumes (to 3 ms), then each tokenizer
+    # resume, which hands its request on (3.5 and 4 ms).
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, INTAKE_UVLOOP_STEPS_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, "0.25,0.25")
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival: False)
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 0.0))
+    sent = {}
+
+    async def app(scope, receive, send):
+        loop, seq = asyncio.get_running_loop(), api_server._tracestate_stamp(scope)[1]
+
+        def apply_chat_template():
+            return None
+
+        def do_preprocess():
+            return None
+
+        await loop.run_in_executor(None, apply_chat_template)
+        await loop.run_in_executor(None, do_preprocess)
+        sent[seq] = loop.time()
+
+    arrival = _burst(run, monkeypatch, 2, app)
+    assert [sent[k] for k in range(2)] == pytest.approx([arrival + 3.5e-3, arrival + 4e-3])
+
+
+@pytest.mark.parametrize("value", ["0.5", "0.6,0.6", "a,b", "-0.1,0.2"])
+def test_bad_uvloop_step_shares_are_refused(monkeypatch, value):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_STEPS_ENV, intake_uvloop_steps
+
+    monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, value)
+    with pytest.raises(ValueError, match=INTAKE_UVLOOP_STEPS_ENV):
+        intake_uvloop_steps()
