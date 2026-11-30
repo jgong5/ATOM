@@ -3,12 +3,13 @@
 runner the import hook puts in the orchestrator."""
 
 import asyncio
+import math
 
 from aiperf.timing.phase.runner import PhaseRunner
 from aiperf.timing.strategies.agentic_replay import AgenticReplayStrategy
 
 from compass_harness.scheduler import ClockPacedLoopScheduler
-from compass_harness.timesource import ClockTimer
+from compass_harness.timesource import ClockTimer, clock
 
 
 class CompassAgenticReplay(AgenticReplayStrategy):
@@ -91,7 +92,26 @@ class ClockPhaseRunner(PhaseRunner):
     only once no branch work is pending, so a run whose subagent children are
     still tracked drains for the full timeout, real or simulated. So does the
     accelerated warmup's drain, which polls for its last request's return.
+
+    Each wait toward a deadline tells the traffic LP the phase's grace
+    deadline, the only time it cancels (`TrafficLP.phase_deadline`): the
+    lifecycle's end with its grace, or an accelerated warmup's handoff plus
+    its grace; the phase's end withdraws it. Under a decode lead traffic
+    promises no cancel before it (`01` D3.7).
     """
+
+    async def run(self, *args, **kwargs):
+        try:
+            return await super().run(*args, **kwargs)
+        finally:
+            clock().phase_deadline(self, None)
+
+    async def _wait_for_accelerated_warmup_handoff(self) -> None:
+        """Upstream's handoff, whose drain cancels at its grace past now."""
+        grace = self._config.grace_period_sec
+        if grace is not None and math.isfinite(grace):
+            clock().phase_deadline(self, clock().now() + grace)
+        await super()._wait_for_accelerated_warmup_handoff()
 
     async def _wait_for_accelerated_warmup_wire_drain(self) -> None:
         """Upstream's poll for the warmup's requests to return, each 0.1 s
@@ -114,6 +134,10 @@ class ClockPhaseRunner(PhaseRunner):
         if event.is_set():
             return False
         self.info(f"Waiting for event '{name}' with timeout of {timeout}s on the clock")
+        lifecycle = getattr(self, "_lifecycle", None)
+        left = lifecycle and lifecycle.time_left_in_seconds(include_grace_period=True)
+        if left is not None:  # the phase's grace deadline, its one cancel's time
+            clock().phase_deadline(self, clock().now() + left)
         # One future both sides resolve in the task that sets the event or fires
         # the deadline, so the traffic LP's hold sees this task ready at once and
         # never grants a deadline the event has already made moot.

@@ -199,7 +199,17 @@ class LPRuntime:
         self.ahead: list[tuple[float, str, int]] = []  # sent ahead, by arrival
         self.steps: list[tuple] = []  # (kind, t, G, n) taken since its last call
         self.asked = False  # a next-event request is out, its grant not taken
-        self.idle_calls = 0  # `calls` when the step loop last passed its idle point
+        self._idle_calls = 0  # `calls` when the step loop last passed its idle point
+        # Under a decode lead (D3.7): each promise told the authority, channel ->
+        # no send there before it, and those made since, which ride the next
+        # request; a prefill engine's channel for its finishing outputs, where
+        # it promises them, and its least output step; and whether its last
+        # step's reply said a finishing output may surface at its next pull.
+        self.promised: dict[str, float] = {}
+        self.promises: dict[str, float] = {}
+        self.finish_ch: str | None = None
+        self.least_step = 0.0
+        self.finish_soon = True
         self.owed: list[float] = []  # DP group rounds left before (`advance_group`)
         # A member's: its owed rounds below this were granted ahead of it.
         self.owed_ceiling = -math.inf
@@ -221,6 +231,52 @@ class LPRuntime:
         self.holds_work = lambda: False
         # Sends offered off the owner (`offer`), in order, not yet made.
         self.offers: list = []
+
+    @property
+    def idle_calls(self) -> int:
+        """`calls` when the step loop last passed its idle point
+        (`atom.utils.clock.idle`)."""
+        return self._idle_calls
+
+    @idle_calls.setter
+    def idle_calls(self, value: int) -> None:
+        # A prefill engine's idle point after a pass that made clock calls, its
+        # last step promising past its pull: the next finishing output comes
+        # from a step scheduled from here on, charged at least its least
+        # output step (D3.7, decision 6).
+        if (
+            self.finish_ch is not None
+            and self.in_run
+            and value == self.calls != self._idle_calls
+            and not self.finish_soon
+            and self.now < math.inf
+            and self.promise(self.finish_ch, self.now + self.least_step, at_once=True)
+        ):
+            value = self.calls
+        self._idle_calls = value
+
+    def promise(self, ch: str, t: float, at_once: bool = False) -> bool:
+        """Promise no send on `ch` before `t`. It rides the next request and
+        binds the sends logged after it; with `at_once`, a ``PROMISE`` that
+        waits for no reply carries it now, but not while a next-event request
+        is out, a park is due, messages sent ahead are unreached or a round
+        granted ahead is unreported. Returns whether it went now."""
+        self.promises[ch] = t
+        if not at_once or (
+            self.asked
+            or self.parking
+            or self.ahead
+            or any(r < self.owed_ceiling for r in self.owed)
+        ):
+            return False
+        self._ca_send("PROMISE", self.now, math.inf)
+        return True
+
+    def _lowering(self) -> bool:
+        """A promise made since the last request lies below the one told: the
+        LP answers no call of its own until a request carries it."""
+        told = self.promised
+        return any(t < told.get(ch, -math.inf) for ch, t in self.promises.items())
 
     def start_run(self) -> None:
         self.in_run = True
@@ -246,13 +302,19 @@ class LPRuntime:
         ``clock:stamp_send on <channel> while a next-event request is out``: the
         authority may already have granted other LPs past this LP's clock, so
         the send could only be backdated, or stamped at whichever grant is out
-        when, in wall time, the handler that sends runs.
+        when, in wall time, the handler that sends runs. Refused too before
+        the channel's promise told the authority (`promise`), which other LPs
+        may have been granted past: nothing is sent.
         """
         self._require_owner("stamp_send")
         if self.asked:
             why = f"stamp_send on {ch} while a next-event request is out"
             self.refusals.append(f"clock:{why}")
             raise RuntimeError(f"{self.me}: {why}, so no time can be given to it")
+        if self.now < self.promised.get(ch, -math.inf):
+            why = f"stamp_send on {ch} at {self.now}, before its promise {self.promised[ch]}"
+            self.refusals.append(f"clock:{why}")
+            raise RuntimeError(f"{self.me}: {why}, on which other LPs may stand")
         with self.lock:
             seq = self.next_seq[ch]
             self.next_seq[ch] = seq + 1
@@ -301,7 +363,8 @@ class LPRuntime:
         short of the last released a message on an offering channel at its
         arrival: the rounds left are asked again."""
         while rounds:
-            if rounds[0] < self.ceiling:  # a member's stays -inf
+            # A member's ceiling stays -inf; a lowered promise goes first.
+            if rounds[0] < self.ceiling and not self._lowering():
                 self._own_step("TAR", rounds[0], rounds[0])
             else:
                 self._grant(*self._ca_call("TAR", rounds[0], rounds=rounds[1:]))
@@ -310,7 +373,25 @@ class LPRuntime:
     def advance_group(self, targets, mine: float) -> None:
         """A DP group step: each distinct target is a round every member asks,
         ascending; this one returns at `mine` and owes the later rounds. A
-        member asks its rounds up to `mine` in one call."""
+        member asks its rounds up to `mine` in one call.
+
+        A prefill engine that promises its finishing outputs (`finish_ch`)
+        promises, at this call, none before `mine`, its pull, when the step's
+        reply, the one `charge` priced it from, says one may surface there
+        (``compass_finish_soon``), else none before its pull plus its least
+        output step (D3.7, decision 6)."""
+        if self.finish_ch is not None and self.in_run:
+            import sys
+
+            # `charge`'s own frame holds the reply: ATOM's hook passes it no
+            # further, and wrapping the hook would leave its other callers out.
+            caller = sys._getframe(1)
+            mine_too = caller.f_globals.get("__name__") == __name__
+            charged = mine_too and caller.f_code.co_name == "charge"
+            reply = caller.f_locals.get("reply") if charged else None
+            self.finish_soon = getattr(reply, "compass_finish_soon", True) is not False
+            pull = mine if self.finish_soon else mine + self.least_step
+            self.promise(self.finish_ch, pull)
         rounds = sorted(set(targets))
         asked = [t for t in rounds if t <= mine]
         if self.member is not None and asked:
@@ -352,8 +433,13 @@ class LPRuntime:
         self._require_open("next_event")
         first = self.ahead[0][0] if self.ahead else math.inf
         own = min(t, t_daemon, first)
-        # A daemon deadline is granted only at or below some essential time.
-        if self.now <= own < self.ceiling and (t < math.inf or self.ahead):
+        # A daemon deadline is granted only at or below some essential time;
+        # a lowered promise goes first.
+        if (
+            self.now <= own < self.ceiling
+            and (t < math.inf or self.ahead)
+            and not self._lowering()
+        ):
             self._own_step("NER", t, own)
             return own
         self.ask_next_event(t, t_daemon, self.asks_ahead)
@@ -444,9 +530,14 @@ class LPRuntime:
             log, self.send_log = self.send_log, []
         steps, self.steps = self.steps, []
         self.calls += 1
-        extra = (steps, ahead) if steps or ahead or rounds else ()
-        if rounds:
+        # The promises made since bind the sends logged after this request.
+        promises, self.promises = self.promises, {}
+        self.promised.update(promises)
+        extra = (steps, ahead) if steps or ahead or rounds or promises else ()
+        if rounds or promises:
             extra += (list(rounds),)
+        if promises:
+            extra += (list(promises.items()),)
         self.conn.send((kind, t, log, t_daemon, *extra))
 
     def _own_step(self, kind: str, t: float, G: float) -> None:
@@ -647,13 +738,15 @@ class WrappedSocket:
         """Send `frames` stamped as arriving at `at`, by default after the
         channel's lookahead (`LPRuntime.stamp_send`); a relay's stamp is the
         one its queue took."""
+        ch = self.ch
         if not self.rt.in_run:
             stamp = (None, None)
-        elif self.relay is not None:
+        elif self.relay is not None:  # and the channel it stamped the item on
             stamp = self.relay.take_stamp()
+            ch = getattr(self.relay, "taken_ch", self.ch)
         else:
             stamp = self.rt.stamp_send(self.ch, at)
-        hdr = pickle.dumps((self.ch, *stamp))  # arrival None: outside the run
+        hdr = pickle.dumps((ch, *stamp))  # arrival None: outside the run
         k = 1 if self.raw.type == zmq.ROUTER else 0
         self.raw.send_multipart([*frames[:k], hdr, *frames[k:]], **kw)
 
@@ -798,17 +891,49 @@ class RelayQueue:
     Only the clock owner puts in the run, and one consumer thread gets. The
     stamp travels with its item, FIFO, so the header is the step's time, not the
     moment the output thread woke. Every item taken in the run must be sent.
+
+    Where the LP has a ``finish#dp<r>`` channel beside its output (a decode
+    lead's, D3.7), a ``("STREAM", outputs)`` batch holding an output whose
+    ``finished`` is set goes on it, through the same socket, and all else on
+    the output channel. Where that channel is promising, the runtime promises
+    it at each step and idle point (`LPRuntime.advance_group`, `idle_calls`).
     """
 
     def __init__(self, rt: LPRuntime, wsock: WrappedSocket) -> None:
         self.rt, self.wsock, self.q = rt, wsock, queue.Queue()
         self.pending: tuple | None = None  # stamp of the item taken, not yet sent
+        self.taken_ch = wsock.ch  # the channel the item taken was stamped on
         self.consumer: threading.Thread | None = None
         wsock.relay = self
+        table, finish = rt.table, wsock.ch.replace(":output#", ":finish#")
+        outs = [c.name for c in table.channels_from(rt.me)]
+        self.finish_ch = finish if finish != wsock.ch and finish in outs else None
+        if self.finish_ch is not None and table.promising(self.finish_ch):
+            rt.finish_ch = self.finish_ch
+            rt.least_step = min(
+                (
+                    table.reaction_delay(c.name, finish)
+                    for c in table.channels_into(rt.me)
+                ),
+                default=0.0,
+            )
+
+    @staticmethod
+    def finishes(item) -> bool:
+        """Whether `item` is a ``("STREAM", outputs)`` batch with a finished output."""
+        return (
+            isinstance(item, tuple)
+            and len(item) == 2
+            and item[0] == "STREAM"
+            and any(getattr(out, "finished", False) for _, out in item[1])
+        )
 
     def put(self, item) -> None:
-        stamp = self.rt.stamp_send(self.wsock.ch) if self.rt.in_run else (None, None)
-        self.q.put((stamp, item))
+        ch = self.wsock.ch
+        if self.finish_ch is not None and self.finishes(item):
+            ch = self.finish_ch
+        stamp = self.rt.stamp_send(ch) if self.rt.in_run else (None, None)
+        self.q.put((ch, stamp, item))
 
     put_nowait = put
 
@@ -822,10 +947,10 @@ class RelayQueue:
         self.consumer = me
         if self.pending is not None and self.pending[0] is not None:
             raise UnsentRelayItem(
-                f"{self.wsock.ch}: the item stamped (arrival {self.pending[0]}, seq "
+                f"{self.taken_ch}: the item stamped (arrival {self.pending[0]}, seq "
                 f"{self.pending[1]}) was taken and never sent"
             )
-        self.pending, item = self.q.get(block)
+        self.taken_ch, self.pending, item = self.q.get(block)
         return item
 
     def get_nowait(self):
@@ -852,8 +977,14 @@ def _of_kind(rt: LPRuntime, kind: str) -> list[str]:
 def socket_channels(rt: LPRuntime, kind: str) -> tuple[str, ...]:
     """The channels one socket of `rt`'s LP carries for `kind`: its one channel,
     or every one of that kind into the LP, when several LPs send to one socket
-    it binds, as each downstream pipeline stage sends the head its KV status."""
+    it binds, as each downstream pipeline stage sends the head its KV status.
+    A frontend's output socket also takes its engine's ``finish#dp<r>``, a
+    decode lead's (`RelayQueue`)."""
     names = _of_kind(rt, kind)
+    into = [c.name for c in rt.table.channels_into(rt.me)]
+    if kind.startswith("output#") and len(names) == 1 and names[0] in into:
+        finish = names[0].replace(":output#", ":finish#")
+        names += [finish] if finish in into else []
     if len(names) > 1 and all(rt.table.channel(n).target == rt.me for n in names):
         return tuple(names)
     return (channel_of(rt, kind),)

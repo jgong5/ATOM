@@ -524,6 +524,21 @@ class StepLinearBackend(CostBackend):
     def _refuse(self, view: BatchView, reason: str) -> CostRefused:
         return CostRefused(view, [Refusal(SOURCE, reason)])
 
+    def least_output_step_s(self) -> float:
+        """The prefill vector's `step`, `seqs` and `out` at one sequence, the
+        least a prefill step that produces output is priced at, every other
+        feature being at least 0 and every coefficient not negative (`_Vector`);
+        0 s with no prefill vector, or under a serial drafter's `forward`,
+        which prices such a step apart. A decode engine finishes nothing a
+        decode lead waits on."""
+        vector = self.law.prefill
+        if vector is None or self.law.forward:
+            return 0.0
+        if any(c < 0.0 for c in vector.coefficients):
+            return 0.0
+        at_one = dict(zip(vector.features, vector.coefficients))
+        return sum(at_one.get(f, 0.0) for f in ("step", "seqs", "out"))
+
     def price(self, batch_view: BatchView) -> StepCost:
         if not isinstance(batch_view, BatchView):
             raise TypeError(
