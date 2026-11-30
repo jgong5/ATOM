@@ -1495,6 +1495,89 @@ def test_a_station_lock_is_held_inside_its_sections_only():
     ]
 
 
+def _readdone_loop(held, starved):
+    """`_turns_loop` with the loop's `starved` flag set."""
+    fake = _turns_loop(held)
+    fake.starved = starved
+    return fake
+
+
+@pytest.mark.parametrize(
+    "held, starved, want",
+    [
+        (False, False, ["a", "b", "c", "cancel"]),
+        (True, False, ["a", "b", "c", "cancel"]),
+        (False, True, ["b", "c", "a", "cancel"]),
+        (True, True, ["b", "c", "a", "cancel"]),
+    ],
+    ids=["free", "held by a section, not starved", "starved", "held and starved"],
+)
+def test_readdone_order_takes_the_first_sent_only_while_the_loop_is_starved(
+    monkeypatch, held, starved, want
+):
+    # COMPASS_HTTP_INTAKE_ORDER=lock_readdone: a lock a tokenizer section holds
+    # at the turn's instant leaves the turn in body (read completion) order;
+    # only a loop the lock starved takes the first sent.
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "lock_readdone")
+    fake = _readdone_loop(held, starved)
+    assert [CompassEventLoop.next_turn(fake)[1] for _ in range(4)] == want
+
+
+def test_readdone_order_without_the_lock_is_body_order(monkeypatch):
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "lock_readdone")
+    fake = _readdone_loop(True, True)
+    fake.executor.station.gil = False
+    assert [CompassEventLoop.next_turn(fake)[1] for _ in range(4)] == [
+        "a",
+        "b",
+        "c",
+        "cancel",
+    ]
+
+
+@pytest.mark.parametrize("starved", [False, True], ids=["not starved", "starved"])
+def test_lock_order_is_unchanged_beside_readdone(monkeypatch, starved):
+    # ``lock`` keeps its rule: as sent while a section holds the lock, whatever
+    # the starved flag (without ps).
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "lock")
+    monkeypatch.delenv("COMPASS_HTTP_INTAKE_READ", raising=False)
+    fake = _readdone_loop(True, starved)
+    assert [CompassEventLoop.next_turn(fake)[1] for _ in range(4)] == [
+        "b",
+        "c",
+        "a",
+        "cancel",
+    ]
+
+
+def test_readdone_order_is_body_order_while_a_section_holds_the_lock(
+    run, monkeypatch, tmp_path
+):
+    # A burst under lock_readdone with a lock held at every turn's instant but
+    # never starving the loop (no tokenizer job): smallest body first, as
+    # ``body``, each request charged its own body's intake.
+    from atom.utils.compass_loop import GIL_ENV
+
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "lock_readdone")
+    monkeypatch.setenv(GIL_ENV, "1")
+    monkeypatch.setattr(Station, "held_at", lambda self, t: True)
+    sizes = [3000, 1000, 2000, 1500]
+    entered, arrival = _entered_in_turns(run, monkeypatch, tmp_path, sizes)
+    at, t = [], arrival
+    for seq in [1, 3, 2, 0]:
+        t += 2e-3 + 1e-6 * sizes[seq]
+        at.append(t)
+    assert [seq for seq, _ in entered] == [1, 3, 2, 0]
+    assert [t for _, t in entered] == pytest.approx(at)
+
+
+def test_readdone_is_a_known_intake_order(monkeypatch):
+    from atom.utils.compass_loop import intake_order
+
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "lock_readdone")
+    assert intake_order() == "lock_readdone"
+
+
 @pytest.mark.parametrize("value", ["fifo", "Send", "size"])
 def test_an_unknown_intake_order_is_refused(monkeypatch, value):
     monkeypatch.setenv(INTAKE_ORDER_ENV, value)

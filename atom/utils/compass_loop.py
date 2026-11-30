@@ -789,14 +789,24 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         ``COMPASS_HTTP_INTAKE_ORDER=lock`` (`INTAKE_ORDER_ENV`), while the
         station's interpreter lock is held at this instant
         (`Station.held_at`), the first as sent, by ``(arrival, seq)``, of those
-        not ordered after every other (a cancel's)."""
+        not ordered after every other (a cancel's). Under ``lock_readdone``, the
+        first as sent only while the loop is starved (`starved`: the lock held
+        its last intake charge back), and the first in order otherwise, a lock
+        a tokenizer section holds at this instant included."""
         station = self.executor.station
-        if (
-            intake_order() == "lock"
-            and station is not None
-            and station.gil
-            and (station.held_at(self.time()) or (getattr(self, "starved", False) and intake_read() == "ps"))
-        ):
+        order = intake_order()
+        if order == "lock_readdone":
+            as_sent = (
+                station is not None and station.gil and getattr(self, "starved", False)
+            )
+        else:
+            as_sent = (
+                order == "lock"
+                and station is not None
+                and station.gil
+                and (station.held_at(self.time()) or (getattr(self, "starved", False) and intake_read() == "ps"))
+            )
+        if as_sent:
             sent = [i for i, (order, _) in enumerate(self.turns) if order[0] < math.inf]
             if sent:
                 i = min(sent, key=lambda j: self.turns[j][0][1:3])
@@ -928,9 +938,11 @@ GENERATION_PATHS = frozenset(
 #: The order released requests take their turns in (`HttpChannel`): ``body``,
 #: the default, smallest body (plus intake jitter) first; ``send``, as sent;
 #: ``lock``, ``body``'s while the interpreter lock is free at a turn and as sent
-#: while it is held (`CompassEventLoop.next_turn`).
+#: while it is held (`CompassEventLoop.next_turn`); ``lock_readdone``, ``body``'s
+#: (under ``COMPASS_HTTP_INTAKE_READ=ps``, read completion) unless the lock
+#: starved the loop's last intake charge, and as sent while it does.
 INTAKE_ORDER_ENV = "COMPASS_HTTP_INTAKE_ORDER"
-INTAKE_ORDERS = ("body", "send", "lock")
+INTAKE_ORDERS = ("body", "send", "lock", "lock_readdone")
 #: ``ps``: a released request's body is in (the time its turn is ordered by,
 #: `HttpChannel._accept_ps`) as the frontend reads a burst: it takes the
 #: requests' heads in one at a time, as sent, ``fixed_s`` each, and reads the
@@ -1062,6 +1074,21 @@ class HttpChannel:
     ``send`` everywhere costs c128's TPOT P90 5 points. With no lock it is
     ``body``. No term of its own: when the lock is held is the station's.
 
+    With ``COMPASS_HTTP_INTAKE_ORDER=lock_readdone`` (and the lock) a turn goes
+    as sent only while the loop is starved, its last intake charge held back
+    by the lock (a cold burst's segment tokenizer work), and in ``body``'s
+    order otherwise, under ``COMPASS_HTTP_INTAKE_READ=ps`` the order the
+    bodies' shared reads complete in, even while a tokenizer section holds
+    the lock at the turn's instant. In MiniMax-M3.1's cal2 (#3720 item 49) a
+    warm or part-warm burst (stored prompts found, prep p50 5-12 ms, the loop
+    busy a third to a half of it) reaches the engine about smallest first: its
+    body reads end in an order whose Spearman against size is +0.55 to +0.98,
+    its requests are handed on at +0.54 to +0.96; under ``lock`` the sims hand
+    them on at -0.09 to +0.34, a tokenizer section holding the lock at most
+    turns' instants. A cold burst (prep p50 170-310 ms, the loop 8-14% busy)
+    starves the loop, as under ``lock``. No term of its own: starved is the
+    station's lock against the http_intake term's charge.
+
     A stamped request whose body is a cancel
     (`atom.compass.carriers.cancel_seq`) goes to no app: it is answered 204,
     and the request it names, if the app is still serving it, reads
@@ -1131,7 +1158,7 @@ class HttpChannel:
         self.intake, self.hull = http_intake(), http_intake_hull()
         self.extrap, self.extrapolated = http_intake_extrap(), intake_extrapolated
         # Whether bodies (and jitters) order the turns (`INTAKE_ORDER_ENV`).
-        self.by_body = intake_order() in ("body", "lock")
+        self.by_body = intake_order() in ("body", "lock", "lock_readdone")
         self.relay, self.per_event = relay(), http_stream()
         self.intake_end = -math.inf  # the LP time the last intake ended
         # COMPASS_HTTP_INTAKE_READ=ps (`_accept_ps`): the released requests not
@@ -1228,7 +1255,8 @@ class HttpChannel:
                                 "fitted on"
                             )
                         # Held back by the interpreter lock: the loop is
-                        # starved, and takes the next heads in as sent.
+                        # starved, and takes the next heads in as sent (``lock``
+                        # under ps, and ``lock_readdone``).
                         loop.starved = (
                             loop.time() - before > (fixed + per_byte * nbytes) * (1 + 1e-9) + 1e-12
                         )
