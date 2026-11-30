@@ -1307,34 +1307,29 @@ def uv_reads(left: int, unconsumed: int = 0) -> list[int]:
     return out
 
 
-#: Seconds prefill's API server keeps an idle keep-alive connection open: ATOM's
-#: ``--timeout-keep-alive`` default (api_server.py:3729-3731, handed to uvicorn
-#: at :4066), which the recipe leaves. uvicorn closes the connection then, so
-#: the router's next request to it opens a new one; the router's own pool drop
-#: after 50 s idle (atomesh app_context.rs:341) never comes first.
-KEEPALIVE_S = 5.0
 #: Under `INTAKE_UVLOOP_ENV`, ``c,d``: what of a request's ``fixed_s`` (or
 #: ``idle_s``) its two later loop steps take, the template result's resume
 #: (that submits its tokenizer job) and the tokenizer result's resume (that
 #: hands it to the engine), each charged on the loop as that step runs, the
 #: rest with its first read; unset or empty, all of it with its first read.
 INTAKE_UVLOOP_STEPS_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_STEPS"
-#: Under `INTAKE_UVLOOP_ENV`, which connection an HTTP request comes on:
-#: ``keepalive`` (unset or empty, `HttpChannel._connection`: an idle one under
-#: `KEEPALIVE_S`, else a new one), ``pooled`` (always an established one) or
-#: ``new`` (always a new one); a stated default until the router LP states
-#: each request's connection.
+#: Under `INTAKE_UVLOOP_ENV`, which connection an HTTP request comes on
+#: (`HttpChannel._connection`): ``router`` (unset or empty) as the router's
+#: pool gives it, under ``COMPASS_ROUTER_POOL=1`` that pool's mark
+#: (`RouterPool`), else a pool of the uvloop intake's own with the router's
+#: 50 s idle drop and no server-side close; ``pooled`` (always an established
+#: one) or ``new`` (always a new one) state it for every request.
 INTAKE_UVLOOP_CONN_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_CONN"
 #: The station jobs whose results resume those two steps, by bare name.
 UV_STEP_JOBS = {"apply_chat_template": 0, "_prepare_prompt": 0, "do_preprocess": 1}
 
 
 def intake_uvloop_conn() -> str:
-    """`INTAKE_UVLOOP_CONN_ENV`'s rule, ``keepalive`` when unset or empty;
+    """`INTAKE_UVLOOP_CONN_ENV`'s rule, ``router`` when unset or empty;
     ``pooled`` and ``new`` are the others; any other value refused."""
-    value = os.environ.get(INTAKE_UVLOOP_CONN_ENV) or "keepalive"
-    if value not in ("keepalive", "pooled", "new"):
-        raise ValueError(f"{INTAKE_UVLOOP_CONN_ENV}={value!r}; it takes keepalive, pooled or new")
+    value = os.environ.get(INTAKE_UVLOOP_CONN_ENV) or "router"
+    if value not in ("router", "pooled", "new"):
+        raise ValueError(f"{INTAKE_UVLOOP_CONN_ENV}={value!r}; it takes router, pooled or new")
     return value
 
 
@@ -1524,11 +1519,15 @@ class HttpChannel:
     next batch on 58 requests where the real one took 95. A relayed request
     (decode's) keeps its turn.
 
-    A request comes on a new connection unless one this server holds idle has
-    been idle less than `KEEPALIVE_S` (`_connection`: uvicorn closes it then),
-    and a poll phase accepts one new connection, the next one a later phase
-    reads (`CompassEventLoop._polls`): after an idle gap a burst's heads come
-    one an iteration, each iteration as long as the loop's other work in it.
+    A request comes on a new connection unless the router's pool to this
+    server holds one idle no longer than its 50 s (`_connection`: the
+    ``COMPASS_ROUTER_POOL=1`` mark, else a pool of its own), and a poll phase
+    accepts one new connection, the next one a later phase reads
+    (`CompassEventLoop._polls`): after an idle gap past the router's drop a
+    burst's heads come one an iteration, each iteration as long as the loop's
+    other work in it, while one on connections the last traffic left pooled
+    is read in one phase (#752 cal: b48 49.8 s after b40 reuses b40's 80 and
+    opens 16; b40 50.1 s after sp, and pb64 397 s after ldl2, open all).
     With ``COMPASS_HTTP_INTAKE_UVLOOP_STEPS=c,d`` a request's first read takes
     ``1 - c - d`` of its ``fixed_s`` (``idle_s``), and the steps its template
     and tokenizer results resume take ``c`` and ``d`` of ``fixed_s`` on the
@@ -1564,8 +1563,13 @@ class HttpChannel:
         # and the LP times this server's idle keep-alive connections went idle,
         # the last last (`_connection`).
         self.uv_steps = intake_uvloop_steps() if self.uvloop else None
-        self.uv_conn = intake_uvloop_conn() if self.uvloop else "keepalive"
-        self.idle_conns: list[float] = []
+        self.uv_conn = intake_uvloop_conn() if self.uvloop else "router"
+        # With COMPASS_ROUTER_POOL unset: the router's pool to this server as
+        # the uvloop intake keeps it (atomesh's 50 s idle drop; the served
+        # server never closes an idle connection, compass serve.py's
+        # --timeout-keep-alive 1000000), and each request's connection in it.
+        self.uv_pool = RouterPool(ROUTER_POOL_IDLE_S, ROUTER_POOL_MAX_IDLE)
+        self.uv_conns: dict[tuple[str, int], int] = {}
         self.reading_ps: dict[tuple[str, int], list] = {}
         self.head_end = -math.inf
         # http seq -> its hang-up, for each stamped request the app is serving
@@ -1659,7 +1663,7 @@ class HttpChannel:
                                 if charged
                                 else _no_read_charge,
                                 loop.create_future(),
-                                new=self._connection(arrival),
+                                new=self._connection(arrival, (ch, seq)),
                             )
                         )
                     if service and cancelled is None and not uv:
@@ -1717,27 +1721,31 @@ class HttpChannel:
         finally:
             if hangup is not None:
                 del self.hangups[seq]
-            if uv:  # its response sent, the connection waits for the next
-                self.idle_conns.append(asyncio.get_running_loop().time())
+            if uv and (ch, seq) in self.uv_conns:  # the router read its response
+                self.uv_pool.give(self.uv_conns.pop((ch, seq)), loop.time())
             if self.pool is not None and got is not None and (ch, seq) in self.pool_marks:
                 # The router reads the response's end, and the connection is idle.
                 self.pool_gives.append((loop.time(), seq, self.pool_marks.pop((ch, seq))[1]))
 
-    def _connection(self, arrival: float) -> bool:
-        """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: whether a request arriving at
-        `arrival` comes on a new connection. It takes the connection that went
-        idle last among those idle for less than `KEEPALIVE_S` (the router's
-        pool reuses the last one returned); with none, the router opens a new
-        one. The default until the router LP states each request's connection;
+    def _connection(self, arrival: float, key: tuple[str, int]) -> bool:
+        """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: whether request `key`,
+        arriving at `arrival`, comes on a new connection. Under
+        ``COMPASS_ROUTER_POOL=1`` the router pool's mark (`_take_pool`, made as
+        the loop handed it over; a request with none is on a new one); else it
+        takes the connection idled last that has been idle no longer than the
+        router's 50 s (`RouterPool` of its own: the served server never closes
+        an idle connection, compass serve.py:104 ``--timeout-keep-alive
+        1000000`` ahead of ATOM's arguments), and with none the router connects
+        anew; the connection goes back idle when the app has answered.
         ``COMPASS_HTTP_INTAKE_UVLOOP_CONN=pooled`` / ``new`` states every
         request's connection established / new instead."""
-        if self.uv_conn != "keepalive":
+        if self.uv_conn != "router":
             return self.uv_conn == "new"
-        self.idle_conns = [t for t in self.idle_conns if arrival - t < KEEPALIVE_S]
-        if self.idle_conns:
-            self.idle_conns.pop()
-            return False
-        return True
+        if self.pool is not None:
+            mark = self.pool_marks.get(key)
+            return True if mark is None else mark[0]
+        new, self.uv_conns[key] = self.uv_pool.take(arrival)
+        return new
 
     def _uv_charge(self, loop, arrival: float, nbytes: int, read: UvRead, n: int) -> None:
         """`UvRead.charge` under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: one read of
