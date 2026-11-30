@@ -154,9 +154,29 @@ def test_relay_latency_off_writes_the_service_as_before(monkeypatch, value):
     assert relay_service(sent) == pytest.approx(1.5e-3 + (4000 + len(body)) * 1e-6 - 2e-3)
 
 
-def test_a_relay_latency_value_other_than_0_or_1_is_refused(monkeypatch):
+def test_a_relay_latency_value_other_than_0_1_or_fixed_is_refused(monkeypatch):
     monkeypatch.setenv(RELAY_LATENCY_ENV, "yes")
-    with pytest.raises(ValueError, match="it takes 0 or 1"):
+    with pytest.raises(ValueError, match="it takes 0, 1 or fixed"):
         relay_latency()
     monkeypatch.setenv(RELAY_LATENCY_ENV, "1")
     assert relay_latency() is True
+    monkeypatch.setenv(RELAY_LATENCY_ENV, "fixed")
+    assert relay_latency() == "fixed"
+
+
+def test_under_relay_latency_fixed_only_the_fixed_part_is_latency(monkeypatch):
+    """COMPASS_RELAY_LATENCY=fixed: the relay's fixed part past ``router_s``
+    delays the send's arrival; its per-byte part stays the service decode's
+    loop charges (uvicorn takes the relayed body in on that loop as it
+    arrives). A lone relay's time is unchanged."""
+    monkeypatch.setenv(RELAY_LATENCY_ENV, "fixed")
+    ids = list(range(100_000, 101_000))
+    body = json.dumps({"kv_transfer_params": {"x": 1}, "prompt_token_ids": ids})
+    body = body.encode()
+    at, sent = stamped(body, (3e-3, 1e-6, 2e-3), 4000)
+    assert at == pytest.approx(2.0 + 1e-3 + (3e-3 - 2e-3))
+    assert relay_service(sent) == pytest.approx((4000 + len(body)) * 1e-6)
+    # A fixed part below router_s delays nothing; the bytes still serve.
+    at, sent = stamped(body, (1.5e-3, 1e-6, 2e-3), 4000)
+    assert at is None
+    assert relay_service(sent) == pytest.approx(1.5e-3 + (4000 + len(body)) * 1e-6 - 2e-3)

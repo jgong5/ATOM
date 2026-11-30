@@ -1043,7 +1043,8 @@ def _shared_reads(starts, works) -> list:
 
 
 #: ``1``: a prefill-decode relay's time past ``router_s`` (`atom.compass.run.relay`)
-#: is its latency, by which its send arrives after the channel's lookahead,
+#: is its latency (``fixed``: its fixed part only, its per-byte part staying
+#: decode's loop's service), by which its send arrives after the channel's lookahead,
 #: and not service decode's API loop serves it with before its intake
 #: (`_stamping`). A real decode loop takes a burst of relayed requests in at its
 #: ``http_intake`` gap alone (CAL pb64: app calls ~0.9 ms apart, as that term's
@@ -1053,13 +1054,14 @@ def _shared_reads(starts, works) -> list:
 RELAY_LATENCY_ENV = "COMPASS_RELAY_LATENCY"
 
 
-def relay_latency() -> bool:
-    """Whether `RELAY_LATENCY_ENV` is on: ``1``; unset, empty or ``0`` is off,
-    any other value refused."""
+def relay_latency():
+    """`RELAY_LATENCY_ENV`: False when unset, empty or ``0``; True for ``1``;
+    ``"fixed"`` for ``fixed`` (the fixed part past ``router_s`` latency, the
+    per-byte part decode's loop's service); any other value refused."""
     value = os.environ.get(RELAY_LATENCY_ENV) or "0"
-    if value not in ("0", "1"):
-        raise ValueError(f"{RELAY_LATENCY_ENV}={value!r}; it takes 0 or 1")
-    return value == "1"
+    if value not in ("0", "1", "fixed"):
+        raise ValueError(f"{RELAY_LATENCY_ENV}={value!r}; it takes 0, 1 or fixed")
+    return {"0": False, "1": True, "fixed": "fixed"}[value]
 
 
 def intake_order() -> str:
@@ -1532,6 +1534,7 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
     in at its own ``http_intake`` cost alone, at its turn."""
     start, chunks = None, []
     latency = relay_latency()
+    fixed_only = latency == "fixed"
 
     async def stamping(message):
         nonlocal start
@@ -1550,7 +1553,14 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
         if relay is not None:
             fixed_s, per_byte_s, router_s = relay
             extra = fixed_s + (taken[0] + len(raw)) * per_byte_s - router_s
-            if extra > 0:
+            if fixed_only:
+                # The fixed part past router_s is the relay's latency; its
+                # per-byte part stays decode's loop's service, which receives
+                # and parses the relayed body as it arrives.
+                late = max(fixed_s - router_s, 0.0) or None
+                rest = extra - (late or 0.0)
+                service = rest if rest > 0 else None
+            elif extra > 0:
                 late, service = (extra, None) if latency else (None, extra)
 
         def stamp():
