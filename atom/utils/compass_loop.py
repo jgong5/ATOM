@@ -119,6 +119,9 @@ GIL_ENV = "COMPASS_TOKENIZER_GIL"
 #: and how often (in sections taken) it forgets the older ones.
 GIL_KEEP_S = 60.0
 GIL_PRUNE_EVERY = 4096
+#: ``1`` (with `GIL_ENV`): the forced switch (`Station.hold`); unset, empty or
+#: ``0``: a loop section waits for a gap that holds it, as before.
+GIL_SWITCH_ENV = "COMPASS_TOKENIZER_GIL_SWITCH"
 
 
 class Refused(Exception):
@@ -128,13 +131,16 @@ class Refused(Exception):
 class Station:
     """A FIFO with `width` servers, over the service time its jobs are charged."""
 
-    def __init__(self, width: int, diag_s: float = DIAG_S, gil: bool = False) -> None:
+    def __init__(
+        self, width: int, diag_s: float = DIAG_S, gil: bool = False, switch: bool = False
+    ) -> None:
         if width < 1:
             raise ValueError(f"a station needs at least one server, got {width}")
         self.diag_s = diag_s
         self.cv = threading.Condition()
         # One row per job: [submitted, charged, done, start, completion, of
-        # the charged the part that holds the interpreter lock].
+        # the charged the part that holds the interpreter lock, of that the
+        # part a forced switch cannot preempt].
         self.jobs: list[list] = []
         self.free = [float("-inf")] * width  # min-heap of server free times
         self.final = 0  # jobs[:final] are placed
@@ -143,29 +149,124 @@ class Station:
         self.gil = gil
         self.gil_busy: list[tuple[float, float]] = []
         self.gil_sections = 0
+        # With `switch` (COMPASS_TOKENIZER_GIL_SWITCH=1, `hold`): the lock's
+        # sections, [start, end, job (-1 the loop), preemptible], in time order;
+        # `moved` hears of a placed job whose completion a forced switch moved;
+        # `forced` says whether the last `hold` forced one.
+        self.switch = gil and switch
+        self.sections: list[list] = []
+        self.moved = None
+        self.forced = False
 
     def enqueue(self, t: float) -> int:
         with self.cv:
-            self.jobs.append([t, 0.0, False, None, None, 0.0])
+            self.jobs.append([t, 0.0, False, None, None, 0.0, 0.0])
             return len(self.jobs) - 1
 
-    def charge(self, k: int, d: float, gil: bool = False) -> None:
+    def charge(self, k: int, d: float, gil: bool = False, preempt: bool = True) -> None:
+        """Charge job k `d` seconds; with `gil` under the interpreter lock,
+        which a forced switch may preempt unless `preempt` is False (a C call
+        that keeps the lock). Every locked charge made now is Python bytecode
+        whose lock-keeping C calls take ~1 ms at most: the segment tokenizer's
+        own work (`wrap_segment`) and its stored-prefix search (#3720 item 49)."""
         with self.cv:
             self.jobs[k][1] += d
             if gil:
                 self.jobs[k][5] += d
+                if not preempt:
+                    self.jobs[k][6] += d
 
     def hold(self, t: float, d: float) -> float:
         """The event loop's own `d` seconds from `t` under the interpreter
-        lock; returns their end."""
+        lock; returns their end. With `switch`, CPython's forced switch: a loop
+        that finds no gap holding them within ``sys.getswitchinterval()`` of
+        `t` takes the lock then (a waiter sets the drop request after one
+        interval and the holder drops it at its next bytecode boundary), or at
+        the end of a holder that cannot be preempted (a C call that keeps the
+        lock, or another loop section), splitting the preemptible job section
+        it lands in; the job sections after it move back as the one lock
+        needs, and each job whose last section moved completes that much later
+        (`moved`)."""
         with self.cv:
+            if self.switch:
+                return self._hold_switch(t, d)
             return self._locked(t, d)
 
     def held_at(self, t: float) -> bool:
         """Whether a locked section covers `t`."""
         with self.cv:
+            if self.switch:
+                return any(a <= t < b for a, b, *_ in self.sections)
             i = bisect.bisect_right(self.gil_busy, (t, math.inf))
             return i > 0 and self.gil_busy[i - 1][1] > t
+
+    def _first_fit(self, t: float, d: float) -> tuple[float, int]:
+        """`switch`: the first start from `t` where `d` seconds fit between the
+        lock's sections, and the index a section starting there goes in."""
+        secs, start, i = self.sections, t, 0
+        while i < len(secs) and secs[i][1] <= start:
+            i += 1
+        while i < len(secs) and secs[i][0] < start + d:
+            start = max(start, secs[i][1])
+            i += 1
+        return start, i
+
+    def _section(self, t: float, d: float, owner: int, preempt: bool) -> float:
+        """`switch`: a section of `d` seconds from `t` in the lock's first gap
+        that holds it; returns its end. Sections that ended `GIL_KEEP_S` before
+        `t` are dropped every `GIL_PRUNE_EVERY`."""
+        self.gil_sections += 1
+        if self.gil_sections % GIL_PRUNE_EVERY == 0:
+            self.sections = [x for x in self.sections if x[1] > t - GIL_KEEP_S]
+        start, i = self._first_fit(t, d)
+        self.sections.insert(i, [start, start + d, owner, preempt])
+        return start + d
+
+    def _hold_switch(self, t: float, d: float) -> float:
+        si = sys.getswitchinterval()
+        self.forced = False
+        start, _ = self._first_fit(t, d)
+        if start - t <= si:
+            return self._section(t, d, -1, False)
+        at = t + si
+        moved = True
+        while moved:  # past every holder that cannot be preempted at `at`
+            moved = False
+            for a, b, owner, preempt in self.sections:
+                if a <= at < b and (owner < 0 or not preempt):
+                    at, moved = b, True
+        if start <= at:  # a gap came first
+            return self._section(t, d, -1, False)
+        self.forced = True
+        kept, later = [], []
+        for x in self.sections:
+            if x[1] <= at:
+                kept.append(x)
+            elif x[0] < at:  # the preemptible section it lands in: split
+                kept.append([x[0], at, x[2], x[3]])
+                later.append([at, x[1], x[2], x[3]])
+            else:
+                later.append(x)
+        kept.append([at, at + d, -1, False])
+        cursor, ends = at + d, {}
+        for x in later:
+            a = max(x[0], cursor)
+            x[1], x[0] = a + (x[1] - x[0]), a
+            cursor = x[1]
+            ends[x[2]] = max(ends.get(x[2], -math.inf), x[1])
+        self.sections = kept + later
+        for k, end in ends.items():
+            row = self.jobs[k] if k >= 0 else None
+            if row is not None and row[4] is not None and end > row[4]:
+                try:  # its server is free that much later too
+                    self.free[self.free.index(row[4])] = end
+                    heapq.heapify(self.free)
+                except ValueError:
+                    pass
+                row[4] = end
+                if self.moved is not None:
+                    self.moved(k, end)
+        return at + d
 
     def _locked(self, t: float, d: float) -> float:
         """Take the lock for `d` seconds in its first gap from `t` that holds
@@ -204,7 +305,12 @@ class Station:
                 row[4] = row[3] + row[1]
                 if self.gil and row[5] > 0:
                     # Its own work first, then its locked share where it fits.
-                    row[4] = self._locked(row[4] - row[5], row[5])
+                    if self.switch:
+                        row[4] = self._section(
+                            row[4] - row[5], row[5], self.final, row[6] <= 0
+                        )
+                    else:
+                        row[4] = self._locked(row[4] - row[5], row[5])
                 heapq.heappush(self.free, row[4])
                 self.final += 1
             self.cv.notify_all()
@@ -313,6 +419,9 @@ class SimExecutor(ThreadPoolExecutor):
         self.kinds: dict[int, str] = {}
         # COMPASS_HTTP_INTAKE_UVLOOP_BYTES: job -> its request's body bytes.
         self.body_bytes: dict[int, int] = {}
+        # COMPASS_TOKENIZER_GIL_SWITCH=1: each placed job's completion timer and
+        # callback, so a forced switch can move it (`_moved`).
+        self.timers: dict[int, tuple] = {}
 
     async def placed(self) -> None:
         """On the loop: until the loop is idle at the LP clock now, every service
@@ -333,7 +442,20 @@ class SimExecutor(ThreadPoolExecutor):
         self.station = Station(
             self._max_workers - self.passthrough,
             gil=(os.environ.get(GIL_ENV) or "0") == "1",
+            switch=(os.environ.get(GIL_SWITCH_ENV) or "0") == "1",
         )
+        if self.station.switch:
+            self.station.moved = self._moved
+
+    def _moved(self, k: int, end: float) -> None:
+        """A forced switch moved placed job k's completion to `end`."""
+        got = self.timers.get(k)
+        if got is None:
+            return
+        handle, done = got
+        if not handle.cancelled():
+            handle.cancel()
+            self.timers[k] = (self.loop.call_at(end, done), done)
 
     def submit(self, fn, /, *args, **kwargs) -> Future:
         kind = "wait" if self.station is None else classify(fn)
@@ -394,9 +516,13 @@ class SimExecutor(ThreadPoolExecutor):
                 done = self.settle.pop(j)
                 step = self._uv_step(j)
                 if done is not None and step:
-                    self.loop.call_at(self.station.completion(j), self._step_then, j, step, done)
+                    handle = self.loop.call_at(self.station.completion(j), self._step_then, j, step, done)
+                    if self.station.switch:  # COMPASS_TOKENIZER_GIL_SWITCH: `_moved` can move it
+                        self.timers[j] = (handle, partial(self._step_then, j, step, done))
                 elif done is not None:
-                    self.loop.call_at(self.station.completion(j), done)
+                    handle = self.loop.call_at(self.station.completion(j), done)
+                    if self.station.switch:
+                        self.timers[j] = (handle, done)
 
     def _uv_step(self, j: int) -> float:
         """The loop's charge for the step job `j`'s result resumes, under
@@ -439,7 +565,7 @@ class SimExecutor(ThreadPoolExecutor):
         return True
 
 
-def charge(d: float, gil: bool = False) -> None:
+def charge(d: float, gil: bool = False, preempt: bool = True) -> None:
     """Charge `d` to this thread's station job; with none open, in the run, the
     caller is the clock owner and advances the LP clock by `d`, on an event
     loop only once every open service job is placed, so one that completes
@@ -447,7 +573,10 @@ def charge(d: float, gil: bool = False) -> None:
     it places anything, so the loop's jobs are placed only on its own thread."""
     cur = getattr(job, "cur", None)
     if cur is not None:
-        cur[0].charge(cur[1], d, gil)
+        if preempt:
+            cur[0].charge(cur[1], d, gil)
+        else:
+            cur[0].charge(cur[1], d, gil, preempt)
         return
     rt = clock.installed()
     if rt is not None and rt.in_run:
@@ -929,7 +1058,10 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
             as_sent = (
                 station is not None
                 and station.gil
-                and getattr(self, "starved_s", 0.0) > sys.getswitchinterval()
+                and (
+                    getattr(self, "starved_s", 0.0) > sys.getswitchinterval()
+                    or getattr(self, "forced", False)
+                )
             )
         else:
             as_sent = (
@@ -1864,6 +1996,8 @@ class HttpChannel:
                             loop.time() - before > (fixed + per_byte * nbytes) * (1 + 1e-9) + 1e-12
                         )
                         loop.starved_s = loop.time() - before - (fixed + per_byte * nbytes)
+                        station = loop.executor.station
+                        loop.forced = bool(station is not None and station.switch and station.forced)
                         self.intake_end = loop.time()
                     with rt.lock:
                         rt.count_done_locked(ch, seq)
