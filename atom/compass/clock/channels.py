@@ -20,6 +20,13 @@ A channel into an LP may be marked *offering*: its handler, or a thread its
 handler wakes, offers a send that the clock owner makes at the message's
 arrival (`atom.utils.clock.LPRuntime.offer`), so the authority grants an LP
 waiting in TAR such a message's arrival first (`ClockAuthority`, #3767).
+
+A channel may instead be marked *quiet*: its messages are read at the
+receiver's own next look, never acted on at their arrival, so an LP idling in
+NER is not granted a quiet message's arrival: the message is released with the
+grant that reaches past it (an LP with nothing else to wait for is still woken
+by it). LP fabric's answers are quiet (`atom.compass.kv.fabric`): an engine
+polls them where it polls the completions it would have priced itself.
 """
 
 import math
@@ -56,8 +63,9 @@ class ChannelTable:
         # Each LP's channels out and in, by name; a declare empties both.
         self._from: dict[LpId, tuple[Channel, ...]] = {}
         self._into: dict[LpId, tuple[Channel, ...]] = {}
-        # The offering channels' names, an ordered set.
+        # The offering channels' names, an ordered set; the quiet ones too.
         self._offering: dict[str, None] = {}
+        self._quiet: dict[str, None] = {}
 
     def declare(
         self,
@@ -129,6 +137,22 @@ class ChannelTable:
     def offering(self, name: str) -> bool:
         """Whether the handler of a message on `name` may offer a send."""
         return name in self._offering
+
+    def mark_quiet(self, *names: str) -> None:
+        """Mark each channel named as quiet: its messages are read at the
+        receiver's next look, so none ends an idle receiver's grant. A channel
+        is offering or quiet, not both."""
+        for name in names:
+            self.channel(name)
+            if name in self._offering:
+                raise ValueError(
+                    f"{name!r} is offering; a quiet channel offers nothing"
+                )
+        self._quiet.update(dict.fromkeys(names))
+
+    def quiet(self, name: str) -> bool:
+        """Whether a message on `name` is read at its receiver's next look."""
+        return name in self._quiet
 
     def lookahead(self, name: str) -> float:
         return self.channel(name).lookahead_s

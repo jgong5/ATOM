@@ -1151,6 +1151,8 @@ def add_fabric(
     (``kv#dp<r>``, the write request's lookahead each way) under the NIC model
     or where it posts egress, and each prefill rank's windows and answers
     (``get#dp<r>``, `entry.get_s` each way) where the Store model moves any.
+    Each answer channel is quiet: an engine reads an answer at its own next
+    poll, as it reads a completion it priced itself, never woken for it.
     Refuses an instance the topology does not place."""
     from atom.compass.clock import LpId
 
@@ -1183,13 +1185,9 @@ def add_fabric(
                     "inline",
                 )
                 if entry.nic_model:
-                    table.declare(
-                        f"{LP_NAME}->{eng.name}:kv#dp{r}",
-                        fab,
-                        eng,
-                        kv_write_req_s,
-                        "inline",
-                    )
+                    back = f"{LP_NAME}->{eng.name}:kv#dp{r}"
+                    table.declare(back, fab, eng, kv_write_req_s, "inline")
+                    table.mark_quiet(back)
     if entry.gets:
         if not entry.get_s > 0:
             raise FabricRefusal("the Store model's get hop must be positive")
@@ -1203,6 +1201,6 @@ def add_fabric(
                 table.declare(
                     f"{eng.name}->{LP_NAME}:get#dp{r}", eng, fab, entry.get_s, "inline"
                 )
-                table.declare(
-                    f"{LP_NAME}->{eng.name}:get#dp{r}", fab, eng, entry.get_s, "inline"
-                )
+                back = f"{LP_NAME}->{eng.name}:get#dp{r}"
+                table.declare(back, fab, eng, entry.get_s, "inline")
+                table.mark_quiet(back)
