@@ -2262,6 +2262,22 @@ def dp_wake_s() -> float:
     return seconds
 
 
+#: ``1``: under `DP_WAKE_ENV`, only a member that holds input when its idle
+#: group wakes waits before its pull; one that holds none pulls first, then
+#: waits the same rounds (`_wake_before_pull`); unset, empty or ``0``: every
+#: member waits, then pulls, as before.
+DP_WAKE_ASYM_ENV = "COMPASS_DP_WAKE_ASYM"
+
+
+def dp_wake_asym() -> bool:
+    """Whether `DP_WAKE_ASYM_ENV` is on: ``1``; unset, empty or ``0`` off; any
+    other value refused."""
+    value = os.environ.get(DP_WAKE_ASYM_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{DP_WAKE_ASYM_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
 def _wake_before_pull(seconds: float) -> None:
     """While its DP group was idle at its last DP state sync (no rank ran a
     request), a member back from its idle point waits `seconds` more there
@@ -2282,21 +2298,40 @@ def _wake_before_pull(seconds: float) -> None:
     step a median 1.34 ms after the receive (cal and addp, 233 wakes); on a
     request with a lookup, 12% of cal's and 15% of addp's wakes first ran a
     whole-group dummy, and the simulated wakes 85-100%. A member hands in the
-    clock each wait ended at under ``wakes``."""
+    clock each wait ended at under ``wakes``.
+
+    With `DP_WAKE_ASYM_ENV` on, the wait stays where a member holding input
+    takes it, and a member that holds none when its group wakes pulls first,
+    then waits the same rounds: a real idle group's loops spin input pull then
+    the DP state sync's CPU all_reduce (``DPEngineCoreProc.busy_loop``), so a
+    peer sits in that all_reduce with its pull already taken when another rank
+    receives the request that wakes the group, and a request reaching it
+    after that pull waits a whole step, while the 1.34 ms runs from the
+    waking rank's receive to the step's entry. #734 Cell B: the calibration
+    records' short-burst onsets (cal b40, b48, pb64) all start with one rank's
+    lone request beside its peer's DP dummy (34 ms), whose early return pulls
+    the next batch; with the symmetric wait both ranks catch their first
+    requests and run them together."""
     from atom.model_engine.engine_core import DPEngineCoreProc
 
     sync = DPEngineCoreProc._sync_dp_state
     pull = DPEngineCoreProc.pull_and_process_input_queue
+    asym = dp_wake_asym()
 
     @functools.wraps(pull)
     def pulled(self, *args, **kwargs):
         rt = clock.installed()
         if getattr(self, "_compass_group_idle", True) and rt is not None and rt.in_run:
+            # A member with no input at the wake pulls before its wait.
+            first = asym and self.input_queue.empty()
+            got = pull(self, *args, **kwargs) if first else None
             until = rt.now + seconds
             while rt.in_run and rt.now < until:
                 rt.next_event(until)
             rt.idle_calls = rt.calls
             rt.__dict__.setdefault("dp_wakes", []).append(rt.now)
+            if first:
+                return got
         return pull(self, *args, **kwargs)
 
     @functools.wraps(sync)
