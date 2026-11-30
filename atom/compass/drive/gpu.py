@@ -23,6 +23,7 @@ GPUs by KFD node, the one `rocm-smi --showhw` lists for each (`_nodes`). Under
 ROCm's own mask, `ROCR_VISIBLE_DEVICES` (a shared node's GPU pool hands out
 GPUs as their `GPU-<unique id>`), HIP numbers only the GPUs it lists, in its
 order (`_masked`), and rocm-smi still lists every GPU of the node.
+`hip_visible` maps rocm-smi's indexes to HIP's ordinals, `smi_gpus` back.
 """
 
 import argparse
@@ -101,21 +102,35 @@ def _nodes(gpus: tuple[int, ...]) -> dict[int, int]:
 
 
 def hip_visible(gpus: tuple[int, ...]) -> str:
-    """`HIP_VISIBLE_DEVICES` for the rocm-smi GPUs `gpus`: each one's HIP
-    ordinal is its KFD node's rank among the nodes `rocm-smi --showhw` lists,
-    or under `MASK` its place among the GPUs the mask lists (`_masked`); a GPU
-    the mask hides refuses."""
-    node = _nodes(gpus)
-    listed = _masked(node)
-    if listed is None:
-        order = sorted(node.values())
-        return ",".join(str(order.index(node[gpu])) for gpu in gpus)
-    if hidden := [gpu for gpu in gpus if gpu not in listed]:
+    """`HIP_VISIBLE_DEVICES` for the rocm-smi GPUs `gpus`: each one's place
+    among the GPUs HIP numbers (`_seen`); a GPU the mask hides refuses."""
+    seen = _seen(_nodes(gpus))
+    if hidden := [gpu for gpu in gpus if gpu not in seen]:
         raise GpuRefusal(
-            f"{MASK} shows HIP rocm-smi GPUs {listed} alone, and the run names "
+            f"{MASK} shows HIP rocm-smi GPUs {seen} alone, and the run names "
             f"GPU {hidden}"
         )
-    return ",".join(str(listed.index(gpu)) for gpu in gpus)
+    return ",".join(str(seen.index(gpu)) for gpu in gpus)
+
+
+def smi_gpus(ordinals: tuple[int, ...]) -> str:
+    """`--gpu` for the HIP ordinals `ordinals`, the reverse of `hip_visible`:
+    the GPU at each one's place among the GPUs HIP numbers (`_seen`); an
+    ordinal past them refuses."""
+    seen = _seen(_nodes(()))
+    if past := [k for k in ordinals if k >= len(seen)]:
+        raise GpuRefusal(
+            f"HIP numbers rocm-smi GPUs {seen} alone, and the run names HIP "
+            f"device {past}"
+        )
+    return ",".join(str(seen[k]) for k in ordinals)
+
+
+def _seen(node: dict[int, int]) -> list[int]:
+    """The rocm-smi GPUs HIP numbers, in its order: under `MASK` the ones it
+    lists (`_masked`), else every GPU `node` maps, by its KFD node's rank."""
+    listed = _masked(node)
+    return sorted(node, key=node.__getitem__) if listed is None else listed
 
 
 def _masked(node: dict[int, int]) -> list[int] | None:

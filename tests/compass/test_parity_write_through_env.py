@@ -29,6 +29,12 @@ NODE18 = json.loads(
 )
 
 
+@pytest.fixture(autouse=True)
+def _unmasked(monkeypatch):
+    # The planted rocm-smi's GPUs, whatever ROCm mask the session runs under.
+    monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising=False)
+
+
 @pytest.mark.parametrize(
     "script", ["cctraces_sim.sh", "parity_one_node.sh", "parity_pd.sh"]
 )
