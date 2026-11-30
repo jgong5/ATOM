@@ -697,6 +697,9 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # COMPASS_HTTP_INTAKE_UVLOOP_STEPS: the two later steps' loop seconds
         # (`SimExecutor._uv_step`), set by the first HTTP request's channel.
         self.uv_step_s: tuple[float, float] | None = None
+        # Under it, a released request not yet read holds the loop's idle
+        # point (`unread_holds`).
+        self.uv_unread = intake_uvloop()
         # Per output thread: its width-1 station, its open job, and the callbacks
         # that job posted.
         self.detok = threading.local()
@@ -991,6 +994,17 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
                 default=None,
             )
 
+    def unread_holds(self) -> bool:
+        """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``, whether a released request
+        is not yet read, so the loop is not idle at this instant: a poll
+        phase or a turn that `SimExecutor.placed` lets go on finds every
+        request released by then waiting, as `_polls` and `_give_turns` state,
+        however late on the wall the sender's socket brought its bytes (the
+        router stamps a request as it places it and writes it afterwards, so
+        the clock can release it first). Without it (the turn path) it holds
+        nothing, as before."""
+        return self.uv_unread and self.unread() is not None
+
 
 class CompassSelector(selectors.DefaultSelector):
     """The loop's one blocking point: a socket wait, or a next-event request."""
@@ -1018,7 +1032,11 @@ class CompassSelector(selectors.DefaultSelector):
             if ready or loop.time() >= deadline:
                 return ready
             # A positive timeout: nothing is ready or due, the loop is idle now.
-            if not loop.handing_over() and loop.executor.idle():
+            if (
+                not loop.handing_over()
+                and not loop.unread_holds()
+                and loop.executor.idle()
+            ):
                 return ready
             if rt.inline_pending() or station.unresolved():
                 # The LP clock stands still here: only an fd event ends the wait.
