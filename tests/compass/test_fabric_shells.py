@@ -41,22 +41,46 @@ def test_a_load_starts_as_lanes_starts_it_and_ends_with_its_answer():
     rt, ln = lanes()
     [(job, start, keys, _)] = ln.queue_load(0, req(0), 10, {}, ["k"])
     assert start == 0.0 and keys == ["k"]
-    assert not list(ln.due()) and ln  # pending: priced end unknown till answered
     priced = 0.003 + 0.00035 * 10
+    rt.now = 1.0
+    assert not list(ln.due()) and ln  # past its priced end, unanswered: held
     assert ln.resolve(job, 0.0007) == []
-    rt.now = priced + 0.0007
     [(k, kind, r, _)] = list(ln.due())
     assert (k, kind, r.req_id) == (0, "load", "r0") and not ln
     assert ln.copies()["load"]["seconds"] == pytest.approx(priced + 0.0007)
 
 
-def test_a_zero_extra_answer_is_todays_priced_end_exactly():
-    """The identity a load keeps when its window moved nothing: Lanes' own end."""
-    _, ln = lanes()
-    [(job, _, _, _)] = ln.queue_load(0, req(0), 7, {}, ["k"])
-    ln.resolve(job, 0.0)
-    end = ln._base._due[0][0]
-    assert end == 0.0 + (0.003 + 0.00035 * 7)
+def test_with_every_extra_zero_the_loads_are_lanes_own():
+    """The CAL-anchor identity of the lanes: starts, ends and hand-back order
+    of a random stream of loads match `Lanes` exactly, however late each
+    answer is taken."""
+    import random
+
+    from atom.compass.kv.lmcache_offload import Lanes
+
+    rng = random.Random(11)
+    rt, ln = lanes(workers=4)
+    base = Lanes(rt, [SimpleNamespace(load_workers=4, save_workers=1)], TERMS, "x")
+    got, want, jobs = [], [], []
+    for i in range(300):
+        rt.now += rng.choice([0.0, 0.0, rng.uniform(0, 0.02)])
+        chunks = rng.choice([0, 1, 2, 18, 60, 300])
+        [(job, start, _, _)] = ln.queue_load(0, req(i), chunks, {}, ["k"] * chunks)
+        bstart, _ = base.queue(0, "load", req(i), chunks)
+        assert start == bstart
+        if job is not None:
+            jobs.append(job)
+        while jobs and rng.random() < 0.6:  # answers taken at some later poll
+            ln.resolve(jobs.pop(0), 0.0)
+        got += [r.req_id for _, _, r, _ in ln.due()]
+        want += [r.req_id for _, _, r, _ in base.due()]
+    for job in jobs:
+        ln.resolve(job, 0.0)
+    rt.now = math.inf
+    got += [r.req_id for _, _, r, _ in ln.due()]
+    want += [r.req_id for _, _, r, _ in base.due()]
+    assert sorted(got) == sorted(want) and len(got) == 300
+    assert ln.copies() == base.copies()
 
 
 def test_a_negative_extra_never_ends_a_load_before_its_start():
@@ -66,32 +90,31 @@ def test_a_negative_extra_never_ends_a_load_before_its_start():
     assert ln._base._due[0][0] == 0.0
 
 
-def test_a_load_waits_while_the_lane_that_frees_first_is_unanswered():
+def test_an_answered_lane_frees_at_its_answered_end_for_later_loads():
     _, ln = lanes(workers=1)
     [(j0, _, _, _)] = ln.queue_load(0, req(0), 10, {}, ["a"])
-    assert ln.queue_load(0, req(1), 4, {}, ["b"]) == []  # its lane is unanswered
-    [(j1, start, keys, _)] = ln.resolve(j0, 0.002)
-    assert keys == ["b"] and start == pytest.approx(0.003 + 0.0035 + 0.002)
-    assert j1 is not None
-
-
-def test_an_answered_lane_that_frees_first_takes_the_next_load_at_once():
-    _, ln = lanes(workers=2)
-    ln.queue_load(0, req(0), 10, {}, ["a"])
-    [(j1, s1, _, _)] = ln.queue_load(0, req(1), 1, {}, ["b"])
-    assert s1 == 0.0  # the second lane was free
-    ln.resolve(j1, 0.0)
+    priced = 0.003 + 0.0035
+    # queued before the answer: it takes the priced end
+    [(_, s1, _, _)] = ln.queue_load(0, req(1), 1, {}, ["b"])
+    assert s1 == pytest.approx(priced)
+    ln.resolve(j0, 0.002)  # the lane has a later load: its free time stays
     [(_, s2, _, _)] = ln.queue_load(0, req(2), 1, {}, ["c"])
-    assert s2 == pytest.approx(0.003 + 0.00035)  # lane 1 frees first and is answered
+    assert s2 == pytest.approx(priced + 0.003 + 0.00035)
 
 
-def test_a_rank_s_loads_start_in_queue_order():
+def test_an_answer_taken_before_the_next_load_moves_the_lane():
     _, ln = lanes(workers=1)
-    [(j0, _, _, _)] = ln.queue_load(0, req(0), 1, {}, ["a"])
-    assert ln.queue_load(0, req(1), 1, {}, ["b"]) == []
-    assert ln.queue_load(0, req(2), 0, {}, []) == []  # even one of no chunk
-    started = ln.resolve(j0, 0.0)
-    assert [s[2] for s in started] == [["b"]]
+    [(j0, _, _, _)] = ln.queue_load(0, req(0), 10, {}, ["a"])
+    ln.resolve(j0, 0.002)
+    [(_, s1, _, _)] = ln.queue_load(0, req(1), 1, {}, ["b"])
+    assert s1 == pytest.approx(0.003 + 0.0035 + 0.002)
+
+
+def test_a_load_of_no_chunk_posts_nothing_and_is_handed_back_at_its_start():
+    _, ln = lanes()
+    [(job, start, keys, _)] = ln.queue_load(0, req(0), 0, {}, [])
+    assert job is None and start == 0.0 and keys == []
+    assert [r.req_id for _, _, r, _ in ln.due()] == ["r0"]
 
 
 def test_a_save_stays_on_lanes_own_save_lanes():

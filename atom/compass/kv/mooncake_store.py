@@ -50,9 +50,9 @@ Under a run file whose ``fabric`` entry runs the Store owner model and whose
 topology lets it move a window (`atom.compass.kv.fabric`,
 ``COMPASS_STORE_OWNER_MODEL=1``), each load's lane holds it past its priced
 end by what LP fabric answers for its window (`DeferredLanes`): the window is
-posted on ``get#dp<N>`` as the lane starts the load, with its chunks on each
-of the pool's owners, and a lane whose last load's answer is still out starts
-nothing that might start before that load ends.
+posted on ``get#dp<N>`` as its lane starts the load, with its chunks on each
+of the pool's owners; the load is handed back once the answer is taken, and
+its lane frees at the answered end for the loads queued after it.
 
 `process_completions` reports what the ranks' `get_finished`, aggregated over
 the TP group, gave at the previous call, as the engine's aggregation answers
@@ -831,13 +831,14 @@ class StoreShell:
 
 
 class DeferredLanes:
-    """`lmcache_offload.Lanes` whose load copies end when LP fabric answers
-    their window: a load starts as `Lanes` starts it and ends at its priced
-    end plus the answer's extra, never before its start. A lane whose load is
-    unanswered frees no earlier than that load's priced end, so a rank's next
-    load starts on the lane that frees first only once that lane is answered;
-    until then it waits, and a rank's loads start in queue order. Saves are
-    `Lanes`' own."""
+    """`lmcache_offload.Lanes` whose loads end when LP fabric answers their
+    window. A load starts exactly as `Lanes` starts it, on the lane that frees
+    first, and its window is posted at that start; it ends at its priced end
+    plus the answer's extra, never before its start, and is not handed back
+    before the answer is taken. Once answered, its lane frees at that end for
+    every load queued from then on (one queued before it took the priced
+    end). With every extra 0 the starts, ends and the order loads are handed
+    back in are `Lanes`' own. Saves are `Lanes`' own."""
 
     def __init__(self, rt, ranks, terms: dict, name: str) -> None:
         from atom.compass.kv.lmcache_offload import Lanes
@@ -845,14 +846,14 @@ class DeferredLanes:
         self._base = Lanes(rt, ranks, terms, name)
         self._rt = rt
         self._load = self._base._terms["load"]
-        # Per rank, each load lane: [free no earlier than, unanswered job or None].
+        # Per rank, each load lane: [free from, the job last started on it].
         self._lanes = [[[0.0, None] for _ in range(r.load_workers)] for r in ranks]
-        self._open: dict = {}  # job -> (rank, lane, request, chunks, start, end, lease)
-        self._waiting: list = []  # (rank, request, chunks, lease, keys, queued at)
+        # job -> (rank, lane, request, start, priced end, lease, order)
+        self._open: dict = {}
         self._jobs = itertools.count()
 
     def __bool__(self) -> bool:
-        return bool(self._base) or bool(self._open) or bool(self._waiting)
+        return bool(self._base) or bool(self._open)
 
     def queue(self, k: int, kind: str, req, chunks: int, extra=None):
         """A save, on `Lanes`' save lanes."""
@@ -867,49 +868,40 @@ class DeferredLanes:
         return self._base.copies()
 
     def queue_load(self, k: int, req, chunks: int, lease, keys) -> list:
-        """Queue rank `k`'s load of `req`, `chunks` chunks, now; ``(job, start,
-        keys, lease)`` of each load that starts, this one or none; `job` None
-        for a load of no chunk, which posts nothing."""
-        self._waiting.append((k, req, chunks, lease, keys, self._rt.read_clock()))
-        return self._start_waiting()
-
-    def resolve(self, job, extra: float) -> list:
-        """LP fabric answered `job`'s window with `extra` seconds: the load
-        ends then, and its lane is free from then; the loads that start now."""
-        k, j, req, chunks, start, end, lease = self._open.pop(job)
-        end = max(start, end + extra)
-        self._lanes[k][j] = [end, None]
-        self._push(k, req, chunks, start, end, lease)
-        return self._start_waiting()
-
-    def _push(self, k, req, chunks, start, end, lease) -> None:
+        """Queue rank `k`'s load of `req`, `chunks` chunks, now:
+        ``[(job, start, keys, lease)]``, `job` None for a load of no chunk,
+        which posts nothing and is handed back at its start."""
         base = self._base
-        heapq.heappush(base._due, (end, next(base._order), k, "load", req, lease))
+        now, lanes = self._rt.read_clock(), self._lanes[k]
+        fixed, per_chunk = self._load
+        j = min(range(len(lanes)), key=lambda i: (lanes[i][0], i))
+        start = max(now, lanes[j][0])
+        end = start + (fixed + per_chunk * chunks if chunks else 0.0)
+        order = next(base._order)
         if k == 0:
             c = base._copied["load"]
             c.update(copies=1, chunks=chunks)
             c["seconds"] += end - start
+            c["waited"] += start - now
+        if not chunks:
+            lanes[j] = [end, None]
+            heapq.heappush(base._due, (end, order, k, "load", req, lease))
+            return [(None, start, keys, lease)]
+        job = next(self._jobs)
+        lanes[j] = [end, job]
+        self._open[job] = (k, j, req, start, end, lease, order)
+        return [(job, start, keys, lease)]
 
-    def _start_waiting(self) -> list:
-        started, still, blocked = [], [], set()
-        fixed, per_chunk = self._load
-        for k, req, chunks, lease, keys, queued in self._waiting:
-            lanes = self._lanes[k]
-            j = min(range(len(lanes)), key=lambda i: (lanes[i][0], i))
-            if k in blocked or lanes[j][1] is not None:
-                blocked.add(k)
-                still.append((k, req, chunks, lease, keys, queued))
-                continue
-            start = max(queued, lanes[j][0])
-            if not chunks:
-                lanes[j][0] = start
-                self._push(k, req, 0, start, start, lease)
-                started.append((None, start, keys, lease))
-                continue
-            end = start + fixed + per_chunk * chunks
-            job = next(self._jobs)
-            lanes[j] = [end, job]
-            self._open[job] = (k, j, req, chunks, start, end, lease)
-            started.append((job, start, keys, lease))
-        self._waiting = still
-        return started
+    def resolve(self, job, extra: float) -> list:
+        """LP fabric answered `job`'s window with `extra` seconds: the load
+        ends then, is handed back from then, and its lane frees then if no
+        load has started on it since."""
+        k, j, req, start, end, lease, order = self._open.pop(job)
+        done = max(start, end + extra)
+        if self._lanes[k][j][1] == job:
+            self._lanes[k][j] = [done, None]
+        base = self._base
+        heapq.heappush(base._due, (done, order, k, "load", req, lease))
+        if k == 0:
+            base._copied["load"]["seconds"] += done - end
+        return []
