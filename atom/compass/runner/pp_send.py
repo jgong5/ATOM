@@ -48,9 +48,11 @@ that forward's device end; a sender waits for the ack of the frame ``SLOTS``
 sends back before it sends, its copy for that slot's device end.
 """
 
+import ast
 import math
 import os
 from dataclasses import dataclass, fields
+from pathlib import Path
 
 CARRIERS = ("rccl", "gloo")
 PREFIX = "interconnect.intra_node.pp"
@@ -70,6 +72,75 @@ IPC_LEAD = 2
 def ipc_on() -> bool:
     """`PP_IPC` set to anything but 0."""
     return os.environ.get(PP_IPC, "0") not in ("", "0")
+
+
+#: Set to 1 (opt-in, under `PP_IPC`; unset or 0, nothing changes): ATOM's IPC
+#: boundary makes each ring slot's interprocess event anew at its first record
+#: and every ``EVENT_USES`` records after (`atom.distributed.pp_ipc._Rotating`:
+#: ``torch.cuda.Event(interprocess=True)`` and its ``ipc_handle()``, the old one
+#: retired), and on #3720's CAL the host then waited for its stage's device to
+#: finish every forward it had queued, its own included: a stage's launch on
+#: those frames (three running every ``SLOTS x EVENT_USES``) ended within
+#: 0.1 ms of its own forward's device end on every CAL segment and held 21-67 %
+#: of the stage's launch excess. Under this switch a stage's forward on which
+#: it makes an event is flagged (`EventCadence`, `StageSends`) where ATOM makes
+#: it: inside the launch (a sender's ``ready``/``aux_ready`` at its send; a
+#: receiver's ``consumed`` at ``finish_aux`` on a stage that sends on, or in its
+#: receive when no aux block travels), or after it (the last stage's
+#: ``consumed`` at ``finish_aux``, after ``run_model``), as the batch's
+#: ``compass_ipc_sync``, which `atom.compass.runner.overrides.HostDeviceRecurrence`
+#: prices as a synchronize: no fitted constant.
+EVENT_SYNC = "COMPASS_PP_IPC_EVENT_SYNC"
+
+
+def event_sync_on() -> bool:
+    """`EVENT_SYNC` set to anything but 0."""
+    return os.environ.get(EVENT_SYNC, "0") not in ("", "0")
+
+
+def ipc_constants() -> tuple[int, int]:
+    """``(SLOTS, EVENT_USES)`` as `atom.distributed.pp_ipc` states them, read
+    from its source, so a stage loop imports no torch for them."""
+    path = Path(__file__).resolve().parents[2] / "distributed" / "pp_ipc.py"
+    got = {}
+    for node in ast.parse(path.read_text()).body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id in ("SLOTS", "EVENT_USES")
+        ):
+            got[node.targets[0].id] = ast.literal_eval(node.value)
+    return got["SLOTS"], got["EVENT_USES"]
+
+
+class EventCadence:
+    """One side's interprocess events, slot by slot, as `pp_ipc._Rotating`
+    makes them: `record(k)` is true when that record makes slot `k`'s event,
+    at its first and then after every `uses` records."""
+
+    def __init__(self, slots: int, uses: int) -> None:
+        self.uses_max = uses
+        self.made = [False] * slots
+        self.uses = [0] * slots
+
+    def record(self, k: int) -> bool:
+        made = not self.made[k] or self.uses[k] >= self.uses_max
+        if made:
+            self.made[k], self.uses[k] = True, 0
+        self.uses[k] += 1
+        return made
+
+
+def sync_site(sends: bool, made_send: bool, made_release: bool, aux: bool) -> str | None:
+    """Where a forward makes an interprocess event, if it makes any: ``launch``
+    (its send's ``ready``; or its ``consumed`` on a stage that sends on, whose
+    ``finish_aux`` runs inside ``run_model``, or in its receive when no aux
+    block travels) or ``exit`` (the last stage's ``consumed`` at ``finish_aux``,
+    after ``run_model``); None."""
+    if made_send or (made_release and (sends or not aux)):
+        return "launch"
+    return "exit" if made_release else None
 
 
 @dataclass(frozen=True)
@@ -205,6 +276,16 @@ class StageSends:
         self.slot_free = [-math.inf] * SLOTS  # each slot's release, device side
         self.acks = 0  # the acks read
         self.aux_in = -math.inf  # the rest of the input last received
+        # EVENT_SYNC: this stage's sends' and releases' interprocess events.
+        self.cadence = None
+        if self.ipc and event_sync_on():
+            slots, uses = ipc_constants()
+            self.cadence = (
+                EventCadence(slots, uses) if self.data_out else None,
+                EventCadence(slots, uses) if self.data_in else None,
+                slots,
+            )
+        self.aux_frame = False  # the frame last received carried an aux block
 
     def __call__(self, name, *args, wait_out=False):
         if not self.rt.in_run or name not in ("forward", "flush_pp_send"):
@@ -319,6 +400,13 @@ class StageSends:
         if self.data_in:
             args[0].compass_pp_host, release = self._ipc_receive(args[0])
             args[0].compass_pp_release = release
+        if self.cadence is not None:
+            sending, receiving, slots = self.cadence
+            made_send = sending is not None and sending.record(self.sent % slots)
+            made_release = receiving is not None and receiving.record((self.received - 1) % slots)
+            site = sync_site(sending is not None, made_send, made_release, self.aux_frame)
+            if site is not None:
+                args[0].compass_ipc_sync = site
         t0 = self.rt.now
         reply = self.call(name, *args, wait_out=wait_out)
         if self.data_in:
@@ -348,6 +436,7 @@ class StageSends:
                 "ATOM runs at TP 1 only"
             )
         meta = recv_done(self.models, frame["t_send"], posted, gloo)[1]
+        self.aux_frame = len(tensors) > IPC_LEAD
         lead, self.aux_in = frame["ipc"]
         return (called, meta), lead
 

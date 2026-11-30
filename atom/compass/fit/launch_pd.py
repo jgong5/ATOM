@@ -41,15 +41,22 @@ RING_CUT_S = 0.020
 STALL_S = 1.0
 #: A record's first lines are its warm-up's; the labels start after them.
 SKIP_LINES = 5
+#: ``COMPASS_FIT_HOST_LAUNCH_PA=median|mean`` (#3720 item 45): fit the launch-share term
+#: `COMPASS_HOST_LAUNCH_PA` prices (`runner.overrides.LAUNCH_PA`, `fit_pa`) on the same labels.
+FIT_PA_ENV = "COMPASS_FIT_HOST_LAUNCH_PA"
+#: The launch-share term's base window, stated: the share of ``[l0, l0 + WINDOW_S]`` a stage's P->D calls cover.
+#: About two of the law's constant launches (20-25 ms), so it is the launch's own length and not the record's
+#: stretched one; 25 ms gated alike on MiniMax-M3.1's CAL (item 45).
+WINDOW_S = 0.050
 
 
-def centring() -> str | None:
-    """`FIT_ENV`'s centring; None unset. Raises on any other value."""
-    value = os.environ.get(FIT_ENV, "")
+def centring(env: str = FIT_ENV) -> str | None:
+    """`env`'s centring (`FIT_ENV`, or `FIT_PA_ENV`); None unset. Raises on any other value."""
+    value = os.environ.get(env, "")
     if not value:
         return None
     if value not in CENTRINGS:
-        raise ValueError(f"{FIT_ENV}={value} is not one of {CENTRINGS}")
+        raise ValueError(f"{env}={value} is not one of {CENTRINGS}")
     return value
 
 
@@ -113,13 +120,33 @@ def _calls(path: Path) -> list:
     return sorted(out)
 
 
+def covered(calls: list, start: float, end: float) -> float:
+    """The share of ``[start, end]`` that the union of `calls` (``(s, e)``, by start) covers."""
+    if end <= start:
+        return 0.0
+    j = bisect.bisect_left(calls, (end,))
+    spans = sorted((max(s, start), min(e, end)) for s, e in calls[max(0, j - 400):j] if e > start)
+    total, cur = 0.0, None
+    for s, e in spans:
+        if cur is None or s > cur[1]:
+            if cur is not None:
+                total += cur[1] - cur[0]
+            cur = [s, e]
+        else:
+            cur[1] = max(cur[1], e)
+    if cur is not None:
+        total += cur[1] - cur[0]
+    return total / (end - start)
+
+
 def labels(steps: Path, window: tuple[float, float], cut=()) -> dict:
-    """The labels of one segment: ``stage``, ``kind`` (0 middle, 1 prefill), ``label`` (s), ``calls`` arrays."""
+    """The labels of one segment: ``stage``, ``kind`` (0 middle, 1 prefill), ``label`` (s), ``calls`` arrays, and
+    ``share``, the share of the launch's base window ``[l0, l0 + WINDOW_S]`` the stage's calls cover (`fit_pa`)."""
     files = stage_files(steps)
     lines = [[json.loads(l) for l in open(f) if '"d_busy_ns"' in l] for f in files]
     ends = [{s["step"]: s["t_launch_ns"][1] / 1e9 for s in L if not s.get("is_dummy_run")} for L in lines]
     a, b = window
-    out = {"stage": [], "kind": [], "label": [], "calls": []}
+    out = {"stage": [], "kind": [], "label": [], "calls": [], "share": []}
     for k, L in enumerate(lines):
         stalled = set()
         for i, s in enumerate(L):
@@ -145,6 +172,7 @@ def labels(steps: Path, window: tuple[float, float], cut=()) -> dict:
             out["kind"].append(1 if s.get("produces_output") else 0)
             out["label"].append(l1 - max(l0, up))
             out["calls"].append(live)
+            out["share"].append(covered(calls, l0, l0 + WINDOW_S))
     return {f: np.asarray(v, float) for f, v in out.items()}
 
 
@@ -199,6 +227,47 @@ def fit(segments: dict, how: str, cap: int = CAP) -> tuple[dict, dict]:
             "mae_s": float(np.mean(np.abs(e))),
             "bias_s": float(np.mean(e)),
             "calls_share": float(np.mean(seg["calls"] > 0)),
+        }
+    return {**term, "centring": how}, report
+
+
+def design_pa(seg: dict) -> np.ndarray:
+    """A segment's columns for the launch-share term: a middle and a prefill constant, then the covered share."""
+    k = seg["kind"]
+    return np.column_stack([k == 0, k == 1, seg["share"]]).astype(float)
+
+
+def fit_pa(segments: dict, how: str, window_s: float = WINDOW_S) -> tuple[dict, dict]:
+    """The launch-share term (`runner.overrides.LAUNCH_PA`) and its report from `segments` {name: `labels`} under
+    `how`'s centring, each segment weighted 1 in total: ``W_launch[kind] + coef_s x share``, the coefficient not
+    negative (#3720 item 45). On MiniMax-M3.1's CAL (leave one segment out) it lowered the held-out launch error
+    below the count's (MAE 14.06 -> 13.54 ms median-centred; |bias| 10.62 -> 10.24, RMSE 40.54 -> 40.46 ms
+    mean-centred) and the replay's run-ahead error (lead 27.3 -> 25.8 ms median, 18.1 -> 17.4 ms mean)."""
+    if how not in CENTRINGS:
+        raise ValueError(f"the centring {how!r} is not one of {CENTRINGS}")
+    if window_s != WINDOW_S:
+        raise ValueError(f"labels state the share over {WINDOW_S} s, not {window_s}")
+    xs, ys, ws = [], [], []
+    for name, seg in segments.items():
+        if not len(seg["label"]):
+            raise ValueError(f"segment {name} has no label")
+        xs.append(design_pa(seg))
+        ys.append(seg["label"])
+        ws.append(np.full(len(seg["label"]), 1.0 / len(seg["label"])))
+    b = _solve(np.vstack(xs), np.concatenate(ys), np.concatenate(ws), how == "median")
+    term = {"W_launch": {"middle": float(b[0]), "prefill": float(b[1])}, "coef_s": float(b[2]), "window_s": window_s}
+    report = {"centring": how, "segments": {}}
+    for name, seg in segments.items():
+        p = design_pa(seg) @ b
+        e = p - seg["label"]
+        report["segments"][name] = {
+            "labels": int(len(e)),
+            "label_p50_s": float(np.median(seg["label"])),
+            "label_mean_s": float(np.mean(seg["label"])),
+            "priced_mean_s": float(np.mean(p)),
+            "mae_s": float(np.mean(np.abs(e))),
+            "bias_s": float(np.mean(e)),
+            "share_mean": float(np.mean(seg["share"])),
         }
     return {**term, "centring": how}, report
 
