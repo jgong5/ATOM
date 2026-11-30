@@ -91,6 +91,61 @@ def share_nic() -> bool:
     return os.environ.get(SHARE_NIC, "0") == "1"
 
 
+class NicTransfers:
+    """A prefill stage NIC's P->D transfers as its serving stage decides them
+    (`connector.SimulatedKVConnectorScheduler`): each taken at its write's
+    arrival ``a`` (`StageServe.a`, the record's ``t_serve`` start), ended at its
+    last call's end once that is decided, with its bytes. `in_service(t)`
+    counts those with ``a <= t`` not ended by ``t`` (an undecided one is in
+    service from its arrival on): the transfer-level state of item 42's
+    ``t_pd`` on MiniMax-M3.1's CAL (#3720). ``COMPASS_STORE_GET_PD=1``
+    (`atom.compass.kv.stage_stream.GET_PD_ENV`) prices a Store get on the rank
+    that shares the NIC by it; `rate` is the same transfers' mean rate in
+    flight at ``t`` (bytes over their decided span), for a term that reads the
+    other direction. A later stage's changes reach the head as ``(transfer id,
+    a, end or None, bytes)`` (`apply`, `stage_stream.StageNote.pd`)."""
+
+    def __init__(self) -> None:
+        self._x: dict = {}  # transfer id -> [a, end or None, bytes]
+
+    def taken(self, tid, a: float, nbytes: float = 0.0) -> None:
+        x = self._x.get(tid)
+        if x is None:
+            self._x[tid] = [a, None, nbytes]
+        else:
+            x[0], x[2] = a, nbytes
+
+    def ended(self, tid, end: float) -> None:
+        x = self._x.get(tid)
+        if x is None:
+            self._x[tid] = [end, end, 0.0]
+        else:
+            x[1] = end
+
+    def apply(self, delta) -> None:
+        """Take a stage's changes, each ``(tid, a, end or None, bytes)``."""
+        for tid, a, end, nbytes in delta:
+            self.taken(tid, a, nbytes)
+            if end is not None:
+                self.ended(tid, end)
+
+    def in_service(self, t: float, cap: int | None = None) -> int:
+        n = sum(1 for a, e, _ in self._x.values() if a <= t and (e is None or e > t))
+        return n if cap is None else min(n, cap)
+
+    def rate(self, t: float) -> float:
+        """Bytes a second of the decided transfers in flight at `t`, each at its
+        mean rate over its span (undecided ones count none)."""
+        return sum(
+            b / (e - a) for a, e, b in self._x.values() if e is not None and a <= t < e and e > a
+        )
+
+    def forget_before(self, t: float) -> None:
+        """Drop the transfers ended before `t`."""
+        for tid in [k for k, (a, e, _) in self._x.items() if e is not None and e < t]:
+            del self._x[tid]
+
+
 class Scope(enum.Enum):
     """Which side of the node boundary a transfer crosses.
 
