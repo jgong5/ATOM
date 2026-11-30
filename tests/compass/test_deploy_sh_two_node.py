@@ -470,12 +470,9 @@ def test_a_simulated_deployment_signals_the_decode_with_the_prefill(
     rc, events, err = _events(tmp_path, env, argv(tmp_path, flags))
 
     assert rc == 0, (events, err)
-    assert events == [
-        "prefill SIGTERM",
-        "decode SIGTERM",
-        "decode exit",
-        "prefill exit",
-    ]
+    # Both SIGTERMs go out a few shell builtins apart, their lines in either order.
+    assert sorted(events[:3]) == ["decode SIGTERM", "decode exit", "prefill SIGTERM"]
+    assert events[3:] == ["prefill exit"]
 
 
 def test_a_stop_whose_prefix_hangs_gives_up_after_prefix_s(
