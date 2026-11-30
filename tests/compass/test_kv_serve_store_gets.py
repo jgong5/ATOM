@@ -141,3 +141,33 @@ def test_the_fit_recovers_the_weight_its_records_were_priced_at():
     segs = {n: [_stage(0.5, s)] for n, s in (("a", 0.0), ("b", 100.0), ("c", 200.0))}
     rep = sgw.fit(segs, FIT_SERVE, None)
     assert rep["weight"] == 0.5 and rep["passed"] and rep["better"] == 3
+
+
+def test_a_later_stage_takes_its_gets_off_the_metadata(monkeypatch):
+    """`stage_stream._install_stage` under the switch: the stage's hook hands
+    its rank's gets from the Store metadata to its serving connector, and still
+    forwards the call (the same name `connector` is local to the hook further
+    down, for COMPASS_STORE_GET_PD)."""
+    monkeypatch.setenv(connector.SERVE_STORE_GETS, "1")
+    monkeypatch.setenv(stage_stream.GET_PD_ENV, "1")
+    got = []
+    monkeypatch.setattr(connector, "add_gets", lambda g: got.extend(g))
+    monkeypatch.setattr(connector, "drain_pd_delta", lambda: [])
+    sent = []
+    transport = SimpleNamespace(_kv_status_send=SimpleNamespace(send=lambda b, copy=False: sent.append(b)))
+    calls = []
+
+    def inner(name, *args, **kwargs):
+        calls.append(name)
+        return SimpleNamespace(device_window=(0.0, 1.0, 0.0, 2.0))
+
+    mgr = SimpleNamespace(call_func=inner)
+    engine = SimpleNamespace(pp_rank=2, runner_mgr=mgr)
+    from atom.utils import clock
+
+    monkeypatch.setattr(clock, "installed", lambda: SimpleNamespace(read_clock=lambda: 5.0))
+    stage_stream._install_stage(engine, transport)
+    meta = SimpleNamespace(compass_gets={2: [(1.0, 2.0)], 3: [(9.0, 9.5)]})
+    mgr.call_func("process_kvconnector_output", meta)
+    mgr.call_func("forward", object())
+    assert got == [(1.0, 2.0)] and calls == ["process_kvconnector_output", "forward"] and len(sent) == 1

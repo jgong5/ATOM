@@ -642,17 +642,18 @@ def _install_stage(engine, transport) -> None:
     def send(note: StageNote) -> None:
         transport._kv_status_send.send(pickle.dumps((rank, note)), copy=False)
 
-    from atom.compass.kv import connector
+    from atom.compass.kv import connector as kv_connector
 
-    gets_on = connector.serve_store_gets()
+    gets_on = kv_connector.serve_store_gets()
 
     def call_func(func_name, *args, **kwargs):
         if gets_on and func_name == "process_kvconnector_output" and args:
             # COMPASS_KV_SERVE_STORE_GETS=1: this stage's rank's gets, known
-            # from the metadata the head sent with them.
+            # from the metadata the head sent with them. (`kv_connector`: the
+            # name `connector` is local to this function below.)
             gets = _gets_of(args[0])
             if gets and gets.get(rank):
-                connector.add_gets(gets[rank])
+                kv_connector.add_gets(gets[rank])
         if func_name == "process_kvconnector_output" and args:
             seq, t = _seq_of(args[0]), rt.read_clock()
             out = inner(func_name, *args, **kwargs)
