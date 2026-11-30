@@ -70,7 +70,10 @@
 #                  frozen into the run file's `fabric` entry with the
 #                  topology file COMPASS_TOPOLOGY names (refused if unset)
 #                  and the parameter file COMPASS_FABRIC_PARAMS names (default
-#                  networks/pit2-mi355x-fabric-b12.json)
+#                  networks/pit2-mi355x-fabric-b12.json);
+#                  COMPASS_STORE_OWNER_MODEL_FORCE=1 runs the Store term's LP
+#                  path even where the topology lets it move nothing (an
+#                  identity check on the CAL layout)
 #   WAIT_S         seconds each instance and the router have to answer, and
 #                  the deployment to leave once stopped: real, the prefill
 #                  instances to leave, then, from the decode instances' stop,

@@ -662,3 +662,22 @@ def test_the_parameter_file_states_a_source_for_each_value():
     for k in [*link["solo_ratio"], *link["caps_bytes_per_s"]]:
         assert any(k in s for s in link["sources"]), k
     assert PARAMS.link_caps["cross_numa_nic"] == 12.2e9
+
+
+def test_the_store_force_flag_runs_the_lp_path_on_the_cal_for_an_identity_check(
+    tmp_path,
+):
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps(CAL))
+    env = {"COMPASS_STORE_OWNER_MODEL": "1", "COMPASS_TOPOLOGY": str(path)}
+    assert "store_force" not in fabric.build_entry(env)
+    forced = fabric.build_entry({**env, "COMPASS_STORE_OWNER_MODEL_FORCE": "1"})
+    assert forced["store_force"] is True
+    run = run_file(CAL, False, True)
+    run["fabric"]["store_force"] = True
+    entry = fabric.check_entry(run)
+    assert entry.lp and entry.gets and entry.store_why.startswith("forced")
+    table = table_for()
+    fabric.add_fabric(table, entry, 2, 4, 0.000106)
+    names = {c.name for lp in table.registry.ids() for c in table.channels_from(lp)}
+    assert "engine-P->fabric:get#dp1" in names and "engine-D->fabric:kv#dp0" in names
