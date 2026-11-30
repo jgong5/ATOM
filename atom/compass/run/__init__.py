@@ -1950,6 +1950,96 @@ class _PublishedClock(clock.LPRuntime):
         self._now = self.slot[0] = t
 
 
+class _ObservedWaits:
+    """An LP runtime (`clock.LPRuntime`, before it in the bases) whose owner's
+    waits go in the steps a `wait_observer` names: each `next_event` and each
+    `advance_to` with no group round, in the run, on the owner thread, of an
+    LP no DP group shares. The observer acts at the clock and names the next
+    time before the wait's end it must act at, or None (``wait_stop(rt, t,
+    event)``); the wait goes there and the observer acts again. A
+    `next_event` granted short of its step, or with a message released at
+    it, returns there, as it would have unobserved; an advance takes no
+    arrival, so the observer bounds its steps itself (``event`` false). The
+    observer acts once more where the wait returns (``wait_returned(rt)``).
+    While `waits_held` is above 0 no wait calls it: one it is stepping, or a
+    walk its caller makes itself (`_walk_charges`)."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.wait_observer = None
+        self.waits_held = 0
+
+    def _observing(self) -> bool:
+        return (
+            self.wait_observer is not None
+            and not self.waits_held
+            and self.in_run
+            and self.now < math.inf
+            and self.member is None
+            and threading.current_thread() is self.owner
+        )
+
+    def next_event(self, t: float, t_daemon: float = math.inf) -> float:
+        if not self._observing():
+            return super().next_event(t, t_daemon)
+        return self._observed(True, t, t_daemon)
+
+    def advance_to(self, T: float, *later: float) -> None:
+        if later or not self._observing():
+            return super().advance_to(T, *later)
+        self._observed(False, T)
+        return None
+
+    def _observed(self, event: bool, t: float, *rest):
+        wait = self.next_event if event else self.advance_to
+        obs = self.wait_observer
+        self.waits_held += 1
+        try:
+            while True:
+                stop = obs.wait_stop(self, t, event)
+                if stop is None or not self.now < stop < t:
+                    got = wait(t, *rest)
+                    break
+                seen = sum(map(len, self.released.values()))
+                got = wait(stop, *rest)
+                if self.now == math.inf:
+                    return got
+                if event and (got != stop or sum(map(len, self.released.values())) != seen):
+                    break
+            if self.now < math.inf:
+                obs.wait_returned(self)
+            return got
+        finally:
+            self.waits_held -= 1
+
+
+class _NoticeClock(_ObservedWaits, _PublishedClock):
+    """``COMPASS_KV_NOTICE_AT_DONE=1``, a prefill engine that may serve its own
+    KV writes (`_engine_clock`): its clock's waits outside a forward's charge
+    go in the steps `atom.compass.kv.connector.NoticeWalk` names, so its stage
+    takes its write requests as they arrive and sends each write-done notice
+    at the write's end, as Mooncake's producer threads do whatever the stage
+    loop waits on."""
+
+    def __init__(self, *args) -> None:
+        from atom.compass.kv import connector
+
+        super().__init__(*args)
+        self.wait_observer = connector.NoticeWalk()
+
+
+def _engine_clock(side, member, run: dict) -> type:
+    """The class of an engine's LP runtime: `_NoticeClock` for a prefill engine
+    no DP group shares whose run serves its writes on its stages (`KV_SERVE`)
+    under ``COMPASS_KV_NOTICE_AT_DONE=1``; else `_PublishedClock`."""
+    if side == "P" and member is None and run.get(KV_SERVE, False):
+        from atom.compass.kv import connector
+
+        if connector.notice_at_done():
+            return _NoticeClock
+    return _PublishedClock
+
+
 class _StoppingClock(clock.LPRuntime):
     """An LP runtime that, when its run ends before its ``+inf`` grant, at a
     stop, first ends every LP's run through the authority with a TAR to
@@ -2340,7 +2430,7 @@ def engine(config):
         _offloads(config.kv_transfer_config, c) for c in ("lmcache_mp", ENTRY_STORE)
     ):
         _park_before_dispatch()
-    rt = _runtime(lp, run, _member, _PublishedClock)
+    rt = _runtime(lp, run, _member, _engine_clock(side, _member, run))
     rt.sampler = metrics.Sampler(
         rt, "engine", metrics.ROLES[side], _frontend_lp(config, run).name
     )
@@ -2547,16 +2637,16 @@ def _walk_charges() -> None:
     charge sends its write-done notice at its end, as Mooncake's transfer
     worker does right after the RDMA; then it advances to the reply's return
     and its loop's pull as `charge` does. A DP group's reply, or a process
-    with no serving stage, is charged as before. Once in a process."""
+    with no serving stage, is charged as before. A clock whose waits are
+    stepped (`_NoticeClock`) holds its observer over a charge: the walk is the
+    charge's own. Once in a process."""
     from atom.compass.kv import connector
 
     charge = clock.charge
     if getattr(charge, "compass_walked", False):
         return
 
-    @functools.wraps(charge)
-    def walked(reply):
-        rt = clock.installed()
+    def walk(rt, reply):
         ps = getattr(reply, "predicted_s", None)
         if (
             rt is None
@@ -2574,6 +2664,18 @@ def _walk_charges() -> None:
             return charge(reply)  # no stop: the clock is still at t0
         rt.advance_group([t for t in (t0 + ps, t0 + mine) if t > rt.now], t0 + mine)
         return reply
+
+    @functools.wraps(charge)
+    def walked(reply):
+        rt = clock.installed()
+        held = getattr(rt, "wait_observer", None) is not None
+        if held:
+            rt.waits_held += 1
+        try:
+            return walk(rt, reply)
+        finally:
+            if held:
+                rt.waits_held -= 1
 
     walked.compass_walked = True
     clock.charge = walked
