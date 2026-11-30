@@ -347,8 +347,15 @@ def _client_run(cell, run, client, whole=False, simulated=False) -> tuple:
     split = [s for rank in record.values() for s in rank if not s["is_dummy_run"]]
     order = sorted(range(len(split)), key=lambda i: split[i]["step"])
     steps, split = [steps[i] for i in order], [split[i] for i in order]
-    ids = {k: v for s in split for k, v in s.get("response_ids", {}).items()}
-    held = [{ids.get(r[0], r[0]) for r in s["batch"]} for s in split]
+    # Each DP rank keys its own requests, so two ranks' keys meet.
+    ids = {
+        (s.get("dp_rank"), k): v
+        for s in split
+        for k, v in s.get("response_ids", {}).items()
+    }
+    held = [
+        {ids.get((s.get("dp_rank"), r[0]), r[0]) for r in s["batch"]} for s in split
+    ]
     warm = [bool(names) and names <= warmup_names for names in held]
     ran = [bool(names) and names <= earlier for names in held]
     mine = [s["client_run"] == 0 for s in split]

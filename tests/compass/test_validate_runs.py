@@ -702,6 +702,38 @@ def test_steps_of_an_earlier_client_run_ending_before_its_own_are_not_graded(
     assert grade(real, simulated) == report
 
 
+def _shared_prompt(cell):
+    """`cell` with DP rank 1 beside rank 0's record: while rank 0 serves
+    `EARLIER`'s `ke`, it serves an earlier client run's request of the prompt
+    of rank 0's later `ka`, so under the same key, by its own response id
+    `id-kf`, then idles."""
+    path = cell / "steps" / "dp0.jsonl"
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    prefill = {"batch": [[5, 20, 20]], "rows": [[20, 20, False]]}
+    prefill["named"] = [[5, "ka", "id-kf"]]
+    decode = {"batch": [[5, 1, 21]], "rows": [[1, 21, True]], "named": []}
+    idle = {"batch": [], "rows": [], "named": [], "is_dummy_run": True}
+    rank1 = [
+        line | {"dp_rank": 1} | (prefill if i == 0 else decode if i == 1 else idle)
+        for i, line in enumerate(lines)
+    ]
+    (path.parent / "dp1.jsonl").write_text("".join(json.dumps(x) + "\n" for x in rank1))
+    return cell
+
+
+def test_each_dp_rank_names_its_own_requests_though_two_ranks_share_a_key(tmp_path):
+    """A request's key is its prompt's digest, or a decode instance's request
+    id, so two ranks' keys meet: each rank's names its own request."""
+    *real, simulated = _warmed(tmp_path / "one", WARMED, EARLIER_KEYS)
+    report = grade(real, simulated)
+
+    def after(cell):
+        return _after(_shared_prompt(cell), sent=("ke", "kf"))
+
+    *real, simulated = _warmed(tmp_path / "two", EARLIER, EARLIER_KEYS, after)
+    assert grade(real, simulated) == report
+
+
 #: `ke` decodes after the warmup has started.
 CROSSED = [EARLIER[0], WARMED[0], EARLIER[1], *WARMED[1:]]
 #: `ke` decodes in the client run's first step.
