@@ -746,8 +746,9 @@ class WrappedSocket:
         ch = self.ch
         if not self.rt.in_run:
             stamp = (None, None)
-        elif self.relay is not None:  # it names the channel it stamped
-            ch, *stamp = self.relay.take_stamp()
+        elif self.relay is not None:  # and the channel it stamped the item on
+            stamp = self.relay.take_stamp()
+            ch = getattr(self.relay, "taken_ch", self.ch)
         else:
             stamp = self.rt.stamp_send(self.ch, at)
         hdr = pickle.dumps((ch, *stamp))  # arrival None: outside the run
@@ -905,8 +906,8 @@ class RelayQueue:
 
     def __init__(self, rt: LPRuntime, wsock: WrappedSocket) -> None:
         self.rt, self.wsock, self.q = rt, wsock, queue.Queue()
-        # (channel, arrival, seq) of the item taken, not yet sent
-        self.pending: tuple | None = None
+        self.pending: tuple | None = None  # stamp of the item taken, not yet sent
+        self.taken_ch = wsock.ch  # the channel the item taken was stamped on
         self.consumer: threading.Thread | None = None
         wsock.relay = self
         table, finish = rt.table, wsock.ch.replace(":output#", ":finish#")
@@ -937,7 +938,7 @@ class RelayQueue:
         if self.finish_ch is not None and self.finishes(item):
             ch = self.finish_ch
         stamp = self.rt.stamp_send(ch) if self.rt.in_run else (None, None)
-        self.q.put(((ch, *stamp), item))
+        self.q.put((ch, stamp, item))
 
     put_nowait = put
 
@@ -949,12 +950,12 @@ class RelayQueue:
                 f"consumer is {self.consumer.name!r}"
             )
         self.consumer = me
-        if self.pending is not None and self.pending[1] is not None:
+        if self.pending is not None and self.pending[0] is not None:
             raise UnsentRelayItem(
-                f"{self.pending[0]}: the item stamped (arrival {self.pending[1]}, seq "
-                f"{self.pending[2]}) was taken and never sent"
+                f"{self.taken_ch}: the item stamped (arrival {self.pending[0]}, seq "
+                f"{self.pending[1]}) was taken and never sent"
             )
-        self.pending, item = self.q.get(block)
+        self.taken_ch, self.pending, item = self.q.get(block)
         return item
 
     def get_nowait(self):
