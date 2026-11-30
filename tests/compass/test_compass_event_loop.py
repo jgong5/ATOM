@@ -2038,6 +2038,66 @@ def test_uvloop_off_keeps_one_turn_a_request(run, monkeypatch, tmp_path, value):
     assert [t for _, t in entered] == pytest.approx(at)
 
 
+@pytest.mark.parametrize(
+    "splits", [(4, 1), (1, 4)], ids=["first split", "second split"]
+)
+def test_under_uvloop_requests_going_on_together_read_their_bodies_in_turn_order(
+    run, monkeypatch, tmp_path, splits
+):
+    # Requests 0 and 1 are read in one poll phase and go on together. One's
+    # body came off the harness's socket in four messages, the other's in one;
+    # each app takes its body as one message, as uvicorn's receive hands over
+    # every byte buffered, so an app that awaits once more on each receive
+    # (Starlette's BaseHTTPMiddleware) has read both in turn order, whatever
+    # the wall's split. Replayed as split, the one-message body was read first.
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
+
+    sizes, done = [4000, 1000], []
+
+    async def app(scope, receive, send):
+        seq = api_server._tracestate_stamp(scope)[1]
+        got, more = 0, True
+        while more:
+            message = await receive()
+            await asyncio.sleep(0)  # the middleware's own await on a receive
+            got += len(message.get("body", b""))
+            more = message.get("more_body", False)
+        done.append((seq, got))
+
+    def receives(seq):
+        left = [sizes[seq] // splits[seq]] * splits[seq]
+
+        async def receive():
+            n = left.pop()
+            more = bool(left)
+            return {"type": "http.request", "body": b"x" * n, "more_body": more}
+
+        return receive
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: False)
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 1e-6))
+    _burst(run, monkeypatch, 2, app, receives=receives)
+    print(f"\n  bodies read {done}")
+    assert done == [(0, 4000), (1, 1000)]
+
+
+def test_one_message_joins_a_split_body_and_keeps_one_ended_by_a_disconnect():
+    from atom.utils.compass_loop import _one_message
+
+    one = [{"type": "http.request", "body": b"ab", "more_body": False}]
+    assert _one_message(one) is one
+    split = [
+        {"type": "http.request", "body": b"ab", "more_body": True},
+        {"type": "http.request", "body": b"cd", "more_body": False},
+    ]
+    whole = {"type": "http.request", "body": b"abcd", "more_body": False}
+    assert _one_message(split) == [whole]
+    cut = [split[0], {"type": "http.disconnect"}]
+    assert _one_message(cut) is cut
+
+
 def test_under_uvloop_a_body_past_one_read_takes_one_read_an_iteration(
     run, monkeypatch, tmp_path
 ):
