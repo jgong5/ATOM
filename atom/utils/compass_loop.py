@@ -376,8 +376,10 @@ class SimExecutor(ThreadPoolExecutor):
         """On the loop: until the loop is idle at the LP clock now, every service
         job submitted by then placed and nothing else due by now left to run, so
         whatever else runs at this instant has run, however its awaits fell
-        against the wall (`CompassSelector.select` ends the wait)."""
-        self.placing = self.loop.create_future()
+        against the wall (`CompassSelector.select` ends the wait). Two waits
+        open at once (turns and uvloop polls on one loop) share one."""
+        if self.placing is None or self.placing.done():
+            self.placing = self.loop.create_future()
         await self.placing
 
     def shutdown(self, wait=True, *, cancel_futures=False):
@@ -657,6 +659,10 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         self.accepts: list = []
         self.giving: asyncio.Task | None = None
         self.turn_over: asyncio.Future | None = None
+        # COMPASS_HTTP_INTAKE_UVLOOP: the requests with reads still to make
+        # (`UvRead`), and the task that runs the poll phases (`_polls`).
+        self.reads: list = []
+        self.polling: asyncio.Task | None = None
         # Per output thread: its width-1 station, its open job, and the callbacks
         # that job posted.
         self.detok = threading.local()
@@ -846,6 +852,47 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
                 await self.turn_over
         finally:
             self.giving = None
+
+    async def uv_read(self, read: "UvRead") -> None:
+        """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: wait until the poll phases
+        (`_polls`) have made `read`'s reads, its last one included."""
+        self.reads.append(read)
+        if self.polling is None:
+            self.polling = self.create_task(self._polls())
+        await read.done
+
+    async def _polls(self) -> None:
+        """The poll phases of a uvloop loop's iterations: each once the loop is
+        idle at its instant (`SimExecutor.placed`), so every request released
+        by then is waiting and every coroutine step due by then has run (the
+        ready phase before it). One phase makes each waiting request's reads
+        (`uv_reads`: one of at most `UV_READ_BYTES` while its body is larger
+        than the h11 mark, its app taking each in the ready phase between), in
+        turn order (`UvRead.key`), each charged as it is made: the phase is the
+        loop's, nothing else runs inside it. The requests it read to their end
+        go on together once it has ended, in that order; a station job that
+        completes inside it resumes its request after it, as a real loop runs
+        the callbacks that came during a poll phase in the ready phase that
+        follows it. A request released inside a phase is read in the next."""
+        try:
+            while self.reads:
+                await self.executor.placed()
+                # a request cancelled while it waited makes no more reads
+                self.reads = [r for r in self.reads if not r.done.cancelled()]
+                ended = []
+                for read in sorted(self.reads, key=lambda r: r.key):
+                    for n in uv_reads(read.left) or [0]:
+                        read.charge(read, n)
+                        read.first = False
+                        read.left -= n
+                    if read.left <= 0:
+                        ended.append(read)
+                for read in ended:
+                    self.reads.remove(read)
+                    if not read.done.done():
+                        read.done.set_result(None)
+        finally:
+            self.polling = None
 
     def next_turn(self) -> tuple:
         """Take the next waiting turn off `turns`: the first in order, or under
@@ -1064,6 +1111,73 @@ def relay_latency():
     return {"0": False, "1": True, "fixed": "fixed"}[value]
 
 
+#: ``1``: a frontend's HTTP intake follows a uvloop event loop's iterations
+#: (`HttpChannel`, `CompassEventLoop._polls`) in place of one turn a request:
+#: each iteration's poll phase reads every released request with bytes left
+#: once, at most `UV_READ_BYTES` of them, in turn order, charging the
+#: ``http_intake`` term as it reads (``fixed_s``, or ``idle_s``, with a
+#: request's first read, ``per_byte_s`` on each read's bytes); the requests it
+#: read to their end then go on in the ready phase together, in that order, and
+#: their later steps (template, tokenizer submit, engine send) run as their
+#: station jobs complete, behind what is due before them. Only requests that
+#: come on an HTTP channel (prefill's API server); a relayed one keeps its turn.
+#: Unset, empty or ``0``: one turn a request, as before. It supersedes
+#: ``COMPASS_HTTP_INTAKE_READ=ps``, whose shared read it replaces.
+INTAKE_UVLOOP_ENV = "COMPASS_HTTP_INTAKE_UVLOOP"
+#: What one read of a uvloop stream takes at most: the loop's one receive
+#: buffer (uvloop 0.23 includes/consts.pxi:2 ``UV_STREAM_RECV_BUF_SIZE``,
+#: handed to every read by loop.pyx:3291-3303's allocator).
+UV_READ_BYTES = 256000
+#: uvicorn's h11 protocol pauses a connection's reading once its unconsumed
+#: body passes this (uvicorn 0.54 protocols/http/flow_control.py:7, paused at
+#: h11_impl.py:266-267, resumed by the app's ``receive``, h11_impl.py:531), so
+#: a read past it is the connection's last in its poll phase: libuv's up to 32
+#: reads a readable stream gets per poll stop at the pause.
+H11_HIGH_WATER = 65536
+
+
+def intake_uvloop() -> bool:
+    """`INTAKE_UVLOOP_ENV`: False when unset, empty or ``0``, True for ``1``;
+    any other value refused."""
+    value = os.environ.get(INTAKE_UVLOOP_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{INTAKE_UVLOOP_ENV}={value!r}; it takes 0 or 1")
+    return value == "1"
+
+
+def uv_reads(left: int, unconsumed: int = 0) -> list[int]:
+    """The reads one poll phase makes of a connection with `left` body bytes
+    still on its socket (its head counted in) and `unconsumed` read but not
+    yet taken by its app: up to 32 reads of at most `UV_READ_BYTES`, stopping
+    once the unconsumed bytes pass `H11_HIGH_WATER` (uvicorn pauses reading)
+    or nothing is left. A connection whose app took nothing since its last
+    read past the mark is paused: no read."""
+    if unconsumed > H11_HIGH_WATER:
+        return []
+    out = []
+    while left > 0 and len(out) < 32:
+        n = min(left, UV_READ_BYTES)
+        out.append(n)
+        left -= n
+        unconsumed += n
+        if unconsumed > H11_HIGH_WATER:
+            break
+    return out
+
+
+class UvRead:
+    """One request's reads under `INTAKE_UVLOOP_ENV`: its turn order `key`,
+    the bytes `left` on its socket, whether its first read is still to come,
+    `charge(read, bytes)` (its intake for one read), and `done`, set once its
+    last read is made."""
+
+    __slots__ = ("key", "left", "first", "charge", "done")
+
+    def __init__(self, key, left: int, charge, done) -> None:
+        self.key, self.left, self.first = key, left, True
+        self.charge, self.done = charge, done
+
+
 def intake_order() -> str:
     """`INTAKE_ORDER_ENV`'s order, ``body`` when unset or empty; any other
     value than `INTAKE_ORDERS` is refused."""
@@ -1194,6 +1308,30 @@ class HttpChannel:
     a body above the hull's top and at most the factor times it is charged the
     term, as one inside, and handed in as extrapolated
     (`atom.compass.run.intake_extrapolated`), not refused.
+
+    With ``COMPASS_HTTP_INTAKE_UVLOOP=1`` (`INTAKE_UVLOOP_ENV`) a request that
+    comes on an HTTP channel takes no turn: the loop's intake follows a uvloop
+    loop's iterations (`CompassEventLoop._polls`), as prefill's real API server
+    (uvicorn 0.54, uvloop, h11) runs it. An iteration's poll phase reads every
+    readable connection, at most `UV_READ_BYTES` a read, each read handing h11
+    the bytes that make its events; the ready phase that follows runs every
+    coroutine step those events and the callbacks that came meanwhile made
+    ready, in order. So a burst of small bodies is read in one poll phase and
+    its requests reach the app together at its end, their template, tokenizer
+    submit and engine send steps following as their station jobs complete,
+    each behind what came before it; a body past the h11 mark takes one read
+    an iteration, its app taking it between (`uv_reads`). The poll phase reads
+    in turn order (``COMPASS_HTTP_INTAKE_ORDER``: ``send``, as sent), and each
+    read is charged on the loop as it is made: ``fixed_s`` (``idle_s`` for a
+    request that finds no intake under way) with a request's first read and
+    ``per_byte_s`` on every read's bytes, the ``http_intake`` term's own, its
+    hull as above; none with no term. #752 cal b48 (96 bodies of ~1.5 kB at
+    once): the real loop takes every head in 3-16 ms after the burst, every
+    body 16-33 ms, every tokenizer submit from 33 ms and hands the first
+    request to the engine at 51.7 ms, where one turn a request handed it on at
+    4.8 ms and the rest 0.74 ms apart, so prefill's first forward closed its
+    next batch on 58 requests where the real one took 95. A relayed request
+    (decode's) keeps its turn.
     """
 
     def __init__(self, app, stamp) -> None:
@@ -1216,7 +1354,10 @@ class HttpChannel:
         # COMPASS_HTTP_INTAKE_READ=ps (`_accept_ps`): the released requests not
         # yet in, (channel, seq) -> [arrival, relay service, when its body is
         # in, its bytes plus jitter once read]; when the last head was taken in.
-        self.shared = intake_read() == "ps"
+        # COMPASS_HTTP_INTAKE_UVLOOP (`UvRead`, `_uv_charge`): an HTTP request's
+        # reads follow the loop's poll phases; it supersedes the ps read.
+        self.uvloop = intake_uvloop()
+        self.shared = intake_read() == "ps" and not self.uvloop
         self.reading_ps: dict[tuple[str, int], list] = {}
         self.head_end = -math.inf
         # http seq -> its hang-up, for each stamped request the app is serving
@@ -1275,18 +1416,34 @@ class HttpChannel:
                     partial(self._ready, ready, arrival, jitter, service)
                 )
             loop.held[ch, seq] = (arrival, wake, ready)
+            # COMPASS_HTTP_INTAKE_UVLOOP: an HTTP request's reads, not a turn.
+            uv = self.uvloop and relay_in is None
             try:
                 await wake
-                async with loop.turn((ready.result(), arrival, seq, ch)):
+                order = (ready.result(), arrival, seq, ch)
+                async with (contextlib.nullcontext() if uv else loop.turn(order)):
                     # A request counts as handled only once nothing about it
                     # still waits on the socket.
                     body = await reading
                     cancelled = cancel_seq(body[0].get("body", b""))
                     nbytes = taken[0] = sum(len(m.get("body", b"")) for m in body)
-                    if service and cancelled is None:
+                    if uv:
+                        # read in the poll phases, charged read by read
+                        charged = cancelled is None and self.intake is not None
+                        await loop.uv_read(
+                            UvRead(
+                                order,
+                                nbytes if cancelled is None else 0,
+                                partial(self._uv_charge, loop, arrival, nbytes)
+                                if charged
+                                else _no_read_charge,
+                                loop.create_future(),
+                            )
+                        )
+                    if service and cancelled is None and not uv:
                         # The relay serves it on this loop, behind those ahead.
                         charge(service)
-                    if self.intake is not None and cancelled is None:
+                    if self.intake is not None and cancelled is None and not uv:
                         fixed, per_byte, idle = self.intake
                         if arrival >= self.intake_end:
                             fixed = idle
@@ -1338,6 +1495,38 @@ class HttpChannel:
         finally:
             if hangup is not None:
                 del self.hangups[seq]
+
+    def _uv_charge(self, loop, arrival: float, nbytes: int, read: UvRead, n: int) -> None:
+        """`UvRead.charge` under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: one read of
+        `n` bytes of a request of `nbytes` body bytes that arrived at `arrival`,
+        charged on the loop as a turn's intake is: ``per_byte_s`` x `n`, and
+        with its first read ``fixed_s``, or ``idle_s`` where it finds no intake
+        under way; a body outside the term's hull charged nothing and named
+        once, one the hull extrapolation takes charged and named once."""
+        rt = loop.rt
+        fixed, per_byte, idle = self.intake
+        base = (idle if arrival >= self.intake_end else fixed) if read.first else 0.0
+        cost = base + per_byte * n
+        lo, hi = self.hull or (0, math.inf)
+        before = loop.time()
+        if lo <= nbytes <= hi:
+            charge(cost)
+        elif self.extrap is not None and hi < nbytes <= hi * self.extrap:
+            if read.first:
+                self.extrapolated(
+                    rt.me.name, nbytes, (lo, hi), self.extrap, before, base + per_byte * nbytes
+                )
+            charge(cost)
+        else:
+            cost = 0.0
+            if read.first:
+                rt.refusals.append(
+                    f"http:intake of a {nbytes}-byte body, outside the "
+                    f"{lo:.0f} to {hi:.0f} bytes its http_intake was fitted on"
+                )
+        # Held back by the interpreter lock: the loop is starved.
+        loop.starved = loop.time() - before > cost * (1 + 1e-9) + 1e-12
+        self.intake_end = loop.time()
 
     def _ready(
         self,
@@ -1415,6 +1604,11 @@ class HttpChannel:
         for ready, end in zip(readies, _shared_reads(starts, works)):
             if not ready.done():
                 ready.set_result(end)
+
+
+def _no_read_charge(read: UvRead, n: int) -> None:
+    """`UvRead.charge` of a request whose reads cost nothing: a cancel, or
+    any request with no ``http_intake`` term."""
 
 
 def _intake_jitter(scope) -> float:
