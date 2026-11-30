@@ -1605,7 +1605,10 @@ class HttpChannel:
     request to the engine at 51.7 ms, where one turn a request handed it on at
     4.8 ms and the rest 0.74 ms apart, so prefill's first forward closed its
     next batch on 58 requests where the real one took 95. A relayed request
-    (decode's) keeps its turn.
+    (decode's) keeps its turn. The requests that go on together take their
+    bodies as one message each (`_one_message`), so they reach their template
+    jobs in turn order, never in the order the harness's own socket split
+    their bodies on the wall.
 
     A request comes on a new connection unless the router's pool to this
     server holds one idle no longer than its 50 s (`_connection`: the
@@ -1760,6 +1763,8 @@ class HttpChannel:
                                 new=self._connection(arrival, (ch, seq)),
                             )
                         )
+                        # its app takes the body read as one message (`_one_message`)
+                        body = _one_message(body)
                     if service and cancelled is None and not uv:
                         # The relay serves it on this loop, behind those ahead.
                         charge(service)
@@ -2022,6 +2027,26 @@ class HttpChannel:
 def _no_read_charge(read: UvRead, n: int) -> None:
     """`UvRead.charge` of a request whose reads cost nothing: a cancel, or
     any request with no ``http_intake`` term."""
+
+
+def _one_message(body: list[dict]) -> list[dict]:
+    """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``, the body messages `body` of a
+    request the poll phases have read to its end, as its app takes them: one
+    ``http.request`` with every byte and no more to come. uvicorn's receive
+    hands its app every body byte buffered since the app's last receive in one
+    message (uvicorn 0.54 protocols/http/h11_impl.py:538-540), and the model's
+    reads (`uv_reads`) are all made before the app goes on. The messages
+    `_body_messages` took off the harness's socket split the body as that
+    socket happened to deliver it on the wall; replayed one by one, the
+    requests a poll phase lets go on together would interleave through their
+    app's await on each receive (Starlette's BaseHTTPMiddleware,
+    middleware/base.py:113-130) by that split, and reach the station, their
+    template and tokenizer jobs, in its order rather than in turn order. A body
+    that ends otherwise (a disconnect) is kept as read."""
+    if len(body) < 2 or any(m.get("type") != "http.request" for m in body):
+        return body
+    whole = b"".join(m.get("body", b"") for m in body)
+    return [{"type": "http.request", "body": whole, "more_body": False}]
 
 
 def _intake_jitter(scope) -> float:
