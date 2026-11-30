@@ -2255,6 +2255,13 @@ def engine(config):
         # producer publishes its prompts' blocks at each forward's, and a stage
         # that serves its writes (`KV_SERVE`) queues each forward on its device.
         _watch_forwards()
+        if side == "P" and run.get(KV_SERVE, False):
+            from atom.compass.kv import connector as kv_connector
+
+            if kv_connector.notice_at_done():
+                # COMPASS_KV_NOTICE_AT_DONE: a serving stage's write-done notice
+                # leaves at the write's end, inside the charge of a forward.
+                _walk_charges()
     if "lmcache" in run:
         from atom.compass.kv.lmcache_mp import substitute
 
@@ -2463,6 +2470,45 @@ def _watch_forwards() -> None:
 
     watched.compass_watched = True
     AsyncIOProcManager.call_func = watched
+
+
+def _walk_charges() -> None:
+    """``COMPASS_KV_NOTICE_AT_DONE=1`` (`atom.compass.kv.connector.NOTICE_AT_DONE`):
+    the clock's `charge` of a priced reply on a serving prefill stage walks its
+    advance in steps (`connector.notice_stops`), so a write done inside the
+    charge sends its write-done notice at its end, as Mooncake's transfer
+    worker does right after the RDMA; then it advances to the reply's return
+    and its loop's pull as `charge` does. A DP group's reply, or a process
+    with no serving stage, is charged as before. Once in a process."""
+    from atom.compass.kv import connector
+
+    charge = clock.charge
+    if getattr(charge, "compass_walked", False):
+        return
+
+    @functools.wraps(charge)
+    def walked(reply):
+        rt = clock.installed()
+        ps = getattr(reply, "predicted_s", None)
+        if (
+            rt is None
+            or not rt.in_run
+            or ps is None
+            or getattr(reply, "group_targets", None)
+            or getattr(reply, "group_out", None)
+            or rt.member is not None
+            or not connector.serving_here()
+        ):
+            return charge(reply)
+        t0 = rt.now
+        mine = ps + (getattr(reply, "out_s", None) or 0.0)
+        if not connector.notice_stops(rt, t0 + mine, getattr(reply, "device_window", None)):
+            return charge(reply)  # no stop: the clock is still at t0
+        rt.advance_group([t for t in (t0 + ps, t0 + mine) if t > rt.now], t0 + mine)
+        return reply
+
+    walked.compass_walked = True
+    clock.charge = walked
 
 
 @contextlib.contextmanager

@@ -102,6 +102,18 @@ transfer. A later stage, which runs no step loop's poll, takes its write
 requests and decides its writes at its forwards and at each pass of its idle
 loop (`has_pending_work`), polling at the head's idle cadence.
 
+``COMPASS_KV_NOTICE_AT_DONE=1`` (opt-in, `NOTICE_AT_DONE`; unset, nothing
+changes): a serving stage's write-done notice leaves at the write's end, as
+Mooncake's producer sends it from its transfer worker right after the RDMA
+(``mooncake_connector.py`` ``_send_blocks``: ``_notify_transfer_result`` once
+``_execute_block_transfer`` returns, independent of the forward loop), not at
+the stage's next poll after the end, a forward's whole charge later under
+load. The engine's charge of a forward is walked in steps (`notice_stops`): to
+each serving write's decided end and at most every ``serve_gather_s`` (a write
+request arriving inside a step cannot end before the next: its first call
+waits that long), the stage takes its write requests and decides its writes
+there, the forward's launch and device run queued at the charge's start.
+
 The worker half reports nothing. The engine still builds and polls it.
 """
 
@@ -204,6 +216,73 @@ def pd_calls_on() -> bool:
     """`HOST_LAUNCH_PD` or `DEVICE_CONTEND_PD` set to anything but 0: the
     calls are logged and handed to each forward."""
     return launch_pd_on() or os.environ.get(DEVICE_CONTEND_PD, "0") not in ("", "0")
+
+
+#: ``COMPASS_KV_NOTICE_AT_DONE=1`` (opt-in, item 46, #3720): a serving stage's
+#: write-done notice leaves at the write's end (`notice_stops`), as Mooncake's
+#: producer notifies from its transfer worker right after the RDMA, not at the
+#: stage's next poll. The run installs the charge walk under it
+#: (`atom.compass.run`), reading the same name.
+NOTICE_AT_DONE = "COMPASS_KV_NOTICE_AT_DONE"
+
+
+def notice_at_done() -> bool:
+    """`NOTICE_AT_DONE` set to anything but 0."""
+    return os.environ.get(NOTICE_AT_DONE, "0") not in ("", "0")
+
+
+def notice_stops(rt, end: float, window=None) -> int:
+    """`NOTICE_AT_DONE`: walk this process's clock toward `end`, the end of the
+    charge the engine is about to advance through (a forward's return and its
+    loop's seconds to the next pull), stopping at each serving write's decided
+    end and at most ``serve_gather_s`` apart; at each stop every serving stage
+    takes its write requests and decides its writes, so a write done inside
+    the charge sends its notice at its end, plus the channel's latency, as
+    Mooncake's transfer worker does. `window`, the forward's launch and device
+    run, is queued first (`served_forward` then skips it). Stops before `end`
+    only; returns how many."""
+    stages = [s for s in list(_SERVING) if s._serve is not None]
+    if not stages:
+        return 0
+    for s in stages:
+        s._prequeue(window)
+    step = min(s._serve.gather_s for s in stages)
+    stops = 0
+    stuck = 0
+    while True:
+        now = rt.now
+        due = [t for s in stages if (t := s._next_done(end)) is not None]
+        stop = min(due, default=end)
+        if step > 0.0:
+            stop = min(stop, now + step)
+        if stop >= end:
+            return stops
+        if stop > now:
+            rt.advance_to(stop)
+            stuck = 0
+        else:
+            # A write decided done by now that a poll did not finish: poll
+            # once more, then leave it to the poll after the charge.
+            stuck += 1
+            if stuck > 1:
+                return stops
+        for s in stages:
+            s._serve_poll_any()
+        stops += 1
+
+
+def serving_here() -> bool:
+    """Whether this process holds a prefill stage that serves its own writes."""
+    return any(s._serve is not None for s in list(_SERVING))
+
+
+def _clone(job: StageServe) -> StageServe:
+    """A copy of `job` to decide ahead on, sharing nothing it would change."""
+    twin = StageServe.__new__(StageServe)
+    twin.serve, twin.a, twin.n, twin.done = job.serve, job.a, job.n, job.done
+    twin.writes = [list(w) for w in job.writes]
+    twin.log = None
+    return twin
 
 
 #: How far past a forward's call `pd_calls` takes the calls asked and not yet
@@ -317,6 +396,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _nics: ClassVar[dict] = {}
     _extra: ClassVar[dict] = {}
     _serve = None  # no stage serves its own writes
+    _prequeued = None  # COMPASS_KV_NOTICE_AT_DONE: the window queued at its charge
     _jobs: ClassVar[tuple] = ()
     _ended: ClassVar[tuple] = ()  # COMPASS_KV_SERVE_SHARE_NIC: decided, still moving
 
@@ -1155,7 +1235,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         however far its host had run ahead (49 GB in 0.67 s at c120, where
         the middle stages' took 9.3 s), so its calls wait for no forward."""
         if window is not None and self._stage < self._pp_size - 1:
-            self._queue.add(*window)
+            if window is self._prequeued:
+                self._prequeued = None  # queued at its charge's start (`notice_stops`)
+            else:
+                self._queue.add(*window)
         if self._stage:
             self._serve_poll()
         elif self._jobs:
@@ -1163,6 +1246,36 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
 
     def _serve_poll(self) -> None:
         """A later stage: take its write requests, then decide its writes."""
+        self._take_write_requests()
+        if self._jobs:
+            self._serve_settle(self._rt.now)
+
+    # -- COMPASS_KV_NOTICE_AT_DONE (`notice_stops`) ---------------------------
+
+    def _prequeue(self, window) -> None:
+        """The forward about to be charged: its launch and device run join the
+        queue now, as a call asked inside the charge waits for it; its return
+        (`served_forward`) does not queue it again."""
+        if window is not None and self._stage < self._pp_size - 1:
+            self._queue.add(*window)
+            self._prequeued = window
+
+    def _next_done(self, until: float) -> float | None:
+        """The earliest end by `until` of this stage's writes, decided ahead on
+        copies as `_serve_settle` would decide them at `until` with the write
+        requests taken so far; None if none ends by then."""
+        if not self._jobs:
+            return None
+        twins = [_clone(job) for job, *_ in self._jobs]
+        if share_nic():
+            settle_shared(twins, until, self._queue, list(self._ended))
+        ends = [t.advance(until, self._queue) for t in twins]
+        ends = [e for e in ends if e is not None and e <= until]
+        return min(ends, default=None)
+
+    def _serve_poll_any(self) -> None:
+        """A stop of `notice_stops`, on any stage: take the write requests
+        released by now, then decide the writes up to now."""
         self._take_write_requests()
         if self._jobs:
             self._serve_settle(self._rt.now)
