@@ -20,7 +20,7 @@ import pytest
 
 from atom.compass import run as compass_run
 from atom.compass.carriers import RELAY_SERVICE, relay_service
-from atom.utils.compass_loop import _stamping
+from atom.utils.compass_loop import RELAY_LATENCY_ENV, _stamping, relay_latency
 
 TERM = {"fixed_s": 1.5e-3, "per_byte_s": 1e-6, "bytes": [100, 10**7]}
 RELAY = "frontend-P->router:relay"
@@ -112,3 +112,71 @@ def test_a_relayed_response_carries_its_relay_time_past_router_s_as_its_service(
         at, sent = stamped(body, relay)
         assert at is None and relay_service(sent) == 0.0
         assert RELAY_SERVICE.encode() not in sent
+
+
+def test_under_relay_latency_the_relay_time_past_router_s_delays_its_arrival(
+    monkeypatch,
+):
+    """COMPASS_RELAY_LATENCY=1: the relay's time past ``router_s`` is its
+    latency. The send arrives that much after the channel's lookahead and
+    carries no service time, so decode's loop takes it in at its own intake
+    alone, and relays in flight together overlap that time (CAL pb64: decode's
+    app calls ~0.9 ms apart, its ``http_intake`` gap, not 2.4 ms)."""
+    monkeypatch.setenv(RELAY_LATENCY_ENV, "1")
+    ids = list(range(100_000, 101_000))
+    body = json.dumps({"kv_transfer_params": {"x": 1}, "prompt_token_ids": ids})
+    body = body.encode()
+    took = 1.5e-3 + (4000 + len(body)) * 1e-6
+    at, sent = stamped(body, (1.5e-3, 1e-6, 2e-3), 4000)
+    # The LP at 2 s, the channel's lookahead 1 ms, then the relay's time.
+    assert at == pytest.approx(2.0 + 1e-3 + (took - 2e-3))
+    assert relay_service(sent) == 0.0 and RELAY_SERVICE.encode() not in sent
+    assert json.loads(sent)["kv_transfer_params"]["x"] == 1
+    # Shorter than router_s, or no term: the channel's lookahead alone.
+    for relay in ((1e-4, 1e-9, 2e-3), None):
+        at, sent = stamped(body, relay)
+        assert at is None and relay_service(sent) == 0.0
+
+
+@pytest.mark.parametrize("value", [None, "", "0"])
+def test_relay_latency_off_writes_the_service_as_before(monkeypatch, value):
+    """Unset, empty or 0: off, and the relayed response carries its service
+    time, its send arriving at the channel's lookahead (the switch's
+    off-identity)."""
+    if value is None:
+        monkeypatch.delenv(RELAY_LATENCY_ENV, raising=False)
+    else:
+        monkeypatch.setenv(RELAY_LATENCY_ENV, value)
+    assert relay_latency() is False
+    body = json.dumps({"kv_transfer_params": {"x": 1}}).encode()
+    at, sent = stamped(body, (1.5e-3, 1e-6, 2e-3), 4000)
+    assert at is None
+    assert relay_service(sent) == pytest.approx(1.5e-3 + (4000 + len(body)) * 1e-6 - 2e-3)
+
+
+def test_a_relay_latency_value_other_than_0_1_or_fixed_is_refused(monkeypatch):
+    monkeypatch.setenv(RELAY_LATENCY_ENV, "yes")
+    with pytest.raises(ValueError, match="it takes 0, 1 or fixed"):
+        relay_latency()
+    monkeypatch.setenv(RELAY_LATENCY_ENV, "1")
+    assert relay_latency() is True
+    monkeypatch.setenv(RELAY_LATENCY_ENV, "fixed")
+    assert relay_latency() == "fixed"
+
+
+def test_under_relay_latency_fixed_only_the_fixed_part_is_latency(monkeypatch):
+    """COMPASS_RELAY_LATENCY=fixed: the relay's fixed part past ``router_s``
+    delays the send's arrival; its per-byte part stays the service decode's
+    loop charges (uvicorn takes the relayed body in on that loop as it
+    arrives). A lone relay's time is unchanged."""
+    monkeypatch.setenv(RELAY_LATENCY_ENV, "fixed")
+    ids = list(range(100_000, 101_000))
+    body = json.dumps({"kv_transfer_params": {"x": 1}, "prompt_token_ids": ids})
+    body = body.encode()
+    at, sent = stamped(body, (3e-3, 1e-6, 2e-3), 4000)
+    assert at == pytest.approx(2.0 + 1e-3 + (3e-3 - 2e-3))
+    assert relay_service(sent) == pytest.approx((4000 + len(body)) * 1e-6)
+    # A fixed part below router_s delays nothing; the bytes still serve.
+    at, sent = stamped(body, (1.5e-3, 1e-6, 2e-3), 4000)
+    assert at is None
+    assert relay_service(sent) == pytest.approx(1.5e-3 + (4000 + len(body)) * 1e-6 - 2e-3)
