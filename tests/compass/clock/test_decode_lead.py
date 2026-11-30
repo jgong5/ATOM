@@ -54,6 +54,7 @@ from atom.compass.clock.channels import DecodeLead, kind_of, prefill_decode_tabl
 from atom.compass.clock_transport import decode, encode
 from atom.utils import clock
 from atom.utils.clock import LPRuntime, RelayQueue, WrappedSocket, socket_channels
+from tests.compass.clock import test_grant_rule as generated
 
 INF = math.inf
 FLOOR = 2**-14  # decode output and stream, and admission
@@ -552,3 +553,191 @@ def test_a_prefill_frontend_s_output_socket_takes_its_engine_s_finish_too():
 )
 def test_a_promise_frames_and_parses_back(message):
     assert decode(encode(message)) == message
+
+
+# --- nothing else changes, on generated runs ----------------------------------
+
+A, KINDS = LpId("a"), ("m", "n")
+
+
+def _lead_table(seed, lead=True):
+    """`seed`'s LPs, two to four of a, b, c and d, joined by channels of
+    kinds m and n, and a's declaration: per inbound kind the outbound kinds it
+    provokes, each at 0 or 0.5 s; a's first channel out promising. Under
+    `lead`, the table declares them as a decode lead's."""
+    names = generated.NAMES[: 2 + seed % 3]
+    registry = LpRegistry()
+    for name in names:
+        registry.register(LpId(name))
+    table, x = ChannelTable(registry), seed + 1
+    for src in names:
+        for dst in names:
+            for kind in KINDS:
+                x = generated._lcg(x)
+                if src != dst and x % 3:
+                    lookahead = (0.25, 0.5, 1.0)[(x >> 8) % 3]
+                    name = f"{src}->{dst}:{kind}"
+                    table.declare(name, LpId(src), LpId(dst), lookahead, "inline")
+    reactions = {}
+    for kind in KINDS:
+        x = generated._lcg(x)
+        provoked = ((), ("m",), ("n",), ("m", "n"), None)[(x >> 8) % 5]
+        if provoked is not None:
+            delays = [(generated._lcg(x + k) >> 9) % 2 * 0.5 for k in range(2)]
+            reactions[kind] = dict(zip(provoked, delays))
+    promised = next((c.name for c in table.channels_from(A)), None)
+    if lead:
+        table.mark_reactions(A, reactions)
+        if promised is not None:
+            table.mark_promising(promised)
+        table.decode_lead = True
+    return table, reactions, promised
+
+
+def _drive_lead(seed, pick, lead):
+    """`test_channel_reactions._drive`'s generated LPs, below their ceilings
+    under `lead`. LP a sends as its declaration and promise allow, whether or
+    not the authority saw its last NER: on a channel only where a message
+    released to it since its last NER provokes it, no sooner than that
+    message's arrival plus its delay, and on its promised channel no sooner
+    than the promise it made in an earlier request; it raises that promise at
+    each request, which rides its next call to the authority. Returns each
+    LP's grants as it sees them, the authority, and how many of a's sends its
+    declaration or promise held back."""
+    table, reactions, promised = _lead_table(seed, lead)
+    ca = ClockAuthority(
+        table, timeline=generated.TimelineLog(), ceilings=lead, wide_ceilings=lead
+    )
+    ids = table.registry.ids()
+    own = {
+        i: {"k": 0, "g": 0.0, "received": 0}
+        | {"seq": {c.name: 0 for c in table.channels_from(i)}}
+        for i in ids
+    }
+    lp = {
+        i: {"ceiling": -INF, "ahead": [], "log": [], "steps": [], "asked": None}
+        for i in ids
+    }
+    # a's kinds released since its last NER, by first arrival; the promise it
+    # made, the one its current request makes, and the one the authority has.
+    since = {"live": {}, "made": -INF, "making": -INF, "told": -INF}
+    held = [0]
+    seen = {i: [] for i in ids}
+
+    def allowed(out, g):
+        if out == promised and g < since["made"]:
+            return False
+        for kind, first in since["live"].items():
+            provoked = reactions.get(kind)
+            delay = 0.0 if provoked is None else provoked.get(kind_of(out))
+            if delay is not None and g >= first + delay:
+                return True
+        return False
+
+    def request(i):
+        mine = own[i]
+        if mine["k"] >= generated.STEPS:
+            period = (INF, 0.75, 1.5)[(seed + ord(i.name[0])) % 3]
+            return NER, INF, [], mine["g"] + period
+        x = generated._lcg(
+            generated._lcg(
+                seed * 7919 + mine["k"] * 104729 + mine["received"] * 31 + ord(i.name)
+            )
+        )
+        log = []
+        for channel in table.channels_from(i):
+            x = generated._lcg(x)
+            if not x % 2:
+                continue
+            if i == A and not allowed(channel.name, mine["g"]):
+                held[0] += 1
+                continue
+            seq = mine["seq"][channel.name]
+            log.append((channel.name, seq, mine["g"] + channel.lookahead_s))
+            mine["seq"][channel.name] += 1
+        if i == A and promised is not None:
+            raise_by = (0.0, 0.5, 1.0)[(x >> 6) % 3]
+            since["making"] = max(since["made"], mine["g"] + raise_by)
+        d = (0.0, 0.5, 1.0)[(x >> 8) % 3]
+        kind, t = ((TAR, d), (NER, d), (NER, INF), (TAR, d))[(x >> 4) % 4]
+        return kind, mine["g"] + t, log, INF
+
+    def asked(i, kind):
+        """`i` made a request: a's promise binds its later sends, and an NER
+        is an idle point, where it has answered all it took."""
+        if i == A:
+            since["made"] = max(since["made"], since["making"])
+            if kind == NER:
+                since["live"] = {}
+
+    def took(i, g, got):
+        seen[i].append((g, sorted(got)))
+        own[i].update(k=own[i]["k"] + 1, g=g, received=own[i]["received"] + len(got))
+        if i == A:
+            for c, _, a in got:
+                since["live"].setdefault(kind_of(c), a)
+
+    running, x = list(ids), 0
+    for _ in range(100000):
+        x = generated._lcg(x)
+        i = pick(sorted(running), x)
+        running.remove(i)
+        mine = lp[i]
+        while True:
+            kind, t, log, t_daemon = request(i)
+            asked(i, kind)
+            mine["log"] += log
+            first = mine["ahead"][0][0] if mine["ahead"] else INF
+            to = t if kind == TAR else min(t, t_daemon, first)
+            essential = kind == TAR or t < INF or mine["ahead"]
+            if not (own[i]["g"] <= to < mine["ceiling"] and essential):
+                break
+            reached = [m for m in mine["ahead"] if m[0] <= to]
+            mine["ahead"] = mine["ahead"][len(reached) :]
+            mine["steps"].append((kind, t, to, len(mine["log"])))
+            took(i, to, [(c, s, a) for a, c, s in reached])
+        steps, log = mine["steps"], mine["log"]
+        mine["steps"], mine["log"] = [], []
+        mine["asked"] = (kind, t, t_daemon)
+        promises = ()
+        if i == A and lead and promised is not None and since["made"] > since["told"]:
+            promises, since["told"] = [(promised, since["made"])], since["made"]
+        ahead = lead and kind == NER
+        replies = ca.on_request(
+            i, kind, t, log, t_daemon, None, steps, ahead, (), promises
+        )
+        for j, g, released in replies:
+            theirs = lp[j]
+            pairs = [(c, s, a) for c, r in released.items() for s, a in r]
+            reached = [(c, s, a) for a, c, s in theirs["ahead"]]
+            got = [m for m in pairs if m[2] <= g] + reached
+            theirs["ahead"] = sorted((a, c, s) for c, s, a in pairs if a > g)
+            ceiling = getattr(released, "ceiling", None)
+            theirs["ceiling"] = -INF if ceiling is None else ceiling
+            if g == INF:
+                seen[j].append((g, sorted(got)))
+                continue
+            took(j, g, got)
+            running.append(j)
+        if any(r and r[-1][0] == INF for r in seen.values()):
+            return seen, ca, held[0]
+    raise AssertionError(f"seed {seed} did not finish")
+
+
+def test_a_lead_s_declarations_and_promises_leave_every_grant_as_it_is():
+    """LPs whose sends follow LP a's declared delays, its promise and its
+    term's rules get every grant, and the authority keeps the timeline, of a
+    run with neither local grants nor the lead, in fewer calls than they make."""
+    held = served = asked = 0
+    for seed in generated.SEEDS:
+        for pick in generated.PICKS.values():
+            off, off_ca, _ = _drive_lead(seed, pick, False)
+            on, on_ca, held_on = _drive_lead(seed, pick, True)
+            assert on == off, seed
+            assert on_ca.grants == off_ca.grants, seed
+            assert generated._by_lp(on_ca) == generated._by_lp(off_ca), seed
+            held += held_on
+            served += sum(on_ca.requests_served.values())
+            asked += sum(off_ca.requests_served.values())
+    assert held  # a's declaration and promise held some of its sends back
+    assert served < asked
