@@ -58,6 +58,14 @@ def main(argv) -> None:
         for axis, reading in fp.cells:
             cells[axis.field] = reading
     cells.setdefault("ptl", Reading("stated", "disabled"))
+    # A step law's row depends on no host CPU, so its fingerprint holds none; a
+    # publish states every axis (the row keeps its own): the record's, from the
+    # report's provenance.
+    if "host_cpu" not in cells:
+        cpu = next((p.get("config", {}).get("host_cpu") for p in report.get("provenance") or () if isinstance(p, dict)), None)
+        if not cpu:
+            sys.exit("the law's report states no record host_cpu, which a publish states")
+        cells["host_cpu"] = Reading("stated", cpu)
     command = f"{device_contend.FIT_ENV}={how} scripts/compass/fit_device_contend.py " + " ".join(argv)
     out = new.publish(
         key,
