@@ -107,7 +107,9 @@
 # server (client.sh); no client starts here. It serves until SIGTERM or SIGINT,
 # then stops the instances, the router and the authority, writes OUT/run.json,
 # the command line, the KV link, whether the decode ran on another node
-# (`across_nodes`), the run file and the router's command, and,
+# (`across_nodes`), the run file and the router's command (a run file's
+# hypothetical_transfer, COMPASS_SIM_STATE_PD, gains each engine's published
+# state image as image_bytes), and,
 # once a client's export is complete (OUT/artifacts/client_run.json), each
 # request's split, OUT/request_split.json (atom/compass/report/split.py), CI's
 # Prometheus report of a simulated run's series, OUT/prometheus.html, or why
@@ -361,6 +363,8 @@ clock = block(1)
 base = block(np_ * nd * run["prefill_data_parallel_size"] * run["decode_data_parallel_size"])
 run |= {"out_dir": str(Path(run_file).parent), "clock_endpoint": f"tcp://127.0.0.1:{clock}"}
 Path(run_file).write_text(json.dumps(run))
+if hypothetical := run.get(compass_run.HYPOTHETICAL):
+    print(f"deploy: HYPOTHETICAL TRANSFER ({hypothetical['model']}, {hypothetical['image']}): {hypothetical['why']}", file=sys.stderr)
 hand(router, prometheus, clock, lookaheads, *[base] * (np_ + nd))
 EOF
 )
@@ -606,6 +610,13 @@ for line in held:
         run["instances"][-1]["handshake_port"] = int(port)
 if os.path.exists(out + "/run_file.json"):
     run["run_file"] = json.load(open(out + "/run_file.json"))
+hypothetical = run.get("run_file", {}).get("hypothetical_transfer")
+if hypothetical is not None:
+    import glob
+    hypothetical["image_bytes"] = {
+        os.path.basename(f)[len("now-"):-len(".kv_block")]: json.load(open(f))["slot_bytes"]
+        for f in sorted(glob.glob(out + "/now-engine-*.kv_block"))
+    }
 open(out + "/run.json.part", "w").write(json.dumps(run))' \
     "$OUT" "$KV_LINK" "$ACROSS_NODES" "${#instances[@]}" "${instances[@]}" "${#ARGV[@]}" "${ARGV[@]}" "${ROUTER[@]}"
 mv "$OUT/run.json.part" "$OUT/run.json"

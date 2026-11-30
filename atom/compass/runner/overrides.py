@@ -1381,6 +1381,90 @@ def ple_tables_loaded_on_meta():
             cls.process_weights_after_loading = hook
 
 
+#: Qwen3.8's model module, and its attention backend's, whose
+#: `validate_config` refuses any KV transfer.
+QWEN_MODEL = "atom.models.qwen4_exp"
+QWEN_BACKEND = "atom.model_ops.attentions.qwen4_exp_attn"
+
+
+class _NoTransferView:
+    """`config` as ATOM's checks read it, with no ``kv_transfer_config``: every
+    other field is the config's own, read through."""
+
+    def __init__(self, config: Any) -> None:
+        object.__setattr__(self, "_config", config)
+
+    @property
+    def kv_transfer_config(self) -> dict:
+        return {}
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(object.__getattribute__(self, "_config"), name)
+
+
+def _hypothetical_state_pd(config: Any) -> str | None:
+    """The image a hypothetical prefill-decode state transfer prices
+    (``regions`` or ``slot``) when `config` is a deployment on the simulated
+    connector alone (``kv_connector`` ``compass``, no ``multi``) and
+    COMPASS_SIM_STATE_PD admits it (`run.state_pd`), else None."""
+    from atom.compass import run
+
+    admitted = run.state_pd()
+    kv = getattr(config, "kv_transfer_config", None) or {}
+    if admitted is None or kv.get("kv_connector") != "compass":
+        return None
+    if run._pd_side(config) is None:
+        return None
+    return admitted[1]
+
+
+@contextlib.contextmanager
+def qwen_pd_admitted(config: Any):
+    """Opt-in (COMPASS_SIM_STATE_PD=qwen4_exp, CELLB_SIM_DESIGN): a simulated
+    Qwen3.8-Flash-Next instance on the simulated connector is built although
+    ATOM refuses its KV transfer.
+
+    ATOM's `Qwen4ExpBackend.validate_config` raises "Qwen KV transfer/offload
+    requires QSA side caches and PLE state" for any ``kv_transfer_config``.
+    Here, for a config on the `compass` connector alone with the switch on,
+    ATOM's own check runs on a view of the config whose
+    ``kv_transfer_config`` is empty (`_NoTransferView`): every other refusal
+    (non-MTP speculation, DP attention, PCP/DCP, TBO, the PLE layer count,
+    the QSA formats, the block vs indexer ratio) is still ATOM's. The switch
+    off, another connector (Mooncake, a ``multi`` with the Mooncake Store), a
+    real run or a model other than Qwen3.8 leave ATOM's check as it is, and
+    its refusal with it. What the transfer then moves is stated
+    (`_transferred_slot`, the run file's ``hypothetical_transfer``): no real
+    Qwen3.8 prefill-decode run exists to grade it against.
+    """
+    if _hypothetical_state_pd(config) is None or QWEN_MODEL not in sys.modules:
+        yield
+        return
+    import importlib
+
+    from atom.compass import run
+
+    backend = importlib.import_module(QWEN_BACKEND).Qwen4ExpBackend
+    check = vars(backend)["validate_config"]
+    atom_check = check.__func__
+
+    @wraps(atom_check)
+    def admitted(cfg):
+        return atom_check(_NoTransferView(cfg) if cfg is config else cfg)
+
+    backend.validate_config = staticmethod(admitted)
+    logger.warning(
+        "COMPASS_SIM_STATE_PD: Qwen3.8's KV transfer refusal is lifted for this "
+        "simulated %s instance on the compass connector: a hypothetical "
+        "transfer, no real Qwen3.8 prefill-decode run exists",
+        "prefill" if run._pd_side(config) == "P" else "decode",
+    )
+    try:
+        yield
+    finally:
+        backend.validate_config = check
+
+
 #: Each module class whose loader records the checkpoint slices it took, and
 #: whose post-load hook refuses a load missing one: by its module and name, the
 #: attribute it records them in, and every slice a whole load takes.
@@ -1688,7 +1772,10 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     planned slot entry, with the blocks; one unit of each of Kimi's KDA state
     regions (`state_slot_regions`), after them, its GDN state entry without the
     kpool tail plus ReplaySSM's int32 cursor; none for any other builder. A
-    Qwen GDN hybrid plans a slot its regions do not carry. DeepSeek-V4.1's
+    Qwen GDN hybrid plans a slot its regions do not carry, and ATOM refuses its
+    transfer; under COMPASS_SIM_STATE_PD=qwen4_exp on the simulated connector
+    alone its state image (`qwen_state_image`) moves after the blocks, as
+    Kimi's slots do: a hypothetical transfer. DeepSeek-V4.1's
     builder is not V4's, but publishes the request's whole STATE slot as one
     slot-indexed region beside its PAGE units (`get_kv_transfer_tensors`'s
     ``slot_regions``), so it moves the planned slot entry as V4's does."""
@@ -1710,7 +1797,49 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     if isinstance(builder, _KimiMLAGDNCommon):
         cursor = torch.int32.itemsize if builder.replayssm else 0
         return GDNStateMixin.state_spec(builder).entry_bytes + cursor, True
+    if (image := _hypothetical_state_pd(runner.config)) is not None:
+        from atom.model_ops.attentions.qwen4_exp_attn import Qwen4ExpMetadataBuilder
+
+        if isinstance(builder, Qwen4ExpMetadataBuilder):
+            slot = qwen_state_image(builder, image)
+            logger.warning(
+                "COMPASS_SIM_STATE_PD: hypothetical transfer: each request's "
+                "Qwen3.8 state image, %d bytes a rank (%s), is written after its "
+                "blocks; ATOM refuses Qwen3.8 P/D, so no real run moves it",
+                slot,
+                image,
+            )
+            return slot, True
     return 0, False
+
+
+def qwen_state_image(builder: Any, image: str = "regions") -> int:
+    """One request's Qwen3.8 state image, as a hypothetical prefill-decode
+    transfer moves it after the request's blocks (COMPASS_SIM_STATE_PD), from
+    the builder's planned state shapes, no tensor allocated.
+
+    ``regions`` (default): one unit of each slot region ATOM's
+    `Qwen4ExpMetadataBuilder.get_kv_transfer_tensors` publishes, the GDN conv
+    window (``gdn.mamba_k_cache.<l>``) and recurrent state
+    (``gdn.mamba_v_cache.<l>``) of each state layer at their allocation's
+    shapes and dtypes (`allocate_per_req_cache`), split by TP, and the PLE
+    conv and n-gram windows (``ple.conv``, ``ple.ngram``), whole on every
+    rank: one entry of `_ple_state_spec`. ``slot``: the GDN state slot as
+    Kimi's is priced, `state_spec`'s entry (ReplaySSM's record buffers
+    included) and ReplaySSM's int32 cursor, plus the same PLE entry, an
+    upper bound."""
+    from atom.model_ops.attentions.gdn_attn import GDNStateMixin
+
+    if image == "regions":
+        shape_k, shape_v = builder._state_shape_for_runner()
+        dt_k, dt_v = builder._state_dtypes()
+        unit = math.prod(shape_k) * dt_k.itemsize + math.prod(shape_v) * dt_v.itemsize
+        gdn = builder.num_state_layers() * unit
+    else:
+        cursor = torch.int32.itemsize if builder.replayssm else 0
+        gdn = GDNStateMixin.state_spec(builder).entry_bytes + cursor
+    ple = builder._ple_state_spec()
+    return int(gdn + (ple.entry_bytes if ple is not None else 0))
 
 
 def _staging_row_bytes(runner: Any) -> int:
@@ -2047,7 +2176,12 @@ class NonAllocatingRunner(
         engram_tables_unread()
         stacked_experts_unloaded_on_meta()
         dcp_sparse_prefill_unwarmed()
-        with FactoriesOnMeta(), simulated_arch(), ple_table_placed_on_device():
+        with (
+            FactoriesOnMeta(),
+            simulated_arch(),
+            ple_table_placed_on_device(),
+            qwen_pd_admitted(config),
+        ):
             model.tree = model_class(config)
             process_weights_after_loading(model.tree)
         from atom.compass import run

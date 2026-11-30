@@ -21,7 +21,9 @@ renders again, to OUT/`DATA`.
   ``max(60, 4 x interval)``, the interval the shortest between two instants of
   one file at ATOM's metrics timer, each file's last step left out, since its
   final sample lands under one interval after the timer's last.
-- It is titled simulated, and its notes say the times are the simulated
+- It is titled simulated, and "simulation only, no real record" when the
+  run file states a hypothetical transfer (COMPASS_SIM_STATE_PD), its note
+  first saying why; its notes say the times are the simulated
   clock's and the GPU panels' predicted, name each engine member or frontend
   that wrote no file and each family the panels query that no sampler writes,
   and say why a deployment's Overall TTFT is empty. The two GPU panels' label
@@ -44,7 +46,7 @@ import tempfile
 from pathlib import Path
 
 from atom.compass.backends.json_file import read_json
-from atom.compass.run import LMCACHE, _hand_ins, metrics
+from atom.compass.run import HYPOTHETICAL, LMCACHE, _hand_ins, metrics
 from atom.compass.validate.runs import sides
 
 HTML, DATA, TEXT = "prometheus.html", "prometheus.json", "prometheus.txt"
@@ -117,6 +119,11 @@ def _report(out: Path) -> Path:
     prometheus = collect_metrics.ensure_prometheus(tools)
     deployment = "pd" if len(sides(out)) > 1 else "standalone"
     notes = [*NOTES, OVERALL_TTFT] if deployment == "pd" else [*NOTES]
+    title = TITLES[deployment]
+    if hypothetical := run.get(HYPOTHETICAL):
+        # A transfer ATOM refuses, priced anyway (COMPASS_SIM_STATE_PD).
+        title += " · simulation only, no real record"
+        notes.insert(0, f"Hypothetical transfer: {hypothetical['why']}.")
     names = [n for n in _hand_ins(run) if n != LMCACHE.name]
     if missing := [n for n in names if not (out / metrics.FILE.format(n)).is_file()]:
         notes.append(f"No series from {', '.join(missing)}: none written.")
@@ -157,7 +164,7 @@ def _report(out: Path) -> Path:
                     deployment=deployment,
                     step=step,
                     window=window,
-                    title=TITLES[deployment],
+                    title=title,
                     diagnostics=errors,
                 )
             finally:

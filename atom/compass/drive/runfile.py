@@ -340,7 +340,8 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, instances=None) -> 
     A price list the prefill side names that is not the decode side's
     refuses. With ``args.acceptance_record``, a decode record, it names the
     record as ``compass run`` does, refusing what either instance would refuse
-    as it joins (`drive.run.joined_atom_args`)."""
+    as it joins (`drive.run.joined_atom_args`). Under COMPASS_SIM_STATE_PD it
+    states the hypothetical state transfer (`run.HYPOTHETICAL`)."""
     from atom.compass.drive.run import SIMULATED, joined_atom_args, side_args
 
     instances = instances or {}
@@ -368,6 +369,9 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, instances=None) -> 
         out[run.ACCEPTANCE_RECORD] = str(Path(record).resolve())
         for side, atom_args in (("D", decode_args), ("P", prefill_args)):
             joined_atom_args(out, atom_args, side)
+    # Opt-in (COMPASS_SIM_STATE_PD): a transfer ATOM refuses, stated, never silent.
+    if hypothetical := run.hypothetical_transfer():
+        out[run.HYPOTHETICAL] = hypothetical
     return out | {
         "router_s": picked.get("hops", {}).get("router_s"),
         "kv_link": kv_link,

@@ -412,6 +412,13 @@ DP_WIDTHS = {"P": "prefill_data_parallel_size", "D": "decode_data_parallel_size"
 PREFILL_PP = "prefill_pipeline_parallel_size"
 #: The kv_transfer_config key a deployment names its index among them by.
 INSTANCE_KEY = "compass_instance"
+#: Opt-in (CELLB_SIM_DESIGN): COMPASS_SIM_STATE_PD names a model whose ATOM
+#: refuses a prefill-decode transfer that a simulated run on the compass
+#: connector prices anyway, COMPASS_SIM_STATE_PD_IMAGE which state image it
+#: moves; the run file states it under HYPOTHETICAL.
+STATE_PD, STATE_PD_IMAGE = "COMPASS_SIM_STATE_PD", "COMPASS_SIM_STATE_PD_IMAGE"
+STATE_PD_MODELS, STATE_PD_IMAGES = ("qwen4_exp",), ("regions", "slot")
+HYPOTHETICAL = "hypothetical_transfer"
 #: The run-file key of each side's worker order in the router, a per-run outcome.
 WORKER_ORDER = "worker_order"
 #: The run-file key that gives grants their ceilings.
@@ -1366,6 +1373,51 @@ def _pd_kv(config) -> dict | None:
 
     leaves = KVConnectorFactory.leaf_connectors(config) or ()
     return next((c.kv_transfer_config for n, c in leaves if n == "compass"), None)
+
+
+def state_pd() -> tuple[str, str] | None:
+    """The hypothetical prefill-decode state transfer the environment admits,
+    (model, image), else None: COMPASS_SIM_STATE_PD one of `STATE_PD_MODELS`,
+    COMPASS_SIM_STATE_PD_IMAGE one of `STATE_PD_IMAGES` (default
+    ``regions``). Any other value refuses, so a misspelled switch is no
+    silent default. Read by compass code in a simulated run alone, and acted
+    on only for a deployment on the simulated connector alone
+    (`runner.overrides.qwen_pd_admitted`, `_transferred_slot`)."""
+    model = os.environ.get(STATE_PD, "")
+    if not model:
+        return None
+    image = os.environ.get(STATE_PD_IMAGE) or STATE_PD_IMAGES[0]
+    if model not in STATE_PD_MODELS:
+        raise ValueError(f"{STATE_PD}={model}: not one of {', '.join(STATE_PD_MODELS)}")
+    if image not in STATE_PD_IMAGES:
+        raise ValueError(
+            f"{STATE_PD_IMAGE}={image}: not one of {', '.join(STATE_PD_IMAGES)}"
+        )
+    return model, image
+
+
+def hypothetical_transfer() -> dict | None:
+    """The run file's `HYPOTHETICAL` entry under `state_pd`, else None: the
+    model, the image, and why the transfer is hypothetical. Each engine's
+    runner publishes the image's bytes as its planned ``slot_bytes``
+    (`publish_transfer`), which deploy.sh copies into run.json's entry as
+    ``image_bytes``, by engine."""
+    if (admitted := state_pd()) is None:
+        return None
+    model, image = admitted
+    return {
+        "model": model,
+        "image": image,
+        "image_bytes": None,
+        "simulation_only": True,
+        "why": (
+            "simulation only, no real record: ATOM refuses Qwen3.8 P/D "
+            "(Qwen4ExpBackend.validate_config, qwen4_exp_attn.py: 'Qwen KV "
+            "transfer/offload requires QSA side caches and PLE state'); the "
+            "state image is priced as Kimi-K3's state slots move, written "
+            "after the blocks"
+        ),
+    }
 
 
 def _pd_side(config) -> str | None:
