@@ -3540,6 +3540,86 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     return law, report
 
 
+def fit_copy_contention(
+    samples, extra, options, law: dict, tracked, directories
+) -> tuple[dict, dict]:
+    """The prefill vector's ``copy_contention`` (`copy_contention.LAW_KEY`) for
+    the copy kinds `tracked`, with `law`, fitted on `samples`, held fixed, and
+    its report: `copy_contention.fit` over every prefill step of `samples` and
+    of `extra`, records only this fit prices (``--contention-run``), each
+    step's label (less its draft-KV pass, as `fit` labels it) against each
+    rank's row priced by the law's prefill vector, plus its contention over
+    the copies its record states on that rank (`copy_contention.record_copies`,
+    from the record directory `directories` names by run). The rows are
+    `fit`'s, under the same `options`, the eager and serial columns as
+    `samples` give them."""
+    from atom.compass.backends import copy_contention
+
+    if not law.get("prefill"):
+        raise ValueError(
+            "copy contention prices the prefill vector, and none was fitted"
+        )
+    form, dp = _options(options)
+    grouping = {
+        "serial": _serial(samples, options),
+        "routing": _routing(options),
+        "buckets": _buckets(options),
+        "eager": _eager_dummies(samples, options),
+        "cold": _cold(options),
+        "share": _share(options),
+        "kda": _kda(options),
+        "cols": _columns(options),
+    }
+    names = list(law["prefill"]["coefficients"])
+    coef = np.array(
+        [law["prefill"]["coefficients"][n] for n in names], dtype=np.float64
+    )
+    every = [
+        (
+            s
+            if s.draft_kv_s is None
+            else dataclasses.replace(s, device_s=s.device_s - s.draft_kv_s)
+        )
+        for s in [*samples, *extra]
+    ]
+    steps, per_run = [], {}
+    for run, ranks in _runs(every, dp).items():
+        copies = copy_contention.record_copies(directories[run], tracked)
+        got, _, _ = _groups(ranks, form, **grouping)
+        n = 0
+        for group in got:
+            first = next(iter(group.values()))
+            if first[0] != "prefill":
+                continue
+            priced = []
+            for rank, row in group.items():
+                x = np.asarray(row[1], dtype=np.float64)
+                if len(x) != len(coef):
+                    raise ValueError(
+                        f"{run} step {first[3]}: a prefill row of {len(x)} features "
+                        f"against the law's {len(coef)} ({', '.join(names)})"
+                    )
+                price = float(x @ coef)
+                bytes_ = copy_contention.record_columns(copies, rank, first[3], price)
+                priced.append((price, bytes_ or {}))
+            steps.append((first[2], priced))
+            n += 1
+        per_run[str(directories[run])] = n
+    if not steps:
+        raise ValueError("no prefill step to fit copy contention on")
+    rates, how = copy_contention.fit(steps, tuple(tracked))
+    entry = {
+        "seconds_per_byte": dict(zip(tracked, rates)),
+        "fit": {"steps": len(steps), "records": per_run, **how},
+    }
+    report = {
+        "kinds": list(tracked),
+        "ms_per_gb": {k: v * 1e12 for k, v in zip(tracked, rates)},
+        **entry["fit"],
+    }
+    return entry, report
+
+
 def _draft_options(options, serial: bool) -> dict:
     """`options` for the draft law, which adds no padding, and adopts no MoE
     column at `dp` 1; above it, over `draft_moe_routing`, the drafter's own

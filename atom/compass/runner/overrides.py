@@ -2413,6 +2413,49 @@ def _save_poll_q(runner: Any, batch: Any, host: Any) -> float | None:
     return value
 
 
+def _copy_contention(
+    runner: Any, backend: Any, batch: Any, view: Any, cost: Any, entered
+) -> tuple[float, dict | None]:
+    """The seconds this rank's forward pays for the copies its GPU moves while
+    it runs, and their bytes per kind, under a step law whose prefill vector
+    states ``copy_contention`` (`copy_contention`); ``(0.0, None)`` under one
+    that does not. Its window runs from the forward's entry, `entered`, for
+    the step law's own price of it (its prefill vector's terms,
+    `copy_contention.PREFILL_TERMS`), over the copies the engine handed it
+    (the batch's ``compass_copies``, none when it handed none); a DP dummy and
+    a decode step pay none. A law pricing a kind `copy_contention.RUN_ENV`
+    does not track, so its engine hands no such copy, is refused, as is a
+    forward with no clock."""
+    from atom.compass.backends import copy_contention
+
+    rates = getattr(getattr(backend, "law", None), "copy_contention", None)
+    if not rates:
+        return 0.0, None
+    if untracked := sorted(set(rates) - set(copy_contention.run_kinds())):
+        raise RunnerRefusal(
+            f"the step law prices the copy contention of {', '.join(untracked)}, "
+            f"which this run's engines do not track: set {copy_contention.RUN_ENV}"
+            f"={','.join(rates)}"
+        )
+    from atom.compass.runner.projection import is_dummy
+
+    if is_dummy(batch) or view is None or not view.prefill or view.dp_dummy:
+        return 0.0, {}
+    if entered is None:
+        raise RunnerRefusal(
+            "copy contention prices a forward's copies over its window from its "
+            "entry, and this runner has no clock (a compass_host's now)"
+        )
+    window = sum(
+        t.seconds
+        for t in cost.terms
+        if t.name.startswith(copy_contention.PREFILL_TERMS)
+    )
+    tp = int(_config_field(runner, "tensor_parallel_size") or 1)
+    copies = getattr(batch, "compass_copies", None) or ()
+    return copy_contention.rank_seconds(rates, copies, entered, window, tp)
+
+
 def _group_step_seconds(
     runner: Any,
     batch: Any,
@@ -2493,8 +2536,10 @@ def _group_step_seconds(
     target and draft price, the target's with any `replayed_stall`, which
     ``replayed_stall_s`` then states, and any `history_phase_wait`, which
     ``phase_wait_s`` states, and with any `launch_stall`, which
-    ``launch_stall_s`` states; `charge_s`, those composed with host
-    time (their sum with no host);
+    ``launch_stall_s`` states, and with any copy contention
+    (`_copy_contention`), which ``copy_contention_s`` states beside
+    ``copy_bytes``, its bytes per kind, wherever the law prices it;
+    `charge_s`, those composed with host time (their sum with no host);
     `group_s`, its DP group target; `terms`, each one's `name`, `seconds`
     and its provenance's `method`, `validated` and `source`, the target's
     then the draft's; `target_terms`, how many of them are the target's;
@@ -2627,6 +2672,12 @@ def _group_step_seconds(
     prefilling = many and not mode.running_tokens_are_unified
     phase_s = history_phase_wait(terms[:target_terms], group if prefilling else None)
     device_s += phase_s
+    copy_s, copy_bytes = 0.0, None
+    if not refused:
+        copy_s, copy_bytes = _copy_contention(
+            runner, backend, batch, view, cost, entered
+        )
+    device_s += copy_s
     charge = getattr(host, "charge", None)
     if group is not None and isinstance(host, HostDeviceRecurrence):
 
@@ -2711,6 +2762,12 @@ def _group_step_seconds(
         **({"replayed_stall_s": stall_s} if stall_s else {}),
         **({"phase_wait_s": phase_s} if phase_s else {}),
         **({"launch_stall_s": first_s} if first_s else {}),
+        # Under a law pricing copy contention (`_copy_contention`).
+        **(
+            {"copy_contention_s": copy_s, "copy_bytes": copy_bytes}
+            if copy_bytes is not None
+            else {}
+        ),
         # The engine queue a law's queue column priced it at (`_engine_queue`).
         **({"queue": queue} if queue is not None else {}),
         "charge_s": charge_s,

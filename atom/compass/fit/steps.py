@@ -64,6 +64,16 @@ warns on stderr naming them (`step_linear_fit.filled_warning`). The report's
 provenance names each run with every trace its steps served. A step stub's
 coefficients are stated, not fitted, so `step-stub` refuses.
 
+Under `COMPASS_FIT_COPY_CONTENTION=<kinds>` (`copy_contention.FIT_ENV`, copy
+kinds comma separated), `step-linear` then fits, with the law held fixed, its
+prefill vector's ``copy_contention``: the seconds per byte its forwards pay for
+each kind of copy their GPU moves while they run
+(`step_linear_fit.fit_copy_contention`), over every prefill step of its records
+and of each `--contention-run RECORD EXPORT`, a client run RECORD's server
+served that this fit alone prices (the law is not fitted on it); the report
+states it under ``copy_contention``. `--contention-run` without the switch
+refuses, as does a record of another model, platform or engine layout.
+
 `--ladder-run RECORD EXPORT RUNGS` names one more client run RECORD's server
 served, a calibration ladder that calibrates the decode rungs RUNGS (comma
 separated): it is served and graded as a `--client-run` is, and its decode
@@ -101,7 +111,8 @@ from collections import Counter
 from pathlib import Path
 
 from atom.compass.artifacts import ArtifactStore, GateState, Key, Kind, keyed_platform
-from atom.compass.backends import step_grid_fit, step_linear_fit
+from atom.compass.backends import copy_contention, step_grid_fit, step_linear_fit
+from atom.compass.backends.step_labels import digest
 from atom.compass.bench import measure
 from atom.compass.fit import publish
 from atom.compass.fit.samples import MEMBER
@@ -187,6 +198,14 @@ def _step_linear(samples, config, args) -> tuple[dict, dict, dict]:
     )
     if warning := step_linear_fit.filled_warning(law):
         print(warning, file=sys.stderr)
+    if tracked := copy_contention.fit_kinds():
+        extra, _ = step_linear_fit.ladder_cut(getattr(args, "contention_samples", []))
+        records = [*args.inputs, *(r for r, _ in args.contention_run or ())]
+        law["prefill"][copy_contention.LAW_KEY], report["copy_contention"] = (
+            step_linear_fit.fit_copy_contention(
+                samples, extra, options, law, tracked, _run_directories(records)
+            )
+        )
     report["provenance"] = publish.runs(samples)
     if args.ladder_run:
         report["ladder"] = {
@@ -198,6 +217,52 @@ def _step_linear(samples, config, args) -> tuple[dict, dict, dict]:
     if atom := step_linear_fit.records_atom(samples):
         law["records_atom"] = atom
     return {"form": form, **law["platform"]}, law, report
+
+
+def _run_directories(records) -> dict:
+    """Each record directory in `records` by its run's name, its step files'
+    digests as `fit.samples` names a run."""
+    out = {}
+    for record in dict.fromkeys(map(Path, records)):
+        files = sorted(
+            (record / "steps").glob("dp*[0-9].jsonl"), key=lambda p: int(p.stem[2:])
+        )
+        out[", ".join(map(digest, files))] = record
+    return out
+
+
+#: The configuration fields a --contention-run record must share with the
+#: records the law is fitted on (its engine config but for the ladder).
+CONTENTION_SAME = ("model", "platform", "source_root")
+
+
+def _contention_samples(args, target_args, sources, config) -> list:
+    """The samples of `args`' --contention-run records, refused without
+    `copy_contention.FIT_ENV` and where they ran another configuration."""
+    if not args.contention_run:
+        return []
+    if not copy_contention.fit_kinds():
+        raise ValueError(
+            f"--contention-run names records only the copy-contention fit prices; "
+            f"set {copy_contention.FIT_ENV}"
+        )
+    extra_args = copy.copy(target_args)
+    extra_args.inputs = list(dict.fromkeys(r for r, _ in args.contention_run))
+    extra_args.client_run = [tuple(c) for c in args.contention_run]
+    extra_args.ladder_run = None
+    extra, theirs = publish.inputs(extra_args, ("record",), args.ops)
+
+    def engine(c):
+        return {k: v for k, v in c["engine_config"].items() if k != "ladder"}
+
+    differ = [f for f in CONTENTION_SAME if theirs.get(f) != config.get(f)]
+    differ += ["engine_config"] * (engine(theirs) != engine(config))
+    if differ:
+        raise ValueError(
+            f"the --contention-run records ran another {', '.join(differ)} than "
+            "the records the law is fitted on"
+        )
+    return extra
 
 
 def _step_grid(samples, config, args) -> tuple[dict, dict, dict]:
@@ -285,6 +350,7 @@ OWN = {
     "moe_routing": "step-linear",
     "model": "step-linear",
     "ladder_run": "step-linear",
+    "contention_run": "step-linear",
     "grid": "step-grid",
     "grid_definition": "step-grid",
     "sessions": "step-grid",
@@ -355,6 +421,14 @@ def main(argv: list[str]) -> None:
         "export, and the decode rungs it calibrates (comma separated); its decode "
         "steps at any other rung give no sample",
     )
+    parser.add_argument(
+        "--contention-run",
+        nargs=2,
+        action="append",
+        metavar=("RECORD", "EXPORT"),
+        help="a client run RECORD's server served, by its export, that only the "
+        f"copy-contention fit prices ({copy_contention.FIT_ENV})",
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--ops",
@@ -397,6 +471,7 @@ def main(argv: list[str]) -> None:
     target_args = copy.copy(args)
     target_args.client_run = [c for c in args.client_run if Path(c[0]) not in grid_only]
     samples, config = publish.inputs(target_args, sources, args.ops)
+    args.contention_samples = _contention_samples(args, target_args, sources, config)
     fields, params, report = fit(samples, config, args)
     if args.ops:
         refused = [

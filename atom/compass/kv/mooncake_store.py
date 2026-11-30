@@ -46,6 +46,10 @@ or renewal reply found, all or nothing; one whose lane starts past that
 reply's lease is refused by name (`PAST_LEASE`) and counted, and stops only a
 run whose ``on_refusal`` is ``abort``.
 
+Under `copy_contention.RUN_ENV` naming ``load``, each rank's load, its chunks
+times the entry's ``chunk_bytes`` over its lane's start and end, joins the
+engine's `copy_contention.Board`, which its forwards pay for.
+
 `process_completions` reports what the ranks' `get_finished`, aggregated over
 the TP group, gave at the previous call, as the engine's aggregation answers
 one poll behind. Importing this module loads no third-party package; using it
@@ -323,6 +327,7 @@ class StoreShell:
 
     def __init__(self, config) -> None:
         from atom.compass import run as compass_run
+        from atom.compass.backends import copy_contention as contention
         from atom.compass.kv import mooncake_store_server as store
         from atom.compass.kv.lmcache_offload import Lanes
         from atom.compass.kv.lmcache_server import reply_channel
@@ -385,6 +390,9 @@ class StoreShell:
             self._ranks.append(rank)
         terms = {name: entry[name] for name in store.TERMS}
         self._lanes = Lanes(rt, self._ranks, terms, ENTRY)
+        # `copy_contention.RUN_ENV` tracking loads: each rank's load lanes'
+        # copies, handed to the engine's forwards (`_queue`).
+        self._board = contention.board("load")
         self._tp = KVOutputAggregator(world_size=self._world)
         self._held = None  # what the ranks reported at the previous call
         self._socks: dict = {}  # channel -> its DEALER
@@ -657,6 +665,9 @@ class StoreShell:
         start, stop = self._lanes.queue(k, kind, req, end - first, lease)
         if lease is not None:
             lease["start"] = start
+        if kind == "load" and self._board is not None:
+            nbytes = (end - first) * self._ranks[k]._chunk_bytes
+            self._board.add("load", start, stop, nbytes, rank=k)
         if kind == "save" and end > first:
             hashes = req.chunk_hashes
             keys = chunk_keys(self._namespace, k, self._world, hashes, first, end)
