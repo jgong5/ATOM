@@ -57,6 +57,12 @@
 #                  and the frontend refuses it as arrived twice
 #   ATOMESH        the router binary (default atomesh)
 #   SEED           the router LP's seed (default 20260707, client.sh's)
+#   COMPASS_ROUTER_SEED_FROM_ORDER
+#                  1: with COMPASS_HARNESS_SEND_ORDER_SEED set, the router
+#                  LP's seed is atom.compass.drive.router_seed's draw of SEED
+#                  and that seed, so each send order seed also draws the
+#                  router's tie-breaks; unset or 0, or with no send order
+#                  seed, the router LP's seed is SEED (any other value exits 2)
 #   WAIT_S         seconds each instance and the router have to answer, and
 #                  the deployment to leave once stopped (default 600)
 #   PREFIX_S       seconds --on's prefix has to start the decode's command,
@@ -212,6 +218,7 @@ if [[ $cmd == run ]]; then
     why=$(compass_sim_router_refusal "$([[ -n $ROUTER_LP ]] && echo 1 || echo 0)" "${router[@]}")
     [[ -z $why ]] || bad "$why"
 fi
+[[ ${COMPASS_ROUTER_SEED_FROM_ORDER:-0} =~ ^[01]$ ]] || bad "COMPASS_ROUTER_SEED_FROM_ORDER=$COMPASS_ROUTER_SEED_FROM_ORDER is not 0 or 1"
 for path in "$(realpath -m "$OUT")" "$ROOT" "$PWD"; do
     ((!any_on)) || [[ $(printf %q "$path") == "$path" ]] || bad "--on's prefix may parse $path again, which a shell would split or expand"
 done
@@ -238,6 +245,10 @@ compass_env "$ROOT"
 compass_require_tree "$ROOT" || exit $?
 RUN_FILE= CLOCK=
 [[ $cmd == record ]] || RUN_FILE=$OUT/run_file.json
+ROUTER_SEED=${SEED:-20260707}
+if [[ -n $ROUTER_LP ]]; then
+    ROUTER_SEED=$(cd / && python3 -m atom.compass.drive.router_seed "$ROUTER_SEED") || bad "SEED=${SEED:-} is no router seed"
+fi
 # The ports, all held together so no two are the same: the router's and its
 # metrics', and each side's KV block. Simulated, both sides share one block of
 # write requests, one per prefill and decode rank pair, and the authority
@@ -441,7 +452,7 @@ ROUTER+=(--pd-disaggregation)
 for i in "${!sides[@]}"; do ROUTER+=("--${sides[i]}" "${urls[i]}"); done
 ROUTER+=("${router[@]}")
 router_env=()
-[[ -z $ROUTER_LP ]] || router_env=(ATOM_COMPASS_CLOCK_ENDPOINT="$CLOCK" ATOM_COMPASS_SEED="${SEED:-20260707}" ATOM_COMPASS_ROUTER_LOOKAHEADS="$LOOKAHEADS")
+[[ -z $ROUTER_LP ]] || router_env=(ATOM_COMPASS_CLOCK_ENDPOINT="$CLOCK" ATOM_COMPASS_SEED="$ROUTER_SEED" ATOM_COMPASS_ROUTER_LOOKAHEADS="$LOOKAHEADS")
 if [[ -n $ROUTER_LP ]] && ((NP > 1 || ND > 1)); then
     # As pd_sim.sh gives them: the router LP's workers in the run file's
     # worker_order as (URL, DP rank) pairs, and above one instance of a side
