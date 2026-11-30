@@ -603,6 +603,8 @@ def test_the_nic_model_adds_each_decode_ranks_post_and_answer():
             and f"fabric->engine-D:kv#dp{r}" in names
         )
         assert table.lookahead(f"fabric->engine-D:kv#dp{r}") == 0.000106
+        assert table.quiet(f"fabric->engine-D:kv#dp{r}")
+        assert not table.quiet(f"engine-D->fabric:kv#dp{r}")
     assert not any(":get#" in n for n in names)
 
 
@@ -622,6 +624,7 @@ def test_the_store_model_on_2p2d_adds_gets_and_decode_egress():
         "engine-D1->fabric:kv#dp3" in names and "fabric->engine-D1:kv#dp3" not in names
     )
     assert table.lookahead("engine-P0->fabric:get#dp0") == pytest.approx(0.00037 / 2)
+    assert table.quiet("fabric->engine-P1:get#dp1")
 
 
 def test_a_run_whose_engines_the_topology_misses_is_refused():

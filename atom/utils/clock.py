@@ -436,7 +436,12 @@ class LPRuntime:
         alive: it fires only once essential work reaches it.
         """
         self._require_open("next_event")
-        first = self.ahead[0][0] if self.ahead else math.inf
+        # A message on a quiet channel is read at the next look, not at its
+        # arrival, unless nothing else would wake the LP (the authority's rule).
+        quiet = getattr(self.table, "quiet", lambda ch: False)
+        first = min((a for a, ch, _ in self.ahead if not quiet(ch)), default=math.inf)
+        if first == math.inf and min(t, t_daemon) == math.inf and self.ahead:
+            first = self.ahead[0][0]
         own = min(t, t_daemon, first)
         # A daemon deadline is granted only at or below some essential time;
         # a lowered promise goes first.

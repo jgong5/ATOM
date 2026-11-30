@@ -30,6 +30,13 @@ and an inbound kind it leaves out provokes every kind at 0. `reach` and
 receiver's delay. A channel out of an LP may be marked
 *promising*: its sender may promise no send on it before a time
 (`ClockAuthority`).
+
+A channel may instead be marked *quiet*: its messages are read at the
+receiver's own next look, never acted on at their arrival, so an LP idling in
+NER is not granted a quiet message's arrival: the message is released with the
+grant that reaches past it (an LP with nothing else to wait for is still woken
+by it). LP fabric's answers are quiet (`atom.compass.kv.fabric`): an engine
+polls them where it polls the completions it would have priced itself.
 """
 
 import heapq
@@ -80,6 +87,8 @@ class ChannelTable:
         # Whether its LPs' declarations are a decode lead's (`mark_decode_lead`),
         # whose terms follow them in every state (`ClockAuthority`).
         self.decode_lead = False
+        # The quiet channels' names, an ordered set.
+        self._quiet: dict[str, None] = {}
 
     def declare(
         self,
@@ -246,6 +255,21 @@ class ChannelTable:
                     dist[into.name] = at
                     heapq.heappush(heap, (at, into.name))
         return dist
+    def mark_quiet(self, *names: str) -> None:
+        """Mark each channel named as quiet: its messages are read at the
+        receiver's next look, so none ends an idle receiver's grant. A channel
+        is offering or quiet, not both."""
+        for name in names:
+            self.channel(name)
+            if name in self._offering:
+                raise ValueError(
+                    f"{name!r} is offering; a quiet channel offers nothing"
+                )
+        self._quiet.update(dict.fromkeys(names))
+
+    def quiet(self, name: str) -> bool:
+        """Whether a message on `name` is read at its receiver's next look."""
+        return name in self._quiet
 
     def lookahead(self, name: str) -> float:
         return self.channel(name).lookahead_s

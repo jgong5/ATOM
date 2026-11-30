@@ -180,6 +180,12 @@ as its ceiling, so the member steps on its own through the rounds granted ahead
 and no further. None is sent ahead of an LP that asks for messages ahead: its
 ceiling stops at the earliest.
 
+A channel the table marks quiet carries messages its receiver reads at its
+own next look: an LP waiting in NER is not granted such a message's arrival,
+which counts toward its ``N`` only while nothing else does (target, daemon
+deadline and every other message at ``+inf``), so an LP with nothing else to
+wait for is still woken by it; the grant that reaches past it releases it.
+
 Nothing here reads a clock, opens a socket or starts a thread. The caller
 carries requests in and replies out.
 """
@@ -317,6 +323,10 @@ class ClockAuthority:
         }
         self._offering = {
             i: tuple(name for name in self._into[i] if channels.offering(name))
+            for i in self._ids
+        }
+        self._quiet = {
+            i: frozenset(name for name in self._into[i] if channels.quiet(name))
             for i in self._ids
         }
         # Per channel, seq -> arrival of every registered message not yet
@@ -876,11 +886,15 @@ class ClockAuthority:
             return min([self._now[j], *(c for c, _ in self._owing.get(j, {}).values())])
         if self._state[j] == TAR:
             return min(self._target[j], self._offered(j))
-        n = min(self._target[j], self._daemon[j])
+        n, quiet = min(self._target[j], self._daemon[j]), math.inf
         for name in self._into[j]:
             for a in self._undelivered[name].values():
-                n = min(n, a)
-        return n
+                if name in self._quiet[j]:
+                    quiet = min(quiet, a)
+                else:
+                    n = min(n, a)
+        # A quiet arrival wakes an LP only when nothing else would.
+        return n if n < math.inf else quiet
 
     def _offered(self, j: LpId) -> float:
         """The earliest unreleased message on an offering channel into `j`."""
