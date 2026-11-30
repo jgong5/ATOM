@@ -1961,6 +1961,12 @@ class NonAllocatingRunner(
         `RapidServeModelRunner`, the other runner in this tree that declines
         to own its memory, carries the same one of the two.
 
+        Its `compass_finish_soon` says whether a finishing output can leave
+        this step's postprocess or the next output step's: the reply reports
+        rows, or the deferred stream holds some back. A prefill engine under
+        a decode lead promises its finishing outputs from it
+        (`atom.utils.clock.LPRuntime.advance_group`).
+
         The reply's `predicted_s` is the step's duration: this rank's batch
         priced by the installed cost backend, then its DP group target, on TP
         rank 0; the engine reads no other rank's reply, and it reports 0 s.
@@ -2045,6 +2051,13 @@ class NonAllocatingRunner(
             **tokens,
             predicted_s=seconds,
             group_targets=getattr(self, "_group_targets", None),
+        )
+        # Whether a finishing output may leave this step's postprocess, or the
+        # next output step's, which a DP dummy can be: rows reported now, or
+        # rows the stream holds back for that step (`LPRuntime.advance_group`).
+        held = stream.prev_batch if stream.deferred else None
+        out.compass_finish_soon = bool(tokens["token_ids"]) or bool(
+            held is not None and list(held.req_ids)
         )
         out.out_s = getattr(self, "_out_s", None)
         out.group_out = getattr(self, "_group_out", None)
