@@ -43,6 +43,19 @@ a second as the records do, mostly in the segment tokenizer's Python work
 this lock gives on average within -12..+9% of their ms a request where a
 prompt's history is not yet stored, against -60..-70% without it.
 
+With ``COMPASS_TOKENIZER_GIL_TOKEN_S=<seconds>`` (`GIL_TOKEN_ENV`) as well, a
+station job's encode charges (`wrap_encode`, `wrap_encode_batch`) hold the lock
+for that many seconds per token they encode, at most the charge itself: the
+Python side of a fast-tokenizer call, the ids handed back to the interpreter one
+object a token, runs under it while the backend's own encode releases it. A lone
+job's time is unchanged; only jobs and loop work that contend for the lock wait.
+Unset, empty or ``0``, encode charges hold no lock, as before; it acts only
+under ``COMPASS_TOKENIZER_GIL=1``. #734 Cell B DeepSeek-V4.1 1P1D (P at DP2):
+in the hi record's c307 burst the API loop takes ~40 requests a second for 5 s
+(heads 84 in the first second, then 37-48 a second), each request's body read
+stretching from 0.3 ms alone to 456 ms on average, while ~8 cores of tokenizer
+threads run its tokenizer jobs (196 ms CPU each): the loop starves for the lock.
+
 `CompassEventLoop` is the frontend's event loop in a simulated run: its
 ``time()`` is the installed `LPRuntime`'s clock, so every timer is on LP time,
 timers due at one instant fire in the order they were set, and its selector is
@@ -114,6 +127,24 @@ logger = logging.getLogger("atom")
 #: ``1``: a station keeps one interpreter lock (`Station`'s ``gil``); unset,
 #: empty or ``0``: none.
 GIL_ENV = "COMPASS_TOKENIZER_GIL"
+#: Seconds per encoded token a station job's encode charges hold that lock
+#: (module docstring); unset, empty or ``0``: none.
+GIL_TOKEN_ENV = "COMPASS_TOKENIZER_GIL_TOKEN_S"
+
+
+def gil_token_s() -> float:
+    """`GIL_TOKEN_ENV`'s seconds a token, 0 when unset or empty; a value that
+    is not a finite non-negative number is refused."""
+    raw = os.environ.get(GIL_TOKEN_ENV) or "0"
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{GIL_TOKEN_ENV}={raw!r} is not a non-negative number of seconds")
+    return value
+
+
 #: How long a station's lock remembers its sections behind the latest one taken,
 #: and how often (in sections taken) it forgets the older ones.
 GIL_KEEP_S = 60.0
@@ -432,6 +463,21 @@ def _price(rate, tokens: int) -> float:
     return rate["fixed_s"] + tokens / rate.get("tokens_per_s", math.inf)
 
 
+def _charge_encode(d: float, tokens: int) -> None:
+    """Charge an encode call's `d` seconds over `tokens` tokens: inside a
+    station job, under `GIL_TOKEN_ENV`, ``min(d, tokens x its seconds)`` of it
+    as holding the interpreter lock, the rest not; otherwise all of it as
+    `charge` does."""
+    per = gil_token_s()
+    held = min(d, tokens * per) if per and getattr(job, "cur", None) is not None else 0.0
+    if held > 0:
+        if d > held:
+            charge(d - held)
+        charge(held, gil=True)
+    else:
+        charge(d)
+
+
 def wrap_encode(encode, rate):
     """`encode`, charging the current job `_price` of `rate`, a ``host`` entry's
     ``tokenizer.encode``."""
@@ -442,7 +488,7 @@ def wrap_encode(encode, rate):
             ids = encode(*args, **kwargs)
         finally:
             _in_encode.on = False
-        charge(_price(rate, len(ids)))
+        _charge_encode(_price(rate, len(ids)), len(ids))
         return ids
 
     return charged
@@ -460,7 +506,7 @@ def wrap_encode_batch(encode_batch, one, several):
         if not getattr(_in_encode, "on", False):
             tokens = sum(len(e.ids) for e in encodings)
             _encoded.ids = getattr(_encoded, "ids", 0) + tokens
-            charge(_price(one if len(encodings) == 1 else several, tokens))
+            _charge_encode(_price(one if len(encodings) == 1 else several, tokens), tokens)
         return encodings
 
     return charged
