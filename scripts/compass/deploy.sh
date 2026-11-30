@@ -69,6 +69,11 @@
 #                  topology file COMPASS_TOPOLOGY names (refused if unset)
 #                  and the parameter file COMPASS_FABRIC_PARAMS names (default
 #                  networks/pit2-mi355x-fabric-b12.json)
+#   COMPASS_ROUTER_QUEUE
+#                  run only, with a router LP: 1 makes the router a queue
+#                  (atom/compass/drive/router_queue.py), frozen into the run
+#                  file's `router_queue` entry (COMPASS_ROUTER_QUEUE_PARAMS,
+#                  COMPASS_ROUTER_QUEUE_MODE wait|replace)
 #   WAIT_S         seconds each instance and the router have to answer, and
 #                  the deployment to leave once stopped (default 600)
 #   PREFIX_S       seconds --on's prefix has to start the decode's command,
@@ -267,7 +272,7 @@ import argparse, json, random, socket, subprocess, sys
 from pathlib import Path
 from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactRefusal
-from atom.compass.drive import runfile, serve
+from atom.compass.drive import router_queue, runfile, serve
 from atom.compass.drive.run import side_env
 from atom.compass.kv import fabric as compass_fabric
 from atom.compass.spec import SpecRefusal
@@ -334,6 +339,9 @@ try:
     if router_lp:
         run["router"] = compass_run.router_binary(router_lp)
         run.setdefault("router_in_s", compass_run.hop(run, "ipc_s"))
+        # COMPASS_ROUTER_QUEUE (drive/router_queue.py).
+        if (rq := router_queue.build_entry(run)) is not None:
+            run[router_queue.ENTRY] = rq
         table = compass_run.channel_table(run)
         lookaheads = json.dumps({c.name: table.lookahead(c.name) for c in table.channels_from(compass_run.ROUTER)}, separators=(",", ":"))
 except (ValueError, OSError, subprocess.TimeoutExpired, ArtifactRefusal, SpecRefusal) as refused:
@@ -464,6 +472,13 @@ for i in "${!sides[@]}"; do ROUTER+=("--${sides[i]}" "${urls[i]}"); done
 ROUTER+=("${router[@]}")
 router_env=()
 [[ -z $ROUTER_LP ]] || router_env=(ATOM_COMPASS_CLOCK_ENDPOINT="$CLOCK" ATOM_COMPASS_SEED="$ROUTER_SEED" ATOM_COMPASS_ROUTER_LOOKAHEADS="$LOOKAHEADS")
+# The run file's router_queue entry, if any (COMPASS_ROUTER_QUEUE, drive/router_queue.py).
+if [[ -n $ROUTER_LP ]]; then
+    queue=$(python3 -c 'import json, sys
+q = json.load(open(sys.argv[1])).get("router_queue")
+print(json.dumps(q, separators=(",", ":")) if q else "")' "$RUN_FILE")
+    [[ -z $queue ]] || router_env+=(ATOM_COMPASS_ROUTER_QUEUE="$queue")
+fi
 if [[ -n $ROUTER_LP ]] && ((NP > 1 || ND > 1)); then
     # As pd_sim.sh gives them: the router LP's workers in the run file's
     # worker_order as (URL, DP rank) pairs, and above one instance of a side

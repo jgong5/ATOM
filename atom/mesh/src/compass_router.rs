@@ -21,6 +21,18 @@
 //! message arriving at or after that deadline. Any clock error ends the
 //! process. Without the endpoint nothing here runs.
 //!
+//! With `ATOM_COMPASS_ROUTER_QUEUE` (a JSON [`QueueSpec`]) the router's
+//! per-request CPU is a queue (`COMPASS_ROUTER_QUEUE=1`, #752): a request
+//! passes the prepare pool, then a tokio worker; its relay to decode and each
+//! stream event take a worker too. Each holds its server for its CPU (bench 3:
+//! 0.36 ms + 19.2 ns a request body byte, split between the request and its
+//! relay, plus 40 us a relayed event; the prepare pool 0.24 ms + 3.0 ns/B),
+//! and a message goes on its channel's lookahead plus its waits for a free
+//! server (`mode` `wait`, the router_s the CAL priced staying the service),
+//! or past `router_s` once its waits and CPU outlast it (`replace`). A
+//! request that finds the prepare queue past its bound is counted and logged,
+//! and served: the real router's 503 has no simulated path.
+//!
 //! A stamped cancel is answered 204 and goes on to where its request is
 //! ([`ingress`]). A request is handled apart from its client's connection, so
 //! a hang-up drops only the response; a prefill response read after its
@@ -61,6 +73,127 @@ pub const SEED_ENV: &str = "ATOM_COMPASS_SEED";
 pub const LOOKAHEADS_ENV: &str = "ATOM_COMPASS_ROUTER_LOOKAHEADS";
 pub const WORKERS_ENV: &str = "ATOM_COMPASS_ROUTER_WORKERS";
 pub const ORDER_ENV: &str = "ATOM_COMPASS_ROUTER_ORDER";
+pub const QUEUE_ENV: &str = "ATOM_COMPASS_ROUTER_QUEUE";
+
+/// The router's servers under `ATOM_COMPASS_ROUTER_QUEUE`: its tokio workers
+/// and its prepare pool, each a CPU term `[fixed s, s per body byte]`.
+#[derive(serde::Deserialize, Clone, Debug)]
+pub struct QueueSpec {
+    pub workers: usize,
+    /// A request's worker CPU, over its body's bytes.
+    pub request_s: [f64; 2],
+    /// Its relay's worker CPU, over the request body's bytes.
+    pub relay_s: [f64; 2],
+    /// A relayed stream event's worker CPU.
+    pub chunk_s: f64,
+    pub prepare: Option<PrepareSpec>,
+    /// `wait` or `replace`.
+    pub mode: String,
+    /// The run's router_s, the floor of a hop under `replace`.
+    pub router_s: f64,
+}
+
+#[derive(serde::Deserialize, Clone, Debug)]
+pub struct PrepareSpec {
+    pub servers: usize,
+    pub queue: usize,
+    pub s: [f64; 2],
+}
+
+/// What a message asks of the router's servers.
+#[derive(Clone, Copy, Debug)]
+pub enum Job {
+    Request(usize),
+    Relay(usize),
+    Event,
+}
+
+/// The servers' state: each one's free time, the prepare pool's starts still
+/// ahead, and the requests that found its queue full.
+#[derive(Debug)]
+pub struct Queue {
+    spec: QueueSpec,
+    workers: Vec<f64>,
+    prepare: Vec<f64>,
+    ahead: std::collections::VecDeque<f64>,
+    pub overflowed: u64,
+}
+
+fn take(free: &mut [f64], t: f64, service: f64) -> f64 {
+    let (k, f) = free
+        .iter()
+        .copied()
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+        .expect("a pool has a server");
+    let start = t.max(f);
+    free[k] = start + service;
+    start
+}
+
+impl Queue {
+    pub fn new(spec: QueueSpec) -> Self {
+        if spec.workers == 0 || spec.prepare.as_ref().is_some_and(|p| p.servers == 0) {
+            fail("ATOM_COMPASS_ROUTER_QUEUE names a pool of no server");
+        }
+        if spec.mode != "wait" && spec.mode != "replace" {
+            fail(format!(
+                "ATOM_COMPASS_ROUTER_QUEUE mode {:?} is not wait or replace",
+                spec.mode
+            ));
+        }
+        let prepare = vec![f64::NEG_INFINITY; spec.prepare.as_ref().map_or(0, |p| p.servers)];
+        Self {
+            workers: vec![f64::NEG_INFINITY; spec.workers],
+            prepare,
+            ahead: Default::default(),
+            overflowed: 0,
+            spec,
+        }
+    }
+
+    /// The time past its channel's lookahead a message handled at `t` goes
+    /// on after, holding its servers for `job`'s CPU.
+    pub fn admit(&mut self, t: f64, job: Job) -> f64 {
+        let (mut at, mut wait, mut cpu) = (t, 0.0, 0.0);
+        let term = |c: [f64; 2], n: usize| c[0] + c[1] * n as f64;
+        if let (Job::Request(n), Some(p)) = (job, self.spec.prepare.clone()) {
+            while self.ahead.front().is_some_and(|s| *s <= t) {
+                self.ahead.pop_front();
+            }
+            if self.ahead.len() >= p.queue {
+                self.overflowed += 1;
+                if self.overflowed == 1 || self.overflowed % 100 == 0 {
+                    warn!(
+                        "router LP: {} requests found the prepare queue past {}",
+                        self.overflowed, p.queue
+                    );
+                }
+            }
+            let service = term(p.s, n);
+            let start = take(&mut self.prepare, t, service);
+            if start > t {
+                self.ahead.push_back(start);
+            }
+            wait += start - t;
+            cpu += service;
+            at = start + service;
+        }
+        let service = match job {
+            Job::Request(n) => term(self.spec.request_s, n),
+            Job::Relay(n) => term(self.spec.relay_s, n),
+            Job::Event => self.spec.chunk_s,
+        };
+        let start = take(&mut self.workers, at, service);
+        wait += start - at;
+        cpu += service;
+        if self.spec.mode == "replace" {
+            (wait + cpu - self.spec.router_s).max(0.0)
+        } else {
+            wait
+        }
+    }
+}
 
 /// A released message being handled. It holds the clock client, for the one
 /// message it sends on; dropping it hands the client back and marks it handled.
@@ -76,11 +209,21 @@ impl Turn {
     /// Sends this message on, on `channel`, at its arrival plus that channel's
     /// lookahead; the stamp it goes with.
     fn send(&mut self, channel: &str) -> (f64, u64) {
-        let lookahead = LP.get().and_then(|lp| lp.lookaheads.get(channel));
+        self.send_after(channel, None)
+    }
+
+    /// [`Turn::send`], past the router's queue for `job` when it has one.
+    fn send_after(&mut self, channel: &str, job: Option<Job>) -> (f64, u64) {
+        let lp = LP.get();
+        let lookahead = lp.and_then(|lp| lp.lookaheads.get(channel));
         let Some(lookahead) = lookahead else {
             fail(format!("no outbound channel {channel}"));
         };
-        let arrival = self.arrival + lookahead;
+        let queued = match (lp.and_then(|lp| lp.queue.as_ref()), job) {
+            (Some(queue), Some(job)) => queue.lock().admit(self.arrival, job),
+            _ => 0.0,
+        };
+        let arrival = self.arrival + lookahead + queued;
         let client = self.client.as_mut().expect("a turn holds the clock");
         (arrival, client.send(channel, arrival))
     }
@@ -107,6 +250,8 @@ struct Lp {
     /// Each request placed and not yet ended, by its seq on `traffic->router:http`.
     requests: parking_lot::Mutex<HashMap<u64, Placed>>,
     client: reqwest::Client,
+    /// The router's servers, under `QUEUE_ENV`.
+    queue: Option<parking_lot::Mutex<Queue>>,
 }
 
 /// Where a request is: the outbound channel it last went on, the worker's
@@ -139,6 +284,8 @@ static LP: OnceLock<Lp> = OnceLock::new();
 #[derive(Default)]
 struct Handling {
     seq: u64,
+    /// The request body's bytes, for the router queue's CPU terms.
+    bytes: usize,
     turn: Option<Turn>,
     stamp: Option<String>,
     pair: Option<(String, String)>,
@@ -176,7 +323,15 @@ pub fn start() {
     let order = order.unwrap_or_else(|| fail(format!("{ORDER_ENV} is not a list of [url, rank]")));
     determinism::enable(seed);
     determinism::set_worker_order(order);
-    let lp = LP.get_or_init(|| Lp::new(lookaheads, workers));
+    let queue = std::env::var(QUEUE_ENV)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let spec: QueueSpec = serde_json::from_str(&s)
+                .unwrap_or_else(|e| fail(format!("{QUEUE_ENV} is not a queue spec: {e}")));
+            parking_lot::Mutex::new(Queue::new(spec))
+        });
+    let lp = LP.get_or_init(|| Lp::new(lookaheads, workers, queue));
     tokio::spawn(async move {
         let result = async {
             let client = ClockClient::bind(&endpoint, "router").await?;
@@ -218,8 +373,13 @@ fn entry((arrival, seq): (f64, u64)) -> String {
 }
 
 impl Lp {
-    fn new(lookaheads: HashMap<String, f64>, workers: BTreeMap<String, String>) -> Self {
+    fn new(
+        lookaheads: HashMap<String, f64>,
+        workers: BTreeMap<String, String>,
+        queue: Option<parking_lot::Mutex<Queue>>,
+    ) -> Self {
         Self {
+            queue,
             lookaheads,
             workers,
             waiting: Default::default(),
@@ -416,6 +576,7 @@ pub async fn ingress(request: Request, next: Next) -> Response {
         }
         let handling = Handling {
             seq,
+            bytes: body.len(),
             turn: Some(turn),
             ..Default::default()
         };
@@ -442,7 +603,7 @@ pub fn placed(prefill: &str, decode: &str) {
         };
         let p = lp.frontend(Some(prefill), "http");
         let channel = format!("router->{p}:http");
-        let sent = turn.send(&channel);
+        let sent = turn.send_after(&channel, Some(Job::Request(handling.bytes)));
         handling.stamp = Some(entry(sent));
         handling.pair = Some((p, lp.frontend(Some(decode), "relay")));
         let (url, decode) = (prefill.to_owned(), decode.to_owned());
@@ -523,8 +684,11 @@ pub async fn relay(body: &mut Value) -> Option<Turn> {
     let lp = LP.get()?;
     let entry = body.get_mut("kv_transfer_params")?.get_mut("compass")?;
     let seq = stamp(entry.as_str().unwrap_or_default()).1;
-    let (request, pair) =
-        (REQUEST.try_with(|h| (Some(h.borrow().seq), h.borrow().pair.clone()))).unwrap_or_default();
+    let (request, pair, bytes) = (REQUEST.try_with(|h| {
+        let h = h.borrow();
+        (Some(h.seq), h.pair.clone(), h.bytes)
+    }))
+    .unwrap_or_default();
     let (p, d) = pair.unwrap_or_else(|| (lp.frontend(None, "http"), lp.frontend(None, "relay")));
     let mut turn = lp.hold(&format!("{p}->router:relay"), seq).await;
     let mut requests = lp.requests.lock();
@@ -534,7 +698,7 @@ pub async fn relay(body: &mut Value) -> Option<Turn> {
         return Some(turn);
     }
     let channel = format!("router->{d}:relay");
-    let sent = turn.send(&channel);
+    let sent = turn.send_after(&channel, Some(Job::Relay(bytes)));
     *entry = Value::String(self::entry(sent));
     if let Some(at) = at {
         (at.channel, at.url, at.seq) = (channel, std::mem::take(&mut at.decode), sent.1);
@@ -617,7 +781,7 @@ impl Lp {
         };
         let seq = stamp(&String::from_utf8_lossy(text)).1;
         let mut turn = self.hold(from, seq).await;
-        let (arrival, seq) = turn.send("router->traffic:stream");
+        let (arrival, seq) = turn.send_after("router->traffic:stream", Some(Job::Event));
         let mut out = format!(": compass a={arrival:?} s={seq}").into_bytes();
         out.extend_from_slice(&event[line.len()..]);
         if memmem::find(&out, b"data: [DONE]").is_some() {
@@ -627,6 +791,78 @@ impl Lp {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::{Job, PrepareSpec, Queue, QueueSpec};
+
+    fn spec(mode: &str, workers: usize, prepare: Option<PrepareSpec>) -> QueueSpec {
+        QueueSpec {
+            workers,
+            request_s: [0.18e-3, 4.78e-9],
+            relay_s: [0.18e-3, 14.42e-9],
+            chunk_s: 40e-6,
+            prepare,
+            mode: mode.to_owned(),
+            router_s: 1.5e-3,
+        }
+    }
+
+    #[test]
+    fn an_idle_router_adds_no_wait() {
+        let mut q = Queue::new(spec(
+            "wait",
+            32,
+            Some(PrepareSpec {
+                servers: 32,
+                queue: 320,
+                s: [0.241e-3, 2.984e-9],
+            }),
+        ));
+        assert_eq!(q.admit(1.0, Job::Request(640_000)), 0.0);
+        assert_eq!(q.admit(2.0, Job::Relay(640_000)), 0.0);
+        assert_eq!(q.admit(3.0, Job::Event), 0.0);
+    }
+
+    #[test]
+    fn a_burst_past_the_workers_waits_for_the_first_free_one() {
+        let mut q = Queue::new(spec("wait", 2, None));
+        let cpu = 0.18e-3 + 4.78e-9 * 1000.0;
+        assert_eq!(q.admit(0.0, Job::Request(1000)), 0.0);
+        assert_eq!(q.admit(0.0, Job::Request(1000)), 0.0);
+        let third = q.admit(0.0, Job::Request(1000));
+        assert!((third - cpu).abs() < 1e-15, "{third} vs {cpu}");
+        let fourth = q.admit(0.0, Job::Request(1000));
+        assert!((fourth - cpu).abs() < 1e-15);
+        let fifth = q.admit(0.0, Job::Request(1000));
+        assert!((fifth - 2.0 * cpu).abs() < 1e-15);
+    }
+
+    #[test]
+    fn replace_floors_at_router_s_and_charges_the_cpu_past_it() {
+        let mut q = Queue::new(spec("replace", 32, None));
+        assert_eq!(q.admit(0.0, Job::Event), 0.0);
+        let big = q.admit(0.0, Job::Request(1_000_000));
+        let cpu = 0.18e-3 + 4.78e-9 * 1e6;
+        assert!((big - (cpu - 1.5e-3)).abs() < 1e-12, "{big}");
+    }
+
+    #[test]
+    fn the_prepare_queue_bound_counts_overflow_and_serves() {
+        let p = PrepareSpec {
+            servers: 1,
+            queue: 2,
+            s: [1.0, 0.0],
+        };
+        let mut q = Queue::new(spec("wait", 32, Some(p)));
+        for _ in 0..4 {
+            q.admit(0.0, Job::Request(0));
+        }
+        assert_eq!(q.overflowed, 1);
+        let fifth = q.admit(0.0, Job::Request(0));
+        assert!((fifth - 4.0).abs() < 1e-12, "{fifth}");
     }
 }
 
@@ -725,7 +961,7 @@ mod tests {
             }
             read
         });
-        let lp = Arc::new(Lp::new(HashMap::new(), BTreeMap::new()));
+        let lp = Arc::new(Lp::new(HashMap::new(), BTreeMap::new(), None));
         lp.timers.lock().push(Timer {
             due: 1.5,
             every: 10.0,
