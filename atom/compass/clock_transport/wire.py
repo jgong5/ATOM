@@ -22,7 +22,7 @@ A message is a tuple, one of these shapes:
 * ``(kind, t, log, t_daemon, steps, ahead, rounds, promises)`` -- any request
   above that also promises, `promises` being ``[(channel, t)]``; a
   ``("PROMISE", t, log, t_daemon, steps, ahead, rounds, promises)`` only
-  promises, with its send log, and gets no reply (a decode lead's, D3.7);
+  promises, with its send log, and gets no reply (a decode lead's);
 * ``("GRANT", G, released)`` -- the reply, `released` being
   ``{channel: [(seq, arrival)]}`` and, when it has one, its ``ceiling``
   (`Released`); ``("GRANT", G, released, k)`` also marks the end of client

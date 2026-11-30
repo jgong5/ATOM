@@ -200,16 +200,15 @@ class LPRuntime:
         self.steps: list[tuple] = []  # (kind, t, G, n) taken since its last call
         self.asked = False  # a next-event request is out, its grant not taken
         self._idle_calls = 0  # `calls` when the step loop last passed its idle point
-        # Under a decode lead (D3.7): each promise told the authority, channel ->
+        # Under a decode lead: each promise told the authority, channel ->
         # no send there before it, and those made since, which ride the next
         # request; a prefill engine's channel for its finishing outputs, where
-        # it promises them, and its least output step; and whether its last
-        # step's reply said a finishing output may surface at its next pull.
+        # it promises them; and how far past its pull its last step's reply
+        # put the next finishing output, 0 where one may surface there.
         self.promised: dict[str, float] = {}
         self.promises: dict[str, float] = {}
         self.finish_ch: str | None = None
-        self.least_step = 0.0
-        self.finish_soon = True
+        self.finish_after = 0.0
         self.owed: list[float] = []  # DP group rounds left before (`advance_group`)
         # A member's: its owed rounds below this were granted ahead of it.
         self.owed_ceiling = -math.inf
@@ -245,15 +244,15 @@ class LPRuntime:
     def idle_calls(self, value: int) -> None:
         # A prefill engine's idle point after a pass that made clock calls, its
         # last step promising past its pull: the next finishing output comes
-        # from a step scheduled from here on, charged at least its least
-        # output step (D3.7, decision 6).
+        # from a step scheduled from here on, charged at least the least
+        # output step that step's reply stated.
         if (
             self.finish_ch is not None
             and self.in_run
             and value == self.calls != self._idle_calls
-            and not self.finish_soon
+            and self.finish_after > 0.0
             and self.now < math.inf
-            and self.promise(self.finish_ch, self.now + self.least_step, at_once=True)
+            and self.promise(self.finish_ch, self.now + self.finish_after, True)
         ):
             value = self.calls
         self._idle_calls = value
@@ -379,10 +378,11 @@ class LPRuntime:
         member asks its rounds up to `mine` in one call.
 
         A prefill engine that promises its finishing outputs (`finish_ch`)
-        promises, at this call, none before `mine`, its pull, when the step's
-        reply, the one `charge` priced it from, says one may surface there
-        (``compass_finish_soon``), else none before its pull plus its least
-        output step (D3.7, decision 6)."""
+        promises, at this call, none before `mine`, its pull, plus how far
+        past it the step's reply, the one `charge` priced it from, puts the
+        next one (``compass_finish_after_s``: 0 where one may surface there,
+        else its cost backend's least output step); a reply that says
+        nothing puts it at the pull."""
         if self.finish_ch is not None and self.in_run:
             import sys
 
@@ -392,9 +392,8 @@ class LPRuntime:
             mine_too = caller.f_globals.get("__name__") == __name__
             charged = mine_too and caller.f_code.co_name == "charge"
             reply = caller.f_locals.get("reply") if charged else None
-            self.finish_soon = getattr(reply, "compass_finish_soon", True) is not False
-            pull = mine if self.finish_soon else mine + self.least_step
-            self.promise(self.finish_ch, pull)
+            self.finish_after = getattr(reply, "compass_finish_after_s", 0.0)
+            self.promise(self.finish_ch, mine + self.finish_after)
         rounds = sorted(set(targets))
         asked = [t for t in rounds if t <= mine]
         if self.member is not None and asked:
@@ -898,7 +897,7 @@ class RelayQueue:
     moment the output thread woke. Every item taken in the run must be sent.
 
     Where the LP has a ``finish#dp<r>`` channel beside its output (a decode
-    lead's, D3.7), a ``("STREAM", outputs)`` batch holding an output whose
+    lead's), a ``("STREAM", outputs)`` batch holding an output whose
     ``finished`` is set goes on it, through the same socket, and all else on
     the output channel. Where that channel is promising, the runtime promises
     it at each step and idle point (`LPRuntime.advance_group`, `idle_calls`).
@@ -915,13 +914,6 @@ class RelayQueue:
         self.finish_ch = finish if finish != wsock.ch and finish in outs else None
         if self.finish_ch is not None and table.promising(self.finish_ch):
             rt.finish_ch = self.finish_ch
-            rt.least_step = min(
-                (
-                    table.reaction_delay(c.name, finish)
-                    for c in table.channels_into(rt.me)
-                ),
-                default=0.0,
-            )
 
     @staticmethod
     def finishes(item) -> bool:

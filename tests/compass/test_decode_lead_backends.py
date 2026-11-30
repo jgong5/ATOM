@@ -2,7 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """The least output step a cost backend states, which a decode lead holds a
-prefill engine's finishing outputs past its pull by (`01` D3.7, decision 7).
+prefill engine's finishing outputs past its pull by.
 
 What each group defends:
 
@@ -16,6 +16,9 @@ What each group defends:
   replays its decoder on each finishing row's last rows: the roofline counts
   the least finishing row's, so a short row added shrinks that tail.
 * **The fallback.** The lesser of its two.
+* **The reply.** A predicted step whose rank reports rows puts the next
+  finishing output at its pull; a DP dummy, which reports none and holds none
+  back, puts it its backend's least output step past the pull.
 """
 
 import copy
@@ -27,6 +30,7 @@ from test_backend_step_linear import PREFILL_HULL, backend, law
 from test_backend_step_roofline import LAYER, MACHINE, STACK
 from test_backend_step_roofline_v4 import EP_OFF, machine
 from test_backend_step_roofline_v41 import REPLAYED
+from test_dp_step_max import dp2, prefill, runner  # noqa: F401
 
 from atom.compass.backends import (
     BatchView,
@@ -41,6 +45,7 @@ from atom.compass.backends.step_roofline import (
     StepFallbackBackend,
     StepRooflineBackend,
 )
+from atom.compass.backends.step_stub import StepStubBackend
 
 C = Coefficients(prefill_step=0.023, prefill_token=1e-5, decode_request=0.0)
 SEQS, OUT = 0.0022, 0.0036
@@ -155,3 +160,16 @@ def test_a_fallback_states_the_lesser_of_its_two():
         assert fallback.least_output_step_s() == min(
             linear.least_output_step_s(), roofline.least_output_step_s()
         )
+
+
+class _Stated(StepStubBackend):
+    """The stub, stating a least output step."""
+
+    def least_output_step_s(self):
+        return 0.029
+
+
+def test_a_step_s_reply_puts_its_next_finishing_output_past_its_pull(dp2):  # noqa: F811
+    ranks = [runner(_Stated(), dp_size=2, dp_rank=r) for r in (0, 1)]
+    busy, idle = dp2(lambda: ranks[0].forward(prefill(40)), ranks[1].dummy_execution)
+    assert (busy.compass_finish_after_s, idle.compass_finish_after_s) == (0.0, 0.029)

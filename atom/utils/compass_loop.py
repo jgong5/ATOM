@@ -903,7 +903,7 @@ class HttpChannel:
     its ``relay`` to the ``control`` it then sends its engine
     (`atom.compass.clock.channels.mark_decode_lead`), every cancel there
     being one traffic promised: a stated departure from ATOM's decode
-    frontend, which aborts at once (`01` D3.7, decision 8).
+    frontend, which aborts at once.
 
     An LP whose requests come in on a ``relay`` channel reads each one's stamp,
     a cancel's too, from its body's ``kv_transfer_params`` instead, decoding
@@ -1036,7 +1036,7 @@ class HttpChannel:
                         # The relay serves it on this loop, behind those ahead.
                         charge(service)
                     # A relayed cancel's hang-up, and the abort it sends, no
-                    # sooner than the least intake declared (D3.7).
+                    # sooner than the least intake declared.
                     relayed = cancelled is not None and relay_in is not None
                     if relayed and (least := self._cancel_s(rt, relay_in)):
                         charge(least)

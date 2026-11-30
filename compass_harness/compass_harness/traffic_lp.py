@@ -90,7 +90,7 @@ and traffic promises no cancel before the earliest grace deadline of the
 phases running (`phase_deadline`), a phase that ends keeping it while no other
 runs; its promise rides its next clock call (`LPRuntime.promise`), and a phase
 that starts with an earlier deadline lowers it, which the Clock Authority
-checks (`01` D3.7).
+checks.
 
 A request that errors mid-stream never reports the events after its last read.
 When released events stay unreported for ``DIAG_S`` wall seconds while an

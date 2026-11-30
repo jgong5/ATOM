@@ -140,7 +140,7 @@ which starts at an LP's own event or at a registered message, each later
 link a send its sender's declaration allows in reaction to the one before,
 so it arrives at or past that term.
 
-Under a table's decode lead (`channels.mark_decode_lead`, D3.7), which needs
+Under a table's decode lead (`channels.mark_decode_lead`), which needs
 `wide_ceilings`, a declaration states each provoked send's least delay, which
 ``reach`` adds at each intermediate receiver, and a sender may promise, per
 channel the table marks promising, no send there before a time: the promise
@@ -331,7 +331,7 @@ class ClockAuthority:
         self._lp = {i: i for i in self._ids}
         # With wide ceilings the distances follow the declared reactions, and
         # an LP that declares them takes its terms from `_from_declared`;
-        # under a decode lead so does one that promises (D3.7).
+        # under a decode lead so does one that promises.
         lead = channels.decode_lead
         if lead and not wide_ceilings:
             raise ValueError(
@@ -919,7 +919,7 @@ class ClockAuthority:
 
     def _tar_hop(self, c, i: LpId) -> float:
         """The least return to `i` of what a message on `c` provokes at its
-        receiver, with no delay there: a first hop into it in TAR (D3.7)."""
+        receiver, with no delay there: a first hop into it in TAR."""
         table = self._channels
         return min(
             (
@@ -1180,7 +1180,7 @@ class ClockAuthority:
         under a decode lead has a term of its own: a return on `i`'s own
         promised channel starts at the later of its grant `g` and the
         promise, and one through such an LP in TAR no sooner than its N plus
-        its least return with no delay there (D3.7)."""
+        its least return with no delay there."""
         if not self._wide:
             return self._cycle[i]
         state, promise, best = self._state, self._promise, math.inf

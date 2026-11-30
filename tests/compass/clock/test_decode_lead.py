@@ -1,21 +1,21 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The decode lead: declared delays and promises (D3.7, #4161).
+"""The decode lead: declared delays and promises (#4161).
 
 What each group defends:
 
 * **The table.** Under `prefill_decode_table`'s `decode_lead`, on the 8P16D
   C1228 table, traffic's cancels and each prefill engine's finishing outputs
   take channels of their own, which are promising; the LPs declare what
-  decision 9 lists; `reach` adds each intermediate receiver's delay, and
+  the lead lists; `reach` adds each intermediate receiver's delay, and
   ``D(j->i)`` none at `j`.
 * **A running LP's term.** A decode frontend that took only outputs since its
   last NER leaves its engine's LBTS at the long return through traffic and a
   prefill engine's least output step, so the engine is granted its next step
   while the frontend streams; a relay released to it, an own event that woke
   it, a timer pending at its last NER, and an unreleased relay each bound its
-  request sooner, as decision 3 says.
+  request sooner.
 * **Promises.** A send before its channel's promise is refused at
   registration; a promise binds only the sends logged after it; one on a
   channel that is not promising is refused; raising one is accepted, lowering
@@ -49,6 +49,7 @@ from atom.compass.clock import (
     ClockAuthority,
     LpId,
     LpRegistry,
+    Released,
 )
 from atom.compass.clock.channels import DecodeLead, kind_of, prefill_decode_table
 from atom.compass.clock_transport import decode, encode
@@ -144,7 +145,7 @@ def test_a_decode_lead_adds_promising_cancel_and_finish_channels():
         )
 
 
-def test_the_lps_declare_what_decision_9_lists():
+def test_the_lps_declare_the_lead_s_delays_and_promising_channels():
     table = _table()
     delay = table.reaction_delay
     # traffic: a stream event or a stream's end provokes a request, no cancel
@@ -201,7 +202,7 @@ def test_under_a_stream_bypass_a_decode_frontend_declares_its_final_too():
 # --- a running LP's term ------------------------------------------------------
 
 
-@pytest.mark.parametrize("lead", [LEAD, None], ids=["lead", "D3.6"])
+@pytest.mark.parametrize("lead", [LEAD, None], ids=["lead", "reactions"])
 def test_a_decode_frontend_woken_only_by_outputs_leaves_its_engine_at_the_long_return(
     lead,
 ):
@@ -333,6 +334,38 @@ def test_a_raised_promise_gets_no_reply_and_grants_what_it_makes_due():
     assert [(lp, g) for lp, g, _ in replies] == [(ED, 0.025)]
 
 
+FINISH1 = "engine-P0->frontend-P0:finish#dp1"
+FINISH_BACK = IPC + CANCEL_BACK  # a finish relayed to engine-D0
+
+
+@pytest.mark.parametrize("granted", [True, False], ids=["granted", "not-granted"])
+def test_a_refused_step_s_lower_finish_promise_is_refused_where_a_grant_rests_on_it(
+    granted,
+):
+    """engine-P0 idles at 0, promising its finishes no sooner than its least
+    output step on, and engine-D0 is granted 30 ms on that promise. Under
+    ``--on-refusal mark`` a step outside its law's hull charges no device
+    time, so the next step's pull, 1 ms on, lowers the promise below what
+    engine-D0's grant rests on: the authority refuses it. Lowered before
+    engine-D0 asked, short of every grant, it stands."""
+    ca = _authority()
+    _idle(ca, EP, ED)
+    idle = [(FINISH, STEP), (FINISH1, STEP)]
+    assert ca.on_request(EP, PROMISE, 0.0, [], promises=idle) == []
+    assert _term(ca, EP, ED) == pytest.approx(STEP + FINISH_BACK)
+    if granted:
+        assert [(lp, g) for lp, g, _ in ca.on_request(ED, TAR, 0.03, [])] == [
+            (ED, 0.03)
+        ]
+    pull = [(FINISH, 0.001), (FINISH1, 0.001)]
+    if granted:
+        with pytest.raises(ClockAbort, match="lowered its promise on engine-P0"):
+            ca.on_request(EP, TAR, 0.001, [], promises=pull)
+    else:
+        assert ca.on_request(EP, TAR, 0.001, [], promises=pull) == []
+        assert _term(ca, EP, ED) == pytest.approx(0.001 + FINISH_BACK)
+
+
 # --- the cycle ----------------------------------------------------------------
 
 
@@ -442,26 +475,26 @@ def _engine_p():
     return rt
 
 
-@pytest.mark.parametrize("soon", [False, True, None], ids=["past", "soon", "unsaid"])
-def test_a_prefill_engine_promises_its_finishes_at_each_step_from_its_reply(soon):
+@pytest.mark.parametrize("after", [STEP, 0.0, None], ids=["past", "soon", "unsaid"])
+def test_a_prefill_engine_promises_its_finishes_at_each_step_from_its_reply(after):
     """A step priced 10 ms with 2 ms to its pull: its finishing outputs come no
-    sooner than its pull, or its pull plus the least output step where the
-    reply says none can surface there; a reply that says nothing promises
-    the pull."""
+    sooner than its pull plus how far past it the reply puts the next one, its
+    backend's least output step where none can surface there; a reply that
+    says nothing promises the pull."""
     rt = _engine_p()
     reply = SimpleNamespace(predicted_s=0.01, out_s=0.002)
-    if soon is not None:
-        reply.compass_finish_soon = soon
+    if after is not None:
+        reply.compass_finish_after_s = after
     try:
         clock.charge(reply)
     finally:
         clock.install(None)
-    assert (rt.finish_ch, rt.least_step) == (FINISH, STEP)
+    assert rt.finish_ch == FINISH
     first, second = rt.conn.sent
     assert first[:2] == (TAR, 0.01) and second[:2] == (TAR, 0.012)
-    assert first[-1] == [(FINISH, 0.012 if soon is not False else 0.012 + STEP)]
+    assert first[-1] == [(FINISH, 0.012 + (after or 0.0))]
     assert len(second) == 4  # nothing more to promise
-    assert rt.finish_soon is (soon is not False)
+    assert rt.finish_after == (after or 0.0)
 
 
 @pytest.mark.parametrize(
@@ -471,7 +504,8 @@ def test_a_prefill_engine_promises_from_its_idle_point_after_a_step_past_its_pul
     soon, parking
 ):
     rt = _engine_p()
-    reply = SimpleNamespace(predicted_s=0.01, out_s=0.002, compass_finish_soon=soon)
+    after = 0.0 if soon else STEP
+    reply = SimpleNamespace(predicted_s=0.01, out_s=0.002, compass_finish_after_s=after)
     try:
         clock.charge(reply)
         rt.parking = parking
@@ -486,6 +520,29 @@ def test_a_prefill_engine_promises_from_its_idle_point_after_a_step_past_its_pul
     else:
         assert [(m[0], m[-1]) for m in sent] == [(PROMISE, [(FINISH, 0.012 + STEP)])]
         assert rt.idle_calls == rt.calls
+
+
+def test_a_refused_step_s_lower_promise_rides_a_call_below_the_ceiling():
+    """Under ``--on-refusal mark`` a refused step charges no device time: its
+    reply's 0 s step and 1 ms to its pull put engine-P0's finishing outputs at
+    the pull, below the promise its idle point told. Below its ceiling it
+    answers the step's first round on its own no more: a call carries the
+    lower promise to the authority, which checks it; the next round it answers
+    on its own."""
+    below = Released()
+    below.ceiling = 1.0  # the grant's, as the one it ran below
+    rt = _runtime(EP, (0.0, below))
+    RelayQueue(rt, WrappedSocket(rt, None, OUTPUT))
+    rt.ceiling, rt.promised = 1.0, {FINISH: STEP}
+    clock.install(rt)
+    reply = SimpleNamespace(predicted_s=0.0, out_s=0.001, compass_finish_after_s=0.0)
+    try:
+        clock.charge(reply)
+    finally:
+        clock.install(None)
+    [(kind, t, *_, promises)] = rt.conn.sent
+    assert (kind, t, promises) == (TAR, 0.0, [(FINISH, 0.001)])
+    assert rt.now == 0.001 and rt.promised[FINISH] == 0.001
 
 
 class FakeRaw:

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The traffic LP under a decode lead (`01` D3.7): its cancels and its promise.
+"""The traffic LP under a decode lead: its cancels and its promise.
 
 What each group defends:
 

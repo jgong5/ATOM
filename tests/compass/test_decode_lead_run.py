@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The run file's ``decode_lead`` (`01` D3.7, decisions 8, 9 and 11).
+"""The run file's ``decode_lead``.
 
 What each group defends:
 
@@ -14,24 +14,38 @@ What each group defends:
   builds the lead's table in every process alike; ``--decode-lead`` writes it,
   off by default, and it is part of the configuration.
 * **The decode frontend's relayed cancel.** It charges the least intake its LP
-  declares from ``relay`` to ``control``, and nothing without a lead.
+  declares from ``relay`` to ``control``, and nothing without a lead; relayed
+  at the instant of the request it names, it is taken after that request,
+  and hangs it up, which aborts it to its engine, that least intake later.
 * **The cancel's stamp.** It names its channel after its seq, which the
   router LP holds it on, and still parses to its arrival and seq.
 """
 
+import asyncio
 import dataclasses
 import json
+import math
+import threading
+import uuid
 
 import pytest
 from test_decode_lead_backends import OUT, SEQS, _output_law
 from test_drive_runfile import build
 
+from atom.compass import clock_transport
 from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients
-from atom.compass.carriers import tracestate_jitter, tracestate_stamp, tracestate_with
-from atom.compass.clock import LpId
+from atom.compass.carriers import (
+    cancel_body,
+    tracestate_jitter,
+    tracestate_stamp,
+    tracestate_with,
+)
+from atom.compass.clock import NER, ClockAuthority, LpId
+from atom.compass.clock.channels import DecodeLead, prefill_decode_table
+from atom.utils import clock
 from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import HttpChannel
+from atom.utils.compass_loop import CompassEventLoop, HttpChannel
 
 STEP = 0.023 + SEQS + OUT
 INTAKE_P = {"fixed_s": 0.00234, "per_byte_s": 6e-9, "idle_s": 0.00234}
@@ -134,6 +148,94 @@ def test_a_relayed_cancel_charges_the_least_intake_the_frontend_declares(lead):
     channel = HttpChannel(None, None)
     least = channel._cancel_s(rt, "router->frontend-D:relay")
     assert least == (pytest.approx(0.0018) if lead else 0.0)
+
+
+@pytest.mark.parametrize("lead", [True, False], ids=["lead", "no-lead"])
+def test_a_relayed_cancel_is_taken_after_its_request_and_hangs_it_up_its_intake_on(
+    lead,
+):
+    """The router relays request 0 to frontend-D and, at the same instant, the
+    cancel naming it, relay seq 1; the cancel's handler starts first. Under a
+    decode lead the request is taken first, and the app serving it reads its
+    hang-up, on which ATOM's frontend sends its engine the abort on
+    ``control``, the decode side's least intake past the cancel's arrival;
+    without a lead, at the arrival."""
+    table = prefill_decode_table(
+        admission_s=2.0**-14,
+        ipc_s=1e-5,
+        stream_s=2.0**-14,
+        router_s=1.5e-3,
+        kv_write_req_s=1e-4,
+        router_in_s=1.03e-5,
+        decode_lead=DecodeLead(STEP, INTAKE_D["fixed_s"]) if lead else None,
+    )
+    relay, router, me = "router->frontend-D:relay", LpId("router"), LpId("frontend-D")
+    endpoint = f"inproc:test-decode-lead-{uuid.uuid4().hex}"
+    authority = ClockAuthority(table, ceilings=True, wide_ceilings=True)
+    server = clock_transport.serve(authority, endpoint)
+    for lp in table.registry.ids():
+        if lp not in (router, me):
+            clock_transport.connect(lp, endpoint).send((NER, math.inf, [], math.inf))
+    rt = LPRuntime(me, table, clock_transport.connect(me, endpoint))
+    rt.start_run()
+    clock.install(rt)
+
+    def hop():
+        rt = LPRuntime(router, table, clock_transport.connect(router, endpoint))
+        rt.start_run()
+        rt.stamp_send(relay)  # request 0
+        rt.stamp_send(relay)  # the cancel naming it, at the same instant
+        rt.next_event(math.inf)
+
+    thread = threading.Thread(target=hop, name="router", daemon=True)
+    thread.start()
+    arrival = table.lookahead(relay)
+    loop = CompassEventLoop()
+    guard = threading.Timer(20, loop.call_soon_threadsafe, (loop.stop,))
+    served, answered = [], []
+    request = json.dumps({"kv_transfer_params": {"compass": f"a:{arrival!r};s:0"}})
+    cancel = cancel_body(0)[:-1] + (
+        b', "kv_transfer_params": {"compass": "a:%r;s:1"}}' % arrival
+    )
+
+    async def app(scope, receive, send):
+        served.append(("request", loop.time()))
+        await receive()
+        served.append(((await receive())["type"], loop.time()))
+
+    def wire(body: bytes):
+        parts = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def receive():
+            return parts.pop(0) if parts else {"type": "http.disconnect"}
+
+        return receive
+
+    async def answer(message):
+        answered.append(message.get("status"))
+
+    async def go():
+        channel = HttpChannel(app, None)
+        scope = {"type": "http", "headers": []}
+        await asyncio.gather(
+            channel(scope, wire(cancel), answer),
+            channel(scope, wire(request.encode()), None),
+        )
+
+    guard.start()
+    try:
+        loop.run_until_complete(go())
+        loop.run_forever()
+    finally:
+        guard.cancel()
+        thread.join(10)
+        clock.install(None)
+        server.close()
+    loop.close()
+    # Taken before the request, the cancel would find nothing to hang up.
+    hangup = arrival + (INTAKE_D["fixed_s"] if lead else 0.0)
+    assert served == [("request", arrival), ("http.disconnect", pytest.approx(hangup))]
+    assert answered == [204, None]
 
 
 def test_a_cancel_s_stamp_names_its_channel_after_its_seq():

@@ -97,7 +97,7 @@ class ClockPhaseRunner(PhaseRunner):
     deadline, the only time it cancels (`TrafficLP.phase_deadline`): the
     lifecycle's end with its grace, or an accelerated warmup's handoff plus
     its grace; the phase's end withdraws it. Under a decode lead traffic
-    promises no cancel before it (`01` D3.7).
+    promises no cancel before it.
     """
 
     async def run(self, *args, **kwargs):

@@ -27,9 +27,9 @@ each with its least delay from the message's arrival to the send; ``*``
 stands for every kind not named. A kind it does not list is never provoked,
 and an inbound kind it leaves out provokes every kind at 0. `reach` and
 `reaction_distance` follow the declarations, `reach` adding each intermediate
-receiver's delay (D3.6, D3.7). A channel out of an LP may be marked
+receiver's delay. A channel out of an LP may be marked
 *promising*: its sender may promise no send on it before a time
-(`ClockAuthority`, D3.7).
+(`ClockAuthority`).
 """
 
 import heapq
@@ -299,7 +299,7 @@ ROUTER_REACTIONS = {
     "stream": ("stream",),
     "final": ("final",),
 }
-#: Under a decode lead (D3.7): the kind of traffic's cancels, on a channel of
+#: Under a decode lead: the kind of traffic's cancels, on a channel of
 #: their own to LP router, and of a prefill engine's outputs that finish a
 #: request, on a channel of their own to its frontend.
 CANCEL, FINISH = "cancel", "finish"
@@ -325,7 +325,7 @@ FRONTEND_P_LEAD_REACTIONS = {
 
 @dataclass(frozen=True, slots=True)
 class DecodeLead:
-    """What a decode lead's declarations come from (D3.7), in seconds: the
+    """What a decode lead's declarations come from, in seconds: the
     least device time a prefill engine's cost backend charges an output step,
     and the least intake a decode frontend charges a relayed request, the
     lesser of its ``http_intake`` term's ``fixed_s`` and ``idle_s``."""
@@ -344,7 +344,7 @@ class DecodeLead:
 
 
 def mark_decode_lead(table: "ChannelTable", lead: DecodeLead, pipelined: bool) -> None:
-    """The declarations of a decode lead (D3.7, decision 9) on `table`, whose
+    """The declarations of a decode lead on `table`, whose
     LPs ``traffic``, ``router``, ``frontend-P<k>``, ``frontend-D<k>`` and
     ``engine-P<k>`` are a prefill-decode run's. Traffic promises its cancels; a
     prefill engine each of its finishing outputs' channels, unless its side is
@@ -707,7 +707,7 @@ def prefill_decode_table(
             engines[s] = (f"engine-{s}",)
             more = _frontend_engine(f"frontend-{s}", f"engine-{s}", *ipc[s[0]], width)
         if decode_lead is not None and s in ps:
-            # Beside each output, its finishing outputs' channel (D3.7).
+            # Beside each output, its finishing outputs' channel.
             more += [
                 (src, dst, FINISH + kind[len("output") :], lookahead, receive)
                 for src, dst, kind, lookahead, receive in more

@@ -416,7 +416,7 @@ WIDE_LOCAL_GRANTS = "wide_local_grants"
 #: The run-file key that takes a decode stream's events but its last past LP
 #: ``router``.
 STREAM_BYPASS = "stream_bypass"
-#: The run-file key of the decode lead's declarations and promises (D3.7).
+#: The run-file key of the decode lead's declarations and promises.
 DECODE_LEAD = "decode_lead"
 #: The run-file key that hands a prompt's ids from prefill to decode by reference.
 IDS_BY_REF = "ids_by_ref"
