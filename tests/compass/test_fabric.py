@@ -681,3 +681,19 @@ def test_the_store_force_flag_runs_the_lp_path_on_the_cal_for_an_identity_check(
     fabric.add_fabric(table, entry, 2, 4, 0.000106)
     names = {c.name for lp in table.registry.ids() for c in table.channels_from(lp)}
     assert "engine-P->fabric:get#dp1" in names and "engine-D->fabric:kv#dp0" in names
+
+
+def test_two_ranks_windows_numbered_alike_stay_apart():
+    """Each P rank numbers its own windows; LP fabric keys them by requester
+    (the c64 forced-Store run's first failure), and refuses a true duplicate."""
+    fab = Fabric(store_model(TWO_P_ONE_NODE), answer_writes=False)
+    for p, r in (("engine-P0", 0), ("engine-P0", 1), ("engine-P1", 0)):
+        fab.post_get("ch", 0.0, (0, p, r, [10]))
+    assert sorted(key for _, (key, _, _), _ in fab.advance(math.inf)) == [0, 0, 0]
+    fab.post_get("ch", 1.0, (5, "engine-P0", 0, [10]))
+    with pytest.raises(FabricRefusal, match="twice"):
+        fab.post_get("ch", 1.0, (5, "engine-P0", 0, [10]))
+    eng = Fluid(Model(top(CAL), PARAMS, LINK).rates)
+    eng.add("k", 0.0, 1.0, (), 1.0)
+    with pytest.raises(ValueError, match="already in the engine"):
+        eng.add("k", 0.0, 1.0, (), 1.0)

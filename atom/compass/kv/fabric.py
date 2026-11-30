@@ -489,6 +489,7 @@ class Fluid:
         self.t = -math.inf
         self.pending: list = []  # heap of (arrival, key, flow)
         self.active: dict = {}  # key -> _Flow, in arrival order
+        self._live: set = set()  # every key pending or active
         self._changed = True
 
     def add(
@@ -506,6 +507,12 @@ class Fluid:
                 f"flow {key!r} arrives at {arrival!r}, before the engine's {self.t!r}: "
                 "every flow arriving by a time must be added before it is reached"
             )
+        if key in self._live:
+            raise ValueError(
+                f"flow {key!r} is already in the engine: flows are ordered by their "
+                "key, so two in flight under one key would have no order"
+            )
+        self._live.add(key)
         heapq.heappush(
             self.pending,
             (arrival, key, _Flow(float(nbytes), tuple(res), solo, kind, tx)),
@@ -544,11 +551,13 @@ class Fluid:
             self.t = ev
             for k in [k for k, t in finish.items() if t <= ev]:
                 del self.active[k]
+                self._live.discard(k)
                 out.append((k, ev))
                 self._changed = True
             while self.pending and self.pending[0][0] <= ev:
                 _, k, f = heapq.heappop(self.pending)
                 if f.left <= 0:
+                    self._live.discard(k)
                     out.append((k, ev))
                     continue
                 self.active[k] = f
@@ -728,6 +737,7 @@ class Fabric:
         tail, setup)``, `stages` ``[(stage, bytes), ...]``, at `arrival`."""
         key, p_lp, p_rank, d_lp, d_rank, stages, tail, setup = w
         job = _Job("w", (ch, key), arrival, tail=tail)
+        self._file(("w", key), job)
         pair = (p_lp, p_rank, d_lp, d_rank)
         moving = [(s, b) for s, b in stages if b > 0]
         if moving and pair not in self._pairs:
@@ -748,7 +758,6 @@ class Fabric:
             )
             job.left += 1
             self.counts["write_flows"] += 1
-        self.jobs[("w", key)] = job
 
     def post_egress(self, arrival: float, e: tuple) -> None:
         """A write decode priced on its own link (the NIC model off): ``(key,
@@ -769,29 +778,38 @@ class Fabric:
 
     def post_get(self, ch: str, arrival: float, g: tuple) -> None:
         """A load window: ``(key, p_lp, p_rank, counts)``, `counts` the chunks
-        on each owner of the requester's pool, starting at `arrival`."""
+        on each owner of the requester's pool, starting at `arrival`. Its job
+        is the requester's, so two ranks' windows numbered alike stay apart."""
         key, p_lp, p_rank, counts = g
         inst, _ = instance_of(p_lp)
         req = (p_lp, p_rank)
+        full = (p_lp, p_rank, key)
         pool = self.model.top.pool_of(inst)
         chunk, solo = self.model.window["chunk"], self.model.window["solo"]
         job = _Job("g", (ch, key), arrival, inst=inst)
+        self._file(("g", full), job)
         cf = self.cf.setdefault(inst, Fluid(self.model.rates))
         total = 0
         for o, n in enumerate(counts):
             if n <= 0:
                 continue
             res = self.model.get_resources(req, inst, p_rank, (pool, o), cf=False)
-            self.engine.add(("g", key, o), arrival, n * chunk, res, solo, "g")
+            self.engine.add(("g", full, o), arrival, n * chunk, res, solo, "g")
             job.left += 1
             total += n
         if total:
             res = self.model.get_resources(req, inst, p_rank, "cf", cf=True)
-            cf.add(("g", key, "cf"), arrival, total * chunk, res, solo, "g")
+            cf.add(("g", full, "cf"), arrival, total * chunk, res, solo, "g")
             job.cf_left = 1
         self.counts["gets"] += 1
         self.counts["get_subflows"] += job.left
-        self.jobs[("g", key)] = job
+
+    def _file(self, jk, job: _Job) -> None:
+        if jk in self.jobs:
+            raise FabricRefusal(
+                f"LP fabric already moves {jk!r}: a post was made twice"
+            )
+        self.jobs[jk] = job
 
     def next_event(self) -> float:
         return min(
