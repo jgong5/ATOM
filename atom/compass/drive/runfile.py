@@ -282,7 +282,8 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, decode_env=None) ->
     and the decode side's in the environment its instance starts in, which
     `decode_env()`, when given, returns (`_hops`), else in this process's too.
     A price list the prefill side names that is not the decode side's
-    refuses."""
+    refuses. Under COMPASS_SIM_STATE_PD it states the hypothetical state
+    transfer (`run.HYPOTHETICAL`)."""
     from atom.compass.drive.run import SIMULATED, side_args
 
     prefill_args = side_args("prefill", prefill_args, SIMULATED)
@@ -301,6 +302,9 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, decode_env=None) ->
     if hosts := run.entries(out, "host"):
         arch = run._machine(out).value("device.arch")
         out[run.DECODE_HOPS] = _hops(hosts, decode_args, arch, decode_env)
+    # Opt-in (COMPASS_SIM_STATE_PD): a transfer ATOM refuses, stated, never silent.
+    if hypothetical := run.hypothetical_transfer():
+        out[run.HYPOTHETICAL] = hypothetical
     return out | {
         "router_s": _hops(hosts, prefill_args, arch).get("router_s") if hosts else None,
         "kv_link": kv_link,
