@@ -1228,8 +1228,23 @@ KEEPALIVE_S = 5.0
 #: hands it to the engine), each charged on the loop as that step runs, the
 #: rest with its first read; unset or empty, all of it with its first read.
 INTAKE_UVLOOP_STEPS_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_STEPS"
+#: Under `INTAKE_UVLOOP_ENV`, which connection an HTTP request comes on:
+#: ``keepalive`` (unset or empty, `HttpChannel._connection`: an idle one under
+#: `KEEPALIVE_S`, else a new one), ``pooled`` (always an established one) or
+#: ``new`` (always a new one); a stated default until the router LP states
+#: each request's connection.
+INTAKE_UVLOOP_CONN_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_CONN"
 #: The station jobs whose results resume those two steps, by bare name.
 UV_STEP_JOBS = {"apply_chat_template": 0, "_prepare_prompt": 0, "do_preprocess": 1}
+
+
+def intake_uvloop_conn() -> str:
+    """`INTAKE_UVLOOP_CONN_ENV`'s rule, ``keepalive`` when unset or empty;
+    ``pooled`` and ``new`` are the others; any other value refused."""
+    value = os.environ.get(INTAKE_UVLOOP_CONN_ENV) or "keepalive"
+    if value not in ("keepalive", "pooled", "new"):
+        raise ValueError(f"{INTAKE_UVLOOP_CONN_ENV}={value!r}; it takes keepalive, pooled or new")
+    return value
 
 
 def intake_uvloop_steps() -> tuple[float, float] | None:
@@ -1458,6 +1473,7 @@ class HttpChannel:
         # and the LP times this server's idle keep-alive connections went idle,
         # the last last (`_connection`).
         self.uv_steps = intake_uvloop_steps() if self.uvloop else None
+        self.uv_conn = intake_uvloop_conn() if self.uvloop else "keepalive"
         self.idle_conns: list[float] = []
         self.reading_ps: dict[tuple[str, int], list] = {}
         self.head_end = -math.inf
@@ -1607,7 +1623,11 @@ class HttpChannel:
         `arrival` comes on a new connection. It takes the connection that went
         idle last among those idle for less than `KEEPALIVE_S` (the router's
         pool reuses the last one returned); with none, the router opens a new
-        one. The default until the router LP states each request's connection."""
+        one. The default until the router LP states each request's connection;
+        ``COMPASS_HTTP_INTAKE_UVLOOP_CONN=pooled`` / ``new`` states every
+        request's connection established / new instead."""
+        if self.uv_conn != "keepalive":
+            return self.uv_conn == "new"
         self.idle_conns = [t for t in self.idle_conns if arrival - t < KEEPALIVE_S]
         if self.idle_conns:
             self.idle_conns.pop()

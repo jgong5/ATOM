@@ -2245,3 +2245,23 @@ def test_bad_uvloop_step_shares_are_refused(monkeypatch, value):
     monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, value)
     with pytest.raises(ValueError, match=INTAKE_UVLOOP_STEPS_ENV):
         intake_uvloop_steps()
+
+
+@pytest.mark.parametrize("value, want", [("pooled", False), ("new", True)])
+def test_a_stated_uvloop_connection_rule_overrides_the_keep_alive(monkeypatch, value, want):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_CONN_ENV, INTAKE_UVLOOP_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(INTAKE_UVLOOP_CONN_ENV, value)
+    channel = HttpChannel(lambda *a: None, _stamp)
+    channel.idle_conns = [0.0]
+    assert channel._connection(1.0) is want
+    assert channel._connection(100.0) is want
+
+
+def test_an_unknown_uvloop_connection_rule_is_refused(monkeypatch):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_CONN_ENV, intake_uvloop_conn
+
+    monkeypatch.setenv(INTAKE_UVLOOP_CONN_ENV, "reuse")
+    with pytest.raises(ValueError, match=INTAKE_UVLOOP_CONN_ENV):
+        intake_uvloop_conn()
