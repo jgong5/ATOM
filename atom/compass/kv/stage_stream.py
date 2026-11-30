@@ -333,6 +333,12 @@ class StreamCopies:
         # (`StoreShell._stage_started`, COMPASS_STORE_PAST_LEASE_GET=1); None:
         # nothing is called.
         self.on_start = None
+        # Called with each step as it is decided, ``(copy, i, start, end)``: a
+        # step with a kernel from that kernel's end (a save window's put starts
+        # after its pack), one without from its ``pre`` (a held window's lookup),
+        # to the step's end (`StoreShell._stage_step`,
+        # COMPASS_STORE_WINDOW_PUTS=1); None: nothing is called.
+        self.on_step = None
 
     def __bool__(self) -> bool:
         return bool(self._events) or any(self._queues.values())
@@ -373,6 +379,7 @@ class StreamCopies:
             t1, _, copy, i = heapq.heappop(self._events)
             _, kernel, post = copy.steps[i]
             if kernel is None:
+                done = t1
                 end = t1 + post
             else:
                 k = copy.rank
@@ -387,6 +394,8 @@ class StreamCopies:
                 self._tail[k] = max(self._tail[k], done)
                 copy.waited += ready - t1
                 end = done + post
+            if self.on_step is not None:
+                self.on_step(copy, i, done, end)
             if i + 1 < len(copy.steps):
                 self._push(copy, i + 1, end)
             else:

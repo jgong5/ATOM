@@ -104,6 +104,14 @@ asks and puts the target ranks' keys only, so every hit reaching the read
 window is cut back to its first chunk, d0. Refused without a draft window or
 without the entry's field.
 
+``COMPASS_STORE_WINDOW_PUTS=1`` (`WINDOW_PUTS`, opt-in, with
+``COMPASS_STORE_STAGE_STREAM=1``) sends a save's puts as ATOM's serial save path
+makes them: a draft rank's draft objects first, then one put a window, the
+highest window first, each at its step's put; so within a save the prompt's
+first chunks are filed last, as Mooncake files each window's keys at its PutEnd,
+and a round that stops inside a save takes its tail, not its head. Unset, a
+save is one put in ascending chunk order at the copy's end.
+
 ``COMPASS_STORE_PP_REPORT=1`` (opt-in, with ``COMPASS_STORE_STAGE_STREAM=1``
 on a pipelined prefill; `stage_stream.ReportPath`): a later stage's rank's
 finished load (or failed one) is held from the ranks' report until that stage
@@ -176,6 +184,25 @@ PAST_LEASE_GETS = "past_lease_gets"
 #: Wall seconds a shell waits for LP mooncake_store to name its endpoint, and
 #: how often it looks.
 ENDPOINT_WAIT_S, ENDPOINT_LOOK_S = 300.0, 0.05
+#: Set to 1 (opt-in; unset or 0: off), a save's objects go to the Store as
+#: ATOM's serial save path puts them (`kv_store.worker._do_save_req`, with
+#: ``ATOM_STORE_SAVE_BATCH_CHUNKS`` unset): a draft rank's draft objects first
+#: (``_save_draft_chunks``), then the chunks in windows of the record's
+#: ``save_window`` (``pool.window("save", save_workers)``), the highest window
+#: first (``_tail_first_windows``), each window its own put, published at its
+#: stage-stream step's end: within one save the prompt's first chunks are filed
+#: last, as Mooncake's PutEnd files each window's keys. Unset, a save is one put
+#: of its chunks in ascending order (and its draft objects after them),
+#: published at the copy's end. Its puts are sent as ``wput``, on which LP
+#: mooncake_store also walks a bucket's ungrouped keys (the draft objects) ahead
+#: of its groups (`mooncake_store_server.Master.keys_first`). Needs
+#: ``COMPASS_STORE_STAGE_STREAM=1``, whose steps time each window.
+WINDOW_PUTS = "COMPASS_STORE_WINDOW_PUTS"
+
+
+def window_puts() -> bool:
+    """Whether `WINDOW_PUTS` is set: a value other than empty or 0."""
+    return os.environ.get(WINDOW_PUTS, "0") not in ("", "0")
 
 
 class _ClockedTime:
@@ -448,6 +475,9 @@ class StoreShell:
     #: The draft ranks whose draft objects the shell asks and puts under
     #: ``COMPASS_STORE_DRAFT_KEYS=1``; None unset.
     _draft_keyed: frozenset | None = None
+    #: Whether a save's puts go as ATOM's serial save path makes them
+    #: (`WINDOW_PUTS`); False unset.
+    _window_puts: bool = False
 
     def __init__(self, config) -> None:
         from atom.compass import run as compass_run
@@ -549,6 +579,9 @@ class StoreShell:
         self._past_get = store.past_lease_get()
         if self._past_get and self._stage is not None:
             self._stage.on_start = self._stage_started
+        # COMPASS_STORE_WINDOW_PUTS=1: a save's puts as ATOM's serial path makes them.
+        if window_puts():
+            self._init_window_puts()
         self._tp = KVOutputAggregator(world_size=self._world)
         self._held = None  # what the ranks reported at the previous call
         self._socks: dict = {}  # channel -> its DEALER
@@ -1006,6 +1039,11 @@ class StoreShell:
             ]
             steps = stage_stream.save_steps(terms["save"][k], missing) if n else []
         lease = {"deadline": deadline, "present": present}
+        if kind == "save" and getattr(self, "_window_puts", False):
+            # Each step's window, as chunk indices, highest first (`_stage_step`).
+            lease["windows"] = [
+                range(first + max(0, i - size), first + i) for i in range(n, 0, -size)
+            ]
         self._stage.queue(
             stage_stream.Copy(
                 k, kind, req, t, steps, n, producer=kind == "save", extra=lease
@@ -1070,7 +1108,10 @@ class StoreShell:
         )
         first, end = self._chunks(copy.kind, req)
         if copy.kind == "save":
-            if end > first:
+            if end > first and getattr(self, "_window_puts", False):
+                # Its puts went a window at a time as its steps were decided.
+                self.counts["saves"] += k == 0
+            elif end > first:
                 hashes = req.chunk_hashes
                 keys = chunk_keys(self._namespace, k, self._world, hashes, first, end)
                 groups = chunk_group_ids(self._namespace, hashes, first, end)
@@ -1238,6 +1279,57 @@ class StoreShell:
             rid = next(self._ids)
             self._calls[rid] = ("get", None, (req, k), future, keys)
         self._send_lookup(("get", rid, keys))
+
+    def _init_window_puts(self) -> None:
+        """`WINDOW_PUTS`: each save's puts from its steps (`_stage_step`);
+        refused without the stage stream, whose steps time the windows."""
+        if self._stage is None:
+            raise ValueError(
+                f"{WINDOW_PUTS}=1 times each save window's put by its "
+                "stage-stream step; set COMPASS_STORE_STAGE_STREAM=1"
+            )
+        self._window_puts = True
+        self._stage.on_step = self._stage_step
+
+    def _stage_step(self, copy, i: int, start: float, end: float) -> None:
+        """`StreamCopies.on_step` under `WINDOW_PUTS`: step `i` of a save is
+        its window ``i`` (the highest first), whose put ATOM's serial save path
+        makes after the window's pack, from `start` to `end`; before the first,
+        a draft rank's draft objects of the save, which ATOM puts ahead of every
+        window (``_save_draft_chunks``), sent at the save's start. Each put goes
+        as ``wput`` with the window's keys in ATOM's order; the master takes
+        what it does not hold, and leases what it does, as the window's lookup
+        does."""
+        from atom.kv_transfer.offload.mooncake_store.keys import (
+            chunk_group_ids,
+            chunk_keys,
+        )
+
+        if copy.kind != "save":
+            return
+        k, req = copy.rank, copy.req
+        windows = copy.extra["windows"]
+        if i == 0 and self._draft_keyed is not None:
+            first, last = windows[-1].start, windows[0].stop
+            # A draft object is in no group: its own key is its group.
+            draft = self._draft_save_keys(k, req, first, last)
+            if draft:
+                # Consecutive chunks' objects, in ATOM's windows, highest first.
+                size = self._stage_terms["save_window"][k]
+                draft = [
+                    key
+                    for j in range(len(draft), 0, -size)
+                    for key in draft[max(0, j - size) : j]
+                ]
+                at = copy.start
+                self._send(self._xfer, ("wput", draft, draft, at, at))
+        window = windows[i]
+        hashes = req.chunk_hashes
+        keys = chunk_keys(
+            self._namespace, k, self._world, hashes, window.start, window.stop
+        )
+        groups = chunk_group_ids(self._namespace, hashes, window.start, window.stop)
+        self._send(self._xfer, ("wput", keys, groups, start, end))
 
     def _stage_started(self, copy) -> None:
         """`StreamCopies.on_start`: a load a worker takes past its reply's

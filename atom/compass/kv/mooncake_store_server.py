@@ -53,7 +53,11 @@ socket carries; each payload is pickled:
 - on ``transfer#dp<r>``: ``("put", keys, groups, start, end)``, a save's keys,
   each one's group and the save lane's start and end. Its bytes are taken at
   the start and its objects published at the end, neither before its
-  arrival; it gets no reply.
+  arrival; it gets no reply. A ``wput``, which only a shell under
+  ``COMPASS_STORE_WINDOW_PUTS=1`` sends (one a save window, in ATOM's
+  serial save order), is the same put, and from the first one on the master
+  walks a bucket's ungrouped keys ahead of its groups (`Master.keys_first`),
+  as Mooncake's lease index reads a bucket.
 
 The LP hands in its lookups, the keys they found present, those another
 engine LP published, its renewals and the objects it evicted (`COUNTS`), and,
@@ -188,6 +192,9 @@ COUNTS = ("lookups", "hit_keys", "foreign_hit_keys", "renewals", "evicted")
 ENDPOINT_FILE = "mooncake_store_endpoint.txt"
 #: The eviction thread's wakes and the eviction index's buckets, a second.
 TICKS_PER_S, BUCKETS_PER_S = 100, 10
+#: Under `Master.keys_first`, what an ungrouped key's filing order is moved
+#: ahead by, so a bucket's ungrouped keys precede its groups.
+KEYS_AHEAD = 1 << 62
 #: Set to 1 (opt-in; unset or 0: off), a load whose copy starts past the lease
 #: of the reply it was armed on asks the master for its keys then, as Mooncake's
 #: ``batch_get_into`` does (its own ``BatchQuery``; the read path checks no lease,
@@ -505,7 +512,18 @@ class Master:
         self.threads = flags.rpc_thread_num
         self.chunk_bytes = entry["chunk_bytes"]
         self._entry = entry
+        # Whether a bucket's ungrouped keys are walked ahead of its groups
+        # (`set_keys_first`); False: in filing order.
+        self.keys_first = False
         self.reset(entry["capacity_bytes"])
+
+    def set_keys_first(self) -> None:
+        """Walk each bucket's ungrouped keys (an object in no group, the draft
+        objects) ahead of its groups, each in filing order, as Mooncake's
+        lease index reads a bucket (``LeaseEvictionIndex::Buckets::Read``: the
+        keys filed on their own, then the groups), from the next filing on.
+        Set by a ``wput`` (`mooncake_store.WINDOW_PUTS`)."""
+        self.keys_first = True
 
     def size(self, key: str) -> int:
         """The bytes object `key` takes: the entry's ``chunk_bytes``, or the
@@ -644,8 +662,16 @@ class Master:
         g = self.groups[gid]
         if g.rank != rank:
             g.rank, g.order = rank, next(self._order)
+            if self.keys_first and self._ungrouped(gid):
+                g.order -= KEYS_AHEAD
             heapq.heappush(self._filing, (rank, g.order, gid))
             self._push_deadline(gid, g)
+
+    def _ungrouped(self, gid: str) -> bool:
+        """Whether `gid` is an object in no group: its own key, as the shell
+        puts a draft object."""
+        obj = self.objects.get(gid)
+        return obj is not None and obj.group == gid
 
     def _push_deadline(self, gid: str, g: _Group) -> None:
         heapq.heappush(self._deadlines, (g.deadline, gid))
@@ -707,6 +733,10 @@ class Pools:
 
     def size(self, key: str) -> int:
         return self._pool(key).size(key)
+
+    def set_keys_first(self) -> None:
+        for master in self.masters:
+            master.set_keys_first()
 
     def reset(self, capacity) -> None:
         """Every pool empty, at ``capacity`` a pool (a list), or the entry's
@@ -772,6 +802,12 @@ class MooncakeStoreLP(StationLP):
             self._check_plans = None
         identity, payload = frames
         kind, *body = pickle.loads(payload)
+        if kind == "wput":
+            # COMPASS_STORE_WINDOW_PUTS=1 (`mooncake_store.WINDOW_PUTS`): a
+            # put as ATOM's serial save path makes them, which also has the
+            # master walk a bucket's ungrouped keys ahead of its groups.
+            self.master.set_keys_first()
+            kind = "put"
         if kind == "put":
             keys, groups, start, end = body
             engine = ch.partition("->")[0]
