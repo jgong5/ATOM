@@ -200,10 +200,27 @@ def launch_pd_on() -> bool:
 DEVICE_CONTEND_PD = "COMPASS_DEVICE_CONTEND_PD"
 
 
+#: ``COMPASS_HOST_LAUNCH_PA=1`` (opt-in; the run switch of
+#: `atom.compass.runner.overrides.LAUNCH_PA_ENV`, the same name): the serving
+#: stages log their calls, and the engine hands each forward, besides
+#: `pd_calls`, the calls of the write requests released to a stage and not yet
+#: taken (`pd_calls_peek`), whose launch the host entry's ``launch_pa`` prices.
+HOST_LAUNCH_PA = "COMPASS_HOST_LAUNCH_PA"
+
+
+def launch_pa_on() -> bool:
+    """`HOST_LAUNCH_PA` set to anything but 0."""
+    return os.environ.get(HOST_LAUNCH_PA, "0") not in ("", "0")
+
+
 def pd_calls_on() -> bool:
-    """`HOST_LAUNCH_PD` or `DEVICE_CONTEND_PD` set to anything but 0: the
-    calls are logged and handed to each forward."""
-    return launch_pd_on() or os.environ.get(DEVICE_CONTEND_PD, "0") not in ("", "0")
+    """`HOST_LAUNCH_PD`, `HOST_LAUNCH_PA` or `DEVICE_CONTEND_PD` set to anything
+    but 0: the calls are logged and handed to each forward."""
+    return (
+        launch_pd_on()
+        or launch_pa_on()
+        or os.environ.get(DEVICE_CONTEND_PD, "0") not in ("", "0")
+    )
 
 
 #: ``COMPASS_LAUNCH_PD_PEEK=1`` (opt-in, beside `HOST_LAUNCH_PD`; unset, nothing
@@ -243,7 +260,8 @@ def pd_calls_peek(now: float) -> tuple:
     this process's serving stages by `now` and not yet taken (a later stage
     takes its write requests only at its forwards' returns and its idle polls,
     where Mooncake's listener serves one on arrival), as they would be decided
-    alone; nothing is taken or decided by reading them (`LAUNCH_PD_PEEK`)."""
+    alone; nothing is taken or decided by reading them (`LAUNCH_PD_PEEK`,
+    `HOST_LAUNCH_PA`)."""
     return tuple(c for stage in list(_SERVING) for c in stage.pd_calls_peek(now))
 
 
@@ -433,7 +451,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._jobs: list = []  # a serving stage's (StageServe, pair, transfer id)
         self._ended: list = []  # COMPASS_KV_SERVE_SHARE_NIC: the ends of jobs let go
         self._calls: list = []  # COMPASS_HOST_LAUNCH_PD: the decided calls' RDMA spans
-        # COMPASS_LAUNCH_PD_PEEK: per decode pair, the write requests a peek read
+        # COMPASS_LAUNCH_PD_PEEK / COMPASS_HOST_LAUNCH_PA: per decode pair, the write requests a peek read
         # off its socket (`pd_calls_peek`) and not yet taken, taken first.
         self._peeked: dict = {}
         if self._serve is not None and self._chunked:
@@ -1229,7 +1247,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         """`pd_calls`, and the calls of the write requests released to this
         serving stage by `now` and not yet taken, each as a lone `StageServe`
         of its arrival would decide them by ``now + PD_CALLS_AHEAD_S`` on the
-        stage's queue (`LAUNCH_PD_PEEK`). The requests are read off their
+        stage's queue (`LAUNCH_PD_PEEK`, `HOST_LAUNCH_PA`). The requests are read off their
         sockets into `_peeked`, which the next take reads first, in each pair's
         order; nothing is taken or decided, so the serving is as before."""
         out = self.pd_calls(now)

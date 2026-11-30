@@ -796,8 +796,10 @@ def _check_host(path, host: dict) -> None:
     from atom.compass.runner.overrides import (
         ADMISSION_IN_E,
         HOST_LAW_KINDS,
+        LAUNCH_PA,
         LAUNCH_PD,
         SEGMENTS,
+        launch_pa_entry,
         launch_pd_entry,
     )
 
@@ -815,6 +817,7 @@ def _check_host(path, host: dict) -> None:
             PATHS,
             STALLS,
             LAUNCH_PD,
+            LAUNCH_PA,
             *HOST_TERMS,
             INGRESS,
             RELAY_TERM,
@@ -848,11 +851,17 @@ def _check_host(path, host: dict) -> None:
             "key, the host key the laws were fitted under, hops, the terms "
             f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, and {INGRESS}, "
             "the encoding ingress in front of the deployment (atom.compass.ingress), "
-            f"and {LAUNCH_PD}, the launch term COMPASS_HOST_LAUNCH_PD=1 prices"
+            f"{LAUNCH_PD}, the launch term COMPASS_HOST_LAUNCH_PD=1 prices, "
+            f"and {LAUNCH_PA}, the launch-share term COMPASS_HOST_LAUNCH_PA=1 prices"
         )
     if LAUNCH_PD in host:
         try:
             launch_pd_entry(host[LAUNCH_PD])
+        except ValueError as e:
+            raise ValueError(f"{path}: {e}") from None
+    if LAUNCH_PA in host:
+        try:
+            launch_pa_entry(host[LAUNCH_PA])
         except ValueError as e:
             raise ValueError(f"{path}: {e}") from None
     keys = {v["key"] for v in stalls.values()}
@@ -2457,6 +2466,10 @@ def _watch_forwards() -> None:
                     # COMPASS_LAUNCH_PD_PEEK: the launch term's list, with the
                     # released write requests' calls (`_launch_pd`).
                     args[0].compass_pd_calls_launch = connector.pd_calls_peek(rt.now)
+                if connector.launch_pa_on():
+                    # COMPASS_HOST_LAUNCH_PA: and the released write requests'
+                    # calls (`HostDeviceRecurrence._launch_pa`).
+                    args[0].compass_pd_calls_all = connector.pd_calls_peek(rt.now)
         out = call(self, func_name, *args, **kwargs)
         if func_name in FORWARD_CALLS and getattr(out, "predicted_s", None) is not None:
             if func_name == "forward" and args:
@@ -2674,6 +2687,7 @@ def runner(model_runner, tree) -> None:
         rapid = getattr(config, "enable_rapidserve", False)
         processor = getattr(model_runner, "tokenID_processor", None)
         launch_pd = host_launch_pd(host)
+        launch_pa = host_launch_pa(host)
         contend_pd = device_contend_pd(run.get(STEP_LINEAR))
         model_runner.compass_host = replay or HostDeviceRecurrence(
             host.get("laws", {}),
@@ -2690,6 +2704,7 @@ def runner(model_runner, tree) -> None:
             stalls=host.get(STALLS),
             launch_pd=launch_pd,
             contend_pd=contend_pd,
+            launch_pa=launch_pa,
         )
         if replay is not None:
             replay.now = lambda: float(slot[0])
@@ -2738,6 +2753,34 @@ def host_launch_pd(host: dict) -> dict | None:
             "COMPASS_FIT_HOST_LAUNCH_PD writes it"
         )
     return host[LAUNCH_PD]
+
+
+def host_launch_pa(host: dict) -> dict | None:
+    """The host entry's launch-share term (`overrides.LAUNCH_PA`) under
+    ``COMPASS_HOST_LAUNCH_PA=1``, else None, whatever the entry states; with the
+    switch on, an entry that states none is refused, and so is the switch beside
+    ``COMPASS_HOST_LAUNCH_PD=1`` (one term prices a launch)."""
+    from atom.compass.runner.overrides import (
+        LAUNCH_PA,
+        LAUNCH_PA_ENV,
+        LAUNCH_PD_ENV,
+        launch_pa_on,
+        launch_pd_on,
+    )
+
+    if not launch_pa_on():
+        return None
+    if launch_pd_on():
+        raise ValueError(
+            f"{LAUNCH_PA_ENV}=1 and {LAUNCH_PD_ENV}=1 both price the launch; set one"
+        )
+    if host.get(LAUNCH_PA) is None:
+        raise ValueError(
+            f"{LAUNCH_PA_ENV}=1 prices each launch by the host laws' {LAUNCH_PA}, "
+            "which these host laws do not state; a fit under "
+            "COMPASS_FIT_HOST_LAUNCH_PA writes it"
+        )
+    return host[LAUNCH_PA]
 
 
 def device_contend_pd(law) -> dict | None:
