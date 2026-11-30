@@ -1603,6 +1603,62 @@ def test_readdone_is_a_known_intake_order(monkeypatch):
     assert intake_order() == "lock_readdone"
 
 
+def _accept_ps_ends(monkeypatch, read, entries, intake=(2e-3, 1e-6, 2e-3)):
+    """`HttpChannel._accept_ps` on released requests `entries` = [(seq,
+    arrival, bytes)], under COMPASS_HTTP_INTAKE_READ=`read`; returns each seq's
+    time its body is in."""
+    from atom.utils.compass_loop import HttpChannel, INTAKE_READ_ENV
+
+    monkeypatch.setenv(INTAKE_READ_ENV, read)
+    ch = HttpChannel.__new__(HttpChannel)
+    ch.intake = intake
+    ch.shared = True
+    ch.heads_shared = read == "ps_heads"
+    ch.head_end = -math.inf
+    ch.reading_ps = {}
+    readies = {}
+    for seq, arrival, nbytes in entries:
+        fut = SimpleNamespace(value=None)
+        fut.done = lambda f=fut: f.value is not None
+        fut.set_result = lambda v, f=fut: setattr(f, "value", v)
+        readies[seq] = fut
+        ch.reading_ps["c", seq] = [arrival, 0.0, fut, nbytes, 0.0]
+    rt = SimpleNamespace(lock=contextlib.nullcontext(), is_released=lambda c, s: True)
+    ch._accept_ps(SimpleNamespace(rt=rt))
+    return {seq: f.value for seq, f in readies.items()}
+
+
+def test_ps_heads_reads_heads_with_the_bodies_from_their_arrival(monkeypatch):
+    # Two requests at t=0, 3000 and 1000 bytes, fixed 2 ms + 1 us a byte: under
+    # ps_heads each one's 5 ms / 3 ms of work share the loop from t=0, so the
+    # small one is in at 6 ms (2 x 3 ms) and the large one at 8 ms; under ps the
+    # heads go first in seq order (2 ms, 4 ms), then the bodies share.
+    got = _accept_ps_ends(monkeypatch, "ps_heads", [(0, 0.0, 3000), (1, 0.0, 1000)])
+    assert got[1] == pytest.approx(6e-3)
+    assert got[0] == pytest.approx(8e-3)
+    ps = _accept_ps_ends(monkeypatch, "ps", [(0, 0.0, 3000), (1, 0.0, 1000)])
+    # ps: heads at 2 and 4 ms; the large body reads alone 2-4 ms, then both
+    # share their last 1 ms each: both in at 6 ms.
+    assert ps[0] == pytest.approx(6e-3)
+    assert ps[1] == pytest.approx(6e-3)
+
+
+def test_ps_heads_orders_a_burst_by_size_whatever_its_send_order(monkeypatch):
+    sizes = [3000, 1000, 2000, 1500, 500]
+    got = _accept_ps_ends(monkeypatch, "ps_heads", [(k, 0.0, b) for k, b in enumerate(sizes)])
+    assert sorted(got, key=got.get) == [4, 1, 3, 2, 0]
+
+
+def test_ps_heads_is_a_known_read(monkeypatch):
+    from atom.utils.compass_loop import INTAKE_READ_ENV, intake_read
+
+    monkeypatch.setenv(INTAKE_READ_ENV, "ps_heads")
+    assert intake_read() == "ps_heads"
+    monkeypatch.setenv(INTAKE_READ_ENV, "heads")
+    with pytest.raises(ValueError):
+        intake_read()
+
+
 @pytest.mark.parametrize("value", ["fifo", "Send", "size"])
 def test_an_unknown_intake_order_is_refused(monkeypatch, value):
     monkeypatch.setenv(INTAKE_ORDER_ENV, value)

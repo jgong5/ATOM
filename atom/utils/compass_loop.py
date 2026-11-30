@@ -812,7 +812,7 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
                 order == "lock"
                 and station is not None
                 and station.gil
-                and (station.held_at(self.time()) or (getattr(self, "starved", False) and intake_read() == "ps"))
+                and (station.held_at(self.time()) or (getattr(self, "starved", False) and intake_read() in ("ps", "ps_heads")))
             )
         if as_sent:
             sent = [i for i, (order, _) in enumerate(self.turns) if order[0] < math.inf]
@@ -957,16 +957,22 @@ INTAKE_ORDERS = ("body", "send", "lock", "lock_readdone")
 #: requests' heads in one at a time, as sent, ``fixed_s`` each, and reads the
 #: bodies it has taken in together, sharing one loop's ``1 / per_byte_s`` bytes
 #: a second; unset or empty, each body is in at its own ``fixed_s + bytes x
-#: per_byte_s`` from its arrival, as before.
+#: per_byte_s`` from its arrival, as before. ``ps_heads``: as ``ps``, but a
+#: request's head is read with the bodies, not before them: each request's own
+#: ``fixed_s + bytes x per_byte_s`` shares the loop from its arrival
+#: (`HttpChannel._accept_ps`).
 INTAKE_READ_ENV = "COMPASS_HTTP_INTAKE_READ"
+INTAKE_READS = ("own", "ps", "ps_heads")
 
 
 def intake_read() -> str:
-    """`INTAKE_READ_ENV`'s model, ``own`` when unset or empty; ``ps`` is the
-    other; any other value is refused."""
+    """`INTAKE_READ_ENV`'s model, ``own`` when unset or empty; ``ps`` and
+    ``ps_heads`` are the others; any other value is refused."""
     read = os.environ.get(INTAKE_READ_ENV) or "own"
-    if read not in ("own", "ps"):
-        raise ValueError(f"{INTAKE_READ_ENV}={read!r}; it takes own or ps")
+    if read not in INTAKE_READS:
+        raise ValueError(
+            f"{INTAKE_READ_ENV}={read!r}; it takes one of {', '.join(INTAKE_READS)}"
+        )
     return read
 
 
@@ -1175,7 +1181,8 @@ class HttpChannel:
         # COMPASS_HTTP_INTAKE_READ=ps (`_accept_ps`): the released requests not
         # yet in, (channel, seq) -> [arrival, relay service, when its body is
         # in, its bytes plus jitter once read]; when the last head was taken in.
-        self.shared = intake_read() == "ps"
+        self.shared = intake_read() in ("ps", "ps_heads")
+        self.heads_shared = intake_read() == "ps_heads"
         self.reading_ps: dict[tuple[str, int], list] = {}
         self.head_end = -math.inf
         # http seq -> its hang-up, for each stamped request the app is serving
@@ -1355,7 +1362,13 @@ class HttpChannel:
         ``max(its arrival plus its relay's service, the previous head)``; from
         its head on, a body is read together with every other body being read,
         the loop's ``1 / per_byte_s`` bytes a second shared equally
-        (`_shared_reads`). Depends on nothing the wall decides."""
+        (`_shared_reads`). Under ``ps_heads`` no head goes first: each request's
+        ``fixed_s + bytes x per_byte_s`` is read together with the others' from
+        its arrival plus its relay's service, as uvicorn's h11 protocol starts
+        a request's app at its head and drains every body 64 KiB at a time as
+        its app takes it (h11_impl, flow_control.HIGH_WATER_LIMIT), behind a
+        store-and-forward router (atomesh ingress `read_body`). Depends on
+        nothing the wall decides."""
         rt = loop.rt
         with rt.lock:
             released = sorted(
@@ -1369,9 +1382,14 @@ class HttpChannel:
         starts, works, readies = [], [], []
         for _, seq, ch in released:
             arrival, service, ready, nbytes, _ = self.reading_ps.pop((ch, seq))
-            self.head_end = max(arrival + service, self.head_end) + fixed
-            starts.append(self.head_end)
-            works.append(per_byte * nbytes)
+            if self.heads_shared:
+                # ps_heads: its head and body share the loop from its arrival.
+                starts.append(arrival + service)
+                works.append(fixed + per_byte * nbytes)
+            else:
+                self.head_end = max(arrival + service, self.head_end) + fixed
+                starts.append(self.head_end)
+                works.append(per_byte * nbytes)
             readies.append(ready)
         for ready, end in zip(readies, _shared_reads(starts, works)):
             if not ready.done():
