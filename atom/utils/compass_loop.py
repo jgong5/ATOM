@@ -1625,7 +1625,10 @@ class HttpChannel:
                                 if charged
                                 else _no_read_charge,
                                 loop.create_future(),
-                                new=self._connection(arrival),
+                                # the router pool's mark when it is on, F10's rule otherwise
+                                new=self._connection(arrival, (ch, seq))
+                                if self.pool is not None
+                                else self._connection(arrival),
                             )
                         )
                     if service and cancelled is None and not uv:
@@ -1723,14 +1726,21 @@ class HttpChannel:
             new, conn = self.pool_marks[key] = marks[key]
             stamp_router_conn(arrival, new, conn)
 
-    def _connection(self, arrival: float) -> bool:
+    def _connection(self, arrival: float, key=None) -> bool:
         """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: whether a request arriving at
-        `arrival` comes on a new connection. It takes the connection that went
+        `arrival` comes on a new connection. With ``COMPASS_ROUTER_POOL=1`` the
+        router's pool to this instance says (`RouterPool`: atomesh's 50 s idle
+        drop and 500 idle, hyper-util's most recent idle connection first, this
+        server's own keep-alive), its mark for the request `key`, ``(channel,
+        seq)``, made as the loop handed the request over (`_take_pool`).
+        Otherwise it takes the connection that went
         idle last among those idle for less than `KEEPALIVE_S` (the router's
         pool reuses the last one returned); with none, the router opens a new
         one. The default until the router LP states each request's connection;
         ``COMPASS_HTTP_INTAKE_UVLOOP_CONN=pooled`` / ``new`` states every
         request's connection established / new instead."""
+        if self.pool is not None and key in self.pool_marks:
+            return self.pool_marks[key][0]
         if self.uv_conn != "keepalive":
             return self.uv_conn == "new"
         self.idle_conns = [t for t in self.idle_conns if arrival - t < KEEPALIVE_S]
