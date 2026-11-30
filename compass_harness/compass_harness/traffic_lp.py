@@ -84,6 +84,14 @@ stream's last event through the router, on ``final``: a worker's report of an
 event names the channel its stamp names, and one that names none is on the
 router's. The hold reads each channel in its own seq order.
 
+Under a decode lead (the run file's ``decode_lead``) traffic's cancels take a
+channel of their own to the router LP, ``cancel``, each one's stamp naming it,
+and traffic promises no cancel before the earliest grace deadline of the
+phases running (`phase_deadline`), a phase that ends keeping it while no other
+runs; its promise rides its next clock call (`LPRuntime.promise`), and a phase
+that starts with an earlier deadline lowers it, which the Clock Authority
+checks (`01` D3.7).
+
 A request that errors mid-stream never reports the events after its last read.
 When released events stay unreported for ``DIAG_S`` wall seconds while an
 errored request is still open, the hold fails, naming those requests.
@@ -136,6 +144,9 @@ INTAKE_JITTER_BYTES = 48_000.0
 INTAKE_JITTER_SIGMA = 1.33
 #: Loop turns the hold waits for aiperf to block before it says so in the log.
 SPIN_DIAG = 100_000
+#: Seconds a phase's promise lies before its grace deadline, which aiperf's
+#: timer fires at: the two read the same instant through different sums.
+PROMISE_MARGIN_S = 1e-6
 _NORMAL = NormalDist()
 
 logger = logging.getLogger(__name__)
@@ -161,6 +172,7 @@ class TrafficLP:
         jitter_median: float = INTAKE_JITTER_BYTES,
         ingress: compass_ingress.Ingress | None = None,
         bypass: tuple[str, ...] = (),
+        cancel: str | None = None,
     ) -> None:
         # cancel_url: where each cancel goes, if not to its request's URL.
         # seed: the send order's (`SEND_ORDER_SEED_ENV`), or None.
@@ -169,7 +181,12 @@ class TrafficLP:
         # bypass: the channels a stream bypass takes decode streams in on;
         # `stream` then carries each one's last event, and a report that names
         # no channel.
+        # cancel: a decode lead's channel for cancels, promised; else they go
+        # on `http`.
         self.rt, self.http, self.stream = rt, http, stream
+        self.cancel_ch = cancel
+        # Each running phase's grace deadline, less `PROMISE_MARGIN_S`.
+        self._phase_deadlines: dict[int, float] = {}
         self.streams = (stream, *bypass)
         self.cancel_url, self.seed = cancel_url, seed
         self.ingress = ingress
@@ -245,8 +262,11 @@ class TrafficLP:
         # One channel each way: into the frontend (frontend-P, or the router
         # LP, behind a PD router) and back from the one that streams
         # (frontend-D, or the router LP); under a stream bypass, the router's
-        # `final` and each decode frontend's own.
-        (http,), into = table.channels_from(TRAFFIC), table.channels_into(TRAFFIC)
+        # `final` and each decode frontend's own; under a decode lead, the
+        # router's `cancel` beside `http`.
+        outs, into = table.channels_from(TRAFFIC), table.channels_into(TRAFFIC)
+        (http,) = [c for c in outs if not c.name.endswith(":cancel")]
+        cancel = next((c.name for c in outs if c.name.endswith(":cancel")), None)
         (stream,) = [c for c in into if c.name.endswith(":final")] or into
         entry = compass_ingress.stated(run)
         return cls(
@@ -263,6 +283,7 @@ class TrafficLP:
                 else compass_ingress.Ingress(entry, table.lookahead(http.name))
             ),
             tuple(c.name for c in into if c != stream),
+            cancel,
         )
 
     # ---- the clock ClockPacedLoopScheduler paces on ----
@@ -369,6 +390,18 @@ class TrafficLP:
         u = (int.from_bytes(digest[:8], "big") + 0.5) / 2**64
         return self.jitter_median * math.exp(INTAKE_JITTER_SIGMA * _NORMAL.inv_cdf(u))
 
+    def phase_deadline(self, phase, t: float | None) -> None:
+        """`phase`'s grace deadline is `t`, the first told of it standing, or
+        it ended (None). Under a decode lead traffic promises no cancel before
+        the earliest of the running phases' deadlines, less
+        `PROMISE_MARGIN_S`, keeping its promise while none runs."""
+        if t is None:
+            self._phase_deadlines.pop(id(phase), None)
+        else:
+            self._phase_deadlines.setdefault(id(phase), t - PROMISE_MARGIN_S)
+        if self.cancel_ch is not None and self._phase_deadlines:
+            self.rt.promise(self.cancel_ch, min(self._phase_deadlines.values()))
+
     async def cancel(self) -> None:
         """aiperf cancels what is in flight: close every open request.
 
@@ -392,14 +425,17 @@ class TrafficLP:
         self.open.clear()
         self.cancelled.update(keys)
         self.closed.update(dict.fromkeys(keys))
+        ch = self.cancel_ch or self.http
         to = (self.cancel_url,) if self.cancel_url else ()
+        if self.cancel_ch is not None:  # a decode lead's names its channel
+            to = (self.cancel_url, self.cancel_ch)
         for key in keys:
             if self.ingress is None:
-                arrival, seq = self.rt.stamp_send(self.http)
+                arrival, seq = self.rt.stamp_send(ch)
             else:
                 at = self.rt.now + self.ingress.lookahead_s
                 at = max(at, self._arrivals.pop(key))
-                arrival, seq = self.rt.stamp_send(self.http, at)
+                arrival, seq = self.rt.stamp_send(ch, at)
             self._pub.send_pyobj((key, arrival, seq, "cancel", *to))
         while not self._written.issuperset(keys):
             self._changed.clear()
