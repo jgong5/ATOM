@@ -1047,7 +1047,7 @@ class StoreShell:
                     f"a note from pipeline stage {note.pp_rank}, of {len(self._timelines)}"
                 )
             timeline = self._timelines[note.pp_rank]
-            if self._get_pd is not None and getattr(note, "pd", None):
+            if getattr(self, "_get_pd", None) is not None and getattr(note, "pd", None):
                 self._stage_nics[note.pp_rank].apply(note.pd)
             if note.window is not None:
                 timeline.add(*note.window)
@@ -1064,7 +1064,7 @@ class StoreShell:
         self._stage.advance(now - stage_stream.NOTE_MARGIN_S)
         for timeline in self._timelines:
             timeline.forget_before(now - 600.0)
-        if self._get_pd is not None:
+        if getattr(self, "_get_pd", None) is not None:
             for nic in self._stage_nics[1:]:
                 nic.forget_before(now - 600.0)
         for copy in self._stage.done():
@@ -1093,7 +1093,7 @@ class StoreShell:
             copy.waited,
             k,
         )
-        if copy.gets:  # COMPASS_STORE_GET_PD=1
+        if getattr(copy, "gets", None):  # COMPASS_STORE_GET_PD=1
             logger.info(
                 "compass: %s load of %s, rank %d: get factors %s",
                 ENTRY,

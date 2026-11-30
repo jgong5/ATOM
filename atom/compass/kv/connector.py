@@ -1212,7 +1212,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         job = StageServe(self._serve, a, nbytes)
         if pd_calls_on():
             job.log = self._calls
-        if self._nic is not None:
+        if getattr(self, "_nic", None) is not None:
             self._nic.taken(transfer_id, a, nbytes)
             self._pd_delta.append((transfer_id, a, None, nbytes))
         self._jobs.append((job, pair, transfer_id, blocks))
@@ -1249,7 +1249,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 continue
             if shared:
                 self._ended.append(c)
-            if self._nic is not None:
+            if getattr(self, "_nic", None) is not None:
                 self._nic.ended(transfer_id, c)
                 self._pd_delta.append((transfer_id, job.a, c, 0.0))
             sock = self._done_socks.get(pair)
@@ -1270,7 +1270,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 c,
             )
         self._jobs = left
-        if self._nic is not None:
+        if getattr(self, "_nic", None) is not None:
             self._nic.forget_before(now - GET_PD_KEEP_S)
         if shared:
             # A later ask comes no earlier than the earliest undecided call, or a
