@@ -1042,6 +1042,26 @@ def _shared_reads(starts, works) -> list:
 
 
 
+#: ``1``: a prefill-decode relay's time past ``router_s`` (`atom.compass.run.relay`)
+#: is its latency, by which its send arrives after the channel's lookahead,
+#: and not service decode's API loop serves it with before its intake
+#: (`_stamping`). A real decode loop takes a burst of relayed requests in at its
+#: ``http_intake`` gap alone (CAL pb64: app calls ~0.9 ms apart, as that term's
+#: 0.89 ms ``fixed_s``), the relay's time overlapping between them on the
+#: prefill server, the router and the wire; unset, empty or 0, decode's loop
+#: serves each relay's time, then its intake, one request at a time, as before.
+RELAY_LATENCY_ENV = "COMPASS_RELAY_LATENCY"
+
+
+def relay_latency() -> bool:
+    """Whether `RELAY_LATENCY_ENV` is on: ``1``; unset, empty or ``0`` is off,
+    any other value refused."""
+    value = os.environ.get(RELAY_LATENCY_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{RELAY_LATENCY_ENV}={value!r}; it takes 0 or 1")
+    return value == "1"
+
+
 def intake_order() -> str:
     """`INTAKE_ORDER_ENV`'s order, ``body`` when unset or empty; any other
     value than `INTAKE_ORDERS` is refused."""
@@ -1506,8 +1526,12 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
     `HttpChannel` charges on its loop. ``bytes`` are those of the request the
     router builds for decode from the client's request, whose body's bytes
     `taken` holds, and this response's prompt token ids: the two bodies'
-    bytes."""
+    bytes. Under ``COMPASS_RELAY_LATENCY=1`` (`RELAY_LATENCY_ENV`) that time
+    is the relay's latency instead: the send arrives that much after the
+    channel's lookahead and carries no service time, so decode's loop takes it
+    in at its own ``http_intake`` cost alone, at its turn."""
     start, chunks = None, []
+    latency = relay_latency()
 
     async def stamping(message):
         nonlocal start
@@ -1522,12 +1546,19 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
         chunks.append(message.get("body", b""))
         if message.get("more_body", False):
             return
-        raw, service = b"".join(chunks), None
+        raw, service, late = b"".join(chunks), None, None
         if relay is not None:
             fixed_s, per_byte_s, router_s = relay
             extra = fixed_s + (taken[0] + len(raw)) * per_byte_s - router_s
-            service = extra if extra > 0 else None
-        body = with_relay_stamp(raw, lambda: rt.stamp_send(ch), service)
+            if extra > 0:
+                late, service = (extra, None) if latency else (None, extra)
+
+        def stamp():
+            if late is None:
+                return rt.stamp_send(ch)
+            return rt.stamp_send(ch, rt.now + rt.table.lookahead(ch) + late)
+
+        body = with_relay_stamp(raw, stamp, service)
         headers = [(k, v) for k, v in start["headers"] if k != b"content-length"]
         headers.append((b"content-length", str(len(body)).encode()))
         await send({**start, "headers": headers})
