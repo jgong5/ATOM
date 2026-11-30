@@ -68,7 +68,10 @@
 #                  frozen into the run file's `fabric` entry with the
 #                  topology file COMPASS_TOPOLOGY names (refused if unset)
 #                  and the parameter file COMPASS_FABRIC_PARAMS names (default
-#                  networks/pit2-mi355x-fabric-b12.json)
+#                  networks/pit2-mi355x-fabric-b12.json);
+#                  COMPASS_STORE_OWNER_MODEL_FORCE=1 runs the Store term's LP
+#                  path even where the topology lets it move nothing (an
+#                  identity check on the CAL layout)
 #   COMPASS_ROUTER_QUEUE
 #                  run only, with a router LP: 1 makes the router a queue
 #                  (atom/compass/drive/router_queue.py), frozen into the run

@@ -82,6 +82,10 @@ STORE_ENV = "COMPASS_STORE_OWNER_MODEL"
 #: The deployment's topology file (`Topology`), and the parameter file, by
 #: default `PARAMS_FILE`.
 TOPOLOGY_ENV = "COMPASS_TOPOLOGY"
+#: An identity check: the Store owner model's LP path even where the topology
+#: lets it move nothing (one P on one owner off the P->D NICs, the CAL), so a
+#: run shows the posts, deferred lanes and answers keep its steps.
+STORE_FORCE_ENV = "COMPASS_STORE_OWNER_MODEL_FORCE"
 PARAMS_ENV = "COMPASS_FABRIC_PARAMS"
 PARAMS_FILE = Path(__file__).parents[1] / "networks" / "pit2-mi355x-fabric-b12.json"
 #: The file in the run's out_dir naming the endpoint LP fabric serves at.
@@ -1058,6 +1062,8 @@ def check_entry(run: dict) -> Entry | None:
             f"{STORE_ENV} is on and the topology places no Store owners"
         )
     engaged, why = top.store_engaged() if store else (False, "off")
+    if store and entry.get("store_force"):
+        engaged, why = True, f"forced ({STORE_FORCE_ENV}); the topology alone: {why}"
     if store and engaged:
         Model(
             top,
@@ -1092,12 +1098,15 @@ def build_entry(environ=None, run: dict | None = None) -> dict | None:
         raise FabricRefusal(f"{TOPOLOGY_ENV} {path}: {e}") from e
     _, doc = load_params(environ.get(PARAMS_ENV))
     Topology.from_mapping(topology)
-    return {
+    entry = {
         "nic_model": nic,
         "store_owner_model": store,
         "topology": topology,
         "params": doc,
     }
+    if store and switch_on(STORE_FORCE_ENV, environ):
+        entry["store_force"] = True
+    return entry
 
 
 def _instances(lps) -> tuple[list[str], list[str]]:
