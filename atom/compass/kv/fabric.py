@@ -108,8 +108,10 @@ LINK_CAPS = (
     "gpu_source",
 )
 #: A Store owner's get capacity never drops below this share of its TX, so a
-#: NIC that egress fills still moves its gets, slowly.
-OWNER_FLOOR = 0.02
+#: NIC that egress fills still moves its gets, slowly. It never binds on the
+#: bench's caps: writes leave a NIC at 34.2 GB/s at most, mixed_tx less that
+#: is 3.8 GB/s, about 9% of the owner's 42.6.
+OWNER_FLOOR = 0.01
 
 
 class FabricRefusal(ValueError):
