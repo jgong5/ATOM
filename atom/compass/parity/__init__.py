@@ -6,8 +6,9 @@ run builds. This records them where both runs can be read the same way, at the
 model runner's `forward`: one JSON line per call, built before the call runs,
 because a real forward rewrites some batch fields in place. Each line carries
 the batch as the `BatchView` a simulated runner prices it from (`rows`, `rung`,
-and above DP width 1 `moe_rows` and `moe_tokens`, with an MTP drafter `draft_moe_rows` too, `draft_bs` where its later passes pad, `draft_rows` where they run at its rows, `target_bs` where its target pads, on a split step `tbo_tokens`, and
-`group_needs_eager`, true, on a step an attention backend refuses a graph for); a
+and above DP width 1 `moe_rows` and `moe_tokens`, with an MTP drafter `draft_moe_rows` too, `draft_bs` where its later passes pad, `draft_rows` where they run at its rows, `target_bs` where its target pads, on a split step `tbo_tokens`,
+`group_needs_eager`, true, on a step an attention backend refuses a graph for,
+and `kda` for a model with KDA layers); a
 real runner settles that view from the `ForwardMode` its own forward settled,
 so recording adds no DP collective. Its line also carries `t_enter_ns` and `t_exit_ns`, the worker's
 monotonic clock around its forward, and is finished once the forward returns.
@@ -231,7 +232,8 @@ class StepRecord:
         (query tokens, context tokens, decode), `rung`, the graph width the
         step replays or None, and `moe_rows`, the rows the DP group's MoE
         gather carries, absent at DP width 1, and `draft_moe_rows`, `draft_bs`, `draft_rows`, `target_bs`, `moe_tokens` and `tbo_tokens`, each where the
-        view has it, and `group_needs_eager` where it is true. The view's mode is the one `forward` settled, stamped by
+        view has it, `group_needs_eager` where it is true, and `kda`, a KDA
+        model's state counts (`projection.kda_counts`). The view's mode is the one `forward` settled, stamped by
         `run_model` under `forward_mode`; without one it is `forward_mode`'s,
         which runs the DP collective itself. Each prefill window is added to its request's
         digest; the line holding a request's final chunk names it under
@@ -351,6 +353,8 @@ class StepRecord:
                 line[field] = getattr(view, field)
         if view.group_needs_eager:
             line["group_needs_eager"] = True
+        if view.kda is not None:
+            line["kda"] = view.kda
         self.pending.append((line, window))
         # A simulated step is priced, not timed, and nothing grades a
         # write-through record's time: their finished lines are written now.
@@ -510,12 +514,25 @@ def carry_response_ids() -> None:
     A sequence whose `kv_transfer_params` carry a `transfer_id`, a decode
     instance's request, also gets a line ``{response_id, remote_dp_rank,
     transfer_id}``, with each of `INSTANCE_FIELDS` the parameters hold, in
-    `TRANSFERS` of the record directory, which this replaces."""
+    `TRANSFERS` of the record directory, which this replaces. A process opens
+    that file at its first line and keeps it, each line flushed as written."""
     from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
 
     path = pathlib.Path(os.environ[ENV]) / TRANSFERS
     path.parent.mkdir(parents=True, exist_ok=True)
     path.unlink(missing_ok=True)
+    opened = {}  # pid: the file that process appends its lines to
+
+    def append(line: dict) -> None:
+        # A forked child opens its own file, never writing through its
+        # parent's buffer. Binary, whose buffer takes a lock where text's does
+        # not: a structured request calls `add_request` on its own thread.
+        pid = os.getpid()
+        if pid not in opened:
+            opened.setdefault(pid, path.open("ab"))
+        opened[pid].write(json.dumps(line).encode() + b"\n")
+        opened[pid].flush()
+
     for cls in (CoreManager, DisaggCoreManager):
 
         def add_request(self, seqs, add=cls.add_request):
@@ -533,8 +550,7 @@ def carry_response_ids() -> None:
                 for field in INSTANCE_FIELDS:
                     if params.get(field) is not None:
                         line[field] = params[field]
-                with path.open("a") as f:
-                    f.write(json.dumps(line) + "\n")
+                append(line)
             return add(self, seqs)
 
         cls.add_request = add_request

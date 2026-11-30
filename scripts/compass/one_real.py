@@ -35,10 +35,27 @@ per GPU over the requests both runs finished, and the seconds aiperf's agentic
 replay skipped in each run under its global system-idle cap (`window`): a
 short window's throughput is the tokens of the requests the client sent in it,
 and a run whose system went idle where the other's did not jumps its whole
-replay ahead.
+replay ahead. Last, per SIM, its prefix hits over the requests both ran beside
+REAL's (`hits`): which DP rank a follow-up lands on, and so whether it finds
+its conversation's prefix, is a draw of the schedule. With
+COMPASS_ONE_REAL_WARMUP_HITS=1 (`WARMUP_HITS_ENV`), then per SIM its prefix
+hits over the warmup requests both runs sent and the warmup's share of REAL's
+prompt tokens (`warmup_hits`): the GPU hit rate counts the warmup too. With
+COMPASS_ONE_REAL_THIRDS=1 (`THIRDS_ENV`), the table also holds each run's
+TTFT and TPOT p50 and p90 over the requests it sent in each third of its
+profiled send span and in the last two (`thirds`): a tail is set where the
+window opens on a transient, the warm-up or the client's idle-cap burst, and
+these rows say which part of the window holds a tail's error.
+COMPASS_ONE_REAL_TRANSIENT=W:FAST (`TRANSIENT_ENV`), last, per SIM its TTFT
+split at W seconds after the profiling phase's first send (`transient`): the
+share of the requests sent before W whose TTFT is under FAST seconds, their
+median TTFT, and the median TTFT of those sent from W on, each against REAL's:
+where a burst at W (the client's idle cap) queues every later request, TTFT
+p50 is a mixture of the two modes and moves with their weights.
 """
 
 import json
+import os
 import random
 import re
 import sys
@@ -93,6 +110,20 @@ def main(argv: list[str]) -> int:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     real, *sims = map(Path, argv)
+    switch = os.environ.get(WARMUP_HITS_ENV) or "0"
+    if switch not in ("0", "1"):
+        print(f"{WARMUP_HITS_ENV} is {switch!r}: 1 on, 0 or unset off", file=sys.stderr)
+        return 2
+    warmup = switch == "1"
+    split = os.environ.get(THIRDS_ENV) or "0"
+    if split not in ("0", "1"):
+        print(f"{THIRDS_ENV} is {split!r}: 1 on, 0 or unset off", file=sys.stderr)
+        return 2
+    try:
+        tsplit = transient_split(os.environ.get(TRANSIENT_ENV))
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
     given = arguments(real)
     for sim in sims:
         if arguments(sim) != given:
@@ -105,6 +136,9 @@ def main(argv: list[str]) -> int:
         return 1
     rows = {"real": run_metrics(real, False)}
     rows |= {sim.name: run_metrics(sim, True) for sim in sims}
+    if split == "1":
+        for name, run in (("real", real), *((sim.name, sim) for sim in sims)):
+            rows[name] |= thirds(run)
     names = list(rows["real"])
     print(
         f"{'metric':34}"
@@ -122,6 +156,14 @@ def main(argv: list[str]) -> int:
         print(paired(real, sim))
     for sim in sims:
         print(window(real, sim))
+    for sim in sims:
+        print(hits(real, sim))
+    if warmup:
+        for sim in sims:
+            print(warmup_hits(real, sim))
+    if tsplit:
+        for sim in sims:
+            print(transient(real, sim, *tsplit))
     print(json.dumps(rows))
     return 0
 
@@ -292,6 +334,228 @@ def compiled(real: Path) -> str | None:
         if path.is_file() and (built := step_labels.refusal(read_json(path))):
             return f"{side} is not graded: {built}"
     return None
+
+
+def _cached(run: Path) -> dict:
+    """Each profiled request of `run` by (conversation, turn): its input tokens
+    and those its engine served from the prefix cache (aiperf's
+    ``usage_prompt_cache_read_tokens``), None where its record states none."""
+    out = {}
+    for r in profiled(read_jsonl(run / RECORDS)):
+        m = r.get("metadata", {})
+        isl = _metric(r, "input_sequence_length", int)
+        if isl and "conversation_id" in m and "turn_index" in m:
+            out[m["conversation_id"], m["turn_index"]] = (
+                isl,
+                _metric(r, "usage_prompt_cache_read_tokens", int),
+            )
+    return out
+
+
+def hits(real: Path, sim: Path) -> str:
+    """`sim`'s prefix hits against `real`'s over the requests both ran: each
+    run's cached share of their input tokens and the change in their uncached
+    ones. The DP router places a request on the rank with the fewest in
+    flight, blind to where its conversation's prefix lives, so whether a
+    follow-up lands on its history is a draw of the schedule; where prefill
+    bounds the run, the draw moves throughput and the TTFT tail (#3720 c=256:
+    one rank prefilling while the other three wait held 72% of the time; over
+    26 simulated runs each point of hit rate moved throughput per GPU +1.7%
+    and p90 TTFT -2.8%, and the hit rates spread 1.0 point (sd) about a mean
+    1.2 points below the one real run's). A gap here beside `window`'s ~0%
+    over the same requests is that draw, not the law."""
+    a, b = _cached(real), _cached(sim)
+    both = [k for k in set(a) & set(b) if a[k][1] is not None and b[k][1] is not None]
+    if not both:
+        return f"{sim.name}: prefix hits: no request both ran states its cached tokens"
+    (ia, ca), (ib, cb) = (
+        (sum(x[k][0] for k in both), sum(x[k][1] for k in both)) for x in (a, b)
+    )
+    shift = f"{(ib - cb) / (ia - ca) - 1:+.1%}" if ia > ca else "-"
+    return (
+        f"{sim.name}: prefix hits over the {len(both)} requests both ran "
+        f"{cb / ib:.1%} against the real run's {ca / ia:.1%} "
+        f"({100 * (cb / ib - ca / ia):+.1f} pt), their uncached input tokens {shift}"
+    )
+
+
+#: Set to 1, `main` also prints each SIM's `warmup_hits`; unset or 0, nothing
+#: more (the output is unchanged); any other value is refused.
+WARMUP_HITS_ENV = "COMPASS_ONE_REAL_WARMUP_HITS"
+
+
+def _warmup_cached(run: Path) -> dict:
+    """`_cached` over `run`'s warmup records with no error: each by
+    (conversation, turn), its input tokens and its cached ones (None where its
+    record states none)."""
+    out = {}
+    for r in read_jsonl(run / RECORDS):
+        m = r.get("metadata", {})
+        if r.get("error") or m.get("benchmark_phase") != "warmup":
+            continue
+        isl = _metric(r, "input_sequence_length", int)
+        if isl and "conversation_id" in m and "turn_index" in m:
+            out[m["conversation_id"], m["turn_index"]] = (
+                isl,
+                _metric(r, "usage_prompt_cache_read_tokens", int),
+            )
+    return out
+
+
+def warmup_hits(real: Path, sim: Path) -> str:
+    """`sim`'s prefix hits over the warmup requests both runs sent against
+    `real`'s, and the warmup's share of `real`'s prompt tokens over its warmup
+    and profiled records. The GPU hit rate is the engines' counters from
+    before the warmup on (`validate.curves.metrics`), so where the warmup holds
+    most of the prompt tokens its hits, not the profiled requests', move the
+    rate: by about that share of their gap. #752 DEPA2 c=256: 2845 one-token
+    warmup prompts held 79% of the prompt tokens, each rank's queue writing
+    about its whole KV pool between a conversation's turns, so whether a
+    prefix survived was a draw of the order (warmup hits 15-35% over nine
+    simulated runs, 18% real, beside profiled ones of 31-36% and 35%)."""
+    a, b = _warmup_cached(real), _warmup_cached(sim)
+    both = [k for k in set(a) & set(b) if a[k][1] is not None and b[k][1] is not None]
+    if not both:
+        return (
+            f"{sim.name}: warmup prefix hits: no warmup request both ran states "
+            "its cached tokens"
+        )
+    (ia, ca), (ib, cb) = (
+        (sum(x[k][0] for k in both), sum(x[k][1] for k in both)) for x in (a, b)
+    )
+    warm = sum(isl for isl, _ in a.values())
+    share = warm / (warm + sum(isl for isl, _ in _cached(real).values()))
+    gap = 100 * (cb / ib - ca / ia)
+    return (
+        f"{sim.name}: warmup prefix hits over the {len(both)} warmup requests "
+        f"both ran {cb / ib:.1%} against the real run's {ca / ia:.1%} "
+        f"({gap:+.1f} pt); the warmup holds {share:.0%} of the real run's prompt "
+        f"tokens, so it moves the GPU hit rate by about {share * gap:+.1f} pt"
+    )
+
+
+#: Set to 1, `main` adds each run's `thirds` to its table and JSON; unset or 0,
+#: nothing more (the output is unchanged); any other value is refused.
+THIRDS_ENV = "COMPASS_ONE_REAL_THIRDS"
+#: The latencies `thirds` gives each part of a run's window, aiperf field and
+#: percentile, in ms.
+THIRD_LATENCIES = {
+    "TTFT p50 ms": ("time_to_first_token", 50),
+    "TTFT p90 ms": ("time_to_first_token", 90),
+    "TPOT p50 ms": ("inter_token_latency", 50),
+    "TPOT p90 ms": ("inter_token_latency", 90),
+}
+#: The parts `thirds` names, by the thirds of the send span each holds.
+PARTS = {"t1": (0,), "t2": (1,), "t3": (2,), "t23": (1, 2)}
+
+
+def thirds(run: Path) -> dict:
+    """`THIRD_LATENCIES` and the requests counted over the profiled records of
+    `run` sent in each of `PARTS`: a record's third is where its send
+    (``request_start_ns``) falls between the first and the last send. A
+    window opens on transients a tail is made of: #752 cell A v2 DPA4 c=8, the
+    first third's TPOT p90 5.27 ms real against 3.65-3.90 in three simulated
+    runs, the last two thirds' 4.29 against 3.98-4.19, where a few
+    100k-260k-token prefills chunk against the warm-up's decodes; at c=64 the
+    first third holds the client's 300 s idle-cap burst, TPOT p90 +12.1%
+    against -4.6% after it. A record with no send time is left out; with no
+    send at all, nothing is named."""
+    records = profiled(read_jsonl(run / RECORDS))
+    sent = [r.get("metadata", {}).get("request_start_ns") for r in records]
+    known = [int(s) for s in sent if s is not None]
+    if not known:
+        return {}
+    first, span = min(known), max(known) - min(known)
+    part = [
+        None if s is None else min(3 * (int(s) - first) // span, 2) if span else 0
+        for s in sent
+    ]
+    out = {}
+    for name, held in PARTS.items():
+        mine = [r for r, k in zip(records, part) if k in held]
+        out[f"requests {name}"] = len(mine)
+        for metric, (field, p) in THIRD_LATENCIES.items():
+            values = _positive(_metric(r, field) for r in mine)
+            out[f"{metric} {name}"] = percentile(values, p)
+    return out
+
+
+#: Set to W:FAST (seconds, both positive), `main` also prints each SIM's
+#: `transient` split at W with fast TTFT under FAST; unset or empty, nothing
+#: more (the output is unchanged); any other value is refused.
+TRANSIENT_ENV = "COMPASS_ONE_REAL_TRANSIENT"
+
+
+def transient_split(value: str | None) -> tuple[float, float] | None:
+    """`TRANSIENT_ENV`'s (W, FAST) in seconds, None when unset or empty;
+    ValueError for any other value than two positive numbers."""
+    if not value:
+        return None
+    try:
+        w, fast = (float(x) for x in value.split(":"))
+    except ValueError:
+        w = fast = -1.0
+    if not (0 < w < float("inf") and 0 < fast < float("inf")):
+        raise ValueError(
+            f"{TRANSIENT_ENV} is {value!r}: W:FAST, two positive numbers of seconds"
+        )
+    return w, fast
+
+
+def _sent_ttft(run: Path) -> list[tuple[int, float]]:
+    """Each profiled request of `run` stating its send and a positive TTFT:
+    (send ns, TTFT ms)."""
+    out = []
+    for r in profiled(read_jsonl(run / RECORDS)):
+        sent = r.get("metadata", {}).get("request_start_ns")
+        ttft = _metric(r, "time_to_first_token")
+        if sent is not None and ttft and ttft > 0:
+            out.append((int(sent), float(ttft)))
+    return out
+
+
+def _modes(run: Path, w: float, fast: float) -> dict | None:
+    """`run`'s TTFT split at `w` s after its first profiled send: the share
+    of the requests sent before it whose TTFT is under `fast` s, their median
+    TTFT and the median TTFT of those sent from `w` on (ms); None for a run
+    with no profiled request (any other has its first one before `w`)."""
+    got = _sent_ttft(run)
+    if not got:
+        return None
+    first = min(s for s, _ in got)
+    early = [t for s, t in got if s - first < w * 1e9]
+    late = [t for s, t in got if s - first >= w * 1e9]
+    quick = [t for t in early if t < fast * 1e3]
+    return {
+        "share": len(quick) / len(early),
+        "fast": percentile(quick, 50) if quick else None,
+        "late": percentile(late, 50) if late else None,
+        "early": len(early),
+    }
+
+
+def transient(real: Path, sim: Path, w: float, fast: float) -> str:
+    """`sim`'s TTFT modes against `real`'s (`_modes`): the requests sent in
+    the first `w` s of the profiling phase, their share under `fast` s and
+    the median TTFT of those, and the median TTFT of the requests sent from
+    `w` on. Where the client's idle cap releases a burst at `w` that queues
+    every later request, TTFT p50 sits between the two modes and moves with
+    their weights: #752 DEPA2 c=256, 0-300 s held 870 requests, 93% under
+    10 s in the real run; past 300 s each waited 500-680 s; one point of the
+    fast share moved p50 about 7.6%, and six simulated runs of each of two
+    laws put p50 at -18..+101% and -16..+55%, their fast share at -12..-1 pt,
+    while the late mode's median stayed within -1..+5% (seed sd about 2%)."""
+    a, b = _modes(real, w, fast), _modes(sim, w, fast)
+    if a is None or b is None:
+        return f"{sim.name}: transient at {w:g} s: a run holds no profiled request"
+    return (
+        f"{sim.name}: transient at {w:g} s: of the requests sent before it "
+        f"({b['early']} against the real run's {a['early']}), "
+        f"{b['share']:.1%} under {fast:g} s against {a['share']:.1%} "
+        f"({100 * (b['share'] - a['share']):+.1f} pt), their TTFT median "
+        f"{error(a['fast'], b['fast'])}; TTFT median of those sent from {w:g} s "
+        f"on {error(a['late'], b['late'])}"
+    )
 
 
 def stalled(real: Path) -> str:
