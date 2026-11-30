@@ -400,6 +400,7 @@ class StoreShell:
         terms = {name: entry[name] for name in store.TERMS}
         self._lanes = Lanes(rt, self._ranks, terms, ENTRY)
         self._getfab = None
+        self._copying: dict = {}  # job -> its copy on the Board, till answered
         self._fabric_setup(run, me, dp, terms)
         # `copy_contention.RUN_ENV` tracking loads: each rank's load lanes'
         # copies, handed to the engine's forwards (`_queue`).
@@ -703,6 +704,15 @@ class StoreShell:
                     else []
                 )
                 started = self._lanes.queue_load(k, req, end - first, lease, keys)
+                if self._board is not None:
+                    # F2': the load's bytes over its lane's start and priced
+                    # end, as `Lanes` gives them, stretched at the answer.
+                    nbytes = (end - first) * self._ranks[k]._chunk_bytes
+                    for job, start, _, _ in started:
+                        stop = self._lanes.priced_end(job, start)
+                        self._board.add("load", start, stop, nbytes, rank=k)
+                        if job is not None:
+                            self._copying[job] = ("load", start, stop, nbytes, k)
                 self._post_gets(started)
                 return
         start, stop = self._lanes.queue(k, kind, req, end - first, lease)
@@ -766,12 +776,16 @@ class StoreShell:
 
     def _take_fabric(self) -> None:
         """On the step loop: each window LP fabric answered so far holds its
-        load ``W - W_cf`` past its priced end, and the loads waiting on its
-        lane start."""
+        load ``W - W_cf`` past its priced end, and under F2' its copy on the
+        engine's `copy_contention.Board` to that end."""
         if self._getfab is None or threading.current_thread() is not self._rt.owner:
             return
         for _, (job, w, w_cf) in self._getfab.take():
             self._post_gets(self._lanes.resolve(job, w - w_cf))
+            copy = self._copying.pop(job, None)
+            if copy is not None:
+                _, start, stop, _, _ = copy
+                self._board.stretch(*copy, max(start, stop + w - w_cf))
 
     def _past_lease(self, req, k: int, start: float, deadline: float) -> None:
         """Refuse, by name, a load whose lane starts after its lease ran out:
@@ -902,6 +916,11 @@ class DeferredLanes:
         lanes[j] = [end, job]
         self._open[job] = (k, j, req, start, end, lease, order)
         return [(job, start, keys, lease)]
+
+    def priced_end(self, job, start: float) -> float:
+        """The priced end of `job`'s load, still unanswered; `start` for a
+        load of no chunk (job None)."""
+        return start if job is None else self._open[job][4]
 
     def resolve(self, job, extra: float) -> list:
         """LP fabric answered `job`'s window with `extra` seconds: the load

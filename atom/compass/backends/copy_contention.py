@@ -194,6 +194,24 @@ class Board:
         self._copies = [c for c in self._copies if max(c[3], c[2] + TICK_S) > now]
         return tuple(self._copies)
 
+    def stretch(
+        self, kind: str, start: float, end: float, nbytes: float, rank, new_end: float
+    ) -> None:
+        """A copy `add` took over ``[start, end]`` ends at `new_end` instead:
+        a Store load whose window LP fabric answered with an extra
+        (`kv.mooncake_store.DeferredLanes`). Forwards dispatched from now on
+        spread its bytes over the new interval; one a snapshot already
+        dropped as ended comes back while the new end is ahead."""
+        if kind not in self.tracked or not nbytes > 0 or new_end == end:
+            return
+        old = (kind, rank, float(start), float(end), float(nbytes))
+        new = old[:3] + (float(new_end), old[4])
+        try:
+            self._copies[self._copies.index(old)] = new
+        except ValueError:
+            if new_end > end:
+                self._copies.append(new)
+
 
 _BOARD: Board | None = None
 

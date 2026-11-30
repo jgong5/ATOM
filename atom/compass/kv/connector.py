@@ -341,6 +341,13 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             )
             self._awaiting = {}  # post key -> (request, what its due adds)
         elif entry.nic_model:
+            if self._board is not None:
+                raise fabric.FabricRefusal(
+                    "COMPASS_COPY_CONTENTION tracks writes on a rank pair's link, "
+                    "each write's interval fixed as it arrives; under the NIC model "
+                    "a write's last byte moves with every write it shares a NIC, "
+                    "engine or GPU with, known only once LP fabric has moved them"
+                )
             self._fabric_mode = "local"
             model = fabric.Model(
                 entry.topology, entry.params, self._transfer[0].bandwidth_bytes_per_s

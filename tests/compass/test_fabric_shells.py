@@ -227,3 +227,68 @@ def test_the_store_model_alone_keeps_decode_s_links_and_posts_their_bytes():
 
 def test_off_the_connector_has_no_fabric_mode():
     assert SimulatedKVConnectorScheduler._fabric_mode is None
+
+
+# -- F2' copy contention under the Store owner model ---------------------------
+
+
+def _store_shell(monkeypatch, board):
+    import threading
+
+    from atom.compass.kv.mooncake_store import StoreShell
+    from atom.kv_transfer.offload.mooncake_store import keys as store_keys
+
+    monkeypatch.setattr(
+        store_keys,
+        "chunk_keys",
+        lambda ns, k, w, h, a, b: [f"c{i}" for i in range(a, b)],
+    )
+    rt = Clock()
+    rt.owner = threading.current_thread()
+    sh = StoreShell.__new__(StoreShell)
+    sh._rt, sh._me, sh._dp, sh._owners, sh._get_s = rt, "engine-P", 0, 1, 1e-4
+    sh._namespace, sh._world, sh._leases, sh._copying = "ns", 1, {}, {}
+    sh._ranks = [SimpleNamespace(_chunk_bytes=1000, load_workers=2, save_workers=1)]
+    sh._lanes = DeferredLanes(rt, sh._ranks, TERMS, "mooncake_store")
+    sh._getfab, sh._board = FakeClient(), board
+    sh._chunks = lambda kind, req: (0, req.n)
+    return rt, sh
+
+
+def test_f2p_sees_each_load_at_its_lanes_interval_then_its_answered_end(monkeypatch):
+    """F2' (COMPASS_COPY_CONTENTION=load) under COMPASS_STORE_OWNER_MODEL: the
+    load joins the Board as it is queued, over Lanes' start and priced end, so
+    the forward its own step dispatches pays for it; its answer stretches it
+    to the answered end, and an extra of 0 leaves the Board as Lanes left it."""
+    from atom.compass.backends.copy_contention import Board
+
+    board = Board(("load",))
+    _, sh = _store_shell(monkeypatch, board)
+    sh._queue(0, "load", SimpleNamespace(req_id="a", n=10, chunk_hashes=b""))
+    sh._queue(0, "load", SimpleNamespace(req_id="b", n=4, chunk_hashes=b""))
+    priced_a, priced_b = 0.003 + 0.0035, 0.003 + 0.0014
+    assert board.snapshot(0.0) == (
+        ("load", 0, 0.0, priced_a, 10_000.0),
+        ("load", 0, 0.0, priced_b, 4_000.0),
+    )
+    (_, (_, (ja, *_))), (_, (_, (jb, *_))) = sh._getfab.sent
+    sh._getfab.answers = [(1e-3, (ja, 0.0025, 0.0005)), (1e-3, (jb, 0.0, 0.0))]
+    sh._take_fabric()
+    assert board.snapshot(0.0) == (
+        ("load", 0, 0.0, priced_a + 0.002, 10_000.0),
+        ("load", 0, 0.0, priced_b, 4_000.0),
+    )
+
+
+def test_a_load_the_board_dropped_as_ended_comes_back_for_its_extra():
+    from atom.compass.backends.copy_contention import Board
+
+    board = Board(("load",))
+    board.add("load", 0.0, 1.0, 100.0, rank=0)
+    assert board.snapshot(1.5) == ()
+    board.stretch("load", 0.0, 1.0, 100.0, 0, 2.0)
+    assert board.snapshot(1.5) == (("load", 0, 0.0, 2.0, 100.0),)
+    board.stretch("load", 0.0, 2.0, 100.0, 0, 1.2)  # a shorter end moves it back
+    assert board.snapshot(1.5) == ()
+    board.stretch("write", 0.0, 1.0, 100.0, None, 3.0)  # an untracked kind: nothing
+    assert board.snapshot(0.0) == ()
