@@ -1953,11 +1953,15 @@ class HttpChannel:
         self.intake_end = loop.time()
 
     def _take_pool(self, loop: "CompassEventLoop") -> None:
-        """``COMPASS_ROUTER_POOL=1``: as the loop hands requests over, give each
-        released request whose body is read (a cancel, which the traffic LP
-        posts to this instance directly, takes none) its connection from the
-        router's pool, after every release up to its arrival, in LP order
-        (`RouterPool.apply`); stamp each mark. Charges nothing."""
+        """``COMPASS_ROUTER_POOL=1``: as the loop hands requests over, once
+        every released request's body is read, give each (a cancel, which the
+        traffic LP posts to this instance directly, takes none) its connection
+        from the router's pool, after every release up to its arrival, in LP
+        order (`RouterPool.apply`); stamp each mark. Charges nothing. One
+        released request still being read holds the others back, as
+        `CompassEventLoop.hand_over` wakes them together: the releases applied
+        before each request are then those up to its arrival, never one that
+        came later and went first because its body came late on the wall."""
         from atom.compass.run import stamp_router_conn
 
         rt = loop.rt
@@ -1965,8 +1969,10 @@ class HttpChannel:
             ready = [
                 (key, arrival, reading)
                 for key, (arrival, reading) in self.pool_takes.items()
-                if rt.is_released(*key) and reading.done()
+                if rt.is_released(*key)
             ]
+        if any(not reading.done() for _, _, reading in ready):
+            return
         takes = []
         for key, arrival, reading in ready:
             del self.pool_takes[key]

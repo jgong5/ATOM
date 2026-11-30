@@ -164,3 +164,24 @@ def test_the_channel_applies_releases_up_to_each_arrival_first():
     loop.close()
     assert ch.pool_marks == {("c:http", 8): (False, 0), ("c:http", 9): (True, 1)}
     assert ch.pool_gives == []
+
+
+def test_the_channel_marks_none_until_every_released_request_is_read():
+    # Requests 1 and 2 arrive at 1.0; 2's body is still coming on the wall when
+    # the loop first looks, and connection 1 is read back at 1.2 meanwhile.
+    # Neither is marked until both are read, so 2 never takes connection 1,
+    # which went idle after its arrival: one batch, in LP order, as if 2's body
+    # had come at once.
+    pool = RouterPool()
+    pool.take(0.0), pool.take(0.0)  # connections 0 and 1
+    pool.give(0, 0.5)  # 0 idle since 0.5; 1 busy until 1.2
+    ch, fake, loop = _channel_with(pool, [(1, 1.0, b"{}")], gives=[(1.2, 0, 1)])
+    late = loop.create_future()
+    ch.pool_takes["c:http", 2] = (1.0, late)
+    ch._take_pool(fake)
+    assert ch.pool_marks == {} and len(ch.pool_takes) == 2
+    late.set_result([{"type": "http.request", "body": b"{}", "more_body": False}])
+    ch._take_pool(fake)
+    loop.close()
+    assert ch.pool_marks == {("c:http", 1): (False, 0), ("c:http", 2): (True, 2)}
+    assert ch.pool_takes == {} and ch.pool_gives == []
