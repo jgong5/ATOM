@@ -37,7 +37,10 @@ The law states the records' `engine_config`, read from the `.engine.json`
 beside each (`engine_config`) or from `--engine FILE` in their place, a record's
 over the compilation level its run.json names (`recorded_level`), and a run
 under another engine config refuses it, records whose ladders are prefixes of
-the longest read at it (`step_grid_plan.pooled`). At its `data_parallel_size` N above 1
+the longest read at it (`step_grid_plan.pooled`). Records at a decode
+context-parallel width state it there (`run.step_grid.keyed`), so their law is
+keyed by it and a run at another width refuses it; records stating a prefill
+context-parallel width refuse. At its `data_parallel_size` N above 1
 (EP off) the records come in runs of
 N, each run's `dp0.jsonl` to `dp<N-1>.jsonl`. A step is its ranks' lines
 joined on step index, labelled with the smallest rank label (the others wait
@@ -99,7 +102,8 @@ and the host key's `engine` is the law's `engine_config`; the host key's
 ``fit_src`` is the laws' own digest (`fit_src`), as `compass fit host` keys
 them. A segment outside `HOST_SEGMENTS` is
 fitted for a kind whose samples carry it: `W_inputs` and `L_mtp`, on an MTP
-record, and `W_recv`, on a later pipeline stage's. A forward whose `W_launch` its kind's
+record, and `W_recv`, on a later pipeline stage's. Any segment whose every
+label is 0 fits a zero law (`_zero_law`). A forward whose `W_launch` its kind's
 solve drops above the law paid a first-use JIT compile (`_jit`): it and the
 forward after it, whose period takes up the stall, are left out of every host
 law; the report lists the JIT forwards per run under `jit_steps`. A `W_launch`
@@ -131,10 +135,11 @@ The same solver fits the host entry's ``tokenizer`` term on a recorded
 server's tokenizer calls (`fit_tokenizer`), and its ``http_intake`` term on its
 HTTP intake stamps (`fit_intake`): ``per_byte_s`` and ``idle_s`` on the lone
 requests, ``fixed_s`` from the bursts or else ``idle_s``, and ``bytes`` over every
-request's body. On a prefill-decode deployment's two sides' stamps it fits the
-prefill host entry's ``relay`` term (`fit_relay`): what carrying a prefill's
-response through the router to decode's app call costs per request and per
-byte. On a streaming server's stamps it fits the ``http_stream`` term
+request's body; given spans to read them in, ``fixed_s`` from the loop's busy
+periods there instead (`_busy`). On a prefill-decode deployment's two sides'
+stamps it fits the prefill host entry's ``relay`` term (`fit_relay`): what
+carrying a prefill's response through the router to decode's app call costs per
+request and per byte. On a streaming server's stamps it fits the ``http_stream`` term
 (`fit_stream`): its API loop's CPU per SSE event its streamed responses send,
 from the loop thread's CPU clock over windows of the record.
 
@@ -181,6 +186,13 @@ output prefill's fits the draft law's prefill vector in place of its draft
 label, which, all after `forward_done_event`, fits the `propose` vector, and
 sets the draft law's `output_prefill_kv`. The target's vectors fit the device
 label less the draft-KV label.
+Under `SHORT_PROPOSE_ENV` set to a token count, at `data_parallel_size` 1
+without a serial drafter, an output prefill of fewer prefill tokens fits the
+draft law's `short_propose` vector, with that count as its `below`, in place of
+`propose`, which the rest fit (`_pass_samples`): a drafter whose propose pass
+runs over the chunk's tokens (Qwen3.8-Flash-Next's MTP: 3.8 ms p50 under 2,048
+tokens, 20.4 ms at 16k) otherwise fits one constant near the long passes' and
+drops the short ones as outliers. Either side without samples fits as unset.
 On an MTP record both prefill vectors, the target's and the draft's, add
 `seqs` and `out` (`StepLinearLaw`).
 Records whose decodes time an EAGLE3 drafter's passes (`passes_s`) fit the
@@ -219,11 +231,46 @@ reads a block drafter's), its decode rungs adopt one by the same rule, as a
 drafter's routed experts run on its group's rows in the arm's layout, as the
 target's do.
 
+Opt-in columns and rules (`env_options`, each off unless asked for, so a fit
+without them writes the law it wrote before them), each column counted by the
+`step_linear` function the backend prices it with: `row_padding` adds the decode
+column of that name to every rung (`ROW_PADDING_ENV`); `gather_rows` and
+`moe_imbalance` add the prefill columns of those names above `dp` 1, the vector
+stating `ranks` and `moe_imbalance`'s `min_spread`, `gather_rows` ``pad`` the
+column `gather_pad_rows` in its place, the gather's pad rows alone, and
+`uneven_rows` the prefill column of that name at its `min_spread`
+(`GATHER_ROWS_ENV` at ``1`` or ``pad``,
+`MOE_IMBALANCE_ENV`, `UNEVEN_ROWS_ENV`, `MOE_MIN_SPREAD_ENV`); `graph_tokens` and
+`graph_query_cached` add those prefill columns (`GRAPH_COLUMNS`) after
+`padding`, at any `dp`, to records stating their prefill buckets
+(`GRAPH_TOKENS_ENV`, `GRAPH_QUERY_CACHED_ENV`); `moe_select` ``insample`` makes each
+target decode rung adopt the MoE column its fit on all its steps prices nearest
+(`_moe_column`, `MOE_SELECT_ENV`), and ``fallback`` only each rung its records
+cannot hold out, which adopts none under the default rule; `moe_both` adds to
+the forms each target decode rung picks among the one carrying both
+`MOE_COLUMNS`, `MOE_BOTH` (`_moe_column`, `MOE_BOTH_ENV`); `moe_folds`
+``covered`` makes a decode rung of several records, the draft law's too, hold
+out each record's group compositions and grade each form only on the held-out
+steps inside the hull of the others' steps, adopting by in-sample MAD where
+none is (`_moe_column`, `MOE_FOLDS_ENV`); `peer_tokens` adds that decode column, after
+the MoE column, to the rungs it names or, as ``saturated``, to each rung whose
+adopted `moe_experts` column its median step holds at `SATURATED` of the
+experts (`_peer_rung`, `PEER_TOKENS_ENV`); `draft_peer_tokens` adds it to the
+draft law's decode rungs above `dp` 1, every one as ``all``
+(`DRAFT_PEER_TOKENS_ENV`): a draft's MoE runs on its group's rows too. The draft
+law takes none of the others but `moe_folds`. The `shared` form, whose one decode solve shares
+the base columns over rungs, refuses `row_padding` and `peer_tokens`. A vector carrying one of these columns states,
+under `fit.vif`, each one's variance inflation factor over the rows it was
+fitted on (`_vif`), how far the other columns already hold it.
+
 Outside `shared`, a decode rung may adopt a `rowmod(k)` column (`StepLinearLaw`),
 read from its rows in scheduled order, by the rule `_rowmod` states; the
 vector then names `k` and records, under `fit.rowmod`, the MAD without the
 column, the mean MAD with each step's rows shuffled, and per held-out record
-the p50 error without and with it.
+the p50 error without and with it. `rowmod_vif` (`ROWMOD_VIF_ENV`) also gates
+each `k` on the column's variance inflation factor over the steps its fit
+keeps, at most `ROWMOD_VIF`; the vector then states under `fit.rowmod_vif`
+the factor at each `k` read, adopted or not.
 
 With two or more runs it also prints, per form, the error on each run of a
 law fitted on the others, warm steps left out: per kind and rung, or prefill
@@ -251,6 +298,7 @@ import hashlib
 import itertools
 import json
 import math
+import os
 import re
 import shlex
 import sys
@@ -274,24 +322,40 @@ from atom.compass.backends.step_linear import (
     DECODE,
     EAGER,
     EAGER_DUMMY,
+    GATHER_COLUMNS,
+    GRAPH_COLUMNS,
     HISTORY,
+    KDA,
+    KDA_CHUNK,
     MOE_COLUMNS,
+    PEER_SHARE,
     PREFILL,
     PROPOSE,
+    SPREAD_COLUMNS,
     cached_seqs,
     cold_peer_rows,
     dummy_view,
     eager_dummy,
+    gather_column,
+    graph_columns,
     hull_axes,
+    kda_columns,
     moe_column,
     moe_tokens,
+    peer_share,
+    peer_tokens,
+    row_padding,
     rowmod,
     serial_passes,
     token_padding,
 )
 
 FORMS = ("base", "history", "shared", "cached_seqs")
+#: The context-parallel widths a record's engine file states above one (`parity`).
 CONTEXT_PARALLEL = ("prefill_context_parallel_size", "decode_context_parallel_size")
+#: Those a law cannot price at: the decode width is keyed in the law's engine
+#: config (`run.step_grid.keyed`), so a run at another width refuses it there.
+UNKEYED_CONTEXT_PARALLEL = ("prefill_context_parallel_size",)
 MAD_K = 3.5
 #: A relative residual this small is never an outlier, however tight the rest.
 MAD_FLOOR = 0.01
@@ -317,6 +381,10 @@ ROWMOD_CELL_STEPS = 100
 ROWMOD_GAIN = 0.1
 #: Seeded shuffles of each step's rows whose mean MAD the `rowmod` column must not beat.
 ROWMOD_SHUFFLES = 8
+#: The MoE-token bands, quantiles of a decode rung's real MoE tokens, a record
+#: held out of the rung is graded on, a p50 each, when the rung picks its MoE
+#: column (`_moe_column`).
+MOE_BANDS = 4
 #: The free features up to which `_hull` is qhull's exact hull; past them it
 #: is the intersection of each pair's 2-D hull, whose facets the pairs' edges
 #: bound (#3720: real_pw_c128's prefill points, 8 features, hulled exactly to
@@ -347,6 +415,67 @@ TOKENIZER_FEATURES = ("fixed", "tokens", "chars")
 #: What a forward that admits requests spends once, per prompt token past the
 #: prefix-cache hit and per token within it (`step_labels.admit_x`).
 ADMIT_FEATURES = ("admits", "uncached", "cached")
+#: The host segments that take a queue column (opt-in; unset: none),
+#: ``Q0:kind.segment,...`` (e.g. ``16:prefill.E,prefill.W_pre``), groups with
+#: their own Q0 joined by ``;`` (``16:prefill.E;64:prefill.E_out``): each
+#: listed segment's law gains ``queue_sat<Q0>`` (`step_labels.QUEUE_COLUMN`),
+#: what each request in the engine's queue adds, up to Q0 of them
+#: (`step_labels.queue_depths` from the records' intake stamps, over every DP
+#: rank; a run's `step_labels.QueueDepth` under ``COMPASS_HOST_QUEUE=1``), a host
+#: cost that grows with the queue (#734's cell B P on hi: prefill E 1.3 ms mean
+#: at a queue of 0-1, 17.6 ms at 16-63), which a law without it prices at its
+#: mean at every load.
+HOST_QUEUE_ENV = "COMPASS_FIT_HOST_QUEUE"
+#: The host segments fitted with every run weighing the same (opt-in; unset:
+#: none), ``kind.segment,...``: each listed segment's forwards are weighted so
+#: that each run's (record's) rows weigh the same in all, in place of each
+#: forward the same, whose fit follows the record with the most forwards
+#: (#734's cell B P: hi 7495 prefill forwards against cal's 3020, hi's load
+#: at a given engine queue heavier than cal's). The launch columns are chosen
+#: as before, unweighted.
+HOST_EQUAL_RUNS_ENV = "COMPASS_FIT_HOST_EQUAL_RUNS"
+
+
+def host_equal_runs() -> frozenset:
+    """`HOST_EQUAL_RUNS_ENV`'s ``kind.segment`` names; empty unset. Raises on a
+    name that is not ``kind.segment``."""
+    value = os.environ.get(HOST_EQUAL_RUNS_ENV, "")
+    names = frozenset(x for x in value.split(",") if x)
+    if bad := [x for x in sorted(names) if x.count(".") != 1]:
+        raise ValueError(f"{HOST_EQUAL_RUNS_ENV}={value}: {bad} is not kind.segment")
+    return names
+
+
+def equal_run_weights(runs) -> np.ndarray:
+    """Per row of `runs` (each row's run), its weight: each run's rows weigh
+    the same in all, the weights averaging 1."""
+    names, index, counts = np.unique(
+        [repr(r) for r in runs], return_inverse=True, return_counts=True
+    )
+    return len(index) / (len(names) * counts[index])
+
+
+def host_queue_spec() -> dict[str, int] | None:
+    """`HOST_QUEUE_ENV`'s segments, each to its Q0; None unset. Raises when
+    malformed or when a segment is listed twice."""
+    value = os.environ.get(HOST_QUEUE_ENV, "")
+    if not value:
+        return None
+    out = {}
+    for group in value.split(";"):
+        q0, _, segments = group.partition(":")
+        segments = [x for x in segments.split(",") if x]
+        if not q0.isdigit() or int(q0) < 1 or not segments:
+            raise ValueError(
+                f"{HOST_QUEUE_ENV}={value} is not Q0:kind.segment,...[;...]"
+            )
+        for x in segments:
+            if x in out:
+                raise ValueError(f"{HOST_QUEUE_ENV}={value} lists {x} twice")
+            out[x] = int(q0)
+    return out
+
+
 #: The figures `validate.cost` grades a kind by that a held-out run's are written
 #: under: the steps graded, the error on their totals, the step that contributes
 #: most to it and the error holding that step out, and the median per step.
@@ -358,6 +487,87 @@ NO_BUCKETS = "no record states prefill buckets, so the prefill vector adds no pa
 #: stated here, as this package imports nothing from the engine.
 LEVEL = "level"
 DEFAULT_LEVEL = 3
+#: The switches of the opt-in columns (`env_options`), each on at ``1``, off at
+#: ``0`` or unset, and refused at any other value (`_switch`): decode
+#: `row_padding`, prefill `gather_rows`, `moe_imbalance` and `uneven_rows`;
+#: `GATHER_ROWS_ENV` also takes ``pad``, `gather_pad_rows` in place of
+#: `gather_rows`.
+ROW_PADDING_ENV = "COMPASS_FIT_ROW_PADDING"
+GATHER_ROWS_ENV = "COMPASS_FIT_GATHER_ROWS"
+MOE_IMBALANCE_ENV = "COMPASS_FIT_MOE_IMBALANCE"
+UNEVEN_ROWS_ENV = "COMPASS_FIT_UNEVEN_ROWS"
+#: Prefill `tail_peers` (`step_linear.tail_peers`): a rank's real-row peers at a
+#: step its group runs a finishing prompt's tail at.
+TAIL_PEERS_ENV = "COMPASS_FIT_TAIL_PEERS"
+#: Prefill `seqs` counted up to `H` sequences a rank and `seqs_over` past them,
+#: each its own coefficient (`StepLinearLaw`'s `seqs_hinge`): a positive integer
+#: `H`, unset or 0 off. A rank's many short prompts cost less each than its
+#: few long ones; one column over both prices a burst of short ones high.
+SEQS_HINGE_ENV = "COMPASS_FIT_PREFILL_SEQS_HINGE"
+#: The target prefill vector fitted under the runner's phase-wise group rule
+#: (`COMPASS_PREFILL_PHASE_MAX`, `runner.overrides.history_phase_wait`): a
+#: positive blend `k`, unset or 0 off. A step then costs the max over its ranks
+#: of each rank's price plus `k` x (the group's largest `PHASE_COLUMNS` seconds
+#: less the rank's own), as the runner charges it (`_fit_form`'s `phase`).
+PREFILL_PHASE_MAX_ENV = "COMPASS_FIT_PREFILL_PHASE_MAX"
+#: The prefill columns of a rank's attention over its rows' cached history,
+#: the runner's `HISTORY_TERMS`.
+PHASE_COLUMNS = ("query_cached", "history", "query_square")
+#: Prefill `GRAPH_COLUMNS`: `tokens` and `query_cached` on a step replaying a
+#: prefill token graph.
+GRAPH_TOKENS_ENV = "COMPASS_FIT_GRAPH_TOKENS"
+GRAPH_QUERY_CACHED_ENV = "COMPASS_FIT_GRAPH_QUERY_CACHED"
+#: `moe_imbalance`'s and `uneven_rows`' `min_spread`, `MOE_MIN_SPREAD` when unset.
+MOE_MIN_SPREAD_ENV = "COMPASS_FIT_MOE_MIN_SPREAD"
+MOE_MIN_SPREAD = 0.2
+#: How a decode rung picks its MoE column (`_moe_column`), one of `MOE_SELECTS`,
+#: the first when unset.
+MOE_SELECT_ENV = "COMPASS_FIT_MOE_SELECT"
+MOE_SELECTS = ("held_out", "insample", "fallback")
+#: Whether a target decode rung may also pick the form carrying both
+#: `MOE_COLUMNS`, named `MOE_BOTH` (`_moe_column`): ``1`` on.
+MOE_BOTH_ENV = "COMPASS_FIT_MOE_BOTH"
+MOE_BOTH = "moe_tokens+moe_experts"
+#: The largest variance inflation factor `MOE_BOTH`'s two columns may take over
+#: a rung's fitted steps for the rung to pick among it: a calibration design's
+#: acceptance bound (`calib.deploy`'s default). Past it, at a rung whose steps
+#: all reach nearly every expert, `moe_experts` is the intercept again.
+MOE_BOTH_VIF = 10.0
+#: Whether a decode rung's `rowmod` choice (`_rowmod`) is also gated on the
+#: column's variance inflation factor, `ROWMOD_VIF`: ``1`` on.
+ROWMOD_VIF_ENV = "COMPASS_FIT_ROWMOD_VIF"
+#: The largest variance inflation factor `rowmod` may take over the steps its
+#: fit keeps for a rung to adopt it under `ROWMOD_VIF_ENV`, `MOE_BOTH`'s bound.
+#: Past it the other columns already hold the column, and the MAD it cuts is
+#: theirs to cut (#752 cell A v2, its calibration record and addendum fitted
+#: together: rung 32 adopted `rowmod(16)` at VIF 57, `graph_padding` then 49,
+#: for a 24% MAD cut that moved neither record's held-out p50 by 0.05 points).
+ROWMOD_VIF = MOE_BOTH_VIF
+#: How a decode rung of several records holds them out to pick its MoE column
+#: (`_moe_column`), one of `MOE_FOLDS`, the first when unset: each record
+#: whole, or each record's group compositions, graded only on the steps the
+#: other cells' steps cover (`_covered`).
+MOE_FOLDS_ENV = "COMPASS_FIT_MOE_FOLDS"
+MOE_FOLDS = ("record", "covered")
+#: The quantities over whose convex hull the other cells' steps must hold a
+#: held-out step for a MoE form's fold fit to grade it (`_covered`).
+COVER_AXES = ("context", "moe_tokens", "group_dummies")
+#: The decode rungs that add `peer_tokens` (`_peer_rung`): ``1`` for each
+#: rung whose `moe_experts` column is `SATURATED`, else the rungs, comma separated.
+PEER_TOKENS_ENV = "COMPASS_FIT_PEER_TOKENS"
+#: The draft law's decode rungs that add `peer_tokens` above `dp` 1: ``1`` for
+#: every rung, else the rungs, comma separated.
+DRAFT_PEER_TOKENS_ENV = "COMPASS_FIT_DRAFT_PEER_TOKENS"
+#: The prefill token count under which an output prefill's propose pass fits
+#: the draft law's `short_propose` vector (`_pass_samples`): a positive integer,
+#: unset or ``0`` off, any other value refused.
+SHORT_PROPOSE_ENV = "COMPASS_FIT_SHORT_PROPOSE_BELOW"
+#: The share of the routed experts past which a rung's median step's
+#: `moe_experts` count is saturated: past it the column barely moves with the
+#: group's tokens.
+SATURATED = 0.9
+#: The opt-in columns whose variance inflation factor a vector states (`_vif`).
+OPT_IN = ("row_padding", "peer_tokens", *GATHER_COLUMNS, *GRAPH_COLUMNS)
 
 
 def _rung_key(rung: int | None) -> str:
@@ -374,10 +584,15 @@ def _prefill_counts(
     buckets,
     eager,
     cold: bool = False,
+    share: bool = False,
+    kda: bool = False,
+    cols=None,
 ) -> tuple:
     """The prefill vector's features of `view`'s step, `where` naming it in a
     refusal, as `_features` states them; under `eager` its `EAGER_DUMMY`,
-    under `cold` its `cold_peer_rows`."""
+    under `cold` its `cold_peer_rows`, the `GATHER_COLUMNS` `cols` turns on
+    (`_gathered`), under `share` its `PEER_SHARE`, under `kda` its `KDA`
+    columns, and the `GRAPH_COLUMNS` `cols` holds."""
     r = view.prefill
     counts = (1, sum_tokens(r), sum_query_square(r), sum_query_cached(r))
     if form == "history":
@@ -400,9 +615,30 @@ def _prefill_counts(
                     "are priced by"
                 )
             counts += (peers,)
+        for feature in _gathered(cols):
+            got = gather_column(feature, view, buckets, dp, _min_spread(cols))
+            if got is None:
+                raise ValueError(
+                    f"{where} has no group_max_tokens, which its {feature} is "
+                    "counted from"
+                )
+            counts += (got,)
     if out:
         output = bool(view.produces_output)
-        counts += (len(r) if output else 0, int(output))
+        seqs = len(r) if output else 0
+        if hinge := cols and cols.get("seqs_hinge"):
+            counts += (min(seqs, hinge), max(seqs - hinge, 0), int(output))
+        else:
+            counts += (seqs, int(output))
+    if share:
+        counts += peer_share(view)
+    if kda:
+        if (columns := kda_columns(view)) is None:
+            raise ValueError(
+                f"{where} states no kda counts, which a KDA model's law prices "
+                "prefill from; its record predates them"
+            )
+        counts += columns
     if buckets:
         if (padding := token_padding(view, buckets)) is None:
             raise ValueError(
@@ -410,6 +646,9 @@ def _prefill_counts(
                 "graph's bucket holds"
             )
         counts += (padding,)
+    if graph := [f for f in GRAPH_COLUMNS if cols and cols.get(f)]:
+        got = dict(zip(GRAPH_COLUMNS, graph_columns(view, buckets)))
+        counts += tuple(got[f] for f in graph)
     if eager:
         if (got := eager_dummy(view, buckets)) is None:
             raise ValueError(
@@ -433,6 +672,262 @@ def _cold(options) -> bool:
             "to its MoE gather, and these records run one rank"
         )
     return True
+
+
+def _share(options) -> bool:
+    """Whether the prefill vector adds `PEER_SHARE`: as `options`'
+    `peer_share` states, False by default. Its columns mark a rank whose
+    data-parallel peers run real rows, so `dp` 1 refuses them."""
+    if not (options or {}).get("peer_share"):
+        return False
+    if _options(options)[1] == 1:
+        raise ValueError(
+            "peer_small and peer_large mark a prefill beside a data-parallel "
+            "peer's real rows, and these records run one rank"
+        )
+    return True
+
+
+def _keep_peer_tail(options) -> bool:
+    """Whether the prefill vector's solve keeps the slower steps a
+    `PEER_SHARE` column marks (`_fit_form`'s `protect`): as `options`'
+    `keep_peer_tail` states, False by default; without `peer_share` there
+    is no such column, which refuses it."""
+    if not (options or {}).get("keep_peer_tail"):
+        return False
+    if not _share(options):
+        raise ValueError(
+            "keep_peer_tail keeps the steps a peer_small or peer_large column "
+            "marks, and the fit adds neither without peer_share"
+        )
+    return True
+
+
+def _kda(options) -> bool:
+    """Whether the prefill vector adds `KDA`'s columns: as `options`' `kda`
+    states, False by default; `compass fit steps --model` sets it for a model
+    with KDA layers (`step_linear.kda_layers`). A fitted prefill step whose
+    view states no `kda` counts refuses (`_prefill_counts`)."""
+    return bool((options or {}).get("kda"))
+
+
+def _min_spread(cols) -> float | None:
+    """The `min_spread` `cols`' `moe_imbalance` and `uneven_rows` share
+    (`_columns` refuses two), or None with neither."""
+    spread = [cols[f] for f in SPREAD_COLUMNS if cols and cols[f] is not None]
+    return spread[0] if spread else None
+
+
+def _columns(options, draft: bool = False) -> dict:
+    """The opt-in columns `options` asks a law's vectors to add (`env_options`):
+    `row_padding` on decode, True or False, and on prefill `gather_rows` and
+    `gather_pad_rows`, True or None (the `gather_rows` option True, or
+    ``pad`` for `gather_pad_rows`), `moe_imbalance` and `uneven_rows`, their
+    one `min_spread` or None, and `GRAPH_COLUMNS`, True or False; none on a
+    draft law. Each gather column prices a data-parallel group's gather, so
+    `dp` 1 refuses it, and `gather_rows`, `gather_pad_rows` and
+    `GRAPH_COLUMNS`, which read which steps replay a token graph, refuse
+    records stating no prefill buckets; a `min_spread` below 0, which
+    `StepLinearLaw` refuses, is refused, as are two; the `shared` form
+    refuses `row_padding`, whose decode solve shares the base columns over
+    rungs."""
+    options = options or {}
+    gather = options.get("gather_rows") or None
+    if gather not in (None, True, "pad"):
+        raise ValueError(f"gather_rows is {gather!r}, not True or 'pad'")
+    cols = {
+        "row_padding": bool(options.get("row_padding")),
+        "gather_rows": True if gather is True else None,
+        "gather_pad_rows": True if gather == "pad" else None,
+        "moe_imbalance": options.get("moe_imbalance"),
+        "uneven_rows": options.get("uneven_rows"),
+        "tail_peers": True if options.get("tail_peers") else None,
+        "seqs_hinge": options.get("seqs_hinge") or None,
+        **{f: bool(options.get(f)) for f in GRAPH_COLUMNS},
+    }
+    if draft:
+        return {f: None for f in cols} | {
+            "row_padding": False,
+            **dict.fromkeys(GRAPH_COLUMNS, False),
+        }
+    form, dp = _options(options)
+    for f in SPREAD_COLUMNS:
+        if (spread := cols[f]) is not None and not spread >= 0:
+            raise ValueError(
+                f"{f}'s min_spread is a share of moe_rows, 0 or more, not "
+                f"{spread!r}"
+            )
+    if len({cols[f] for f in SPREAD_COLUMNS} - {None}) > 1:
+        raise ValueError(
+            f"moe_imbalance at min_spread {cols['moe_imbalance']} and uneven_rows "
+            f"at {cols['uneven_rows']}: a vector states one min_spread"
+        )
+    gathered = _gathered(cols)
+    if gathered and dp == 1:
+        raise ValueError(
+            f"{' and '.join(gathered)} price a data-parallel group's MoE gather, "
+            "and these records run one rank"
+        )
+    if gather and not _buckets(options):
+        raise ValueError(
+            f"{gathered[0]} reads which prefill steps replay a token graph from "
+            "the records' prefill buckets, and they state none"
+        )
+    for name in GRAPH_COLUMNS:
+        if cols[name] and not _buckets(options):
+            raise ValueError(
+                f"{name} reads which prefill steps replay a token graph from the "
+                "records' prefill buckets, and they state none"
+            )
+    if cols["row_padding"] and form == "shared":
+        raise ValueError("the shared form fits no row_padding column")
+    return cols
+
+
+def _gathered(cols) -> list[str]:
+    """The prefill `GATHER_COLUMNS` that `cols` (`_columns`) turns on, each
+    one whose entry is not None, so `moe_imbalance` at a `min_spread` of 0
+    is on; none when `cols` is None."""
+    return [f for f in GATHER_COLUMNS if cols and cols[f] is not None]
+
+
+def _switch(env, name: str) -> bool:
+    """Whether the switch `name` in `env` is on: ``1`` on, ``0`` or unset
+    off, and any other value refused."""
+    value = env.get(name) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{name}={value} is not 0 or 1")
+    return value == "1"
+
+
+def env_options(environ=None) -> dict:
+    """The `fit` options the opt-in column switches in `environ`, the process's
+    environment by default, set: `ROW_PADDING_ENV`, `GATHER_ROWS_ENV` (or at
+    ``pad``), `MOE_IMBALANCE_ENV` and `UNEVEN_ROWS_ENV` at ``1`` (the last two
+    with `MOE_MIN_SPREAD_ENV`'s share), `GRAPH_TOKENS_ENV` and
+    `GRAPH_QUERY_CACHED_ENV` at ``1``, the
+    `MOE_SELECT_ENV` rule, `MOE_BOTH_ENV` and `ROWMOD_VIF_ENV` at ``1``, the
+    `MOE_FOLDS_ENV` cells, the `PEER_TOKENS_ENV` and
+    `DRAFT_PEER_TOKENS_ENV` rungs, and the `SHORT_PROPOSE_ENV` token count;
+    none set, none.
+    A switch set to anything but ``0`` or ``1`` is refused (`_switch`)."""
+    env = os.environ if environ is None else environ
+    out = {}
+    if _switch(env, ROW_PADDING_ENV):
+        out["row_padding"] = True
+    if (gather := env.get(GATHER_ROWS_ENV)) == "pad":
+        out["gather_rows"] = "pad"
+    elif gather not in (None, "", "0", "1"):
+        raise ValueError(f"{GATHER_ROWS_ENV}={gather} is not 0 or 1 (or pad)")
+    elif _switch(env, GATHER_ROWS_ENV):
+        out["gather_rows"] = True
+    for key, name in (
+        ("graph_tokens", GRAPH_TOKENS_ENV),
+        ("graph_query_cached", GRAPH_QUERY_CACHED_ENV),
+    ):
+        if _switch(env, name):
+            out[key] = True
+    spread = env.get(MOE_MIN_SPREAD_ENV)
+    for key, name in (
+        ("moe_imbalance", MOE_IMBALANCE_ENV),
+        ("uneven_rows", UNEVEN_ROWS_ENV),
+    ):
+        if _switch(env, name):
+            out[key] = MOE_MIN_SPREAD if spread is None else float(spread)
+    if _switch(env, TAIL_PEERS_ENV):
+        out["tail_peers"] = True
+    if (hinge := env.get(SEQS_HINGE_ENV)) not in (None, "", "0"):
+        if not hinge.isdigit():
+            raise ValueError(f"{SEQS_HINGE_ENV}={hinge} is not a positive integer")
+        out["seqs_hinge"] = int(hinge)
+    if (phase := env.get(PREFILL_PHASE_MAX_ENV)) not in (None, "", "0"):
+        try:
+            k = float(phase)
+        except ValueError:
+            k = -1.0
+        if not 0 < k < math.inf:
+            raise ValueError(f"{PREFILL_PHASE_MAX_ENV}={phase} is not a positive blend")
+        out["phase_max"] = k
+    if spread is not None and not {"moe_imbalance", "uneven_rows"} & set(out):
+        raise ValueError(
+            f"{MOE_MIN_SPREAD_ENV} is moe_imbalance's and uneven_rows'; set "
+            f"{MOE_IMBALANCE_ENV}=1 or {UNEVEN_ROWS_ENV}=1"
+        )
+    if select := env.get(MOE_SELECT_ENV):
+        if select not in MOE_SELECTS:
+            raise ValueError(f"{MOE_SELECT_ENV}={select} is not one of {MOE_SELECTS}")
+        out["moe_select"] = select
+    if _switch(env, MOE_BOTH_ENV):
+        out["moe_both"] = True
+    if _switch(env, ROWMOD_VIF_ENV):
+        out["rowmod_vif"] = True
+    if folds := env.get(MOE_FOLDS_ENV):
+        if folds not in MOE_FOLDS:
+            raise ValueError(f"{MOE_FOLDS_ENV}={folds} is not one of {MOE_FOLDS}")
+        out["moe_folds"] = folds
+    if peers := env.get(PEER_TOKENS_ENV):
+        out["peer_tokens"] = (
+            "saturated" if peers == "1" else tuple(int(r) for r in peers.split(","))
+        )
+    if peers := env.get(DRAFT_PEER_TOKENS_ENV):
+        out["draft_peer_tokens"] = (
+            "all" if peers == "1" else tuple(int(r) for r in peers.split(","))
+        )
+    if (below := env.get(SHORT_PROPOSE_ENV)) not in (None, "", "0"):
+        if not below.isdigit():
+            raise ValueError(f"{SHORT_PROPOSE_ENV}={below} is not a token count")
+        out["short_propose_below"] = int(below)
+    return out
+
+
+def _peer_rung(steps, rung: int, vector: dict, routing, peers) -> bool:
+    """Whether decode rung `rung`, its `steps` and the `vector` it adopted, adds
+    `peer_tokens` under `peers`, the `peer_tokens` option or a draft law's
+    `draft_peer_tokens`: a rung it names, every rung under ``all``, or under
+    ``saturated`` a rung that adopted `moe_experts` and whose median step
+    reaches `SATURATED` of the routed experts or more."""
+    if not peers:
+        return False
+    if peers == "all":
+        return True
+    if peers != "saturated":
+        return rung in peers
+    if not routing:
+        return False
+    if "moe_experts" not in vector["coefficients"]:
+        return False
+    reached = [moe_column("moe_experts", s[0][6], routing, s[0][7]) for s in steps]
+    return float(np.median(reached)) >= SATURATED * routing[0]
+
+
+def _vif(points, features, columns) -> dict:
+    """Each of `columns`' variance inflation factor over `points`, the rows a
+    vector of `features`, the intercept first, was fitted on: the column's
+    variance over its residual's on the other columns and an intercept,
+    `1 / (1 - R^2)`, infinite where they hold it exactly. A column that does
+    not vary has none."""
+    x = np.asarray(points, dtype=np.float64)[:, 1:]
+    out = {}
+    for f in columns:
+        j = features.index(f) - 1
+        others = np.column_stack([np.ones(len(x)), np.delete(x, j, axis=1)])
+        fitted = others @ np.linalg.lstsq(others, x[:, j], rcond=None)[0]
+        spread = float(((x[:, j] - x[:, j].mean()) ** 2).sum())
+        residual = float(((x[:, j] - fitted) ** 2).sum())
+        if spread > 0:
+            out[f] = spread / residual if residual > 0 else math.inf
+    return out
+
+
+def _kept_vif(solved, vector: dict, routing, columns) -> dict:
+    """`_vif` of `columns` over the steps `solved`, `vector`'s `_fit_vector`,
+    keeps, each its rows as `_counts` counts them."""
+    points = [
+        _counts(vector, routing, r[2], *r[5:])
+        for r, keep in zip(solved["rows"], solved["keep"])
+        if keep
+    ]
+    return _vif(points, vector["coefficients"], columns)
 
 
 def _eager_dummies(samples, options) -> bool:
@@ -462,20 +957,25 @@ def _features(
     buckets: tuple[int, ...] = (),
     eager: bool = False,
     cold: bool = False,
+    share: bool = False,
+    kda: bool = False,
+    cols=None,
 ) -> tuple[list[tuple], dict]:
     """One rank's fittable samples as (vector, features, seconds, step, context,
-    tokens, dummies, dummy), and how many were cut, per reason.
+    tokens, dummies, peers, dummy), and how many were cut, per reason.
 
     `vector` is `prefill` or a decode rung's key; features are in `StepLinearLaw`'s
     order, plus `history` or `cached_seqs` in its form, above `dp` 1 `moe_rows` on prefill and
     under `serial` `serial_moe_rows`, under `cold` `cold_peer_rows`, and under `draft` or on a step with a draft
-    label `seqs` and `out` on prefill, with `buckets` its `padding`, and under
-    `eager` its `EAGER_DUMMY`, as `StepLinearBackend` counts them;
+    label `seqs` and `out` on prefill, under `share` its `PEER_SHARE`, under `kda` its `KDA` columns, with
+    `buckets` its `padding`, and under `eager` its `EAGER_DUMMY`, as `StepLinearBackend` counts them;
+    `cols` (`_columns`) adds `row_padding` on decode and `GATHER_COLUMNS` on prefill;
     `context` is the decode rows' N_KV in scheduled order, empty for prefill;
     `tokens` a decode step's real MoE tokens under `routing`, the model's
     (experts, top-k), which its MoE column reads, else None; `dummies` its
     group's dummy forwards (`BatchView.group_dummies`), which the column's
-    `moe_experts` counts as one token; `dummy`, on a prefill step above `dp` 1
+    `moe_experts` counts as one token; `peers` its `peer_tokens`, None where
+    its view states no group tokens; `dummy`, on a prefill step above `dp` 1
     and not under `draft`, the features of a peer's dummy forward at that step
     (`dummy_view`), as the backend prices that rank, else None.
     """
@@ -486,18 +986,21 @@ def _features(
             cut[s.cut] = cut.get(s.cut, 0) + 1
         else:
             tokens = dummy = None
+            peers = 0
             if view.prefill:
                 key = "prefill"
                 where = f"{s.provenance['run']} step {s.step}"
                 shape = (form, dp, serial, draft or s.draft_s is not None, buckets)
-                counts = _prefill_counts(view, where, *shape, eager, cold)
+                flags = (eager, cold, share, kda, cols)
+                counts = _prefill_counts(view, where, *shape, *flags)
                 if dp > 1 and not draft:
-                    dummy = _prefill_counts(
-                        dummy_view(view), where, *shape, eager, cold
-                    )
+                    dummy = _prefill_counts(dummy_view(view), where, *shape, *flags)
             else:
                 key = _rung_key(view.capture_rung)
                 counts = (1, sum_context(view.decode), view.graph_padding)
+                if cols and cols["row_padding"]:
+                    counts += (row_padding(view.decode),)
+                peers = peer_tokens(view)
                 if routing and (tokens := moe_tokens(view)) is None:
                     raise ValueError(
                         f"{s.provenance['run']} step {s.step} has no moe_tokens, "
@@ -506,7 +1009,17 @@ def _features(
             context = tuple(r.context_tokens for r in view.decode)
             dummies = view.group_dummies
             rows.append(
-                (key, counts, s.device_s, s.step, context, tokens, dummies, dummy)
+                (
+                    key,
+                    counts,
+                    s.device_s,
+                    s.step,
+                    context,
+                    tokens,
+                    dummies,
+                    peers,
+                    dummy,
+                )
             )
     return rows, cut
 
@@ -520,11 +1033,12 @@ def _host_x(s) -> tuple[int, int, int]:
 RUN_BLOCKS = 5
 
 
-def _host_rows(samples, blocks: int = 0) -> list[tuple]:
+def _host_rows(samples, blocks: int = 0, launch_of=None) -> list[tuple]:
     """(kind, segment, (1, tokens, seqs), seconds, run, launch) per host label
     of each sample, but the `E` of one that admits requests. With `blocks`,
     `run` is ``(run, block)``, the sample's step's block of `blocks` contiguous
-    spans of its run's steps."""
+    spans of its run's steps. `launch_of` (default: its `launch`) gives a
+    sample's launch features."""
     rows, last = [], {}
     for s in samples:
         run = s.provenance["run"]
@@ -533,8 +1047,9 @@ def _host_rows(samples, blocks: int = 0) -> list[tuple]:
         run = s.provenance["run"]
         if blocks:
             run = (run, s.step * blocks // last[run])
+        launch = s.launch if launch_of is None else launch_of(s)
         rows += [
-            (host_kind(s.view), k, _host_x(s), v, run, s.launch)
+            (host_kind(s.view), k, _host_x(s), v, run, launch)
             for k, v in s.host.items()
             if k != "E" or not s.admitted[0]
         ]
@@ -550,15 +1065,17 @@ def _host_price(host, kind, segment, x, launch) -> float | None:
     return None if c is None else float(np.dot(c, x)) + priced
 
 
-def _admit_rows(samples, host) -> list[tuple]:
+def _admit_rows(samples, host, launch_of=None) -> list[tuple]:
     """(`admit_x` of admitted, `E` its kind's law prices, `E`) per sample
-    that admits requests, has a positive `E` and a kind with an `E` law."""
+    that admits requests, has a positive `E` and a kind with an `E` law;
+    `launch_of` as `_host_rows` takes it."""
+    of = launch_of or (lambda s: s.launch)
     return [
         (step_labels.admit_x(s.admitted), base, s.host["E"])
         for s in samples
         if s.admitted[0]
         and s.host.get("E", 0) > 0
-        and (base := _host_price(host, host_kind(s.view), "E", _host_x(s), s.launch))
+        and (base := _host_price(host, host_kind(s.view), "E", _host_x(s), of(s)))
         is not None
     ]
 
@@ -628,8 +1145,12 @@ def fit_src(laws: dict) -> str:
     return hashlib.sha256(json.dumps(fitted, sort_keys=True).encode()).hexdigest()
 
 
-def fit_host(samples) -> tuple[dict, dict]:
-    """The host laws over `samples`, as a run file's `host` entry, and their report."""
+def fit_host(samples, queue=None) -> tuple[dict, dict]:
+    """The host laws over `samples`, as a run file's `host` entry, and their
+    report. Under `HOST_QUEUE_ENV`, `queue` holds each sample's queue depth by
+    run and step (`step_labels.queue_depths`), the listed segments' column.
+    Under `HOST_EQUAL_RUNS_ENV` the listed segments weigh each run the same
+    (`equal_run_weights`)."""
     from scipy.spatial import QhullError
 
     held = {json.dumps(s.provenance["config"], sort_keys=True) for s in samples}
@@ -645,7 +1166,11 @@ def fit_host(samples) -> tuple[dict, dict]:
             f"the records carry {len(keys)} host keys ({' / '.join(keys)}); "
             "host laws are fitted under one"
         )
-    launch, graphs = launch_features.stated(json.loads(keys[0]))
+    long = launch_features.long_tokens_fit()
+    launch, graphs = launch_features.stated(json.loads(keys[0]), long)
+    if long:
+        # `launch_features.LONG_ENV`: a record states no `LONG_CONTEXT`.
+        samples = launch_features.long_samples(samples, long)
     for s in samples:
         if (predicted := launch.predict(s.view, graphs)) != s.launch:
             raise ValueError(
@@ -657,10 +1182,32 @@ def fit_host(samples) -> tuple[dict, dict]:
     kept = [
         s for s in samples if (s.provenance["run"], s.rank, s.step) not in jit | after
     ]
+    queued = host_queue_spec()
+    equal = host_equal_runs()
+    launch_of = None
+    if queued is not None:
+        saturations = sorted(set(queued.values()))
+
+        def launch_of(s):
+            depth = (queue or {}).get(s.provenance["run"], {}).get(s.step)
+            if depth is None:
+                raise ValueError(
+                    f"{HOST_QUEUE_ENV}: {s.provenance['run']} step {s.step} has no "
+                    "queue depth (its record's intake stamps)"
+                )
+            return {
+                **s.launch,
+                **{
+                    f"{step_labels.QUEUE_COLUMN}{n}": min(depth, n) for n in saturations
+                },
+            }
+
     # One run holds out spans of its own steps to choose its launch columns.
     one = len({s.provenance["run"] for s in kept}) == 1
-    rows = _host_rows(kept, RUN_BLOCKS if one else 0)
+    rows = _host_rows(kept, RUN_BLOCKS if one else 0, launch_of)
     host = {"key": json.loads(keys[0]), "laws": {}}
+    if long:
+        host[launch_features.LONG_TOKENS] = long
     report = {"cut": {"idle": sum(s.idle for s in samples)}, "unfitted": {}}
     report["blocked"], report["unstamped"] = _blocked(samples)
     report["jit_steps"] = {}
@@ -669,15 +1216,32 @@ def fit_host(samples) -> tuple[dict, dict]:
     for kind in HOST_KINDS:
         extra = sorted({r[1] for r in rows if r[0] == kind} - set(HOST_SEGMENTS))
         for segment in HOST_SEGMENTS[: 3 if kind == "middle" else 4] + tuple(extra):
+            labels = [r[3] for r in rows if r[:2] == (kind, segment)]
+            if zero := _zero_law(labels):
+                law, report[f"{kind}.{segment}"] = zero
+                host["laws"].setdefault(kind, {})[segment] = law
+                continue
             members = [r for r in rows if r[:2] == (kind, segment) and r[3] > 0]
             try:
                 adopted, figures = _launch_columns(members, launch.features)
+                if queued is not None and (n := queued.get(f"{kind}.{segment}")):
+                    column = f"{step_labels.QUEUE_COLUMN}{n}"
+                    adopted = [*adopted, column]
+                    figures = figures | {"queue": {"column": column, "Q0": n}}
                 columns = [(f, [r[5][f] for r in members]) for f in adopted]
+                weighed = {}
+                if f"{kind}.{segment}" in equal:
+                    runs = [
+                        r[4][0] if isinstance(r[4], tuple) else r[4] for r in members
+                    ]
+                    weighed = {"weight": equal_run_weights(runs)}
+                    figures = figures | {"equal_runs": len(set(runs))}
                 coef, fitted = _host_law(
                     [r[2] for r in members],
                     [r[3] for r in members],
                     HOST_FEATURES,
                     columns=columns,
+                    **weighed,
                 )
             except (ValueError, QhullError) as e:
                 report["unfitted"][f"{kind}.{segment}"] = str(e).splitlines()[0]
@@ -687,8 +1251,8 @@ def fit_host(samples) -> tuple[dict, dict]:
                 c = dict(zip(adopted, coef[len(HOST_FEATURES) :]))
                 host.setdefault("columns", {}).setdefault(kind, {})[segment] = c
             report[f"{kind}.{segment}"] = fitted | figures
-    _fit_dummy(samples, launch, graphs, host, report)
-    a, base, labels = list(zip(*_admit_rows(kept, host))) or [(), (), ()]
+    _fit_dummy(samples, launch, graphs, host, report, queue)
+    a, base, labels = list(zip(*_admit_rows(kept, host, launch_of))) or [(), (), ()]
     try:
         host["admit"], report["admit"] = _host_law(a, labels, ADMIT_FEATURES, base)
     except (ValueError, QhullError) as e:
@@ -702,7 +1266,7 @@ def fit_host(samples) -> tuple[dict, dict]:
 DUMMY = "dummy"
 
 
-def _fit_dummy(samples, launch, graphs, host, report) -> None:
+def _fit_dummy(samples, launch, graphs, host, report, queue=None) -> None:
     """Fit `DUMMY`'s laws into `host`, each of `step_labels.DUMMY_SEGMENTS` on
     the dummy forwards' labels the samples' `dummy_host` holds, one set per
     run and rank, as `_host_law` fits a kind's, its `report` entry under
@@ -711,13 +1275,35 @@ def _fit_dummy(samples, launch, graphs, host, report) -> None:
     about 2 ms replayed, 27 ms past the largest prefill token graph or on an
     eager tail, 51 ms on both), so no held-out choice is made. A dummy whose
     features `launch` predicts otherwise than its line states refuses, as a
-    sample does; a segment too few dummies give is named under `unfitted`."""
+    sample does; a segment whose every label is 0 fits a zero law, its
+    columns 0 too (`_zero_law`), and one too few dummies give is named under
+    `unfitted`. Under `step_labels.DUMMY_LOOP_ENV` each of
+    `step_labels.DUMMY_LOOP_SEGMENTS` too, on its engine-loop labels, with no
+    launch column and, where `HOST_QUEUE_ENV` lists ``dummy.<segment>``, its
+    queue column, the engine's queue at the dummy's step from `queue` (by run
+    and step, as `fit_host` takes it): #734's cell B P chose that form on its
+    calibration lanes (dummy E's held-out error 233% at a constant, 221% with
+    the launch columns, 130% at ``queue_sat4``; E_out's 21% at a constant,
+    within 2 points of every other). `HOST_QUEUE_ENV` listing a dummy segment
+    that is not fitted so refuses."""
     from scipy.spatial import QhullError
 
+    loop = step_labels.dummy_loop_on()
+    queued = {
+        k: n for k, n in (host_queue_spec() or {}).items() if k.startswith(f"{DUMMY}.")
+    }
+    fitted_loop = {f"{DUMMY}.{x}" for x in step_labels.DUMMY_LOOP_SEGMENTS}
+    if bad := sorted(set(queued) - (fitted_loop if loop else set())):
+        raise ValueError(
+            f"{HOST_QUEUE_ENV} lists {bad}: only a dummy's "
+            f"{'/'.join(step_labels.DUMMY_LOOP_SEGMENTS)}, under "
+            f"{step_labels.DUMMY_LOOP_ENV}=1, takes a queue column"
+        )
     held = {}
     for s in samples:
         held.setdefault((s.provenance["run"], s.rank), s.dummy_host)
     rows = [row for hosts in held.values() for row in hosts]
+    runs = [run for (run, _), hosts in held.items() for _ in hosts]
     if not rows:
         return
     for step, view, _, observed in rows:
@@ -727,6 +1313,7 @@ def _fit_dummy(samples, launch, graphs, host, report) -> None:
                 f"launch provider predicts {predicted}"
             )
     for segment in step_labels.DUMMY_SEGMENTS:
+        labels = [h[segment] for _, _, h, _ in rows if segment in h]
         members = [
             (_host_x_view(view), h[segment], observed)
             for _, view, h, observed in rows
@@ -734,7 +1321,7 @@ def _fit_dummy(samples, launch, graphs, host, report) -> None:
         ]
         columns = [(f, [m[2][f] for m in members]) for f in launch.features]
         try:
-            coef, fitted = _host_law(
+            coef, fitted = _zero_law(labels, columns) or _host_law(
                 [m[0] for m in members],
                 [m[1] for m in members],
                 HOST_FEATURES,
@@ -748,6 +1335,53 @@ def _fit_dummy(samples, launch, graphs, host, report) -> None:
             c = dict(zip(launch.features, coef[len(HOST_FEATURES) :]))
             host.setdefault("columns", {}).setdefault(DUMMY, {})[segment] = c
         report[f"{DUMMY}.{segment}"] = fitted | {"forwards": len(members)}
+    for segment in step_labels.DUMMY_LOOP_SEGMENTS if loop else ():
+        members = [
+            (_host_x_view(view), h[segment], run, step)
+            for run, (step, view, h, _) in zip(runs, rows)
+            if h.get(segment, 0) > 0
+        ]
+        n = queued.get(f"{DUMMY}.{segment}")
+        columns, figures = [], {}
+        if n:
+
+            def depth(run, step, n=n):
+                got = (queue or {}).get(run, {}).get(step)
+                if got is None:
+                    raise ValueError(
+                        f"{HOST_QUEUE_ENV}: {run} step {step}, a dummy's, has no "
+                        "queue depth (its record's intake stamps)"
+                    )
+                return min(got, n)
+
+            column = f"{step_labels.QUEUE_COLUMN}{n}"
+            columns = [(column, [depth(m[2], m[3]) for m in members])]
+            figures = {"queue": {"column": column, "Q0": n}}
+        try:
+            coef, fitted = _host_law(
+                [m[0] for m in members],
+                [m[1] for m in members],
+                HOST_FEATURES,
+                columns=columns,
+            )
+        except (ValueError, QhullError) as e:
+            report["unfitted"][f"{DUMMY}.{segment}"] = str(e).splitlines()[0]
+            continue
+        host["laws"].setdefault(DUMMY, {})[segment] = coef[: len(HOST_FEATURES)]
+        if columns:
+            c = {columns[0][0]: coef[len(HOST_FEATURES)]}
+            host.setdefault("columns", {}).setdefault(DUMMY, {})[segment] = c
+        report[f"{DUMMY}.{segment}"] = fitted | {"forwards": len(members)} | figures
+
+
+def _zero_law(labels, columns=()) -> tuple[list, dict] | None:
+    """A segment's law, every coefficient 0, each of `columns` following as
+    `_host_law`'s do, and its report, where its forwards' `labels` are all 0;
+    None where it has none or some label is not 0."""
+    if labels and not any(labels):
+        report = {"samples": len(labels), "zero": list(HOST_FEATURES)}
+        return [0.0] * (len(HOST_FEATURES) + len(columns)), report
+    return None
 
 
 def _host_x_view(view) -> tuple[int, int, int]:
@@ -783,7 +1417,7 @@ def _blocked(samples) -> tuple[dict, list[str]]:
     return blocked, sorted(runs.keys() - blocked.keys())
 
 
-def fit_tokenizer(paths, intakes) -> tuple[dict, dict]:
+def fit_tokenizer(paths, intakes, windows=None) -> tuple[dict, dict]:
     """The ``tokenizer`` term over the lone calls (`_lone_calls`) each
     tokenizer record in `paths` holds, beside the intake stamps in `intakes`,
     and its report: the records' backend and fingerprint, and per kind of
@@ -798,7 +1432,11 @@ def fit_tokenizer(paths, intakes) -> tuple[dict, dict]:
     calls cannot give is left out and its reason listed under the report's
     ``unfitted``, a ``segment`` without ``chars_per_s`` as
     ``segment.chars_per_s``; the report gives each record's p10, p50 and p90
-    relative residual per kind. Raises on records of two tokenizers."""
+    relative residual per kind. Raises on records of two tokenizers. With
+    `windows`, per record its host-clock spans ``(start ns, end ns)``, or None
+    for all of it, only the calls that start within one are fitted
+    (`within`): each is still judged lone, and a segment call's own work
+    found, among all of the record's calls."""
     from scipy.spatial import QhullError
 
     heads, rows = {}, []
@@ -806,11 +1444,8 @@ def fit_tokenizer(paths, intakes) -> tuple[dict, dict]:
         head, *lines = Path(path).read_text().splitlines()
         heads[json.dumps(json.loads(head), sort_keys=True)] = None
         got = [json.loads(line) for line in lines]
-        for c in _lone_calls([c for c in got if c["call"] != "segment"], intake):
-            kind = c["call"] if c["items"] > 1 or c["call"] == "decode" else "encode"
-            s = (c["t_end_ns"] - c["t_start_ns"]) * 1e-9
-            rows.append((i, kind, c["tokens"], s))
-        rows += [(i, "segment", n, s, chars) for n, chars, s in _own_work(got, intake)]
+        span = windows[i] if windows else None
+        rows += [(i, *row) for row in tokenizer_rows(got, intake, span)]
     if len(heads) != 1:
         raise ValueError(f"the records name {len(heads)} tokenizers: {sorted(heads)}")
     term, report = json.loads(next(iter(heads))), {"unfitted": {}}
@@ -853,6 +1488,28 @@ def fit_tokenizer(paths, intakes) -> tuple[dict, dict]:
         }
         report[kind] = fitted
     return term, report
+
+
+def tokenizer_rows(calls: list[dict], intake, windows=None) -> list[tuple]:
+    """The rows `fit_tokenizer` fits of one record's tokenizer `calls`,
+    beside the intake stamps in `intake`: ``(kind, tokens, seconds)`` per
+    lone call (`_lone_calls`) but a segment call, and ``("segment", ids,
+    seconds, chars)`` per segment call's own work (`_own_work`); with
+    `windows`, host-clock spans, only the calls that start within one
+    (`within`), each still judged lone among all of `calls`."""
+    rows = []
+    for c in _lone_calls([c for c in calls if c["call"] != "segment"], intake):
+        if within(c["t_start_ns"], windows):
+            kind = c["call"] if c["items"] > 1 or c["call"] == "decode" else "encode"
+            rows.append((kind, c["tokens"], (c["t_end_ns"] - c["t_start_ns"]) * 1e-9))
+    work = _own_work(calls, intake, windows)
+    return rows + [("segment", n, s, chars) for n, chars, s in work]
+
+
+def within(ns: int, windows) -> bool:
+    """Whether the host-clock time `ns` falls in one of `windows`, ``(start
+    ns, end ns)`` spans; any time does where `windows` is None."""
+    return windows is None or any(a <= ns < b for a, b in windows)
 
 
 def _span(fitted: dict, name: str) -> list:
@@ -904,11 +1561,14 @@ def _lone_calls(calls: list[dict], intake) -> list[dict]:
     return [c for c, k in zip(calls, lone) if k]
 
 
-def _own_work(calls: list[dict], intake) -> list[tuple[int, int | None, float]]:
+def _own_work(
+    calls: list[dict], intake, windows=None
+) -> list[tuple[int, int | None, float]]:
     """Each ``segment`` call among `calls` lone (`_lone_calls`) among the calls it
     did not make, its thread's that start in its span, as the ids those returned,
     the characters its stored-prefix search compared if its record holds them,
-    and its wall seconds less theirs."""
+    and its wall seconds less theirs; with `windows`, only those that start
+    within one (`within`)."""
     own, ids, made, last = {}, {}, set(), None
     for c in sorted(calls, key=lambda c: (c["thread"], c["t_start_ns"])):
         start, end = c["t_start_ns"], c["t_end_ns"]
@@ -922,7 +1582,7 @@ def _own_work(calls: list[dict], intake) -> list[tuple[int, int | None, float]]:
     return [
         (ids[id(c)], c.get("compared_chars"), own[id(c)] * 1e-9)
         for c in lone
-        if c["call"] == "segment"
+        if c["call"] == "segment" and within(c["t_start_ns"], windows)
     ]
 
 
@@ -940,7 +1600,7 @@ def _tokenizing(calls) -> dict:
     return {t: np.array(sorted(v), dtype=np.int64).T for t, v in spans.items()}
 
 
-def _intakes(path, calls=None) -> tuple[list, list, list]:
+def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     """The HTTP intake stamps `path` holds as each lone request's ``(body
     bytes, CPU seconds)``, each burst's ``(body bytes, mark ns, mark CPU
     ns)`` per request, and every request's body bytes.
@@ -962,7 +1622,10 @@ def _intakes(path, calls=None) -> tuple[list, list, list]:
     renders none, its pool job's submit: either follows its body's parse. A
     burst is a run of requests each of whose app call came before the mark of
     the one ahead of it, the loop taking them in one after another, its marks
-    on the loop's thread, the only one whose CPU clock their gaps read."""
+    on the loop's thread, the only one whose CPU clock their gaps read.
+    With `windows`, host-clock spans (`within`), only the lone requests whose
+    app call, the bursts whose first mark and the bodies whose read starts
+    within one are given: each is still read among all of the record's stamps."""
     ev = _stamps(path)
     tokenized = _tokenizing(calls)
     # Arrays, searched once per request: np.searchsorted converts a list on
@@ -997,27 +1660,30 @@ def _intakes(path, calls=None) -> tuple[list, list, list]:
         starts = np.asarray(tokenized.get(prep[6], ((), ()))[0])
         if not rendered and not np.any((prep[0] <= starts) & (starts <= prep[1])):
             seconds += prep[1] - prep[0]
-        lone.append((body[3], seconds * 1e-9))
+        if within(call, windows):
+            lone.append((body[3], seconds * 1e-9))
     # The loop parses each request's body as soon as it is read, then renders
     # its template, if the server renders one, and submits its pool job; since
     # the API server hands a template to a thread, no gap of theirs is the loop's.
     loops = {e[6] for e in ev if e[2] == "app"}
     mark = "tmpl" if any(e[2] == "tmpl" for e in ev) else "wait"
     marks = [e for e in ev if e[2] == mark and e[6] in loops]
-    sizes = [e[3] for e in sorted(ev, key=lambda e: e[1]) if e[2] == "body"]
+    bodies = [e for e in sorted(ev, key=lambda e: e[1]) if e[2] == "body"]
+    sizes = [e[3] for e in bodies]
     # A mark that finds a later request arrived and not yet marked.
     queued = [np.searchsorted(called, m[0]) > k + 1 for k, m in enumerate(marks)]
     bursts, run = [], []
     for k, m in enumerate(marks):
         run.append((sizes[k], m[0], m[4]))
         if not queued[k]:
-            if len(run) > 1:
+            if len(run) > 1 and within(run[0][1], windows):
                 bursts.append(run)
             run = []
+    sizes = [n for n, e in zip(sizes, bodies) if within(e[0], windows)]
     return lone, bursts, sizes
 
 
-def fit_intake(paths, calls=None) -> tuple[dict, dict]:
+def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
     """The ``http_intake`` term over the intake stamps each record in `paths`
     holds (`_intakes`), each beside the tokenizer record `calls` names in the
     same order (none where `calls` is None), and its report: ``idle_s`` and ``per_byte_s`` by the
@@ -1028,10 +1694,25 @@ def fit_intake(paths, calls=None) -> tuple[dict, dict]:
     ``burst`` giving the bursts, their requests and those values' p10 and p90;
     or ``idle_s`` where that mean is negative or there is no burst, the
     report's ``fixed_s_is_idle_s`` saying which. Raises on too few lone
-    requests."""
+    requests. With `windows`, per record its host-clock spans or None, each
+    record's requests within them (`_intakes`).
+
+    With `busy`, per record its host-clock spans, an empty list for none or
+    None for all of it, ``fixed_s`` is fitted on the loop's busy periods that
+    begin within them (`_busy`) in place of the bursts above, which a server
+    that renders its templates off the loop, as a chat prefill server does,
+    shows none of: what each period's later requests cost the loop while a
+    queue stood, ``sum(seconds - idle_s - per_byte_s x bytes) / sum(requests -
+    1)`` over the periods, a period's first request taking ``idle_s``, as
+    `atom.utils.compass_loop.HttpChannel` charges a request that finds no intake
+    under way; the report's ``busy`` gives the periods, their requests and the
+    p10, p50 and p90 of each one's value; ``idle_s`` where that is not positive
+    or there is no period, the report's ``fixed_s_is_idle_s`` saying which.
+    ``idle_s``, ``per_byte_s`` and ``bytes`` are as without it."""
     lone, bursts, bodies = [], [], []
-    for path, made in zip(paths, calls or [None] * len(paths)):
-        got = _intakes(path, made)
+    spans = windows or [None] * len(paths)
+    for path, made, span in zip(paths, calls or [None] * len(paths), spans):
+        got = _intakes(path, made, span)
         lone += got[0]
         bursts += got[1]
         bodies += got[2]
@@ -1039,6 +1720,8 @@ def fit_intake(paths, calls=None) -> tuple[dict, dict]:
     x = np.column_stack([np.ones(len(nbytes)), nbytes])
     (idle, per_byte), report = _host_law(x, seconds, INTAKE_FEATURES)
     term = {"per_byte_s": per_byte, "idle_s": idle, "bytes": [min(bodies), max(bodies)]}
+    if busy is not None:
+        return _busy_fixed(paths, calls, busy, term, report)
     if not bursts:
         report["fixed_s_is_idle_s"] = f"no burst among {len(lone)} lone requests"
         return {"fixed_s": idle, **term}, report
@@ -1063,6 +1746,97 @@ def fit_intake(paths, calls=None) -> tuple[dict, dict]:
         "p10_s": p10,
         "p90_s": p90,
     }
+    return {"fixed_s": fixed, **term}, report
+
+
+def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
+    """The loop's busy periods among the HTTP intake stamps `path` holds
+    (`atom.compass.run.INTAKE_RECORD`) that took in two requests or more, each
+    as ``(requests, body bytes, seconds)``, in order.
+
+    A request is in the loop's hands from its body's first read to its engine
+    send's end, counted by its body as `_intakes` counts it; a period opens at
+    the app call before a body read that finds none in hand and closes at the
+    send that leaves none. Its seconds are the loop thread's CPU from that app
+    call to that send, every request's work on the loop with whatever else
+    the loop did meanwhile, plus what a lone request's seconds take in beside
+    the loop's (`_intakes`): the CPU of each template render another thread
+    started in the period, and of each pool job started there whose thread
+    made no tokenizer call other than a decode by the tokenizer record at
+    `calls`, which no tokenizer law prices. A period still open at the
+    record's end is not given. With `windows`, host-clock spans (`within`),
+    only the periods whose app call is within one are given."""
+    ev = _stamps(path)
+    tokenized = _tokenizing(calls)
+    loops = {e[6] for e in ev if e[2] == "app"}
+    apps = np.array([e[0] for e in ev if e[2] == "app"], dtype=np.int64)
+    cpu = {e[0]: e[4] for e in ev if e[2] == "app"}
+    marks = []
+    for e in ev:
+        if e[2] == "body" and (k := int(np.searchsorted(apps, e[0]))) > 0:
+            marks.append((e[0], 1, e[3], int(apps[k - 1])))
+        elif e[2] == "send":
+            marks.append((e[1], -1, 0, e[5]))
+    # Work another thread does that a lone request's seconds hold (`_intakes`).
+    aside = []
+    for e in ev:
+        if e[6] in loops:
+            continue
+        if e[2] == "prep":
+            starts = np.asarray(tokenized.get(e[6], ((), ()))[0])
+            if np.any((e[0] <= starts) & (starts <= e[1])):
+                continue
+        elif e[2] != "tmpl":
+            continue
+        aside.append((e[0], e[5] - e[4]))
+    aside.sort()
+    at = np.array([a for a, _ in aside], dtype=np.int64)
+    spent = np.concatenate([[0], np.cumsum([c for _, c in aside])])
+    out, held, start = [], 0, None
+    for t, step, size, x in sorted(marks):
+        if step > 0:
+            if held == 0:
+                start, n, nbytes = x, 0, 0
+            held, n, nbytes = held + 1, n + 1, nbytes + size
+        elif held > 0:
+            held -= 1
+            if held == 0 and n > 1 and within(start, windows):
+                a, b = np.searchsorted(at, start), np.searchsorted(at, t)
+                out.append((n, nbytes, (x - cpu[start] + spent[b] - spent[a]) * 1e-9))
+    return out
+
+
+def _busy_fixed(paths, calls, busy, term: dict, report: dict) -> tuple[dict, dict]:
+    """`fit_intake`'s term `term` and report `report`, its ``fixed_s`` fitted on
+    the loop's busy periods (`_busy`) of each record in `paths` within its
+    spans in `busy` (None: all of it; an empty list: none)."""
+    periods = []
+    for path, made, span in zip(paths, calls or [None] * len(paths), busy):
+        if span is None or span:
+            periods += _busy(path, made, span)
+    idle, per_byte = term["idle_s"], term["per_byte_s"]
+    if not periods:
+        report["fixed_s_is_idle_s"] = "no busy period of two requests or more"
+        return {"fixed_s": idle, **term}, report
+    n, nbytes, seconds = np.array(periods, dtype=np.float64).T
+    rest = seconds - idle - per_byte * nbytes
+    fixed = rest.sum() / (n - 1).sum()
+    values = rest / (n - 1)
+    p10, p50, p90 = np.percentile(values, [10, 50, 90]).tolist()
+    report["busy"] = {
+        "periods": len(periods),
+        "requests": int(n.sum()),
+        "p10_s": p10,
+        "p50_s": p50,
+        "p90_s": p90,
+    }
+    if fixed <= 0:
+        report["fixed_s_is_idle_s"] = (
+            f"the {len(periods)} busy periods' later requests take {fixed:.3g} s "
+            "of the loop each, less idle_s for their first and per_byte_s times "
+            "their bodies"
+        )
+        return {"fixed_s": idle, **term}, report
     return {"fixed_s": fixed, **term}, report
 
 
@@ -1470,13 +2244,14 @@ def _hop_messages(intake: Path, client) -> dict:
     }
 
 
-def _host_law(x, y, names, offset=0.0, columns=()) -> tuple[list, dict]:
+def _host_law(x, y, names, offset=0.0, columns=(), weight=None) -> tuple[list, dict]:
     """The host law on `names` over the forwards `x` labelled `y`, the part
     `offset` of each label fixed, and its report. Every forward stays in the
     fit: one slowed by an idle CPU is no outlier, and a MAD test cannot tell it
     from scatter. Raises on too few forwards or no hull; with the last of
     `names` in a fixed proportion to the one before on every forward, it gets
-    zero. Each of `columns`, (feature, values), follows."""
+    zero. Each of `columns`, (feature, values), follows. `weight`, one per
+    forward, weights its equation (`_fit_form`); None, each the same."""
     x = np.array(x, dtype=np.float64).reshape(-1, len(names))
     if len(x) <= (k := len(names) + len(columns)):
         raise ValueError(f"{len(x)} forwards for {k} coefficients")
@@ -1486,7 +2261,9 @@ def _host_law(x, y, names, offset=0.0, columns=()) -> tuple[list, dict]:
         x[:, width] = 0.0
     wide = np.column_stack([x, *(v for _, v in columns)])
     names = [*names, *(f for f, _ in columns)]
-    s = _solve(wide, np.array(y), names, np.array(offset), names[0], drops=False)
+    s = _solve(
+        wide, np.array(y), names, np.array(offset), names[0], drops=False, weight=weight
+    )
     hull = _hull(x[s["keep"]][:, 1:width], names[1:width])
     return s["coef"].tolist(), {
         "hull": hull,
@@ -1570,12 +2347,24 @@ def _solve(
     offset=0.0,
     kept: str = "step",
     drops: bool = True,
+    weight=None,
 ) -> dict:
     """Non-negative least squares on relative error, MAD-dropped until settled
     unless `drops` is false; `offset` is a fixed part of each label's price,
-    outside the coefficients: `_fit_form` on one row per step."""
+    outside the coefficients: `_fit_form` on one row per step, `weight` its."""
+    if weight is None:
+        return _fit_form(
+            x[:, None], np.ones((len(y), 1), dtype=bool), y, names, offset, kept, drops
+        )
     return _fit_form(
-        x[:, None], np.ones((len(y), 1), dtype=bool), y, names, offset, kept, drops
+        x[:, None],
+        np.ones((len(y), 1), dtype=bool),
+        y,
+        names,
+        offset,
+        kept,
+        drops,
+        weight=weight,
     )
 
 
@@ -1587,6 +2376,9 @@ def _fit_form(
     offset=0.0,
     kept: str = "step",
     drops: bool = True,
+    protect: np.ndarray | None = None,
+    phase: tuple | None = None,
+    weight=None,
 ) -> dict:
     """One form fitted by max-affine regression: step `i`'s label `y[i]` is the
     max over its ranks' rows `x[i, r]`, those `real[i, r]` holds, of their
@@ -1611,9 +2403,22 @@ def _fit_form(
     label, over its price. Steps whose residual is more than
     `MAD_K` scaled MADs from the median are then dropped and the passes rerun
     from there, until the kept set settles, for `MAD_PASSES` rounds, or until
-    the passes reach the limit; with `drops` false none is dropped. A kept step
+    the passes reach the limit; with `drops` false none is dropped. A step
+    `protect` marks is not dropped for running slower than its price, the
+    median's side of the scatter, unless it ran `WARM_FACTOR` times its price
+    or more: a class whose cost a one-sided tail carries is then priced at its
+    mean, not its median. A kept step
     priced at no time, which no equation can be divided by, ends the
     reweighting, and a MAD round drops it.
+
+    With `weight`, one per step, each step's term of `F` is multiplied by its
+    weight (its equation by the weight's square root): a weighted Gamma fit.
+
+    With `phase`, (`k`, a mask over `names`), a rank's price is its row's plus
+    `k` x (the step's largest masked part over its ranks less its own), the
+    runner's phase-wise group rule (`PREFILL_PHASE_MAX_ENV`): each pass solves
+    on the row `x_b + k mask (x_a - x_b)` of the priced rank `b` and the rank
+    `a` holding the largest masked part, and settles only when both picks hold.
 
     Returns the solve's figures: `pick`, each step's rank, at a tie the rank
     of larger features (`priced_rank`, prices folded as a run folds them);
@@ -1625,6 +2430,14 @@ def _fit_form(
     n, width, k = x.shape
     flat = x.reshape(-1, k)
     scale = np.array(y, dtype=np.float64)
+    root = None if weight is None else np.sqrt(np.asarray(weight, dtype=np.float64))
+
+    def per(s):
+        """An equation's divisor: its scale, over its weight's root."""
+        return (
+            s if root is None else s / (root if s.shape == root.shape else root[keep])
+        )
+
     # An intercept, a column whose name starts with `kept`, is kept whatever
     # its variance; any other constant column is not.
     vary = [
@@ -1643,8 +2456,23 @@ def _fit_form(
         coef[np.array(vary)[solved]] = nnls(cols, labels)[0] / norms[solved]
         return coef, cols
 
-    def price(c):
-        return np.where(real, (flat @ c).reshape(n, width), -np.inf)
+    if phase is not None:
+        blend, mask = phase[0], np.asarray(phase[1], dtype=np.float64)
+
+        def apart(c):
+            return np.where(real, (flat @ (c * mask)).reshape(n, width), -np.inf)
+
+        def price(c):
+            a = apart(c)
+            own = np.where(real, (flat @ c).reshape(n, width), -np.inf)
+            return np.where(
+                real, own + blend * (a.max(axis=1, keepdims=True) - a), -np.inf
+            )
+
+    else:
+
+        def price(c):
+            return np.where(real, (flat @ c).reshape(n, width), -np.inf)
 
     def priced(c):
         return price(c).max(axis=1) + offset
@@ -1654,12 +2482,12 @@ def _fit_form(
             return 1.0 - y / priced(c)
 
     def cost(c):
-        return float((((priced(c) - y) / scale)[keep] ** 2).sum())
+        return float((((priced(c) - y) / per(scale))[keep] ** 2).sum())
 
     keep = np.ones(n, dtype=bool)
     c, cols = solve(
-        (x / scale[:, None, None])[real],
-        np.broadcast_to(((y - offset) / scale)[:, None], real.shape)[real],
+        (x / per(scale)[:, None, None])[real],
+        np.broadcast_to(((y - offset) / per(scale))[:, None], real.shape)[real],
     )
     start = relative(c)
 
@@ -1675,9 +2503,16 @@ def _fit_form(
             if passes == FIT_PASSES:
                 return c, cols, on, passes, "limit"
             passes += 1
-            rows = x[steps, pick][keep] / scale[keep, None]
-            full, solved = solve(rows, ((y - offset) / scale)[keep])
-            if (price(full).argmax(axis=1)[keep] == pick[keep]).all():
+            rows = x[steps, pick]
+            if phase is not None:
+                held = apart(c).argmax(axis=1)
+                rows = rows + blend * mask * (x[steps, held] - rows)
+            rows = rows[keep] / per(scale[keep])[:, None]
+            full, solved = solve(rows, ((y - offset) / per(scale))[keep])
+            same = (price(full).argmax(axis=1)[keep] == pick[keep]).all()
+            if phase is not None:
+                same = same and (apart(full).argmax(axis=1)[keep] == held[keep]).all()
+            if same:
                 c, cols, on = full, solved, picked
             else:
                 d, f, t = full - c, cost(c), 1.0
@@ -1725,6 +2560,9 @@ def _fit_form(
         centre = np.median(residual)
         mad = 1.4826 * np.median(np.abs(residual - centre))
         moved = np.abs(residual - centre) <= max(MAD_K * mad, MAD_FLOOR)
+        if protect is not None:
+            # A residual is (price - label) / price: a slower step's is lower.
+            moved |= protect & (residual < centre) & (residual > 1.0 - WARM_FACTOR)
         if (
             not drops
             or stop == "limit"
@@ -1734,7 +2572,9 @@ def _fit_form(
             break
         keep, on = moved, None
     pick = np.zeros(n, dtype=int)
-    if width > 1:
+    if width > 1 and phase is not None:
+        pick = price(c).argmax(axis=1)
+    elif width > 1:
         pick = [
             priced_rank(
                 {
@@ -1792,11 +2632,11 @@ def _folds(design, y, cell, names, path=None) -> dict:
     return out
 
 
-def _max_affine_folds(steps, vector: dict, routing, cell=None) -> dict:
-    """Per cell beside which another holds steps, (its steps, the p50 error
-    on them, each priced as the max over its ranks, of `_fit_vector` of
-    `vector` on the other cells' steps). `cell` is each step's cell, its
-    record when None."""
+def _max_affine_errors(steps, vector: dict, routing, cell=None) -> dict:
+    """Per cell beside which another holds steps, (the positions of its steps
+    in `steps`, the error on each, priced as the max over its ranks, of
+    `_fit_vector` of `vector` on the other cells' steps). `cell` is each
+    step's cell, its record when None."""
     if cell is None:
         cell = np.array([s[0][0] for s in steps])
     out = {}
@@ -1805,15 +2645,52 @@ def _max_affine_folds(steps, vector: dict, routing, cell=None) -> dict:
         if other.any():
             fold = [s for s, o in zip(steps, other) if o]
             coef = _fit_vector(fold, vector, routing)["coef"]
-            error = [
-                max(np.dot(coef, _counts(vector, routing, r[2], *r[5:])) for r in s)
-                / s[0][3]
-                - 1.0
-                for s, o in zip(steps, other)
-                if not o
-            ]
-            out[c] = (len(error), float(np.median(error)))
+            at = np.flatnonzero(~other)
+            error = np.array(
+                [
+                    max(
+                        np.dot(coef, _counts(vector, routing, r[2], *r[5:]))
+                        for r in steps[i]
+                    )
+                    / steps[i][0][3]
+                    - 1.0
+                    for i in at
+                ]
+            )
+            out[c] = (at, error)
     return out
+
+
+def _p50s(errors: dict, band=None) -> dict:
+    """Per held-out cell of `errors`, `_max_affine_errors`', (its steps, the
+    p50 error on them); given `band`, a value per step, the same per cell and
+    value, keyed by both, as `_folds` takes a path."""
+    out = {}
+    for c, (at, error) in errors.items():
+        if band is None:
+            out[c] = (len(error), float(np.median(error)))
+            continue
+        held = band[at]
+        for b in sorted(set(held.tolist())):
+            mine = error[held == b]
+            out[c, b] = (len(mine), float(np.median(mine)))
+    return out
+
+
+def _max_affine_folds(steps, vector: dict, routing, cell=None) -> dict:
+    """Per cell beside which another holds steps, (its steps, the p50 error
+    on them, each priced as the max over its ranks, of `_fit_vector` of
+    `vector` on the other cells' steps). `cell` is each step's cell, its
+    record when None."""
+    return _p50s(_max_affine_errors(steps, vector, routing, cell))
+
+
+def _token_bands(steps) -> tuple[np.ndarray, list[float]]:
+    """Each of `steps`' MoE-token band, the `MOE_BANDS` quantile of the steps'
+    real MoE tokens it lies in, counted from 0, and the quantiles' edges."""
+    tokens = np.array([s[0][6] for s in steps], dtype=np.float64)
+    edges = np.quantile(tokens, np.arange(1, MOE_BANDS) / MOE_BANDS)
+    return np.searchsorted(edges, tokens, side="right"), edges.tolist()
 
 
 def _held_out_error(folds: dict) -> float | None:
@@ -1824,16 +2701,78 @@ def _held_out_error(folds: dict) -> float | None:
     return sum(n * abs(p) for n, p in folds.values()) / rows if rows else None
 
 
-def _moe_column(steps, routing) -> tuple:
+def _covered(steps, cell) -> np.ndarray:
+    """Whether each of `steps`, each its ranks' `fit` rows, lies inside the
+    convex hull (`_hull`, as a law's vector bounds the steps it validates) of
+    the steps of every other `cell` over `COVER_AXES`: the largest context any
+    of its ranks holds (Sum N_KV, which a context slope multiplies), its
+    group's real MoE tokens and its group's dummy forwards (which, with the
+    tokens, set the experts a `moe_experts` column counts). Every candidate
+    form prices a step by these and the rung's constants, so a fold's fit
+    interpolates at a step inside that hull. Other cells no qhull hull holds
+    cover no step."""
+    from scipy.spatial import QhullError
+
+    from atom.compass.backends.hull import Hull
+
+    point = np.array(
+        [(max(int(r[2][1]) for r in s), int(s[0][6]), int(s[0][7])) for s in steps]
+    )
+    out = np.zeros(len(steps), dtype=bool)
+    for c in sorted(set(cell.tolist())):
+        mine, other = cell == c, cell != c
+        if not other.any():
+            continue
+        try:
+            hull = Hull("fold", COVER_AXES, _hull(point[other], COVER_AXES))
+        except (QhullError, ValueError):
+            continue
+        out[mine] = [hull.contains(tuple(p)) for p in point[mine]]
+    return out
+
+
+def _moe_column(
+    steps,
+    routing,
+    base=DECODE,
+    select: str = "held_out",
+    both: bool = False,
+    folds: str = MOE_FOLDS[0],
+) -> tuple:
     """The vector decode rung `steps` adopts with a MoE column, or None, the
     figures the rule read, as the vector records them under `fit.moe_column`,
-    and the held-out folds of the form adopted, a column or none.
+    and the held-out folds of the form adopted, a column or none (None under
+    ``insample``). Each form adds its column to `base`, the rung's columns.
 
     `steps` are the rung's steps, each its ranks' `fit` rows. The forms are no
     column and each of `MOE_COLUMNS` over the steps' real MoE tokens,
     `moe_experts` under `routing` and with each step's group dummies as one
     token (`moe_column`). Each form is fitted with each record held out of the
-    rung's steps (`_max_affine_folds`), its held-out error `_held_out_error`'s.
+    rung's steps (`_max_affine_errors`), its held-out error `_held_out_error`'s
+    over each held-out record's p50 error per MoE-token band (`_token_bands`:
+    `MOE_BANDS` quantiles of the rung's real MoE tokens), as a host law's
+    columns are chosen per launch path (`_launch_columns`). One p50 over all
+    of a record's steps is its commonest token count's, which a column its
+    fullest steps need barely moves (#3720 rung 16 of cell B's D, 384 experts
+    top-6: `moe_experts`, which nearly every expert reached past ~200 group
+    tokens holds flat, held out nearest by record, 0.25% against
+    `moe_tokens`' 0.35%, yet priced the rung's fullest steps 2-5% low out of
+    sample, the load the requests making TPOT p90 decode at, where
+    `moe_tokens`' error stays level across the rows). With `both` the forms
+    add `MOE_BOTH`, the rung's columns with both `MOE_COLUMNS`: the experts'
+    weights each step reads, which `moe_experts` counts and which stop growing
+    once nearly every expert is reached, and the rows the gather and the
+    experts' GEMMs carry, which `moe_tokens` counts and which keep growing
+    (#752 cell A v2, 384 experts top-6 over 4 data-parallel ranks: rung 24
+    adopted `moe_experts`, whose fit dropped as outliers all 21 calibration
+    steps of 400 group tokens or more, 10% slower than it, and priced the c=128
+    target's rung-24 steps, all four ranks busy at 300-560 tokens, 8.6% low;
+    both columns, VIF 3, kept those steps and priced them 0.2% low). The form
+    is a candidate only where both its MoE columns' variance inflation factor
+    over the steps its fit on all of them keeps is `MOE_BOTH_VIF` or less,
+    stated under `both_vif` either way. Each record's own p50
+    stays under `folds`, the p50s graded under `bands`, keyed "record:band",
+    and the bands' edges under `token_bands`.
     A rung of one record holds out each group composition instead, the steps
     with as many dummy forwards beside them (`BatchView.group_dummies`): what a
     run at another concurrency changes at a rung is how many of its ranks are
@@ -1843,35 +2782,166 @@ def _moe_column(steps, routing) -> tuple:
     no column on a tie, and a picked column is adopted, returned as the vector
     `_counts` reads. A rung of one record and one composition has no held-out
     error and adopts none.
+
+    Under `folds` ``covered`` (`MOE_FOLDS_ENV`) a rung of several records
+    holds out each record's compositions, a cell keyed "record:dummies", each
+    priced by a fit on every other cell, its own record's other compositions
+    too, and grades each form only on the held-out steps the other cells'
+    steps cover (`_covered`): inside their convex hull over `COVER_AXES`, the
+    largest rank context, the group's MoE tokens and its dummies. A fold's
+    fit says how a column prices steps like the ones it was fitted on; graded
+    on steps past them it says how far the fit extrapolates, and weighted by
+    steps the largest cell beyond the others' reach decides the rung. Held out
+    whole, a record whose MoE tokens the others do not reach grades each form
+    on that extrapolation (#752 cell A v2, its calibration record and addendum
+    fitted together: at rung 48 the calibration's long-row steps at ~520 group
+    tokens and the addendum's at 264 and 693; `moe_experts` won, 4.42% against
+    `MOE_BOTH`'s 4.63%, though its MAD was 5.1% against 1.9%, and priced the
+    c=128 target's rung-48 steps 4.7% low; held out by composition `MOE_BOTH`
+    won and priced them 0.7% high), and so does one whose context the others
+    do not reach (#752 cell B's D, cal and hi records: rung 24's cal steps at
+    0.1-0.27M tokens of context on the fullest rank, hi's at 3.5-5.5M, every
+    step of both with all four ranks busy, one composition each; the fold
+    fitted on cal's 793 steps priced hi's 11013 with the two MoE columns 115%
+    high, with `moe_experts` 13% low, so the rule adopted `moe_experts` with a
+    zero intercept at an in-sample MAD of 2.0%, against 0.63% for both
+    columns, whose fold fitted on hi priced cal 0.4% high, `moe_experts`' 5.7%
+    low). Each held-out cell weighs its covered steps alone, the p50 per band
+    over them, and one with none drops out; where no cell has one the rung
+    adopts as under ``insample``, its figures stating ``fallback:
+    uncovered``. The vector states, per held-out cell, its steps and how many
+    are covered under `fold_cover`. A hull, not the box of the ranges: a
+    record whose steps lie along a line in these quantities spans a box it
+    does not cover (cell A v2's calibration record and addendum, rung 8: 299
+    of the calibration record's 475 steps inside the addendum's box, 53 inside
+    its hull; graded on the 299, the addendum's fit with `moe_tokens` priced
+    them 73% high). Its folds are no record's, and none is returned for
+    `_rowmod`. A rung of one record is held out by composition, uncovered
+    steps graded too, either way: how a column carries a step across
+    compositions is what that hold-out tests.
+
+    Under `select` ``insample`` (`MOE_SELECT_ENV`) the rung adopts one of
+    `MOE_COLUMNS` whatever its records: the one whose fit on all its steps has
+    the smaller scaled MAD of its relative residuals, the first on a tie, the
+    figures stating each under `in_sample`. Under ``fallback`` a rung picks by
+    its held-out error where it has one, and where it has none, one record of
+    one composition, as under ``insample``, its figures stating `fallback`:
+    without a MoE column such a rung's context slope takes up its group's MoE
+    work, which grows with the rows it decodes (#3720 cell A's e3v2 record:
+    rung 16 fitted context at 3x rung 8's and 24's slope, its MAD 1.99% against
+    `moe_tokens`' 1.22%, and priced as the max over its ranks it charged a
+    target's step its busiest rank's context at that slope, its c=64 steps
+    3.7% high).
     """
-    forms = {"none": {"coefficients": list(DECODE)}}
-    forms |= {f: {"coefficients": [*DECODE, f]} for f in MOE_COLUMNS}
+    forms = {"none": {"coefficients": list(base)}}
+    forms |= {f: {"coefficients": [*base, f]} for f in MOE_COLUMNS}
+    vif = None
+    if both:
+        wide = {"coefficients": [*base, *MOE_COLUMNS]}
+        solved = _fit_vector(steps, wide, routing)
+        vif = _kept_vif(solved, wide, routing, list(MOE_COLUMNS))
+        if len(vif) == len(MOE_COLUMNS) and max(vif.values()) <= MOE_BOTH_VIF:
+            forms[MOE_BOTH] = wide
+    columns = [f for f in forms if f != "none"]
+    if select not in MOE_SELECTS:
+        raise ValueError(f"MoE column rule {select!r} is not one of {MOE_SELECTS}")
+    if folds not in MOE_FOLDS:
+        raise ValueError(f"MoE folds {folds!r} are not one of {MOE_FOLDS}")
     cell, by = np.array([s[0][0] for s in steps]), "record"
     if len(set(cell.tolist())) == 1:
         cell, by = np.array([s[0][7] for s in steps]), "group_dummies"
-    held, error = {}, {}
+    elif folds == "covered":
+        cell = np.array([f"{s[0][0]}:{s[0][7]}" for s in steps])
+        by = "record:group_dummies"
+    fallback = select == "fallback" and len(set(cell.tolist())) == 1
+    if select == "insample" or fallback:
+        fits = {f: _fit_vector(steps, forms[f], routing) for f in columns}
+        error = {f: fits[f]["mad"] for f in columns}
+        picked = min(error, key=error.get)
+        figures = {
+            "picked": picked,
+            "adopted": picked,
+            "selected_by": "insample",
+            **({"fallback": by} if fallback else {}),
+            **({"both_vif": vif} if vif is not None else {}),
+            "in_sample": {
+                f: {"mad": fits[f]["mad"], "F": fits[f]["passes"]["F"]} for f in columns
+            },
+        }
+        return forms[picked], figures, None
+    covered = cover = None
+    if by == "record:group_dummies":
+        covered = _covered(steps, cell)
+        cover = {
+            str(c): [int((cell == c).sum()), int((covered & (cell == c)).sum())]
+            for c in sorted(set(cell.tolist()))
+        }
+        if not covered.any():
+            fits = {f: _fit_vector(steps, forms[f], routing) for f in columns}
+            error = {f: fits[f]["mad"] for f in columns}
+            picked = min(error, key=error.get)
+            figures = {
+                "picked": picked,
+                "adopted": picked,
+                "selected_by": "insample",
+                "fallback": "uncovered",
+                "fold_cover": cover,
+                **({"both_vif": vif} if vif is not None else {}),
+                "in_sample": {
+                    f: {"mad": fits[f]["mad"], "F": fits[f]["passes"]["F"]}
+                    for f in columns
+                },
+            }
+            return forms[picked], figures, None
+    band, edges = _token_bands(steps)
+    held, banded, error, graded = {}, {}, {}, {}
     for form, vector in forms.items():
-        held[form] = _max_affine_folds(steps, vector, routing, cell)
-        error[form] = _held_out_error(held[form])
+        errors = _max_affine_errors(steps, vector, routing, cell)
+        held[form], banded[form] = _p50s(errors), _p50s(errors, band)
+        if covered is None:
+            error[form] = _held_out_error(banded[form])
+            continue
+        kept = {
+            c: (at[covered[at]], e[covered[at]])
+            for c, (at, e) in errors.items()
+            if covered[at].any()
+        }
+        graded[form] = _p50s(kept, band)
+        error[form] = _held_out_error(graded[form])
     picked = min(error, key=error.get) if held["none"] else None
     adopted = None if picked in (None, "none") else picked
     figures = {
         "picked": picked,
         "adopted": adopted,
         "held_out_by": by,
+        **({"fold_cover": cover} if cover is not None else {}),
+        **({"both_vif": vif} if vif is not None else {}),
+        "token_bands": edges,
         "held_out": {
             form: {
                 "error": error[form],
                 "folds": {str(c): list(f) for c, f in held[form].items()},
+                "bands": {f"{c}:{b}": list(f) for (c, b), f in banded[form].items()},
+                **(
+                    {
+                        "covered_bands": {
+                            f"{c}:{b}": list(f) for (c, b), f in graded[form].items()
+                        }
+                    }
+                    if cover is not None
+                    else {}
+                ),
             }
             for form in forms
         },
     }
     vector = None if adopted is None else forms[adopted]
-    return vector, figures, held[adopted or "none"]
+    return vector, figures, held[adopted or "none"] if by == "record" else None
 
 
-def _rowmod(steps, rung: int, vector: dict, base: dict, seed: int, routing, folds):
+def _rowmod(
+    steps, rung: int, vector: dict, base: dict, seed: int, routing, folds, vifs=None
+):
     """The `rowmod(k)` column decode rung `rung` adopts, or None.
 
     `steps` are the rung's steps, each its ranks' `fit` rows, `vector` the
@@ -1885,7 +2955,11 @@ def _rowmod(steps, rung: int, vector: dict, base: dict, seed: int, routing, fold
     column. Every cell
     needs `ROWMOD_CELL_STEPS` steps at the rung, and a rung needs two cells.
     The qualifying `k` of smallest MAD is adopted: returned with its fit and
-    the evidence the law records.
+    the evidence the law records. Given `vifs`, a dict (`ROWMOD_VIF_ENV`), a
+    `k` whose fit cuts the MAD qualifies only where the column's variance
+    inflation factor over the steps that fit keeps (`_kept_vif`) is
+    `ROWMOD_VIF` or less, a column the other columns hold being no evidence
+    of order; the factor is stated in `vifs` under `k`, adopted or not.
     """
     cell = np.array([s[0][0] for s in steps])
     cells = sorted(set(cell.tolist()))
@@ -1914,7 +2988,12 @@ def _rowmod(steps, rung: int, vector: dict, base: dict, seed: int, routing, fold
     target = (1.0 - ROWMOD_GAIN) * base["mad"]
     while k <= rung:
         solved = _fit_vector(steps, wide(k), routing)
-        if solved["mad"] < min(target, best[1]["mad"] if best else target):
+        cuts = solved["mad"] < min(target, best[1]["mad"] if best else target)
+        if cuts and vifs is not None:
+            vif = _kept_vif(solved, wide(k), routing, ["rowmod"])
+            vifs[str(k)] = vif.get("rowmod", math.inf)
+            cuts = vifs[str(k)] <= ROWMOD_VIF
+        if cuts:
             shuffled = shuffled_mad(k)
             held = p50(_max_affine_folds(steps, wide(k), routing))
             if shuffled >= target and all(
@@ -2041,6 +3120,9 @@ def _groups(
     buckets: tuple[int, ...] = (),
     eager: bool = False,
     cold: bool = False,
+    share: bool = False,
+    kda: bool = False,
+    cols=None,
 ) -> tuple[list[dict[int, tuple]], dict, list[float]]:
     """One run's steps, each {rank: its `_features` row} labelled with the
     smallest rank label; what was cut; and each step's rank label spread. A
@@ -2048,21 +3130,34 @@ def _groups(
     dummy (`_features`' `dummy`), labelled the same, since the backend prices
     it as a rank of the group and the step waits for it; one that ran a decode
     step or, under `draft`, any step so holds none. With `steps`, only the
-    steps numbered in it; `serial`, `routing`, `buckets`, `eager` and `cold`
-    as `_features` reads them;
+    steps numbered in it; `serial`, `routing`, `buckets`, `eager`, `cold`,
+    `share`, `kda` and `cols` as `_features` reads them;
     `dummies`, each rank's steps run as dummy forwards, read from its samples
     when None: a rank that gave no sample needs them given."""
     if dummies is None:
         dummies = [rank[0].dummies for rank in run]
     run = [[s for s in rank if steps is None or s.step in steps] for rank in run]
     got = [
-        _features(rank, form, len(run), draft, serial, routing, buckets, eager, cold)
+        _features(
+            rank,
+            form,
+            len(run),
+            draft,
+            serial,
+            routing,
+            buckets,
+            eager,
+            cold,
+            share,
+            kda,
+            cols,
+        )
         for rank in run
     ]
     named = dict.fromkeys(k for _, c in got for k in c)
     cut = {k: sum(c.get(k, 0) for _, c in got) for k in named}
     if len(run) == 1:
-        return [{0: r[:7]} for r in got[0][0]], cut, []
+        return [{0: r[:8]} for r in got[0][0]], cut, []
     ranks = [{r[3]: r for r in rows} for rows, _ in got]
     groups, spread, cut["ranks"] = [], [], 0
     for step in sorted(set().union(*ranks)):
@@ -2076,17 +3171,30 @@ def _groups(
             continue
         labels = [r[2] for r in group.values()]
         spread.append(max(labels) / min(labels) - 1.0)
-        rows = {i: (*r[:2], min(labels), *r[3:7]) for i, r in group.items()}
+        rows = {i: (*r[:2], min(labels), *r[3:8]) for i, r in group.items()}
         peer = next(iter(group.values()))
-        if peer[7] is not None:
-            rows |= {i: (peer[0], peer[7], min(labels), *peer[3:7]) for i in idle}
+        if peer[8] is not None:
+            rows |= {i: (peer[0], peer[8], min(labels), *peer[3:8]) for i in idle}
         groups.append(dict(sorted(rows.items())))
     return groups, cut, spread
 
 
-def _fit_steps(steps: list[list[tuple]], names: list[str], design) -> dict:
+def _phase(blend, names) -> tuple | None:
+    """`_fit_form`'s `phase` for a vector of `names` under the blend `blend`
+    (`PREFILL_PHASE_MAX_ENV`): None when off or when no `PHASE_COLUMNS` is
+    among them."""
+    if not blend:
+        return None
+    mask = [float(n in PHASE_COLUMNS) for n in names]
+    return (blend, mask) if any(mask) else None
+
+
+def _fit_steps(
+    steps: list[list[tuple]], names: list[str], design, protect=None, phase=None
+) -> dict:
     """`_fit_form` of `steps`, each its ranks' `fit` rows, on `design(row)`, the
-    form's features of a row; with `rows`, each step's row at the rank picked.
+    form's features of a row, with `protect`, a step's mark, as `_fit_form`
+    takes it; with `rows`, each step's row at the rank picked.
     A rank that ran the step as a dummy forward holds its dummy's row, or none
     (`_groups`)."""
     width = max(map(len, steps))
@@ -2095,7 +3203,9 @@ def _fit_steps(steps: list[list[tuple]], names: list[str], design) -> dict:
     for i, step in enumerate(steps):
         for r, row in enumerate(step):
             x[i, r], real[i, r] = design(row), True
-    solved = _fit_form(x, real, np.array([s[0][3] for s in steps]), names)
+    marks = None if protect is None else np.array([protect(s) for s in steps])
+    y = np.array([s[0][3] for s in steps])
+    solved = _fit_form(x, real, y, names, protect=marks, phase=phase)
     solved["rows"] = [s[p] for s, p in zip(steps, solved["pick"])]
     return solved
 
@@ -2143,10 +3253,19 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     top-k), under which each decode rung but the draft law's may adopt a MoE
     column (`_moe_column`), `draft_moe_routing`, the drafter's, under which
     above `dp` 1 the draft law's may (`_draft_options`), and `buckets`, the records' prefill token-graph
-    buckets, under which the prefill vector adds `padding`, and `cold`, under
-    which above `dp` 1 it adds `cold_peer_rows` (`_cold`); `seed` fixes the
-    `rowmod` shuffles; `draft`, or a sample with a draft label, adds `seqs` and
-    `out` to the prefill vector.
+    buckets, under which the prefill vector adds `padding`, `cold`, under
+    which above `dp` 1 it adds `cold_peer_rows` (`_cold`), and `kda`, under
+    which it adds `KDA`'s columns and states `kda_chunk` (`_kda`); `seed` fixes the
+    `rowmod` shuffles, and `rowmod_vif` gates each `rowmod` choice on the
+    column's variance inflation factor (`_rowmod`), and `moe_folds`, one of
+    `MOE_FOLDS`, sets how each decode rung of several records, the draft
+    law's too, holds them out to pick its MoE column (`_moe_column`); `draft`, or a sample with
+    a draft label, adds `seqs` and `out` to the prefill vector. `peer_share`,
+    false by default, adds `PEER_SHARE` to it above `dp` 1 (`_share`), and
+    `keep_peer_tail`, false by default and only with `peer_share`, keeps in
+    its solve the slower steps a
+    `PEER_SHARE` column marks on some rank (`_fit_form`'s `protect`); its
+    `fit` then counts under `peer_tail` those kept past the MAD band.
     """
     from scipy.spatial import QhullError
 
@@ -2156,6 +3275,31 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     buckets = _buckets(options)
     eager = not draft and _eager_dummies(samples, options)
     cold = not draft and _cold(options)
+    share = not draft and _share(options)
+    keep_tail = not draft and _keep_peer_tail(options)
+    blend = None if draft else (options or {}).get("phase_max")
+    kda = not draft and _kda(options)
+    cols = _columns(options, draft)
+    select = (not draft and (options or {}).get("moe_select")) or MOE_SELECTS[0]
+    both = not draft and bool((options or {}).get("moe_both"))
+    gated = bool((options or {}).get("rowmod_vif"))
+    moe_folds = (options or {}).get("moe_folds") or MOE_FOLDS[0]
+    peers = (options or {}).get("draft_peer_tokens" if draft else "peer_tokens")
+    below = None if draft else (options or {}).get("short_propose_below")
+    proposes = any(s.propose_s is not None or s.passes_s for s in samples)
+    if below and proposes and (dp > 1 or any(s.passes_s for s in samples)):
+        raise ValueError(
+            f"{SHORT_PROPOSE_ENV} splits an output prefill's propose pass at "
+            "data_parallel_size 1 without a serial drafter; these records run "
+            + (f"{dp} ranks" if dp > 1 else "a serial drafter")
+        )
+    if peers and dp == 1:
+        raise ValueError(
+            "peer_tokens counts a data-parallel group's peers' tokens, and these "
+            "records run one rank"
+        )
+    if peers and form == "shared":
+        raise ValueError("the shared form fits no peer_tokens column")
     samples = [
         (
             s
@@ -2176,6 +3320,9 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             buckets=buckets,
             eager=eager,
             cold=cold,
+            share=share,
+            kda=kda,
+            cols=cols,
         )
         groups += [[(i, *r) for r in g.values()] for g in got]
         spread += s
@@ -2184,8 +3331,15 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     prefill = list(HISTORY if form == "history" else PREFILL)
     prefill += ["cached_seqs"] * (form == "cached_seqs") + ["moe_rows"] * (dp > 1)
     prefill += ["serial_moe_rows"] * serial + ["cold_peer_rows"] * cold
-    prefill += ["seqs", "out"] * (draft or any(s.draft_s is not None for s in samples))
-    prefill += ["padding"] * bool(buckets) + list(EAGER_DUMMY) * eager
+    gathered = _gathered(cols)
+    prefill += gathered
+    if draft or any(s.draft_s is not None for s in samples):
+        prefill += ["seqs", *["seqs_over"] * bool(cols.get("seqs_hinge")), "out"]
+    prefill += list(PEER_SHARE) * share
+    prefill += list(KDA) * kda
+    prefill += ["padding"] * bool(buckets)
+    prefill += [f for f in GRAPH_COLUMNS if cols[f]]
+    prefill += list(EAGER_DUMMY) * eager
     law = {
         "provenance": f"step_linear_fit {form} on {len(runs) * dp} real records "
         f"({', '.join(runs)})",
@@ -2212,7 +3366,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             (None, ["context", "graph_padding"] + [f"step@{k}" for k in rungs])
         )
     else:
-        solves += [(k, list(DECODE)) for k in rungs]
+        base = list(DECODE) + ["row_padding"] * cols["row_padding"]
+        solves += [(k, base) for k in rungs]
     for key, names in solves:
         steps = [
             g
@@ -2230,16 +3385,37 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             solved = _fit_steps(
                 steps, names, lambda r: (*r[2][1:], *(r[1] == k for k in rungs))
             )
+        elif key == "prefill" and keep_tail:
+            marks = [names.index(f) for f in PEER_SHARE]
+            solved = _fit_steps(
+                steps,
+                names,
+                lambda r: r[2],
+                lambda step, marks=marks: any(r[2][j] for r in step for j in marks),
+                phase=_phase(blend, names),
+            )
+        elif key == "prefill":
+            solved = _fit_steps(
+                steps, names, lambda r: r[2], phase=_phase(blend, names)
+            )
         else:
             solved = _fit_steps(steps, names, lambda r: r[2])
         rowmod_k = figures = folds = None
+        rowmod_vif = {} if gated else None
         if key and key.isdigit():
             vector = {"coefficients": names}
             if routing:
-                chosen, figures, folds = _moe_column(steps, routing)
+                chosen, figures, folds = _moe_column(
+                    steps, routing, names, select, both, moe_folds
+                )
                 if chosen:
                     vector, solved = chosen, _fit_vector(steps, chosen, routing)
-            chosen = _rowmod(steps, int(key), vector, solved, seed, routing, folds)
+            if _peer_rung(steps, int(key), vector, routing, peers):
+                vector = {"coefficients": [*vector["coefficients"], "peer_tokens"]}
+                solved, folds = _fit_vector(steps, vector, routing), None
+            chosen = _rowmod(
+                steps, int(key), vector, solved, seed, routing, folds, vifs=rowmod_vif
+            )
             if chosen:
                 rowmod_k, solved, evidence = chosen
             names = [*vector["coefficients"], *["rowmod"] * bool(rowmod_k)]
@@ -2307,14 +3483,34 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 vector["fit"]["passes"] = solved["passes"]
             if figures:
                 vector["fit"]["moe_column"] = figures
+            carried = [f for f in OPT_IN if f in features]
+            carried += list(MOE_COLUMNS) * set(MOE_COLUMNS).issubset(features)
+            if carried:
+                vector["fit"]["vif"] = _vif(points, list(features), carried)
             if rowmod_k:
                 vector["rowmod"] = rowmod_k
                 vector["fit"]["rowmod"] = evidence
+            if rowmod_vif:
+                vector["fit"]["rowmod_vif"] = rowmod_vif
             if k == "prefill":
+                if blend is not None:
+                    vector["fit"]["phase_max"] = blend
                 if buckets:
                     vector["buckets"] = list(buckets)
+                if "seqs_over" in features:
+                    vector["seqs_hinge"] = cols["seqs_hinge"]
                 if cold:
                     vector["duty_tau"] = DUTY_TAU
+                if keep_tail:
+                    band = max(MAD_K * solved["mad"], MAD_FLOOR)
+                    past = np.abs(solved["residual"] - solved["centre"]) > band
+                    vector["fit"]["peer_tail"] = int((solved["keep"] & past).sum())
+                if kda:
+                    vector["kda_chunk"] = KDA_CHUNK
+                if gathered:
+                    vector["ranks"] = dp
+                if (spread := _min_spread(cols)) is not None:
+                    vector["min_spread"] = spread
                 law["prefill"] = vector
             else:
                 law["decode"][k] = vector
@@ -2341,11 +3537,13 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         law["draft"]["forward"] = _forward(serial)
         law["draft"]["propose"] = _propose(_rest(serial))
     elif drafts:
-        for name, mine in _pass_samples(samples).items():
+        for name, mine in _pass_samples(samples, below).items():
             width = dp if name in GROUPED else 1
             vector = mine and _propose(mine, PASSES[name], width, samples)
             if vector:
                 law["draft"][name] = vector
+                if name == "short_propose":
+                    vector["below"] = below
             elif mine:
                 why = "no step every rank of which ran it or a dummy forward"
                 law["draft"]["unfitted"][name] = why
@@ -2421,17 +3619,23 @@ def _draft_kv(s) -> float:
 
 
 #: The draft law's vectors on `PROPOSE`, each with the label it is fitted on.
-PASSES = {"propose": "propose_s", "draft_kv": "draft_kv_s"}
+PASSES = {
+    "propose": "propose_s",
+    "short_propose": "propose_s",
+    "draft_kv": "draft_kv_s",
+}
 #: Those of `PASSES` whose pass waits on the rank's data-parallel peers, fitted
 #: over the group's steps (`_pass_steps`); the others on each rank's own label.
 GROUPED = ("propose",)
 
 
-def _pass_samples(samples) -> dict:
+def _pass_samples(samples, below: int | None = None) -> dict:
     """The samples each of `PASSES` is fitted on: under `propose` those with a
     propose label, an output prefill's being its whole draft label, all after
-    `forward_done_event`; under `draft_kv` the decodes with a draft-KV label."""
-    return {
+    `forward_done_event`; under `draft_kv` the decodes with a draft-KV label.
+    With `below` (`SHORT_PROPOSE_ENV`), and samples on both sides of it, those
+    of `propose` with fewer prefill tokens are `short_propose`'s instead."""
+    passes = {
         "propose": [
             s if s.draft_kv_s is None else dataclasses.replace(s, propose_s=s.draft_s)
             for s in samples
@@ -2441,6 +3645,14 @@ def _pass_samples(samples) -> dict:
             s for s in samples if s.draft_kv_s is not None and not s.view.prefill
         ],
     }
+    if below:
+        short = [s for s in passes["propose"] if sum_tokens(s.view.prefill) < below]
+        if short and len(short) < len(passes["propose"]):
+            passes["short_propose"] = short
+            passes["propose"] = [
+                s for s in passes["propose"] if sum_tokens(s.view.prefill) >= below
+            ]
+    return passes
 
 
 def _pass_steps(samples, label: str, dp: int, every) -> tuple[list, int]:
@@ -2538,6 +3750,8 @@ def _fold_laws(samples, options, seed, draft: bool = False):
         "serial": _serial(samples, options),
         "eager_dummies": _eager_dummies(samples, options),
         "cold": _cold(options),
+        "peer_share": _share(options),
+        "kda": _kda(options),
     }
     for run, ranks in _runs(samples, _options(options)[1]).items():
         others = [s for s in samples if s.provenance["run"] != run]
@@ -2549,13 +3763,15 @@ def _held_out(samples, options, seed, warm=None, draft: bool = False, folds=None
     by the law fitted on the other runs, `folds`' when given, else
     `_fold_laws`', under `draft` as `fit` fits a draft law: (run, vector,
     band, that rank's (counts, context, tokens, dummies), relative error), the
-    error nan where that law has no vector."""
+    error nan where that law has no vector; `counts` with its `peer_tokens`."""
     form = _options(options)[0]
     options = {
         **(options or {}),
         "serial": _serial(samples, options),
         "eager_dummies": _eager_dummies(samples, options),
         "cold": _cold(options),
+        "peer_share": _share(options),
+        "kda": _kda(options),
     }
     if warm is None:
         warm = fit(samples, options, seed, draft)[0]["warm_steps"]
@@ -2571,12 +3787,15 @@ def _held_out(samples, options, seed, warm=None, draft: bool = False, folds=None
             buckets=_buckets(options),
             eager=not draft and options["eager_dummies"],
             cold=not draft and options["cold"],
+            share=not draft and options["peer_share"],
+            kda=not draft and options["kda"],
+            cols=_columns(options, draft),
         )[0]:
             key, _, seconds, step, *_ = next(iter(group.values()))
             if step in warm[i]:
                 continue
             vector = law["decode"].get(key) if key != "prefill" else law.get(key)
-            mine = [(r[1], *r[4:7]) for r in group.values()]
+            mine = [(r[1], *r[4:8]) for r in group.values()]
             price, error = [c[1] for c, *_ in mine], float("nan")
             if vector is not None:
                 c = list(vector["coefficients"].values())
@@ -2586,12 +3805,17 @@ def _held_out(samples, options, seed, warm=None, draft: bool = False, folds=None
             yield run, key, _band(key, top[0]), top, error
 
 
-def _counts(vector: dict, routing, counts, context, tokens, dummies) -> tuple:
-    """A step's `counts` with the MoE column and `rowmod` count `vector` adds,
-    over its rows' `context` and its real MoE `tokens`, `dummies` of them its
-    group's dummy forwards', under `routing`."""
+def _counts(vector: dict, routing, counts, context, tokens, dummies, peers=0) -> tuple:
+    """A step's `counts` with the MoE column, `peer_tokens` and `rowmod`
+    count `vector` adds, over its rows' `context`, its real MoE `tokens`,
+    `dummies` of them its group's dummy forwards', under `routing`, and its
+    `peers`, its `peer_tokens`."""
     moe = [f for f in MOE_COLUMNS if f in vector["coefficients"]]
     counts = (*counts, *(moe_column(f, tokens, routing, dummies) for f in moe))
+    if "peer_tokens" in vector["coefficients"]:
+        if peers is None:
+            raise ValueError("a step stating no group tokens has no peer_tokens")
+        counts += (peers,)
     return counts + ((rowmod(context, vector["rowmod"]),) if "rowmod" in vector else ())
 
 
@@ -3024,18 +4248,21 @@ def refuse_contradicting(own, held: dict, stated, engine: dict) -> None:
 
 
 def refuse_context_parallel(engine: dict, where: str) -> None:
-    """Refuse an engine config that states a context-parallel width: a step
-    linear law states none, so a run at width 1 would price with it."""
-    if widths := [f"{k} {engine[k]}" for k in CONTEXT_PARALLEL if k in engine]:
+    """Refuse an engine config that states a prefill context-parallel width: a
+    step linear law states none, so a run at width 1 would price with it. A
+    decode context-parallel width is the law's engine config's, which a run
+    holds to its own (`run.refuse_unfitted_law`)."""
+    if widths := [f"{k} {engine[k]}" for k in UNKEYED_CONTEXT_PARALLEL if k in engine]:
         raise ValueError(
             f"{where} states {' and '.join(widths)}, and a step linear law states "
-            "no context-parallel width, so a run at width 1 would price with it"
+            "no prefill context-parallel width, so a run at width 1 would price "
+            "with it"
         )
 
 
 def join_width(engine: dict) -> int:
     """The ranks a run's records join at: `engine`'s `data_parallel_size`.
-    An engine config stating a context-parallel width refuses."""
+    An engine config stating a prefill context-parallel width refuses."""
     refuse_context_parallel(engine, "the records' engine config")
     if "data_parallel_size" not in engine:
         raise ValueError(
@@ -3194,7 +4421,7 @@ def figures_main(argv) -> None:
     The records must be the runs LAW states under `runs`, and are folded under
     their engine config as the command fits them, and under the `form` and
     `moe_routing` LAW states, a `--form` or `--moe-routing` that contradicts
-    them refusing. A law whose `sources` splits its vectors takes one source's
+    them refusing, with `KDA`'s columns where its prefill vector has them. A law whose `sources` splits its vectors takes one source's
     at a time: `--source` names it, the records must be its `runs`, they are
     folded under `--form` and `--moe-routing`, as its provenance states them,
     and the figures, of the steps its `vectors` price, go under it; a source
@@ -3238,6 +4465,8 @@ def figures_main(argv) -> None:
         raise ValueError(f"{args.law} states no runs to hold the records to")
     samples, _, options, _ = _labelled(args)
     options["draft_moe_routing"] = _law_routing(law.get("draft", {}))
+    fitted_with = (law.get("prefill") or {}).get("coefficients", {})
+    options["kda"] = any(f in fitted_with for f in KDA)
     given = {s.provenance["run"] for s in samples}
     if differ := sorted(given ^ set(runs)):
         raise ValueError(

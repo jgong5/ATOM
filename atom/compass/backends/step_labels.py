@@ -33,7 +33,9 @@ dummy run, holds a prefill row (`group_prefills`).
 A view also takes its line's `target_bs`, `draft_bs`, `draft_moe_rows` and
 `draft_rows`, the widths and rows its target and drafter ran at, which an op
 graph reads, and its `group_needs_eager`, which a line states only where it is
-true, so a record written before the field reads false throughout.
+true, so a record written before the field reads false throughout, and its
+`kda`, which a KDA model's lines state (`runner.projection.kda_counts`), None
+where a line states none.
 
 A decode step's device label is its device busy time, `d_busy_ns`, plus the
 device work queued since the previous forward's exit, `d_gap_ns`. A decode step
@@ -99,7 +101,9 @@ plain record and no trace run, a prefill step without busy time that carries
 its MTP target end is labelled from its own device window instead, as an MTP
 decode is: the device label `d_target_ns` (plus the draft-KV pass on a step
 that produces output), the draft label the rest of `d_busy_ns`, and the
-propose label `d_propose_ns`. Such a label holds whatever idle the host paced
+propose label `d_propose_ns`. On a record with no speculative decode (no line
+carries `d_target_ns`: Kimi-K3.1 at #752's deployment) the whole window is the
+target's, so such a step's device label is its `d_busy_ns`. Such a label holds whatever idle the host paced
 inside the window, so it reads the step's device span, not its busy time; its
 sample's provenance says so (`prefill_label`), and a step with busy time keeps
 the trace run's labels. One whose labelled device work, placed on the host
@@ -116,6 +120,24 @@ Fitted on the paced spans, the prefill vector's intercept held the launch
 (42 ms) and priced such a tail at 50 ms, and with the launch priced again by
 the host's recurrence a lone prefill of 1-2k tokens 13-18% over the real one.
 
+With `PREFILL_EXPOSED_ENV` set to a token count N, an opt-in, a windowed
+prefill line of at most N prefill tokens of its own that is launch-exposed,
+its device start before its host launch's end as a decode's above, is cut as
+`exposed` too and keeps its host labels: its device ran behind the launch, so
+its window holds the launch's pace however far past the launch's end it
+ends, and the host laws' `W_launch` prices that pace, as a paced line's. A
+larger line keeps its window: past the launch's end its device runs its own
+work. On #734's cell B (DeepSeek-V4.1 1P1D, P at DP2 EP2, eager) the output
+prefills of 512 tokens or fewer whose device started after their launch had
+ended (a busy device's next step) ran 24-25 ms at every load from c=8 to
+c=307, while the exposed ones the paced cut misses (ending a few ms past the
+launch, or held by a slow launch) took the launch's 55-60 ms, and more of
+them at high load: fitted with them, the prefill vector's intercept (21 ms)
+priced the device-bound ones 36-37% high at every load. Exposed lines of
+2048-8192 tokens end 36 ms past their launch at the median, mostly device
+work; N=2048, chosen on the calibration records, priced the device-bound
+short lines within 2-3% and kept the larger bands within 2-4%.
+
 Given `floored`, a trace run's drafter labels, the draft's and its passes',
 lose what the profiler added to each drafter kernel shorter than the profiler's
 floor (`parity.busy.floored` under a `Floor`): queued behind another, such a
@@ -130,6 +152,34 @@ floor or more is past it. A kernel no point gives its own length, or only a
 point launching it among other kernels, keeps its recorded length, and its
 sample names it under `floor` for each label holding it.
 
+With `STALL_ENV` set to ``1``, an opt-in, a step at which some DP rank's host
+stalled issuing a prefill forward is cut as `stalled` on every rank
+(`launch_stalls`): a line not a dummy run, holding a prefill row, whose launch
+window (`t_launch_ns`, the host issuing the forward's kernels) lasted
+`STALL_FACTOR` times or more its launch path's median (`launch_features.path`)
+over that rank's such lines of the run. That host was then off issuing the
+forward at least as long as on it, and every peer's device waited on its
+devices at each MoE collective, so each rank's device span holds the stall: the
+paced cut above, read off the launch alone and across the group, where a rank
+whose device runs on after a stalled launch ends escapes `_paced`. Each such
+line keeps its host labels. On #3720's cell B (DeepSeek-V4.1 1P1D, P at DP2,
+eager) a prefill's launch stays within 10-25% of its path's median at p90,
+and 0.5-4% of the lines take twice it or more, up to 80 times (4.2 s); with
+the peer columns' slower tail kept (`--keep-peer-tail`), the stalled ones among
+the 75 steps whose peer prefilled under a quarter of the rows carried
+`peer_small` from B final's 7 ms to 353 ms. Under the same switch a host fit
+(`fit.host.host_laws`) prices the stalls its records hold (`stall_prices`) as
+the first launch of a shape on a rank: on #752's cell A v2 (DeepSeek-V4.1, DPA4,
+MoE over TP) 95-100% of the stalled prefill lines are their rank's first of
+their exact token count, and no exact shape stalls twice, but only 1-3% of such
+first lines stall; most are a warm-up that dies out 15 minutes after the first
+forward (1-1.7 stalls a rank-minute, then 0.05-0.15). Per launch path, the host
+entry's `STALLS` states the stalls' excess past the path's median over the
+records' first launches of a `first_launch_key` on a rank, and the key, which a
+run charges on each such first launch (`runner.overrides.launch_stall`), with
+no randomness. Unset or ``0``, no step is cut so, no host entry states stalls,
+and every label is as before.
+
 A record without device windows is refused. A step mixing prefill and decode
 rows is cut. A step of an MTP record without `d_target_ns` is cut as
 `unsplit`: its device label would hold a draft the law prices again.
@@ -141,10 +191,16 @@ the sampler's launch included, or to the launch's end on a forward with no
 such wait, less the time its line's `blocked_ns` states the launch thread
 spent in HIP's blocking calls, there waiting on the device; a line without
 `blocked_ns` gives its wall time; `W_post` from that wait's end to the exit,
-less the draft copy wait, and a middle chunk has none. With an MTP status wait,
-`W_pre` ends at it and `W_inputs` runs from it to the launch. On a later
-pipeline stage, `W_recv` runs from the launch to the receive of its input, and
-`W_launch` leaves out that receive, a wait for the stage before's send.
+less the draft copy wait, and a middle chunk has none. With an MTP status wait
+before the launch, `W_pre` ends at it and `W_inputs` runs from it to the launch;
+one stamped after the launch (MiniMax-M3.1's and DeepSeek-V4.1's DSpark prefill
+forward with output waits on it after its launch) is no part of the window
+before it: `W_pre` then runs to the launch, and `W_inputs` is 0. Under
+`PREFILL_WAIT_ENV` a prefill forward's wait for the previous forward's device
+work leaves the label it sat in: a middle chunk's `W_pre`, an output prefill's
+`W_inputs` (`prefill_wait_ns`). On a later pipeline stage, `W_recv` runs from
+the launch to the receive of its input, and `W_launch` leaves out that
+receive, a wait for the stage before's send.
 Where the record stamps input pulls (`dp<r>.pulls.jsonl`), `E` runs from the
 pull after the previous exit, and `E_out` from the exit to the pull after it.
 `L_mtp` is `mtp_copy`'s time on a forward whose MTP status wait began before
@@ -157,7 +213,10 @@ pull, else exit, over the ranks before the same forward, where the group's
 earlier than the forward's release (`released`), read with the pipeline's
 other stages: the head's at the last stage's exit of the forward whose ack it
 waits for, its tokens or a middle chunk's bare ack, a later stage's at the
-head's call, so neither holds a wait for another stage.
+head's call, so neither holds a wait for another stage. Under
+`DP_PEER_CUT_ENV` set to ``1`` its `W_pre`, a dummy forward's too, leaves out
+the wait for a later peer at the forward's DP collective (`dp_peer_cuts`),
+which a run's group makes itself; unset or ``0``, every label is as before.
 
 A DP rank's dummy forward at a step some rank of its group prefills, its line
 holding the one prefill row `ModelRunner.dummy_execution` runs, gives no
@@ -202,9 +261,10 @@ from atom.compass.backends.shape import BatchView, PrefillDuty, RequestShape
 #: window: token copy wait exits for the launch-exposed cut, MTP status-wait
 #: returns for the lead.
 ANCHORS = 32
-#: Why a device label is cut: a launch-exposed decode, mixed rows, no MTP target
-#: end, a prefill with no traced busy time, a trace run's decode, a windowed
-#: prefill its launch paced.
+#: Why a device label is cut: a launch-exposed decode (or, under
+#: `PREFILL_EXPOSED_ENV`, a launch-exposed windowed prefill of at most its
+#: tokens), mixed rows, no MTP target end, a prefill with no traced busy time,
+#: a trace run's decode, a windowed prefill its launch paced.
 CUTS = ("exposed", "mixed", "unsplit", "untraced", "traced", "paced")
 #: The directory beside a trace run's `steps` its traces are in (`parity.busy`).
 TRACE = "trace"
@@ -239,6 +299,74 @@ PREFILL_LABEL_ENV = "COMPASS_PREFILL_LABEL"
 #: How near its host launch's end a windowed prefill's device work ends, either
 #: side, to have run at the launch's pace (`_paced`), in seconds.
 PACED_S = 2e-3
+#: The variable that, set to a positive whole number N, cuts as `exposed` each
+#: launch-exposed windowed prefill line of at most N prefill tokens of its own
+#: (`prefill_exposed_max`; module docstring); unset or empty, no prefill line
+#: is, and a fit is as before.
+PREFILL_EXPOSED_ENV = "COMPASS_FIT_PREFILL_EXPOSED_MAX_TOKENS"
+#: The variable that, set to ``1``, cuts as `STALLED` each rank's line of a step
+#: some rank's host stalled issuing a prefill forward at (`launch_stalls`);
+#: unset or ``0``, no step is, and a fit is as before.
+STALL_ENV = "COMPASS_FIT_LAUNCH_STALL"
+#: How many times its launch path's median over its rank's prefill lines a
+#: line's launch window lasts to be a stall: its host was then off issuing the
+#: forward at least as long as on it. The same on every record and rank.
+STALL_FACTOR = 2.0
+#: The cut a stalled step's lines take under `STALL_ENV`; not one of `CUTS`,
+#: which every fit counts, since no step is cut so without the switch.
+STALLED = "stalled"
+#: A host entry's launch stalls under `STALL_ENV` (`stall_prices`): by launch
+#: path, ``first_s``, what a rank's first launch of a `first_launch_key` costs,
+#: and ``key``, `FIRST_LAUNCH_KEY`, which a run refuses any other of.
+STALLS = "stalls"
+#: The shape `first_launch_key` reads: a forward's prefill tokens, up to the
+#: next power of 2.
+FIRST_LAUNCH_KEY = "pow2_prefill_tokens"
+#: The variable that, set to ``1``, labels and simulates a prefill forward as
+#: ATOM runs it: its host waits for the PREVIOUS forward's device work before
+#: it launches, a middle chunk past its staging gate and an MTP output prefill
+#: past its MTP status wait (`prefill_wait_ns`), then does the rest of its
+#: host part. Its labels (`take_prefill_wait`) then hold only that rest, and
+#: the simulated host (`runner.overrides.HostDeviceRecurrence.prepare_end`)
+#: runs it after the previous forward's device end. Unset or ``0``, those
+#: labels hold the wait and the simulation has none, as before. Read by the
+#: labels and the simulated host alike, so a law fitted under it and a run
+#: priced under it agree.
+PREFILL_WAIT_ENV = "COMPASS_PREFILL_WAITS_PREVIOUS"
+#: The variable that, set to ``1``, takes out of each `W_launch` label of a line
+#: with no `blocked_ns` the launch's wait on earlier device work, in the host
+#: kinds whose launches wait for it (`launch_waits`, `wait_labels`); unset or
+#: ``0``, no label moves, and a fit is as before. It takes the span from the
+#: launch's start to the previous forward's device end; `PREFILL_WAIT_ENV`
+#: takes the span before the launch's start, so on together no wait is taken
+#: twice, and the run's two bounds (`W_pre`'s start and the launch's start, each
+#: no earlier than that device end) are one.
+WAIT_ENV = "COMPASS_FIT_LAUNCH_WAIT"
+#: A host entry's host kinds whose launch waits for the device end of the
+#: forward before it, under `WAIT_ENV`, which a run's recurrence keeps
+#: (`runner.overrides.HostDeviceRecurrence`).
+WAITS = "launch_waits"
+#: The share of a host kind's forwards whose launch began before the device
+#: finished the forward before it, and that outlasted that end, for the kind's
+#: launches to wait for it (`wait_kinds`).
+WAIT_SHARE = 0.5
+#: The variable that, set to ``1``, cuts from each DP rank's `W_pre` (a dummy
+#: forward's too) the wait for its group's latest member at the forward's DP
+#: collective (`dp_peer_cuts`): a run's group waits for its latest member on
+#: its own (`runner.overrides`' all_reduce of the device ends), so a law fitted
+#: on the uncut labels charges that wait twice. Unset or ``0``, no label is cut.
+DP_PEER_CUT_ENV = "COMPASS_FIT_DP_PEER_CUT"
+#: The variable that, set to ``1``, labels a DP dummy forward's engine loop
+#: beside its `DUMMY_SEGMENTS` (`DUMMY_LOOP_SEGMENTS`): its ``E``, from the
+#: latest pull over the ranks after the step before to its entry, as a
+#: forward's, where the gap of its group's prefilling rank is busy (a forward's
+#: own ``E`` is labelled only then), and its ``E_out``, from its exit to its
+#: next pull; `step_linear_fit._fit_dummy` then fits the dummy kind's ``E`` and
+#: ``E_out``, which a run otherwise takes from the decode kind's laws and a P/D
+#: producer, holding none, refuses (#734's cell B P at DP2: dummy E 0.9 ms p50,
+#: 0.8 ms mean at an engine queue of 1, 7 ms at 8-15; E_out 0.23 ms p50).
+#: Unset or ``0``, a dummy's labels are its `DUMMY_SEGMENTS` alone.
+DUMMY_LOOP_ENV = "COMPASS_FIT_DUMMY_LOOP"
 
 
 def _prefill_label() -> str:
@@ -247,6 +375,328 @@ def _prefill_label() -> str:
     if value not in ("trace", "record"):
         raise ValueError(f"{PREFILL_LABEL_ENV}={value!r}: name trace or record")
     return value
+
+
+def launch_stall_on() -> bool:
+    """Whether `STALL_ENV` is on: ``1`` on, ``0`` or unset off, any other refused."""
+    value = os.environ.get(STALL_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{STALL_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def prefill_waits() -> bool:
+    """Whether `PREFILL_WAIT_ENV` is on: ``1`` on, ``0`` or unset off, any
+    other refused."""
+    value = os.environ.get(PREFILL_WAIT_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{PREFILL_WAIT_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def prefill_wait_ns(prev: dict | None, s: dict, middle: bool) -> int:
+    """The part of prefill forward `s`'s pre-launch host time its host spent
+    waiting for the previous forward `prev`'s device work, whose end is
+    estimated as `prev`'s launch start plus its device busy time: from a
+    `middle` chunk's staging gate end (in its `W_pre`), or from an output
+    prefill's MTP status wait end (in its `W_inputs`), to that end, and none
+    past `s`'s own launch. 0 without `prev`'s stamps, or on an output prefill
+    with no MTP status wait before its launch, which has no `W_inputs`.
+
+    On the step B records, a prefill forward that waited launched 0.3-0.4 ms
+    (Qwen3.8-Flash-Next, TP1) and 2.6-3.7 ms (GLM-5.3-Flash, TP4) after that
+    end (p50), about the host part the same kind of forward takes when it does
+    not wait, while the wait itself ran from a few ms to 0.5 s."""
+    if prev is None or "t_launch_ns" not in prev or "d_busy_ns" not in prev:
+        return 0
+    l0 = s["t_launch_ns"][0]
+    if middle:
+        since = s.get("t_gate_ns", (l0, l0))[1]
+    elif "t_mtp_ns" in s and s["t_mtp_ns"][0] < l0:
+        since = s["t_mtp_ns"][1]
+    else:
+        return 0
+    end = min(prev["t_launch_ns"][0] + prev["d_busy_ns"], l0)
+    return max(0, end - since)
+
+
+def take_prefill_wait(host: dict, prev: dict | None, s: dict, kind: str) -> dict:
+    """`host`, line `s`'s segments (`_segments`) of a forward of `host_kind`
+    `kind`, less its `prefill_wait_ns` behind `prev`: once, from the one
+    segment it sat in, a middle chunk's `W_pre` or an output prefill's
+    `W_inputs`; a decode forward's, and a forward's without that segment, as
+    they are."""
+    segment = {"middle": "W_pre", "prefill": "W_inputs"}.get(kind)
+    if segment not in host:
+        return host
+    wait = prefill_wait_ns(prev, s, kind == "middle")
+    return {**host, segment: max(0, host[segment] - wait)}
+
+
+def dp_peer_cut_on() -> bool:
+    """Whether `DP_PEER_CUT_ENV` is on: ``1`` on, ``0`` or unset off, any other
+    refused."""
+    value = os.environ.get(DP_PEER_CUT_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{DP_PEER_CUT_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def dummy_loop_on() -> bool:
+    """Whether `DUMMY_LOOP_ENV` is on: ``1`` on, ``0`` or unset off, any other
+    refused."""
+    value = os.environ.get(DUMMY_LOOP_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{DUMMY_LOOP_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def group_busy(ranks: list[list[dict]]) -> list[bool]:
+    """Per line index of one run's DP rank records `ranks` (each its lines, in
+    order), whether some rank's line there, a forward and no DP dummy, had a
+    busy gap before it (`busy_gaps`): its group's loop held a request across
+    the gap, so a dummy beside it waited for no arrival there either."""
+    flags = [busy_gaps(lines) for lines in ranks]
+    n = max(map(len, ranks), default=0)
+    return [
+        any(
+            i < len(lines) and not lines[i]["is_dummy_run"] and f[i]
+            for lines, f in zip(ranks, flags)
+        )
+        for i in range(n)
+    ]
+
+
+def prefill_exposed_max() -> int | None:
+    """`PREFILL_EXPOSED_ENV`'s token count, None unset or empty; any value but a
+    positive whole number is refused."""
+    value = (os.environ.get(PREFILL_EXPOSED_ENV) or "").strip()
+    if not value:
+        return None
+    if not value.isdigit() or int(value) < 1:
+        raise ValueError(
+            f"{PREFILL_EXPOSED_ENV}={value!r} is not a positive whole number of tokens"
+        )
+    return int(value)
+
+
+def _prefill_tokens(line: dict) -> int:
+    """The prefill tokens of a line's own rows (its decode rows left out)."""
+    return sum(r[0] for r in line["rows"] if not r[2])
+
+
+def launch_stalls(
+    ranks: Iterable[list[dict]], factor: float = STALL_FACTOR
+) -> frozenset[int]:
+    """The steps of one run's DP ranks, each rank's `lines`, at which some rank's
+    host stalled issuing a prefill forward: its line, not a dummy run and
+    holding a prefill row, whose launch window (`t_launch_ns`) lasted `factor`
+    times or more the median of its launch path's (`launch_features.path` of
+    its view and recorded features) over that rank's such lines. The fit's
+    `STALL_ENV` cut, `stall_prices` and any record check read the same set."""
+    stalled = set()
+    for lines in ranks:
+        for got in _launch_windows(lines).values():
+            median = statistics.median(w for w, _, _ in got)
+            stalled.update(step for w, step, _ in got if w >= factor * median)
+    return frozenset(stalled)
+
+
+def _launch_windows(lines: list[dict]) -> dict[str, list[tuple]]:
+    """One rank's prefill launch windows by launch path, `launch_stalls`'
+    lines: per line not a dummy run, holding a prefill row and stamping its
+    launch, in order, ``(window_ns, step, first_launch_key)`` under
+    `launch_features.path` of its view and recorded features."""
+    from atom.compass.backends.launch_features import path as launch_path
+
+    windows = defaultdict(list)
+    for s in lines:
+        rows = s.get("rows") or ()
+        if s["is_dummy_run"] or "t_launch_ns" not in s or all(r[2] for r in rows):
+            continue
+        shapes = tuple(RequestShape(q, c, bool(d)) for q, c, d in rows)
+        view = BatchView(
+            shapes, capture_rung=s.get("rung"), produces_output=s["produces_output"]
+        )
+        start, end = s["t_launch_ns"][:2]
+        key = first_launch_key(shapes)
+        path = launch_path(view, s.get("launch", {}))
+        windows[path].append((end - start, s["step"], key))
+    return windows
+
+
+def first_launch_key(requests: Iterable[RequestShape]) -> int:
+    """The shape, `FIRST_LAUNCH_KEY`, whose first launch on a rank `STALLS`
+    prices, of a forward holding the requests `requests`: its prefill tokens
+    up to the next power of 2. On #752's cell A v2 it is the key a rule fixed
+    before the numbers chose on the calibration records alone, from 14
+    candidates (exact, multiple-of-16/64/256 and power-of-2 buckets of tokens,
+    MoE tokens, context, rows): the least summed error predicting the stall
+    excess of each held-out segment of the calibration record and its
+    addendum, and of each record from the other, the coarsest within 10%."""
+    tokens = sum(r.query_tokens for r in requests if not r.decode)
+    return 1 << max(tokens - 1, 0).bit_length()
+
+
+def stall_prices(
+    runs: Iterable[Iterable[list[dict]]], factor: float = STALL_FACTOR
+) -> dict[str, dict]:
+    """The launch stalls of `runs`, each a run's DP ranks' `lines`, per launch
+    path a line `launch_stalls` names stalled on: ``forwards``, that path's
+    prefill lines it weighs; ``stalled``, those it finds stalled (`factor`
+    times or more their rank's median of the path); ``excess_s``, their
+    summed launch window past that median; ``first``, the path's lines that
+    are their rank's first of their `first_launch_key` on it; and
+    ``first_s``, the excess over those, what a host entry's `STALLS` charges
+    each first launch (`stall_entry`)."""
+    count, stalled, first = Counter(), Counter(), Counter()
+    past = defaultdict(float)
+    for ranks in runs:
+        for lines in ranks:
+            for path, got in _launch_windows(lines).items():
+                median = statistics.median(w for w, _, _ in got)
+                seen = set()
+                for w, _, key in got:
+                    count[path] += 1
+                    first[path] += key not in seen
+                    seen.add(key)
+                    if w >= factor * median:
+                        stalled[path] += 1
+                        past[path] += (w - median) / 1e9
+    return {
+        path: {
+            "forwards": count[path],
+            "stalled": stalled[path],
+            "excess_s": past[path],
+            "first": first[path],
+            "first_s": past[path] / first[path],
+        }
+        for path in sorted(stalled)
+    }
+
+
+def stall_entry(prices: dict[str, dict]) -> dict[str, dict]:
+    """A host entry's `STALLS` from `stall_prices`: each path's ``first_s``,
+    and the `FIRST_LAUNCH_KEY` it was counted on."""
+    return {
+        p: {"first_s": v["first_s"], "key": FIRST_LAUNCH_KEY} for p, v in prices.items()
+    }
+
+
+def record_ranks(record) -> list[list[dict]]:
+    """The lines of each DP rank record of the run in the directory `record`,
+    its ``steps/dp<r>.jsonl`` (`_peers`)."""
+    return [read_jsonl(p) for p in _peers(Path(record) / "steps" / "dp0.jsonl")]
+
+
+def launch_wait_on() -> bool:
+    """Whether `WAIT_ENV` is on: ``1`` on, ``0`` or unset off, any other refused."""
+    value = os.environ.get(WAIT_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{WAIT_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def _line_kind(s: dict) -> str:
+    """A line's `host_kind`: ``middle`` for a forward that produces no output,
+    ``prefill`` for one holding a prefill row, else ``decode``."""
+    if not s["produces_output"]:
+        return "middle"
+    return "prefill" if any(not d for _, _, d in s.get("rows") or ()) else "decode"
+
+
+def launch_waits(
+    lines: list[dict],
+) -> tuple[dict[int, tuple[str, int]], Counter, Counter]:
+    """One rank's `lines`: per step whose line, not a dummy run, stamps its
+    launch and no `blocked_ns`, and whose launch began before the device
+    finished the forward before it, that forward's device end placed on the
+    host clock by `_timed`'s lead, and ended after that end, ``(host kind, ns
+    from the launch's start to that end)``: the part of its `W_launch` window
+    its host spent waiting for earlier device work, which a line's
+    `blocked_ns` states where the blocking-call tool ran. Also per host kind,
+    the forwards whose launch began before that end, and those of them that
+    outlasted it (`wait_kinds`). A CUDA-graph decode's launch of a millisecond
+    or less ends long before the forward queued ahead of it does; on #752's
+    Kimi-K3.1 (TP8 DCP8, eager prefill) a prefill's or middle chunk's launch
+    takes 175-185 ms of host work once the device has finished the forward
+    before it, every token count alike, on the calibration record and the c=1
+    and c=8 targets, and its window holds that forward's rest besides.
+
+    That is where Kimi's wait sits: for 66-99% of its prefill forwards under
+    128k tokens of context the previous forward's device end falls inside the
+    launch window, after `W_pre`, so `prefill_wait_ns` (`PREFILL_WAIT_ENV`,
+    capped at the launch's start) finds 0-1.5 ms of it (p50) in a middle
+    chunk's `W_pre`, and none in an output prefill with no MTP status wait. The
+    span this takes starts at the launch's start, where that one's ends."""
+    waits, began, outlasted = {}, Counter(), Counter()
+    end = None
+    for s, start, lead, _ in _timed(lines):
+        if (
+            end is not None
+            and not s["is_dummy_run"]
+            and "t_launch_ns" in s
+            and "blocked_ns" not in s
+        ):
+            l0, l1 = s["t_launch_ns"][:2]
+            if l0 < end:
+                kind = _line_kind(s)
+                began[kind] += 1
+                if l1 > end:
+                    outlasted[kind] += 1
+                    waits[s["step"]] = (kind, end - l0)
+        end = start + s["d_busy_ns"] + lead
+    return waits, began, outlasted
+
+
+def wait_kinds(began: Counter, outlasted: Counter) -> list[str]:
+    """The host kinds whose launches wait for the device end of the forward
+    before them: those whose launches that began before it outlasted it in
+    `WAIT_SHARE` of the forwards or more (`launch_waits`' counts)."""
+    return sorted(k for k, n in began.items() if n and outlasted[k] >= WAIT_SHARE * n)
+
+
+def wait_labels(samples: list, records) -> tuple[list, dict, list[str]]:
+    """`samples` of the run records in the directories `records`, each
+    `W_launch` label of a forward `launch_waits` finds waiting, in a kind
+    `wait_kinds` names, less that wait; the report, per host kind, the
+    forwards whose launch began before the previous forward's device end,
+    those that outlasted it and, in the waiting kinds, the labels moved and
+    their median wait in seconds; and those kinds. A sample is found by its
+    run, the `digest`s of its record's rank files as `fit.samples` names it,
+    and its DP rank."""
+    found, began, outlasted = {}, Counter(), Counter()
+    for record in records:
+        files = _peers(Path(record) / "steps" / "dp0.jsonl")
+        name = ", ".join(map(digest, files))
+        for path in files:
+            lines = read_jsonl(path)
+            got, b, o = launch_waits(lines)
+            rank = next((s.get("dp_rank", 0) for s in lines), 0)
+            found[(name, rank)] = got
+            began.update(b)
+            outlasted.update(o)
+    kinds = wait_kinds(began, outlasted)
+    moved, out = defaultdict(list), []
+    for s in samples:
+        wait = found.get((s.provenance["run"], s.rank), {}).get(s.step)
+        kind = host_kind(s.view)
+        if wait and kind in kinds and wait[0] == kind and "W_launch" in s.host:
+            moved[kind].append(wait[1] / 1e9)
+            s = dataclasses.replace(
+                s, host={**s.host, "W_launch": s.host["W_launch"] - wait[1] / 1e9}
+            )
+        out.append(s)
+    report = {
+        k: {
+            "began": began[k],
+            "outlasted": outlasted[k],
+            "moved": len(moved[k]),
+            "wait_s": statistics.median(moved[k]) if moved[k] else 0.0,
+        }
+        for k in sorted(began)
+    }
+    return out, report, kinds
 
 
 #: The variable that, set to ``1``, takes a record whose run.json names
@@ -476,6 +926,106 @@ def admissions(lines: list[dict]) -> list[tuple[int, int, int]]:
     return out
 
 
+def dp_peer_cuts(ranks) -> list[dict[int, int]]:
+    """Per DP rank record of a run (`ranks`, each its lines in order), the ns
+    each step's `W_pre` holds waiting for a peer at the forward's DP
+    collective: `ForwardMode.decide`, which `prepare_model` runs right after
+    the staging gate, returns on every rank once the group's latest member
+    reaches it. A line's wait is the latest peer's arrival there (the end of
+    its gate, `t_gate_ns`, else its entry) less its own, at most the part of
+    `W_pre` after its gate; a line with no gate or launch stamp, or no later
+    peer, has none. Dummy lines count as peers and are cut alike (their
+    `dummy_host`). On #734's cell B (P at DP2) prefill forwards at a queue of
+    64 and more held 2.8 ms of it in a 5.4 ms mean `W_pre` (hi), 1.0 of 3.4 (cal)."""
+    at = [{s["step"]: s for s in lines} for lines in ranks]
+
+    def arrival(s):
+        return s["t_gate_ns"][1] if "t_gate_ns" in s else s["t_enter_ns"]
+
+    out = []
+    for r, lines in enumerate(ranks):
+        cuts = {}
+        for s in lines:
+            if "t_gate_ns" not in s or "t_launch_ns" not in s:
+                continue
+            peers = [
+                p[s["step"]] for i, p in enumerate(at) if i != r and s["step"] in p
+            ]
+            if not peers:
+                continue
+            g1, l0 = s["t_gate_ns"][1], s["t_launch_ns"][0]
+            m0 = s.get("t_mtp_ns", (l0,))[0]
+            after = min(l0, m0) - g1
+            wait = max(arrival(p) for p in peers) - g1
+            if (cut := min(wait, after)) > 0:
+                cuts[s["step"]] = cut
+        out.append(cuts)
+    return out
+
+
+#: The host-law column of a prefill engine's queue (opt-in,
+#: `step_linear_fit.HOST_QUEUE_ENV`), named with its saturation: ``queue_sat<Q0>``
+#: holds min(queue, Q0) (`queue_depths`, `QueueDepth`).
+QUEUE_COLUMN = "queue_sat"
+
+
+def queue_columns(names) -> dict[str, int]:
+    """The queue columns among `names`, each to its saturation Q0."""
+    return {
+        n: int(n[len(QUEUE_COLUMN) :])
+        for n in names
+        if n.startswith(QUEUE_COLUMN) and n[len(QUEUE_COLUMN) :].isdigit()
+    }
+
+
+def queue_depths(sends_ns, ranks) -> dict[int, int]:
+    """Per step of a run's DP rank records `ranks` (each its lines, in order;
+    one record off DP) at which some rank runs a request, the engine's queue as
+    the step's forwards entered: the requests handed to the engine before its
+    first rank entered (`sends_ns`, the intake stamps' ``send`` ends, sorted),
+    less those any rank's line at an earlier step named (each named once, at
+    its prompt's final chunk). The queue is the engine's, over every DP rank:
+    the API server hands each request to one of them. A dummy line names none.
+    `QueueDepth` counts the same in a run."""
+    steps: dict[int, list] = defaultdict(list)
+    for lines in ranks:
+        for s in lines:
+            steps[s["step"]].append(s)
+    done, out = 0, {}
+    for n in sorted(steps):
+        group = steps[n]
+        if not all(s["is_dummy_run"] for s in group):
+            enter = min(s["t_enter_ns"] for s in group)
+            out[n] = bisect.bisect_left(sends_ns, enter) - done
+        done += sum(len(s.get("named") or ()) for s in group if not s["is_dummy_run"])
+    return out
+
+
+class QueueDepth:
+    """One DP rank's part of `queue_depths` as a run counts it, a batch at a
+    time: the requests its engine had taken (its scheduler's arrivals as it
+    scheduled the batch; a dummy's, as at its last batch) less those an earlier
+    batch named, a row at its prompt's final chunk named once as the record's
+    lines name it (`parity`). The ranks' parts summed are the engine's queue."""
+
+    def __init__(self) -> None:
+        self.named: set = set()
+        self.arrived = 0
+
+    def at(self, arrived: int | None, req_ids=(), final=None) -> int:
+        """This rank's part of the queue before a batch of `req_ids`, whose row
+        i is at its prompt's final chunk when `final[i]` (None: every row, as
+        `parity` names a batch marking no final chunk), `arrived` requests in
+        (None: as at the last batch, a dummy's, which runs no request); it then
+        counts the batch's."""
+        if arrived is not None:
+            self.arrived = arrived
+        q = self.arrived - len(self.named)
+        final = [True] * len(req_ids) if final is None else final
+        self.named.update(r for r, f in zip(req_ids, final) if f)
+        return q
+
+
 def admit_x(admitted: tuple) -> tuple[int, int, int]:
     """The `admit` law's features of a forward's `admitted`: 1 if it admits a
     request, then the prompt tokens past the hits and within them, summed over
@@ -629,18 +1179,21 @@ def host_paced_drafts(lines) -> set[int]:
     }
 
 
-def _paced(lines) -> set[int]:
+def _paced(lines, mtp: bool = True) -> set[int]:
     """The prefill steps of `lines` whose labelled device work, the target's
     and on a step that produces output its draft-KV pass, ends within
     `PACED_S` of their host launch's end, either side, placed on the host
-    clock by the lead `_timed` gives: their device ran at the launch's pace."""
+    clock by the lead `_timed` gives: their device ran at the launch's pace.
+    On a record with no speculative decode (`mtp` false) the target's work is
+    the whole window, `d_busy_ns`."""
     paced = set()
+    target = "d_target_ns" if mtp else "d_busy_ns"
     for s, start, lead, _ in _timed(lines):
-        if s["is_dummy_run"] or "d_target_ns" not in s or "t_launch_ns" not in s:
+        if s["is_dummy_run"] or target not in s or "t_launch_ns" not in s:
             continue
         if not any(not decode for _, _, decode in s["rows"]):
             continue
-        work = s["d_target_ns"] + s.get("d_draft_kv_ns", 0) * s["produces_output"]
+        work = s[target] + s.get("d_draft_kv_ns", 0) * s["produces_output"]
         if abs(start + work + lead - s["t_launch_ns"][1]) <= PACED_S * 1e9:
             paced.add(s["step"])
     return paced
@@ -783,8 +1336,26 @@ def label(
     the rank records beside it.
     """
     lines = _read(record)
+    stalled = None
+    if launch_stall_on():
+        peers = (
+            [read_jsonl(p) for p in _peers(Path(record))]
+            if lines and "moe_rows" in lines[0]
+            else [lines]
+        )
+        stalled = launch_stalls(peers)
     starts = [_pull(s) for s in lines]
-    return _label(record, lines, run, starts, split_rule, None, None, spans=spans)
+    return _label(
+        record,
+        lines,
+        run,
+        starts,
+        split_rule,
+        None,
+        None,
+        spans=spans,
+        stalled=stalled,
+    )
 
 
 def label_run(
@@ -798,12 +1369,15 @@ def label_run(
     """`label` of each of `records`, one run's DP ranks, cut by `spans`, with
     each `E` from the latest pull over the ranks before the same forward, a
     trace run's drafter labels under `floored`, its busy lines less the
-    profiler's floor (`parity.busy.floored`). A rank that ran only DP's dummy
-    forwards gives no sample and no row. Ranks whose line counts differ by more
-    than the forward a stopped server leaves on some refuse. `stage` is the
-    pipeline stage the ranks ran at, None off a pipeline: its samples name it,
-    its decode steps are cut as `PIPELINED`, and each `E` runs from no earlier
-    than the forward's release, read with the pipeline's other stages
+    profiler's floor (`parity.busy.floored`), under `DP_PEER_CUT_ENV` each
+    `W_pre` less its wait for a peer (`dp_peer_cuts`), and under
+    `DUMMY_LOOP_ENV` each DP dummy's engine loop (`_dummy_hosts`,
+    `group_busy`). A rank that ran only DP's dummy forwards gives no sample
+    and no row. Ranks whose line counts differ by more than the forward a
+    stopped server leaves on some refuse. `stage` is the pipeline stage the
+    ranks ran at, None off a pipeline: its samples name it, its decode steps
+    are cut as `PIPELINED`, and each `E` runs from no earlier than the
+    forward's release, read with the pipeline's other stages
     (`_from_release`)."""
     ranks = [_read(r, floored) for r in records]
     counts = {Path(r).name: len(x) for r, x in zip(records, ranks) if x}
@@ -816,6 +1390,9 @@ def label_run(
     starts = [max(_pull(x[i]) for x in ranks if i < len(x)) for i in range(n)]
     dummy_ranks, peaks = group_dummies(ranks), group_peaks(ranks)
     tails, prefills = group_tails(ranks), group_prefills(ranks)
+    stalled = launch_stalls(ranks) if launch_stall_on() else None
+    cuts = dp_peer_cuts(ranks) if len(ranks) > 1 and dp_peer_cut_on() else None
+    loop = group_busy(ranks) if len(ranks) > 1 and dummy_loop_on() else None
     return [
         (
             ([], [])
@@ -832,9 +1409,12 @@ def label_run(
                 prefills,
                 spans,
                 stage,
+                stalled=stalled,
+                peer_cut=None if cuts is None else cuts[i],
+                group_busy=loop,
             )
         )
-        for r, x in zip(records, ranks)
+        for i, (r, x) in enumerate(zip(records, ranks))
     ]
 
 
@@ -882,11 +1462,13 @@ def _segments(s: dict, output: bool) -> dict:
     g0, g1 = s.get("t_gate_ns", (l0, l0))
     r0, r1 = s.get("t_recv_ns", s.get("t_read_ns", (l1, l1)))
     m0, m1 = s.get("t_mtp_ns", (l0, l0))
+    # an MTP status wait after the launch is no part of the pre-launch window
+    late = m0 >= l0
     blocked = s.get("blocked_ns")
-    host = {"W_pre": g0 - enter + m0 - g1}
+    host = {"W_pre": g0 - enter + (l0 if late else m0) - g1}
     host["W_launch"] = r0 - l0 - sum((blocked or {}).values())
     if "t_mtp_ns" in s:
-        host["W_inputs"] = l0 - m1
+        host["W_inputs"] = 0 if late else l0 - m1
     if "t_pp_recv_ns" in s:  # the receive waits for the stage before's send
         p0, p1 = s["t_pp_recv_ns"]
         host["W_recv"], host["W_launch"] = p0 - l0, host["W_launch"] - (p1 - p0)
@@ -902,16 +1484,28 @@ def _segments(s: dict, output: bool) -> dict:
 DUMMY_SEGMENTS = ("W_pre", "W_inputs", "W_launch", "W_post")
 
 
-def _dummy_hosts(lines, peaks, tails, dropped) -> tuple:
+#: The engine-loop segments a dummy forward's `dummy_host` holds under
+#: `DUMMY_LOOP_ENV`, beside its `DUMMY_SEGMENTS`.
+DUMMY_LOOP_SEGMENTS = ("E", "E_out")
+
+
+def _dummy_hosts(
+    lines, peaks, tails, peer_cut=None, starts=None, busy=None, dropped=frozenset()
+) -> tuple:
     """`Sample.dummy_host` of a rank's `lines`: each dummy forward at a step
     its group prefills, its line holding a prefill row, with its view, the
     group's fields from `peaks` and `tails` (`group_peaks`, `group_tails`), its
-    `DUMMY_SEGMENTS` in seconds and its line's launch features; none at a step
-    of `dropped`, whose host segments overlap a compile (`jit_hosts`)."""
+    `DUMMY_SEGMENTS` in seconds, `W_pre` less its `peer_cut` (`dp_peer_cuts`)
+    where one is given, and its line's launch features; none at a step of
+    `dropped`, whose host segments overlap a compile (`jit_hosts`). Given
+    `busy` (`group_busy`, by line index) and `starts` (`label_run`'s), its
+    `DUMMY_LOOP_SEGMENTS` too: ``E`` from the start before its line where
+    `busy` holds there, ``E_out`` where its line states its pull."""
     from atom.compass.backends.step_linear import dummy_view
 
     out = []
-    for s in lines:
+    keep = DUMMY_SEGMENTS + (DUMMY_LOOP_SEGMENTS if busy is not None else ())
+    for i, s in enumerate(lines):
         rows = s.get("rows") or ()
         if not (s["is_dummy_run"] and "t_launch_ns" in s and rows) or rows[0][2]:
             continue
@@ -929,7 +1523,11 @@ def _dummy_hosts(lines, peaks, tails, dropped) -> tuple:
         )
         view = dataclasses.replace(view, produces_output=s["produces_output"])
         host = _segments(s, s["produces_output"])
-        host = {k: host[k] * 1e-9 for k in DUMMY_SEGMENTS if k in host}
+        if peer_cut:
+            host["W_pre"] -= peer_cut.get(s["step"], 0)
+        if busy is not None and 0 < i < len(busy) and busy[i]:
+            host["E"] = s["t_enter_ns"] - starts[i - 1]
+        host = {k: host[k] * 1e-9 for k in keep if k in host}
         out.append((s["step"], view, host, s.get("launch", {})))
     return tuple(out)
 
@@ -946,11 +1544,18 @@ def _label(
     prefills=None,
     spans=(),
     stage=None,
+    stalled=None,
+    peer_cut=None,
+    group_busy=None,
 ) -> tuple[list[Sample], list[dict]]:
     """`label` of `record`'s `lines`, each `E` from `starts` at the line before;
     `prefills` the steps its group prefills at (`group_prefills`), read from
     the rank records beside it when None; `spans` the compiles it is cut by;
-    `stage` the pipeline stage it ran at, None off a pipeline."""
+    `stage` the pipeline stage it ran at, None off a pipeline; `stalled` the
+    steps cut as `STALLED` (`launch_stalls`), none when None; `peer_cut` by
+    step the ns each `W_pre` leaves out (`dp_peer_cuts`), none when None;
+    `group_busy` by line index (`group_busy`), with which each dummy's engine
+    loop is labelled too (`DUMMY_LOOP_ENV`), none when None."""
     path = Path(record)
     steps = [s for s in lines if not s["is_dummy_run"]]
     dummies = frozenset(s["step"] for s in lines if s["is_dummy_run"])
@@ -971,7 +1576,8 @@ def _label(
     mtp = any("d_target_ns" in s for s in steps)
     # A stage's window holds its receive's wait for the stage before.
     window_prefill = _prefill_label() == "record" and not traced and stage is None
-    paced = _paced(lines) if window_prefill and mtp else set()
+    paced = _paced(lines, mtp) if window_prefill else set()
+    exposed_max = prefill_exposed_max() if window_prefill else None
     key = path.with_suffix(".key.json")
     config = read_json(key) if key.exists() else None
     tbo = (config or {}).get("engine", {}).get("enable_tbo")
@@ -989,7 +1595,15 @@ def _label(
             peers = [read_jsonl(p) for p in _peers(path)]
             dummy_ranks, peaks = group_dummies(peers), group_peaks(peers)
             tails = group_tails(peers)
-        dummy_host = _dummy_hosts(lines, peaks, tails or frozenset(), jit_host)
+        dummy_host = _dummy_hosts(
+            lines,
+            peaks,
+            tails or frozenset(),
+            peer_cut,
+            starts,
+            group_busy,
+            dropped=jit_host,
+        )
     for i, s in enumerate(lines):
         if s["is_dummy_run"]:
             prev = s
@@ -1030,13 +1644,15 @@ def _label(
             group_needs_eager=s.get("group_needs_eager", False),
             group_tail=dp and s["step"] in (tails or ()),
             prefill_duty=duties[i],
+            kda=tuple(s["kda"]) if "kda" in s else None,
         )
         cut = None
-        # An untraced prefill labelled from its own window (`PREFILL_LABEL_ENV`).
+        # An untraced prefill labelled from its own window (`PREFILL_LABEL_ENV`):
+        # its MTP target's, or with no speculative decode the whole window.
         windowed = (
             view.prefill
             and "b_target_ns" not in s
-            and "d_target_ns" in s
+            and ("d_target_ns" in s or not mtp)
             and window_prefill
         )
         if s["step"] in jit:
@@ -1053,6 +1669,15 @@ def _label(
             cut = "untraced"
         elif windowed and s["step"] in paced:
             cut = "paced"
+        elif (
+            windowed
+            and exposed_max is not None
+            and s["step"] in exposed
+            and _prefill_tokens(s) <= exposed_max
+        ):
+            cut = "exposed"
+        elif stalled and s["step"] in stalled:
+            cut = STALLED
         elif mtp and "d_target_ns" not in s:
             cut = "unsplit"
         gap = 0 if view.prefill else s.get("d_gap_ns", 0)
@@ -1078,6 +1703,10 @@ def _label(
             propose = s.get("b_propose_ns") if view.produces_output else None
         enter, blocked = s["t_enter_ns"], s.get("blocked_ns")
         host = _segments(s, host_kind(view) != "middle")
+        if prefill_waits():
+            host = take_prefill_wait(host, prev, s, host_kind(view))
+        if peer_cut:
+            host["W_pre"] -= peer_cut.get(s["step"], 0)
         if copy.get(s["step"], (0, False))[1]:
             host["L_mtp"] = copy[s["step"]][0]
         idle = prev is not None and not busy[i]

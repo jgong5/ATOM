@@ -47,8 +47,10 @@ row's, after its rows' mean context in `PERMILLE` of it (``mean``) where some
 point of the family has ragged rows, leaving out each uniform point whose rows
 the KV pool cut, or a prefill point's rows' mean cached
 tokens (`band`); and a prefill's B for a kind its rows move (``("rows",
-op)``). A decode leaf of such a kind that takes a compress ``ratio``, a
-compressor, is read before its context at ``completes``, whether its point's
+op)``), its points of one T read across B as their family reads their
+leaves (`prefill_leaf`). A decode leaf of such a kind that takes a
+compress ``ratio``, a compressor, is read before its context at
+``completes``, whether its point's
 rows complete a compressed entry, then at ``past``, whether most rows that do
 run past it (`completion`): the entry's attention runs only then, and costs
 more where its rows go on into the next entry, so the cost alternates with
@@ -295,9 +297,10 @@ def ran_counts(shape: str, leaf: dict) -> list[dict]:
     that leads with W and not with its T or B, as `OpGraphBackend` asks such a
     leaf (`op_graph._ran_at`). Where W is the prefill's T too, a leaf that
     leads with it ran at either B (`op_graph._ran_at_each`). The real MoE rows
-    ``R`` a point states are none of its counts."""
+    ``R`` and the drafts ``V`` a decode's rows verify that a point states are
+    none of its counts."""
     n = shape_counts(shape)
-    width, _ = n.pop("W", None), n.pop("R", None)
+    width, _, _ = n.pop("W", None), n.pop("R", None), n.pop("V", None)
     if width is None or shape.startswith("decode"):
         return [n]
     rows, sets = ("prefill", n["T"], n["B"]), ({n["T"], n["B"]}, {width})
