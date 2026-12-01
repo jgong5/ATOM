@@ -9,17 +9,24 @@ The prefill instance refused at its start: deploy.sh's run file stated no
 prefill pipeline width, and the instance ran four stages. Every decode rank
 aborted building its attention: a sparse MLA builder under decode context
 parallelism launches a Triton kernel once to compile it, and a simulated
-runner has no device to launch it on.
+runner has no device to launch it on. And `detect.scenario` failed every run:
+a middle stage of the pipeline, which only a pipeline of three stages or more
+has, waits for its own sends to settle, which its pipeline check left out.
 """
 
+import json
 import subprocess
 import sys
 
 import pytest
 import torch
+from test_dp_slice import DP_MACHINE
+from test_pp_stages import IPC, L_DATA
 from test_run_hops import model, parsed
 
 from atom.compass import run as compass_run
+from atom.compass.detect.determinism import StepTable
+from atom.compass.detect.scenario import pipeline_timeline
 from atom.compass.drive import runfile
 
 
@@ -78,4 +85,55 @@ def test_a_simulated_dcp_decode_s_sparse_mla_builder_warms_no_kernel():
         "auto",
         "a device-free capture has no Triton driver: get_current_device",
         "None",
+    ]
+
+
+def _three_stages(middle: list, sent: list, settled: list) -> str:
+    """A PP3 step table of forwards 0 to 2: the head's forward n starts at
+    1 + n and sends at its half; the middle stage's starts at `middle[n]`,
+    sends at `sent[n]` and that send settles at `settled[n]`; the last
+    stage's starts at its input."""
+    run = {"admission_s": 0.54e-3, "ipc_s": IPC, "stream_s": IPC}
+    run |= {"pipeline_parallel_size": 3, "machine": DP_MACHINE}
+    table = StepTable(json.dumps(run))
+    for n in range(3):
+        head = 1.0 + n
+        table.record("engine-pp0", head, head + 0.5, "TAR")
+        for k in (1, 2):
+            meta = f"engine-pp0->engine-pp{k}:meta#pp{k}"
+            table.record(f"engine-pp{k}", head - 0.5, head + IPC, "release", meta, n)
+        data = "engine-pp0->engine-pp1:pp_data#dp0"
+        table.record("engine-pp1", head, head + 0.5 + L_DATA, "release", data, n)
+        ack = "engine-pp1->engine-pp0:pp_ack#dp0"
+        table.record("engine-pp0", head, head + 0.6, "release", ack, n)
+        table.record("engine-pp1", middle[n], middle[n] + 0.3, "TAR")
+        data = "engine-pp1->engine-pp2:pp_data#dp0"
+        table.record("engine-pp2", head, sent[n] + L_DATA, "release", data, n)
+        ack = "engine-pp2->engine-pp1:pp_ack#dp0"
+        table.record("engine-pp1", sent[n], settled[n], "release", ack, n)
+        table.record("engine-pp2", sent[n] + L_DATA, sent[n] + L_DATA + 0.1, "TAR")
+    return table.text()
+
+
+#: When the middle stage's input for forward n is released: the head's send.
+INPUT = [1.5 + n + L_DATA for n in range(3)]
+
+
+def test_a_middle_stage_s_forward_waits_for_its_own_sends_to_settle():
+    # Steady: forward 2 waits behind send 0, which forward 1's call site
+    # settles before it sends forward 1's output.
+    late = INPUT[2] + 0.1
+    middle, sent = [INPUT[0], INPUT[1], late], [INPUT[0] + 0.3, late, late + 0.3]
+    settled = [late, late + 0.05, late + 0.35]
+    assert pipeline_timeline(_three_stages(middle, sent, settled)) == []
+    # Idle: forward 1 waits for the flush of send 0, which settles late.
+    late = INPUT[1] + 0.1
+    middle = [INPUT[0], late, INPUT[2]]
+    sent = [INPUT[0] + 0.3, late + 0.3, INPUT[2] + 0.3]
+    settled = [late, late + 0.35, INPUT[2] + 0.35]
+    assert pipeline_timeline(_three_stages(middle, sent, settled)) == []
+    # A forward at neither its input nor a settle is out of order.
+    middle[1] = late - 0.05
+    assert pipeline_timeline(_three_stages(middle, sent, settled)) == [
+        f"engine-pp1 starts no forward 1 at {INPUT[1]}"
     ]
