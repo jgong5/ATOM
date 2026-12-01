@@ -3,7 +3,8 @@
 with msgspec (`atom.compass.run.handoff`).
 
 A decode frontend's bootstrap installs the reading, a prefill frontend's the
-writing. Each is held to what the server did without it:
+writing, each with the run's ids directory under ``ids_by_ref``. Each is held
+to what the server did without it:
 
 - ATOM's `ChatCompletionRequest` behind a FastAPI app, as decode's server
   takes a hand-off, answers every body as before: it refuses the
@@ -228,22 +229,25 @@ def test_a_prefill_response_renders_as_before_and_its_ids_reach_no_standard_enco
 def test_a_prefill_or_decode_frontends_bootstrap_installs_its_own_side(
     tmp_path, monkeypatch, pristine, role, side
 ):
-    run = _run_file(tmp_path, **PD)
+    run_file = _run_file(tmp_path, **PD, ids_by_ref=True)
+    run = json.loads(run_file.read_text())
     authority = clock_transport.serve(
-        ClockAuthority(compass_run.channel_table(json.loads(run.read_text()))),
-        "tcp://127.0.0.1:0",
+        ClockAuthority(compass_run.channel_table(run)), "tcp://127.0.0.1:0"
     )
-    monkeypatch.setenv(compass_run.ENV, str(run))
+    monkeypatch.setenv(compass_run.ENV, str(run_file))
     monkeypatch.setenv(compass_run.CLOCK_ENV, authority.endpoint)
     monkeypatch.setattr(clock, "_installed", None)
     monkeypatch.setattr(compass_run, "_authority", None)
+    monkeypatch.setattr(handoff, "_DIR", None)
     config = atom_config_double(
         kv_transfer_config={"kv_connector": "compass", "kv_role": role},
         runner_qualname=compass_run.ATOM_RUNNER,
     )
     try:
-        with compass_run.frontend(config):
-            pass
+        with compass_run._owning_ids_dir(run):
+            with compass_run.frontend(config):
+                pass
+            assert handoff._DIR == compass_run.ids_dir(run)
     finally:
         authority.close()
     installed = {
@@ -253,3 +257,6 @@ def test_a_prefill_or_decode_frontends_bootstrap_installs_its_own_side(
     assert installed == {"P": side == "P", "D": side == "D"}
     # Each side reads its request bodies (`test_prefill_body_read`).
     assert hasattr(Request.json, "__wrapped__")
+    # A frontend away from the host its authority made the directory on.
+    with pytest.raises(ValueError, match="ids directory .* is missing"):
+        handoff.install(side, compass_run.ids_dir(run))

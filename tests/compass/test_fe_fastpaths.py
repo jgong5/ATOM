@@ -157,34 +157,19 @@ def _served(loop) -> tuple[list, int]:
     return log, ran
 
 
-def _own_code_served(calls) -> tuple[list, int]:
-    loop = asyncio.new_event_loop()
-    served = _served(loop)
-    loop.close()
-    assert calls["chunks"] > 0 and calls["receivers"] > 0
-    calls.update(chunks=0, receivers=0)
-    return served
-
-
-def test_the_fast_paths_write_the_same_bytes_after_the_same_awaits(own_code):
-    """Installed, the fast paths serve the streams with the writes and events
-    of the libraries' own code, in the same order and in as many loop
-    callbacks; no streamed chunk reaches uvicorn's own send, and anyio's own
-    receive builds no receiver."""
-    own = _own_code_served(own_code)
-    fe_fastpaths.install()
-    loop = asyncio.new_event_loop()
-    assert _served(loop) == own
-    loop.close()
-    assert own_code == {"chunks": 0, "receivers": 0}
-
-
 def test_a_compass_event_loop_serves_through_the_fast_paths(
     own_code, run  # noqa: F811
 ):
     """A `CompassEventLoop` installs the fast paths as it is built, and serves
-    the streams as asyncio's own loop does with the libraries' own code."""
-    own = _own_code_served(own_code)
+    the streams with the writes and events of asyncio's own loop with the
+    libraries' own code, in the same order and in as many loop callbacks; no
+    streamed chunk reaches uvicorn's own send, and anyio's own receive builds
+    no receiver."""
+    plain = asyncio.new_event_loop()
+    own = _served(plain)
+    plain.close()
+    assert own_code["chunks"] > 0 and own_code["receivers"] > 0
+    own_code.update(chunks=0, receivers=0)
     _idle_traffic(run)
     loop = CompassEventLoop()
     assert _served(loop) == own
