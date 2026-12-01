@@ -161,4 +161,5 @@ class ClockReplayBarrierCoordinator(ReplayBarrierCoordinator):
         state.idle_watchdog = ClockTimer(
             0.0 if state.idle_cap_expired else cap,
             lambda: self._enforce_root_idle_cap(root_id),
+            idle_cap=True,
         )

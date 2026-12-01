@@ -10,6 +10,7 @@ controller hears when the traffic LP is done, or the error that failed it.
 """
 
 import asyncio
+import os
 
 from aiperf.common.enums import CommAddress
 from aiperf.common.messages import BaseServiceErrorMessage, ProfileCancelCommand
@@ -18,6 +19,13 @@ from aiperf.credit.sticky_router import StickyCreditRouter
 
 from compass_harness.controller import TrafficDone
 from compass_harness.scheduler import ClockPacedLoopScheduler
+from compass_harness.timesource import (
+    DROP_IDLE_ENV,
+    ClockTimer,
+    credits_completed,
+    drop_idle_cap_timers,
+    idle_drop_hold_s,
+)
 from compass_harness.traffic_lp import TrafficLP
 from compass_harness.transport import credit_key
 
@@ -75,6 +83,15 @@ class CompassCreditRouter(StickyCreditRouter):
 
     def mark_credits_complete(self) -> None:
         super().mark_credits_complete()
+        if os.environ.get(DROP_IDLE_ENV) == "1":
+            # Opt-in: aiperf's idle-cap timers go after the hold, so the run
+            # ends once every LP is idle (`drop_idle_cap_timers`).
+            hold = idle_drop_hold_s()
+            credits_completed()
+            if hold > 0.0:
+                ClockTimer(hold, drop_idle_cap_timers)
+            else:
+                drop_idle_cap_timers()
         self.traffic.finish()
 
     def _on_finish(self, done: asyncio.Future) -> None:

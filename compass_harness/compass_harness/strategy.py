@@ -70,7 +70,7 @@ class CompassAgenticReplay(AgenticReplayStrategy):
         """Upstream's idle recheck, on the Compass clock instead of ``loop.call_later``."""
         if self._system_idle_watchdog is None:
             self._system_idle_watchdog = ClockTimer(
-                delay_seconds, self._run_system_idle_watchdog
+                delay_seconds, self._run_system_idle_watchdog, idle_cap=True
             )
 
 
