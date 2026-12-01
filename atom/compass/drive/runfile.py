@@ -45,7 +45,14 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   ``store``; ``--on-refusal``;
   ``--step-roofline``; ``--padding none``, which prices a replayed graph's
   real rows; ``--local-grants``, on unless ``--no-local-grants``, which gives
-  grants their ceilings.
+  grants their ceilings; ``--wide-local-grants``, off unless given, which
+  widens them; ``--stream-bypass``, off unless given, which takes a decode
+  stream's events but its last past LP ``router``; ``--ids-by-ref``, off
+  unless given, which hands a prefill-decode run's prompt ids from prefill
+  to decode by reference; ``--select-serve``, off unless given, which
+  serves the authority's connections on one selector thread;
+  ``--rare-full-gc``, off unless given, which raises every simulated
+  process's generation-2 collection threshold (`run.rare_full_gc`).
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
@@ -115,6 +122,11 @@ def add_arguments(parser) -> None:
     parser.add_argument(
         "--local-grants", action=argparse.BooleanOptionalAction, default=True
     )
+    parser.add_argument("--wide-local-grants", action="store_true")
+    parser.add_argument("--stream-bypass", action="store_true")
+    parser.add_argument("--ids-by-ref", action="store_true")
+    parser.add_argument("--select-serve", action="store_true")
+    parser.add_argument("--rare-full-gc", action="store_true")
 
 
 def spec(args, store: ArtifactStore, across: bool = False):
@@ -175,7 +187,13 @@ def build(args, atom_args, across: bool = False) -> dict:
         "on_refusal": args.on_refusal,
         "step_roofline": args.step_roofline,
         run.LOCAL_GRANTS: args.local_grants,
+        run.WIDE_LOCAL_GRANTS: args.wide_local_grants,
+        run.IDS_BY_REF: args.ids_by_ref,
+        run.SELECT_SERVE: args.select_serve,
+        run.RARE_FULL_GC: args.rare_full_gc,
     }
+    if args.stream_bypass:  # part of the configuration, so written only when on
+        out[run.STREAM_BYPASS] = True
     # Read back as the runner reads it, so a spec it would refuse refuses
     # before a server starts.
     machine = run._machine(out)
@@ -282,8 +300,10 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, decode_env=None) ->
     and the decode side's in the environment its instance starts in, which
     `decode_env()`, when given, returns (`_hops`), else in this process's too.
     A price list the prefill side names that is not the decode side's
-    refuses."""
-    from atom.compass.drive.run import SIMULATED, side_args
+    refuses. With ``args.acceptance_record``, a decode record, it names the
+    record as ``compass run`` does, refusing what either instance would refuse
+    as it joins (`drive.run.joined_atom_args`)."""
+    from atom.compass.drive.run import SIMULATED, joined_atom_args, side_args
 
     prefill_args = side_args("prefill", prefill_args, SIMULATED)
     decode_args = side_args("decode", decode_args, SIMULATED)
@@ -301,6 +321,10 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, decode_env=None) ->
     if hosts := run.entries(out, "host"):
         arch = run._machine(out).value("device.arch")
         out[run.DECODE_HOPS] = _hops(hosts, decode_args, arch, decode_env)
+    if record := getattr(args, "acceptance_record", None):
+        out[run.ACCEPTANCE_RECORD] = str(Path(record).resolve())
+        for side, atom_args in (("D", decode_args), ("P", prefill_args)):
+            joined_atom_args(out, atom_args, side)
     return out | {
         "router_s": _hops(hosts, prefill_args, arch).get("router_s") if hosts else None,
         "kv_link": kv_link,

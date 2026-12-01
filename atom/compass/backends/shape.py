@@ -55,6 +55,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 
 
 def _refuse_shadowing(owner: type, cls: type) -> None:
@@ -290,6 +291,12 @@ class BatchView:
     `image_tokens` counts the
     scheduled tokens whose embedding the step's vision encoder supplies; a
     backend that has no basis for pricing that encoder refuses a step with any.
+    `kda` is a KDA model's recurrent state work on the step, four counts the
+    rows do not carry: the rows holding a state, the midstep checkpoints the
+    forward writes, the rows reading their state from another slot (a fork),
+    and the state moves and checkpoint copies run before the forward; None for
+    a model with no KDA layer or when the caller did not say
+    (`runner.projection.kda_counts`).
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -315,6 +322,7 @@ class BatchView:
     group_needs_eager: bool = False
     group_tail: bool = False
     prefill_duty: float | None = None
+    kda: tuple[int, int, int, int] | None = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
@@ -332,6 +340,14 @@ class BatchView:
         for row in rows:
             if not isinstance(row, RequestShape):
                 raise TypeError(f"not a request shape: {row!r}")
+        if self.kda is not None:
+            kda = tuple(self.kda)
+            object.__setattr__(self, "kda", kda)
+            if len(kda) != 4 or any(type(n) is not int or n < 0 for n in kda):
+                raise ValueError(
+                    f"kda {kda!r} is not four counts: state rows, saves, forks "
+                    "and moves"
+                )
         peak = self.group_max_tokens
         if peak is not None and peak < sum_tokens(rows):
             raise ValueError(
@@ -354,15 +370,17 @@ class BatchView:
                 "padding negative"
             )
 
-    @property
+    # The rows never change, so neither do these: each is computed on its
+    # first read and kept, where a step's pricing reads them many times.
+    @cached_property
     def prefill(self) -> tuple[RequestShape, ...]:
         return tuple(row for row in self.requests if not row.decode)
 
-    @property
+    @cached_property
     def decode(self) -> tuple[RequestShape, ...]:
         return tuple(row for row in self.requests if row.decode)
 
-    @property
+    @cached_property
     def graph_padding(self) -> int:
         """`rung.max N_KV - Sum N_KV` over the decode rows; 0 with no rung."""
         rows = self.decode

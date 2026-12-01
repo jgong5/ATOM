@@ -41,7 +41,8 @@ its header.
 | `PYTHONPATH=$T python -m atom.compass.detect.scenario` | either | The acceptance checks every simulated deployment's runs are held to, over the out_dirs of one run file run under different `PYTHONHASHSEED`: each run reached its finish with no refusal, the step tables are byte-identical, and each channel's messages were released to their receiver once each and none behind its clock. With `--record LP=DIR`, an engine LP's TAR rows must equal the timeline a constant step stub implies, computed from the parity record in `DIR` (`pd_sim.sh` writes one per side when `ATOM_COMPASS_PARITY_RECORD` is set). Prints each failure and exits 1. The vertical, DP, PD and PD-DP slices in `tests/compass/` hold their runs to it, with the traffic's outputs too. |
 | `http_intake.py` | GPU container, one real server | `HTTP_INTAKE=STAMPS REAL=1 CONCURRENCY=256 SESSIONS=256 AIPERF_EXTRA_ARGS="--trajectory-start-min-ratio 0 --trajectory-start-max-ratio 0" scripts/compass/cctraces_sim.sh RUN_FILE OUT`, aiperf stopped once the first turns are in, then `python3 scripts/compass/http_intake.py fit STAMPS`: the real server runs under the probe, which stamps each request body its event loop reads and each chat template it renders, and the fit prints the burst's `fixed_s` and `per_byte_s`, a `host` law entry's `http_intake` terms. While the server runs, the stamps are in a file in its temp directory, which `STAMPS.<pid>.local` names; its stop, its exit or a SIGTERM, appends them to STAMPS, the verbs refuse STAMPS until then, and a temp directory on NFS or CIFS refuses. A server that died first leaves the `.local` file, naming a path inside its container: while that container runs, `podman cp` the file out, append it to STAMPS and delete the `.local` file. A tmpfs `/tmp`, as QUICKSTART's container mounts, goes with the container's stop, and the run is taken again. A first-turn burst's bodies, short on messages, understate the per-byte rate, so gpu-40's law files stated the one `python3 scripts/compass/http_intake.py lone STAMPS PASSES` read over a lone run of a served DeepSeek-V4.1-Flash cell's own bodies to a server under the probe ([#2681](https://github.com/jgong5/ATOM/issues/2681)): the bodies sent one at a time, each once the one before has been read to its end, in PASSES passes of as many bodies each, the stamps cut to that phase; it prints the per-byte rate, the median over passes of each pass's Theil-Sen slope, with p10, p90 and the sha256, and `python3 scripts/compass/http_intake.py fit STAMPS 256 PER_BYTE_S` prints a burst's `fixed_s` at that rate, its span kept; those laws' `fixed_s` and `idle_s` were taken at that rate; they now state `compass fit host`'s, fitted on their own records' lone requests ([#3024](https://github.com/jgong5/ATOM/issues/3024), [#2846](https://github.com/jgong5/ATOM/issues/2846)). Check the GPUs are idle before and after. The law files' `host.hops.admission_s` is the transport floor, 0.54 ms on node 18: on one idle GPU, `python3 scripts/compass/http_intake.py serve STAMPS --model /root/models/Qwen3.8-27B --host 127.0.0.1 --server-port PORT -tp 1 --enforce-eager --max-model-len 8192`; once it logs `Uvicorn running`, `python3 -m atom.compass.parity.traffic PORT MODEL RECORD 64 8 0 0 1` (64 requests, one in flight: request 0 read to its end alone, the rest 8 s apart); stop the server, then `python3 scripts/compass/http_intake.py floor STAMPS RECORD/arrivals.json` prints the median it states, with p10, p90 and both inputs' sha256. On the same stamps, `python3 scripts/compass/http_intake.py idle STAMPS PER_BYTE_S`, with the burst's `per_byte_s`, prints the idle intake, the entry's `idle_s`, with p10, p90 and the sha256. With the server started under `ATOM_COMPASS_PARITY_RECORD=RECORD` too, `python3 scripts/compass/http_intake.py hops STAMPS RECORD/dp0.handoff.jsonl RECORD/arrivals.json` prints the ZMQ request hop (from request 1 on) and output hop and the SSE stream hop, each with p10, p90, N and the inputs' sha256; the law files' `host.hops` state the stream median as `stream_s`, and the ZMQ medians as `ipc_s` and `ipc_out_s` from a server started the same way but without `--enforce-eager` and with `--max-model-len 262144`, under `python3 -m atom.compass.parity.traffic PORT MODEL RECORD 64 4 0 0 0 20000`: request 0 asks for 20000 tokens and keeps the engine decoding while the rest are sent 4 s apart. A fresh container's first run spends its first minutes compiling kernels, so its probes find no engine decoding: measure on a later run. `kv_write_req_s` there is the p10 of `by_state.forward` from `python3 scripts/compass/http_intake.py pd STAMPS STEPS`, the KV write request from decode's send call to prefill's receipt for the receipts that found prefill inside a forward, off real 1P1D runs on two idle GPUs: `HTTP_INTAKE=STAMPS MODEL=/root/models/Qwen3.8-27B PREFILL_DP=1 DECODE_DP=1 PREFILL_GPUS=A DECODE_GPUS=B REQUESTS=64 GAP_S=0.3 LONG=20000 SERVER_ARGS="--max-model-len 32768 --no-enable_prefix_caching" scripts/compass/parity_pd.sh OUT`, STEPS being `OUT/real/record/prefill/dp0.jsonl`, where request 0 keeps decode stepping and the rest arrive while prefill steps on the one before; it pooled that run with one at `GAP_S=0.05` (`LONG` unset, `--max-model-len 8192`) and one at `GAP_S=4`. A receipt waits on prefill's worker freeing the GIL, mostly inside its kernel launches, so the median reads that wait, not the hop. |
 | `handoff.py` | any container with `atom` | `PYTHONPATH=$T python3 scripts/compass/handoff.py RECORD [LAW]`: over a real run's step record (`compass record`'s `steps/`), the engine IO threads' queue handoffs it stamped, input receipt to queue put, put to the busy loop's get, and output put to send, as p50 and p99 per prompt-token or step-batch bucket against the median step, and the input p10, beside the law file `LAW`'s `ipc_s` hop when given. |
-| `ca_grant_cost.py` | any container with `atom`; for the cross-node figure, one on each of two hosts | `python3 scripts/compass/ca_grant_cost.py serve N tcp://0.0.0.0:PORT` on the clock's host, then `python3 scripts/compass/ca_grant_cost.py lps N tcp://HOST:PORT` on the LPs' host: a clock authority over N synthetic LPs, each one channel of `--lookahead` seconds (default 1) from every other, served over the `tcp` carrier, and N LP processes that each ask `TAR` one second past their clock `--rounds` times (default 1000), then `NER(+inf)`. `lps` prints a `TAR`'s round trip, send to grant (p10, p50, p90); `serve` prints the endpoint it bound, then its CPU seconds per request served. At the default lookahead each round is a barrier, every LP granted once the last has asked; at 2 an LP may run one round ahead. The clock authority's sizing in `atom/compass/design/01_execution_and_time_model.md` (D3.1) states its figures. |
+| `compare_dashboard.py` | either; with `--one-real-tree`, any container with `atom` | `python3 scripts/compass/compare_dashboard.py [MANIFEST] [--scan ROOT ...] --out DASH.html [--title TITLE] [--window SECONDS] [--one-real-tree $T]`: one HTML page of real against simulated Prometheus series over many cells, switchable by model, deployment, parallel configuration and concurrency, with each simulated run's error against the real run, panel by panel and, from `one_real.py`'s output, request by request. Its cells come from a manifest, from a scan of `ROOT/<model>/<pd|aggregated>/<parallel>/c<C>/`, or both; the script's docstring gives the manifest fields and the scan layout. A directory that is not a complete cell is listed under "Not shown". With `--one-real-tree`, a cell with no `one_real` file has `$T`'s `one_real.py` run over its runs, and a cell whose real run that refuses is listed under "Not shown" with the refusal. The [Compass real-vs-sim dashboard](https://wuhuikx.github.io/LLM-Booster/compass/dashboard.html) is its page. |
+| `ca_grant_cost.py` | any container with `atom`; for the cross-node figure, one on each of two hosts | `python3 scripts/compass/ca_grant_cost.py serve N tcp://0.0.0.0:PORT` on the clock's host, then `python3 scripts/compass/ca_grant_cost.py lps N tcp://HOST:PORT` on the LPs' host: a clock authority over N synthetic LPs, each one channel of `--lookahead` seconds (default 1) from every other, served over the `tcp` carrier, and N LP processes that each ask `TAR` one second past their clock `--rounds` times (default 1000), then `NER(+inf)`. `lps` prints a `TAR`'s round trip, send to grant (p10, p50, p90); `serve` prints the endpoint it bound, then its CPU seconds per request served. At the default lookahead each round is a barrier, every LP granted once the last has asked; at 2 an LP may run one round ahead. `python3 scripts/compass/ca_grant_cost.py direct N` serves the same requests on the authority alone, in one thread with no carrier, and prints its CPU seconds per request and the sha256 of the replies, the same in every process. The clock authority's sizing in `atom/compass/design/01_execution_and_time_model.md` (D3.1) states its figures. |
 | `aiter_c90842add0.sh` | every GPU container on mi355-gpu-40, before its first server | `podman exec CONTAINER bash scripts/compass/aiter_c90842add0.sh`: commit upstream aiter `c90842add0`'s csrc (`aiter_c90842add0.patch`) on the image's aiter `41d4d8d7e` as `09d256420`, the aiter commit gpu-40's laws state, rebuild `module_quant` and `module_moe_sorting_opus` for gfx950, and check that a fresh process loads the files it built, by path and sha256. Without it a MoE pass whose `num_local_tokens` is one short of its rows zeroes the row past its stage-2 activations ([#2538](https://github.com/jgong5/ATOM/issues/2538)), and a run on gpu-40's laws reads a stack other than theirs and refuses. Run again, it rebuilds nothing. |
 | `rdma_link.py` | a GPU container on each of two nodes; `fit` in any container with `atom` | Times Mooncake KV writes between two nodes and fits the inter-node link of crsuse2-m2m-v3-005 and -013 that `atom/compass/networks/crs005-013-ionic.json` holds: `target` on the decode node, `bench` on the prefill node, `fit BENCH [RECORD]` anywhere; its docstring lists the experiments, and [the 1P1D section](#the-inter-node-link--rdma_linkpy) the commands. |
 | `cpu_gate_exclude.txt` | — | Excluded test files in two marked sections: **GENERATED** (`# BEGIN GENERATED`, driver-dependent at *collection* time; never hand-edit — `regen_cpu_gate_exclude.sh` rewrites it wholesale) and **MANUAL** (`# BEGIN MANUAL`, collects cleanly then fails on a driver call or for want of a `.git`, so the regenerator cannot see it). The MANUAL section **is** hand-edited; every entry must carry its observed failure above it. |
@@ -216,13 +217,13 @@ do not claim green.
 ## The CPU gate container
 
 `gate_cpu.sh` and the two list regenerators run in a container on
-`rocm/atom-dev:nightly_202611151511`, built from upstream `273c78de5` with aiter
-`95d211284`, with no GPU device and the worktree root's parent mounted at its
+`rocm/atom-dev:nightly_202611240650`, built from upstream `dc6cd23bb` with aiter
+`82b6b4f19`, with no GPU device and the worktree root's parent mounted at its
 own path:
 
 ```
 docker run -d --init --name <user>_gate --network host -v <parent>:<parent> \
-  rocm/atom-dev:nightly_202611151511 sleep infinity
+  rocm/atom-dev:nightly_202611240650 sleep infinity
 docker exec <user>_gate bash -c 'cd /app/ATOM/atom/mesh && cargo fetch --locked'
 docker exec <user>_gate bash -c 'tar -C <tree> --exclude=atom/mesh/target -cf - atom/mesh |
   tar -x -C /tmp && cd /tmp/atom/mesh && cp /app/ATOM/atom/mesh/Cargo.lock . &&
@@ -232,13 +233,13 @@ docker exec <user>_gate python3 -m pip install --no-deps -r <tree>/scripts/compa
 ```
 
 "atomesh's cargo tests run offline" below says why `cargo fetch` runs once. The
-image built atomesh from `273c78de5`'s manifest, and its lockfile lacks what the
-tree's `atom/mesh/Cargo.toml` asks for since (`llm-tokenizer` 1.4.2, `protox`,
-`zmq`), so the gate's cargo probe fails offline and a diff touching `atom/mesh`
-exits 96. The third line resolves the tree's manifest starting from the image's
-lockfile, which adds only what it lacks, and puts the result where the gates
-read their lockfile. The `safe.directory` line lets git, run as the container's
-root, read a tree another user owns; without it `regen_gpu_gate_triggers.sh`
+image built atomesh from `dc6cd23bb`'s manifest. When the tree's
+`atom/mesh/Cargo.toml` asks for a crate that lockfile lacks, the gate's cargo
+probe fails offline and a diff touching `atom/mesh` exits 96. The third line
+resolves the tree's manifest starting from the image's lockfile, which adds
+only what it lacks, and puts the result where the gates read their lockfile.
+The `safe.directory` line lets git, run as the container's root, read a tree
+another user owns; without it `regen_gpu_gate_triggers.sh`
 records the tree's commit as `UNKNOWN`. Run the gate with
 `COMPASS_AGENTX_HARNESS` naming the wheel the next section builds.
 
@@ -1042,7 +1043,12 @@ rung 1 and at c=64 at rungs 4 and 8, and the 1P1D decode side also at rung 2. Th
 prefill vector, and the decode law's rung 1, 2, 4 and 8 vectors with `--moe-routing 384,6`,
 DeepSeek-V4-Pro's routed experts and top-k, are refitted on their side's lone cells and on their
 side of three 1P1D `deploy.sh record` cells at c=256 over traces 256 to 392, seeds 20260707,
-20260708 and 20260709, the prefill side at `--gpu-memory-utilization 0.72`. Each law's other
+20260708 and 20260709, the prefill side at `--gpu-memory-utilization 0.72`. The decode law's
+rung 1, 2, 4 and 8 vectors also fit the decode side of two more 1P1D `deploy.sh record`
+deployments over the same traces: one serving c=1, 4, 16, 64 and 256 in turn, twice, at seed
+20260710, and one serving c=64 for 600 s and then c=256 for 900 s at seed 20260707, whose
+decode side ran on crsuse2-m2m-v3-004 in place of -013, the same ionic RDMA planes, by the
+owner's word ([#2842](https://github.com/jgong5/ATOM/issues/2842)). Each law's other
 vectors, the prefill law's rung-1 vector among them, are the ones fitted on its lone cells alone,
 and its `sources` names the records each came from. Its host laws are fitted on its side's lone
 cells re-recorded with the fp8 index cache, at a tree whose recorded engine holds its stamps
@@ -1096,7 +1102,13 @@ is the crs005 DPA8 law's of that side, copied without a refit; `provenance` name
 Each prefill law's `prefill.L_mtp` is its own `decode.L_mtp`, copied the same way: the status
 copy it prices is the previous output forward's, whatever this forward's kind, and the prefill
 forwards waited on it too rarely to fit one. Each host key's `atom` is re-keyed without a refit
-from the digest its records ran at; `provenance` says why.
+from the digest its records ran at; `provenance` says why. Each side's `http_intake` is refitted
+by `compass fit host` on that side of twelve records, as the TP8 laws' is: those three cells and
+the cell's nine graded rounds, c=1, 4 and 16 three each over traces 0 to 255 for 3600 s at ATOM
+2753926ba, whose decode sides ran on crsuse2-m2m-v3-004 or -034 in place of -013, the same EPYC
+9575F host CPU the laws' key states ([refit](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7231351386)). The
+prefill side's spans bodies of 1,547 to 971,174 bytes and the decode side's relayed bodies of
+3,593 to 2,195,990, in both cells; a body outside its side's range is refused and charged nothing.
 
 `scripts/compass/laws/deepseek-v4.1-flash-tp4-dspark5-mi455-a0.json.xz` is DeepSeek-V4.1-Flash's
 law for cell B of [#2138](https://github.com/jgong5/ATOM/issues/2138), TP4 with the routed
@@ -1194,6 +1206,85 @@ on any host CPU, which predicts the host they timed. A law file names no fit
 inputs, so grading cannot check its fitted traces against the cell's; it takes the run,
 since calibration replays traces no cell is graded on (the
 [#2698 ruling](https://github.com/jgong5/ATOM/issues/2698#issuecomment-6591251259)).
+
+## A calibration designed from the deployment — `gen_v1.py`, `plan_v1.py`, `dry_v1.sh`, `cal_v1.sh`, `check_v1.py`
+
+The unified calibration procedure v1.1
+([LLM-Booster#739](https://github.com/wuhuikx/LLM-Booster/issues/739) sections 2-4): one
+step-law calibration record whose workload is derived from the deployment's configuration
+and the law's columns, never from a target workload or a concurrency, the same for every
+model. A config (`scripts/compass/calib/*.json`, `atom/compass/calib/deploy.py`) states the
+deployment (DP ranks, capture rungs, scheduler bounds, a rank's KV pool, drafts and forced
+acceptance, the prefix-cache unit), the column set per vector (an input: a column this
+tree's backend prices is counted by it, an opt-in one plugs in by name), the hardware noise,
+the acceptance criteria frozen before a record, and the segments. Configs: `cellA_v1.json`
+(DeepSeek-V4.1-Flash, DPA4-EP4), `cellA_m31.json` (MiniMax-M3.1-Flash, TP4, one DP rank) and
+`cellA_k31.json` (Kimi-K3.1, TP8 + DCP8, one DP rank); `cellA_m31.json` states its step-A smoke
+record's deployment, and `cellA_k31.json` holds a placeholder KV pool until its smoke record
+states one.
+
+```
+PYTHONPATH=$T python3 $T/scripts/compass/gen_v1.py CONFIG DESIGN       # traces, design.json
+PYTHONPATH=$T python3 $T/scripts/compass/plan_v1.py DESIGN --law LAW --host HOST   # plan.json, plan.md
+$T/scripts/compass/dry_v1.sh CONFIG LAW_DIR OUT                         # both, and the verdict
+MODEL=... HARNESS_PYTHON=$REAL_PY $T/scripts/compass/cal_v1.sh DESIGN OUT record --gpu 0,1,2,3 --store $ST -- $(args agg)
+COMPASS_PREFILL_LABEL=record PYTHONPATH=$T python3 $T/scripts/compass/check_v1.py DESIGN OUT --law LAW --host HOST
+```
+
+- `gen_v1.py` writes each segment's lanes as weka traces (`atom/compass/calib/design.py`):
+  decode drains whose rows leave on one departure schedule shared by every drain (each rung
+  a drain passes holds `rung_steps` steps, 60 by default), a lane pinned to a DP rank by
+  `data_parallel_rank` or placed by the router, and prefill quads, backlogs, trickles and
+  many-row bursts.
+- `plan_v1.py` writes plan.json: the segments in order, each started by an event (every
+  lane of the one before has exited and the server holds no request), never by a predicted
+  time. With a law it rehearses the design (`atom/compass/calib/engine.py`: a simplified DP
+  scheduler, deterministic, seconds of CPU; no prefill cost balancing, no KV eviction),
+  prices each step on the step and host laws, keeps the GPU-bound ones (a decode whose
+  device outlasts the host's step, a prefill whose device outlasts its launch by
+  `PACED_S`: what a fit keeps), and judges each vector (`atom/compass/calib/ident.py`):
+  full rank, VIF at most 10, G, the worst relative prediction error over the reachable
+  range (`g_z` standard errors of a fitted law's price at the range's vertices under the
+  stated noise), at most 1% decode and 2% prefill, and three levels a column. With one DP
+  rank `graph_padding` and `row_padding` stay, their check is reported failed and the rung
+  is judged by G (#739 2.4 rule 6). It predicts the GPU minutes, the server's start and a
+  segment's client start and drain included.
+- `dry_v1.sh` runs both on a law directory and exits 1 when a vector fails; given
+  `run ... -- SERVE_ARGS`, it also replays the design on a simulated server (`cal_v1.sh` in
+  `run` mode) and checks that record, many CPU minutes.
+- `cal_v1.sh` records the design on one server: its lanes start together, each a
+  `client.sh` run, pinned ones with `--extra-inputs data_parallel_rank:R`, under
+  `ATOM_DP_SESSION_AFFINITY=1 ATOM_DP_LB_REQ_EQUIV=1000000000`.
+- `check_v1.py` reads the record per segment and lane (`parity.served`), compares each
+  segment's step combinations (rung, who holds it, ranks busy; ranks prefilling, tokens,
+  rows, history, duty) with the plan's, and repeats the identifiability on the record's own
+  GPU-bound steps, with each base form's residuals per segment.
+- `plan_v1.py --target RECORD` (repeatable; a real record, or a simulated one, which writes
+  the same step lines) also reports each vector's error at the target workload's own
+  GPU-bound steps: the mean (target-weighted I criterion), 95th percentile and worst, not
+  gated. G and I are variance under the stated form; form bias shows only in the record's
+  residuals per segment and in held-out grading.
+- A design follows its deployment: `gen_v1.py --record RECORD` (`RECORD=` for `dry_v1.sh`)
+  takes the deployment a record ran (`atom/compass/calib/deploy.py` `from_record`: the
+  ladder, the scheduler's bounds, the KV pool, the widths, the drafts and acceptance, the
+  MoE routing), a deployment block may hold `from_record` with fields that override it, and
+  a segment's sizes are relative to the deployment (`deploy.count`, `deploy.tokens`); a
+  segment needing more DP ranks than the deployment has is skipped (`min_dp`), and a rung
+  the law holds no vector for is rehearsed on its nearest rung's (`engine.proxied`).
+  `scripts/compass/calib/README.md` is the procedure for a deployment change, and the
+  `compass-calibration` skill points at it.
+- A config may `extend` another and `insert` segments into it, and a segment of kind
+  `copy` generates another segment again under its own name (new traces, so it hits no
+  cache the first left): `cellA_v1x.json` is `cellA_v1.json` with D-v1 repeated mid-record
+  and at the end as anchors (a per-record scale factor), and lockstep drains of k = 2, 3, 4
+  ranks at one per-rank size plus a 64/32/16/8 mix, for a lockstep term the law does not
+  price yet: about 30 GPU minutes rehearsed, against cellA_v1's 25.
+
+On pit2-p03-g08, `cellA_v1.json` rehearsed on the e3v2 baseline law p752b0 (LAW
+70714789a2a1, HOST cb0f72ca70f2) in 2 CPU s: 11 segments, about 25 GPU minutes predicted
+(the same rehearsal of recipe C's record, `design_trace.py`'s traces, predicts its real
+client spans of 115, 865 and 219 s within -5% to +13%), every vector passing: decode
+G 0.10-0.58% per rung with VIF at most 2.1, prefill G 1.4% with VIF at most 8.5.
 
 ## Cost accuracy on a real run's own steps — `validate.cost`
 
@@ -1485,9 +1576,9 @@ list, Runs and Grading steps, with these differences:
   so check each real record with `compass run --op-graph --coverage` against the fitted price
   list and measure only the points that alone leave steps out ([Ruling on #3567](https://github.com/jgong5/ATOM/issues/3567#issuecomment-6951471078)):
   `trace ops --prefill T B --whole`, then `measure ops --prefill T B --context C`. Such a run
-  names a whole step's graph, whose leaves key the same points its micro-batches' do. A step
-  whose `aiter.tbo_all_reduce` the price list declines is refused
-  ([#3672](https://github.com/jgong5/ATOM/issues/3672)).
+  names a whole step's graph, whose leaves key the same points its micro-batches' do. Where
+  the price list declines a step's `aiter.tbo_all_reduce`, that leaf takes its roofline, as
+  `aiter.all_reduce_` does ([#3672](https://github.com/jgong5/ATOM/issues/3672)).
 - **The decode side's points at 0.6.** At 0.70 the decode side's `measure ops` runs out of
   device memory on its MoE points ([#3632](https://github.com/jgong5/ATOM/issues/3632)).
   No graph or point key holds the utilization, so the decode side's simulated run stays at 0.70.
@@ -1498,6 +1589,54 @@ list, Runs and Grading steps, with these differences:
   (above). A simulated relayed body runs 50 to 54 bytes over the real one, so a decode-side
   intake above 2,195,990 bytes stays refused, and `validate` grades no run that refused one
   ([#3919](https://github.com/jgong5/ATOM/issues/3919)).
+
+### The MTP cells under the op-level backend
+
+The TP MTP3 cell is the TP8 cell, and the DPA MTP1 cell the DPA-TP8 cell, each with the recipe's
+drafter flags on both sides, `--method mtp --num-speculative-tokens 3` and `1`, and otherwise its
+base cell's arguments, environment and `--gpu-memory-utilization`, which one 300 s c=16 run of
+the cell served on both sides ([registration](https://github.com/jgong5/ATOM/issues/1499#issuecomment-6870031685)).
+A real run is `deploy.sh record` as its base cell's, the graded rounds' decode on
+crsuse2-m2m-v3-004 or -034 in place of -013 as the registrations below state; a speculative
+engine's stop writes each DP rank's accepted-draft histogram, `steps/dp<r>.acceptance.json`. A
+simulated run follows its base cell's steps, with these differences:
+
+- **The drafter apart.** Under the drafter flags `trace ops` publishes each step's drafter graph
+  beside its target's, `measure ops --plan` plans the drafter's leaves at the shapes its passes
+  run (`atom/compass/bench/ops.py`), and the op-level backend prices the drafter's graph into
+  terms of its own, `draft op.<kind>` (`atom/compass/backends/op_graph.py`). A step that
+  `--enable-tbo` splits runs its drafter after both micro-batches, at the whole step
+  ([#4209](https://github.com/jgong5/ATOM/issues/4209)): `trace ops --population` traces that
+  shape too (`atom/compass/capture/__init__.py::population_shapes`), and `measure ops --drafter`
+  times a drafter's leaves alone. A prefill instance's one-token decode steps verify no draft
+  (`V=0`, [#4210](https://github.com/jgong5/ATOM/issues/4210)): trace their graphs under the
+  side's Mooncake producer config and measure their points over the calibration records' own.
+- **Points.** An `op_measurement` key holds no engine config, so the base cell's points at the same
+  source root and platform are linked into the cell's store; `measure ops --plan` runs over
+  [#3344](https://github.com/jgong5/ATOM/issues/3344)'s calibration records, never a graded run.
+- **Acceptance.** `deploy.sh run --acceptance-record CELL/c<C>/real1/decode` gives both instances
+  round 1's measured per-position rates at that concurrency as `--spec-decode-acceptance-rates`,
+  and the summary names the input `measured`. No grade reads acceptance
+  ([Ruling on #3345](https://github.com/jgong5/ATOM/issues/3345#issuecomment-6849660042)).
+- **Host laws.** `P` and `D` are the cell's MTP laws (above), keyed by the drafter; each side's
+  `http_intake` spans the bodies the cell's real rounds sent, as the TP8 cell's does.
+- **Run files.** `deploy.sh run` builds one run file per deployment, `OUT/run_file.json`, and its
+  hash is registered as #975's are: the sha256 of `json.dumps(sort_keys=True)` over the run file
+  less `out_dir` and `clock_endpoint`. Each names its concurrency's acceptance record, so each
+  concurrency has its own. Before a node's first run, a probe deployment there must serve from
+  both instances and hash alike; a run whose run file hashes otherwise stops its node's runs.
+- **Registered runs.** [DPA MTP1](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7235391134)
+  and [TP MTP3](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7235391305) register
+  their runs at c=1, 4 and 16: `deploy.sh run` in a node's GPU container with no card used, then
+  the real rounds' client at the run's concurrency on traces 0 to 255 for 3600 s, one run at a
+  time per host, never beside a real run or a measurement; `validate` grades each on a view cell
+  holding it and `real1` to `real3`. TP MTP3's registered runs refused steps whose
+  `aiter.tbo_all_reduce` the price list declined ([#3672](https://github.com/jgong5/ATOM/issues/3672),
+  priced by its roofline since [#4279](https://github.com/jgong5/ATOM/pull/4279)), and DPA MTP1's
+  c=16 run refused a relayed body above the decode range ([#4288](https://github.com/jgong5/ATOM/issues/4288)),
+  so those stand as coverage reports ([Ruling](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7239794648));
+  [#4274](https://github.com/jgong5/ATOM/issues/4274) grades TP MTP3. The results and the ranking
+  are in [#1499's summary](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7238075434).
 
 ### The EP8 cell under the op-level backend
 

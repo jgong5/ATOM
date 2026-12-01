@@ -139,6 +139,15 @@ def _every(cost: StepCost) -> tuple[CostTerm, ...]:
     return _checked((*cost.terms, *cost.draft_terms))
 
 
+def _by_method(every: Sequence[CostTerm]) -> dict[tuple[Method, bool], float]:
+    """`every`'s seconds by (method, validated), each group folded in order."""
+    grouped: dict[tuple[Method, bool], list[float]] = {}
+    for term in every:
+        key = (term.provenance.method, term.provenance.validated)
+        grouped.setdefault(key, []).append(term.seconds)
+    return {key: fold_seconds(vals) for key, vals in grouped.items()}
+
+
 @dataclass(frozen=True)
 class StepCost:
     """What one step costs, and what that cost is made of.
@@ -243,11 +252,7 @@ class StepCost:
         reporting how the time was obtained. `rows()` is the view that
         re-folds to the total, and is what a reader checks a total against.
         """
-        grouped: dict[tuple[Method, bool], list[float]] = {}
-        for term in _every(self):
-            key = (term.provenance.method, term.provenance.validated)
-            grouped.setdefault(key, []).append(term.seconds)
-        return {key: fold_seconds(vals) for key, vals in grouped.items()}
+        return _by_method(_every(self))
 
     def rows(self) -> tuple[tuple[str, float, str], ...]:
         """The breakdown as an artifact writes it: name, seconds, provenance."""
@@ -309,6 +314,53 @@ def idle_group_dummy(view: BatchView, dp: int, source: str) -> StepCost | None:
     return StepCost([CostTerm("idle_dp_group", seconds, said)], (IDLE_DP_GROUP,))
 
 
+#: A run's switch (opt-in; unset: as before), the seconds an idle-group dummy step (`IDLE_DP_GROUP`) takes in all, from
+#: its forward's entry to the engine loop's next input pull, as a calibration record measured it: its device time stays
+#: `IDLE_DP_GROUP_S`'s, and the rest is its engine loop after the forward (`HostDeviceRecurrence`: its ``E_out``, or its
+#: ``W_post`` where the host laws run no ``E_out``). Such a step then asks the host laws for no segment, so a producer's
+#: host entry, which holds no decode law (its decodes are all these steps), no longer refuses it and charges its loop 0.
+#: #734's cell B P (DP2): the real loop takes 5.42 ms a step on the calibration records (mean over 11 lanes of cal and
+#: hi, whole-group idle steps back to back; p50 5.15, p99 8.9 ms), the forward 4.5 ms of it.
+IDLE_DP_GROUP_PERIOD_S = "COMPASS_IDLE_DP_GROUP_PERIOD_S"
+
+
+def idle_group_period() -> float | None:
+    """The seconds `IDLE_DP_GROUP_PERIOD_S` states, a finite positive number;
+    None unset or empty. Raises on any other value, so a mistyped switch stops
+    the run rather than leaving it off."""
+    value = os.environ.get(IDLE_DP_GROUP_PERIOD_S, "")
+    if not value:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds > 0):
+        raise ValueError(
+            f"{IDLE_DP_GROUP_PERIOD_S}={value}: it takes the seconds an idle-group "
+            "dummy step takes in all, a positive number, e.g. 0.00542"
+        )
+    return seconds
+
+
+#: The treatment of a DP rank's dummy forward at a prefill step that produces output, whose draft law prices no draft
+#: there because its prefill vector prices the draft-KV pass among the target's terms (``output_prefill_kv``) and a
+#: dummy runs none (`step_linear`): under `DP_DUMMY_NO_DRAFT_ENV` it keeps its target's own price, its draft 0 s, where
+#: the step would otherwise be refused as one that prices no draft and charged 0 s of device. A real dummy's draft-KV
+#: window there is microseconds (#734's cell B P: 6 us beside a 574 ms target).
+DP_DUMMY_NO_DRAFT = "DP dummy with no draft"
+#: A run's switch (opt-in; unset or ``0``: as before), ``1`` to price `DP_DUMMY_NO_DRAFT`'s steps.
+DP_DUMMY_NO_DRAFT_ENV = "COMPASS_DP_DUMMY_NO_DRAFT"
+
+
+def dp_dummy_no_draft() -> bool:
+    """Whether `DP_DUMMY_NO_DRAFT_ENV` is on; raises on a value but 0 or 1."""
+    value = os.environ.get(DP_DUMMY_NO_DRAFT_ENV, "0") or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{DP_DUMMY_NO_DRAFT_ENV}={value} is not 0 or 1")
+    return value == "1"
+
+
 #: How a run summary groups seconds: a method each, estimated seconds split
 #: into validated (`estimated`) and not (`unvalidated`).
 GROUPS = ("analytical", "declared", "measured", "estimated", "unvalidated")
@@ -347,21 +399,26 @@ class ProvenanceMix:
         self.treatments: Counter[str] = Counter()
 
     def record(self, step: StepCost) -> None:
+        # One check of the breakdown; each reading below is the one `step`'s
+        # reader of that name folds from it.
+        every = _every(step)
         self.steps += 1
         self.treatments.update(step.treatments)
-        self.seconds = fold_step(self.seconds, step.seconds)
-        self.extrapolated_steps += any(t.provenance.extrapolated for t in _every(step))
-        if step.fell_back:
+        self.seconds = fold_step(self.seconds, fold_seconds(t.seconds for t in every))
+        self.extrapolated_steps += any(t.provenance.extrapolated for t in every)
+        fell = [t for t in every if t.provenance.fell_through]
+        if fell:
             self.fallback_steps += 1
             self.fallback_seconds = fold_step(
-                self.fallback_seconds, step.fallback_seconds
+                self.fallback_seconds, fold_seconds(t.seconds for t in fell)
             )
-        for key, seconds in step.seconds_by_method().items():
+        for key, seconds in _by_method(every).items():
             self._method_seconds[key] = fold_step(
                 self._method_seconds.get(key, 0.0), seconds
             )
             self._method_steps[key] = self._method_steps.get(key, 0) + 1
-        for key in dict.fromkeys((r.source, r.reason) for r in step.refusals):
+        refusals = (r for term in every for r in term.refusals)
+        for key in dict.fromkeys((r.source, r.reason) for r in refusals):
             self._reasons[key] = self._reasons.get(key, 0) + 1
 
     @property
