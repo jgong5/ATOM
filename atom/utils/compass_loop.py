@@ -1569,6 +1569,15 @@ UV_STEP_JOBS = {"apply_chat_template": 0, "_prepare_prompt": 0, "do_preprocess":
 #: item 56: the P loop thread's CPU between a record's intake pass marks,
 #: CAL); unset or empty, all of it on the reads.
 INTAKE_UVLOOP_BYTES_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_BYTES"
+#: Under `INTAKE_UVLOOP_ENV`, ``b,c,d``: `INTAKE_UVLOOP_STEPS_ENV` with a slot
+#: for the ready step: a request's first read takes ``1 - b - c - d`` of its
+#: ``fixed_s`` (``idle_s``), its ready step (its last read made, its app going
+#: on: the body's parse) ``b``, the template result's resume ``c`` and the
+#: tokenizer result's resume ``d`` of ``fixed_s``, each charged on the loop as
+#: that step runs. A recorded API server's head pass is only part of its fixed
+#: loop CPU a request (#3720 item 56: the P loop thread's CPU between a
+#: record's intake pass marks, CAL). Not beside `INTAKE_UVLOOP_STEPS_ENV`.
+INTAKE_UVLOOP_STEPS3_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_STEPS3"
 #: Under `INTAKE_UVLOOP_BYTES_ENV`: the HTTP request's body bytes, set in its
 #: task's context as its reads are made, read when its tokenizer job is
 #: submitted (`SimExecutor.submit`), a list so the app's own tasks share it.
@@ -1597,6 +1606,24 @@ def intake_uvloop_bytes() -> tuple[float, float, float] | None:
     if not (all(math.isfinite(x) and x >= 0 for x in (r, b, d)) and abs(r + b + d - 1.0) <= 1e-6):
         raise ValueError(f"{INTAKE_UVLOOP_BYTES_ENV}={value!r}; shares >= 0 summing to 1")
     return r, b, d
+
+
+def intake_uvloop_steps3() -> tuple[float, float, float] | None:
+    """`INTAKE_UVLOOP_STEPS3_ENV`'s three shares, None when unset or empty;
+    refused unless each is in [0, 1] and they sum to at most 1, and beside
+    `INTAKE_UVLOOP_STEPS_ENV`."""
+    value = os.environ.get(INTAKE_UVLOOP_STEPS3_ENV) or ""
+    if not value:
+        return None
+    if os.environ.get(INTAKE_UVLOOP_STEPS_ENV):
+        raise ValueError(f"{INTAKE_UVLOOP_STEPS3_ENV} and {INTAKE_UVLOOP_STEPS_ENV} both set; one of them")
+    try:
+        b, c, d = (float(x) for x in value.split(","))
+    except ValueError:
+        raise ValueError(f"{INTAKE_UVLOOP_STEPS3_ENV}={value!r}; it takes three shares, b,c,d") from None
+    if not (all(math.isfinite(x) and 0 <= x <= 1 for x in (b, c, d)) and b + c + d <= 1 + 1e-12):
+        raise ValueError(f"{INTAKE_UVLOOP_STEPS3_ENV}={value!r}; shares in [0, 1] summing to at most 1")
+    return b, c, d
 
 
 def intake_uvloop_steps() -> tuple[float, float] | None:
@@ -1851,6 +1878,7 @@ class HttpChannel:
         # the last last (`_connection`).
         self.uv_steps = intake_uvloop_steps() if self.uvloop else None
         self.uv_bytes = intake_uvloop_bytes() if self.uvloop else None
+        self.uv_steps3 = intake_uvloop_steps3() if self.uvloop else None
         self.uv_conn = intake_uvloop_conn() if self.uvloop else "router"
         # With COMPASS_ROUTER_POOL unset: the router's pool to this server as
         # the uvloop intake keeps it (atomesh's 50 s idle drop; the served
@@ -1948,6 +1976,8 @@ class HttpChannel:
                         charged = cancelled is None and self.intake is not None
                         if charged and self.uv_steps is not None:
                             loop.uv_step_s = tuple(x * self.intake[0] for x in self.uv_steps)
+                        if charged and self.uv_steps3 is not None:  # c, d of fixed_s at the two later steps
+                            loop.uv_step_s = tuple(x * self.intake[0] for x in self.uv_steps3[1:])
                         if charged and self.uv_bytes is not None:
                             loop.uv_bytes_d = self.uv_bytes[2] * self.intake[1]
                             _UV_BODY_BYTES.set([nbytes])
@@ -1964,7 +1994,7 @@ class HttpChannel:
                         )
                         # its app takes the body read as one message (`_one_message`)
                         body = _one_message(body)
-                        if charged and self.uv_bytes is not None:
+                        if charged and (self.uv_bytes is not None or self.uv_steps3 is not None):
                             self._uv_ready(nbytes)
                     if service and cancelled is None and not uv:
                         # The relay serves it on this loop, behind those ahead.
@@ -2111,13 +2141,18 @@ class HttpChannel:
         )
 
     def _uv_ready(self, nbytes: int) -> None:
-        """Under ``COMPASS_HTTP_INTAKE_UVLOOP_BYTES``: the ready step of a request
-        whose last read is made, its app going on (the body's parse): ``b`` x
-        ``per_byte_s`` x its `nbytes`, charged on the loop as the step runs; a
+        """Under ``COMPASS_HTTP_INTAKE_UVLOOP_BYTES`` and / or ``..._STEPS3``: the
+        ready step of a request whose last read is made, its app going on (the
+        body's parse): BYTES' ``b`` x ``per_byte_s`` x its `nbytes` plus
+        STEPS3's ``b`` x ``fixed_s``, charged on the loop as the step runs; a
         body its reads charged nothing for (outside the term's hull) nothing."""
         lo, hi = self.hull or (0, math.inf)
         inside = lo <= nbytes <= hi or (self.extrap is not None and hi < nbytes <= hi * self.extrap)
-        d = self.uv_bytes[1] * self.intake[1] * nbytes
+        d = 0.0
+        if self.uv_bytes is not None:
+            d += self.uv_bytes[1] * self.intake[1] * nbytes
+        if getattr(self, "uv_steps3", None) is not None:
+            d += self.uv_steps3[0] * self.intake[0]
         if inside and d > 0:
             charge(d)
             self.intake_end = asyncio.get_running_loop().time()
@@ -2136,6 +2171,8 @@ class HttpChannel:
         base = (idle if arrival >= self.intake_end else fixed) if read.first else 0.0
         if self.uv_steps is not None:  # the rest is charged at its later steps
             base *= 1.0 - sum(self.uv_steps)
+        elif getattr(self, "uv_steps3", None) is not None:  # and its ready step
+            base *= 1.0 - sum(self.uv_steps3)
         if getattr(self, "uv_bytes", None) is not None:  # r on the reads, the rest later
             per_byte *= self.uv_bytes[0]
         cost = base + per_byte * n

@@ -2754,7 +2754,7 @@ def test_uvloop_byte_shares_are_off_unless_set(monkeypatch):
     assert HttpChannel(lambda *a: None, _stamp).uv_bytes == (0.25, 0.5, 0.25)
 
 
-def _bytes_run(run, monkeypatch, tmp_path, value, sizes, steps=None):
+def _bytes_run(run, monkeypatch, tmp_path, value, sizes, steps=None, steps3=None):
     """One burst of len(sizes) requests under the uvloop intake (fixed_s 2 ms, per_byte_s 1 us/B, idle 2 ms), established
     connections, COMPASS_HTTP_INTAKE_UVLOOP_BYTES=`value` (None: unset); returns (app entered, template resumed, sent) by
     seq, relative to the arrival."""
@@ -2769,6 +2769,12 @@ def _bytes_run(run, monkeypatch, tmp_path, value, sizes, steps=None):
         monkeypatch.delenv(INTAKE_UVLOOP_STEPS_ENV, raising=False)
     else:
         monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, steps)
+    from atom.utils.compass_loop import INTAKE_UVLOOP_STEPS3_ENV
+
+    if steps3 is None:
+        monkeypatch.delenv(INTAKE_UVLOOP_STEPS3_ENV, raising=False)
+    else:
+        monkeypatch.setenv(INTAKE_UVLOOP_STEPS3_ENV, steps3)
     monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
     monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: False)
     _intake_run_file(monkeypatch, tmp_path, (2e-3, 1e-6, 2e-3))
@@ -2834,4 +2840,44 @@ def test_under_uvloop_bytes_the_tokenizer_step_charges_its_requests_bytes():
     ex.kinds, ex.body_bytes = {4: "do_preprocess"}, {}
     ex.loop = SimpleNamespace(uv_step_s=(1e-3, 3e-3), uv_bytes_d=None)
     assert ex._uv_step(4) == 3e-3  # unset: STEPS alone, as before
+
+
+# ---- COMPASS_HTTP_INTAKE_UVLOOP_STEPS3 (#3720 item 56) ----
+
+
+@pytest.mark.parametrize("value", ["0.5,0.5", "a,b,c", "-0.1,0.2,0.2", "0.5,0.3,0.3", "1.5,0,0"])
+def test_bad_uvloop_steps3_shares_are_refused(monkeypatch, value):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_STEPS3_ENV, INTAKE_UVLOOP_STEPS_ENV, intake_uvloop_steps3
+
+    monkeypatch.delenv(INTAKE_UVLOOP_STEPS_ENV, raising=False)
+    monkeypatch.setenv(INTAKE_UVLOOP_STEPS3_ENV, value)
+    with pytest.raises(ValueError, match=INTAKE_UVLOOP_STEPS3_ENV):
+        intake_uvloop_steps3()
+
+
+def test_uvloop_steps3_is_off_unless_set_and_not_beside_steps(monkeypatch):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_STEPS3_ENV, INTAKE_UVLOOP_STEPS_ENV, intake_uvloop_steps3
+
+    monkeypatch.delenv(INTAKE_UVLOOP_STEPS_ENV, raising=False)
+    monkeypatch.delenv(INTAKE_UVLOOP_STEPS3_ENV, raising=False)
+    assert intake_uvloop_steps3() is None
+    monkeypatch.setenv(INTAKE_UVLOOP_STEPS3_ENV, "0.25,0.25,0.25")
+    assert intake_uvloop_steps3() == (0.25, 0.25, 0.25)
+    monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, "0.25,0.25")
+    with pytest.raises(ValueError, match="both set"):
+        intake_uvloop_steps3()
+
+
+@pytest.mark.parametrize(
+    "value, want",
+    [(None, (2.0e-3, 2.5e-3, 3.0e-3)), ("0.25,0.5,0.25", (1.75e-3, 2.25e-3, 3.0e-3))],
+    ids=["steps3", "steps3+bytes"],
+)
+def test_under_uvloop_steps3_the_ready_step_takes_its_share_of_fixed_s(run, monkeypatch, tmp_path, value, want):
+    # One 1000-byte body, fixed_s = idle_s 2 ms, per_byte_s 1 us/B, STEPS3 0.25,0.25,0.25: the first read takes 0.5 ms of
+    # fixed + its bytes (1 ms), the ready step 0.5 ms (app at 2 ms), the template step 0.5 ms (2.5 ms), the tokenizer step
+    # 0.5 ms (3 ms). With BYTES 0.25,0.5,0.25 too: read 0.5 + 0.25, ready 0.5 + 0.5 (app at 1.75 ms), template 0.5 (2.25
+    # ms), tokenizer 0.5 + 0.25 (3 ms). Handed on at fixed + per-byte = 3 ms in both (conserved).
+    got = _bytes_run(run, monkeypatch, tmp_path, value, [1000], steps3="0.25,0.25,0.25")
+    assert got[0] == pytest.approx(want)
 
