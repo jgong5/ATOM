@@ -486,7 +486,9 @@ class StageSends:
 
 def install(engine, spec) -> None:
     """Put `StageSends` in front of a pipeline stage's runner calls, and make
-    the stage's bounded polls essential while it holds a send or KV work."""
+    the stage's bounded polls essential while it holds a send or KV work.
+    Under `PP_QUIET` a later stage's empty bounded poll is quiet (`_quiet_polls`)."""
+    from atom.compass.clock.authority import pp_quiet_on
     from atom.utils import clock
 
     rt = clock.installed()
@@ -503,7 +505,53 @@ def install(engine, spec) -> None:
     rt.holds_work = lambda: sends.pending is not None or engine.has_pending_kv_work()
     transport = getattr(engine, "pp_transport", None)
     if engine.pp_rank > 0 and transport is not None:
-        transport.recv_metadata = _looks_again(rt, transport.recv_metadata)
+        recv = _looks_again(rt, transport.recv_metadata)
+        if pp_quiet_on():
+            recv = _quiet_polls(rt, recv)
+        transport.recv_metadata = recv
+
+
+def _quiet_polls(rt, recv_metadata):
+    """Under ``COMPASS_PP_QUIET=1`` (`atom.compass.clock.authority.PP_QUIET`;
+    unset, nothing changes), `recv_metadata` whose empty bounded poll is
+    quiet: a later stage's idle pass (`PPEngineCoreProc._downstream_busy_loop`)
+    polls the head's batch with ``timeout_ms`` above 0 only with no batch left
+    to report, and its poll asks
+    a daemon deadline alone only while it holds no send and no KV work
+    (`install`'s `holds_work`). Such a stage sends nothing until a message is
+    released to it: a batch it forwards comes on ``meta`` (and its tensors on
+    ``pp_data``), a write it serves on ``kv_write_req``, a command on
+    ``control``/``request``; its idle pass then polls its KV status, which is
+    empty with no KV work, and flushes no send, as it holds none. So the
+    poll's call states a send floor of ``+inf``: the authority takes the stage
+    out of every LBTS until a message is released to it, and aborts the run on
+    any send the stage logs under it (`ClockAuthority._register`). The floor
+    is stated only once a grant carried the horizon, the authority's sign that
+    it honours the floor, and the stage then answers more of its own NERs
+    (`LPRuntime.next_event`)."""
+    state = {"poll": False, "holds": True}
+    holds_work = rt.holds_work
+
+    def holds() -> bool:
+        state["holds"] = held = bool(holds_work())
+        return held
+
+    def polled(*args, **kwargs):
+        timeout = kwargs.get("timeout_ms", args[0] if args else None)
+        state["poll"], state["holds"] = bool(timeout and timeout > 0), True
+        try:
+            return recv_metadata(*args, **kwargs)
+        finally:
+            state["poll"] = False
+
+    def floor():
+        quiet = state["poll"] and not state["holds"] and rt.horizon is not None
+        return math.inf if quiet else None
+
+    rt.holds_work = holds
+    rt.floor_fn = floor
+    rt.quiet_ok = True
+    return polled
 
 
 def _looks_again(rt, recv_metadata):

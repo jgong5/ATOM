@@ -20,8 +20,8 @@ A message is a tuple, one of these shapes:
   the rounds granted ahead of it, which reach `t`, with its send log; it gets
   no reply;
 * ``("GRANT", G, released)`` -- the reply, `released` being
-  ``{channel: [(seq, arrival)]}`` and, when it has one, its ``ceiling``
-  (`Released`); ``("GRANT", G, released, k)`` also marks the end of client
+  ``{channel: [(seq, arrival)]}`` and, when it has them, its ``ceiling``,
+  ``wide`` and ``horizon`` (`Released`); ``("GRANT", G, released, k)`` also marks the end of client
   run `k`;
 * ``("REFUSED", error, reason, table)`` -- the request was refused; `error` names
   the exception the requester raises, and `table` is the LP table a `ClockAbort`
@@ -236,6 +236,8 @@ def _grant_out(_, g, released, *ended) -> dict:
         body["ceiling"] = _out(released.ceiling)
     if getattr(released, "wide", None) is not None:
         body["wide"] = _out(released.wide)
+    if getattr(released, "horizon", None) is not None:
+        body["horizon"] = _out(released.horizon)
     return body
 
 
@@ -248,6 +250,8 @@ def _grant_in(body) -> tuple:
         released.ceiling = _in(body["ceiling"])
     if "wide" in body:
         released.wide = _in(body["wide"])
+    if "horizon" in body:
+        released.horizon = _in(body["horizon"])
     ended = (body["ended"],) if "ended" in body else ()
     return (GRANT, _in(body["G"]), released, *ended)
 

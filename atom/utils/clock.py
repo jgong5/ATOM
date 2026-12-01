@@ -28,6 +28,14 @@ carried one, `next_event` asks the authority for every message below the next
 ceiling ahead of time; the owner releases each in the step that reaches it.
 `ask_next_event`, whose caller waits on the connection, always asks.
 
+An owner marked `quiet_ok` (a downstream pipeline stage under
+``COMPASS_PP_QUIET``, `atom.compass.runner.pp_send.install`) whose grants carry
+the authority's essential horizon (`atom.compass.clock.Released.horizon`) also
+answers its own `next_event` up to its ceiling less the cycle term while its
+sends since the call allow, as its `advance_to`, and for a daemon deadline at
+or below that horizon: the authority grants a daemon deadline once some
+essential time reaches it, and its horizon only grows.
+
 A member of a DP group, its connection bound as one (``conn.member``), asks
 its group step's rounds up to its own return in one call, and the rounds it
 owes in one more (`advance_group`, `settle`); the call's one grant releases
@@ -202,6 +210,11 @@ class LPRuntime:
         # into it, whose messages a TAR must stop at.
         self.wide = -math.inf
         self.may_widen = not any(table.offering(c) for c in into)
+        # A downstream pipeline stage under COMPASS_PP_QUIET (set by its stage
+        # loop's install), and the essential horizon its latest grant carried:
+        # with both, `next_event` answers more of its own NERs.
+        self.quiet_ok = False
+        self.horizon: float | None = None
         # Min over its sends since its last call of the arrival plus the least
         # distance from the receiver back to it: a reaction reaches it no earlier.
         self.sent_reach = math.inf
@@ -424,6 +437,16 @@ class LPRuntime:
         if self.now <= own < self.ceiling and (t < math.inf or self.ahead):
             self._own_step("NER", t, own)
             return own
+        if self.quiet_ok and self.horizon is not None and self.member is None:
+            # Past the cycle term only while no send since the call can
+            # provoke an earlier reaction; a daemon deadline at or below the
+            # horizon the grant carried.
+            reach = max(self.ceiling, min(self.wide, self.sent_reach))
+            if self.now <= own < reach and (
+                t < math.inf or self.ahead or own <= self.horizon
+            ):
+                self._own_step("NER", t, own)
+                return own
         self.ask_next_event(t, t_daemon, self.asks_ahead)
         return self.take_grant()
 
@@ -550,6 +573,8 @@ class LPRuntime:
             self.ceiling = below
             wide = getattr(released, "wide", None)
             self.wide = -math.inf if wide is None or not self.may_widen else wide
+            if self.quiet_ok:
+                self.horizon = getattr(released, "horizon", None)
         else:  # a member answers none of its own calls, only its owed rounds
             self.owed_ceiling = below
         if ceiling is None and not self.ahead:

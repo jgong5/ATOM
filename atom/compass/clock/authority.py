@@ -120,6 +120,18 @@ that grant, and a parked member leaves its park there and parks again. No round
 is granted ahead past such a message, and none is sent ahead of an LP that asks
 for messages ahead: its ceiling stops at the earliest.
 
+Under `PP_QUIET` (opt-in), a pipeline stage past the head (`downstream_stage`)
+may state a send floor of ``+inf`` with its NER: until a message is released to
+it, it sends nothing, its idle wakes included. Every channel out of it is
+covered and every channel into it is a trigger, so its term in another LP's
+LBTS is the earliest message still unreleased to it plus the distance on: none
+while nothing is on its way to it. A grant releasing it anything voids the
+floor; a send it logs under the floor aborts the run. Its grants with a
+ceiling carry the essential horizon ``H`` (`Released.horizon`), which only
+grows, so the stage may answer its own NER for a daemon deadline at or below
+it; and its own NER, as its TARs, may pass its ceiling up to the ceiling less
+the cycle term while its sends since the grant allow (`_replay`).
+
 Nothing here reads a clock, opens a socket or starts a thread. The caller
 carries requests in and replies out.
 """
@@ -138,6 +150,22 @@ TAR, NER, PARK, REPORT = "TAR", "NER", "PARK", "REPORT"
 ARRIVAL = "ARRIVAL"
 RUNNING = "running"
 _STANDING = (PARK, math.inf, math.inf)  # a parked member's place in each round
+#: Set to 1 (opt-in; unset or 0, nothing changes), the authority honours a
+#: downstream pipeline stage's quiet floor and hands it the horizon (the module
+#: text). Read by the authority and by each stage's process alike.
+PP_QUIET = "COMPASS_PP_QUIET"
+
+
+def pp_quiet_on() -> bool:
+    """`PP_QUIET` set to anything but 0."""
+    return os.environ.get(PP_QUIET, "0") not in ("", "0")
+
+
+def downstream_stage(name: str) -> bool:
+    """An LP named as a pipelined engine's stage past the head,
+    ``engine<...>-pp<k>`` with ``k >= 1`` (`channels._pipeline`)."""
+    head, sep, k = name.rpartition("-pp")
+    return bool(sep) and head.startswith("engine") and k.isdigit() and int(k) >= 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +220,9 @@ class Released(dict):
         # The ceiling without its cycle term, below which the LP answers its
         # own TARs while its sends since the grant allow (`_replay`).
         self.wide: float | None = None
+        # Under `PP_QUIET`, a downstream stage's: the essential horizon at the
+        # grant, at or below which a daemon deadline would be granted.
+        self.horizon: float | None = None
 
 
 def _seconds(value, finite: bool, what: str, *args) -> float:
@@ -284,6 +315,15 @@ class ClockAuthority:
             )
             for i in self._ids
         }
+        # Under `PP_QUIET`: the downstream stages, whose floor (a quiet one,
+        # ``+inf``) covers every channel out and is voided by any message in;
+        # dicts with None values, read for membership as the sets above.
+        self._quiet = dict.fromkeys(
+            i for i in self._ids if pp_quiet_on() and downstream_stage(i.name)
+        )
+        for i in self._quiet:
+            self._covered[i] = dict.fromkeys(c.name for c in channels.channels_from(i))
+            self._triggers[i] = dict.fromkeys(c.name for c in channels.channels_into(i))
         self._floor = {}  # LP -> its send floor in force
         # i -> (j, D(j->i), D over a covered first hop, D over any other)
 
@@ -952,6 +992,8 @@ class ClockAuthority:
             released.ceiling = self._ceiling[i] = self._ceiling_of(i, g, released)
             if not self._offering[i]:
                 released.wide = self._wide[i] = self._wide_of(i, g)
+            if i in self._quiet:
+                released.horizon = self._horizon
         if i in self._floor and any(
             msgs for name, msgs in released.items() if name in self._triggers[i]
         ):
@@ -1076,9 +1118,11 @@ class ClockAuthority:
 
     def _replay(self, i: LpId, kind: str, t: float, to: float) -> None:
         """One step `i` took on its own, asking `t` and answered `to`, as the
-        grant its own request would have had."""
+        grant its own request would have had. A TAR, and under `PP_QUIET` a
+        downstream stage's NER, may pass the ceiling up to the ceiling less
+        its cycle term while the sends before it allow."""
         ceiling = self._ceiling.get(i, -math.inf)
-        if kind == TAR and to >= ceiling:
+        if (kind == TAR or kind == NER and i in self._quiet) and to >= ceiling:
             ceiling = max(
                 ceiling,
                 min(self._wide.get(i, -math.inf), self._sent_min.get(i, math.inf)),
