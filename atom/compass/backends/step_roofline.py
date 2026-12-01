@@ -767,9 +767,10 @@ class StepRooflineBackend(CostBackend):
     def least_output_step_s(self) -> float:
         """The price of its smallest batch that produces output: one prefill
         row of one token, a data-parallel MoE's gather carrying it alone; 0 s
-        where it refuses that batch. A step's price never falls as its batch
-        grows (`tests/compass/test_decode_lead_backends.py`), so no output
-        step costs less."""
+        where it refuses that batch. No output batch prices below it
+        (`tests/compass/test_decode_lead_backends.py`), though one can price
+        below a smaller one where a layer replays its decoder on the least
+        finishing row."""
         moe = any(m.kind == "moe" and m.dims[6] > 1 for m in self.shapes)
         rows = 1 if moe else None
         one = BatchView(
