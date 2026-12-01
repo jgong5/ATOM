@@ -5,18 +5,18 @@ stage all-gathers it, as ATOM's `async_send_intermediate_tensors` and aiter's
 part after a sharded one is posted once its all-gather ends.
 
 The run test runs PP2 at TP 2 under a constant step stub, and again priced by
-the step roofline alone on node 18's spec, which prices each all-gather by the
-spec's link (`test_step_roofline_stage`). The run tests need a driver and
-`ATOM_COMPASS_SLICE_MODEL`, as in `test_vertical_slice`; the rest run anywhere.
+the step roofline alone on `test_pp_stages.ROOFLINE_PP_MACHINE`, which prices
+each all-gather by the spec's link (`test_step_roofline_stage`). The run tests
+need a driver and `ATOM_COMPASS_SLICE_MODEL`, as in `test_vertical_slice`; the
+rest run anywhere.
 """
 
 import json
 from types import SimpleNamespace
 
 import pytest
-import test_dp_slice
 import test_pp_launch_send as launch
-from capabilities import capability
+from capabilities import ROOFLINE, capability
 from test_backend_step_linear import law
 from test_dp_slice import (  # noqa: F401
     MAX_TOKENS,
@@ -26,7 +26,7 @@ from test_dp_slice import (  # noqa: F401
 from test_dp_step_max import prefill
 from test_memory_readings import META_8B
 from test_pp_launch_send import PRE, E
-from test_pp_stages import NODE18, each_stage_prices_its_own_layers, roofline_run_file
+from test_pp_stages import ROOFLINE_PP_MACHINE, each_stage_prices_its_own_layers
 from test_pp_stream_holds import ALL_RDV
 from test_pp_stream_holds import _stage as real_stage
 from test_run_step_grid import deployment, run_file
@@ -171,6 +171,7 @@ def test_a_tp2_pipeline_meets_the_run_properties(tmp_path, monkeypatch):
 
 
 @NEEDS_A_RUN
+@capability("pp", 1)
 def test_a_tp2_pipeline_meets_the_run_properties_under_the_step_roofline(
     tmp_path, monkeypatch
 ):
@@ -178,10 +179,17 @@ def test_a_tp2_pipeline_meets_the_run_properties_under_the_step_roofline(
     has computed; stage 0's sends reach stage 1 on ``pp_data``, and each stage
     prices its own layers."""
     monkeypatch.setenv("ATOM_PP_SEND_ALLGATHER", "1")
-    monkeypatch.setattr(test_dp_slice, "_run_file", roofline_run_file)
     width = ["-pp", "2", "-tp", "2"]
     runs = [
-        run_dp_slice(tmp_path / s, s, width, dp=1, pp=2, machine=NODE18)
+        run_dp_slice(
+            tmp_path / s,
+            s,
+            width,
+            dp=1,
+            pp=2,
+            machine=ROOFLINE_PP_MACHINE,
+            backend=ROOFLINE,
+        )
         for s in ("1", "2")
     ]
     print(f"\n{runs[0]['summary']['schedule']['seconds_by_method']}")

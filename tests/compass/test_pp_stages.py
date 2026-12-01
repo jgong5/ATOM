@@ -9,8 +9,8 @@ them, on gloo. Each stage hands the next its forward's output on ``pp_data``,
 and the next returns a rendezvous send's completion on ``pp_ack``.
 
 The run test runs under a constant step stub, and PP2 again priced by the
-step roofline alone on node 18's spec (`08` D120 point 3), beside a PP1 run:
-each stage prices only its own layers. The run tests need a driver and
+step roofline alone on `ROOFLINE_PP_MACHINE`, beside a PP1 run: each stage
+prices only its own layers. The run tests need a driver and
 `ATOM_COMPASS_SLICE_MODEL`, as in `test_vertical_slice`; the rest run anywhere.
 """
 
@@ -24,9 +24,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import test_dp_slice
 import torch
-from capabilities import capability
+from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability
 from test_dp_slice import (  # noqa: F401
     DP_MACHINE,
     MAX_TOKENS,
@@ -55,24 +54,15 @@ L_DATA, L_ACK = pp_send.lookaheads(
 )
 META = "engine-pp0->engine-pp1:meta#pp1"
 DATA, ACK = "engine-pp0->engine-pp1:pp_data#dp0", "engine-pp1->engine-pp0:pp_ack#dp0"
-#: Node 18's spec, a pipeline's machine under the step roofline: it states the
-#: carriers a stage's sends price by, and every field the roofline reads.
-NODE18 = json.loads(
-    (Path(__file__).parent / "machines" / "mi308x-hjbog18.json").read_text()
+#: A pipeline's machine under the step roofline: `ROOFLINE_MACHINE`, which
+#: prices every step, with `DP_MACHINE`'s declared send carriers, which a
+#: stage's sends price by and the spec does not state.
+ROOFLINE_PP_MACHINE = copy.deepcopy(ROOFLINE_MACHINE)
+ROOFLINE_PP_MACHINE["interconnect"]["intra_node"]["pp"] = copy.deepcopy(
+    DP_MACHINE["interconnect"]["intra_node"]["pp"]
 )
 #: The roofline's terms for the first stage's embedding and the last's LM head.
 EMBEDDING, LM_HEAD = "roofline.embedding", "roofline.lm_head"
-
-
-def roofline_run_file(out: Path, **keys) -> Path:
-    """`_run_file`, its step stub left out: the step roofline alone prices
-    every step (`08` D120 point 3). A run helper writing a constant stub's run
-    file writes this one where it is patched in."""
-    path = _run_file(out, **keys)
-    run = json.loads(path.read_text())
-    del run["step_stub"]
-    path.write_text(json.dumps(run | {"step_roofline": True}))
-    return path
 
 
 def stage_prices(record: Path, stage: int = 0) -> tuple[set[str], float | None]:
@@ -167,19 +157,20 @@ def test_a_pipeline_meets_the_run_properties_and_uses_every_stage_channel(pipeli
 @pytest.fixture(scope="module")
 def roofline(tmp_path_factory):
     """PP2 at TP1 under two seeds, and PP1 under one, each priced by the step
-    roofline alone on node 18's spec."""
-    root = tmp_path_factory.mktemp("roofline")
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(test_dp_slice, "_run_file", roofline_run_file)
-        pp2 = [
-            run_dp_slice(root / s, s, ["-pp", "2"], dp=1, pp=2, machine=NODE18)
-            for s in ("1", "2")
-        ]
-        pp1 = run_dp_slice(root / "pp1", "1", [], dp=1, machine=NODE18)
+    roofline alone on `ROOFLINE_PP_MACHINE`."""
+    root, machine = tmp_path_factory.mktemp("roofline"), ROOFLINE_PP_MACHINE
+    pp2 = [
+        run_dp_slice(
+            root / s, s, ["-pp", "2"], dp=1, pp=2, machine=machine, backend=ROOFLINE
+        )
+        for s in ("1", "2")
+    ]
+    pp1 = run_dp_slice(root / "pp1", "1", [], dp=1, machine=machine, backend=ROOFLINE)
     return pp2, pp1
 
 
 @NEEDS_A_RUN
+@capability("pp", 1)
 def test_a_pipeline_meets_every_scenario_check_under_the_step_roofline(roofline):
     """Every check but the stages' timeline, which only a constant stub's run
     has computed."""

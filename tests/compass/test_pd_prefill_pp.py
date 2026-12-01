@@ -7,9 +7,9 @@ which prices every stage's write: decode is ready at ``max_k c_k + L`` and
 the head is done at ``max_k c_k + 2L``, after Mooncake's release.
 
 The run tests start `pd_sim.sh` at prefill ``-pp 2`` and at ``-pp 1`` under a
-constant step stub, and at ``-pp 2`` priced by the step roofline alone on node
-18's spec (`08` D120 point 3), where each prefill stage prices only its own
-layers. They skip as `test_pd_slice`'s do; the rest run anywhere.
+constant step stub, and at ``-pp 2`` priced by the step roofline alone on
+`test_pp_stages.ROOFLINE_PP_MACHINE`, where each prefill stage prices only its
+own layers. They skip as `test_pd_slice`'s do; the rest run anywhere.
 """
 
 import dataclasses
@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 import test_kv_remote_prefill
-from capabilities import capability
+from capabilities import ROOFLINE, capability, cost_overrides
 from test_dp_slice import DP_MACHINE, _deployment
 from test_kv_remote_prefill import (
     SEND,
@@ -41,7 +41,7 @@ from test_kv_remote_prefill import (
 from test_kv_simulated_connector import PEAKS, TICK, geometry, model_for  # noqa: F401
 from test_pd_slice import NEEDS_A_PD_RUN, PD, PORTS, PdTraffic, publish_pd_entries
 from test_pp_kv_status import _head
-from test_pp_stages import NODE18, each_stage_prices_its_own_layers, roofline_run_file
+from test_pp_stages import ROOFLINE_PP_MACHINE, each_stage_prices_its_own_layers
 from test_vertical_slice import (
     CONSTANT,
     MAX_TOKENS,
@@ -241,21 +241,22 @@ def test_a_request_prefilled_at_another_pipeline_width_is_refused_by_name(
 
 def run_pd_pp(out: Path, seed: str, pp: int, roofline: bool = False) -> dict:
     """One run under `pd_sim.sh` with a prefill side of `pp` stages, under a
-    constant stub or, with `roofline`, the step roofline alone on node 18's
-    spec, each side's step record on; its readings published as its servers
-    start, on the spec's arch."""
+    constant stub or, with `roofline`, the step roofline alone on
+    `ROOFLINE_PP_MACHINE`, each side's step record on; its readings published
+    as its servers start, on the spec's arch."""
     out.mkdir()
-    machine, publish = (
-        (NODE18, publish_entry_on_arch) if roofline else (DP_MACHINE, publish_entry)
+    backend, machine, publish = (
+        (ROOFLINE, ROOFLINE_PP_MACHINE, publish_entry_on_arch)
+        if roofline
+        else (CONSTANT, DP_MACHINE, publish_entry)
     )
     with held_ports(len(PORTS)) as drawn:
         ports = dict(zip(PORTS, drawn))
         more = {compass_run.PREFILL_PP: pp} if pp > 1 else {}
-        run_file = (roofline_run_file if roofline else _run_file)(
+        run_file = _run_file(
             out,
             clock_endpoint=f"tcp://127.0.0.1:{ports['CLOCK_PORT']}",
-            step_stub=CONSTANT,
-            machine=machine,
+            **cost_overrides(backend, machine),
             **PD,
             **more,
         )
@@ -334,6 +335,7 @@ def roofline(tmp_path_factory):
 
 
 @NEEDS_A_PD_RUN
+@capability("pd_prefill_pp", 1)
 def test_a_prefill_pipeline_meets_every_scenario_check_under_the_step_roofline(
     roofline,
 ):
