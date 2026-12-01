@@ -12,9 +12,10 @@ What each group defends:
   least 0 and every coefficient non-negative. No prefill vector, 0 s.
 * **The step roofline.** Its smallest output batch's price, one prefill row of
   one token, which no output batch undercuts, on several module sets and
-  machines. A step's price never falls as its batch grows, but where a layer
-  replays its decoder on each finishing row's last rows: the roofline counts
-  the least finishing row's, so a short row added shrinks that tail.
+  machines. Without a replayed tail its price also never falls as the batch
+  grows; where a layer replays its decoder on each finishing row's last rows,
+  the roofline counts the least finishing row's, so a short row added shrinks
+  that tail, though never below the one-token batch.
 * **The fallback.** The lesser of its two.
 * **The reply.** A predicted step whose rank reports rows puts the next
   finishing output at its pull; a DP dummy, which reports none and holds none
@@ -132,7 +133,9 @@ MACHINES = {
 
 @pytest.mark.parametrize("spec", MACHINES.values(), ids=MACHINES)
 @pytest.mark.parametrize("modules, moe", MODULE_SETS.values(), ids=MODULE_SETS)
-def test_a_roofline_step_s_price_never_falls_as_its_batch_grows(spec, modules, moe):
+def test_no_output_batch_prices_below_the_roofline_s_one_token_batch(
+    spec, modules, moe
+):
     roofline = StepRooflineBackend(spec, modules)
     least = roofline.least_output_step_s()
     assert least == roofline.price(_batch([(1, 1)], moe)).seconds > 0.0

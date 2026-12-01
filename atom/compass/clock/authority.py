@@ -686,7 +686,10 @@ class ClockAuthority:
         self._nv[lp] = self._n(lp)
         if kind == NER and lp in self._live:
             # An idle point, unless a member stands parked in it about to
-            # dispatch a forward: that member's sends answer what it took.
+            # dispatch a forward: that member's sends answer what it took. Such
+            # an NER then takes the running term with an own event woken, its
+            # N on every channel out: no later than any start the idle term
+            # would give, so it bounds what a member may send, and is safe.
             self._busy[lp] = bool(self._parked.get(lp))
             if self._busy[lp]:
                 self._woke[lp] = True
