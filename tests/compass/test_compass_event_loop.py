@@ -2725,3 +2725,113 @@ def test_under_uvloop_steps_a_poll_phase_waits_for_the_ready_phase_s_steps(
 
     arrival = _burst(run, monkeypatch, 2, app)
     assert [sent[k] for k in range(2)] == pytest.approx([arrival + 2e-3, arrival + 4e-3])
+
+
+# ---- COMPASS_HTTP_INTAKE_UVLOOP_BYTES (#3720 item 56) ----
+
+
+@pytest.mark.parametrize("value", ["0.5,0.5", "a,b,c", "-0.1,0.6,0.5", "0.2,0.3,0.6", "1", "nan,0.5,0.5"])
+def test_bad_uvloop_byte_shares_are_refused(monkeypatch, value):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_BYTES_ENV, intake_uvloop_bytes
+
+    monkeypatch.setenv(INTAKE_UVLOOP_BYTES_ENV, value)
+    with pytest.raises(ValueError, match=INTAKE_UVLOOP_BYTES_ENV):
+        intake_uvloop_bytes()
+
+
+def test_uvloop_byte_shares_are_off_unless_set(monkeypatch):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_BYTES_ENV, INTAKE_UVLOOP_ENV, intake_uvloop_bytes
+
+    monkeypatch.delenv(INTAKE_UVLOOP_BYTES_ENV, raising=False)
+    assert intake_uvloop_bytes() is None
+    monkeypatch.setenv(INTAKE_UVLOOP_BYTES_ENV, "")
+    assert intake_uvloop_bytes() is None
+    monkeypatch.setenv(INTAKE_UVLOOP_BYTES_ENV, "0.25,0.5,0.25")
+    assert intake_uvloop_bytes() == (0.25, 0.5, 0.25)
+    monkeypatch.delenv(INTAKE_UVLOOP_ENV, raising=False)
+    assert HttpChannel(lambda *a: None, _stamp).uv_bytes is None  # only under the uvloop intake
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    assert HttpChannel(lambda *a: None, _stamp).uv_bytes == (0.25, 0.5, 0.25)
+
+
+def _bytes_run(run, monkeypatch, tmp_path, value, sizes, steps=None):
+    """One burst of len(sizes) requests under the uvloop intake (fixed_s 2 ms, per_byte_s 1 us/B, idle 2 ms), established
+    connections, COMPASS_HTTP_INTAKE_UVLOOP_BYTES=`value` (None: unset); returns (app entered, template resumed, sent) by
+    seq, relative to the arrival."""
+    from atom.utils.compass_loop import INTAKE_UVLOOP_BYTES_ENV, INTAKE_UVLOOP_ENV, INTAKE_UVLOOP_STEPS_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    if value is None:
+        monkeypatch.delenv(INTAKE_UVLOOP_BYTES_ENV, raising=False)
+    else:
+        monkeypatch.setenv(INTAKE_UVLOOP_BYTES_ENV, value)
+    if steps is None:
+        monkeypatch.delenv(INTAKE_UVLOOP_STEPS_ENV, raising=False)
+    else:
+        monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, steps)
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: False)
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 1e-6, 2e-3))
+    got = {}
+
+    async def app(scope, receive, send):
+        loop, seq = asyncio.get_running_loop(), api_server._tracestate_stamp(scope)[1]
+        entered = loop.time()
+
+        def apply_chat_template():
+            return None
+
+        def do_preprocess():
+            return None
+
+        await loop.run_in_executor(None, apply_chat_template)
+        resumed = loop.time()
+        await loop.run_in_executor(None, do_preprocess)
+        got[seq] = (entered, resumed, loop.time())
+
+    arrival = _burst(run, monkeypatch, len(sizes), app, dict(enumerate(sizes)))
+    return {k: tuple(x - arrival for x in v) for k, v in got.items()}
+
+
+@pytest.mark.parametrize(
+    "value, want", [(None, (3e-3, 3e-3, 3e-3)), ("0.25,0.5,0.25", (2.75e-3, 2.75e-3, 3e-3))], ids=["unset", "0.25,0.5,0.25"]
+)
+def test_under_uvloop_bytes_a_bodys_per_byte_moves_to_its_ready_and_tokenizer_steps(run, monkeypatch, tmp_path, value, want):
+    # One 1000-byte body, per_byte_s 1 us/B (1 ms in all): unset, its read takes idle 2 ms + 1 ms and the app goes on at 3
+    # ms; with 0.25,0.5,0.25 the read takes 2 + 0.25 ms, the ready step 0.5 ms (app at 2.75 ms), the tokenizer-result
+    # step 0.25 ms: handed on at 3 ms either way (the request's charge conserved).
+    got = _bytes_run(run, monkeypatch, tmp_path, value, [1000])
+    assert got[0] == pytest.approx(want)
+
+
+@pytest.mark.parametrize("value", [None, "0.2,0.7,0.1"], ids=["unset", "0.2,0.7,0.1"])
+def test_under_uvloop_bytes_the_charge_is_conserved_and_steps_add_their_fixed_share(run, monkeypatch, tmp_path, value):
+    # Bodies of 300000 B (two reads: 256000, then 44000 in a later phase) and 1000 B, STEPS 0.25,0.25 of fixed 2 ms: the
+    # last request is handed on at the same instant with and without the byte shares (each request's loop work is the
+    # same, only placed later); unset, the small body's app waits behind the big body's whole per-byte first read
+    # (256 ms), with 0.2 on the reads only behind a fifth of it.
+    got = _bytes_run(run, monkeypatch, tmp_path, value, [300000, 1000], steps="0.25,0.25")
+    total = 2 * 2e-3 + 1e-6 * (300000 + 1000)
+    assert max(v[2] for v in got.values()) == pytest.approx(total)
+    if value is None:
+        assert got[1][0] > 0.256
+    else:
+        assert got[1][0] < 0.06
+
+
+def test_under_uvloop_bytes_the_tokenizer_step_charges_its_requests_bytes():
+    from types import SimpleNamespace
+
+    from atom.utils.compass_loop import SimExecutor
+
+    ex = SimExecutor.__new__(SimExecutor)
+    ex.kinds, ex.body_bytes = {1: "do_preprocess", 2: "apply_chat_template", 3: "do_preprocess"}, {1: 1000, 2: 1000, 3: 500}
+    ex.loop = SimpleNamespace(uv_step_s=None, uv_bytes_d=2e-7)
+    assert ex._uv_step(1) == pytest.approx(2e-4)
+    assert ex._uv_step(2) == 0.0  # the template step carries no byte share
+    ex.loop = SimpleNamespace(uv_step_s=(1e-3, 3e-3), uv_bytes_d=2e-7)
+    assert ex._uv_step(3) == pytest.approx(3e-3 + 1e-4)
+    ex.kinds, ex.body_bytes = {4: "do_preprocess"}, {}
+    ex.loop = SimpleNamespace(uv_step_s=(1e-3, 3e-3), uv_bytes_d=None)
+    assert ex._uv_step(4) == 3e-3  # unset: STEPS alone, as before
+

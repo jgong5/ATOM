@@ -80,6 +80,7 @@ import asyncio
 import bisect
 import collections
 import contextlib
+import contextvars
 import heapq
 import itertools
 import json
@@ -310,6 +311,8 @@ class SimExecutor(ThreadPoolExecutor):
         # COMPASS_HTTP_INTAKE_UVLOOP_STEPS: job -> its bare name, kept only once
         # the loop charges the steps those jobs' results resume (`uv_step_s`).
         self.kinds: dict[int, str] = {}
+        # COMPASS_HTTP_INTAKE_UVLOOP_BYTES: job -> its request's body bytes.
+        self.body_bytes: dict[int, int] = {}
 
     async def placed(self) -> None:
         """On the loop: until the loop is idle at the LP clock now, every service
@@ -344,8 +347,12 @@ class SimExecutor(ThreadPoolExecutor):
             cf.add_done_callback(lambda _: self.loop.call_soon_threadsafe(self._waited))
             return cf
         k = self.station.enqueue(self.loop.time())
-        if getattr(self.loop, "uv_step_s", None) is not None:
+        per = getattr(self.loop, "uv_bytes_d", None)
+        if getattr(self.loop, "uv_step_s", None) is not None or per is not None:
             self.kinds[k] = job_name(fn).rpartition(".")[2]
+        if per is not None:
+            held = _UV_BODY_BYTES.get()
+            self.body_bytes[k] = held[0] if held else 0
         out = Future()
         self.serial.submit(self._serve, k, partial(fn, *args, **kwargs), out)
         return out
@@ -393,12 +400,19 @@ class SimExecutor(ThreadPoolExecutor):
 
     def _uv_step(self, j: int) -> float:
         """The loop's charge for the step job `j`'s result resumes, under
-        ``COMPASS_HTTP_INTAKE_UVLOOP_STEPS`` (`CompassEventLoop.uv_step_s`); 0.0
-        for any other job or with it unset."""
+        ``COMPASS_HTTP_INTAKE_UVLOOP_STEPS`` (`CompassEventLoop.uv_step_s`), and
+        at the tokenizer-result step under ``COMPASS_HTTP_INTAKE_UVLOOP_BYTES``
+        d x per_byte_s x its request's body bytes; 0.0 for any other job or
+        with both unset."""
         name, share = self.kinds.pop(j, None), getattr(self.loop, "uv_step_s", None)
-        if share is None or name not in UV_STEP_JOBS:
+        per, nbytes = getattr(self.loop, "uv_bytes_d", None), self.body_bytes.pop(j, 0)
+        if (share is None and per is None) or name not in UV_STEP_JOBS:
             return 0.0
-        return share[UV_STEP_JOBS[name]]
+        step = UV_STEP_JOBS[name]
+        out = share[step] if share is not None else 0.0
+        if per is not None and step == 1:  # COMPASS_HTTP_INTAKE_UVLOOP_BYTES' d
+            out += per * nbytes
+        return out
 
     def _step_then(self, j: int, d: float, done) -> None:
         """At step job `j`'s completion: the step it resumes takes a turn on
@@ -619,6 +633,9 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # COMPASS_HTTP_INTAKE_UVLOOP_STEPS: the two later steps' loop seconds
         # (`SimExecutor._uv_step`), set by the first HTTP request's channel.
         self.uv_step_s: tuple[float, float] | None = None
+        # COMPASS_HTTP_INTAKE_UVLOOP_BYTES: d x per_byte_s, the seconds a body
+        # byte costs at the tokenizer-result step, set alike.
+        self.uv_bytes_d: float | None = None
         # Under it, a released request not yet read holds the loop's idle
         # point (`unread_holds`).
         self.uv_unread = intake_uvloop()
@@ -1411,6 +1428,19 @@ INTAKE_UVLOOP_STEPS_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_STEPS"
 INTAKE_UVLOOP_CONN_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_CONN"
 #: The station jobs whose results resume those two steps, by bare name.
 UV_STEP_JOBS = {"apply_chat_template": 0, "_prepare_prompt": 0, "do_preprocess": 1}
+#: Under `INTAKE_UVLOOP_ENV`, ``r,b,d`` (non-negative, summing to 1): where a
+#: request's ``per_byte_s`` x its body bytes is charged on the loop: ``r`` of
+#: it on its reads (each read's bytes, as when unset), ``b`` at its ready step
+#: (its last read made, its app goes on: the body's parse), ``d`` at the step
+#: its tokenizer result resumes (`UV_STEP_JOBS` step 1). A recorded API
+#: server's loop spends most of its per-byte CPU after the body is in (#3720
+#: item 56: the P loop thread's CPU between a record's intake pass marks,
+#: CAL); unset or empty, all of it on the reads.
+INTAKE_UVLOOP_BYTES_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_BYTES"
+#: Under `INTAKE_UVLOOP_BYTES_ENV`: the HTTP request's body bytes, set in its
+#: task's context as its reads are made, read when its tokenizer job is
+#: submitted (`SimExecutor.submit`), a list so the app's own tasks share it.
+_UV_BODY_BYTES: contextvars.ContextVar = contextvars.ContextVar("compass_uv_body_bytes", default=None)
 
 
 def intake_uvloop_conn() -> str:
@@ -1420,6 +1450,21 @@ def intake_uvloop_conn() -> str:
     if value not in ("router", "pooled", "new"):
         raise ValueError(f"{INTAKE_UVLOOP_CONN_ENV}={value!r}; it takes router, pooled or new")
     return value
+
+
+def intake_uvloop_bytes() -> tuple[float, float, float] | None:
+    """`INTAKE_UVLOOP_BYTES_ENV`'s three shares, None when unset or empty;
+    refused unless each is a finite number >= 0 and they sum to 1."""
+    value = os.environ.get(INTAKE_UVLOOP_BYTES_ENV) or ""
+    if not value:
+        return None
+    try:
+        r, b, d = (float(x) for x in value.split(","))
+    except ValueError:
+        raise ValueError(f"{INTAKE_UVLOOP_BYTES_ENV}={value!r}; it takes three shares, r,b,d") from None
+    if not (all(math.isfinite(x) and x >= 0 for x in (r, b, d)) and abs(r + b + d - 1.0) <= 1e-6):
+        raise ValueError(f"{INTAKE_UVLOOP_BYTES_ENV}={value!r}; shares >= 0 summing to 1")
+    return r, b, d
 
 
 def intake_uvloop_steps() -> tuple[float, float] | None:
@@ -1673,6 +1718,7 @@ class HttpChannel:
         # and the LP times this server's idle keep-alive connections went idle,
         # the last last (`_connection`).
         self.uv_steps = intake_uvloop_steps() if self.uvloop else None
+        self.uv_bytes = intake_uvloop_bytes() if self.uvloop else None
         self.uv_conn = intake_uvloop_conn() if self.uvloop else "router"
         # With COMPASS_ROUTER_POOL unset: the router's pool to this server as
         # the uvloop intake keeps it (atomesh's 50 s idle drop; the served
@@ -1770,6 +1816,9 @@ class HttpChannel:
                         charged = cancelled is None and self.intake is not None
                         if charged and self.uv_steps is not None:
                             loop.uv_step_s = tuple(x * self.intake[0] for x in self.uv_steps)
+                        if charged and self.uv_bytes is not None:
+                            loop.uv_bytes_d = self.uv_bytes[2] * self.intake[1]
+                            _UV_BODY_BYTES.set([nbytes])
                         await loop.uv_read(
                             UvRead(
                                 order,
@@ -1783,6 +1832,8 @@ class HttpChannel:
                         )
                         # its app takes the body read as one message (`_one_message`)
                         body = _one_message(body)
+                        if charged and self.uv_bytes is not None:
+                            self._uv_ready(nbytes)
                     if service and cancelled is None and not uv:
                         # The relay serves it on this loop, behind those ahead.
                         charge(service)
@@ -1925,6 +1976,18 @@ class HttpChannel:
             f", idle {ages[0]:.1f}-{ages[-1]:.1f} s" if ages else "",
         )
 
+    def _uv_ready(self, nbytes: int) -> None:
+        """Under ``COMPASS_HTTP_INTAKE_UVLOOP_BYTES``: the ready step of a request
+        whose last read is made, its app going on (the body's parse): ``b`` x
+        ``per_byte_s`` x its `nbytes`, charged on the loop as the step runs; a
+        body its reads charged nothing for (outside the term's hull) nothing."""
+        lo, hi = self.hull or (0, math.inf)
+        inside = lo <= nbytes <= hi or (self.extrap is not None and hi < nbytes <= hi * self.extrap)
+        d = self.uv_bytes[1] * self.intake[1] * nbytes
+        if inside and d > 0:
+            charge(d)
+            self.intake_end = asyncio.get_running_loop().time()
+
     def _uv_charge(self, loop, arrival: float, nbytes: int, read: UvRead, n: int) -> None:
         """`UvRead.charge` under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: one read of
         `n` bytes of a request of `nbytes` body bytes that arrived at `arrival`,
@@ -1939,6 +2002,8 @@ class HttpChannel:
         base = (idle if arrival >= self.intake_end else fixed) if read.first else 0.0
         if self.uv_steps is not None:  # the rest is charged at its later steps
             base *= 1.0 - sum(self.uv_steps)
+        if getattr(self, "uv_bytes", None) is not None:  # r on the reads, the rest later
+            per_byte *= self.uv_bytes[0]
         cost = base + per_byte * n
         lo, hi = self.hull or (0, math.inf)
         before = loop.time()
