@@ -42,6 +42,13 @@ class _Recording(StepRecording):
             from atom.compass.parity import save_segs
 
             save_segs.install(os.environ[ENV])
+        # Under `COMPASS_PP_IPC_STAMPS=1` (item 59), each PP IPC boundary call is stamped for the step lines: send /
+        # recv entry and return, every event record and wait with its sub-calls (`pp_ipc_stamps`); off, it is
+        # not even imported.
+        if os.environ.get("COMPASS_PP_IPC_STAMPS") == "1":
+            from atom.compass.parity import pp_ipc_stamps
+
+            pp_ipc_stamps.install(os.environ[ENV])
         # Under `diag.GC_ENV` / `diag.ALLOC_ENV`, the worker logs its collections / its allocator counters' moves.
         diag.install(self, os.environ[ENV])
         # Under `stack_sample.ENV`, each forward call's Python stacks are sampled every 4 ms (item 23).

@@ -561,6 +561,16 @@ def _segs_streams():
     return save_segs.stream_ids
 
 
+def _ipc_drain():
+    """`pp_ipc_stamps.drain` under ``COMPASS_PP_IPC_STAMPS=1`` (item 59), else None, and then `pp_ipc_stamps` is
+    not imported."""
+    if os.environ.get("COMPASS_PP_IPC_STAMPS") != "1":
+        return None
+    from atom.compass.parity import pp_ipc_stamps
+
+    return pp_ipc_stamps.drain
+
+
 class StepRecording:
     """Records each forward call; put it before `ModelRunner` in the bases.
 
@@ -589,6 +599,9 @@ class StepRecording:
     #: Under ``COMPASS_SAVE_SEGS=1`` (item 54), `save_segs.stream_ids`: each recorded forward's streams on
     #: its line (``fwd_stream``); None otherwise.
     _segs_streams = None
+    #: Under ``COMPASS_PP_IPC_STAMPS=1`` (item 59), `pp_ipc_stamps.drain`: each recorded forward's PP IPC
+    #: boundary stamps on its line; None otherwise.
+    _ipc_drain = None
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -646,6 +659,7 @@ class StepRecording:
                     self._serial_pass, publish
                 )
         self._segs_streams = _segs_streams()
+        self._ipc_drain = _ipc_drain()
         self._recording = True
 
     def forward(self, batch):
@@ -747,11 +761,18 @@ class StepRecording:
             self._stamps["forward_mode"] = getattr(context, "forward_mode", None)
             if self._segs_streams is not None:
                 self._stamps["fwd_stream"] = self._segs_streams()
+            if self._ipc_drain is not None:
+                # Boundary stamps from before this forward's model call are not its own.
+                stale = len(self._ipc_drain().get("pp_ipc", ()))
+                if stale:
+                    self._stamps["pp_ipc_stale"] = stale
         return self._stamped("t_launch_ns", super().run_model, *args)
 
     def step_stamps(self) -> tuple:
         """At a recorded forward's exit: its stamps, and its device window callable or None."""
         stamps, self._stamps = self._stamps, {}
+        if self._ipc_drain is not None:
+            stamps.update(self._ipc_drain())
         if self._launch.features:
             stamps["launch"] = self._launch.observe(self)
         sums = {key: stamps.pop((key, "blocked"), None) for key in BLOCKED_AT}
