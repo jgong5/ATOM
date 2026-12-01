@@ -2,10 +2,9 @@
 
 **Status: reviewed and approved, 2026-09-20. Design only — no code has been written
 against it yet.** Every document carries a matching header.
-**Decisions D0–D119 and D122, and their sub-decisions** are indexed at the end of this
-file; D120 and D121 are held for the open design PRs
-[#2713](https://github.com/jgong5/ATOM/pull/2713) and
-[#3955](https://github.com/jgong5/ATOM/pull/3955). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
+**Decisions D0–D119, D121 and D122, and their sub-decisions** are indexed at the end of
+this file; D120 is held for the open design PR
+[#2713](https://github.com/jgong5/ATOM/pull/2713). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
 and the cross-cutting issues. Implementation follows the execution plan in `16`.
 
 ---
@@ -248,7 +247,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L5 | Machine spec layers, their schema, `measure device` and `fit device` | [`05_machine_spec_and_probes.md`](05_machine_spec_and_probes.md) | D24–D26 |
 | L5 | `compass advice`, a user's configuration space searched with calibration kept apart; each run's per-request split and report; the dashboard; a calibration carried to a CPU machine as one bundle | [`19_adoption.md`](19_adoption.md) | D108–D117, D122 |
 | L0 | Artifact store, keys, invalidation | [`07`](07_calibration_toolchain.md) | D41, D43 |
-| — | Validation protocol (judges all of it) | [`08_validation_protocol.md`](08_validation_protocol.md) | D43.1, D44–D52 (+ D45.1, D50.1, D50.2, D50.3) |
+| — | Validation protocol (judges all of it); a cell moved to another machine | [`08_validation_protocol.md`](08_validation_protocol.md) | D43.1, D44–D52 (+ D45.1, D50.1, D50.2, D50.3), D121 |
 | L5 | Configuration surface: flags, precedence, the `compass` commands with their inputs and outputs | [`13_configuration_surface.md`](13_configuration_surface.md) | D78–D81 |
 | L2/L3 | Speculative decoding and MTP | [`14_speculative_decoding.md`](14_speculative_decoding.md) | D82–D87 (+ D87.1, D87.2) |
 | L1/L3 | Parallelism: TP, DP, PP, EP | [`15_parallelism_support.md`](15_parallelism_support.md) | D88–D94 (+ D90.1, D92.1) |
@@ -579,7 +578,7 @@ The documents use these precisely; a reader will bounce off without them.
 | Doc | Title | What it settles |
 |---|---|---|
 | [`06`](06_workload_harness_contract.md) | Workload Harness Contract | A three-part contract, not a bespoke client. agentx-harness reused with **zero edits** via an out-of-tree plugin. One namespaced stamp each direction, audited for minimality: a `tracestate` entry in, an SSE comment line per event out. The timeline rides carriers Atomesh already forwards, so it needs no change. Tokenizer cost is a queue, not a constant. |
-| [`08`](08_validation_protocol.md) | Validation Protocol | ATOM's own test suite as the first validation layer, in two gates: a CPU gate over every test file outside `tests/plugin/` and `cpu_gate_exclude.txt`, driver-free **as a batch** and held to green, and a GPU gate, a superset less the files its GPU target's pair cannot record (`gpu_gate_skip.txt`, under `08`'s GPU-gate row), judged as a **delta** against a recorded baseline per GPU target (`gpu_gate_baselines/<target>/gpu_gate_baseline.env`, every failing node-id on file in `gpu_gate_known_failures.txt` beside it, both rewritten by `regen_gpu_gate_baseline.sh`). Three separable results, never one number. **The real-vs-real spread is the tolerance.** A metric is admissible if stable; sensitivity is deferred. |
+| [`08`](08_validation_protocol.md) | Validation Protocol | ATOM's own test suite as the first validation layer, in two gates: a CPU gate over every test file outside `tests/plugin/` and `cpu_gate_exclude.txt`, driver-free **as a batch** and held to green, and a GPU gate, a superset less the files its GPU target's pair cannot record (`gpu_gate_skip.txt`, under `08`'s GPU-gate row), judged as a **delta** against a recorded baseline per GPU target (`gpu_gate_baselines/<target>/gpu_gate_baseline.env`, every failing node-id on file in `gpu_gate_known_failures.txt` beside it, both rewritten by `regen_gpu_gate_baseline.sh`). Three separable results, never one number. **The real-vs-real spread is the tolerance.** A metric is admissible if stable; sensitivity is deferred. A cell moved to a machine its records never ran on, its host CPU, its GPU or both changed, is calibrated again there by its model's own method and graded at three of its old machine's concurrencies. |
 | [`11`](11_metrics_support.md) | Engine Metrics under Virtual Time | ATOM's Prometheus exporter under a virtual clock. Metrics are classified by the **provenance of their value**, not their type. The metrics push and refresh are daemon timers on simulated time, and at each one an engine or frontend LP samples its own processes' instruments, on its own clock, into the series CI's Prometheus report is drawn from beside a simulated run's `report.html`. |
 
 ### Part V — Cross-cutting
@@ -621,7 +620,7 @@ The documents use these precisely; a reader will bounce off without them.
 | D24 – D26 (+ D25.1) | `05` Machine Specification and its Probes |
 | D27 – D35 (+ D34.1, D35.1) | `06` Workload Harness Contract |
 | D36 – D43 (+ D38.1, D40.1), D106, D118, D119 | `07` Calibration and Benchmarking Toolchain |
-| D43.1, D44 – D52 (+ D45.1, D50.1, D50.2, D50.3) | `08` Validation Protocol |
+| D43.1, D44 – D52 (+ D45.1, D50.1, D50.2, D50.3), D121 | `08` Validation Protocol |
 | D53 – D62 (+ D54.1) | `09` Fitting and Law Selection |
 | D63 – D70 (+ D67.1) | `10` Analytical Laws |
 | D71 – D77 | `11` Engine Metrics under Virtual Time |

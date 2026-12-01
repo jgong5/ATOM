@@ -74,6 +74,11 @@ runs per landing batch, a task runs only the test files it adds or edits, and th
 runs on a batch that touches a trigger and, as the superset, by hand about daily (D43.1, the
 two gates).
 
+**Revised 2026-12-01 by [#2483](https://github.com/jgong5/ATOM/issues/2483):** a cell moved
+to a machine its records never ran on, its host CPU, its GPU or both changed, is calibrated
+again there by its model's own method, and graded at three of its old machine's client
+counts at the old cell's bar; a miss grades the full set (D121, amending D50).
+
 **Scope.** What counts as evidence: which results are reported, how each is measured, what
 tolerance applies and where that tolerance comes from, and what invalidates a run.
 Acceptance is paired simulated and real execution of cc-traces proper, so every rule here
@@ -733,6 +738,12 @@ the recipe's largest DPA concurrency exceeds the corpus's sessions, so the cells
 concurrency reuse sessions whatever they require. Whatever is done there must be stated,
 not discovered (T27).
 
+**A cell moved to a machine its records never ran on**, its host CPU, its GPU or both
+changed, is calibrated again there by its model's own method and graded at three of its old
+machine's client counts, the lowest, the median and the highest, registered by rule before
+the new machine's real runs, at the old cell's bar; a miss grades it at the full set
+(D121).
+
 ### The ranking gate
 
 T28 asked whether ranking becomes an explicit gate; for M2 it does. The prior effort
@@ -948,6 +959,173 @@ claims there are not.
 
 ---
 
+## D121. A cell moved to a machine its records never ran on: calibrated again there, graded at three points
+
+**Proposed 2026-11-24 by [#2483](https://github.com/jgong5/ATOM/issues/2483), rewritten
+2026-11-30 and 2026-12-01 to the owner's direction there.** It amends D50's cell matrix and
+`19` D112's requirement 1. It reverses no ruling: host time stays measured, with no
+transfer, as #815 ruled (`09` D54, `12` T37).
+
+### The move, by what changes
+
+A move is a cell, one model in one deployment, served on a machine none of its records
+ran on. Its host CPU changes, its GPU changes, or both. What changed decides what no longer
+serves there, by `07` D43's invalidation table (`atom/compass/artifacts/matrix.py`,
+`MATRIX`):
+
+| The move changes | Invalidated there, so made again | Still serves |
+|---|---|---|
+| the host CPU only | `host_laws`, the one row the host CPU column marks | the step linear law, step grid bundle, memory readings, price list and platform readings |
+| the GPU only: the device, and with it most often the stack, torch and PTL state | every row the device column marks: the step linear law, step grid bundle, memory readings, price list, probe records and platform readings, and `host_laws`, whose key holds the device, stack and torch | the shape population, and the op graph unless torch changed |
+| both | the union, every row either column marks | the shape population, and the op graph unless torch changed |
+
+Of the invalidated, the rerun below makes again what the cell's run reads; a step linear
+cell reads no price list. A machine with the old one's CPU model and platform meets every
+key, so it is no move: its laws serve there, as today.
+
+The cases this decision was opened for change both. mi355-gpu-40 to MI455 A0 changed the
+GPU (MI355X to MI455X, ROCm 7.2.4 to 10.0.0) and the host CPU (an AMD EPYC 9575F to an
+engineering sample); stage 4 calibrated A0's cells on A0's own records (`16` *Stage 4*), as
+(1) below has it, save the two terms *The MI455 hosts* names. MI455 A0 to B0 changes the
+device, whose key names the stepping (`10` D69), and the host CPU unless B0's machines
+carry A0's.
+
+### Problem
+
+Host laws price the host CPU they timed, from any CPU (`09` D54), and its host time is not
+small. On the checked-in laws, a one-row decode's host segments (`E`, `E_out`, `W_pre`,
+`W_inputs`, `W_launch`, `W_post`) sum to 2.01 ms for Qwen3.8-27B TP1 on node 18's Intel Xeon
+Platinum 8480C, and to 4.82 ms for DeepSeek-V4.1-Flash TP4 EP4 DSpark5 on mi355-gpu-40's AMD
+EPYC 9575F, 2.79 ms of it `W_launch`. The gaps:
+
+- A GPU move is caught: the step linear law, memory readings and host laws all key the
+  device, stack and torch, so the reuse check finds no entry at the new platform's key and
+  says *calibrate* or *measure* (`19` D112, requirement 1). A CPU move is not. The check
+  sorts the host laws at a law's key with this host's CPU first, then the newest, and takes
+  the first (`atom/compass/drive/reuse.py::law`); a law file's host member serves whatever
+  CPU it names (`_law_file`). With no entry for this CPU, it takes another CPU's and can
+  still say *reuse*: the search prices the host those laws timed
+  ([#2899](https://github.com/jgong5/ATOM/issues/2899)), and the verdict does not name that
+  CPU.
+- The MI455 projection charges every host segment 0 s (D50.2). MI455 B0's performance
+  machines have no record yet.
+- The two MI455 A0 law files state mi355-gpu-40's fitted `tokenizer` term, timed on an EPYC
+  9575F, for A0's engineering-sample CPU, and an `http_intake` copied from a machine spec
+  ([#3932](https://github.com/jgong5/ATOM/pull/3932)). Only their provenance calls them
+  assumed, and a run that charges them reports nothing.
+
+No rule says how a moved cell is graded on its new machine.
+
+### Decision
+
+**1. A move is a recalibration by the model's own method.** Each model's cell already has a
+settled calibration method, and a move reruns it whole on the new machine, whatever
+changed:
+
+- **The same deployment:** ATOM's arguments and environment, and on 1P1D both sides' and
+  the router's (`19` D113).
+- **The same calibration design:** `calibrate.sh`'s records as its `inputs` file states
+  them, `design K` and `trace design K` included (`07` D119), or the model's design config
+  under `scripts/compass/calib/`, such as `cellA_m31.json` for MiniMax-M3.1-Flash or
+  `cellA_k31.json` for Kimi-K3.1-Pro, generated again from a smoke record on the new
+  machine (`gen_v1.py --record`). The generator takes no seed
+  ([#4060](https://github.com/jgong5/ATOM/issues/4060)): on a CPU move the same config gives
+  the old machine's traces byte for byte, and on a GPU move the sizes a record states, as
+  the KV pool's tokens, follow the new GPU (`scripts/compass/calib/README.md`, section 2).
+- **The same fits,** under the same opt-in variables: `compass measure memory`, `compass fit
+  steps`, `compass fit host`, and, where the old cell had an encoding ingress, `compass fit
+  ingress` on the new machine's ingress stamps, handed to `fit host --ingress` (#3720). A
+  pipeline's laws are fitted part by part from per-stage trace runs (`09` D54.1). A GPU
+  never probed takes `compass measure device` and `compass fit device` first (`05` D26).
+
+It publishes into a new store, as `19` D113 calibrates a configuration again. The entries
+the move needs are the invalidated ones of the table above, each keyed by the new machine:
+host laws by its CPU, their digest in the key (`09` D54, #4035), and on a GPU move every
+platform-keyed entry by its device, stack, PTL state and torch. What the rerun fits beside
+them, such as a CPU move's step linear law, is a second entry at the old one's key under
+its own digest (#4124), which the reuse check, taking the newest, then serves. Each law's
+provenance names the calibration it reran. No term crosses machines, so `10` D68 stands.
+
+**2. The reuse check takes no other CPU's host laws.** A GPU move needs nothing new: the
+platform keys catch it, as above. For the host CPU, the check holds host laws to the
+deployment's host CPU: the space file's `machine.host_cpu`, this host's when unstated
+(`19` D110). With no entry at the key that timed that CPU, store entry or law file, the
+verdict is *calibrate* (`19` D112, requirement 1), naming that CPU and the CPUs the entries
+timed. The calibration it prints is (1)'s, rerun on a machine of that CPU, which publishes
+the entry the check then takes. A search run away from its deployment's machines, as a user
+predicting with no GPU runs one (`19` D109), states `machine.host_cpu`.
+
+`compass run` is not held to a CPU, nor is a bundle's run (`19` D122). It names its host
+laws, a store key or a law file, and predicts the CPU they timed from any CPU (#2899), so a
+run file may name another CPU's host laws. Such a run is marked, not refused:
+
+- The run summary and `run.json` gain `host_laws_cpu`, the CPU its host laws timed, beside
+  `host_key`, which names the CPU the run ran on.
+- `compass run --check` (`atom/compass/drive/lacking.py`) holds host laws as the run does,
+  so it refuses no CPU either. It prints `host_laws_cpu` apart, outside its exit status.
+- `validate` names both CPUs beside a grade whose simulated run's `host_laws_cpu` is not
+  its real runs' `host_key.host_cpu`. Grading under (3) counts no such run.
+
+**3. The moved cell is graded at three of the old machine's concurrencies.** Of the client
+counts the old machine's cell was graded at (D50), these three: the lowest, the highest,
+and the median, the lower middle one when the count is even. Of stage 4's 1, 4, 16, 64 and
+256, that is 1, 16 and 256. A set of three or fewer is graded whole. The three are
+registered by this rule before the new machine's first real run, so the case set is fixed
+before any error is seen (D50, *Registration*). Each point keeps the old cell's real
+rounds, three or more spaced (D45, D50 *Repeats*), and they give the new machine's noise
+floor too. The rule is the same for a CPU move, a GPU move and both.
+
+The bar is the one the old machine's cell was graded at, the same figures at the same
+distances. That is D47's cost accuracy under #627's 5% gate (the owner's
+[ruling on #2011](https://github.com/jgong5/ATOM/issues/2011#issuecomment-6365512377)),
+and the end-to-end bar of the cell's stage: D45's real-vs-real spread, D45.1's overlap (the
+owner's rulings on [#3257](https://github.com/jgong5/ATOM/issues/3257) and
+[#3423](https://github.com/jgong5/ATOM/issues/3423)), or `07` D119's p90 TTFT within 10%
+and median TPOT and throughput per GPU within 5%
+([Ruling on #3668](https://github.com/jgong5/ATOM/issues/3668#issuecomment-7008540288)).
+
+**A miss ends the reduction.** If any of the three misses its bar, the moved cell is graded
+at the old machine's full set, as a cell of its own, and each miss is assigned and answered
+as any cell's is, by D47's three figures. Recalibrating and grading the same three again is
+not the rule: the method passed on the old machine, so a miss says the new one differs, and
+only the full set shows where. This fallback is the open question to jgong5.
+
+### What the 2026-11-24 proposal had, and why it is gone
+
+It carried host time to a new CPU. Terms outside the forward were fitted from a simulated
+run there with no device, and forward segments were carried from a recorded host by two
+probed CPU ratios, one for interpreter time and one for HIP enqueue time. Another model
+needed a call census. It added `compass measure host`, `compass fit host --carry`, a
+`methods` key and `host_seconds_by_method`. It reversed #815, and it carried ATOM's
+per-call cost, an efficiency `10` D68 keeps out of prices. None of it is needed once no
+term crosses machines.
+
+Carrying also fit poorly. On the one cell checked in on two machines, DeepSeek-V4.1-Flash
+TP4 EP4 DSpark5 on mi355-gpu-40 and on MI455 A0, a segment's price ratio ranges from 0.46 to
+2.87 over 34 points. The best single CPU factor, 0.85, leaves a p50 error of 23% and a
+largest of 237%. Those laws also differ in device, stack, torch and `OMP_NUM_THREADS`, the
+GPU move the table above says no ratio can carry.
+
+### The MI455 hosts
+
+A0's `tokenizer` and `http_intake` terms were timed on other hosts, a carry this decision
+does not admit. A0's next calibration, run by its cells' own method, fits both from A0's own
+records, since `compass record` times the tokenizer calls and stamps the intake (`07` D38,
+Phase 1c). Until then the terms stay as #3932 left them, named assumed in the files'
+provenance, as D50.2 marks every MI455 input not sourced. No run marks them: that marker
+went with the carry. B0's machines take A0's cells' method, rerun on B0. Until a B0 record
+exists, the MI455 projection keeps charging host time 0 s (D50.2).
+
+### Not built here
+
+Code after approval: `machine.host_cpu` and the CPU-held verdict (`drive/reuse.py`, `law`
+and `_law_file`); `host_laws_cpu` in the run summary, `run.json` and `--check`; and
+`validate`'s CPU line. `scripts/compass/ADVICE.md` and `scripts/compass/README.md`, which
+say a search takes host laws of another CPU, change with that code. T137 checks the three
+points against the full set on the first cell that moves.
+
+---
+
 ## Decision log
 
 | # | Decision | Date |
@@ -960,11 +1138,12 @@ claims there are not.
 | D48 | Memory per term, never as a sum. The gate is whether the top-1 configuration choice survives, not the byte error. | 2026-09-18 |
 | D49 | Seven hygiene refusals, each with a prior incident behind it. An op-level leaf is not extrapolated: with no same-kernel bracket it falls to its analytical law. An out-of-hull step is graded and also reported apart. | 2026-09-18; op-level leaf 2026-10-18 (#1489); out-of-hull graded 2026-10-23 (#2011) |
 | D50.1 | A step is refused only when some term is still unanswered after method fallback, its reasons listed per term; a fall-through and an answer of any method are not refusals, and the priced seconds are reported by method (analytical, declared, measured, estimated, unvalidated) with their steps and share of predicted seconds. Each unanswered term costs 0 s, and a step the cost backend refuses charges no device time, its answered terms included; the run continues, `--on-refusal abort` stops at the first, and the summary is written either way. Any refusal, of any source, makes the run a coverage report: no refused-seconds fraction, no threshold, and no answered step invalidates a run, whatever its method or share. No validated share refuses or makes a coverage report. | 2026-09-19; revised 2026-10-11 (#765, and again to drop the analytical cap); 2026-10-14 (#952); 2026-10-23 (#2011); 2026-10-26 (#2294) |
-| D50 | Everything registered and hashed before evaluation; the case set never shrinks, though the owner dropped stage 2's 64 and 256, whose aiperf warmup cannot finish within a capture's window (#1590). One simulated run plus a reproducibility assertion; N≥3 spaced real runs. The cells are stage 2's Qwen3.8-27B TP1 on MI308X and M2's four nightly P/D configurations of DeepSeek-V4-Pro on MI355X at their concurrencies, then the DPA two at EP8; stage 4's two DeepSeek-V4.1-Flash TP4 DSpark5 cells on MI455, with and without EP4, graded with no ranking gate; the M3-Agentic stage's MiniMax-M3 arms on gpu-40, graded point by point by D45.1, and the DSv41-DPEP stage's DeepSeek-V4.1-Flash DP points there, graded the same way; after v1, the adoption showcase's recommended MiniMax-M3 configuration and its runner-up on crsuse2-m2m-v3-005 and -013, graded by D44 with their order compared, each point's D45.1 verdict reported beside its grade. M2's ranking gate: the same best configuration as hardware at each concurrency, and rank correlation across all cells, per end-to-end metric, each inside its real-vs-real spread, with Spearman's ρ also at least 0.9, every configuration it orders simulated at one tree, named in its registration, or at a tree differing from it only in how `deploy.sh` builds a run file, where every other configuration's run file builds to its registered hash, or at a tree whose pricing replays every step of the configuration's ranked runs to the named tree's terms. DP mechanism tests run on a CPU fake-model DP2. | 2026-09-18; revised 2026-10-01, 2026-10-09, 2026-10-10, 2026-10-20, 2026-10-25 and 2026-10-27 (#2138), 2026-11-12 (#3257), 2026-11-13 ([#3355](https://github.com/jgong5/ATOM/issues/3355)), 2026-11-14 (#3423), 2026-11-15 ([#3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6887067640)), 2026-11-18 ([#3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6965210050)), 2026-11-28 ([#1499](https://github.com/jgong5/ATOM/issues/1499#issuecomment-6970448413)) |
+| D50 | Everything registered and hashed before evaluation; the case set never shrinks, though the owner dropped stage 2's 64 and 256, whose aiperf warmup cannot finish within a capture's window (#1590). One simulated run plus a reproducibility assertion; N≥3 spaced real runs. The cells are stage 2's Qwen3.8-27B TP1 on MI308X and M2's four nightly P/D configurations of DeepSeek-V4-Pro on MI355X at their concurrencies, then the DPA two at EP8; stage 4's two DeepSeek-V4.1-Flash TP4 DSpark5 cells on MI455, with and without EP4, graded with no ranking gate; the M3-Agentic stage's MiniMax-M3 arms on gpu-40, graded point by point by D45.1, and the DSv41-DPEP stage's DeepSeek-V4.1-Flash DP points there, graded the same way; after v1, the adoption showcase's recommended MiniMax-M3 configuration and its runner-up on crsuse2-m2m-v3-005 and -013, graded by D44 with their order compared, each point's D45.1 verdict reported beside its grade. M2's ranking gate: the same best configuration as hardware at each concurrency, and rank correlation across all cells, per end-to-end metric, each inside its real-vs-real spread, with Spearman's ρ also at least 0.9, every configuration it orders simulated at one tree, named in its registration, or at a tree differing from it only in how `deploy.sh` builds a run file, where every other configuration's run file builds to its registered hash, or at a tree whose pricing replays every step of the configuration's ranked runs to the named tree's terms. DP mechanism tests run on a CPU fake-model DP2. A cell moved to another machine is graded there at three of its client counts (D121). | 2026-09-18; revised 2026-10-01, 2026-10-09, 2026-10-10, 2026-10-20, 2026-10-25 and 2026-10-27 (#2138), 2026-11-12 (#3257), 2026-11-13 ([#3355](https://github.com/jgong5/ATOM/issues/3355)), 2026-11-14 (#3423), 2026-11-15 ([#3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6887067640)), 2026-11-18 ([#3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6965210050)), 2026-11-28 ([#1499](https://github.com/jgong5/ATOM/issues/1499#issuecomment-6970448413)), 2026-12-01 (D121, [#2483](https://github.com/jgong5/ATOM/issues/2483)) |
 | D50.2 | The MI455 projection is sound, not graded: on every measured step, at both granularities, the analytical price at attainable peaks probed on the device, composed by the IR's own joins, is at most the measured time, with measured over analytical per op kind and phase reported beside it; every MI455 input is sourced or marked assumed: the A0 samples' peaks probed on their node since stage 4, the frozen projection's the datasheet times MI355X's probed ratios, and the B0 machines' too until a B0 node is probed; the method's error, the same A0 records bounded at the frozen spec and at A0's probed spec, and before them MI308X to MI355X on Qwen3.8-27B, and the configuration ranking are reported, not gated. Replaces the bound first stated at the spec's peaks with derates at 1, and the method that carried implementation efficiencies onto the target. | 2026-10-09; revised 2026-10-17 (#1392), 2026-10-25 and 2026-10-27 (#2138), 2026-10-28 (#2141) |
 | D50.3 | The op-level empirical backend is graded by this protocol as the step-level backends are, on the same real runs: Qwen3.8-27B TP1 on MI308X on #974's runs, then M2's cells with the ranking gate. Faster than real is gated; 5× is reported. Reported, not gated: the analytical fallback's share of priced seconds, the per-step composed-over-measured gap per phase and op kind, the step-level backend's table beside it, and warm-over-cold. | 2026-10-18 (#1489) |
 | D51 | Measure a saturated cell early. Account cold costs once; report the simulator's own per-step CPU cost alongside the ratio. | 2026-09-18 |
 | D52 | Fail-closed invalidation conditions; any refusal is one, an answered step is not, whatever its method or share (D50.1). Scheduling claims require slack; throughput claims at saturation are fine. A real run that compiled while serving is refused by grading; the fits and `validate.cost` cut its compiles' steps, up to a bound. | 2026-09-18; revised 2026-10-11 twice, 2026-11-19 |
+| D121 | A move serves a cell on a machine its records never ran on: its host CPU changes, invalidating `host_laws`; its GPU changes, invalidating every platform-keyed artifact and `host_laws` (`07` D43); or both. It reruns the model's own calibration method there, the same deployment, calibration design and fits, and publishes that machine's own laws: host time stays measured with no transfer (#815). The platform keys catch a GPU move; the reuse check takes host laws only of the deployment's host CPU, `machine.host_cpu`, else gives *calibrate* naming it; `compass run` may name another CPU's, marked `host_laws_cpu`. The moved cell is graded at three of the old machine's client counts, the lowest, the median and the highest, registered before its real runs, at the old cell's bar; a miss grades it at the full set. Amends D50 and `19` D112. | proposed 2026-11-24, rewritten 2026-11-30 and 2026-12-01 ([#2483](https://github.com/jgong5/ATOM/issues/2483)) |
 
 ---
 
@@ -981,3 +1160,4 @@ load-bearing assumptions and their check plans, is [`12_open_items.md`](12_open_
 | T26 | Assert simulator bit-reproducibility as a test | depends on the Clock Authority existing |
 | T27 | Decide the construction of the cells the corpus cannot fill without reusing sessions: 256 clients with fan-out in every root, and the recipe's largest DPA concurrency | doc 06 T14, surfaces again here |
 | ~~T28~~ | ~~Establish whether ranking/regret becomes an explicit acceptance gate~~ — **done**: M2's ranking gate, D50 | — |
+| T137 | Whether D121's three client counts stand for a moved cell's full set: the first cell moved to another machine is graded there at its old machine's full set once too, each point outside the three that misses while the three pass reported | until a cell first moves to a new host CPU |
