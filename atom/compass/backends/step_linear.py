@@ -206,6 +206,10 @@ does not say whether it produces output is refused.
 Beside `propose` it may hold a `short_propose` vector over `[1, seqs]` with a
 `below` entry, a token count: an output prefill of fewer tokens prices its
 pass by it instead.
+Either may add `tokens` (`PROPOSE_EXTRA`), the step's prefill tokens: a
+drafter that runs its output prefill's propose pass over every token the step
+computes, as Qwen3.8-Flash-Next's MTP does. A serial drafter's `propose`,
+which prices the rest of a decode's draft too, adds none.
 A draft law may also hold a `draft_kv` vector over `[1, seqs]`: on a decode
 step it adds the drafter's draft-KV pass, which runs before
 `forward_done_event`, so its terms are the target's. A draft law with
@@ -234,7 +238,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
      "decode": {"eager": VECTOR, "1": VECTOR, "2": VECTOR, ...},
      "moe_routing": {"experts": E, "top_k": K},   # with a moe_experts column
      "draft": {"provenance": ..., "prefill": VECTOR, "decode": {...},
-               "propose": VECTOR, "draft_kv": VECTOR,
+               "propose": VECTOR, "draft_kv": VECTOR,   # propose: optional "tokens"
                "short_propose": VECTOR,     # with "below": tokens
                "output_prefill_kv": true,
                "forward": VECTOR}}          # with "passes": K; each optional
@@ -349,6 +353,9 @@ GATHER_COLUMNS = (
 #: The `GATHER_COLUMNS` that state the vector's `min_spread`.
 SPREAD_COLUMNS = ("moe_imbalance", "uneven_rows")
 PROPOSE = ("step", "seqs")
+#: The `propose` (and `short_propose`) vector's optional features, after
+#: `PROPOSE`: the step's prefill tokens.
+PROPOSE_EXTRA = ("tokens",)
 EAGER = "eager"
 SOURCE = "step-linear"
 EXTRAPOLATED = "step-linear-extrapolated"
@@ -477,12 +484,32 @@ class _Vector:
         self.verdicts, self.kept = _Kept(), _Kept()
 
 
+#: Text model types whose gated delta-net layers (`layer_types`
+#: "linear_attention") keep their recurrent state in ATOM's state slots and
+#: checkpoints (`GDNStateMixin`), which the scheduler saves, forks and moves as
+#: it does Kimi-K3's KDA states: Qwen3.8-Flash-Next's. Their state work is
+#: stated and fitted as KDA layers'. Other GDN models (Qwen3.5, Qwen3.8 dense)
+#: keep stating none, so their records and laws are unchanged.
+GDN_STATE_MODELS = ("qwen4_exp_text",)
+
+
 def kda_layers(hf_config) -> int:
     """How many KDA layers the model config `hf_config` states, in its text
-    config's `linear_attn_config` (Kimi-K3's, Kimi-Linear's); 0 for none."""
+    config's `linear_attn_config` (Kimi-K3's, Kimi-Linear's), or, for a model
+    of `GDN_STATE_MODELS`, its gated delta-net layers; 0 for none."""
     text = getattr(hf_config, "text_config", None) or hf_config
     linear = getattr(text, "linear_attn_config", None) or {}
-    return len(linear.get("kda_layers") or ()) if isinstance(linear, Mapping) else 0
+    if isinstance(linear, Mapping) and linear.get("kda_layers"):
+        return len(linear["kda_layers"])
+    return gdn_state_layers(getattr(text, "model_type", None), getattr(text, "layer_types", None))
+
+
+def gdn_state_layers(model_type, layer_types) -> int:
+    """The gated delta-net layers of a `GDN_STATE_MODELS` text config of
+    `model_type` and `layer_types`; 0 for any other model."""
+    if model_type not in GDN_STATE_MODELS:
+        return 0
+    return sum(t == "linear_attention" for t in layer_types or ())
 
 
 def kda_columns(view: BatchView) -> tuple | None:
@@ -788,6 +815,12 @@ def serial_passes(view: BatchView, passes: int) -> list[tuple]:
     return [features(first, sum_tokens(first))] + [features(later, rows)] * (passes - 1)
 
 
+def _propose_features(spec: Mapping) -> tuple[str, ...]:
+    """A `propose` (or `short_propose`) vector's features: `PROPOSE`, then
+    those of `PROPOSE_EXTRA` its coefficients name."""
+    return PROPOSE + tuple(f for f in PROPOSE_EXTRA if f in spec["coefficients"])
+
+
 class StepLinearLaw:
     """A prefill vector, a decode vector per rung, each with its hull."""
 
@@ -824,10 +857,12 @@ class StepLinearLaw:
             )
         self.draft = StepLinearLaw(law["draft"]) if "draft" in law else None
         self.propose = law.get("propose") and _Vector(
-            "propose", PROPOSE, law["propose"]
+            "propose", _propose_features(law["propose"]), law["propose"]
         )
         short = law.get("short_propose")
-        self.short_propose = short and _Vector("short_propose", PROPOSE, short)
+        self.short_propose = short and _Vector(
+            "short_propose", _propose_features(short), short
+        )
         if short and ("below" not in short or not self.propose):
             lacks = "no below" if "below" not in short else "no propose vector"
             raise ValueError(
@@ -845,6 +880,12 @@ class StepLinearLaw:
         self.passes = self.forward and int(law["forward"]["passes"])
         if self.forward and self.passes < 1:
             raise ValueError(f"the forward vector states {self.passes} passes")
+        if self.forward and self.propose and self.propose.features != PROPOSE:
+            raise ValueError(
+                "a serial drafter's propose vector prices the rest of a decode's "
+                f"draft too, over {list(PROPOSE)}; this one has "
+                f"{list(self.propose.features)}"
+            )
 
 
 class StepLinearBackend(CostBackend):
@@ -1037,7 +1078,9 @@ class StepLinearBackend(CostBackend):
             propose = law.propose
             if law.short_propose and sum_tokens(prefill) < law.below:
                 propose = law.short_propose
-            terms += self._priced(law, propose, "propose", seqs, what)
+            extra = {"tokens": sum_tokens(prefill)}
+            counts = seqs + tuple(extra[f] for f in propose.features[len(PROPOSE) :])
+            terms += self._priced(law, propose, "propose", counts, what)
         if decode and law.draft_kv is not None and not dummy:
             kv = self._priced(law, law.draft_kv, "draft_kv", seqs, what)
         return terms, kv

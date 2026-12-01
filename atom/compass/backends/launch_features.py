@@ -12,11 +12,31 @@ recording real runner writes a declaring provider's `observe` on each line and
 the graph sets ATOM recorded in its host key's engine config under `GRAPHS`
 (`atom.compass.parity`); `predict` restates `observe` from a step's view and
 those sets, for a fit to check and a run to price (`HostDeviceRecurrence`).
+
+Under `SHORT_ENV` set to ``1``, an opt-in read by the labels, the host fit and
+the simulated host alike, every provider `stated` gives also declares `SHORT`,
+a feature read off a step's view alone (`short_value`): log2 of `SHORT_REF`
+over an output prefill's tokens, 0 at or past it and on any other forward. No
+record states it: a label adds it to its sample's launch features, as a run's
+provider predicts it. The host fit offers it to no held-out choice: the laws
+`SHORT_LAWS` name take it as a column, and no other law, nor `dummy`'s, does.
+Qwen3.8-Flash-Next's launch (TP1, eager prefill) runs longer the fewer tokens
+a prefill forward computes: on its step B calibration record (g40, 11-26) an
+output prefill's `W_launch` label is 84.6 ms (p50) at 64 tokens or fewer on one
+row, 76-77 ms from 257 to 2,048 tokens and 68 ms at 8k-16k, alike on its G0
+smoke (g52), its JIT sweep (g53) and its c=1 and c=8 targets (g27). The law on
+``(1, tokens, seqs)`` came out 69.6 ms flat, fitted by the 1,330 8k+ output
+prefills, and `step_linear_fit._jit` cut 26 of the 30 one-row ones of 64 tokens
+or fewer, and 41 of the 383 of 512 or fewer, as first-use JIT compiles. On the
+targets nearly every request's last chunk is such a one-row remainder past its
+64-token prefix anchor, so each simulated TTFT came out about 15 ms short.
+Unset or ``0``, no provider, record, key or law changes.
 """
 
 import collections
 import dataclasses
 import functools
+import math
 import os
 
 from atom.compass.backends.shape import sum_tokens
@@ -25,6 +45,19 @@ from atom.compass.backends.shape import sum_tokens
 #: ``architecture``, ``token``, each phase's token-graph buckets, ``request``,
 #: each request graph's keys, and the provider's own (`LaunchFeatures.recorded`).
 GRAPHS = "launch_graphs"
+#: The variable that, set to ``1``, gives every provider `stated` gives the
+#: derived feature `SHORT` (`ShortLaunch`); unset or ``0`` none, any other
+#: value refused.
+SHORT_ENV = "COMPASS_HOST_SHORT_LAUNCH"
+#: The derived feature `ShortLaunch` declares (`short_value`).
+SHORT = "short_log2"
+#: The tokens `SHORT` counts down from, ATOM's default prefill chunk
+#: (`max_num_batched_tokens` 16384): an output prefill of this many tokens or
+#: more reads 0.
+SHORT_REF = 16384
+#: The host laws, ``(kind, segment)``, that take `SHORT` as a column under
+#: `SHORT_ENV`; no other law is offered it.
+SHORT_LAWS = (("prefill", "W_launch"),)
 
 
 class LaunchFeatures:
@@ -132,6 +165,55 @@ class DeepseekV41(LaunchFeatures):
         }
 
 
+class ShortLaunch(LaunchFeatures):
+    """A provider, `base`, with `SHORT` declared too: its install, recorded
+    sets and observations are `base`'s, since no record states `SHORT`; its
+    prediction adds `short_value`."""
+
+    def __init__(self, base: LaunchFeatures) -> None:
+        self.base = base
+        self.features = (*base.features, SHORT)
+
+    def install(self, runner) -> None:
+        self.base.install(runner)
+
+    def recorded(self, runner) -> dict:
+        return self.base.recorded(runner)
+
+    def observe(self, runner) -> dict[str, float]:
+        return self.base.observe(runner)
+
+    def predict(self, view, graphs: dict) -> dict[str, float]:
+        own = self.base.predict(view, graphs) if self.base.features else {}
+        return {**own, SHORT: short_value(view)}
+
+
+def short_on() -> bool:
+    """Whether `SHORT_ENV` is on: ``1`` on, ``0`` or unset off, any other
+    refused."""
+    value = os.environ.get(SHORT_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{SHORT_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def short_value(view) -> float:
+    """`SHORT` of a step of the `BatchView` `view`: log2 of `SHORT_REF` over
+    its tokens (`sum_tokens`, at least 1) on an output prefill, a step that
+    produces output and holds a prefill row, not a DP dummy; 0 at or past
+    `SHORT_REF` and on any other step."""
+    if not view.produces_output or not view.prefill or view.dp_dummy:
+        return 0.0
+    return max(0.0, math.log2(SHORT_REF / max(sum_tokens(view.requests), 1)))
+
+
+def with_short(launch: dict, view) -> dict:
+    """A record line's launch features `launch` for a sample of the view
+    `view`: under `SHORT_ENV` with `SHORT` added, its `short_value`; else as
+    they are."""
+    return {**launch, SHORT: short_value(view)} if short_on() else launch
+
+
 def _v41_model(runner):
     """The V4.1 runtime model `runner` serves: the module that holds its
     replay stages and decides whether its prefills replay the decoder."""
@@ -205,10 +287,12 @@ def stated(
 ) -> tuple[LaunchFeatures, dict | None]:
     """The provider and graph sets the host key `key` states, if any; with
     `long_tokens`, a host entry's `LONG_TOKENS`, the provider with the
-    `LONG_CONTEXT` feature at that bound (`LongContext`)."""
+    `LONG_CONTEXT` feature at that bound (`LongContext`); under `SHORT_ENV`,
+    with `SHORT` too (`ShortLaunch`)."""
     graphs = ((key or {}).get("engine") or {}).get(GRAPHS)
     base = provider(graphs and graphs["architecture"])
-    return (LongContext(base, long_tokens) if long_tokens else base), graphs
+    own = LongContext(base, long_tokens) if long_tokens else base
+    return (ShortLaunch(own) if short_on() else own), graphs
 
 
 #: The variable that, set to a token count, has a host fit price a forward whose
@@ -295,8 +379,9 @@ def path(view, launch: dict) -> str:
     it on a sample's view and recorded features, a run on the view it prices
     and the features its provider predicts. DeepSeek-V4.1: a decode
     ``rung16``; a prefill ``replay``, ``eager_body``, ``eager_tail`` or
-    ``eager_body+eager_tail``."""
-    flags = sorted(f for f, v in launch.items() if v)
+    ``eager_body+eager_tail``. `SHORT`, a count read off the view, names no
+    path."""
+    flags = sorted(f for f, v in launch.items() if v and f != SHORT)
     if view.produces_output and not view.prefill:
         head = ["eager" if view.capture_rung is None else f"rung{view.capture_rung}"]
     else:

@@ -255,6 +255,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from atom.compass.backends.json_file import read_json, read_jsonl
+from atom.compass.backends.launch_features import with_short
 from atom.compass.backends.shape import BatchView, PrefillDuty, RequestShape
 
 #: The recent bounds whose tightest places a step on the host clock, of either
@@ -821,7 +822,8 @@ class Sample:
     sample: the same set on each of the rank's samples.
     `admitted` is `(requests, uncached, cached)` of the requests it admits
     (`admissions`). `launch` is its line's, what its launch ran per launch
-    feature (`launch_features`), empty on a line that states none.
+    feature (`launch_features`), empty on a line that states none; under
+    `launch_features.SHORT_ENV` with its view's `launch_features.SHORT` added.
     `blocked` is the seconds its `W_launch` left out per blocking HIP call
     that blocked, from its line's `blocked_ns`; None on a line without it.
     `passes_s` holds the seconds of each pass an EAGLE3 drafter's `propose`
@@ -1528,7 +1530,7 @@ def _dummy_hosts(
         if busy is not None and 0 < i < len(busy) and busy[i]:
             host["E"] = s["t_enter_ns"] - starts[i - 1]
         host = {k: host[k] * 1e-9 for k in keep if k in host}
-        out.append((s["step"], view, host, s.get("launch", {})))
+        out.append((s["step"], view, host, with_short(s.get("launch", {}), view)))
     return tuple(out)
 
 
@@ -1738,7 +1740,7 @@ def _label(
                 dummies,
                 None if cut or draft_kv is None else draft_kv * 1e-9,
                 admits[i],
-                s.get("launch", {}),
+                with_short(s.get("launch", {}), view),
                 None if blocked is None else {k: v * 1e-9 for k, v in blocked.items()},
                 {} if cut else s.get("floor", {}),
                 passes,
