@@ -34,7 +34,6 @@ from atom.compass.clock import (
     ClockAuthority,
     LpId,
     LpRegistry,
-    TimelineLog,
 )
 from atom.compass.clock.channels import kind_of, prefill_decode_table
 from tests.compass.clock import test_grant_rule as generated
@@ -128,16 +127,27 @@ def test_a_message_provokes_what_its_receiver_declares():
 # --- the router's term in a decode frontend's LBTS ----------------------------
 
 
+def _sent_by(lp, pending):
+    return [p for p in pending if p[0].startswith(f"{lp.name}->")]
+
+
+def _idle_but(busy, pending=(), reactions=None, wide=True):
+    """An authority on `_table(reactions)`, its ceilings wide when `wide`,
+    where every LP but those in `busy` idles in NER, having sent its part of
+    `pending`."""
+    ca = ClockAuthority(_table(reactions), ceilings=True, wide_ceilings=wide)
+    for lp in ca._ids:
+        if lp not in busy:
+            assert ca.on_request(lp, NER, INF, _sent_by(lp, pending)) == []
+    return ca
+
+
 def _router_term(pending, reactions=None, wide=True):
     """The router's term in frontend-D0's LBTS, the router waiting in NER with
     `pending` registered for it, held there by traffic running at 0, and every
     other LP idle; frontend-D0 waits in TAR."""
-    ca = ClockAuthority(_table(reactions), ceilings=True, wide_ceilings=wide)
-    mine = lambda lp: [p for p in pending if p[0].startswith(f"{lp.name}->")]
-    for lp in ca._ids:
-        if lp not in (TRAFFIC, FD):
-            assert ca.on_request(lp, NER, INF, mine(lp)) == []
-    assert ca.on_request(FD, TAR, 0.004, mine(FD)) == []
+    ca = _idle_but((TRAFFIC, FD), pending, reactions, wide)
+    assert ca.on_request(FD, TAR, 0.004, _sent_by(FD, pending)) == []
     rows = {r.lp: r for r in ca.lp_table()}
     assert rows[ROUTER].state == NER and rows[TRAFFIC].state == "running"
     return dict(rows[FD].row)[ROUTER]
@@ -162,10 +172,7 @@ def test_a_relay_or_a_cancel_pending_at_the_router_holds_a_frontend_at_the_relay
     if kind == RELAY_IN:
         assert _router_term([(kind, 0, ROUTER_IN)]) == pytest.approx(ROUTER_IN + RELAY)
         return
-    ca = ClockAuthority(_table(), ceilings=True, wide_ceilings=True)
-    for lp in ca._ids:
-        if lp not in (TRAFFIC, FD, FP):
-            assert ca.on_request(lp, NER, INF, []) == []
+    ca = _idle_but((TRAFFIC, FD, FP))
     assert ca.on_request(FD, TAR, 0.004, []) == []
     assert ca.on_request(TRAFFIC, NER, INF, [(kind, 0, ROUTER_IN)]) == []
     rows = {r.lp: r for r in ca.lp_table()}
@@ -179,11 +186,7 @@ def test_the_earliest_of_each_kind_counts_until_it_is_released():
     idle, the router is granted the stream event, and only the relay is left."""
     pending = [(STREAM, 0, 0.002), (RELAY_IN, 0, 0.003)]
     assert _router_term(pending) == pytest.approx(0.003 + RELAY)
-    ca = ClockAuthority(_table(), ceilings=True, wide_ceilings=True)
-    for lp in ca._ids:
-        if lp not in (ROUTER, FD):
-            log = [p for p in pending if p[0].startswith(f"{lp.name}->")]
-            assert ca.on_request(lp, NER, INF, log) == []
+    ca = _idle_but((ROUTER, FD), pending)
     assert ca.on_request(FD, NER, INF, pending[:1]) == []
     [(lp, g, released)] = ca.on_request(ROUTER, NER, INF, [])
     assert (lp, g, released[STREAM]) == (ROUTER, 0.002, [(0, 0.002)])
@@ -209,12 +212,8 @@ def test_a_waiting_frontend_is_granted_only_short_of_the_router_s_term(
     TAR is granted while it lies short of the router's term: a relay's
     arrival plus the relay hop, 1.5 ms, or a stream event's way back, 3.06 ms,
     which #3968 alone puts at the relay hop."""
-    ca = ClockAuthority(_table(reactions), ceilings=True, wide_ceilings=True)
-    mine = lambda lp: [p for p in pending if p[0].startswith(f"{lp.name}->")]
-    for lp in ca._ids:
-        if lp not in (FD1, FD):
-            assert ca.on_request(lp, NER, INF, mine(lp)) == []
-    replies = ca.on_request(FD, TAR, target, mine(FD))
+    ca = _idle_but((FD1, FD), pending, reactions)
+    replies = ca.on_request(FD, TAR, target, _sent_by(FD, pending))
     assert [(lp, g) for lp, g, _ in replies] == ([(FD, target)] if granted else [])
     assert next(r for r in ca.lp_table() if r.lp == ROUTER).state == NER
 
@@ -222,10 +221,7 @@ def test_a_waiting_frontend_is_granted_only_short_of_the_router_s_term(
 @pytest.mark.parametrize("state", ["running", TAR, NER])
 def test_the_router_s_own_events_hold_a_frontend_at_the_relay_hop(state):
     """Running at 0, in TAR(0.5), or in NER(0.5) with nothing pending."""
-    ca = ClockAuthority(_table(), ceilings=True, wide_ceilings=True)
-    for lp in ca._ids:
-        if lp not in (ROUTER, TRAFFIC, FD):
-            ca.on_request(lp, NER, INF, [])
+    ca = _idle_but((ROUTER, TRAFFIC, FD))
     if state != "running":
         assert ca.on_request(ROUTER, state, 0.5, []) == []
     ca.on_request(FD, TAR, 0.004, [])
@@ -254,10 +250,7 @@ def test_without_wide_ceilings_the_declaration_changes_nothing():
 def test_a_decode_frontend_s_ceiling_passes_the_router_s_relay_hop(reactions, back):
     """engine-D0 waits in TAR(1.0) and every other LP idles: frontend-D0's
     grant at 0.002 has its ceiling at its cycle through the router."""
-    ca = ClockAuthority(_table(reactions), ceilings=True, wide_ceilings=True)
-    for lp in ca._ids:
-        if lp not in (ED, FD):
-            assert ca.on_request(lp, NER, INF, []) == []
+    ca = _idle_but((ED, FD), reactions=reactions)
     assert ca.on_request(ED, TAR, 1.0, []) == []
     [(lp, g, released)] = ca.on_request(FD, TAR, 0.002, [])
     assert (lp, g) == (FD, 0.002)
@@ -301,29 +294,6 @@ def _generated_table(seed):
     return table, reactions
 
 
-def _request(table, lp, own, seed, provokes):
-    """`generated._request`, each send but on a channel `provokes` allows."""
-    if own["k"] >= generated.STEPS:
-        period = (INF, 0.75, 1.5)[(seed + ord(lp.name[0])) % 3]
-        return NER, INF, [], own["g"] + period
-    x = generated._lcg(
-        generated._lcg(
-            seed * 7919 + own["k"] * 104729 + own["received"] * 31 + ord(lp.name[0])
-        )
-    )
-    log = []
-    for channel in table.channels_from(lp):
-        x = generated._lcg(x)
-        if x % 2 and provokes(lp, own["cause"], channel.name):
-            seq = own["seq"][channel.name]
-            log.append((channel.name, seq, own["g"] + channel.lookahead_s))
-            own["seq"][channel.name] += 1
-    d = (0.0, 0.5, 1.0)[(x >> 8) % 3]
-    return ((TAR, own["g"] + d), (NER, own["g"] + d), (NER, INF), (TAR, own["g"] + d))[
-        (x >> 4) % 4
-    ] + (log, INF)
-
-
 def _drive(seed, pick, ceilings, declared):
     """`generated._drive_below_ceilings` on `_generated_table(seed)`, with
     ceilings wide when `ceilings`: LP a sends, after a grant at an arrival,
@@ -342,69 +312,10 @@ def _drive(seed, pick, ceilings, declared):
             for kind in cause
         )
 
-    ca = ClockAuthority(
-        table, timeline=TimelineLog(), ceilings=ceilings, wide_ceilings=ceilings
+    seen, ca, _ = generated._drive_below_ceilings(
+        seed, pick, ceilings, table=table, wide=ceilings, provokes=provokes
     )
-    ids = table.registry.ids()
-    own = {
-        i: {"k": 0, "g": 0.0, "received": 0, "cause": None}
-        | {"seq": {c.name: 0 for c in table.channels_from(i)}}
-        for i in ids
-    }
-    lp = {
-        i: {"ceiling": -INF, "ahead": [], "log": [], "steps": [], "asked": None}
-        for i in ids
-    }
-    seen = {i: [] for i in ids}
-
-    def took(i, g, got, asked):
-        kind, t, t_daemon = asked
-        own_event = kind == TAR or g in (t, t_daemon)
-        cause = None if own_event else {kind_of(c) for c, _, _ in got}
-        seen[i].append((g, sorted(got)))
-        own[i].update(
-            k=own[i]["k"] + 1, g=g, received=own[i]["received"] + len(got), cause=cause
-        )
-
-    running, x = list(ids), 0
-    for _ in range(100000):
-        x = generated._lcg(x)
-        i = pick(sorted(running), x)
-        running.remove(i)
-        mine = lp[i]
-        while True:
-            kind, t, log, t_daemon = _request(table, i, own[i], seed, provokes)
-            mine["log"] += log
-            first = mine["ahead"][0][0] if mine["ahead"] else INF
-            to = t if kind == TAR else min(t, t_daemon, first)
-            essential = kind == TAR or t < INF or mine["ahead"]
-            if not (own[i]["g"] <= to < mine["ceiling"] and essential):
-                break
-            reached = [m for m in mine["ahead"] if m[0] <= to]
-            mine["ahead"] = mine["ahead"][len(reached) :]
-            mine["steps"].append((kind, t, to, len(mine["log"])))
-            took(i, to, [(c, s, a) for a, c, s in reached], (kind, t, t_daemon))
-        steps, log = mine["steps"], mine["log"]
-        mine["steps"], mine["log"] = [], []
-        mine["asked"] = (kind, t, t_daemon)
-        ahead = ceilings and kind == NER
-        replies = ca.on_request(i, kind, t, log, t_daemon, None, steps, ahead)
-        for j, g, released in replies:
-            theirs = lp[j]
-            pairs = [(c, s, a) for c, r in released.items() for s, a in r]
-            reached = [(c, s, a) for a, c, s in theirs["ahead"]]
-            got = [m for m in pairs if m[2] <= g] + reached
-            theirs["ahead"] = sorted((a, c, s) for c, s, a in pairs if a > g)
-            ceiling = getattr(released, "ceiling", None)
-            theirs["ceiling"] = -INF if ceiling is None else ceiling
-            if g == INF:
-                seen[j].append((g, sorted(got)))
-                continue
-            took(j, g, got, theirs["asked"])
-            running.append(j)
-        if any(r and r[-1][0] == INF for r in seen.values()):
-            return seen, ca
-    raise AssertionError(f"seed {seed} did not finish")
+    return seen, ca
 
 
 def test_declared_reactions_leave_every_lps_grants_and_the_timeline_as_they_are():
