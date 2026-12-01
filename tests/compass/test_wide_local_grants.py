@@ -19,13 +19,13 @@ What each group defends:
 * **The frontend's loop.** A frontend polling its clock connection walks a
   message sent ahead by its own step, not a request, and its timeline is that
   of a run without local grants.
-* **The flag.** `compass run --wide-local-grants` writes the run-file key, off
-  by default and per run; the run's authority reads it, and refuses it
-  without local grants or as anything but a bool.
+* **The run keys.** `compass run --wide-local-grants` and `--select-serve`
+  write their run-file keys, off by default and per run; the run's authority
+  reads the first, refuses it without local grants, and refuses either as
+  anything but a bool.
 """
 
 import dataclasses
-import functools
 import json
 import math
 import threading
@@ -180,9 +180,7 @@ def test_no_message_on_an_offering_channel_goes_ahead(kind):
 # --- nothing else changes, on generated runs ----------------------------------
 
 
-def test_wide_ceilings_leave_every_lps_grants_and_the_timeline_as_they_are(
-    monkeypatch,
-):
+def test_wide_ceilings_leave_every_lps_grants_and_the_timeline_as_they_are():
     narrow, wide, ahead = 0, 0, {}
     for seed in generated.SEEDS:
         for pick in generated.PICKS.values():
@@ -190,12 +188,9 @@ def test_wide_ceilings_leave_every_lps_grants_and_the_timeline_as_they_are(
             _, narrow_ca, ahead_narrow = generated._drive_below_ceilings(
                 seed, pick, True
             )
-            with monkeypatch.context() as m:
-                widened = functools.partial(ClockAuthority, wide_ceilings=True)
-                m.setattr(generated, "ClockAuthority", widened)
-                on, on_ca, ahead_wide = generated._drive_below_ceilings(
-                    seed, pick, True
-                )
+            on, on_ca, ahead_wide = generated._drive_below_ceilings(
+                seed, pick, True, wide=True
+            )
             assert on == off, seed
             assert on_ca.grants == off_ca.grants, seed
             assert generated._by_lp(on_ca) == generated._by_lp(off_ca), seed
@@ -291,20 +286,25 @@ def test_a_frontend_walks_a_message_sent_ahead_by_its_own_step(monkeypatch):
     assert served == (4, 3)
 
 
-# --- the flag -----------------------------------------------------------------
+# --- the run keys -------------------------------------------------------------
 
 
-@pytest.mark.parametrize("flags, on", [((), False), (("--wide-local-grants",), True)])
-def test_wide_local_grants_are_off_unless_the_command_turns_them_on(
-    tmp_path, flags, on
-):
+@pytest.mark.parametrize("on", [False, True])
+@pytest.mark.parametrize(
+    "key, flag",
+    [
+        (compass_run.WIDE_LOCAL_GRANTS, "--wide-local-grants"),
+        (compass_run.SELECT_SERVE, "--select-serve"),
+    ],
+)
+def test_a_run_key_is_off_unless_the_command_turns_it_on(tmp_path, key, flag, on):
     stub = tmp_path / "stub.json"
     stub.write_text(json.dumps(dataclasses.asdict(Coefficients())))
 
-    run = build(tmp_path, "--step-stub", str(stub), *flags)
+    run = build(tmp_path, "--step-stub", str(stub), *([flag] if on else []))
 
-    assert run[compass_run.WIDE_LOCAL_GRANTS] is on
-    off = dict(run, **{compass_run.WIDE_LOCAL_GRANTS: not on})
+    assert run[key] is on
+    off = dict(run, **{key: not on})
     assert compass_run.configuration(run) == compass_run.configuration(off)
 
 
@@ -321,13 +321,18 @@ def test_the_run_s_authority_reads_the_key(tmp_path, wide):
 
 
 @pytest.mark.parametrize(
-    "keys, refusal",
+    "keys, refusal, match",
     [
-        ({"wide_local_grants": "yes"}, TypeError),
-        ({"local_grants": False, "wide_local_grants": True}, ValueError),
+        ({"wide_local_grants": "yes"}, TypeError, "wide_local_grants is 'yes'"),
+        ({"select_serve": "yes"}, TypeError, "select_serve is 'yes'"),
+        (
+            {"local_grants": False, "wide_local_grants": True},
+            ValueError,
+            "wide ceilings widen",
+        ),
     ],
 )
-def test_the_run_refuses_wide_ceilings_it_cannot_give(tmp_path, keys, refusal):
+def test_the_run_refuses_a_key_it_cannot_take(tmp_path, keys, refusal, match):
     run = json.loads(_run_file(tmp_path, **keys).read_text())
-    with pytest.raises(refusal):
+    with pytest.raises(refusal, match=match):
         compass_run._RecordingAuthority(run)

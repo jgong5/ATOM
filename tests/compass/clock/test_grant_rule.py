@@ -42,6 +42,7 @@ from atom.compass.clock import (
     single_engine_table,
 )
 from atom.compass.clock import authority as authority_module
+from atom.compass.clock.channels import kind_of
 
 A, B = LpId("a"), LpId("b")
 INF = math.inf
@@ -450,8 +451,10 @@ def _generated_table(seed):
     return _table(lps, rows)
 
 
-def _request(table, lp, own, seed):
-    """A legal LP's next request, a function of its own history only."""
+def _request(table, lp, own, seed, provokes=None):
+    """A legal LP's next request, a function of its own history only; with
+    `provokes`, each send but on a channel ``provokes(lp, own["cause"],
+    channel)`` allows."""
     if own["k"] >= STEPS:
         # Some LPs keep a periodic housekeeping timer that sends nothing.
         period = (INF, 0.75, 1.5)[(seed + ord(lp.name[0])) % 3]
@@ -462,7 +465,7 @@ def _request(table, lp, own, seed):
     log = []
     for channel in table.channels_from(lp):
         x = _lcg(x)
-        if x % 2:
+        if x % 2 and (provokes is None or provokes(lp, own["cause"], channel.name)):
             log.append(
                 (channel.name, own["seq"][channel.name], own["g"] + channel.lookahead_s)
             )
@@ -708,25 +711,40 @@ def test_a_ceiling_stops_at_the_bound_so_a_tar_past_it_aborts_as_without_one():
         ca.on_request(B, NER, INF, [], steps=[(TAR, 1.1, 1.1, 0)])
 
 
-def _drive_below_ceilings(seed, pick, ceilings, shuffle=0):
-    """`_drive`'s LPs, each answering its own requests below its last grant's
-    ceiling as `atom.utils.clock.LPRuntime` does, and asking for messages
-    ahead; returns each LP's grants as it sees them, its own included, the
-    authority and how many messages were sent ahead."""
-    table = _generated_table(seed)
-    ca = ClockAuthority(table, timeline=TimelineLog(), ceilings=ceilings)
+def _drive_below_ceilings(
+    seed, pick, ceilings, shuffle=0, table=None, wide=False, provokes=None
+):
+    """`_drive`'s LPs, on `table` when given, each answering its own requests
+    below its last grant's ceiling as `atom.utils.clock.LPRuntime` does, and
+    asking for messages ahead; the ceilings are wide when `wide`, and each
+    send is filtered by `provokes` (`_request`), a step's cause being the
+    kinds it released, or None for its own event. Returns each LP's grants
+    as it sees them, its own included, the authority and how many messages
+    were sent ahead."""
+    table = _generated_table(seed) if table is None else table
+    ca = ClockAuthority(
+        table, timeline=TimelineLog(), ceilings=ceilings, wide_ceilings=wide
+    )
     ids = table.registry.ids()
     own = {
-        i: {"k": 0, "g": 0.0, "received": 0}
+        i: {"k": 0, "g": 0.0, "received": 0, "cause": None}
         | {"seq": {c.name: 0 for c in table.channels_from(i)}}
         for i in ids
     }
-    lp = {i: {"ceiling": -INF, "ahead": [], "log": [], "steps": []} for i in ids}
+    lp = {
+        i: {"ceiling": -INF, "ahead": [], "log": [], "steps": [], "asked": None}
+        for i in ids
+    }
     seen = {i: [] for i in ids}
 
-    def took(i, g, got):
+    def took(i, g, got, asked):
+        kind, t, t_daemon = asked
+        own_event = kind == TAR or g in (t, t_daemon)
+        cause = None if own_event else {kind_of(c) for c, _, _ in got}
         seen[i].append((g, sorted(got)))
-        own[i].update(k=own[i]["k"] + 1, g=g, received=own[i]["received"] + len(got))
+        own[i].update(
+            k=own[i]["k"] + 1, g=g, received=own[i]["received"] + len(got), cause=cause
+        )
 
     running, x, sent_ahead = list(ids), shuffle, 0
     for _ in range(100000):
@@ -735,7 +753,7 @@ def _drive_below_ceilings(seed, pick, ceilings, shuffle=0):
         running.remove(i)
         mine = lp[i]
         while True:
-            kind, t, log, t_daemon = _request(table, i, own[i], seed)
+            kind, t, log, t_daemon = _request(table, i, own[i], seed, provokes)
             mine["log"] += log
             first = mine["ahead"][0][0] if mine["ahead"] else INF
             to = t if kind == TAR else min(t, t_daemon, first)
@@ -745,9 +763,10 @@ def _drive_below_ceilings(seed, pick, ceilings, shuffle=0):
             reached = [m for m in mine["ahead"] if m[0] <= to]
             mine["ahead"] = mine["ahead"][len(reached) :]
             mine["steps"].append((kind, t, to, len(mine["log"])))
-            took(i, to, [(c, s, a) for a, c, s in reached])
+            took(i, to, [(c, s, a) for a, c, s in reached], (kind, t, t_daemon))
         steps, log = mine["steps"], mine["log"]
         mine["steps"], mine["log"] = [], []
+        mine["asked"] = (kind, t, t_daemon)
         ahead = ceilings and kind == NER
         replies = ca.on_request(i, kind, t, log, t_daemon, None, steps, ahead)
         for j, g, released in replies:
@@ -762,7 +781,7 @@ def _drive_below_ceilings(seed, pick, ceilings, shuffle=0):
             if g == INF:
                 seen[j].append((g, sorted(got)))
                 continue
-            took(j, g, got)
+            took(j, g, got, theirs["asked"])
             running.append(j)
         if any(r and r[-1][0] == INF for r in seen.values()):
             return seen, ca, sent_ahead

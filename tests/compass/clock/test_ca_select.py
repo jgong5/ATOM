@@ -17,24 +17,14 @@ What each group defends:
   generated runs under wide ceilings, as `compass run --wide-local-grants`
   runs, no submit order changes a grant any LP sees or the timeline, though
   the orders change how many calls the LPs make.
-* **The key.** `compass run --select-serve` writes ``select_serve``, off by
-  default and outside the configuration's name, and the run's authority
-  refuses it as anything but a bool.
 """
 
-import dataclasses
-import functools
-import json
 import socket
 import threading
 import time
 
 import pytest
-from test_drive_runfile import build
-from test_vertical_slice import _run_file
 
-from atom.compass import run as compass_run
-from atom.compass.backends.step_stub import Coefficients
 from atom.compass.clock import (
     NER,
     TAR,
@@ -231,20 +221,16 @@ def test_a_fault_no_reader_expects_ends_its_own_connection_alone(served, monkeyp
 # --- the order ------------------------------------------------------------------
 
 
-def test_under_wide_ceilings_no_submit_order_changes_a_grant_or_the_timeline(
-    monkeypatch,
-):
-    widened = functools.partial(ClockAuthority, wide_ceilings=True)
-    monkeypatch.setattr(generated, "ClockAuthority", widened)
+def test_under_wide_ceilings_no_submit_order_changes_a_grant_or_the_timeline():
     shuffled = generated.PICKS["shuffled"]
     calls = set()
     for seed in generated.SEEDS:
         runs = [
-            generated._drive_below_ceilings(seed, p, True)
+            generated._drive_below_ceilings(seed, p, True, wide=True)
             for p in generated.PICKS.values()
         ]
         runs += [
-            generated._drive_below_ceilings(seed, shuffled, True, s)
+            generated._drive_below_ceilings(seed, shuffled, True, s, wide=True)
             for s in range(1, 5)
         ]
         (seen, ca, _), *others = runs
@@ -255,25 +241,6 @@ def test_under_wide_ceilings_no_submit_order_changes_a_grant_or_the_timeline(
     # Not vacuous: on some seed the orders made the LPs ask a different number
     # of times, so the replies' ceilings differed.
     assert max(calls) > 1
-
-
-# --- the key ----------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("flags, on", [((), False), (("--select-serve",), True)])
-def test_the_selector_is_off_unless_the_command_turns_it_on(tmp_path, flags, on):
-    stub = tmp_path / "stub.json"
-    stub.write_text(json.dumps(dataclasses.asdict(Coefficients())))
-    run = build(tmp_path, "--step-stub", str(stub), *flags)
-    assert run[compass_run.SELECT_SERVE] is on
-    off = dict(run, **{compass_run.SELECT_SERVE: not on})
-    assert compass_run.configuration(run) == compass_run.configuration(off)
-
-
-def test_the_run_refuses_a_select_serve_that_is_not_a_bool(tmp_path):
-    run = json.loads(_run_file(tmp_path, select_serve="yes").read_text())
-    with pytest.raises(TypeError, match="select_serve is 'yes'"):
-        compass_run._RecordingAuthority(run)
 
 
 def test_an_in_process_endpoint_has_no_reader_for_a_selector_to_replace():

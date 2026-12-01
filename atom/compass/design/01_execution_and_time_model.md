@@ -1566,11 +1566,6 @@ engine's next round and 15 idle waits. The last row is a floor no protocol passe
 traffic, one LP, does 1.73 s of own work per simulated second, which
 [#4116](https://github.com/jgong5/ATOM/issues/4116) cuts.
 
-### Simpler alternative
-
-#3968 alone. It leaves a decode frontend's ceiling and LBTS at the router's 1.5 ms, which
-the requirement's second mechanism asks to pass.
-
 ### Low confidence
 
 The predictions above bound the gain from above. The replay restarts a decode frontend's
@@ -1596,24 +1591,6 @@ split of its share into its own work and transport.
 The deliverable: channel reactions on #3968's flag, the router's declared. Out of scope:
 a ceiling for an LP with members, input points, the router's per-event turns (#4117),
 and every per-step cost (#4114, #4115, #4116, #4134).
-
-One code task, after #3968:
-
-- `clock/channels.py`: `ChannelTable.mark_reactions`, `reach`, `D` over the reactions;
-  `prefill_decode_table` marks the router's.
-- `clock/authority.py`: under the flag, the router's LBTS term per class and the cycle
-  over `reach`.
-- This document: D3's grant rule and *Local grants* say the distances follow the
-  reactions.
-- `tests/compass/test_channel_reactions.py`: the router's classes and the distances on
-  the 8P16D table, which the CPU tests build through `prefill_decode_table`; a stream
-  event pending at the router does not cap a decode frontend's ceiling, a relay and a
-  cancel do.
-
-Acceptance, on a short cell of the recipe, the flag on against off: client metrics
-identical; `atom.compass.detect.scenario` raises no `BackdatedEvent`; the decode
-frontends' CA calls, the window's critical-path hops and wall per simulated second, as the
-prototype's short cell measures them.
 
 ---
 
