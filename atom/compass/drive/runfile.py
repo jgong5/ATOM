@@ -286,7 +286,8 @@ def resolve(store, name: str, token: str, machine, atom_args) -> tuple:
 def prefill_decode(args, prefill_args, decode_args, kv_link, decode_env=None) -> dict:
     """The run file `build` builds from `args` for one prefill and one decode
     instance, started with ATOM's arguments `prefill_args` and `decode_args`:
-    each side's DP width read from its own, the router's per-request forward
+    each side's DP width read from its own, the prefill side's pipeline width
+    above one as `run.PREFILL_PP`, the router's per-request forward
     cost the prefill side's host entry's ``router_s`` hop, None for the floor
     where it states none, and the KV transfers priced on the spec's
     `kv_link`, ``intra_node`` for two instances on one node whose KV moves
@@ -318,6 +319,8 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, decode_env=None) ->
     del out["data_parallel_size"]
     out[run.DP_WIDTHS["P"]] = _dp_width(prefill_args)
     out[run.DP_WIDTHS["D"]] = _dp_width(decode_args)
+    if (stages := _engine_args(prefill_args).pipeline_parallel_size) > 1:
+        out[run.PREFILL_PP] = stages
     if hosts := run.entries(out, "host"):
         arch = run._machine(out).value("device.arch")
         out[run.DECODE_HOPS] = _hops(hosts, decode_args, arch, decode_env)
