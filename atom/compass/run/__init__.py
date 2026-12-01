@@ -3251,6 +3251,18 @@ def stamp_router_conn(arrival: float, new: bool, conn: int) -> None:
     out.write(f"{lp_ns()} {threading.get_ident()} conn {round(arrival * 1e9)} {int(new)} 0 {conn}\n")
 
 
+
+def stamp_router_adm(at: float, arrival: float, nbytes: int, new: bool) -> None:
+    """Under ``COMPASS_SIM_INTAKE_STAMPS=1``, stamp a request's admission under
+    ``COMPASS_HTTP_INTAKE_UVLOOP=1`` into the intake stamps: ``<at ns> <thread>
+    adm <its arrival ns> <body bytes> 0 <1 new, 0 established>``, `at` the LP
+    time of the poll phase's read that takes its head (its first read), where a
+    recorded API server's app gets the request. Writes a line only."""
+    if _sim_intake is None:
+        return
+    out, _ = _sim_intake
+    out.write(f"{round(at * 1e9)} {threading.get_ident()} adm {round(arrival * 1e9)} {nbytes} 0 {int(new)}\n")
+
 def _record_host(tok, record: Path) -> None:
     """Record, beside the step record in `record`, each call of `tok`'s
     ``encode``, ``decode``, its Rust backend's ``encode_batch`` and ``segment``,

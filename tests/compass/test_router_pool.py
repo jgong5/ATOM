@@ -214,3 +214,67 @@ def test_the_channel_marks_none_until_every_released_request_is_read():
     loop.close()
     assert ch.pool_marks == {("c:http", 1): (False, 0), ("c:http", 2): (True, 2)}
     assert ch.pool_takes == {} and ch.pool_gives == []
+
+
+def test_stamping_an_admission_without_sim_stamps_writes_nothing():
+    from atom.compass import run
+
+    assert run._sim_intake is None
+    run.stamp_router_adm(2.0, 1.5, 1000, True)  # no file: nothing happens
+
+
+def test_a_stamped_admission_is_one_adm_line_at_its_read(monkeypatch):
+    from atom.compass import run
+
+    lines = []
+
+    class Out:
+        def write(self, line):
+            lines.append(line)
+
+    monkeypatch.setattr(run, "_sim_intake", (Out(), lambda: 9_000_000_000))
+    run.stamp_router_adm(2.25, 1.5, 760000, True)
+    run.stamp_router_adm(3.0, 2.75, 1024, False)
+    w = [l.split() for l in lines]
+    assert [x[2:] for x in w] == [["adm", "1500000000", "760000", "0", "1"], ["adm", "2750000000", "1024", "0", "0"]]
+    assert [x[0] for x in w] == ["2250000000", "3000000000"]  # the read's LP time, not the clock at the write
+
+
+def test_under_uvloop_a_first_read_is_stamped_once_and_charges_as_before(monkeypatch):
+    from types import SimpleNamespace
+
+    from atom.compass import run
+    from atom.utils import compass_loop
+    from atom.utils.compass_loop import UvRead
+
+    lines, costs, clock = [], [], [4.0]
+
+    class Out:
+        def write(self, line):
+            lines.append(line)
+
+    def charge(d, gil=False):
+        costs.append(d)
+        clock[0] += d
+
+    monkeypatch.setattr(compass_loop, "charge", charge)
+    loop = SimpleNamespace(rt=SimpleNamespace(me=SimpleNamespace(name="frontend-P"), refusals=[]), time=lambda: clock[0])
+    ch = HttpChannel.__new__(HttpChannel)
+    ch.intake, ch.intake_end, ch.uv_steps, ch.hull, ch.extrap = (0.001, 1e-9, 0.002), 0.0, None, None, None
+    read = UvRead((1, 3.5, 7, "c:http"), 3000, None, None, new=True)
+
+    def two_reads():
+        ch.intake_end, read.first = 0.0, True
+        ch._uv_charge(loop, 3.5, 3000, read, 2000)
+        read.first = False
+        ch._uv_charge(loop, 3.5, 3000, read, 1000)
+
+    two_reads()
+    off_costs = list(costs)
+    assert lines == []  # stamps off: nothing written, same charges below
+    costs.clear()
+    clock[0] = 4.0
+    monkeypatch.setattr(run, "_sim_intake", (Out(), lambda: 0))
+    two_reads()
+    assert costs == off_costs and len(lines) == 1
+    assert lines[0].split()[0] == "4000000000" and lines[0].split()[2:] == ["adm", "3500000000", "3000", "0", "1"]

@@ -1931,7 +1931,9 @@ class HttpChannel:
         charged on the loop as a turn's intake is: ``per_byte_s`` x `n`, and
         with its first read ``fixed_s``, or ``idle_s`` where it finds no intake
         under way; a body outside the term's hull charged nothing and named
-        once, one the hull extrapolation takes charged and named once."""
+        once, one the hull extrapolation takes charged and named once. Its
+        first read is stamped ``adm`` under ``COMPASS_SIM_INTAKE_STAMPS=1``
+        (`atom.compass.run.stamp_router_adm`), charging nothing."""
         rt = loop.rt
         fixed, per_byte, idle = self.intake
         base = (idle if arrival >= self.intake_end else fixed) if read.first else 0.0
@@ -1940,6 +1942,10 @@ class HttpChannel:
         cost = base + per_byte * n
         lo, hi = self.hull or (0, math.inf)
         before = loop.time()
+        if read.first:  # its head read: the admission stamp (writes a line only)
+            from atom.compass.run import stamp_router_adm
+
+            stamp_router_adm(before, arrival, nbytes, read.new)
         if lo <= nbytes <= hi:
             charge(cost)
         elif self.extrap is not None and hi < nbytes <= hi * self.extrap:
