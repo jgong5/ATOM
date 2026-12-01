@@ -302,6 +302,9 @@ COST_TABLE_VERSION = 1
 #: where the runner has a host recurrence. A diagnostic: it changes no price,
 #: and unset every line is as before.
 COST_WINDOW_ENV = "COMPASS_COST_WINDOW"
+#: `atom.compass.kv.stage_stream.LAUNCHED_ENV` (COMPASS_STORE_LAUNCHED_QUEUE=1): a
+#: forward's reply states its target's device end, ``device_target``.
+STORE_LAUNCHED_ENV = "COMPASS_STORE_LAUNCHED_QUEUE"
 #: ``COMPASS_HOST_LAUNCH_PD=1`` (opt-in; unset or 0, every launch as the laws
 #: price it): a forward's `W_launch` is the host entry's `LAUNCH_PD` field's,
 #: which only a fit under ``COMPASS_FIT_HOST_LAUNCH_PD`` writes
@@ -2588,6 +2591,8 @@ class NonAllocatingRunner(
         out.group_out = getattr(self, "_group_out", None)
         out.device_end = getattr(self, "_device_end", None)
         out.device_window = getattr(self, "_device_window", None)
+        if "_device_target" in vars(self):  # COMPASS_STORE_LAUNCHED_QUEUE=1
+            out.device_target = vars(self)["_device_target"]
         out.pp_send = self._pp_send(batch, seconds)
         if out.pp_send is not None:
             out.predicted_s -= out.pp_send[1]
@@ -2961,6 +2966,10 @@ def _group_step_seconds(
     vars(runner)["_device_window"] = (
         host.window if isinstance(host, HostDeviceRecurrence) else None
     )
+    if isinstance(host, HostDeviceRecurrence) and os.environ.get(STORE_LAUNCHED_ENV) == "1":
+        # COMPASS_STORE_LAUNCHED_QUEUE=1: its target's device end, which bounds
+        # what its launch queues (a drafter's passes are queued after it).
+        vars(runner)["_device_target"] = host.target_end
     group_s, targets, pulls = charge_s, None, None
     out_s = getattr(host, "out_s", None)
     waited = lookup_s, pricing_s

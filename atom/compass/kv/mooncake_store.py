@@ -545,6 +545,11 @@ class StoreShell:
         self._stage = None
         if stage_stream.enabled():
             self._init_stage_stream(config, entry, stream is not None)
+        elif stage_stream.note_at_price() or stage_stream.launched_queue():
+            raise ValueError(
+                f"{stage_stream.NOTE_ENV}=1 and {stage_stream.LAUNCHED_ENV}=1 price the "
+                f"copies on their stage's stream: set {stage_stream.ENV}=1 with them"
+            )
         # COMPASS_STORE_PAST_LEASE_GET=1: a load past its lease asks the master.
         self._past_get = store.past_lease_get()
         if self._past_get and self._stage is not None:
@@ -565,6 +570,8 @@ class StoreShell:
         self.counts = dict.fromkeys(COUNTS, 0)
         if getattr(self, "_pp_path", None) is not None:
             self.counts |= {"pp_report_held": 0, "pp_report_forced": 0}
+        if self._stage is not None and stage_stream.note_at_price():
+            self.counts |= {"late_notes": 0}  # forwards heard of after a step past their launch start
         self.offered_late_s = 0.0  # the latest offer's lateness, at most
         if self._offer is None:
             self._install_flush()
@@ -875,11 +882,26 @@ class StoreShell:
         are dropped. Under ``COMPASS_STORE_STAGE_STREAM=1`` it joins the head
         stage's timeline (`stage_stream.StageTimeline`)."""
         if window is not None and getattr(self, "_stage", None) is not None:
-            self._timelines[0].add(*window)
+            if not stage_stream.priced_here():  # else added at its price
+                self._timelines[0].add(*window)
             return
         if window is not None:
             self._device.add(*window)
             self._device.forget_before(window[0])
+
+    def priced_forward(self, window) -> None:
+        """``COMPASS_STORE_NOTE_AT_PRICE=1``: the head stage's forward, priced:
+        its launch and device run join its stage's timeline now
+        (`stage_stream.price_hook`)."""
+        if window is not None and getattr(self, "_stage", None) is not None:
+            self._note_late(window)
+            self._timelines[0].add(*window)
+
+    def _note_late(self, window) -> None:
+        """Count a forward heard of after a step past its launch start was decided."""
+        decided = self.__dict__.get("_decided")
+        if decided is not None and window[0] < decided:
+            self.counts["late_notes"] += 1
 
     def _stream_backlog(self, k: int, t: float) -> float:
         """The seconds rank `k`'s window enqueued at `t` waits on its stage's
@@ -930,10 +952,21 @@ class StoreShell:
         self._per_stage = self._world // pp
         self._timelines = [stage_stream.StageTimeline() for _ in range(pp)]
         workers = [{"load": r.load_workers, "save": r.save_workers} for r in self._ranks]
+        # COMPASS_STORE_LAUNCHED_QUEUE=1: a copy waits for the work queued on its
+        # stream at its enqueue; on a pipeline the head must know a later stage's
+        # forward from its price (COMPASS_STORE_NOTE_AT_PRICE=1) for that.
+        launched = stage_stream.launched_queue()
+        if launched and pp > 1 and not stage_stream.note_at_price():
+            raise ValueError(
+                f"{stage_stream.LAUNCHED_ENV}=1 on {pp} pipeline stages needs "
+                f"{stage_stream.NOTE_ENV}=1: a later stage's forward in launch reaches "
+                "the head only when its call returns otherwise"
+            )
         self._stage = stage_stream.StreamCopies(
             workers,
             [self._timelines[k // self._per_stage] for k in range(self._world)],
             self._stage_terms["share"],
+            launched=launched,
         )
         self._stage_seq = itertools.count()
         self._stage_pending: dict = {}  # seq -> {stage: [(rank, kind, req)]}
@@ -1028,6 +1061,8 @@ class StoreShell:
                 )
             timeline = self._timelines[note.pp_rank]
             if note.window is not None:
+                if "late_notes" in self.counts:
+                    self._note_late(note.window)
                 timeline.add(*note.window)
                 if path is not None:
                     path.forward(note.pp_rank, note.window[0], note.window[1])
@@ -1040,6 +1075,8 @@ class StoreShell:
                 if not held:
                     self._stage_pending.pop(note.seq, None)
         self._stage.advance(now - stage_stream.NOTE_MARGIN_S)
+        if "late_notes" in self.counts:
+            self._decided = now - stage_stream.NOTE_MARGIN_S
         for timeline in self._timelines:
             timeline.forget_before(now - 600.0)
         for copy in self._stage.done():
