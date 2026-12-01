@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 from starlette.requests import Request
+from test_fe_decode_once import _scope
 from test_handoff_codec import _client, _hand_off, pristine  # noqa: F401  fixture
 from test_stream_events import TABLE
 
@@ -113,22 +114,8 @@ def _stream_held(seen, app) -> tuple[list, dict]:
                 held.update(kind=type(ids), same=list(ids) == IDS, tracked=len(tracked))
                 seen.release.set()
 
-        path = "/v1/chat/completions"
-        scope = {
-            "type": "http",
-            "asgi": {"version": "3.0"},
-            "http_version": "1.1",
-            "method": "POST",
-            "scheme": "http",
-            "path": path,
-            "raw_path": path.encode(),
-            "query_string": b"",
-            "root_path": "",
-            "headers": [(b"content-type", b"application/json"), (b"host", b"d")],
-            "client": ("127.0.0.1", 1),
-            "server": ("127.0.0.1", 80),
-            "state": {},
-        }
+        scope = _scope(BODY) | {"state": {}}
+        scope["headers"].append((b"host", b"d"))
         await asyncio.wait_for(app(scope, receive, send), 30)
         return sent
 

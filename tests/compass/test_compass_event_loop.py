@@ -1018,12 +1018,14 @@ def test_a_cancel_on_the_relay_hangs_its_request_up_at_its_arrival_never_the_soc
     ]
 
 
-def _relayed_to_decode(sends, bodies):
+def _relayed_to_decode(sends, bodies, serve=None):
     """frontend-D behind a router LP: the router stamps a relay send at each
-    LP time in `sends`; frontend-D's `HttpChannel` serves a request per send,
-    relay seq `k` with body ``bodies(k, arrival)``, to an app that records
-    the seq it reads and the loop time it is entered at. Returns those
-    records in entry order and the relay channel's lookahead."""
+    LP time in `sends`; frontend-D serves a request per send, relay seq `k`
+    with body ``bodies(k, arrival)``, with ``serve(body)``, by default through
+    its `HttpChannel` to an app that records the seq it reads and the loop
+    time it is entered at. Returns those records in entry order, or with
+    `serve` what each call returned in seq order, and the relay channel's
+    lookahead."""
     table = prefill_decode_table(
         admission_s=0.54e-3,
         ipc_s=0.001,
@@ -1073,16 +1075,14 @@ def _relayed_to_decode(sends, bodies):
     async def go():
         channel = HttpChannel(app, _stamp)
         scope = {"type": "http", "headers": []}
-        await asyncio.gather(
-            *(
-                channel(scope, wire(bodies(k, at + lookahead)), None)
-                for k, at in enumerate(sends)
-            )
+        each = serve or (lambda body: channel(scope, wire(body), None))
+        return await asyncio.gather(
+            *(each(bodies(k, at + lookahead)) for k, at in enumerate(sends))
         )
 
     guard.start()
     try:
-        loop.run_until_complete(go())
+        served = loop.run_until_complete(go())
         loop.run_forever()
     finally:
         guard.cancel()
@@ -1090,7 +1090,7 @@ def _relayed_to_decode(sends, bodies):
         clock.install(None)
         server.close()
     loop.close()
-    return entered, lookahead
+    return (entered if serve is None else served), lookahead
 
 
 def test_relays_in_flight_together_take_decode_s_loop_one_service_at_a_time():

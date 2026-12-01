@@ -6,7 +6,7 @@ it, through `HttpChannel` on a `CompassEventLoop`, with frontend-D's
 `LPRuntime` on a co-hosted clock authority and an ``http_stream`` term in its
 host entry: each event is charged that term and stamped on frontend-D's stream
 to the router, and a charge places no tokenizer station while none is open. A
-relayed request's stamp and service are read from one decode of its body.
+response looks the stream channel up once.
 """
 
 import json
@@ -18,7 +18,7 @@ import fastapi
 import pytest
 from starlette.responses import StreamingResponse
 
-from atom.compass import carriers, clock_transport
+from atom.compass import clock_transport
 from atom.compass import run as compass_run
 from atom.compass.carriers import sse_stamp
 from atom.compass.clock import NER, ClockAuthority, LpId, prefill_decode_table
@@ -26,7 +26,6 @@ from atom.entrypoints.openai import api_server
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import CompassEventLoop, HttpChannel, SimExecutor
-from tests.compass.test_compass_event_loop import _relayed_to_decode
 
 PER_EVENT = 1e-3
 STREAM = "frontend-D->router:stream"
@@ -164,8 +163,16 @@ def test_each_event_behind_atoms_middleware_is_charged_then_stamped_placing_noth
     frontend_d, monkeypatch
 ):
     """Each event but ``[DONE]`` is charged the term before its stamp, on the
-    stream to the router, in a 2-event stream and a 40-event one. With no
-    tokenizer job open, a charge places nothing."""
+    stream to the router, in a 2-event stream and a 40-event one, a frame a
+    body message, which looks the channel up once. With no tokenizer job open,
+    a charge places nothing."""
+    lookups, channel_of = [], clock.channel_of
+
+    def counted(rt, kind):
+        lookups.append(kind)
+        return channel_of(rt, kind)
+
+    monkeypatch.setattr(clock, "channel_of", counted)
     streams = [
         [f"data: {k}\n\n" for k in range(n)] + ["data: [DONE]\n\n"] for n in (2, 40)
     ]
@@ -182,37 +189,4 @@ def test_each_event_behind_atoms_middleware_is_charged_then_stamped_placing_noth
             [got["start"] + c + lookahead for c in charged]
         )
         assert got["placed"] == []
-
-
-def test_a_relayed_request_s_stamp_and_service_are_read_from_one_decode(monkeypatch):
-    """Relays 0-2 arrive at one instant, serving 4, 2 and no ms, relay 3 a
-    second later serving 3 ms; each enters the app after the services ahead
-    of it. frontend-D decodes each body once for its stamp and service, and
-    the app once more for the seq it records."""
-    service = {0: 4e-3, 1: 2e-3, 3: 3e-3}
-    decodes = []
-
-    class Counted:
-        def __init__(self, decoder):
-            self.decoder = decoder
-
-        def decode(self, body):
-            decodes.append(len(body))
-            return self.decoder.decode(body)
-
-    monkeypatch.setattr(carriers, "_STAMP", Counted(carriers._STAMP))
-    monkeypatch.setattr(carriers, "JSON_DECODER", Counted(carriers.JSON_DECODER))
-
-    def bodies(k, arrival):
-        params = {"compass": f"a:{arrival!r};s:{k}", "prompt_token_ids": [7] * 1000}
-        if k in service:
-            params[carriers.RELAY_SERVICE] = service[k]
-        return json.dumps({"kv_transfer_params": params}).encode()
-
-    entered, lookahead = _relayed_to_decode([0.0, 0.0, 0.0, 1.0], bodies)
-    t0, t1 = lookahead, 1.0 + lookahead
-    assert [k for k, _ in entered] == [2, 1, 0, 3]
-    assert [t for _, t in entered] == pytest.approx(
-        [t0, t0 + 2e-3, t0 + 2e-3 + 4e-3, t1 + 3e-3]
-    )
-    assert len(decodes) == 2 * len(entered)
+    assert lookups == ["stream"] * len(streams)
