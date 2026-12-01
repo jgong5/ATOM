@@ -19,8 +19,9 @@ Each OUT_DIR holds one run of one run file, each under its own
 - with `records`, an engine LP's name to the parity record its run wrote
   (`atom.compass.parity`): the LP's TAR rows are `expected_timeline`'s.
 - above pipeline width one, the order of the stages' forwards and sends: a
-  stage starts a forward no earlier than its input is released to it, and
-  sends on no earlier than that forward starts and its previous send is done
+  stage starts a forward no earlier than its input is released to it, a
+  middle stage no earlier than its own earlier send settles, and each sends
+  on no earlier than that forward starts and its previous send is done
   (`pipeline_timeline`, which recomputes no time);
 - with `records` naming a pipeline's engine and `pipeline`, its model's layer
   count and send parts: each stage's TAR rows and the pipeline's releases are
@@ -221,7 +222,11 @@ def pipeline_timeline(table: str) -> list[str]:
     after takes its batch n on ``meta#pp<k>`` and then receives its
     ``pp_data`` n, so it starts its forward n where the later of the two is
     released, or, when that falls inside one of its TARs, at that TAR's end;
-    the forward's own waits for the metadata and the tensors come after.
+    the forward's own waits for the metadata and the tensors come after. A
+    middle stage, which both receives and sends, also waits on the host for
+    its own send to settle, the ``pp_ack`` the stage after returns for it:
+    send n-2 at forward n-1's call site, or send n-1 in an idle flush, so its
+    forward n may start at the later of its input's release and either ack's.
     """
     run, tars, arrived = _rows(table)
     channels = channel_table(run)
@@ -232,6 +237,13 @@ def pipeline_timeline(table: str) -> list[str]:
         pp = sum(lp.startswith(f"{engine}-pp") for lp in lps)
         failed += _pipeline_order(engine, pp, channels, tars, arrived)
     return failed
+
+
+def _begun(tars, t: float) -> tuple[float, bool]:
+    """`t`, or the end of the TAR of `tars` that `t` falls inside, and whether
+    a TAR begins there."""
+    t = next((b for a, b in tars if a < t < b and not math.isclose(a, t)), t)
+    return t, any(math.isclose(a, t) for a, _ in tars)
 
 
 def _pipeline_order(engine: str, pp: int, channels, tars, arrived) -> list[str]:
@@ -245,11 +257,12 @@ def _pipeline_order(engine: str, pp: int, channels, tars, arrived) -> list[str]:
         data = arrived[data_ch]
         ack = arrived[f"{engine}-pp{k + 1}->{engine}-pp{k}:pp_ack#dp0"]
         for n, start in sorted(starts.items()):
-            span = (
-                b for a, b in tars[lp] if a < start < b and not math.isclose(a, start)
-            )
-            start = next(span, start)
-            if not any(math.isclose(a, start) for a, _ in tars[lp]):
+            held = [start]
+            if 0 < k < pp - 1:
+                held = [max(start, ack.get(n - m, -math.inf)) for m in (2, 1)]
+            begun = [_begun(tars[lp], t) for t in held]
+            start, ok = next((b for b in begun if b[1]), begun[0])
+            if not ok:
                 failed.append(f"{lp} starts no forward {n} at {start}")
             elif k < pp - 1 and n not in data:
                 failed.append(f"{lp} never sent forward {n}'s output on {data_ch}")
