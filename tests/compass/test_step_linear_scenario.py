@@ -18,8 +18,7 @@ at a prompt's end, so a later turn prefills on the cached prefix up to the first
 one's anchor, as an agentic cell's next request does. The run is made twice,
 with different `PYTHONHASHSEED`, and `check_run` holds the two to the scenario
 checks; a step the law refused would make it a coverage report, which fails
-them. `08` D120's levels are the step stub's and the step roofline's, so the
-case carries no capability mark.
+them.
 
 `run.runner` holds the law to the engine at install: the flags the server
 starts with resolve to the law's engine config, under which its host laws load
@@ -299,7 +298,10 @@ def test_a_run_under_the_law_meets_every_scenario_check_with_no_refusal(runs):
     states none, is not refused for them; the first turn prefills with no
     cached token and each later one on a prefix in HBM, its first prefill
     row's context less its tokens. Every request body is inside the bytes the
-    law's HTTP intake was fitted on, where it states them."""
+    law's HTTP intake was fitted on, where it states them.
+
+    The case carries no capability mark: it tests a backend's run path, the
+    step linear law's, not a form."""
     run = runs[0]
     law = read_json(LAW)
     engine = run["engine"]
