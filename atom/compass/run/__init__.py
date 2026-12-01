@@ -4145,7 +4145,13 @@ def _summary(
 #: Counters of an ``offload`` hand-in that are levels, not counts: reported as
 #: they stand, never less an earlier client run's.
 OFFLOAD_LEVELS = frozenset(
-    {"held_chunks", "loads_pending", "saves_pending", "blocks_waiting_for_store"}
+    {
+        "held_chunks",
+        "held_images",
+        "loads_pending",
+        "saves_pending",
+        "blocks_waiting_for_store",
+    }
 )
 
 
