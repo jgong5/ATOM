@@ -540,11 +540,34 @@ _COMMIT = "atom.model_ops.attentions.deepseek_v41.speculative:_launch_commit_cur
 # its FP8 attention's pool and ring planes, as ATOM passes them (`_planes`)
 _PLANES = "attn_metadata_builder.cache.planes"
 _FP8_SLOTS = ("unified_kv", "unified_kv_scale"), ("kv", "kv_scale")
+# an FP8 prefill's window staging, as `planes.prefill_window` splits it
+# (`_staging`): the launch that stages each request's ring into it, and the
+# launches that write the step's own rows past the rings
+_STAGING = "step.prefill_window_staging"
+_STAGE = "atom.model_ops.attentions.deepseek_v41.planes:_launch_stage_window"
+_TAIL = (
+    "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window",
+    "atom.model_ops.attentions.deepseek_v41.planes:_launch_write_planes",
+)
 V41_NAMES = {
+    # its ring at a decode; at a prefill, its staging of the rings and its rows
     **{
-        ("aiter.mla_sparse_prefill_v41.default", slot): f"{_PLANES}.{at}.{i}"
+        ("aiter.mla_sparse_prefill_v41.default", slot): (
+            (f"{_PLANES}.{at}.{i}", f"{_STAGING}.kv.{i}")
+            if at == "ring"
+            else f"{_PLANES}.{at}.{i}"
+        )
         for at, slots in zip(("{ratio}", "ring"), _FP8_SLOTS)
         for i, slot in enumerate(slots)
+    },
+    **{
+        (_STAGE, slot): f"{_STAGING}.planes.{i}"
+        for i, slot in enumerate(("output", "output_scale"))
+    },
+    **{
+        (f, slot): f"{_STAGING}.tail.{i}"
+        for f in _TAIL
+        for i, slot in enumerate(("values", "scales"))
     },
     ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_prefix"): f"{_CACHE}.0",
     ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_extend"): f"{_CACHE}.1",
@@ -1401,6 +1424,7 @@ class Stub:
             raise PassRows(f"its passes run {rows} rows and its forward {running}")
         lives = {
             rows: _bound("step", step, set(), device)
+            | _staging(getattr(md, "cache", None), step)
             | live
             | ({} if count is None else {"scheduled_tokens_gpu": count})
             for rows, (step, count) in passes.items()
@@ -2680,8 +2704,12 @@ def _replayed(plan, context, item) -> dict[str, torch.Tensor]:
 
 def _pass_rows(op) -> int | None:
     """The rows a leaf runs: its positions', its batch ids', its row pointers'
-    (`kv_indptr_prefix`) less one, or its first activation's."""
+    (`kv_indptr_prefix`) less one, DeepSeek-V4.1's window staging's past each
+    request's ring (`_STAGE`), or its first activation's."""
     specs = dict(_specs(op["args"]))
+    if op["op"] == _STAGE:
+        requests = specs["cu_seqlens_q"]["shape"][0] - 1
+        return specs["output"]["shape"][0] - op["args"]["ring"] * requests
     for slot, end in (("positions", 0), ("batch_ids", 0), ("kv_indptr_prefix", 1)):
         if slot in specs:
             return specs[slot]["shape"][-1] - end
@@ -3235,6 +3263,33 @@ def _planes(cache) -> list:
     planes = {r: _split(cache.main_view(o), dim, scale) for o, r in owners}
     planes["ring"] = _split(cache.ring_view(len(cache.window_sources) - 1), dim)
     return [("planes", planes)]
+
+
+def _staging(cache, step) -> dict[str, torch.Tensor]:
+    """The pass `step`'s window staging on DeepSeek-V4.1's FP8 `cache`, as
+    `planes.prefill_window` splits it (`_STAGING`): each request's ring, then
+    the step's rows, on a data and a scale plane, as its staging launch
+    writes them (`planes`) and as the FP8 attention reads them (`kv`,
+    `fp8_attention._split`), and the rows past the rings, which the step's
+    window write fills (`tail`); nothing for another step or cache."""
+    source = getattr(step, "prefill_window_staging", None)
+    if source is None or not getattr(cache, "window_fp8", False):
+        return {}
+    from atom.model_ops.attentions.deepseek_v41.fp8_attention import _split
+    from atom.model_ops.attentions.deepseek_v41.planes import split_source
+
+    dim, rows = cache.geometry.head_dim, cache.geometry.ring_slots
+    rows *= step.cu_seqlens_q.numel() - 1
+    size = (rows + step.running_tokens) * (dim + dim // 32)
+    if source.numel() < size:
+        return {}
+    planes = split_source(source[:size], dim)
+    typed = _split(planes, dim)
+    return {
+        f"{_STAGING}.{at}.{i}": plane
+        for at, held in (("planes", planes), ("kv", typed))
+        for i, plane in enumerate(held)
+    } | {f"{_STAGING}.tail.{i}": plane[rows:] for i, plane in enumerate(typed)}
 
 
 def _cut_from(t, held) -> bool:

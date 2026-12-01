@@ -8,22 +8,31 @@ whose `request_*` fields are numpy arrays that no graph holds, and passes
 the fields its kernel reads to a launcher, which is the leaf (the ruling on
 #2446, extended by the ruling on #4125). Compass off, `_stage_window`
 launches with the arguments it launched with before; `compass trace ops`
-traces TP4's prefill at gfx950 and gfx1250, each layer's staging one leaf.
+traces TP4's prefill at gfx950 and gfx1250, each layer's staging one leaf;
+and `compass measure ops`, rehearsed off the card (`v41_ops_rehearsal.py`),
+binds the staging's planes by name, where `prefill_window` splits them, to
+that leaf, to the attention, and to the launches that write the step's own
+rows past the rings.
 """
 
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
+from test_bench_ops_v41_rehearsal import HARNESS, _run
 from test_capture_ir import _ops
 from test_capture_packed_window import _geometry, _host_step, _OnDevice, _same
 from test_capture_v41_flash import TEXT, traced
+from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
 from atom.compass.artifacts import ArtifactStore, Kind, Topology
+from atom.compass.bench import ops
 from atom.compass.capture import driverless
 
 ARGS = "--prefill 512 1 -- --kv_cache_dtype fp8"
@@ -32,6 +41,19 @@ PLANES = "atom.model_ops.attentions.deepseek_v41.planes"
 #: The function that took the step, and its launcher.
 PREFILL_WINDOW, STAGE = f"{PLANES}:prefill_window", f"{PLANES}:_launch_stage_window"
 FP8 = "aiter.mla_sparse_prefill_v41.default"
+#: Each leaf that takes the staging's data and scale planes, by those slots
+#: and the part of the staging they are: the planes whole, raw as the staging
+#: launch writes them or typed as the attention reads them, or the step's own
+#: rows past the rings, which RoPE and the window write fill.
+STAGED = {
+    STAGE: (("output", "output_scale"), "planes"),
+    FP8: (("kv", "kv_scale"), "kv"),
+    "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window": (
+        ("values", "scales"),
+        "tail",
+    ),
+    f"{PLANES}:_launch_write_planes": (("values", "scales"), "tail"),
+}
 
 
 def _own_process(request):
@@ -160,3 +182,51 @@ def test_each_layer_s_window_staging_is_a_leaf_holding_no_step(arch, traces):
             assert [args[s]["shape"] for s in ("output", "output_scale")] == [
                 attend["args"][s]["shape"] for s in ("kv", "kv_scale")
             ]
+
+
+@pytest.fixture(scope="module")
+def rehearsed(traces, model_dir):  # noqa: F811
+    """`measure ops` rehearsed off the card on each arch's traced prefill, at
+    once: by arch, its record of each leaf (`v41_ops_rehearsal.py`)."""
+    jobs = {}
+    for arch, (done, root) in traces.items():
+        assert done.returncode == 0, done.stderr[-4000:]
+        for name in ("tokenizer.json", "tokenizer_config.json"):
+            shutil.copy(model_dir / name, root / "model" / name)
+        atom = ["--model", root / "model", "-tp", "4", "--enforce-eager"]
+        atom += ["--level", "0", *ARGS.split()[4:]]
+        jobs[arch] = (HARNESS, root / "rehearsal.json", "--arch", arch)
+        jobs[arch] += (*ARGS.split()[:3], "--llc-mib", "512")
+        jobs[arch] += ("--store", root / "store", "--", *atom)
+    with ThreadPoolExecutor(len(jobs)) as pool:
+        return dict(zip(jobs, pool.map(lambda job: _run(*job), jobs.values())))
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+def test_measure_ops_binds_the_staging_planes_where_prefill_window_splits_them(
+    arch, rehearsed
+):
+    """Each slot that takes the staging binds the plane of the step's own
+    staging that ATOM passes it, by name: the scales `rows * dim` bytes on,
+    and the step's own rows past its one request's ring. Before, the staging
+    launch's scales bound the staging's start and the attention refused."""
+    ring, dim, checked = TEXT["sliding_window"], TEXT["head_dim"], set()
+    for r in rehearsed[arch]:
+        slots, part = STAGED.get(r["op"], ((), None))
+        specs = dict(ops._specs(json.loads(r["leaf"])["args"]))
+        if not slots or specs.get(slots[0], {}).get("role") != "metadata":
+            continue  # a decode's ring, or a RoPE of queries alone
+        shape = specs[slots[0]]["shape"]
+        rows = shape[0] if part != "tail" else ring + shape[-2]
+        past = ring * dim if part == "tail" else 0
+        offsets = past, rows * dim + past // 32
+        for i, (slot, offset) in enumerate(zip(slots, offsets)):
+            why = r["op"], slot, r["bound"], r["why"]
+            assert r["bound"][slot] == f"step.prefill_window_staging.{part}.{i}", why
+            name, _, at = r["identity"][slot].rpartition("+")
+            assert name.endswith(".prefill_window_staging") and int(at) == offset, why
+        if r["op"] == FP8:
+            assert r["verdict"] == "reaches launch", r["why"]
+        checked.add(r["op"])
+
+    assert checked == set(STAGED)
