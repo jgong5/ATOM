@@ -486,3 +486,90 @@ def test_quiet_stages_leave_every_lps_grants_and_the_timeline_as_they_are(monkey
                 answered += on_ca.requests_served[lp]
     # The stages answered most of their idle polls themselves.
     assert answered < asked / 2, (answered, asked)
+
+
+# --- a long idle tail: every report fits a frame, and the grants are as without the cap ---
+
+
+class _Wired:
+    """An LP's connection to an in-process authority through the wire's frames:
+    each request is encoded, its size kept, decoded, served, and its grant to
+    this LP encoded and decoded back."""
+
+    def __init__(self, ca, lp):
+        self.ca, self.lp, self.sizes, self.steps, self.reply = ca, lp, [], [], None
+
+    def send(self, msg):
+        frame = wire.encode(msg)
+        self.sizes.append(len(frame) + 4)  # the stream's length header
+        kind, t, log, t_daemon, *rest = wire.decode(frame)
+        self.steps.append(len(rest[0]) if rest else 0)
+        for i, g, released, *_ in self.ca.on_request(self.lp, kind, t, log, t_daemon, None, *rest):
+            if i == self.lp:
+                _, G, back = wire.decode(wire.encode(("GRANT", g, released)))
+                self.reply = (G, back)
+
+    def recv(self):
+        reply, self.reply = self.reply, None
+        return reply
+
+
+def _idle_tail(monkeypatch, quiet, cap, until=25.0):
+    """The head and stage 2 wait in TAR(30), the frontend idles; stage 1, an
+    LPRuntime on the wire, polls a daemon 1 ms ahead until `until`. Returns its
+    grants, the connection and the authority."""
+    from atom.utils.clock import LPRuntime
+
+    monkeypatch.setenv("COMPASS_PP_QUIET", "1" if quiet else "0")
+    monkeypatch.setattr(LPRuntime, "QUIET_STEPS", cap)
+    ca = ClockAuthority(_table(), timeline=TimelineLog(), ceilings=True)
+    ca.on_request(FE, NER, INF, [])
+    ca.on_request(P0, TAR, 30.0, [])
+    ca.on_request(P2, TAR, 30.0, [])
+    conn = _Wired(ca, P1)
+    rt = LPRuntime(P1, _table(), conn)
+    rt.start_run()
+    rt.quiet_ok = quiet
+    if quiet:
+        rt.floor_fn = lambda: INF if rt.horizon is not None else None
+    seen = []
+    while rt.now < until:
+        seen.append(rt.next_event(INF, rt.now + 0.001))
+    # One call that asks, as the stage's next one past its ceiling would: it
+    # reports every step taken since the last.
+    rt.ask_next_event(INF, rt.now + 0.001, rt.asks_ahead)
+    seen.append(rt.take_grant())
+    return seen, conn, ca
+
+
+def test_a_long_idle_tail_reports_in_frames_the_stream_takes_with_the_grants_of_no_cap(monkeypatch):
+    from atom.compass.clock_transport.stream import LARGEST_FRAME
+    from atom.utils.clock import LPRuntime
+
+    cap = LPRuntime.QUIET_STEPS
+    off, off_conn, off_ca = _idle_tail(monkeypatch, False, cap)
+    on, on_conn, on_ca = _idle_tail(monkeypatch, True, cap)
+    small, small_conn, small_ca = _idle_tail(monkeypatch, True, 7)
+    free, free_conn, free_ca = _idle_tail(monkeypatch, True, 10**9)
+    assert len(off) > 24000
+    # The cap is hit, every report frame fits the stream, and each carries
+    # at most the cap's steps.
+    assert cap == 4096 and max(on_conn.steps) == cap and max(small_conn.steps) == 7
+    assert max(on_conn.sizes) <= LARGEST_FRAME and max(small_conn.sizes) <= LARGEST_FRAME
+    # Stage 1's every grant, as it and the authority see them, is as without
+    # the switch and as with no cap. (Under the switch the head and stage 2,
+    # no longer held by stage 1's idle wakes, are granted their TAR(30) already.)
+    p1 = [str(r) for r in off_ca.timeline.records() if r.lp == P1]
+    for got, ca in ((on, on_ca), (small, small_ca), (free, free_ca)):
+        assert got == off
+        assert ca.grants["engine-pp1"] == off_ca.grants["engine-pp1"]
+        assert [str(r) for r in ca.timeline.records() if r.lp == P1] == p1
+        assert [(str(r.lp), r.time_to) for r in ca.timeline.records() if r.lp != P1] in (
+            [], [("engine-pp0", 30.0), ("engine-pp2", 30.0)]
+        )
+    assert len(on_conn.sizes) < len(off_conn.sizes) / 100
+    # With no cap the tail goes in one report, a frame a step bigger each step:
+    # at this rate the ~217k steps of M3.1's CAL c64 idle tail (#3720, the
+    # run this cap answers) are past what the stream takes.
+    per_step = (max(free_conn.sizes) - 200) / max(free_conn.steps)
+    assert max(free_conn.steps) > 20000 and per_step * 217_000 > LARGEST_FRAME

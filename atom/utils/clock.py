@@ -163,6 +163,13 @@ class _Wakeup(threading.Event):
 
 
 class LPRuntime:
+    #: A `quiet_ok` owner's own NER steps past its ceiling between two calls,
+    #: at most: the call that reports them is one frame, which the clock's
+    #: stream takes up to `atom.compass.clock_transport.stream.LARGEST_FRAME`
+    #: (about 50 bytes a step); past them it asks, as the authority's own
+    #: grant is the step's.
+    QUIET_STEPS = 4096
+
     class RunEnded(RuntimeError):
         """A clock call after the ``+inf`` grant that ended the run, or, on an
         owner that `unwinds`, the TAR that grant answered: the run is over, so
@@ -437,10 +444,15 @@ class LPRuntime:
         if self.now <= own < self.ceiling and (t < math.inf or self.ahead):
             self._own_step("NER", t, own)
             return own
-        if self.quiet_ok and self.horizon is not None and self.member is None:
+        if (
+            self.quiet_ok
+            and self.horizon is not None
+            and self.member is None
+            and len(self.steps) < self.QUIET_STEPS
+        ):
             # Past the cycle term only while no send since the call can
             # provoke an earlier reaction; a daemon deadline at or below the
-            # horizon the grant carried.
+            # horizon the grant carried; at most `QUIET_STEPS` steps a call.
             reach = max(self.ceiling, min(self.wide, self.sent_reach))
             if self.now <= own < reach and (
                 t < math.inf or self.ahead or own <= self.horizon
