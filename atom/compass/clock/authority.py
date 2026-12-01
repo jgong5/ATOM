@@ -168,6 +168,22 @@ def downstream_stage(name: str) -> bool:
     return bool(sep) and head.startswith("engine") and k.isdigit() and int(k) >= 1
 
 
+def quiet_stages(ids) -> dict:
+    """The LPs among `ids` that `PP_QUIET` makes quiet, as a dict with None
+    values: with the switch set, each downstream stage whose pipeline's head
+    (``<engine>-pp0``) is among `ids` too. A run with no pipelined deployment
+    has none, so there the switch is a no-op: every LP's channels, grants and
+    replays are as with it unset."""
+    if not pp_quiet_on():
+        return {}
+    names = dict.fromkeys(i.name for i in ids)
+    return dict.fromkeys(
+        i
+        for i in ids
+        if downstream_stage(i.name) and f"{i.name.rpartition('-pp')[0]}-pp0" in names
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class LpRow:
     """One LP as the authority sees it."""
@@ -317,10 +333,9 @@ class ClockAuthority:
         }
         # Under `PP_QUIET`: the downstream stages, whose floor (a quiet one,
         # ``+inf``) covers every channel out and is voided by any message in;
-        # dicts with None values, read for membership as the sets above.
-        self._quiet = dict.fromkeys(
-            i for i in self._ids if pp_quiet_on() and downstream_stage(i.name)
-        )
+        # dicts with None values, read for membership as the sets above. None
+        # on a run with no pipeline (`quiet_stages`): there the switch is a no-op.
+        self._quiet = quiet_stages(self._ids)
         for i in self._quiet:
             self._covered[i] = dict.fromkeys(c.name for c in channels.channels_from(i))
             self._triggers[i] = dict.fromkeys(c.name for c in channels.channels_into(i))

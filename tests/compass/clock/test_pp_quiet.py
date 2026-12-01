@@ -573,3 +573,111 @@ def test_a_long_idle_tail_reports_in_frames_the_stream_takes_with_the_grants_of_
     # run this cap answers) are past what the stream takes.
     per_step = (max(free_conn.sizes) - 200) / max(free_conn.steps)
     assert max(free_conn.steps) > 20000 and per_step * 217_000 > LARGEST_FRAME
+
+
+# --- no pipeline, no quiet stage: the switch is a no-op ----------------------
+
+
+def test_only_a_pipelines_stages_past_its_head_are_quiet(monkeypatch):
+    from atom.compass.clock import prefill_decode_table, single_engine_table
+    from atom.compass.clock.authority import quiet_stages
+
+    monkeypatch.setenv("COMPASS_PP_QUIET", "1")
+    assert sorted(str(i) for i in quiet_stages(_table().registry.ids())) == ["engine-pp1", "engine-pp2"]
+    flat = prefill_decode_table(
+        admission_s=5.4e-4, ipc_s=1e-4, stream_s=2e-3, router_s=5e-4, kv_write_req_s=3e-4
+    )
+    single = single_engine_table(admission_s=5.4e-4, ipc_s=1e-3, stream_s=2e-3)
+    assert quiet_stages(flat.registry.ids()) == {} and quiet_stages(single.registry.ids()) == {}
+    # A stage's name without its pipeline's head is no pipeline.
+    orphan = (LpId("engine-pp1"), LpId("frontend"))
+    assert quiet_stages(orphan) == {}
+    monkeypatch.setenv("COMPASS_PP_QUIET", "0")
+    assert quiet_stages(_table().registry.ids()) == {}
+
+
+def test_on_a_run_with_no_pipeline_the_switch_changes_no_channel_grant_or_horizon(monkeypatch):
+    from atom.compass.clock import prefill_decode_table
+
+    def built(on):
+        monkeypatch.setenv("COMPASS_PP_QUIET", "1" if on else "0")
+        table = prefill_decode_table(
+            admission_s=5.4e-4, ipc_s=1e-4, stream_s=2e-3, router_s=5e-4, kv_write_req_s=3e-4
+        )
+        ca = ClockAuthority(table, timeline=TimelineLog(), ceilings=True)
+        ids = {str(i): i for i in table.registry.ids()}
+        replies = ca.on_request(ids["traffic"], TAR, 1.0, [])
+        for name in sorted(ids):  # every other LP idles; the engines ask a daemon
+            if name != "traffic":
+                daemon = 0.5 if name.startswith("engine") else INF
+                floor = INF if name == "engine-P" else None
+                replies += ca.on_request(ids[name], NER, INF, [], daemon, floor=floor)
+        return ca, replies
+
+    off, r_off = built(False)
+    on, r_on = built(True)
+    assert r_off and not on._quiet
+    assert on._covered == off._covered and on._triggers == off._triggers
+    assert [(str(i), g, dict(r), r.ceiling, r.wide) for i, g, r in r_on] == [
+        (str(i), g, dict(r), r.ceiling, r.wide) for i, g, r in r_off
+    ]
+    assert all(getattr(r, "horizon", None) is None for _, _, r in r_on)
+
+
+@pytest.mark.parametrize("name", ["single-deployment", "prefill-decode-1p1d"])
+def test_a_synthetic_non_pipeline_deployment_runs_the_same_with_the_switch(monkeypatch, name):
+    import dataclasses
+
+    from .harness import SyntheticRun
+    from .participants import DESIGN_WORKLOAD
+
+    brief = dataclasses.replace(DESIGN_WORKLOAD, requests=8, decode_steps=3)
+    out = {}
+    for on in ("0", "1"):
+        monkeypatch.setenv("COMPASS_PP_QUIET", on)
+        run = SyntheticRun(name, brief)
+        report = run.run()
+        assert not run.clock._quiet
+        out[on] = (report, run.reply_log, dict(run.clock.grants), run.submitted)
+    assert out["1"] == out["0"]
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_on_generated_non_pipeline_deployments_the_switch_leaves_every_grant(monkeypatch, seed):
+    from .test_grant_rule import PICKS as GR_PICKS
+    from .test_grant_rule import _by_lp, _drive_below_ceilings
+
+    for pick in GR_PICKS.values():
+        monkeypatch.setenv("COMPASS_PP_QUIET", "0")
+        off, off_ca, off_ahead = _drive_below_ceilings(seed, pick, True)
+        monkeypatch.setenv("COMPASS_PP_QUIET", "1")
+        on, on_ca, on_ahead = _drive_below_ceilings(seed, pick, True)
+        assert not on_ca._quiet
+        assert on == off and on_ca.grants == off_ca.grants and off_ahead == on_ahead
+        assert _by_lp(on_ca) == _by_lp(off_ca)
+        assert on_ca.requests_served == off_ca.requests_served
+
+
+@pytest.mark.parametrize("rank, size, quiet", [(0, 1, False), (0, 4, False), (1, 4, True), (3, 4, True)])
+def test_a_stage_loop_is_made_quiet_only_past_a_pipelines_head(monkeypatch, rank, size, quiet):
+    from types import SimpleNamespace
+
+    from atom.utils import clock
+
+    monkeypatch.setenv("COMPASS_PP_QUIET", "1")
+    monkeypatch.setattr(pp_send, "carrier_models", lambda spec: {})
+    monkeypatch.setattr(pp_send, "gloo_wake", lambda spec: (0.0, 1.0))
+    rt = SimpleNamespace(
+        me=LpId(f"engine-P-pp{rank}"), holds_work=None, floor_fn=None, quiet_ok=False,
+        horizon=None, calls=0, in_run=False,
+    )
+    monkeypatch.setattr(clock, "_installed", rt)
+    recv = lambda timeout_ms=None: None  # noqa: E731
+    engine = SimpleNamespace(
+        runner_mgr=SimpleNamespace(call_func=lambda *a, **k: None),
+        pp_rank=rank, pp_size=size, pp_transport=SimpleNamespace(recv_metadata=recv),
+        has_pending_kv_work=lambda: False,
+    )
+    pp_send.install(engine, spec=None)
+    assert rt.quiet_ok is quiet and (rt.floor_fn is not None) is quiet
+    assert (engine.pp_transport.recv_metadata is recv) is (rank == 0)

@@ -506,7 +506,9 @@ def install(engine, spec) -> None:
     transport = getattr(engine, "pp_transport", None)
     if engine.pp_rank > 0 and transport is not None:
         recv = _looks_again(rt, transport.recv_metadata)
-        if pp_quiet_on():
+        # A stage past the head of a pipeline only: on any other engine the
+        # switch is a no-op (no floor, no own NER past the ceiling).
+        if pp_quiet_on() and engine.pp_size > 1:
             recv = _quiet_polls(rt, recv)
         transport.recv_metadata = recv
 
