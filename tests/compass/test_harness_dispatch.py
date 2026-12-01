@@ -105,3 +105,69 @@ def test_with_dispatch_each_send_arrives_after_its_build_past_the_lookahead():
     # credit order = rank order (no seed): k1 (conversation a) on worker 0, k2 (b) on worker 1
     assert [(s[0], round(s[1], 6)) for s in sent] == [(("k1",), 5.51), (("k2",), 5.531)]
     assert lp._arrivals == {("k1",): pytest.approx(5.51), ("k2",): pytest.approx(5.531)}
+
+
+# ---- router_s is charged once: the HTTP lookahead, with the ingress and the dispatch on top (#3720 item 56) ----
+
+ROUTER_S, ADMISSION_S = 0.0015, 2.0**-14
+ING = {"fixed_s": 0.0, "per_byte_s": 3.5e-9, "workers": 64, "router_per_byte_s": 0.0}
+
+
+def _pd_lp(with_ingress):
+    from atom.compass.clock.channels import prefill_decode_table
+    from atom.compass.ingress import Ingress
+
+    table = prefill_decode_table(admission_s=ADMISSION_S, ipc_s=1e-4, stream_s=1e-4, router_s=ROUTER_S, kv_write_req_s=1e-4)
+    lp, sent = _lp(True)
+    lp.http = "traffic->frontend-P:http"
+    lp.rt = SimpleNamespace(now=5.0, table=table)
+    lp.ingress = Ingress(ING, table.lookahead(lp.http)) if with_ingress else None
+    return lp, sent, table
+
+
+def test_the_http_lookahead_is_admission_plus_router_s_once():
+    _, _, table = _pd_lp(False)
+    assert table.lookahead("traffic->frontend-P:http") == pytest.approx(ADMISSION_S + ROUTER_S)
+
+
+def test_behind_the_ingress_a_dispatched_request_takes_router_s_once():
+    # one cold 1 MB request: build 10 ms (TERMS), then the HTTP lookahead (admission + router_s, once), then the
+    # ingress's per-byte store-and-forward (fixed 0: the lookahead holds the hop's fixed part); the client's record
+    # starts at the ingress, past the lookahead
+    lp, sent, _ = _pd_lp(True)
+    lp._unstamped = [(("p", "a", 0), ("k1",))]
+    lp._bodies = {("k1",): 1_000_000}
+    lp._stamp_sends()
+    (key, arrival, seq, *more) = sent[0]
+    named = dict(zip(more[::2], more[1::2]))
+    build, hop = 0.010, ADMISSION_S + ROUTER_S
+    assert arrival == pytest.approx(5.0 + build + hop + 3.5e-9 * 1_000_000, abs=1e-12)
+    assert named["start"] == pytest.approx(5.0 + build + hop, abs=1e-12)
+    assert arrival - named["start"] == pytest.approx(0.0035, abs=1e-12)  # no second router_s, no fixed part
+
+
+def test_without_the_ingress_a_dispatched_request_arrives_past_the_lookahead_once():
+    lp, sent, _ = _pd_lp(False)
+    lp._unstamped = [(("p", "a", 0), ("k1",))]
+    lp._bodies = {("k1",): 1_000_000}
+    lp._stamp_sends()
+    assert sent[0][1] == pytest.approx(5.0 + 0.010 + ADMISSION_S + ROUTER_S, abs=1e-12)
+
+
+def test_state_ingress_adds_the_term_and_nothing_else(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "scripts/compass/state_ingress.py"
+    spec = importlib.util.spec_from_file_location("state_ingress", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    params, report = {"hops": {"router_s": ROUTER_S}, "admit": [0.0, 0.0, 0.0]}, {"hops": {}}
+    p2, r2 = mod.with_ingress(params, report, {"ingress": {**ING, "bytes": [1, 2]}, "report": {"rows": 3}}, "f.json")
+    assert p2 == {**params, "ingress": {**ING, "bytes": [1, 2]}} and params == {"hops": {"router_s": ROUTER_S}, "admit": [0.0, 0.0, 0.0]}
+    assert r2["stated_ingress"] == {"file": "f.json", "ingress": {**ING, "bytes": [1, 2]}, "report": {"rows": 3}}
+    with pytest.raises(ValueError):
+        mod.with_ingress(p2, report, {"ingress": ING}, "f.json")  # already states one
+    with pytest.raises(ValueError):
+        mod.with_ingress(params, report, {"ingress": {**ING, "workers": 0}}, "f.json")  # not a term
+
