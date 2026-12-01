@@ -1399,20 +1399,34 @@ def engram_tables_unread() -> None:
 
 
 def dcp_sparse_prefill_unwarmed() -> None:
-    """Make an MLA attention builder compile no DCP sparse prefill kernel as it
-    is built, for the life of the worker process.
+    """Make an MLA attention builder whose runner is a `NonAllocatingRunner`
+    compile no DCP sparse prefill kernel as it is built, for the life of the
+    worker process.
 
     A sparse MLA builder under decode context parallelism launches its "kv"
     transport's index kernel once at init (`_warm_dcp_sparse_prefill_kv`), so
     that the first live step does not compile it. No step here launches a
     kernel, so there is none to compile, and the launch has no device to run
-    on: a simulated GLM-5.3 decode at TP4 DCP4 lost every rank there. The
-    builder's module is loaded with the MLA backend, which ATOM resolves
-    before the model is built; where it is not loaded nothing is patched.
+    on: a simulated GLM-5.3 decode at TP4 DCP4 lost every rank there. Any
+    other builder, one with no runner included, still warms. The builder's
+    module is loaded with the MLA backend, which ATOM resolves before the
+    model is built; where it is not loaded nothing is patched. Installed
+    again, it wraps the warm-up once.
     """
     mla = sys.modules.get("atom.model_ops.attentions.aiter_mla")
-    if mla is not None:
-        mla.AiterMLAMetadataBuilder._warm_dcp_sparse_prefill_kv = lambda self: None
+    if mla is None:
+        return
+    warm = mla.AiterMLAMetadataBuilder._warm_dcp_sparse_prefill_kv
+    if getattr(warm, "skips_simulated", False):
+        return
+
+    @wraps(warm)
+    def warm_unless_simulated(self):
+        if not isinstance(getattr(self, "model_runner", None), NonAllocatingRunner):
+            warm(self)
+
+    warm_unless_simulated.skips_simulated = True
+    mla.AiterMLAMetadataBuilder._warm_dcp_sparse_prefill_kv = warm_unless_simulated
 
 
 class UnbuiltModel(torch.nn.Module):

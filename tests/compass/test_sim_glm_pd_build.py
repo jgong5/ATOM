@@ -17,7 +17,7 @@ has, waits for its own sends to settle, which its pipeline check left out.
 import json
 import subprocess
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 import torch
@@ -50,12 +50,17 @@ def test_a_deployment_s_run_file_states_its_pipelined_prefill_s_width(tmp_path):
 #: which the MLA backend needs. The builder is the cells' decode: GLM-5.3's
 #: sparse MLA at DCP4 with the cells' fp8 KV and ATOM_MLA_PAGE_SIZE=1, under
 #: which it resolves ATOM's default sparse prefill transport, "auto", and warms
-#: the "kv" kernel.
+#: the "kv" kernel. Its warm-up is tried with no runner, then, once patched,
+#: with a simulated runner and with another runner.
 WARM = """
+from types import SimpleNamespace
 from atom.compass.drive.on_arch import declare
 declare("gfx950")
 import torch
-from atom.compass.runner.overrides import dcp_sparse_prefill_unwarmed
+from atom.compass.runner.overrides import (
+    NonAllocatingRunner,
+    dcp_sparse_prefill_unwarmed,
+)
 from atom.model_ops.attentions.aiter_mla import AiterMLAMetadataBuilder
 
 builder = AiterMLAMetadataBuilder.__new__(AiterMLAMetadataBuilder)
@@ -64,12 +69,19 @@ builder.num_attention_heads, builder.index_topk = 64, 2048
 builder.cp_kv_cache_interleave_size, builder.device = 1, torch.device("meta")
 builder._dcp_sparse_prefill_mode = builder._resolve_dcp_sparse_prefill_mode("fp8")
 print(builder._dcp_sparse_prefill_mode)
-try:
-    builder._warm_dcp_sparse_prefill_kv()
-except RuntimeError as refused:
-    print(refused)
+
+def warm():
+    try:
+        print(builder._warm_dcp_sparse_prefill_kv())
+    except RuntimeError as refused:
+        print(refused)
+
+warm()
 dcp_sparse_prefill_unwarmed()
-print(builder._warm_dcp_sparse_prefill_kv())
+builder.model_runner = NonAllocatingRunner.__new__(NonAllocatingRunner)
+warm()
+builder.model_runner = SimpleNamespace()
+warm()
 """
 
 
@@ -83,32 +95,40 @@ def test_a_simulated_dcp_decode_s_sparse_mla_builder_warms_no_kernel():
         check=False,
     )
     assert done.returncode == 0, done.stderr[-3000:]
-    assert done.stdout.splitlines()[-3:] == [
-        "auto",
-        "a device-free capture has no Triton driver: get_current_device",
-        "None",
-    ]
+    refused = "a device-free capture has no Triton driver: get_current_device"
+    assert done.stdout.splitlines()[-4:] == ["auto", refused, "None", refused]
 
 
-def test_a_simulated_runner_s_model_build_leaves_the_mla_builder_unwarmed(
+def test_a_simulated_runner_s_model_build_leaves_its_own_mla_builder_unwarmed(
     monkeypatch,
 ):
     """The runner's model build, before ATOM builds the attention builder,
-    is what makes its warm-up a no-op; the builder module here is a stand-in
-    whose warm-up launches, as the real one does on no device."""
+    is what makes its warm-up a no-op, for its own builder alone: another
+    runner's builder, or one with no runner as a test assembles, still warms,
+    in the same process. The builder module here is a stand-in whose warm-up
+    launches, as the real one does on no device."""
 
     class Builder:
+        def __init__(self, model_runner=None):
+            if model_runner is not None:
+                self.model_runner = model_runner
+
         def _warm_dcp_sparse_prefill_kv(self):
             raise RuntimeError("a device-free capture has no Triton driver")
 
     mla = ModuleType("atom.model_ops.attentions.aiter_mla")
     mla.AiterMLAMetadataBuilder = Builder
     monkeypatch.setitem(sys.modules, mla.__name__, mla)
-    runner = Runner()
+    runner, on_device = Runner(), Builder._warm_dcp_sparse_prefill_kv
 
-    runner._build_and_load_model(runner.config, SomeModel, None)
+    for _ in range(2):  # a second build wraps the warm-up no further
+        runner._build_and_load_model(runner.config, SomeModel, None)
 
-    assert Builder()._warm_dcp_sparse_prefill_kv() is None
+    assert Builder(runner)._warm_dcp_sparse_prefill_kv() is None
+    assert Builder._warm_dcp_sparse_prefill_kv.__wrapped__ is on_device
+    for other in (Builder(SimpleNamespace()), Builder()):
+        with pytest.raises(RuntimeError, match="no Triton driver"):
+            other._warm_dcp_sparse_prefill_kv()
 
 
 def _three_stages(middle: list, sent: list, settled: list) -> str:
