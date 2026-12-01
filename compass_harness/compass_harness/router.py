@@ -21,7 +21,6 @@ from compass_harness.controller import TrafficDone
 from compass_harness.scheduler import ClockPacedLoopScheduler
 from compass_harness.timesource import (
     DROP_IDLE_ENV,
-    ClockTimer,
     credits_completed,
     drop_idle_cap_timers,
     idle_drop_hold_s,
@@ -84,14 +83,12 @@ class CompassCreditRouter(StickyCreditRouter):
     def mark_credits_complete(self) -> None:
         super().mark_credits_complete()
         if os.environ.get(DROP_IDLE_ENV) == "1":
-            # Opt-in: aiperf's idle-cap timers go after the hold, so the run
-            # ends once every LP is idle (`drop_idle_cap_timers`).
+            # Opt-in: aiperf's idle-cap timers are cut off a hold from now, so
+            # the run ends once every LP is idle or at the cutoff, never later
+            # than without it (`drop_idle_cap_timers`).
             hold = idle_drop_hold_s()
             credits_completed()
-            if hold > 0.0:
-                ClockTimer(hold, drop_idle_cap_timers)
-            else:
-                drop_idle_cap_timers()
+            drop_idle_cap_timers(hold)
         self.traffic.finish()
 
     def _on_finish(self, done: asyncio.Future) -> None:
