@@ -14,9 +14,10 @@ What each group defends:
   builds the lead's table in every process alike; ``--decode-lead`` writes it,
   off by default, and it is part of the configuration.
 * **The decode frontend's relayed cancel.** It charges the least intake its LP
-  declares from ``relay`` to ``control``, and nothing without a lead; relayed
-  at the instant of the request it names, it is taken after that request,
-  and hangs it up, which aborts it to its engine, that least intake later.
+  declares from ``relay`` to ``control``, and nothing without a lead. A
+  cancel at the instant of the request it names is taken after that request
+  and hangs it up, which aborts it to its engine: a decode frontend's relayed
+  one that least intake later, a prefill frontend's, on ``http``, at once.
 * **The cancel's stamp.** It names its channel after its seq, which the
   router LP holds it on, and still parses to its arrival and seq.
 """
@@ -85,6 +86,8 @@ def test_the_least_output_step_is_the_prefill_law_s():
 
 def test_the_least_intake_is_the_decode_entry_s_lesser_of_fixed_and_idle():
     assert compass_run.least_intake(_run()) == 0.0018
+    idle_less = INTAKE_D | {"idle_s": 0.0012}
+    assert compass_run.least_intake(_run(host=[_host(4, idle_less)])) == 0.0012
     assert compass_run.least_intake(_run(host=_host(4, INTAKE_P))) == 0.00234
     # No entry states the decode width: the least of every entry's.
     assert (
@@ -150,16 +153,26 @@ def test_a_relayed_cancel_charges_the_least_intake_the_frontend_declares(lead):
     assert least == (pytest.approx(0.0018) if lead else 0.0)
 
 
+def _stamped(scope):
+    """A prefill frontend's request carrier, as tests write it:
+    ``x-test-stamp: <arrival> <seq>``."""
+    for name, value in scope["headers"]:
+        if name == b"x-test-stamp":
+            arrival, seq = value.split()
+            return float(arrival), int(seq)
+    return None
+
+
 @pytest.mark.parametrize("lead", [True, False], ids=["lead", "no-lead"])
-def test_a_relayed_cancel_is_taken_after_its_request_and_hangs_it_up_its_intake_on(
-    lead,
-):
-    """The router relays request 0 to frontend-D and, at the same instant, the
-    cancel naming it, relay seq 1; the cancel's handler starts first. Under a
-    decode lead the request is taken first, and the app serving it reads its
-    hang-up, on which ATOM's frontend sends its engine the abort on
-    ``control``, the decode side's least intake past the cancel's arrival;
-    without a lead, at the arrival."""
+@pytest.mark.parametrize("side", ["D", "P"])
+def test_a_cancel_is_taken_after_its_request_and_hangs_it_up_on_time(side, lead):
+    """The router hands frontend-<side> request 0 and, at the same instant, the
+    cancel naming it, seq 1; the cancel's handler starts first. The request is
+    taken first, and the app serving it reads its hang-up, on which ATOM's
+    frontend sends its engine the abort on ``control``. A decode frontend's
+    cancel comes on ``relay``, and under a decode lead hangs up the decode
+    side's least intake past its arrival; a prefill frontend's comes on
+    ``http``, and like any without a lead hangs up at its arrival."""
     table = prefill_decode_table(
         admission_s=2.0**-14,
         ipc_s=1e-5,
@@ -169,7 +182,8 @@ def test_a_relayed_cancel_is_taken_after_its_request_and_hangs_it_up_its_intake_
         router_in_s=1.03e-5,
         decode_lead=DecodeLead(STEP, INTAKE_D["fixed_s"]) if lead else None,
     )
-    relay, router, me = "router->frontend-D:relay", LpId("router"), LpId("frontend-D")
+    hop = {"D": "router->frontend-D:relay", "P": "router->frontend-P:http"}[side]
+    router, me = LpId("router"), LpId(f"frontend-{side}")
     endpoint = f"inproc:test-decode-lead-{uuid.uuid4().hex}"
     authority = ClockAuthority(table, ceilings=True, wide_ceilings=True)
     server = clock_transport.serve(authority, endpoint)
@@ -180,23 +194,33 @@ def test_a_relayed_cancel_is_taken_after_its_request_and_hangs_it_up_its_intake_
     rt.start_run()
     clock.install(rt)
 
-    def hop():
+    def router_lp():
         rt = LPRuntime(router, table, clock_transport.connect(router, endpoint))
         rt.start_run()
-        rt.stamp_send(relay)  # request 0
-        rt.stamp_send(relay)  # the cancel naming it, at the same instant
+        rt.stamp_send(hop)  # request 0
+        rt.stamp_send(hop)  # the cancel naming it, at the same instant
         rt.next_event(math.inf)
 
-    thread = threading.Thread(target=hop, name="router", daemon=True)
+    thread = threading.Thread(target=router_lp, name="router", daemon=True)
     thread.start()
-    arrival = table.lookahead(relay)
+    arrival = table.lookahead(hop)
     loop = CompassEventLoop()
     guard = threading.Timer(20, loop.call_soon_threadsafe, (loop.stop,))
     served, answered = [], []
-    request = json.dumps({"kv_transfer_params": {"compass": f"a:{arrival!r};s:0"}})
-    cancel = cancel_body(0)[:-1] + (
-        b', "kv_transfer_params": {"compass": "a:%r;s:1"}}' % arrival
-    )
+    if side == "D":  # each one's stamp in its body
+        request = json.dumps({"kv_transfer_params": {"compass": f"a:{arrival!r};s:0"}})
+        bodies = [
+            cancel_body(0)[:-1]
+            + b', "kv_transfer_params": {"compass": "a:%r;s:1"}}' % arrival,
+            request.encode(),
+        ]
+        scopes = [{"type": "http", "headers": []}] * 2
+    else:  # in its carrier
+        bodies = [cancel_body(0), b"{}"]
+        scopes = [
+            {"type": "http", "headers": [(b"x-test-stamp", b"%r %d" % (arrival, s))]}
+            for s in (1, 0)
+        ]
 
     async def app(scope, receive, send):
         served.append(("request", loop.time()))
@@ -215,11 +239,10 @@ def test_a_relayed_cancel_is_taken_after_its_request_and_hangs_it_up_its_intake_
         answered.append(message.get("status"))
 
     async def go():
-        channel = HttpChannel(app, None)
-        scope = {"type": "http", "headers": []}
+        channel = HttpChannel(app, _stamped)
         await asyncio.gather(
-            channel(scope, wire(cancel), answer),
-            channel(scope, wire(request.encode()), None),
+            channel(scopes[0], wire(bodies[0]), answer),
+            channel(scopes[1], wire(bodies[1]), None),
         )
 
     guard.start()
@@ -233,7 +256,7 @@ def test_a_relayed_cancel_is_taken_after_its_request_and_hangs_it_up_its_intake_
         server.close()
     loop.close()
     # Taken before the request, the cancel would find nothing to hang up.
-    hangup = arrival + (INTAKE_D["fixed_s"] if lead else 0.0)
+    hangup = arrival + (INTAKE_D["fixed_s"] if lead and side == "D" else 0.0)
     assert served == [("request", arrival), ("http.disconnect", pytest.approx(hangup))]
     assert answered == [204, None]
 

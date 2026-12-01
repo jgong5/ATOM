@@ -391,14 +391,16 @@ class TrafficLP:
         return self.jitter_median * math.exp(INTAKE_JITTER_SIGMA * _NORMAL.inv_cdf(u))
 
     def phase_deadline(self, phase, t: float | None) -> None:
-        """`phase`'s grace deadline is `t`, the first told of it standing, or
+        """`phase`'s grace deadline is `t`, the earliest told of it standing,
+        such as an accelerated warmup's handoff's below its sending wait's, or
         it ended (None). Under a decode lead traffic promises no cancel before
         the earliest of the running phases' deadlines, less
         `PROMISE_MARGIN_S`, keeping its promise while none runs."""
         if t is None:
             self._phase_deadlines.pop(id(phase), None)
         else:
-            self._phase_deadlines.setdefault(id(phase), t - PROMISE_MARGIN_S)
+            told = self._phase_deadlines.get(id(phase), math.inf)
+            self._phase_deadlines[id(phase)] = min(told, t - PROMISE_MARGIN_S)
         if self.cancel_ch is not None and self._phase_deadlines:
             self.rt.promise(self.cancel_ch, min(self._phase_deadlines.values()))
 

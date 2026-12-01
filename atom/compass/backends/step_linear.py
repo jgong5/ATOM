@@ -496,8 +496,6 @@ class StepLinearBackend(CostBackend):
         vector = self.law.prefill
         if vector is None or self.law.forward:
             return 0.0
-        if any(c < 0.0 for c in vector.coefficients):
-            return 0.0
         at_one = dict(zip(vector.features, vector.coefficients))
         return sum(at_one.get(f, 0.0) for f in ("step", "seqs", "out"))
 

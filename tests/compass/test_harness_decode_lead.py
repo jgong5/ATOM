@@ -6,14 +6,17 @@
 What each group defends:
 
 * **The promise.** Traffic promises no cancel before the earliest grace
-  deadline of the phases running, a little short of it; a phase's first
-  deadline stands; a phase that ends raises it to the others' or, with none
-  running, keeps it. Without a cancel channel it promises nothing.
+  deadline of the phases running, a little short of it; a phase's earliest
+  deadline stands, one told later included; a phase that ends raises it to
+  the others' or, with none running, keeps it. Without a cancel channel it
+  promises nothing.
 * **The phase runner.** A wait toward a deadline tells the traffic LP its
-  phase's grace deadline, the lifecycle's end with its grace.
+  phase's grace deadline, the lifecycle's end with its grace; the phase's end
+  withdraws it.
 * **The cancel.** It goes on the cancel channel, and its published stamp names
-  that channel for the worker to write; a lead's run file gives the traffic
-  LP the channel. Skips by name as ``test_harness_traffic_lp.py`` does.
+  that channel, which the worker writes into the cancel's own stamp; a lead's
+  run file gives the traffic LP the channel. Skips by name as
+  ``test_harness_traffic_lp.py`` does.
 """
 
 import asyncio
@@ -31,6 +34,7 @@ from test_harness_traffic_lp import (
     _missing,
     _run,
 )
+from test_harness_transport import SENDS, TOKENS, CancelHarness
 
 if _why := _missing():
     pytest.skip(
@@ -41,6 +45,7 @@ if _why := _missing():
 # isort: split
 import zmq
 import zmq.asyncio
+from aiperf.timing.phase.runner import PhaseRunner
 from compass_harness.scheduler import ClockPacedLoopScheduler
 from compass_harness.strategy import ClockPhaseRunner
 from compass_harness.traffic_lp import PROMISE_MARGIN_S, TrafficLP
@@ -48,6 +53,7 @@ from compass_harness.transport import addresses
 
 from atom.compass import clock_transport
 from atom.compass import run as compass_run
+from atom.compass.carriers import cancel_body
 from atom.compass.clock import ClockAuthority
 from atom.compass.run import ENV as RUN_ENV
 from compass_harness import ADDRESS_ENV, traffic_lp
@@ -82,7 +88,8 @@ def test_traffic_promises_no_cancel_before_its_running_phases_earliest_deadline(
         warmup, profiling = object(), object()
         steps = [
             (warmup, 10.0),
-            (warmup, 10.5),  # the phase's first deadline stands
+            (warmup, 10.5),  # a later one lowers nothing
+            (warmup, 9.5),  # told later, earlier: an accelerated handoff's
             (profiling, 8.0),
             (profiling, None),  # back to warmup's
             (warmup, None),  # none runs: kept
@@ -97,15 +104,16 @@ def test_traffic_promises_no_cancel_before_its_running_phases_earliest_deadline(
 
     seen = _run(main())
     if cancel is None:
-        assert seen == [None] * 5
+        assert seen == [None] * 6
         return
     short = PROMISE_MARGIN_S
     assert seen == [
         (CANCEL, 10.0 - short),
         (CANCEL, 10.0 - short),
+        (CANCEL, 9.5 - short),
         (CANCEL, 8.0 - short),
-        (CANCEL, 10.0 - short),
-        (CANCEL, 10.0 - short),
+        (CANCEL, 9.5 - short),
+        (CANCEL, 9.5 - short),
     ]
 
 
@@ -153,6 +161,19 @@ def test_a_deadline_wait_tells_the_traffic_lp_its_phase_s_grace_deadline(monkeyp
 
     assert asyncio.run(main()) is False
     assert clock.told == [(runner, 10.0)]
+
+
+def test_a_phase_s_end_withdraws_its_grace_deadline(monkeypatch):
+    clock = _Clock(3.0)
+    monkeypatch.setattr(ClockPacedLoopScheduler, "clock", clock)
+
+    async def ran(self, *args, **kwargs):
+        return "ran"
+
+    monkeypatch.setattr(PhaseRunner, "run", ran)
+    runner = object.__new__(ClockPhaseRunner)
+    assert asyncio.run(runner.run()) == "ran"
+    assert clock.told == [(runner, None)]
 
 
 def test_under_a_decode_lead_a_cancel_takes_its_channel_and_names_it(tmp_path):
@@ -227,3 +248,25 @@ def test_a_lead_s_run_file_gives_the_traffic_lp_its_cancel_channel(
     finally:
         server.close()
     assert got == ("traffic->router:http", CANCEL, "router->traffic:stream")
+
+
+def test_a_worker_writes_a_lead_s_cancel_with_its_channel_in_its_stamp(
+    tmp_path, monkeypatch
+):
+    """Under a decode lead the traffic LP publishes credit 0's cancel naming
+    its channel: the worker's stamp carries it after the seq, so the router LP
+    holds the cancel on that channel."""
+
+    async def run():
+        async with CancelHarness(tmp_path, monkeypatch) as h:
+            await h.stamp(0)
+            await h.send(0)
+            for _ in range(len(TOKENS[0]) + 1):
+                await h.pull.recv_pyobj()
+            await h.pub.send_pyobj((_key(0), 11.0, 3, "cancel", None, CANCEL))
+            written = await h.pull.recv_pyobj()
+        return written, h.cancels
+
+    written, cancels = _run(run())
+    assert written == (_key(0),)
+    assert cancels == [(f"compass=a:11.0;s:3;c:{CANCEL}", cancel_body(SENDS[0][1]))]

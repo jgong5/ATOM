@@ -1117,9 +1117,6 @@ class ClockAuthority:
             for name, msgs in released.items():
                 if msgs:
                     live[cls[name][1]] = None
-            asked = self._state[i] == NER
-            if asked and g >= min(self._target[i], self._daemon[i]):
-                self._woke[i] = True
         target = self._target[i]
         short = self._state[i] == TAR and g < target
         if self.timeline is not None:

@@ -20,7 +20,11 @@ What each group defends:
   registration; a promise binds only the sends logged after it; one on a
   channel that is not promising is refused; raising one is accepted, lowering
   one is refused where a clock or ceiling rests on the old one and accepted
-  elsewhere; a ``PROMISE`` gets no reply and may make others due.
+  elsewhere; a ``PROMISE`` gets no reply and may make others due; traffic's
+  promises end with its client run.
+* **A member parked.** A prefill engine whose rank stands parked in a joined
+  NER is no idle point: its finishes start at its N, not at a request plus
+  its least output step.
 * **The cycle.** A return on the LP's own promised channel starts at its
   promise; a first hop into a declaring LP in TAR counts the later of its
   static term and that LP's N plus its return, where #3968 would drop it.
@@ -39,8 +43,10 @@ from types import SimpleNamespace
 import pytest
 import zmq
 
+from atom.compass import run as compass_run
 from atom.compass.clock import (
     NER,
+    PARK,
     PROMISE,
     TAR,
     BackdatedEvent,
@@ -364,6 +370,42 @@ def test_a_refused_step_s_lower_finish_promise_is_refused_where_a_grant_rests_on
     else:
         assert ca.on_request(EP, TAR, 0.001, [], promises=pull) == []
         assert _term(ca, EP, ED) == pytest.approx(0.001 + FINISH_BACK)
+
+
+def test_a_client_run_s_end_takes_traffic_s_promise_with_it():
+    """Traffic promises no cancel before 5, then every LP idles: the client
+    run ends and traffic resigns, its promise with it, so the next client
+    starts from none."""
+    ca = ClockAuthority(
+        _table(), ceilings=True, wide_ceilings=True, client=TRAFFIC, client_runs=2
+    )
+    _idle(ca, TRAFFIC)
+    assert ca.on_request(TRAFFIC, PROMISE, 0.0, [], promises=[(CANCEL, 5.0)]) == []
+    replies = ca.on_request(TRAFFIC, NER, INF, [])
+    assert (TRAFFIC, INF) in [(lp, g) for lp, g, *_ in replies]  # it resigned
+    assert CANCEL not in ca._promise
+
+
+REQUEST1 = "frontend-P0->engine-P0:request#dp1"
+ED1 = LpId("engine-D1")
+
+
+def test_a_member_parked_in_a_joined_ner_keeps_its_engine_s_finishes_at_n():
+    """engine-P0's ranks are members: dp0 parks to dispatch a forward and dp1
+    idles in NER, a request to dp1 pending at 0.01; engine-D1, running, holds
+    engine-P0 from its grant. The joined NER is no idle point: dp0, released
+    at its grant, can finish then. engine-P0's term in engine-D0's LBTS is
+    that N plus a finish's relay, not the request plus the least output step,
+    so engine-D0 is not granted TAR(0.03), which engine-D1's term allows."""
+    table = _table()
+    members = {EP: compass_run._members(table, (2, 4))[EP]}
+    ca = ClockAuthority(table, members=members, ceilings=True, wide_ceilings=True)
+    _idle(ca, EP, ED, FP, ED1)
+    assert ca.on_request(EP, PARK, INF, [], member="dp0") == []
+    assert ca.on_request(FP, NER, INF, [(REQUEST1, 0, 0.01)]) == []
+    assert ca.on_request(EP, NER, INF, [], member="dp1") == []
+    assert _term(ca, EP, ED) == pytest.approx(0.01 + FINISH_BACK)
+    assert ca.on_request(ED, TAR, 0.03, []) == []
 
 
 # --- the cycle ----------------------------------------------------------------
