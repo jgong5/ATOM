@@ -453,8 +453,8 @@ def _generated_table(seed):
 
 def _request(table, lp, own, seed, provokes=None):
     """A legal LP's next request, a function of its own history only; with
-    `provokes`, each send but on a channel ``provokes(lp, own["cause"],
-    channel)`` allows."""
+    `provokes`, only the sends ``provokes(lp, own["cause"], channel)``
+    allows."""
     if own["k"] >= STEPS:
         # Some LPs keep a periodic housekeeping timer that sends nothing.
         period = (INF, 0.75, 1.5)[(seed + ord(lp.name[0])) % 3]
