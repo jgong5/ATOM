@@ -90,7 +90,7 @@ def _lp(dispatch_on):
 
 def test_without_dispatch_one_instants_sends_are_stamped_together():
     lp, sent = _lp(False)
-    lp._unstamped = [(("p", "b", 0), ("k2",)), (("p", "a", 0), ("k1",))]
+    lp._unstamped = [((1, "profiling", "b", 0, ""), ("k2",)), ((1, "profiling", "a", 0, ""), ("k1",))]
     lp._stamp_sends()
     assert [(s[0], s[1]) for s in sent] == [(("k1",), 5.5), (("k2",), 5.5)]
     assert lp._unsized() == []  # no body size is waited for
@@ -98,7 +98,7 @@ def test_without_dispatch_one_instants_sends_are_stamped_together():
 
 def test_with_dispatch_each_send_arrives_after_its_build_past_the_lookahead():
     lp, sent = _lp(True)
-    lp._unstamped = [(("p", "b", 0), ("k2",)), (("p", "a", 0), ("k1",))]
+    lp._unstamped = [((1, "profiling", "b", 0, ""), ("k2",)), ((1, "profiling", "a", 0, ""), ("k1",))]
     assert lp._unsized() == [("k2",), ("k1",)]  # the hold waits for both sizes
     lp._bodies = {("k1",): 1_000_000, ("k2",): 3_000_000}
     lp._stamp_sends()
@@ -135,7 +135,7 @@ def test_behind_the_ingress_a_dispatched_request_takes_router_s_once():
     # ingress's per-byte store-and-forward (fixed 0: the lookahead holds the hop's fixed part); the client's record
     # starts at the ingress, past the lookahead
     lp, sent, _ = _pd_lp(True)
-    lp._unstamped = [(("p", "a", 0), ("k1",))]
+    lp._unstamped = [((1, "profiling", "a", 0, ""), ("k1",))]
     lp._bodies = {("k1",): 1_000_000}
     lp._stamp_sends()
     (key, arrival, seq, *more) = sent[0]
@@ -148,7 +148,7 @@ def test_behind_the_ingress_a_dispatched_request_takes_router_s_once():
 
 def test_without_the_ingress_a_dispatched_request_arrives_past_the_lookahead_once():
     lp, sent, _ = _pd_lp(False)
-    lp._unstamped = [(("p", "a", 0), ("k1",))]
+    lp._unstamped = [((1, "profiling", "a", 0, ""), ("k1",))]
     lp._bodies = {("k1",): 1_000_000}
     lp._stamp_sends()
     assert sent[0][1] == pytest.approx(5.0 + 0.010 + ADMISSION_S + ROUTER_S, abs=1e-12)
@@ -170,4 +170,46 @@ def test_state_ingress_adds_the_term_and_nothing_else(tmp_path):
         mod.with_ingress(p2, report, {"ingress": ING}, "f.json")  # already states one
     with pytest.raises(ValueError):
         mod.with_ingress(params, report, {"ingress": {**ING, "workers": 0}}, "f.json")  # not a term
+
+
+# ---- the cold/warm key is send_rank's conversation (#3720 item 56: item 52 read the phase) ----
+
+
+def _rank(conv, turn=0, phase="warmup", index=0):
+    return (index, phase, conv, turn, "")
+
+
+def test_dispatch_keys_a_send_by_send_ranks_conversation():
+    from compass_harness.router import send_rank
+
+    credit = SimpleNamespace(phase_index=0, phase="warmup", conversation_id="conv-7", turn_index=2, cache_bust_marker=None)
+    assert dispatch.conversation_of(send_rank(credit)) == "conv-7"
+    for bad in [("p", "a", 0), "k1", ("a",)]:
+        with pytest.raises(ValueError, match=dispatch.ENV):
+            dispatch.conversation_of(bad)
+
+
+def test_with_dispatch_every_conversations_first_send_in_a_phase_is_cold():
+    # One instant's three first sends of three conversations in the warmup phase: all cold (10 ms a MB), each on its
+    # own worker; the next instant's second turns of the same conversations: warm (fixed 1 ms). Item 52's key (the
+    # phase) built only the first cold.
+    lp, sent = _lp(True)
+    lp.workers = 3
+    lp._unstamped = [(_rank("a"), ("k1",)), (_rank("b"), ("k2",)), (_rank("c"), ("k3",))]
+    lp._bodies = {("k1",): 1_000_000, ("k2",): 1_000_000, ("k3",): 1_000_000}
+    lp._stamp_sends()
+    assert [round(s[1] - 5.5, 6) for s in sent] == [0.010, 0.011, 0.012]  # cold: credit gap + 10 ms each
+    sent.clear()
+    lp._unstamped = [(_rank("a", 1), ("k4",)), (_rank("b", 1), ("k5",)), (_rank("c", 1), ("k6",))]
+    lp._bodies = {("k4",): 1_000_000, ("k5",): 1_000_000, ("k6",): 1_000_000}
+    lp._stamp_sends()
+    assert [round(s[1] - 5.5, 6) for s in sent] == [0.001, 0.002, 0.003]  # warm: credit gap + 1 ms each
+
+
+def test_with_dispatch_a_rank_of_another_shape_is_refused():
+    lp, sent = _lp(True)
+    lp._unstamped = [(("p", "a", 0), ("k1",))]
+    lp._bodies = {("k1",): 1_000}
+    with pytest.raises(ValueError, match=dispatch.ENV):
+        lp._stamp_sends()
 

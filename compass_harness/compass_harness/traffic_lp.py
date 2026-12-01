@@ -102,7 +102,7 @@ from atom.compass import run as compass_run
 from atom.compass.clock import LpId
 from atom.utils.clock import DIAG_S, LPRuntime
 from compass_harness import ADDRESS_ENV
-from compass_harness.dispatch import Dispatch
+from compass_harness.dispatch import Dispatch, conversation_of
 from compass_harness.transport import addresses, credit_key
 
 # The single-engine run's two channels; a run file names its own (`from_env`).
@@ -331,7 +331,7 @@ class TrafficLP:
         if self.dispatch is None:
             offsets = [0.0] * len(placed)
         else:  # in credit order, each request's send after its worker built it
-            convs = [rank[1] if isinstance(rank, tuple) and len(rank) > 1 else rank for rank, _ in placed]
+            convs = [conversation_of(rank) for rank, _ in placed]  # send_rank's conversation id
             offsets = self.dispatch.offsets(
                 [(c, self._bodies.get(key)) for c, (_, key) in zip(convs, placed)], self.workers
             )

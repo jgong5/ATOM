@@ -66,6 +66,17 @@ class Dispatch:
         return out
 
 
+def conversation_of(rank) -> str:
+    """The conversation a send ranked `rank` belongs to: `compass_harness.router.send_rank`'s third field (its phase
+    index, phase, conversation id, turn, cache-bust marker); refused for a rank of another shape, whose conversation
+    this cannot tell (a conversation's first send is the one built cold)."""
+    if not (isinstance(rank, tuple) and len(rank) == 5):
+        raise ValueError(
+            f"{ENV}: a send's rank {rank!r} is not router.send_rank's (phase index, phase, conversation, turn, marker)"
+        )
+    return rank[2]
+
+
 def enabled() -> bool:
     """Whether `ENV` names a fit report (workers then report each body's size before they send)."""
     return bool(os.environ.get(ENV))
