@@ -453,7 +453,7 @@ def _generated_table(seed):
 
 def _request(table, lp, own, seed, provokes=None):
     """A legal LP's next request, a function of its own history only; with
-    `provokes`, only the sends ``provokes(lp, own["cause"], channel)``
+    `provokes`, only the sends ``provokes(lp, own["cause"], channel.name)``
     allows."""
     if own["k"] >= STEPS:
         # Some LPs keep a periodic housekeeping timer that sends nothing.
