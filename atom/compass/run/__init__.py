@@ -1953,6 +1953,13 @@ def frontend(config):
         return contextlib.nullcontext()
     rare_full_gc(run)
     _refuse_unserved()
+    # Read with a default: bare stand-in configs reach this too.
+    if (sp := getattr(config, "sequence_parallel_size", 1)) > 1:
+        raise ValueError(
+            f"sequence_parallel_size {sp}: ATOM starts each engine's TP x SP "
+            "workers, and a simulated start joins TP x PCP ranks; Ulysses SP's "
+            "ranks are not laid out"
+        )
     pc = config.parallel_config
     rapid = config.enable_rapidserve
     if rapid != run.get(RAPIDSERVE, False):
