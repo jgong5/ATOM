@@ -17,12 +17,14 @@ has, waits for its own sends to settle, which its pipeline check left out.
 import json
 import subprocess
 import sys
+from types import ModuleType
 
 import pytest
 import torch
 from test_dp_slice import DP_MACHINE
 from test_pp_stages import IPC, L_DATA
 from test_run_hops import model, parsed
+from test_runner_non_allocating import Runner, SomeModel
 
 from atom.compass import run as compass_run
 from atom.compass.detect.determinism import StepTable
@@ -86,6 +88,27 @@ def test_a_simulated_dcp_decode_s_sparse_mla_builder_warms_no_kernel():
         "a device-free capture has no Triton driver: get_current_device",
         "None",
     ]
+
+
+def test_a_simulated_runner_s_model_build_leaves_the_mla_builder_unwarmed(
+    monkeypatch,
+):
+    """The runner's model build, before ATOM builds the attention builder,
+    is what makes its warm-up a no-op; the builder module here is a stand-in
+    whose warm-up launches, as the real one does on no device."""
+
+    class Builder:
+        def _warm_dcp_sparse_prefill_kv(self):
+            raise RuntimeError("a device-free capture has no Triton driver")
+
+    mla = ModuleType("atom.model_ops.attentions.aiter_mla")
+    mla.AiterMLAMetadataBuilder = Builder
+    monkeypatch.setitem(sys.modules, mla.__name__, mla)
+    runner = Runner()
+
+    runner._build_and_load_model(runner.config, SomeModel, None)
+
+    assert Builder()._warm_dcp_sparse_prefill_kv() is None
 
 
 def _three_stages(middle: list, sent: list, settled: list) -> str:
