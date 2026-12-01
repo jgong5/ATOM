@@ -44,14 +44,15 @@ def _view(tokens, rows=1, output=True, context=None):
     return BatchView(shapes, produces_output=output)
 
 
-def _samples(seed=4353, long=False, queue=None):
+def _samples(seed=4353, long=False, queue=None, pre_short=0.0):
     """One record: 300 output prefills of 8k-16k tokens on 2-8 rows, 30 of
     16-64 tokens on one row, 60 middle chunks of 16k. `W_launch` is BASE_S
     plus PER_LOG2_S per halving below 16k on an output prefill, 75 ms on a
     middle chunk, plus PER_QUEUED_S per request `queue` holds at its step, up
     to Q0; `W_pre` is PRE_S, plus LONG_S where `long` gives a third of the
-    output prefills a row of 40k context. Each within 1%; launch features as
-    the labels give them under COMPASS_HOST_SHORT_LAUNCH."""
+    output prefills a row of 40k context, plus `pre_short` per halving. Each
+    within 1%; launch features as the labels give them under
+    COMPASS_HOST_SHORT_LAUNCH."""
     rng, out = np.random.default_rng(seed), []
     shapes = [
         (int(rng.integers(8192, 16385)), int(rng.integers(2, 9)), True)
@@ -64,14 +65,12 @@ def _samples(seed=4353, long=False, queue=None):
         far = long and output and i % 3 == 0
         view = _view(tokens, rows, output, 40000 if far else None)
         queued = min(queue[i], Q0) if queue else 0
-        if output:
-            w = BASE_S + PER_LOG2_S * math.log2(16384 / (tokens // rows * rows))
-        else:
-            w = 0.075
+        halvings = math.log2(16384 / (tokens // rows * rows)) if output else 0.0
+        w = BASE_S + PER_LOG2_S * halvings if output else 0.075
         noise = rng.uniform(0.99, 1.01, 2)
         host = {
             "E": 3e-4,
-            "W_pre": (PRE_S + LONG_S * far) * noise[0],
+            "W_pre": (PRE_S + LONG_S * far + pre_short * halvings) * noise[0],
             "W_launch": (w + PER_QUEUED_S * queued) * noise[1],
         }
         if output:
@@ -129,6 +128,16 @@ def test_a_long_context_fit_takes_the_short_column_too(monkeypatch):
     assert columns["W_pre"][LONG_CONTEXT] == pytest.approx(LONG_S, rel=0.05)
     assert columns["W_launch"][SHORT] == pytest.approx(PER_LOG2_S, rel=0.1)
     assert SHORT not in columns["W_pre"]
+
+
+def test_no_law_but_the_output_prefill_launch_takes_the_short_column(monkeypatch):
+    # The output prefill's W_pre grows as its launch does: the column is still
+    # offered to no held-out choice, so W_pre takes none.
+    monkeypatch.setenv(SHORT_ENV, "1")
+    host, _ = fit_host(_samples(pre_short=PER_LOG2_S))
+    assert host["columns"] == {
+        "prefill": {"W_launch": {SHORT: pytest.approx(PER_LOG2_S, rel=0.1)}}
+    }
 
 
 def test_the_output_prefill_launch_takes_the_short_then_the_queue_column(
