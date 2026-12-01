@@ -9,18 +9,22 @@ person and an agent follow the same steps; an agent also keeps the rules in
 [With an agent](#with-an-agent).
 
 [QUICKSTART.md](QUICKSTART.md) is the developer's path for one configuration:
-records, fits, real runs and grading. This page uses its container, variables and
-platform readings, and never grades. [USER_QUICKSTART.md](USER_QUICKSTART.md)
-predicts one configuration on a host with no GPU at all.
+records, fits, real runs and grading. This page uses its variables, its platform
+readings and, for a search that prints a command and the commands it prints, its
+GPU container, and never grades. [USER_QUICKSTART.md](USER_QUICKSTART.md) predicts
+one configuration on a host with no GPU at all.
 
 ## Limits
 
-- **A GPU container.** The search uses no GPU compute, but a simulated server
-  imports aiter, which needs a ROCm driver. Run it in the GPU container of
-  QUICKSTART's [Environment](QUICKSTART.md#environment).
-- **The target machine type.** Host laws are keyed on the host's CPU, so the search
-  runs on a node of the type it predicts, and another CPU is refused by name. A
-  calibration runs there too, on the GPUs the configuration uses.
+- **A GPU only to calibrate.** The search needs no GPU device and runs on any
+  host's CPU: a simulated server starts with no ROCm driver, and host laws fitted
+  on another CPU serve, predicting the host they timed. A search whose candidates
+  the store serves runs in a container with no GPU device, as USER_QUICKSTART's
+  [Environment](USER_QUICKSTART.md#environment) sets one up. Each command a
+  search prints for step 3, a calibration or a readings measurement, takes the
+  target's GPUs, so a search that prints one runs on a node of the type it
+  predicts, in the GPU container of QUICKSTART's
+  [Environment](QUICKSTART.md#environment).
 - **The integration head.** The tree runs at the tip of
   `origin/feature/atomcompass_new` as last fetched, or at the commit the space file
   freezes. A tree whose ATOM digest (`atom/compass/run/__init__.py::atom_digest`)
@@ -31,6 +35,13 @@ predicts one configuration on a host with no GPU at all.
 
 Set up QUICKSTART's [Environment](QUICKSTART.md#environment) and
 [Variables](QUICKSTART.md#variables), with these differences.
+
+- **A search whose candidates the store serves takes no GPU device.** It runs in
+  the container [Limits](#limits) names, set up as USER_QUICKSTART's
+  [Environment](USER_QUICKSTART.md#environment) does, not in QUICKSTART's GPU
+  container, which takes `--device /dev/kfd`. The GPU container, on a node of the
+  type the search predicts, is for a search that prints a calibration or a
+  readings measurement, and for the commands it prints.
 
 - **The tree is a clone, not a snapshot.** The check reads the head from git, so
   `$T` is a clone of `https://github.com/jgong5/ATOM` checked out at the head, and
@@ -261,7 +272,7 @@ takes up the rest.
 | State | What it prints | Next |
 |---|---|---|
 | `searchable` | `N of M points searchable`, each other point with its own state | step 3 simulates it |
-| `missing a law` | `made by:` the command that makes the law; `calibration:` the last line of one that stopped or ended | [3. Calibrate what is missing](#3-calibrate-what-is-missing) |
+| `missing a law` | `made by:` the command that makes the law, or why none can; `calibration:` the last line of one that stopped | [3. Calibrate what is missing](#3-calibrate-what-is-missing) |
 | `calibrating` | `calibration:` its status file, how many steps have ended and its last line; `resumed, once no calibrate.sh runs, by:` its command | run the search again later |
 | `missing readings`, a point of a searchable candidate | `made by:` its `compass measure memory` command | [3. Calibrate what is missing](#3-calibrate-what-is-missing) |
 | `refused` | `refused:` ATOM's or Compass's refusal, verbatim | below |
@@ -352,17 +363,53 @@ compass fit device <token> --store OUT/cal/S1/store --out OUT/cal/S1.readings
   each step's wall seconds, the node-hours every take of every step held, and
   this run's wall time; the status file's last line is then `end calibration
   <h> node-hours`.
+- **Calibrate again**: once a calibration has ended, a search that still finds
+  the law missing, as after the head has moved or the performance variables
+  have changed, prints the next one into a new directory, `OUT/cal/S1+2`, then
+  `OUT/cal/S1+3`, and reads that one's status; start it as above, its log in
+  `OUT/cal/S1+2.log`. Where the next one would take the ATOM arguments, traces
+  and records the ended one took, and the law that one fitted is at the
+  configuration's key (its model, the machine's platform, the head's ATOM
+  digest, and its engine config with the performance variables), it would refit
+  that law, so `made by:` says so in place of a command and names the store
+  that law is in; the law's verdict line says what it lacks.
 
 **A missing point's readings** take `compass measure memory --gpu G --out D
 --store <store> -- <ATOM's arguments>`, as printed, under the variables it
 names: `G` the cards the configuration uses, `D` a fresh directory. It is one
-engine start on those cards.
+engine start on those cards. Where the store the candidate is looked up in holds
+stale readings at one point's key, which it refuses a second publish at, every
+point's command names a new store, `OUT/cal/readings@<digest>/store`, those
+whose readings that store holds too, as a run reads one store. A search looks
+it up as it does a calibration's own: it starts with no platform readings, so
+take them into it as a calibration's store takes them (above).
 
-**A 1P1D side's law** prints `deploy.sh OUT record of the deployment, then
-compass fit steps --backend step-linear on each OUT/prefill`, and the same for
-host laws and the decode side. It is a real deployment on two nodes, as
-[the 1P1D deployment](README.md#a-1p1d-deployment-across-crsuse2-m2m-v3-005-and--013)
-takes one, not one command; show it to the user as printed.
+**A 1P1D candidate's laws** take one `calibrate.sh` command, as one server's
+do, on one node: each record is a `deploy.sh record` of both sides, the prefill
+side on the first cards and the decode side on the next. In place of `GPU` and
+`SERVER_ARGS` it sets `PREFILL_GPU` and `DECODE_GPU`, `PREFILL_ARGS` and
+`DECODE_ARGS`, each side's own variables as `PREFILL_ENV` and `DECODE_ENV`, the
+router's arguments as `ROUTER_ARGS`, and `FIT`, the sides whose laws it fits:
+
+```
+AITER_LOG_LEVEL=WARNING ... MODEL=... PREFILL_GPU=0,1,2,3 DECODE_GPU=4,5,6,7 PREFILL_ARGS='...' DECODE_ARGS='...' PREFILL_ENV='...' FIT='prefill decode' ROUTER_ARGS='--backend atom ...' STORE=<the shared store> <T>/scripts/compass/calibrate.sh OUT/cal/A '1 --trajectory-start-min-ratio 0 ...' ...
+```
+
+Its records are the decode side's rungs, and the trace runs when it fits the
+prefill side. It fits only the sides its store will lack. A side whose law an
+earlier candidate's calibration publishes into that store, as the development
+template's B shares A's prefill side, is borrowed: the candidate prints that
+calibration for it, as `<A>'s calibration in OUT/cal/A, whose law is at this
+configuration's key, publishing into <store>`, and its own command fits the
+other side alone, `FIT=decode`, into the same store. Where that store is A's
+own, B's command reads `its calibration, into <store>, once A's calibration in
+OUT/cal/A has started` until A has started; run `compass advice SPACE OUT` again then. Its status file,
+resume and end are one server's, above, and its end prints each fitted side's
+tokens and held-out errors. Show the user every command the candidate prints.
+Where the sides take more cards than one node holds, as two TP8 sides on an
+8-card MI355X do, it prints `no calibrate.sh command:` and why: a deployment on
+two nodes, as [the 1P1D deployment](README.md#a-1p1d-deployment-across-crsuse2-m2m-v3-005-and--013)
+takes one, is not one command.
 
 Then run `compass advice SPACE OUT` again, now or in a later session, rather than
 waiting on the calibration: a candidate whose law has published is searchable,
@@ -438,4 +485,4 @@ An agent that runs this guide for a user keeps these rules:
 | a candidate `refused` with `ATOM's parser: unrecognized arguments: ...` | a flag ATOM does not have, such as a misspelt one | correct the space file |
 | a candidate `refused` with `--server-port ... is among ATOM's arguments; the driver owns it` | an argument `compass run` assigns, `--host` or a port | leave it out, as What a space file leaves out says |
 | a candidate `refused` with `this deployment offloads KV to a Mooncake Store and the run file has no mooncake_store entry` | its prefill offloads to a Mooncake Store and no block of it names the entry | the entry's path in its block's `mooncake_store` (step 1) |
-| a calibrated candidate still `missing a law` | its calibration failed, or it published into a store holding no platform readings, at another stack than the committed copy's or on a machine with none | its `calibration:` line; resume it, or take its store's `measure device` and `fit device` (step 3) |
+| a calibrated candidate still `missing a law` | its calibration failed, or it published into a store holding no platform readings, at another stack than the committed copy's or on a machine with none | its `calibration:` line; resume it, or take its store's `measure device` and `fit device` (step 3), the store `made by: no calibrate.sh command` names when it ended |
