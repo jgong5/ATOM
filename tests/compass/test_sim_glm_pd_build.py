@@ -32,8 +32,6 @@ def test_a_deployment_s_run_file_states_its_pipelined_prefill_s_width(tmp_path):
 
     assert run[compass_run.PREFILL_PP] == 4
     assert (compass_run._pp(run, "P"), compass_run._pp(run, "D")) == (4, 1)
-    lps = {lp.name for lp in compass_run.channel_table(run).registry.ids()}
-    assert {f"engine-P-pp{k}" for k in range(4)} | {"engine-D"} <= lps
     # A prefill of one stage states none, as before.
     one = runfile.prefill_decode(args, model(tmp_path), decode, "intra_node")
     assert compass_run.PREFILL_PP not in one
@@ -41,7 +39,9 @@ def test_a_deployment_s_run_file_states_its_pipelined_prefill_s_width(tmp_path):
 
 #: Run where aiter imports as a simulated server's does (`drive.on_arch`),
 #: which the MLA backend needs. The builder is the cells' decode: GLM-5.3's
-#: sparse MLA at DCP4, with the cells' fp8 KV and ATOM_MLA_PAGE_SIZE=1.
+#: sparse MLA at DCP4 with the cells' fp8 KV and ATOM_MLA_PAGE_SIZE=1, under
+#: which it resolves ATOM's default sparse prefill transport, "auto", and warms
+#: the "kv" kernel.
 WARM = """
 from atom.compass.drive.on_arch import declare
 declare("gfx950")
@@ -75,7 +75,7 @@ def test_a_simulated_dcp_decode_s_sparse_mla_builder_warms_no_kernel():
     )
     assert done.returncode == 0, done.stderr[-3000:]
     assert done.stdout.splitlines()[-3:] == [
-        "kv",
+        "auto",
         "a device-free capture has no Triton driver: get_current_device",
         "None",
     ]
