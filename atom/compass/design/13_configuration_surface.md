@@ -85,8 +85,8 @@ Mooncake Store (D80, `01` D6.2).
 **Revised 2026-12-01 by [#4334](https://github.com/jgong5/ATOM/issues/4334):** `run
 --export` and `deploy.sh export` write a calibration's bundle on the device machine, and
 `--bundle` checks and replays it on a CPU machine; a path a run read an input at is no part
-of its configuration; the idle and wake values leave the environment for the producer's
-laws (D80, D81, `19` D122).
+of its configuration; the idle and wake values leave the environment for the laws (D80,
+D81, `19` D122).
 
 **Depends on:** `05_machine_spec_and_probes.md` D24 (the separation rule this extends),
 and every other topic, each of which contributed a flag.
@@ -223,7 +223,7 @@ python -m atom.entrypoints.openai_server <ATOM arguments> \
 | `--join` | tool-only: a deployment's run file, which `scripts/compass/deploy.sh` builds from the flags above and hands every instance; the server joins the authority it names instead of co-hosting one, and every flag above but `--out` is refused beside it (below) | off: the server co-hosts its authority |
 | `--check` | resolve the run file and the configuration ATOM's arguments give, start no server or authority and write no `--out`, and print every missing or stale input, a step linear law's decode rung the capture ladder schedules with no vector included (`19` D112), each with the refusal the run meets and the command that makes it, for a step linear law, the `calibrate.sh` command of its record list, with its expected time (`19` D113), exiting 1 if any (the [ruling on #2312](https://github.com/jgong5/ATOM/issues/2312#issuecomment-6462166589)). `--check prefill` or `--check decode` checks that side of a `scripts/compass/deploy.sh` deployment, its arguments and environment resolved as `deploy.sh run` starts it (`19` D109); a plain `--check` of a side's arguments refuses, naming that side's value. Coverage gaps and the modules the step roofline leaves unclassified print apart, outside the exit status, as does an op graph's absent price list unless `--coverage` asks for its check, which counts it missing. Refused beside `--join` | off: the run serves |
 | `--export` | a new or empty directory B: resolve as `--check` does, start no server, and write there the bundle of this run's calibration, the entries the run reads, the files it names outside the tree and the command whole with its environment, refusing where the run would not start, and `--op-graph`, `--coverage` and a run switch set in its environment, each by name (`19` D122). Refused beside `--join`, `--check` and `--bundle` | off: the run serves |
-| `--bundle` | a bundle B: check its seal, then replay its command, its store `B/store`, its files from `B/inputs/` and the model directory the user's, `--model DIR` the one ATOM argument beside it. It takes the place of every run-file flag it replays, each refused beside it naming both values, as `--join` does; `--out`, `--check` and the flags whose run-file keys are per-run stay the user's (`19` D122). Refused beside `--join` | off: the run's flags state its inputs |
+| `--bundle` | a bundle B: check its seal, then replay its command, its store `B/store`, its files from `B/inputs/` and the model directory the user's, `--model DIR` the one ATOM argument beside it. It takes the place of every run-file flag it replays, each refused beside it naming both values, as `--join` does; `--out`, `--check` and the flags whose run-file keys are per-run stay the user's. Beside `--check` it checks without serving, a `deploy.sh` bundle's every instance as `deploy.sh run` resolves it (`19` D122). Refused beside `--join` | off: the run's flags state its inputs |
 
 `run` reads the `memory_readings` entry for its configuration (`07` D41); when its store
 holds none, it reads those the law file it prices by carries, as it reads the file's
@@ -472,7 +472,8 @@ MEASURED    measure ops --out directories, whose points fit ops reads from --sto
   - *A bundle.* `deploy.sh B export <run flags> --prefill ... --decode ... --router --
     <router args>` resolves the deployment as `run` does and writes its calibration's
     bundle into B, refusing `--on`; `deploy.sh D run --bundle B -- --model DIR` replays it,
-    no `--prefill`, `--decode` or `--router` beside it (`19` D122).
+    no `--prefill`, `--decode` or `--router` beside it, and `compass run --bundle B --check
+    -- --model DIR` checks it without serving, as the script takes no `--check` (`19` D122).
   - *Two nodes.* One driver on the router's node starts the other node's instance
     through a command prefix; `record --host` binds an address the router reaches, and
     the cell is `real<k>/{prefill,decode}/` beside the deployment's `server.json`
@@ -562,7 +563,7 @@ Audited, because an absent flag is a decision and should be a visible one:
 | thread-pool widths | ATOM's, per `05` D24 |
 | the run file's lookaheads and bound | the bound is fixed in code (`atom/compass/drive/runfile.py::FIXED`); the hops come from the `host_laws` entry's `hops`, each a floor where no entry states it (`01`, Lookahead sources); a deployment's `router_s`, the router's hop, is the prefill side's, a host transport cost and no network's, which the law files state at an assumed 1.5 ms (`05` D25), and a router LP's `router_in_s` borrows `ipc_s`, since Atomesh logs no receipt to measure it from; `run` always drives the API server, so there is no admission path to choose |
 | the model's parameter count, the DP width | read from the model directory and from ATOM's arguments |
-| the seconds an idle DP group's dummy step takes, its whole period, a DP member's wake | measured on a real run, so the producer side's laws hold them, fitted from its records (`19` D122, #3689): no flag, and no variable, as D79 has no environment level |
+| the seconds an idle DP group's dummy step takes, its whole period, a DP member's wake | measured on a real run, so the laws of the side they price hold them, fitted from its records (`19` D122, #3689, #4341): no flag, and no variable, as D79 has no environment level |
 | an encoding ingress in front of the router | the `host_laws` entry's `ingress` term, the prefill side's in a prefill-decode run, stated by `compass fit host --ingress FILE` from `compass fit ingress`'s fit of the ingress's stamps, or a law file's `host.ingress`; the run file's `ingress`, which the traffic LP prices on the HTTP channel (`atom/compass/ingress.py`); absent, no hop (#3720) |
 
 ---

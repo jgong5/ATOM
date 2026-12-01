@@ -2,8 +2,10 @@
 
 **Status: reviewed and approved, 2026-09-20. Design only — no code has been written
 against it yet.** Every document carries a matching header.
-**Decisions D0–D119, with no gaps, and their sub-decisions** are indexed at the end of this
-file. The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
+**Decisions D0–D119 and D122, and their sub-decisions** are indexed at the end of this
+file; D120 and D121 are held for the open design PRs
+[#2713](https://github.com/jgong5/ATOM/pull/2713) and
+[#3955](https://github.com/jgong5/ATOM/pull/3955). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
 and the cross-cutting issues. Implementation follows the execution plan in `16`.
 
 ---

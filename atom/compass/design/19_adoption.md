@@ -26,7 +26,7 @@ D87.1.
 | `08` D50: the cell matrix | a MiniMax-M3 showcase set: the recommended configuration and the runner-up | D117 |
 | `13` D80: `run`'s flags and `deploy.sh`'s modes | `run --export B` and `deploy.sh B export` write a calibration's bundle; `--bundle B` checks and replays it, refusing beside it every flag it replays but the per-run ones | D122 |
 | `13` D81: nothing recorded by reference | a path a run read an input at is no part of its configuration | D122 |
-| `13` D78, D79: the idle and wake values, read from environment variables | held by the producer side's laws, fitted from its records; the variables go | D122 |
+| `13` D78, D79: the idle and wake values, read from environment variables | held by the laws of the side they price, fitted from its records; the variables go | D122 |
 
 ---
 
@@ -203,22 +203,32 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
    calibrate.sh's end: OUT/bundle, or the export command with what is left
      resolved as run --check resolves it; refused, each by name: a lacking
        input with its command, --op-graph, --coverage, --on, a run switch set
+     a law fitted before the idle and wake terms (D122):
+       DP 2 or more, no vector at the idle dummy's rung, no idle term -> stale
+       an offloading DP member's host laws with no wake term          -> stale
+       each named with its refit on its own records, CPU only
      B/store/          each entry the run reads, copied whole
      B/inputs/         each file it names outside the tree
-     B/manifest.json   the command whole, its environment, each digest
+     B/manifest.json   the command whole, its environment, each digest,
+                       its run.configuration key by key
    |
    v  the user's own copy: tar, scp, rsync
  a CPU machine with no GPU device: the user's image, tree at the export's
- ATOM digest, model directory less weights, atomesh built from that tree
+ commit, model directory less weights, atomesh built from that tree
    compass run --bundle B --out D -- --model DIR
    deploy.sh D run --bundle B -- --model DIR
+   compass run --bundle B --check -- --model DIR    a deploy.sh bundle too
      the seal: an entry or file changed, missing or unlisted -> refused
      the replayed command's run --check against B/store:
        another ATOM digest -> refused, both digests and the export's commit
        another model, engine config or platform -> refused as run refuses
+     the replay's run.configuration: a key other than the export's -> refused,
+       each key named (a tree's datasheet or network file moves machine)
      a flag it replays given beside it -> refused, both values named
      --check beside --bundle: stops here
-     else the run: one configuration with its source run, at any path
+     else the run: one configuration with its source run, at any path;
+       an idle group's dummies and an offloading member's wakes priced from
+       its laws' terms, no variable read
 ```
 
 ---
@@ -998,8 +1008,10 @@ grades reopen it.
 - **The command** goes in whole: its run flags; each instance's ATOM arguments and own words
   (`--env`); the router's arguments; and its environment: on `deploy.sh`, `PREFILL_ENV`,
   `DECODE_ENV` and `SEED` as set, and on both commands each variable of the exporting
-  process that `atom/utils/envs.py::environment_variables` names or that starts `ATOM_`, and
-  those `atom/compass/run/step_grid.py::keyed_env` reads, less `ATOM_HOST_IP`, this
+  process that `atom/utils/envs.py::environment_variables` names, that starts `ATOM_`,
+  `OFFLOAD_` or `LMCACHE_` (LMCache reads its own, `LMCacheEngineConfig.from_env` in
+  `atom/kv_transfer/offload/config.py`, sizing the simulated tier), `VLLM_PP_LAYER_PARTITION`,
+  and those `atom/compass/run/step_grid.py::keyed_env` reads, less `ATOM_HOST_IP`, this
   machine's address.
 - **The manifest** is one JSON object: `schema_version`; `made`, the export's time and host,
   its tree's commit and ATOM digest and its image's stack, provenance only; `command`,
@@ -1008,7 +1020,9 @@ grades reopen it.
   instance's own words; `env`, the exporting process's variables as `process` and, on
   `deploy.sh`, `PREFILL_ENV`, `DECODE_ENV` and `SEED`; `router`; `entries`, each entry's
   kind, token and document
-  digest (`ArtifactStore.read`'s `digest`); `inputs`, each file's name and sha256. `{model}`
+  digest (`ArtifactStore.read`'s `digest`); `inputs`, each file's name and sha256;
+  `configuration`, each top-level key of the export's `run.configuration` to `sha256:` and
+  the first 16 hex digits of its value's digest, as `step_grid.TABLES` keys a table. `{model}`
   stands for the model directory in every `--model` and in the router's `--model-path`. It
   restates no key or identity an entry holds: each entry restates its own, and the store
   keeps no second record of a fact (`atom/compass/artifacts/store.py`).
@@ -1035,21 +1049,33 @@ grades reopen it.
   the place of the run-file flags (`13` D80). The user's stay beside it: `--out`, `--check`,
   `--model`, and the flags whose run-file keys are per-run
   (`atom/compass/run/__init__.py::PER_RUN`): `--local-grants` or `--no-local-grants`,
-  `--wide-local-grants`, `--ids-by-ref`, `--select-serve`, `--rare-full-gc`.
+  `--wide-local-grants`, `--ids-by-ref`, `--select-serve`, `--rare-full-gc`. A bundle is
+  checked without serving by `compass run --bundle B --check -- --model DIR`, a `deploy.sh`
+  bundle too: `deploy.sh` takes no `--check`, so `compass run` checks each of its instances
+  as `deploy.sh run` resolves it, as `--check prefill` and `--check decode` do.
 - **The check** runs each time `--bundle` is given, before any server or authority. First the
   seal: each listed entry, found by its token (`ArtifactStore.key_from_token`), at its
   document digest (`ArtifactStore.read`), each file at its sha256, and nothing in `store/`
   or `inputs/` it does not list. Then the replayed command's
   `--check` resolution against `store/`, which holds each key to the user's tree, model,
   engine config with its keyed environment, and platform, failing where `--check` exits 1; an
-  ATOM digest other than the entries' is refused naming both and the export's commit.
-  `--check` beside `--bundle` stops there.
+  ATOM digest other than the entries' is refused naming both and the export's commit. Last
+  the replay's `run.configuration` against the manifest's `configuration`, each key that
+  differs named: a datasheet, network file or committed platform readings copy the user's
+  tree holds apart from the export's moves `machine`, which no key holds. `--check` beside
+  `--bundle` stops there.
 - **The user's** are the image, the model directory less its weights, the tree, the atomesh
   build and the workload. The tree is the export's commit or any tree at its ATOM digest
   (D112, requirement 1); the model's `config.json` is held to the entries' `model` key; the
   image is any whose resolution gives the entries' keys, mori importing among them
   (`atom/compass/run/step_grid.py::MORI`); atomesh is built from that tree
-  (`atom/compass/run/__init__.py::router_binary`).
+  (`atom/compass/run/__init__.py::router_binary`). Two of the user's pass the check unheld
+  and may still move a run: Compass's own code, which `atom_digest` leaves out
+  (`COMPASS_ONLY`), and the tokenizer, since the model key holds `config.json` alone
+  (`atom/compass/drive/runfile.py::_model_digest`) and the run only warns on a
+  `tokenizer.json` other than the host laws' (`atom/compass/run/__init__.py::tokenizer`). A
+  replay equals its source on a tree at the export's commit with the model revision the host
+  laws' tokenizer fingerprint names.
 - **A carried path is no part of the configuration.**
   `atom/compass/spec/layers.py::composed` names the readings by token and by whether a store
   or a committed copy held them, with no path; `atom/compass/run/__init__.py::configuration`
@@ -1058,21 +1084,33 @@ grades reopen it.
   One configuration then reads as one at any path, a bundle's replay and the run it was
   exported from included.
 - **The idle and wake values are recorded inputs**, held by the laws of the side they price
-  and fitted from the records that already time them: the idle-group dummy's seconds and
-  its whole period by the producer side's law, the wake by its host laws, in the form #3689
-  settles. A run reads them from there, and `COMPASS_IDLE_DP_GROUP_S`,
-  `COMPASS_IDLE_DP_GROUP_PERIOD_S` and `COMPASS_DP_WAKE_S` go. A producer law at DP 2 or
-  more fitted before holds none: `--check` names it stale, with its refit, which takes its
-  own records on CPU alone. The other switches a run reads from its environment
-  (`COMPASS_HOST_QUEUE`, `COMPASS_PREFILL_PHASE_MAX` and the rest, listed in one tuple of
-  `atom/compass/run`) make export refuse, each named: a bundle carries no environment level
-  (T139).
+  and fitted from the records that already time them, and `COMPASS_IDLE_DP_GROUP_S`,
+  `COMPASS_IDLE_DP_GROUP_PERIOD_S` and `COMPASS_DP_WAKE_S` go. Each term, and what a law
+  fitted before does without it:
+  - the idle-group dummy's device seconds, in the step linear law, in the form #3689
+    settles. `atom/compass/backends/step_linear.py` prices from it only at a rung the law
+    holds no vector for, so `--check` names stale a law at DP 2 or more with no vector at
+    the rung an idle group's dummy replays, its one padding row's, and no idle term;
+  - the dummy step's whole period and the wake, in the host laws (#4341). Without the
+    period, the dummy's host segments refuse, as they do with the variable unset today.
+    Without the wake, the host laws of a DP member offloading to `lmcache_mp` or
+    `mooncake_store`, where `_wake_before_pull` waits, refuse: `--check` names them stale,
+    never 0 s.
+
+  Each stale law's refit takes its own records on CPU alone. Among the checked-in laws the
+  rules stale none: each DP prefill law there holds a vector at rung 1, where #3689 found
+  the idle group's dummies replay, and none was fitted on an offloading DP member's records
+  (no law file names `lmcache_mp` or `mooncake_store`). The other switches a run reads from
+  its environment, `COMPASS_HOST_QUEUE`, `COMPASS_PREFILL_PHASE_MAX` and the rest, are
+  listed in one tuple, those `atom/utils/compass_loop.py` reads among them; export refuses
+  while one is set, naming it: a bundle carries no environment level (T139).
 
 **The r8 manifest.** The 8P16D calibration of the C1228 recipe, in the store
 `/share_nfs/xingjche/x8p16d/laws_r8` at the tokens `fits/x8_c1228_r8/laws.env` names, as
 `deploy.sh B export` writes it from the command its in-sample simulation ran (that run's
-`run.json`) under the environment its driver script set. `made.at` and `made.host` are the export's own; the stack
-is the image's, here its records'.
+`run.json`) under the environment its driver script set, once its stale entries are refit
+(below): each refit stands where the entry it replaces is shown. `made.at`, `made.host` and
+the tree's commit are the export's own; the stack is the image's, here its records'.
 
 ```json
 {
@@ -1080,7 +1118,7 @@ is the image's, here its records'.
   "made": {
     "at": "<the export's UTC time>",
     "host": "<the device host it ran on>",
-    "tree": {"commit": "f67c4e4d2ab91e171af1fb4ef81872704ca4e22d", "atom": "9b7c3613db8d39be5837f0c6fa82d7ce1e901e8697fa5d272d90fd1d08157464"},
+    "tree": {"commit": "<the export tree's commit>", "atom": "9b7c3613db8d39be5837f0c6fa82d7ce1e901e8697fa5d272d90fd1d08157464"},
     "stack": {"rocm": "7.2.4", "aiter": "183a6ce66", "rccl": "2.27.7", "torch": "2.10.0+rocm7.2.4.git3d3aa833"}
   },
   "command": "deploy.sh",
@@ -1181,6 +1219,26 @@ is the image's, here its records'.
   "inputs": {
     "link.json": "sha256:fa429f8002cb29fb86d99609a04768490204a93620a76e4d6c42993a793bdd64",
     "mooncake_store_entry.json": "sha256:c8794a64a64de8be728c58e5ac517d4c6c245196a7fb397ba8eb6d2b334395e2"
+  },
+  "configuration": {
+    "backend": "sha256:f02e4be37dae7256",
+    "bound_s": "sha256:5737eea195ae4de0",
+    "decode_data_parallel_size": "sha256:4b227777d4dd1fc6",
+    "decode_hops": "sha256:51f4c8f2ef6e7899",
+    "decode_instances": "sha256:4b227777d4dd1fc6",
+    "host": "sha256:44b2a2778b8f03b2",
+    "ipc_s": "sha256:4229cd49c012039a",
+    "kv_link": "sha256:602af7cd32171a4c",
+    "kv_write_req_s": "sha256:35eb6139991e0901",
+    "machine": "sha256:bdd5e5c87a096641",
+    "mooncake_store": "sha256:f5c6fd43991a3b35",
+    "on_refusal": "sha256:839ad40585f204dd",
+    "prefill_data_parallel_size": "sha256:d4735e3a265e16ee",
+    "prefill_instances": "sha256:4b227777d4dd1fc6",
+    "router_in_s": "sha256:4229cd49c012039a",
+    "router_s": "sha256:14af13ae3e34736b",
+    "step_linear": "sha256:cc343441fd1016fd",
+    "step_roofline": "sha256:fcbcf165908dd18a"
   }
 }
 ```
@@ -1188,15 +1246,21 @@ is the image's, here its records'.
 - The datasheet, `mi355x`, is named by name, so it is the tree's; the network file and the
   Store's entry are named by path, so they are `inputs/`. The prefill instances take the
   side's arguments and differ only in their own words, each its pair of NICs.
-- The laws were fitted at `f67c4e4d2`, the memory readings measured at `a2b0c51c5` and the
-  platform readings at `9dc0ae90e`; the laws' keys hold the ATOM digest a CPU machine's tree
-  must have. `f67c4e4d2` is on no branch of jgong5/ATOM, so that machine brings its snapshot
-  or a tree at its ATOM digest.
-- Under the idle rule above, `6ab163e889e0` is stale: fitted before, it holds no idle term.
-  The simulation set the term by hand, 53.8 ms, the mean of the prefill ranks' median wall
-  times over the record's whole-group idle dummies (`fits/x8_c1228_r8/idle.txt`). The law's
+- Two entries are stale under the idle and wake rules, so export at `laws_r8` today refuses,
+  naming them. The prefill law `6ab163e889e0` holds no decode vector and no idle term; the
+  simulation set the term by hand, 53.8 ms, the mean of the prefill ranks' median wall times
+  over the record's whole-group idle dummies (`fits/x8_c1228_r8/idle.txt`). The prefill host
+  laws `73d86163b51a` serve DP members offloading to the Store and hold no wake term. Each
   refit on the same records publishes a new entry, whose token and digest then stand in
   `run` and `entries` in its place; the other entries and both files are unchanged.
+- `configuration` is shown as the in-sample run file gives it, less `PER_RUN`; the refits
+  move `backend`, `host`, `step_linear` and the prefill side's hops, and this decision's
+  notes move `machine`.
+- The laws were fitted at `f67c4e4d2`, the memory readings measured at `a2b0c51c5` and the
+  platform readings at `9dc0ae90e`; the laws' keys hold the ATOM digest, `9b7c3613...`. Those
+  trees predate `--export` and `--bundle`, so both machines run this decision's Compass code
+  on an `atom/` at that digest, which the digest allows since it leaves Compass out
+  (`COMPASS_ONLY`); that tree's commit is the one `made.tree` names.
 
 **Reason.** A calibration costs GPU hours on one machine, and a search or a simulation runs
 on any CPU (D109), so the store's entries, the files beside them and the command they were
@@ -1210,14 +1274,15 @@ real run belongs to the artifact fitted from that run, not to a flag or a variab
 `atom/compass/artifacts/store.py`, a directory convention with no index, each entry
 restating its key and its members' digests; `atom/compass/drive/runfile.py::carried` and
 `atom/compass/run/memory.py::carried_by`, under which a law file's readings are read
-assumed, which `13` D80 makes ungradeable; `atom/compass/fit/device.py::readings`, which
-refuses a store holding several platform readings for one device and PTL;
-`atom/compass/drive/lacking.py`, the resolution a run meets; `13` D80's `--join`, which
+assumed, which `13` D80 makes ungradeable; `atom/compass/drive/lacking.py`, the
+resolution a run meets; `13` D80's `--join`, which
 takes the place of the flags it replays; `atom/compass/run/__init__.py::configuration`,
 which heads the step table (`atom/compass/detect/determinism.py::StepTable`) and the
 summary; `atom/compass/backends/cost.py::idle_group_dummy`, which prices from a variable
-no artifact records; `13` D78's home rule, D79 rule 2 and D81; #3689, which asks for a fit
-that samples the idle group's steps.
+no artifact records, and `atom/compass/backends/step_linear.py::StepLinearBackend.price`,
+which reaches it only at a rung the law holds no vector for; `13` D78's home rule, D79 rule
+2 and D81; #3689, which asks for a fit that samples the idle group's steps, and #4341, the
+period's and the wake's.
 
 **Rejected.** `--bundle` standing for the calibration's flags alone, the store, backend, host
 laws, platform, network and entries, with every instance's arguments and environment typed
@@ -1226,9 +1291,9 @@ variables and the router's flags, and the keys catch only the keyed part of a mi
 Law files as the carrier, as USER_QUICKSTART's committed laws are: their readings are read
 assumed, so no CPU run of them is gradeable, and a law file loads only at the tree its host
 key names, which re-keying keeps for checked-in laws (D112, requirement 2). The whole store,
-less `jit/`: other configurations' entries ride along, no list says which serve the run, and
-a second stack's platform readings make the spec refuse. Recording the idle and wake
-variables in the bundle and setting them on replay: it carries the environment level `13`
+less `jit/`: other configurations' entries ride along, and no list says which serve the
+run, so the seal cannot hold the replay to the entries its source read. Recording the idle
+and wake variables in the bundle and setting them on replay: it carries the environment level `13`
 D79 rules out into one more artifact, and a run without a bundle stays unrecorded.
 
 ---
@@ -1269,14 +1334,12 @@ them. The earlier last entry, D110's space file against the config file
   records and simulated runs alike until the simulated connector carries them (#4054).
   The recipe notes its decodes are bound by KV capacity near 100 clients, where
   `pd_admission` acts, so the template's upper points depart there most.
-- **Tree files outside the ATOM digest** (D122). A datasheet or network file named by its
-  name, and a committed platform readings copy, come from the user's tree, which the check
-  holds by ATOM digest alone; they are JSON, outside `atom_digest`, so two trees at one
-  digest may hold two of them unnoticed. Carrying them by content would close it for the
-  first two, not for the copy, which a run reads only from the tree
-  (`atom/compass/fit/device.py::COPIES`).
-- **The recorded environment** (D122). Its names, ATOM's registry, the `ATOM_` prefix and
-  `keyed_env`, rest on no other variable moving a simulated run, which nothing lists.
+- **The recorded environment** (D122). Its names, ATOM's registry, the `ATOM_`, `OFFLOAD_`
+  and `LMCACHE_` prefixes, `VLLM_PP_LAYER_PARTITION` and `keyed_env`, come from a survey of
+  what `atom/` reads at `250fdaa3e`: the rest are GPU kernels' switches (`FLA_`, `MONO_`,
+  `MEGA_`), which a model on the meta device never launches, Mooncake's transport (`MC_`),
+  which the simulated connector replaces, cache paths, and CI's and the benchmark client's.
+  A library a simulated run imports may read others, which no survey of `atom/` lists.
 - **The other run switches refused** (D122). It applies `13` D79 rule 2 to switches the 1P1D
   and 8P16D work prices with today, `COMPASS_HOST_QUEUE` among them, which a law fitted under
   `COMPASS_FIT_HOST_QUEUE` needs; no Ruling has applied the rule to them. Recording them and
@@ -1298,8 +1361,9 @@ have no subject in it. Other issues settle what decisions leave to them: #3256's
 grading, which reopens the showcase's pricing if it fails the step linear law where the
 step grid passes on a cell the showcase runs (D117); #3054 the indexer-CP key MiniMax-M3's move waits on (D117); #2311 who judges a change that
 moves step costs (D112); `12` T107 trees other than the head, after v1 (D112); #1498 the
-op-family split's inputs on DeepSeek-V4-Pro (D114); #3689 the form of the idle and wake
-terms a producer's laws hold, which a P/D producer's bundle waits on (D122).
+op-family split's inputs on DeepSeek-V4-Pro (D114); #3689 the form of the idle-group
+dummy's term and #4341 the period's and the wake's, which a bundle of a DP deployment that
+needs them waits on (D122).
 
 ---
 
@@ -1339,7 +1403,7 @@ atomesh, the user's.
 | `atom/compass/drive/bundle.py` (new), `drive/run.py`, `drive/runfile.py`, `drive/lacking.py` | the bundle: export's copy and manifest from what `--check`'s resolution loads, the seal, `--bundle`'s replay and the flags it refuses beside it | D122 |
 | `scripts/compass/deploy.sh`, `calibrate.sh` | `deploy.sh B export` and `run --bundle B -- --model DIR`; `calibrate.sh` ending with `OUT/bundle`, or the export command with what is left | D122 |
 | `atom/compass/run/__init__.py::configuration`, `spec/layers.py::composed` | a carried path out of the configuration | D122 |
-| `atom/compass/backends/cost.py`, `run/__init__.py`, `backends/step_linear_fit.py`, the host fit | the idle and wake values from the producer's laws (#3689), their variables gone; the other run switches in one tuple, which export refuses | D122 |
+| `atom/compass/backends/cost.py`, `run/__init__.py`, `backends/step_linear_fit.py`, the host fit | the idle and wake values from the laws (#3689, #4341), their variables gone; the other run switches in one tuple, which export refuses | D122 |
 | `scripts/compass/USER_QUICKSTART.md` | carrying a calibration to a CPU machine | D122 |
 
 **Acceptance items**, each walked by the scenario named:
@@ -1388,13 +1452,17 @@ atomesh, the user's.
     export command with what is left (9).
 14. On a CPU machine with no GPU device, `--bundle` refuses before any server a changed,
     missing or unlisted entry or file, another tree with both ATOM digests and the export's
-    commit, and a flag it replays given beside it with both values; `--check` beside it
-    stops after the check (9).
-15. A run from a bundle and the same command run from the store it was exported from state
-    one configuration, at any two paths, and their step tables compare equal
+    commit, a `run.configuration` key other than the export's, named, and a flag it
+    replays given beside it with both values; `--check` beside it, on `compass run`, checks
+    a `deploy.sh` bundle too and stops after the check (9).
+15. A run from a bundle and the same command run from the store it was exported from, on a
+    tree at the export's commit and with the tokenizer the host laws were fitted on, state
+    one configuration at any two paths, and their step tables compare equal
     (`atom/compass/detect/determinism.py`) (9).
-16. A P/D producer's run reads its idle and wake values from its laws and none from the
-    environment; `--check` names stale a producer law at DP 2 or more fitted before (9).
+16. A run reads its idle and wake values from its laws and none from the environment;
+    `--check` names stale a law at DP 2 or more with no vector at the rung an idle group's
+    dummy replays and no idle term, and an offloading DP member's host laws with no wake
+    term, and no checked-in law (9).
 
 ---
 
@@ -1412,7 +1480,7 @@ atomesh, the user's.
 | D115 | Two static views reading files only: the search's dashboard, a page of Compass's own, each point marked by grading state and method shares, with a reference layer from the file `--reference` names; and every run's `report.html`, a graded cell's grades read from the `grades.json` grading writes into the cell, which renders the cell's reports again. Beside `report.html`, every simulated run's `prometheus.html`: CI's report, `export_report.py` unchanged, over the run's series (`11` D74), marked simulated, the GPU panels predicted, the router's TTFT empty; or `prometheus.txt` with why, the stop not failing. | 2026-11-13 (#3355, #3363); the page Compass's own 2026-11-15 ([#3465](https://github.com/jgong5/ATOM/issues/3465)); the Prometheus report 2026-11-16 ([#3584](https://github.com/jgong5/ATOM/issues/3584)); its query's end and the tools written whole 2026-11-17 ([#3611](https://github.com/jgong5/ATOM/issues/3611)); no reference layer on the development template 2026-11-24 ([#3670](https://github.com/jgong5/ATOM/issues/3670)) |
 | D116 | Developed on MiniMax-M3.1-Flash's one-node 1P1D recipe (ROCm/ATOM `b32dca87`) on pit2's MI355X, ungraded and outside `08` D50: one PP4 x TP1 prefill with DSpark and a Mooncake Store tier; decode A, TP4 with indexer CP, and decode B, DEP4; each calibrated anew under a gpool lease, B's calibration borrowing A's prefill law, at 1 to 256 clients, each departure from the recipe stated; DeepSeek-V4-Pro's S1, S2, S5, P1 and P3 cut. | 2026-11-13 (#3355); P1 calibrated anew 2026-11-16 ([#3493](https://github.com/jgong5/ATOM/pull/3493#issuecomment-6906479025)); moved to pit2's MI355X and to the MiniMax-M3.1-Flash recipe 2026-11-24 ([#3670](https://github.com/jgong5/ATOM/issues/3670#issuecomment-7127634115), [Ruling](https://github.com/jgong5/ATOM/issues/3670#issuecomment-7130535680)) |
 | D117 | Moved to MiniMax-M3 once its Compass features land and #3265 passes, calibrated on the development nodes from #3256's arms at one frozen commit, where its simulations and validation runs run too, every point priced by the step linear law alone, a step past its records extrapolated and reported, and the pricing reopened if #3256's grading fails the law where the step grid passes ([#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6857982216)); the showcase validation runs the recommended configuration and the runner-up real, graded by `08` D44, their real order compared with the simulated one, each point's `08` D45.1 verdict beside its grade, not gated. Amends `08` D50. | 2026-11-13 (#3355, #3363) |
-| D122 | A calibration carried to a CPU machine as one bundle: `store/`, a copy of each entry the run's resolution loads; `inputs/`, each file the command names outside the tree; and `manifest.json`, the command whole with its environment and each entry's and file's digest, restating no key. Written by `compass run --export` and `deploy.sh B export`, and at `calibrate.sh`'s end, refusing op-level and `--coverage` runs, `--on` and a run switch set; checked and replayed by `--bundle B` on `compass run` and `deploy.sh run`, which takes the place of every flag it replays but the per-run ones, the model directory the user's. A carried path is no part of the configuration. The idle and wake values are held by the producer side's laws (#3689), their variables gone. The image, tree, model, atomesh and workload stay the user's. Amends `13` D80, D81. | 2026-12-01 ([#4334](https://github.com/jgong5/ATOM/issues/4334)) |
+| D122 | A calibration carried to a CPU machine as one bundle: `store/`, a copy of each entry the run's resolution loads; `inputs/`, each file the command names outside the tree; and `manifest.json`, the command whole with its environment and each entry's and file's digest, restating no key. Written by `compass run --export` and `deploy.sh B export`, and at `calibrate.sh`'s end, refusing op-level and `--coverage` runs, `--on` and a run switch set; checked and replayed by `--bundle B` on `compass run` and `deploy.sh run`, which takes the place of every flag it replays but the per-run ones, the model directory the user's. A carried path is no part of the configuration, the check holding the replay's to the export's key by key. The idle and wake values are held by the laws of the side they price (#3689, #4341), their variables gone, and `--check` names stale a law fitted before that needs one. The image, tree, model, atomesh and workload stay the user's. Amends `13` D80, D81. | 2026-12-01 ([#4334](https://github.com/jgong5/ATOM/issues/4334)) |
 
 ---
 
