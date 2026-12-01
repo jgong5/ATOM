@@ -917,8 +917,9 @@ class OffloadShell:
 
     def build_connector_meta(self):
         """ATOM's metadata, each rank's share of it queued as its worker takes
-        it: a lookup of the step that is no load unpinned, each load and save
-        on its queue."""
+        it: with a state tier its state leg first (`_state_leg`), then a lookup
+        of the step that is no load unpinned, each load and save on its
+        queue."""
         meta = self._inner.build_connector_meta()
         self._run_due()
         for k, rank in enumerate(self._ranks):
