@@ -125,10 +125,10 @@ def test_a_simulated_runner_s_model_build_leaves_its_own_mla_builder_unwarmed(
         runner._build_and_load_model(runner.config, SomeModel, None)
 
     assert Builder(runner)._warm_dcp_sparse_prefill_kv() is None
-    assert Builder._warm_dcp_sparse_prefill_kv.__wrapped__ is on_device
     for other in (Builder(SimpleNamespace()), Builder()):
         with pytest.raises(RuntimeError, match="no Triton driver"):
             other._warm_dcp_sparse_prefill_kv()
+    assert Builder._warm_dcp_sparse_prefill_kv.__wrapped__ is on_device
 
 
 def _three_stages(middle: list, sent: list, settled: list) -> str:
