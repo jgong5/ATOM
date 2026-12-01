@@ -296,6 +296,7 @@ def test_a_frontend_walks_a_message_sent_ahead_by_its_own_step(monkeypatch):
         (compass_run.WIDE_LOCAL_GRANTS, "--wide-local-grants"),
         (compass_run.SELECT_SERVE, "--select-serve"),
     ],
+    ids=["wide", "select"],
 )
 def test_a_run_key_is_off_unless_the_command_turns_it_on(tmp_path, key, flag, on):
     stub = tmp_path / "stub.json"
@@ -331,6 +332,7 @@ def test_the_run_s_authority_reads_the_key(tmp_path, wide):
             "wide ceilings widen",
         ),
     ],
+    ids=["wide-not-a-bool", "select-not-a-bool", "wide-without-local"],
 )
 def test_the_run_refuses_a_key_it_cannot_take(tmp_path, keys, refusal, match):
     run = json.loads(_run_file(tmp_path, **keys).read_text())
