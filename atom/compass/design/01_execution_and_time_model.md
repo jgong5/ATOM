@@ -57,6 +57,10 @@ channels stay the PDES model's, with no message classes; D3.7 adds two channels,
 idle promises past the pull by each cost backend's least output step, and a relayed cancel
 taking the decode intake, a stated fidelity exception.
 
+**Revised 2026-12-01 by the owner's [ruling on #4331](https://github.com/jgong5/ATOM/issues/4331#issuecomment-7297829492):**
+D3.7 floors a running or TAR start at `N[j]`, and its roofline states the one-token output
+batch's price, which no output batch prices below.
+
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
 system must honour. It does **not** cover the cost model, the memory model, model
@@ -1724,7 +1728,9 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
      to it since then provokes `c`; the later of `N[j]` and that NER's `min(t_j, t_daemon_j)`,
      a timer set before it went idle, which fires once a TAR moves its clock past it
      (`compass_loop.py::CompassSelector.select`); and per kind its earliest unreleased
-     arrival plus its delay to `c`.
+     arrival plus its delay to `c`; the least of these, no sooner than `N[j]`. Running, an
+     unreleased message arrives at or past its clock (*Invariants*, safety); in TAR, the
+     grant releases it, and an arrival on an offering channel lowers `N[j]` itself.
 
    At an NER its owner is idle and its handlers back at their wait points (I4), so nothing
    it took is unanswered but through its timed events. Each later send answers an own event,
@@ -1734,9 +1740,10 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
    1(a): the second departure from "a running LP contributes `now[j]`", on D3.6 decision 5's
    argument for an idle LP that declares, here over the messages released since its last
    NER; code, `_declared_term`; the prototype's busy-state term, among its measured flags.
-   Rejected: running or TAR at `N[j] + D(j->i)` (D3.6 decision 5), which holds a decode
-   engine at its streaming frontend's clock plus `request`'s lookahead: the serial chain
-   itself.
+   The floor at `N[j]` is [the owner's ruling on #4331](https://github.com/jgong5/ATOM/issues/4331#issuecomment-7297829492), as
+   #4335 builds it in `ClockAuthority._starts_of`. Rejected: running or TAR at `N[j] +
+   D(j->i)` (D3.6 decision 5), which holds a decode engine at its streaming frontend's clock
+   plus `request`'s lookahead: the serial chain itself.
 4. **Promises** (the first Ruling's items 3 and 5). An LP promises, per channel out, no send
    before a time; the promise rides its clock call and binds the sends logged after it.
    `LPRuntime.stamp_send` refuses a send before its channel's promise, and the authority
@@ -1779,9 +1786,13 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
    step, 0 by default. A step linear law states its `step`, `seqs` and `out` at one
    sequence when none of its coefficients is negative, else 0: 29.0 ms on C1228's prefill
    law (`step_linear.py` prices `seqs` and `out` only on a step with output). The step
-   roofline states its smallest output batch's price, once a property test shows that price
-   never falls as the batch grows; `StepFallbackBackend` the lesser of its two; any other
-   backend 0.
+   roofline states the price of its one-token output batch, one prefill row of one token,
+   a data-parallel MoE's gather carrying it alone, or 0 where it refuses that batch, once a
+   property test shows that no output batch prices below it. Its price can fall as a batch
+   grows: a decoder replayed on each finishing row's last rows is counted at the least
+   row's tail (`step_roofline.py`'s module doc), so a short finishing row shrinks it. Basis:
+   [the owner's ruling on #4331](https://github.com/jgong5/ATOM/issues/4331#issuecomment-7297829492), amending the amendment's
+   item 3. `StepFallbackBackend` states the lesser of its two; any other backend 0.
 8. **A relayed cancel takes the decode intake** (the amendment, items 4 and 5). Under the
    key a decode frontend's `HttpChannel` takes a relayed cancel only after the request it
    names, and charges it the least intake before the hang-up, so its `relay` provokes
@@ -4096,7 +4107,7 @@ Ordered by how much they could cost.
 | D3.4 | Wall-clock interleaving may vary between runs; the `(LP, virtual time, event)` sequence may not. Thread scheduling inside an LP is irrelevant only under in-transit counting and TSO delivery; ties break by **(time, LP id, channel, sequence number), never arrival order**; the cost backend is a pure function of its batch view; **no `set` iteration on the simulated path** - string ids are hashed under `PYTHONHASHSEED` randomisation, so a set of request ids iterates differently in every process. Test is a byte-diff of two step tables, CPU-only, in CI. | 2026-09-20; revised 2026-09-28 |
 | D3.5 | The CA owns three outputs: an opt-in timeline log, a stall diagnostic (a stall the CA can see is resolved by deadlock detection and recovery; one it cannot see gets a diagnostic, never an abort), and a run summary written always, an early end included, carrying grants, speed ratio, lazy-trace cost, detector state, the refusals with their reasons, the predicted seconds by method, and `coverage_report` (`08` D50.1). Each quantity is counted in one place, which the summary, the step table and the timeline read; the simulated system's latency and throughput (TTFT, ITL, request counts) stay in the benchmark's output and ATOM's metrics, not the summary. | 2026-09-20; revised 2026-09-28, 2026-10-11 and 2026-10-14 (#952) |
 | D3.6 | On #3968's flag, an LP may declare which outbound channel kinds a message on each inbound kind can provoke; LBTS and the local-grant cycle follow the declarations, and the router declares its own kind, and a cancel's relay; an LP with members takes no ceiling past its rounds, and no round passes without LBTS | 2026-11-25 (#4135) |
-| D3.7 | Under the key `decode_lead`, an LP may declare a least delay per inbound and outbound kind, and promise per channel out no send before a time, with `traffic->router:cancel` and `finish#dpN` added where a declaration needs one; one term per declaring or promising LP generalises the router's, a running LP's at its clock on the channels what woke it can provoke, the second departure from `now[j]`, and at the promise on a promised one; a prefill engine promises past its pull, or from its idle clock, by its cost backend's least output step; a decode frontend takes a relayed cancel after its intake, a stated fidelity exception; the declarations come from the run's laws | 2026-11-27 (#4161); revised 2026-11-28 twice (the second departure; no message classes, step and idle promises, the cancel's intake) |
+| D3.7 | Under the key `decode_lead`, an LP may declare a least delay per inbound and outbound kind, and promise per channel out no send before a time, with `traffic->router:cancel` and `finish#dpN` added where a declaration needs one; one term per declaring or promising LP generalises the router's, a running LP's at its clock on the channels what woke it can provoke, the second departure from `now[j]`, and at the promise on a promised one; a prefill engine promises past its pull, or from its idle clock, by its cost backend's least output step; a decode frontend takes a relayed cancel after its intake, a stated fidelity exception; the declarations come from the run's laws | 2026-11-27 (#4161); revised 2026-11-28 twice (the second departure; no message classes, step and idle promises, the cancel's intake) and 2026-12-01 (#4338: the start's floor, the roofline's bound) |
 | D4 | Every synchronization site maps to one of the PDES mechanisms K1-K9, none undecided; the boundary is the LP, not the process; a DP member's step is one TAR at its own release from the group's device end, the `max` over ranks by an `all_reduce(MAX)` (with no host time, an output rank's at the `max` of the step seconds), exchanged inside the forward by K6 waits with no cost, and the lockstep `all_reduce` is K1 for its own cost; handler threads stay and TSO delivery runs them at their message's timestamp. A forward's K1 charge is one recurrence per runner over the backend's device busy time and host segments (`E`, `W_pre`, `W_launch`, `W_post`, and under MTP `W_inputs` after R1), with wait rules R1, R4 and R6 to R8; after the return the engine LP advances the host's `out_s` (`E_out`) to its input pull, a DP member's pull joining the group rounds; `host.skip` makes a what-if; ATOM's bugs, its sync stalls included, are fixed in ATOM and listed under the `atom-issue` label | 2026-09-18; revised 2026-09-28, 2026-10-01, 2026-10-11 (#815), 2026-10-16 (#829, #1267), 2026-10-18 (#1345), 2026-10-19 (#1409) and 2026-10-21 (#1859) |
 | D5 | Every timer and clock read the CA can reach runs on the LP clock, except the out-of-band control-command reply deadline; only what it cannot reach is configured or left real; metric cadence is virtual time (revising `11` D72); the profiler and RL control commands are refused by the simulated runner with a reply, counted, and make the run a coverage report; a synchronous command from the frontend's clock owner is refused by the frontend | 2026-09-18; revised 2026-09-28, 2026-10-09, 2026-10-14, 2026-10-15 |
 | D5.1 | The simulated run uses stdlib asyncio, not uvloop: only a Python event loop can host virtual time | 2026-09-28 |
