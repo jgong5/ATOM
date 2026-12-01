@@ -9,6 +9,10 @@ decode one per capture rung, each over the features `StepStubBackend` reads:
     prefill:        [1, tokens, Sum N_Q^2, Sum N_Q.(N_KV - N_Q)]
     decode, rung r: [1, Sum N_KV, r.max N_KV - Sum N_KV]
 
+On a view that `skips_attention` (`BatchView`) a prefill vector counts
+`query_square`, `query_cached` and `history` zero, each of its terms noting
+`NO_ATTENTION` and none validated: no fit has observed such a forward.
+
 A prefill vector may add `history`, Sum (N_KV - N_Q): the KV a chunk reads
 on its cached history, which a short chunk on a deep history pays apart from
 its attention arithmetic; then `cached_seqs`, its rows with cached context
@@ -262,6 +266,7 @@ another over the fit to it.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Mapping
 
@@ -280,6 +285,7 @@ from atom.compass.backends.resolver import CostRefused
 from atom.compass.backends.shape import (
     DUTY_TAU,
     IMAGES,
+    NO_ATTENTION,
     BatchView,
     RequestShape,
     sum_context,
@@ -850,6 +856,9 @@ class StepLinearLaw:
 class StepLinearBackend(CostBackend):
     """Prices a step as its features times the law's coefficients, one term each."""
 
+    #: Prices a `BatchView.skips_attention` view (`_group_step_seconds`).
+    reads_skips_attention = True
+
     def __init__(self, law: StepLinearLaw, dp: int = 1) -> None:
         self.law = law
         self.dp = dp
@@ -911,14 +920,15 @@ class StepLinearBackend(CostBackend):
             vector, kind = law.prefill, "prefill"
             if vector is None:
                 raise self._refuse(batch_view, f"no {what}prefill vector")
+            attends = not batch_view.skips_attention
             counts = (
                 1,
                 sum_tokens(prefill),
-                sum_query_square(prefill),
-                sum_query_cached(prefill),
+                sum_query_square(prefill) * attends,
+                sum_query_cached(prefill) * attends,
             )
             if "history" in vector.features:
-                counts += (sum_context(prefill) - sum_tokens(prefill),)
+                counts += ((sum_context(prefill) - sum_tokens(prefill)) * attends,)
             if "cached_seqs" in vector.features:
                 counts += (cached_seqs(prefill),)
             if "moe_rows" in vector.features:
@@ -1029,6 +1039,8 @@ class StepLinearBackend(CostBackend):
             if vector.rowmod:
                 counts += (rowmod([r.context_tokens for r in decode], vector.rowmod),)
         terms, kv = self._priced(law, vector, kind, counts, what), []
+        if batch_view.skips_attention:
+            terms = [_no_attention(t) for t in terms]
         dummy = batch_view.dp_dummy
         if prefill and law.output_prefill_kv and batch_view.produces_output:
             terms, kv = [], ([] if dummy else terms)
@@ -1100,4 +1112,14 @@ def _term(
             validated=validated and not vector.declared,
             note=vector.declared,
         ),
+    )
+
+
+def _no_attention(term: CostTerm) -> CostTerm:
+    """`term` priced on a view that `skips_attention`: noting `NO_ATTENTION`,
+    and not validated, since no fit observed a forward without attention."""
+    p = term.provenance
+    detail = f"{p.detail}; {NO_ATTENTION}"
+    return dataclasses.replace(
+        term, provenance=dataclasses.replace(p, detail=detail, validated=False)
     )
