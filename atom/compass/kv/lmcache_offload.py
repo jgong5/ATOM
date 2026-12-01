@@ -124,6 +124,18 @@ STATE_LAYOUTS = ("kimi_k3",)
 STATE_FIELDS = ("state_bytes", "state_store_s", "state_load_s")
 #: Each kind of state copy, and the entry's field that prices it.
 STATE_COPY_TERMS = {"state_load": "state_load_s", "state_save": "state_store_s"}
+#: The engine modules of the state tier that read the clock themselves, each
+#: the name it reads it by and `atom.utils.time_shim`'s name for the reading of
+#: it that takes the LP clock (None: the shim module itself). ATOM's own copy
+#: of these reads `time.monotonic`, so a simulated run of the state tier rebinds
+#: each name in its own process (`lp_clock_state_tier`) instead of editing the
+#: engine: the engine's bytes, and so ATOM's digest, stay the ones its records
+#: were made with, and a real run reads exactly what it did.
+STATE_CLOCK_READS = (
+    ("atom.model_engine.state_offload", "monotonic", "read_monotonic"),
+    ("atom.kv_transfer.offload.hybrid.kimi_k3.state_tier", "monotonic", "read_monotonic"),
+    ("atom.kv_transfer.offload.hybrid.kimi_k3.connector", "time", None),
+)
 #: The lanes of each kind of state copy on a rank: `StateOffloadTier`'s load
 #: executor and its store executor, one worker each, which its staging budget
 #: (two lanes) lets run at once.
@@ -155,6 +167,27 @@ UNMODELLED = (
     "enable_chunk_statistics",
     "extra_config",
 )
+
+
+def lp_clock_state_tier() -> None:
+    """Rebind each of `STATE_CLOCK_READS` to its LP-clock reading in this
+    process: `StateOffloadIndex`'s touch, verify and hold ages, the K3 joint
+    park's arm and reclaim stamps and the K3 scheduler's save-stall clock then
+    age on the clock the simulated run prices on, as `block_manager.py`'s
+    reads do. Each reading takes the standard library's clock while no LP
+    runtime is installed, so this is idempotent and harmless in any process."""
+    import importlib
+
+    from atom.utils import time_shim
+
+    for module, name, reading in STATE_CLOCK_READS:
+        held = importlib.import_module(module)
+        if not hasattr(held, name):
+            raise RuntimeError(
+                f"{module} reads no {name}: the state tier's clock reads moved, "
+                "and a simulated run would age them on the wall clock"
+            )
+        setattr(held, name, time_shim if reading is None else getattr(time_shim, reading))
 
 
 def substitute() -> None:
@@ -818,6 +851,7 @@ class OffloadShell:
             ) from next(iter(raised), None)
         self._ranks, self._states, more = [], [], None
         if state:
+            lp_clock_state_tier()
             from atom.model_engine.state_offload import state_tier_cpu_bytes
 
             image_slots = -(-entry["state_bytes"] // align)
