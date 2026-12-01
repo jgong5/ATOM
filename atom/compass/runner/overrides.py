@@ -411,6 +411,75 @@ def launch_pa_entry(entry: Any) -> dict:
     }
 
 
+#: ``COMPASS_HOST_LAUNCH_POOL=1`` (opt-in; unset or 0, every launch as the laws,
+#: `LAUNCH_PD_ENV` or `LAUNCH_PA_ENV` price it): a forward's `W_launch` is the
+#: host entry's `LAUNCH_POOL` field's, which only a fit under
+#: ``COMPASS_FIT_HOST_LAUNCH_POOL`` writes (`atom.compass.fit.launch_pool`): its
+#: kind's constant plus ``c1_s x w + c2_s x w^2``, ``w`` the P->D write tasks in
+#: service in its stage's process at its launch's start (a later stage's: once
+#: the stage before's metadata is in), at most the producer's send pool. In
+#: ATOM each P stage process's Mooncake producer serves every write request (the
+#: consumer posts one a worker, i.e. one a decode TP rank: ``mooncake_connector``
+#: l.2367) as one task of its send executor (``ThreadPoolExecutor`` of
+#: ``num_worker_threads``, l.1526-1535; ``pd_producer.send_worker_count``,
+#: default ``types.DEFAULT_SHARDED_STAGING_WORKERS`` = 16): numpy descriptors,
+#: staging gathers and RDMA batches in Python, beside the main thread's kernel
+#: launch, under the process's one GIL. On MiniMax-M3.1's CAL (#3720 item 55:
+#: cal2 c24/c64/c120, caladd1 xf, caladd3 lb, calhi1) a free launch took ~24 ms
+#: with up to two tasks in service, 65-95 ms with 6-9 and 180-240 ms with 14-16
+#: (never more than 16), caladd3's main thread running 0.95 -> 0.33 of its
+#: launch and its stack sampler losing 6 -> 29 % of its ticks; leave one segment
+#: out (mean-centred) the term's RMSE was 31.5 ms against the share term's 36.8
+#: and the count term's 37.5. A batch's ``compass_pd_tasks`` are ``(start, end,
+#: tasks)`` spans its serving connector states (`atom.compass.kv.connector.
+#: pd_tasks`); the cap is the run's own pool (`connector.send_workers`), never
+#: the field's. Exclusive with `LAUNCH_PD_ENV` and `LAUNCH_PA_ENV`.
+LAUNCH_POOL_ENV = "COMPASS_HOST_LAUNCH_POOL"
+#: The host entry's field `LAUNCH_POOL_ENV` prices launches by.
+LAUNCH_POOL = "launch_pool"
+
+
+def launch_pool_on() -> bool:
+    """`LAUNCH_POOL_ENV` set to anything but 0."""
+    return os.environ.get(LAUNCH_POOL_ENV, "0") not in ("", "0")
+
+
+def launch_pool_entry(entry: Any, cap: Any = None) -> dict:
+    """`LAUNCH_POOL`'s field as a recurrence prices it: ``W_launch`` (a constant
+    in seconds by kind), ``c1_s`` (seconds a task in service) and ``c2_s``
+    (seconds a task squared), none negative; with `cap`, the send pool's size,
+    a positive whole number a run reads from its own deployment
+    (`atom.compass.kv.connector.send_workers`), not from the field. Its
+    ``centring`` and anything else it states are the fit's record, not read."""
+    if not isinstance(entry, dict):
+        raise ValueError(f"the host laws' {LAUNCH_POOL} is {entry!r}, not a mapping")
+    base = entry.get("W_launch")
+    if not isinstance(base, dict) or not base or not set(base) <= set(HOST_LAW_KINDS):
+        raise ValueError(
+            f"the host laws' {LAUNCH_POOL} states W_launch {base!r}, not a constant "
+            f"by kind of {HOST_LAW_KINDS}"
+        )
+    c1, c2 = entry.get("c1_s"), entry.get("c2_s")
+    seconds = [c1, c2, *base.values()]
+    if any(not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0 for v in seconds):
+        raise ValueError(
+            f"the host laws' {LAUNCH_POOL} states c1_s {c1!r}, c2_s {c2!r} and "
+            f"W_launch {base!r}; each is seconds, not negative"
+        )
+    out = {"W_launch": {k: float(v) for k, v in base.items()}, "c1_s": float(c1), "c2_s": float(c2)}
+    if cap is not None:
+        if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
+            raise ValueError(f"the send pool caps the tasks at {cap!r}, not a positive whole number")
+        out["cap"] = cap
+    return out
+
+
+def tasks_at(spans, t: float, cap: int) -> int:
+    """The tasks of `spans`, each ``(start, end, tasks)``, in service at `t`
+    (``start <= t < end``), at most `cap`."""
+    return min(sum(int(n) for s, e, n in spans if s <= t < e), int(cap))
+
+
 def covered_share(calls, start: float, end: float) -> float:
     """The share of ``[start, end]`` that the union of `calls`, each
     ``(s, e)``, covers (0 to 1); 0 for an empty window."""
@@ -571,6 +640,7 @@ class HostDeviceRecurrence:
         contend_pd=None,
         launch_pa=None,
         ipc_sync=False,
+        launch_pool=None,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
         # `DEVICE_CONTEND_ENV`: the device term, None as before; `contend`, the
@@ -596,6 +666,26 @@ class HostDeviceRecurrence:
             )
         self.launch_pa = None if launch_pa is None else launch_pa_entry(launch_pa)
         self.pd_share = None
+        # `LAUNCH_POOL_ENV`: the send-pool term, None as before; `pool_tasks`, the
+        # write tasks in service the last forward's launch priced, None where it
+        # priced none.
+        if launch_pool is not None and (launch_pd is not None or launch_pa is not None):
+            raise ValueError(
+                f"the launch is priced by one of {LAUNCH_PD}, {LAUNCH_PA} and "
+                f"{LAUNCH_POOL}: set one of {LAUNCH_PD_ENV}, {LAUNCH_PA_ENV} and "
+                f"{LAUNCH_POOL_ENV}"
+            )
+        if launch_pool is not None and not isinstance(launch_pool, dict):
+            raise ValueError(f"the host laws' {LAUNCH_POOL} is {launch_pool!r}, not a mapping")
+        if launch_pool is not None and launch_pool.get("cap") is None:
+            raise ValueError(
+                f"{LAUNCH_POOL} prices a launch by the write tasks in service up to "
+                "the run's send pool, and none was handed with it"
+            )
+        self.launch_pool = (
+            None if launch_pool is None else launch_pool_entry(launch_pool, launch_pool["cap"])
+        )
+        self.pool_tasks = None
         self.admit, self.columns, self.launch = admit, columns or {}, launch
         self.paths, self.stalls = paths or {}, stalls or {}
         if self.paths and stage is not None:
@@ -722,6 +812,9 @@ class HostDeviceRecurrence:
         if self.launch_pa is not None:
             start = max(prepared, meta - self.segments[PP_RECV_SEGMENT])
             self.pd_share = self._launch_pa(batch, kind, start)
+        if self.launch_pool is not None:
+            start = max(prepared, meta - self.segments[PP_RECV_SEGMENT])
+            self.pool_tasks = self._launch_pool(batch, kind, start)
         self.out_s = self.segments[OUT_SEGMENT] if out else None
         launch, post = self.segments["W_launch"], self.segments["W_post"]
         host = max(prepared, meta)
@@ -789,6 +882,22 @@ class HostDeviceRecurrence:
         if "W_launch" not in self.skip:
             self.segments["W_launch"] = term["W_launch"][kind] + term["coef_s"] * share
         return share
+
+    def _launch_pool(self, batch: Any, kind: str, start: float) -> int | None:
+        """`LAUNCH_POOL_ENV`: set `segments`' `W_launch` to the send-pool term's
+        constant for `kind` plus ``c1_s x w + c2_s x w^2``, ``w`` the batch's
+        ``compass_pd_tasks`` in service at `start`, its launch's start, at most
+        the pool's ``cap``, and return ``w``; None, and the law's, for a kind the
+        term states no constant for."""
+        term = self.launch_pool
+        if kind not in term["W_launch"]:
+            return None
+        w = tasks_at(getattr(batch, "compass_pd_tasks", None) or (), start, term["cap"])
+        if "W_launch" not in self.skip:
+            self.segments["W_launch"] = (
+                term["W_launch"][kind] + term["c1_s"] * w + term["c2_s"] * w * w
+            )
+        return w
 
     def _contend_pd(self, batch: Any, start: float) -> float:
         """`DEVICE_CONTEND_ENV`: the seconds the device term adds to a forward
@@ -2913,6 +3022,8 @@ def _group_step_seconds(
         **({"ipc_sync": host.ipc_synced} if getattr(host, "ipc_synced", None) else {}),
         # The share of its launch's base window P->D calls covered (`LAUNCH_PA_ENV`).
         **({"pd_share": host.pd_share} if getattr(host, "pd_share", None) is not None else {}),
+        # The P->D write tasks in service its launch priced (`LAUNCH_POOL_ENV`).
+        **({"pool_tasks": host.pool_tasks} if getattr(host, "pool_tasks", None) is not None else {}),
         # The P->D calls in flight at its device start and the seconds the
         # device term added for them (`DEVICE_CONTEND_ENV`).
         **(

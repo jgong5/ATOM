@@ -798,9 +798,11 @@ def _check_host(path, host: dict) -> None:
         HOST_LAW_KINDS,
         LAUNCH_PA,
         LAUNCH_PD,
+        LAUNCH_POOL,
         SEGMENTS,
         launch_pa_entry,
         launch_pd_entry,
+        launch_pool_entry,
     )
 
     laws, columns = host.get("laws", {}), host.get("columns", {})
@@ -818,6 +820,7 @@ def _check_host(path, host: dict) -> None:
             STALLS,
             LAUNCH_PD,
             LAUNCH_PA,
+            LAUNCH_POOL,
             *HOST_TERMS,
             INGRESS,
             RELAY_TERM,
@@ -852,7 +855,8 @@ def _check_host(path, host: dict) -> None:
             f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, and {INGRESS}, "
             "the encoding ingress in front of the deployment (atom.compass.ingress), "
             f"{LAUNCH_PD}, the launch term COMPASS_HOST_LAUNCH_PD=1 prices, "
-            f"and {LAUNCH_PA}, the launch-share term COMPASS_HOST_LAUNCH_PA=1 prices"
+            f"{LAUNCH_PA}, the launch-share term COMPASS_HOST_LAUNCH_PA=1 prices, "
+            f"and {LAUNCH_POOL}, the send-pool term COMPASS_HOST_LAUNCH_POOL=1 prices"
         )
     if LAUNCH_PD in host:
         try:
@@ -862,6 +866,11 @@ def _check_host(path, host: dict) -> None:
     if LAUNCH_PA in host:
         try:
             launch_pa_entry(host[LAUNCH_PA])
+        except ValueError as e:
+            raise ValueError(f"{path}: {e}") from None
+    if LAUNCH_POOL in host:
+        try:
+            launch_pool_entry(host[LAUNCH_POOL])
         except ValueError as e:
             raise ValueError(f"{path}: {e}") from None
     keys = {v["key"] for v in stalls.values()}
@@ -2470,6 +2479,12 @@ def _watch_forwards() -> None:
                     # COMPASS_HOST_LAUNCH_PA: and the released write requests'
                     # calls (`HostDeviceRecurrence._launch_pa`).
                     args[0].compass_pd_calls_all = connector.pd_calls_peek(rt.now)
+        if func_name == "forward" and args and connector.launch_pool_on():
+            # COMPASS_HOST_LAUNCH_POOL: the P->D write tasks in service, which the
+            # forward's launch prices (`HostDeviceRecurrence._launch_pool`).
+            rt = clock.installed()
+            if rt is not None and rt.in_run:
+                args[0].compass_pd_tasks = connector.pd_tasks(rt.now)
         out = call(self, func_name, *args, **kwargs)
         if func_name in FORWARD_CALLS and getattr(out, "predicted_s", None) is not None:
             if func_name == "forward" and args:
@@ -2688,6 +2703,7 @@ def runner(model_runner, tree) -> None:
         processor = getattr(model_runner, "tokenID_processor", None)
         launch_pd = host_launch_pd(host)
         launch_pa = host_launch_pa(host)
+        launch_pool = host_launch_pool(host, config)
         from atom.compass.runner.pp_send import event_sync_on
         contend_pd = device_contend_pd(run.get(STEP_LINEAR))
         model_runner.compass_host = replay or HostDeviceRecurrence(
@@ -2707,6 +2723,7 @@ def runner(model_runner, tree) -> None:
             contend_pd=contend_pd,
             launch_pa=launch_pa,
             ipc_sync=event_sync_on(),
+            launch_pool=launch_pool,
         )
         if replay is not None:
             replay.now = lambda: float(slot[0])
@@ -2783,6 +2800,42 @@ def host_launch_pa(host: dict) -> dict | None:
             "COMPASS_FIT_HOST_LAUNCH_PA writes it"
         )
     return host[LAUNCH_PA]
+
+
+def host_launch_pool(host: dict, config) -> dict | None:
+    """The host entry's send-pool term (`overrides.LAUNCH_POOL`) under
+    ``COMPASS_HOST_LAUNCH_POOL=1``, with ``cap``, the send pool of this
+    deployment's producer (`connector.send_workers` of its kv_transfer_config:
+    ``num_worker_threads``, ATOM's default where unset); else None, whatever
+    the entry states. With the switch on, an entry that states none is refused,
+    and so is the switch beside ``COMPASS_HOST_LAUNCH_PD=1`` or
+    ``COMPASS_HOST_LAUNCH_PA=1`` (one term prices a launch)."""
+    from atom.compass.kv.connector import send_workers
+    from atom.compass.runner.overrides import (
+        LAUNCH_PA_ENV,
+        LAUNCH_PD_ENV,
+        LAUNCH_POOL,
+        LAUNCH_POOL_ENV,
+        launch_pa_on,
+        launch_pd_on,
+        launch_pool_on,
+    )
+
+    if not launch_pool_on():
+        return None
+    if launch_pd_on() or launch_pa_on():
+        raise ValueError(
+            f"{LAUNCH_POOL_ENV}=1 beside {LAUNCH_PD_ENV}=1 or {LAUNCH_PA_ENV}=1: "
+            "one term prices the launch; set one"
+        )
+    if host.get(LAUNCH_POOL) is None:
+        raise ValueError(
+            f"{LAUNCH_POOL_ENV}=1 prices each launch by the host laws' {LAUNCH_POOL}, "
+            "which these host laws do not state; a fit under "
+            "COMPASS_FIT_HOST_LAUNCH_POOL writes it"
+        )
+    kv = getattr(config, "kv_transfer_config", {}) or {}
+    return {**host[LAUNCH_POOL], "cap": send_workers(kv)}
 
 
 def device_contend_pd(law) -> dict | None:

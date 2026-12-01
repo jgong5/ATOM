@@ -213,6 +213,45 @@ def launch_pa_on() -> bool:
     return os.environ.get(HOST_LAUNCH_PA, "0") not in ("", "0")
 
 
+#: ``COMPASS_HOST_LAUNCH_POOL=1`` (opt-in; the run switch of
+#: `atom.compass.runner.overrides.LAUNCH_POOL_ENV`, the same name): the serving
+#: stages keep the spans of their transfers decided and not yet ended, and the
+#: engine hands each forward the P->D write tasks in service (`pd_tasks`), whose
+#: launch the host entry's ``launch_pool`` prices up to the send pool
+#: (`send_workers`).
+HOST_LAUNCH_POOL = "COMPASS_HOST_LAUNCH_POOL"
+
+
+def launch_pool_on() -> bool:
+    """`HOST_LAUNCH_POOL` set to anything but 0."""
+    return os.environ.get(HOST_LAUNCH_POOL, "0") not in ("", "0")
+
+
+def pd_tasks(now: float) -> tuple:
+    """The P->D write tasks of this process's serving stages in service at
+    `now` or later, each ``(start, end, tasks)``: a transfer from its write
+    request's arrival to its last call's end (``inf`` while not decided), one
+    task a decode rank it writes (the serve model's ``writes``, decode's TP:
+    one write request a consumer worker, each one task of ATOM's send pool)
+    (`HOST_LAUNCH_POOL`)."""
+    return tuple(t for stage in list(_SERVING) for t in stage.pd_tasks(now))
+
+
+def send_workers(kv_config: dict) -> int:
+    """The P/D producer's send pool as ATOM sizes it: its connector entry's
+    ``num_worker_threads`` (`atom.kv_transfer.disaggregation.pd_producer.
+    send_worker_count`, default ``DEFAULT_SHARDED_STAGING_WORKERS``); under a
+    multi connector, its producer entry's."""
+    from atom.kv_transfer.disaggregation.pd_producer import send_worker_count
+
+    entry = kv_config or {}
+    for c in entry.get("connectors") or ():
+        if isinstance(c, dict) and c.get("kv_role") == "kv_producer":
+            entry = c
+            break
+    return send_worker_count(entry)
+
+
 def pd_calls_on() -> bool:
     """`HOST_LAUNCH_PD`, `HOST_LAUNCH_PA` or `DEVICE_CONTEND_PD` set to anything
     but 0: the calls are logged and handed to each forward."""
@@ -451,6 +490,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._jobs: list = []  # a serving stage's (StageServe, pair, transfer id)
         self._ended: list = []  # COMPASS_KV_SERVE_SHARE_NIC: the ends of jobs let go
         self._calls: list = []  # COMPASS_HOST_LAUNCH_PD: the decided calls' RDMA spans
+        self._tasks_ended: list = []  # COMPASS_HOST_LAUNCH_POOL: decided, not yet ended
         # COMPASS_LAUNCH_PD_PEEK / COMPASS_HOST_LAUNCH_PA: per decode pair, the write requests a peek read
         # off its socket (`pd_calls_peek`) and not yet taken, taken first.
         self._peeked: dict = {}
@@ -1243,6 +1283,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         ]
         return list(self._calls) + ahead
 
+    def pd_tasks(self, now: float) -> list:
+        """This serving stage's write tasks in service at `now` or later, each
+        ``(start, end, tasks)``: the transfers decided and not yet ended, the
+        ended ones forgotten, then the ones not yet decided, to ``inf``
+        (`HOST_LAUNCH_POOL`); nothing is decided by reading them."""
+        self._tasks_ended[:] = [t for t in self._tasks_ended if t[1] > now]
+        return list(self._tasks_ended) + [(job.a, math.inf, job.serve.writes) for job, *_ in self._jobs]
+
     def pd_calls_peek(self, now: float) -> list:
         """`pd_calls`, and the calls of the write requests released to this
         serving stage by `now` and not yet taken, each as a lone `StageServe`
@@ -1281,6 +1329,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 continue
             if shared:
                 self._ended.append(c)
+            if launch_pool_on():
+                self._tasks_ended.append((job.a, c, job.serve.writes))
             sock = self._done_socks.get(pair)
             if sock is None:
                 raise UnboundSeam(
