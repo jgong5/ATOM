@@ -501,7 +501,9 @@ def kda_layers(hf_config) -> int:
     linear = getattr(text, "linear_attn_config", None) or {}
     if isinstance(linear, Mapping) and linear.get("kda_layers"):
         return len(linear["kda_layers"])
-    return gdn_state_layers(getattr(text, "model_type", None), getattr(text, "layer_types", None))
+    return gdn_state_layers(
+        getattr(text, "model_type", None), getattr(text, "layer_types", None)
+    )
 
 
 def gdn_state_layers(model_type, layer_types) -> int:

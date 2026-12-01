@@ -72,7 +72,9 @@ def _priced(law, tokens, seqs=1) -> dict:
         BatchView(rows, produces_output=True)
     )
     return {
-        t.name: t.seconds for t in cost.draft_terms if t.name.startswith("draft.propose.")
+        t.name: t.seconds
+        for t in cost.draft_terms
+        if t.name.startswith("draft.propose.")
     }
 
 
@@ -107,7 +109,9 @@ def test_on_the_propose_vector_follows_the_prefill_tokens_and_the_rest_is_as_off
 
     for tokens, seqs in ((512, 1), (16384, 1), (6000, 3)):
         terms = _priced(on, tokens, seqs)
-        assert terms["draft.propose.tokens"] == pytest.approx(PER_TOKEN * tokens, rel=1e-4)
+        assert terms["draft.propose.tokens"] == pytest.approx(
+            PER_TOKEN * tokens, rel=1e-4
+        )
         assert sum(terms.values()) == pytest.approx(
             PROPOSE[0] + PROPOSE[1] * seqs + PER_TOKEN * tokens, rel=1e-4
         )
@@ -127,7 +131,9 @@ def test_the_switch_is_refused_above_one_rank(samples):
 def test_a_serial_drafter_s_propose_vector_adds_no_tokens(samples):
     law = _fit(samples, propose_tokens=True)
     law["draft"]["forward"] = {
-        "coefficients": {f: 0.0 for f in ("step", "tokens", "query_square", "query_cached")},
+        "coefficients": {
+            f: 0.0 for f in ("step", "tokens", "query_square", "query_cached")
+        },
         "hull": {
             "equal": {},
             "facets": [[-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0], [1, 1, 1, -1e12]],

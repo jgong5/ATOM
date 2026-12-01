@@ -305,6 +305,7 @@ def from_record(record) -> dict:
     where the record's requests resume off it), and `kda_state`. `$VAR`s in the
     path expand. A field the record does not state is left out."""
     from atom.compass.backends.step_linear import gdn_state_layers
+
     record = Path(os.path.expandvars(str(record)))
     if not (record / "run.json").exists() and (record / "real" / "run.json").exists():
         record = record / "real"  # a calibration run's: its server's record

@@ -50,5 +50,7 @@ def test_a_qwen38_flash_next_record_states_kda_state(tmp_path):
     assert got["moe_routing"] == [512, 10]
     dense = _record_dir(tmp_path / "dense")
     config = tmp_path / "dense" / "model" / "config.json"
-    config.write_text(json.dumps({"text_config": text | {"model_type": "qwen3_5_text"}}))
+    config.write_text(
+        json.dumps({"text_config": text | {"model_type": "qwen3_5_text"}})
+    )
     assert "kda_state" not in deploy.from_record(dense)

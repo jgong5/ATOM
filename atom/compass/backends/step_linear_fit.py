@@ -3356,8 +3356,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         raise ValueError(
             "propose_tokens prices an output prefill's propose pass over its "
             "prefill tokens at data_parallel_size 1 without a serial drafter; "
-            "these records run "
-            + (f"{dp} ranks" if dp > 1 else "a serial drafter")
+            "these records run " + (f"{dp} ranks" if dp > 1 else "a serial drafter")
         )
     moe_folds = (options or {}).get("moe_folds") or MOE_FOLDS[0]
     peers = (options or {}).get("draft_peer_tokens" if draft else "peer_tokens")
@@ -3471,10 +3470,11 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             continue
         wide = [c.split("@", 1)[1] for c in names if c.startswith("moe_tokens@")]
         if key is None:
+            n = len(names) - len(rungs) - len(wide)
             solved = _fit_steps(
                 steps,
                 names,
-                lambda r, n=len(names) - len(rungs) - len(wide): (
+                lambda r, n=n, wide=wide: (
                     *r[2][1 : 1 + n],
                     *(r[1] == k for k in rungs),
                     *(

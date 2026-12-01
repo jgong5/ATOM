@@ -338,7 +338,11 @@ def test_decode_rows_are_opt_in_beside_the_shared_context_slope(tmp_path):
     on = fit(labelled, {**opts, "decode_rows": True})[0]
     assert set(on["decode"]) == set(shared["decode"])
     assert len({v["coefficients"]["context"] for v in on["decode"].values()}) == 1
-    wide = set(_row_rungs(sorted(on["decode"], key=lambda k: (k.isdigit(), k.isdigit() and int(k)))))
+    wide = set(
+        _row_rungs(
+            sorted(on["decode"], key=lambda k: (k.isdigit(), k.isdigit() and int(k)))
+        )
+    )
     for k, v in on["decode"].items():
         assert ("moe_tokens" in v["coefficients"]) == (k in wide)
     assert on["prefill"]["coefficients"] == shared["prefill"]["coefficients"]
@@ -346,7 +350,10 @@ def test_decode_rows_are_opt_in_beside_the_shared_context_slope(tmp_path):
     with pytest.raises(ValueError, match="set decode_shared_context"):
         fit(labelled, {"form": "history", "decode_rows": True})
     with pytest.raises(ValueError, match="under moe_routing only"):
-        fit(labelled, {"form": "history", "decode_shared_context": True, "decode_rows": True})
+        fit(
+            labelled,
+            {"form": "history", "decode_shared_context": True, "decode_rows": True},
+        )
     assert env_options({"COMPASS_FIT_DECODE_ROWS": "1"}) == {"decode_rows": True}
     assert env_options({"COMPASS_FIT_DECODE_ROWS": "0"}) == {}
 
