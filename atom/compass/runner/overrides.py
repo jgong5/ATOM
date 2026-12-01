@@ -1398,6 +1398,23 @@ def engram_tables_unread() -> None:
         prepare.from_checkpoint = classmethod(lambda cls, *a: None)
 
 
+def dcp_sparse_prefill_unwarmed() -> None:
+    """Make an MLA attention builder compile no DCP sparse prefill kernel as it
+    is built, for the life of the worker process.
+
+    A sparse MLA builder under decode context parallelism launches its "kv"
+    transport's index kernel once at init (`_warm_dcp_sparse_prefill_kv`), so
+    that the first live step does not compile it. No step here launches a
+    kernel, so there is none to compile, and the launch has no device to run
+    on: a simulated GLM-5.3 decode at TP4 DCP4 lost every rank there. The
+    builder's module is loaded with the MLA backend, which ATOM resolves
+    before the model is built; where it is not loaded nothing is patched.
+    """
+    mla = sys.modules.get("atom.model_ops.attentions.aiter_mla")
+    if mla is not None:
+        mla.AiterMLAMetadataBuilder._warm_dcp_sparse_prefill_kv = lambda self: None
+
+
 class UnbuiltModel(torch.nn.Module):
     """Stands in for the model a non-allocating runner never loads.
 
@@ -1840,7 +1857,9 @@ class NonAllocatingRunner(
         load it from the checkpoint, on the last pipeline stage alone, and
         refuses a drafter whose taps its PP relay cannot carry
         (`_refuse_unrelayed_pp_taps`); `drafts_on_meta` makes that build meta
-        and skips the load. A predicted step's accepted drafts are drawn from
+        and skips the load. The attention builder the base builds next warms
+        no DCP sparse prefill kernel (`dcp_sparse_prefill_unwarmed`). A
+        predicted step's accepted drafts are drawn from
         the config's forced acceptance (`DeferredTokenStream`), so a config
         that declares none is refused.
 
@@ -1862,6 +1881,7 @@ class NonAllocatingRunner(
                 )
             drafts_on_meta()
         engram_tables_unread()
+        dcp_sparse_prefill_unwarmed()
         with FactoriesOnMeta(), simulated_arch():
             model.tree = model_class(config)
             process_weights_after_loading(model.tree)
