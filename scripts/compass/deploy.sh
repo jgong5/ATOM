@@ -10,8 +10,12 @@
 #   OUT            the deployment's directory, absent or empty
 #   <flags>        run: `compass run`'s run-file flags: the backend, --device,
 #                  --ptl, --network across nodes,
-#                  --store, ... (atom/compass/drive/runfile.py); record: the
-#                  `compass record` flags both instances take, e.g. --gpu
+#                  --store, ... (atom/compass/drive/runfile.py), and
+#                  --acceptance-record, a speculative decode record such as a
+#                  real deployment's OUT/decode, whose rates the decode
+#                  instance, and a drafting prefill, are given as `compass run`
+#                  gives them; record: the `compass record` flags both
+#                  instances take, e.g. --gpu
 #   <own>          that instance's own `compass record` flags, e.g. --gpu, or
 #                  --host, an address the router reaches; --on PREFIX
 #                  (below); and --env NAME=VALUE, repeated, a variable that
@@ -46,7 +50,11 @@
 #                  --rate-limit-tokens-per-second, a limiter on the wall
 #                  clock; it sets --request-timeout-secs,
 #                  --prepare-queue-timeout-ms and --prepare-timeout-ms
-#                  (`_lib.sh`: COMPASS_SIM_ROUTER_BOUNDS) and refuses the
+#                  (`_lib.sh`: COMPASS_SIM_ROUTER_BOUNDS; with
+#                  COMPASS_SIM_ROUTER_LOG, a recorded router.log, also that
+#                  router's prepare pool: --prepare-workers,
+#                  --prepare-queue-capacity, --prepare-max-tokenize-bytes)
+#                  and refuses the
 #                  caller's (compass_sim_router_refusal, which pd_sim.sh's
 #                  ROUTER_ARGS meets too); the caller switches the router's
 #                  wall-clock detectors off, as pd_sim.sh does:
@@ -58,7 +66,9 @@
 #   ATOMESH        the router binary (default atomesh)
 #   SEED           the router LP's seed (default 20260707, client.sh's)
 #   WAIT_S         seconds each instance and the router have to answer, and
-#                  the deployment to leave once stopped (default 600)
+#                  the deployment to leave once stopped: real, the prefill
+#                  instances to leave, then, from the decode instances' stop,
+#                  the rest (default 600)
 #   PREFIX_S       seconds --on's prefix has to start the decode's command,
 #                  to show its environment, to send it a stop, and to pair
 #                  its node's clock (default 60)
@@ -89,6 +99,9 @@
 # among it, with its command's log beside it; router.log; and, once the router
 # answers, server.json as `compass run` writes one: the router's URL, the
 # process id of a child of this script, the run file and the clock endpoint.
+# Simulated, a --dp-aware router must also have counted every DP rank of the
+# instances (atom/compass/drive/router_workers.py), or the script exits 1,
+# naming its count, before server.json.
 # The authority writes the step table, the run summaries and the hand-ins in
 # OUT. A client drives the deployment through server.json as it drives one
 # server (client.sh); no client starts here. It serves until SIGTERM or SIGINT,
@@ -302,6 +315,7 @@ def decode_env():
     return env | side_env(env)
 parser = argparse.ArgumentParser(prog="deploy.sh run")
 runfile.add_arguments(parser)
+parser.add_argument("--acceptance-record", metavar="RECORD")
 args = parser.parse_args(flags)
 try:
     run = runfile.prefill_decode(args, prefill, decode, kv_link, decode_env if on else None)
@@ -443,9 +457,9 @@ ROUTER+=("${router[@]}")
 router_env=()
 [[ -z $ROUTER_LP ]] || router_env=(ATOM_COMPASS_CLOCK_ENDPOINT="$CLOCK" ATOM_COMPASS_SEED="${SEED:-20260707}" ATOM_COMPASS_ROUTER_LOOKAHEADS="$LOOKAHEADS")
 if [[ -n $ROUTER_LP ]] && ((NP > 1 || ND > 1)); then
-    # As pd_sim.sh gives them: the router LP's workers in the run file's
-    # worker_order as (URL, DP rank) pairs, and above one instance of a side
-    # each URL's frontend LP.
+    # As pd_sim.sh gives them: the router LP's workers in `worker_order`'s
+    # order as (URL, DP rank) pairs, and above one instance of a side each
+    # URL's frontend LP.
     order=$(python3 - "$RUN_FILE" "$NP" "${urls[@]}" <<'EOF'
 import json, sys
 from atom.compass.run import worker_order
@@ -471,6 +485,12 @@ fi
 (ulimit -n "$(ulimit -Hn)" 2>/dev/null || true; exec env "${router_env[@]}" "${ROUTER[@]}") >"$OUT/router.log" 2>&1 &
 R=$!
 compass_wait_up router $R "http://127.0.0.1:$ROUTER_PORT/v1/models"
+# Simulated, a --dp-aware router serves only once it has counted every worker
+# its routes need, each instance's DP ranks: one that counted fewer fails each
+# request on a rank registered later after its relay is stamped.
+if [[ -n $RUN_FILE && " ${router[*]} " == *" --dp-aware "* ]]; then
+    why=$(python3 -m atom.compass.drive.router_workers "$RUN_FILE" "$OUT/router.log" 2>&1) || fail "$why"
+fi
 # A stop from here on, one server.json's reader sends included, also stops the
 # prefill instances, so the wait below ends even when the stop comes before it:
 # each here by a SIGTERM, each elsewhere through its prefix, as the stop below
@@ -513,12 +533,24 @@ rc=$((!stopped))
 ((stopped)) || echo "deploy: a process of the deployment left before a stop" >&2
 # Each instance stops its server, whose frontend ends a simulated run through
 # the authority; the authority leaves once it has written the summary.
+# The prefill instances stop first. Real, the decode ones stop only once every
+# prefill one has left: a decode stopped sooner can deregister the KV memory a
+# prefill still writes into. One elsewhere has left when its prefix has, which
+# ends with its command. Simulated, they stop with the prefill ones: a prefill's
+# stop ends the run, after which a decode's server leaves on its own, and a
+# SIGTERM then could end its command before it writes its run.json.
 # The router stops last: a router LP's run needs it until then.
 # A prefill instance the stop's trap reached is not stopped again: a second
 # SIGTERM after `compass record` has stopped its server would end it there.
-for i in "${!sides[@]}"; do ((stopped && i < NP)) || stop_instance "$i"; done
+((stopped)) || stop_prefills
+decodes_at=${pids[NP]}
+[[ $cmd == record ]] || decodes_at=${pids[0]}
 deadline=$((SECONDS + WAIT_S))
 for pid in "${pids[@]}" $authority $R; do
+    if ((pid == decodes_at)); then
+        for ((i = NP; i < ${#sides[@]}; i++)); do stop_instance "$i"; done
+        deadline=$((SECONDS + WAIT_S))
+    fi
     ((pid != R)) || kill -TERM $R 2>/dev/null || true
     while kill -0 $pid 2>/dev/null; do
         ((SECONDS < deadline)) || { kill -KILL $pid; rc=1; echo "deploy: process $pid killed after $WAIT_S s" >&2; }

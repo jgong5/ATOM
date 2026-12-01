@@ -98,6 +98,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import dataclasses
+import importlib
 import json
 import logging
 import math
@@ -116,6 +117,7 @@ from torch.utils._device import _device_constructors
 from atom.compass.backends.base import CostBackend
 from atom.compass.memory import EAGER_SOURCE, DeviceReadings, SizedKVPool
 from atom.compass.memory.readings import PAGE_BOUND
+from atom.compass.runner import shm_collectives
 from atom.compass.runner.step_output import DeferredTokenStream, filler_token_ids
 
 logger = logging.getLogger(__name__)
@@ -294,6 +296,9 @@ HOST_LAW_KINDS = (*FORWARD_KINDS, DUMMY_KIND)
 #: `admit` for a host entry fitted before admissions were priced apart, whose
 #: `E` laws hold them: they cost nothing on top.
 ADMISSION_IN_E = (0.0, 0.0, 0.0)
+#: How many results of earlier forwards a cache here keeps, by the inputs they
+#: came from, before it empties and starts again.
+KEPT = 1024
 #: The format of a simulated run's `dp<r>.cost.jsonl`, its first line.
 COST_TABLE_VERSION = 1
 
@@ -353,7 +358,20 @@ class HostDeviceRecurrence:
     `columns[kind][segment]` prices launch features, a batch's `compass_launch`,
     which its caller sets from `predicted`; `launch`, the provider and graph
     sets predicting them, refuses a column naming a feature it lacks; a
-    pipeline stage refuses any column.
+    pipeline stage refuses any column. `paths[kind][segment]`, from a host
+    fit under `COMPASS_FIT_HOST_KIND_BLOCKS=1` (`fit.host_blocks`), maps a
+    launch path (`launch_features.path`), a batch's `compass_path`, which its
+    caller sets from `path`, to the constant that segment takes on it in
+    place of its law's own; a path it does not name keeps the law's. A
+    pipeline stage refuses them, as it does columns. `stalls`, a host entry's
+    `step_labels.STALLS`, maps a launch path to ``first_s``, what a rank's
+    first launch of a shape on it costs (`launch_stall`); `path` then names a
+    forward's path for them too. `waits`, a host entry's `step_labels.WAITS`
+    from a host fit under `COMPASS_FIT_LAUNCH_WAIT=1`, names the kinds whose
+    launch starts no earlier than the device end of the forward before it,
+    `ends[-1]`, as their real launch waits for it there, which their
+    `W_launch` laws then leave out; empty, every launch starts at its prepare
+    end, as before.
     With `own_draft`, true unless it defers, an output forward that waits for its own
     target leaves no earlier than its device end, as one that reads its own draft ids does.
     A batch whose `compass_dummy` is true, a DP rank's dummy forward at a step
@@ -385,10 +403,30 @@ class HostDeviceRecurrence:
         columns=None,
         launch=(None, None),
         defer=True,
+        paths=None,
+        stalls=None,
+        waits=(),
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
         self.admit, self.columns, self.launch = admit, columns or {}, launch
+        self.paths, self.stalls = paths or {}, stalls or {}
+        self.waits = frozenset(waits or ())
+        if self.paths and stage is not None:
+            raise ValueError(
+                "the host laws state launch-path constants, and a pipeline stage "
+                "posts its receive at a prepare end `pp_recv_posted` prices "
+                "without its forward's path"
+            )
         named = {f for v in self.columns.values() for c in v.values() for f in c}
+        # A queue column (`step_labels.QUEUE_COLUMN`, fitted under
+        # `step_linear_fit.HOST_QUEUE_ENV`) is no launch feature: a run's batch
+        # states it (`_group_step_seconds`, from `compass_arrived`).
+        from atom.compass.backends.step_labels import queue_columns
+
+        self._queue = queue_columns(named)
+        named -= set(self._queue)
+        # Without a queue column, as before it: any column predicts the launch features.
+        self._launch_columns = bool(named) if self._queue else bool(self.columns)
         if lacks := sorted(named - set(getattr(launch[0], "features", ()))):
             raise ValueError(
                 f"the host laws adopt launch features {lacks}, which this model's "
@@ -407,6 +445,10 @@ class HostDeviceRecurrence:
         self.output_end = -math.inf  # target end of the last output forward
         self.mtp = mtp
         self.own_draft = not defer
+        # `prepare_end`'s segment seconds, by what they are priced from, and
+        # the laws, columns, skip and launch-path constants they were priced
+        # under.
+        self._kept, self._kept_for = {}, (None, None, None, None)
 
     def charge(
         self, batch: Any, device_s: float, draft_s: float, refuse: bool = True
@@ -432,7 +474,10 @@ class HostDeviceRecurrence:
         laws and `refuse`, a forward whose kind lacks one for a segment it runs
         is refused, naming each ``<kind>.<segment>``, the state as it was, as
         is one that admits a request with `admit` None, naming ``admit``;
-        without `refuse` that segment is 0. A segment in `skip` needs none, a
+        without `refuse` that segment is 0. A batch whose
+        ``compass_idle_period`` is set, an idle-group dummy under
+        `cost.IDLE_DP_GROUP_PERIOD_S`, asks no law: `idle_period_end` prices
+        its segments. A segment in `skip` needs none, a
         middle chunk runs no `W_post`, and only an output forward under `mtp`
         runs `MTP_SEGMENT`, and on a single stage `MTP_COPY`; a stage after the
         first runs `PP_RECV_SEGMENT`. Once any kind's law has `OUT_SEGMENT`
@@ -441,6 +486,8 @@ class HostDeviceRecurrence:
         dummy = getattr(batch, "compass_dummy", False) and kind == "decode"
         if dummy and DUMMY_KIND in self.laws:
             kind = DUMMY_KIND
+        # An idle-group dummy's whole period (`cost.IDLE_DP_GROUP_PERIOD_S`).
+        period = getattr(batch, "compass_idle_period", None)
         law = self._law(kind)
         ran = HOST_SEGMENTS[: 3 if kind == "middle" else 4]
         mtp = self.mtp and kind != "middle"
@@ -461,6 +508,8 @@ class HostDeviceRecurrence:
         a = getattr(batch, "compass_admitted", None)
         if self.admit is None and a and a[0] and not self.recv and "E" not in self.skip:
             missing.append("admit")
+        if period is not None:
+            missing = []  # its period prices every segment it runs
         if refuse and self.laws and missing:
             from atom.compass.backends.resolver import CostRefused, Refusal
 
@@ -469,7 +518,19 @@ class HostDeviceRecurrence:
         now = self.now()
         called, meta = getattr(batch, "compass_pp_host", (now, -math.inf))
         admit_s = self.admit_s(batch)
-        prepared, self.segments = self.prepare_end(called, kind, x, admit_s, features)
+        path = getattr(batch, "compass_path", None)
+        if period is None:
+            prepared, self.segments = self.prepare_end(
+                called, kind, x, admit_s, features, path
+            )
+            if kind in self.waits:
+                # `waits`: this kind's launch starts once the forward before it
+                # has left the device.
+                prepared = max(prepared, self.ends[-1])
+        else:
+            prepared, self.segments = self.idle_period_end(
+                called, kind, period, device_s, out
+            )
         self.out_s = self.segments[OUT_SEGMENT] if out else None
         launch, post = self.segments["W_launch"], self.segments["W_post"]
         host = max(prepared, meta)
@@ -498,11 +559,35 @@ class HostDeviceRecurrence:
             return {**self.columns.get("decode", {}), **self.columns.get(kind, {})}
         return self.columns.get(kind, {})
 
+    def _paths(self, kind: str) -> dict:
+        """`kind`'s launch-path constants by segment, as `_law` takes its laws."""
+        if kind == DUMMY_KIND:
+            return {**self.paths.get("decode", {}), **self.paths.get(kind, {})}
+        return self.paths.get(kind, {})
+
+    def queue_columns(self) -> dict[str, int]:
+        """The queue columns (`step_labels.queue_columns`) any law names, each to
+        its saturation; none on laws fitted without the queue."""
+        return self._queue
+
     def predicted(self, view: Any) -> dict:
         """A step's launch features by `launch`'s provider, from its
-        `BatchView` `view`; none where no law adopts a column."""
+        `BatchView` `view`; none where no law adopts a launch column."""
         provider, graphs = self.launch
-        return provider.predict(view, graphs) if self.columns else {}
+        return provider.predict(view, graphs) if self._launch_columns else {}
+
+    def path(self, view: Any) -> str | None:
+        """A step's launch path (`launch_features.path`) from its `BatchView`
+        `view` and the features `launch`'s provider predicts for it, which a
+        batch's `compass_path` holds; None where the laws state neither
+        `paths` nor `stalls`."""
+        from atom.compass.backends.launch_features import path
+
+        if not self.paths and not self.stalls:
+            return None
+        provider, graphs = self.launch
+        features = provider.predict(view, graphs) if graphs is not None else {}
+        return path(view, features)
 
     def admit_s(self, batch: Any) -> float:
         """What `batch`'s admissions add to its `E`."""
@@ -514,26 +599,95 @@ class HostDeviceRecurrence:
         return float(np.dot(self.admit, admit_x(a)))
 
     def prepare_end(
-        self, called: float, kind: str, x: tuple, admit_s: float = 0.0, features=None
+        self,
+        called: float,
+        kind: str,
+        x: tuple,
+        admit_s: float = 0.0,
+        features=None,
+        path=None,
     ) -> tuple[float, dict]:
         """A forward's prepare end, with `MTP_SEGMENT`, and each segment's seconds,
         `PP_RECV_SEGMENT`'s too; `admit_s` joins `E`, and each column a segment
-        adopts prices `features`' value of its feature, 0 where absent."""
-        law, columns = self._law(kind), self._columns(kind)
+        adopts prices `features`' value of its feature, 0 where absent. A
+        segment whose `paths` state a constant for the forward's launch `path`
+        takes it in place of its law's own constant, ``law[0]``, which prices
+        every other path. The seconds are those an earlier forward of the
+        same kind, `x`, `admit_s`, `features` and `path` got, kept for `KEPT`
+        of them while `laws`, `columns`, `skip` and `paths` stay the same
+        objects: one assigned anew, as a record's grading assigns an idle
+        forward's measured `E`, starts them again, and none is changed in
+        place. The dict is shared, so no caller changes it."""
+        laws, columns, skip, paths = self._kept_for
+        if (
+            laws is not self.laws
+            or columns is not self.columns
+            or skip is not self.skip
+            or paths is not self.paths
+        ):
+            self._kept.clear()
+            self._kept_for = self.laws, self.columns, self.skip, self.paths
         features = features or {}
-        seg = {
-            s: (
-                float(np.dot(law.get(s, (0, 0, 0)), x))
-                + admit_s * (s == "E")
-                + sum(c * features.get(f, 0.0) for f, c in columns.get(s, {}).items())
-            )
-            * (s not in self.skip)
-            for s in SEGMENTS
-        }
-        host = max(called + seg["E"], self.ends[0]) + seg["W_pre"]
+        key = (kind, x, admit_s, tuple(features.items()), path)
+        seg = self._kept.get(key)
+        if seg is None:
+            law, columns = self._law(kind), self._columns(kind)
+            paths = self._paths(kind)
+
+            def constant(s: str) -> float:
+                own = paths.get(s, {}).get(path)
+                return 0.0 if own is None or s not in law else own - law[s][0]
+
+            seg = {
+                s: (
+                    float(np.dot(law.get(s, (0, 0, 0)), x))
+                    + constant(s) * x[0]
+                    + admit_s * (s == "E")
+                    + sum(
+                        c * features.get(f, 0.0) for f, c in columns.get(s, {}).items()
+                    )
+                )
+                * (s not in self.skip)
+                for s in SEGMENTS
+            }
+            if len(self._kept) >= KEPT:
+                self._kept.clear()
+            self._kept[key] = seg
+        start = max(called + seg["E"], self.ends[0])
+        waits = _prefill_waits()
+        if waits and kind == "middle":
+            # ATOM's middle chunk, past its staging gate, waits for the
+            # previous forward's device work; its W_pre labels hold only the
+            # host part after that (step_labels.take_prefill_wait)
+            start = max(start, self.ends[-1])
+        host = start + seg["W_pre"]
         if self.mtp and kind != "middle":  # output_end stays -inf on a PP stage
             host = max(host, self.output_end + seg[MTP_COPY])
+        if waits and self.mtp and kind == "prefill":
+            # an MTP output prefill, past its MTP status wait, waits for it
+            # too; its W_inputs labels hold only the host part after that
+            host = max(host, self.ends[-1])
         return host + seg[MTP_SEGMENT], seg
+
+    def idle_period_end(
+        self, called: float, kind: str, period: float, device_s: float, out: bool
+    ) -> tuple[float, dict]:
+        """An idle-group dummy's prepare end and segments under
+        `cost.IDLE_DP_GROUP_PERIOD_S`: its `period` is `device_s` of device time,
+        launched at once, then `period` less that of engine loop, its
+        `OUT_SEGMENT` where `out` (the laws run one), else its ``W_post``; every
+        other segment 0. Raises on a `period` shorter than `device_s`."""
+        if period < device_s:
+            raise ValueError(
+                f"an idle-group dummy's period, {period:g} s, is shorter than its "
+                f"device time, {device_s:g} s"
+            )
+        seg = dict.fromkeys(SEGMENTS, 0.0)
+        seg[OUT_SEGMENT if out else "W_post"] = period - device_s
+        host = max(called, self.ends[0])
+        if self.mtp and kind != "middle":
+            host = max(host, self.output_end)
+        return host, seg
 
     def release(self, end: float, target_end: float) -> float:
         """The exit less `now` of the forward `device_end` priced, its device
@@ -564,6 +718,13 @@ class HostDeviceRecurrence:
             if self.own_draft:  # its own draft ids, read once its draft ends
                 return max(released + post, end)
         return released + post
+
+
+def _prefill_waits() -> bool:
+    """`step_labels.prefill_waits`, imported where it is read."""
+    from atom.compass.backends.step_labels import prefill_waits
+
+    return prefill_waits()
 
 
 def schedulable_bound(config: Any) -> int:
@@ -709,6 +870,74 @@ def _resident(readings: DeviceReadings, config: Any) -> int:
     return resident + (readings.page_bound.nbytes if fp4 else 0)
 
 
+def _mqa_logits_config_on_host(runner: Any, config: Any) -> None:
+    """Under an FP4 indexer layout whose attention builder sizes its block table
+    from aiter's `mqa_logits_mxfp4_config` on the runner's device (DeepSeek-V4's
+    `fp4-gfx950-opus` and `fp4-gfx1250-natural`), that function, asked about the
+    runner's device, answers as on the run's simulated device, and about any
+    other device as before; without a run file nothing is answered.
+
+    On a device aiter picks a kernel instance off its arch's registry, whose
+    residency it asks HIP for, and the instance sets the table width the
+    builder reads: the logits width in whole KV tiles, counted in table entries
+    of `page_size * pages_per_block` rows. Every instance's tile is aiter's
+    `_TILE` on gfx950 and gfx1250, and the builder's 64-row page is one tile an
+    entry, so the width needs no device. The answer holds it beside the
+    config's other public fields, the arch of the run's machine spec and the
+    bounds asked; the instance and its schedule are a launch's, and no launch
+    runs on the host. A request the builder does not make (other heads or
+    pages, an arch aiter has no rule for, a bound aiter refuses) is refused by
+    name, as a device's aiter would refuse it or pick another instance."""
+    from atom.model_ops.attentions.pool_layout.v4_pool_fields import (
+        FP4_GFX950_OPUS,
+        FP4_GFX1250_NATURAL,
+    )
+
+    layout = getattr(config, "index_cache_layout", None)
+    if layout not in (FP4_GFX950_OPUS, FP4_GFX1250_NATURAL):
+        return
+    if (arch := _simulated_device_arch()) is None:
+        return
+    mqa = importlib.import_module("aiter.ops.opus.pa_mqa_logits_mxfp4")
+    real, tile = mqa.mqa_logits_mxfp4_config, mqa._TILE
+    built = {"heads": 64, "page_size": tile, "pages_per_block": 1}
+
+    @wraps(real)
+    def answered(device: Any, **bounds: Any) -> Any:
+        if torch.device(device) != runner.device:
+            return real(device, **bounds)
+        bounds = {"pages_per_block": 1} | bounds
+        sizes = [bounds[k] for k in ("max_rows", "max_seqs", "max_qlen", "max_seq_len")]
+        if (
+            arch not in mqa._RULES
+            or {k: bounds[k] for k in built} != built
+            or min(sizes) < 1
+            or bounds["max_seq_len"] >= mqa._MAX_SEQ_LEN
+        ):
+            raise RunnerRefusal(
+                "on the host aiter's mqa_logits_mxfp4_config answers DeepSeek-V4's "
+                f"attention builder alone: {built}, on an arch aiter has a rule "
+                f"for ({', '.join(mqa._RULES)}), each bound 1 or more and "
+                f"max_seq_len under {mqa._MAX_SEQ_LEN}; asked {bounds} on {arch}"
+            )
+        width = -(-bounds["max_seq_len"] // tile)  # one tile an entry
+        return SimpleNamespace(arch=arch, **bounds, block_table_width=width)
+
+    mqa.mqa_logits_mxfp4_config = answered
+
+
+def _simulated_device_arch() -> str | None:
+    """The run's simulated device's arch, its machine spec's; None without a
+    run file."""
+    from atom.compass import run
+    from atom.compass.spec.machine import MachineSpec
+
+    spec = run.spec()
+    if spec is None:
+        return None
+    return MachineSpec.from_mapping(spec["machine"]).value("device.arch")
+
+
 @contextlib.contextmanager
 def simulated_arch():
     """aiter's arch probes answer the run's simulated device's arch.
@@ -718,27 +947,28 @@ def simulated_arch():
     the meta device. Each probe bound by name in a loaded module is swapped,
     the probes' own module among them, so a module imported inside the block
     binds the swapped one. On the way out every module holding the swapped one
-    gets the probe back, one imported inside the block too: a test process
+    gets its own probe back, and one imported inside the block the probes'
+    module's: a test process
     builds many runners and runs other tests on the host's arch after. Without
     a run file nothing is swapped, nor without aiter loaded, as where there is
     no driver.
     """
-    from atom.compass import run
-    from atom.compass.spec.machine import MachineSpec
-
-    spec = run.spec()
-    real = {}
+    arch = _simulated_device_arch()
+    # each swapped module's own probe, and the probe module's, by name
+    own, real = {}, {}
+    chip_info = "aiter.jit.utils.chip_info"
 
     def simulated():
         return arch
 
-    if spec is not None:
-        arch = MachineSpec.from_mapping(spec["machine"]).value("device.arch")
-        for module in list(sys.modules.values()):
+    if arch is not None:
+        for name, module in list(sys.modules.items()):
             for n in ("get_gfx", "get_gfx_runtime"):
                 probe = getattr(module, "__dict__", {}).get(n)
-                if getattr(probe, "__module__", None) == "aiter.jit.utils.chip_info":
-                    real.setdefault(n, probe)
+                if getattr(probe, "__module__", None) == chip_info:
+                    own[(id(module), n)] = probe
+                    if name == chip_info or n not in real:
+                        real[n] = probe
                     setattr(module, n, simulated)
     try:
         yield
@@ -746,7 +976,7 @@ def simulated_arch():
         for module in list(sys.modules.values()):
             for n, probe in real.items():
                 if getattr(module, "__dict__", {}).get(n) is simulated:
-                    setattr(module, n, probe)
+                    setattr(module, n, own.get((id(module), n), probe))
 
 
 def start_on_host(runner: Any, rank: int, config: Any) -> None:
@@ -769,7 +999,10 @@ def start_on_host(runner: Any, rank: int, config: Any) -> None:
     group. A simulated TP width is refused: it starts fewer workers than the
     TP group `apply_simulated_tp` then reports on a device group. In a simulated
     run the DP group then runs its small collectives over shared memory when
-    its ranks share a host (`shm_collectives`).
+    its ranks share a host (`shm_collectives`), and DeepSeek-V4's attention
+    builder, under an FP4 indexer whose block table it sizes by aiter's config
+    on the runner's device, gets the config's answer for the simulated device
+    (`_mqa_logits_config_on_host`).
     """
     pc = config.parallel_config
     if config.tp_world_size != config.tensor_parallel_size:
@@ -801,6 +1034,7 @@ def start_on_host(runner: Any, rank: int, config: Any) -> None:
     torch.cuda.memory_allocated = _device_memory(
         torch.cuda.memory_allocated, runner, lambda r: _resident(r, config)
     )
+    _mqa_logits_config_on_host(runner, config)
     os.environ["MASTER_ADDR"] = config.master_addr
     os.environ["MASTER_PORT"] = str(config.port)
     method = get_distributed_init_method(
@@ -843,8 +1077,6 @@ def start_on_host(runner: Any, rank: int, config: Any) -> None:
 
     if pc.data_parallel_size > 1 and run.spec() is not None:
         from aiter.dist.parallel_state import get_dp_group
-
-        from atom.compass.runner import shm_collectives
 
         shm_collectives.install()
         shm_collectives.attach(get_dp_group().cpu_group)
@@ -986,22 +1218,101 @@ def mhc_packed_on_meta():
             setattr(m, name, pack)
 
 
+@contextlib.contextmanager
+def shared_mxfp8_fused_on_meta():
+    """An MXFP8 shared expert staged on meta is fused into its MXFP4 slot as on
+    the GPU: in place, so the weights left are the slots the build made.
+
+    Under ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4 a MoE of MiniMax-M3.1's Quark MXFP4
+    export stages its shared expert's MXFP8 tensors as they load, and after the
+    load `SharedExpertStaging.fuse` re-quantizes them into the expert's MXFP4
+    slot, which the MoE built with its routed experts, and frees the staging. A
+    meta build loads nothing, so the fuse finds no tensor staged and refuses.
+    Here a staging on meta is freed as the fuse frees it, and the slot keeps
+    the shape and dtype the fuse writes into; a staging of real bytes fuses as
+    before. Without the staging's module loaded nothing is swapped.
+    """
+    staging = getattr(
+        sys.modules.get("atom.model_ops.fused_moe.shared_expert_staging"),
+        "SharedExpertStaging",
+        None,
+    )
+    if staging is None:
+        yield
+        return
+    fuse = staging.fuse
+
+    @wraps(fuse)
+    def fused(self, layer):
+        staged = self.staged or {}
+        if not staged or not all(t.is_meta for t in staged.values()):
+            return fuse(self, layer)
+        self.staged = None
+
+    staging.fuse = fused
+    try:
+        yield
+    finally:
+        staging.fuse = fuse
+
+
 def process_weights_after_loading(tree: torch.nn.Module) -> None:
     """Run on a meta tree the post-load hooks `load_model` runs after a load.
 
     The same walk, parent first: each module's own hook, then its quant
     method's. The hooks re-lay weights (an MXFP4 MoE pads its expert scales),
     so the storages they leave are the ones a real start holds; a gather
-    across a process group answers with its shape (`gathers_by_shape`), and
-    V4.1's mHC pack packs as on the GPU (`mhc_packed_on_meta`). The
-    loader's `init_prepare_finalize` is not run: it sets up an MoE's dispatch
-    and holds no weight. A hook that fails on the meta device refuses the
-    start by name.
+    across a process group answers with its shape (`gathers_by_shape`),
+    V4.1's mHC pack packs as on the GPU (`mhc_packed_on_meta`), and an MXFP8
+    shared expert fuses into its MXFP4 slot in place
+    (`shared_mxfp8_fused_on_meta`). A hook that checks its module's load first
+    finds the whole checkpoint loaded (`loaded_whole`). The loader's
+    `init_prepare_finalize` is not run: it sets up an MoE's dispatch and holds
+    no weight. A hook that fails on the meta device refuses the start by name.
     """
     if not isinstance(tree, torch.nn.Module):
         return
-    with gathers_by_shape(), mhc_packed_on_meta():
+    loaded_whole(tree)
+    with gathers_by_shape(), mhc_packed_on_meta(), shared_mxfp8_fused_on_meta():
         _run_post_load_hooks(tree)
+
+
+#: Each module class whose loader records the checkpoint slices it took, and
+#: whose post-load hook refuses a load missing one: by its module and name, the
+#: attribute it records them in, and every slice a whole load takes.
+SLICE_RECORDS = (
+    # The fused q_a, kv_a, indexer wk and weights_proj projection of an MLA
+    # layer with a V3.2-style indexer (Kimi-K3.1's DSA layers).
+    (
+        "atom.models.deepseek_v2",
+        "FusedIndexerProjection",
+        "_checkpoint_shards",
+        {0, 1, 2, 3},
+    ),
+    # The fused KDA input projection of GLM-5.3-Flash's linear-attention
+    # layers: its q, k and v shards come from the checkpoint, its g shard is
+    # folded after load from the low-rank output gate.
+    (
+        "atom.models.glm5_next",
+        "Glm5NextKDAAttention",
+        "_loaded_input_shards",
+        {0, 1, 2},
+    ),
+)
+
+
+def loaded_whole(tree: torch.nn.Module) -> None:
+    """Record on each module of `tree` that `SLICE_RECORDS` names every slice a
+    whole checkpoint load gives it: a simulated start loads no checkpoint and
+    stands for a start that loaded all of it. A class whose module is not
+    loaded is in no tree."""
+    for module_name, name, field, whole in SLICE_RECORDS:
+        cls = getattr(sys.modules.get(module_name), name, None)
+        if cls is None:
+            continue
+        for module in tree.modules():
+            if isinstance(module, cls):
+                setattr(module, field, set(whole))
 
 
 def _run_post_load_hooks(tree: torch.nn.Module) -> None:
@@ -1036,7 +1347,8 @@ def drafts_on_meta() -> None:
     worker process.
 
     `ModelRunner.__init__` builds the drafter on this rank's device and loads it
-    right after `_build_and_load_model`, with no override point between. The
+    (`_build_and_load_drafter`) right after `_build_and_load_model`, the
+    building in each flavor's `_build_draft_model`. The
     drafter's own buffers stay on the host; only the draft model is meta. Every
     subclass of `Drafter` is patched, at any depth; a hook `Drafter` no longer
     defines is refused by name, since the flavors would then build on this
@@ -1099,12 +1411,26 @@ class UnbuiltModel(torch.nn.Module):
         super().__init__()
         self.model_class_name = getattr(model_class, "__name__", repr(model_class))
 
+    @property
+    def model(self) -> Any:
+        """The tree, where ATOM finds a model's decoder layers through its
+        `.model` wrappers: a pipeline stage's drafter relay (`PPAuxRelay`)
+        reads which taps it holds there."""
+        return self.tree
+
     def forward(self, *args: Any, **kwargs: Any) -> Any:
         raise RunnerRefusal(
             f"{self.model_class_name} was never loaded: this runner predicts what a "
             "forward pass costs instead of running one, so there are no weights "
             "to call."
         )
+
+    def bind_mono_drafter(self, drafter: Any) -> None:
+        """Bind `drafter` into the tree's mono decode router, as MiniMax-M3's
+        installer binds a DSpark drafter into the loaded model after the build
+        (`install_mono_decode`). The router is built with the tree and never
+        runs a step here; a tree with no router refuses as the model would."""
+        self.tree.bind_mono_drafter(drafter)
 
 
 def publish_planned_transfer(runner: Any) -> None:
@@ -1245,7 +1571,7 @@ def _staging_row_bytes(runner: Any) -> int:
 def _refused(method: str):
     """A worker method that answers with its refusal instead of doing its work."""
 
-    def refuse(self, *args: Any) -> str:
+    def refuse(self, *args: Any, **kwargs: Any) -> str:
         reason = f"command:{method}"
         vars(self).setdefault("_refused_commands", []).append(reason)
         logger.warning(
@@ -1275,6 +1601,7 @@ class RefusedControlCommands:
     update_weights = _refused("update_weights")
     update_weights_from_shm = _refused("update_weights_from_shm")
     update_weights_from_ipc = _refused("update_weights_from_ipc")
+    receive_weights_rdma = _refused("receive_weights_rdma")
     discard_failed_weight_sync = _refused("discard_failed_weight_sync")
     release_memory = _refused("release_memory")
     resume_memory = _refused("resume_memory")
@@ -1498,11 +1825,11 @@ class NonAllocatingRunner(
 ):
     """Overrides that construct a model runner without touching device memory."""
 
-    def _build_and_load_model(self, model_class: Any) -> None:
+    def _build_and_load_model(self, config: Any, model_class: Any, device: Any) -> Any:
         """Build the module tree on the meta device and read no checkpoint.
 
-        The base class constructs the model with the default device set to this
-        rank's GPU and then fills it from disk. Here it is built on the meta
+        The base class constructs the model on this rank's GPU and then fills
+        it from disk, and `__init__` keeps what it returns. Here it is built on the meta
         device, shapes and no bytes, a factory function's tensor on a named
         device included, because ATOM sizes the KV pool by walking its attention
         modules; the load is skipped, so no checkpoint is read. The tree is
@@ -1510,19 +1837,20 @@ class NonAllocatingRunner(
         host's.
 
         Under a speculative config the base goes on to build the drafter and
-        load it from the checkpoint; `drafts_on_meta` makes that build meta and
-        skips the load. A predicted step's accepted drafts are drawn from the
-        config's forced acceptance (`DeferredTokenStream`), so a config that
-        declares none is refused, as is one over more than one pipeline stage,
-        on which ATOM's `prepare_input_ids` raises `NotImplementedError`.
+        load it from the checkpoint, on the last pipeline stage alone, and
+        refuses a drafter whose taps its PP relay cannot carry
+        (`_refuse_unrelayed_pp_taps`); `drafts_on_meta` makes that build meta
+        and skips the load. A predicted step's accepted drafts are drawn from
+        the config's forced acceptance (`DeferredTokenStream`), so a config
+        that declares none is refused.
 
         What stands in for the model is installed here instead, on a simulated
         run: the cost backend and the device readings its run file declares.
         """
-        self.model = UnbuiltModel(model_class)
-        # Cleared on the way out, as both of ATOM's own implementations do: the
-        # caller set the default device to this rank's GPU before calling, and
-        # the code that runs next is written against a cleared default.
+        model = UnbuiltModel(model_class)
+        # Cleared on the way out, as ATOM's own `build_model` does: the caller
+        # set the default device to this rank's GPU before calling, and the
+        # code that runs next is written against a cleared default.
         torch.set_default_device(None)
         spec = _config_field(self, "speculative_config")
         if spec is not None:
@@ -1532,23 +1860,19 @@ class NonAllocatingRunner(
                     "acceptance, and this speculative config declares none; pass "
                     "--spec-decode-acceptance-length, -rate or -rates"
                 )
-            if int(_config_field(self, "pipeline_parallel_size") or 1) > 1:
-                raise RunnerRefusal(
-                    "ATOM's prepare_input_ids raises NotImplementedError for "
-                    "pipeline parallel + speculative decode"
-                )
             drafts_on_meta()
         engram_tables_unread()
         with FactoriesOnMeta(), simulated_arch():
-            self.model.tree = model_class(self.config)
-            process_weights_after_loading(self.model.tree)
+            model.tree = model_class(config)
+            process_weights_after_loading(model.tree)
         from atom.compass import run
 
-        run.runner(self, self.model.tree)
+        run.runner(self, model.tree)
         logger.info(
             "%s built on meta and no checkpoint read; no weight bytes on a device.",
-            self.model.model_class_name,
+            model.model_class_name,
         )
+        return model
 
     def _maybe_warmup(self) -> None:
         """Skip warmup.
@@ -1812,7 +2136,7 @@ class NonAllocatingRunner(
 
         What a replacement owes its callers. These sites broadcast this name --
         `EngineCore._process_engine_step_inner` and
-        `DecodeEngineCore._process_engine_step` in
+        `DecodeEngineCore._process_engine_step_inner` in
         `atom/model_engine/engine_core.py`, and
         `PPEngineCoreProc._pp_head_step` (which waits and discards the reply)
         and `PPEngineCoreProc._downstream_busy_loop` in
@@ -2025,6 +2349,103 @@ def replayed_stall(runner: Any, view: Any, host: Any) -> float:
     return seconds
 
 
+def launch_stall(runner: Any, view: Any, host: Any) -> float:
+    """The launch stall this rank's step `view` charges from its host laws'
+    `step_labels.STALLS` (`HostDeviceRecurrence.stalls`): a forward holding a
+    prefill row, not a DP dummy, on a launch path (`HostDeviceRecurrence.path`)
+    the stalls name, the first of its `step_labels.first_launch_key` on that
+    path on this runner (one process, so its set starts empty at each
+    deployment), costs the path's ``first_s``; any other forward, none.
+    Added to the step's device time where `replayed_stall` adds a replayed
+    one, it holds the DP group's `all_reduce(MAX)`, as a real group's MoE
+    collectives wait on a rank whose host was late issuing its kernels. It
+    draws nothing at random: a run's charges follow from its own forwards."""
+    from atom.compass.backends.step_labels import first_launch_key
+
+    stalls = getattr(host, "stalls", None)
+    if not stalls or view is None or view.dp_dummy or not view.prefill:
+        return 0.0
+    path = host.path(view)
+    got = stalls.get(path)
+    if got is None:
+        return 0.0
+    seen = vars(runner).setdefault("_launched_shapes", set())
+    key = (path, first_launch_key(view.requests))
+    if key in seen:
+        return 0.0
+    seen.add(key)
+    return got["first_s"]
+
+
+#: The step-linear prefill terms of a rank's attention over its rows' cached
+#: history (`step_linear`'s query_cached, history and query_square columns).
+HISTORY_TERMS = frozenset(
+    {"prefill.query_cached", "prefill.history", "prefill.query_square"}
+)
+
+
+def history_phase_wait(terms: Any, group: Any) -> float:
+    """The seconds this rank's prefill step waits, beyond its own price, for its
+    DP group's longest attention over cached history.
+
+    The group's `all_reduce(MAX)` prices a lockstep step as its slowest rank's
+    own sum. A real group waits at every layer's collectives, and the layers
+    differ in how much of their time is attention over the rows' cached
+    history: where one rank holds the group's longest history attention and
+    another its largest rest (new tokens, rows), the step runs for about the
+    longest history attention plus the largest rest, more than either rank's
+    sum. With ``COMPASS_PREFILL_PHASE_MAX=k`` (unset or 0: off) each rank adds
+    ``k`` x (the group's largest `HISTORY_TERMS` seconds - its own), one
+    `all_reduce(MAX)` on `group`, so at ``k`` = 1 the group's max is the
+    longest history attention plus the largest rest. `terms` are the rank's
+    target terms (none for a refused step); `group` the DP group of a step
+    some rank prefills, or None, which waits on nothing. Every rank of the
+    group calls it at the same steps.
+
+    #752 cell A v2 DPA4 (U4c law, priced on its records): prefill groups'
+    label/price - 1 grows with this premium, (phase - max)/max, on the
+    calibration records (+4.2% at 2-5%, +9.1% at 5-10%) and the targets alike
+    (c128: +0.4% under 0.5%, +2.5% at 2-5%, +10.4% over 10%); least squares
+    on the calibration records alone gives k = 1.04.
+    """
+    k = float(os.environ.get("COMPASS_PREFILL_PHASE_MAX") or 0)
+    if group is None or k <= 0:
+        return 0.0
+    own = sum(t.seconds for t in terms if t.name in HISTORY_TERMS)
+    top = torch.tensor([own], dtype=torch.float64)
+    torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)
+    return k * (top.item() - own)
+
+
+def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
+    """The engine's queue before `batch` (`step_labels.queue_depths`), which a
+    `HostDeviceRecurrence` law's queue column prices; None when no law names
+    one, or when some batch of the step carries no ``compass_arrived`` (a run
+    without ``COMPASS_HOST_QUEUE=1``, `run.engine_loop`), whose forwards a
+    queue column then refuses. Each rank counts its own part
+    (`step_labels.QueueDepth`: the arrivals its scheduler had taken less the
+    requests its earlier batches named; a dummy's, as at its last batch);
+    under DP the group sums them, every rank in one all_reduce, since the
+    queue is the engine's: the API server hands each request to one rank."""
+    if not isinstance(host, HostDeviceRecurrence) or not host.queue_columns():
+        return None
+    from atom.compass.backends.step_labels import QueueDepth
+    from atom.compass.runner.projection import dp_group, is_dummy
+
+    depth = vars(runner).setdefault("_queue_depth", QueueDepth())
+    arrived = getattr(batch, "compass_arrived", None)
+    if is_dummy(batch):
+        own, unstamped = depth.at(None), 0
+    else:
+        own = depth.at(arrived, batch.req_ids, batch.is_final_chunk)
+        unstamped = int(arrived is None)
+    if mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1:
+        t = torch.tensor([own, unstamped], dtype=torch.float64)
+        torch.distributed.all_reduce(t, torch.distributed.ReduceOp.SUM, dp_group())
+        own, unstamped = (round(v) for v in t.tolist())
+    return None if unstamped else own
+
+
 def _group_step_seconds(
     runner: Any,
     batch: Any,
@@ -2086,7 +2507,12 @@ def _group_step_seconds(
     a speculative config, a step whose price holds no `draft_terms` is
     refused the same way, since the drafter runs after every target forward,
     unless it is priced under the `eager DP dummy` treatment, whose 0 s the
-    group's max already covers. A forward `compass_host` refuses takes the
+    group's max already covers, or `cost.DP_DUMMY_NO_DRAFT`'s, a dummy that
+    runs no draft. ATOM builds the drafter on the last pipeline stage alone,
+    so an earlier stage needs no draft term and charges none its price holds.
+    Under `cost.IDLE_DP_GROUP_PERIOD_S` an idle-group dummy's batch carries
+    ``compass_idle_period``, which `HostDeviceRecurrence` prices in place of
+    its laws. A forward `compass_host` refuses takes the
     same path, charged with each segment it named at 0; a step both refuse
     has one reason.
 
@@ -2100,7 +2526,9 @@ def _group_step_seconds(
     later stage's receive, in seconds, each 0.0 where the law has none, and `skipped`,
     those its `skip` charged as 0; `device_s` and `draft_s`, the backend's
     target and draft price, the target's with any `replayed_stall`, which
-    ``replayed_stall_s`` then states; `charge_s`, those composed with host
+    ``replayed_stall_s`` then states, and any `history_phase_wait`, which
+    ``phase_wait_s`` states, and with any `launch_stall`, which
+    ``launch_stall_s`` states; `charge_s`, those composed with host
     time (their sum with no host);
     `group_s`, its DP group target; `terms`, each one's `name`, `seconds`
     and its provenance's `method`, `validated` and `source`, the target's
@@ -2129,20 +2557,34 @@ def _group_step_seconds(
             "each stage the whole model would count it once per stage"
         )
     from atom.compass.backends.cost import (
+        DP_DUMMY_NO_DRAFT,
         EAGER_DP_DUMMY,
         IDLE_DP_GROUP,
         ProvenanceMix,
+        StepCost,
         fold_seconds,
+        idle_group_period,
     )
     from atom.compass.backends.resolver import CostRefused, Refusal
     from atom.compass.backends.shape import PrefillDuty
 
     if mode is None:
         mode = forward_mode(batch, runner)
-    mix = vars(runner).setdefault("_priced", ProvenanceMix())
+    # Built on a runner's first step only, as `setdefault` would build one each step.
+    mix = vars(runner).get("_priced") or vars(runner).setdefault(
+        "_priced", ProvenanceMix()
+    )
     spec = getattr(runner.config, "speculative_config", None)
+    # ATOM builds the drafter on the last pipeline stage alone.
+    drafts = pp == 1 or runner.config.parallel_config.pipeline_parallel_rank == pp - 1
     terms, target_terms, refused = (), 0, None
     host = getattr(runner, "compass_host", None)
+    recurrence = isinstance(host, HostDeviceRecurrence)
+    period = idle_group_period() if recurrence else None
+    if period is not None:
+        # Set on each step's batch (a dummy batch may be reused): only an
+        # idle-group dummy's price below states it.
+        batch.compass_idle_period = None
     if isinstance(host, HostDeviceRecurrence) and host.admit != ADMISSION_IN_E:
         # A block-table entry holds a block's tokens on each DCP rank.
         entry = _config_field(runner, "kv_cache_block_size") * _config_field(
@@ -2151,28 +2593,51 @@ def _group_step_seconds(
         seen = vars(runner).setdefault("_admitted", set())
         batch.compass_admitted = admitted(batch, seen, entry)
     dummies = dummy_ranks(batch, mode)
+    queue = _engine_queue(runner, batch, mode, host)
     clock = getattr(host, "now", None)
     entered = None if clock is None else clock()
-    duty = vars(runner).setdefault("_prefill_duty", PrefillDuty())
+    duty = vars(runner).get("_prefill_duty") or vars(runner).setdefault(
+        "_prefill_duty", PrefillDuty()
+    )
     lazy = vars(runner).get("compass_lazy", {})
     walls = [lazy.get(k, 0) for k in WALLS]
     try:
+        stated = {}  # what the record's view, or a new one, does not state yet
         if view is None:
             view = batch_view(batch, mode, runner, dummies)
         elif view.dp_rank is not None:
-            view = dataclasses.replace(view, group_dummies=dummies)
+            stated["group_dummies"] = dummies
         if entered is not None:
-            view = dataclasses.replace(view, prefill_duty=duty.at(entered))
+            stated["prefill_duty"] = duty.at(entered)
+        if stated:
+            view = dataclasses.replace(view, **stated)
         if isinstance(host, HostDeviceRecurrence):
             batch.compass_launch = host.predicted(view)
+            if queue is not None:
+                # The engine's queue before this batch (`_engine_queue`) at
+                # each queue column's saturation; none stamped, the column
+                # stays missing and the forward is refused.
+                batch.compass_queue = queue
+                batch.compass_launch = {
+                    **batch.compass_launch,
+                    **{c: min(queue, n) for c, n in host.queue_columns().items()},
+                }
+            batch.compass_path = host.path(view)
             batch.compass_dummy = bool(view.dp_dummy and view.prefill)
         cost = backend.price(view)
-        dummy = {EAGER_DP_DUMMY, IDLE_DP_GROUP} & set(cost.treatments)
+        if not drafts:
+            cost = StepCost(cost.terms, cost.treatments)
+        if period is not None and IDLE_DP_GROUP in cost.treatments:
+            # `cost.IDLE_DP_GROUP_PERIOD_S`: the step's whole period, its loop
+            # after the device time, asking the host laws for nothing.
+            batch.compass_idle_period = period
+        draftless = {EAGER_DP_DUMMY, IDLE_DP_GROUP, DP_DUMMY_NO_DRAFT}
+        dummy = draftless & set(cost.treatments)
         # A draft whose work on this step is only its draft-KV pass (a producer's output prefill under a draft law
         # with output_prefill_kv, step_linear's module text) is priced among the target's terms, as `draft.` terms,
         # and states no draft_terms: that is a priced draft, not a missing one.
         in_kv = any(t.name.startswith("draft.") for t in cost.terms)
-        if spec and not cost.draft_terms and not in_kv and not dummy:
+        if spec and drafts and not cost.draft_terms and not in_kv and not dummy:
             name = type(backend).__name__
             raise CostRefused(batch, [Refusal(name, "prices no draft")])
     except CostRefused as refusal:
@@ -2187,12 +2652,18 @@ def _group_step_seconds(
         device_s, draft_s = cost.target_seconds, cost.draft_seconds
         terms, target_terms = (*cost.terms, *cost.draft_terms), len(cost.terms)
     stall_s = 0.0 if refused else replayed_stall(runner, view, host)
-    device_s += stall_s
+    first_s = 0.0 if refused else launch_stall(runner, view, host)
+    device_s += stall_s + first_s
     lookup_s, price_s = (lazy.get(k, 0) - w for k, w in zip(WALLS, walls))
     pricing_s = price_s - lookup_s
     # `decide` returns the collective's rows for a group of one too.
     many = mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1
     group = dp_group() if many else None
+    # A prefilling group's history attention and the rest wait at different
+    # collectives (`history_phase_wait`).
+    prefilling = many and not mode.running_tokens_are_unified
+    phase_s = history_phase_wait(terms[:target_terms], group if prefilling else None)
+    device_s += phase_s
     charge = getattr(host, "charge", None)
     if group is not None and isinstance(host, HostDeviceRecurrence):
 
@@ -2201,9 +2672,13 @@ def _group_step_seconds(
             # The output end: the device end, or with MTP or a draft the target end.
             mark = host.target_end if host.mtp or draft_s else end
             own = host.target_end
-            t = torch.tensor([end, mark, own], dtype=torch.float64)
-            torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, group)
-            end, mark, last = t.tolist()
+            rows = shm_collectives.gathered(group, (end, mark, own), np.float64)
+            got = None if rows is None else shm_collectives.maxed(rows)
+            if got is None:  # on gloo, or redone there
+                t = torch.tensor([end, mark, own], dtype=torch.float64)
+                torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, group)
+                got = t.tolist()
+            end, mark, last = got
             # A real rank's target waits at its collectives for the group's last.
             vars(runner)["_lockstep_s"] = last - own
             return host.release(end, mark)
@@ -2233,9 +2708,11 @@ def _group_step_seconds(
         waits = host is None and batch.produces_output() and not dummy
         out = math.nan if out_s is None else out_s
         mine = [charge_s, waits, out, lookup_s, pricing_s]
-        mine = torch.tensor(mine, dtype=torch.float64)
-        rows = [torch.empty_like(mine) for _ in range(group.size())]
-        torch.distributed.all_gather(rows, mine, group=group)
+        rows = shm_collectives.gathered(group, mine, np.float64)
+        if rows is None:  # on gloo
+            mine = torch.tensor(mine, dtype=torch.float64)
+            rows = [torch.empty_like(mine) for _ in range(group.size())]
+            torch.distributed.all_gather(rows, mine, group=group)
         rows = [r.tolist() for r in rows]
         top = max(s for s, *_ in rows)
         targets = tuple(top if w else s for s, w, *_ in rows)
@@ -2268,31 +2745,52 @@ def _group_step_seconds(
         skipped = [s for s in host.segments if s in host.skip]
         segments = {**host.segments, "skipped": skipped}
     now = getattr(host, "now", None)
-    line = {
+    head = {
         "step": step,
         "t_s": None if now is None else now(),
         **segments,
         "device_s": device_s,
         "draft_s": draft_s,
         **({"replayed_stall_s": stall_s} if stall_s else {}),
+        **({"phase_wait_s": phase_s} if phase_s else {}),
+        **({"launch_stall_s": first_s} if first_s else {}),
+        # The engine queue a law's queue column priced it at (`_engine_queue`).
+        **({"queue": queue} if queue is not None else {}),
         "charge_s": charge_s,
         "group_s": group_s,
-        "terms": [
-            {
-                "name": t.name,
-                "seconds": t.seconds,
-                "method": t.provenance.method.value,
-                "validated": t.provenance.validated,
-                "source": t.provenance.source,
-            }
-            for t in terms
-        ],
-        "target_terms": target_terms,
-        "refused": refused,
     }
-    runner._cost_table.write(json.dumps(line) + "\n")
+    tail = {"target_terms": target_terms, "refused": refused}
+    # One JSON object, `head`, then `terms`, then `tail`, as `json.dumps` writes
+    # it; each term's text is the one an earlier line held for it.
+    listed = ", ".join(_term_text(runner, t) for t in terms)
+    line = f'{json.dumps(head)[:-1]}, "terms": [{listed}], {json.dumps(tail)[1:]}'
+    runner._cost_table.write(line + "\n")
     runner._cost_table.flush()
     return group_s
+
+
+def _term_text(runner: Any, term: Any) -> str:
+    """`term`'s entry in a cost line, as JSON text. A term is immutable and a
+    backend may hand back one an earlier step priced, so the text an earlier
+    line wrote for that same object is taken back, `KEPT` of them."""
+    kept = vars(runner).setdefault("_term_texts", {})
+    hit = kept.get(id(term))
+    if hit is not None and hit[0] is term:  # held, so its id is not reused
+        return hit[1]
+    said = term.provenance
+    text = json.dumps(
+        {
+            "name": term.name,
+            "seconds": term.seconds,
+            "method": said.method.value,
+            "validated": said.validated,
+            "source": said.source,
+        }
+    )
+    if len(kept) >= KEPT:
+        kept.clear()
+    kept[id(term)] = (term, text)
+    return text
 
 
 class SampledIds(list):

@@ -25,6 +25,12 @@ GPU  NODE  DID     GUID   GFX VER  GFX RAS  SDMA RAS  UMC RAS  VBIOS            
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 
 
+@pytest.fixture(autouse=True)
+def _unmasked(monkeypatch):
+    # The planted rocm-smi's GPUs, whatever ROCm mask the session runs under.
+    monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising=False)
+
+
 def _preflight(tmp_path, vram, queued):
     """Run preflight.sh on four idle-reading gfx1250 cards holding `vram`
     percent, a node agent with a KFD entry on none of them, and one process
