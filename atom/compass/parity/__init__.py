@@ -551,6 +551,16 @@ def key_memory_formats_by_name() -> None:
     )
 
 
+def _segs_streams():
+    """`save_segs.stream_ids` under ``COMPASS_SAVE_SEGS=1`` (item 54), else None, and then `save_segs` is not
+    imported."""
+    if os.environ.get("COMPASS_SAVE_SEGS") != "1":
+        return None
+    from atom.compass.parity import save_segs
+
+    return save_segs.stream_ids
+
+
 class StepRecording:
     """Records each forward call; put it before `ModelRunner` in the bases.
 
@@ -576,6 +586,9 @@ class StepRecording:
 
     _recording = False
     _blocked = None
+    #: Under ``COMPASS_SAVE_SEGS=1`` (item 54), `save_segs.stream_ids`: each recorded forward's streams on
+    #: its line (``fwd_stream``); None otherwise.
+    _segs_streams = None
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -632,6 +645,7 @@ class StepRecording:
                 self.drafter._publish_draft_shape = functools.partial(
                     self._serial_pass, publish
                 )
+        self._segs_streams = _segs_streams()
         self._recording = True
 
     def forward(self, batch):
@@ -731,6 +745,8 @@ class StepRecording:
             self._stamps["launch_event"] = self.device_event(event)
             context = get_forward_context().context
             self._stamps["forward_mode"] = getattr(context, "forward_mode", None)
+            if self._segs_streams is not None:
+                self._stamps["fwd_stream"] = self._segs_streams()
         return self._stamped("t_launch_ns", super().run_model, *args)
 
     def step_stamps(self) -> tuple:

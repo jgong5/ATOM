@@ -36,6 +36,12 @@ class _Recording(StepRecording):
         moe_keys.install(self, os.environ[ENV])
         # Under `save_stamps.ENV`, each KV offload copy is stamped at its submit, start and end.
         save_stamps.install(os.environ[ENV])
+        # Under `COMPASS_SAVE_SEGS=1` (item 54), each Store copy segment is stamped too: its enqueue, its fence
+        # and the streams (`save_segs`); off, `save_segs` is not even imported.
+        if os.environ.get("COMPASS_SAVE_SEGS") == "1":
+            from atom.compass.parity import save_segs
+
+            save_segs.install(os.environ[ENV])
         # Under `diag.GC_ENV` / `diag.ALLOC_ENV`, the worker logs its collections / its allocator counters' moves.
         diag.install(self, os.environ[ENV])
         # Under `stack_sample.ENV`, each forward call's Python stacks are sampled every 4 ms (item 23).
