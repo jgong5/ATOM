@@ -185,9 +185,8 @@ def test_a_step_stub_pp2_run_chunks_as_atoms_predictor_on_the_stubs_terms():
     """The named result. The startup fit, over sweep forwards priced without
     attention and charged to no host, is the stub's per-token and step terms;
     the fit the head installs is the stub's terms, both to rounding; every
-    chunk after it is the size ATOM's predictor on those terms gives, and the
-    feature stays on. At history 0 the equal-latency chunk is the budget
-    itself, so `predict`'s truncation turns on a fit's last bit there."""
+    chunk after it is the size ATOM's predictor on that fit gives, and the
+    feature stays on."""
     r = head()
     r.compass_host = "a host no sweep forward reaches"
 
@@ -202,22 +201,24 @@ def test_a_step_stub_pp2_run_chunks_as_atoms_predictor_on_the_stubs_terms():
     installed = scheduler.dynamic_chunk_predictor
     assert installed is not None and scheduler.dynamic_chunking_active
     assert astuple(installed) == pytest.approx(astuple(TERMS), rel=1e-9, abs=1e-15)
-    sized = [(h, n) for h, n, model in chunks if model is not None]
-    expected = []
-    for history, _ in sized:
-        limit = TERMS.predict(
-            history_len=history,
-            base_chunk_size=BUDGET,
-            smooth_factor=SMOOTH,
-            alignment=chunk_alignment(BLOCK),
-            max_chunk_size=BUDGET,
-            min_chunk_size=MIN_CHUNK,
+    sized = [(h, n, model) for h, n, model in chunks if model is not None]
+    expected = [
+        min(
+            PROMPT - h,
+            model.predict(
+                history_len=h,
+                base_chunk_size=BUDGET,
+                smooth_factor=SMOOTH,
+                alignment=chunk_alignment(BLOCK),
+                max_chunk_size=BUDGET,
+                min_chunk_size=MIN_CHUNK,
+            )
+            or BUDGET,
         )
-        expected.append((history, min(PROMPT - history, limit or BUDGET)))
-    assert [c for c in sized if c[0]] == [c for c in expected if c[0]]
-    step = chunk_alignment(BLOCK)
-    assert {n for h, n in sized if not h} <= {BUDGET, BUDGET - step}
-    assert len({n for _, n in sized}) > 3 and min(n for _, n in sized) < BUDGET
+        for h, _, model in sized
+    ]
+    assert [n for _, n, _ in sized] == expected
+    assert len(set(expected)) > 3 and min(expected) < BUDGET
 
 
 @pytest.mark.parametrize(

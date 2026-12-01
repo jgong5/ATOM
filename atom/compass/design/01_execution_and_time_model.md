@@ -2507,8 +2507,9 @@ it brackets, read on `PredictedEvent`s as the forward metrics read it
   count `query_square`, `query_cached` and `history` zero, their terms noting the price as
   estimated, from no observed forward without attention. Any other backend is refused,
   beside the `stage_share` check. The sweep runs before the engine's window, charged to no
-  host. A TP rank other than 0 prices nothing, so its sweep reads 0 ms, and ATOM answers
-  from TP rank 0 alone.
+  host; its forwards, a warmup and each grid size twice, count among the run summary's
+  priced steps (`priced_steps`). A TP rank other than 0 prices nothing, so its sweep reads
+  0 ms, and ATOM answers from TP rank 0 alone.
 - **Serving.** The head's TP rank 0 hands ATOM's worker each sampled prefill's price, and
   the engine's poll installs ATOM's fit of them. A stage whose backend holds ATOM's form,
   as a step stub does whose cached query term is twice its query square, chunks as ATOM's

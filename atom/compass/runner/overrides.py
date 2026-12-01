@@ -2278,7 +2278,7 @@ class NonAllocatingRunner(
         out.group_out = getattr(self, "_group_out", None)
         out.device_end = getattr(self, "_device_end", None)
         # A sweep forward's reply reaches no stage loop (`PricedDynamicChunking`).
-        sweeping = vars(self).get("_sweeping", False)
+        sweeping = getattr(self, "_sweeping", False)
         out.pp_send = None if sweeping else self._pp_send(batch, seconds)
         if out.pp_send is not None:
             out.predicted_s -= out.pp_send[1]
