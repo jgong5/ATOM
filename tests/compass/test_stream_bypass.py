@@ -22,7 +22,8 @@ What each group defends:
   a settle whose released events are all reported reads no socket. It takes
   a worker's reports in the order the worker sent them, so a stream's last
   event released with the final that closes the last open request is no
-  straggler.
+  straggler. The parity workload's traffic LP takes each event on the
+  channel its stamp names.
 """
 
 import asyncio
@@ -34,6 +35,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_drive_runfile import build
+from test_message_readers import _traffic
 from test_router_lp_acceptance import (
     RANKS,
     atomesh,  # noqa: F401  the fixture
@@ -47,6 +49,7 @@ from atom.compass.backends.step_stub import Coefficients
 from atom.compass.carriers import sse_channel, sse_stamp
 from atom.compass.clock import ClockAuthority, LpId, prefill_decode_table
 from atom.compass.detect.scenario import check_run
+from atom.compass.parity import traffic
 from atom.utils import compass_loop
 from atom.utils.clock import LPRuntime
 
@@ -111,20 +114,17 @@ def test_the_bypass_is_off_unless_the_command_turns_it_on(tmp_path, flags, on):
     assert (compass_run.STREAM_BYPASS in compass_run.configuration(run)) is on
 
 
-class _DecodeFrontend:
-    """frontend-D0's runtime in its run, each send it stamps recorded."""
+class _Frontend:
+    """LP `me`'s runtime in its run over `table`, each send it stamps
+    recorded, at `arrival`, with a seq of its own on each channel."""
 
-    def __init__(self, table) -> None:
-        self.table, self.me, self.in_run, self.sent = (
-            table,
-            LpId("frontend-D0"),
-            True,
-            [],
-        )
+    def __init__(self, table, me: str) -> None:
+        self.table, self.me, self.in_run = table, LpId(me), True
+        self.arrival, self.sent = 0.5, []
 
     def stamp_send(self, ch, at=None):
         self.sent.append(ch)
-        return 0.5, self.sent.count(ch) - 1
+        return self.arrival, self.sent.count(ch) - 1
 
 
 def _stamped(rt, frames: list[str]) -> list[str]:
@@ -152,7 +152,7 @@ def _stamped(rt, frames: list[str]) -> list[str]:
 def test_a_decode_frontend_sends_only_a_stream_s_last_event_through_the_router(
     bypass,
 ):
-    rt = _DecodeFrontend(_table(bypass))
+    rt = _Frontend(_table(bypass), "frontend-D0")
     comments = _stamped(rt, ["data: 0\n\n", "data: 1\n\ndata: [DONE]\n\n"])
     if bypass:
         stream, last = "frontend-D0->traffic:stream", "frontend-D0->router:final"
@@ -176,6 +176,26 @@ def test_the_router_lp_holds_only_a_bypassed_stream_s_last_event(
     assert "frontend-D->router:final" in steps and STRAIGHT in steps
 
 
+def test_behind_a_bypass_the_parity_traffic_lp_takes_each_event_on_its_channel(
+    monkeypatch,
+):
+    """A request's event on decode's own channel and its ``[DONE]`` on
+    ``final``, read before the grant that releases both: the take handles each
+    on the channel its stamp names and counts the request done."""
+    grant = (1.0, {STRAIGHT: [(0, 0.5)], FINAL: [(0, 0.8)]})
+    rt = LPRuntime(TRAFFIC, _table(True, decode=1), _Script([grant]))
+    rt.start_run()
+    take = _traffic(rt, None, FINAL, STRAIGHT)
+    lp = take.__self__
+    monkeypatch.setattr(traffic, "post", lambda port, body, headers: iter(body))
+    lines = [f": compass a=0.5 s=0 c={STRAIGHT}", "data: a", ": compass a=0.8 s=0"]
+    lp._read([*lines, traffic.DONE], "")
+    rt.advance_to(1.0)
+    take()
+    assert lp.done == 1 and not lp.frames and not lp.errors
+    assert rt.handled[STRAIGHT] == {0} and rt.handled[FINAL] == {0}
+
+
 # --- the client, where aiperf and compass_harness are installed --------------
 
 
@@ -195,20 +215,6 @@ def transport():
     return test_harness_transport
 
 
-class _Bypassed:
-    """The transport tests' stand-in frontend as frontend-D behind a stream
-    bypass, with a seq of its own on each channel."""
-
-    me, table = LpId("frontend-D"), _table(True, decode=1)
-
-    def __init__(self) -> None:
-        self.arrival, self.seqs = 0.0, {}
-
-    def stamp_send(self, ch: str) -> tuple[float, int]:
-        self.seqs[ch] = self.seqs.get(ch, -1) + 1
-        return self.arrival, self.seqs[ch]
-
-
 def test_aiperf_s_transport_reports_each_event_on_the_channel_its_stamp_names(
     transport, tmp_path, monkeypatch
 ):
@@ -216,7 +222,7 @@ def test_aiperf_s_transport_reports_each_event_on_the_channel_its_stamp_names(
 
     async def run():
         async with t.Harness(tmp_path, monkeypatch) as h:
-            h.frontend = _Bypassed()
+            h.frontend = _Frontend(_table(True, decode=1), "frontend-D")
             for num in t.SENDS:
                 await h.stamp(num)
             records = [await h.send(num) for num in t.SENDS]
@@ -274,89 +280,33 @@ def test_behind_a_bypass_the_traffic_lp_takes_each_report_on_its_channel(
     assert unreleased == {(d1, 0): 1.0, (FINAL, 0): 2.0}
 
 
-class _Grants:
-    """A Clock Authority connection that grants each event of `reported` in
-    arrival order, at its arrival; then ``+inf`` ends the run."""
-
-    def __init__(self, reported: list) -> None:
-        order = sorted(reported, key=lambda r: r[2])
-        self.script = [(at, {ch: [(seq, at)]}) for ch, seq, at, _ in order]
-
-    def send(self, msg) -> None:
-        pass
-
-    def recv(self):
-        return self.script.pop(0) if self.script else (math.inf, {})
-
-
-def _settled(h, tmp_path, reported: list):
-    """Request 0's stream events `reported`, ``(channel, seq, arrival,
-    final)`` in its worker's order, all reported before the first grant and
-    each released by a grant of its own: the time each return passes, the
-    clock at each settle's read of the report socket, and the runtime."""
-
-    async def main():
-        rt = LPRuntime(TRAFFIC, _table(True, decode=1), _Grants(reported))
-        prefix = str(tmp_path / "lp")
-        http = "traffic->router:http"
-        traffic = h.TrafficLP(rt, prefix, http, FINAL, bypass=(STRAIGHT,))
-        reads, take_queued = [], traffic._take_queued
-
-        def counted():
-            if asyncio.current_task() is traffic.done:  # a settle's, not the reader's
-                reads.append(rt.now)
-            take_queued()
-
-        traffic._take_queued = counted
-        passed = []
-
-        async def on_return(worker_id, ret):
-            passed.append((ret.credit.id, rt.now))
-
-        push = h.zmq.Context.instance().socket(h.zmq.PUSH)
-        push.connect(h.addresses(prefix)[1])
-        for ch, seq, at, final in reported:
-            named = () if ch == FINAL else (ch,)
-            push.send_pyobj((h._key(0), seq, at, final, *named))
-        while sum(map(len, traffic._reports.values())) < len(reported):
-            await asyncio.sleep(0.001)
-        traffic.send(h._key(0))
-        await traffic.hold(on_return)(
-            "worker_0", SimpleNamespace(credit=h._credit(0), error=None)
-        )
-        traffic.finish()
-        try:
-            await asyncio.wait_for(traffic.done, 10)
-        finally:
-            push.close(linger=0)
-        return passed, reads, rt
-
-    return h._run(main())
-
-
+@pytest.mark.parametrize(
+    "last, final",
+    [(2.0, 3.0), (math.nextafter(2.0, math.inf), 2.0)],
+    ids=["in order", "final first"],
+)
 def test_behind_a_bypass_a_settle_whose_released_events_are_reported_reads_no_socket(
-    harness, tmp_path
+    harness, tmp_path, last, final
 ):
-    """Two events on decode's own channel, then the last through the router:
-    the return passes at the last's release, and no settle reads the report
-    socket."""
-    reported = [(STRAIGHT, 0, 1.0, False), (STRAIGHT, 1, 2.0, False)]
-    passed, reads, rt = _settled(harness, tmp_path, reported + [(FINAL, 0, 3.0, True)])
-    assert passed == [(0, 3.0)] and rt.now == math.inf
-    assert reads == []
-
-
-def test_a_final_released_before_its_stream_s_last_event_passes_its_return_once(
-    harness, tmp_path
-):
-    """The router's two hops round a ``[DONE]`` an ulp below the event written
-    with it on decode's own channel, so traffic is released the ``[DONE]``
-    first: its return passes once, at the ``[DONE]``, no settle reads the
-    report socket, and the event released after it ends nothing."""
-    last = math.nextafter(2.0, math.inf)
+    """Two events on decode's own channel, then the last through the router,
+    all reported before the first grant and each released by a grant of its
+    own: the return passes once, at the last's release, and no settle reads
+    the report socket. The router's two hops can round a ``[DONE]`` an ulp
+    below the event written with it on decode's own channel, so traffic is
+    released the ``[DONE]`` first; the event released after it ends nothing."""
+    h = harness
     reported = [(STRAIGHT, 0, 1.0, False), (STRAIGHT, 1, last, False)]
-    passed, reads, rt = _settled(harness, tmp_path, reported + [(FINAL, 0, 2.0, True)])
-    assert passed == [(0, 2.0)] and rt.now == math.inf
+    reported.append((FINAL, 0, final, True))
+    order = sorted(reported, key=lambda r: r[2])
+    script = [(at, {ch: [(seq, at)]}) for ch, seq, at, _ in order]
+    rt = LPRuntime(TRAFFIC, _table(True, decode=1), _Script(script))
+    reports = [
+        (h._key(0), seq, at, end, *(() if ch == FINAL else (ch,)))
+        for ch, seq, at, end in reported
+    ]
+    http = "traffic->router:http"
+    passed, reads = h._settled(tmp_path, rt, reports, http, FINAL, bypass=(STRAIGHT,))
+    assert passed == [(0, final)] and rt.now == math.inf
     assert reads == []
 
 
