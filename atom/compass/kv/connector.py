@@ -327,8 +327,14 @@ def forward_returned(reply, batch=None) -> None:
             producer.prefill_done(end, batch)
     for stage in list(_SERVING):
         stage.served_forward(getattr(reply, "device_window", None))
+    # COMPASS_STORE_LAUNCHED_QUEUE=1: with its target's device end, where the
+    # runner states one (`stage_stream.window_of`); else the window as it is.
+    window = getattr(reply, "device_window", None)
+    target = getattr(reply, "device_target", None)
+    if window is not None and target is not None:
+        window = (*tuple(window)[:4], target)
     for watcher in list(DEVICE_WATCHERS):
-        watcher.device_forward(getattr(reply, "device_window", None))
+        watcher.device_forward(window)
 
 
 class UnboundSeam(RuntimeError):

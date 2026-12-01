@@ -47,6 +47,32 @@ progress`` (`PPKVAggregator`), and a load is done once every stage has. The
 head also notes each metadata it sends (`_install_head`), so it knows when a
 later stage cannot have woken.
 
+``COMPASS_STORE_NOTE_AT_PRICE=1`` (opt-in, `NOTE_ENV`, with this switch; unset,
+nothing changes): a stage's forward joins its timeline when the stage PRICES
+it, not when its forward call returns (`price_hook`): a later stage sends its
+`StageNote` as its engine takes the forward's reply, before the clock is
+charged for it, and the head adds its own forward then. A forward is priced
+at its call, no later than its launch start (a later stage's launch starts
+once the input's metadata is in, `pp_send`), so at a step decided
+`NOTE_MARGIN_S` after its time the head has heard of every forward launched
+by then; a note that comes later anyway is counted (``late_notes``).
+
+``COMPASS_STORE_LAUNCHED_QUEUE=1`` (opt-in, `LAUNCHED_ENV`, with this switch;
+refused on a pipeline without `NOTE_ENV`, whose head would not yet know a
+later stage's forward in launch): a copy's kernel waits for exactly the device
+work queued ahead of it on its stage's one stream when it is enqueued
+(`StageTimeline.launched`), as ATOM's worker fences it there
+(`atom_lmcache_staging.fence_submitted_work`: an event recorded on the
+stream, then a host synchronize): every forward whose launch ended by then,
+to its device end, and of the forward in launch the share its host has
+launched, ``(t - l0) / (l1 - l0)`` of its target's device run (a later
+stage's launch is counted from its input's receive: ATOM's ``recv`` blocks
+before the forward queues any kernel; a drafter's passes are queued after the
+launch). No share of a running forward and no fitted coefficient: on the CAL
+record calseg1 (#3720 item 58) each copy's queue ahead, timed by its own
+device events, is this queue with slope 0.98-1.03 on every rank, saves and
+loads alike.
+
 Importing this module loads no third-party package.
 """
 
@@ -91,6 +117,58 @@ REPORT_GIVEUP_S = 30.0
 
 def report_enabled() -> bool:
     return os.environ.get(REPORT_ENV, "0") == "1"
+
+
+#: Opt-in, with `ENV`: a forward joins its stage's timeline at its price
+#: (`price_hook`), not at its call's return.
+NOTE_ENV = "COMPASS_STORE_NOTE_AT_PRICE"
+#: Opt-in, with `ENV`: a copy waits for the device work queued on its stage's
+#: stream when it is enqueued (`StageTimeline.launched`).
+LAUNCHED_ENV = "COMPASS_STORE_LAUNCHED_QUEUE"
+
+
+def note_at_price() -> bool:
+    return os.environ.get(NOTE_ENV, "0") == "1"
+
+
+def launched_queue() -> bool:
+    return os.environ.get(LAUNCHED_ENV, "0") == "1"
+
+
+def window_of(reply):
+    """A forward reply's ``device_window``, with its target's device end as a
+    fifth field where the reply has one (`LAUNCHED_ENV`'s runner sets
+    ``device_target``); None without a window."""
+    window = getattr(reply, "device_window", None)
+    if window is None:
+        return None
+    target = getattr(reply, "device_target", None)
+    return tuple(window) if target is None else (*tuple(window)[:4], target)
+
+
+#: Set once this process takes its forwards at their price (`price_hook`).
+_PRICED: list = []
+
+
+def priced_here() -> bool:
+    return bool(_PRICED)
+
+
+def price_hook(on_priced) -> None:
+    """`NOTE_ENV`: call `on_priced(reply)` for each forward reply this process's
+    engine takes, before ``clock.charge`` advances the clock for it (the engine's
+    ``call_func`` charges every reply it waits for), so at the forward's call."""
+    from atom.utils import clock
+
+    inner = clock.charge
+
+    def charge(reply):
+        if getattr(reply, "device_window", None) is not None:
+            on_priced(reply)
+        return inner(reply)
+
+    clock.charge = charge
+    _PRICED.append(on_priced)
 
 
 def idle_poll_s(kv_config) -> float:
@@ -199,20 +277,42 @@ class StageTimeline:
 
     def __init__(self) -> None:
         self._l0: list[float] = []
+        self._l1: list[float] = []
         self._d0: list[float] = []
         self._d1: list[float] = []
+        self._target: list[float] = []  # the target's device end (d1 without one)
         self._end: list[float] = []  # the latest device end so far
 
-    def add(self, l0: float, l1: float, d0: float, d1: float) -> None:
+    def add(
+        self, l0: float, l1: float, d0: float, d1: float, target: float | None = None
+    ) -> None:
         if self._l0 and l0 < self._l0[-1]:
             raise ValueError(
                 f"a forward launched at {l0}, before one launched at {self._l0[-1]}: "
                 "a stage launches its forwards in order"
             )
         self._l0.append(l0)
+        self._l1.append(l1)
         self._d0.append(d0)
         self._d1.append(d1)
+        self._target.append(d1 if target is None else min(max(target, d0), d1))
         self._end.append(max(d1, self._end[-1]) if self._end else d1)
+
+    def launched(self, t: float) -> float:
+        """`LAUNCHED_ENV`: when the device has run all the work queued on the
+        stream by `t` (`t` at the least): every forward whose launch ended by
+        `t` to its device end, and of a forward in launch at `t` the share
+        ``(t - l0) / (l1 - l0)`` of its target's device run ``[d0, target]``,
+        its host queueing its kernels evenly over its launch."""
+        i = bisect.bisect_right(self._l0, t) - 1
+        part = -math.inf
+        j = i
+        while j >= 0 and self._l1[j] > t:  # in launch at t (one, as a stage launches in turn)
+            l0, d0 = self._l0[j], self._d0[j]
+            part = max(part, d0 + (t - l0) / (self._l1[j] - l0) * (self._target[j] - d0))
+            j -= 1
+        full = self._end[j] if j >= 0 else -math.inf
+        return max(t, full, part)
 
     def terms(self, t: float) -> tuple[float, float]:
         """When the device has run every forward launched by `t` (`t` at the
@@ -235,6 +335,7 @@ class StageTimeline:
         i = bisect.bisect_right(self._l0, t) - keep
         if i > 0:
             del self._l0[:i], self._d0[:i], self._d1[:i], self._end[:i]
+            del self._l1[:i], self._target[:i]
 
 
 def check_terms(entry: dict) -> dict:
@@ -314,10 +415,14 @@ class StreamCopies:
     queued before it on the rank's stream) and runs ``kernel`` seconds, then
     ``post``. `advance(t)` decides every step whose kernel joins the stream
     by `t` (its start plus ``pre``), on the timelines `timelines[k]` as they
-    stand; `done` hands back the copies it ended, in end order."""
+    stand; `done` hands back the copies it ended, in end order. With
+    `launched` (`LAUNCHED_ENV`) a kernel is ready once the work queued on the
+    stream at its enqueue has run (`StageTimeline.launched`), a save's first
+    pack also once the work queued by its hand-off has, the shares unread."""
 
-    def __init__(self, workers, timelines, share: dict) -> None:
+    def __init__(self, workers, timelines, share: dict, launched: bool = False) -> None:
         self._timelines, self._share = timelines, share
+        self._launched = launched
         self._queues = {
             (k, kind): collections.deque() for k, w in enumerate(workers) for kind in w
         }
@@ -376,12 +481,18 @@ class StreamCopies:
                 end = t1 + post
             else:
                 k = copy.rank
-                queued, run = self._timelines[k].terms(t1)
-                ready = queued - run + self._share[copy.kind] * run
-                if copy.producer and i == next(
+                first = copy.producer and i == next(
                     j for j, s in enumerate(copy.steps) if s[1] is not None
-                ):
-                    ready = max(ready, self._timelines[k].terms(copy.handoff)[0])
+                )
+                if self._launched:
+                    ready = self._timelines[k].launched(t1)
+                    if first:
+                        ready = max(ready, self._timelines[k].launched(copy.handoff))
+                else:
+                    queued, run = self._timelines[k].terms(t1)
+                    ready = queued - run + self._share[copy.kind] * run
+                    if first:
+                        ready = max(ready, self._timelines[k].terms(copy.handoff)[0])
                 ready = max(ready, self._tail[k], t1)
                 done = ready + kernel
                 self._tail[k] = max(self._tail[k], done)
@@ -484,6 +595,18 @@ def _install_head(transport) -> None:
 
         transport.send_metadata = send_metadata
 
+    if note_at_price():
+        # The head's own forwards join its stage's timeline at their price.
+        from atom.compass.kv import connector
+
+        def priced(reply) -> None:
+            for watcher in list(connector.DEVICE_WATCHERS):
+                take = getattr(watcher, "priced_forward", None)
+                if take is not None:
+                    take(window_of(reply))
+
+        price_hook(priced)
+
     def recv_kv_status(timeout_ms: int = 0):
         got, _HELD[:] = list(_HELD), []
         for pp_rank, output in read(timeout_ms=0 if got else timeout_ms):
@@ -532,6 +655,10 @@ def _install_stage(engine, transport) -> None:
     def send(note: StageNote) -> None:
         transport._kv_status_send.send(pickle.dumps((rank, note)), copy=False)
 
+    at_price = note_at_price()
+    if at_price:  # each forward's note at its price, not its return
+        price_hook(lambda reply: send(StageNote(rank, rt.read_clock(), window=window_of(reply))))
+
     def call_func(func_name, *args, **kwargs):
         if func_name == "process_kvconnector_output" and args:
             seq, t = _seq_of(args[0]), rt.read_clock()
@@ -540,7 +667,7 @@ def _install_stage(engine, transport) -> None:
                 send(StageNote(rank, t, seq=seq))
             return out
         out = inner(func_name, *args, **kwargs)
-        if func_name == "forward":
+        if func_name == "forward" and not at_price:
             window = getattr(out, "device_window", None)
             if window is not None:
                 send(StageNote(rank, rt.read_clock(), window=tuple(window)))
