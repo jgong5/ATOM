@@ -81,6 +81,8 @@ from atom.compass.backends.step_linear_fit import (
     fit_host,
     fit_intake,
     fit_relay,
+    fit_relay_joined,
+    relay_join_on,
     fit_stream,
     fit_tokenizer,
     streams,
@@ -167,7 +169,11 @@ def host_laws(samples, records=(), client_runs=(), steady=None) -> tuple[dict, d
         ("http_intake", lambda: fit_intake(steps, calls, windows)),
         ("hops", lambda: fit_hops(steps, clients)),
         *([("http_stream", lambda: fit_stream(steps))] if streamed else []),
-        *([("relay", lambda: fit_relay(relayed))] if relayed else []),
+        *(
+            [("relay", lambda: (fit_relay_joined if relay_join_on() else fit_relay)(relayed))]
+            if relayed
+            else []
+        ),
     ):
         try:
             if not steps:

@@ -314,6 +314,8 @@ from pathlib import Path
 
 import numpy as np
 
+from atom.compass.backends.json_file import read_jsonl
+
 from atom.compass.backends import json_file, launch_features, step_labels
 from atom.compass.backends.cost import fold_seconds
 from atom.compass.backends.shape import (
@@ -1607,6 +1609,88 @@ def fit_intake(paths, calls=None, windows=None) -> tuple[dict, dict]:
         "p90_s": p90,
     }
     return {"fixed_s": fixed, **term}, report
+
+
+#: The variable that, set to ``1``, has the host fit's ``relay`` term pair each
+#: relayed request exactly (`fit_relay_joined`) in place of `fit_relay`'s timing
+#: pairing; unset or ``0``, as before.
+RELAY_JOIN_ENV = "COMPASS_FIT_RELAY_JOIN"
+#: A relayed request whose prefill side's final forward stalled its launch
+#: longer than this (a serve-time compile, a start-up launch) is left out.
+RELAY_JOIN_STALL_S = 0.2
+
+
+def relay_join_on() -> bool:
+    """Whether `RELAY_JOIN_ENV` is on: ``1`` on, ``0`` or unset off, any other
+    refused."""
+    value = os.environ.get(RELAY_JOIN_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{RELAY_JOIN_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def fit_relay_joined(pairs) -> tuple[dict, dict]:
+    """The prefill host entry's ``relay`` term over `pairs`, as `fit_relay`'s
+    (each a prefill-decode deployment's prefill and decode intake stamps, each
+    side's record the stamps' directory's parent), with every relayed request
+    paired exactly instead of by timing: the prefill and decode ranks' Mooncake
+    writes of one transfer share a ``write_nonce``
+    (`steps/dp0.tp0.writes.jsonl`), which names the request's prefill seq and
+    decode seq (``request_id``); decode seq k is decode's k-th request in
+    (its k-th ``body`` stamp, whose bytes the relay carried, and the ``app``
+    call before it; its k-th handoff input, `steps/dp0.handoff.jsonl`, whose
+    ``prompt_tokens`` must equal the prefill seq's prompt, else the request is
+    left out). The relay runs from the exit of the prefill seq's final forward
+    (the last step line of `steps/dp0.jsonl` holding it, its row context the
+    prompt) to that app call. A request whose final forward stalled its launch
+    above `RELAY_JOIN_STALL_S` is left out. The host-law solver fits
+    ``fixed_s + body bytes x per_byte_s`` on relative error, as `fit_relay`
+    does; ``bytes`` spans the bodies. Raises on too few requests."""
+    took, sizes, left = [], [], {"unjoined": 0, "prompt": 0, "stalled": 0}
+    for prefill, decode in pairs:
+        p_dir, d_dir = Path(prefill).parent.parent, Path(decode).parent.parent
+        p_steps = p_dir / "steps" / "dp0.jsonl"
+        p_writes = p_dir / "steps" / "dp0.tp0.writes.jsonl"
+        d_writes = d_dir / "steps" / "dp0.tp0.writes.jsonl"
+        d_hand = d_dir / "steps" / "dp0.handoff.jsonl"
+        if not all(f.is_file() for f in (p_steps, p_writes, d_writes, d_hand)):
+            continue
+        exit_ns, prompt, stalled = {}, {}, {}
+        for line in read_jsonl(p_steps):
+            if "t_exit_ns" not in line or line.get("is_dummy_run"):
+                continue
+            launch = line.get("t_launch_ns") or [0, 0]
+            stall = (launch[1] - line["t_enter_ns"]) * 1e-9 if launch[1] else 0.0
+            for seq, _, ctx in line.get("batch") or ():
+                exit_ns[seq], prompt[seq] = line["t_exit_ns"], ctx
+                stalled[seq] = stall > RELAY_JOIN_STALL_S
+        p_seq = {w["write_nonce"]: w["request_id"] for w in read_jsonl(p_writes)}
+        inputs = [h for h in read_jsonl(d_hand) if "t_recv_ns" in h]
+        bodies, app = [], None
+        for e in sorted(_stamps(decode)):
+            if e[2] == "app":
+                app = e[0]
+            elif e[2] == "body":
+                bodies.append((app if app is not None else e[0], e[3]))
+        for w in read_jsonl(d_writes):
+            ps, ds = p_seq.get(w["write_nonce"]), w["request_id"]
+            if ps not in exit_ns or ds >= len(bodies) or ds >= len(inputs):
+                left["unjoined"] += 1
+                continue
+            if inputs[ds].get("prompt_tokens") != prompt[ps]:
+                left["prompt"] += 1
+                continue
+            if stalled[ps]:
+                left["stalled"] += 1
+                continue
+            t_app, nbytes = bodies[ds]
+            took.append((t_app - exit_ns[ps]) * 1e-9)
+            sizes.append(nbytes)
+    x = np.column_stack([np.ones(len(sizes)), sizes])
+    (fixed, per_byte), report = _host_law(x, np.array(took), RELAY_FEATURES)
+    report["joined"] = {"requests": len(sizes), **{f"left_{k}": v for k, v in left.items()}}
+    term = {"fixed_s": fixed, "per_byte_s": per_byte, "bytes": [min(sizes), max(sizes)]}
+    return term, report
 
 
 def fit_relay(pairs) -> tuple[dict, dict]:
