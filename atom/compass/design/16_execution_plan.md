@@ -234,7 +234,8 @@ when it resumes ([ruling on #3954](https://github.com/jgong5/ATOM/pull/3954#issu
 - **The real curve is this branch's ATOM**, as D95.1 ruled for M3-Agentic. Its ATOM
   base is ROCm/ATOM `b7b5ec3f2`, the base of #3936's `9cec2a782`, the freeze candidate
   the stage paused at: the submission's `e5b74bc86` and 96 first-parent commits after
-  it. Every DP change the submission names is in the base, and so are later ones that
+  it. The branch has moved on since: #4111 merged ROCm/ATOM `a62134f99` into it on
+  2026-11-25. Every DP change the submission names is in the base, and so are later ones that
   change a DP point
   ([#3423](https://github.com/jgong5/ATOM/issues/3423#issuecomment-7121492015) lists
   them), so each registration states the gap
@@ -866,7 +867,7 @@ still open at exit loses `e2e-stage4`:
 
 Tracked on [#3256](https://github.com/jgong5/ATOM/issues/3256) and ruled there and on
 #3257 on 2026-11-12 (D95.1); closed as not planned there on 2026-11-24. Every issue
-carries `M3-Agentic`. MA.1 to MA.9 were done; MA.10 to MA.15 closed unfinished with the
+carries `scale: agentic`. MA.1 to MA.9 were done; MA.10 to MA.15 closed unfinished with the
 stage, so its exit below was not met.
 
 | ID | Task | Module | Effort | Depends on |
