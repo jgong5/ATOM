@@ -38,6 +38,12 @@ METRICS = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _unmasked(monkeypatch):
+    # The planted rocm-smi's GPUs, whatever ROCm mask the session runs under.
+    monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising=False)
+
+
 @pytest.mark.parametrize("ids, cell_rc", [(["a", "b"], 0), (["a", "a"], 1)])
 def test_a_cell_writes_its_client_run_s_export(tmp_path, ids, cell_rc):
     bin_ = tmp_path / "bin"
