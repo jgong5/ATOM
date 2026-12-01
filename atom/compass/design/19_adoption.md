@@ -259,6 +259,30 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
    deploy.sh D run --bundle B -- --model DIR -> the configuration --on gave
 ```
 
+### 10. A deployment's sides under their own variables
+
+```
+ an instance starts under (D122): its command's environment, deploy.sh's or
+ an --on prefix's, with compass_env's defaults; then PREFILL_ENV or
+ DECODE_ENV; then its own --env
+   compass run --check prefill -- <PREFILL>    PREFILL_ENV over the process's
+   compass run --check decode -- <DECODE>      DECODE_ENV over the process's
+     an instance's own --env: unseen; export and the bundle's check read it
+   deploy.sh OUT run <flags> --prefill [--env ...] -- ... --decode ... --router -- ...
+     each instance's variables -> its pick of the host laws' hops and ingress
+       a side's picks alike  -> the side's hops in the run file
+       two instances differ  -> refused before any server, naming both
+                                instances and the field
+     each instance started under its variables -> its own laws in-process
+ compass advice, a 1P1D point (D109)
+   deploy.sh runs under compass advice's environment, neither side's
+   --prefill --env K=V ...  the prefill block's variables
+   --decode --env K=V ...   the decode block's: --env adds a variable and
+                            unsets none, so the decode inherits none of the
+                            prefill's
+   SPACE names a network -> --kv-over-network --network NET; no --on
+```
+
 ---
 
 ## D108. Fitting apart from searching
@@ -314,8 +338,9 @@ calibration #3355 keeps outside the search.
    same for every candidate: `--backend atom`, and the health check, circuit breaker and
    retries off, as `scripts/compass/pd_sim.sh` starts it; the space file states none
    (the [#3477 Ruling](https://github.com/jgong5/ATOM/issues/3477#issuecomment-6887140315)).
-   Each side's variables are its instance's `--env` words, and a SPACE naming a network
-   adds `--kv-over-network`; no `--on` (D122).
+   Each side's variables are its instance's `--env` words, `deploy.sh` itself running under
+   `compass advice`'s environment with neither side's, and a SPACE naming a network adds
+   `--kv-over-network`; no `--on` (D122, scenario 10).
    An offloading point's lmcache server runs at its own port (D110). No
    `--step-roofline`: a refusal means a calibration is missing, and the law is completed,
    as stages 3 (#975, #2660) and 4 (#2544) completed theirs.
@@ -1043,8 +1068,8 @@ grades reopen it.
   `OFFLOAD_` or `LMCACHE_` (LMCache reads its own, `LMCacheEngineConfig.from_env` in
   `atom/kv_transfer/offload/config.py`, sizing the simulated tier), `VLLM_PP_LAYER_PARTITION`,
   and those `atom/compass/run/step_grid.py::keyed_env` reads, less `ATOM_HOST_IP`, this
-  machine's address, and `ATOM_BASE_IMAGE`, which the image sets to name itself and nothing
-  under `atom/` reads: the image is the user's.
+  machine's address, and `ATOM_BASE_IMAGE`, which the image sets to name its base image and
+  nothing under `atom/` reads: the image is the user's.
 - **Each side's environment.** A deployment's side resolves its laws under the variables its
   instances start with: those its command starts in, `deploy.sh`'s or an `--on` prefix's,
   with `compass_env`'s defaults, then the side's `PREFILL_ENV` or `DECODE_ENV`, then the
@@ -1058,9 +1083,10 @@ grades reopen it.
   one side alone runs under goes in that side's variables, never through `--on`:
   `scripts/compass/USER_QUICKSTART.md`'s 1P1D puts the prefill side's `GPU_MAX_HW_QUEUES`
   and `ATOM_NUMA_BIND` in `PREFILL_ENV` and prices its KV on `--network` by
-  `--kv-over-network`, the configuration its `--on` prefix gave; `compass advice` gives each
-  side's variables as `--env` words, which keep a value's whitespace that `PREFILL_ENV`'s
-  split words lose (D109).
+  `--kv-over-network`, the configuration its `--on` prefix gave; `compass advice` runs
+  `deploy.sh` under its own environment, neither side's, as `--env` adds a variable and
+  unsets none, and gives each side's variables as `--env` words, which keep a value's
+  whitespace that `PREFILL_ENV`'s split words lose (D109).
 - **The manifest** is one JSON object: `schema_version`; `made`, the export's time and host,
   its tree's commit and ATOM digest and its image's stack, provenance only but for the
   digest, which the check compares first; `command`, `compass run` or `deploy.sh`; `run`, the
@@ -1141,8 +1167,10 @@ grades reopen it.
   replay equals its source on a tree at the export's commit with the model revision the host
   laws' tokenizer fingerprint names, a deployment's once each instance is renamed to the one
   that served the same requests: each server draws its port at random
-  (`atom/compass/drive/serve.py::_held_ports`) and the router's choice among a side's
-  workers follows their URLs, so two runs of a deployment of several instances a side number
+  (`atom/compass/drive/serve.py::_held_ports`), and where a node's newest holder leaves and
+  others tie on their timestamp, the cache-aware tree picks the next by iterating a map keyed
+  by worker URL under the run's fixed hasher (`atom/mesh/src/policies/tree.rs::Node::forget`,
+  `determinism::hasher`), so two runs of a deployment of several instances a side number
   them apart, as building this decision found.
 - **A carried path is no part of the configuration.**
   `atom/compass/spec/layers.py::composed` names the readings by token and by whether a store
@@ -1373,7 +1401,10 @@ D79 rules out into one more artifact, and a run without a bundle stays unrecorde
 carried as its prefix's variables: a prefix is any command, `ssh` among them, which no
 bundle replays, and #4358 keeps export refusing it. The bundle's check exiting as `--check`
 does: a bundle of a law short of a rung, USER_QUICKSTART's decode law among them, would fail
-the check its export passed.
+the check its export passed. A side's hops priced from its first instance's pick, as
+`deploy.sh` prices an `--on` decode's today: the run file holds one hops set a side, so the
+side's other instances would be priced from an entry fitted under another engine config,
+where README principle 6 refuses rather than guesses.
 
 ---
 
@@ -1489,7 +1520,7 @@ deployment's instances alike across runs.
 | `scripts/compass/ADVICE.md` (new), `QUICKSTART.md` | the guide, linked both ways | D108 |
 | `atom/compass/drive/bundle.py` (new), `drive/run.py`, `drive/runfile.py`, `drive/lacking.py` | the bundle: export's copy and manifest from what `--check`'s resolution loads, a path in the tree as `{tree}/`; the tree's digest before the seal, the seal, the replay's environment, `--check`'s resolution failing where export refuses, and the flags it refuses beside it; each command replaying its own kind | D122 |
 | `scripts/compass/deploy.sh`, `calibrate.sh` | `deploy.sh B export` and `run --bundle B -- --model DIR`; `calibrate.sh` ending with `OUT/bundle`, or the export command with what is left | D122 |
-| `scripts/compass/deploy.sh`, `drive/runfile.py::prefill_decode`, `drive/run.py`, `advice/check.py::serving` | each side's hops picked under each of its instances' variables, a disagreement refused; `--check prefill\|decode` reading `PREFILL_ENV` or `DECODE_ENV`; `compass advice`'s 1P1D sides by `--env`, `--kv-over-network` for a network | D122 |
+| `scripts/compass/deploy.sh`, `drive/runfile.py::prefill_decode`, `drive/run.py`, `advice/check.py::serving` | each side's hops picked under each of its instances' variables, a disagreement refused; `--check prefill\|decode` reading `PREFILL_ENV` or `DECODE_ENV`; `compass advice`'s 1P1D sides by `--env`, `deploy.sh` under neither side's variables, `--kv-over-network` for a network | D122 |
 | `atom/compass/run/__init__.py::configuration`, `spec/layers.py::composed` | a carried path out of the configuration | D122 |
 | `atom/compass/backends/cost.py`, `run/__init__.py`, `backends/step_linear_fit.py`, the host fit | the idle and wake values from the laws (#3689, #4341), their variables gone; the other run switches in one tuple, which export refuses | D122 |
 | `scripts/compass/USER_QUICKSTART.md` | carrying a calibration to a CPU machine; the 1P1D's prefill variables in `PREFILL_ENV`, `--kv-over-network` in place of `--on` | D122 |
@@ -1561,7 +1592,7 @@ deployment's instances alike across runs.
     resolve each side under the variables its instances start with: the process's, then
     `PREFILL_ENV` or `DECODE_ENV`, then, but on `--check`, `--env`; `deploy.sh run` refuses
     instances of a side whose hop picks differ, naming both; `compass advice` starts a 1P1D
-    point with no `--on` (9).
+    point with no `--on`, `deploy.sh` under neither side's variables (10).
 18. USER_QUICKSTART's 1P1D, its prefill variables in `PREFILL_ENV` and `--kv-over-network`
     in place of `--on`, states the configuration `--on` gave; it exports with no `--on`, and
     on a CPU machine its bundle checks, exit 0, printing the decode law's missing rungs, and
