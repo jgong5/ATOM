@@ -2,10 +2,9 @@
 """A speculative run, MTP and DSpark, held to every scenario check: each served
 twice, under two `PYTHONHASHSEED`, by `test_dp_slice`'s four requests under a
 constant step stub that prices a draft on every forward, and again priced by
-the step roofline alone (`08` D120 point 3), every verify step with a draft
-term. Under the roofline DSpark is priced on an MI355X's spec, whose FP4 peak
-its experts need and MI308X's spec does not state, and MTP on node 18's, its
-tokenizer charged by `QWEN3_8_TOKENIZER`, assumed.
+the step roofline alone on `ROOFLINE_MACHINE`, every verify step with a draft
+term. Under the roofline MTP's tokenizer is charged by `QWEN3_8_TOKENIZER`,
+assumed.
 
 The acceptance is declared, so the drafts a step accepts are drawn from the
 runner's seeded stream. The runs need a driver, as in `test_vertical_slice`,
@@ -16,7 +15,6 @@ DSpark; no weight is read. The rest run anywhere.
 
 import copy
 import hashlib
-import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 import test_dp_slice
 import torch
-from capabilities import capability
+from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability, cost_overrides
 from test_dp_slice import (  # noqa: F401
     DP_MACHINE,
     MAX_TOKENS,
@@ -56,7 +54,6 @@ METHODS = {
 }
 #: The slice's machine.
 MACHINE = copy.deepcopy(DP_MACHINE)
-MACHINES = Path(__file__).parent / "machines"
 #: MTP's tokenizer charge, assumed for Qwen3.5-0.8B, since no MI308X node can
 #: record it now: the ``host.tokenizer`` term of
 #: `scripts/compass/laws/qwen3.8-27b-tp1-mi308x-ptl-disabled-661ef7661.json.xz`
@@ -73,11 +70,8 @@ QWEN3_8_TOKENIZER = {
     "encode": {"fixed_s": 0.0018664796139258922, "tokens_per_s": 668474.2547418053},
     "decode": {"fixed_s": 1.1371071666609296e-05, "tokens_per_s": 887576.7512085318},
 }
-#: Each method's machine under the step roofline, and its run file's more keys.
-ROOFLINE = {
-    "mtp": ("mi308x-hjbog18.json", {"host": {"tokenizer": QWEN3_8_TOKENIZER}}),
-    "dspark": ("mi355x-gpu40.json", {}),
-}
+#: Each method's more run-file keys under the step roofline.
+ROOFLINE_KEYS = {"mtp": {"host": {"tokenizer": QWEN3_8_TOKENIZER}}, "dspark": {}}
 
 
 @pytest.fixture(
@@ -112,36 +106,36 @@ def test_a_speculative_run_meets_every_scenario_check(runs):
     assert not failed, "\n".join(failed)
 
 
-def roofline_run_file(out: Path, more: dict, **keys) -> Path:
-    """`_run_file` with `more`'s keys and no step stub: the step roofline alone
-    prices every step (`08` D120 point 3)."""
-    path = _run_file(out, **keys, **more)
-    run = json.loads(path.read_text())
-    del run["step_stub"]
-    path.write_text(json.dumps(run | {"step_roofline": True}))
-    return path
-
-
-@pytest.fixture(scope="module", params=sorted(METHODS))
+@pytest.fixture(
+    scope="module",
+    params=[pytest.param(m, marks=capability(m, 1)) for m in sorted(METHODS)],
+)
 def roofline(request, tmp_path_factory):
-    """The method's name and its two seeds' runs under the step roofline."""
+    """The method's name and its two seeds' runs under the step roofline alone
+    on `ROOFLINE_MACHINE`, its run file holding `ROOFLINE_KEYS`' keys too."""
     name, flags, drafts = METHODS[request.param]
     model = os.environ.get(name)
     if not (torch.cuda.is_available() and model):
         pytest.skip(f"a run needs a driver and {name} naming a model directory")
     flags = [*flags, "--num-speculative-tokens", drafts, *ACCEPTANCE]
-    spec, more = ROOFLINE[request.param]
-    machine = json.loads((MACHINES / spec).read_text())
+    more = ROOFLINE_KEYS[request.param]
     root = tmp_path_factory.mktemp(f"{request.param}_roofline")
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(test_dp_slice, "MODEL", model)
         mp.setattr(
             test_dp_slice,
             "_run_file",
-            lambda out, **keys: roofline_run_file(out, more, **keys),
+            lambda out, **keys: _run_file(out, **keys, **more),
         )
         return request.param, [
-            run_dp_slice(root / f"seed{s}", s, flags, dp=1, machine=machine)
+            run_dp_slice(
+                root / f"seed{s}",
+                s,
+                flags,
+                dp=1,
+                machine=ROOFLINE_MACHINE,
+                backend=ROOFLINE,
+            )
             for s in ("1", "2")
         ]
 
@@ -193,7 +187,7 @@ def test_a_speculative_run_meets_every_scenario_check_under_the_step_roofline(
         f"{method}: {len(verify)} verify steps, mean target {target!r} s, "
         f"mean draft {draft!r} s a step"
     )
-    if term := ROOFLINE[method][1].get("host", {}).get("tokenizer"):
+    if term := ROOFLINE_KEYS[method].get("host", {}).get("tokenizer"):
         loaded = served_fingerprint(method)
         for run in runs:
             log = (run["out"] / "server.log").read_text().splitlines()
@@ -213,7 +207,8 @@ def test_the_mtp_run_files_tokenizer_term_warns_on_another_tokenizer_json(
     """The MTP run file under the roofline passes the run file's checks with
     no step stub, and its tokenizer term, Qwen3.8's, loaded on another
     tokenizer.json, warns naming both."""
-    run = roofline_run_file(tmp_path, ROOFLINE["mtp"][1], step_stub=CONSTANT)
+    more = ROOFLINE_KEYS["mtp"]
+    run = _run_file(tmp_path, **cost_overrides(ROOFLINE, ROOFLINE_MACHINE), **more)
     monkeypatch.setenv(compass_run.ENV, str(run))
     checked = compass_run.spec()
     assert "step_stub" not in checked and checked["step_roofline"] is True
