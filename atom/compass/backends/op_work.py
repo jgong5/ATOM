@@ -954,6 +954,8 @@ EXTRACTORS = {
     "aiter._fused_qk_rmsnorm_group_quant_kernel.default": _in_place(),
     "aiter.mixed_sample_outer_exponential.default": _in_place(),
     "aiter.masked_embedding.default": _gather("weight"),
+    # A whole-table lookup at TP1 (ATOM #3686), the masked kernel's range [0, rows).
+    "aiter.replicated_embedding.default": _gather("weight"),
     "aten.embedding.default": _gather("weight"),
     "aten.index.Tensor": _gather("self"),
     "aiter.all_reduce_.default": _all_reduce("tensor"),
