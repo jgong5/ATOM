@@ -8,9 +8,9 @@ import os
 import signal
 
 import pytest
+from test_parity_response_ids import engine  # noqa: F401  the fixture
 
 from atom.compass import parity
-from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
 from atom.model_engine.sequence import Sequence
 
 BLOCK = 16
@@ -27,16 +27,11 @@ LINES = [
 
 
 @pytest.fixture
-def send(monkeypatch, tmp_path):
+def send(engine, monkeypatch, tmp_path):  # noqa: F811
     """Sends `LINES[i]`'s request as the API server hands it to the engine."""
-    for cls in (CoreManager, DisaggCoreManager):  # ATOM's back after the test
-        monkeypatch.setattr(cls, "add_request", cls.add_request)
     monkeypatch.setenv(parity.ENV, str(tmp_path / "decode"))
     parity.carry_response_ids()
-    manager = CoreManager.__new__(CoreManager)
-    manager.label, manager.pp_size, manager.local_engine_count = "t", 1, 1
-    manager._seq_id_to_callback = {}
-    manager._send_request = lambda _rank, payload: None
+    manager = engine.core_mgr
 
     def send(i):
         params = {k: v for k, v in LINES[i].items() if k != "response_id"}

@@ -122,10 +122,10 @@ def _lookups(rt, wire):
     return shell._take
 
 
-def _traffic(rt, wire):
+def _traffic(rt, wire, stream=STREAM, *bypass):
     lp = traffic.Traffic.__new__(traffic.Traffic)
-    lp.rt, lp.stream, lp.port, lp.cv = rt, STREAM, None, threading.Condition()
-    lp.streams = [STREAM]
+    lp.rt, lp.stream, lp.port, lp.cv = rt, stream, None, threading.Condition()
+    lp.streams = [*bypass, stream]
     lp.frames, lp.errors, lp.done = {}, [], 0
     return lp._take
 

@@ -708,6 +708,26 @@ def test_due_waits_resolve_in_the_order_asked_and_a_withdrawn_one_asks_nothing(
     assert order == ["4.0", "3.0"] and calls == [7.0] and left == {}
 
 
+def _looks(loop_tasks):
+    """A look at the loop's tasks by `loop_tasks` and one over
+    `asyncio.all_tasks`, and the list each call appends the pair to: the ready
+    tasks, and whether one the last look saw has ended."""
+    looks, alive = [], set()
+
+    def look():
+        nonlocal alive
+        ready, ended = loop_tasks.look()
+        me = asyncio.current_task()
+        tasks = {t for t in asyncio.all_tasks() if t is not me and not t.done()}
+        theirs = sorted(
+            t.get_name() for t in tasks if t._fut_waiter is None or t._fut_waiter.done()
+        )
+        looks.append(((sorted(ready), ended), (theirs, any(t.done() for t in alive))))
+        alive = tasks
+
+    return look, looks
+
+
 def test_the_hold_s_look_finds_what_a_look_over_asyncio_all_tasks_finds():
     """The hold's look keeps each task as its last read found it; at every look
     it returns what a look over `asyncio.all_tasks` returns: the ready tasks
@@ -715,14 +735,6 @@ def test_the_hold_s_look_finds_what_a_look_over_asyncio_all_tasks_finds():
     one parks again on another event, one is cancelled, one is created ready
     and yields once before it ends."""
     from compass_harness.traffic_lp import _LoopTasks
-
-    def reference(alive):
-        me = asyncio.current_task()
-        tasks = {t for t in asyncio.all_tasks() if t is not me and not t.done()}
-        ready = sorted(
-            t.get_name() for t in tasks if t._fut_waiter is None or t._fut_waiter.done()
-        )
-        return (ready, any(t.done() for t in alive)), tasks
 
     async def twice(first, then):
         await first.wait()
@@ -735,14 +747,7 @@ def test_the_hold_s_look_finds_what_a_look_over_asyncio_all_tasks_finds():
         first, then = asyncio.Event(), asyncio.Event()
         again = asyncio.ensure_future(twice(first, then))
         await asyncio.sleep(0)
-        looks, alive = [], set()
-
-        def look():
-            nonlocal alive
-            ready, ended = loop_tasks.look()
-            theirs, alive = reference(alive)
-            looks.append(((sorted(ready), ended), theirs))
-
+        look, looks = _looks(loop_tasks)
         look()
         blocked[3].cancel()  # ends at its next step
         gates[7].set()  # its wakeup is queued
@@ -849,14 +854,6 @@ def test_the_look_finds_a_task_on_a_clock_wait_however_the_wait_completes():
     ready tasks and whether one it saw last time has ended."""
     from compass_harness.traffic_lp import _ClockWait, _LoopTasks
 
-    def reference(alive):
-        me = asyncio.current_task()
-        tasks = {t for t in asyncio.all_tasks() if t is not me and not t.done()}
-        ready = sorted(
-            t.get_name() for t in tasks if t._fut_waiter is None or t._fut_waiter.done()
-        )
-        return (ready, any(t.done() for t in alive)), tasks
-
     async def park(wait):
         await wait
 
@@ -865,14 +862,7 @@ def test_the_look_finds_a_task_on_a_clock_wait_however_the_wait_completes():
         waits = [_ClockWait(loop_tasks) for _ in range(5)]
         tasks = [asyncio.ensure_future(park(wait)) for wait in waits]
         await asyncio.sleep(0)
-        looks, alive = [], set()
-
-        def look():
-            nonlocal alive
-            ready, ended = loop_tasks.look()
-            theirs, alive = reference(alive)
-            looks.append(((sorted(ready), ended), theirs))
-
+        look, looks = _looks(loop_tasks)
         look()
         waits[0].set_result(None)
         look()
@@ -1027,33 +1017,33 @@ def test_a_pass_scans_only_the_open_stream_events(tmp_path):
     assert held_at_call == [0] * (n + 1)
 
 
-def test_a_settle_whose_released_events_are_all_reported_reads_no_socket(tmp_path):
-    """Credit 0's twenty stream events, the last final, are all reported before
-    the first grant; each grant releases one. No settle reads the report socket,
-    as no released event lacks its report, and the return still passes."""
-    n = 20
+def _settled(tmp_path, rt, reports, *args, **kwargs) -> tuple[list, list]:
+    """Credit 0's stream event `reports`, as its worker sends them, all taken
+    before the first grant, through a traffic LP on `rt`, `args` and `kwargs`
+    its other arguments: the credit and clock of each return it passes, and
+    the clock at each settle's read of the report socket."""
 
     async def main():
-        conn = ScriptedConn(n)
-        conn.rt = rt = LPRuntime(LpId("traffic"), TABLE, conn)
-        traffic = TrafficLP(rt, str(tmp_path / "lp"))
+        traffic = TrafficLP(rt, str(tmp_path / "lp"), *args, **kwargs)
         reads, take_queued = [], traffic._take_queued
 
         def counted():
-            reads.append(len(rt.released[STREAM]))
+            if asyncio.current_task() is traffic.done:  # a settle's, not the reader's
+                reads.append(rt.now)
             take_queued()
 
         traffic._take_queued = counted
         passed = []
 
         async def on_return(worker_id, ret):
-            passed.append(ret.credit.id)
+            passed.append((ret.credit.id, rt.now))
 
         push = zmq.Context.instance().socket(zmq.PUSH)
         push.connect(addresses(str(tmp_path / "lp"))[1])
-        for seq in range(n):
-            push.send_pyobj((_key(0), seq, float(seq + 1), seq == n - 1))
-        while len(traffic._reports[STREAM]) < n:  # the reader takes them; none is open
+        for report in reports:
+            push.send_pyobj(report)
+        # The reader takes them; no request is open.
+        while sum(map(len, traffic._reports.values())) < len(reports):
             await asyncio.sleep(0.001)
         traffic.send(_key(0))
         await traffic.hold(on_return)(
@@ -1064,11 +1054,21 @@ def test_a_settle_whose_released_events_are_all_reported_reads_no_socket(tmp_pat
             await asyncio.wait_for(traffic.done, 10)
         finally:
             push.close(linger=0)
-        return passed, reads, rt
+        return passed, reads
 
-    passed, reads, rt = _run(main())
-    assert passed == [0] and rt.now == INF
-    assert reads == []
+    return _run(main())
+
+
+def test_a_settle_whose_released_events_are_all_reported_reads_no_socket(tmp_path):
+    """Credit 0's twenty stream events, the last final, are all reported before
+    the first grant; each grant releases one. No settle reads the report socket,
+    as no released event lacks its report, and the return still passes."""
+    n = 20
+    conn = ScriptedConn(n)
+    conn.rt = rt = LPRuntime(LpId("traffic"), TABLE, conn)
+    reports = [(_key(0), seq, float(seq + 1), seq == n - 1) for seq in range(n)]
+    assert _settled(tmp_path, rt, reports) == ([(0, float(n))], [])
+    assert rt.now == INF
 
 
 class ReportedDuringTheCall(ScriptedConn):
