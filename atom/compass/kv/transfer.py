@@ -63,6 +63,15 @@ transfer alone is priced as before. On MiniMax-M3.1's CAL addendum caladd1
 14-15 GB/s each beside one other, 9 beside two and 6 beside four or more,
 where the unshared serve model priced 19.7-21 GB/s at every overlap.
 
+Under ``COMPASS_KV_SERIAL_SLOTS=1`` two more opt-in switches price a send
+worker's calls one by one (`settle_serial`; unset, nothing changes):
+``COMPASS_KV_CALL_GAP=1`` holds each non-final call's successor back by the
+worker's per-call Python gap, which grows with the stage's write tasks in
+service (`CallLaw.gap`), and ``COMPASS_KV_CALL_NIC_SHARE=1`` moves each
+call's bytes at the lower of a lone call's rate and the stage NIC's
+capacity over the calls on it (`CallLaw.call`). Their numbers are read from
+the file ``COMPASS_KV_CALL_LAW`` names (#3720 COMBO2).
+
 Nothing in this module imports the engine or a tensor library. Reaching it
 through the package around it is not the same import: `atom.compass.kv` loads
 the connector beside it, and that brings the engine's connector interface, its
@@ -442,6 +451,11 @@ class SerialServe(StageServe):
         self.long = [0] * n  # its calls after the first whose wait is over LONG_GAP_MS
         self.calls = [0] * n
         self.freed = [False] * n
+        # `settle_serial` (COMPASS_KV_CALL_GAP / COMPASS_KV_CALL_NIC_SHARE): each write's seconds of per-call gaps, the
+        # sum of the tasks in service read at its gaps, and of the calls on the NIC counted at its calls' starts.
+        self.gapped = [0.0] * n
+        self.wsum = [0] * n
+        self.nsum = [0] * n
 
     def advance(self, now: float, queue=None, before: bool = False) -> float | None:
         """Decide every call asked by `now` (before it, with `before`)."""
@@ -480,6 +494,205 @@ class SerialServe(StageServe):
     def open_asks(self) -> list:
         """The next ask of each write not yet decided."""
         return [w[0] for w in self.writes if w[1] > 0]
+
+    def call_start(self, j: int) -> float:
+        """When write `j`'s next call (asked at its next ask) starts its RDMA
+        post: after its worker's wait and, on the write's first call, the
+        gather -- known at the ask, as `advance` prices it."""
+        s, w = self.serve, self.writes[j]
+        e = w[0]
+        wait = max(0.0, self.launched(e) - e) if self.serial[j] else 0.0
+        return e + wait + (s.gather_s + s.gather_one_s / self.n if w[2] else 0.0)
+
+    def decide(self, j: int, law, nic: bool, tasks_at, on_wire) -> tuple:
+        """`settle_serial`: decide write `j`'s next call as `advance` does, its
+        wait and gather unchanged; with `nic` its bytes move at `law`'s
+        `CallLaw.call` with ``1 + on_wire(start)`` calls on the NIC, else at
+        the serve model's call price; with `tasks_at` (call gap) a call that
+        leaves bytes asks the next ``law.gap(tasks_at(end))`` after its end,
+        `tasks_at` the stage's write tasks in service then. Returns the call's
+        RDMA span ``(start, end)``."""
+        s, w = self.serve, self.writes[j]
+        e = w[0]
+        wait = max(0.0, self.launched(e) - e) if self.serial[j] else 0.0
+        first = s.gather_s + s.gather_one_s / self.n if w[2] else 0.0
+        moved = min(float(s.chunk_bytes), w[1])
+        start = e + wait + first
+        if not nic:
+            end = start + s.call_s + moved / s.call_bandwidth_bytes_per_s
+        else:
+            n = 1 + on_wire(start)
+            end = start + law.call(moved, n)
+            self.nsum[j] += n
+        w[1] -= moved
+        w[0] = end
+        if tasks_at is not None and w[1] > 0:
+            tasks = tasks_at(end)
+            g = law.gap(tasks)
+            w[0] = end + g
+            self.gapped[j] += g
+            self.wsum[j] += tasks
+        if not w[2] and wait * 1e3 > LONG_GAP_MS:
+            self.long[j] += 1
+        w[2] = False
+        self.waited[j] += wait
+        self.calls[j] += 1
+        if self.log is not None:
+            self.log.append((start, end))
+        return start, end
+
+
+#: ``COMPASS_KV_CALL_GAP=1`` (opt-in, under ``COMPASS_KV_SERIAL_SLOTS=1``; unset
+#: or 0, nothing changes; #3720 COMBO2): between two RDMA calls of one write
+#: ATOM's send worker runs Python under its process's GIL -- the next staging
+#: slot, ``gather_units``' launches, the descriptors, the pybind list
+#: conversion into ``batch_transfer_sync_write`` and the READY notice
+#: (mooncake_connector ``_execute_staged_transfer`` / ``_write_staging_slot``
+#: / ``_rdma_write``), shared with the stage's other send workers. Each call
+#: that leaves bytes asks the next `CallLaw.gap` of the stage's write tasks in
+#: service at its end after it ends (item 66: g0 + g1 x S(w), S the launch-pool
+#: law's shape on lpoolhm4's K / c1 / c2).
+CALL_GAP = "COMPASS_KV_CALL_GAP"
+#: ``COMPASS_KV_CALL_NIC_SHARE=1`` (opt-in, under ``COMPASS_KV_SERIAL_SLOTS=1``;
+#: unset or 0, nothing changes; #3720 COMBO2): each RDMA call costs `CallLaw.call`:
+#: a fixed part, then its bytes at the lower of a lone call's rate and the
+#: stage NIC's capacity over the calls on it at its start, itself included.
+#: Replaces the serve model's ``serve_call_s + bytes / serve_call_bandwidth``.
+CALL_NIC_SHARE = "COMPASS_KV_CALL_NIC_SHARE"
+#: The JSON file both switches read their law from (`CallLaw.load`).
+CALL_LAW = "COMPASS_KV_CALL_LAW"
+
+
+def call_gap_on() -> bool:
+    """`CALL_GAP` set to anything but 0."""
+    return os.environ.get(CALL_GAP, "0") not in ("", "0")
+
+
+def call_nic_share_on() -> bool:
+    """`CALL_NIC_SHARE` set to anything but 0."""
+    return os.environ.get(CALL_NIC_SHARE, "0") not in ("", "0")
+
+
+@dataclass(frozen=True, slots=True)
+class CallLaw:
+    """`CALL_GAP` / `CALL_NIC_SHARE`: a send worker's per-call law, every field
+    in seconds or bytes per second, read from the ``law`` object of the file
+    `CALL_LAW` names (`load`; all fields stated or refused).
+
+    ``gap(w) = gap_g0_s + gap_g1_s x (gap_c1_s w + gap_c2_s w^2) / gap_k_s``;
+    ``call(b, n) = call_c0_s + b x max(1 / call_solo_bytes_per_s, n /
+    call_nic_bytes_per_s)``. On MiniMax-M3.1's CAL records (#3720, items 66 and
+    COMBO2; 10 folds) the gap was 0.38 + 0.27 x S(w) ms, a lone 8 MiB call took
+    0.64 ms (0.222 ms + 20.0 GB/s) and the calls sharing a stage's NIC moved
+    26.7 GB/s together."""
+
+    gap_g0_s: float
+    gap_g1_s: float
+    gap_k_s: float
+    gap_c1_s: float
+    gap_c2_s: float
+    call_c0_s: float
+    call_solo_bytes_per_s: float
+    call_nic_bytes_per_s: float
+
+    def __post_init__(self) -> None:
+        if min(self.gap_g0_s, self.gap_g1_s, self.gap_c1_s, self.gap_c2_s, self.call_c0_s) < 0:
+            raise ValueError("a call law's seconds must not be negative")
+        if self.gap_k_s <= 0 or self.call_solo_bytes_per_s <= 0:
+            raise ValueError("a call law's gap_k_s and call_solo_bytes_per_s must be positive")
+        if self.call_nic_bytes_per_s < self.call_solo_bytes_per_s:
+            raise ValueError(
+                f"a NIC of {self.call_nic_bytes_per_s} B/s under one call's rate "
+                f"{self.call_solo_bytes_per_s} B/s: a lone call could not reach its own"
+            )
+
+    @classmethod
+    def load(cls, path: str) -> CallLaw:
+        """The law in the JSON file at `path` (its ``law`` object)."""
+        import json
+
+        with open(path) as f:
+            doc = json.load(f)
+        law = doc.get("law") if isinstance(doc, dict) else None
+        if not isinstance(law, dict):
+            raise ValueError(f"{path} holds no 'law' object")
+        names = [f.name for f in dataclasses.fields(cls)]
+        if missing := [n for n in names if not isinstance(law.get(n), (int, float))]:
+            raise ValueError(f"{path}: the call law states no {', '.join(missing)}")
+        return cls(**{n: float(law[n]) for n in names})
+
+    def gap(self, w: int) -> float:
+        """The per-call gap with `w` write tasks in service."""
+        return self.gap_g0_s + self.gap_g1_s * (self.gap_c1_s * w + self.gap_c2_s * w * w) / self.gap_k_s
+
+    def call(self, nbytes: float, n: int) -> float:
+        """One call of `nbytes` with `n` calls on the stage's NIC, itself included."""
+        return self.call_c0_s + nbytes * max(1.0 / self.call_solo_bytes_per_s, n / self.call_nic_bytes_per_s)
+
+
+class Wire:
+    """Spans ``(start, end)`` counted at an instant: those with ``start <= t <
+    end``, from two sorted lists. `forget_before(floor)` drops the spans ended
+    before `floor`, exact for any later count."""
+
+    def __init__(self) -> None:
+        self._s: list[float] = []
+        self._e: list[float] = []
+
+    def add(self, start: float, end: float) -> None:
+        bisect.insort(self._s, start)
+        bisect.insort(self._e, end)
+
+    def count(self, t: float) -> int:
+        return bisect.bisect_right(self._s, t) - bisect.bisect_right(self._e, t)
+
+    def forget_before(self, floor: float) -> None:
+        # The m spans ended before floor started before it too, so the m
+        # earliest starts are all before it: dropping both leaves every count
+        # at floor or later as it was.
+        m = bisect.bisect_left(self._e, floor)
+        del self._e[:m], self._s[:m]
+
+    def __len__(self) -> int:
+        return len(self._e)
+
+
+def settle_serial(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: bool, wire: Wire, spans: Wire, cap: int) -> None:
+    """`CALL_GAP` / `CALL_NIC_SHARE`: decide every call asked by `until`
+    (before it, with `before`) of one stage's `SerialServe` jobs, across them
+    in the order their RDMA posts start (`SerialServe.call_start`; ties by
+    job, then write), each by `SerialServe.decide`: its worker's wait as
+    `SerialServe.advance` prices it, its bytes over the NIC with the calls
+    decided on it at its start (`wire`), the next call's gap from the stage's
+    write tasks in service at its end, capped at the pool's `cap`: the writes
+    started and not decided, and the decided ones until their ends (`spans`).
+    A call is decided once, when asked: one asked later is not counted."""
+
+    def tasks(t: float) -> int:
+        live = sum(1 for job in jobs if job.a <= t for w in job.writes if w[1] > 0)
+        return min(cap, live + spans.count(t))
+
+    heap: list = []
+
+    def push(i: int, j: int) -> None:
+        job = jobs[i]
+        w = job.writes[j]
+        if w[1] > 0 and (w[0] < until if before else w[0] <= until):
+            heapq.heappush(heap, (job.call_start(j), i, j))
+
+    for i, job in enumerate(jobs):
+        if job.done is None:
+            for j in range(len(job.writes)):
+                push(i, j)
+    while heap:
+        _, i, j = heapq.heappop(heap)
+        job = jobs[i]
+        start, end = job.decide(j, law, nic, tasks if gap else None, wire.count)
+        wire.add(start, end)
+        if job.writes[j][1] <= 0:
+            spans.add(job.a, end)
+        else:
+            push(i, j)
 
 
 def settle_shared(jobs, now: float, queue: DeviceQueue, ended=()) -> None:
