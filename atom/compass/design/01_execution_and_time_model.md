@@ -2494,6 +2494,29 @@ Simulated:
   `EngineCore._poll_kv_transfer_progress` does: this connector's workers report nothing,
   so a head that passed only non-empty output never called `process_completions`.
 
+**Dynamic chunking** (`--enable-dynamic-chunking`, owner ruling on
+[#2567](https://github.com/jgong5/ATOM/issues/2567)) sizes a sole prefill's chunks from a
+latency model ATOM fits to its own device timings (`docs/dynamic_chunking_guide.md`).
+Simulated, ATOM's sweep, fits and scheduler run unchanged: each device time ATOM reads, a
+startup sweep forward's and a sampled prefill's, is the cost backend's price of the forward
+it brackets, read on `PredictedEvent`s as the forward metrics read it
+(`runner/overrides.py::_time_target`).
+
+- **Startup.** A sweep forward runs no attention, as ATOM's dummy forward returns from it,
+  and its view says so (`BatchView.skips_attention`): the step stub counts `query_square`
+  and `query_cached` zero, its terms noting the price as estimated, from no observed forward
+  without attention. Any other backend is refused, beside the `stage_share` check; the step
+  linear law's reading is #4319's. The sweep runs before the engine's window, charged to no
+  host; its forwards, a warmup and each grid size twice, count among the run summary's
+  priced steps (`priced_steps`). A TP rank other than 0 prices nothing, so its sweep reads
+  0 ms, and ATOM answers from TP rank 0 alone.
+- **Serving.** The head's TP rank 0 hands ATOM's worker each sampled prefill's price, and
+  the engine's poll installs ATOM's fit of them. A stage whose backend holds ATOM's form,
+  as a step stub does whose cached query term is twice its query square, chunks as ATOM's
+  predictor on that backend's terms (`tests/compass/test_runner_dynamic_chunking.py`).
+- **Timing noise is not modelled**, as host jitter is not (#2808): a simulated fit passes
+  ATOM's gates at its first due poll, where a real fit may be rejected, retried or given up.
+
 ---
 
 ## D6.1. KV offload to the lmcache MP server: an LP of its own
