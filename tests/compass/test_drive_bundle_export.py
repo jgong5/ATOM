@@ -12,6 +12,7 @@ the bundle alone, lacks nothing and reads as the export's configuration."""
 
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,7 @@ from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactStore, Kind
 from atom.compass.drive import bundle, identity, lacking, runfile, serve
 from atom.compass.drive import run as drive_run
+from atom.compass.run.step_grid import TABLES as TABLES_PREFIX
 
 #: The stack the export records, as `identity._stack` reads one.
 STACK = {"rocm": "7.2.4", "aiter": "183a6ce66", "rccl": "2.27.7", "torch": "2.10.0"}
@@ -40,12 +42,21 @@ TABLES = {
 }
 
 
+@pytest.fixture(autouse=True)
+def stack_and_no_switch(monkeypatch):
+    """`STACK` as this process's, and no aiter table or run switch set,
+    whatever the environment sets."""
+    monkeypatch.setattr(identity, "_stack", lambda: STACK)
+    for name in [*os.environ]:
+        if name.startswith(TABLES_PREFIX) or name in compass_run.RUN_SWITCHES:
+            monkeypatch.delenv(name)
+
+
 @pytest.fixture
 def source(tmp_path, monkeypatch):
     """The run's flags and ATOM arguments, the store's entries it does not
     read, and its datasheet: its inputs under `tmp_path`, under two aiter
     tables outside the tree and one inside it."""
-    monkeypatch.setattr(identity, "_stack", lambda: STACK)
     for name, path in TABLES.items():
         (tmp_path / path).parent.mkdir()
         (tmp_path / path).write_text(name)
@@ -222,7 +233,6 @@ def test_export_refuses_by_name_and_leaves_b_as_it_was(
 def test_a_coverage_gap_is_carried_and_printed_as_check_prints_it(
     tmp_path, monkeypatch, capsys
 ):
-    monkeypatch.setattr(identity, "_stack", lambda: STACK)
     r = deployment(tmp_path)  # its ladder's rungs but 2 have no decode vector
     served(monkeypatch, r.config)
     law, host = step_linear(tmp_path, r), host_laws(tmp_path, r)
