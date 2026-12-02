@@ -1622,9 +1622,12 @@ simulated run follows its base cell's steps, with these differences:
   `--acceptance-record` is passed: beside stated rates it refuses. ATOM's sampler then accepts
   each draft position at its stated rate whatever the draft, so a real run's text is not the
   model's output (`docs/forced_acceptance_length.md`); `client.sh` ignores EOS, so each
-  request's output length is still its trace's. Each simulated engine's summary names the input
-  `declared` with the rates, and each real record's `steps/dp<r>.acceptance.json` holds what its
-  ranks drew (`tests/compass/test_deploy_forced_acceptance.py`). No grade reads acceptance
+  request's output length is still its trace's. From `83865cfa5` (#3736) on, forced
+  acceptance also makes every request greedy (`InputOutputProcessor.preprocess_fanout`);
+  #1499's trees predate it, so a rerun's registration names its tree. Each simulated
+  engine's summary names the input `declared` with the rates, and each real record's
+  `steps/dp<r>.acceptance.json` holds what its ranks drew
+  (`tests/compass/test_deploy_forced_acceptance.py`). No grade reads acceptance
   ([Ruling on #3345](https://github.com/jgong5/ATOM/issues/3345#issuecomment-6849660042)).
   #1499's runs drafted unforced on the real side and drew, simulated, round 1's measured rates
   (`deploy.sh run --acceptance-record CELL/c<C>/real1/decode`, summary input `measured`).
@@ -1632,10 +1635,13 @@ simulated run follows its base cell's steps, with these differences:
   `http_intake` spans the bodies the cell's real rounds sent, as the TP8 cell's does.
 - **Run files.** `deploy.sh run` builds one run file per deployment, `OUT/run_file.json`, and its
   hash is registered as #975's are: the sha256 of `json.dumps(sort_keys=True)` over the run file
-  less `out_dir` and `clock_endpoint`. Under forced rates a run file names no acceptance record:
-  the rates are in each instance's command, `OUT/<name>.sh`, and in the deployment's
-  `OUT/run.json` command line. #1499's each named its concurrency's acceptance record, so each
-  concurrency had its own. Before a node's first run, a probe deployment there must serve from
+  less `out_dir` and `clock_endpoint`. Under forced rates a run file names no acceptance record
+  and holds no rates, so its hash does not pin them: rates `0.75`, `0.5` and none hash alike.
+  The registration checks them instead, against the registered rates, in each simulated
+  engine's summary (`speculative`, its `input.value`) and in each instance's command,
+  `OUT/<name>.sh`, real and simulated; the deployment's `OUT/run.json` command line holds them
+  too. #1499's each named its concurrency's acceptance record, so each concurrency had its
+  own. Before a node's first run, a probe deployment there must serve from
   both instances and hash alike; a run whose run file hashes otherwise stops its node's runs.
 - **Registered runs.** [DPA MTP1](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7235391134)
   and [TP MTP3](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7235391305) register
