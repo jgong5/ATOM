@@ -19,10 +19,13 @@ a fast serve thread has posted ``place`` before the request yields; a slow one
 ends only once the loop starts its next charge; a slow output thread ends its
 frame's job 0.3 wall seconds late.
 
-On the base the cases marked `FLIP` send at two places: a job's result timer,
-due once placed, is set in the loop turn the fast thread's post lands in, or at
-the next charge, and fires the turn after; the output thread's speed moves
-nothing, since the clock owner waits for its frame's job to end.
+Off, as on the base, the cases marked `FLIP` send at two places: a job's
+result timer, due once placed, is set in the loop turn the fast thread's post
+lands in, or at the next charge, and fires the turn after; the output thread's
+speed moves nothing, since the clock owner waits for its frame's job to end.
+Under ``COMPASS_LOOP_PLACE_ON_LOOP=1`` every case sends at one place whatever
+the threads take, the slow serve thread's place off, and the debug wall sleep
+after each submit (``COMPASS_DEBUG_SUBMIT_WALL_S``) forces the fast one off.
 """
 
 import asyncio
@@ -43,7 +46,12 @@ from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.request import RequestOutput
 from atom.utils import clock, get_open_zmq_ipc_path, make_zmq_socket, zmq_shim
 from atom.utils.clock import LPRuntime, WrappedSocket
-from atom.utils.compass_loop import CompassEventLoop, wrap_decode
+from atom.utils.compass_loop import (
+    DEBUG_SUBMIT_WALL_ENV,
+    PLACE_ON_LOOP_ENV,
+    CompassEventLoop,
+    wrap_decode,
+)
 
 with stubbed_aiter():
     from atom.model_engine.engine_core_mgr import CoreManager
@@ -149,12 +157,13 @@ def _scenario(
             if serve == "slow":
                 assert charging.wait(10)
 
+        ex = loop.executor
         await asyncio.sleep(IPC if span_hops is None else IPC - LEAD_S)
         for _ in range(hops):
             await asyncio.sleep(0)
         job = loop.run_in_executor(None, do_preprocess)
-        if serve == "fast":  # wall only: its thread has posted `place`
-            _until(lambda: _posted(loop, loop.executor.place))
+        if serve == "fast":  # wall only: its thread is done, its post landed
+            _until(lambda: not ex.done.empty() and (ex.on_loop or _posted(loop, ex.place)))
         await job
         seen.append(("send", loop.time()))
 
@@ -201,8 +210,15 @@ def _scenario(
     return seen
 
 
-def _same_whatever_the_threads(monkeypatch, label, **kw) -> None:
-    runs = {delay: _scenario(monkeypatch, *delay, **kw) for delay in DELAYS}
+def _runs(monkeypatch, on_loop: bool, delays=DELAYS, **kw) -> dict:
+    if on_loop:
+        monkeypatch.setenv(PLACE_ON_LOOP_ENV, "1")
+    else:
+        monkeypatch.delenv(PLACE_ON_LOOP_ENV, raising=False)
+    return {delay: _scenario(monkeypatch, *delay, **kw) for delay in delays}
+
+
+def _show(label: str, runs: dict) -> None:
     for (serve, out), seen in runs.items():
         names = [name for name, _ in seen]
         print(
@@ -210,7 +226,19 @@ def _same_whatever_the_threads(monkeypatch, label, **kw) -> None:
             f"{dict(seen)['send'] * 1e6:.2f} us, position {names.index('send')}: "
             f"{names}"
         )
+
+
+def _same_whatever_the_threads(monkeypatch, label, **kw) -> None:
+    runs = _runs(monkeypatch, False, **kw)
+    _show(f"off, {label}", runs)
     assert len({tuple(seen) for seen in runs.values()}) == 1
+
+
+def _on_the_loop_as_a_slow_thread_off(monkeypatch, label, **kw) -> None:
+    slow = _runs(monkeypatch, False, [("slow", "fast")], **kw)["slow", "fast"]
+    runs = _runs(monkeypatch, True, **kw)
+    _show(f"on, {label}", runs)
+    assert all(seen == slow for seen in runs.values())
 
 
 @pytest.mark.parametrize(
@@ -236,3 +264,41 @@ def test_a_request_s_send_beside_a_handler_batch_does_not_follow_thread_speed(
         span_hops=None,
         handler_hops=handler_hops,
     )
+
+
+@pytest.mark.parametrize("span_hops", range(7))
+def test_placed_on_the_loop_a_request_sends_beside_a_span_as_after_a_slow_thread(
+    monkeypatch, span_hops
+):
+    _on_the_loop_as_a_slow_thread_off(
+        monkeypatch, f"span {span_hops} turns on:", span_hops=span_hops
+    )
+
+
+@pytest.mark.parametrize("handler_hops", range(2, 8))
+def test_placed_on_the_loop_a_request_sends_beside_a_batch_as_after_a_slow_thread(
+    monkeypatch, handler_hops
+):
+    _on_the_loop_as_a_slow_thread_off(
+        monkeypatch,
+        f"final {handler_hops} turns after event:",
+        span_hops=None,
+        handler_hops=handler_hops,
+    )
+
+
+@pytest.mark.parametrize("on_loop", [False, True], ids=["off", "on"])
+def test_a_wall_sleep_after_each_submit_forces_the_fast_thread_s_place_off_only(
+    monkeypatch, on_loop
+):
+    # A thread left to its own speed ("free"), the loop sleeping 50 wall ms
+    # after the submit: its post lands before the request yields, as a fast
+    # thread's. Off, the request sends where a fast thread's would; on, where a
+    # slow thread's would off.
+    kw = {"span_hops": None, "handler_hops": 3}
+    fast, slow = _runs(monkeypatch, False, [("fast", "fast"), ("slow", "fast")], **kw).values()
+    assert fast != slow
+    monkeypatch.setenv(DEBUG_SUBMIT_WALL_ENV, "0.05")
+    runs = _runs(monkeypatch, on_loop, [("free", "fast")], **kw)
+    _show(f"{'on' if on_loop else 'off'}, submit sleep 0.05 s:", runs)
+    assert runs["free", "fast"] == (slow if on_loop else fast)

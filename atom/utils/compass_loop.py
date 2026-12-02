@@ -16,6 +16,12 @@ the station; ``Queue.get`` is a wait job passed straight through, since a
 channel event completes it and zero simulated time is right; anything else is
 refused, so a job ATOM later adds to the pool is reported, not timed as free.
 A service job's result reaches its coroutine at ``c_k``, through ``call_at``.
+Its job's thread posts the placement that sets that timer; a result due once
+placed fires the loop turn after the one the post lands in, which follows the
+wall. Under ``COMPASS_LOOP_PLACE_ON_LOOP=1`` (`PLACE_ON_LOOP_ENV`) the thread
+only wakes the loop, and a job is placed on the loop's own turns: by a charge
+on the loop thread, which waits for every open job, or once the loop is idle at
+its instant, so the turn a result fires in follows the LP clock alone.
 
 A thread serving a station job reads the clock as the job's start plus the
 service charged so far (`atom.utils.clock.current_job_time`).
@@ -236,6 +242,11 @@ class SimExecutor(ThreadPoolExecutor):
         self.done = queue.SimpleQueue()  # (k, settle) from the serving thread
         self.serial = ThreadPoolExecutor(1)  # service jobs, in submission order
         self.placing: asyncio.Future | None = None  # `placed`'s wait
+        # `PLACE_ON_LOOP_ENV`: on a `CompassEventLoop`, whose select places
+        self.on_loop = isinstance(loop, CompassEventLoop) and os.environ.get(
+            PLACE_ON_LOOP_ENV, "0"
+        ) not in ("", "0")
+        self.submit_wall_s = float(os.environ.get(DEBUG_SUBMIT_WALL_ENV) or 0)
 
     async def placed(self) -> None:
         """On the loop: until the loop is idle at the LP clock now, every service
@@ -267,6 +278,8 @@ class SimExecutor(ThreadPoolExecutor):
         k = self.station.enqueue(self.loop.time())
         out = Future()
         self.serial.submit(self._serve, k, partial(fn, *args, **kwargs), out)
+        if self.submit_wall_s:  # debug only (`DEBUG_SUBMIT_WALL_ENV`)
+            time.sleep(self.submit_wall_s)
         return out
 
     def _waited(self) -> None:
@@ -283,7 +296,10 @@ class SimExecutor(ThreadPoolExecutor):
             finally:
                 job.cur = None
         self.done.put((k, settle))
-        self.loop.call_soon_threadsafe(self.place)
+        if self.on_loop:  # a wake only: the loop places it on a turn of its own
+            self.loop._write_to_self()
+        else:
+            self.loop.call_soon_threadsafe(self.place)
 
     def place(self, wait: bool = False) -> None:
         """On the loop thread: place the jobs whose threads are done, so a placed
@@ -765,6 +781,8 @@ class CompassSelector(selectors.DefaultSelector):
                 # asked in its run, not a select's request: it ends the run as
                 # that grant would.
                 loop.finish(rt.before_inf if rt.before_inf is not None else rt.now)
+            if loop.executor.on_loop and not loop.executor.done.empty():
+                return self._place_next_turn()  # a job the run's end left open
             return super().select(timeout)
         if loop.executor.station is None:
             loop.executor.start_run()
@@ -779,6 +797,10 @@ class CompassSelector(selectors.DefaultSelector):
             # A positive timeout: nothing is ready or due, the loop is idle now.
             if not loop.handing_over() and loop.executor.idle():
                 return ready
+            if loop.executor.on_loop and not loop.executor.done.empty():
+                # Idle with a station job's thread done: placed on the next
+                # turn, as its post would be once the loop waits for it.
+                return self._place_next_turn()
             if rt.inline_pending() or station.unresolved():
                 # The LP clock stands still here: only an fd event ends the wait.
                 unread = loop.unread()
@@ -832,6 +854,14 @@ class CompassSelector(selectors.DefaultSelector):
             polled = {fd for fd, _ in waiting.poll()}
             if rt.conn.fileno() in polled and self._granted(self.end, rt.take_grant()):
                 return super().select(0)
+
+    def _place_next_turn(self) -> list:
+        """Under `PLACE_ON_LOOP_ENV`: the done station jobs are placed on the
+        next turn, first, then the wake read, as the thread's own post would
+        run (`SimExecutor._serve`); the wake is the fd event this select reports."""
+        self.loop.call_soon(self.loop.executor.place)
+        self.loop._write_to_self()
+        return super().select(0)
 
     def _granted(self, end: float, g: float) -> bool:
         """Whether grant `g` is ``+inf``, which ends the run at LP time `end`."""
@@ -1102,6 +1132,14 @@ class HttpChannel:
 
 #: ``0`` states no send floor (`CompassEventLoop.send_floor`).
 SEND_FLOOR_ENV = "COMPASS_SEND_FLOOR"
+#: ``1``: a station job is placed on the loop's own turns only, by a charge or
+#: once the loop is idle at its instant, never by its thread's post: the loop
+#: turn a post lands in follows the wall, and the timer of a result due once
+#: placed fires the turn after the one that sets it (`SimExecutor._serve`).
+PLACE_ON_LOOP_ENV = "COMPASS_LOOP_PLACE_ON_LOOP"
+#: Debug only: wall seconds the loop sleeps after it submits each service job,
+#: so the job's thread is done, its post landed, before the loop goes on.
+DEBUG_SUBMIT_WALL_ENV = "COMPASS_DEBUG_SUBMIT_WALL_S"
 #: The trigger message of the request this task serves, ``(channel, seq)``.
 _TRIGGER = contextvars.ContextVar("compass_trigger", default=None)
 
