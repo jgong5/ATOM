@@ -1075,3 +1075,92 @@ def test_a_recorded_worker_stamps_each_step_the_hub_sends_it(
     compass_run._move_line_files()
     rows = (recording / "intake.w1.stamps").read_text().splitlines()
     assert [(r.split()[2], int(r.split()[4])) for r in rows] == [("wrecv", 11)]
+
+
+# --- a worker's context never reaches another request -----------------------
+
+
+class RequestResponseCycle:
+    """Stands in for uvicorn's per-request cycle (`compass_loop.NEW_REQUEST`)."""
+
+    async def run_asgi(self):
+        return asyncio.get_running_loop().time(), LANE.get()
+
+
+async def _elsewhere():
+    return asyncio.get_running_loop().time(), LANE.get()
+
+
+def test_a_new_request_s_task_and_its_transport_s_reads_name_no_worker(run, workers):
+    """A request on worker 1, busy to 5, resumes its connection's reads and
+    starts the next request's task, as uvicorn does once a response ends: the
+    new task starts at once, on no worker, and a read handled later names
+    none; a task of the request's own still waits for its worker."""
+    import socket
+
+    _idle_traffic(run)
+    workers(2)
+    loop = CompassEventLoop()
+    a, b = socket.socketpair()
+    read = []
+
+    async def request():
+        LANE.set(1)
+        loop.lanes.free[1] = 5.0
+        loop._add_reader(a.fileno(), lambda: read.append(LANE.get()) or a.recv(9))
+        nxt = loop.create_task(RequestResponseCycle().run_asgi())
+        own = loop.create_task(_elsewhere())
+        b.send(b"x")
+        return await nxt, await own
+
+    try:
+        got = loop.run_until_complete(request())
+        loop.remove_reader(a.fileno())
+        loop.run_forever()
+    finally:
+        a.close()
+        b.close()
+        loop.close()
+    assert got == ((0.0, None), (5.0, 1))
+    assert read and set(read) == {None}
+
+
+def test_a_request_whose_task_came_from_a_busy_worker_is_still_taken_in(
+    run, monkeypatch, tmp_path, workers
+):
+    """The task serving a request inherits worker 1, busy to LP 100, from the
+    request its connection served before: the request is taken in at its
+    arrival on its own worker all the same. Before, its turn waited for worker
+    1 while the LP clock stood still for the unhandled request: the run hung
+    (c128 under the c512 kit, 2026-12-02)."""
+    _by_index(monkeypatch)
+    workers(2)
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 0.0))
+    stamps = queue.Queue()
+    traffic = _traffic(run, stamps, 1)
+    arrival, seq = stamps.get(timeout=10)
+    entered = []
+
+    async def app(scope, receive, send):
+        entered.append((LANE.get(), asyncio.get_running_loop().time()))
+
+    async def leaked():
+        LANE.set(1)
+        loop.lanes.free[1] = 100.0
+        tracestate = carriers.tracestate_with(None, arrival, seq).encode()
+        scope = {"type": "http", "headers": [(b"tracestate", tracestate)]}
+        return await HttpChannel(app, api_server._tracestate_stamp)(
+            scope, _no_body, None
+        )
+
+    loop = CompassEventLoop()
+    guard = threading.Timer(20, loop.call_soon_threadsafe, (loop.stop,))
+    guard.start()
+    try:
+        loop.run_until_complete(leaked())
+        loop.run_forever()
+    finally:
+        guard.cancel()
+        traffic.join(10)
+    loop.close()
+    assert entered == [(0, pytest.approx(arrival + 2e-3))]

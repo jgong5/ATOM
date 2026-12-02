@@ -353,6 +353,18 @@ def _resolve(future) -> None:
         future.set_result(None)
 
 
+#: The coroutine uvicorn runs a request in, one task a request
+#: (``RequestResponseCycle.run_asgi``, h11 and httptools alike).
+NEW_REQUEST = "RequestResponseCycle.run_asgi"
+
+
+def _without_lane() -> contextvars.Context:
+    """A copy of the current context naming no worker (`LANE`)."""
+    ctx = contextvars.copy_context()
+    ctx.run(LANE.set, None)
+    return ctx
+
+
 class Station:
     """A FIFO with `width` servers, over the service time its jobs are charged."""
 
@@ -980,6 +992,30 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         for callback, args in due.popleft():
             self.call_soon(callback, *args)
 
+    def create_task(self, coro, *, name=None, context=None):
+        # A server's task for a new request on a connection starts with no
+        # worker, whatever context the request before it left the transport in.
+        if (
+            self.lanes is not None
+            and context is None
+            and LANE.get() is not None
+            and getattr(coro, "__qualname__", "").endswith(NEW_REQUEST)
+        ):
+            context = _without_lane()
+        return super().create_task(coro, name=name, context=context)
+
+    def _add_reader(self, fd, callback, *args):
+        # A transport's reads run with no worker, even when the request it
+        # served last resumed them.
+        if self.lanes is None or LANE.get() is None:
+            return super()._add_reader(fd, callback, *args)
+        return _without_lane().run(super()._add_reader, fd, callback, *args)
+
+    def _add_writer(self, fd, callback, *args):
+        if self.lanes is None or LANE.get() is None:
+            return super()._add_writer(fd, callback, *args)
+        return _without_lane().run(super()._add_writer, fd, callback, *args)
+
     def call_soon(self, callback, *args, context=None):
         # A request's step waits for its worker's loop (`Lanes`): a callback
         # whose context names a worker busy past now runs once it is free.
@@ -1411,6 +1447,9 @@ class HttpChannel:
         self.cancel_s: float | None = None  # a relayed cancel's (`_cancel_s`)
 
     async def __call__(self, scope, receive, send):
+        if LANE.get() is not None:
+            # A request is no worker's until one takes it in, below.
+            LANE.set(None)
         rt = clock.installed()
         relay_in = relay_out = hangup = None
         taken = [0]  # the request's body bytes, once taken in
