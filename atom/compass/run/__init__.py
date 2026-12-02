@@ -2215,6 +2215,7 @@ def frontend(config):
         # A worker node of a multi-node group: engines only, each a member.
         return contextlib.nullcontext()
     _refuse_sync_utility_commands()
+    _take_api_servers()
     _price_images(run.get(IMAGE_PREPROCESS))
     from atom.compass.run import handoff
 
@@ -3280,6 +3281,47 @@ def _graph_pool(model_runner, machine, model):
         budget_bytes=int(config.gpu_memory_utilization * capacity),
     )
     return reserves(piecewise=capture)
+
+
+#: The run summary's section, and a frontend's hand-in's, stating its server's
+#: front-end workers under ``--api-server-count`` above one
+#: (`atom.utils.compass_loop.Lanes.summary`).
+API_SERVERS = "api_servers"
+
+
+#: The API server's entry point, whose ``args`` state its
+#: ``--api-server-count`` (`_take_api_servers`), as a frame names it.
+API_SERVER_MAIN = (
+    Path(atom.__file__).parent / "entrypoints/openai/api_server.py",
+    "main",
+)
+
+
+def api_servers(args) -> None:
+    """Take the API server's ``--api-server-count``, `args`'s: on a simulated
+    run its one process serves the public port, the hub and every front-end
+    worker in one, and its frontend LP prices each worker's loop
+    (`atom.utils.compass_loop.set_api_servers`), so ``args.api_server_count``
+    becomes 1 and no worker process starts; on a real run nothing changes."""
+    if spec() is None:
+        return
+    from atom.utils.compass_loop import set_api_servers
+
+    set_api_servers(args.api_server_count)
+    args.api_server_count = 1
+
+
+def _take_api_servers(where: tuple = API_SERVER_MAIN) -> None:
+    """`api_servers` on the ``args`` of the API server's ``main``, `where`,
+    found on this thread's stack as `_refuse_unserved` finds it: `frontend`
+    runs inside ``main``'s engine construction, before ``main`` would start
+    its front-end workers, so no edit to the API server, whose source the
+    host-law key digests, is needed. None on the stack, nothing changes."""
+    for f, _ in traceback.walk_stack(sys._getframe()):
+        if (Path(f.f_code.co_filename), f.f_code.co_name) == where:
+            if (args := f.f_locals.get("args")) is not None:
+                api_servers(args)
+            return
 
 
 def tokenizer(tok, config) -> None:
@@ -4415,6 +4457,8 @@ def _frontend_hand_in(run: dict, rt, client_run=None, stopped=None) -> None:
     sections = {} if stopped is None else {"stopped": stopped}
     if _extrapolated_intakes:
         sections[EXTRAPOLATED_INTAKES] = list(_extrapolated_intakes)
+    if (lanes := getattr(rt.loop, "lanes", None)) is not None:
+        sections[API_SERVERS] = lanes.summary()
     _hand_in(run, rt.me.name, reasons, client_run, **sections)
 
 
@@ -4648,7 +4692,24 @@ def _summary(
             "max_overshoot_pct": max(e["overshoot_pct"] for e in intakes),
             "by_frontend": dict(Counter(e["frontend"] for e in intakes)),
         }
+    if workers := api_servers_seen(hand_ins, since):
+        summary[API_SERVERS] = workers
     return summary
+
+
+def api_servers_seen(hand_ins: dict, since: dict) -> dict:
+    """Each frontend's front-end workers among `hand_ins`, under
+    ``--api-server-count`` above one: the requests each took in and the
+    seconds charged on its loop, beyond those the hand-ins `since` count."""
+    workers = {}
+    for n, h in hand_ins.items():
+        if API_SERVERS in h:
+            now, then = h[API_SERVERS], since.get(n, {}).get(API_SERVERS, {})
+            workers[n] = now | {
+                k: [a - b for a, b in zip(now[k], then.get(k, [0] * len(now[k])))]
+                for k in ("requests", "busy_s")
+            }
+    return workers
 
 
 #: Counters of an ``offload`` hand-in that are levels, not counts: reported as

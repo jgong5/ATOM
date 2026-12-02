@@ -93,6 +93,15 @@ found.
 Building the loop installs `atom.compass.run.fe_fastpaths`: anyio's memory
 streams and uvicorn's h11 body send with the same awaits and bytes, at less
 CPU per streamed message.
+
+A server started with ``--api-server-count N`` above one runs N front-end
+worker processes on the public port and a hub that owns the engine
+(``frontend_workers.py``); a simulated one serves the port from its one
+process, and its loop prices each worker's loop as a lane of its own
+(`Lanes`, `set_api_servers`): a request is taken in, tokenized, detokenized
+and streamed on the worker its connection reached, whose loop is busy for
+what that work is charged, while the other workers' loops run on. With N
+of one there is no lane and nothing here changes.
 """
 
 import array
@@ -100,6 +109,8 @@ import asyncio
 import bisect
 import collections
 import contextlib
+import contextvars
+import hashlib
 import heapq
 import itertools
 import json
@@ -144,6 +155,202 @@ GIL_PRUNE_EVERY = 4096
 
 class Refused(Exception):
     """An operation the simulation declines; ``args[0]`` is ``(source, name)``."""
+
+
+#: The front-end worker whose loop the running code is on, in a frontend that
+#: prices ``--api-server-count N`` above one (`Lanes`); None for the hub's own
+#: work, and always in a frontend of one worker. A request's task sets it once
+#: its worker has taken it in (`HttpChannel`), and every task and callback it
+#: makes inherits it.
+LANE: contextvars.ContextVar = contextvars.ContextVar("compass_lane", default=None)
+#: How a request finds its worker (`Lanes.assign`): ``conn``, the default, as
+#: the kernel spreads connections over the workers' ``SO_REUSEPORT`` sockets,
+#: each new connection hashed to one and a request reusing the client's most
+#: recently idled connection (`POOL_IDLE_ENV`), as hyper's pool does, or
+#: ``request``, each request hashed to one as if on a connection of its own.
+ASSIGN_ENV = "COMPASS_API_SERVER_ASSIGN"
+ASSIGNS = ("conn", "request")
+#: Seconds a client's idle connection stays in its pool (the router's
+#: reqwest client, ``pool_idle_timeout``, `atom/mesh/src/app_context.rs`);
+#: a request finding none younger opens a new one.
+POOL_IDLE_ENV = "COMPASS_API_SERVER_POOL_IDLE_S"
+POOL_IDLE_S = 50.0
+#: Salts the hash that puts a new connection on a worker, which a real
+#: kernel draws from its ephemeral port: one seed, one spread.
+SEED_ENV = "COMPASS_API_SERVER_SEED"
+#: ``--api-server-count`` of the server this process serves (`set_api_servers`).
+_api_servers = 1
+
+
+def set_api_servers(n: int) -> None:
+    """Price `n` front-end workers' loops in the next `CompassEventLoop`
+    built here: lanes above one, none at one."""
+    global _api_servers
+    if not (isinstance(n, int) and n >= 1):
+        raise ValueError(f"--api-server-count is {n!r}; it is a whole number from 1")
+    _api_servers = n
+
+
+def api_servers() -> int:
+    """The workers `set_api_servers` named, 1 by default."""
+    return _api_servers
+
+
+def _assign_mode() -> str:
+    mode = os.environ.get(ASSIGN_ENV) or "conn"
+    if mode not in ASSIGNS:
+        raise ValueError(f"{ASSIGN_ENV}={mode!r}; it takes one of {', '.join(ASSIGNS)}")
+    return mode
+
+
+def _pool_idle_s() -> float:
+    value = os.environ.get(POOL_IDLE_ENV) or str(POOL_IDLE_S)
+    try:
+        idle = float(value)
+    except ValueError:
+        idle = math.nan
+    if not (idle >= 0.0 and idle < math.inf):
+        raise ValueError(
+            f"{POOL_IDLE_ENV}={value!r}; it takes the seconds a pooled "
+            "connection stays idle, a finite number from 0"
+        )
+    return idle
+
+
+class Lanes:
+    """The `n` front-end workers of a server at ``--api-server-count n``, each
+    one event loop, priced inside the one frontend LP.
+
+    A real worker is a process of its own with its own loop, interpreter lock
+    and tokenizer pool; a simulated run serves every request from the hub's
+    process, so each worker's loop here is a lane: the LP time it is busy to,
+    ``free[k]``, which every charge made for a request it serves reserves
+    after (`reserve`), its own last intake end for ``idle_s``, its own new
+    connections' accept chain, and its own tokenizer station, as wide as the
+    one loop's pool, with its own lock under ``COMPASS_TOKENIZER_GIL``. A
+    callback of a request's task due while its worker is busy runs once the
+    worker is free (`CompassEventLoop.call_soon`), so a request's steps queue
+    behind the work its worker took in before them, and the workers run side
+    by side. The hub's own work, outside any request, is the LP's as before.
+
+    A request finds its worker as the kernel's ``SO_REUSEPORT`` group spreads
+    connections: a new connection goes to the worker a hash of the LP's name,
+    the seed (`SEED_ENV`) and its index picks, and a request on a kept-alive
+    connection to that connection's. Under ``conn`` (`ASSIGN_ENV`) the client
+    pools its connections as hyper does: a request takes the most recently
+    idled connection, one idle at most `POOL_IDLE_ENV`'s seconds, else opens
+    one, and a response's end idles its connection; a request the traffic LP
+    marks as sent on a new connection (``;n:1``) opens one. Under ``request``
+    each request is hashed alone.
+    """
+
+    def __init__(self, n: int, name: str) -> None:
+        if n < 2:
+            raise ValueError(f"lanes price workers above one, got {n}")
+        self.n, self.name = n, name
+        self.mode, self.idle_s = _assign_mode(), _pool_idle_s()
+        self.seed = os.environ.get(SEED_ENV) or "0"
+        self.free = [-math.inf] * n  # LP time each worker's loop is busy to
+        self.intake_end = [-math.inf] * n  # each one's last intake end
+        self.accept_end = [-math.inf] * n  # each one's last new connection in
+        self.stations: list[Station] = []  # each one's pool, from `start`
+        self.of: dict[int, int] = {}  # request seq -> its worker, while served
+        self.conn_of: dict[int, int] = {}  # request seq -> its connection
+        self.idle: list[tuple[int, float]] = []  # (connection, idle since)
+        self.worker_of_conn: list[int] = []  # connection -> its worker
+        self.requests = [0] * n  # requests each one took in
+        self.busy_s = [0.0] * n  # seconds charged on each one's loop
+
+    def start(self, width: int, gil: bool) -> None:
+        """Each worker's tokenizer station: `width` servers, as the one loop's."""
+        self.stations = [Station(width, gil=gil) for _ in range(self.n)]
+
+    def _hashed(self, *key) -> int:
+        text = ":".join(map(str, (self.seed, self.name, *key))).encode()
+        digest = hashlib.blake2b(text, digest_size=8).digest()
+        return int.from_bytes(digest, "little") % self.n
+
+    def _open(self) -> int:
+        conn = len(self.worker_of_conn)
+        self.worker_of_conn.append(self._hashed("conn", conn))
+        return conn
+
+    def assign(self, seq: int, now: float, new: bool = False) -> int:
+        """The worker request `seq`, taken in at LP time `now`, is served on:
+        see the class; `new` marks it sent on a new connection."""
+        k = self.of.get(seq)
+        if k is not None:  # its new connection was accepted already
+            return k
+        if self.mode == "request":
+            k = self._hashed("request", seq)
+        else:
+            conn = None
+            while not new and self.idle:
+                c, since = self.idle.pop()
+                if now - since <= self.idle_s:
+                    conn = c
+                    break
+                self.idle.clear()  # the rest idled earlier still
+            if conn is None:
+                conn = self._open()
+            self.conn_of[seq] = conn
+            k = self.worker_of_conn[conn]
+        self.of[seq] = k
+        self.requests[k] += 1
+        return k
+
+    def release(self, seq: int, now: float) -> None:
+        """Request `seq`'s response ended at LP time `now`: its connection idles."""
+        self.of.pop(seq, None)
+        conn = self.conn_of.pop(seq, None)
+        if conn is not None:
+            self.idle.append((conn, now))
+
+    def reserve(self, k: int, now: float, d: float) -> float:
+        """Worker `k`'s loop is busy for `d` seconds from LP time `now` or from
+        when it is next free, whichever is later; under its station's lock,
+        in the lock's first gap there. Returns when it is done."""
+        start = max(now, self.free[k])
+        station = self.stations[k] if self.stations else None
+        end = (
+            station.hold(start, d) if station is not None and station.gil else start + d
+        )
+        self.free[k] = end
+        self.busy_s[k] += d
+        return end
+
+    async def until(self, loop, k: int, end: float) -> None:
+        """Wait on `loop` until LP time `end`, which worker `k`'s reservation
+        made for this task reaches: the task resumes there, ahead of anything
+        queued on the worker behind its work."""
+        if end <= loop.time():
+            return
+        LANE.set(None)
+        try:
+            done = loop.create_future()
+            loop.call_at(end, _resolve, done)
+            await done
+        finally:
+            LANE.set(k)
+
+    def summary(self) -> dict:
+        """What the run summary states of the workers: their count, the
+        requests each took in, the seconds charged on each one's loop and,
+        under ``conn``, the connections the clients opened."""
+        out = {
+            "count": self.n,
+            "assign": self.mode,
+            "requests": list(self.requests),
+            "busy_s": list(self.busy_s),
+        }
+        if self.mode == "conn":
+            out["connections"] = len(self.worker_of_conn)
+        return out
+
+
+def _resolve(future) -> None:
+    if not future.done():
+        future.set_result(None)
 
 
 class Station:
@@ -319,8 +526,11 @@ class SimExecutor(ThreadPoolExecutor):
         self.station: Station | None = None
         self.passthrough = 0  # wait jobs in flight
         self.refusals: list[str] = []  # run-summary reasons, ``executor:<name>``
-        self.settle: dict[int, partial | None] = {}  # finished, not yet placed
-        self.done = queue.SimpleQueue()  # (k, settle) from the serving thread
+        # finished, not yet placed: (station index, job) -> its settle
+        self.settle: dict[tuple[int, int], partial | None] = {}
+        self.done = (
+            queue.SimpleQueue()
+        )  # (station index, k, settle) from the serving thread
         self.serial = ThreadPoolExecutor(1)  # service jobs, in submission order
         self.placing: asyncio.Future | None = None  # `placed`'s wait
 
@@ -337,11 +547,28 @@ class SimExecutor(ThreadPoolExecutor):
         super().shutdown(wait, cancel_futures=cancel_futures)
 
     def start_run(self) -> None:
-        """Freeze the width: the pool's, less the wait jobs resident now."""
-        self.station = Station(
-            self._max_workers - self.passthrough,
-            gil=(os.environ.get(GIL_ENV) or "0") == "1",
-        )
+        """Freeze the width: the pool's, less the wait jobs resident now; under
+        lanes each worker's pool is as wide, with a lock of its own."""
+        width = self._max_workers - self.passthrough
+        gil = (os.environ.get(GIL_ENV) or "0") == "1"
+        self.station = Station(width, gil=gil)
+        if (lanes := getattr(self.loop, "lanes", None)) is not None:
+            lanes.start(width, gil)
+
+    @property
+    def stations(self) -> list[Station]:
+        """Each station its jobs go on: the loop's, then under lanes each
+        worker's (`Lanes`); none before `start_run`."""
+        if self.station is None:
+            return []
+        lanes = getattr(self.loop, "lanes", None)
+        return [self.station, *(lanes.stations if lanes is not None else ())]
+
+    def _station_index(self) -> int:
+        """The station a job submitted now goes on: the running request's
+        worker's under lanes, else the loop's."""
+        k = LANE.get()
+        return 0 if k is None or len(self.stations) == 1 else k + 1
 
     def submit(self, fn, /, *args, **kwargs) -> Future:
         kind = "wait" if self.station is None else classify(fn)
@@ -354,61 +581,76 @@ class SimExecutor(ThreadPoolExecutor):
             cf = super().submit(fn, *args, **kwargs)
             cf.add_done_callback(lambda _: self.loop.call_soon_threadsafe(self._waited))
             return cf
-        k = self.station.enqueue(self.loop.time())
+        i = self._station_index()
+        k = self.stations[i].enqueue(self.loop.time())
         out = Future()
-        self.serial.submit(self._serve, k, partial(fn, *args, **kwargs), out)
+        self.serial.submit(self._serve, i, k, partial(fn, *args, **kwargs), out)
         return out
 
     def _waited(self) -> None:
         self.passthrough -= 1
 
-    def _serve(self, k: int, fn, out: Future) -> None:
+    def _serve(self, i: int, k: int, fn, out: Future) -> None:
         settle = None  # a job cancelled before it started is skipped, as the pool does
         if out.set_running_or_notify_cancel():
-            job.cur = (self.station, k)
+            job.cur = (self.stations[i], k)
             try:
                 settle = partial(out.set_result, fn())
             except BaseException as e:  # noqa: BLE001 - the coroutine gets it
                 settle = partial(out.set_exception, e)
             finally:
                 job.cur = None
-        self.done.put((k, settle))
+        self.done.put((i, k, settle))
         self.loop.call_soon_threadsafe(self.place)
 
     def place(self, wait: bool = False) -> None:
         """On the loop thread: place the jobs whose threads are done, so a placed
         job's timer is set before the clock moves; with `wait`, until none is
         open, warning for a job whose thread takes ``diag_s`` wall seconds."""
-        while (wait and self.station.unresolved()) or not self.done.empty():
+        while (wait and self.unresolved()) or not self.done.empty():
             try:
-                k, settle = self.done.get(timeout=self.station.diag_s if wait else None)
+                i, k, settle = self.done.get(
+                    timeout=self.station.diag_s if wait else None
+                )
             except queue.Empty:
                 logger.warning(
-                    "an event-loop charge waits for station job %d, open after "
+                    "an event-loop charge waits for station job %s, open after "
                     "%s wall seconds; still waiting",
-                    self.station.final,
+                    self.open_job(),
                     self.station.diag_s,
                 )
                 clock.installed().diagnostics += 1
-                k, settle = self.done.get()
-            self.settle[k] = settle
-            for j in self.station.finish(k):
-                done = self.settle.pop(j)
+                i, k, settle = self.done.get()
+            station = self.stations[i]
+            self.settle[i, k] = settle
+            for j in station.finish(k):
+                done = self.settle.pop((i, j))
                 if done is not None:
-                    self.loop.call_at(self.station.completion(j), done)
+                    self.loop.call_at(station.completion(j), done)
+
+    def unresolved(self) -> bool:
+        """Whether a station holds a job not yet placed."""
+        return any(station.unresolved() for station in self.stations)
+
+    def open_job(self) -> str:
+        """The first job not yet placed, by its station's index: ``<k>`` on
+        the loop's station, ``<k> of worker <w>`` on a worker's."""
+        for i, station in enumerate(self.stations):
+            if station.unresolved():
+                return f"{station.final}" + (f" of worker {i - 1}" if i else "")
+        return "none"
 
     def unplaced(self) -> bool:
         """On the loop thread: whether a service job is submitted and not yet
         placed. It reads the station without its lock, since only the loop
         thread enqueues and places. A job counts until `place` takes it, its
         thread done or not."""
-        station = self.station
-        return station is not None and station.final < len(station.jobs)
+        return any(station.final < len(station.jobs) for station in self.stations)
 
     def idle(self) -> bool:
         """The loop is idle at the LP clock now: end `placed`'s wait, if there
         is one and every service job is placed; returns whether it ended one."""
-        if self.placing is None or self.station.unresolved():
+        if self.placing is None or self.unresolved():
             return False
         placing, self.placing = self.placing, None
         if not placing.done():
@@ -421,7 +663,10 @@ def charge(d: float, gil: bool = False) -> None:
     caller is the clock owner and advances the LP clock by `d`, on an event
     loop only once every open service job is placed, so one that completes
     inside the charge is not late. `advance_to` refuses any other thread before
-    it places anything, so the loop's jobs are placed only on its own thread."""
+    it places anything, so the loop's jobs are placed only on its own thread.
+    On a loop that prices front-end workers (`Lanes`), a charge made for a
+    request, `LANE` set, reserves its worker's loop instead, and the clock
+    stays: the task's next step waits for the worker (`CompassEventLoop.call_soon`)."""
     cur = getattr(job, "cur", None)
     if cur is not None:
         cur[0].charge(cur[1], d, gil)
@@ -429,6 +674,10 @@ def charge(d: float, gil: bool = False) -> None:
     rt = clock.installed()
     if rt is not None and rt.in_run:
         loop = rt.loop if threading.current_thread() is rt.owner else None
+        lanes = getattr(loop, "lanes", None)
+        if lanes is not None and (k := LANE.get()) is not None:
+            lanes.reserve(k, rt.now, d)
+            return
         station = loop.executor.station if loop is not None else None
         if station is not None:
             if loop.executor.unplaced():
@@ -659,6 +908,10 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # that job posted.
         self.detok = threading.local()
         self.ended = None  # at the +inf grant: (last LP time, wall time() then)
+        # Each front-end worker's loop under ``--api-server-count`` above one
+        # (`set_api_servers`), else None.
+        n = api_servers()
+        self.lanes = Lanes(n, self.rt.me.name) if n > 1 else None
         super().__init__(CompassSelector(self))
         self.executor = SimExecutor(self)
         self.set_default_executor(self.executor)
@@ -726,6 +979,16 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # theirs in completion order.
         for callback, args in due.popleft():
             self.call_soon(callback, *args)
+
+    def call_soon(self, callback, *args, context=None):
+        # A request's step waits for its worker's loop (`Lanes`): a callback
+        # whose context names a worker busy past now runs once it is free.
+        lanes = self.lanes
+        if lanes is not None:
+            k = LANE.get() if context is None else context.get(LANE)
+            if k is not None and lanes.free[k] > self.time():
+                return self.call_at(lanes.free[k], callback, *args, context=context)
+        return super().call_soon(callback, *args, context=context)
 
     def call_soon_threadsafe(self, callback, *args, context=None):
         posted = getattr(self.detok, "posted", None)
@@ -884,7 +1147,6 @@ class CompassSelector(selectors.DefaultSelector):
             return super().select(timeout)
         if loop.executor.station is None:
             loop.executor.start_run()
-        station = loop.executor.station
         # `timeout` is in time() units: it expires on the LP clock.
         deadline = math.inf if timeout is None else loop.time() + max(timeout, 0)
         while True:
@@ -895,15 +1157,15 @@ class CompassSelector(selectors.DefaultSelector):
             # A positive timeout: nothing is ready or due, the loop is idle now.
             if not loop.handing_over() and loop.executor.idle():
                 return ready
-            if rt.inline_pending() or station.unresolved():
+            if rt.inline_pending() or loop.executor.unresolved():
                 # The LP clock stands still here: only an fd event ends the wait.
                 unread = loop.unread()
                 what = (
                     f"released {unread[1]} seq {unread[0]} is unread"
                     if unread
                     else (
-                        f"station job {station.final} is open"
-                        if station.unresolved()
+                        f"station job {loop.executor.open_job()} is open"
+                        if loop.executor.unresolved()
                         else "a released request is read and not handled"
                     )
                 )
@@ -1205,6 +1467,7 @@ class HttpChannel:
                     partial(self._ready, ready, arrival, jitter, service, extra)
                 )
             loop.held[ch, seq] = (arrival, wake, ready)
+            lanes, lane = loop.lanes, None
             try:
                 await wake
                 async with loop.turn((ready.result(), arrival, seq, ch)):
@@ -1214,26 +1477,49 @@ class HttpChannel:
                     cancelled = cancel_seq(body[0].get("body", b""))
                     nbytes = sum(len(m.get("body", b"")) for m in body) + extra
                     taken[0] = nbytes
+                    if lanes is not None:
+                        # Its worker takes it in: a cancel, the one serving
+                        # the request it names, as the hang-up reaches it.
+                        lane = (
+                            lanes.assign(
+                                seq, loop.time(), relay_in is None and _new_conn(scope)
+                            )
+                            if cancelled is None
+                            else lanes.of.get(cancelled, cancelled % lanes.n)
+                        )
+
+                    def spend(d: float) -> None:
+                        # On the loop, or on its worker's, behind what it took in.
+                        if lane is None:
+                            charge(d)
+                        else:
+                            lanes.reserve(lane, loop.time(), d)
+
                     if service and cancelled is None:
                         # The relay serves it on this loop, behind those ahead.
-                        charge(service)
+                        spend(service)
                     # A relayed cancel's hang-up, and the abort it sends, no
                     # sooner than the least intake declared.
                     relayed = cancelled is not None and relay_in is not None
                     if relayed and (least := self._cancel_s(rt, relay_in)):
-                        charge(least)
+                        spend(least)
                     if self.intake is not None and cancelled is None:
                         fixed, per_byte, idle = self.intake
-                        if arrival >= self.intake_end:
+                        last = (
+                            self.intake_end if lane is None else lanes.intake_end[lane]
+                        )
+                        if arrival >= last:
                             fixed = idle
                         lo, hi = self.hull or (0, math.inf)
                         if lo <= nbytes <= hi:
-                            charge(fixed + per_byte * nbytes)
+                            spend(fixed + per_byte * nbytes)
                         elif (
                             self.extrap is not None and hi < nbytes <= hi * self.extrap
                         ):
                             at, cost = loop.time(), fixed + per_byte * nbytes
-                            charge(cost)
+                            if lane is not None:
+                                at = max(at, lanes.free[lane])
+                            spend(cost)
                             self.extrapolated(
                                 rt.me.name, nbytes, (lo, hi), self.extrap, at, cost
                             )
@@ -1243,11 +1529,18 @@ class HttpChannel:
                                 f"{lo:.0f} to {hi:.0f} bytes its http_intake was "
                                 "fitted on"
                             )
-                        self.intake_end = loop.time()
+                        if lane is None:
+                            self.intake_end = loop.time()
+                        else:
+                            lanes.intake_end[lane] = max(loop.time(), lanes.free[lane])
                     with rt.lock:
                         rt.count_done_locked(ch, seq)
             finally:
                 reading.cancel()  # a request cancelled before its body was read
+            if lane is not None:
+                # The rest of it runs on its worker, once its intake there ends.
+                LANE.set(lane)
+                await lanes.until(loop, lane, lanes.free[lane])
             if cancelled is not None:
                 if (hangup := self.hangups.get(cancelled)) is not None:
                     hangup.set()
@@ -1270,6 +1563,8 @@ class HttpChannel:
         finally:
             if hangup is not None:
                 del self.hangups[seq]
+                if lane is not None:  # its connection idles in the client's pool
+                    lanes.release(seq, loop.time())
 
     def _cancel_s(self, rt, relay_in: str) -> float:
         """The seconds a cancel relayed on `relay_in` charges the loop before
@@ -1347,11 +1642,20 @@ class HttpChannel:
                 if rt.is_released(ch, seq)
             )
         fixed, per_byte, _ = self.intake or (0.0, 0.0, 0.0)
+        lanes = loop.lanes
         for _, seq, ch in released:
             arrival, service, ready, nbytes = self.accepting[ch, seq]
             if nbytes is None:
                 return
             del self.accepting[ch, seq]
+            if lanes is not None:
+                # Each worker accepts on its own socket, one at a time.
+                k = lanes.assign(seq, loop.time(), new=True)
+                end = max(arrival + service, lanes.accept_end[k])
+                lanes.accept_end[k] = end + fixed + per_byte * nbytes
+                if not ready.done():
+                    ready.set_result(lanes.accept_end[k])
+                continue
             self.accept_end = (
                 max(arrival + service, self.accept_end) + fixed + per_byte * nbytes
             )
@@ -1460,7 +1764,13 @@ def _stamping_events(send, rt, per_event=None):
             events = content_type.startswith(b"text/event-stream")
         elif events and rt.in_run:
             *sent, tail = message.get("body", b"").decode().split("\n\n")
-            if per_event:
+            lanes, k = getattr(getattr(rt, "loop", None), "lanes", None), LANE.get()
+            if lanes is not None and k is not None:
+                # Its worker writes the events once free, then stamps them.
+                n = sum(1 for e in sent if not e.endswith("data: [DONE]"))
+                d = per_event * n if per_event else 0.0
+                await lanes.until(rt.loop, k, lanes.reserve(k, rt.loop.time(), d))
+            elif per_event:
                 n = sum(1 for e in sent if not e.endswith("data: [DONE]"))
                 if n:
                     charge(per_event * n)
@@ -1509,6 +1819,10 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
         if message.get("more_body", False):
             return
         raw, service = b"".join(chunks), None
+        lanes, k = getattr(getattr(rt, "loop", None), "lanes", None), LANE.get()
+        if lanes is not None and k is not None:
+            # Its worker sends it once free.
+            await lanes.until(rt.loop, k, lanes.reserve(k, rt.loop.time(), 0.0))
         if relay is not None:
             fixed_s, per_byte_s, router_s = relay
             size = taken[0] + len(raw) + _inline_extra(raw)

@@ -61,6 +61,10 @@ taking the decode intake, a stated fidelity exception.
 D3.7 floors a running or TAR start at `N[j]`, and its roofline states the one-token output
 batch's price, which no output batch prices below.
 
+**Revised 2026-12-02 for the DeepSeek-V4.1-Flash P/D recipe's c512 point (`c512/api-servers`):**
+D1.1 serves a server at `--api-server-count N` from one process whose frontend LP prices
+each front-end worker's loop as a lane of its own; D3's API server row says so.
+
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
 system must honour. It does **not** cover the cost model, the memory model, model
@@ -344,6 +348,209 @@ evidence at all.
 
 ---
 
+## D1.1. Front-end workers (`--api-server-count N`): lanes of one frontend LP
+
+**Status:** designed and built 2026-12-02 on `c512/api-servers`, for the DeepSeek-V4.1-Flash
+P/D recipe's c512 point, whose decode server runs DEP8 at `--api-server-count 4`
+(`recipes/DeepSeek-V4.1-Flash-PD.md`, ROCm/ATOM `8ccfdb0ae`). N=1 is unchanged.
+
+### Problem
+
+At c512 about 23.4K output tokens a second stream out of decode, from 22.5 requests a
+second whose bodies carry about 145K prompt ids each. One API process does all of a
+request's front-end work on one event loop and one GIL, and past a request rate its loop
+stops reading sockets in time: ATOM's own guide measured DSV4.1-Flash DEP4 c512 falling
+from ~12K to ~5K tok/s/GPU in an hour on one process, and flat over 40 min on four
+(`docs/serving_benchmarking_guide.md`). A simulation that serves N as 1 prices one
+saturated loop where the recipe has four.
+
+What ATOM runs above one (`atom/entrypoints/openai/frontend_workers.py`, `api_server.py`
+`_start_frontend_workers`, `_frontend_worker_main`; unchanged in substance on `8ccfdb0ae`):
+
+- **The hub**, the process that built the engine, keeps the engine cores, DP routing,
+  session affinity and the engine metrics, and serves only the management endpoints, on
+  a Unix socket the workers relay to.
+- **N workers**, spawned processes, each bind the public port with `SO_REUSEPORT`
+  (`bind_shared_listener`): **the kernel, not the hub, picks the worker**, per new
+  connection, by a hash of its 4-tuple; a kept-alive connection stays on its worker.
+  Each worker reads the body, parses, templates, tokenizes (its own pool), and hands the
+  request to the hub (`RemoteCoreManager.add_request`: a pickled `ADD` on a ZMQ PUSH),
+  whose request thread (`FrontendHub._serve_requests`) routes it with
+  `CoreManager.add_request`.
+- **Fan-out:** the hub's engine output threads call each sequence's callback, which buffers
+  the output per worker (`FrontendHub._make_callback`), and the chained flush
+  (`_flush_local_and_hub`, `chain_flush` on `8ccfdb0ae`) pickles one message per worker per
+  step onto that worker's PUSH socket. The worker's receive thread
+  (`RemoteCoreManager._receive_outputs`) unpickles it, calls the callbacks and posts the
+  step to its loop, which decodes each stream's tokens (`StreamOutputCollector.get`) and
+  writes the SSE events.
+
+Before this section `--api-server-count` reached Compass only as a flag `compass record`
+passes through (`drive/measure_memory.py::FRONTEND`). A simulated server above one would
+spawn workers with no LP clock: they never enter `run.frontend`, so they serve on uvloop
+without `HttpChannel`, and the hub's request thread would send to the engine off the clock
+owner.
+
+### Options
+
+- **A. Each worker an LP**, N + 1 frontend LPs a deployment, as the processes are. The
+  kernel's `SO_REUSEPORT` choice is made on the wall (the client's ephemeral port), so the
+  router and traffic LP would have to address each worker on a port of its own, in the
+  Rust router too; worker-hub ZMQ becomes two more channel kinds, whose hub ends are
+  threads that receive and send; and each decode deployment adds N LPs to every grant
+  round. Weeks of work for couplings that add only an IPC delay.
+- **B. One frontend LP; each worker's loop a lane in it.** Chosen. The precedent is the
+  tokenizer pool, a `Station` inside the LP, and the output thread's width-1 station.
+- **C. Serve N as one.** Rejected: it prices the saturated loop the recipe avoids.
+
+### Decisions
+
+1. **LPs and clock owners.** One frontend LP per deployment, as at N=1. A simulated
+   server serves the public port from the hub's process: `run.frontend`, which runs inside
+   `api_server.main`'s engine construction, reads `main`'s `args` off the stack, as
+   `_refuse_unserved` reads that frame, and `run.api_servers` sets
+   `args.api_server_count` to 1, so no worker process starts, and tells the loop to build
+   N lanes (`compass_loop.set_api_servers`). The API server is not edited. Its event loop is the LP's one clock owner. The
+   channel table, the authority, the router LP, the traffic LP and the run file know
+   nothing of N. Every request's real work, its body, template, tokens, decodes and
+   events, runs for real in that one process, as a worker's would. A stated departure from
+   D1's "no process is removed": the workers' processes are, their loops are priced.
+2. **A lane** (`compass_loop.Lanes`) is one worker's loop: `free[k]`, the LP time its loop
+   is busy to; its last intake's end, for `idle_s`; its own accept chain of new
+   connections; and its own tokenizer `Station`, as wide as the loop's pool, with its own
+   lock under `COMPASS_TOKENIZER_GIL`. The context variable `LANE` names the worker whose
+   loop the running code is on: a request's task sets it once its worker took it in, and
+   every task and callback it makes inherits it. The hub's own work has none.
+3. **Assignment, as the kernel and the client pool do it** (`Lanes.assign`). Under
+   `COMPASS_API_SERVER_ASSIGN=conn`, the default, a new connection goes to worker
+   `blake2b(seed, LP name, connection index) mod N` (`COMPASS_API_SERVER_SEED`, default 0),
+   standing for the kernel's hash of the client's ephemeral port; a request reuses the
+   client's most recently idled connection, if idle no longer than
+   `COMPASS_API_SERVER_POOL_IDLE_S` (default 50 s, the router's reqwest
+   `pool_idle_timeout`, `atom/mesh/src/app_context.rs`; hyper's pool takes the latest
+   idle), else opens one; a request the traffic LP marks as sent on a new connection
+   (`;n:1`) opens one; a response's end idles its connection. `request` hashes each
+   request alone. The choice is made in an order the wall never decides: a kept-alive
+   request's at its turn (`HttpChannel`), a new connection's at its accept
+   (`HttpChannel._accept`). A cancel goes to the worker serving the request it names.
+   Persistence matters: with a pool, a worker given more connections stays loaded, as a
+   real one does.
+4. **Where a worker's CPU is priced.** Every charge made for a request reserves its
+   worker's loop instead of moving the LP clock (`compass_loop.charge`, `Lanes.reserve`:
+   from `max(now, free[k])`, under the lane's lock in its first gap): at its turn the
+   relay's service and `http_intake` (`idle_s` when the worker's last intake had ended);
+   on the loop, `wrap_decode` (the stream's detokenization in `StreamOutputCollector.get`),
+   `wrap_encode` and the segment search; before each SSE frame `http_stream`'s
+   `per_event_s` times its events, and before a relayed JSON response nothing, each then
+   stamped only once the worker is through (`Lanes.until`). Tokenizer pool jobs go on the
+   worker's station. The LP clock moves only by timers: the request's task resumes at its
+   reservation's end, and **any other step of a request's task due while its worker is
+   busy runs once it is free** (`CompassEventLoop.call_soon`), so a request's steps queue
+   behind the work its worker took in first, and the workers run side by side. Each lane
+   is a reservation timeline: work is placed in the order the LP charges it, which is
+   FIFO by readiness up to the instant's own order.
+5. **The engine output fan-out.** The hub's output threads take each output frame on
+   `engine->frontend:output#dpN` as before, one width-1 station job each, and post the
+   step's deliveries at its completion. Each request's task then wakes on its worker, no
+   sooner than that worker is free, and its decode and event charges queue there. The
+   fan-out's own hop, hub pickle, ZMQ to the worker and its unpickle, is not a channel: it
+   lies inside `ipc_out_s`, and the worker-to-hub hand-off inside `ipc_s`, as a record at
+   N fits them (decision 7). The hub's pickling CPU is not priced on its own (below).
+6. **N=1 is the old code.** No lane is built; every changed path takes its old branch.
+   Checked byte-for-byte: a frontend LP run of 80 requests in bursts of four, with
+   intake, `idle_s`, new-connection accepts, tokenizer jobs, on-loop decodes and
+   per-event charges, gives identical stream stamps (2,814 events) on `c7a0f64e6` and on
+   this branch, with and without `COMPASS_TOKENIZER_GIL`, and so does a saturated one of
+   160 (5,641 events, the loop 2.6 s behind its last arrival).
+7. **What `compass record` captures at N, and how `compass fit host` reads it** (`07`
+   D38). Each worker of a recorded real server records what it serves into files of its
+   own beside the hub's (`run.frontend_worker`, which `compass.run` installs as a spawned
+   worker, process `ATOM-APIServer-<k>`, imports it, and runs as the worker announces it
+   serves):
+   `tokenizer.w<k>.jsonl` and `intake.w<k>.stamps`, each one loop's; its hand-off to the
+   hub is the request's `send`, carrying the handler's response id, and each row its
+   receive thread takes in its `out`. The hub records its engine rows' `out`, its own
+   sends and the DP routes as before. `fit host` fits the terms a loop prices,
+   `tokenizer`, `http_intake` and `http_stream`, over every worker's files as loops of
+   one law (`fit.host.host_laws`), and the hops and the relay over the server's stamps
+   with its workers' merged in (`step_linear_fit._stamps`): requests, heads and sends
+   from the workers, engine rows from the hub, each counted once. So `ipc_s` is a worker's
+   send to the engine's receipt, through the hub; `ipc_out_s` stays the engine's put to
+   the hub's first row, the hop on to the worker not timed (below).
+8. **The host-law key** should gain `api_server_count` above one, so a run refuses an
+   entry fitted at another N; not built here (below).
+
+### Scenarios
+
+```text
+c=8 burst on decode, N=4: relays r0..r7 arrive at t, smallest service first
+turn r7 -> conn0 -> w2: w2 busy [t, t+s7+i7]        turn r6 -> conn1 -> w0: w0 busy [t, ...]
+turn r5 -> conn2 -> w2: w2 busy [t+s7+i7, ...]      ... each worker takes its own in turn
+N=1: one loop takes all eight in turn, as test_compass_event_loop has it
+
+a step of r5's task due at u while w2 is busy to v > u runs at v; w0's tasks at u
+r5's response ends at e: conn2 idles; a relay at e' < e + 50 s takes conn2 -> w2 again
+```
+
+### Simpler alternative
+
+Charge the lanes only at intake and per event, without deferring a request's other steps
+(`call_soon`). Smaller, but a zero-cost step such as the engine send after a tokenizer job
+would run while its worker is busy with another request's intake, which a real loop never
+does.
+
+### Low confidence
+
+- **The hub's own CPU.** Pickling each step for N workers, and its request thread, share
+  the hub's GIL with its output threads; at c512, ~200 output frames a second at well under
+  a millisecond each. Priced nowhere; at N=1 the same threads did comparable work.
+- **The hop from hub to worker** (pickle, IPC, unpickle) is not in `ipc_out_s`: the records'
+  rows are timed where the hub takes them. A fraction of a millisecond on a 4.6 ms ITL's
+  TTFT side, none on ITL.
+- **Sync code after a charge** runs at the LP time of the charge's start until its next
+  await; a send stamped there (an engine request after an on-loop encode) would leave
+  early. Event frames and relayed responses wait for their worker; engine sends follow a
+  tokenizer job's await in the paths a decode server serves.
+- **Assignment.** The hash stands for the kernel's; the pool for the router's reqwest
+  pool. aiperf's client, in front of a single server, pools as aiohttp does, also latest
+  first; the traffic LP's `;n:1` is honoured where it marks a connection.
+- **Same law per worker.** Each worker's loop is priced by the one fitted law: the workers
+  run the same code on the same host.
+- **Pairing across merged loops.** `step_linear_fit._requests` takes a body's app call as
+  the last app call before it, which on a server's merged stamps may be another worker's;
+  `admission_s` and the relay then pair fewer requests, and some wrongly, where the
+  workers' intakes interleave. Neither is fitted from a c512 decode record: admission is
+  the prefill side's hop, and the relay needs both sides on one host's clock.
+
+### Dependencies
+
+- No hashed source changes: every edit is in `COMPASS_ONLY` (`compass/`,
+  `utils/compass_loop.py`), so `atom_digest`, and with it every law's host key, is as on
+  `c7a0f64e6`. Two ATOM names are read rather than edited: `main`'s local `args`, and the
+  workers' process name `ATOM-APIServer-<k>` with `FrontendEngine.__init__` and
+  `RemoteCoreManager.announce_ready`, which `8ccfdb0ae` keeps.
+
+### Open
+
+- The host key's `api_server_count`: `host_key_of` reads it from the API server's
+  argument, exported for the engine processes that write the key; the drive side
+  (`drive/reuse.py`, `drive/lacking.py`) states it from ATOM's arguments. Until then, a
+  run at N borrows an entry fitted at any N for the same engine config.
+- A real record at N=4 has not been taken: `ipc_s`, `http_intake` and `http_stream` at N
+  come from the c512 calibration record.
+
+### Summary
+
+A server at `--api-server-count N` is one frontend LP, as before, served from one process
+in a simulated run. Its loop prices N workers' loops as lanes: each request is put on a
+worker as the kernel and the client's pool would put its connection, every charge made for
+it reserves that worker's loop, its steps wait for that worker, and the workers run side
+by side. The fan-out from the hub rides the existing output channel and hops. A record at N
+writes each worker's stamps apart, and `fit host` fits one loop law over them. N=1 is
+byte-identical.
+
+---
+
 ## D2. What "PD disaggregation on two nodes" means
 
 ### Problem
@@ -436,7 +643,7 @@ one LP:
 |---|---|---|---|
 | TP group | 1 EngineCore + N workers | **1** | Workers are slaved by a blocking RPC (`async_proc.py::AsyncIOProcManager.call_func`) and hold no clock. Rank-0 authority validated at 0.06% (D0). |
 | DP group | N EngineCores | **1** | Already `all_reduce`s every step for lockstep (`DPEngineCoreProc._sync_dp_state`) and runs `dummy_execution` on idle ranks (`DPEngineCoreProc._execute_dummy_batch`). Every rank prices its own forward; with host time the ranks share one device end, the latest over ranks, and each leaves at its own release (below). |
-| API server | 1 process: uvicorn, `CoreManager` and its threads | **1** (frontend) | Its asyncio event loop is a clock owner of its own: it tokenizes and streams while the engine runs a forward, so it overlaps the step loop in simulated time and cannot be folded into it. Offline, the owner is the loop that calls `get_output`. |
+| API server | 1 process: uvicorn, `CoreManager` and its threads | **1** (frontend) | Its asyncio event loop is a clock owner of its own: it tokenizes and streams while the engine runs a forward, so it overlaps the step loop in simulated time and cannot be folded into it. Offline, the owner is the loop that calls `get_output`. At `--api-server-count N` above one, the hub and its N front-end workers are still **1**: a simulated run serves them from one process, whose loop prices each worker's loop as a lane (D1.1). |
 | PD container (prefill or decode) | one full ATOM deployment | **2** | its frontend LP and its engine LP |
 | Traffic source | — | **1** | |
 | Atomesh router | 1 Rust process | **0** in 1P1D, or **1** under `--dp-aware` or with several P or D instances | Part of the channels that cross it: with one P and one D it has no choice to make, so it contributes only a fixed per-request forward cost, stated in those channels' lookahead (D7). Under `--dp-aware` (DP attention) it chooses among DP ranks on load that responses move, and with several P or D instances among those instances, and is then LP `router` (D7, `channels.py::prefill_decode_table`). |
