@@ -188,6 +188,25 @@ def test_an_api_server_s_early_requests_are_stamped_from_registration_to_line_tw
     assert "t_line1_ns" in b and "t_line2_ns" not in b
 
 
+def test_an_api_server_run_as_main_is_stamped_where_it_runs(
+    restored, tmp_path, monkeypatch
+):
+    """Under ``python -m`` the API server is `__main__`, which its handlers
+    call `_nonstream_response` in: that copy's binding is replaced too, and
+    no other copy is imported."""
+    import sys
+    import types
+
+    api_server = restored
+    main = types.ModuleType("__main__")
+    main.__file__ = api_server.__file__
+    main._nonstream_response = api_server._nonstream_response
+    monkeypatch.setitem(sys.modules, "__main__", main)
+    early.install_frontend(tmp_path)
+    for module in (main, api_server):
+        assert getattr(module._nonstream_response, early._STAMPED)
+
+
 def test_a_json_answer_is_not_stamped(restored, tmp_path):
     """A prefill answered after its prefill (the legacy relay) is no early
     request: its JSON answer goes as ATOM sends it, and no file is written."""

@@ -105,9 +105,12 @@ def write_sender() -> None:
 
 def install_frontend(record) -> None:
     """Stamp this API server's early requests into `FRONTEND` under the
-    directory `record` from now on, written as the server stops."""
+    directory `record` from now on, written as the server stops. The API
+    server's module is found loaded, never imported here: run as `__main__`
+    it would be imported again as another copy, whose bindings serve
+    nothing."""
     from atom.compass import run as compass_run
-    from atom.entrypoints.openai import api_server
+    from atom.compass.run.early_handoff import _api_servers
     from atom.kv_transfer.disaggregation.mooncake import early_answer
 
     expect = early_answer.EarlyAnswerListener.expect
@@ -130,11 +133,13 @@ def install_frontend(record) -> None:
 
         setattr(stamped_expect, _STAMPED, True)
         early_answer.EarlyAnswerListener.expect = stamped_expect
-    respond = api_server._nonstream_response
-    if not getattr(respond, _STAMPED, False):
-        # Called by name from the API server's handlers, so the module's
-        # binding is the one replaced.
-        api_server._nonstream_response = _stamped_response(respond)
+    # Called by name from the API server's handlers, so each loaded copy's
+    # binding is the one replaced: `__main__` under ``python -m``, or the
+    # package module where it was imported.
+    for api_server in _api_servers():
+        respond = api_server._nonstream_response
+        if not getattr(respond, _STAMPED, False):
+            api_server._nonstream_response = _stamped_response(respond)
     compass_run._line_files.append(_FrontendLines(Path(record) / FRONTEND))
     compass_run._move_at_stop()
 
