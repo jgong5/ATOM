@@ -232,6 +232,9 @@ class _Transfer:
     outstanding: int = 0  # writes taken onto the link or NIC, not complete
     latest: float = -math.inf
     report: bool = True  # whether its due is reported (False: timed only)
+    writes: int = 0  # writes taken onto the link or NIC
+    first: float = math.inf  # the first one's start
+    chunked: int = 0  # pages in the writes before the last
 
     def pages_ready(self, avail: int) -> int:
         """The destination pages among the first `avail` prompt pages: decode
@@ -728,6 +731,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             tx.queued -= 1
             model = None if last else self._bare
             tx.outstanding += 1
+            tx.writes += 1
+            tx.first = min(tx.first, start)
+            if not last:
+                tx.chunked += pages
             if self._shared:
                 wkey = next(self._order)
                 self._wkeys[wkey] = key
@@ -760,6 +767,21 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         if tx.report:
             self._due[tx.req_id] = max(tx.latest, tx.a) + tx.extra
             self._landed(key)
+            if self.is_producer and key[0] == "early":
+                end = self._ends.get(tx.req_id)
+                logger.info(
+                    "compass: early KV transfer %s, %d blocks in %d writes, %d "
+                    "before the last; write request at %r, first write from %r, "
+                    "prefill end at %r, done at %r simulated s",
+                    tx.req_id,
+                    tx.blocks,
+                    tx.writes,
+                    tx.chunked,
+                    tx.a,
+                    tx.first,
+                    None if end is None else end[0],
+                    tx.latest,
+                )
 
     def _settle_early(self, horizon: float) -> None:
         """Under a shared NIC: each write whose bytes have moved by `horizon`
