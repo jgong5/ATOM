@@ -107,7 +107,7 @@ from atom.compass.drive.identity import identity, phase
 from atom.compass.fit.publish import conditions, platform
 from atom.compass.fit.samples import MEMBER, run_fields
 from atom.compass.parity.served import served
-from atom.compass.run import _write_whole
+from atom.compass.run import API_SERVERS_ATTR, _write_whole, api_server_count_of
 from atom.compass.run.step_grid import BOUNDS, keyed, keyed_of
 from atom.utils.arg_parser import FlexibleArgumentParser
 
@@ -409,6 +409,8 @@ def atom_config(atom_args, server: bool = False):
     names = {f.name for f in dataclasses.fields(Config)}
     kwargs = engine_args._get_engine_kwargs().items()
     config = Config(engine_args.model, **{k: v for k, v in kwargs if k in names})
+    # The server's front-end workers, which the host key states above one.
+    setattr(config, API_SERVERS_ATTR, api_server_count_of(atom_args))
     if config.enable_dp_attention:
         # The engines `CoreManager` starts on this node, each its (global,
         # local) DP rank, the first the node's lowest.

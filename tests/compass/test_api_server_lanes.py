@@ -269,6 +269,7 @@ def test_the_count_is_taken_off_the_api_server_s_main_as_its_engine_is_built(
     path = tmp_path / "run.json"
     path.write_text(json.dumps({"bound_s": 1.0}))
     monkeypatch.setenv(compass_run.ENV, str(path))
+    monkeypatch.setenv(compass_run.API_SERVERS_ENV, "1")  # put back after
 
     def main():
         args = SimpleNamespace(api_server_count=4)
@@ -276,11 +277,11 @@ def test_the_count_is_taken_off_the_api_server_s_main_as_its_engine_is_built(
         return args
 
     def building():
-        compass_run._take_api_servers((Path(__file__), "main"))
+        compass_run._take_api_servers(True, (Path(__file__), "main"))
 
     assert main().api_server_count == 1 and compass_loop.api_servers() == 4
     workers(1)
-    compass_run._take_api_servers((Path(__file__), "absent"))
+    compass_run._take_api_servers(True, (Path(__file__), "absent"))
     assert compass_loop.api_servers() == 1
 
 
@@ -914,6 +915,7 @@ def test_a_recorded_worker_records_once_it_says_it_serves(recording, tok, monkey
     manager._index_bytes, hello = b"3", []
     manager._send = lambda *parts: hello.append(parts)
     manager.compass_worker = (tok, 3)
+    manager._output_socket = SimpleNamespace(recv_multipart=lambda **kw: [])
     manager.announce_ready()
     compass_run._move_line_files()
     assert len(hello) == 1
@@ -1010,3 +1012,66 @@ def test_a_worker_s_lines_left_in_its_temp_file_refuse_the_fit(tmp_path):
     samples = [SimpleNamespace(provenance={"run": "r", "config": {}}, stage=None)]
     with pytest.raises(ValueError, match=r"steps/intake.w3.stamps does not hold"):
         fit_host_cli.host_laws(samples, [tmp_path / "decode"])
+
+
+def test_a_recorded_hub_stamps_its_hand_offs_received_and_its_flushes(recording, tok):
+    """A recorded server's hub, should it start one: each message its request
+    thread takes off its socket is an ``hrecv`` sized by its bytes, each
+    flush of a step to the workers an ``hflush`` sized by its rows; a step
+    with nothing for the workers is not stamped."""
+    import zmq
+
+    from atom.entrypoints.openai.frontend_workers import FrontendHub
+    from atom.utils import make_zmq_socket
+
+    compass_run.tokenizer(tok, None)  # the server's own record, as main installs it
+    hub = FrontendHub(SimpleNamespace(max_pool_tokens=None), 2)
+    try:
+        hub._send_to_worker = lambda *parts: None  # no worker reads here
+        push = make_zmq_socket(
+            zmq.Context.instance(), hub.request_address, zmq.PUSH, bind=False
+        )
+        push.send_multipart([b"H", b"0", b"1234"])
+        assert hub._request_socket.poll(5000)
+        hub._request_socket.recv_multipart(copy=False)
+        hub._local.pending = {0: [(1, "a"), (2, "b")], 1: [(3, "c")]}
+        hub.flush()
+        hub.flush()  # nothing pending
+        push.close(linger=0)
+    finally:
+        hub.close()
+    compass_run._move_line_files()
+    rows = [
+        line.split()
+        for line in (recording / compass_run.INTAKE_RECORD).read_text().splitlines()
+    ]
+    assert [(r[2], int(r[4])) for r in rows] == [("hrecv", 6), ("hflush", 3)]
+    assert set(compass_run.HUB_KINDS) == {"hrecv", "hflush", "wrecv"}
+
+
+def test_a_recorded_worker_stamps_each_step_the_hub_sends_it(
+    recording, tok, monkeypatch
+):
+    import multiprocessing
+
+    from atom.entrypoints.openai.frontend_workers import (
+        FrontendEngine,
+        RemoteCoreManager,
+    )
+
+    monkeypatch.setattr(FrontendEngine, "__init__", FrontendEngine.__init__)
+    monkeypatch.setattr(
+        RemoteCoreManager, "announce_ready", RemoteCoreManager.announce_ready
+    )
+    monkeypatch.setattr(multiprocessing.current_process(), "name", "ATOM-APIServer-1")
+    compass_run._record_in_worker()
+    manager = RemoteCoreManager.__new__(RemoteCoreManager)
+    manager._index_bytes, manager.compass_worker = b"1", (tok, 1)
+    manager._send = lambda *parts: None
+    got = [[b"O", b"x" * 10]]
+    manager._output_socket = SimpleNamespace(recv_multipart=lambda **kw: got.pop())
+    manager.announce_ready()
+    manager._output_socket.recv_multipart(copy=False)
+    compass_run._move_line_files()
+    rows = (recording / "intake.w1.stamps").read_text().splitlines()
+    assert [(r.split()[2], int(r.split()[4])) for r in rows] == [("wrecv", 11)]

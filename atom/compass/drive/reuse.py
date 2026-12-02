@@ -212,11 +212,20 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
             )
             found.append(_verdict("calibrate", 1, why, **read))
             continue
-        cpu = compass_run.host_cpu()
-        hosts.sort(key=lambda k: (k.values["host_cpu"] != cpu, -_produced(store, k)))
-        host = runfile._member(store.read(hosts[0]), "params")
+        cpu, n = compass_run.host_cpu(), compass_run.api_server_count(config)
+        # Those fitted at this server's API server count first: one at another
+        # count is refused (`run.refuse_unfitted_host`), never borrowed.
+        held = [(k, runfile._member(store.read(k), "params")) for k in hosts]
+        held.sort(
+            key=lambda h: (
+                (h[1].get("key") or {}).get(compass_run.API_SERVER_COUNT, 1) != n,
+                h[0].values["host_cpu"] != cpu,
+                -_produced(store, h[0]),
+            )
+        )
+        (chosen, host), *_ = held
         found.append(_judged(where, step[0], host, config, machine, atom) | read)
-        found[-1]["run"] = [key.token(), hosts[0].token()]
+        found[-1]["run"] = [key.token(), chosen.token()]
     if not found:
         why = (
             f"no step linear law at its key, model {model}, this engine config and "

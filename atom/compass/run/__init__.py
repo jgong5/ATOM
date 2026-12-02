@@ -603,7 +603,14 @@ def pick_fitted(run: dict, name: str, config) -> None:
             if k != GRAPHS
         },
     }
-    run[name] = _fitted_here(run[name], keyed(config), engines[name], name)
+    listed = run[name]
+    if name == "host":
+        # Among host laws, those fitted at this run's API server count, if any;
+        # `refuse_unfitted_host` names the count of any other.
+        n = api_server_count(config)
+        at_n = [e for e in listed if (e.get("key") or {}).get(API_SERVER_COUNT, 1) == n]
+        listed = at_n or listed
+    run[name] = _fitted_here(listed, keyed(config), engines[name], name)
 
 
 def refuse_unfitted_law(run: dict, config) -> None:
@@ -2139,6 +2146,8 @@ def frontend(config):
         _record_routes(Path(os.environ[parity.ENV]))
         parity.carry_response_ids()
     run = spec()
+    # Before the engines start: they inherit the count the host key states.
+    _take_api_servers(simulated=run is not None)
     if run is None:
         if os.environ.get(parity.ENV):
             recording = {ATOM_RUNNER: parity.RUNNER, RAPIDSERVE_RUNNER: parity.RAPID}
@@ -2225,7 +2234,6 @@ def frontend(config):
         # A worker node of a multi-node group: engines only, each a member.
         return contextlib.nullcontext()
     _refuse_sync_utility_commands()
-    _take_api_servers()
     _price_images(run.get(IMAGE_PREPROCESS))
     from atom.compass.run import handoff
 
@@ -3321,15 +3329,54 @@ def api_servers(args) -> None:
     args.api_server_count = 1
 
 
-def _take_api_servers(where: tuple = API_SERVER_MAIN) -> None:
-    """`api_servers` on the ``args`` of the API server's ``main``, `where`,
-    found on this thread's stack as `_refuse_unserved` finds it: `frontend`
+#: The host key's field stating ``--api-server-count`` above one (`host_key_of`).
+API_SERVER_COUNT = "api_server_count"
+#: The count of the API server whose engines this process tree runs, as
+#: `_take_api_servers` exports it for the engine processes, which inherit it.
+API_SERVERS_ENV = "ATOM_COMPASS_API_SERVER_COUNT"
+#: The attribute a drive-side config built from ATOM's arguments states the
+#: count under (`bench.measure.atom_config`).
+API_SERVERS_ATTR = "compass_api_server_count"
+
+
+def api_server_count_of(atom_args) -> int:
+    """The ``--api-server-count`` ATOM's arguments `atom_args` state, 1 by
+    default, as the API server parses it."""
+    from atom.utils.arg_parser import FlexibleArgumentParser
+
+    parser = FlexibleArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--api-server-count", type=int, default=1)
+    return parser.parse_known_args(list(atom_args))[0].api_server_count
+
+
+def api_server_count(config=None) -> int:
+    """The ``--api-server-count`` `config` was built under: the one its
+    arguments state (`API_SERVERS_ATTR`), else the one this process tree's API
+    server exported (`API_SERVERS_ENV`), else 1."""
+    stated = getattr(config, API_SERVERS_ATTR, None)
+    if stated is not None:
+        return int(stated)
+    return int(os.environ.get(API_SERVERS_ENV) or 1)
+
+
+def _take_api_servers(simulated: bool = True, where: tuple = API_SERVER_MAIN) -> None:
+    """The ``args`` of the API server's ``main``, `where`, found on this
+    thread's stack as `_refuse_unserved` finds it: their
+    ``--api-server-count`` is exported (`API_SERVERS_ENV`) for the engine
+    processes ``main`` is about to start, whose host key states it
+    (`host_key`), and on a `simulated` run `api_servers` takes it. `frontend`
     runs inside ``main``'s engine construction, before ``main`` would start
     its front-end workers, so no edit to the API server, whose source the
     host-law key digests, is needed. None on the stack, nothing changes."""
     for f, _ in traceback.walk_stack(sys._getframe()):
         if (Path(f.f_code.co_filename), f.f_code.co_name) == where:
-            if (args := f.f_locals.get("args")) is not None:
+            if (args := f.f_locals.get("args")) is None:
+                return
+            if (n := args.api_server_count) > 1:
+                os.environ[API_SERVERS_ENV] = str(n)
+            else:
+                os.environ.pop(API_SERVERS_ENV, None)
+            if simulated:
                 api_servers(args)
             return
 
@@ -3711,7 +3758,9 @@ def _stamp_intake(out: _LineFile, worker: bool = False) -> None:
     each row of an engine output its output thread took in, and
     ``head``, an SSE response's head sent, size 0. In a front-end worker
     (`worker`) its hand-offs to the hub are its ``send`` and the rows its
-    receive thread takes in its ``out`` (`_stamp_worker`). Patches the
+    receive thread takes in its ``out`` (`_stamp_worker`), and each message
+    from the hub its ``wrecv`` (`_stamp_receives`); in a server's process
+    the hub, should it start one, stamps its own work (`_stamp_hub`). Patches the
     classes, and every loaded module's binding of ``apply_chat_template``, for
     the rest of the process."""
     import asyncio
@@ -3730,6 +3779,9 @@ def _stamp_intake(out: _LineFile, worker: bool = False) -> None:
             f"{time.monotonic_ns()} {threading.get_ident()} {kind} {start} {size} "
             f"{time.thread_time_ns()} {cpu}\n"
         )
+
+    global _intake_stamp
+    _intake_stamp = stamp
 
     def timed(call, kind: str, size=lambda got: 0):
         def timed(*args, **kwargs):
@@ -3812,6 +3864,8 @@ def _stamp_intake(out: _LineFile, worker: bool = False) -> None:
         cls.add_request = sent(cls.add_request)
     if worker:
         _stamp_worker(sent, timed)
+    else:
+        _stamp_hub()
     # Each called once per row of an output, as the queue handoff counts them
     # (`clock.PullStamps`): a streamed one's, and a finished sequence's.
     for name in ("_mark_seq_prefill_complete", "_deliver_terminal_output"):
@@ -3863,6 +3917,64 @@ def _stamp_worker(sent, timed) -> None:
         return add(self, seqs)
 
     RemoteCoreManager.add_request = sent(add_request)
+
+
+#: The intake stamp line of this process's record (`_stamp_intake`), once
+#: it records one: what `_stamp_receives` stamps with.
+_intake_stamp = None
+#: The stamps of what a hub and its front-end workers do for each other
+#: (`_stamp_hub`, `_stamp_receives`), which the frontend LP does not price yet.
+HUB_KINDS = ("hrecv", "hflush", "wrecv")
+
+
+def _stamp_receives(sock, kind: str) -> None:
+    """Stamp each message `sock` takes in as `kind`, at its receive's return,
+    on the receiving thread's clocks, size its frames' bytes."""
+    recv = sock.recv_multipart
+
+    @functools.wraps(recv)
+    def received(*args, **kwargs):
+        parts = recv(*args, **kwargs)
+        if (stamp := _intake_stamp) is not None:
+            size = sum(len(p) for p in parts)
+            stamp(kind, time.monotonic_ns(), size, time.thread_time_ns())
+        return parts
+
+    sock.recv_multipart = received
+
+
+def _stamp_hub() -> None:
+    """In a recorded server's process, stamp what its hub does for its
+    front-end workers, should ``--api-server-count`` above one start one:
+    each message its request thread takes off its socket (``hrecv``, at the
+    receive's return, size its bytes), from which that thread's CPU to the
+    request's ``send`` end is its unpickling, routing and engine send; and each
+    flush of an output thread's step to the workers (``hflush``, size the rows
+    it sends), its pickling and sends. With the workers' ``wrecv`` (the
+    step's arrival there) they time the hub's CPU and the hop from hub to
+    worker, which `fit host` does not fit yet (`HUB_KINDS`)."""
+    from atom.entrypoints.openai.frontend_workers import FrontendHub
+
+    built, flush = FrontendHub.__init__, FrontendHub.flush
+
+    @functools.wraps(built)
+    def build(self, *args, **kwargs):
+        built(self, *args, **kwargs)
+        _stamp_receives(self._request_socket, "hrecv")
+
+    @functools.wraps(flush)
+    def flushed(self):
+        pending = getattr(self._local, "pending", None)
+        rows = sum(len(v) for v in pending.values()) if pending else 0
+        if not rows or (stamp := _intake_stamp) is None:
+            return flush(self)
+        start, cpu = time.monotonic_ns(), time.thread_time_ns()
+        try:
+            return flush(self)
+        finally:
+            stamp("hflush", start, rows, cpu)
+
+    FrontendHub.__init__, FrontendHub.flush = build, flushed
 
 
 def _end_before_serving(run: dict, e: BaseException) -> None:
@@ -4029,21 +4141,28 @@ def host_cpu() -> str:
 def host_key(config) -> dict:
     """What host laws are keyed by: this host's CPU, ATOM's source less
     `COMPASS_ONLY`, the served config.json and the engine config a step grid
-    bundle is keyed by."""
+    bundle is keyed by, and above one the API server's front-end workers
+    (`api_server_count`): their hops run through the hub, and their loops
+    take each a share of the requests."""
     from atom.compass.run.step_grid import keyed
 
-    return host_key_of(config.model, keyed(config))
+    return host_key_of(config.model, keyed(config), api_server_count(config))
 
 
-def host_key_of(model: str, engine: dict) -> dict:
-    """`host_key` for the model `model` names and the engine config `engine`
-    that `keyed` gave, for a process that holds no resolved config."""
-    return {
+def host_key_of(model: str, engine: dict, api_servers: int = 1) -> dict:
+    """`host_key` for the model `model` names, the engine config `engine`
+    that `keyed` gave and the API server count `api_servers`, for a process
+    that holds no resolved config. A count of one states nothing, so keys
+    written before the count was keyed do not move."""
+    key = {
         "host_cpu": host_cpu(),
         "atom": atom_digest(),
         "model": _file_digest(model, "config.json"),
         "engine": engine,
     }
+    if api_servers > 1:
+        key[API_SERVER_COUNT] = api_servers
+    return key
 
 
 def atom_source(digest: str | None = None) -> Reading:
@@ -4868,6 +4987,7 @@ def _record_in_worker() -> None:
     def announced(self):
         if (worker := getattr(self, "compass_worker", None)) is not None:
             frontend_worker(*worker)
+            _stamp_receives(self._output_socket, "wrecv")
         return announce(self)
 
     FrontendEngine.__init__, RemoteCoreManager.announce_ready = build, announced

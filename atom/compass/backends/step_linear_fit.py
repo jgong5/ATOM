@@ -1676,7 +1676,8 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     for call, after in zip(calls, calls[1:] + [math.inf]):
         span = ev[np.searchsorted(at, call, "right") : np.searchsorted(at, after)]
         # An output taken in or a head sent is the output's or the response's.
-        skip = ("app", "recv", "wait", "out", "head")
+        # So is a hub's or a worker's own work for the other (`run.HUB_KINDS`).
+        skip = ("app", "recv", "wait", "out", "head", "hrecv", "hflush", "wrecv")
         between = [e for e in span if e[2] not in skip]
         waits = sum(e[5] - e[4] for e in span if e[2] == "wait")
         kinds = [e[2] for e in between]

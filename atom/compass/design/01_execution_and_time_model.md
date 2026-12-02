@@ -477,8 +477,26 @@ owner.
    from the workers, engine rows from the hub, each counted once. So `ipc_s` is a worker's
    send to the engine's receipt, through the hub; `ipc_out_s` stays the engine's put to
    the hub's first row, the hop on to the worker not timed (below).
-8. **The host-law key** should gain `api_server_count` above one, so a run refuses an
-   entry fitted at another N; not built here (below).
+8. **The host-law key states `api_server_count` above one** (`run.host_key_of`), so a run
+   at N refuses an entry fitted at another N and never borrows it; a count of one states
+   nothing, so no key written before moves. The API server's `main` exports its count
+   for the engines it starts (`run._take_api_servers`, `ATOM_COMPASS_API_SERVER_COUNT`),
+   whose runner writes the key on a recorded run and checks it on a simulated one; a
+   drive-side config built from ATOM's arguments states it (`bench.measure.atom_config`),
+   so `compass run --check` (`drive/lacking.py`) and law reuse (`drive/reuse.py`, which
+   takes an entry at the server's count first) check it as the run would; run.json's
+   identity reads it off the command line. Among a run file's host entries, one fitted
+   at the run's count is picked first (`run.pick_fitted`).
+9. **The hub's own CPU is stamped, not priced.** A recorded server's hub stamps each
+   message its request thread takes off its socket (`hrecv`, at the receive's return,
+   its bytes) and each flush of an output thread's step to the workers (`hflush`, its
+   rows); each worker each step's arrival (`wrecv`, its bytes). With the hub's `send`
+   (the request's routing and engine send), `out` (the engine's rows) and the workers'
+   `send`, they give the hub request thread's CPU per request (unpickle, route, send:
+   `hrecv` to `send` on that thread's CPU clock), the output thread's flush per step on
+   its rows, a worker's unpickle per step on its bytes, and the hop from hub to worker
+   (`hflush` end to `wrecv`). `fit host` leaves them out of every term it fits
+   (`run.HUB_KINDS`).
 
 ### Scenarios
 
@@ -503,10 +521,11 @@ does.
 
 - **The hub's own CPU.** Pickling each step for N workers, and its request thread, share
   the hub's GIL with its output threads; at c512, ~200 output frames a second at well under
-  a millisecond each. Priced nowhere; at N=1 the same threads did comparable work.
+  a millisecond each. Priced nowhere yet; at N=1 the same threads did comparable work. A
+  record at N stamps what prices it (decision 9).
 - **The hop from hub to worker** (pickle, IPC, unpickle) is not in `ipc_out_s`: the records'
   rows are timed where the hub takes them. A fraction of a millisecond on a 4.6 ms ITL's
-  TTFT side, none on ITL.
+  TTFT side, none on ITL. A record at N times it (decision 9).
 - **Sync code after a charge** runs at the LP time of the charge's start until its next
   await; a send stamped there (an engine request after an on-loop encode) would leave
   early. Event frames and relayed responses wait for their worker; engine sends follow a
@@ -532,12 +551,10 @@ does.
 
 ### Open
 
-- The host key's `api_server_count`: `host_key_of` reads it from the API server's
-  argument, exported for the engine processes that write the key; the drive side
-  (`drive/reuse.py`, `drive/lacking.py`) states it from ATOM's arguments. Until then, a
-  run at N borrows an entry fitted at any N for the same engine config.
 - A real record at N=4 has not been taken: `ipc_s`, `http_intake` and `http_stream` at N
-  come from the c512 calibration record.
+  come from the c512 calibration record, and the hub's CPU (decision 9) from its stamps.
+- The relay term across two nodes: P's response to D's app call needs both sides' stamps
+  on one clock; c512's P and D run on two nodes.
 
 ### Summary
 

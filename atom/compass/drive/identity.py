@@ -25,7 +25,7 @@ import torch
 from atom.compass.artifacts.keys import NO_PTL
 from atom.compass.artifacts.provenance import _run, git_tree_root, module_root
 from atom.compass.drive.gpu import GpuRefusal, smi
-from atom.compass.run import host_key_of
+from atom.compass.run import api_server_count_of, host_key_of
 from atom.compass.run.step_grid import keyed_of
 
 FORMAT_VERSION = 2
@@ -55,11 +55,13 @@ def identity(
     command calls this once its server stops."""
     engine = json.loads(Path(engine_file).read_text())
     keyed = keyed_of(engine)
+    # ATOM's arguments, after the command's own and its ``--``.
+    atom_args = argv[len(argv) - argv[::-1].index("--") :] if "--" in argv else argv
     return {
         "format_version": FORMAT_VERSION,
         "argv": list(argv),
         "source": git_tree_root("atom", module_root("atom")).as_json(),
-        "host_key": host_key_of(model, keyed),
+        "host_key": host_key_of(model, keyed, api_server_count_of(atom_args)),
         "device": _device(gpus),
         "ptl": _ptl(gpus),
         "stack": _stack(),

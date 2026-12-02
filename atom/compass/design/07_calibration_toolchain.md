@@ -648,7 +648,12 @@ a GIL wait
   one loop's, as one law; the hops and the relay over the server's stamps with its
   workers' merged in, the requests', heads' and sends' from the workers and the rows' from
   the hub, each counted once (`step_linear_fit._stamps`). `ipc_s` then runs from a
-  worker's send through the hub to the engine; `ipc_out_s` to the hub's first row.
+  worker's send through the hub to the engine; `ipc_out_s` to the hub's first row. The
+  hub also stamps each hand-off its request thread receives (`hrecv`) and each flush of
+  a step to the workers (`hflush`), and each worker each step it receives (`wrecv`):
+  what prices the hub's CPU and the hop from hub to worker later (`01` D1.1 decision 9);
+  no term reads them yet. The entry's key states the count above one
+  (`api_server_count`), so a run at another count refuses it.
 
 **Why every host-law term stays keyed by model.** The key is D41's: host CPU, ATOM
 source, model, engine config, device, stack and torch.
