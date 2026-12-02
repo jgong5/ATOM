@@ -59,7 +59,8 @@ def main(argv) -> None:
         for axis, reading in fp.cells:
             cells[axis.field] = reading
     cells.setdefault("ptl", Reading("stated", "disabled"))
-    command = f"{launch_pool.FIT_ENV}={how} scripts/compass/fit_launch_pool.py " + " ".join(argv)
+    cleaned = launch_pool.clean_on()
+    command = (f"{launch_pool.CLEAN_ENV}=1 " if cleaned else "") + f"{launch_pool.FIT_ENV}={how} scripts/compass/fit_launch_pool.py " + " ".join(argv)
     out = new.publish(
         key,
         provenance=Provenance(
@@ -71,7 +72,8 @@ def main(argv) -> None:
         conditions=Conditions.of(**cells),
         gates=entry.gate_state,
         members={pname: json.dumps(params).encode(), rname: json.dumps(report).encode()},
-        notes=f"{getattr(entry, 'notes', None) or ''} + {LAUNCH_POOL} ({how}-centred, #3720 item 55)".strip(" +"),
+        notes=f"{getattr(entry, 'notes', None) or ''} + {LAUNCH_POOL} ({how}-centred, #3720 item 55"
+        f"{'; labels less the HM-charged holds and acks, #3720 HM4' if cleaned else ''})".strip(" +"),
     )
     print("published", out.key.token(), "at", out.directory)
     print(json.dumps(term))

@@ -341,3 +341,73 @@ def test_the_fit_recovers_the_term_under_both_centrings(tmp_path):
         fit_pool.fit({"a": lab}, "trimmed")
     with pytest.raises(ValueError, match="no label"):
         fit_pool.fit({"a": {k: v[:0] for k, v in lab.items()}}, "mean")
+
+
+# ---- COMPASS_FIT_HOST_LAUNCH_POOL_CLEAN=1 (#3720 HM4) -------------------------------------------------------------
+
+
+def _clean_file(tmp_path, steps, stages, name="seg.clean.json"):
+    path = tmp_path / name
+    path.write_text(json.dumps({"steps": str(steps), "stages": stages}))
+    return path
+
+
+def _spec(steps, clean=None):
+    seg = {"name": "a", "steps": str(steps), "window": [0.0, 1e9]}
+    if clean is not None:
+        seg["clean"] = str(clean)
+    return {"segments": [seg]}
+
+
+def test_clean_unset_leaves_the_labels_and_refuses_a_clean_file(tmp_path, monkeypatch):
+    monkeypatch.delenv(fit_pool.CLEAN_ENV, raising=False)
+    steps = _record(tmp_path)
+    plain = fit_pool.labels(steps, (0.0, 1e9))
+    got = fit_pool.of_spec(_spec(steps))["a"]
+    assert set(got) == set(plain) and "cleaned" not in got
+    for key in plain:
+        assert np.array_equal(got[key], plain[key])
+    clean = _clean_file(tmp_path, steps, {"0": {"holds": [[0.0, 1e9]]}})
+    with pytest.raises(ValueError, match="unset"):
+        fit_pool.of_spec(_spec(steps, clean))
+
+
+def test_clean_takes_off_the_union_of_holds_and_acks_inside_the_own_part(tmp_path, monkeypatch):
+    monkeypatch.setenv(fit_pool.CLEAN_ENV, "1")
+    steps = _record(tmp_path)
+    plain = fit_pool.labels(steps, (0.0, 1e9))
+    rows = [json.loads(line) for line in (steps / "pp1.dp0.jsonl").read_text().splitlines()]
+    holds, acks = [], []
+    for r in rows:
+        l0, l1 = (t / 1e9 for t in r["t_launch_ns"])
+        holds.append([l1 - 0.004, l1 - 0.001])  # 3 ms, inside the launch
+        acks.append([l1 - 0.002, l1 + 0.010])  # overlaps the hold by 1 ms; 1 ms more inside the launch
+        holds.append([l0 - 0.050, l0 - 0.040])  # before the launch: nothing
+    clean = _clean_file(tmp_path, steps, {"1": {"holds": holds, "acks": acks}, "2": {"holds": [], "acks": []}})
+    got = fit_pool.of_spec(_spec(steps, clean))["a"]
+    s1 = got["stage"] == 1
+    assert np.allclose(got["cleaned"][s1], 0.004, atol=2e-9)
+    assert np.allclose(got["label"][s1], plain["label"][plain["stage"] == 1] - 0.004, atol=2e-9)
+    assert np.array_equal(got["label"][~s1], plain["label"][plain["stage"] != 1])
+    assert np.all(got["cleaned"][~s1] == 0.0)
+    term, report = fit_pool.fit({"a": got}, "mean")
+    assert report["segments"]["a"]["cleaned_mean_s"] == pytest.approx(float(np.mean(got["cleaned"])))
+
+
+def test_clean_on_needs_a_clean_file_for_this_record(tmp_path, monkeypatch):
+    monkeypatch.setenv(fit_pool.CLEAN_ENV, "1")
+    steps = _record(tmp_path)
+    with pytest.raises(ValueError, match="no clean file"):
+        fit_pool.of_spec(_spec(steps))
+    other = _clean_file(tmp_path, tmp_path / "elsewhere", {})
+    with pytest.raises(ValueError, match="cleans"):
+        fit_pool.of_spec(_spec(steps, other))
+
+
+def test_clean_with_nothing_to_take_off_fits_the_plain_term(tmp_path, monkeypatch):
+    monkeypatch.setenv(fit_pool.CLEAN_ENV, "1")
+    steps = _record(tmp_path)
+    got = fit_pool.of_spec(_spec(steps, _clean_file(tmp_path, steps, {})))["a"]
+    term, _ = fit_pool.fit({"a": got, "b": got}, "mean")
+    assert term["W_launch"]["middle"] == pytest.approx(BASE[0], abs=1e-6)
+    assert term["c1_s"] == pytest.approx(C1, abs=1e-6) and term["c2_s"] == pytest.approx(C2, abs=1e-7)

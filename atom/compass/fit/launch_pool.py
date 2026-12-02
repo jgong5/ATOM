@@ -20,7 +20,14 @@ coefficients not negative, fitted over every stage's labels pooled, each segment
 centring by weighted least squares, ``median`` by weighted least absolute deviations. On MiniMax-M3.1's CAL (cal2
 c24/c64/c120, caladd1 xf, caladd3 lb, calhi1; leave one segment out, mean-centred) the held-out launch RMSE was 31.52
 ms against the share term's 36.76 and the count term's 37.52, |bias| 6.98 against 8.47 and 9.28 ms, and the same form
-on the state read 24 frames earlier or later explained no more than the constants (RMSE 40.1 / 39.9 against 40.9)."""
+on the state read 24 frames earlier or later explained no more than the constants (RMSE 40.1 / 39.9 against 40.9).
+
+Under `CLEAN_ENV` (``COMPASS_FIT_HOST_LAUNCH_POOL_CLEAN=1``, opt-in, with the fit switch; #3720 HM4) every spec segment names a
+``clean`` file: per stage the intervals (s, on the record's step clock) a run under ``COMPASS_PP_IPC_HOLD=1`` charges itself
+inside a launch, its PP IPC event-destroy ``holds`` and its sender's ring-ack waits (``acks``, `atom.distributed.pp_ipc`'s
+``_recv_obj`` in ``send``), and each label loses the time their union covers inside ``[own start, l1]``: the rule above (leave
+out what a run charges itself) extended to the holds and acks a held run prices on every frame. A segment without one, or one
+for another record, is refused. Unset, a ``clean`` field is refused and the labels are as above."""
 
 from __future__ import annotations
 
@@ -33,6 +40,48 @@ from atom.compass.fit import launch_pd
 
 #: The fit switch: ``median`` or ``mean`` (unset: no term is fitted).
 FIT_ENV = "COMPASS_FIT_HOST_LAUNCH_POOL"
+#: Opt-in (with `FIT_ENV`): each segment's labels less its ``clean`` file's holds and acks (the module text).
+CLEAN_ENV = "COMPASS_FIT_HOST_LAUNCH_POOL_CLEAN"
+
+
+def clean_on() -> bool:
+    """`CLEAN_ENV` set to 1."""
+    import os
+
+    return os.environ.get(CLEAN_ENV, "0") == "1"
+
+
+def clean_intervals(path: Path, steps: Path) -> dict:
+    """A clean file's union of ``holds`` and ``acks`` per stage, merged and by start, as ``{stage: (starts, ends)}``; the
+    file must name `steps` as its record."""
+    body = json.loads(Path(path).read_text())
+    if Path(body.get("steps", "")).resolve() != Path(steps).resolve():
+        raise ValueError(f"{path} cleans {body.get('steps')!r}, not {str(steps)!r}")
+    out = {}
+    for stage, parts in body["stages"].items():
+        iv = sorted((float(a), float(b)) for key in ("holds", "acks") for a, b in parts.get(key, ()) if b > a)
+        starts, ends = [], []
+        for a, b in iv:
+            if starts and a <= ends[-1]:
+                ends[-1] = max(ends[-1], b)
+            else:
+                starts.append(a)
+                ends.append(b)
+        out[int(stage)] = (np.array(starts), np.array(ends))
+    return out
+
+
+def _covered(iv, a: float, b: float) -> float:
+    """Seconds of ``[a, b]`` inside the merged intervals `iv` (``(starts, ends)``)."""
+    starts, ends = iv
+    i = int(np.searchsorted(ends, a, side="right"))
+    t = 0.0
+    while i < len(starts) and starts[i] < b:
+        t += max(0.0, min(b, ends[i]) - max(a, starts[i]))
+        i += 1
+    return t
+
+
 #: ATOM's default send pool (`atom.kv_transfer.disaggregation.types.DEFAULT_SHARDED_STAGING_WORKERS`), the cap of
 #: a record whose producer states no ``num_worker_threads``.
 CAP = 16
@@ -66,8 +115,10 @@ def _in_service(a: np.ndarray, b: np.ndarray, t: float) -> int:
     return int(np.sum(b[lo:j] > t))
 
 
-def labels(steps: Path, window: tuple[float, float], cut=(), cap: int = CAP) -> dict:
-    """The labels of one segment: ``stage``, ``kind`` (0 middle, 1 prefill), ``label`` (s) and ``tasks`` arrays."""
+def labels(steps: Path, window: tuple[float, float], cut=(), cap: int = CAP, clean=None) -> dict:
+    """The labels of one segment: ``stage``, ``kind`` (0 middle, 1 prefill), ``label`` (s) and ``tasks`` arrays; with
+    `clean` (`clean_intervals`), each label less its stage's intervals inside ``[own start, l1]`` and a ``cleaned``
+    array of the seconds taken off."""
     slots, uses = _event_constants()
     period = slots * uses
     files = launch_pd.stage_files(steps)
@@ -75,6 +126,8 @@ def labels(steps: Path, window: tuple[float, float], cut=(), cap: int = CAP) -> 
     ends = [{s["step"]: s["t_launch_ns"][1] / 1e9 for s in L if not s.get("is_dummy_run")} for L in lines]
     a0, b0 = window
     out = {"stage": [], "kind": [], "label": [], "tasks": []}
+    if clean is not None:
+        out["cleaned"] = []
     for k, L in enumerate(lines):
         stalled = set()
         for i, s in enumerate(L):
@@ -108,6 +161,11 @@ def labels(steps: Path, window: tuple[float, float], cut=(), cap: int = CAP) -> 
         for (n_ord, y, own, ring, kind) in cand:
             if ring or (n_ord % period) in frames:
                 continue
+            if clean is not None:
+                l1 = own + y
+                off = _covered(clean[k], own, l1) if k in clean else 0.0
+                out["cleaned"].append(off)
+                y -= off
             out["stage"].append(k)
             out["kind"].append(kind)
             out["label"].append(y)
@@ -148,6 +206,7 @@ def fit(segments: dict, how: str, cap: int = CAP) -> tuple[dict, dict]:
             "bias_s": float(np.mean(e)),
             "rmse_s": float(np.sqrt(np.mean(e * e))),
             "tasks_mean": float(np.mean(seg["tasks"])),
+            **({"cleaned_mean_s": float(np.mean(seg["cleaned"]))} if "cleaned" in seg else {}),
         }
     return {**term, "centring": how}, report
 
@@ -164,5 +223,12 @@ def of_spec(spec: dict) -> dict:
             window = launch_pd.raw_window(Path(win["raw"]))
         else:
             window = launch_pd.aligned_window(Path(win["export"]), Path(seg["steps"]), int(win["first_step"]))
-        out[seg["name"]] = labels(Path(seg["steps"]), window, set(seg.get("cut", ())), cap)
+        clean = None
+        if clean_on():
+            if "clean" not in seg:
+                raise ValueError(f"{CLEAN_ENV}=1: segment {seg['name']} names no clean file")
+            clean = clean_intervals(Path(seg["clean"]), Path(seg["steps"]))
+        elif "clean" in seg:
+            raise ValueError(f"segment {seg['name']} names a clean file and {CLEAN_ENV} is unset")
+        out[seg["name"]] = labels(Path(seg["steps"]), window, set(seg.get("cut", ())), cap, clean)
     return out
