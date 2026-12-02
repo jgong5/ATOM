@@ -9233,6 +9233,18 @@
    "why": "a recorded engine's offload load-wait hold (ATOM's OffloadLoadWait._wait_for_loads), stamped at its start and end",
    "mechanism": "K9",
    "mechanism_why": "installed only on a real recording (compass run.engine's real branch); a simulated engine on the Store runs atom.compass.kv.load_wait.ClockedLoadWait, whose hold is an idle point on the LP clock"
+  },
+  {
+   "id": "atom/compass/parity/early.py::install_sender.stamped::send(self, transfer_id)::p2p#0",
+   "file": "atom/compass/parity/early.py",
+   "symbol": "install_sender.stamped",
+   "call": "send",
+   "expr": "send(self, transfer_id)",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "a recorded prefill engine core's P/D early answer to its API server (ATOM's EarlyAnswerSender.send, a ZMQ PUSH over IPC), stamped at its entry and exit",
+   "mechanism": "K9",
+   "mechanism_why": "installed only on a real recording (compass run.engine's real branch); a simulated prefill answers on its output channel (atom.compass.kv.connector.EARLY_ANSWER), received by atom.compass.run.early_handoff.ClockedEarlyAnswers"
   }
  ],
  "anchors": [

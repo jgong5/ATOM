@@ -2417,8 +2417,9 @@ def engine(config):
     A real run recording its steps (`parity.ENV`) outside a pipeline stamps the
     engine's input pulls and output puts into ``dp<rank>.pulls.jsonl`` beside
     the record, its IO-thread queue handoffs into ``dp<rank>.handoff.jsonl``
-    (`clock.stamp_pulls`), and its offload load-wait holds into
-    ``dp<rank>.holds.jsonl`` (`parity.holds`).
+    (`clock.stamp_pulls`), its offload load-wait holds into
+    ``dp<rank>.holds.jsonl`` (`parity.holds`), and a prefill's P/D early
+    answers into ``dp<rank>.early.jsonl`` (`parity.early`).
     """
     global _member
     run = spec()
@@ -2434,9 +2435,10 @@ def engine(config):
             pulls = record / f"dp{rank}.pulls.jsonl"
             handoff = record / f"dp{rank}.handoff.jsonl"
             clock.stamp_pulls(pulls, handoff, time.monotonic_ns)
-            from atom.compass.parity import holds
+            from atom.compass.parity import early, holds
 
             holds.install(record / f"dp{rank}{holds.SUFFIX}")
+            early.install_sender(record / f"dp{rank}{early.SENDER_SUFFIX}")
         return contextlib.nullcontext()
     from atom.compass.run import metrics
     from atom.compass.runner import shm_collectives
@@ -3536,7 +3538,9 @@ def _record_host(tok, record: Path, worker: int | None = None) -> None:
     with what its stored-prefix search compared, into `TOKENIZER_RECORD`, after
     a first line naming `tok`'s ``backend`` and the ``fingerprint`` of its
     ``tokenizer.json``; and stamp each HTTP request's intake into
-    `INTAKE_RECORD` (`_stamp_intake`)."""
+    `INTAKE_RECORD` (`_stamp_intake`). The server's process, not a front-end
+    worker's, also stamps each P/D early handoff it answers
+    (`parity.early.install_frontend`)."""
     from tokenizers import Tokenizer
 
     from atom.model_engine.segment_tokenizer import SegmentTokenizer
@@ -3576,6 +3580,10 @@ def _record_host(tok, record: Path, worker: int | None = None) -> None:
         ),
     )
     _stamp_intake(_LineFile(record / named(INTAKE_RECORD)), worker is not None)
+    if worker is None:
+        from atom.compass.parity import early
+
+        early.install_frontend(record)
 
 
 def _record_routes(record: Path) -> None:
@@ -4600,10 +4608,14 @@ def engine_loop(engine_core):
 
 def _write_holds() -> None:
     """A recorded engine leaves its loop or stops: write its load-wait holds
-    (`parity.holds`), as `clock.write_stamps` writes its pull stamps."""
-    from atom.compass.parity import holds
+    (`parity.holds`) and its early answers (`parity.early`), as
+    `clock.write_stamps` writes its pull stamps."""
+    from atom.compass.parity import early, holds
 
-    holds.write()
+    try:
+        holds.write()
+    finally:
+        early.write_sender()
 
 
 def _stop_recording(engine_core, previous, signum, frame) -> None:
