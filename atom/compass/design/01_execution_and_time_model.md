@@ -420,7 +420,14 @@ owner.
    connections; and its own tokenizer `Station`, as wide as the loop's pool, with its own
    lock under `COMPASS_TOKENIZER_GIL`. The context variable `LANE` names the worker whose
    loop the running code is on: a request's task sets it once its worker took it in, and
-   every task and callback it makes inherits it. The hub's own work has none.
+   every task and callback it makes inherits it. The hub's own work has none, and neither
+   does a new request: uvicorn starts the next request's task, and resumes its
+   connection's reads, from inside the task of the request before, so the loop starts
+   that task (`RequestResponseCycle.run_asgi`) and registers a transport's reader and
+   writer with no worker, and `HttpChannel` clears one a request arrives with. A request
+   inheriting its predecessor's worker would wait for that worker's loop before its
+   intake, while the LP clock stands still for the request itself: the run hangs, as the
+   first c512-kit run at c128 did.
 3. **Assignment, as the kernel and the client pool do it** (`Lanes.assign`). Under
    `COMPASS_API_SERVER_ASSIGN=conn`, the default, a new connection goes to worker
    `blake2b(seed, LP name, connection index) mod N` (`COMPASS_API_SERVER_SEED`, default 0),
