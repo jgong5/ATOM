@@ -691,7 +691,8 @@ def prefill_decode_table(
     Under `early_handoff` (ATOM #3773 + #3976, `atom.compass.kv.connector`),
     each prefill engine rank tells every decode engine rank the pages its
     forwards completed and each request's end, on ``kv_ready`` per rank pair,
-    ``kv_ready#dp<decode rank>.dp<prefill rank>``, at `kv_write_req_s`, and
+    ``kv_ready#dp<prefill rank>.dp<decode rank>`` (the sender's rank first,
+    as on every channel between engine LPs), at `kv_write_req_s`, and
     with LP ``router`` each prefill frontend sends an answer's line 2 on
     ``done``, at `router_in_s`, which provokes nothing there. A decode lead
     rests on prefill relaying only finished requests, which early handoff
@@ -792,6 +793,8 @@ def prefill_decode_table(
         )
     pairs = [f"#dp{d}.dp{p}" for d in range(dp_d) for p in range(dp_p)]
     pairs = [""] if pairs == ["#dp0.dp0"] else pairs
+    ready = [f"#dp{p}.dp{d}" for p in range(dp_p) for d in range(dp_d)]
+    ready = [""] if ready == ["#dp0.dp0"] else ready
     table = _table(
         lps,
         [*hops]
@@ -817,7 +820,7 @@ def prefill_decode_table(
             )
             for d in ds
             for p in ps
-            for pair in (pairs if early_handoff else ())
+            for pair in (ready if early_handoff else ())
         ]
         + rows,
     )

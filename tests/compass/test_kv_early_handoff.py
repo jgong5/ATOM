@@ -162,6 +162,27 @@ def pd(geometry, monkeypatch):
     return make_pd(geometry, monkeypatch)
 
 
+def free_ports(n: int) -> int:
+    """The first of `n` consecutive ports free on this host now."""
+    import random
+    import socket
+
+    for base in random.sample(range(20000, 30000, n), 200):
+        held = []
+        try:
+            for port in range(base, base + n):
+                sock = socket.socket()
+                held.append(sock)
+                sock.bind(("127.0.0.1", port))
+            return base
+        except OSError:
+            continue
+        finally:
+            for sock in held:
+                sock.close()
+    raise RuntimeError(f"no {n} consecutive free ports")
+
+
 def early_request(tid):
     """A prefill request the router asked to hand off early, as P's API
     server sends it to its engine (`_early_handoff_params`)."""
@@ -466,7 +487,7 @@ def test_the_table_declares_the_publications_and_line_two_only_when_asked():
     names = lambda t: {c.name for lp in t.registry.ids() for c in t.channels_from(lp)}
     added = names(on) - names(off)
     assert added == {
-        *(f"{READY}#dp{d}.dp{p}" for d in range(2) for p in range(2)),
+        *(f"{READY}#dp{p}.dp{d}" for p in range(2) for d in range(2)),
         "frontend-P->router:done",
     }
     assert on.lookahead(f"{READY}#dp1.dp0") == L
@@ -494,3 +515,56 @@ def test_the_run_file_builder_follows_the_prefill_side_switch(monkeypatch):
     assert run.pd_early_handoff({}) is False
     with pytest.raises(TypeError):
         run.pd_early_handoff({run.PD_EARLY_HANDOFF: "yes"})
+
+
+def test_each_rank_owns_its_publications_in_a_dp_group(geometry, monkeypatch):
+    """Above DP width one every ``kv_ready`` channel names its prefill rank
+    first, as every channel between engine LPs names its sender's: each DP
+    group's member owns its own (`run._members`), and each rank's connector
+    opens one per rank of the other side."""
+    from atom.compass import run as compass_run
+
+    table = prefill_decode_table(
+        admission_s=1e-3,
+        ipc_s=L,
+        stream_s=L,
+        router_s=2e-3,
+        kv_write_req_s=L,
+        dp=(2, 3),
+        early_handoff=True,
+    )
+    members = compass_run._members(table, (2, 3))
+    assert f"{READY}#dp1.dp2" in members[LpId("engine-P")]["dp1"]
+    assert f"{READY}#dp1.dp2" in members[LpId("engine-D")]["dp2"]
+    model = model_for(geometry, PEAKS[0])
+    address = f"tcp://127.0.0.1:{free_ports(12)}"  # 6 write requests, 6 kv_ready
+    built = {}
+    for side, lp, rank, width in (
+        ("kv_producer", "engine-P", 1, 2),
+        ("kv_consumer", "engine-D", 2, 3),
+    ):
+        rt = runtime(lp, table)
+        monkeypatch.setattr(clock, "_installed", rt)
+        monkeypatch.setattr(connector_module, "early_declared", lambda: True)
+        built[side] = KVConnectorFactory.create_connector(
+            atom_config_double(
+                kv_transfer_config={
+                    "kv_connector": "compass",
+                    "kv_role": side,
+                    TRANSFER_KEY: model,
+                    WRITE_REQ_KEY: address,
+                },
+                kv_cache_block_size=PAGE,
+                parallel_config=SimpleNamespace(
+                    data_parallel_rank=rank, data_parallel_size=width
+                ),
+            ),
+            role="scheduler",
+        )
+    monkeypatch.setattr(clock, "_installed", None)
+    assert sorted(built["kv_producer"]._ready_socks) == [
+        ("engine-D", d) for d in range(3)
+    ]
+    assert sorted(built["kv_consumer"]._ready_socks) == [
+        ("engine-P", p) for p in range(2)
+    ]

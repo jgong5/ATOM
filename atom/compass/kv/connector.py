@@ -487,7 +487,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             ends = table.channel(channel).source, table.channel(channel).target
             if me not in ends:
                 continue
-            d, _, p = channel.partition("#")[2].replace("dp", "").partition(".")
+            # The sender's rank first: prefill's, then decode's.
+            p, _, d = channel.partition("#")[2].replace("dp", "").partition(".")
             mine, other = (p, d) if self.is_producer else (d, p)
             if mine and int(mine) != self._dp_rank:
                 continue

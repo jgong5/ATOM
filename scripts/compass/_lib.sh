@@ -562,7 +562,7 @@ compass_sim_router_refusal() {
             echo "the router's arguments carry ${word%%=*}, a wall-clock bound the script sets for a simulated router"
             return ;;
         --atom-pd-concurrent)
-            echo "the router's arguments carry --atom-pd-concurrent (#3874), which sends decode its request before prefill answers, on no simulated channel; a simulated router dispatches serially"
+            echo "the router's arguments carry --atom-pd-concurrent, which sends decode its request before prefill answers (#3874), on no simulated channel; a simulated router dispatches serially"
             return ;;
         --prepare-workers | --prepare-queue-capacity | --prepare-max-tokenize-bytes)
             if [[ -n ${COMPASS_SIM_ROUTER_LOG:-} ]]; then
