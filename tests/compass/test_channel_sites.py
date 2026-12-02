@@ -140,8 +140,10 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
     # and the lmcache_mp shell names each channel it stamps. A Mooncake Store
     # query or renewal leaves through the Store shell's sends in place of
     # AsyncStoreLookup's workers, and the shell names each channel it stamps.
+    # LP fabric's client posts and takes on the channels it names itself.
     own_files = (
         "atom/compass/kv/connector.py",
+        "atom/compass/kv/fabric.py",
         "atom/compass/kv/lmcache_mp.py",
         "atom/compass/kv/lmcache_server.py",
         "atom/compass/kv/mooncake_store.py",

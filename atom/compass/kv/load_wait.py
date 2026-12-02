@@ -18,7 +18,7 @@ ATOM's step hook (`atom.kv_transfer.offload.load_wait.OffloadLoadWait`,
   ring, so the `schedule()` that follows admits a load that already landed.
 
 On the real clock that hook waits on a `threading.Event` against
-`time.monotonic` deadlines, and its bound is a forward's wall time, which on a
+wall-clock deadlines, and its bound is a forward's wall time, which on a
 simulated run includes the forward's park for its grant: a wait there cannot
 advance the clock a simulated load lands on, so ATOM's hook skips the hold
 under a clock (`clock.installed()`), and no doorbell rang there at all.
