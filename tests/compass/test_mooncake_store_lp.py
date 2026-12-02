@@ -376,6 +376,24 @@ def test_the_master_s_flags_read_as_mooncake_reads_them():
     assert defaults.eviction_high_watermark_ratio == 0.9
 
 
+def test_the_p_d_recipe_s_master_flags_are_accepted_with_a_stated_width():
+    """recipes/DeepSeek-V4.1-Flash-PD.md's master binds an RPC address and states
+    no handler width: the address changes nothing a requester is told, and the
+    width the master then takes from its host is still refused unless stated."""
+    recipe = [
+        "--rpc_address=10.0.0.1",
+        "--rpc_port=31470",
+        "--enable_http_metadata_server=true",
+        "--http_metadata_server_host=10.0.0.1",
+        "--http_metadata_server_port=31471",
+        "--metrics_port=31472",
+    ]
+    with pytest.raises(MooncakeStoreRefusal, match="no positive --rpc_thread_num"):
+        store.check_entry(_entry(master=recipe))
+    flags = store.check_entry(_entry(master=[*recipe, "--rpc_thread_num=16"]))
+    assert (flags.rpc_thread_num, flags.default_kv_lease_ttl) == (16, 10.0)
+
+
 @pytest.mark.parametrize(
     "changed, refusal",
     [

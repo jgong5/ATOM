@@ -112,6 +112,8 @@ MATCHED = (
 #: can fail below the summed capacity and start an eviction round below the
 #: mark.
 ACCEPTED = (
+    # The RPC address, which the DeepSeek-V4.1-Flash P/D recipe's master binds.
+    "--rpc_address",
     "--rpc_port",
     "--enable_http_metadata_server",
     "--http_metadata_server_host",
