@@ -2177,8 +2177,8 @@ undecided**.
 | K4 | Channel send | timestamped send, logged on the clock owner | PD direct sends, PP sends, output sends through the relay queue |
 | K5 | Channel receive | counted at the wait point, then TSO delivery | the engine input thread, the frontend output thread, the PD handler threads, the PP receives and zero-bound drains, the PP `flush_pp_send` |
 | K6 | Wait inside one LP | LP aggregation: never reported to the CA | TP worker RPC and barriers, frontend coroutines awaiting their own process's data, control commands' calls to workers, the DP group's reductions (the `PrefillDelayer` all_reduce, and the device-end `all_reduce(MAX)` and step-target `all_gather` in the predicted forward) |
-| K7 | Virtual timer | the timer runs on the LP clock | idle KV drain, metrics push and refresh, Anthropic ping, keep-alive, the silence warning |
-| K8 | Real bound | the CA cannot reach it, or it stays real on purpose: configuration | the Rust router's bounds and health check, process-death detection, the control-command reply deadline |
+| K7 | Virtual timer | the timer runs on the LP clock | idle KV drain, metrics push and refresh, Anthropic ping, the silence warning |
+| K8 | Real bound | the CA cannot reach it, or it stays real on purpose: configuration | the Rust router's bounds and health check, process-death detection, the control-command reply deadline, uvicorn's keep-alive timeout |
 | K9 | Outside the model | outside the simulation window, inside replaced code, cannot park, or a timing only a log line reads | startup and shutdown, the replaced runner and RDMA backends, collectives inside the real forward, text scanners, the step-loop timings that only feed a log line |
 
 Each site's mechanism is the `mechanism` field #476 adds to its row in
@@ -2656,6 +2656,18 @@ the right behaviour. Disabling it was a second mechanism for no gain.
 | Atomesh fan-out request bound, default 5 s (`request_timeout` in `atom/mesh/src/core/worker_manager.rs`) | `--worker-request-timeout-secs` (#478) | set large |
 | Atomesh request bound, default 1800 s: reqwest's total timeout on each request to a worker, its streamed response included (`AppContextBuilder::with_client` in `atom/mesh/src/app_context.rs`) | `--request-timeout-secs` | set to a year by `deploy.sh` and `pd_sim.sh`; a simulated stream outlasted 1800 wall s at c=256 (#2450) |
 
+uvicorn's `--timeout-keep-alive` (parsed and applied in `main`,
+`atom/entrypoints/openai/api_server.py`) stays real on purpose: a simulated server runs it
+on the wall clock (`CompassEventLoop._keep_alive_on_wall`, `atom/utils/compass_loop.py`).
+It races the idle timeout of a client's connection pool, atomesh's reqwest pool (50 s,
+`app_context.rs`) or aiperf's, and both run on the wall clock, so on the LP clock a run
+faster than keep-alive / pool idle (75/50 under the DeepSeek-V4.1-Flash P/D recipe)
+closed connections atomesh still reused, which fail with the router's retries off. On
+one clock the client drops an idle connection first, as in a real deployment, at any
+simulation speed. Closing an idle connection decides nothing simulated: which
+connection a request takes, where it matters (`--api-server-count`), is modelled on the
+LP clock apart (`Lanes`, `COMPASS_API_SERVER_POOL_IDLE_S`).
+
 The 30 s `DEFAULT_WORKER_HTTP_TIMEOUT_SECS`
 (`atom/mesh/src/core/worker.rs`) is never reached: it is the default of a client whose
 only request is the health check, which a simulated launch switches off and which sets
@@ -2669,8 +2681,7 @@ Every Python-side `time.*` read goes through the clock substitution of D9 item 2
 returns LP time. Every asyncio timer becomes a virtual timer with no code change, because
 the frontend's event loop itself runs on LP time (D5.1): the Anthropic SSE ping
 (`_ANTHROPIC_PING_INTERVAL_SECONDS`, 5.0 s, read in `anthropic_messages` in
-`atom/entrypoints/openai/api_server.py`), uvicorn's `--timeout-keep-alive` (parsed and
-applied in that file's `main`), and the stream silence warning (`SILENCE_LOG_SECONDS`,
+`atom/entrypoints/openai/api_server.py`) and the stream silence warning (`SILENCE_LOG_SECONDS`,
 30.0 s, clock reads in `FrameWait` and `longest_silence_seconds` in
 `atom/entrypoints/openai/streaming_dispatch.py`).
 Each fires only if the simulated system is really that slow, which is when a real one
@@ -2688,10 +2699,11 @@ The pacing timers are local next events the clock owner hands to
   as revised `11` D72 also decides (its first version kept it on the real clock): an
   observer in the traffic LP scrapes `/metrics` every `scrape_interval` of simulated
   time. `11` D72 carries the observer and the reasons.
-- uvicorn's server tick, a 0.1 s `asyncio.sleep` in `Server.main_loop`, and its
-  keep-alive timeout are daemon deadlines too. They are uvicorn's code, not ATOM's, so the
-  sync inventory (`tests/compass/sync_sites.json`) has no row for them; the frontend
-  declares them with the refresh loop in `DAEMON_TIMERS` (`atom/utils/compass_loop.py`).
+- uvicorn's server tick, a 0.1 s `asyncio.sleep` in `Server.main_loop`, is a daemon
+  deadline too. It is uvicorn's code, not ATOM's, so the sync inventory
+  (`tests/compass/sync_sites.json`) has no row for it; the frontend declares it with the
+  refresh loop in `DAEMON_TIMERS` (`atom/utils/compass_loop.py`). Its keep-alive timeout
+  is on the wall clock (K8, above).
 
 ### Must read the LP clock — these three change scheduling (K2)
 

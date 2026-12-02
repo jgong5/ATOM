@@ -3,8 +3,8 @@
 
 Three LPs as in a one-engine run. The frontend is the loop under test; the
 engine waits in NER(+inf), and so does the traffic LP unless a test drives it.
-The daemon timers are the real ones: the API server's metrics refresh loop,
-and uvicorn's server tick and keep-alive timeout.
+The daemon timers are the real ones: the API server's metrics refresh loop
+and uvicorn's server tick. uvicorn's keep-alive timeout runs on the wall clock.
 """
 
 import asyncio
@@ -1958,3 +1958,44 @@ def test_naming_the_unread_request_costs_the_same_however_many_frames_came_befor
     assert (
         costs[1] < 5 * costs[0] + 5
     ), f"{costs[0]:.1f} us after 10 frames, {costs[1]:.1f} us after 50,000"
+
+
+class H11Protocol:
+    """Named as uvicorn's h11 protocol, so its keep-alive handler's qualified
+    name is uvicorn's (`compass_loop.KEEP_ALIVE_TIMERS`)."""
+
+    def __init__(self) -> None:
+        self.closed = 0
+
+    def timeout_keep_alive_handler(self) -> None:
+        self.closed += 1
+
+
+def test_a_keep_alive_timeout_runs_on_the_wall_clock_and_sets_no_lp_timer(run):
+    """uvicorn's keep-alive timeout, set after a response as uvicorn sets it,
+    is no timer of the run's and no daemon deadline: it is due on the wall
+    clock, the clock a client's connection pool idles on (atomesh's 50 s
+    reqwest pool idle), so a client that keeps its pool idle under the
+    server's keep-alive always drops an idle connection first, whatever speed
+    the simulation runs at. The selector queues it at its first look past its
+    wall deadline; one cancelled (a new request on its connection) never runs,
+    and the LP clock never moves for either."""
+    _idle_traffic(run)
+    loop = CompassEventLoop()
+    proto = H11Protocol()
+    lp_now = loop.time()
+    kept = loop.call_later(0.05, proto.timeout_keep_alive_handler)
+    dropped = loop.call_later(0.05, proto.timeout_keep_alive_handler)
+    dropped.cancel()
+    assert not loop._scheduled and kept not in loop.daemon
+    assert not loop.fire_wall_timers() and not loop._ready  # not due yet
+    time.sleep(0.06)
+    assert loop.fire_wall_timers() and list(loop._ready) == [kept]
+    assert loop.time() == lp_now and not loop.wall_timers
+    loop._ready.popleft()._run()
+    assert proto.closed == 1
+    # Another timer goes on the LP clock as before, and ends the run there.
+    other = loop.call_later(0.05, lambda: None)
+    assert loop._scheduled == [other]
+    loop.run_forever()
+    loop.close()

@@ -76,9 +76,21 @@ its timers and stops. Over a clock connection with a socket, it waits for the
 grant and its own sockets at once, so HTTP that reaches a frontend already in its run without a stamp, such
 as atomesh's worker registration at startup, is served while the grant is out.
 A timer such a request sets earlier than the time asked for fires at the grant;
-a daemon one, such as uvicorn's keep-alive timeout, keeps the run alive no more
-than any other daemon timer. A cross-LP send such a handler makes is refused
-(`LPRuntime.stamp_send`).
+a daemon one keeps the run alive no more than any other daemon timer. A
+cross-LP send such a handler makes is refused (`LPRuntime.stamp_send`).
+uvicorn's keep-alive timeout (``--timeout-keep-alive``) runs on the wall clock,
+not the LP clock (`CompassEventLoop._keep_alive_on_wall`): the clients that
+pool connections to a simulated server, atomesh (its reqwest pool's 50 s idle)
+and aiperf, keep their pools on the wall clock, and a server's keep-alive is
+set above a client's pool idle so that the client always drops an idle
+connection first (the DeepSeek-V4.1-Flash P/D recipe: 75 s over atomesh's
+50 s). On one clock that order holds as it does in a real deployment at any
+speed the simulation runs; on the LP clock a run faster than 75/50 of real
+time would close connections atomesh still reuses, and with the router's
+retries off a request sent on one fails. Which connection a request takes,
+where it decides anything simulated (`Lanes`, ``--api-server-count``), is
+modelled on the LP clock apart, with the router's pool idle
+(`POOL_IDLE_ENV`).
 asyncio's retry of a listening socket whose accept ran out of file
 descriptors waits on the wall, not on the LP clock (`CompassEventLoop._serve_again_on_wall`).
 A SIGINT or SIGTERM ends the run as the ``+inf`` grant does, at the LP clock,
@@ -841,12 +853,13 @@ def _decode_key(ids, args, kwargs) -> tuple | None:
 
 #: Timers that do not keep the run alive, by the qualified name of their
 #: callback or of a coroutine on the stack that scheduled them: the API
-#: server's periodic jobs (metrics refresh, collector watch), uvicorn's server
-#: tick and its keep-alive timeout.
-DAEMON_TIMERS = frozenset(
+#: server's periodic jobs (metrics refresh, collector watch) and uvicorn's
+#: server tick.
+DAEMON_TIMERS = frozenset({"_periodic", "Server.main_loop"})
+#: uvicorn's keep-alive timeouts, by their callback's qualified name, which
+#: run on the wall clock (`CompassEventLoop._keep_alive_on_wall`).
+KEEP_ALIVE_TIMERS = frozenset(
     {
-        "_periodic",
-        "Server.main_loop",
         "H11Protocol.timeout_keep_alive_handler",
         "HttpToolsProtocol.timeout_keep_alive_handler",
     }
@@ -901,6 +914,10 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         self.daemon = weakref.WeakSet()  # the daemon timers scheduled
         # listening socket -> its pending wall-clock `_start_serving` retry
         self.serving_again: dict = {}
+        # uvicorn's keep-alive timeouts on the wall clock: a heap of
+        # (time.monotonic() deadline, order, handle) (`_keep_alive_on_wall`).
+        self.wall_timers: list = []
+        self._wall_order = itertools.count()
         # Requests read, not handed over: (channel, seq) -> (arrival, wake-up,
         # when its body is in, once it is read).
         self.held: dict[
@@ -1041,6 +1058,8 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
             return self._serve_again_on_wall(
                 when - self.time(), callback, args, context
             )
+        if getattr(callback, "__qualname__", None) in KEEP_ALIVE_TIMERS:
+            return self._keep_alive_on_wall(when - self.time(), callback, args, context)
         handle = _Timer(when, callback, args, self, context)
         heapq.heappush(self._scheduled, handle)
         handle._scheduled = True
@@ -1079,6 +1098,32 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         timer.daemon = True
         timer.start()
         return handle
+
+    def _keep_alive_on_wall(self, delay, callback, args, context) -> asyncio.Handle:
+        """uvicorn's keep-alive timeout after `delay` wall seconds, not on the
+        LP clock (module docstring): the client's pool idle, on the wall clock,
+        then always ends an idle connection first, as in a real deployment.
+        It runs at the selector's first look at or after its deadline
+        (`fire_wall_timers`); a late close is a close the client made first.
+        Closing an idle connection decides nothing simulated, so it is off the
+        LP clock altogether: no timer of the run's, no daemon deadline."""
+        handle = asyncio.Handle(callback, args, self, context)
+        deadline = time.monotonic() + max(delay, 0.0)
+        heapq.heappush(self.wall_timers, (deadline, next(self._wall_order), handle))
+        return handle
+
+    def fire_wall_timers(self) -> bool:
+        """Queue each keep-alive timeout whose wall deadline has passed and
+        was not cancelled to run now; returns whether one was."""
+        timers, fired = self.wall_timers, False
+        if timers:
+            wall = time.monotonic()
+            while timers and timers[0][0] <= wall:
+                _, _, handle = heapq.heappop(timers)
+                if not handle.cancelled():
+                    self._ready.append(handle)
+                    fired = True
+        return fired
 
     def close(self) -> None:
         super().close()  # gives each stop signal its default handler
@@ -1179,6 +1224,8 @@ class CompassSelector(selectors.DefaultSelector):
 
     def select(self, timeout=None):
         loop, rt = self.loop, self.loop.rt
+        if loop.fire_wall_timers():  # a keep-alive timeout is due: run it now
+            return super().select(0)
         if not rt.in_run:  # before the run, or after the +inf grant
             return super().select(timeout)
         if loop.executor.station is None:

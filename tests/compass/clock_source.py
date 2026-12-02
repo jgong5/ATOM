@@ -234,6 +234,12 @@ _LOAD_WAIT = (
     "hold and fresh answer on the LP clock, and ATOM's `before_schedule` skips the "
     "hold under any other simulated clock"
 )
+_KEEP_ALIVE_WALL = (
+    "uvicorn's keep-alive timeout on the wall clock, as the clients that pool "
+    "connections to a simulated server (atomesh, aiperf) keep their pools: "
+    "closing an idle connection decides nothing simulated, and on one clock "
+    "the client's shorter pool idle ends it first at any simulation speed"
+)
 _ASYNC_RENEW = (
     "the asynchronous lease renewal (ATOM_STORE_ASYNC_RENEW), which a simulated "
     "run refuses"
@@ -537,6 +543,10 @@ _KEPT_REAL = (
     ("atom/utils/backends.py", "__call__", "time.time", "K9", _COMPILE, 1),
     ("atom/utils/compass_loop.py", "select", "time.monotonic", "K9",
      "times a stall's diagnostic in wall seconds; the LP clock stands still", 1),
+    ("atom/utils/compass_loop.py", "_keep_alive_on_wall", "time.monotonic", "K9",
+     _KEEP_ALIVE_WALL, 1),
+    ("atom/utils/compass_loop.py", "fire_wall_timers", "time.monotonic", "K9",
+     _KEEP_ALIVE_WALL, 1),
     ("atom/utils/decorators.py", "start_monitoring_torch_compile", "time.time",
      "K9", _COMPILE, 1),
     ("atom/utils/gc_utils.py", "_log", "time.perf_counter", "K9", _LOG_ONLY, 2),

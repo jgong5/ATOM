@@ -9375,8 +9375,8 @@
    "category": "C1",
    "peer": "none",
    "why": "closes an idle keep-alive connection after five seconds by default; the flag exists and needs raising rather than new code",
-   "mechanism": "K7",
-   "mechanism_why": "an asyncio timer; once the frontend's event loop runs on virtual time it fires on the LP clock"
+   "mechanism": "K8",
+   "mechanism_why": "an asyncio timer a simulated server runs on the wall clock (CompassEventLoop._keep_alive_on_wall), as the clients that pool connections to it (atomesh, aiperf) keep their pools: on one clock the client's shorter pool idle closes an idle connection first at any simulation speed, and a close decides nothing simulated"
   },
   {
    "file": "atom/mesh/src/core/worker.rs",
