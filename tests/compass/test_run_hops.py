@@ -55,6 +55,8 @@ PREFILL_DECODE = {
     "frontend-D->traffic:stream": 159e-6 + ROUTER,
     "frontend-P->frontend-D:relay": ROUTER,
     "engine-D->engine-P:kv_write_req": 106e-6,
+    # Early handoff's publications (ATOM_PD_EARLY_HANDOFF, main's default).
+    "engine-P->engine-D:kv_ready": 106e-6,
     **{
         f"frontend-{s}->engine-{s}:{kind}#dp0": 107e-6
         for s in "PD"
@@ -138,10 +140,14 @@ def test_a_law_file_with_fitted_hops_builds_its_own_lookaheads(tmp_path, law):
     assert None not in compass_run.hops(run).values()
 
 
-def test_a_tp1_prefill_decode_run_builds_the_lookaheads_it_charged_before(tmp_path):
+def test_a_tp1_prefill_decode_run_builds_the_lookaheads_it_charged_before(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("ATOM_PD_EARLY_HANDOFF", raising=False)
     args = parsed(tmp_path, "--host-laws", str(TP1))
 
     run = runfile.prefill_decode(args, model(tmp_path), model(tmp_path), "intra_node")
+    assert run[compass_run.PD_EARLY_HANDOFF] is True
 
     assert lookaheads(run) == pytest.approx(PREFILL_DECODE)
     assert None not in compass_run.hops(run).values()
@@ -267,7 +273,8 @@ def test_a_router_lp_whose_router_hop_is_the_floor_refuses(tmp_path):
         compass_run.channel_table(run)
 
 
-def test_without_host_laws_every_hop_takes_the_floor(tmp_path):
+def test_without_host_laws_every_hop_takes_the_floor(tmp_path, monkeypatch):
+    monkeypatch.delenv("ATOM_PD_EARLY_HANDOFF", raising=False)
     single = runfile.build(parsed(tmp_path), model(tmp_path))
     pd = runfile.prefill_decode(
         parsed(tmp_path), model(tmp_path), model(tmp_path), "intra_node"

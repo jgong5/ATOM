@@ -338,10 +338,38 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, decode_env=None) ->
         out[run.ACCEPTANCE_RECORD] = str(Path(record).resolve())
         for side, atom_args in (("D", decode_args), ("P", prefill_args)):
             joined_atom_args(out, atom_args, side)
+    out[run.PD_EARLY_HANDOFF] = _early_handoff(out, stages)
     return out | {
         "router_s": _hops(hosts, prefill_args, arch).get("router_s") if hosts else None,
         "kv_link": kv_link,
     }
+
+
+def _early_handoff(out: dict, stages: int) -> bool:
+    """Whether the run simulates P/D early handoff (`run.PD_EARLY_HANDOFF`):
+    as the prefill side's ``ATOM_PD_EARLY_HANDOFF`` in this process's
+    environment says (main's default: on), but over a pipelined prefill side
+    or under a decode lead, which it is not simulated with; each of those
+    says so on stderr and keeps the legacy serial relay."""
+    import sys
+
+    from atom.utils import envs
+
+    if not envs.ATOM_PD_EARLY_HANDOFF:
+        return False
+    why = (
+        f"a prefill side of {stages} pipeline stages"
+        if stages > 1
+        else "a decode lead" if out.get(run.DECODE_LEAD) else None
+    )
+    if why is not None:
+        print(
+            f"compass: ATOM_PD_EARLY_HANDOFF is on, and {why} is simulated with "
+            "the legacy serial relay only; this run takes that relay",
+            file=sys.stderr,
+        )
+        return False
+    return True
 
 
 def law_readings(key: Key, machine, atom_args):

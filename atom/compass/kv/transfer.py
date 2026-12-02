@@ -56,6 +56,7 @@ having, and it is not a bare import of this file.
 
 from __future__ import annotations
 
+import dataclasses
 import enum
 import math
 from dataclasses import dataclass
@@ -159,6 +160,12 @@ class TransferModel:
             ),
         )
 
+    def pages_only(self) -> TransferModel:
+        """This price for a write of pages alone: a chunked transfer's writes
+        before its last, which carries the state slot and the staging row
+        (`atom.compass.kv.connector`, early handoff)."""
+        return dataclasses.replace(self, slot_bytes=0, staging_bytes=0)
+
     def bytes_moved(self, blocks: int) -> int:
         """The bytes a transfer of *blocks* moves: its blocks, the state slot
         and the staging row."""
@@ -216,23 +223,26 @@ class Link:
         self._free = -math.inf  # when the link has moved every byte so far
         self._set_up = False  # whether a write that moves bytes has paid setup_s
 
-    def start(self, a: float, blocks: int) -> float:
-        """A write of `blocks` arrives at `a`; when it completes."""
+    def start(self, a: float, blocks: int, model: TransferModel | None = None) -> float:
+        """A write of `blocks` arrives at `a`; when it completes. `model`, the
+        link's own by default, prices it: `TransferModel.pages_only` for a
+        chunk that carries no slot."""
         if a < self._last:
             raise ValueError(
                 f"a write arrives at {a}, before one that arrived at "
                 f"{self._last}; a link takes its writes in time order"
             )
+        m = self._model if model is None else model
         self._last = a
         start = max(a, self._free)
-        moved = self._model.bytes_moved(blocks)
+        moved = m.bytes_moved(blocks)
         if moved > 0 and not self._set_up:
             self._set_up = True
-            start += self._model.setup_s
-        done = start + self._model.duration_s(blocks)
+            start += m.setup_s
+        done = start + m.duration_s(blocks)
         # A second write leaves when the first write completes.
-        gap = (self._model.writes(blocks) - 1) * self._model.latency_s
-        self._free = start + gap + moved / self._model.bandwidth_bytes_per_s
+        gap = (m.writes(blocks) - 1) * m.latency_s
+        self._free = start + gap + moved / m.bandwidth_bytes_per_s
         return done
 
 
@@ -264,8 +274,11 @@ class SharedNic:
         self._found: list = []  # (key, completion) not yet taken
         self._set_up = False
 
-    def add(self, key, a: float, blocks: int) -> None:
-        """A write of `blocks`, named `key`, arrives at `a`."""
+    def add(
+        self, key, a: float, blocks: int, model: TransferModel | None = None
+    ) -> None:
+        """A write of `blocks`, named `key`, arrives at `a`, priced by `model`,
+        the NIC's own by default (`Link.start`)."""
         if a < self._last:
             raise ValueError(
                 f"a write arrives at {a}, before one that arrived at "
@@ -273,7 +286,7 @@ class SharedNic:
             )
         self._last = a
         self._move(a)
-        m = self._model
+        m = self._model if model is None else model
         moved = m.bytes_moved(blocks)
         tail = m.writes(blocks) * m.latency_s
         if moved <= 0:

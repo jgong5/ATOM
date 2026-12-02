@@ -315,14 +315,20 @@ def kind_of(name: str) -> str:
     return name.rpartition(":")[2].partition("#")[0]
 
 
+#: The kind of an early-handoff prefill's line 2, ``atom_pd_prefill_done``,
+#: from its frontend to LP router, which ends the request's prefill load there
+#: and sends nothing on (``atom/mesh/src/compass_router.rs``, `prefill_done`).
+DONE = "done"
 #: LP ``router``'s reactions: each message it handles goes on as one of its own
 #: kind, ``final`` a stream's last event under a stream bypass, and a cancel on
-#: ``http`` goes on as ``http`` or as ``relay`` (``atom/mesh/src/compass_router.rs``).
+#: ``http`` goes on as ``http`` or as ``relay`` (``atom/mesh/src/compass_router.rs``);
+#: a prefill's line 2 goes on as nothing.
 ROUTER_REACTIONS = {
     "http": ("http", "relay"),
     "relay": ("relay",),
     "stream": ("stream",),
     "final": ("final",),
+    DONE: (),
 }
 #: Under a decode lead: the kind of traffic's cancels, on a channel of
 #: their own to LP router, and of a prefill engine's outputs that finish a
@@ -645,6 +651,7 @@ def prefill_decode_table(
     pp_links=(),
     stream_bypass: bool = False,
     decode_lead: DecodeLead | None = None,
+    early_handoff: bool = False,
 ) -> ChannelTable:
     """`prefill` prefill and `decode` decode deployments behind the router,
     each with the channels of its data-parallel ranks: `dp` of them on each
@@ -681,6 +688,15 @@ def prefill_decode_table(
     lookahead; and the LPs declare their reactions and promises
     (`mark_decode_lead`).
 
+    Under `early_handoff` (ATOM #3773 + #3976, `atom.compass.kv.connector`),
+    each prefill engine rank tells every decode engine rank the pages its
+    forwards completed and each request's end, on ``kv_ready`` per rank pair,
+    ``kv_ready#dp<decode rank>.dp<prefill rank>``, at `kv_write_req_s`, and
+    with LP ``router`` each prefill frontend sends an answer's line 2 on
+    ``done``, at `router_in_s`, which provokes nothing there. A decode lead
+    rests on prefill relaying only finished requests, which early handoff
+    does not, so the two are refused together.
+
     Above `prefill_pp` one, each prefill deployment ``P`` is the pipeline
     ``engine-P-pp<k>`` (`_pipeline`, with `pp_links`), and decode writes to its
     head, ``engine-P-pp0``. A pipeline runs at DP width one.
@@ -712,6 +728,12 @@ def prefill_decode_table(
         raise ValueError(
             "a decode lead takes traffic's cancels to the router LP on a channel "
             "of their own, and with no router_in_s there is none"
+        )
+    if decode_lead is not None and early_handoff:
+        raise ValueError(
+            "a decode lead declares that a prefill frontend relays a request only "
+            "once its engine finished it, and early handoff relays it at its first "
+            "prefill step: the two are not simulated together"
         )
     ps = [f"P{k}" if prefill > 1 else "P" for k in range(prefill)]
     ds = [f"D{k}" if decode > 1 else "D" for k in range(decode)]
@@ -759,6 +781,9 @@ def prefill_decode_table(
         hops.update(dict.fromkeys((*path, "inline") for path in straight))
         if decode_lead is not None:
             hops[("traffic", "router", CANCEL, router_in_s, "thread")] = None
+        if early_handoff:
+            for p in ps:
+                hops[(f"frontend-{p}", "router", DONE, router_in_s, "thread")] = None
     else:
         raise ValueError(
             f"router_in_s is {router_in_s!r} and router_s {router_s!r}; each hop "
@@ -781,6 +806,18 @@ def prefill_decode_table(
             for d in ds
             for p in ps
             for pair in pairs
+        ]
+        + [
+            (
+                engines[p][0],
+                f"engine-{d}",
+                "kv_ready" + pair,
+                kv_write_req_s,
+                "inline",
+            )
+            for d in ds
+            for p in ps
+            for pair in (pairs if early_handoff else ())
         ]
         + rows,
     )

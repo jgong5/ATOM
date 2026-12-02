@@ -1841,11 +1841,27 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
     `HttpChannel` charges on its loop. ``bytes`` are those of the request the
     router builds for decode from the client's request, whose body's bytes
     `taken` holds, and this response's prompt token ids: the two bodies'
-    bytes, the ids counted as if inline where a reference stands for them."""
+    bytes, the ids counted as if inline where a reference stands for them.
+
+    An early-handoff prefill's NDJSON answer (ATOM #3773 + #3976,
+    ``x-atom-pd-early-handoff: 1``) goes out as it comes, line by line: its line
+    1, the handoff, is stamped for `ch` as a JSON response is, and its line 2,
+    ``atom_pd_prefill_done``, where the LP sends on a ``done`` channel (LP
+    router's, `atom.compass.clock.channels.DONE`), for that channel, under its
+    own ``compass`` key; any other line, or line 2 with no such channel, as is.
+    """
     start, chunks = None, []
+    lines: list | None = None  # an NDJSON answer's: [lines sent, bytes held]
 
     async def stamping(message):
-        nonlocal start
+        nonlocal start, lines
+        if message["type"] == "http.response.start":
+            headers = message.get("headers", [])
+            if (b"x-atom-pd-early-handoff", b"1") in headers:
+                lines = [0, b""]
+                return await send(message)
+        if lines is not None and message["type"] == "http.response.body":
+            return await _early_lines(send, rt, ch, relay, taken, lines, message)
         if message["type"] == "http.response.start" and (
             b"content-type",
             b"application/json",
@@ -1874,3 +1890,43 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
         await send({"type": "http.response.body", "body": body})
 
     return stamping
+
+
+async def _early_lines(send, rt, ch: str, relay, taken, lines: list, message) -> None:
+    """`_stamping` of one body message of an early-handoff NDJSON answer:
+    each whole line it completes goes out stamped as its place says, a tail
+    held for the next message; the last message sends what is held as is."""
+    held = lines[1] + message.get("body", b"")
+    more = message.get("more_body", False)
+    out = []
+    while (cut := held.find(b"\n")) >= 0:
+        line, held = held[: cut + 1], held[cut + 1 :]
+        if lines[0] == 0:
+            raw, service = line[:-1], None
+            if relay is not None:
+                fixed_s, per_byte_s, router_s = relay
+                size = taken[0] + len(raw) + _inline_extra(raw)
+                extra = fixed_s + size * per_byte_s - router_s
+                service = extra if extra > 0 else None
+            line = with_relay_stamp(raw, lambda: rt.stamp_send(ch), service) + b"\n"
+        elif lines[0] == 1 and rt.in_run:
+            done = next(
+                (
+                    c.name
+                    for c in rt.table.channels_from(rt.me)
+                    if c.name.endswith(":done")
+                ),
+                None,
+            )
+            if done is not None:
+                doc = json.loads(line)
+                arrival, seq = rt.stamp_send(done)
+                doc["compass"] = f"a:{arrival!r};s:{seq}"
+                line = json.dumps(doc, separators=(",", ":")).encode() + b"\n"
+        lines[0] += 1
+        out.append(line)
+    if not more:
+        out.append(held)
+        held = b""
+    lines[1] = held
+    await send({**message, "body": b"".join(out), "more_body": more})

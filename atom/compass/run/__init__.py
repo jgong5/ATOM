@@ -423,6 +423,13 @@ WIDE_LOCAL_GRANTS = "wide_local_grants"
 STREAM_BYPASS = "stream_bypass"
 #: The run-file key of the decode lead's declarations and promises.
 DECODE_LEAD = "decode_lead"
+#: The run-file key that simulates ATOM's P/D early handoff (#3773 + #3976):
+#: the ``kv_ready`` and ``done`` channels (`channels.prefill_decode_table`),
+#: the simulated connector's early state (`atom.compass.kv.connector`) and the
+#: frontends' capability and early answer (`atom.compass.run.early_handoff`).
+#: `atom.compass.drive.runfile.prefill_decode` writes it from
+#: ``ATOM_PD_EARLY_HANDOFF``; absent, false: the legacy serial relay.
+PD_EARLY_HANDOFF = "pd_early_handoff"
 #: The run-file key that hands a prompt's ids from prefill to decode by reference.
 IDS_BY_REF = "ids_by_ref"
 #: The run-file key that makes CPython's full collections rare in every
@@ -1192,6 +1199,7 @@ def _engines_table(run: dict):
             pp_links=links,
             stream_bypass=bypass,
             decode_lead=lead,
+            early_handoff=pd_early_handoff(run),
         )
     if bypass:
         raise ValueError(
@@ -1206,6 +1214,16 @@ def _engines_table(run: dict):
         pp_links=links,
         rapidserve=run.get(RAPIDSERVE, False),
     )
+
+
+def pd_early_handoff(run: dict) -> bool:
+    """Whether the run file simulates P/D early handoff (`PD_EARLY_HANDOFF`)."""
+    early = run.get(PD_EARLY_HANDOFF, False)
+    if not isinstance(early, bool):
+        raise TypeError(
+            f"the run file's {PD_EARLY_HANDOFF} is {early!r}; it is true or false"
+        )
+    return early
 
 
 def _decode_lead(run: dict):
@@ -2235,10 +2253,11 @@ def frontend(config):
         return contextlib.nullcontext()
     _refuse_sync_utility_commands()
     _price_images(run.get(IMAGE_PREPROCESS))
-    from atom.compass.run import handoff
+    from atom.compass.run import early_handoff, handoff
 
     handoff.install(side, ids_dir(run))
     lp = _frontend_lp(config, run)
+    early_handoff.install(side, run, lp.name)
     authority = None
     if not standalone:
         _authority = authority = _RecordingAuthority(run)
@@ -2422,7 +2441,7 @@ def engine(config):
         lp = LpId(f"{lp.name}-pp{pc.pipeline_parallel_rank}")
     if side is not None:
         _bind_transfer(config, run)
-    if side == "D":
+    if side == "D" or (side == "P" and pd_early_handoff(run)):
         _watch_forwards()
     if "lmcache" in run:
         from atom.compass.kv.lmcache_mp import substitute

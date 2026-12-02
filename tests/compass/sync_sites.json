@@ -126,6 +126,42 @@
    "mechanism_why": "the inline receive of the kv_write_req channel on the prefill step loop, where the frame is counted as handled"
   },
   {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._take_notices::sock.poll(0)::poll#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler._take_notices",
+   "call": "sock.poll",
+   "expr": "sock.poll(0)",
+   "shape": "poll",
+   "peer": "deployment",
+   "why": "the decode engine asks, on its step loop, whether a prefill rank's publication of an early handoff (the pages a forward completed, or a request's end) has been released to it; a zero bound never idles the loop",
+   "mechanism": "K5",
+   "mechanism_why": "the decode end of the kv_ready channel, received inline by the clock owner: the poll waits only until every frame already released has physically arrived, and reports one ready once the LP's clock passes its arrival"
+  },
+  {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._take_notices::sock.recv()::socket_recv#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler._take_notices",
+   "call": "sock.recv",
+   "expr": "sock.recv()",
+   "shape": "socket_recv",
+   "peer": "deployment",
+   "why": "takes a publication the poll before it reported ready, so the frame is already here and the call returns at once",
+   "mechanism": "K5",
+   "mechanism_why": "the inline receive of the kv_ready channel on the decode step loop, where the frame is counted as handled"
+  },
+  {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._tell::sock.send(data, at=at)::p2p#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler._tell",
+   "call": "sock.send",
+   "expr": "sock.send(data, at=at)",
+   "shape": "p2p",
+   "peer": "deployment",
+   "why": "the prefill engine's publication of an early handoff to each decode engine rank: the pages a forward completed, sent when the forward returns, or a request's end and handoff, sent from postprocess",
+   "mechanism": "K4",
+   "mechanism_why": "the prefill end of the kv_ready channel: the wrapped socket stamps the send with the arrival it is given, never before the LP's time plus the lookahead, and the step loop that makes it is the clock owner"
+  },
+  {
    "id": "atom/compass/run/__init__.py::_workers_say::workers.call_func(\"refused_commands\", wait_out=True)::worker_rpc#0",
    "file": "atom/compass/run/__init__.py",
    "symbol": "_workers_say",

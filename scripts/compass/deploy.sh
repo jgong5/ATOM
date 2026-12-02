@@ -346,8 +346,10 @@ except (ValueError, OSError, subprocess.TimeoutExpired, ArtifactRefusal, SpecRef
     sys.exit(f"deploy: {refused}")
 clock = block(1)
 # One write-request port a (prefill instance, decode instance, prefill rank,
-# decode rank), from one base every instance is given (`kv.connector`).
-base = block(np_ * nd * run["prefill_data_parallel_size"] * run["decode_data_parallel_size"])
+# decode rank), from one base every instance is given (`kv.connector`), and
+# under early handoff one kv_ready port a pair after them.
+pairs = np_ * nd * run["prefill_data_parallel_size"] * run["decode_data_parallel_size"]
+base = block(pairs * (2 if compass_run.pd_early_handoff(run) else 1))
 run |= {"out_dir": str(Path(run_file).parent), "clock_endpoint": f"tcp://127.0.0.1:{clock}"}
 Path(run_file).write_text(json.dumps(run))
 hand(router, prometheus, clock, lookaheads, *[base] * (np_ + nd))
