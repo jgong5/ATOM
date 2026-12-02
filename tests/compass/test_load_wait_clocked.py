@@ -120,10 +120,56 @@ class _Sim:
         return held
 
 
-def _engine(module, sched, rt, *, hold=True, tick_s=None, delay=0.05, **kw):
+class _FabricSim(_Sim):
+    """`_Sim` under the Store owner model: each shipped load sits on F's
+    `DeferredLanes`, priced over `CHUNKS` chunks, and LP fabric's answer,
+    quiet, reaches the engine `answer_after` past the priced end, with
+    `extra`: taken at the first look at or after it (`land_due`), it moves
+    the load's end by `extra`."""
+
+    CHUNKS = 10
+
+    def __init__(self, rt, sched, answer_after, extra) -> None:
+        from atom.compass.kv.mooncake_store import DeferredLanes
+
+        super().__init__(rt, sched, None)
+        ranks = [SimpleNamespace(load_workers=1, save_workers=1)]
+        terms = {"load_s": [0.003, 0.00035], "store_s": [0.0276, 0.0011]}
+        self.lanes = DeferredLanes(rt, ranks, terms, "mooncake_store")
+        self.answer_after, self.extra = answer_after, extra
+        self.answers = []  # (arrival, job)
+
+    def call_func(self, name, *args, **kwargs):
+        if name != "process_kvconnector_output":
+            return super().call_func(name, *args, **kwargs)
+        self.calls.append(name)
+        for seq in list(self.sched.waiting):
+            if seq.status == WAITING_LOAD and seq.id not in self.shipped:
+                self.shipped.add(seq.id)
+                req = SimpleNamespace(req_id=seq.id)
+                [(job, start, _, _)] = self.lanes.queue_load(
+                    0, req, self.CHUNKS, {}, ["k"] * self.CHUNKS
+                )
+                priced = start + 0.003 + 0.00035 * self.CHUNKS
+                self.answers.append((priced + self.answer_after, job))
+        return None
+
+    def land_due(self) -> None:
+        for at, job in [a for a in self.answers if a[0] <= self.rt.now]:
+            self.answers.remove((at, job))
+            self.lanes.resolve(job, self.extra)
+        for _, _, req, _ in self.lanes.due():
+            self.landed.add(req.req_id)
+            progress_doorbell.ring()
+
+    def next_load_end(self) -> float:
+        return self.lanes.next_end("load")
+
+
+def _engine(module, sched, rt, *, hold=True, tick_s=None, delay=0.05, sim=None, **kw):
     """An engine double running ATOM's step with `ClockedLoadWait` its only
     step hook; `tick_s` set as if a forward that long ran."""
-    sim = _Sim(rt, sched, delay, **kw)
+    sim = sim or _Sim(rt, sched, delay, **kw)
     build = sched.kv_connector.build_connector_meta
 
     def built():
@@ -207,6 +253,60 @@ def test_a_load_past_the_bound_holds_to_the_bound_and_rides_a_later_forward(
     _step(engine_core, engine)
     assert sim.forwards == [(0.2, [seq.id])]
     assert (hook.state.waits, hook.state.fresh) == (1, 1)
+
+
+def test_under_the_store_owner_model_the_hold_looks_until_lp_fabric_s_answer_lands_it(
+    engine_core, monkeypatch, seq_factory, rt  # noqa: F811
+):
+    """F's `DeferredLanes` (``COMPASS_STORE_OWNER_MODEL=1``): the load's
+    priced end, 0.0065, is a lower bound; LP fabric's answer, quiet, arrives
+    0.0025 later with 0.004 of extra. The hold idles to the priced end, then
+    looks again every `LOOK_S`, the engine's KV poll, takes the answer at the
+    first look past it, idles to the answered end, 0.0105, and its forward
+    carries the request: it does not end while the answer is still due."""
+    from atom.compass.kv.load_wait import LOOK_S
+
+    sched, _, (seq,) = _fire(monkeypatch, seq_factory)
+    sim = _FabricSim(rt, sched, answer_after=0.0025, extra=0.004)
+    engine, sim, hook = _engine(engine_core, sched, rt, tick_s=0.3, sim=sim)
+
+    _step(engine_core, engine)
+
+    priced, answered = 0.0065, 0.0065 + 0.0025
+    looks = [t for _, t in rt.asked]
+    assert looks[0] == pytest.approx(priced)
+    assert looks[1:-1] == pytest.approx(
+        [priced + k * LOOK_S for k in range(1, len(looks) - 1)]
+    )
+    assert looks[-2] >= answered > looks[-3]  # taken at the first look past it
+    assert looks[-1] == pytest.approx(priced + 0.004)  # its answered end
+    [(at, ids)] = sim.forwards
+    assert at == pytest.approx(priced + 0.004) and ids == [seq.id]
+    stats = hook.state
+    assert (stats.waits, stats.landed, stats.timed_out, stats.wakes) == (1, 1, 0, 1)
+
+
+def test_a_look_past_the_bound_is_never_taken(
+    engine_core, monkeypatch, seq_factory, rt  # noqa: F811
+):
+    """An answer due past the hold's bound: the looks stop at the bound, the
+    load still pending, and the load rides a later forward."""
+    sched, _, (seq,) = _fire(monkeypatch, seq_factory)
+    sim = _FabricSim(rt, sched, answer_after=0.05, extra=0.0)
+    engine, sim, hook = _engine(engine_core, sched, rt, tick_s=0.01, sim=sim)
+
+    _step(engine_core, engine)
+
+    assert max(t for _, t in rt.asked) == pytest.approx(0.01) == rt.now
+    assert seq.status == WAITING_LOAD and not sim.forwards
+    assert (hook.state.waits, hook.state.timed_out) == (1, 1)
+
+
+def test_the_look_is_the_engine_s_kv_poll():
+    from atom.compass.kv.load_wait import LOOK_S
+    from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S
+
+    assert LOOK_S == KV_IDLE_DRAIN_INTERVAL_S
 
 
 def test_hold_off_spends_no_time_and_a_landed_load_is_admitted_by_the_next_step(

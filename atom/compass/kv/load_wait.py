@@ -33,7 +33,10 @@ and times on the engine LP's clock:
 - **The hold** is an idle point of the step loop, `LPRuntime.next_event`, to
   the earliest of its bound, the next load a lane holds
   (`StoreShell.next_load_end`) and an arrival; there the loads due land and
-  ring. Under DP the holding member asks for time alone between its state
+  ring. Under the Store owner model a load ends when LP fabric's answer,
+  quiet, is read: past its priced end with the answer still due, the hold
+  looks again every `LOOK_S`, the engine idle loop's KV poll, and never ends
+  before its bound while an answer can still land a load. Under DP the holding member asks for time alone between its state
   sync and its park, as a Store renewal's wait does, and its peers' parks
   stand in for them (`run._park_before_dispatch`): the group's forward starts
   at the latest member's clock, as the real peers wait for it at the
@@ -70,6 +73,10 @@ import math
 from atom.kv_transfer import progress_doorbell
 from atom.kv_transfer.offload import load_wait
 from atom.utils import clock
+
+#: How often a hold looks again for a load whose answer is still due: the
+#: engine's idle loop's KV poll (`engine_core.KV_IDLE_DRAIN_INTERVAL_S`).
+LOOK_S = 0.001
 
 
 def substitute() -> None:
@@ -245,13 +252,19 @@ class ClockedLoadWait(load_wait.OffloadLoadWait):
     def _idle(self, deadline: float) -> bool:
         """The hold's wait: land what is due; with no ring, idle to `deadline`,
         the next load a lane holds or an arrival, whichever is first, and land
-        what is due there. False once nothing more can come before `deadline`
-        or the run ended."""
+        what is due there. A load whose end is known only as a lower bound the
+        clock has reached (LP fabric's answer still due, `DeferredLanes`) is
+        looked at again `LOOK_S` on, as the engine's idle loop polls its KV
+        work: the answer is quiet, so its arrival ends no idle point. False
+        once nothing more can come before `deadline` or the run ended."""
         rt, store = self._rt, self._store
         store.land_due()
         if self._unread_doorbell():
             return True
-        until = min(deadline, store.next_load_end())
+        until = store.next_load_end()
+        if until <= rt.now:
+            until = rt.now + LOOK_S
+        until = min(deadline, until)
         if not rt.in_run or until <= rt.now:
             return False
         rt.next_event(until)
