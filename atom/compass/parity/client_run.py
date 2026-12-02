@@ -35,12 +35,15 @@ the dataset but its path (its seed), the endpoint's `ENDPOINT` fields, and the
 scenario; and the export's ``benchmark_id``, which marks each conversation's
 first turn, so every prompt's length moves with it.
 
-An aiperf ended before it wrote its export leaves only the raw records each of
-its record processors wrote as requests finished (`PARTS`): the export then
-names each of them as above, and states no ``traces``, ``sessions`` or
-``arguments``, and a stripped record's request parameters as None, since only
-aiperf's export states them. A request in flight when aiperf ended is in no
-raw record, cancelled or not, so no export names it.
+An aiperf ended before it wrote its export leaves only the raw records its
+record processors had flushed (`PARTS`): the export then names each of them as
+above, and states no ``traces``, ``sessions`` or ``arguments``, and a stripped
+record's request parameters as None, since only aiperf's export states them.
+A processor buffers its raw records, so a killed aiperf loses those of
+requests that finished last; aiperf's per-request metrics (`METRICS`), which
+name no response id, may still hold some, and the export lists each such
+request under ``unnamed``. A request aiperf cancelled in flight is in neither,
+so no export names it. aiperf's graceful stop (SIGINT) flushes both.
 """
 
 import argparse
@@ -48,9 +51,11 @@ import json
 from pathlib import Path
 
 RAW = "profile_export_raw.jsonl"
-#: The raw records aiperf's record processors write as requests finish, which
-#: aiperf joins into `RAW` once its run ends, and removes.
+#: The raw records aiperf's record processors write in batches as requests
+#: finish, which aiperf joins into `RAW` once its run ends, and removes.
 PARTS = "raw_records/*.jsonl"
+#: aiperf's metrics of each finished request, flushed apart from its raw records.
+METRICS = "profile_export.jsonl"
 #: aiperf's export, whose `input_config` names the dataset aiperf was given.
 AIPERF = "profile_export_aiperf.json"
 NAME = "client_run.json"
@@ -142,10 +147,21 @@ def records(path):
             yield json.loads(line.decode())
 
 
+def _unnamed(meta) -> dict:
+    """A request the export cannot name, by its raw record's `metadata`."""
+    trace = meta["conversation_id"].split("::", 1)[0]
+    return {
+        "x_request_id": meta.get("x_request_id"),
+        "phase": meta["benchmark_phase"],
+        "trace": trace,
+    }
+
+
 def write(artifacts) -> tuple[Path, dict, int]:
     """Write `artifacts`' export; its path, the export, and how many requests
-    got no response id."""
+    it cannot name."""
     artifacts, named, unnamed = Path(artifacts), {PROFILING: {}, WARMUP: {}}, []
+    recorded = set()
     exported = (artifacts / AIPERF).is_file()
     traces = given(artifacts) if exported else {}
     args = arguments(artifacts) if exported else {}
@@ -154,6 +170,7 @@ def write(artifacts) -> tuple[Path, dict, int]:
         raise ValueError(f"{artifacts} holds neither {RAW} nor {PARTS}")
     for record in (r for path in raws for r in records(path)):
         meta = record["metadata"]
+        recorded.add(meta.get("x_request_id"))
         if meta["benchmark_phase"] not in named:
             raise ValueError(
                 f"request {meta.get('x_request_id')} is in phase "
@@ -167,13 +184,7 @@ def write(artifacts) -> tuple[Path, dict, int]:
         trace = meta["conversation_id"].split("::", 1)[0]
         rid = response_id(record.get("responses"))
         if rid is None:
-            unnamed.append(
-                {
-                    "x_request_id": meta.get("x_request_id"),
-                    "phase": meta["benchmark_phase"],
-                    "trace": trace,
-                }
-            )
+            unnamed.append(_unnamed(meta))
             continue
         if rid in named[PROFILING] or rid in named[WARMUP]:
             raise ValueError(f"two requests got response id {rid}")
@@ -188,6 +199,9 @@ def write(artifacts) -> tuple[Path, dict, int]:
                 else {k: v for k, v in payload.items() if k not in NOT_SAMPLING}
             ),
         }
+    if raws[0].name != RAW and (artifacts / METRICS).is_file():
+        lost = (r["metadata"] for r in records(artifacts / METRICS))
+        unnamed += [_unnamed(m) for m in lost if m.get("x_request_id") not in recorded]
     export = {"requests": named[PROFILING], "warmup": named[WARMUP], "unnamed": unnamed}
     if exported:
         export["traces"] = sorted(traces)
@@ -207,5 +221,5 @@ if __name__ == "__main__":
     path, export, unnamed = write(parser.parse_args().artifacts)
     print(
         f"client_run: wrote {path}: {len(export['requests'])} profiling and "
-        f"{len(export['warmup'])} warmup requests; {unnamed} got no response id"
+        f"{len(export['warmup'])} warmup requests; it cannot name {unnamed}"
     )

@@ -782,6 +782,38 @@ def test_an_earlier_client_run_still_running_or_a_step_no_export_names_refuses(
         grade(cells[:3], cells[3])
 
 
+def _earlier_on_rank_0(cell):
+    """`cell`'s record moved to DP rank 1, beside rank 0 prefilling `EARLIER`'s
+    `ke` alone in the warmup's first step, then idle."""
+    steps = cell / "steps"
+    lines = [json.loads(x) for x in (steps / "dp0.jsonl").read_text().splitlines()]
+    ke = {"batch": [[5, 20, 20]], "rows": [[20, 20, False]]}
+    ke["named"] = [[5, "ke", "id-ke"]]
+    idle = {"batch": [], "rows": [], "named": [], "is_dummy_run": True}
+    ranks = [
+        [line | (ke if i == 0 else idle) for i, line in enumerate(lines)],
+        [line | {"dp_rank": 1} for line in lines],
+    ]
+    for rank, rank_lines in enumerate(ranks):
+        text = "".join(json.dumps(x) + "\n" for x in rank_lines)
+        (steps / f"dp{rank}.jsonl").write_text(text)
+    return cell
+
+
+def test_an_earlier_client_run_on_a_lower_rank_in_the_warmup_s_first_step_refuses(
+    tmp_path,
+):
+    """Steps sort by step, each step's ranks in rank order: rank 0's step of
+    the earlier run sorts before rank 1's of the warmup, the same forward."""
+    cells = _warmed(
+        tmp_path, WARMED, EARLIER_KEYS, lambda c: _after(_earlier_on_rank_0(c))
+    )
+
+    crossing = re.escape(CROSSING.format(0))
+    with pytest.raises(ValueError, match=f"r0 is not graded: {crossing}$"):
+        grade(cells[:3], cells[3])
+
+
 def test_a_run_graded_whole_leaves_out_the_steps_of_an_earlier_client_run(tmp_path):
     *real, simulated = _four(tmp_path / "one", WARMED, EARLIER_KEYS)
     # r2 stays as `cctraces_sim.sh` wrote it, so every run is graded whole.

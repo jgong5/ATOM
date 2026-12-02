@@ -368,10 +368,14 @@ def _client_run(cell, run, client, whole=False, simulated=False) -> tuple:
             f"steps of requests it did not send precede its own, {len(unsent)} "
             f"from step {unsent[0]}, and no earlier client run's export names them"
         )
-    # Its warmup starts it: an earlier run's steps all end before.
-    start = next(i for i, n in enumerate(held) if mine[i] or n & warmup_names)
-    since = zip(split[start:], held[start:])
-    if crossed := [s["step"] for s, n in since if n & earlier]:
+    # Its warmup starts it: an earlier run's steps all end before, on every rank.
+    start = next(
+        s["step"] for s, m, n in zip(split, mine, held) if m or n & warmup_names
+    )
+    crossed = [
+        s["step"] for s, n in zip(split, held) if s["step"] >= start and n & earlier
+    ]
+    if crossed:
         why.append(
             f"steps from its first on, its warmup's included, hold a request of an "
             f"earlier client run, {len(crossed)} from step {crossed[0]}, so that run "

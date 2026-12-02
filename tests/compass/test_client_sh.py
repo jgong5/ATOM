@@ -10,10 +10,10 @@ saves how it ran to ``$SEEN``, writes the export and raw records ``$SPEC``
 holds, its dataset the trace files it was given, then prints ``$SPEC``'s
 ``log`` and exits its ``rc``. Each
 breaks the step ``$BREAK`` names; ``hang`` makes aiperf write its pid to
-``$SEEN`` and sleep; ``ended`` makes it write ``$SPEC``'s raw records as
-its record processors do, their payloads stripped, write its pid to
-``$SEEN``, sleep, and leave on SIGINT, writing ``$SEEN.int``, with no export
-of its own. With ``--stop``, a stand-in compass command
+``$SEEN`` and sleep; ``ended`` makes it write ``$SPEC``'s first raw record
+as its record processors flush them, its payload stripped, and every one's
+metadata as its metrics, write its pid to ``$SEEN``, sleep, and leave on
+SIGINT, writing ``$SEEN.int``, with no export of its own. With ``--stop``, a stand-in compass command
 serves a ``sleep``. Nothing needs a driver, a server or aiperf.
 """
 
@@ -56,7 +56,11 @@ if brk == "ended":
     parts.mkdir(parents=True)
     spec = json.loads(Path(os.environ["SPEC"]).read_text())
     stripped = [{k: v for k, v in r.items() if k != "payload"} for r in spec["raw"]]
-    (parts / "raw_records_p.jsonl").write_text("".join(json.dumps(r) + "\n" for r in stripped))
+    for k, r in enumerate(stripped):
+        r["metadata"] = r["metadata"] | {"x_request_id": f"x{k}"}
+    (parts / "raw_records_p.jsonl").write_text(json.dumps(stripped[0]) + "\n")
+    metrics = "".join(json.dumps({"metadata": r["metadata"]}) + "\n" for r in stripped)
+    (parts.parent / "profile_export.jsonl").write_text(metrics)
     Path(os.environ["SEEN"] + ".t").write_text(str(os.getpid()))
     os.rename(os.environ["SEEN"] + ".t", os.environ["SEEN"])
     try:
@@ -589,9 +593,10 @@ def test_sigterm_during_aiperf_stops_it_gracefully_and_exports_what_it_recorded(
     tmp_path,
 ):
     """aiperf's SIGINT stops it sending and writes what it has; ended before
-    its export, it leaves only its record processors' raw records, whose
-    requests the export still names, with no traces, arguments, or request
-    parameters, which aiperf's export alone states."""
+    its export, it leaves only the raw records its record processors flushed,
+    whose requests the export still names, with no traces, arguments, or
+    request parameters, which aiperf's export alone states. A request whose
+    raw record it still buffered, in its metrics alone, is listed unnamed."""
     out, env = _setup(tmp_path, SIM)
     seen = tmp_path / "seen.json"
     p = subprocess.Popen(
@@ -614,12 +619,9 @@ def test_sigterm_during_aiperf_stops_it_gracefully_and_exports_what_it_recorded(
     assert (tmp_path / "seen.json.int").exists(), err
     assert not _alive(int(seen.read_text()))
     assert json.loads((out / "artifacts" / NAME).read_text()) == {
-        "requests": {
-            "a": {"trace": "t0", "sampling": None},
-            "b": {"trace": "t1", "sampling": None},
-        },
+        "requests": {"a": {"trace": "t0", "sampling": None}},
         "warmup": {},
-        "unnamed": [],
+        "unnamed": [{"x_request_id": "x1", "phase": "profiling", "trace": "t1"}],
     }
 
 
