@@ -372,7 +372,19 @@ impl NdjsonLines {
 
     /// Wait for the prefill's end: Ok once P reports `ok: true` (and its body
     /// ends), Err if it reports a failure or its body ends or fails first.
-    async fn prefill_done(mut self) -> Result<(), String> {
+    async fn prefill_done(self) -> Result<(), String> {
+        self.prefill_done_stamped().await.0
+    }
+
+    /// `prefill_done`, and the `compass` stamp of the line that reported the
+    /// end, which a simulated prefill's frontend writes there.
+    async fn prefill_done_stamped(mut self) -> (Result<(), String>, Option<String>) {
+        let mut stamp = None;
+        let result = self.prefill_done_reading(&mut stamp).await;
+        (result, stamp)
+    }
+
+    async fn prefill_done_reading(&mut self, stamp: &mut Option<String>) -> Result<(), String> {
         loop {
             let line = match self.next_json_line().await {
                 Ok(Some(line)) => line,
@@ -387,7 +399,10 @@ impl NdjsonLines {
             };
             let done = serde_json::from_slice::<Value>(&line)
                 .ok()
-                .and_then(|mut v| v.get_mut("atom_pd_prefill_done").map(Value::take));
+                .and_then(|mut v| {
+                    *stamp = v.get("compass").and_then(Value::as_str).map(str::to_owned);
+                    v.get_mut("atom_pd_prefill_done").map(Value::take)
+                });
             let Some(done) = done else {
                 debug!(
                     "ignoring an early-handoff prefill line without atom_pd_prefill_done: {}",
@@ -597,7 +612,11 @@ impl PDRouter {
             planner,
             policies,
             adapter,
-            atom_pd_concurrent: ctx.router_config.atom_pd_concurrent_dispatch(),
+            atom_pd_concurrent: {
+                let concurrent = ctx.router_config.atom_pd_concurrent_dispatch();
+                crate::compass_router::refuse_unclocked(concurrent);
+                concurrent
+            },
             atom_adapter,
         })
     }
@@ -1548,9 +1567,13 @@ impl PDRouter {
             };
             match parsed {
                 Ok(body) => {
-                    let end = PrefillEnd {
-                        done: Box::pin(lines.prefill_done()),
-                        guard: Box::new(prefill_guard.take()),
+                    let guard: Box<dyn Send> = Box::new(prefill_guard.take());
+                    let end = match crate::compass_router::done_channel() {
+                        None => PrefillEnd {
+                            done: Box::pin(lines.prefill_done()),
+                            guard,
+                        },
+                        Some(channel) => Self::clocked_prefill_end(lines, guard, channel),
                     };
                     (body, Some(end))
                 }
@@ -1885,6 +1908,40 @@ impl PDRouter {
         events::RequestReceivedEvent {}.emit();
         self.finish_atom_decode_response(res, context, decode, decode_guard)
             .await
+    }
+
+    /// An early-handoff prefill's end under the router LP: a task of its own
+    /// reads line 2, holds it to its turn on `channel` and drops P's load in
+    /// that turn, so the load ends in turn order whichever of P's end and D's
+    /// answer `send_decode_during_early_prefill` sees first in wall time; the
+    /// end returned resolves after that, holding only the emptied guard. The
+    /// task reads on when the end is dropped first: P's frontend stamps line 2
+    /// either way, and the clock waits for every message it releases.
+    fn clocked_prefill_end(
+        lines: NdjsonLines,
+        guard: Box<dyn Send>,
+        channel: String,
+    ) -> PrefillEnd {
+        let (told, done) = tokio::sync::oneshot::channel();
+        let slot = Arc::new(parking_lot::Mutex::new(Some(guard)));
+        let held = slot.clone();
+        tokio::spawn(async move {
+            let (result, stamp) = lines.prefill_done_stamped().await;
+            let turn = match stamp {
+                Some(stamp) => crate::compass_router::prefill_done(&channel, &stamp).await,
+                None => None,
+            };
+            drop(held.lock().take());
+            drop(turn);
+            let _ = told.send(result);
+        });
+        PrefillEnd {
+            done: Box::pin(async move {
+                done.await
+                    .unwrap_or_else(|_| Err("prefill end task ended".to_string()))
+            }),
+            guard: Box::new(slot),
+        }
     }
 
     fn is_ndjson_early_handoff(headers: &HeaderMap) -> bool {

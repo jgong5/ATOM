@@ -904,6 +904,7 @@ def test_bad_arguments_exit_2_before_anything_starts(tmp_path, planted, case, re
         ["--decode=http://127.0.0.1:9"],
         ["--max-concurrent-requests", "8"],
         ["--rate-limit-tokens-per-second=100"],
+        ["--atom-pd-concurrent"],
     ],
     ids=lambda words: words[0].split("=")[0],
 )

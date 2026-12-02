@@ -25,6 +25,13 @@
 //! message arriving at or after that deadline. Any clock error ends the
 //! process. Without the endpoint nothing here runs.
 //!
+//! An early-handoff prefill (ATOM #3773 + #3976) answers in two lines: line
+//! 1, the handoff, is held as a relay, and line 2, the prefill's end, on its
+//! frontend's `done` channel ([`prefill_done`]), whose turn drops the
+//! request's prefill load and sends nothing on, so placement sees that load
+//! end in turn order. A dispatch the clock cannot hold, `--atom-pd-concurrent`
+//! (ATOM #3874), ends the run at startup ([`refuse_unclocked`]).
+//!
 //! A stamped cancel is answered 204 and goes on to where its request is
 //! ([`ingress`]). It is held on `traffic->router:http`, or under a decode lead
 //! on the channel its stamp names after its seq, `c:traffic->router:cancel`. A request is handled apart from its client's connection, so
@@ -585,6 +592,37 @@ pub async fn relay(body: &mut Value) -> Option<Turn> {
         (at.channel, at.url, at.seq) = (channel, std::mem::take(&mut at.decode), sent.1);
     }
     Some(turn)
+}
+
+/// The channel an early-handoff prefill's line 2 comes on for the request
+/// being handled, `<its prefill frontend>->router:done`; None without the
+/// router LP. Read where the request is handled: the line is read later, on
+/// a task of its own.
+pub fn done_channel() -> Option<String> {
+    let lp = LP.get()?;
+    let pair = REQUEST.try_with(|h| h.borrow().pair.clone()).ok().flatten();
+    let p = pair.map_or_else(|| lp.frontend(None, "http"), |(p, _)| p);
+    Some(format!("{p}->router:done"))
+}
+
+/// Hold an early-handoff prefill's line 2, stamped `stamp`, on `channel` until
+/// it is released; the request's prefill load ends in the turn returned, which
+/// sends nothing on. None without the router LP.
+pub async fn prefill_done(channel: &str, stamp: &str) -> Option<Turn> {
+    let lp = LP.get()?;
+    Some(lp.hold(channel, self::stamp(stamp).1).await)
+}
+
+/// End the run for a PD dispatch the router LP cannot hold:
+/// `--atom-pd-concurrent` (ATOM #3874) sends decode its request before prefill
+/// answers, on no LP channel. Without the router LP, nothing.
+pub fn refuse_unclocked(atom_pd_concurrent: bool) {
+    if atom_pd_concurrent && LP.get().is_some() {
+        fail(
+            "--atom-pd-concurrent (#3874) sends decode its request before prefill \
+             answers, on no LP channel; a simulated router dispatches serially",
+        );
+    }
 }
 
 /// The decode stream, each event held until it is released and restamped for
