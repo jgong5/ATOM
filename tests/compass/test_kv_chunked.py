@@ -8,7 +8,8 @@ prompt's blocks computed by its device end, and the send writes them as they
 come, coalescing what one wait finds; after the handoff, prefill tells decode
 the write is done. `ChunkedSend` and `chunk_writes` are the pricing, which a
 record's replay calls too; the engines are real `Scheduler`s on scripted
-clocks, as in `test_kv_remote_prefill`.
+clocks, as in `test_kv_remote_prefill`. The traffic LP of a chunked run, from
+its run file, stamps each request on both frontends and reads decode's stream.
 """
 
 import itertools
@@ -601,3 +602,88 @@ def test_the_head_relays_a_send_in_every_metadata_until_its_own_is_done(
     x.status, x.leave_reason = SequenceStatus.ABORTED, "aborted"
     head.request_finished(x)
     assert getattr(head.build_connector_meta(), "compass_chunked", None) is None
+
+
+# -- the traffic LP --------------------------------------------------------
+
+
+def test_a_chunked_run_s_traffic_lp_sends_to_both_frontends_and_settles_decode_s_stream(
+    tmp_path, monkeypatch
+):
+    """`TrafficLP.from_env` on a chunked run's file: a request is stamped
+    alike on frontend-P's and frontend-D's channels, and the hold reads its
+    events off frontend-D's stream, the one channel into traffic, through its
+    return to the run's end."""
+    from importlib import metadata
+
+    try:
+        metadata.version("compass-harness")
+        from compass_harness import ADDRESS_ENV, traffic_lp
+    except metadata.PackageNotFoundError as e:
+        pytest.skip(f"{e.name} is not installed")
+    except RuntimeError as e:  # compass_harness checks aiperf at import
+        pytest.skip(str(e))
+    import asyncio
+    import json
+    import uuid
+
+    import zmq
+    from compass_harness.transport import addresses
+    from test_harness_traffic_lp import RUN, ScriptedRuntime, _credit, _key, _run
+
+    from atom.compass import clock_transport
+    from atom.compass import run as compass_run
+    from atom.compass.clock import ClockAuthority
+
+    pd = {"router_s": 2.0**-12, "kv_write_req_s": 2.0**-10}
+    table = prefill_decode_table(**RUN, **pd, chunked=True)
+    endpoint = f"inproc:test-kv-chunked-{uuid.uuid4().hex}"
+    server = clock_transport.serve(ClockAuthority(table), endpoint)
+    run_file = tmp_path / "run.json"
+    spec = {"clock_endpoint": endpoint, "bound_s": 1e6, **RUN, **pd}
+    run_file.write_text(json.dumps({**spec, compass_run.KV_CHUNKED: True}))
+    monkeypatch.setenv(compass_run.ENV, str(run_file))
+    monkeypatch.setenv(ADDRESS_ENV, str(tmp_path / "lp"))
+    monkeypatch.delenv(traffic_lp.PREFILL_URL_ENV, raising=False)
+    stream, sent = "frontend-D->traffic:stream", []
+
+    class Runtime(ScriptedRuntime):
+        def stamp_send(self, ch, at=None):
+            arrival, seq = super().stamp_send(ch, at)
+            sent.append((ch, seq, arrival))
+            return arrival, seq
+
+    monkeypatch.setattr(
+        traffic_lp, "LPRuntime", lambda *_: Runtime([(1.0, {0})], stream)
+    )
+
+    async def main():
+        traffic = traffic_lp.TrafficLP.from_env()
+        passed = []
+
+        async def on_return(worker_id, ret):
+            passed.append(ret.credit.id)
+
+        held = traffic.hold(on_return)
+        push = zmq.Context.instance().socket(zmq.PUSH)
+        push.connect(addresses(str(tmp_path / "lp"))[1])
+        traffic.send(_key(0))
+        push.send_pyobj((_key(0), 0, 1.0, True))
+        await held("worker_0", SimpleNamespace(credit=_credit(0), error=None))
+        traffic.finish()
+        try:
+            await asyncio.wait_for(traffic.done, 5)
+        finally:
+            push.close(linger=0)
+        return passed
+
+    try:
+        passed = _run(main())
+    finally:
+        server.close()
+    assert passed == [0]
+    arrival = sent[0][2]
+    assert sent == [
+        ("traffic->frontend-P:http", 0, arrival),
+        ("traffic->frontend-D:http", 0, arrival),
+    ]

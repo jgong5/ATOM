@@ -248,13 +248,15 @@ class FakeConn:
         return self.replies.pop(0)
 
 
-def test_no_offering_message_goes_ahead_of_an_lp_without_members():
+@pytest.mark.parametrize("wide", [False, True], ids=["ceilings", "wide-ceilings"])
+def test_no_offering_message_goes_ahead_of_an_lp_without_members(wide):
     """An NER asking ahead takes no message on an offering channel past its
     grant: its handler offers a send stamped at its arrival, and a TAR granted
     past a message gone ahead backdated that send (M3.1 A c=64, seed 1:
     engine-P-pp0's Store lookup at 1921.1360, behind its clock 1921.1604). The
-    ceiling stops at the arrival, and the TAR reaching it is granted it first."""
-    ca = _ca(ceilings=True)
+    ceiling stops at the arrival, and the TAR reaching it is granted it first,
+    with wide local grants off and on."""
+    ca = _ca(ceilings=True, wide_ceilings=wide)
     ctl = "frontend->engine:control#dp0"
     assert ca.on_request(ENGINE, NER, INF, [], ahead=True) == []
     log = [(ctl, 0, 0.3), (req(), 0, 0.3001)]
