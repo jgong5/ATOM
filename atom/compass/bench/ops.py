@@ -2019,10 +2019,10 @@ class Stub:
                     # its window rings: a ring cut from it (`ring_view`), smaller
                     # than the widest of it a leaf stating its window takes, read
                     # a window a token, or the view a leaf given the ring's
-                    # `window` writes a row a token; a ring a request at most.
-                    # With no activation, V4.1's FP8 prefill: its window write
-                    # writes a row a token of its pass (`_pass_rows`), and its
-                    # staging copies each request's ring whole
+                    # `window` writes a row a token of its pass (`_pass_rows`,
+                    # V4.1's window write's values `[1, T, dim]` under FP4); a
+                    # ring a request at most. With no activation nor `window`,
+                    # V4.1's prefill staging copies each request's ring whole
                     whole = _whole(s["shape"], s["stride"]) * itemsize
                     widest = max(
                         _whole(v["shape"], v["stride"]) * itemsize
@@ -2036,7 +2036,7 @@ class Stub:
                     if ring or (whole < widest if window else writes):
                         reach = rows * self.ring
                         if acts or writes:
-                            lead = acts[0]["shape"][0] if acts else _pass_rows(op)
+                            lead = _pass_rows(op) if writes else acts[0]["shape"][0]
                             reach = lead + rows * ((window or 1) - 1)
                         unit, slotted = min(reach, rows * self.ring), 1
                     elif window and not decode:

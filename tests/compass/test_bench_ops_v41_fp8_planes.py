@@ -40,9 +40,10 @@ ARCHES = ["gfx950", "gfx1250"]
 ATOM = "--kv_cache_dtype fp8"
 #: The shapes rehearsed, each with the point `measure ops` takes it at.
 SHAPES = {"prefill": "--prefill 512 1", "decode": "--width 16 --context 2048"}
-#: gfx950's decode runs V4.1's mono decode unless it is switched off; under
-#: FP8 its trace stops before any graph (`PeerEmbedding` has no contract), so
-#: its decode is traced and rehearsed on the path every other arch takes.
+#: gfx950's decode runs V4.1's mono decode unless it is switched off, whose
+#: trace refuses by design at any KV dtype (#2560: `PeerEmbedding` has no
+#: contract), so its decode is traced and rehearsed on the path every other
+#: arch takes.
 ENV = {"gfx950": {"ATOM_MONO_ENABLE": "0"}, "gfx1250": {}}
 PLANES = "atom.model_ops.attentions.deepseek_v41.planes"
 STAGE, WRITE = f"{PLANES}:_launch_stage_window", f"{PLANES}:_launch_write_planes"
@@ -143,11 +144,13 @@ def test_the_fp8_cache_s_raw_planes_are_held_and_bind_the_launches_by_name(
             assert view.data_ptr() == live[bound].data_ptr()
 
 
-def test_a_ring_launch_with_no_activation_reads_its_rings_and_writes_its_rows():
-    """The staging copies each request's ring whole, whatever its rows; the
-    window write writes a row a token of its pass, a ring a request at most.
-    Before, the raw ring was no ring to `_plan`, and a ring's reach came from
-    a first activation, which neither has."""
+def test_a_ring_launch_reads_its_rings_whole_or_writes_a_row_a_token():
+    """The staging, which takes no activation, copies each request's ring
+    whole, whatever its rows; the window write writes a row a token of its
+    pass, a ring a request at most, its values the FP8 staging's or, under
+    FP4, a `[1, T, dim]` activation, whose first dim counts no row. Before,
+    the raw ring was no ring to `_plan`, and a ring's reach came from a first
+    activation."""
     held = {f"{RING}.{i}": torch.empty(8, 1) for i in (0, 1)}
     state = ops._state(_Runner(), held)
     assert state == dict.fromkeys(held, True)  # rings, as the typed one is
@@ -172,9 +175,18 @@ def test_a_ring_launch_with_no_activation_reads_its_rings_and_writes_its_rows():
         stage |= {"ring": ring, "dim": dim}
         write = planes | {"positions": t("metadata", tokens), "dim": dim}
         write |= {"window": {"object": "WindowParams", "state": []}}
+        typed = ("values", dim, "float8_e4m3fn"), (
+            "scales",
+            dim // 32,
+            "float8_e8m0fnu",
+        )
+        fp4 = write | {
+            s: t("activation", 1, tokens, w, dtype=f"torch.{d}") for s, w, d in typed
+        }
         for name, args, rows in (
             (STAGE, stage, requests * ring),
             (WRITE, write, written),
+            (WRITE, fp4, written),
         ):
             op = {"op": name, "args": args}
             plan = stub._plan(op, [{}], {}, 4, requests, tokens, "leaf")
