@@ -186,7 +186,6 @@ carries requests in and replies out.
 
 import math
 from dataclasses import dataclass, field
-from operator import itemgetter
 
 from .channels import ChannelTable, kind_of
 from .identity import LpId
@@ -200,7 +199,6 @@ PROMISE = "PROMISE"
 ARRIVAL = "ARRIVAL"
 RUNNING = "running"
 _STANDING = (PARK, math.inf, math.inf)  # a parked member's place in each round
-_first = itemgetter(0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1099,7 +1097,8 @@ class ClockAuthority:
             # `state` iterates in name order and the sort is stable, so equal
             # N stay in name order without comparing two LpIds.
             waiting = sorted(
-                [(nv[i], i) for i, s in state.items() if s != RUNNING], key=_first
+                [(nv[i], i) for i, s in state.items() if s != RUNNING],
+                key=lambda waiter: waiter[0],
             )
             # Sorted by N, the grantable ones (N <= H) come first.
             horizon, due = self._horizon, None
