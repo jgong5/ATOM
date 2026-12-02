@@ -460,3 +460,80 @@ def test_atom_s_methods_the_clocked_hook_restates_are_as_pinned():
         for name in MIRRORED
     }
     assert seen == MIRRORED
+
+
+def test_the_run_totals_outlive_the_log_windows(
+    engine_core, monkeypatch, seq_factory, rt  # noqa: F811
+):
+    """ATOM's `[LOAD-WAIT]` log resets its counters at each window; the
+    clocked hook's totals keep the run's sums, the open window's included."""
+    from atom.compass.kv.load_wait import TOTALS
+
+    sched, _, _ = _fire(monkeypatch, seq_factory)
+    engine, _, hook = _engine(engine_core, sched, rt, tick_s=0.3, delay=0.05)
+    _step(engine_core, engine)
+    open_window = hook.load_wait_totals()
+    hook.state.LOG_INTERVAL_S = 0.0
+    hook.state.maybe_log("test")  # logs, and resets the window
+    assert hook.state.waits == 0
+    totals = hook.load_wait_totals()
+    assert totals == open_window and set(totals) == set(TOTALS)
+    assert (totals["steps"], totals["loads"], totals["waits"]) == (1, 1, 1)
+    assert (totals["landed"], totals["timed_out"], totals["wakes"]) == (1, 0, 1)
+    assert totals["held_s"] == pytest.approx(0.05)
+    assert totals["bound_s"] == pytest.approx(0.3)
+
+
+def test_an_engine_hands_in_its_load_wait_and_the_summary_counts_a_client_run_s(
+    monkeypatch, tmp_path
+):
+    """The engine hand-in's ``load_wait``, and the run summary's per engine:
+    client run 1's is the engine's at its end less that at client run 0's."""
+    import json
+
+    from test_lmcache_offload import STAGE1, StepStubBackend, Worker, runner
+
+    from atom.compass import run as compass_run
+    from atom.model_engine.engine_stats import EngineStats
+    from atom.utils.clock import LPRuntime
+
+    run = {
+        "admission_s": 0.54e-3,
+        "ipc_s": 0.001,
+        "stream_s": 0.002,
+        "bound_s": 10.0,
+        "clock_endpoint": "inproc:unused",
+        "out_dir": str(tmp_path),
+    }
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
+    a = compass_run._RecordingAuthority(run)
+    said = {"waits": 2, "landed": 1, "held_s": 0.25}
+    core = SimpleNamespace(
+        runner_mgr=Worker(runner(StepStubBackend(STAGE1))),
+        scheduler=SimpleNamespace(
+            kv_connector=None, engine_stats=EngineStats(enable_prefix_caching=True)
+        ),
+        step_hooks=(SimpleNamespace(load_wait_totals=lambda: dict(said)),),
+    )
+    monkeypatch.setattr(
+        clock,
+        "_installed",
+        LPRuntime(compass_run.ENGINE, compass_run.channel_table(run), None),
+    )
+    compass_run._engine_hand_in(run, core, {}, client_run=0)
+    said.update(waits=7, landed=5, held_s=1.0)
+    compass_run._engine_hand_in(run, core, {}, client_run=1)
+
+    def counted(k):
+        return compass_run._read_hand_ins(
+            run, tmp_path / compass_run.CLIENT_DIR.format(k), False
+        )
+
+    assert counted(1)["engine"]["load_wait"] == said
+    out = compass_run._summary(run, a, a, 0.0, counted(1), counted(0))["load_wait"]
+    assert out["engine"] == {
+        "waits": 5,
+        "landed": 4,
+        "held_s": pytest.approx(0.75),
+    }

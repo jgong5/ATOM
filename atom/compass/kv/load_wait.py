@@ -58,6 +58,11 @@ and times on the engine LP's clock:
   answers a simulated query at once, so the round trip a fresh answer waits
   for costs no time.
 
+The hook keeps `TOTALS`, the run's sums of ATOM's log counters, which the
+engine hands in under ``load_wait`` and the run summary states per engine
+(`atom.compass.run`), so grading does not read the ``[LOAD-WAIT]`` lines,
+whose windows run on the wall clock and whose last is never logged.
+
 Installed by `substitute` (from `mooncake_store.substitute`, on a simulated
 engine that offloads to the Store): ATOM's `load_wait_hook` decides as before
 whether a hook runs (``ATOM_OFFLOAD_LOAD_EVENT_WAIT``, the connector's
@@ -74,6 +79,25 @@ from atom.kv_transfer import progress_doorbell
 from atom.kv_transfer.offload import load_wait
 from atom.utils import clock
 
+#: The totals a clocked hook hands in (`ClockedLoadWait.load_wait_totals`),
+#: each `LoadWaitState`'s counter of the same or the named field, summed over
+#: the run, whatever its ``[LOAD-WAIT]`` log windows reset: steps that started
+#: loads ahead of `schedule()` and those loads, fresh answers fetched, steps
+#: with nothing worth holding, holds, the held-for loads that landed in time and
+#: those still in flight at the bound, doorbells taken while holding, and the
+#: seconds held and the bounds' seconds, on the run's clock.
+TOTALS = {
+    "steps": "steps",
+    "loads": "loads",
+    "fresh": "fresh",
+    "skipped": "skipped",
+    "waits": "waits",
+    "landed": "landed",
+    "timed_out": "timed_out",
+    "wakes": "wakes",
+    "held_s": "wait_s",
+    "bound_s": "budget_total_s",
+}
 #: How often a hold looks again for a load whose answer is still due: the
 #: engine's idle loop's KV poll (`engine_core.KV_IDLE_DRAIN_INTERVAL_S`).
 LOOK_S = 0.001
@@ -125,6 +149,20 @@ class ClockedLoadWait(load_wait.OffloadLoadWait):
             )
         self._forward_s = 0.0  # the last forward's span on the run's clock
         self._time_forwards(engine.runner_mgr)
+        # Each log window's counters, added in as `maybe_log` resets them.
+        self._totals = dict.fromkeys(TOTALS, 0)
+        state, reset = self.state, self.state._reset
+
+        def counted():
+            self._totals = self.load_wait_totals()
+            reset()
+
+        state._reset = counted
+
+    def load_wait_totals(self) -> dict:
+        """`TOTALS` over the run so far, the open log window's included."""
+        state = self.state
+        return {k: self._totals[k] + getattr(state, f) for k, f in TOTALS.items()}
 
     def _time_forwards(self, mgr) -> None:
         """Have `mgr` time each forward call, real or the DP dummy, on the
