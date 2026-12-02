@@ -1162,7 +1162,17 @@ def _add_fabric(run: dict, table) -> None:
         _dp(run, "D"),
         hop(run, "kv_write_req_s"),
         _pp(run, "P"),
+        early=pd_early_handoff(run),
     )
+
+
+def _fabric_writes(run: dict) -> bool:
+    """Whether LP fabric moves the run's KV writes (`COMPASS_NIC_MODEL`):
+    early handoff's publications then go to it, not to the decode ranks."""
+    from atom.compass.kv import fabric
+
+    entry = fabric.check_entry(run)
+    return entry is not None and entry.nic_model
 
 
 def _lmcache_engine(run: dict) -> str:
@@ -1199,7 +1209,7 @@ def _engines_table(run: dict):
             pp_links=links,
             stream_bypass=bypass,
             decode_lead=lead,
-            early_handoff=pd_early_handoff(run),
+            early_handoff=pd_early_handoff(run) and not _fabric_writes(run),
         )
     if bypass:
         raise ValueError(

@@ -314,6 +314,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _pending: ClassVar[list] = []
     _sending: ClassVar[dict] = {}
     _failed: ClassVar[dict] = {}
+    _fab_early = False
+    _ready_socks: ClassVar[dict] = {}
 
     def __init__(self, config) -> None:
         import zmq
@@ -473,6 +475,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 "pipeline stages: a chunked transfer is simulated from one stage"
             )
         self._early = True
+        # Under the NIC model LP fabric moves an early transfer from both
+        # ends' messages (`fabric.Fabric.post_early`): prefill publishes to it,
+        # not to the decode ranks, and neither end prices it.
+        self._fab_early = self._fabric_mode in ("post", "local")
         self._order = itertools.count()
         self._pending = []  # (start, order, transfer key, pages, last) not yet taken
         self._sending = {}  # transfer key -> _Transfer, its writes priced here
@@ -486,6 +492,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             if c.name.partition(":")[2].startswith("kv_ready")
         )
         self._ready_socks: dict[tuple[str, int], clock.WrappedSocket] = {}
+        if self._fab_early:
+            ready = []
         for k, channel in enumerate(ready):
             ends = table.channel(channel).source, table.channel(channel).target
             if me not in ends:
@@ -504,13 +512,13 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._ready_socks[peer, int(other or 0)] = clock.WrappedSocket(
                 self._rt, raw, channel
             )
-        if not self._ready_socks:
+        if not self._ready_socks and not self._fab_early:
             raise UnboundSeam(
                 f"the run file declares P/D early handoff, and {me} at DP rank "
                 f"{self._dp_rank} is no end of a kv_ready channel; its table "
                 f"declares {ready}"
             )
-        self._ready_s = table.lookahead(ready[0])
+        self._ready_s = table.lookahead(ready[0]) if ready else 0.0
         self._bare = self._transfer[0].pages_only()
         if not self.is_producer:
             # Each transfer's publications as they arrive: transfer id ->
@@ -523,6 +531,17 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         if not self._speculative:
             return
         _CONSUMERS.add(self)  # told of each forward, to publish its pages
+        if self._fab_early:
+            from atom.compass import run as compass_run
+            from atom.compass.kv import fabric
+
+            ch = f"{me.name}->{fabric.LP_NAME}:pub#dp{self._dp_rank}"
+            self._pubfab = fabric.FabricClient(
+                self._rt, (compass_run.spec() or {})["out_dir"], ch
+            )
+            self._pub_s = table.lookahead(ch)
+        self._tid_seq: dict = {}  # early transfer id -> request, until its answer
+        self._fab_taken: set = set()  # requests whose write request LP fabric moves
         self._pool_pages = int(getattr(config, "num_kvcache_blocks", 0) or 0)
         self._state_slots, self._state_slots_per_req = 0, 1
         # Mooncake's scheduler state (`MooncakeConnectorScheduler`): pages
@@ -656,8 +675,15 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         """Each write LP fabric answered by `now` (decode), or the own
         engine moved by `now` (prefill), is due."""
         if self._fabric_mode == "post":
-            for arrival, (key, _) in self._fabric.take():
+            for arrival, (key, done, *early) in self._fabric.take():
                 req_id, extra = self._awaiting.pop(key)
+                if early:  # an early transfer's (handoff, transfer id)
+                    handoff, tid = early
+                    if done is None:
+                        self._receiving.pop(tid, None)
+                        self._failed[req_id] = arrival
+                        continue
+                    self._handoff(tid, handoff)
                 if req_id is not None:
                     self._due[req_id] = arrival + extra
         elif self._fabric_mode == "local":
@@ -701,6 +727,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             tx.fed += 1
             tx.total = total
             ready = tx.pages_ready(avail)
+            # Publications that start together (those before ``a``) go in one.
+            while tx.fed < len(pubs) and max(tx.a, pubs[tx.fed][0]) == max(tx.a, t):
+                ready = max(ready, tx.pages_ready(pubs[tx.fed][1]))
+                tx.fed += 1
             if ready > tx.written:
                 self._queue(key, max(tx.a, t), ready - tx.written, False)
                 tx.written = ready
@@ -797,9 +827,12 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         its request's, as Mooncake's final handoff is (`process_pd_completions`)."""
         if self.is_producer or key[0] != "early":
             return
-        got = self._receiving.pop(key[1], None)
         note = self._notes.get(key[1])
-        handoff = note[1][1] if note and note[1] else None
+        self._handoff(key[1], note[1][1] if note and note[1] else None)
+
+    def _handoff(self, tid, handoff) -> None:
+        """Decode: early transfer `tid`'s handoff is its request's."""
+        got = self._receiving.pop(tid, None)
         if got is not None and handoff is not None:
             _, params, seq = got
             params.update(handoff)
@@ -907,6 +940,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._pending_early_answers[seq.id] = seq
         self._awaiting_send.add(str(seq.id))
         self._by_transfer[transfer_id] = seq.id
+        self._tid_seq[transfer_id] = seq.id
         params["num_prompt_tokens"] = seq.num_prompt_tokens
 
     def cancel_preadmission(self, seq) -> None:
@@ -921,9 +955,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._awaiting_send.discard(str(seq.id))
             self._unpin(seq.id)
             self._forget_early_source(seq.id)
-            self._by_transfer.pop(
-                (seq.kv_transfer_params or {}).get("transfer_id"), None
-            )
+            tid = (seq.kv_transfer_params or {}).get("transfer_id")
+            self._by_transfer.pop(tid, None)
+            self._tid_seq.pop(tid, None)
 
     def _unpin(self, req_id) -> None:
         if self._speculative:
@@ -994,7 +1028,13 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._tell(("pub", t, notes), t)
 
     def _tell(self, message, t: float) -> None:
-        """Prefill: send every decode rank `message`, made at `t`."""
+        """Prefill: send every decode rank `message`, made at `t`; under the
+        NIC model, LP fabric, which moves the transfer (``pub`` / ``end``)."""
+        if self._fab_early:
+            kind, _, items = message
+            at = max(t, self._rt.now) + self._pub_s
+            self._pubfab.send((kind, items), at=at)
+            return
         data = pickle.dumps(message)
         at = max(t, self._rt.now) + self._ready_s
         for sock in self._ready_socks.values():
@@ -1039,6 +1079,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             # Nothing moves: the claim goes now, and decode's write request,
             # if it comes, is refused.
             self._sending.pop(("early", transfer_id), None)
+            if self._fab_early:
+                self._fab_taken.discard(seq.id)
+                self._tid_seq.pop(transfer_id, None)
             self._drop_claim(seq.id, r)
             return
         self._feed(("early", transfer_id), self._pubs.get(seq.id, ()), (r, handoff))
@@ -1122,13 +1165,34 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         a = max(t, self._rt.now) + self._latency_s
         for req_id, params, blocks in self._queued:
             key, _ = self._send(params, blocks, a)
-            if self._early and params.get("chunked_transfer"):
+            if self._fab_early and params.get("chunked_transfer"):
+                self._post_early(key, req_id, params["transfer_id"], a, blocks)
+            elif self._early and params.get("chunked_transfer"):
                 tid = params["transfer_id"]
                 self._open(("early", tid), req_id, key, a, blocks, self._latency_s)
                 self._fed(tid)
             else:
                 self._write(key, req_id, a, blocks, self._latency_s)
         self._queued.clear()
+
+    def _post_early(self, pair, req_id, tid, a: float, blocks: int) -> None:
+        """Decode, under the NIC model: post the early transfer's write
+        request to LP fabric at its arrival `a`, with the price of its pages
+        and last write; due at the answer, with the handoff it carries."""
+        m = self._transfer[0]
+        key = (self._rt.me.name, self._dp_rank, next(self._seq))
+        p_lp, p_rank, d_lp, d_rank = self._ends(pair, None)
+        model = (
+            m.bytes_per_block,
+            m.slot_bytes,
+            m.staging_bytes,
+            m.slot_after_blocks,
+            m.latency_s,
+            m.setup_s,
+        )
+        post = (key, tid, p_lp, p_rank, d_lp, d_rank, blocks, model)
+        self._fabric.send(("early", [post]), at=a)
+        self._awaiting[key] = (req_id, 0.0)
 
     def _send(self, params, blocks, a=None) -> tuple[tuple[str, int], float]:
         """Decode: send the request's write request, or with `blocks` None its
@@ -1214,6 +1278,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             params["do_remote_prefill"] = False
             if self._early:
                 self._receiving.pop(params.get("transfer_id"), None)
+            if self._fab_early and params.get("chunked_transfer"):
+                self._fabric.send(("forget", params["transfer_id"]))
             self._send(params, None)
         seq.kv_transfer_params_output = transfer_params(
             seq,
@@ -1253,6 +1319,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             pending = pending or any(
                 tx.req_id == req_id for tx in self._sending.values()
             )
+        if self._fab_early and self._speculative:
+            pending = pending or req_id in self._fab_taken
         if str(req_id) not in self._awaiting_send or pending:
             return
         self._ready.pop(req_id, None)
@@ -1291,6 +1359,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 self._forget_early_source(early)
                 if early in self._aborted:
                     logger.info("compass: a write request for aborted %s", early)
+                    continue
+                if self._fab_early:
+                    self._fab_taken.add(early)
                     continue
                 key = ("early", req_id)
                 self._open(key, early, other, a, blocks, 0.0)
@@ -1336,6 +1407,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._take_write_requests()
         if self._early and not self.is_producer:
             self._take_notices()
+        if self._fab_early and self._speculative:
+            self._take_fabric_answers()
         if self._queued and not self._dummies:
             self._post(self._device_end)
         # The engine's aggregation keeps one poll in flight, so a poll returns
@@ -1365,6 +1438,26 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     del self._failed[req_id]
                 output.failed_recving.update(failed)
         return output
+
+    def _take_fabric_answers(self) -> None:
+        """Prefill, under the NIC model: each early transfer LP fabric
+        answered is done at the answer's arrival, which frees its source."""
+        for arrival, (tid, done) in self._pubfab.take():
+            seq_id = self._tid_seq.pop(tid, None)
+            if seq_id is None:
+                continue
+            self._fab_taken.discard(seq_id)
+            if str(seq_id) in self._awaiting_send:
+                self._due[seq_id] = arrival
+            end = self._ended.get(seq_id)
+            logger.info(
+                "compass: early KV transfer %s through LP fabric, prefill end at "
+                "%r, done at %r, answered at %r simulated s",
+                seq_id,
+                None if end is None else end[0],
+                done,
+                arrival,
+            )
 
     def has_pending_work(self) -> bool:
         """Keeps an idle decode engine polling until its parked requests are ready."""

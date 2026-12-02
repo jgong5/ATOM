@@ -336,6 +336,11 @@ try:
     # deployment's topology and the bench parameters (kv/fabric.py).
     if (fab := compass_fabric.build_entry()) is not None:
         run[compass_fabric.ENTRY] = fab
+        # The Store model alone has decode price its own links, which early
+        # handoff takes in the past: that run keeps the legacy serial relay.
+        if compass_run.pd_early_handoff(run) and compass_fabric.check_entry(run).posts_egress:
+            run[compass_run.PD_EARLY_HANDOFF] = False
+            print("compass: ATOM_PD_EARLY_HANDOFF is on, and COMPASS_STORE_OWNER_MODEL without COMPASS_NIC_MODEL is simulated with the legacy serial relay only; this run takes that relay", file=sys.stderr)
     lookaheads = "-"
     if router_lp:
         run["router"] = compass_run.router_binary(router_lp)

@@ -52,6 +52,23 @@ only its own P instance's windows, all on one owner of the CAL's (no egress,
 extra is 0. A topology where that holds for every pool (`store_engaged`)
 posts nothing at all, so the CAL entry's sims stay byte-identical.
 
+**Early handoff** (ATOM #3773 + #3976, the run file's ``pd_early_handoff``,
+the NIC model on). Prefill's NIC writes each chunk of a prompt once decode's
+write request has reached prefill and the forward that computed it has
+returned, so the two ends' information meets here: decode posts its write
+request (``early``, on ``kv#dp<r>`` at its arrival ``a``, as it posts a whole
+write) and each prefill rank posts the pages each forward completed and each
+request's end and handoff (``pub`` / ``end``, on
+``engine-P<k>->fabric:pub#dp<r>`` at the forward's return or ``r`` plus that
+channel's lookahead). Each chunk is a flow from the later of the two
+messages, which is the one being taken, so it never starts behind the
+engine; the pages published before ``a`` go in one flow at ``a``, and the
+last flow, from the end's arrival, carries the rest with the state slot and
+staging row and pays the write tail. Decode is answered ``(key, done,
+handoff, transfer id)`` and prefill ``(transfer id, done)``, ``done`` no
+earlier than the end's arrival; a prefill that aborted answers decode
+``(key, None, None, transfer id)`` at once.
+
 Nothing here imports torch or the engine; zmq is imported where a socket is
 made.
 """
@@ -702,6 +719,41 @@ class Model:
 
 
 @dataclass
+class _Early:
+    """An early handoff's transfer as LP fabric holds it: prefill's
+    publications ``(arrival, pages, prompt pages)`` and end ``(arrival,
+    handoff)``, prefill's channel, decode's write request and channel, and
+    its flows."""
+
+    pubs: list = field(default_factory=list)
+    end: tuple | None = None
+    p_ch: str | None = None
+    req: tuple | None = None
+    fed: int = 0
+    written: int = 0
+    flows: int = 0
+    left: int = 0
+    last: float = -math.inf
+    tail: float = 0.0
+    closed: bool = False
+
+
+def early_write(model: tuple, pages: int, last: bool) -> tuple[int, float]:
+    """The bytes and tail of an early handoff's write of `pages`, with
+    `model` decode's ``(bytes a block, slot, staging, slot after blocks,
+    latency, setup)``: the last write carries the slot and staging row and
+    pays a latency a write it takes (`TransferModel.writes`), the others none
+    (their latency overlaps the next write's bytes)."""
+    bpb, slot, staging, slot_after, latency, _ = model
+    if not last:
+        return pages * bpb, 0.0
+    moved = pages * bpb + slot + staging
+    after = staging + (slot if slot_after else 0)
+    writes = max(1, (moved > after) + (after > 0))
+    return moved, writes * latency
+
+
+@dataclass
 class _Job:
     """A write (its stage flows) or a get window (its owner subflows)."""
 
@@ -733,6 +785,9 @@ class Fabric:
         self.answer_writes = answer_writes
         self._pairs: set = set()  # (p_lp, p_rank, d_lp, d_rank) that paid setup
         self.counts = dict.fromkeys(COUNTS, 0)
+        self.early: dict = {}  # early handoff transfer id -> _Early
+        self._gone: set = set()  # early transfers decode will not ask for
+        self._due: list = []  # answers found while posting, sent at the next advance
 
     def post_write(self, ch: str, arrival: float, w: tuple) -> None:
         """Decode's write `w`: ``(key, p_lp, p_rank, d_lp, d_rank, stages,
@@ -760,6 +815,92 @@ class Fabric:
             )
             job.left += 1
             self.counts["write_flows"] += 1
+
+    def post_early(self, ch: str, arrival: float, w: tuple) -> None:
+        """Decode's write request for an early handoff's transfer `w`:
+        ``(key, transfer id, p_lp, p_rank, d_lp, d_rank, blocks, model)``,
+        arrived at `arrival`."""
+        key, tid, *rest = w
+        if tid in self._gone:
+            return
+        e = self.early.setdefault(tid, _Early())
+        e.req = (ch, key, *rest)
+        self.counts["writes"] += 1
+        self._feed(tid, arrival)
+
+    def post_published(self, ch: str, arrival: float, kind: str, items) -> None:
+        """A prefill rank's publications: ``pub`` items ``(transfer id, pages,
+        prompt pages)`` a forward completed, or ``end`` items ``(transfer id,
+        handoff)``, None for an aborted prefill; arrived at `arrival`."""
+        for tid, *body in items:
+            if tid in self._gone:
+                continue
+            e = self.early.setdefault(tid, _Early())
+            e.p_ch = ch
+            if kind == "pub":
+                e.pubs.append((arrival, *body))
+            else:
+                e.end = (arrival, body[0])
+            self._feed(tid, arrival)
+
+    def forget_early(self, tid) -> None:
+        """Decode will not ask for `tid`'s write: drop what is held for it."""
+        self.early.pop(tid, None)
+        self._gone.add(tid)
+
+    def _feed(self, tid, now: float) -> None:
+        """Start `tid`'s flows that the messages taken so far allow, at `now`,
+        the arrival of the one being taken."""
+        e = self.early[tid]
+        if e.req is None or e.closed:
+            return
+        ch, key, *_, blocks, model = e.req
+        if e.end is not None and e.end[1] is None:
+            del self.early[tid]
+            self._due.append((ch, (key, None, None, tid), now))
+            return
+        ready = e.written
+        while e.fed < len(e.pubs):
+            _, avail, total = e.pubs[e.fed]
+            e.fed += 1
+            offset = max(0, total - blocks)
+            ready = max(ready, min(avail, total) - offset)
+        if ready > e.written:  # every page published by now, in one flow
+            self._early_flow(tid, e, now, ready - e.written, False)
+            e.written = ready
+        if e.end is None:
+            return
+        rest = blocks - e.written
+        if rest > 0 or model[1] or model[2] or not e.flows:
+            self._early_flow(tid, e, now, max(rest, 0), True)
+        e.written, e.closed = blocks, True
+        self._done_early(tid, e, now)
+
+    def _early_flow(self, tid, e: _Early, start: float, pages: int, last: bool):
+        _, _, p_lp, p_rank, d_lp, d_rank, _, model = e.req
+        nbytes, tail = early_write(model, pages, last)
+        pair = (p_lp, p_rank, d_lp, d_rank)
+        if nbytes > 0 and pair not in self._pairs:
+            self._pairs.add(pair)
+            tail += model[5]
+        e.tail += tail
+        res, solo, tx = self.model.write_resources(p_lp, p_rank, d_lp, d_rank)
+        self.engine.add(("x", tid, e.flows), start, nbytes, res, solo, "w", tx)
+        e.flows += 1
+        e.left += 1
+        self.counts["write_flows"] += 1
+
+    def _done_early(self, tid, e: _Early, now: float | None = None) -> None:
+        """Answer both ends once `tid` is closed and its flows are done: at
+        its last byte plus its tail, no earlier than its end's arrival."""
+        if not e.closed or e.left:
+            return
+        del self.early[tid]
+        ch, key = e.req[:2]
+        done = max(e.last + e.tail, e.end[0])
+        self._due.append((ch, (key, done, e.end[1], tid), done))
+        if e.p_ch is not None:
+            self._due.append((e.p_ch, (tid, done), done))
 
     def post_egress(self, arrival: float, e: tuple) -> None:
         """A write decode priced on its own link (the NIC model off): ``(key,
@@ -819,12 +960,25 @@ class Fabric:
         )
 
     def busy(self) -> bool:
-        return self.engine.busy() or any(e.busy() for e in self.cf.values())
+        return (
+            self.engine.busy()
+            or any(e.busy() for e in self.cf.values())
+            or bool(self._due)
+        )
 
     def advance(self, T: float) -> list:
-        out = []
+        out, self._due = self._due, []
         for (kind, key, *_), t in self.engine.advance(T):
             if kind == "e":
+                continue
+            if kind == "x":
+                e = self.early.get(key)
+                if e is not None:
+                    e.left -= 1
+                    e.last = max(e.last, t)
+                    self._done_early(key, e)
+                    out.extend(self._due)
+                    self._due = []
                 continue
             job = self.jobs[(kind, key)]
             job.left -= 1
@@ -896,6 +1050,13 @@ class FabricLP:
                         self.fabric.post_egress(arrival, e)
                 elif kind == "get":
                     self.fabric.post_get(ch, arrival, body[0])
+                elif kind == "early":
+                    for w in body[0]:
+                        self.fabric.post_early(ch, arrival, w)
+                elif kind in ("pub", "end"):
+                    self.fabric.post_published(ch, arrival, kind, body[0])
+                elif kind == "forget":
+                    self.fabric.forget_early(body[0])
                 else:
                     raise FabricRefusal(f"LP fabric takes no {kind!r} on {ch}")
 
@@ -1149,11 +1310,16 @@ def add_fabric(
     dp_d: int,
     kv_write_req_s: float,
     prefill_pp: int = 1,
+    early: bool = False,
 ) -> None:
     """LP ``fabric`` and its channels: each decode rank's posts and answers
     (``kv#dp<r>``, the write request's lookahead each way) under the NIC model
     or where it posts egress, and each prefill rank's windows and answers
     (``get#dp<r>``, `entry.get_s` each way) where the Store model moves any.
+    Under `early` handoff with the NIC model, each prefill rank's
+    publications and answers (``pub#dp<r>``, the write request's lookahead
+    each way); early handoff beside the Store model alone, whose decode prices
+    its own links, is refused.
     Each answer channel is quiet: an engine reads an answer at its own next
     poll, as it reads a completion it priced itself, never woken for it.
     Refuses an instance the topology does not place."""
@@ -1166,6 +1332,12 @@ def add_fabric(
         **{d: dp_d for d in ds},
     }
     entry.topology.check_run(ps, ds, widths)
+    if early and entry.posts_egress:
+        raise FabricRefusal(
+            f"{STORE_ENV} without {NIC_ENV} prices decode's writes on its own "
+            "links, which early handoff takes in the past; set "
+            f"{NIC_ENV}=1, or ATOM_PD_EARLY_HANDOFF=0 for the legacy relay"
+        )
     if entry.gets:
         for p in ps:
             entry.topology.pool_of(p)
@@ -1191,6 +1363,15 @@ def add_fabric(
                     back = f"{LP_NAME}->{eng.name}:kv#dp{r}"
                     table.declare(back, fab, eng, kv_write_req_s, "inline")
                     table.mark_quiet(back)
+    if early and entry.nic_model:
+        for p in ps:
+            eng = LpId(f"engine-{p}")
+            for r in range(dp_p):
+                name = f"{eng.name}->{LP_NAME}:pub#dp{r}"
+                table.declare(name, eng, fab, kv_write_req_s, "inline")
+                back = f"{LP_NAME}->{eng.name}:pub#dp{r}"
+                table.declare(back, fab, eng, kv_write_req_s, "inline")
+                table.mark_quiet(back)
     if entry.gets:
         if not entry.get_s > 0:
             raise FabricRefusal("the Store model's get hop must be positive")
