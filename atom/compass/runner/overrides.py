@@ -644,6 +644,7 @@ class HostDeviceRecurrence:
         launch_pa=None,
         ipc_sync=False,
         launch_pool=None,
+        ipc_hold=False,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
         # `DEVICE_CONTEND_ENV`: the device term, None as before; `contend`, the
@@ -659,6 +660,14 @@ class HostDeviceRecurrence:
         # was priced so, None where it made none.
         self.ipc_sync = bool(ipc_sync)
         self.ipc_synced = None
+        # `pp_send.HOLD`: price a forward's PP IPC event-destroy holds from its
+        # batch's ``compass_ipc_hold`` in place of `pp_send.EVENT_SYNC`'s launch
+        # rule; `ipc_holds`, the last forward's holds ``(start, end, site)``,
+        # and `ipc_hold_lists`, its lists after them; None where it priced none.
+        self.ipc_hold = bool(ipc_hold)
+        self.ipc_holds = None
+        self.ipc_hold_lists = None
+        self._aux_hold = -math.inf
         # `LAUNCH_PA_ENV`: the launch-share term, None as before; `pd_share`, the
         # share of the last forward's base window its launch priced, None where
         # it priced none.
@@ -828,15 +837,50 @@ class HostDeviceRecurrence:
         start = launch_end - launch  # the launch's start, as the window states it
         release = getattr(batch, "compass_pp_release", -math.inf)
         queued_end = self.ends[-1] + getattr(batch, "compass_queued_s", 0.0)
+        # `pp_send.HOLD`: the receive's entry reap, and the opened ``ready``'s
+        # add after it, hold the launch's start (its kernels queue after them).
+        hold = getattr(batch, "compass_ipc_hold", None) if self.ipc_hold else None
+        self.ipc_holds = self.ipc_hold_lists = None
+        self._aux_hold = -math.inf
+        if hold is not None:
+            from atom.compass.runner.pp_send import reap
+
+            holds, rx, tx = [], hold.get("rx"), hold.get("tx")
+            copy_free, retire = hold.get("copy_free", -math.inf), hold.get("retire", {})
+            if rx is not None:
+                before = max(queued_end, copy_free)  # this frame's kernels not queued yet
+                rx, held = reap(rx, prepared, before, holds, "rx")
+                start = max(start, held)
+                if retire.get("rx"):
+                    rx, start = reap(rx, start, before, holds, "add_rx")
+                    rx += [queued_end] * retire["rx"]
+                launch_end = start + launch
+                host = max(host, start)
         if self.contend_pd is not None:
             device_s += self._contend_pd(batch, max(queued_end, host, release))
         self.target_end = max(queued_end, host, release) + device_s
+        if hold is not None:
+            # ``finish_aux``'s add at the kernels' end (after run_model on the
+            # last stage: it holds the exit), then the send's entry reap.
+            this = max(self.target_end, copy_free)
+            if rx is not None and retire.get("aux"):
+                rx, held = reap(rx, launch_end, this, holds, "add_aux")
+                rx += [self.target_end] * retire["aux"]
+                if self.last:
+                    self._aux_hold = held
+                else:
+                    launch_end = max(launch_end, held)
+            if tx is not None:
+                tx, held = reap(tx, launch_end, this, holds, "tx")
+                launch_end = max(launch_end, held)
+            self.ipc_holds, self.ipc_hold_lists = holds, (rx, tx)
         # `pp_send.EVENT_SYNC`: a launch in which the stage makes an interprocess
         # event ends no earlier than its target's device end (ATOM's host waits
         # there for the device to run all it queued, its own forward included);
         # one that makes it after its launch leaves no earlier than it (`_exit`).
+        # Under `pp_send.HOLD` the holds above price it instead.
         self.ipc_synced = getattr(batch, "compass_ipc_sync", None) if self.ipc_sync else None
-        if self.ipc_synced == "launch":
+        if self.ipc_synced == "launch" and not self.ipc_hold:
             launch_end = max(launch_end, self.target_end)
         self._held = now, launch_end, output, post
         if not draft_s:
@@ -1026,8 +1070,10 @@ class HostDeviceRecurrence:
         """
         _, launch_end, output, post = self._held
         released = launch_end
-        if self.ipc_synced == "exit":
+        if self.ipc_synced == "exit" and not self.ipc_hold:
             released = max(released, target_end)
+        if self.ipc_hold:  # `pp_send.HOLD`: the last stage's finish_aux add, after run_model
+            released = max(released, self._aux_hold)
         if self.sync:
             released = max(launch_end, end)
         elif output and self.last is None:
@@ -2593,6 +2639,8 @@ class NonAllocatingRunner(
         out.device_window = getattr(self, "_device_window", None)
         if "_device_target" in vars(self):  # COMPASS_STORE_LAUNCHED_QUEUE=1
             out.device_target = vars(self)["_device_target"]
+        if "_ipc_hold" in vars(self):  # COMPASS_PP_IPC_HOLD=1
+            out.device_holds, out.ipc_hold_lists = vars(self)["_ipc_hold"]
         out.pp_send = self._pp_send(batch, seconds)
         if out.pp_send is not None:
             out.predicted_s -= out.pp_send[1]
@@ -2970,6 +3018,11 @@ def _group_step_seconds(
         # COMPASS_STORE_LAUNCHED_QUEUE=1: its target's device end, which bounds
         # what its launch queues (a drafter's passes are queued after it).
         vars(runner)["_device_target"] = host.target_end
+    if isinstance(host, HostDeviceRecurrence) and getattr(host, "ipc_holds", None) is not None:
+        # COMPASS_PP_IPC_HOLD=1: its holds and its stage's lists after them.
+        vars(runner)["_ipc_hold"] = (tuple(host.ipc_holds), host.ipc_hold_lists)
+    elif "_ipc_hold" in vars(runner):
+        del vars(runner)["_ipc_hold"]
     group_s, targets, pulls = charge_s, None, None
     out_s = getattr(host, "out_s", None)
     waited = lookup_s, pricing_s
@@ -3029,6 +3082,8 @@ def _group_step_seconds(
         **({"pd_calls": host.pd_calls} if getattr(host, "pd_calls", None) is not None else {}),
         # Where it made an interprocess event, priced (`pp_send.EVENT_SYNC`).
         **({"ipc_sync": host.ipc_synced} if getattr(host, "ipc_synced", None) else {}),
+        # Its PP IPC event-destroy holds, (start, end, site) (`pp_send.HOLD`).
+        **({"ipc_holds": [list(h) for h in host.ipc_holds]} if getattr(host, "ipc_holds", None) else {}),
         # The share of its launch's base window P->D calls covered (`LAUNCH_PA_ENV`).
         **({"pd_share": host.pd_share} if getattr(host, "pd_share", None) is not None else {}),
         # The P->D write tasks in service its launch priced (`LAUNCH_POOL_ENV`).

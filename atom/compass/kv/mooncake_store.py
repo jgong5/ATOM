@@ -572,6 +572,10 @@ class StoreShell:
             self.counts |= {"pp_report_held": 0, "pp_report_forced": 0}
         if self._stage is not None and stage_stream.note_at_price():
             self.counts |= {"late_notes": 0}  # forwards heard of after a step past their launch start
+        if self._stage is not None and getattr(self._stage, "_holds", False):
+            # COMPASS_PP_IPC_HOLD=1: fences held by a PP IPC hold, and their seconds.
+            self.counts |= {"hold_waits": 0, "hold_wait_s": 0.0}
+            self._stage.counts = self.counts
         self.offered_late_s = 0.0  # the latest offer's lateness, at most
         if self._offer is None:
             self._install_flush()
@@ -962,11 +966,18 @@ class StoreShell:
                 f"{stage_stream.NOTE_ENV}=1: a later stage's forward in launch reaches "
                 "the head only when its call returns otherwise"
             )
+        # COMPASS_PP_IPC_HOLD=1: the stages' PP IPC holds hold the copies'
+        # fences (refused without COMPASS_STORE_LAUNCHED_QUEUE=1; inert
+        # without a pipeline priced under PP_IPC and EVENT_SYNC).
+        from atom.compass.runner.pp_send import hold_active
+
+        holds = hold_active() and pp > 1
         self._stage = stage_stream.StreamCopies(
             workers,
             [self._timelines[k // self._per_stage] for k in range(self._world)],
             self._stage_terms["share"],
             launched=launched,
+            **({"holds": True} if holds else {}),
         )
         self._stage_seq = itertools.count()
         self._stage_pending: dict = {}  # seq -> {stage: [(rank, kind, req)]}

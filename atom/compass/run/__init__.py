@@ -2713,7 +2713,7 @@ def runner(model_runner, tree) -> None:
         launch_pd = host_launch_pd(host)
         launch_pa = host_launch_pa(host)
         launch_pool = host_launch_pool(host, config)
-        from atom.compass.runner.pp_send import event_sync_on
+        from atom.compass.runner.pp_send import event_sync_on, hold_active
         contend_pd = device_contend_pd(run.get(STEP_LINEAR))
         model_runner.compass_host = replay or HostDeviceRecurrence(
             host.get("laws", {}),
@@ -2733,6 +2733,7 @@ def runner(model_runner, tree) -> None:
             launch_pa=launch_pa,
             ipc_sync=event_sync_on(),
             launch_pool=launch_pool,
+            **({"ipc_hold": True} if hold_active() else {}),
         )
         if replay is not None:
             replay.now = lambda: float(slot[0])

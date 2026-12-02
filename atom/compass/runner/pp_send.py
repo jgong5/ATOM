@@ -132,6 +132,93 @@ class EventCadence:
         return made
 
 
+#: ``COMPASS_PP_IPC_HOLD=1`` (opt-in; unset or 0, nothing changes; any other
+#: value refused, and 1 without ``COMPASS_STORE_LAUNCHED_QUEUE=1``): the event
+#: destroy holds of ATOM's IPC boundary, which REPLACE `EVENT_SYNC`'s launch
+#: rule (never added to it). `atom.distributed.pp_ipc` keeps two `_Retired`
+#: lists a stage: its receiver's (the peer's ``ready`` / ``aux_ready`` it opened,
+#: retired at its receive / ``finish_aux``, and its own ``consumed``, retired at
+#: its release), whose fences it records on the forward stream, and its
+#: sender's (its own ``ready`` / ``aux_ready``, retired at its send after the
+#: copies, and the peer's ``consumed`` it opened, retired at the send whose ack
+#: brings a new handle, before the copies), whose fences it records on its copy
+#: stream; a role's event is retired every ``EVENT_USES`` records after its
+#: first (`HoldCadence`). Each list's reap (at the receive's / send's entry and
+#: inside each ``_Retired.add``) destroys every retired event whose fence its
+#: stream has reached; ROCm clr 7.2.4's ``hipEventDestroy`` of an interprocess
+#: event (``~IPCEvent`` -> ``ihipHostUnregister`` -> ``SyncAllStreams``) waits
+#: for every stream of the device, the forward and the copy stream, under the
+#: process-wide ``eventSetLock``, which a HIP event's creation and destruction
+#: take too. So the stage's host holds until its device's streams have run all
+#: they held at the reap (`reap`: the hold), and a Store copy's fence created
+#: or destroyed in a hold waits for its end (`atom.compass.kv.stage_stream`).
+#: The stage loop keeps the lists (`StageSends`) and hands the forward's
+#: runner theirs (``compass_ipc_hold``); `HostDeviceRecurrence` prices the
+#: holds (recv-entry and the ready's add before the launch, finish_aux's add
+#: at its end, the send's entry after it) and hands back the lists and the
+#: holds (``device_holds``). No fitted constant: on #3720's CAL calseg2 this
+#: placed 98 % of the observed hold time (92 % of the predicted observed),
+#: and on calseg3 (stamped hipEventDestroy, validation) 99 % / 91 %. Not
+#: modelled (residuals): a fence that its own add's reap finds complete (an
+#: idle copy stream, ~20 % of the sender's ``consumed``), and ~1.3 ms a
+#: destroy past the drain. Inert without `PP_IPC` or `EVENT_SYNC`.
+HOLD = "COMPASS_PP_IPC_HOLD"
+HOLD_LAUNCHED = "COMPASS_STORE_LAUNCHED_QUEUE"
+
+
+def hold_on() -> bool:
+    """`HOLD` set to 1; unset or 0 false; refused for any other value and for 1
+    without ``COMPASS_STORE_LAUNCHED_QUEUE=1``, whose copies the holds hold."""
+    value = os.environ.get(HOLD, "0")
+    if value in ("", "0"):
+        return False
+    if value != "1":
+        raise ValueError(f"{HOLD}={value!r} is refused: 1 (on), or unset / 0 (off)")
+    if os.environ.get(HOLD_LAUNCHED, "0") != "1":
+        raise ValueError(
+            f"{HOLD}=1 is refused without {HOLD_LAUNCHED}=1: the holds hold the "
+            "Store copies priced on their stage's launched queue"
+        )
+    return True
+
+
+def hold_active() -> bool:
+    """`HOLD` on a run that prices ATOM's IPC boundary and its events (`PP_IPC`
+    and `EVENT_SYNC`); else the switch is inert."""
+    return hold_on() and ipc_on() and event_sync_on()
+
+
+class HoldCadence:
+    """One role's interprocess events, slot by slot, as `pp_ipc._Rotating`
+    replaces them: `record(k)` is true when that record REPLACES slot `k`'s
+    event, retiring the old one: after every `uses` records, never at the
+    first (which makes the slot's first event, retiring none)."""
+
+    def __init__(self, slots: int, uses: int) -> None:
+        self.uses_max = uses
+        self.uses = [None] * slots
+
+    def record(self, k: int) -> bool:
+        replaced = self.uses[k] is not None and self.uses[k] >= self.uses_max
+        if self.uses[k] is None or replaced:
+            self.uses[k] = 0
+        self.uses[k] += 1
+        return replaced
+
+
+def reap(items: list, t: float, idle: float, holds: list, site: str) -> tuple[list, float]:
+    """`pp_ipc._Retired.reap` at `t` on a list of retired events, each its
+    fence's completion: every one completed by `t` is destroyed, and the host
+    then holds until `idle`, when its device's streams have run all they held
+    (a hold ``(t, idle, site)`` joins `holds` where `idle` is past `t`).
+    Returns the events left and the host's time after the reap."""
+    left = [c for c in items if c > t]
+    if len(left) == len(items) or not idle > t:
+        return left, t
+    holds.append((t, idle, site))
+    return left, idle
+
+
 def sync_site(sends: bool, made_send: bool, made_release: bool, aux: bool) -> str | None:
     """Where a forward makes an interprocess event, if it makes any: ``launch``
     (its send's ``ready``; or its ``consumed`` on a stage that sends on, whose
@@ -286,6 +373,18 @@ class StageSends:
                 slots,
             )
         self.aux_frame = False  # the frame last received carried an aux block
+        # HOLD: this stage's two `_Retired` lists, each its retired events'
+        # fence completions (`HostDeviceRecurrence` prices their reaps).
+        self.hold = None
+        if self.ipc and hold_active():
+            slots, uses = ipc_constants()
+            self.hold = {
+                role: HoldCadence(slots, uses)
+                for role in ("rx_ready", "rx_aux", "rx_consumed", "tx_ready", "tx_aux", "tx_consumed")
+            }
+            self.hold_slots = slots
+            self.hold_rx: list = []
+            self.hold_tx: list = []
 
     def __call__(self, name, *args, wait_out=False):
         if not self.rt.in_run or name not in ("forward", "flush_pp_send"):
@@ -407,8 +506,16 @@ class StageSends:
             site = sync_site(sending is not None, made_send, made_release, self.aux_frame)
             if site is not None:
                 args[0].compass_ipc_sync = site
+        if self.hold is not None:
+            args[0].compass_ipc_hold = self._hold_in()
         t0 = self.rt.now
         reply = self.call(name, *args, wait_out=wait_out)
+        if self.hold is not None:
+            lists = getattr(reply, "ipc_hold_lists", None)
+            if lists is not None:
+                rx, tx = lists
+                self.hold_rx = list(rx) if rx is not None else self.hold_rx
+                self.hold_tx = list(tx) if tx is not None else self.hold_tx
         if self.data_in:
             self._ipc_free(reply)
         if self.data_out:
@@ -417,6 +524,28 @@ class StageSends:
             if post_s > 0:
                 self.rt.advance_to(self.rt.now + post_s)
         return reply
+
+    def _hold_in(self) -> dict:
+        """`HOLD`: what this forward's runner prices its reaps with: the two
+        lists (None for a side the stage lacks), the copy stream's tail (its
+        last send's copies), and the events its receive and ``finish_aux``
+        retire (``rx``: the opened ``ready``, and the ``consumed`` released in
+        the receive when no aux block travels; ``aux``: the opened
+        ``aux_ready`` and the ``consumed`` released at ``finish_aux``)."""
+        rx = aux = 0
+        if self.data_in:
+            k = (self.received - 1) % self.hold_slots
+            rx += self.hold["rx_ready"].record(k)
+            if self.aux_frame:
+                aux += self.hold["rx_aux"].record(k)
+            released = self.hold["rx_consumed"].record(k)
+            aux, rx = (aux + released, rx) if self.aux_frame else (aux, rx + released)
+        return {
+            "rx": list(self.hold_rx) if self.data_in else None,
+            "tx": list(self.hold_tx) if self.data_out else None,
+            "copy_free": self.copy_free if self.data_out else -math.inf,
+            "retire": {"rx": rx, "aux": aux},
+        }
 
     def _ipc_receive(self, batch) -> tuple:
         """``(called, meta)``, the metadata taken at `batch`'s prepare end as
@@ -455,8 +584,11 @@ class StageSends:
         self.sent += 1
         self._read_acks(seq - SLOTS)
         tensors = split(parts)[1]
+        before = self.copy_free
         start = max(ready, self.copy_free, self.slot_free[seq % SLOTS])
         lead, self.copy_free = ipc_copies(self.models["rccl"], start, tensors)
+        if self.hold is not None:
+            self._hold_send(seq, before, lead, self.copy_free, len(tensors) > IPC_LEAD)
         t_send = self.rt.now
         frame = {
             "seq": seq,
@@ -469,6 +601,21 @@ class StageSends:
         self.rt.stamp_send(
             self.data_out, t_send + self.rt.table.lookahead(self.data_out)
         )
+
+    def _hold_send(self, seq: int, before: float, lead: float, end: float, aux: bool) -> None:
+        """`HOLD`: send `seq`'s retirements on the copy stream, each joining
+        the sender's list at its fence's completion: the peer's ``consumed``
+        before the copies, at `before` (its ack brings a new handle when the
+        peer replaced it at frame ``seq - SLOTS``), ``ready`` after the first
+        `IPC_LEAD` copies, at `lead`, ``aux_ready`` after the aux block's, at
+        `end`."""
+        k = seq % self.hold_slots
+        if seq >= self.hold_slots and self.hold["tx_consumed"].record(k):
+            self.hold_tx.append(before)
+        if self.hold["tx_ready"].record(k):
+            self.hold_tx.append(lead)
+        if aux and self.hold["tx_aux"].record(k):
+            self.hold_tx.append(end)
 
     def _read_acks(self, upto: int) -> None:
         """Read every ack released so far and each one through `upto`, waiting

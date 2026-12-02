@@ -73,6 +73,21 @@ record calseg1 (#3720 item 58) each copy's queue ahead, timed by its own
 device events, is this queue with slope 0.98-1.03 on every rank, saves and
 loads alike.
 
+``COMPASS_PP_IPC_HOLD=1`` (`atom.compass.runner.pp_send.HOLD`, opt-in, with
+`LAUNCHED_ENV`; unset, nothing changes): each stage's PP IPC event-destroy
+holds, as its runner priced them (the forward reply's ``device_holds``, the
+sixth field of `window_of`), hold its copies' fences: ROCm clr's
+``hipEventDestroy`` holds the process's ``eventSetLock`` while it waits for
+the device's streams, and the worker's fence
+(`atom_lmcache_staging.fence_submitted_work`) creates a HIP event (at its
+record) and destroys it (once synchronized), each under that lock. A copy's
+fence returns no earlier than the end of a hold of its stage holding its
+enqueue, nor than that of one holding its device end, and on while that end
+falls in another (`StreamCopies`; decided once the head has heard of every
+forward priced by then). On #3720's CAL calseg3 (stamped destroys): 95 % of
+the fences created in a hold and 97 % of those synchronized in one returned
+at its end (placebo 1 %).
+
 Importing this module loads no third-party package.
 """
 
@@ -143,6 +158,9 @@ def window_of(reply):
     if window is None:
         return None
     target = getattr(reply, "device_target", None)
+    holds = getattr(reply, "device_holds", None)
+    if holds is not None:  # COMPASS_PP_IPC_HOLD=1: the forward's holds, a sixth field
+        return (*tuple(window)[:4], target, tuple((h[0], h[1]) for h in holds))
     return tuple(window) if target is None else (*tuple(window)[:4], target)
 
 
@@ -282,9 +300,18 @@ class StageTimeline:
         self._d1: list[float] = []
         self._target: list[float] = []  # the target's device end (d1 without one)
         self._end: list[float] = []  # the latest device end so far
+        # COMPASS_PP_IPC_HOLD=1: the stage's holds, merged, in start order.
+        self._hold_s: list[float] = []
+        self._hold_e: list[float] = []
 
     def add(
-        self, l0: float, l1: float, d0: float, d1: float, target: float | None = None
+        self,
+        l0: float,
+        l1: float,
+        d0: float,
+        d1: float,
+        target: float | None = None,
+        holds=None,
     ) -> None:
         if self._l0 and l0 < self._l0[-1]:
             raise ValueError(
@@ -297,6 +324,32 @@ class StageTimeline:
         self._d1.append(d1)
         self._target.append(d1 if target is None else min(max(target, d0), d1))
         self._end.append(max(d1, self._end[-1]) if self._end else d1)
+        for s, e in holds or ():
+            self._hold(s, e)
+
+    def _hold(self, s: float, e: float) -> None:
+        """Join hold ``[s, e)`` to the merged holds."""
+        if not e > s:
+            return
+        i = bisect.bisect_left(self._hold_s, s)
+        if i > 0 and self._hold_e[i - 1] >= s:  # overlaps the one before
+            i -= 1
+            s = self._hold_s[i]
+            e = max(e, self._hold_e[i])
+            del self._hold_s[i], self._hold_e[i]
+        while i < len(self._hold_s) and self._hold_s[i] <= e:  # and the ones after
+            e = max(e, self._hold_e[i])
+            del self._hold_s[i], self._hold_e[i]
+        self._hold_s.insert(i, s)
+        self._hold_e.insert(i, e)
+
+    def hold_end(self, t: float) -> float | None:
+        """COMPASS_PP_IPC_HOLD=1: the end of the stage's hold holding `t`
+        (``start <= t < end``); None outside every one."""
+        i = bisect.bisect_right(self._hold_s, t) - 1
+        if i >= 0 and t < self._hold_e[i]:
+            return self._hold_e[i]
+        return None
 
     def launched(self, t: float) -> float:
         """`LAUNCHED_ENV`: when the device has run all the work queued on the
@@ -336,6 +389,9 @@ class StageTimeline:
         if i > 0:
             del self._l0[:i], self._d0[:i], self._d1[:i], self._end[:i]
             del self._l1[:i], self._target[:i]
+            if self._hold_e:  # holds ended before the first forward kept
+                j = bisect.bisect_right(self._hold_e, self._l0[0])
+                del self._hold_s[:j], self._hold_e[:j]
 
 
 def check_terms(entry: dict) -> dict:
@@ -418,11 +474,21 @@ class StreamCopies:
     stand; `done` hands back the copies it ended, in end order. With
     `launched` (`LAUNCHED_ENV`) a kernel is ready once the work queued on the
     stream at its enqueue has run (`StageTimeline.launched`), a save's first
-    pack also once the work queued by its hand-off has, the shares unread."""
+    pack also once the work queued by its hand-off has, the shares unread.
+    With `holds` (``COMPASS_PP_IPC_HOLD=1``) a kernel's fence returns no
+    earlier than the end of its stage's hold holding its enqueue, nor than
+    that of one holding its device end, chained (`StageTimeline.hold_end`),
+    decided once the head has heard of every forward priced by then; the
+    stream's tail stays the device end. `counts`, set by its owner, gets
+    ``hold_waits`` and ``hold_wait_s``."""
 
-    def __init__(self, workers, timelines, share: dict, launched: bool = False) -> None:
+    def __init__(
+        self, workers, timelines, share: dict, launched: bool = False, holds: bool = False
+    ) -> None:
         self._timelines, self._share = timelines, share
         self._launched = launched
+        self._holds = holds
+        self.counts = None
         self._queues = {
             (k, kind): collections.deque() for k, w in enumerate(workers) for kind in w
         }
@@ -473,9 +539,41 @@ class StreamCopies:
         self._done.append(copy)
         self._start(*key)
 
+    def _hold_return(self, k: int, t1: float, done: float) -> float:
+        """COMPASS_PP_IPC_HOLD=1: when a fence enqueued at `t1` whose kernel
+        ends at `done` returns: created in a hold, at its end at the earliest;
+        destroyed (at its return) in one, at that one's end; and on."""
+        timeline = self._timelines[k]
+        ret = done
+        held = timeline.hold_end(t1)
+        if held is not None:
+            ret = max(ret, held)
+        for _ in range(256):
+            held = timeline.hold_end(ret)
+            if held is None or not held > ret:
+                break
+            ret = held
+        return ret
+
     def advance(self, upto: float) -> None:
         while self._events and self._events[0][0] <= upto:
-            t1, _, copy, i = heapq.heappop(self._events)
+            event = heapq.heappop(self._events)
+            if len(event) == 5:  # COMPASS_PP_IPC_HOLD=1: a fence's return, decided
+                at, _, copy, i, (t1, done, post) = event
+                ret = self._hold_return(copy.rank, t1, done)
+                if ret > at:  # held: decide again once every forward priced by then is in
+                    heapq.heappush(self._events, (ret, next(self._order), copy, i, (t1, done, post)))
+                    continue
+                copy.waited += ret - done
+                if self.counts is not None and ret > done:
+                    self.counts["hold_waits"] += 1
+                    self.counts["hold_wait_s"] += ret - done
+                if i + 1 < len(copy.steps):
+                    self._push(copy, i + 1, ret + post)
+                else:
+                    self._end(copy, ret + post)
+                continue
+            t1, _, copy, i = event
             _, kernel, post = copy.steps[i]
             if kernel is None:
                 end = t1 + post
@@ -497,6 +595,9 @@ class StreamCopies:
                 done = ready + kernel
                 self._tail[k] = max(self._tail[k], done)
                 copy.waited += ready - t1
+                if self._holds:  # its fence's return, decided at its device end
+                    heapq.heappush(self._events, (done, next(self._order), copy, i, (t1, done, post)))
+                    continue
                 end = done + post
             if i + 1 < len(copy.steps):
                 self._push(copy, i + 1, end)
