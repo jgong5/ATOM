@@ -70,7 +70,8 @@ families below are per side (`counts prefill`, `counts decode`, ...); end to
 end is the deployment's, once. The export names decode's response ids; a
 prefill instance's record names a request by its own, so it is split through
 every decode instance's `transfers`, which join prefill's DP rank and request
-id to the decode response id. Above one prefill instance, each numbers its
+id, or under early handoff the prefill request's own transfer id, to the
+decode response id. Above one prefill instance, each numbers its
 request ids on its own, so only the transfers that name it by the instance
 fields `report.split` reads take part (`prefill_join`). A record of several
 DP ranks is graded over every rank's steps: counts summed over ranks,
@@ -122,7 +123,7 @@ from scipy.stats import ks_2samp
 
 from atom.compass.backends.json_file import read_json, read_jsonl
 from atom.compass.drive import aiter_jit
-from atom.compass.parity import ARRIVALS, read, transfers
+from atom.compass.parity import ARRIVALS, prefill_transfer_ids, read, transfers
 from atom.compass.parity.served import served
 from atom.compass.report.split import _instances
 from atom.compass.run import (
@@ -263,7 +264,8 @@ def named_by_prefill(
 ) -> dict:
     """`export`, whose names are decode's response ids, with each request of
     its mappings at `keys` renamed by the response id `prefill`'s record names
-    it by: its prefill DP rank and request id join the decode response id in
+    it by: its prefill DP rank and request id, or under early handoff its own
+    transfer id (`parity.prefill_transfer_ids`), join the decode response id in
     `decode`'s `transfers`. `decode` is one decode instance's directory or a
     list of them; `fields`, the instance fields `prefill_join` gives, keeps
     only the transfers that came from `prefill`."""
@@ -271,12 +273,13 @@ def named_by_prefill(
     sent = {}
     for d in decodes:
         sent |= transfers(Path(d) / "steps", fields)
-    names = {}
+    own, names = prefill_transfer_ids(Path(prefill) / "steps"), {}
     for rank, steps in read(Path(prefill) / "steps").items():
         for step in steps:
             for key, request in step.get("request_ids", {}).items():
-                if (name := sent.get((rank, request))) is not None:
-                    names[name] = step["response_ids"][key]
+                response = step["response_ids"][key]
+                if (name := sent.get((rank, own.get(response, request)))) is not None:
+                    names[name] = response
 
     def renamed(requests):
         return {names.get(n, n): r for n, r in (requests or {}).items()}

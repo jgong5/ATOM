@@ -68,7 +68,8 @@ to OUT/`FILE`, one JSON document, and no other file changes:
 A real forward's entry and return are its step line's ``t_enter_ns`` and
 ``t_exit_ns``; a simulated one's are its cost line's ``t_s`` and that plus
 ``group_s``. A simulated client's stamps are `EPOCH_NS` past the virtual clock.
-A deployment's sides join through the decode side's `TRANSFERS`. Above one
+A deployment's sides join through the decode side's `TRANSFERS`, and under
+early handoff the prefill instance's own (`parity.prefill_transfer_ids`). Above one
 instance of a side (`deploy.sh`'s ``prefill<k>/`` and ``decode<k>/``), each
 transfer names the prefill instance it came from (`parity.INSTANCE_FIELDS`): a
 simulated one by its engine id, a real one by the Mooncake handshake port
@@ -94,7 +95,7 @@ from atom.benchmarks.results.records import from_aiperf
 from atom.compass.backends.json_file import read_json, read_jsonl
 from atom.compass.carriers import EPOCH_NS
 from atom.compass.drive import clock_pair
-from atom.compass.parity import TRANSFERS
+from atom.compass.parity import TRANSFERS, prefill_transfer_ids
 from atom.compass.parity.client_run import RAW, response_id
 
 FILE = "request_split.json"
@@ -371,12 +372,15 @@ def split(run) -> dict:
     meta = read_json(run / "run.json")
     simulated = "run_file" in meta
     prefills, decodes = _instances(run, meta, simulated)
-    # Each prefill instance's forwards, by (instance, DP rank, request id).
+    # Each prefill instance's forwards, by (instance, DP rank, transfer id):
+    # its request id, or under early handoff the request's own transfer id.
     first, named, lmcache = {}, {}, {}
     for k, (path, _) in enumerate(prefills):
         held = _record(path, simulated, every=True)
+        ids = prefill_transfer_ids(path / STEPS)
+        by_id = {key: (key[0], ids[n]) for key, (n, *_) in held[1].items() if n in ids}
         for into, got in zip((first, named, lmcache), held):
-            into |= {(k, *key): value for key, value in got.items()}
+            into |= {(k, *by_id.get(key, key)): value for key, value in got.items()}
     done, unsplit = _client(run, simulated)
     # Each decode-side request's instance and forwards, by its response id.
     own, decode = {}, {}
