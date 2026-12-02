@@ -3,7 +3,8 @@
 
 `StepLinearBackend` keeps each term it priced by its feature's count and the
 hulls' verdicts on the step's point, `HostDeviceRecurrence` each forward's
-segment seconds by what they are priced from, and a cost line each term's
+segment seconds by what they are priced from, its launch path among them,
+and a cost line each term's
 text; a DP group on shared memory runs its pricing collectives without the
 tensors around them. Each is compared with the same steps priced with nothing
 kept, or on gloo. ATOM's own scheduler drives the steps, and the simulated
@@ -123,6 +124,31 @@ COLUMNS = {
 }
 
 
+class OddSpan(LaunchFeatures):
+    """A launch flag a forward's kind, tokens and rows do not settle: whether
+    its deepest row's context lies in an odd 32-token span, which a streak's
+    decodes at one batch size cross both ways."""
+
+    features = ("odd_span",)
+
+    def predict(self, view, graphs):
+        deepest = max(r.context_tokens for r in view.requests)
+        return {"odd_span": float(deepest // 32 % 2)}
+
+
+#: Launch-path constants (`launch_features.path`): `E` and `W_launch` of each
+#: decode path on an odd span, each its own.
+PATHS = {
+    "decode": {
+        s: {
+            f"{head}+odd_span": 1e-3 * (k + 1) + 2e-4 * i
+            for i, head in enumerate(("eager", "rung1", "rung2", "rung4", "rung8"))
+        }
+        for k, s in enumerate(("E", "W_launch"))
+    }
+}
+
+
 def forget(backend, runner):
     """Empty what `backend`'s vectors, `runner`'s host and its cost lines kept."""
     laws = [backend.law]
@@ -139,19 +165,19 @@ def forget(backend, runner):
     vars(runner).pop("_term_texts", None)
 
 
-def drive(directory, monkeypatch, kept):
+def drive(directory, monkeypatch, kept, **host):
     """ATOM's scheduler over requests that decode past their hulls, each step
-    recorded and priced by `LAW` with `HOST`'s host time and `COLUMNS`, with
-    what earlier steps kept or with it emptied before each step: each step's
-    reply, the cost table's lines, the runner's priced-steps mix and its host."""
+    recorded and priced by `LAW` with `HOST`'s host time and `COLUMNS`, or
+    the recurrence options `host`, with what earlier steps kept or with it
+    emptied before each step: each step's reply, the cost table's lines, the
+    runner's priced-steps mix and its host."""
     monkeypatch.setenv(ENV, str(directory))
     config = _config(0)
     scheduler, r, clock = Scheduler(config), _Runner(config), [0.0]
     backend = StepLinearBackend(StepLinearLaw(LAW))
     install_cost_backend(r, backend)
-    r.compass_host = HostDeviceRecurrence(
-        HOST, (), lambda: clock[0], columns=COLUMNS, launch=(Deepest(), None)
-    )
+    host = host or {"columns": COLUMNS, "launch": (Deepest(), None)}
+    r.compass_host = HostDeviceRecurrence(HOST, (), lambda: clock[0], **host)
     # The first prompt's middle chunk and its last are one budget each, so a
     # middle and a prefill forward run at the same tokens and rows.
     for i in range(16):
@@ -212,6 +238,24 @@ def test_a_recorded_streak_charges_alike_with_and_without_what_earlier_steps_kep
     # segments priced once for each kind, tokens and rows it met.
     assert kept < (len(built) - kept) / 2
     assert len(host._kept) < len(replies) / 4
+
+
+def test_a_streak_on_launch_paths_charges_alike_with_and_without_what_earlier_steps_kept(
+    tmp_path, monkeypatch
+):
+    """Under a law stating `PATHS`, forwards of one kind, tokens and rows run
+    on two launch paths, each taking its own constants, kept apart."""
+    host = {"paths": PATHS, "launch": (OddSpan(), {})}
+    replies, lines, mix, kept = drive(tmp_path / "kept", monkeypatch, True, **host)
+    fresh = drive(tmp_path / "fresh", monkeypatch, False, **host)
+
+    assert len(replies) > 100
+    assert (replies, lines, mix) == fresh[:3]
+    paths = {key[-1] for key in kept._kept}
+    assert {"rung8", "rung8+odd_span", "replay"} <= paths
+    # Some forward met the kind, tokens, rows and features of one on another path.
+    shapes = [key[:-1] for key in kept._kept]
+    assert len(set(shapes)) < len(shapes)
 
 
 def test_a_term_is_taken_back_only_at_the_same_count_and_hull_verdicts():
@@ -303,3 +347,15 @@ def test_a_host_whose_laws_are_assigned_anew_prices_its_segments_by_them():
     after = host.prepare_end(0.0, "decode", (1, 4, 4))[1]["E"]
 
     assert (before, after) == (pytest.approx(1e-4 + 8e-7 + 1.2e-5), 0.5)
+
+
+def test_a_host_whose_paths_are_assigned_anew_prices_its_segments_by_them():
+    host = HostDeviceRecurrence(HOST, (), lambda: 0.0, paths=PATHS)
+    before = host.prepare_end(0.0, "decode", (1, 4, 4), path="rung4+odd_span")
+    host.paths = {"decode": {"E": {"rung4+odd_span": 0.5}}}
+    after = host.prepare_end(0.0, "decode", (1, 4, 4), path="rung4+odd_span")
+
+    assert (before[1]["E"], after[1]["E"]) == (
+        pytest.approx(1e-3 + 6e-4 + 8e-7 + 1.2e-5),
+        pytest.approx(0.5 + 8e-7 + 1.2e-5),
+    )
