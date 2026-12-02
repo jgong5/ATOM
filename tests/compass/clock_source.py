@@ -112,6 +112,11 @@ DEFAULT_ALLOW_LIST: dict[str, str] = {
         "a real runner's step timestamps; a simulated run runs its own runner "
         "and never imports this module"
     ),
+    "atom/compass/parity/holds.py": (
+        "a recorded real engine's load-wait holds, on the clock its runner's "
+        "step timestamps read; installed only on a real recording, and a "
+        "simulated run's hold is the clocked hook's (atom/compass/kv/load_wait.py)"
+    ),
     "atom/compass/parity/traffic.py": (
         "a real run's send times, on the clock its runner's step timestamps "
         "read; a simulated run's traffic LP sends on the run's clock"

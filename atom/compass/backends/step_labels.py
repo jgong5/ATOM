@@ -203,6 +203,10 @@ the launch to the receive of its input, and `W_launch` leaves out that
 receive, a wait for the stage before's send.
 Where the record stamps input pulls (`dp<r>.pulls.jsonl`), `E` runs from the
 pull after the previous exit, and `E_out` from the exit to the pull after it.
+Where it stamps the engine's offload load-wait holds (`dp<r>.holds.jsonl`,
+`parity.holds`, ROCm/ATOM #3772), `E` leaves out the holds between the line
+before's exit and its own entry (``hold_ns``): a simulated run prices the
+hold on its own clock (`atom.compass.kv.load_wait`), not in `E`.
 `L_mtp` is `mtp_copy`'s time on a forward whose MTP status wait began before
 the event it waits for. A forward has no host label when a timed compile
 overlaps its segments, from the previous line's exit to its own pull
@@ -246,6 +250,7 @@ import dataclasses
 import hashlib
 import itertools
 import json
+import math
 import os
 import statistics
 import sys
@@ -1261,11 +1266,32 @@ def busy_gaps(lines: list[dict]) -> list[bool]:
     return [n > 0 for n in itertools.accumulate(opened[:-1])]
 
 
+def join_holds(steps: list[dict], path) -> None:
+    """Put into each step the ns its engine held for offload loads
+    (`parity.holds`, ``t_hold_ns``) between the step before's exit and its
+    own entry, as ``hold_ns``; a step with none gets no key."""
+    holds = sorted(tuple(h["t_hold_ns"]) for h in read_jsonl(path))
+    starts = [t0 for t0, _ in holds]
+    exits = [-math.inf] + [s["t_exit_ns"] for s in steps[:-1]]
+    for step, after in zip(steps, exits):
+        if "t_enter_ns" not in step:
+            continue
+        i = bisect.bisect_left(starts, after)
+        held = 0
+        while i < len(holds) and holds[i][1] <= step["t_enter_ns"]:
+            held += holds[i][1] - holds[i][0]
+            i += 1
+        if held:
+            step["hold_ns"] = held
+
+
 def _read(record, floored=None) -> list[dict]:
     path = Path(record)
     lines = read_jsonl(path)
     if (pulls := path.with_suffix(".pulls.jsonl")).exists():
         join_stamps(lines, pulls)
+    if (holds := path.with_suffix(".holds.jsonl")).exists():
+        join_holds(lines, holds)
     if (busy := path.with_suffix(".busy.jsonl")).exists():
         got = {b.pop("step"): b for b in read_jsonl(busy)}
         for s in lines:
@@ -1526,7 +1552,7 @@ def _dummy_hosts(
         if peer_cut:
             host["W_pre"] -= peer_cut.get(s["step"], 0)
         if busy is not None and 0 < i < len(busy) and busy[i]:
-            host["E"] = s["t_enter_ns"] - starts[i - 1]
+            host["E"] = s["t_enter_ns"] - starts[i - 1] - s.get("hold_ns", 0)
         host = {k: host[k] * 1e-9 for k in keep if k in host}
         out.append((s["step"], view, host, s.get("launch", {})))
     return tuple(out)
@@ -1711,7 +1737,7 @@ def _label(
             host["L_mtp"] = copy[s["step"]][0]
         idle = prev is not None and not busy[i]
         if prev is not None and not idle:
-            host["E"] = enter - starts[i - 1]
+            host["E"] = enter - starts[i - 1] - s.get("hold_ns", 0)
         if traced or s["step"] in jit_host:
             host = {}
         host = {k: v * 1e-9 for k, v in host.items()}

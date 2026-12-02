@@ -2387,8 +2387,9 @@ def engine(config):
 
     A real run recording its steps (`parity.ENV`) outside a pipeline stamps the
     engine's input pulls and output puts into ``dp<rank>.pulls.jsonl`` beside
-    the record, and its IO-thread queue handoffs into ``dp<rank>.handoff.jsonl``
-    (`clock.stamp_pulls`).
+    the record, its IO-thread queue handoffs into ``dp<rank>.handoff.jsonl``
+    (`clock.stamp_pulls`), and its offload load-wait holds into
+    ``dp<rank>.holds.jsonl`` (`parity.holds`).
     """
     global _member
     run = spec()
@@ -2404,6 +2405,9 @@ def engine(config):
             pulls = record / f"dp{rank}.pulls.jsonl"
             handoff = record / f"dp{rank}.handoff.jsonl"
             clock.stamp_pulls(pulls, handoff, time.monotonic_ns)
+            from atom.compass.parity import holds
+
+            holds.install(record / f"dp{rank}{holds.SUFFIX}")
         return contextlib.nullcontext()
     from atom.compass.run import metrics
     from atom.compass.runner import shm_collectives
@@ -4554,9 +4558,18 @@ def engine_loop(engine_core):
     finally:
         try:
             clock.write_stamps()
+            _write_holds()
         finally:
             if before is not None:  # None: not set from Python
                 signal.signal(signal.SIGTERM, before)
+
+
+def _write_holds() -> None:
+    """A recorded engine leaves its loop or stops: write its load-wait holds
+    (`parity.holds`), as `clock.write_stamps` writes its pull stamps."""
+    from atom.compass.parity import holds
+
+    holds.write()
 
 
 def _stop_recording(engine_core, previous, signum, frame) -> None:
@@ -4573,6 +4586,7 @@ def _stop_recording(engine_core, previous, signum, frame) -> None:
     try:
         try:
             clock.write_stamps()
+            _write_holds()
         finally:
             if getattr(stats, "spec_enabled", False):
                 width = config.speculative_config.num_speculative_tokens
