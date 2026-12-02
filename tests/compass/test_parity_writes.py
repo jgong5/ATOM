@@ -368,6 +368,7 @@ def _receiving(mc, sent):
         _mla_landing=None,
         _cuda_device=0,
         _write_queue=[],
+        _write_fences=[],
         _write_cv=threading.Condition(),
         _write_closed=False,
         _write_thread=object(),  # no thread: `_post_queued_write_requests` by hand
@@ -398,20 +399,39 @@ def _receive(transfer_id, blocks, chunked=False):
     )
 
 
+class _Fence:
+    """A write fence (`_record_write_fence`) whose GPU work is done: each
+    `query` notes when it was asked."""
+
+    def __init__(self, asked):
+        self.asked = asked
+
+    def query(self):
+        self.asked.append(time.monotonic_ns())
+        return True
+
+
+@pytest.mark.parametrize("fence", ["event", "synchronize"])
 def test_a_write_request_is_stamped_from_its_load_to_its_send(
-    mc, tmp_path, monkeypatch
+    mc, tmp_path, monkeypatch, fence
 ):
     """D's stamps say when each write request was asked for, queued, taken by
-    the write-request thread for its device synchronize, and sent, on the
-    line of the write-done that answered it, or on its own line."""
-    sent, synced = [], []
+    the write-request thread for its wait on the write fences (ATOM #4064's
+    stream events, or with ``ATOM_PD_WRITE_EVENT_FENCE=0`` a device
+    synchronize), and sent, on the line of the write-done that answered it, or
+    on its own line."""
+    sent, synced, queried = [], [], []
     consumer = _receiving(mc, sent)
     monkeypatch.setenv(ENV, str(tmp_path / "decode"))
     decode = _runner(consumer, monkeypatch)
-    # The synchronize runs once the thread has taken the queue.
+    # The wait runs once the thread has taken the queue.
     monkeypatch.setattr(
         mc.torch.cuda, "synchronize", lambda *a: synced.append(time.monotonic_ns())
     )
+    if fence == "event":
+        monkeypatch.setattr(consumer, "_record_write_fence", lambda: _Fence(queried))
+    else:
+        monkeypatch.setenv("ATOM_PD_WRITE_EVENT_FENCE", "0")
     receives = {
         "d-a": _receive("a", [5, 6, 7]),
         # Refused before it is queued: it must not take the next one's stamps.
@@ -425,7 +445,9 @@ def test_a_write_request_is_stamped_from_its_load_to_its_send(
     assert consumer.failed_recving == {"d-r"}
     assert consumer._post_queued_write_requests()
     after = time.monotonic_ns()
-    assert len(synced) == 1 and len(sent) == 2
+    waited = queried if fence == "event" else synced
+    assert len(waited) == (2 if fence == "event" else 1) and len(sent) == 2
+    assert not (synced if fence == "event" else queried)
     nonces = {}
     for addr, (kind, payload) in sent:
         request = msgpack.loads(payload)
@@ -452,8 +474,9 @@ def test_a_write_request_is_stamped_from_its_load_to_its_send(
     assert set(b) == {"request_id", "write_nonce", *REQUEST_STAMPS}
     assert (a["write_nonce"], b["write_nonce"]) == (nonces["d-a"], nonces["d-b"])
     assert a["t_load_ns"] == b["t_load_ns"]  # one metadata asked for both
-    # One take of the queue, then one synchronize, covered both.
-    assert a["t_sync_ns"] == b["t_sync_ns"] <= synced[0]
+    # One take of the queue, then one wait (a fence each, or one synchronize),
+    # covered both.
+    assert a["t_sync_ns"] == b["t_sync_ns"] <= waited[0]
     for line in (a, b):
         (send,) = line["t_send_ns"]
         posted = [line["t_load_ns"], line["t_post_ns"], line["t_sync_ns"]]
