@@ -39,8 +39,10 @@ and times on the engine LP's clock:
   at the latest member's clock, as the real peers wait for it at the
   forward's collective.
 - **The bound's tick** (`LoadWaitState.tick_s`) is the last forward's span on
-  the run's clock, its park included and the engine loop's time after it
-  (the reply's ``out_s``) left out, not the wall seconds the engine hands
+  the run's clock, from its call, its park included, to its DP group's
+  return (the latest of the reply's ``group_targets``; a real dummy's
+  collectives wait for its peers' forwards), the engine loop's time after it
+  (``out_s``) left out; not the wall seconds the engine hands
   `on_forward_done` (`EngineCore` times its forwards on the wall clock).
 - **"An answer requested after the ring."** ATOM tells a completion answer
   that holds a ring's load from one that may not by when each was asked for,
@@ -119,8 +121,10 @@ class ClockedLoadWait(load_wait.OffloadLoadWait):
 
     def _time_forwards(self, mgr) -> None:
         """Have `mgr` time each forward call, real or the DP dummy, on the
-        run's clock: from the call, its park included, to the reply's return,
-        the engine loop's ``out_s`` after it left out."""
+        run's clock: from the call, its park included, to the group's return,
+        the latest of the reply's ``group_targets`` (its own return without
+        DP), as a real forward's collectives pair it with its peers'; the
+        engine loop's ``out_s`` after it is no part of it (`clock.charge`)."""
         from atom.compass.run import FORWARD_CALLS
 
         rt, call = self._rt, mgr.call_func
@@ -131,8 +135,12 @@ class ClockedLoadWait(load_wait.OffloadLoadWait):
                 return call(func_name, *args, **kwargs)
             at = rt.now
             out = call(func_name, *args, **kwargs)
-            after = getattr(out, "out_s", None) or 0.0
-            self._forward_s = max(0.0, rt.now - at - after)
+            own = getattr(out, "predicted_s", None)
+            if own is not None:
+                # `charge` left the clock at its call plus own + out_s.
+                charged = rt.now - own - (getattr(out, "out_s", None) or 0.0)
+                group = max(getattr(out, "group_targets", None) or (own,))
+                self._forward_s = max(0.0, charged - at + group)
             return out
 
         mgr.call_func = timed

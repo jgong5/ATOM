@@ -42,6 +42,7 @@ from tests.test_offload_load_event_wait import (  # noqa: F401
 
 WAITING_LOAD = SequenceStatus.WAITING_FOR_REMOTE_KVS
 FORWARD_S, OUT_S = 0.25, 0.01  # a priced forward, the loop after it
+DUMMY_S = 0.02  # a DP dummy's own return
 
 
 class _Clock:
@@ -84,6 +85,11 @@ class _Sim:
             self.forwards.append((self.rt.now, list(args[0].req_ids)))
             self.rt.now += FORWARD_S + OUT_S
             return SimpleNamespace(predicted_s=FORWARD_S, out_s=OUT_S)
+        if name == "dummy_execution":  # beside a peer's longer forward
+            self.rt.now += DUMMY_S + OUT_S
+            return SimpleNamespace(
+                predicted_s=DUMMY_S, out_s=OUT_S, group_targets=(DUMMY_S, FORWARD_S)
+            )
         raise AssertionError(name)
 
     # -- the Store tier (`StoreShell`'s `land_due` / `next_load_end`) ----------
@@ -251,7 +257,8 @@ def test_the_tick_is_the_forward_s_span_on_the_run_clock(
     engine_core, monkeypatch, seq_factory, rt  # noqa: F811
 ):
     """`on_forward_done` gets the forward's wall seconds; the bound's tick is
-    its span on the clock less the loop's ``out_s`` after it."""
+    its span on the clock to its group's return, the loop's ``out_s`` after
+    it left out."""
     sched, _, (seq,) = _fire(monkeypatch, seq_factory)
     engine, sim, hook = _engine(engine_core, sched, rt, tick_s=0.3, delay=0)
 
@@ -260,6 +267,10 @@ def test_the_tick_is_the_forward_s_span_on_the_run_clock(
     assert hook.state.tick_s == pytest.approx(FORWARD_S)
     assert rt.now == pytest.approx(FORWARD_S + OUT_S)
     hook.on_forward_done(123.0)  # a wall time, ignored
+    assert hook.state.tick_s == pytest.approx(FORWARD_S)
+    # A DP dummy returns early on its own, but its group's step is the tick.
+    engine.runner_mgr.call_func("dummy_execution", wait_out=True)
+    hook.on_forward_done(0.0)
     assert hook.state.tick_s == pytest.approx(FORWARD_S)
 
 
