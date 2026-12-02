@@ -156,14 +156,24 @@ class EventCadence:
 #: runner theirs (``compass_ipc_hold``); `HostDeviceRecurrence` prices the
 #: holds (recv-entry and the ready's add before the launch, finish_aux's add
 #: at its end, the send's entry after it) and hands back the lists and the
-#: holds (``device_holds``). No fitted constant: on #3720's CAL calseg2 this
-#: placed 98 % of the observed hold time (92 % of the predicted observed),
-#: and on calseg3 (stamped hipEventDestroy, validation) 99 % / 91 %. Not
-#: modelled (residuals): a fence that its own add's reap finds complete (an
-#: idle copy stream, ~20 % of the sender's ``consumed``), and ~1.3 ms a
-#: destroy past the drain. Inert without `PP_IPC` or `EVENT_SYNC`.
+#: holds (``device_holds``). Each destroy holds the lock `DESTROY_S` past the
+#: drain (HM2). On #3720's CAL calseg2 the holds' placement covered 98 % of
+#: the observed hold time (92 % of the predicted observed), and on calseg3
+#: (stamped hipEventDestroy) 99 % / 91 %. Not modelled (a residual): a fence
+#: that its own add's reap finds complete (~20 % of the sender's
+#: ``consumed`` on calseg2 / calseg3, a race the copy stream's state does not
+#: decide: the stream is idle at 77-100 % of those adds). Inert without
+#: `PP_IPC` or `EVENT_SYNC`.
 HOLD = "COMPASS_PP_IPC_HOLD"
 HOLD_LAUNCHED = "COMPASS_STORE_LAUNCHED_QUEUE"
+#: HM2 (b): the seconds each interprocess-event destroy holds the lock past
+#: the drain, one pooled CAL constant for every stage and both lists: the
+#: slope through 0 of a reap's end past its stage's all-stream drain on the
+#: events it destroyed, over #3720's calseg2 receiver reaps of stages 1-3 (664
+#: reaps, 2485 destroys; per stage 1.28 / 1.39 / 1.45 ms, intercepts ~0;
+#: HOLD88M2_RULE.txt). Mechanism open (~IPCEvent's 1-ms sleep-poll, or
+#: SyncAllStreams' finish over idle streams).
+DESTROY_S = 1.3817e-3
 
 
 def hold_on() -> bool:
@@ -209,14 +219,16 @@ class HoldCadence:
 def reap(items: list, t: float, idle: float, holds: list, site: str) -> tuple[list, float]:
     """`pp_ipc._Retired.reap` at `t` on a list of retired events, each its
     fence's completion: every one completed by `t` is destroyed, and the host
-    then holds until `idle`, when its device's streams have run all they held
-    (a hold ``(t, idle, site)`` joins `holds` where `idle` is past `t`).
-    Returns the events left and the host's time after the reap."""
+    then holds until `idle`, when its device's streams have run all they held,
+    and `DESTROY_S` more for each event destroyed (a hold ``(t, end, site)``
+    joins `holds`). Returns the events left and the host's time after it."""
     left = [c for c in items if c > t]
-    if len(left) == len(items) or not idle > t:
+    n = len(items) - len(left)
+    if not n:
         return left, t
-    holds.append((t, idle, site))
-    return left, idle
+    end = max(t, idle) + n * DESTROY_S
+    holds.append((t, end, site))
+    return left, end
 
 
 def sync_site(sends: bool, made_send: bool, made_release: bool, aux: bool) -> str | None:

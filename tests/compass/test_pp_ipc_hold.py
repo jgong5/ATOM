@@ -15,7 +15,7 @@ from atom.compass.kv import stage_stream
 from atom.compass.kv.stage_stream import Copy, StageTimeline, StreamCopies, window_of
 from atom.compass.runner import pp_send
 from atom.compass.runner.overrides import HostDeviceRecurrence
-from atom.compass.runner.pp_send import HoldCadence, StageSends, ipc_constants, reap
+from atom.compass.runner.pp_send import DESTROY_S, HoldCadence, StageSends, ipc_constants, reap
 
 LAWS = {
     "middle": {"E": [0.0, 0.0, 0.0], "W_pre": [0.001, 0.0, 0.0], "W_launch": [0.020, 0.0, 0.0], "W_recv": [0.0, 0.0, 0.0]},
@@ -115,14 +115,15 @@ def test_the_cadence_is_pp_ipc_s_retirements(monkeypatch):
     assert [i for i, m in enumerate(mine) if m][:6] == [slots * uses + j for j in range(3)] + [2 * slots * uses + j for j in range(3)]
 
 
-def test_reap_frees_the_completed_and_holds_to_idle():
+def test_reap_frees_the_completed_and_holds_to_idle_and_a_destroy_cost_each():
+    assert DESTROY_S == pytest.approx(1.3817e-3)  # HOLD88M2_RULE.txt's pooled calseg2 constant
     holds = []
     left, t = reap([1.0, 2.0, 5.0], 3.0, 4.5, holds, "tx")
-    assert left == [5.0] and t == 4.5 and holds == [(3.0, 4.5, "tx")]
+    assert left == [5.0] and t == pytest.approx(4.5 + 2 * DESTROY_S) and holds == [(3.0, t, "tx")]
     left, t = reap([5.0], 3.0, 9.0, holds, "tx")  # nothing complete: no hold
     assert left == [5.0] and t == 3.0 and len(holds) == 1
-    left, t = reap([1.0], 3.0, 2.0, holds, "rx")  # freed on an idle device: no hold
-    assert left == [] and t == 3.0 and len(holds) == 1
+    left, t = reap([1.0], 3.0, 2.0, holds, "rx")  # freed on an idle device: the destroy's own cost
+    assert left == [] and t == pytest.approx(3.0 + DESTROY_S) and len(holds) == 2
 
 
 # -- the stage loop's lists (PP4 / PP2 roles) ---------------------------------------------------------------------
@@ -197,8 +198,8 @@ def test_ev_s_launch_rule_is_replaced_not_added():
 
 def test_a_send_entry_hold_ends_the_launch_at_the_device_s_idle():
     (o,) = run([batch(hold=hold(rx=[], tx=[0.0], copy_free=0.5))], stage=(1, 4))
-    assert o.holds[0][2] == "tx" and o.holds[0][1] == pytest.approx(max(o.target, 0.5))
-    assert o.window[1] == pytest.approx(max(o.target, 0.5)) and o.lists == ([], [])
+    assert o.holds[0][2] == "tx" and o.holds[0][1] == pytest.approx(max(o.target, 0.5) + DESTROY_S)
+    assert o.window[1] == pytest.approx(max(o.target, 0.5) + DESTROY_S) and o.lists == ([], [])
 
 
 def test_a_pending_fence_is_not_freed():
@@ -210,8 +211,8 @@ def test_a_receive_entry_hold_delays_the_launch():
     # the previous forward's device runs to ~0.101; a retired event completed before this receive: it waits for that end
     a, b = run([batch(hold=hold(rx=[], tx=None)), batch(hold=hold(rx=[0.0], tx=None))], stage=(3, 4))
     prev_end = a.target
-    assert b.holds[0][2] == "rx" and b.holds[0][1] == pytest.approx(prev_end)
-    assert b.window[0] == pytest.approx(prev_end) and b.window[1] == pytest.approx(prev_end + 0.020)
+    assert b.holds[0][2] == "rx" and b.holds[0][1] == pytest.approx(prev_end + DESTROY_S)
+    assert b.window[0] == pytest.approx(prev_end + DESTROY_S) and b.window[1] == pytest.approx(prev_end + DESTROY_S + 0.020)
     assert b.window[2] >= prev_end - 1e-12  # its kernels run after the launch restarts
 
 
