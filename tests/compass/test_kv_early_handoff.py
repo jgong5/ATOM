@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import pathlib
 from types import SimpleNamespace
 
 import pytest
@@ -568,3 +569,41 @@ def test_each_rank_owns_its_publications_in_a_dp_group(geometry, monkeypatch):
     assert sorted(built["kv_consumer"]._ready_socks) == [
         ("engine-P", p) for p in range(2)
     ]
+
+
+def test_an_allocated_early_source_is_not_preempted_as_mooncake_s_is_not(pd):
+    """Mooncake claims a chunked source's send at its allocation, since decode
+    may read it after the first forward ("Keep the full prompt allocation
+    pinned against preemption from here"); the simulated source does too, so
+    the scheduler refuses to preempt it mid-prefill, while a legacy prefill,
+    claimed only once it finishes, stays preemptable."""
+    from atom.kv_transfer import disaggregation
+
+    # Read, not imported: Mooncake's module brings a device runtime in.
+    text = (
+        pathlib.Path(disaggregation.__file__).parent
+        / "mooncake"
+        / "mooncake_connector.py"
+    ).read_text()
+    start = text.index(
+        "    def update_state_after_alloc",
+        text.index("class MooncakeConnectorScheduler"),
+    )
+    source = text[start : text.index("\n    def ", start + 1)]
+    assert "pinned against preemption" in source
+    assert "self._awaiting_send.add(str(seq.id))" in source
+    x = early_request("early-x")
+    legacy = Sequence(
+        PROMPT,
+        PAGE,
+        sampling_params=SamplingParams(max_tokens=1),
+        kv_transfer_params={"do_remote_decode": True},
+    )
+    pd.p.add(x)
+    pd.p.add(legacy)
+    p_step(pd, 1.0)  # each prefills 16 of its 40 tokens
+    assert x.is_partial_prefill
+    assert pd.p._is_preemptable(x) is False and pd.p.preempt(x) is False
+    assert pd.p._is_preemptable(legacy) is True
+    with pytest.raises(RuntimeError, match="a connector holds"):
+        pd.p.preempt_running()

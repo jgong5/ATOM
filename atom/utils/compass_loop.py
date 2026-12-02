@@ -1895,8 +1895,13 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
 async def _early_lines(send, rt, ch: str, relay, taken, lines: list, message) -> None:
     """`_stamping` of one body message of an early-handoff NDJSON answer:
     each whole line it completes goes out stamped as its place says, a tail
-    held for the next message; the last message sends what is held as is."""
+    held for the next message; the last message sends what is held as is.
+    On a front-end worker's lane each line waits for its worker, as a JSON
+    relay does."""
     held = lines[1] + message.get("body", b"")
+    lanes, k = getattr(getattr(rt, "loop", None), "lanes", None), LANE.get()
+    if lanes is not None and k is not None and b"\n" in held:
+        await lanes.until(rt.loop, k, lanes.reserve(k, rt.loop.time(), 0.0))
     more = message.get("more_body", False)
     out = []
     while (cut := held.find(b"\n")) >= 0:

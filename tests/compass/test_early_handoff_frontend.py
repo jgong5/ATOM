@@ -199,3 +199,23 @@ def test_an_early_answer_comes_on_the_output_thread_to_its_waiter(api_server):
     mgr._route_utility_response(0, {"request_id": "r1"})
     assert told == ["x"]
     assert routed == ["r1"]
+
+
+def test_a_prefill_at_several_api_servers_offers_none_and_a_decode_still_accepts(
+    api_server, monkeypatch, caplog
+):
+    """ATOM's front-end workers do not learn the DP rank at dispatch
+    (`RemoteCoreManager.reports_dp_rank`), so a prefill at
+    ``--api-server-count`` above one offers no early handoff; a simulated one
+    serves them as lanes of one process, whose core manager would, so it is
+    held to ATOM's rule. A decode at any count accepts: its hub, which the
+    lanes share, serves ``/kv_transfer_info``."""
+    from atom.utils import compass_loop
+
+    monkeypatch.setattr(compass_loop, "_api_servers", 4)
+    run = {compass_run.PD_EARLY_HANDOFF: True}
+    early_handoff.install("P", run, "frontend-P")
+    assert api_server._mooncake_connector(config("kv_producer"), "kv_producer") is None
+    assert "--api-server-count 4 offers no early handoff" in caplog.text
+    early_handoff.install("D", run, "frontend-D")
+    assert api_server.chunked_receive_capability(config("kv_consumer"))["accepts"]

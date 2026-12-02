@@ -31,6 +31,12 @@ replaces, in the API server's namespace, once a process:
 Without the declaration a prefill server whose ``ATOM_PD_EARLY_HANDOFF`` is on
 (main's default) logs that the run takes the legacy serial relay instead, and
 nothing is replaced: neither side negotiates, so the router never asks.
+
+A prefill server at ``--api-server-count`` above one offers none either, as
+ATOM's does: its front-end workers do not learn the DP rank at dispatch
+(`RemoteCoreManager.reports_dp_rank`), though a simulated one serves them as
+lanes of its one process (`atom.utils.compass_loop.set_api_servers`). A
+decode server at any count accepts: its hub serves ``/kv_transfer_info``.
 """
 
 from __future__ import annotations
@@ -100,6 +106,16 @@ def install(side: str | None, run: dict, frontend_lp: str) -> None:
                 "ATOM_PD_EARLY_HANDOFF to simulate it",
                 compass_run.PD_EARLY_HANDOFF,
             )
+        return
+    from atom.utils.compass_loop import api_servers
+
+    if side == "P" and api_servers() > 1:
+        logger.warning(
+            "compass: a prefill server at --api-server-count %d offers no early "
+            "handoff, as ATOM's front-end workers do not learn the DP rank at "
+            "dispatch; this run takes the legacy serial relay",
+            api_servers(),
+        )
         return
     modules = _api_servers()
     if not modules:
