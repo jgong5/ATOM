@@ -107,7 +107,10 @@ rest and the state slot and staging row. Decode learns a publication a
 NIC only once its clock is that far past the write's start (`_commit`), and
 prices every write, a whole transfer's too, that way in such a run; prefill
 takes each once its clock reaches it. Decode is ready the notify latency after
-the last write completes, with the handoff's first token and drafts.
+the last write completes, with the handoff's first token and drafts. Under LP
+fabric's NIC model neither end prices it: decode posts its write request and
+prefill its publications and end to LP fabric (no ``kv_ready``), which moves
+each chunk from the later of the two (`atom.compass.kv.fabric.Fabric.post_early`).
 
 The worker half reports nothing. The engine still builds and polls it.
 """
