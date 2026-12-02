@@ -20,7 +20,24 @@ the fit labels whose label keeps that kernel's recorded length.
 
 `step-linear` takes real runs only and fits `step_linear_fit.FORMS`' `--form`,
 `history` by default, with `--cold-peer-rows` its prefill vector's
-`cold_peer_rows` (`step_linear_fit._cold`), joining each step's ranks at the engine config's
+`cold_peer_rows` (`step_linear_fit._cold`), with `--peer-share` its
+`peer_small` and `peer_large` (`step_linear_fit._share`), with
+`--keep-peer-tail` the MAD rounds keeping the slower steps they mark
+(`step_linear_fit._keep_peer_tail`), and the opt-in columns and rules
+`step_linear_fit.env_options` reads from the environment, each off unless set:
+`COMPASS_FIT_ROW_PADDING=1` (decode `row_padding`), `COMPASS_FIT_GATHER_ROWS=1`
+(prefill `gather_rows`; ``pad``, its pad rows alone, `gather_pad_rows`),
+`COMPASS_FIT_MOE_IMBALANCE=1` (prefill
+`moe_imbalance`, over `COMPASS_FIT_MOE_MIN_SPREAD`, 0.2 by default),
+`COMPASS_FIT_UNEVEN_ROWS=1` (prefill `uneven_rows`, over the same spread),
+`COMPASS_FIT_GRAPH_TOKENS=1` and `COMPASS_FIT_GRAPH_QUERY_CACHED=1` (prefill
+`graph_tokens` and `graph_query_cached`),
+`COMPASS_FIT_MOE_SELECT=insample` (each decode rung's MoE column by its fit on
+all its steps; ``fallback``, only where its records hold out none), `COMPASS_FIT_PEER_TOKENS` (decode `peer_tokens`: ``1`` at
+each rung whose `moe_experts` column is saturated, else the rungs named) and
+`COMPASS_FIT_DRAFT_PEER_TOKENS` (the draft law's: ``1`` at every rung, else
+the rungs named),
+joining each step's ranks at the engine config's
 `data_parallel_size`, so a record with a
 rank that gave no sample refuses; it pads prefill to the records'
 `prefill_buckets`, naming under `unfitted` records stating none, and holds
@@ -32,18 +49,32 @@ the law states them as `moe_routing`, and each decode rung may adopt a MoE
 column over them, as that command's `--moe-routing` fits it. `--model DIR`
 reads them from the model directory the records served, as ATOM loads its
 config, and refuses one whose config.json is not the records'; a model that
-names no routed experts gives none. It reads a block drafter's own routing too
+names no routed experts gives none. For a model with KDA layers (Kimi-K3,
+`step_linear.kda_layers`) `--model` also adds the prefill vector's KDA state
+columns (`step_linear_fit._kda`), which the records' lines must state. It reads a block drafter's own routing too
 (`DRAFT_ROUTING`), over which a draft law fitted above data-parallel width 1
 may adopt a MoE column. The law states,
 as `platform`, the platform fields of its key,
 and `engine_config`, as that command's does, and the key holds them, and
-`records_atom` as that command's states it. Each rung of the capture ladder
+`records_atom` as that command's states it; the key holds ``fit_src`` too, the
+law's own digest (`step_linear_fit.fit_src`), so a refit whose law differs,
+on other records or by other code, is another entry. Each rung of the capture ladder
 no record reached gets a declared vector, filled from the fitted rungs beside
 it (`step_linear_fit.fill_rungs`), and the law and the report name each under
 `filled`; the law also lists them by law under `filled_rungs`, and the command
 warns on stderr naming them (`step_linear_fit.filled_warning`). The report's
 provenance names each run with every trace its steps served. A step stub's
 coefficients are stated, not fitted, so `step-stub` refuses.
+
+Above one pipeline stage, as the records' engine config states
+(`pipeline_parallel_size`), `step-linear` fits each stage's samples
+(`Sample.stage`) apart, as it fits one stage's: held out, filled and named
+alike. The law holds each stage's under `stages`, in stage order, with its
+own `provenance`, and states `platform`, `engine_config` and `records_atom`
+once, at its top, beside a `provenance` naming the stages; the report holds
+each stage's under `stages`. Only the last stage runs the drafter, so only
+its part holds a draft law, and every stage's decode steps are cut
+(`step_labels.PIPELINED`), so no part holds a decode vector.
 
 `--ladder-run RECORD EXPORT RUNGS` names one more client run RECORD's server
 served, a calibration ladder that calibrates the decode rungs RUNGS (comma
@@ -130,6 +161,16 @@ def _model_routing(
     return (experts, top_k) if experts else None
 
 
+def _model_kda(model: str) -> bool:
+    """Whether the model directory `model` states KDA layers
+    (`step_linear.kda_layers`), its config read as ATOM's `Config` loads it;
+    `_model_routing` has checked its config.json is the records'."""
+    from atom.compass.backends.step_linear import kda_layers
+    from atom.config import get_hf_config
+
+    return bool(kda_layers(get_hf_config(model)))
+
+
 def _step_linear(samples, config, args) -> tuple[dict, dict, dict]:
     form = args.form or "history"
     samples, ladder = step_linear_fit.ladder_cut(samples)
@@ -142,17 +183,25 @@ def _step_linear(samples, config, args) -> tuple[dict, dict, dict]:
         options["draft_moe_routing"] = drafter
     options["buckets"] = config.get("prefill_buckets")
     options["cold"] = bool(args.cold_peer_rows)
-    law, report = step_linear_fit.fit(samples, options, args.seed)
-    if options["buckets"] is None:
-        law["unfitted"]["padding"] = step_linear_fit.NO_BUCKETS
-    if len({s.provenance["run"] for s in samples}) > 1:
-        step_linear_fit.mark_held_out(law, report, samples, options, args.seed)
-    report["filled"] = step_linear_fit.fill_rungs(
-        law, config["engine_config"].get("ladder")
-    )
-    if warning := step_linear_fit.filled_warning(law):
-        print(warning, file=sys.stderr)
-    report["provenance"] = publish.runs(samples)
+    if args.peer_share:
+        options["peer_share"] = True
+    if args.keep_peer_tail:
+        options["keep_peer_tail"] = True
+    options["kda"] = bool(args.model) and _model_kda(args.model)
+    options |= step_linear_fit.env_options()
+    engine = config["engine_config"]
+    parts = [
+        _part([s for s in samples if s.stage == k], options, args.seed, engine)
+        for k in range(engine.get("pipeline_parallel_size", 1))
+    ]
+    law, report = parts[0]
+    if len(parts) > 1:
+        law = {
+            "provenance": f"step_linear_fit {form} on {len(parts)} pipeline "
+            "stages, each part on its own stage's records",
+            "stages": [p[0] for p in parts],
+        }
+        report = {"stages": [p[1] for p in parts]}
     if args.ladder_run:
         report["ladder"] = {
             "runs": [[r, e, list(rungs)] for r, e, rungs in args.ladder_run],
@@ -162,7 +211,24 @@ def _step_linear(samples, config, args) -> tuple[dict, dict, dict]:
     law["engine_config"] = config["engine_config"]
     if atom := step_linear_fit.records_atom(samples):
         law["records_atom"] = atom
-    return {"form": form, **law["platform"]}, law, report
+    fit_src = step_linear_fit.fit_src(law)
+    return {"form": form, **law["platform"], "fit_src": fit_src}, law, report
+
+
+def _part(samples, options, seed: int, engine: dict) -> tuple[dict, dict]:
+    """The law fitted on `samples`, one pipeline stage's, under `options` and
+    `seed`, held out when they hold two runs or more, its rungs filled at
+    `engine`'s ladder; and its report, naming each run it was fitted on."""
+    law, report = step_linear_fit.fit(samples, options, seed)
+    if options["buckets"] is None:
+        law["unfitted"]["padding"] = step_linear_fit.NO_BUCKETS
+    if len({s.provenance["run"] for s in samples}) > 1:
+        step_linear_fit.mark_held_out(law, report, samples, options, seed)
+    report["filled"] = step_linear_fit.fill_rungs(law, engine.get("ladder"))
+    if warning := step_linear_fit.filled_warning(law):
+        print(warning, file=sys.stderr)
+    report["provenance"] = publish.runs(samples)
+    return law, report
 
 
 def _step_grid(samples, config, args) -> tuple[dict, dict, dict]:
@@ -245,6 +311,8 @@ BACKENDS = {
 OWN = {
     "form": "step-linear",
     "cold_peer_rows": "step-linear",
+    "peer_share": "step-linear",
+    "keep_peer_tail": "step-linear",
     "moe_routing": "step-linear",
     "model": "step-linear",
     "ladder_run": "step-linear",
@@ -293,6 +361,21 @@ def main(argv: list[str]) -> None:
         const=True,
         help="the prefill vector adds cold_peer_rows: its peers' MoE rows on a "
         "step outside a stretch of prefill steps (data-parallel records only)",
+    )
+    parser.add_argument(
+        "--peer-share",
+        action="store_const",
+        const=True,
+        help="the prefill vector adds peer_small and peer_large: a prefill whose "
+        "data-parallel peers run real rows under a quarter of its own, and at or "
+        "above it (data-parallel records only)",
+    )
+    parser.add_argument(
+        "--keep-peer-tail",
+        action="store_const",
+        const=True,
+        help="with --peer-share, the prefill vector's MAD rounds keep the slower "
+        "steps those columns mark, so the columns price their class's mean",
     )
     parser.add_argument(
         "--ladder-run",

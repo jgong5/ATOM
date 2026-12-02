@@ -2,8 +2,10 @@
 
 **Status: reviewed and approved, 2026-09-20. Design only — no code has been written
 against it yet.** Every document carries a matching header.
-**Decisions D0–D119, with no gaps, and their sub-decisions** are indexed at the end of this
-file. The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
+**Decisions D0–D119 and D122, and their sub-decisions** are indexed at the end of this
+file; D120 and D121 are held for the open design PRs
+[#2713](https://github.com/jgong5/ATOM/pull/2713) and
+[#3955](https://github.com/jgong5/ATOM/pull/3955). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
 and the cross-cutting issues. Implementation follows the execution plan in `16`.
 
 ---
@@ -221,7 +223,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 
 | Layer | Component | Document | Decisions |
 |---|---|---|---|
-| L1 | Clock Authority, grant rule, LP collapse | [`01_execution_and_time_model.md`](01_execution_and_time_model.md) | D3, D3.1 |
+| L1 | Clock Authority, grant rule, LP collapse | [`01_execution_and_time_model.md`](01_execution_and_time_model.md) | D3, D3.1, D3.6 |
 | L1 | Causality detectors | [`01`](01_execution_and_time_model.md) | D3.2 |
 | L1 | CA deployment (co-hosted / standalone) | [`01`](01_execution_and_time_model.md) | D3.3 |
 | L1 | Wait interception contract (K1–K9 mechanisms) | [`01`](01_execution_and_time_model.md) | D4, D5 |
@@ -234,7 +236,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L3 | `CostBackend` interface, granularity, the method vocabulary | [`02`](02_model_runner_and_cost_backend.md) | D11 |
 | L3 | Memory model, KV pool reuse, the `lmcache_offload` tier | [`03_memory_and_kv_model.md`](03_memory_and_kv_model.md) | D13–D16 (+ D13.1) |
 | L3 | Model capture, Cost IR | [`04_model_capture_and_cost_ir.md`](04_model_capture_and_cost_ir.md) | D17–D23 (+ D18.1) |
-| L3 | Fitting, law selection, hull guard | [`09_fitting_and_law_selection.md`](09_fitting_and_law_selection.md) | D53–D62 |
+| L3 | Fitting, law selection, hull guard; a pipeline stage's law | [`09_fitting_and_law_selection.md`](09_fitting_and_law_selection.md) | D53–D62 (+ D54.1) |
 | L3 | Analytical laws, the step roofline | [`10_analytical_laws.md`](10_analytical_laws.md) | D63–D70 |
 | L3 | Step grid backend (step-level), a stage-2 candidate | [`17`](17_step_grid_backend.md) | D96–D105 |
 | L3 | The pass record and the one label rule for host-paced device time | [`18`](18_pass_record_and_host_paced_time.md) | D107 |
@@ -244,7 +246,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L5 | Three bars a cut in calibration time meets; the step bench on several cards, its repeats, the op plan's rungs, and a step grid prediction planned from its simulated runs | [`07`](07_calibration_toolchain.md) | D118 |
 | L5 | A step linear law calibrated from designed load on the real server, every feature it fits, a candidate beside `19` D113's record list | [`07`](07_calibration_toolchain.md) | D119 |
 | L5 | Machine spec layers, their schema, `measure device` and `fit device` | [`05_machine_spec_and_probes.md`](05_machine_spec_and_probes.md) | D24–D26 |
-| L5 | `compass advice`, a user's configuration space searched with calibration kept apart; each run's per-request split and report; the dashboard | [`19_adoption.md`](19_adoption.md) | D108–D117 |
+| L5 | `compass advice`, a user's configuration space searched with calibration kept apart; each run's per-request split and report; the dashboard; a calibration carried to a CPU machine as one bundle | [`19_adoption.md`](19_adoption.md) | D108–D117, D122 |
 | L0 | Artifact store, keys, invalidation | [`07`](07_calibration_toolchain.md) | D41, D43 |
 | — | Validation protocol (judges all of it) | [`08_validation_protocol.md`](08_validation_protocol.md) | D43.1, D44–D52 (+ D45.1, D50.1, D50.2, D50.3) |
 | L5 | Configuration surface: flags, precedence, the `compass` commands with their inputs and outputs | [`13_configuration_surface.md`](13_configuration_surface.md) | D78–D81 |
@@ -612,7 +614,7 @@ The documents use these precisely; a reader will bounce off without them.
 
 | Decisions | Document |
 |---|---|
-| D0 – D9 (+ D3.1–D3.5, D5.1, D6.1, D6.2) | `01` Execution and Time Model |
+| D0 – D9 (+ D3.1–D3.6, D5.1, D6.1, D6.2) | `01` Execution and Time Model |
 | D10 – D12 (+ D10.1) | `02` Model Runner Seam and Cost Backend |
 | D13 – D16 (+ D13.1) | `03` Memory Model and the KV Pool |
 | D17 – D23 (+ D18.1) | `04` Model Capture and the Cost IR |
@@ -620,7 +622,7 @@ The documents use these precisely; a reader will bounce off without them.
 | D27 – D35 (+ D34.1, D35.1) | `06` Workload Harness Contract |
 | D36 – D43 (+ D38.1, D40.1), D106, D118, D119 | `07` Calibration and Benchmarking Toolchain |
 | D43.1, D44 – D52 (+ D45.1, D50.1, D50.2, D50.3) | `08` Validation Protocol |
-| D53 – D62 | `09` Fitting and Law Selection |
+| D53 – D62 (+ D54.1) | `09` Fitting and Law Selection |
 | D63 – D70 (+ D67.1) | `10` Analytical Laws |
 | D71 – D77 | `11` Engine Metrics under Virtual Time |
 | D78 – D81 | `13` The Configuration Surface |
@@ -629,7 +631,7 @@ The documents use these precisely; a reader will bounce off without them.
 | D95 (+ D95.1, D95.2) | `16` The Execution Plan |
 | D96 – D105 | `17` Step Grid Backend |
 | D107 | `18` One Pass Record and One Rule for Host-Paced Device Time |
-| D108 – D117 | `19` Adoption |
+| D108 – D117, D122 | `19` Adoption |
 
 ### Headline decisions
 

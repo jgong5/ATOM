@@ -122,7 +122,9 @@ that takes it, as its loader builds it before the runner's KV pool is sized,
 its runners' peer memory with it (`_comm_fused`), with the leaf's arguments,
 its stated group width and reduction aside, and, where it holds no shared
 expert's output, as under ATOM's dual-stream MoE, zeros at the rows its
-stage 2 asks for, built once (`Stub._comm_fused`).
+stage 2 asks for, built once (`Stub._comm_fused`). One DP rank alone builds
+no runtime, a drafter's load included, its layers keeping their backend with
+none (`_unbuilt_comm_fused`), and the leaf refuses as a collective does.
 MORI's dispatch and combine are methods of a handle no graph holds: each is
 called at MORI's entry point on the handle ATOM builds for the model's MoE,
 with the leaf's arguments, and, since neither runs twice in a row, timed
@@ -207,7 +209,8 @@ layout. S gets each
 measured point as an `op_measurement`, keyed by the model, the device, stack,
 PTL state and torch run.json reads, the source root and the point, the layout
 only for a leaf on a process group (`point_key`): a point of any other leaf answers at
-every layout, and one S holds is not measured again.
+every layout, and one S holds is not measured again; one another run
+publishes to S while this one measures it is listed as S holds it, and named.
 
 `--plan` measures, in rounds, the points the steps of record directories call
 for (`record`'s or `trace steps`' output), under `--enable-tbo` a step its DP
@@ -215,7 +218,9 @@ group split as its two micro-batches, as `trace ops --population` traces it
 (`population_steps`), capturing each `op_graph` S lacks on the run's first GPU
 as it reads, a prefill as one forward (`_capture`), or, before any point,
 refusing one only that call traces:
-every leaf at every rung of ATOM's decode ladder, and under a speculative
+every leaf at every rung of ATOM's decode ladder, at the drafts the steps'
+decode rows verify, none for a P/D producer's (`forward.Shape.verifies`), a
+producer's width captured at none too, and under a speculative
 drafter each leaf of its own decode shape past a step's (`parts`) that the
 graphs at its width, its B, do not hold, at its rows padded to that width,
 and under DP each leaf of a decode's drafter's graphs a run asks at its
@@ -247,7 +252,7 @@ leaf's kind steps under one kernel between two adjacent contexts at some width
 cached-token count only where they launched different kernels at each count both
 hold and halving placed that count at neither; a collective's message bytes bend
 as a decode width does; and then, at the rows of each prefill family of a kind
-that depends on context, each token count its leaf's families at other rows hold
+that depends on context or moves with its rows, each token count its leaf's families at other rows hold
 between its own least and most, at each of its cached-token counts but those
 halving over cached tokens placed on one token count's line (`_filled`),
 densifying again after. A family whose shapes state the rows a DP group gathers
@@ -299,11 +304,13 @@ import torch
 
 from atom.compass import ir
 from atom.compass.artifacts import (
+    ArtifactRefusal,
     ArtifactStore,
     GateState,
     Key,
     Kind,
     Provenance,
+    Rule,
     Topology,
     member_name,
     roots_for,
@@ -1000,22 +1007,24 @@ def leaves_at(
     the capture having kept no other; one of a drafter's graphs alone is
     marked ``drafted``. With `own`, `shape` is a drafter's own shape past its
     step's (`parts`), where a capture keeps a decode's drafter's graph alone:
-    the leaves of the drafter's graphs there at each output (`graph`'s
-    `output`) `own` holds, as its steps read them. With `drafter`, only the
+    the leaves of the drafter's graphs there at each `(output, draft)`
+    (`graph`'s) `own` holds, as its steps read them. With `drafter`, only the
     leaves some graph of the drafter's holds, each as the whole shape has it.
-    A drafter's graph the store holds that refuses here (`graph`) refuses."""
+    A two-batch-overlap micro-batch's are its target's alone: its drafter
+    runs past both, at the whole step. A drafter's graph the store holds that
+    refuses here (`graph`) refuses."""
     from atom.compass.artifacts import ArtifactRefusal, Rule
 
     if own:
         found, target = {}, set()
-        for output in sorted(own):
-            region = graph(store, config, shape, arch, output, True)["region"]
+        for output, draft in sorted(own, key=str):
+            region = graph(store, config, shape, arch, output, draft)["region"]
             leaves(region, None, found)
     else:
         found = leaves(graph(store, config, shape, arch)["region"])
         target, held = set(found), set()
         spec = getattr(config, "speculative_config", None)
-        for output, draft in DRAFTED if spec else ():
+        for output, draft in DRAFTED if spec and not shape.micro_batch else ():
             try:
                 region = graph(store, config, shape, arch, output, draft)["region"]
             except ArtifactRefusal as refused:
@@ -1156,7 +1165,8 @@ def _runner(config, rank: int):
     on the device and then freed for the weights each leaf builds, and with
     the MORI exchange ATOM's loader builds before it, MORI's heap with it, in
     its `mori` (`_prepare_finalize`) where its MoE exchanges through MORI, and
-    the runtime of aiter's comm-fused MoE in its `comm_fused` (`_comm_fused`);
+    the runtime of aiter's comm-fused MoE in its `comm_fused` (`_comm_fused`),
+    but for one DP rank run alone (`_unbuilt_comm_fused`);
     the runner attributes the allocation set are in its `kv_held`, and by path each
     tensor it bound on a metadata builder (`BUILDERS`, `_bound`) but a view the
     builder cut from one of the runner's (`_cut_from`); and, when
@@ -1167,13 +1177,14 @@ def _runner(config, rank: int):
     from torch.distributed import TCPStore
 
     from atom.compass.bench.ranks import agreed, cpu_group
-    from atom.model_engine.model_runner import ModelRunner, RapidServeModelRunner
+    from atom.model_engine.model_runner import ModelRunner
+    from atom.model_engine.model_setup import build_model
+    from atom.model_loader.weight_utils import params_on_meta
 
     class MetaRunner(ModelRunner):
-        def _build_and_load_model(self, model_class):
-            with RapidServeModelRunner._init_weight_params_on_meta():
-                self.model = model_class(self.config)
-            torch.set_default_device(None)
+        def _build_and_load_model(self, config, model_class, device):
+            with params_on_meta():
+                return build_model(config, model_class, device)
 
         def _maybe_warmup(self):
             pass
@@ -1194,7 +1205,9 @@ def _runner(config, rank: int):
             wait_for_workers=False,
         )
         pc.data_parallel_base_port, pc._managed_distributed_store = store.port, True
-    runner = MetaRunner(rank, config)
+    alone = getattr(config, "dp_logical_size", 0)
+    with _unbuilt_comm_fused(config) if alone else contextlib.nullcontext():
+        runner = MetaRunner(rank, config)
     runner.store = store
     nbytes = sum(p.nbytes for p in runner.model.parameters())
     held = torch.empty(nbytes, dtype=torch.uint8, device=runner.device)
@@ -1202,7 +1215,8 @@ def _runner(config, rank: int):
     # leaf instead, the heap took room the pool left the leaves' weights
     modules = dict(runner.model.named_modules())
     runner.mori = _prepare_finalize(modules, mori_only=True)
-    runner.comm_fused = _comm_fused(modules)
+    # one rank alone has no group to build it on, and `Stub` refuses its leaf
+    runner.comm_fused = None if alone else _comm_fused(modules)
     blocks = runner.get_num_blocks()["num_kvcache_blocks"]
     del held
     _release()  # the pool takes the room the hold had
@@ -1270,6 +1284,20 @@ def _comm_fused(modules: dict):
         return None
     layer._comm_fused_moe.initialize(layer)
     return layer._comm_fused_moe.runtime
+
+
+def _unbuilt_comm_fused(config):
+    """A context in which ATOM's runner for one DP rank alone loads its
+    drafter's weights with no runtime built for aiter's comm-fused MoE: ATOM's
+    loader builds one there (`init_prepare_finalize`), on a group of the
+    layout's ranks, which a rank alone holds none of, and refuses a group of
+    one. Each layer keeps the backend the layout gives it, with no runtime, as
+    the target's layers do, whose parameters on the meta device load nothing."""
+    if not getattr(config, "speculative_config", None):
+        return contextlib.nullcontext()
+    from atom.model_ops.fused_moe.comm_fused_moe import CommFusedMoeBackend
+
+    return patch.object(CommFusedMoeBackend, "initialize", lambda self, layer: None)
 
 
 class Stub:
@@ -4045,7 +4073,9 @@ def _stored(store, at, shape) -> dict:
 def publish(store, key, config, run: dict, command: str, results, out: Path, held=()):
     """Write `held`, points `store` held, and `results` to ``ops.jsonl`` in
     `out`, each with its store token and `config`'s layout, and each measured
-    one of `results` to `store` at its `key`."""
+    one of `results` to `store` at its `key`; one another process published
+    after it was planned is held as `store` holds it, in its place in
+    `results` too, and named."""
     from atom.compass.fit.publish import conditions, ranks
     from atom.compass.fit.samples import run_fields
     from atom.compass.run.step_grid import keyed
@@ -4061,18 +4091,32 @@ def publish(store, key, config, run: dict, command: str, results, out: Path, hel
         for n, record in enumerate([*held, *results]):
             point = record["shape"], record["context"], record["leaf"]
             at = key(*point, "exchange" in record)
-            line = record | {"token": at.token(), "layout": layout}
-            lines.write(json.dumps(line) + "\n")
             if n >= len(held) and "refused" not in record:
                 body, every = json.dumps(record).encode(), ranks(at)
-                store.publish(
-                    at,
-                    provenance=Provenance(command, now, roots),
-                    topology=every[0].topology,
-                    conditions=readings,
-                    gates=GateState.of(),
-                    members={member_name("point", r, "json"): body for r in every},
-                )
+                try:
+                    store.publish(
+                        at,
+                        provenance=Provenance(command, now, roots),
+                        topology=every[0].topology,
+                        conditions=readings,
+                        gates=GateState.of(),
+                        members={member_name("point", r, "json"): body for r in every},
+                    )
+                except ArtifactRefusal as refusal:
+                    if refusal.rule is not Rule.IMMUTABLE:
+                        raise
+                    if not store.directory_for(at).exists():
+                        raise
+                    record = _stored(store, at, _marked(record))
+                    results[n - len(held)] = record
+                    print(
+                        f"{record['op']} at {record['shape']}, context "
+                        f"{record['context']}: held, another process published "
+                        f"it first ({at.token()})",
+                        flush=True,
+                    )
+            line = record | {"token": at.token(), "layout": layout}
+            lines.write(json.dumps(line) + "\n")
 
 
 #: A ladder keeps a value only this many times the last it kept, and the largest.
@@ -4109,18 +4153,19 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     from atom.compass.runner.overrides import schedulable_ladder
 
     steps = parts(args.plan, config)
-    # a drafter's own shapes, past their steps', and the outputs its graph is
-    # read at: a leaf a decode's width's graphs hold is that width's point,
+    # a drafter's own shapes, past their steps' or a split step's whole one,
+    # and the outputs and parts its graphs are read at: a leaf a decode's width's graphs hold is that width's point,
     # and a prefill's family (`_family`) states no W, so a leaf its step's
     # graphs hold is the step's. G and W are None or a count
     own, draft_lines = defaultdict(set), {}
     for line, reads in steps:
-        for part, shape, output, _ in reads[1:]:
-            if part == DRAFT and shape != reads[0][1]:
-                own[shape].add(output)
+        target = None if reads[0][0] else reads[0][1]
+        for part, shape, output, draft in reads:
+            if part and shape != target:
+                own[shape].add((output, draft))
             if part == DRAFT:
                 draft_lines.setdefault(shape, (line, set()))[1].add(output)
-    steps = [(reads[0][1], line) for line, reads in steps]
+    steps = [(reads[0][1], line) for line, reads in steps if not reads[0][0]]
     contexts = [
         c for s, line in steps if s.phase == "decode" for c in _rows(line, s.seqs)
     ]
@@ -4129,7 +4174,10 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     ragged = any(
         _mean(line, s.seqs) < PERMILLE for s, line in steps if s.phase == "decode"
     )
-    rungs = [decode(r) for r in schedulable_ladder(config)]
+    # the ladder at the drafts each decode step verifies: a producer's, none
+    verifies = dict.fromkeys(s.verifies for s, _ in steps if s.phase == "decode")
+    ladder = schedulable_ladder(config)
+    rungs = [decode(r)._replace(verifies=v) for v in verifies for r in ladder]
     graphs, done, tried = {}, {}, set()
     prefills, cached, step_tokens = set(), defaultdict(list), defaultdict(set)
     for s, line in steps:
@@ -4141,14 +4189,16 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     own = {s: outputs for s, outputs in own.items() if s not in prefills}
     # first, so a graph only `trace ops --population` traces refuses before any
     # point; the rungs too, which a decode's drafter's leaf below may join
-    widths = {decode(s.seqs) for s in own if s.phase == "decode"}
+    widths = {
+        decode(s.seqs)._replace(verifies=s.verifies) for s in own if s.phase == "decode"
+    }
     shapes = prefills | set(own) | widths | set(rungs)
     _load(store, config, args.store, shapes, graphs, None, atom_args, args.plan, own)
     for s in own:
         if s.phase == "prefill":
             prefills.add(s)
             continue
-        width = graphs[decode(s.seqs)]
+        width = graphs[decode(s.seqs)._replace(verifies=s.verifies)]
         graphs[s] = {sig: leaf for sig, leaf in graphs[s].items() if sig not in width}
     # a leaf of a drafter's graphs is a point at each shape a run asks it at
     # (`_drafter_at`), its later passes' under DP among them: a prefill's at
@@ -4161,7 +4211,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         if line.get("draft_moe_rows") is None:  # no DP gather, no other G
             continue
         try:  # a step whose drafter's graph is missing is refused by a run too
-            drafter = leaves_at(store, config, s, None, outputs)
+            drafter = leaves_at(store, config, s, None, {(o, True) for o in outputs})
         except ArtifactRefusal:
             continue
         held = {} if s in rungs else graphs.get(s, {})
@@ -4245,13 +4295,14 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                 real[s].add(n)
         for (text, context, sig), r in routed:
             shape = _shape(text)
-            full = dp * shape.tokens * row
+            tokens = row if shape.verifies is None else shape.verifies + 1
+            full = dp * shape.tokens * tokens
             op = shape in real and graphs[shape][sig][0]
             if not op or routed_rows(op) != full or op.get("drafted"):
                 continue
             if context != min(contexts) and not dependent.get(r["op"], True):
                 continue
-            for n in sorted({row, *real[shape]}):
+            for n in sorted({tokens, *real[shape]}):
                 if n < full:
                     at = shape._replace(real=n)
                     graphs.setdefault(at, {})[sig] = graphs[shape][sig]
@@ -4288,14 +4339,15 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             want[at[tokens][0], None].add(fam)
     for point, fams in cached_ladder(top_only=True).items():
         want[point] |= fams
-    n = 1
+    n, spec = 1, config.speculative_config
+    drafts = spec.num_speculative_tokens if spec else 0
     while want:
         measure_round(want, n)
         n += 1
         want = cached_ladder(top_only=False) if n == 2 else {}
         dependent = _dependent(done.values())
         families = _families(done.values(), dependent)
-        want = want or _densify(families, tried, step_tokens, dependent)
+        want = want or _densify(families, tried, step_tokens, dependent, drafts)
         want = want or _filled(families, tried, config.max_model_len)
     kinds = Counter(r["op"] for r in done.values() if "refused" not in r)
     print(json.dumps({"points per leaf kind": dict(kinds.most_common())}, indent=1))
@@ -4342,7 +4394,8 @@ def _eager(config) -> None:
 def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
     """How the measured points among `records` cover the steps of the record
     directories `names`, each micro-batch of a step its DP group split under
-    two-batch overlap a step: the steps and those covered by phase and by part
+    two-batch overlap a step, and under a drafter its drafter's parts at the
+    whole step another (`parts`): the steps and those covered by phase and by part
     (`parts`), and per leaf kind, a drafter's prefixed as a run names its
     terms, the steps it left out by why. A step is covered when each leaf of
     each of its parts' `op_graph`s lies on a point or between two of one
@@ -4363,7 +4416,7 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
     `arch`'s; a part's graph
     the store does not hold leaves the step out, by its refusal."""
     from atom.compass.artifacts import ArtifactRefusal
-    from atom.compass.backends.op_graph import band
+    from atom.compass.backends.op_graph import band, counted_rows
     from atom.compass.backends.provenance import Refusal
     from atom.compass.capture.forward import decode
     from atom.compass.fit.ops import PriceList, fit, held_out, ran_counts
@@ -4388,7 +4441,7 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
             region = graph(store, config, shape, arch, *which)["region"]
             width, held = shape, {}
             if own:  # a drafter's own decode shape, past its step's
-                width = decode(shape.seqs)
+                width = decode(shape.seqs)._replace(verifies=shape.verifies)
                 held = leaves_at(store, config, width, arch)
         except ArtifactRefusal as refused:
             return refused.what
@@ -4399,7 +4452,7 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
         ]
 
     for line, reads in steps:
-        whys = {}
+        whys, rows = {}, counted_rows((q, c) for q, c, _ in line["rows"])
         for part, shape, output, draft in reads:
             by_part.setdefault(part, Counter())["steps"] += 1
             decoding, before = shape.phase == "decode", len(whys)
@@ -4425,7 +4478,7 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
                 if decoding:  # its max, then its mean over T, as `OpGraphBackend` asks
                     total = sum(r[1] for r in line["rows"])
                     bound = (*at[:2], at.tokens, at.gathered, top, total / at.tokens)
-                    bound += (None if part else _real(line), *tail[1:])
+                    bound += (None if part else _real(line), peak, rows)
                 elif asked:  # a prefill's drafter's leaf at each bound a run asks
                     each = [(*b, mean, top) for b, _ in asked]
                     bound = each if each[1:] else each[0]
@@ -4475,18 +4528,24 @@ def parts(names, config) -> list:
     part as the run prefixes its terms: its target's; under a speculative
     drafter its drafter's at the shape `trace ops --population` traces it, of
     a step that samples or not; and a block drafter's draft-KV pass's on a
-    step that samples, at the step's shape."""
+    step that samples, at the step's shape. A two-batch-overlap micro-batch
+    reads its target alone; under a drafter its step, listed before both,
+    reads no target, only the drafter's parts at the whole step."""
     from atom.compass.capture import population_steps
 
     spec, steps = getattr(config, "speculative_config", None), []
-    for shape, line in population_steps(names, config.enable_tbo, drafters=True):
+    drafts = spec.num_speculative_tokens if spec else 0
+    held = population_steps(names, config.enable_tbo, drafters=True, run_drafts=drafts)
+    for shape, line in held:
         if steps and line is steps[-1][0]:  # the drafter's own shape, past its step's
             reads = steps[-1][1]
             reads[1:2] = [(DRAFT, shape, *reads[1][2:])] if spec else []
             continue
         samples = shape.phase == "decode" or bool(line.get("produces_output"))
+        if spec and shape.micro_batch and not steps[-1][1][0][1].micro_batch:
+            del steps[-1][1][0]  # the whole step, listed before it
         reads = [("", shape, True, False)]
-        if spec:
+        if spec and not shape.micro_batch:
             reads.append((DRAFT, shape, samples, True))
             reads += [(DRAFT_KV, shape, True, KV)] * (samples and spec.use_dspark())
         steps.append((line, reads))
@@ -4523,10 +4582,12 @@ def _drafter_at(shape, op: dict, line: dict, config) -> list:
     dp = config.parallel_config.data_parallel_size
     later = rows or dp * width
     t, wide, counts = shape.tokens, shape._replace(gathered=later), {shape.tokens, n}
+    # a decode of one token a row under the drafter verifies none (`verifies`)
+    verifies = drafts if shape.verifies is None else shape.verifies
     if shape.phase == "decode":
-        t, wide = n, decode(width, later)
-        counts = {n} if width == n else {n * j for j in range(1, drafts + 2)}
-    low = gathered_off_default(shape.phase, t, min(gathered, later), dp, drafts)
+        t, wide = n, decode(width, later)._replace(verifies=shape.verifies)
+        counts = {n} if width == n else {n * j for j in range(1, verifies + 2)}
+    low = gathered_off_default(shape.phase, t, min(gathered, later), dp, verifies)
     sets = frozenset(counts | {gathered}), frozenset({width, dp * width, later})
     both = shape._replace(tokens=t, gathered=low)
     # a prefill's later passes run on its own shape, asked at their batch
@@ -4615,7 +4676,7 @@ def _shape(text: str):
     if text.startswith("prefill"):
         return prefill(n["T"], n["B"], None, n.get("W"))._replace(gathered=n.get("G"))
     shape = decode(n["B"], n.get("G"), n.get("T"))
-    return shape._replace(width=n.get("W"), real=n.get("R"))
+    return shape._replace(width=n.get("W"), real=n.get("R"), verifies=n.get("V"))
 
 
 #: Leaf kinds that exchange rows between ranks (`exchange`).
@@ -4729,7 +4790,12 @@ def _dependent(records) -> dict:
     at two row contexts, is keyed by its name; a prefill kind, read fresh and
     over cached tokens, by ``("prefill", name)``. Keyed ``("rows", name)``,
     whether a prefill kind timed at two row counts of one token count and
-    cached tokens moves with its rows."""
+    cached tokens moves with its rows, its points there compared by their
+    leaves as their family reads them (`fit.ops.prefill_leaf`): ATOM's runner
+    sizes a kernel's metadata from the rows, so one family's leaves differ by
+    B."""
+    from atom.compass.fit.ops import prefill_leaf
+
     by = defaultdict(list)
     for r in records:
         if "refused" in r:
@@ -4739,7 +4805,8 @@ def _dependent(records) -> dict:
         else:
             by[("prefill", r["op"]), r["shape"], r["leaf"]].append(r)
             at = _shape(r["shape"]).tokens, r["context"]
-            by[("rows", r["op"]), at, r["leaf"]].append(r)
+            leaf = prefill_leaf(json.loads(r["leaf"]), at[0])[0]
+            by[("rows", r["op"]), at, json.dumps(leaf, sort_keys=True)].append(r)
     kinds = {}
     for (kind, *_), points in by.items():
         if len(points) > 1:
@@ -4806,7 +4873,9 @@ def _band(ats, lo, hi) -> slice | None:
     return None if i < 0 or j == len(ats) else slice(min(i, j), max(i, j) + 1)
 
 
-def _densify(families, tried: set, step_tokens=None, dependent=None) -> dict:
+def _densify(
+    families, tried: set, step_tokens=None, dependent=None, drafts: int = 0
+) -> dict:
     """The point halfway between each two neighbours of a family, or of a
     prefill leaf's token count over cached tokens (`_cut`), more than one
     apart, unless `tried`, that launched different kernels or, in a decode
@@ -4829,8 +4898,15 @@ def _densify(families, tried: set, step_tokens=None, dependent=None) -> dict:
     state G (`exchange_at`): `trace ops` traces such a shape only at a record's
     step. Any other is `_bent` on its line as `fit ops` reads it, taking
     in a gap beside a bend each count of a step (`step_tokens`) at its rows, or
-    at any for a family stating none."""
+    at any for a family stating none. A compressor's decode family
+    (`_compressor`) is a line for each way its points' rows complete a
+    compressed entry, as `fit ops` reads it (`fit.ops.completion`), each
+    halved at the context nearest halfway at which a point's rows
+    (`point_rows`, a drafter of `drafts` verifying past each) complete one so,
+    and each reaching its family's least and most context at the nearest
+    context inside them that does."""
     from atom.compass.capture.forward import decode, prefill
+    from atom.compass.fit.ops import completion
 
     steps = {
         p[2]["op"]
@@ -4867,8 +4943,35 @@ def _densify(families, tried: set, step_tokens=None, dependent=None) -> dict:
         if json.loads(fam)[0] == "prefill":
             lines[line(fam, points)] += points
 
-    want = defaultdict(set)
-    for fam, points in [*families.items(), *across.items()]:
+    # a compressor's decode family as its lines, each reaching its family's ends
+    want, lined, lines_of = defaultdict(set), [], {}
+    for fam, points in families.items():
+        if not (ratio := _compressor(points, moved)):
+            lined.append((fam, points))
+            continue
+        shape, ragged = _marked(points[0][2]), json.loads(fam)[2:]
+
+        def completing(m, shape=shape, ragged=ragged, ratio=ratio) -> tuple:
+            at = (m, *ragged) if ragged else m
+            return completion(
+                point_rows(shape, at, sys.maxsize, 1, False, drafts), ratio
+            )
+
+        lines_of[fam] = completing, ratio
+        least, most = min(p[0] for p in points), max(p[0] for p in points)
+        for done in sorted({completion(p[2]["rows"], ratio) for p in points}):
+            on = [p for p in points if completion(p[2]["rows"], ratio) == done]
+            lined.append((fam, on))
+            low, high = min(p[0] for p in on), max(p[0] for p in on)
+            for end, lo, hi in ((least, least, low - 1), (most, high + 1, most)):
+                if lo > hi or (fam, done, end) in tried:
+                    continue
+                tried.add((fam, done, end))
+                m = _nearest(end, lo, hi, completing, done)
+                if m is not None and (fam, m) not in tried:
+                    tried.add((fam, m))
+                    want[shape, (m, *ragged) if ragged else m].add(fam)
+    for fam, points in [*lined, *across.items()]:
         if isinstance(fam, str) and json.loads(fam)[0] == "exchange G":
             continue
         points = sorted(points, key=lambda p: p[0])
@@ -4898,8 +5001,14 @@ def _densify(families, tried: set, step_tokens=None, dependent=None) -> dict:
                             tried.add((fam, t, r))
                             want[prefill(t, r), cut and cut[1] or None].add(fam)
                 continue
+            if ka == kb and a not in bent or b - a < 2:
+                continue
             mid = (a + b) // 2
-            if ka == kb and a not in bent or b - a < 2 or (fam, mid) in tried:
+            if fam in lines_of:  # a compressor's: the nearest halfway on its line
+                completing, ratio = lines_of[fam]
+                done = completion(record["rows"], ratio)
+                mid = _nearest(mid, a + 1, b - 1, completing, done)
+            if mid is None or (fam, mid) in tried:
                 continue
             if cut and moves(*cut, a, b):
                 continue
@@ -5001,6 +5110,28 @@ def _bent(points, steps=()) -> set:
     return ends
 
 
+def _compressor(points, dependent: dict) -> int:
+    """The compress ratio the leaf of a decode family's `points` takes, a
+    compressor's, of a kind that depends on context (`_dependent`), where its
+    points state their rows; else 0."""
+    record = points[0][2]
+    if not record["shape"].startswith("decode") or "rows" not in record:
+        return 0
+    if not dependent.get(record["op"], True):
+        return 0
+    return json.loads(record["leaf"])["args"].get("ratio") or 0
+
+
+def _nearest(around: int, lo: int, hi: int, of, value) -> int | None:
+    """The number nearest `around`, from `lo` to `hi`, the lower first, at
+    which `of` gives `value`; None where none is."""
+    for d in range(max(around - lo, hi - around) + 1):
+        for m in (around - d, around + d):
+            if lo <= m <= hi and of(m) == value:
+                return m
+    return None
+
+
 def _apart(p, q) -> bool:
     """Whether two points' cold times differ by more than `BENDS` of the
     lower: the line across them may then price a point between them more
@@ -5048,12 +5179,14 @@ def _capture(config, shapes, root, arch=None, atom_args=(), records=()) -> None:
     stepping and compute units pick kernels as they do on the card. A shape
     its `--prefill` and `--width` cannot name, a DP group's gathered rows or a
     padded width, refuses before any is traced, naming the `trace ops
-    --population` of the record directories `records` that traces it. Under
+    --population` of the record directories `records` that traces it; under a
+    P/D producer's drafter, `--width` names a decode verifying none. Under
     `--enable-tbo` a prefill is traced as one forward (`--whole`), where ATOM
     would split a step of its tokens: a point times a leaf at its own shape."""
     from atom.compass import capture
     from atom.compass.artifacts import ArtifactRefusal, Rule
     from atom.compass.capture.forward import decode, device_arch, prefill
+    from atom.kv_transfer.disaggregation.types import kv_config_has_producer
     from atom.model_engine.arg_utils import EngineArgs
 
     engine = EngineArgs.add_cli_args(FlexibleArgumentParser()).parse_args(atom_args)
@@ -5061,8 +5194,12 @@ def _capture(config, shapes, root, arch=None, atom_args=(), records=()) -> None:
     argv += ["--arch", arch or device_arch()]
     if not arch:  # the card read by its HIP ordinal, which ROCm indexes alike
         argv += ["--gpu", os.environ.get("HIP_VISIBLE_DEVICES", "0").split(",")[0]]
+    # under a P/D producer's drafter `--width` traces a decode verifying none
+    producer = kv_config_has_producer(json.loads(engine.kv_transfer_config or "{}"))
+    verifies = 0 if producer and getattr(config, "speculative_config", None) else None
     for s in shapes:
-        if s != (prefill(s.tokens, s.seqs) if s.phase == "prefill" else decode(s.seqs)):
+        width = decode(s.seqs)._replace(verifies=verifies)
+        if s != (prefill(s.tokens, s.seqs) if s.phase == "prefill" else width):
             population = [a for r in records for a in ("--population", r)]
             call = ["compass", "trace", "ops", *argv, *population, "--store", str(root)]
             raise ArtifactRefusal(

@@ -58,6 +58,11 @@ lists adoption (`19`) and the order its work runs in.
 points of ATOM's DeepSeek-V4.1-Flash AgentX submission on MI355X and grades them as
 M3-Agentic does (D95.2).
 
+**Revised 2026-11-30 by the owner's
+[ruling on #3954](https://github.com/jgong5/ATOM/pull/3954#issuecomment-7276346424):**
+*Stage M3-Agentic* is closed as not planned and *Stage DSv41-DPEP* paused, as their
+rulings of 2026-11-24 made them (D95.1, D95.2).
+
 **Scope.** How the work is organised, allocated and gated; what happens first; and what
 each stage must produce. It is **detailed through M2**. Work after v1 is listed, not
 planned — see *After v1*. Phase 0b's answers can still reshape Waves 4–6, and the plan
@@ -166,6 +171,11 @@ Owner rulings of 2026-11-12, on [#3256](https://github.com/jgong5/ATOM/issues/32
 the stage and on [#3257](https://github.com/jgong5/ATOM/issues/3257) for its design. The
 stage is named for the model; it is not the retired milestone M3 of D95.
 
+**Closed as not planned** on 2026-11-24 by the
+[ruling on #3256](https://github.com/jgong5/ATOM/issues/3256#issuecomment-7123712715),
+with its open tasks; its pit2 move went with #3953. It may be set up again as new
+issues. What follows is the stage as ruled, with no platform or freeze current.
+
 - **Target.** Compass reproduces every point of ATOM's MiniMax-M3 AgentX submission to
   InferenceX on MI355X, entry `minimaxm3-fp4-mi355x-atom-agentic-mtp` as InferenceX run
   [37598205362](https://github.com/SemiAnalysisAI/InferenceX/actions/runs/37598205362)
@@ -176,12 +186,11 @@ stage is named for the model; it is not the retired milestone M3 of D95.
   mi355-gpu-40, three spaced rounds per point (`08` D45). The submission's own image is
   not run again and InferenceX's published points are not drawn: Compass grades a
   simulated run against real runs of its own tree.
-- **Platform.** gpu-40 on the nightly 20261026 stack, not InferenceX's nightly 20261007;
-  each registration states it.
-- **One frozen commit.** Calibration and every graded run use the commit frozen at
-  #3266's first registration. A later ATOM change re-keys the laws
-  ([#2350](https://github.com/jgong5/ATOM/issues/2350)), so moving needs a new
-  registration.
+- **Platform and freeze, as ruled.** gpu-40 on the nightly 20261026 stack, not
+  InferenceX's nightly 20261007, and the commit frozen at #3266's first registration;
+  #3266 closed with the stage. A later ATOM change re-keys the laws
+  ([#2350](https://github.com/jgong5/ATOM/issues/2350)), so a stage set up again
+  registers its own.
 - **What Compass adds for it:** EAGLE3 (`14` D87.1), ATOM's `lmcache_offload` connector
   (`03` D13.1), InferenceX's `agentx` client (`06` D35.1) and the overlap criterion that
   grades each point (`08` D45.1).
@@ -209,6 +218,11 @@ Owner ruling of 2026-11-14 on [#3423](https://github.com/jgong5/ATOM/issues/3423
 stage and its design ([#3424](https://github.com/jgong5/ATOM/issues/3424)). The stage is
 named for the model and the parallelism of its arms.
 
+**Paused** on 2026-11-24 by the
+[ruling on #3423](https://github.com/jgong5/ATOM/issues/3423#issuecomment-7124665920),
+since #3936 landed DP attention with EP on this branch. Its platform and freeze are set
+when it resumes ([ruling on #3954](https://github.com/jgong5/ATOM/pull/3954#issuecomment-7276346424)).
+
 - **Target.** Compass reproduces the DP points of ATOM's DeepSeek-V4.1-Flash AgentX
   submission to InferenceX on MI355X, entry `dsv41flash-fp4-mi355x-atom-agentic-dspark`
   as InferenceX run
@@ -217,14 +231,16 @@ named for the model and the parallelism of its arms.
   with expert parallelism) at 128 and 256. #3423 holds their arguments and InferenceX's
   values; this document does not copy them. The entry's nine plain-TP points stay with
   [#3126](https://github.com/jgong5/ATOM/issues/3126).
-- **The real curve is this branch's ATOM**, as D95.1 rules for M3-Agentic. Its ATOM
-  base is ROCm/ATOM `e893780f4`, 120 commits behind the submission's `e5b74bc86`. Every
-  DP change the submission names is in the base; later ones change a DP point
-  (ROCm/ATOM#2456, ROCm/ATOM#2727, ROCm/ATOM#3106, ROCm/ATOM#3098 and
-  ROCm/ATOM#2912), so each registration states the gap
+- **The real curve is this branch's ATOM**, as D95.1 ruled for M3-Agentic. Its ATOM
+  base is ROCm/ATOM `b7b5ec3f2`, the base of #3936's `9cec2a782`, the freeze candidate
+  the stage paused at: the submission's `e5b74bc86` and 96 first-parent commits after
+  it. The branch has moved on since: #4111 merged ROCm/ATOM `a62134f99` into it on
+  2026-11-25. Every DP change the submission names is in the base, and so are later ones that
+  change a DP point
+  ([#3423](https://github.com/jgong5/ATOM/issues/3423#issuecomment-7121492015) lists
+  them), so each registration states the gap
   [#3425](https://github.com/jgong5/ATOM/issues/3425) measures.
-- **Platform and freeze as D95.1's:** gpu-40 on nightly 20261026, and the commit #3266
-  freezes, or this stage's first registration if it comes first.
+- **Platform and freeze are set when the stage resumes.**
 - **What Compass adds for it:** a V4.1 engine's DP routing and prefill scheduling checked
   against a real record (`15` D90.1), MoE over TP and over EP2 keyed apart (`15` D92.1)
   and DSpark5 under DP attention (`14` D87.2). The client, the overlap criterion and the
@@ -850,8 +866,9 @@ still open at exit loses `e2e-stage4`:
 ### Stage M3-Agentic — MiniMax-M3's AgentX submission on MI355X
 
 Tracked on [#3256](https://github.com/jgong5/ATOM/issues/3256) and ruled there and on
-#3257 on 2026-11-12 (D95.1). Every issue carries `M3-Agentic`; #3256 holds the stage's
-coordination on gpu-40 and the work outside the stage that it waits on.
+#3257 on 2026-11-12 (D95.1); closed as not planned there on 2026-11-24. Every issue
+carries `scale: agentic`. MA.1 to MA.9 were done; MA.10 to MA.15 closed unfinished with the
+stage, so its exit below was not met.
 
 | ID | Task | Module | Effort | Depends on |
 |---|---|---|---|---|
@@ -876,8 +893,9 @@ coordination on gpu-40 and the work outside the stage that it waits on.
 ### Stage DSv41-DPEP — DeepSeek-V4.1-Flash's DP points on MI355X
 
 Tracked on [#3423](https://github.com/jgong5/ATOM/issues/3423) and ruled there on 2026-11-14
-(D95.2). Every issue carries `scale: agentic` and `M3`; #3423 holds the stage's
-coordination on gpu-40, which it shares with M3-Agentic, and the work outside the stage
+(D95.2); paused there on 2026-11-24, its open issues moved from `M3` to `backlog`, and
+its platform, gpu-40 below, set again when it resumes. Every issue carries
+`scale: agentic`; #3423 holds the stage's coordination and the work outside the stage
 that it waits on.
 
 | ID | Task | Module | Effort | Depends on |

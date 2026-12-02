@@ -20,7 +20,8 @@ requests under `--sampling` alone, and it states the engine ATOM's arguments
 resolve, `keyed`'s fields, at data-parallel width 1, the bench's.
 
 A prefill or decode context-parallel width above 1 refuses: a bundle states
-no such width.
+no such width. So does a Ulysses sequence-parallel width above 1, whose ranks
+the bench does not start.
 
 A batch is a line's view: its `rows`, `rung` and `produces_output`, and the
 KV blocks its rows share where a planned line states them (`shared`). The
@@ -133,6 +134,12 @@ def main(argv: list[str]) -> None:
                 f"{name} {width}: a step grid bundle states no context-parallel "
                 "width, so measure steps measures at width 1"
             )
+    # Read with a default: bare stand-in configs reach this too.
+    if (sp := getattr(config, "sequence_parallel_size", 1)) > 1:
+        raise ValueError(
+            f"sequence_parallel_size {sp}: measure steps starts TP x PCP runners, "
+            "and Ulysses SP's ranks are not laid out"
+        )
     engine = keyed(config)
     store, out = ArtifactStore(args.store), Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
