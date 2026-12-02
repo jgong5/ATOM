@@ -500,20 +500,21 @@ router_env=()
 [[ -z $ROUTER_LP ]] || router_env=(ATOM_COMPASS_CLOCK_ENDPOINT="$CLOCK" ATOM_COMPASS_SEED="${SEED:-20260707}" ATOM_COMPASS_ROUTER_LOOKAHEADS="$LOOKAHEADS")
 if [[ -n $ROUTER_LP ]] && ((NP > 1 || ND > 1)); then
     # As pd_sim.sh gives them: the router LP's workers in the run file's
-    # worker_order as (URL, DP rank) pairs, and above one instance of a side
-    # each URL's frontend LP.
+    # worker_order as (URL, DP rank) pairs (under COMPASS_WORKER_ORDER_INDEX=1
+    # each side it leaves out in instance order, `router_order`), and above one
+    # instance of a side each URL's frontend LP.
     order=$(python3 - "$RUN_FILE" "$NP" "${urls[@]}" <<'EOF'
 import json, sys
-from atom.compass.run import worker_order
+from atom.compass.run import router_order
 
 run_file, np_, *urls = sys.argv[1:]
 url = {"P": urls[: int(np_)], "D": urls[int(np_) :]}
 try:
-    order = worker_order(json.load(open(run_file)))
+    order = router_order(json.load(open(run_file)), url)
 except Exception as e:
     sys.exit(f"deploy: {e}")
 workers = {u: f"frontend-{s}{k}" for s in url if len(url[s]) > 1 for k, u in enumerate(url[s])}
-print(json.dumps([[url[s][k], r] for s in order for k, r in order[s]]))
+print(json.dumps(order))
 print(json.dumps(workers))
 EOF
 ) || fail "the router LP's worker order: $order"

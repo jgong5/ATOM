@@ -231,7 +231,8 @@ the index (``engine-P1``), and the router is the ``router`` LP, which chooses
 among them. An optional ``worker_order`` gives, by side (``P`` or ``D``), the
 (instance, DP rank) pairs in the order that LP's policies list the side's
 workers, each once (`worker_order`); a side it does not name is sorted by URL
-and rank. `frontend(config)` refuses such a
+and rank, or under ``COMPASS_WORKER_ORDER_INDEX=1`` listed in instance order,
+then rank (`router_order`). `frontend(config)` refuses such a
 deployment unless the authority is standalone: a prefill-decode run spans two
 API servers that must share one.
 
@@ -384,6 +385,11 @@ KV_SERVE = "kv_serve"
 INSTANCE_KEY = "compass_instance"
 #: The run-file key of each side's worker order in the router, a per-run outcome.
 WORKER_ORDER = "worker_order"
+#: ``1``: `deploy.sh run` lists each side the run file's `WORKER_ORDER` does not
+#: name to the router in deploy instance order, then DP rank (`router_order`):
+#: off, the router sorts it by base URL, so with two decode deployments which
+#: is the router's first follows the ports they drew, run to run (#3720).
+WORKER_ORDER_INDEX_ENV = "COMPASS_WORKER_ORDER_INDEX"
 #: The run-file key that gives grants their ceilings.
 LOCAL_GRANTS = "local_grants"
 ATOM_RUNNER = "atom.model_engine.model_runner.ModelRunner"
@@ -1003,6 +1009,22 @@ def worker_order(run: dict) -> dict:
                 "each of its deployments' (instance, DP rank) pairs once"
             )
     return order
+
+
+def router_order(run: dict, urls: dict) -> list:
+    """The router LP's worker order, ``[[base URL, DP rank], ...]``: the run
+    file's `worker_order`, each instance by its URL in `urls` (by side, each
+    side's in instance order). Under `WORKER_ORDER_INDEX_ENV` a side it does
+    not name follows, in instance order then DP rank; off, the router sorts
+    such a side by base URL, whose port each instance drew at random."""
+    order = worker_order(run)
+    if os.environ.get(WORKER_ORDER_INDEX_ENV, "0") not in ("", "0"):
+        order = order | {
+            s: [[k, r] for k in range(len(urls[s])) for r in range(_dp(run, s))]
+            for s in urls
+            if s not in order
+        }
+    return [[urls[s][k], r] for s in order for k, r in order[s]]
 
 
 def _widths(run: dict) -> int | tuple[int, int]:

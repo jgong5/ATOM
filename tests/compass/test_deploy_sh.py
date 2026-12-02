@@ -168,9 +168,15 @@ def planted(tmp_path):
         (bindir / tool).chmod(0o755)
     (tmp_path / "stub.json").write_text(json.dumps(dataclasses.asdict(Coefficients())))
     # The router stub records every ATOM_COMPASS_* it inherits, so none come
-    # from the caller (the GPU gate sets the slice model's).
+    # from the caller (the GPU gate sets the slice model's); nor the router
+    # order switch, which a test sets itself.
+    drop = compass_run.WORKER_ORDER_INDEX_ENV
     env = {
-        **{k: v for k, v in os.environ.items() if not k.startswith("ATOM_COMPASS_")},
+        **{
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("ATOM_COMPASS_") and k != drop
+        },
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "ATOMESH": str(bindir / "atomesh"),
         "PLANTED_ROUTER": str(tmp_path / "router.json"),
@@ -349,6 +355,49 @@ def test_two_prefill_instances_join_by_index_behind_a_router_lp_choosing_among_t
         {"name": "prefill1", "side": "P", "index": 1},
         {"name": "decode", "side": "D", "index": 0},
     ]
+
+
+@pytest.mark.parametrize("by_index", [False, True], ids=["off", "by-index"])
+def test_two_decode_instances_reach_the_router_lp_in_instance_order_by_index(
+    tmp_path, planted, by_index
+):
+    # COMPASS_WORKER_ORDER_INDEX=1: the run file names no worker_order, and the
+    # router LP is handed each side in instance order, whatever ports the two
+    # decode instances drew; off, nothing, and the router sorts them by URL.
+    env, flags = planted
+    env["PLANTED_BUILD"] = f"{_tree_commit()} clean"
+    if by_index:
+        env[compass_run.WORKER_ORDER_INDEX_ENV] = "1"
+    d = tmp_path / "d"
+    words = argv(tmp_path, flags + router_hop(tmp_path), router=ROUTER_LP_ARGS)
+    at = words.index("--router")
+    words[at:at] = ["--decode", "--", "--model", str(tmp_path)]
+    script = subprocess.Popen(
+        words, env=env, cwd=tmp_path, stdout=subprocess.PIPE, text=True
+    )
+    _until(d / "server.json", script)
+
+    run = json.loads((d / "run_file.json").read_text())
+    assert run["decode_instances"] == 2 and "worker_order" not in run
+    urls = {
+        name: json.loads((d / name / "server.json").read_text())["url"]
+        for name in ("prefill", "decode0", "decode1")
+    }
+    router = json.loads((tmp_path / "router.json").read_text())
+    assert json.loads(router["env"]["ATOM_COMPASS_ROUTER_WORKERS"]) == {
+        urls["decode0"]: "frontend-D0",
+        urls["decode1"]: "frontend-D1",
+    }
+    dp = {s: compass_run._dp(run, s) for s in "PD"}
+    listed = [[urls["prefill"], r] for r in range(dp["P"])]
+    listed += [[urls[f"decode{k}"], r] for k in (0, 1) for r in range(dp["D"])]
+    assert json.loads(router["env"]["ATOM_COMPASS_ROUTER_ORDER"]) == (
+        listed if by_index else []
+    )
+
+    script.send_signal(signal.SIGTERM)
+    out, _ = script.communicate(timeout=60)
+    assert script.returncode == 0, out
 
 
 #: A prefill side's Mooncake Store as `pd_server_atom.sh`'s launcher names it to
