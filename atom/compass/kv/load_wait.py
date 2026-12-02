@@ -68,6 +68,12 @@ engine that offloads to the Store): ATOM's `load_wait_hook` decides as before
 whether a hook runs (``ATOM_OFFLOAD_LOAD_EVENT_WAIT``, the connector's
 `supports_early_load`) and whether it holds; a run with neither builds no
 hook, so no doorbell is installed and `StoreShell`'s ring does nothing.
+
+Importing this module loads no device runtime, as every module of
+`atom.compass.kv` (`tests/compass/test_kv_driverless_import.py`): ATOM's hook
+and `atom.utils.clock` import torch, so `ClockedLoadWait` is defined at its
+first use (`_clocked_load_wait`, as `mooncake_store._clocked_lookup` defines
+its lookup), and the module's ``ClockedLoadWait`` is that class.
 """
 
 from __future__ import annotations
@@ -76,8 +82,6 @@ import functools
 import math
 
 from atom.kv_transfer import progress_doorbell
-from atom.kv_transfer.offload import load_wait
-from atom.utils import clock
 
 #: The totals a clocked hook hands in (`ClockedLoadWait.load_wait_totals`),
 #: each `LoadWaitState`'s counter of the same or the named field, summed over
@@ -106,6 +110,9 @@ LOOK_S = 0.001
 def substitute() -> None:
     """Have ATOM's `load_wait_hook` hand an engine on a simulated clock, whose
     offload tier is `StoreShell`, a `ClockedLoadWait`; once in a process."""
+    from atom.kv_transfer.offload import load_wait
+    from atom.utils import clock
+
     made = load_wait.load_wait_hook
     if getattr(made, "compass_clocked", False):
         return
@@ -117,7 +124,7 @@ def substitute() -> None:
             return hook
         if store_shell(engine.scheduler.kv_connector) is None:
             return hook
-        return ClockedLoadWait(engine, hook.state.dp_size, hold=hook.hold)
+        return _clocked_load_wait()(engine, hook.state.dp_size, hold=hook.hold)
 
     clocked.compass_clocked = True
     load_wait.load_wait_hook = clocked
@@ -132,179 +139,195 @@ def store_shell(connector):
     return tier if isinstance(tier, StoreShell) else None
 
 
-class ClockedLoadWait(load_wait.OffloadLoadWait):
-    """`OffloadLoadWait` on the engine LP's clock (module docstring). Each
-    method below is ATOM's of the same name, its waits and times the LP's."""
+def __getattr__(name: str):
+    """``ClockedLoadWait``, defined at its first use (module docstring)."""
+    if name == "ClockedLoadWait":
+        return _clocked_load_wait()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-    def __init__(self, engine, dp_size: int, *, hold: bool, store=None) -> None:
-        """`store`: the tier's `next_load_end` and `land_due`, by default the
-        engine's `StoreShell`."""
-        super().__init__(engine, dp_size, hold=hold)
-        self._rt = clock.installed()
-        self._store = store or store_shell(engine.scheduler.kv_connector)
-        if self._rt is None or self._store is None:
-            raise ValueError(
-                "the clocked offload load wait runs on a simulated engine whose "
-                "offload tier is the simulated Mooncake Store"
-            )
-        self._forward_s = 0.0  # the last forward's span on the run's clock
-        self._time_forwards(engine.runner_mgr)
-        # Each log window's counters, added in as `maybe_log` resets them.
-        self._totals = dict.fromkeys(TOTALS, 0)
-        state, reset = self.state, self.state._reset
 
-        def counted():
-            self._totals = self.load_wait_totals()
-            reset()
+@functools.cache
+def _clocked_load_wait():
+    """`ClockedLoadWait`, defined once ATOM's `OffloadLoadWait` and the run's
+    clock may be imported; one class in a process."""
+    from atom.kv_transfer.offload import load_wait
+    from atom.utils import clock
 
-        state._reset = counted
+    class ClockedLoadWait(load_wait.OffloadLoadWait):
+        """`OffloadLoadWait` on the engine LP's clock (module docstring). Each
+        method below is ATOM's of the same name, its waits and times the LP's."""
 
-    def load_wait_totals(self) -> dict:
-        """`TOTALS` over the run so far, the open log window's included."""
-        state = self.state
-        return {k: self._totals[k] + getattr(state, f) for k, f in TOTALS.items()}
-
-    def _time_forwards(self, mgr) -> None:
-        """Have `mgr` time each forward call, real or the DP dummy, on the
-        run's clock: from the call, its park included, to the group's return,
-        the latest of the reply's ``group_targets`` (its own return without
-        DP), as a real forward's collectives pair it with its peers'; the
-        engine loop's ``out_s`` after it is no part of it (`clock.charge`)."""
-        from atom.compass.run import FORWARD_CALLS
-
-        rt, call = self._rt, mgr.call_func
-
-        @functools.wraps(call)
-        def timed(func_name, *args, **kwargs):
-            if func_name not in FORWARD_CALLS:
-                return call(func_name, *args, **kwargs)
-            at = rt.now
-            out = call(func_name, *args, **kwargs)
-            own = getattr(out, "predicted_s", None)
-            if own is not None:
-                # `charge` left the clock at its call plus own + out_s.
-                charged = rt.now - own - (getattr(out, "out_s", None) or 0.0)
-                group = max(getattr(out, "group_targets", None) or (own,))
-                self._forward_s = max(0.0, charged - at + group)
-            return out
-
-        mgr.call_func = timed
-
-    def _now(self) -> float:
-        return self._rt.read_clock()
-
-    # -- hooks ---------------------------------------------------------------
-
-    def on_forward_done(self, seconds: float) -> None:
-        """`seconds` is the forward's wall time; the tick is its span on the
-        run's clock."""
-        self.state.tick_s = self._forward_s
-
-    def before_schedule(self) -> None:
-        engine = self._engine
-        scheduler = engine.scheduler
-        state = self.state
-        self._asked_at = -math.inf
-        started = load_wait.prestart_tier_loads(scheduler)
-        held = False
-        if started:
-            self._ship_connector_meta()
-            state.steps += 1
-            state.loads += len(started)
-            if self.hold and self._rt.in_run:
-                budget = state.budget_s(
-                    *load_wait.load_wait_tradeoff(scheduler, started),
-                    group_decoding=getattr(engine, "dp_group_decoding", False),
+        def __init__(self, engine, dp_size: int, *, hold: bool, store=None) -> None:
+            """`store`: the tier's `next_load_end` and `land_due`, by default the
+            engine's `StoreShell`."""
+            super().__init__(engine, dp_size, hold=hold)
+            self._rt = clock.installed()
+            self._store = store or store_shell(engine.scheduler.kv_connector)
+            if self._rt is None or self._store is None:
+                raise ValueError(
+                    "the clocked offload load wait runs on a simulated engine whose "
+                    "offload tier is the simulated Mooncake Store"
                 )
-                if budget > 0.0:
-                    t0 = self._now()
-                    pending = self._wait_for_loads(started, t0 + budget)
-                    state.note_wait(
-                        len(started) - pending, pending, self._now() - t0, budget
+            self._forward_s = 0.0  # the last forward's span on the run's clock
+            self._time_forwards(engine.runner_mgr)
+            # Each log window's counters, added in as `maybe_log` resets them.
+            self._totals = dict.fromkeys(TOTALS, 0)
+            state, reset = self.state, self.state._reset
+
+            def counted():
+                self._totals = self.load_wait_totals()
+                reset()
+
+            state._reset = counted
+
+        def load_wait_totals(self) -> dict:
+            """`TOTALS` over the run so far, the open log window's included."""
+            state = self.state
+            return {k: self._totals[k] + getattr(state, f) for k, f in TOTALS.items()}
+
+        def _time_forwards(self, mgr) -> None:
+            """Have `mgr` time each forward call, real or the DP dummy, on the
+            run's clock: from the call, its park included, to the group's return,
+            the latest of the reply's ``group_targets`` (its own return without
+            DP), as a real forward's collectives pair it with its peers'; the
+            engine loop's ``out_s`` after it is no part of it (`clock.charge`)."""
+            from atom.compass.run import FORWARD_CALLS
+
+            rt, call = self._rt, mgr.call_func
+
+            @functools.wraps(call)
+            def timed(func_name, *args, **kwargs):
+                if func_name not in FORWARD_CALLS:
+                    return call(func_name, *args, **kwargs)
+                at = rt.now
+                out = call(func_name, *args, **kwargs)
+                own = getattr(out, "predicted_s", None)
+                if own is not None:
+                    # `charge` left the clock at its call plus own + out_s.
+                    charged = rt.now - own - (getattr(out, "out_s", None) or 0.0)
+                    group = max(getattr(out, "group_targets", None) or (own,))
+                    self._forward_s = max(0.0, charged - at + group)
+                return out
+
+            mgr.call_func = timed
+
+        def _now(self) -> float:
+            return self._rt.read_clock()
+
+        # -- hooks ---------------------------------------------------------------
+
+        def on_forward_done(self, seconds: float) -> None:
+            """`seconds` is the forward's wall time; the tick is its span on the
+            run's clock."""
+            self.state.tick_s = self._forward_s
+
+        def before_schedule(self) -> None:
+            engine = self._engine
+            scheduler = engine.scheduler
+            state = self.state
+            self._asked_at = -math.inf
+            started = load_wait.prestart_tier_loads(scheduler)
+            held = False
+            if started:
+                self._ship_connector_meta()
+                state.steps += 1
+                state.loads += len(started)
+                if self.hold and self._rt.in_run:
+                    budget = state.budget_s(
+                        *load_wait.load_wait_tradeoff(scheduler, started),
+                        group_decoding=getattr(engine, "dp_group_decoding", False),
                     )
-                    held = True
-                else:
-                    state.skipped += 1
-        if not held:
-            self._fetch_fresh_answer()
-        state.maybe_log(engine.label)
+                    if budget > 0.0:
+                        t0 = self._now()
+                        pending = self._wait_for_loads(started, t0 + budget)
+                        state.note_wait(
+                            len(started) - pending, pending, self._now() - t0, budget
+                        )
+                        held = True
+                    else:
+                        state.skipped += 1
+            if not held:
+                self._fetch_fresh_answer()
+            state.maybe_log(engine.label)
 
-    # -- internals -------------------------------------------------------------
+        # -- internals -------------------------------------------------------------
 
-    def _take_doorbell(self) -> int:
-        """Mark every ring so far read; returns the ring count, the order an
-        answer's request is told against (`_collect_answer_after`)."""
-        self._seen_rings = progress_doorbell.rings()
-        return self._seen_rings
+        def _take_doorbell(self) -> int:
+            """Mark every ring so far read; returns the ring count, the order an
+            answer's request is told against (`_collect_answer_after`)."""
+            self._seen_rings = progress_doorbell.rings()
+            return self._seen_rings
 
-    def _collect_answer_after(self, rung_at: int) -> tuple[bool, bool]:
-        """ATOM's, `rung_at` and the query's request in rings: the query the
-        call requests is asked once every ring up to its return has rung, the
-        rings of the copies its own poll landed included, since those landed
-        before the ranks' state the next answer holds was taken."""
-        engine = self._engine
-        asked_at = self._asked_at
-        answered = engine._collect_kv_transfer_progress() is not None
-        if answered:
-            self._asked_at = progress_doorbell.rings()
-        # A load parked on its lease renewal leaves as soon as it is free.
-        self._ship_connector_meta()
-        return answered, answered and asked_at >= rung_at
+        def _collect_answer_after(self, rung_at: int) -> tuple[bool, bool]:
+            """ATOM's, `rung_at` and the query's request in rings: the query the
+            call requests is asked once every ring up to its return has rung, the
+            rings of the copies its own poll landed included, since those landed
+            before the ranks' state the next answer holds was taken."""
+            engine = self._engine
+            asked_at = self._asked_at
+            answered = engine._collect_kv_transfer_progress() is not None
+            if answered:
+                self._asked_at = progress_doorbell.rings()
+            # A load parked on its lease renewal leaves as soon as it is free.
+            self._ship_connector_meta()
+            return answered, answered and asked_at >= rung_at
 
-    def _fetch_fresh_answer(self) -> None:
-        """ATOM's: an unread doorbell fetches one answer requested after it.
-        The simulated worker answers at once, so the round trip ATOM waits for
-        between two polls takes no time; an aggregation left unanswered
-        leaves the ring for the next step."""
-        if not self._unread_doorbell() or self.state.tick_s <= 0.0:
-            return
-        rung_at = self._take_doorbell()
-        self.state.fresh += 1
-        while True:
-            answered, fresh = self._collect_answer_after(rung_at)
-            if fresh or not answered:
+        def _fetch_fresh_answer(self) -> None:
+            """ATOM's: an unread doorbell fetches one answer requested after it.
+            The simulated worker answers at once, so the round trip ATOM waits for
+            between two polls takes no time; an aggregation left unanswered
+            leaves the ring for the next step."""
+            if not self._unread_doorbell() or self.state.tick_s <= 0.0:
                 return
+            rung_at = self._take_doorbell()
+            self.state.fresh += 1
+            while True:
+                answered, fresh = self._collect_answer_after(rung_at)
+                if fresh or not answered:
+                    return
 
-    def _wait_for_loads(self, loading, deadline: float) -> int:
-        """ATOM's, its waits idle points on the run's clock (`_idle`); returns
-        how many requests of `loading` still load."""
-        scheduler = self._engine.scheduler
-        rung_at = None
-        while True:
-            pending = sum(1 for seq in loading if scheduler._still_loading(seq))
-            if not pending or self._now() >= deadline:
-                return pending
-            if rung_at is None:
-                if not self._unread_doorbell():
-                    if not self._idle(deadline):
-                        return pending
-                    continue
-                rung_at = self._take_doorbell()
-                self.state.wakes += 1
-            answered, fresh = self._collect_answer_after(rung_at)
-            if fresh:
-                rung_at = None
-            elif not answered and not self._idle(deadline):
-                return pending
+        def _wait_for_loads(self, loading, deadline: float) -> int:
+            """ATOM's, its waits idle points on the run's clock (`_idle`); returns
+            how many requests of `loading` still load."""
+            scheduler = self._engine.scheduler
+            rung_at = None
+            while True:
+                pending = sum(1 for seq in loading if scheduler._still_loading(seq))
+                if not pending or self._now() >= deadline:
+                    return pending
+                if rung_at is None:
+                    if not self._unread_doorbell():
+                        if not self._idle(deadline):
+                            return pending
+                        continue
+                    rung_at = self._take_doorbell()
+                    self.state.wakes += 1
+                answered, fresh = self._collect_answer_after(rung_at)
+                if fresh:
+                    rung_at = None
+                elif not answered and not self._idle(deadline):
+                    return pending
 
-    def _idle(self, deadline: float) -> bool:
-        """The hold's wait: land what is due; with no ring, idle to `deadline`,
-        the next load a lane holds or an arrival, whichever is first, and land
-        what is due there. A load whose end is known only as a lower bound the
-        clock has reached (LP fabric's answer still due, `DeferredLanes`) is
-        looked at again `LOOK_S` on, as the engine's idle loop polls its KV
-        work: the answer is quiet, so its arrival ends no idle point. False
-        once nothing more can come before `deadline` or the run ended."""
-        rt, store = self._rt, self._store
-        store.land_due()
-        if self._unread_doorbell():
-            return True
-        until = store.next_load_end()
-        if until <= rt.now:
-            until = rt.now + LOOK_S
-        until = min(deadline, until)
-        if not rt.in_run or until <= rt.now:
-            return False
-        rt.next_event(until)
-        store.land_due()
-        return rt.in_run
+        def _idle(self, deadline: float) -> bool:
+            """The hold's wait: land what is due; with no ring, idle to `deadline`,
+            the next load a lane holds or an arrival, whichever is first, and land
+            what is due there. A load whose end is known only as a lower bound the
+            clock has reached (LP fabric's answer still due, `DeferredLanes`) is
+            looked at again `LOOK_S` on, as the engine's idle loop polls its KV
+            work: the answer is quiet, so its arrival ends no idle point. False
+            once nothing more can come before `deadline` or the run ended."""
+            rt, store = self._rt, self._store
+            store.land_due()
+            if self._unread_doorbell():
+                return True
+            until = store.next_load_end()
+            if until <= rt.now:
+                until = rt.now + LOOK_S
+            until = min(deadline, until)
+            if not rt.in_run or until <= rt.now:
+                return False
+            rt.next_event(until)
+            store.land_due()
+            return rt.in_run
+
+    return ClockedLoadWait

@@ -5428,9 +5428,9 @@
    "mechanism_why": "a look at a future the step loop itself sets, inline at this poll; it never parks"
   },
   {
-   "id": "atom/compass/kv/load_wait.py::ClockedLoadWait._wait_for_loads::while True::spin_loop#0",
+   "id": "atom/compass/kv/load_wait.py::_clocked_load_wait.ClockedLoadWait._wait_for_loads::while True::spin_loop#0",
    "file": "atom/compass/kv/load_wait.py",
-   "symbol": "ClockedLoadWait._wait_for_loads",
+   "symbol": "_clocked_load_wait.ClockedLoadWait._wait_for_loads",
    "call": "while True",
    "expr": "while True",
    "shape": "spin_loop",

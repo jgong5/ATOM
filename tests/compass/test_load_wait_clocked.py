@@ -401,6 +401,21 @@ def test_an_answer_asked_at_the_ring_s_instant_but_before_it_is_not_fresh(
     assert "y" in sched.finished_recving_kv_req_ids
 
 
+def test_the_clocked_hook_is_one_class_defined_at_its_first_use():
+    """Importing the module defines no class: ATOM's hook and the run's clock
+    import torch, which no module of `atom.compass.kv` may load
+    (`test_kv_driverless_import.py`). Its ``ClockedLoadWait`` is the one class
+    `_clocked_load_wait` defines, however it is reached; another name is
+    still an AttributeError."""
+    assert "ClockedLoadWait" not in vars(clocked_mod)
+    assert clocked_mod.ClockedLoadWait is ClockedLoadWait
+    assert clocked_mod._clocked_load_wait() is ClockedLoadWait
+    assert issubclass(ClockedLoadWait, load_wait.OffloadLoadWait)
+    missing = "ClockedLoadWaits"
+    with pytest.raises(AttributeError, match=f"no attribute '{missing}'"):
+        getattr(clocked_mod, missing)
+
+
 def test_the_substituted_hook_is_clocked_only_on_a_simulated_store_engine(
     monkeypatch, rt
 ):
