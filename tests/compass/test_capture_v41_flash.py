@@ -284,7 +284,7 @@ def test_gfx950_s_mono_decode_binds_builds_its_width_and_meets_its_kernels(
     # The step ran mono, not the original path: refused by name where it first
     # calls a launch of the mono step whose contract a graph cannot hold, its
     # peer embedding's (only the mono runner binds one) or a mono kernel's.
-    refusal = done.stderr.strip().splitlines()[-1]
+    refusal = _said_last(done.stderr)
     assert done.returncode and "published" not in done.stdout, refusal
     mono = r"atom\.(model_ops\.peer_embedding|(mono|models\.deepseek_v41\.mono)\.[\w.]+):\w"
     assert re.match(rf"compass trace ops: {mono}", refusal), refusal
@@ -320,7 +320,19 @@ def test_a_mono_failure_the_capture_makes_stops_it_by_name(
     [(done, _)] = traced(tmp_path_factory, (MONO, "gfx950", prelude))
 
     assert done.returncode and "published" not in done.stdout
-    assert done.stderr.strip().splitlines()[-1] == f"compass trace ops: {refusal}"
+    assert _said_last(done.stderr) == f"compass trace ops: {refusal}"
+
+
+def _said_last(stderr: str) -> str:
+    """The last line of `stderr` before nanobind's leak report, which the
+    image's Triton prints at interpreter exit after the capture's own last
+    line (nanobind's lines, a ``-`` item each, and its link)."""
+    lines = stderr.strip().splitlines()
+    while lines and (
+        lines[-1].startswith(("nanobind:", " - ", "See https://nanobind"))
+    ):
+        lines.pop()
+    return lines[-1] if lines else ""
 
 
 @pytest.mark.parametrize(

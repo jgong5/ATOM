@@ -1566,18 +1566,25 @@ class _TritonLaunches:
     which compiles and launches on a first call. aiter's launcher keeps what
     it returns and calls `compile` again while that is `None`, so returning
     `None` records every launch. Without this a launch fails in the driver
-    with nothing raised.
+    with nothing raised. aiter's Triton fast launch takes the ordinary path to
+    `JITFunction.run` (`forward._ordinary_triton_launches`), as in a capture.
     """
 
     def __init__(self):
         self.launches = {}
         self.flydsl_launches = {}
         self._original = None
+        self._ordinary = []
 
     def __enter__(self):
         import flydsl.compiler
         from triton.runtime.jit import JITFunction
 
+        from atom.compass.capture.forward import _ordinary_triton_launches
+
+        for owner, name, value in _ordinary_triton_launches():
+            self._ordinary.append((owner, name, getattr(owner, name)))
+            setattr(owner, name, value)
         self._original = JITFunction.run, flydsl.compiler.compile
         launches, flydsl_launches = self.launches, self.flydsl_launches
 
@@ -1598,6 +1605,9 @@ class _TritonLaunches:
 
         JITFunction.run, flydsl.compiler.compile = self._original
         self._original = None
+        while self._ordinary:
+            owner, name, value = self._ordinary.pop()
+            setattr(owner, name, value)
         return False
 
 
