@@ -255,6 +255,7 @@ class ChannelTable:
                     dist[into.name] = at
                     heapq.heappush(heap, (at, into.name))
         return dist
+
     def mark_quiet(self, *names: str) -> None:
         """Mark each channel named as quiet: its messages are read at the
         receiver's next look, so none ends an idle receiver's grant. A channel

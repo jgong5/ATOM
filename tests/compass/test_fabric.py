@@ -12,6 +12,7 @@ import math
 import random
 
 import pytest
+
 from atom.compass.clock import LpId, prefill_decode_table
 from atom.compass.kv import fabric
 from atom.compass.kv.fabric import (
