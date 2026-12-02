@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from atom.model_engine.dp_sync_gate import MAX_DP_SYNC_INTERVAL, DPSyncGate
+from atom.utils import clock
 
 SOURCE = Path(__file__).resolve().parents[1] / "atom/model_engine/engine_core.py"
 
@@ -122,6 +123,9 @@ def _run(intervals, work, commands=None, shutdown_at=32, startup_error=None):
                 ),
             ),
             "time": SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None),
+            # Compass's clock (`atom.utils.clock`), with no simulated run
+            # installed: its reads are `time`'s and its idle point returns.
+            "clock": clock,
             "logger": SimpleNamespace(
                 info=lambda *a: None, warning=lambda *a: None, exception=lambda *a: None
             ),

@@ -1171,8 +1171,9 @@ the DP and EP widths when set, the phase, the mode, and whether the step produce
 output. The structure keys no level, by the [ruling on #3052](https://github.com/jgong5/ATOM/issues/3052#issuecomment-6942839264):
 every trace runs eager at level 0 and serves a run at any level (D23). That engine config holds the KV block size and dtype, the quantization's hash,
 the parallel layout, TBO, speculation when it is on, `moe_backend`,
-`moe_all2all_backend`, `eplb_enable`, `enable_decoder_swa_bounded_replay` and the
-Ulysses `sequence_parallel_size` when they are off ATOM's default, the
+`moe_all2all_backend`, `eplb_enable`, `enable_decoder_swa_bounded_replay`, the
+Ulysses `sequence_parallel_size` and `enable_mixed_prefill_decode` (ATOM #2037's
+mixed prefill/decode batches) when they are off ATOM's default, the
 `index_cache_dtype` ATOM resolved where it differs
 from `kv_cache_dtype` (the [ruling on #2981](https://github.com/jgong5/ATOM/issues/2981)),
 whether `mori` imports where it does not, MiniMax-M3's indexer-only context

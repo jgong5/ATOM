@@ -91,7 +91,7 @@ class _IdleRank(DPEngineCoreProc):
     def __init__(self, schedule, reply):
         self._shutting_down, self.dp_group = False, None
         self.kv_transfer_enabled, self._next_idle_kv_drain = True, 0.0
-        self._kv_progress_event = threading.Event()
+        self._wake_event = threading.Event()
         self.polled = []
         self.scheduler = SimpleNamespace(
             schedule=schedule,
@@ -105,6 +105,8 @@ class _IdleRank(DPEngineCoreProc):
                 is_offload=True, build_connector_meta=lambda: None
             ),
             _update_from_kv_xfer_finished=self.polled.append,
+            # The state sync says whether this rank decodes (ATOM #3772).
+            has_running_decode=lambda: False,
         )
         mgr = object.__new__(AsyncIOProcManager)
         mgr.label, mgr.proc_num, mgr.kv_outputs_queues = "dp0", 1, [queue.Queue()]

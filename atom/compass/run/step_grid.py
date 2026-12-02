@@ -117,6 +117,9 @@ OFF_DEFAULT = (
     "enable_decoder_swa_bounded_replay",
     "index_cache_dtype",
     "sequence_parallel_size",
+    # ATOM #2037's mixed prefill/decode batches, which put a prefill and
+    # decodes in one forward.
+    "enable_mixed_prefill_decode",
 )
 #: The index cache takes the KV cache's dtype unless ATOM resolves it apart.
 DERIVED = {"index_cache_dtype": "kv_cache_dtype"}

@@ -505,7 +505,7 @@ def test_a_turn_too_large_to_store_keeps_the_turn_it_extends(tok):
         seg = SegmentTokenizer.maybe_create(tok, budget)
         seg._verified = seg_mod._VERIFY_FIRST
         for p in prompts:
-            assert seg._encode_cached(p) == tok.encode(p)
+            assert seg._encode_cached(p) == _plain(tok, p)
             assert seg._lru.bytes <= budget
         return seg
 
@@ -514,7 +514,7 @@ def test_a_turn_too_large_to_store_keeps_the_turn_it_extends(tok):
     seg = run(entry.payload_bytes + ENTRY_OVERHEAD - 1, [first, second])
     assert [e.text for e in _stored(seg)] == [first]
     hits = seg._stats[4]
-    assert seg._encode_cached(third) == tok.encode(third)
+    assert seg._encode_cached(third) == _plain(tok, third)
     assert seg._stats[4] == hits + 1
 
 

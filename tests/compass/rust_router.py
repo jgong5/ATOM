@@ -87,6 +87,11 @@ _KV_EVENTS = (
     "the KV event monitor and its index, built only with --kv-events, which a "
     "simulated launch does not pass"
 )
+_KV_STORAGE = (
+    "the Mooncake Store lookup on the request path and its breaker "
+    "(--kv-storage-weight), built only with --kv-events, which a simulated launch "
+    "does not pass"
+)
 
 # fmt: off
 _KEPT = (
@@ -147,6 +152,10 @@ _KEPT = (
     ("policies/power_of_two.rs", "rand::", LATENCY, "imports the trait the routed draws call", 1),
     ("policies/power_of_two.rs", "RandomState", LATENCY, _LOOKUP, 1),
     ("policies/random.rs", "rand::", LATENCY, "imports the trait the routed draw calls", 1),
+    ("policies/agentic.rs", "rand::", DECISION, (
+        "breaks a cost tie with the thread RNG, not determinism's, and imports its "
+        "traits: with --policy agentic, which pd_sim.sh never chooses, one seed can "
+        "place a request on different workers"), 2),
     ("policies/round_robin.rs", "rand::", LATENCY,
      "imports the trait the routed draw calls", 1),
     ("policies/round_robin.rs", "RandomState", LATENCY, "positions by candidate set; " + _LOOKUP, 1),
@@ -163,12 +172,21 @@ _KEPT = (
     ("routers/grpc/engine/worker_client_cache.rs", "RandomState", LATENCY, _LOOKUP, 1),
     ("routers/grpc/pipeline.rs", "Instant::now", LATENCY, _TIMING, 2),
     ("routers/http_pd_router.rs", "Instant::now", LATENCY, _TIMING, 1),
-    ("routers/http_pd_router.rs", "RandomState", LATENCY,
-     "startup bootstrap tables, and a warn-once set of prefills; " + _LOOKUP, 7),
+    ("routers/http_pd_router.rs", "RandomState", LATENCY, (
+        "startup bootstrap tables (the prefills offering early handoff and the "
+        "decodes' chunked receive among them), and a warn-once set of prefills; "
+        + _LOOKUP), 9),
+    ("routers/http_pd_router.rs", "unbiased select!", OFF_LP, (
+        "races P's answer against D's once both workers are chosen: in the "
+        "concurrent dispatch (--atom-pd-concurrent), which pd_sim.sh does not pass, "
+        "and while an early-handoff P still prefills, which a simulated P, whose "
+        "connector is compass, never offers"), 2),
     ("routers/http_pd_router.rs", "tokio::time", BOUND, (
         "aborts a prefill after 5 wall seconds and drops its load guard, on the "
         "vLLM backend only; pd_sim.sh passes --backend atom"), 1),
     ("routers/openai/responses/streaming.rs", "Utc::now", LATENCY, _STAMP, 1),
+    ("routers/openai/responses/conversions.rs", "RandomState", LATENCY,
+     "a Responses request's template kwargs, one entry", 1),
     ("routers/prepare/chat_template.rs", "RandomState", LATENCY, _LOOKUP, 1),
     ("routers/prepare/mod.rs", "SystemTime::now", LATENCY, _STAMP, 2),
     ("routers/render/chat_streaming.rs", "Instant::now", LATENCY, _TIMING, 2),
@@ -193,6 +211,8 @@ _KEPT = (
         ("index/index.rs", "Instant::now", 1), ("index/index.rs", "RandomState", 1),
         ("index/partition.rs", "Instant::now", 1), ("index/partition.rs", "RandomState", 2),
         ("index/partition.rs", "tokio::time", 1))),
+    ("kv_storage/lookup.rs", "Instant::now", OFF_LP, _KV_STORAGE, 5),
+    ("kv_storage/lookup.rs", "tokio::time", OFF_LP, _KV_STORAGE, 1),
     ("observability/route_trace.rs", "rand::", LATENCY,
      "samples which requests log a route trace", 2),
     ("routers/ingress.rs", "Instant::now", LATENCY, _TIMING, 3),

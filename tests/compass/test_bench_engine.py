@@ -161,6 +161,13 @@ def _config(tp=1, eager=False, dp=1, dp_attention=False, ep=False, pp=1):
         pipeline_parallel_size=pp,
         enforce_eager=eager,
         num_kvcache_blocks=None,
+        # What a worker's process setup reads off the config since ATOM #4049
+        # (`setup_model_runner_process`): no Llama, so no INT4 quick reduce.
+        master_addr="127.0.0.1",
+        port=0,
+        hf_config=SimpleNamespace(model_type="test"),
+        torch_dtype=None,
+        mono_poll_sleep_units=None,
     )
 
 

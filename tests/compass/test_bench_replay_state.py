@@ -136,7 +136,8 @@ def test_the_bench_carries_the_slots_a_request_holds_to_the_replay_rule(
     engine.Bench(config, test_bench_engine.BLOCKS).exit()
     stated = gdn_config(model_dir)
     del stated.pool_entries_per_req
-    vars(config).update(vars(stated) | vars(config))
+    # The model's own config over the double's stand-in (`_config`).
+    vars(config).update(vars(stated) | vars(config) | {"hf_config": stated.hf_config})
 
     rule = replay.ReplayRule(config)
 

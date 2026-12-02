@@ -149,6 +149,8 @@ def test_which_commands_reach_a_worker_is_read_off_atoms_handler():
         # The engine's own: it schedules nothing, or again.
         "pause_generation",
         "resume_generation",
+        # The scheduler's connector answers it (ATOM #3715's offload switch).
+        "set_offload_lookups",
     }
     assert {REFUSED["update_weights_shm"], REFUSED["update_weights_ipc"]} == {
         "update_weights_from_shm",
@@ -209,6 +211,8 @@ def test_the_commands_that_reach_no_worker_run_as_in_atom():
                 "whole": True,
             },
         },
+        # Sent here with no `enabled`, which ATOM refuses rather than coerce.
+        {"cmd": "set_offload_lookups", "error": "enabled must be a bool, got None"},
         {"cmd": "get_mtp_statistics", "result": {"enabled": False}},
         {"cmd": "get_cache_statistics", "result": {"enabled": False}},
         {

@@ -214,7 +214,12 @@ class TestASubstitutedReadTakesTheLpClock:
         metrics.finish_kv_wait(1, succeeded=True)
         lp_clock.t = 9.0
         batch = SimpleNamespace(
-            is_dummy_run=False, req_ids=[1], total_seqs_num_decode=1, context_lens=[5]
+            is_dummy_run=False,
+            req_ids=[1],
+            total_seqs_num_decode=1,
+            # Read by ATOM's forward metrics since #2037's mixed batches.
+            total_seqs_num_prefill=0,
+            context_lens=[5],
         )
         metrics.record_forward(batch, {1: seq})
         labels = {"dp_rank": "0", "engine_role": "default"}

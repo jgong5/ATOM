@@ -638,7 +638,13 @@ def test_get_num_blocks_refuses_and_the_keys_its_caller_reads_are_named():
         and getattr(n.func.value, "id", None) == "block_info"
     }
     assert required == {"num_kvcache_blocks", "state_runtime"}
-    assert optional == {"pool_entries", "pool_entry_bytes", "pool_entries_per_req"}
+    assert optional == {
+        "pool_entries",
+        "pool_entry_bytes",
+        "pool_entries_per_req",
+        # ATOM #3571: the KDA state transfer slots a P keeps for finished requests.
+        "state_transfer_slots",
+    }
     answered = next(
         n
         for n in ast.walk(_classes(ATOM_RUNNER)["ModelRunner"])

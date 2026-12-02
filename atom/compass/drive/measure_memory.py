@@ -96,6 +96,9 @@ FRONTEND = {
     "--default-chat-template-kwargs": {},
     "--request-log": {},
     "--api-server-count": {"type": int},
+    # ATOM #3673's gRPC service and #3412's image embeddings from an encoder.
+    "--grpc-port": {"type": int},
+    "--accept-ec-transfer-params": {"action": "store_true"},
 }
 #: Where in `READINGS` a RapidServe decode engine writes its readings.
 DECODE = "decode"

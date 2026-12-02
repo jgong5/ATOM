@@ -195,6 +195,8 @@ def _state_sync(rank, group):
     """ATOM's DP state sync on `group`, of an engine core with nothing else."""
     core = object.__new__(DPEngineCoreProc)
     core.dp_group, core.label, core._shutting_down = group, f"dp{rank}", False
+    # The sync says whether this rank decodes too (ATOM #3772): it does not.
+    core.scheduler = SimpleNamespace(has_running_decode=lambda: False)
     return core, core._sync_dp_state(rank == 1, False, rank == 0)
 
 

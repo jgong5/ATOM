@@ -75,7 +75,12 @@ def _decide(delayer, reports, prefillable=False, pending_tokens=0, **local):
 
     with mock.patch("torch.distributed.all_reduce", all_reduce):
         decision = delayer.should_allow_prefill(
-            prefillable, pending_tokens, running_decode_batch=1, **local
+            prefillable,
+            pending_tokens,
+            running_decode_batch=1,
+            # The tokens a step admits, which ATOM passes per call since #2037.
+            prefill_budget=BUDGET,
+            **local,
         )
     return decision.allow
 

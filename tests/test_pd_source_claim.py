@@ -89,6 +89,8 @@ def _mooncake(is_producer=True, pp_size=1):
         pp_size=pp_size,
         # Early handoff off: no early-handoff state may be touched.
         _speculative=False,
+        # Read by a scheduled prefill (`note_scheduled_tokens`); none is early.
+        _pending_early_answers={},
     )
 
 
@@ -261,7 +263,7 @@ def _engine(rank):
     core.scheduler = Scheduler(MockConfig())
     core.scheduler.kv_connector = _mooncake()
     core.kv_transfer_enabled = True
-    core._kv_progress_event = threading.Event()
+    core._wake_event = threading.Event()
     core.runner_mgr = _Workers(rank)
     core.input_queue = queue.Queue()
     core.utility_queue = queue.Queue()

@@ -110,6 +110,10 @@ class Scheduler:
 
     def __init__(self):
         self.waiting = []
+        # An idle DP pass completes the last batch's checkpoint copies.
+        self.block_manager = SimpleNamespace(
+            complete_previous_checkpoint_batch=lambda: None
+        )
 
     def is_finished(self):
         return not self.waiting
@@ -166,10 +170,16 @@ class Engine(EngineCore):
         self.label, self.kv_transfer_enabled = "engine", False
         self._is_rl_weights_offloaded, self._next_idle_kv_drain = False, 0.0
         self._weight_sync_fenced = self._generation_paused = False
-        self._ingested_seqs, self._kv_progress_event = 0, threading.Event()
+        self._ingested_seqs, self._wake_event = 0, threading.Event()
         self.engines_running, self._in_flight = True, []
+        # ATOM_DP_IDLE_WHEN_BLOCKED off, as off a P/D prefill (ATOM #3777).
+        self._idle_when_blocked = self._dp_group_hidden_work = False
 
-    def _sync_dp_state(self, unfinished, shutdown, offloaded):
+    def _validate_dp_sync_interval(self, interval):
+        # A group of one agrees with itself; 1 syncs every round, no gate (#3549).
+        return 1
+
+    def _sync_dp_state(self, unfinished, shutdown, offloaded, hidden=False):
         return unfinished, shutdown, offloaded
 
 

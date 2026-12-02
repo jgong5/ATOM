@@ -33,6 +33,7 @@ def test_per_request_cache_forces_the_full_transfer(
     own = 16
     scheduler = object.__new__(mc.MooncakeConnectorScheduler)
     scheduler.is_producer = False
+    scheduler._speculative = False  # ATOM #3773's early handoff, off
     scheduler.block_size, scheduler.dcp_size, scheduler.hash_block_size = own, 1, own
     scheduler._reqs_need_recv = {}
     scheduler._chunked_waiting, scheduler._chunked_ready = {}, set()
@@ -61,6 +62,7 @@ def test_simulated_pages_line_up_matches_mooncake(consumer_dcp, monkeypatch):
     )
     own = 16
     ref = object.__new__(mc.MooncakeConnectorScheduler)
+    ref._speculative = False  # ATOM #3773's early handoff, off
     ref.block_size, ref.dcp_size = own, consumer_dcp
     ref.hash_block_size = own * consumer_dcp
     sim = object.__new__(SimulatedKVConnectorScheduler)
@@ -117,6 +119,7 @@ def test_an_unsharded_producer_into_dcp2_is_priced_on_mooncakes_slices(monkeypat
 
     ref = object.__new__(mc.MooncakeConnectorScheduler)
     ref.is_producer = False
+    ref._speculative = False  # ATOM #3773's early handoff, off
     ref.block_size, ref.dcp_size, ref.hash_block_size = own, dcp, own * dcp
     ref._reqs_need_recv, ref._reqs_need_save = {}, {}
     ref._chunked_waiting, ref._chunked_ready = {}, set()

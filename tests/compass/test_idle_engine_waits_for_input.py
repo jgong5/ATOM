@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: MIT
-"""An idle engine parks on its input queue instead of spinning, and each kind of
-work its busy loop serves wakes it: a request, a utility command (an abort is
-one), a shutdown, the metrics push and pending KV work. A request or utility
-command that lands just before the wait, or while it checks for one, is not
-waited out. A simulated run never parks there.
+"""An idle engine parks on its wake event instead of spinning (ATOM #3672's
+`_wait_for_input`, which replaced this branch's park on the input queue,
+#2872), and each kind of work its busy loop serves wakes it: a request, a
+utility command (an abort is one), a shutdown and pending KV work; the
+metrics push stays on time. A simulated run never parks there. ATOM's own
+`tests/test_engine_core_idle_wait.py` holds the wait's clear-first order.
 
 ATOM's `EngineCore.busy_loop` and input thread (`process_input_sockets`) run on
 the real clock over a fake wire, with ATOM's utility handler and a scheduler
-that has nothing to run. The metrics interval is long, so a wake that is
-missing shows as work taken a whole interval late.
+that has nothing to run. The metrics interval and, but where the metrics push
+is the subject, the idle wait's bound (`IDLE_WAIT_S`) are long, so a wake that
+is missing shows as work taken a whole interval late.
 """
 
 import contextlib
@@ -124,7 +126,7 @@ def _engine(kv: bool = False, cls=EngineCore) -> EngineCore:
     engine._has_pending_utility = engine._is_rl_weights_offloaded = False
     engine._weight_sync_fenced, engine._next_idle_kv_drain = False, 0.0
     engine._generation_paused, engine._ingested_seqs = False, 0
-    engine._kv_progress_event = threading.Event()
+    engine._wake_event = threading.Event()
     engine.kv_transfer_enabled = kv
     engine.runner_mgr = SimpleNamespace(
         call_func_with_aggregation=lambda name: SimpleNamespace(
@@ -140,10 +142,12 @@ def _engine(kv: bool = False, cls=EngineCore) -> EngineCore:
 
 
 @contextlib.contextmanager
-def _serving(engine, monkeypatch, interval=QUIET_S):
-    """Run the input thread and the busy loop; yield the wire and the loop's
-    thread. On the way out a shutdown frame ends both."""
+def _serving(engine, monkeypatch, interval=QUIET_S, idle_wait=QUIET_S):
+    """Run the input thread and the busy loop, whose idle waits last up to
+    `idle_wait`; yield the wire and the loop's thread. On the way out a
+    shutdown frame ends both."""
     monkeypatch.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", str(interval))
+    monkeypatch.setattr(engine_core, "IDLE_WAIT_S", idle_wait)
     wire = Wire()
     monkeypatch.setattr(
         engine_core, "make_zmq_socket", lambda *a, **k: contextlib.nullcontext(wire)
@@ -217,7 +221,8 @@ def test_a_shutdown_wakes_an_idle_engine(monkeypatch):
 
 def test_an_idle_engine_pushes_its_metrics_on_time(monkeypatch):
     engine = _engine()
-    with _serving(engine, monkeypatch, interval=0.1):
+    # ATOM's own bound on the idle wait, which keeps the push on time.
+    with _serving(engine, monkeypatch, interval=0.1, idle_wait=engine_core.IDLE_WAIT_S):
         time.sleep(0.55)
     gaps = [b - a for a, b in zip(engine.pushes, engine.pushes[1:])]
     assert len(engine.pushes) >= 4 and max(gaps) < 0.2, engine.pushes
@@ -233,88 +238,23 @@ def test_pending_kv_work_is_polled_while_the_engine_is_idle(monkeypatch):
 
 
 def _parks(engine) -> bool:
-    """Whether `_wait_for_input`, handed a deadline no test reaches, is still
+    """Whether `_wait_for_input`, under a bound no test reaches, is still
     waiting after `PROMPT_S`; one that is gets woken."""
-    waiter = threading.Thread(
-        target=engine._wait_for_input, args=(time.monotonic() + QUIET_S,), daemon=True
-    )
+    waiter = threading.Thread(target=engine._wait_for_input, daemon=True)
     waiter.start()
     waiter.join(PROMPT_S)
     parked = waiter.is_alive()
-    with engine.input_queue.not_empty:
-        engine.input_queue.not_empty.notify_all()
+    engine._wake_event.set()
+    waiter.join(PROMPT_S)
     return parked
 
 
+def test_a_real_engine_parks_until_woken(monkeypatch):
+    monkeypatch.setattr(engine_core, "IDLE_WAIT_S", QUIET_S)
+    assert _parks(_engine())
+
+
 def test_a_simulated_engine_never_parks(monkeypatch):
+    monkeypatch.setattr(engine_core, "IDLE_WAIT_S", QUIET_S)
     monkeypatch.setattr(clock, "_installed", SimpleNamespace(read_clock=time.monotonic))
     assert not _parks(_engine())
-
-
-def test_a_request_queued_before_the_wait_is_not_waited_out():
-    engine = _engine()
-    engine.input_queue.put_nowait([])
-    assert not _parks(engine)
-
-
-def test_a_utility_command_queued_before_the_wait_is_not_waited_out():
-    engine = _engine()
-    engine.utility_queue.put_nowait(("abort_request", {"req_id": 7}))
-    engine._has_pending_utility = True  # as the input thread leaves it
-    assert not _parks(engine)
-
-
-def _arriving(arrive) -> None:
-    """Run `arrive`, the input thread's side, on another thread, waiting up to
-    0.2 s for it: while the wait's caller holds the input queue's lock, it
-    cannot finish until the wait releases the lock."""
-    thread = threading.Thread(target=arrive, daemon=True)
-    thread.start()
-    thread.join(0.2)
-
-
-class RacingQueue(queue.Queue):
-    """An input queue whose first size read sees a request put as it reads."""
-
-    raced = False
-
-    def _qsize(self):
-        n = super()._qsize()
-        if not self.raced:
-            self.raced = True
-            _arriving(lambda: self.put_nowait([]))
-        return n
-
-
-class RacingEngine(EngineCore):
-    """An engine whose first read of its utility flag sees a command put,
-    flagged and notified as it reads, as the input thread does."""
-
-    raced = False
-
-    @property
-    def _has_pending_utility(self):
-        pending = self.__dict__.get("_pending", False)
-        if not self.raced:
-            self.raced = True
-            _arriving(self._arrive)
-        return pending
-
-    @_has_pending_utility.setter
-    def _has_pending_utility(self, value):
-        self.__dict__["_pending"] = value
-
-    def _arrive(self):
-        self.utility_queue.put_nowait(("abort_request", {"req_id": 7}))
-        self._has_pending_utility = True
-        self._notify_input()
-
-
-def test_a_request_racing_the_check_is_not_lost():
-    engine = _engine()
-    engine.input_queue = RacingQueue()
-    assert not _parks(engine)
-
-
-def test_a_utility_command_racing_the_check_is_not_lost():
-    assert not _parks(_engine(cls=RacingEngine))
