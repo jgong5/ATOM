@@ -1281,7 +1281,7 @@ impl PDRouter {
         &self,
         headers: Option<&HeaderMap>,
         prefill_body: Value,
-        decode_body: Value,
+        mut decode_body: Value,
         context: PDRequestContext<'_>,
         placement: Arc<ReservedPair>,
     ) -> Response {
@@ -1289,7 +1289,7 @@ impl PDRouter {
         let prefill = placement.prefill.clone();
         let decode = placement.decode.clone();
         let [prefill_guard, decode_guard] = match placement.take_load() {
-            Ok(guards) => guards,
+            Ok(guards) => crate::compass_router::cancellable(guards),
             Err(response) => return response,
         };
         events::RequestPDSentEvent {
@@ -1312,6 +1312,7 @@ impl PDRouter {
             Ok(req) => req,
             Err(resp) => return resp,
         };
+        crate::compass_router::name_prefill(&mut decode_body);
         let d = match self
             .build_worker_post_with_headers(
                 &self.client,
@@ -1328,6 +1329,8 @@ impl PDRouter {
         };
         // Dropping the peer future on an HTTP failure cancels that request.
         // Drain P independently; D can allocate and request writes immediately.
+        // D's response is built as it starts, so under Compass its stream's
+        // events are held as they come, before P's reply as after it.
         let results = tokio::try_join!(
             async {
                 let response = self
@@ -1341,11 +1344,23 @@ impl PDRouter {
                         "Chunked prefill failed",
                     ));
                 }
-                response
-                    .drain()
-                    .await
-                    .map_err(|e| error::bad_gateway("prefill_read_error", e.to_string()))?;
+                // Under Compass the reply is held at its arrival, where the
+                // prefill load ends.
+                let held = if crate::compass_router::active() {
+                    let body = response
+                        .bytes()
+                        .await
+                        .map_err(|e| error::bad_gateway("prefill_read_error", e.to_string()))?;
+                    crate::compass_router::drained(&body).await
+                } else {
+                    response
+                        .drain()
+                        .await
+                        .map_err(|e| error::bad_gateway("prefill_read_error", e.to_string()))?;
+                    None
+                };
                 drop(prefill_guard);
+                drop(held);
                 Ok(())
             },
             async {
@@ -1361,15 +1376,15 @@ impl PDRouter {
                         "Chunked decode failed",
                     ));
                 }
-                Ok(response)
+                Ok(self
+                    .finish_atom_decode_response(response, context, decode, decode_guard)
+                    .await)
             }
         );
-        let res = match results {
-            Ok(((), res)) => res,
-            Err(response) => return response,
-        };
-        self.finish_atom_decode_response(res, context, decode, decode_guard)
-            .await
+        match results {
+            Ok(((), response)) => response,
+            Err(response) => response,
+        }
     }
 
     async fn finish_atom_decode_response(
@@ -1931,13 +1946,16 @@ impl PDRouter {
             error.response(route)
         })?;
         // Under Compass a `tracestate` carries the request's stamp, restamped
-        // for the prefill it was placed on; otherwise it goes on unchanged.
+        // for the prefill it was placed on, or under a chunked transfer for the
+        // decode it goes to; otherwise it goes on unchanged.
         if let http::header::Entry::Occupied(mut tracestate) = headers.entry("tracestate") {
             for value in tracestate.iter_mut() {
                 let stamped = value
                     .to_str()
                     .ok()
-                    .map(|v| crate::compass_router::header("tracestate", v))
+                    .map(|v| {
+                        crate::compass_router::header_to(worker.base_url(), "tracestate", v)
+                    })
                     .and_then(|v| HeaderValue::from_str(&v).ok());
                 if let Some(stamped) = stamped {
                     *value = stamped;

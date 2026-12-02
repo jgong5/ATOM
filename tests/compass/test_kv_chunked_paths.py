@@ -70,13 +70,6 @@ def test_a_table_that_is_not_chunked_is_as_before():
     assert _names(old, TRAFFIC) == ["traffic->frontend-P:http"]
 
 
-def test_a_chunked_table_refuses_a_router_lp():
-    with pytest.raises(ValueError, match="router LP's concurrent sends"):
-        prefill_decode_table(
-            **HOPS, kv_write_req_s=2.0**-9, router_in_s=2.0**-13, chunked=True
-        )
-
-
 class _Script:
     def send(self, request):
         pass
