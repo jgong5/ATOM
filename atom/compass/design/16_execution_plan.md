@@ -63,10 +63,17 @@ M3-Agentic does (D95.2).
 *Stage M3-Agentic* is closed as not planned and *Stage DSv41-DPEP* paused, as their
 rulings of 2026-11-24 made them (D95.1, D95.2).
 
+**Revised 2026-11-28, 2026-11-30 and 2026-12-02 by the owner's decisions:** M3 is v1 plus
+one month. Its exit is DeepSeek-V4.1-Flash's on pit2's MI355X, its scale, simulation
+speed and profiling, and adoption's on MiniMax-M3.1-Flash's one-node 1P1D recipe, as
+[#4145](https://github.com/jgong5/ATOM/issues/4145) accepts it, amended (D95.3). Each
+graded cell binds its own commit, and system tests guard later commits (D95.3).
+
 **Scope.** How the work is organised, allocated and gated; what happens first; and what
-each stage must produce. It is **detailed through M2**. Work after v1 is listed, not
-planned — see *After v1*. Phase 0b's answers can still reshape Waves 4–6, and the plan
-marks where rather than pretending the DAG is stable across them.
+each stage must produce. It is **detailed through M2**, and through M3's exit (D95.3).
+Work after v1 is listed, not planned — see *After v1*. Phase 0b's answers can still
+reshape Waves 4–6, and the plan marks where rather than pretending the DAG is stable
+across them.
 
 ---
 
@@ -145,7 +152,7 @@ part of v1, added after that
 |---|---|
 | M1 | Redefined above as #627 stages 1 and 1b; its scheduling-parity test moves to M2, and PP2 leaves that test |
 | M2 | M2's first gate, #627 stage 2: Qwen3.8-27B TP1 on MI308X, paired and graded by `08` |
-| M3 | Not a milestone: Qwen3.8-27B is the development and CI model and the projection check of M2 |
+| M3 | Not a milestone: Qwen3.8-27B is the development and CI model and the projection check of M2. The name is reused by D95.3 for the milestone after v1; this row's scope stays where it went |
 | M3.5 | Into M2: MTP runs in the nightly configurations |
 | M4 | Into M1 (the simulated 1P+1D run) and M2 (accuracy, on DeepSeek-V4-Pro and MI355X) |
 | M5, M6 | Replaced by DeepSeek-V4-Pro |
@@ -258,6 +265,187 @@ when it resumes ([ruling on #3954](https://github.com/jgong5/ATOM/pull/3954#issu
   law's hull.
 - **Small case** at DTP2 c=16 and c=64. c=16 is not a submission point, but it keys as
   c=64 does, so one law serves both.
+
+---
+
+## D95.3. M3: v1 plus one month, its exit on DeepSeek-V4.1-Flash
+
+The owner's decisions of 2026-11-28: M3's exit is defined on DeepSeek-V4.1-Flash, and
+adoption's part of it stays on MiniMax-M3.1-Flash, met by #4145's acceptance on the
+integration branch once `pit2/m31pd` lands there. Of 2026-11-30: the graded set is cells
+X, P and T below, each point on three spaced real rounds, as are adoption's held-out
+points; X is graded out of sample; `08` D45.1 is the bar; MI455 is a projection, reported
+and not graded; the speed bar is Q1's; the 1P2D recipe stays out of M3. Of 2026-12-02
+([Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7329786533),
+[sequencing](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7333271243)): no
+shared freeze; each graded cell binds its own commit and is not regraded after an
+upgrade, decodes A and B binding theirs on the integration branch after `pit2/m31pd`
+lands there; system tests guard later commits (ST1). M3 is the milestone the `M3` label
+names, "v1 + one month, adoption and scale, focused on MI455". It reuses the name of the
+M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D95.1).
+
+### Context
+
+- **v1 is done.** Stage 4's exit holds since 2026-11-23: cells A and B pass on MI455 at
+  c = 1, 4, 16 and 64, and the bound holds on every recorded step
+  ([#2138](https://github.com/jgong5/ATOM/issues/2138#issuecomment-7102558765)).
+- **Nothing stated M3's exit.** 468 issues carried `M3` on 2026-11-28, 145 of them open,
+  across the label families `adoption:`, `scale:` and `quality:`. The M3-Agentic stage
+  closed on 2026-11-24 (#3256); the DSv41-DPEP stage left M3 for the backlog that day
+  ([#3423](https://github.com/jgong5/ATOM/issues/3423#issuecomment-7124665920)).
+- **Two acceptance sets for adoption disagreed:** `19`'s Summary items 1 to 12, item 11
+  the MiniMax-M3 showcase (D117), and #4145's A1 to A6 on MiniMax-M3.1-Flash, whose
+  template D116 called ungraded. The owner keeps #4145's, graded.
+- **The V4.1-Flash work sat on several branches.** `dsv41/dev` landed at `2fdaae22c` by
+  #3936 (`9cec2a782`); #4028 landed its two later fit commits on 2026-11-29. Its third,
+  #3854's ATOM fix `19605a86f`, is not on the integration branch by SHA. `752/dev` landed
+  whole on 2026-11-29 by [#4292](https://github.com/jgong5/ATOM/pull/4292) (`09121af34`).
+  `pit2/m31pd` is 63 commits ahead and 122 behind on 2026-11-30. The 8P16D
+  real-against-simulated run of 2026-11-24 ran on a local merge of ROCm/ATOM `5effb67d4`
+  and `dsv41/dev`
+  ([LLM-Booster #745](https://github.com/wuhuikx/LLM-Booster/issues/745#issuecomment-7140337948)).
+  At `4926228ec` the integration branch held no law for the C1228 recipe's two sides
+  and no MiniMax-M3.1 space file (`scripts/compass/laws/`, `scripts/compass/spaces/`).
+- **A re-probe on `97e81c843`** (2026-11-29, ATOM digest `181ef317aaf4`; not on GitHub):
+  #4292 fixed the decode side's `refuse_other_buckets` refusal, so cells X and P pass
+  `compass run --check` and run end to end on re-keyed laws; `python -m
+  atom.compass.validate` grades cell T, its TTFT p50 outside the real spread (+11.1% and
+  +15.2% against a spread of 3.7%), the real record's JIT builds accepted.
+
+### Decision
+
+- **Model and recipe.** DeepSeek-V4.1-Flash as ROCm/ATOM `5effb67d4`'s
+  `recipes/DeepSeek-V4.1-6P16D-C1228-Share-Cache.md` serves it: fp8 KV and index cache;
+  each prefill `-tp 2 --enable-dp-attention --enable-expert-parallel` over MoRI, routed
+  by `share_cache`; each decode `-tp 4 --enable-dp-attention`, no expert parallelism,
+  `--max-num-seqs 128`; DSpark with five drafts at a forced acceptance length of 3.51;
+  Mooncake P/D with a Mooncake Store of 1.2818 GiB a client lane; atomesh
+  `cache_aware --dp-aware`; the `agentx` workload (`06` D35.1) over the recipe's 900 s
+  window ([#3720](https://github.com/jgong5/ATOM/issues/3720), comment 7033768849;
+  [#3807](https://github.com/jgong5/ATOM/issues/3807#issuecomment-7033779371)). The
+  recipe's encoding ingress is not modelled, and a run's report says so (#3809).
+- **Platform.** pit2's MI355X nodes (pit2-p03-gXX) through the team's GPU pool, a
+  lease per test, three RDMA-linked nodes for the 8P16D cell. Each registration states
+  the image and the nodes.
+- **Bound commits.** Each graded cell binds a commit of `feature/atomcompass_new` once
+  its own code has landed there, registers it before its first real run (`08` D50), and
+  is graded there; it is not regraded after a later upgrade, so no cell waits for
+  another's code. X, P and T each bind their own. Decodes A and B bind one together,
+  after PerryZhang01 has landed `pit2/m31pd` on the integration branch as a merge. Each
+  registration names the commit, its ATOM digest, the image, the nodes, every switch and
+  the CPU gate there. Every graded law is fitted at its cell's ATOM digest, or
+  re-validated there by #2311's short re-validation if it exists by then (`19` D112); a
+  law fitted elsewhere, #4256's among them, serves a grade only where its digest matches.
+  A law re-keyed without either serves a check, never a grade. A result on a dev or local
+  branch shows a cell can be graded; it is not exit evidence. The real side is the bound
+  commit's ATOM, as D95.1 rules for M3-Agentic, so a real run taken at another tree's
+  ATOM is run again. Later commits are guarded, not regraded: the CPU gate runs a
+  scenario case of each graded cell's configuration on every landing
+  ([#4370](https://github.com/jgong5/ATOM/issues/4370)), and system tests rerun each
+  graded cell at the integration tip (ST1,
+  [#4369](https://github.com/jgong5/ATOM/issues/4369)).
+- **Cells**, the M3 set of `08` D50 and adoption's set. N is three spaced real rounds a
+  point (`08` D45), for X, P and T and for decodes A and B at #4145's held-out points.
+  `one_real.py`'s 95% interval, resampled from 60 s send blocks inside one run
+  (`3e77ba2d2`), shows within-run spread, not run-to-run, so it is reported beside each
+  point as a diagnostic, never as the bar:
+
+| Cell | Bound commit | Deployment | GPUs | Concurrency | Laws fitted on | Real side |
+|---|---|---|---|---|---|---|
+| X | its own | 8P16D C1228: four prefill and four decode instances at the recipe's flags, the Store at 1574 GiB, no encoding ingress | 24, three nodes | 1228 | one 1P1D record at c = 307, one instance's share of the load: out of sample | N rounds |
+| P | its own | 1P1D on one node: one prefill on two GPUs and one decode on four, the Store at c × 1.2818 GiB | 6 | 1, 8, 32, 64, 128, 256, each over the recipe's 900 s | calibration records, none a graded run | N rounds a point |
+| T | its own | Aggregated TP and EP: `-tp 4 --enable-expert-parallel`, data parallel 1, fp8 KV, DSpark | 4 | 64 | a calibration record of this configuration | N rounds |
+| A, B | one, after `pit2/m31pd` lands | MiniMax-M3.1-Flash's one-node 1P1D at ROCm/ATOM `0368ec741`, decode A TP4 with indexer CP, decode B DEP4 (`19` D116) | 8 | #4145's search; held out at 16, 32, 64, 140, and at advice's pick if it lies elsewhere | `compass advice`'s own calibration | N rounds a held-out point |
+
+- **What X and P need before they bind**, from the re-probe: recalibration with
+  `fit_src`; `75d98a6d5`'s opt-in `COMPASS_IDLE_DP_GROUP_PERIOD_S`, measured per cell
+  (X's idle device time 53.8 ms against #3720 cell B's 4.5 ms), and
+  `COMPASS_DP_DUMMY_NO_DRAFT=1` (P at c = 32: refused share 20.8% without it, 0.3% with
+  it); a host refit with `COMPASS_FIT_DUMMY_LOOP=1` for `dummy.E` and `E_out`; real
+  records that carry an earlier client run, the rail warmup, which grading takes once
+  #4306 lands and recording leaves with no request unnamed once #4325 does; and, for X,
+  #4258's router fix (#4261, `236c98168`), landed by #4301 as `250fdaa3e`. Pricing a KV
+  write's fan-in on its decode rank's NIC (#4307) moves X's simulated write by about 9 ms
+  at p50 and 24 ms at p90, under 1% of its TTFT p90, so X does not wait for that code.
+  Each per-cell value is measured from that cell's calibration records only, and its
+  registration states every switch it runs with; making them defaults comes after M3.
+
+- **Exit criteria.** Each item names its check and its bar. A point passes `08` D45.1
+  when every metric does: throughput per GPU, p90 interactivity and median TPOT within
+  5% of the real rounds' mean or inside their min-to-max band, p90 TTFT within 10%, the
+  GPU prefix hit rate within 2 points. For a P/D point the hit rate is the prefill
+  side's (#4168), and the Store's hit rate is reported, not gated, until a counter names
+  it (#3808). Beside each point, not gated: `08` D44's and D47's figures per side, and
+  its extrapolated and refused shares (`08` D49, D50.1).
+
+| # | Item | Check | Bar |
+|---|---|---|---|
+| **Scale** | | | |
+| S1 | Cell X graded, the recipe as a several-instance deployment | N real rounds by `deploy.sh record`; one simulated run by `deploy.sh run` at the 1P1D c = 307 laws; `python -m atom.compass.validate --curves` over the cell | `08` D45.1 at the point; the in-sample run, fitted on a graded round, reported beside it |
+| S2 | Cell P graded, one prefill and one decode on one node | as S1, a cell per concurrency | `08` D45.1 at every point |
+| S3 | Cell T graded, tensor and expert parallelism with no DP attention | N real rounds by `compass record` under `client.sh`'s `agentx` client, after a JIT sweep; one simulated run by `compass run`; `--curves` over the cell | `08` D45.1 at the point, on rounds that compiled nothing while serving (`08` D52) |
+| **Profiling** | | | |
+| PF1 | Each graded run, real and simulated, writes its per-request split (`19` D114), `report.html`, and, simulated, `prometheus.html` (`19` D115) | the three files in each run directory of S1 to S3 and AD1 | the split's segments sum to each request's end-to-end latency within the clock's resolution; a request the split cannot join names why |
+| PF2 | Where cell X's time goes, real against simulated | the split's queue, prefill, KV transfer and decode segments at p50 and p90 for X's real rounds and its simulated run, on the page of PF3 | reported, not gated, decode's KV receive wait included; each segment off by more than its real spread is filed with its cause or stated as the cell's residual |
+| PF3 | One page holds every graded cell, each with its bound commit and ATOM digest | `scripts/compass/compare_dashboard.py --scan` over S1 to S3's and AD1's cells | every graded cell shown, none under "Not shown" |
+| **Adoption** | | | |
+| AD1 | #4145's A1 to A6 met at the commit decodes A and B bind, with laws keyed to its digest | #4145's checks A1 to A6 at that commit, every law fitted there, re-validated by #2311, or #4256's where its digest matches; started only after `pit2/m31pd` lands on the integration branch | each held-out point by `08` D45.1 on three spaced real rounds, `one_real.py`'s interval beside it as a diagnostic; A5 gates on both: no point refused for `http_intake` (`COMPASS_INTAKE_HULL_EXTRAP`, `5a8e62333`, prices such a body as extrapolated, its share reported), and advice's recommended point is the real best by throughput per GPU among the graded points, or its gap to the real best lies inside the three rounds' band; real rounds also run at advice's recommended concurrency when it is not 16, 32, 64 or 140 |
+| **Quality** | | | |
+| Q1 | Simulation speed, on X, P and T | each graded cell's simulated whole client run, warmup and profiling window as LLM-Booster #596 measures it, timed on a node running nothing else, its CPUs stated, in exact mode; a run timed at a commit other than its cell's bound one states that its client records equal that commit's simulated run | at most 1.2 times the wall time of the real client run; bounded slack reported, not counted, unless @jgong5 rules otherwise on LLM-Booster #596; #4148's profiling window at 1x stays the goal after M3 |
+| Q2 | Reproducibility, at each cell's bound commit | two simulated runs of X, and of one point of P, each at its cell's bound commit with no send-order seed | identical step tables and client records (`01` D3.4); three seeded runs' spread reported (#3742) |
+| Q3 | Each bound commit passes its gates | `scripts/compass/gate_cpu.sh` at each bound commit | green (`08` D43.1), or each red an issue the owner admits to a known-failures list before that commit is registered |
+| **MI455** | | | |
+| MI1 | What MI455 says about cells X and P | a projection, reported, not graded: see *MI455* below | `08` D50.2's items 1 and 2 |
+| **Landing and hand-off** | | | |
+| L1 | Each bound commit holds its graded runs' code | `git merge-base --is-ancestor` of each landed head under its cell's bound commit, and of each bound commit under the integration tip when M3 closes; each registration names its commit and ATOM digest | X and P: the rail warmup's grading and recording (#4306, #4325); X: the router fix (#4301); A and B: `pit2/m31pd` landed by PerryZhang01 as a merge (#4305); no graded run on another tree |
+| U1 | Each ATOM defect the graded cells meet is handed off | the `atom-issue` list on [#2848](https://github.com/jgong5/ATOM/issues/2848) | each one filed with its upstream state, not merged upstream, and its residual stated in the cell's named result (principle 9) |
+| **Guarding later commits** | | | |
+| ST1 | System tests rerun each graded cell at the integration tip | each graded cell's full simulated run, calibration and comparison of simulated with real rounds, built by PerryZhang01 as #4369 designs them, triggered by hand, daily or weekly by duration and hardware; beside them, the CPU gate's scenario case of each cell's configuration on every landing (#4370) | built; each graded cell's tests run at the tip at least once, results reported, each red filed; a red leaves the bound grade standing |
+
+- **MI455.** "Focused on MI455" cannot mean measured MI455 cells for this exit: MI455
+  hardware is the constraint. The team's pool holds MI355X only; stage 4's two A0 sample
+  nodes have four cards each, shared with their other users, and V4.1-Flash TP4 serves
+  there hang 25 to 51 minutes into profiling
+  ([#2922](https://github.com/jgong5/ATOM/issues/2922)); no B0 node has been probed
+  ([#2438](https://github.com/jgong5/ATOM/issues/2438)). Cell X needs 24 GPUs across
+  three RDMA-linked nodes, and no issue records V4.1-Flash served P/D on MI455 (#2347).
+  The team's tracker accepts v1 on MI355X and leaves MI455 out of this period
+  ([LLM-Booster #592](https://github.com/wuhuikx/LLM-Booster/issues/592), 2026-11-25).
+  MI1 is therefore a projection, reported and not graded, as the owner ruled on
+  2026-11-30: cells X and P priced on `mi455-b0.json` by the step roofline (`10` D69),
+  every assumed input listed, held to `08` D50.2's items 1 and 2. Item 1 already holds
+  on stage 4's A0 records (#2151). The projection waits on the step roofline pricing a
+  P/D deployment end to end ([#2665](https://github.com/jgong5/ATOM/issues/2665), held
+  by #2713's ruling) and on A0's readings in a store
+  ([#3943](https://github.com/jgong5/ATOM/issues/3943)).
+- **Not in the graded set**, reported where they exist: single-node DP attention with EP
+  (#3720's cell A, `752/dev`'s DEPA2), the DSv41-DPEP stage's points (D95.2, in the
+  backlog), the other models of #4012, MiniMax-M3.1's 1P2D recipe, and MiniMax-M3's
+  showcase (`19` D117), which leaves M3.
+
+**Reason.** One model carries scale, speed and profiling, so every graded number of it
+comes from one recipe, one platform and one tree; the C1228 recipe is the deployment the
+team searches (#3720, #3809), and its 1P1D record already predicts its 8P16D run about as
+well as the run's own records do (LLM-Booster #745). Adoption stays where `compass
+advice` already answers (#4145), now held to the same three rounds and the same bar. A
+bound commit keeps a law's version the commit it was fitted at (`19` D117); binding per
+cell keeps each cell's grading off every other cell's code, and the scenario cases and
+system tests catch a later commit that breaks a graded configuration.
+**Basis.** The owner's decisions of 2026-11-28, 2026-11-30 and 2026-12-02; `08` D44, D45,
+D45.1, D47, D50, D50.2; `19` D112, D114, D115; #4145; #4148; LLM-Booster #745 and #592.
+
+**Rejected.** The 8P16D cell graded in sample: a law fitted on the run it grades shows
+the simulator, not the prediction a user acts on. One shared freeze: every cell would
+wait for the slowest one's code, V4.1's for `pit2/m31pd`'s landing, and laws and real
+rounds taken before it, about 32 node-hours, would be redone at the new digest. Two
+frozen commits, V4.1's and adoption's, as this entry first stated: every V4.1 cell waits
+for X's fixes, and adoption's waited on `pit2/m31pd`'s landing and then about 31
+node-hours (#4314). Regrading a cell after an upgrade: the scenario cases and system
+tests guard later commits instead. Decodes A and B bound on `pit2/m31pd` itself: the
+owner ruled on 2026-12-02 that they bind on the integration branch after it lands.
+Measured MI455 cells in the exit: no MI455 hardware can hold X or P. `one_real.py`'s
+interval as adoption's bar: it shows within-run spread only. MiniMax-M3's showcase as
+adoption's exit: the owner keeps #4145.
 
 ---
 
@@ -915,6 +1103,39 @@ that it waits on.
 **Exit:** DPEP.10 and DPEP.11 closed, each with a chart that meets `08` D45.1 at every
 point on both backends.
 
+### Stage M3 exit — DeepSeek-V4.1-Flash on pit2's MI355X, adoption on MiniMax-M3.1-Flash
+
+Tracked on [#4302](https://github.com/jgong5/ATOM/issues/4302) and ruled by D95.3. Every
+issue carries `M3`; work is ordered by `Depends on` alone.
+
+| ID | Task | Module | Effort | Depends on |
+|---|---|---|---|---|
+| **EX.1** | The design text: this entry and the rows of `README.md`, `08` and `19` ([#4303](https://github.com/jgong5/ATOM/issues/4303)) | design | about 255 design text | — |
+| ~~**EX.2**~~ | ~~#4028 and #4012's fit PRs landed~~ — **done 2026-11-29**: #4292 (`09121af34`) merged `752/dev` whole, and #4028, #4034 and #4032 merged; #4033, #4055, #4059 and #4080 closed | `fit/`, `backends/` | — | — |
+| ~~**EX.3**~~ | ~~#4258's router fix and #4268's traffic report order landed from `sim-speed-8p16d`~~, **done 2026-11-30**: #4301 merged them as `250fdaa3e` ([#4304](https://github.com/jgong5/ATOM/issues/4304)) | the merge | — | — |
+| **EX.4** | `pit2/m31pd` landed, `agent-team/land-as-merge`, by PerryZhang01, outside the M3 run ([#4305](https://github.com/jgong5/ATOM/issues/4305)). Context, not criteria: 126 commits ahead on 2026-11-28 and 63 on 2026-11-30; a trial merge on 2026-11-28 conflicted in 9 compass files | the merge | a merge | — |
+| **EX.5a** | X, P and T each registered at its own bound commit by its cell's task, before that cell's first real round, the registrations collected on [#4309](https://github.com/jgong5/ATOM/issues/4309) | none, results on the issue | 0 | EX.8, EX.9, EX.10 |
+| **EX.5b** | Decodes A and B registered at their bound commit of the integration branch after EX.4 lands, with its CPU gate green or its reds admitted ([#4310](https://github.com/jgong5/ATOM/issues/4310)) | none, results on the issue | 0 | EX.1, EX.4 |
+| **EX.6** | Recording and `python -m atom.compass.validate` take a real record with an earlier client run, the rail warmup, and a several-instance deployment whose decode served requests before the graded client run (the r8 refusal, [#4106](https://github.com/jgong5/ATOM/issues/4106) handoff; the re-probe) ([#4306](https://github.com/jgong5/ATOM/issues/4306)) | `validate/`, `parity/`, `scripts/compass/` | 50–150 | — |
+| **EX.7** | A design first: the P→D KV transfer priced under several writers to one decode's NICs and rails, in `01` D6 ([#4307](https://github.com/jgong5/ATOM/issues/4307), design PR #4324); X does not wait for its code task; #4323 holds the rest of decode's KV receive wait | design | 80–200 design text | — |
+| **EX.8** | Cell X at its own bound commit: registered, recalibrated with `fit_src` at c = 307, its idle DP group period from its calibration records, `COMPASS_DP_DUMMY_NO_DRAFT=1`, a host refit with `COMPASS_FIT_DUMMY_LOOP=1`; N real rounds, simulated, graded (S1, PF2) ([#4311](https://github.com/jgong5/ATOM/issues/4311)) | none, results on the issue | 0 | EX.1, EX.6, EX.15, #4325, GPU queue |
+| **EX.9** | Cell P at its own bound commit: registered, recalibrated as EX.8 sets out, N real rounds a point, graded (S2) ([#4312](https://github.com/jgong5/ATOM/issues/4312)) | none, results on the issue | 0 | EX.1, EX.6, EX.15, #4325, GPU queue |
+| **EX.10** | Cell T at its own bound commit: registered, calibrated, a JIT sweep, N real rounds, graded (S3) ([#4313](https://github.com/jgong5/ATOM/issues/4313)) | none, results on the issue | 0 | EX.1, EX.15, GPU queue |
+| **EX.11** | #4145's A1 to A6 at the commit A and B bind, laws keyed to its digest or #4256's where it matches (AD1): the advice rerun, three real rounds at each held-out point and at advice's pick, A3 and A4 ([#4314](https://github.com/jgong5/ATOM/issues/4314)) | none, results on #4145 | 0 | EX.4, EX.5b |
+| **EX.12** | Q1 timed on X, each point of P and T, with the decode lead #4331 built on `sim-speed-8p16d` ([#4315](https://github.com/jgong5/ATOM/issues/4315)) | none, results on the issue | 0 | EX.8, EX.9, EX.10, #4331 |
+| **EX.13** | Q2's two-run check at each cell's bound commit, and the page of PF3 holding every graded cell with its commit and digest ([#4316](https://github.com/jgong5/ATOM/issues/4316)) | none, results on the issue | 0 | EX.8–EX.11 |
+| **EX.14** | MI1: cells X and P projected on `mi455-b0.json` by the step roofline, every assumed input listed, reported ([#4317](https://github.com/jgong5/ATOM/issues/4317)) | none expected, results on the issue | 0–50 | EX.8, EX.9, #2665, #3943 |
+| **EX.15** | The CPU gate green or its reds admitted, so each bound commit of X, P and T passes it ([#4308](https://github.com/jgong5/ATOM/issues/4308); the fixes are [#4022](https://github.com/jgong5/ATOM/issues/4022)'s) | none, results on the issue | 0 | — |
+| **ST1** | The system tests' design and build, by PerryZhang01 ([#4369](https://github.com/jgong5/ATOM/issues/4369)); a CPU-gate scenario case of each graded cell's configuration ([#4370](https://github.com/jgong5/ATOM/issues/4370)) | design; `tests/compass/` | per #4369, #4370 | #4370: #4321, EX.4 |
+
+A cell whose code lands later binds a later commit; no other cell waits for it, and none
+is regraded.
+
+**Exit:** S1 to S3, AD1, Q1, Q2 and MI1 met, each at its cell's bound commit; PF1 to PF3,
+Q3, L1 and U1 for every graded cell; ST1 built and each graded cell's system tests run at
+the tip at least once; each with its named result on the umbrella, and M3's report naming
+each bound commit and its ATOM digest.
+
 ---
 
 ## After v1
@@ -933,8 +1154,13 @@ Listed so it is not mistaken for an omission; each is re-planned when v1 lands.
   first with no GPU compute, on DeepSeek-V4-Pro's laws that pass `19` D112, the search,
   the reuse check, the record list, the per-request split, the views and the guide's
   draft; then on GPUs, `calibrate.sh`'s store and status, the development calibration and
-  the guide walked through; last, the op-family split once #1498 closes. The move to
-  MiniMax-M3 starts whenever `19` D117's conditions hold, its steps in D117's order.
+  the guide walked through; last, the op-family split once #1498 closes. MiniMax-M3's
+  showcase (`19` D117) comes after M3, re-planned when M3 lands, its steps in D117's order;
+  M3's adoption exit is #4145's (D95.3).
+- MiniMax-M3.1's 1P2D (`recipes/mesh/MiniMax-M3.1-PD-1P2D-AgentX.md`, ROCm/ATOM
+  `Jasen/m31-pd-pp4-store-recipes`) joins the search once its Store load pipeline, PP-stage
+  send process and NIC-from-PCI changes (ROCm/ATOM#3864 to ROCm/ATOM#3866, ROCm/ATOM#3884)
+  reach ROCm/ATOM main and the integration branch.
 
 ---
 
@@ -947,6 +1173,9 @@ node for development, the CPU-and-GPU gates, S3c.3's MI308X probes, stage 2's re
 path. *Stage 4* adds two 4-card MI455 nodes, shared with their other users in booked
 windows (#2138). Until dedicated nodes exist, the shared pools below serve, with the
 pre-flight gate as written.
+
+**M3's hardware, by D95.3:** pit2's MI355X pool, three RDMA-linked nodes for cell X, one
+node for P, T, A and B.
 
 GPU is the scarce resource; almost everything else is CPU-only by design principle 2.
 Only calibration Phases 1b/1c/2, `--measure` runs, the real side of pairings, and the
