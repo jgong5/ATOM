@@ -126,6 +126,7 @@ from atom.compass.kv.transfer import (
     chunk_writes,
     settle_shared,
     share_nic,
+    pool_starts,
 )
 from atom.kv_transfer.disaggregation.base import (
     KVConnectorBase,
@@ -225,6 +226,39 @@ HOST_LAUNCH_POOL = "COMPASS_HOST_LAUNCH_POOL"
 def launch_pool_on() -> bool:
     """`HOST_LAUNCH_POOL` set to anything but 0."""
     return os.environ.get(HOST_LAUNCH_POOL, "0") not in ("", "0")
+
+
+#: ``COMPASS_KV_SEND_POOL=1`` (opt-in; unset or 0, nothing changes; #3720
+#: E5): ATOM's P/D producer serves its write requests on a pool of
+#: `send_workers` threads (mooncake_connector: ThreadPoolExecutor(max_workers=
+#: send_worker_count), each decode peer's write request one task), so a request
+#: arriving at a full pool waits for a worker. Under the switch a serving stage
+#: holds its write requests in one FIFO, every pair's, and starts a transfer
+#: (`StageServe`) once its writes, one task a decode rank, fit under the pool
+#: beside the tasks of the transfers started before it and not yet ended
+#: (`transfer.pool_starts`); `pd_tasks` and a shared NIC count started ones
+#: only. The pool is the deployment's own (`send_pool_cap`); nothing is fitted.
+SEND_POOL = "COMPASS_KV_SEND_POOL"
+
+
+def send_pool_on() -> bool:
+    """`SEND_POOL` set to anything but 0."""
+    return os.environ.get(SEND_POOL, "0") not in ("", "0")
+
+
+def send_pool_cap(kv_config: dict, serve, producer: bool) -> int | None:
+    """`SEND_POOL`: a serving producer stage's send pool (`send_workers`), None
+    with the switch unset, on decode, or without a stage's serving; refused
+    when one transfer's writes could never fit in it."""
+    if not (send_pool_on() and producer and serve is not None):
+        return None
+    cap = send_workers(kv_config)
+    if serve.writes > cap:
+        raise ValueError(
+            f"{SEND_POOL}=1: a transfer's {serve.writes} writes never fit a send "
+            f"pool of {cap} workers"
+        )
+    return cap
 
 
 def pd_tasks(now: float) -> tuple:
@@ -408,6 +442,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _serve = None  # no stage serves its own writes
     _jobs: ClassVar[tuple] = ()
     _ended: ClassVar[tuple] = ()  # COMPASS_KV_SERVE_SHARE_NIC: decided, still moving
+    _pool_waiting: ClassVar[tuple] = ()  # COMPASS_KV_SEND_POOL: write requests not started
+    _pool_cap = None  # COMPASS_KV_SEND_POOL unset: every transfer starts on arrival
 
     def __init__(self, config) -> None:
         import zmq
@@ -497,6 +533,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._ended: list = []  # COMPASS_KV_SERVE_SHARE_NIC: the ends of jobs let go
         self._calls: list = []  # COMPASS_HOST_LAUNCH_PD: the decided calls' RDMA spans
         self._tasks_ended: list = []  # COMPASS_HOST_LAUNCH_POOL: decided, not yet ended
+        # COMPASS_KV_SEND_POOL: the write requests waiting for the send pool,
+        # (pair, transfer id, arrival, blocks) in arrival order; the (end,
+        # tasks) of the started transfers decided and not yet ended; the last
+        # start; the pool (None: unset).
+        self._pool_waiting = collections.deque()
+        self._pool_ends: list = []
+        self._pool_floor = -math.inf
+        self._pool_cap = send_pool_cap(kv_config, self._serve, self.is_producer)
         # COMPASS_LAUNCH_PD_PEEK / COMPASS_HOST_LAUNCH_PA: per decode pair, the write requests a peek read
         # off its socket (`pd_calls_peek`) and not yet taken, taken first.
         self._peeked: dict = {}
@@ -1185,7 +1229,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         dispatched no forward: at DP width one none follows, and the device
         has only the last forward's work to finish."""
         self._take_write_requests()
-        if self._jobs:
+        if self._jobs or getattr(self, "_pool_waiting", ()):
             self._serve_settle(self._rt.now)
         if self._queued and not self._dummies:
             self._post(self._device_end)
@@ -1241,6 +1285,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             or bool(self._reads)
             or any(nic.busy() for nic in self._nics.values())
             or self._jobs
+            or bool(getattr(self, "_pool_waiting", ()))
         )
 
     # -- a stage's serving of its own writes (the link's `ServeModel`) --------
@@ -1256,18 +1301,22 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._queue.add(*window)
         if self._stage:
             self._serve_poll()
-        elif self._jobs:
+        elif self._jobs or getattr(self, "_pool_waiting", ()):
             self._serve_settle(self._rt.now)
 
     def _serve_poll(self) -> None:
         """A later stage: take its write requests, then decide its writes."""
         self._take_write_requests()
-        if self._jobs:
+        if self._jobs or getattr(self, "_pool_waiting", ()):
             self._serve_settle(self._rt.now)
 
     def _serve_take(self, pair, transfer_id, a: float, blocks: int) -> None:
         """This stage serves its layers' share of a write of `blocks` that
         arrived at `a` from decode rank pair `pair`."""
+        if getattr(self, "_pool_cap", None) is not None:  # COMPASS_KV_SEND_POOL
+            self._pool_waiting.append((pair, transfer_id, a, blocks))
+            SimulatedKVConnectorScheduler._serve_settle(self, self._rt.now)
+            return
         nbytes = self._transfer[self._stage].bytes_moved(blocks)
         job = StageServe(self._serve, a, nbytes)
         if pd_calls_on():
@@ -1319,6 +1368,48 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         return out
 
     def _serve_settle(self, now: float) -> None:
+        """Decide this stage's writes up to `now` (`_serve_decide`); under
+        `SEND_POOL`, start the waiting write requests the pool now admits
+        (`_pool_start`) and decide those too, until none starts."""
+        cls = SimulatedKVConnectorScheduler
+        cls._serve_decide(self, now)
+        while getattr(self, "_pool_cap", None) is not None and cls._pool_start(self, now):
+            cls._serve_decide(self, now)
+
+    def _pool_start(self, now: float) -> bool:
+        """`SEND_POOL`: start the waiting write requests in arrival order as
+        `transfer.pool_starts` admits them, each a `StageServe` from its start;
+        True if any started."""
+        undecided = [job for job, *_ in self._jobs if job.done is None]
+        starts, self._pool_floor = pool_starts(
+            [(w[2], w) for w in self._pool_waiting],
+            self._pool_cap,
+            self._serve.writes,
+            sum(job.serve.writes for job in undecided),
+            min((job.next_ask() for job in undecided), default=math.inf),
+            self._pool_ends,
+            self._pool_floor,
+        )
+        for (pair, transfer_id, a, blocks), t, busy in starts:
+            self._pool_waiting.popleft()
+            job = StageServe(self._serve, t, self._transfer[self._stage].bytes_moved(blocks))
+            if pd_calls_on():
+                job.log = self._calls
+            self._jobs.append((job, pair, transfer_id, blocks))
+            logger.info(
+                "compass: KV send pool, stage %d: transfer %s arrived at %r, "
+                "started at %r simulated s, %d of %d tasks",
+                self._stage,
+                transfer_id,
+                a,
+                t,
+                busy,
+                self._pool_cap,
+            )
+        self._pool_ends = [e for e in self._pool_ends if e[0] > self._pool_floor]
+        return bool(starts)
+
+    def _serve_decide(self, now: float) -> None:
         """Decide this stage's writes up to `now`; each whose last call is
         decided is done then, and its notice leaves for decode, to arrive
         the write-done latency after, no earlier than that after now."""
@@ -1337,6 +1428,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 self._ended.append(c)
             if launch_pool_on():
                 self._tasks_ended.append((job.a, c, job.serve.writes))
+            if getattr(self, "_pool_cap", None) is not None:  # COMPASS_KV_SEND_POOL
+                self._pool_ends.append((c, job.serve.writes))
             sock = self._done_socks.get(pair)
             if sock is None:
                 raise UnboundSeam(

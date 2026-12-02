@@ -331,6 +331,34 @@ class StageServe:
             self.done = max(w[0] for w in self.writes)
 
 
+def pool_starts(waiting, cap: int, writes: int, held: int, bound: float, ends, floor: float):
+    """``COMPASS_KV_SEND_POOL=1`` (`connector.SEND_POOL`): which of the write
+    requests `waiting` (``(arrival, item)``, in arrival order) start on a send
+    pool of `cap` tasks, and when. Each takes `writes` tasks and starts at the
+    earliest time from its arrival and the previous start (`floor`; the pool
+    is one FIFO) at which they fit beside the tasks of the transfers started
+    before it: `held` of undecided ones, in service throughout, and each
+    decided one's ``(end, tasks)`` of `ends` until its end. One that must wait
+    for decided ends starts no later than `bound`, the earliest an undecided
+    transfer could end, so that end cannot move it; the first that cannot start
+    stops the rest. Returns
+    ``([(item, start, tasks in service)], floor)``."""
+    out = []
+    for a, item in waiting:
+        t = max(a, floor)
+        live = sorted(e for e in ends if e[0] > t)
+        busy = held + sum(w for _, w in live)
+        i = 0
+        while busy + writes > cap and i < len(live):
+            t, busy, i = max(t, live[i][0]), busy - live[i][1], i + 1
+        if busy + writes > cap or (t > max(a, floor) and t > bound):
+            break  # full until an undecided transfer ends, or it might end before t
+        busy = held + sum(w for e, w in live if e > t)
+        out.append((item, t, busy + writes))
+        floor, held, bound = t, held + writes, min(bound, t)  # the new one is undecided from its start
+    return out, floor
+
+
 def settle_shared(jobs, now: float, queue: DeviceQueue, ended=()) -> None:
     """``COMPASS_KV_SERVE_SHARE_NIC=1``: decide every call asked by `now` of
     one stage's transfers `jobs` (`StageServe`), in ask order across them, each
