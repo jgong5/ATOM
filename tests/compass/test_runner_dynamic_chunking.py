@@ -25,7 +25,6 @@ from conftest import MockConfig
 from test_runner_non_allocating import ATOM_RUNNER, PACKAGE, _classes
 
 from atom.compass.backends.shape import NO_ATTENTION, BatchView, RequestShape
-from atom.compass.backends.step_linear import StepLinearBackend, StepLinearLaw
 from atom.compass.backends.step_stub import Coefficients, StepStubBackend
 from atom.compass.runner.overrides import (
     HostEvent,
@@ -65,25 +64,6 @@ TERMS = ChunkSizePredictor(
 #: ATOM's `ModelRunner` methods the head reaches: the two dynamic-chunking RPCs
 #: and the PP flush its sweep drains through.
 REACHED = ("profile_dynamic_chunking", "take_dynamic_chunking_fit", "flush_pp_send")
-#: A step linear law of the stub's terms and a history term, its four features
-#: inside its held-out hull wherever they lie in [0, 1e12].
-BOX = {"facets": [[-(i == j) for j in range(4)] + [0] for i in range(4)]}
-BOX["facets"] += [[i == j for j in range(4)] + [-1e12] for i in range(4)]
-LAW = {
-    "provenance": "the stub's terms",
-    "prefill": {
-        "coefficients": {
-            "step": STUB.prefill_step,
-            "tokens": STUB.prefill_token,
-            "query_square": STUB.prefill_query_square,
-            "query_cached": STUB.prefill_query_cached,
-            "history": 1.0e-9,
-        },
-        "hull": BOX,
-        "held_out": {"hull": BOX},
-    },
-    "decode": {},
-}
 
 
 def _compass_runner_class():
@@ -221,20 +201,15 @@ def test_a_step_stub_pp2_run_chunks_as_atoms_predictor_on_the_stubs_terms():
     assert len(set(expected)) > 3 and min(expected) < BUDGET
 
 
-@pytest.mark.parametrize(
-    "backend",
-    [StepStubBackend(STUB), StepLinearBackend(StepLinearLaw(LAW))],
-    ids=["step-stub", "step-linear"],
-)
-def test_a_view_that_skips_attention_counts_its_attention_features_zero(backend):
-    """Its query square, cached query and history terms are 0 s, its others as
-    priced with attention, and each notes the price as estimated."""
-    row = (RequestShape(512, 4608, False),)
+def test_a_view_that_skips_attention_counts_its_attention_features_zero():
+    """Its query square and cached query terms are 0 s, its others as priced
+    with attention, and each notes the price as estimated."""
+    backend, row = StepStubBackend(STUB), (RequestShape(512, 4608, False),)
 
     attended = backend.price(BatchView(row)).terms
     swept = backend.price(BatchView(row, skips_attention=True)).terms
 
-    zero = {"prefill.query_square", "prefill.query_cached", "prefill.history"}
+    zero = {"prefill.query_square", "prefill.query_cached"}
     assert [t.name for t in swept] == [t.name for t in attended]
     assert [t.seconds for t in swept] == [
         0.0 if t.name in zero else t.seconds for t in attended
@@ -242,9 +217,6 @@ def test_a_view_that_skips_attention_counts_its_attention_features_zero(backend)
     assert all(t.seconds for t in attended)
     assert all(t.provenance.detail.endswith(f"; {NO_ATTENTION}") for t in swept)
     assert not any(NO_ATTENTION in t.provenance.detail for t in attended)
-    assert not any(t.provenance.validated for t in swept)
-    linear = isinstance(backend, StepLinearBackend)
-    assert all(t.provenance.validated == linear for t in attended)
 
 
 def test_another_backend_refuses_a_sweep_forward():

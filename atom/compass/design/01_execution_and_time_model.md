@@ -2503,10 +2503,10 @@ it brackets, read on `PredictedEvent`s as the forward metrics read it
 (`runner/overrides.py::_time_target`).
 
 - **Startup.** A sweep forward runs no attention, as ATOM's dummy forward returns from it,
-  and its view says so (`BatchView.skips_attention`): the step stub and the step linear law
-  count `query_square`, `query_cached` and `history` zero, their terms noting the price as
-  estimated, from no observed forward without attention. Any other backend is refused,
-  beside the `stage_share` check. The sweep runs before the engine's window, charged to no
+  and its view says so (`BatchView.skips_attention`): the step stub counts `query_square`
+  and `query_cached` zero, its terms noting the price as estimated, from no observed forward
+  without attention. Any other backend is refused, beside the `stage_share` check; the step
+  linear law's reading is #4319's. The sweep runs before the engine's window, charged to no
   host; its forwards, a warmup and each grid size twice, count among the run summary's
   priced steps (`priced_steps`). A TP rank other than 0 prices nothing, so its sweep reads
   0 ms, and ATOM answers from TP rank 0 alone.
