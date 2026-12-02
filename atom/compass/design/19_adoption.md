@@ -80,7 +80,7 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
    refused ............ ATOM's or Compass's refusal verbatim, never simulated:
                         another tree or a law at the head past the 5% gate
                         (D112), a flag Compass refuses
-                        (--enable-dynamic-chunking)
+                        (--disagg-constrained under RapidServe)
 ```
 
 ### 3. The reuse check's verdicts
@@ -330,7 +330,7 @@ calibration #3355 keeps outside the search.
    --check`, which on 1P1D resolves each side as `scripts/compass/deploy.sh` does, and a
    start with no traffic, for what only a start shows: arguments ATOM rejects, a model
    that does not fit memory, a configuration Compass refuses, such as
-   `--enable-dynamic-chunking`. It never calibrates.
+   `--disagg-constrained` under RapidServe. It never calibrates.
 2. **Simulate.** Each searchable point, a fresh server per point (`13` D80): `compass
    run`, or `deploy.sh run` on 1P1D, driven by one `client.sh` run, points in parallel
    over the host's cores and ports, a failed one retried and then listed with its

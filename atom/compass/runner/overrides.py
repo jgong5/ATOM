@@ -168,9 +168,10 @@ RPC_SURFACE: dict[str, bool] = {
     # prefill token graphs recorded, which this runner states without recording
     # (`state_prefill_buckets`).
     "prefill_token_graphs": True,
-    # Refused by `RefusedDynamicChunking`: a fit needs timed real forwards.
+    # ATOM's own, its sweep forwards priced as running no attention
+    # (`PricedDynamicChunking`).
     "profile_dynamic_chunking": True,  # EngineCore.__init__ reads the reply
-    # Reached only after a fit, so never: ATOM's own.
+    # ATOM's own, fitted to the prefills `_time_target` prices.
     "take_dynamic_chunking_fit": True,  # EngineCore reads the reply
     "release_multimodal_requests": False,  # EngineCore does not wait
     "release_constraints": False,  # EngineCore does not wait
@@ -812,10 +813,10 @@ class HostEvent:
 
 
 class PredictedEvent:
-    """A timing event of ATOM's `GPUForwardMetrics` on a runner that runs no
-    forward, in place of the `torch.cuda.Event` its factory makes: it records
-    the runner's `_timed_s`, the predicted target seconds of the steps
-    `_time_target` has timed, and is complete once recorded."""
+    """A timing event of ATOM's `GPUForwardMetrics` or `DynamicChunkingWorker`
+    on a runner that runs no forward, in place of the `torch.cuda.Event` each
+    makes: it records the runner's `_timed_s`, the predicted target seconds of
+    the steps `_time_target` has timed, and is complete once recorded."""
 
     def __init__(self, runner: Any) -> None:
         self.runner, self.s = runner, 0.0
@@ -825,6 +826,9 @@ class PredictedEvent:
 
     def query(self) -> bool:
         return True
+
+    def synchronize(self) -> None:
+        pass
 
     def elapsed_time(self, end: PredictedEvent) -> float:
         return (end.s - self.s) * 1000  # milliseconds, as a device event's
@@ -1650,17 +1654,20 @@ class RefusedControlCommands:
         return tuple(vars(self).get("_refused_commands", ()))
 
 
-class RefusedDynamicChunking:
-    """`--enable-dynamic-chunking`, refused at its startup fit."""
+class PricedDynamicChunking:
+    """`--enable-dynamic-chunking`, ATOM's own, each device time it reads the
+    installed backend's price of the forward it brackets (`_time_target`)."""
 
-    def profile_dynamic_chunking(self) -> dict[str, Any]:
-        """ATOM's own fits the pipeline's prefill chunk sizes to real forwards
-        it times on the device, and this runner runs none. Answering without a
-        fit would turn the feature off, which the real run keeps on."""
-        raise RunnerRefusal(
-            "--enable-dynamic-chunking sizes prefill chunks from timed real "
-            "forwards, and a simulated runner runs none to time"
-        )
+    def profile_dynamic_chunking(self) -> dict[str, Any] | None:
+        """ATOM's own startup sweep and fit. Each of its dummy prefill forwards
+        is `_sweeping`: priced as running no attention, as ATOM's dummy forward
+        returns from attention before it starts, and outside the engine's
+        window, so charged to no host (`_group_step_seconds`)."""
+        vars(self)["_sweeping"] = True
+        try:
+            return super().profile_dynamic_chunking()
+        finally:
+            vars(self)["_sweeping"] = False
 
 
 class PricedSteps:
@@ -1847,7 +1854,7 @@ class OffloadDecisions:
 
 class NonAllocatingRunner(
     RefusedControlCommands,
-    RefusedDynamicChunking,
+    PricedDynamicChunking,
     PricedSteps,
     PredictedMemory,
     StepGridBundle,
@@ -2224,7 +2231,8 @@ class NonAllocatingRunner(
         took no time. ATOM's `dummy_execution` answers with this reply too, so
         an idle DP rank's dummy batch is priced and joins the group's targets.
         Before it replies, the step's target seconds are timed as ATOM's
-        `run_model` is timed on a real run (`_time_target`).
+        `run_model` is timed on a real run, and as it brackets its model call
+        for dynamic chunking (`_time_target`).
         """
         if not hasattr(batch, "produces_output"):
             # Not reachable from the engine, which only ever passes a scheduled
@@ -2290,8 +2298,11 @@ class NonAllocatingRunner(
             )
             self._token_stream = stream
         tokens = stream.step(batch)
+        # Opened where ATOM's `run_model` opens it, before the model call.
+        chunking = getattr(self, "_dynamic_chunking", None)
+        sample = chunking and chunking.start_sample(batch)
         seconds = _group_step_seconds(self, batch, backend, mode, view)
-        _time_target(self, batch)
+        _time_target(self, batch, sample)
         out = ScheduledBatchOutput(
             **tokens,
             predicted_s=seconds,
@@ -2300,7 +2311,9 @@ class NonAllocatingRunner(
         out.out_s = getattr(self, "_out_s", None)
         out.group_out = getattr(self, "_group_out", None)
         out.device_end = getattr(self, "_device_end", None)
-        out.pp_send = self._pp_send(batch, seconds)
+        # A sweep forward's reply reaches no stage loop (`PricedDynamicChunking`).
+        sweeping = getattr(self, "_sweeping", False)
+        out.pp_send = None if sweeping else self._pp_send(batch, seconds)
         if out.pp_send is not None:
             out.predicted_s -= out.pp_send[1]
         return out
@@ -2316,7 +2329,7 @@ def _start_cost_table(runner: Any, record: Any) -> None:
     vars(runner)["_cost_table"] = table
 
 
-def _time_target(runner: Any, batch: Any) -> None:
+def _time_target(runner: Any, batch: Any, sample: Any = None) -> None:
     """Time the step `_group_step_seconds` just priced through the
     `GPUForwardMetrics` ATOM's `ModelRunner` builds on `runner` with the
     device timer on: `measure` around the step's `_target_s` (its
@@ -2326,17 +2339,28 @@ def _time_target(runner: Any, batch: Any) -> None:
     replies. `measure` skips a DP dummy run and an empty batch, as on a real
     run. Nothing is timed with the timer off, on a TP rank other than 0, which
     prices nothing, or for a refused step, so a request with a refused chunk
-    publishes no sum."""
+    publishes no sum.
+
+    `sample`, what ATOM's `DynamicChunkingWorker.start_sample` opened for
+    this forward, a startup sweep forward or a sampled prefill, is finished on
+    `PredictedEvent`s around the same `_target_s`: 0 ms on a step with none,
+    which the calibrator drops and a TP rank other than 0 fits and discards."""
     metrics = getattr(runner, "gpu_forward_metrics", None)
     target_s = vars(runner).pop("_target_s", None)
-    if metrics is None or target_s is None:
-        return
-    # In place of ATOM's factory, whose `torch.cuda.Event` times a device.
-    metrics.event_factory = partial(PredictedEvent, runner)
     timed_s = vars(runner).setdefault("_timed_s", 0.0)
-    with metrics.measure(batch):
+    start = PredictedEvent(runner)
+    start.record()
+    if target_s is not None and metrics is None:
         runner._timed_s = timed_s + target_s
-    metrics.poll()
+    elif target_s is not None:
+        # In place of ATOM's factory, whose `torch.cuda.Event` times a device.
+        metrics.event_factory = partial(PredictedEvent, runner)
+        with metrics.measure(batch):
+            runner._timed_s = timed_s + target_s
+        metrics.poll()
+    if sample is not None:
+        end = PredictedEvent(runner)
+        runner._dynamic_chunking.finish_sample(sample._replace(start=start, end=end))
 
 
 #: A file of a real record's stalled forwards and whole-group pauses a simulated
@@ -2532,7 +2556,11 @@ def _group_step_seconds(
 
     A pipeline stage runs only its own layers, so it is refused unless its
     backend states the `stage_share` it prices; any other backend prices the
-    whole step, and every stage would charge the whole model.
+    whole step, and every stage would charge the whole model. A forward of
+    ATOM's dynamic-chunking sweep (`_sweeping`) runs no attention, so its view
+    `skips_attention`, and it is refused unless its backend
+    `reads_skips_attention`. It runs at startup, before the engine's window,
+    so it is charged to no `compass_host`.
 
     A step the cost backend refuses charges no device time on this rank, its
     answered terms included, and still counts as a priced step; its reason,
@@ -2590,6 +2618,13 @@ def _group_step_seconds(
             f"layers, but {type(backend).__name__} prices a whole step; charging "
             "each stage the whole model would count it once per stage"
         )
+    sweeping = vars(runner).get("_sweeping", False)
+    if sweeping and not getattr(backend, "reads_skips_attention", False):
+        raise RunnerRefusal(
+            "--enable-dynamic-chunking fits its chunk overhead to a startup "
+            "sweep of dummy prefills, which run no attention, and "
+            f"{type(backend).__name__} prices no forward without attention"
+        )
     from atom.compass.backends.cost import (
         DP_DUMMY_NO_DRAFT,
         EAGER_DP_DUMMY,
@@ -2612,7 +2647,7 @@ def _group_step_seconds(
     # ATOM builds the drafter on the last pipeline stage alone.
     drafts = pp == 1 or runner.config.parallel_config.pipeline_parallel_rank == pp - 1
     terms, target_terms, refused = (), 0, None
-    host = getattr(runner, "compass_host", None)
+    host = None if sweeping else getattr(runner, "compass_host", None)
     recurrence = isinstance(host, HostDeviceRecurrence)
     period = idle_group_period() if recurrence else None
     if period is not None:
@@ -2643,6 +2678,8 @@ def _group_step_seconds(
             stated["group_dummies"] = dummies
         if entered is not None:
             stated["prefill_duty"] = duty.at(entered)
+        if sweeping:
+            stated["skips_attention"] = True
         if stated:
             view = dataclasses.replace(view, **stated)
         if isinstance(host, HostDeviceRecurrence):
