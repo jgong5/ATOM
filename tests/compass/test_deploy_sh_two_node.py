@@ -115,6 +115,8 @@ def test_a_two_node_record_starts_decode_through_its_prefix_and_stops_it_there(
     assert _on(tmp_path) == [f"node-b bash {d}/decode.sh"]
     router = json.loads((tmp_path / "router.json").read_text())
     assert router["argv"][-1] == "--dp-aware"
+    # A real router keeps its early-handoff stamps for OUT, and is no LP.
+    assert router["env"] == {"ATOM_COMPASS_ROUTER_STAMPS": str(d / "router.stamps")}
     assert set(json.loads((d / "server.json").read_text())) == {"url", "pid"}
     assert not (d / "run_file.json").exists()
     assert not (d / "authority.argv.json").exists()

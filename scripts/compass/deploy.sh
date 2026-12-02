@@ -127,7 +127,9 @@
 # the run's report failed. Exits 2 on bad arguments.
 #
 # Real, there is no run file or authority: each instance is one `compass
-# record --out`, which checks its node's GPUs before and after.
+# record --out`, which checks its node's GPUs before and after. The router
+# keeps its stamps of each P/D early handoff and writes them as it stops to
+# OUT/router.stamps (ATOM_COMPASS_ROUTER_STAMPS, atom/mesh/src/compass_stamps.rs).
 # --on PREFIX, a command prefix, one word split on whitespace, such as `ssh
 # <host>` or `srun -w <host> ...`, starts the decode instance on another node,
 # and the KV link is then inter_node, else intra_node. --kv-over-network, among
@@ -476,6 +478,7 @@ ROUTER+=(--pd-disaggregation)
 for i in "${!sides[@]}"; do ROUTER+=("--${sides[i]}" "${urls[i]}"); done
 ROUTER+=("${router[@]}")
 router_env=()
+[[ $cmd != record ]] || router_env=(ATOM_COMPASS_ROUTER_STAMPS="$OUT/router.stamps")
 [[ -z $ROUTER_LP ]] || router_env=(ATOM_COMPASS_CLOCK_ENDPOINT="$CLOCK" ATOM_COMPASS_SEED="${SEED:-20260707}" ATOM_COMPASS_ROUTER_LOOKAHEADS="$LOOKAHEADS")
 if [[ -n $ROUTER_LP ]] && ((NP > 1 || ND > 1)); then
     # As pd_sim.sh gives them: the router LP's workers in `worker_order`'s

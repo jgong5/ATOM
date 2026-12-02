@@ -549,6 +549,8 @@ pub async fn startup(config: ServerConfig) -> Result<(), Box<dyn std::error::Err
             "Preparation shutdown deadline reached; synchronous jobs are still finishing"
         );
     }
+    // A recorded run's stamps, kept in memory while the router served.
+    crate::compass_stamps::write();
     result
 }
 

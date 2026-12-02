@@ -1443,6 +1443,8 @@ impl PDRouter {
                 );
             }
         };
+        // A recorded run's key of an early handoff's decode send (`compass_stamps`).
+        let stamped = crate::compass_stamps::key(&kv_params);
         decode_obj.insert("kv_transfer_params".to_string(), kv_params);
 
         let decode_post = match self
@@ -1460,6 +1462,9 @@ impl PDRouter {
             Err(resp) => return resp,
         };
         let decode_send = self.send_worker(decode_post, decode.clone(), headers);
+        if prefill_end.is_some() {
+            crate::compass_stamps::stamp("d", stamped.as_deref());
+        }
         let decode_result = match prefill_end {
             None => decode_send.await,
             // A P still prefilling ends with D's request if D did not answer
@@ -1567,10 +1572,17 @@ impl PDRouter {
             };
             match parsed {
                 Ok(body) => {
+                    // A recorded run's stamps of this handoff (`compass_stamps`).
+                    let stamped = crate::compass_stamps::key(&body);
+                    crate::compass_stamps::stamp("l1", stamped.as_deref());
                     let guard: Box<dyn Send> = Box::new(prefill_guard.take());
+                    let guard = crate::compass_stamps::guard(guard, stamped.clone());
                     let end = match crate::compass_router::done_channel() {
                         None => PrefillEnd {
-                            done: Box::pin(lines.prefill_done()),
+                            done: Box::pin(crate::compass_stamps::line_two(
+                                lines.prefill_done(),
+                                stamped,
+                            )),
                             guard,
                         },
                         Some(channel) => Self::clocked_prefill_end(lines, guard, channel),
