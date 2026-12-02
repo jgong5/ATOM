@@ -11,29 +11,25 @@ arguments states it (`bench.measure.atom_config`); and run.json's identity
 reads it off the command line. A count of one states nothing, so every key
 written before stays as it was.
 
-The decode side of the crs005 V4-Pro EP8 cell stands in for a server: its law
-is the entry fitted at one worker; a copy keyed at four is the entry fitted at
-four (`test_crs005_ep8_host_laws`).
+The decode side of the crs005 V4-Pro EP8 cell's checked-in law stands in for
+the entry fitted at one worker, a copy keyed at four for the entry fitted at
+four. The server's engine config is the law's own (`step_grid.keyed` stands
+in), so no ATOM config is built: no kernel module is imported.
 """
 
 import copy
+import dataclasses
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_capture_v4_pro import CONFIG as V4_PRO
-from test_crs005_ep8_host_laws import (
-    EP8,
-    LAYOUT,
-    SIDE,
-    environment,  # noqa: F401 - its autouse clears the keyed variables
-    side_config,
-)
-from test_crs005_mtp_host_laws import COMMON, ROLE, law, platform
-from test_key_index_cache_dtype import served
 
 from atom.compass import run as compass_run
+from atom.compass.artifacts import machine_platform
+from atom.compass.backends.json_file import read_json
+from atom.compass.backends.launch_features import GRAPHS
 from atom.compass.drive import identity as drive_identity
 from atom.compass.run import (
     API_SERVER_COUNT,
@@ -42,8 +38,19 @@ from atom.compass.run import (
     api_server_count,
     api_server_count_of,
     host_key_of,
+    step_grid,
 )
+from atom.compass.spec import MachineSpec
 from atom.utils import compass_loop
+
+HERE = Path(__file__).resolve().parent
+LAW = (
+    HERE.parents[1]
+    / "scripts/compass/laws/deepseek-v4-pro-dpa8-ep8-mi355x-crs005-decode.json.xz"
+)
+MACHINE = HERE / "machines" / "mi355x-crs005.json"
+#: The config.json the law's model digest names (`test_capture_v4_pro`).
+MODEL_CONFIG = HERE / "deepseek_v4_pro_config.json"
 
 
 @pytest.fixture(autouse=True)
@@ -51,6 +58,30 @@ def no_count(monkeypatch):
     monkeypatch.delenv(API_SERVERS_ENV, raising=False)
     yield
     compass_loop.set_api_servers(1)
+
+
+def platform() -> dict:
+    return machine_platform(MachineSpec.from_mapping(json.loads(MACHINE.read_text())))
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    """The decode server of the law's cell: its model directory, and the law's
+    engine config as `step_grid.keyed` reads its config; the law's host entry."""
+    host = read_json(LAW)["host"]
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "config.json").write_bytes(MODEL_CONFIG.read_bytes())
+    engine = {k: v for k, v in host["key"]["engine"].items() if k != GRAPHS}
+    monkeypatch.setattr(step_grid, "keyed", lambda config: dict(engine))
+    return SimpleNamespace(model=str(model)), host
+
+
+def _at(host: dict, n: int) -> dict:
+    """`host`, as if fitted at `n` front-end workers."""
+    host = copy.deepcopy(host)
+    host["key"][API_SERVER_COUNT] = n
+    return host
 
 
 def test_a_count_of_one_states_nothing_and_above_one_its_count():
@@ -84,8 +115,6 @@ def test_the_api_server_exports_its_count_for_its_engines(
 ):
     """Read off ``main``'s frame before the engines start: exported for them
     on any run; a simulated run's process then serves the workers itself."""
-    import os
-
     if simulated:
         path = tmp_path / "run.json"
         path.write_text(json.dumps({"bound_s": 1.0}))
@@ -110,42 +139,25 @@ def test_run_json_s_identity_states_the_command_s_count(tmp_path, monkeypatch):
     monkeypatch.setattr(drive_identity, "_device", lambda gpus: [])
     monkeypatch.setattr(drive_identity, "_ptl", lambda gpus: None)
     monkeypatch.setattr(drive_identity, "_stack", dict)
+    monkeypatch.setattr(drive_identity, "keyed_of", lambda e: {})
     engine = tmp_path / "dp0.engine.json"
     engine.write_text("{}")
-    monkeypatch.setattr(drive_identity, "keyed_of", lambda e: {})
-    argv = [
-        "compass",
-        "record",
-        "--out",
-        "o",
-        "--",
-        "--model",
-        "/m",
-        "--api-server-count",
-        "4",
-    ]
-    got = drive_identity.identity(engine, "/nonexistent-model", argv)
+    argv = ["compass", "record", "--out", "o", "--", "--model", "/m"]
+    got = drive_identity.identity(
+        engine, "/nonexistent-model", argv + ["--api-server-count", "4"]
+    )
     assert got["host_key"][API_SERVER_COUNT] == 4
-    got = drive_identity.identity(engine, "/nonexistent-model", argv[:-2])
+    got = drive_identity.identity(engine, "/nonexistent-model", argv)
     assert API_SERVER_COUNT not in got["host_key"]
 
 
-def _at(host: dict, n: int) -> dict:
-    """`host`, as if fitted at `n` front-end workers."""
-    host = copy.deepcopy(host)
-    host["key"][API_SERVER_COUNT] = n
-    return host
-
-
 def test_a_server_at_four_refuses_laws_fitted_at_one_and_takes_those_at_four(
-    tmp_path, monkeypatch
+    server, monkeypatch
 ):
     """The decode server's engines, at four workers (as the API server
     exported), refuse the entry fitted at one, naming the count; the same
     entry keyed at four passes. A run at one refuses that one."""
-    config = side_config(tmp_path, monkeypatch, "decode")
-    delattr(config, API_SERVERS_ATTR)  # as an engine's own config holds none
-    one = law(EP8.format("decode"))["host"]
+    config, one = server
     compass_run.refuse_unfitted_host(one, config, platform())
     monkeypatch.setenv(API_SERVERS_ENV, "4")
     with pytest.raises(ValueError, match=API_SERVER_COUNT):
@@ -157,11 +169,9 @@ def test_a_server_at_four_refuses_laws_fitted_at_one_and_takes_those_at_four(
 
 
 def test_a_run_file_s_host_laws_at_both_counts_give_each_server_its_own(
-    tmp_path, monkeypatch
+    server, monkeypatch
 ):
-    config = side_config(tmp_path, monkeypatch, "decode")
-    delattr(config, API_SERVERS_ATTR)  # as an engine's own config holds none
-    one = law(EP8.format("decode"))["host"]
+    config, one = server
     four = _at(one, 4)
     run = {"host": [one, four]}
     compass_run.pick_fitted(run, "host", config)
@@ -172,27 +182,28 @@ def test_a_run_file_s_host_laws_at_both_counts_give_each_server_its_own(
     assert run["host"] == four
 
 
-def test_a_drive_side_config_states_its_arguments_count(tmp_path, monkeypatch):
+@dataclasses.dataclass
+class _Config:
+    """Stands in for ATOM's `Config`, which `atom_config` builds by its fields."""
+
+    model: str
+    enable_dp_attention: bool = False
+
+
+def test_a_drive_side_config_states_its_arguments_count(server, monkeypatch):
     """`compass run --check` and law reuse build the server's config from
     ATOM's arguments, with no API server to export the count: the config
     states it, and the host-law check reads it there."""
-    import json as _json
+    import atom.config
+    from atom.compass.bench import measure
 
-    side = "decode"
-    config = side_config(tmp_path, monkeypatch, side)  # the host CPU, the hash
-    transfer = _json.dumps({"kv_role": ROLE[side], "kv_connector": "mooncake"})
-    args = [
-        *f"{COMMON} {LAYOUT} {SIDE[side]}".split(),
-        "--kv-transfer-config",
-        transfer,
-    ]
-    four = served(
-        tmp_path, monkeypatch, "gfx950", V4_PRO, *args, "--api-server-count", "4"
-    )
-    assert (
-        getattr(config, API_SERVERS_ATTR) == 1 and getattr(four, API_SERVERS_ATTR) == 4
-    )
-    one = law(EP8.format(side))["host"]
+    monkeypatch.setattr(atom.config, "Config", _Config)
+    config, one = server
+    built = measure.atom_config(["--model", config.model], server=True)
+    assert getattr(built, API_SERVERS_ATTR) == 1
+    args = ["--model", config.model, "--api-server-count", "4"]
+    four = measure.atom_config(args, server=True)
+    assert getattr(four, API_SERVERS_ATTR) == 4
     with pytest.raises(ValueError, match=API_SERVER_COUNT):
         compass_run.refuse_unfitted_host(one, four, platform())
     compass_run.refuse_unfitted_host(_at(one, 4), four, platform())
