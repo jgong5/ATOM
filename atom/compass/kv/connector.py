@@ -7,17 +7,21 @@ prompt's KV into decode's blocks, and both learn when the write is done. Only
 the scheduler half takes part, on the engine's step loop and the LP clock of
 the `LPRuntime` installed in the engine's process:
 
-- Decode, in `update_state_after_alloc`, queues the write request, and
-  sends it on the ``kv_write_req`` channel (arrival ``a``) once the device
-  has run the forward its engine dispatches next, the admission step's or,
-  above DP width one, the group's dummy that follows an admission step with
-  nothing to run (`device_done`); with no forward to follow, at its KV
-  poll, once the last forward's device work is done. Mooncake's
-  write-request thread synchronizes the device before it posts what was
-  queued (`_post_queued_write_requests`), and the engine has launched the
-  admission step's forward by then, so under deferred output the request
-  leaves as the step after the admission step returns. Decode is ready at
-  ``c + notify``, where the notify latency is that channel's lookahead.
+- Decode, in `update_state_after_alloc`, sends the write request on the
+  ``kv_write_req`` channel (arrival ``a``) behind its fence, ATOM #4064's
+  stream event (``ATOM_PD_WRITE_EVENT_FENCE``, on by default): Mooncake's
+  `start_load_kv` records it before the admission step's forward is
+  launched, so it completes with the forwards already launched, whose device
+  work ends at the last returned forward's ``device_end``, and the
+  write-request thread posts once a poll every ``WRITE_FENCE_POLL_S`` finds
+  it complete: at once when the device is done, else at the first poll from
+  the call on past that end (`_fence`). With the fence off, the old
+  synchronize: the request is queued and sent once the device has run the
+  forward its engine dispatches next, the admission step's or, above DP
+  width one, the group's dummy that follows an admission step with nothing
+  to run (`device_done`); with no forward to follow, at its KV poll, once
+  the last forward's device work is done. Decode is ready at ``c +
+  notify``, where the notify latency is that channel's lookahead.
 - Prefill records a finished request's data-ready time ``r`` in
   `request_finished`, takes the write requests inline in `process_completions`
   and is done at ``c``. A write request for a request that has not
@@ -104,6 +108,11 @@ TRANSFER_KEY = "compass_transfer"
 #: The zmq address the write requests travel over.
 WRITE_REQ_KEY = "compass_kv_write_req"
 
+#: Mooncake's write-request thread's fence poll (ATOM #4064,
+#: ``mooncake_connector.WRITE_FENCE_POLL_S``), restated: this package imports
+#: no device runtime, which that module does.
+WRITE_FENCE_POLL_S = 0.0002
+
 
 def engine_id(lp: str) -> str:
     """The engine id a producer that is engine LP `lp` gives: one label, with
@@ -128,6 +137,13 @@ def forward_returned(reply) -> None:
     end = getattr(reply, "device_end", None)
     for consumer in list(_CONSUMERS):
         consumer.device_done(end)
+
+
+def _fence_on() -> bool:
+    """ATOM #4064's write-request fence (``ATOM_PD_WRITE_EVENT_FENCE``)."""
+    from atom.utils import envs
+
+    return bool(envs.ATOM_PD_WRITE_EVENT_FENCE)
 
 
 class UnboundSeam(RuntimeError):
@@ -192,6 +208,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _extra: ClassVar[dict] = {}
     _fabric_mode = None
     _awaiting: ClassVar[dict] = {}
+    # ATOM #4064's fence (`_fence`), off.
+    _fenced = False
 
     def __init__(self, config) -> None:
         import zmq
@@ -293,6 +311,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         # The write request's latency, and the write-done notice's.
         self._latency_s = table.lookahead(pairs[0])
         if not self.is_producer:
+            self._fenced = _fence_on()
             _CONSUMERS.add(self)
         self._fabric_setup()
 
@@ -481,8 +500,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         )
 
     def update_state_after_alloc(self, seq) -> None:
-        """Decode: queue the write request for the device and clear the flag,
-        as Mooncake does; it leaves at `device_done` or at the KV poll.
+        """Decode: send the write request behind its fence (`_fence`), or with
+        the fence off queue it for the device, and clear the flag, as Mooncake
+        does.
 
         The engine parks the request right after this call, so every write
         request has a parked request waiting for it.
@@ -513,13 +533,25 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             computed = seq.num_cached_tokens // self._hash_block_size
         blocks = len(seq.block_table) - computed
         self._queued.append((seq.id, params, blocks))
+        if self._fenced:
+            self._post(self._fence())
+
+    def _fence(self) -> float:
+        """When Mooncake's write-request thread posts a request queued now
+        behind ATOM #4064's fence: now if the forwards launched so far are
+        done on the device, else at the first poll past their end, polling
+        every ``WRITE_FENCE_POLL_S`` from now."""
+        now, end = self._rt.now, self._device_end
+        if end <= now:
+            return now
+        return now + math.ceil((end - now) / WRITE_FENCE_POLL_S) * WRITE_FENCE_POLL_S
 
     def device_done(self, end: float | None) -> None:
         """Decode: the forward the engine dispatched last returned, its device
-        work ending at `end`, or with None at its return: every write request
-        queued before it leaves then, no earlier than now. Mooncake's
-        write-request thread synchronizes the device, and with it this
-        forward, which the engine launched first, before it posts them."""
+        work ending at `end`, or with None at its return. Without the fence,
+        every write request queued before it leaves then, no earlier than now:
+        the old synchronize waits for the device, and with it this forward,
+        which the engine launched first, before it posts them."""
         now = self._rt.now
         self._device_end = max(self._device_end, now if end is None else end)
         self._post(self._device_end)

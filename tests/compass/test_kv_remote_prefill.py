@@ -132,6 +132,18 @@ def connector(rt, monkeypatch, model, *, kv_role, address="inproc://unused", **c
 @pytest.fixture
 def pd(geometry, monkeypatch):
     """A prefill and a decode engine whose connectors share one write-request pair."""
+    return _pd(geometry, monkeypatch)
+
+
+@pytest.fixture
+def pd_sync(geometry, monkeypatch):
+    """`pd` with ATOM #4064's fence off (``ATOM_PD_WRITE_EVENT_FENCE=0``): decode
+    synchronizes the device before it posts its write requests."""
+    monkeypatch.setenv("ATOM_PD_WRITE_EVENT_FENCE", "0")
+    return _pd(geometry, monkeypatch)
+
+
+def _pd(geometry, monkeypatch):
     model = model_for(geometry, PEAKS[0])
     address = f"inproc://kv-write-req-{next(_PAIRS)}"
     rt_p, rt_d = runtime("engine-P"), runtime("engine-D")
@@ -257,12 +269,14 @@ def returned(pd, t, device_end):
 
 
 def test_a_write_request_leaves_once_the_forward_after_its_admission_ends_on_the_device(
-    pd, seq_factory
+    pd_sync, seq_factory
 ):
-    """Mooncake's write-request thread synchronizes the device before it posts:
+    """With ATOM #4064's fence off, Mooncake's write-request thread
+    synchronizes the device before it posts:
     the request queued by the admission step leaves when the device work of
     the forward the engine dispatched next is done, not at the admission, and
     decode is ready a write and a notice after that."""
+    pd = pd_sync
     (x,) = prefilled(pd, 1, R)
     (y,) = queued(pd, [x], seq_factory, SEND)
     assert y.status is SequenceStatus.WAITING_FOR_REMOTE_KVS
@@ -285,11 +299,12 @@ def test_a_write_request_leaves_once_the_forward_after_its_admission_ends_on_the
 
 
 def test_a_device_already_done_posts_at_the_return_and_a_later_forward_posts_nothing(
-    pd, seq_factory
+    pd_sync, seq_factory
 ):
     """A forward whose device work ended before its return, or one with no
     device end (no host recurrence), posts at the return: a send is never
     stamped before the clock. Each request is posted once."""
+    pd = pd_sync
     xs = prefilled(pd, 2, R)
     queued(pd, xs[:1], seq_factory, SEND)
     returned(pd, SEND + TICK, SEND)
@@ -303,10 +318,11 @@ def test_a_device_already_done_posts_at_the_return_and_a_later_forward_posts_not
 
 
 def test_an_admission_step_with_no_forward_posts_at_its_poll_once_the_device_is_done(
-    pd, seq_factory
+    pd_sync, seq_factory
 ):
     """At DP width one an admission step that runs no forward is followed by
     none: its KV poll posts, once the last forward's device work is done."""
+    pd = pd_sync
     xs = prefilled(pd, 2, R)
     returned(pd, SEND - TICK, SEND + 2 * TICK)  # a forward still on the device
     queued(pd, xs[:1], seq_factory, SEND)
@@ -318,11 +334,12 @@ def test_an_admission_step_with_no_forward_posts_at_its_poll_once_the_device_is_
 
 
 def test_a_dp_rank_waits_for_the_group_dummy_after_an_admission_step_with_no_forward(
-    pd, geometry, monkeypatch, seq_factory
+    pd_sync, geometry, monkeypatch, seq_factory
 ):
     """Above DP width one the rank's KV poll comes before the group's dummy
     forward, which the device runs before the sync returns: the poll posts
     nothing, the dummy's device end posts it."""
+    pd = pd_sync
     half = connector(
         pd.rt_d,
         monkeypatch,
