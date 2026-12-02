@@ -990,10 +990,19 @@ class HttpChannel:
     """
 
     def __init__(self, app, stamp) -> None:
-        from atom.compass.run import http_intake, http_intake_hull, http_stream, relay
+        from atom.compass.run import (
+            http_intake,
+            http_intake_bytes,
+            http_intake_hull,
+            http_stream,
+            relay,
+            relay_bytes,
+        )
 
         self.app, self.stamp = app, stamp
         self.intake, self.hull = http_intake(), http_intake_hull()
+        # The terms' bytes parts (`atom.compass.run.per_bytes`).
+        self.intake_b, self.relay_b = http_intake_bytes(), relay_bytes()
         # Whether bodies (and jitters) order the turns (`INTAKE_ORDER_ENV`).
         self.by_body = intake_order() == "body"
         self.relay, self.per_event = relay(), http_stream()
@@ -1010,7 +1019,7 @@ class HttpChannel:
             relay_out = _relay(rt.table.channels_from(rt.me))
             send = _stamping_events(send, rt, self.per_event)
         if relay_out is not None:
-            send = _stamping(send, rt, relay_out, self.relay, taken)
+            send = _stamping(send, rt, relay_out, self.relay, taken, self.relay_b)
         if relay_in is not None:
             body, receive = await _read_body(receive)
             got = relay_stamp(body)
@@ -1060,12 +1069,12 @@ class HttpChannel:
                         # The relay serves it on this loop, behind those ahead.
                         charge(service)
                     if self.intake is not None and cancelled is None:
-                        fixed, per_byte, idle = self.intake
+                        fixed, _, idle = self.intake
                         if arrival >= self.intake_end:
                             fixed = idle
                         lo, hi = self.hull or (0, math.inf)
                         if lo <= nbytes <= hi:
-                            charge(fixed + per_byte * nbytes)
+                            charge(fixed + self.intake_b(nbytes))
                         else:
                             rt.refusals.append(
                                 f"http:intake of a {nbytes}-byte body, outside the "
@@ -1121,11 +1130,17 @@ class HttpChannel:
         elif cancel_seq(reading.result()[0].get("body", b"")) is not None:
             ready.set_result(math.inf)
         else:
-            fixed, per_byte, _ = self.intake or (0.0, 0.0, 0.0)
+            fixed, _, _ = self.intake or (0.0, 0.0, 0.0)
+            bytes_s = self.intake_b or _no_bytes
             if not self.by_body:  # COMPASS_HTTP_INTAKE_ORDER=send: as sent
-                fixed = per_byte = 0.0
+                fixed, bytes_s = 0.0, _no_bytes
             nbytes = sum(len(m.get("body", b"")) for m in reading.result())
-            ready.set_result(arrival + service + fixed + per_byte * (nbytes + jitter))
+            ready.set_result(arrival + service + fixed + bytes_s(nbytes + jitter))
+
+
+def _no_bytes(n) -> float:
+    """The bytes part of no intake term: 0.0 s."""
+    return 0.0
 
 
 def _intake_jitter(scope) -> float:
@@ -1230,7 +1245,7 @@ def _stamping_events(send, rt, per_event=None):
     return stamping
 
 
-def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
+def _stamping(send, rt, ch: str, relay=None, taken=(0,), relay_b=None):
     """`send`, holding a JSON response back until its body is whole, to stamp it
     for `ch`, arriving at the channel's lookahead; with `relay`,
     `atom.compass.run.relay`'s ``(fixed_s, per_byte_s, router_s)``, carrying
@@ -1258,7 +1273,9 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
         raw, service = b"".join(chunks), None
         if relay is not None:
             fixed_s, per_byte_s, router_s = relay
-            extra = fixed_s + (taken[0] + len(raw)) * per_byte_s - router_s
+            n = taken[0] + len(raw)
+            # The term's bytes part (`relay_b`, `atom.compass.run.relay_bytes`).
+            extra = fixed_s + (relay_b(n) if relay_b else n * per_byte_s) - router_s
             service = extra if extra > 0 else None
         body = with_relay_stamp(raw, lambda: rt.stamp_send(ch), service)
         headers = [(k, v) for k, v in start["headers"] if k != b"content-length"]
