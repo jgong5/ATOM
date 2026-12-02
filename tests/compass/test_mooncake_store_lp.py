@@ -178,11 +178,35 @@ def test_no_round_below_the_mark_nor_one_that_would_evict_nothing():
     assert m.next_tick(11.01) == math.inf and m.used == 4
 
 
-def test_a_put_the_capacity_left_cannot_hold_is_refused():
+def test_a_put_the_capacity_left_cannot_hold_fails_its_keys_past_the_room():
+    """Mooncake's PutStart allocates key by key: a put keeps the objects that
+    fit, fails the rest (NO_AVAILABLE_HANDLE), and asks the eviction thread for
+    a round even below the mark (need_mem_eviction_)."""
     m = Master(_entry(capacity_bytes=3))
     _publish(m, 0, 1.0)
-    with pytest.raises(MooncakeStoreRefusal, match="put of 2 objects.*fails it at"):
-        m.put(*_keys(1), "engine-P0", 2.0)
+    keys, groups = _keys(1)
+    failed = []
+    assert m.put(keys, groups, "engine-P0", 2.0, failed) == keys[:1]
+    assert failed == keys[1:] and m.used == 3 and m.need_eviction
+    m.publish(keys[:1], 2.0)
+    # Below the mark (3 of 3 bytes is 1.0 > 0.90 here, so lower the mark's
+    # reach with a bigger Store): the request alone runs a round.
+    m = Master(_entry(capacity_bytes=100))
+    _publish(m, 0, 1.0)
+    assert m.next_tick(1.0) == math.inf  # 2 of 100 bytes
+    m.need_eviction = True
+    # Chunk 0's lease runs to its publication: the round waits for none.
+    t = m.next_tick(1.0)
+    assert t == 1.0  # the first 10 ms boundary at or after `now`
+    r = m.evict(t)
+    assert r.objects == 2 and not m.need_eviction  # ceil(2 x 0.05) = 1: a group
+    # A round that evicts nothing while objects are filed keeps the request.
+    _publish(m, 1, 2.0)
+    m.exists(_keys(1)[0], 2.0)  # leased to 12.0
+    m.need_eviction = True
+    r = m.evict(2.01)
+    assert r.objects == 0 and m.need_eviction
+    assert m.next_tick(2.01) == pytest.approx(12.0)
 
 
 # --- the loop -------------------------------------------------------------------
@@ -306,12 +330,63 @@ def test_a_put_publishes_at_its_lane_s_end_and_a_hit_names_who_saved_it():
     assert [p[0] for _, _, p in got] == ["early", "late", "own"]
     assert [p[3] for _, _, p in got] == [{}, *[dict.fromkeys(keys, "engine-P1")] * 2]
     assert lp.counts == {
+        **dict.fromkeys(store.COUNTS, 0),
         "lookups": 3,
         "hit_keys": 4,
         "foreign_hit_keys": 2,
-        "renewals": 0,
-        "evicted": 0,
     }
+
+
+def test_a_writer_is_told_a_hop_after_its_put_of_the_keys_it_could_not_take():
+    """A put the Store cannot wholly hold: the objects that fit are taken at
+    the lane's start; the writer is told of the rest on transfer#dp<r> back, a
+    hop after the start. A put that went through, or a caller that names no
+    call, is told nothing. The failure asks for an eviction round, which waits
+    while every filed object is leased."""
+    lp, rt = _loop(_entry(capacity_bytes=3))
+    first, firsts = _keys(0)
+    second, seconds = _keys(1)
+    third, thirds = _keys(2)
+    got = _serve(
+        lp,
+        rt,
+        [
+            (1.0, XFER, ("put", first, firsts, 1.0, 1.5, 7)),
+            # Leased to about 11.75 s: the round the failure asks for waits.
+            (1.75, LOOK, ("query", "q", first)),
+            (2.0, XFER, ("put", second, seconds, 2.25, 3.0, 8)),
+            (2.5, XFER, ("put", third, thirds, 2.5, 3.0)),
+        ],
+        until=2.9,
+    )
+    told = reply_channel(XFER)
+    assert [g for g in got if g[0] == told] == [
+        (told, 2.25 + HOP, (8, "put", second[1:]))
+    ]
+    assert lp.master.objects.keys() == {*first, second[0]}
+    assert lp.counts["put_failures"] == 1 + 2  # the last put names no call
+    assert lp.counts["evicted"] == 0 and lp.master.need_eviction
+
+
+def test_a_get_leases_what_it_finds_and_the_reader_is_told_what_it_did_not():
+    """A load's get at its arrival leases each object it finds to then plus the
+    TTL, as Mooncake's GetReplicaList grants a read lease, and its reader is
+    told, a hop later, of the keys the Store no longer holds."""
+    lp, rt = _loop()
+    held, gone = _keys(0), _keys(1)
+    lp.master.publish(lp.master.put(*held, "engine-P1", 0.5), 0.5)
+    got = _serve(
+        lp,
+        rt,
+        [
+            (3.0, XFER, ("get", held[0], 4)),
+            (3.0, XFER, ("get", held[0] + gone[0], 5)),
+        ],
+        until=4.0,
+    )
+    assert got == [(reply_channel(XFER), 3.0 + HOP, (5, "get", gone[0]))]
+    assert lp.master.groups[_group(0)].deadline == 3.0 + TTL
+    assert (lp.counts["gets"], lp.counts["get_misses"]) == (2, 2)
 
 
 def test_a_put_of_a_key_in_flight_takes_no_bytes_grants_no_lease_publishes_nothing():
@@ -572,7 +647,7 @@ def test_a_pipelined_prefill_with_a_store_entry_is_refused(tmp_path):
         compass_run.channel_table(run)
 
 
-def test_deploy_sh_s_run_file_for_the_recipe_s_3p4d_has_17_lps_and_18_store_channels(
+def test_deploy_sh_s_run_file_for_the_recipe_s_3p4d_has_17_lps_and_24_store_channels(
     tmp_path, planted  # noqa: F811
 ):
     """Three prefill instances at DP2 and four decode at DP4 behind a DP-aware
@@ -605,7 +680,7 @@ def test_deploy_sh_s_run_file_for_the_recipe_s_3p4d_has_17_lps_and_18_store_chan
     print(f"{len(rows)} Store channels:")
     for c in rows:
         print(f"  {c.name}  lookahead {c.lookahead_s} s, {c.receive}")
-    assert len(lps) == 17 and len(rows) == 18
+    assert len(lps) == 17 and len(rows) == 24
     assert {c.lookahead_s for c in rows} == {HOP}
     assert {c.source.name for c in table.channels_into(ms)} == {
         f"engine-P{k}" for k in range(3)
@@ -615,7 +690,10 @@ def test_deploy_sh_s_run_file_for_the_recipe_s_3p4d_has_17_lps_and_18_store_chan
         "engine-P2->mooncake_store:lookup#dp1",
         "mooncake_store->engine-P2:lookup#dp1",
         "engine-P2->mooncake_store:transfer#dp1",
+        "mooncake_store->engine-P2:transfer#dp1",
     } <= set(members)
+    # A writer's notices of a failed put or get are read where a copy lands.
+    assert table.quiet("mooncake_store->engine-P2:transfer#dp1")
     assert "mooncake_store" in compass_run._hand_ins(run)
 
 
@@ -714,11 +792,10 @@ def test_the_launched_lp_answers_an_engine_on_the_run_s_clock(tmp_path, monkeypa
     assert handed == {
         "refusals": [],
         "store": {
+            **dict.fromkeys(store.COUNTS, 0),
             "lookups": 2,
             "hit_keys": 2,
-            "foreign_hit_keys": 0,
             "renewals": 1,
-            "evicted": 0,
         },
     }
 
@@ -773,8 +850,9 @@ def test_a_cleared_store_holds_nothing_at_its_new_size_and_drops_pending_puts():
     got = _serve(lp, rt, [(3.0, LOOK, ("query", "after", keys + late))], until=10.0)
     assert [p[3] for _, _, p in got] == [{}]  # nor did the pending put publish
     lp.master.put(*_keys(2), "engine-P0", 10.0)  # two one-byte objects fit
-    with pytest.raises(MooncakeStoreRefusal, match="of the Store's 2 B in use"):
-        lp.master.put(*_keys(3), "engine-P0", 10.0)
+    failed = []
+    assert lp.master.put(*_keys(3), "engine-P0", 10.0, failed) == []
+    assert failed == _keys(3)[0]
 
 
 @pytest.mark.parametrize("clear", [False, True])

@@ -14,12 +14,21 @@ entry's ``chunk_bytes``.
   publication.
 - A put takes its new objects' bytes at its start and publishes them at its
   end. A put of a key an earlier put holds in flight takes no bytes and grants
-  no lease, and the object stays the earlier put's. A put the capacity left
-  cannot hold is refused.
+  no lease, and the object stays the earlier put's. A new object the capacity
+  left cannot hold fails, as Mooncake's ``PutStart`` fails each key it cannot
+  allocate with ``NO_AVAILABLE_HANDLE`` (keys in order, so a put keeps the
+  objects before the first that does not fit); the put's writer is told
+  (below), and the failure asks the eviction thread for a round
+  (``need_mem_eviction_``).
+- A get (a load's read) at its start finds each key the Store has published
+  and leases its group as a query does: Mooncake's ``GetReplicaList`` grants
+  the object a read lease. A key it does not find fails the get.
 - Eviction runs while used bytes over capacity exceed
-  ``--eviction_high_watermark_ratio``: a round evicts ``ceil(filed x
-  max(eviction_ratio, used_ratio - mark + eviction_ratio))`` objects, `filed`
-  the published objects when it starts. It walks the groups by the deadline
+  ``--eviction_high_watermark_ratio``, or after a put failed for want of
+  room: a round evicts ``ceil(filed x max(eviction_ratio, used_ratio - mark +
+  eviction_ratio))`` objects, `filed` the published objects when it starts;
+  it takes back the failed put's request, which stays while a round evicts
+  nothing and objects are filed, as Mooncake's ``BatchEvict`` does. It walks the groups by the deadline
   each was filed at when a member was last published, in 100 ms buckets and in
   filing order within one, up to the bucket holding now. A group a lookup
   extended since is filed again at its deadline when the walk reaches it, one
@@ -41,20 +50,28 @@ socket carries; each payload is pickled:
   channel's queued queries. Its reply, ``(request id, start, lease deadline,
   {present key: publishing engine LP})``, leaves at its job's end, its start
   when it reached the master;
-- on ``transfer#dp<r>``: ``("put", keys, groups, start, end)``, a save's keys,
-  each one's group and the save lane's start and end. Its bytes are taken at
-  the start and its objects published at the end, neither before its
-  arrival; it gets no reply.
+- on ``transfer#dp<r>``, a writer rank's own calls (its worker's client, not
+  the scheduler's lookup client): ``("put", keys, groups, start, end, job)``,
+  a save's keys, each one's group and the save lane's start and end, its
+  bytes taken at the start and its objects published at the end, neither
+  before its arrival; and ``("get", keys, job)``, a load's read at its
+  arrival. Neither queues on the handler threads. A call that went through
+  gets no reply; one that did not is told on ``transfer#dp<r>`` back, a hop
+  after its start: ``(job, kind, keys)``, the keys a put could not take or a
+  get did not find (`MooncakeStoreLP._tell`). That channel is quiet: the
+  writer reads it when its copy lands.
 
 The LP hands in its lookups, the keys they found present, those another
-engine LP published, its renewals and the objects it evicted (`COUNTS`).
+engine LP published, its renewals, the objects it evicted, its gets, the keys
+gets did not find, and the objects puts could not take (`COUNTS`).
 
 With ``clear_between_client_runs`` the Store is emptied at the end of each
 client run, and mounted again at ``capacity_by_client_run``'s next size
 (`MooncakeStoreLP.clear`), as a record's launcher empties it between segments.
 
-What it does not model: contention at the owners, a get's own master call,
-failures, soft pins, tenants, the owners' allocator and its fragmentation, and
+What it does not model: contention at the owners, the master's handler
+threads for a writer's put or get (each takes no time), failures other than
+a full Store or an evicted object, soft pins, tenants, the owners' allocator and its fragmentation, and
 the eviction thread's phase. The master flags it reads are
 ``--default_kv_lease_ttl``, ``--eviction_high_watermark_ratio``,
 ``--eviction_ratio`` and ``--rpc_thread_num``. It accepts `ACCEPTED`: the
@@ -124,7 +141,16 @@ ACCEPTED = (
     "--memory_allocator",
 )
 #: What the LP hands in, each counted from its start.
-COUNTS = ("lookups", "hit_keys", "foreign_hit_keys", "renewals", "evicted")
+COUNTS = (
+    "lookups",
+    "hit_keys",
+    "foreign_hit_keys",
+    "renewals",
+    "evicted",
+    "gets",
+    "get_misses",
+    "put_failures",
+)
 #: The file in the run's out_dir that names the endpoint the LP serves at.
 ENDPOINT_FILE = "mooncake_store_endpoint.txt"
 #: The eviction thread's wakes and the eviction index's buckets, a second.
@@ -132,7 +158,7 @@ TICKS_PER_S, BUCKETS_PER_S = 100, 10
 
 
 class MooncakeStoreRefusal(ValueError):
-    """A master flag, an entry or a put LP mooncake_store does not model."""
+    """A master flag, an entry or a call LP mooncake_store does not model."""
 
 
 class _Flags(argparse.ArgumentParser):
@@ -347,28 +373,40 @@ class Master:
         self._deadlines: list = []  # heap of (deadline, group id), lazily stale
         self._order = itertools.count()
         self._last_wake = -math.inf  # the wake of the latest round
+        # A put failed for want of room since the last round took it back
+        # (Mooncake's ``need_mem_eviction_``).
+        self.need_eviction = False
 
-    def put(self, keys: list[str], groups: list[str], publisher: str, now: float):
+    def put(
+        self,
+        keys: list[str],
+        groups: list[str],
+        publisher: str,
+        now: float,
+        failed: list | None = None,
+    ):
         """A put's start at `now`: take the bytes of the keys the Store does not
-        hold, a read of those it has published; return the keys it took."""
-        new = []
+        hold while they fit, a read of those it has published; return the keys
+        it took. Each new key the capacity left cannot hold is not taken, and
+        appended to `failed`: Mooncake's ``PutStart`` allocates key by key and
+        fails one it cannot place with ``NO_AVAILABLE_HANDLE``, and asks the
+        eviction thread for a round (`need_eviction`)."""
+        taken = []
         for key, gid in zip(keys, groups, strict=True):
-            if (obj := self.objects.get(key)) is None:
-                new.append((key, gid))
-            elif obj.published:
-                self._lease(obj.group, now + self.ttl)
-        need = len(new) * self.chunk_bytes
-        if self.used + need > self.capacity:
-            raise MooncakeStoreRefusal(
-                f"a put of {len(new)} objects ({need} B) at {now:.6f} s, with "
-                f"{self.used} of the Store's {self.capacity} B in use: Mooncake "
-                "fails it at once, which ATOM answers with its failed-save path"
-            )
-        for key, gid in new:
+            if (obj := self.objects.get(key)) is not None:
+                if obj.published:
+                    self._lease(obj.group, now + self.ttl)
+                continue
+            if self.used + self.chunk_bytes > self.capacity:
+                self.need_eviction = True
+                if failed is not None:
+                    failed.append(key)
+                continue
             self.objects[key] = _Object(gid, publisher)
             self.groups.setdefault(gid, _Group()).pending += 1
-        self.used += need
-        return [key for key, _ in new]
+            self.used += self.chunk_bytes
+            taken.append(key)
+        return taken
 
     def publish(self, keys: list[str], now: float) -> None:
         """A put's end at `now`: its objects become visible, and each group is
@@ -397,8 +435,9 @@ class Master:
     def next_tick(self, now: float) -> float:
         """When the eviction thread next runs a round: the first 10 ms boundary
         at or after both `now` and the earliest lease deadline among filed
-        groups, while used bytes are above the mark; else never."""
-        if not self.used / self.capacity > self.mark:
+        groups, while used bytes are above the mark or a failed put asked for
+        one (`need_eviction`); else never."""
+        if not (self.used / self.capacity > self.mark or self.need_eviction):
             return math.inf
         heap = self._deadlines
         while heap and not self._live(*heap[0]):
@@ -408,7 +447,10 @@ class Master:
         return max(_wake(max(now, heap[0][0])), self._last_wake + 1) / TICKS_PER_S
 
     def evict(self, now: float) -> Round:
-        """One eviction round at `now`."""
+        """One eviction round at `now`. It takes back a failed put's request
+        for one, which stays if the round evicts nothing while objects are
+        filed (Mooncake's ``BatchEvict``)."""
+        pressure, self.need_eviction = self.need_eviction, False
         target = max(self.ratio, self.used / self.capacity - self.mark + self.ratio)
         goal = math.ceil(self.filed * min(target, 1.0))
         self._last_wake = _wake(now)
@@ -436,6 +478,8 @@ class Master:
                 gone.append(gid)
         for entry in kept:
             heapq.heappush(self._filing, entry)
+        if pressure and not evicted and self.filed:
+            self.need_eviction = True
         return Round(target, goal, evicted, gone, skipped)
 
     def _lease(self, gid: str, deadline: float) -> None:
@@ -489,14 +533,29 @@ class MooncakeStoreLP(StationLP):
         identity, payload = frames
         kind, *body = pickle.loads(payload)
         if kind == "put":
-            keys, groups, start, end = body
+            keys, groups, start, end, *job = body
             engine = ch.partition("->")[0]
 
             def take(now: float) -> None:
-                new = self.master.put(keys, groups, engine, now)
+                failed: list = []
+                new = self.master.put(keys, groups, engine, now, failed)
                 self._at_time(max(end, arrival), lambda t: self.master.publish(new, t))
+                if failed:
+                    self.counts["put_failures"] += len(failed)
+                    self._tell(identity, ch, now, job, "put", failed)
 
             self._at_time(max(start, arrival), take)
+        elif kind == "get":
+            keys, job = body
+
+            def read(now: float) -> None:
+                present = self.master.exists(keys, now)
+                self.counts["gets"] += 1
+                if missing := [k for k in keys if k not in present]:
+                    self.counts["get_misses"] += len(missing)
+                    self._tell(identity, ch, now, [job], "get", missing)
+
+            self._at_time(arrival, read)
         elif kind in ("query", "renew"):
             calls = self.calls.setdefault(ch, deque())
             call = (kind, identity, *body, arrival)
@@ -518,6 +577,26 @@ class MooncakeStoreLP(StationLP):
 
     def _at_time(self, t: float, action) -> None:
         heapq.heappush(self.events, (t, next(self._order), action))
+
+    def _tell(self, identity, ch: str, at: float, job: list, kind: str, keys) -> None:
+        """Tell the writer of the call `job` (one id, or none from a caller that
+        names none) on `ch`, decided at `at`, which of its `keys` failed: on
+        ``ch`` back, arriving a hop after `at`, when the writer looks for it
+        (`StoreShell._decided_by`). The loop runs a call at its time (its
+        daemon deadline), so `at` is the clock; a later clock is a notice the
+        writer may already have missed, named among the run's refusals."""
+        from atom.compass.kv.lmcache_server import reply_channel
+
+        if not job:
+            return
+        rt, back = self.rt, reply_channel(ch)
+        if rt.now > at:
+            rt.refusals.append(
+                f"{ENTRY}:a {kind} notice decided at {at!r} leaves at {rt.now!r}"
+            )
+        self._send(
+            back, [identity, pickle.dumps((job[0], kind, keys))], rt.stamp_send(back)
+        )
 
     def _ready(self, ch: str) -> float:
         """When the call at the head of `ch`'s queue reaches the master."""

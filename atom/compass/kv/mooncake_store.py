@@ -39,12 +39,27 @@ Each writer rank (``world`` of them, ATOM's replica world) keeps an ATOM
 load that `build_connector_meta` hands a rank waits on that rank's save or
 load lanes (`lmcache_offload.Lanes`), priced ``store_s`` or ``load_s`` over
 its chunks, and ATOM's ``_do_save_req`` or ``_do_load_req`` runs at its priced
-end. As a save is queued its put goes to LP ``mooncake_store`` on
-``transfer#dp<N>`` with the rank's keys, each chunk's group and the lane's
-start and end, and gets no reply. A load reads what the request's last lookup
-or renewal reply found, all or nothing; one whose lane starts past that
-reply's lease is refused by name (`PAST_LEASE`) and counted, and stops only a
-run whose ``on_refusal`` is ``abort``.
+end. A rank's own Store calls, its worker's client's, go to LP
+``mooncake_store`` on ``transfer#dp<N>`` as each copy is queued:
+
+- a save's put, with the rank's keys, each chunk's group and the lane's start
+  and end: the master takes each new object that fits at the start and
+  publishes it at the end;
+- a load's get, arriving at the lane's start, as the worker's
+  ``batch_get_into`` asks the master for each object's replicas, which leases
+  each object it finds (Mooncake's ``GetReplicaList``).
+
+The master tells the rank, a hop after the call's start on ``transfer#dp<N>``
+back, only of one that failed: the keys a put could not take (the Store full),
+or a get did not find (evicted since the reply the load read; a load whose
+lane starts past that reply's lease can find this). A copy lands no earlier
+than that hop (`_decided_by`; its priced end is later in practice), and then
+ATOM's worker meets the failure as it would: the stand-in client fails those
+keys' puts with ``NO_AVAILABLE_HANDLE`` and those keys' gets with
+``OBJECT_NOT_FOUND``, so the save takes ATOM's failed-save path (the save's
+retry, paced) and the load ATOM's failed load (the request prefills).
+Otherwise a load reads what the request's last lookup or renewal reply found,
+all or nothing.
 
 Under a run file whose ``fabric`` entry runs the Store owner model and whose
 topology lets it move a window (`atom.compass.kv.fabric`,
@@ -89,8 +104,10 @@ logger = logging.getLogger(__name__)
 ENTRY = "mooncake_store"
 #: What the shell counts: queries and renewals sent, rank 0's loads, those that
 #: read another instance's saves, its saves of one chunk or more, loads (of any
-#: rank) whose lane starts past their lease, and arrival-time offers, with the
-#: offers the owner stamped later than their message's arrival.
+#: rank) whose lane starts past their reply's lease, loads (of any rank) whose
+#: get the master said missed a key, saves (of any rank) a put of which the
+#: master could not take, and arrival-time offers, with the offers the owner
+#: stamped later than their message's arrival.
 COUNTS = (
     "lookups",
     "renewals",
@@ -98,11 +115,11 @@ COUNTS = (
     "foreign_loads",
     "saves",
     "past_lease_loads",
+    "missed_loads",
+    "failed_saves",
     "offers",
     "offers_late",
 )
-#: The refusal a load whose lane starts past its lease hands in.
-PAST_LEASE = "mooncake_store:a load starts past its lease"
 #: Wall seconds a shell waits for LP mooncake_store to name its endpoint, and
 #: how often it looks.
 ENDPOINT_WAIT_S, ENDPOINT_LOOK_S = 300.0, 0.05
@@ -146,21 +163,23 @@ class SimulatedStoreWorker(SimulatedKVConnector):
 class StandInClient:
     """Each pool's Store client, the lookups' and every rank's: it answers as
     the master's reply the shell is taking said (`answer`, key -> the engine
-    LP that published it). A put stores, a get reads all of what the answer
-    holds, and the taint key is never present."""
+    LP that published it). A put stores but the keys the master could not take
+    (`full`), a get reads all of what the answer holds, and the taint key is
+    never present."""
 
     def __init__(self, master: str, chunk_bytes: int) -> None:
         from atom.kv_transfer.offload.mooncake_store import client
 
         self.master_server_addr, self.chunk_bytes = master, chunk_bytes
-        self.missing = client.OBJECT_NOT_FOUND
+        self.missing, self.no_room = client.OBJECT_NOT_FOUND, client.NO_AVAILABLE_HANDLE
         self.answer: dict[str, str] = {}
+        self.full: frozenset = frozenset()
 
     def exists(self, keys):
         return [int(k in self.answer) for k in keys]
 
     def put(self, keys, ptrs, sizes, group_ids=None):
-        return [0] * len(keys)
+        return [self.no_room if k in self.full else 0 for k in keys]
 
     def get(self, keys, ptrs, sizes):
         return [self.chunk_bytes if k in self.answer else self.missing for k in keys]
@@ -356,15 +375,17 @@ class StoreShell:
         entry = run[ENTRY]
         flags = store.check_entry(entry)
         self._ttl, self._hop = flags.default_kv_lease_ttl, store.store_rpc_s(entry)
-        self._abort = run.get("on_refusal", "mark") == "abort"
         self._endpoint = Path(run["out_dir"]) / store.ENDPOINT_FILE
         me, dp = rt.me.name, config.parallel_config.data_parallel_rank
         self._me = me
         self._look = f"{me}->{ENTRY}:lookup#dp{dp}"
         self._xfer = f"{me}->{ENTRY}:transfer#dp{dp}"
         self._back = reply_channel(self._look)
+        self._told_back = reply_channel(self._xfer)
         sent = {c.name for c in rt.table.channels_from(rt.me)}
-        if missing := sorted({self._look, self._xfer} - sent):
+        sent |= {c.name for c in rt.table.channels_into(rt.me)}
+        wanted = {self._look, self._xfer, self._back, self._told_back}
+        if missing := sorted(wanted - sent):
             raise ValueError(
                 f"{me} offloads KV to a Mooncake Store and the run's channel table "
                 f"has no {', '.join(missing)}: LP mooncake_store serves the "
@@ -408,6 +429,13 @@ class StoreShell:
         self._read: dict = {}  # reply seq -> (arrival, payload), untaken
         self._calls: dict = {}  # call id -> (kind, fn, args, future, keys)
         self._ids = itertools.count()
+        # A rank's own puts and gets: their ids, the master's notices of those
+        # that failed (job -> (kind, keys)), read and not yet taken, and the
+        # copies due whose notice could still be on its way (`_decided_by`).
+        self._jobs = itertools.count()
+        self._told: dict = {}
+        self._told_read: dict = {}  # notice seq -> (arrival, payload)
+        self._waiting: list = []
         # Per lookup id, its last reply's lease deadline and present keys.
         self._leases: collections.OrderedDict = collections.OrderedDict()
         # #3767's owner-stamped send, when the runtime has it; else the
@@ -579,10 +607,14 @@ class StoreShell:
             self._socks[ch] = sock
         return self._socks[ch]
 
-    def _send(self, ch: str, payload) -> None:
+    def _send(self, ch: str, payload, at: float | None = None) -> float:
+        """Send `payload` on `ch`, arriving `at` or a hop from now; returns its
+        arrival."""
         rt = self._rt
-        header = pickle.dumps((ch, *rt.stamp_send(ch)))
+        arrival, seq = rt.stamp_send(ch, at)
+        header = pickle.dumps((ch, arrival, seq))
         self._socket(ch).send_multipart([header, pickle.dumps(payload)])
+        return arrival
 
     def _take(self) -> None:
         """On the step loop in a run: flush the queued offers, then take every
@@ -681,37 +713,52 @@ class StoreShell:
         return hbm // self.chunk, end // self.chunk
 
     def _queue(self, k: int, kind: str, req) -> None:
-        """Queue rank `k`'s copy of `req` on its lanes; send a save's put."""
+        """Queue rank `k`'s copy of `req` on its lanes, and send its put or get
+        (`_decided_by`)."""
         from atom.kv_transfer.offload.mooncake_store.keys import (
             chunk_group_ids,
             chunk_keys,
         )
 
         first, end = self._chunks(kind, req)
-        lease = None
+        hashes = req.chunk_hashes
+        keys = (
+            chunk_keys(self._namespace, k, self._world, hashes, first, end)
+            if end > first
+            else []
+        )
         if kind == "load":
             # The request's last reply, as the load's get reads it.
             deadline, present = self._leases.get(str(req.req_id), (-math.inf, {}))
             lease = {"deadline": deadline, "present": present}
             if self._getfab is not None:
-                hashes = req.chunk_hashes
-                keys = (
-                    chunk_keys(self._namespace, k, self._world, hashes, first, end)
-                    if end > first
-                    else []
-                )
                 started = self._lanes.queue_load(k, req, end - first, lease, keys)
                 self._post_gets(started)
-                return
-        start, stop = self._lanes.queue(k, kind, req, end - first, lease)
-        if lease is not None:
-            lease["start"] = start
-        if kind == "save" and end > first:
-            hashes = req.chunk_hashes
-            keys = chunk_keys(self._namespace, k, self._world, hashes, first, end)
+            else:
+                lease["start"], _ = self._lanes.queue(k, kind, req, end - first, lease)
+            if keys:
+                # The worker's get reaches the master as its lane starts it.
+                job, at = next(self._jobs), max(
+                    lease["start"], self._rt.now + self._hop
+                )
+                self._send(self._xfer, ("get", keys, job), at=at)
+                lease |= {"job": job, "decided_by": self._decided_by(at)}
+            return
+        sent: dict = {}
+        start, stop = self._lanes.queue(k, kind, req, end - first, sent)
+        if keys:
             groups = chunk_group_ids(self._namespace, hashes, first, end)
-            self._send(self._xfer, ("put", keys, groups, start, stop))
+            job = next(self._jobs)
+            arrival = self._send(self._xfer, ("put", keys, groups, start, stop, job))
+            sent |= {"job": job, "decided_by": self._decided_by(max(start, arrival))}
             self.counts["saves"] += k == 0
+
+    def _decided_by(self, at: float) -> float:
+        """When the master's notice of a put or get it runs at `at` would
+        arrive, if the call failed: a hop later. A copy lands no earlier, and
+        at its landing the notice, if any, has been read (`_take_told`): the
+        master runs a call at its time, so a notice is stamped no later."""
+        return at + self._hop
 
     def _run_due(self) -> None:
         """Run each copy whose priced end the clock has reached, as its rank's
@@ -721,15 +768,31 @@ class StoreShell:
         from atom.kv_transfer.offload.mooncake_store.keys import chunk_keys
 
         self._take_fabric()
-        for k, kind, req, lease in self._lanes.due():
+        self._take_told()
+        now, due, self._waiting = self._rt.read_clock(), self._waiting, []
+        for k, kind, req, sent in [*due, *self._lanes.due()]:
+            if sent and sent.get("decided_by", -math.inf) > now:
+                # Its notice could still come: it lands at the next look.
+                self._waiting.append((k, kind, req, sent))
+                continue
+            failed = self._told.pop(sent.get("job"), (None, ()))[1] if sent else ()
             rank = self._ranks[k]
             if kind == "save":
-                rank._guard(kind, rank._do_save_req, req)
+                self.counts["failed_saves"] += bool(failed)
+                self._client.full = frozenset(failed)
+                try:
+                    rank._guard(kind, rank._do_save_req, req)
+                finally:
+                    self._client.full = frozenset()
                 continue
-            present = lease["present"]
+            present = sent["present"]
+            if failed:
+                self.counts["missed_loads"] += 1
+                gone = frozenset(failed)
+                present = {key: p for key, p in present.items() if key not in gone}
             first, end = self._chunks(kind, req)
-            if lease["start"] > lease["deadline"]:
-                self._past_lease(req, k, lease["start"], lease["deadline"])
+            if sent["start"] > sent["deadline"]:
+                self.counts["past_lease_loads"] += 1
             if k == 0 and end > first:
                 keys = chunk_keys(
                     self._namespace, k, self._world, req.chunk_hashes, first, end
@@ -747,14 +810,52 @@ class StoreShell:
             # end, done or failed, once the job recorded it.
             progress_doorbell.ring()
 
+    def _take_told(self) -> None:
+        """On the step loop in a run: take the master's notices released so
+        far on ``transfer#dp<N>`` back, first waiting for any released one
+        still on the wire."""
+        import zmq
+
+        rt = self._rt
+        sock, back = self._socks.get(self._xfer), self._told_back
+        if sock is None or not rt.in_run or threading.current_thread() is not rt.owner:
+            return
+        while True:
+            while True:
+                try:
+                    header, payload = sock.recv_multipart(zmq.NOBLOCK)
+                except zmq.Again:
+                    break
+                ch, arrival, seq = pickle.loads(header)
+                rt.check_arrival(ch, arrival, seq)
+                self._told_read[seq] = (arrival, payload)
+            with rt.lock:
+                if not rt.unread[back]:
+                    break
+            sock.poll()
+        with rt.lock:
+            due = sorted(
+                (a, s)
+                for s, (a, _) in self._told_read.items()
+                if s in rt.released[back]
+            )
+            for _, seq in due:
+                rt.count_done_locked(back, seq)
+        for _, seq in due:
+            job, kind, keys = pickle.loads(self._told_read.pop(seq)[1])
+            self._told[job] = (kind, keys)
+
     def next_load_end(self) -> float:
         """The priced end of the next load a rank's lane holds, ``inf`` with
         none: when the next doorbell rings, unless an answer queues another
         (`atom.compass.kv.load_wait`). Under the Store owner model
         (`DeferredLanes`) a load LP fabric has not answered counts at its
         priced end, a lower bound the clock may have passed: its answer,
-        quiet, is read at a later look (`land_due`)."""
-        return self._lanes.next_end("load")
+        quiet, is read at a later look (`land_due`). A load due whose get's
+        notice could still come counts when it would have come
+        (`_decided_by`)."""
+        waiting = (s["decided_by"] for _, kind, _, s in self._waiting if kind == "load")
+        return min(self._lanes.next_end("load"), *waiting, math.inf)
 
     def land_due(self) -> None:
         """On the step loop: run the copies whose priced end the clock has
@@ -788,21 +889,6 @@ class StoreShell:
         for _, (job, w, w_cf) in self._getfab.take():
             self._post_gets(self._lanes.resolve(job, w - w_cf))
 
-    def _past_lease(self, req, k: int, start: float, deadline: float) -> None:
-        """Refuse, by name, a load whose lane starts after its lease ran out:
-        whether the master still held the objects is what its get would ask."""
-        from atom.compass.kv.mooncake_store_server import MooncakeStoreRefusal
-
-        self.counts["past_lease_loads"] += 1
-        why = (
-            f"{self._me}: rank {k}'s load of {req.req_id} starts at {start!r}, "
-            f"past its lease to {deadline!r}"
-        )
-        logger.warning("compass: %s: %s", PAST_LEASE, why)
-        self._rt.refusals.append(PAST_LEASE)
-        if self._abort:
-            raise MooncakeStoreRefusal(f"{PAST_LEASE}: {why}")
-
     # -- the connector contract ----------------------------------------------
 
     def build_connector_meta(self):
@@ -835,7 +921,9 @@ class StoreShell:
         self._flush()
         self._take_fabric()
         held = self._held is not None and not self._held.is_empty()
-        pending = bool(self._lanes) or held or bool(self._offered)
+        pending = (
+            bool(self._lanes) or held or bool(self._offered) or bool(self._waiting)
+        )
         return pending or self._inner.has_pending_work()
 
     def offload_statistics(self) -> dict:

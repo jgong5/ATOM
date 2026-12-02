@@ -5404,6 +5404,30 @@
    "mechanism_why": "the engine end of mooncake_store->engine:lookup#dpN, received inline by the step loop at its next poll of the lookup client or in a renewal's wait"
   },
   {
+   "id": "atom/compass/kv/mooncake_store.py::StoreShell._take_told::sock.poll()::poll#0",
+   "file": "atom/compass/kv/mooncake_store.py",
+   "symbol": "StoreShell._take_told",
+   "call": "sock.poll",
+   "expr": "sock.poll()",
+   "shape": "poll",
+   "peer": "process",
+   "why": "before taking the master's notices of a failed put or get the step loop waits until every one the authority released has physically arrived; LP mooncake_store sent each before the clock call that logged it",
+   "mechanism": "K5",
+   "mechanism_why": "the settle of an inline receive, as on a wrapped socket: it waits only for frames already released, so never past the LP's clock"
+  },
+  {
+   "id": "atom/compass/kv/mooncake_store.py::StoreShell._take_told::sock.recv_multipart(zmq.NOBLOCK)::socket_recv#0",
+   "file": "atom/compass/kv/mooncake_store.py",
+   "symbol": "StoreShell._take_told",
+   "call": "sock.recv_multipart",
+   "expr": "sock.recv_multipart(zmq.NOBLOCK)",
+   "shape": "socket_recv",
+   "peer": "process",
+   "why": "the Store shell reads every notice of a failed put or get already at its transfer DEALER without blocking, and holds each until released",
+   "mechanism": "K5",
+   "mechanism_why": "the engine end of mooncake_store->engine:transfer#dpN, a quiet channel received inline by the step loop where a copy is due to land (`StoreShell._run_due`)"
+  },
+  {
    "id": "atom/compass/kv/mooncake_store.py::_Reply.result::super().result(timeout)::event_wait#0",
    "file": "atom/compass/kv/mooncake_store.py",
    "symbol": "_Reply.result",

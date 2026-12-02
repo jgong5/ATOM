@@ -3623,18 +3623,30 @@ carrying the rank's keys, each chunk's group and the lane's priced start and end
 takes the bytes at the start and publishes the objects at the end, each no earlier than
 the put's arrival, as Mooncake counts used bytes from `PutStart` and makes an object visible at
 `PutEnd`; a save puts its windows tail first, so the prefix from chunk 0 is usable only
-when the last window lands (offload `README.md`, *Data path*). The put gets no reply. At
+when the last window lands (offload `README.md`, *Data path*). The master takes each new
+object that fits and fails the rest as `PutStart` does (`NO_AVAILABLE_HANDLE`, which asks
+the eviction thread for a round, `need_mem_eviction_`); a put that went through gets no
+reply, and one that did not is told, a hop after its start, on the rank's
+`transfer#dp<r>` back (a quiet channel). The save lands no earlier than that hop, and the
+stand-in client fails those keys' puts, so ATOM's failed-save path runs (the save's
+paced retry). At
 the end ATOM's `_do_save_req` runs over stand-ins for the slot pool, the GPU copy and the
 client (`OffloadShell._run_due`), so its windows, source-safe groups and terminal are
 ATOM's. #3505's rule for a copy's overlap with forwards applies to these lanes once
 ruled.
 
-**Loads.** On the rank's load lanes, `OFFLOAD_LOAD_WORKERS` wide, priced `load_s`. At the
-end ATOM's `_do_load_req` runs over stand-ins, all or nothing
+**Loads.** On the rank's load lanes, `OFFLOAD_LOAD_WORKERS` wide, priced `load_s`. As
+its lane starts it, the load's get reaches the master on the rank's `transfer#dp<r>`, as
+the worker's `batch_get_into` asks for each object's replicas: the master leases each
+object it finds (`GetReplicaList` grants a read lease) and tells the rank, a hop later,
+of any it did not (evicted since the reply the load read, which a load whose lane starts
+past that reply's lease can find). At the end, and no earlier than that hop, ATOM's
+`_do_load_req` runs over stand-ins, all or nothing
 (`MooncakeStoreOffloadConnector._do_load_req` fails a load on any key short of a chunk),
-its client answering each key as the request's last lookup or renewal reply did. A load
-whose lane starts after that reply's lease deadline is refused by name: whether the
-master still held the objects then is what the get would have asked it.
+its client answering each key as the request's last lookup or renewal reply did, less
+the keys the master said it lost: such a load fails and ATOM prefills the request, as on
+a real Store. A copy priced shorter than the hop waits for it at its landing
+(`StoreShell._waiting`).
 
 **Interception sites**, classed as D4 names them:
 
@@ -3709,10 +3721,7 @@ estimated here.
   (`master.cpp::LoadConfigFromCmdline`), a width Compass cannot know;
 - a deployment whose `mooncake_store.protocol`, `chunk_tokens`, pool sizes, copy and load
   workers, world or chunk bytes differ from the entry's: the laws are fitted there, the
-  requester pools and windows not modelled apart;
-- a put the capacity left cannot hold, which Mooncake fails at once
-  (`AllocateReplicas`: `NO_AVAILABLE_HANDLE`) and ATOM answers with its failed-save path;
-- a load whose lane starts after its lease (*Loads*).
+  requester pools and windows not modelled apart.
 
 ATOM refuses by itself DCP above 1, other layouts and a chunk off the block
 (`mooncake_store/config.py::check_engine_compatibility`).
@@ -3950,10 +3959,12 @@ validation's table.
   the master serves on `--rpc_thread_num` threads.
 - *A tick every 10 ms while above the mark*: the same evictions, and a hundred CA rounds
   per simulated second with nothing to evict.
-- *A put reply and ATOM's failed-save path*: one more channel for a full Store, refused
-  instead.
-- *A get request to the LP at each load*: a round trip per load to cover only a lane
-  queued past its lease.
+- *A put reply and ATOM's failed-save path*, and *a get request to the LP at each load*:
+  first refused (a full Store, a lane queued past its lease), then adopted (c512 stream
+  V): a refusal stops the model where a real Store goes on, a full Store at small
+  capacities and a load past its lease at c512 (4 of 7,604 loads). Each is one
+  message to the master and a notice back only on a failure, read where the copy lands,
+  not a round trip.
 - *One set of records for the step law and the offload laws*: the DEBUG lookup lines
   would sit in the step law's host terms, unmeasured.
 

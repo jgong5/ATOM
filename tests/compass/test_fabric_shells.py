@@ -76,7 +76,7 @@ def test_the_next_load_end_is_its_priced_end_until_its_answer_moves_it():
     assert ln.next_end("load") == math.inf
     # The Store shell asks its lanes, deferred or not.
     shell = StoreShell.__new__(StoreShell)
-    shell._lanes = ln
+    shell._lanes, shell._waiting = ln, []
     ln.queue_load(0, req(2), 3, {}, ["k"])
     assert shell.next_load_end() == pytest.approx(rt.now + 0.003 + 0.00035 * 3)
 

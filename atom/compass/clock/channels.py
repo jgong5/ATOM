@@ -601,9 +601,11 @@ def add_mooncake_store(
 
     Per engine and DP rank, ``lookup#dp<r>`` carries the step loop's queries
     and renewals to the master and each reply back, and ``transfer#dp<r>``
-    every writer rank's put, in rank order, which gets no reply. Each end takes
-    its frames inline. Each is one hop of `store_rpc_s`, which must be
-    positive: a query and its reply are a cycle.
+    every writer rank's put and get, in rank order, and back the master's
+    notice of one that failed (a put the Store could not hold, a get of an
+    evicted object), a quiet channel: the writer reads it when the copy lands.
+    Each end takes its frames inline. Each is one hop of `store_rpc_s`, which
+    must be positive: a query and its reply are a cycle.
 
     Each rank's ``request#dp<r>`` into each engine is offering: the engine's
     input thread offers an arrival's Store lookup (`offer_lookups`, which
@@ -626,9 +628,11 @@ def add_mooncake_store(
                 (eng, store, f"lookup#dp{r}"),
                 (store, eng, f"lookup#dp{r}"),
                 (eng, store, f"transfer#dp{r}"),
+                (store, eng, f"transfer#dp{r}"),
             ):
                 name = f"{src.name}->{dst.name}:{kind}"
                 table.declare(name, src, dst, store_rpc_s, "inline")
+            table.mark_quiet(f"{store.name}->{eng.name}:transfer#dp{r}")
         ends = tuple(f":request#dp{r}" for r in range(dp))
         into = table.channels_into(eng)
         table.mark_offering(*(c.name for c in into if c.name.endswith(ends)))
