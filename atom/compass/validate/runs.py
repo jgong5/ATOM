@@ -28,14 +28,20 @@ states a `format_version`, the graded client run is the one whose export is
 its steps are graded, and every run's client must have been given the same
 `traces` and `arguments`, as its export states them; which traces its finished
 requests came from moves with its schedule. A step holding only requests its
-export names as its warmup's (`warmup`) is its warmup, and not graded. It is
-refused, naming every reason, when steps of any other request precede its own:
-it is then not its server's first client run, and meets the prefix cache an
-earlier one left; when its export names no warmup, since its first steps may
-then be cold; when no step before its own first holds a request the export
-names as the warmup's, since its graded steps may then precede it; when any
-step from its own first on, its own or not, holds such a request, since its
-warmup has then not ended when it starts; when its export lacks traces or
+export names as its warmup's (`warmup`) is its warmup, and not graded; so is a
+step holding only requests of the earlier client runs against its servers its
+export names (`after`, each by its directory relative to its own, as
+`client.sh --after` writes it), whose exports name every request they sent
+that aiperf recorded. It is refused, naming every reason, when steps of any
+other request precede its own: they are then of a client run no export names,
+whose prefix cache it meets; when an earlier client run holds no export; when
+any step from its first on, its warmup's included, holds a request of an
+earlier client run, which had then not ended when it started; when its export
+names no warmup, since its first steps may then be cold; when no step before
+its own first holds a request the export names as the warmup's, since its
+graded steps may then precede it; when any step from its own first on, its own
+or not, holds such a request, since its warmup has then not ended when it
+starts; when its export lacks traces or
 arguments; when its export lists `unnamed` requests, naming each by its
 `x_request_id`, since no step can be matched to them; and when its run.json
 names `aiter_jit_builds`, the JIT compiles its server ran or began while
@@ -131,6 +137,8 @@ from atom.compass.run import (
 EXPORT = "artifacts/profile_export_aiperf.json"
 #: The export of the client run a `record` or `run` directory grades.
 CLIENT_RUN = "artifacts/client_run.json"
+#: The export's list of the earlier client runs against its servers.
+AFTER = "after"
 #: A deployment's sides, each its servers' directory in it.
 SIDES = ("prefill", "decode")
 TARGET = {"ttft": 0.15}
@@ -250,13 +258,15 @@ def _end_to_end(export) -> dict:
     return {name: export[k][stat] for name, (k, stat) in END_TO_END.items()}
 
 
-def named_by_prefill(export, prefill, decode, fields=None) -> dict:
-    """`export`, whose names are decode's response ids, with each request
-    renamed by the response id `prefill`'s record names it by: its prefill DP
-    rank and request id join the decode response id in `decode`'s
-    `transfers`. `decode` is one decode instance's directory or a list of
-    them; `fields`, the instance fields `prefill_join` gives, keeps only the
-    transfers that came from `prefill`."""
+def named_by_prefill(
+    export, prefill, decode, fields=None, keys=("requests", "warmup")
+) -> dict:
+    """`export`, whose names are decode's response ids, with each request of
+    its mappings at `keys` renamed by the response id `prefill`'s record names
+    it by: its prefill DP rank and request id join the decode response id in
+    `decode`'s `transfers`. `decode` is one decode instance's directory or a
+    list of them; `fields`, the instance fields `prefill_join` gives, keeps
+    only the transfers that came from `prefill`."""
     decodes = [decode] if isinstance(decode, (str, os.PathLike)) else decode
     sent = {}
     for d in decodes:
@@ -271,7 +281,7 @@ def named_by_prefill(export, prefill, decode, fields=None) -> dict:
     def renamed(requests):
         return {names.get(n, n): r for n, r in (requests or {}).items()}
 
-    return export | {k: renamed(export.get(k)) for k in ("requests", "warmup")}
+    return export | {k: renamed(export.get(k)) for k in keys}
 
 
 def prefill_join(record) -> tuple[list[Path], dict] | None:
@@ -298,6 +308,24 @@ def deployment_side(record) -> bool:
     return Path(record) in found and any(p.name.startswith(SIDES[0]) for p in found)
 
 
+def _earlier(client, export) -> tuple[dict, list[str]]:
+    """The requests of the earlier client runs against its servers that
+    `export`, the graded run's in `client`, names, their warmups' included,
+    each to None; and why any cannot be read. Each is named by its directory
+    relative to the graded run's, so a copy of the two, or links to their
+    files, still find each other."""
+    base = (Path(client) / CLIENT_RUN).resolve().parents[1]
+    names, why = {}, []
+    for after in export.get(AFTER) or ():
+        path = base / after / CLIENT_RUN
+        if not path.is_file():
+            why.append(f"its earlier client run {after} holds no {CLIENT_RUN}")
+            continue
+        earlier = read_json(path)
+        names |= dict.fromkeys([*earlier["requests"], *(earlier.get("warmup") or ())])
+    return names, why
+
+
 def _client_run(cell, run, client, whole=False, simulated=False) -> tuple:
     """The steps of the client run `cell` grades, the traces its client was
     given, and its warmup: how many requests its export, in `client`, names as
@@ -308,22 +336,51 @@ def _client_run(cell, run, client, whole=False, simulated=False) -> tuple:
         raise ValueError(f"{cell} is not graded: its {ARRIVALS} renumbers its steps")
     steps = _steps(cell)
     export = read_json(Path(client) / CLIENT_RUN)
+    earlier, why = _earlier(client, export)
     joined = prefill_join(cell) if Path(cell).parent == Path(client) else None
     if joined is not None:
-        export = named_by_prefill(export, cell, *joined)
-    warmup_names = set(export.get("warmup") or ())
+        keys = ("requests", "warmup", "earlier")
+        export = named_by_prefill(export | {"earlier": earlier}, cell, *joined, keys)
+        earlier = export["earlier"]
+    warmup_names, earlier = set(export.get("warmup") or ()), set(earlier)
     record = served(Path(cell) / "steps", [export["requests"]])
     split = [s for rank in record.values() for s in rank if not s["is_dummy_run"]]
     order = sorted(range(len(split)), key=lambda i: split[i]["step"])
     steps, split = [steps[i] for i in order], [split[i] for i in order]
-    ids = {k: v for s in split for k, v in s.get("response_ids", {}).items()}
-    held = [{ids.get(r[0], r[0]) for r in s["batch"]} for s in split]
+    # Each DP rank keys its own requests, so two ranks' keys meet.
+    ids = {
+        (s.get("dp_rank"), k): v
+        for s in split
+        for k, v in s.get("response_ids", {}).items()
+    }
+    held = [
+        {ids.get((s.get("dp_rank"), r[0]), r[0]) for r in s["batch"]} for s in split
+    ]
     warm = [bool(names) and names <= warmup_names for names in held]
+    ran = [bool(names) and names <= earlier for names in held]
     mine = [s["client_run"] == 0 for s in split]
     traces = sorted({t for s, m in zip(split, mine) if m for t in s["traces"]})
     first = mine.index(True)
-    before = warm[:first]
-    why = [] if all(before) else ["steps of requests it did not send precede its own"]
+    # Each step before its own first holds only its warmup's or earlier runs'.
+    before = zip(split[:first], held[:first])
+    if unsent := [s["step"] for s, n in before if n - warmup_names - earlier]:
+        why.append(
+            f"steps of requests it did not send precede its own, {len(unsent)} "
+            f"from step {unsent[0]}, and no earlier client run's export names them"
+        )
+    # Its warmup starts it: an earlier run's steps all end before, on every rank.
+    start = next(
+        s["step"] for s, m, n in zip(split, mine, held) if m or n & warmup_names
+    )
+    crossed = [
+        s["step"] for s, n in zip(split, held) if s["step"] >= start and n & earlier
+    ]
+    if crossed:
+        why.append(
+            f"steps from its first on, its warmup's included, hold a request of an "
+            f"earlier client run, {len(crossed)} from step {crossed[0]}, so that run "
+            "had not ended when it started"
+        )
     if whole:  # its warmup's steps are graded too, and so would a later client run's be
         after = zip(split[first:], mine[first:], warm[first:])
         later = [s["step"] for s, m, w in after if not (m or w)]
@@ -364,8 +421,8 @@ def _client_run(cell, run, client, whole=False, simulated=False) -> tuple:
         why.append("its run.json holds a run_file, so `run` wrote it")
     if why:
         raise ValueError(f"{cell} is not graded: " + "; ".join(why))
-    if whole:
-        return steps, None, None
+    if whole:  # but an earlier client run's steps
+        return [s for s, r in zip(steps, ran) if not r], None, None
     warmup = {"requests": len(warmup_names), "steps": sum(warm)}
     return [s for s, m in zip(steps, mine) if m], export["traces"], warmup
 
