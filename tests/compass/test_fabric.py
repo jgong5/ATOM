@@ -701,3 +701,103 @@ def test_two_ranks_windows_numbered_alike_stay_apart():
     eng.add("k", 0.0, 1.0, (), 1.0)
     with pytest.raises(ValueError, match="already in the engine"):
         eng.add("k", 0.0, 1.0, (), 1.0)
+
+
+# -- the c512 recipe layout (two nodes, matched rails, owner on rail 7) -------
+
+#: ROCm/ATOM recipes/DeepSeek-V4.1-Flash-PD.md, c512: P DEP4 on GPUs 0-3 of
+#: one node with the Store owner on its NIC rdma7, D DEP8 on GPUs 0-7 of
+#: another, ATOM_MOONCAKE_MATCHED_RAILS=auto; each P rank's Store client on its
+#: GPU's own NIC (`requester_rdma_device`).
+C512 = {
+    "nodes": {"P": {"kind": "pit2-mi355x"}, "D": {"kind": "pit2-mi355x"}},
+    "instances": {
+        "P": {"node": "P", "gpus": [0, 1, 2, 3]},
+        "D": {"node": "D", "gpus": [0, 1, 2, 3, 4, 5, 6, 7]},
+    },
+    "write_nic": "matched_rail",
+    "store": {
+        "model": "dsv41",
+        "pools": [{"owners": [{"node": "P", "nic": "rdma7"}], "requesters": ["P"]}],
+    },
+}
+
+
+def test_c512_a_write_into_d_rank_j_takes_rail_j_on_both_nodes():
+    """Matched rails: P rank i writes into D rank j out of the P node's rdma<j>
+    into the D node's rdma<j>; P's GPUs 0-3 sit on NUMA 0, so rails 0-3 are its
+    own or a same-NUMA NIC and rails 4-7 are reached across NUMA."""
+    t = top(C512)
+    for i in range(4):
+        for j in range(8):
+            src, tx, rx, cls = t.write_path("P", i, "D", j)
+            assert (src, tx, rx) == (
+                ("P", str(i)),
+                ("P", f"rdma{j}"),
+                ("D", f"rdma{j}"),
+            )
+            want = "own_nic" if i == j else "same_numa" if j < 4 else "cross_numa"
+            assert cls == want, (i, j)
+    assert [t.requester("P", r) for r in range(4)] == [
+        ("P", f"rdma{r}") for r in range(4)
+    ]
+
+
+@pytest.mark.parametrize("rail", range(8))
+def test_c512_rails_0_3_carry_nic_tx_and_rails_4_7_their_cross_numa_cap(rail):
+    """Every P rank writing into one D rank at once: rail 0-3 moves the bench's
+    NIC TX cap (fi_xm_8 34.2 GB/s), rail 4-7 its cross-NUMA cap (calrep_s4 12.2
+    GB/s); alone, each write moves at its path class's solo rate."""
+    model = Model(top(C512), PARAMS, LINK)
+    done = run_writes(
+        model, [(0.0, "engine-P", i, "engine-D", rail, 1e9) for i in range(4)]
+    )
+    agg = 4e9 / max(done.values())
+    cap = PARAMS.link_caps["nic_tx" if rail < 4 else "cross_numa_nic"]
+    assert agg == pytest.approx(cap)
+    [solo] = run_writes(model, [(0.0, "engine-P", 0, "engine-D", rail, 1e9)]).values()
+    cls = "own_nic" if rail == 0 else "same_numa" if rail < 4 else "cross_numa"
+    assert 1e9 / solo == pytest.approx(LINK * PARAMS.solo_ratio[cls])
+
+
+def test_c512_the_owner_on_rail_7_shares_it_with_the_writes_into_d_rank_7():
+    """The owner's NIC rdma7 is also rail 7, so the Store model engages; writes
+    into D rank 7 leave its gets mixed_tx less their egress, writes into D rank
+    6 (rail 6) leave them alone. One P instance: W_cf is the windows alone."""
+    assert top(C512).store_engaged() == (
+        True,
+        "pool 0's owner NIC ('P', 'rdma7') carries P->D egress",
+    )
+    model = store_model(C512)
+
+    def windows(d_rank):
+        fab = Fabric(model, answer_writes=True)
+        for r in range(4):  # one load worker a rank (OFFLOAD_LOAD_WORKERS=1)
+            fab.post_get("ch", 0.0, (("g", r), "engine-P", r, [600]))
+        if d_rank is not None:
+            for r in range(4):
+                w = (
+                    ("w", r),
+                    "engine-P",
+                    r,
+                    "engine-D",
+                    d_rank,
+                    [(None, 4e9)],
+                    LATENCY,
+                    0.0,
+                )
+                fab.post_write("kv", 0.0, w)
+        out = {}
+        for _, payload, _ in fab.advance(math.inf):
+            if len(payload) == 3:  # a window's (key, W, W_cf); a write's is (key, done)
+                key, w, w_cf = payload
+                out[key] = (w, w_cf)
+        return out
+
+    alone, rail6, rail7 = windows(None), windows(6), windows(7)
+    for r in range(4):
+        w, w_cf = alone[("g", r)]
+        assert w == pytest.approx(w_cf)
+        assert rail6[("g", r)] == pytest.approx(alone[("g", r)])
+        assert rail7[("g", r)][0] > 1.5 * w
+        assert rail7[("g", r)][1] == pytest.approx(w_cf)
