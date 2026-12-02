@@ -22,7 +22,12 @@ export (`client_run.RAW`, gzipped or not), its ``hops``
 (`step_linear_fit.fit_hops`). A prefill side's record beside its deployment's
 decode side's, both stamped on one host's clock, also gives the ``relay``
 term (`step_linear_fit.fit_relay`): a prefill response's time through the
-router to decode's app call, which a run delays past ``router_s``. Records of
+router to decode's app call, which a run delays past ``router_s``; a prefill
+side whose API server answered P/D early handoffs (ROCm/ATOM #3773 + #3976,
+`atom.compass.parity.early`) times it from each early answer's receipt
+instead, paired by the router's stamps where the record holds them, and on
+the deployment node's clock by its clock pairs, which the report's
+``relay.early`` describes. Records of
 a server that streamed its responses give the ``http_stream`` term
 (`step_linear_fit.fit_stream`): its API loop's CPU per SSE event; a server
 that streamed none has no such term to fit. A record whose server did not exit refuses: its

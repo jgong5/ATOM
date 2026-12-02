@@ -1890,9 +1890,25 @@ def fit_relay(pairs) -> tuple[dict, dict]:
     request alone on the relay (`_alone`), one burst's, the host-law solver
     fits ``fixed_s + body bytes x per_byte_s`` on the time from that return
     to its app call over that body's bytes, which ``bytes`` spans. Raises on
-    too few requests alone on it."""
-    took, sizes = [], []
+    too few requests alone on it.
+
+    A prefill side whose API server answered early handoffs (ROCm/ATOM #3773
+    + #3976; its `atom.compass.parity.early.FRONTEND` holds an answered one)
+    relays line 1, the handoff, from the early answer's receipt, before its
+    prefill ran, so its last output row is no relay's send: each relay is
+    timed instead from the listener's receipt of its early answer to the app
+    call decode took its request in by (`_early_relays`), which the report's
+    ``early`` describes. Such a side's other relays are not timed. A side
+    without one is paired as above."""
+    took, sizes, early = [], [], []
     for prefill, decode in pairs:
+        relays = _early_relays(prefill, decode)
+        if relays is not None:
+            for seconds, size in relays.pop("samples"):
+                took.append(seconds)
+                sizes.append(size)
+            early.append(relays)
+            continue
         threads: dict = {}
         for e in _stamps(prefill):
             if e[2] == "out":
@@ -1920,7 +1936,112 @@ def fit_relay(pairs) -> tuple[dict, dict]:
     x = np.column_stack([np.ones(len(sizes)), sizes])
     (fixed, per_byte), report = _host_law(x, np.array(took), RELAY_FEATURES)
     term = {"fixed_s": fixed, "per_byte_s": per_byte, "bytes": [min(sizes), max(sizes)]}
+    if early:
+        report["early"] = early
     return term, report
+
+
+def _quantiles(values) -> dict:
+    """``n``, ``p10``, ``p50``, ``p90`` and ``mean`` of `values`, seconds."""
+    v = np.array(values, dtype=np.float64)
+    if not len(v):
+        return {"n": 0}
+    p10, p50, p90 = np.percentile(v, [10, 50, 90])
+    return {"n": len(v), "p10": p10, "p50": p50, "p90": p90, "mean": float(v.mean())}
+
+
+def _app_bodies(decode) -> list[tuple[int, int]]:
+    """Each request's app call among the intake stamps at `decode`, and the
+    bytes of the first body its API loop read after it: each loop's apart,
+    the server's, or at ``--api-server-count`` above one each front-end
+    worker's (`worker_stamps`), so a body is never another worker's."""
+    out = []
+    for path in worker_stamps(decode) or [Path(decode)]:
+        ev = _stamps(path)
+        calls, _ = _requests(ev)
+        bodies = sorted((e[0], e[3]) for e in ev if e[2] == "body")
+        starts = np.array([b[0] for b in bodies], dtype=np.int64)
+        for call in calls:
+            k = int(np.searchsorted(starts, call))
+            if k < len(bodies):
+                out.append((call, bodies[k][1]))
+    return sorted(out)
+
+
+def _early_relays(prefill, decode) -> dict | None:
+    """The early-handoff relays of a prefill-decode deployment whose prefill
+    and decode intake stamps are at `prefill` and `decode`, None where its
+    prefill's API server answered none early
+    (`atom.compass.parity.early.read_frontend`).
+
+    Each relay's send is its router's send of decode's request, which the
+    router stamps with the transfer id (``d``,
+    `atom.compass.parity.early.read_router`), or, in a record without the
+    router's stamps, prefill's send of line 1; its arrival, decode's app call,
+    stamped with no id, is paired to it alone on the hop (`_alone`). Each one
+    paired is a sample: from the listener's receipt of its early answer
+    (``t_answer_ns``) to that app call, the first body its API loop read after
+    it its bytes (`_app_bodies`). Each instance's stamps are put on the deployment node's clock
+    (`atom.compass.parity.early.instance_clock`): decode's of a two-node
+    deployment by its clock pairs. Returns the ``samples``, ``(seconds,
+    bytes)``, and what the report states: the ``record``, the hop's ``via``,
+    the answers, sends and samples counted, the clock pairing's
+    ``clock_error_s``, and ``parts``, the quantiles of each part of a sample's
+    time (`_quantiles`): the API server's loop from the answer to line 1's
+    send (``answer_to_line1``), line 1's way to the router (``line1_to_router``),
+    the router's turn to decode's send (``router_to_send``) and the send to
+    decode's app call (``send_to_app``)."""
+    from atom.compass.parity import early
+
+    steps = Path(prefill).parent
+    answers = {
+        t: line
+        for t, line in early.read_frontend(steps).items()
+        if line.get("t_answer_ns") is not None
+    }
+    if not answers:
+        return None
+    p_dir, d_dir = steps.parent, Path(decode).parent.parent
+    p_here, p_error = early.instance_clock(p_dir)
+    d_here, d_error = early.instance_clock(d_dir)
+    router = early.read_router(p_dir.parent / early.ROUTER_STAMPS)
+    sends = {router[t]["d"]: t for t in answers if "d" in router.get(t, {})}
+    via = "router"
+    if not sends:
+        via = "line 1"
+        sends = {
+            p_here(line["t_line1_ns"][0]): t
+            for t, line in answers.items()
+            if "t_line1_ns" in line
+        }
+    read = {d_here(c): n for c, n in _app_bodies(decode)}
+    samples, parts = [], {k: [] for k in ("answer_to_line1", "line1_to_router")}
+    parts |= {"router_to_send": [], "send_to_app": []}
+    if sends and read:
+        got, seconds = _alone(list(sends), list(read))
+        for arrival, ns in zip(got, seconds):
+            t = sends[int(arrival - ns)]
+            line, stamps = answers[t], router.get(t, {})
+            answered = p_here(line["t_answer_ns"])
+            samples.append(((int(arrival) - answered) * 1e-9, read[int(arrival)]))
+            parts["send_to_app"].append(int(ns) * 1e-9)
+            if "t_line1_ns" in line:
+                line1 = p_here(line["t_line1_ns"][0])
+                parts["answer_to_line1"].append((line1 - answered) * 1e-9)
+                if "l1" in stamps:
+                    parts["line1_to_router"].append((stamps["l1"] - line1) * 1e-9)
+            if {"l1", "d"} <= stamps.keys():
+                parts["router_to_send"].append((stamps["d"] - stamps["l1"]) * 1e-9)
+    return {
+        "record": str(p_dir),
+        "via": via,
+        "answers": len(answers),
+        "sends": len(sends),
+        "paired": len(samples),
+        "clock_error_s": max(p_error, d_error),
+        "parts": {k: _quantiles(v) for k, v in parts.items()},
+        "samples": samples,
+    }
 
 
 def streams(path) -> bool:
