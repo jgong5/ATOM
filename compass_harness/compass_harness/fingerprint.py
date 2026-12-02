@@ -70,6 +70,9 @@ PINNED = {
     "aiperf.timing.strategies.agentic_replay:AgenticReplayStrategy._cancel_system_idle_watchdog": "272b852cce3db18c82e8a85d01588bb280ad9633fa0e88b68f180fc9fef53160",
     "aiperf.timing.phase.runner:PhaseRunner._wait_for_event_with_timeout": "02074d907a91cc440a678e5e8648f17d9a89c8cdad83f80e683204de8867c55b",
     "aiperf.timing.phase.runner:PhaseRunner._wait_for_returning_complete": "4e130c806fdb0a7ef884284602eecd2aba15ffef4ad8cc0cb479b73db04b4a12",
+    # The phase's lifetime, whose end withdraws its grace deadline from the
+    # traffic LP (ClockPhaseRunner.run).
+    "aiperf.timing.phase.runner:PhaseRunner.run": "2eb36b02f5dca71bcb06d4a12f74f3577a386f4108c5b68992d0c6bbaefba861",
     # The accelerated warmup's drain ClockPhaseRunner moves onto the clock, and
     # the handoff that waits on it.
     "aiperf.timing.phase.runner:PhaseRunner._wait_for_accelerated_warmup_wire_drain": "89b02fa3f70bf569ed244bf8585c148f4574eb8f978f8b34cfcfd422ba92098a",

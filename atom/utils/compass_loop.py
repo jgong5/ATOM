@@ -897,7 +897,13 @@ class HttpChannel:
     (`atom.compass.carriers.cancel_seq`) goes to no app: it is answered 204,
     and the request it names, if the app is still serving it, reads
     ``http.disconnect`` from its ``receive`` then. That is the only hang-up a
-    stamped request reads; its socket closing is never handed on.
+    stamped request reads; its socket closing is never handed on. Under a
+    decode lead a relayed cancel, which its turn takes only after the request
+    it names, first charges the loop the least intake the LP declares from
+    its ``relay`` to the ``control`` it then sends its engine
+    (`atom.compass.clock.channels.mark_decode_lead`), every cancel there
+    being one traffic promised: a stated departure from ATOM's decode
+    frontend, which aborts at once.
 
     An LP whose requests come in on a ``relay`` channel reads each one's stamp,
     a cancel's too, from its body's ``kv_transfer_params`` instead, decoding
@@ -964,6 +970,7 @@ class HttpChannel:
         self.intake_end = -math.inf  # the LP time the last intake ended
         # http seq -> its hang-up, for each stamped request the app is serving
         self.hangups: dict[int, asyncio.Event] = {}
+        self.cancel_s: float | None = None  # a relayed cancel's (`_cancel_s`)
 
     async def __call__(self, scope, receive, send):
         rt = clock.installed()
@@ -1028,6 +1035,11 @@ class HttpChannel:
                     if service and cancelled is None:
                         # The relay serves it on this loop, behind those ahead.
                         charge(service)
+                    # A relayed cancel's hang-up, and the abort it sends, no
+                    # sooner than the least intake declared.
+                    relayed = cancelled is not None and relay_in is not None
+                    if relayed and (least := self._cancel_s(rt, relay_in)):
+                        charge(least)
                     if self.intake is not None and cancelled is None:
                         fixed, per_byte, idle = self.intake
                         if arrival >= self.intake_end:
@@ -1068,6 +1080,19 @@ class HttpChannel:
         finally:
             if hangup is not None:
                 del self.hangups[seq]
+
+    def _cancel_s(self, rt, relay_in: str) -> float:
+        """The seconds a cancel relayed on `relay_in` charges the loop before
+        its hang-up: the least delay `rt`'s LP declares from it to a send on
+        its ``control`` channels, 0 s where it declares none."""
+        if self.cancel_s is None:
+            delays = [
+                rt.table.reaction_delay(relay_in, c.name)
+                for c in rt.table.channels_from(rt.me)
+                if ":control#" in c.name
+            ]
+            self.cancel_s = min((d for d in delays if d < math.inf), default=0.0)
+        return self.cancel_s
 
     def _ready(
         self,
