@@ -270,6 +270,50 @@ def send_pool_on() -> bool:
     return os.environ.get(SEND_POOL, "0") not in ("", "0")
 
 
+#: ``COMPASS_KV_TAKE_ARRIVAL=1`` (opt-in, with `SEND_POOL`; unset or 0, nothing
+#: changes; #3720 COMBO3): ATOM's producer receives every consumer's write
+#: requests on one zmq ROUTER socket and submits each to its send pool as it
+#: receives it (mooncake_connector ``_write_listener``), so the pool's FIFO
+#: runs in arrival order across decode instances. A stage here reads the write
+#: requests released so far pair by pair (`_write_requests`: one decode
+#: instance's, then the next's), which with two decode instances puts the
+#: first instance's ahead of the other's in the FIFO however they arrived.
+#: Under the switch a stage takes them merged across pairs by arrival
+#: (`arrival_merge`): each pair's order kept, ties to the earlier pair. With
+#: one pair (one decode instance) nothing changes. Nothing is fitted.
+TAKE_ARRIVAL = "COMPASS_KV_TAKE_ARRIVAL"
+
+
+def take_arrival_on() -> bool:
+    """`TAKE_ARRIVAL` set to anything but 0."""
+    return os.environ.get(TAKE_ARRIVAL, "0") not in ("", "0")
+
+
+def take_arrival_check(pool_cap, serve, producer: bool) -> bool:
+    """`TAKE_ARRIVAL`: whether a stage takes its write requests in arrival
+    order -- a serving producer stage under the switch; refused there without
+    `SEND_POOL`, whose FIFO the order is for."""
+    if not (take_arrival_on() and producer and serve is not None):
+        return False
+    if pool_cap is None:
+        raise ValueError(f"{TAKE_ARRIVAL}=1 orders the send pool's FIFO: set {SEND_POOL}=1")
+    return True
+
+
+def arrival_merge(messages) -> list:
+    """`TAKE_ARRIVAL`: the write-request messages `messages` (``(pair,
+    said)``, pair by pair, each pair's in the order it sent them; ``said[2]``
+    the arrival) merged across pairs by arrival: each pair's order kept, the
+    pairs interleaved by their next message's arrival, ties to the earlier
+    pair. With one pair, `messages` as they are."""
+    import heapq
+
+    groups: dict = {}
+    for m in messages:
+        groups.setdefault(m[0], []).append(m)
+    return list(heapq.merge(*groups.values(), key=lambda m: m[1][2]))
+
+
 def send_pool_cap(kv_config: dict, serve, producer: bool) -> int | None:
     """`SEND_POOL`: a serving producer stage's send pool (`send_workers`), None
     with the switch unset, on decode, or without a stage's serving; refused
@@ -622,6 +666,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _ended: ClassVar[tuple] = ()  # COMPASS_KV_SERVE_SHARE_NIC: decided, still moving
     _pool_waiting: ClassVar[tuple] = ()  # COMPASS_KV_SEND_POOL: write requests not started
     _pool_cap = None  # COMPASS_KV_SEND_POOL unset: every transfer starts on arrival
+    _take_arrival = False  # COMPASS_KV_TAKE_ARRIVAL unset: write requests taken pair by pair
     _serial = None  # COMPASS_KV_SERIAL_SLOTS unset: no worker, the link's device-wait share
     _call_law = None  # COMPASS_KV_CALL_GAP / COMPASS_KV_CALL_NIC_SHARE unset: E6's calls, write by write
     _notice = False  # COMPASS_KV_NOTICE_AT_DONE unset: takes and decisions where the stage's loop stops
@@ -722,6 +767,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._pool_ends: list = []
         self._pool_floor = -math.inf
         self._pool_cap = send_pool_cap(kv_config, self._serve, self.is_producer)
+        # COMPASS_KV_TAKE_ARRIVAL: the write requests taken across pairs in arrival order (False: unset).
+        self._take_arrival = take_arrival_check(self._pool_cap, self._serve, self.is_producer)
         # COMPASS_KV_SERIAL_SLOTS: the send pool's threads and the stage's
         # complete-view timeline, its forwards at their price (None: unset).
         if serial_slots_check(self._pool_cap, self._serve, self.is_producer):
@@ -1362,8 +1409,12 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
 
     def _take_write_requests(self) -> None:
         """Prefill: time each write request released so far on its link; a
-        chunked one opens its request's admission (`admission_ready`)."""
-        for other, (req_id, blocks, a, rank, *chunked) in self._write_requests():
+        chunked one opens its request's admission (`admission_ready`).
+        `TAKE_ARRIVAL`: across pairs in arrival order (`arrival_merge`)."""
+        taken = self._write_requests()
+        if getattr(self, "_take_arrival", False):
+            taken = arrival_merge(taken)
+        for other, (req_id, blocks, a, rank, *chunked) in taken:
             if blocks == "release":
                 # Decode received every stage's chunked write.
                 if (done := self._released.pop(req_id, None)) is not None:
