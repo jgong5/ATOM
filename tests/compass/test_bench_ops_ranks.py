@@ -66,6 +66,15 @@ def test_dp_attention_runs_each_tp_rank_as_a_dp_rank_of_one():
         ranks.layout(_config(1, pp=2))
 
 
+def test_ulysses_sp_above_1_is_refused_by_name():
+    config = _config(1)
+    config.sequence_parallel_size = 2
+    with pytest.raises(ValueError, match="sequence_parallel_size 2: measure ops"):
+        ranks.layout(config)
+    config.sequence_parallel_size = 1
+    assert ranks.layout(config) == 1
+
+
 def _op(name):
     return ({"op": name}, [{}])
 

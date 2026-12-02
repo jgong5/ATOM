@@ -164,7 +164,8 @@ class TestPerRequestSums:
         encoder fills of the step and whether it is a DP rank's dummy forward,
         not of any row; so is `kda`, a KDA model's state work, which the rows
         do not carry: the rows holding a state, the checkpoints saved, the
-        forks and the state moves.
+        forks and the state moves; and `skips_attention`, a forward that runs
+        no attention.
         """
         assert [f.name for f in fields(BatchView)] == [
             "requests",
@@ -187,6 +188,7 @@ class TestPerRequestSums:
             "group_tail",
             "prefill_duty",
             "kda",
+            "skips_attention",
         ]
         assert [f.name for f in fields(RequestShape)] == [
             "query_tokens",

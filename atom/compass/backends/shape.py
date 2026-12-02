@@ -224,6 +224,11 @@ class PrefillDuty:
 
 #: The refusal of a backend with no vision encoder in what it prices from.
 IMAGES = "a step with image tokens, and no vision encoder in what this prices from"
+#: What a term priced on a `BatchView.skips_attention` view notes.
+NO_ATTENTION = (
+    "a forward that runs no attention, its attention features counted zero: "
+    "estimated, from no observed forward without attention"
+)
 
 
 @dataclass(frozen=True)
@@ -296,7 +301,11 @@ class BatchView:
     forward writes, the rows reading their state from another slot (a fork),
     and the state moves and checkpoint copies run before the forward; None for
     a model with no KDA layer or when the caller did not say
-    (`runner.projection.kda_counts`).
+    (`runner.projection.kda_counts`). `skips_attention` says the forward runs
+    no attention: a dummy prefill of ATOM's startup sweep for dynamic chunking,
+    whose attention returns before it starts (a DP dummy keeps `dp_dummy`).
+    A backend that reads it counts the attention features zero and notes the
+    price `NO_ATTENTION`; `_group_step_seconds` refuses any other.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -323,6 +332,7 @@ class BatchView:
     group_tail: bool = False
     prefill_duty: float | None = None
     kda: tuple[int, int, int, int] | None = None
+    skips_attention: bool = False
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
