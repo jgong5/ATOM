@@ -1,0 +1,250 @@
+# SPDX-License-Identifier: MIT
+"""DeepSeek-V4.1's FP8 KV planes as ATOM passes them raw, uint8, under
+`compass measure ops`.
+
+Under `--kv_cache_dtype fp8` the paged cache splits each ratio's pool and each
+layer's window ring into a data and a scale plane, flat uint8 sources
+(`PagedAttentionCache.main_view`, `ring_view`). Its FP8 attention reads them
+typed (`fp8_attention._split`), which `measure ops` held since #4120; the
+launches that copy, write and compress into them, and the views that type
+them, take them raw: the prefill's window staging and window write and a
+decode's RoPE take the ring's, the compressor the ratio's pool paged
+(`compressed_rows`). `measure ops` holds those beside the typed planes and
+binds the launches' slots by name (`ops.V41_NAMES`); the staging and the window
+write, which take no activation, read a ring a request and write a row a
+token. Rehearsed off the card (`v41_ops_rehearsal.py`) at gfx950 and gfx1250,
+each leaf of a prefill and a decode reaches its launch, but the cursors' copy
+to the host, which `measure ops` refuses by name.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+import torch
+from test_bench_ops import _Runner
+from test_bench_ops_v41_rehearsal import HARNESS, HOST_COPY
+from test_capture_mi455_cells import TREE
+from test_capture_packed_window import _geometry, _same
+from test_capture_v41_flash import traced
+from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
+
+from atom.compass.bench import ops
+from atom.compass.capture import driverless
+
+ARCHES = ["gfx950", "gfx1250"]
+ATOM = "--kv_cache_dtype fp8"
+#: The shapes rehearsed, each with the point `measure ops` takes it at.
+SHAPES = {"prefill": "--prefill 512 1", "decode": "--width 16 --context 2048"}
+#: gfx950's decode runs V4.1's mono decode unless it is switched off; under
+#: FP8 its trace stops before any graph (`PeerEmbedding` has no contract), so
+#: its decode is traced and rehearsed on the path every other arch takes.
+ENV = {"gfx950": {"ATOM_MONO_ENABLE": "0"}, "gfx1250": {}}
+PLANES = "atom.model_ops.attentions.deepseek_v41.planes"
+STAGE, WRITE = f"{PLANES}:_launch_stage_window", f"{PLANES}:_launch_write_planes"
+ROPE = "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window"
+FUSED = "atom.model_ops.v4_kernels.fused_compress:_launch_fused_compress"
+RING = "attn_metadata_builder.cache.ring_view"
+ROWS = "attn_metadata_builder.cache.compressed_rows"
+#: Each launch that takes a raw plane, by its data and scale slots and the
+#: buffer that binds them: the ring, or its ratio's pool paged.
+RAW = {
+    STAGE: (("data", "scale"), RING),
+    WRITE: (("data", "scale"), RING),
+    ROPE: (("pool.0", "pool.1"), RING),
+    FUSED: (("kv_cache", "cache_scale"), ROWS + ".{ratio}"),
+}
+
+
+def _own_process(request):
+    """Run the calling test again in a process of its own, with an arch
+    declared there: V4.1's cache imports aiter, which needs one, once per
+    process. True in the parent, which then has nothing left to do."""
+    if "COMPASS_ARCH_DECLARED" in os.environ:
+        return False
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        + [f"{__file__}::{request.node.name}"],
+        env={**os.environ, "COMPASS_ARCH_DECLARED": "1"},
+        capture_output=True,
+        text=True,
+        timeout=900,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout[-4000:]
+    return True
+
+
+def _spec(t, rows=None) -> dict:
+    """`t` as a graph states a KV argument, `rows` along its first dim."""
+    shape = [rows or t.shape[0], *t.shape[1:]]
+    return {
+        "shape": shape,
+        "dtype": str(t.dtype),
+        "stride": [*t.stride()],
+        "role": "kv",
+    }
+
+
+def test_the_fp8_cache_s_raw_planes_are_held_and_bind_the_launches_by_name(
+    request, tmp_path
+):
+    """Before, no buffer held the raw planes: the staging's `data` found only
+    a typed plane of its layout and refused, and the compressor's paged
+    `kv_cache` found none."""
+    if _own_process(request):
+        return
+    driverless.install(str(tmp_path), "gfx950")
+    from atom.model_ops.attentions.deepseek_v41.cache import PagedAttentionCache
+
+    geometry = _geometry()
+    cache = PagedAttentionCache(geometry, 3, 4, "cpu")
+    device = torch.device("cpu")
+    held = ops._bound("attn_metadata_builder.cache", cache, set(), device)
+    ring = cache.ring_view(len(cache.window_sources) - 1)
+    for i, plane in enumerate(ring):  # the typed ring views the same bytes
+        raw, typed = held[f"{RING}.{i}"], held[f"{ops._PLANES}.ring.{i}"]
+        assert raw.dtype == torch.uint8 and _same(raw, plane)
+        assert (raw.data_ptr(), raw.shape) == (typed.data_ptr(), typed.shape)
+    # each ratio's pool, its last owner's, as the typed planes hold it
+    for ratio, owner in {r: o for o, r in geometry.owners}.items():
+        paged = cache.compressed_rows(owner, ratio)[:2]
+        for i, (rows, whole) in enumerate(zip(paged, cache.main_view(owner))):
+            assert _same(held[f"{ROWS}.{ratio}.{i}"], rows)
+            assert _same(
+                held[f"attn_metadata_builder.cache.main_view.{ratio}.{i}"], whole
+            )
+
+    # each launch's slots as a capture of 2 pages states them, ATOM's pool 3
+    known = {
+        ("rows_per_page", geometry.rows_per_page(r)): r for _, r in geometry.owners
+    }
+    ratio = geometry.owners[-1][1]
+    paged = cache.compressed_rows(geometry.owners[-1][0], ratio)[:2]
+    planes = dict(zip(("data", "scale"), map(_spec, ring)))
+    launches = {
+        STAGE: planes | {"ring": geometry.ring_slots},
+        WRITE: planes,
+        ROPE: {"pool": [*planes.values()]},
+        FUSED: {s: _spec(p, 2) for s, p in zip(("kv_cache", "cache_scale"), paged)},
+    }
+    launches[FUSED]["ratio"] = ratio
+    for name, args in launches.items():
+        op, (slots, at) = {"op": name, "args": args}, RAW[name]
+        specs = dict(ops._specs(args))
+        for i, slot in enumerate(slots):
+            live = ops._named(op, slot, specs[slot], held, known) or held
+            bound, view = ops._kv(specs[slot], slot, live)
+            assert bound == f"{at.format(ratio=ratio)}.{i}", (name, slot, bound)
+            assert view.data_ptr() == live[bound].data_ptr()
+
+
+def test_a_ring_launch_with_no_activation_reads_its_rings_and_writes_its_rows():
+    """The staging copies each request's ring whole, whatever its rows; the
+    window write writes a row a token of its pass, a ring a request at most.
+    Before, the raw ring was no ring to `_plan`, and a ring's reach came from
+    a first activation, which neither has."""
+    held = {f"{RING}.{i}": torch.empty(8, 1) for i in (0, 1)}
+    state = ops._state(_Runner(), held)
+    assert state == dict.fromkeys(held, True)  # rings, as the typed one is
+
+    ring, dim, requests = 128, 512, 2
+    stub = ops.Stub(_Runner(), 1000)
+    stub.ring, stub.state = ring, state
+    for i, slot in enumerate(("data", "scale")):
+        stub.kv["leaf", slot] = f"{RING}.{i}", None
+
+    def t(role, *shape, dtype="torch.int32"):
+        stride = [*torch.empty(shape).stride()]
+        return {"shape": [*shape], "stride": stride, "role": role, "dtype": dtype}
+
+    # the ring planes of 4 state slots, 2 requests' of which a point holds
+    widths = ("data", dim), ("scale", dim // 32)
+    planes = {s: t("kv", 4 * ring, w, dtype="torch.uint8") for s, w in widths}
+    entry = dim + dim // 32
+    for tokens, written in ((96, 96), (512, requests * ring)):
+        stage = planes | {"slots": t("metadata", 2), "cu_seqlens_q": t("metadata", 3)}
+        stage |= {"output": t("metadata", requests * ring + tokens, dim)}
+        stage |= {"ring": ring, "dim": dim}
+        write = planes | {"positions": t("metadata", tokens), "dim": dim}
+        write |= {"window": {"object": "WindowParams", "state": []}}
+        for name, args, rows in (
+            (STAGE, stage, requests * ring),
+            (WRITE, write, written),
+        ):
+            op = {"op": name, "args": args}
+            plan = stub._plan(op, [{}], {}, 4, requests, tokens, "leaf")
+            assert plan[3] == [0, rows * entry], (name, tokens)
+
+
+@pytest.fixture(scope="module")
+def rehearsed(tmp_path_factory, model_dir):  # noqa: F811
+    """A prefill and a decode traced at each of `ARCHES` and `measure ops`
+    rehearsed off the card on each, at once: by arch and shape, its record of
+    each leaf (`v41_ops_rehearsal.py`)."""
+    prelude = {
+        arch: "".join(f"import os; os.environ[{k!r}] = {v!r}\n" for k, v in env.items())
+        for arch, env in ENV.items()
+    }
+    shapes = " ".join(s.split(" --context")[0] for s in SHAPES.values())
+    keys = [(f"{shapes} -- {ATOM}", arch, prelude[arch]) for arch in ARCHES]
+    jobs = {}
+    for arch, (done, root) in zip(ARCHES, traced(tmp_path_factory, *keys)):
+        assert done.returncode == 0, done.stderr[-4000:]
+        for name in ("tokenizer.json", "tokenizer_config.json"):
+            shutil.copy(model_dir / name, root / "model" / name)
+        atom = ["--model", root / "model", "-tp", "4", "--enforce-eager"]
+        atom += ["--level", "0", *ATOM.split()]
+        for shape, point in SHAPES.items():
+            out = root / f"{shape}.json"
+            argv = [HARNESS, out, "--arch", arch, *point.split(), "--llc-mib", "512"]
+            jobs[arch, shape] = out, argv + ["--store", root / "store", "--", *atom]
+
+    def run(arch, out, argv):
+        done = subprocess.run(
+            [sys.executable, *map(str, argv)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=1800,
+            cwd=TREE,
+            env={**os.environ, "PYTHONPATH": str(TREE), **ENV[arch]},
+        )
+        assert done.returncode == 0, done.stderr[-4000:]
+        return json.loads(out.read_text())
+
+    with ThreadPoolExecutor(len(jobs)) as pool:
+        got = pool.map(lambda k: run(k[0], *jobs[k]), jobs)
+        return dict(zip(jobs, got))
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("arch", ARCHES)
+def test_every_leaf_on_a_raw_plane_reaches_its_launch(arch, shape, rehearsed):
+    """Before, 16 of a prefill's 17 refused leaves and 15 of a decode's 16
+    refused on a raw plane: the staging, the window write, the decode's RoPE,
+    the compressor and the views that type the planes. Now only the cursors'
+    copy to the host refuses, and each launch's raw slots bind the ring, or
+    the ratio's pool paged, by name."""
+    records = rehearsed[arch, shape]
+    refused = [r for r in records if r["verdict"] != "reaches launch"]
+    assert refused and {r["op"] for r in refused} == {HOST_COPY}, refused
+
+    checked = set()
+    for r in records:
+        if r["op"] not in RAW:
+            continue
+        slots, at = RAW[r["op"]]
+        args = json.loads(r["leaf"])["args"]
+        if not all(
+            dict(ops._specs(args)).get(s, {}).get("role") == "kv" for s in slots
+        ):
+            continue  # a RoPE of a prefill, which writes the staging
+        at = at.format(ratio=args.get("ratio"))
+        assert [r["bound"][s] for s in slots] == [f"{at}.0", f"{at}.1"], r
+        checked.add(r["op"])
+    assert checked == ({FUSED, ROPE} if shape == "decode" else {FUSED, STAGE, WRITE})
