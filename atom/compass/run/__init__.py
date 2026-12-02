@@ -868,11 +868,15 @@ def spec() -> dict | None:
             "of client runs, or null for no limit"
         )
     by_ref = run.get(IDS_BY_REF, False)
-    if type(by_ref) is not bool or (by_ref and "router_s" not in run):
+    if type(by_ref) is not bool or (
+        by_ref and ("router_s" not in run or run.get(KV_CHUNKED, False))
+    ):
         raise ValueError(
             f"{path}: {IDS_BY_REF} is {by_ref!r}; it is true only in a "
             "prefill-decode run, whose prefill frontends hand ids to its decode "
-            "frontends, or false"
+            "frontends, or false. Under a chunked transfer they hand none: the "
+            "router sends each request to both sides and drains prefill's reply, "
+            "so no decode frontend would take a reference and remove its file"
         )
     if type(rare := run.get(RARE_FULL_GC, False)) is not bool:
         raise ValueError(f"{path}: {RARE_FULL_GC} is {rare!r}; it is true or false")
