@@ -272,6 +272,17 @@ class LPRuntime:
         # those on a channel from no engine LP (`on_trigger`).
         self.floor_fn = None
         self.on_trigger = None
+        # A serving prefill stage under COMPASS_KV_NOTICE_AT_DONE=1
+        # (`atom.compass.kv.connector.NOTICE_AT_DONE`): `stop_fn()`, the next
+        # time at which it decides its KV writes (``inf`` for none), where the
+        # owner stops in any TAR or NER and calls `on_stop(now)`, as it does at
+        # a grant that released a message on an offering channel to it, and
+        # `stop_every`, the longest a TAR round runs without such a stop. None
+        # and ``inf`` otherwise, and nothing changes.
+        self.stop_fn = None
+        self.on_stop = None
+        self.stop_every = math.inf
+        self.n_released = 0  # messages released so far (`next_event` under `stop_fn`)
         self.trigger_chs = frozenset(
             c.name for c in table.channels_into(me)
             if not c.source.name.startswith("engine")
@@ -372,14 +383,24 @@ class LPRuntime:
         arrival: the rounds left are asked again. A grant to ``+inf``, a stop's,
         ends the run here as `take_grant`'s does, and asks none of the rounds
         left, which would fall past its end; an owner that `unwinds` leaves
-        with `RunEnded`."""
+        with `RunEnded`. Under `stop_fn` a round past the next stop, or more
+        than `stop_every` past the clock, is asked to there first, and
+        `on_stop` called there, as at a grant that released a message on an
+        offering channel."""
         while rounds:
-            if rounds[0] < self.ceiling or (  # a member's stays -inf
-                rounds[0] < self.wide and rounds[0] < self.sent_reach
-            ):
-                self._own_step("TAR", rounds[0], rounds[0])
+            stop = self._next_stop()
+            if self.stop_fn is not None:
+                stop = min(stop, self.now + self.stop_every)
+            cut = stop < rounds[0]
+            t, later = (stop, ()) if cut else (rounds[0], rounds[1:])
+            granted = not (
+                t < self.ceiling  # a member's stays -inf
+                or (t < self.wide and t < self.sent_reach)
+            )
+            if granted:
+                self._grant(*self._ca_call("TAR", t, rounds=later))
             else:
-                self._grant(*self._ca_call("TAR", rounds[0], rounds=rounds[1:]))
+                self._own_step("TAR", t, t)
             if self.now == math.inf:
                 self.end_run()
                 if self.unwinds:
@@ -388,7 +409,16 @@ class LPRuntime:
                         f"to {rounds[0]}, from {self.before_inf}"
                     )
                 return
+            if self.on_stop is not None and ((granted and self.woken) or (cut and self.now >= stop)):
+                self.on_stop(self.now)
             rounds = [t for t in rounds if t > self.now]
+
+    def _next_stop(self) -> float:
+        """`stop_fn`'s next stop past the clock, ``inf`` without one."""
+        if self.stop_fn is None:
+            return math.inf
+        s = self.stop_fn()
+        return s if s > self.now else math.inf
 
     def advance_group(self, targets, mine: float) -> None:
         """A DP group step: each distinct target is a round every member asks,
@@ -437,7 +467,26 @@ class LPRuntime:
 
         A daemon deadline is a housekeeping timer that does not keep the run
         alive: it fires only once essential work reaches it.
+
+        Under `stop_fn` it also stops at each stop before `t`, an essential
+        time, and calls `on_stop` there, and after a grant that released a
+        message; it returns only where the call it stands for would: at `t`,
+        the daemon deadline or a release.
         """
+        if self.stop_fn is None:
+            return self._next_event(t, t_daemon)
+        while True:
+            stop = self._next_stop()
+            n = self.n_released
+            G = self._next_event(min(t, stop), t_daemon)
+            released = self.n_released != n
+            if self.on_stop is not None and (released or G >= stop) and self.now < math.inf:
+                self.on_stop(self.now)
+            if released or G < stop or stop >= t:
+                return G
+
+    def _next_event(self, t: float, t_daemon: float) -> float:
+        """`next_event` with no stop."""
         self._require_open("next_event")
         first = self.ahead[0][0] if self.ahead else math.inf
         own = min(t, t_daemon, first)
@@ -617,6 +666,7 @@ class LPRuntime:
                 self.now = max(self.now, a)
                 if seq not in self.released[ch]:
                     self.released[ch].add(seq)
+                    self.n_released += 1
                     if self.on_trigger is not None and ch in self.trigger_chs:
                         self.on_trigger(ch, seq)
                     if seq not in self.arrived[ch]:

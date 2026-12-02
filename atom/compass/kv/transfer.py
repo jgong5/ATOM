@@ -84,6 +84,7 @@ having, and it is not a bare import of this file.
 from __future__ import annotations
 
 import bisect
+import copy
 import dataclasses
 import enum
 import heapq
@@ -646,6 +647,12 @@ class Wire:
     def count(self, t: float) -> int:
         return bisect.bisect_right(self._s, t) - bisect.bisect_right(self._e, t)
 
+    def copy(self) -> Wire:
+        """A copy, counting as this one does until either changes."""
+        w = Wire()
+        w._s, w._e = list(self._s), list(self._e)
+        return w
+
     def forget_before(self, floor: float) -> None:
         # The m spans ended before floor started before it too, so the m
         # earliest starts are all before it: dropping both leaves every count
@@ -657,7 +664,8 @@ class Wire:
         return len(self._e)
 
 
-def settle_serial(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: bool, wire: Wire, spans: Wire, cap: int) -> None:
+def settle_serial(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: bool, wire: Wire, spans: Wire, cap: int,
+                  first: tuple | None = None) -> float | None:
     """`CALL_GAP` / `CALL_NIC_SHARE`: decide every call asked by `until`
     (before it, with `before`) of one stage's `SerialServe` jobs, across them
     in the order their RDMA posts start (`SerialServe.call_start`; ties by
@@ -666,7 +674,12 @@ def settle_serial(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic
     decided on it at its start (`wire`), the next call's gap from the stage's
     write tasks in service at its end, capped at the pool's `cap`: the writes
     started and not decided, and the decided ones until their ends (`spans`).
-    A call is decided once, when asked: one asked later is not counted."""
+    A call is decided once, when asked: one asked later is not counted.
+
+    With `first`, ``(after, writes)`` (`first_done`), it stops once no call
+    left can end before the earliest transfer end past `after` it has decided
+    -- with `writes`, the earliest write end -- and returns it (``inf`` for
+    none); None otherwise."""
 
     def tasks(t: float) -> int:
         live = sum(1 for job in jobs if job.a <= t for w in job.writes if w[1] > 0)
@@ -684,15 +697,47 @@ def settle_serial(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic
         if job.done is None:
             for j in range(len(job.writes)):
                 push(i, j)
+    best = math.inf
     while heap:
-        _, i, j = heapq.heappop(heap)
+        key, i, j = heapq.heappop(heap)
+        if first is not None and key >= best:
+            break  # it and every call after it start, so end, at or past `best`
         job = jobs[i]
         start, end = job.decide(j, law, nic, tasks if gap else None, wire.count)
         wire.add(start, end)
         if job.writes[j][1] <= 0:
             spans.add(job.a, end)
+            if first is not None:
+                after, writes = first
+                if writes:
+                    done = end
+                elif all(w[1] <= 0 for w in job.writes):
+                    done = max(w[0] for w in job.writes)
+                else:
+                    done = math.inf
+                if after < done < best:
+                    best = done
         else:
             push(i, j)
+    return best if first is not None else None
+
+
+def first_done(jobs, after: float, law: CallLaw, gap: bool, nic: bool, wire: Wire, spans: Wire, cap: int,
+               writes: bool = False) -> float:
+    """``COMPASS_KV_NOTICE_AT_DONE=1`` (`connector.NOTICE_AT_DONE`): the earliest
+    end past `after` of one of the `SerialServe` `jobs`' transfers -- with
+    `writes`, of one of their writes -- were nothing new to come: their calls
+    not yet decided decided as `settle_serial` decides them, on copies of the
+    jobs, `wire` and `spans`, which are left as they were. ``inf`` for none."""
+    clones = []
+    for job in jobs:
+        c = copy.copy(job)
+        c.writes = [list(w) for w in job.writes]
+        for name in ("waited", "long", "calls", "freed", "gapped", "wsum", "nsum"):
+            setattr(c, name, list(getattr(job, name)))
+        c.log = None
+        clones.append(c)
+    return settle_serial(clones, math.inf, False, law, gap, nic, wire.copy(), spans.copy(), cap, first=(after, writes))
 
 
 def settle_shared(jobs, now: float, queue: DeviceQueue, ended=()) -> None:

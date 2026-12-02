@@ -102,6 +102,19 @@ transfer. A later stage, which runs no step loop's poll, takes its write
 requests and decides its writes at its forwards and at each pass of its idle
 loop (`has_pending_work`), polling at the head's idle cadence.
 
+Under ``COMPASS_KV_NOTICE_AT_DONE=1`` (opt-in, `NOTICE_AT_DONE`), a serving
+stage takes its write requests and decides its writes' calls wherever its
+clock owner waits -- in a forward's charge, in its PP receive, idle -- so
+each write-done notice leaves at its transfer's end, as Mooncake's write
+listener thread and send workers, which run through the stage's own loop,
+take a request as it comes and notify as the last RDMA call ends: the
+stage's LP clock stops at its next transfer's end were nothing new to come
+(`transfer.first_done`, `LPRuntime.stop_fn`), and a TAR of it at most every
+``serve_gather_s + call_c0_s``, less than any write takes, so a write
+request that arrived inside a forward is taken before any of its writes can
+end (an NER already returns at each release). Its calls are still decided
+once, when asked, by what the stage knows then (`transfer.settle_serial`).
+
 The worker half reports nothing. The engine still builds and polls it.
 """
 
@@ -137,6 +150,7 @@ from atom.compass.kv.transfer import (
     call_gap_on,
     call_nic_share_on,
     settle_serial,
+    first_done,
 )
 from atom.kv_transfer.disaggregation.base import (
     KVConnectorBase,
@@ -350,6 +364,56 @@ def call_law_check(serial: bool, serve, producer: bool):
     return CallLaw.load(path)
 
 
+#: ``COMPASS_KV_NOTICE_AT_DONE=1`` (opt-in, under `SERIAL_SLOTS` and the call
+#: law; unset or 0, nothing changes; #3720 L5): a serving stage takes each
+#: write request at its arrival and decides its calls wherever its clock owner
+#: waits, so each write-done notice leaves at its transfer's end (the module's
+#: docstring). On MiniMax-M3.1's CAL c120 (cal2, calseg3, calseg4) decode had
+#: the last write-done 0.3 ms (p50; p90 0.9) after the last RDMA call, where
+#: COMBO2's stages, taking and deciding only where their own loop stops, sent
+#: it 51 ms late at p90.
+NOTICE_AT_DONE = "COMPASS_KV_NOTICE_AT_DONE"
+
+
+def notice_at_done_on() -> bool:
+    """`NOTICE_AT_DONE` set to anything but 0."""
+    return os.environ.get(NOTICE_AT_DONE, "0") not in ("", "0")
+
+
+def notice_at_done_check(serial: bool, law, serve, producer: bool) -> bool:
+    """`NOTICE_AT_DONE` on a serving producer stage; False unset, on decode or
+    with no stage serving. Refused without `SERIAL_SLOTS` and the call law
+    (`CALL_GAP` / `CALL_NIC_SHARE`), whose calls it decides."""
+    if not notice_at_done_on() or not (producer and serve is not None):
+        return False
+    if not serial:
+        raise ValueError(f"{NOTICE_AT_DONE}=1 decides the calls of {SERIAL_SLOTS}=1's send workers: set it")
+    if law is None:
+        raise ValueError(f"{NOTICE_AT_DONE}=1 decides the calls of the call law: set {CALL_GAP} or {CALL_NIC_SHARE}")
+    return True
+
+
+def notice_take_every(serve, law) -> float:
+    """`NOTICE_AT_DONE`: how often at most a serving stage's TAR stops to
+    take its write requests, ``serve_gather_s + call_c0_s``: a write's first
+    call waits the gather (and its share of ``serve_gather_one_s``) and its
+    bytes move after the call's fixed part, so no write ends that soon after
+    its request arrived, and one taken by then is decided before its end."""
+    return serve.gather_s + law.call_c0_s
+
+
+def _hook_stops(stage) -> None:
+    """`NOTICE_AT_DONE`: `stage`'s LP clock stops at its next transfer's end
+    and inside a TAR at most every `notice_take_every`, where it takes and
+    decides (`LPRuntime.stop_fn` / `on_stop` / `stop_every`); one serving
+    stage a process."""
+    rt = stage._rt
+    if rt.stop_fn is not None:
+        raise ValueError(f"{NOTICE_AT_DONE}=1: a second serving stage in one process")
+    rt.stop_fn, rt.on_stop = stage._next_stop, stage._at_stop
+    rt.stop_every = notice_take_every(stage._serve, stage._call_law)
+
+
 #: `SERIAL_SLOTS`: set once this process's forwards reach its serving stages
 #: at their price (`_hook_price`).
 _PRICE_HOOKED: list = []
@@ -560,6 +624,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _pool_cap = None  # COMPASS_KV_SEND_POOL unset: every transfer starts on arrival
     _serial = None  # COMPASS_KV_SERIAL_SLOTS unset: no worker, the link's device-wait share
     _call_law = None  # COMPASS_KV_CALL_GAP / COMPASS_KV_CALL_NIC_SHARE unset: E6's calls, write by write
+    _notice = False  # COMPASS_KV_NOTICE_AT_DONE unset: takes and decisions where the stage's loop stops
 
     def __init__(self, config) -> None:
         import zmq
@@ -773,6 +838,12 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 _SERVING.add(self)
                 if self._serial is not None:
                     _hook_price()
+                if notice_at_done_check(self._serial is not None, self._call_law, self._serve, True):
+                    # COMPASS_KV_NOTICE_AT_DONE: the cached next stop and the state it was projected from; stops and
+                    # arrivals handled.
+                    self._notice, self._stop_at, self._stop_of, self._stops = True, None, None, [0, 0]
+                    _hook_stops(self)
+                    logger.info("compass: KV notice at done, stage %d: on", self._stage)
 
     def _bind_write_done(self, kv_config: dict, table, me) -> None:
         """Each rank pair's write-done notice socket, where the run declares
@@ -1465,6 +1536,43 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._take_write_requests()
         if self._jobs or self._pool_waiting:
             SimulatedKVConnectorScheduler._serve_settle(self, now, horizon)
+
+    def _state(self) -> tuple:
+        """`NOTICE_AT_DONE`: what a projection depends on that a decision, a
+        take or a forward's price changes."""
+        return (
+            len(self._jobs),
+            len(self._pool_waiting),
+            sum(c for job, *_ in self._jobs for c in job.calls),
+            self._serial_l0,
+        )
+
+    def _next_stop(self) -> float:
+        """`NOTICE_AT_DONE` (`LPRuntime.stop_fn`): the earliest end past now of
+        a transfer this stage has started, were nothing new to come, or with
+        write requests waiting for the send pool, of a write (`transfer.
+        first_done`); ``inf`` with none. Projected again only once a decision,
+        a take or a price changed the stage's state, or the clock passed it."""
+        now, state = self._rt.now, SimulatedKVConnectorScheduler._state(self)
+        if self._stop_at is None or self._stop_at <= now or state != self._stop_of:
+            jobs = [job for job, *_ in self._jobs if job.done is None]
+            self._stop_at = (
+                first_done(jobs, now, self._call_law, self._call_gap, self._call_nic, self._wire, self._wspans,
+                           self._pool_cap, writes=bool(self._pool_waiting))
+                if jobs
+                else math.inf
+            )
+            self._stop_of = state
+        return self._stop_at
+
+    def _at_stop(self, now: float) -> None:
+        """`NOTICE_AT_DONE` (`LPRuntime.on_stop`): take the write requests
+        released so far, as Mooncake's listener thread does on each, and decide
+        the stage's writes up to `now`, each notice leaving no earlier."""
+        self._stops[0] += 1
+        self._take_write_requests()
+        if self._jobs or self._pool_waiting:
+            SimulatedKVConnectorScheduler._serve_settle(self, now)
 
     def _serve_poll(self) -> None:
         """A later stage: take its write requests, then decide its writes."""
