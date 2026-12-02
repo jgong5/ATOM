@@ -162,6 +162,42 @@
    "mechanism_why": "the prefill end of the kv_ready channel: the wrapped socket stamps the send with the arrival it is given, never before the LP's time plus the lookahead, and the step loop that makes it is the clock owner"
   },
   {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._post_early::self._fabric.send((\"early\", [post]), at=a)::p2p#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler._post_early",
+   "call": "self._fabric.send",
+   "expr": "self._fabric.send((\"early\", [post]), at=a)",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "with the NIC model on and early handoff, decode posts an early transfer's write request to LP fabric, which starts each chunk's flow from it or from prefill's publication and answers the done time and handoff",
+   "mechanism": "K4",
+   "mechanism_why": "the engine end of engine-D->fabric:kv#dpN: the clock owner stamps the post at the write request's arrival, its lookahead past now"
+  },
+  {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._tell::self._pubfab.send((kind, items), at=at)::p2p#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler._tell",
+   "call": "self._pubfab.send",
+   "expr": "self._pubfab.send((kind, items), at=at)",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "with the NIC model on and early handoff, prefill posts each forward's completed pages and each request's end and handoff to LP fabric",
+   "mechanism": "K4",
+   "mechanism_why": "the engine end of engine-P->fabric:pub#dpN: the clock owner stamps each post at the forward's return or the end, plus the channel's lookahead"
+  },
+  {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler.request_finished::self._fabric.send((\"forget\", params[\"transfer_id\"]))::p2p#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler.request_finished",
+   "call": "self._fabric.send",
+   "expr": "self._fabric.send((\"forget\", params[\"transfer_id\"]))",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "a decode request that finishes before its write request tells LP fabric to drop what prefill published for its early transfer",
+   "mechanism": "K4",
+   "mechanism_why": "the engine end of engine-D->fabric:kv#dpN, stamped at the channel's lookahead by the clock owner"
+  },
+  {
    "id": "atom/compass/run/__init__.py::_workers_say::workers.call_func(\"refused_commands\", wait_out=True)::worker_rpc#0",
    "file": "atom/compass/run/__init__.py",
    "symbol": "_workers_say",
