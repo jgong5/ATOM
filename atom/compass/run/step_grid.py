@@ -134,8 +134,13 @@ BUCKETS = "ATOM_TOKEN_GRAPH_SIZES"
 #: decide, with the all-to-all backend and whether mori imports (`MORI`), whether
 #: a MoE fuses its shared expert into aiter's top-k table (`model_ops/topK.py`):
 #: two under DP attention, and one for an MXFP8 shared expert beside MXFP4
-#: routed ones; and DeepSeek-V4's and V4.1's FP4 index scorer on gfx950, from
-#: which ATOM resolves the index cache's layout (`Config.index_cache_layout`).
+#: routed ones; DeepSeek-V4's and V4.1's FP4 index scorer on gfx950, from
+#: which ATOM resolves the index cache's layout (`Config.index_cache_layout`);
+#: and the pure-DP draft head's vocabulary sharding and its row bound (ATOM
+#: #3939 under DP attention: DeepSeek-V4.1's DSpark block reads a ``V / dp``
+#: slice of the LM head beside one DP all-gather and a Markov pick over the
+#: group, instead of the whole replicated head, on a draft of at most the
+#: bound's rows).
 READ_OFF_DEFAULT = (
     BUCKETS,
     "ATOM_REPLICATE_VOCAB_EMBED",
@@ -143,6 +148,8 @@ READ_OFF_DEFAULT = (
     "ATOM_DISABLE_MORI_EP",
     "ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4",
     "ATOM_V4_UNIFIED_MQA",
+    "ATOM_DP_DRAFT_ARGMAX",
+    "ATOM_DP_DRAFT_ARGMAX_MAX_ROWS",
 )
 #: ATOM's default and parser of a switch ATOM reads as ``== "1"``.
 _FLAG = ("0", lambda value: value == "1")

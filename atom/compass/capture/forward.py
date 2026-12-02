@@ -1097,7 +1097,12 @@ def _patches(recorder):
     from triton.runtime.jit import JITFunction
 
     from atom.model_loader import loader
-    from atom.model_ops import module_dispatch_ops, moe, rejection_sampler
+    from atom.model_ops import (
+        dp_vocab_shard_pad,
+        module_dispatch_ops,
+        moe,
+        rejection_sampler,
+    )
     from atom.model_ops.attentions import gdn_attn
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
     from atom.utils import CpuGpuBuffer, forward_context
@@ -1282,6 +1287,7 @@ def _patches(recorder):
         ),
         (module_dispatch_ops, "_dual_stream_is_active", one_stream_in_micro_batch),
         (rejection_sampler, "_synthetic_generator", lambda device: torch.Generator()),
+        *_declared_shard_pad(dp_vocab_shard_pad),
         *peers.comm_fused(recorder),
         *_mono(recorder, unpatched),
     ):
@@ -1291,6 +1297,28 @@ def _patches(recorder):
     stack.enter_context(patch.object(sampler, "_synthetic_step", steps, create=True))
     stack.enter_context(_entries(recorder))
     return stack
+
+
+#: The row pad a capture states for ATOM #3939's DP-vocab-sharded draft head.
+SHARD_PAD = 0
+
+
+def _declared_shard_pad(module):
+    """ATOM #3939's measured row pad for the DP-vocab-sharded draft head
+    (`dp_vocab_shard_pad.shard_gemm_pad`), stated, as `(owner, name, value)`
+    patches. On a card it runs every candidate pad's GEMM on random rows,
+    compares each with the replicated head's bit for bit, and takes the DP
+    group's agreement: device work no fake tensor computes, and a collective
+    over a group the capture has not. Every candidate is held exact, so the
+    shape takes `SHARD_PAD`, the unpadded GEMM (33 of the 51 draft shapes on
+    MI355X, dp 8, `PAD_CANDIDATES`), and the step is traced on the sharded
+    head as a real run takes it."""
+    candidates = len(module.PAD_CANDIDATES)
+    exact = [i == module.PAD_CANDIDATES.index(SHARD_PAD) for i in range(candidates)]
+    return [
+        (module, "_exact_pads", lambda head, rows, rank, world: list(exact)),
+        (module, "group_min_each", lambda values, group: list(values)),
+    ]
 
 
 def _in_no_graph_capture():
