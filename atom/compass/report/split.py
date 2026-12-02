@@ -14,7 +14,8 @@ to OUT/`FILE`, one JSON document, and no other file changes:
   - ``prefill_s``, from there to the return of the forward holding its final
     prefill chunk;
   - ``kv_transfer_s``, a deployment's only: from there to the entry of the
-    decode side's first forward holding it;
+    decode side's first forward holding it (under early handoff, where decode
+    pulls while prefill computes, the transfer's tail past prefill's end);
   - ``decode_s``, from there, an instance's from its prefill's end, to its
     end at the client.
   They sum to aiperf's ``e2el_s``. ``forward_ttft_s`` runs from its send
@@ -378,6 +379,14 @@ def split(run) -> dict:
         for into, got in zip((first, named, lmcache), held):
             into |= {(k, *key): value for key, value in got.items()}
     done, unsplit = _client(run, simulated)
+    # An early handoff's transfer id (ATOM #3773 + #3976) is not prefill's
+    # request id: prefill's own transfers line names it beside the response
+    # id its steps name the request by.
+    early, by_name = {}, {name: key for key, (name, *_) in named.items()}
+    for k, (path, _) in enumerate(prefills):
+        if (path / STEPS / TRANSFERS).exists():
+            for t in read_jsonl(path / STEPS / TRANSFERS):
+                early[k, t["transfer_id"]] = t["response_id"]
     # Each decode-side request's instance and forwards, by its response id.
     own, decode = {}, {}
     if not decodes:
@@ -386,11 +395,11 @@ def split(run) -> dict:
         if not (path / STEPS / TRANSFERS).exists():
             raise ValueError(f"{path / STEPS} holds no {TRANSFERS}")
         for t in read_jsonl(path / STEPS / TRANSFERS):
-            own[t["response_id"]] = (
-                _sender(t, prefills),
-                t["remote_dp_rank"],
-                t["transfer_id"],
-            )
+            k = _sender(t, prefills)
+            key = (k, t["remote_dp_rank"], t["transfer_id"])
+            if key not in named and (k, t["transfer_id"]) in early:
+                key = by_name.get(early[k, t["transfer_id"]], key)
+            own[t["response_id"]] = key
         _, decoded, _ = _record(path, simulated, every=False)
         decode |= {name: (j, forwards) for name, *forwards in decoded.values()}
     events, decoded_by = {}, {}

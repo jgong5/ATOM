@@ -105,10 +105,15 @@ def _record(side, lines, simulated, transfers=()) -> None:
         )
 
 
-def _deployment(run, kv_link="inter_node", d=DECODE_S, simulated=False) -> None:
+def _deployment(
+    run, kv_link="inter_node", d=DECODE_S, simulated=False, early=False
+) -> None:
     """A 1P1D run of two requests, A and B, its decode side's clock `d` ahead,
     each decode forward handing the one before's tokens over, and three aiperf
-    did not split: one errored, one with no response id, one no step names."""
+    did not split: one errored, one with no response id, one no step names.
+    With `early`, each went by early handoff (ATOM #3773 + #3976): its
+    transfer id is prefill's ``early-<hex>``, which prefill's transfers line
+    names beside its response id."""
     run.mkdir()
     (run / "run.json").write_text(json.dumps({"kv_link": kv_link}))
     load = [[1, "load", 0, 64], [1, "save", 64, 200]]
@@ -120,6 +125,7 @@ def _deployment(run, kv_link="inter_node", d=DECODE_S, simulated=False) -> None:
             _line(2, 1.9, 2.2, [(2, 50, 50)], [(2, "kb", "pb")]),
         ],
         simulated,
+        transfers=[("early-a", "pa"), ("early-b", "pb")] if early else (),
     )
     _record(
         run / "decode",
@@ -129,7 +135,9 @@ def _deployment(run, kv_link="inter_node", d=DECODE_S, simulated=False) -> None:
             _line(2, d + 2.7, d + 2.72, is_dummy_run=True),
         ],
         simulated,
-        transfers=[(1, "a"), (2, "b")],
+        transfers=(
+            [("early-a", "a"), ("early-b", "b")] if early else [(1, "a"), (2, "b")]
+        ),
     )
     _export(
         run,
@@ -240,6 +248,20 @@ def test_a_deployment_of_two_prefill_instances_joins_each_transfer_to_its_sender
     ):
         assert {k: r[k] for k in expected} == pytest.approx(expected)
     assert out["unsplit"] == {}
+
+
+def test_an_early_handoff_s_transfer_joins_through_prefill_s_transfers_line(
+    tmp_path,
+):
+    """A request handed off early names prefill's ``early-<hex>`` transfer id,
+    not its request id; prefill's own transfers line names it beside the
+    response id prefill's steps name it by, and the split is the same."""
+    legacy, early = tmp_path / "legacy", tmp_path / "early"
+    _deployment(legacy)
+    _deployment(early, early=True)
+
+    assert split.write(early) == split.write(legacy)
+    assert len(split.write(early)["requests"]) == 2
 
 
 def test_a_transfer_naming_no_prefill_instance_refuses_the_split(tmp_path):
