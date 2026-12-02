@@ -110,6 +110,16 @@ GRADED_ONLY_ENV = "COMPASS_FIT_GRADED_ONLY"
 #: The variable that, with `GRADED_ONLY_ENV`, keeps only that many seconds of
 #: a record's graded window, from its first step's entry (module docstring).
 GRADED_SECONDS_ENV = "COMPASS_FIT_GRADED_SECONDS"
+#: The variable naming, comma separated, the client runs whose steps no fit
+#: takes: a client run is left out when one of its path's directory names is
+#: named, so a calibration record's segment (`cal_v1.sh` puts each lane's
+#: client run under OUT/<segment>/<lane>) is left out by its segment's name.
+#: A step is its client run's as `parity.served` splits the record, and a step
+#: no client run holds stays. Kimi-K3 (12-02): a calibration that also holds a
+#: skewed long-context drain (D-v3skew) leaves out the uniform one (D-v3), whose
+#: rows of like context the decode vectors' summed-context column prices apart
+#: from the agentic decodes it is fitted for.
+DROP_ENV = "COMPASS_FIT_DROP_SEGMENTS"
 #: A step measurement's one member: the bench replies for the whole TP group.
 MEMBER = ("measurement", Topology().ranks()[0], "json")
 #: What names a GPU's model in run.json's `device`.
@@ -202,6 +212,7 @@ def _record(
         )
     record = served(steps, client_runs)
     spans = client_spans(record)
+    dropped = _dropped(record, client_runs)
     # Each step within a calibration ladder's span, to the rungs it calibrates.
     laddered = {
         n: tuple(sorted(rungs))
@@ -241,6 +252,8 @@ def _record(
     for got, _ in label_run(files, name, _split, floored):
         dummies = None
         for s in got:
+            if (s.rank, s.step) in dropped:
+                continue
             if graded is not None and s.step not in graded:
                 continue
             if graded_to is not None and s.step >= graded_to:
@@ -315,6 +328,24 @@ def _sampled(params: str) -> str:
     them, less `PLACEMENT`'s."""
     kept = {k: v for k, v in json.loads(params).items() if k not in PLACEMENT}
     return json.dumps(kept, sort_keys=True)
+
+
+def _dropped(record: dict, client_runs) -> frozenset:
+    """The (DP rank, step) pairs of `record` whose client run `DROP_ENV` names
+    (by a directory name of its path), as `parity.served` splits the record;
+    a name no client run of any record holds is not an error here, as a
+    record of another design may hold none of them."""
+    names = {n for n in os.environ.get(DROP_ENV, "").split(",") if n}
+    if not names:
+        return frozenset()
+    runs = {
+        k
+        for k, path in enumerate(client_runs)
+        if names & {p.name for p in Path(path).parents}
+    }
+    return frozenset(
+        (s["dp_rank"], s["step"]) for s in _steps(record) if s["client_run"] in runs
+    )
 
 
 def _steps(record: dict) -> list[dict]:
