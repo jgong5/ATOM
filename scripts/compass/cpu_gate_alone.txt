@@ -8,11 +8,11 @@
 # where it was measured.
 #
 # 14 tests fail in the gate with `No HIP GPUs are available` in aiter's
-# `_mla_resolve_arch`: its fixture imports aiter_mla under tests/aiter_stub.py's
-# stand-ins and fakes aiter's sizes only when it gets the stand-in, and the gate's
-# process holds aiter_mla imported against the image's aiter.
-# tests/compass/test_prefill_host_reads.py lends aiter's Triton arch probe gfx950
-# while it imports engine modules, after which tests/test_dcp_sparse_filter.py
-# imports aiter_mla; alone, 111 pass and 13 skip, as at pure upstream a62134f99,
-# nightly_202611240650, 3f5f624a7
+# `_mla_resolve_arch`. Its fixture imports aiter_mla under tests/aiter_stub.py's
+# stand-ins and fakes aiter's sizes only when it gets the stand-in. A process
+# that collects all of tests/ already holds aiter_mla imported against the
+# image's aiter by an earlier upstream file's collection:
+# tests/test_dcp_sparse_filter.py, and with it ignored tests/test_dcp_topk.py or
+# tests/test_gdn_state_relocation.py. Alone, 111 pass and 13 skip, as at pure
+# upstream a62134f99, nightly_202611240650, 3f5f624a7
 tests/test_dcp_sparse_prefill_kv.py
