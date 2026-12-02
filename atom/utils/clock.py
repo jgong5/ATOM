@@ -28,13 +28,13 @@ carried one, `next_event` asks the authority for every message below the next
 ceiling ahead of time; the owner releases each in the step that reaches it.
 `ask_next_event`, whose caller waits on the connection, always asks.
 
-An owner marked `quiet_ok` (a downstream pipeline stage under
-``COMPASS_PP_QUIET``, `atom.compass.runner.pp_send.install`) whose grants carry
-the authority's essential horizon (`atom.compass.clock.Released.horizon`) also
-answers its own `next_event` up to its ceiling less the cycle term while its
-sends since the call allow, as its `advance_to`, and for a daemon deadline at
-or below that horizon: the authority grants a daemon deadline once some
-essential time reaches it, and its horizon only grows.
+An owner whose grants carry the authority's essential horizon
+(`atom.compass.clock.Released.horizon`, handed to a downstream pipeline stage
+under ``COMPASS_PP_QUIET`` and to an engine LP with no offering channel into it
+under ``COMPASS_NER_WIDE``) also answers its own `next_event` up to its ceiling
+less the cycle term while its sends since the call allow, as its `advance_to`,
+and for a daemon deadline at or below that horizon: the authority grants a
+daemon deadline once some essential time reaches it, and its horizon only grows.
 
 A member of a DP group, its connection bound as one (``conn.member``), asks
 its group step's rounds up to its own return in one call, and the rounds it
@@ -163,7 +163,7 @@ class _Wakeup(threading.Event):
 
 
 class LPRuntime:
-    #: A `quiet_ok` owner's own NER steps past its ceiling between two calls,
+    #: An owner's own NER steps past its ceiling between two calls,
     #: at most: the call that reports them is one frame, which the clock's
     #: stream takes up to `atom.compass.clock_transport.stream.LARGEST_FRAME`
     #: (about 50 bytes a step); past them it asks, as the authority's own
@@ -218,8 +218,9 @@ class LPRuntime:
         self.wide = -math.inf
         self.may_widen = not any(table.offering(c) for c in into)
         # A downstream pipeline stage under COMPASS_PP_QUIET (set by its stage
-        # loop's install), and the essential horizon its latest grant carried:
-        # with both, `next_event` answers more of its own NERs.
+        # loop's install, which states its floor), and the essential horizon
+        # its latest grant carried: with one, `next_event` answers more of its
+        # own NERs.
         self.quiet_ok = False
         self.horizon: float | None = None
         # Min over its sends since its last call of the arrival plus the least
@@ -445,11 +446,13 @@ class LPRuntime:
             self._own_step("NER", t, own)
             return own
         if (
-            self.quiet_ok
-            and self.horizon is not None
+            self.horizon is not None
             and self.member is None
             and len(self.steps) < self.QUIET_STEPS
         ):
+            # Only from a grant that carried the horizon: the authority hands
+            # it to an LP whose NER it replays past the ceiling (a quiet stage
+            # under COMPASS_PP_QUIET, an engine LP under COMPASS_NER_WIDE).
             # Past the cycle term only while no send since the call can
             # provoke an earlier reaction; a daemon deadline at or below the
             # horizon the grant carried; at most `QUIET_STEPS` steps a call.
@@ -585,8 +588,10 @@ class LPRuntime:
             self.ceiling = below
             wide = getattr(released, "wide", None)
             self.wide = -math.inf if wide is None or not self.may_widen else wide
-            if self.quiet_ok:
-                self.horizon = getattr(released, "horizon", None)
+            # Carried only to an LP whose NER the authority replays past the
+            # ceiling; never taken with an offering channel in.
+            horizon = getattr(released, "horizon", None)
+            self.horizon = horizon if self.may_widen else None
         else:  # a member answers none of its own calls, only its owed rounds
             self.owed_ceiling = below
         if ceiling is None and not self.ahead:

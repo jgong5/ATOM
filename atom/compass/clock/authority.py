@@ -132,6 +132,14 @@ grows, so the stage may answer its own NER for a daemon deadline at or below
 it; and its own NER, as its TARs, may pass its ceiling up to the ceiling less
 the cycle term while its sends since the grant allow (`_replay`).
 
+Under `NER_WIDE` (opt-in), every engine LP with no offering channel into it
+(`ner_wide_lps`; engine-D of a prefill-decode run, a pipeline's later stages)
+gets the same for its NERs, without a floor: its grants with a ceiling carry
+the horizon, and its own NER may pass the ceiling up to the ceiling less the
+cycle term while its sends since the grant allow, for a daemon deadline only
+at or below the horizon. Nothing reaches it below that ceiling, so each step
+is the grant its own request would have had; `_replay` checks each.
+
 Nothing here reads a clock, opens a socket or starts a thread. The caller
 carries requests in and replies out.
 """
@@ -181,6 +189,33 @@ def quiet_stages(ids) -> dict:
         i
         for i in ids
         if downstream_stage(i.name) and f"{i.name.rpartition('-pp')[0]}-pp0" in names
+    )
+
+
+#: Set to 1 (opt-in; unset or 0, nothing changes), an engine LP with no
+#: offering channel into it answers its own NERs past its ceiling (the module
+#: text). Read by the authority alone: an LP takes the wider rule only from a
+#: grant that carries the horizon.
+NER_WIDE = "COMPASS_NER_WIDE"
+
+
+def ner_wide_on() -> bool:
+    """`NER_WIDE` set to anything but 0."""
+    return os.environ.get(NER_WIDE, "0") not in ("", "0")
+
+
+def ner_wide_lps(channels, ids) -> dict:
+    """The LPs among `ids` that `NER_WIDE` lets answer their own NERs past the
+    ceiling, as a dict with None values: with the switch set, each engine LP
+    no offering channel goes into (an offering message's handler may send at
+    its arrival, which an own step past it would leave behind)."""
+    if not ner_wide_on():
+        return {}
+    return dict.fromkeys(
+        i
+        for i in ids
+        if i.name.startswith("engine")
+        and not any(channels.offering(c.name) for c in channels.channels_into(i))
     )
 
 
@@ -336,6 +371,9 @@ class ClockAuthority:
         # dicts with None values, read for membership as the sets above. None
         # on a run with no pipeline (`quiet_stages`): there the switch is a no-op.
         self._quiet = quiet_stages(self._ids)
+        # Under `NER_WIDE`: the engine LPs answering their own NERs past the
+        # ceiling (none unless set).
+        self._ner_wide = ner_wide_lps(channels, self._ids)
         for i in self._quiet:
             self._covered[i] = dict.fromkeys(c.name for c in channels.channels_from(i))
             self._triggers[i] = dict.fromkeys(c.name for c in channels.channels_into(i))
@@ -1007,7 +1045,7 @@ class ClockAuthority:
             released.ceiling = self._ceiling[i] = self._ceiling_of(i, g, released)
             if not self._offering[i]:
                 released.wide = self._wide[i] = self._wide_of(i, g)
-            if i in self._quiet:
+            if i in self._quiet or i in self._ner_wide:
                 released.horizon = self._horizon
         if i in self._floor and any(
             msgs for name, msgs in released.items() if name in self._triggers[i]
@@ -1134,10 +1172,12 @@ class ClockAuthority:
     def _replay(self, i: LpId, kind: str, t: float, to: float) -> None:
         """One step `i` took on its own, asking `t` and answered `to`, as the
         grant its own request would have had. A TAR, and under `PP_QUIET` a
-        downstream stage's NER, may pass the ceiling up to the ceiling less
+        downstream stage's NER or under `NER_WIDE` an engine LP's NER (with no
+        offering channel into it), may pass the ceiling up to the ceiling less
         its cycle term while the sends before it allow."""
         ceiling = self._ceiling.get(i, -math.inf)
-        if (kind == TAR or kind == NER and i in self._quiet) and to >= ceiling:
+        wide_ner = kind == NER and (i in self._quiet or i in self._ner_wide)
+        if (kind == TAR or wide_ner) and to >= ceiling:
             ceiling = max(
                 ceiling,
                 min(self._wide.get(i, -math.inf), self._sent_min.get(i, math.inf)),

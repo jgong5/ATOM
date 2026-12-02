@@ -59,6 +59,12 @@ def _table():
     return table
 
 
+@pytest.fixture(autouse=True)
+def _no_ner_wide(monkeypatch):
+    """These tests are of COMPASS_PP_QUIET alone (test_ner_wide.py has the other)."""
+    monkeypatch.delenv("COMPASS_NER_WIDE", raising=False)
+
+
 @pytest.fixture
 def on(monkeypatch):
     monkeypatch.setenv("COMPASS_PP_QUIET", "1")
@@ -311,7 +317,10 @@ def _stage(quiet, *replies):
 
 @pytest.mark.parametrize("quiet", [False, True])
 def test_a_quiet_stage_answers_its_daemon_ner_below_the_wide_ceiling_and_the_horizon(quiet):
-    rt = _stage(quiet, _grant(1.0, 1.048, 10.001, 10.0), _grant(1.001, 1.049, 10.001, 10.0))
+    """The wider rule is the authority's to grant: an LP takes it from a grant
+    that carries the horizon, and asks as before from one that does not."""
+    horizon = 10.0 if quiet else None
+    rt = _stage(quiet, _grant(1.0, 1.048, 10.001, horizon), _grant(1.001, 1.049, 10.001, horizon))
     assert rt.next_event(INF, 1.0) == 1.0
     assert rt.next_event(INF, 1.001) == 1.001
     assert len(rt.conn.sent) == (1 if quiet else 2)
