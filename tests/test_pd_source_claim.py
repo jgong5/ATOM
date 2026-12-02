@@ -87,6 +87,8 @@ def _mooncake(is_producer=True, pp_size=1):
         dcp_size=1,
         hash_block_size=16,
         pp_size=pp_size,
+        # Early handoff off: no early-handoff state may be touched.
+        _speculative=False,
     )
 
 
