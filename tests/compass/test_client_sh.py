@@ -589,30 +589,47 @@ def test_sigterm_during_aiperf_leaves_it_not_running(tmp_path):
     assert not alive
 
 
+#: How long a stand-in may take to start or leave, a bound on a hang alone.
+HUNG_S = 600
+
+
+@pytest.mark.parametrize(
+    "sigint", [signal.default_int_handler, signal.SIG_IGN], ids=["default", "ignored"]
+)
 def test_sigterm_during_aiperf_stops_it_gracefully_and_exports_what_it_recorded(
-    tmp_path,
+    tmp_path, sigint
 ):
-    """aiperf's SIGINT stops it sending and writes what it has; ended before
-    its export, it leaves only the raw records its record processors flushed,
-    whose requests the export still names, with no traces, arguments, or
-    request parameters, which aiperf's export alone states. A request whose
+    """aiperf's SIGINT stops it sending and writes what it has, also when
+    client.sh inherits SIGINT ignored, as a shell's background job does; ended
+    before its export, it leaves only the raw records its record processors
+    flushed, whose requests the export still names, with no traces, arguments,
+    or request parameters, which aiperf's export alone states. A request whose
     raw record it still buffered, in its metrics alone, is listed unnamed."""
     out, env = _setup(tmp_path, SIM)
     seen = tmp_path / "seen.json"
-    p = subprocess.Popen(
-        ["bash", SCRIPT, out, *GOOD],
-        cwd="/",
-        env=env | {"BREAK": "ended"},
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    # client.sh inherits SIGINT ignored, or at its default, whatever this
+    # process's own is; a handler is not inherited.
+    own = signal.signal(signal.SIGINT, sigint)
     try:
-        deadline = time.monotonic() + 60
-        while not seen.exists() and time.monotonic() < deadline:
+        p = subprocess.Popen(
+            ["bash", SCRIPT, out, *GOOD],
+            cwd="/",
+            env=env | {"BREAK": "ended", "WAIT_S": "120"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    finally:
+        signal.signal(signal.SIGINT, own)
+    try:
+        # SIGTERM once aiperf runs, however long client.sh takes to start it.
+        deadline = time.monotonic() + HUNG_S
+        while not seen.exists() and p.poll() is None:
+            assert time.monotonic() < deadline, "aiperf never started"
             time.sleep(0.1)
+        assert p.poll() is None, p.communicate()
         p.terminate()
-        _, err = p.communicate(timeout=60)
+        _, err = p.communicate(timeout=HUNG_S)
     finally:
         p.kill()
     assert p.returncode == -signal.SIGTERM, err

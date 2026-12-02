@@ -256,12 +256,15 @@ args=(--endpoint-type chat --custom-dataset-type weka_trace
 # submissions do, which workload.json then names. The raw records
 # leave out each request's payload, its prompt, and are compressed once the
 # export is written. aiperf runs as a job, so that any exit of this script,
-# a SIGTERM's included, stops it.
+# a SIGTERM's included, stops it. Its graceful stop is SIGINT, which a
+# client.sh started as a shell's background job inherits ignored and would
+# pass on ignored, so aiperf starts with SIGINT at its default.
 dynamo=$(compass_dynamo_header) session=true
 [[ -z $dynamo ]] || session=false
+default_int='import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])'
 trap 'set +e; kill -TERM $(jobs -p) 2>/dev/null; wait' EXIT
 (cd "$OUT/client" && AIPERF_DATASET_MMAP_BASE_PATH=$OUT/client AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID=$session \
-    AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true exec "$HARNESS_PYTHON" "${aiperf[@]}" \
+    AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true exec python3 -c "$default_int" "$HARNESS_PYTHON" "${aiperf[@]}" \
     profile --url "${url#http://}" --model "$MODEL" --tokenizer "$MODEL" \
     --input-file "$OUT/client/traces" --artifact-dir "$OUT/artifacts" "${scrape[@]}" \
     --export-level raw "${args[@]}") \
@@ -300,7 +303,8 @@ ended() {
         ((SECONDS < deadline)) || { kill -KILL "$aiperf"; break; }
         sleep 1
     done
-    write_export warn
+    # An aiperf that wrote no artifacts leaves nothing to export.
+    [[ ! -d $OUT/artifacts ]] || write_export warn
     kill -TERM $$
 }
 trap ended TERM
