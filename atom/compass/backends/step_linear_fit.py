@@ -350,7 +350,16 @@ CONTEXT_PARALLEL = ("prefill_context_parallel_size", "decode_context_parallel_si
 #: Those a law cannot price at: the decode width is keyed in the law's engine
 #: config (`run.step_grid.keyed`), so a run at another width refuses it there.
 UNKEYED_CONTEXT_PARALLEL = ("prefill_context_parallel_size",)
-MAD_K = 3.5
+#: Scaled MADs past which a step's relative residual drops it (`_solve`).
+#: ``COMPASS_FIT_MAD_K`` sets it, 3.5 by default. Kimi-K3's prefill (12-02):
+#: whole 8192-token chunks dominate a record and fit within a 1.3% MAD, so at
+#: 3.5 every short prefill, whose device time the line through the chunks
+#: overstates by 30% or more, is dropped as an outlier and the intercept stays
+#: the chunks' (272 ms); at 8 they stay and the intercept falls to 146 ms.
+MAD_K_ENV = "COMPASS_FIT_MAD_K"
+MAD_K = float(os.environ.get(MAD_K_ENV) or 3.5)
+if not math.isfinite(MAD_K) or MAD_K <= 0:
+    raise ValueError(f"{MAD_K_ENV}={os.environ.get(MAD_K_ENV)!r}: a positive number of MADs")
 #: A relative residual this small is never an outlier, however tight the rest.
 MAD_FLOOR = 0.01
 MAD_PASSES = 20
