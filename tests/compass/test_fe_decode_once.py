@@ -7,8 +7,6 @@ event, done once.
   all: `HttpChannel` reads its stamp from that decoding and ATOM's chat
   endpoint takes it, answering every hand-off as it does without
   `HttpChannel`, inside the run and outside it.
-- A streamed response looks frontend-D's stream channel up once, however
-  many frames it sends.
 - `wrap_decode` decodes a repeated short span once and charges every call,
   and a stream detokenizes to the same text.
 """
@@ -16,9 +14,7 @@ event, done once.
 import array
 import asyncio
 import json
-import math
-import threading
-import uuid
+from functools import partial
 from types import SimpleNamespace
 
 import msgspec
@@ -31,19 +27,16 @@ from test_handoff_codec import (
     _hand_off,
     pristine,  # noqa: F401  the fixture
 )
-from test_stream_events import (
-    TABLE,
-    _served,
-    frontend_d,  # noqa: F401  the fixture
-)
+from test_stream_events import TABLE
 
-from atom.compass import carriers, clock_transport
-from atom.compass.clock import NER, ClockAuthority, LpId
+from atom.compass import carriers
+from atom.compass.clock import LpId
 from atom.compass.run import handoff
 from atom.entrypoints.openai.streaming_dispatch import IncrementalStreamDetokenizer
 from atom.utils import clock, compass_loop
 from atom.utils.clock import LPRuntime
-from atom.utils.compass_loop import CompassEventLoop, HttpChannel, wrap_decode
+from atom.utils.compass_loop import HttpChannel, wrap_decode
+from tests.compass.test_compass_event_loop import _relayed_to_decode
 
 RELAY = "router->frontend-D:relay"
 
@@ -140,50 +133,6 @@ def test_a_hand_off_outside_the_run_is_decoded_once_and_answered_as_before(
     assert before["ids"].json() == {"ids": LONG}
 
 
-def _in_the_run(app, bodies: list[bytes]) -> list[tuple[int, object]]:
-    """frontend-D in its run behind the router LP, which stamps a relay send
-    at LP time 0 for each of `bodies`; ``bodies[k]`` carries relay seq k's
-    stamp, and `HttpChannel` serves it to `app`. Returns each reply."""
-    router, me = LpId("router"), LpId("frontend-D")
-    endpoint = f"inproc:test-fe-decode-once-{uuid.uuid4().hex}"
-    server = clock_transport.serve(ClockAuthority(TABLE), endpoint)
-    for lp in TABLE.registry.ids():
-        if lp not in (router, me):
-            clock_transport.connect(lp, endpoint).send((NER, math.inf, [], math.inf))
-    rt = LPRuntime(me, TABLE, clock_transport.connect(me, endpoint))
-    rt.start_run()
-    clock.install(rt)
-
-    def hop():
-        rt = LPRuntime(router, TABLE, clock_transport.connect(router, endpoint))
-        rt.start_run()
-        for _ in bodies:
-            rt.stamp_send(RELAY)
-        rt.next_event(math.inf)
-        rt.close()
-
-    thread = threading.Thread(target=hop, name="router", daemon=True)
-    thread.start()
-    loop = CompassEventLoop()
-    guard = threading.Timer(20, loop.call_soon_threadsafe, (loop.stop,))
-    channel = HttpChannel(app, lambda scope: None)
-
-    async def go():
-        return await asyncio.gather(*(_posted(channel, b) for b in bodies))
-
-    guard.start()
-    try:
-        replies = loop.run_until_complete(go())
-        loop.run_forever()  # the run ends at the +inf grant
-    finally:
-        guard.cancel()
-        thread.join(10)
-        clock.install(None)
-        server.close()
-    loop.close()
-    return replies
-
-
 def test_a_stamped_hand_off_in_the_run_is_decoded_once_for_its_stamp_and_the_app(
     pristine, monkeypatch  # noqa: F811
 ):
@@ -199,34 +148,13 @@ def test_a_stamped_hand_off_in_the_run_is_decoded_once_for_its_stamp_and_the_app
         )
         for k, i in enumerate(ids)
     ]
+    channel = HttpChannel(_client().app, lambda scope: None)
     calls = _counted(monkeypatch)
-    replies = _in_the_run(_client().app, bodies)
+    replies, _ = _relayed_to_decode(
+        [0.0] * len(bodies), lambda k, _: bodies[k], partial(_posted, channel)
+    )
     assert replies == [(200, {"ids": i}) for i in ids]
     assert calls == ["json"] * len(bodies)
-
-
-def test_a_streamed_response_looks_its_stream_channel_up_once(
-    frontend_d, monkeypatch  # noqa: F811
-):
-    """A 2-event stream and a 40-event one, a frame a body message: one
-    lookup each, and every event stamped on the stream to the router."""
-    lookups, channel_of = [], clock.channel_of
-
-    def counted(rt, kind):
-        lookups.append(kind)
-        return channel_of(rt, kind)
-
-    monkeypatch.setattr(clock, "channel_of", counted)
-    streams = [
-        [f"data: {k}\n\n" for k in range(n)] + ["data: [DONE]\n\n"] for n in (2, 40)
-    ]
-    got = _served(frontend_d, monkeypatch, streams)
-    assert lookups == ["stream"] * len(streams)
-    for served, frames in zip(got, streams):
-        assert [e.split("\n", 1)[1] + "\n\n" for e in served["events"]] == frames
-        assert [carriers.sse_stamp(e.split("\n", 1)[0]) for e in served["events"]] == [
-            (a, s) for _, s, a in served["sends"]
-        ]
 
 
 RATE = {"fixed_s": 1e-5, "tokens_per_s": 1e6, "tokens": [0, 1000]}

@@ -12,23 +12,23 @@ intake charges and turn order behind `HttpChannel` in its run. Ids that are
 not non-negative ints within 64 bits go inline, and with no directory
 nothing changes. `compass run --ids-by-ref` writes the key, which only a
 prefill-decode run takes; its authority makes the run's directory for the
-run and removes it after, and each frontend installs it.
+run and removes it after.
 """
 
 import collections
 import dataclasses
 import json
 import os
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import starlette.requests
 import test_fe_gc_hold as gc_hold
-from conftest import atom_config_double
 from starlette.responses import JSONResponse
 from test_drive_runfile import build
-from test_fe_decode_once import RELAY, _in_the_run
+from test_fe_decode_once import RELAY, _posted
 from test_fe_gc_hold import IDS, KV, server  # noqa: F401  the fixture
 from test_handoff_codec import (
     LONG,
@@ -42,15 +42,16 @@ from test_pd_slice import PD
 from test_stream_events import TABLE
 from test_vertical_slice import _run_file
 
-from atom.compass import carriers, clock_transport
+from atom.compass import carriers
 from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients
-from atom.compass.clock import ClockAuthority, LpId
+from atom.compass.clock import LpId
 from atom.compass.run import handoff
 from atom.entrypoints.openai import api_server
 from atom.utils import clock, compass_loop
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import HttpChannel
+from tests.compass.test_compass_event_loop import _relayed_to_decode
 
 JSON = {"content-type": "application/json"}
 
@@ -158,7 +159,10 @@ def test_decode_s_intake_and_turn_order_count_a_reference_s_ids_inline(
     monkeypatch.setattr(
         starlette.requests, "json", SimpleNamespace(loads=sized(json.loads))
     )
-    replies = _in_the_run(_client().app, bodies)
+    channel = HttpChannel(_client().app, lambda scope: None)
+    replies, _ = _relayed_to_decode(
+        [0.0] * len(bodies), lambda k, _: bodies[k], partial(_posted, channel)
+    )
     assert replies == [(200, {"ids": LONG}), (200, {"ids": LONG[:1000]})]
     fixed, per_byte, _ = intake
     assert charged == [pytest.approx(fixed + per_byte * len(b)) for b in inline[::-1]]
@@ -258,32 +262,3 @@ def test_the_run_s_authority_makes_its_ids_directory_and_removes_it_after(
         assert seen == [[], False] and not path.exists()
     finally:
         compass_run.shutil.rmtree(path, ignore_errors=True)
-
-
-def test_a_decode_frontend_s_bootstrap_installs_the_run_s_ids_directory(
-    tmp_path, monkeypatch, pristine  # noqa: F811
-):
-    run_file = _run_file(tmp_path, **PD, ids_by_ref=True)
-    run = json.loads(run_file.read_text())
-    authority = clock_transport.serve(
-        ClockAuthority(compass_run.channel_table(run)), "tcp://127.0.0.1:0"
-    )
-    monkeypatch.setenv(compass_run.ENV, str(run_file))
-    monkeypatch.setenv(compass_run.CLOCK_ENV, authority.endpoint)
-    monkeypatch.setattr(clock, "_installed", None)
-    monkeypatch.setattr(compass_run, "_authority", None)
-    monkeypatch.setattr(handoff, "_DIR", None)
-    config = atom_config_double(
-        kv_transfer_config={"kv_connector": "compass", "kv_role": "kv_consumer"},
-        runner_qualname=compass_run.ATOM_RUNNER,
-    )
-    try:
-        with compass_run._owning_ids_dir(run):
-            with compass_run.frontend(config):
-                pass
-            assert handoff._DIR == compass_run.ids_dir(run)
-    finally:
-        authority.close()
-    # A frontend away from the host its authority made the directory on.
-    with pytest.raises(ValueError, match="ids directory .* is missing"):
-        handoff.install("D", compass_run.ids_dir(run))

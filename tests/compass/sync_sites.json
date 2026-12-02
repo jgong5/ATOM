@@ -367,6 +367,30 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced device end only sets each rank's own release"
   },
   {
+   "id": "atom/compass/runner/overrides.py::_engine_queue::torch.distributed.all_reduce(t, torch.distributed.ReduceOp.SUM, dp_group())::collective#0",
+   "file": "atom/compass/runner/overrides.py",
+   "symbol": "_engine_queue",
+   "call": "torch.distributed.all_reduce",
+   "expr": "torch.distributed.all_reduce(t, torch.distributed.ReduceOp.SUM, dp_group())",
+   "shape": "collective",
+   "peer": "process",
+   "why": "every data-parallel rank's worker sums each rank's part of the engine's queue, on the group's CPU group, once per simulated step whose host laws price a queue column (COMPASS_HOST_QUEUE=1)",
+   "mechanism": "K6",
+   "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the summed queue only sets each rank's own host price"
+  },
+  {
+   "id": "atom/compass/runner/overrides.py::history_phase_wait::torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)::collective#0",
+   "file": "atom/compass/runner/overrides.py",
+   "symbol": "history_phase_wait",
+   "call": "torch.distributed.all_reduce",
+   "expr": "torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)",
+   "shape": "collective",
+   "peer": "process",
+   "why": "every data-parallel rank's worker takes the group's longest attention over cached history, on the group's CPU group, once per simulated step some rank prefills under COMPASS_PREFILL_PHASE_MAX",
+   "mechanism": "K6",
+   "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced seconds only add to each rank's own step price"
+  },
+  {
    "id": "atom/compass/runner/pp_send.py::StageSends.__call__::self.send(t0 + ready_s, parts)::p2p#0",
    "file": "atom/compass/runner/pp_send.py",
    "symbol": "StageSends.__call__",
@@ -4561,6 +4585,18 @@
    "mechanism_why": "a loop over a file in a measuring command, which cannot park"
   },
   {
+   "id": "atom/compass/calib/engine.py::Engine.run_segment::while self._open::spin_loop#0",
+   "file": "atom/compass/calib/engine.py",
+   "symbol": "Engine.run_segment",
+   "call": "while self._open",
+   "expr": "while self._open",
+   "shape": "spin_loop",
+   "peer": "none",
+   "why": "the calibration rehearsal's loop over one segment's requests: each turn forms and prices one step on a law, on the CPU, until every request has ended; it waits on no peer",
+   "mechanism": "K9",
+   "mechanism_why": "a loop of a planning command (plan_v1.py, dry_v1.sh) over its own arithmetic, which cannot park; no server or simulated run starts it"
+  },
+  {
    "id": "atom/compass/capture/driverless.py::group.broadcast::functional.broadcast(tensor, src, group or dist.group.WORLD)::collective#0",
    "file": "atom/compass/capture/driverless.py",
    "symbol": "group.broadcast",
@@ -5599,7 +5635,7 @@
    "peer": "none",
    "why": "times a startup sweep forward for dynamic chunking's fit",
    "mechanism": "K9",
-   "mechanism_why": "inside the model runner the simulator replaces, which runs no device work; a simulated runner refuses dynamic chunking"
+   "mechanism_why": "inside the model runner the simulator replaces, which runs no device work; a simulated runner's sweep events are priced steps, complete when recorded (overrides.py::PredictedEvent)"
   },
   {
    "id": "atom/model_engine/dynamic_chunking_worker.py::DynamicChunkingWorker._drain::pending[0].end.query()::event_poll#0",
@@ -5611,7 +5647,7 @@
    "peer": "none",
    "why": "passes finished forward timings to dynamic chunking's calibrator without waiting",
    "mechanism": "K9",
-   "mechanism_why": "inside the model runner the simulator replaces, which runs no device work; a simulated runner refuses dynamic chunking"
+   "mechanism_why": "cannot park: a simulated runner's samples are priced steps, each complete when recorded (overrides.py::PredictedEvent)"
   },
   {
    "id": "atom/model_engine/engine_core.py::EngineCore.__init__::self.runner_mgr.call_func( \"profile_dynamic_chunking\", wait_out=True )::worker_rpc#0",
@@ -5623,7 +5659,7 @@
    "peer": "process",
    "why": "startup profiling call to the workers for dynamic chunking, before any request exists",
    "mechanism": "K9",
-   "mechanism_why": "at startup, before the simulated window; a simulated runner refuses it"
+   "mechanism_why": "at startup, before the simulated window; a simulated runner answers ATOM's fit over the sweep it priced"
   },
   {
    "id": "atom/model_engine/engine_core.py::EngineCore.__init__::self.runner_mgr.call_func( \"prefill_token_graphs\", wait_out=True )::worker_rpc#0",
@@ -5647,7 +5683,7 @@
    "peer": "process",
    "why": "the pipeline head asks its own workers for dynamic chunking's newest fit every few steps",
    "mechanism": "K6",
-   "mechanism_why": "an RPC to the engine's own workers, which share the engine's LP; a simulated runner refuses dynamic chunking at startup, so a run never reaches it"
+   "mechanism_why": "an RPC to the engine's own workers, which share the engine's LP; a simulated runner answers ATOM's fit of the prefills it priced"
   },
   {
    "id": "atom/model_engine/model_runner.py::ModelRunner._record_prefill_req_graphs::torch.cuda.synchronize()::device_sync#0",

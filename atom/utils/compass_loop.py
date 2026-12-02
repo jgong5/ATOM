@@ -29,6 +29,36 @@ final decode of a non-streaming completion, advances the LP clock instead, once
 every open service job is placed: a job's result due inside the call runs when
 it ends, whatever wall time the job's thread takes.
 
+With ``COMPASS_TOKENIZER_GIL=1`` (`GIL_ENV`) the station also keeps one
+interpreter lock. The work a job is charged as holding it (`charge` with
+``gil``: the segment tokenizer's own work, `wrap_segment`, and its
+stored-prefix search) follows the job's other work, and the event loop's own
+charges hold it from the loop's clock; each such section takes the first gap
+in the lock that holds it. The law's encode terms stay parallel: the fast
+tokenizer's ``encode_batch``, which ``encode`` calls too, releases the lock.
+#752 DeepSeek-V4.1 Cell A v2: replaying the records' client against ATOM's API
+server with a fake engine, on CPU, takes a 485-request burst at 26-35 requests
+a second as the records do, mostly in the segment tokenizer's Python work
+(35 a second with it off); on the records' bursts, priced by the host law,
+this lock gives on average within -12..+9% of their ms a request where a
+prompt's history is not yet stored, against -60..-70% without it.
+
+With ``COMPASS_TOKENIZER_BATCH_LONGEST=1`` (`BATCH_LONGEST_ENV`) a
+several-item ``encode_batch`` is charged its term over its longest encoding's
+ids instead of all of them: the fast tokenizer encodes a batch's items in
+parallel (``tokenizers``' rayon pool), so its wall time follows its longest
+item. The term (fixed_s, tokens_per_s) is the host law's, unchanged: it is
+fitted on calibration calls that are mostly 2-item, the new turn one item
+that dominates the call. #752 DeepSeek-V4.1 Cell A DEPA2, its two calibration
+records' 1199 encode_batch calls, each call's items from a CPU replay of the
+records' client against ATOM's API server: the law's price / wall - 1 has a
+mean absolute value of 33.4% in the old form and 30.4% in this one (2 items
+36.2 -> 34.8%, 3-9 items 163 -> 25%, 10+ items 232 -> 12%, one item the same),
+and refitting the term over the longest items moves fixed_s by 4% and
+tokens_per_s by 1.3%. A server under ``TOKENIZERS_PARALLELISM=false`` encodes
+a batch serially (Cell B's prefill records: 3+-item calls at 0.97-1.11 of the
+price over all ids), and the old form is the one that fits it.
+
 `CompassEventLoop` is the frontend's event loop in a simulated run: its
 ``time()`` is the installed `LPRuntime`'s clock, so every timer is on LP time,
 timers due at one instant fire in the order they were set, and its selector is
@@ -67,6 +97,7 @@ CPU per streamed message.
 
 import array
 import asyncio
+import bisect
 import collections
 import contextlib
 import heapq
@@ -74,6 +105,7 @@ import itertools
 import json
 import logging
 import math
+import os
 import queue
 import select
 import selectors
@@ -92,12 +124,22 @@ from atom.compass.carriers import (
     stamp_split_events,
     stream_channels,
     tracestate_jitter,
+    tracestate_new_conn,
     with_relay_stamp,
 )
 from atom.utils import clock
 from atom.utils.clock import DIAG_S, job
 
 logger = logging.getLogger("atom")
+
+
+#: ``1``: a station keeps one interpreter lock (`Station`'s ``gil``); unset,
+#: empty or ``0``: none.
+GIL_ENV = "COMPASS_TOKENIZER_GIL"
+#: How long a station's lock remembers its sections behind the latest one taken,
+#: and how often (in sections taken) it forgets the older ones.
+GIL_KEEP_S = 60.0
+GIL_PRUNE_EVERY = 4096
 
 
 class Refused(Exception):
@@ -107,24 +149,64 @@ class Refused(Exception):
 class Station:
     """A FIFO with `width` servers, over the service time its jobs are charged."""
 
-    def __init__(self, width: int, diag_s: float = DIAG_S) -> None:
+    def __init__(self, width: int, diag_s: float = DIAG_S, gil: bool = False) -> None:
         if width < 1:
             raise ValueError(f"a station needs at least one server, got {width}")
         self.diag_s = diag_s
         self.cv = threading.Condition()
-        # One row per job: [submitted, charged, done, start, completion].
+        # One row per job: [submitted, charged, done, start, completion, of
+        # the charged the part that holds the interpreter lock].
         self.jobs: list[list] = []
         self.free = [float("-inf")] * width  # min-heap of server free times
         self.final = 0  # jobs[:final] are placed
+        # With `gil`: the one interpreter lock, as its busy intervals in time
+        # order; each locked section takes the first gap that fits it.
+        self.gil = gil
+        self.gil_busy: list[tuple[float, float]] = []
+        self.gil_sections = 0
 
     def enqueue(self, t: float) -> int:
         with self.cv:
-            self.jobs.append([t, 0.0, False, None, None])
+            self.jobs.append([t, 0.0, False, None, None, 0.0])
             return len(self.jobs) - 1
 
-    def charge(self, k: int, d: float) -> None:
+    def charge(self, k: int, d: float, gil: bool = False) -> None:
         with self.cv:
             self.jobs[k][1] += d
+            if gil:
+                self.jobs[k][5] += d
+
+    def hold(self, t: float, d: float) -> float:
+        """The event loop's own `d` seconds from `t` under the interpreter
+        lock; returns their end."""
+        with self.cv:
+            return self._locked(t, d)
+
+    def _locked(self, t: float, d: float) -> float:
+        """Take the lock for `d` seconds in its first gap from `t` that holds
+        them; returns their end. Touching sections merge. Every
+        `GIL_PRUNE_EVERY` sections, those that ended `GIL_KEEP_S` before `t`
+        are dropped: no section starts that long before the loop's clock."""
+        busy = self.gil_busy
+        self.gil_sections += 1
+        if self.gil_sections % GIL_PRUNE_EVERY == 0:
+            j = bisect.bisect_left(busy, (t - GIL_KEEP_S, -math.inf))
+            del busy[: max(j - 1, 0)]
+        i = bisect.bisect_left(busy, (t, -math.inf))
+        start = t
+        if i > 0 and busy[i - 1][1] > start:
+            start = busy[i - 1][1]
+        while i < len(busy) and busy[i][0] < start + d:
+            start = max(start, busy[i][1])
+            i += 1
+        lo, hi, end = i, i, start + d
+        section = (start, end)
+        if i > 0 and busy[i - 1][1] == start:
+            lo, section = i - 1, (busy[i - 1][0], end)
+        if i < len(busy) and busy[i][0] == end:
+            hi, section = i + 1, (section[0], busy[i][1])
+        busy[lo:hi] = [section]
+        return end
 
     def finish(self, k: int) -> range:
         """Job k is done; returns the jobs this placed, in submission order."""
@@ -135,6 +217,9 @@ class Station:
                 row = self.jobs[self.final]
                 row[3] = max(row[0], heapq.heappop(self.free))
                 row[4] = row[3] + row[1]
+                if self.gil and row[5] > 0:
+                    # Its own work first, then its locked share where it fits.
+                    row[4] = self._locked(row[4] - row[5], row[5])
                 heapq.heappush(self.free, row[4])
                 self.final += 1
             self.cv.notify_all()
@@ -253,7 +338,10 @@ class SimExecutor(ThreadPoolExecutor):
 
     def start_run(self) -> None:
         """Freeze the width: the pool's, less the wait jobs resident now."""
-        self.station = Station(self._max_workers - self.passthrough)
+        self.station = Station(
+            self._max_workers - self.passthrough,
+            gil=(os.environ.get(GIL_ENV) or "0") == "1",
+        )
 
     def submit(self, fn, /, *args, **kwargs) -> Future:
         kind = "wait" if self.station is None else classify(fn)
@@ -328,7 +416,7 @@ class SimExecutor(ThreadPoolExecutor):
         return True
 
 
-def charge(d: float) -> None:
+def charge(d: float, gil: bool = False) -> None:
     """Charge `d` to this thread's station job; with none open, in the run, the
     caller is the clock owner and advances the LP clock by `d`, on an event
     loop only once every open service job is placed, so one that completes
@@ -336,16 +424,24 @@ def charge(d: float) -> None:
     it places anything, so the loop's jobs are placed only on its own thread."""
     cur = getattr(job, "cur", None)
     if cur is not None:
-        cur[0].charge(cur[1], d)
+        cur[0].charge(cur[1], d, gil)
         return
     rt = clock.installed()
     if rt is not None and rt.in_run:
         loop = rt.loop if threading.current_thread() is rt.owner else None
-        if loop is not None and loop.executor.unplaced():
-            loop.executor.place(wait=True)
+        station = loop.executor.station if loop is not None else None
+        if station is not None:
+            if loop.executor.unplaced():
+                loop.executor.place(wait=True)
+            if station.gil:  # the loop's work holds the interpreter lock
+                rt.advance_to(station.hold(rt.now, d))
+                return
         rt.advance_to(rt.now + d)
 
 
+#: ``1``: a several-item ``encode_batch`` is charged over its longest
+#: encoding's ids (`wrap_encode_batch`); unset, empty or ``0``: over all of them.
+BATCH_LONGEST_ENV = "COMPASS_TOKENIZER_BATCH_LONGEST"
 #: Whether this thread is inside a `wrap_encode` call, which charges the backend
 #: calls its ``encode`` makes.
 _in_encode = threading.local()
@@ -384,15 +480,24 @@ def wrap_encode_batch(encode_batch, one, several):
     """A fast tokenizer backend's ``encode_batch``, charging the current job
     `_price` over the ids of all the encodings it returns, of `one`, the
     ``tokenizer.encode`` term, for one encoding, and of `several`, the
-    ``tokenizer.encode_batch`` term, for more; a call made inside a
-    `wrap_encode` call is that call's to charge."""
+    ``tokenizer.encode_batch`` term, for more; with `BATCH_LONGEST_ENV` set,
+    `several` over the ids of the longest encoding alone, the batch's items
+    being encoded in parallel. A call made inside a `wrap_encode` call is that
+    call's to charge. The segment tokenizer's own work is charged over all the
+    ids either way (`wrap_segment`)."""
+    longest = (os.environ.get(BATCH_LONGEST_ENV) or "0") == "1"
 
     def charged(*args, **kwargs):
         encodings = encode_batch(*args, **kwargs)
         if not getattr(_in_encode, "on", False):
             tokens = sum(len(e.ids) for e in encodings)
             _encoded.ids = getattr(_encoded, "ids", 0) + tokens
-            charge(_price(one if len(encodings) == 1 else several, tokens))
+            if len(encodings) == 1:
+                charge(_price(one, tokens))
+            elif longest:
+                charge(_price(several, max((len(e.ids) for e in encodings), default=0)))
+            else:
+                charge(_price(several, tokens))
         return encodings
 
     return charged
@@ -405,7 +510,7 @@ def wrap_segment(encode_cached, rate):
     def charged(*args, **kwargs):
         _encoded.ids = 0
         got = encode_cached(*args, **kwargs)
-        charge(_price(rate, _encoded.ids))
+        charge(_price(rate, _encoded.ids), gil=True)
         return got
 
     return charged
@@ -540,6 +645,10 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         self.held: dict[
             tuple[str, int], tuple[float, asyncio.Future, asyncio.Future]
         ] = {}
+        # Called by `hand_over` before it orders the released requests: an
+        # `HttpChannel` whose requests come on new connections resolves when
+        # their bodies are in there, in their seqs' order (`HttpChannel._accept`).
+        self.accepts: list = []
         # Requests woken and waiting for their turn, a heap of (order, turn);
         # `_give_turns` gives one turn at a time, and the request holds it
         # until it is counted handled, so the app gets them in that order.
@@ -693,6 +802,8 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
                 for (ch, seq), (a, _, ready) in self.held.items()
                 if rt.is_released(ch, seq)
             ]
+        for accept in self.accepts:
+            accept(self)
         if not all(ready.done() for ready, *_ in out):
             return False
         for *_, seq, ch in sorted((r.result(), a, s, c) for r, a, s, c in out):
@@ -852,6 +963,21 @@ class CompassSelector(selectors.DefaultSelector):
 GENERATION_PATHS = frozenset(
     ("/v1/completions", "/v1/chat/completions", "/v1/messages", "/v1/responses")
 )
+#: The order released requests take their turns in (`HttpChannel`): ``body``,
+#: the default, smallest body (plus intake jitter) first; ``send``, as sent.
+INTAKE_ORDER_ENV = "COMPASS_HTTP_INTAKE_ORDER"
+INTAKE_ORDERS = ("body", "send")
+
+
+def intake_order() -> str:
+    """`INTAKE_ORDER_ENV`'s order, ``body`` when unset or empty; any other
+    value than `INTAKE_ORDERS` is refused."""
+    order = os.environ.get(INTAKE_ORDER_ENV) or "body"
+    if order not in INTAKE_ORDERS:
+        raise ValueError(
+            f"{INTAKE_ORDER_ENV}={order!r}; it takes one of {', '.join(INTAKE_ORDERS)}"
+        )
+    return order
 
 
 class HttpChannel:
@@ -892,6 +1018,37 @@ class HttpChannel:
     wall spread of sends gives, and the same seed gives the same order. The
     jitter orders requests only: their intake charge is their own bodies'.
     With none, as with no seed, they take the exact intake order.
+
+    With ``COMPASS_HTTP_INTAKE_ORDER=send`` (`INTAKE_ORDER_ENV`; unset or
+    ``body``, the default, as above) released requests take their turns by
+    ``(arrival, seq)`` alone, their bodies and jitters ordering nothing: a
+    burst sent at one instant reaches the app in the order the traffic LP
+    sent it, a seeded run's being its seed's draw. That is the order of a
+    real frontend whose loop takes a burst in as its heads reach it: in the
+    DeepSeek-V4.1 Cell A v2 records (#752) every burst's bodies finish their
+    reads in the order their heads reached the app (Spearman +1.00, in the
+    calibration records' 64- and 128-request bursts as in the targets' 300 s
+    ones), and the engines receive a burst in an order whose Spearman against
+    input size is +0.07 to +0.69 in those calibration bursts, -0.16 to +0.30
+    in the targets', with the tokenizer pool's own reordering, where
+    smallest-first gives about +0.94. Each request is still charged its own
+    body's intake, at its turn.
+
+    A request whose ``tracestate`` entry ends ``;n:1`` came on a new connection
+    (the traffic LP's ``COMPASS_HARNESS_CONN_POOL``, which keeps aiperf's
+    pooled connections on the clock): the frontend takes new connections in
+    one at a time, in ``(arrival, seq)`` order, each one's body to its end
+    before the next, so such a request's body is in at ``max(its arrival plus
+    its relay's service, the previous new connection's) + fixed_s + body bytes
+    x per_byte_s``, whatever its jitter; a request on a kept-alive connection
+    is read at once with the others, as above. #752 DeepSeek-V4.1 Cell A v2: on
+    a kept-alive connection the real frontend starts reading a 300 s burst's
+    body 0.01-0.14 s (p50) after its send, all of them together, and they end
+    in about their sizes' order; on a new one 5.2-5.5 s after, the heads
+    reaching the app 20-30 a second, each body ending in the order its read
+    began (Spearman +0.99). DEPA2 c512's burst comes 91-93% on new
+    connections, so it is taken in about as sent; DPA4 c512's 87-93% on
+    kept-alive ones, so smallest body first.
 
     A stamped request whose body is a cancel
     (`atom.compass.carriers.cancel_seq`) goes to no app: it is answered 204,
@@ -958,16 +1115,35 @@ class HttpChannel:
     in place of ``fixed_s``. A ``host`` entry with no ``http_intake`` charges nothing.
     A body outside the bytes the term was fitted over
     (`atom.compass.run.http_intake_hull`) is charged nothing and is a run-summary
-    reason ``http:intake ...`` naming that hull.
+    reason ``http:intake ...`` naming that hull. Under
+    ``COMPASS_INTAKE_HULL_EXTRAP=<factor>`` (`atom.compass.run.http_intake_extrap`)
+    a body above the hull's top and at most the factor times it is charged the
+    term, as one inside, and handed in as extrapolated
+    (`atom.compass.run.intake_extrapolated`), not refused.
     """
 
     def __init__(self, app, stamp) -> None:
-        from atom.compass.run import http_intake, http_intake_hull, http_stream, relay
+        from atom.compass.run import (
+            http_intake,
+            http_intake_extrap,
+            http_intake_hull,
+            http_stream,
+            intake_extrapolated,
+            relay,
+        )
 
         self.app, self.stamp = app, stamp
         self.intake, self.hull = http_intake(), http_intake_hull()
+        self.extrap, self.extrapolated = http_intake_extrap(), intake_extrapolated
+        # Whether bodies (and jitters) order the turns (`INTAKE_ORDER_ENV`).
+        self.by_body = intake_order() == "body"
         self.relay, self.per_event = relay(), http_stream()
         self.intake_end = -math.inf  # the LP time the last intake ended
+        # New connections (`_accept`): when the last one taken in had its body
+        # in, and each one read or reading, (channel, seq) -> [arrival, relay
+        # service, when its body is in, its bytes once read].
+        self.accept_end = -math.inf
+        self.accepting: dict[tuple[str, int], list] = {}
         # http seq -> its hang-up, for each stamped request the app is serving
         self.hangups: dict[int, asyncio.Event] = {}
         self.cancel_s: float | None = None  # a relayed cancel's (`_cancel_s`)
@@ -1019,9 +1195,15 @@ class HttpChannel:
             wake, ready = loop.create_future(), loop.create_future()
             # Its body leaves the socket as it comes, not at its turn.
             reading = asyncio.ensure_future(_body_messages(receive))
-            reading.add_done_callback(
-                partial(self._ready, ready, arrival, jitter, service, extra)
-            )
+            if relay_in is None and _new_conn(scope):
+                if self._accept not in loop.accepts:
+                    loop.accepts.append(self._accept)
+                self.accepting[ch, seq] = [arrival, service, ready, None]
+                reading.add_done_callback(partial(self._read_new, (ch, seq)))
+            else:
+                reading.add_done_callback(
+                    partial(self._ready, ready, arrival, jitter, service, extra)
+                )
             loop.held[ch, seq] = (arrival, wake, ready)
             try:
                 await wake
@@ -1047,6 +1229,14 @@ class HttpChannel:
                         lo, hi = self.hull or (0, math.inf)
                         if lo <= nbytes <= hi:
                             charge(fixed + per_byte * nbytes)
+                        elif (
+                            self.extrap is not None and hi < nbytes <= hi * self.extrap
+                        ):
+                            at, cost = loop.time(), fixed + per_byte * nbytes
+                            charge(cost)
+                            self.extrapolated(
+                                rt.me.name, nbytes, (lo, hi), self.extrap, at, cost
+                            )
                         else:
                             rt.refusals.append(
                                 f"http:intake of a {nbytes}-byte body, outside the "
@@ -1107,8 +1297,9 @@ class HttpChannel:
         others', is in: its arrival plus its relay's `service` and its own
         intake, ``fixed_s + (body bytes + extra + jitter) x per_byte_s``, with
         `extra` the bytes its ids would add inline, which depends on nothing
-        the wall decides; a cancel's after every request it can name. A body
-        never read is in at once."""
+        the wall decides, or under ``COMPASS_HTTP_INTAKE_ORDER=send`` its
+        arrival plus `service` alone; a cancel's after every request it can
+        name. A body never read is in at once."""
         if ready.done():
             return
         if reading.cancelled() or reading.exception() is not None:
@@ -1117,8 +1308,67 @@ class HttpChannel:
             ready.set_result(math.inf)
         else:
             fixed, per_byte, _ = self.intake or (0.0, 0.0, 0.0)
+            if not self.by_body:  # COMPASS_HTTP_INTAKE_ORDER=send: as sent
+                fixed = per_byte = 0.0
             nbytes = sum(len(m.get("body", b"")) for m in reading.result()) + extra
             ready.set_result(arrival + service + fixed + per_byte * (nbytes + jitter))
+
+    def _read_new(self, key: tuple[str, int], reading) -> None:
+        """A request on a new connection has its body read: note its bytes for
+        `_accept`; one never read, or a cancel, is in at its arrival, as
+        `_ready` has it."""
+        entry = self.accepting.get(key)
+        if entry is None:
+            return
+        if reading.cancelled() or reading.exception() is not None:
+            del self.accepting[key]
+            if not entry[2].done():
+                entry[2].set_result(entry[0])
+            return
+        body = reading.result()
+        if cancel_seq(body[0].get("body", b"")) is not None:
+            del self.accepting[key]
+            if not entry[2].done():
+                entry[2].set_result(math.inf)
+            return
+        entry[3] = sum(len(m.get("body", b"")) for m in body)
+
+    def _accept(self, loop: "CompassEventLoop") -> None:
+        """Take in the released requests on new connections one at a time, in
+        ``(arrival, seq)`` order, up to the first whose body is not read yet:
+        each one's body is in at ``max(arrival + service, the previous one's) +
+        fixed_s + body bytes x per_byte_s``, which depends on nothing the wall
+        decides."""
+        rt = loop.rt
+        with rt.lock:
+            released = sorted(
+                (entry[0], seq, ch)
+                for (ch, seq), entry in self.accepting.items()
+                if rt.is_released(ch, seq)
+            )
+        fixed, per_byte, _ = self.intake or (0.0, 0.0, 0.0)
+        for _, seq, ch in released:
+            arrival, service, ready, nbytes = self.accepting[ch, seq]
+            if nbytes is None:
+                return
+            del self.accepting[ch, seq]
+            self.accept_end = (
+                max(arrival + service, self.accept_end) + fixed + per_byte * nbytes
+            )
+            if not ready.done():
+                ready.set_result(self.accept_end)
+
+
+def _new_conn(scope) -> bool:
+    """Whether a request's ``tracestate`` header lines say it came on a new
+    connection (`atom.compass.carriers.tracestate_new_conn`)."""
+    return tracestate_new_conn(
+        ",".join(
+            v.decode("latin-1")
+            for k, v in scope.get("headers", ())
+            if k.lower() == b"tracestate"
+        )
+    )
 
 
 def _intake_jitter(scope) -> float:

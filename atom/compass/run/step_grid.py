@@ -30,12 +30,16 @@ is `keyed`, as JSON: the ladder the runner replays (none under
 layer names as the model's runner remaps them (`quantization`), the TP and
 DP widths, above one pipeline stage the stages and each one's layer span
 (`PP_LAYERS`), DP attention, expert parallelism, TBO, the MoE backend, the
-all-to-all backend, EPLB, DeepSeek-V4.1 decoder SWA bounded replay and the
-compilation level when off ATOM's default, the index cache's dtype where ATOM
-resolved it apart from the KV cache's, whether mori imports where it does not,
-MiniMax-M3's indexer-only context parallelism when on, the model config's
+all-to-all backend, EPLB, DeepSeek-V4.1 decoder SWA bounded replay, the
+Ulysses SP width and the compilation level when off ATOM's default, the index
+cache's dtype where ATOM resolved it apart from the KV cache's, whether mori
+imports where it does not,
+MiniMax-M3's indexer-only context parallelism when on, the decode
+context-parallel width above one with its sub-config's knobs, the model config's
 ``--hf-overrides`` when it states any, the performance environment, each
 variable of `READ_OFF_DEFAULT` in it when ATOM reads it off its default too,
+each of MiniMax-M3.1's amd-kernels switches (`KERNEL_SWITCHES`) set off ATOM's
+default, each aiter tuned-table variable (`TABLES`) by its file's content,
 and, under speculation, its method and draft width, and the digest of the
 draft's config.json where it is not the target's. Loading refuses, naming
 what differs:
@@ -66,6 +70,7 @@ summary records the digest of the bundle it priced with.
 """
 
 import functools
+import hashlib
 import importlib.util
 import io
 import json
@@ -111,6 +116,7 @@ OFF_DEFAULT = (
     "eplb_enable",
     "enable_decoder_swa_bounded_replay",
     "index_cache_dtype",
+    "sequence_parallel_size",
 )
 #: The index cache takes the KV cache's dtype unless ATOM resolves it apart.
 DERIVED = {"index_cache_dtype": "kv_cache_dtype"}
@@ -125,14 +131,77 @@ BUCKETS = "ATOM_TOKEN_GRAPH_SIZES"
 #: decide, with the all-to-all backend and whether mori imports (`MORI`), whether
 #: a MoE fuses its shared expert into aiter's top-k table (`model_ops/topK.py`):
 #: two under DP attention, and one for an MXFP8 shared expert beside MXFP4
-#: routed ones.
+#: routed ones; and DeepSeek-V4's and V4.1's FP4 index scorer on gfx950, from
+#: which ATOM resolves the index cache's layout (`Config.index_cache_layout`).
 READ_OFF_DEFAULT = (
     BUCKETS,
     "ATOM_REPLICATE_VOCAB_EMBED",
     "ATOM_FUSE_SHARED_EXPERT",
     "ATOM_DISABLE_MORI_EP",
     "ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4",
+    "ATOM_V4_UNIFIED_MQA",
 )
+#: ATOM's default and parser of a switch ATOM reads as ``== "1"``.
+_FLAG = ("0", lambda value: value == "1")
+#: MiniMax-M3.1's amd-kernels decode stack (ganyi's C17; the 1P2D AgentX
+#: recipe's ``env/d_env*.sh``): each switch changes a kernel, a GEMM path, the
+#: draft or verify head, or the prefix cache's eviction order, and ATOM reads
+#: most where it imports the kernel, outside `atom.utils.envs`. Each is keyed by
+#: its value only where ATOM reads it off its default, so keys of servers that
+#: set none, or set one at its default, do not move: its default and parser,
+#: as ATOM's reader states them (``ak_kernels.py``, ``p1_front.py``,
+#: ``ak_gemm.py``, ``ak_moe.py``, ``dspark.py``, ``dspark_draft.py``,
+#: ``minimax_m3/model.py``, ``utils/envs.py``).
+KERNEL_SWITCHES = {
+    # MoE through amd-kernels (a4w4 at every row count) and its tiling; the row range it takes (others keep
+    # aiter's MoE) and, with every row there, its one routed w13 copy (`ak_moe.py`)
+    "ATOM_M3_AK_MOE": _FLAG,
+    "ATOM_M3_AK_MOE_MIN": ("1", int),
+    "ATOM_M3_AK_MOE_MAX": ("87381", int),
+    "ATOM_M3_AK_MOE_SHARE_W13": ("1", lambda value: value == "1"),
+    "ATOM_P1_MOE_TILES": _FLAG,
+    "ATOM_P1_MOE_IDROWS": _FLAG,
+    "ATOM_P1_MBF_ASM": _FLAG,
+    "ATOM_P1_MBF_BACK": _FLAG,
+    # verify and draft lm_head on amd-kernels, and its ring
+    "ATOM_DG_LMHEAD_AK": _FLAG,
+    "ATOM_P1_LMHEAD_RING": _FLAG,
+    # decode indexer and attention
+    "ATOM_M3_AK_DECODE": _FLAG,
+    "ATOM_P1_INDEXER_SPLIT4": _FLAG,
+    "ATOM_P1_INDEXER_SPLIT4_WIDE": _FLAG,
+    "ATOM_P1_INDEXER_SPLIT4_MIN8": ("8", int),
+    "ATOM_P1_K2_SCORER": ("", str),
+    "ATOM_M3_AK_INSERT": _FLAG,
+    "ATOM_M3_AK_DECODE_QOUT": _FLAG,
+    "ATOM_P1_AK_WIDE": _FLAG,
+    "ATOM_P1_L2_D2": _FLAG,
+    "ATOM_M3_FUSED_DECODE": _FLAG,
+    # layer front, all-reduce and MXFP8 GEMMs
+    "ATOM_AK_MXFP8_GEMM": _FLAG,
+    "ATOM_P1_FRONT_QKV_CHAIN": _FLAG,
+    "ATOM_P1_AR_QKV_CODES": _FLAG,
+    "ATOM_P1_L4_PULLQ": _FLAG,
+    "ATOM_MINIMAX_AK_AR_NORM": _FLAG,
+    # DSpark draft and verify head
+    "ATOM_M3_DRAFT_AK_AR_NORM": _FLAG,
+    "ATOM_M3_DRAFT_FUSED_CTX_ROPE": _FLAG,
+    "ATOM_M3_DRAFT_MARKOV_WIDE": _FLAG,
+    "ATOM_M3_DRAFT_POS_MAJOR": _FLAG,
+    "ATOM_P1_DRAFT_MARKOV_PERSIST": _FLAG,
+    "ATOM_P1_DRAFT_FC_AK": _FLAG,
+    "ATOM_P1_FAST_CONCAT": _FLAG,
+    "ATOM_P1_DSPARK_AUX_NEXT": ("0", lambda value: int(value or 0)),
+    "ATOM_M3_VERIFY_HEAD_CHUNK_TUNED": _FLAG,
+    # a finished request's generated blocks evicted first
+    "ATOM_P1_PREFIX_DEMOTE_DECODE": _FLAG,
+}
+#: aiter's tuned-table variables: each names a file that replaces aiter's own
+#: table (and its model_configs/ merge) for an op. Keyed where set, by the
+#: file's content, ``sha256:`` and the first 16 hex digits of its digest, since
+#: its path moves with the tree or job that holds it; a path no file answers is
+#: keyed as it stands.
+TABLES = "AITER_CONFIG_"
 #: Whether mori, the all-to-all ATOM selects by default, imports: keyed only
 #: where it does not, so keys written where it imports do not move.
 MORI = "mori_imports"
@@ -148,19 +217,34 @@ DRAFT = "draft_model"
 #: one stage: ``VLLM_PP_LAYER_PARTITION`` moves it, and an override naming the
 #: default split leaves it where it was.
 PP_LAYERS = "pp_layers"
+#: The decode context-parallel width, keyed only above one, so keys written at
+#: width one do not move: a step linear law fitted on a DCP record states it in
+#: its engine config, and a run at another width refuses that law by name.
+DCP = "decode_context_parallel_size"
+#: Beside it, the DCP sub-config's knobs that change its kernels and collectives
+#: at one width, as ATOM resolved them (`DCPConfig`, its defaults for a config
+#: holding none; query replication is turned off where it cannot run).
+DCP_CONFIG = "dcp_config"
+DCP_KNOBS = (
+    "interleave_size",
+    "enable_query_replication",
+    "enable_project_before_merge",
+    "comm_backend",
+)
 
 
 def keyed(config, ladder: bool = True) -> dict:
     """The conditions a bundle is measured under, as the resolved config holds them,
     `OFF_DEFAULT` and `LEVEL` only off their default, `MORI` only where mori does
-    not import, MiniMax-M3's indexer-only context parallelism only when on, the
-    model config's overrides only when it states some, and the performance
-    environment of this process less the client's and the device selection
-    (`keyed_env`), and under speculation its method and draft width, and
-    `DRAFT` (`_draft`); the ladder only with `ladder`. Above one pipeline stage
-    it states the stages and `PP_LAYERS`, each stage's layer span as ATOM's
-    `get_pp_indices` gives it; at one stage, neither."""
-    from atom.config import Config
+    not import, MiniMax-M3's indexer-only context parallelism only when on,
+    `DCP` with `DCP_CONFIG` only above one, the model config's overrides only
+    when it states some, and the performance environment of this process less
+    the client's and the device selection (`keyed_env`), and under speculation
+    its method and draft width, and `DRAFT` (`_draft`); the ladder only with
+    `ladder`. Above one pipeline stage it states the stages and `PP_LAYERS`,
+    each stage's layer span as ATOM's `get_pp_indices` gives it; at one stage,
+    neither."""
+    from atom.config import Config, DCPConfig
     from atom.model_engine.arg_utils import EngineArgs
 
     spec = getattr(config, "speculative_config", None)
@@ -187,6 +271,10 @@ def keyed(config, ladder: bool = True) -> dict:
         drafts[LEVEL] = compilation.level
     if getattr(getattr(config, "dcp_config", None), "indexer_dcp_only", False):
         drafts["indexer_dcp_only"] = True
+    if (dcp := getattr(config, DCP, 1)) > 1:
+        drafts[DCP] = dcp
+        knobs = getattr(config, DCP_CONFIG, None) or DCPConfig()
+        drafts[DCP_CONFIG] = {k: getattr(knobs, k) for k in DCP_KNOBS}
     # ATOM applies them to the model config after it reads config.json.
     if overrides := getattr(config, "hf_overrides", None):
         drafts["hf_overrides"] = overrides
@@ -284,12 +372,48 @@ def _remapped(pickled: bytes) -> str:
 def keyed_env() -> dict:
     """This process's performance environment as `keyed` states it: less the
     client's variables and the device selection, each of `READ_OFF_DEFAULT` in
-    it only where ATOM reads it off its default."""
+    it only where ATOM reads it off its default, each of `KERNEL_SWITCHES` only
+    where set off its default (`_switches`), and each `TABLES` variable by its
+    file's content (`_tables`)."""
+    held = performance_env() | _off_default() | _switches() | _tables()
     return {
         k: v
-        for k, v in sorted((performance_env() | _off_default()).items())
+        for k, v in sorted(held.items())
         if not (k.startswith("AIPERF_") or k.endswith("_VISIBLE_DEVICES"))
     }
+
+
+def _switches() -> dict:
+    """Each of `KERNEL_SWITCHES` as this process sets it where its parser reads
+    it apart from its default; a value the parser refuses, which ATOM refuses
+    too, as set."""
+    held = {}
+    for name, (default, read) in KERNEL_SWITCHES.items():
+        if (value := os.environ.get(name)) is None:
+            continue
+        try:
+            off = read(value) != read(default)
+        except ValueError:
+            off = True
+        if off:
+            held[name] = value
+    return held
+
+
+def _tables() -> dict:
+    """Each `TABLES` variable this process sets, by its file's content."""
+    held = {}
+    for name, path in os.environ.items():
+        if not (name.startswith(TABLES) and path):
+            continue
+        try:
+            with open(path, "rb") as f:
+                digest = hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            held[name] = path
+            continue
+        held[name] = f"sha256:{digest[:16]}"
+    return held
 
 
 def _off_default() -> dict:

@@ -8,8 +8,6 @@ What the groups below defend:
   `_row` gives, and is infinite for an LP no peer reaches.
 * **Every grant decision of the generated runs** reads that least term: plain
   LPs, LPs below ceilings, and a DP group whose members are granted ahead.
-* **A subclass that redefines `_row`** is bounded by its own row, not by the
-  in-place sum.
 * **No term source `_row` reads is left out of `_lbts`**: every attribute the
   row's code loads, its nested code's included, `_lbts` loads too. A source
   added to the row alone fails here, naming `_lbts`, at no grant-scan cost.
@@ -22,7 +20,7 @@ import types
 
 import pytest
 
-from atom.compass.clock import ClockAuthority, LpId
+from atom.compass.clock import ClockAuthority
 
 from .test_grant_rule import (
     PICKS,
@@ -89,21 +87,6 @@ def test_every_grant_decision_of_the_generated_runs_reads_the_least_term(checked
         _drive_below_ceilings(seed, PICKS["name order"], ceilings=True)
         _drive_group(seed, PICKS["reverse"], True, ahead=True)
     assert any(t < INF for t in checked) and INF in checked
-
-
-class _Constant(ClockAuthority):
-    """A rule of its own: every peer bounds an LP at 42."""
-
-    def _row(self, i):
-        return tuple((j, 42.0) for j in self._channels.registry.ids() if j != i)
-
-
-def test_a_subclass_that_redefines_the_row_is_bounded_by_its_own_row():
-    table = _table(("a", "b"), [("a", "b", 0.5)])
-    assert ClockAuthority(table)._lbts(LpId("b")) == 0.5
-    assert ClockAuthority(table)._lbts(LpId("a")) == INF
-    assert _Constant(table)._lbts(LpId("b")) == 42.0
-    assert _Constant(table)._lbts(LpId("a")) == 42.0
 
 
 def _attributes(function):

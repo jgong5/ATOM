@@ -265,7 +265,7 @@ def test_a_cancel_s_stamp_names_its_channel_after_its_seq():
     header = tracestate_with("k=v", 2.0, 3, channel="traffic->router:cancel")
     assert header == "compass=a:2.0;s:3;c:traffic->router:cancel,k=v"
     assert tracestate_stamp(header) == (2.0, 3)
-    jittered = tracestate_with(None, 2.0, 3, 12.5, "traffic->router:cancel")
+    jittered = tracestate_with(None, 2.0, 3, 12.5, channel="traffic->router:cancel")
     assert jittered == "compass=a:2.0;s:3;j:12.5;c:traffic->router:cancel"
     assert tracestate_jitter(jittered) == 12.5
     with pytest.raises(ValueError, match="cannot ride"):

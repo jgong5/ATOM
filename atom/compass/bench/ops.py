@@ -209,7 +209,8 @@ layout. S gets each
 measured point as an `op_measurement`, keyed by the model, the device, stack,
 PTL state and torch run.json reads, the source root and the point, the layout
 only for a leaf on a process group (`point_key`): a point of any other leaf answers at
-every layout, and one S holds is not measured again.
+every layout, and one S holds is not measured again; one another run
+publishes to S while this one measures it is listed as S holds it, and named.
 
 `--plan` measures, in rounds, the points the steps of record directories call
 for (`record`'s or `trace steps`' output), under `--enable-tbo` a step its DP
@@ -251,7 +252,7 @@ leaf's kind steps under one kernel between two adjacent contexts at some width
 cached-token count only where they launched different kernels at each count both
 hold and halving placed that count at neither; a collective's message bytes bend
 as a decode width does; and then, at the rows of each prefill family of a kind
-that depends on context, each token count its leaf's families at other rows hold
+that depends on context or moves with its rows, each token count its leaf's families at other rows hold
 between its own least and most, at each of its cached-token counts but those
 halving over cached tokens placed on one token count's line (`_filled`),
 densifying again after. A family whose shapes state the rows a DP group gathers
@@ -303,11 +304,13 @@ import torch
 
 from atom.compass import ir
 from atom.compass.artifacts import (
+    ArtifactRefusal,
     ArtifactStore,
     GateState,
     Key,
     Kind,
     Provenance,
+    Rule,
     Topology,
     member_name,
     roots_for,
@@ -541,7 +544,15 @@ _FROM = ("replay_start", "cached_until")
 _SWA = "atom.model_ops.v4_kernels.state_writes:swa_write"
 _GATHER = "atom.model_ops.attentions.token_layout.gather:gather_rows"
 _COMMIT = "atom.model_ops.attentions.deepseek_v41.speculative:_launch_commit_cursors"
+# its FP8 attention's pool and ring planes, as ATOM passes them (`_planes`)
+_PLANES = "attn_metadata_builder.cache.planes"
+_FP8_SLOTS = ("unified_kv", "unified_kv_scale"), ("kv", "kv_scale")
 V41_NAMES = {
+    **{
+        ("aiter.mla_sparse_prefill_v41.default", slot): f"{_PLANES}.{at}.{i}"
+        for at, slots in zip(("{ratio}", "ring"), _FP8_SLOTS)
+        for i, slot in enumerate(slots)
+    },
     ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_prefix"): f"{_CACHE}.0",
     ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_extend"): f"{_CACHE}.1",
     ("aiter.mla_sparse_prefill_v41.default", "kv_indptr_prefix"): f"{_CACHE}.0",
@@ -1960,7 +1971,7 @@ class Stub:
                     if top := stated.get("index_topk"):
                         chosen = self._selected(sig)
                         unit = min(unit, rows * top if chosen is None else chosen)
-                elif window and self.state.get(name):
+                elif window and (self.state.get(name) or name.startswith(_PLANES)):
                     unit = 0  # its window is read from the ring alone
                 if self.state.get(name):
                     # its window rings: a ring cut from it (`ring_view`), smaller
@@ -1975,7 +1986,8 @@ class Stub:
                     )
                     given = op["args"].get("window")
                     writes = isinstance(given, dict) and "object" in given
-                    if whole < widest if window else writes:
+                    ring = name.startswith(f"{_PLANES}.ring.")  # planes of its own
+                    if ring or (whole < widest if window else writes):
                         reach = acts[0]["shape"][0] + rows * ((window or 1) - 1)
                         unit, slotted = min(reach, rows * self.ring), 1
                     elif window and not decode:
@@ -3231,9 +3243,26 @@ def _bound(name, value, old, device) -> dict[str, torch.Tensor]:
                 items = [(f.name, value.view(f.name)) for f in value.fields]
                 items += [(f"buf.{t}", value.buf.view(t)) for t in dtypes]
             elif hasattr(value, "__dict__"):
-                items = vars(value).items()
+                items = [*vars(value).items(), *_planes(value)]
             queue += [(f"{name}.{key}", item) for key, item in items]
     return out
+
+
+def _planes(cache) -> list:
+    """DeepSeek-V4.1's split FP8 KV `cache` as ATOM's FP8 attention takes it
+    (`fp8_attention._split`): each ratio's pool, none at ratio 0, and its
+    last layer's ring (`ring`), each its data and its scales, as `planes`;
+    nothing for another object."""
+    if not getattr(cache, "window_fp8", False) or not hasattr(cache, "ring_view"):
+        return []
+    from atom.model_ops.attentions.deepseek_v41.fp8_attention import _split
+
+    dim = cache.geometry.head_dim
+    scale = torch.float8_e4m3fn if cache.packed else torch.float8_e8m0fnu
+    owners = ((None, 0), *cache.geometry.owners)
+    planes = {r: _split(cache.main_view(o), dim, scale) for o, r in owners}
+    planes["ring"] = _split(cache.ring_view(len(cache.window_sources) - 1), dim)
+    return [("planes", planes)]
 
 
 def _cut_from(t, held) -> bool:
@@ -3254,7 +3283,8 @@ def _state(runner, held) -> dict[str, bool]:
     tensor inside the state arena of a metadata builder's cache (`BUILDERS`,
     DeepSeek-V4.1's `cache.state`: its fields, a layer of one, the cursor),
     each to False; and each that holds such an arena past its pages as one
-    view (V4.1's `cache.pool`, whose window rings lie in it) to True.
+    view (V4.1's `cache.pool`, whose window rings lie in it) to True, as is
+    a ring on planes of its own (V4.1's FP8 one, `_planes`).
     A KV registry entry of it caps a point's placements at its slots instead."""
     from atom.model_ops.attentions.pool_layout.entry_arena import SplitEntryMajorArena
 
@@ -3272,7 +3302,12 @@ def _state(runner, held) -> dict[str, bool]:
         or any(_inside(t, buf) for buf in bufs)
         for n in (name, f"{name}.{len(t) - 1}" if t.dim() else name)
     }
-    return {n: True for n, t in held.items() for b in bufs if _inside(b, t)} | named
+    rings = {n: True for n in held if n.startswith(f"{_PLANES}.ring.")}
+    return (
+        {n: True for n, t in held.items() for b in bufs if _inside(b, t)}
+        | named
+        | rings
+    )
 
 
 def _inside(t, buf) -> bool:
@@ -3983,7 +4018,9 @@ def _stored(store, at, shape) -> dict:
 def publish(store, key, config, run: dict, command: str, results, out: Path, held=()):
     """Write `held`, points `store` held, and `results` to ``ops.jsonl`` in
     `out`, each with its store token and `config`'s layout, and each measured
-    one of `results` to `store` at its `key`."""
+    one of `results` to `store` at its `key`; one another process published
+    after it was planned is held as `store` holds it, in its place in
+    `results` too, and named."""
     from atom.compass.fit.publish import conditions, ranks
     from atom.compass.fit.samples import run_fields
     from atom.compass.run.step_grid import keyed
@@ -3999,18 +4036,32 @@ def publish(store, key, config, run: dict, command: str, results, out: Path, hel
         for n, record in enumerate([*held, *results]):
             point = record["shape"], record["context"], record["leaf"]
             at = key(*point, "exchange" in record)
-            line = record | {"token": at.token(), "layout": layout}
-            lines.write(json.dumps(line) + "\n")
             if n >= len(held) and "refused" not in record:
                 body, every = json.dumps(record).encode(), ranks(at)
-                store.publish(
-                    at,
-                    provenance=Provenance(command, now, roots),
-                    topology=every[0].topology,
-                    conditions=readings,
-                    gates=GateState.of(),
-                    members={member_name("point", r, "json"): body for r in every},
-                )
+                try:
+                    store.publish(
+                        at,
+                        provenance=Provenance(command, now, roots),
+                        topology=every[0].topology,
+                        conditions=readings,
+                        gates=GateState.of(),
+                        members={member_name("point", r, "json"): body for r in every},
+                    )
+                except ArtifactRefusal as refusal:
+                    if refusal.rule is not Rule.IMMUTABLE:
+                        raise
+                    if not store.directory_for(at).exists():
+                        raise
+                    record = _stored(store, at, _marked(record))
+                    results[n - len(held)] = record
+                    print(
+                        f"{record['op']} at {record['shape']}, context "
+                        f"{record['context']}: held, another process published "
+                        f"it first ({at.token()})",
+                        flush=True,
+                    )
+            line = record | {"token": at.token(), "layout": layout}
+            lines.write(json.dumps(line) + "\n")
 
 
 #: A ladder keeps a value only this many times the last it kept, and the largest.
@@ -4684,7 +4735,12 @@ def _dependent(records) -> dict:
     at two row contexts, is keyed by its name; a prefill kind, read fresh and
     over cached tokens, by ``("prefill", name)``. Keyed ``("rows", name)``,
     whether a prefill kind timed at two row counts of one token count and
-    cached tokens moves with its rows."""
+    cached tokens moves with its rows, its points there compared by their
+    leaves as their family reads them (`fit.ops.prefill_leaf`): ATOM's runner
+    sizes a kernel's metadata from the rows, so one family's leaves differ by
+    B."""
+    from atom.compass.fit.ops import prefill_leaf
+
     by = defaultdict(list)
     for r in records:
         if "refused" in r:
@@ -4694,7 +4750,8 @@ def _dependent(records) -> dict:
         else:
             by[("prefill", r["op"]), r["shape"], r["leaf"]].append(r)
             at = _shape(r["shape"]).tokens, r["context"]
-            by[("rows", r["op"]), at, r["leaf"]].append(r)
+            leaf = prefill_leaf(json.loads(r["leaf"]), at[0])[0]
+            by[("rows", r["op"]), at, json.dumps(leaf, sort_keys=True)].append(r)
     kinds = {}
     for (kind, *_), points in by.items():
         if len(points) > 1:

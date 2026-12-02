@@ -177,7 +177,8 @@ that grant, and a parked member leaves its park there and parks again. No round
 is granted ahead past such a message: the rounds granted ahead stop at the
 first one it reaches, and each returned member's held reply carries that round
 as its ceiling, so the member steps on its own through the rounds granted ahead
-and no further.
+and no further. None is sent ahead of an LP that asks for messages ahead: its
+ceiling stops at the earliest.
 
 Nothing here reads a clock, opens a socket or starts a thread. The caller
 carries requests in and replies out.
@@ -1161,8 +1162,11 @@ class ClockAuthority:
         if i in self._members:
             return ceiling
         ahead = self._asks.get(i) or self._wide and self._state[i] == TAR
-        if ahead and self._wide:  # a TAR past an offering arrival stops there
-            ceiling = min(ceiling, self._offered(i))
+        # No message on an offering channel goes ahead: its handler may offer
+        # a send, which the owner makes at its arrival, and the grant of a TAR
+        # past it that walks it would leave that arrival behind the LP's
+        # clock. Its TAR is granted the arrival first, as without a ceiling.
+        ceiling = min(ceiling, self._offered(i))
         for name in self._into[i] if ahead else ():
             pending = self._undelivered[name]
             early = [(seq, a) for seq, a in pending.items() if a < ceiling]
