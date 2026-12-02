@@ -22,14 +22,26 @@ import pytest
 from atom.compass.kv.connector import SimulatedKVConnectorScheduler
 
 
+CONNECTOR = "atom.kv_transfer.disaggregation.mooncake.mooncake_connector"
+
+
+def _connector_module(monkeypatch):
+    """ATOM's Mooncake connector module, imported with aiter's parallel state a
+    stand-in where no test imported it before. One imported here leaves with
+    the stand-in, so no later file finds it bound to one (the conftest's
+    `kernel_stand_ins_stay_in_their_module`)."""
+    monkeypatch.setitem(sys.modules, "aiter.dist.parallel_state", MagicMock())
+    if CONNECTOR not in sys.modules:
+        monkeypatch.setitem(sys.modules, CONNECTOR, None)  # undone: deleted
+        del sys.modules[CONNECTOR]
+    return importlib.import_module(CONNECTOR)
+
+
 @pytest.mark.parametrize("has_per_req_cache, expected", [(False, 4), (True, 0)])
 def test_per_request_cache_forces_the_full_transfer(
     has_per_req_cache, expected, monkeypatch
 ):
-    monkeypatch.setitem(sys.modules, "aiter.dist.parallel_state", MagicMock())
-    mc = importlib.import_module(
-        "atom.kv_transfer.disaggregation.mooncake.mooncake_connector"
-    )
+    mc = _connector_module(monkeypatch)
     own = 16
     scheduler = object.__new__(mc.MooncakeConnectorScheduler)
     scheduler.is_producer = False
@@ -56,10 +68,7 @@ def test_simulated_pages_line_up_matches_mooncake(consumer_dcp, monkeypatch):
     """The simulated decode side skips its cached prefix exactly when
     Mooncake's consumer finds a remote page geometry; both then apply the same
     per-request-cache and hash-block-size guards."""
-    monkeypatch.setitem(sys.modules, "aiter.dist.parallel_state", MagicMock())
-    mc = importlib.import_module(
-        "atom.kv_transfer.disaggregation.mooncake.mooncake_connector"
-    )
+    mc = _connector_module(monkeypatch)
     own = 16
     ref = object.__new__(mc.MooncakeConnectorScheduler)
     ref._speculative = False  # ATOM #3773's early handoff, off
@@ -91,10 +100,7 @@ def test_an_unsharded_producer_into_dcp2_is_priced_on_mooncakes_slices(monkeypat
     `src_block_skip_factor` source blocks per cached consumer block. The
     simulated decode side prices as many consumer blocks as Mooncake's worker
     slices, and those carry the tokens of the source blocks it slices."""
-    monkeypatch.setitem(sys.modules, "aiter.dist.parallel_state", MagicMock())
-    mc = importlib.import_module(
-        "atom.kv_transfer.disaggregation.mooncake.mooncake_connector"
-    )
+    mc = _connector_module(monkeypatch)
     own, dcp, cached = 16, 2, 5
     blob = {
         "do_remote_prefill": True,
@@ -129,7 +135,8 @@ def test_an_unsharded_producer_into_dcp2_is_priced_on_mooncakes_slices(monkeypat
     sent = []
     worker = MagicMock(is_producer=False, tp_size=1, tp_rank=0, _mla_landing=None)
     worker._has_slot_regions = False
-    worker._enqueue_write_requests = lambda requests: sent.extend(
+    # ATOM #4064 queues the requests with their write fence (a MagicMock here).
+    worker._enqueue_write_requests = lambda requests, fence=None: sent.extend(
         frames[1] for _, frames in requests
     )
     monkeypatch.setattr(mc, "msgpack", SimpleNamespace(dumps=lambda body: body))
