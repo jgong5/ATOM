@@ -35,6 +35,7 @@ from atom.compass.validate.runs import (
     _requests,
     grade,
     main,
+    named_by_prefill,
     sides,
 )
 
@@ -1349,6 +1350,40 @@ def test_a_deployment_side_whose_server_built_an_aiter_module_is_refused_naming_
     named = re.escape(f"its server ran a JIT compile of {builds} while it served")
     with pytest.raises(ValueError, match=f"r1/decode is not graded: {named}"):
         grade(real, simulated)
+
+
+def test_an_early_handoff_prefill_names_its_requests_through_its_own_transfers(
+    tmp_path,
+):
+    """Under early handoff a transfer id is the prefill request's own,
+    `early-<uuid>`, and not its request id: decode's transfers join prefill's
+    own through it, once the instance fields pick prefill's. Prefill runs at
+    DP rank 1, which decode's lines name, and its own line states rank 0,
+    which is not read. A request with no line of its own joins by its id."""
+
+    def lines(path, rows):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(x) + "\n" for x in rows))
+
+    prefill, decode = tmp_path / "prefill", tmp_path / "decode"
+    named = [[7, "ka", "p-a"], [8, "kb", "p-b"]]
+    step = {"step": 0, "batch": [[7, 64, 64], [8, 32, 32]], "named": named}
+    lines(prefill / "steps" / "dp1.jsonl", [step])
+    own = {"response_id": "p-a", "remote_dp_rank": 0, "transfer_id": "early-0a"}
+    lines(prefill / "steps" / TRANSFERS, [own])
+    port = {"remote_handshake_port": 11}
+    sent = [
+        {"response_id": "a", "remote_dp_rank": 1, "transfer_id": "early-0a"} | port,
+        {"response_id": "b", "remote_dp_rank": 1, "transfer_id": 8} | port,
+        {"response_id": "z", "remote_dp_rank": 1, "transfer_id": "early-0a"}
+        | {"remote_handshake_port": 22},
+    ]
+    lines(decode / "steps" / TRANSFERS, sent)
+    export = {"requests": {"a": 1, "b": 2, "z": 3}}
+
+    renamed = named_by_prefill(export, prefill, decode, port)
+
+    assert renamed["requests"] == {"p-a": 1, "p-b": 2, "z": 3}
 
 
 def test_deployments_and_single_servers_are_not_one_cell(tmp_path):
