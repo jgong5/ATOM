@@ -6,9 +6,10 @@
 //! response and each decode stream event. A message waits at its hold point
 //! until it is released; its handler then runs with the policies' clock at its
 //! arrival, and the next message is released only once it is handled. Each
-//! message sends exactly one on, on the outbound channel of its kind (`http`,
-//! `relay` or `stream`) to the frontend it goes to, stamped at its arrival plus
-//! that channel's lookahead, from `ATOM_COMPASS_ROUTER_LOOKAHEADS`
+//! message sends one on, but under a chunked transfer (below), on the outbound
+//! channel of its kind (`http`, `relay` or `stream`) to the frontend it goes
+//! to, stamped at its arrival plus that channel's lookahead, from
+//! `ATOM_COMPASS_ROUTER_LOOKAHEADS`
 //! (`{"<channel>": seconds}`); a request is sent on once it is placed. Under a
 //! stream bypass, which those name as `router->traffic:final`, a decode
 //! stream's events but its last go straight to traffic, each naming its
@@ -73,8 +74,8 @@ pub const LOOKAHEADS_ENV: &str = "ATOM_COMPASS_ROUTER_LOOKAHEADS";
 pub const WORKERS_ENV: &str = "ATOM_COMPASS_ROUTER_WORKERS";
 pub const ORDER_ENV: &str = "ATOM_COMPASS_ROUTER_ORDER";
 
-/// A released message being handled. It holds the clock client, for the one
-/// message it sends on; dropping it hands the client back and marks it handled.
+/// A released message being handled. It holds the clock client, for the
+/// messages it sends on; dropping it hands the client back and marks it handled.
 pub struct Turn {
     arrival: f64,
     client: Option<ClockClient>,

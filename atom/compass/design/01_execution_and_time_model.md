@@ -1452,9 +1452,9 @@ LBTS, which a ceiling never passes.
    message arriving at `i`, over the declared reactions; `D(j->i)` is the least
    `L(c) + reach(c, i)` over `j`'s outbound channels `c`. Basis: code,
    `atom/mesh/src/compass_router.rs` (module doc, `Lp::restamp`): each released message
-   sends exactly one on, of its own kind, and a cancel on `http` goes on as `http` or
-   `relay`. Rejected: counting the router unable to react while it waits in NER: it
-   answers a relay or a cancel at once.
+   sends on its own kind alone, one message but under a chunked transfer, and a cancel
+   on `http` goes on as `http` or `relay`. Rejected: counting the router unable to react
+   while it waits in NER: it answers a relay or a cancel at once.
 3. **Only the router declares**: `http` to `http` and `relay`, `relay` to `relay`, `stream`
    to `stream`, and `final`, a stream's last event under the stream bypass
    ([#4228](https://github.com/jgong5/ATOM/issues/4228)), to `final`. Basis: code. Traffic receives only `stream` and sends only `http`, so its
@@ -3451,7 +3451,9 @@ own process with the policy code untouched. It is (owner ruling on
   time in (arrival, channel, seq) order. Each sends exactly one message on, stamped at
   its arrival plus the hop out's lookahead, which keeps every path's total, except a
   prefill response read after its request's cancel and a cancel whose request is
-  nowhere (below), which send nothing. A request is
+  nowhere (below), which send nothing; and, under a chunked transfer (below), a request
+  or a cancel while its request is at both sides, which sends two, and a drained
+  prefill reply, which sends none. A request is
   handled once its pair holds load, a prefill response once prefill's load is dropped,
   and a stream's last event once decode's load is dropped. The router prices no work and
   waits with NER only.
