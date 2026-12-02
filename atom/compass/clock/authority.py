@@ -875,11 +875,11 @@ class ClockAuthority:
             self._next_seq[name] = seq + 1
             j = channel.target
             state = self._state[j]
-            if state == NER or state == TAR and self._channels.offering(name):
-                # N[j] is the least of terms this arrival joins: `_n(j)`
-                # read with the arrival, as N is kept current.
-                if a < self._nv[j]:  # noqa: PLR1730 - as in `_lbts`
-                    self._nv[j] = a
+            # N[j] is the least of terms this arrival joins: `_n(j)` read with
+            # the arrival, as N is kept current.
+            joins = state == NER or state == TAR and self._channels.offering(name)
+            if joins and a < self._nv[j]:
+                self._nv[j] = a
             self._starts.pop(j, None)
             return
         raise BackdatedEvent(refusal, self.lp_table())
@@ -1311,7 +1311,12 @@ class ClockAuthority:
         else:
             try:
                 steps = [
-                    (kind, _seconds(t, False, "a target"), _seconds(g, True, "a time"), n)
+                    (
+                        kind,
+                        _seconds(t, False, "a target"),
+                        _seconds(g, True, "a time"),
+                        n,
+                    )
                     for kind, t, g, n in steps
                 ]
             except (TypeError, ValueError) as malformed:

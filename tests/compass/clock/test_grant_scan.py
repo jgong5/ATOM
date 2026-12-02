@@ -34,7 +34,6 @@ import pytest
 from atom.compass.clock import NER, TAR, ClockAbort, ClockAuthority, TimelineLog
 from atom.compass.clock.authority import RUNNING
 from atom.compass.clock.channels import ANY, DecodeLead, prefill_decode_table
-
 from tests.compass.clock import test_decode_lead as promising
 from tests.compass.clock import test_grant_rule as generated
 
@@ -147,14 +146,17 @@ def _with(monkeypatch, cls, lead=False):
         return
     plain, group = _PLAIN, _GROUP
     monkeypatch.setattr(
-        generated, "ClockAuthority", lambda t, **kw: cls(t, **kw | {"wide_ceilings": True})
+        generated,
+        "ClockAuthority",
+        lambda t, **kw: cls(t, **kw | {"wide_ceilings": True}),
     )
     monkeypatch.setattr(generated, "_generated_table", lambda s: _leading(plain(s)))
-    monkeypatch.setattr(
-        generated,
-        "_group_table",
-        lambda s, far=False: (lambda t, owned: (_leading(t), owned))(*group(s, far)),
-    )
+
+    def leading_group(s, far=False):
+        table, owned = group(s, far)
+        return _leading(table), owned
+
+    monkeypatch.setattr(generated, "_group_table", leading_group)
 
 
 _PLAIN, _GROUP = generated._generated_table, generated._group_table
@@ -221,7 +223,9 @@ def test_a_groups_rounds_reply_and_record_as_before(monkeypatch, ahead, lead):
             runs = []
             for cls in (_Before, _Now, _Checked):
                 _with(monkeypatch, cls, lead)
-                runs.append(_refused(generated._drive_group, seed, pick, True, 0, ahead))
+                runs.append(
+                    _refused(generated._drive_group, seed, pick, True, 0, ahead)
+                )
             before, *nows = runs
             if isinstance(before, str):  # refused, as the drivers' LPs ask
                 assert nows == [before, before], (seed, before)
