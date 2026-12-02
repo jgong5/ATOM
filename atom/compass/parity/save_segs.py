@@ -13,6 +13,11 @@ the clock of the step records and ``save_stamps``:
   ``_forward_stream`` then, which ATOM pins a transfer's copies to), and ``dev_ns``: an in-place copy's device time,
   from a timing event recorded on its stream at the copy call's entry to one recorded at the fence's entry -- one
   pair a segment (the copy's own time; on a stream the forwards share, what was queued ahead of it is not in it);
+  under ``COMPASS_PP_IPC_REAP=1`` too (item 60) ``t_rec_ns`` and ``t_sync_ns``: the host time the fence's event
+  ``record`` returned (torch creates the HIP event at its first record: hipEventCreate takes HIP's process-wide
+  event lock, which a PP IPC event's hipEventDestroy holds until the device drains) and its ``synchronize`` returned
+  (the device wait); from there to ``t_ret_ns`` the fence event's own destroy. Stamped by a replica of the fence
+  (the same statements in the same order) used only while its source is the pinned one (`FENCE_PINNED`);
 - ``"ev": "put"`` / ``"get"``: a segment's Store call (`_put_chunks` / `_get_chunks`): ``t_ns`` entry and return,
   ``n`` slots, ``draft``, a put's ``chunks``;
 - ``"ev": "reg"``: once a connector, at `register_kv_caches`: the stream ATOM pinned for its copies, the
@@ -35,6 +40,10 @@ from pathlib import Path
 
 ENV = "COMPASS_SAVE_SEGS"
 RANKS = ("rank", "tp_rank", "pp_rank", "dp_rank")
+#: Item 60: the fence's record / synchronize split, only under this switch (with ``COMPASS_PP_IPC_STAMPS=1``).
+SPLIT_ENV = "COMPASS_PP_IPC_REAP"
+#: sha256 of ``inspect.getsource`` of `atom_lmcache_staging.fence_submitted_work` (atom ea9d05e9f, digest 66015dd7).
+FENCE_PINNED = "232339de6731a2dc0e51ea61509e664da37b5dd5ed8e3b5148c41cad0339e1b0"
 
 _tls = threading.local()
 #: (record path, the mixin and its original `_init_worker_common`) once installed.
@@ -140,8 +149,35 @@ def _segment(fn, op_of, chunks_of, stream_of, log):
     return wrapped
 
 
+def _split(fn):
+    """Under `SPLIT_ENV` (item 60, with ``COMPASS_PP_IPC_STAMPS=1``): a replica of the fence `fn` that returns the
+    host times its event's ``record`` and its ``synchronize`` returned; its event is freed at the replica's return,
+    as at the original's. None otherwise, or when `fn`'s source is not `FENCE_PINNED`."""
+    if os.environ.get(SPLIT_ENV) != "1" or os.environ.get("COMPASS_PP_IPC_STAMPS") != "1":
+        return None
+    import hashlib
+    import inspect
+
+    try:
+        if hashlib.sha256(inspect.getsource(fn).encode()).hexdigest() != FENCE_PINNED:
+            return None
+    except (OSError, TypeError):
+        return None
+    module = fn.__globals__
+
+    def fence_submitted_work(stream):
+        completion = module["torch"].cuda.Event(blocking=False)
+        completion.record(stream)
+        t_rec = _now()
+        completion.synchronize()
+        return t_rec, _now()
+
+    return fence_submitted_work
+
+
 def _fence(fn):
     """`atom_lmcache_staging.fence_submitted_work`, stamped inside a segment."""
+    split = _split(fn)
 
     @functools.wraps(fn)
     def fence_submitted_work(stream):
@@ -156,9 +192,12 @@ def _fence(fn):
             t_fence = _now()
         except Exception:  # noqa: BLE001
             return fn(stream)
-        error = None
+        error = times = None
         try:
-            return fn(stream)
+            if split is None:
+                return fn(stream)
+            times = split(stream)
+            return None
         except BaseException as exc:
             error = repr(exc)
             raise
@@ -177,6 +216,8 @@ def _fence(fn):
                         "fence": k, "t_slots_ns": seg["t_slots_ns"], "t_enter_ns": seg["t_enter_ns"],
                         "t_fence_ns": t_fence, "t_ret_ns": t_ret, "stream": _sid(stream),
                         "kv_stream": _sid(getattr(conn, "_forward_stream", None)), "dev_ns": dev}
+                if times is not None:
+                    line["t_rec_ns"], line["t_sync_ns"] = times
                 if error is not None:
                     line["error"] = error
                 seg["_log"].emit(line)

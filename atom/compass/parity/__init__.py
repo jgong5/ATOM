@@ -571,6 +571,16 @@ def _ipc_drain():
     return pp_ipc_stamps.drain
 
 
+def _ipc_probe():
+    """`pp_ipc_reap.note_forward` under ``COMPASS_PP_IPC_REAP=1`` with ``COMPASS_PP_IPC_STAMPS=1`` (item 60), else
+    None, and then `pp_ipc_reap` is not imported."""
+    if os.environ.get("COMPASS_PP_IPC_REAP") != "1" or os.environ.get("COMPASS_PP_IPC_STAMPS") != "1":
+        return None
+    from atom.compass.parity import pp_ipc_reap
+
+    return pp_ipc_reap.note_forward
+
+
 class StepRecording:
     """Records each forward call; put it before `ModelRunner` in the bases.
 
@@ -602,6 +612,9 @@ class StepRecording:
     #: Under ``COMPASS_PP_IPC_STAMPS=1`` (item 59), `pp_ipc_stamps.drain`: each recorded forward's PP IPC
     #: boundary stamps on its line; None otherwise.
     _ipc_drain = None
+    #: Under ``COMPASS_PP_IPC_REAP=1`` (item 60), `pp_ipc_reap.note_forward`: the destroy stamps' device probe
+    #: gets each recorded forward's launch event while its model call runs; None otherwise.
+    _ipc_probe = None
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -660,6 +673,7 @@ class StepRecording:
                 )
         self._segs_streams = _segs_streams()
         self._ipc_drain = _ipc_drain()
+        self._ipc_probe = _ipc_probe()
         self._recording = True
 
     def forward(self, batch):
@@ -766,7 +780,15 @@ class StepRecording:
                 stale = len(self._ipc_drain().get("pp_ipc", ()))
                 if stale:
                     self._stamps["pp_ipc_stale"] = stale
-        return self._stamped("t_launch_ns", super().run_model, *args)
+            if self._ipc_probe is not None:
+                # Weakly, for the destroy stamps' probe while the model call runs (it never outlives the line's).
+                self._ipc_probe(self._stamps["launch_event"], self._stamps["t_launch_event_ns"])
+        if self._ipc_probe is None:
+            return self._stamped("t_launch_ns", super().run_model, *args)
+        try:
+            return self._stamped("t_launch_ns", super().run_model, *args)
+        finally:
+            self._ipc_probe(None)
 
     def step_stamps(self) -> tuple:
         """At a recorded forward's exit: its stamps, and its device window callable or None."""

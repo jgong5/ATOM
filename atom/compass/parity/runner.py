@@ -49,6 +49,13 @@ class _Recording(StepRecording):
             from atom.compass.parity import pp_ipc_stamps
 
             pp_ipc_stamps.install(os.environ[ENV])
+        # Under `COMPASS_PP_IPC_REAP=1` (item 60; refused without COMPASS_PP_IPC_STAMPS=1 and for any value but 1 /
+        # 0), each retired interprocess event's destroy is stamped on the step lines too (`pp_ipc_reap`); unset or
+        # 0, it is not even imported.
+        if os.environ.get("COMPASS_PP_IPC_REAP", "0") not in ("", "0"):
+            from atom.compass.parity import pp_ipc_reap
+
+            pp_ipc_reap.install(os.environ[ENV])
         # Under `diag.GC_ENV` / `diag.ALLOC_ENV`, the worker logs its collections / its allocator counters' moves.
         diag.install(self, os.environ[ENV])
         # Under `stack_sample.ENV`, each forward call's Python stacks are sampled every 4 ms (item 23).
