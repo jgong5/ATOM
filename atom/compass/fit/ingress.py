@@ -137,7 +137,7 @@ def fit_ingress(chosen: list[dict], workers: int) -> tuple[dict, dict]:
             f"the stamps hold requests the ingress sent on in {len(forms)} forms "
             f"{sorted(forms)}: one term is fitted behind one ingress"
         )
-    [(ids, spliced)] = forms
+    [(ids, spliced)] = sorted(forms)
     term = {**term, "workers": workers, "bytes": [min(x), max(x)], "ids": ids}
     law = [term["fixed_s"] + term["per_byte_s"] * v for v in x]
     ns = {
