@@ -172,8 +172,9 @@ def composed(
     source: str | None = None,
 ) -> MachineSpec:
     """The machine spec of the datasheet `sheet`, the readings entry at `key`,
-    an artifact store's `Key`, whose document is `document`, read from
-    `source`, a store or a file, when named, and the network file `net`."""
+    an artifact store's `Key`, whose document is `document`, held by
+    `source`, ``a store`` or ``a committed copy``, when named, and the network
+    file `net`."""
     stated = document["provenance"]["origins"]
     values, origins = dict(sheet.values), dict(sheet.origins)
     for path, value in document.items():

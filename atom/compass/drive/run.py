@@ -277,17 +277,16 @@ def measured(record, atom_args, ranks: int) -> list[float]:
                 f"state --spec-decode-acceptance-{knob} too"
             )
     width = engine.num_speculative_tokens if engine.method else 0
-    files = sorted(
-        (Path(record) / serve.STEPS).glob(compass_run.ACCEPTANCE_FILE.format("*"))
-    )
-    names = {compass_run.ACCEPTANCE_FILE.format(r) for r in range(ranks)}
-    if files and (missing := sorted(names - {p.name for p in files})):
+    steps = Path(record) / serve.STEPS
+    drawn = any(steps.glob(compass_run.ACCEPTANCE_FILE.format("*")))
+    files = compass_run.acceptance_files(record, ranks) if drawn else []
+    if missing := [p.name for p in files if not p.is_file()]:
         raise ValueError(
             f"--acceptance-record: {record} holds no {', '.join(missing)}, and "
             f"ATOM's arguments run {ranks} DP ranks"
         )
     counts = Counter()
-    for path in (p for p in files if p.name in names):
+    for path in files:
         held = json.loads(path.read_text())
         if held["draft_tokens"] != width:
             raise ValueError(
