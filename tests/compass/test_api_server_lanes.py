@@ -785,3 +785,228 @@ def test_smoke_a_streaming_frontend_completes_every_request(
         assert _p(got["e2e_s"], 0.9) < 1.25 * least
         assert statistics.mean(w["busy_s"]) > 0
 
+
+# --- a real server's record at several workers ------------------------------
+
+
+@pytest.fixture
+def recording(monkeypatch, tmp_path):
+    """A real run recording its steps, everything a recording worker patches
+    put back after the test; the record's directory."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+
+    from atom.compass import parity
+    from atom.entrypoints.openai.frontend_workers import RemoteCoreManager
+    from atom.model_engine import segment_tokenizer
+    from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
+    from atom.model_engine.llm_engine import InputOutputProcessor
+
+    for owner, name in (
+        (Request, "body"),
+        (Starlette, "__call__"),
+        (InputOutputProcessor, "preprocess_fanout"),
+        (CoreManager, "add_request"),
+        (DisaggCoreManager, "add_request"),
+        (RemoteCoreManager, "add_request"),
+        (CoreManager, "_mark_seq_prefill_complete"),
+        (CoreManager, "_deliver_terminal_output"),
+        (ThreadPoolExecutor, "submit"),
+        (segment_tokenizer.SegmentTokenizer, "_encode_cached"),
+        (segment_tokenizer, "_shared_chars"),
+    ):
+        monkeypatch.setattr(owner, name, vars(owner)[name])
+    import sys
+
+    from atom.entrypoints.openai import chat_encoders
+
+    render = chat_encoders.apply_chat_template
+    for module in list(sys.modules.values()):
+        if getattr(module, "__dict__", {}).get("apply_chat_template") is render:
+            monkeypatch.setattr(module, "apply_chat_template", render)
+    monkeypatch.delenv(compass_run.ENV, raising=False)
+    monkeypatch.setenv(parity.ENV, str(tmp_path / "steps"))
+    return tmp_path / "steps"
+
+
+@pytest.fixture
+def tok(tmp_path):
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import AutoTokenizer, PreTrainedTokenizerFast
+
+    words = ["hi", "there", "user"]
+    vocab = {"[UNK]": 0} | {w: i + 1 for i, w in enumerate(words)}
+    backend = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = Whitespace()
+    saved = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="[UNK]")
+    saved.save_pretrained(tmp_path / "model")
+    return AutoTokenizer.from_pretrained(tmp_path / "model")
+
+
+def test_a_recorded_worker_writes_its_own_files_and_stamps_its_hand_offs(
+    recording, tok
+):
+    """Worker 2 of a recorded real server: its tokenizer calls and stamps go to
+    files of its own beside the hub's; its hand-off of a request to the hub is
+    the request's ``send``, carrying the handler's response id, and each row
+    its receive thread takes in an ``out``."""
+    from atom.entrypoints.openai.frontend_workers import RemoteCoreManager
+    from atom.model_engine.llm_engine import InputOutputProcessor
+    from atom.model_engine.request import RequestOutput
+    from atom.sampling_params import SamplingParams
+
+    compass_run.frontend_worker(tok, 2)
+    tok.encode("hi there user", add_special_tokens=False)
+    manager = RemoteCoreManager.__new__(RemoteCoreManager)
+    manager._seq_id_to_callback, sent, rows = {}, [], []
+    manager._index_bytes = b"2"
+    manager._send = lambda *parts: sent.append(parts)
+    processor = InputOutputProcessor(
+        SimpleNamespace(hf_config=SimpleNamespace(model_type="llama")), tok, 16
+    )
+    seq = processor.preprocess("hi there", SamplingParams())
+    seq.stream_callback = rows.append
+    request_id = "chatcmpl-7"  # noqa: F841 -- the API server's handler holds it
+    manager.add_request([seq])
+    output = RequestOutput(request_id=seq.id, output_tokens=[1], finished=False)
+    manager._seq_id_to_callback[seq.id](output)
+    compass_run._move_line_files()  # as the worker exits
+    assert seq.external_request_id == "chatcmpl-7" and rows == [output]
+    assert len(sent) == 1
+    names = sorted(p.name for p in recording.iterdir())
+    assert names == ["intake.w2.stamps", "tokenizer.w2.jsonl"]
+    kinds = [
+        line.split()[2]
+        for line in (recording / "intake.w2.stamps").read_text().splitlines()
+    ]
+    # The test's own preprocess is stamped as a pool job's would be.
+    assert kinds == ["prep", "send", "out"]
+    head, *calls = (recording / "tokenizer.w2.jsonl").read_text().splitlines()
+    assert json.loads(head)["backend"] == "fast" and len(calls) >= 1
+
+
+def test_a_recorded_worker_records_once_it_says_it_serves(recording, tok, monkeypatch):
+    """Imported in front-end worker 3's process of a recorded real server, the
+    module installs the worker's record: its `FrontendEngine` notes the
+    tokenizer, and the worker's ready message starts the record."""
+    import multiprocessing
+
+    from atom.entrypoints.openai.frontend_workers import (
+        FrontendEngine,
+        RemoteCoreManager,
+    )
+
+    monkeypatch.setattr(FrontendEngine, "__init__", FrontendEngine.__init__)
+    monkeypatch.setattr(
+        RemoteCoreManager, "announce_ready", RemoteCoreManager.announce_ready
+    )
+    unpatched = FrontendEngine.__init__
+    compass_run._record_in_worker()  # the main process: nothing
+    assert FrontendEngine.__init__ is unpatched
+    monkeypatch.setattr(multiprocessing.current_process(), "name", "ATOM-APIServer-3")
+    compass_run._record_in_worker()
+    assert FrontendEngine.__init__ is not unpatched
+    manager = RemoteCoreManager.__new__(RemoteCoreManager)
+    manager._index_bytes, hello = b"3", []
+    manager._send = lambda *parts: hello.append(parts)
+    manager.compass_worker = (tok, 3)
+    manager.announce_ready()
+    compass_run._move_line_files()
+    assert len(hello) == 1
+    assert sorted(p.name for p in recording.iterdir()) == [
+        "intake.w3.stamps",
+        "tokenizer.w3.jsonl",
+    ]
+
+
+def test_a_simulated_or_unrecorded_worker_records_nothing(
+    recording, tok, monkeypatch, tmp_path
+):
+    from atom.compass import parity
+
+    monkeypatch.delenv(parity.ENV)
+    compass_run.frontend_worker(tok, 0)
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps({"bound_s": 1.0}))
+    monkeypatch.setenv(parity.ENV, str(recording))
+    monkeypatch.setenv(compass_run.ENV, str(path))
+    compass_run.frontend_worker(tok, 0)
+    assert not recording.exists()
+
+
+def test_a_server_s_stamps_hold_its_workers_requests_and_its_hub_s_rows(tmp_path):
+    """The hub stamps the engine's rows as they reach it and its own sends;
+    each worker its requests, its hand-offs and the rows it takes in. Read as
+    the server's, each request and each row is counted once."""
+    from atom.compass.backends.step_linear_fit import _stamps, worker_stamps
+
+    hub, w0, w1 = (
+        tmp_path / "intake.stamps",
+        tmp_path / "intake.w0.stamps",
+        tmp_path / "intake.w1.stamps",
+    )
+    hub.write_text("30 1 send 29 0 0 0\n50 1 out 49 0 0 0\n")
+    w0.write_text(
+        "10 5 app 10 0 0 0\n12 5 body 11 99 0 0\n20 5 send 19 0 0 0\n60 6 out 59 0 0 0\n"
+    )
+    w1.write_text("15 7 app 15 0 0 0\n25 7 send 24 0 0 0\n")
+    assert worker_stamps(hub) == [w0, w1] and worker_stamps(w0) == []
+    kinds = [(e[2], e[6]) for e in _stamps(hub)]
+    assert kinds == [
+        ("app", 5),
+        ("body", 5),
+        ("app", 7),
+        ("send", 5),
+        ("send", 7),
+        ("out", 1),
+    ]
+    assert [e[2] for e in _stamps(w0)] == ["app", "body", "send", "out"]
+
+
+def test_compass_fit_host_fits_a_loop_s_terms_over_each_worker_s_stamps(
+    tmp_path, monkeypatch
+):
+    """A decode server of two workers: ``http_stream`` is the loop's CPU per
+    event fitted over both workers' windows, each its own loop's."""
+    import numpy as np
+    from test_http_stream_term import PER_EVENT, _record, _windows
+
+    from atom.compass.fit import host as fit_host_cli
+
+    monkeypatch.setattr(
+        fit_host_cli, "fit_host", lambda samples: ({}, {"unfitted": {}})
+    )
+    steps = tmp_path / "decode" / "steps"
+    steps.mkdir(parents=True)
+    sizes = np.random.default_rng(3).integers(10_000, 2_000_000, 24)
+    windows = [(e, r, r * int(b)) for (e, r, _), b in zip(_windows(24, 4), sizes)]
+    _record(steps / "intake.w0.stamps", windows[:12])
+    _record(steps / "intake.w1.stamps", windows[12:])
+    (steps / compass_run.INTAKE_RECORD).write_text("")  # the hub's: no request
+    for name in (
+        compass_run.TOKENIZER_RECORD,
+        "tokenizer.w0.jsonl",
+        "tokenizer.w1.jsonl",
+    ):
+        (steps / name).write_text(
+            json.dumps({"backend": "fast", "fingerprint": "sha256:0"}) + "\n"
+        )
+    host, report = fit_host_cli.host_laws([], [tmp_path / "decode"])
+    assert host["http_stream"]["per_event_s"] == pytest.approx(PER_EVENT, rel=0.02)
+    assert report["http_stream"]["windows"] == 24
+
+
+def test_a_worker_s_lines_left_in_its_temp_file_refuse_the_fit(tmp_path):
+    from atom.compass.fit import host as fit_host_cli
+
+    steps = tmp_path / "decode" / "steps"
+    steps.mkdir(parents=True)
+    (steps / compass_run.INTAKE_RECORD).write_text("")
+    (steps / ("intake.w3.stamps" + compass_run.LOCAL)).write_text("/tmp/x\n")
+    samples = [SimpleNamespace(provenance={"run": "r", "config": {}}, stage=None)]
+    with pytest.raises(ValueError, match=r"steps/intake.w3.stamps does not hold"):
+        fit_host_cli.host_laws(samples, [tmp_path / "decode"])

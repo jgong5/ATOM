@@ -787,6 +787,16 @@ _sigterm_at_ready: list = []
 #: The files a recorded real run's frontend writes beside its step record:
 #: each served tokenizer call, and each HTTP request's intake stamps.
 TOKENIZER_RECORD, INTAKE_RECORD = "tokenizer.jsonl", "intake.stamps"
+
+
+def worker_record(name: str, index: int) -> str:
+    """The name front-end worker `index` writes the record file `name` under,
+    beside the hub's: ``tokenizer.w0.jsonl`` for `TOKENIZER_RECORD`,
+    ``intake.w0.stamps`` for `INTAKE_RECORD`."""
+    stem, _, suffix = name.partition(".")
+    return f"{stem}.w{index}.{suffix}"
+
+
 #: Beside one of those, ``<name>.local`` names the file its lines are in until
 #: the server's stop moves them there (`_LineFile`).
 LOCAL = ".local"
@@ -3421,7 +3431,26 @@ def tokenizer_term(run: dict, tok, config) -> tuple[dict, dict | None]:
     return host, term
 
 
-def _record_host(tok, record: Path) -> None:
+def frontend_worker(tok, index: int) -> None:
+    """In front-end worker `index` of a real server at ``--api-server-count``
+    above one, recording its steps (`parity.ENV`): record what this worker
+    serves as `_record_host` records the one API process's, into files of its
+    own (`worker_record`), each one loop's, beside the hub's, which then
+    stamps no request's intake; and carry each request's response id to the
+    hub, whose `CoreManager` writes its transfer line. Installed in each
+    worker as it imports this module (`_record_in_worker`) and run as the
+    worker says it serves, its tokenizer and stream dispatch set up; a
+    simulated run starts no worker (`api_servers`), and an unrecorded one
+    records nothing."""
+    from atom.compass import parity
+
+    record = os.environ.get(parity.ENV)
+    if spec() is not None or not record:
+        return
+    _record_host(tok, Path(record), worker=index)
+
+
+def _record_host(tok, record: Path, worker: int | None = None) -> None:
     """Record, beside the step record in `record`, each call of `tok`'s
     ``encode``, ``decode``, its Rust backend's ``encode_batch`` and ``segment``,
     with what its stored-prefix search compared, into `TOKENIZER_RECORD`, after
@@ -3433,7 +3462,8 @@ def _record_host(tok, record: Path) -> None:
     from atom.model_engine.segment_tokenizer import SegmentTokenizer
 
     record.mkdir(parents=True, exist_ok=True)
-    calls = _LineFile(record / TOKENIZER_RECORD)
+    named = (lambda n: n) if worker is None else (lambda n: worker_record(n, worker))
+    calls = _LineFile(record / named(TOKENIZER_RECORD))
     backend = "fast" if tok.is_fast else "slow"
     calls.write(
         json.dumps({"backend": backend, "fingerprint": _fingerprint(tok)}) + "\n"
@@ -3465,7 +3495,7 @@ def _record_host(tok, record: Path) -> None:
             {"compared_chars": _search.chars},
         ),
     )
-    _stamp_intake(_LineFile(record / INTAKE_RECORD))
+    _stamp_intake(_LineFile(record / named(INTAKE_RECORD)), worker is not None)
 
 
 def _record_routes(record: Path) -> None:
@@ -3667,7 +3697,7 @@ def _recorded(call, kind: str, out: _LineFile, count):
     return timed
 
 
-def _stamp_intake(out: _LineFile) -> None:
+def _stamp_intake(out: _LineFile, worker: bool = False) -> None:
     """Stamp each HTTP request's intake into `out` as
     ``scripts/compass/http_intake.py serve`` does, one line
     ``<end ns> <thread id> <kind> <start ns> <size> <end cpu ns> <start cpu ns>``
@@ -3679,7 +3709,9 @@ def _stamp_intake(out: _LineFile) -> None:
     resume, size 0, ``recv``, each receive of the body's first read, and
     ``wait``, the API server's tokenizer pool job, from its submit; ``out``,
     each row of an engine output its output thread took in, and
-    ``head``, an SSE response's head sent, size 0. Patches the
+    ``head``, an SSE response's head sent, size 0. In a front-end worker
+    (`worker`) its hand-offs to the hub are its ``send`` and the rows its
+    receive thread takes in its ``out`` (`_stamp_worker`). Patches the
     classes, and every loaded module's binding of ``apply_chat_template``, for
     the rest of the process."""
     import asyncio
@@ -3778,6 +3810,8 @@ def _stamp_intake(out: _LineFile) -> None:
 
     for cls in (CoreManager, DisaggCoreManager):
         cls.add_request = sent(cls.add_request)
+    if worker:
+        _stamp_worker(sent, timed)
     # Each called once per row of an output, as the queue handoff counts them
     # (`clock.PullStamps`): a streamed one's, and a finished sequence's.
     for name in ("_mark_seq_prefill_complete", "_deliver_terminal_output"):
@@ -3805,6 +3839,30 @@ def _stamp_intake(out: _LineFile) -> None:
         return resumed
 
     ThreadPoolExecutor.submit = submitted
+
+
+def _stamp_worker(sent, timed) -> None:
+    """In a front-end worker, stamp each request it hands the hub as its
+    ``send`` (`RemoteCoreManager.add_request`), carrying its response id as
+    `parity.carry_response_ids` would, and each output row its receive thread
+    takes in as its ``out``: the stream's rows, one SSE event each, that
+    ``http_stream`` is fitted on per loop. The hub stamps the engine's rows as
+    they reach it (``out``) and its own sends, which `fit host` leaves out of
+    the hops beside the workers' (`step_linear_fit._stamps`)."""
+    from atom.compass import parity
+    from atom.entrypoints.openai.frontend_workers import RemoteCoreManager
+
+    add = RemoteCoreManager.add_request
+
+    def add_request(self, seqs):
+        if len(seqs) == 1 and seqs[0].external_request_id is None:
+            seqs[0].external_request_id = parity._caller_request_id()
+        for seq in seqs:
+            if seq.stream_callback is not None:
+                seq.stream_callback = timed(seq.stream_callback, "out")
+        return add(self, seqs)
+
+    RemoteCoreManager.add_request = sent(add_request)
 
 
 def _end_before_serving(run: dict, e: BaseException) -> None:
@@ -4771,3 +4829,48 @@ def _owning_ids_dir(run: dict):
         yield
     finally:
         shutil.rmtree(path, ignore_errors=True)
+
+
+#: The name ATOM gives front-end worker ``<k>``'s process
+#: (``api_server._start_frontend_workers``).
+WORKER_PROCESS = "ATOM-APIServer-"
+
+
+def _record_in_worker() -> None:
+    """In front-end worker ``<k>`` of a real server recording its steps, as
+    this module is imported there (a spawned process imports the API server,
+    which imports this, before its entry point runs): run `frontend_worker`
+    once the worker announces it serves (`RemoteCoreManager.announce_ready`),
+    with the tokenizer its `FrontendEngine` was built with. The API server,
+    whose source the host-law key digests, is not edited for it."""
+    import multiprocessing
+
+    name = multiprocessing.current_process().name
+    if not name.startswith(WORKER_PROCESS) or spec() is not None:
+        return
+    from atom.compass import parity
+
+    if not os.environ.get(parity.ENV):
+        return
+    from atom.entrypoints.openai.frontend_workers import (
+        FrontendEngine,
+        RemoteCoreManager,
+    )
+
+    built, announce = FrontendEngine.__init__, RemoteCoreManager.announce_ready
+
+    @functools.wraps(built)
+    def build(self, config, tokenizer, info, *args, **kwargs):
+        built(self, config, tokenizer, info, *args, **kwargs)
+        self.core_mgr.compass_worker = (tokenizer, info["index"])
+
+    @functools.wraps(announce)
+    def announced(self):
+        if (worker := getattr(self, "compass_worker", None)) is not None:
+            frontend_worker(*worker)
+        return announce(self)
+
+    FrontendEngine.__init__, RemoteCoreManager.announce_ready = build, announced
+
+
+_record_in_worker()

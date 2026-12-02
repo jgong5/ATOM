@@ -107,6 +107,7 @@ from atom.compass.backends.step_linear_fit import (
     fit_tokenizer,
     host_queue_spec,
     streams,
+    worker_stamps,
 )
 from atom.compass.fit import host_blocks, publish
 from atom.compass.fit.samples import client_spans
@@ -114,7 +115,7 @@ from atom.compass.ingress import KEY as INGRESS
 from atom.compass.ingress import check as check_ingress
 from atom.compass.parity.client_run import RAW
 from atom.compass.parity.served import served
-from atom.compass.run import INTAKE_RECORD, LOCAL, TOKENIZER_RECORD
+from atom.compass.run import INTAKE_RECORD, LOCAL, TOKENIZER_RECORD, worker_record
 from atom.compass.validate.runs import SIDES, deployment_side
 
 PROG = "compass fit host"
@@ -217,11 +218,14 @@ def host_laws(
             "fitted on real runs only"
         )
     for name in (TOKENIZER_RECORD, INTAKE_RECORD):
+        stem, _, suffix = name.partition(".")
         for r in records:
-            if (named := Path(r) / "steps" / (name + LOCAL)).is_file():
+            # The server's file, and each front-end worker's (`worker_record`).
+            for named in sorted((Path(r) / "steps").glob(f"{stem}*.{suffix}{LOCAL}")):
+                held = named.name[: -len(LOCAL)]
                 raise ValueError(
-                    f"{r}: its server did not exit, so steps/{name} does not hold "
-                    f"its lines; steps/{name + LOCAL} names the file that holds "
+                    f"{r}: its server did not exit, so steps/{held} does not hold "
+                    f"its lines; steps/{named.name} names the file that holds "
                     f"them, {named.read_text().strip()}"
                 )
     if any(s.stage for s in samples) and (
@@ -261,6 +265,23 @@ def host_laws(
     queued = None if busy is None else [busy.get(Path(r), []) for r in stamped]
     steps = [Path(r) / "steps" / INTAKE_RECORD for r in stamped]
     calls = [d.with_name(TOKENIZER_RECORD) for d in steps]
+    # Each API loop's stamps and tokenizer calls, the terms a loop prices fitted
+    # over all of them: at --api-server-count above one each front-end worker's,
+    # beside its server's (`run.worker_record`), else the server's. The hops and
+    # the relay read each server's, its workers' merged in (`_stamps`).
+    loops, loop_calls, of = [], [], []
+    for i, d in enumerate(steps):
+        for w in worker_stamps(d) or [d]:
+            k = None if w == d else int(w.name.split(".")[1][1:])
+            loops.append(w)
+            loop_calls.append(
+                calls[i]
+                if k is None
+                else d.with_name(worker_record(TOKENIZER_RECORD, k))
+            )
+            of.append(i)
+    loop_windows = None if windows is None else [windows[i] for i in of]
+    loop_queued = None if queued is None else [queued[i] for i in of]
     clients = [
         _client(r, [e for d, e in client_runs if Path(d) == Path(r)]) for r in stamped
     ]
@@ -273,12 +294,15 @@ def host_laws(
     ]
     # A server that streamed its responses: a non-streaming one, as a
     # prefill-decode prefill side, sends no event to price.
-    streamed = any(streams(d) for d in steps)
+    streamed = any(streams(d) for d in loops)
     for term, fit in (
-        ("tokenizer", lambda: fit_tokenizer(calls, steps, windows)),
-        ("http_intake", lambda: fit_intake(steps, calls, windows, queued)),
+        ("tokenizer", lambda: fit_tokenizer(loop_calls, loops, loop_windows)),
+        (
+            "http_intake",
+            lambda: fit_intake(loops, loop_calls, loop_windows, loop_queued),
+        ),
         ("hops", lambda: fit_hops(steps, clients)),
-        *([("http_stream", lambda: fit_stream(steps))] if streamed else []),
+        *([("http_stream", lambda: fit_stream(loops))] if streamed else []),
         *([("relay", lambda: fit_relay(relayed))] if relayed else []),
     ):
         try:

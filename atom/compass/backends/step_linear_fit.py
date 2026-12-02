@@ -1520,11 +1520,44 @@ def _span(fitted: dict, name: str) -> list:
     return [lo, -hi]
 
 
+#: The server's intake stamps (`atom.compass.run.INTAKE_RECORD`), and beside
+#: them, at ``--api-server-count`` above one, each front-end worker's
+#: (`atom.compass.run.worker_record`).
+SERVER_STAMPS, WORKER_STAMPS = "intake.stamps", "intake.w*.stamps"
+
+
+def worker_stamps(path) -> list[Path]:
+    """The front-end workers' intake stamps beside a server's at `path`, by
+    worker index; none for a server of one process, or for a worker's own."""
+    path = Path(path)
+    if path.name != SERVER_STAMPS:
+        return []
+    return sorted(
+        path.parent.glob(WORKER_STAMPS), key=lambda p: int(p.name.split(".")[1][1:])
+    )
+
+
 def _stamps(path) -> list[tuple]:
     """The HTTP intake stamps `path` holds (`atom.compass.run.INTAKE_RECORD`),
     each ``(start ns, end ns, kind, size, start cpu ns, end cpu ns, thread)``,
-    in order of start."""
+    in order of start.
+
+    A server's at ``--api-server-count`` above one are its hub's and each
+    worker's beside them (`worker_stamps`), all on one host's clock: a
+    request's ``app``, ``body`` and ``send``, its hand-off to the hub, are its
+    worker's, and the engine's output rows the hub's ``out``, as they reach
+    the process that owns the engine; the hub's own sends, each a worker's
+    hand-off passed on, and the workers' rows, each a hub row passed on, are
+    left out, so each request and each row is counted once."""
     rows = [line.split() for line in Path(path).read_text().splitlines()]
+    workers = worker_stamps(path)
+    if workers:
+        rows = [r for r in rows if r[2] != "send"] + [
+            r
+            for w in workers
+            for r in (line.split() for line in w.read_text().splitlines())
+            if r[2] != "out"
+        ]
     return sorted(
         (int(r[3]), int(r[0]), r[2], int(r[4]), int(r[6]), int(r[5]), int(r[1]))
         for r in rows

@@ -639,6 +639,16 @@ a GIL wait
   to a spec's value. A committed law file states, until `fit host` over its cell's records
   replaces them, the terms its machine's spec stated for its model, gpu-40's `per_byte_s`
   being #2681's lone-run fit ([#2751](https://github.com/jgong5/ATOM/issues/2751)).
+- **A server at `--api-server-count N` above one** (`01` D1.1, 2026-12-02): each front-end
+  worker records what it serves into files of its own beside the hub's,
+  `tokenizer.w<k>.jsonl` and `intake.w<k>.stamps` (`run.frontend_worker`), its hand-off of
+  a request to the hub its `send`, with the handler's response id, and each row its
+  receive thread takes in its `out`; the hub stamps the engine's rows and its own sends.
+  `tokenizer`, `http_intake` and `http_stream` are fitted over every worker's files, each
+  one loop's, as one law; the hops and the relay over the server's stamps with its
+  workers' merged in, the requests', heads' and sends' from the workers and the rows' from
+  the hub, each counted once (`step_linear_fit._stamps`). `ipc_s` then runs from a
+  worker's send through the hub to the engine; `ipc_out_s` to the hub's first row.
 
 **Why every host-law term stays keyed by model.** The key is D41's: host CPU, ATOM
 source, model, engine config, device, stack and torch.
