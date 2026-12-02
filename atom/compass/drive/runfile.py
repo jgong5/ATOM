@@ -49,8 +49,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   widens them; ``--stream-bypass``, off unless given, which takes a decode
   stream's events but its last past LP ``router``; ``--ids-by-ref``, off
   unless given, which hands a prefill-decode run's prompt ids from prefill
-  to decode by reference; ``--select-serve``, off unless given, which
-  serves the authority's connections on one selector thread;
+  to decode by reference, refused under a chunked transfer (`run.spec`);
+  ``--select-serve``, off unless given, which serves the authority's
+  connections on one selector thread;
   ``--rare-full-gc``, off unless given, which raises every simulated
   process's generation-2 collection threshold (`run.rare_full_gc`).
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.

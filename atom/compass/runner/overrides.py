@@ -426,7 +426,7 @@ class HostDeviceRecurrence:
         self.mtp = mtp
         self.own_draft = not defer
         # `prepare_end`'s segment seconds, by what they are priced from, and
-        # the laws, columns and skip they were priced under.
+        # the laws, columns, skip and paths they were priced under.
         self._kept, self._kept_for = {}, (None, None, None, None)
 
     def charge(
