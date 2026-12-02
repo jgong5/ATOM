@@ -2064,7 +2064,7 @@ class NonAllocatingRunner(
         soon = bool(tokens["token_ids"]) or bool(
             held is not None and list(held.req_ids)
         )
-        if not soon and "_least_output_s" not in vars(self):
+        if not soon and getattr(self, "_least_output_s", None) is None:
             self._least_output_s = backend.least_output_step_s()
         out.compass_finish_after_s = 0.0 if soon else self._least_output_s
         out.out_s = getattr(self, "_out_s", None)
