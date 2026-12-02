@@ -311,3 +311,26 @@ def test_the_fit_reads_what_the_wrappers_wrote(mc, tmp_path, monkeypatch):
         f"{tmp_path.name}/prefill/steps/dp2.tp0.chunks.jsonl",
         f"{tmp_path.name}/prefill/steps/dp2.tp0.writes.jsonl",
     ]
+
+
+def test_a_landing_receiver_completes_through_the_stamped_method(
+    mc, tmp_path, monkeypatch
+):
+    """A decode whose receives land (ATOM_PD_MLA_LANDING, on by default) has
+    its `LandingReceiver` complete them through the method it was handed as
+    the connector registered its caches, before the recording wrapped it:
+    the receiver is handed the stamped one."""
+    consumer, _ = _receiver(mc)
+    handed = []
+    consumer._landing = SimpleNamespace(
+        _finish=lambda req_id, failed: handed.append((req_id, failed))
+    )
+    consumer._complete_recv = lambda req_id, failed: handed.append((req_id, failed))
+    monkeypatch.setenv(ENV, str(tmp_path / "decode" / "steps"))
+    decode = _runner(consumer, monkeypatch)
+    consumer._landing._finish("d-l", False)
+    decode.exit()
+    assert handed == [("d-l", False)]
+    (line,) = _lines(tmp_path / "decode" / "steps" / "dp6.tp0.recvs.jsonl")
+    assert (line["request_id"], line["failed"]) == ("d-l", False)
+    assert line["t_complete_ns"][0] <= line["t_complete_ns"][1]

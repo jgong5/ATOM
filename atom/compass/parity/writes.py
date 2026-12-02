@@ -85,7 +85,8 @@ whole at `exit`, two kinds of line (``kind``):
 
 A consumer rank writes ``dp<rank>.tp<rank>.recvs.jsonl``, whole at `exit`, a
 line per receive it completed (`_complete_recv`, on the listener thread that
-took the last producer rank's write-done): ``request_id``, ``failed``,
+took the last producer rank's write-done, or through its landing receiver,
+which is handed the stamped method): ``request_id``, ``failed``,
 ``t_complete_ns``, ``[enter, exit]`` (the state slot's scatter and the block
 fence included), ``t_finished_ns``, the return of the `get_finished` that
 handed it to the runner, done or failed (None where none did), and
@@ -251,6 +252,12 @@ class WriteRecord:
                 self.wait_write_fences, c._wait_write_fences
             )
             c._complete_recv = functools.partial(self.complete_recv, c._complete_recv)
+            # A landing receiver (MLA or PAGE landing) completes its requests
+            # through the method it was handed as the connector registered
+            # its caches, before this: hand it the stamped one.
+            landing = getattr(c, "_landing", None)
+            if getattr(landing, "_finish", None) is not None:
+                landing._finish = c._complete_recv
             c.get_finished = functools.partial(self.get_finished, c.get_finished)
         # The worker's `start_load_kv` in progress: its receives, in the order
         # it walks them, how many it has queued, and its entry.
