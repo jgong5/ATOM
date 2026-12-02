@@ -31,6 +31,11 @@ this; nothing of it lives on the engine or the scheduler. Before each
 Installed only for a KV connector whose offload tier loads early
 (`supports_early_load`: Mooncake Store); other connectors get no hook. No
 collective runs here and the step count is unchanged, so DP lockstep holds.
+
+On a simulated run (`atom.utils.clock.installed()`) the hold does not run: a
+load lands at a time on the run's clock, which a wait on the real clock cannot
+advance, so it would only spend wall time and end at its bound with every
+load still pending.
 """
 
 from __future__ import annotations
@@ -41,7 +46,7 @@ import time
 from atom.kv_transfer import progress_doorbell
 from atom.kv_transfer.disaggregation.types import connector_metadata_has_work
 from atom.model_engine.sequence import SequenceStatus
-from atom.utils import envs
+from atom.utils import clock, envs
 
 logger = logging.getLogger("atom")
 
@@ -270,7 +275,7 @@ class OffloadLoadWait:
             self._ship_connector_meta()
             state.steps += 1
             state.loads += len(started)
-            if self.hold:
+            if self.hold and clock.installed() is None:
                 budget = state.budget_s(
                     *load_wait_tradeoff(scheduler, started),
                     group_decoding=getattr(engine, "dp_group_decoding", False),
