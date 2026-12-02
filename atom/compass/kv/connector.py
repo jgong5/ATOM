@@ -127,6 +127,8 @@ from atom.compass.kv.transfer import (
     settle_shared,
     share_nic,
     pool_starts,
+    SendWorkers,
+    SerialServe,
 )
 from atom.kv_transfer.disaggregation.base import (
     KVConnectorBase,
@@ -259,6 +261,92 @@ def send_pool_cap(kv_config: dict, serve, producer: bool) -> int | None:
             f"pool of {cap} workers"
         )
     return cap
+
+
+#: ``COMPASS_KV_SERIAL_SLOTS=1`` (opt-in, with `SEND_POOL` and the Store's
+#: complete view ``COMPASS_STORE_LAUNCHED_QUEUE=1``; unset or 0, nothing
+#: changes; #3720 E6): ATOM's send worker gathers each staging slot on its own
+#: stream and synchronizes it (mooncake_connector ``_write_staging_slot``:
+#: ``gather_units`` under ``torch.cuda.stream(stream)``, ``stream.synchronize()``).
+#: ROCm clr maps streams of one priority onto 4 hardware queues
+#: (GPU_MAX_HW_QUEUES), the least-referenced in allocation order once 4 exist,
+#: and PyTorch hands out its 32-stream pool round robin, each worker taking one
+#: at its first transfer: the workers whose stream lands on the compute
+#: stream's queue gather behind every kernel queued there. On #3720's CAL
+#: calseg5 stage 3 those were workers {0, 6, 10, 14} (`SERIAL_WORKERS`: mean
+#: slot sync 529-637 ms a write vs 5-9 ms on the other twelve; E6W_TEST,
+#: permutation p < 1e-4). Under the switch a serving stage runs its send pool's
+#: threads as CPython does (`transfer.SendWorkers`: created on demand, idle
+#: ones FIFO with the drain's tail rotation), E5's FIFO hands each write of a
+#: starting transfer to one, a staging slot of a worker in `SERIAL_WORKERS`
+#: waits the device work queued ahead of its ask on the stage's complete-view
+#: timeline (`stage_stream.StageTimeline.launched`, every stage, the last
+#: included) and any other's none (`transfer.SerialServe`, in place of the
+#: link's ``serve_device_wait`` share on `DeviceQueue`), the pool and
+#: `pd_tasks` count each write until its own end, and a stage decides its
+#: writes also at each forward's price, up to the forward's return (no forward
+#: of the stage launches before it), so a write-done notice leaves at its
+#: transfer's end, as ATOM's worker sends it (``_notify_transfer_result``)
+#: right after the last RDMA call. Nothing is fitted.
+SERIAL_SLOTS = "COMPASS_KV_SERIAL_SLOTS"
+#: `SERIAL_SLOTS`: the send workers (creation order) whose staging stream
+#: shares the compute stream's hardware queue (#3720 E6, frozen on calseg5).
+SERIAL_WORKERS = frozenset({0, 6, 10, 14})
+
+
+def serial_slots_on() -> bool:
+    """`SERIAL_SLOTS` set to anything but 0."""
+    return os.environ.get(SERIAL_SLOTS, "0") not in ("", "0")
+
+
+def serial_slots_check(pool_cap, serve, producer: bool) -> bool:
+    """`SERIAL_SLOTS`: whether a stage runs it -- a serving producer stage under
+    the switch; refused there without `SEND_POOL` or the Store's complete view
+    (``COMPASS_STORE_LAUNCHED_QUEUE=1``), and beside a shared NIC or the
+    switches that read undecided calls (`pd_calls_on`), which cannot see a
+    write's worker."""
+    if not (serial_slots_on() and producer and serve is not None):
+        return False
+    from atom.compass.kv import stage_stream
+
+    if pool_cap is None:
+        raise ValueError(f"{SERIAL_SLOTS}=1 hands writes to the send pool's workers: set {SEND_POOL}=1")
+    if not stage_stream.launched_queue():
+        raise ValueError(
+            f"{SERIAL_SLOTS}=1 waits the complete view of a stage's queue: set "
+            f"{stage_stream.LAUNCHED_ENV}=1"
+        )
+    if share_nic() or pd_calls_on():
+        raise ValueError(
+            f"{SERIAL_SLOTS}=1 is refused beside COMPASS_KV_SERVE_SHARE_NIC, "
+            f"{HOST_LAUNCH_PD}, {HOST_LAUNCH_PA} and {DEVICE_CONTEND_PD}"
+        )
+    return True
+
+
+#: `SERIAL_SLOTS`: set once this process's forwards reach its serving stages
+#: at their price (`_hook_price`).
+_PRICE_HOOKED: list = []
+
+
+def _hook_price() -> None:
+    """`SERIAL_SLOTS`: tell each serving stage of this process of every forward
+    reply its engine charges, before the clock advances for it."""
+    if _PRICE_HOOKED:
+        return
+    from atom.utils import clock
+
+    inner = clock.charge
+
+    def charge(reply):
+        if getattr(reply, "device_window", None) is not None and getattr(reply, "predicted_s", None) is not None:
+            for stage in list(_SERVING):
+                if getattr(stage, "_serial", None) is not None:
+                    stage.serial_priced(reply)
+        return inner(reply)
+
+    clock.charge = charge
+    _PRICE_HOOKED.append(charge)
 
 
 def pd_tasks(now: float) -> tuple:
@@ -444,6 +532,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _ended: ClassVar[tuple] = ()  # COMPASS_KV_SERVE_SHARE_NIC: decided, still moving
     _pool_waiting: ClassVar[tuple] = ()  # COMPASS_KV_SEND_POOL: write requests not started
     _pool_cap = None  # COMPASS_KV_SEND_POOL unset: every transfer starts on arrival
+    _serial = None  # COMPASS_KV_SERIAL_SLOTS unset: no worker, the link's device-wait share
 
     def __init__(self, config) -> None:
         import zmq
@@ -541,6 +630,15 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._pool_ends: list = []
         self._pool_floor = -math.inf
         self._pool_cap = send_pool_cap(kv_config, self._serve, self.is_producer)
+        # COMPASS_KV_SERIAL_SLOTS: the send pool's threads and the stage's
+        # complete-view timeline, its forwards at their price (None: unset).
+        if serial_slots_check(self._pool_cap, self._serve, self.is_producer):
+            from atom.compass.kv.stage_stream import StageTimeline
+
+            self._serial = SendWorkers(self._pool_cap)
+            self._serial_tl = StageTimeline()
+            self._serial_l0 = -math.inf
+            self._serial_late = 0
         # COMPASS_LAUNCH_PD_PEEK / COMPASS_HOST_LAUNCH_PA: per decode pair, the write requests a peek read
         # off its socket (`pd_calls_peek`) and not yet taken, taken first.
         self._peeked: dict = {}
@@ -639,6 +737,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 )
             if self.is_producer:
                 _SERVING.add(self)
+                if self._serial is not None:
+                    _hook_price()
 
     def _bind_write_done(self, kv_config: dict, table, me) -> None:
         """Each rank pair's write-done notice socket, where the run declares
@@ -1299,10 +1399,38 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         the middle stages' took 9.3 s), so its calls wait for no forward."""
         if window is not None and self._stage < self._pp_size - 1:
             self._queue.add(*window)
+        if getattr(self, "_serial", None) is not None and window is not None and window[0] > self._serial_l0:
+            # COMPASS_KV_SERIAL_SLOTS: a forward not seen at its price joins now (counted, logged).
+            self._serial_late += 1
+            logger.warning("compass: KV serial slots, stage %d: a forward at %r not seen at its price", self._stage, window[0])
+            self._serial_add(tuple(window)[:4])
         if self._stage:
             self._serve_poll()
         elif self._jobs or getattr(self, "_pool_waiting", ()):
             self._serve_settle(self._rt.now)
+
+    def _serial_add(self, window) -> None:
+        """`SERIAL_SLOTS`: a forward joins the stage's complete-view timeline."""
+        self._serial_tl.add(*window)
+        self._serial_l0 = window[0]
+
+    def serial_priced(self, reply) -> None:
+        """`SERIAL_SLOTS`: this stage's forward is priced: it joins the stage's
+        timeline, and the stage takes its write requests (a later stage) and
+        decides its writes up to the forward's return, where no forward of the
+        stage launches before it, each notice leaving no earlier than now."""
+        from atom.compass.kv.stage_stream import window_of
+
+        window = window_of(reply)
+        if window is None or window[0] <= self._serial_l0:
+            return
+        self._serial_add(window)
+        now = self._rt.now
+        horizon = now + reply.predicted_s + (getattr(reply, "out_s", None) or 0.0)
+        if self._stage:
+            self._take_write_requests()
+        if self._jobs or self._pool_waiting:
+            SimulatedKVConnectorScheduler._serve_settle(self, now, horizon)
 
     def _serve_poll(self) -> None:
         """A later stage: take its write requests, then decide its writes."""
@@ -1344,6 +1472,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         ended ones forgotten, then the ones not yet decided, to ``inf``
         (`HOST_LAUNCH_POOL`); nothing is decided by reading them."""
         self._tasks_ended[:] = [t for t in self._tasks_ended if t[1] > now]
+        if getattr(self, "_serial", None) is not None:  # COMPASS_KV_SERIAL_SLOTS: each write until its own end
+            return list(self._tasks_ended) + [(job.a, math.inf, 1) for job, *_ in self._jobs for _ in job.open_asks()]
         return list(self._tasks_ended) + [(job.a, math.inf, job.serve.writes) for job, *_ in self._jobs]
 
     def pd_calls_peek(self, now: float) -> list:
@@ -1367,32 +1497,54 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 out += [c for c in job.spans_ahead(now + PD_CALLS_AHEAD_S, self._queue) if c[1] > now]
         return out
 
-    def _serve_settle(self, now: float) -> None:
+    def _serve_settle(self, now: float, horizon: float | None = None) -> None:
         """Decide this stage's writes up to `now` (`_serve_decide`); under
         `SEND_POOL`, start the waiting write requests the pool now admits
-        (`_pool_start`) and decide those too, until none starts."""
+        (`_pool_start`) and decide those too, until none starts. `SERIAL_SLOTS`
+        at a forward's price: the calls asked before `horizon`."""
         cls = SimulatedKVConnectorScheduler
-        cls._serve_decide(self, now)
+        cls._serve_decide(self, now, horizon)
         while getattr(self, "_pool_cap", None) is not None and cls._pool_start(self, now):
-            cls._serve_decide(self, now)
+            cls._serve_decide(self, now, horizon)
 
     def _pool_start(self, now: float) -> bool:
         """`SEND_POOL`: start the waiting write requests in arrival order as
         `transfer.pool_starts` admits them, each a `StageServe` from its start;
         True if any started."""
-        undecided = [job for job, *_ in self._jobs if job.done is None]
+        serial = getattr(self, "_serial", None)
+        if serial is not None:  # COMPASS_KV_SERIAL_SLOTS: each write until its own end
+            asks = [e for job, *_ in self._jobs for e in job.open_asks()]
+            held, bound = len(asks), min(asks, default=math.inf)
+        else:
+            undecided = [job for job, *_ in self._jobs if job.done is None]
+            held = sum(job.serve.writes for job in undecided)
+            bound = min((job.next_ask() for job in undecided), default=math.inf)
         starts, self._pool_floor = pool_starts(
             [(w[2], w) for w in self._pool_waiting],
             self._pool_cap,
             self._serve.writes,
-            sum(job.serve.writes for job in undecided),
-            min((job.next_ask() for job in undecided), default=math.inf),
+            held,
+            bound,
             self._pool_ends,
             self._pool_floor,
+            strict=serial is not None,
         )
         for (pair, transfer_id, a, blocks), t, busy in starts:
             self._pool_waiting.popleft()
-            job = StageServe(self._serve, t, self._transfer[self._stage].bytes_moved(blocks))
+            if serial is not None:
+                workers, created = serial.take(t, self._serve.writes)
+                for i in created:
+                    logger.info("compass: KV send worker %d created, stage %d, at %r simulated s", i, self._stage, t)
+                job = SerialServe(
+                    self._serve,
+                    t,
+                    self._transfer[self._stage].bytes_moved(blocks),
+                    workers,
+                    SERIAL_WORKERS,
+                    self._serial_tl.launched,
+                )
+            else:
+                job = StageServe(self._serve, t, self._transfer[self._stage].bytes_moved(blocks))
             if pd_calls_on():
                 job.log = self._calls
             self._jobs.append((job, pair, transfer_id, blocks))
@@ -1409,26 +1561,51 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._pool_ends = [e for e in self._pool_ends if e[0] > self._pool_floor]
         return bool(starts)
 
-    def _serve_decide(self, now: float) -> None:
+    def _serve_decide(self, now: float, horizon: float | None = None) -> None:
         """Decide this stage's writes up to `now`; each whose last call is
         decided is done then, and its notice leaves for decode, to arrive
-        the write-done latency after, no earlier than that after now."""
+        the write-done latency after, no earlier than that after now.
+        `SERIAL_SLOTS`: each write's worker waits from the write's own end; at
+        a forward's price, the calls asked before `horizon`."""
         left = []
         shared = share_nic()
+        serial = getattr(self, "_serial", None)
         if shared:
             # Opt-in: the stage's transfers share its NIC (`settle_shared`); a
             # transfer let go once its last call was decided counts until it ends.
             settle_shared([job for job, *_ in self._jobs], now, self._queue, self._ended)
         for job, pair, transfer_id, blocks in self._jobs:
-            c = job.advance(now, self._queue)
+            if serial is not None:  # COMPASS_KV_SERIAL_SLOTS
+                c = job.advance(now if horizon is None else horizon, None, before=horizon is not None)
+                for j, end in job.ended():
+                    serial.free(job.workers[j], end)
+                    self._pool_ends.append((end, 1))
+                    if launch_pool_on():
+                        self._tasks_ended.append((job.a, end, 1))
+                    logger.info(
+                        "compass: KV serial slot, stage %d: transfer %s write %d on worker %d%s, from %r to %r "
+                        "simulated s, %d calls, %d long gaps, waited %r s",
+                        self._stage,
+                        transfer_id,
+                        j,
+                        job.workers[j],
+                        " (serialized)" if job.serial[j] else "",
+                        job.a,
+                        end,
+                        job.calls[j],
+                        job.long[j],
+                        job.waited[j],
+                    )
+            else:
+                c = job.advance(now, self._queue)
             if c is None:
                 left.append((job, pair, transfer_id, blocks))
                 continue
             if shared:
                 self._ended.append(c)
-            if launch_pool_on():
+            if launch_pool_on() and serial is None:
                 self._tasks_ended.append((job.a, c, job.serve.writes))
-            if getattr(self, "_pool_cap", None) is not None:  # COMPASS_KV_SEND_POOL
+            if getattr(self, "_pool_cap", None) is not None and serial is None:  # COMPASS_KV_SEND_POOL
                 self._pool_ends.append((c, job.serve.writes))
             sock = self._done_socks.get(pair)
             if sock is None:
@@ -1438,6 +1615,15 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 )
             at = max(c, now) + self._latency_s
             sock.send(pickle.dumps((transfer_id, at)), at=at)
+            if serial is not None:
+                logger.info(
+                    "compass: KV write-done, stage %d: transfer %s done at %r, sent at %r, decided at %r simulated s",
+                    self._stage,
+                    transfer_id,
+                    c,
+                    max(c, now),
+                    now,
+                )
             logger.info(
                 "compass: KV transfer %s served on stage %d, %d blocks, from %r "
                 "to %r simulated s",
@@ -1458,3 +1644,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._queue.forget_before(
             min((job.next_ask() for job, *_ in left), default=now) - SERVE_HORIZON_S
         )
+        if serial is not None:
+            self._serial_tl.forget_before(
+                min((job.next_ask() for job, *_ in left), default=now) - SERVE_HORIZON_S
+            )

@@ -78,6 +78,7 @@ import bisect
 import dataclasses
 import enum
 import heapq
+import itertools
 import math
 import os
 from dataclasses import dataclass
@@ -331,7 +332,7 @@ class StageServe:
             self.done = max(w[0] for w in self.writes)
 
 
-def pool_starts(waiting, cap: int, writes: int, held: int, bound: float, ends, floor: float):
+def pool_starts(waiting, cap: int, writes: int, held: int, bound: float, ends, floor: float, strict: bool = False):
     """``COMPASS_KV_SEND_POOL=1`` (`connector.SEND_POOL`): which of the write
     requests `waiting` (``(arrival, item)``, in arrival order) start on a send
     pool of `cap` tasks, and when. Each takes `writes` tasks and starts at the
@@ -341,7 +342,10 @@ def pool_starts(waiting, cap: int, writes: int, held: int, bound: float, ends, f
     decided one's ``(end, tasks)`` of `ends` until its end. One that must wait
     for decided ends starts no later than `bound`, the earliest an undecided
     transfer could end, so that end cannot move it; the first that cannot start
-    stops the rest. Returns
+    stops the rest. With `strict` (``COMPASS_KV_SERIAL_SLOTS=1``, which hands
+    each write to a worker by the idle order at its start) no request starts
+    past `bound` at all, as an undecided write ending before it would change
+    that order. Returns
     ``([(item, start, tasks in service)], floor)``."""
     out = []
     for a, item in waiting:
@@ -351,12 +355,131 @@ def pool_starts(waiting, cap: int, writes: int, held: int, bound: float, ends, f
         i = 0
         while busy + writes > cap and i < len(live):
             t, busy, i = max(t, live[i][0]), busy - live[i][1], i + 1
-        if busy + writes > cap or (t > max(a, floor) and t > bound):
+        if busy + writes > cap or (t > bound if strict else (t > max(a, floor) and t > bound)):
             break  # full until an undecided transfer ends, or it might end before t
         busy = held + sum(w for e, w in live if e > t)
         out.append((item, t, busy + writes))
         floor, held, bound = t, held + writes, min(bound, t)  # the new one is undecided from its start
     return out, floor
+
+
+#: ``COMPASS_KV_SERIAL_SLOTS=1``: a staging slot's wait above which the gap
+#: before its RDMA call counts as long, in ms (the record's analysis bar, #3720 E6).
+LONG_GAP_MS = 20
+
+
+class SendWorkers:
+    """``COMPASS_KV_SERIAL_SLOTS=1`` (`connector.SERIAL_SLOTS`): one serving
+    stage's send executor, its threads as CPython 3.12 runs a
+    ``ThreadPoolExecutor`` of `cap` workers (ATOM's ``mooncake-send-worker``).
+
+    A thread is created only when a task is submitted and no idle one is left
+    (``_adjust_thread_count``: ``_idle_semaphore.acquire(timeout=0)``, then
+    ``prefix_<n>``, `n` the threads so far), so worker `n` is the `n`-th
+    created. An idle worker waits in ``_queue.SimpleQueue.get`` on the queue's
+    one lock, a POSIX semaphore: the waiters wake one at a time in the order
+    they began to wait, and after the last task of a drain the taker's release
+    wakes the next waiter once, which finds the queue empty and waits again
+    at the tail (``_queuemodule.c`` put / get; on the image's CPython 3.12.3 a
+    burst of `k` tasks went to the `k` longest-waiting workers and the next
+    task to the one after the next, 45 trials of 45). A worker that ends its
+    task waits from its end. Tasks submitted together form one drain. The
+    wake latency is taken as nil, so no ending worker steals a task (the
+    record's GIL makes that happen; not modelled)."""
+
+    def __init__(self, cap: int) -> None:
+        self.cap = cap
+        self.ends: list[float] = []  # each thread's current task's end, inf while undecided
+        self.keys: list[tuple] = []  # when (and in what order) it began to wait
+        self._seq = itertools.count()
+
+    def take(self, t: float, k: int) -> tuple[list[int], list[int]]:
+        """`k` tasks submitted together at `t`: the workers that run them, in
+        submission order, and those created for them. Every worker whose task
+        ends by `t` must be decided (`free`)."""
+        idle = sorted((self.keys[i], i) for i, e in enumerate(self.ends) if e <= t)
+        got = [i for _, i in idle[:k]]
+        created = []
+        while len(got) < k:
+            if len(self.ends) >= self.cap:
+                raise ValueError(
+                    f"{k} send tasks at {t} on a pool of {self.cap} threads with "
+                    f"{len(idle)} idle: the pool's start counted no room"
+                )
+            created.append(len(self.ends))
+            got.append(len(self.ends))
+            self.ends.append(math.inf)
+            self.keys.append((t, next(self._seq)))
+        for i in got:
+            self.ends[i] = math.inf
+        if len(idle) > k:  # woken once by the last taker's release: waits again at the tail
+            self.keys[idle[k][1]] = (t, next(self._seq))
+        return got, created
+
+    def free(self, i: int, end: float) -> None:
+        """Worker `i`'s task, decided, ends at `end`; it waits from then."""
+        self.ends[i] = end
+        self.keys[i] = (end, next(self._seq))
+
+
+class SerialServe(StageServe):
+    """``COMPASS_KV_SERIAL_SLOTS=1``: a `StageServe` whose write ``j`` runs on
+    send worker ``workers[j]``. Each of its calls is one staging slot, gathered
+    on the worker's stream and synchronized before its RDMA call
+    (``_write_staging_slot``); on a worker of `serial`, whose stream shares the
+    compute stream's hardware queue, the gather runs once the device has run
+    all the work its host had queued by the call's ask, ``launched(e) - e``
+    (`stage_stream.StageTimeline.launched`, the complete view), and on any
+    other worker at once. `ServeModel.device_wait` is not read."""
+
+    def __init__(self, serve: ServeModel, a: float, nbytes: int, workers, serial, launched) -> None:
+        super().__init__(serve, a, nbytes)
+        self.workers = list(workers)
+        self.serial = [w in serial for w in self.workers]
+        self.launched = launched
+        n = len(self.writes)
+        self.waited = [0.0] * n  # each write's seconds waiting on the queue ahead
+        self.long = [0] * n  # its calls after the first whose wait is over LONG_GAP_MS
+        self.calls = [0] * n
+        self.freed = [False] * n
+
+    def advance(self, now: float, queue=None, before: bool = False) -> float | None:
+        """Decide every call asked by `now` (before it, with `before`)."""
+        s = self.serve
+        if self.done is not None:
+            return self.done
+        for j, w in enumerate(self.writes):
+            while w[1] > 0 and (w[0] < now if before else w[0] <= now):
+                e = w[0]
+                wait = max(0.0, self.launched(e) - e) if self.serial[j] else 0.0
+                first = s.gather_s + s.gather_one_s / self.n if w[2] else 0.0
+                moved = min(float(s.chunk_bytes), w[1])
+                w[0] = e + wait + first + s.call_s + moved / s.call_bandwidth_bytes_per_s
+                w[1] -= moved
+                if not w[2] and wait * 1e3 > LONG_GAP_MS:
+                    self.long[j] += 1
+                w[2] = False
+                self.waited[j] += wait
+                self.calls[j] += 1
+                if self.log is not None:
+                    self.log.append((e + wait + first, w[0]))
+        if any(w[1] > 0 for w in self.writes):
+            return None
+        self.done = max(w[0] for w in self.writes)
+        return self.done
+
+    def ended(self) -> list:
+        """The writes decided since the last call, each ``(j, end)``."""
+        out = []
+        for j, w in enumerate(self.writes):
+            if w[1] <= 0 and not self.freed[j]:
+                self.freed[j] = True
+                out.append((j, w[0]))
+        return out
+
+    def open_asks(self) -> list:
+        """The next ask of each write not yet decided."""
+        return [w[0] for w in self.writes if w[1] > 0]
 
 
 def settle_shared(jobs, now: float, queue: DeviceQueue, ended=()) -> None:
