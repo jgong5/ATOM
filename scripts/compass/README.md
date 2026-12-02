@@ -1614,16 +1614,34 @@ simulated run follows its base cell's steps, with these differences:
 - **Points.** An `op_measurement` key holds no engine config, so the base cell's points at the same
   source root and platform are linked into the cell's store; `measure ops --plan` runs over
   [#3344](https://github.com/jgong5/ATOM/issues/3344)'s calibration records, never a graded run.
-- **Acceptance.** `deploy.sh run --acceptance-record CELL/c<C>/real1/decode` gives both instances
-  round 1's measured per-position rates at that concurrency as `--spec-decode-acceptance-rates`,
-  and the summary names the input `measured`. No grade reads acceptance
+- **Acceptance.** Fixed on the real and the simulated runs alike
+  ([Ruling on #4296](https://github.com/jgong5/ATOM/issues/4296#issuecomment-7253033716)): each
+  side's ATOM arguments state `--spec-decode-acceptance-rates`, DPA MTP1 `0.75` and TP MTP3
+  `0.73,0.42,0.17`, rounded from #1499's `real1` records, in the real rounds' `deploy.sh record`
+  and the simulated runs' `deploy.sh run`, which start every instance with them as given. No
+  `--acceptance-record` is passed: beside stated rates it refuses. ATOM's sampler then accepts
+  each draft position at its stated rate whatever the draft, so a real run's text is not the
+  model's output (`docs/forced_acceptance_length.md`); `client.sh` ignores EOS, so each
+  request's output length is still its trace's. From `83865cfa5` (#3736) on, forced
+  acceptance also makes every request greedy (`InputOutputProcessor.preprocess_fanout`);
+  #1499's trees predate it, so a rerun's registration names its tree. Each simulated
+  engine's summary names the input `declared` with the rates, and each real record's
+  `steps/dp<r>.acceptance.json` holds what its ranks drew
+  (`tests/compass/test_deploy_forced_acceptance.py`). No grade reads acceptance
   ([Ruling on #3345](https://github.com/jgong5/ATOM/issues/3345#issuecomment-6849660042)).
+  #1499's runs drafted unforced on the real side and drew, simulated, round 1's measured rates
+  (`deploy.sh run --acceptance-record CELL/c<C>/real1/decode`, summary input `measured`).
 - **Host laws.** `P` and `D` are the cell's MTP laws (above), keyed by the drafter; each side's
   `http_intake` spans the bodies the cell's real rounds sent, as the TP8 cell's does.
 - **Run files.** `deploy.sh run` builds one run file per deployment, `OUT/run_file.json`, and its
   hash is registered as #975's are: the sha256 of `json.dumps(sort_keys=True)` over the run file
-  less `out_dir` and `clock_endpoint`. Each names its concurrency's acceptance record, so each
-  concurrency has its own. Before a node's first run, a probe deployment there must serve from
+  less `out_dir` and `clock_endpoint`. Under forced rates a run file names no acceptance record
+  and holds no rates, so its hash does not pin them: rates `0.75`, `0.5` and none hash alike.
+  The registration checks them instead, against the registered rates, in each simulated
+  engine's summary (`speculative`, its `input.value`) and in each instance's command,
+  `OUT/<name>.sh`, real and simulated; the deployment's `OUT/run.json` command line holds them
+  too. #1499's each named its concurrency's acceptance record, so each concurrency had its
+  own. Before a node's first run, a probe deployment there must serve from
   both instances and hash alike; a run whose run file hashes otherwise stops its node's runs.
 - **Registered runs.** [DPA MTP1](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7235391134)
   and [TP MTP3](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7235391305) register
@@ -1637,6 +1655,10 @@ simulated run follows its base cell's steps, with these differences:
   so those stand as coverage reports ([Ruling](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7239794648));
   [#4274](https://github.com/jgong5/ATOM/issues/4274) grades TP MTP3. The results and the ranking
   are in [#1499's summary](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7238075434).
+  Those runs drafted unforced, so each cell's TPOT carries the per-request acceptance gap as its
+  residual, and [#4296](https://github.com/jgong5/ATOM/issues/4296) supersedes them: both cells
+  rerun in M3, registered as #1499 registered them but for the rates above, nine real
+  rounds and three simulated runs each.
 
 ### The EP8 cell under the op-level backend
 
