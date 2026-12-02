@@ -14,7 +14,8 @@ two of its four blocks, a send worker writes those, waits for the forward that
 publishes the rest, writes them, waits for the handoff, writes the state (in
 the slot variant, a model with per-request state), and sends the write-done,
 which decode's listener completes and `get_finished` hands to the runner.
-Torch's CUDA event is a double whose synchronize takes 2 ms.
+Torch's CUDA event is a double whose synchronize takes 2 ms. Then `compass fit
+handoff` reads the record the two runners wrote.
 """
 
 import json
@@ -29,6 +30,7 @@ import pytest
 from aiter_stub import atom_under_stubs
 from test_parity_writes import _listen, _producer, _receiving, _runner
 
+from atom.compass.fit.handoff import fit_handoff
 from atom.compass.parity import ENV
 from atom.compass.parity.writes import FENCE_STAMPS
 
@@ -282,3 +284,30 @@ def test_a_chunked_transfer_is_stamped_from_its_publications_to_its_write_done(
     complete = received["t_complete_ns"]
     assert written["t_write_done_ns"] <= complete[0] <= complete[1]
     assert complete[1] <= received["t_finished_ns"]
+
+
+def test_the_fit_reads_what_the_wrappers_wrote(mc, tmp_path, monkeypatch):
+    """`compass fit handoff` over the record above: one deployment on one
+    node, the transfer's quantities read off the files the runners wrote."""
+    _transfer(mc, tmp_path, monkeypatch, slot=True)
+    doc = fit_handoff([tmp_path])
+    steps = tmp_path / "prefill" / "steps"
+    _, reader = _lines(steps / "dp2.tp0.chunks.jsonl")
+    two = reader["chunks"][1]
+    published = _lines(steps / "dp2.tp0.chunks.jsonl")[0]["published"][1][0]
+    waited = doc["publication_to_write_s"]
+    assert waited["n"] == 1
+    assert waited["p50"] == pytest.approx((two["rdma"][0][0] - published) * 1e-9)
+    assert waited["parts"]["gpu_event"]["p50"] >= GPU_EVENT_S
+    assert doc["kv_write_req_s"]["n"] == 1 and doc["kv_write_req_s"]["p50"] >= 0
+    assert doc["fence"]["polls"]["p50"] == 3
+    assert doc["final_write"]["bytes_by_label"]["slot"]["p50"] == 4096
+    assert doc["decode_receive"]["complete_s"]["n"] == 1
+    # Two chunks, too few alone on their HCA for a link fit; their rates stand.
+    assert doc["chunk_link"]["chunks"] == 2 and "unfitted" in doc["chunk_link"]
+    assert set(doc["unfitted"]) == {"early_answer_s", "router"}
+    assert doc["kv_write_req_s"]["source"]["files"] == [
+        f"{tmp_path.name}/decode/steps/dp6.tp0.writes.jsonl",
+        f"{tmp_path.name}/prefill/steps/dp2.tp0.chunks.jsonl",
+        f"{tmp_path.name}/prefill/steps/dp2.tp0.writes.jsonl",
+    ]

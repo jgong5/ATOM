@@ -54,6 +54,10 @@ COMMANDS = {
         "atom.compass.fit.ingress",
         "an encoding ingress's hop, fitted on its stamps",
     ),
+    "fit handoff": (
+        "atom.compass.fit.handoff",
+        "a P/D record's early handoffs and chunked KV transfers, off its stamps",
+    ),
     "fit device": (
         "atom.compass.fit.device",
         "a platform's readings, from probe records or another device's",

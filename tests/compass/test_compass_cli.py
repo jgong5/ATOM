@@ -33,6 +33,7 @@ VERBS = [
     "fit ops",
     "fit host",
     "fit ingress",
+    "fit handoff",
     "run",
 ]
 

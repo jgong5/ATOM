@@ -25,8 +25,18 @@ its charge was made of (`_group_step_seconds` in
 A 1P1D decode instance also writes `transfers.jsonl` (`transfers` in
 `__init__.py` says what it joins). On a real Mooncake P/D side, every worker writes
 `dp<r>.tp<t>.writes.jsonl` too, a line per KV write it served or write-done it
-received, a write-done's line saying when its write request was sent, and a
-line per write request none answered (`writes.py` says what each line holds).
+received, a write-done's line saying when its write request was sent (and its
+wait on ROCm/ATOM #4064's write fence), and a line per write request none
+answered; a prefill worker also writes `dp<r>.tp<t>.chunks.jsonl`, each chunked
+transfer (#3773 + #3976) with its prefill's publications and each chunk's wait,
+GPU-event wait and RDMA calls, and a decode worker `dp<r>.tp<t>.recvs.jsonl`,
+each receive it completed and handed to the runner (`writes.py` says what each
+line holds). Under P/D early handoff a prefill engine core writes
+`dp<r>.early.jsonl`, each early answer it sent its API server, and the API
+server `early.frontend.jsonl`, each early request from its registration to its
+answer's receipt and its two NDJSON lines' sends; `deploy.sh` record has the
+router write `router.stamps` beside the instances (`early.py` says what each
+holds). `compass fit handoff` reads them all (`atom/compass/fit/handoff.py`).
 
 A real run's lines also state the time each launch blocked in HIP, `blocked_ns`,
 which `W_launch` leaves out (`atom/compass/backends/step_labels.py`), when the
