@@ -645,6 +645,7 @@ class HostDeviceRecurrence:
         ipc_sync=False,
         launch_pool=None,
         ipc_hold=False,
+        ipc_kend=False,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
         # `DEVICE_CONTEND_ENV`: the device term, None as before; `contend`, the
@@ -668,6 +669,10 @@ class HostDeviceRecurrence:
         self.ipc_holds = None
         self.ipc_hold_lists = None
         self._aux_hold = -math.inf
+        # `pp_send.HOLD_KEND`: `kernels_end`, the last forward's kernel-launch
+        # end (its launch end before its finish_aux / send holds); None off.
+        self.ipc_kend = bool(ipc_kend)
+        self.kernels_end = None
         # `LAUNCH_PA_ENV`: the launch-share term, None as before; `pd_share`, the
         # share of the last forward's base window its launch priced, None where
         # it priced none.
@@ -856,6 +861,9 @@ class HostDeviceRecurrence:
                     rx += [queued_end] * retire["rx"]
                 launch_end = start + launch
                 host = max(host, start)
+        # `pp_send.HOLD_KEND`: the kernels are launched by here (the launch-pool
+        # tail included); the holds below and EV's extension come after them.
+        self.kernels_end = launch_end if (self.ipc_kend and hold is not None) else None
         if self.contend_pd is not None:
             device_s += self._contend_pd(batch, max(queued_end, host, release))
         self.target_end = max(queued_end, host, release) + device_s
@@ -2641,6 +2649,8 @@ class NonAllocatingRunner(
             out.device_target = vars(self)["_device_target"]
         if "_ipc_hold" in vars(self):  # COMPASS_PP_IPC_HOLD=1
             out.device_holds, out.ipc_hold_lists = vars(self)["_ipc_hold"]
+        if "_device_kend" in vars(self):  # COMPASS_PP_IPC_HOLD_KEND=1
+            out.device_kend = vars(self)["_device_kend"]
         out.pp_send = self._pp_send(batch, seconds)
         if out.pp_send is not None:
             out.predicted_s -= out.pp_send[1]
@@ -3023,6 +3033,11 @@ def _group_step_seconds(
         vars(runner)["_ipc_hold"] = (tuple(host.ipc_holds), host.ipc_hold_lists)
     elif "_ipc_hold" in vars(runner):
         del vars(runner)["_ipc_hold"]
+    if isinstance(host, HostDeviceRecurrence) and getattr(host, "kernels_end", None) is not None:
+        # COMPASS_PP_IPC_HOLD_KEND=1: its kernel-launch end.
+        vars(runner)["_device_kend"] = host.kernels_end
+    elif "_device_kend" in vars(runner):
+        del vars(runner)["_device_kend"]
     group_s, targets, pulls = charge_s, None, None
     out_s = getattr(host, "out_s", None)
     waited = lookup_s, pricing_s

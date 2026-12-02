@@ -198,6 +198,41 @@ def hold_active() -> bool:
     return hold_on() and ipc_on() and event_sync_on()
 
 
+#: ``COMPASS_PP_IPC_HOLD_KEND=1`` (opt-in, with `HOLD` on; unset or 0, nothing
+#: changes; any other value refused, and 1 without `HOLD`=1): a forward's
+#: reply also states its KERNEL-launch end (``device_kend``), the end of its
+#: launch before the holds of its ``finish_aux`` add and its send's entry (and
+#: before `EVENT_SYNC`'s extension, which `HOLD` replaces), and
+#: `atom.compass.kv.stage_stream.StageTimeline.launched` spreads the forward's
+#: queued device work over ``[l0, kend]``, not over the held launch: ATOM queues
+#: no model kernel on the forward stream after its send's entry (pp_ipc
+#: `PPIpcSender.send`: the reap, the ack, then every call on the sender's own
+#: copy stream; run_model returns after it), and a hold comes after the last
+#: kernel. The launch-pool term's tail (`overrides.LAUNCH_POOL_ENV`) stays in it:
+#: kernels are still launched then. On #3720's calseg3 (discovery) the record's
+#: timeline de-inflated so moved the replayed rank-1/2 save backlog with the
+#: base queue law from 10.1 / 9.4 to 17.6 / 19.9 s (real 22.8 / 24.3).
+HOLD_KEND = "COMPASS_PP_IPC_HOLD_KEND"
+
+
+def kend_on() -> bool:
+    """`HOLD_KEND` set to 1; unset or 0 false; refused for any other value and
+    for 1 without `HOLD`=1."""
+    value = os.environ.get(HOLD_KEND, "0")
+    if value in ("", "0"):
+        return False
+    if value != "1":
+        raise ValueError(f"{HOLD_KEND}={value!r} is refused: 1 (on), or unset / 0 (off)")
+    if not hold_on():
+        raise ValueError(f"{HOLD_KEND}=1 is refused without {HOLD}=1")
+    return True
+
+
+def kend_active() -> bool:
+    """`HOLD_KEND` on a run where `HOLD` is active; else inert."""
+    return kend_on() and hold_active()
+
+
 class HoldCadence:
     """One role's interprocess events, slot by slot, as `pp_ipc._Rotating`
     replaces them: `record(k)` is true when that record REPLACES slot `k`'s

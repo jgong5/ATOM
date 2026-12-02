@@ -288,3 +288,82 @@ def test_outside_every_hold_and_off_nothing_changes():
     tl2.add(0.0, 0.01, 0.0, 0.02)
     off, _ = copies(tl2, holds=False, handoff=0.1)
     assert on.end == pytest.approx(off.end) and on.waited == pytest.approx(off.waited) and sc.counts["hold_waits"] == 0
+
+
+# -- HM3 (c): COMPASS_PP_IPC_HOLD_KEND=1, the kernel-launch end ----------------------------------------------------
+
+
+def test_the_kend_switch(monkeypatch):
+    for name in (pp_send.HOLD, pp_send.HOLD_LAUNCHED, pp_send.PP_IPC, pp_send.EVENT_SYNC, pp_send.HOLD_KEND):
+        monkeypatch.delenv(name, raising=False)
+    assert not pp_send.kend_on() and not pp_send.kend_active()
+    monkeypatch.setenv(pp_send.HOLD_KEND, "1")
+    with pytest.raises(ValueError, match="without"):
+        pp_send.kend_on()  # not under HOLD alone's absence
+    monkeypatch.setenv(pp_send.HOLD, "1")
+    monkeypatch.setenv(pp_send.HOLD_LAUNCHED, "1")
+    assert pp_send.kend_on() and not pp_send.kend_active()  # no PP_IPC / EVENT_SYNC: inert
+    monkeypatch.setenv(pp_send.PP_IPC, "1")
+    monkeypatch.setenv(pp_send.EVENT_SYNC, "1")
+    assert pp_send.kend_active()
+    monkeypatch.setenv(pp_send.HOLD_KEND, "2")
+    with pytest.raises(ValueError, match="refused"):
+        pp_send.kend_on()
+
+
+def run_k(batches, stage=(1, 4), device_s=0.08, kend=True, laws=LAWS):
+    clock = [0.0]
+    rec = HostDeviceRecurrence(laws, (), lambda: clock[0], stage, ipc_sync=True, ipc_hold=True, ipc_kend=kend)
+    out = []
+    for b in batches:
+        charge = rec.charge(b, device_s, 0.0)
+        out.append(SimpleNamespace(window=rec.window, kend=rec.kernels_end, holds=rec.ipc_holds))
+        clock[0] += charge
+    return out
+
+
+def test_kend_is_the_launch_end_before_the_holds():
+    (o,) = run_k([batch(hold=hold(rx=[], tx=[0.0], copy_free=0.5))])
+    assert o.holds and o.window[1] > o.kend and o.kend == pytest.approx(o.window[0] + 0.020)
+
+
+def test_a_frame_without_holds_keeps_its_launch_and_the_pool_tail_stays_in():
+    # no hold: kend is the whole launch, a long (launch-pool-tail-like) W_launch included
+    long = {k: dict(v, W_launch=[0.150, 0.0, 0.0]) for k, v in LAWS.items()}
+    (o,) = run_k([batch(hold=hold(rx=[], tx=[]))], laws=long)
+    assert o.holds == [] and o.kend == pytest.approx(o.window[1]) and o.window[1] == pytest.approx(o.window[0] + 0.150)
+
+
+def test_off_kend_is_none_and_hm2_is_unchanged():
+    on = run_k([batch(hold=hold(rx=[], tx=[0.0], copy_free=0.5))], kend=False)
+    assert on[0].kend is None
+    clock = [0.0]
+    rec = HostDeviceRecurrence(LAWS, (), lambda: clock[0], (1, 4), ipc_sync=True, ipc_hold=True)
+    rec.charge(batch(hold=hold(rx=[], tx=[0.0], copy_free=0.5)), 0.08, 0.0)
+    assert rec.window == on[0].window
+
+
+def test_window_of_states_kend_only_with_it():
+    r = SimpleNamespace(device_window=(0, 1, 2, 3), device_target=2.5, device_holds=((0.5, 0.7, "tx"),))
+    assert window_of(r) == (0, 1, 2, 3, 2.5, ((0.5, 0.7),))
+    r.device_kend = 0.4
+    assert window_of(r) == (0, 1, 2, 3, 2.5, ((0.5, 0.7),), 0.4)
+
+
+def test_launched_spreads_the_work_over_the_kernel_launch():
+    tl, tk = StageTimeline(), StageTimeline()
+    tl.add(0.0, 1.0, 0.0, 2.0, 2.0, ((0.4, 1.0),))
+    tk.add(0.0, 1.0, 0.0, 2.0, 2.0, ((0.4, 1.0),), 0.4)
+    assert tl.launched(0.2) == pytest.approx(0.4)  # 0.2 / 1.0 of the run, over the held launch
+    assert tk.launched(0.2) == pytest.approx(1.0)  # 0.2 / 0.4 of it, over the kernel launch
+    assert tk.launched(0.5) == pytest.approx(2.0)  # past the kernels: all of it is queued ahead
+    t2 = StageTimeline()
+    t2.add(0.0, 1.0, 0.0, 2.0, 2.0, ((0.4, 1.0),), 1.0)  # kend = l1: as without it
+    assert t2.launched(0.2) == tl.launched(0.2) and t2.launched(0.7) == tl.launched(0.7)
+
+
+def test_a_copy_queued_after_the_kernels_waits_for_the_whole_frame_and_keeps_its_place():
+    tk = StageTimeline()
+    tk.add(0.0, 1.0, 0.0, 2.0, 2.0, (), 0.4)
+    c, _ = copies(tk, handoff=0.5)  # enqueued in the held part of the launch (no hold window here)
+    assert c.end == pytest.approx(2.0 + 0.001)  # behind the frame's kernels, then its own

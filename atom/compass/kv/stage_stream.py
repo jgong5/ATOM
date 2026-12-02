@@ -160,7 +160,11 @@ def window_of(reply):
     target = getattr(reply, "device_target", None)
     holds = getattr(reply, "device_holds", None)
     if holds is not None:  # COMPASS_PP_IPC_HOLD=1: the forward's holds, a sixth field
-        return (*tuple(window)[:4], target, tuple((h[0], h[1]) for h in holds))
+        kend = getattr(reply, "device_kend", None)
+        held = tuple((h[0], h[1]) for h in holds)
+        if kend is not None:  # COMPASS_PP_IPC_HOLD_KEND=1: its kernel-launch end, a seventh
+            return (*tuple(window)[:4], target, held, kend)
+        return (*tuple(window)[:4], target, held)
     return tuple(window) if target is None else (*tuple(window)[:4], target)
 
 
@@ -302,6 +306,9 @@ class StageTimeline:
         self._end: list[float] = []  # the latest device end so far
         # COMPASS_PP_IPC_HOLD=1: the stage's holds, merged, in start order.
         self._hold_s: list[float] = []
+        # COMPASS_PP_IPC_HOLD_KEND=1: each forward's kernel-launch end (its l1
+        # without one), over which `launched` spreads its queued work.
+        self._lk: list[float] = []
         self._hold_e: list[float] = []
 
     def add(
@@ -312,6 +319,7 @@ class StageTimeline:
         d1: float,
         target: float | None = None,
         holds=None,
+        kend=None,
     ) -> None:
         if self._l0 and l0 < self._l0[-1]:
             raise ValueError(
@@ -324,6 +332,7 @@ class StageTimeline:
         self._d1.append(d1)
         self._target.append(d1 if target is None else min(max(target, d0), d1))
         self._end.append(max(d1, self._end[-1]) if self._end else d1)
+        self._lk.append(l1 if kend is None else min(max(kend, l0), l1))
         for s, e in holds or ():
             self._hold(s, e)
 
@@ -360,9 +369,10 @@ class StageTimeline:
         i = bisect.bisect_right(self._l0, t) - 1
         part = -math.inf
         j = i
-        while j >= 0 and self._l1[j] > t:  # in launch at t (one, as a stage launches in turn)
+        # COMPASS_PP_IPC_HOLD_KEND=1: over its kernel-launch end (`_lk`; l1 without one).
+        while j >= 0 and self._lk[j] > t:  # in launch at t (one, as a stage launches in turn)
             l0, d0 = self._l0[j], self._d0[j]
-            part = max(part, d0 + (t - l0) / (self._l1[j] - l0) * (self._target[j] - d0))
+            part = max(part, d0 + (t - l0) / (self._lk[j] - l0) * (self._target[j] - d0))
             j -= 1
         full = self._end[j] if j >= 0 else -math.inf
         return max(t, full, part)
@@ -388,7 +398,7 @@ class StageTimeline:
         i = bisect.bisect_right(self._l0, t) - keep
         if i > 0:
             del self._l0[:i], self._d0[:i], self._d1[:i], self._end[:i]
-            del self._l1[:i], self._target[:i]
+            del self._l1[:i], self._target[:i], self._lk[:i]
             if self._hold_e:  # holds ended before the first forward kept
                 j = bisect.bisect_right(self._hold_e, self._l0[0])
                 del self._hold_s[:j], self._hold_e[:j]
