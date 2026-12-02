@@ -5356,6 +5356,18 @@
    "mechanism_why": "a look at a future the step loop itself sets, inline at this poll; it never parks"
   },
   {
+   "id": "atom/compass/kv/load_wait.py::ClockedLoadWait._wait_for_loads::while True::spin_loop#0",
+   "file": "atom/compass/kv/load_wait.py",
+   "symbol": "ClockedLoadWait._wait_for_loads",
+   "call": "while True",
+   "expr": "while True",
+   "shape": "spin_loop",
+   "peer": "none",
+   "why": "ATOM #3772's hold on a simulated engine on the Mooncake Store: each turn takes a rung doorbell's answer, or idles until the next load lands",
+   "mechanism": "K3",
+   "mechanism_why": "a turn with no unread ring is an idle point on the LP clock (ClockedLoadWait._idle, LPRuntime.next_event) to the hold's bound, the next load's priced end or an arrival, whichever is first; a turn that polls makes progress (a fresh answer reads the ring), and the loop ends once every load landed, at the bound, or when the run ends"
+  },
+  {
    "id": "atom/kv_transfer/offload/mp/lookup.py::_MPLookupClient.lookup::clock.sleep(self._poll_interval, time.sleep)::sleep#0",
    "file": "atom/kv_transfer/offload/mp/lookup.py",
    "symbol": "_MPLookupClient.lookup",
@@ -8712,7 +8724,7 @@
    "peer": "thread",
    "why": "an offload worker hands a load job to its load pool, which rings the KV progress doorbell when the job ends",
    "mechanism": "K9",
-   "mechanism_why": "cannot park; in a simulated run the worker half is compass's, which moves nothing, and the Store shell runs each rank's _do_load_req on the step loop at its load lane's priced end, never through this pool"
+   "mechanism_why": "cannot park; in a simulated run the worker half is compass's, which moves nothing, and the Store shell runs each rank's _do_load_req on the step loop at its load lane's priced end, never through this pool, and rings the doorbell there itself"
   },
   {
    "id": "atom/kv_transfer/offload/load_wait.py::OffloadLoadWait._fetch_fresh_answer::event.wait(remaining)::event_wait#0",
@@ -8724,7 +8736,7 @@
    "peer": "process",
    "why": "before schedule(), after a tier load's doorbell rang, the offload load wait waits up to one forward's wall time for a completion answer requested after the ring",
    "mechanism": "K9",
-   "mechanism_why": "reached only after a KV progress doorbell rang, and none rings in a simulated run: the Store shell runs each rank's _do_load_req on the step loop at its lane's priced end, never through LoadExecutor, and a simulated run refuses ATOM_STORE_ASYNC_RENEW, whose renewals ring the rest"
+   "mechanism_why": "reached only on a real run: a simulated engine on the Mooncake Store runs atom.compass.kv.load_wait.ClockedLoadWait, whose fresh answer takes no wall wait (the simulated worker answers at once), and no other simulated tier rings the doorbell"
   },
   {
    "id": "atom/kv_transfer/offload/load_wait.py::OffloadLoadWait._wait_for_loads::event.wait(deadline - now)::event_wait#0",
@@ -8736,7 +8748,7 @@
    "peer": "process",
    "why": "with ATOM_OFFLOAD_LOAD_WAIT_HOLD (on), the offload load wait holds the step before schedule() for the tier loads it started, up to a budget of at most one forward's wall time, woken by a doorbell or an answer",
    "mechanism": "K9",
-   "mechanism_why": "reached only on a real run: under a simulated clock before_schedule does not hold (a simulated Store's load lands on the run's clock, which a real wait cannot advance), so a simulated run does not model the hold's delay of the forward"
+   "mechanism_why": "reached only on a real run: a simulated engine on the Mooncake Store runs atom.compass.kv.load_wait.ClockedLoadWait, whose hold is an idle point on the LP clock to its bound, the next load's priced end or an arrival; under any other simulated clock before_schedule does not hold"
   },
   {
    "id": "atom/kv_transfer/offload/load_wait.py::OffloadLoadWait._wait_for_loads::event.wait(max(0.0, deadline - time.monotonic()))::event_wait#0",
@@ -8748,7 +8760,7 @@
    "peer": "process",
    "why": "with ATOM_OFFLOAD_LOAD_WAIT_HOLD (on), the offload load wait holds the step before schedule() for the tier loads it started, up to a budget of at most one forward's wall time, woken by a doorbell or an answer",
    "mechanism": "K9",
-   "mechanism_why": "reached only on a real run: under a simulated clock before_schedule does not hold (a simulated Store's load lands on the run's clock, which a real wait cannot advance), so a simulated run does not model the hold's delay of the forward"
+   "mechanism_why": "reached only on a real run: a simulated engine on the Mooncake Store runs atom.compass.kv.load_wait.ClockedLoadWait, whose hold is an idle point on the LP clock to its bound, the next load's priced end or an arrival; under any other simulated clock before_schedule does not hold"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/async_lookup.py::_RenewalExpiryAlarm.arm::threading.Thread( target=self._run, name=\"store-renew-alarm\", daemon=True )::thread_start#0",

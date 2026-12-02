@@ -56,7 +56,11 @@ its lane frees at the answered end for the loads queued after it.
 
 `process_completions` reports what the ranks' `get_finished`, aggregated over
 the TP group, gave at the previous call, as the engine's aggregation answers
-one poll behind. Importing this module loads no third-party package; using it
+one poll behind. Each load a rank runs rings the KV progress doorbell, as the
+worker's load pool rings at each job's end; the engine's offload load wait
+(ATOM #3772, `atom.compass.kv.load_wait`) reads the rings, holds a step on
+the run's clock until the next load a lane holds (`next_load_end`) and lands
+it there (`land_due`). Importing this module loads no third-party package; using it
 loads zmq and torch, and ATOM's Store modules.
 """
 
@@ -106,8 +110,12 @@ ENDPOINT_WAIT_S, ENDPOINT_LOOK_S = 300.0, 0.05
 
 def substitute() -> None:
     """Build this module's halves for every `mooncake_store` connector from now
-    on, and `MultiShell` for a `multi`."""
+    on, and `MultiShell` for a `multi`; an engine's offload load wait on the
+    run's clock (`atom.compass.kv.load_wait`)."""
+    from atom.compass.kv import load_wait
     from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
+
+    load_wait.substitute()
 
     registry = KVConnectorFactory._registry
     registry["mooncake_store"] = registry["mooncake_store"] | {
@@ -707,7 +715,9 @@ class StoreShell:
 
     def _run_due(self) -> None:
         """Run each copy whose priced end the clock has reached, as its rank's
-        worker runs it, in end order: a load over its last reply's answer."""
+        worker runs it, in end order: a load over its last reply's answer,
+        then the KV progress doorbell rung for it."""
+        from atom.kv_transfer import progress_doorbell
         from atom.kv_transfer.offload.mooncake_store.keys import chunk_keys
 
         self._take_fabric()
@@ -733,6 +743,21 @@ class StoreShell:
                 rank._guard(kind, rank._do_load_req, req)
             finally:
                 self._client.answer = {}
+            # As the worker's load pool (`LoadExecutor`) rings at each job's
+            # end, done or failed, once the job recorded it.
+            progress_doorbell.ring()
+
+    def next_load_end(self) -> float:
+        """The priced end of the next load a rank's lane holds, ``inf`` with
+        none: when the next doorbell rings, unless an answer queues another
+        (`atom.compass.kv.load_wait`)."""
+        return self._lanes.next_end("load")
+
+    def land_due(self) -> None:
+        """On the step loop: run the copies whose priced end the clock has
+        reached, each landed load ringing the doorbell."""
+        self._flush()
+        self._run_due()
 
     def _post_gets(self, started) -> None:
         """Post each load window a lane started to LP fabric: its chunks on

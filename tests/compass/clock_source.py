@@ -218,14 +218,16 @@ _CONTROL_DEADLINE = (
 )
 _FORWARD_WALL = (
     "a forward's wall time, handed to the step hooks as the offload load wait's "
-    "tick (#3772), which bounds that hook's real-time hold; in a simulated run it "
-    "is the simulated forward's wall time and reaches no LP clock or record"
+    "tick (#3772), which bounds that hook's real-time hold; in a simulated run the "
+    "clocked hook (`atom.compass.kv.load_wait`) takes the forward's span on the LP "
+    "clock instead, so the wall time reaches no LP clock or record"
 )
 _LOAD_WAIT = (
     "the offload load wait's deadlines (#3772), wall seconds against the last "
-    "forward's wall time, and its log's wait times; in a simulated run no doorbell "
-    "rings, so no fresh answer is awaited, and no hold runs (`before_schedule` "
-    "skips it under a simulated clock): a real run's hold the run does not model"
+    "forward's wall time, and its log's wait times; a simulated engine on the "
+    "Mooncake Store runs `atom.compass.kv.load_wait.ClockedLoadWait` instead, its "
+    "hold and fresh answer on the LP clock, and ATOM's `before_schedule` skips the "
+    "hold under any other simulated clock"
 )
 _ASYNC_RENEW = (
     "the asynchronous lease renewal (ATOM_STORE_ASYNC_RENEW), which a simulated "
