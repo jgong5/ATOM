@@ -46,7 +46,10 @@ prefill rank pair has its own channel and address, the configured port plus
 the pair's index among the run's write-request channels. Decode sends to the
 prefill deployment the relayed ``remote_engine_id`` names (`engine_id`), at
 the rank its ``dp_rank`` names, and a prefill rank refuses a write request
-for another rank.
+for another rank. A chunked request reaches decode before prefill has named
+itself, so it carries no ``remote_engine_id``: above one prefill deployment,
+decode writes to the engine of the prefill frontend the router LP names,
+``compass_prefill``.
 
 Above prefill pipeline width one, the transfer model bound is a tuple, one
 per prefill stage, each pricing that stage's layers on a `Link` of its own
@@ -578,12 +581,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         served it, arriving at `a`, by default after the channel's latency;
         its rank pair and its arrival there."""
         peers = self._peers
-        peer = (
-            peers[params["remote_engine_id"]]
-            if len(peers) > 1
-            else next(iter(peers.values()))
-        )
         chunked = bool(params.get("chunked_transfer"))
+        if len(peers) == 1:
+            peer = next(iter(peers.values()))
+        elif chunked:
+            front = params["compass_prefill"].removeprefix("frontend-")
+            peer = peers[engine_id(f"engine-{front}")]
+        else:
+            peer = peers[params["remote_engine_id"]]
         # A chunked request was sent here by the router, which names prefill's
         # DP rank as remote_dp_rank, never prefill's own dp_rank.
         rank = params.get("remote_dp_rank", 0) if chunked else params.get("dp_rank")

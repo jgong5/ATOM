@@ -604,6 +604,50 @@ def test_the_head_relays_a_send_in_every_metadata_until_its_own_is_done(
     assert getattr(head.build_connector_meta(), "compass_chunked", None) is None
 
 
+@pytest.mark.parametrize("named", [0, 1])
+def test_a_chunked_write_request_goes_to_the_prefill_the_router_names(
+    geometry, monkeypatch, seq_factory, named  # noqa: F811
+):
+    """Behind the router LP, two prefill deployments and one decode: a chunked
+    request reaches decode before prefill has named itself, so it carries no
+    ``remote_engine_id``, and decode writes to the engine of the prefill
+    frontend the router placed it on."""
+    table = prefill_decode_table(
+        admission_s=0.54e-3,
+        ipc_s=L,
+        stream_s=L,
+        router_s=L,
+        kv_write_req_s=L,
+        router_in_s=L / 2,
+        prefill=2,
+        chunked=True,
+    )
+    rt = LPRuntime(clock.LpId("engine-D"), table, Script())
+    rt.start_run()
+    port = _free_ports(4)  # a write-request and a write-done address a pair
+    d = _half(
+        rt, monkeypatch, model_for(geometry, PEAKS[0]), kv_role="kv_consumer",
+        k="xpyd", **{
+            WRITE_REQ_KEY: f"tcp://127.0.0.1:{port}",
+            WRITE_DONE_KEY: f"tcp://127.0.0.1:{port + 2}",
+        },
+    )  # fmt: skip
+    decode = scheduler_with(d)
+    y = seq_factory(
+        PROMPT,
+        kv_transfer_params={
+            **TEMPLATE, "do_remote_prefill": True, "do_remote_decode": False,
+            "chunked_transfer": True, "transfer_id": "xfer-1", "remote_dp_rank": 0,
+            "compass_prefill": f"frontend-P{named}",
+        },
+    )  # fmt: skip
+    _at(rt, 1.0)
+    decode.add(y)
+    decode.schedule()
+    decode._update_from_kv_xfer_finished(KVConnectorOutput())
+    assert rt.send_log == [(f"engine-D->engine-P{named}:kv_write_req", 0, 1.0 + L)]
+
+
 # -- the traffic LP --------------------------------------------------------
 
 

@@ -524,8 +524,11 @@ def prefill_decode_table(
     nothing, its reply drained by the router; and prefill tells decode its write
     is done on ``kv_write_done`` (prefill engine to decode engine, a channel per
     rank pair as ``kv_write_req``, ``#dp<prefill rank>.dp<decode rank>``, at the
-    write request's lookahead), from each stage of a pipelined prefill. One
-    deployment of a side, with no router LP.
+    write request's lookahead), from each stage of a pipelined prefill. With
+    LP ``router`` the two request paths share their hop in, and the router
+    sends on both hops out in the turn that places the request; each prefill
+    frontend has a hop into the router, ``relay``, on which the router takes
+    its reply and drains it, sending nothing on.
 
     A prefill deployment's ZMQ messages each take `ipc_s`, but an engine's
     output to its frontend, which takes `ipc_out_s` (`ipc_s` when None); a
@@ -544,12 +547,6 @@ def prefill_decode_table(
         raise ValueError(
             f"{prefill} prefill and {decode} decode deployments put a choice in "
             "the router, which makes it an LP: set router_in_s"
-        )
-    if chunked and (max(prefill, decode) > 1 or router_in_s is not None):
-        raise ValueError(
-            "a chunked transfer is simulated for one prefill and one decode "
-            "deployment behind a router that is no LP; the router LP's concurrent "
-            "sends are not modeled"
         )
     if stream_bypass and router_in_s is None:
         raise ValueError(
@@ -600,6 +597,13 @@ def prefill_decode_table(
             )
         )
         hops.update(dict.fromkeys((*path, "inline") for path in straight))
+        if chunked:
+            hops.update(
+                dict.fromkeys(
+                    (f"frontend-{p}", "router", "relay", router_in_s, "thread")
+                    for p in ps
+                )
+            )
     else:
         raise ValueError(
             f"router_in_s is {router_in_s!r} and router_s {router_s!r}; each hop "
