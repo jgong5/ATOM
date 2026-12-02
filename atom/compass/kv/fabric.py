@@ -1003,7 +1003,8 @@ class FabricClient:
                 rt.check_arrival(ch, arrival, seq)
                 self._read[seq] = (arrival, payload)
             with rt.lock:
-                if rt.released[back] <= rt.arrived[back]:
+                # Released and not yet read (#4004): no walk over the run.
+                if not rt.unread[back]:
                     break
             self._sock.poll()
         with rt.lock:
