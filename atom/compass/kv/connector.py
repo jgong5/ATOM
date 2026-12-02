@@ -768,7 +768,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._due[tx.req_id] = max(tx.latest, tx.a) + tx.extra
             self._landed(key)
             if self.is_producer and key[0] == "early":
-                end = self._ends.get(tx.req_id)
+                end = self._ended.get(tx.req_id)
                 logger.info(
                     "compass: early KV transfer %s, %d blocks in %d writes, %d "
                     "before the last; write request at %r, first write from %r, "
