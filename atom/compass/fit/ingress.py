@@ -31,6 +31,11 @@ stamps say the ingress sent it, encoded or forwarded as sent (`router_term`);
 the counts must agree, so the stamps and the scrape cover one router's life.
 Without it the term states no ``router_per_byte_s`` and the report says why.
 
+The term states ``ids``, the form the stamps say the ingress sent the prompt's
+ids in (``json``, or ``b64`` for ROCm/ATOM #3854's spliced base64; a stamp
+from before the form was stamped is ``json``); stamps of more than one form,
+or of b64 both spliced and not, refuse.
+
 FILE gets ``{"ingress": <term>, "report": <report>}``: `compass fit host
 --ingress FILE` states the term in a `host_laws` entry, and a law file's
 ``host`` takes it as its ``ingress`` (`atom.compass.ingress`).
@@ -126,7 +131,14 @@ def fit_ingress(chosen: list[dict], workers: int) -> tuple[dict, dict]:
             f"{slope:.3g} s, so fixed_s is 0 and per_byte_s the thread seconds "
             "over the bytes"
         )
-    term = {**term, "workers": workers, "bytes": [min(x), max(x)]}
+    forms = {(r.get("ids", "json"), r.get("spliced", False)) for r in chosen}
+    if len(forms) > 1:
+        raise ValueError(
+            f"the stamps hold requests the ingress sent on in {len(forms)} forms "
+            f"{sorted(forms)}: one term is fitted behind one ingress"
+        )
+    [(ids, spliced)] = forms
+    term = {**term, "workers": workers, "bytes": [min(x), max(x)], "ids": ids}
     law = [term["fixed_s"] + term["per_byte_s"] * v for v in x]
     ns = {
         part: [(r[b] - r[a]) * 1e-9 for r in chosen]
@@ -151,6 +163,8 @@ def fit_ingress(chosen: list[dict], workers: int) -> tuple[dict, dict]:
         "stamps_ms": {part: _ms(v) for part, v in ns.items()},
         "most_threads_busy": _busiest(chosen),
         "wall_span_s": (chosen[-1]["recv"] - chosen[0]["recv"]) * 1e-9,
+        "ids": ids,
+        "spliced": spliced,
     }
     if sum(tokens) and sum(ns["encode"]):
         report["tokens"] = {"p50": _q(tokens, 0.5), "mean": statistics.fmean(tokens)}

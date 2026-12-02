@@ -23,8 +23,16 @@ ingress.
 The entry's terms: ``fixed_s`` and ``per_byte_s``, each a non-negative number
 of seconds; ``workers``, the encode threads of all the ingress's processes
 (the recipe's 4 x 16), taken as one pool, since the kernel spreads the client's
-connections over the processes; ``router_per_byte_s``, optional, 0 when absent; and
-``bytes``, optional, the client bodies it was fitted over, ``[lo, hi]``.
+connections over the processes; ``router_per_byte_s``, optional, 0 when absent;
+``bytes``, optional, the client bodies it was fitted over, ``[lo, hi]``; and
+``ids``, optional, the form the ingress sent the prompt's ids in, ``json`` (a
+JSON list, ``prompt_token_ids``, what a term that states none was fitted
+behind) or ``b64`` (ROCm/ATOM #3854's ``prompt_token_ids_b64``, spliced into
+the client's body, as the DeepSeek-V4.1-Flash P/D recipe's ingress sends
+them). The form moves the forwarded body's bytes a token and how the router
+and the servers parse them, so a run file whose ingress sends the other form
+is refused (`refuse_other_ids`): a run sends b64 under ``ATOM_FRONT_IDS_B64=1``,
+the variable the ingress reads (`scripts/compass/encoding_ingress.py`).
 `compass fit ingress` fits one from an ingress's stamps (`atom.compass.fit.ingress`).
 The ingress's own refusals (``--queued`` beyond the busy threads answers 503)
 are not priced: a simulated ingress takes every request.
@@ -49,7 +57,11 @@ KEY = "ingress"
 RUN_ENV = "ATOM_COMPASS_RUN"
 #: The terms an ``ingress`` entry requires, and those it may state.
 REQUIRED = ("fixed_s", "per_byte_s", "workers")
-OPTIONAL = ("router_per_byte_s", "bytes")
+OPTIONAL = ("router_per_byte_s", "bytes", "ids")
+#: The forms the prompt's ids go on in, ``json`` where a term states none.
+IDS = ("json", "b64")
+#: The ingress's switch for b64 ids, which a run's environment states.
+IDS_B64_ENV = "ATOM_FRONT_IDS_B64"
 
 
 def check(entry, where: str = "ingress") -> dict:
@@ -68,14 +80,40 @@ def check(entry, where: str = "ingress") -> dict:
         and len(hull) == 2
         and all(map(_number, hull))
         and hull[0] <= hull[1]
+        and entry.get("ids", "json") in IDS
     ):
         raise ValueError(
             f"{where} is {entry!r}; it takes fixed_s and per_byte_s, each a "
             "non-negative number of seconds, workers, a positive count of encode "
-            "threads, and, optional, router_per_byte_s, non-negative seconds, and "
-            "bytes, the client bodies it was fitted over, [lo, hi]"
+            "threads, and, optional, router_per_byte_s, non-negative seconds, "
+            "bytes, the client bodies it was fitted over, [lo, hi], and ids, the "
+            f"form of the prompt ids it was fitted behind, one of {IDS}"
         )
     return entry
+
+
+def ids_of(entry: dict) -> str:
+    """The form of prompt ids the term `entry` was fitted behind."""
+    return entry.get("ids", "json")
+
+
+def ids_here() -> str:
+    """The form this run's ingress sends prompt ids in: ``b64`` under
+    ``ATOM_FRONT_IDS_B64=1``, else ``json``."""
+    return "b64" if os.environ.get(IDS_B64_ENV) == "1" else "json"
+
+
+def refuse_other_ids(entry: dict, where: str = "the ingress term") -> None:
+    """Refuse a term fitted behind an ingress that sent the prompt's ids in
+    another form than this run's (`ids_here`)."""
+    if (fitted := ids_of(entry)) != (here := ids_here()):
+        raise ValueError(
+            f"{where} was fitted behind an ingress that sent {fitted} prompt ids, "
+            f"and this run's sends {here} ({IDS_B64_ENV}="
+            f"{os.environ.get(IDS_B64_ENV)!r}): its per-byte seconds price "
+            "another body; fit the term behind this run's ingress "
+            "(compass fit ingress on its stamps)"
+        )
 
 
 def _number(v) -> bool:

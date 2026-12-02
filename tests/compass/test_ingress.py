@@ -188,6 +188,45 @@ def test_a_host_entry_s_ingress_goes_to_the_run_file_beside_its_router_hop(
     ).lookahead("traffic->frontend-P:http")
 
 
+@pytest.mark.parametrize(
+    ("fitted", "sent", "refused"),
+    [
+        (None, None, False),  # a term from before the form was stated, json
+        ("json", "0", False),
+        ("b64", "1", False),
+        ("b64", None, True),
+        (None, "1", True),
+        ("json", "1", True),
+    ],
+)
+def test_a_run_file_refuses_a_term_fitted_behind_another_form_of_ids(
+    tmp_path, monkeypatch, fitted, sent, refused
+):
+    """ROCm/ATOM #3854: the recipe's ingress sends the prompt's ids as
+    spliced base64 under ``ATOM_FRONT_IDS_B64=1``, which moves the forwarded
+    body and its parses; a term states the form it was fitted behind, json
+    where it states none, and a run whose ingress sends the other is refused
+    as its run file is built."""
+    hops = {"router_s": 0.0015, "kv_write_req_s": 0.000106}
+    term = ROUTED if fitted is None else {**ROUTED, "ids": fitted}
+    if sent is None:
+        monkeypatch.delenv(compass_ingress.IDS_B64_ENV, raising=False)
+    else:
+        monkeypatch.setenv(compass_ingress.IDS_B64_ENV, sent)
+    if refused:
+        with pytest.raises(ValueError, match="fitted behind an ingress that sent"):
+            _pd_run(tmp_path, {"hops": hops, "ingress": term})
+    else:
+        assert _pd_run(tmp_path, {"hops": hops, "ingress": term})["ingress"] == term
+
+
+def test_an_ingress_term_states_one_form_of_ids():
+    assert check({**TERM, "ids": "b64"})["ids"] == "b64"
+    assert compass_ingress.ids_of(TERM) == "json"
+    with pytest.raises(ValueError, match="form of the prompt ids"):
+        check({**TERM, "ids": "list"})
+
+
 # ---- compass fit ingress ----
 
 
@@ -260,6 +299,24 @@ def test_an_encode_growing_faster_than_its_body_fits_through_zero_at_its_mean():
     assert report["thread_ms"]["law"]["mean"] == pytest.approx(
         report["thread_ms"]["measured"]["mean"]
     )
+
+
+def test_the_fitted_term_states_the_form_its_stamps_sent_the_ids_in():
+    """Stamps from before the form was stamped are json; the recipe ingress's
+    are b64, spliced, which the report says; two forms refuse."""
+    assert fit_ingress(samples(ROWS), 64)[0]["ids"] == "json"
+    b64 = [{**r, "ids": "b64", "spliced": True} for r in ROWS[:6]]
+    term, report = fit_ingress(samples(b64), 64)
+    assert term["ids"] == "b64" and (report["ids"], report["spliced"]) == (
+        "b64",
+        True,
+    )
+    with pytest.raises(ValueError, match="in 2 forms"):
+        fit_ingress(samples([*b64[:3], *ROWS[3:6]]), 64)
+    with pytest.raises(ValueError, match="in 2 forms"):
+        fit_ingress(
+            samples([*b64[:3], *({**r, "spliced": False} for r in b64[3:])]), 64
+        )
 
 
 def test_skip_leaves_out_the_first_requests_by_receipt():

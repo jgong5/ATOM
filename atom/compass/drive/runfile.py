@@ -28,7 +28,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   prefill-decode run's; without it the run charges no host time and each hop
   its floor (`run.HOP_FLOOR_S`). The entry's ``ingress`` term, the encoding
   ingress in front of the deployment (`atom.compass.ingress`), goes to the run
-  file's ``ingress``, a prefill-decode run's from its prefill side's entry.
+  file's ``ingress``, a prefill-decode run's from its prefill side's entry,
+  refused where it was fitted behind another form of prompt ids than this
+  run's ingress sends (``ATOM_FRONT_IDS_B64``, `ingress.refuse_other_ids`).
 - ``--step-linear`` and ``--host-laws`` repeat, one entry per engine config:
   the key then holds a list, each process installing its own config's entry,
   and where their hops differ, the hops are those of the entry fitted under the
@@ -243,6 +245,9 @@ def build(args, atom_args, across: bool = False) -> dict:
         # A run file's router_s makes it prefill-decode: `prefill_decode` writes it.
         out |= {k: v for k, v in picked.get("hops", {}).items() if k != "router_s"}
         if run.INGRESS in picked:
+            from atom.compass.ingress import refuse_other_ids
+
+            refuse_other_ids(picked[run.INGRESS], f"the host laws' {run.INGRESS}")
             out[run.INGRESS] = picked[run.INGRESS]
     if held := carried(priced_by(args)):
         out[memory.CARRIED] = held
