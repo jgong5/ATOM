@@ -441,6 +441,22 @@ PER_RUN = (
     SELECT_SERVE,
     RARE_FULL_GC,
 )
+#: The variables a simulated run's code reads a switch from, which no artifact
+#: records, so a bundle carries none.
+RUN_SWITCHES = (
+    "COMPASS_HOST_QUEUE",
+    "COMPASS_PREFILL_PHASE_MAX",
+    "COMPASS_PREFILL_WAITS_PREVIOUS",
+    "COMPASS_INTAKE_HULL_EXTRAP",
+    "COMPASS_DP_DUMMY_NO_DRAFT",
+    "COMPASS_REPLAY_STALLS",
+    "COMPASS_TOKENIZER_GIL",
+    "COMPASS_TOKENIZER_BATCH_LONGEST",
+    "COMPASS_HTTP_INTAKE_ORDER",
+    "COMPASS_IDLE_DP_GROUP_S",
+    "COMPASS_IDLE_DP_GROUP_PERIOD_S",
+    "COMPASS_DP_WAKE_S",
+)
 LP_FILE, STEP_TABLE_FILE, SUMMARY_FILE = (
     "lp-{}.json",  # by LP name, or <lp>.<member> for a member
     "step_table.txt",

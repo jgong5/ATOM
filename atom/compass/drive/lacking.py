@@ -138,22 +138,31 @@ SIDE_LAW = (
 FITS = {STEP_LINEAR: "steps --backend step-linear", "host": "host"}
 #: Each side by the letter `runfile.pd_side` gives it.
 SIDES = {"P": "prefill", "D": "decode"}
+#: The state of a step linear law with no vector at a decode rung this
+#: configuration schedules (`uncovered_rungs`), which a run refuses step by step.
+COVERAGE = "stale (coverage)"
 #: How long the child reading ATOM's attention builder may take, in seconds, far
 #: past the few it takes on a CPU host; past it, the child is ended.
 PROBE_SECONDS = 300
 
 
 def report(args, atom_args, real=None, env=None) -> int:
-    """Print each input `lacking` finds, with the run's refusal and the command
-    that makes it, then what it prints apart; 1 when one is lacking, else 0."""
+    """Print what `lacking` finds (`printed`); 1 when one is lacking, else 0."""
     lacks, apart = lacking(args, atom_args, real, env)
-    for name, state, refusal, made_by in lacks:
-        print(f"lacking {name}: {state}\n  refused: {refusal}\n  made by: {made_by}")
-    if not lacks:
-        print("nothing lacking: every input the run reads resolves and holds")
-    for line in apart:
-        print(f"apart: {line}")
+    print(printed(lacks, apart))
     return 1 if lacks else 0
+
+
+def printed(lacks, apart) -> str:
+    """Each lacking input of `lacks`, with the run's refusal and the command
+    that makes it, then each line of `apart`."""
+    lines = [
+        f"lacking {name}: {state}\n  refused: {refusal}\n  made by: {made_by}"
+        for name, state, refusal, made_by in lacks
+    ]
+    if not lacks:
+        lines.append("nothing lacking: every input the run reads resolves and holds")
+    return "\n".join(lines + [f"apart: {line}" for line in apart])
 
 
 def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
@@ -245,7 +254,7 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
                 f"{', '.join(map(str, rungs))}, which this configuration "
                 "schedules; the law refuses a decode step at each"
             )
-            lacks.append((law, "stale (coverage)", refusal, made_by[STEP_LINEAR]))
+            lacks.append((law, COVERAGE, refusal, made_by[STEP_LINEAR]))
     if "host" in run and met(
         host, made_by["host"], compass_run.pick_fitted, run, "host", config
     ):
