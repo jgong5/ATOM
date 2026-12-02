@@ -851,6 +851,9 @@ EXTRACTORS = {
     "aiter.mhc_res_repeat.default": _in_place(),
     "aiter.mhc_pre.default": _mhc("residual"),
     "aiter.mhc_post.default": _in_place(),
+    # An owed post and its streams' reduction in one launch (ATOM #3437),
+    # written into `out`, one stream wide.
+    "aiter.mhc_post_reduce.default": _in_place("out"),
     "aiter.mhc_fused_post_pre.default": _mhc("residual_in"),
     "aiter.v4_attention_with_output.default": _unstated,
     "aiter._aiter_rms_quant.default": _quant("value_dtype"),
@@ -904,6 +907,9 @@ EXTRACTORS = {
     ),
     "aiter.topk_gating_fwd.default": _in_place(),
     "aiter_routed.topk_gating.default": _in_place(),
+    # A sampled verify's target and bonus picks (ATOM #3863's sampler), each
+    # tensor read once and both picks written.
+    "aiter_routed.spec_verify_pick.default": _in_place("out_t", "out_b"),
     "atom.model_ops.triton_hash_topk:hash_topk_triton": _gather("tid2eid"),
     "aiter.fused_moe_.default": _fused_moe,
     "aiter.rocm_aiter_fused_moe.default": _fused_moe,
