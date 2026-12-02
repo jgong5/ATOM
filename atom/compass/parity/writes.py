@@ -46,7 +46,51 @@ already launched), so which forwards a write request waited for is read off
 these stamps and the step record (#3720: on r256 a request's send came a
 forward later than on r128b). A write request that no write-done answered by the
 record's end has a line of its own with those stamps, ``request_id`` and
-``write_nonce``; ``t_sync_ns`` is None on one the thread never took.
+``write_nonce``; ``t_sync_ns`` is None on one the thread never took. Where the
+thread polled the requests' fences (`_wait_write_fences`, #4064's
+``WRITE_FENCE_POLL_S`` sleeps between ``query`` calls), the line also says
+``t_fence_ns``, ``[enter, exit]`` of that wait, ``fence_polls``, the queries
+it made, and ``t_fence_busy_ns``, when the last query that found a fence still
+running returned (None where the first found them done), so the event's end
+lies between it and the next query; all three None after a device synchronize.
+
+A chunked transfer (ROCm/ATOM #3773 + #3976: early handoff, or the router's
+chunked dispatch) never reaches `_serve_write`: its write request waits on the
+producer until the prefill it reads has published blocks, and a send worker
+then runs `_execute_chunked_transfer`, a chunk per publication it finds. A
+producer rank writes ``dp<rank>.tp<rank>.chunks.jsonl`` beside its writes,
+whole at `exit`, two kinds of line (``kind``):
+
+- ``source``, per prefill that published chunks on this rank: its
+  ``transfer_id``, prefill's ``request_id``, its ``blocks`` and ``tokens``, and
+  ``published``, ``[t, ready blocks]`` per forward that published it
+  (`publish_prefill_chunks`, entered as the forward returns to the host and
+  records the GPU event its chunks wait on), in order.
+- ``write``, per write request a send worker served chunked: decode's
+  ``request_id``, ``transfer_id``, ``write_nonce`` and ``consumer_tp_rank``;
+  ``t_receipt_ns``, when the listener queued it (absent where the dispatch
+  never saw it queued); ``t_serve_ns``, the send worker's ``[start, end]``;
+  ``chunks``, per chunk ``blocks``, ``[offset, end)`` of prefill's block
+  table, ``t_wait_ns``, ``[enter, exit]`` of `ChunkedPrefill.wait_chunk`,
+  ``t_exec_ns``, ``[enter, exit]`` of the block write that sent it, and
+  ``rdma``, ``[start, end, bytes, label]`` per `_rdma_write` call; the time
+  from ``t_wait_ns``'s exit to ``t_exec_ns``'s enter is the send thread's
+  synchronize on the chunk's GPU event; ``t_handoff_ns``, ``[enter, exit]``
+  of `wait_handoff`, and ``t_finish_ns``, when prefill's last forward handed
+  over its first token (`ChunkedPrefill.finish`, its ``updated``); ``final``,
+  the state write after it (its slot regions and the staging row of a model
+  with per-request state), ``t_exec_ns`` and ``rdma`` as a chunk's, None where
+  the model has none; ``hca``, ``t_notify_ns`` and ``success`` of its
+  write-done, which carries the handoff, as a write's line has them.
+
+A consumer rank writes ``dp<rank>.tp<rank>.recvs.jsonl``, whole at `exit`, a
+line per receive it completed (`_complete_recv`, on the listener thread that
+took the last producer rank's write-done): ``request_id``, ``failed``,
+``t_complete_ns``, ``[enter, exit]`` (the state slot's scatter and the block
+fence included), ``t_finished_ns``, the return of the `get_finished` that
+handed it to the runner, done or failed (None where none did), and
+``handoff``, whether a chunked transfer's handoff came with it
+(``received_handoffs``).
 """
 
 import functools
@@ -54,8 +98,13 @@ import json
 import os
 import threading
 
+#: A consumer's stamps of its write-request thread's wait on the write fences.
+FENCE_STAMPS = ("t_fence_ns", "fence_polls", "t_fence_busy_ns")
 #: A consumer's stamps of a write request, on its write-done's line.
-REQUEST_STAMPS = ("t_load_ns", "t_post_ns", "t_sync_ns", "t_send_ns")
+REQUEST_STAMPS = ("t_load_ns", "t_post_ns", "t_sync_ns", "t_send_ns", *FENCE_STAMPS)
+#: The files beside a worker's writes: a producer's chunked transfers, a
+#: consumer's completed receives.
+CHUNKS, RECVS = ".chunks.jsonl", ".recvs.jsonl"
 
 
 class _TakeStamped:
@@ -76,10 +125,65 @@ class _TakeStamped:
     def wait_for(self, predicate, timeout=None):
         got = self._cv.wait_for(predicate, timeout)
         self._record.taken.t = self._record.clock()
+        self._record.taken.fence = None
         return got
 
     def __getattr__(self, name):
         return getattr(self._cv, name)
+
+
+class _Polled:
+    """A write fence, `event`, counting each `query` the write-request thread
+    makes into `polls`, ``[queries, when the last that found it busy returned]``."""
+
+    def __init__(self, event, polls, clock) -> None:
+        self._event, self._polls, self._clock = event, polls, clock
+
+    def query(self):
+        done = self._event.query()
+        self._polls[0] += 1
+        if not done:
+            self._polls[1] = self._clock()
+        return done
+
+
+class _Source:
+    """A chunked reader's `ChunkedPrefill`, `state`, whose waits stamp the
+    reader line `record` holds for this thread; anything else is the state's
+    own."""
+
+    def __init__(self, state, record) -> None:
+        self._state, self._record = state, record
+
+    def __getattr__(self, name):
+        return getattr(self._state, name)
+
+    def wait_chunk(self, src_block_offset, src_blocks_per_dst_block=1):
+        r = self._record
+        enter = r.clock()
+        got = self._state.wait_chunk(
+            src_block_offset=src_block_offset,
+            src_blocks_per_dst_block=src_blocks_per_dst_block,
+        )
+        part = {
+            "blocks": [src_block_offset, got[2]],
+            "t_wait_ns": [enter, r.clock()],
+            "rdma": [],
+        }
+        r.chunking.line["chunks"].append(part)
+        r.chunking.pending = part
+        return got
+
+    def wait_handoff(self):
+        r = self._record
+        enter = r.clock()
+        got = self._state.wait_handoff()
+        line = r.chunking.line
+        line["t_handoff_ns"] = [enter, r.clock()]
+        # `finish` set it as it handed the handoff over: no publication follows.
+        line["t_finish_ns"] = round(self._state.updated * 1e9)
+        r.chunking.pending = {"final": True, "rdma": []}
+        return got
 
 
 class WriteRecord:
@@ -98,6 +202,17 @@ class WriteRecord:
         self.heard: set[tuple] = set()  # the write-dones already stamped
         # When this thread last took the write-request queue (`_TakeStamped`).
         self.taken = threading.local()
+        # A producer's chunked transfers: each prefill's publications by
+        # transfer id, each write request the listener queued by its id (the
+        # request kept, so the id is not reused), the reader lines served, and
+        # the reader a send worker runs (`_Source`). A consumer's receives.
+        self.sources: dict = {}
+        self.received: dict = {}
+        self.readers: list[dict] = []
+        self.chunking = threading.local()
+        self.recvs: dict = {}
+        stem = path.name[: -len(".writes.jsonl")]
+        self.extra = path.with_name(stem + (CHUNKS if connector.is_producer else RECVS))
         c = connector
         if c.is_producer:
             c._serve_write = functools.partial(self.serve_write, c._serve_write)
@@ -105,6 +220,18 @@ class WriteRecord:
             c._notify_transfer_result = functools.partial(
                 self.notify_transfer_result, c._notify_transfer_result
             )
+            c.publish_prefill_chunks = functools.partial(
+                self.publish_prefill_chunks, c.publish_prefill_chunks
+            )
+            c._dispatch_ready_chunked_requests = functools.partial(
+                self.dispatch_ready_chunked_requests,
+                c._dispatch_ready_chunked_requests,
+            )
+            c._execute_chunked_transfer = functools.partial(
+                self.execute_chunked_transfer, c._execute_chunked_transfer
+            )
+            for name in ("_execute_block_transfer", "_execute_block_slot_transfer"):
+                setattr(c, name, functools.partial(self.execute_part, getattr(c, name)))
         else:
             c._record_write_done = functools.partial(
                 self.record_write_done, c._record_write_done
@@ -120,6 +247,11 @@ class WriteRecord:
             # starts the thread that waits on it.
             if getattr(c, "_write_cv", None) is not None:
                 c._write_cv = _TakeStamped(c._write_cv, self)
+            c._wait_write_fences = functools.partial(
+                self.wait_write_fences, c._wait_write_fences
+            )
+            c._complete_recv = functools.partial(self.complete_recv, c._complete_recv)
+            c.get_finished = functools.partial(self.get_finished, c.get_finished)
         # The worker's `start_load_kv` in progress: its receives, in the order
         # it walks them, how many it has queued, and its entry.
         self.loading = threading.local()
@@ -145,11 +277,17 @@ class WriteRecord:
 
     def rdma_write(self, call, target, src_addrs, dst_addrs, sizes, *args, **kwargs):
         line = getattr(self.serving, "line", None)
+        part = getattr(self.chunking, "part", None)
         start = self.clock()
         reply = call(target, src_addrs, dst_addrs, sizes, *args, **kwargs)
         if line is not None:
             line["rdma"].append([start, self.clock(), int(sum(sizes))])
             line.setdefault("hca", self.hca(kwargs.get("engine")))
+        if part is not None:
+            # `_rdma_write(target, srcs, dsts, sizes, req_id, label, ...)`.
+            label = args[1] if len(args) > 1 else kwargs.get("label")
+            part["rdma"].append([start, self.clock(), int(sum(sizes)), label])
+            self.chunking.line.setdefault("hca", self.hca(kwargs.get("engine")))
         return reply
 
     def hca(self, engine):
@@ -162,6 +300,8 @@ class WriteRecord:
 
     def notify_transfer_result(self, call, request_data, *, success):
         line = getattr(self.serving, "line", None)
+        if line is None:
+            line = getattr(self.chunking, "line", None)
         enter = self.clock()
         reply = call(request_data, success=success)
         if line is not None and "t_notify_ns" not in line:
@@ -222,6 +362,7 @@ class WriteRecord:
                     "t_post_ns": self.clock(),
                     "t_sync_ns": None,
                     "t_send_ns": [],
+                    **dict.fromkeys(FENCE_STAMPS),
                     "answered": False,
                 }
                 self.requested[req_id] = stamps
@@ -239,11 +380,124 @@ class WriteRecord:
             stamps["t_send_ns"].append([enter, self.clock()])
             if stamps["t_sync_ns"] is None:
                 stamps["t_sync_ns"] = getattr(self.taken, "t", None)
+                fence = getattr(self.taken, "fence", None)
+                if fence is not None:
+                    stamps.update(zip(FENCE_STAMPS, fence))
         return reply
+
+    def wait_write_fences(self, call, events):
+        """The write-request thread's poll of `events`, the fences of the
+        requests it took (#4064), stamped for those requests' first sends."""
+        polls = [0, None]
+        enter = self.clock()
+        done = call([_Polled(e, polls, self.clock) for e in events])
+        self.taken.fence = ([enter, self.clock()], polls[0], polls[1])
+        return done
+
+    def complete_recv(self, call, req_id, failed):
+        line = {
+            "request_id": req_id,
+            "failed": bool(failed),
+            "t_complete_ns": [self.clock(), None],
+            "t_finished_ns": None,
+            "handoff": False,
+        }
+        # Kept before the call: `get_finished` may hand it over before it returns.
+        self.recvs[req_id] = line
+        try:
+            return call(req_id, failed)
+        finally:
+            line["t_complete_ns"][1] = self.clock()
+
+    def get_finished(self, call):
+        out = call()
+        done, failed = out.finished_recving, out.failed_recving
+        if done or failed:
+            now, handoffs = self.clock(), out.received_handoffs
+            for req_id in (*done, *failed):
+                line = self.recvs.get(req_id)
+                if line is not None and line["t_finished_ns"] is None:
+                    line["t_finished_ns"] = now
+                    line["handoff"] = req_id in handoffs
+        return out
+
+    def publish_prefill_chunks(self, call, batch):
+        """The forward's publication of its prefills' chunks, stamped per
+        chunked prefill it advanced, at its entry, where ATOM records the
+        GPU event its chunks wait on."""
+        c = self.connector
+        if not c._chunked_local_ids:
+            return call(batch)
+        now = self.clock()
+        reply = call(batch)
+        for req_id in batch.req_ids[: batch.total_seqs_num_prefill]:
+            transfer_id = c._chunked_local_ids.get(req_id)
+            state = c._chunked_prefills.get(transfer_id)
+            if state is None:
+                continue
+            source = self.sources.get(transfer_id)
+            if source is None:
+                source = self.sources[transfer_id] = {
+                    "kind": "source",
+                    "transfer_id": transfer_id,
+                    "request_id": state.req_id,
+                    "blocks": len(state.block_ids),
+                    "tokens": state.num_tokens,
+                    "published": [],
+                }
+            source["published"].append([now, state.num_ready_blocks])
+        return reply
+
+    def dispatch_ready_chunked_requests(self, call):
+        """ATOM's dispatch of the chunked write requests queued, each first
+        noted with when the listener queued it, before it can be handed to a
+        send worker."""
+        pending = self.connector._pending_chunked_requests
+        if pending:
+            for data, queued_at in list(pending):
+                if id(data) not in self.received:
+                    self.received[id(data)] = (data, queued_at)
+        return call()
+
+    def execute_chunked_transfer(self, call, request_data, state):
+        keys = ("request_id", "transfer_id", "write_nonce")
+        line = {"kind": "write", **{k: request_data.get(k) for k in keys}}
+        line["consumer_tp_rank"] = request_data.get("consumer_tp_rank", 0)
+        queued = self.received.pop(id(request_data), None)
+        if queued is not None and queued[0] is request_data:
+            line["t_receipt_ns"] = round(queued[1] * 1e9)
+        line.update(chunks=[], t_handoff_ns=None, t_finish_ns=None, final=None)
+        chunking = self.chunking
+        chunking.line, chunking.pending, chunking.part = line, None, None
+        start = self.clock()
+        try:
+            return call(request_data, _Source(state, self))
+        finally:
+            line["t_serve_ns"] = [start, self.clock()]
+            chunking.line = chunking.pending = chunking.part = None
+            self.readers.append(line)
+
+    def execute_part(self, call, *args, **kwargs):
+        """A block write of a chunked reader: the chunk its last wait found,
+        or after its handoff the final state write; any other is ATOM's."""
+        chunking = self.chunking
+        part = getattr(chunking, "pending", None)
+        if part is None:
+            return call(*args, **kwargs)
+        chunking.pending, chunking.part = None, part
+        if part.pop("final", False):
+            chunking.line["final"] = part
+        enter = self.clock()
+        try:
+            return call(*args, **kwargs)
+        finally:
+            part["t_exec_ns"] = [enter, self.clock()]
+            chunking.part = None
 
     def write(self) -> None:
         """Append the lines kept so far to the file, flushed, and a line for
-        each write request no write-done has answered."""
+        each write request no write-done has answered; and write the chunked
+        transfers (a producer's) or the receives (a consumer's) whole."""
         for req_id, asked in list(self.requested.items()):
             if not asked["answered"]:
                 self.lines.append(
@@ -254,6 +508,14 @@ class WriteRecord:
         lines, self.lines = self.lines, []
         self.file.write("".join(json.dumps(line) + "\n" for line in lines))
         self.file.flush()
+        # Whole, every line so far: the chunked transfers or the receives.
+        if self.connector.is_producer:
+            extra = [*self.sources.values(), *self.readers]
+        else:
+            extra = list(self.recvs.values())
+        part = self.extra.with_name(self.extra.name + ".part")
+        part.write_text("".join(json.dumps(line) + "\n" for line in extra))
+        part.replace(self.extra)
 
 
 def mooncake(connector):
