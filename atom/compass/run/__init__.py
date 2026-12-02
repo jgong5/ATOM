@@ -136,10 +136,11 @@ at the path's lookahead, within a rounding of the router's two hops, and the
 channel table, and so the step table, differ, so the key is part of the
 configuration),
 ``ids_by_ref`` (optional, ``false``, the default, or ``true`` in a
-prefill-decode run: its prefill frontends hand a prompt's ids to its decode
-frontends by reference, through `ids_dir`, which the run's authority makes
-and removes, and every count of a body's bytes counts them as if inline,
-`handoff`),
+prefill-decode run not under a chunked transfer, ``kv_chunked``, whose router
+drains prefill's reply: its prefill frontends hand a prompt's ids to its
+decode frontends by reference, through `ids_dir`, which the run's authority
+makes and removes, and every count of a body's bytes counts them as if
+inline, `handoff`),
 ``select_serve`` (optional, ``false``, the default, or ``true``: the authority's
 ``tcp`` serve side reads every LP's connection on one selector thread, in place
 of a reader thread a connection, `clock_transport.serve`'s ``select``; it
