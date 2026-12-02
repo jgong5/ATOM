@@ -186,6 +186,7 @@ carries requests in and replies out.
 
 import math
 from dataclasses import dataclass, field
+from operator import itemgetter
 
 from .channels import ChannelTable, kind_of
 from .identity import LpId
@@ -199,6 +200,7 @@ PROMISE = "PROMISE"
 ARRIVAL = "ARRIVAL"
 RUNNING = "running"
 _STANDING = (PARK, math.inf, math.inf)  # a parked member's place in each round
+_first = itemgetter(0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,6 +266,14 @@ def _seconds(value, finite: bool, what: str, *args) -> float:
             f"{what.format(*args)} must be {kind} of seconds, got {value!r}"
         )
     return seconds
+
+
+def _earliest(ahead) -> float:
+    """The earliest arrival of the messages `ahead` holds, ``{channel: {seq:
+    arrival}}``, or ``+inf``."""
+    if not ahead:
+        return math.inf
+    return min((a for msgs in ahead.values() for a in msgs.values()), default=math.inf)
 
 
 class ClockAuthority:
@@ -387,7 +397,15 @@ class ClockAuthority:
         # the classes released to it since its last NER, whether an own event
         # woke it since, that NER's least deadline, and whether a member of it
         # stood parked in that NER, which is then no idle point.
+        # `_starts` keeps each such LP's starts until a call changes one of
+        # their inputs, which drops them (`_starts_of`).
         self._groups, self._from_lead, self._starts = {}, {}, {}
+        # Per LP, the term of its LBTS that last held it at or below its N
+        # (`_due`): (None, j, D(j->i)) from `_from`, (True, j, hs) from
+        # `_from_lead`, or (False, j, (d, reach)) from `_from_declared`.
+        self._held_by = {}
+        # (LP, its LBTS) while a grant the scan found due is made (`_grant_due`).
+        self._least = None
         self._live, self._woke, self._timer, self._busy = {}, {}, {}, {}
         self._promise = {}  # promising channel -> its promise
         for j in declaring if lead else ():
@@ -609,6 +627,7 @@ class ClockAuthority:
         if owing is not None:  # its sends are logged: N may rise
             del self._owing[lp][member]
             self._nv[lp] = self._n(lp)
+            self._starts.pop(lp, None)
         if kind in (REPORT, PROMISE):  # no wait, no reply
             return self._address(self._grant_due())
         self._asks[lp] = ahead and kind == NER
@@ -658,6 +677,7 @@ class ClockAuthority:
             raise ClockAbort(refusal, self.lp_table())
         before = self._promise.get(name, -math.inf)
         self._promise[name] = at
+        self._starts.pop(lp, None)
         if at >= before or before <= self._clock_of(lp, member):
             return
         self._starts.clear()
@@ -685,6 +705,7 @@ class ClockAuthority:
             self._horizon = max(self._horizon, t)
         self._state[lp], self._target[lp], self._daemon[lp] = kind, t, daemon
         self._nv[lp] = self._n(lp)
+        self._starts.pop(lp, None)
         if kind == NER and lp in self._live:
             # An idle point, unless a member stands parked in it about to
             # dispatch a forward: that member's sends answer what it took. Such
@@ -852,9 +873,14 @@ class ClockAuthority:
                 self._cfirst[j][k] = min(self._cfirst[j][k], a)
             self._horizon = max(self._horizon, a)
             self._next_seq[name] = seq + 1
-            state = self._state[channel.target]
+            j = channel.target
+            state = self._state[j]
             if state == NER or state == TAR and self._channels.offering(name):
-                self._nv[channel.target] = self._n(channel.target)
+                # N[j] is the least of terms this arrival joins: `_n(j)`
+                # read with the arrival, as N is kept current.
+                if a < self._nv[j]:  # noqa: PLR1730 - as in `_lbts`
+                    self._nv[j] = a
+            self._starts.pop(j, None)
             return
         raise BackdatedEvent(refusal, self.lp_table())
 
@@ -937,7 +963,9 @@ class ClockAuthority:
     def _starts_of(self, j: LpId) -> list:
         """Under a decode lead, the earliest `j` can send on each group of its
         channels out (`_grouped`): the later of the group's promise and its
-        earliest send, kept in `_starts` until a state changes."""
+        earliest send, kept in `_starts` until a call changes what they read
+        of `j`: its state, target, daemon deadline, N, classes' earliest
+        arrivals, wakes, timer or promises. Each such call drops them."""
         starts = self._starts.get(j)
         if starts is not None:
             return starts
@@ -993,8 +1021,8 @@ class ClockAuthority:
 
     def _lbts(self, i: LpId) -> float:
         """The least of `_row(i)`'s terms, summed in place without building
-        the row: the grant scan asks it of every waiting LP on every request.
-        A subclass that redefines `_row` gets its own rule."""
+        the row; the grant scan reads the same terms through `_due`. A
+        subclass that redefines `_row` gets its own rule."""
         if type(self)._row is not ClockAuthority._row:
             return min((term for _, term in self._row(i)), default=math.inf)
         nv = self._nv
@@ -1015,29 +1043,87 @@ class ClockAuthority:
                 least = term
         return least
 
+    def _due(self, i: LpId, n: float) -> float | None:
+        """`_lbts(i)` if `i`, waiting at `n`, is due (``n < _lbts(i)``), else
+        None, as soon as one term is at or below `n`. The term that last
+        held `i` there is tried first, as it mostly still does. Each term is
+        the sum `_lbts` makes, and the least is taken in its order."""
+        nv, starts, held = self._nv, self._starts, self._held_by.get(i)
+        if held is not None:
+            lead, j, x = held
+            if lead is None:
+                if nv[j] + x <= n:
+                    return None
+            elif lead:
+                st = starts.get(j)
+                for s, h in zip(self._starts_of(j) if st is None else st, x):
+                    if s + h <= n:
+                        return None
+            elif self._declared_term(j, *x) <= n:
+                return None
+        least = math.inf
+        for j, d in self._from[i]:
+            term = nv[j] + d
+            if term <= n:
+                self._held_by[i] = (None, j, d)
+                return None
+            if term < least:  # noqa: PLR1730 - as in `_lbts`
+                least = term
+        if self._lead:
+            for j, hs in self._from_lead[i]:
+                st = starts.get(j)
+                for s, h in zip(self._starts_of(j) if st is None else st, hs):
+                    if s + h <= n:
+                        self._held_by[i] = (True, j, hs)
+                        return None
+                    if s + h < least:  # noqa: PLR1730
+                        least = s + h
+            return least
+        for j, d, reach in self._from_declared[i]:
+            term = self._declared_term(j, d, reach)
+            if term <= n:
+                self._held_by[i] = (False, j, (d, reach))
+                return None
+            if term < least:  # noqa: PLR1730
+                least = term
+        return least
+
     def _grant_due(self) -> list:
         replies = []
         state, nv = self._state, self._nv
+        # `_due` reads the terms `_lbts` reads; a redefined `_lbts`, or a
+        # `_row` it then reads, is asked instead.
+        own = getattr(self._lbts, "__func__", None) is ClockAuthority._lbts
+        lbts = self._due if own and type(self)._row is ClockAuthority._row else None
         while True:
-            self._starts.clear()  # every state as it now is
             # `state` iterates in name order and the sort is stable, so equal
             # N stay in name order without comparing two LpIds.
             waiting = sorted(
-                ((nv[i], i) for i, s in state.items() if s != RUNNING),
-                key=lambda waiter: waiter[0],
+                [(nv[i], i) for i, s in state.items() if s != RUNNING], key=_first
             )
-            grantable = [(n, i) for n, i in waiting if n <= self._horizon]
-            due = next(((i, n) for n, i in grantable if n < self._lbts(i)), None)
+            # Sorted by N, the grantable ones (N <= H) come first.
+            horizon, due = self._horizon, None
+            for n, i in waiting:
+                if n > horizon:
+                    break
+                least = self._lbts(i) if lbts is None else lbts(i, n)
+                if least is not None and n < least:
+                    due = i, n
+                    break
             if due is not None:
                 short = state[due[0]] == TAR and due[1] < self._target[due[0]]
+                # Its grant's ceiling reads this LBTS: nothing it rests on
+                # moves before then.
+                self._least = None if lbts is None else (due[0], least)
                 replies.append(self._grant(*due))
+                self._least = None
                 replies += [] if short else self._grant_ahead(due[0])
             elif len(waiting) < len(self._ids):
                 return replies
-            elif not grantable:
+            elif not waiting or waiting[0][0] > horizon:  # none is grantable
                 return replies + self._end_client_run()
             else:
-                replies.append(self._recover(grantable[0][1], grantable[0][0]))
+                replies.append(self._recover(waiting[0][1], waiting[0][0]))
 
     def _grant_ahead(self, i: LpId) -> list:
         """With ceilings, after a grant at which members of `i` returned while
@@ -1070,6 +1156,7 @@ class ClockAuthority:
             self._wait(i, TAR, t, math.inf)
             replies.append(self._grant(i, t))
         self._nv[i] = self._n(i)
+        self._starts.pop(i, None)
         return replies
 
     def _recover(self, i: LpId, g: float) -> tuple:
@@ -1088,6 +1175,9 @@ class ClockAuthority:
         released = Released()
         for name in self._into[i]:
             pending = self._undelivered[name]
+            if not pending:
+                released[name] = []
+                continue
             released[name] = [(seq, a) for seq, a in pending.items() if a <= g]
             for seq, _ in released[name]:
                 del pending[seq]
@@ -1126,6 +1216,7 @@ class ClockAuthority:
         self.grants[i.name] += 1
         # g is N[i], so N[i] is unchanged: a running LP's N is its clock.
         self._now[i], self._state[i], self._target[i] = g, RUNNING, None
+        self._starts.pop(i, None)
         if i in self._members:
             self._wake(i, released, target if short else None)
         return (i, g, released)
@@ -1158,7 +1249,9 @@ class ClockAuthority:
         below it when `i` asked for them ahead, or, with wide ceilings, when
         the grant answers a TAR. An LP with members takes none: the rounds
         granted below it release them."""
-        ceiling = min(self._lbts(i), g + self._cycle_of(i, g), self._bound)
+        least = self._least  # LBTS(i), as the scan that found it due summed it
+        lbts = least[1] if least is not None and least[0] is i else self._lbts(i)
+        ceiling = min(lbts, g + self._cycle_of(i, g), self._bound)
         if i in self._members:
             return ceiling
         ahead = self._asks.get(i) or self._wide and self._state[i] == TAR
@@ -1207,14 +1300,24 @@ class ClockAuthority:
         if not steps:
             return log
         try:
-            steps = [
-                (kind, _seconds(t, False, "a target"), _seconds(g, True, "a time"), n)
-                for kind, t, g, n in steps
-            ]
-        except (TypeError, ValueError) as malformed:
-            raise ClockAbort(
-                f"{lp} reported malformed steps: {malformed}", self.lp_table()
-            ) from malformed
+            # `_seconds`'s floats; the checks below are its refusals.
+            read = [(kind, float(t), float(g), n) for kind, t, g, n in steps]
+        except (TypeError, ValueError):
+            read = None
+        if read is not None and all(
+            -math.inf < t and -math.inf < g < math.inf for _, t, g, _ in read
+        ):
+            steps = read
+        else:
+            try:
+                steps = [
+                    (kind, _seconds(t, False, "a target"), _seconds(g, True, "a time"), n)
+                    for kind, t, g, n in steps
+                ]
+            except (TypeError, ValueError) as malformed:
+                raise ClockAbort(
+                    f"{lp} reported malformed steps: {malformed}", self.lp_table()
+                ) from malformed
         ns = [n for *_, n in steps]
         if any(type(n) is not int for n in ns) or not (
             ns == sorted(ns) and 0 <= ns[0] and ns[-1] <= len(log)
@@ -1223,17 +1326,65 @@ class ClockAuthority:
                 f"{lp} reported steps {steps} over a log of {len(log)}",
                 self.lp_table(),
             )
-        k = 0
-        for kind, t, to, n in steps:
-            for name, seq, arrival in log[k:n]:
-                self._register(lp, name, seq, arrival, member)
-            if self.timeline is not None:
-                self._sent[lp] += map(tuple, log[k:n])
-            if member is None:
-                self._replay(lp, kind, t, to)
-            else:
+        k, recording = 0, self.timeline is not None
+        if member is not None:
+            for kind, t, to, n in steps:
+                for name, seq, arrival in log[k:n]:
+                    self._register(lp, name, seq, arrival, member)
+                if recording:
+                    self._sent[lp] += map(tuple, log[k:n])
                 self._step_member(lp, member, kind, t, to)
-            k = n
+                k = n
+            return log[k:]
+        # Each step as `_replay` replays it, with what its checks read taken
+        # once: nothing reaches `lp` while it steps, as each of its sends
+        # goes to another LP, so its ceiling and what is registered for it
+        # stay as they are, and what was sent ahead of it loses only what a
+        # step reaches. A step the checks refuse is left to `_replay`, which
+        # refuses it.
+        into, ceiling = self._into[lp], self._ceiling.get(lp, -math.inf)
+        pending = self._undelivered
+        first = min(
+            (a for name in into for a in pending[name].values()), default=math.inf
+        )
+        ahead = self._ahead.get(lp)
+        reach = _earliest(ahead)
+        now, nv, grants = self._now, self._nv, self.grants
+        for kind, t, to, n in steps:
+            if k < n:
+                for name, seq, arrival in log[k:n]:
+                    self._register(lp, name, seq, arrival, None)
+                if recording:
+                    self._sent[lp] += map(tuple, log[k:n])
+                k = n
+            if t < math.inf and t > self._horizon:
+                self._horizon = t
+            if not (
+                (kind == TAR and to == t or kind == NER)
+                and now[lp] <= to < ceiling
+                and to <= t
+                and to <= self._horizon
+                and to < first
+            ):
+                self._replay(lp, kind, t, to)  # which refuses it
+                reach = _earliest(ahead)
+                continue
+            got = ()
+            if reach <= to:  # what was sent ahead and the step reaches
+                got = []
+                for name in into:
+                    msgs = ahead.get(name)
+                    if msgs:
+                        reached = [(seq, a) for seq, a in msgs.items() if a <= to]
+                        for seq, a in reached:
+                            del msgs[seq]
+                            got.append((name, seq, a))
+                got, reach = tuple(got), _earliest(ahead)
+            if recording:
+                self._record(lp, to, kind, False, got)
+            grants[lp.name] += 1
+            now[lp] = nv[lp] = to
+            self._starts.pop(lp, None)
         return log[k:]
 
     def _step_member(
@@ -1289,12 +1440,14 @@ class ClockAuthority:
             self._record(i, to, kind, False, tuple(got))
         self.grants[i.name] += 1
         self._now[i] = self._nv[i] = to
+        self._starts.pop(i, None)
 
     def _end_client_run(self) -> list:
         """Every LP waits and none is grantable: the open client run ends, and
         unless it is the last, the client resigns and every other LP is told."""
         end, k = max(self._now.values()), len(self.ended)
         self._ceiling.clear()  # no LP runs below one now
+        self._starts.clear()
         clocks, grants = tuple(self._now.items()), dict(self.grants)
         diagnostics = self.diagnostics - self._diagnosed
         served = dict(self.requests_served)
@@ -1325,6 +1478,7 @@ class ClockAuthority:
 
     def _finish(self) -> list:
         self.final_clocks = tuple(self._now.items())
+        self._starts.clear()
         for i in self._ids:
             if self.timeline is not None:
                 self._record(i, math.inf, self._state[i])
