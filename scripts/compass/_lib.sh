@@ -278,6 +278,33 @@ compass_cpu_ignores() {
     done <"$exclude"
 }
 
+# compass_cpu_alone ROOT: sets ALONE_FILES to the test files cpu_gate_alone.txt
+# lists, parsed as compass_cpu_ignores parses its list. The CPU gates run each
+# in a pytest process that collects it alone. Returns 94 with WHY set when the
+# list is unreadable or names a missing file.
+compass_cpu_alone() {
+    local list=$1/scripts/compass/cpu_gate_alone.txt line
+    ALONE_FILES=()
+    [ -r "$list" ] || {
+        printf 'FATAL: cannot read %s\n' "$list" >&2
+        WHY="cpu_gate_alone.txt unreadable"
+        return 94
+    }
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        line=${line%%#*}
+        line=${line#"${line%%[![:space:]]*}"}
+        line=${line%"${line##*[![:space:]]}"}
+        [ -n "$line" ] || continue
+        [ -f "$1/$line" ] || {
+            printf 'FATAL: %s lists %s, which does not exist.\n' "$list" "$line" >&2
+            WHY="cpu_gate_alone.txt names a missing file"
+            return 94
+        }
+        ALONE_FILES+=("$line")
+    done <"$list"
+}
+
 # compass_harness ROOT: when ROOT has a compass_harness, installs it, with the
 # aiperf wheel COMPASS_AGENTX_HARNESS names, into the run-local directory
 # HARNESS, removed at exit, and appends that to PYTHONPATH. Returns 96 with WHY

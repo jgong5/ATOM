@@ -93,9 +93,10 @@ compass_require_tree "$ROOT" || finish $? "atom does not import from this tree; 
 compass_describe "$ROOT"
 
 compass_cpu_ignores "$ROOT" || finish $? "$WHY; nothing was run"
+compass_cpu_alone "$ROOT" || finish $? "$WHY; nothing was run"
 TRIGGERS=$ROOT/scripts/compass/gpu_gate_triggers.txt
 [ -r "$TRIGGERS" ] || { printf 'FATAL: cannot read %s\n' "$TRIGGERS" >&2; finish 94 "trigger list unreadable; nothing was run"; }
-printf 'gate:   %s files excluded + tests/plugin\n' "$NEX"
+printf 'gate:   %s files excluded + tests/plugin, %s run alone\n' "$NEX" "${#ALONE_FILES[@]}"
 
 # --- does this change need the GPU gate? -------------------------------------
 # Answered here, enforced after pytest, so a run yields both answers rather than
@@ -187,11 +188,14 @@ fi
 # processes, never more of them than the set has files. Every process collects
 # all of tests/ and deselects what it does not run, because test files collect
 # only after earlier files have imported engine modules under an aiter stub;
-# alone, they reach rocminfo. The first rest process prints as it runs, the
-# others' output follows. A process left with no test to run (exit 5) fails
-# the gate only when none ran. A caller's --junitxml or --basetemp path is the
-# first rest process's; compass shard k writes <path>.shard<k> and rest process
-# k <path>.rest<k>, since a shared one is overwritten or cleared by every
+# alone, they reach rocminfo. A file cpu_gate_alone.txt lists fails in such a
+# process on what another file's collection leaves there, so the others leave
+# it out and it runs in a process that collects it alone. The first rest
+# process prints as it runs, the others' output follows. A process left with no
+# test to run (exit 5) fails the gate only when none ran. A caller's --junitxml
+# or --basetemp path is the first rest process's; compass shard k writes
+# <path>.shard<k>, rest process k <path>.rest<k> and alone file k
+# <path>.alone<k>, since a shared one is overwritten or cleared by every
 # process.
 SHARDS=${COMPASS_GATE_SHARDS:-16}
 RS=${COMPASS_GATE_REST_SHARDS:-4}
@@ -200,9 +204,12 @@ RS=${COMPASS_GATE_REST_SHARDS:-4}
 DURATIONS=$ROOT/scripts/compass/cpu_gate_durations.txt
 [ -r "$DURATIONS" ] || finish 94 "cannot read $DURATIONS; nothing was run"
 CF=()
-[ -d tests/compass ] && mapfile -t CF < <(find tests/compass \( -name 'test_*.py' -o -name '*_test.py' \) | sort)
+[ -d tests/compass ] && mapfile -t CF < <(find tests/compass \( -name 'test_*.py' -o -name '*_test.py' \) | sort |
+    grep -vxF -f <(printf '%s\n' "${ALONE_FILES[@]}"))
 mapfile -t RF < <(find tests \( -path tests/compass -o -path tests/plugin \) -prune -o \
-    \( -name 'test_*.py' -o -name '*_test.py' \) -print | sort | grep -vxF -f <(printf '%s\n' "${IGN[@]#--ignore=}"))
+    \( -name 'test_*.py' -o -name '*_test.py' \) -print | sort |
+    grep -vxF -f <(printf '%s\n' "${IGN[@]#--ignore=}" "${ALONE_FILES[@]}"))
+ALONE=("${ALONE_FILES[@]}")
 # COMPASS_GATE_SELECT names a map gate_map.sh wrote. gate_select.py prints how
 # many test files the diff since the map's commit reaches and then each file
 # every process deselects, or why the whole gate runs. Every process still
@@ -219,6 +226,8 @@ if [ -n "${COMPASS_GATE_SELECT:-}" ]; then
         mapfile -t CF < <(printf '%s\n' "${CF[@]}" | grep -vxF -f <(printf '%s\n' "${UNSEL[@]}"))
     [ "${#UNSEL[@]}" -eq 0 ] || [ "${#RF[@]}" -eq 0 ] ||
         mapfile -t RF < <(printf '%s\n' "${RF[@]}" | grep -vxF -f <(printf '%s\n' "${UNSEL[@]}"))
+    [ "${#UNSEL[@]}" -eq 0 ] || [ "${#ALONE[@]}" -eq 0 ] ||
+        mapfile -t ALONE < <(printf '%s\n' "${ALONE[@]}" | grep -vxF -f <(printf '%s\n' "${UNSEL[@]}"))
 fi
 [ "$SHARDS" -le "${#CF[@]}" ] || SHARDS=${#CF[@]}
 [ "$SHARDS" -gt 0 ] || RS=1
@@ -239,7 +248,7 @@ if [ -n "$CARGO_BIN" ]; then
         chmod +x "$LOGS/bin/cargo" || finish 96 "cannot write the cargo wrapper; pytest was not run"
     export PATH=$LOGS/bin:$PATH
 fi
-PYTEST=(tests/ "${IGN[@]}" -q --no-header -p no:cacheprovider "${UNSEL[@]/#/--deselect=}")
+PYTEST=(tests/ "${IGN[@]}" "${ALONE_FILES[@]/#/--ignore=}" -q --no-header -p no:cacheprovider "${UNSEL[@]/#/--deselect=}")
 ARGS=("$@")
 own() {
     local a prev=
@@ -297,6 +306,11 @@ for ((r = 1; r < RS; r++)); do
     python -m pytest "${PYTEST[@]}" "${OWN[@]}" "${DROP[@]}" "${OTHERS[@]}" >"$LOGS/r$r" 2>&1 &
     PIDS+=($!)
 done
+for ((a = 0; a < ${#ALONE[@]}; a++)); do
+    own ".alone$((a + 1))"
+    python -m pytest "${ALONE[a]}" -q --no-header -p no:cacheprovider "${OWN[@]}" >"$LOGS/a$a" 2>&1 &
+    PIDS+=($!)
+done
 others 0 "${RPACK[@]}"
 own ""
 python -m pytest "${PYTEST[@]}" "${OWN[@]}" "${DROP[@]}" "${OTHERS[@]}"
@@ -312,6 +326,12 @@ for ((s = 0; s < SHARDS; s++)); do
     CODES+=($?)
     printf '\n== tests/compass, shard %s of %s: rc=%s\n' $((s + 1)) "$SHARDS" "${CODES[-1]}"
     cat "$LOGS/$s"
+done
+for ((a = 0; a < ${#ALONE[@]}; a++)); do
+    wait "${PIDS[SHARDS + RS - 1 + a]}"
+    CODES+=($?)
+    printf '\n== %s, alone: rc=%s\n' "${ALONE[a]}" "${CODES[-1]}"
+    cat "$LOGS/a$a"
 done
 RC=0
 RAN=
