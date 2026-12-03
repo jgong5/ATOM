@@ -238,11 +238,12 @@ def host_laws(
         or launch_wait_on()
         or launch_stall_on()
         or host_queue_spec() is not None
+        or decode_queued_on()
     ):
         raise ValueError(
             "the samples are a pipeline's stages, fitted apart; the kind-block "
-            "host fit, COMPASS_FIT_LAUNCH_WAIT, COMPASS_FIT_LAUNCH_STALL and "
-            "COMPASS_FIT_HOST_QUEUE each fit one entry"
+            "host fit, COMPASS_FIT_LAUNCH_WAIT, COMPASS_FIT_LAUNCH_STALL, "
+            "COMPASS_FIT_HOST_QUEUE and COMPASS_DECODE_QUEUED each fit one entry"
         )
     if long := launch_features.long_tokens_fit():
         # `launch_features.LONG_ENV`: each sample's `LONG_CONTEXT`, as a run predicts it.
