@@ -113,7 +113,7 @@ LEFT_OUT = (*compass_run.PER_RUN, "export", "out", "check", "help")
 COMMAND = "compass run"
 #: The flags, by dest, a replay takes beside ``--bundle``: the user's own and
 #: the per-run ones but ``--store``, which is the bundle's.
-USERS = ("bundle", "out", "check", *(set(compass_run.PER_RUN) - {"store"}))
+USERS = ("bundle", "out", "check", *(k for k in compass_run.PER_RUN if k != "store"))
 #: Why a replay's ``machine`` moves where its entries all resolve.
 MOVED = (
     "; machine moves with a datasheet, network file or committed platform "
@@ -222,9 +222,8 @@ def replay(parser_of, words, atom_args) -> tuple:
     _refuse_switches(f"--bundle {b}")
     run = _resolved(args, atom_args, f"--bundle {b}")
     here, there = configuration_digests(run), manifest["configuration"]
-    differ = sorted(
-        k for k in here.keys() | there.keys() if here.get(k) != there.get(k)
-    )
+    keys = sorted(here.keys() | there.keys())
+    differ = [k for k in keys if here.get(k) != there.get(k)]
     if differ:
         raise ValueError(
             f"--bundle {b}: the replay's configuration differs from its "
