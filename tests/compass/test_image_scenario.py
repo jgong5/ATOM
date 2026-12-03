@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 import torch
-from test_lmcache_mp_engine import on_cards
+from test_lmcache_mp_engine import named_gpus, on_cards
 from test_vertical_slice import (
     CONSTANT,
     HTTP,
@@ -137,7 +137,7 @@ def runs(tmp_path_factory):
     from atom.compass import cli
 
     root = tmp_path_factory.mktemp("images")
-    gpu = os.environ.get("HIP_VISIBLE_DEVICES", "0")
+    gpu = named_gpus()
     machine = root / "machine.json"
     machine.write_text(json.dumps(on_cards(gpu)))
     with pytest.MonkeyPatch.context() as mp:

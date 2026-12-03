@@ -128,6 +128,14 @@ def paged_layers(hf_config, start: int, end: int) -> int:
     quarter of the blocks -- and the engine starts on the result.
     """
     kinds = getattr(hf_config, "layer_types", None)
+    kda = getattr(hf_config, "kimi_kda_layers", None)
+    if kinds is None and kda is not None:
+        # The KDA layers a Kimi stack's config normaliser numbers from zero; the
+        # rest are MLA.
+        kinds = [
+            "linear_attention" if i in kda else "full_attention"
+            for i in range(hf_config.num_hidden_layers)
+        ]
     if kinds is None:
         mixed = [
             field

@@ -53,6 +53,28 @@ REVISIONS = {
 }
 
 
+#: aiter's OPUS MXFP4 MQA-logits instances compiled for each arch, as its
+#: registry lists them (`pa_mqa_logits_mxfp4_<arch>.cu`'s table, gfx950's first
+#: in `REGISTRIES`, so its ids from 0): heads, rows a wave, waves, LDS stages,
+#: scale_tdm, gather, entry_rows_min, entry_rows_max, tile_keys, modes,
+#: flat_out, kv_nt and slot_waves. aiter asks HIP for the rest, how many slots
+#: of each mode a CU holds at once; `mqa_logits_instances` declares those.
+MQA_LOGITS = {
+    "gfx950": (
+        (64, 1, 1, 2, 0, 0, 64, 64, 64, 7, 0, 0, 1),  # h64_r1w1s2L
+        (64, 1, 2, 4, 1, 0, 64, 64, 64, 7, 0, 0, 1),  # h64_r1w2s4T
+        (64, 1, 4, 4, 1, 0, 64, 64, 64, 7, 0, 0, 1),  # h64_r1w4s4T
+        *(
+            (32, rows, 1, stages, 0, 0, 64, 64 << 15, 64, 7, 1, 1, slots)
+            for slots in (1, 4)  # h32_r{rows}w1s{stages}Ln, then its x4
+            for rows, stages in ((1, 3), (2, 3), (3, 3), (4, 2), (6, 3), (8, 3))
+        ),
+        (32, 4, 1, 3, 0, 0, 64, 64 << 15, 64, 7, 1, 0, 1),  # h32_r4w1s3L
+        (32, 1, 1, 2, 0, 1, 8, 8, 64, 7, 1, 0, 1),  # h32g_r1w1s2L
+    ),
+}
+
+
 #: What `card` reads, in a process that sees the one card: the properties
 #: `_props` declares, as HIP reports them.
 _READ = (
@@ -277,12 +299,52 @@ def install(tmpdir: str, arch: str, read: dict | None = None) -> dict:
 def answer_as(arch: str) -> None:
     """`install`'s `torch.cuda` answers for a device of `arch`, and `torch._C`'s
     device query, for the life of this process. `is_available` keeps this
-    host's answer, and nothing else `install` declares is declared."""
+    host's answer, and nothing else `install` declares is declared. aiter's
+    MLA planner's arch probe answers `arch` too (`_mla_arch_as`)."""
     cuda = _cuda(_props(arch))
     del cuda["is_available"]
     for name, value in cuda.items():
         setattr(torch.cuda, name, value)
     torch._C._cuda_getDevice = lambda: 0
+    _mla_arch_as(arch)
+
+
+def _mla_arch_as(arch: str) -> None:
+    """aiter's MLA planner's device arch, `ops.attention._mla_cpp_gpu_arch`,
+    answering `arch`. Asked with no arch, the planner reads the device's in
+    C++ (`get_gpu_arch`), and with no driver its `hipGetDeviceCount` aborts
+    the process: a decode context-parallel MLA layer asks it as it builds
+    (`atom.distributed.dcp_utils.dcp_persistent_supported`), so a simulated
+    Kimi-K3.1 at DCP8 lost every rank there. An aiter without the probe is
+    left as it is."""
+    from aiter.ops import attention
+
+    if hasattr(attention, "_mla_cpp_gpu_arch"):
+        attention._mla_cpp_gpu_arch = lambda device_index: arch
+
+
+def mqa_logits_instances(device):
+    """aiter's `pa_mqa_logits_mxfp4._instances` on the declared device: the
+    instances `MQA_LOGITS` lists for its arch, each mode's slots resident at
+    once one a CU (a slot-wave instance's waves each a slot), stated with no
+    source. aiter reads its table off the compiled registry and asks HIP for
+    each kernel's occupancy, which no capture has. What the residency moves
+    in a graph is the Table schedule's slots, `_build_schedule_raw`'s
+    `num_ctas`, a launch op work prices at its floor."""
+    from aiter.ops.opus.pa_mqa_logits_mxfp4 import _Instance
+
+    props = torch.cuda.get_device_properties(device)
+    arch = props.gcnArchName.split(":")[0]
+    if arch not in MQA_LOGITS:
+        raise ValueError(
+            f"no declared MXFP4 MQA-logits instances for {arch}; "
+            f"declared: {sorted(MQA_LOGITS)}"
+        )
+    cus = props.multi_processor_count
+    return tuple(
+        _Instance(id, *row, resident=(cus * row[-1],) * 3)
+        for id, row in enumerate(MQA_LOGITS[arch])
+    )
 
 
 #: The operators outside torch that the fake mode's dispatch cache takes: each
@@ -498,6 +560,33 @@ def uncached_bytes(nbytes, device):
     declared device: a plain tensor, since a capture reads no value through
     it and every rank of a capture is this one."""
     return torch.empty(nbytes, dtype=torch.uint8, device=device)
+
+
+def scratch_word(scratch, area, name=""):
+    """A mono runner's copy word for its dual area, as a capture declares it:
+    0, every XCD reading each page's copy 0, the word ATOM falls back to when
+    its NUMA calibration finds no home rule. The calibration times round trips
+    on the device; the word is a kernel argument, not a build's constant, so
+    the kernels a capture records are the same whatever it is."""
+    return 0
+
+
+class PeerView(peer_memory.PeerView):
+    """Every rank's address of a device allocation this rank holds, on the
+    declared device: no IPC handle exchange, since every rank of a capture is
+    this one, so every peer's address is this rank's. Closing it unmaps
+    nothing."""
+
+    def __init__(self, make_local, rank=0, npes=1, group=None, what="peer memory"):
+        if not 0 <= rank < npes:
+            raise ValueError(f"rank must be in [0, {npes}), got {rank}")
+        self.rank, self.npes, self.group = rank, npes, group
+        self.device = torch.device("cuda", torch.cuda.current_device())
+        self._remote_bases, self._safety_barrier_complete = [], True
+        self.local_address = make_local()
+        self.addresses = torch.full(
+            (npes,), self.local_address, dtype=torch.int64, device=self.device
+        )
 
 
 class PeerBuffer(peer_memory.PeerBuffer):
