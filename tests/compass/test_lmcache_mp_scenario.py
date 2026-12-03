@@ -261,7 +261,7 @@ def _priced_machine(root: Path, machine: dict) -> dict:
 
 
 def _cards() -> str:
-    return os.environ.get("HIP_VISIBLE_DEVICES", "0")
+    return named_gpus()
 
 
 @pytest.fixture(scope="module", params=[1, 2], ids=["dp1", "dp2"])
