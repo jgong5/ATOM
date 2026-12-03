@@ -146,6 +146,101 @@ from atom.compass.kv.connector import SimulatedKVConnector
 
 logger = logging.getLogger(__name__)
 
+#: ``COMPASS_LOOKUP_STAMPS=1`` (opt-in, INFO; S88 L7 c3loc): per-lookup and early-load timeline lines, ``compass: c3stamp {json}``, on
+#: the Store shell's engine, each at the step loop's clock (`LPRuntime.now`, read only): ``send`` (a query or renewal sent: rid, sid,
+#: kind), ``reply`` (its reply taken: rid, sid, kind, ``asked`` = the reply's start at the master less a hop, ``start``, ``released`` =
+#: the reply's arrival on this engine, keys, present), ``pass`` / ``clear`` (an admission pass that `lookup_pending` defers on the
+#: request's in-flight lookup, and the first pass after deferrals that does not), ``seen`` (the first ``poll`` / ``answered`` that finds
+#: the answer), ``early`` (an early-load candidate's gate outcome when it changes: a skip reason, its submission; its prefill). Loads' lanes are already logged
+#: ('... of ..., N chunks: queued at A, from B to C', `lmcache_offload.Lanes`); hand-off steps and first forwards are in the step
+#: tables. Logging only: no clock call, no state the run reads; unset, nothing is installed.
+LOOKUP_STAMPS = "COMPASS_LOOKUP_STAMPS"
+_STAMP_SHELL = None  # the shell that stamps (one Store scheduler half a process), None unset
+
+
+def lookup_stamps_on() -> bool:
+    """`LOOKUP_STAMPS` set to anything but 0."""
+    return os.environ.get(LOOKUP_STAMPS, "0") not in ("", "0")
+
+
+def _stamp(event: str, **fields) -> None:
+    """One ``compass: c3stamp`` line at the stamping shell's clock (nothing outside a run)."""
+    shell = _STAMP_SHELL
+    if shell is None:
+        return
+    rt = shell._rt
+    if not getattr(rt, "in_run", False):
+        return
+    import json
+
+    owner = threading.current_thread() is getattr(rt, "owner", None)
+    fields = {"ev": event, "t": rt.now if owner else None, **fields}
+    logger.info("compass: c3stamp %s", json.dumps(fields, default=str))
+
+
+def _install_stamps(shell) -> None:
+    """`LOOKUP_STAMPS`: stamp on `shell`, wrapping ATOM's admission deferral and early-load bookkeeping once (class level; the
+    wrappers call the originals unchanged and only log)."""
+    global _STAMP_SHELL
+    _STAMP_SHELL = shell
+    shell._stamp_deferred = set()
+    shell._stamp_seen = collections.OrderedDict()
+    shell._stamp_gate = collections.OrderedDict()  # sid -> its last logged early-load gate outcome
+    from atom.kv_transfer.offload.chunked_scheduler import ChunkedOffloadSchedulerBase
+    from atom.model_engine.early_load import EarlyLoadState
+
+    if getattr(ChunkedOffloadSchedulerBase.lookup_pending, "_c3stamp", False):
+        return
+    pending = ChunkedOffloadSchedulerBase.lookup_pending
+
+    def lookup_pending(self, seq):
+        out = pending(self, seq)
+        sh = _STAMP_SHELL
+        if sh is not None:
+            sid = str(seq.id)
+            if out:
+                sh._stamp_deferred.add(sid)
+                _stamp("pass", sid=sid)
+            elif sid in sh._stamp_deferred:
+                sh._stamp_deferred.discard(sid)
+                _stamp("clear", sid=sid)
+        return out
+
+    lookup_pending._c3stamp = True
+    ChunkedOffloadSchedulerBase.lookup_pending = lookup_pending
+    skip, submitted, prefill = EarlyLoadState.skip, EarlyLoadState.note_submitted, EarlyLoadState.note_prefill
+
+    def gate(sid, what):
+        """Log a candidate's gate outcome when it changes (the tick each gate opens), bounded memory."""
+        sh = _STAMP_SHELL
+        if sh is None:
+            return False
+        last = sh._stamp_gate
+        if last.get(sid) == what:
+            return False
+        last[sid] = what
+        last.move_to_end(sid)
+        while len(last) > 8192:
+            last.popitem(last=False)
+        return True
+
+    def early_skip(self, seq_id, reason):
+        if gate(str(seq_id), reason):
+            _stamp("early", sid=str(seq_id), what="skip", reason=reason, tick=self.tick)
+        return skip(self, seq_id, reason)
+
+    def early_submitted(self, seq):
+        gate(str(seq.id), "submitted")
+        _stamp("early", sid=str(seq.id), what="submitted", tick=self.tick)
+        return submitted(self, seq)
+
+    def early_prefill(self, seq_id):
+        if seq_id in self.entries:
+            _stamp("early", sid=str(seq_id), what="prefill", tick=self.tick)
+        return prefill(self, seq_id)
+
+    EarlyLoadState.skip, EarlyLoadState.note_submitted, EarlyLoadState.note_prefill = early_skip, early_submitted, early_prefill
+
 #: The run-file key of the entry (`mooncake_store_server.ENTRY`).
 ENTRY = "mooncake_store"
 #: What the shell counts: queries and renewals sent, rank 0's loads, those that
@@ -428,11 +523,17 @@ def _clocked_lookup():
 
         def answered(self, sid):
             self.shell._take()
-            return super().answered(sid)
+            out = super().answered(sid)
+            if out and _STAMP_SHELL is self.shell:
+                self.shell._stamp_first_seen(sid, "answered")
+            return out
 
         def poll(self, sid):
             self.shell._take()
-            return super().poll(sid)
+            out = super().poll(sid)
+            if out and _STAMP_SHELL is self.shell:
+                self.shell._stamp_first_seen(sid, "poll")
+            return out
 
         def lookup(self, seq, lookup_id=None):
             self.shell._take()
@@ -587,6 +688,18 @@ class StoreShell:
         self.offered_late_s = 0.0  # the latest offer's lateness, at most
         if self._offer is None:
             self._install_flush()
+        if lookup_stamps_on():
+            _install_stamps(self)
+
+    def _stamp_first_seen(self, sid, how: str) -> None:
+        """`LOOKUP_STAMPS`: the first time a poll finds `sid`'s answer (bounded memory, as the client's)."""
+        seen = self._stamp_seen
+        if sid in seen:
+            return
+        seen[sid] = True
+        while len(seen) > 4 * self._lookup.capacity:
+            seen.popitem(last=False)
+        _stamp("seen", sid=sid, how=how)
 
     def __getattr__(self, name: str):
         inner = self.__dict__.get("_inner")
@@ -694,6 +807,8 @@ class StoreShell:
             rid = next(self._ids)
             self._calls[rid] = (kind, fn, args, future, keys)
             self.counts["lookups" if kind == "query" else "renewals"] += 1
+        if _STAMP_SHELL is self:
+            _stamp("send", rid=rid, sid=args[1] if kind == "query" else str(seq.id), kind=kind, keys=len(keys))
         self._send_lookup((kind, rid, keys))
         return future
 
@@ -822,7 +937,9 @@ class StoreShell:
             )
             for _, seq in due:
                 rt.count_done_locked(back, seq)
-        for _, seq in due:
+        for a, seq in due:
+            if _STAMP_SHELL is self:
+                self._stamp_released = a
             self._answer(pickle.loads(self._read.pop(seq)[1]))
 
     def _answer(self, reply) -> None:
@@ -847,6 +964,9 @@ class StoreShell:
             return
         seq = args[0]
         sid = args[1] if kind == "query" else str(seq.id)
+        if _STAMP_SHELL is self:
+            _stamp("reply", rid=rid, sid=sid, kind=kind, asked=start - self._hop, start=start,
+                   released=getattr(self, "_stamp_released", None), keys=len(keys), present=len(present))
         logger.info(
             "compass: mooncake_store %s of %s at %r: chunk 0 %s, %d of %d keys "
             "present, %d another instance's",
