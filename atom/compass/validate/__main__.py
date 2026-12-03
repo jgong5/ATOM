@@ -279,8 +279,8 @@ def _warm_over_cold(run_file: dict):
             point = json.loads(
                 entry.read_member("point", entry.topology.ranks()[0], "json")
             )
-            ran = point["shape"], point["context"], point["leaf"]
-            if point_key(stated, layout, *ran, "exchange" in point) != at:
+            ran = point["shape"], point["context"], point["leaf"], "exchange" in point
+            if point_key(stated, layout, *ran, point.get("reach")) != at:
                 continue  # a point on a process group, at another layout
             by.setdefault(point["op"], []).append(point.get("warm_over_cold"))
     for op, ratios in sorted(by.items()):
