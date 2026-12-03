@@ -16,8 +16,9 @@ layer and rank r of the step, from every decode rank's rows' expert ids, rank
 r's own experts (a block of E = experts / ranks, as with EPLB off): rows
 received (rows with one there), experts reached and the busiest one's tokens.
 Uniform draws each step's rows' top-k ids again, distinct, from every expert,
-once per layer, seeded. Bins by group rows; per bin p50 and p90 of each, and
-uniform's mean reach E(1 - (1 - 1/E)^d), d = rows * k / ranks.
+once per layer, seeded. Bins by group rows; per bin p50 and p90 of each,
+uniform's mean reach E(1 - (1 - 1/E)^d), d = rows * k / ranks, and live over
+uniform reach at p50 and at the mean, which a one-expert step of a p50 moves less.
 """
 
 import json
@@ -101,7 +102,7 @@ def main(dirs):
     rng = np.random.default_rng(4346)
     q = lambda a: tuple(np.percentile(a, (50, 90)))
     print("bin  rows   steps | reached p50 p90 | uniform p50 p90 | E(1-(1-1/E)^d) | live/uniform p50"
-          " | busiest p50 p90 | uniform p50 p90 | received p50 | uniform p50")
+          " mean | busiest p50 p90 | uniform p50 p90 | received p50 | uniform p50")
     for b, (lo, hi) in BINS.items():
         sel = [n for n in live if lo <= n <= hi]
         if not sel:
@@ -119,7 +120,8 @@ def main(dirs):
         steps = sum(len(live[n][1]) for n in sel)
         (lr50, lr90), (ur50, ur90) = q(L[1]), q(U[1])
         print(f"{b:>3}  {lo}-{hi}  {steps:>6} | {lr50:5.1f} {lr90:5.1f} | {ur50:5.1f} {ur90:5.1f} |"
-              f" {np.mean(mean):5.1f} | {lr50 / ur50:5.2f} | {q(L[2])[0]:4.0f} {q(L[2])[1]:4.0f} |"
+              f" {np.mean(mean):5.1f} | {lr50 / ur50:5.2f} {L[1].mean() / U[1].mean():5.2f} |"
+              f" {q(L[2])[0]:4.0f} {q(L[2])[1]:4.0f} |"
               f" {q(U[2])[0]:4.0f} {q(U[2])[1]:4.0f} | {q(L[0])[0]:5.1f} | {q(U[0])[0]:5.1f}")
         h = np.concatenate([np.broadcast_to(m[:, None], r.shape).ravel()
                             for n in sel for m, r in zip(live[n][3], live[n][1])])
@@ -129,7 +131,8 @@ def main(dirs):
             r = np.stack(live[n][1]).ravel()
             u = uniform(n, len(r) // RANKS, rng)[1].ravel()
             print(f"exactly {n} rows: {len(live[n][1])} steps, reached p50 {np.median(r):.1f}"
-                  f" against uniform {np.median(u):.1f}: {np.median(r) / np.median(u):.2f}")
+                  f" against uniform {np.median(u):.1f}: {np.median(r) / np.median(u):.2f},"
+                  f" mean {r.mean() / u.mean():.2f}")
 
 
 if __name__ == "__main__":
