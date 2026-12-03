@@ -2,9 +2,9 @@
 """`compass measure ops`: each leaf of an `op_graph` timed alone on one device, cold.
 
     compass measure ops (--width W | --prefill T B)... [--context C] [--drafter]
+        [--reach FILE] --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
+    compass measure ops --plan RECORD [--plan RECORD]... [--reach FILE]
         --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
-    compass measure ops --plan RECORD [--plan RECORD]... --llc-mib M --gpu G
-        --store S --out DIR -- <ATOM args>
     compass measure ops --coverage RECORD [--coverage RECORD]... --store S
         --out DIR -- <ATOM args>
 
@@ -59,7 +59,12 @@ a table, the placement's, a router's
 top-k expert ids, drawn uniformly on every copy, past top-k the shared
 experts' ids ATOM fuses into them, at a point that states its real MoE
 rows (``R=``) each row past them routed to no expert as ATOM routes a pad
-row, one rank's batch holding its real rows alone (`_route`), the count
+row, one rank's batch holding its real rows alone (`_route`); under a reach
+table `--reach` names, which must state the run's model, routing, EP width
+and drafts or the run refuses (`Reach`), a decode point of a leaf of
+the target's that takes its layer's expert mask (`at_reach`) draws them
+within each rank's pool sized to its bin of real rows, refused at rows no
+bin holds; the count
 of rows MORI's dispatch hands aiter's fused MoE, every row the leaf holds
 (`RECEIVED`), the
 `NM_OUTPUT` slot at
@@ -208,7 +213,8 @@ S held already among them, each with its store token and the run's parallel
 layout. S gets each
 measured point as an `op_measurement`, keyed by the model, the device, stack,
 PTL state and torch run.json reads, the source root and the point, the layout
-only for a leaf on a process group (`point_key`): a point of any other leaf answers at
+only for a leaf on a process group, the reach table's digest only for a point
+drawn at one (`point_key`): a point of any other leaf answers at
 every layout, and one S holds is not measured again; one another run
 publishes to S while this one measures it is listed as S holds it, and named.
 
@@ -316,7 +322,7 @@ from atom.compass.artifacts import (
     roots_for,
 )
 from atom.compass.backends.op_graph import DRAFT, DRAFT_KV, KV, PERMILLE
-from atom.compass.bench.routing import uniform_ids
+from atom.compass.bench.routing import Reach, uniform_ids
 from atom.compass.capture.peers import COMM_FUSED, MORI
 from atom.compass.drive.gpu import add_gpu_flag
 from atom.compass.run.modules import LAYER
@@ -823,6 +829,8 @@ DRAFTED = ((True, True), (True, KV), (False, True))
 #: pool cannot hold refuses, as a ragged one does, unless every leaf it times is
 #: a collective. A cut point's rows hold a mean its context does not name.
 RAGGED = "COMPASS_OPS_RAGGED"
+#: The variable naming the reach table `--reach` gives the measuring processes.
+REACH = "COMPASS_OPS_REACH"
 
 
 def main(argv: list[str]) -> None:
@@ -868,6 +876,7 @@ def main(argv: list[str]) -> None:
             "forward the bench never runs; measure at --level 0"
         )
     _eager(config)
+    reach = Reach(Path(args.reach).read_text()) if args.reach else None
     store = ArtifactStore(args.store)
     todo = [
         (s, args.context, leaves_at(store, config, s, drafter=args.drafter))
@@ -877,16 +886,18 @@ def main(argv: list[str]) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "engine.json").write_text(json.dumps(keyed(config)))
     command = [*PROG.split(), *argv]
-    with quiet(args.gpu, out):
+    named = {REACH: str(Path(args.reach).resolve())} if reach else {}
+    with quiet(args.gpu, out), patch.dict(os.environ, named):
         run = identity(out / "engine.json", config.model, command, args.gpu)
         (out / "run.json").write_text(json.dumps(run))
         key, held = keys(config, run), []
         if args.plan:
             command, atom_args = " ".join(command), argv[cut + 1 :]
-            return plan(store, key, config, run, args, command, out, atom_args)
+            return plan(store, key, config, run, args, command, out, atom_args, reach)
         for shape, context, found in todo:
             for sig, (op, _) in list(found.items()):
-                at = key(shape, context, sig, exchange(op) is not None)
+                drawn = at_reach(reach, shape, op)
+                at = key(shape, context, sig, exchange(op) is not None, drawn)
                 if store.directory_for(at).exists():
                     del found[sig]
                     held.append(_stored(store, at, shape))
@@ -932,6 +943,12 @@ def _parser() -> argparse.ArgumentParser:
         "--drafter",
         action="store_true",
         help="each shape's drafter graphs alone",
+    )
+    p.add_argument(
+        "--reach",
+        metavar="FILE",
+        help="a reach table, at whose live reach an expert-parallel decode "
+        "point of the routed experts draws its expert ids",
     )
     p.add_argument(
         "--llc-mib",
@@ -1355,6 +1372,13 @@ class Stub:
         self.shared = self.topk.get("topk_ids")
         # a point's real MoE rows, its ranks and the rows its MoE runs (`point`)
         self.loads, self.real = [], None
+        # the reach table `REACH` names, the point's leaves drawn at it and
+        # what the leaf timed last drew there (`_route`)
+        self.reach_table, self.pooled, self.drawn = (
+            _reach(runner, self.moe),
+            set(),
+            None,
+        )
         # what ATOM builds for MORI's exchange: the runner's, built before
         # its pool was sized (`_runner`), else once a MORI leaf asks (`_mori`)
         self.mori = getattr(runner, "mori", None)
@@ -1842,6 +1866,9 @@ class Stub:
         room = [pool // blocks]
         room += [t.k_cache.shape[0] // taken for t in kv.values() if _stateful(t)]
         self.context, self.unplanned, self.once = _split(context)[0], {}, {}
+        self.pooled = {
+            s for s, (op, _) in found.items() if at_reach(self.reach_table, shape, op)
+        }
         tokens = sum(row[0] for row in rows)  # a drafter's rows verify its drafts
         self.leaves, self.placed, self.clones = found, [], {}
         self.written, self.later, self.fills = {}, {}, {}
@@ -1899,6 +1926,7 @@ class Stub:
             record |= {"later": later} if later else {}
             record |= {"timed": op["op"]} if op["op"] != leaf else {}
             record |= {"exchange": ex} if (ex := exchange(op)) else {}
+            record |= {"reach": self.reach_table.digest} if sig in self.pooled else {}
             # its text leaves a micro-batch's mark out, which `_densify` reads back
             record |= {"micro_batch": True} if shape.micro_batch else {}
             try:
@@ -2153,7 +2181,7 @@ class Stub:
         else:
             fn = _function(op["op"])
         m = self.cold_copies.get(sig, n)
-        self.loads, self.built = [], {}
+        self.loads, self.built, self.drawn = [], {}, None
         if self.flush is None:
             self.flush = torch.empty(
                 COLD * self.llc, dtype=torch.uint8, device=self.runner.device
@@ -2233,7 +2261,7 @@ class Stub:
             "protocol": PROTOCOL,
             "release_wait_s": _waited.pop("s", 0.0),
             "release_capped": _waited.pop("capped", 0),
-            "routing": _routing(self.loads) if self.loads else None,
+            "routing": _routing(self.loads, self.drawn) if self.loads else None,
         }
 
     def _copy(self, op, sig, instances, c, like=None):
@@ -2269,7 +2297,7 @@ class Stub:
                 at = torch.arange(c * n, (c + 1) * n, device=out.device) % rows
                 return out.copy_(self.built["rows"][at].view(out.shape))
             if isinstance(value, dict) and self._routed(value, sig, path, drafted):
-                return self._route(value, c, drafted)
+                return self._route(value, c, drafted, sig in self.pooled)
             received = (op["op"], path) in RECEIVED and isinstance(value, dict)
             if received and value.get("role") == "activation":
                 if (rows := routed_rows(op)) is None:
@@ -2390,11 +2418,13 @@ class Stub:
             and spec["shape"][1] in widths
         )
 
-    def _route(self, spec, c, drafted=False):
+    def _route(self, spec, c, drafted=False, pooled=False):
         """Copy `c`'s expert ids for `spec`: each row's experts drawn
         independently and uniformly, distinct, from the model's routed experts,
         its drafter's for a leaf of the drafter's alone (`drafted`), seeded by
-        `SEED` and `c`, and past top-k the row's ids in ATOM's buffer. At a
+        `SEED` and `c`, and past top-k the row's ids in ATOM's buffer; where
+        `pooled`, within each rank's pool the reach table sizes to the real
+        rows (`Reach.draw`), what it drew in `drawn`. At a
         point stating its real MoE rows, ids of as many rows as its MoE runs
         are routed past the real rows to -1, as ATOM routes a pad row: the
         real ones spread evenly over the ranks, first in each rank's block of
@@ -2406,8 +2436,12 @@ class Stub:
                 f"which one draws {_text(spec)} is not known"
             )
         [(experts, k)] = moe
-        device = self.runner.device
-        ids = uniform_ids(spec["shape"][0], experts, k, SEED * CALLS + c, device)
+        device, rows, seed = self.runner.device, spec["shape"][0], SEED * CALLS + c
+        if pooled:
+            real = self.real[0] if self.real and rows == self.real[2] else rows
+            ids, self.drawn = self.reach_table.draw(rows, real, seed, device)
+        else:
+            ids = uniform_ids(rows, experts, k, seed, device)
         out = _random(spec, device)
         out[:, :k] = ids
         if out.shape[1] > k:
@@ -2498,7 +2532,7 @@ class Stub:
             if isinstance(value, dict) and value.get("role") == "weight":
                 return self._weight(value, c, op["occurrences"], path)
             if isinstance(value, dict) and self._routed(value, sig, path, drafted):
-                return self._route(value, c, drafted)
+                return self._route(value, c, drafted, sig in self.pooled)
             return old
 
         kwargs, snap = like
@@ -2577,15 +2611,25 @@ def routed_rows(leaf: dict) -> int | None:
     return None
 
 
-def _routing(loads) -> dict:
+def _routing(loads, drawn=None) -> dict:
     """The drawn copies' imbalance, recorded and not priced: each copy's
-    experts that took a token, and the most tokens one expert took."""
-    return {
+    experts that took a token, and the most tokens one expert took; of copies
+    drawn at a reach table (`Reach.draw`), its bin, pool and the reach per
+    rank it aimed at, and the copies' mean experts reached per rank."""
+    routing = {
         "seed": SEED,
         "experts": len(loads[0]),
         "activated": [sum(n > 0 for n in load) for load in loads],
         "max_load": [max(load) for load in loads],
     }
+    if drawn:
+        local = len(loads[0]) // drawn["ep"]
+        ranks = [
+            load[i : i + local] for load in loads for i in range(0, len(load), local)
+        ]
+        reached = statistics.fmean(sum(n > 0 for n in rank) for rank in ranks)
+        routing["reach"] = drawn | {"reached": reached}
+    return routing
 
 
 @contextlib.contextmanager
@@ -4005,7 +4049,7 @@ def _fields(held):
 
 def keys(config, run: dict):
     """`point_key` of a point measured under `config` on the platform `run`
-    reads: `key(shape, context, leaf, collective=False)`."""
+    reads: `key(shape, context, leaf, collective=False, reach=None)`."""
     from atom.compass.artifacts.keys import keyed_platform, platform_of
     from atom.compass.fit.samples import run_fields
 
@@ -4040,22 +4084,64 @@ def on_group(leaf: str, collective=False) -> bool:
     return collective or any(mark in leaf for mark in ON_GROUP)
 
 
-def point_key(fields, layout, shape, context, leaf, collective=False) -> Key:
+def at_reach(reach, shape, op) -> str | None:
+    """The digest of the reach table `reach` where the leaf `op` draws its
+    expert ids at it at `shape`: a decode point of a leaf of the target's that
+    takes its layer's expert mask (`EXPERT_MASK`), aiter's fused MoE, which
+    there is only under expert parallelism; else None."""
+    if reach is None or shape.phase != "decode" or op.get("drafted"):
+        return None
+    return reach.digest if isinstance(op["args"].get(EXPERT_MASK), dict) else None
+
+
+def _reach(runner, moe) -> Reach | None:
+    """The reach table `REACH` names, refused where the runner's MoE layers
+    run under expert parallelism and the table states another model, routing
+    `moe` (`_moe`), EP width or drafts; None where `REACH` names none."""
+    if not (path := os.environ.get(REACH)):
+        return None
+    from atom.compass.run import _file_digest
+
+    reach = Reach(Path(path).read_text())
+    ep = {m.ep_size for m in runner.model.modules() if getattr(m, "use_ep", False)}
+    if ep:
+        if len(moe) > 1:
+            raise ValueError(
+                f"the model's MoE layers route (experts, top-k) {moe}, and a "
+                "reach table states one"
+            )
+        [(experts, top_k)] = moe
+        spec = getattr(runner.config, "speculative_config", None)
+        reach.check(
+            model=_file_digest(runner.config.model, "config.json"),
+            experts=experts,
+            top_k=top_k,
+            ep=ep.pop() if len(ep) == 1 else sorted(ep),
+            drafts=spec.num_speculative_tokens if spec else 0,
+        )
+    return reach
+
+
+def point_key(
+    fields, layout, shape, context, leaf, collective=False, reach=None
+) -> Key:
     """The `op_measurement` key of the point `(shape, context, leaf)` measured
     at `fields`, its model, platform and source root, its digest holding the
     parallel `layout` only when the leaf runs on a process group (`on_group`):
     a group is named by its role (`tp:0`), not by its ranks, while any other
     leaf's signature holds the shapes the layout gives it, so its point
-    answers at every layout."""
+    answers at every layout; and `reach`, the digest of the reach table its
+    expert ids were drawn at, where they were (`at_reach`)."""
     grouped = on_group(leaf, collective)
-    point = point_digest(shape, context, leaf, layout if grouped else None)
+    point = point_digest(shape, context, leaf, layout if grouped else None, reach)
     return Key.of(Kind.OP_MEASUREMENT, **fields, point=point)
 
 
-def point_digest(shape, context, leaf, layout=None) -> str:
-    """The digest of a point an `op_measurement` key holds, of `layout` too
-    when it is not None."""
+def point_digest(shape, context, leaf, layout=None, reach=None) -> str:
+    """The digest of a point an `op_measurement` key holds, of `layout` and
+    `reach` too when they are not None."""
     point = [str(shape), context, leaf] + ([] if layout is None else [layout])
+    point += [] if reach is None else [{"reach": reach}]
     text = json.dumps(point, sort_keys=True).encode()
     return "sha256:" + hashlib.sha256(text).hexdigest()
 
@@ -4090,7 +4176,7 @@ def publish(store, key, config, run: dict, command: str, results, out: Path, hel
     with (out / "ops.jsonl").open("w") as lines:
         for n, record in enumerate([*held, *results]):
             point = record["shape"], record["context"], record["leaf"]
-            at = key(*point, "exchange" in record)
+            at = key(*point, "exchange" in record, record.get("reach"))
             if n >= len(held) and "refused" not in record:
                 body, every = json.dumps(record).encode(), ranks(at)
                 try:
@@ -4143,11 +4229,14 @@ BENDS = 0.05
 CONTEXT_FLOOR_NS = 1000
 
 
-def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -> None:
+def plan(
+    store, key, config, run, args, command: str, out: Path, atom_args=(), reach=None
+) -> None:
     """Measure the points the steps of `--plan`'s record directories call for,
     round by round, numbered on from the last round `out` holds, and after
     each round write every point held, a measured one with its store token, to
-    plan.jsonl in `out`."""
+    plan.jsonl in `out`; an expert leaf's decode points drawn at the reach
+    table `reach` when given (`at_reach`)."""
     from atom.compass.artifacts import ArtifactRefusal
     from atom.compass.capture.forward import decode
     from atom.compass.runner.overrides import schedulable_ladder
@@ -4243,7 +4332,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                     and fam not in families
                 ):
                     continue
-                at = key(shape, context, sig, exchange(op) is not None)
+                drawn = at_reach(reach, shape, op)
+                at = key(shape, context, sig, exchange(op) is not None, drawn)
                 if store.directory_for(at).exists():
                     done[str(shape), context, sig] = _stored(store, at, shape)
                 else:
@@ -4260,7 +4350,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         with (out / "plan.jsonl").open("w") as lines:
             for r in done.values():
                 if "refused" not in r:  # a refused point is not in the store
-                    at = key(r["shape"], r["context"], r["leaf"], "exchange" in r)
+                    point = r["shape"], r["context"], r["leaf"], "exchange" in r
+                    at = key(*point, r.get("reach"))
                     r = r | {"token": at.token(), "layout": layout}
                 lines.write(json.dumps(r) + "\n")
 

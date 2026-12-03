@@ -1,0 +1,24 @@
+{
+  "model": "sha256:5fe4568daee51c208cb8a79538eaeda090ae011ade1dee2c386aa95f569c810e",
+  "experts": 384,
+  "top_k": 6,
+  "ep": 8,
+  "drafts": 0,
+  "measured": {
+    "command": "python3 spike/reach.py STEPS:FIRST-LAST, FIRST from python3 spike/settle.py STEPS:RUN_FIRST-RUN_LAST C/4, on a one-node DPA8-EP8 server at #1111's decode arguments (spike/reach_cell.sh)",
+    "sha": "8582e6938f1416d486da3a87c615b8836d26111c",
+    "prompts": "cc-traces-weka-062126-256k traces.jsonl (sha256 e39cd2ff3eba21d4a3664be51da743ac3d2149a1933898cafc7bfeac8147eeef), traces 0 to 255, as #1111's real client sends them",
+    "issues": ["https://github.com/jgong5/ATOM/issues/4346", "https://github.com/jgong5/ATOM/issues/4428"]
+  },
+  "bins": [
+    {"rows": [1, 1], "live": 0.75, "uniform": 0.75, "steps": 3029, "run": "/share_nfs/xingjche/agent_team/4428/cell1/steps:3990-7057, c=1"},
+    {"rows": [2, 2], "live": 1.43, "uniform": 1.49, "steps": 1417, "run": "/share_nfs/xingjche/agent_team/4428/cell1/steps:10806-14931, c=4"},
+    {"rows": [3, 3], "live": 2.04, "uniform": 2.22, "steps": 419, "run": "/share_nfs/xingjche/agent_team/4428/cell1/steps:10806-14931, c=4"},
+    {"rows": [6, 11], "live": 6.10, "uniform": 6.75, "steps": 3263, "run": "/share_nfs/xingjche/agent_team/4428/cell1/steps:15988-24673, c=28"},
+    {"rows": [12, 22], "live": 8.32, "uniform": 9.82, "steps": 5584, "run": "/share_nfs/xingjche/agent_team/4428/cell2/steps:1061-9285, c=32"},
+    {"rows": [23, 45], "live": 15.89, "uniform": 20.50, "steps": 5895, "run": "/share_nfs/xingjche/agent_team/4346/cell1/steps:2220-8640, c=64"},
+    {"rows": [46, 90], "live": 25.00, "uniform": 35.02, "steps": 1017, "run": "/share_nfs/xingjche/agent_team/4346/cell1/steps:9946-99999999, c=128"},
+    {"rows": [91, 180], "live": 32.32, "uniform": 44.56, "steps": 274, "run": "/share_nfs/xingjche/agent_team/4428/cell2/steps:10869-12728, c=256"},
+    {"rows": [181, 360], "live": 34.17, "uniform": 45.95, "steps": 1319, "run": "/share_nfs/xingjche/agent_team/4428/cell2/steps:10869-12728, c=256"}
+  ]
+}
