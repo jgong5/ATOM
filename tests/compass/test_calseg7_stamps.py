@@ -349,7 +349,9 @@ def _early_scheduler(seqs, running=0):
 
 
 def test_group_b_early_load_gate(clean, monkeypatch):
-    def admit(self, seq, hbm_probe, needs_remote_load):  # ATOM's allocates and submits; this parks
+    def admit(self, seq, hbm_probe, needs_remote_load):  # ATOM's allocates and submits; this parks, 6 is taken back
+        if seq.id == 6:
+            return True  # ATOM's True for a request it took back: no load submitted
         self._early_load.note_submitted(seq)
         seq.status = SequenceStatus.WAITING_FOR_REMOTE_KVS
         return True
@@ -367,6 +369,10 @@ def test_group_b_early_load_gate(clean, monkeypatch):
     seqs[0].ready = True
     s.waiting.append(_Seq(7))
     assert s._early_load_tier_prefixes() == 0
+    s.running = []
+    monkeypatch.setattr(Scheduler, "_EARLY_LOAD_SCAN", 8)
+    monkeypatch.setattr(Scheduler, "_EARLY_LOAD_PER_TICK", 8)
+    s._early_load_tier_prefixes()  # tick 4: 1 parks, 5 parks, 6 is taken back (True, nothing submitted), 7 parks
     s._early_load.note_prefill(2)
     lines = _lines(clean)
     gates = [(x["sid"], x["tick"], x["reason"]) for x in _evs(lines, "el_gate")]
@@ -376,14 +382,16 @@ def test_group_b_early_load_gate(clean, monkeypatch):
         ("2", 2, "not_waiting"), ("4", 2, "park"),
         ("1", 3, "seq_slots"), ("3", 3, "not_reached:seq_slots"), ("2", 3, "not_reached:seq_slots"),
         ("4", 3, "not_reached:seq_slots"), ("7", 3, "beyond_scan"),
+        ("1", 4, "park"), ("3", 4, "retry_wait"), ("2", 4, "not_waiting"), ("4", 4, "not_waiting"), ("5", 4, "park"),
+        ("6", 4, "taken_back"), ("7", 4, "park"),
     ], gates
     ticks = _evs(lines, "el_tick")
-    assert [t["tick"] for t in ticks] == [1, 2, 3]
+    assert [t["tick"] for t in ticks] == [1, 2, 3, 4]
     assert ticks[0]["counts"] == {"lookup_not_ready": 1, "retry_wait": 1, "park": 1, "tick_cap": 1, "beyond_scan": 2}
     assert ticks[0]["parked"] == 1 and ticks[0]["held"] == 3 and ticks[0]["running"] == 0 and ticks[0]["n"] == 4
     assert ticks[2]["running"] == 63 and ticks[2]["held"] == 6 and ticks[2]["entries"] == 2
-    assert [x["sid"] for x in _evs(lines, "el_submit")] == ["2", "4"]
-    assert [x["sid"] for x in _evs(lines, "el_park")] == ["2", "4"]
+    assert [x["sid"] for x in _evs(lines, "el_submit")] == ["2", "4", "1", "5", "7"]
+    assert [x["sid"] for x in _evs(lines, "el_park")] == ["2", "4", "1", "5", "7"]  # 6 taken back: no el_park
     (pre,) = _evs(lines, "el_prefill")
     assert pre["sid"] == "2" and pre["wait_ns"] >= 0
     g = _evs(lines, "el_gate")[0]

@@ -651,14 +651,17 @@ def _install_load() -> None:
 
     def admit(orig):
         def _early_load_admit(self, seq, hbm_probe, needs_remote_load):
+            _T.el_submitted = None
             got = orig(self, seq, hbm_probe, needs_remote_load)
+            # True "whether the request parked or was taken back": parked only where its load was submitted.
+            parked = got and getattr(_T, "el_submitted", None) == seq.id
             ctx = getattr(_T, "el", None)
-            outcome = "park" if got else ("state_hold" if got is None else "refused")
+            outcome = "park" if parked else ("taken_back" if got else ("state_hold" if got is None else "refused"))
             if ctx is not None:
                 ctx["outcome"][seq.id] = outcome
                 if got is False:
                     ctx["stop"] = "refused"
-            if got:
+            if parked:
                 sid = str(seq.id)
                 _EARLY.add(sid)
                 if len(_EARLY) > _BOUND:
@@ -676,6 +679,7 @@ def _install_load() -> None:
     def submitted(orig):
         def note_submitted(self, seq):
             orig(self, seq)
+            _T.el_submitted = seq.id
             _st("el_submit", sid=str(seq.id), blocks=len(seq.block_table), held=self.held_blocks())
 
         return note_submitted
