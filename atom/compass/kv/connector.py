@@ -158,6 +158,7 @@ from atom.compass.kv.transfer import (
     settle_ps,
     GET_NIC,
     get_nic_on,
+    project_ps,
 )
 from atom.kv_transfer.disaggregation.base import (
     KVConnectorBase,
@@ -453,14 +454,22 @@ def pd_state():
     return None
 
 
-def pd_note():
-    """`transfer.GET_NIC`: what a later stage tells the head with each note -- its
-    calls ended since the last note and those on the wire now -- or None."""
+def pd_note(t: float):
+    """`transfer.GET_NIC`: what a later stage tells the head with each note at `t`
+    -- its calls ended since the last note, and those on the wire and those its
+    writes in service go on to post by ``t + PD_CALLS_AHEAD_S``, were nothing new to
+    come (`transfer.project_ps`; the head replaces them at the next note) -- or None."""
     for stage in list(_SERVING):
         nic = getattr(stage, "_nic", None)
         if nic is not None and nic.done is not None:
             new, nic.done_new[:] = list(nic.done_new), []
-            return tuple(new), tuple(nic.live())
+            jobs = [job for job, *_ in stage._jobs if job.done is None]
+            ahead = (
+                project_ps(jobs, t + PD_CALLS_AHEAD_S, stage._call_law, stage._call_gap, stage._wspans, stage._pool_cap, nic)
+                if jobs
+                else nic.live()
+            )
+            return tuple(new), tuple(ahead)
     return None
 
 

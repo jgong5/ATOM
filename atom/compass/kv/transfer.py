@@ -1169,6 +1169,29 @@ def first_done(jobs, after: float, law: CallLaw, gap: bool, nic: bool, wire: Wir
     return settle_serial(clones, math.inf, False, law, gap, nic, wire.copy(), spans.copy(), cap, first=(after, writes))
 
 
+def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: int, ps: NicPS) -> list:
+    """`GET_NIC` (`connector.pd_note`): the calls of one stage's `SerialServe`
+    `jobs` on its fluid `ps`, were nothing new to come, each ``(post, end)``: those
+    on the wire now and those their writes go on to post by `until`, ended as
+    `settle_ps` ends them, then those still on the wire at `until`, with their ends
+    were nothing new to come -- on copies of the jobs (as `first_done` makes them),
+    `ps` and `spans`, which are left as they were. (A note that told only the calls
+    on the wire, a write's one call in flight, left the head's view of the stage at
+    none one call after it; #3720 L6.)"""
+    clones = []
+    for job in jobs:
+        c = copy.copy(job)
+        c.writes = [list(w) for w in job.writes]
+        for name in ("waited", "long", "calls", "freed", "gapped", "wsum", "nsum"):
+            setattr(c, name, list(getattr(job, name)))
+        c.log = None
+        clones.append(c)
+    nic = ps.clone({id(job): c for job, c in zip(jobs, clones)})
+    nic.done, nic.done_new = Wire(), []
+    settle_ps(clones, until, False, law, gap, nic, spans.copy(), cap)
+    return list(nic.done_new) + nic.live()
+
+
 def settle_shared(jobs, now: float, queue: DeviceQueue, ended=()) -> None:
     """``COMPASS_KV_SERVE_SHARE_NIC=1``: decide every call asked by `now` of
     one stage's transfers `jobs` (`StageServe`), in ask order across them, each

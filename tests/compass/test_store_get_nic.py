@@ -102,9 +102,34 @@ def test_the_fluid_keeps_its_ended_calls_for_the_head(clean):
     flat = transfer.CallLaw(0.1, 0.0, 1.0, 0.0, 0.0, 0.1, 4.0, 6.0)
     transfer.settle_ps([j], 100.0, False, flat, True, nic, Wire(), 16)
     assert len(nic.done) == 2 and nic.done_new == [(0.5, pytest.approx(1.6)), (pytest.approx(1.7), pytest.approx(2.8))]
-    clean.setattr(connector, "_SERVING", [SimpleNamespace(_nic=nic)])
-    new, live = connector.pd_note()
+    clean.setattr(connector, "_SERVING", [SimpleNamespace(_nic=nic, _jobs=[(j, "A", 1, 2)], _call_law=flat, _call_gap=True,
+                                                         _wspans=Wire(), _pool_cap=16)])  # both calls ended: none ahead
+    new, live = connector.pd_note(100.0)
     assert len(new) == 2 and live == () and nic.done_new == [] and connector.pd_state()[0] is nic.done
+
+
+def test_between_notes_the_head_sees_the_stage_s_own_calls(clean):
+    # (commit 5) one write of 16 B, four calls of 4 B, each 0.1 + 4 / 4 s alone, 0.1 s apart: 0.5-1.6, 1.7-2.8, 2.9-4.0, 4.1-5.2
+    nic = NicPS(PS)
+    nic.done, nic.done_new = Wire(), []
+    serve = transfer.ServeModel(chunk_bytes=4, call_bandwidth_bytes_per_s=2.0, call_s=0.1, gather_s=0.5, gather_one_s=0.0,
+                                stagger_s=0.0, device_wait=0.2, writes=1)
+    j = transfer.SerialServe(serve, 0.0, 16, [1], connector.SERIAL_WORKERS, lambda e: e)
+    flat = transfer.CallLaw(0.1, 0.0, 1.0, 0.0, 0.0, 0.1, 4.0, 6.0)
+    spans = Wire()
+    transfer.settle_ps([j], 1.0, False, flat, True, nic, spans, 16)  # the stage at its note at 1.0: the first call on the wire
+    before = (nic.tl, [list(w) for w in j.writes], {s: list(f) for s, f in nic.flows.items()}, len(spans))
+    clean.setattr(connector, "_SERVING", [SimpleNamespace(_nic=nic, _jobs=[(j, "A", 1, 4)], _call_law=flat, _call_gap=True,
+                                                         _wspans=spans, _pool_cap=16)])
+    new, ahead = connector.pd_note(1.0)
+    assert new == () and [(round(s, 9), round(e, 9)) for s, e in ahead] == [(0.5, 1.6), (1.7, 2.8), (2.9, 4.0)]  # to 1.0 + 2.0
+    assert (nic.tl, [list(w) for w in j.writes], {s: list(f) for s, f in nic.flows.items()}, len(spans)) == before and nic.done_new == []  # left as it was
+    sh = shell()
+    mooncake_store.StoreShell._take_pd(sh, StageNote(1, 1.0, pd=(new, ahead)))
+    transfer.settle_ps([j], 9.0, False, flat, True, nic, spans, 16)  # the stage's own fluid, nothing new come
+    for a, b in ((1.0, 1.5), (1.9, 2.4), (2.75, 2.95), (1.2, 3.0)):
+        assert spans_average(sh._pd_done[1], sh._pd_live[1], a, b) == pytest.approx(spans_average(nic.done, (), a, b))
+    assert spans_average(Wire(), [(0.5, 1.6)], 1.9, 2.4) == 0.0  # what the note's on-wire call alone told the head
 
 
 def test_the_refusal(clean):

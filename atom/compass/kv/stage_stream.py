@@ -290,8 +290,9 @@ class StageNote:
     t: float
     seq: int | None = None
     window: tuple | None = None
-    # COMPASS_STORE_GET_NIC=1: the stage's P->D calls ended since its last note and on
-    # the wire now (`connector.pd_note`); None unset.
+    # COMPASS_STORE_GET_NIC=1: the stage's P->D calls ended since its last note, and
+    # those on the wire and to come were nothing new to come (`connector.pd_note`);
+    # None unset.
     pd: tuple | None = None
 
 
@@ -825,7 +826,7 @@ def _install_stage(engine, transport) -> None:
 
     def send(note: StageNote) -> None:
         if get_on:  # COMPASS_STORE_GET_NIC=1: the stage's P->D calls ride every note
-            note = dataclasses.replace(note, pd=kv_connector.pd_note())
+            note = dataclasses.replace(note, pd=kv_connector.pd_note(note.t))
         transport._kv_status_send.send(pickle.dumps((rank, note)), copy=False)
 
     from atom.compass.kv import connector as kv_connector
