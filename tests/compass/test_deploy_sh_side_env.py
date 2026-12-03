@@ -88,7 +88,7 @@ def served(tmp_path, words, env) -> dict:
 def test_prefill_env_keys_the_prefill_hops_of_instances_apart_in_no_keyed_variable(
     tmp_path, planted  # noqa: F811
 ):
-    # As the r8 8P16D's prefill instances, each with its own pair of NICs.
+    # Prefill instances apart only in their own pair of NICs, as an 8P16D's are.
     nics = [["--env", f"NCCL_IB_HCA=rdma{2 * k},rdma{2 * k + 1}"] for k in (0, 1)]
     words, env, hops = deployment(
         tmp_path, planted, nics, env={"PREFILL_ENV": " ".join(OWN)}
