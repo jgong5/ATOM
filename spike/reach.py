@@ -17,8 +17,10 @@ r's own experts (a block of E = experts / ranks, as with EPLB off): rows
 received (rows with one there), experts reached and the busiest one's tokens.
 Uniform draws each step's rows' top-k ids again, distinct, from every expert,
 once per layer, seeded. Bins by group rows; per bin p50 and p90 of each,
-uniform's mean reach E(1 - (1 - 1/E)^d), d = rows * k / ranks, and live over
-uniform reach at p50 and at the mean, which a one-expert step of a p50 moves less.
+uniform's mean reach E(1 - (1 - 1/E)^d), d = rows * k / ranks, the mean reach
+of each, and live over uniform reach at p50 and at the mean, which a one-expert
+step of a p50 moves less. At one row the mean is k / ranks whatever the routing:
+a row's k distinct experts sum to k over the ranks.
 """
 
 import json
@@ -30,7 +32,8 @@ import numpy as np
 
 EXPERTS, RANKS, K, HASH = 384, 8, 6, 3
 E = EXPERTS // RANKS
-BINS = {8: (6, 11), 16: (12, 22), 32: (23, 45), 64: (46, 90)}
+BINS = {1: (1, 1), 2: (2, 2), 4: (3, 5), 8: (6, 11), 16: (12, 22), 32: (23, 45), 64: (46, 90),
+        128: (91, 180), 256: (181, 360)}
 
 
 def ranks(d):
@@ -101,7 +104,7 @@ def main(dirs):
     print("steps by rank kinds:", dict(kinds))
     rng = np.random.default_rng(4346)
     q = lambda a: tuple(np.percentile(a, (50, 90)))
-    print("bin  rows   steps | reached p50 p90 | uniform p50 p90 | E(1-(1-1/E)^d) | live/uniform p50"
+    print("bin  rows   steps | reached p50 p90 mean | uniform p50 p90 mean | E(1-(1-1/E)^d) | live/uniform p50"
           " mean | busiest p50 p90 | uniform p50 p90 | received p50 | uniform p50")
     for b, (lo, hi) in BINS.items():
         sel = [n for n in live if lo <= n <= hi]
@@ -119,8 +122,9 @@ def main(dirs):
         L, U = [np.concatenate(x) for x in L], [np.concatenate(x) for x in U]
         steps = sum(len(live[n][1]) for n in sel)
         (lr50, lr90), (ur50, ur90) = q(L[1]), q(U[1])
-        print(f"{b:>3}  {lo}-{hi}  {steps:>6} | {lr50:5.1f} {lr90:5.1f} | {ur50:5.1f} {ur90:5.1f} |"
-              f" {np.mean(mean):5.1f} | {lr50 / ur50:5.2f} {L[1].mean() / U[1].mean():5.2f} |"
+        print(f"{b:>3}  {lo}-{hi}  {steps:>6} | {lr50:5.1f} {lr90:5.1f} {L[1].mean():6.2f} |"
+              f" {ur50:5.1f} {ur90:5.1f} {U[1].mean():6.2f} | {np.mean(mean):5.1f} |"
+              f" {lr50 / ur50 if ur50 else np.nan:5.2f} {L[1].mean() / U[1].mean():5.2f} |"
               f" {q(L[2])[0]:4.0f} {q(L[2])[1]:4.0f} |"
               f" {q(U[2])[0]:4.0f} {q(U[2])[1]:4.0f} | {q(L[0])[0]:5.1f} | {q(U[0])[0]:5.1f}")
         h = np.concatenate([np.broadcast_to(m[:, None], r.shape).ravel()

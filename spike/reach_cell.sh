@@ -5,13 +5,13 @@
 #
 # #4346's cell: DeepSeek-V4-Pro DPA8-EP8 on one node at #1111's decode
 # arguments, the routing probe (reach_probe.py) and the parity step record on,
-# then aiperf over cc-traces 0 to 255 at each concurrency C for DURATION_S as
+# then aiperf over cc-traces 0 to 255 at each concurrency C for SECONDS as
 # #1111's real client sends them, then the server stopped.
 #
 # Usage, as root in a GPU container, from the repository root:
-#   MODEL=... TRACES=... CLIENT_PYTHON=... spike/reach_cell.sh OUT C [C...]
+#   MODEL=... TRACES=... CLIENT_PYTHON=... spike/reach_cell.sh OUT C[:SECONDS] [C[:SECONDS]...]
 #   CLIENT_PYTHON  a Python with aiperf 0.12.0
-#   DURATION_S     aiperf --benchmark-duration (default 900)
+#   DURATION_S     aiperf --benchmark-duration of a run that names no SECONDS (default 900)
 set -euo pipefail
 OUT=$1
 shift
@@ -47,16 +47,18 @@ echo "reach_cell: ready $(date -u +%FT%TZ)"
 # reads a tokenizer only from the hub cache, never from MODEL's directory.
 . scripts/compass/_lib.sh
 steps() { wc -l 2>/dev/null <"$OUT/steps/dp0.jsonl" || echo 0; }
-for c in "$@"; do
+for run in "$@"; do
+    c=${run%%:*} duration=${DURATION_S:-900}
+    [[ $run == *:* ]] && duration=${run#*:}
     first=$(steps)
     echo "reach_cell: c=$c from $(date -u +%FT%TZ), step $first"
     (cd "$OUT" && AIPERF_DATASET_MMAP_BASE_PATH=$OUT AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true \
-        AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID=true env -u HF_HUB_OFFLINE timeout -s INT "$((${DURATION_S:-900} + 300))" \
+        AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID=true env -u HF_HUB_OFFLINE timeout -s INT "$((duration + 300))" \
         "$CLIENT_PYTHON" -c "$COMPASS_REAL_AIPERF" "$ROOT/compass_harness/compass_harness/session_ids.py" \
         profile --url "127.0.0.1:$PORT" --model "$MODEL" --tokenizer "$MODEL" \
         --input-file "$OUT/traces" --artifact-dir "$OUT/c$c" --export-level raw \
         --endpoint-type chat --custom-dataset-type weka_trace --concurrency "$c" \
-        --benchmark-duration "${DURATION_S:-900}" --random-seed 20260707 \
+        --benchmark-duration "$duration" --random-seed 20260707 \
         --scenario inferencex-agentx-mvp --unsafe-override --streaming --use-server-token-count \
         --extra-inputs ignore_eos:true --no-server-metrics --no-gpu-telemetry --ui none) \
         >"$OUT/c$c.aiperf.log" 2>&1 || echo "reach_cell: aiperf c=$c exited $?"
