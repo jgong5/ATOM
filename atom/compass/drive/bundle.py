@@ -42,9 +42,9 @@ GPU and starts no server. B, absent or empty, then holds:
 
 Refused by name, B left as it was: ``--op-graph``, whose entries a run reads by
 step shape as it meets them; ``--coverage``, which names record directories;
-``--check``; a run switch set (`run.RUN_SWITCHES`), whose value no artifact
-records; and a B that holds anything. A prefill or decode instance refuses as
-its run would.
+``--check``; ``--bundle``, whose replay would run that bundle's command; a run
+switch set (`run.RUN_SWITCHES`), whose value no artifact records; and a B that
+holds anything. A prefill or decode instance refuses as its run would.
 
 `replay` replays the manifest's command: ``run``, each path into B or this
 tree, with ``--store B/store``, and ``args`` with DIR for ``{model}``. It
@@ -125,6 +125,7 @@ REFUSED = {
     ),
     "coverage": ("--coverage", "it names record directories"),
     "check": ("--check", "a check writes nothing"),
+    "bundle": ("--bundle", "its replay would run that bundle's command, not this one"),
 }
 #: The flags, by dest, the manifest's ``run`` leaves out.
 LEFT_OUT = (*compass_run.PER_RUN, "export", "out", "check", "help")
@@ -134,7 +135,7 @@ COMMAND, DEPLOY = "compass run", "deploy.sh"
 SCRIPT = TREE / "scripts/compass/deploy.sh"
 #: The flags, by dest, a replay takes beside ``--bundle``: the per-run ones but
 #: ``--store``, which is the bundle's, and, on `compass run`, the user's own.
-DEPLOY_USERS = ("bundle", *(set(compass_run.PER_RUN) - {"store"}))
+DEPLOY_USERS = ("bundle", *sorted(set(compass_run.PER_RUN) - {"store"}))
 USERS = ("out", "check", *DEPLOY_USERS)
 #: A deployment's variables its manifest's ``env`` holds beside ``process``,
 #: as set; the last names the router log, which it carries in ``inputs/``.
@@ -483,9 +484,9 @@ def _compared(b: Path, run: dict, manifest: dict) -> None:
     """Refuse the replay's run file `run` where its configuration differs, key
     by key, from the bundle `b`'s `manifest`'s, naming each key."""
     here, there = configuration_digests(run), manifest["configuration"]
-    differ = sorted(
-        k for k in here.keys() | there.keys() if here.get(k) != there.get(k)
-    )
+    differ = [
+        k for k in sorted(here.keys() | there.keys()) if here.get(k) != there.get(k)
+    ]
     if differ:
         raise ValueError(
             f"--bundle {b}: the replay's configuration differs from its "
