@@ -8,6 +8,11 @@ reach it until it is stopped, with run.json recording what grading reads.
 
     compass run --join RUN_FILE --out D -- <ATOM args>
 
+    compass run <backend> --device DEV --ptl PTL --store S ... --export B
+        -- <ATOM args>
+
+    compass run --bundle B (--out D | --check) [per-run flags] -- --model DIR
+
     compass run <backend> --device DEV --ptl PTL --store S [--host-laws KEY]
         ... --check [prefill|decode] -- <ATOM args>
 
@@ -50,13 +55,21 @@ directory a step linear law's printed calibration writes, and it writes none.
 flags and ATOM arguments as `deploy.sh run` takes them, so `--network` names a
 deployment across nodes. Its ATOM arguments gain the `--kv-transfer-config` the
 script adds, the side's KV role on the simulated connector, and it reads the
-environment the script starts the side in, `AITER_LOG_LEVEL` WARNING when
-unset or empty (`side_env`), so it resolves the config the side's instance
-runs. A `--kv-transfer-config` among them refuses, as the script refuses one. The
-readings command it prints takes Mooncake's connector in the simulated one's
-place, as `deploy.sh record` starts the side: a real start has no clock to
-build the simulated one on. It names `AITER_LOG_LEVEL` when the check set it,
-since the readings key holds it.
+variables the script starts the side in (`side_vars`): this process's,
+`AITER_LOG_LEVEL` WARNING when unset or empty, then the side's `PREFILL_ENV`
+or `DECODE_ENV` words, so it resolves the config the side's instances run; an
+instance's own `--env` it does not see. A `--kv-transfer-config` among them
+refuses, as the script refuses one. The readings command it prints takes
+Mooncake's connector in the simulated one's place, as `deploy.sh record`
+starts the side: a real start has no clock to build the simulated one on. It
+names each variable the check set, since the readings key may hold it.
+
+`--export B` starts no server either: it writes into B, absent or empty, the
+bundle that carries this command's calibration to a machine with no GPU
+(`bundle`), refusing beside it `--join` and what `bundle` refuses. `--bundle B`
+checks B and replays its command in place of every flag and ATOM argument but
+`--out`, `--check`, the per-run flags and `--model` (`bundle.replay`), refusing
+beside it `--join` and `--export`; under `--check` it stops after the check.
 
 `--acceptance-record` names a speculative `compass record` directory: its
 histograms' rates (`measured`) go to ATOM as ``--spec-decode-acceptance-rates``,
@@ -88,7 +101,7 @@ from atom.compass.artifacts import ArtifactStore, Kind
 from atom.compass.backends import BatchView, CostRefused, RequestShape
 from atom.compass.backends.step_grid_plan import BOUNDS, coverage
 from atom.compass.backends.step_labels import group_peaks
-from atom.compass.drive import lacking, runfile, serve
+from atom.compass.drive import bundle, lacking, runfile, serve
 from atom.compass.run import (
     OP_GRAPH,
     PRICE_LIST,
@@ -109,6 +122,8 @@ SHAPING = (*BOUNDS, "ladder", "tensor_parallel_size")
 NUMBER = r"(?<![\w.])\d+(?:\.\d+)?"
 #: The KV role `scripts/compass/deploy.sh` gives each side's instance.
 ROLES = {"prefill": "kv_producer", "decode": "kv_consumer"}
+#: The variable holding the words deploy.sh sets in each side's instances.
+SIDE_WORDS = {"prefill": "PREFILL_ENV", "decode": "DECODE_ENV"}
 #: The connector a side runs on: `deploy.sh run`'s simulated one, and the one
 #: a real start of it takes, `deploy.sh record`'s.
 SIMULATED, REAL = "compass", "mooncake"
@@ -124,12 +139,36 @@ def main(argv: list[str]) -> None:
     atom_args = argv[cut + 1 :]
     joining = argparse.ArgumentParser(prog=PROG, add_help=False)
     joining.add_argument("--join")
-    if joining.parse_known_args(argv[:cut])[0].join:
+    joining.add_argument("--export")
+    joining.add_argument("--bundle")
+    known = joining.parse_known_args(argv[:cut])[0]
+    if known.join and known.export:
+        raise ValueError(
+            f"--export {known.export} refuses --join: a bundle carries compass "
+            "run's own flags, and --join names a deployment's run file"
+        )
+    if known.bundle and (known.join or known.export):
+        beside = "--join" if known.join else "--export"
+        raise ValueError(
+            f"--bundle {known.bundle} refuses {beside}: it replays the compass "
+            "run command its bundle holds"
+        )
+    if known.join:
         side = runfile.pd_side(atom_args)
         join(_joining_parser().parse_args(argv[:cut]), atom_args, side)
         return
+    if known.bundle:
+        args, atom_args, run = bundle.replay(_parser, argv[:cut], atom_args)
+        if not args.check:
+            _serve(args, atom_args, run)
+        return
     parser = _parser()
     args = parser.parse_args(argv[:cut])
+    if args.export:
+        runfile.pd_side(atom_args, refuse=True)
+        serve._refuse(atom_args)
+        bundle.export(parser, args, atom_args)
+        return
     if args.coverage and not (getattr(args, STEP_GRID) or getattr(args, OP_GRAPH)):
         key = next(k for k in (STEP_STUB, STEP_LINEAR) if getattr(args, k))
         raise ValueError(
@@ -138,7 +177,7 @@ def main(argv: list[str]) -> None:
         )
     if args.check in ROLES:
         serve._refuse(atom_args)
-        env = side_env(os.environ)
+        env = side_vars(args.check, os.environ)
         os.environ.update(env)
         sides = [side_args(args.check, atom_args, c) for c in (SIMULATED, REAL)]
         raise SystemExit(lacking.report(args, *sides, env))
@@ -154,7 +193,13 @@ def main(argv: list[str]) -> None:
     runfile.pd_side(atom_args, refuse=True)
     if not args.out:
         parser.error("the following arguments are required: --out")
-    run = runfile.build(args, atom_args)
+    _serve(args, atom_args, runfile.build(args, atom_args))
+
+
+def _serve(args, atom_args, run: dict) -> None:
+    """Serve the run file `run` of `args` and ATOM's arguments `atom_args`,
+    with its acceptance record's rates and its coverage check, and record what
+    grading reads."""
     if record := args.acceptance_record:
         atom_args = with_measured_rates(record, atom_args, run["data_parallel_size"])
         run[compass_run.ACCEPTANCE_RECORD] = str(Path(record).resolve())
@@ -210,6 +255,17 @@ def _parser() -> argparse.ArgumentParser:
         "of a deploy.sh deployment when one is named",
     )
     p.add_argument("--out", help="an empty directory for the run's files and logs")
+    p.add_argument(
+        "--export",
+        metavar="B",
+        help="write the run's bundle into B, an absent or empty directory, and "
+        "start no server",
+    )
+    p.add_argument(
+        "--bundle",
+        metavar="B",
+        help="check the bundle B and replay its command; with --check, check only",
+    )
     return p
 
 
@@ -255,6 +311,19 @@ def side_env(env) -> dict:
     over the environment `env` it starts a side in: AITER_LOG_LEVEL WARNING
     where `env` has it unset or empty."""
     return {} if env.get("AITER_LOG_LEVEL") else {"AITER_LOG_LEVEL": "WARNING"}
+
+
+def side_vars(side: str, env) -> dict:
+    """The variables deploy.sh starts a deployment's `side` in over the
+    environment `env` it runs in: `side_env`'s, then the side's
+    `SIDE_WORDS` variable's NAME=VALUE words, split on whitespace, which win.
+    A word that is no NAME=VALUE refuses, as the script refuses it."""
+    name = SIDE_WORDS[side]
+    words = env.get(name, "").split()
+    for word in words:
+        if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word):
+            raise ValueError(f"{name} takes NAME=VALUE words, not {word}")
+    return side_env(env) | dict(word.split("=", 1) for word in words)
 
 
 def timer_env(env) -> dict:

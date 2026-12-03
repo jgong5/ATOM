@@ -15,7 +15,10 @@ run's engine config, widths, platform and host key
 and to the prefill token-graph buckets it records (`run.refuse_other_buckets`),
 and the step linear law's decode vectors against the rungs this configuration
 schedules (`uncovered_rungs`); the host laws' tokenizer term against the
-backend of the tokenizer ATOM's server loads (`run.tokenizer_term`); a step
+backend of the tokenizer ATOM's server loads (`run.tokenizer_term`), and
+their wake where a DP member offloads to a tier it looks requests up in
+(`run.dp_wake_s`), which laws fitted before it lack, stale, made by the
+command their entry records, rerun on their own records; a step
 grid bundle's load; the configuration's memory readings; an op graph's price
 list; and an `--acceptance-record`, a deployment side's as it joins
 (`drive.run.joined_atom_args`). An input is missing when nothing resolves
@@ -69,6 +72,7 @@ from atom.compass import run as compass_run
 from atom.compass.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
+    Kind,
     Rule,
     machine_platform,
 )
@@ -138,22 +142,31 @@ SIDE_LAW = (
 FITS = {STEP_LINEAR: "steps --backend step-linear", "host": "host"}
 #: Each side by the letter `runfile.pd_side` gives it.
 SIDES = {"P": "prefill", "D": "decode"}
+#: The state of a step linear law with no vector at a decode rung this
+#: configuration schedules (`uncovered_rungs`), which a run refuses step by step.
+COVERAGE = "stale (coverage)"
 #: How long the child reading ATOM's attention builder may take, in seconds, far
 #: past the few it takes on a CPU host; past it, the child is ended.
 PROBE_SECONDS = 300
 
 
 def report(args, atom_args, real=None, env=None) -> int:
-    """Print each input `lacking` finds, with the run's refusal and the command
-    that makes it, then what it prints apart; 1 when one is lacking, else 0."""
+    """Print what `lacking` finds (`printed`); 1 when one is lacking, else 0."""
     lacks, apart = lacking(args, atom_args, real, env)
-    for name, state, refusal, made_by in lacks:
-        print(f"lacking {name}: {state}\n  refused: {refusal}\n  made by: {made_by}")
-    if not lacks:
-        print("nothing lacking: every input the run reads resolves and holds")
-    for line in apart:
-        print(f"apart: {line}")
+    print(printed(lacks, apart))
     return 1 if lacks else 0
+
+
+def printed(lacks, apart) -> str:
+    """Each lacking input of `lacks`, with the run's refusal and the command
+    that makes it, then each line of `apart`."""
+    lines = [
+        f"lacking {name}: {state}\n  refused: {refusal}\n  made by: {made_by}"
+        for name, state, refusal, made_by in lacks
+    ]
+    if not lacks:
+        lines.append("nothing lacking: every input the run reads resolves and holds")
+    return "\n".join(lines + [f"apart: {line}" for line in apart])
 
 
 def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
@@ -245,7 +258,7 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
                 f"{', '.join(map(str, rungs))}, which this configuration "
                 "schedules; the law refuses a decode step at each"
             )
-            lacks.append((law, "stale (coverage)", refusal, made_by[STEP_LINEAR]))
+            lacks.append((law, COVERAGE, refusal, made_by[STEP_LINEAR]))
     if "host" in run and met(
         host, made_by["host"], compass_run.pick_fitted, run, "host", config
     ):
@@ -255,6 +268,9 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
         met(host, made_by["host"], compass_run.refuse_other_buckets, *given)
         tok = load_tokenizer(engine.model, engine.trust_remote_code)
         met(host, made_by["host"], compass_run.tokenizer_term, run, tok, config)
+        given = store, args.host_laws, run["host"], made_by["host"]
+        made = functools.partial(refit, *given)
+        met(host, made, compass_run.dp_wake_s, run["host"], config)
     grid, made = NAMES[STEP_GRID], MADE_BY[STEP_GRID]
     checked = STEP_GRID in run and (
         met(grid, made, compass_run.refuse_context_parallel, STEP_GRID, config)
@@ -309,6 +325,18 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
     if args.step_roofline or STEP_GRID in flags:
         apart += _unclassified(atom_args, arch)
     return lacks, apart
+
+
+def refit(store, tokens, host: dict, otherwise: str) -> str:
+    """The command that fitted the host laws `host`, as the entry of `tokens`
+    in `store` that holds them records it, to rerun on their own records;
+    `otherwise` for laws a law file holds."""
+    for token in tokens:
+        if not Path(token).is_file():
+            entry = store.read(store.key_from_token(Kind.HOST_LAWS, token))
+            if runfile._member(entry, "params") == host:
+                return entry.provenance.produced_by
+    return otherwise
 
 
 def measure_memory(store, atom_args, env=None, beside=None) -> str:

@@ -62,7 +62,8 @@ it, both P ranks' alike, times them on one `SharedNic` and learns a write's
 write-done once it has advanced that NIC past it; prefill times its own writes
 into that rank on one of its own, so it frees its blocks no later than decode
 learns of the write, and earlier by what another prefill rank's writes into
-the same NIC cost. One prefill stage only.
+the same NIC cost. Both ends pay the link's setup on a rank pair's first
+write, as on its `Link`. One prefill stage only.
 
 The worker half reports nothing. The engine still builds and polls it.
 """
@@ -297,8 +298,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             if req_id is not None:
                 self._due[req_id] = done + extra
             return
-        # Decode's writes all share its own NIC; prefill's, its pair's.
-        self._nics[None if not self.is_producer else pair].add(req_id, a, blocks)
+        # Decode's writes all share its own NIC, each pair paying the setup on
+        # its first; prefill's, its pair's.
+        nic = self._nics[pair if self.is_producer else None]
+        nic.add(req_id, a, blocks, pair)
         if req_id is not None:
             self._extra[req_id] = extra
 

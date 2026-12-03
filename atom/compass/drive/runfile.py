@@ -65,7 +65,6 @@ which `scripts/compass/deploy.sh` hands its clock authority and both instances.
 """
 
 import argparse
-import contextlib
 import hashlib
 import json
 import os
@@ -98,6 +97,9 @@ FIXED = {"bound_s": 1e7}
 #: A law file's members that are not its step law: its host laws, their fit
 #: report and the memory readings it carries.
 NOT_STEP_LAW = ("host", "host_fit", memory.LAW_MEMBER)
+#: A host entry's fields a side's run file holds one of, from the entry its
+#: instances pick (`_picked`).
+PICKED = ("hops", run.INGRESS)
 
 
 def add_arguments(parser) -> None:
@@ -186,7 +188,14 @@ def _stacks(args, store) -> dict:
 def build(args, atom_args, across: bool = False) -> dict:
     """The run file of `args`, parsed with `add_arguments`, for a server
     started with ATOM's arguments `atom_args`, across nodes when `across`."""
+    return _built(args, atom_args, across)[0]
+
+
+def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
+    """`build`'s run file, its hops and ingress those of the host entry its
+    `instances` pick (`_picked`), and that entry, {} without host laws."""
     store = ArtifactStore(Path(args.store).resolve())
+    picked = {}
     out = {
         **FIXED,
         "client_runs": None,
@@ -249,7 +258,7 @@ def build(args, atom_args, across: bool = False) -> dict:
             resolve(store, "host", k, machine, atom_args)[0] for k in args.host_laws
         ]
         out["host"] = hosts if len(hosts) > 1 else hosts[0]
-        picked = _picked(hosts, atom_args, machine.value("device.arch"))
+        picked = _picked(hosts, atom_args, machine.value("device.arch"), instances)
         # A run file's router_s makes it prefill-decode: `prefill_decode` writes it.
         out |= {k: v for k, v in picked.get("hops", {}).items() if k != "router_s"}
         if run.INGRESS in picked:
@@ -261,7 +270,7 @@ def build(args, atom_args, across: bool = False) -> dict:
     for name in ("lmcache", "lmcache_offload", "mooncake_store"):
         if entry := getattr(args, name, None):
             out[name] = json.loads(Path(entry).read_text())
-    return out
+    return out, picked
 
 
 def priced_by(args) -> list[str]:
@@ -299,7 +308,7 @@ def resolve(store, name: str, token: str, machine, atom_args) -> tuple:
 
 
 def prefill_decode(
-    args, prefill_args, decode_args, kv_link, decode_env=None, one_host=False
+    args, prefill_args, decode_args, kv_link, instances=None, one_host=False
 ) -> dict:
     """The run file `build` builds from `args` for one prefill and one decode
     instance, started with ATOM's arguments `prefill_args` and `decode_args`:
@@ -314,9 +323,9 @@ def prefill_decode(
     the prefill side's host entry's, its ``decode_hops`` the decode side's,
     each side's config resolved from its arguments as deploy.sh starts its
     instance, with its KV role on the simulated connector
-    (`drive.run.side_args`), the prefill side's in this process's environment
-    and the decode side's in the environment its instance starts in, which
-    `decode_env()`, when given, returns (`_hops`), else in this process's too.
+    (`drive.run.side_args`), under the variables each of its instances
+    starts in: `instances`' ``prefill`` and ``decode``, as `_picked` takes
+    them, each by default one instance in this process's environment.
     A price list the prefill side names that is not the decode side's
     refuses. With ``args.acceptance_record``, a decode record, it names the
     record as ``compass run`` does, refusing what either instance would refuse
@@ -326,9 +335,11 @@ def prefill_decode(
     (`run.ids_dir`), as `deploy.sh` starts them without ``--on``."""
     from atom.compass.drive.run import SIMULATED, joined_atom_args, side_args
 
+    instances = instances or {}
     prefill_args = side_args("prefill", prefill_args, SIMULATED)
     decode_args = side_args("decode", decode_args, SIMULATED)
-    out = build(args, prefill_args, across=kv_link == "inter_node")
+    across = kv_link == "inter_node"
+    out, picked = _built(args, prefill_args, across, instances.get("prefill"))
     if args.ids_by_ref is None:
         out[run.IDS_BY_REF] = one_host
     if run.PRICE_LIST in out:
@@ -345,13 +356,14 @@ def prefill_decode(
         out[run.PREFILL_PP] = stages
     if hosts := run.entries(out, "host"):
         arch = run._machine(out).value("device.arch")
-        out[run.DECODE_HOPS] = _hops(hosts, decode_args, arch, decode_env)
+        decoding = _picked(hosts, decode_args, arch, instances.get("decode"))
+        out[run.DECODE_HOPS] = decoding.get("hops", {})
     if record := getattr(args, "acceptance_record", None):
         out[run.ACCEPTANCE_RECORD] = str(Path(record).resolve())
         for side, atom_args in (("D", decode_args), ("P", prefill_args)):
             joined_atom_args(out, atom_args, side)
     return out | {
-        "router_s": _hops(hosts, prefill_args, arch).get("router_s") if hosts else None,
+        "router_s": picked.get("hops", {}).get("router_s"),
         "kv_link": kv_link,
     }
 
@@ -386,26 +398,40 @@ def _model_digest(model: str) -> str:
     return run._file_digest(model, "config.json")
 
 
-def _hops(hosts: list, atom_args, arch: str, env=None) -> dict:
-    """The ``hops`` of the entry of `hosts` `_picked` picks."""
-    return _picked(hosts, atom_args, arch, env).get("hops", {})
-
-
-def _picked(hosts: list, atom_args, arch: str, env=None) -> dict:
+def _picked(hosts: list, atom_args, arch: str, instances=None) -> dict:
     """The entry of `hosts` fitted under the config ATOM's arguments
-    `atom_args` resolve on a device of `arch`, in the environment `env()`
-    gives, else this process's, picked as the runner picks its own
-    (`run.pick_fitted`); the first where every entry states its ``hops`` and
-    ``ingress`` alike, with no config resolved and `env` not called."""
+    `atom_args` resolve on a device of `arch` under the variables each of a
+    side's `instances` starts in, picked as the runner picks its own
+    (`run.pick_fitted`): each instance a ``(name, env)``, `env()` giving its
+    variables, by default one in this process's environment. Two whose picks
+    state their ``hops`` or ``ingress`` apart refuse, naming both and the
+    field, since the run file holds one of each a side. The first entry where
+    every entry states them alike, with no config resolved and no `env`
+    called."""
     host = hosts[0]
-    if any(h.get(k) != host.get(k) for h in hosts for k in ("hops", run.INGRESS)):
-        from atom.compass.drive.run import _config
+    if all(h.get(k) == host.get(k) for h in hosts for k in PICKED):
+        return host
+    from atom.compass.drive.run import _config
 
-        picked, here = {"host": hosts}, contextlib.nullcontext()
-        with patch.dict(os.environ, env(), clear=True) if env else here:
-            run.pick_fitted(picked, "host", _config(atom_args, arch))
-        host = picked["host"]
-    return host
+    picks, first = {}, None
+    for name, env in instances or [(None, None)]:
+        variables = env() if env else dict(os.environ)
+        # Instances alike in their variables pick alike: resolved once.
+        at = tuple(sorted(variables.items()))
+        if at not in picks:
+            picked = {"host": hosts}
+            with patch.dict(os.environ, variables, clear=True):
+                run.pick_fitted(picked, "host", _config(atom_args, arch))
+            picks[at] = picked["host"]
+        first = first or (name, picks[at])
+        for field in PICKED:
+            if picks[at].get(field) != first[1].get(field):
+                raise ValueError(
+                    f"{first[0]} and {name} pick host entries whose {field} "
+                    f"differ, each under its own variables: the run file holds "
+                    f"one {field} a side"
+                )
+    return first[1]
 
 
 def _dp_width(atom_args) -> int:

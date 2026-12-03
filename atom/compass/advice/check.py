@@ -95,10 +95,10 @@ whose readings a verdict sends to measure is ``missing readings``, with its
 command. Each other point starts with no traffic, as the search will run it,
 for what only a start shows, in the directory the check resolved its arguments
 in: `compass run`, or `deploy.sh run` on 1P1D with `ROUTER`'s router arguments,
-its decode side through a local ``--on`` prefix carrying its own variables where
-SPACE names a network; a point offloading to an lmcache server with the run
-file's ``lmcache`` entry, its server at the point's own port; a point of a
-candidate naming a Mooncake Store's entry with that file, every point the same.
+each side's variables its instance's own (`serving`); a point offloading to an
+lmcache server with the run file's ``lmcache`` entry, its server at the point's
+own port; a point of a candidate naming a Mooncake Store's entry with that file,
+every point the same.
 A point answers once the start's ``server.json`` names it, and is
 ``searchable``; a start that leaves first, or does not answer in `START_S`,
 refuses the candidate with the start's last line and each log's first raised
@@ -449,13 +449,15 @@ def _start(machine, candidate, point, verdicts, store, at: Path) -> str | None:
 def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list, dict]:
     """The command that serves `point` of `candidate` on `machine` from
     `store`, under the laws its `verdicts` name, into `at`, and the variables
-    it runs under: `compass run`, or `deploy.sh run` on 1P1D. A point with an
-    ``lmcache_port`` takes ``--lmcache``, its entry written beside `at`
-    (`_lmcache`); a point of a candidate naming a ``mooncake_store`` entry
-    takes ``--mooncake-store`` and that file, as each of its points does, since
-    each deployment's Store binds a port of its own. A ValueError says why
-    `deploy.sh` cannot start a 1P1D point, or why a point cannot reach its
-    lmcache server."""
+    it runs under: `compass run`, or `deploy.sh run` on 1P1D under none of
+    them, each side's its instance's ``--env`` words, as ``--env`` adds a
+    variable and unsets none, and its KV priced on `machine`'s network with
+    both sides on this node (``--kv-over-network``) where it names one. A
+    point with an ``lmcache_port`` takes ``--lmcache``, its entry written
+    beside `at` (`_lmcache`); a point of a candidate naming a
+    ``mooncake_store`` entry takes ``--mooncake-store`` and that file, as each
+    of its points does, since each deployment's Store binds a port of its own.
+    A ValueError says why a point cannot reach its lmcache server."""
     flags = ["--device", machine["device"], "--ptl", machine["ptl"], "--store", store]
     flags += ["--stack", machine["stack"]] if machine.get("stack") else []
     for flag, i in (("--step-linear", 0), ("--host-laws", 1)):
@@ -470,27 +472,13 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     if candidate["deployment"] == "single":
         (one,) = sides.values()
         return [COMPASS, "run", *flags, "--out", at, "--", *one["args"]], one["env"]
-    prefill, decode = sides["prefill"]["env"], sides["decode"]["env"]
-    words = [w for k in prefill if k not in decode for w in ("-u", k)]
-    words += [f"{k}={v}" for k, v in decode.items() if prefill.get(k) != v]
-    if spaced := [w for w in words if len(w.split()) != 1]:
-        raise ValueError(
-            "deploy.sh takes the decode side's own variables as one --on prefix "
-            f"split on whitespace, and {', '.join(spaced)} holds whitespace"
-        )
-    on = []
     if network := machine.get("network"):
-        # A local prefix starts the decode apart, so the KV link is inter_node.
-        flags, on = flags + ["--network", network], ["--on", " ".join(["env", *words])]
-    elif words:
-        raise ValueError(
-            "deploy.sh starts both sides of a deployment on one node under one "
-            f"environment, and the decode side's differs from the prefill side's "
-            f"by {' '.join(words)}"
-        )
-    command = [DEPLOY, at, "run", *flags, "--prefill", "--", *sides["prefill"]["args"]]
-    command += ["--decode", *on, "--", *sides["decode"]["args"]]
-    return command + ["--router", "--", *ROUTER], prefill
+        flags += ["--kv-over-network", "--network", network]
+    command = [DEPLOY, at, "run", *flags]
+    for side in ("prefill", "decode"):
+        own = [w for k, v in sides[side]["env"].items() for w in ("--env", f"{k}={v}")]
+        command += [f"--{side}", *own, "--", *sides[side]["args"]]
+    return command + ["--router", "--", *ROUTER], {}
 
 
 def _lmcache(candidate: dict, point: dict, at: Path) -> tuple[Path, dict]:

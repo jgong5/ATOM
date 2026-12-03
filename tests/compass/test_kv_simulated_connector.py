@@ -331,19 +331,19 @@ def test_a_later_write_slows_an_earlier_one_from_its_arrival():
 def test_a_shared_nic_returns_each_write_once_it_has_moved_past_it():
     """Before its last byte a write is not returned; after, once."""
     nic = SharedNic(SHARED)
-    nic.add("x", 0.0, 2)
+    nic.add("x", 0.0, 2, "pair")
     assert nic.advance(0.5) == [] and nic.busy()
     assert nic.advance(1.0) == [("x", 1.0 + EXACT.latency_s)]
     assert nic.advance(5.0) == [] and not nic.busy()
     with pytest.raises(ValueError, match="before one that arrived"):
-        nic.add("y", -1.0, 1)
+        nic.add("y", -1.0, 1, "pair")
 
 
 def test_a_shared_nic_pays_the_setup_once_and_a_zero_block_write_the_latency():
     nic = SharedNic(dataclasses.replace(SHARED, setup_s=4.0))
-    nic.add("empty", 0.0, 0)
-    nic.add("x", 0.0, 2)
-    nic.add("y", 10.0, 2)
+    nic.add("empty", 0.0, 0, "pair")
+    nic.add("x", 0.0, 2, "pair")
+    nic.add("y", 10.0, 2, "pair")
     assert dict(nic.advance(100.0)) == {
         "empty": EXACT.latency_s,
         "x": 1.0 + EXACT.latency_s + 4.0,
