@@ -677,8 +677,8 @@ def test_each_prefill_ranks_first_write_into_a_shared_nic_pays_the_setup(fan_in)
     m = fan_in.model
     last_byte = a + 2 * m.bytes_moved(2) / m.nic_bandwidth_bytes_per_s
     ready = last_byte + m.latency_s + SETUP + L
-    polls = [ready - TICK, ready + TICK, ready + 2 * TICK]
-    assert reported(rt_d, d, polls) == {1: polls[2], 2: polls[2]}
+    polls = [ready - SETUP / 2, ready - TICK, ready + TICK, ready + 2 * TICK]
+    assert reported(rt_d, d, polls) == {1: polls[-1], 2: polls[-1]}
 
 
 def test_no_prefill_write_is_done_after_decode_learns_of_it_under_a_setup(fan_in):
