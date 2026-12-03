@@ -251,6 +251,39 @@ def test_a_transfer_naming_no_prefill_instance_refuses_the_split(tmp_path):
     assert "names 0 of the 2 prefill instances" in out["refused"]
 
 
+def test_an_early_handoff_deployment_joins_through_its_prefills_own_transfers(
+    tmp_path,
+):
+    """Under early handoff a transfer id is the prefill request's own,
+    `early-<uuid>`, and not its request id: decode's transfers join
+    prefill's own through it. Prefill runs at DP rank 1, which decode's lines
+    name, and its own lines state rank 0, which is not read. The split is
+    the one its request ids would join."""
+    run, early = tmp_path / "run", tmp_path / "early"
+    _deployment(run)
+    _deployment(early)
+    steps = early / "prefill" / "steps"
+    (steps / "dp0.jsonl").rename(steps / "dp1.jsonl")
+    ids = {"pa": "early-0a", "pb": "early-0b"}
+    own = [
+        {"response_id": p, "remote_dp_rank": 0, "transfer_id": t}
+        for p, t in ids.items()
+    ]
+    (steps / parity.TRANSFERS).write_text("".join(json.dumps(t) + "\n" for t in own))
+    sent = [
+        {"response_id": n, "remote_dp_rank": 1, "transfer_id": ids[p]}
+        for n, p in (("a", "pa"), ("b", "pb"))
+    ]
+    (early / "decode" / "steps" / parity.TRANSFERS).write_text(
+        "".join(json.dumps(t) + "\n" for t in sent)
+    )
+
+    out = split.split(early)
+
+    assert out == split.split(run)
+    assert len(out["requests"]) == 2
+
+
 def test_a_deployment_on_one_node_keeps_one_clock_and_refuses_events_out_of_order(
     tmp_path,
 ):

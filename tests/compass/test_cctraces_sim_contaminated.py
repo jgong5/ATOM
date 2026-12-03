@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from test_drive_gpu import GPU45, SHOWHW
 
 TREE = Path(__file__).resolve().parents[2]
@@ -27,6 +28,12 @@ LISTING = (
     "PID 4242 is using 1 DRM device(s):\n2 \n"
     "PID 1337009 is using 1 DRM device(s):\n5 \n"
 )
+
+
+@pytest.fixture(autouse=True)
+def _unmasked(monkeypatch):
+    # The planted rocm-smi's GPUs, whatever ROCm mask the session runs under.
+    monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising=False)
 
 
 def test_a_process_on_a_middle_named_gpu_contaminates_the_cell(tmp_path):

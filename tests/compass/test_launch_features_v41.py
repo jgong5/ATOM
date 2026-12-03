@@ -160,6 +160,40 @@ def test_predict_is_what_atom_decides_for_a_prefill(
     assert V41.predict(batch_view(batch, mode, runner), _graphs()) == atom
 
 
+@pytest.mark.parametrize("output", [True, False])
+@pytest.mark.parametrize("seqs", [1, 4, 9])
+def test_a_step_its_group_needs_eager_runs_body_and_tail_eagerly(
+    monkeypatch, buckets, output, seqs
+):
+    """A prefill an attention backend refuses a graph for (a score workspace
+    too small for one band): ATOM runs it eagerly as one group, its tail too,
+    under the largest bucket and at a `running_bs` the decoder recorded."""
+    batch = _prefill([192] * seqs, output)
+    runner = SimpleNamespace(
+        config=SimpleNamespace(parallel_config=SimpleNamespace(data_parallel_size=1))
+    )
+    mode = ForwardMode.decide(
+        batch=batch,
+        dp_size=1,
+        dp_group=None,
+        enforce_eager=False,
+        step_needs_eager=True,
+        capture_sizes=LADDER,
+        is_block_drafter=False,
+        tbo_on=False,
+        local_tbo=(False, False, 0, 0),
+        max_seqlen_q=1,
+        running_tokens_per_dp_rank=np.zeros(1, dtype=np.int32),
+    )
+    tail = output and _run_decoder(_decoder(monkeypatch, DECODER), mode)
+    atom = {
+        "eager_body": float(not mode.prefill_token_graph),
+        "eager_tail": float(tail == "decoded"),
+    }
+    assert atom == {"eager_body": 1.0, "eager_tail": float(output)}
+    assert V41.predict(batch_view(batch, mode, runner), _graphs()) == atom
+
+
 def test_a_decode_and_a_model_that_does_not_replay_its_decoder_run_no_tail():
     decode = BatchView((RequestShape(6, 900, True),) * 5, produces_output=True)
     prefill = BatchView((RequestShape(100, 100, False),) * 5, produces_output=True)

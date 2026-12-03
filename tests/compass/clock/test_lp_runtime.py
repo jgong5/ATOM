@@ -390,9 +390,12 @@ def test_messages_sent_ahead_are_released_one_step_at_a_time():
     rt, call = _runtime(
         FRONTEND, (0.5, _under(0.75)), (1.0, _under(1.6, ahead)), (INF, {})
     )
-    seen = []
+    seen, lists = [], []
     for t, t_daemon in [(INF, INF)] * 3 + [(1.3, INF), (INF, 1.4)] + [(INF, INF)] * 2:
         seen.append((call(rt.next_event, t, t_daemon), sorted(rt.released[HTTP])))
+        lists.append(rt.ahead)
+    # Each own step, reaching some, none or the last, keeps the grant's list.
+    assert all(a is lists[1] for a in lists[2:6]) and lists[1] == []
     assert seen == [
         (0.5, []),
         (1.0, [0]),
