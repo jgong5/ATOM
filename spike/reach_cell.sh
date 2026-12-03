@@ -43,12 +43,15 @@ curl -sf --noproxy '*' "127.0.0.1:$PORT/v1/models" >/dev/null || { echo "reach_c
 echo "reach_cell: ready $(date -u +%FT%TZ)"
 
 # The real client's aiperf (scripts/compass/_lib.sh, COMPASS_REAL_AIPERF): its
-# benchmark and session ids pinned, so it sends #1111's prompts.
+# benchmark and session ids pinned, so it sends #1111's prompts. Offline, aiperf
+# reads a tokenizer only from the hub cache, never from MODEL's directory.
 . scripts/compass/_lib.sh
+steps() { cat "$OUT/steps/dp0.jsonl" 2>/dev/null | wc -l; }
 for c in "$@"; do
-    echo "reach_cell: c=$c from $(date -u +%FT%TZ), step $(wc -l <"$OUT/steps/dp0.jsonl")"
+    first=$(steps)
+    echo "reach_cell: c=$c from $(date -u +%FT%TZ), step $first"
     (cd "$OUT" && AIPERF_DATASET_MMAP_BASE_PATH=$OUT AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true \
-        AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID=true timeout -s INT "$((${DURATION_S:-900} + 300))" \
+        AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID=true env -u HF_HUB_OFFLINE timeout -s INT "$((${DURATION_S:-900} + 300))" \
         "$CLIENT_PYTHON" -c "$COMPASS_REAL_AIPERF" "$ROOT/compass_harness/compass_harness/session_ids.py" \
         profile --url "127.0.0.1:$PORT" --model "$MODEL" --tokenizer "$MODEL" \
         --input-file "$OUT/traces" --artifact-dir "$OUT/c$c" --export-level raw \
@@ -57,5 +60,6 @@ for c in "$@"; do
         --scenario inferencex-agentx-mvp --unsafe-override --streaming --use-server-token-count \
         --extra-inputs ignore_eos:true --no-server-metrics --no-gpu-telemetry --ui none) \
         >"$OUT/c$c.aiperf.log" 2>&1 || echo "reach_cell: aiperf c=$c exited $?"
-    echo "reach_cell: c=$c to $(date -u +%FT%TZ), step $(wc -l <"$OUT/steps/dp0.jsonl")"
+    echo "reach_cell: c=$c to $(date -u +%FT%TZ), step $(steps)"
+    (($(steps) > first)) || { echo "reach_cell: c=$c ran no step" >&2; exit 1; }
 done
