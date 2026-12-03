@@ -45,7 +45,9 @@ bodies' sizes. Each is a draw per seed and rank, its phase, conversation and
 turn, log-normal with median ``INTAKE_JITTER_ENV`` bytes (by default
 `INTAKE_JITTER_BYTES`) and the spread `INTAKE_JITTER_SIGMA` of the real burst's
 send offsets. With no seed, or a median of 0, no request carries one and the
-frontend takes the exact intake order.
+frontend takes the exact intake order. A frontend under
+``COMPASS_HTTP_INTAKE_ORDER=send`` takes one instant's requests in seq order,
+its bodies and their jitters ordering nothing (`atom.utils.compass_loop`).
 
 A run file that states an encoding ingress (``ingress``, `atom.compass.ingress`)
 puts it in front of the HTTP channel's receiver, and the traffic LP prices its
@@ -57,6 +59,22 @@ arrival at the ingress, where its record starts, so a client run's TTFT and
 latency hold the hop. A cancel arrives no earlier than its request: in the real
 ingress a request whose client has left is still encoded and sent on. With no
 ``ingress`` nothing of this runs and no worker reports a size.
+
+With ``CONN_POOL_ENV`` set to 1, the traffic LP also keeps aiperf's pooled
+HTTP connections on the clock (`ConnPool`): one pool per aiperf worker, as each
+worker's aiohttp connector is one, which a request takes its connection from
+when its stamp is made, the oldest idle one first, kept alive for aiperf's
+``AIPERF_HTTP_KEEPALIVE_TIMEOUT`` (300 s by default), and which a request
+gives its connection back to at its final event's arrival; a cancelled
+request's connection is closed. A request with no idle connection left opens a
+new one, and its stamp ends ``"new", True``, which its worker writes into its
+``tracestate`` (`atom.compass.carriers`): the frontend takes new connections
+in one at a time, in their seqs' order, and only kept-alive ones' bodies at
+once (`atom.utils.compass_loop.HttpChannel`). #752 DeepSeek-V4.1 Cell A v2:
+replayed on the records' own client timelines, this pool gives aiperf's own
+reuse of every request in 99.6-100% of the 16 target records' requests, at
+c1-c512 in both configs; DEPA2 c512's 300 s burst comes 91-93% on new
+connections, DPA4 c512's 7-13%.
 
 When aiperf cancels the requests in flight at its grace deadline, the traffic
 LP closes them at that time (`cancel`): each one's cancel is a stamped request
@@ -78,13 +96,30 @@ c=512 runs on a loaded node lost the last 114 of 769 cancels to every worker
 (the burst's 655th took each pipe to 9,000 messages written, the last report
 8,000 read).
 
+Under a stream bypass (the run file's ``stream_bypass``) each decode
+frontend's stream comes straight in on a channel of its own, and only each
+stream's last event through the router, on ``final``: a worker's report of an
+event names the channel its stamp names, and one that names none is on the
+router's. The hold reads each channel in its own seq order.
+
+Under a decode lead (the run file's ``decode_lead``) traffic's cancels take a
+channel of their own to the router LP, ``cancel``, each one's stamp naming it,
+and traffic promises no cancel before the earliest grace deadline of the
+phases running (`phase_deadline`), a phase that ends keeping it while no other
+runs; its promise rides its next clock call (`LPRuntime.promise`), and a phase
+that starts with an earlier deadline lowers it, which the Clock Authority
+checks.
+
 A request that errors mid-stream never reports the events after its last read.
 When released events stay unreported for ``DIAG_S`` wall seconds while an
 errored request is still open, the hold fails, naming those requests.
 """
 
 import asyncio
+import collections
 import hashlib
+import heapq
+import itertools
 import logging
 import math
 import os
@@ -113,6 +148,11 @@ PREFILL_URL_ENV = "COMPASS_HARNESS_PREFILL_URL"
 #: The seed of the order the requests sent at one instant are stamped in; unset
 #: or empty, they follow their ranks.
 SEND_ORDER_SEED_ENV = "COMPASS_HARNESS_SEND_ORDER_SEED"
+#: ``aiperf``: the requests sent at one instant take their seqs in aiperf's
+#: order, its scheduler's fire order of the timers that issued them, then credit
+#: order (`TrafficLP._aiperf_place`), as the real client's sends go out; unset or
+#: empty, by rank or seed (`TrafficLP._place`).
+SEND_ORDER_ENV = "COMPASS_HARNESS_SEND_ORDER"
 #: The median, in body bytes, of a seeded run's intake jitter (`TrafficLP.jitter`);
 #: unset or empty, `INTAKE_JITTER_BYTES`; 0, none.
 INTAKE_JITTER_ENV = "COMPASS_HARNESS_INTAKE_JITTER_BYTES"
@@ -126,11 +166,85 @@ INTAKE_JITTER_BYTES = 48_000.0
 #: The log-normal sigma of the intake jitter: the real burst's send offsets
 #: from its first send, p10 / p50 / p90 2.8 / 12.2 / 67 ms, ln(67 / 12.2) / 1.2816.
 INTAKE_JITTER_SIGMA = 1.33
+#: ``1``: the traffic LP keeps aiperf's pooled connections (`ConnPool`) and
+#: marks each request sent on a new one; unset or empty, no pool.
+CONN_POOL_ENV = "COMPASS_HARNESS_CONN_POOL"
 #: Loop turns the hold waits for aiperf to block before it says so in the log.
 SPIN_DIAG = 100_000
+#: Seconds a phase's promise lies before its grace deadline, which aiperf's
+#: timer fires at: the two read the same instant through different sums.
+PROMISE_MARGIN_S = 1e-6
 _NORMAL = NormalDist()
 
 logger = logging.getLogger(__name__)
+
+
+def conn_pool_on() -> bool:
+    """Whether `CONN_POOL_ENV` asks for the pool: ``1``; unset or empty, no;
+    any other value is refused."""
+    value = os.environ.get(CONN_POOL_ENV) or ""
+    if value not in ("", "1"):
+        raise ValueError(f"{CONN_POOL_ENV}={value!r}; it takes 1, or unset")
+    return value == "1"
+
+
+def send_order_aiperf() -> bool:
+    """Whether `SEND_ORDER_ENV` asks for aiperf's own send order: ``aiperf``;
+    unset or empty, no; any other value is refused."""
+    value = os.environ.get(SEND_ORDER_ENV) or ""
+    if value not in ("", "aiperf"):
+        raise ValueError(f"{SEND_ORDER_ENV}={value!r}; it takes aiperf, or unset")
+    return value == "aiperf"
+
+
+#: How close to aiperf's keepalive a pooled connection's idle time may come and
+#: still count as closed (`ConnPool.take`): the clock's rounding, no more.
+KEEPALIVE_SLACK_S = 1e-3
+
+
+class ConnPool:
+    """aiperf's pooled HTTP connections on the clock, one pool per worker.
+
+    Each aiperf worker sends on its own aiohttp connector (aiperf's default
+    ``POOLED`` reuse). A request takes the oldest idle connection, closing on
+    the way those idle past `keepalive_s` (aiohttp 3.13 ``BaseConnector._get``,
+    its ``popleft``; a connection idle the keepalive itself counts as closed,
+    see `take`), or opens a new one; a request that ends gives its connection
+    back at its end. With `force_close` every request opens one.
+    """
+
+    def __init__(self, keepalive_s: float, force_close: bool = False) -> None:
+        if not (keepalive_s > 0 and math.isfinite(keepalive_s)):
+            raise ValueError(
+                f"keepalive {keepalive_s!r} s: the pool models a finite keepalive > 0"
+            )
+        self.keepalive_s, self.force_close = float(keepalive_s), force_close
+        self.idle: dict[str, collections.deque[float]] = {}
+
+    def release(self, worker: str | None, t: float) -> None:
+        """A request on `worker` ended at `t`: its connection goes back idle."""
+        if worker is not None and not self.force_close:
+            self.idle.setdefault(worker, collections.deque()).append(t)
+
+    def take(self, worker: str | None, t: float) -> bool:
+        """A request on `worker` takes a connection at `t`: whether it is a
+        kept-alive one (else a new one).
+
+        A connection idle `keepalive_s` - `KEEPALIVE_SLACK_S` or longer counts as
+        closed. aiperf's idle cap resends a turn at exactly its previous request's
+        end plus the keepalive, and on the clock that request's connection came
+        back at the same end, so its idle time is the keepalive itself up to float
+        rounding, and aiohttp's ``<=`` would decide the reuse by that rounding. In
+        the real client the connection goes back to the pool as the response
+        ends, before aiperf stamps the end, so the resend finds it just past the
+        keepalive and opens a new one: #752 DPA4 c8, both real records opened a
+        new connection for every one of their 7 sends at that boundary.
+        """
+        idle = self.idle.get(worker)
+        while idle:
+            if t - idle.popleft() < self.keepalive_s - KEEPALIVE_SLACK_S:
+                return True
+        return False
 
 
 class UnansweredRequests(RuntimeError):
@@ -152,13 +266,29 @@ class TrafficLP:
         seed: str | None = None,
         jitter_median: float = INTAKE_JITTER_BYTES,
         ingress: compass_ingress.Ingress | None = None,
+        bypass: tuple[str, ...] = (),
+        cancel: str | None = None,
+        aiperf_order: bool = False,
     ) -> None:
         # cancel_url: where each cancel goes, if not to its request's URL.
         # seed: the send order's (`SEND_ORDER_SEED_ENV`), or None.
         # jitter_median: of a seeded request's intake jitter, in bytes.
         # ingress: the encoding ingress in front of the HTTP channel, or None.
+        # bypass: the channels a stream bypass takes decode streams in on;
+        # `stream` then carries each one's last event, and a report that names
+        # no channel.
+        # cancel: a decode lead's channel for cancels, promised; else they go
+        # on `http`.
         self.rt, self.http, self.stream = rt, http, stream
+        self.cancel_ch = cancel
+        # Each running phase's grace deadline, less `PROMISE_MARGIN_S`.
+        self._phase_deadlines: dict[int, float] = {}
+        self.streams = (stream, *bypass)
         self.cancel_url, self.seed = cancel_url, seed
+        # aiperf_order: one instant's sends take seqs in aiperf's send order;
+        # each one's scheduler fire order, None for one no timer fired.
+        self.aiperf_order = aiperf_order
+        self._fired: dict[tuple, int | None] = {}
         self.ingress = ingress
         # Behind an ingress: each sent request's body bytes, None for none, as
         # its worker reported it; and each open one's arrival past the ingress.
@@ -179,6 +309,9 @@ class TrafficLP:
         self._pub.bind(stamps)
         self._pull = ctx.socket(zmq.PULL)
         self._pull.bind(reports)
+        # The same socket, whose queued reports `_take_queued` reads with no
+        # future each; every report is taken there, in the order it came.
+        self._pull_queued = zmq.Socket.shadow(self._pull.underlying)
         self._subscribers = 0
         # sent at this instant, not yet stamped: (rank, key), in aiperf's order
         self._unstamped: list[tuple[tuple, tuple]] = []
@@ -188,23 +321,36 @@ class TrafficLP:
         self.closed: dict[tuple, None] = {}  # cancelled, return not yet passed
         self._written: set[tuple] = set()  # cancels a worker has written
         self._caught_up: list[asyncio.Future] = []
-        self._reports: dict[int, tuple] = {}  # stream seq -> (key, final)
+        # channel in -> its seq -> (key, final)
+        self._reports: dict[str, dict[int, tuple]] = {ch: {} for ch in self.streams}
         # key -> its return, for aiperf; None once passed
         self._held: dict[tuple, object] = {}
         self._returns: asyncio.Queue = asyncio.Queue()  # passed in order, as upstream
-        self._waiters: list[tuple[float, asyncio.Future, bool]] = []
+        # Each clock wait neither resolved nor withdrawn, future -> (t, phase
+        # deadline), in the order asked, which is the order due waits resolve
+        # in; and the same waits by (t, that order) in two heaps, plain waits
+        # and phase deadlines, where a resolved or withdrawn one is skipped
+        # when it comes to the top. One clock call reads the earliest of each
+        # and resolves the due ones without a pass over every open session's.
+        self._waiters: dict[asyncio.Future, tuple[float, bool]] = {}
+        self._plain: list[tuple[float, int, asyncio.Future]] = []
+        self._deadlines: list[tuple[float, int, asyncio.Future]] = []
+        self._asked = itertools.count()
         self._passing = False  # a return is inside aiperf's callback
-        # The tasks not done at the hold's last look. The loop does not turn while
-        # the owner is in a clock call, so the next hold starts from them; None
-        # once the loop may have turned with no look.
-        self._alive: set | None = None
         self._finishing = False
         self._changed = asyncio.Event()
         self._tasks = [
             asyncio.ensure_future(self._read_reports()),
             asyncio.ensure_future(self._pass_returns()),
         ]
+        # With `CONN_POOL_ENV`: aiperf's connections (`ConnPool`), set by the
+        # router; each open request's worker, and each ended one's final arrival.
+        self.conn_pool: ConnPool | None = None
+        self._workers: dict[tuple, str] = {}
+        self._finals: dict[tuple, float] = {}
         self.done = asyncio.ensure_future(self._own())
+        self._loop_tasks = _LoopTasks(self.done.get_loop())
+        self.done.add_done_callback(lambda _: self._loop_tasks.close())
 
     @classmethod
     def from_env(cls) -> "TrafficLP":
@@ -220,8 +366,13 @@ class TrafficLP:
         table = compass_run.channel_table(run)
         # One channel each way: into the frontend (frontend-P, or the router
         # LP, behind a PD router) and back from the one that streams
-        # (frontend-D, or the router LP).
-        (http,), (stream,) = table.channels_from(TRAFFIC), table.channels_into(TRAFFIC)
+        # (frontend-D, or the router LP); under a stream bypass, the router's
+        # `final` and each decode frontend's own; under a decode lead, the
+        # router's `cancel` beside `http`.
+        outs, into = table.channels_from(TRAFFIC), table.channels_into(TRAFFIC)
+        (http,) = [c for c in outs if not c.name.endswith(":cancel")]
+        cancel = next((c.name for c in outs if c.name.endswith(":cancel")), None)
+        (stream,) = [c for c in into if c.name.endswith(":final")] or into
         entry = compass_ingress.stated(run)
         return cls(
             LPRuntime(TRAFFIC, table, conn),
@@ -236,6 +387,9 @@ class TrafficLP:
                 if entry is None
                 else compass_ingress.Ingress(entry, table.lookahead(http.name))
             ),
+            tuple(c.name for c in into if c != stream),
+            cancel,
+            send_order_aiperf(),
         )
 
     # ---- the clock ClockPacedLoopScheduler paces on ----
@@ -250,21 +404,25 @@ class TrafficLP:
         A `phase_deadline` is asked for as a daemon deadline while a request
         is open, and a wait due at or past it only once it has fired.
         """
-        fut = asyncio.get_running_loop().create_future()
-        self._waiters.append((t, fut, phase_deadline))
+        fut = _ClockWait(self._loop_tasks)
+        self._waiters[fut] = (t, phase_deadline)
+        heap = self._deadlines if phase_deadline else self._plain
+        heapq.heappush(heap, (t, next(self._asked), fut))
         self._changed.set()
         return fut
 
     def withdraw(self, fut: asyncio.Future) -> None:
         """Drop a wait, so it asks the clock for nothing, and resolve it now."""
-        self._waiters = [w for w in self._waiters if w[1] is not fut]
+        self._waiters.pop(fut, None)
         if not fut.done():
             fut.set_result(None)
         self._changed.set()
 
     # ---- the router's side ----
 
-    def send(self, key: tuple, rank: tuple | None = None) -> None:
+    def send(
+        self, key: tuple, rank: tuple | None = None, fired: int | None = None
+    ) -> None:
         """Take one request for the HTTP channel, ranked `rank` among those
         sent at this instant (by default by `key`); the hold stamps it and
         publishes the stamp (`_stamp_sends`).
@@ -285,7 +443,15 @@ class TrafficLP:
             self._changed.set()
             raise refused
         self._unstamped.append((key if rank is None else rank, key))
+        if self.aiperf_order:  # the scheduler's fire order of its timer, if one
+            self._fired[key] = fired
         self._changed.set()
+
+    def route(self, key: tuple, worker: str) -> None:
+        """aiperf's router gave request `key` to `worker`, whose connections
+        it takes (`conn_pool`); without a pool, nothing."""
+        if self.conn_pool is not None:
+            self._workers[key] = worker
 
     def _stamp_sends(self) -> None:
         """Stamp the requests sent at this instant and publish their stamps.
@@ -293,13 +459,25 @@ class TrafficLP:
         Called once aiperf has caught up with the clock, before the clock call
         or a cancel, so aiperf has sent every one: they take their seqs in
         their ranks' order, or with a seed in the order of a digest of it and
-        each rank, never in the order aiperf sent them in. A stamp is
+        each rank, not in the order aiperf sent them in (but see below). A stamp is
         ``(key, arrival, seq)``, then ``"jitter", <bytes>`` with a seed
         (`jitter`), then, behind an ingress, ``"start", <time>``, its arrival
         at the ingress, which takes them in that order (`Ingress.admit`), each
-        with the body size its worker reported.
+        with the body size its worker reported, then with a connection pool
+        ``"new", True`` for one that takes no kept-alive connection, which
+        they take in seq order, as aiperf's tasks take them in send order.
+        With `aiperf_order` (`SEND_ORDER_ENV`) they take their seqs in the
+        order aiperf sent them instead (`_aiperf_place`): #752 DeepSeek-V4.1
+        Cell A v2's real client sends a 300 s burst in its credit issue order
+        (Spearman +0.73..+0.77 with it in DEPA2 c512's three records, which
+        agree with each other at +0.84..+0.89), and that order carries the
+        trace: output length -0.21 in all three.
         """
-        for rank, key in sorted(self._unstamped, key=lambda sent: self._place(sent[0])):
+        if self.aiperf_order:
+            ordered = sorted(self._unstamped, key=self._aiperf_place)
+        else:
+            ordered = sorted(self._unstamped, key=lambda sent: self._place(sent[0]))
+        for rank, key in ordered:
             if self.ingress is None:
                 arrival, seq = self.rt.stamp_send(self.http)
             else:
@@ -309,10 +487,24 @@ class TrafficLP:
             self.open[key] = None
             jitter = self.jitter(rank)
             more = () if jitter is None else ("jitter", jitter)
+            if self.conn_pool is not None and not self.conn_pool.take(
+                self._workers.get(key), self.rt.now
+            ):
+                more += ("new", True)
             if self.ingress is not None:
                 more += ("start", start)
             self._pub.send_pyobj((key, arrival, seq, *more))
         self._unstamped.clear()
+
+    def _aiperf_place(self, sent: tuple) -> tuple:
+        """Where a send goes among one instant's in aiperf's order: by the order
+        aiperf's scheduler fired the timer that issued it, the order the real
+        client's due timers fire in (the order they were armed), then those no
+        timer fired, by credit number, the order aiperf issued them in. Its
+        tasks' later awaits, which wall time orders, move nothing."""
+        key = sent[1]
+        fired = self._fired.pop(key, None)
+        return (fired is None, fired or 0, key[2])
 
     def _unsized(self) -> list[tuple]:
         """Behind an ingress, the requests sent at this instant whose body
@@ -340,6 +532,20 @@ class TrafficLP:
         u = (int.from_bytes(digest[:8], "big") + 0.5) / 2**64
         return self.jitter_median * math.exp(INTAKE_JITTER_SIGMA * _NORMAL.inv_cdf(u))
 
+    def phase_deadline(self, phase, t: float | None) -> None:
+        """`phase`'s grace deadline is `t`, the earliest told of it standing,
+        such as an accelerated warmup's handoff's below its sending wait's, or
+        it ended (None). Under a decode lead traffic promises no cancel before
+        the earliest of the running phases' deadlines, less
+        `PROMISE_MARGIN_S`, keeping its promise while none runs."""
+        if t is None:
+            self._phase_deadlines.pop(id(phase), None)
+        else:
+            told = self._phase_deadlines.get(id(phase), math.inf)
+            self._phase_deadlines[id(phase)] = min(told, t - PROMISE_MARGIN_S)
+        if self.cancel_ch is not None and self._phase_deadlines:
+            self.rt.promise(self.cancel_ch, min(self._phase_deadlines.values()))
+
     async def cancel(self) -> None:
         """aiperf cancels what is in flight: close every open request.
 
@@ -362,15 +568,20 @@ class TrafficLP:
         keys = list(self.open)
         self.open.clear()
         self.cancelled.update(keys)
+        for key in keys:  # a cancelled request's connection is closed
+            self._workers.pop(key, None)
         self.closed.update(dict.fromkeys(keys))
+        ch = self.cancel_ch or self.http
         to = (self.cancel_url,) if self.cancel_url else ()
+        if self.cancel_ch is not None:  # a decode lead's names its channel
+            to = (self.cancel_url, self.cancel_ch)
         for key in keys:
             if self.ingress is None:
-                arrival, seq = self.rt.stamp_send(self.http)
+                arrival, seq = self.rt.stamp_send(ch)
             else:
                 at = self.rt.now + self.ingress.lookahead_s
                 at = max(at, self._arrivals.pop(key))
-                arrival, seq = self.rt.stamp_send(self.http, at)
+                arrival, seq = self.rt.stamp_send(ch, at)
             self._pub.send_pyobj((key, arrival, seq, "cancel", *to))
         while not self._written.issuperset(keys):
             self._changed.clear()
@@ -419,15 +630,24 @@ class TrafficLP:
     # ---- the owner ----
 
     async def _read_reports(self) -> None:
+        # Once the socket holds a report, takes every queued one as the hold
+        # does: a report this task received itself would be taken only turns of
+        # the loop later, after those the hold read behind it meanwhile. The
+        # hold relies on each worker's order: it takes the final's channel
+        # first, and an event unreported once no request is open is then a
+        # closed request's.
         while True:
-            self._take(await self._pull.recv_pyobj())
+            await self._pull.poll()
+            self._take_queued()
 
     def _take_queued(self) -> None:
-        """Take the reports already queued without a turn of the event loop:
-        most reach the socket while the owner is blocked in a clock call."""
+        """Take the reports already queued, in the order they came, without a
+        turn of the event loop: the hold's read, as most reach the socket while
+        the owner is blocked in a clock call, and the reader's."""
+        recv = self._pull_queued.recv
         while True:
             try:
-                frame = self._pull.recv(zmq.NOBLOCK).result()
+                frame = recv(zmq.NOBLOCK)
             except zmq.Again:
                 return
             self._take(pickle.loads(frame))
@@ -441,11 +661,14 @@ class TrafficLP:
             key, nbytes = report
             self._bodies[key] = nbytes
             return
-        key, seq, arrival, final = report
+        key, seq, arrival, final, *named = report
+        ch = named[0] if named else self.stream
         # A cancelled request's seq may be dropped already, before its report.
         if key not in self.cancelled:
-            self.rt.check_arrival(self.stream, arrival, seq)
-        self._reports[seq] = (key, final)
+            self.rt.check_arrival(ch, arrival, seq)
+        self._reports[ch][seq] = (key, final)
+        if final and self.conn_pool is not None:
+            self._finals[key] = arrival
 
     async def _pass_returns(self) -> None:
         while True:
@@ -464,15 +687,9 @@ class TrafficLP:
             await self._settle()
             if not (self.open or self._waiters or self._finishing):
                 self._changed.clear()
-                self._alive = None
                 await self._changed.wait()
                 continue
-            t, deadline = math.inf, math.inf
-            for at, _, phase_deadline in self._waiters:
-                if phase_deadline:
-                    deadline = min(deadline, at)
-                else:
-                    t = min(t, at)
+            t, deadline = self._earliest(self._plain), self._earliest(self._deadlines)
             if not self.open:
                 t, deadline = min(t, deadline), math.inf
             elif t >= deadline:  # asked for once the deadline has fired
@@ -483,40 +700,58 @@ class TrafficLP:
 
     async def _settle(self) -> None:
         """Hold until every released event is reported and aiperf has caught up."""
-        waiting = []
-        for wait in self._waiters:  # resolve the waits this grant made due
-            if wait[0] <= self.rt.now:
-                wait[1].set_result(None)
-            else:
-                waiting.append(wait)
-        self._waiters = waiting
+        # Resolve the waits this grant made due, in the order they were asked.
+        due = []
+        for heap in (self._plain, self._deadlines):
+            while heap and heap[0][0] <= self.rt.now:
+                _, asked, fut = heapq.heappop(heap)
+                if self._waiters.pop(fut, None) is not None:
+                    due.append((asked, fut))
+        for _, fut in sorted(due, key=lambda wait: wait[0]):
+            fut.set_result(None)
         spins = 0
         while True:
             # A reader that raised fails the run instead of leaving the hold waiting.
             for task in self._tasks:
                 if task.done():
                     task.result()
-            self._take_queued()
+            # Read the queued reports only when a released event or a body size
+            # lacks one: this loop turns several times between two clock calls,
+            # and a read that finds nothing costs a ZMQ call and its exception.
+            # The reader task (`_read_reports`) takes the others.
+            reports, released = self._reports, self.rt.released
+            if (
+                any(not reports[ch].keys() >= released[ch] for ch in self.streams)
+                or self._unsized()
+            ):
+                self._take_queued()
             unreported, unreturned = [], []
             # A handled seq leaves the runtime's released set, so a pass scans
-            # only the open events, not every event of the run. It stops at the
-            # first event it cannot handle yet, so returns pass in stream order
-            # whatever order they reach the hold in.
-            for seq in sorted(self.rt.released[self.stream]):
-                key, final = self._reports.get(seq, (None, False))
-                if key is None and self.open:
-                    unreported.append(seq)
-                    break
-                # With no request open, an unreported event is a closed one's.
-                if final and key not in self.cancelled:
-                    if key not in self._held:
-                        unreturned.append(key)
+            # only the open events, not every event of the run. On each channel
+            # it stops at the first event it cannot handle yet, so returns pass
+            # in stream order whatever order they reach the hold in.
+            for ch in self.streams:
+                for seq in sorted(released[ch]):
+                    key, final = reports[ch].get(seq, (None, False))
+                    if key is None and self.open:
+                        # Named by its seq on `stream`, as `ch#seq` on another.
+                        unreported.append(seq if ch == self.stream else f"{ch}#{seq}")
                         break
-                    self.open.pop(key, None)
-                    self._arrivals.pop(key, None)
-                    if (ret := self._held.pop(key)) is not None:
-                        self._returns.put_nowait(ret)
-                self.rt.released[self.stream].discard(seq)
+                    # With no request open, an unreported event is a closed one's.
+                    if final and key not in self.cancelled:
+                        if key not in self._held:
+                            unreturned.append(key)
+                            break
+                        self.open.pop(key, None)
+                        self._arrivals.pop(key, None)
+                        if self.conn_pool is not None:  # finals pass in stream order
+                            self.conn_pool.release(
+                                self._workers.pop(key, None),
+                                self._finals.pop(key, self.rt.now),
+                            )
+                        if (ret := self._held.pop(key)) is not None:
+                            self._returns.put_nowait(ret)
+                    released[ch].discard(seq)
             unreturned += [key for key in self.closed if key not in self._held]
             if self.closed and not unreturned:
                 for key in self.closed:
@@ -527,7 +762,6 @@ class TrafficLP:
             unsized = self._unsized()
             if unreported or unreturned or self._passing or unsized:
                 self._changed.clear()
-                self._alive = None
                 try:
                     await asyncio.wait_for(self._changed.wait(), DIAG_S)
                 except TimeoutError:
@@ -558,7 +792,7 @@ class TrafficLP:
                             DIAG_S,
                         )
                 continue
-            ready, self._alive, ended = _look(self._alive)
+            ready, ended = self._loop_tasks.look()
             if not ready and not ended:
                 self._stamp_sends()
                 if not self._caught_up:
@@ -571,6 +805,13 @@ class TrafficLP:
             if spins == SPIN_DIAG:
                 logger.warning("traffic: tasks %s never block; still waiting", ready)
             await asyncio.sleep(0)
+
+    def _earliest(self, heap: list) -> float:
+        """The earliest wait open in `heap`, dropping those above it that are
+        not; ``+inf`` for none."""
+        while heap and heap[0][2] not in self._waiters:
+            heapq.heappop(heap)
+        return heap[0][0] if heap else math.inf
 
     def _close(self) -> None:
         self.rt.close()
@@ -585,23 +826,110 @@ class TrafficLP:
             )
 
 
-def _look(alive: set | None) -> tuple[list[str], set, bool]:
-    """One look at this loop's tasks, but the current one.
+class _ClockWait(asyncio.Future):
+    """A clock wait (`TrafficLP.wait`). However it completes, by its result, an
+    exception or a cancel (a waiting task's cancel cancels it), it hands the
+    tasks waiting on it to its loop's next look at once, before its callbacks,
+    the tasks' wakeups among them, can run."""
 
-    Returns the names of those not waiting on a pending future, those not done,
-    and whether one of ``alive``, the tasks not done at the last look, has ended
-    since. A task that ends queues its done callbacks behind the current task,
-    so they run only on the loop's next turn; with ``alive`` None, after turns
-    of the loop no look saw, whether one has ended is unknown, and it reads as
-    one.
+    def __init__(self, tasks: "_LoopTasks") -> None:
+        super().__init__(loop=tasks.loop)
+        self.tasks = tasks
+
+    def set_result(self, result) -> None:
+        super().set_result(result)
+        self.tasks.woke(self)
+
+    def set_exception(self, exception) -> None:
+        super().set_exception(exception)
+        self.tasks.woke(self)
+
+    def cancel(self, msg=None) -> bool:
+        if not super().cancel(msg):
+            return False
+        self.tasks.woke(self)
+        return True
+
+
+class _LoopTasks:
+    """The tasks of one event loop, each as its last read found it.
+
+    The loop's task factory hands each task it creates to the next look. A read
+    keeps the future a task waits on, and a task cannot run while that future
+    is pending, so a look reads again only the tasks whose futures are done
+    and those its last read found waiting on none. A clock wait says when it
+    completes (`_ClockWait`); the done ones among the other futures kept, one
+    pass in C finds (`asyncio.Future.done` over each). So the Python a look
+    runs grows with what changed since the last look, and its pass with the
+    tasks waiting on something other than the clock, not with the loop's
+    tasks: most of aiperf's parked tasks wait on the clock.
     """
-    me = asyncio.current_task()
-    tasks = {task for task in asyncio.all_tasks() if task is not me and not task.done()}
-    # ponytail: Task._fut_waiter is private; a loop-level idle hook would not be.
-    ready = [
-        task.get_name()
-        for task in tasks
-        if task._fut_waiter is None or task._fut_waiter.done()
-    ]
-    ended = alive is None or any(task.done() for task in alive)
-    return ready, tasks, ended
+
+    def __init__(self, loop) -> None:
+        self.loop = loop
+        # Each task its last read found waiting on a pending asyncio future
+        # other than one of this loop's clock waits.
+        self._waiting: dict[asyncio.Task, asyncio.Future] = {}
+        # The tasks its last read found waiting on each pending clock wait.
+        self._clocked: dict[_ClockWait, list[asyncio.Task]] = {}
+        # The tasks to read at the next look: those created since the last one,
+        # and those it found ready or waiting on a future asyncio's C pass
+        # cannot read.
+        self._unread = set(asyncio.all_tasks(loop))
+        self._previous = loop.get_task_factory()
+        self._factory = self._create
+        loop.set_task_factory(self._factory)
+
+    def _create(self, loop, coro, **kwargs) -> asyncio.Task:
+        if self._previous is None:
+            task = asyncio.Task(coro, loop=loop, **kwargs)
+        else:
+            task = self._previous(loop, coro, **kwargs)
+        self._unread.add(task)
+        return task
+
+    def look(self) -> tuple[list[str], bool]:
+        """The names of the loop's tasks, but the current one, not waiting on a
+        pending future, and whether one has ended since the last look.
+
+        A task that ends queues its done callbacks behind the current task, so
+        they run only on the loop's next turn.
+        """
+        if self.loop.get_task_factory() != self._factory:
+            raise RuntimeError(
+                "the event loop's task factory was replaced after the traffic LP "
+                "set its own: the hold no longer sees the tasks the loop creates"
+            )
+        me = asyncio.current_task()
+        waiting = self._waiting
+        woken = list(
+            itertools.compress(waiting, map(asyncio.Future.done, waiting.values()))
+        )
+        unread, self._unread = self._unread, set()
+        ready, ended = [], False
+        for task in itertools.chain(woken, unread):
+            waiting.pop(task, None)
+            if task is me:
+                continue
+            if task.done():
+                ended = True
+            # ponytail: Task._fut_waiter is private; a loop-level idle hook would not be.
+            elif (waiter := task._fut_waiter) is None or waiter.done():
+                ready.append(task.get_name())
+                self._unread.add(task)
+            elif isinstance(waiter, _ClockWait) and waiter.tasks is self:
+                self._clocked.setdefault(waiter, []).append(task)
+            elif isinstance(waiter, asyncio.Future):
+                waiting[task] = waiter
+            else:
+                self._unread.add(task)
+        return ready, ended
+
+    def woke(self, wait: _ClockWait) -> None:
+        """`wait` completed: the next look reads the tasks waiting on it."""
+        self._unread.update(self._clocked.pop(wait, ()))
+
+    def close(self) -> None:
+        """Give the loop back the task factory it had, unless another replaced ours."""
+        if self.loop.get_task_factory() == self._factory:
+            self.loop.set_task_factory(self._previous)
