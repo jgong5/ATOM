@@ -4,10 +4,11 @@
 """#4346's reading: how many of a rank's local experts EP decode rows reach,
 live against uniform routing of the same rows, by the step's group rows.
 
-    python3 spike/reach.py STEPS [STEPS ...]
+    python3 spike/reach.py STEPS[:A-B] [STEPS[:A-B] ...]
 
 Each STEPS is a cell's step record directory with reach_probe.py's dumps
-(dp<r>.jsonl, dp<r>.ids.jsonl, dp<r>.ids for every DP rank). A group decode
+(dp<r>.jsonl, dp<r>.ids.jsonl, dp<r>.ids for every DP rank); with :A-B, its
+steps A to B - 1 alone (`reach_cell.sh` logs each client run's). A group decode
 step is one every rank recorded where each rank is decode (every row decode)
 or a dummy, and one at least decodes; each recording's first step holds graph
 capture, so it is dropped. Its group rows are its decode ranks' real rows. Per
@@ -43,6 +44,8 @@ def ranks(d):
         data = np.fromfile(d / f"dp{r}.ids", dtype=np.int16)
         steps = {}
         for p in map(json.loads, list(open(d / f"dp{r}.ids.jsonl"))[1:]):
+            if p["step"] not in kind:  # a line the record had not written
+                continue
             n = p["layers"] * p["real"] * K
             ids = data[p["off"] // 2 : p["off"] // 2 + n].reshape(p["layers"], p["real"], K)
             steps[p["step"]] = (*kind[p["step"]], ids)
@@ -77,9 +80,13 @@ def uniform(rows, draws, rng, chunk=4096):
 def main(dirs):
     live = defaultdict(lambda: [[] for _ in range(4)])  # rows -> received, reached, busiest, hash
     kinds = defaultdict(int)
-    for d in map(Path, dirs):
-        per = ranks(d)
+    for arg in dirs:
+        d, _, window = arg.partition(":")
+        lo, hi = map(int, window.split("-")) if window else (0, 1 << 62)
+        per = ranks(Path(d))
         for s in sorted(set.intersection(*(set(p) for p in per))):
+            if not lo <= s < hi:
+                continue
             got = [p[s] for p in per]
             kinds[tuple(sorted({g[0] for g in got}))] += 1
             if any(g[0] == "other" for g in got) or all(g[0] == "dummy" for g in got):
