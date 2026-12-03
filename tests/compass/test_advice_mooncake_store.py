@@ -124,11 +124,14 @@ def test_the_run_file_holds_the_entry_and_lp_mooncake_store_launches_on_it(
     entry = tmp_path / "store.json"
     entry.write_text(json.dumps(ENTRY))
     expansion = expand(tmp_path, a_space(str(entry)) | {"model": str(tmp_path)})
-    command, env = served(expansion, "on-c4", tmp_path / "at")
+    command, _ = served(expansion, "on-c4", tmp_path / "at")
     named = command.index("--mooncake-store")
-    prefill = command[command.index("--prefill") + 2 : command.index("--decode")]
-    # --decode --on PREFIX -- <ATOM args>
-    decode = command[command.index("--decode") + 4 : command.index("--router")]
+    # --prefill --env NAME=VALUE ... -- <ATOM args> --decode -- <ATOM args>
+    at, cut = command.index("--prefill"), command.index("--decode")
+    own = command.index("--", at)
+    env = dict(w.split("=", 1) for w in command[at + 2 : own : 2])
+    prefill = command[own + 1 : cut]
+    decode = command[cut + 2 : command.index("--router")]
     stub = tmp_path / "stub.json"
     stub.write_text(json.dumps(dataclasses.asdict(Coefficients())))
     store = tmp_path / "store"
