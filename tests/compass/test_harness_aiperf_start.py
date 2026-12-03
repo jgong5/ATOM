@@ -517,3 +517,113 @@ def test_a_bare_name_loads_a_parameter_set_shipped_with_the_package(monkeypatch)
     assert all(0.001 < p.cost[k, True][2] < 0.002 for k in ("root", "fa", "other"))
     assert 0 < p.gap_s < 1e-4 and 0 < p.post_s_per_mb < 0.01
 
+
+# ---- one trigger's sends in rank order (i3xCA-IR) ----
+
+
+def _rank(conv):
+    return (0, "profiling", conv, 0, "")
+
+
+def test_one_trigger_s_sends_leave_in_rank_order_and_triggers_in_their_seeded_place(
+    tmp_path,
+):
+    """At 10 s, credits 0 and 1 from one return (trigger rank "z"), 2 from
+    another ("a") and 3 with no trigger (its own, rank "c3"); unseeded, the
+    triggers go in their ranks' order (a, c3, z) and one trigger's sends in
+    theirs, whatever order aiperf sent them in: 2, 3, then 1 ("c1") and 0."""
+    model = StartModel(_params(tmp_path, gap_s=0.0), Sizes({}))
+    sends = [
+        (0, ("T", _rank("z")), _sent("s0", workers=1)),
+        (1, ("T", _rank("z")), _sent("s1", workers=1)),
+        (2, ("T", _rank("a")), _sent("s2", workers=1)),
+        (3, None, _sent("s3", workers=1)),
+    ]
+
+    async def main():
+        prefix = str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}")
+        traffic = TrafficLP(Runtime(), prefix, start_model=model)
+        stamps, reports = addresses(prefix)
+        sub = zmq.asyncio.Context.instance().socket(zmq.SUB)
+        sub.connect(stamps)
+        sub.subscribe(b"")
+        await traffic.subscribed(1)
+        push = zmq.Context.instance().socket(zmq.PUSH)
+        push.connect(reports)
+        ranks = {0: _rank("c2"), 1: _rank("c1"), 2: _rank("c0"), 3: _rank("c3")}
+        try:
+            for num, origin, s in sends:
+                token = ORIGIN.set(origin)
+                try:
+                    traffic.send(_key(num), ranks[num], s)
+                finally:
+                    ORIGIN.reset(token)
+            for num, *_ in sends:
+                push.send_pyobj((_key(num), 0))
+            return sorted([await sub.recv_pyobj() for _ in sends], key=lambda x: x[2])
+        finally:
+            traffic.done.cancel()
+            push.close(linger=0)
+            sub.close(linger=0)
+
+    published = asyncio.run(main())
+    assert [k for k, *_ in published] == [_key(n) for n in (2, 3, 1, 0)]
+
+
+def test_a_return_s_callback_runs_as_its_credit_s_trigger_under_the_model(tmp_path):
+    """The hold wraps aiperf's return callback: under the start model, with
+    the router's rank, the callback (and the tasks it makes) see the returned
+    credit's rank as their trigger; without the model, none."""
+    seen = []
+
+    async def callback(worker_id, message):
+        seen.append(ORIGIN.get())
+
+        async def child():
+            seen.append(ORIGIN.get())
+
+        await asyncio.ensure_future(child())
+
+    def rank(credit):
+        return _rank(credit.conversation_id)
+
+    async def one(model):
+        traffic = TrafficLP(Runtime(), str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}"), start_model=model)
+        try:
+            held = traffic.hold(callback, rank)
+            credit = SimpleNamespace(
+                phase=CreditPhase.PROFILING, phase_index=0, id=7, conversation_id="r"
+            )
+            await held("w", SimpleNamespace(credit=credit, error="x"))
+            for _ in range(200):  # the hold's own task passes the return
+                await asyncio.sleep(0)
+        finally:
+            traffic.done.cancel()
+
+    asyncio.run(one(StartModel(_params(tmp_path), Sizes({}))))
+    asyncio.run(one(None))
+    assert seen == [("T", _rank("r")), ("T", _rank("r")), None, None]
+
+
+def test_a_phase_start_s_dispatch_is_one_trigger_only_under_the_variable(
+    monkeypatch,
+):
+    from aiperf.timing.strategies.agentic_replay import AgenticReplayStrategy
+    from compass_harness.aiperf_start import phase_start
+    from compass_harness.strategy import CompassAgenticReplay
+
+    seen = []
+
+    async def upstream(self):
+        seen.append(ORIGIN.get())
+
+    monkeypatch.setattr(AgenticReplayStrategy, "execute_phase", upstream)
+    s = CompassAgenticReplay.__new__(CompassAgenticReplay)
+    s.config = SimpleNamespace(phase=CreditPhase.PROFILING)
+    monkeypatch.setenv(ENV, "dsv41_cal1")
+    asyncio.run(s.execute_phase())
+    monkeypatch.delenv(ENV)
+    asyncio.run(s.execute_phase())
+    assert seen == [("T", phase_start(CreditPhase.PROFILING)), None]
+    assert phase_start(CreditPhase.PROFILING) < _rank("a")  # rank-shaped, comparable
+

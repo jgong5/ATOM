@@ -36,11 +36,19 @@ reports, the conversation's serialized size in aiperf's memory-map index. The
 parameters come from a JSON fitted on CAL records' aiperf exports (credit
 issue, request start, worker, bytes sent) only.
 
-What real aiperf leaves to the wall clock stays to the seed: the sends no timer
-of the harness scheduler fired (those a return triggered, a phase start's) keep
-the traffic LP's seeded order among themselves, after the timer-fired ones.
+What real aiperf leaves to the wall clock stays to the seed, what it does not
+is deterministic. The sends no timer fired carry their trigger (`triggered`): a
+phase start's dispatch (`phase_start`), or the return whose callback fanned them
+out (its credit's rank). Real aiperf issues one trigger's sends in its own code
+order, which is the rank order (CAL b48 / pb64 / b40 at t = 0: the conversation
+order; pbadd: every root / ``::sa:agent_NNN`` cluster), while independent
+triggers landing on one instant meet in the order the wall clock gives. So
+one instant's sends leave: those timers fired, in their order; then trigger by
+trigger in the traffic LP's seeded order of the triggers, each trigger's in
+rank order; a send with no trigger is a trigger of its own, as before.
 """
 
+import contextlib
 import contextvars
 import json
 import math
@@ -66,6 +74,26 @@ ORIGIN: contextvars.ContextVar = contextvars.ContextVar(
 
 def enabled() -> bool:
     return bool(os.environ.get(ENV))
+
+
+#: The tag `triggered` puts on ORIGIN: ``(TRIGGER, the trigger's rank)``.
+TRIGGER = "T"
+
+
+@contextlib.contextmanager
+def triggered(rank: tuple):
+    """While inside, the sends this task makes, and the tasks it makes, carry
+    the trigger whose rank (shaped as `router.send_rank`'s) is `rank`."""
+    token = ORIGIN.set((TRIGGER, rank))
+    try:
+        yield
+    finally:
+        ORIGIN.reset(token)
+
+
+def phase_start(phase) -> tuple:
+    """A phase start's trigger rank, shaped as a send's rank."""
+    return (-2, str(phase), "", -1, "")
 
 
 def params_path(value: str) -> Path:

@@ -91,7 +91,7 @@ class CompassCreditRouter(StickyCreditRouter):
             model.router.evict_unclaimed(parent_correlation_id)
 
     def set_return_callback(self, callback) -> None:
-        super().set_return_callback(self.traffic.hold(callback))
+        super().set_return_callback(self.traffic.hold(callback, send_rank))
 
     async def wait_for_workers(self, timeout: float) -> None:
         await super().wait_for_workers(timeout)

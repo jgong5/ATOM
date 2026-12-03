@@ -61,7 +61,9 @@ With ``aiperf_start.ENV`` set (``COMPASS_HARNESS_AIPERF_START=<params.json>``,
 size, as behind an ingress, and prices aiperf's own start order
 (`compass_harness.aiperf_start`): one instant's sends leave in aiperf's issue
 order, those its timers fired first, in their order (`aiperf_start.ORIGIN`),
-then the rest in the seeded order above; each a credit after the one before;
+then trigger by trigger (a phase start's dispatch, the return whose callback
+sent them, `aiperf_start.triggered`) in the seeded order above, each trigger's
+sends in their ranks' order; each a credit after the one before;
 each to a worker its sticky router would name; each worker serves its credits
 in turn before their sends start. A send arrives that long after its start
 plus the channel's lookahead, where its record, and TTFT, start; the seqs
@@ -399,9 +401,14 @@ class TrafficLP:
     def _issue_order(self, sent: tuple):
         """Where a send ``(rank, key)`` leaves among those at its instant under
         the start model: one a timer fired by that timer's order, then the
-        others in `_place`'s."""
-        origin = self._origins[sent[1]][0]
-        return (0, origin) if origin is not None else (1, self._place(sent[0]))
+        others by their trigger's place (`_place`; a send with none is its own
+        trigger), one trigger's by their ranks."""
+        origin, rank = self._origins[sent[1]][0], sent[0]
+        if origin is None:
+            return (1, self._place(rank), rank)
+        if origin[0] == aiperf_start.TRIGGER:
+            return (1, self._place(origin[1]), rank)
+        return (0, origin, rank)
 
     def _issue(self) -> float | None:
         """When the next credit leaves the client: None with no credit
@@ -489,16 +496,22 @@ class TrafficLP:
                     DIAG_S,
                 )
 
-    def hold(self, callback):
-        """aiperf's return callback, behind the hold."""
+    def hold(self, callback, rank=None):
+        """aiperf's return callback, behind the hold. Under the start model
+        with `rank` (`router.send_rank`), the callback runs as its credit's
+        trigger (`aiperf_start.triggered`)."""
 
         async def held(worker_id, message) -> None:
             credit = message.credit
             key = credit_key(credit.phase, credit.phase_index, credit.id)
+            if self.start_model is not None and rank is not None:
+                call = self._as_trigger(callback, rank(credit))
+            else:
+                call = callback
             if message.error is not None:
                 # Passed now, as upstream. A released final event counts as its
                 # return; with none, the key stays open and the finish names it.
-                self._returns.put_nowait(lambda: callback(worker_id, message))
+                self._returns.put_nowait(lambda: call(worker_id, message))
                 self._held[key] = None
                 if (
                     self.ingress is not None or self.start_model is not None
@@ -508,10 +521,18 @@ class TrafficLP:
                 if self.start_model is not None:
                     self.start_model.returned(key)
             else:
-                self._held[key] = lambda: callback(worker_id, message)
+                self._held[key] = lambda: call(worker_id, message)
             self._changed.set()
 
         return held
+
+    @staticmethod
+    def _as_trigger(callback, trigger: tuple):
+        async def run(worker_id, message) -> None:
+            with aiperf_start.triggered(trigger):
+                await callback(worker_id, message)
+
+        return run
 
     async def subscribed(self, workers: int) -> None:
         """Wait until `workers` stamp subscriptions have reached the publisher."""

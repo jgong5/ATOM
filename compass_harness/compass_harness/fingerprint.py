@@ -107,6 +107,8 @@ PINNED = {
     "aiperf.dataset.dataset_manager:DatasetManager._run_mmap_paths": "ac4d3b5a8926ad45851193b02073dfee7a24c1aafc16e3a3048c401fea7cdb4e",
     "aiperf.workers.worker:Worker._process_credit_with_session": "0ce2167946cfbafbb015690a6a443ef273bc7c8679d79404e7cea133970afed7",
     "aiperf.workers.worker:Worker._handle_terminal_disposition": "4a208ec5ac8d9729833b7d68b562ea1230191d9f3da1933a3b1c563b06ddf754",
+    # i3xCA-IR: the phase start's dispatch CompassAgenticReplay.execute_phase wraps as one trigger.
+    "aiperf.timing.strategies.agentic_replay:AgenticReplayStrategy.execute_phase": "94804858fdfcc6dbf364ebe43871d182eeb5be5057ebd2ec25ffddf02c598ddc",
 }
 
 #: Call sites the router relies on being the only ones: every credit leaves
