@@ -41,13 +41,16 @@ def _note(layer, topk_ids):
 
 
 def _moe(m):
-    run = m.FusedMoE._run_experts
+    # The module's FusedMoE is a lazy wrapper (`FusedMoEDecoratorForPluginMode`)
+    # whose instances are of the class it wraps: patch the class defining it.
+    cls = next(c for c in m.FusedMoE.__mro__ if "_run_experts" in vars(c))
+    run = cls._run_experts
 
     def run_(self, hidden_states, topk_weights, topk_ids, *args, **kwargs):
         _note(self, topk_ids)
         return run(self, hidden_states, topk_weights, topk_ids, *args, **kwargs)
 
-    m.FusedMoE._run_experts = run_
+    cls._run_experts = run_
     print("[reach_probe] patched FusedMoE._run_experts", file=sys.stderr, flush=True)
 
 
