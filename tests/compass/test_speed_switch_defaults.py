@@ -48,7 +48,7 @@ def test_wide_local_grants_follow_local_grants_unless_the_command_says(
 
 
 @pytest.mark.parametrize(
-    "flags, one_host, by_ref",
+    "flags, one_host, by_reference",
     [
         ((), True, True),
         ((), False, False),
@@ -58,7 +58,7 @@ def test_wide_local_grants_follow_local_grants_unless_the_command_says(
     ids=["one-host", "elsewhere", "turned-off", "asked-for"],
 )
 def test_a_prefill_decode_run_hands_ids_by_reference_where_its_hosts_allow(
-    tmp_path, flags, one_host, by_ref
+    tmp_path, flags, one_host, by_reference
 ):
     """On where every instance starts on the authority's host, whose tmpfs
     holds the run's ids directory, unless the command says otherwise; a
@@ -69,7 +69,7 @@ def test_a_prefill_decode_run_hands_ids_by_reference_where_its_hosts_allow(
         args, model(tmp_path), model(tmp_path), "intra_node", one_host=one_host
     )
 
-    assert run[compass_run.IDS_BY_REF] is by_ref
+    assert run[compass_run.IDS_BY_REF] is by_reference
     assert runfile.build(args, model(tmp_path))[compass_run.IDS_BY_REF] is (
         "--ids-by-ref" in flags
     )
