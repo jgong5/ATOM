@@ -4109,7 +4109,9 @@ def _reach(runner, moe) -> Reach | None:
         return None
     from atom.compass.run import _file_digest
 
-    ep = {m.ep_size for m in runner.model.modules() if getattr(m, "use_ep", False)}
+    ep = sorted(
+        {m.ep_size for m in runner.model.modules() if getattr(m, "use_ep", False)}
+    )
     if ep:
         if len(moe) > 1:
             raise ValueError(
@@ -4122,7 +4124,7 @@ def _reach(runner, moe) -> Reach | None:
             model=_file_digest(runner.config.model, "config.json"),
             experts=experts,
             top_k=top_k,
-            ep=ep.pop() if len(ep) == 1 else sorted(ep),
+            ep=ep[0] if len(ep) == 1 else ep,
             drafts=spec.num_speculative_tokens if spec else 0,
         )
     return reach
