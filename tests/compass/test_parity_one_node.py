@@ -74,6 +74,12 @@ exec "$REAL_PYTHON" "$@"
 """
 
 
+@pytest.fixture(autouse=True)
+def _unmasked(monkeypatch):
+    # The planted rocm-smi's GPUs, whatever ROCm mask the session runs under.
+    monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising=False)
+
+
 def _parity(tmp_path, showhw=SHOWHW, **env):
     bindir = tmp_path / "bin"
     bindir.mkdir()
