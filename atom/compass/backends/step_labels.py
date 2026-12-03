@@ -255,6 +255,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from atom.compass.backends.json_file import read_json, read_jsonl
+from atom.compass.backends.launch_features import with_short
 from atom.compass.backends.shape import BatchView, PrefillDuty, RequestShape
 
 #: The recent bounds whose tightest places a step on the host clock, of either
@@ -319,6 +320,24 @@ STALLED = "stalled"
 #: path, ``first_s``, what a rank's first launch of a `first_launch_key` costs,
 #: and ``key``, `FIRST_LAUNCH_KEY`, which a run refuses any other of.
 STALLS = "stalls"
+#: The variable that, set to ``1``, has a host fit state `DECODE_QUEUED`
+#: (`decode_queued`) in its entry, which a run then charges; unset or ``0``,
+#: no entry states it and a run is as before.
+DECODE_QUEUED_ENV = "COMPASS_DECODE_QUEUED"
+#: A host entry's decode device gap under `DECODE_QUEUED_ENV`: by capture rung
+#: (a string), the median `d_gap_ns`, in seconds, of the records' MTP decode
+#: lines that follow a decode on their rank. A run's MTP decode queues it ahead
+#: of its launch as its `compass_queued_s` (`runner.overrides`), as the
+#: measured recurrence (`parity.recurrence.check`) charges each decode its own
+#: `d_gap_ns`. Without it a priced decode starts at the previous forward's
+#: device end: on wuhuikx/LLM-Booster#752's GLM-5.3-Flash step B record a
+#: rung-1 decode's period is its `d_busy_ns` plus a 0.13 ms gap (0.13-0.14 ms
+#: at rungs 1-8, 0.31 ms at 64, the same on its c1 and c8 targets), and the
+#: priced recurrence charged the record's decodes 0.82% under their periods at
+#: the median.
+DECODE_QUEUED = "decode_queued"
+#: The fewest decode lines a rung needs for `decode_queued` to state it.
+DECODE_QUEUED_MIN = 20
 #: The shape `first_launch_key` reads: a forward's prefill tokens, up to the
 #: next power of 2.
 FIRST_LAUNCH_KEY = "pow2_prefill_tokens"
@@ -383,6 +402,42 @@ def launch_stall_on() -> bool:
     if value not in ("0", "1"):
         raise ValueError(f"{STALL_ENV}={value!r} is not 0 or 1")
     return value == "1"
+
+
+def decode_queued_on() -> bool:
+    """Whether `DECODE_QUEUED_ENV` is on: ``1`` on, ``0`` or unset off, any
+    other refused."""
+    value = os.environ.get(DECODE_QUEUED_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{DECODE_QUEUED_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def decode_queued(runs: Iterable[Iterable[list[dict]]]) -> dict[str, float]:
+    """`DECODE_QUEUED` of `runs`, each a run's DP ranks' `lines`: per capture
+    rung, the median `d_gap_ns` in seconds over the MTP decode lines (every row
+    a decode, a `d_target_ns`, not a dummy) whose previous line on their rank is
+    such a decode too; a rung with fewer than `DECODE_QUEUED_MIN` is left out."""
+    gaps = defaultdict(list)
+    for ranks in runs:
+        for lines in ranks:
+            prev = False
+            for s in lines:
+                rows = s.get("rows") or []
+                decode = (
+                    bool(rows)
+                    and all(d for *_, d in rows)
+                    and not s.get("is_dummy_run")
+                    and "d_target_ns" in s
+                )
+                if decode and prev and "d_gap_ns" in s and s.get("rung") is not None:
+                    gaps[s["rung"]].append(s["d_gap_ns"] * 1e-9)
+                prev = decode
+    return {
+        str(r): statistics.median(v)
+        for r, v in sorted(gaps.items())
+        if len(v) >= DECODE_QUEUED_MIN
+    }
 
 
 def prefill_waits() -> bool:
@@ -821,7 +876,8 @@ class Sample:
     sample: the same set on each of the rank's samples.
     `admitted` is `(requests, uncached, cached)` of the requests it admits
     (`admissions`). `launch` is its line's, what its launch ran per launch
-    feature (`launch_features`), empty on a line that states none.
+    feature (`launch_features`), empty on a line that states none; under
+    `launch_features.SHORT_ENV` with its view's `launch_features.SHORT` added.
     `blocked` is the seconds its `W_launch` left out per blocking HIP call
     that blocked, from its line's `blocked_ns`; None on a line without it.
     `passes_s` holds the seconds of each pass an EAGLE3 drafter's `propose`
@@ -1494,9 +1550,10 @@ def _dummy_hosts(
 ) -> tuple:
     """`Sample.dummy_host` of a rank's `lines`: each dummy forward at a step
     its group prefills, its line holding a prefill row, with its view, the
-    group's fields from `peaks` and `tails` (`group_peaks`, `group_tails`), its
-    `DUMMY_SEGMENTS` in seconds, `W_pre` less its `peer_cut` (`dp_peer_cuts`)
-    where one is given, and its line's launch features; none at a step of
+    group's fields from `peaks` and `tails` (`group_peaks`, `group_tails`) and
+    its line's `group_needs_eager`, its `DUMMY_SEGMENTS` in seconds, `W_pre`
+    less its `peer_cut` (`dp_peer_cuts`) where one is given, and its line's
+    launch features; none at a step of
     `dropped`, whose host segments overlap a compile (`jit_hosts`). Given
     `busy` (`group_busy`, by line index) and `starts` (`label_run`'s), its
     `DUMMY_LOOP_SEGMENTS` too: ``E`` from the start before its line where
@@ -1518,6 +1575,7 @@ def _dummy_hosts(
                 moe_tokens=s.get("moe_tokens"),
                 dp_rank=s["dp_rank"],
                 group_max_tokens=peaks.get(s["step"]),
+                group_needs_eager=s.get("group_needs_eager", False),
                 group_tail=s["step"] in tails,
             )
         )
@@ -1528,7 +1586,7 @@ def _dummy_hosts(
         if busy is not None and 0 < i < len(busy) and busy[i]:
             host["E"] = s["t_enter_ns"] - starts[i - 1]
         host = {k: host[k] * 1e-9 for k in keep if k in host}
-        out.append((s["step"], view, host, s.get("launch", {})))
+        out.append((s["step"], view, host, with_short(s.get("launch", {}), view)))
     return tuple(out)
 
 
@@ -1738,7 +1796,7 @@ def _label(
                 dummies,
                 None if cut or draft_kv is None else draft_kv * 1e-9,
                 admits[i],
-                s.get("launch", {}),
+                with_short(s.get("launch", {}), view),
                 None if blocked is None else {k: v * 1e-9 for k, v in blocked.items()},
                 {} if cut else s.get("floor", {}),
                 passes,

@@ -25,6 +25,9 @@ of the object, so the seconds reach decode as prefill wrote them.
 
 A client's cancel of a request is itself a stamped request to the same URL,
 whose body names the cancelled request's seq: ``{"compass_cancel": <seq>}``.
+Under a decode lead its stamp names the channel it takes to the router LP,
+``compass=a:<arrival>;s:<seq>;c:traffic->router:cancel``, which the router
+holds it on (`atom/mesh/src/compass_router.rs`).
 A router hands a cancel on along the request's path; on a relay it carries
 its own stamp in the body, after the seq:
 ``{"compass_cancel": <seq>, "kv_transfer_params": {"compass": "a:<arrival>;s:<seq>"}}``.
@@ -44,7 +47,7 @@ _NUM = r"(inf|\d[\d.e+-]*)"
 #: its relay serves it on decode's API server loop.
 RELAY_SERVICE = "compass_relay_s"
 _ENTRY = re.compile(rf"a:{_NUM};s:(\d+)")
-_TRACE_ENTRY = re.compile(rf"a:{_NUM};s:(\d+)(?:;j:{_NUM})?(;n:1)?")
+_TRACE_ENTRY = re.compile(rf"a:{_NUM};s:(\d+)(?:;j:{_NUM})?(?:;c:([^;,\s]+))?(;n:1)?")
 _COMMENT = re.compile(rf": compass a={_NUM} s=(\d+)(?: c=(\S+))?")
 _MAX_ENTRIES = 32
 #: Added to every simulated ns stamp a client records. Simulated time starts at
@@ -102,7 +105,7 @@ def tracestate_new_conn(header: str | None) -> bool:
     if entry is None:
         return False
     _parse(_TRACE_ENTRY, entry, "tracestate entry")
-    return _TRACE_ENTRY.fullmatch(entry)[4] is not None
+    return _TRACE_ENTRY.fullmatch(entry)[5] is not None
 
 
 def tracestate_with(
@@ -111,10 +114,13 @@ def tracestate_with(
     seq: int,
     jitter: float | None = None,
     new_conn: bool = False,
+    channel: str | None = None,
 ) -> str:
     """`header` with the ``compass`` entry for ``(arrival, seq)`` first, and
-    `jitter`, the request's intake jitter in bytes, in it when given, and
-    ``;n:1`` when the request comes on a new connection (`new_conn`).
+    `jitter`, the request's intake jitter in bytes, in it when given,
+    `channel`, the channel it was stamped on where that is not its path's
+    own, a decode lead's cancel's, and ``;n:1`` last when the request comes
+    on a new connection (`new_conn`).
 
     The other entries keep their order; empty ones are dropped, and so are
     entries from the end past W3C Trace Context's limit of 32.
@@ -126,6 +132,10 @@ def tracestate_with(
     entry = f"compass=a:{arrival!r};s:{seq}"
     if jitter is not None:
         entry += f";j:{float(jitter)!r}"
+    if channel is not None:
+        if re.search(r"[;,=\s]", channel):
+            raise ValueError(f"channel {channel!r} cannot ride a tracestate entry")
+        entry += f";c:{channel}"
     if new_conn:
         entry += ";n:1"
     others = [e.strip() for e in (header or "").split(",") if e.strip()]

@@ -26,7 +26,8 @@
 //! process. Without the endpoint nothing here runs.
 //!
 //! A stamped cancel is answered 204 and goes on to where its request is
-//! ([`ingress`]). A request is handled apart from its client's connection, so
+//! ([`ingress`]). It is held on `traffic->router:http`, or under a decode lead
+//! on the channel its stamp names after its seq, `c:traffic->router:cancel`. A request is handled apart from its client's connection, so
 //! a hang-up drops only the response; a prefill response read after its
 //! request's cancel sends nothing on. The cancel drops the loads its request
 //! still holds, as a hang-up drops them in a router outside a run. A request
@@ -403,6 +404,13 @@ fn cancel_seq(body: &[u8]) -> Option<u64> {
     seq.parse().ok()
 }
 
+/// The channel a stamp names after its seq, `a:<arrival>;s:<seq>;c:<channel>`:
+/// a decode lead's cancel's, which traffic sends on a channel of its own;
+/// None where it names none.
+fn stamp_channel(text: &str) -> Option<&str> {
+    text.split(';').find_map(|part| part.strip_prefix("c:"))
+}
+
 /// The (arrival, seq) of a stamp written `a:<arrival>;s:<seq>` or
 /// `a=<arrival> s=<seq>`. A request a send-order seed jitters carries its
 /// intake jitter after the seq, `a:<arrival>;s:<seq>;j:<bytes>`
@@ -422,7 +430,8 @@ fn stamp(text: &str) -> (f64, u64) {
 
 /// Ingress layer: a stamped request waits until it is released, and is
 /// handled once the router has placed it (`placed`); a cancel,
-/// `{"compass_cancel": <its request's seq>}`, at once (`Lp::cancel`). It runs
+/// `{"compass_cancel": <its request's seq>}`, at once (`Lp::cancel`), held on
+/// the channel its stamp names (`stamp_channel`), else on `http`. It runs
 /// as a task of its own, which the client hanging up does not end.
 pub async fn ingress(request: Request, next: Next) -> Response {
     let header = request.headers().get("tracestate");
@@ -432,15 +441,22 @@ pub async fn ingress(request: Request, next: Next) -> Response {
     let Some((lp, seq)) = LP.get().zip(entry.map(|e| stamp(e).1)) else {
         return next.run(request).await;
     };
+    let channel = entry
+        .and_then(stamp_channel)
+        .unwrap_or("traffic->router:http")
+        .to_owned();
     let (parts, body) = request.into_parts();
     // A body cut off by a hang-up is read as empty, so it is never placed.
     let body = axum::body::to_bytes(body, usize::MAX)
         .await
         .unwrap_or_default();
     let handled = tokio::spawn(async move {
-        let turn = lp.hold("traffic->router:http", seq).await;
+        let turn = lp.hold(&channel, seq).await;
         if let Some(cancelled) = cancel_seq(&body) {
             return lp.cancel(turn, cancelled, parts.uri.path());
+        }
+        if channel != "traffic->router:http" {
+            fail(format!("{channel} seq {seq} carries no cancel"));
         }
         let handling = Handling {
             seq,
@@ -790,6 +806,16 @@ mod tests {
                 r#"["NER","+inf",1.5,0],["NER","+inf",2.0,0]],"t":"+inf","t_daemon":11.5}"#,
             )
         );
+    }
+
+    #[test]
+    fn a_cancel_s_stamp_names_its_channel_after_its_seq() {
+        use super::stamp_channel;
+        let named = "a:0.5;s:3;c:traffic->router:cancel";
+        assert_eq!(stamp(named), (0.5, 3));
+        assert_eq!(stamp_channel(named), Some("traffic->router:cancel"));
+        assert_eq!(stamp_channel("a:0.5;s:3;j:12.5"), None);
+        assert_eq!(stamp_channel("a:0.5;s:3"), None);
     }
 
     #[test]
