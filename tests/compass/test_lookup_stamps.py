@@ -11,6 +11,7 @@ import pytest
 from atom.compass.kv import mooncake_store as ms
 from atom.kv_transfer.offload.chunked_scheduler import ChunkedOffloadSchedulerBase
 from atom.model_engine.early_load import EarlyLoadState
+from atom.model_engine.scheduler import Scheduler
 
 LOG = "atom.compass.kv.mooncake_store"
 
@@ -23,6 +24,9 @@ def stamps(caplog):
 def shell(monkeypatch):
     """A fake shell on the owner thread at clock 2.5, the module's wrappers restored after the test."""
     monkeypatch.setattr(ms, "_STAMP_SHELL", None)
+    monkeypatch.setattr(ms, "_STAMP_SCHED", None)
+    seen = []
+    monkeypatch.setattr(Scheduler, "_early_load_tier_prefixes", lambda self: (seen.append(ms._STAMP_SCHED), 3)[1])
     for name in ("skip", "note_submitted", "note_prefill"):
         monkeypatch.setattr(EarlyLoadState, name, getattr(EarlyLoadState, name))
     answers = iter([True, True, False, False])
@@ -94,3 +98,40 @@ def test_off_thread_has_no_clock(shell, caplog):
     with caplog.at_level(logging.INFO, logger=LOG):
         ms._stamp("send", rid=3)
     assert stamps(caplog)[0]["t"] is None
+
+
+class Seq:
+    def __init__(self, sid, n):
+        self.id, self.n, self.block_table = sid, n, [0] * (n // 16)
+
+    def __len__(self):
+        return self.n
+
+
+def test_gate_inputs_on_skip_and_submit(shell, caplog, monkeypatch):
+    ms._install_stamps(shell)
+    seq = Seq(5, 320)
+    bm = SimpleNamespace(kv=SimpleNamespace(num_used=70, num_usable_blocks=100), num_pool_blocks=lambda n: n // 16)
+    monkeypatch.setattr(ms, "_STAMP_SCHED", SimpleNamespace(block_manager=bm, waiting=[Seq(4, 32), seq]))
+    st = EarlyLoadState()
+    with caplog.at_level(logging.INFO, logger=LOG):
+        st.skip(5, "watermark")
+        st.note_submitted(seq)
+    a, b = stamps(caplog)
+    assert (a["used"], a["total"], a["need"], a["held"]) == (70, 100, 20, 0)
+    assert (b["used"], b["total"], b["need"], b["held"]) == (70, 100, 20, 0)  # stamped before the original adds the entry
+    assert st.held_blocks() == 20 and st.submitted == 1
+
+
+def test_no_gate_inputs_outside_the_sweep(shell, caplog):
+    ms._install_stamps(shell)
+    with caplog.at_level(logging.INFO, logger=LOG):
+        EarlyLoadState().skip(6, "watermark")
+    assert "used" not in stamps(caplog)[0]
+
+
+def test_sweep_wrapper_notes_the_scheduler(shell):
+    ms._install_stamps(shell)
+    sched = SimpleNamespace(name="s")
+    assert Scheduler._early_load_tier_prefixes(sched) == 3  # the original's return
+    assert ms._STAMP_SCHED is None

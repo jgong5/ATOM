@@ -151,11 +151,30 @@ logger = logging.getLogger(__name__)
 #: kind), ``reply`` (its reply taken: rid, sid, kind, ``asked`` = the reply's start at the master less a hop, ``start``, ``released`` =
 #: the reply's arrival on this engine, keys, present), ``pass`` / ``clear`` (an admission pass that `lookup_pending` defers on the
 #: request's in-flight lookup, and the first pass after deferrals that does not), ``seen`` (the first ``poll`` / ``answered`` that finds
-#: the answer), ``early`` (an early-load candidate's gate outcome when it changes: a skip reason, its submission; its prefill). Loads' lanes are already logged
+#: the answer), ``early`` (an early-load candidate's gate outcome when it changes: a skip reason, its submission, each with the KV gate's inputs used / total /
+#: need / held as ATOM's gate reads them; its prefill). Loads' lanes are already logged
 #: ('... of ..., N chunks: queued at A, from B to C', `lmcache_offload.Lanes`); hand-off steps and first forwards are in the step
 #: tables. Logging only: no clock call, no state the run reads; unset, nothing is installed.
 LOOKUP_STAMPS = "COMPASS_LOOKUP_STAMPS"
 _STAMP_SHELL = None  # the shell that stamps (one Store scheduler half a process), None unset
+_STAMP_SCHED = None  # the ATOM scheduler inside its `_early_load_tier_prefixes` call, None outside (LOOKUP_STAMPS)
+
+
+def _gate_inputs(state, seq=None, seq_id=None) -> dict:
+    """`LOOKUP_STAMPS`: the early-load KV gate's inputs as ATOM reads them (`_early_load_tier_prefixes`): used / total pool blocks, the
+    request's need, early-held blocks. Reads only; {} outside the gate's call."""
+    sched = _STAMP_SCHED
+    bm = getattr(sched, "block_manager", None)
+    if bm is None:
+        return {}
+    if seq is None and seq_id is not None:
+        seq = next((w for w in sched.waiting if w.id == seq_id), None)
+    return {
+        "used": int(bm.kv.num_used),
+        "total": int(bm.kv.num_usable_blocks),
+        "need": int(bm.num_pool_blocks(len(seq))) if seq is not None else None,
+        "held": int(state.held_blocks()),
+    }
 
 
 def lookup_stamps_on() -> bool:
@@ -226,12 +245,12 @@ def _install_stamps(shell) -> None:
 
     def early_skip(self, seq_id, reason):
         if gate(str(seq_id), reason):
-            _stamp("early", sid=str(seq_id), what="skip", reason=reason, tick=self.tick)
+            _stamp("early", sid=str(seq_id), what="skip", reason=reason, tick=self.tick, **_gate_inputs(self, seq_id=seq_id))
         return skip(self, seq_id, reason)
 
     def early_submitted(self, seq):
         gate(str(seq.id), "submitted")
-        _stamp("early", sid=str(seq.id), what="submitted", tick=self.tick)
+        _stamp("early", sid=str(seq.id), what="submitted", tick=self.tick, **_gate_inputs(self, seq=seq))
         return submitted(self, seq)
 
     def early_prefill(self, seq_id):
@@ -240,6 +259,19 @@ def _install_stamps(shell) -> None:
         return prefill(self, seq_id)
 
     EarlyLoadState.skip, EarlyLoadState.note_submitted, EarlyLoadState.note_prefill = early_skip, early_submitted, early_prefill
+    from atom.model_engine.scheduler import Scheduler
+
+    sweep = Scheduler._early_load_tier_prefixes
+
+    def early_load_tier_prefixes(self):
+        global _STAMP_SCHED
+        _STAMP_SCHED = self
+        try:
+            return sweep(self)
+        finally:
+            _STAMP_SCHED = None
+
+    Scheduler._early_load_tier_prefixes = early_load_tier_prefixes
 
 #: The run-file key of the entry (`mooncake_store_server.ENTRY`).
 ENTRY = "mooncake_store"
