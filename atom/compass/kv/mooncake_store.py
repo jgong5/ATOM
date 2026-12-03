@@ -993,6 +993,26 @@ class StoreShell:
             # COMPASS_KV_CALL_NIC_STORE=1: each rank's get / put windows reach the
             # serving stage on its NIC (`_record_window`).
             self._stage.on_window = self._record_window
+        from atom.compass.kv import transfer as kv_transfer
+
+        self._get_nic = None
+        if kv_transfer.get_nic_on():
+            # COMPASS_STORE_GET_NIC=1: each load window's get priced on its stage NIC's
+            # fluid (`_get_price`), from the stages' P->D calls (the head's own, the later
+            # stages' notes) and the ranks' windows as the head decides them.
+            if not (connector.call_nic_store_on() and kv_transfer.call_nic_ps_on()):
+                raise ValueError(
+                    f"{kv_transfer.GET_NIC}=1 prices the gets on {kv_transfer.CALL_NIC_PS}'s fluid with "
+                    f"{connector.CALL_NIC_STORE}'s windows: set both"
+                )
+            path = os.environ.get(kv_transfer.CALL_LAW, "")
+            self._get_nic = (kv_transfer.GetNicLaw.load(path), kv_transfer.PSLaw.load(path))
+            if len(self._get_nic[0].store_get_chunk_bytes) != pp:
+                raise ValueError(f"the get law states {len(self._get_nic[0].store_get_chunk_bytes)} stages, the run {pp}")
+            self._pd_done = [kv_transfer.Wire() for _ in range(pp)]
+            self._pd_live: list = [() for _ in range(pp)]
+            self._win = [(kv_transfer.Wire(), kv_transfer.Wire()) for _ in range(self._world)]
+            self._stage.get_price = self._get_price
         connector.DEVICE_WATCHERS.add(self)
         # COMPASS_STORE_PP_REPORT=1: a later stage's finished loads reach the
         # scheduler as its polls report them (`stage_stream.ReportPath`).
@@ -1011,6 +1031,9 @@ class StoreShell:
         writes (``tp0``), so only that rank's windows share them."""
         from atom.compass.kv import connector
 
+        if getattr(self, "_get_nic", None) is not None:  # COMPASS_STORE_GET_NIC: the head's own view
+            gets, puts = self._win[k]
+            (gets if kind == "get" else puts).add(start, end)
         if k % self._per_stage:
             return
         stage = k // self._per_stage
@@ -1018,6 +1041,41 @@ class StoreShell:
             connector.add_store_windows([(kind, start, end)])
         else:
             stage_stream.windows_out(stage, kind, start, end)
+
+    def _get_price(self, k: int, t: float, pre: float) -> float:
+        """``COMPASS_STORE_GET_NIC=1``: the seconds of rank `k`'s load-window get
+        starting at `t` that the entry prices `pre`: its chunks (``pre`` over the entry's
+        per-chunk get) times the stage's chunk bytes, at ``min(Rg, pg C / (n_pd + pg
+        (n_get + 1) + pp n_put))`` (`transfer.GET_NIC`)."""
+        from atom.compass.kv import connector
+        from atom.compass.kv.transfer import spans_average
+
+        law, ps = self._get_nic
+        stage = k // self._per_stage
+        chunks = round(pre / self._stage_terms["load"][k][1])
+        nbytes = chunks * law.store_get_chunk_bytes[stage]
+        rg = law.store_get_solo_bytes_per_s[stage]
+        lone = nbytes / rg
+        if stage == 0:
+            own = connector.pd_state()
+            done, live = own if own is not None else (self._pd_done[0], ())
+        else:
+            done, live = self._pd_done[stage], self._pd_live[stage]
+        n_pd = spans_average(done, live, t - lone, t)
+        gets, puts = self._win[k]
+        w = n_pd + ps.call_ps_get_weight * (gets.count(t) + 1) + ps.call_ps_put_weight * puts.count(t)
+        rate = min(rg, ps.call_ps_get_weight * ps.call_ps_nic_bytes_per_s / w)
+        return nbytes / rate if nbytes else pre
+
+    def _take_pd(self, note) -> None:
+        """``COMPASS_STORE_GET_NIC=1``: a later stage's P->D calls off its note."""
+        pd = getattr(note, "pd", None)
+        if pd is None or getattr(self, "_get_nic", None) is None:
+            return
+        done, live = pd
+        for s, e in done:
+            self._pd_done[note.pp_rank].add(s, e)
+        self._pd_live[note.pp_rank] = tuple(live)
 
     def _stage_meta(self, meta) -> None:
         """Number `meta` when it holds Store work; queue the head stage's
@@ -1099,6 +1157,8 @@ class StoreShell:
                     f"a note from pipeline stage {note.pp_rank}, of {len(self._timelines)}"
                 )
             timeline = self._timelines[note.pp_rank]
+            if getattr(self, "_get_nic", None) is not None:  # COMPASS_STORE_GET_NIC
+                StoreShell._take_pd(self, note)
             if note.window is not None:
                 if "late_notes" in self.counts:
                     self._note_late(note.window)
@@ -1118,6 +1178,12 @@ class StoreShell:
             self._decided = now - stage_stream.NOTE_MARGIN_S
         for timeline in self._timelines:
             timeline.forget_before(now - 600.0)
+        if getattr(self, "_get_nic", None) is not None:  # COMPASS_STORE_GET_NIC: a minute back is plenty
+            for w in self._pd_done:
+                w.forget_before(now - 60.0)
+            for gets, puts in self._win:
+                gets.forget_before(now - 60.0)
+                puts.forget_before(now - 60.0)
         for copy in self._stage.done():
             self._stage_finish(copy)
 

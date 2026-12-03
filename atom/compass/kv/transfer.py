@@ -817,6 +817,10 @@ class NicPS:
         self.token = -math.inf
         self.gets, self.puts = Wire(), Wire()
         self.late = 0
+        # COMPASS_STORE_GET_NIC=1: the calls ended on the wire (a Wire) and those not yet
+        # told to the head (`connector.pd_note`); None: not kept.
+        self.done = None
+        self.done_new = None
 
     def clone(self, remap: dict) -> NicPS:
         """A copy whose calls belong to the jobs ``remap[id(job)]`` (`first_done`'s
@@ -905,6 +909,81 @@ class NicPS:
         """Drop the Store windows ended before `floor` (`Wire.forget_before`)."""
         self.gets.forget_before(floor)
         self.puts.forget_before(floor)
+        if self.done is not None:
+            self.done.forget_before(floor)
+            self.done_new[:] = [c for c in self.done_new if c[1] >= floor]
+
+    def live(self) -> list:
+        """The calls on the wire, ``(post, end were nothing new to come)``."""
+        ends = self.ends()
+        return [(self.flows[s][2], e) for s, e in sorted(ends.items())]
+
+
+def spans_average(done: Wire, live, a: float, b: float) -> float:
+    """The time-averaged count over ``[a, b]`` of the spans in `done` and of the
+    ``(start, end)`` in `live` (each cut at `b`)."""
+    if b <= a:
+        return 0.0
+    area = 0.0
+    for s in done._s[: bisect.bisect_left(done._s, b)]:
+        area += b - max(s, a)
+    for e in done._e[: bisect.bisect_left(done._e, b)]:
+        area -= b - max(e, a)
+    for s, e in live:
+        area += max(0.0, min(e, b) - max(s, a))
+    return area / (b - a)
+
+
+#: ``COMPASS_STORE_GET_NIC=1`` (opt-in, under `CALL_NIC_PS`, ``COMPASS_KV_CALL_NIC_STORE=1``
+#: and ``COMPASS_STORE_STAGE_STREAM=1``; unset or 0, nothing changes; #3720 L6): the
+#: Store's head prices each load window's get on the stage NIC it shares with the
+#: stage's P->D calls (the reverse of `CALL_NIC_PS`'s windows): its bytes, the
+#: window's chunks times the stage's chunk bytes, move at ``min(Rg, pg C / (n_pd + pg
+#: (n_get + 1) + pp n_put))``, `CALL_NIC_PS`'s C / pg / pp, ``n_pd`` the stage's
+#: calls on the wire averaged over the get's lone duration before its start, ``n_get``
+#: / ``n_put`` the rank's other windows in flight then. On MiniMax-M3.1's CAL records a
+#: lone get moved ~20 GB/s and 2.5-3x slower with 5+ calls on the wire; the Store
+#: entry's flat per-chunk get price could not follow it (Cell C located the same
+#: rise, 0.077 -> 0.14-0.18 ms per chunk, under the P->D surge).
+GET_NIC = "COMPASS_STORE_GET_NIC"
+
+
+def get_nic_on() -> bool:
+    """`GET_NIC` set to anything but 0."""
+    return os.environ.get(GET_NIC, "0") not in ("", "0")
+
+
+@dataclass(frozen=True)
+class GetNicLaw:
+    """`GET_NIC`: per pipeline stage, a lone get's rate
+    (``store_get_solo_bytes_per_s``) and a chunk's bytes (``store_get_chunk_bytes``),
+    read from the ``law`` object of the file `CALL_LAW` names (`load`)."""
+
+    store_get_solo_bytes_per_s: tuple
+    store_get_chunk_bytes: tuple
+
+    def __post_init__(self) -> None:
+        if len(self.store_get_solo_bytes_per_s) != len(self.store_get_chunk_bytes):
+            raise ValueError("a get law states its rates and chunk bytes for the same stages")
+        if min(self.store_get_solo_bytes_per_s + self.store_get_chunk_bytes, default=0) <= 0:
+            raise ValueError("a get law's rates and chunk bytes must be positive")
+
+    @classmethod
+    def load(cls, path: str) -> GetNicLaw:
+        import json
+
+        with open(path) as f:
+            doc = json.load(f)
+        law = doc.get("law") if isinstance(doc, dict) else None
+        if not isinstance(law, dict):
+            raise ValueError(f"{path} holds no 'law' object")
+        out = {}
+        for n in ("store_get_solo_bytes_per_s", "store_get_chunk_bytes"):
+            v = law.get(n)
+            if not (isinstance(v, list) and v and all(isinstance(x, (int, float)) for x in v)):
+                raise ValueError(f"{path}: the get law states no {n} (a number per stage)")
+            out[n] = tuple(float(x) for x in v)
+        return cls(**out)
 
 
 def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: NicPS, spans: Wire, cap: int,
@@ -961,6 +1040,9 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
         w[0] = t
         if job.log is not None:
             job.log.append((f[2], t))
+        if nic.done is not None:  # COMPASS_STORE_GET_NIC: the head prices its gets on these
+            nic.done.add(f[2], t)
+            nic.done_new.append((f[2], t))
         if gap and w[1] > 0:
             k = tasks(t)
             g = law.gap(k)

@@ -290,6 +290,9 @@ class StageNote:
     t: float
     seq: int | None = None
     window: tuple | None = None
+    # COMPASS_STORE_GET_NIC=1: the stage's P->D calls ended since its last note and on
+    # the wire now (`connector.pd_note`); None unset.
+    pd: tuple | None = None
 
 
 class StageTimeline:
@@ -519,6 +522,10 @@ class StreamCopies:
         # ``post`` after its kernel) -- with the rank, ``'get'`` / ``'put'``, start
         # and end (`StoreShell._record_window`); None: nothing is called.
         self.on_window = None
+        # COMPASS_STORE_GET_NIC=1: called with a load step's rank, start and get
+        # seconds as it starts, returns the get's seconds (`StoreShell._get_price`);
+        # None: the step's own.
+        self.get_price = None
 
     def __bool__(self) -> bool:
         return bool(self._events) or any(self._queues.values())
@@ -545,6 +552,9 @@ class StreamCopies:
     def _push(self, copy: Copy, i: int, t: float) -> None:
         """Step `i` of `copy`, starting at `t`: decided at its kernel's
         enqueue, ``pre`` later."""
+        if self.get_price is not None and copy.kind == "load" and copy.steps[i][0] > 0:
+            pre, kernel, post = copy.steps[i]
+            copy.steps[i] = (self.get_price(copy.rank, t, pre), kernel, post)
         if self.on_window is not None and copy.kind == "load" and copy.steps[i][0] > 0:
             self.on_window(copy.rank, "get", t, t + copy.steps[i][0])
         heapq.heappush(self._events, (t + copy.steps[i][0], next(self._order), copy, i))
@@ -814,13 +824,18 @@ def _install_stage(engine, transport) -> None:
     inner = mgr.call_func
 
     def send(note: StageNote) -> None:
+        if get_on:  # COMPASS_STORE_GET_NIC=1: the stage's P->D calls ride every note
+            note = dataclasses.replace(note, pd=kv_connector.pd_note())
         transport._kv_status_send.send(pickle.dumps((rank, note)), copy=False)
+
+    from atom.compass.kv import connector as kv_connector
+    from atom.compass.kv.transfer import get_nic_on
+
+    get_on = get_nic_on()
 
     at_price = note_at_price()
     if at_price:  # each forward's note at its price, not its return
         price_hook(lambda reply: send(StageNote(rank, rt.read_clock(), window=window_of(reply))))
-
-    from atom.compass.kv import connector as kv_connector
 
     windows_on = kv_connector.call_nic_store_on()
 

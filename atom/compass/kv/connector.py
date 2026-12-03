@@ -156,6 +156,8 @@ from atom.compass.kv.transfer import (
     PSLaw,
     call_nic_ps_on,
     settle_ps,
+    GET_NIC,
+    get_nic_on,
 )
 from atom.kv_transfer.disaggregation.base import (
     KVConnectorBase,
@@ -440,6 +442,28 @@ def add_store_windows(items) -> None:
                 (nic.gets if kind == "get" else nic.puts).add(start, end)
 
 
+def pd_state():
+    """`transfer.GET_NIC`: this process's serving stage's calls ended on the wire
+    (a `transfer.Wire`) and on it now, ``(post, end were nothing new to come)``;
+    None without one."""
+    for stage in list(_SERVING):
+        nic = getattr(stage, "_nic", None)
+        if nic is not None and nic.done is not None:
+            return nic.done, nic.live()
+    return None
+
+
+def pd_note():
+    """`transfer.GET_NIC`: what a later stage tells the head with each note -- its
+    calls ended since the last note and those on the wire now -- or None."""
+    for stage in list(_SERVING):
+        nic = getattr(stage, "_nic", None)
+        if nic is not None and nic.done is not None:
+            new, nic.done_new[:] = list(nic.done_new), []
+            return tuple(new), tuple(nic.live())
+    return None
+
+
 def ps_law_check(law, serve, producer: bool):
     """`transfer.CALL_NIC_PS` (#3720 L6): a serving producer stage's fair-share NIC
     law (`transfer.PSLaw`, from the file `transfer.CALL_LAW` names), None unset, on
@@ -449,6 +473,8 @@ def ps_law_check(law, serve, producer: bool):
     start-fixed price it replaces, and without `NOTICE_AT_DONE`, whose stops at a
     transfer's end decide the ends the fluid leaves undecided past a forward."""
     if not call_nic_ps_on():
+        if get_nic_on() and producer and serve is not None:
+            raise ValueError(f"{GET_NIC}=1 prices the gets on {CALL_NIC_PS}'s fluid: set it")
         if call_nic_store_on() and producer and serve is not None:
             raise ValueError(f"{CALL_NIC_STORE}=1 puts the Store's windows on {CALL_NIC_PS}'s fluid: set it")
         return None
@@ -848,6 +874,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         ps = ps_law_check(self._call_law, self._serve, self.is_producer)
         if ps is not None:
             self._nic = NicPS(ps)
+            if get_nic_on():  # COMPASS_STORE_GET_NIC: the ended calls, for the head's gets
+                self._nic.done, self._nic.done_new = Wire(), []
         # COMPASS_LAUNCH_PD_PEEK / COMPASS_HOST_LAUNCH_PA: per decode pair, the write requests a peek read
         # off its socket (`pd_calls_peek`) and not yet taken, taken first.
         self._peeked: dict = {}
