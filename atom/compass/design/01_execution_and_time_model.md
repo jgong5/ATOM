@@ -675,7 +675,7 @@ the standard counting one (Fujimoto, Mattern):
 2. **The grant carries the expected `(channel, seq)` set**: every registered message into
    *i* with `arrival <= G` not yet released. The receiver waits locally until each has
    physically arrived; nothing is acknowledged back to the CA.
-3. **TSO delivery in `_step_through`.** The receive wrappers hold arrived frames back from
+3. **TSO delivery in `_release`.** The receive wrappers hold arrived frames back from
    ATOM. Before returning from the CA call, the owner walks the released set in
    `(arrival, channel, seq)` order: it sets `now = arrival`, releases one message, and
    for a thread-received channel waits until the receiving thread is back at its wait
@@ -963,7 +963,7 @@ cancels and a prefill engine's finishing outputs. The table is the channel list:
 unknown channel name raises.
 
 Receive mode: **thread** — a transport or handler thread receives, and the owner releases
-each message in `_step_through` and waits for it to be handled; **inline** — the owner
+each message in `_release` and waits for it to be handled; **inline** — the owner
 receives it itself, at its own receive point.
 
 | Channel | Sender | Receiver (mode) | Lookahead |

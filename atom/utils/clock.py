@@ -38,7 +38,7 @@ message in the step that reaches it, and reports the steps with the call for
 the rounds left or, with none left, in a ``REPORT`` that waits for no reply.
 
 A grant names the messages it releases as ``{channel: [(seq, arrival)]}``.
-`_step_through` releases them one at a time in ``(arrival, channel, seq)``
+`_release` releases them one at a time in ``(arrival, channel, seq)``
 order, setting the LP clock to each arrival. On a ``thread`` channel it then
 waits until the receiving thread is back at its wait point, so a handler runs
 with the clock at its message's arrival and nothing else in the LP moving. An
@@ -569,30 +569,33 @@ class LPRuntime:
         ahead before it, and keep its ceiling and the messages it sends ahead."""
         ceiling = getattr(released, "ceiling", None)
         below = -math.inf if ceiling is None else ceiling
+        got = [(a, ch, s) for ch, msgs in released.items() for s, a in msgs]
         offering = self.table.offering
-        self.woken = any(msgs and offering(ch) for ch, msgs in released.items())
+        self.woken = any(offering(ch) for _, ch, _ in got)
         if self.member is None:
             self.ceiling = below
         else:  # a member answers none of its own calls, only its owed rounds
             self.owed_ceiling = below
-        if ceiling is None and not self.ahead:
-            self._step_through(G, released)
-            return
-        if any(a > G for a, _, _ in self.ahead):
-            self._refuse(f"a grant to {G} short of messages sent ahead: {self.ahead}")
-        walk = {
-            ch: [(s, a) for s, a in msgs if a <= G] for ch, msgs in released.items()
-        }
-        for a, ch, seq in self.ahead:
-            walk.setdefault(ch, []).append((seq, a))
-        self.ahead = sorted(
-            (a, ch, s) for ch, msgs in released.items() for s, a in msgs if a > G
-        )
-        self.asks_ahead |= ceiling is not None and self.member is None
-        self._step_through(G, walk)
+        reached = self.ahead  # ascending, so its last message arrives latest
+        if reached and reached[-1][0] > G:
+            self._refuse(f"a grant to {G} short of messages sent ahead: {reached}")
+        if ceiling is not None or reached:
+            self.ahead = sorted(m for m in got if m[0] > G)
+            got = [m for m in got if m[0] <= G] + reached
+            self.asks_ahead |= ceiling is not None and self.member is None
+        got.sort()
+        self._release(G, got)
 
     def _step_through(self, G: float, released: dict) -> None:
-        order = sorted((a, ch, seq) for ch, msgs in released.items() for seq, a in msgs)
+        """Release what `released` names, ``{channel: [(seq, arrival)]}``, up to `G`."""
+        order = [(a, ch, seq) for ch, msgs in released.items() for seq, a in msgs]
+        order.sort()
+        self._release(G, order)
+
+    def _release(self, G: float, order: list) -> None:
+        """Release `order`'s messages, ``(arrival, channel, seq)`` ascending, one
+        at a time, then stand at `G` and check the frames held back."""
+        inline = self.inline
         with self.lock:
             for a, ch, seq in order:
                 self.now = max(self.now, a)
@@ -606,7 +609,7 @@ class LPRuntime:
                 for w in self.wakes.values():
                     if w.channels is None or ch in w.channels:
                         w.set()
-                if self.table.recv_mode(ch) is ReceiveMode.INLINE:
+                if ch in inline:
                     continue
                 reported = False
                 while seq not in self.handled[ch]:
@@ -626,9 +629,10 @@ class LPRuntime:
             if G == math.inf:
                 self.before_inf = self.now
             self.now = G
-            late = [(a, ch, s) for (ch, s), a in self.unreleased.items() if a < G]
-            if late:
-                self._straggler(*min(late))
+            if self.unreleased:  # frames read ahead of their release
+                late = [(a, ch, s) for (ch, s), a in self.unreleased.items() if a < G]
+                if late:
+                    self._straggler(*min(late))
 
     def _straggler(self, arrival: float, ch: str, seq: int) -> None:
         raise Straggler(
