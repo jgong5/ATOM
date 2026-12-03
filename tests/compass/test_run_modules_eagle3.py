@@ -54,6 +54,7 @@ from atom.compass.backends.work import (
     gemm,
     price,
 )
+from atom.compass.run import NOW_ENV
 from atom.compass.spec import MachineSpec
 
 MACHINE = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
@@ -120,6 +121,9 @@ def built(tmp_path_factory):
         ]
         args += ["--num-speculative-tokens", str(k)]
         argv = [str(root / name), str(machine), str(HERE), str(tp), *args]
+        # A build starts no run: a clock file another test's engine left
+        # named in this process is not its own.
+        env = {k: v for k, v in os.environ.items() if k != NOW_ENV}
         done = subprocess.run(
             [sys.executable, "-c", EAGLE3_BUILD, *argv],
             capture_output=True,
@@ -129,7 +133,7 @@ def built(tmp_path_factory):
             cwd=TREE,
             # M3's fused decode path reads a CUDA graph mode a bare config
             # leaves unset; it adds no module the walk sees.
-            env={**os.environ, "PYTHONPATH": str(TREE), "ATOM_MONO_ENABLE": "0"},
+            env={**env, "PYTHONPATH": str(TREE), "ATOM_MONO_ENABLE": "0"},
         )
         assert done.returncode == 0, done.stderr[-4000:]
         return pickle.loads((root / name / "built.pkl").read_bytes())
