@@ -8,6 +8,7 @@ are one in four, so a stage's paged share is not its layer share. A stage's
 """
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +22,8 @@ from atom.compass import run as compass_run
 from atom.compass.backends.shape import BatchView, RequestShape
 from atom.compass.backends.step_stub import StepStubBackend
 from atom.compass.runner.overrides import RunnerRefusal
+
+KIMI_K3 = Path(__file__).with_name("kimi_k3_config.json")
 
 STEP = BatchView(
     (
@@ -91,6 +94,19 @@ def test_a_stack_with_no_paged_layer_is_refused_naming_it(monkeypatch, tmp_path)
     hf = PretrainedConfig.from_dict(text)
     with pytest.raises(ValueError, match="no layer that holds a cache"):
         stage_backend(monkeypatch, tmp_path, 3, 0, hf_config=hf)
+
+
+def test_a_kimi_k3_stage_s_paged_share_is_its_share_of_the_mla_layers(
+    monkeypatch, tmp_path
+):
+    """Kimi-K3's config names its KDA layers, one-based, and no layer kinds;
+    the rest of its stack is MLA, which holds the paged cache."""
+    text = json.loads(KIMI_K3.read_text())["text_config"]
+    hf = PretrainedConfig.from_dict(text)
+    stages = [stage_backend(monkeypatch, tmp_path, 2, k, hf_config=hf) for k in (0, 1)]
+    # get_pp_indices(93, k, 2): layers 0-46 and 47-92, holding 11 and 13 of
+    # the 24 MLA layers.
+    assert [b.stage_share for b in stages] == [(47 / 93, 11 / 24), (46 / 93, 13 / 24)]
 
 
 def test_a_stage_backend_prices_its_forward_at_pipeline_width_two():

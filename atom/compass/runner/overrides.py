@@ -1448,10 +1448,11 @@ class UnbuiltModel(torch.nn.Module):
 
     @property
     def model(self) -> Any:
-        """The tree, where ATOM finds a model's decoder layers through its
-        `.model` wrappers: a pipeline stage's drafter relay (`PPAuxRelay`)
+        """The tree's language model where it holds one, as Kimi-K3's does,
+        else the tree: where ATOM finds a model's decoder layers through its
+        `.model` wrappers, as a pipeline stage's drafter relay (`PPAuxRelay`)
         reads which taps it holds there."""
-        return self.tree
+        return getattr(self.tree, "language_model", self.tree)
 
     def forward(self, *args: Any, **kwargs: Any) -> Any:
         raise RunnerRefusal(
@@ -1767,33 +1768,44 @@ class PipelineFrames:
         """Each key a non-last stage's output can carry to ATOM's PP send, a
         meta tensor for `n` tokens, or None where this stage does not carry it.
 
-        A drafter's target aux hidden states (`pp_comm.PP_AUX_KEY`) are as
-        many hidden-size columns as ATOM's relay sends on (`PPAuxRelay`).
-        Kimi-K3's AttnRes block window (`block_residual`), which its stages'
-        intermediate tensors name, is not sized, so such a stage refuses."""
+        A stage carries the tensors its model's `make_empty_intermediate_tensors`
+        makes, read off the tree an `UnbuiltModel` holds, or hidden states and
+        residual where the model has none. Kimi-K3's AttnRes block window
+        (`block_residual`) is ``[n, k, hidden_size]``: one snapshot per layer
+        below the stage's end whose index is a multiple of
+        `attn_res_block_size`, where `AttnRes.maybe_close_block` banks one, and
+        none without that size. A drafter's target aux hidden states
+        (`pp_comm.PP_AUX_KEY`) are as many hidden-size columns as ATOM's relay
+        sends on (`PPAuxRelay`)."""
         from atom.distributed.pp_comm import PP_AUX_KEY
+        from atom.models.utils import get_pp_indices
 
         self._setup_pp_shared_indexer()
         meta, on = partial(torch.empty, device="meta"), self._pp_send_needs_sparse
-        dtype = self.config.torch_dtype
-        x = meta(n, self.hf_text_config.hidden_size, dtype=dtype)
+        dtype, text = self.config.torch_dtype, self.hf_text_config
+        x = meta(n, text.hidden_size, dtype=dtype)
         sparse = meta(n * self._pp_index_topk, dtype=torch.int32) if on else None
         model = getattr(self, "model", None)
-        carried = getattr(model, "make_empty_intermediate_tensors", None)
-        if (
-            carried is not None
-            and "block_residual" in carried(1, dtype, "meta").tensors
-        ):
-            raise RunnerRefusal(
-                "this model's pipeline stages send an AttnRes block window "
-                "(block_residual), whose size this runner does not model"
-            )
+        made = getattr(
+            getattr(model, "tree", model), "make_empty_intermediate_tensors", None
+        )
+        carried = (
+            made(n, dtype, "meta").tensors
+            if made
+            else {"hidden_states": x, "residual": x}
+        )
+        window, block = None, getattr(text, "attn_res_block_size", None)
+        if "block_residual" in carried and block:
+            rank = self.config.parallel_config.pipeline_parallel_rank
+            pp = _config_field(self, "pipeline_parallel_size")
+            _, end = get_pp_indices(text.num_hidden_layers, rank, pp)
+            window = meta(n, -(-end // block), text.hidden_size, dtype=dtype)
         relay = getattr(self, "pp_aux_relay", None)
         columns = len(relay.outgoing_ids) * relay.spec.hidden_size if relay else 0
         return {
-            "hidden_states": x,
-            "residual": x,
-            "block_residual": None,
+            "hidden_states": carried.get("hidden_states"),
+            "residual": carried.get("residual"),
+            "block_residual": window,
             "sparse_kv_indices": sparse,
             PP_AUX_KEY: meta(n, columns, dtype=dtype) if columns else None,
         }
