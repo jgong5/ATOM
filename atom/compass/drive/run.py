@@ -55,13 +55,14 @@ directory a step linear law's printed calibration writes, and it writes none.
 flags and ATOM arguments as `deploy.sh run` takes them, so `--network` names a
 deployment across nodes. Its ATOM arguments gain the `--kv-transfer-config` the
 script adds, the side's KV role on the simulated connector, and it reads the
-environment the script starts the side in, `AITER_LOG_LEVEL` WARNING when
-unset or empty (`side_env`), so it resolves the config the side's instance
-runs. A `--kv-transfer-config` among them refuses, as the script refuses one. The
-readings command it prints takes Mooncake's connector in the simulated one's
-place, as `deploy.sh record` starts the side: a real start has no clock to
-build the simulated one on. It names `AITER_LOG_LEVEL` when the check set it,
-since the readings key holds it.
+variables the script starts the side in (`side_vars`): this process's,
+`AITER_LOG_LEVEL` WARNING when unset or empty, then the side's `PREFILL_ENV`
+or `DECODE_ENV` words, so it resolves the config the side's instances run; an
+instance's own `--env` it does not see. A `--kv-transfer-config` among them
+refuses, as the script refuses one. The readings command it prints takes
+Mooncake's connector in the simulated one's place, as `deploy.sh record`
+starts the side: a real start has no clock to build the simulated one on. It
+names each variable the check set, since the readings key may hold it.
 
 `--export B` starts no server either: it writes into B, absent or empty, the
 bundle that carries this command's calibration to a machine with no GPU
@@ -121,6 +122,8 @@ SHAPING = (*BOUNDS, "ladder", "tensor_parallel_size")
 NUMBER = r"(?<![\w.])\d+(?:\.\d+)?"
 #: The KV role `scripts/compass/deploy.sh` gives each side's instance.
 ROLES = {"prefill": "kv_producer", "decode": "kv_consumer"}
+#: The variable holding the words deploy.sh sets in each side's instances.
+SIDE_WORDS = {"prefill": "PREFILL_ENV", "decode": "DECODE_ENV"}
 #: The connector a side runs on: `deploy.sh run`'s simulated one, and the one
 #: a real start of it takes, `deploy.sh record`'s.
 SIMULATED, REAL = "compass", "mooncake"
@@ -174,7 +177,7 @@ def main(argv: list[str]) -> None:
         )
     if args.check in ROLES:
         serve._refuse(atom_args)
-        env = side_env(os.environ)
+        env = side_vars(args.check, os.environ)
         os.environ.update(env)
         sides = [side_args(args.check, atom_args, c) for c in (SIMULATED, REAL)]
         raise SystemExit(lacking.report(args, *sides, env))
@@ -308,6 +311,19 @@ def side_env(env) -> dict:
     over the environment `env` it starts a side in: AITER_LOG_LEVEL WARNING
     where `env` has it unset or empty."""
     return {} if env.get("AITER_LOG_LEVEL") else {"AITER_LOG_LEVEL": "WARNING"}
+
+
+def side_vars(side: str, env) -> dict:
+    """The variables deploy.sh starts a deployment's `side` in over the
+    environment `env` it runs in: `side_env`'s, then the side's
+    `SIDE_WORDS` variable's NAME=VALUE words, split on whitespace, which win.
+    A word that is no NAME=VALUE refuses, as the script refuses it."""
+    name = SIDE_WORDS[side]
+    words = env.get(name, "").split()
+    for word in words:
+        if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", word):
+            raise ValueError(f"{name} takes NAME=VALUE words, not {word}")
+    return side_env(env) | dict(word.split("=", 1) for word in words)
 
 
 def timer_env(env) -> dict:
