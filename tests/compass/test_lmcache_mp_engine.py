@@ -55,6 +55,7 @@ from test_vertical_slice import (
 from atom.compass import run as compass_run
 from atom.compass.clock import ClockAuthority, LpId
 from atom.compass.clock_transport import connect, serve
+from atom.compass.drive.gpu import smi_gpus
 from atom.compass.kv import WRITE_REQ_KEY, SimulatedKVConnector
 from atom.compass.kv.lmcache_mp import LMCacheMPShell
 from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
@@ -538,6 +539,13 @@ def on_cards(gpu: str) -> dict:
     return machine
 
 
+def named_gpus() -> str:
+    """The GPUs ``HIP_VISIBLE_DEVICES`` names, HIP's ordinals, as rocm-smi
+    indexes them, which `compass measure memory --gpu` and `on_cards` take."""
+    hip = os.environ.get("HIP_VISIBLE_DEVICES", "0")
+    return smi_gpus(tuple(int(k) for k in hip.split(",")))
+
+
 def _machine(out: Path, gpu: str) -> Path:
     """`on_cards(gpu)` with a host link for the server's copies."""
     machine = on_cards(gpu)
@@ -566,7 +574,7 @@ def test_a_one_deployment_run_loads_a_stored_prefix_back(
     monkeypatch.setattr(test_vertical_slice, "SCRAPE_S", math.inf)
     # The readings are keyed by the performance environment the server runs in.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
-    gpu = os.environ.get("HIP_VISIBLE_DEVICES", "0")
+    gpu = named_gpus()
     machine = _machine(tmp_path, gpu)
     server_port = lmcache_port
     flags = ["--host", "127.0.0.1", "--port", str(server_port), "--chunk-size", "256"]

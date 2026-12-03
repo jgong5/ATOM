@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 """Serving forms a simulated run cannot drive are refused where they start, by name.
 
-An offline `LLMEngine`, the Atomesh entrypoints, a sync utility command on the
-frontend's clock owner, and a second instance of one role at the authority.
+An offline `LLMEngine`, the Atomesh entrypoints, Ulysses SP above width 1, a
+sync utility command on the frontend's clock owner, and a second instance of
+one role at the authority.
 """
 
 import dataclasses
@@ -86,6 +87,16 @@ def _build_engine(**config):
     )
 
 
+def _build_served_engine(**config):
+    """`_build_engine` under a function at the API server's ``main`` file and
+    name, as the server builds its engine."""
+    main = api_server.main.__code__
+    scope = {"build": lambda: _build_engine(**config)}
+    code = compile(f"def {main.co_name}():\n    build()\n", main.co_filename, "exec")
+    exec(code, scope)  # noqa: S102 - defines a stand-in at the server's main
+    scope[main.co_name]()
+
+
 @pytest.fixture
 def engine_parts(monkeypatch):
     monkeypatch.setattr(llm_engine, "Config", _Config)
@@ -103,12 +114,17 @@ def test_the_engine_the_api_server_builds_is_not_refused_as_offline(
 ):
     """Built under a function at the API server's ``main`` file and name, the
     frontend goes on to its next check, here the runner's."""
-    main = api_server.main.__code__
-    scope = {"build": lambda: _build_engine(runner_qualname="my.Runner")}
-    code = compile(f"def {main.co_name}():\n    build()\n", main.co_filename, "exec")
-    exec(code, scope)  # noqa: S102 - defines a stand-in at the server's main
     with pytest.raises(ValueError, match="runner 'my.Runner' is named"):
-        scope[main.co_name]()
+        _build_served_engine(runner_qualname="my.Runner")
+
+
+def test_ulysses_sp_above_1_is_refused_by_name(run_file, engine_parts):
+    """ATOM starts TP x SP workers, and a simulated start joins TP x PCP ranks,
+    so SP 2 is refused before the runner's check and before any rank starts; at
+    SP 1, `_Config`'s, the test above goes on to the runner's check."""
+    with pytest.raises(ValueError, match="sequence_parallel_size 2: ATOM starts"):
+        _build_served_engine(sequence_parallel_size=2, runner_qualname="my.Runner")
+    assert clock.installed() is None
 
 
 def test_the_atomesh_entrypoints_are_refused(run_file, engine_parts, monkeypatch):

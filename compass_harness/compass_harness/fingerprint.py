@@ -41,6 +41,11 @@ PINNED = {
     "aiperf.credit.sticky_router:StickyCreditRouter._handle_router_message": "0fbe77fb29177ae21af763546c60f08383d02adc2a4c95056f7d4780866497f3",
     "aiperf.credit.sticky_router:StickyCreditRouter.wait_for_workers": "c4caa24397e021c49299899cef718e6038f2dc838c1217d68198a8cb2d0665ed",
     "aiperf.credit.sticky_router:StickyCreditRouter.mark_credits_complete": "65c1844f45499a4d94207e446f5fc58919c9ff8341295d9f0fe46134f913b119",
+    # The connection pool (traffic_lp.ConnPool): the worker send_credit tracks
+    # before its first await, and the keepalive and force-close settings each
+    # worker's connector takes.
+    "aiperf.credit.sticky_router:StickyCreditRouter._track_credit_sent": "d6949f97f03c9e173c9c88615ac675775f5ac810886ef77c62c2f926c0a2f137",
+    "aiperf.common.environment:_HTTPSettings": "d3ee293ebbc01a9567039f947145f352f81589e1c498038af9357ca5d341492e",
     "aiperf.credit.issuer:CreditIssuer._issue_credit_internal": "11e0184be4fc3af1ef5b4e5d71035f97623c05f0c8d1e9047e67967efdd13964",
     "aiperf.timing.phase_orchestrator:PhaseOrchestrator._start_orchestrator": "2f84c93d885c6e68b77d0de540043dc84e62ff996e5b587f39c8722b350b8b30",
     "aiperf.timing.manager:TimingManager.__init__": "fb1667460f69c2f48a8c04a0610cd64c59cf3ff48aba734f183f8c0d5885548a",
@@ -70,6 +75,9 @@ PINNED = {
     "aiperf.timing.strategies.agentic_replay:AgenticReplayStrategy._cancel_system_idle_watchdog": "272b852cce3db18c82e8a85d01588bb280ad9633fa0e88b68f180fc9fef53160",
     "aiperf.timing.phase.runner:PhaseRunner._wait_for_event_with_timeout": "02074d907a91cc440a678e5e8648f17d9a89c8cdad83f80e683204de8867c55b",
     "aiperf.timing.phase.runner:PhaseRunner._wait_for_returning_complete": "4e130c806fdb0a7ef884284602eecd2aba15ffef4ad8cc0cb479b73db04b4a12",
+    # The phase's lifetime, whose end withdraws its grace deadline from the
+    # traffic LP (ClockPhaseRunner.run).
+    "aiperf.timing.phase.runner:PhaseRunner.run": "2eb36b02f5dca71bcb06d4a12f74f3577a386f4108c5b68992d0c6bbaefba861",
     # The accelerated warmup's drain ClockPhaseRunner moves onto the clock, and
     # the handoff that waits on it.
     "aiperf.timing.phase.runner:PhaseRunner._wait_for_accelerated_warmup_wire_drain": "89b02fa3f70bf569ed244bf8585c148f4574eb8f978f8b34cfcfd422ba92098a",
@@ -84,6 +92,18 @@ PINNED = {
     "aiperf.timing.replay_dependencies:ReplayBarrierCoordinator.cancel_pending": "c8cebac957f4a7ef679c8509f8b16144f9aea7c9c717ff113f0f025d452e1921",
     "aiperf.timing.phase_orchestrator:PhaseOrchestrator._execute_phases": "7181bf33a2d4e6c440c2291390feb96a8c31f76bab258e9a3df633006f125abd",
     "aiperf.cli_runner:_make_benchmark_run": "f804f11878e985466855f13604390f7b68143da9f8fccb9f22255d67b884f1cc",
+    # Each session id these mint, with the locals session_ids.SITES names.
+    "aiperf.timing.conversation_source:ConversationSource.next": "6beaae8bfb078f049e60a0bb7e56d4e608208184ce56dafb2bc0896997af9bc9",
+    "aiperf.timing.conversation_source:ConversationSource.start_branch_child": "299dd080548ac89b26cfadfa47805ef8d82ea3ab618367feba2a491fb41ea208",
+    "aiperf.timing.conversation_source:ConversationSource.start_pre_session_child": "877527bafd4fdb2c3d1f03f3ea39bd516083225c3da0b32edd53010c8ba5e4d5",
+    "aiperf.timing.trajectory_source:Trajectory": "3f6a4447a770d6f8410fff7d9bec5204bca90b61f7855460450dc5495340531a",
+    "aiperf.timing.trajectory_source:TrajectorySource._snapshot_for": "01c859011e34d7d002c27c8b985f7d247168916b2da2e74bde8f82b514371ed0",
+    "aiperf.timing.strategies.agentic_replay:AgenticReplayStrategy._build_handoff_trajectories": "75dc4d46289b7a5667333b3f762705aaeaf88a55aa2b66dfa74545f0e8a73208",
+    "aiperf.timing.strategies.agentic_replay:AgenticReplayStrategy._build_session_for_trace": "2f67d9a0e6786baf71409b4423f17d1848884e39450cbd8d32c3ee427a89a871",
+    # A real run's services take that binding by fork (session_ids.bind_by_fork):
+    # the one start-method setting aiperf makes, and the service start.
+    "aiperf.cli_runner._process_setup:_configure_multiprocessing_start_method": "09f9ae3d4d97fec66f7c3559af51b638d51a8330cb9c6f2f2da9e18b9a3c5ceb",
+    "aiperf.controller.multiprocess_service_manager:MultiProcessServiceManager.run_service": "555fbe13a7a51fd7797df905382a8f678752dbb4971bed8092c682d6a1c667ce",
 }
 
 #: Call sites the router relies on being the only ones: every credit leaves
