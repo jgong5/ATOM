@@ -1141,8 +1141,8 @@ grades reopen it.
   beside it naming both values, as `--join` takes the place of the run-file flags (`13`
   D80). The user's stay beside it: `--out`, `--check`,
   `--model`, and the flags whose run-file keys are per-run
-  (`atom/compass/run/__init__.py::PER_RUN`): `--local-grants` or `--no-local-grants`,
-  `--wide-local-grants`, `--ids-by-ref`, `--select-serve`, `--rare-full-gc`. A bundle is
+  (`atom/compass/run/__init__.py::PER_RUN`): `--local-grants`, `--wide-local-grants`,
+  `--ids-by-ref` and `--select-serve`, each or its `--no-` form, and `--rare-full-gc`. A bundle is
   checked without serving by `compass run --bundle B --check -- --model DIR`, a `deploy.sh`
   bundle too: `deploy.sh` takes no `--check`, so `compass run` checks each of its instances
   as `deploy.sh run` resolves it, under its side's variables (above).

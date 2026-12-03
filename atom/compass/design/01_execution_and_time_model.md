@@ -758,9 +758,9 @@ its sends are stamped there and not yet logged. No step is replayed, since each 
 granted, and a request from such a member that does not report exactly those rounds
 aborts the run.
 
-**Wide local grants** (off by default, `compass run --wide-local-grants` turns them on,
-with local grants;
-[#3968](https://github.com/jgong5/ATOM/issues/3968)). Three changes raise a ceiling:
+**Wide local grants** (on with local grants by default, the owner's decision on
+[#4432](https://github.com/jgong5/ATOM/issues/4432), `compass run --no-wide-local-grants` turns
+them off; [#3968](https://github.com/jgong5/ATOM/issues/3968)). Three changes raise a ceiling:
 
 - **The cycle term counts only the LPs that can react.** It is the least, over each
   channel `c` out of `i` to an LP `j` that is running, waits in NER, or is reached on an
@@ -1172,7 +1172,8 @@ option `select_serve` turns on, takes most of it. In a later window at load 152 
 runs each, medians: this probe's `serve` with `clock_transport.serve`'s `select` on, set by a
 wrapper since the probe has no option for it, took 187 us a request, with reader threads
 289 us, and `direct` 142 us, a carrier of about 45 us against 147 us.
-[#4249](https://github.com/jgong5/ATOM/issues/4249) makes the selector the default. Behind it
+The run commands turn the option on unless `--no-select-serve`
+([#4432](https://github.com/jgong5/ATOM/issues/4432)). Behind it
 the authority alone still exceeds 52 us, its LBTS scan first.
 
 ### Options
