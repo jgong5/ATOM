@@ -314,33 +314,15 @@ def idle_group_dummy(view: BatchView, dp: int, source: str) -> StepCost | None:
     return StepCost([CostTerm("idle_dp_group", seconds, said)], (IDLE_DP_GROUP,))
 
 
-#: A run's switch (opt-in; unset: as before), the seconds an idle-group dummy step (`IDLE_DP_GROUP`) takes in all, from
-#: its forward's entry to the engine loop's next input pull, as a calibration record measured it: its device time stays
+#: The host laws' term (`fit.host.idle_period`) for the seconds an idle-group dummy step (`IDLE_DP_GROUP`) takes in all,
+#: from its forward's entry to the engine loop's next input pull, as its records time it: its device time stays
 #: `IDLE_DP_GROUP_S`'s, and the rest is its engine loop after the forward (`HostDeviceRecurrence`: its ``E_out``, or its
 #: ``W_post`` where the host laws run no ``E_out``). Such a step then asks the host laws for no segment, so a producer's
 #: host entry, which holds no decode law (its decodes are all these steps), no longer refuses it and charges its loop 0.
-#: #734's cell B P (DP2): the real loop takes 5.42 ms a step on the calibration records (mean over 11 lanes of cal and
-#: hi, whole-group idle steps back to back; p50 5.15, p99 8.9 ms), the forward 4.5 ms of it.
-IDLE_DP_GROUP_PERIOD_S = "COMPASS_IDLE_DP_GROUP_PERIOD_S"
-
-
-def idle_group_period() -> float | None:
-    """The seconds `IDLE_DP_GROUP_PERIOD_S` states, a finite positive number;
-    None unset or empty. Raises on any other value, so a mistyped switch stops
-    the run rather than leaving it off."""
-    value = os.environ.get(IDLE_DP_GROUP_PERIOD_S, "")
-    if not value:
-        return None
-    try:
-        seconds = float(value)
-    except ValueError:
-        seconds = math.nan
-    if not (math.isfinite(seconds) and seconds > 0):
-        raise ValueError(
-            f"{IDLE_DP_GROUP_PERIOD_S}={value}: it takes the seconds an idle-group "
-            "dummy step takes in all, a positive number, e.g. 0.00542"
-        )
-    return seconds
+#: Host laws without it refuse the step's segments. #734's cell B P (DP2): the real loop takes 5.42 ms a step on the
+#: calibration records (mean over 11 lanes of cal and hi, whole-group idle steps back to back; p50 5.15, p99 8.9 ms),
+#: the forward 4.5 ms of it.
+IDLE_GROUP_PERIOD = "idle_group_period_s"
 
 
 #: The treatment of a DP rank's dummy forward at a prefill step that produces output, whose draft law prices no draft

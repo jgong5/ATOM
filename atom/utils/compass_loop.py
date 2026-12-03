@@ -1054,7 +1054,13 @@ class HttpChannel:
     (`atom.compass.carriers.cancel_seq`) goes to no app: it is answered 204,
     and the request it names, if the app is still serving it, reads
     ``http.disconnect`` from its ``receive`` then. That is the only hang-up a
-    stamped request reads; its socket closing is never handed on.
+    stamped request reads; its socket closing is never handed on. Under a
+    decode lead a relayed cancel, which its turn takes only after the request
+    it names, first charges the loop the least intake the LP declares from
+    its ``relay`` to the ``control`` it then sends its engine
+    (`atom.compass.clock.channels.mark_decode_lead`), every cancel there
+    being one traffic promised: a stated departure from ATOM's decode
+    frontend, which aborts at once.
 
     An LP whose requests come in on a ``relay`` channel reads each one's stamp,
     a cancel's too, from its body's ``kv_transfer_params`` instead, decoding
@@ -1119,16 +1125,20 @@ class HttpChannel:
     def __init__(self, app, stamp) -> None:
         from atom.compass.run import (
             http_intake,
+            http_intake_bytes,
             http_intake_extrap,
             http_intake_hull,
             http_stream,
             intake_extrapolated,
             relay,
+            relay_bytes,
         )
 
         self.app, self.stamp = app, stamp
         self.intake, self.hull = http_intake(), http_intake_hull()
         self.extrap, self.extrapolated = http_intake_extrap(), intake_extrapolated
+        # The terms' bytes parts (`atom.compass.run.per_bytes`).
+        self.intake_b, self.relay_b = http_intake_bytes(), relay_bytes()
         # Whether bodies (and jitters) order the turns (`INTAKE_ORDER_ENV`).
         self.by_body = intake_order() == "body"
         self.relay, self.per_event = relay(), http_stream()
@@ -1140,6 +1150,7 @@ class HttpChannel:
         self.accepting: dict[tuple[str, int], list] = {}
         # http seq -> its hang-up, for each stamped request the app is serving
         self.hangups: dict[int, asyncio.Event] = {}
+        self.cancel_s: float | None = None  # a relayed cancel's (`_cancel_s`)
 
     async def __call__(self, scope, receive, send):
         rt = clock.installed()
@@ -1150,7 +1161,7 @@ class HttpChannel:
             relay_out = _relay(rt.table.channels_from(rt.me))
             send = _stamping_events(send, rt, self.per_event)
         if relay_out is not None:
-            send = _stamping(send, rt, relay_out, self.relay, taken)
+            send = _stamping(send, rt, relay_out, self.relay, taken, self.relay_b)
         service = 0.0  # the seconds its relay serves it for, where stated
         extra = 0  # the bytes its ids would add inline, less their reference's
         if relay_in is not None:
@@ -1210,17 +1221,22 @@ class HttpChannel:
                     if service and cancelled is None:
                         # The relay serves it on this loop, behind those ahead.
                         charge(service)
+                    # A relayed cancel's hang-up, and the abort it sends, no
+                    # sooner than the least intake declared.
+                    relayed = cancelled is not None and relay_in is not None
+                    if relayed and (least := self._cancel_s(rt, relay_in)):
+                        charge(least)
                     if self.intake is not None and cancelled is None:
-                        fixed, per_byte, idle = self.intake
+                        fixed, _, idle = self.intake
                         if arrival >= self.intake_end:
                             fixed = idle
                         lo, hi = self.hull or (0, math.inf)
                         if lo <= nbytes <= hi:
-                            charge(fixed + per_byte * nbytes)
+                            charge(fixed + self.intake_b(nbytes))
                         elif (
                             self.extrap is not None and hi < nbytes <= hi * self.extrap
                         ):
-                            at, cost = loop.time(), fixed + per_byte * nbytes
+                            at, cost = loop.time(), fixed + self.intake_b(nbytes)
                             charge(cost)
                             self.extrapolated(
                                 rt.me.name, nbytes, (lo, hi), self.extrap, at, cost
@@ -1259,6 +1275,19 @@ class HttpChannel:
             if hangup is not None:
                 del self.hangups[seq]
 
+    def _cancel_s(self, rt, relay_in: str) -> float:
+        """The seconds a cancel relayed on `relay_in` charges the loop before
+        its hang-up: the least delay `rt`'s LP declares from it to a send on
+        its ``control`` channels, 0 s where it declares none."""
+        if self.cancel_s is None:
+            delays = [
+                rt.table.reaction_delay(relay_in, c.name)
+                for c in rt.table.channels_from(rt.me)
+                if ":control#" in c.name
+            ]
+            self.cancel_s = min((d for d in delays if d < math.inf), default=0.0)
+        return self.cancel_s
+
     def _ready(
         self,
         ready: asyncio.Future,
@@ -1282,11 +1311,12 @@ class HttpChannel:
         elif cancel_seq(reading.result()[0].get("body", b"")) is not None:
             ready.set_result(math.inf)
         else:
-            fixed, per_byte, _ = self.intake or (0.0, 0.0, 0.0)
+            fixed, _, _ = self.intake or (0.0, 0.0, 0.0)
+            bytes_s = self.intake_b or _no_bytes
             if not self.by_body:  # COMPASS_HTTP_INTAKE_ORDER=send: as sent
-                fixed = per_byte = 0.0
+                fixed, bytes_s = 0.0, _no_bytes
             nbytes = sum(len(m.get("body", b"")) for m in reading.result()) + extra
-            ready.set_result(arrival + service + fixed + per_byte * (nbytes + jitter))
+            ready.set_result(arrival + service + fixed + bytes_s(nbytes + jitter))
 
     def _read_new(self, key: tuple[str, int], reading) -> None:
         """A request on a new connection has its body read: note its bytes for
@@ -1312,7 +1342,8 @@ class HttpChannel:
         """Take in the released requests on new connections one at a time, in
         ``(arrival, seq)`` order, up to the first whose body is not read yet:
         each one's body is in at ``max(arrival + service, the previous one's) +
-        fixed_s + body bytes x per_byte_s``, which depends on nothing the wall
+        fixed_s`` plus the term's bytes part over its body
+        (`atom.compass.run.per_bytes`), which depends on nothing the wall
         decides."""
         rt = loop.rt
         with rt.lock:
@@ -1321,17 +1352,23 @@ class HttpChannel:
                 for (ch, seq), entry in self.accepting.items()
                 if rt.is_released(ch, seq)
             )
-        fixed, per_byte, _ = self.intake or (0.0, 0.0, 0.0)
+        fixed, _, _ = self.intake or (0.0, 0.0, 0.0)
+        bytes_s = self.intake_b or _no_bytes
         for _, seq, ch in released:
             arrival, service, ready, nbytes = self.accepting[ch, seq]
             if nbytes is None:
                 return
             del self.accepting[ch, seq]
             self.accept_end = (
-                max(arrival + service, self.accept_end) + fixed + per_byte * nbytes
+                max(arrival + service, self.accept_end) + fixed + bytes_s(nbytes)
             )
             if not ready.done():
                 ready.set_result(self.accept_end)
+
+
+def _no_bytes(n) -> float:
+    """The bytes part of no intake term: 0.0 s."""
+    return 0.0
 
 
 def _new_conn(scope) -> bool:
@@ -1458,7 +1495,7 @@ def _inline_extra(body: bytes) -> int:
     return inline_extra(body)
 
 
-def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
+def _stamping(send, rt, ch: str, relay=None, taken=(0,), relay_b=None):
     """`send`, holding a JSON response back until its body is whole, to stamp it
     for `ch`, arriving at the channel's lookahead; with `relay`,
     `atom.compass.run.relay`'s ``(fixed_s, per_byte_s, router_s)``, carrying
@@ -1486,8 +1523,9 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
         raw, service = b"".join(chunks), None
         if relay is not None:
             fixed_s, per_byte_s, router_s = relay
-            size = taken[0] + len(raw) + _inline_extra(raw)
-            extra = fixed_s + size * per_byte_s - router_s
+            n = taken[0] + len(raw) + _inline_extra(raw)
+            # The term's bytes part (`relay_b`, `atom.compass.run.relay_bytes`).
+            extra = fixed_s + (relay_b(n) if relay_b else n * per_byte_s) - router_s
             service = extra if extra > 0 else None
         body = with_relay_stamp(raw, lambda: rt.stamp_send(ch), service)
         headers = [(k, v) for k, v in start["headers"] if k != b"content-length"]
