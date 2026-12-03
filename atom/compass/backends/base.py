@@ -23,6 +23,11 @@ over its own sources. A projection that reaches an engine type for one field
 is a projection that can only be built where the engine imports, which defeats
 the reason it exists.
 
+`least_output_step_s` states the least device time the backend charges a
+step that produces output, 0 s unless a backend states more: a decode lead
+(`atom.compass.clock.channels.mark_decode_lead`) holds a prefill engine's
+finishing outputs that far past its pull.
+
 `granularity` says what the backend prices as one unit, a whole step or the
 ops in it, which is a different axis from where each answer inside it came
 from. An op-level backend still answers an unpriced leaf analytically; the
@@ -66,3 +71,8 @@ class CostBackend(abc.ABC):
     @abc.abstractmethod
     def describe(self) -> str:
         """One line naming this backend and what it is answering from."""
+
+    def least_output_step_s(self) -> float:
+        """The least device seconds this backend charges a step that produces
+        output; 0 s, nothing stated, unless a backend states more."""
+        return 0.0

@@ -3,8 +3,9 @@
 `scripts/compass/laws/platform_readings/` as the readable copy `compass fit
 device` writes, named by its key's token: every command that reads a readings
 entry reads it where its store holds none at the device, PTL state and stack
-it reads, and the spec it composes names the store or file it read; several
-copies at one device and PTL state take `--stack`."""
+it reads, and the spec it composes names the entry's token and whether a store
+or a committed copy held it; several copies at one device and PTL state take
+`--stack`."""
 
 import json
 import shutil
@@ -42,7 +43,8 @@ def test_a_run_from_a_store_with_no_entry_composes_the_copy_and_names_it(tmp_pat
 
     machine = run["machine"]
     assert machine["device"]["software_pinned_to"]["aiter"] == "41d4d8d7e"
-    assert machine["provenance"]["notes"].endswith(f"as {held['token']} in {COPY}")
+    notes = machine["provenance"]["notes"]
+    assert notes.endswith(f"as {held['token']} in a committed copy")
     floor = machine["provenance"]["origins"]["device.kernel_floor_s"]
     assert floor == held["provenance"]["origins"]["device.kernel_floor_s"]
     assert floor["origin"] == "probed"
@@ -56,7 +58,7 @@ def test_the_stores_own_entry_comes_before_the_copy(tmp_path):
     spec = compose(flags[1], ArtifactStore(store), flags[3])
 
     assert spec.value("device.name") == "MI355X"
-    assert spec.value("provenance.notes").endswith(f" in {ArtifactStore(store).root}")
+    assert spec.value("provenance.notes").endswith(" in a store")
 
 
 def test_bound_at_another_devices_ratios_names_the_copy_it_read(monkeypatch, tmp_path):
@@ -72,7 +74,7 @@ def test_bound_at_another_devices_ratios_names_the_copy_it_read(monkeypatch, tmp
 
     (machine,) = machines
     token = json.loads(COPY.read_text())["token"]
-    assert machine.value("provenance.notes").endswith(f"as {token} in {COPY}")
+    assert machine.value("provenance.notes").endswith(f"as {token} in a committed copy")
     assert machine.value("device.name") == "MI308X"
 
 
@@ -110,8 +112,8 @@ def test_several_copies_at_one_device_and_ptl_take_stack(tmp_path, monkeypatch):
 
     picked = compose("mi355x", store, "disabled", stack_of(other["key"]))
     assert picked.value("device.software_pinned_to.aiter") == "9205e1059"
-    named = copies / f"{key.token()}.json"
-    assert picked.value("provenance.notes").endswith(f" in {named}")
+    notes = picked.value("provenance.notes")
+    assert notes.endswith(f"as {key.token()} in a committed copy")
 
 
 def test_each_copy_is_named_by_its_keys_token():
