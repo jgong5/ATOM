@@ -332,10 +332,9 @@ from pathlib import Path
 
 import numpy as np
 
-from atom.compass.backends.json_file import read_jsonl
-
 from atom.compass.backends import json_file, launch_features, step_labels
 from atom.compass.backends.cost import fold_seconds
+from atom.compass.backends.json_file import read_jsonl
 from atom.compass.backends.shape import (
     DUTY_TAU,
     sum_context,
@@ -370,8 +369,8 @@ from atom.compass.backends.step_linear import (
     kda_columns,
     moe_column,
     moe_tokens,
-    peer_share,
     padded,
+    peer_share,
     peer_tokens,
     row_padding,
     rowmod,
@@ -664,7 +663,14 @@ PREFILL_SHORT_ENV = "COMPASS_FIT_PREFILL_SHORT"
 #: group's tokens.
 SATURATED = 0.9
 #: The opt-in columns whose variance inflation factor a vector states (`_vif`).
-OPT_IN = ("row_padding", "padded", "peer_tokens", *GATHER_COLUMNS, *GRAPH_COLUMNS, "short")
+OPT_IN = (
+    "row_padding",
+    "padded",
+    "peer_tokens",
+    *GATHER_COLUMNS,
+    *GRAPH_COLUMNS,
+    "short",
+)
 
 
 def _rung_key(rung: int | None) -> str:
@@ -848,7 +854,9 @@ def _columns(options, draft: bool = False) -> dict:
         "short": options.get("prefill_short") or None,
     }
     short = cols["short"]
-    if short is not None and (not isinstance(short, int) or isinstance(short, bool) or short < 1):
+    if short is not None and (
+        not isinstance(short, int) or isinstance(short, bool) or short < 1
+    ):
         raise ValueError(f"prefill_short is {short!r}, not a positive token count")
     if draft:
         return {f: None for f in cols} | {
@@ -1008,7 +1016,9 @@ def env_options(environ=None) -> dict:
         out["propose_query_cached"] = True
     if (short := env.get(PREFILL_SHORT_ENV)) not in (None, "", "0"):
         if not short.isdigit() or int(short) < 1:
-            raise ValueError(f"{PREFILL_SHORT_ENV}={short} is not 0 or a positive token count")
+            raise ValueError(
+                f"{PREFILL_SHORT_ENV}={short} is not 0 or a positive token count"
+            )
         out["prefill_short"] = int(short)
     return out
 
@@ -2058,7 +2068,10 @@ def fit_relay_joined(pairs) -> tuple[dict, dict]:
             sizes.append(nbytes)
     x = np.column_stack([np.ones(len(sizes)), sizes])
     (fixed, per_byte), report = _host_law(x, np.array(took), RELAY_FEATURES)
-    report["joined"] = {"requests": len(sizes), **{f"left_{k}": v for k, v in left.items()}}
+    report["joined"] = {
+        "requests": len(sizes),
+        **{f"left_{k}": v for k, v in left.items()},
+    }
     term = {"fixed_s": fixed, "per_byte_s": per_byte, "bytes": [min(sizes), max(sizes)]}
     return term, report
 

@@ -11,7 +11,9 @@ BLOCK, SLOT = 470016, 47071236
 
 
 def model(**kw):
-    return TransferModel(0.0007, 7e9, BLOCK, slot_bytes=SLOT, slot_after_blocks=True, **kw)
+    return TransferModel(
+        0.0007, 7e9, BLOCK, slot_bytes=SLOT, slot_after_blocks=True, **kw
+    )
 
 
 def test_absent_is_today():
@@ -49,7 +51,9 @@ def test_refusals():
     with pytest.raises(ValueError):
         model(slot_bandwidth_bytes_per_s=-1.0)
     with pytest.raises(ValueError):
-        SharedNic(model(slot_bandwidth_bytes_per_s=19e9, nic_bandwidth_bytes_per_s=12e9))
+        SharedNic(
+            model(slot_bandwidth_bytes_per_s=19e9, nic_bandwidth_bytes_per_s=12e9)
+        )
 
 
 def test_schema_takes_the_field():

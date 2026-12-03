@@ -293,7 +293,14 @@ def host_laws(
         ("hops", lambda: fit_hops(steps, clients)),
         *([("http_stream", lambda: fit_stream(steps))] if streamed else []),
         *(
-            [("relay", lambda: (fit_relay_joined if relay_join_on() else fit_relay)(relayed))]
+            [
+                (
+                    "relay",
+                    lambda: (fit_relay_joined if relay_join_on() else fit_relay)(
+                        relayed
+                    ),
+                )
+            ]
             if relayed
             else []
         ),

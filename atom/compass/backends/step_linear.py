@@ -472,7 +472,11 @@ class _Vector:
         self.short = None
         if "short" in features:
             self.short = spec.get("short_tokens")
-            if not isinstance(self.short, int) or isinstance(self.short, bool) or self.short < 1:
+            if (
+                not isinstance(self.short, int)
+                or isinstance(self.short, bool)
+                or self.short < 1
+            ):
                 raise ValueError(
                     f"the {name} vector carries short and states its short_tokens as "
                     f"{self.short!r}, not a positive token count"
@@ -1148,9 +1152,7 @@ class StepLinearBackend(CostBackend):
                 "tokens": lambda: sum_tokens(prefill),
                 "query_cached": lambda: sum_query_cached(prefill),
             }
-            counts = seqs + tuple(
-                extra[f]() for f in propose.features[len(PROPOSE) :]
-            )
+            counts = seqs + tuple(extra[f]() for f in propose.features[len(PROPOSE) :])
             terms += self._priced(law, propose, "propose", counts, what)
         if decode and law.draft_kv is not None and not dummy:
             kv = self._priced(law, law.draft_kv, "draft_kv", seqs, what)

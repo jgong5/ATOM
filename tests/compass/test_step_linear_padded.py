@@ -92,7 +92,12 @@ def test_padded_is_1_on_a_graph_replayed_with_pad_rows():
 
 
 def test_the_backend_prices_padded_on_padded_steps_only_and_no_hull_axis_holds_it():
-    coefficients = {"step": 0.02, "context": 1e-9, "graph_padding": 0.0, "padded": 0.011}
+    coefficients = {
+        "step": 0.02,
+        "context": 1e-9,
+        "graph_padding": 0.0,
+        "padded": 0.011,
+    }
     law = {
         "provenance": "the test's",
         "decode": {
@@ -127,7 +132,9 @@ def test_padded_is_fitted_per_rung_when_asked_and_off_by_default(tmp_path):
         "context",
         "graph_padding",
     ]
-    unset = _fit(tmp_path / "unset" / "dp0.jsonl", steps, padded=False, decode_shared=False)
+    unset = _fit(
+        tmp_path / "unset" / "dp0.jsonl", steps, padded=False, decode_shared=False
+    )
     assert json.dumps(unset) == json.dumps(off)
 
 
@@ -181,7 +188,9 @@ def test_the_shared_decode_solve_carries_each_rung_s_moe_tokens_when_asked(tmp_p
     for rung in (8, 16):
         got = law["decode"][str(rung)]["coefficients"]
         assert list(got) == ["step", "context", "graph_padding", "padded", "moe_tokens"]
-        assert got == pytest.approx(_truth(rung, shared=True) | {"moe_tokens": moe[rung]}, rel=1e-5)
+        assert got == pytest.approx(
+            _truth(rung, shared=True) | {"moe_tokens": moe[rung]}, rel=1e-5
+        )
     assert law["moe_routing"] == {"experts": 64, "top_k": 4}
     backend = StepLinearBackend(StepLinearLaw(law), 1)
     for rows, rung, seconds in steps[:30]:
@@ -196,7 +205,9 @@ def test_the_switches_read_from_the_environment():
     assert got == {"padded": True, "decode_shared": True}
     shared = env_options({"COMPASS_FIT_DECODE_SHARED": "moe_tokens"})
     assert shared == {"decode_shared": "moe_tokens"}
-    assert env_options({"COMPASS_FIT_PADDED": "0", "COMPASS_FIT_DECODE_SHARED": ""}) == {}
+    assert (
+        env_options({"COMPASS_FIT_PADDED": "0", "COMPASS_FIT_DECODE_SHARED": ""}) == {}
+    )
     for name in ("COMPASS_FIT_PADDED", "COMPASS_FIT_DECODE_SHARED"):
         with pytest.raises(ValueError, match=f"{name}=yes is not 0 or 1"):
             env_options({name: "yes"})

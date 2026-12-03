@@ -208,7 +208,9 @@ def test_under_draft_middle_an_output_prefill_s_draft_is_its_propose_over_its_to
 def test_query_cached_needs_the_tokens_switch_and_is_0_or_1():
     from atom.compass.backends.step_linear_fit import PROPOSE_QUERY_CACHED_ENV
 
-    assert env_options({PROPOSE_QUERY_CACHED_ENV: "1"}) == {"propose_query_cached": True}
+    assert env_options({PROPOSE_QUERY_CACHED_ENV: "1"}) == {
+        "propose_query_cached": True
+    }
     assert env_options({PROPOSE_QUERY_CACHED_ENV: "0"}) == {}
     with pytest.raises(ValueError, match=PROPOSE_QUERY_CACHED_ENV):
         env_options({PROPOSE_QUERY_CACHED_ENV: "2"})
@@ -258,11 +260,15 @@ def test_under_draft_middle_the_propose_vector_adds_query_cached_after_tokens(tm
     tok = fit(samples, options)[0]
     on = fit(samples, {**options, "propose_query_cached": True})[0]
     assert list(on["draft"]["propose"]["coefficients"]) == [
-        "step", "seqs", "tokens", "query_cached"
+        "step",
+        "seqs",
+        "tokens",
+        "query_cached",
     ]
     assert on["draft"]["propose"]["coefficients"] == pytest.approx(
         {"step": base, "seqs": 0.0, "tokens": PER_TOKEN, "query_cached": per_qc},
-        rel=1e-3, abs=1e-9,
+        rel=1e-3,
+        abs=1e-9,
     )
     assert on["draft"][DRAFT_MIDDLE] == "propose"
     assert "draft propose over prefill tokens and query x cached" in on["provenance"]
@@ -275,7 +281,9 @@ def test_under_draft_middle_the_propose_vector_adds_query_cached_after_tokens(tm
         view = (RequestShape(q, q + history, False),)
         output = backend.price(BatchView(view, produces_output=True))
         terms = {t.name: t.seconds for t in output.draft_terms}
-        assert terms["draft.propose.query_cached"] == pytest.approx(per_qc * q * history, rel=1e-3)
+        assert terms["draft.propose.query_cached"] == pytest.approx(
+            per_qc * q * history, rel=1e-3
+        )
         assert output.draft_seconds == pytest.approx(
             base + PER_TOKEN * q + per_qc * q * history, rel=1e-3
         )

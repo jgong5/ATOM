@@ -132,7 +132,12 @@ def test_a_relay_term_with_a_knot_prices_the_bytes_above_it_at_its_own_rate(
     knotted = compass_run.relay_bytes()
     assert knotted(4000) == pytest.approx(4000 * 1e-6)
     assert knotted(9000) == pytest.approx(5000 * 1e-6 + 4000 * 2e-7)
-    body = json.dumps({"kv_transfer_params": {"x": 1}, "prompt_token_ids": list(range(100_000, 101_000))})
+    body = json.dumps(
+        {
+            "kv_transfer_params": {"x": 1},
+            "prompt_token_ids": list(range(100_000, 101_000)),
+        }
+    )
     body = body.encode()
     n = 4000 + len(body)
     at, sent = stamped(body, compass_run.relay(), 4000, knotted)

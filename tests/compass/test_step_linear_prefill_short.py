@@ -13,7 +13,12 @@ import pytest
 from test_backend_step_linear import law
 from test_backend_step_linear_fit import _record, _steps
 
-from atom.compass.backends import BatchView, RequestShape, StepLinearBackend, StepLinearLaw
+from atom.compass.backends import (
+    BatchView,
+    RequestShape,
+    StepLinearBackend,
+    StepLinearLaw,
+)
 from atom.compass.backends.step_linear_fit import (
     PREFILL_SHORT_ENV,
     _columns,
@@ -103,7 +108,9 @@ def test_the_column_is_the_targets_alone_and_counted_last():
     view = BatchView((RequestShape(500, 600, False),), produces_output=True)
     cols = _columns({"prefill_short": K})
     got = _prefill_counts(view, "here", "history", 1, False, True, (), False, cols=cols)
-    plain = _prefill_counts(view, "here", "history", 1, False, True, (), False, cols=_columns({}))
+    plain = _prefill_counts(
+        view, "here", "history", 1, False, True, (), False, cols=_columns({})
+    )
     assert got == (*plain, K - 500)
 
 

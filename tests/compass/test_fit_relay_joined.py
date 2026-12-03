@@ -22,11 +22,26 @@ def _record(tmp_path, n=40):
         prompt, ps = 1000 + 997 * k, n - 1 - k
         nbytes = int(8.75 * prompt)
         enter, exit_ = t, t + 50_000_000
-        steps.append({"step": k, "is_dummy_run": False, "batch": [[ps, 4, prompt]], "t_enter_ns": enter,
-                      "t_exit_ns": exit_, "t_launch_ns": [enter + 10, enter + 1_000_000]})
+        steps.append(
+            {
+                "step": k,
+                "is_dummy_run": False,
+                "batch": [[ps, 4, prompt]],
+                "t_enter_ns": enter,
+                "t_exit_ns": exit_,
+                "t_launch_ns": [enter + 10, enter + 1_000_000],
+            }
+        )
         pw.append({"request_id": ps, "transfer_id": k, "write_nonce": 1000 + k})
         app = exit_ + int((FIXED + nbytes * PER_BYTE) * 1e9)
-        dw.append({"request_id": k, "write_nonce": 1000 + k, "t_load_ns": app + 1, "t_write_done_ns": app + 2})
+        dw.append(
+            {
+                "request_id": k,
+                "write_nonce": 1000 + k,
+                "t_load_ns": app + 1,
+                "t_write_done_ns": app + 2,
+            }
+        )
         hand.append({"t_recv_ns": app + 5, "prompt_tokens": prompt})
         lines.append(f"{app} 1 app {app} 0 1 1")
         lines.append(f"{app + 100} 1 body {app + 50} {nbytes} 1 1")
@@ -63,5 +78,5 @@ def test_prompt_mismatch_is_left_out(tmp_path):
     rows = [json.loads(x) for x in hand.read_text().splitlines()]
     rows[0]["prompt_tokens"] += 1
     hand.write_text("\n".join(map(json.dumps, rows)) + "\n")
-    term, report = slf.fit_relay_joined([(p, d)])
+    _, report = slf.fit_relay_joined([(p, d)])
     assert report["joined"]["left_prompt"] == 1 and report["joined"]["requests"] == 39

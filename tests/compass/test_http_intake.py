@@ -407,9 +407,22 @@ def _host(monkeypatch, tmp_path, intake):
         {"fixed_s": -4.3e-3, "per_byte_s": 5.6e-9},
         {"fixed_s": 4.3e-3, "per_byte_s": 5.6e-9, "knot_bytes": 2e6},
         {"fixed_s": 4.3e-3, "per_byte_s": 5.6e-9, "per_byte_hi_s": 4e-9},
-        {"fixed_s": 4.3e-3, "per_byte_s": 5.6e-9, "knot_bytes": -1, "per_byte_hi_s": 4e-9},
+        {
+            "fixed_s": 4.3e-3,
+            "per_byte_s": 5.6e-9,
+            "knot_bytes": -1,
+            "per_byte_hi_s": 4e-9,
+        },
     ],
-    ids=["no-fixed", "no-per-byte", "unknown-field", "negative", "knot-alone", "hi-alone", "negative-knot"],
+    ids=[
+        "no-fixed",
+        "no-per-byte",
+        "unknown-field",
+        "negative",
+        "knot-alone",
+        "hi-alone",
+        "negative-knot",
+    ],
 )
 def test_an_intake_a_charge_would_misread_is_refused(monkeypatch, tmp_path, intake):
     compass_run = _host(monkeypatch, tmp_path, intake)
@@ -420,12 +433,19 @@ def test_an_intake_a_charge_would_misread_is_refused(monkeypatch, tmp_path, inta
 def test_an_intake_with_a_knot_prices_the_bytes_above_it_at_its_own_rate(
     monkeypatch, tmp_path
 ):
-    compass_run = _host(monkeypatch, tmp_path, {"fixed_s": 4.3e-3, "per_byte_s": 5.6e-9})
+    compass_run = _host(
+        monkeypatch, tmp_path, {"fixed_s": 4.3e-3, "per_byte_s": 5.6e-9}
+    )
     assert compass_run.http_intake_bytes()(3_000_000) == 5.6e-9 * 3_000_000
     compass_run = _host(
         monkeypatch,
         tmp_path,
-        {"fixed_s": 4.3e-3, "per_byte_s": 5.6e-9, "knot_bytes": 2_000_000, "per_byte_hi_s": 4e-9},
+        {
+            "fixed_s": 4.3e-3,
+            "per_byte_s": 5.6e-9,
+            "knot_bytes": 2_000_000,
+            "per_byte_hi_s": 4e-9,
+        },
     )
     assert compass_run.http_intake() == (4.3e-3, 5.6e-9, 4.3e-3)
     priced = compass_run.http_intake_bytes()

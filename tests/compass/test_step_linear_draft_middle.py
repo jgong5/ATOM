@@ -10,9 +10,19 @@ import json
 import pytest
 from test_backend_step_linear_fit import _record, _steps, traced
 
-from atom.compass.backends import BatchView, RequestShape, StepLinearBackend, StepLinearLaw
-from atom.compass.backends.step_linear_fit import DRAFT_MIDDLE, DRAFT_MIDDLE_ENV, env_options, fit
+from atom.compass.backends import (
+    BatchView,
+    RequestShape,
+    StepLinearBackend,
+    StepLinearLaw,
+)
 from atom.compass.backends.step_labels import label
+from atom.compass.backends.step_linear_fit import (
+    DRAFT_MIDDLE,
+    DRAFT_MIDDLE_ENV,
+    env_options,
+    fit,
+)
 
 #: A middle chunk's draft-KV pass, per token and per token of cached history.
 KV = (2e-4, 4e-7, 1.5e-12)
@@ -55,7 +65,9 @@ def _glm_like(path):
 
 def _law(path, middle):
     samples = label(path)[0]
-    return fit(samples, {"form": "history", **({"draft_middle": True} if middle else {})})[0]
+    return fit(
+        samples, {"form": "history", **({"draft_middle": True} if middle else {})}
+    )[0]
 
 
 def test_the_switch_is_an_env_option():
@@ -65,24 +77,42 @@ def test_the_switch_is_an_env_option():
         env_options({DRAFT_MIDDLE_ENV: "yes"})
 
 
-def test_switched_the_draft_prefill_vector_fits_the_middle_chunks_and_an_output_prefill_prices_propose_alone(tmp_path):
+def test_switched_the_draft_prefill_vector_fits_the_middle_chunks_and_an_output_prefill_prices_propose_alone(
+    tmp_path,
+):
     path = _glm_like(tmp_path / "dp0.jsonl")
     old, new = _law(path, False), _law(path, True)
-    assert old["draft"].get("output_prefill_kv") is True and DRAFT_MIDDLE not in old["draft"]
-    assert new["draft"][DRAFT_MIDDLE] == "propose" and "output_prefill_kv" not in new["draft"]
+    assert (
+        old["draft"].get("output_prefill_kv") is True
+        and DRAFT_MIDDLE not in old["draft"]
+    )
+    assert (
+        new["draft"][DRAFT_MIDDLE] == "propose"
+        and "output_prefill_kv" not in new["draft"]
+    )
     rows = ((8192, 8192 + 100000, False),)
     view = tuple(RequestShape(q, k, d) for q, k, d in rows)
-    middle = StepLinearBackend(StepLinearLaw(new)).price(BatchView(view, produces_output=False))
+    middle = StepLinearBackend(StepLinearLaw(new)).price(
+        BatchView(view, produces_output=False)
+    )
     assert middle.draft_seconds == pytest.approx(_kv(rows), rel=1e-3)
-    output = StepLinearBackend(StepLinearLaw(new)).price(BatchView(view, produces_output=True))
+    output = StepLinearBackend(StepLinearLaw(new)).price(
+        BatchView(view, produces_output=True)
+    )
     assert output.draft_seconds == pytest.approx(PROPOSE, rel=1e-3)
     assert not [t for t in output.terms if t.name.startswith("draft.")]
     assert output.target_seconds == pytest.approx(
-        StepLinearBackend(StepLinearLaw(new)).price(BatchView(view, produces_output=True)).target_seconds
+        StepLinearBackend(StepLinearLaw(new))
+        .price(BatchView(view, produces_output=True))
+        .target_seconds
     )
     # unswitched, the marker labels pull the middle chunk's price off its pass
-    stale = StepLinearBackend(StepLinearLaw(old)).price(BatchView(view, produces_output=False))
-    assert abs(stale.draft_seconds / _kv(rows) - 1) > abs(middle.draft_seconds / _kv(rows) - 1)
+    stale = StepLinearBackend(StepLinearLaw(old)).price(
+        BatchView(view, produces_output=False)
+    )
+    assert abs(stale.draft_seconds / _kv(rows) - 1) > abs(
+        middle.draft_seconds / _kv(rows) - 1
+    )
 
 
 def test_a_law_stating_both_keys_is_refused(tmp_path):

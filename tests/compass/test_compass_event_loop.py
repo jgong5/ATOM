@@ -1629,8 +1629,14 @@ def test_an_intake_with_a_knot_charges_the_bytes_above_it_at_its_own_rate(
 ):
     from atom.compass import run as compass_run
 
-    intake = {"fixed_s": 2e-3, "per_byte_s": 1e-6, "idle_s": 2e-3, "bytes": [500, 4000],
-              "knot_bytes": 2000, "per_byte_hi_s": 2.5e-7}
+    intake = {
+        "fixed_s": 2e-3,
+        "per_byte_s": 1e-6,
+        "idle_s": 2e-3,
+        "bytes": [500, 4000],
+        "knot_bytes": 2000,
+        "per_byte_hi_s": 2.5e-7,
+    }
     path = tmp_path / "run.json"
     path.write_text(json.dumps({"bound_s": 600.0, "host": {"http_intake": intake}}))
     monkeypatch.setenv(compass_run.ENV, str(path))
