@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: MIT
-"""`COMPASS_FIT_DRAFT_MIDDLE`: a drafter whose output prefill fills its draft KV inside `propose` stamps the pass
-before `forward_done_event` (`d_draft_kv_ns`) as an empty marker. Unswitched, those near-zero labels are fitted beside
-the middle chunks' draft-KV passes and pull the draft prefill vector off them (#752 GLM-5.3-Flash: a flat ~11 ms over
-every history, 7-18 ms measured); switched, the vector fits the middle chunks alone and an output prefill's draft is
-its `propose` alone."""
+"""`COMPASS_FIT_DRAFT_MIDDLE`: a drafter whose output prefill fills its draft KV
+inside `propose` stamps the pass before `forward_done_event` (`d_draft_kv_ns`)
+as an empty marker. Unswitched, those near-zero labels are fitted beside the
+middle chunks' draft-KV passes and pull the draft prefill vector off them
+(wuhuikx/LLM-Booster#752 GLM-5.3-Flash: a flat ~11 ms over every history, 7-18
+ms measured); switched, the vector fits the middle chunks alone and an output
+prefill's draft is its `propose` alone."""
 
 import json
 

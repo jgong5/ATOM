@@ -330,10 +330,11 @@ DECODE_QUEUED_ENV = "COMPASS_DECODE_QUEUED"
 #: of its launch as its `compass_queued_s` (`runner.overrides`), as the
 #: measured recurrence (`parity.recurrence.check`) charges each decode its own
 #: `d_gap_ns`. Without it a priced decode starts at the previous forward's
-#: device end: on #752's GLM-5.3-Flash step B record a rung-1 decode's period
-#: is its `d_busy_ns` plus a 0.13 ms gap (0.13-0.14 ms at rungs 1-8, 0.31 ms at
-#: 64, the same on its c1 and c8 targets), and the priced recurrence charged
-#: the record's decodes 0.82% under their periods at the median.
+#: device end: on wuhuikx/LLM-Booster#752's GLM-5.3-Flash step B record a
+#: rung-1 decode's period is its `d_busy_ns` plus a 0.13 ms gap (0.13-0.14 ms
+#: at rungs 1-8, 0.31 ms at 64, the same on its c1 and c8 targets), and the
+#: priced recurrence charged the record's decodes 0.82% under their periods at
+#: the median.
 DECODE_QUEUED = "decode_queued"
 #: The fewest decode lines a rung needs for `decode_queued` to state it.
 DECODE_QUEUED_MIN = 20

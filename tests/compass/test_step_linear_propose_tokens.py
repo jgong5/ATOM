@@ -147,10 +147,11 @@ def test_a_serial_drafter_s_propose_vector_adds_no_tokens(samples):
 def test_under_draft_middle_an_output_prefill_s_draft_is_its_propose_over_its_tokens(
     tmp_path,
 ):
-    """GLM-5.3-Flash's MTP (#752) fills its draft KV inside propose on an output
-    prefill (`COMPASS_FIT_DRAFT_MIDDLE`: that step's draft is its propose alone);
-    with the switch too, that propose follows the step's prefill tokens, and a
-    middle chunk's draft stays its draft prefill vector's."""
+    """GLM-5.3-Flash's MTP (wuhuikx/LLM-Booster#752) fills its draft KV inside
+    propose on an output prefill (`COMPASS_FIT_DRAFT_MIDDLE`: that step's draft
+    is its propose alone); with the switch too, that propose follows the step's
+    prefill tokens, and a middle chunk's draft stays its draft prefill
+    vector's."""
     from test_step_linear_draft_middle import MARKER, _kv
 
     from atom.compass.backends.step_labels import label
@@ -222,9 +223,10 @@ def test_query_cached_alone_is_refused(samples):
 
 
 def test_under_draft_middle_the_propose_vector_adds_query_cached_after_tokens(tmp_path):
-    """GLM-5.3-Flash's MTP (#752) attends each token of its output prefill over
-    its row's history: with both switches the propose vector follows the
-    prefill tokens and their query x cached history, and a run prices both."""
+    """GLM-5.3-Flash's MTP (wuhuikx/LLM-Booster#752) attends each token of its
+    output prefill over its row's history: with both switches the propose
+    vector follows the prefill tokens and their query x cached history, and a
+    run prices both."""
     from test_step_linear_draft_middle import MARKER, _kv
 
     from atom.compass.backends.step_labels import label

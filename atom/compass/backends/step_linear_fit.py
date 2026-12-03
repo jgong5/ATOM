@@ -532,11 +532,11 @@ PADDED_ENV = "COMPASS_FIT_PADDED"
 #: drafter whose output prefill runs its draft-KV fill inside `propose`, after
 #: `forward_done_event`, so that the pass's own label (`d_draft_kv_ns`) is an
 #: empty marker. GLM-5.3-Flash's MTP stamps it at about 6 us on every output
-#: prefill (#752 cal.v2: median 5.9 us, max 11.8 us, 2,256 steps), and those
-#: near-zero labels, fitted beside the middle chunks' 7-18 ms under the
-#: relative-error solve, left the prefill vector at a flat ~11 ms over every
-#: history (`tokens` at 0, residual centre -15%) and priced each output
-#: prefill's empty pass at up to 7 ms.
+#: prefill (wuhuikx/LLM-Booster#752 cal.v2: median 5.9 us, max 11.8 us, 2,256
+#: steps), and those near-zero labels, fitted beside the middle chunks' 7-18 ms
+#: under the relative-error solve, left the prefill vector at a flat ~11 ms
+#: over every history (`tokens` at 0, residual centre -15%) and priced each
+#: output prefill's empty pass at up to 7 ms.
 DRAFT_MIDDLE_ENV = "COMPASS_FIT_DRAFT_MIDDLE"
 #: The draft law's key under `DRAFT_MIDDLE_ENV`, in place of
 #: `output_prefill_kv`: on an output prefill its prefill vector prices nothing
@@ -648,17 +648,19 @@ PROPOSE_TOKENS_ENV = "COMPASS_FIT_PROPOSE_TOKENS"
 #: Whether, under `PROPOSE_TOKENS_ENV`, the draft law's `propose` vector also
 #: adds `query_cached` (``1`` on; `PROPOSE_EXTRA`), the prefill rows' summed
 #: query x cached history: GLM-5.3-Flash's MTP attends every token of its
-#: output prefill over its row's history. On #752's CAL (cal.v2 + cal.add1,
-#: TP4) an 8k-token pass took 8.2 ms on histories under 16k a row and 13.2 ms
-#: past 64k; over `[1, seqs, tokens]` one slope cannot hold both.
+#: output prefill over its row's history. On wuhuikx/LLM-Booster#752's CAL
+#: (cal.v2 + cal.add1, TP4) an 8k-token pass took 8.2 ms on histories under
+#: 16k a row and 13.2 ms past 64k; over `[1, seqs, tokens]` one slope cannot
+#: hold both.
 PROPOSE_QUERY_CACHED_ENV = "COMPASS_FIT_PROPOSE_QUERY_CACHED"
 #: The token count K, a positive integer, at which the target law's prefill vector
 #: adds `short`, `max(0, K - tokens)` (`StepLinearLaw`); unset or ``0``, none.
 #: GLM-5.3-Flash's short prefills ran at their eager launch's ~70 ms pace, and
-#: over `[1, tokens, ...]` alone they lifted the intercept to 52 ms: on #752's CAL
-#: (cal.v2 + cal.add1, TP4) the vector priced 1-6k-token prefills 7-23% over
-#: their labels and the 8k middle chunks within 0.1%; at K = 2048 the
-#: 15-segment LOSO prefill MAE fell from 1.87% to 0.67% (#739, pre-registered).
+#: over `[1, tokens, ...]` alone they lifted the intercept to 52 ms: on
+#: wuhuikx/LLM-Booster#752's CAL (cal.v2 + cal.add1, TP4) the vector priced
+#: 1-6k-token prefills 7-23% over their labels and the 8k middle chunks within
+#: 0.1%; at K = 2048 the 15-segment LOSO prefill MAE fell from 1.87% to 0.67%
+#: (wuhuikx/LLM-Booster#739, pre-registered).
 PREFILL_SHORT_ENV = "COMPASS_FIT_PREFILL_SHORT"
 #: The share of the routed experts past which a rung's median step's
 #: `moe_experts` count is saturated: past it the column barely moves with the

@@ -134,9 +134,10 @@ Last of all a prefill vector may add `short` (`step_linear_fit.PREFILL_SHORT_ENV
 falls below K. A short prefill's device labels sit on its host launch's pace
 (GLM-5.3-Flash's eager prefill launch runs ~70 ms whatever its tokens), so a
 vector over `[1, tokens, ...]` alone takes its intercept from them and prices
-the device-bound steps between them and the full step budget high: on #752's
-CAL (cal.v2 + cal.add1, TP4) 1-6k-token prefills read 7-23% over their labels
-in-sample, and the targets' middle chunks of 2-4k tokens 12-19% over. The
+the device-bound steps between them and the full step budget high: on
+wuhuikx/LLM-Booster#752's CAL (cal.v2 + cal.add1, TP4) 1-6k-token prefills read
+7-23% over their labels in-sample, and the targets' middle chunks of 2-4k
+tokens 12-19% over. The
 column gives the short steps their own slope, so `step` and `tokens` follow the
 device-bound ones. A vector with it states `short_tokens`, a positive token
 count.
@@ -171,11 +172,11 @@ which `graph_padding` also holds. At one data-parallel rank the two follow each
 other within a rung; a step whose rung a wider peer set separates them.
 After it a decode vector may add `padded` (`padded`), 1 on a step whose decode
 rows are fewer than its capture rung, a graph replayed with pad rows, else 0
-(0 eager). On GLM-5.3-Flash at TP4 with MTP3 (#3720, #752) a decode graph
-replayed with pad rows runs 11-18 ms longer than the same rung's full one at
-rungs 16-64, whatever the padding: a padding column, linear in the slots or in
-their context, prices the full rung's steps 50-66% slow. It is an indicator,
-no hull coordinate (`hull_axes`).
+(0 eager). On GLM-5.3-Flash at TP4 with MTP3 (#3720, wuhuikx/LLM-Booster#752)
+a decode graph replayed with pad rows runs 11-18 ms longer than the same rung's
+full one at rungs 16-64, whatever the padding: a padding column, linear in the
+slots or in their context, prices the full rung's steps 50-66% slow. It is an
+indicator, no hull coordinate (`hull_axes`).
 After the MoE column it may add `peer_tokens` (`peer_tokens`), the real MoE
 tokens its data-parallel peers bring to the gather, `moe_tokens` less its own
 decode rows' tokens, 0 on one rank: at a rung whose `moe_experts` reaches

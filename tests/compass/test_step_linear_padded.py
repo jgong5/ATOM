@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""The opt-in decode `padded` column and the shared decode solve (#3720, #752).
+"""The opt-in decode `padded` column and the shared decode solve (#3720,
+wuhuikx/LLM-Booster#752).
 
 `padded` is 1 on a decode step whose rows are fewer than its capture rung, a
 graph replayed with pad rows, else 0: on GLM-5.3-Flash at TP4 with MTP3 such a

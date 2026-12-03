@@ -98,8 +98,9 @@ class TransferModel:
     #: What the state slot's write attains on its own, 0 when the link states
     #: none: the slot then moves at `bandwidth_bytes_per_s`, as the blocks do.
     #: Mooncake writes a KDA slot as its own phase, after the pages, region by
-    #: region (`_execute_block_slot_transfer`), at a rate of its own (#752 GLM
-    #: Cell B CAL: 19 GB/s a rank beside the blocks' 7).
+    #: region (`_execute_block_slot_transfer`), at a rate of its own
+    #: (wuhuikx/LLM-Booster#752 GLM Cell B CAL: 19 GB/s a rank beside the
+    #: blocks' 7).
     slot_bandwidth_bytes_per_s: float = 0.0
 
     def __post_init__(self) -> None:

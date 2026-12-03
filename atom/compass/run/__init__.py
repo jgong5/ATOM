@@ -3748,8 +3748,9 @@ def relay() -> tuple[float, float, float] | None:
 def per_bytes(term: dict | None):
     """The bytes part of an ``http_intake`` or ``relay`` `term`, a function of
     n bytes: ``per_byte_s x n``, or with `KNOT_KEYS` ``per_byte_s x min(n,
-    knot_bytes) + per_byte_hi_s x max(0, n - knot_bytes)`` (#752, GLM Cell B:
-    decode's intake costs less a byte above ~2 MB); None for no term."""
+    knot_bytes) + per_byte_hi_s x max(0, n - knot_bytes)``
+    (wuhuikx/LLM-Booster#752, GLM Cell B: decode's intake costs less a byte
+    above ~2 MB); None for no term."""
     if term is None:
         return None
     per_byte = term["per_byte_s"]
