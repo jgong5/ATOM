@@ -83,6 +83,7 @@ import argparse
 import collections
 import heapq
 import itertools
+import json
 import math
 import os
 import pickle
@@ -765,6 +766,39 @@ class MooncakeStoreLP(StationLP):
         self.events: list = []  # heap of (time, order, callable): puts' starts and ends
         self._order = itertools.count()
         self.counts = dict.fromkeys(COUNTS, 0)
+        # COMPASS_LOOKUP_STAMPS=1 (logging only): a 'storeput' line a put (`_stamp_put`).
+        self._stamps = os.environ.get("COMPASS_LOOKUP_STAMPS", "0") not in ("", "0")
+
+    def _stamp_put(self, engine: str, keys, start: float, end: float, arrival: float, now: float) -> None:
+        """`COMPASS_LOOKUP_STAMPS`: one ``compass: c3stamp`` 'storeput' line on fd 2 at a put's take (`now`, the LP clock), before the
+        master takes it: per (rank, draft) its keys, those the Store holds no object of (absent: the put takes them), those it holds
+        unpublished (pending), the absent chunks' runs ``[offset, length]`` in key order, and each pool's used share. Reads only."""
+        try:
+            master = self.master
+            pool_of = getattr(master, "_pool", None)
+            by: dict = {}
+            for key in keys:
+                obj = (pool_of(key) if pool_of is not None else master).objects.get(key)
+                m = KEY_RANK.search(key)
+                c = by.setdefault((int(m[1]) if m else -1, int(DRAFT_SEGMENT in key)), [0, 0, 0, []])
+                i, c[0] = c[0], c[0] + 1
+                if obj is None:
+                    c[1] += 1
+                    runs = c[3]
+                    if runs and runs[-1][0] + runs[-1][1] == i:
+                        runs[-1][1] += 1
+                    else:
+                        runs.append([i, 1])
+                elif not obj.published:
+                    c[2] += 1
+            line = {
+                "ev": "storeput", "t": now, "engine": engine, "start": start, "end": end, "arrival": arrival,
+                "by": [[r, d, *c] for (r, d), c in sorted(by.items())],
+                "used": [round(m.used / m.capacity, 4) for m in getattr(master, "masters", [master])],
+            }
+            os.write(2, ("compass: c3stamp " + json.dumps(line) + "\n").encode())
+        except Exception:  # noqa: BLE001  # logging never changes the run
+            pass
 
     def _take(self, ch: str, arrival: float, frames: list[bytes]) -> None:
         if self._check_plans is not None:
@@ -777,6 +811,8 @@ class MooncakeStoreLP(StationLP):
             engine = ch.partition("->")[0]
 
             def take(now: float) -> None:
+                if self._stamps:
+                    self._stamp_put(engine, keys, start, end, arrival, now)
                 new = self.master.put(keys, groups, engine, now)
                 self._at_time(max(end, arrival), lambda t: self.master.publish(new, t))
 

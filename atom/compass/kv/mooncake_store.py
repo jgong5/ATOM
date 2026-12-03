@@ -152,7 +152,8 @@ logger = logging.getLogger(__name__)
 #: the reply's arrival on this engine, keys, present), ``pass`` / ``clear`` (an admission pass that `lookup_pending` defers on the
 #: request's in-flight lookup, and the first pass after deferrals that does not), ``seen`` (the first ``poll`` / ``answered`` that finds
 #: the answer), ``early`` (an early-load candidate's gate outcome when it changes: a skip reason, its submission, each with the KV gate's inputs used / total /
-#: need / held as ATOM's gate reads them; its prefill), ``kvsplit`` (at most once a second: P's KV pool by holder -- used / total,
+#: need / held as ATOM's gate reads them; its prefill), ``savepx`` (a save copy's priced missing chunks a window, highest first,
+#: from the request's last lookup reply, as `_stage_queue` prices them; the Store LP logs each put's presence at its take, 'storeput'), ``kvsplit`` (at most once a second: P's KV pool by holder -- used / total,
 #: early entries + held, running, waiting and the blocks they hold, remote-KV parks, sends awaiting D's release + their blocks). Loads' lanes are already logged
 #: ('... of ..., N chunks: queued at A, from B to C', `lmcache_offload.Lanes`); hand-off steps and first forwards are in the step
 #: tables. Logging only: no clock call, no state the run reads; unset, nothing is installed.
@@ -1316,6 +1317,11 @@ class StoreShell:
                 for i in range(n, 0, -size)
             ]
             steps = stage_stream.save_steps(terms["save"][k], missing) if n else []
+            if _STAMP_SHELL is not None:  # LOOKUP_STAMPS: what this save's windows are priced at (reads only)
+                _stamp(
+                    "savepx", rid=str(req.req_id), k=k, handoff=t, first=first, n=n, win=size, miss=missing,
+                    leased=str(req.req_id) in self._leases, dl=deadline,
+                )
         lease = {"deadline": deadline, "present": present}
         self._stage.queue(
             stage_stream.Copy(

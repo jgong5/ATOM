@@ -170,3 +170,65 @@ def test_kvsplit_after_the_sweep(shell, caplog, monkeypatch):
     with caplog.at_level(logging.INFO, logger=LOG):
         assert Scheduler._early_load_tier_prefixes(sched) == 3
     assert [s["ev"] for s in stamps(caplog)] == ["kvsplit"]
+
+
+# --- step 9: a save's priced missing chunks (savepx) and the Store LP's presence at each put's take (storeput) ---------
+
+
+def test_savepx_lists_the_priced_missing_a_window_and_changes_no_price(monkeypatch, caplog):
+    from test_mooncake_store_stage_stream import _shell
+
+    from atom.compass.kv import stage_stream
+    from atom.kv_transfer.offload.mooncake_store.keys import chunk_keys
+
+    monkeypatch.setattr(stage_stream, "drain", lambda: [])
+
+    def run(stamped):
+        fake, req, clock, done, sent, refused = _shell(world=1)
+        keys = chunk_keys("ns", 0, 1, req.chunk_hashes, 0, 8)
+        fake._leases = {"r": (99.0, {key: "engine-P-pp0" for key in keys[:3]})}
+        rt = SimpleNamespace(in_run=True, now=0.5, owner=threading.current_thread())
+        monkeypatch.setattr(ms, "_STAMP_SHELL", SimpleNamespace(_rt=rt) if stamped else None)
+        fake._stage_queue(0, "save", req, 0.25)
+        clock.t = 5.0
+        fake._stage_run_due()
+        return sent
+
+    with caplog.at_level(logging.INFO, logger=LOG):
+        off = run(False)
+        assert not stamps(caplog)
+        on = run(True)
+    assert on == off and on[0][0] == "put"  # the same put, start and end
+    assert stamps(caplog) == [
+        {"ev": "savepx", "t": 0.5, "rid": "r", "k": 0, "handoff": 0.25, "first": 0, "n": 8, "win": 2,
+         "miss": [2, 2, 1, 0], "leased": True, "dl": 99.0}
+    ]
+
+
+def test_storeput_logs_presence_before_the_take_and_changes_nothing(monkeypatch, capfd):
+    from test_mooncake_store_lp import XFER, _keys, _loop, _serve
+
+    def run(stamped):
+        if stamped:
+            monkeypatch.setenv(ms.LOOKUP_STAMPS, "1")
+        else:
+            monkeypatch.delenv(ms.LOOKUP_STAMPS, raising=False)
+        lp, rt = _loop()
+        (k0, g0), (k1, g1) = _keys(0), _keys(1)
+        _serve(lp, rt, [
+            (1.0, XFER, ("put", k0, g0, 1.0, 2.0)),  # nothing held
+            (1.5, XFER, ("put", k0 + k1, g0 + g1, 1.5, 3.0)),  # chunk 0 pending (unpublished), chunk 1 absent
+            (2.5, XFER, ("put", k0, g0, 2.5, 3.5)),  # chunk 0 published at 2.0: held
+        ])
+        return lp.counts, lp.master.used, sorted((k, o.published) for k, o in lp.master.objects.items())
+
+    off = run(False)
+    assert "c3stamp" not in capfd.readouterr().err
+    on = run(True)
+    assert on == off
+    lines = [json.loads(x.split("c3stamp ", 1)[1]) for x in capfd.readouterr().err.splitlines() if "c3stamp" in x]
+    assert [(x["ev"], x["t"], x["start"], x["end"], x["by"], x["used"]) for x in lines] == [
+        ("storeput", 1.0, 1.0, 2.0, [[0, 0, 1, 1, 0, [[0, 1]]], [1, 0, 1, 1, 0, [[0, 1]]]], [0.0]),
+        ("storeput", 1.5, 1.5, 3.0, [[0, 0, 2, 1, 1, [[1, 1]]], [1, 0, 2, 1, 1, [[1, 1]]]], [0.01]),
+        ("storeput", 2.5, 2.5, 3.5, [[0, 0, 1, 0, 0, []], [1, 0, 1, 0, 0, []]], [0.02]),
+    ]
