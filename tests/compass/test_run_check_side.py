@@ -279,3 +279,37 @@ def test_a_plain_check_of_a_side_s_arguments_names_that_side_s_check(tmp_path, s
 
     with pytest.raises(ValueError, match=f"check it with --check {side}, without"):
         drive_run.main([*flags, "--", "--model", "m", "--kv-transfer-config", kv])
+
+
+@pytest.mark.parametrize("side", ["prefill", "decode"])
+def test_each_side_s_check_reads_its_own_words_over_the_process_s(
+    tmp_path, monkeypatch, capsys, side
+):
+    atom_args = side_args(tmp_path, monkeypatch, side)
+    # The prefill side's variables move from the process to PREFILL_ENV, which
+    # deploy.sh sets in the prefill side's instances alone.
+    own = SIDES["prefill"][1]
+    for name in own:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("PREFILL_ENV", " ".join(f"{k}={v}" for k, v in own.items()))
+    monkeypatch.setenv("DECODE_ENV", "")
+
+    assert checked(pair(tmp_path, readings=False), side, atom_args) == 1
+
+    out = capsys.readouterr().out
+    assert lacked(out) == [*COVERED[side], "memory readings: missing"]
+    # The readings command names each variable the check set.
+    named = {"AITER_LOG_LEVEL": "WARNING"} | (own if side == "prefill" else {})
+    made = out.rsplit("made by: ", 1)[1].split(" compass measure memory ")[0]
+    assert sorted(made.split()) == sorted(f"{k}={v}" for k, v in named.items())
+
+
+def test_a_side_s_word_that_is_no_name_value_refuses_as_deploy_sh_refuses_it(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("DECODE_ENV", "ATOM_NUMA_BIND=1 5")
+    flags = ["--step-stub", stub(tmp_path), *platform(tmp_path)]
+
+    with pytest.raises(ValueError) as e:
+        drive_run.main([*flags, "--check", "decode", "--", "--model", "m"])
+    assert str(e.value) == "DECODE_ENV takes NAME=VALUE words, not 5"

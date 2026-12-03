@@ -151,9 +151,12 @@
 # parse those words again, so OUT, this tree and the caller's directory must be
 # paths `printf %q` leaves as they are. That node sees them at their paths, and,
 # simulated, this node's 127.0.0.1. Simulated, where the host entries' hops
-# differ, the decode's are picked under the environment the first decode
-# instance's prefix starts its command in, which `PREFIX env -0` shows, one more
-# command under it, as the prefill's are under this script's.
+# differ, each instance picks its entry under the variables its command starts
+# in: those its --on prefix starts it in, which `PREFIX env -0` shows, one more
+# command under it, else this script's, then its side's (PREFILL_ENV,
+# DECODE_ENV), then its own (--env). A side's instances whose picks state other
+# hops or ingress exit 1 before any process starts, naming both: the run file
+# holds one of each a side (`runfile._picked`).
 set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
@@ -216,7 +219,7 @@ for i in "${!sides[@]}"; do
     first=$([[ ${sides[i]} == prefill ]] && echo 0 || echo $NP)
     [[ $(quoted "atom_$i") == "$(quoted "atom_$first")" ]] || bad "${names[i]}'s ATOM arguments differ from ${names[first]}'s: every instance of a side takes the same"
 done
-declare -n prefill=atom_0 decode=atom_$NP decode_on=on_$NP
+declare -n prefill=atom_0 decode=atom_$NP
 ATOMESH=${ATOMESH:-atomesh} ROUTER_LP=
 # A simulated router chooses among a side's instances as LP `router`, as a
 # --dp-aware one chooses among DP ranks.
@@ -246,6 +249,16 @@ read -ra decode_env <<<"${DECODE_ENV:-}"
 for word in "${prefill_env[@]}" "${decode_env[@]}"; do
     [[ $word =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || bad "PREFILL_ENV and DECODE_ENV take NAME=VALUE words, not $word"
 done
+# Instance I's variables, vars_I: its side's, then its own (--env), which win.
+# The build picks each instance's host entry from its side, its name, its --on
+# prefix and its variables, counted.
+picks=()
+for i in "${!sides[@]}"; do
+    declare -n side_vars=${sides[i]}_env own_vars=env_$i vars=vars_$i on=on_$i
+    vars=("${side_vars[@]}" "${own_vars[@]}")
+    picks+=("${sides[i]}" "${names[i]}" "${on[*]}" ${#vars[@]} "${vars[@]}")
+    unset -n side_vars own_vars vars on
+done
 
 compass_env "$ROOT"
 compass_require_tree "$ROOT" || exit $?
@@ -258,8 +271,8 @@ RUN_FILE= CLOCK=
 # listeners take one per rank from its handshake port. The decode's handshake
 # port, the prefill's plus its ranks as the nightly's 1P1D launch gives it, is
 # not held: its listeners bind ports the kernel hands out.
-ports=$(python3 - $$ "$RUN_FILE" "$KV_LINK" "$ROUTER_LP" "${decode_on[*]}" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${decode[@]}" <<'EOF'
-import argparse, json, random, socket, subprocess, sys
+ports=$(python3 - $$ "$RUN_FILE" "$KV_LINK" "$ROUTER_LP" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${picks[@]}" <<'EOF'
+import argparse, functools, json, os, random, socket, subprocess, sys
 from pathlib import Path
 from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactRefusal
@@ -270,11 +283,15 @@ from atom.compass.spec import SpecRefusal
 # Python names a program read from stdin <stdin>, a file that a process this
 # one spawns to resolve a side's config would run as its main, and not find.
 globals().pop("__file__", None)
-script, run_file, kv_link, router_lp, on, prefix_s, np_, nd, n, *words = sys.argv[1:]
+script, run_file, kv_link, router_lp, prefix_s, np_, nd, *words = sys.argv[1:]
 np_, nd = int(np_), int(nd)
-flags, words = words[: int(n)], words[int(n) :]
-k = int(words[0])
-prefill, decode = words[1 : 1 + k], words[1 + k :]
+def counted():
+    """The next words, as many as the word before them says."""
+    global words
+    n, *words = words
+    taken, words = words[: int(n)], words[int(n) :]
+    return taken
+flags, prefill, decode = counted(), counted(), counted()
 held, room = [], serve.below_ephemeral(serve.DEPLOY_PORTS)
 def block(n):
     bases = range(room.start, room.stop - n + 1)
@@ -304,21 +321,29 @@ if not run_file:
     ranks = engine.data_parallel_size * engine.tensor_parallel_size * engine.pipeline_parallel_size
     bases = [block(ranks) for _ in range(np_)]
     hand(router, prometheus, "-", "-", *bases, *(bases[0] + ranks + k for k in range(nd)))
-def decode_env():
-    """The environment --on's prefix starts the decode's command in, with what
-    compass_env sets over it there."""
-    shown = subprocess.run([*on.split(), "env", "-0"], stdin=subprocess.DEVNULL, capture_output=True, timeout=float(prefix_s))
-    if shown.returncode:
-        said = shown.stderr.decode(errors="replace").strip()
-        raise ValueError(f"--on's prefix exited {shown.returncode} showing the decode's environment: {said}")
-    env = dict(v.split("=", 1) for v in shown.stdout.decode(errors="surrogateescape").split("\0") if v)
-    return env | side_env(env)
+def variables(name, on, words):
+    """The variables instance `name`'s command starts in: the environment its
+    --on prefix starts it in, with what compass_env sets over it there, else
+    this script's, which compass_env has set; then its `words`, NAME=VALUE."""
+    env = dict(os.environ)
+    if on:
+        shown = subprocess.run([*on.split(), "env", "-0"], stdin=subprocess.DEVNULL, capture_output=True, timeout=float(prefix_s))
+        if shown.returncode:
+            said = shown.stderr.decode(errors="replace").strip()
+            raise ValueError(f"--on's prefix exited {shown.returncode} showing the {name}'s environment: {said}")
+        env = dict(v.split("=", 1) for v in shown.stdout.decode(errors="surrogateescape").split("\0") if v)
+        env |= side_env(env)
+    return env | dict(word.split("=", 1) for word in words)
+instances = {"prefill": [], "decode": []}
+while words:
+    side, name, on, *words = words
+    instances[side].append((name, functools.partial(variables, name, on, counted())))
 parser = argparse.ArgumentParser(prog="deploy.sh run")
 runfile.add_arguments(parser)
 parser.add_argument("--acceptance-record", metavar="RECORD")
 args = parser.parse_args(flags)
 try:
-    run = runfile.prefill_decode(args, prefill, decode, kv_link, decode_env if on else None)
+    run = runfile.prefill_decode(args, prefill, decode, kv_link, instances)
     for side, count in (("prefill_instances", np_), ("decode_instances", nd)):
         if count > 1:
             run[side] = count
@@ -387,9 +412,7 @@ fi
 
 instance() { # I: write instance I's command, OUT/<name>.sh, and run it
     local i=$1 name=${names[$1]}
-    local -n atom=atom_$1 own=own_$1 prefix=on_$1 side_vars=${sides[$1]}_env own_vars=env_$1
-    # Its side's variables (PREFILL_ENV, DECODE_ENV), then its own (--env), which win.
-    local vars=("${side_vars[@]}" "${own_vars[@]}")
+    local -n atom=atom_$1 own=own_$1 prefix=on_$1 vars=vars_$1
     local role=kv_consumer command=("$cmd" --join "$RUN_FILE") several=$ND
     [[ ${sides[i]} == decode ]] || role=kv_producer several=$NP
     local kv="{\"kv_role\":\"$role\",\"kv_connector\":\"compass\",\"compass_kv_write_req\":\"tcp://127.0.0.1:${KV_PORTS[i]}\""
