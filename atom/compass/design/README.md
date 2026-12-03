@@ -2,8 +2,10 @@
 
 **Status: reviewed and approved, 2026-09-20. Design only — no code has been written
 against it yet.** Every document carries a matching header.
-**Decisions D0–D119, with no gaps, and their sub-decisions** are indexed at the end of this
-file. The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
+**Decisions D0–D119 and D122, and their sub-decisions** are indexed at the end of this
+file; D120 and D121 are held for the open design PRs
+[#2713](https://github.com/jgong5/ATOM/pull/2713) and
+[#3955](https://github.com/jgong5/ATOM/pull/3955). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
 and the cross-cutting issues. Implementation follows the execution plan in `16`.
 
 ---
@@ -221,7 +223,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 
 | Layer | Component | Document | Decisions |
 |---|---|---|---|
-| L1 | Clock Authority, grant rule, LP collapse | [`01_execution_and_time_model.md`](01_execution_and_time_model.md) | D3, D3.1, D3.6 |
+| L1 | Clock Authority, grant rule, LP collapse | [`01_execution_and_time_model.md`](01_execution_and_time_model.md) | D3, D3.1, D3.6, D3.7 |
 | L1 | Causality detectors | [`01`](01_execution_and_time_model.md) | D3.2 |
 | L1 | CA deployment (co-hosted / standalone) | [`01`](01_execution_and_time_model.md) | D3.3 |
 | L1 | Wait interception contract (K1–K9 mechanisms) | [`01`](01_execution_and_time_model.md) | D4, D5 |
@@ -244,7 +246,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L5 | Three bars a cut in calibration time meets; the step bench on several cards, its repeats, the op plan's rungs, and a step grid prediction planned from its simulated runs | [`07`](07_calibration_toolchain.md) | D118 |
 | L5 | A step linear law calibrated from designed load on the real server, every feature it fits, a candidate beside `19` D113's record list | [`07`](07_calibration_toolchain.md) | D119 |
 | L5 | Machine spec layers, their schema, `measure device` and `fit device` | [`05_machine_spec_and_probes.md`](05_machine_spec_and_probes.md) | D24–D26 |
-| L5 | `compass advice`, a user's configuration space searched with calibration kept apart; each run's per-request split and report; the dashboard | [`19_adoption.md`](19_adoption.md) | D108–D117 |
+| L5 | `compass advice`, a user's configuration space searched with calibration kept apart; each run's per-request split and report; the dashboard; a calibration carried to a CPU machine as one bundle | [`19_adoption.md`](19_adoption.md) | D108–D117, D122 |
 | L0 | Artifact store, keys, invalidation | [`07`](07_calibration_toolchain.md) | D41, D43 |
 | — | Validation protocol (judges all of it) | [`08_validation_protocol.md`](08_validation_protocol.md) | D43.1, D44–D52 (+ D45.1, D50.1, D50.2, D50.3) |
 | L5 | Configuration surface: flags, precedence, the `compass` commands with their inputs and outputs | [`13_configuration_surface.md`](13_configuration_surface.md) | D78–D81 |
@@ -374,7 +376,8 @@ Final proof is **paired simulated and real execution of cc-traces proper**.
 |---|---|
 | **M1** | **[#627](https://github.com/jgong5/ATOM/issues/627) stages 1 and 1b: cc-traces end to end on a GPU-free simulated run** (`16` D95). Stage 1 drives cc-traces through agentx-harness at TP1; stage 1b adds atomesh at 1P+1D; each run ends by the finish. Built on the discrete-event foundation, fake models covering prefill, decode and KV need, and the test harness |
 | **M2 — v1** | **#627 stage 3: DeepSeek-V4-Pro 1P+1D on MI355X within the targets above**, first in the nightly configurations with expert parallelism off, then at EP8 — each step first the same scheduling decisions as the real engine, then the separable results of `08` D44 and the configuration-ranking gate; **the MI455 roofline projection** of stage 3c, held to the soundness checks of `16` D95 and then frozen; last, **stage 4: DeepSeek-V4.1-Flash measured on MI455 and graded by the step linear backend in two TP4 DSpark5 cells**, with the analytical bound checked on the same runs (`16` *Stage 4*, [#2138](https://github.com/jgong5/ATOM/issues/2138)). **First gate, #627 stage 2:** Qwen3.8-27B TP1 on MI308X, paired real and simulated cc-traces graded by `08` |
-| ~~M3–M7~~ | Retired by `16` D95, which maps each one to where its scope went. PP, EP beyond one node, and further models come after v1 |
+| **M3** | **v1 plus one month: DeepSeek-V4.1-Flash's C1228 recipe on pit2's MI355X**, its 8P16D deployment from a 1P1D record, its 1P1D sweep and a TP and EP point, each point lying on its bound commit's real curve by `08` D45.1, with the split, the report and one page for every graded run, each whole client run simulated in at most 1.2 times the real one's wall time; adoption's exit is #4145's on MiniMax-M3.1-Flash, decodes A and B, graded the same way; MI455 by projection; each graded cell bound to its own commit, later commits guarded by scenario cases and system tests (`16` D95.3). Reuses the retired M3's name |
+| ~~M3–M7~~ | Retired by `16` D95, which maps each one to where its scope went. PP, EP beyond one node, and further models come after v1. The name M3 is reused by `16` D95.3 |
 | **M3-Agentic** | **[#3256](https://github.com/jgong5/ATOM/issues/3256): ATOM's MiniMax-M3 AgentX submission to InferenceX, simulated on MI355X**, every arm and point, each simulated curve lying on this branch's real one by `08` D45.1, with EAGLE3 and the `lmcache_offload` tier (`16` D95.1). Named for the model, not the retired M3 |
 | **DSv41-DPEP** | **[#3423](https://github.com/jgong5/ATOM/issues/3423): the DP points of ATOM's DeepSeek-V4.1-Flash AgentX submission to InferenceX, simulated on MI355X**, DTP2 and DEP2 with DSpark5, each point graded by `08` D45.1 on both backends (`16` D95.2) |
 
@@ -585,7 +588,7 @@ The documents use these precisely; a reader will bounce off without them.
 | Doc | Title | What it settles |
 |---|---|---|
 | [`13`](13_configuration_surface.md) | The Configuration Surface | Three homes for a setting, and the test that assigns them. Precedence is CLI > artifact > **refuse**, with no environment level. `compass run`'s flags, handed to ATOM in a run file; one `compass` entry, the only way users reach Compass, whose commands, with their inputs and outputs, run the toolchain, the original ones deprecated; one instance per `record` or `run`, serving client runs started apart; and an audit of what is deliberately *not* a flag. |
-| [`14`](14_speculative_decoding.md) | Speculative Decoding and MTP | Three of the four changes are routine. Acceptance is a **stated input** carrying a method, through ATOM's existing flags, fed the *measured per-position distribution* rather than a mean. No new cost form — decode becomes the `N_Q = 1` case of the general one. |
+| [`14`](14_speculative_decoding.md) | Speculative Decoding and MTP | Three of the four changes are routine. Acceptance is a **stated input** carrying a method, through ATOM's existing flags, a per-position distribution rather than a mean, and a graded cell states one on its real and simulated runs alike (#4296). No new cost form — decode becomes the `N_Q = 1` case of the general one. |
 | [`15`](15_parallelism_support.md) | Parallelism Support | One frame of four questions per strategy. **Only PP adds logical processes** - TP, DP and EP each sit behind a barrier ATOM already has. DP is the one that couples *scheduling decisions*, through a per-forward collective that rewrites the batch; both its collectives run for real, because both reduce over scheduling metadata rather than model outputs. Explicit M1/M2 split; PP after v1. |
 
 ### Part VI — What is not settled
@@ -612,7 +615,7 @@ The documents use these precisely; a reader will bounce off without them.
 
 | Decisions | Document |
 |---|---|
-| D0 – D9 (+ D3.1–D3.6, D5.1, D6.1, D6.2) | `01` Execution and Time Model |
+| D0 – D9 (+ D3.1–D3.7, D5.1, D6.1, D6.2) | `01` Execution and Time Model |
 | D10 – D12 (+ D10.1) | `02` Model Runner Seam and Cost Backend |
 | D13 – D16 (+ D13.1) | `03` Memory Model and the KV Pool |
 | D17 – D23 (+ D18.1) | `04` Model Capture and the Cost IR |
@@ -626,10 +629,10 @@ The documents use these precisely; a reader will bounce off without them.
 | D78 – D81 | `13` The Configuration Surface |
 | D82 – D87 (+ D87.1, D87.2) | `14` Speculative Decoding and MTP |
 | D88 – D94 (+ D90.1, D92.1) | `15` Parallelism Support (TP, DP, PP, EP) |
-| D95 (+ D95.1, D95.2) | `16` The Execution Plan |
+| D95 (+ D95.1, D95.2, D95.3) | `16` The Execution Plan |
 | D96 – D105 | `17` Step Grid Backend |
 | D107 | `18` One Pass Record and One Rule for Host-Paced Device Time |
-| D108 – D117 | `19` Adoption |
+| D108 – D117, D122 | `19` Adoption |
 
 ### Headline decisions
 

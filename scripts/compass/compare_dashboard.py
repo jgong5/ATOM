@@ -87,11 +87,14 @@ A run's ``run`` is the directory ``client.sh`` exported into; ``t0`` (unix
 seconds for the real run, simulated seconds for a simulated one) stands in for
 it. A simulated run's ``key`` is its column in ``one_real.py``'s output, by
 default its run directory's name. Several ``one_real`` files merge, a later
-file's column replacing an earlier one's. With ``--one-real-tree``, a cell
-whose ``one_real`` files are all missing has ``one_real.py`` run from that
-tree over its runs, its output kept beside the page. A cell whose real run
-``one_real.py`` refuses as not graded is listed under "Not shown" with the
-refusal.
+file's column replacing an earlier one's. With ``--one-real-tree``, each
+cell's real run is checked as that tree's ``one_real.py`` checks it before
+grading it (``one_real.compiled``), whether or not ``one_real`` files are
+given, and a cell whose real run it refuses as not graded is listed under
+"Not shown" with the refusal. A cell it takes keeps its ``one_real`` files as
+they are; one whose files are all missing has ``one_real.py`` run from that
+tree over its runs, its output kept beside the page. Without it, the files
+are taken unchecked.
 """
 
 from __future__ import annotations
@@ -600,35 +603,51 @@ def merge_one_real(parsed: list[dict]) -> dict | None:
     return out
 
 
-#: one_real.py's refusal of its real run, its whole output when it exits 1:
-#: the server directory and why that run is not graded.
-_REFUSED = re.compile(r"\S.* is not graded: .+")
+ONE_REAL = "scripts/compass/one_real.py"
+#: Loads one_real.py (argv[1]) and prints, as a JSON line, its refusal of the
+#: real run argv[2] (`one_real.compiled`), null when it takes the run.
+_CHECK = (
+    "import importlib.util as u, json, sys; from pathlib import Path; "
+    "s = u.spec_from_file_location('one_real', sys.argv[1]); "
+    "m = u.module_from_spec(s); s.loader.exec_module(m); "
+    "print(json.dumps(m.compiled(Path(sys.argv[2]))))"
+)
 
 
-def run_one_real(tree: Path, cell: dict, out: Path) -> str | None:
-    """Run `tree`'s one_real.py over `cell`'s runs, its output into `out`.
-    Returns its refusal of the real run, else None; any other failure ends
-    the page."""
+def one_real_refusal(tree: Path, real: Path) -> str | None:
+    """Why `tree`'s one_real.py refuses the real run `real` before it grades
+    it, the server directory and its reason; None when it takes the run."""
+    done = subprocess.run(
+        [sys.executable, "-c", _CHECK, str(tree / ONE_REAL), str(real)],
+        capture_output=True,
+        text=True,
+        env=dict(os.environ, PYTHONPATH=str(tree)),
+        cwd="/",
+        check=False,
+    )
+    if done.returncode:
+        raise SystemExit(
+            f"one_real.py's check of {real} exited {done.returncode}:\n{done.stderr}"
+        )
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def run_one_real(tree: Path, cell: dict, out: Path) -> None:
+    """Run `tree`'s one_real.py over `cell`'s runs, its output into `out`;
+    a failure ends the page."""
     runs = [cell["real"]["run"], *(s["run"] for s in cell["sims"])]
     env = dict(os.environ, PYTHONPATH=str(tree))
     with out.open("w") as f:
         done = subprocess.run(
-            [
-                sys.executable,
-                str(tree / "scripts/compass/one_real.py"),
-                *map(str, runs),
-            ],
+            [sys.executable, str(tree / ONE_REAL), *map(str, runs)],
             stdout=f,
             stderr=subprocess.STDOUT,
             env=env,
             cwd="/",
             check=False,
         )
-    if done.returncode == 1 and _REFUSED.fullmatch(text := out.read_text().strip()):
-        return text
     if done.returncode:
         raise SystemExit(f"one_real.py exited {done.returncode}; see {out}")
-    return None
 
 
 def short(panel: dict) -> str:
@@ -674,13 +693,21 @@ def build(cells: list[dict], window: float, args) -> dict:
             )
         files = [f for f in cell["one_real"] if f.is_file()]
         missing = [str(f) for f in cell["one_real"] if not f.is_file()]
-        if not files and args.one_real_tree and all(r["run"] for r in runs):
+        tree = args.one_real_tree
+        # Checked with a one_real file given too: a file written before a
+        # refusal came holds the rows of a run one_real.py now refuses. A
+        # refused cell adds no panel: the page holds its shown cells' panels.
+        if (
+            tree
+            and cell["real"]["run"]
+            and (refusal := one_real_refusal(tree, cell["real"]["run"]))
+        ):
+            not_shown.append(f"{where(cell)}: one_real.py: {refusal}")
+            continue
+        if not files and tree and all(r["run"] for r in runs):
             name = re.sub(r"[^\w.-]+", "_", where(cell).replace("c=", "c"))
             target = args.out.parent / f"one_real_{name}.txt"
-            # A refused cell adds no panel: the page holds its shown cells' panels.
-            if refusal := run_one_real(args.one_real_tree, cell, target):
-                not_shown.append(f"{where(cell)}: one_real.py: {refusal}")
-                continue
+            run_one_real(tree, cell, target)
             files, missing = [target], []
         n = int(cell_window // step) + 1
         per_minute = int(60 // step)
@@ -915,7 +942,8 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--one-real-tree",
         type=Path,
-        help="an ATOM tree whose scripts/compass/one_real.py runs for a cell with no one_real file",
+        help="an ATOM tree whose scripts/compass/one_real.py checks each cell's"
+        " real run, and runs for a cell with no one_real file",
     )
     args = parser.parse_args(argv)
     if not args.manifest and not args.scan:

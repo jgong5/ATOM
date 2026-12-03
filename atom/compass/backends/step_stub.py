@@ -84,6 +84,7 @@ from atom.compass.backends.cost import CostTerm, StepCost
 from atom.compass.backends.geometry import Parallelism
 from atom.compass.backends.provenance import Method, Provenance
 from atom.compass.backends.shape import (
+    NO_ATTENTION,
     BatchView,
     sum_context,
     sum_query_cached,
@@ -221,7 +222,13 @@ class StepStubBackend(CostBackend):
     scale by the paged share, every other step term by the layer share, so
     the stages of one partition sum to the whole-model price. `None` is the
     whole model.
+
+    A view that `skips_attention` counts its prefill's query square and
+    cached query zero, each prefill term noting `NO_ATTENTION`.
     """
+
+    #: Prices a `BatchView.skips_attention` view (`_group_step_seconds`).
+    reads_skips_attention = True
 
     def __init__(
         self,
@@ -319,18 +326,22 @@ class StepStubBackend(CostBackend):
         counted: list[tuple[str, int, float] | tuple[str, int, float, str]] = []
         prefill = batch_view.prefill
         if prefill:
+            attends = not batch_view.skips_attention
+            note = () if attends else (NO_ATTENTION,)
             counted += [
-                ("prefill.step", 1, c.prefill_step * layer),
-                ("prefill.tokens", sum_tokens(prefill), c.prefill_token * layer),
+                ("prefill.step", 1, c.prefill_step * layer, *note),
+                ("prefill.tokens", sum_tokens(prefill), c.prefill_token * layer, *note),
                 (
                     "prefill.query_square",
-                    sum_query_square(prefill),
+                    sum_query_square(prefill) * attends,
                     c.prefill_query_square * paged,
+                    *note,
                 ),
                 (
                     "prefill.query_cached",
-                    sum_query_cached(prefill),
+                    sum_query_cached(prefill) * attends,
                     c.prefill_query_cached * paged,
+                    *note,
                 ),
             ]
         decode = batch_view.decode

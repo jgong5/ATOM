@@ -24,6 +24,14 @@ def test_{name}(tmp_path):
     p.write_text(str(tmp_path.parent))
     assert {ok}
 """
+# A setup error whose id holds a space, as DSpark's `[decode B=16]` cases do.
+SETUP_ERROR = """import pytest
+@pytest.fixture(params=["decode B=16"])
+def step(request):
+    raise RuntimeError(request.param)
+def test_{name}(step):
+    pass
+"""
 COMPASS = ["test_c0", "test_c1", "test_c2", "test_c3", "deep/test_c4"]
 HEADS = {
     "c0": "sys.modules['planted'] = sys",
@@ -36,6 +44,7 @@ def _gate(
     tmp_path,
     shards,
     failing=(),
+    erroring=(),
     excluded=(),
     args="",
     rest=(),
@@ -53,7 +62,8 @@ def _gate(
         (root / "tests" / path).parent.mkdir(parents=True, exist_ok=True)
         name = name.split("/")[-1].removeprefix("test_")
         head = HEADS.get(name, "")
-        test = TEST.format(name=name, head=head, ok=name not in failing, ran=str(ran))
+        test = SETUP_ERROR if name in erroring else TEST
+        test = test.format(name=name, head=head, ok=name not in failing, ran=str(ran))
         (root / "tests" / path).write_text(test)
     (root / "scripts" / "compass" / "cpu_gate_exclude.txt").write_text(
         "".join(f"tests/compass/{name}.py\n" for name in excluded)
@@ -93,6 +103,31 @@ def test_a_failing_compass_test_fails_the_gate_by_name(tmp_path):
     assert "FAILED tests/compass/test_c3.py::test_c3" in out.stdout, out.stdout
     assert out.stdout.splitlines()[-1].startswith("GATE_CPU_RC=1 NOT PASSED")
     assert len(pids) == 6, pids
+
+
+def test_a_compass_test_that_errors_at_setup_fails_the_gate_by_name(tmp_path):
+    out, pids = _gate(tmp_path, 2, failing=["c1"], erroring=["c3"])
+    assert out.returncode == 1, out.stdout + out.stderr
+    named = [
+        line.split(" - ")[0]
+        for line in out.stdout.splitlines()
+        if line.startswith(("FAILED ", "ERROR "))
+    ]
+    assert sorted(named) == [
+        "ERROR tests/compass/test_c3.py::test_c3[decode B=16]",
+        "FAILED tests/compass/test_c1.py::test_c1",
+    ], out.stdout
+    last = out.stdout.splitlines()[-1]
+    assert last.endswith("the FAILED and ERROR lines above name the tests"), last
+    assert sorted(pids) == ["c0", "c1", "c2", "c4", "ok"], pids
+
+
+@pytest.mark.parametrize("flag", ["-rE", "-r E"])
+def test_a_caller_s_r_is_refused(tmp_path, flag):
+    out, pids = _gate(tmp_path, 2, args=flag)
+    assert out.returncode == 95, out.stdout + out.stderr
+    assert "refused a -r argument" in out.stdout.splitlines()[-1]
+    assert pids == {}
 
 
 def test_a_shard_count_that_is_not_a_number_is_refused(tmp_path):
