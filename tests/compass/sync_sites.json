@@ -295,16 +295,28 @@
    "mechanism_why": "a wait inside the engine's LP on the engine's own trace process: never reported to the clock authority and carries no cost; the step is priced from the traced graph, and the run summary reports the wait as lazy_trace_wall_seconds"
   },
   {
-   "id": "atom/compass/run/fe_fastpaths.py::_memory_stream_paths.receive::receive_event.wait()::event_wait#0",
+   "id": "atom/compass/run/fe_fastpaths.py::_memory_stream_paths.receive::receive_event._event.wait()::event_wait#0",
    "file": "atom/compass/run/fe_fastpaths.py",
    "symbol": "_memory_stream_paths.receive",
-   "call": "receive_event.wait",
-   "expr": "receive_event.wait()",
+   "call": "receive_event._event.wait",
+   "expr": "receive_event._event.wait()",
    "shape": "event_wait",
    "peer": "none",
    "why": "a simulated frontend's anyio memory object stream receive, with nothing buffered, parks its task on an event until a task on the same event loop sends it an item or closes the stream; Starlette's BaseHTTPMiddleware takes each response message from the request's app task this way",
    "mechanism": "K6",
    "mechanism_why": "a wait between two tasks on the frontend's event loop, the LP's clock owner, so inside one LP and never reported to the clock authority; the loop runs its other tasks meanwhile, and the sending task's own wait for the engine is listed at its site"
+  },
+  {
+   "id": "atom/compass/run/fe_fastpaths.py::_memory_stream_paths.receive::sleep(0)::sleep#0",
+   "file": "atom/compass/run/fe_fastpaths.py",
+   "symbol": "_memory_stream_paths.receive",
+   "call": "sleep",
+   "expr": "sleep(0)",
+   "shape": "sleep",
+   "peer": "none",
+   "why": "anyio's checkpoint on its asyncio backend, which a simulated frontend's memory object stream receive awaits first: asyncio's zero sleep, one yield of the task to the frontend's event loop",
+   "mechanism": "K6",
+   "mechanism_why": "a yield to the other ready tasks of the frontend's event loop, the LP's clock owner, so inside one LP and never reported to the clock authority; it sets no timer and takes no simulated time"
   },
   {
    "id": "atom/compass/run/fe_fastpaths.py::_memory_stream_paths.send::send_event.wait()::event_wait#0",
@@ -317,6 +329,18 @@
    "why": "a simulated frontend's anyio memory object stream send, with no receiver waiting and its buffer full, parks its task on an event until a task on the same event loop takes the item or closes the stream; Starlette's BaseHTTPMiddleware stream buffers nothing, so the request's app task waits here for the task writing the response",
    "mechanism": "K6",
    "mechanism_why": "a wait between two tasks on the frontend's event loop, the LP's clock owner, so inside one LP and never reported to the clock authority; the loop runs its other tasks meanwhile, the receiving one among them"
+  },
+  {
+   "id": "atom/compass/run/fe_fastpaths.py::_memory_stream_paths.send::sleep(0)::sleep#0",
+   "file": "atom/compass/run/fe_fastpaths.py",
+   "symbol": "_memory_stream_paths.send",
+   "call": "sleep",
+   "expr": "sleep(0)",
+   "shape": "sleep",
+   "peer": "none",
+   "why": "anyio's checkpoint on its asyncio backend, which a simulated frontend's memory object stream send awaits first: asyncio's zero sleep, one yield of the task to the frontend's event loop",
+   "mechanism": "K6",
+   "mechanism_why": "a yield to the other ready tasks of the frontend's event loop, the LP's clock owner, so inside one LP and never reported to the clock authority; it sets no timer and takes no simulated time"
   },
   {
    "id": "atom/compass/run/fe_fastpaths.py::_with_chunk_fast_path.send_chunk_fast::send(cycle, message)::p2p#0",
