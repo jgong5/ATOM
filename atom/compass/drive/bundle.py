@@ -135,7 +135,7 @@ COMMAND, DEPLOY = "compass run", "deploy.sh"
 SCRIPT = TREE / "scripts/compass/deploy.sh"
 #: The flags, by dest, a replay takes beside ``--bundle``: the per-run ones but
 #: ``--store``, which is the bundle's, and, on `compass run`, the user's own.
-DEPLOY_USERS = ("bundle", *sorted(set(compass_run.PER_RUN) - {"store"}))
+DEPLOY_USERS = ("bundle", *(k for k in compass_run.PER_RUN if k != "store"))
 USERS = ("out", "check", *DEPLOY_USERS)
 #: A deployment's variables its manifest's ``env`` holds beside ``process``,
 #: as set; the last names the router log, which it carries in ``inputs/``.
@@ -484,9 +484,8 @@ def _compared(b: Path, run: dict, manifest: dict) -> None:
     """Refuse the replay's run file `run` where its configuration differs, key
     by key, from the bundle `b`'s `manifest`'s, naming each key."""
     here, there = configuration_digests(run), manifest["configuration"]
-    differ = [
-        k for k in sorted(here.keys() | there.keys()) if here.get(k) != there.get(k)
-    ]
+    keys = sorted(here.keys() | there.keys())
+    differ = [k for k in keys if here.get(k) != there.get(k)]
     if differ:
         raise ValueError(
             f"--bundle {b}: the replay's configuration differs from its "

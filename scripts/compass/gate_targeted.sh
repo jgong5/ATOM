@@ -76,6 +76,7 @@ done <<<"$CHANGED"
 
 GPU=${ATOM_COMPASS_SLICE_MODEL:+1}
 NO_DRIVER_RUN=
+ALONE_FILES=()
 if [ -n "$GPU" ]; then
     IGN=(--ignore=tests/plugin)
     # gpu_gate_skip.txt, read for the first card's target as gate_gpu.sh reads it.
@@ -88,6 +89,7 @@ if [ -n "$GPU" ]; then
     LEFT="gpu_gate_skip.txt leaves it out on $ARCH"
 else
     compass_cpu_ignores "$ROOT" || finish $? "$WHY; nothing was run"
+    compass_cpu_alone "$ROOT" || finish $? "$WHY; nothing was run"
     LEFT="cpu_gate_exclude.txt leaves it out, it needs a driver"
 fi
 # NEED holds `<file>: <why>` for each selected file this container does not run.
@@ -115,12 +117,20 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     # run_tests FILE...: one process that collects all of tests/, as
     # gate_cpu.sh's do, and deselects every test file but FILE...: run alone, a
     # file can reach rocminfo at collection that it does not reach in the batch.
+    # run_tests --alone FILE: one process that collects FILE alone, as gate_cpu.sh
+    # runs a file cpu_gate_alone.txt lists.
     # RC keeps the first failing status; 5, no test collected, is not one.
     run_tests() {
-        local rc desel
-        mapfile -t desel < <(printf '%s\n' "${ALL[@]}" | grep -vxF -f <(printf '%s\n' "$@"))
-        python -m pytest tests/ "${IGN[@]}" -q --no-header -p no:cacheprovider \
-            "${desel[@]/#/--deselect=}" "${ARGS[@]}" -rfs 2>&1 | tee -a "$LOG"
+        local rc desel scope=(tests/ "${IGN[@]}")
+        if [ "$1" = --alone ]; then
+            shift
+            scope=("$@")
+        else
+            mapfile -t desel < <(printf '%s\n' "${ALL[@]}" | grep -vxF -f <(printf '%s\n' "$@"))
+            scope+=("${desel[@]/#/--deselect=}")
+        fi
+        python -m pytest "${scope[@]}" -q --no-header -p no:cacheprovider \
+            "${ARGS[@]}" -rfEs 2>&1 | tee -a "$LOG"
         rc=${PIPESTATUS[0]}
         printf '\npytest: rc=%s\n' "$rc"
         if [ "$rc" -eq 5 ]; then
@@ -134,7 +144,13 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     SMOKE=tests/compass/test_cctraces_sim_smoke.py
     MAIN=() ALONE=
     for f in "${RUN[@]}"; do
-        [ -n "$GPU" ] && [ "$f" = "$SMOKE" ] && ALONE=1 || MAIN+=("$f")
+        if [ -n "$GPU" ] && [ "$f" = "$SMOKE" ]; then
+            ALONE=1
+        elif printf '%s\n' "${ALONE_FILES[@]}" | grep -qxF -- "$f"; then
+            run_tests --alone "$f"
+        else
+            MAIN+=("$f")
+        fi
     done
     [ "${#MAIN[@]}" -eq 0 ] || run_tests "${MAIN[@]}"
     [ -z "$ALONE" ] ||
@@ -161,7 +177,7 @@ for line in sys.stdin:
         print(path)
 ' "${RUN[@]}" | sort -u
     }
-    [ "$RC" -eq 0 ] || finish "$RC" "pytest failed; the FAILED lines above name the tests"
+    [ "$RC" -eq 0 ] || finish "$RC" "pytest failed; the FAILED and ERROR lines above name the tests"
     CARGO=$(skipped "$COMPASS_CARGO_SKIP")
     [ -z "$CARGO" ] || finish 96 "$(tr '\n' ' ' <<<"$CARGO")skipped, cargo cannot resolve atomesh's crates here; see scripts/compass/README.md"
     if [ -n "$NO_DRIVER_RUN" ]; then

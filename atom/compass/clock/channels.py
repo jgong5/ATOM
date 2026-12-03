@@ -20,6 +20,16 @@ A channel into an LP may be marked *offering*: its handler, or a thread its
 handler wakes, offers a send that the clock owner makes at the message's
 arrival (`atom.utils.clock.LPRuntime.offer`), so the authority grants an LP
 waiting in TAR such a message's arrival first (`ClockAuthority`, #3767).
+
+An LP may declare its reactions (`ChannelTable.mark_reactions`): per kind of
+channel into it, the kinds of channel out of it a message there can provoke,
+each with its least delay from the message's arrival to the send; ``*``
+stands for every kind not named. A kind it does not list is never provoked,
+and an inbound kind it leaves out provokes every kind at 0. `reach` and
+`reaction_distance` follow the declarations, `reach` adding each intermediate
+receiver's delay. A channel out of an LP may be marked
+*promising*: its sender may promise no send on it before a time
+(`ClockAuthority`).
 """
 
 import heapq
@@ -59,11 +69,17 @@ class ChannelTable:
         self._into: dict[LpId, tuple[Channel, ...]] = {}
         # The offering channels' names, an ordered set.
         self._offering: dict[str, None] = {}
-        # LP -> inbound channel kind -> the outbound kinds a message there can
-        # provoke; an LP not here reacts on every outbound channel.
-        self._reactions: dict[LpId, dict[str, tuple[str, ...]]] = {}
+        # LP -> inbound channel kind, or ANY -> outbound kind, or ANY -> the
+        # least delay from a message there to a send it provokes there; an LP
+        # not here reacts on every outbound channel at once.
+        self._reactions: dict[LpId, dict[str, dict[str, float]]] = {}
         # target LP -> channel name -> reach(name, target)
         self._reach: dict[LpId, dict[str, float]] = {}
+        # The promising channels' names, an ordered set.
+        self._promising: dict[str, None] = {}
+        # Whether its LPs' declarations are a decode lead's (`mark_decode_lead`),
+        # whose terms follow them in every state (`ClockAuthority`).
+        self.decode_lead = False
 
     def declare(
         self,
@@ -139,10 +155,24 @@ class ChannelTable:
 
     def mark_reactions(self, lp: LpId, reactions: dict) -> None:
         """Declare, for each kind of channel into `lp`, the kinds of channel out
-        of it that a message there can provoke. A kind left out can provoke a
-        send on every channel out of `lp`."""
+        of it that a message there can provoke: a sequence of kinds, each at
+        delay 0, or a mapping of each kind to its least delay, in seconds,
+        from the message's arrival to the send. `ANY` names every kind not
+        named, inbound or outbound. An inbound kind left out can provoke a
+        send on every channel out of `lp` at once."""
         self.registry.require(lp)
-        self._reactions[lp] = {k: tuple(v) for k, v in reactions.items()}
+        declared = {}
+        for into, provoked in reactions.items():
+            if not isinstance(provoked, dict):
+                provoked = dict.fromkeys(provoked, 0.0)
+            for out, delay in provoked.items():
+                if not (math.isfinite(delay) and delay >= 0.0):
+                    raise ValueError(
+                        f"{lp}'s delay from {into} to {out} is {delay!r}; it is "
+                        "a finite number of seconds and not negative"
+                    )
+            declared[into] = {out: float(d) for out, d in provoked.items()}
+        self._reactions[lp] = declared
         self._reach.clear()
 
     def declares(self, lp: LpId) -> bool:
@@ -151,9 +181,31 @@ class ChannelTable:
 
     def reacts(self, into: str, out: str) -> bool:
         """Whether a message on `into` can provoke its receiver's send on `out`."""
-        declared = self._reactions.get(self.channel(into).target, {})
-        provoked = declared.get(kind_of(into))
-        return provoked is None or kind_of(out) in provoked
+        return self.reaction_delay(into, out) < math.inf
+
+    def reaction_delay(self, into: str, out: str) -> float:
+        """The least seconds from a message on `into` to the send on `out` it
+        provokes at its receiver: 0 where the receiver declares none, and
+        ``+inf`` where its declaration says it provokes none."""
+        declared = self._reactions.get(self.channel(into).target)
+        if declared is None:
+            return 0.0
+        k_in = kind_of(into)
+        provoked = declared.get(k_in, declared.get(ANY))
+        if provoked is None:
+            return 0.0
+        return provoked.get(kind_of(out), provoked.get(ANY, math.inf))
+
+    def mark_promising(self, *names: str) -> None:
+        """Mark each channel named as promising: its sender may promise no send
+        on it before a time."""
+        for name in names:
+            self.channel(name)
+        self._promising.update(dict.fromkeys(names))
+
+    def promising(self, name: str) -> bool:
+        """Whether the sender on `name` may promise no send on it before a time."""
+        return name in self._promising
 
     def reach(self, name: str, target: LpId) -> float:
         """The least lookahead from a message on `name`, at its receiver, to a
@@ -186,11 +238,13 @@ class ChannelTable:
                 continue
             via = d + self._channels[out].lookahead_s
             for into in self.channels_into(self._channels[out].source):
-                if into.target == target or not self.reacts(into.name, out):
+                if into.target == target:
                     continue
-                if via < dist.get(into.name, math.inf):
-                    dist[into.name] = via
-                    heapq.heappush(heap, (via, into.name))
+                # The receiver of `into` sends on `out` its delay later.
+                at = via + self.reaction_delay(into.name, out)
+                if at < dist.get(into.name, math.inf):
+                    dist[into.name] = at
+                    heapq.heappush(heap, (at, into.name))
         return dist
 
     def lookahead(self, name: str) -> float:
@@ -226,6 +280,10 @@ class ChannelTable:
         return d
 
 
+#: In a declaration (`ChannelTable.mark_reactions`), every kind it does not name.
+ANY = "*"
+
+
 def kind_of(name: str) -> str:
     """A channel name's kind: ``http`` of ``traffic->router:http``, ``request``
     of ``frontend->engine:request#dp0``."""
@@ -241,6 +299,83 @@ ROUTER_REACTIONS = {
     "stream": ("stream",),
     "final": ("final",),
 }
+#: Under a decode lead: the kind of traffic's cancels, on a channel of
+#: their own to LP router, and of a prefill engine's outputs that finish a
+#: request, on a channel of their own to its frontend.
+CANCEL, FINISH = "cancel", "finish"
+#: Under a decode lead, the router's reactions: a cancel comes on ``cancel``.
+LEAD_ROUTER_REACTIONS = {
+    "http": ("http",),
+    CANCEL: ("http", "relay"),
+    "relay": ("relay",),
+    "stream": ("stream",),
+    "final": ("final",),
+}
+#: Traffic answers a stream event, or a stream's last, with a request; it
+#: cancels only at a phase's grace deadline, its own timed event.
+TRAFFIC_LEAD_REACTIONS = {"stream": ("http",), "final": ("http",)}
+#: A prefill frontend relays a request to decode only once its engine
+#: finished it (`carriers.with_relay_stamp`, `kv.connector.request_finished`).
+FRONTEND_P_LEAD_REACTIONS = {
+    "http": ("request", "control"),
+    "output": ("request", "control"),
+    FINISH: ("relay", "request", "control"),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class DecodeLead:
+    """What a decode lead's declarations come from, in seconds: the
+    least device time a prefill engine's cost backend charges an output step,
+    and the least intake a decode frontend charges a relayed request, the
+    lesser of its ``http_intake`` term's ``fixed_s`` and ``idle_s``."""
+
+    step_s: float
+    intake_s: float
+
+    def __post_init__(self) -> None:
+        for name in ("step_s", "intake_s"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise ValueError(
+                    f"a decode lead's {name} is {value!r}; it is a finite number "
+                    "of seconds and not negative"
+                )
+
+
+def mark_decode_lead(table: "ChannelTable", lead: DecodeLead, pipelined: bool) -> None:
+    """The declarations of a decode lead on `table`, whose
+    LPs ``traffic``, ``router``, ``frontend-P<k>``, ``frontend-D<k>`` and
+    ``engine-P<k>`` are a prefill-decode run's. Traffic promises its cancels; a
+    prefill engine each of its finishing outputs' channels, unless its side is
+    `pipelined`, whose stages promise nothing and declare no step. A decode
+    frontend takes a relayed request, a cancel included, its least intake
+    before it sends its engine anything; a prefill engine finishes a request
+    no sooner than its least output step after any message, and sends all
+    else at once."""
+    step = 0.0 if pipelined else lead.step_s
+    table.decode_lead = True
+    table.mark_reactions(LpId("router"), LEAD_ROUTER_REACTIONS)
+    table.mark_reactions(LpId("traffic"), TRAFFIC_LEAD_REACTIONS)
+    table.mark_promising(*(c.name for c in _of(table, "traffic", CANCEL)))
+    intake = lead.intake_s
+    to_decode = {"request": intake, "control": intake, "stream": 0.0, "final": 0.0}
+    for lp in table.registry.ids():
+        if lp.name.startswith("frontend-P"):
+            table.mark_reactions(lp, FRONTEND_P_LEAD_REACTIONS)
+        elif lp.name.startswith("frontend-D"):
+            table.mark_reactions(
+                lp, {"relay": to_decode, "output": ("stream", "final")}
+            )
+        elif lp.name.startswith("engine-P"):
+            table.mark_reactions(lp, {ANY: {ANY: 0.0, FINISH: step}})
+            if not pipelined:
+                table.mark_promising(*(c.name for c in _of(table, lp.name, FINISH)))
+
+
+def _of(table: "ChannelTable", lp: str, kind: str) -> list:
+    """The channels of `kind` out of LP `lp`."""
+    return [c for c in table.channels_from(LpId(lp)) if kind_of(c.name) == kind]
 
 
 def _table(lps: tuple[str, ...], rows: list) -> ChannelTable:
@@ -484,6 +619,7 @@ def prefill_decode_table(
     prefill_pp: int = 1,
     pp_links=(),
     stream_bypass: bool = False,
+    decode_lead: DecodeLead | None = None,
 ) -> ChannelTable:
     """`prefill` prefill and `decode` decode deployments behind the router,
     each with the channels of its data-parallel ranks: `dp` of them on each
@@ -513,6 +649,13 @@ def prefill_decode_table(
     LP, and each decode and prefill engine pair has its own write-request
     channels.
 
+    Under `decode_lead`, which needs LP ``router``, traffic's cancels take a
+    channel of their own to it, ``cancel``, at its ``http`` hop's lookahead,
+    and each prefill engine's outputs that finish a request one of their own
+    to its frontend beside each ``output#dp<r>``, ``finish#dp<r>``, at its
+    lookahead; and the LPs declare their reactions and promises
+    (`mark_decode_lead`).
+
     Above `prefill_pp` one, each prefill deployment ``P`` is the pipeline
     ``engine-P-pp<k>`` (`_pipeline`, with `pp_links`), and decode writes to its
     head, ``engine-P-pp0``. A pipeline runs at DP width one.
@@ -540,6 +683,11 @@ def prefill_decode_table(
             "a stream bypass takes a decode stream past the router LP, and with "
             "no router_in_s there is none: each path is one channel already"
         )
+    if decode_lead is not None and router_in_s is None:
+        raise ValueError(
+            "a decode lead takes traffic's cancels to the router LP on a channel "
+            "of their own, and with no router_in_s there is none"
+        )
     ps = [f"P{k}" if prefill > 1 else "P" for k in range(prefill)]
     ds = [f"D{k}" if decode > 1 else "D" for k in range(decode)]
     paths = [("traffic", f"frontend-{p}", "http", admission_s + router_s) for p in ps]
@@ -558,6 +706,13 @@ def prefill_decode_table(
             width = dp_p if s in ps else dp_d
             engines[s] = (f"engine-{s}",)
             more = _frontend_engine(f"frontend-{s}", f"engine-{s}", *ipc[s[0]], width)
+        if decode_lead is not None and s in ps:
+            # Beside each output, its finishing outputs' channel.
+            more += [
+                (src, dst, FINISH + kind[len("output") :], lookahead, receive)
+                for src, dst, kind, lookahead, receive in more
+                if kind.startswith("output#")
+            ]
         rows += more
     lps = ("traffic", *(lp for s in ps + ds for lp in (f"frontend-{s}", *engines[s])))
     if router_in_s is None:
@@ -577,6 +732,8 @@ def prefill_decode_table(
             )
         )
         hops.update(dict.fromkeys((*path, "inline") for path in straight))
+        if decode_lead is not None:
+            hops[("traffic", "router", CANCEL, router_in_s, "thread")] = None
     else:
         raise ValueError(
             f"router_in_s is {router_in_s!r} and router_s {router_s!r}; each hop "
@@ -602,6 +759,8 @@ def prefill_decode_table(
         ]
         + rows,
     )
-    if "router" in lps:
+    if decode_lead is not None:
+        mark_decode_lead(table, decode_lead, prefill_pp > 1)
+    elif "router" in lps:
         table.mark_reactions(LpId("router"), ROUTER_REACTIONS)
     return table

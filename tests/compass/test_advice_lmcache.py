@@ -253,10 +253,15 @@ def test_a_1p1d_start_reaches_the_server_from_its_offloading_side_alone(tmp_path
 
     flags = command[: command.index("--prefill")]
     assert flags[flags.index("--lmcache") + 1] == tmp_path / "at.lmcache.json"
-    assert json.loads(env[check.EXTRA])["lmcache.mp.port"] == 5555
-    # ATOM refuses the variable with no offload, so the decode side drops it.
-    on = command[command.index("--on") + 1]
-    assert on == f"env -u ATOM_KV_OFFLOAD -u {check.EXTRA}"
+    assert flags[-3:] == ["--kv-over-network", "--network", "a-network"]
+    own = command[command.index("--prefill") + 1 : command.index("--")]
+    assert own[::2] == ["--env", "--env"]
+    variables = dict(w.split("=", 1) for w in own[1::2])
+    assert variables["ATOM_KV_OFFLOAD"] == "lmcache_mp"
+    assert json.loads(variables[check.EXTRA])["lmcache.mp.port"] == 5555
+    # ATOM refuses the variable with no offload, so neither reaches the decode.
+    assert command[command.index("--decode") + 1] == "--"
+    assert env == {}
     assert command[command.index("--router") :] == ["--router", "--", *check.ROUTER]
 
 
