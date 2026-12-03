@@ -555,8 +555,7 @@ def test_a_receive_is_stamped_to_its_report_and_split_to_its_first_forward(
         assert stamps + [line["t_report_ns"]] == sorted(stamps + [line["t_report_ns"]])
     reported = {r: receives[r]["t_report_ns"] for r in ("d-a", "d-b")}
     assert reported["d-a"] < dones["d-b"]["t_write_done_ns"]
-    # Forwards: one before d-a's report, one after it holding neither, then
-    # one holding both.
+    # Two forwards holding neither, then one holding both.
     enters = [reported["d-a"] - 1, reported["d-a"] + 1, reported["d-b"] + 2]
     batches = [[], [], [["d-a", 6, 9], ["d-b", 6, 9]]]
     (steps / "dp6.jsonl").write_text(
@@ -569,7 +568,6 @@ def test_a_receive_is_stamped_to_its_report_and_split_to_its_first_forward(
     assert split == json.loads((tmp_path / kv_receive.FILE).read_text())
     assert split["unsplit"] == {"failed": 1}
     rows = {row["request_id"]: row for row in split["receives"]}
-    assert [rows[r]["forwards_passed"] for r in ("d-a", "d-b")] == [1, 0]
     assert [rows[r]["colanding"] for r in ("d-a", "d-b")] == [0, 1]
     for request, row in rows.items():
         stages = [row[stage] for stage in kv_receive.STAGES[:3]]
@@ -582,9 +580,10 @@ def test_a_receive_is_stamped_to_its_report_and_split_to_its_first_forward(
     # A record from before the receives files: write-done to first forward alone.
     (steps / "dp6.tp0.receives.jsonl").unlink()
     rows = {row["request_id"]: row for row in kv_receive.split(tmp_path)["receives"]}
-    # Counted from the write-done, d-a's passes the forward before its report.
-    assert [rows[r]["forwards_passed"] for r in ("d-a", "d-b")] == [2, 0]
     assert {rows[r][s] for r in rows for s in kv_receive.STAGES[:3]} == {None}
+    assert [rows[r]["total"] for r in ("d-a", "d-b")] == [
+        (enters[2] - dones[r]["t_write_done_ns"]) / 1e6 for r in ("d-a", "d-b")
+    ]
 
 
 @pytest.mark.parametrize("recorded", [False, True], ids=["unrecorded", "recorded"])

@@ -1,37 +1,26 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""Each KV receive of a recorded P/D deployment's decode side, from its
-write-done to the first forward holding its request, split by stage:
+"""Each KV receive of a recorded deployment's decode side, from its write-done
+to the first forward holding its request, split by stage:
 `python -m atom.compass.report.kv_receive OUT`
 
-OUT is a real deployment's directory, its decode instances laid out as
-`deploy.sh` lays them out, recorded with the parity record on. Each decode DP
-rank's workers stamp its receives (`atom.compass.parity.writes`) on the clock
-its step record runs on. A receive is read at four stamps, each the latest of
-its rank's TP workers', since the engine takes a receive only once every
-worker has reported it:
+OUT is a real deployment's directory, its decode instances as `deploy.sh` lays
+them out, recorded with the parity record on (`atom.compass.parity.writes`).
+Each stamp is its DP rank's worker clock, the latest of its TP workers', as
+the engine takes a receive once every worker has reported it. ``completion``
+runs from the last write-done to the return of `_complete_recv`; ``report``
+from there to the return of the `get_finished` that first reported it;
+``admission`` from there to the entry of the first forward holding it;
+``total`` from write-done to that entry, the only one a record without
+receives files gives. ``colanding`` counts the other write-dones that landed
+on its DP rank in the `COLANDING_S` before its own.
 
-- write-done, when its last producer rank's write-done arrived;
-- ``completion``, from there to the return of the `_complete_recv` call that
-  published it;
-- ``report``, from there to the return of the `get_finished` call that first
-  handed it to the engine;
-- ``admission``, from there to the entry of the first forward holding its
-  request.
-
-``total`` runs from write-done to that entry. A record whose workers wrote no
-receives files gives ``total`` alone. Each receive also counts ``colanding``,
-the other write-dones that landed on its DP rank in the `COLANDING_S` before
-its own, and ``forwards_passed``, the forwards its rank entered after its
-report, or without one its write-done, before the one holding it.
-
-The split goes to OUT/`FILE`, one JSON document: under ``instances``, by
-instance name, and under ``all``, how many receives were split and the p50,
-p90 and p99 of each stage in ms and of ``forwards_passed``, and under
-``by_colanding`` the same for the receives of each bin of ``colanding``: 0, 1,
-2-3, 4-7 and on; ``receives``, each one's row; and ``unsplit``, how many
-receives were not split, by why.
+OUT/`FILE` gets, under ``instances`` by name and under ``all``, how many
+receives were split and the p50, p90 and p99 in ms of each stage, the same
+under ``by_colanding`` for each bin of ``colanding`` (0, 1, 2-3, 4-7, ...);
+each receive's row under ``receives``; and under ``unsplit`` how many were not
+split, by why.
 """
 
 import bisect
@@ -45,121 +34,88 @@ from atom.compass.report.split import STEPS, _side
 FILE = "kv_receive.json"
 STAGES = ("completion", "report", "admission", "total")
 COLANDING_S = 0.1
-QUANTILES = (0.5, 0.9, 0.99)
 
 
 def _latest(lines, field, at=lambda t: t) -> dict:
     """Each request's latest `field` over the `lines` holding it, `at` taking
-    a value to its time; None where any of them is None."""
-    latest = {}
+    a value to its time; None where one of them is None."""
+    held = {}
     for line in lines:
-        if field not in line:
-            continue
-        request, t = line["request_id"], line[field]
-        t = None if t is None else at(t)
-        if request not in latest:
-            latest[request] = t
-        elif t is None or latest[request] is None:
-            latest[request] = None
-        else:
-            latest[request] = max(t, latest[request])
-    return latest
-
-
-def _forwards(path: Path) -> tuple[list, dict]:
-    """The entry of each forward in the step record at `path`, in order, and
-    of the first holding each request."""
-    enters, first = [], {}
-    with open(path, "rb") as lines:
-        for line in lines:
-            step = json.loads(line)
-            enters.append(step["t_enter_ns"])
-            for request, *_ in step["batch"]:
-                first.setdefault(request, step["t_enter_ns"])
-    return enters, first
+        if field in line:
+            held.setdefault(line["request_id"], []).append(line[field])
+    return {r: None if None in ts else max(map(at, ts)) for r, ts in held.items()}
 
 
 def _rank(steps: Path, dp: int, unsplit: dict) -> list[dict]:
-    """The rows of DP rank `dp`'s receives in `steps`, counting each receive
-    not split in `unsplit`, by why."""
+    """The rows of DP rank `dp`'s receives in `steps`; each one not split is
+    counted in `unsplit`, by why."""
     writes, receives = (
         [line for path in sorted(steps.glob(name)) for line in read_jsonl(path)]
         for name in (f"dp{dp}.tp*.writes.jsonl", f"dp{dp}.tp*.receives.jsonl")
     )
+    done = _latest(writes, "t_write_done_ns")
+    complete = _latest(receives, "t_complete_ns", lambda t: t[-1])
+    report = _latest(receives, "t_report_ns")
     failed = {
         line["request_id"]
         for line in writes + receives
         if line.get("success") is False or line.get("failed")
     }
-    done = _latest(writes, "t_write_done_ns")
-    complete = _latest(receives, "t_complete_ns", lambda t: t[-1])
-    report = _latest(receives, "t_report_ns")
-    if not (steps / f"dp{dp}.jsonl").exists():
-        raise ValueError(f"{steps} holds no step record of DP rank {dp}")
-    enters, first = _forwards(steps / f"dp{dp}.jsonl")
-    landed = sorted(done.values())
-    rows = []
+    first = {}
+    with open(steps / f"dp{dp}.jsonl", "rb") as lines:
+        for line in lines:
+            step = json.loads(line)
+            for request, *_ in step["batch"]:
+                first.setdefault(request, step["t_enter_ns"])
+    landed, rows = sorted(done.values()), []
     for request, t in done.items():
+        stamps = [t, complete.get(request), report.get(request), first.get(request)]
         why = None
         if request in failed:
             why = "failed"
-        elif receives and report.get(request) is None:
+        elif receives and stamps[2] is None:
             why = "never reported"
-        elif request not in first:
+        elif stamps[3] is None:
             why = "no forward holds it"
-        elif first[request] < t:
+        elif stamps[3] < t:
             why = "a forward held it before its write-done"
         if why:
             unsplit[why] = unsplit.get(why, 0) + 1
             continue
-        stamps = [t, complete.get(request), report.get(request), first[request]]
         row = {"dp_rank": dp, "request_id": request, "write_done_ns": t}
         for stage, a, b in zip(STAGES, stamps, stamps[1:]):
             row[stage] = None if a is None or b is None else (b - a) / 1e6
-        row["total"] = (first[request] - t) / 1e6
-        since = t - COLANDING_S * 1e9
-        row["colanding"] = bisect.bisect_left(landed, t) - bisect.bisect_left(
-            landed, since
-        )
-        start = stamps[2] if receives else t
-        row["forwards_passed"] = bisect.bisect_left(
-            enters, first[request]
-        ) - bisect.bisect_right(enters, start)
+        row["total"] = (stamps[3] - t) / 1e6
+        since = bisect.bisect_left(landed, t - COLANDING_S * 1e9)
+        row["colanding"] = bisect.bisect_left(landed, t) - since
         rows.append(row)
     return rows
 
 
-def _summary(rows: list[dict], by_colanding: bool = True) -> dict:
-    """How many `rows`, and the `QUANTILES` of each stage and of
-    `forwards_passed` over them, nearest rank; with `by_colanding`, the same by
-    its bin."""
+def _summary(rows: list[dict], bins: bool = True) -> dict:
+    """How many `rows`, each stage's p50, p90 and p99 over them, nearest rank;
+    with `bins`, the same by bin of ``colanding``."""
     out = {"receives": len(rows)}
-    for key in (*STAGES, "forwards_passed"):
-        xs = sorted(row[key] for row in rows if row[key] is not None)
-        n = len(xs)
-        out[key] = [xs[min(n - 1, int(q * n))] for q in QUANTILES] if xs else None
-    if by_colanding:
-        bins = {}
+    for stage in STAGES:
+        xs = sorted(row[stage] for row in rows if row[stage] is not None)
+        at = [min(len(xs) - 1, int(q * len(xs))) for q in (0.5, 0.9, 0.99)]
+        out[stage] = [xs[i] for i in at] if xs else None
+    if bins:
+        held = {}
         for row in sorted(rows, key=lambda row: row["colanding"]):
-            n = row["colanding"]
-            low = 2 ** (n.bit_length() - 1)
-            label = str(n) if n < 2 else f"{low}-{2 * low - 1}"
-            bins.setdefault(label, []).append(row)
-        out["by_colanding"] = {k: _summary(v, False) for k, v in bins.items()}
+            low = 2 ** (row["colanding"].bit_length() - 1)
+            label = str(row["colanding"]) if low < 2 else f"{low}-{2 * low - 1}"
+            held.setdefault(label, []).append(row)
+        out["by_colanding"] = {k: _summary(v, False) for k, v in held.items()}
     return out
 
 
 def split(run) -> dict:
     """`run`'s receives, split as the module says."""
-    run, instances, rows, unsplit = Path(run), {}, [], {}
-    decodes = _side(run, "decode")
-    if not decodes:
-        raise ValueError(f"{run} holds no decode instance")
-    for path in decodes:
+    instances, rows, unsplit = {}, [], {}
+    for path in _side(Path(run), "decode"):
         steps = path / STEPS
         ranks = {int(p.name.split(".")[0][2:]) for p in steps.glob("dp*.writes.jsonl")}
-        if not ranks:
-            raise ValueError(f"{steps} holds no writes file")
         held = [
             {"instance": path.name} | row
             for dp in sorted(ranks)
@@ -167,6 +123,8 @@ def split(run) -> dict:
         ]
         instances[path.name] = _summary(held)
         rows += held
+    if not rows:
+        raise ValueError(f"{run} holds no decode instance's receive to split")
     return {
         "instances": instances,
         "all": _summary(rows),
