@@ -142,7 +142,7 @@ def test_a_relay_term_with_a_knot_prices_the_bytes_above_it_at_its_own_rate(
     n = 4000 + len(body)
     at, sent = stamped(body, compass_run.relay(), 4000, knotted)
     took = 1.5e-3 + 5000 * 1e-6 + (n - 5000) * 2e-7
-    assert at is None and relay_service(sent) == pytest.approx(took - 2e-3)
+    assert at is None and relay_carried(sent)[1] == pytest.approx(took - 2e-3)
     # No relay, no bytes part.
     write(tmp_path, monkeypatch, host={"relay": term})
     assert compass_run.relay_bytes() is None
