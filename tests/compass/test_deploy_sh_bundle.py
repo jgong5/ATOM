@@ -198,26 +198,36 @@ def test_export_resolves_each_instance_under_its_own_env_refusing_one_that_lacks
     assert not b.exists()
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        ("on", {}, "export refuses --on: --kv-over-network prices the KV on"),
-        ("", {"COMPASS_HOST_QUEUE": "1"}, "refuses the run switch COMPASS_HOST_QUEUE"),
-    ],
-    ids=["on", "run switch"],
-)
-def test_export_refuses_on_and_a_run_switch_before_any_resolution(
-    tmp_path, planted, case  # noqa: F811
-):
-    on, switch, said = case
-    prefill = ["--on", "env"] if on else []
+#: Each refusal of export's before any resolution: a prefill instance's own
+#: words, the run flags beside the deployment's, its environment's, and the
+#: words the refusal names.
+REFUSED = {
+    "on": (
+        ["--on", "env"],
+        [],
+        {},
+        ["export refuses --on: --kv-over-network prices the KV", "PREFILL_ENV"],
+    ),
+    "run switch": (
+        [],
+        [],
+        {"COMPASS_HOST_QUEUE": "1"},
+        ["refuses the run switch COMPASS_HOST_QUEUE"],
+    ),
+    "bundle": ([], ["--bundle", "x"], {}, ["export refuses --bundle: its replay"]),
+}
+
+
+@pytest.mark.parametrize("case", REFUSED)
+def test_export_refuses_before_any_resolution(tmp_path, planted, case):  # noqa: F811
+    prefill, flags, switch, said = REFUSED[case]
     words, env = deployment(tmp_path, planted, [prefill])
     b = tmp_path / "b"
 
-    done = deploy(tmp_path, b, "export", *words, env=env | switch)
+    done = deploy(tmp_path, b, "export", *flags, *words, env=env | switch)
 
-    assert done.returncode == 1 and said in done.stderr, done.stderr
-    assert "PREFILL_ENV" in done.stderr or not on
+    assert done.returncode == 1, done.stderr
+    assert all(named in done.stderr for named in said), done.stderr
     assert not b.exists() and "lacking" not in done.stdout
 
 

@@ -204,7 +204,7 @@ M-f `14`; M-g `01` D3.5.
 | T60 | Test whether a draft forward's cost is linear in `K` - serial MTP should be, a real draft stack need not be |
 | T61 | Decide how chunked prefill and drafting interact, and what structure that produces |
 | T62 | Assert the host acceptance draw and the Triton kernel agree: same stated rates, same seed, same accepted-count distribution over a few thousand draws |
-| T63 | Add ATOM flag `--spec-decode-acceptance-rates` (list) - contract 2 has no transport today; the CLI exposes only the two scalars |
+| ~~T63~~ | ~~Add ATOM flag `--spec-decode-acceptance-rates` (list) - contract 2 has no transport today; the CLI exposes only the two scalars~~ - **DONE**: [#1523](https://github.com/jgong5/ATOM/pull/1523), `e49d9c42c` |
 
 ### Topic 16 — execution plan
 

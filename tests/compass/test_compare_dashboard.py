@@ -291,6 +291,45 @@ def test_a_cell_whose_real_run_one_real_refuses_is_listed_as_not_shown(
     assert "skipped: M1 Aggregated TP8 c=8: one_real.py: " in capsys.readouterr().err
 
 
+def test_a_cell_with_a_one_real_file_is_checked_as_one_real_checks_its_real_run(
+    tmp_path, monkeypatch
+):
+    """With ``--one-real-tree``, a cell's real run is checked as that tree's
+    one_real.py checks it even when the cell gives a one_real file. One whose
+    prefill server compiled a JIT kernel while it served is listed under Not
+    shown; one the check takes keeps its file as it is, with no one_real.py
+    run for it."""
+    monkeypatch.delenv(ACCEPT_BUILDS_ENV, raising=False)
+    root = (tmp_path / "root").resolve()
+    taken, refused = root / "M1/pd/1P1D/c8", root / "M1/pd/1P1D/c32"
+    rows = {"TTFT p50 ms": 1000.0, "requests": 1}
+    line = json.dumps({"real": rows, "sim_a": dict(rows, **{"TTFT p50 ms": 1100.0})})
+    for cdir in (taken, refused):
+        _cell(cdir, "pd")
+        (cdir / dash.SCAN_ONE_REAL).write_text(line + "\n")
+        for side in ("prefill", "decode"):
+            (cdir / dash.SCAN_REAL / side).mkdir()
+            (cdir / dash.SCAN_REAL / side / "run.json").write_text("{}")
+    prefill = refused / dash.SCAN_REAL / "prefill"
+    (prefill / "run.json").write_text(json.dumps({BUILDS: ["_k"]}))
+    out = tmp_path / "dash.html"
+
+    argv = ("--scan", root, "--out", out, "--window", WINDOW, "--one-real-tree", TREE)
+    assert _main(*argv) == 0
+
+    data = _page(out)
+    (cell,) = data["cells"]
+    assert cell["c"] == 8
+    assert cell["one_real"]["files"] == [str(taken / dash.SCAN_ONE_REAL)]
+    assert cell["one_real"]["sims"]["sim_a"]["TTFT p50 ms"] == 1100.0
+    assert list(tmp_path.glob("one_real_*")) == []
+    named = "its server ran a JIT compile of ['_k'] while it served"
+    refusal = f"{prefill} is not graded: {named}, so a step may have waited on it"
+    assert data["meta"]["skipped"] == [
+        f"M1 PD disaggregated 1P1D c=32: one_real.py: {refusal}"
+    ]
+
+
 def test_no_manifest_and_no_scan_is_a_usage_error(tmp_path):
     with pytest.raises(SystemExit):
         _main("--out", tmp_path / "d.html")
