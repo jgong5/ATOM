@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The capability matrix (`08` D120), with no driver.
+"""The capability matrix of the scenario tests, read with no driver.
 
 Every scenario case's mark names a form `capabilities.FORMS` holds, at level 0
 or 1; every supported form has a level-0 case and every refused form's refusal
