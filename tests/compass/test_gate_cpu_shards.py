@@ -24,6 +24,14 @@ def test_{name}(tmp_path):
     p.write_text(str(tmp_path.parent))
     assert {ok}
 """
+# A setup error whose id holds a space, as DSpark's `[decode B=16]` cases do.
+SETUP_ERROR = """import pytest
+@pytest.fixture(params=["decode B=16"])
+def step(request):
+    raise RuntimeError(request.param)
+def test_{name}(step):
+    pass
+"""
 COMPASS = ["test_c0", "test_c1", "test_c2", "test_c3", "deep/test_c4"]
 HEADS = {
     "c0": "sys.modules['planted'] = sys",
@@ -36,11 +44,13 @@ def _gate(
     tmp_path,
     shards,
     failing=(),
+    erroring=(),
     excluded=(),
     args="",
     rest=(),
     rest_shards=None,
     table=None,
+    alone=(),
 ):
     root = _tree(tmp_path / "ATOM", stamped=True)
     ran = root / "ran"
@@ -48,15 +58,24 @@ def _gate(
     (root / "tests" / "compass" / "deep").mkdir(parents=True)
     tests = {"test_ok.py": "ok"}
     tests |= {f"compass/{name}.py": name for name in COMPASS + list(excluded)}
-    tests |= {f"{name}.py": name for name in rest}
+    tests |= {f"{name}.py": name for name in [*rest, *alone]}
     for path, name in tests.items():
         (root / "tests" / path).parent.mkdir(parents=True, exist_ok=True)
         name = name.split("/")[-1].removeprefix("test_")
         head = HEADS.get(name, "")
-        test = TEST.format(name=name, head=head, ok=name not in failing, ran=str(ran))
+        test = SETUP_ERROR if name in erroring else TEST
+        ok = (
+            "'planted' not in sys.modules"
+            if f"test_{name}" in alone
+            else name not in failing
+        )
+        test = test.format(name=name, head=head, ok=ok, ran=str(ran))
         (root / "tests" / path).write_text(test)
     (root / "scripts" / "compass" / "cpu_gate_exclude.txt").write_text(
         "".join(f"tests/compass/{name}.py\n" for name in excluded)
+    )
+    (root / "scripts" / "compass" / "cpu_gate_alone.txt").write_text(
+        "".join(f"tests/{name}.py\n" for name in alone)
     )
     if table is not None:
         (root / "scripts" / "compass" / "cpu_gate_durations.txt").write_text(table)
@@ -86,6 +105,20 @@ def test_every_file_runs_once_with_compass_in_its_own_processes(tmp_path, shards
         assert compass == set(pids["ok"]), pids
 
 
+def test_a_file_listed_alone_runs_in_a_process_that_collects_it_alone(tmp_path):
+    """`test_lone.py` fails in a process that has collected `test_c0.py`, which
+    plants a module. Listed in cpu_gate_alone.txt, it runs once, in a process of
+    its own, and passes."""
+    out, pids = _gate(tmp_path, 2, alone=["test_lone"])
+    assert out.returncode == 98, out.stdout + out.stderr
+    assert "pytest: rc=0" in out.stdout, out.stdout
+    assert "== tests/test_lone.py, alone: rc=0" in out.stdout, out.stdout
+    assert sorted(pids) == ["c0", "c1", "c2", "c3", "c4", "lone", "ok"], pids
+    assert all(len(p) == 1 for p in pids.values()), pids
+    others = {p[0] for name, p in pids.items() if name != "lone"}
+    assert pids["lone"][0] not in others, pids
+
+
 def test_a_failing_compass_test_fails_the_gate_by_name(tmp_path):
     out, pids = _gate(tmp_path, 2, failing=["c3"])
     assert out.returncode == 1, out.stdout + out.stderr
@@ -93,6 +126,31 @@ def test_a_failing_compass_test_fails_the_gate_by_name(tmp_path):
     assert "FAILED tests/compass/test_c3.py::test_c3" in out.stdout, out.stdout
     assert out.stdout.splitlines()[-1].startswith("GATE_CPU_RC=1 NOT PASSED")
     assert len(pids) == 6, pids
+
+
+def test_a_compass_test_that_errors_at_setup_fails_the_gate_by_name(tmp_path):
+    out, pids = _gate(tmp_path, 2, failing=["c1"], erroring=["c3"])
+    assert out.returncode == 1, out.stdout + out.stderr
+    named = [
+        line.split(" - ")[0]
+        for line in out.stdout.splitlines()
+        if line.startswith(("FAILED ", "ERROR "))
+    ]
+    assert sorted(named) == [
+        "ERROR tests/compass/test_c3.py::test_c3[decode B=16]",
+        "FAILED tests/compass/test_c1.py::test_c1",
+    ], out.stdout
+    last = out.stdout.splitlines()[-1]
+    assert last.endswith("the FAILED and ERROR lines above name the tests"), last
+    assert sorted(pids) == ["c0", "c1", "c2", "c4", "ok"], pids
+
+
+@pytest.mark.parametrize("flag", ["-rE", "-r E"])
+def test_a_caller_s_r_is_refused(tmp_path, flag):
+    out, pids = _gate(tmp_path, 2, args=flag)
+    assert out.returncode == 95, out.stdout + out.stderr
+    assert "refused a -r argument" in out.stdout.splitlines()[-1]
+    assert pids == {}
 
 
 def test_a_shard_count_that_is_not_a_number_is_refused(tmp_path):
