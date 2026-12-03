@@ -77,6 +77,12 @@ def identity(engine_file, model, argv, gpus):
 """
 
 
+@pytest.fixture(autouse=True)
+def _unmasked(monkeypatch):
+    # The planted rocm-smi's GPUs, whatever ROCm mask the session runs under.
+    monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising=False)
+
+
 def _capture(tmp_path, smi, cells, gpus="6", showhw=SHOWHW, **env):
     tree = tmp_path / "ATOM"
     (tree / "scripts" / "compass").mkdir(parents=True)
@@ -85,6 +91,8 @@ def _capture(tmp_path, smi, cells, gpus="6", showhw=SHOWHW, **env):
     for d in (drive, drive.parent, drive.parent.parent):
         (d / "__init__.py").write_text("")
     (drive / "identity.py").write_text(IDENTITY)
+    # compass_gpus maps the GPUs with the tree's own.
+    shutil.copy(COMPASS.parents[1] / "atom/compass/drive/gpu.py", drive / "gpu.py")
     for name in ("calib_capture.sh", "_lib.sh"):
         shutil.copy(COMPASS / name, tree / "scripts" / "compass" / name)
     (tree / "scripts" / "compass" / "cctraces_sim.sh").write_text(CELL)
