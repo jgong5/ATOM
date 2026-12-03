@@ -45,7 +45,7 @@ from pathlib import Path
 import pytest
 from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability, cost_overrides
 from test_lmcache_lp import lmcache_port  # noqa: F401  the lmcache_port fixture
-from test_lmcache_mp_engine import on_cards
+from test_lmcache_mp_engine import named_gpus, on_cards
 from test_parity_record import _config as _parity_config
 from test_parity_record import _key
 from test_parity_record import _Runner as _SimRunner
@@ -164,10 +164,9 @@ def _measure(out: Path, machine: Path, width: list, port: int) -> None:
     """The readings, taken with a real lmcache server beside the engine."""
     from atom.compass import cli
 
-    gpus = os.environ.get("HIP_VISIBLE_DEVICES", "0")
     beside = shlex.join(["lmcache", "server", *_server(port)])
     cli.main(
-        ["measure", "memory", "--gpu", gpus]
+        ["measure", "memory", "--gpu", named_gpus()]
         + ["--beside", beside]
         + ["--store", str(out / "store"), "--out", str(out / "measure")]
         + ["--", *ATOM_ARGS, *width]

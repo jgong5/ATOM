@@ -39,6 +39,7 @@ def _tree(root, stamped):
         ignore=shutil.ignore_patterns("__pycache__"),
     )
     (root / "scripts" / "compass" / "cpu_gate_exclude.txt").write_text("")
+    (root / "scripts" / "compass" / "cpu_gate_alone.txt").write_text("")
     (root / "scripts" / "compass" / "gpu_gate_triggers.txt").write_text(BLIND + "\n")
     (root / "atom").mkdir()
     (root / "atom" / "__init__.py").write_text("")
