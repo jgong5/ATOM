@@ -201,7 +201,9 @@ def test_a_captured_stream_reads_the_same_through_json_and_binary_frames(
             shapes["rounds"] += bool(extra[2:] and extra[2])
             shapes[REPORT] += kind == REPORT
         shapes["ceiling"] += sum(m[2].ceiling is not None for _, m in binary_read)
-    # Not vacuous: every shape the 8P16D run's LPs send was served.
+    # Not vacuous: steps, NERs asking ahead, member rounds, reports and grants
+    # with a ceiling were each served. No stream here promises (a decode lead's
+    # PROMISE); the type-for-type test below carries one.
     assert all(shapes.values()), shapes
 
 

@@ -31,11 +31,11 @@ A message is a tuple, one of these shapes:
   the exception the requester raises, and `table` is the LP table a `ClockAbort`
   carries, or ``None``.
 
-A frame is JSON with sorted keys and no spacing, so one message is one byte
-string in every process. ``+inf`` and ``-inf`` travel as those two strings: an
-idle LP asks for ``NER(+inf)``, and the bare ``Infinity`` Python would write is
-not JSON any other reader accepts. A NaN has no spelling and is refused where it
-would be written.
+A frame is JSON with sorted keys and no spacing, so one message is one JSON
+byte string in every process. ``+inf`` and ``-inf`` travel as those two
+strings: an idle LP asks for ``NER(+inf)``, and the bare ``Infinity`` Python
+would write is not JSON any other reader accepts. A NaN has no spelling and is
+refused where it would be written.
 
 Between Python peers a bind, a request or a grant may instead travel as a
 binary frame (`pack`): the message tuple in `marshal`'s form, a grant's
@@ -46,6 +46,8 @@ and a bind's answer stay JSON. `decode` checks a binary frame's shape and
 fields but for a request's steps, which the authority checks as it replays
 them, and a grant's releases, which only the authority writes; `pack` checks a
 grant's time and ceiling, and leaves a request's to the authority's checks.
+Equal messages need not be equal binary frames: marshal writes a
+back-reference where one object appears twice in a message.
 """
 
 import json
