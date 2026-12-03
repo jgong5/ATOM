@@ -235,8 +235,8 @@ def test_two_decode_ranks_behind_one_hca_are_fitted_apart(tmp_path):
     needs about twice the rate each decode rank's NIC moves."""
     lat, bw = 1e-3, 8e9
     found, _ = rdma.nic_writes(nic_record(tmp_path, fan_in(1.5 * bw)))
-    assert len(found) == 120 and {w[1] for w in found} == set(DECODES)
     assert rdma.nic_fit_rate(found, lat, bw) == pytest.approx(1.5 * bw)
+    assert len(found) == 120 and {w[1] for w in found} == set(DECODES)
     shared = rdma.nic_replay(found, lat, bw, 1.5 * bw)
     assert shared == pytest.approx([w[4] for w in found], rel=1e-6)
 
