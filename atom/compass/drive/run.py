@@ -11,6 +11,8 @@ reach it until it is stopped, with run.json recording what grading reads.
     compass run <backend> --device DEV --ptl PTL --store S ... --export B
         -- <ATOM args>
 
+    compass run --bundle B (--out D | --check) [per-run flags] -- --model DIR
+
     compass run <backend> --device DEV --ptl PTL --store S [--host-laws KEY]
         ... --check [prefill|decode] -- <ATOM args>
 
@@ -63,7 +65,10 @@ since the readings key holds it.
 
 `--export B` starts no server either: it writes into B, absent or empty, the
 bundle that carries this command's calibration to a machine with no GPU
-(`bundle`), refusing beside it `--join` and what `bundle` refuses.
+(`bundle`), refusing beside it `--join` and what `bundle` refuses. `--bundle B`
+checks B and replays its command in place of every flag and ATOM argument but
+`--out`, `--check`, the per-run flags and `--model` (`bundle.replay`), refusing
+beside it `--join` and `--export`; under `--check` it stops after the check.
 
 `--acceptance-record` names a speculative `compass record` directory: its
 histograms' rates (`measured`) go to ATOM as ``--spec-decode-acceptance-rates``,
@@ -132,15 +137,27 @@ def main(argv: list[str]) -> None:
     joining = argparse.ArgumentParser(prog=PROG, add_help=False)
     joining.add_argument("--join")
     joining.add_argument("--export")
+    joining.add_argument("--bundle")
     known = joining.parse_known_args(argv[:cut])[0]
     if known.join and known.export:
         raise ValueError(
             f"--export {known.export} refuses --join: a bundle carries compass "
             "run's own flags, and --join names a deployment's run file"
         )
+    if known.bundle and (known.join or known.export):
+        beside = "--join" if known.join else "--export"
+        raise ValueError(
+            f"--bundle {known.bundle} refuses {beside}: it replays the compass "
+            "run command its bundle holds"
+        )
     if known.join:
         side = runfile.pd_side(atom_args)
         join(_joining_parser().parse_args(argv[:cut]), atom_args, side)
+        return
+    if known.bundle:
+        args, atom_args, run = bundle.replay(_parser, argv[:cut], atom_args)
+        if not args.check:
+            _serve(args, atom_args, run)
         return
     parser = _parser()
     args = parser.parse_args(argv[:cut])
@@ -173,7 +190,13 @@ def main(argv: list[str]) -> None:
     runfile.pd_side(atom_args, refuse=True)
     if not args.out:
         parser.error("the following arguments are required: --out")
-    run = runfile.build(args, atom_args)
+    _serve(args, atom_args, runfile.build(args, atom_args))
+
+
+def _serve(args, atom_args, run: dict) -> None:
+    """Serve the run file `run` of `args` and ATOM's arguments `atom_args`,
+    with its acceptance record's rates and its coverage check, and record what
+    grading reads."""
     if record := args.acceptance_record:
         atom_args = with_measured_rates(record, atom_args, run["data_parallel_size"])
         run[compass_run.ACCEPTANCE_RECORD] = str(Path(record).resolve())
@@ -234,6 +257,11 @@ def _parser() -> argparse.ArgumentParser:
         metavar="B",
         help="write the run's bundle into B, an absent or empty directory, and "
         "start no server",
+    )
+    p.add_argument(
+        "--bundle",
+        metavar="B",
+        help="check the bundle B and replay its command; with --check, check only",
     )
     return p
 
