@@ -829,7 +829,8 @@ DRAFTED = ((True, True), (True, KV), (False, True))
 #: pool cannot hold refuses, as a ragged one does, unless every leaf it times is
 #: a collective. A cut point's rows hold a mean its context does not name.
 RAGGED = "COMPASS_OPS_RAGGED"
-#: The variable naming the reach table `--reach` gives the measuring processes.
+#: The variable naming the reach table `--reach` gives, empty without one: the
+#: run's keys and its measuring processes read it (`_reach_table`).
 REACH = "COMPASS_OPS_REACH"
 
 
@@ -876,7 +877,6 @@ def main(argv: list[str]) -> None:
             "forward the bench never runs; measure at --level 0"
         )
     _eager(config)
-    reach = Reach(Path(args.reach).read_text()) if args.reach else None
     store = ArtifactStore(args.store)
     todo = [
         (s, args.context, leaves_at(store, config, s, drafter=args.drafter))
@@ -886,14 +886,15 @@ def main(argv: list[str]) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "engine.json").write_text(json.dumps(keyed(config)))
     command = [*PROG.split(), *argv]
-    named = {REACH: str(Path(args.reach).resolve())} if reach else {}
+    named = {REACH: str(Path(args.reach).resolve()) if args.reach else ""}
     with quiet(args.gpu, out), patch.dict(os.environ, named):
+        reach = _reach_table()
         run = identity(out / "engine.json", config.model, command, args.gpu)
         (out / "run.json").write_text(json.dumps(run))
         key, held = keys(config, run), []
         if args.plan:
             command, atom_args = " ".join(command), argv[cut + 1 :]
-            return plan(store, key, config, run, args, command, out, atom_args, reach)
+            return plan(store, key, config, run, args, command, out, atom_args)
         for shape, context, found in todo:
             for sig, (op, _) in list(found.items()):
                 drawn = at_reach(reach, shape, op)
@@ -4094,15 +4095,20 @@ def at_reach(reach, shape, op) -> str | None:
     return reach.digest if isinstance(op["args"].get(EXPERT_MASK), dict) else None
 
 
+def _reach_table() -> Reach | None:
+    """The reach table `REACH` names, None where it names none."""
+    path = os.environ.get(REACH)
+    return Reach(Path(path).read_text()) if path else None
+
+
 def _reach(runner, moe) -> Reach | None:
-    """The reach table `REACH` names, refused where the runner's MoE layers
-    run under expert parallelism and the table states another model, routing
-    `moe` (`_moe`), EP width or drafts; None where `REACH` names none."""
-    if not (path := os.environ.get(REACH)):
+    """`_reach_table`, refused where the runner's MoE layers run under expert
+    parallelism and the table states another model, routing `moe` (`_moe`),
+    EP width or drafts."""
+    if (reach := _reach_table()) is None:
         return None
     from atom.compass.run import _file_digest
 
-    reach = Reach(Path(path).read_text())
     ep = {m.ep_size for m in runner.model.modules() if getattr(m, "use_ep", False)}
     if ep:
         if len(moe) > 1:
@@ -4229,19 +4235,17 @@ BENDS = 0.05
 CONTEXT_FLOOR_NS = 1000
 
 
-def plan(
-    store, key, config, run, args, command: str, out: Path, atom_args=(), reach=None
-) -> None:
+def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -> None:
     """Measure the points the steps of `--plan`'s record directories call for,
     round by round, numbered on from the last round `out` holds, and after
     each round write every point held, a measured one with its store token, to
     plan.jsonl in `out`; an expert leaf's decode points drawn at the reach
-    table `reach` when given (`at_reach`)."""
+    table `REACH` names, where it names one (`at_reach`)."""
     from atom.compass.artifacts import ArtifactRefusal
     from atom.compass.capture.forward import decode
     from atom.compass.runner.overrides import schedulable_ladder
 
-    steps = parts(args.plan, config)
+    steps, reach = parts(args.plan, config), _reach_table()
     # a drafter's own shapes, past their steps' or a split step's whole one,
     # and the outputs and parts its graphs are read at: a leaf a decode's width's graphs hold is that width's point,
     # and a prefill's family (`_family`) states no W, so a leaf its step's
