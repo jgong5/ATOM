@@ -13,16 +13,27 @@ not non-negative ints within 64 bits go inline, and with no directory
 nothing changes. `compass run --ids-by-ref` writes the key, which only a
 prefill-decode run takes; its authority makes the run's directory for the
 run and removes it after.
+
+Writing the file as an array and counting the ids' text from their digits
+changes no byte: prefill's response is the inline one with the reference in
+the ids' text's place, naming that text's bytes, ids go by reference exactly
+where the msgpack file this replaced took them, and decode holds and hands
+on the same ints.
 """
 
 import collections
 import dataclasses
+import enum
 import json
 import os
+import random
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Annotated
 
+import msgspec
+import numpy as np
 import pytest
 import starlette.requests
 import test_fe_gc_hold as gc_hold
@@ -47,7 +58,7 @@ from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients
 from atom.compass.clock import LpId
 from atom.compass.run import handoff
-from atom.entrypoints.openai import api_server
+from atom.entrypoints.openai import api_server, protocol
 from atom.utils import clock, compass_loop
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import HttpChannel
@@ -179,6 +190,215 @@ def test_ids_other_than_non_negative_64_bit_ints_go_inline_as_before(
     assert os.listdir(by_ref) == [] and handoff.inline_extra(body) == 0
     monkeypatch.setattr(handoff, "_DIR", None)
     assert JSONResponse(content).body == body
+
+
+class _Id(enum.IntEnum):
+    SEVEN = 7
+
+
+class _Int(int):
+    pass
+
+
+#: Each count of digits at its first and last id, and 32 bits' edges.
+EDGES = sorted(
+    {0, 1, 2**31 - 1, 2**31, 2**32 - 1}
+    | {v for k in range(1, 10) for v in (10**k - 1, 10**k)}
+)
+#: Past 32 bits, to 64 bits' last.
+WIDE = [2**32, 10**12, 10**19 - 1, 10**19, 2**64 - 1]
+_VOCAB = random.Random(4216)
+HANDED = {
+    "60k in a row": LONG,
+    "110k of a vocabulary": [_VOCAB.randrange(129_280) for _ in range(110_000)],
+    "digit edges": EDGES,
+    "past 32 bits": EDGES + WIDE,
+    "one zero": [0],
+    "64 bits' last": [2**64 - 1],
+    "repeats": [3, 3, 0, 0, 3],
+}
+
+
+def _went_by_ref_before(ids) -> bool:
+    """Whether the msgpack writer this one replaced handed `ids` by
+    reference: a list msgspec checked as ints of at least 0, not empty, each
+    within the 64 bits msgpack writes."""
+    try:
+        checked = msgspec.convert(ids, list[Annotated[int, msgspec.Meta(ge=0)]])
+    except msgspec.ValidationError:
+        return False
+    return bool(checked) and max(checked) < 2**64
+
+
+def _inline(content, by_ref, monkeypatch) -> bytes:
+    """`content` rendered with ids by reference off."""
+    monkeypatch.setattr(handoff, "_DIR", None)
+    try:
+        return JSONResponse(content).body
+    finally:
+        monkeypatch.setattr(handoff, "_DIR", str(by_ref))
+
+
+@pytest.mark.parametrize("ids", HANDED.values(), ids=HANDED)
+def test_a_reference_stands_for_the_bytes_of_its_ids_text_and_decode_takes_them_back(
+    by_ref, monkeypatch, ids
+):
+    """Prefill's response is the inline one with the reference in place of
+    the ids' text, naming its bytes; every count of a body's bytes, prefill's
+    relay service and decode's intake and turn order, sees the same bytes as
+    inline; decode holds the same ints as a tuple and hands the engine them
+    as a list."""
+    content = {**_response([1]), handoff.KEY: ids}
+    body = JSONResponse(content).body
+    ref = json.loads(body)[handoff.KEY]
+    text = msgspec.json.encode(ids)
+    assert ref[0] == handoff.REF and ref[1] == os.getpid() and ref[3] == len(text)
+    inline = _inline(content, by_ref, monkeypatch)
+    key = b'"' + handoff.KEY.encode() + b'":'
+    assert inline.count(key + text) == 1
+    assert body == inline.replace(key + text, key + _text(ref).encode())
+    assert len(body) + handoff.inline_extra(body) == len(inline)
+    # The router's request to decode, as it carries the reference.
+    request = _hand_off(_text(ref))
+    assert len(request) + handoff.inline_extra(request) == len(_hand_off(_text(ids)))
+    doc = json.loads(request)
+    handoff._take(doc, request)
+    held = doc["kv_transfer_params"][handoff.KEY]
+    assert type(held) is tuple and held == tuple(ids)
+    assert {type(i) for i in held} == {int}
+    adapter = protocol._PROMPT_TOKEN_IDS_ADAPTER
+    assert isinstance(adapter, handoff.CheckedIds)
+    taken = adapter.validate_python(held)
+    assert type(taken) is list and taken == ids and {type(i) for i in taken} == {int}
+    assert os.listdir(by_ref) == [] and not handoff._READ_BACK
+    # Taken once; checked again as any tuple of ids is.
+    assert adapter.validate_python(held) == ids
+
+
+@pytest.mark.parametrize("ids", HANDED.values(), ids=HANDED)
+def test_a_reference_s_file_holds_each_id_once_in_32_bits_where_all_fit(by_ref, ids):
+    JSONResponse({**_response([1]), handoff.KEY: ids})
+    (name,) = os.listdir(by_ref)
+    width = 4 if max(ids) < 2**32 else 8
+    head = (b"I" if width == 4 else b"Q").ljust(handoff._HEAD, b"\0")
+    data = (by_ref / name).read_bytes()
+    assert data[: handoff._HEAD] == head
+    assert len(data) == handoff._HEAD + width * len(ids)
+    dtype = np.uint32 if width == 4 else np.uint64
+    assert np.frombuffer(data, dtype, offset=handoff._HEAD).tolist() == ids
+
+
+@pytest.mark.parametrize(
+    "ids",
+    [
+        [5, -1],
+        [True, 2],
+        [1, False],
+        [1.0, 2],
+        [2**64, 1],
+        [2**64 - 1, 1],
+        [],
+        [_Id.SEVEN, 3],
+        [_Int(7), 3],
+        [np.int64(3), 2],
+        [np.uint32(3)],
+        [[1], 2],
+        ["3", 2],
+        [None],
+    ],
+    ids=repr,
+)
+def test_ids_go_by_reference_exactly_where_they_went_before(by_ref, monkeypatch, ids):
+    """By reference where the msgpack writer this replaced sent them, as the
+    ints msgspec checked them as; anything else renders, or is refused, as
+    with ids by reference off."""
+    content = {**_response([1]), handoff.KEY: ids}
+
+    def rendered():
+        try:
+            return JSONResponse(content).body
+        except (TypeError, ValueError) as e:
+            return f"{type(e).__name__}: {e}"
+
+    body = rendered()
+    monkeypatch.setattr(handoff, "_DIR", None)
+    inline = rendered()
+    monkeypatch.setattr(handoff, "_DIR", str(by_ref))
+    went = bool(os.listdir(by_ref))
+    assert went == _went_by_ref_before(ids)
+    if not went:
+        assert body == inline
+        return
+    ints = [int(i) for i in ids]
+    ref = json.loads(body)[handoff.KEY]
+    text = msgspec.json.encode(ints)
+    key = b'"' + handoff.KEY.encode() + b'":'
+    assert ref[3] == len(text)
+    assert body == inline.replace(key + text, key + _text(ref).encode())
+    request = _hand_off(_text(ref))
+    doc = json.loads(request)
+    handoff._take(doc, request)
+    held = doc["kv_transfer_params"][handoff.KEY]
+    assert held == tuple(ints) and {type(i) for i in held} == {int}
+
+
+def test_the_bytes_of_ids_text_are_counted_from_their_digits_as_msgspec_writes_them():
+    rng = random.Random(4196)
+    lists = [[0], [9], [10], EDGES, WIDE, EDGES + WIDE]
+    for _ in range(300):
+        digits = rng.randrange(1, 21)
+        top = min(10**digits, 2**64)
+        lists.append([rng.randrange(top) for _ in range(rng.randrange(1, 40))])
+    for ints in lists:
+        arr, nbytes = handoff._packed(ints)
+        assert nbytes == len(msgspec.json.encode(ints)), ints
+        assert arr.tolist() == ints
+        assert arr.typecode == ("I" if max(ints) < 2**32 else "Q")
+    assert handoff._packed([2**64]) is None and handoff._packed([-1]) is None
+
+
+def test_decode_refuses_a_reference_whose_file_holds_no_ids_or_whose_body_is_spaced(
+    by_ref,
+):
+    _, ref = _prefill(LONG[:10])
+    (name,) = os.listdir(by_ref)
+    path = by_ref / name
+    data = path.read_bytes()
+    request = _hand_off(_text(ref))
+    for broken in (data[:-1], b"Z" + data[1:], b""):
+        path.write_bytes(broken)
+        with pytest.raises(ValueError, match="holds no ids"):
+            handoff._take(json.loads(request), request)
+    path.write_bytes(data)
+    key = b'"' + handoff.KEY.encode() + b'":'
+    spaced = request.replace(key, key + b" ")
+    assert handoff.inline_extra(spaced) == 0
+    with pytest.raises(ValueError, match="not written compactly"):
+        handoff._take(json.loads(spaced), spaced)
+    assert os.listdir(by_ref) == [name]
+
+
+def test_decode_hands_on_the_list_it_read_back_once_in_place_of_a_copy(by_ref):
+    """The engine is handed the list `_take` read, once; a reference is
+    found wherever the body holds it, its messages after it too."""
+    _, ref = _prefill(LONG)
+    request = json.dumps(
+        {
+            "kv_transfer_params": {"do_remote_prefill": True, handoff.KEY: ref},
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+        separators=(",", ":"),
+    ).encode()
+    doc = json.loads(request)
+    handoff._take(doc, request)
+    held = doc["kv_transfer_params"][handoff.KEY]
+    ((tup, read),) = handoff._READ_BACK.values()
+    assert tup is held and type(read) is list and read == LONG
+    adapter = protocol._PROMPT_TOKEN_IDS_ADAPTER
+    assert adapter.validate_python(held) is read and not handoff._READ_BACK
+    again = adapter.validate_python(held)
+    assert again == LONG and again is not read
 
 
 def test_with_no_directory_ids_go_inline_and_decode_refuses_a_reference(

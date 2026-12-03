@@ -39,17 +39,21 @@ What a run is charged is unchanged: no charge reads the wall time these take.
 
 In a run whose run file sets ``ids_by_ref``, the prefill side hands ids that
 are non-negative ints within 64 bits to decode by reference: it writes them
-to a file in the run's directory (`atom.compass.run.ids_dir`) in msgpack,
-which writes and reads them faster than JSON, and puts ``[REF, pid, n,
-bytes]`` in their place, the file's name and the bytes of the ids' text,
-which the router carries as it carries the ids. The decode side puts the same
-ids back, as the tuple it holds ids in, removes the file and skips their
-check, so a reference is read once. Every count of a body's bytes adds what
-its reference stands for (`inline_extra`): a run is charged as with the ids
-inline, and only the wall time of writing, carrying and reading them goes.
-Without the key every id goes inline, and a decode side refuses a reference.
+to a file in the run's directory (`atom.compass.run.ids_dir`) as the buffer
+of an array of unsigned ints, 32 bits each where they fit and else 64, after
+a header naming which (`_keep`), and puts ``[REF, pid, n, bytes]`` in their
+place, the file's name and the bytes of the ids' text, which the router
+carries as it carries the ids. The bytes are counted from the ids' digits,
+as many as their JSON text holds, and not by writing it (`_packed`). The
+decode side puts the same ids back, as the tuple it holds ids in, removes the
+file and skips their check, so a reference is read once (`_take`). Every count
+of a body's bytes adds what its reference stands for (`inline_extra`): a run
+is charged as with the ids inline, and only the wall time of writing, carrying
+and reading them goes. Without the key every id goes inline, and a decode side
+refuses a reference.
 """
 
+import array
 import collections
 import contextlib
 import functools
@@ -58,6 +62,7 @@ import os
 from typing import Annotated
 
 import msgspec
+import numpy as np
 
 from atom.compass.carriers import JSON_DECODER, RELAYED_JSON
 
@@ -77,14 +82,20 @@ _DIR: str | None = None
 _TAKING = False
 #: A reference's first item: no id, so a decode side reading ids inline refuses it.
 REF = "compass:ids"
-_PACK = msgspec.msgpack.Encoder()
-#: Reads them back as the tuple `_held` holds ids in.
-_UNPACK = msgspec.msgpack.Decoder(tuple[int, ...])
+#: The array typecodes a hand-off's file holds ids in, the first that holds
+#: them all: unsigned, 32 and 64 bits.
+_CODES = ("I", "Q")
+#: A file's header, its ids' typecode padded to 8 bytes, which keeps the ids
+#: after it aligned.
+_HEAD = 8
+_HEADS = {code: code.encode().ljust(_HEAD, b"\0") for code in _CODES}
 _FILES = itertools.count()
 _KEY_TEXT = b'"' + KEY.encode() + b'":'
 #: A reference's start, as msgspec and the router write it.
 _PATTERN = _KEY_TEXT + _ENCODE.encode([REF])[:-1] + b","
-#: Ids read back from a file, by `id`, each held until `CheckedIds` takes it.
+#: Ids read back from a file, by the `id` of the tuple `_take` put in their
+#: place: that tuple and the list it was made of, held until `CheckedIds`
+#: takes the list.
 _READ_BACK: collections.OrderedDict = collections.OrderedDict()
 _READ_BACK_HELD = 64
 
@@ -109,30 +120,52 @@ def _checked(ref: list) -> list:
     return ref
 
 
-def _keep(ids: list, nbytes: int) -> bytes | None:
-    """Write `ids`, checked as `_IDS`, to a file and return the text of the
-    reference that takes the place of their text, `nbytes` bytes; None for
-    ids past 64 bits, which msgpack does not write."""
-    try:
-        packed = _PACK.encode(ids)
-    except OverflowError:
-        return None
-    n = next(_FILES)
-    with open(f"{_DIR}/{os.getpid()}_{n}", "wb") as f:
-        f.write(packed)
-    return _ENCODE.encode([REF, os.getpid(), n, nbytes])
+def _packed(ints: list) -> tuple[array.array, int] | None:
+    """`ints`, a list of ints, as an array of the first of `_CODES` that holds
+    them, each read once in C, and the bytes of their JSON text as msgspec
+    writes it, counted from their digits; None for ints below 0 or past 64
+    bits, which go inline."""
+    for code in _CODES:
+        arr = array.array(code)
+        try:
+            arr.fromlist(ints)  # twice as fast as array.array(code, ints)
+        except OverflowError:
+            continue
+        u = np.frombuffer(arr, dtype=f"u{arr.itemsize}")
+        # Each id has a digit, and one more for each power of ten it reaches.
+        top, more, power = int(u.max()), 0, 10
+        while power <= top:
+            more += int(np.count_nonzero(u >= power))
+            power *= 10
+        # "[", the digits, a comma between each two ids, "]"
+        return arr, 2 * len(ints) + 1 + more
+    return None
+
+
+def _keep(arr: array.array, nbytes: int) -> bytes:
+    """Write `arr`, a hand-off's ids, to a file, its buffer after the header
+    naming its typecode, and return the text of the reference that takes the
+    place of their text, `nbytes` bytes."""
+    pid, n = os.getpid(), next(_FILES)
+    with open(f"{_DIR}/{pid}_{n}", "wb") as f:
+        f.write(_HEADS[arr.typecode])
+        f.write(arr)
+    return _ENCODE.encode([REF, pid, n, nbytes])
 
 
 def _take(doc, body: bytes) -> None:
     """Put back in `doc`, `body`'s decoding, the ids its hand-off reference
     stands for, as the tuple `_held` makes of ids inline, and remove their
-    file."""
+    file. The list the tuple is made of waits in `_READ_BACK` for
+    `CheckedIds`, which hands it on in place of a copy."""
     kv = doc.get("kv_transfer_params") if type(doc) is dict else None
     ref = kv.get(KEY) if type(kv) is dict else None
     if type(ref) is not list or not ref or ref[0] != REF:
         return
     _checked(ref)
-    if body.find(_PATTERN) < 0:  # its bytes would be counted short
+    # From the end, where a router writes kv_transfer_params, so a body of
+    # about 0.5 MB of messages is not searched again after `inline_extra`.
+    if body.rfind(_PATTERN) < 0:  # its bytes would be counted short
         raise ValueError(f"a hand-off reference {ref} in a body not written compactly")
     path = f"{_DIR}/{ref[1]}_{ref[2]}"
     try:
@@ -144,8 +177,15 @@ def _take(doc, body: bytes) -> None:
             f"written to another directory than {_DIR}"
         ) from None
     os.unlink(path)
-    ids = kv[KEY] = _UNPACK.decode(data)
-    _READ_BACK[id(ids)] = ids
+    code = data[:1].decode("latin-1")
+    try:
+        if data[:_HEAD] != _HEADS.get(code):
+            raise TypeError
+        read = memoryview(data)[_HEAD:].cast(code).tolist()
+    except TypeError:
+        raise ValueError(f"the file of hand-off reference {ref} holds no ids") from None
+    ids = kv[KEY] = tuple(read)
+    _READ_BACK[id(ids)] = (ids, read)
     while len(_READ_BACK) > _READ_BACK_HELD:
         _READ_BACK.popitem(last=False)
 
@@ -245,15 +285,17 @@ class CheckedIds:
     taking a list that msgspec checks as one: strict, so a bool, a float or a
     string goes to `adapter`, which coerces or refuses it as before. A tuple
     is the list `_held` made one of, and is taken as that list; ids read back
-    from a hand-off reference's file are that list, not checked again."""
+    from a hand-off reference's file are taken once as the list `_take` read,
+    not checked again."""
 
     def __init__(self, adapter) -> None:
         self.adapter = adapter
 
     def validate_python(self, ids, *args, **kwargs):
         if type(ids) in (list, tuple) and not args and not kwargs:
-            if _READ_BACK.pop(id(ids), None) is ids:
-                return list(ids)
+            held = _READ_BACK.pop(id(ids), None)
+            if held is not None and held[0] is ids:
+                return held[1]
             with contextlib.suppress(msgspec.ValidationError):
                 return msgspec.convert(ids, _IDS)
             if type(ids) is tuple:
@@ -264,30 +306,33 @@ class CheckedIds:
 def _writing(render):
     """`render`, Starlette's ``JSONResponse.render``, writing a dict's
     top-level `KEY` list with msgspec where it holds ints alone, by reference
-    where it holds ids that may go so."""
+    where it holds ids that may go so, at least one and each an int of at
+    least 0 within 64 bits, whose text is then never written."""
+    stand_in = None  # render's text of `_STAND_IN`, the same for every response
 
     @functools.wraps(render)
     def write(response, content):
+        nonlocal stand_in
         ids = content.get(KEY) if type(content) is dict else None
         if type(ids) is list:
-            checked = None  # the ids checked once as `_IDS`, to go by reference
-            if _DIR is not None:
-                with contextlib.suppress(msgspec.ValidationError):
-                    checked = msgspec.convert(ids, _IDS)
             # Ints alone are written alike; anything else, render writes or
             # refuses as it always has.
             try:
-                text = _ENCODE.encode(
-                    checked if checked is not None else msgspec.convert(ids, list[int])
-                )
-            except (msgspec.ValidationError, ValueError):
-                text = None
-            if text is not None:
-                stand_in = render(response, _STAND_IN)
+                ints = msgspec.convert(ids, list[int])
+            except ValueError:  # msgspec.ValidationError among them
+                ints = None
+            packed = _packed(ints) if ints and _DIR is not None else None
+            text = None
+            if ints is not None and packed is None:
+                with contextlib.suppress(ValueError):
+                    text = _ENCODE.encode(ints)
+            if packed is not None or text is not None:
+                if stand_in is None:
+                    stand_in = render(response, _STAND_IN)
                 rest = render(response, {**content, KEY: _STAND_IN})
                 if rest.count(stand_in) == 1:
-                    if checked and (ref := _keep(checked, len(text))) is not None:
-                        text = ref
+                    if packed is not None:
+                        text = _keep(*packed)
                     return rest.replace(stand_in, text)
         return render(response, content)
 
