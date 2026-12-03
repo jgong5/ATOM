@@ -45,16 +45,18 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   ``store``; ``--on-refusal``;
   ``--step-roofline``; ``--padding none``, which prices a replayed graph's
   real rows; ``--local-grants``, on unless ``--no-local-grants``, which gives
-  grants their ceilings; ``--wide-local-grants``, off unless given, which
-  widens them; ``--stream-bypass``, off unless given, which takes a decode
-  stream's events but its last past LP ``router``; ``--decode-lead``, off
-  unless given, which declares the decode lead's delays and promises
-  (`run.DECODE_LEAD`); ``--ids-by-ref``, off
-  unless given, which hands a prefill-decode run's prompt ids from prefill
-  to decode by reference; ``--select-serve``, off unless given, which
-  serves the authority's connections on one selector thread;
-  ``--rare-full-gc``, off unless given, which raises every simulated
-  process's generation-2 collection threshold (`run.rare_full_gc`).
+  grants their ceilings; ``--wide-local-grants``, on with local grants unless
+  ``--no-wide-local-grants``, which widens them; ``--stream-bypass``, off
+  unless given, which takes a decode stream's events but its last past LP
+  ``router``; ``--decode-lead``, off unless given, which declares the decode
+  lead's delays and promises (`run.DECODE_LEAD`); ``--ids-by-ref``, which
+  hands a prefill-decode run's prompt ids from prefill to decode by
+  reference, on unless ``--no-ids-by-ref`` where `prefill_decode` is told
+  every instance runs on this host, else off unless given;
+  ``--select-serve``, on unless ``--no-select-serve``, which serves the
+  authority's connections on one selector thread; ``--rare-full-gc``, off
+  unless given, which raises every simulated process's generation-2
+  collection threshold (`run.rare_full_gc`).
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
@@ -128,11 +130,15 @@ def add_arguments(parser) -> None:
     parser.add_argument(
         "--local-grants", action=argparse.BooleanOptionalAction, default=True
     )
-    parser.add_argument("--wide-local-grants", action="store_true")
+    # Unset: wide grants follow --local-grants; ids go by reference where
+    # `prefill_decode` finds every frontend on the authority's host.
+    for flag in ("--wide-local-grants", "--ids-by-ref"):
+        parser.add_argument(flag, action=argparse.BooleanOptionalAction)
     parser.add_argument("--stream-bypass", action="store_true")
     parser.add_argument("--decode-lead", action="store_true")
-    parser.add_argument("--ids-by-ref", action="store_true")
-    parser.add_argument("--select-serve", action="store_true")
+    parser.add_argument(
+        "--select-serve", action=argparse.BooleanOptionalAction, default=True
+    )
     parser.add_argument("--rare-full-gc", action="store_true")
 
 
@@ -201,8 +207,12 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
         "on_refusal": args.on_refusal,
         "step_roofline": args.step_roofline,
         run.LOCAL_GRANTS: args.local_grants,
-        run.WIDE_LOCAL_GRANTS: args.wide_local_grants,
-        run.IDS_BY_REF: args.ids_by_ref,
+        run.WIDE_LOCAL_GRANTS: (
+            args.local_grants
+            if args.wide_local_grants is None
+            else args.wide_local_grants
+        ),
+        run.IDS_BY_REF: args.ids_by_ref is True,
         run.SELECT_SERVE: args.select_serve,
         run.RARE_FULL_GC: args.rare_full_gc,
     }
@@ -299,7 +309,9 @@ def resolve(store, name: str, token: str, machine, atom_args) -> tuple:
     return law, _backend(entry)
 
 
-def prefill_decode(args, prefill_args, decode_args, kv_link, instances=None) -> dict:
+def prefill_decode(
+    args, prefill_args, decode_args, kv_link, instances=None, one_host=False
+) -> dict:
     """The run file `build` builds from `args` for one prefill and one decode
     instance, started with ATOM's arguments `prefill_args` and `decode_args`:
     each side's DP width read from its own, the prefill side's pipeline width
@@ -319,7 +331,10 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, instances=None) -> 
     A price list the prefill side names that is not the decode side's
     refuses. With ``args.acceptance_record``, a decode record, it names the
     record as ``compass run`` does, refusing what either instance would refuse
-    as it joins (`drive.run.joined_atom_args`)."""
+    as it joins (`drive.run.joined_atom_args`). Without ``--ids-by-ref`` or
+    ``--no-ids-by-ref``, ids go by reference when `one_host`: every instance
+    starts on this host, whose tmpfs holds the authority's ids directory
+    (`run.ids_dir`), as `deploy.sh` starts them without ``--on``."""
     from atom.compass.drive.run import SIMULATED, joined_atom_args, side_args
 
     instances = instances or {}
@@ -327,6 +342,8 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, instances=None) -> 
     decode_args = side_args("decode", decode_args, SIMULATED)
     across = kv_link == "inter_node"
     out, picked = _built(args, prefill_args, across, instances.get("prefill"))
+    if args.ids_by_ref is None:
+        out[run.IDS_BY_REF] = one_host
     if run.PRICE_LIST in out:
         decode = _price_list_key(decode_args, run._machine(out)).values
         if decode != out[run.PRICE_LIST]:
@@ -362,14 +379,17 @@ def deployment_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def deployment(args, prefill_args, decode_args, kv_link, instances, router) -> dict:
+def deployment(
+    args, prefill_args, decode_args, kv_link, instances, router, one_host=False
+) -> dict:
     """The run file of a `deploy.sh run` deployment: `prefill_decode`'s, its
-    sides' `instances` each a list of ``(name, env)`` (`_picked`), with each
-    side's count of instances above one as ``prefill_instances`` or
-    ``decode_instances``, and ``router_in_s`` at ``ipc_s``'s where the router,
+    sides' `instances` each a list of ``(name, env)`` (`_picked`), every
+    instance on this host when `one_host`, with each side's count of
+    instances above one as ``prefill_instances`` or ``decode_instances``,
+    and ``router_in_s`` at ``ipc_s``'s where the router,
     given the arguments `router`, runs as LP ``router``: with ``--dp-aware``,
     or choosing among a side's instances."""
-    out = prefill_decode(args, prefill_args, decode_args, kv_link, instances)
+    out = prefill_decode(args, prefill_args, decode_args, kv_link, instances, one_host)
     counts = [len(instances[side]) for side in ("prefill", "decode")]
     for side, count in zip(("prefill_instances", "decode_instances"), counts):
         if count > 1:

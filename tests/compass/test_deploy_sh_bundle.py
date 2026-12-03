@@ -156,7 +156,9 @@ def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
         drive_run.main(["--bundle", str(copy), "--check", "--", *model])
     checked = capsys.readouterr().out
     replayed, seen, router = served(
-        tmp_path / "replay", ["--bundle", str(copy), "--ids-by-ref", "--", *model], user
+        tmp_path / "replay",
+        ["--bundle", str(copy), "--no-ids-by-ref", "--", *model],
+        user,
     )
 
     for name in ("prefill0", "prefill1", "decode"):
@@ -167,7 +169,7 @@ def test_a_copied_bundle_replays_its_deployment_s_configuration_and_variables(
     for key, value in configuration.items():
         assert compass_run.configuration(replayed)[key] == value, key
     assert replayed["prefill_instances"] == 2 and "router_in_s" in replayed
-    assert replayed[compass_run.IDS_BY_REF] and not source[compass_run.IDS_BY_REF]
+    assert source[compass_run.IDS_BY_REF] and not replayed[compass_run.IDS_BY_REF]
     keys = {*SHARED_ENV, *SIDES["prefill"][1], "NCCL_IB_HCA", "NCCL_DEBUG"}
     keys |= {"ATOM_OWN", "SEED"}
     assert seen.keys() == ran.keys() == {"prefill0", "prefill1", "decode"}

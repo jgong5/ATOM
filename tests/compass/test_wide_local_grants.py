@@ -20,7 +20,8 @@ What each group defends:
   message sent ahead by its own step, not a request, and its timeline is that
   of a run without local grants.
 * **The run keys.** `compass run --wide-local-grants` and `--select-serve`
-  write their run-file keys, off by default and per run; the run's authority
+  write their run-file keys, on unless their ``--no-`` forms say otherwise
+  (#4432), and per run; the run's authority
   reads the first, refuses it without local grants, and refuses either as
   anything but a bool.
 """
@@ -298,11 +299,12 @@ def test_a_frontend_walks_a_message_sent_ahead_by_its_own_step(monkeypatch):
     ],
     ids=["wide", "select"],
 )
-def test_a_run_key_is_off_unless_the_command_turns_it_on(tmp_path, key, flag, on):
+def test_a_run_key_is_on_unless_the_command_turns_it_off(tmp_path, key, flag, on):
     stub = tmp_path / "stub.json"
     stub.write_text(json.dumps(dataclasses.asdict(Coefficients())))
 
-    run = build(tmp_path, "--step-stub", str(stub), *([flag] if on else []))
+    no = "--no-" + flag[2:]
+    run = build(tmp_path, "--step-stub", str(stub), *([] if on else [no]))
 
     assert run[key] is on
     off = dict(run, **{key: not on})

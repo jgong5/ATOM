@@ -50,12 +50,15 @@ file and skips their check, so a reference is read once (`_take`). Every count
 of a body's bytes adds what its reference stands for (`inline_extra`): a run
 is charged as with the ids inline, and only the wall time of writing, carrying
 and reading them goes. Without the key every id goes inline, and a decode side
-refuses a reference.
+refuses a reference. A file the directory has no room for, as on docker's
+64 MB ``/dev/shm`` once full, is not left there: its ids go inline, as without
+the key, and the next hand-off tries a file again.
 """
 
 import array
 import collections
 import contextlib
+import errno
 import functools
 import itertools
 import os
@@ -142,14 +145,23 @@ def _packed(ints: list) -> tuple[array.array, int] | None:
     return None
 
 
-def _keep(arr: array.array, nbytes: int) -> bytes:
+def _keep(arr: array.array, nbytes: int) -> bytes | None:
     """Write `arr`, a hand-off's ids, to a file, its buffer after the header
     naming its typecode, and return the text of the reference that takes the
-    place of their text, `nbytes` bytes."""
+    place of their text, `nbytes` bytes; None, with no file left, where the
+    directory has no room for it."""
     pid, n = os.getpid(), next(_FILES)
-    with open(f"{_DIR}/{pid}_{n}", "wb") as f:
-        f.write(_HEADS[arr.typecode])
-        f.write(arr)
+    path = f"{_DIR}/{pid}_{n}"
+    try:
+        with open(path, "wb") as f:
+            f.write(_HEADS[arr.typecode])
+            f.write(arr)
+    except OSError as e:
+        if e.errno != errno.ENOSPC:
+            raise
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+        return None
     return _ENCODE.encode([REF, pid, n, nbytes])
 
 
@@ -332,7 +344,7 @@ def _writing(render):
                 rest = render(response, {**content, KEY: _STAND_IN})
                 if rest.count(stand_in) == 1:
                     if packed is not None:
-                        text = _keep(*packed)
+                        text = _keep(*packed) or _ENCODE.encode(ints)
                     return rest.replace(stand_in, text)
         return render(response, content)
 

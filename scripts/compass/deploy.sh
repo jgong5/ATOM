@@ -136,7 +136,9 @@
 # command, OUT/<name>.sh, which first writes its process id to OUT/<name>.pid;
 # one given --on as `PREFIX bash OUT/<name>.sh`, stopped as `PREFIX kill -TERM
 # <pid>`, a second command under the first, so srun inside an allocation takes
-# --overlap. --on on any instance makes the KV link inter_node. Each node
+# --overlap. --on on any instance makes the KV link inter_node, and, unless
+# --ids-by-ref, hands prompt ids from prefill to decode inline, not through a
+# file on this host (runfile.prefill_decode). Each node
 # other than this one that an --on prefix starts an instance on, named by the
 # address that instance's server.json URL gives (none for a loopback or
 # unspecified one, which the split takes as this node), has its CLOCK_MONOTONIC
@@ -310,7 +312,7 @@ RUN_FILE= CLOCK=
 # listeners take one per rank from its handshake port. The decode's handshake
 # port, the prefill's plus its ranks as the nightly's 1P1D launch gives it, is
 # not held: its listeners bind ports the kernel hands out.
-ports=$(python3 - $$ "$RUN_FILE" "$KV_LINK" "$ROUTER_LP" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${#router[@]}" "${router[@]}" "${picks[@]}" <<'EOF'
+ports=$(python3 - $$ "$RUN_FILE" "$KV_LINK" "$ACROSS_NODES" "$ROUTER_LP" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${#router[@]}" "${router[@]}" "${picks[@]}" <<'EOF'
 import functools, json, os, random, socket, subprocess, sys
 from pathlib import Path
 from atom.compass import run as compass_run
@@ -322,7 +324,7 @@ from atom.compass.spec import SpecRefusal
 # Python names a program read from stdin <stdin>, a file that a process this
 # one spawns to resolve a side's config would run as its main, and not find.
 globals().pop("__file__", None)
-script, run_file, kv_link, router_lp, prefix_s, np_, nd, *words = sys.argv[1:]
+script, run_file, kv_link, across, router_lp, prefix_s, np_, nd, *words = sys.argv[1:]
 np_, nd = int(np_), int(nd)
 def counted():
     """The next words, as many as the word before them says."""
@@ -379,7 +381,7 @@ while words:
     instances[side].append((name, functools.partial(variables, name, on, counted())))
 args = runfile.deployment_parser().parse_args(flags)
 try:
-    run = runfile.deployment(args, prefill, decode, kv_link, instances, router_args)
+    run = runfile.deployment(args, prefill, decode, kv_link, instances, router_args, across == "0")
     lookaheads = "-"
     if router_lp:
         run["router"] = compass_run.router_binary(router_lp)
