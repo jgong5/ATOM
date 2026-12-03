@@ -72,7 +72,8 @@ as above. #752 hi c307 (1P1D) 300 s burst, CAL real record: the API loop's CPU
 share over a receive's wait is 0.54 / 0.38 / 0.26 / 0.21 / 0.13 with 1 / 2 /
 2.5 / 3.5 / 4+ tokenizer threads in their Python part, about ``1 / (1 + k)``,
 where the first-gap lock runs the loop at its whole rate in any gap. Its
-HTTP-side part is `HttpChannel`'s head lag. It needs ``COMPASS_TOKENIZER_GIL=1``
+HTTP-side part is `HttpChannel`'s head lag; a params set with ``loop`` terms
+also charges prefill's loop for the JSON response it relays (`_stamping`). It needs ``COMPASS_TOKENIZER_GIL=1``
 and ``COMPASS_HTTP_INTAKE_UVLOOP=1`` and refuses ``COMPASS_TOKENIZER_GIL_SPREAD``
 above 1; unset, empty or ``0``, nothing changes.
 
@@ -211,6 +212,12 @@ def http_admit() -> dict | None:
     head = params.get("head_s_per_byte")
     if not isinstance(head, (int, float)) or not math.isfinite(head) or head < 0:
         raise ValueError(f"{ADMIT_ENV}={raw!r}: head_s_per_byte {head!r} is not a non-negative number")
+    loop = params.get("loop")
+    if loop is not None:
+        for k in ("response_s", "response_token_s"):
+            v = loop.get(k) if isinstance(loop, dict) else None
+            if not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+                raise ValueError(f"{ADMIT_ENV}={raw!r}: loop {k} {v!r} is not a non-negative number")
     if (os.environ.get(GIL_ENV) or "0") != "1":
         raise ValueError(f"{ADMIT_ENV} shares the station's interpreter lock: it needs {GIL_ENV}=1")
     if not intake_uvloop():
@@ -1957,6 +1964,12 @@ class HttpChannel:
         # seconds a body byte; None with it unset.
         admit = http_admit()
         self.head_s = admit["head_s_per_byte"] if admit is not None else None
+        # Its loop work at a relayed JSON response (`_stamping`): (seconds a
+        # response, seconds a prompt token id it carries), or None.
+        loop_terms = (admit or {}).get("loop")
+        self.response_loop = (
+            (loop_terms["response_s"], loop_terms["response_token_s"]) if loop_terms else None
+        )
         # With COMPASS_ROUTER_POOL unset: the router's pool to this server as
         # the uvloop intake keeps it (atomesh's 50 s idle drop; the served
         # server never closes an idle connection, compass serve.py's
@@ -1988,7 +2001,9 @@ class HttpChannel:
             relay_out = _relay(rt.table.channels_from(rt.me))
             send = _stamping_events(send, rt, self.per_event)
         if relay_out is not None:
-            send = _stamping(send, rt, relay_out, self.relay, taken)
+            send = _stamping(
+                send, rt, relay_out, self.relay, taken, getattr(self, "response_loop", None)
+            )
         if relay_in is not None:
             body, receive = await _read_body(receive)
             got = relay_stamp(body)
@@ -2465,7 +2480,28 @@ def _stamping_events(send, rt, per_event=None):
     return stamping
 
 
-def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
+def _prompt_token_count(raw: bytes) -> int:
+    """The number of prompt token ids a JSON response `raw` carries (prefill's
+    response to the router: ``prompt_token_ids`` at its top level or in the
+    first item of one of its lists); 0 for none or a body that is not JSON."""
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return 0
+    if not isinstance(doc, dict):
+        return 0
+    ids = doc.get("prompt_token_ids")
+    if isinstance(ids, list):
+        return len(ids)
+    for v in doc.values():
+        if isinstance(v, list) and v and isinstance(v[0], dict):
+            ids = v[0].get("prompt_token_ids")
+            if isinstance(ids, list):
+                return len(ids)
+    return 0
+
+
+def _stamping(send, rt, ch: str, relay=None, taken=(0,), response_loop=None):
     """`send`, holding a JSON response back until its body is whole, to stamp it
     for `ch`, arriving at the channel's lookahead; with `relay`,
     `atom.compass.run.relay`'s ``(fixed_s, per_byte_s, router_s)``, carrying
@@ -2477,7 +2513,20 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
     bytes. Under ``COMPASS_RELAY_LATENCY=1`` (`RELAY_LATENCY_ENV`) that time
     is the relay's latency instead: the send arrives that much after the
     channel's lookahead and carries no service time, so decode's loop takes it
-    in at its own ``http_intake`` cost alone, at its turn."""
+    in at its own ``http_intake`` cost alone, at its turn.
+
+    With `response_loop`, ``(response_s, response_token_s)`` (``COMPASS_HTTP_ADMIT``'s
+    ``loop`` terms, `http_admit`), a response it stamps (one with a
+    ``kv_transfer_params`` object; no other is charged) takes ``response_s +
+    response_token_s x`` the prompt token ids it carries (`_prompt_token_count`):
+    prefill's API server builds that JSON, its ``prompt_token_ids`` list
+    included (api_server.py ``response["prompt_token_ids"]``), on its loop. The
+    response is stamped that much later (arriving that much after the channel's
+    lookahead) and the loop is charged that time once it is sent: advancing the
+    clock before the send would wait for a grant the router LP, running and
+    reading this response, never gives. #752 CAL real records (cal, hi,
+    caladdps, addp): the loop thread's CPU past F10's intake price is
+    0.56 ms a response + 66 ns a prompt token (tools fit_loop.py, 2 s windows)."""
     start, chunks = None, []
     latency = relay_latency()
     fixed_only = latency == "fixed"
@@ -2509,15 +2558,27 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
             elif extra > 0:
                 late, service = (extra, None) if latency else (None, extra)
 
+        built = [0.0]  # COMPASS_HTTP_ADMIT: the loop's build of a relayed response
+
         def stamp():
-            if late is None:
+            # COMPASS_HTTP_ADMIT loop terms: a relayed response (one that
+            # carries kv_transfer_params, which alone is stamped) leaves its
+            # build time on the loop later; any other is charged nothing. The
+            # clock is not advanced before the send: the router LP is running,
+            # reading this response, and grants no time until it has it.
+            if response_loop is not None:
+                built[0] = response_loop[0] + response_loop[1] * _prompt_token_count(raw)
+            delay = (late or 0.0) + built[0]
+            if not delay:
                 return rt.stamp_send(ch)
-            return rt.stamp_send(ch, rt.now + rt.table.lookahead(ch) + late)
+            return rt.stamp_send(ch, rt.now + rt.table.lookahead(ch) + delay)
 
         body = with_relay_stamp(raw, stamp, service)
         headers = [(k, v) for k, v in start["headers"] if k != b"content-length"]
         headers.append((b"content-length", str(len(body)).encode()))
         await send({**start, "headers": headers})
         await send({"type": "http.response.body", "body": body})
+        if built[0]:
+            charge(built[0])  # the loop's own time for that build, once it is sent
 
     return stamping

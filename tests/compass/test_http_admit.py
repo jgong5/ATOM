@@ -228,3 +228,105 @@ def test_the_executor_shares_its_station_s_lock_under_the_switch(monkeypatch):
     finally:
         ex.shutdown()
     assert compass_loop.ADMIT_PARAMS_DIR.name == "admit_params"
+
+
+# The loop's work at a relayed JSON response (params with ``loop`` terms).
+
+
+def test_the_shipped_cal2_parameters_add_the_loop_terms_and_keep_cal1(monkeypatch):
+    _env(monkeypatch, "dsv41_cal2")
+    two = http_admit()
+    assert two["loop"]["response_s"] == pytest.approx(5.626e-4, rel=1e-3)
+    assert two["loop"]["response_token_s"] == pytest.approx(6.595e-8, rel=1e-3)
+    assert set(two["loop_fit"]["records"]) == {"cal", "hi", "caladdps", "addp"}
+    _env(monkeypatch, "dsv41_cal1")
+    one = http_admit()
+    assert "loop" not in one and one["head_s_per_byte"] == two["head_s_per_byte"]
+
+
+@pytest.mark.parametrize("loop", [{"response_s": -1.0, "response_token_s": 0.0}, {"response_s": 0.0}, "x"])
+def test_bad_loop_terms_are_refused(monkeypatch, tmp_path, loop):
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"head_s_per_byte": 1e-9, "loop": loop}))
+    _env(monkeypatch, str(path))
+    with pytest.raises(ValueError, match="loop"):
+        http_admit()
+
+
+def test_a_response_s_prompt_token_ids_are_counted_where_the_api_server_puts_them():
+    from atom.utils.compass_loop import _prompt_token_count
+
+    assert _prompt_token_count(json.dumps({"prompt_token_ids": [1, 2, 3]}).encode()) == 3
+    assert _prompt_token_count(json.dumps({"choices": [{"prompt_token_ids": [1] * 5}]}).encode()) == 5
+    assert _prompt_token_count(json.dumps({"outputs": [{"prompt_token_ids": []}]}).encode()) == 0
+    assert _prompt_token_count(b"not json") == 0
+    assert _prompt_token_count(b"[1, 2]") == 0
+
+
+def _relayed(monkeypatch, response_loop, relay=True):
+    """Send one JSON response through `_stamping` with `response_loop` (one
+    that carries kv_transfer_params, as prefill's relayed response, or with
+    `relay` False one that does not, as a startup /v1/models answer); the
+    loop charges it made and the messages sent."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from atom.utils.compass_loop import _stamping
+
+    charged, sent, stamped, events = [], [], [], []
+
+    def charge(d, gil=False):
+        charged.append(d)
+        events.append("charge")
+
+    def stamp_send(ch, at=None):
+        stamped.append(at)
+        return 1.0, 7
+
+    monkeypatch.setattr(compass_loop, "charge", charge)
+    rt = SimpleNamespace(in_run=True, stamp_send=stamp_send, now=2.0,
+                         table=SimpleNamespace(lookahead=lambda ch: 0.5))
+
+    async def send(message):
+        sent.append(message)
+        events.append("send")
+
+    out = _stamping(send, rt, "P->router:relay", None, [100], response_loop)
+    doc = {"prompt_token_ids": list(range(1000))}
+    if relay:
+        doc["kv_transfer_params"] = {}
+    body = json.dumps(doc).encode()
+
+    async def go():
+        await out({"type": "http.response.start", "status": 200,
+                   "headers": [(b"content-type", b"application/json")]})
+        await out({"type": "http.response.body", "body": body, "more_body": False})
+
+    asyncio.run(go())
+    _relayed.stamped, _relayed.events = stamped, events
+    return charged, sent
+
+
+def test_a_relayed_json_response_charges_the_loop_its_tokens_under_the_loop_terms(monkeypatch):
+    # Stamped that much later (now 2.0 + lookahead 0.5 + the build), sent, and
+    # only then charged on the loop: the clock never waits on the router LP
+    # that is reading this very response.
+    cost = 5e-4 + 6e-8 * 1000
+    charged, sent = _relayed(monkeypatch, (5e-4, 6e-8))
+    assert charged == [pytest.approx(cost)]
+    assert _relayed.stamped == [pytest.approx(2.0 + 0.5 + cost)]
+    assert _relayed.events == ["send", "send", "charge"]
+
+
+def test_without_loop_terms_a_relayed_response_charges_nothing(monkeypatch):
+    charged, sent = _relayed(monkeypatch, None)
+    assert charged == [] and len(sent) == 2
+    assert _relayed.stamped == [None]  # stamped at the lookahead, as before
+
+
+def test_a_json_response_that_is_not_relayed_charges_nothing(monkeypatch):
+    # Only a response it stamps (kv_transfer_params) is charged: an unstamped
+    # answer served while the grant is out (worker registration, /v1/models)
+    # may not advance the clock.
+    charged, sent = _relayed(monkeypatch, (5e-4, 6e-8), relay=False)
+    assert charged == [] and len(sent) == 2 and _relayed.stamped == []
