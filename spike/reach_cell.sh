@@ -46,7 +46,7 @@ echo "reach_cell: ready $(date -u +%FT%TZ)"
 # benchmark and session ids pinned, so it sends #1111's prompts. Offline, aiperf
 # reads a tokenizer only from the hub cache, never from MODEL's directory.
 . scripts/compass/_lib.sh
-steps() { cat "$OUT/steps/dp0.jsonl" 2>/dev/null | wc -l; }
+steps() { wc -l 2>/dev/null <"$OUT/steps/dp0.jsonl" || echo 0; }
 for c in "$@"; do
     first=$(steps)
     echo "reach_cell: c=$c from $(date -u +%FT%TZ), step $first"
