@@ -36,7 +36,6 @@ from pathlib import Path
 
 import pytest
 import torch
-from test_drive_gpu import SHOWHW
 from test_memory_readings import DOCUMENT
 from test_pd_slice import publish_pd_entries
 from test_vertical_slice import publish_entry
@@ -44,6 +43,7 @@ from test_vertical_slice import publish_entry
 from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients
 from atom.compass.detect.determinism import CONFIGURATION_PREFIX
+from atom.compass.drive.gpu import smi_gpus
 
 MODEL = os.environ.get("ATOM_COMPASS_SLICE_MODEL")
 TRACES = os.environ.get("ATOM_COMPASS_CCTRACES")
@@ -164,9 +164,11 @@ def _warmup(cell: Path) -> list:
 def test_a_real_cell_warms_up_on_the_simulated_cells_requests(cells, tmp_path):
     (sim, _), _ = cells
     # A rocm-smi that lists pid 4242 on the cell's GPU and pid 1337009 on one
-    # outside HIP_VISIBLE_DEVICES, padded as rocm-smi pads a pid shorter than the
-    # PID column.
-    gpus = [int(g) for g in (os.environ.get("HIP_VISIBLE_DEVICES") or "0").split(",")]
+    # outside HIP_VISIBLE_DEVICES, by rocm-smi's indexes, padded as rocm-smi
+    # pads a pid shorter than the PID column; the node's own rocm-smi maps them,
+    # as the script reads its GPUs through it.
+    hip = (os.environ.get("HIP_VISIBLE_DEVICES") or "0").split(",")
+    gpus = [int(g) for g in smi_gpus(tuple(int(k) for k in hip)).split(",")]
     gpu, other = gpus[0], max(gpus) + 1
     listing = (
         "KFD process information:\n"
@@ -177,12 +179,12 @@ def test_a_real_cell_warms_up_on_the_simulated_cells_requests(cells, tmp_path):
         f"PID 4242 is using 1 DRM device(s):\n{gpu} \n"
         f"PID 1337009 is using 1 DRM device(s):\n{other} \n"
     )
+    smi = shutil.which("rocm-smi")
     stub = tmp_path / "bin/rocm-smi"
     stub.parent.mkdir()
-    (tmp_path / "showhw").write_text(SHOWHW)
     (tmp_path / "listing").write_text(listing)
     stub.write_text(
-        f'#!/bin/sh\ncase "$*" in *--showhw*) cat {tmp_path}/showhw;;\n'
+        f'#!/bin/sh\ncase "$*" in *--showhw*|*--showuniqueid*) exec {smi} "$@";;\n'
         f"*) cat {tmp_path}/listing;;\nesac\n"
     )
     stub.chmod(0o755)

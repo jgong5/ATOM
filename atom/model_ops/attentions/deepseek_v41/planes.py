@@ -74,8 +74,8 @@ def prefill_window(history, step, ring):
     planes = split_source(source[:size], dim)
     if batches:
         if source.is_cuda:
-            _stage_window[(triton.cdiv(ring, 16), batches)](
-                *history, *planes, step.slots, step.cu_seqlens_q, ring, dim
+            _launch_stage_window(
+                *history, *planes, step.slots, step.cu_seqlens_q, ring=ring, dim=dim
             )
         else:
             for batch in range(batches):
@@ -89,6 +89,16 @@ def prefill_window(history, step, ring):
                         old[slot * ring : (slot + 1) * ring]
                     )
     return planes, tuple(plane[rows:] for plane in planes)
+
+
+def _launch_stage_window(
+    data, scale, output, output_scale, slots, cu_seqlens_q, *, ring, dim
+):
+    """`prefill_window`'s launch, from the step's fields it reads: no
+    `BatchStep`, whose per-request host state the kernel does not read."""
+    _stage_window[(triton.cdiv(ring, 16), cu_seqlens_q.numel() - 1)](
+        data, scale, output, output_scale, slots, cu_seqlens_q, ring, dim
+    )
 
 
 @triton.jit(do_not_specialize=["NSLOTS"])
