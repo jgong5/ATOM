@@ -2395,8 +2395,6 @@ def engine(config):
     _store_shell(config, run)
     utils.LP_OF_RANK = dict.fromkeys(range(pc.data_parallel_size), lp)
     _member = f"dp{pc.data_parallel_rank}" if pc.data_parallel_size > 1 else None
-    name = lp.name if _member is None else f"{lp.name}.{_member}"
-    os.environ[NOW_ENV] = str(Path(run["out_dir"]) / NOW_FILE.format(name))
     if _member is not None:
         # Under the clock's wrap, so a call settles before it waits on its peers.
         shm_collectives.install()
@@ -2409,7 +2407,15 @@ def engine(config):
         pick_fitted(picked, "host", config)
         if wake := dp_wake_s(picked["host"], config):
             _wake_before_pull(wake)
-    rt = _runtime(lp, run, _member, _PublishedClock)
+    # Set past the refusals above; a refusal in `_runtime` unsets it again, as
+    # `_named` does when the construction ends.
+    name = lp.name if _member is None else f"{lp.name}.{_member}"
+    os.environ[NOW_ENV] = str(Path(run["out_dir"]) / NOW_FILE.format(name))
+    try:
+        rt = _runtime(lp, run, _member, _PublishedClock)
+    except BaseException:
+        del os.environ[NOW_ENV]
+        raise
     rt.sampler = metrics.Sampler(
         rt, "engine", metrics.ROLES[side], _frontend_lp(config, run).name
     )
