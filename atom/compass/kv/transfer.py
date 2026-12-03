@@ -817,6 +817,9 @@ class NicPS:
         self.token = -math.inf
         self.gets, self.puts = Wire(), Wire()
         self.late = 0
+        # the calls asked but not yet posted when a pass stopped: (id(job), write) -> [kind ('ready' / 'post'), time, worker wait, job,
+        # write]; posted by the pass that reaches their time
+        self.pend: dict = {}
         # COMPASS_STORE_GET_NIC=1: the calls ended on the wire (a Wire) and those not yet
         # told to the head (`connector.pd_note`); None: not kept.
         self.done = None
@@ -832,6 +835,10 @@ class NicPS:
             job = remap[id(f[3])]
             c.flows[s] = [f[0], f[1], f[2], job, f[4], f[5]]
             c.where[(id(job), f[4])] = s
+        for (_, j), p in self.pend.items():
+            job = remap.get(id(p[3]))
+            if job is not None:
+                c.pend[(id(job), j)] = [p[0], p[1], p[2], job, j]
         return c
 
     def busy(self, job, j: int) -> bool:
@@ -994,8 +1001,11 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     worker's wait and, on a write's first call, the gather), takes the issue
     token (FIFO) and posts at ``max(ready, token free)``, the token then held
     ``call_ps_issue_hold_s``; it joins the fluid there and ends when its bytes are
-    moved (`NicPS`). An end is decided once the fluid reaches it -- at or before
-    `until`, or before a call asked by `until` still to post -- and then, as
+    moved (`NicPS`). The fluid runs only up to `until` (before it, with `before`):
+    a call asked by then whose ready time or post lies past it is kept, with its
+    worker's wait read at its ask, in ``nic.pend`` and posted by the pass that
+    reaches it, its write's next ask reading that time meanwhile. An end is
+    decided once the fluid reaches it, at or before `until`, and then, as
     `settle_serial` does, a call that leaves bytes asks the next after
     ``law.gap`` of the stage's write tasks in service at its end; a write whose
     last call ended counts in `spans` until its end. A call still on the wire
@@ -1020,13 +1030,24 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     heap: list = []
     order = itertools.count()
 
+    def due(t: float) -> bool:
+        return t < until if before else t <= until
+
     def ready(i: int, j: int) -> None:
-        heapq.heappush(heap, (jobs[i].call_start(j), 0, next(order), i, j))
+        job = jobs[i]
+        e = job.writes[j][0]
+        wait = max(0.0, job.launched(e) - e) if job.serial[j] else 0.0
+        t = job.call_start(j)
+        nic.pend[(id(job), j)] = ["ready", t, wait, job, j]
+        heapq.heappush(heap, (t, 0, next(order), i, j))
 
     for i, job in enumerate(jobs):
         if job.done is None:
             for j, w in enumerate(job.writes):
-                if asked(w) and not nic.busy(job, j):
+                p = nic.pend.get((id(job), j))
+                if p is not None:  # asked in an earlier pass, its post not reached then
+                    heapq.heappush(heap, (p[1], 0 if p[0] == "ready" else 1, next(order), i, j))
+                elif asked(w) and not nic.busy(job, j):
                     ready(i, j)
     best = math.inf
 
@@ -1071,26 +1092,30 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
         if first is not None and min(tq, te) >= best:
             break
         if te <= tq:  # an end first, at equal times too: it frees its share
-            if te == math.inf or not (te <= until or heap):
-                break  # nothing asked left to post, the rest past until: undecided
+            if te == math.inf or (first is None and not due(te)):
+                break  # the rest past until: undecided
             nic.advance(te)
             end_call(ne[1], te)
             # calls that end with it but for rounding (equal shares from equal starts) end there too
             for s in [s for s, f in nic.flows.items() if f[1] <= te and f[0] <= 1e-9 * f[5]]:
                 end_call(s, te)
             continue
+        if first is None and not due(tq):
+            break  # its ready time or post lies past until: posted by a later pass
         t, kind, _, i, j = heapq.heappop(heap)
         job = jobs[i]
         w = job.writes[j]
+        p = nic.pend[(id(job), j)]
         if kind == 0:  # ready: the issue token, FIFO in ready time
             s = max(t, nic.token) if hold > 0 else t
             if hold > 0:
                 nic.token = s + hold
+            p[0], p[1] = "post", s
             heapq.heappush(heap, (s, 1, next(order), i, j))
             continue
-        # the post at t, as SerialServe.decide keeps its books
-        e = w[0]
-        wait = max(0.0, job.launched(e) - e) if job.serial[j] else 0.0
+        # the post at t, as SerialServe.decide keeps its books (the worker's wait as read at the ask)
+        del nic.pend[(id(job), j)]
+        wait = p[2]
         moved = min(float(job.serve.chunk_bytes), w[1])
         n = 1 + len(nic.flows)
         if t >= nic.tl:
@@ -1117,6 +1142,8 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
         for s, end in nic.ends().items():
             f = nic.flows[s]
             f[3].writes[f[4]][0] = end
+        for (_, j), p in nic.pend.items():  # asked, not yet posted: the next ask is its ready time / post
+            p[3].writes[j][0] = p[1]
     return best if first is not None else None
 
 

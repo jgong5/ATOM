@@ -1676,6 +1676,11 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         horizon = now + reply.predicted_s + (getattr(reply, "out_s", None) or 0.0)
         if self._stage:
             self._take_write_requests()
+        if getattr(self, "_nic", None) is not None:
+            # COMPASS_KV_CALL_NIC_PS: the fluid decides nothing ahead of what the stage knows -- run to the
+            # forward's horizon, a write request taken at a later stop would join it late; NOTICE_AT_DONE's
+            # stops (every serve_gather + c0 inside a TAR, and at the projected ends) decide the rest on time.
+            horizon = None
         if self._jobs or self._pool_waiting:
             SimulatedKVConnectorScheduler._serve_settle(self, now, horizon)
 
@@ -1689,7 +1694,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._serial_l0,
         )
         nic = getattr(self, "_nic", None)  # COMPASS_KV_CALL_NIC_PS: the fluid's run and posts too
-        return state if nic is None else state + (nic.tl, nic.seq, len(nic.gets), len(nic.puts))
+        return state if nic is None else state + (nic.tl, nic.seq, len(nic.gets), len(nic.puts), len(nic.pend))
 
     def _next_stop(self) -> float:
         """`NOTICE_AT_DONE` (`LPRuntime.stop_fn`): the earliest end past now of

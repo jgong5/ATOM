@@ -263,3 +263,33 @@ def test_unset_the_stage_decides_as_before(clean, monkeypatch):
     cls._serve_take(st, "A", 1, 0.0, 16)
     cls._serve_settle(st, 0.5)  # decided at their posts: start-fixed
     assert dict(st._done_socks["A"].msgs)[1] == pytest.approx(0.5 + 0.1 + 4 / 2.0 + 0.01)  # the serve model's lone price
+
+
+def test_at_a_forward_s_price_the_fluid_settles_only_to_now(clean):
+    # (commit 4) run to the forward's horizon, the fluid would end the four calls at 3.27 s and a write request taken at a later stop,
+    # its first call ready at 1.2 s, would join late at the fluid's 3.27 s; settled only to now it joins at its own post
+    cls, st = stage(16)
+    st._rt.now = 0.0
+    cls._serve_take(st, "A", 1, 0.0, 16)  # four writes of 4 B, posted at 0.5 on the fluid, ending at 0.6 + 16/6
+    st._rt.now = 0.6
+    cls.serial_priced(st, SimpleNamespace(device_window=(0.6, 0.65, 0.6, 9.0), predicted_s=8.0, out_s=None))
+    assert st._nic.tl <= 0.6 and len(st._nic.flows) == 4 and st._done_socks["A"].msgs == []  # nothing decided past now
+    st._rt.now = 1.3
+    cls._serve_take(st, "A", 2, 0.7, 4)  # taken at a stop at 1.3 s: three free workers' first calls ready at 1.2 s
+    assert st._nic.late == 0
+    cls._serve_settle(st, 30.0)
+    done = dict(st._done_socks["A"].msgs)
+    assert done[1] == pytest.approx(30.01)  # decided at 30 s here (no stop between); its end is the fluid's, not 30 s
+    assert st._nic.late == 0
+
+
+def test_a_call_posting_past_until_waits_with_its_ask_s_wait():
+    # (commit 4) a serialized worker's call asked at 0 waits the queue ahead to 5 s and gathers 0.5 s: settled to 1 s it is kept, not
+    # posted (the fluid does not run to 5.5 s) and not decided at the serve model's price; the pass that reaches 5.5 s posts it with
+    # the wait read at its ask
+    j = job(ONE, 0.0, 4, [0], launched=lambda e: max(e, 5.0))
+    nic = settle([j], until=1.0)
+    assert nic.pend and j.calls == [0] and nic.tl <= 1.0 and j.writes[0][0] == pytest.approx(5.5) and j.advance(1.0) is None
+    settle([j], until=100.0, nic=nic)
+    assert not nic.pend and j.calls == [1] and j.waited == [pytest.approx(5.0)]
+    assert j.advance(100.0) == pytest.approx(5.5 + 0.1 + 1.0)
