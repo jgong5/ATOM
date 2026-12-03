@@ -3120,7 +3120,10 @@ def test_a_packed_fp4_activation_and_weight_are_built_at_their_shape_and_stride(
         "stride": [4, 1],
         "role": "activation",
     }
-    built = [stub._tensor(x, None, False), stub._weight(x | {"role": "weight"}, 0, 2)]
+    built = [
+        stub._tensor(x, None, False),
+        stub._weight(x | {"role": "weight"}, 0, 2, "x"),
+    ]
 
     for t in built:
         assert t.dtype == torch.float4_e2m1fn_x2
@@ -3135,7 +3138,7 @@ def test_each_weight_a_leaf_cycles_starts_where_the_allocator_starts_a_block():
     stub = ops.Stub(_Runner(), 1)
     w = {"shape": [3], "dtype": F32, "stride": [1], "role": "weight"}
 
-    built = [stub._weight(w, c, 3) for c in range(3)]
+    built = [stub._weight(w, c, 3, "hc_scale") for c in range(3)]
 
     starts = [t.data_ptr() - built[0].data_ptr() for t in built]
     assert [s % 512 for s in starts] == [0, 0, 0] and starts[1] > 0
@@ -3153,10 +3156,10 @@ def test_a_weight_captured_preshuffled_is_built_marked_and_only_that_one():
     [(op, _)] = ops.leaves(_graph(moe)["region"]).values()
     stub = ops.Stub(_Runner(), 1)
 
-    copies = [stub._weight(op["args"]["w1"], c, 2) for c in (0, 1)]
+    copies = [stub._weight(op["args"]["w1"], c, 2, "w1") for c in (0, 1)]
 
     assert all(t.is_shuffled is True for t in copies)
-    assert not hasattr(stub._weight(op["args"]["w2"], 0, 2), "is_shuffled")
+    assert not hasattr(stub._weight(op["args"]["w2"], 0, 2, "w2"), "is_shuffled")
 
 
 def test_a_call_that_fills_a_graph_alone_cycles_no_second_weight():
@@ -4117,6 +4120,7 @@ def test_the_prefill_top_k_launches_the_workspace_aiter_builds_for_its_path(
     # power of two; otherwise the one-block path, on scratch of its own each
     # cold copy. Both sized for prefill.
     from aiter.ops import topk
+    from aiter.utility import graph_alloc
 
     rows, stride, k = 4, 65536, 2048
 
@@ -4154,9 +4158,11 @@ def test_the_prefill_top_k_launches_the_workspace_aiter_builds_for_its_path(
         patch.object(topk, "topk_use_mulblocks", query("use", multi)),
         patch.object(topk, "topk_mb_workspace_size", query("mb", 1000)),
         patch.object(topk, "topk_ob_workspace_size", query("ob", 700)),
-        # the device's stream and memory pool aiter's cached buffer is kept in
+        # the device's stream and memory pool aiter's cached buffer is kept in,
+        # and the stream's graph capture, which aiter keys it by: none
         patch.object(torch.cuda, "current_stream", lambda device: stream),
         patch.object(topk, "persistent_alloc", lambda device: contextlib.nullcontext()),
+        patch.object(graph_alloc, "_capture_id", lambda stream: None),
         patch.object(ops, "_function", return_value=lambda **kwargs: None),
         patch.object(ops, "_kernels", return_value=(["k"], [None], 1.0)),
         patch.object(ops, "_replay", side_effect=replay),
@@ -4276,12 +4282,14 @@ def test_a_multi_block_top_k_leaf_counts_aiter_s_one_buffer_once(
     # 4-byte buckets a row, 256-byte aligned, plus 255) and rounded up to a
     # power of two: no copy's own bytes, so the footprint holds it once.
     from aiter.ops import topk
+    from aiter.utility import graph_alloc
 
     stream = SimpleNamespace(cuda_stream=0)
     monkeypatch.setattr(topk, "topk_use_mulblocks", lambda *q: True)
     monkeypatch.setattr(topk, "topk_mb_workspace_size", lambda r, *q: 25344 * r + 255)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda device: stream)
     monkeypatch.setattr(topk, "persistent_alloc", lambda d: contextlib.nullcontext())
+    monkeypatch.setattr(graph_alloc, "_capture_id", lambda stream: None)
     monkeypatch.setattr(fctx._forward_kv_cache_context, "kv_cache_data", {})
     monkeypatch.setattr(ops.Stub, "_time", lambda self, op, s, i, n: {"copies": n})
     vector = _t([rows], "activation", [1], "torch.int32")
