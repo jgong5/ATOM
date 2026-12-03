@@ -372,7 +372,9 @@ class HostDeviceRecurrence:
     launch starts no earlier than the device end of the forward before it,
     `ends[-1]`, as their real launch waits for it there, which their
     `W_launch` laws then leave out; empty, every launch starts at its prepare
-    end, as before.
+    end, as before. `idle_period`, a host entry's `cost.IDLE_GROUP_PERIOD`, is
+    the seconds an idle-group dummy step takes in all (`idle_period_end`);
+    None, the laws price it as any other step.
     With `own_draft`, true unless it defers, an output forward that waits for its own
     target leaves no earlier than its device end, as one that reads its own draft ids does.
     A batch whose `compass_dummy` is true, a DP rank's dummy forward at a step
@@ -407,8 +409,10 @@ class HostDeviceRecurrence:
         paths=None,
         stalls=None,
         waits=(),
+        idle_period=None,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
+        self.idle_period = idle_period
         self.admit, self.columns, self.launch = admit, columns or {}, launch
         self.paths, self.stalls = paths or {}, stalls or {}
         self.waits = frozenset(waits or ())
@@ -476,8 +480,8 @@ class HostDeviceRecurrence:
         is refused, naming each ``<kind>.<segment>``, the state as it was, as
         is one that admits a request with `admit` None, naming ``admit``;
         without `refuse` that segment is 0. A batch whose
-        ``compass_idle_period`` is set, an idle-group dummy under
-        `cost.IDLE_DP_GROUP_PERIOD_S`, asks no law: `idle_period_end` prices
+        ``compass_idle_period`` is set, an idle-group dummy priced at the host
+        laws' `cost.IDLE_GROUP_PERIOD`, asks no law: `idle_period_end` prices
         its segments. A segment in `skip` needs none, a
         middle chunk runs no `W_post`, and only an output forward under `mtp`
         runs `MTP_SEGMENT`, and on a single stage `MTP_COPY`; a stage after the
@@ -487,7 +491,7 @@ class HostDeviceRecurrence:
         dummy = getattr(batch, "compass_dummy", False) and kind == "decode"
         if dummy and DUMMY_KIND in self.laws:
             kind = DUMMY_KIND
-        # An idle-group dummy's whole period (`cost.IDLE_DP_GROUP_PERIOD_S`).
+        # An idle-group dummy's whole period (`cost.IDLE_GROUP_PERIOD`).
         period = getattr(batch, "compass_idle_period", None)
         law = self._law(kind)
         ran = HOST_SEGMENTS[: 3 if kind == "middle" else 4]
@@ -673,8 +677,8 @@ class HostDeviceRecurrence:
     def idle_period_end(
         self, called: float, kind: str, period: float, device_s: float, out: bool
     ) -> tuple[float, dict]:
-        """An idle-group dummy's prepare end and segments under
-        `cost.IDLE_DP_GROUP_PERIOD_S`: its `period` is `device_s` of device time,
+        """An idle-group dummy's prepare end and segments at the host laws'
+        `cost.IDLE_GROUP_PERIOD`: its `period` is `device_s` of device time,
         launched at once, then `period` less that of engine loop, its
         `OUT_SEGMENT` where `out` (the laws run one), else its ``W_post``; every
         other segment 0. Raises on a `period` shorter than `device_s`."""
@@ -2572,11 +2576,11 @@ def _group_step_seconds(
     group's max already covers, or `cost.DP_DUMMY_NO_DRAFT`'s, a dummy that
     runs no draft. ATOM builds the drafter on the last pipeline stage alone,
     so an earlier stage needs no draft term and charges none its price holds.
-    Under `cost.IDLE_DP_GROUP_PERIOD_S` an idle-group dummy's batch carries
-    ``compass_idle_period``, which `HostDeviceRecurrence` prices in place of
-    its laws. A forward `compass_host` refuses takes the
-    same path, charged with each segment it named at 0; a step both refuse
-    has one reason.
+    Where the host laws hold `cost.IDLE_GROUP_PERIOD` (`HostDeviceRecurrence`'s
+    `idle_period`), an idle-group dummy's batch carries it as
+    ``compass_idle_period``, which the recurrence prices in place of its laws.
+    A forward `compass_host` refuses takes the same path, charged with each
+    segment it named at 0; a step both refuse has one reason.
 
     On the rank that keeps the parity record, each step also appends its cost
     line, flushed, to `dp<r>.cost.jsonl` beside it: the record's `step`;
@@ -2632,7 +2636,6 @@ def _group_step_seconds(
         ProvenanceMix,
         StepCost,
         fold_seconds,
-        idle_group_period,
     )
     from atom.compass.backends.resolver import CostRefused, Refusal
     from atom.compass.backends.shape import PrefillDuty
@@ -2649,7 +2652,7 @@ def _group_step_seconds(
     terms, target_terms, refused = (), 0, None
     host = None if sweeping else getattr(runner, "compass_host", None)
     recurrence = isinstance(host, HostDeviceRecurrence)
-    period = idle_group_period() if recurrence else None
+    period = host.idle_period if recurrence else None
     if period is not None:
         # Set on each step's batch (a dummy batch may be reused): only an
         # idle-group dummy's price below states it.
@@ -2699,7 +2702,7 @@ def _group_step_seconds(
         if not drafts:
             cost = StepCost(cost.terms, cost.treatments)
         if period is not None and IDLE_DP_GROUP in cost.treatments:
-            # `cost.IDLE_DP_GROUP_PERIOD_S`: the step's whole period, its loop
+            # `cost.IDLE_GROUP_PERIOD`: the step's whole period, its loop
             # after the device time, asking the host laws for nothing.
             batch.compass_idle_period = period
         draftless = {EAGER_DP_DUMMY, IDLE_DP_GROUP, DP_DUMMY_NO_DRAFT}
