@@ -8,6 +8,9 @@ reach it until it is stopped, with run.json recording what grading reads.
 
     compass run --join RUN_FILE --out D -- <ATOM args>
 
+    compass run <backend> --device DEV --ptl PTL --store S ... --export B
+        -- <ATOM args>
+
     compass run <backend> --device DEV --ptl PTL --store S [--host-laws KEY]
         ... --check [prefill|decode] -- <ATOM args>
 
@@ -58,6 +61,10 @@ place, as `deploy.sh record` starts the side: a real start has no clock to
 build the simulated one on. It names `AITER_LOG_LEVEL` when the check set it,
 since the readings key holds it.
 
+`--export B` starts no server either: it writes into B, absent or empty, the
+bundle that carries this command's calibration to a machine with no GPU
+(`bundle`), refusing beside it `--join` and what `bundle` refuses.
+
 `--acceptance-record` names a speculative `compass record` directory: its
 histograms' rates (`measured`) go to ATOM as ``--spec-decode-acceptance-rates``,
 and the run file names the record, so the summary states the input ``measured``.
@@ -88,7 +95,7 @@ from atom.compass.artifacts import ArtifactStore, Kind
 from atom.compass.backends import BatchView, CostRefused, RequestShape
 from atom.compass.backends.step_grid_plan import BOUNDS, coverage
 from atom.compass.backends.step_labels import group_peaks
-from atom.compass.drive import lacking, runfile, serve
+from atom.compass.drive import bundle, lacking, runfile, serve
 from atom.compass.run import (
     OP_GRAPH,
     PRICE_LIST,
@@ -124,12 +131,24 @@ def main(argv: list[str]) -> None:
     atom_args = argv[cut + 1 :]
     joining = argparse.ArgumentParser(prog=PROG, add_help=False)
     joining.add_argument("--join")
-    if joining.parse_known_args(argv[:cut])[0].join:
+    joining.add_argument("--export")
+    known = joining.parse_known_args(argv[:cut])[0]
+    if known.join and known.export:
+        raise ValueError(
+            f"--export {known.export} refuses --join: a bundle carries compass "
+            "run's own flags, and --join names a deployment's run file"
+        )
+    if known.join:
         side = runfile.pd_side(atom_args)
         join(_joining_parser().parse_args(argv[:cut]), atom_args, side)
         return
     parser = _parser()
     args = parser.parse_args(argv[:cut])
+    if args.export:
+        runfile.pd_side(atom_args, refuse=True)
+        serve._refuse(atom_args)
+        bundle.export(parser, args, atom_args)
+        return
     if args.coverage and not (getattr(args, STEP_GRID) or getattr(args, OP_GRAPH)):
         key = next(k for k in (STEP_STUB, STEP_LINEAR) if getattr(args, k))
         raise ValueError(
@@ -210,6 +229,12 @@ def _parser() -> argparse.ArgumentParser:
         "of a deploy.sh deployment when one is named",
     )
     p.add_argument("--out", help="an empty directory for the run's files and logs")
+    p.add_argument(
+        "--export",
+        metavar="B",
+        help="write the run's bundle into B, an absent or empty directory, and "
+        "start no server",
+    )
     return p
 
 
