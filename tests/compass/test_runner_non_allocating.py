@@ -236,7 +236,7 @@ def test_m3s_mono_installer_binds_its_drafter_through_that_model_to_the_tree():
     """The runner hands a mono installer the model in place of ATOM's;
     MiniMax-M3's binds the drafter to it whenever there is one."""
     runner = Runner()
-    runner._build_and_load_model(MonoRouted)
+    runner.model = runner._build_and_load_model(runner.config, MonoRouted, None)
     drafter = object()
     installed = _m3_mono_installer()(runner.model, runner.config, drafter)
     assert installed is runner.model
