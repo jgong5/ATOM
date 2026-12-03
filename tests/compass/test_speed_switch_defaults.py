@@ -4,21 +4,28 @@
 """The speed switches that change no simulated result run by default, each
 with a ``--no-`` form (#4432): wide local grants wherever local grants run,
 the authority's selector serve, and ids by reference in a prefill-decode run
-whose instances all start on the authority's host.
+whose instances all start on the authority's host, whose hand-off goes inline
+where the run's tmpfs has no room for its file.
 """
 
+import itertools
 import json
+import os
 import signal
 import subprocess
 
 import platforms
 import pytest
+from starlette.responses import JSONResponse
 from test_deploy_sh import _until, argv, planted  # noqa: F401  the fixture
+from test_handoff_codec import LONG, _response, pristine  # noqa: F401  the fixture
+from test_ids_by_ref import by_ref  # noqa: F401  the fixture
 from test_memory_readings import DOCUMENT
 from test_run_hops import model, parsed
 
 from atom.compass import run as compass_run
 from atom.compass.drive import runfile
+from atom.compass.run import handoff
 
 
 @pytest.mark.parametrize(
@@ -100,3 +107,25 @@ def test_a_deployment_with_no_switch_runs_all_three_ids_by_reference_only_here(
     assert run[compass_run.WIDE_LOCAL_GRANTS] is True
     assert run[compass_run.SELECT_SERVE] is True
     assert run[compass_run.IDS_BY_REF] is not elsewhere
+
+
+def test_a_hand_off_whose_file_finds_no_room_goes_inline_and_the_next_by_reference(
+    by_ref, monkeypatch  # noqa: F811
+):
+    """A full tmpfs takes no file (`/dev/full` answers a write as one does,
+    with ENOSPC): prefill's response carries the ids inline, byte for byte as
+    with ids by reference off, and leaves no file; the next hand-off, with
+    room, goes by reference."""
+    monkeypatch.setattr(handoff, "_FILES", itertools.count())
+    (by_ref / f"{os.getpid()}_0").symlink_to("/dev/full")
+    content = {**_response([1]), handoff.KEY: LONG}
+
+    full = JSONResponse(content).body
+
+    monkeypatch.setattr(handoff, "_DIR", None)
+    assert full == JSONResponse(content).body
+    monkeypatch.setattr(handoff, "_DIR", str(by_ref))
+    assert handoff.inline_extra(full) == 0 and os.listdir(by_ref) == []
+    ref = json.loads(JSONResponse(content).body)[handoff.KEY]
+    assert ref[:3] == [handoff.REF, os.getpid(), 1]
+    assert os.listdir(by_ref) == [f"{os.getpid()}_1"]
