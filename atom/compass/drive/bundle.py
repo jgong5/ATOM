@@ -263,7 +263,7 @@ def recorded_platform(runs) -> tuple[str, str] | None:
         stated |= {(gpu["name"], gpu["arch"], run["ptl"]) for gpu in run["device"]}
     if len(stated) != 1:
         return None
-    ((name, arch, ptl),) = stated
+    [(name, arch, ptl)] = sorted(stated)
     sheets = {p.stem: datasheet(p).values for p in (ROOT / "devices").glob("*.json")}
     named = [
         stem
