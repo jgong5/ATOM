@@ -23,6 +23,12 @@ SCRIPT = TREE / "scripts/compass/cctraces_sim.sh"
 NAMES = ("TRITON_CACHE_AUTOTUNING", "TRITON_CACHE_DIR")
 
 
+@pytest.fixture(autouse=True)
+def _unmasked(monkeypatch):
+    # The planted rocm-smi's GPUs, whatever ROCm mask the session runs under.
+    monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising=False)
+
+
 @pytest.mark.parametrize("caller", [None, "/caller/cache"])
 def test_a_real_cell_s_server_and_run_json_hold_a_record_s_triton_cache_dir(
     tmp_path, caller

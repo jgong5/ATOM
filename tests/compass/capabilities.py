@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The forms the scenario tests cover, and how a case prices its steps (`08` D120).
+"""The forms the scenario tests cover, and how a case prices its steps.
 
 A scenario case carries ``capability(name, level)``: the form `name` it runs,
 at level 0 under the step stub or at level 1 under the step roofline alone,
@@ -21,10 +21,10 @@ import pytest
 MARK = "capability"
 #: The levels a case may claim: 0 under the step stub, 1 under the step roofline.
 LEVELS = (0, 1)
-#: The backend of a level-1 case: the step roofline alone (D120 point 3).
+#: The backend of a level-1 case: the step roofline alone.
 ROOFLINE = "step_roofline"
-#: The machine a level-1 case is priced on: a pit2 MI355X's spec document, the
-#: GPU gate's host (D120 point 3), which states every field the roofline reads.
+#: The machine a level-1 case is priced on: a pit2 MI355X's checked-in spec
+#: document, which states every field the roofline reads.
 ROOFLINE_MACHINE = json.loads(
     (Path(__file__).parent / "machines" / "mi355x-gpu40.json").read_text()
 )
@@ -61,7 +61,7 @@ FORMS = {
     "pp": Form("pipeline parallelism"),
     "mtp": Form("MTP speculative decoding"),
     "dspark": Form("DSpark speculative decoding"),
-    "eagle3": Form("MiniMax-M3 with its EAGLE3 drafter (`14` D87.1)"),
+    "eagle3": Form("MiniMax-M3 with its EAGLE3 drafter"),
     "lmcache_mp": Form("KV offload to an lmcache MP server"),
     "mooncake_store": Form("KV offload to a Mooncake Store"),
     "rapidserve": Form("RapidServe's prefill and decode engines (#2598)"),

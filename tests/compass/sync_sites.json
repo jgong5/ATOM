@@ -25,7 +25,7 @@
   "traffic": "the request source: Compass's traffic generator and its reader threads",
   "frontend": "an API server process: its event loop owns the clock and its other threads are transport; one per deployment",
   "engine": "an engine process with its worker processes, one tensor-parallel group; one per deployment, and a data-parallel group's members join it",
-  "none": "no LP: the clock authority's own threads"
+  "none": "no LP: the clock authority's own threads, and a command's own threads and processes, outside any simulated run"
  },
  "history": "category and why are the first classification, kept as written; rows added since carry none. mechanism and mechanism_why are what a simulated run does at the site: mechanism_why is empty only where the mechanism is the one the row's category named (A K1, B K5, C1 K8, C2 K7, ignore K9) and why already says it.",
  "sites": [
@@ -307,6 +307,42 @@
    "mechanism_why": "a wait inside the engine's LP on the engine's own trace process: never reported to the clock authority and carries no cost; the step is priced from the traced graph, and the run summary reports the wait as lazy_trace_wall_seconds"
   },
   {
+   "id": "atom/compass/run/fe_fastpaths.py::_memory_stream_paths.receive::receive_event.wait()::event_wait#0",
+   "file": "atom/compass/run/fe_fastpaths.py",
+   "symbol": "_memory_stream_paths.receive",
+   "call": "receive_event.wait",
+   "expr": "receive_event.wait()",
+   "shape": "event_wait",
+   "peer": "none",
+   "why": "a simulated frontend's anyio memory object stream receive, with nothing buffered, parks its task on an event until a task on the same event loop sends it an item or closes the stream; Starlette's BaseHTTPMiddleware takes each response message from the request's app task this way",
+   "mechanism": "K6",
+   "mechanism_why": "a wait between two tasks on the frontend's event loop, the LP's clock owner, so inside one LP and never reported to the clock authority; the loop runs its other tasks meanwhile, and the sending task's own wait for the engine is listed at its site"
+  },
+  {
+   "id": "atom/compass/run/fe_fastpaths.py::_memory_stream_paths.send::send_event.wait()::event_wait#0",
+   "file": "atom/compass/run/fe_fastpaths.py",
+   "symbol": "_memory_stream_paths.send",
+   "call": "send_event.wait",
+   "expr": "send_event.wait()",
+   "shape": "event_wait",
+   "peer": "none",
+   "why": "a simulated frontend's anyio memory object stream send, with no receiver waiting and its buffer full, parks its task on an event until a task on the same event loop takes the item or closes the stream; Starlette's BaseHTTPMiddleware stream buffers nothing, so the request's app task waits here for the task writing the response",
+   "mechanism": "K6",
+   "mechanism_why": "a wait between two tasks on the frontend's event loop, the LP's clock owner, so inside one LP and never reported to the clock authority; the loop runs its other tasks meanwhile, the receiving one among them"
+  },
+  {
+   "id": "atom/compass/run/fe_fastpaths.py::_with_chunk_fast_path.send_chunk_fast::send(cycle, message)::p2p#0",
+   "file": "atom/compass/run/fe_fastpaths.py",
+   "symbol": "_with_chunk_fast_path.send_chunk_fast",
+   "call": "send",
+   "expr": "send(cycle, message)",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "a simulated frontend hands every ASGI message its chunk fast path does not write itself to uvicorn's own H11 send: a response's head and last body message, a body of a response that is not chunked, and any message while writing is paused, where uvicorn first awaits the transport's drain until the HTTP client reads",
+   "mechanism": "K9",
+   "mechanism_why": "the HTTP write every response already makes inside the web framework, run for its effect; the simulated time a response carries is stamped into it above this call by HttpChannel, a comment line before each SSE event or a held-back JSON body's stamp, not at this call"
+  },
+  {
    "id": "atom/compass/runner/overrides.py::gathers_by_shape.by_shape::gather(group, input_, use_custom, dim)::collective#0",
    "file": "atom/compass/runner/overrides.py",
    "symbol": "gathers_by_shape.by_shape",
@@ -343,6 +379,30 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced device end only sets each rank's own release"
   },
   {
+   "id": "atom/compass/runner/overrides.py::_engine_queue::torch.distributed.all_reduce(t, torch.distributed.ReduceOp.SUM, dp_group())::collective#0",
+   "file": "atom/compass/runner/overrides.py",
+   "symbol": "_engine_queue",
+   "call": "torch.distributed.all_reduce",
+   "expr": "torch.distributed.all_reduce(t, torch.distributed.ReduceOp.SUM, dp_group())",
+   "shape": "collective",
+   "peer": "process",
+   "why": "every data-parallel rank's worker sums each rank's part of the engine's queue, on the group's CPU group, once per simulated step whose host laws price a queue column (COMPASS_HOST_QUEUE=1)",
+   "mechanism": "K6",
+   "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the summed queue only sets each rank's own host price"
+  },
+  {
+   "id": "atom/compass/runner/overrides.py::history_phase_wait::torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)::collective#0",
+   "file": "atom/compass/runner/overrides.py",
+   "symbol": "history_phase_wait",
+   "call": "torch.distributed.all_reduce",
+   "expr": "torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)",
+   "shape": "collective",
+   "peer": "process",
+   "why": "every data-parallel rank's worker takes the group's longest attention over cached history, on the group's CPU group, once per simulated step some rank prefills under COMPASS_PREFILL_PHASE_MAX",
+   "mechanism": "K6",
+   "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced seconds only add to each rank's own step price"
+  },
+  {
    "id": "atom/compass/runner/pp_send.py::StageSends.__call__::self.send(t0 + ready_s, parts)::p2p#0",
    "file": "atom/compass/runner/pp_send.py",
    "symbol": "StageSends.__call__",
@@ -355,14 +415,14 @@
    "mechanism_why": "the stage-to-stage pp_data channel: the stage loop, its LP's clock owner, stamps the send at the later of the forward's device end and its previous send's completion; the TP-rank-0 worker posts the frame on the PP CPU group and never waits on it"
   },
   {
-   "id": "atom/compass/runner/projection.py::dummy_ranks::torch.distributed.all_reduce(flag, group=dp_group())::collective#0",
+   "id": "atom/compass/runner/projection.py::dummy_ranks::torch.distributed.all_reduce(flag, group=group)::collective#0",
    "file": "atom/compass/runner/projection.py",
    "symbol": "dummy_ranks",
    "call": "torch.distributed.all_reduce",
-   "expr": "torch.distributed.all_reduce(flag, group=dp_group())",
+   "expr": "torch.distributed.all_reduce(flag, group=group)",
    "shape": "collective",
    "peer": "process",
-   "why": "every data-parallel rank's worker sums the group's dummy forwards, on the group's CPU group, once per simulated step before pricing it, since ATOM's DP sync carries no dummy flag",
+   "why": "every data-parallel rank's worker sums the group's dummy forwards, on the group's CPU group where no shared-memory segment takes the exchange, once per simulated step before pricing it, since ATOM's DP sync carries no dummy flag",
    "mechanism": "K6",
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the summed count only sets each rank's view of its step"
   },
@@ -1196,11 +1256,11 @@
    "mechanism_why": "inside a transfer backend the simulator replaces with a priced one"
   },
   {
-   "id": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py::MooncakeConnector._execute_mla_regions::credits.acquire(target, epoch, MLA_LANDING_CREDIT_WAIT_S)::lock_acquire#0",
+   "id": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py::MooncakeConnector._execute_staged_transfer::self._landing_credits.acquire( target, epoch, LANDING_CREDIT_WAIT_S )::lock_acquire#0",
    "file": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py",
-   "symbol": "MooncakeConnector._execute_mla_regions",
-   "call": "credits.acquire",
-   "expr": "credits.acquire(target, epoch, MLA_LANDING_CREDIT_WAIT_S)",
+   "symbol": "MooncakeConnector._execute_staged_transfer",
+   "call": "self._landing_credits.acquire",
+   "expr": "self._landing_credits.acquire( target, epoch, LANDING_CREDIT_WAIT_S )",
    "shape": "lock_acquire",
    "peer": "thread",
    "why": "waits for a staging slot or credit in a transfer backend the simulator replaces with a priced one",
@@ -1220,9 +1280,9 @@
    "mechanism_why": "inside a transfer backend the simulator replaces with a priced one"
   },
   {
-   "id": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py::MooncakeConnector._gather_mla_rows::stream.synchronize()::device_sync#0",
+   "id": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py::MooncakeConnector._execute_staged_transfer::stream.synchronize()::device_sync#0",
    "file": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py",
-   "symbol": "MooncakeConnector._gather_mla_rows",
+   "symbol": "MooncakeConnector._execute_staged_transfer",
    "call": "stream.synchronize",
    "expr": "stream.synchronize()",
    "shape": "device_sync",
@@ -1232,11 +1292,11 @@
    "mechanism_why": "inside a transfer backend the simulator replaces with a priced one"
   },
   {
-   "id": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py::MooncakeConnector._write_mla_slot::self._mla_staging_slots.acquire()::lock_acquire#0",
+   "id": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py::MooncakeConnector._write_staging_slot::self._kv_staging_slots.acquire()::lock_acquire#0",
    "file": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py",
-   "symbol": "MooncakeConnector._write_mla_slot",
-   "call": "self._mla_staging_slots.acquire",
-   "expr": "self._mla_staging_slots.acquire()",
+   "symbol": "MooncakeConnector._write_staging_slot",
+   "call": "self._kv_staging_slots.acquire",
+   "expr": "self._kv_staging_slots.acquire()",
    "shape": "lock_acquire",
    "peer": "thread",
    "why": "waits for a staging slot or credit in a transfer backend the simulator replaces with a priced one",
@@ -2259,9 +2319,9 @@
    "mechanism_why": "a direct send on the prefill/decode channel, made and logged on the step loop"
   },
   {
-   "id": "atom/model_engine/engine_core.py::DecodeEngineCore._process_engine_step::self.runner_mgr.call_func(\"forward\", scheduled_batch, wait_out=True)::worker_rpc#0",
+   "id": "atom/model_engine/engine_core.py::DecodeEngineCore._process_engine_step_inner::self.runner_mgr.call_func(\"forward\", scheduled_batch, wait_out=True)::worker_rpc#0",
    "file": "atom/model_engine/engine_core.py",
-   "symbol": "DecodeEngineCore._process_engine_step",
+   "symbol": "DecodeEngineCore._process_engine_step_inner",
    "call": "self.runner_mgr.call_func",
    "expr": "self.runner_mgr.call_func(\"forward\", scheduled_batch, wait_out=True)",
    "shape": "worker_rpc",
@@ -3085,8 +3145,8 @@
    "mechanism_why": "inside the forward pass the simulator replaces: the wrapper that starts these threads wraps the real runner's model, and a simulated step never calls it"
   },
   {
-   "id": "atom/kv_transfer/disaggregation/mooncake/mla_landing.py::LandingCredits.acquire::self._cv.wait(remaining)::event_wait#0",
-   "file": "atom/kv_transfer/disaggregation/mooncake/mla_landing.py",
+   "id": "atom/kv_transfer/disaggregation/mooncake/landing.py::LandingCredits.acquire::self._cv.wait(remaining)::event_wait#0",
+   "file": "atom/kv_transfer/disaggregation/mooncake/landing.py",
    "symbol": "LandingCredits.acquire",
    "call": "self._cv.wait",
    "expr": "self._cv.wait(remaining)",
@@ -3097,8 +3157,8 @@
    "mechanism_why": "inside a transfer backend the simulator replaces with a priced one"
   },
   {
-   "id": "atom/kv_transfer/disaggregation/mooncake/mla_landing.py::LandingReceiver._copy_segments::self._stream.synchronize()::device_sync#0",
-   "file": "atom/kv_transfer/disaggregation/mooncake/mla_landing.py",
+   "id": "atom/kv_transfer/disaggregation/mooncake/landing.py::LandingReceiver._copy_segments::self._stream.synchronize()::device_sync#0",
+   "file": "atom/kv_transfer/disaggregation/mooncake/landing.py",
    "symbol": "LandingReceiver._copy_segments",
    "call": "self._stream.synchronize",
    "expr": "self._stream.synchronize()",
@@ -3109,8 +3169,8 @@
    "mechanism_why": "inside a transfer backend the simulator replaces with a priced one"
   },
   {
-   "id": "atom/kv_transfer/disaggregation/mooncake/mla_landing.py::LandingReceiver._copy_segments::self._stream.synchronize()::device_sync#1",
-   "file": "atom/kv_transfer/disaggregation/mooncake/mla_landing.py",
+   "id": "atom/kv_transfer/disaggregation/mooncake/landing.py::LandingReceiver._copy_segments::self._stream.synchronize()::device_sync#1",
+   "file": "atom/kv_transfer/disaggregation/mooncake/landing.py",
    "symbol": "LandingReceiver._copy_segments",
    "call": "self._stream.synchronize",
    "expr": "self._stream.synchronize()",
@@ -3121,8 +3181,8 @@
    "mechanism_why": "inside a transfer backend the simulator replaces with a priced one"
   },
   {
-   "id": "atom/kv_transfer/disaggregation/mooncake/mla_landing.py::LandingReceiver._drain::self._queue.get(block=block)::queue_get#0",
-   "file": "atom/kv_transfer/disaggregation/mooncake/mla_landing.py",
+   "id": "atom/kv_transfer/disaggregation/mooncake/landing.py::LandingReceiver._drain::self._queue.get(block=block)::queue_get#0",
+   "file": "atom/kv_transfer/disaggregation/mooncake/landing.py",
    "symbol": "LandingReceiver._drain",
    "call": "self._queue.get",
    "expr": "self._queue.get(block=block)",
@@ -3133,8 +3193,8 @@
    "mechanism_why": "inside a transfer backend the simulator replaces with a priced one"
   },
   {
-   "id": "atom/kv_transfer/disaggregation/mooncake/mla_landing.py::LandingReceiver.start::self._stream.synchronize()::device_sync#0",
-   "file": "atom/kv_transfer/disaggregation/mooncake/mla_landing.py",
+   "id": "atom/kv_transfer/disaggregation/mooncake/landing.py::LandingReceiver.start::self._stream.synchronize()::device_sync#0",
+   "file": "atom/kv_transfer/disaggregation/mooncake/landing.py",
    "symbol": "LandingReceiver.start",
    "call": "self._stream.synchronize",
    "expr": "self._stream.synchronize()",
@@ -3193,11 +3253,11 @@
    "mechanism_why": "real() runs only with no simulated run configured; a simulated run's traffic LP sends from Traffic.run on the run's clock"
   },
   {
-   "id": "atom/compass/parity/traffic.py::Traffic._take::self.cv.wait_for( lambda seq=seq: seq in self.frames or self.errors, WALL_S )::event_wait#0",
+   "id": "atom/compass/parity/traffic.py::Traffic._take::self.cv.wait_for( lambda e=event: e in self.frames or self.errors, WALL_S )::event_wait#0",
    "file": "atom/compass/parity/traffic.py",
    "symbol": "Traffic._take",
    "call": "self.cv.wait_for",
-   "expr": "self.cv.wait_for( lambda seq=seq: seq in self.frames or self.errors, WALL_S )",
+   "expr": "self.cv.wait_for( lambda e=event: e in self.frames or self.errors, WALL_S )",
    "shape": "event_wait",
    "peer": "thread",
    "why": "the traffic LP's clock owner waits for its reader thread to have read a stream frame the clock authority already released to it, up to a real bound that reports a frame never read",
@@ -3359,18 +3419,6 @@
    "why": "an RL trainer's process synchronizes its device buffers while it pushes weights to the engine over CUDA IPC",
    "mechanism": "K9",
    "mechanism_why": "outside the serving path: the trainer calls it through AsyncLLMEngine.load_weights, and the simulated runner refuses the weight-update command it sends"
-  },
-  {
-   "id": "atom/rollout/weight_updater.py::WeightUpdaterMixin._await_readers_of::torch.cuda.synchronize(device)::device_sync#0",
-   "file": "atom/rollout/weight_updater.py",
-   "symbol": "WeightUpdaterMixin._await_readers_of",
-   "call": "torch.cuda.synchronize",
-   "expr": "torch.cuda.synchronize(device)",
-   "shape": "device_sync",
-   "peer": "none",
-   "why": "the rollout runner waits for a parameter's readers before overwriting it with updated weights",
-   "mechanism": "K9",
-   "mechanism_why": "the rollout runner's weight and memory commands; the simulated runner answers each of them with a refusal by name, so none reaches a device"
   },
   {
    "id": "atom/spec_decode/dspark_proposer.py::DSparkProposer._build_paged_block_metadata::torch.gather(block_tables, 1, page_idx)::collective#0",
@@ -3668,11 +3716,11 @@
    "mechanism_why": "a diagnostic endpoint off the serving path a simulated run drives"
   },
   {
-   "id": "atom/kv_transfer/disaggregation/mooncake/mla_landing.py::LandingReceiver.start::threading.Thread( target=self._run, daemon=True, name=\"mooncake-mla-landing\" )::thread_start#0",
-   "file": "atom/kv_transfer/disaggregation/mooncake/mla_landing.py",
+   "id": "atom/kv_transfer/disaggregation/mooncake/landing.py::LandingReceiver.start::threading.Thread( target=self._run, daemon=True, name=\"mooncake-landing\" )::thread_start#0",
+   "file": "atom/kv_transfer/disaggregation/mooncake/landing.py",
    "symbol": "LandingReceiver.start",
    "call": "threading.Thread",
-   "expr": "threading.Thread( target=self._run, daemon=True, name=\"mooncake-mla-landing\" )",
+   "expr": "threading.Thread( target=self._run, daemon=True, name=\"mooncake-landing\" )",
    "shape": "thread_start",
    "peer": "none",
    "lp": "engine",
@@ -3733,9 +3781,9 @@
    "mechanism_why": "inside a transfer backend the simulator replaces; a simulated run refuses any kv_connector but compass"
   },
   {
-   "id": "atom/kv_transfer/disaggregation/moriio/moriio_connector.py::MoRIIOConnector.register_kv_caches::threading.Thread( target=self._handshake_listener, args=( metadata, ready_event, self.side_channel_port, self.tp_rank, self.dp_rank, self.layer_name_to_local_kv::thread_start#0",
+   "id": "atom/kv_transfer/disaggregation/moriio/moriio_connector.py::MoRIIOConnector._start_handshake_listener::threading.Thread( target=self._handshake_listener, args=( metadata, ready_event, self.side_channel_port, self.tp_rank, self.dp_rank, self.layer_name_to_local_kv::thread_start#0",
    "file": "atom/kv_transfer/disaggregation/moriio/moriio_connector.py",
-   "symbol": "MoRIIOConnector.register_kv_caches",
+   "symbol": "MoRIIOConnector._start_handshake_listener",
    "call": "threading.Thread",
    "expr": "threading.Thread( target=self._handshake_listener, args=( metadata, ready_event, self.side_channel_port, self.tp_rank, self.dp_rank, self.layer_name_to_local_kv",
    "shape": "thread_start",
@@ -4150,6 +4198,18 @@
    "mechanism_why": "in the measuring command, which is no LP, before its run starts or after it stops; a GPU command serves no simulated run, so the bound stays real"
   },
   {
+   "id": "atom/compass/drive/gpu.py::smi::subprocess.run( [\"rocm-smi\", *args], capture_output=True, text=True, timeout=SMI_TIMEOUT_S, check=False, )::subprocess_wait#0",
+   "file": "atom/compass/drive/gpu.py",
+   "symbol": "smi",
+   "call": "subprocess.run",
+   "expr": "subprocess.run( [\"rocm-smi\", *args], capture_output=True, text=True, timeout=SMI_TIMEOUT_S, check=False, )",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "a GPU command runs rocm-smi, up to SMI_TIMEOUT_S: for its checks' process listing and KFD nodes, for run.json's device entries, and for the bus listing the record's PTL watch reads the cards' PTL state under",
+   "mechanism": "K9",
+   "mechanism_why": "in a GPU command, which is no LP, the record's PTL watch thread included; a GPU command serves no simulated run, so the bound stays real"
+  },
+  {
    "id": "atom/compass/drive/identity.py::ptl_changes::threading.Thread(target=watch, daemon=True)::thread_start#0",
    "file": "atom/compass/drive/identity.py",
    "symbol": "ptl_changes",
@@ -4170,7 +4230,7 @@
    "expr": "stop.wait(PTL_POLL_S)",
    "shape": "event_wait",
    "peer": "thread",
-   "why": "the record's PTL watch waits a wall second at a time: for server.json to exist, then between its readings of the cards' PTL state while the server serves, until the record stops",
+   "why": "the record's PTL watch waits PTL_POLL_S at a time: for server.json to exist, then between its readings of the cards' PTL state while the server serves, until the record stops",
    "mechanism": "K9",
    "mechanism_why": "in `compass record`, which is no LP: it serves a real server on the GPUs it names and refuses a run file and a clock, so no simulated clock reads this"
   },
@@ -4182,7 +4242,7 @@
    "expr": "stop.wait(PTL_POLL_S)",
    "shape": "event_wait",
    "peer": "thread",
-   "why": "the record's PTL watch waits a wall second at a time: for server.json to exist, then between its readings of the cards' PTL state while the server serves, until the record stops",
+   "why": "the record's PTL watch waits PTL_POLL_S at a time: for server.json to exist, then between its readings of the cards' PTL state while the server serves, until the record stops",
    "mechanism": "K9",
    "mechanism_why": "in `compass record`, which is no LP: it serves a real server on the GPUs it names and refuses a run file and a clock, so no simulated clock reads this"
   },
@@ -4448,7 +4508,7 @@
    "expr": "time.sleep(POLL_S)",
    "shape": "sleep",
    "peer": "process",
-   "why": "the serve command's half-second cadence between its checks on its server: /health while it starts, its exit while it serves",
+   "why": "the serve command's cadence, POLL_S, between its checks on its server: /health while it starts, its exit while it serves",
    "mechanism": "K9",
    "mechanism_why": "serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP, whose cadence no simulated clock reads"
   },
@@ -4472,7 +4532,7 @@
    "expr": "time.sleep(POLL_S)",
    "shape": "sleep",
    "peer": "process",
-   "why": "the serve command's half-second cadence between its checks on its server: /health while it starts, its exit while it serves",
+   "why": "the serve command's cadence, POLL_S, between its checks on its server: /health while it starts, its exit while it serves",
    "mechanism": "K9",
    "mechanism_why": "serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP, whose cadence no simulated clock reads"
   },
@@ -4496,7 +4556,7 @@
    "expr": "time.sleep(POLL_S)",
    "shape": "sleep",
    "peer": "process",
-   "why": "the serve command's stop waits in half seconds, up to a wall bound, for the server's process group to exit after SIGTERM and then after SIGKILL",
+   "why": "the serve command's stop waits POLL_S at a time, up to a wall bound, for the server's process group to exit after SIGTERM and then after SIGKILL",
    "mechanism": "K9",
    "mechanism_why": "the server is stopping; serve refuses a run file and a clock, in ATOM's arguments and in the environment, so its server is a real one and the command is no LP, and the bound only decides when SIGTERM gives way to SIGKILL"
   },
@@ -4537,6 +4597,18 @@
    "mechanism_why": "a loop over a file in a measuring command, which cannot park"
   },
   {
+   "id": "atom/compass/calib/engine.py::Engine.run_segment::while self._open::spin_loop#0",
+   "file": "atom/compass/calib/engine.py",
+   "symbol": "Engine.run_segment",
+   "call": "while self._open",
+   "expr": "while self._open",
+   "shape": "spin_loop",
+   "peer": "none",
+   "why": "the calibration rehearsal's loop over one segment's requests: each turn forms and prices one step on a law, on the CPU, until every request has ended; it waits on no peer",
+   "mechanism": "K9",
+   "mechanism_why": "a loop of a planning command (plan_v1.py, dry_v1.sh) over its own arithmetic, which cannot park; no server or simulated run starts it"
+  },
+  {
    "id": "atom/compass/capture/driverless.py::group.broadcast::functional.broadcast(tensor, src, group or dist.group.WORLD)::collective#0",
    "file": "atom/compass/capture/driverless.py",
    "symbol": "group.broadcast",
@@ -4547,6 +4619,30 @@
    "why": "trace ops routes ATOM's legacy broadcast to its functional form under a fake tensor mode, on a fake process group of one process, so the capture records its shapes and nothing is sent",
    "mechanism": "K9",
    "mechanism_why": "a capture runs in the trace ops command, which is no LP and serves no simulated run, and its group has no peer to wait for"
+  },
+  {
+   "id": "atom/compass/capture/driverless.py::card::subprocess.run([sys.executable, \"-c\", _READ], **run)::subprocess_wait#0",
+   "file": "atom/compass/capture/driverless.py",
+   "symbol": "card",
+   "call": "subprocess.run",
+   "expr": "subprocess.run([sys.executable, \"-c\", _READ], **run)",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "trace ops --gpu reads the card's properties as HIP reports them, in a child that sees that card alone, up to a wall bound",
+   "mechanism": "K9",
+   "mechanism_why": "a capture runs in the trace ops command, which is no LP and serves no simulated run, and it reads the card before it traces any shape"
+  },
+  {
+   "id": "atom/compass/capture/driverless.py::card::subprocess.run([\"rocminfo\"], **run)::subprocess_wait#0",
+   "file": "atom/compass/capture/driverless.py",
+   "symbol": "card",
+   "call": "subprocess.run",
+   "expr": "subprocess.run([\"rocminfo\"], **run)",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "trace ops --gpu reads rocminfo's agents, in a child that sees the card alone, for the stepping it states for the card's arch, up to a wall bound",
+   "mechanism": "K9",
+   "mechanism_why": "a capture runs in the trace ops command, which is no LP and serves no simulated run, and it reads the card before it traces any shape"
   },
   {
    "id": "atom/compass/capture/forward.py::_Recorder.wait::self.wait(waiter, waited)::event_wait#0",
@@ -4621,11 +4717,11 @@
    "mechanism_why": "startup, before any batch; the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/engine.py::Bench.measure::self.runner_mgr.call_func(\"bench_step\", batch, wait_out=True)::worker_rpc#0",
+   "id": "atom/compass/bench/engine.py::Bench.measure::self.runner_mgr.call_func( \"bench_step\", batch, repeats, wait_out=True )::worker_rpc#0",
    "file": "atom/compass/bench/engine.py",
    "symbol": "Bench.measure",
    "call": "self.runner_mgr.call_func",
-   "expr": "self.runner_mgr.call_func(\"bench_step\", batch, wait_out=True)",
+   "expr": "self.runner_mgr.call_func( \"bench_step\", batch, repeats, wait_out=True )",
    "shape": "worker_rpc",
    "peer": "process",
    "why": "the bench asks every worker to measure one batch's forward and waits for rank 0's reply, the step charged to the slowest rank",
@@ -4640,7 +4736,7 @@
    "expr": "time.sleep(serve.POLL_S)",
    "shape": "sleep",
    "peer": "process",
-   "why": "the bench's stop waits in half seconds, up to a wall bound, for its workers and every process they started to exit, so the measuring command's after-run GPU check does not find them still exiting",
+   "why": "the bench's stop waits serve.POLL_S at a time, up to a wall bound, for its workers and every process they started to exit, so the measuring command's after-run GPU check does not find them still exiting",
    "mechanism": "K9",
    "mechanism_why": "the bench is stopping; it measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
@@ -4657,11 +4753,11 @@
    "mechanism_why": "a startup calibration inside the bench's real runner; the bench measures real forwards on a real runner for a measuring command, and no simulated run starts one"
   },
   {
-   "id": "atom/compass/bench/window.py::BenchWindow.bench_step::while len(kept) < REPEATS::spin_loop#0",
+   "id": "atom/compass/bench/window.py::BenchWindow.bench_step::while len(kept) < repeats::spin_loop#0",
    "file": "atom/compass/bench/window.py",
    "symbol": "BenchWindow.bench_step",
-   "call": "while len(kept) < REPEATS",
-   "expr": "while len(kept) < REPEATS",
+   "call": "while len(kept) < repeats",
+   "expr": "while len(kept) < repeats",
    "shape": "spin_loop",
    "peer": "none",
    "why": "repeats one batch's forward until the bench keeps its repeats or the point refuses; each turn runs a forward, whose waits are the forward's own and the workers' agreement in _repeat",
@@ -5128,7 +5224,7 @@
    "expr": "time.sleep(serve.POLL_S)",
    "shape": "sleep",
    "peer": "process",
-   "why": "compass measure device's half-second cadence between its checks on a probe process",
+   "why": "compass measure device's cadence, serve.POLL_S, between its checks on a probe process",
    "mechanism": "K9",
    "mechanism_why": "in the measuring command, which is no LP, around real probes it makes; a GPU command serves no simulated run, so its cadence no simulated clock reads"
   },
@@ -5140,7 +5236,7 @@
    "expr": "time.sleep(serve.POLL_S)",
    "shape": "sleep",
    "peer": "none",
-   "why": "compass measure device's half-second cadence while it waits, up to SETTLE_S, for the driver to free an exited probe's memory before the next check",
+   "why": "compass measure device's cadence, serve.POLL_S, while it waits, up to SETTLE_S, for the driver to free an exited probe's memory before the next check",
    "mechanism": "K9",
    "mechanism_why": "in the measuring command, which is no LP, around real probes it makes; a GPU command serves no simulated run, so its cadence no simulated clock reads"
   },
@@ -5284,7 +5380,7 @@
    "expr": "threading.Event().wait(ENDPOINT_LOOK_S)",
    "shape": "event_wait",
    "peer": "process",
-   "why": "before the shell's first send it looks, every twentieth of a wall second up to a bound, for LP mooncake_store to name the endpoint it serves at",
+   "why": "before the shell's first send it looks, every ENDPOINT_LOOK_S up to a bound, for LP mooncake_store to name the endpoint it serves at",
    "mechanism": "K9",
    "mechanism_why": "the LP names its endpoint before its first clock call, so before any grant lets a request reach the engine: the wait ends before it is read in a run, reads no clock and moves none; the bound only turns a missing LP into an error naming the file"
   },
@@ -5551,7 +5647,7 @@
    "peer": "none",
    "why": "times a startup sweep forward for dynamic chunking's fit",
    "mechanism": "K9",
-   "mechanism_why": "inside the model runner the simulator replaces, which runs no device work; a simulated runner refuses dynamic chunking"
+   "mechanism_why": "inside the model runner the simulator replaces, which runs no device work; a simulated runner's sweep events are priced steps, complete when recorded (overrides.py::PredictedEvent)"
   },
   {
    "id": "atom/model_engine/dynamic_chunking_worker.py::DynamicChunkingWorker._drain::pending[0].end.query()::event_poll#0",
@@ -5563,7 +5659,7 @@
    "peer": "none",
    "why": "passes finished forward timings to dynamic chunking's calibrator without waiting",
    "mechanism": "K9",
-   "mechanism_why": "inside the model runner the simulator replaces, which runs no device work; a simulated runner refuses dynamic chunking"
+   "mechanism_why": "cannot park: a simulated runner's samples are priced steps, each complete when recorded (overrides.py::PredictedEvent)"
   },
   {
    "id": "atom/model_engine/engine_core.py::EngineCore.__init__::self.runner_mgr.call_func( \"profile_dynamic_chunking\", wait_out=True )::worker_rpc#0",
@@ -5575,7 +5671,7 @@
    "peer": "process",
    "why": "startup profiling call to the workers for dynamic chunking, before any request exists",
    "mechanism": "K9",
-   "mechanism_why": "at startup, before the simulated window; a simulated runner refuses it"
+   "mechanism_why": "at startup, before the simulated window; a simulated runner answers ATOM's fit over the sweep it priced"
   },
   {
    "id": "atom/model_engine/engine_core.py::EngineCore.__init__::self.runner_mgr.call_func( \"prefill_token_graphs\", wait_out=True )::worker_rpc#0",
@@ -5599,7 +5695,7 @@
    "peer": "process",
    "why": "the pipeline head asks its own workers for dynamic chunking's newest fit every few steps",
    "mechanism": "K6",
-   "mechanism_why": "an RPC to the engine's own workers, which share the engine's LP; a simulated runner refuses dynamic chunking at startup, so a run never reaches it"
+   "mechanism_why": "an RPC to the engine's own workers, which share the engine's LP; a simulated runner answers ATOM's fit of the prefills it priced"
   },
   {
    "id": "atom/model_engine/model_runner.py::ModelRunner._record_prefill_req_graphs::torch.cuda.synchronize()::device_sync#0",
@@ -6326,11 +6422,11 @@
    "mechanism_why": "a collective inside the forward step, which the simulator replaces with a priced one"
   },
   {
-   "id": "atom/model_engine/model_runner.py::ModelRunner.postprocess::get_pcp_group().broadcast(verdict, src=0)::collective#0",
+   "id": "atom/model_engine/model_runner.py::ModelRunner.postprocess::get_pcp_group().broadcast(spec_status, src=0)::collective#0",
    "file": "atom/model_engine/model_runner.py",
    "symbol": "ModelRunner.postprocess",
    "call": "get_pcp_group().broadcast",
-   "expr": "get_pcp_group().broadcast(verdict, src=0)",
+   "expr": "get_pcp_group().broadcast(spec_status, src=0)",
    "shape": "collective",
    "peer": "process",
    "why": "a sampling broadcast inside the runner the simulator replaces",
@@ -6516,6 +6612,42 @@
    "mechanism_why": "the engine waits at startup, while it is built and before its step loop's first clock request, so outside the simulated window; a shared server's LP's first stamped request comes after every engine it serves has published, before it said READY, so its wait cannot park; the wall bound only turns a missing block into an error naming the engine"
   },
   {
+   "id": "atom/compass/run/__init__.py::router_binary::subprocess.run( [exe, \"--version-verbose\"], capture_output=True, text=True, check=True )::subprocess_wait#0",
+   "file": "atom/compass/run/__init__.py",
+   "symbol": "router_binary",
+   "call": "subprocess.run",
+   "expr": "subprocess.run( [exe, \"--version-verbose\"], capture_output=True, text=True, check=True )",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "asks the router binary, with no bound, for the commit and git status it was built at, for the run file's router entry",
+   "mechanism": "K9",
+   "mechanism_why": "called before any LP starts, by a launcher writing a run file with a router LP or by the GPU gate checking the router binary its tests start; neither is an LP, so no simulated time passes in it"
+  },
+  {
+   "id": "atom/compass/run/__init__.py::router_binary::subprocess.run( [\"git\", \"-C\", mesh, \"diff\", \"--quiet\", commit, \"--\", \".\"], capture_output=True, text=True, check=False, )::subprocess_wait#0",
+   "file": "atom/compass/run/__init__.py",
+   "symbol": "router_binary",
+   "call": "subprocess.run",
+   "expr": "subprocess.run( [\"git\", \"-C\", mesh, \"diff\", \"--quiet\", commit, \"--\", \".\"], capture_output=True, text=True, check=False, )",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "runs `git diff --quiet`, with no bound, between the router binary's commit and the tree's atom/mesh, so a binary built from other router source is refused; a stamped snapshot compares commits instead",
+   "mechanism": "K9",
+   "mechanism_why": "called before any LP starts, by a launcher writing a run file with a router LP or by the GPU gate checking the router binary its tests start; neither is an LP, so no simulated time passes in it"
+  },
+  {
+   "id": "atom/compass/run/__init__.py::committed_atom_digest::subprocess.run( [\"git\", \"-C\", str(repo), \"archive\", commit, \"atom\"], capture_output=True, check=False, )::subprocess_wait#0",
+   "file": "atom/compass/run/__init__.py",
+   "symbol": "committed_atom_digest",
+   "call": "subprocess.run",
+   "expr": "subprocess.run( [\"git\", \"-C\", str(repo), \"archive\", commit, \"atom\"], capture_output=True, check=False, )",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "the reuse check runs `git archive`, with no bound, for the atom/ the head's commit holds, to digest it",
+   "mechanism": "K9",
+   "mechanism_why": "the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
+  },
+  {
    "id": "atom/compass/capture/__init__.py::_keyed_by_files::ThreadPoolExecutor(16)::thread_start#0",
    "file": "atom/compass/capture/__init__.py",
    "symbol": "_keyed_by_files",
@@ -6573,7 +6705,7 @@
    "expr": "time.sleep(serve.POLL_S)",
    "shape": "sleep",
    "peer": "process",
-   "why": "compass advice's half-second cadence between its checks on a command it started, up to the bound its caller gives",
+   "why": "compass advice's cadence, serve.POLL_S, between its checks on a command it started, up to the bound its caller gives",
    "mechanism": "K9",
    "mechanism_why": "the advice command is no LP: a start serves no request, and the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command; a bound only decides when a server is reported as not answering"
   },
@@ -6634,7 +6766,7 @@
    "expr": "concurrent.futures.wait(running, timeout=serve.POLL_S)",
    "shape": "event_wait",
    "peer": "thread",
-   "why": "compass advice waits for its points' threads, half a second at a time, so a stop signal reaches each point's commands",
+   "why": "compass advice waits for its points' threads, serve.POLL_S at a time, so a stop signal reaches each point's commands",
    "mechanism": "K9",
    "mechanism_why": "the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
   },
@@ -6676,6 +6808,18 @@
    "mechanism_why": "starting a process cannot park; the report runs once the run has stopped, from client.sh or deploy.sh, and is no LP, so no simulated time passes in it"
   },
   {
+   "id": "atom/compass/report/prometheus.py::_backfill::subprocess.run( [promtool, \"tsdb\", \"create-blocks-from\", \"openmetrics\", text, tsdb], capture_output=True, text=True, check=False, )::subprocess_wait#0",
+   "file": "atom/compass/report/prometheus.py",
+   "symbol": "_backfill",
+   "call": "subprocess.run",
+   "expr": "subprocess.run( [promtool, \"tsdb\", \"create-blocks-from\", \"openmetrics\", text, tsdb], capture_output=True, text=True, check=False, )",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "a run's Prometheus report backfills each series file the run's LPs wrote into a TSDB with promtool, with no bound, before it starts Prometheus on it",
+   "mechanism": "K9",
+   "mechanism_why": "the report runs once the run has stopped, from client.sh or deploy.sh, and is no LP, so no simulated time passes in it"
+  },
+  {
    "id": "atom/distributed/comm_utils.py::gather_rows::gather( [t.view(torch.uint8) if t.element_size() == 1 else t for t in rows] )::collective#0",
    "file": "atom/distributed/comm_utils.py",
    "symbol": "gather_rows",
@@ -6688,11 +6832,11 @@
    "mechanism_why": "inside the runner the simulator replaces"
   },
   {
-   "id": "atom/distributed/group_agreement.py::group_max::dist.all_reduce(flag, op=dist.ReduceOp.MAX, group=group)::collective#0",
+   "id": "atom/distributed/group_agreement.py::group_max_each::dist.all_reduce(flags, op=dist.ReduceOp.MAX, group=group)::collective#0",
    "file": "atom/distributed/group_agreement.py",
-   "symbol": "group_max",
+   "symbol": "group_max_each",
    "call": "dist.all_reduce",
-   "expr": "dist.all_reduce(flag, op=dist.ReduceOp.MAX, group=group)",
+   "expr": "dist.all_reduce(flags, op=dist.ReduceOp.MAX, group=group)",
    "shape": "collective",
    "peer": "process",
    "why": "a rank-local verdict every rank of a CPU group takes alike: the agreed KV budget, Engram's UVA vote, a mono runner's agreements",
@@ -7226,13 +7370,13 @@
    "expr": "future.result(timeout=RENEW_TIMEOUT_S)",
    "shape": "event_wait",
    "peer": "process",
-   "why": "the scheduler thread waits up to RENEW_TIMEOUT_S, 1 s, for that renewal's Store call, then dispatches the load with or without it",
+   "why": "the scheduler thread waits up to RENEW_TIMEOUT_S for that renewal's Store call, then dispatches the load with or without it",
    "mechanism": "K3",
    "mechanism_why": "an idle point of the step loop: NER until the reply's arrival, its RENEW_TIMEOUT_S bound a daemon deadline that keeps no run alive; in a DP group the waiting member asks NER alone and its peers park before their forwards (run.engine arms the park for mooncake_store)"
   },
   {
-   "id": "atom/kv_transfer/offload/mooncake_store/pool.py::TransferSlotPool.acquire::self._cond.wait()::event_wait#0",
-   "file": "atom/kv_transfer/offload/mooncake_store/pool.py",
+   "id": "atom/kv_transfer/offload/kv_store/pool.py::TransferSlotPool.acquire::self._cond.wait()::event_wait#0",
+   "file": "atom/kv_transfer/offload/kv_store/pool.py",
    "symbol": "TransferSlotPool.acquire",
    "call": "self._cond.wait",
    "expr": "self._cond.wait()",
@@ -7316,11 +7460,11 @@
    "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client, never registered, so no startup probe runs"
   },
   {
-   "id": "atom/kv_transfer/offload/mooncake_store/worker.py::MooncakeStoreOffloadConnector._do_save_req::pool.acquire(\"save\", len(window))::lock_acquire#0",
-   "file": "atom/kv_transfer/offload/mooncake_store/worker.py",
-   "symbol": "MooncakeStoreOffloadConnector._do_save_req",
+   "id": "atom/kv_transfer/offload/kv_store/worker.py::KVStoreOffloadConnector._do_save_req::pool.acquire(\"save\", len(segment))::lock_acquire#0",
+   "file": "atom/kv_transfer/offload/kv_store/worker.py",
+   "symbol": "KVStoreOffloadConnector._do_save_req",
    "call": "pool.acquire",
-   "expr": "pool.acquire(\"save\", len(window))",
+   "expr": "pool.acquire(\"save\", len(segment))",
    "shape": "lock_acquire",
    "peer": "thread",
    "why": "a save thread takes the slots for one window of chunks from the transfer pool, waiting while other saves hold them",
@@ -7328,9 +7472,9 @@
    "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: ATOM's _do_save_req runs on the step loop at its save lane's priced end, and the stand-in pool hands its slots at once"
   },
   {
-   "id": "atom/kv_transfer/offload/mooncake_store/worker.py::MooncakeStoreOffloadConnector._do_load_req::pool.acquire(\"load\", len(window))::lock_acquire#0",
-   "file": "atom/kv_transfer/offload/mooncake_store/worker.py",
-   "symbol": "MooncakeStoreOffloadConnector._do_load_req",
+   "id": "atom/kv_transfer/offload/kv_store/worker.py::KVStoreOffloadConnector._do_load_req::pool.acquire(\"load\", len(window))::lock_acquire#0",
+   "file": "atom/kv_transfer/offload/kv_store/worker.py",
+   "symbol": "KVStoreOffloadConnector._do_load_req",
    "call": "pool.acquire",
    "expr": "pool.acquire(\"load\", len(window))",
    "shape": "lock_acquire",
@@ -7340,8 +7484,8 @@
    "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: ATOM's _do_load_req runs on the step loop at its load lane's priced end, and the stand-in pool hands its slots at once"
   },
   {
-   "id": "atom/kv_transfer/offload/mooncake_store/worker.py::_synchronize::torch.cuda.synchronize(device)::device_sync#0",
-   "file": "atom/kv_transfer/offload/mooncake_store/worker.py",
+   "id": "atom/kv_transfer/offload/kv_store/worker.py::_synchronize::torch.cuda.synchronize(device)::device_sync#0",
+   "file": "atom/kv_transfer/offload/kv_store/worker.py",
    "symbol": "_synchronize",
    "call": "torch.cuda.synchronize",
    "expr": "torch.cuda.synchronize(device)",
@@ -7474,7 +7618,7 @@
    "expr": "self._kv_progress_event.wait(KV_IDLE_DRAIN_INTERVAL_S)",
    "shape": "event_wait",
    "peer": "process",
-   "why": "an engine with KV work and nothing to run waits a millisecond for its workers' or input thread's progress",
+   "why": "an engine with KV work and nothing to run waits up to KV_IDLE_DRAIN_INTERVAL_S for its workers' or input thread's progress",
    "mechanism": "K6",
    "mechanism_why": "a bounded wait on progress the engine's own threads and workers report, inside the engine LP; it returns to the step loop, whose idle point is clock.idle"
   },
@@ -7715,11 +7859,11 @@
    "mechanism_why": "a liveness poll on the TP ranks of another node, a failure detector that stays on the real clock"
   },
   {
-   "id": "atom/rollout/weight_updater.py::WeightUpdaterMixin._synced_by_module::torch.cuda.synchronize(self.device)::device_sync#0",
+   "id": "atom/rollout/weight_updater.py::_synchronize::torch.cuda.synchronize(device)::device_sync#0",
    "file": "atom/rollout/weight_updater.py",
-   "symbol": "WeightUpdaterMixin._synced_by_module",
+   "symbol": "_synchronize",
    "call": "torch.cuda.synchronize",
-   "expr": "torch.cuda.synchronize(self.device)",
+   "expr": "torch.cuda.synchronize(device)",
    "shape": "device_sync",
    "peer": "none",
    "why": "the rollout runner synchronizes the device before a module's updated weights are read",
@@ -7762,6 +7906,235 @@
    "why": "prepares a tool call's grammar for a request on a worker thread",
    "mechanism": "K9",
    "mechanism_why": "structured output is not modelled: a simulated run neither prices nor refuses a request with a JSON schema"
+  },
+  {
+   "id": "atom/compass/artifacts/provenance.py::_run::subprocess.run( list(argv), capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False )::subprocess_wait#0",
+   "file": "atom/compass/artifacts/provenance.py",
+   "symbol": "_run",
+   "call": "subprocess.run",
+   "expr": "subprocess.run( list(argv), capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False )",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "runs one git command, up to GIT_TIMEOUT_S, to name the tree or commit of a source root: the clock authority's tree as it is built, the trees a lazy trace checks before it publishes, and the trees a command records as its provenance",
+   "mechanism": "K6",
+   "mechanism_why": "mid-run it is reached only in an op-graph run's lazy-trace process, the engine LP's own, while the worker waits at `done.result()`: part of that wait, never reported to the clock authority; the clock authority reads its tree in its constructor, before its first grant, and every other caller is a command that is no LP"
+  },
+  {
+   "id": "atom/compass/drive/reuse.py::head.git::subprocess.run( [\"git\", \"-C\", str(TREE), *args], capture_output=True, text=True, check=False, )::subprocess_wait#0",
+   "file": "atom/compass/drive/reuse.py",
+   "symbol": "head.git",
+   "call": "subprocess.run",
+   "expr": "subprocess.run( [\"git\", \"-C\", str(TREE), *args], capture_output=True, text=True, check=False, )",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "the reuse check runs git in the tree atom resolves under, with no bound, to find the head: the repository's root, its remotes, and the integration branch's tip at each",
+   "mechanism": "K9",
+   "mechanism_why": "the advice command is no LP: the server a point runs, `compass run` or `deploy.sh run`, and the client run that drives it start their LPs from their own run file, so no simulated time passes in the command"
+  },
+  {
+   "id": "atom/compass/parity/blocked.py::build::subprocess.run( [ *(\"g++\", \"-std=c++17\", \"-O2\", \"-shared\", \"-fPIC\", \"-D__HIP_PLATFORM_AMD__\"), *(f\"-I{rocm}/include\", str(SOURCE), f\"-L{rocm}/lib\", \"-lrocprofil::subprocess_wait#0",
+   "file": "atom/compass/parity/blocked.py",
+   "symbol": "build",
+   "call": "subprocess.run",
+   "expr": "subprocess.run( [ *(\"g++\", \"-std=c++17\", \"-O2\", \"-shared\", \"-fPIC\", \"-D__HIP_PLATFORM_AMD__\"), *(f\"-I{rocm}/include\", str(SOURCE), f\"-L{rocm}/lib\", \"-lrocprofil",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "`python -m atom.compass.parity.blocked DIR` compiles the blocking-call tool with g++, with no bound, before a script starts a recording real server with it",
+   "mechanism": "K9",
+   "mechanism_why": "a build step before a real server starts; it is no LP and serves no simulated run"
+  },
+  {
+   "id": "atom/distributed/indexer_cp.py::CandidateMailbox.__init__::torch.cuda.synchronize(device)::device_sync#0",
+   "file": "atom/distributed/indexer_cp.py",
+   "symbol": "CandidateMailbox.__init__",
+   "call": "torch.cuda.synchronize",
+   "expr": "torch.cuda.synchronize(device)",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "the indexer-CP candidate mailbox waits for its zeroing, then for its peers' addresses, as the model is built",
+   "mechanism": "K9",
+   "mechanism_why": "a startup synchronize inside the runner the simulator replaces, before any request exists"
+  },
+  {
+   "id": "atom/distributed/indexer_cp.py::CandidateMailbox.__init__::torch.cuda.synchronize(device)::device_sync#1",
+   "file": "atom/distributed/indexer_cp.py",
+   "symbol": "CandidateMailbox.__init__",
+   "call": "torch.cuda.synchronize",
+   "expr": "torch.cuda.synchronize(device)",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "the indexer-CP candidate mailbox waits for its zeroing, then for its peers' addresses, as the model is built",
+   "mechanism": "K9",
+   "mechanism_why": "a startup synchronize inside the runner the simulator replaces, before any request exists"
+  },
+  {
+   "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender.__init__::threading.Thread( target=self._run, daemon=True, name=\"store-save-sender\" )::thread_start#0",
+   "file": "atom/kv_transfer/offload/kv_store/save_pipeline.py",
+   "symbol": "Sender.__init__",
+   "call": "threading.Thread",
+   "expr": "threading.Thread( target=self._run, daemon=True, name=\"store-save-sender\" )",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "engine",
+   "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS) starts its sender thread, which puts a batch of saved chunks into the Store",
+   "mechanism": "K9",
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+  },
+  {
+   "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender._run::self.jobs.get()::queue_get#0",
+   "file": "atom/kv_transfer/offload/kv_store/save_pipeline.py",
+   "symbol": "Sender._run",
+   "call": "self.jobs.get",
+   "expr": "self.jobs.get()",
+   "shape": "queue_get",
+   "peer": "thread",
+   "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS): its sender thread waits for the next batch a save thread hands it",
+   "mechanism": "K9",
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+  },
+  {
+   "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender.close::self.thread.join()::join#0",
+   "file": "atom/kv_transfer/offload/kv_store/save_pipeline.py",
+   "symbol": "Sender.close",
+   "call": "self.thread.join",
+   "expr": "self.thread.join()",
+   "shape": "join",
+   "peer": "thread",
+   "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS) joins its sender thread at close",
+   "mechanism": "K9",
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+  },
+  {
+   "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender.close::time.sleep(0.001)::sleep#0",
+   "file": "atom/kv_transfer/offload/kv_store/save_pipeline.py",
+   "symbol": "Sender.close",
+   "call": "time.sleep",
+   "expr": "time.sleep(0.001)",
+   "shape": "sleep",
+   "peer": "none",
+   "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS) waits for the batches in flight at close",
+   "mechanism": "K9",
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+  },
+  {
+   "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender.drain_request::self.condition.wait()::event_wait#0",
+   "file": "atom/kv_transfer/offload/kv_store/save_pipeline.py",
+   "symbol": "Sender.drain_request",
+   "call": "self.condition.wait",
+   "expr": "self.condition.wait()",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS): a save thread waits for its request's batches to be put",
+   "mechanism": "K9",
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+  },
+  {
+   "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender.finish_lookup::future.result()::event_wait#0",
+   "file": "atom/kv_transfer/offload/kv_store/save_pipeline.py",
+   "symbol": "Sender.finish_lookup",
+   "call": "future.result",
+   "expr": "future.result()",
+   "shape": "event_wait",
+   "peer": "thread",
+   "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS): a save thread waits for the Store's answer on which of its chunks it already holds",
+   "mechanism": "K9",
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+  },
+  {
+   "id": "atom/kv_transfer/offload/kv_store/save_pipeline.py::Sender.reserve::self.credits.acquire()::lock_acquire#0",
+   "file": "atom/kv_transfer/offload/kv_store/save_pipeline.py",
+   "symbol": "Sender.reserve",
+   "call": "self.credits.acquire",
+   "expr": "self.credits.acquire()",
+   "shape": "lock_acquire",
+   "peer": "thread",
+   "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS): a save thread waits for a free batch credit",
+   "mechanism": "K9",
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+  },
+  {
+   "id": "atom/kv_transfer/offload/kv_store/worker.py::KVStoreOffloadConnector._do_save_req::sender.submit(req, segment, keys, slots)::executor_handoff#0",
+   "file": "atom/kv_transfer/offload/kv_store/worker.py",
+   "symbol": "KVStoreOffloadConnector._do_save_req",
+   "call": "sender.submit",
+   "expr": "sender.submit(req, segment, keys, slots)",
+   "shape": "executor_handoff",
+   "peer": "thread",
+   "why": "a Store worker's save pipeline (ATOM_STORE_SAVE_BATCH_CHUNKS): a save thread hands a window of chunks to the sender thread",
+   "mechanism": "K9",
+   "mechanism_why": "in a simulated run the worker half is compass's, which moves nothing, and the Store shell (atom/compass/kv/mooncake_store.py) keeps each rank's MooncakeStoreOffloadConnector over a stand-in pool, GPU copy and client: no device, no probe, and no stand-in copy fails, so nothing waits for one"
+  },
+  {
+   "id": "atom/kv_transfer/offload/mooncake_store/async_lookup.py::AsyncStoreLookup.renew_async::self.renew_executor.submit(self._renew_keys, keys)::executor_handoff#0",
+   "file": "atom/kv_transfer/offload/mooncake_store/async_lookup.py",
+   "symbol": "AsyncStoreLookup.renew_async",
+   "call": "self.renew_executor.submit",
+   "expr": "self.renew_executor.submit(self._renew_keys, keys)",
+   "shape": "executor_handoff",
+   "peer": "thread",
+   "why": "the Store's scheduler half submits a lease renewal to its renewal worker and polls it on later steps (ATOM_STORE_ASYNC_RENEW)",
+   "mechanism": "K9",
+   "mechanism_why": "a simulated run refuses ATOM_STORE_ASYNC_RENEW by name: its Store shell answers a renewal of a sequence's range, not of prebuilt keys"
+  },
+  {
+   "id": "atom/model_engine/engine_core.py::yield_gil::time.sleep(0)::sleep#0",
+   "file": "atom/model_engine/engine_core.py",
+   "symbol": "yield_gil",
+   "call": "time.sleep",
+   "expr": "time.sleep(0)",
+   "shape": "sleep",
+   "peer": "thread",
+   "why": "a zero-length sleep that hands the GIL to the process's other threads, the output sender and the input reader, after an idle pass or a step's outputs",
+   "mechanism": "K6",
+   "mechanism_why": "parks for no time on any clock; it orders the LP's own threads, whose receipts and sends the clock owner stamps"
+  },
+  {
+   "id": "atom/rollout/rdma_weight_receiver.py::_receive::dist.broadcast(tensor, src=0, group=group, async_op=True).wait(timeout=timeout)::event_wait#0",
+   "file": "atom/rollout/rdma_weight_receiver.py",
+   "symbol": "_receive",
+   "call": "dist.broadcast(tensor, src=0, group=group, async_op=True).wait",
+   "expr": "dist.broadcast(tensor, src=0, group=group, async_op=True).wait(timeout=timeout)",
+   "shape": "event_wait",
+   "peer": "process",
+   "why": "the rollout runner's RDMA weight stream (receive_weights_rdma) waits for each broadcast frame",
+   "mechanism": "K9",
+   "mechanism_why": "the rollout runner's weight and memory commands; the simulated runner answers each of them with a refusal by name, so none reaches a device"
+  },
+  {
+   "id": "atom/rollout/rdma_weight_receiver.py::_receive::dist.broadcast(tensor, src=0, group=group, async_op=True)::collective#0",
+   "file": "atom/rollout/rdma_weight_receiver.py",
+   "symbol": "_receive",
+   "call": "dist.broadcast",
+   "expr": "dist.broadcast(tensor, src=0, group=group, async_op=True)",
+   "shape": "collective",
+   "peer": "process",
+   "why": "the rollout runner's RDMA weight stream (receive_weights_rdma) receives each frame as a broadcast from the trainer",
+   "mechanism": "K9",
+   "mechanism_why": "the rollout runner's weight and memory commands; the simulated runner answers each of them with a refusal by name, so none reaches a device"
+  },
+  {
+   "id": "atom/rollout/rdma_weight_receiver.py::_take_frames::while True::spin_loop#0",
+   "file": "atom/rollout/rdma_weight_receiver.py",
+   "symbol": "_take_frames",
+   "call": "while True",
+   "expr": "while True",
+   "shape": "spin_loop",
+   "peer": "process",
+   "why": "the rollout runner's RDMA weight stream (receive_weights_rdma) takes frames until the stream ends",
+   "mechanism": "K9",
+   "mechanism_why": "the rollout runner's weight and memory commands; the simulated runner answers each of them with a refusal by name, so none reaches a device"
+  },
+  {
+   "id": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py::MooncakeConnector._write_staging_slot::stream.synchronize()::device_sync#0",
+   "file": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py",
+   "symbol": "MooncakeConnector._write_staging_slot",
+   "call": "stream.synchronize",
+   "expr": "stream.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "device-stream synchronization in a transfer backend the simulator replaces with a priced one",
+   "mechanism": "K9",
+   "mechanism_why": "inside a transfer backend the simulator replaces with a priced one"
   }
  ],
  "anchors": [

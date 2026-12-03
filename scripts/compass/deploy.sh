@@ -10,8 +10,12 @@
 #   OUT            the deployment's directory, absent or empty
 #   <flags>        run: `compass run`'s run-file flags: the backend, --device,
 #                  --ptl, --network across nodes,
-#                  --store, ... (atom/compass/drive/runfile.py); record: the
-#                  `compass record` flags both instances take, e.g. --gpu
+#                  --store, ... (atom/compass/drive/runfile.py), and
+#                  --acceptance-record, a speculative decode record such as a
+#                  real deployment's OUT/decode, whose rates the decode
+#                  instance, and a drafting prefill, are given as `compass run`
+#                  gives them; record: the `compass record` flags both
+#                  instances take, e.g. --gpu
 #   <own>          that instance's own `compass record` flags, e.g. --gpu, or
 #                  --host, an address the router reaches; --on PREFIX
 #                  (below); and --env NAME=VALUE, repeated, a variable that
@@ -46,7 +50,11 @@
 #                  --rate-limit-tokens-per-second, a limiter on the wall
 #                  clock; it sets --request-timeout-secs,
 #                  --prepare-queue-timeout-ms and --prepare-timeout-ms
-#                  (`_lib.sh`: COMPASS_SIM_ROUTER_BOUNDS) and refuses the
+#                  (`_lib.sh`: COMPASS_SIM_ROUTER_BOUNDS; with
+#                  COMPASS_SIM_ROUTER_LOG, a recorded router.log, also that
+#                  router's prepare pool: --prepare-workers,
+#                  --prepare-queue-capacity, --prepare-max-tokenize-bytes)
+#                  and refuses the
 #                  caller's (compass_sim_router_refusal, which pd_sim.sh's
 #                  ROUTER_ARGS meets too); the caller switches the router's
 #                  wall-clock detectors off, as pd_sim.sh does:
@@ -58,7 +66,9 @@
 #   ATOMESH        the router binary (default atomesh)
 #   SEED           the router LP's seed (default 20260707, client.sh's)
 #   WAIT_S         seconds each instance and the router have to answer, and
-#                  the deployment to leave once stopped (default 600)
+#                  the deployment to leave once stopped: real, the prefill
+#                  instances to leave, then, from the decode instances' stop,
+#                  the rest (default 600)
 #   PREFIX_S       seconds --on's prefix has to start the decode's command,
 #                  to show its environment, to send it a stop, and to pair
 #                  its node's clock (default 60)
@@ -89,6 +99,9 @@
 # among it, with its command's log beside it; router.log; and, once the router
 # answers, server.json as `compass run` writes one: the router's URL, the
 # process id of a child of this script, the run file and the clock endpoint.
+# Simulated, a --dp-aware router must also have counted every DP rank of the
+# instances (atom/compass/drive/router_workers.py), or the script exits 1,
+# naming its count, before server.json.
 # The authority writes the step table, the run summaries and the hand-ins in
 # OUT. A client drives the deployment through server.json as it drives one
 # server (client.sh); no client starts here. It serves until SIGTERM or SIGINT,
@@ -138,9 +151,12 @@
 # parse those words again, so OUT, this tree and the caller's directory must be
 # paths `printf %q` leaves as they are. That node sees them at their paths, and,
 # simulated, this node's 127.0.0.1. Simulated, where the host entries' hops
-# differ, the decode's are picked under the environment the first decode
-# instance's prefix starts its command in, which `PREFIX env -0` shows, one more
-# command under it, as the prefill's are under this script's.
+# differ, each instance picks its entry under the variables its command starts
+# in: those its --on prefix starts it in, which `PREFIX env -0` shows, one more
+# command under it, else this script's, then its side's (PREFILL_ENV,
+# DECODE_ENV), then its own (--env). A side's instances whose picks state other
+# hops or ingress exit 1 before any process starts, naming both: the run file
+# holds one of each a side (`runfile._picked`).
 set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
@@ -203,7 +219,7 @@ for i in "${!sides[@]}"; do
     first=$([[ ${sides[i]} == prefill ]] && echo 0 || echo $NP)
     [[ $(quoted "atom_$i") == "$(quoted "atom_$first")" ]] || bad "${names[i]}'s ATOM arguments differ from ${names[first]}'s: every instance of a side takes the same"
 done
-declare -n prefill=atom_0 decode=atom_$NP decode_on=on_$NP
+declare -n prefill=atom_0 decode=atom_$NP
 ATOMESH=${ATOMESH:-atomesh} ROUTER_LP=
 # A simulated router chooses among a side's instances as LP `router`, as a
 # --dp-aware one chooses among DP ranks.
@@ -233,6 +249,16 @@ read -ra decode_env <<<"${DECODE_ENV:-}"
 for word in "${prefill_env[@]}" "${decode_env[@]}"; do
     [[ $word =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || bad "PREFILL_ENV and DECODE_ENV take NAME=VALUE words, not $word"
 done
+# Instance I's variables, vars_I: its side's, then its own (--env), which win.
+# The build picks each instance's host entry from its side, its name, its --on
+# prefix and its variables, counted.
+picks=()
+for i in "${!sides[@]}"; do
+    declare -n side_vars=${sides[i]}_env own_vars=env_$i vars=vars_$i on=on_$i
+    vars=("${side_vars[@]}" "${own_vars[@]}")
+    picks+=("${sides[i]}" "${names[i]}" "${on[*]}" ${#vars[@]} "${vars[@]}")
+    unset -n side_vars own_vars vars on
+done
 
 compass_env "$ROOT"
 compass_require_tree "$ROOT" || exit $?
@@ -245,8 +271,8 @@ RUN_FILE= CLOCK=
 # listeners take one per rank from its handshake port. The decode's handshake
 # port, the prefill's plus its ranks as the nightly's 1P1D launch gives it, is
 # not held: its listeners bind ports the kernel hands out.
-ports=$(python3 - $$ "$RUN_FILE" "$KV_LINK" "$ROUTER_LP" "${decode_on[*]}" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${decode[@]}" <<'EOF'
-import argparse, json, random, socket, subprocess, sys
+ports=$(python3 - $$ "$RUN_FILE" "$KV_LINK" "$ROUTER_LP" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${picks[@]}" <<'EOF'
+import argparse, functools, json, os, random, socket, subprocess, sys
 from pathlib import Path
 from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactRefusal
@@ -257,11 +283,15 @@ from atom.compass.spec import SpecRefusal
 # Python names a program read from stdin <stdin>, a file that a process this
 # one spawns to resolve a side's config would run as its main, and not find.
 globals().pop("__file__", None)
-script, run_file, kv_link, router_lp, on, prefix_s, np_, nd, n, *words = sys.argv[1:]
+script, run_file, kv_link, router_lp, prefix_s, np_, nd, *words = sys.argv[1:]
 np_, nd = int(np_), int(nd)
-flags, words = words[: int(n)], words[int(n) :]
-k = int(words[0])
-prefill, decode = words[1 : 1 + k], words[1 + k :]
+def counted():
+    """The next words, as many as the word before them says."""
+    global words
+    n, *words = words
+    taken, words = words[: int(n)], words[int(n) :]
+    return taken
+flags, prefill, decode = counted(), counted(), counted()
 held, room = [], serve.below_ephemeral(serve.DEPLOY_PORTS)
 def block(n):
     bases = range(room.start, room.stop - n + 1)
@@ -291,20 +321,29 @@ if not run_file:
     ranks = engine.data_parallel_size * engine.tensor_parallel_size * engine.pipeline_parallel_size
     bases = [block(ranks) for _ in range(np_)]
     hand(router, prometheus, "-", "-", *bases, *(bases[0] + ranks + k for k in range(nd)))
-def decode_env():
-    """The environment --on's prefix starts the decode's command in, with what
-    compass_env sets over it there."""
-    shown = subprocess.run([*on.split(), "env", "-0"], stdin=subprocess.DEVNULL, capture_output=True, timeout=float(prefix_s))
-    if shown.returncode:
-        said = shown.stderr.decode(errors="replace").strip()
-        raise ValueError(f"--on's prefix exited {shown.returncode} showing the decode's environment: {said}")
-    env = dict(v.split("=", 1) for v in shown.stdout.decode(errors="surrogateescape").split("\0") if v)
-    return env | side_env(env)
+def variables(name, on, words):
+    """The variables instance `name`'s command starts in: the environment its
+    --on prefix starts it in, with what compass_env sets over it there, else
+    this script's, which compass_env has set; then its `words`, NAME=VALUE."""
+    env = dict(os.environ)
+    if on:
+        shown = subprocess.run([*on.split(), "env", "-0"], stdin=subprocess.DEVNULL, capture_output=True, timeout=float(prefix_s))
+        if shown.returncode:
+            said = shown.stderr.decode(errors="replace").strip()
+            raise ValueError(f"--on's prefix exited {shown.returncode} showing the {name}'s environment: {said}")
+        env = dict(v.split("=", 1) for v in shown.stdout.decode(errors="surrogateescape").split("\0") if v)
+        env |= side_env(env)
+    return env | dict(word.split("=", 1) for word in words)
+instances = {"prefill": [], "decode": []}
+while words:
+    side, name, on, *words = words
+    instances[side].append((name, functools.partial(variables, name, on, counted())))
 parser = argparse.ArgumentParser(prog="deploy.sh run")
 runfile.add_arguments(parser)
+parser.add_argument("--acceptance-record", metavar="RECORD")
 args = parser.parse_args(flags)
 try:
-    run = runfile.prefill_decode(args, prefill, decode, kv_link, decode_env if on else None)
+    run = runfile.prefill_decode(args, prefill, decode, kv_link, instances)
     for side, count in (("prefill_instances", np_), ("decode_instances", nd)):
         if count > 1:
             run[side] = count
@@ -373,9 +412,7 @@ fi
 
 instance() { # I: write instance I's command, OUT/<name>.sh, and run it
     local i=$1 name=${names[$1]}
-    local -n atom=atom_$1 own=own_$1 prefix=on_$1 side_vars=${sides[$1]}_env own_vars=env_$1
-    # Its side's variables (PREFILL_ENV, DECODE_ENV), then its own (--env), which win.
-    local vars=("${side_vars[@]}" "${own_vars[@]}")
+    local -n atom=atom_$1 own=own_$1 prefix=on_$1 vars=vars_$1
     local role=kv_consumer command=("$cmd" --join "$RUN_FILE") several=$ND
     [[ ${sides[i]} == decode ]] || role=kv_producer several=$NP
     local kv="{\"kv_role\":\"$role\",\"kv_connector\":\"compass\",\"compass_kv_write_req\":\"tcp://127.0.0.1:${KV_PORTS[i]}\""
@@ -443,9 +480,9 @@ ROUTER+=("${router[@]}")
 router_env=()
 [[ -z $ROUTER_LP ]] || router_env=(ATOM_COMPASS_CLOCK_ENDPOINT="$CLOCK" ATOM_COMPASS_SEED="${SEED:-20260707}" ATOM_COMPASS_ROUTER_LOOKAHEADS="$LOOKAHEADS")
 if [[ -n $ROUTER_LP ]] && ((NP > 1 || ND > 1)); then
-    # As pd_sim.sh gives them: the router LP's workers in the run file's
-    # worker_order as (URL, DP rank) pairs, and above one instance of a side
-    # each URL's frontend LP.
+    # As pd_sim.sh gives them: the router LP's workers in `worker_order`'s
+    # order as (URL, DP rank) pairs, and above one instance of a side each
+    # URL's frontend LP.
     order=$(python3 - "$RUN_FILE" "$NP" "${urls[@]}" <<'EOF'
 import json, sys
 from atom.compass.run import worker_order
@@ -471,6 +508,12 @@ fi
 (ulimit -n "$(ulimit -Hn)" 2>/dev/null || true; exec env "${router_env[@]}" "${ROUTER[@]}") >"$OUT/router.log" 2>&1 &
 R=$!
 compass_wait_up router $R "http://127.0.0.1:$ROUTER_PORT/v1/models"
+# Simulated, a --dp-aware router serves only once it has counted every worker
+# its routes need, each instance's DP ranks: one that counted fewer fails each
+# request on a rank registered later after its relay is stamped.
+if [[ -n $RUN_FILE && " ${router[*]} " == *" --dp-aware "* ]]; then
+    why=$(python3 -m atom.compass.drive.router_workers "$RUN_FILE" "$OUT/router.log" 2>&1) || fail "$why"
+fi
 # A stop from here on, one server.json's reader sends included, also stops the
 # prefill instances, so the wait below ends even when the stop comes before it:
 # each here by a SIGTERM, each elsewhere through its prefix, as the stop below
@@ -513,12 +556,24 @@ rc=$((!stopped))
 ((stopped)) || echo "deploy: a process of the deployment left before a stop" >&2
 # Each instance stops its server, whose frontend ends a simulated run through
 # the authority; the authority leaves once it has written the summary.
+# The prefill instances stop first. Real, the decode ones stop only once every
+# prefill one has left: a decode stopped sooner can deregister the KV memory a
+# prefill still writes into. One elsewhere has left when its prefix has, which
+# ends with its command. Simulated, they stop with the prefill ones: a prefill's
+# stop ends the run, after which a decode's server leaves on its own, and a
+# SIGTERM then could end its command before it writes its run.json.
 # The router stops last: a router LP's run needs it until then.
 # A prefill instance the stop's trap reached is not stopped again: a second
 # SIGTERM after `compass record` has stopped its server would end it there.
-for i in "${!sides[@]}"; do ((stopped && i < NP)) || stop_instance "$i"; done
+((stopped)) || stop_prefills
+decodes_at=${pids[NP]}
+[[ $cmd == record ]] || decodes_at=${pids[0]}
 deadline=$((SECONDS + WAIT_S))
 for pid in "${pids[@]}" $authority $R; do
+    if ((pid == decodes_at)); then
+        for ((i = NP; i < ${#sides[@]}; i++)); do stop_instance "$i"; done
+        deadline=$((SECONDS + WAIT_S))
+    fi
     ((pid != R)) || kill -TERM $R 2>/dev/null || true
     while kill -0 $pid 2>/dev/null; do
         ((SECONDS < deadline)) || { kill -KILL $pid; rc=1; echo "deploy: process $pid killed after $WAIT_S s" >&2; }

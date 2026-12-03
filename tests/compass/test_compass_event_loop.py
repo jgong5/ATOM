@@ -38,11 +38,13 @@ from atom.entrypoints.openai import api_server
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import (
+    INTAKE_ORDER_ENV,
     CompassEventLoop,
     CompassSelector,
     HttpChannel,
     Station,
     charge,
+    intake_order,
     wrap_decode,
     wrap_encode,
 )
@@ -1016,12 +1018,14 @@ def test_a_cancel_on_the_relay_hangs_its_request_up_at_its_arrival_never_the_soc
     ]
 
 
-def _relayed_to_decode(sends, bodies):
+def _relayed_to_decode(sends, bodies, serve=None):
     """frontend-D behind a router LP: the router stamps a relay send at each
-    LP time in `sends`; frontend-D's `HttpChannel` serves a request per send,
-    relay seq `k` with body ``bodies(k, arrival)``, to an app that records
-    the seq it reads and the loop time it is entered at. Returns those
-    records in entry order and the relay channel's lookahead."""
+    LP time in `sends`; frontend-D serves a request per send, relay seq `k`
+    with body ``bodies(k, arrival)``, with ``serve(body)``, by default through
+    its `HttpChannel` to an app that records the seq it reads and the loop
+    time it is entered at. Returns those records in entry order, or with
+    `serve` what each call returned in seq order, and the relay channel's
+    lookahead."""
     table = prefill_decode_table(
         admission_s=0.54e-3,
         ipc_s=0.001,
@@ -1058,7 +1062,7 @@ def _relayed_to_decode(sends, bodies):
 
     async def app(scope, receive, send):
         body = (await receive())["body"]
-        entered.append((carriers.relay_stamp(body)[1], loop.time()))
+        entered.append((carriers.relay_carried(body)[0][1], loop.time()))
 
     def wire(body: bytes):
         parts = [{"type": "http.request", "body": body, "more_body": False}]
@@ -1071,16 +1075,14 @@ def _relayed_to_decode(sends, bodies):
     async def go():
         channel = HttpChannel(app, _stamp)
         scope = {"type": "http", "headers": []}
-        await asyncio.gather(
-            *(
-                channel(scope, wire(bodies(k, at + lookahead)), None)
-                for k, at in enumerate(sends)
-            )
+        each = serve or (lambda body: channel(scope, wire(body), None))
+        return await asyncio.gather(
+            *(each(bodies(k, at + lookahead)) for k, at in enumerate(sends))
         )
 
     guard.start()
     try:
-        loop.run_until_complete(go())
+        served = loop.run_until_complete(go())
         loop.run_forever()
     finally:
         guard.cancel()
@@ -1088,7 +1090,7 @@ def _relayed_to_decode(sends, bodies):
         clock.install(None)
         server.close()
     loop.close()
-    return entered, lookahead
+    return (entered if serve is None else served), lookahead
 
 
 def test_relays_in_flight_together_take_decode_s_loop_one_service_at_a_time():
@@ -1192,11 +1194,12 @@ def _intake_run_file(monkeypatch, tmp_path, intake) -> None:
     monkeypatch.setenv(compass_run.ENV, str(path))
 
 
-def _burst(run, monkeypatch, n, app, sizes=None, receives=None, jitters=None):
+def _burst(run, monkeypatch, n, app, sizes=None, receives=None, jitters=None, news=()):
     """`n` stamped requests at one arrival, through the served app, each with a
     body of ``sizes[seq]`` bytes, or read from ``receives(seq)``, and the
-    intake jitter ``jitters[seq]`` in its stamp, if given; returns the arrival
-    once the loop has finished."""
+    intake jitter ``jitters[seq]`` in its stamp, if given, and the seqs in
+    `news` marked as sent on new connections; returns the arrival once the loop
+    has finished."""
     stamps = queue.Queue()
     traffic = _traffic(run, stamps, before_ner=lambda: None, n=n)
     arrival = stamps.get(timeout=10)[0]
@@ -1211,7 +1214,9 @@ def _burst(run, monkeypatch, n, app, sizes=None, receives=None, jitters=None):
             return {"type": "http.request", "body": body}
 
         jitter = None if jitters is None else jitters[seq]
-        tracestate = carriers.tracestate_with(None, arrival, seq, jitter).encode()
+        tracestate = carriers.tracestate_with(
+            None, arrival, seq, jitter, seq in news
+        ).encode()
         scope = {"type": "http", "headers": [(b"tracestate", tracestate)]}
         return served(scope, receives(seq) if receives else receive, None)
 
@@ -1324,6 +1329,141 @@ def test_an_intake_jitter_orders_a_burst_as_if_each_body_were_that_much_longer(
     print(f"\n  {draw}: app entered {entered}")
     assert [seq for seq, _ in entered] == order
     assert [t for _, t in entered] == pytest.approx(at)
+
+
+def _entered_in_turns(run, monkeypatch, tmp_path, sizes, jitters=None, news=()):
+    """The (seq, LP time) each request of a same-instant burst of bodies of
+    `sizes` bytes enters the app at, its larger bodies read first on the wall,
+    under an intake of 2 ms + 1 us a byte; and that arrival."""
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 1e-6))
+    entered = []
+
+    async def app(scope, receive, send):
+        seq = api_server._tracestate_stamp(scope)[1]
+        entered.append((seq, asyncio.get_running_loop().time()))
+
+    def receives(seq):
+        async def receive():
+            for _ in range(seq):  # a later seq's body takes more socket reads
+                await asyncio.sleep(0)
+            return {"type": "http.request", "body": b"x" * sizes[seq]}
+
+        return receive
+
+    arrival = _burst(
+        run, monkeypatch, len(sizes), app, receives=receives, jitters=jitters, news=news
+    )
+    return entered, arrival
+
+
+@pytest.mark.parametrize("draw", list(JITTERS))
+def test_under_send_order_a_burst_reaches_the_app_as_sent_whatever_its_bodies(
+    run, monkeypatch, tmp_path, draw
+):
+    # COMPASS_HTTP_INTAKE_ORDER=send: neither the bodies (3000, 1000, 2000 and
+    # 1500 bytes, which smallest-first takes as 1, 3, 2, 0) nor a seed's
+    # jitters order the turns; the burst enters in seq order, the traffic LP's
+    # send order, each request still charged its own body's intake.
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    sizes = [3000, 1000, 2000, 1500]
+    entered, arrival = _entered_in_turns(
+        run, monkeypatch, tmp_path, sizes, JITTERS[draw]
+    )
+    at, t = [], arrival
+    for seq in range(4):
+        t += 2e-3 + 1e-6 * sizes[seq]
+        at.append(t)
+    print(f"\n  {draw}: app entered {entered}")
+    assert [seq for seq, _ in entered] == [0, 1, 2, 3]
+    assert [t for _, t in entered] == pytest.approx(at)
+
+
+@pytest.mark.parametrize(
+    "news, draw, order",
+    [
+        # Every request on a new connection: taken in as sent, bodies and
+        # jitters ordering nothing.
+        ({0, 1, 2, 3}, "no seed", [0, 1, 2, 3]),
+        ({0, 1, 2, 3}, "seed a", [0, 1, 2, 3]),
+        # 1 and 3 kept alive, in at 3.0 and 3.5 ms; 0 and 2 new, taken in one
+        # after the other, in at 5.0 and 9.0 ms.
+        ({0, 2}, "no seed", [1, 3, 0, 2]),
+        # 0 and 2 kept alive, in at 5.0 and 4.0 ms; 1 and 3 new, in at 3.0
+        # and 6.5 ms.
+        ({1, 3}, "no seed", [1, 2, 0, 3]),
+        # Seed a's jitters (0, 2500, 0, 100 bytes) order the kept-alive ones
+        # only: 0 in at 5.0, 2 at 4.0; new 1 at 3.0, new 3 at 6.5 ms.
+        ({1, 3}, "seed a", [1, 2, 0, 3]),
+        ((), "no seed", [1, 3, 2, 0]),
+    ],
+)
+def test_new_connections_are_taken_in_one_at_a_time_in_seq_order(
+    run, monkeypatch, tmp_path, news, draw, order
+):
+    # Bodies of 3000, 1000, 2000 and 1500 bytes, the larger read first on the
+    # wall, under an intake of 2 ms + 1 us a byte: a kept-alive request's body
+    # is in at its arrival plus its own intake, read at once with the others;
+    # a new connection's at the previous new one's plus its own, in seq order.
+    sizes = [3000, 1000, 2000, 1500]
+    entered, arrival = _entered_in_turns(
+        run, monkeypatch, tmp_path, sizes, JITTERS[draw], news
+    )
+    at, t = [], arrival
+    for seq in order:
+        t += 2e-3 + 1e-6 * sizes[seq]
+        at.append(t)
+    print(f"\n  new {sorted(news)}, {draw}: app entered {entered}")
+    assert [seq for seq, _ in entered] == order
+    assert [t for _, t in entered] == pytest.approx(at)
+
+
+def test_a_new_connection_s_wall_read_order_does_not_move_its_turn(
+    run, monkeypatch, tmp_path
+):
+    # All four on new connections, the smaller bodies read first on the wall
+    # this time: still taken in seq order.
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 1e-6))
+    sizes, entered = [3000, 1000, 2000, 1500], []
+
+    async def app(scope, receive, send):
+        entered.append(api_server._tracestate_stamp(scope)[1])
+
+    def receives(seq):
+        async def receive():
+            for _ in range(sizes[seq] // 500):  # a larger body, more reads
+                await asyncio.sleep(0)
+            return {"type": "http.request", "body": b"x" * sizes[seq]}
+
+        return receive
+
+    _burst(run, monkeypatch, 4, app, receives=receives, news={0, 1, 2, 3})
+    assert entered == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("value", [None, "", "body"])
+def test_body_order_is_the_default_order(run, monkeypatch, tmp_path, value):
+    # Unset, empty or ``body``: smallest body first, as with no switch at all.
+    if value is None:
+        monkeypatch.delenv(INTAKE_ORDER_ENV, raising=False)
+    else:
+        monkeypatch.setenv(INTAKE_ORDER_ENV, value)
+    sizes = [3000, 1000, 2000, 1000]
+    entered, arrival = _entered_in_turns(run, monkeypatch, tmp_path, sizes)
+    at, t = [], arrival
+    for seq in [1, 3, 2, 0]:
+        t += 2e-3 + 1e-6 * sizes[seq]
+        at.append(t)
+    assert [seq for seq, _ in entered] == [1, 3, 2, 0]
+    assert [t for _, t in entered] == pytest.approx(at)
+
+
+@pytest.mark.parametrize("value", ["fifo", "Send", "size"])
+def test_an_unknown_intake_order_is_refused(monkeypatch, value):
+    monkeypatch.setenv(INTAKE_ORDER_ENV, value)
+    with pytest.raises(ValueError, match=INTAKE_ORDER_ENV):
+        intake_order()
+    with pytest.raises(ValueError, match="body, send"):
+        HttpChannel(None, lambda scope: None)
 
 
 def test_a_request_released_inside_an_intake_takes_its_place_among_those_waiting(
@@ -1482,6 +1622,32 @@ def test_a_body_outside_the_intake_hull_is_charged_nothing_and_named(
         "http:intake of a 3000-byte body, outside the 500 to 2000 bytes its "
         + "http_intake was fitted on"
     ]
+
+
+def test_an_intake_with_a_knot_charges_the_bytes_above_it_at_its_own_rate(
+    run, monkeypatch, tmp_path
+):
+    from atom.compass import run as compass_run
+
+    intake = {
+        "fixed_s": 2e-3,
+        "per_byte_s": 1e-6,
+        "idle_s": 2e-3,
+        "bytes": [500, 4000],
+        "knot_bytes": 2000,
+        "per_byte_hi_s": 2.5e-7,
+    }
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps({"bound_s": 600.0, "host": {"http_intake": intake}}))
+    monkeypatch.setenv(compass_run.ENV, str(path))
+    entered = []
+
+    async def app(scope, receive, send):
+        entered.append(asyncio.get_running_loop().time())
+
+    arrival = _burst(run, monkeypatch, 2, app, {0: 1000, 1: 3000})
+    first = arrival + 2e-3 + 1000 * 1e-6
+    assert entered == pytest.approx([first, first + 2e-3 + 2000 * 1e-6 + 1000 * 2.5e-7])
 
 
 def test_a_request_that_finds_no_intake_on_the_loop_is_charged_the_idle_one(

@@ -5,10 +5,12 @@ Runs in each aiperf worker. The traffic LP in ``timing_manager`` stamps every
 request it sends with an ``(arrival, seq)`` on the HTTP channel and publishes it
 on the adapter's stamp socket, keyed by credit; the stamp and the credit reach
 the worker in either order. The request carries its stamp in ``tracestate``,
-with its intake jitter when the traffic LP drew one (a seeded run).
+with its intake jitter when the traffic LP drew one (a seeded run), and its
+new-connection mark when the traffic LP's connection pool gave it one.
 Each SSE event ATOM streams back carries its own stamp in a comment line; the
 transport reports each one to the traffic LP as it arrives, ``[DONE]`` marked
-final, and rewrites the record's times from the stamps, so aiperf's TTFT, ITL
+final and with the channel a stamp names when it names one (a stream bypass),
+and rewrites the record's times from the stamps, so aiperf's TTFT, ITL
 and latency read simulated time measured from the send: the request's arrival,
 or behind an encoding ingress the start its stamp names, its arrival at the
 ingress. When the run file states an ingress (`atom.compass.ingress`), the
@@ -18,8 +20,9 @@ traffic LP prices the ingress's hop on before it stamps the request.
 When the traffic LP closes a request aiperf is cancelling, it publishes a
 stamp for the cancel; the worker that sent the request POSTs it to the
 request's URL, or on the request's path to the URL the stamp names, with the
-request's own seq in its body, reports it written, and reads the frontend's
-answer before it stops.
+request's own seq in its body and, under a decode lead, the channel it was
+stamped on in its ``tracestate`` entry (`atom.compass.carriers`), reports it
+written, and reads the frontend's answer before it stops.
 
 The two sockets live under the path prefix in ``COMPASS_HARNESS_IPC``.
 """
@@ -36,7 +39,12 @@ from aiperf.common.models import ErrorDetails
 from aiperf.transports.aiohttp_transport import AioHttpTransport
 
 from atom.compass import ingress
-from atom.compass.carriers import cancel_body, sse_stamp, tracestate_with
+from atom.compass.carriers import (
+    cancel_body,
+    sse_channel,
+    sse_stamp,
+    tracestate_with,
+)
 from compass_harness import ADDRESS_ENV
 from compass_harness.timesource import sim_ns as _ns
 
@@ -57,7 +65,8 @@ class CompassTransport(AioHttpTransport):
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self._stamps: dict[tuple, asyncio.Future] = {}
-        # key -> (arrival, seq, its intake jitter or None, its record's start)
+        # key -> (arrival, seq, its intake jitter or None, its record's start,
+        # whether it goes on a new connection)
         self._sending: dict[tuple, tuple] = {}
         self._sent: dict[tuple, tuple[str, int]] = {}  # key -> (url, seq)
         self._cancels: list[asyncio.Task] = []
@@ -102,23 +111,28 @@ class CompassTransport(AioHttpTransport):
                         asyncio.create_task(self._cancel(key, arrival, seq, *more[1:]))
                     )
             # A request that timed out waiting cancelled its future. A seeded
-            # one's stamp goes on "jitter", <bytes>, and one behind an ingress
-            # "start", <its arrival there>.
+            # one's stamp goes on "jitter", <bytes>, one behind an ingress
+            # "start", <its arrival there>, and one the traffic LP's connection
+            # pool sends on a new connection "new", True.
             elif not (fut := self._stamp(key)).done():
                 named = dict(zip(more[::2], more[1::2]))
                 start = named.get("start", arrival)
-                fut.set_result((arrival, seq, named.get("jitter"), start))
+                new = bool(named.get("new"))
+                fut.set_result((arrival, seq, named.get("jitter"), start, new))
 
-    async def _cancel(self, key: tuple, arrival: float, seq: int, to=None) -> None:
+    async def _cancel(
+        self, key: tuple, arrival: float, seq: int, to=None, channel=None
+    ) -> None:
         """Write `key`'s stamped cancel, to its request's URL or on that URL's
-        path to `to`, report it, and read the answer."""
+        path to `to`, its stamp naming `channel` when given, report it, and
+        read the answer."""
         url, cancelled = self._sent[key]
         u, body = urlsplit(url), cancel_body(cancelled)
         at = urlsplit(to or url)
         reader, writer = await asyncio.open_connection(at.hostname, at.port or 80)
         writer.write(
             f"POST {u.path} HTTP/1.1\r\nHost: {at.netloc}\r\n"
-            f"tracestate: {tracestate_with(None, arrival, seq)}\r\n"
+            f"tracestate: {tracestate_with(None, arrival, seq, channel=channel)}\r\n"
             f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
             "Connection: close\r\n\r\n".encode() + body
         )
@@ -135,10 +149,10 @@ class CompassTransport(AioHttpTransport):
 
     def build_headers(self, request_info) -> dict[str, str]:
         headers = super().build_headers(request_info)
-        arrival, seq, jitter, _ = self._sending[self._key(request_info)]
+        arrival, seq, jitter, _, new = self._sending[self._key(request_info)]
         old = [k for k in headers if k.lower() == "tracestate"]
         headers["tracestate"] = tracestate_with(
-            ",".join(headers.pop(k) for k in old) or None, arrival, seq, jitter
+            ",".join(headers.pop(k) for k in old) or None, arrival, seq, jitter, new
         )
         return headers
 
@@ -155,7 +169,7 @@ class CompassTransport(AioHttpTransport):
             body = payload if isinstance(payload, bytes) else orjson.dumps(payload)
             await self._push.send_pyobj((key, len(body)))
         try:
-            _, seq, _, sent = self._sending[key] = await asyncio.wait_for(
+            _, seq, _, sent, _ = self._sending[key] = await asyncio.wait_for(
                 self._stamp(key), self.model_endpoint.endpoint.timeout
             )
         except TimeoutError:
@@ -169,14 +183,15 @@ class CompassTransport(AioHttpTransport):
         async def on_event(_wall_ttft_ns, message) -> bool:
             # aiperf calls this for each SSE event until it returns True.
             nonlocal done, first_token
-            stamp = next(
+            comment = next(
                 (
-                    sse_stamp(f": {p.value}")
+                    f": {p.value}"
                     for p in message.packets
                     if p.name == "comment" and p.value.startswith("compass ")
                 ),
                 None,
             )
+            stamp = None if comment is None else sse_stamp(comment)
             if stamp is None:
                 raise ValueError(
                     f"request {request_info.x_request_id} (credit {key}): SSE event "
@@ -186,7 +201,9 @@ class CompassTransport(AioHttpTransport):
             done = any(
                 p.name == "data" and p.value == "[DONE]" for p in message.packets
             )
-            await self._push.send_pyobj((key, seq, arrival, done))
+            ch = sse_channel(comment)
+            report = (key, seq, arrival, done) + (() if ch is None else (ch,))
+            await self._push.send_pyobj(report)
             message.perf_ns = _ns(arrival)
             stamped.append(message)
             if first_token is not None and await first_token(
