@@ -6,6 +6,8 @@
 //! and b's stream event is still read and sent on to traffic. Each cancel drops
 //! the loads its request holds in its own turn: c's prefill answers its cancel
 //! 499 with no stamp, and b's stream stays open, until every message is handled.
+//! c's cancel is a decode lead's: it comes on `traffic->router:cancel`, its
+//! stamp naming that channel after its seq, and is held there.
 
 use std::{
     convert::Infallible,
@@ -105,7 +107,8 @@ async fn a_cancel_goes_to_prefill_before_the_relay_and_to_decode_after() {
         let placed = read_frame(&mut sock).await;
         ready.await.unwrap();
         let rest = json!({"kind": "GRANT", "G": 3.0, "released": {
-            "traffic->router:http": [[3, 1.0], [4, 1.25], [5, 1.75]],
+            "traffic->router:http": [[3, 1.0], [4, 1.75]],
+            "traffic->router:cancel": [[0, 1.25]],
             "frontend-P->router:relay": [[0, 1.5], [1, 1.625]],
             "frontend-D->router:stream": [[0, 2.5]],
         }});
@@ -205,13 +208,17 @@ async fn a_cancel_goes_to_prefill_before_the_relay_and_to_decode_after() {
     for client in clients {
         client.abort();
     }
-    let cancels: Vec<_> = [("a:1.0;s:3", 0), ("a:1.25;s:4", 2), ("a:1.75;s:5", 1)]
-        .into_iter()
-        .map(|(stamp, seq)| {
-            let body = format!(r#"{{"compass_cancel": {seq}}}"#);
-            tokio::spawn(app.clone().oneshot(request(stamp, body)))
-        })
-        .collect();
+    let cancels: Vec<_> = [
+        ("a:1.0;s:3", 0),
+        ("a:1.25;s:0;c:traffic->router:cancel", 2),
+        ("a:1.75;s:4", 1),
+    ]
+    .into_iter()
+    .map(|(stamp, seq)| {
+        let body = format!(r#"{{"compass_cancel": {seq}}}"#);
+        tokio::spawn(app.clone().oneshot(request(stamp, body)))
+    })
+    .collect();
     gate.add_permits(2);
     go.send(()).unwrap();
     let (placed, handled) = tokio::time::timeout(Duration::from_secs(10), served)
