@@ -41,6 +41,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 EXCLUDE = REPO / "scripts" / "compass" / "cpu_gate_exclude.txt"
 TRIGGERS = REPO / "scripts" / "compass" / "gpu_gate_triggers.txt"
+ALONE = REPO / "scripts" / "compass" / "cpu_gate_alone.txt"
 
 GEN_BEGIN, GEN_END = "# BEGIN GENERATED", "# END GENERATED"
 MAN_BEGIN, MAN_END = "# BEGIN MANUAL", "# END MANUAL"
@@ -142,6 +143,13 @@ def test_no_path_appears_in_both_sections():
     assert not gen & man, f"listed twice: {sorted(gen & man)}"
 
 
+def test_no_path_is_both_excluded_and_run_alone():
+    # gate_cpu.sh runs a file cpu_gate_alone.txt lists whatever this list says,
+    # so one named in both would run although excluded.
+    both = set(_entries()) & set(_paths(_lines(ALONE)))
+    assert not both, f"excluded and run alone: {sorted(both)}"
+
+
 def test_the_manual_section_holds_the_entries_it_is_pinned_to_hold():
     """A count, because this section is allowed to be empty.
 
@@ -159,8 +167,8 @@ def test_the_manual_section_holds_the_entries_it_is_pinned_to_hold():
     for itself.
     """
     entries = _manual_entries()
-    assert len(entries) == 41, (
-        f"the manual section holds {entries}, not the 41 entries pinned here. "
+    assert len(entries) == 50, (
+        f"the manual section holds {entries}, not the 50 entries pinned here. "
         "Add or remove one deliberately and update this count -- it is what "
         "stands between an empty section and a parametrisation of nothing."
     )

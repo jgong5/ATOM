@@ -25,7 +25,9 @@ member, the frontend's included, connects to.
   Atomesh entrypoints, and makes a sync utility command on the frontend's
   clock owner refuse. Each image a chat request's media preparation loads
   charges that tokenizer-station job the run file's ``image_preprocess_s``;
-  an image named by a remote URL is refused. After each metrics refresh
+  an image named by a remote URL is refused. A prefill or decode frontend
+  writes or reads the prompt token ids it hands off with msgspec, the same
+  bytes and the same ids (`handoff`). After each metrics refresh
   the frontend samples its Prometheus series (`metrics.sample_frontend`).
   On a worker node of a multi-node DP group it only selects the simulated
   runner.
@@ -84,8 +86,8 @@ priced by `StepLinearBackend`; its ``platform``, the platform fields of its key,
 and its ``engine_config``, `step_grid.keyed` as it was fitted, refuse a run under
 any other, a run whose ladder is a prefix of the law's read at the law's, and a
 law missing either refuses; a runner that records prefill token-graph buckets
-refuses a law whose engine config, or else prefill vector, states none or others
-(`refuse_other_buckets`); a list of them is one per engine config, a process taking its own), ``step_grid`` (an artifact store's root and a
+refuses a law whose prefill vector, or else engine config, states none or others, and keeps
+one with no prefill vector, which prices no prefill step (`refuse_other_buckets`); a list of them is one per engine config, a process taking its own), ``step_grid`` (an artifact store's root and a
 bundle's key, priced by `StepGridBackend`; see `step_grid`), ``op_graph``
 (``true``: `OpGraphBackend` prices each step from the `op_graph` ``store``
 holds at its shape and output, traced under this process's torch, each file it
@@ -118,7 +120,43 @@ essential work is left, and the last one's end finishes the run),
 ``local_grants`` (optional, ``true``, the default, or ``false``: with ``true``
 the authority gives each grant a ceiling, below which the LP answers its own
 clock calls and reports them with its next one, a DP member at its settle,
-`ClockAuthority`; the step table is the same),
+`ClockAuthority`; the sends are the same, and so is the step table but for an
+own step walking an arrival on an offering channel: one ``TAR`` row where a
+run with ``false`` records ``ARRIVAL`` and ``TAR``),
+``wide_local_grants`` (optional, ``false``, the default, or ``true``, which
+needs local grants: a ceiling's cycle term counts only the LPs that can react
+to the LP's sends before their own next grant, a TAR's grant sends the
+messages below its ceiling ahead, and LBTS and that cycle follow the channel
+reactions the table declares, LP ``router``'s in a prefill-decode run,
+`ClockAuthority`'s ``wide_ceilings``),
+``stream_bypass`` (optional, ``false``, the default, or ``true``, which needs
+LP ``router``: a decode stream's events but its last go straight to traffic,
+and its last through the router, `prefill_decode_table`; each event arrives
+at the path's lookahead, within a rounding of the router's two hops, and the
+channel table, and so the step table, differ, so the key is part of the
+configuration),
+``decode_lead`` (optional, ``false``, the default, or ``true``, which needs
+wide local grants and LP ``router``: traffic's cancels and a prefill engine's
+finishing outputs take channels of their own, and traffic, the router, the
+frontends and the prefill engines declare delays and promises, from a prefill
+engine's least output step, `least_output_step`, and a decode frontend's least
+intake, `least_intake`, which LBTS and the local-grant cycle follow; a decode
+frontend takes a relayed cancel after its least intake, which ATOM does not,
+`prefill_decode_table`; the channel table differs, so the key is part of the
+configuration),
+``ids_by_ref`` (optional, ``false``, the default, or ``true`` in a
+prefill-decode run: its prefill frontends hand a prompt's ids to its decode
+frontends by reference, through `ids_dir`, which the run's authority makes
+and removes, and every count of a body's bytes counts them as if inline,
+`handoff`),
+``select_serve`` (optional, ``false``, the default, or ``true``: the authority's
+``tcp`` serve side reads every LP's connection on one selector thread, in place
+of a reader thread a connection, `clock_transport.serve`'s ``select``; it
+serves the same frames, each connection's in their order, so the schedule and
+the sends are the same),
+``rare_full_gc`` (optional, ``false``, the default, or ``true``: every
+process of the run, aiperf's in ``compass_harness`` included, raises CPython's
+generation-2 threshold to `RARE_FULL_GC_GEN2`, `rare_full_gc`),
 ``image_preprocess_s`` (optional: seconds the frontend takes to prepare one
 image of a chat request; without it a request with an image is refused),
 ``host`` (optional: ``laws``, per forward kind and host segment, coefficients
@@ -137,7 +175,8 @@ that admits a request, and absent from an entry whose ``E`` laws hold them;
 states, which the run takes as its own, since it records no graphs; a key stating
 other prefill token-graph buckets than its runner's refuses (`refuse_other_buckets`);
 ``tokenizer``, the served tokenizer's ``backend`` (``fast`` or ``slow``), the
-``fingerprint`` of the ``tokenizer.json`` it was fitted on, and, each
+``fingerprint`` of the ``tokenizer.json`` it was fitted on (null for a slow
+tokenizer, which loads none, as Kimi-K3.1's tiktoken one: `_fingerprint`), and, each
 optional, ``encode``, one-item calls, ``encode_batch``, a backend
 ``encode_batch`` of several items, ``decode``, and ``segment``, the segment
 tokenizer call's own work over the ids its ``encode_batch`` calls return, each ``fixed_s`` and a
@@ -147,7 +186,9 @@ the characters its stored-prefix search compared, and a ``decode`` in their plac
 token counts outside which a decode is refused and charged 0 s; ``http_intake``,
 ``fixed_s`` and ``per_byte_s``, with ``idle_s`` optional and ``bytes``, the
 ``[lo, hi]`` body bytes it was fitted over, outside which an intake is refused
-and charged 0 s; a prefill-decode run's prefill entry's ``relay``,
+and charged 0 s, but for a body above ``hi`` and at most ``hi`` times the
+factor `INTAKE_EXTRAP_ENV` states, which is priced by the term and handed in
+as extrapolated (`http_intake_extrap`); a prefill-decode run's prefill entry's ``relay``,
 ``fixed_s`` and ``per_byte_s``, with ``bytes`` optional, the time a response
 takes from prefill's server to decode's app call through the router, whose
 part past ``router_s`` decode's API server loop serves each relayed response,
@@ -229,8 +270,8 @@ its ``kv_transfer_config`` as ``compass_instance``; above one, its LPs carry
 the index (``engine-P1``), and the router is the ``router`` LP, which chooses
 among them. An optional ``worker_order`` gives, by side (``P`` or ``D``), the
 (instance, DP rank) pairs in the order that LP's policies list the side's
-workers, each once (`worker_order`); a side it does not name is sorted by URL
-and rank. `frontend(config)` refuses such a
+workers, each once (`worker_order`); a side it does not name lists them by
+instance, then rank. `frontend(config)` refuses such a
 deployment unless the authority is standalone: a prefill-decode run spans two
 API servers that must share one.
 
@@ -375,6 +416,23 @@ INSTANCE_KEY = "compass_instance"
 WORKER_ORDER = "worker_order"
 #: The run-file key that gives grants their ceilings.
 LOCAL_GRANTS = "local_grants"
+#: The run-file key that widens those ceilings.
+WIDE_LOCAL_GRANTS = "wide_local_grants"
+#: The run-file key that takes a decode stream's events but its last past LP
+#: ``router``.
+STREAM_BYPASS = "stream_bypass"
+#: The run-file key of the decode lead's declarations and promises.
+DECODE_LEAD = "decode_lead"
+#: The run-file key that hands a prompt's ids from prefill to decode by reference.
+IDS_BY_REF = "ids_by_ref"
+#: The run-file key that makes CPython's full collections rare in every
+#: process of the run, and the generation-2 threshold it sets: CPython counts
+#: one per generation-1 collection, and a full one waits for this many.
+RARE_FULL_GC, RARE_FULL_GC_GEN2 = "rare_full_gc", 1_000_000
+#: The tmpfs root of a run's `ids_dir`.
+IDS_ROOT = "/dev/shm"
+#: The run-file key that serves the authority's connections on one thread.
+SELECT_SERVE = "select_serve"
 ATOM_RUNNER = "atom.model_engine.model_runner.ModelRunner"
 RAPIDSERVE_RUNNER = "atom.model_engine.model_runner.RapidServeModelRunner"
 #: The run-file key that says the deployment runs RapidServe.
@@ -391,6 +449,24 @@ PER_RUN = (
     "store",
     WORKER_ORDER,
     LOCAL_GRANTS,
+    WIDE_LOCAL_GRANTS,
+    IDS_BY_REF,
+    SELECT_SERVE,
+    RARE_FULL_GC,
+)
+#: The variables a simulated run's code reads a switch from, which no artifact
+#: records, so a bundle carries none.
+RUN_SWITCHES = (
+    "COMPASS_HOST_QUEUE",
+    "COMPASS_PREFILL_PHASE_MAX",
+    "COMPASS_PREFILL_WAITS_PREVIOUS",
+    "COMPASS_INTAKE_HULL_EXTRAP",
+    "COMPASS_DP_DUMMY_NO_DRAFT",
+    "COMPASS_REPLAY_STALLS",
+    "COMPASS_TOKENIZER_GIL",
+    "COMPASS_TOKENIZER_BATCH_LONGEST",
+    "COMPASS_HTTP_INTAKE_ORDER",
+    "COMPASS_IDLE_DP_GROUP_S",
 )
 LP_FILE, STEP_TABLE_FILE, SUMMARY_FILE = (
     "lp-{}.json",  # by LP name, or <lp>.<member> for a member
@@ -412,7 +488,7 @@ HAND_IN_WAIT_S = 300.0
 PLANNED_BLOCK_WAIT_S = 300.0
 #: The format of the run summary; raise it when a field is added, changes
 #: meaning or goes.
-SUMMARY_SCHEMA_VERSION = 15
+SUMMARY_SCHEMA_VERSION = 16
 #: The reading kind of ATOM's source as `atom_digest` reads it.
 ATOM_PY = "atom_py"
 #: The terms of a ``host`` entry the frontend charges, each 0 s where it is absent.
@@ -420,6 +496,11 @@ HOST_TERMS = ("http_intake", "tokenizer")
 #: A prefill-decode run's prefill host entry's term pricing the relay of its
 #: response through the router to decode (`relay`).
 RELAY_TERM = "relay"
+#: The keys that make an ``http_intake`` or ``relay`` term's bytes part
+#: piecewise-linear with one knot (`per_bytes`): ``per_byte_s`` a byte up to
+#: ``knot_bytes``, ``per_byte_hi_s`` a byte above it. Both or neither; with
+#: neither the bytes part is ``per_byte_s`` a byte, as before.
+KNOT_KEYS = ("knot_bytes", "per_byte_hi_s")
 #: A streaming server's host entry's term pricing its API loop's work per SSE
 #: event it sends (`http_stream`).
 STREAM_TERM = "http_stream"
@@ -449,6 +530,13 @@ COMPASS_ONLY = {
     },
     "utils/zmq_shim.py": {"_Socket", "_ChannelSocket", "_Context"},
 }
+#: A simulated server's tokenizer environment. The segment tokenizer encodes a
+#: long prompt's uncached segments in one ``encode_batch`` call, and while its
+#: station job is open the frontend's clock stands still, so every other LP
+#: waits on its wall time; the C1228 recipe's environment turns the backend's
+#: parallelism off, which jgong5/ATOM#3992 measured. In parallel the ids are
+#: the same.
+_PARALLEL_TOKENIZER = {"TOKENIZERS_PARALLELISM": "true"}
 #: The module `pip install -e .` writes (setuptools_scm) and git ignores: no
 #: commit holds it, so the host-law key leaves it out.
 INSTALL_WRITTEN = Path("_version.py")
@@ -541,9 +629,10 @@ def pick_fitted(run: dict, name: str, config) -> None:
 def refuse_unfitted_law(run: dict, config) -> None:
     """Refuse the run file's step linear law where `config` is not what it was
     fitted under: its engine config, at its ladder where this run's is a prefix
-    of it (`at_ladder`), which states its tensor-parallel width,
-    context-parallel width 1, a data-parallel group on one node, and its
-    platform, which the run file's machine spec must state."""
+    of it (`at_ladder`), which states its tensor-parallel and decode
+    context-parallel widths (`keyed`), prefill context-parallel width 1, a
+    data-parallel group on one node, and its platform, which the run file's
+    machine spec must state."""
     from atom.compass.artifacts import Kind, keyed_platform, machine_platform
     from atom.compass.backends.step_grid_plan import at_ladder
     from atom.compass.run.step_grid import differ, keyed
@@ -560,7 +649,7 @@ def refuse_unfitted_law(run: dict, config) -> None:
             "the step linear law was fitted under another engine config: "
             + "; ".join(named)
         )
-    refuse_context_parallel(STEP_LINEAR, config)
+    refuse_context_parallel(STEP_LINEAR, config, PREFILL_CONTEXT_PARALLEL)
     # A node running fewer ranks than the group holds is one of several, and
     # ATOM hands MoRI its ranks times the TP width as the GPUs per node
     # (`moe.py::FusedMoEParallelConfig.make`).
@@ -587,14 +676,31 @@ def refuse_unfitted_law(run: dict, config) -> None:
         )
 
 
+def _holds_laws(host: dict) -> bool:
+    """Whether the host laws `host` hold laws that price a step: at their top,
+    or, above one pipeline stage, in a stage's part under ``stages``
+    (`fit.host`), all under the one key at their top."""
+    return any(part.get("laws") for part in [host, *(host.get("stages") or ())])
+
+
 def refuse_other_buckets(config, buckets: tuple[int, ...], run=None) -> None:
     """Refuse the run file's step linear law on a runner that records the
     prefill token-graph buckets `buckets`, ascending, where the law states none
-    or others: in its engine config, which `refuse_unfitted_law` held to
-    `config`'s, or else in its prefill vector, those its records' runner
-    recorded. An engine config states them only off ATOM's default, which can
-    move between a fit and a run, so one stating none says nothing of them. Host
-    laws refuse where their key's graph sets state others; `run` replaces `spec()`."""
+    or others: in its prefill vector, those its records' runner recorded, or
+    else in its engine config, which `refuse_unfitted_law` held to `config`'s.
+    An engine config states them only off ATOM's default, which can move
+    between a fit and a run, so one stating none says nothing of them; one
+    stating them states ATOM's list, which a runner records only up to
+    `warmup_max_tokens`, a bound no engine config keys, so a prefill vector's
+    are held to `buckets` either way. A law with no prefill vector is kept:
+    the buckets pad prefill steps alone, and it prices none (`StepLinearBackend`
+    refuses each where it meets one), so no bucket set misprices a step of
+    it. A prefill-decode deployment's decode side fits one: its records run no
+    prefill step a client run times, yet its runner records ATOM's buckets up
+    to its batch budget (#3720 cell B, 1P1D: [256, 512, 1024] on D). Above one
+    pipeline stage, each stage's part under ``stages`` (`fit.steps`) is held
+    so, the first that fails named. Host laws refuse where their key's graph
+    sets state others; `run` replaces `spec()`."""
     if not buckets or (run := spec() if run is None else run) is None:
         return
     from atom.compass.backends import launch_features
@@ -602,7 +708,7 @@ def refuse_other_buckets(config, buckets: tuple[int, ...], run=None) -> None:
 
     pick_fitted(run, "host", config)
     host = run.get("host") or {}
-    graphs = host.get("laws") and launch_features.stated(host.get("key"))[1]
+    graphs = _holds_laws(host) and launch_features.stated(host.get("key"))[1]
     if graphs and (theirs := graphs["token"]["prefill"]) != list(buckets):
         raise ValueError(
             f"the host laws' key states the prefill token-graph buckets {theirs}, "
@@ -612,22 +718,35 @@ def refuse_other_buckets(config, buckets: tuple[int, ...], run=None) -> None:
         return
     pick_fitted(run, STEP_LINEAR, config)
     law = run[STEP_LINEAR]
-    stated = sorted((law.get("prefill") or {}).get("buckets") or ())
-    if BUCKETS not in law["engine_config"]["env"] and stated != list(buckets):
-        raise ValueError(
-            f"the step linear law states no {BUCKETS} in its engine config and "
-            f"{stated or 'none'} as its prefill vector's buckets, and this run's "
-            f"runner records the prefill token-graph buckets {list(buckets)}"
-        )
+    env = law["engine_config"]["env"]
+    stages = law.get("stages")
+    for k, part in enumerate(stages) if stages else [(None, law)]:
+        if not part.get("prefill"):
+            continue
+        stated = sorted(part["prefill"].get("buckets") or ())
+        if (stated or BUCKETS not in env) and stated != list(buckets):
+            said = f"{BUCKETS}={env[BUCKETS]}" if BUCKETS in env else f"no {BUCKETS}"
+            whose = "its" if k is None else f"pipeline stage {k}'s"
+            raise ValueError(
+                f"the step linear law states {said} in its engine config and "
+                f"{stated or 'none'} as {whose} prefill vector's buckets, and this "
+                f"run's runner records the prefill token-graph buckets {list(buckets)}"
+            )
 
 
-def refuse_context_parallel(name: str, config) -> None:
-    """Refuse a context-parallel `config` for the run file's `name`, a law or a
-    bundle: neither's engine config states a context-parallel width."""
+#: The context-parallel widths, each a config field.
+CONTEXT_PARALLEL = ("prefill_context_parallel_size", "decode_context_parallel_size")
+#: Those a step linear law's engine config cannot state: the decode width it
+#: keys (`step_grid.keyed`), so `refuse_unfitted_law` holds it to this run's.
+PREFILL_CONTEXT_PARALLEL = CONTEXT_PARALLEL[:1]
+
+
+def refuse_context_parallel(name: str, config, widths=CONTEXT_PARALLEL) -> None:
+    """Refuse a `config` above width 1 in any of the context-parallel `widths`
+    for the run file's `name`, a law or a bundle, whose engine config states
+    none of them: a bundle states neither, a law no prefill width."""
     cp = {
-        width: getattr(config, width)
-        for width in ("prefill_context_parallel_size", "decode_context_parallel_size")
-        if getattr(config, width) != 1
+        width: getattr(config, width) for width in widths if getattr(config, width) != 1
     }
     if cp:
         raise ValueError(
@@ -639,14 +758,15 @@ def refuse_context_parallel(name: str, config) -> None:
 
 def refuse_unfitted_host(host: dict, config, platform: dict) -> None:
     """Refuse the run file's host laws `host` when fitted under another host
-    key than this run's, on `platform` (`machine_platform`), the host CPU and
-    graph sets their key states taken as this run's, which records none, and
-    its engine config read at their ladder where this run's is a prefix of it."""
+    key than this run's, on `platform` (`machine_platform`), the host CPU,
+    graph sets and digest of what was fitted (``fit_src``) their key states
+    taken as this run's, which records none, and its engine config read at
+    their ladder where this run's is a prefix of it."""
     from atom.compass.artifacts import Kind, keyed_platform
     from atom.compass.backends.launch_features import GRAPHS, stated
     from atom.compass.backends.step_grid_plan import at_ladder
 
-    ours = host.get("laws") and {
+    ours = _holds_laws(host) and {
         **host_key(config),
         **keyed_platform(Kind.HOST_LAWS, platform),
     }
@@ -655,6 +775,9 @@ def refuse_unfitted_host(host: dict, config, platform: dict) -> None:
     if ours and "host_cpu" in theirs:
         # The host they timed is the host the run predicts, from any CPU.
         ours["host_cpu"] = theirs["host_cpu"]
+    if ours and "fit_src" in theirs:
+        # The digest of the laws themselves, which says nothing of the run.
+        ours["fit_src"] = theirs["fit_src"]
     if ours:
         ours["engine"] = at_ladder(ours["engine"], theirs.get("engine"))
     if ours and launch[1] is not None:
@@ -691,6 +814,33 @@ LOCAL = ".local"
 _frontend_host: dict | None = None
 
 
+def rare_full_gc(run: dict | None) -> None:
+    """Where `run` states ``rare_full_gc``, raise this process's generation-2
+    threshold to `RARE_FULL_GC_GEN2`; generations 0 and 1 collect as before.
+
+    A full collection walks every object the run allocated since the startup
+    freeze (`gc_utils.freeze_gc_heap`) and still holds, while its LP's clock
+    stands still. With the option, a cycle that has reached generation 2 stays
+    until the process exits, and with it one event can go: a streamed response
+    cancelled while its task waits in ``BaseHTTPMiddleware``'s send leaves its
+    generator at ``yield``, only that generator's finalizer aborts its request
+    (jgong5/ATOM#4243), and its engine then decodes it to its end.
+
+    A process the run spawns inherits `ENV` and takes the option as it imports
+    this module; the API server and the standalone authority, which set `ENV`
+    from their command line after that import, take it in `frontend` and
+    `authority`. aiperf's processes take it in ``compass_harness``. ATOM's
+    `tune_gc`, which runs later in a serving process, overrides it there when
+    ``ATOM_GC_THRESHOLD`` is set."""
+    if run is not None and run.get(RARE_FULL_GC) is True:
+        t0, t1, _ = gc.get_threshold()
+        gc.set_threshold(t0, t1, RARE_FULL_GC_GEN2)
+
+
+if os.environ.get(ENV):
+    rare_full_gc(json.loads(Path(os.environ[ENV]).read_text()))
+
+
 def spec() -> dict | None:
     """The run file's mapping, or None on a real run."""
     path = os.environ.get(ENV)
@@ -714,6 +864,15 @@ def spec() -> dict | None:
             f"{path}: client_runs is {count!r}; a server serves a positive number "
             "of client runs, or null for no limit"
         )
+    by_ref = run.get(IDS_BY_REF, False)
+    if type(by_ref) is not bool or (by_ref and "router_s" not in run):
+        raise ValueError(
+            f"{path}: {IDS_BY_REF} is {by_ref!r}; it is true only in a "
+            "prefill-decode run, whose prefill frontends hand ids to its decode "
+            "frontends, or false"
+        )
+    if type(rare := run.get(RARE_FULL_GC, False)) is not bool:
+        raise ValueError(f"{path}: {RARE_FULL_GC} is {rare!r}; it is true or false")
     for host in entries(run, "host"):
         _check_host(path, host)
     stated_ingress(run)
@@ -724,9 +883,20 @@ def spec() -> dict | None:
 def _check_host(path, host: dict) -> None:
     """Refuse a ``host`` entry the runner would read as zero host time, or
     whose ``tokenizer`` or ``http_intake`` term the frontend would misread."""
+    from atom.compass.backends.cost import IDLE_GROUP_PERIOD
+    from atom.compass.backends.launch_features import LONG_TOKENS, PATHS
+    from atom.compass.backends.step_labels import (
+        DECODE_QUEUED,
+        FIRST_LAUNCH_KEY,
+        STALLS,
+        WAITS,
+    )
     from atom.compass.runner.overrides import ADMISSION_IN_E, HOST_LAW_KINDS, SEGMENTS
 
     laws, columns = host.get("laws", {}), host.get("columns", {})
+    paths, stalls = host.get(PATHS, {}), host.get(STALLS, {})
+    waits = host.get(WAITS, [])
+    queued = host.get(DECODE_QUEUED, {})
     if (
         set(host)
         - {
@@ -736,25 +906,70 @@ def _check_host(path, host: dict) -> None:
             "admit",
             "hops",
             "columns",
+            PATHS,
+            STALLS,
+            WAITS,
+            LONG_TOKENS,
+            DECODE_QUEUED,
             *HOST_TERMS,
             INGRESS,
             RELAY_TERM,
             STREAM_TERM,
+            IDLE_GROUP_PERIOD,
+            DP_WAKE,
         }
         or set(host.get("skip", ())) - set(SEGMENTS)
-        or {*laws, *columns} - set(HOST_LAW_KINDS)
-        or {s for v in (*laws.values(), *columns.values()) for s in v} - set(SEGMENTS)
+        or {*laws, *columns, *paths} - set(HOST_LAW_KINDS)
+        or {s for v in (*laws.values(), *columns.values(), *paths.values()) for s in v}
+        - set(SEGMENTS)
+        or not all(
+            s in laws.get(k, {})
+            and isinstance(p, dict)
+            and all(isinstance(c, (int, float)) and c >= 0 for c in p.values())
+            for k, v in paths.items()
+            for s, p in v.items()
+        )
         or {len(c) for v in laws.values() for c in v.values()} - {3}
         or len(host.get("admit") or ADMISSION_IN_E) != 3
+        or not all(
+            isinstance(v, dict)
+            and set(v) == {"first_s", "key"}
+            and v["key"] == FIRST_LAUNCH_KEY
+            and isinstance(v["first_s"], (int, float))
+            and v["first_s"] >= 0
+            for v in stalls.values()
+        )
+        or not isinstance(waits, list)
+        or set(waits) - set(HOST_LAW_KINDS)
+        or not (
+            isinstance(host.get(LONG_TOKENS, 1), int) and host.get(LONG_TOKENS, 1) > 0
+        )
+        or not isinstance(queued, dict)
+        or not all(
+            isinstance(k, str)
+            and k.isdigit()
+            and isinstance(v, (int, float))
+            and v >= 0
+            for k, v in queued.items()
+        )
     ):
         raise ValueError(
             f"{path}: host is {host!r}; it takes skip, a list of {SEGMENTS}, "
             f"laws, mapping {HOST_LAW_KINDS} to segments to three coefficients, "
             "columns, mapping them to segments to launch features' coefficients, "
+            f"{PATHS}, mapping them to segments their laws state to launch paths' "
+            f"non-negative constants, {STALLS}, mapping launch paths to the "
+            "non-negative first_s a first launch of a shape costs and the key "
+            f"{FIRST_LAUNCH_KEY} it was counted on, {WAITS}, a list of the kinds "
+            "whose launch waits for the device end of the forward before it, "
+            f"{LONG_TOKENS}, the positive context bound of the long_context feature, "
+            f"{DECODE_QUEUED}, mapping capture rungs to the non-negative seconds an "
+            "MTP decode queues ahead of its launch, "
             "admit, three coefficients on a forward's admissions or null, "
             "key, the host key the laws were fitted under, hops, the terms "
-            f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, and {INGRESS}, "
-            "the encoding ingress in front of the deployment (atom.compass.ingress)"
+            f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, {INGRESS}, "
+            "the encoding ingress in front of the deployment (atom.compass.ingress), "
+            f"and {IDLE_GROUP_PERIOD} and {DP_WAKE}"
         )
     if INGRESS in host:
         check_ingress(host[INGRESS], f"{path}: host's {INGRESS}")
@@ -771,12 +986,16 @@ def _check_host(path, host: dict) -> None:
         <= tok.keys()
         <= {"backend", "fingerprint", *TOKENIZER_KINDS}
         and tok["backend"] in ("fast", "slow")
-        and isinstance(tok["fingerprint"], str)
+        and (
+            isinstance(tok["fingerprint"], str)
+            or (tok["fingerprint"] is None and tok["backend"] == "slow")
+        )
         and all(_rate(tok[k], k) for k in TOKENIZER_KINDS if k in tok)
     ):
         raise ValueError(
             f"{path}: host's tokenizer is {tok!r}; it takes backend, fast or slow, "
-            "fingerprint, the tokenizer.json it was fitted on, and, each "
+            "fingerprint, the tokenizer.json it was fitted on (null for a slow "
+            "tokenizer, which loads none), and, each "
             "optional, encode, encode_batch, decode and segment, each fixed_s and a "
             "positive tokens_per_s, a segment optionally a positive chars_per_s "
             "too, a decode fixed_s and tokens, [lo, hi], in their place"
@@ -784,40 +1003,52 @@ def _check_host(path, host: dict) -> None:
     hull = intake.get("bytes", [0, 0]) if isinstance(intake, dict) else None
     if intake is not None and not (
         _seconds(
-            {k: v for k, v in intake.items() if k != "bytes"},
+            {k: v for k, v in intake.items() if k not in ("bytes", "knot_bytes")},
             {"fixed_s", "per_byte_s"},
-            {"idle_s"},
+            {"idle_s", "per_byte_hi_s"},
         )
         and isinstance(hull, list)
         and _seconds(dict(enumerate(hull)), {0, 1})
         and hull[0] <= hull[1]
+        and _knot(intake)
     ):
         raise ValueError(
             f"{path}: host's http_intake is {intake!r}; it takes fixed_s and "
-            "per_byte_s, and idle_s optional, each a non-negative number, and "
-            "bytes optional, the body bytes it was fitted over, [lo, hi]"
+            "per_byte_s, and idle_s optional, each a non-negative number, "
+            "bytes optional, the body bytes it was fitted over, [lo, hi], and "
+            "knot_bytes, a positive number, with per_byte_hi_s, a non-negative "
+            "one, both or neither"
         )
     term = host.get(RELAY_TERM)
     hull = term.get("bytes", [0, 0]) if isinstance(term, dict) else None
     if term is not None and not (
         _seconds(
-            {k: v for k, v in term.items() if k != "bytes"},
+            {k: v for k, v in term.items() if k not in ("bytes", "knot_bytes")},
             {"fixed_s", "per_byte_s"},
+            {"per_byte_hi_s"},
         )
         and isinstance(hull, list)
         and _seconds(dict(enumerate(hull)), {0, 1})
         and hull[0] <= hull[1]
+        and _knot(term)
     ):
         raise ValueError(
             f"{path}: host's relay is {term!r}; it takes fixed_s and per_byte_s, "
-            "each a non-negative number, and bytes optional, the bytes of the "
-            "requests it was fitted over, [lo, hi]"
+            "each a non-negative number, bytes optional, the bytes of the "
+            "requests it was fitted over, [lo, hi], and knot_bytes, a positive "
+            "number, with per_byte_hi_s, a non-negative one, both or neither"
         )
     term = host.get(STREAM_TERM)
     if term is not None and not _seconds(term, {"per_event_s"}):
         raise ValueError(
             f"{path}: host's {STREAM_TERM} is {term!r}; it takes per_event_s, a "
             "non-negative number"
+        )
+    idle = {k: host[k] for k in (IDLE_GROUP_PERIOD, DP_WAKE) if k in host}
+    if not _seconds(idle, set(), set(idle)):
+        raise ValueError(
+            f"{path}: host's {' and '.join(idle)} is {idle!r}; {IDLE_GROUP_PERIOD} "
+            f"and {DP_WAKE} each take a non-negative number of seconds"
         )
 
 
@@ -834,6 +1065,20 @@ def _rate(term, kind: str) -> bool:
     search = {"chars_per_s"} if kind == "segment" else set()
     return _seconds(term, {"fixed_s", "tokens_per_s"}, search) and all(
         v > 0 for k, v in term.items() if k != "fixed_s"
+    )
+
+
+def _knot(term: dict) -> bool:
+    """Whether `term` states ``knot_bytes`` and ``per_byte_hi_s`` both or
+    neither (`KNOT_KEYS`), ``knot_bytes`` a finite positive number."""
+    if not any(k in term for k in KNOT_KEYS):
+        return True
+    knot = term.get("knot_bytes")
+    return (
+        all(k in term for k in KNOT_KEYS)
+        and type(knot) in (int, float)
+        and math.isfinite(knot)
+        and knot > 0
     )
 
 
@@ -857,19 +1102,24 @@ def _dp(run: dict, side: str | None = None) -> int:
 
 
 def worker_order(run: dict) -> dict:
-    """The run file's ``worker_order``, ``{}`` when absent. Refuses a side
-    other than ``P`` and ``D``, and a list that is not each of the side's
-    (instance, DP rank) pairs once."""
-    order = run.get(WORKER_ORDER, {})
-    for side, pairs in order.items():
-        known = side in INSTANCES
-        n, dp = (run.get(INSTANCES[side], 1), _dp(run, side)) if known else (0, 0)
-        if not n or sorted(pairs) != [[k, r] for k in range(n) for r in range(dp)]:
+    """Each side's (instance, DP rank) pairs, ``P`` then ``D``, in the order
+    the router LP lists that side's workers: the run file's ``worker_order``
+    where it names the side, else by instance, then rank, never by the
+    workers' URLs, whose ports deploy.sh draws afresh each run. Refuses a
+    side other than ``P`` and ``D``, and a list that is not each of the
+    side's (instance, DP rank) pairs once."""
+    named = run.get(WORKER_ORDER, {})
+    order = {
+        side: [[k, r] for k in range(run.get(key, 1)) for r in range(_dp(run, side))]
+        for side, key in INSTANCES.items()
+    }
+    for side, pairs in named.items():
+        if not order.get(side) or sorted(pairs) != order[side]:
             raise ValueError(
                 f"{WORKER_ORDER}[{side!r}] is {pairs}: name side P or D, and list "
                 "each of its deployments' (instance, DP rank) pairs once"
             )
-    return order
+    return order | named
 
 
 def _widths(run: dict) -> int | tuple[int, int]:
@@ -939,6 +1189,12 @@ def _lmcache_engine(run: dict) -> str:
 
 
 def _engines_table(run: dict):
+    bypass = run.get(STREAM_BYPASS, False)
+    if not isinstance(bypass, bool):
+        raise TypeError(
+            f"the run file's {STREAM_BYPASS} is {bypass!r}; it is true or false"
+        )
+    lead = _decode_lead(run)
     common = {k: hop(run, k) for k in HOPS[:3]}
     pp, links = _pp(run, "P"), ()
     if pp > 1:
@@ -958,6 +1214,13 @@ def _engines_table(run: dict):
             decode=run.get(INSTANCES["D"], 1),
             prefill_pp=pp,
             pp_links=links,
+            stream_bypass=bypass,
+            decode_lead=lead,
+        )
+    if bypass:
+        raise ValueError(
+            f"the run file's {STREAM_BYPASS} takes a decode stream past LP router, "
+            "and a run of one deployment has none"
         )
     return single_engine_table(
         **common,
@@ -967,6 +1230,77 @@ def _engines_table(run: dict):
         pp_links=links,
         rapidserve=run.get(RAPIDSERVE, False),
     )
+
+
+def _decode_lead(run: dict):
+    """The decode lead the run file's `DECODE_LEAD` asks for
+    (`channels.DecodeLead`), or None: it needs wide local grants and LP
+    ``router``."""
+    from atom.compass.clock.channels import DecodeLead
+
+    lead = run.get(DECODE_LEAD, False)
+    if not isinstance(lead, bool):
+        raise TypeError(
+            f"the run file's {DECODE_LEAD} is {lead!r}; it is true or false"
+        )
+    if not lead:
+        return None
+    if "router_s" not in run or run.get("router_in_s") is None:
+        raise ValueError(
+            f"the run file's {DECODE_LEAD} takes traffic's cancels to LP router, "
+            "and a run with no router_in_s has none"
+        )
+    if not (run.get(LOCAL_GRANTS, True) and run.get(WIDE_LOCAL_GRANTS, False)):
+        raise ValueError(
+            f"the run file's {DECODE_LEAD} declares what LBTS and the cycle of "
+            f"wide local grants follow, and {WIDE_LOCAL_GRANTS} is off"
+        )
+    return DecodeLead(least_output_step(run), least_intake(run))
+
+
+def least_output_step(run: dict) -> float:
+    """The least device seconds the run file's prefill cost backend charges a
+    step that produces output (`CostBackend.least_output_step_s`), alike in
+    every process: a step linear law's, the least over its laws that hold a
+    prefill vector; 0 s under ``step_roofline``, whose roofline only an
+    engine's meta build can price, under any other backend, and on a
+    pipelined prefill side, whose stages promise nothing."""
+    from atom.compass.backends.step_linear import StepLinearBackend, StepLinearLaw
+
+    if run.get("step_roofline") or STEP_LINEAR not in run or _pp(run, "P") > 1:
+        return 0.0
+    laws = (
+        run[STEP_LINEAR] if isinstance(run[STEP_LINEAR], list) else [run[STEP_LINEAR]]
+    )
+    return min(
+        (
+            StepLinearBackend(StepLinearLaw(law)).least_output_step_s()
+            for law in laws
+            if law.get("prefill")
+        ),
+        default=0.0,
+    )
+
+
+def least_intake(run: dict) -> float:
+    """The least seconds a decode frontend's loop charges a relayed request's
+    intake (`http_intake`): the lesser of its ``fixed_s`` and ``idle_s``, the
+    least over the run file's host entries whose engine config states the
+    decode side's DP width, or over every entry where none or all do; 0 s
+    where such an entry states no term, or one whose ``per_byte_s`` is
+    negative."""
+    host = run.get("host")
+    entries = host if isinstance(host, list) else [host] if host else []
+    width = run.get(DP_WIDTHS["D"])
+    decode = [
+        e
+        for e in entries
+        if (e.get("key", {}).get("engine") or {}).get("data_parallel_size") == width
+    ]
+    terms = [e.get("http_intake") for e in decode or entries]
+    if not terms or any(t is None or t["per_byte_s"] < 0.0 for t in terms):
+        return 0.0
+    return min(min(t["fixed_s"], t.get("idle_s", t["fixed_s"])) for t in terms)
 
 
 def hops(run: dict) -> dict:
@@ -1345,10 +1679,10 @@ def _launch_mooncake_store(config, run: dict, side: str | None) -> None:
     widths differ from those the entry was fitted at."""
     from atom.compass.kv import mooncake_store_server as store
     from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
+    from atom.kv_transfer.offload.kv_store.pool import _SLOT_ALIGN, _round_up
     from atom.kv_transfer.offload.mooncake_store.config import (
         parse_mooncake_store_config,
     )
-    from atom.kv_transfer.offload.mooncake_store.pool import _SLOT_ALIGN, _round_up
     from atom.utils import envs
 
     leaves = KVConnectorFactory.leaf_connectors(config) or ()
@@ -1475,8 +1809,33 @@ def _store_client_run_ended(run: dict, rt, lp):
 
 
 def configuration(run: dict) -> dict:
-    """The run file without its per-run keys."""
-    return {k: v for k, v in run.items() if k not in PER_RUN}
+    """The run file without its per-run keys or a path it read an input at: a
+    step grid bundle's ``store``, each carried readings' ``law``, and its
+    `ACCEPTANCE_RECORD`, named instead by the digest of the files it reads."""
+    from atom.compass.run.memory import CARRIED
+
+    out = {k: v for k, v in run.items() if k not in PER_RUN}
+    if grid := out.get(STEP_GRID):
+        out[STEP_GRID] = {k: v for k, v in grid.items() if k != "store"}
+    if CARRIED in out:
+        out[CARRIED] = [
+            {k: v for k, v in c.items() if k != "law"} for c in out[CARRIED]
+        ]
+    if record := out.get(ACCEPTANCE_RECORD):
+        read = hashlib.sha256()
+        ranks = run.get(DP_WIDTHS["D"]) or run["data_parallel_size"]
+        for path in acceptance_files(record, ranks):
+            read.update(path.name.encode() + b"\0" + path.read_bytes())
+        out[ACCEPTANCE_RECORD] = "sha256:" + read.hexdigest()
+    return out
+
+
+def acceptance_files(record, ranks: int) -> list[Path]:
+    """The accepted-draft histograms a run over DP ranks ``0..ranks-1`` reads
+    from the record `record`, in rank order."""
+    from atom.compass.drive.serve import STEPS
+
+    return [Path(record) / STEPS / ACCEPTANCE_FILE.format(r) for r in range(ranks)]
 
 
 def router_binary(path: str, mesh: str | None = None) -> dict:
@@ -1585,11 +1944,17 @@ class _RecordingAuthority(ClockAuthority):
         table = channel_table(run)
         count = run.get("client_runs", 1)
         local = run.get(LOCAL_GRANTS, True)
-        if not isinstance(local, bool):
-            raise TypeError(
-                f"the run file's {LOCAL_GRANTS} is {local!r}; it is true, which "
-                "gives grants their ceilings, or false"
-            )
+        wide = run.get(WIDE_LOCAL_GRANTS, False)
+        select = run.get(SELECT_SERVE, False)
+        for key, value in (
+            (LOCAL_GRANTS, local),
+            (WIDE_LOCAL_GRANTS, wide),
+            (SELECT_SERVE, select),
+        ):
+            if not isinstance(value, bool):
+                raise TypeError(
+                    f"the run file's {key} is {value!r}; it is true or false"
+                )
         super().__init__(
             table,
             timeline=self,
@@ -1598,6 +1963,7 @@ class _RecordingAuthority(ClockAuthority):
             client=TRAFFIC,
             client_runs=math.inf if count is None else count,
             ceilings=local,
+            wide_ceilings=wide,
         )
 
     def record(self, lp, time_from, time_to, kind, recovered, released=(), *_):
@@ -1622,6 +1988,7 @@ class _RecordingAuthority(ClockAuthority):
         steps=(),
         ahead=False,
         rounds=(),
+        promises=(),
     ) -> list:
         first = lp == TRAFFIC and len(self.starts) == len(self.ends)
         if first and self.final_clocks is None:  # none opens after the finish
@@ -1650,7 +2017,7 @@ class _RecordingAuthority(ClockAuthority):
                 replies.append((to, g, {ch: [*held[ch], *added[ch]] for ch in held}))
         else:
             replies = super().on_request(
-                lp, kind, t, log, t_daemon, member, steps, ahead, rounds
+                lp, kind, t, log, t_daemon, member, steps, ahead, rounds, promises
             )
         while len(self.ends) < len(self.ended):
             self.ends.append(time.monotonic())
@@ -1763,7 +2130,15 @@ def frontend(config):
                 )
             config.runner_qualname = recording[config.runner_qualname]
         return contextlib.nullcontext()
+    rare_full_gc(run)
     _refuse_unserved()
+    # Read with a default: bare stand-in configs reach this too.
+    if (sp := getattr(config, "sequence_parallel_size", 1)) > 1:
+        raise ValueError(
+            f"sequence_parallel_size {sp}: ATOM starts each engine's TP x SP "
+            "workers, and a simulated start joins TP x PCP ranks; Ulysses SP's "
+            "ranks are not laid out"
+        )
     pc = config.parallel_config
     rapid = config.enable_rapidserve
     if rapid != run.get(RAPIDSERVE, False):
@@ -1831,11 +2206,14 @@ def frontend(config):
         return contextlib.nullcontext()
     _refuse_sync_utility_commands()
     _price_images(run.get(IMAGE_PREPROCESS))
+    from atom.compass.run import handoff
+
+    handoff.install(side, ids_dir(run))
     lp = _frontend_lp(config, run)
     authority = None
     if not standalone:
         _authority = authority = _RecordingAuthority(run)
-        serve(_authority, run["clock_endpoint"])
+        serve(_authority, run["clock_endpoint"], run.get(SELECT_SERVE, False))
         # Not a daemon: the API server's main thread may die of the early end
         # before this thread has written the summary.
         _early_end = threading.Thread(
@@ -2030,6 +2408,10 @@ def engine(config):
         _offloads(config.kv_transfer_config, c) for c in ("lmcache_mp", ENTRY_STORE)
     ):
         _park_before_dispatch()
+        picked = {"host": run.get("host", {})}
+        pick_fitted(picked, "host", config)
+        if wake := dp_wake_s(picked["host"], config):
+            _wake_before_pull(wake)
     rt = _runtime(lp, run, _member, _PublishedClock)
     rt.sampler = metrics.Sampler(
         rt, "engine", metrics.ROLES[side], _frontend_lp(config, run).name
@@ -2127,10 +2509,11 @@ def refuse_offload_tier(config, run: dict) -> None:
 def _store_shell(config, run: dict) -> None:
     """Have the connector factory build ``mooncake_store`` as Compass's
     (`atom.compass.kv.mooncake_store`) when this deployment offloads to a
-    Mooncake Store; refuse one whose run file has no ``mooncake_store`` entry.
-    Its frontend checked the rest against the entry
-    (`_launch_mooncake_store`)."""
+    Mooncake Store; refuse one whose run file has no ``mooncake_store`` entry,
+    or under ``ATOM_STORE_ASYNC_RENEW``. Its frontend checked the rest against
+    the entry (`_launch_mooncake_store`)."""
     from atom.compass.kv import mooncake_store
+    from atom.utils import envs
 
     if not _offloads(config.kv_transfer_config, ENTRY_STORE):
         return
@@ -2138,6 +2521,12 @@ def _store_shell(config, run: dict) -> None:
         raise ValueError(
             "this deployment offloads KV to a Mooncake Store and the run file "
             f"has no {ENTRY_STORE} entry"
+        )
+    if envs.ATOM_STORE_ASYNC_RENEW:
+        raise ValueError(
+            "ATOM_STORE_ASYNC_RENEW renews a load's prebuilt keys and polls the "
+            "renewal on the wall clock; the simulated Store renews a sequence's "
+            "range on LP mooncake_store"
         )
     mooncake_store.substitute()
 
@@ -2179,6 +2568,83 @@ def _park_before_dispatch() -> None:
         return out
 
     AsyncIOProcManager.call_func = parking
+    DPEngineCoreProc._sync_dp_state = synced
+
+
+#: The host laws' term (`fit.host.dp_wake`) for the seconds each DP member of
+#: an engine offloading to a tier it looks requests up in waits back from its
+#: idle point, while its group was idle at its last DP state sync, before its
+#: input pull (`_wake_before_pull`).
+DP_WAKE = "dp_wake_s"
+
+
+def dp_wake_s(host: dict, config) -> float:
+    """The host laws `host`'s `DP_WAKE` for a DP member of `config` that
+    offloads to ``lmcache_mp`` or ``mooncake_store``; 0.0 for any other engine,
+    or laws that price no step. Laws that price steps and hold none, fitted
+    before `compass fit host` fitted it, refuse."""
+    if (
+        config.parallel_config.data_parallel_size < 2
+        or not any(
+            _offloads(config.kv_transfer_config, c) for c in ("lmcache_mp", ENTRY_STORE)
+        )
+        or not _holds_laws(host)
+    ):
+        return 0.0
+    if DP_WAKE not in host:
+        raise ValueError(
+            f"the host laws hold no {DP_WAKE}, the wait from the receive that "
+            "wakes an idle DP group to its step's entry, which each member of "
+            "this engine takes as it offloads to a tier it looks requests up "
+            "in; refit them on their own records"
+        )
+    return host[DP_WAKE]
+
+
+def _wake_before_pull(seconds: float) -> None:
+    """While its DP group was idle at its last DP state sync (no rank ran a
+    request), a member back from its idle point waits `seconds` more there
+    before it pulls its input, the time a real loop takes from the receive
+    that wakes its group to the step's entry. The tier lookup the engine's
+    input thread offered at that receive answers within it, so the member
+    holding the request schedules it at once, its peers a DP dummy beside it,
+    as the records' wakes mostly do; with none it schedules at the receive
+    itself, the lookup still out, and the whole group first runs an idle
+    dummy (`COMPASS_IDLE_DP_GROUP_S`). Every member waits, each idle pass, at
+    the same rounds: the authority joins a group's rounds of one kind, so a
+    lone TAR before the sync's collective, where its peers make no call, would
+    never be granted. The wait counts as the pass's idle (`clock.idle`), so an
+    idle group still waits for its next event before the next one.
+
+    #734 DeepSeek-V4.1 Cell B P (DP2, Mooncake Store): the calibration
+    records' wakes on a short request, which no lookup holds, entered their
+    step a median 1.34 ms after the receive (cal and addp, 233 wakes); on a
+    request with a lookup, 12% of cal's and 15% of addp's wakes first ran a
+    whole-group dummy, and the simulated wakes 85-100%. A member hands in the
+    clock each wait ended at under ``wakes``."""
+    from atom.model_engine.engine_core import DPEngineCoreProc
+
+    sync = DPEngineCoreProc._sync_dp_state
+    pull = DPEngineCoreProc.pull_and_process_input_queue
+
+    @functools.wraps(pull)
+    def pulled(self, *args, **kwargs):
+        rt = clock.installed()
+        if getattr(self, "_compass_group_idle", True) and rt is not None and rt.in_run:
+            until = rt.now + seconds
+            while rt.in_run and rt.now < until:
+                rt.next_event(until)
+            rt.idle_calls = rt.calls
+            rt.__dict__.setdefault("dp_wakes", []).append(rt.now)
+        return pull(self, *args, **kwargs)
+
+    @functools.wraps(sync)
+    def synced(self, *args, **kwargs):
+        out = sync(self, *args, **kwargs)
+        self._compass_group_idle = not out[0]
+        return out
+
+    DPEngineCoreProc.pull_and_process_input_queue = pulled
     DPEngineCoreProc._sync_dp_state = synced
 
 
@@ -2248,8 +2714,10 @@ def runner(model_runner, tree) -> None:
     if run is None:
         return
     from atom.compass.artifacts import machine_platform
+    from atom.compass.backends.cost import IDLE_GROUP_PERIOD
     from atom.compass.backends.geometry import Parallelism
-    from atom.compass.backends.launch_features import stated
+    from atom.compass.backends.launch_features import LONG_TOKENS, PATHS, stated
+    from atom.compass.backends.step_labels import DECODE_QUEUED, STALLS, WAITS
     from atom.compass.backends.step_linear import StepLinearBackend, StepLinearLaw
     from atom.compass.backends.step_roofline import (
         StepFallbackBackend,
@@ -2407,7 +2875,7 @@ def runner(model_runner, tree) -> None:
         slot = np.memmap(now, np.float64, "r", shape=(1,))
         host = run.get("host", {})
         refuse_unfitted_host(host, config, platform)
-        launch = stated(host.get("key"))
+        launch = stated(host.get("key"), host.get(LONG_TOKENS))
         pp = getattr(config, "pipeline_parallel_size", 1)
         stage = (config.parallel_config.pipeline_parallel_rank, pp) if pp > 1 else None
         # A drafter's runner waits for the last output's MTP status when it
@@ -2429,6 +2897,11 @@ def runner(model_runner, tree) -> None:
             columns=host.get("columns"),
             launch=launch,
             defer=getattr(processor, "is_deferred_out", True),
+            paths=host.get(PATHS),
+            stalls=host.get(STALLS),
+            waits=host.get(WAITS, ()),
+            queued=host.get(DECODE_QUEUED),
+            idle_period=host.get(IDLE_GROUP_PERIOD),
         )
         if replay is not None:
             replay.now = lambda: float(slot[0])
@@ -2548,20 +3021,9 @@ def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None
     files each read here as they did in its trace (`capture.lookup`), so one
     traced under another torch, or that ran a file since edited, is a miss
     like any other. One the store holds, at a shape or holding G, is
-    loaded through `ArtifactStore.load` under this process's `graph_readings`,
-    its files' reading here (`capture.source_of`),
-    and its engine config as it records it: that cell holds the tracer's own
-    ATOM arguments, which no reader restates, and the key's structure names
-    the engine config in their place."""
-    from atom.compass.artifacts import (
-        ArtifactStore,
-        Axis,
-        Conditions,
-        GateState,
-        Row,
-        Topology,
-    )
-    from atom.compass.capture import graph_key, lookup, peers, source_of
+    loaded under this process's `graph_readings` (`load_graph`)."""
+    from atom.compass.artifacts import ArtifactStore, Topology
+    from atom.compass.capture import graph_key, lookup, peers
     from atom.compass.capture.forward import (
         PerG,
         Shape,
@@ -2603,16 +3065,13 @@ def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None
         return graph_readings(config.model)
 
     def parsed(key) -> dict:
-        """The graph the store holds at `key`, loaded under `here` and the
-        engine config it records, parsed and frozen with the rest of the live
-        heap, a collection first so no garbage is kept, as
-        `gc_utils.freeze_gc_heap` freezes the startup heap and under the same
-        `ATOM_GC_FREEZE`: this lookup's caches keep what it parses alive, and
-        every full collection walked all of it."""
-        cells = dict(store.read(key).fingerprints[Row.OP_GRAPH].cells)
-        readings = here() | {"atom_src": source_of(store, key)}
-        conditions = Conditions.of(**readings, engine_config=cells[Axis.ENGINE_CONFIG])
-        entry = store.load(key, conditions=conditions, gates=GateState.of())
+        """The graph the store holds at `key`, loaded under `here`
+        (`load_graph`), parsed and frozen with the rest of the live heap, a
+        collection first so no garbage is kept, as `gc_utils.freeze_gc_heap`
+        freezes the startup heap and under the same `ATOM_GC_FREEZE`: this
+        lookup's caches keep what it parses alive, and every full collection
+        walked all of it."""
+        entry = load_graph(store, key, here())
         graph = json.loads(entry.read_member("graph", rank, "json"))
         if envs.ATOM_GC_FREEZE:
             gc.collect()
@@ -2649,8 +3108,10 @@ def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None
         draft=False,
         width=None,
         micro_batch=False,
+        verifies=None,
     ) -> dict | str | None:
-        shape = Shape(phase, tokens, seqs, gathered, width, micro_batch).at(dp, drafts)
+        shape = Shape(phase, tokens, seqs, gathered, width, micro_batch)
+        shape = shape._replace(verifies=verifies).at(dp, drafts)
         at = structure(config, phase, True, arch, output, draft, env, micro_batch)
         key = lookup(store, at, str(shape))
         missing = key is None
@@ -2702,6 +3163,23 @@ def graph_readings(model: str) -> dict:
         **traced_under(),
         "model": _file_digest(model, "config.json"),
     }
+
+
+def load_graph(store, key, readings: dict):
+    """The `op_graph` entry at `key` in `store`, loaded through
+    `ArtifactStore.load` under `readings` (`graph_readings`), its files'
+    reading here (`capture.source_of`), and its engine config as it records
+    it: that cell holds the tracer's own ATOM arguments, which no reader
+    restates, and the key's structure names the engine config in their place.
+    An entry whose row states another torch, ATOM source or model refuses,
+    naming the axis."""
+    from atom.compass.artifacts import Axis, Conditions, GateState, Row
+    from atom.compass.capture import source_of
+
+    cells = dict(store.read(key).fingerprints[Row.OP_GRAPH].cells)
+    readings = readings | {"atom_src": source_of(store, key)}
+    conditions = Conditions.of(**readings, engine_config=cells[Axis.ENGINE_CONFIG])
+    return store.load(key, conditions=conditions, gates=GateState.of())
 
 
 def _trace_process():
@@ -2832,11 +3310,19 @@ def tokenizer(tok, config) -> None:
     entry, its engine config's among several: a term fitted on another backend
     is refused, and one fitted on another ``tokenizer.json`` warns. A refusal
     ends the run before the server serves (`_end_before_serving`). With no
-    term, `tok` is left as it is, charging 0 s; ``segment`` wraps the segment tokenizer,
+    term, `tok` is charged 0 s; ``segment`` wraps the segment tokenizer,
     and its ``chars_per_s`` charges each comparison of its stored-prefix search.
+    Beneath those charges, a segment text any frontend of the deployment has
+    encoded is read back rather than encoded again (`token_ids`), charged the
+    same.
 
     On a real run recording its steps (`parity.ENV`), it records instead
-    (`_record_host`); with neither, `tok` is left as it is."""
+    (`_record_host`); with neither, `tok` is left as it is.
+
+    A simulated server's Rust backend encodes a batch's texts in parallel
+    (`_PARALLEL_TOKENIZER`), whatever ``TOKENIZERS_PARALLELISM`` its
+    environment sets: what tokenization costs is the term's charge, never its
+    wall time, and the ids are the same either way."""
     global _frontend_host
     run = spec()
     if run is None:
@@ -2845,6 +3331,8 @@ def tokenizer(tok, config) -> None:
         if record := os.environ.get(parity.ENV):
             _record_host(tok, Path(record))
         return
+    # Read by the tokenizers library at each call, so it holds from here on.
+    os.environ.update(_PARALLEL_TOKENIZER)
     from tokenizers import Tokenizer
 
     from atom.compass.spec.rules import FingerprintMismatch
@@ -2857,6 +3345,11 @@ def tokenizer(tok, config) -> None:
         raise
     if isinstance(run.get("host"), list):
         _frontend_host = host
+    from atom.compass.run import token_ids
+
+    backend = getattr(tok, "_tokenizer", None)
+    if isinstance(backend, Tokenizer) and (where := token_ids.directory(run)):
+        token_ids.install(backend, where)
     if term is None:
         return
     if (loaded := _fingerprint(tok)) not in (None, term["fingerprint"]):
@@ -2883,7 +3376,7 @@ def tokenizer(tok, config) -> None:
             SegmentTokenizer._encode_cached, term["segment"]
         )
         if "chars_per_s" in term["segment"]:
-            _on_search(lambda n: charge(n / term["segment"]["chars_per_s"]))
+            _on_search(lambda n: charge(n / term["segment"]["chars_per_s"], gil=True))
 
 
 def tokenizer_term(run: dict, tok, config) -> tuple[dict, dict | None]:
@@ -3336,6 +3829,31 @@ def relay() -> tuple[float, float, float] | None:
     return term["fixed_s"], term["per_byte_s"], hop(run, "router_s")
 
 
+def per_bytes(term: dict | None):
+    """The bytes part of an ``http_intake`` or ``relay`` `term`, a function of
+    n bytes: ``per_byte_s x n``, or with `KNOT_KEYS` ``per_byte_s x min(n,
+    knot_bytes) + per_byte_hi_s x max(0, n - knot_bytes)``
+    (wuhuikx/LLM-Booster#752, GLM Cell B: decode's intake costs less a byte
+    above ~2 MB); None for no term."""
+    if term is None:
+        return None
+    per_byte = term["per_byte_s"]
+    if "knot_bytes" not in term:
+        return lambda n: per_byte * n
+    knot, hi = term["knot_bytes"], term["per_byte_hi_s"]
+    return lambda n: per_byte * min(n, knot) + hi * max(0, n - knot)
+
+
+def http_intake_bytes():
+    """`per_bytes` of the term `http_intake` reads; None where it reads none."""
+    return per_bytes(_intake_term())
+
+
+def relay_bytes():
+    """`per_bytes` of the term `relay` reads; None where `relay` is None."""
+    return None if relay() is None else per_bytes(_host_term(RELAY_TERM))
+
+
 def http_stream() -> float | None:
     """``per_event_s``: the frontend loop's time to send one SSE event of a
     streamed response, from the ``http_stream`` term of this server's ``host``
@@ -3351,9 +3869,69 @@ def http_stream() -> float | None:
 def http_intake_hull() -> tuple[float, float] | None:
     """The body bytes, ``(lo, hi)``, the ``http_intake`` term `http_intake`
     reads was fitted over, outside which `HttpChannel` refuses a request's
-    intake; None on a real run, with no term, or a term stating none."""
+    intake, but for a body `http_intake_extrap` allows; None on a real run,
+    with no term, or a term stating none."""
     term = _intake_term() or {}
     return tuple(term["bytes"]) if "bytes" in term else None
+
+
+#: A run's switch, a factor of at least 1 (e.g. ``1.10``): a body above the
+#: ``http_intake`` term's hull, ``bytes``' ``hi``, and at most ``hi`` times the
+#: factor, is priced by the term, ``fixed_s + bytes x per_byte_s``, linear in
+#: bytes as the HTTP body read and JSON parse it prices are, and handed in as
+#: extrapolated (`intake_extrapolated`), not refused. Unset, or a body inside
+#: the hull, changes nothing; a body past the factor, or below ``lo``, is refused
+#: as before.
+INTAKE_EXTRAP_ENV = "COMPASS_INTAKE_HULL_EXTRAP"
+#: The hand-in section, and the run summary's key, that lists them.
+EXTRAPOLATED_INTAKES = "extrapolated_intakes"
+#: This frontend's extrapolated intakes, in the order they were charged.
+_extrapolated_intakes: list[dict] = []
+
+
+def http_intake_extrap() -> float | None:
+    """The factor `INTAKE_EXTRAP_ENV` states, a finite number of at least 1;
+    None unset or empty, or on a real run. Raises on any other value, so a
+    mistyped switch stops the run rather than leaving it off."""
+    value = os.environ.get(INTAKE_EXTRAP_ENV, "")
+    if not value or spec() is None:
+        return None
+    try:
+        factor = float(value)
+    except ValueError:
+        factor = math.nan
+    if not (math.isfinite(factor) and factor >= 1.0):
+        raise ValueError(
+            f"{INTAKE_EXTRAP_ENV}={value}: it takes a factor of at least 1 on the "
+            "http_intake hull's top, e.g. 1.10"
+        )
+    return factor
+
+
+def intake_extrapolated(
+    lp: str,
+    nbytes: int,
+    hull: tuple[float, float],
+    factor: float,
+    at: float,
+    charged_s: float,
+) -> None:
+    """Note that `lp`'s frontend priced an `nbytes` body past its http_intake
+    hull `hull` by the term, under `factor`, at its LP time `at`, for
+    `charged_s` seconds; `_frontend_hand_in` hands the notes in under
+    `EXTRAPOLATED_INTAKES`."""
+    lo, hi = hull
+    _extrapolated_intakes.append(
+        {
+            "frontend": lp,
+            "bytes": nbytes,
+            "hull": [lo, hi],
+            "overshoot_pct": round(100.0 * (nbytes / hi - 1.0), 4),
+            "factor": factor,
+            "at": at,
+            "charged_s": charged_s,
+        }
+    )
 
 
 def _intake_term() -> dict | None:
@@ -3550,7 +4128,8 @@ def _engine_hand_in(run: dict, engine_core, sections: dict, client_run=None) -> 
     """Hand in what the worker's steps cost and the memory it predicts, with
     `sections`, its command refusals and the engine's refused clock calls; a
     DP member that parked also hands in ``parks``: their count, CPU seconds, and
-    each park's clock and the clock it left at; a DP member hands in ``owed``,
+    each park's clock and the clock it left at, and one that woke (`_wake_before_pull`)
+    ``wakes``, their count and clocks; a DP member hands in ``owed``,
     `LPRuntime.paid`. An engine whose offload
     scheduler keeps lookup counters hands in ``lookups``: its tier lookups,
     the prefetches among them, and the deferred prefetches it stopped
@@ -3566,6 +4145,8 @@ def _engine_hand_in(run: dict, engine_core, sections: dict, client_run=None) -> 
     if parks := getattr(rt, "parks", None):
         cpu_s, at = sum(p[2] for p in parks), [p[:2] for p in parks]
         sections = sections | {"parks": {"count": len(parks), "cpu_s": cpu_s, "at": at}}
+    if wakes := rt.__dict__.get("dp_wakes"):
+        sections = sections | {"wakes": {"count": len(wakes), "at": wakes}}
     if rt.member is not None:
         sections = sections | {"owed": dict(rt.paid)}
     kv = getattr(getattr(engine_core, "scheduler", None), "kv_connector", None)
@@ -3668,6 +4249,48 @@ def _raised_file(now: Path, rank) -> Path:
     return now.with_suffix(f".{rank}.raised")
 
 
+#: A run's switch (``1``) for stamping each scheduled batch with the requests its
+#: engine's scheduler had taken (`_stamp_arrivals`), which a host law's queue
+#: column prices from (`step_labels.QueueDepth`, `runner.overrides`): a law
+#: fitted under ``COMPASS_FIT_HOST_QUEUE`` refuses a forward without it.
+QUEUE_ENV = "COMPASS_HOST_QUEUE"
+
+
+def _stamp_arrivals(engine_core) -> None:
+    """Each batch `engine_core`'s scheduler schedules carries
+    ``compass_arrived``, the requests the scheduler had taken (every `add`, and
+    each of an `extend`'s, counted here: ATOM's own ``_arrived_requests``
+    restarts at each schedule) as it began scheduling it; an engine with no
+    scheduler stamps none."""
+    scheduler = getattr(engine_core, "scheduler", None)
+    if scheduler is None or not hasattr(scheduler, "schedule"):
+        return
+    taken = [0]
+    schedule, add, extend = scheduler.schedule, scheduler.add, scheduler.extend
+
+    def counted_add(seq, *args, **kwargs):
+        taken[0] += 1
+        return add(seq, *args, **kwargs)
+
+    def counted_extend(seqs, *args, **kwargs):
+        seqs = list(seqs)
+        taken[0] += len(seqs)
+        return extend(seqs, *args, **kwargs)
+
+    def stamped(*args, **kwargs):
+        arrived = taken[0]
+        result = schedule(*args, **kwargs)
+        if result is not None and result[0] is not None:
+            result[0].compass_arrived = arrived
+        return result
+
+    scheduler.add, scheduler.extend, scheduler.schedule = (
+        counted_add,
+        counted_extend,
+        stamped,
+    )
+
+
 @contextlib.contextmanager
 def engine_loop(engine_core):
     """Around the engine's loop: `engine_done` once it leaves, which raises if
@@ -3706,6 +4329,8 @@ def engine_loop(engine_core):
             from atom.compass.runner import pp_send
 
             pp_send.install(engine_core, _machine(run))
+        if run is not None and os.environ.get(QUEUE_ENV) == "1":
+            _stamp_arrivals(engine_core)
         if run is not None and STEP_GRID in run:
             workers = engine_core.runner_mgr
             bundle = workers.call_func("step_grid_bundle", wait_out=True)
@@ -3830,9 +4455,13 @@ def frontend_done(llm_engine) -> bool:
 
 def _frontend_hand_in(run: dict, rt, client_run=None, stopped=None) -> None:
     """Hand in the frontend's executor's refused jobs and its refused clock
-    calls, and the signal that stopped it, if one did."""
+    calls, and the signal that stopped it, if one did; and under
+    `EXTRAPOLATED_INTAKES` the intakes it priced past its hull, if it did
+    (`intake_extrapolated`): they are not refusals."""
     reasons = rt.loop.executor.refusals + rt.refusals
     sections = {} if stopped is None else {"stopped": stopped}
+    if _extrapolated_intakes:
+        sections[EXTRAPOLATED_INTAKES] = list(_extrapolated_intakes)
     _hand_in(run, rt.me.name, reasons, client_run, **sections)
 
 
@@ -4051,6 +4680,21 @@ def _summary(
             }
     if offload:
         summary["offload"] = offload
+    # The intakes priced past their hull under `INTAKE_EXTRAP_ENV`, beyond those
+    # in `since`: flagged, not refusals, so they leave coverage_report alone.
+    intakes = [
+        e
+        for n, h in hand_ins.items()
+        for e in h.get(EXTRAPOLATED_INTAKES, [])[
+            len(since.get(n, {}).get(EXTRAPOLATED_INTAKES, [])) :
+        ]
+    ]
+    if intakes:
+        summary[EXTRAPOLATED_INTAKES] = {
+            "count": len(intakes),
+            "max_overshoot_pct": max(e["overshoot_pct"] for e in intakes),
+            "by_frontend": dict(Counter(e["frontend"] for e in intakes)),
+        }
     return summary
 
 
@@ -4077,9 +4721,39 @@ def authority(endpoint: str) -> None:
     """Name `endpoint` in the out_dir's `AUTHORITY_FILE`, then serve the run
     file's authority there until the finish or an early
     end, then write its step table, and the run summary once the server LPs
-    have handed in."""
+    have handed in. The run's `ids_dir`, where it has one, is there that long."""
     run = spec()
+    rare_full_gc(run)
     a = _RecordingAuthority(run)
-    _write_whole(Path(run["out_dir"]) / AUTHORITY_FILE, endpoint)
-    serve(a, endpoint)
-    _write_summary(run, a, _until_end(run, a))
+    with _owning_ids_dir(run):
+        _write_whole(Path(run["out_dir"]) / AUTHORITY_FILE, endpoint)
+        serve(a, endpoint, run.get(SELECT_SERVE, False))
+        _write_summary(run, a, _until_end(run, a))
+
+
+def ids_dir(run: dict) -> str | None:
+    """The directory through which `run`'s prefill frontends hand a prompt's
+    ids to its decode frontends by reference, on tmpfs and named by its
+    out_dir; None unless its `IDS_BY_REF` is true."""
+    if not run.get(IDS_BY_REF, False):
+        return None
+    out = str(Path(run["out_dir"]).resolve()).encode()
+    return f"{IDS_ROOT}/compass-ids-{hashlib.sha256(out).hexdigest()[:16]}"
+
+
+@contextlib.contextmanager
+def _owning_ids_dir(run: dict):
+    """`ids_dir(run)` made empty for the run, the files a killed run at the
+    same out_dir left gone, and removed after it with any file still in it:
+    the router answers a hand-off cancelled before its relay, whose file no
+    decode frontend reads."""
+    path = ids_dir(run)
+    if path is None:
+        yield
+        return
+    shutil.rmtree(path, ignore_errors=True)
+    os.mkdir(path, 0o700)
+    try:
+        yield
+    finally:
+        shutil.rmtree(path, ignore_errors=True)

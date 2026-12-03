@@ -31,6 +31,14 @@ divided by its price under the fitted coefficients, not its label, iterated unti
 prices settle, and the MAD test reads the same residuals (D53); host laws drop no sample
 ([Ruling](https://github.com/jgong5/ATOM/issues/3383#issuecomment-6891448532), 2026-11-15; D54, D57).
 
+**Revised 2026-11-24 by [#4050](https://github.com/jgong5/ATOM/issues/4050):** a pipeline
+stage's step linear law and host laws price its own work, a part per stage of one entry,
+labelled from per-stage trace runs with the handoff in no pass (D54.1).
+
+**Revised 2026-12-03 by the [Ruling on #3945](https://github.com/jgong5/ATOM/issues/3945#issuecomment-7298861551):**
+`measure ops` draws an EP decode point's expert ids at the model's measured live reach,
+not uniformly (D61.1).
+
 **Scope.** How measurements become a model: objective, feature construction, outlier
 handling, guards, and how a functional form is chosen and shown to be right. This is a
 separate concern from the toolchain that produces the data and from the protocol that
@@ -276,9 +284,9 @@ Owner ruling on [#843](https://github.com/jgong5/ATOM/issues/843#issuecomment-61
   prefill device law fits from trace runs only, and a fit given none names its prefill
   vector unfitted; a trace run's decodes and host segments are profiled, so it gives no
   decode or host label, and an ordinary record fits the decode and host laws. A trace run
-  under DP refuses. Checked-in laws keep their labels until refitted, and a refit needs a
-  trace run. A DP law's prefill vector keeps its window labels at a refit, its provenance
-  naming them and the tree it was fitted at, until [#3010](https://github.com/jgong5/ATOM/issues/3010)
+  under DP refuses; under pipeline stages each stage is reduced on its own (D54.1).
+  Checked-in laws keep their labels until refitted, and a refit needs a trace run. A DP
+  law's prefill vector keeps its window labels at a refit, its provenance naming them and the tree it was fitted at, until [#3010](https://github.com/jgong5/ATOM/issues/3010)
   gives DP ranks a trace run ([Ruling](https://github.com/jgong5/ATOM/issues/2853#issuecomment-6717057158)).
   On Run 4B's TP0 trace the busy time of device-paced forwards sat within 0.6%
   of the window per target pass and the final's draft at +2.3%, where copy-stream copies
@@ -334,7 +342,11 @@ before `postprocess`: no sampler launch, no output and no R1 wait, so a prefill 
 mixed the two would misprice both. Its `W_post` is zero and not fitted. On a record
 that stamps the MTP status wait, an output forward's `W_pre` ends at that wait and a
 further law, `W_inputs`, is fitted from it to the launch
-([#829](https://github.com/jgong5/ATOM/issues/829)). `L_mtp`, `01` D4's status copy
+([#829](https://github.com/jgong5/ATOM/issues/829)). A forward that waits after its
+launch, as MiniMax-M3.1's and DeepSeek-V4.1's DSpark output prefills do, has its `W_pre`
+run to the launch and its `W_inputs` labelled 0; a segment whose every label is 0 fits a
+zero law, so a run prices it at no time rather than refusing the forward
+([#4253](https://github.com/jgong5/ATOM/issues/4253)). `L_mtp`, `01` D4's status copy
 latency, is fitted from the previous output forward's `forward_done_event`, placed on
 the host clock by the lead, to the wait's return, on each forward whose wait began
 before the event. The lead places the event no later than it ran, so the label bounds
@@ -450,6 +462,206 @@ and output prefill laws adopt the column at 193 and 197 ms, and a split middle c
 
 ---
 
+## D54.1. A step linear law of a pipeline stage
+
+Decided 2026-11-24 by [#4050](https://github.com/jgong5/ATOM/issues/4050), for the
+development template's PP4 x TP1 prefill, whose law `19` D116 calibrates anew. It answers
+[#3030](https://github.com/jgong5/ATOM/issues/3030)'s questions and narrows `07` T129.
+
+### Problem
+
+No step linear law prices or is fitted for a pipeline stage. `_group_step_seconds`
+(`atom/compass/runner/overrides.py`) refuses a stage whose backend states no `stage_share`,
+and only the step stub states one. `atom/compass/fit/samples.py::_record` reads stage 0
+alone, its `dp<r>.jsonl`, where stage `k` above 0 writes `pp<k>.dp<r>.jsonl` (`parity`).
+`atom/compass/drive/record.py::refuse_trace` refuses a trace run under stages and
+`parity/busy.py::_ranks` reduces only `rank_<r>` traces, so a stage has no prefill label
+(D54, *Traced prefill*). `atom/compass/run/step_grid.py::keyed` states no pipeline field, so
+a PP4 law and a one-stage law of one model and width share an engine config.
+
+### Decision
+
+1. **A stage's law prices its own device work**: its layers, stage 0's embedding, the last
+   stage's head, sampler and drafter. Its handoff, the receive of its input and the send
+   of its output, is `15` D91's, priced on the carriers with the waits through `pp_data`
+   and `pp_ack`. Basis: `atom/compass/parity/recurrence.py::_charged` charges a later
+   stage its target less `d_recv_ns`, and `18` D107 leaves that receive wait out of its
+   target. Rejected: the stage's whole window, which the run would charge the handoff
+   again and which carries a neighbour's pace: the receive waits for the stage before,
+   and `commit_pp_send_work` holds the stream until the next stage takes the last send.
+2. **One law per stage, fitted on that stage's steps.** The stages differ past their layer
+   count: `ModelRunner.__init__` builds the drafter on the last stage alone, only the first
+   embeds, and a stage holding DSpark taps packs them into its send
+   (`ModelRunner.run_model`, `PP_AUX_KEY`). Rejected: one law scaled per stage by its
+   layer share, as `stage_share` prices the stub (*Simpler alternative*).
+3. **Prefill labels from trace runs, each stage reduced on its own.** `compass record
+   --trace` admits pipeline stages and still refuses DP
+   ([#3010](https://github.com/jgong5/ATOM/issues/3010)). ATOM names stage `k`'s traces
+   `pp<k>_rank_<r>` (`ModelRunner.__init__`) and starts the profiler on every stage
+   (`atom/model_engine/engine_core_mgr.py::CoreManager._utility_phases`); `parity.busy`
+   reduces each stage's ranks against that stage's lines into busy lines beside them,
+   `pp<k>.dp0.busy.jsonl` above stage 0, which `step_labels._read` joins. Within a stage, collectives align and a
+   pass takes its largest rank, as now. Basis: *Traced prefill*'s rulings, and the recipe's
+   prefill runs `--enforce-eager`, where the host paces launches. Rejected: each stage's
+   window less its receive under `COMPASS_PREFILL_LABEL=record`
+   (`step_labels.PREFILL_LABEL_ENV`): it holds the idle the host paced, and its `paced`
+   cut drops the eager forwards that do.
+4. **The handoff counts in no pass.** The recorder opens a range of its own around a
+   stage's receive and around its send, as around a drafter pass
+   (`atom/compass/parity/__init__.py::StepRecording._draft_pass`). The reducer puts the
+   kernels launched inside them in no pass, ends no pass at them, and counts no gap over
+   the receive's device span, its first kernel's start to its last one's end: a kernel the
+   host queued behind the receive would count its wait whole (`parity/busy.py::_walk`).
+   The recorder also records a device event at the send's start, `d_send_ns`, so a
+   sending stage's window less its handoff is `d_send_ns - d_recv_ns`. Rejected: handoff
+   kernels told by name: `busy.COLLECTIVE` matches `nccl`, which RCCL's TP collectives
+   share, and nothing in the tree pins RCCL's point-to-point kernel names.
+5. **The last stage's draft.** Only the last stage's law holds a draft law, labelled from
+   its busy lines as on one stage; the taps the earlier stages relay ride the handoff,
+   which `runner/overrides.py::PipelineFrames._pp_output` sizes. `_group_step_seconds`
+   asks for draft terms on the last stage alone. Basis: `ModelRunner.__init__` builds the
+   drafter only where `get_pp_group().is_last_rank`. Rejected: a draft part on every
+   stage, a drafter priced where none runs.
+6. **Host laws per stage**, fitted on each stage's lines in the untraced records, a
+   pipeline's stages labelled together: a stage's `E` runs from its release, the head's at
+   the last stage's exit of the forward whose ack it waits for, a later stage's at the
+   head's call, as `parity/recurrence.py::pipeline` derives them, and a later stage's
+   `W_recv` is fitted as `fit host` fits it now. Basis: `01` D4 refuses a later stage
+   whose law lacks `W_recv`, and a pipeline's record stamps no input pull
+   (`atom/compass/run/__init__.py::engine`), so `E` from the previous exit holds a later
+   stage's wait for the head's metadata, a channel the run prices. Rejected: the head's
+   host laws on every stage, which lack `W_recv` and carry scheduling no later stage runs.
+7. **One entry per pipeline, a part per stage.** A pipeline's `step_linear_law` and
+   `host_laws` are one entry each at the configuration's key, each stage's vectors with
+   their held-out figures, or its host laws, under `stages` in stage order; the platform,
+   engine config, provenance, `records_atom` and the frontend's tokenizer, intake and hop
+   terms stay at the top, once. `run/__init__.py::runner` builds the backend from the part
+   at its `pipeline_parallel_rank` and `HostDeviceRecurrence` from the host part there;
+   the backend states the stage it prices, which `_group_step_seconds` admits as it admits
+   `stage_share`. The reuse check holds each stage's figures to `19` D112's gate
+   (`atom/compass/drive/reuse.py::_judged`). Basis: a configuration's memory readings are
+   one entry, a member per rank with its stage among the coordinates
+   (`run/memory.py::coords`), and `19` D113 borrows a 1P1D side at one key. Rejected: an
+   entry per stage, the stage in its key: the readings' key would part from the laws', the
+   frontend's terms would be fitted once a stage, and a side's reuse verdict would span a
+   key a stage.
+8. **The key.** Above one stage `keyed` states `pipeline_parallel_size` and each stage's
+   layer span as `get_pp_indices` gives it, never re-derived (`15` D91 Q4); one stage
+   states neither, so no key moves. The memory readings' key reads `keyed`, so a
+   pipeline's readings key apart too. Rejected: `VLLM_PP_LAYER_PARTITION` among the keyed
+   variables, which keys the override, not the split: the default split and an equal
+   override would key apart.
+9. **The record list, and a stage's decode.** `19` D113's list is unchanged: a prefill
+   above one stage takes D113's trace runs, which `drive/lacking.py::calibration` plans
+   wherever `refuse_trace` passes, and a 1P1D producer schedules no decode rung
+   (`lacking.uncovered_rungs`). A stage's decode is not designed: the fit cuts a pipeline
+   stage's decode step as `pipelined`, and `calibration` prints no command for a server
+   above one stage that decodes, naming `07` T129. Basis: `run/__init__.py::frontend`
+   refuses a pipelined decode side, and a stage's decode window holds the last send's
+   stream hold and its wait for the stage before, which no rule parts. Rejected: designed
+   prefill at a stage (`07` D119): `EngineCore.__init__` builds no PrefillDelayer above
+   one stage, so a point's rows are not one batch (`07` T105).
+10. **The label check.** One trace run of the template's prefill at c=16 on a pit2 MI355X
+    node, under a gpool lease: per stage, on the forwards no kernel of which waited on its
+    launch, the target's busy time against its window less its handoff (`d_send_ns -
+    d_recv_ns` on a sending stage, its target window less `d_recv_ns` on the last), p10
+    and p90 within 2%, the pipeline gate's band (`parity/recurrence.py::STEP_BAND`). A
+    miss goes to the owner. Basis: *Traced prefill*, where device-paced busy time sat
+    within 0.6% of its window ([#2072](https://github.com/jgong5/ATOM/issues/2072)).
+    Rejected: the stage laws' held-out figures alone: a label holding a handoff wait fits
+    and folds as well as one without.
+
+### Scenarios
+
+A's calibration, its prefill side (`19` D116, step 3), into one store:
+
+```
+ deploy.sh record, each RECORD (calibrate.sh, #4053); the prefill PP4 x TP1
+   rung records     prefill untraced: dp0.jsonl, pp1..pp3.dp0.jsonl
+   trace 16, 4      prefill --trace, every stage profiled
+                      trace/pp<k>_rank_0 -> busy per stage, handoff in no pass
+                      -> pp<k>.dp0.busy.jsonl beside its lines
+ fit steps          per stage: prefill vector on trace 16 and 4, each folded
+                    stage 3 also: its draft law
+ fit host           per stage: the rung records' lines, E from its release,
+                    W_recv on stages 1 to 3
+   -> one step_linear_law, one host_laws at A's key (PP 4, spans 0-16 16-32
+      32-48 48-60), each with stages[0..3]
+ compass advice     reuse check: every stage's figures within 5% -> reuse
+```
+
+A simulated A prefill, once #4049 and #4051 land:
+
+```
+ engine-P-pp<k>: runner() -> StepLinearBackend(law.stages[k]),
+                             HostDeviceRecurrence(host.stages[k], stage (k, 4))
+   _group_step_seconds: a stage priced; draft terms asked of pp3 alone
+   pp<k> -> pp<k+1>: pp_data and pp_ack, each send on its carriers (15 D91)
+```
+
+The label check, on #4047's merge:
+
+```
+ pit2-p03-gXX, a gpool lease of the node; deploy.sh record, prefill --trace,
+   c=16, 120 s
+   per stage, forwards no kernel of which waited on its launch:
+     busy target  vs  d_send_ns - d_recv_ns (stages 0-2), target - d_recv_ns (3)
+     p10 and p90 within 2% -> the labels hold; a miss -> the owner
+```
+
+A server above one stage that decodes:
+
+```
+ compass advice   lacking: no calibrate.sh command, a stage's decode is not
+                  fitted (07 T129)
+ fit steps        its decode steps cut `pipelined`; prefill fitted as above
+```
+
+### Simpler alternative
+
+One law fitted at one stage and priced per stage by its layer share, as `stage_share`
+prices the stub: no stage records, no trace run under stages, no new law shape. It fails
+the requirement: the recipe's prefill runs only at PP4 x TP1, so such a law comes from
+another engine config, every term `declared` (README glossary), and a layer share prices
+neither the last stage's head, sampler and drafter nor the first's embedding. The next
+simplest, window labels per stage, fails *Traced prefill*'s rulings (decision 3).
+
+### Low confidence
+
+None. Decision 10's check measures whether the labels hold; no decision waits on it.
+
+### Dependencies
+
+No spike and no sync issue. The recipe's ATOM is
+[#4047](https://github.com/jgong5/ATOM/issues/4047)'s merge, which the label check waits for;
+a simulated A prefill also waits for [#4049](https://github.com/jgong5/ATOM/issues/4049) (a
+drafter on a pipeline) and
+[#4051](https://github.com/jgong5/ATOM/issues/4051) (the Store under one).
+
+### Summary
+
+**Deliverable.** A pipeline stage's step linear law and host laws: its own work, a part
+per stage of one entry, labelled from per-stage trace runs with the handoff in no pass.
+**Not in scope:** a stage's decode and designed load at a stage (`07` T129); DP trace runs
+(#3010); a stage at TP above 1 under ATOM's PP send all-gather and a step roofline
+fallback over a stage, both refused as today (`run/__init__.py::runner`,
+`_group_step_seconds`); the Store under a pipeline (#4051).
+
+| Issue | Where | Change | Named result |
+|---|---|---|---|
+| [#4066](https://github.com/jgong5/ATOM/issues/4066) | `drive/record.py`, `parity/__init__.py`, `parity/busy.py` | `--trace` under stages; the handoff's ranges and `d_send_ns`; each stage reduced, the handoff in no pass | planted stage traces: each stage's busy lines, a queued kernel behind the receive counting none of its wait |
+| [#4067](https://github.com/jgong5/ATOM/issues/4067) | `run/step_grid.py`, `fit/samples.py`, `fit/steps.py`, `backends/step_linear_fit.py`, `backends/step_labels.py` | the key; every stage's samples; one law with `stages`, each folded; a stage's decode cut | a planted PP2 trace pair's law: two parts, the second with its draft |
+| [#4068](https://github.com/jgong5/ATOM/issues/4068) | `backends/step_labels.py`, `parity/recurrence.py`, `fit/host.py` | a pipeline's stages labelled together, `E` from its release; host laws with `stages` | a planted PP2 record's host laws: `W_recv` on stage 1, its `E` free of the head's wait |
+| [#4069](https://github.com/jgong5/ATOM/issues/4069) | `run/__init__.py`, `runner/overrides.py`, `backends/step_linear.py` | each stage's parts built; the backend states its stage; draft terms on the last stage alone | a simulated PP2 run on a planted law: every step priced, draft on stage 1 alone |
+| [#4070](https://github.com/jgong5/ATOM/issues/4070) | `drive/reuse.py`, `drive/lacking.py` | each stage's figures judged; no command for a decoding pipeline | the verdicts on planted laws, one stage past 5% |
+| [#4071](https://github.com/jgong5/ATOM/issues/4071) | pit2 [GPU] | decision 10's check | the per-stage table |
+
+**Acceptance.** Each task's named result; decision 10's check within 2% on every stage;
+A's prefill law fitted with every stage's held-out figures inside `19` D112's 5% gate, and
+reused by `compass advice`.
+
+---
+
 ## D55. Feature construction
 
 ```
@@ -487,7 +699,13 @@ decoding one request does (`BatchView.group_dummies`,
 or compute-bound; the data picks. Each of the three forms, no column, `n` and `X`, is fitted
 on its own rows (D54) with each record held out of the rung's steps, each held-out step
 priced as the max over its ranks, and its held-out error is the magnitude of
-each held-out record's p50 error, averaged with the record's steps as weights. A rung adopts
+each held-out record's p50 error per MoE-token band (the rung's real MoE tokens cut at its
+quartiles), averaged with the band's steps as weights, as a host law's columns are graded
+per launch path. One p50 over a whole record is its commonest token count's: at cell B's D
+rung 16 (384 experts, top-6) `X`, which nearly every expert reached past ~200 group tokens
+holds flat, held out nearest by record (0.25% to `n`'s 0.35%) and priced the rung's fullest
+steps 2-5% low out of sample, the load the requests that make TPOT p90 decode at
+([#3720](https://github.com/jgong5/ATOM/issues/3720)). A rung adopts
 the form of smallest held-out error, none on a tie; a rung that adopts neither column keeps
 its three columns, and a rung of one record has no held-out error to pick by. No bar vetoes
 the pick: a veto counts the records a column pushes out of a bar and none it brings in (at
@@ -857,7 +1075,8 @@ dispatch class; the fit found 16 from the data alone.
 **Assumed treatment: uniform routing** (owner's DP ruling, 2026-10-01). Under DP the
 MoE segment is priced under independent uniform routing over the experts, at every
 granularity, from `T_moe` with EP on or off (`15` D90); the analytical laws price it in
-expectation, under EP at the expected maximum rank load (`10` D64). Real
+expectation, under EP at the expected maximum rank load (`10` D64). The op bench draws
+an EP decode point's expert ids at the model's measured live reach instead (D61.1). Real
 routing is data-dependent (`15` D92 Q2) and no feature carries it, so whatever skew a
 capture's routing has is folded into the fitted MoE terms; a step linear decode rung's MoE
 column (D55) prices the real tokens, or the experts uniform routing has them reach in
@@ -906,6 +1125,119 @@ refused.
 was a zero column for 2,997 samples), cached fraction, and the prefill chunk's position in
 its streak.
 
+## D61.1. An EP op point's routed experts: the measured live reach
+
+The [Ruling on #3945](https://github.com/jgong5/ATOM/issues/3945#issuecomment-7298861551)
+kept uniform routing for EP op points only if live rows reach within 20% of uniform's
+experts at 16 and 64 group rows, the rows the EP group's MoE routes in a step.
+[#4346](https://github.com/jgong5/ATOM/issues/4346#issuecomment-7369517115) read
+DeepSeek-V4-Pro DPA8-EP8 decode at #1111's decode arguments, traces 0 to 255, against
+uniform draws of the same rows, experts reached of a rank's 48:
+
+| group rows | steps | live / uniform, p50 | ratio, p50 | ratio of means | p50 ratio by time window |
+|---|---|---|---|---|---|
+| 16 (12 to 22) | 1,238 | 9 / 12 | 0.75 | 0.79 | 0.75, 0.85 |
+| 64 (46 to 90) | 2,049 | 23 / 34 | 0.68 | 0.68 | 0.65 to 0.71 |
+
+64 rows sits outside 20% on its own, so uniform does not stay; 16 rows straddles 0.80,
+its steps from two transient stretches of one client run. Live rows reach as many ranks as
+uniform's (received rows 10 against 10, 42 against 43) but fewer experts within each.
+Drawn uniformly (`bench/routing.py::uniform_ids` through `bench/ops.py::Stub._route`), an
+EP8 16-row `fused_moe_` point runs its two expert GEMMs in 50.0 and 24.4 us against live's
+27.5 and 15.4 ([#3930](https://github.com/jgong5/ATOM/pull/3930#issuecomment-7106718924)).
+#4429 builds this decision, after #4428; until it lands every point draws uniformly.
+
+**Decision.**
+
+1. **A reach table**, given as `measure ops --reach FILE`, holds per group-rows bin live's
+   mean experts reached per rank over uniform's at the same rows, with the bin's steps. It
+   states the model's config sha256, routed experts, top-k, EP width and decode drafts,
+   which must equal the run's, and the measurement's command, sha and prompt set. The
+   mean, not the p50 the Ruling's bar reads: a point's price is per call over one graph
+   cycling its copies (`bench/ops.py::_replay`), a mean over its draws. Rejected: a table
+   the bench finds by the model's digest, which would price a run on another prompt set's
+   routing without saying so (D61: the calibration population matched).
+2. **Decode points alone draw at the table**; a prefill point draws uniformly. Basis:
+   #4346 read decode steps only. Rejected: a prefill point takes the bin its rows fall in
+   and refuses past the top one: decode's routing would stand for prompt tokens', which
+   nothing measured, and every EP prefill chunk past the top bin would fall to its
+   analytical law.
+3. **Only the expert leaf draws at the table**: a leaf that takes its layer's expert mask
+   (`bench/ops.py::EXPERT_MASK`), aiter's fused MoE. MORI's dispatch and combine, whose ids
+   `Stub._route` draws too, keep the uniform draw and their keys: their cost follows the
+   rows each rank receives, which live and uniform share. Rejected: every leaf
+   `Stub._route` draws for, which re-keys every EP8 MORI point and re-measures it on eight
+   cards for received rows that do not move.
+4. **The draw.** Each copy draws its ids uniformly and distinct within a seeded pool of `m`
+   of each rank's experts. `m` is the pool whose reach `m·(1 − (1 − 1/m)^d)`, at
+   `d = R·k/W` routes per rank, is nearest the bin's ratio times uniform's over all the
+   rank's experts; `R` is the point's real rows, or every row its ids route where it states
+   none. Equal pools leave the ranks a row reaches nearly as uniform's. Basis: it reuses
+   `uniform_ids` over the pooled experts. Rejected: a popularity-weighted draw (Zipf, or
+   each expert's measured frequency) fitted to reach and the busiest expert: a fitted
+   artifact per layer for a figure the Ruling does not name, and its reach at #4346's rows
+   unmeasured.
+5. **A decode point whose rows no bin holds refuses**, naming them (principle 6): `fit ops`
+   then has no point there, and a run prices those rows by the leaf's analytical law,
+   counted (D60). Rejected: interpolating between bins, or the end bins' ratios past them,
+   a guess past the measurement; #4428 measures the rows #3409's EP8 cells reach.
+6. **The key.** A point drawn at a table holds the table's digest in its key
+   (`bench/ops.py::point_digest`), so a store's uniform points neither answer for it nor
+   are answered by it; its `routing` record names the bin and the reach drawn. Rejected:
+   a new `PROTOCOL`, which the key does not hold
+   ([#3930](https://github.com/jgong5/ATOM/pull/3930#issuecomment-7120509808)), so a store
+   would still serve uniform points for it.
+7. **Scope.** EP off, a drafter's routed leaves, a run given no table, the step bench
+   (`17`) and the analytical laws (`10` D64) keep D61's uniform routing (the
+   [Ruling on #4195](https://github.com/jgong5/ATOM/issues/4195#issuecomment-7273952441)).
+   One table prices every MoE layer a leaf occurs in. Rejected: hash and gated layers'
+   tables apart: a copy stands for no layer.
+
+**Scenarios.**
+
+```
+measure ops, a point of a leaf with routed ids
+ |
+ +- EP off, a drafter's leaf, or no --reach ...... uniform_ids, today's key
+ +- EP on, --reach T
+     +- T's model, experts, top-k, EP width or drafts differ .. the run refuses, naming it
+     +- a prefill point, or a MORI dispatch or combine ......... uniform_ids, today's key
+     +- a decode point of the expert leaf
+         +- R in no bin of T ... the point refuses -> fit ops: none -> run: analytical, counted
+         +- R in bin b ......... pool m from b's ratio at d = R*k/W, ids within the pools,
+                                 key holding T's digest
+                                 V4-Pro EP8 at 64 rows: m = 24, about 21 of 48 reached, not 31;
+                                 at 16 rows, at the ratio #4428's steady run reads
+```
+
+**Simpler alternative.** Keep the uniform draw and scale the point's price by live over
+uniform reach. The Ruling has the bench draw; a scaled price is no measurement at the
+point (principle 8), and it would scale the point's sorting and quantize kernels, which
+read within 2.5 us of live (#3930).
+
+**Low confidence.** None.
+
+**Residuals.** At 16 rows live's GEMM times fit about 6 reached experts
+([#3930](https://github.com/jgong5/ATOM/pull/3930#issuecomment-7106719355)) against
+#4346's 8 to 9, so a draw at live's reach may leave the GEMMs more than 20% over live's;
+#4429's named result reads it, and an issue takes what is left. The busiest expert's tokens
+are not drawn: a pool spreads a rank's routes about evenly, where live's busiest takes 23
+tokens at p90 against uniform's 5 at 64 rows. V4-Pro's three hash layers reach near uniform
+(31 against the gated layers' 23 at 64 rows) and are priced at the pooled reach. Prefill
+routing and another prompt set are unmeasured.
+
+**Dependencies.** #4346, the reach above (spike PR #4423, closed at `448122b1e`). #4428,
+a steady 16-row run and the rows #3409's EP8 cells reach outside #4346's bins.
+
+**Summary.** EP decode points of the expert leaf draw at the measured live reach from a
+table given to `measure ops`. Non-goals: item 7's points, prefill points, MORI's points,
+the busiest expert's tokens, and a run summary naming op-level routing, which
+`backends/op_graph.py` does for no routing today and #4195 states per backend. #4429
+changes `bench/routing.py` (the pool draw) and `bench/ops.py` (`--reach`, `Stub._route`,
+`point_digest`), adds V4-Pro DPA8-EP8's table under `scripts/compass/` with README's EP8
+recipe passing it, and updates `07` and `13`'s `measure ops` text. It is accepted on its
+points' reach at 16 and 64 rows and their two expert GEMMs against live's.
+
 ---
 
 ## D62. Two biases that must be modelled or excluded, not left to cancel
@@ -946,14 +1278,16 @@ choice that must be visible.
 | # | Decision | Date |
 |---|---|---|
 | D53 | Fit relative error, not absolute seconds, each equation divided by its price under the fitted coefficients, from its label until the prices settle. MAD outlier test on the same relative residuals, price less label over price. | 2026-09-18; revised 2026-11-14 (fitted price, #3383) |
-| D54 | Prefill and decode fitted separately; decode per CUDA-graph rung with both coefficients per rung. Under TP, DP and EP, the step linear law is one per-rank law per engine config, which states the parallel layout, pools records and serves runs at prefixes of its capture ladder, with the DP-unified rung and the MoE row count as features (`T_moe`, EP on or off), captured on a real deployment at that layout and fitted by line-searched alternating max-affine regression, each vector on the rows it prices. Its label is one forward's device busy time, plus the device gap before it on a decode, with launch-exposed decodes cut and a decode's `propose` label cut where the device reached the pass before the host's draft copy wait, and on prefill a trace run's busy time per pass; host laws (`E`, `W_pre`, `W_launch`, `W_post`, and under MTP `W_inputs`, `W_pre` split at the MTP status wait, and `L_mtp`, the status copy's latency), each `(1, tokens, seqs)` per decode, output prefill and pure middle chunk (a middle chunk has no sampler launch, output or R1 wait, so its `W_post` is zero and not fitted), and `admit`, `(admits, uncached, cached)` over every kind, on what a forward's `E` spends admitting requests, which its kind's `E` is fitted without, are fitted beside it, keyed by host CPU, `atom` digest, model, engine config, device, software stack and torch, with no transfer; a run takes the host CPU from the laws, predicting the host they timed from any CPU. | 2026-09-18; revised 2026-10-01, 2026-10-09 (`T_moe`, #502) and 2026-10-11 (#815); label per step kind 2026-10-12 (#843); named 2026-10-14 (#952); `W_inputs` 2026-10-16 (#829); EP on 2026-10-15 (#627, #1106); engine config as the key 2026-10-16 (#973); machine-spec digest in the host-law key 2026-10-16 (#952); host-paced prefill cut 2026-10-24 (#1983); traced prefill 2026-10-24 (#2072); `L_mtp` and the decode draft-KV vector 2026-10-25 (#2080); output prefill draft-KV pass 2026-10-25 (#2100); a prefill launch the device held gives no `W_launch` 2026-10-26 (#2256); TP above 1 2026-10-30 (#2490); a short output prefill's propose pass split off 2026-10-31 (#2492), at the device's lag 2026-11-01 (#2572); a forward's admissions priced apart, `admit` 2026-11-02 (#2620), its intercept once a forward 2026-11-03 (#2705); device, software stack and torch in place of the machine-spec digest 2026-11-03 (#2716); the propose pass unsplit on trace runs 2026-11-06 (#2072); a decode's host-paced `propose` label cut 2026-11-06 (#2917); line-searched alternation, each vector on the rows it prices, 2026-11-06 (#2904); host-law columns from a model's launch features, the recorded graph sets in the host key, 2026-11-09 (#3068); `W_launch` less the launch thread's blocking HIP calls, the held cut gone, 2026-11-09 (#3069); the lead carried across the clocks' drift 2026-11-10 (#3096); the launch bound read before its event 2026-11-10 (#3133); a launch column's held-out error per launch path 2026-11-12 (#3088); DeepSeek-V4's split launch a launch feature 2026-11-12 (#3114); a fit at the pass limit ends there with its vector 2026-11-13 (#2906); a run at a prefix of the capture ladder served, and records at one pooled, 2026-11-15 (#3275); host laws drop no sample 2026-11-15 (#3383); the host CPU taken from the laws, 2026-11-10 ([#2899](https://github.com/jgong5/ATOM/issues/2899)) |
+| D54 | Prefill and decode fitted separately; decode per CUDA-graph rung with both coefficients per rung. Under TP, DP and EP, the step linear law is one per-rank law per engine config, which states the parallel layout, pools records and serves runs at prefixes of its capture ladder, with the DP-unified rung and the MoE row count as features (`T_moe`, EP on or off), captured on a real deployment at that layout and fitted by line-searched alternating max-affine regression, each vector on the rows it prices. Its label is one forward's device busy time, plus the device gap before it on a decode, with launch-exposed decodes cut and a decode's `propose` label cut where the device reached the pass before the host's draft copy wait, and on prefill a trace run's busy time per pass; host laws (`E`, `W_pre`, `W_launch`, `W_post`, and under MTP `W_inputs`, `W_pre` split at the MTP status wait, and `L_mtp`, the status copy's latency), each `(1, tokens, seqs)` per decode, output prefill and pure middle chunk (a middle chunk has no sampler launch, output or R1 wait, so its `W_post` is zero and not fitted), and `admit`, `(admits, uncached, cached)` over every kind, on what a forward's `E` spends admitting requests, which its kind's `E` is fitted without, are fitted beside it, keyed by host CPU, `atom` digest, model, engine config, device, software stack, torch and their own digest, the sha256 of the fitted `host` entry without its key, with no transfer; a run takes the host CPU and that digest from the laws, predicting the host they timed from any CPU. The step linear law's key holds its own digest too, the sha256 of the published law, so a refit whose law differs is another entry, of which the reuse check takes the newest. | 2026-09-18; revised 2026-10-01, 2026-10-09 (`T_moe`, #502) and 2026-10-11 (#815); label per step kind 2026-10-12 (#843); named 2026-10-14 (#952); `W_inputs` 2026-10-16 (#829); EP on 2026-10-15 (#627, #1106); engine config as the key 2026-10-16 (#973); machine-spec digest in the host-law key 2026-10-16 (#952); host-paced prefill cut 2026-10-24 (#1983); traced prefill 2026-10-24 (#2072); `L_mtp` and the decode draft-KV vector 2026-10-25 (#2080); output prefill draft-KV pass 2026-10-25 (#2100); a prefill launch the device held gives no `W_launch` 2026-10-26 (#2256); TP above 1 2026-10-30 (#2490); a short output prefill's propose pass split off 2026-10-31 (#2492), at the device's lag 2026-11-01 (#2572); a forward's admissions priced apart, `admit` 2026-11-02 (#2620), its intercept once a forward 2026-11-03 (#2705); device, software stack and torch in place of the machine-spec digest 2026-11-03 (#2716); the propose pass unsplit on trace runs 2026-11-06 (#2072); a decode's host-paced `propose` label cut 2026-11-06 (#2917); line-searched alternation, each vector on the rows it prices, 2026-11-06 (#2904); host-law columns from a model's launch features, the recorded graph sets in the host key, 2026-11-09 (#3068); `W_launch` less the launch thread's blocking HIP calls, the held cut gone, 2026-11-09 (#3069); the lead carried across the clocks' drift 2026-11-10 (#3096); the launch bound read before its event 2026-11-10 (#3133); a launch column's held-out error per launch path 2026-11-12 (#3088); DeepSeek-V4's split launch a launch feature 2026-11-12 (#3114); a fit at the pass limit ends there with its vector 2026-11-13 (#2906); a run at a prefix of the capture ladder served, and records at one pooled, 2026-11-15 (#3275); host laws drop no sample 2026-11-15 (#3383); the host CPU taken from the laws, 2026-11-10 ([#2899](https://github.com/jgong5/ATOM/issues/2899)); the laws' own digest in the key, 2026-11-25 ([Ruling on #4035](https://github.com/jgong5/ATOM/pull/4035#issuecomment-7152398301)); the step linear law's own digest in its key, 2026-11-25 ([#4124](https://github.com/jgong5/ATOM/issues/4124)) |
+| D54.1 | A pipeline stage's step linear law and host laws price its own work, the receive and send of its handoff left to `15` D91: one entry per pipeline, a part per stage under `stages`, keyed above one stage by the pipeline width and each stage's layer span; prefill labelled from trace runs, each stage reduced on its own, the handoff in no pass; the draft law on the last stage alone; each stage's host `E` from its release. A stage's decode is cut. | 2026-11-24 ([#4050](https://github.com/jgong5/ATOM/issues/4050)) |
 | D55 | Attention terms summed per request; the padding term is the rung's rectangle, not the batch's. A decode rung may add `rowmod(k)` (D61), and, given the model's routing, one MoE column, the step's real MoE tokens `n` or the experts `X` they reach, the step's DP dummy forwards counted in `X` as one token: the form of smallest step-weighted held-out error, no column among them, adopted with no bar. | 2026-09-18; revised 2026-10-14 (#941), 2026-11-01 (MoE column, #2493), 2026-11-03 (no bar, #2735; dummies in `X`, #2536) and 2026-11-06 (each form fitted on its own rows, #2904) |
 | D56 | Distinguish rank deficiency from coverage gap: drop zero-variance features explicitly, report the condition number, and treat "widening the evidence does not move the error" as evidence the feature is wrong. | 2026-09-18 |
 | D57 | Every fit reports provenance, sample count, dropped count, condition number and validity hull. Report an interval or report nothing. MAD rejection drops no host-law sample; the JIT cut keeps it. | 2026-09-18; revised 2026-11-15 (#3383) |
 | D58 | Refuse rather than fall back on a step kind with no samples. The extrapolation guard is a convex hull or k-NN distance, never a per-feature bounding box; an out-of-hull step is priced `estimated` and unvalidated, its source naming the extrapolation, not refused, and graded by cost accuracy as well as reported apart. The step linear law refuses a discrete value it has no vector for, extrapolates outside its fitted hull, and is validated only inside the hull of its held-out steps; a vector it states `declared`, fitted on another subject, prices declared terms; a captured rung no record reached is filled from the fitted rungs beside it, declared and outside its hull. | 2026-09-18; revised 2026-10-11 (#765), 2026-10-14 (#952), 2026-10-23 (#2011), 2026-11-02 (#2660) and 2026-11-19 (#3737) |
 | D59 | A family is validated on independently gathered data, never by LOO. Rank at least three candidates and report all held-out errors. A law that fits one axis is tested on a second before it ships. | 2026-09-18 |
 | D60 | Laws are piecewise over dispatch bands read from recorded kernel identity. A query with no same-band bracket refuses. At the op level `measure ops` records each point's kernels and `fit ops` interpolates only between same-kernel neighbours, and across neither gap beside a hidden band or a point with a held-out error over 5%, holding out no point whose neighbours are one coordinate away on each side, one row's bytes for a collective whose ranks move the same rows (one byte for `all_gatherv`, `reduce_scatterv` and MORI); MORI at a shape stating G is a family of its own over EP times its largest rank's rows, undensified; a declined leaf falls to its analytical law, counted. An interpolated leaf is validated inside a held-out bracket on each line it interpolates along. | 2026-09-18; op level 2026-10-18 (#1489); declined lines 2026-10-19 (#1493), per gap 2026-10-25 (#2107); adjacent neighbours 2026-10-20 (#1746), a collective's 2026-10-22 (#1908); validated brackets 2026-10-23 (#2011); MORI at G 2026-11-18 (#3688) |
-| D61 | Treatments are stated and the calibration population matched; an assumed treatment is a property of the query, recorded in the run summary. Decode row order, worth 1.77× at a fixed multiset, is a decode feature, `rowmod(k)` in scheduled order, adopted per rung by a four-condition rule. Uniform routing of the MoE segment under DP and EP is an assumed treatment, at every granularity; a decode rung's MoE column counts experts under it, and the skew it cannot see is counted in the error budget, each record's held-out p50 per rung reported, not gated. An eager DP dummy, and a decode that replays no graph while a peer prefills, are priced 0 s under assumed treatments of their own. | 2026-09-18; revised 2026-10-01, 2026-10-14 (#941, #952), 2026-10-22 (#1959), 2026-11-01 (#2493), 2026-11-02 (#2660), 2026-11-03 (#2735) and 2026-11-06 (`rowmod` fitted on its own rows, #2904) |
+| D61 | Treatments are stated and the calibration population matched; an assumed treatment is a property of the query, recorded in the run summary. Decode row order, worth 1.77× at a fixed multiset, is a decode feature, `rowmod(k)` in scheduled order, adopted per rung by a four-condition rule. Uniform routing of the MoE segment under DP and EP is an assumed treatment, at every granularity but an EP decode op point's expert leaf (D61.1); a decode rung's MoE column counts experts under it, and the skew it cannot see is counted in the error budget, each record's held-out p50 per rung reported, not gated. An eager DP dummy, and a decode that replays no graph while a peer prefills, are priced 0 s under assumed treatments of their own. | 2026-09-18; revised 2026-10-01, 2026-10-14 (#941, #952), 2026-10-22 (#1959), 2026-11-01 (#2493), 2026-11-02 (#2660), 2026-11-03 (#2735), 2026-11-06 (`rowmod` fitted on its own rows, #2904) and 2026-12-03 (EP op points, #3945) |
+| D61.1 | `measure ops` draws an EP decode point's expert ids at the model's measured live reach: a reach table given by `--reach`, its model, experts, top-k, EP width and drafts the run's, holds live over uniform mean experts reached per rank by group-rows bin; at a decode point each copy of the expert leaf draws within a pool of each rank's experts sized to the bin's reach; rows no bin holds refuse the point; the table's digest is in the point's key. Prefill points, MORI's leaves, EP off, a drafter's leaves and a run given no table draw uniformly. | 2026-12-03 ([Ruling on #3945](https://github.com/jgong5/ATOM/issues/3945#issuecomment-7298861551), #4346) |
 | D62 | Leading warmth is measured and reported, never charged. Error is reported stratified by the axes the law is linear in. | 2026-09-18 |
 
 ---
