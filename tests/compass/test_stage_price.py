@@ -8,6 +8,8 @@ are one in four, so a stage's paged share is not its layer share. A stage's
 """
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,6 +26,18 @@ from atom.compass.backends.step_stub import StepStubBackend
 from atom.compass.runner.overrides import RunnerRefusal
 
 KIMI_K3 = Path(__file__).with_name("kimi_k3_config.json")
+#: The KDA layers Kimi-K3's model normalises argv's config.json to, as JSON.
+#: The model module imports aiter, which imports on a declared arch.
+NORMALISED = """
+import json, sys
+from atom.compass.drive.on_arch import declare
+declare("gfx950")
+from transformers import PretrainedConfig
+from atom.models.kimi_k3.model import _normalize_kimi_config
+hf = PretrainedConfig.from_dict(json.load(open(sys.argv[1]))["text_config"])
+_normalize_kimi_config(hf)
+print(json.dumps(hf.kimi_kda_layers))
+"""
 
 STEP = BatchView(
     (
@@ -99,10 +113,23 @@ def test_a_stack_with_no_paged_layer_is_refused_naming_it(monkeypatch, tmp_path)
 def test_a_kimi_k3_stage_s_paged_share_is_its_share_of_the_mla_layers(
     monkeypatch, tmp_path
 ):
-    """Kimi-K3's config names its KDA layers, one-based, and no layer kinds;
-    the rest of its stack is MLA, which holds the paged cache."""
+    """Kimi-K3's config names no layer kinds. Its model's normaliser numbers
+    the KDA layers from zero; the rest of its stack is MLA, which holds the
+    paged cache. Before the normaliser runs, the stack is refused."""
     text = json.loads(KIMI_K3.read_text())["text_config"]
+    raw = PretrainedConfig.from_dict(text)
+    with pytest.raises(ValueError, match="linear_attn_config but no layer_types"):
+        stage_backend(monkeypatch, tmp_path, 2, 0, hf_config=raw)
+    normalised = subprocess.run(
+        [sys.executable, "-c", NORMALISED, str(KIMI_K3)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+    )
+    assert normalised.returncode == 0, normalised.stderr[-4000:]
     hf = PretrainedConfig.from_dict(text)
+    hf.kimi_kda_layers = json.loads(normalised.stdout.splitlines()[-1])
     stages = [stage_backend(monkeypatch, tmp_path, 2, k, hf_config=hf) for k in (0, 1)]
     # get_pp_indices(93, k, 2): layers 0-46 and 47-92, holding 11 and 13 of
     # the 24 MLA layers.

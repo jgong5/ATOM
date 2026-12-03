@@ -3,6 +3,7 @@
 sends: the stage output's `_PP_PROXY_KEYS`, split by `_split_tensor_dict`."""
 
 import json
+import logging
 import pickle
 import subprocess
 import sys
@@ -87,7 +88,8 @@ def test_a_send_carries_every_key_atom_sends_split_as_atom_splits_it(monkeypatch
 def _kimi(monkeypatch, pp=2, rank=0, block=BLOCK):
     """Stage `rank` of `pp` of a small Kimi-K3, its AttnRes banking every
     `block` layers, as a simulated run builds it: its model an `UnbuiltModel`
-    whose tree makes the intermediate tensors `KimiLinearModel` makes."""
+    whose tree makes the intermediate tensors `KimiLinearModel` makes, its
+    language model's stack ending where `make_layers` ends it."""
     stage = _stage(monkeypatch)
     stage.config.pipeline_parallel_size = pp
     stage.config.parallel_config.pipeline_parallel_rank = rank
@@ -99,6 +101,9 @@ def _kimi(monkeypatch, pp=2, rank=0, block=BLOCK):
     stage.model.tree.make_empty_intermediate_tensors = (
         make_empty_intermediate_tensors_factory(["hidden_states", "block_residual"], 8)
     )
+    _, end = get_pp_indices(LAYERS, rank, pp)
+    stack = SimpleNamespace(end_layer=end)
+    stage.model.tree.language_model = SimpleNamespace(model=stack)
     return stage
 
 
@@ -135,6 +140,19 @@ def test_a_kimi_k3_stage_sends_its_hidden_states_and_window_and_no_residual(
     parts = _parts(_kimi(monkeypatch, block=block))
     window = [("rccl", N * depth * 8 * 2)] if depth else []
     assert parts[2:] == [("rccl", N * 8 * 2), *window, ("rccl", N * TOPK * 4)]
+
+
+def test_a_kimi_k3_stage_sends_without_partitioning_its_stack_again(
+    monkeypatch, caplog
+):
+    """ATOM's partitioner logs a split it cannot make even at every call; ten
+    layers over three stages is one, logged once as the stage is built."""
+    stage = _kimi(monkeypatch, 3, 1)
+    with caplog.at_level(logging.INFO, logger="atom.models.utils"):
+        caplog.clear()
+        for _ in range(3):
+            _parts(stage)
+    assert not [r for r in caplog.records if r.name == "atom.models.utils"]
 
 
 def test_a_key_in_the_output_and_in_atoms_keys_is_priced(monkeypatch):

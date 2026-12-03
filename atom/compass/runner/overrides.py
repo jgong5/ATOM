@@ -1772,13 +1772,12 @@ class PipelineFrames:
         makes, read off the tree an `UnbuiltModel` holds, or hidden states and
         residual where the model has none. Kimi-K3's AttnRes block window
         (`block_residual`) is ``[n, k, hidden_size]``: one snapshot per layer
-        below the stage's end whose index is a multiple of
+        below the built stack's `end_layer` whose index is a multiple of
         `attn_res_block_size`, where `AttnRes.maybe_close_block` banks one, and
         none without that size. A drafter's target aux hidden states
         (`pp_comm.PP_AUX_KEY`) are as many hidden-size columns as ATOM's relay
         sends on (`PPAuxRelay`)."""
         from atom.distributed.pp_comm import PP_AUX_KEY
-        from atom.models.utils import get_pp_indices
 
         self._setup_pp_shared_indexer()
         meta, on = partial(torch.empty, device="meta"), self._pp_send_needs_sparse
@@ -1796,10 +1795,11 @@ class PipelineFrames:
         )
         window, block = None, getattr(text, "attn_res_block_size", None)
         if "block_residual" in carried and block:
-            rank = self.config.parallel_config.pipeline_parallel_rank
-            pp = _config_field(self, "pipeline_parallel_size")
-            _, end = get_pp_indices(text.num_hidden_layers, rank, pp)
-            window = meta(n, -(-end // block), text.hidden_size, dtype=dtype)
+            stack = model  # the stack this stage built, under its wrappers
+            while not hasattr(stack, "end_layer"):
+                stack = stack.model
+            depth = -(-stack.end_layer // block)
+            window = meta(n, depth, text.hidden_size, dtype=dtype)
         relay = getattr(self, "pp_aux_relay", None)
         columns = len(relay.outgoing_ids) * relay.spec.hidden_size if relay else 0
         return {
