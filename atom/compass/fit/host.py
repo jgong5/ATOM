@@ -90,8 +90,11 @@ from atom.compass.backends import launch_features
 from atom.compass.backends.cost import IDLE_GROUP_PERIOD
 from atom.compass.backends.json_file import read_jsonl
 from atom.compass.backends.step_labels import (
+    DECODE_QUEUED,
     STALLS,
     WAITS,
+    decode_queued,
+    decode_queued_on,
     digest,
     dp_peer_cut_on,
     dp_peer_cuts,
@@ -111,10 +114,12 @@ from atom.compass.backends.step_linear_fit import (
     fit_host,
     fit_intake,
     fit_relay,
+    fit_relay_joined,
     fit_src,
     fit_stream,
     fit_tokenizer,
     host_queue_spec,
+    relay_join_on,
     streams,
 )
 from atom.compass.fit import host_blocks, publish
@@ -212,9 +217,13 @@ def host_laws(
     segments take the records' engine queue (`record_queue_depths`); under
     ``COMPASS_FIT_DP_PEER_CUT=1`` (`step_labels.DP_PEER_CUT_ENV`), which the
     samples' labels took, the report's ``dp_peer_cut`` states the cut
-    (`record_peer_cuts`). The kind-block fit, the launch waits and stalls and
-    the queue column each fit one entry, so a pipeline's samples, fitted per
-    stage, refuse them."""
+    (`record_peer_cuts`). Under ``COMPASS_DECODE_QUEUED=1``
+    (`step_labels.DECODE_QUEUED_ENV`) the entry also states
+    `step_labels.DECODE_QUEUED`, per capture rung the records' median MTP
+    decode device gap (`step_labels.decode_queued`), which a run's MTP decode
+    queues ahead of its launch. The kind-block fit, the launch waits and
+    stalls, the queue column and the decode gap each fit one entry, so a
+    pipeline's samples, fitted per stage, refuse them."""
     from scipy.spatial import QhullError
 
     bare = sorted(
@@ -239,11 +248,12 @@ def host_laws(
         or launch_wait_on()
         or launch_stall_on()
         or host_queue_spec() is not None
+        or decode_queued_on()
     ):
         raise ValueError(
             "the samples are a pipeline's stages, fitted apart; the kind-block "
-            "host fit, COMPASS_FIT_LAUNCH_WAIT, COMPASS_FIT_LAUNCH_STALL and "
-            "COMPASS_FIT_HOST_QUEUE each fit one entry"
+            "host fit, COMPASS_FIT_LAUNCH_WAIT, COMPASS_FIT_LAUNCH_STALL, "
+            "COMPASS_FIT_HOST_QUEUE and COMPASS_DECODE_QUEUED each fit one entry"
         )
     if long := launch_features.long_tokens_fit():
         # `launch_features.LONG_ENV`: each sample's `LONG_CONTEXT`, as a run predicts it.
@@ -266,6 +276,10 @@ def host_laws(
         # `step_labels.STALL_ENV`: the records' launch stalls, per launch path.
         report[STALLS] = stall_prices(map(record_ranks, records))
         host[STALLS] = stall_entry(report[STALLS])
+    if decode_queued_on():
+        # `step_labels.DECODE_QUEUED_ENV`: the records' decode device gap, per rung.
+        host[DECODE_QUEUED] = decode_queued(map(record_ranks, records))
+        report[DECODE_QUEUED] = dict(host[DECODE_QUEUED])
     stamped = [r for r in records if (Path(r) / "steps" / INTAKE_RECORD).is_file()]
     windows = None if steady is None else [steady.get(Path(r), []) for r in stamped]
     queued = None if busy is None else [busy.get(Path(r), []) for r in stamped]
@@ -289,7 +303,18 @@ def host_laws(
         ("http_intake", lambda: fit_intake(steps, calls, windows, queued)),
         ("hops", lambda: fit_hops(steps, clients)),
         *([("http_stream", lambda: fit_stream(steps))] if streamed else []),
-        *([("relay", lambda: fit_relay(relayed))] if relayed else []),
+        *(
+            [
+                (
+                    "relay",
+                    lambda: (fit_relay_joined if relay_join_on() else fit_relay)(
+                        relayed
+                    ),
+                )
+            ]
+            if relayed
+            else []
+        ),
     ):
         try:
             if not steps:

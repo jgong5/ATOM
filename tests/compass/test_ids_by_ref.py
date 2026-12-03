@@ -144,6 +144,9 @@ def test_decode_s_intake_and_turn_order_count_a_reference_s_ids_inline(
     intake = (1e-4, 1e-8, 1e-4)
     monkeypatch.delenv(compass_run.ENV, raising=False)
     monkeypatch.setattr(compass_run, "http_intake", lambda: intake)
+    monkeypatch.setattr(
+        compass_run, "http_intake_bytes", lambda: lambda n: intake[1] * n
+    )
     charged, charge = [], compass_loop.charge
     monkeypatch.setattr(
         compass_loop, "charge", lambda d: charged.append(d) or charge(d)

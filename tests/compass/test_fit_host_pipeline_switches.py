@@ -2,15 +2,15 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """`compass fit host` on a pipeline's stages fits each stage's laws apart
-(`fit.host._staged`). The kind-block fit, the launch waits, the launch stalls
-and the engine-queue column each fit one host entry, so a pipeline's records
-under any of their switches refuse, naming the switches, before any law is
-fitted; unset, the same records fit as before."""
+(`fit.host._staged`). The kind-block fit, the launch waits, the launch stalls,
+the engine-queue column and the MTP decode gap each fit one host entry, so a
+pipeline's records under any of their switches refuse, naming the switches,
+before any law is fitted; unset, the same records fit as before."""
 
 import pytest
 from test_fit_host import _pipeline, clients, fit
 
-from atom.compass.backends.step_labels import STALL_ENV, WAIT_ENV
+from atom.compass.backends.step_labels import DECODE_QUEUED_ENV, STALL_ENV, WAIT_ENV
 from atom.compass.backends.step_linear_fit import HOST_QUEUE_ENV
 from atom.compass.fit.host_blocks import KIND_BLOCKS_ENV
 
@@ -19,6 +19,7 @@ SWITCHES = {
     "launch waits": (WAIT_ENV, "1"),
     "launch stalls": (STALL_ENV, "1"),
     "queue column": (HOST_QUEUE_ENV, "4:prefill.E"),
+    "decode gap": (DECODE_QUEUED_ENV, "1"),
 }
 
 
