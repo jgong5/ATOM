@@ -142,3 +142,141 @@ def test_a_serial_drafter_s_propose_vector_adds_no_tokens(samples):
     }
     with pytest.raises(ValueError, match="serial drafter's propose vector"):
         StepLinearLaw(law)
+
+
+def test_under_draft_middle_an_output_prefill_s_draft_is_its_propose_over_its_tokens(
+    tmp_path,
+):
+    """GLM-5.3-Flash's MTP (#752) fills its draft KV inside propose on an output
+    prefill (`COMPASS_FIT_DRAFT_MIDDLE`: that step's draft is its propose alone);
+    with the switch too, that propose follows the step's prefill tokens, and a
+    middle chunk's draft stays its draft prefill vector's."""
+    from test_step_linear_draft_middle import MARKER, _kv
+
+    from atom.compass.backends.step_labels import label
+    from atom.compass.backends.step_linear_fit import DRAFT_MIDDLE
+
+    base = 2e-3
+    plan, k = [], 0
+    for rows, rung, s in _steps(3):
+        prefill = not rows[0][2]
+        output = prefill and k % 2 == 1
+        k += prefill
+        tokens = sum(q for q, _, d in rows if not d)
+        if not prefill:
+            plan.append((rows, rung, s, True, 0.1 * s, None, None))
+        elif output:
+            p = base + PER_TOKEN * tokens
+            plan.append((rows, rung, s, True, p, MARKER, p))
+        else:
+            plan.append((rows, rung, s, False, _kv(rows), None, None))
+    path = tmp_path / "dp0.jsonl"
+    _record(path, [(r, g, s + d + (m or 0)) for r, g, s, _, d, m, _ in plan])
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    for line, (_, _, s, out, _, m, p) in zip(lines, plan):
+        line.update(produces_output=out, d_target_ns=round(s * 1e9))
+        if m is not None:
+            line["d_draft_kv_ns"] = round(m * 1e9)
+        if p is not None:
+            line["d_propose_ns"] = round(p * 1e9)
+    path.write_text("".join(json.dumps(traced(x)) + "\n" for x in lines))
+    samples = label(path)[0]
+    options = {"form": "history", "draft_middle": True}
+    off = fit(samples, options)[0]
+    on = fit(samples, {**options, "propose_tokens": True})[0]
+    assert on["draft"][DRAFT_MIDDLE] == "propose"
+    assert on["draft"]["propose"]["coefficients"] == pytest.approx(
+        {"step": base, "seqs": 0.0, "tokens": PER_TOKEN}, rel=1e-4, abs=1e-9
+    )
+    assert set(off["draft"]["propose"]["coefficients"]) == {"step", "seqs"}
+    rest = lambda law: {k: v for k, v in law["draft"].items() if k != "propose"}
+    assert rest(on) == rest(off)
+    for key in ("prefill", "decode"):
+        assert on[key] == off[key]
+    backend = StepLinearBackend(StepLinearLaw(on))
+    for q in (512, 3000, 8000):
+        view = (RequestShape(q, q + 20000, False),)
+        output = backend.price(BatchView(view, produces_output=True))
+        assert output.draft_seconds == pytest.approx(base + PER_TOKEN * q, rel=1e-3)
+        assert not [t for t in output.terms if t.name.startswith("draft.")]
+        middle = backend.price(BatchView(view, produces_output=False))
+        assert middle.draft_seconds == pytest.approx(
+            _kv(((q, q + 20000, False),)), rel=1e-3
+        )
+
+
+def test_query_cached_needs_the_tokens_switch_and_is_0_or_1():
+    from atom.compass.backends.step_linear_fit import PROPOSE_QUERY_CACHED_ENV
+
+    assert env_options({PROPOSE_QUERY_CACHED_ENV: "1"}) == {"propose_query_cached": True}
+    assert env_options({PROPOSE_QUERY_CACHED_ENV: "0"}) == {}
+    with pytest.raises(ValueError, match=PROPOSE_QUERY_CACHED_ENV):
+        env_options({PROPOSE_QUERY_CACHED_ENV: "2"})
+
+
+def test_query_cached_alone_is_refused(samples):
+    with pytest.raises(ValueError, match="set propose_tokens too"):
+        _fit(samples, propose_query_cached=True)
+
+
+def test_under_draft_middle_the_propose_vector_adds_query_cached_after_tokens(tmp_path):
+    """GLM-5.3-Flash's MTP (#752) attends each token of its output prefill over
+    its row's history: with both switches the propose vector follows the
+    prefill tokens and their query x cached history, and a run prices both."""
+    from test_step_linear_draft_middle import MARKER, _kv
+
+    from atom.compass.backends.step_labels import label
+    from atom.compass.backends.step_linear_fit import DRAFT_MIDDLE
+
+    base, per_qc = 2e-3, 2e-12
+    plan, k = [], 0
+    for rows, rung, s in _steps(3):
+        prefill = not rows[0][2]
+        output = prefill and k % 2 == 1
+        k += prefill
+        tokens = sum(q for q, _, d in rows if not d)
+        qc = sum(q * (c - q) for q, c, d in rows if not d)
+        if not prefill:
+            plan.append((rows, rung, s, True, 0.1 * s, None, None))
+        elif output:
+            p = base + PER_TOKEN * tokens + per_qc * qc
+            plan.append((rows, rung, s, True, p, MARKER, p))
+        else:
+            plan.append((rows, rung, s, False, _kv(rows), None, None))
+    path = tmp_path / "dp0.jsonl"
+    _record(path, [(r, g, s + d + (m or 0)) for r, g, s, _, d, m, _ in plan])
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    for line, (_, _, s, out, _, m, p) in zip(lines, plan):
+        line.update(produces_output=out, d_target_ns=round(s * 1e9))
+        if m is not None:
+            line["d_draft_kv_ns"] = round(m * 1e9)
+        if p is not None:
+            line["d_propose_ns"] = round(p * 1e9)
+    path.write_text("".join(json.dumps(traced(x)) + "\n" for x in lines))
+    samples = label(path)[0]
+    options = {"form": "history", "draft_middle": True, "propose_tokens": True}
+    tok = fit(samples, options)[0]
+    on = fit(samples, {**options, "propose_query_cached": True})[0]
+    assert list(on["draft"]["propose"]["coefficients"]) == [
+        "step", "seqs", "tokens", "query_cached"
+    ]
+    assert on["draft"]["propose"]["coefficients"] == pytest.approx(
+        {"step": base, "seqs": 0.0, "tokens": PER_TOKEN, "query_cached": per_qc},
+        rel=1e-3, abs=1e-9,
+    )
+    assert on["draft"][DRAFT_MIDDLE] == "propose"
+    assert "draft propose over prefill tokens and query x cached" in on["provenance"]
+    rest = lambda law: {k: v for k, v in law["draft"].items() if k != "propose"}
+    assert rest(on) == rest(tok)
+    for key in ("prefill", "decode"):
+        assert on[key] == tok[key]
+    backend = StepLinearBackend(StepLinearLaw(on))
+    for q, history in ((512, 20000), (3000, 1000), (8000, 60000)):
+        view = (RequestShape(q, q + history, False),)
+        output = backend.price(BatchView(view, produces_output=True))
+        terms = {t.name: t.seconds for t in output.draft_terms}
+        assert terms["draft.propose.query_cached"] == pytest.approx(per_qc * q * history, rel=1e-3)
+        assert output.draft_seconds == pytest.approx(
+            base + PER_TOKEN * q + per_qc * q * history, rel=1e-3
+        )
+        assert not [t for t in output.terms if t.name.startswith("draft.")]

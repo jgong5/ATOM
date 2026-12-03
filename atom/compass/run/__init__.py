@@ -469,6 +469,11 @@ HOST_TERMS = ("http_intake", "tokenizer")
 #: A prefill-decode run's prefill host entry's term pricing the relay of its
 #: response through the router to decode (`relay`).
 RELAY_TERM = "relay"
+#: The keys that make an ``http_intake`` or ``relay`` term's bytes part
+#: piecewise-linear with one knot (`per_bytes`): ``per_byte_s`` a byte up to
+#: ``knot_bytes``, ``per_byte_hi_s`` a byte above it. Both or neither; with
+#: neither the bytes part is ``per_byte_s`` a byte, as before.
+KNOT_KEYS = ("knot_bytes", "per_byte_hi_s")
 #: A streaming server's host entry's term pricing its API loop's work per SSE
 #: event it sends (`http_stream`).
 STREAM_TERM = "http_stream"
@@ -851,12 +856,18 @@ def _check_host(path, host: dict) -> None:
     """Refuse a ``host`` entry the runner would read as zero host time, or
     whose ``tokenizer`` or ``http_intake`` term the frontend would misread."""
     from atom.compass.backends.launch_features import LONG_TOKENS, PATHS
-    from atom.compass.backends.step_labels import FIRST_LAUNCH_KEY, STALLS, WAITS
+    from atom.compass.backends.step_labels import (
+        DECODE_QUEUED,
+        FIRST_LAUNCH_KEY,
+        STALLS,
+        WAITS,
+    )
     from atom.compass.runner.overrides import ADMISSION_IN_E, HOST_LAW_KINDS, SEGMENTS
 
     laws, columns = host.get("laws", {}), host.get("columns", {})
     paths, stalls = host.get(PATHS, {}), host.get(STALLS, {})
     waits = host.get(WAITS, [])
+    queued = host.get(DECODE_QUEUED, {})
     if (
         set(host)
         - {
@@ -870,6 +881,7 @@ def _check_host(path, host: dict) -> None:
             STALLS,
             WAITS,
             LONG_TOKENS,
+            DECODE_QUEUED,
             *HOST_TERMS,
             INGRESS,
             RELAY_TERM,
@@ -901,6 +913,14 @@ def _check_host(path, host: dict) -> None:
         or not (
             isinstance(host.get(LONG_TOKENS, 1), int) and host.get(LONG_TOKENS, 1) > 0
         )
+        or not isinstance(queued, dict)
+        or not all(
+            isinstance(k, str)
+            and k.isdigit()
+            and isinstance(v, (int, float))
+            and v >= 0
+            for k, v in queued.items()
+        )
     ):
         raise ValueError(
             f"{path}: host is {host!r}; it takes skip, a list of {SEGMENTS}, "
@@ -912,6 +932,8 @@ def _check_host(path, host: dict) -> None:
             f"{FIRST_LAUNCH_KEY} it was counted on, {WAITS}, a list of the kinds "
             "whose launch waits for the device end of the forward before it, "
             f"{LONG_TOKENS}, the positive context bound of the long_context feature, "
+            f"{DECODE_QUEUED}, mapping capture rungs to the non-negative seconds an "
+            "MTP decode queues ahead of its launch, "
             "admit, three coefficients on a forward's admissions or null, "
             "key, the host key the laws were fitted under, hops, the terms "
             f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, and {INGRESS}, "
@@ -949,34 +971,40 @@ def _check_host(path, host: dict) -> None:
     hull = intake.get("bytes", [0, 0]) if isinstance(intake, dict) else None
     if intake is not None and not (
         _seconds(
-            {k: v for k, v in intake.items() if k != "bytes"},
+            {k: v for k, v in intake.items() if k not in ("bytes", "knot_bytes")},
             {"fixed_s", "per_byte_s"},
-            {"idle_s"},
+            {"idle_s", "per_byte_hi_s"},
         )
         and isinstance(hull, list)
         and _seconds(dict(enumerate(hull)), {0, 1})
         and hull[0] <= hull[1]
+        and _knot(intake)
     ):
         raise ValueError(
             f"{path}: host's http_intake is {intake!r}; it takes fixed_s and "
-            "per_byte_s, and idle_s optional, each a non-negative number, and "
-            "bytes optional, the body bytes it was fitted over, [lo, hi]"
+            "per_byte_s, and idle_s optional, each a non-negative number, "
+            "bytes optional, the body bytes it was fitted over, [lo, hi], and "
+            "knot_bytes, a positive number, with per_byte_hi_s, a non-negative "
+            "one, both or neither"
         )
     term = host.get(RELAY_TERM)
     hull = term.get("bytes", [0, 0]) if isinstance(term, dict) else None
     if term is not None and not (
         _seconds(
-            {k: v for k, v in term.items() if k != "bytes"},
+            {k: v for k, v in term.items() if k not in ("bytes", "knot_bytes")},
             {"fixed_s", "per_byte_s"},
+            {"per_byte_hi_s"},
         )
         and isinstance(hull, list)
         and _seconds(dict(enumerate(hull)), {0, 1})
         and hull[0] <= hull[1]
+        and _knot(term)
     ):
         raise ValueError(
             f"{path}: host's relay is {term!r}; it takes fixed_s and per_byte_s, "
-            "each a non-negative number, and bytes optional, the bytes of the "
-            "requests it was fitted over, [lo, hi]"
+            "each a non-negative number, bytes optional, the bytes of the "
+            "requests it was fitted over, [lo, hi], and knot_bytes, a positive "
+            "number, with per_byte_hi_s, a non-negative one, both or neither"
         )
     term = host.get(STREAM_TERM)
     if term is not None and not _seconds(term, {"per_event_s"}):
@@ -999,6 +1027,20 @@ def _rate(term, kind: str) -> bool:
     search = {"chars_per_s"} if kind == "segment" else set()
     return _seconds(term, {"fixed_s", "tokens_per_s"}, search) and all(
         v > 0 for k, v in term.items() if k != "fixed_s"
+    )
+
+
+def _knot(term: dict) -> bool:
+    """Whether `term` states ``knot_bytes`` and ``per_byte_hi_s`` both or
+    neither (`KNOT_KEYS`), ``knot_bytes`` a finite positive number."""
+    if not any(k in term for k in KNOT_KEYS):
+        return True
+    knot = term.get("knot_bytes")
+    return (
+        all(k in term for k in KNOT_KEYS)
+        and type(knot) in (int, float)
+        and math.isfinite(knot)
+        and knot > 0
     )
 
 
@@ -2496,7 +2538,7 @@ def runner(model_runner, tree) -> None:
     from atom.compass.artifacts import machine_platform
     from atom.compass.backends.geometry import Parallelism
     from atom.compass.backends.launch_features import LONG_TOKENS, PATHS, stated
-    from atom.compass.backends.step_labels import STALLS, WAITS
+    from atom.compass.backends.step_labels import DECODE_QUEUED, STALLS, WAITS
     from atom.compass.backends.step_linear import StepLinearBackend, StepLinearLaw
     from atom.compass.backends.step_roofline import (
         StepFallbackBackend,
@@ -2683,6 +2725,7 @@ def runner(model_runner, tree) -> None:
             paths=host.get(PATHS),
             stalls=host.get(STALLS),
             waits=host.get(WAITS, ()),
+            queued=host.get(DECODE_QUEUED),
         )
         if replay is not None:
             replay.now = lambda: float(slot[0])
@@ -3608,6 +3651,30 @@ def relay() -> tuple[float, float, float] | None:
     if (term := _host_term(RELAY_TERM)) is None:
         return None
     return term["fixed_s"], term["per_byte_s"], hop(run, "router_s")
+
+
+def per_bytes(term: dict | None):
+    """The bytes part of an ``http_intake`` or ``relay`` `term`, a function of
+    n bytes: ``per_byte_s x n``, or with `KNOT_KEYS` ``per_byte_s x min(n,
+    knot_bytes) + per_byte_hi_s x max(0, n - knot_bytes)`` (#752, GLM Cell B:
+    decode's intake costs less a byte above ~2 MB); None for no term."""
+    if term is None:
+        return None
+    per_byte = term["per_byte_s"]
+    if "knot_bytes" not in term:
+        return lambda n: per_byte * n
+    knot, hi = term["knot_bytes"], term["per_byte_hi_s"]
+    return lambda n: per_byte * min(n, knot) + hi * max(0, n - knot)
+
+
+def http_intake_bytes():
+    """`per_bytes` of the term `http_intake` reads; None where it reads none."""
+    return per_bytes(_intake_term())
+
+
+def relay_bytes():
+    """`per_bytes` of the term `relay` reads; None where `relay` is None."""
+    return None if relay() is None else per_bytes(_host_term(RELAY_TERM))
 
 
 def http_stream() -> float | None:

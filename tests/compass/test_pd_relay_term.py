@@ -39,6 +39,9 @@ def write(tmp_path, monkeypatch, **run):
         {"fixed_s": -1e-3, "per_byte_s": 1e-8},
         {"fixed_s": 1e-3, "per_byte_s": 1e-8, "bytes": [10, 1]},
         {"fixed_s": 1e-3, "per_byte_s": 1e-8, "idle_s": 1e-3},
+        {"fixed_s": 1e-3, "per_byte_s": 1e-8, "knot_bytes": 100},
+        {"fixed_s": 1e-3, "per_byte_s": 1e-8, "per_byte_hi_s": 1e-9},
+        {"fixed_s": 1e-3, "per_byte_s": 1e-8, "knot_bytes": 0, "per_byte_hi_s": 1e-9},
     ],
 )
 def test_a_relay_term_the_frontend_would_misread_is_refused(
@@ -63,7 +66,7 @@ def test_a_prefill_decode_run_reads_its_prefill_entry_s_relay_with_router_s(
     assert compass_run.relay() is None
 
 
-def stamped(body: bytes, relay, request=0):
+def stamped(body: bytes, relay, request=0, relay_b=None):
     """The arrival `_stamping` asks for a JSON response `body` sent on the
     relay, None for the channel's lookahead, and the body it sends, for a
     request of `request` bytes, the LP at 2 s and the lookahead 1 ms."""
@@ -84,7 +87,7 @@ def stamped(body: bytes, relay, request=0):
         sent.append(message)
 
     async def go():
-        relayed = _stamping(send, rt, RELAY, relay, [request])
+        relayed = _stamping(send, rt, RELAY, relay, [request], relay_b)
         head = [(b"content-type", b"application/json")]
         await relayed({"type": "http.response.start", "status": 200, "headers": head})
         await relayed({"type": "http.response.body", "body": body})
@@ -112,3 +115,29 @@ def test_a_relayed_response_carries_its_relay_time_past_router_s_as_its_service(
         at, sent = stamped(body, relay)
         assert at is None and relay_carried(sent)[1] == 0.0
         assert RELAY_SERVICE.encode() not in sent
+
+
+def test_a_relay_term_with_a_knot_prices_the_bytes_above_it_at_its_own_rate(
+    tmp_path, monkeypatch
+):
+    """``knot_bytes`` and ``per_byte_hi_s`` (both or neither) make the bytes
+    part piecewise-linear: ``per_byte_s`` a byte up to the knot, then
+    ``per_byte_hi_s``; a term without them prices every byte at ``per_byte_s``."""
+    write(tmp_path, monkeypatch, router_s=2e-3, host={"relay": TERM})
+    plain = compass_run.relay_bytes()
+    assert plain(9000) == 9000 * 1e-6
+    term = {**TERM, "knot_bytes": 5000, "per_byte_hi_s": 2e-7}
+    write(tmp_path, monkeypatch, router_s=2e-3, host={"relay": term})
+    assert compass_run.relay() == (1.5e-3, 1e-6, 2e-3)
+    knotted = compass_run.relay_bytes()
+    assert knotted(4000) == pytest.approx(4000 * 1e-6)
+    assert knotted(9000) == pytest.approx(5000 * 1e-6 + 4000 * 2e-7)
+    body = json.dumps({"kv_transfer_params": {"x": 1}, "prompt_token_ids": list(range(100_000, 101_000))})
+    body = body.encode()
+    n = 4000 + len(body)
+    at, sent = stamped(body, compass_run.relay(), 4000, knotted)
+    took = 1.5e-3 + 5000 * 1e-6 + (n - 5000) * 2e-7
+    assert at is None and relay_service(sent) == pytest.approx(took - 2e-3)
+    # No relay, no bytes part.
+    write(tmp_path, monkeypatch, host={"relay": term})
+    assert compass_run.relay_bytes() is None

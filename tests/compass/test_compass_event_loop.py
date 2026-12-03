@@ -1624,6 +1624,26 @@ def test_a_body_outside_the_intake_hull_is_charged_nothing_and_named(
     ]
 
 
+def test_an_intake_with_a_knot_charges_the_bytes_above_it_at_its_own_rate(
+    run, monkeypatch, tmp_path
+):
+    from atom.compass import run as compass_run
+
+    intake = {"fixed_s": 2e-3, "per_byte_s": 1e-6, "idle_s": 2e-3, "bytes": [500, 4000],
+              "knot_bytes": 2000, "per_byte_hi_s": 2.5e-7}
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps({"bound_s": 600.0, "host": {"http_intake": intake}}))
+    monkeypatch.setenv(compass_run.ENV, str(path))
+    entered = []
+
+    async def app(scope, receive, send):
+        entered.append(asyncio.get_running_loop().time())
+
+    arrival = _burst(run, monkeypatch, 2, app, {0: 1000, 1: 3000})
+    first = arrival + 2e-3 + 1000 * 1e-6
+    assert entered == pytest.approx([first, first + 2e-3 + 2000 * 1e-6 + 1000 * 2.5e-7])
+
+
 def test_a_request_that_finds_no_intake_on_the_loop_is_charged_the_idle_one(
     run, monkeypatch, tmp_path
 ):

@@ -201,9 +201,14 @@ drops the short ones as outliers. Either side without samples fits as unset.
 Under `PROPOSE_TOKENS_ENV` at ``1``, at `data_parallel_size` 1 without a
 serial drafter, the `propose` vector adds `tokens`, the step's prefill tokens
 (`PROPOSE_EXTRA`): a drafter whose output prefill's propose pass runs over
-every token the step computes.
+every token the step computes. With `PROPOSE_QUERY_CACHED_ENV` at ``1`` too it
+adds `query_cached` after it, the prefill rows' summed query x cached history:
+a drafter whose pass attends those tokens over their rows' history.
 On an MTP record both prefill vectors, the target's and the draft's, add
 `seqs` and `out` (`StepLinearLaw`).
+Under `PREFILL_SHORT_ENV` at a token count K the target's prefill vector adds
+`short`, `max(0, K - tokens)`, last, and states `short_tokens` K: a short
+step's own slope beside the device-bound steps' (`StepLinearLaw`).
 Records whose decodes time an EAGLE3 drafter's passes (`passes_s`) fit the
 draft law's `forward` vector instead, each pass a sample at its own features
 (`serial_passes`), with `passes` the count every such step ran, and its
@@ -243,7 +248,18 @@ target's do.
 Opt-in columns and rules (`env_options`, each off unless asked for, so a fit
 without them writes the law it wrote before them), each column counted by the
 `step_linear` function the backend prices it with: `row_padding` adds the decode
-column of that name to every rung (`ROW_PADDING_ENV`); `gather_rows` and
+column of that name to every rung (`ROW_PADDING_ENV`); `padded` adds the decode
+indicator of that name, a graph replayed with pad rows, to every rung, fitted 0
+where it never varies (`PADDED_ENV`); `draft_middle` fits the draft law's
+prefill vector on the middle chunks alone and states `output_prefill_draft`,
+an output prefill's draft priced by `propose` alone (`DRAFT_MIDDLE_ENV`);
+`decode_shared` fits the decode rungs in
+the `shared` form's one solve, context and graph_padding slopes shared by every
+rung and an intercept (and under `padded` a `padded` coefficient) per rung,
+whatever the form, whose prefill vector it leaves as it is; like the shared
+form it adopts no MoE column and states no `moe_routing`, and refuses
+`row_padding` and `peer_tokens`, but at ``moe_tokens`` each rung carries a
+`moe_tokens` coefficient over the records' routing (`DECODE_SHARED_ENV`); `gather_rows` and
 `moe_imbalance` add the prefill columns of those names above `dp` 1, the vector
 stating `ranks` and `moe_imbalance`'s `min_spread`, `gather_rows` ``pad`` the
 column `gather_pad_rows` in its place, the gather's pad rows alone, and
@@ -316,6 +332,8 @@ from pathlib import Path
 
 import numpy as np
 
+from atom.compass.backends.json_file import read_jsonl
+
 from atom.compass.backends import json_file, launch_features, step_labels
 from atom.compass.backends.cost import fold_seconds
 from atom.compass.backends.shape import (
@@ -353,6 +371,7 @@ from atom.compass.backends.step_linear import (
     moe_column,
     moe_tokens,
     peer_share,
+    padded,
     peer_tokens,
     row_padding,
     rowmod,
@@ -506,6 +525,32 @@ ROW_PADDING_ENV = "COMPASS_FIT_ROW_PADDING"
 GATHER_ROWS_ENV = "COMPASS_FIT_GATHER_ROWS"
 MOE_IMBALANCE_ENV = "COMPASS_FIT_MOE_IMBALANCE"
 UNEVEN_ROWS_ENV = "COMPASS_FIT_UNEVEN_ROWS"
+#: Decode `padded` (`step_linear.padded`), at every rung: 1 on a step whose rows
+#: are fewer than its capture rung (a graph replayed with pad rows), else 0.
+PADDED_ENV = "COMPASS_FIT_PADDED"
+#: The draft law's prefill vector fitted on the middle chunks alone, an output
+#: prefill's draft priced by the `propose` vector alone (`DRAFT_MIDDLE`): for a
+#: drafter whose output prefill runs its draft-KV fill inside `propose`, after
+#: `forward_done_event`, so that the pass's own label (`d_draft_kv_ns`) is an
+#: empty marker. GLM-5.3-Flash's MTP stamps it at about 6 us on every output
+#: prefill (#752 cal.v2: median 5.9 us, max 11.8 us, 2,256 steps), and those
+#: near-zero labels, fitted beside the middle chunks' 7-18 ms under the
+#: relative-error solve, left the prefill vector at a flat ~11 ms over every
+#: history (`tokens` at 0, residual centre -15%) and priced each output
+#: prefill's empty pass at up to 7 ms.
+DRAFT_MIDDLE_ENV = "COMPASS_FIT_DRAFT_MIDDLE"
+#: The draft law's key under `DRAFT_MIDDLE_ENV`, in place of
+#: `output_prefill_kv`: on an output prefill its prefill vector prices nothing
+#: and its `propose` vector, fitted on the step's whole draft label, the draft.
+DRAFT_MIDDLE = "output_prefill_draft"
+#: The decode solve of the `shared` form (context and graph_padding slopes
+#: shared by every rung, an intercept per rung, and with `PADDED_ENV` a
+#: `padded` coefficient per rung) under any form, the prefill vector keeping
+#: its form's columns: `--form shared` would also drop `history` from it. At
+#: ``moe_tokens`` each rung also carries a `moe_tokens` coefficient, the step's
+#: real MoE tokens (fitted 0 at a rung where they never vary), over the
+#: records' `moe_routing`, which it then needs.
+DECODE_SHARED_ENV = "COMPASS_FIT_DECODE_SHARED"
 #: Prefill `tail_peers` (`step_linear.tail_peers`): a rank's real-row peers at a
 #: step its group runs a finishing prompt's tail at.
 TAIL_PEERS_ENV = "COMPASS_FIT_TAIL_PEERS"
@@ -599,12 +644,27 @@ DECODE_ROWS_ENV = "COMPASS_FIT_DECODE_ROWS"
 #: alone it fits one 20.1 ms constant and drops 384 of 1,915 passes, and a
 #: short output prefill then holds the device ~16 ms past the real one.
 PROPOSE_TOKENS_ENV = "COMPASS_FIT_PROPOSE_TOKENS"
+#: Whether, under `PROPOSE_TOKENS_ENV`, the draft law's `propose` vector also
+#: adds `query_cached` (``1`` on; `PROPOSE_EXTRA`), the prefill rows' summed
+#: query x cached history: GLM-5.3-Flash's MTP attends every token of its
+#: output prefill over its row's history. On #752's CAL (cal.v2 + cal.add1,
+#: TP4) an 8k-token pass took 8.2 ms on histories under 16k a row and 13.2 ms
+#: past 64k; over `[1, seqs, tokens]` one slope cannot hold both.
+PROPOSE_QUERY_CACHED_ENV = "COMPASS_FIT_PROPOSE_QUERY_CACHED"
+#: The token count K, a positive integer, at which the target law's prefill vector
+#: adds `short`, `max(0, K - tokens)` (`StepLinearLaw`); unset or ``0``, none.
+#: GLM-5.3-Flash's short prefills ran at their eager launch's ~70 ms pace, and
+#: over `[1, tokens, ...]` alone they lifted the intercept to 52 ms: on #752's CAL
+#: (cal.v2 + cal.add1, TP4) the vector priced 1-6k-token prefills 7-23% over
+#: their labels and the 8k middle chunks within 0.1%; at K = 2048 the
+#: 15-segment LOSO prefill MAE fell from 1.87% to 0.67% (#739, pre-registered).
+PREFILL_SHORT_ENV = "COMPASS_FIT_PREFILL_SHORT"
 #: The share of the routed experts past which a rung's median step's
 #: `moe_experts` count is saturated: past it the column barely moves with the
 #: group's tokens.
 SATURATED = 0.9
 #: The opt-in columns whose variance inflation factor a vector states (`_vif`).
-OPT_IN = ("row_padding", "peer_tokens", *GATHER_COLUMNS, *GRAPH_COLUMNS)
+OPT_IN = ("row_padding", "padded", "peer_tokens", *GATHER_COLUMNS, *GRAPH_COLUMNS, "short")
 
 
 def _rung_key(rung: int | None) -> str:
@@ -629,7 +689,8 @@ def _prefill_counts(
     refusal, as `_features` states them; under `eager` its `EAGER_DUMMY`,
     under `cold` its `cold_peer_rows`, the `GATHER_COLUMNS` `cols` turns on
     (`_gathered`), under `share` its `PEER_SHARE`, under `kda` its `KDA`
-    columns, and the `GRAPH_COLUMNS` `cols` holds."""
+    columns, the `GRAPH_COLUMNS` `cols` holds, and its `short` at the token
+    count `cols` states (`PREFILL_SHORT_ENV`)."""
     r = view.prefill
     counts = (1, sum_tokens(r), sum_query_square(r), sum_query_cached(r))
     if form == "history":
@@ -693,6 +754,8 @@ def _prefill_counts(
                 "runs it eagerly"
             )
         counts += got
+    if cols and cols.get("short"):
+        counts += (max(0, cols["short"] - sum_tokens(r)),)
     return counts
 
 
@@ -774,6 +837,7 @@ def _columns(options, draft: bool = False) -> dict:
         raise ValueError(f"gather_rows is {gather!r}, not True or 'pad'")
     cols = {
         "row_padding": bool(options.get("row_padding")),
+        "padded": bool(options.get("padded")),
         "gather_rows": True if gather is True else None,
         "gather_pad_rows": True if gather == "pad" else None,
         "moe_imbalance": options.get("moe_imbalance"),
@@ -781,10 +845,15 @@ def _columns(options, draft: bool = False) -> dict:
         "tail_peers": True if options.get("tail_peers") else None,
         "seqs_hinge": options.get("seqs_hinge") or None,
         **{f: bool(options.get(f)) for f in GRAPH_COLUMNS},
+        "short": options.get("prefill_short") or None,
     }
+    short = cols["short"]
+    if short is not None and (not isinstance(short, int) or isinstance(short, bool) or short < 1):
+        raise ValueError(f"prefill_short is {short!r}, not a positive token count")
     if draft:
         return {f: None for f in cols} | {
             "row_padding": False,
+            "padded": False,
             **dict.fromkeys(GRAPH_COLUMNS, False),
         }
     form, dp = _options(options)
@@ -818,6 +887,8 @@ def _columns(options, draft: bool = False) -> dict:
             )
     if cols["row_padding"] and form == "shared":
         raise ValueError("the shared form fits no row_padding column")
+    if cols["row_padding"] and options.get("decode_shared"):
+        raise ValueError("the shared decode solve fits no row_padding column")
     return cols
 
 
@@ -845,14 +916,26 @@ def env_options(environ=None) -> dict:
     `GRAPH_QUERY_CACHED_ENV` at ``1``, the
     `MOE_SELECT_ENV` rule, `MOE_BOTH_ENV` and `ROWMOD_VIF_ENV` at ``1``, the
     `MOE_FOLDS_ENV` cells, the `PEER_TOKENS_ENV` and
-    `DRAFT_PEER_TOKENS_ENV` rungs, the `SHORT_PROPOSE_ENV` token count, and
-    `DECODE_SHARED_CONTEXT_ENV`, `DECODE_ROWS_ENV` and `PROPOSE_TOKENS_ENV`
-    at ``1``; none set, none.
-    A switch set to anything but ``0`` or ``1`` is refused (`_switch`)."""
+    `DRAFT_PEER_TOKENS_ENV` rungs, the `SHORT_PROPOSE_ENV` token count,
+    `DECODE_SHARED_CONTEXT_ENV`, `DECODE_ROWS_ENV`, `PROPOSE_TOKENS_ENV` and
+    `PROPOSE_QUERY_CACHED_ENV` at ``1``, and `PREFILL_SHORT_ENV`'s token count;
+    none set, none.
+    A switch set to anything but ``0`` or ``1`` is refused (`_switch`), and
+    `PREFILL_SHORT_ENV` at anything but ``0`` or a positive integer."""
     env = os.environ if environ is None else environ
     out = {}
     if _switch(env, ROW_PADDING_ENV):
         out["row_padding"] = True
+    if _switch(env, PADDED_ENV):
+        out["padded"] = True
+    if _switch(env, DRAFT_MIDDLE_ENV):
+        out["draft_middle"] = True
+    if (shared := env.get(DECODE_SHARED_ENV)) == "moe_tokens":
+        out["decode_shared"] = "moe_tokens"
+    elif shared not in (None, "", "0", "1"):
+        raise ValueError(f"{DECODE_SHARED_ENV}={shared} is not 0 or 1 (or moe_tokens)")
+    elif _switch(env, DECODE_SHARED_ENV):
+        out["decode_shared"] = True
     if (gather := env.get(GATHER_ROWS_ENV)) == "pad":
         out["gather_rows"] = "pad"
     elif gather not in (None, "", "0", "1"):
@@ -921,6 +1004,12 @@ def env_options(environ=None) -> dict:
         out["decode_rows"] = True
     if _switch(env, PROPOSE_TOKENS_ENV):
         out["propose_tokens"] = True
+    if _switch(env, PROPOSE_QUERY_CACHED_ENV):
+        out["propose_query_cached"] = True
+    if (short := env.get(PREFILL_SHORT_ENV)) not in (None, "", "0"):
+        if not short.isdigit() or int(short) < 1:
+            raise ValueError(f"{PREFILL_SHORT_ENV}={short} is not 0 or a positive token count")
+        out["prefill_short"] = int(short)
     return out
 
 
@@ -1044,6 +1133,8 @@ def _features(
                 counts = (1, sum_context(view.decode), view.graph_padding)
                 if cols and cols["row_padding"]:
                     counts += (row_padding(view.decode),)
+                if cols and cols.get("padded"):
+                    counts += (padded(view),)
                 peers = peer_tokens(view)
                 if routing and (tokens := moe_tokens(view)) is None:
                     raise ValueError(
@@ -1888,6 +1979,88 @@ def _busy_fixed(paths, calls, busy, term: dict, report: dict) -> tuple[dict, dic
         )
         return {"fixed_s": idle, **term}, report
     return {"fixed_s": fixed, **term}, report
+
+
+#: The variable that, set to ``1``, has the host fit's ``relay`` term pair each
+#: relayed request exactly (`fit_relay_joined`) in place of `fit_relay`'s timing
+#: pairing; unset or ``0``, as before.
+RELAY_JOIN_ENV = "COMPASS_FIT_RELAY_JOIN"
+#: A relayed request whose prefill side's final forward stalled its launch
+#: longer than this (a serve-time compile, a start-up launch) is left out.
+RELAY_JOIN_STALL_S = 0.2
+
+
+def relay_join_on() -> bool:
+    """Whether `RELAY_JOIN_ENV` is on: ``1`` on, ``0`` or unset off, any other
+    refused."""
+    value = os.environ.get(RELAY_JOIN_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{RELAY_JOIN_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def fit_relay_joined(pairs) -> tuple[dict, dict]:
+    """The prefill host entry's ``relay`` term over `pairs`, as `fit_relay`'s
+    (each a prefill-decode deployment's prefill and decode intake stamps, each
+    side's record the stamps' directory's parent), with every relayed request
+    paired exactly instead of by timing: the prefill and decode ranks' Mooncake
+    writes of one transfer share a ``write_nonce``
+    (`steps/dp0.tp0.writes.jsonl`), which names the request's prefill seq and
+    decode seq (``request_id``); decode seq k is decode's k-th request in
+    (its k-th ``body`` stamp, whose bytes the relay carried, and the ``app``
+    call before it; its k-th handoff input, `steps/dp0.handoff.jsonl`, whose
+    ``prompt_tokens`` must equal the prefill seq's prompt, else the request is
+    left out). The relay runs from the exit of the prefill seq's final forward
+    (the last step line of `steps/dp0.jsonl` holding it, its row context the
+    prompt) to that app call. A request whose final forward stalled its launch
+    above `RELAY_JOIN_STALL_S` is left out. The host-law solver fits
+    ``fixed_s + body bytes x per_byte_s`` on relative error, as `fit_relay`
+    does; ``bytes`` spans the bodies. Raises on too few requests."""
+    took, sizes, left = [], [], {"unjoined": 0, "prompt": 0, "stalled": 0}
+    for prefill, decode in pairs:
+        p_dir, d_dir = Path(prefill).parent.parent, Path(decode).parent.parent
+        p_steps = p_dir / "steps" / "dp0.jsonl"
+        p_writes = p_dir / "steps" / "dp0.tp0.writes.jsonl"
+        d_writes = d_dir / "steps" / "dp0.tp0.writes.jsonl"
+        d_hand = d_dir / "steps" / "dp0.handoff.jsonl"
+        if not all(f.is_file() for f in (p_steps, p_writes, d_writes, d_hand)):
+            continue
+        exit_ns, prompt, stalled = {}, {}, {}
+        for line in read_jsonl(p_steps):
+            if "t_exit_ns" not in line or line.get("is_dummy_run"):
+                continue
+            launch = line.get("t_launch_ns") or [0, 0]
+            stall = (launch[1] - line["t_enter_ns"]) * 1e-9 if launch[1] else 0.0
+            for seq, _, ctx in line.get("batch") or ():
+                exit_ns[seq], prompt[seq] = line["t_exit_ns"], ctx
+                stalled[seq] = stall > RELAY_JOIN_STALL_S
+        p_seq = {w["write_nonce"]: w["request_id"] for w in read_jsonl(p_writes)}
+        inputs = [h for h in read_jsonl(d_hand) if "t_recv_ns" in h]
+        bodies, app = [], None
+        for e in sorted(_stamps(decode)):
+            if e[2] == "app":
+                app = e[0]
+            elif e[2] == "body":
+                bodies.append((app if app is not None else e[0], e[3]))
+        for w in read_jsonl(d_writes):
+            ps, ds = p_seq.get(w["write_nonce"]), w["request_id"]
+            if ps not in exit_ns or ds >= len(bodies) or ds >= len(inputs):
+                left["unjoined"] += 1
+                continue
+            if inputs[ds].get("prompt_tokens") != prompt[ps]:
+                left["prompt"] += 1
+                continue
+            if stalled[ps]:
+                left["stalled"] += 1
+                continue
+            t_app, nbytes = bodies[ds]
+            took.append((t_app - exit_ns[ps]) * 1e-9)
+            sizes.append(nbytes)
+    x = np.column_stack([np.ones(len(sizes)), sizes])
+    (fixed, per_byte), report = _host_law(x, np.array(took), RELAY_FEATURES)
+    report["joined"] = {"requests": len(sizes), **{f"left_{k}": v for k, v in left.items()}}
+    term = {"fixed_s": fixed, "per_byte_s": per_byte, "bytes": [min(sizes), max(sizes)]}
+    return term, report
 
 
 def fit_relay(pairs) -> tuple[dict, dict]:
@@ -3317,12 +3490,24 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     `PEER_SHARE` column marks on some rank (`_fit_form`'s `protect`); its
     `fit` then counts under `peer_tail` those kept past the MAD band.
     `propose_tokens`, false by default, adds `tokens` to the draft law's
-    `propose` vector, at `dp` 1 without a serial drafter (`PROPOSE_TOKENS_ENV`).
+    `propose` vector, at `dp` 1 without a serial drafter (`PROPOSE_TOKENS_ENV`);
+    `propose_query_cached`, only with it, `query_cached` after `tokens`
+    (`PROPOSE_QUERY_CACHED_ENV`).
     """
     from scipy.spatial import QhullError
 
     form, dp = _options(options)
-    routing = _routing(options)
+    # the shared decode solve (`DECODE_SHARED_ENV`) has no MoE column, as the
+    # shared form's: it reads no routing, and the law states none; at
+    # ``moe_tokens`` it carries each rung's, over the records' routing
+    decode_shared = not draft and (options or {}).get("decode_shared") or False
+    shared_moe = decode_shared == "moe_tokens"
+    if shared_moe and not (options or {}).get("moe_routing"):
+        raise ValueError(
+            "the shared decode solve's moe_tokens reads each step's MoE tokens, "
+            "which the records' moe_routing turns on"
+        )
+    routing = _routing(options) if shared_moe or not decode_shared else None
     serial = _serial(samples, options)
     buckets = _buckets(options)
     eager = not draft and _eager_dummies(samples, options)
@@ -3336,7 +3521,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     both = not draft and bool((options or {}).get("moe_both"))
     gated = bool((options or {}).get("rowmod_vif"))
     shared_context = not draft and bool((options or {}).get("decode_shared_context"))
-    if shared_context and form == "shared":
+    if shared_context and (form == "shared" or decode_shared):
         raise ValueError("the shared form already shares the decode context slope")
     if shared_context and cols["row_padding"]:
         raise ValueError("a shared decode context slope fits no row_padding column")
@@ -3358,6 +3543,12 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             "prefill tokens at data_parallel_size 1 without a serial drafter; "
             "these records run " + (f"{dp} ranks" if dp > 1 else "a serial drafter")
         )
+    propose_qc = not draft and bool((options or {}).get("propose_query_cached"))
+    if propose_qc and not propose_tokens:
+        raise ValueError(
+            "propose_query_cached adds query_cached after the propose vector's "
+            "tokens: set propose_tokens too"
+        )
     moe_folds = (options or {}).get("moe_folds") or MOE_FOLDS[0]
     peers = (options or {}).get("draft_peer_tokens" if draft else "peer_tokens")
     below = None if draft else (options or {}).get("short_propose_below")
@@ -3373,7 +3564,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             "peer_tokens counts a data-parallel group's peers' tokens, and these "
             "records run one rank"
         )
-    if peers and form == "shared":
+    if peers and (form == "shared" or decode_shared):
         raise ValueError("the shared form fits no peer_tokens column")
     samples = [
         (
@@ -3415,12 +3606,15 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     prefill += ["padding"] * bool(buckets)
     prefill += [f for f in GRAPH_COLUMNS if cols[f]]
     prefill += list(EAGER_DUMMY) * eager
+    prefill += ["short"] * bool(cols["short"])
     law = {
         "provenance": f"step_linear_fit {form} on {len(runs) * dp} real records "
         f"({', '.join(runs)})"
         + (", decode context shared by every rung" if shared_context else "")
         + (", rows (moe_tokens) per rung whose rows vary" if decode_rows else "")
-        + (", draft propose over prefill tokens" if propose_tokens else ""),
+        + (", draft propose over prefill tokens" if propose_tokens else "")
+        + (" and query x cached" if propose_qc else "")
+        + (f", short prefill below {cols['short']} tokens" if cols["short"] else ""),
         "form": form,
         "cut": cut,
         "runs": list(runs),
@@ -3439,21 +3633,19 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     rungs = [k for k in keys if k != "prefill"]
     # Each solve: its column names, its rows, and their design matrix.
     solves = [("prefill", prefill)]
-    if form == "shared" and rungs:
-        solves.append(
-            (None, ["context", "graph_padding"] + [f"step@{k}" for k in rungs])
-        )
-    elif shared_context and rungs:
-        solves.append(
-            (
-                None,
-                ["context"]
-                + [f"step@{k}" for k in rungs]
-                + [f"moe_tokens@{k}" for k in _row_rungs(rungs, groups) if decode_rows],
-            )
-        )
+    shared = (form == "shared" or decode_shared or shared_context) and bool(rungs)
+    pad = ["padded"] * bool(cols["padded"])
+    if shared:
+        # The shared slopes (no graph_padding under the shared context slope),
+        # then each rung's own columns (`_rung_column`): its intercept, its
+        # padded cost, and its moe_tokens where it fits one.
+        wide = rungs if shared_moe else _row_rungs(rungs, groups) if decode_rows else []
+        names = ["context", "graph_padding"][: 2 - shared_context]
+        names += [f"step@{k}" for k in rungs]
+        names += [f"padded@{k}" for k in rungs if pad]
+        solves.append((None, names + [f"moe_tokens@{k}" for k in wide]))
     else:
-        base = list(DECODE) + ["row_padding"] * cols["row_padding"]
+        base = list(DECODE) + ["row_padding"] * cols["row_padding"] + pad
         solves += [(k, base) for k in rungs]
     for key, names in solves:
         steps = [
@@ -3468,19 +3660,15 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 else f"0 steps for {len(names)} coefficients"
             )
             continue
-        wide = [c.split("@", 1)[1] for c in names if c.startswith("moe_tokens@")]
         if key is None:
-            n = len(names) - len(rungs) - len(wide)
+            n = sum("@" not in c for c in names)
+            per_rung = [c.split("@", 1) for c in names[n:]]
             solved = _fit_steps(
                 steps,
                 names,
-                lambda r, n=n, wide=wide: (
+                lambda r, n=n, per_rung=per_rung: (
                     *r[2][1 : 1 + n],
-                    *(r[1] == k for k in rungs),
-                    *(
-                        moe_column("moe_tokens", r[6], routing, r[7]) * (r[1] == k)
-                        for k in wide
-                    ),
+                    *(_rung_column(f, r, routing) * (r[1] == k) for f, k in per_rung),
                 ),
             )
         elif key == "prefill" and keep_tail:
@@ -3538,10 +3726,15 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             mine = np.array([r[1] == k for r in members])
             coef = solved["coef"]
             if key is None:
-                n = len(names) - len(rungs) - len(wide)
-                own = (coef[n + len(rungs) + wide.index(k)],) if k in wide else ()
-                coef = (coef[n + rungs.index(k)], *coef[:n], *(0.0,) * (2 - n), *own)
-            features = names if key else (*DECODE, *("moe_tokens",) * (k in wide))
+                at = {c: i for i, c in enumerate(names)}
+                own = [f for f in ("padded", "moe_tokens") if f"{f}@{k}" in at]
+                coef = (
+                    coef[at[f"step@{k}"]],
+                    *coef[:n],
+                    *(0.0,) * (2 - n),
+                    *(coef[at[f"{f}@{k}"]] for f in own),
+                )
+            features = names if key else (*DECODE, *own)
             coefficients = dict(zip(features, map(float, coef)))
             priced = {"coefficients": coefficients}
             if rowmod_k:
@@ -3607,6 +3800,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                     vector["fit"]["peer_tail"] = int((solved["keep"] & past).sum())
                 if kda:
                     vector["kda_chunk"] = KDA_CHUNK
+                if cols["short"]:
+                    vector["short_tokens"] = cols["short"]
                 if gathered:
                     vector["ranks"] = dp
                 if (spread := _min_spread(cols)) is not None:
@@ -3623,7 +3818,9 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         "vectors": {k: {**v["fit"], "hull": v["hull"]} for k, v in vectors if v},
         "held_out": {},
     }
-    drafts, serial = _draft_samples(samples), [s for s in samples if s.passes_s]
+    middle = bool((options or {}).get("draft_middle"))
+    drafts = _draft_samples(samples, middle)
+    serial = [s for s in samples if s.passes_s]
     if serial and not drafts:
         law["draft"] = {
             "provenance": f"step_linear_fit draft passes on {len(runs) * dp} "
@@ -3639,7 +3836,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     elif drafts:
         for name, mine in _pass_samples(samples, below).items():
             width = dp if name in GROUPED else 1
-            extra = PROPOSE_EXTRA if propose_tokens and name == "propose" else ()
+            extra = PROPOSE_EXTRA[: 1 + propose_qc] if propose_tokens else ()
+            extra = extra if name == "propose" else ()
             vector = mine and _propose(mine, PASSES[name], width, samples, extra)
             if vector:
                 law["draft"][name] = vector
@@ -3649,7 +3847,10 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 why = "no step every rank of which ran it or a dummy forward"
                 law["draft"]["unfitted"][name] = why
         if any(s.view.prefill and s.draft_kv_s is not None for s in samples):
-            law["draft"]["output_prefill_kv"] = True
+            if middle and "propose" in law["draft"]:
+                law["draft"][DRAFT_MIDDLE] = "propose"
+            else:
+                law["draft"]["output_prefill_kv"] = True
     return law, report
 
 
@@ -3667,11 +3868,13 @@ def _draft_options(options, serial: bool) -> dict:
     return {**drafted, "form": "base"} if serial else drafted
 
 
-def _draft_samples(samples) -> list:
+def _draft_samples(samples, middle: bool = False) -> list:
     """The samples the draft law's prefill and decode vectors are fitted on,
     each labelled with its draft label (`_draft_kv`). Under an EAGLE3 drafter
     whose records time its passes, only the middle chunks: its decodes' and
-    output prefills' drafts are its passes and the rest of their draft."""
+    output prefills' drafts are its passes and the rest of their draft. With
+    `middle` (`DRAFT_MIDDLE_ENV`) no output prefill holding a draft-KV label
+    either: its `propose` label is its whole draft."""
     serial = any(s.passes_s for s in samples)
     return [
         dataclasses.replace(
@@ -3686,6 +3889,12 @@ def _draft_samples(samples) -> list:
         if s.draft_s is not None
         and _draft_kv(s) > 0
         and not (serial and (s.passes_s or s.view.produces_output))
+        and not (
+            middle
+            and s.view.prefill
+            and s.view.produces_output
+            and s.draft_kv_s is not None
+        )
     ]
 
 
@@ -3788,7 +3997,8 @@ def _propose(
     forwards `every` states, hulled at each step's priced rank, the steps it
     left out under its fit's `ranks`; None when it left out every step. At
     `dp` 1 it adds `extra`, of `PROPOSE_EXTRA` (`PROPOSE_TOKENS_ENV`): each
-    step's prefill tokens as `tokens`."""
+    step's prefill tokens as `tokens`, its prefill rows' summed query x cached
+    history as `query_cached` (`PROPOSE_QUERY_CACHED_ENV`)."""
     if extra and dp > 1:
         raise ValueError(f"a propose vector adds {list(extra)} at one rank only")
     if dp > 1:
@@ -3809,7 +4019,10 @@ def _propose(
                 "passes": s["passes"],
             },
         }
-    counts = {"tokens": lambda s: sum_tokens(s.view.prefill)}
+    counts = {
+        "tokens": lambda s: sum_tokens(s.view.prefill),
+        "query_cached": lambda s: sum_query_cached(s.view.prefill),
+    }
     x = np.array(
         [(1, len(s.view.requests), *(counts[f](s) for f in extra)) for s in samples],
         dtype=np.float64,
@@ -3935,6 +4148,17 @@ def _row_rungs(rungs, groups=None) -> list:
             seen.setdefault(g[0][1], set()).add(g[0][6])
         out = [k for k in out if len(seen.get(k, ())) > 1]
     return out
+
+
+def _rung_column(feature: str, row, routing) -> float:
+    """A shared decode solve's per-rung `feature` (`step`, `padded` or
+    `moe_tokens`) over a step's group row `row`: 1 for the rung's intercept,
+    the step's `padded` count, its real MoE tokens."""
+    if feature == "step":
+        return 1
+    if feature == "padded":
+        return row[2][len(DECODE)]
+    return moe_column(feature, row[6], routing, row[7])
 
 
 def _counts(vector: dict, routing, counts, context, tokens, dummies, peers=0) -> tuple:
@@ -4178,7 +4402,8 @@ def mark_held_out(
     if "draft" not in law or not (serial or dp > 1):
         return
     passes = [s for s in samples if s.passes_s]
-    drafts, mine = _draft_samples(samples), {"held_out": {}}
+    middle = bool((options or {}).get("draft_middle"))
+    drafts, mine = _draft_samples(samples, middle), {"held_out": {}}
     if len({s.provenance["run"] for s in drafts}) > 1:
         drafted = _draft_options(options, serial)
         mark_held_out(law["draft"], mine, drafts, drafted, seed, True)

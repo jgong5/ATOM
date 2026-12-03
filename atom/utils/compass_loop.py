@@ -1119,16 +1119,20 @@ class HttpChannel:
     def __init__(self, app, stamp) -> None:
         from atom.compass.run import (
             http_intake,
+            http_intake_bytes,
             http_intake_extrap,
             http_intake_hull,
             http_stream,
             intake_extrapolated,
             relay,
+            relay_bytes,
         )
 
         self.app, self.stamp = app, stamp
         self.intake, self.hull = http_intake(), http_intake_hull()
         self.extrap, self.extrapolated = http_intake_extrap(), intake_extrapolated
+        # The terms' bytes parts (`atom.compass.run.per_bytes`).
+        self.intake_b, self.relay_b = http_intake_bytes(), relay_bytes()
         # Whether bodies (and jitters) order the turns (`INTAKE_ORDER_ENV`).
         self.by_body = intake_order() == "body"
         self.relay, self.per_event = relay(), http_stream()
@@ -1150,7 +1154,7 @@ class HttpChannel:
             relay_out = _relay(rt.table.channels_from(rt.me))
             send = _stamping_events(send, rt, self.per_event)
         if relay_out is not None:
-            send = _stamping(send, rt, relay_out, self.relay, taken)
+            send = _stamping(send, rt, relay_out, self.relay, taken, self.relay_b)
         service = 0.0  # the seconds its relay serves it for, where stated
         extra = 0  # the bytes its ids would add inline, less their reference's
         if relay_in is not None:
@@ -1211,16 +1215,16 @@ class HttpChannel:
                         # The relay serves it on this loop, behind those ahead.
                         charge(service)
                     if self.intake is not None and cancelled is None:
-                        fixed, per_byte, idle = self.intake
+                        fixed, _, idle = self.intake
                         if arrival >= self.intake_end:
                             fixed = idle
                         lo, hi = self.hull or (0, math.inf)
                         if lo <= nbytes <= hi:
-                            charge(fixed + per_byte * nbytes)
+                            charge(fixed + self.intake_b(nbytes))
                         elif (
                             self.extrap is not None and hi < nbytes <= hi * self.extrap
                         ):
-                            at, cost = loop.time(), fixed + per_byte * nbytes
+                            at, cost = loop.time(), fixed + self.intake_b(nbytes)
                             charge(cost)
                             self.extrapolated(
                                 rt.me.name, nbytes, (lo, hi), self.extrap, at, cost
@@ -1282,11 +1286,12 @@ class HttpChannel:
         elif cancel_seq(reading.result()[0].get("body", b"")) is not None:
             ready.set_result(math.inf)
         else:
-            fixed, per_byte, _ = self.intake or (0.0, 0.0, 0.0)
+            fixed, _, _ = self.intake or (0.0, 0.0, 0.0)
+            bytes_s = self.intake_b or _no_bytes
             if not self.by_body:  # COMPASS_HTTP_INTAKE_ORDER=send: as sent
-                fixed = per_byte = 0.0
+                fixed, bytes_s = 0.0, _no_bytes
             nbytes = sum(len(m.get("body", b"")) for m in reading.result()) + extra
-            ready.set_result(arrival + service + fixed + per_byte * (nbytes + jitter))
+            ready.set_result(arrival + service + fixed + bytes_s(nbytes + jitter))
 
     def _read_new(self, key: tuple[str, int], reading) -> None:
         """A request on a new connection has its body read: note its bytes for
@@ -1332,6 +1337,11 @@ class HttpChannel:
             )
             if not ready.done():
                 ready.set_result(self.accept_end)
+
+
+def _no_bytes(n) -> float:
+    """The bytes part of no intake term: 0.0 s."""
+    return 0.0
 
 
 def _new_conn(scope) -> bool:
@@ -1458,7 +1468,7 @@ def _inline_extra(body: bytes) -> int:
     return inline_extra(body)
 
 
-def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
+def _stamping(send, rt, ch: str, relay=None, taken=(0,), relay_b=None):
     """`send`, holding a JSON response back until its body is whole, to stamp it
     for `ch`, arriving at the channel's lookahead; with `relay`,
     `atom.compass.run.relay`'s ``(fixed_s, per_byte_s, router_s)``, carrying
@@ -1486,8 +1496,9 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,)):
         raw, service = b"".join(chunks), None
         if relay is not None:
             fixed_s, per_byte_s, router_s = relay
-            size = taken[0] + len(raw) + _inline_extra(raw)
-            extra = fixed_s + size * per_byte_s - router_s
+            n = taken[0] + len(raw) + _inline_extra(raw)
+            # The term's bytes part (`relay_b`, `atom.compass.run.relay_bytes`).
+            extra = fixed_s + (relay_b(n) if relay_b else n * per_byte_s) - router_s
             service = extra if extra > 0 else None
         body = with_relay_stamp(raw, lambda: rt.stamp_send(ch), service)
         headers = [(k, v) for k, v in start["headers"] if k != b"content-length"]
