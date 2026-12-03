@@ -271,7 +271,7 @@ def run_pd_pp(out: Path, seed: str, pp: int, roofline: bool = False) -> dict:
         )
         if roofline:
             env["ATOM_COMPASS_PARITY_RECORD"] = str(out / "parity")
-        publish_pd_entries(out / "store", machine, env, publish)
+        publish_pd_entries(out / "store", machine, env, publish=publish)
         log = out / "pd_sim.log"
         with open(log, "w") as f:
             sim = subprocess.Popen(
