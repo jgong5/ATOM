@@ -157,7 +157,7 @@ driverless.group(fields.get("tensor_parallel_size", 1), 1)
 from atom.config import Config, set_current_atom_config
 config = Config(model=str(root / "model"), load_dummy="empty", enforce_eager=True, **fields)
 set_current_atom_config(config)
-from atom.model_engine.model_runner import support_model_arch_dict
+from atom.models.registry import support_model_arch_dict
 from atom.utils import resolve_obj_by_qualname
 from atom.compass.backends import BatchView, CostRefused, RequestShape
 from atom.compass.backends.step_roofline import StepRooflineBackend
