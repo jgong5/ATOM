@@ -1317,7 +1317,8 @@ class HttpChannel:
         """Take in the released requests on new connections one at a time, in
         ``(arrival, seq)`` order, up to the first whose body is not read yet:
         each one's body is in at ``max(arrival + service, the previous one's) +
-        fixed_s + body bytes x per_byte_s``, which depends on nothing the wall
+        fixed_s`` plus the term's bytes part over its body
+        (`atom.compass.run.per_bytes`), which depends on nothing the wall
         decides."""
         rt = loop.rt
         with rt.lock:
@@ -1326,14 +1327,15 @@ class HttpChannel:
                 for (ch, seq), entry in self.accepting.items()
                 if rt.is_released(ch, seq)
             )
-        fixed, per_byte, _ = self.intake or (0.0, 0.0, 0.0)
+        fixed, _, _ = self.intake or (0.0, 0.0, 0.0)
+        bytes_s = self.intake_b or _no_bytes
         for _, seq, ch in released:
             arrival, service, ready, nbytes = self.accepting[ch, seq]
             if nbytes is None:
                 return
             del self.accepting[ch, seq]
             self.accept_end = (
-                max(arrival + service, self.accept_end) + fixed + per_byte * nbytes
+                max(arrival + service, self.accept_end) + fixed + bytes_s(nbytes)
             )
             if not ready.done():
                 ready.set_result(self.accept_end)
