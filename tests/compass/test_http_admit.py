@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: MIT
+"""``COMPASS_HTTP_ADMIT`` (#752): the prefill frontend's admit order.
+
+The station's interpreter lock shared among the sections open at once
+(`SharedLock`: work-conserving fluid processor sharing), the open jobs' result
+timers following their completions as sections join, and the switch's
+parameters and refusals. The HTTP head lag is tested with the uvloop intake in
+test_compass_event_loop.py. No device, no run.
+"""
+
+import json
+import random
+
+import pytest
+
+from atom.utils import compass_loop
+from atom.utils.compass_loop import (
+    ADMIT_ENV,
+    GIL_ENV,
+    GIL_SPREAD_ENV,
+    INTAKE_UVLOOP_ENV,
+    SharedLock,
+    SimExecutor,
+    Station,
+    http_admit,
+)
+
+
+def _place(station, jobs):
+    """Submit `jobs`, each (submitted, own seconds, locked seconds), then finish
+    them in order; their completions."""
+    ks = []
+    for t, own, locked in jobs:
+        k = station.enqueue(t)
+        station.charge(k, own)
+        station.charge(k, locked, gil=True)
+        ks.append(k)
+    for k in ks:
+        station.finish(k)
+    return [station.completion(k) for k in ks]
+
+
+def test_a_lone_section_takes_its_own_time():
+    station = Station(2, gil=True, shared=True)
+    assert _place(station, [(0.0, 1.0, 0.5)]) == [1.5]
+    assert station.hold(2.0, 0.25) == 2.25
+
+
+def test_sections_open_together_share_the_lock():
+    # Both locked shares open at 0: each runs at half its rate, both end at 2.
+    station = Station(4, gil=True, shared=True)
+    assert _place(station, [(0.0, 0.0, 1.0), (0.0, 0.0, 1.0)]) == pytest.approx([2.0, 2.0])
+    # A share joining at 0.5 (after 0.5 s of own work): the first alone to 0.5,
+    # then both at half rate; the later, smaller one ends first, the lock
+    # never idles (work-conserving: 1.25 s of work ends at 1.25).
+    station = Station(4, gil=True, shared=True)
+    assert _place(station, [(0.0, 0.0, 1.0), (0.0, 0.5, 0.25)]) == pytest.approx([1.25, 1.0])
+
+
+def test_the_loop_s_charge_shares_the_lock_and_moves_the_job_it_meets():
+    station = Station(2, gil=True, shared=True)
+    moved = []
+    station.moved = moved.append
+    assert _place(station, [(0.0, 0.0, 1.0)]) == [1.0]
+    # The loop's 0.25 s from 0.5 runs at half rate beside the job: it ends at
+    # 1.0, and the job, 0.25 s behind, at 1.25.
+    assert station.hold(0.5, 0.25) == pytest.approx(1.0)
+    assert moved == [{0: pytest.approx(1.25)}]
+    assert station.completion(0) == pytest.approx(1.25)
+    # Under the first-gap lock the loop waits for the whole section instead.
+    gap = Station(2, gil=True)
+    _place(gap, [(0.0, 0.0, 1.0)])
+    assert gap.hold(0.5, 0.25) == 1.25
+
+
+def test_a_job_with_no_locked_work_ignores_the_shared_lock():
+    station = Station(1, gil=True, shared=True)
+    assert _place(station, [(0.0, 1.0, 0.0), (0.0, 1.0, 0.0)]) == [1.0, 2.0]
+    assert station.hold(0.0, 0.5) == 0.5
+
+
+def test_the_shared_lock_is_work_conserving():
+    # Random sections joining over time: while any is open the lock serves one
+    # second a second, so the last ends at the busy period's work past its start.
+    rng = random.Random(752)
+    lock = SharedLock()
+    t, total = 0.0, 0.0
+    for i in range(40):
+        w = rng.uniform(0.01, 0.2)
+        lock.join(t, ("job", i), w)
+        total += w
+        t += rng.uniform(0.0, 0.005)  # below the work joined so far: never idle
+    got = lock.project()
+    assert len(got) == 40
+    assert max(got.values()) == pytest.approx(total)
+    lock.advance(max(got.values()))
+    assert set(lock.done) == {("job", i) for i in range(40)}
+
+
+def test_a_section_s_completion_is_unchanged_by_advancing_in_steps():
+    a, b = SharedLock(), SharedLock()
+    for lock in (a, b):
+        lock.join(0.0, ("job", 0), 1.0)
+        lock.join(0.3, ("job", 1), 0.4)
+    for t in (0.1, 0.35, 0.7, 0.9, 2.0):
+        a.advance(t)
+    b.advance(2.0)
+    assert a.done == pytest.approx(b.done)
+
+
+def test_off_the_station_keeps_its_first_gap_lock():
+    assert Station(2, gil=True).shared is None
+    with pytest.raises(ValueError, match="shared lock"):
+        Station(2, gil=False, shared=True)
+    with pytest.raises(ValueError, match="shared lock"):
+        Station(2, gil=True, spread=2, shared=True)
+
+
+class _Loop:
+    """Records call_at; each handle can be cancelled."""
+
+    def __init__(self):
+        self.calls = []
+
+    def call_at(self, when, callback, *args):
+        h = type("H", (), {"cancelled": False, "cancel": lambda s: setattr(s, "cancelled", True)})()
+        self.calls.append((when, callback, args, h))
+        return h
+
+
+def test_a_job_s_result_timer_follows_its_completion_as_it_moves():
+    loop = _Loop()
+    ex = SimExecutor(loop)
+    try:
+        ex.station = Station(2, gil=True, shared=True)
+        ex.timers = {}
+        ex.station.moved = ex._moved
+        _place(ex.station, [(0.0, 0.0, 1.0)])
+        got = []
+        ex._at(0, got.append, "done")
+        assert loop.calls[-1][0] == 1.0
+        first = loop.calls[-1][3]
+        ex.station.hold(0.5, 0.25)  # moves job 0 to 1.25
+        assert first.cancelled
+        when, fire, args, _ = loop.calls[-1]
+        assert when == pytest.approx(1.25)
+        fire(*args)
+        assert got == ["done"] and ex.timers == {}
+        # A moved job whose result already fired is left alone.
+        ex._moved({0: 9.0})
+        assert len(loop.calls) == 2
+    finally:
+        ex.shutdown()
+
+
+def _env(monkeypatch, admit, gil="1", uvloop="1", spread=None):
+    for k, v in ((ADMIT_ENV, admit), (GIL_ENV, gil), (INTAKE_UVLOOP_ENV, uvloop), (GIL_SPREAD_ENV, spread)):
+        if v is None:
+            monkeypatch.delenv(k, raising=False)
+        else:
+            monkeypatch.setenv(k, v)
+
+
+@pytest.mark.parametrize("value", [None, "", "0"])
+def test_unset_the_switch_is_off(monkeypatch, value):
+    _env(monkeypatch, value, gil=None, uvloop=None)
+    assert http_admit() is None
+
+
+def test_the_shipped_parameters_are_cal_only_and_name_their_fit(monkeypatch):
+    _env(monkeypatch, "dsv41_cal1")
+    params = http_admit()
+    assert params["head_s_per_byte"] == pytest.approx(6.0e-9)
+    assert params["cal_only"] is True
+    assert set(params["fit"]["inputs"]) == {"hi_c307", "hi_c256", "caladdps_c307", "cal_c64", "cal_c32"}
+
+
+def test_a_params_file_by_path(monkeypatch, tmp_path):
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"head_s_per_byte": 1e-9}))
+    _env(monkeypatch, str(path))
+    assert http_admit()["head_s_per_byte"] == 1e-9
+
+
+@pytest.mark.parametrize(
+    "kw, match",
+    [
+        (dict(gil="0"), GIL_ENV),
+        (dict(gil=None), GIL_ENV),
+        (dict(uvloop="0"), INTAKE_UVLOOP_ENV),
+        (dict(spread="2"), GIL_SPREAD_ENV),
+    ],
+)
+def test_the_switch_refuses_what_it_cannot_act_on(monkeypatch, kw, match):
+    _env(monkeypatch, "dsv41_cal1", **kw)
+    with pytest.raises(ValueError, match=match):
+        http_admit()
+
+
+@pytest.mark.parametrize("head", [-1e-9, "x", None, float("nan")])
+def test_a_bad_head_lag_is_refused(monkeypatch, tmp_path, head):
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({} if head is None else {"head_s_per_byte": head}))
+    _env(monkeypatch, str(path))
+    with pytest.raises(ValueError, match="head_s_per_byte"):
+        http_admit()
+
+
+def test_a_missing_params_file_is_refused(monkeypatch):
+    _env(monkeypatch, "no_such_params")
+    with pytest.raises(ValueError, match="no parameters"):
+        http_admit()
+
+
+def test_the_executor_shares_its_station_s_lock_under_the_switch(monkeypatch):
+    _env(monkeypatch, "dsv41_cal1")
+    ex = SimExecutor(_Loop(), max_workers=4)
+    try:
+        ex.start_run()
+        assert ex.station.shared is not None and ex.station.moved == ex._moved
+    finally:
+        ex.shutdown()
+    _env(monkeypatch, None)
+    ex = SimExecutor(_Loop(), max_workers=4)
+    try:
+        ex.start_run()
+        assert ex.station.shared is None and not hasattr(ex, "timers")
+    finally:
+        ex.shutdown()
+    assert compass_loop.ADMIT_PARAMS_DIR.name == "admit_params"

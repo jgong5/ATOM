@@ -2484,3 +2484,39 @@ def test_under_uvloop_steps_a_poll_phase_waits_for_the_ready_phase_s_steps(
 
     arrival = _burst(run, monkeypatch, 2, app)
     assert [sent[k] for k in range(2)] == pytest.approx([arrival + 2e-3, arrival + 4e-3])
+
+
+def test_under_admit_a_request_reaches_the_poll_phases_its_head_lag_late(
+    run, monkeypatch, tmp_path
+):
+    # COMPASS_HTTP_ADMIT (#752): a request reaches the poll phases its head lag
+    # (here 1 us a body byte) after its arrival, as the router hands it on once
+    # it has the whole body. The 1000-byte one, there at +1 ms, is read alone
+    # (2 ms + 1 ms) and goes on at +4 ms; the 3000-byte one, there at +3 ms
+    # inside that read, in the next phase (2 ms + 3 ms), at +9 ms. Without the
+    # lag both are read in one phase as sent and go on together at +8 ms.
+    from atom.utils.compass_loop import ADMIT_ENV, GIL_ENV
+
+    params = tmp_path / "admit.json"
+    params.write_text(json.dumps({"head_s_per_byte": 1e-6}))
+    monkeypatch.setenv(GIL_ENV, "1")
+    monkeypatch.setenv(ADMIT_ENV, str(params))
+    entered, arrival = _uvloop_entered(run, monkeypatch, tmp_path, [3000, 1000])
+    assert [seq for seq, _ in entered] == [1, 0]
+    assert [t for _, t in entered] == pytest.approx([arrival + 4e-3, arrival + 9e-3])
+
+
+def test_under_admit_a_new_connection_queues_for_its_accept_by_its_head(
+    run, monkeypatch, tmp_path
+):
+    # On new connections each poll phase accepts the first waiting by its head
+    # (arrival plus lag), and a later phase reads it: the 1000-byte request is
+    # accepted first although sent second.
+    from atom.utils.compass_loop import ADMIT_ENV, GIL_ENV
+
+    params = tmp_path / "admit.json"
+    params.write_text(json.dumps({"head_s_per_byte": 1e-9}))
+    monkeypatch.setenv(GIL_ENV, "1")
+    monkeypatch.setenv(ADMIT_ENV, str(params))
+    entered, arrival = _uvloop_entered(run, monkeypatch, tmp_path, [3000, 1000], new=True)
+    assert [seq for seq, _ in entered] == [1, 0]

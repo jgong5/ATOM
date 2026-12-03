@@ -60,6 +60,22 @@ in the hi record's c307 burst the API loop takes ~40 requests a second for 5 s
 stretching from 0.3 ms alone to 456 ms on average, while ~8 cores of tokenizer
 threads run its tokenizer jobs (196 ms CPU each): the loop starves for the lock.
 
+With ``COMPASS_HTTP_ADMIT=<params.json | shipped name>`` (`ADMIT_ENV`, #752)
+the lock is shared, not taken whole (`SharedLock`): CPython hands the GIL
+round-robin among the threads that want it every switch interval
+(``sys.getswitchinterval()``, 5 ms, short against the sections here), so each
+of n open sections, a job's locked share after its own work and each event-loop
+charge, runs at 1/n of its rate; it is work-conserving, a lone section's time
+is unchanged, and an open job's completion moves (its timer with it) whenever
+a section joins. No term of its own: the locked and free parts are the law's,
+as above. #752 hi c307 (1P1D) 300 s burst, CAL real record: the API loop's CPU
+share over a receive's wait is 0.54 / 0.38 / 0.26 / 0.21 / 0.13 with 1 / 2 /
+2.5 / 3.5 / 4+ tokenizer threads in their Python part, about ``1 / (1 + k)``,
+where the first-gap lock runs the loop at its whole rate in any gap. Its
+HTTP-side part is `HttpChannel`'s head lag. It needs ``COMPASS_TOKENIZER_GIL=1``
+and ``COMPASS_HTTP_INTAKE_UVLOOP=1`` and refuses ``COMPASS_TOKENIZER_GIL_SPREAD``
+above 1; unset, empty or ``0``, nothing changes.
+
 `CompassEventLoop` is the frontend's event loop in a simulated run: its
 ``time()`` is the installed `LPRuntime`'s clock, so every timer is on LP time,
 timers due at one instant fire in the order they were set, and its selector is
@@ -113,6 +129,7 @@ import time
 import weakref
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
+from pathlib import Path
 
 from atom.compass.carriers import (
     cancel_seq,
@@ -169,6 +186,137 @@ def gil_spread() -> int:
 GIL_KEEP_S = 60.0
 GIL_PRUNE_EVERY = 4096
 
+#: ``<params.json | shipped name>``: the prefill frontend's admit order (#752):
+#: the station's lock shared (`SharedLock`) and an HTTP request's head lag
+#: (`HttpChannel`); unset, empty or ``0``: neither, as before.
+ADMIT_ENV = "COMPASS_HTTP_ADMIT"
+#: Where a shipped name's parameters are, ``<name>.json``.
+ADMIT_PARAMS_DIR = Path(__file__).resolve().parents[1] / "compass" / "admit_params"
+
+
+def http_admit() -> dict | None:
+    """`ADMIT_ENV`'s parameters, None when unset, empty or ``0``: the JSON at
+    that path, or the shipped one of that name (`ADMIT_PARAMS_DIR`). Refused
+    without a finite non-negative ``head_s_per_byte``, without
+    ``COMPASS_TOKENIZER_GIL=1`` or ``COMPASS_HTTP_INTAKE_UVLOOP=1`` (the lock it
+    shares and the poll phases its head lag feeds), or with
+    ``COMPASS_TOKENIZER_GIL_SPREAD`` above 1."""
+    raw = os.environ.get(ADMIT_ENV) or "0"
+    if raw == "0":
+        return None
+    path = Path(raw) if raw.endswith(".json") or os.sep in raw else ADMIT_PARAMS_DIR / f"{raw}.json"
+    if not path.is_file():
+        raise ValueError(f"{ADMIT_ENV}={raw!r}: no parameters at {path}")
+    params = json.loads(path.read_text())
+    head = params.get("head_s_per_byte")
+    if not isinstance(head, (int, float)) or not math.isfinite(head) or head < 0:
+        raise ValueError(f"{ADMIT_ENV}={raw!r}: head_s_per_byte {head!r} is not a non-negative number")
+    if (os.environ.get(GIL_ENV) or "0") != "1":
+        raise ValueError(f"{ADMIT_ENV} shares the station's interpreter lock: it needs {GIL_ENV}=1")
+    if not intake_uvloop():
+        raise ValueError(f"{ADMIT_ENV}'s head lag feeds the uvloop intake: it needs {INTAKE_UVLOOP_ENV}=1")
+    if gil_spread() != 1:
+        raise ValueError(f"{ADMIT_ENV} takes a job's locked share whole: {GIL_SPREAD_ENV} must be 1")
+    return params
+
+
+class SharedLock:
+    """Under `ADMIT_ENV`, a station's interpreter lock as a work-conserving
+    fluid processor-sharing server (module docstring): each section, ``key ->``
+    its locked seconds, joins at its time, and while n are open each runs at
+    1/n of its rate. The state stands at `t`; sections that join later (a job's
+    locked share, after its own work) wait in `joins`; `done` holds each
+    section's completion once past, `fresh` the keys done since `take_fresh`."""
+
+    #: Locked seconds below which a section has ended (float residue).
+    EPS = 1e-12
+
+    def __init__(self) -> None:
+        self.t = -math.inf
+        self.open: dict = {}
+        self.joins: list = []  # heap of (time, order, key, seconds)
+        self.order = itertools.count()
+        self.done: dict = {}
+        self.fresh: list = []
+
+    def join(self, t: float, key, seconds: float) -> None:
+        """Section `key` of `seconds` opens at `t` (not before `self.t`)."""
+        heapq.heappush(self.joins, (max(t, self.t), next(self.order), key, seconds))
+
+    @staticmethod
+    def _run(t, open_, joins, until=math.inf, stop=None):
+        """Serve `open_` (mutated) from `t`, letting `joins` (a heap, mutated)
+        in at their times, up to `until` or until section `stop` has ended;
+        returns ``(the time reached, {key: completion} of those that ended)``."""
+        done = {}
+        while True:
+            while joins and joins[0][0] <= t:
+                _, _, k, w = heapq.heappop(joins)
+                open_[k] = open_.get(k, 0.0) + w
+            for k in [k for k, w in open_.items() if w <= SharedLock.EPS]:
+                del open_[k]
+                done[k] = t
+            if (stop is not None and stop in done) or t >= until:
+                return t, done
+            nxt = joins[0][0] if joins else math.inf
+            if not open_:
+                if min(nxt, until) == math.inf:
+                    return t, done
+                t = min(nxt, until)
+                continue
+            n, least = len(open_), min(open_.values())
+            end = t + least * n
+            if end <= min(nxt, until):
+                for k, w in open_.items():
+                    open_[k] = 0.0 if w - least <= SharedLock.EPS else w - least
+                t = end
+            else:
+                to = min(nxt, until)
+                share = (to - t) / n
+                for k in open_:
+                    open_[k] -= share
+                t = to
+
+    def _note(self, got: dict) -> None:
+        self.done.update(got)
+        self.fresh.extend(got)
+
+    def advance(self, t1: float) -> None:
+        """Serve the open sections up to `t1`."""
+        if t1 > self.t:
+            self.t, got = self._run(self.t, self.open, self.joins, until=t1)
+            self._note(got)
+
+    def hold(self, t: float, d: float) -> float:
+        """The event loop's own `d` seconds from `t` as one section; serves
+        every section to its end and returns that end."""
+        self.advance(t)
+        t = max(t, self.t)
+        if d <= 0:
+            return t
+        if not self.open and not (self.joins and self.joins[0][0] < t + d):
+            self.t = t + d  # alone in the lock throughout
+            return self.t
+        key = ("loop", next(self.order))
+        self.open[key] = d
+        self.t, got = self._run(t, self.open, self.joins, stop=key)
+        got.pop(key)
+        self._note(got)
+        return self.t
+
+    def project(self) -> dict:
+        """Each open or joining section's completion with no section added."""
+        return self._run(self.t, dict(self.open), list(self.joins))[1]
+
+    def take_fresh(self) -> list:
+        fresh, self.fresh = self.fresh, []
+        return fresh
+
+    def busy_at(self, t: float) -> bool:
+        """Whether a job's section is open at `t` (at or after `self.t`)."""
+        self.advance(t)
+        return any(k[0] == "job" for k in self.open)
+
 
 class Refused(Exception):
     """An operation the simulation declines; ``args[0]`` is ``(source, name)``."""
@@ -178,12 +326,19 @@ class Station:
     """A FIFO with `width` servers, over the service time its jobs are charged."""
 
     def __init__(
-        self, width: int, diag_s: float = DIAG_S, gil: bool = False, spread: int = 1
+        self,
+        width: int,
+        diag_s: float = DIAG_S,
+        gil: bool = False,
+        spread: int = 1,
+        shared: bool = False,
     ) -> None:
         if width < 1:
             raise ValueError(f"a station needs at least one server, got {width}")
         if spread < 1:
             raise ValueError(f"a job's locked share is spread over at least one slice, got {spread}")
+        if shared and (not gil or spread != 1):
+            raise ValueError("a shared lock is the station's one lock (gil) with each job's share whole (spread 1)")
         self.diag_s = diag_s
         self.cv = threading.Condition()
         # One row per job: [submitted, charged, done, start, completion, of
@@ -199,6 +354,11 @@ class Station:
         # The slices a job's locked share is cut into, between equal slices of
         # its own work (`GIL_SPREAD_ENV`); 1: all of it after its own work.
         self.spread = spread
+        # Under ADMIT_ENV: the lock shared (`SharedLock`) in place of the
+        # first-gap busy intervals, and the hook told each placed job whose
+        # completion moved (`SimExecutor._moved`), as {job: completion}.
+        self.shared = SharedLock() if shared else None
+        self.moved = None
 
     def enqueue(self, t: float) -> int:
         with self.cv:
@@ -213,15 +373,42 @@ class Station:
 
     def hold(self, t: float, d: float) -> float:
         """The event loop's own `d` seconds from `t` under the interpreter
-        lock; returns their end."""
+        lock; returns their end. Under the shared lock, the open jobs'
+        completions it moves are handed to `moved`."""
+        if self.shared is None:
+            with self.cv:
+                return self._locked(t, d)
         with self.cv:
-            return self._locked(t, d)
+            end = self.shared.hold(t, d)
+            moved = self._reproject()
+        if moved and self.moved is not None:
+            self.moved(moved)
+        return end
 
     def held_at(self, t: float) -> bool:
-        """Whether a locked section covers `t`."""
+        """Whether a locked section covers `t` (under the shared lock: a job's
+        section is open at `t`, the loop's clock)."""
         with self.cv:
+            if self.shared is not None:
+                return self.shared.busy_at(t)
             i = bisect.bisect_right(self.gil_busy, (t, math.inf))
             return i > 0 and self.gil_busy[i - 1][1] > t
+
+    def _reproject(self) -> dict:
+        """Under the shared lock: set each placed job's completion to the one
+        the lock now gives it (projected for an open one, its own once past);
+        returns ``{job: completion}`` of those that moved."""
+        shared, moved = self.shared, {}
+        if not shared.open and not shared.joins and not shared.fresh:
+            return moved
+        got = shared.project()
+        for key in shared.take_fresh():
+            got.setdefault(key, shared.done[key])
+        for key, c in got.items():
+            if key[0] == "job" and self.jobs[key[1]][4] != c:
+                self.jobs[key[1]][4] = c
+                moved[key[1]] = c
+        return moved
 
     def _locked(self, t: float, d: float) -> float:
         """Take the lock for `d` seconds in its first gap from `t` that holds
@@ -265,13 +452,23 @@ class Station:
                     for _ in range(self.spread):
                         t = self._locked(t + own / self.spread, piece)
                     row[4] = t
+                elif self.shared is not None and row[5] > 0:
+                    # Its own work first, then its locked share in the shared
+                    # lock: its completion as projected now; later sections
+                    # move it (`_reproject`).
+                    key = ("job", self.final)
+                    self.shared.join(row[4] - row[5], key, row[5])
+                    row[4] = self.shared.project()[key]
                 elif self.gil and row[5] > 0:
                     # Its own work first, then its locked share where it fits.
                     row[4] = self._locked(row[4] - row[5], row[5])
                 heapq.heappush(self.free, row[4])
                 self.final += 1
+            moved = self._reproject() if self.shared is not None else None
             self.cv.notify_all()
-            return range(first, self.final)
+        if moved and self.moved is not None:
+            self.moved(moved)
+        return range(first, self.final)
 
     def start_of(self, k: int) -> float:
         """Job k's start; blocks until every earlier job is placed."""
@@ -390,12 +587,19 @@ class SimExecutor(ThreadPoolExecutor):
         super().shutdown(wait, cancel_futures=cancel_futures)
 
     def start_run(self) -> None:
-        """Freeze the width: the pool's, less the wait jobs resident now."""
+        """Freeze the width: the pool's, less the wait jobs resident now. Under
+        `ADMIT_ENV` the station's lock is shared and the timers of its jobs'
+        results follow their completions as they move (`_moved`)."""
+        shared = http_admit() is not None
         self.station = Station(
             self._max_workers - self.passthrough,
             gil=(os.environ.get(GIL_ENV) or "0") == "1",
             spread=gil_spread(),
+            shared=shared,
         )
+        if shared:
+            self.timers: dict[int, list] = {}  # job -> [timer, callback, args]
+            self.station.moved = self._moved
 
     def submit(self, fn, /, *args, **kwargs) -> Future:
         kind = "wait" if self.station is None else classify(fn)
@@ -452,9 +656,32 @@ class SimExecutor(ThreadPoolExecutor):
                 done = self.settle.pop(j)
                 step = self._uv_step(j)
                 if done is not None and step:
-                    self.loop.call_at(self.station.completion(j), self._step_then, j, step, done)
+                    self._at(j, self._step_then, j, step, done)
                 elif done is not None:
-                    self.loop.call_at(self.station.completion(j), done)
+                    self._at(j, done)
+
+    def _at(self, j: int, callback, *args) -> None:
+        """Station job `j`'s result: `callback` at its completion; under the
+        shared lock through a timer `_moved` can move."""
+        when = self.station.completion(j)
+        if self.station.shared is None:
+            self.loop.call_at(when, callback, *args)
+            return
+        self.timers[j] = [self.loop.call_at(when, self._fire, j, callback, args), callback, args]
+
+    def _fire(self, j: int, callback, args) -> None:
+        self.timers.pop(j, None)
+        callback(*args)
+
+    def _moved(self, moved: dict) -> None:
+        """Under the shared lock: set again, at its new completion, the timer of
+        each job whose result is still to come (in job order)."""
+        for j in sorted(moved):
+            entry = self.timers.get(j)
+            if entry is None:
+                continue
+            entry[0].cancel()
+            entry[0] = self.loop.call_at(moved[j], self._fire, j, entry[1], entry[2])
 
     def _uv_step(self, j: int) -> float:
         """The loop's charge for the step job `j`'s result resumes, under
@@ -1677,6 +1904,24 @@ class HttpChannel:
     and tokenizer results resume take ``c`` and ``d`` of ``fixed_s`` on the
     loop as they run (`SimExecutor._uv_step`); unset, all of it is the first
     read's.
+
+    With ``COMPASS_HTTP_ADMIT=<params.json | shipped name>`` (`ADMIT_ENV`,
+    #752) a request that comes on the HTTP channel reaches this server's poll
+    phases, its place in the accept queue and its read order its head lag
+    after its arrival, ``head_s_per_byte`` x its body bytes: the router hands
+    a request on only once it has read the whole client body and parsed it
+    (atomesh ``routers/ingress.rs`` ``read_body``, ``axum::body::to_bytes``,
+    then ``parse_for_routing``'s typed parse and PD ``serde_json::from_slice``
+    in its prepare pool), which the router's LP runs untimed at its fixed
+    lookahead. Its connection is checked out of the router's pool
+    (``COMPASS_ROUTER_POOL=1``) at that time too, against the releases known as
+    it is handed over. The request counts handled before that wait (its body is
+    off the socket), so the clock moves on to it. Relayed requests, and cancels
+    (no lag), are unchanged. The station's lock is shared under it as well
+    (`SharedLock`). #752 CAL real records (hi c307, c256, caladdps c307, cal
+    c64 and c32 T0+300 s bursts): ordering client sends by ``send + a x bytes``
+    gives the P head order best at a = 6.0 ns/B (mean Spearman 0.951 against
+    0.881 at 0; leave-one-out 4.0-6.25 ns/B).
     """
 
     def __init__(self, app, stamp) -> None:
@@ -1708,6 +1953,10 @@ class HttpChannel:
         # the last last (`_connection`).
         self.uv_steps = intake_uvloop_steps() if self.uvloop else None
         self.uv_conn = intake_uvloop_conn() if self.uvloop else "router"
+        # COMPASS_HTTP_ADMIT (`http_admit`): an HTTP request's head lag, in
+        # seconds a body byte; None with it unset.
+        admit = http_admit()
+        self.head_s = admit["head_s_per_byte"] if admit is not None else None
         # With COMPASS_ROUTER_POOL unset: the router's pool to this server as
         # the uvloop intake keeps it (atomesh's 50 s idle drop; the served
         # server never closes an idle connection, compass serve.py's
@@ -1804,15 +2053,29 @@ class HttpChannel:
                         charged = cancelled is None and self.intake is not None
                         if charged and self.uv_steps is not None:
                             loop.uv_step_s = tuple(x * self.intake[0] for x in self.uv_steps)
+                        at, key = arrival, order
+                        if getattr(self, "head_s", None) is not None:
+                            # COMPASS_HTTP_ADMIT: its head reaches this server
+                            # its head lag after its arrival, the router
+                            # handing it on once it has the whole body; the
+                            # accept queue and the reads take it from then.
+                            at = arrival + (self.head_s * nbytes if cancelled is None else 0.0)
+                            key = (at, *order[1:])
+                            if at > loop.time():
+                                # nothing about it waits on the socket now: the
+                                # clock may move to its head
+                                with rt.lock:
+                                    rt.count_done_locked(ch, seq)
+                                await asyncio.sleep(at - loop.time())
                         await loop.uv_read(
                             UvRead(
-                                order,
+                                key,
                                 nbytes if cancelled is None else 0,
-                                partial(self._uv_charge, loop, arrival, nbytes)
+                                partial(self._uv_charge, loop, at, nbytes)
                                 if charged
                                 else _no_read_charge,
                                 loop.create_future(),
-                                new=self._connection(arrival, (ch, seq)),
+                                new=self._connection(at, (ch, seq)),
                             )
                         )
                         # its app takes the body read as one message (`_one_message`)
@@ -1973,7 +2236,9 @@ class HttpChannel:
             ]
         if any(not reading.done() for _, _, reading in ready):
             return
-        takes = []
+        takes, stamped = [], {}  # stamped: COMPASS_HTTP_ADMIT, each request's own arrival
+        # (a channel built without __init__, as a test's, has no head lag)
+        head_s = getattr(self, "head_s", None)
         for key, arrival, reading in ready:
             del self.pool_takes[key]
             if reading.cancelled() or reading.exception() is not None:
@@ -1981,6 +2246,10 @@ class HttpChannel:
             body = reading.result()
             if body and cancel_seq(body[0].get("body", b"")) is not None:
                 continue
+            if head_s is not None:  # COMPASS_HTTP_ADMIT: the router checks
+                # a connection out as it hands the request on, its head lag on
+                stamped[key] = arrival
+                arrival += head_s * sum(len(m.get("body", b"")) for m in body)
             takes.append((arrival, key[1], key))
         if not takes:
             return
@@ -1989,7 +2258,7 @@ class HttpChannel:
         self.pool_gives = []
         for arrival, seq, key in sorted(takes, key=lambda x: x[:2]):
             new, conn = self.pool_marks[key] = marks[key]
-            stamp_router_conn(arrival, new, conn)
+            stamp_router_conn(stamped.get(key, arrival), new, conn)
 
     def _ready(
         self,
