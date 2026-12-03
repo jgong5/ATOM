@@ -293,3 +293,117 @@ def test_a_call_posting_past_until_waits_with_its_ask_s_wait():
     settle([j], until=100.0, nic=nic)
     assert not nic.pend and j.calls == [1] and j.waited == [pytest.approx(5.0)]
     assert j.advance(100.0) == pytest.approx(5.5 + 0.1 + 1.0)
+
+
+# -- commit 6: the same fluid, faster ----------------------------------------------------------------------------------
+
+
+def _ref_next_end(nic):
+    """`NicPS.next_end` as commit 5 wrote it (the reference: copy, `rate`, `_boundary`)."""
+    if not nic.flows:
+        return None
+    fl = {s: [f[0], f[1]] for s, f in nic.flows.items()}
+    t, n = nic.tl, len(nic.flows)
+    while True:
+        r = nic.rate(t, n)
+        nxt = min([nic._boundary(t)] + [bs for _, bs in fl.values() if bs > t])
+        best = None
+        for s, (left, bs) in fl.items():
+            if bs <= t:
+                e = t + max(left, 0.0) / r
+                if best is None or (e, s) < best:
+                    best = (e, s)
+        if best is not None and best[0] <= nxt:
+            return best
+        for f in fl.values():
+            x = max(t, f[1])
+            if nxt > x:
+                f[0] -= r * (nxt - x)
+        t = nxt
+
+
+def _ref_advance(nic, t):
+    """`NicPS.advance` as commit 5 wrote it."""
+    if t <= nic.tl:
+        return
+    a = nic.tl
+    while nic.flows and a < t:
+        b = min(t, nic._boundary(a))
+        r = nic.rate(a)
+        for f in nic.flows.values():
+            x = max(a, f[1])
+            if b > x:
+                f[0] -= r * (b - x)
+        a = b
+    nic.tl = t
+
+
+def _ref_ends(nic):
+    c = _twin(nic)
+    out = {}
+    while c.flows:
+        t, s = _ref_next_end(c)
+        _ref_advance(c, t)
+        del c.flows[s]
+        out[s] = t
+    return out
+
+
+def _twin(nic):
+    c = NicPS(nic.law)
+    c.tl, c.seq = nic.tl, nic.seq
+    c.flows = {s: list(f) for s, f in nic.flows.items()}
+    c.gets, c.puts = nic.gets.copy(), nic.puts.copy()
+    return c
+
+
+def test_the_fluid_is_the_same_bit_for_bit_and_its_cache_follows_every_change():
+    import random
+
+    rng = random.Random(3720)
+    law = PSLaw(call_ps_c0_s=0.0002, call_ps_solo_bytes_per_s=20.3e9, call_ps_nic_bytes_per_s=30e9, call_ps_get_weight=1.5,
+                call_ps_put_weight=0.5, call_ps_issue_hold_s=0.00015)
+    for trial in range(300):
+        nic = NicPS(law)
+        nic.tl = rng.uniform(0.0, 1.0)
+        for _ in range(rng.randrange(0, 12)):
+            s = rng.uniform(nic.tl - 0.01, nic.tl + 0.05)
+            (nic.gets if rng.random() < 0.6 else nic.puts).add(s, s + rng.uniform(0.0005, 0.03))
+        for _ in range(rng.randrange(1, 14)):
+            b = rng.choice([8386560.0, 4.0e6, 1.0e5])
+            nic.flows[nic.seq] = [b * rng.uniform(0.0, 1.0), nic.tl + rng.uniform(-0.002, 0.003), nic.tl, None, 0, b]
+            nic.seq += 1
+        ref = _twin(nic)
+        for step in range(8):
+            assert nic.next_end() == _ref_next_end(ref)
+            assert nic.next_end() == _ref_next_end(ref)  # the cached answer
+            op = rng.randrange(5)
+            if op == 0 and nic.flows:  # run to the next end and end it
+                t, s = nic.next_end()
+                nic.advance(t)
+                _ref_advance(ref, t)
+                del nic.flows[s], ref.flows[s]
+            elif op == 1:  # a post
+                t = nic.tl + rng.uniform(0.0, 0.002)
+                nic.advance(t)
+                _ref_advance(ref, t)
+                b = rng.choice([8386560.0, 1.0e6])
+                for x in (nic, ref):
+                    x.flows[x.seq] = [b, t + law.call_ps_c0_s, t, None, 0, b]
+                    x.seq += 1
+            elif op == 2:  # a Store window learned
+                s = nic.tl + rng.uniform(-0.005, 0.02)
+                e = s + rng.uniform(0.0005, 0.02)
+                for x in (nic, ref):
+                    (x.gets if trial % 2 else x.puts).add(s, e)
+            elif op == 3:  # windows forgotten
+                f = nic.tl - rng.uniform(0.0, 0.01)
+                for x in (nic, ref):
+                    x.gets.forget_before(f)
+                    x.puts.forget_before(f)
+            else:  # the fluid runs on
+                t = nic.tl + rng.uniform(0.0, 0.01)
+                nic.advance(t)
+                _ref_advance(ref, t)
+            assert nic.tl == ref.tl and {s: f[:2] for s, f in nic.flows.items()} == {s: f[:2] for s, f in ref.flows.items()}
+            assert nic.ends() == _ref_ends(ref)

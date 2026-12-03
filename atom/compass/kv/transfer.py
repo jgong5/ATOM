@@ -639,10 +639,12 @@ class Wire:
     def __init__(self) -> None:
         self._s: list[float] = []
         self._e: list[float] = []
+        self.ver = 0  # changes counted (`add`, `forget_before`): `NicPS.next_end`'s cache reads it
 
     def add(self, start: float, end: float) -> None:
         bisect.insort(self._s, start)
         bisect.insort(self._e, end)
+        self.ver += 1
 
     def count(self, t: float) -> int:
         return bisect.bisect_right(self._s, t) - bisect.bisect_right(self._e, t)
@@ -659,6 +661,7 @@ class Wire:
         # at floor or later as it was.
         m = bisect.bisect_left(self._e, floor)
         del self._e[:m], self._s[:m]
+        self.ver += 1
 
     def __len__(self) -> int:
         return len(self._e)
@@ -824,6 +827,9 @@ class NicPS:
         # told to the head (`connector.pd_note`); None: not kept.
         self.done = None
         self.done_new = None
+        # `next_end`'s last answer and what it read (#3720 L6 commit 6: the same answer, computed once)
+        self._ne_key = None
+        self._ne_val = None
 
     def clone(self, remap: dict) -> NicPS:
         """A copy whose calls belong to the jobs ``remap[id(job)]`` (`first_done`'s
@@ -850,6 +856,23 @@ class NicPS:
         n = len(self.flows) if calls is None else calls
         return self.law.rate(n, self.gets.count(t), self.puts.count(t))
 
+    def _wstate(self, t: float) -> tuple:
+        """At `t`: the get and put windows in flight (`Wire.count`) and the next window
+        start or end after `t` (`_boundary`), from one bisect of each list."""
+        nb = math.inf
+        g, p = self.gets, self.puts
+        gs, ge = bisect.bisect_right(g._s, t), bisect.bisect_right(g._e, t)
+        ps, pe = bisect.bisect_right(p._s, t), bisect.bisect_right(p._e, t)
+        if gs < len(g._s):
+            nb = min(nb, g._s[gs])
+        if ge < len(g._e):
+            nb = min(nb, g._e[ge])
+        if ps < len(p._s):
+            nb = min(nb, p._s[ps])
+        if pe < len(p._e):
+            nb = min(nb, p._e[pe])
+        return gs - ge, ps - pe, nb
+
     def _boundary(self, t: float) -> float:
         """The next Store window start or end after `t`."""
         nb = math.inf
@@ -866,8 +889,9 @@ class NicPS:
             return
         a = self.tl
         while self.flows and a < t:
-            b = min(t, self._boundary(a))
-            r = self.rate(a)
+            gets, puts, nb = self._wstate(a)
+            b = min(t, nb)
+            r = self.law.rate(len(self.flows), gets, puts)
             for f in self.flows.values():
                 x = max(a, f[1])
                 if b > x:
@@ -880,24 +904,33 @@ class NicPS:
         start (None with none)."""
         if not self.flows:
             return None
-        fl = {s: [f[0], f[1]] for s, f in self.flows.items()}
+        # what the answer reads: the flows change only with tl (`advance`), seq (a post) or their count (an end)
+        key = (self.tl, self.seq, len(self.flows), self.gets, self.gets.ver, self.puts, self.puts.ver)
+        if key == self._ne_key:
+            return self._ne_val
+        fl, copied = self.flows, False  # read in place; copied (bytes left, bytes start) once a window passes a boundary
         t, n = self.tl, len(self.flows)
         while True:
-            r = self.rate(t, n)
-            nxt = min([self._boundary(t)] + [bs for _, bs in fl.values() if bs > t])
+            gets, puts, nb = self._wstate(t)
+            r = self.law.rate(n, gets, puts)
+            nxt = min([nb] + [f[1] for f in fl.values() if f[1] > t])
             best = None
-            for s, (left, bs) in fl.items():
-                if bs <= t:
-                    e = t + max(left, 0.0) / r
+            for s, f in fl.items():
+                if f[1] <= t:
+                    e = t + max(f[0], 0.0) / r
                     if best is None or (e, s) < best:
                         best = (e, s)
             if best is not None and best[0] <= nxt:
-                return best
+                break
+            if not copied:
+                fl, copied = {s: [f[0], f[1]] for s, f in fl.items()}, True
             for f in fl.values():
                 x = max(t, f[1])
                 if nxt > x:
                     f[0] -= r * (nxt - x)
             t = nxt
+        self._ne_key, self._ne_val = key, best
+        return best
 
     def ends(self) -> dict:
         """Each call's end on the wire were no call to start, by seq."""
