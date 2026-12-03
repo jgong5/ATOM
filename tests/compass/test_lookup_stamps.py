@@ -135,3 +135,38 @@ def test_sweep_wrapper_notes_the_scheduler(shell):
     sched = SimpleNamespace(name="s")
     assert Scheduler._early_load_tier_prefixes(sched) == 3  # the original's return
     assert ms._STAMP_SCHED is None
+
+
+def test_kvsplit_rate_and_fields(shell, caplog, monkeypatch):
+    ms._install_stamps(shell)
+    monkeypatch.setattr(shell, "_kvsplit_next", 0.0, raising=False)
+    st = EarlyLoadState()
+    st.note_submitted(Seq(1, 64))
+    sched = SimpleNamespace(
+        block_manager=SimpleNamespace(kv=SimpleNamespace(num_used=50, num_usable_blocks=100)), _early_load=st,
+        running=[Seq(2, 160), Seq(3, 32)], waiting=[Seq(1, 64), SimpleNamespace(id=4, block_table=[])],
+        deferred_free_blocks={5: Seq(5, 320)}, _num_parked_remote_kv=1,
+    )
+    with caplog.at_level(logging.INFO, logger=LOG):
+        ms._kvsplit(sched)
+        ms._kvsplit(sched)  # same clock: rate-limited
+        shell._rt.now = 3.6
+        ms._kvsplit(sched)
+    got = [s for s in stamps(caplog) if s["ev"] == "kvsplit"]
+    assert len(got) == 2 and got[1]["t"] == 3.6
+    g = got[0]
+    assert (g["used"], g["total"], g["held"], g["entries"]) == (50, 100, 4, 1)
+    assert (g["running"], g["running_blk"], g["waiting"], g["waiting_holding"], g["waiting_blk"]) == (2, 12, 2, 1, 4)
+    assert (g["parked"], g["deferred"], g["deferred_blk"]) == (1, 1, 20)
+
+
+def test_kvsplit_after_the_sweep(shell, caplog, monkeypatch):
+    ms._install_stamps(shell)
+    monkeypatch.setattr(shell, "_kvsplit_next", 0.0, raising=False)
+    sched = SimpleNamespace(
+        block_manager=SimpleNamespace(kv=SimpleNamespace(num_used=1, num_usable_blocks=10)), _early_load=EarlyLoadState(),
+        running=[], waiting=[], deferred_free_blocks={}, _num_parked_remote_kv=0,
+    )
+    with caplog.at_level(logging.INFO, logger=LOG):
+        assert Scheduler._early_load_tier_prefixes(sched) == 3
+    assert [s["ev"] for s in stamps(caplog)] == ["kvsplit"]

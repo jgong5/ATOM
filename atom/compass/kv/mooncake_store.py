@@ -152,12 +152,40 @@ logger = logging.getLogger(__name__)
 #: the reply's arrival on this engine, keys, present), ``pass`` / ``clear`` (an admission pass that `lookup_pending` defers on the
 #: request's in-flight lookup, and the first pass after deferrals that does not), ``seen`` (the first ``poll`` / ``answered`` that finds
 #: the answer), ``early`` (an early-load candidate's gate outcome when it changes: a skip reason, its submission, each with the KV gate's inputs used / total /
-#: need / held as ATOM's gate reads them; its prefill). Loads' lanes are already logged
+#: need / held as ATOM's gate reads them; its prefill), ``kvsplit`` (at most once a second: P's KV pool by holder -- used / total,
+#: early entries + held, running, waiting and the blocks they hold, remote-KV parks, sends awaiting D's release + their blocks). Loads' lanes are already logged
 #: ('... of ..., N chunks: queued at A, from B to C', `lmcache_offload.Lanes`); hand-off steps and first forwards are in the step
 #: tables. Logging only: no clock call, no state the run reads; unset, nothing is installed.
 LOOKUP_STAMPS = "COMPASS_LOOKUP_STAMPS"
 _STAMP_SHELL = None  # the shell that stamps (one Store scheduler half a process), None unset
 _STAMP_SCHED = None  # the ATOM scheduler inside its `_early_load_tier_prefixes` call, None outside (LOOKUP_STAMPS)
+_KVSPLIT_EVERY_S = 1.0  # `LOOKUP_STAMPS`: the holder split at most this often (the step loop's clock)
+
+
+def _kvsplit(sched) -> None:
+    """`LOOKUP_STAMPS`: one ``kvsplit`` line at most every `_KVSPLIT_EVERY_S` of the clock: P's KV pool by holder (reads only)."""
+    shell = _STAMP_SHELL
+    rt = getattr(shell, "_rt", None)
+    if rt is None or not getattr(rt, "in_run", False) or threading.current_thread() is not getattr(rt, "owner", None):
+        return
+    now = rt.now
+    if now < getattr(shell, "_kvsplit_next", 0.0):
+        return
+    shell._kvsplit_next = now + _KVSPLIT_EVERY_S
+    bm = getattr(sched, "block_manager", None)
+    state = getattr(sched, "_early_load", None)
+    if bm is None or state is None:
+        return
+    blk = lambda seqs: sum(len(getattr(q, "block_table", None) or ()) for q in seqs)  # noqa: E731
+    waiting = list(sched.waiting)
+    deferred = list(getattr(sched, "deferred_free_blocks", {}).values())
+    _stamp(
+        "kvsplit",
+        used=int(bm.kv.num_used), total=int(bm.kv.num_usable_blocks), held=int(state.held_blocks()), entries=len(state.entries),
+        running=len(sched.running), running_blk=blk(sched.running), waiting=len(waiting),
+        waiting_holding=sum(1 for q in waiting if getattr(q, "block_table", None)), waiting_blk=blk(waiting),
+        parked=int(getattr(sched, "_num_parked_remote_kv", 0)), deferred=len(deferred), deferred_blk=blk(deferred),
+    )
 
 
 def _gate_inputs(state, seq=None, seq_id=None) -> dict:
@@ -270,6 +298,7 @@ def _install_stamps(shell) -> None:
             return sweep(self)
         finally:
             _STAMP_SCHED = None
+            _kvsplit(self)
 
     Scheduler._early_load_tier_prefixes = early_load_tier_prefixes
 
