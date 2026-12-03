@@ -18,8 +18,9 @@ then), a recording P stage worker -- a Mooncake producer -- stamps, on lines the
   ``rpc``, ``[method, t_wait_start, t_dequeued, t_decoded]`` per ``forward`` /
   ``process_kvconnector_output`` RPC its loop took (`AsyncIOProc.get_func`), since the line before;
   ``rpc_idle``, ``[n, ms]`` of its other RPCs; ``hs_mode`` on the first line, what was installed;
-- a small live probe beside its writes (`_probe`): what was installed and how many tasks and steps carry
-  which stamps, so the record's pre-warm gate can check them while the server runs.
+- a small live probe beside its writes (`_probe`, rewritten every 25 write tasks up to 2000): what was
+  installed, how many tasks and steps carry which stamps and the serve spans of every task so far, so the
+  record's pre-warm gate can check them, over the whole pre-warm, while the server runs.
 
 Times are the worker's step clock, ``time.monotonic_ns()``. Device times come from timing events
 recorded on the send worker's own stream and read after the transfer's own final synchronize: no wait
@@ -63,8 +64,17 @@ _SYNCS: list = []
 _RPC: list = []
 _IDLE = [0, 0]
 MODE: dict = {}
-#: The probe file is rewritten when the tasks or steps stamped reach one of these counts.
+#: The probe file is rewritten when the steps stamped reach one of these counts, and every `TASK_PROBE_EVERY`
+#: write tasks up to `TASK_PROBE_UNTIL` (then at `PROBE_AT`'s later counts): the pre-warm gate compares its serve
+#: spans with a whole pre-warm's (336 tasks a stage on cal2's layout, 552 on calhi1's), so it must not lag by more
+#: than a few percent of that (calseg7a's gate read a probe written at 100 of 336 tasks).
 PROBE_AT = frozenset({25, 100, 400, 1600, 6400, 25600})
+TASK_PROBE_EVERY, TASK_PROBE_UNTIL = 25, 2000
+
+
+def task_probe_due(n: int) -> bool:
+    """Whether the probe is rewritten once `n` write tasks are stamped."""
+    return (n <= TASK_PROBE_UNTIL and n % TASK_PROBE_EVERY == 0) or (n > TASK_PROBE_UNTIL and n in PROBE_AT)
 _COUNT = {"tasks": 0, "steps": 0, "steps_rpc": 0, "steps_syncs": 0, "syncs": 0}
 _FIELDS: dict = {}
 _SPANS: list = []  # the first SPANS_KEPT write tasks' serve spans, ms
@@ -379,7 +389,7 @@ def _close(task: dict) -> None:
             _FIELDS[key] = _FIELDS.get(key, 0) + 1
         if serve and len(_SPANS) < SPANS_KEPT:
             _SPANS.append((serve[1] - serve[0]) / 1e6)
-        due = _COUNT["tasks"] in PROBE_AT
+        due = task_probe_due(_COUNT["tasks"])
     if due:
         _probe()
 
@@ -387,8 +397,9 @@ def _close(task: dict) -> None:
 def _probe() -> None:
     """The worker's live probe, ``headstamps.<ranks>.<pid>.probe.json`` beside its writes: what was installed,
     how many tasks and steps carry which stamps, the write tasks' serve spans so far. Read by the record's
-    pre-warm gate while the server runs (its lines are written only at the worker's exit); written a handful
-    of times (`PROBE_AT`), replaced whole."""
+    pre-warm gate while the server runs (its lines are written only at the worker's exit); written every
+    `TASK_PROBE_EVERY` tasks up to `TASK_PROBE_UNTIL`, then rarely (`task_probe_due`), and at `PROBE_AT`'s step
+    counts; replaced whole."""
     path = _PROBE[0]
     if path is None:
         return

@@ -725,3 +725,16 @@ def test_headstamps_skip_a_consumer(monkeypatch):
     hst.install(runner)
     assert runner.allocate_kv_cache(3) == "ok"
     assert hst.MODE == {}
+
+
+def test_probe_cadence_covers_the_pre_warm(clean, monkeypatch):
+    """The probe is rewritten every 25 write tasks up to 2000, then at 6400 and 25600: at a pre-warm's end it
+    lags by at most 24 tasks (calseg7a's gate read one written at 100 of 336)."""
+    written = []
+    monkeypatch.setattr(hst, "_probe", lambda: written.append(hst._COUNT["tasks"]))
+    for n in range(1, 6501):
+        line = {"rdma": [[0, 1, 8]], "t_serve_ns": [0, 2_000_000 + n]}
+        hst._close({"sub": None, "line": line})
+    assert written == list(range(25, 2001, 25)) + [6400]
+    assert hst.task_probe_due(336 - 336 % 25) and 336 - 336 % 25 >= 0.9 * 336
+    assert hst._COUNT["tasks"] == 6500 and len(hst._SPANS) == 6500
