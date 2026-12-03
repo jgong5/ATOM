@@ -59,7 +59,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   The server serves client runs until it is stopped.
 
 `prefill_decode` builds the one run file of a prefill and a decode instance,
-which `scripts/compass/deploy.sh` hands its clock authority and both instances.
+and `deployment` that of a `scripts/compass/deploy.sh run` deployment, which
+the script hands its clock authority and every instance, its bundle's export
+records and its bundle's check compares (`drive.bundle`).
 """
 
 import argparse
@@ -349,6 +351,32 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, instances=None) -> 
         "router_s": picked.get("hops", {}).get("router_s"),
         "kv_link": kv_link,
     }
+
+
+def deployment_parser() -> argparse.ArgumentParser:
+    """`deploy.sh run`'s parser of its run flags: the run file's, and
+    ``--acceptance-record``, a decode record."""
+    parser = argparse.ArgumentParser(prog="deploy.sh run")
+    add_arguments(parser)
+    parser.add_argument("--acceptance-record", metavar="RECORD")
+    return parser
+
+
+def deployment(args, prefill_args, decode_args, kv_link, instances, router) -> dict:
+    """The run file of a `deploy.sh run` deployment: `prefill_decode`'s, its
+    sides' `instances` each a list of ``(name, env)`` (`_picked`), with each
+    side's count of instances above one as ``prefill_instances`` or
+    ``decode_instances``, and ``router_in_s`` at ``ipc_s``'s where the router,
+    given the arguments `router`, runs as LP ``router``: with ``--dp-aware``,
+    or choosing among a side's instances."""
+    out = prefill_decode(args, prefill_args, decode_args, kv_link, instances)
+    counts = [len(instances[side]) for side in ("prefill", "decode")]
+    for side, count in zip(("prefill_instances", "decode_instances"), counts):
+        if count > 1:
+            out[side] = count
+    if "--dp-aware" in router or max(counts) > 1:
+        out.setdefault("router_in_s", run.hop(out, "ipc_s"))
+    return out
 
 
 def law_readings(key: Key, machine, atom_args):

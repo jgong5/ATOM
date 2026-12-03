@@ -69,7 +69,9 @@ bundle that carries this command's calibration to a machine with no GPU
 (`bundle`), refusing beside it `--join` and what `bundle` refuses. `--bundle B`
 checks B and replays its command in place of every flag and ATOM argument but
 `--out`, `--check`, the per-run flags and `--model` (`bundle.replay`), refusing
-beside it `--join` and `--export`; under `--check` it stops after the check.
+beside it `--join` and `--export`; under `--check` it stops after the check. A
+`deploy.sh` bundle replays through `deploy.sh D run --bundle B`; `--check`
+checks it as that does, each instance under its own variables, and stops.
 
 `--acceptance-record` names a speculative `compass record` directory: its
 histograms' rates (`measured`) go to ATOM as ``--spec-decode-acceptance-rates``,
@@ -158,9 +160,8 @@ def main(argv: list[str]) -> None:
         join(_joining_parser().parse_args(argv[:cut]), atom_args, side)
         return
     if known.bundle:
-        args, atom_args, run = bundle.replay(_parser, argv[:cut], atom_args)
-        if not args.check:
-            _serve(args, atom_args, run)
+        if replayed := bundle.replay(_parser, argv[:cut], atom_args):
+            _serve(*replayed)
         return
     parser = _parser()
     args = parser.parse_args(argv[:cut])
