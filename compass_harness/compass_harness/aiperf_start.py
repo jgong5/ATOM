@@ -21,7 +21,8 @@ TTFT starts, is stamped just before the send (``AioHttpClient._request``),
 and the body's write keeps the loop busy a while after it.
 
 `StartModel` prices that: the credits of an instant leave ``gap_s`` apart in
-aiperf's order (`origin`), each goes to the worker a deterministic copy of the
+aiperf's order (`ORIGIN`), those a cap released ``release_gap_s`` apart (real
+aiperf armed their watchdogs one lane's setup apart), each goes to the worker a deterministic copy of the
 sticky router names (`StickyMirror`, run on the traffic LP's own view of the
 credits in flight, so the wall-clock order in which returns reach aiperf's
 router moves nothing), and each worker serves its credits in order:
@@ -90,6 +91,8 @@ class Params:
     post_s_per_mb: float
     #: (kind, miss) -> (a_s, b_s_per_mb, c_s_per_conversation_mb)
     cost: dict
+    #: between two credits a cap released; `gap_s` when the JSON names none
+    release_gap_s: float = 0.0
 
     @classmethod
     def load(cls, path) -> "Params":
@@ -106,12 +109,14 @@ class Params:
                 if not miss and "convmb_s" in c:
                     raise ValueError(f"{path}: {name} prices a conversation it has")
                 cost[kind, miss] = (a, b, conv)
-        p = cls(float(d["gap_s"]), float(d["post_s_per_mb"]), cost)
-        for v in (p.gap_s, p.post_s_per_mb, *(x for c in cost.values() for x in c)):
+        gap = float(d["gap_s"])
+        release = d.get("release_gap_s")
+        p = cls(gap, float(d["post_s_per_mb"]), cost, gap if release is None else float(release))
+        for v in (p.gap_s, p.post_s_per_mb, p.release_gap_s, *(x for c in cost.values() for x in c)):
             if not math.isfinite(v):
                 raise ValueError(f"{path}: {v!r} is no finite number")
-        if p.gap_s < 0 or p.post_s_per_mb < 0:
-            raise ValueError(f"{path}: gap_s and post_s_per_mb are times >= 0")
+        if p.gap_s < 0 or p.post_s_per_mb < 0 or p.release_gap_s < 0:
+            raise ValueError(f"{path}: gap_s, release_gap_s and post_s_per_mb are times >= 0")
         return p
 
     def service(self, kind: str, miss: bool, body_mb: float, conv_mb: float) -> float:
@@ -286,11 +291,12 @@ class StartModel:
         return cls(Params.load(params_path(value))) if value else None
 
     def place(self, now: float, sends) -> list[tuple]:
-        """`sends`: one instant's ``(key, Sent, body bytes or None)``, in aiperf's
-        issue order. Returns each ``(key, start)``, in that order."""
+        """`sends`: one instant's ``(key, Sent, body bytes or None, released)``,
+        in aiperf's issue order, `released` for a credit a cap released. Returns
+        each ``(key, start)``, in that order."""
         p, out = self.params, []
         issue = max(now, self.issue_free)
-        for key, s, body in sends:
+        for key, s, body, released in sends:
             w = self.router.route(s)
             self.worker_of[key] = w
             held = self.sessions.setdefault(w, set())
@@ -304,7 +310,7 @@ class StartModel:
             start = begin + p.service(kind_of(s.conversation, s.depth), miss, body_mb, conv_mb)
             self.free[w] = start + p.post_s_per_mb * body_mb
             out.append((key, start))
-            issue += p.gap_s
+            issue += p.release_gap_s if released else p.gap_s
         self.issue_free = issue
         return out
 

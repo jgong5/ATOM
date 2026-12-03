@@ -2,7 +2,7 @@
  "name": "dsv41_cal1",
  "model": "aiperf start order (compass_harness.aiperf_start, #752)",
  "fitted_by": "aps_fit.py --miss-feats mb,convmb --boot 100 --seed 752",
- "fit_tool_sha256": "75e3fa0824fb21e9c57b3fb0e84c23752226795ae7a2aabe492f7e229cca70dd",
+ "fit_tool_sha256": "e977ead4b6b832b3f950e169fb3c31856f9e5acd68e200bebae1212143fee037",
  "fitted_on": [
   "rec/hi_c307_900.json.gz:rec/conv_41aac45c6fc96bfbe81ae15a4461ddac.json.gz",
   "rec/hi_c256_900.json.gz:rec/conv_0cbd76697baed777abb301c412108ebb.json.gz",
@@ -25,6 +25,21 @@
  "cal_only": true,
  "units": "seconds; MB = 1e6 bytes: the request body (b), the conversation as serialized in the aiperf memory map (convmb)",
  "gap_s": 3.3646829556983384e-05,
+ "release_gap_s": 0.0001239514724264706,
+ "release_bursts_s_n": [
+  [
+   0.025351154,
+   201
+  ],
+  [
+   0.011527793,
+   150
+  ],
+  [
+   0.030550654,
+   193
+  ]
+ ],
  "post_s_per_mb": 0.0039720145243757,
  "cost": {
   "root/hit": {
@@ -135,6 +150,10 @@
   "gap_s": [
    3.258240209671971e-05,
    3.476723165370318e-05
+  ],
+  "release_gap_s": [
+   9.662023952095809e-05,
+   0.0001472784701873935
   ]
  },
  "n": 37156,

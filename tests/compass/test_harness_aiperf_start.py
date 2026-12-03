@@ -173,9 +173,9 @@ def test_one_instant_s_credits_leave_a_gap_apart_and_queue_on_their_worker(tmp_p
     placed = m.place(
         10.0,
         [
-            ((1,), _sent("a", workers=2), 1_000_000),
-            ((2,), _sent("b", workers=2, final=True), 500_000),
-            ((3,), _sent("a", workers=2), 1_000_000),
+            ((1,), _sent("a", workers=2), 1_000_000, False),
+            ((2,), _sent("b", workers=2, final=True), 500_000, False),
+            ((3,), _sent("a", workers=2), 1_000_000, False),
         ],
     )
     first = 10.0 + 0.003 + 0.004 + 0.02  # miss: a + b * 1 MB + c * 2 MB
@@ -184,13 +184,28 @@ def test_one_instant_s_credits_leave_a_gap_apart_and_queue_on_their_worker(tmp_p
     assert placed == [((1,), pytest.approx(first)), ((2,), pytest.approx(second)), ((3,), pytest.approx(third))]
     assert m.issue_free == pytest.approx(10.0003)
     # a later instant's credits queue behind the issue still out
-    assert m.place(10.0001, [((4,), _sent("c", workers=2, final=True), 0)])[0][1] >= 10.0003
+    assert m.place(10.0001, [((4,), _sent("c", workers=2, final=True), 0, False)])[0][1] >= 10.0003
+
+
+def test_credits_a_cap_released_leave_the_release_gap_apart(tmp_path):
+    """Three cap-released credits then one other on three idle workers, hits
+    of empty bodies: issued 0, r, 2r, then 2r + r, the last one's own gap
+    counted from the third's issue."""
+    p = _params(tmp_path, gap_s=0.0001, release_gap_s=0.001)
+    m = StartModel(p, Sizes({}))
+    for w in range(4):
+        m.sessions[w] = {f"s{w}"}
+    sends = [((k,), _sent(f"s{k}", workers=4), 0, k < 3) for k in range(4)]
+    starts = [t - 0.001 for _, t in m.place(5.0, sends)]  # less root/hit's a
+    assert starts == pytest.approx([5.0, 5.001, 5.002, 5.003])
+    assert m.issue_free == pytest.approx(5.0031)
+    assert _params(tmp_path).release_gap_s == _params(tmp_path).gap_s
 
 
 def test_a_final_turn_s_session_is_evicted_so_its_worker_misses_it_again(tmp_path):
     m = StartModel(_params(tmp_path), Sizes({"a": 1_000_000}))
-    a = m.place(0.0, [((1,), _sent("a", final=True, workers=1), 0)])
-    b = m.place(1.0, [((2,), _sent("a", workers=1), 0)])
+    a = m.place(0.0, [((1,), _sent("a", final=True, workers=1), 0, False)])
+    b = m.place(1.0, [((2,), _sent("a", workers=1), 0, False)])
     assert a[0][1] == pytest.approx(0.003 + 0.01)
     assert b[0][1] == pytest.approx(1.0 + 0.003 + 0.01)
 
@@ -408,14 +423,14 @@ async def _stamps(tmp_path, model, sends, sizes, seed=None):
 def test_one_instant_s_sends_issue_in_timer_order_then_seeded_and_arrive_at_their_starts(
     tmp_path,
 ):
-    """Credits 0-3 at 10 s on one worker: 2 and 0 came from timers (released
-    first and second), 1 and 3 from no timer, so they leave 2, 0, then 1 and 3
-    in their ranks' order; the worker serves them in turn, each arriving at its
+    """Credits 0-3 at 10 s on one worker: 2 came from a timer a cap released,
+    0 from one due at its own time, 1 and 3 from no timer, so they leave 2, 0,
+    then 1 and 3 in their ranks' order; the worker serves them in turn, each arriving at its
     start plus the lookahead, the seqs in arrival order."""
     p = _params(tmp_path, gap_s=0.0)
     model = StartModel(p, Sizes({}))
     sends = [
-        (0, (0, 1), _sent("s0", workers=1)),
+        (0, (1, 10.0, 7), _sent("s0", workers=1)),
         (1, None, _sent("s1", workers=1)),
         (2, (0, 0), _sent("s2", workers=1)),
         (3, None, _sent("s3", workers=1)),

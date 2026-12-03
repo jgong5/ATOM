@@ -380,13 +380,12 @@ class TrafficLP:
         report of its body; stamped in the order of their arrivals, each its
         start plus the channel's lookahead, ties in issue order."""
         issued = sorted(self._unstamped, key=self._issue_order)
-        placed = self.start_model.place(
-            self.rt.now,
-            [
-                (key, self._origins.pop(key)[1], self._bodies.pop(key, None))
-                for _, key in issued
-            ],
-        )
+        sends = []
+        for _, key in issued:
+            origin, sent = self._origins.pop(key)
+            released = origin is not None and origin[0] == 0
+            sends.append((key, sent, self._bodies.pop(key, None), released))
+        placed = self.start_model.place(self.rt.now, sends)
         lookahead = self.rt.table.lookahead(self.http)
         for n, (key, start) in sorted(enumerate(placed), key=lambda e: (e[1][1], e[0])):
             arrival, seq = self.rt.stamp_send(self.http, start + lookahead)
