@@ -50,6 +50,7 @@ from atom.compass.backends.work import (
     grouped_gemm,
     price,
 )
+from atom.compass.run import NOW_ENV
 from atom.compass.spec import MachineSpec
 
 QWEN3_NEXT = HERE / "qwen3_next_80b_a3b_config.json"
@@ -82,6 +83,9 @@ def built(tmp_path_factory):
         (root / name / "model" / "config.json").write_text(json.dumps(hf))
         args = ["--method", "mtp", "--num-speculative-tokens", str(k)]
         argv = [str(root / name), str(MI355X), str(HERE), str(TP), *args]
+        # A build starts no run: a clock file another test's engine left
+        # named in this process is not its own.
+        env = {k: v for k, v in os.environ.items() if k != NOW_ENV}
         done = subprocess.run(
             [sys.executable, "-c", BUILD, *argv],
             capture_output=True,
@@ -89,7 +93,7 @@ def built(tmp_path_factory):
             check=False,
             timeout=900,
             cwd=TREE,
-            env={**os.environ, "PYTHONPATH": str(TREE)},
+            env={**env, "PYTHONPATH": str(TREE)},
         )
         assert done.returncode == 0, done.stderr[-4000:]
         return pickle.loads((root / name / "built.pkl").read_bytes())
