@@ -91,10 +91,11 @@ class DeepseekV41(LaunchFeatures):
     `running_bs` or eagerly. A decode is neither. `install` counts what
     replayed; `recorded` states the decoder's buckets, None where it does not
     replay; `predict` reads `running_bs` off the view's `target_bs`, which
-    `ForwardMode.decide` settles, and runs a DP dummy's tail where its group's
-    runs (`group_tail`). A step ATOM runs eagerly for a reason a view
-    does not carry, a score workspace too small for one band among them,
-    refuses its fit by name."""
+    `ForwardMode.decide` settles, runs a DP dummy's tail where its group's
+    runs (`group_tail`), and runs body and tail eagerly on a step its group
+    needs eager (`group_needs_eager`: a score workspace too small for one
+    band, an image prefill). A step ATOM runs eagerly for a reason a view
+    does not carry refuses its fit by name."""
 
     features = ("eager_body", "eager_tail")
 
@@ -159,9 +160,14 @@ class DeepseekV41(LaunchFeatures):
         own = bool(view.produces_output) and not view.dp_dummy
         tail = (own or view.group_tail) and decoder is not None
         running_bs = view.target_bs or len(view.requests)
+        # A step some rank's attention backend refuses a graph for runs
+        # eagerly as one group, its tail included (`ForwardMode.decide`,
+        # `graphable`).
+        eager = view.group_needs_eager
+        body = eager or all(n < tokens for n in graphs["token"]["prefill"])
         return {
-            "eager_body": float(all(n < tokens for n in graphs["token"]["prefill"])),
-            "eager_tail": float(tail and [running_bs, True] not in decoder),
+            "eager_body": float(body),
+            "eager_tail": float(tail and (eager or [running_bs, True] not in decoder)),
         }
 
 

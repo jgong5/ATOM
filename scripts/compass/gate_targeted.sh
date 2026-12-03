@@ -120,7 +120,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
         local rc desel
         mapfile -t desel < <(printf '%s\n' "${ALL[@]}" | grep -vxF -f <(printf '%s\n' "$@"))
         python -m pytest tests/ "${IGN[@]}" -q --no-header -p no:cacheprovider \
-            "${desel[@]/#/--deselect=}" "${ARGS[@]}" -rfs 2>&1 | tee -a "$LOG"
+            "${desel[@]/#/--deselect=}" "${ARGS[@]}" -rfEs 2>&1 | tee -a "$LOG"
         rc=${PIPESTATUS[0]}
         printf '\npytest: rc=%s\n' "$rc"
         if [ "$rc" -eq 5 ]; then
@@ -161,7 +161,7 @@ for line in sys.stdin:
         print(path)
 ' "${RUN[@]}" | sort -u
     }
-    [ "$RC" -eq 0 ] || finish "$RC" "pytest failed; the FAILED lines above name the tests"
+    [ "$RC" -eq 0 ] || finish "$RC" "pytest failed; the FAILED and ERROR lines above name the tests"
     CARGO=$(skipped "$COMPASS_CARGO_SKIP")
     [ -z "$CARGO" ] || finish 96 "$(tr '\n' ' ' <<<"$CARGO")skipped, cargo cannot resolve atomesh's crates here; see scripts/compass/README.md"
     if [ -n "$NO_DRIVER_RUN" ]; then

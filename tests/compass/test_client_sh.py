@@ -10,7 +10,10 @@ saves how it ran to ``$SEEN``, writes the export and raw records ``$SPEC``
 holds, its dataset the trace files it was given, then prints ``$SPEC``'s
 ``log`` and exits its ``rc``. Each
 breaks the step ``$BREAK`` names; ``hang`` makes aiperf write its pid to
-``$SEEN`` and sleep. With ``--stop``, a stand-in compass command
+``$SEEN`` and sleep; ``ended`` makes it write ``$SPEC``'s first raw record
+as its record processors flush them, its payload stripped, and every one's
+metadata as its metrics, write its pid to ``$SEEN``, sleep, and leave on
+SIGINT, writing ``$SEEN.int``, with no export of its own. With ``--stop``, a stand-in compass command
 serves a ``sleep``. Nothing needs a driver, a server or aiperf.
 """
 
@@ -48,6 +51,23 @@ if "profile" not in a:
     sys.exit()
 if brk == "aiperf":
     sys.exit(3)
+if brk == "ended":
+    parts = Path(a[a.index("--artifact-dir") + 1]) / "raw_records"
+    parts.mkdir(parents=True)
+    spec = json.loads(Path(os.environ["SPEC"]).read_text())
+    stripped = [{k: v for k, v in r.items() if k != "payload"} for r in spec["raw"]]
+    for k, r in enumerate(stripped):
+        r["metadata"] = r["metadata"] | {"x_request_id": f"x{k}"}
+    (parts / "raw_records_p.jsonl").write_text(json.dumps(stripped[0]) + "\n")
+    metrics = "".join(json.dumps({"metadata": r["metadata"]}) + "\n" for r in stripped)
+    (parts.parent / "profile_export.jsonl").write_text(metrics)
+    Path(os.environ["SEEN"] + ".t").write_text(str(os.getpid()))
+    os.rename(os.environ["SEEN"] + ".t", os.environ["SEEN"])
+    try:
+        time.sleep(600)
+    except KeyboardInterrupt:
+        Path(os.environ["SEEN"] + ".int").write_text("")
+        sys.exit(1)
 if brk == "hang":
     Path(os.environ["SEEN"] + ".t").write_text(str(os.getpid()))
     os.rename(os.environ["SEEN"] + ".t", os.environ["SEEN"])
@@ -567,6 +587,80 @@ def test_sigterm_during_aiperf_leaves_it_not_running(tmp_path):
     alive and os.kill(pid, signal.SIGKILL)
     assert p.returncode == -signal.SIGTERM, err
     assert not alive
+
+
+#: How long a stand-in may take to start or leave, a bound on a hang alone.
+HUNG_S = 600
+
+
+@pytest.mark.parametrize(
+    "sigint", [signal.default_int_handler, signal.SIG_IGN], ids=["default", "ignored"]
+)
+def test_sigterm_during_aiperf_stops_it_gracefully_and_exports_what_it_recorded(
+    tmp_path, sigint
+):
+    """aiperf's SIGINT stops it sending and writes what it has, also when
+    client.sh inherits SIGINT ignored, as a shell's background job does; ended
+    before its export, it leaves only the raw records its record processors
+    flushed, whose requests the export still names, with no traces, arguments,
+    or request parameters, which aiperf's export alone states. A request whose
+    raw record it still buffered, in its metrics alone, is listed unnamed."""
+    out, env = _setup(tmp_path, SIM)
+    seen = tmp_path / "seen.json"
+    # client.sh inherits SIGINT ignored, or at its default, whatever this
+    # process's own is; a handler is not inherited.
+    own = signal.signal(signal.SIGINT, sigint)
+    try:
+        p = subprocess.Popen(
+            ["bash", SCRIPT, out, *GOOD],
+            cwd="/",
+            env=env | {"BREAK": "ended", "WAIT_S": "120"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    finally:
+        signal.signal(signal.SIGINT, own)
+    try:
+        # SIGTERM once aiperf runs, however long client.sh takes to start it.
+        deadline = time.monotonic() + HUNG_S
+        while not seen.exists() and p.poll() is None:
+            assert time.monotonic() < deadline, "aiperf never started"
+            time.sleep(0.1)
+        assert p.poll() is None, p.communicate()
+        p.terminate()
+        _, err = p.communicate(timeout=HUNG_S)
+    finally:
+        p.kill()
+    assert p.returncode == -signal.SIGTERM, err
+    assert (tmp_path / "seen.json.int").exists(), err
+    assert not _alive(int(seen.read_text()))
+    assert json.loads((out / "artifacts" / NAME).read_text()) == {
+        "requests": {"a": {"trace": "t0", "sampling": None}},
+        "warmup": {},
+        "unnamed": [{"x_request_id": "x1", "phase": "profiling", "trace": "t1"}],
+    }
+
+
+@pytest.mark.parametrize("written", [True, False])
+def test_after_names_an_earlier_client_run_by_its_path_from_out_once_it_exported(
+    tmp_path, written
+):
+    out, env = _setup(tmp_path, SIM)
+    earlier = tmp_path / "railwarm"
+    (earlier / "artifacts").mkdir(parents=True)
+    if written:
+        (earlier / "artifacts" / NAME).write_text("{}")
+    done = _client(out, *GOOD, "--after", earlier, env=env)
+
+    if not written:
+        assert done.returncode == 2, done.stdout + done.stderr
+        assert done.stderr.startswith("client: --after takes the OUT of an earlier")
+        assert not (out / "client").exists()
+        return
+    assert done.returncode == 0, done.stdout + done.stderr
+    export = json.loads((out / "artifacts" / NAME).read_text())
+    assert export["after"] == ["../railwarm"] and set(export["requests"]) == {"a", "b"}
 
 
 #: The variable an arm sets for the Dynamo session header, as ATOM's DP

@@ -47,7 +47,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   real rows; ``--local-grants``, on unless ``--no-local-grants``, which gives
   grants their ceilings; ``--wide-local-grants``, off unless given, which
   widens them; ``--stream-bypass``, off unless given, which takes a decode
-  stream's events but its last past LP ``router``; ``--ids-by-ref``, off
+  stream's events but its last past LP ``router``; ``--decode-lead``, off
+  unless given, which declares the decode lead's delays and promises
+  (`run.DECODE_LEAD`); ``--ids-by-ref``, off
   unless given, which hands a prefill-decode run's prompt ids from prefill
   to decode by reference; ``--select-serve``, off unless given, which
   serves the authority's connections on one selector thread;
@@ -124,6 +126,7 @@ def add_arguments(parser) -> None:
     )
     parser.add_argument("--wide-local-grants", action="store_true")
     parser.add_argument("--stream-bypass", action="store_true")
+    parser.add_argument("--decode-lead", action="store_true")
     parser.add_argument("--ids-by-ref", action="store_true")
     parser.add_argument("--select-serve", action="store_true")
     parser.add_argument("--rare-full-gc", action="store_true")
@@ -194,6 +197,8 @@ def build(args, atom_args, across: bool = False) -> dict:
     }
     if args.stream_bypass:  # part of the configuration, so written only when on
         out[run.STREAM_BYPASS] = True
+    if args.decode_lead:  # so is this
+        out[run.DECODE_LEAD] = True
     # Read back as the runner reads it, so a spec it would refuse refuses
     # before a server starts.
     machine = run._machine(out)
@@ -286,7 +291,8 @@ def resolve(store, name: str, token: str, machine, atom_args) -> tuple:
 def prefill_decode(args, prefill_args, decode_args, kv_link, decode_env=None) -> dict:
     """The run file `build` builds from `args` for one prefill and one decode
     instance, started with ATOM's arguments `prefill_args` and `decode_args`:
-    each side's DP width read from its own, the router's per-request forward
+    each side's DP width read from its own, the prefill side's pipeline width
+    above one as `run.PREFILL_PP`, the router's per-request forward
     cost the prefill side's host entry's ``router_s`` hop, None for the floor
     where it states none, and the KV transfers priced on the spec's
     `kv_link`, ``intra_node`` for two instances on one node whose KV moves
@@ -318,6 +324,8 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, decode_env=None) ->
     del out["data_parallel_size"]
     out[run.DP_WIDTHS["P"]] = _dp_width(prefill_args)
     out[run.DP_WIDTHS["D"]] = _dp_width(decode_args)
+    if (stages := _engine_args(prefill_args).pipeline_parallel_size) > 1:
+        out[run.PREFILL_PP] = stages
     if hosts := run.entries(out, "host"):
         arch = run._machine(out).value("device.arch")
         out[run.DECODE_HOPS] = _hops(hosts, decode_args, arch, decode_env)

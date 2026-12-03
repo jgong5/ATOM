@@ -7,9 +7,9 @@ The configuration is `test_advice_reuse`'s, its law the re-keyed DPA8 law as a
 law file; ATOM's arguments resolve it in this process, changed by each of
 `CHANGED` they state, but where a test resolves them in a real child.
 `compass run` and `deploy.sh` are one stub that records each start and
-answers, or, under `--enable-dynamic-chunking`, raises the simulated runner's
-own refusal of it into its server log, logs its stop after it and leaves as
-`compass run` does, or, under ``STUB_STALL``, never answers.
+answers, or, under `--fake-eplb`, raises the simulated runner's own refusal
+of a `-tp 8` that starts fewer workers into its server log, logs its stop after
+it and leaves as `compass run` does, or, under ``STUB_STALL``, never answers.
 """
 
 import itertools
@@ -55,10 +55,12 @@ with open(os.environ["STUB_CALLS"], "a") as calls:
         json.dumps({{"argv": argv, "env": dict(os.environ), "cwd": os.getcwd()}}) + "\\n"
     )
 at.mkdir(parents=True)
-if "--enable-dynamic-chunking" in argv:
+if "--fake-eplb" in argv:
     refuse = (
-        "from atom.compass.runner.overrides import RefusedDynamicChunking; "
-        "RefusedDynamicChunking().profile_dynamic_chunking()"
+        "from types import SimpleNamespace; "
+        "from atom.compass.runner.overrides import start_on_host; "
+        "start_on_host(None, 0, SimpleNamespace("
+        "parallel_config=None, tp_world_size=1, tensor_parallel_size=8))"
     )
     with open(at / "server.log", "w") as log:
         subprocess.run([sys.executable, "-c", refuse], stderr=log, cwd={tree!r})
@@ -75,9 +77,9 @@ while True:
     time.sleep(0.1)
 """
 REFUSED = (
-    "atom.compass.runner.overrides.RunnerRefusal: --enable-dynamic-chunking sizes "
-    "prefill chunks from timed real forwards, and a simulated runner runs none to "
-    "time"
+    "atom.compass.runner.overrides.RunnerRefusal: -tp 8 starts 1 workers under "
+    "--fake-eplb, and a runner on the host builds its TP group from the ranks "
+    "that start."
 )
 #: Why a 1P1D candidate on one node whose sides' variables differ is refused.
 ONE_ENVIRONMENT = (
@@ -201,7 +203,7 @@ def test_each_candidate_gets_one_state_and_each_point_missing_readings_its_comma
         {
             "a": {"per_concurrency": {"--max-model-len": 512}},
             "b": {"args": {"--max-num-seqs": 12}},
-            "c": {"args": {"--enable-dynamic-chunking": True}},
+            "c": {"args": {"--fake-eplb": True}},
         },
     )
 
@@ -235,7 +237,7 @@ def test_each_candidate_gets_one_state_and_each_point_missing_readings_its_comma
     model = ["--", "--model", str(tmp_path)]
     assert ran == [
         [*each, str(out / "starts/a-c4"), *model, "--max-model-len", "2048"],
-        [*each, str(out / "starts/c-c1"), *model, "--enable-dynamic-chunking"],
+        [*each, str(out / "starts/c-c1"), *model, "--fake-eplb"],
     ]
     assert (out / "starts/a-c4/stopped").is_file()
     assert not (out / "cal").exists()

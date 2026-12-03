@@ -625,6 +625,18 @@ def test_a_context_parallel_width_refuses_over_a_store_that_holds_every_point(
     assert Bench.started == []
 
 
+def test_ulysses_sp_above_1_refuses_before_the_bench_starts(run):
+    named = run.named(run.record)
+    run.config.sequence_parallel_size = 2
+    with pytest.raises(
+        SystemExit, match="sequence_parallel_size 2: measure steps"
+    ) as e:
+        run(str(run.record), "--sample", "all", *named)
+    assert type(e.value.__cause__) is ValueError and Bench.started == []
+    run.config.sequence_parallel_size = 1
+    assert entries(run(str(run.record), "--sample", "all", *named))
+
+
 def test_a_line_a_dummy_run_wrote_is_not_measured(run):
     steps = run.record / "steps/dp0.jsonl"
     dummy = {**json.loads(steps.read_text().splitlines()[-1]), "is_dummy_run": True}
