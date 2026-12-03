@@ -2,16 +2,41 @@
 """A simulated PP send's parts are what ATOM's `async_send_intermediate_tensors`
 sends: the stage output's `_PP_PROXY_KEYS`, split by `_split_tensor_dict`."""
 
+import json
+import logging
 import pickle
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 import torch
 from test_pp_launch_send import _runner, pp_comm
 
-from atom.compass.runner.overrides import RunnerRefusal
+from atom.compass.runner.overrides import UnbuiltModel
+from atom.models.utils import get_pp_indices, make_empty_intermediate_tensors_factory
 
 N, TOPK = 8, 4
+#: A small Kimi-K3's stack, its AttnRes banking a snapshot every third layer.
+LAYERS, BLOCK = 10, 3
+#: Kimi-K3's AttnRes site on each layer of a stack argv's depth, its window
+#: banked every argv's block (`AttnRes.maybe_close_block`, which
+#: `KimiDecoderLayer.forward` calls), from the first stage's empty window; the
+#: window's depth below each layer, as JSON. ATOM's AttnRes imports aiter,
+#: which imports on a declared arch.
+BANK = """
+import json, sys, torch
+from atom.compass.drive.on_arch import declare
+declare("gfx950")
+from atom.model_ops.attention_residual import AttnRes
+block, layers = map(int, sys.argv[1:])
+window, depth = torch.zeros(1, 0, 8), [0]
+for layer in range(layers):
+    site = AttnRes(torch.nn.Identity(), torch.nn.Identity(), block_size=block, layer_idx=layer)
+    window, _ = site.maybe_close_block(torch.zeros(1, 8), window)
+    depth.append(window.shape[1])
+print(json.dumps(depth))
+"""
 
 
 def _stage(monkeypatch, extra=None, aux=()):
@@ -60,15 +85,74 @@ def test_a_send_carries_every_key_atom_sends_split_as_atom_splits_it(monkeypatch
     ]
 
 
-def test_a_stage_whose_model_sends_a_block_window_is_refused(monkeypatch):
+def _kimi(monkeypatch, pp=2, rank=0, block=BLOCK):
+    """Stage `rank` of `pp` of a small Kimi-K3, its AttnRes banking every
+    `block` layers, as a simulated run builds it: its model an `UnbuiltModel`
+    whose tree makes the intermediate tensors `KimiLinearModel` makes, its
+    language model's stack ending where `make_layers` ends it."""
     stage = _stage(monkeypatch)
-    stage.model = SimpleNamespace(
-        make_empty_intermediate_tensors=lambda n, dtype, device: SimpleNamespace(
-            tensors={"hidden_states": None, "block_residual": None}
-        )
+    stage.config.pipeline_parallel_size = pp
+    stage.config.parallel_config.pipeline_parallel_rank = rank
+    stage.hf_text_config = SimpleNamespace(
+        hidden_size=8, num_hidden_layers=LAYERS, attn_res_block_size=block
     )
-    with pytest.raises(RunnerRefusal, match="block_residual"):
-        _parts(stage)
+    stage.model = UnbuiltModel(object)
+    stage.model.tree = torch.nn.Module()
+    stage.model.tree.make_empty_intermediate_tensors = (
+        make_empty_intermediate_tensors_factory(["hidden_states", "block_residual"], 8)
+    )
+    _, end = get_pp_indices(LAYERS, rank, pp)
+    stack = SimpleNamespace(end_layer=end)
+    stage.model.tree.language_model = SimpleNamespace(model=stack)
+    return stage
+
+
+@pytest.fixture(scope="module")
+def banked():
+    """By layer, the depth of the window Kimi-K3's AttnRes sites have banked
+    over the layers below it."""
+    done = subprocess.run(
+        [sys.executable, "-c", BANK, str(BLOCK), str(LAYERS)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+@pytest.mark.parametrize("pp, rank", [(2, 0), (3, 0), (3, 1)])
+def test_a_kimi_k3_stage_sends_the_window_its_layers_banked(
+    monkeypatch, banked, pp, rank
+):
+    _, end = get_pp_indices(LAYERS, rank, pp)
+    window = _kimi(monkeypatch, pp, rank)._pp_output(N)["block_residual"]
+    assert window.shape == (N, banked[end], 8)
+
+
+@pytest.mark.parametrize("block, depth", [(BLOCK, 2), (None, 0)])
+def test_a_kimi_k3_stage_sends_its_hidden_states_and_window_and_no_residual(
+    monkeypatch, block, depth
+):
+    """Stage 0 of 2 ends at layer 5, so a window banked every third layer
+    holds layers 0 and 3; with no AttnRes the stage sends none."""
+    parts = _parts(_kimi(monkeypatch, block=block))
+    window = [("rccl", N * depth * 8 * 2)] if depth else []
+    assert parts[2:] == [("rccl", N * 8 * 2), *window, ("rccl", N * TOPK * 4)]
+
+
+def test_a_kimi_k3_stage_sends_without_partitioning_its_stack_again(
+    monkeypatch, caplog
+):
+    """ATOM's partitioner logs a split it cannot make even at every call; ten
+    layers over three stages is one, logged once as the stage is built."""
+    stage = _kimi(monkeypatch, 3, 1)
+    with caplog.at_level(logging.INFO, logger="atom.models.utils"):
+        caplog.clear()
+        for _ in range(3):
+            _parts(stage)
+    assert not [r for r in caplog.records if r.name == "atom.models.utils"]
 
 
 def test_a_key_in_the_output_and_in_atoms_keys_is_priced(monkeypatch):
