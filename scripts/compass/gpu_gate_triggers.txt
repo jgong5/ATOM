@@ -11,7 +11,7 @@
 #
 # THE RULE: an atom module named by an excluded test is a blind spot unless a
 # CPU-gate test that actually runs names it too. Imports are read at any
-# indentation on the excluded side -- 2110 of this tree's `import atom.*`
+# indentation on the excluded side -- 2135 of this tree's `import atom.*`
 # lines are indented -- but coverage is credited only for a module-level import
 # in a CPU-gate file that collects at least one test, because those are the only
 # imports that provably execute. At 236abfd9a the MODULE-LEVEL half carried both
@@ -44,19 +44,19 @@
 #
 # A trailing / matches the whole subtree.
 #
-# Measured at 0e444c07ab719af58997d8ad73b044fb5e48cd0e over this tree:
-#   tests/       1323 files  = 92 in tests/plugin/ + 93 excluded + 1138 CPU gate
-#   CPU gate     1057 files collect >=1 test, 81 collect none
-#   imports      2110 indented `import atom.*` lines in non-plugin test files
-#   collected  25561 tests by --collect-only. A run of the same set reports
-#              the same 25561 outcomes. Its "skipped" total is LARGER than any
+# Measured at 60c631125f67a85daa73e373aafca71f91d7a40e over this tree:
+#   tests/       1394 files  = 92 in tests/plugin/ + 100 excluded + 1202 CPU gate
+#   CPU gate     1121 files collect >=1 test, 81 collect none
+#   imports      2135 indented `import atom.*` lines in non-plugin test files
+#   collected  26358 tests by --collect-only. A run of the same set reports
+#              the same 26358 outcomes. Its "skipped" total is LARGER than any
 #              skip count here, because a module-level skip in one of the 81
 #              files that collect nothing is counted as skipped without ever
 #              becoming a collected test. This file states the set; gate_cpu.sh
 #              prints the run, and is the only source for its outcome counts.
-#   candidates    259 paths named by an excluded test, any indentation
-#   covered       544 paths named at module level by a live CPU-gate file
-#   triggers      134 derived paths below, then 4 listed by name
+#   candidates    269 paths named by an excluded test, any indentation
+#   covered       557 paths named at module level by a live CPU-gate file
+#   triggers      139 derived paths below, then 4 listed by name
 atom/distributed/pcp_utils.py
 atom/distributed/pp_comm.py
 atom/model_engine/pp_engine_core.py
@@ -66,6 +66,7 @@ atom/model_ops/attentions/aiter_attention.py
 atom/model_ops/attentions/backends.py
 atom/model_ops/attentions/deepseek_v41/a8w4_attention.py
 atom/model_ops/attentions/deepseek_v41/backend.py
+atom/model_ops/attentions/deepseek_v41/checkpoints.py
 atom/model_ops/attentions/deepseek_v41/fp8_attention.py
 atom/model_ops/attentions/deepseek_v41/indices.py
 atom/model_ops/attentions/deepseek_v41/metadata.py
@@ -86,6 +87,7 @@ atom/model_ops/deepseek_v41/dspark.py
 atom/model_ops/deepseek_v41/mhc.py
 atom/model_ops/deepseek_v41/rope_window.py
 atom/model_ops/deepseek_v41/rotary.py
+atom/model_ops/deepseek_v41/router.py
 atom/model_ops/deepseek_v41/score_workspace.py
 atom/model_ops/deepseek_v41/unit_table.py
 atom/model_ops/embed_head.py
@@ -94,6 +96,7 @@ atom/model_ops/engram/device/staging.py
 atom/model_ops/engram/device/uva.py
 atom/model_ops/engram/host.py
 atom/model_ops/engram/tables.py
+atom/model_ops/eplb.py
 atom/model_ops/fla_ops/chunk.py
 atom/model_ops/fla_ops/gdn_flydsl.py
 atom/model_ops/fla_ops/state_checkpoint.py
@@ -108,6 +111,7 @@ atom/model_ops/indexer/__init__.py
 atom/model_ops/indexer/rows.py
 atom/model_ops/indexer/score.py
 atom/model_ops/layernorm.py
+atom/model_ops/linear.py
 atom/model_ops/minimax_m3/index_buffers.py
 atom/model_ops/module_dispatch_ops.py
 atom/model_ops/qwen4_exp/hyperconnection.py
@@ -117,15 +121,16 @@ atom/model_ops/qwen4_exp/ops/qsa_gfx1250.py
 atom/model_ops/qwen4_exp/ple_layer.py
 atom/model_ops/qwen4_exp/qsa_attention.py
 atom/model_ops/sparse_indexer_fp4.py
+atom/model_ops/topK.py
 atom/model_ops/v4_kernels/
 atom/models/deepseek_mtp.py
-atom/models/deepseek_v2.py
 atom/models/deepseek_v4/
 atom/models/deepseek_v41/attention.py
 atom/models/deepseek_v41/bounded_replay.py
 atom/models/deepseek_v41/dspark.py
 atom/models/deepseek_v41/layers.py
 atom/models/deepseek_v41/moe.py
+atom/models/deepseek_v41/mono/check.py
 atom/models/deepseek_v41/mono/contract.py
 atom/models/deepseek_v41/mono/dispatch.py
 atom/models/deepseek_v41/mono/gfx1250/

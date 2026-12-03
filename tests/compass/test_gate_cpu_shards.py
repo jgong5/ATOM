@@ -50,6 +50,7 @@ def _gate(
     rest=(),
     rest_shards=None,
     table=None,
+    alone=(),
 ):
     root = _tree(tmp_path / "ATOM", stamped=True)
     ran = root / "ran"
@@ -57,16 +58,24 @@ def _gate(
     (root / "tests" / "compass" / "deep").mkdir(parents=True)
     tests = {"test_ok.py": "ok"}
     tests |= {f"compass/{name}.py": name for name in COMPASS + list(excluded)}
-    tests |= {f"{name}.py": name for name in rest}
+    tests |= {f"{name}.py": name for name in [*rest, *alone]}
     for path, name in tests.items():
         (root / "tests" / path).parent.mkdir(parents=True, exist_ok=True)
         name = name.split("/")[-1].removeprefix("test_")
         head = HEADS.get(name, "")
         test = SETUP_ERROR if name in erroring else TEST
-        test = test.format(name=name, head=head, ok=name not in failing, ran=str(ran))
+        ok = (
+            "'planted' not in sys.modules"
+            if f"test_{name}" in alone
+            else name not in failing
+        )
+        test = test.format(name=name, head=head, ok=ok, ran=str(ran))
         (root / "tests" / path).write_text(test)
     (root / "scripts" / "compass" / "cpu_gate_exclude.txt").write_text(
         "".join(f"tests/compass/{name}.py\n" for name in excluded)
+    )
+    (root / "scripts" / "compass" / "cpu_gate_alone.txt").write_text(
+        "".join(f"tests/{name}.py\n" for name in alone)
     )
     if table is not None:
         (root / "scripts" / "compass" / "cpu_gate_durations.txt").write_text(table)
@@ -94,6 +103,20 @@ def test_every_file_runs_once_with_compass_in_its_own_processes(tmp_path, shards
         assert pids["ok"][0] not in compass, pids
     else:
         assert compass == set(pids["ok"]), pids
+
+
+def test_a_file_listed_alone_runs_in_a_process_that_collects_it_alone(tmp_path):
+    """`test_lone.py` fails in a process that has collected `test_c0.py`, which
+    plants a module. Listed in cpu_gate_alone.txt, it runs once, in a process of
+    its own, and passes."""
+    out, pids = _gate(tmp_path, 2, alone=["test_lone"])
+    assert out.returncode == 98, out.stdout + out.stderr
+    assert "pytest: rc=0" in out.stdout, out.stdout
+    assert "== tests/test_lone.py, alone: rc=0" in out.stdout, out.stdout
+    assert sorted(pids) == ["c0", "c1", "c2", "c3", "c4", "lone", "ok"], pids
+    assert all(len(p) == 1 for p in pids.values()), pids
+    others = {p[0] for name, p in pids.items() if name != "lone"}
+    assert pids["lone"][0] not in others, pids
 
 
 def test_a_failing_compass_test_fails_the_gate_by_name(tmp_path):
