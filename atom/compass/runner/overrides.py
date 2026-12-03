@@ -373,6 +373,10 @@ class HostDeviceRecurrence:
     `ends[-1]`, as their real launch waits for it there, which their
     `W_launch` laws then leave out; empty, every launch starts at its prepare
     end, as before.
+    `queued`, a host entry's `step_labels.DECODE_QUEUED` (capture rung to
+    seconds), is the device work an MTP decode at that rung queues ahead of its
+    launch; the priced step sets it as the batch's `compass_queued_s`. None, a
+    fit without the switch, queues none, as before.
     With `own_draft`, true unless it defers, an output forward that waits for its own
     target leaves no earlier than its device end, as one that reads its own draft ids does.
     A batch whose `compass_dummy` is true, a DP rank's dummy forward at a step
@@ -407,8 +411,10 @@ class HostDeviceRecurrence:
         paths=None,
         stalls=None,
         waits=(),
+        queued=None,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
+        self.queued = {int(k): float(v) for k, v in (queued or {}).items()}
         self.admit, self.columns, self.launch = admit, columns or {}, launch
         self.paths, self.stalls = paths or {}, stalls or {}
         self.waits = frozenset(waits or ())
@@ -2850,6 +2856,9 @@ def _group_step_seconds(
                 }
             batch.compass_path = host.path(view)
             batch.compass_dummy = bool(view.dp_dummy and view.prefill)
+            if host.queued and host.mtp and view.decode and not view.prefill:
+                # `step_labels.DECODE_QUEUED`: the decode's device gap at its rung.
+                batch.compass_queued_s = host.queued.get(view.capture_rung, 0.0)
         cost = backend.price(view)
         if not drafts:
             cost = StepCost(cost.terms, cost.treatments)
