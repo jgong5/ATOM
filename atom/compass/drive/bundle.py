@@ -77,6 +77,10 @@ export and check resolve each instance as ``--check prefill|decode`` resolves
 its side, under its own ``--env`` too (`_deployed`), into
 `runfile.deployment`'s run file; its replay refuses ``--prefill``,
 ``--decode`` and ``--router`` beside ``--bundle``.
+
+`recorded_platform` names the ``--device`` and ``--ptl`` a calibration's
+records ran under, with which ``scripts/compass/calibrate.sh`` exports its
+bundle.
 """
 
 import argparse
@@ -99,7 +103,7 @@ from atom.compass.artifacts.store import recording
 from atom.compass.drive import identity, lacking, runfile, serve
 from atom.compass.run.step_grid import TABLES, keyed_env
 from atom.compass.spec import SpecRefusal
-from atom.compass.spec.layers import _locate
+from atom.compass.spec.layers import ROOT, _locate, datasheet
 
 SCHEMA_VERSION = 1
 MANIFEST, STORE, INPUTS = "manifest.json", "store", "inputs"
@@ -244,6 +248,28 @@ def configuration_digests(run: dict) -> dict:
         ).hexdigest()[:16]
         for key, value in compass_run.configuration(run).items()
     }
+
+
+def recorded_platform(runs) -> tuple[str, str] | None:
+    """The ``--device`` and ``--ptl`` of the records whose run.json files are
+    `runs`: the one datasheet under `atom/compass/devices/` stating the name
+    and arch their GPUs state (`identity.identity`'s ``device``), by its name,
+    and their PTL state; None where the records state other GPUs or PTL
+    states, or no datasheet or several state their GPU."""
+    stated = set()
+    for path in runs:
+        run = json.loads(Path(path).read_text())
+        stated |= {(gpu["name"], gpu["arch"], run["ptl"]) for gpu in run["device"]}
+    if len(stated) != 1:
+        return None
+    ((name, arch, ptl),) = stated
+    sheets = {p.stem: datasheet(p).values for p in (ROOT / "devices").glob("*.json")}
+    named = [
+        stem
+        for stem, sheet in sheets.items()
+        if (sheet["device.name"], sheet["device.arch"]) == (name, arch)
+    ]
+    return (named[0], ptl) if len(named) == 1 else None
 
 
 def replay(parser_of, words, atom_args) -> tuple | None:

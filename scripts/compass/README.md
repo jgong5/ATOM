@@ -1777,10 +1777,12 @@ store. A record without a store touches no library.
    `compass fit host` on the calibration records alone; each prints its store token.
    Steps 1 to 3, after a warm record, are `calibrate.sh $R/cal 1 4 16 "trace 16" "trace 4"` with
    `MODEL`, `GPU`, `TRACES` and `AIPERF_PYTHON` set, its store the one `STORE`
-   names, else `$R/cal/store`; it reads no platform, so it prints the tokens, the law's held-out
-   errors per band and the `compass run` line of step 5 with `$M` left as `--device
-   DATASHEET --ptl PTL`. `$R/cal/store` holds no `platform_readings` entry, and step 5's
-   `compass run` refuses a store with none: publish one into it with
+   names, else `$R/cal/store`; it prints the tokens, the law's held-out errors per band and
+   the `compass run` line of step 5, `$M` the datasheet and PTL its records state, and
+   exports that run's bundle into `$R/cal/bundle` once its store holds every input the
+   run reads. `$R/cal/store` holds no `platform_readings` entry, so the export, as step
+   5's `compass run`, refuses it, and calibrate.sh prints the export command: publish one
+   into it with
    `compass measure device` and `compass fit device`, as the platform's bullet in
    [QUICKSTART.md](QUICKSTART.md#environment) does, before step 5, or name a
    store that holds one as `STORE`. A RECORD after its
