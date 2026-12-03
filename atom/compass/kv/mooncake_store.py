@@ -330,6 +330,24 @@ def _clocked_lookup():
     return ClockedLookup
 
 
+#: Each query reply's arrival on the engine's clock by lookup id, kept only
+#: once `record_answers` ran (`run.P_WAKE_ENV`); None otherwise.
+_ANSWERED_AT: collections.OrderedDict | None = None
+
+
+def record_answers() -> None:
+    """Keep the query replies' arrivals from now on (`answered_at`)."""
+    global _ANSWERED_AT
+    if _ANSWERED_AT is None:
+        _ANSWERED_AT = collections.OrderedDict()
+
+
+def answered_at(sid: str) -> float | None:
+    """The engine's clock at which lookup `sid`'s reply arrived, or None (not
+    kept, not answered yet, or no query)."""
+    return None if _ANSWERED_AT is None else _ANSWERED_AT.get(sid)
+
+
 class StoreShell:
     """ATOM's `mooncake_store` scheduler half, its Store calls on LP
     ``mooncake_store`` and its ranks' copies on the step loop."""
@@ -619,8 +637,22 @@ class StoreShell:
             )
             for _, seq in due:
                 rt.count_done_locked(back, seq)
-        for _, seq in due:
-            self._answer(pickle.loads(self._read.pop(seq)[1]))
+        for arrival, seq in due:
+            reply = pickle.loads(self._read.pop(seq)[1])
+            if _ANSWERED_AT is not None:
+                self._note_answer(reply, arrival)
+            self._answer(reply)
+
+    def _note_answer(self, reply, arrival: float) -> None:
+        """Keep a query reply's arrival by its lookup id (`answered_at`)."""
+        call = self._calls.get(reply[0])
+        if call is None or call[0] != "query":
+            return
+        sid = call[2][1]
+        _ANSWERED_AT[sid] = arrival
+        _ANSWERED_AT.move_to_end(sid)
+        while len(_ANSWERED_AT) > 2 * self._lookup.capacity:
+            _ANSWERED_AT.popitem(last=False)
 
     def _answer(self, reply) -> None:
         """Run the call a reply answers over it: `_StoreLookup.lookup`, its

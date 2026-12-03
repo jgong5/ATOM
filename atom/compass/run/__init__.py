@@ -2194,6 +2194,9 @@ def engine(config):
         _park_before_dispatch()
         if wake := dp_wake_s():
             _wake_before_pull(wake)
+    if side == "P" and _member is not None and (pw := p_wake()) is not None:
+        _p_wake_needs(dp_wake_s(), _offloads(config.kv_transfer_config, ENTRY_STORE))
+        _p_wake_tick(pw)
     rt = _runtime(lp, run, _member, _PublishedClock)
     rt.sampler = metrics.Sampler(
         rt, "engine", metrics.ROLES[side], _frontend_lp(config, run).name
@@ -2448,6 +2451,140 @@ def _wake_before_pull(seconds: float) -> None:
 
     DPEngineCoreProc.pull_and_process_input_queue = pulled
     DPEngineCoreProc._sync_dp_state = synced
+
+
+#: A prefill DP member's wake tick under a Mooncake Store's lookups
+#: (`_p_wake_tick`): the name of a params set in `P_WAKE_PARAMS`; unset, empty
+#: or ``0``, off.
+P_WAKE_ENV = "COMPASS_P_WAKE"
+
+#: ``probe_s``: the prefillable probe's offset past the wake (a member back
+#: from its idle point, where a real one pulls the request);
+#: ``phase2_s`` + ``phase2_per_token_s`` x the prompt's tokens: Phase 2's lookup
+#: check's. ``dsv41_cal1``: #752 Cell B P (DP2, Mooncake Store), fitted on the
+#: CAL records' sleeping-group wakes of fresh requests holding a lookup (cal's
+#: c8-c64:600, sp, ldl2 and addp's pbadd; pbaddpf tools/pwfit.py), with the
+#: run's CAL lookup law (``lookup_s``: 0.372 ms + 2.25 us a 256-token key):
+#: every wake whose engine took its request after the input thread's offer
+#: (116 of 121) ran a probe that saw no answer, so ``probe_s`` < 0.396 ms (0
+#: taken), and a Phase 2 that saw one, so Phase 2 is at least the lookup's
+#: latency past the wake; the wakes whose engine took its request first and
+#: ran a dummy (25) bound it from above by 0.27 ms more: the lookup law plus
+#: 0.147 ms, half the median such bound.
+P_WAKE_PARAMS = {
+    "dsv41_cal1": {
+        "probe_s": 0.0,
+        "phase2_s": 0.000518323,
+        "phase2_per_token_s": 8.800349e-09,
+    },
+}
+
+
+def p_wake() -> dict | None:
+    """`P_WAKE_ENV`'s params, None when unset, empty or ``0``; a name with no
+    params set is refused."""
+    value = os.environ.get(P_WAKE_ENV) or "0"
+    if value == "0":
+        return None
+    if value not in P_WAKE_PARAMS:
+        raise ValueError(
+            f"{P_WAKE_ENV}={value!r} is not 0 and names no params set "
+            f"({', '.join(sorted(P_WAKE_PARAMS))})"
+        )
+    return dict(P_WAKE_PARAMS[value])
+
+
+def _p_wake_needs(wake_s: float, store: bool) -> None:
+    """Refuse `P_WAKE_ENV` on a prefill DP member without `DP_WAKE_ENV`'s idle
+    wake (whose DP state sync tells it the group was idle) or without a Mooncake
+    Store's lookups."""
+    if not wake_s or not store:
+        raise ValueError(
+            f"{P_WAKE_ENV} times a prefill DP member's wake on a Mooncake Store's "
+            f"lookups and needs {DP_WAKE_ENV}"
+        )
+
+
+def _p_wake_tick(params: dict) -> None:
+    """The tick after a prefill DP member's input pull at an idle group's wake,
+    as a real one orders it (`P_WAKE_ENV`).
+
+    A real engine's input thread offers each arrival's Store lookup
+    (`offer_lookups`), and its step loop, back from its idle point, pulls the
+    request, runs the DP state sync, then the tick: the prefillable probe
+    (`_can_admit_head_prefill`, which skips a head whose lookup is in flight,
+    `_head_waits_on_tier_lookup`) and the scans before it, the delayer's
+    all_reduce of the prefill costs, then Phase 2 (`_admission_probe`, then
+    `lookup_pending`). The lookup answers between the probe and Phase 2: the
+    probe reports no prefill work, the rank no chunk cost, the delayer fires
+    vacuously and sets no cost target, and Phase 2 admits the request whole
+    (#752 Cell B CAL: 116 of 121 such wakes, an odd prompt's first chunk never
+    cut by the cost's integer truncation; `PrefillDelayer` reduces the costs
+    as int64). A simulated tick runs at one instant, after `DP_WAKE_ENV`'s
+    wait, when the reply has long arrived, so every scan would see it answered.
+
+    Here, for the requests a member holding input pulls at such a wake (after
+    `DP_WAKE_ENV`'s wait), the views before Phase 2 (the connector's
+    `lookup_would_defer`) see the lookup in flight while its reply
+    (`mooncake_store.answered_at`) arrived later than ``probe_s`` past the
+    wake, the member back from its idle point (where a real one pulls it), and
+    Phase 2's (`lookup_pending`) while it arrived later than ``phase2_s +
+    phase2_per_token_s`` x the prompt's tokens past it (then deferred, its
+    group runs a dummy). Both read the reply's
+    arrival as it stands; a reply not in yet is in flight either way. Until
+    the member's next pull; requests pulled otherwise are untouched."""
+    from atom.compass.kv import mooncake_store
+    from atom.model_engine.engine_core import DPEngineCoreProc
+
+    probe_s = params["probe_s"]
+    phase2_s, per_token_s = params["phase2_s"], params["phase2_per_token_s"]
+    pull = DPEngineCoreProc.pull_and_process_input_queue
+    woke: dict = {}  # lookup id -> (the wake's clock, prompt tokens)
+    mooncake_store.record_answers()
+
+    def late(seq, offset) -> bool:
+        at = woke.get(str(seq.id))
+        if at is None:
+            return False
+        answered = mooncake_store.answered_at(str(seq.id))
+        return answered is not None and answered > at[0] + offset(at[1])
+
+    def viewing(conn) -> None:
+        if getattr(conn, "compass_p_wake", False):
+            return
+        would, pending = conn.lookup_would_defer, conn.lookup_pending
+
+        def lookup_would_defer(seq):
+            return would(seq) or late(seq, lambda n: probe_s)
+
+        def lookup_pending(seq):
+            return pending(seq) or late(seq, lambda n: phase2_s + per_token_s * n)
+
+        conn.lookup_would_defer, conn.lookup_pending = lookup_would_defer, lookup_pending
+        conn.compass_p_wake = True
+
+    @functools.wraps(pull)
+    def pulled(self, *args, **kwargs):
+        woke.clear()
+        rt = clock.installed()
+        if not (
+            getattr(self, "_compass_group_idle", True)
+            and rt is not None
+            and rt.in_run
+            and not self.input_queue.empty()
+        ):
+            return pull(self, *args, **kwargs)
+        at, sched = rt.now, self.scheduler
+        before = {seq.id for seq in sched.waiting}
+        out = pull(self, *args, **kwargs)
+        for seq in sched.waiting:
+            if seq.id not in before:
+                woke[str(seq.id)] = (at, int(seq.num_prompt_tokens))
+        if woke and sched.kv_connector is not None:
+            viewing(sched.kv_connector)
+        return out
+
+    DPEngineCoreProc.pull_and_process_input_queue = pulled
 
 
 def _watch_forwards() -> None:
