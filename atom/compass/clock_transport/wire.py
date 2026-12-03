@@ -36,9 +36,20 @@ string in every process. ``+inf`` and ``-inf`` travel as those two strings: an
 idle LP asks for ``NER(+inf)``, and the bare ``Infinity`` Python would write is
 not JSON any other reader accepts. A NaN has no spelling and is refused where it
 would be written.
+
+Between Python peers a bind, a request or a grant may instead travel as a
+binary frame (`pack`): the message tuple in `marshal`'s form, a grant's
+releases as a plain dict beside its ceiling and an LP as its name, which never
+starts with the ``{`` every JSON frame starts with, so `decode` reads either. A
+peer that binds with a binary frame is answered in them (`service`); a refusal
+and a bind's answer stay JSON. `decode` checks a binary frame's shape and
+fields but for a request's steps, which the authority checks as it replays
+them, and a grant's releases, which only the authority writes; `pack` checks a
+grant's time and ceiling, and leaves a request's to the authority's checks.
 """
 
 import json
+import marshal
 import math
 
 from atom.compass.clock import (
@@ -79,17 +90,27 @@ def encode(message: tuple) -> bytes:
         raise MalformedMessage(f"{message!r} is not a message: {fault}") from fault
 
 
+def pack(message: tuple) -> bytes:
+    """The binary frame for `message`, a bind, a request or a grant."""
+    try:
+        return _PACK[message[0]](message)
+    except (AttributeError, LookupError, TypeError, ValueError) as fault:
+        raise MalformedMessage(f"{message!r} is not a message: {fault}") from fault
+
+
 def decode(frame: bytes) -> tuple:
-    """The message `frame` carries. Refuses anything that is not one."""
+    """The message `frame` carries, JSON or binary. Refuses anything that is not one."""
     if not isinstance(frame, (bytes, bytearray)):
         raise MalformedMessage(
             f"a frame is bytes, got {type(frame).__name__}; a carrier moves "
             "encoded frames, never message objects"
         )
     try:
+        if frame[:1] != b"{":
+            return _unpacked(marshal.loads(frame))
         body = json.loads(frame, parse_constant=_refuse_bare_constant)
         return _DECODE[body["kind"]](body)
-    except (LookupError, TypeError, ValueError) as fault:
+    except (EOFError, LookupError, TypeError, ValueError) as fault:
         raise MalformedMessage(f"{bytes(frame)!r} is not a message: {fault}") from fault
 
 
@@ -273,4 +294,79 @@ _DECODE = {
     GRANT: _grant_in,
     REFUSED: _refused_in,
     **dict.fromkeys(REQUESTS, _request_in),
+}
+
+_NUMBERS = (float, int)
+
+
+def _number(value) -> float:
+    if type(value) not in _NUMBERS:
+        raise TypeError(f"{value!r} is not a number of seconds")
+    return float(value)
+
+
+def _bind_packed(_, lp, member=None) -> tuple:
+    return (BIND, lp.name) if member is None else (BIND, lp.name, _member(member))
+
+
+def _grant_packed(_, g, released, *ended) -> tuple:
+    ceiling = getattr(released, "ceiling", None)
+    if math.isnan(g) or ceiling is not None and math.isnan(ceiling):
+        raise ValueError(f"a grant's time and ceiling are never NaN: {g}, {ceiling}")
+    return (GRANT, g, dict(released), ceiling, *ended)
+
+
+def _unpacked(message) -> tuple:
+    if type(message) is not tuple:
+        raise TypeError(f"a binary frame holds a tuple, not {type(message).__name__}")
+    return _UNPACK[message[0]](*message)
+
+
+def _bind_unpacked(_, lp, *member) -> tuple:
+    if len(member) > 1:
+        raise TypeError(f"a bind names an LP and at most one member, got {member!r}")
+    return (BIND, LpId(lp), *map(_member, member))
+
+
+def _grant_unpacked(_, g, released, ceiling, *ended) -> tuple:
+    if type(released) is not dict or len(ended) > 1:
+        raise TypeError("a grant is (GRANT, G, {channel: releases}, ceiling[, run])")
+    out = Released(released)
+    out.ceiling = None if ceiling is None else _number(ceiling)
+    return (GRANT, _number(g), out, *ended)
+
+
+def _request_unpacked(kind, t, log, t_daemon, *more) -> tuple:
+    """A request as `_request_in` reads one; its steps are the authority's to
+    check (`ClockAuthority._catch_up`)."""
+    if type(log) is not list or len(more) not in (0, 2, 3, 4):
+        raise TypeError("a request is (kind, t, log, t_daemon[, steps, ahead, ...])")
+    for channel, seq, arrival in log:
+        if type(channel) is not str or type(seq) is not int:
+            raise TypeError(
+                f"{[channel, seq, arrival]!r} is not (channel, seq, arrival)"
+            )
+        _number(arrival)
+    if more:
+        steps, ahead, *later = more
+        if type(ahead) is not bool or any(type(x) is not list for x in (steps, *later)):
+            raise TypeError(f"{more!r} is not ([steps], ahead[, [rounds], [promises]])")
+        for r in later[0] if later else ():
+            _number(r)
+        for channel, at in later[1] if len(later) > 1 else ():
+            _channel(channel)
+            _number(at)
+    return (kind, _number(t), log, _number(t_daemon), *more)
+
+
+_PACK = {
+    BIND: lambda message: marshal.dumps(_bind_packed(*message)),
+    GRANT: lambda message: marshal.dumps(_grant_packed(*message)),
+    **dict.fromkeys(REQUESTS, marshal.dumps),
+}
+
+_UNPACK = {
+    BIND: _bind_unpacked,
+    GRANT: _grant_unpacked,
+    **dict.fromkeys(REQUESTS, _request_unpacked),
 }
