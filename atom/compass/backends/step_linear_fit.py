@@ -620,28 +620,30 @@ SHORT_PROPOSE_ENV = "COMPASS_FIT_SHORT_PROPOSE_BELOW"
 #: one solve over every rung's steps, an intercept per rung (`step@<rung>`) and
 #: one `context` column, `graph_padding` 0; the draft law's rungs keep their
 #: own. A rung's own context slope reads whatever its calibration steps' context
-#: happens to follow there: on #777's step-B record (Qwen3.8-Flash-Next TP1)
-#: rung 128's steps hold 6-18k tokens a row (summed 0.5-2.1M), and its slope,
-#: 2.36 ns a token against 0-0.8 at the rungs beside it, prices a c=128 target's
-#: rung-128 decode (55-70k a row, summed ~5M) 21% over its real time.
+#: happens to follow there: on wuhuikx/LLM-Booster#777's step-B record
+#: (Qwen3.8-Flash-Next TP1) rung 128's steps hold 6-18k tokens a row (summed
+#: 0.5-2.1M), and its slope, 2.36 ns a token against 0-0.8 at the rungs beside
+#: it, prices a c=128 target's rung-128 decode (55-70k a row, summed ~5M) 21%
+#: over its real time.
 DECODE_SHARED_CONTEXT_ENV = "COMPASS_FIT_DECODE_SHARED_CONTEXT"
 #: Whether, under `DECODE_SHARED_CONTEXT_ENV`, each decode rung whose rows vary
 #: (one above the rung below it plus more) also fits its own `moe_tokens`
 #: column (``1`` on): a padded graph runs the rung's rows whatever its batch
 #: holds, yet its MoE and attention work follow the rows it really holds. With
-#: rows in only through summed context, #777's CAL (Qwen3.8-Flash-Next TP1,
-#: q38a1r_slds) priced every rung's fewest-rows quarter 3-8% high and its
-#: fullest 3-6% low, which pooled errors over its uniform rows cancel; a c=8
-#: target's rung-16 steps all hold 9-10 rows (+8.9%), a c=64 target's rung 32
-#: 17-20 (+9.1%).
+#: rows in only through summed context, wuhuikx/LLM-Booster#777's CAL
+#: (Qwen3.8-Flash-Next TP1, q38a1r_slds) priced every rung's fewest-rows
+#: quarter 3-8% high and its fullest 3-6% low, which pooled errors over its
+#: uniform rows cancel; a c=8 target's rung-16 steps all hold 9-10 rows
+#: (+8.9%), a c=64 target's rung 32 17-20 (+9.1%).
 DECODE_ROWS_ENV = "COMPASS_FIT_DECODE_ROWS"
 #: Whether the draft law's `propose` vector adds `tokens`, an output prefill's
 #: prefill tokens (``1`` on; `PROPOSE_EXTRA`), at `data_parallel_size` 1
 #: without a serial drafter: Qwen3.8-Flash-Next's MTP runs that pass over
-#: every token the step computes. On #777's CAL (TP1) it took 3.7 ms at
-#: 1-2k tokens, 7.9 at 4-6k and 20.1 at a full 16k step; over `[1, seqs]`
-#: alone it fits one 20.1 ms constant and drops 384 of 1,915 passes, and a
-#: short output prefill then holds the device ~16 ms past the real one.
+#: every token the step computes. On wuhuikx/LLM-Booster#777's CAL (TP1) it
+#: took 3.7 ms at 1-2k tokens, 7.9 at 4-6k and 20.1 at a full 16k step; over
+#: `[1, seqs]` alone it fits one 20.1 ms constant and drops 384 of 1,915
+#: passes, and a short output prefill then holds the device ~16 ms past the
+#: real one.
 PROPOSE_TOKENS_ENV = "COMPASS_FIT_PROPOSE_TOKENS"
 #: Whether, under `PROPOSE_TOKENS_ENV`, the draft law's `propose` vector also
 #: adds `query_cached` (``1`` on; `PROPOSE_EXTRA`), the prefill rows' summed

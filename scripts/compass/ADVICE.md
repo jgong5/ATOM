@@ -287,8 +287,8 @@ A refusal is a result, not a step to work around:
 - **A law whose own held-out figure misses the 5% gate** at the head: no
   calibration of the same configuration fixes it. Tell the user; the candidate
   stays out.
-- **A configuration Compass refuses**, such as one with
-  `--enable-dynamic-chunking`: it stays out.
+- **A configuration Compass refuses**, such as `--disagg-constrained` under
+  `--enable-rapidserve`: it stays out.
 
 ## 3. Calibrate what is missing
 

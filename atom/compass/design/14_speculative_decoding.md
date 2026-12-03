@@ -36,6 +36,13 @@ run draws the acceptance it is fed (D87).
 DeepSeek-V4.1-Flash's DSpark5 under DP attention, its acceptance forced at 3.51 on both
 runs (D87.2).
 
+**Revised 2026-11-29 by the owner's ruling on
+[#4296](https://github.com/jgong5/ATOM/issues/4296#issuecomment-7253033716):** every graded
+speculative cell fixes its acceptance on the real and simulated runs alike. #1499's MTP
+cells, whose real runs drafted unforced, stand with the per-request acceptance gap stated
+as their TPOT residual, and rerun in M3 with their rates forced on both runs (D87,
+*Milestone placement*).
+
 **Scope.** What speculative decoding — Eagle3, DSpark, and MTP heads — changes for a
 simulator, and why one of those changes is different in kind from everything else in this
 design. The draft paths it prices are DeepSeek-V4-Pro's serial MTP, in M2's MI355X cells,
@@ -221,9 +228,10 @@ built now.**
 
 Rationale: per-step accepted-token counts are too heavy to carry for a 300-second,
 multi-thousand-request replay, and the statistics are a good trade for what they cost.
-Contract 2 is the one to use for M2's MTP acceptance cells; contract 1 is what makes
-*"what if the draft head reaches AL 3.0"* answerable at all, and stage 4's exit cells use
-it, one stated length on the real and simulated runs alike (D87, *Milestone placement*).
+Contract 2 is what #1499's MTP cells used; contract 1 is what makes *"what if the draft
+head reaches AL 3.0"* answerable at all, and stage 4's exit cells and #4296's MTP reruns
+use it, one stated acceptance on the real and simulated runs alike (D87, *Milestone
+placement*).
 
 Contract 3 stays on the shelf rather than being rejected: it is the only way to close the
 correlation gap above, and if a result ever turns out to depend on it, the transport is
@@ -257,6 +265,9 @@ For contract 2, the flow:
 
 ### The transport for a list does not exist yet
 
+**Built** by [#1523](https://github.com/jgong5/ATOM/pull/1523) (`e49d9c42c`):
+`--spec-decode-acceptance-rates`, as specified below, closing T63.
+
 `synthetic_acceptance_rates` is a `list[float]` on `SpeculativeConfig`
 (`config.py`), but it is **internal and derived** — filled by `__post_init__` from
 `acceptance_length_to_rates(length, n)` (`config.py::SpeculativeConfig._resolve_synthetic_acceptance`). The CLI exposes only the two
@@ -285,9 +296,9 @@ Small, useful to ATOM independently of Compass, and it is the same shape of ask 
 
 | # | Input | When | Method |
 |---|---|---|---|
-| 1 | measured per-position rates from a paired real run | M2's MTP acceptance cells | `measured` |
+| 1 | measured per-position rates from a paired real run | #1499's MTP cells (M2); `compass run --acceptance-record`, a tool | `measured` |
 | 2 | measured mean AL, expanded by the min-variance schedule | a real run exists but only its mean was recorded | `estimated` |
-| 3 | a stated AL from a datasheet or a published figure | exploration, day zero, a draft head that does not exist yet; stage 4's exit cells, whose real runs state the same AL | `declared` |
+| 3 | a stated AL or per-position rates, from a datasheet, a published figure or a rounded measurement | exploration, day zero, a draft head that does not exist yet; stage 4's exit cells and #4296's MTP reruns, whose real runs state the same acceptance | `declared` |
 
 The run summary reports the input's method. It propagates into no cost term: a step's
 terms carry the methods their own inputs give them, whatever the acceptance input's.
@@ -376,11 +387,18 @@ bound. Compass runs ATOM's sizing and never re-derives the count — which is `0
 
 Concretely, for acceptance cells:
 
-1. Run the real side. Record `EngineStats.distribution`.
-2. Give the simulated side the real side's acceptance: for M2's MTP cells, the measured
-   per-position rates (D84 input 1); for stage 4's, the same
-   `--spec-decode-acceptance-length` the real side ran with (D84 input 3,
-   *Milestone placement*).
+1. **Fix the acceptance on both runs.** A graded speculative cell states one acceptance
+   through ATOM's flag, the same value in the ATOM arguments of its real runs (`compass
+   record`, or each side of `deploy.sh record`) and of its simulated runs (`compass run`,
+   or each side of `deploy.sh run`): stage 4's `--spec-decode-acceptance-length 3`, and
+   the MTP cells' `--spec-decode-acceptance-rates` (*Milestone placement*). The real
+   run's sampler then accepts by the schedule the simulated run draws from, so no request
+   keeps an acceptance level of its own on either side, and per-request acceptance needs
+   no model; D84's contract 3 stays unbuilt
+   ([Ruling](https://github.com/jgong5/ATOM/issues/4296#issuecomment-7253033716)).
+2. Run both sides. Each real record keeps every DP rank's `EngineStats.distribution`
+   (`steps/dp<r>.acceptance.json`); each simulated engine's summary names its input
+   `declared`, with the value its flag stated (`run._acceptance`).
 3. Report the three results of `08` D44 as usual. Acceptance agreement between the two
    sides is weaker than exact, for the reason D84 gives, and no cell grades it:
 
@@ -398,6 +416,8 @@ Concretely, for acceptance cells:
    scheduler counts from `DeferredTokenStream`'s draws within four standard errors of the
    stated rates, the draws fixed by a seed. A cell's run summary names its acceptance input
    with its method, and its record when the input is measured (`run._acceptance`).
+   `tests/compass/test_deploy_forced_acceptance.py` starts every instance of a deployment,
+   real and simulated, with the rates its side states, at #4296's two MTP curves.
 5. **Schedule agreement (`08` D44's second result) is graded more loosely for speculative
    cells than for dense ones**, and the artifact says so. Two runs whose acceptance
    histograms match can still diverge in *which* request accepted what, and that
@@ -416,9 +436,14 @@ Concretely, for acceptance cells:
   appeared to show it would be an artifact of the input.
 
 A new hygiene refusal for `08` D49: **a speculative acceptance cell whose simulated run
-takes input 3 (declared acceptance) while its real run drafts unforced is not acceptance
-evidence.** It is exploration. A cell whose two runs state the same length, as stage 4's
-do, is evidence for the claim above.
+takes an acceptance its real run did not run under is not acceptance evidence**, whether
+the input is declared or measured. It is exploration. A cell whose two runs state the same
+acceptance, as stage 4's do and #4296's MTP cells will, is evidence for the claim above.
+#1499's two MTP cells alone are an exception: their simulated runs drew measured rates
+against unforced real runs, and they stand graded with the per-request acceptance gap as
+their TPOT residual
+([Ruling](https://github.com/jgong5/ATOM/issues/4296#issuecomment-7253033716)). No other
+cell is graded that way (step 1 of the rule above).
 
 ### Milestone placement
 
@@ -437,10 +462,25 @@ on Qwen3.8-27B and the claim on Kimi-K3, was retired with those milestones.
 | draft weights | the MTP block only: `DeepseekV4MTP.share_with_target` binds the embedding and LM head to the target's | D86's weight term excludes both |
 | draft KV | in the target's pool, since serial MTP never asks for one of its own (`EagleProposer._build_draft_model` calls `draft_kv_builder` for Eagle3 only). `DeepseekV4AttentionMetadataBuilder` lays its pool out from `hf_config.compress_ratios`, one entry per layer, those past `num_hidden_layers` the MTP blocks: V4-Pro's single MTP entry is ratio 0, so its KV is a sliding window in each request's slot (the STATE class), bound at layer id `n_layers` (`DeepseekV4MTPModel.mtp_start_layer_idx`) | D86: the target builder's `sub_pool_specs()` declares it |
 
-**Every M2 MTP cell is an acceptance cell.** Its per-position rates are measured from the
-paired real run, input 1 of D84 (`16` W4.7), and never declared. Input 1 needs T63's
-transport, so T63 is on M2's path. For MTP1 the curve has one position and the mean
-carries it whole; MTP3 is where its shape matters.
+**Every graded MTP cell is an acceptance cell, its acceptance fixed on both runs** (D87,
+`16` W4.7). M2's two MTP cells, graded by
+[#1499](https://github.com/jgong5/ATOM/issues/1499), took input 1 of D84 instead: their
+real rounds drafted unforced, and each simulated run drew every step from the
+per-position rates measured on `real1` at its concurrency (`deploy.sh run
+--acceptance-record`), through `--spec-decode-acceptance-rates`, the list flag T63 asked
+for (`arg_utils.py::EngineArgs.add_cli_args`). A real request kept its own acceptance
+level and a simulated one did not: 40% to 68% of each cell's TPOT mean gap
+([#4287](https://github.com/jgong5/ATOM/issues/4287#issuecomment-7252826886)). Those cells
+stand as run, the per-request acceptance gap stated as their TPOT residual, and are
+superseded by [#4296](https://github.com/jgong5/ATOM/issues/4296)'s reruns in M3, scale
+work: each cell reruns with `--spec-decode-acceptance-rates` in each side's ATOM
+arguments, on its real rounds and its simulated runs alike, DPA MTP1 at `0.75` and TP MTP3
+at `0.73,0.42,0.17`, rounded from #1499's `real1` records
+([Ruling](https://github.com/jgong5/ATOM/issues/4296#issuecomment-7253033716)). The
+summary names the input `declared`. For MTP1 the curve has one position and its mean
+carries it whole; MTP3 is where its shape matters, so its rates are stated as a list: their
+mean acceptance length, one plus their sum of 1.32, resolves to the minimum-variance
+schedule (D84), another curve.
 
 **Stage 4 prices DeepSeek-V4.1-Flash's DSpark5** on MI455 (`16` *Stage 4*), the only
 draft path ATOM serves V4.1 with: `deepseek_v41/config.py::validate_speculative_config`
@@ -576,10 +616,10 @@ DSv41-DPEP stage (`16` D95.2), whose arms serve DeepSeek-V4.1-Flash with `--meth
 |---|---|---|
 | D82 | Spec decode changes four things; three are routine and acceptance is different in kind, because it is a behaviour Compass cannot compute. | 2026-09-19 |
 | D83 | Acceptance is a **stated input**, carrying a method, supplied through ATOM's existing `--spec-decode-acceptance-*` flags. The sampler splits: its **cost** is traced and priced like any op, its **value** (`num_bonus_tokens`) needs a ~15-line device-free host draw, because the synthetic sampler is a Triton kernel and no kernel runs. Compass builds no acceptance *model*. | 2026-09-19 |
-| D84 | Feed the **measured per-position distribution**, not the mean - the minimum-variance schedule matches an aggregate and not a schedule. Contracts 1 and 2 (stated or measured statistical rates) are the design; contract 3 (per-request per-token lists) is recorded and not built. Transport for a list does not exist today and needs an ATOM flag (T63). Three acceptance inputs, measured, estimated and declared; the summary reports the method, which propagates into no cost term; input 3 is not acceptance evidence unless the real run states the same AL. Contract 3 stays unbuilt after #2574 measured the per-request gap; stage 4's exit cells state AL 3 on both runs instead. | 2026-09-19; revised 2026-10-14 (#952), 2026-11-02 (#2683) |
+| D84 | Feed the **measured per-position distribution**, not the mean - the minimum-variance schedule matches an aggregate and not a schedule. Contracts 1 and 2 (stated or measured statistical rates) are the design; contract 3 (per-request per-token lists) is recorded and not built. Transport for a list needed an ATOM flag (T63), built by #1523 (`e49d9c42c`). Three acceptance inputs, measured, estimated and declared; the summary reports the method, which propagates into no cost term; input 3 is not acceptance evidence unless the real run states the same AL. Contract 3 stays unbuilt after #2574 measured the per-request gap; stage 4's exit cells state AL 3 on both runs instead. #1499's MTP cells, fed measured rates against unforced real runs, met the same gap; graded speculative cells now state their acceptance on both runs (D87). | 2026-09-19; revised 2026-10-14 (#952), 2026-11-02 (#2683), 2026-11-29 (#4296) |
 | D85 | No new cost form. Drop the separate decode form and price every step with the general one; non-speculative decode is the `N_Q = 1` case. | 2026-09-19 |
 | D86 | Draft weights are Class A; draft KV comes from ATOM's own pool declarations (`ModelRunner._sub_pool_specs`), and its layer count is never re-derived. | 2026-09-19; revised 2026-10-29 (#2437) |
-| D87 | A speculative throughput result is **conditional on its acceptance input**, and the run summary names its method. Mean AL and the accepted-count histogram are checked by tests of the plumbing, not graded per cell; per-step realisation and within-sequence correlation are **not reproduced and not claimed**. Schedule agreement is graded more loosely for speculative cells. Predicting acceptance itself is explicitly not attempted. A cell whose two runs state the same AL is acceptance evidence. | 2026-09-19; revised 2026-11-02 (#2683), 2026-11-13 (#3345) |
+| D87 | A speculative throughput result is **conditional on its acceptance input**, and the run summary names its method. Mean AL and the accepted-count histogram are checked by tests of the plumbing, not graded per cell; per-step realisation and within-sequence correlation are **not reproduced and not claimed**. Schedule agreement is graded more loosely for speculative cells. Predicting acceptance itself is explicitly not attempted. A cell whose two runs state the same acceptance is acceptance evidence, and every graded speculative cell fixes its acceptance on both runs, the same length or rates on each side; per-request acceptance then needs no model. #1499's MTP cells, which ran unforced, keep the per-request acceptance gap as their TPOT residual and are superseded by #4296's forced reruns in M3: DPA MTP1 at `0.75`, TP MTP3 at `0.73,0.42,0.17`. | 2026-09-19; revised 2026-11-02 (#2683), 2026-11-13 (#3345), 2026-11-29 (#4296) |
 | D87.1 | MiniMax-M3's EAGLE3, ruled by the owner: a Llama draft stack with its own draft KV pool, declared by `draft_kv_builder`; priced at step level from records by the drafter's own vectors, a draft forward per serial pass, propose and draft KV; acceptance forced through `--spec-decode-acceptance-length` on both runs; at level 0 by scenario, closing #2672's Eagle case. | 2026-11-12 (#3257) |
 | D87.2 | DSpark5 under DP attention, ruled by the owner for the DSv41-DPEP stage: one draft pass a step on every rank, padded to the group with no gather of its own; priced at step level from records by the draft law's own vectors, each fitted as a DP vector on the rank's own rows; its routed experts in the arm's layout; its KV in the target's MXFP8 pool; acceptance forced at 3.51 on both runs. | 2026-11-14 (#3423) |
 
@@ -596,4 +636,4 @@ load-bearing assumptions and their check plans, is [`12_open_items.md`](12_open_
 | T60 | Test whether a draft forward's cost is linear in `K` | one measurement at two values of `K` |
 | T61 | Decide how chunked prefill and drafting interact, and what structure that produces | needs Phase 0 discovery on a spec-enabled run |
 | T62 | Assert the host acceptance draw and the Triton kernel agree over a few thousand draws | needs the host draw to exist |
-| T63 | Add ATOM flag `--spec-decode-acceptance-rates` (list); contract 2 has no transport today | an ATOM change, sized and specified in D84 |
+| ~~T63~~ | ~~Add ATOM flag `--spec-decode-acceptance-rates` (list); contract 2 has no transport today~~ — **done**: [#1523](https://github.com/jgong5/ATOM/pull/1523), `e49d9c42c` | — |

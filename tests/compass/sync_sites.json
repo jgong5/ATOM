@@ -5635,7 +5635,7 @@
    "peer": "none",
    "why": "times a startup sweep forward for dynamic chunking's fit",
    "mechanism": "K9",
-   "mechanism_why": "inside the model runner the simulator replaces, which runs no device work; a simulated runner refuses dynamic chunking"
+   "mechanism_why": "inside the model runner the simulator replaces, which runs no device work; a simulated runner's sweep events are priced steps, complete when recorded (overrides.py::PredictedEvent)"
   },
   {
    "id": "atom/model_engine/dynamic_chunking_worker.py::DynamicChunkingWorker._drain::pending[0].end.query()::event_poll#0",
@@ -5647,7 +5647,7 @@
    "peer": "none",
    "why": "passes finished forward timings to dynamic chunking's calibrator without waiting",
    "mechanism": "K9",
-   "mechanism_why": "inside the model runner the simulator replaces, which runs no device work; a simulated runner refuses dynamic chunking"
+   "mechanism_why": "cannot park: a simulated runner's samples are priced steps, each complete when recorded (overrides.py::PredictedEvent)"
   },
   {
    "id": "atom/model_engine/engine_core.py::EngineCore.__init__::self.runner_mgr.call_func( \"profile_dynamic_chunking\", wait_out=True )::worker_rpc#0",
@@ -5659,7 +5659,7 @@
    "peer": "process",
    "why": "startup profiling call to the workers for dynamic chunking, before any request exists",
    "mechanism": "K9",
-   "mechanism_why": "at startup, before the simulated window; a simulated runner refuses it"
+   "mechanism_why": "at startup, before the simulated window; a simulated runner answers ATOM's fit over the sweep it priced"
   },
   {
    "id": "atom/model_engine/engine_core.py::EngineCore.__init__::self.runner_mgr.call_func( \"prefill_token_graphs\", wait_out=True )::worker_rpc#0",
@@ -5683,7 +5683,7 @@
    "peer": "process",
    "why": "the pipeline head asks its own workers for dynamic chunking's newest fit every few steps",
    "mechanism": "K6",
-   "mechanism_why": "an RPC to the engine's own workers, which share the engine's LP; a simulated runner refuses dynamic chunking at startup, so a run never reaches it"
+   "mechanism_why": "an RPC to the engine's own workers, which share the engine's LP; a simulated runner answers ATOM's fit of the prefills it priced"
   },
   {
    "id": "atom/model_engine/model_runner.py::ModelRunner._record_prefill_req_graphs::torch.cuda.synchronize()::device_sync#0",
