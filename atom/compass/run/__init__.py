@@ -1965,10 +1965,11 @@ class _RecordingAuthority(ClockAuthority):
 
     def record(self, lp, time_from, time_to, kind, recovered, released=(), *_):
         self._clock_before[lp] = time_from
-        self.steps.record(lp, time_from, time_to, kind, detail="recovered" * recovered)
+        record = self.steps.record  # positional: a row per step of every LP
+        record(lp, time_from, time_to, kind, "", "", "recovered" * recovered)
         for ch, seq, arrival in released:
             # From the receiver's clock as the grant found it.
-            self.steps.record(lp, time_from, arrival, "release", ch, seq)
+            record(lp, time_from, arrival, "release", ch, seq)
 
     def on_bind(self, lp):
         self.client_run_open |= lp == TRAFFIC
@@ -4390,9 +4391,11 @@ def _stop_recording(engine_core, previous, signum, frame) -> None:
 
 def _until_end(run: dict, a: "_RecordingAuthority") -> bool:
     """Wait for the finish, or for an LP to hand in before it; True for the
-    latter, an early end. Gives up, False, once this process's main thread ends."""
+    latter, an early end. Gives up, False, once this process's main thread ends.
+    It looks once a wall second: each look lists the run's directory in the
+    authority's process."""
     out = Path(run["out_dir"])
-    while not a.done.wait(0.1):
+    while not a.done.wait(1.0):
         # Every LP hands in after the finish sets `done`, so read it second.
         if any(out.glob(LP_FILE.format("*"))) and not a.done.is_set():
             return True
