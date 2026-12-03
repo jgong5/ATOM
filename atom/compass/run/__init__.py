@@ -472,7 +472,7 @@ HAND_IN_WAIT_S = 300.0
 PLANNED_BLOCK_WAIT_S = 300.0
 #: The format of the run summary; raise it when a field is added, changes
 #: meaning or goes.
-SUMMARY_SCHEMA_VERSION = 15
+SUMMARY_SCHEMA_VERSION = 16
 #: The reading kind of ATOM's source as `atom_digest` reads it.
 ATOM_PY = "atom_py"
 #: The terms of a ``host`` entry the frontend charges, each 0 s where it is absent.
@@ -1740,8 +1740,33 @@ def _store_client_run_ended(run: dict, rt, lp):
 
 
 def configuration(run: dict) -> dict:
-    """The run file without its per-run keys."""
-    return {k: v for k, v in run.items() if k not in PER_RUN}
+    """The run file without its per-run keys or a path it read an input at: a
+    step grid bundle's ``store``, each carried readings' ``law``, and its
+    `ACCEPTANCE_RECORD`, named instead by the digest of the files it reads."""
+    from atom.compass.run.memory import CARRIED
+
+    out = {k: v for k, v in run.items() if k not in PER_RUN}
+    if grid := out.get(STEP_GRID):
+        out[STEP_GRID] = {k: v for k, v in grid.items() if k != "store"}
+    if CARRIED in out:
+        out[CARRIED] = [
+            {k: v for k, v in c.items() if k != "law"} for c in out[CARRIED]
+        ]
+    if record := out.get(ACCEPTANCE_RECORD):
+        read = hashlib.sha256()
+        ranks = run.get(DP_WIDTHS["D"]) or run["data_parallel_size"]
+        for path in acceptance_files(record, ranks):
+            read.update(path.name.encode() + b"\0" + path.read_bytes())
+        out[ACCEPTANCE_RECORD] = "sha256:" + read.hexdigest()
+    return out
+
+
+def acceptance_files(record, ranks: int) -> list[Path]:
+    """The accepted-draft histograms a run over DP ranks ``0..ranks-1`` reads
+    from the record `record`, in rank order."""
+    from atom.compass.drive.serve import STEPS
+
+    return [Path(record) / STEPS / ACCEPTANCE_FILE.format(r) for r in range(ranks)]
 
 
 def router_binary(path: str, mesh: str | None = None) -> dict:
