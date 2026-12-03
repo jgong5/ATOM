@@ -290,7 +290,7 @@ def test_each_side_s_check_reads_its_own_words_over_the_process_s(
     # deploy.sh sets in the prefill side's instances alone.
     own = SIDES["prefill"][1]
     for name in own:
-        monkeypatch.delenv(name)
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PREFILL_ENV", " ".join(f"{k}={v}" for k, v in own.items()))
     monkeypatch.setenv("DECODE_ENV", "")
 
