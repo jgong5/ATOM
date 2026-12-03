@@ -21,22 +21,38 @@ phase lifecycle, the credit issuer and the strategy reads the clock, so phase
 stamps and windows, ``issued_at_ns`` and the system idle cap are simulated; the
 CLI's ``uuid4`` is fixed, so prompt token counts repeat from run to run. The
 runner's ``asyncio`` becomes ``ClockAsyncio``, so its cancel drain times out on
-that clock too.
+that clock too. Where aiperf mints a session's id, ``uuid`` becomes
+``session_ids``, so the id is drawn from the session's trace and branch, as a
+real run's client draws it.
 """
 
+import gc
 import importlib
 import importlib.util
+import json
 import os
 import sys
+from pathlib import Path
 
-from compass_harness import fingerprint
+from compass_harness import fingerprint, session_ids
+
+# Under its run file's ``rare_full_gc``, every aiperf process, which plugin
+# discovery imports this package into, raises its generation-2 collection
+# threshold as `atom.compass.run.rare_full_gc` has the run's other processes
+# do, each name here that module's. Not by importing that module: it is heavy,
+# and discovery runs in every aiperf process.
+_run_file = os.environ.get("ATOM_COMPASS_RUN")  # `atom.compass.run.ENV`
+if _run_file and json.loads(Path(_run_file).read_text()).get("rare_full_gc") is True:
+    _t0, _t1, _ = gc.get_threshold()
+    gc.set_threshold(_t0, _t1, 1_000_000)  # `atom.compass.run.RARE_FULL_GC_GEN2`
 
 RUNNER = "aiperf.timing.phase.runner"
 STRATEGY = "compass_harness.strategy:CompassAgenticReplay"
 #: The path prefix of the adapter's two sockets, shared by every aiperf process.
 ADDRESS_ENV = "COMPASS_HARNESS_IPC"
 SIM_TIME = (("time", "compass_harness.timesource:SimTime"),)
-#: aiperf module -> ((a global to rebind, the replacement as module:qualname), ...).
+#: aiperf module -> ((a global to rebind, the replacement as module:qualname, or
+#: module: for the module itself), ...).
 REBIND = {
     RUNNER: (
         ("LoopScheduler", "compass_harness.scheduler:ClockPacedLoopScheduler"),
@@ -57,6 +73,8 @@ REBIND = {
     "aiperf.timing.strategies.agentic_replay": SIM_TIME,
     "aiperf.cli_runner": (("uuid4", "compass_harness.timesource:fixed_uuid4"),),
 }
+for _module in session_ids.MODULES:  # as a real run's aiperf binds it
+    REBIND[_module] = REBIND.get(_module, ()) + (("uuid", session_ids.__name__ + ":"),)
 
 
 def check_registered() -> None:
@@ -91,7 +109,8 @@ class _RebindHook:
             execute(module)
             for attr, replacement in rebinds:
                 path, _, qualname = replacement.partition(":")
-                setattr(module, attr, getattr(importlib.import_module(path), qualname))
+                value = importlib.import_module(path)
+                setattr(module, attr, getattr(value, qualname) if qualname else value)
             if name == RUNNER:
                 check_registered()
 
