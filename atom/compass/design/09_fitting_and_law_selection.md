@@ -35,6 +35,10 @@ prices settle, and the MAD test reads the same residuals (D53); host laws drop n
 stage's step linear law and host laws price its own work, a part per stage of one entry,
 labelled from per-stage trace runs with the handoff in no pass (D54.1).
 
+**Revised 2026-12-03 by the [Ruling on #3945](https://github.com/jgong5/ATOM/issues/3945#issuecomment-7298861551):**
+`measure ops` draws an EP point's routed experts at the model's measured live reach,
+not uniformly (D61.1).
+
 **Scope.** How measurements become a model: objective, feature construction, outlier
 handling, guards, and how a functional form is chosen and shown to be right. This is a
 separate concern from the toolchain that produces the data and from the protocol that
@@ -1071,7 +1075,8 @@ dispatch class; the fit found 16 from the data alone.
 **Assumed treatment: uniform routing** (owner's DP ruling, 2026-10-01). Under DP the
 MoE segment is priced under independent uniform routing over the experts, at every
 granularity, from `T_moe` with EP on or off (`15` D90); the analytical laws price it in
-expectation, under EP at the expected maximum rank load (`10` D64). Real
+expectation, under EP at the expected maximum rank load (`10` D64). The op bench draws
+an EP point's routed experts at the model's measured live reach instead (D61.1). Real
 routing is data-dependent (`15` D92 Q2) and no feature carries it, so whatever skew a
 capture's routing has is folded into the fitted MoE terms; a step linear decode rung's MoE
 column (D55) prices the real tokens, or the experts uniform routing has them reach in
@@ -1119,6 +1124,93 @@ refused.
 **Suspected treatments to check before fitting:** raggedness (workload-dependent, and it
 was a zero column for 2,997 samples), cached fraction, and the prefill chunk's position in
 its streak.
+
+## D61.1. An EP op point's routed experts: the measured live reach
+
+The [Ruling on #3945](https://github.com/jgong5/ATOM/issues/3945#issuecomment-7298861551)
+kept uniform routing for EP op points only if live rows reach within 20% of uniform's
+experts at 16 and 64 group rows, the rows the EP group's MoE routes in a step.
+[#4346](https://github.com/jgong5/ATOM/issues/4346#issuecomment-7369517115) read
+DeepSeek-V4-Pro DPA8-EP8 decode at #1111's decode arguments, traces 0 to 255, against
+uniform draws of the same rows, experts reached of a rank's 48:
+
+| group rows | steps | live / uniform, p50 | ratio, p50 | ratio of means | p50 ratio by time window |
+|---|---|---|---|---|---|
+| 16 (12 to 22) | 1,238 | 9 / 12 | 0.75 | 0.79 | 0.75, 0.85 |
+| 64 (46 to 90) | 2,049 | 23 / 34 | 0.68 | 0.68 | 0.65 to 0.71 |
+
+64 rows sits outside 20% on its own, so uniform does not stay; 16 rows straddles 0.80,
+its steps from two transient stretches of one client run. Live rows reach as many ranks as
+uniform's (received rows 10 against 10, 42 against 43) but fewer experts within each.
+Drawn uniformly (`bench/routing.py::uniform_ids` through `bench/ops.py::Stub._route`), an
+EP8 16-row `fused_moe_` point reads its two expert GEMMs about 1.7x live's
+([#3930](https://github.com/jgong5/ATOM/pull/3930#issuecomment-7120509808)). #4429
+builds this decision, after #4428; until it lands every point draws uniformly.
+
+**Decision.**
+
+1. A reach table, given as `measure ops --reach FILE`, holds per group-rows bin live's
+   mean experts reached per rank over uniform's at the same rows, with the bin's steps.
+   It states the model's config sha256, routed experts, top-k, EP width and decode
+   drafts, which must equal the run's, and the measurement's command, sha and prompt set.
+   The mean, not the p50 the Ruling reads: a point's price is per call over one graph
+   cycling its copies (`bench/ops.py::_replay`), a mean over its draws.
+2. At a point with EP on, each copy of the target's routed leaves draws its ids
+   uniformly and distinct within a seeded pool of `m` of each rank's experts. `m` is the
+   pool whose reach `m·(1 − (1 − 1/m)^d)`, at `d = R·k/W` routes per rank, is nearest the
+   bin's ratio times uniform's over all the rank's experts; `R` is the point's real rows,
+   or every row its ids route where it states none. Equal pools leave the ranks a row
+   reaches nearly as uniform's, so MORI's points keep their received rows.
+3. A point whose rows no bin holds refuses, naming them (principle 6): `fit ops` then has
+   no point there, and a run prices those rows by the leaf's analytical law, counted (D60).
+4. A point drawn at a table holds the table's digest in its key
+   (`bench/ops.py::point_digest`), so a store's uniform points neither answer for it nor
+   are answered by it; its `routing` record names the bin and the reach drawn.
+5. EP off, a drafter's routed leaves, a run given no table, the step bench (`17`) and the
+   analytical laws (`10` D64) keep D61's uniform routing (the
+   [Ruling on #4195](https://github.com/jgong5/ATOM/issues/4195#issuecomment-7273952441)).
+   One table prices every MoE layer a leaf occurs in.
+
+**Scenarios.**
+
+```
+measure ops, a point of a routed leaf
+ |
+ +- EP off, a drafter's leaf, or no --reach ...... uniform_ids, today's key
+ +- EP on, --reach T
+     +- T's model, experts, top-k, EP width or drafts differ .. the run refuses, naming it
+     +- R in no bin of T ...... the point refuses -> fit ops: none -> run: analytical, counted
+     +- R in bin b ............ pool m from b's ratio at d = R*k/W, ids within the pools,
+                                key holding T's digest
+                                V4-Pro EP8 at 64 rows: m = 24, about 21 of 48 reached, not 31;
+                                at 16 rows, at the ratio #4428's steady run reads
+```
+
+**Simpler alternative.** Keep the uniform draw and scale the point's price by live over
+uniform reach. The Ruling has the bench draw; a scaled price is no measurement at the
+point (principle 8), and it would scale the point's sorting and quantize kernels, which
+read within 2.5 us of live (#3930).
+
+**Low confidence.** An op-graph run's summary does not name the routing its EP points
+were drawn under; the point's `routing` record does. `backends/op_graph.py` names no
+routing treatment today, uniform included, and #4195 states each backend's routing; naming
+it would widen #4429 into the backend and `fit ops`.
+
+**Residuals.** The busiest expert's tokens are not drawn: a pool spreads a rank's routes
+about evenly, where live's busiest takes 23 tokens at p90 against uniform's 5 at 64 rows.
+V4-Pro's three hash layers reach near uniform (31 against the gated layers' 23 at 64 rows)
+and are priced at the pooled reach. Another prompt set is unmeasured.
+
+**Dependencies.** #4346, the reach above (spike PR #4423, closed at `448122b1e`). #4428,
+a steady 16-row run and the rows #3409's EP8 cells reach outside #4346's bins.
+
+**Summary.** EP op points draw at the measured live reach from a table given to `measure
+ops`; non-goals are item 5's points, the busiest expert's tokens and a run summary naming
+op-level routing. #4429 changes `bench/routing.py` (the pool draw), `bench/ops.py`
+(`--reach`, `Stub._route`, `point_digest`), adds V4-Pro DPA8-EP8's table under
+`scripts/compass/` with README's EP8 recipe passing it, and updates `07` and `13`'s `measure
+ops` text; it is accepted on its points' reach at 16 and 64 rows and their two expert
+GEMMs against live's.
 
 ---
 
@@ -1168,7 +1260,8 @@ choice that must be visible.
 | D58 | Refuse rather than fall back on a step kind with no samples. The extrapolation guard is a convex hull or k-NN distance, never a per-feature bounding box; an out-of-hull step is priced `estimated` and unvalidated, its source naming the extrapolation, not refused, and graded by cost accuracy as well as reported apart. The step linear law refuses a discrete value it has no vector for, extrapolates outside its fitted hull, and is validated only inside the hull of its held-out steps; a vector it states `declared`, fitted on another subject, prices declared terms; a captured rung no record reached is filled from the fitted rungs beside it, declared and outside its hull. | 2026-09-18; revised 2026-10-11 (#765), 2026-10-14 (#952), 2026-10-23 (#2011), 2026-11-02 (#2660) and 2026-11-19 (#3737) |
 | D59 | A family is validated on independently gathered data, never by LOO. Rank at least three candidates and report all held-out errors. A law that fits one axis is tested on a second before it ships. | 2026-09-18 |
 | D60 | Laws are piecewise over dispatch bands read from recorded kernel identity. A query with no same-band bracket refuses. At the op level `measure ops` records each point's kernels and `fit ops` interpolates only between same-kernel neighbours, and across neither gap beside a hidden band or a point with a held-out error over 5%, holding out no point whose neighbours are one coordinate away on each side, one row's bytes for a collective whose ranks move the same rows (one byte for `all_gatherv`, `reduce_scatterv` and MORI); MORI at a shape stating G is a family of its own over EP times its largest rank's rows, undensified; a declined leaf falls to its analytical law, counted. An interpolated leaf is validated inside a held-out bracket on each line it interpolates along. | 2026-09-18; op level 2026-10-18 (#1489); declined lines 2026-10-19 (#1493), per gap 2026-10-25 (#2107); adjacent neighbours 2026-10-20 (#1746), a collective's 2026-10-22 (#1908); validated brackets 2026-10-23 (#2011); MORI at G 2026-11-18 (#3688) |
-| D61 | Treatments are stated and the calibration population matched; an assumed treatment is a property of the query, recorded in the run summary. Decode row order, worth 1.77× at a fixed multiset, is a decode feature, `rowmod(k)` in scheduled order, adopted per rung by a four-condition rule. Uniform routing of the MoE segment under DP and EP is an assumed treatment, at every granularity; a decode rung's MoE column counts experts under it, and the skew it cannot see is counted in the error budget, each record's held-out p50 per rung reported, not gated. An eager DP dummy, and a decode that replays no graph while a peer prefills, are priced 0 s under assumed treatments of their own. | 2026-09-18; revised 2026-10-01, 2026-10-14 (#941, #952), 2026-10-22 (#1959), 2026-11-01 (#2493), 2026-11-02 (#2660), 2026-11-03 (#2735) and 2026-11-06 (`rowmod` fitted on its own rows, #2904) |
+| D61 | Treatments are stated and the calibration population matched; an assumed treatment is a property of the query, recorded in the run summary. Decode row order, worth 1.77× at a fixed multiset, is a decode feature, `rowmod(k)` in scheduled order, adopted per rung by a four-condition rule. Uniform routing of the MoE segment under DP and EP is an assumed treatment, at every granularity but an EP op point's (D61.1); a decode rung's MoE column counts experts under it, and the skew it cannot see is counted in the error budget, each record's held-out p50 per rung reported, not gated. An eager DP dummy, and a decode that replays no graph while a peer prefills, are priced 0 s under assumed treatments of their own. | 2026-09-18; revised 2026-10-01, 2026-10-14 (#941, #952), 2026-10-22 (#1959), 2026-11-01 (#2493), 2026-11-02 (#2660), 2026-11-03 (#2735), 2026-11-06 (`rowmod` fitted on its own rows, #2904) and 2026-12-03 (EP op points, #3945) |
+| D61.1 | `measure ops` draws an EP point's routed experts at the model's measured live reach: a reach table given by `--reach`, its model, experts, top-k, EP width and drafts the run's, holds live over uniform mean experts reached per rank by group-rows bin; each copy draws within a pool of each rank's experts sized to the bin's reach; rows no bin holds refuse the point; the table's digest is in the point's key. EP off, a drafter's leaves and a run given no table draw uniformly. | 2026-12-03 ([Ruling on #3945](https://github.com/jgong5/ATOM/issues/3945#issuecomment-7298861551), #4346) |
 | D62 | Leading warmth is measured and reported, never charged. Error is reported stratified by the axes the law is linear in. | 2026-09-18 |
 
 ---
