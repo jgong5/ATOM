@@ -151,8 +151,9 @@ def readings(
 ) -> tuple[Key, dict, str]:
     """The one `platform_readings` entry `store` holds for `device`, `<name>
     <arch>`, at PTL state `ptl` and, when given, at `stack` (`stack_of`), its
-    document and where it was read; with none in `store`, the one copy
-    `COPIES` holds at them. None or several refuse, listing each."""
+    document and which held it, ``a store`` or ``a committed copy``: with none
+    in `store`, the one copy `COPIES` holds at them. None or several refuse,
+    listing each."""
     folder = store.root / Kind.PLATFORM_READINGS.value
     keys = [
         Key.of(Kind.PLATFORM_READINGS, **json.loads(p.read_text())["key"])
@@ -177,20 +178,19 @@ def readings(
             f"PTL {ptl}{at}{committed}{listed}; {remedy}"
         )
     if not held:
-        path, document = copies[found[0]]
-        return found[0], document, str(path)
+        return found[0], copies[found[0]], "a committed copy"
     body = store.read(found[0]).read_member("readings", RANK, "json")
-    return found[0], json.loads(body), str(store.root)
+    return found[0], json.loads(body), "a store"
 
 
 def _copies() -> dict:
-    """Each copy `COPIES` holds, by its key: its path and its entry's document."""
+    """Each copy `COPIES` holds, by its key: its entry's document."""
     copies = {}
     for path in sorted(COPIES.glob("*.json")):
         copy = json.loads(path.read_text())
         key = Key.of(Kind.PLATFORM_READINGS, **copy.pop("key"))
         del copy["token"]
-        copies[key] = (path, copy)
+        copies[key] = copy
     return copies
 
 
@@ -224,7 +224,7 @@ def assumed_entry(
     """The one measured `platform_readings` entry `store` holds for the device
     named `device` at `ptl` and `stack`, else the one committed (`readings`),
     its document as a device never run takes it, `assumed`'s readings every
-    one assumed, the datasheet stating `device`, and where it was read."""
+    one assumed, the datasheet stating `device`, and which held it."""
     source = _named(device)
     found, document, where = readings(store, _device(source), ptl, stack)
     if document["provenance"]["origin"] != "probed":
