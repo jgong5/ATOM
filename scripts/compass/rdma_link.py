@@ -5,7 +5,7 @@ the link values and write discipline fitted from it and a recorded P/D run.
     rdma_link.py target --ip IP --out TARGETS
     rdma_link.py bench --ip IP --targets TARGETS --out BENCH
     rdma_link.py fit BENCH [RECORD_DIR]
-    rdma_link.py nic RECORD_DIR --network NETWORK [--out NETWORK_OUT]
+    rdma_link.py nic RECORD_DIR --network NETWORK [--out NETWORK_OUT | --check]
 
 `target`, on the decode node, holds `BUFFER` bytes of each GPU N registered
 with an engine on N's HCA, as the connector picks it, until it is killed.
@@ -35,12 +35,18 @@ each one's error on every call and on the contended ones.
 (`interconnect.inter_node.nic_bandwidth_bytes_per_s`, `kv/transfer.py`
 `SharedNic`) from a recorded P/D run's writes, on the link of NETWORK: each
 write from its write request's receipt to its first write-done, its bytes
-its calls', its NIC its `hca` (under matched rails, its decode rank's). It
-replays every write per NIC on a `SharedNic` at each candidate rate, keeps the
-one whose writes come out closest (median relative error, then the mean
-absolute one), and prints it against the pair `Link`s the run prices without
-it, by the writes in flight on the NIC. With --out, NETWORK with the fitted
-field added, probed, its band the per-NIC fits' p10 and p90.
+its calls', its NIC its decode rank's, the consumer writes file whose
+write-done line it joins on `request_id` and `write_nonce`; a write that joins
+none, or lines of several decode ranks, is refused. It replays every write
+per decode rank on a `SharedNic` at each candidate rate, keeps the one whose
+writes come out closest (median relative error, then the mean absolute one),
+and prints it against the pair `Link`s, one per rank pair, the run prices
+without it, by the writes in flight on the NIC. With --out,
+NETWORK with the fitted field added, probed, its band the per-decode-rank
+fits' p10 and p90. With --check, no fit: the writes replayed at the NIC rate
+NETWORK states, which it must, and on the pair links, overall and per decode
+rank, as the scored writes' write-done p50, p90 and p99 beside the real ones,
+with the signed median and the mean absolute relative error.
 """
 
 import argparse
@@ -408,35 +414,47 @@ def fit(args) -> None:
 
 
 def nic_writes(record) -> tuple:
-    """`(pair, hca, receipt s, bytes, seconds to its write-done)` of each write
-    a producer rank of `record` served with an RDMA call, in receipt order, its
-    pair the writes file and the hca; and `sha256:` over the files read."""
-    found, digest = [], hashlib.sha256()
+    """`(pair, decode rank, receipt s, bytes, seconds to its write-done)` of
+    each write a producer rank of `record` served with an RDMA call, in receipt
+    order; and `sha256:` over the files read. A rank is its writes file's path
+    in `record`; a write's decode rank is the consumer's whose write-done line
+    it joins on `request_id` and `write_nonce`, its pair its own rank and that
+    one. A write that joins none, or lines of several decode ranks, is refused
+    by name: its time is the producer's, but its NIC is the decode rank's."""
+    served, into, digest = [], {}, hashlib.sha256()
     for path in sorted(Path(record).rglob("*.writes.jsonl")):
         data = path.read_bytes()
         digest.update(data)
+        rank = path.relative_to(record).as_posix().removesuffix(".writes.jsonl")
         for line in data.decode().splitlines():
             w = json.loads(line)
-            rdma, receipt = w.get("rdma"), w.get("t_receipt_ns")
-            if not rdma or receipt is None or not w.get("success", True):
-                continue
-            end = (w.get("t_notify_ns") or [0, rdma[-1][1]])[1]
-            n = sum(c[2] for c in rdma)
-            found.append(
-                (
-                    (str(path), w.get("hca")),
-                    w.get("hca"),
-                    receipt / 1e9,
-                    n,
-                    (end - receipt) / 1e9,
-                )
+            key = (w.get("request_id"), w.get("write_nonce"))
+            if "t_write_done_ns" in w:
+                into.setdefault(key, set()).add(rank)
+            elif w.get("rdma") and w.get("t_receipt_ns") is not None:
+                served.append((rank, key, w))
+    found = []
+    for rank, key, w in served:
+        if not w.get("success", True):
+            continue
+        ranks = into.get(key, set())
+        if len(ranks) != 1:
+            raise SystemExit(
+                f"{record}: {rank}'s write of request_id {key[0]}, write_nonce "
+                f"{key[1]} joins the write-done lines of {len(ranks)} decode "
+                "ranks; it is keyed by the one decode rank it wrote into"
             )
+        (decode,) = ranks
+        rdma, receipt = w["rdma"], w["t_receipt_ns"]
+        end = (w.get("t_notify_ns") or [0, rdma[-1][1]])[1]
+        n = sum(c[2] for c in rdma)
+        found.append(((rank, decode), decode, receipt / 1e9, n, (end - receipt) / 1e9))
     return sorted(found, key=lambda w: w[2]), f"sha256:{digest.hexdigest()}"
 
 
 def nic_replay(found, latency, bandwidth, nic) -> list:
     """Each write's replayed seconds: on its pair's `Link` with `nic` 0, else
-    on its NIC's `SharedNic`."""
+    on its decode rank's `SharedNic`."""
     from atom.compass.kv.transfer import TransferModel, shared_completions
 
     model = TransferModel(latency, bandwidth, 1, nic_bandwidth_bytes_per_s=nic)
@@ -485,6 +503,41 @@ def nic_score(found, predicted) -> tuple:
     return abs(statistics.median(rel)), statistics.fmean(abs(x) for x in rel)
 
 
+def nic_check(found, latency, bandwidth, rate) -> None:
+    """Print, overall and per decode rank, the scored writes' real write-done
+    p50, p90 and p99 beside their replays on a `SharedNic` of `rate` and on
+    the pair links, each with its signed median and mean absolute relative
+    error."""
+    replays = {
+        "shared NIC": nic_replay(found, latency, bandwidth, rate),
+        "pair links": nic_replay(found, latency, bandwidth, 0),
+    }
+
+    def ms(xs) -> str:
+        q = statistics.quantiles(xs, n=100, method="inclusive")
+        return "/".join(f"{q[i] * 1e3:.1f}" for i in (49, 89, 98))
+
+    for who in ("overall", *sorted({w[1] for w in found})):
+        sel = [
+            i
+            for i, w in enumerate(found)
+            if who in ("overall", w[1]) and 0 < w[4] < STARTUP_S
+        ]
+        if len(sel) < 2:
+            print(f"{who}: {len(sel)} scored writes, too few to read")
+            continue
+        real = [found[i][4] for i in sel]
+        cells = [f"real {ms(real)}"]
+        for name, got in replays.items():
+            pred = [got[i] for i in sel]
+            rel = [p / r - 1 for p, r in zip(pred, real)]
+            cells.append(
+                f"{name} {ms(pred)}, {statistics.median(rel):+.3f}, "
+                f"{statistics.fmean(abs(x) for x in rel):.3f}"
+            )
+        print(f"{who}, {len(sel)} writes: " + "; ".join(cells))
+
+
 def nic_fit_rate(found, latency, bandwidth) -> float:
     """The NIC rate whose `SharedNic` replay of `found` scores best, searched
     from the link's rate to eight times it."""
@@ -504,21 +557,36 @@ def nic(args) -> None:
     bandwidth = (
         net.values[f"{link}.link_bandwidth_bytes_per_s"] * net.values[f"{link}.derate"]
     )
+    stated = net.values.get(f"{link}.nic_bandwidth_bytes_per_s")
+    if args.check and not stated:
+        raise SystemExit(
+            f"{args.network} states no {link}.nic_bandwidth_bytes_per_s: --check "
+            "replays at the NIC rate the network file states (`nic --out` fits one)"
+        )
     found, digest = nic_writes(args.record)
     if not found:
         raise SystemExit(f"{args.record}: no producer write with an RDMA call")
+    print(
+        f"{len(found)} writes, {len({w[1] for w in found})} decode ranks, writes "
+        f"files {digest}; link {latency * 1e3:.3g} ms + bytes / "
+        f"{bandwidth / 1e9:.4g} GB/s"
+    )
+    if args.check:
+        print(
+            f"NIC rate {stated / 1e9:.4g} GB/s, as {args.network} states; of the "
+            f"writes under {STARTUP_S:g} s, write-done p50/p90/p99 ms, then the "
+            "signed median and the mean |rel err|"
+        )
+        nic_check(found, latency, bandwidth, stated)
+        return
     rate = nic_fit_rate(found, latency, bandwidth)
     per = []
-    for h in sorted({w[1] for w in found}):
-        sub = [w for w in found if w[1] == h]
+    for d in sorted({w[1] for w in found}):
+        sub = [w for w in found if w[1] == d]
         per.append(nic_fit_rate(sub, latency, bandwidth))
     band = spread3(per) if len(per) > 1 else [rate] * 3
     print(
-        f"{len(found)} writes, {len({w[1] for w in found})} NICs, writes files {digest}; "
-        f"link {latency * 1e3:.3g} ms + bytes / {bandwidth / 1e9:.4g} GB/s"
-    )
-    print(
-        f"NIC rate {rate / 1e9:.4g} GB/s (per NIC p50/p10/p90 "
+        f"NIC rate {rate / 1e9:.4g} GB/s (per decode rank p50/p10/p90 "
         f"{[round(b / 1e9, 3) for b in band]}); scored on the writes under "
         f"{STARTUP_S:g} s ({sum(w[4] >= STARTUP_S for w in found)} start-ups left out)"
     )
@@ -560,7 +628,7 @@ def nic(args) -> None:
         prov["notes"] = (
             f"{prov.get('notes', '')} nic_bandwidth_bytes_per_s: `rdma_link.py nic` over the "
             f"{len(found)} writes of {args.record}, the SharedNic replay closest to them "
-            "(median relative error); the band is the per-NIC fits' p10..p90."
+            "(median relative error); the band is the per-decode-rank fits' p10..p90."
         ).strip()
         Path(args.out).write_text(json.dumps(doc, indent=2) + "\n")
         network(args.out)  # the schema reads it back, or refuses
@@ -582,7 +650,11 @@ def main(argv=None) -> int:
     p = sub.add_parser("nic")
     p.add_argument("record")
     p.add_argument("--network", required=True, help="the link the run prices")
-    p.add_argument("--out", help="NETWORK with the fitted NIC rate added")
+    one = p.add_mutually_exclusive_group()
+    one.add_argument("--out", help="NETWORK with the fitted NIC rate added")
+    one.add_argument(
+        "--check", action="store_true", help="replay at the NIC rate NETWORK states"
+    )
     args = parser.parse_args(argv)
     {"target": target, "bench": bench, "fit": fit, "nic": nic}[args.verb](args)
     return 0
