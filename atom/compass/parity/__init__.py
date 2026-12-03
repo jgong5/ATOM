@@ -6,8 +6,9 @@ run builds. This records them where both runs can be read the same way, at the
 model runner's `forward`: one JSON line per call, built before the call runs,
 because a real forward rewrites some batch fields in place. Each line carries
 the batch as the `BatchView` a simulated runner prices it from (`rows`, `rung`,
-and above DP width 1 `moe_rows` and `moe_tokens`, with an MTP drafter `draft_moe_rows` too, `draft_bs` where its later passes pad, `draft_rows` where they run at its rows, `target_bs` where its target pads, on a split step `tbo_tokens`, and
-`group_needs_eager`, true, on a step an attention backend refuses a graph for); a
+and above DP width 1 `moe_rows` and `moe_tokens`, with an MTP drafter `draft_moe_rows` too, `draft_bs` where its later passes pad, `draft_rows` where they run at its rows, `target_bs` where its target pads, on a split step `tbo_tokens`,
+`group_needs_eager`, true, on a step an attention backend refuses a graph for,
+and `kda` for a model with KDA layers); a
 real runner settles that view from the `ForwardMode` its own forward settled,
 so recording adds no DP collective. Its line also carries `t_enter_ns` and `t_exit_ns`, the worker's
 monotonic clock around its forward, and is finished once the forward returns.
@@ -31,7 +32,10 @@ a pass, from a device event where the drafter points its context at that pass
 and `d_gap_ns`, from the previous forward's
 exit event to this launch's entry event, absent on the first line; summed in
 order they lay every forward on one device timeline. A later pipeline stage's
-receive of its input is `t_pp_recv_ns`, its device part `d_recv_ns`; an idle
+receive of its input is `t_pp_recv_ns`, its device part `d_recv_ns`; a stage
+before the last starts sending its output at `d_send_ns`, an event before it
+settles its previous send, whose wait holds the stream until the next stage
+takes that send; an idle
 `flush_pp_send` since the last forward that settled a pending send is `t_flush_ns`. The events are polled,
 never waited on, so a line is finished once its exit event has completed. A
 real runner's lines are kept in memory and written at its `exit`, so no file
@@ -90,6 +94,7 @@ import contextlib
 import copy
 import functools
 import hashlib
+import importlib
 import json
 import os
 import pathlib
@@ -110,7 +115,8 @@ WRITE_THROUGH = "ATOM_COMPASS_PARITY_WRITE_THROUGH"
 #: and when the server admitted each request.
 ARRIVALS = "arrivals.json"
 #: The file in a decode instance's record directory joining each request's
-#: response id to the prefill request its KV came from (`carry_response_ids`).
+#: response id to the prefill request its KV came from (`carry_response_ids`);
+#: under early handoff, in a prefill instance's too (`prefill_transfer_ids`).
 TRANSFERS = "transfers.jsonl"
 #: A transfer's fields naming the prefill instance it came from: a simulated
 #: one's engine id (`kv.connector.engine_id`), a real one's host and Mooncake
@@ -142,6 +148,7 @@ TIMESTAMPS = (
     "d_gap_ns",
     "d_target_ns",
     "d_recv_ns",
+    "d_send_ns",
     "d_draft_kv_ns",
     "d_propose_ns",
     DRAFT_PASSES,
@@ -150,10 +157,17 @@ TIMESTAMPS = (
     "blocked_ns",
 )
 #: Profiler ranges a trace run (`busy`) splits a forward's kernels at, on every
-#: TP rank: the target ends where `TARGET_DONE` opens, and each drafter pass is
-#: the range named `MARK` and its line field.
+#: TP rank: the target ends where `TARGET_DONE` opens, each drafter pass is the
+#: range named `MARK` and its line field, and a pipeline stage's receive of its
+#: input and send of its output are `PP_RECV` and `PP_SEND`, its handoff.
 MARK = "compass::"
 TARGET_DONE = MARK + "target_done"
+PP_RECV = MARK + "pp_recv"
+PP_SEND = MARK + "pp_send"
+#: ATOM's runner module, and the calls by which its `run_model` sends a stage's
+#: output: the previous send settled, then this one started.
+SENDER = "atom.model_engine.model_runner"
+SENDS = ("commit_pp_send_work", "async_send_intermediate_tensors")
 #: The stamps the blocking-call tool's sums are read at: a line's `blocked_ns`
 #: runs from the launch's entry to its token read's, as `W_launch` does.
 BLOCKED_AT = ("t_launch_ns", "t_recv_ns", "t_read_ns")
@@ -219,7 +233,8 @@ class StepRecord:
         (query tokens, context tokens, decode), `rung`, the graph width the
         step replays or None, and `moe_rows`, the rows the DP group's MoE
         gather carries, absent at DP width 1, and `draft_moe_rows`, `draft_bs`, `draft_rows`, `target_bs`, `moe_tokens` and `tbo_tokens`, each where the
-        view has it, and `group_needs_eager` where it is true. The view's mode is the one `forward` settled, stamped by
+        view has it, `group_needs_eager` where it is true, and `kda`, a KDA
+        model's state counts (`projection.kda_counts`). The view's mode is the one `forward` settled, stamped by
         `run_model` under `forward_mode`; without one it is `forward_mode`'s,
         which runs the DP collective itself. Each prefill window is added to its request's
         digest; the line holding a request's final chunk names it under
@@ -339,6 +354,8 @@ class StepRecord:
                 line[field] = getattr(view, field)
         if view.group_needs_eager:
             line["group_needs_eager"] = True
+        if view.kda is not None:
+            line["kda"] = view.kda
         self.pending.append((line, window))
         # A simulated step is priced, not timed, and nothing grades a
         # write-through record's time: their finished lines are written now.
@@ -412,7 +429,9 @@ def _record(runner):
             directory = record_dir(directory, runner.config)
             from atom.compass.backends.step_grid_plan import (
                 DEFERS_OUTPUT,
+                MIN_FINAL_ROWS,
                 PREFILL_BUCKETS,
+                REPLAYS_STATE,
                 UNKEYED,
             )
             from atom.compass.backends.step_linear_fit import CONTEXT_PARALLEL
@@ -431,6 +450,13 @@ def _record(runner):
             for name in CONTEXT_PARALLEL:
                 if (width := getattr(runner.config, name, 1)) > 1:
                     engine[name] = width
+            if (rows := getattr(runner.config, MIN_FINAL_ROWS, 0)) > 0:
+                engine[MIN_FINAL_ROWS] = rows
+            # The transfer the runner hands `BlockManager`, which keeps a
+            # replaying one: it carries no checkpoint spec (`StateRuntime`).
+            state = getattr(runner, "state_runtime", None)
+            if state is not None and state.transfer.replays:
+                engine[REPLAYS_STATE] = True
             engine[PREFILL_BUCKETS] = list(TokenGraph.captured_sizes("prefill"))
             processor = getattr(runner, "tokenID_processor", None)
             engine[DEFERS_OUTPUT] = getattr(processor, "is_deferred_out", True)
@@ -487,14 +513,28 @@ def carry_response_ids() -> None:
     the call. A sequence with an id keeps it; a fan-out's get none.
 
     A sequence whose `kv_transfer_params` carry a `transfer_id`, a decode
-    instance's request, also gets a line ``{response_id, remote_dp_rank,
-    transfer_id}``, with each of `INSTANCE_FIELDS` the parameters hold, in
-    `TRANSFERS` of the record directory, which this replaces."""
+    instance's request or, under early handoff, a prefill instance's, also
+    gets a line ``{response_id, remote_dp_rank, transfer_id}``, with each of
+    `INSTANCE_FIELDS` the parameters hold, in
+    `TRANSFERS` of the record directory, which this replaces. A process opens
+    that file at its first line and keeps it, each line flushed as written."""
     from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
 
     path = pathlib.Path(os.environ[ENV]) / TRANSFERS
     path.parent.mkdir(parents=True, exist_ok=True)
     path.unlink(missing_ok=True)
+    opened = {}  # pid: the file that process appends its lines to
+
+    def append(line: dict) -> None:
+        # A forked child opens its own file, never writing through its
+        # parent's buffer. Binary, whose buffer takes a lock where text's does
+        # not: a structured request calls `add_request` on its own thread.
+        pid = os.getpid()
+        if pid not in opened:
+            opened.setdefault(pid, path.open("ab"))
+        opened[pid].write(json.dumps(line).encode() + b"\n")
+        opened[pid].flush()
+
     for cls in (CoreManager, DisaggCoreManager):
 
         def add_request(self, seqs, add=cls.add_request):
@@ -512,8 +552,7 @@ def carry_response_ids() -> None:
                 for field in INSTANCE_FIELDS:
                     if params.get(field) is not None:
                         line[field] = params[field]
-                with path.open("a") as f:
-                    f.write(json.dumps(line) + "\n")
+                append(line)
             return add(self, seqs)
 
         cls.add_request = add_request
@@ -560,6 +599,12 @@ class StepRecording:
     `run_model` entry it also keeps the `ForwardMode` the forward settled,
     which the line's view is built from.
 
+    On a pipeline stage it wraps the PP group's receive of its input and, on a
+    stage before the last, the `SENDS` calls of `SENDER` that send its output:
+    each runs under its profiler range (`PP_RECV`, `PP_SEND`) on every TP
+    rank, and a recorded forward records a device event where the received
+    tensors are in and one where its send starts.
+
     Once `allocate_kv_cache` has built a Mooncake connector, every worker
     records that connector's KV writes (`writes`), written at `exit`. A
     launch provider that declares features is installed once built, and its
@@ -604,6 +649,14 @@ class StepRecording:
             if not group.is_first_rank:
                 recv = group.recv_tensor_dict
                 group.recv_tensor_dict = functools.partial(self._pp_received, recv)
+            last = self.config.pipeline_parallel_size - 1
+            if self.config.parallel_config.pipeline_parallel_rank < last:
+                # `run_model` calls them by name, and no method of the group
+                # or the runner holds them alone.
+                module = importlib.import_module(SENDER)
+                for name in SENDS:
+                    call = functools.partial(self._pp_sending, getattr(module, name))
+                    setattr(module, name, call)
         if processor is not None and hasattr(self, "drafter"):
             for key, name in (
                 ("t_mtp_ns", "recv_spec_status"),
@@ -666,12 +719,27 @@ class StepRecording:
         return reply
 
     def _pp_received(self, call, *args, **kwargs):
-        """The stage before's output, received under `t_pp_recv_ns`, then a
-        device event where the received tensors are in."""
-        reply = self._stamped("t_pp_recv_ns", lambda: call(*args, **kwargs))
+        """The stage before's output, received under `t_pp_recv_ns` inside
+        `PP_RECV`, then a device event where the received tensors are in."""
+        with _traced(PP_RECV):
+            reply = self._stamped("t_pp_recv_ns", lambda: call(*args, **kwargs))
         if getattr(self, "_parity_record", None) is not None:
             self._stamps["recv_event"] = self.device_event()
         return reply
+
+    def _pp_sending(self, call, *args, **kwargs):
+        """`call`, a part of this stage's send of its output, inside `PP_SEND`;
+        in a recorded forward's launch the first part is preceded by a device
+        event, the send's start. An idle `flush_pp_send` settles a send outside
+        any launch and records none."""
+        if (
+            getattr(self, "_parity_record", None) is not None
+            and "launch_event" in self._stamps
+            and "send_event" not in self._stamps
+        ):
+            self._stamps["send_event"] = self.device_event()
+        with _traced(PP_SEND):
+            return call(*args, **kwargs)
 
     def _target_done(self, call, *args, **kwargs):
         """`call(*args, **kwargs)` after a device event where `postprocess` has
@@ -737,7 +805,11 @@ class StepRecording:
             end = (sums["t_recv_ns"] or sums["t_read_ns"] or (end,))[0]
             stamps["blocked_ns"] = self._blocked.between(before, end)
         launch = stamps.pop("launch_event", None)
-        names = {"d_target_ns": "target_event", "d_recv_ns": "recv_event"}
+        names = {
+            "d_target_ns": "target_event",
+            "d_recv_ns": "recv_event",
+            "d_send_ns": "send_event",
+        }
         marks = {k: [stamps.pop(e)] for k, e in names.items() if e in stamps}
         first = stamps.pop("draft_event", None)
         starts = stamps.pop("pass_events", [])
@@ -842,16 +914,35 @@ def read(directory, stage: int = 0) -> dict[int, list[dict]]:
     return record
 
 
-def transfers(directory) -> dict[tuple[int, int], str]:
+def transfers(directory, fields=None) -> dict[tuple[int, int], str]:
     """`TRANSFERS` in `directory` as {(prefill DP rank, prefill request id):
-    decode response id}; empty without it."""
+    decode response id}; empty without it. With `fields`, one prefill
+    instance's `INSTANCE_FIELDS` values, only the transfers that came from it:
+    each of a deployment's prefill instances numbers its transfer ids from its
+    own sequence ids, so two instances' ids meet. Under early handoff a
+    transfer id is the prefill request's own (`prefill_transfer_ids`)."""
     path = pathlib.Path(directory) / TRANSFERS
     if not path.exists():
         return {}
     return {
         (t["remote_dp_rank"], t["transfer_id"]): t["response_id"]
         for t in read_jsonl(path)
+        if all(t.get(f) == v for f, v in (fields or {}).items())
     }
+
+
+def prefill_transfer_ids(directory) -> dict:
+    """A prefill instance's own `TRANSFERS` in `directory` as {its response
+    id: transfer id}; empty without it. Under early handoff the prefill's
+    server gives its request a transfer id, ``early-<uuid>``, which the
+    decode side's transfers then name in place of the prefill's request id:
+    so a prefill request with a line here joins them by that id, and one
+    without by its request id. A line's ``remote_dp_rank`` is not read: a
+    prefill request names no remote rank, so it is always 0."""
+    path = pathlib.Path(directory) / TRANSFERS
+    if not path.exists():
+        return {}
+    return {t["response_id"]: t["transfer_id"] for t in read_jsonl(path)}
 
 
 def _request_ranks(name: str, record: dict[int, list[dict]]) -> dict[str, int]:

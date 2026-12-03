@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""The capability matrix of the scenario tests (`08` D120), from pytest's collection.
+"""The capability matrix of the scenario tests, from pytest's collection.
 
   capability_table.py [--log LOG] [--json] [PATH...]
 
