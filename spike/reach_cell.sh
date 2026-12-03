@@ -30,7 +30,7 @@ AITER_BF16_FP8_MOE_BOUND=0 ATOM_MOE_GU_ITLV=1 AITER_LOG_LEVEL=WARNING MORI_SHMEM
     setsid python3 -m atom.entrypoints.openai_server --model "$MODEL" --trust-remote-code \
     --kv_cache_dtype fp8 --block-size 16 --no-enable_prefix_caching -tp 8 --enable-dp-attention \
     --max-num-seqs 512 --enable-expert-parallel --moe-backend standard \
-    --gpu-memory-utilization 0.75 --cudagraph-capture-sizes "[$caps]" --port "$PORT" \
+    --gpu-memory-utilization 0.75 --cudagraph-capture-sizes "[$caps]" --server-port "$PORT" --port "$((PORT + 1))" \
     >"$OUT/server.log" 2>&1 &
 server=$!
 trap 'kill -TERM -- -$server 2>/dev/null; wait $server' EXIT
