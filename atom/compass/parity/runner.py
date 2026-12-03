@@ -56,6 +56,13 @@ class _Recording(StepRecording):
             from atom.compass.parity import pp_ipc_reap
 
             pp_ipc_reap.install(os.environ[ENV])
+        # Under `COMPASS_PARITY_HEADSTAMPS=1` (item 74, calseg7), a P stage worker stamps each write task's head
+        # phases on its writes line and its main thread's device waits and RPCs on its step lines, once its
+        # connector is built (`headstamps`); off, it is not even imported.
+        if os.environ.get("COMPASS_PARITY_HEADSTAMPS") == "1":
+            from atom.compass.parity import headstamps
+
+            headstamps.install(self)
         # Under `diag.GC_ENV` / `diag.ALLOC_ENV`, the worker logs its collections / its allocator counters' moves.
         diag.install(self, os.environ[ENV])
         # Under `stack_sample.ENV`, each forward call's Python stacks are sampled every 4 ms (item 23).

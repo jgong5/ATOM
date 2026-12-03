@@ -2156,6 +2156,9 @@ def _price_images(price: float | None) -> None:
 #: `atom.compass.drive.serve.KEEP_ENV`, stated here as that module's import is
 #: not this one's to make.
 KEEP_ENV = "COMPASS_KEEP_COMPILED"
+#: `atom.compass.parity.corestamps.ENVS` (item 74), stated here so that module is imported only when
+#: one of them is set.
+_CORE_STAMPS = ("ATOM_STAMP_LOOKUP", "ATOM_STAMP_LOAD", "ATOM_STAMP_HEAD")
 
 
 def kept_cache_dir(config) -> tuple[str, dict]:
@@ -2213,8 +2216,16 @@ def engine(config):
     engine's input pulls and output puts into ``dp<rank>.pulls.jsonl`` beside
     the record, and its IO-thread queue handoffs into ``dp<rank>.handoff.jsonl``
     (`clock.stamp_pulls`).
+
+    Under ``ATOM_STAMP_LOOKUP`` / ``ATOM_STAMP_LOAD`` / ``ATOM_STAMP_HEAD`` ``=1`` (item 74, real or
+    simulated), the engine core's calseg7 stamps are installed first (`parity.corestamps`); with all
+    three unset it is not even imported.
     """
     global _member
+    if any(os.environ.get(k) == "1" for k in _CORE_STAMPS):
+        from atom.compass.parity import corestamps
+
+        corestamps.install(config)
     run = spec()
     if run is None:
         from atom.compass import parity
