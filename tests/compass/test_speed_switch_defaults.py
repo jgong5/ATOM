@@ -75,16 +75,19 @@ def test_a_prefill_decode_run_hands_ids_by_reference_where_its_hosts_allow(
     )
 
 
-@pytest.mark.parametrize("elsewhere", [False, True], ids=["here", "on"])
+@pytest.mark.parametrize("where", ["here", "kv-over-network", "on"])
 def test_a_deployment_with_no_switch_runs_all_three_ids_by_reference_only_here(
-    tmp_path, planted, elsewhere  # noqa: F811
+    tmp_path, planted, where  # noqa: F811
 ):
     """`deploy.sh run` with no switch: wide local grants and the selector
     serve on, and ids by reference unless ``--on`` starts an instance on
-    another node, whose tmpfs the authority's ids directory is not on."""
+    another node, whose tmpfs the authority's ids directory is not on; an
+    inter_node KV link alone, ``--kv-over-network``'s, leaves them on."""
     env, flags = planted
+    if where == "kv-over-network":
+        flags = ["--kv-over-network", *flags, *platforms.network(DOCUMENT, tmp_path)]
     words = argv(tmp_path, flags)
-    if elsewhere:
+    if where == "on":
         prefix = tmp_path / "bin" / "on"
         prefix.write_text('#!/bin/sh\nshift\nexec sh -c "$*"\n')
         prefix.chmod(0o755)
@@ -103,10 +106,10 @@ def test_a_deployment_with_no_switch_runs_all_three_ids_by_reference_only_here(
         script.communicate(timeout=60)
 
     run = json.loads((d / "run_file.json").read_text())
-    assert run["kv_link"] == ("inter_node" if elsewhere else "intra_node")
+    assert run["kv_link"] == ("intra_node" if where == "here" else "inter_node")
     assert run[compass_run.WIDE_LOCAL_GRANTS] is True
     assert run[compass_run.SELECT_SERVE] is True
-    assert run[compass_run.IDS_BY_REF] is not elsewhere
+    assert run[compass_run.IDS_BY_REF] is (where != "on")
 
 
 def test_a_hand_off_whose_file_finds_no_room_goes_inline_and_the_next_by_reference(
