@@ -1448,10 +1448,11 @@ class UnbuiltModel(torch.nn.Module):
 
     @property
     def model(self) -> Any:
-        """The tree, where ATOM finds a model's decoder layers through its
-        `.model` wrappers: a pipeline stage's drafter relay (`PPAuxRelay`)
+        """The tree's language model where it holds one, as Kimi-K3's does,
+        else the tree: where ATOM finds a model's decoder layers through its
+        `.model` wrappers, as a pipeline stage's drafter relay (`PPAuxRelay`)
         reads which taps it holds there."""
-        return self.tree
+        return getattr(self.tree, "language_model", self.tree)
 
     def forward(self, *args: Any, **kwargs: Any) -> Any:
         raise RunnerRefusal(
@@ -1767,33 +1768,44 @@ class PipelineFrames:
         """Each key a non-last stage's output can carry to ATOM's PP send, a
         meta tensor for `n` tokens, or None where this stage does not carry it.
 
-        A drafter's target aux hidden states (`pp_comm.PP_AUX_KEY`) are as
-        many hidden-size columns as ATOM's relay sends on (`PPAuxRelay`).
-        Kimi-K3's AttnRes block window (`block_residual`), which its stages'
-        intermediate tensors name, is not sized, so such a stage refuses."""
+        A stage carries the tensors its model's `make_empty_intermediate_tensors`
+        makes, read off the tree an `UnbuiltModel` holds, or hidden states and
+        residual where the model has none. Kimi-K3's AttnRes block window
+        (`block_residual`) is ``[n, k, hidden_size]``: one snapshot per layer
+        below the built stack's `end_layer` whose index is a multiple of
+        `attn_res_block_size`, where `AttnRes.maybe_close_block` banks one, and
+        none without that size. A drafter's target aux hidden states
+        (`pp_comm.PP_AUX_KEY`) are as many hidden-size columns as ATOM's relay
+        sends on (`PPAuxRelay`)."""
         from atom.distributed.pp_comm import PP_AUX_KEY
 
         self._setup_pp_shared_indexer()
         meta, on = partial(torch.empty, device="meta"), self._pp_send_needs_sparse
-        dtype = self.config.torch_dtype
-        x = meta(n, self.hf_text_config.hidden_size, dtype=dtype)
+        dtype, text = self.config.torch_dtype, self.hf_text_config
+        x = meta(n, text.hidden_size, dtype=dtype)
         sparse = meta(n * self._pp_index_topk, dtype=torch.int32) if on else None
         model = getattr(self, "model", None)
-        carried = getattr(model, "make_empty_intermediate_tensors", None)
-        if (
-            carried is not None
-            and "block_residual" in carried(1, dtype, "meta").tensors
-        ):
-            raise RunnerRefusal(
-                "this model's pipeline stages send an AttnRes block window "
-                "(block_residual), whose size this runner does not model"
-            )
+        made = getattr(
+            getattr(model, "tree", model), "make_empty_intermediate_tensors", None
+        )
+        carried = (
+            made(n, dtype, "meta").tensors
+            if made
+            else {"hidden_states": x, "residual": x}
+        )
+        window, block = None, getattr(text, "attn_res_block_size", None)
+        if "block_residual" in carried and block:
+            stack = model  # the stack this stage built, under its wrappers
+            while not hasattr(stack, "end_layer"):
+                stack = stack.model
+            depth = -(-stack.end_layer // block)
+            window = meta(n, depth, text.hidden_size, dtype=dtype)
         relay = getattr(self, "pp_aux_relay", None)
         columns = len(relay.outgoing_ids) * relay.spec.hidden_size if relay else 0
         return {
-            "hidden_states": x,
-            "residual": x,
-            "block_residual": None,
+            "hidden_states": carried.get("hidden_states"),
+            "residual": carried.get("residual"),
+            "block_residual": window,
             "sparse_kv_indices": sparse,
             PP_AUX_KEY: meta(n, columns, dtype=dtype) if columns else None,
         }
@@ -2219,6 +2231,14 @@ class NonAllocatingRunner(
         `RapidServeModelRunner`, the other runner in this tree that declines
         to own its memory, carries the same one of the two.
 
+        Its `compass_finish_after_s` is how far past its pull a finishing
+        output comes at least: 0 s where one can leave this step's
+        postprocess or the next output step's (the reply reports rows, or the
+        deferred stream holds some back), else the cost backend's least
+        output step (`CostBackend.least_output_step_s`). A prefill engine
+        under a decode lead promises its finishing outputs from it
+        (`atom.utils.clock.LPRuntime.advance_group`).
+
         The reply's `predicted_s` is the step's duration: this rank's batch
         priced by the installed cost backend, then its DP group target, on TP
         rank 0; the engine reads no other rank's reply, and it reports 0 s.
@@ -2308,6 +2328,19 @@ class NonAllocatingRunner(
             predicted_s=seconds,
             group_targets=getattr(self, "_group_targets", None),
         )
+        # How far past its pull this step's finishing outputs lie at least: 0
+        # where one may leave this step's postprocess, or the next output
+        # step's, which a DP dummy can be (rows reported now, or rows the
+        # stream holds back for that step), else the backend's least output
+        # step, which the next output step is charged at least
+        # (`LPRuntime.advance_group`).
+        held = stream.prev_batch if stream.deferred else None
+        soon = bool(tokens["token_ids"]) or bool(
+            held is not None and list(held.req_ids)
+        )
+        if not soon and getattr(self, "_least_output_s", None) is None:
+            self._least_output_s = backend.least_output_step_s()
+        out.compass_finish_after_s = 0.0 if soon else self._least_output_s
         out.out_s = getattr(self, "_out_s", None)
         out.group_out = getattr(self, "_group_out", None)
         out.device_end = getattr(self, "_device_end", None)

@@ -115,7 +115,8 @@ WRITE_THROUGH = "ATOM_COMPASS_PARITY_WRITE_THROUGH"
 #: and when the server admitted each request.
 ARRIVALS = "arrivals.json"
 #: The file in a decode instance's record directory joining each request's
-#: response id to the prefill request its KV came from (`carry_response_ids`).
+#: response id to the prefill request its KV came from (`carry_response_ids`);
+#: under early handoff, in a prefill instance's too (`prefill_transfer_ids`).
 TRANSFERS = "transfers.jsonl"
 #: A transfer's fields naming the prefill instance it came from: a simulated
 #: one's engine id (`kv.connector.engine_id`), a real one's host and Mooncake
@@ -512,8 +513,9 @@ def carry_response_ids() -> None:
     the call. A sequence with an id keeps it; a fan-out's get none.
 
     A sequence whose `kv_transfer_params` carry a `transfer_id`, a decode
-    instance's request, also gets a line ``{response_id, remote_dp_rank,
-    transfer_id}``, with each of `INSTANCE_FIELDS` the parameters hold, in
+    instance's request or, under early handoff, a prefill instance's, also
+    gets a line ``{response_id, remote_dp_rank, transfer_id}``, with each of
+    `INSTANCE_FIELDS` the parameters hold, in
     `TRANSFERS` of the record directory, which this replaces. A process opens
     that file at its first line and keeps it, each line flushed as written."""
     from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
@@ -917,7 +919,8 @@ def transfers(directory, fields=None) -> dict[tuple[int, int], str]:
     decode response id}; empty without it. With `fields`, one prefill
     instance's `INSTANCE_FIELDS` values, only the transfers that came from it:
     each of a deployment's prefill instances numbers its transfer ids from its
-    own sequence ids, so two instances' ids meet."""
+    own sequence ids, so two instances' ids meet. Under early handoff a
+    transfer id is the prefill request's own (`prefill_transfer_ids`)."""
     path = pathlib.Path(directory) / TRANSFERS
     if not path.exists():
         return {}
@@ -926,6 +929,20 @@ def transfers(directory, fields=None) -> dict[tuple[int, int], str]:
         for t in read_jsonl(path)
         if all(t.get(f) == v for f, v in (fields or {}).items())
     }
+
+
+def prefill_transfer_ids(directory) -> dict:
+    """A prefill instance's own `TRANSFERS` in `directory` as {its response
+    id: transfer id}; empty without it. Under early handoff the prefill's
+    server gives its request a transfer id, ``early-<uuid>``, which the
+    decode side's transfers then name in place of the prefill's request id:
+    so a prefill request with a line here joins them by that id, and one
+    without by its request id. A line's ``remote_dp_rank`` is not read: a
+    prefill request names no remote rank, so it is always 0."""
+    path = pathlib.Path(directory) / TRANSFERS
+    if not path.exists():
+        return {}
+    return {t["response_id"]: t["transfer_id"] for t in read_jsonl(path)}
 
 
 def _request_ranks(name: str, record: dict[int, list[dict]]) -> dict[str, int]:

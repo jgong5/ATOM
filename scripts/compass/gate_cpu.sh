@@ -64,14 +64,15 @@ finish() {
 }
 printf 'verdict: the last line of stdout; if this run is piped, $? is the pipe'"'"'s\n'
 
-# pytest's -r is store-last-wins, so a caller's -rE silently replaces the -rf
+# pytest's -r is store-last-wins, so a caller's -rE silently replaces the -rfE
 # below. This gate's own verdict is pytest's exit code and survives that, but
 # its sibling gate_gpu.sh builds its verdict out of those report lines and does
 # not -- `gate_gpu.sh -rE` on d78f3bbd3 reported all five baseline failures "no
 # longer failing" and exited 0 while they had failed. The two gates are read as
 # one contract, so they refuse the same flag rather than differing on which
-# arguments are safe; and the -rf list is the only place this script names which
-# tests failed, which is the whole of its value to the person reading it.
+# arguments are safe; and the -rfE list is the only place this script names
+# which tests failed or errored, which is the whole of its value to the person
+# reading it.
 for arg in "$@"; do
     case "$arg" in
     -r | -r*)
@@ -249,7 +250,7 @@ own() {
         prev=$a
         OWN+=("$a")
     done
-    OWN+=(-rf)
+    OWN+=(-rfE)
 }
 REST=()
 for e in tests/*; do
@@ -337,7 +338,7 @@ if [ "$RC" -ne 0 ]; then
     printf 'timing property and fails intermittently on a loaded box. The\n' >&2
     printf 'scripts/compass/README.md section names it, what it was measured to do, and\n' >&2
     printf 'to run gates one at a time. It is not a Compass defect and is not excluded.\n' >&2
-    finish "$RC" "pytest failed; the FAILED lines above name the tests"
+    finish "$RC" "pytest failed; the FAILED and ERROR lines above name the tests"
 fi
 [ "$MESH_RC" -eq 0 ] || finish "$MESH_RC" "cargo test failed in atom/mesh; its output is above pytest's"
 

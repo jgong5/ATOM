@@ -163,6 +163,18 @@ def test_the_changed_list_comes_from_gate_cpus_sources(tree, source):
     assert out.returncode == (1 if source == "file" else 0), out.stdout + out.stderr
 
 
+def test_a_setup_error_fails_the_gate_by_name(tree):
+    (tree / "tests" / "test_setup.py").write_text(
+        "import pytest\n\n\n@pytest.fixture\ndef step():\n    raise RuntimeError\n\n\n"
+        "def test_step(step):\n    pass\n"
+    )
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, "tests/test_setup.py"))
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "\nERROR tests/test_setup.py::test_step" in out.stdout, out.stdout
+    verdict = out.stdout.splitlines()[-1]
+    assert verdict.endswith("the FAILED and ERROR lines above name the tests"), verdict
+
+
 def test_a_caller_r_flag_is_refused(tree):
     out = _run(tree, "-rE", COMPASS_CHANGED_FILES=_changed(tree, "tests/test_ok.py"))
     assert out.returncode == 95, out.stdout + out.stderr

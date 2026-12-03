@@ -133,6 +133,15 @@ and its last through the router, `prefill_decode_table`; each event arrives
 at the path's lookahead, within a rounding of the router's two hops, and the
 channel table, and so the step table, differ, so the key is part of the
 configuration),
+``decode_lead`` (optional, ``false``, the default, or ``true``, which needs
+wide local grants and LP ``router``: traffic's cancels and a prefill engine's
+finishing outputs take channels of their own, and traffic, the router, the
+frontends and the prefill engines declare delays and promises, from a prefill
+engine's least output step, `least_output_step`, and a decode frontend's least
+intake, `least_intake`, which LBTS and the local-grant cycle follow; a decode
+frontend takes a relayed cancel after its least intake, which ATOM does not,
+`prefill_decode_table`; the channel table differs, so the key is part of the
+configuration),
 ``ids_by_ref`` (optional, ``false``, the default, or ``true`` in a
 prefill-decode run: its prefill frontends hand a prompt's ids to its decode
 frontends by reference, through `ids_dir`, which the run's authority makes
@@ -410,6 +419,8 @@ WIDE_LOCAL_GRANTS = "wide_local_grants"
 #: The run-file key that takes a decode stream's events but its last past LP
 #: ``router``.
 STREAM_BYPASS = "stream_bypass"
+#: The run-file key of the decode lead's declarations and promises.
+DECODE_LEAD = "decode_lead"
 #: The run-file key that hands a prompt's ids from prefill to decode by reference.
 IDS_BY_REF = "ids_by_ref"
 #: The run-file key that makes CPython's full collections rare in every
@@ -1130,6 +1141,7 @@ def _engines_table(run: dict):
         raise TypeError(
             f"the run file's {STREAM_BYPASS} is {bypass!r}; it is true or false"
         )
+    lead = _decode_lead(run)
     common = {k: hop(run, k) for k in HOPS[:3]}
     pp, links = _pp(run, "P"), ()
     if pp > 1:
@@ -1150,6 +1162,7 @@ def _engines_table(run: dict):
             prefill_pp=pp,
             pp_links=links,
             stream_bypass=bypass,
+            decode_lead=lead,
         )
     if bypass:
         raise ValueError(
@@ -1164,6 +1177,77 @@ def _engines_table(run: dict):
         pp_links=links,
         rapidserve=run.get(RAPIDSERVE, False),
     )
+
+
+def _decode_lead(run: dict):
+    """The decode lead the run file's `DECODE_LEAD` asks for
+    (`channels.DecodeLead`), or None: it needs wide local grants and LP
+    ``router``."""
+    from atom.compass.clock.channels import DecodeLead
+
+    lead = run.get(DECODE_LEAD, False)
+    if not isinstance(lead, bool):
+        raise TypeError(
+            f"the run file's {DECODE_LEAD} is {lead!r}; it is true or false"
+        )
+    if not lead:
+        return None
+    if "router_s" not in run or run.get("router_in_s") is None:
+        raise ValueError(
+            f"the run file's {DECODE_LEAD} takes traffic's cancels to LP router, "
+            "and a run with no router_in_s has none"
+        )
+    if not (run.get(LOCAL_GRANTS, True) and run.get(WIDE_LOCAL_GRANTS, False)):
+        raise ValueError(
+            f"the run file's {DECODE_LEAD} declares what LBTS and the cycle of "
+            f"wide local grants follow, and {WIDE_LOCAL_GRANTS} is off"
+        )
+    return DecodeLead(least_output_step(run), least_intake(run))
+
+
+def least_output_step(run: dict) -> float:
+    """The least device seconds the run file's prefill cost backend charges a
+    step that produces output (`CostBackend.least_output_step_s`), alike in
+    every process: a step linear law's, the least over its laws that hold a
+    prefill vector; 0 s under ``step_roofline``, whose roofline only an
+    engine's meta build can price, under any other backend, and on a
+    pipelined prefill side, whose stages promise nothing."""
+    from atom.compass.backends.step_linear import StepLinearBackend, StepLinearLaw
+
+    if run.get("step_roofline") or STEP_LINEAR not in run or _pp(run, "P") > 1:
+        return 0.0
+    laws = (
+        run[STEP_LINEAR] if isinstance(run[STEP_LINEAR], list) else [run[STEP_LINEAR]]
+    )
+    return min(
+        (
+            StepLinearBackend(StepLinearLaw(law)).least_output_step_s()
+            for law in laws
+            if law.get("prefill")
+        ),
+        default=0.0,
+    )
+
+
+def least_intake(run: dict) -> float:
+    """The least seconds a decode frontend's loop charges a relayed request's
+    intake (`http_intake`): the lesser of its ``fixed_s`` and ``idle_s``, the
+    least over the run file's host entries whose engine config states the
+    decode side's DP width, or over every entry where none or all do; 0 s
+    where such an entry states no term, or one whose ``per_byte_s`` is
+    negative."""
+    host = run.get("host")
+    entries = host if isinstance(host, list) else [host] if host else []
+    width = run.get(DP_WIDTHS["D"])
+    decode = [
+        e
+        for e in entries
+        if (e.get("key", {}).get("engine") or {}).get("data_parallel_size") == width
+    ]
+    terms = [e.get("http_intake") for e in decode or entries]
+    if not terms or any(t is None or t["per_byte_s"] < 0.0 for t in terms):
+        return 0.0
+    return min(min(t["fixed_s"], t.get("idle_s", t["fixed_s"])) for t in terms)
 
 
 def hops(run: dict) -> dict:
@@ -1851,6 +1935,7 @@ class _RecordingAuthority(ClockAuthority):
         steps=(),
         ahead=False,
         rounds=(),
+        promises=(),
     ) -> list:
         first = lp == TRAFFIC and len(self.starts) == len(self.ends)
         if first and self.final_clocks is None:  # none opens after the finish
@@ -1879,7 +1964,7 @@ class _RecordingAuthority(ClockAuthority):
                 replies.append((to, g, {ch: [*held[ch], *added[ch]] for ch in held}))
         else:
             replies = super().on_request(
-                lp, kind, t, log, t_daemon, member, steps, ahead, rounds
+                lp, kind, t, log, t_daemon, member, steps, ahead, rounds, promises
             )
         while len(self.ends) < len(self.ended):
             self.ends.append(time.monotonic())

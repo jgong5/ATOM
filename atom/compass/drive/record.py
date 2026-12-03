@@ -73,7 +73,8 @@ cover` the steps it ran. At 0, a timing record's lines wait for its exit.
 
 `--profile-ops` and `--profile-steps A:B`, the op-level half's profiled pass,
 refuse; so does ATOM's ``--load_dummy``: a record times real weights, and MoE
-routing follows them.
+routing follows them; and an ``--api-server-count`` above 1, whose front-end
+workers record no response ids, tokenizer lines or intake stamps.
 """
 
 import argparse
@@ -92,6 +93,7 @@ from atom.compass.drive.identity import PTL_CHANGES, ptl_changes
 from atom.compass.drive.sweep import pacing
 from atom.compass.parity import WRITE_THROUGH, busy
 from atom.compass.run import _write_whole
+from atom.utils.arg_parser import FlexibleArgumentParser
 
 PROG = "compass record"
 #: ATOM's dummy weights flag; its parser reads `_` in a flag as `-`.
@@ -114,6 +116,14 @@ def main(argv: list[str]) -> None:
                 f"{arg} is among ATOM's arguments; a record times real weights, "
                 "and MoE routing follows them"
             )
+    # Parsed as ATOM's server parses it: `_` or `-`, `=N` or `N`, abbreviated.
+    frontends = FlexibleArgumentParser(add_help=False)
+    frontends.add_argument("--api-server-count", type=int, default=1)
+    if (count := frontends.parse_known_args(atom_args)[0].api_server_count) > 1:
+        raise ValueError(
+            f"--api-server-count {count} is among ATOM's arguments; its front-end "
+            "workers record no response ids, tokenizer lines or intake stamps"
+        )
     if args.trace:
         refuse_trace(atom_args)
     env = {
