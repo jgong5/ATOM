@@ -44,6 +44,7 @@ def _tree(root):
     (root / "scripts" / "compass" / "cpu_gate_exclude.txt").write_text(
         "tests/test_kernel.py\n"
     )
+    (root / "scripts" / "compass" / "cpu_gate_alone.txt").write_text("")
     (root / "atom").mkdir()
     (root / "atom" / "__init__.py").write_text("")
     for name, text in FILES.items():
@@ -116,6 +117,24 @@ def test_a_file_the_cpu_container_cannot_run_exits_98_naming_it(tree, name):
     assert verdict.endswith(f"not run here: {name}; see 'not run here' above"), verdict
 
 
+def test_a_file_cpu_gate_alone_lists_runs_in_a_process_that_collects_it_alone(tree):
+    """`test_lone.py` fails in a process that has collected `test_plant.py`,
+    which plants a module; listed in cpu_gate_alone.txt, it passes."""
+    (tree / "tests" / "test_plant.py").write_text(
+        "import sys\nsys.modules['planted'] = sys\n"
+    )
+    (tree / "tests" / "test_lone.py").write_text(
+        "import sys\n\n\ndef test_lone():\n    assert 'planted' not in sys.modules\n"
+    )
+    (tree / "scripts" / "compass" / "cpu_gate_alone.txt").write_text(
+        "tests/test_lone.py\n"
+    )
+    lst = _changed(tree, "tests/test_lone.py", "tests/test_ok.py")
+    out = _run(tree, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert out.stdout.count("1 passed") == 2, out.stdout
+
+
 def test_the_gpu_container_runs_the_excluded_file_and_fails_a_driver_run_skip(tree):
     lst = _changed(tree, "tests/test_kernel.py")
     out = _run(tree, COMPASS_CHANGED_FILES=lst, ATOM_COMPASS_SLICE_MODEL="/m")
@@ -161,6 +180,18 @@ def test_the_changed_list_comes_from_gate_cpus_sources(tree, source):
     }[source]
     assert f"select: 1 file(s) {want}" in out.stdout, out.stdout
     assert out.returncode == (1 if source == "file" else 0), out.stdout + out.stderr
+
+
+def test_a_setup_error_fails_the_gate_by_name(tree):
+    (tree / "tests" / "test_setup.py").write_text(
+        "import pytest\n\n\n@pytest.fixture\ndef step():\n    raise RuntimeError\n\n\n"
+        "def test_step(step):\n    pass\n"
+    )
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, "tests/test_setup.py"))
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "\nERROR tests/test_setup.py::test_step" in out.stdout, out.stdout
+    verdict = out.stdout.splitlines()[-1]
+    assert verdict.endswith("the FAILED and ERROR lines above name the tests"), verdict
 
 
 def test_a_caller_r_flag_is_refused(tree):

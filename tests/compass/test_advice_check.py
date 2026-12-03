@@ -7,9 +7,9 @@ The configuration is `test_advice_reuse`'s, its law the re-keyed DPA8 law as a
 law file; ATOM's arguments resolve it in this process, changed by each of
 `CHANGED` they state, but where a test resolves them in a real child.
 `compass run` and `deploy.sh` are one stub that records each start and
-answers, or, under `--enable-dynamic-chunking`, raises the simulated runner's
-own refusal of it into its server log, logs its stop after it and leaves as
-`compass run` does, or, under ``STUB_STALL``, never answers.
+answers, or, under `--fake-eplb`, raises the simulated runner's own refusal
+of a `-tp 8` that starts fewer workers into its server log, logs its stop after
+it and leaves as `compass run` does, or, under ``STUB_STALL``, never answers.
 """
 
 import itertools
@@ -55,10 +55,12 @@ with open(os.environ["STUB_CALLS"], "a") as calls:
         json.dumps({{"argv": argv, "env": dict(os.environ), "cwd": os.getcwd()}}) + "\\n"
     )
 at.mkdir(parents=True)
-if "--enable-dynamic-chunking" in argv:
+if "--fake-eplb" in argv:
     refuse = (
-        "from atom.compass.runner.overrides import RefusedDynamicChunking; "
-        "RefusedDynamicChunking().profile_dynamic_chunking()"
+        "from types import SimpleNamespace; "
+        "from atom.compass.runner.overrides import start_on_host; "
+        "start_on_host(None, 0, SimpleNamespace("
+        "parallel_config=None, tp_world_size=1, tensor_parallel_size=8))"
     )
     with open(at / "server.log", "w") as log:
         subprocess.run([sys.executable, "-c", refuse], stderr=log, cwd={tree!r})
@@ -75,15 +77,9 @@ while True:
     time.sleep(0.1)
 """
 REFUSED = (
-    "atom.compass.runner.overrides.RunnerRefusal: --enable-dynamic-chunking sizes "
-    "prefill chunks from timed real forwards, and a simulated runner runs none to "
-    "time"
-)
-#: Why a 1P1D candidate on one node whose sides' variables differ is refused.
-ONE_ENVIRONMENT = (
-    "deploy.sh starts both sides of a deployment on one node under one "
-    "environment, and the decode side's differs from the prefill side's by -u "
-    "STUB_PREFILL STUB_SIDE=decode"
+    "atom.compass.runner.overrides.RunnerRefusal: -tp 8 starts 1 workers under "
+    "--fake-eplb, and a runner on the host builds its TP group from the ranks "
+    "that start."
 )
 #: The network the 1P1D candidates read.
 NETWORK = "crs005-013-ionic"
@@ -201,7 +197,7 @@ def test_each_candidate_gets_one_state_and_each_point_missing_readings_its_comma
         {
             "a": {"per_concurrency": {"--max-model-len": 512}},
             "b": {"args": {"--max-num-seqs": 12}},
-            "c": {"args": {"--enable-dynamic-chunking": True}},
+            "c": {"args": {"--fake-eplb": True}},
         },
     )
 
@@ -235,7 +231,7 @@ def test_each_candidate_gets_one_state_and_each_point_missing_readings_its_comma
     model = ["--", "--model", str(tmp_path)]
     assert ran == [
         [*each, str(out / "starts/a-c4"), *model, "--max-model-len", "2048"],
-        [*each, str(out / "starts/c-c1"), *model, "--enable-dynamic-chunking"],
+        [*each, str(out / "starts/c-c1"), *model, "--fake-eplb"],
     ]
     assert (out / "starts/a-c4/stopped").is_file()
     assert not (out / "cal").exists()
@@ -452,7 +448,7 @@ def test_a_start_runs_here_taking_out_whole_the_store_holding_its_inputs_and_sta
 
 
 @pytest.mark.parametrize("network", [NETWORK, None])
-def test_a_1p1d_start_takes_the_decode_side_s_own_variables_in_a_local_prefix(
+def test_a_1p1d_start_gives_each_side_its_own_variables_as_its_instance_s_env(
     tmp_path, stubbed, monkeypatch, network
 ):
     # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets; these variables none.
@@ -460,24 +456,16 @@ def test_a_1p1d_start_takes_the_decode_side_s_own_variables_in_a_local_prefix(
     publish_readings(tmp_path / "store", stubbed.config)
     where = law_file(tmp_path, law(stubbed))
     out = tmp_path / "out"
+    # Sides that differ, on one node too, and a value holding whitespace.
     side = {
         "deployment": "1p1d",
         "env": {"STUB_BOTH": "1"},
         "prefill": {"args": {"--enable-tbo": True}, "env": {"STUB_PREFILL": "1"}},
-        "decode": {"env": {"STUB_SIDE": "decode"}},
+        "decode": {"env": {"STUB_SIDE": "the decode"}},
     }
 
     found = advise(tmp_path, {"p": side}, network=network)
 
-    if network is None:
-        assert found["p"] == {
-            "state": "refused",
-            "why": [ONE_ENVIRONMENT],
-            "made_by": [],
-            "points": {},
-        }
-        assert starts(tmp_path) == []
-        return
     assert found["p"]["state"] == "searchable"
     machine = json.loads((out / "candidates.json").read_text())["machine"]
     model = ["--model", str(tmp_path)]
@@ -487,31 +475,16 @@ def test_a_1p1d_start_takes_the_decode_side_s_own_variables_in_a_local_prefix(
         "run",
         *("--device", machine["device"], "--ptl", machine["ptl"]),
         *("--store", str(tmp_path / "store")),
-        *("--step-linear", where, "--host-laws", where, "--network", NETWORK),
-        *("--prefill", "--", *model, "--enable-tbo"),
-        *("--decode", "--on", "env -u STUB_PREFILL STUB_SIDE=decode"),
+        *("--step-linear", where, "--host-laws", where),
+        *(["--kv-over-network", "--network", NETWORK] if network else []),
+        *("--prefill", "--env", "STUB_BOTH=1", "--env", "STUB_PREFILL=1"),
+        *("--", *model, "--enable-tbo"),
+        *("--decode", "--env", "STUB_BOTH=1", "--env", "STUB_SIDE=the decode"),
         *("--", *model, "--router", "--", *check.ROUTER),
     ]
+    # deploy.sh runs under neither side's: --env adds a variable, unsetting none.
     held = ("STUB_BOTH", "STUB_PREFILL", "STUB_SIDE")
-    assert [call["env"].get(k) for k in held] == ["1", "1", None]
-
-
-def test_a_1p1d_decode_side_variable_holding_whitespace_is_refused_unstarted(
-    tmp_path, stubbed, monkeypatch
-):
-    monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
-    publish_readings(tmp_path / "store", stubbed.config)
-    law_file(tmp_path, law(stubbed))
-    side = {"deployment": "1p1d", "decode": {"env": {"STUB_SIDE": "a b"}}}
-
-    found = advise(tmp_path, {"p": side}, network=NETWORK)
-
-    (why,) = found["p"]["why"]
-    assert why == (
-        "deploy.sh takes the decode side's own variables as one --on prefix split "
-        "on whitespace, and STUB_SIDE=a b holds whitespace"
-    )
-    assert (found["p"]["state"], starts(tmp_path)) == ("refused", [])
+    assert [call["env"].get(k) for k in held] == [None, None, None]
 
 
 def test_a_1p1d_side_missing_readings_is_measured_on_the_connector_a_real_start_takes(

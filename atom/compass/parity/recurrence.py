@@ -104,42 +104,36 @@ def _kind(step, busy: bool) -> str:
     return "decode" if all(d for *_, d in step["rows"]) else "prefill"
 
 
-def _waited(steps: list[dict], n: int, pp: int):
-    """The head's last forward before `n` whose tokens `n` is scheduled after,
-    or None: `n - pp`, which leaves the in-flight queue only with its tokens,
-    or a later one holding a request of `n`'s, every request of a batch with a
-    decode in it, else the requests `n` decodes."""
-    mine = {k: d for (k, *_), (*_, d) in zip(steps[n]["batch"], steps[n]["rows"])}
-    for m in range(n - 1, max(n - pp, 0) - 1, -1):
-        s, decode = steps[m], any(d for *_, d in steps[m]["rows"])
-        held = any(k in mine and (decode or mine[k]) for k, *_ in s["batch"])
-        if s["produces_output"] and (m == n - pp or held):
-            return m
-    return None
-
-
 def pipeline(stages: list[list[dict]], carriers=None) -> list[dict]:
     """One DP rank's stages charged step by step, `check`'s report for each:
-    the head's entry released at the last stage's exit of the forward whose
-    tokens it waits for, each downstream entry at the head's call. With
-    `carriers`, ``(models, row_bytes)``, each send rides the carriers
-    (`_charged`)."""
+    each entry released as `step_labels.released` releases it, on the measured
+    exits, and called at that release on the predicted ones: the head's at the
+    last stage's exit of the forward whose ack it waits for, each
+    downstream entry at the head's call. With `carriers`, ``(models,
+    row_bytes)``, each send rides the carriers (`_charged`)."""
     if len({len(s) for s in stages}) > 1:
         raise ValueError(f"stages of {[len(s) for s in stages]} steps")
-    pp, head, tail = len(stages), stages[0], stages[-1]
+    pp, head = len(stages), stages[0]
     out, held = [[] for _ in stages], [[] for _ in stages]
     runs = [
         _charged(s, (i, pp), out[i - 1] if i else None, held[i], carriers, nxt)
         for i, (s, nxt) in enumerate(zip(stages, [*out[1:], None]))
     ]
+
+    def measured(k: int, m: int) -> int:
+        return stages[k][m]["t_exit_ns"]
+
+    def predicted(k: int, m: int) -> int:
+        return out[k][m][3]
+
     for n in range(len(head)):
-        w = _waited(head, n, pp)
-        tokens = w is not None and (tail[w]["t_exit_ns"], out[-1][w][3])
-        held[0].append(tokens)
+        (tokens, call), (due, called) = (
+            step_labels.released(head, n, pp, exits) for exits in (measured, predicted)
+        )
+        held[0].append(tokens is not None and (tokens, due))
         out[0].append(next(runs[0]))
-        call = n and (max(head[n - 1]["t_exit_ns"], tokens and tokens[0]), out[0][n][2])
         for i in range(1, pp):
-            held[i].append(call)
+            held[i].append(call is not None and (call, called))
             out[i].append(next(runs[i]))
     return [next(r) for r in runs]
 
@@ -308,8 +302,10 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
     and its host segments by the law's host laws, `law["host"]["laws"]`, its
     `E` with what its admissions cost (`law["host"]["admit"]`), and its
     launch columns (`law["host"]["columns"]`) on the features its sample's view
-    predicts under the host key's graph sets, graded against the same
-    measured period. After each forward the engine
+    predicts under the host key's graph sets, and the constants its launch
+    path takes where the host laws state `paths`, a launch in a kind their
+    `step_labels.WAITS` names starting no earlier than the device end of the
+    forward before it, graded against the same measured period. After each forward the engine
     runs its `E_out` before the next call. An idle forward's `E`, the first's
     too, stays measured from the last pull or exit, admissions and all: it
     holds the wait for an arrival, which no law or column prices. Steps in `warm` are charged and not graded,
@@ -327,7 +323,9 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
     apart, uncharged = {*jit, *(n + 1 for n in jit)}, 0.0
     admit = law["host"].get("admit", ADMISSION_IN_E)
     columns = law["host"].get("columns") or {}
-    launch = launch_features.stated(law["host"].get("key"))
+    launch = launch_features.stated(
+        law["host"].get("key"), law["host"].get(launch_features.LONG_TOKENS)
+    )
     defer = not any("t_read_ns" in s for s in steps)
     rec = HostDeviceRecurrence(
         {},
@@ -338,6 +336,8 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
         columns=columns,
         launch=launch,
         defer=defer,
+        paths=law["host"].get(launch_features.PATHS),
+        waits=law["host"].get(step_labels.WAITS, ()),
     )
     rec.own_draft = any("t_draft_read_ns" in s for s in steps)
     kinds = [_kind(s, b) for s, b in zip(steps, step_labels.busy_gaps(steps))]
@@ -362,11 +362,16 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
             produces_output=lambda out=s["produces_output"]: out,
             compass_admitted=None if kind == "idle" else admitted,
             compass_launch=rec.predicted(view),
+            compass_path=rec.path(view),
         )
         clock[0] = exit_ + out_s
         shape = forward_shape(batch)
         prepared = rec.prepare_end(
-            clock[0], *shape, rec.admit_s(batch), batch.compass_launch
+            clock[0],
+            *shape,
+            rec.admit_s(batch),
+            batch.compass_launch,
+            batch.compass_path,
         )
         queued = rec.ends[1] - prepared[0]
         graded = s["step"] not in {*warm, *apart}

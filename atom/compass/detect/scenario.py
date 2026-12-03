@@ -19,8 +19,9 @@ Each OUT_DIR holds one run of one run file, each under its own
 - with `records`, an engine LP's name to the parity record its run wrote
   (`atom.compass.parity`): the LP's TAR rows are `expected_timeline`'s.
 - above pipeline width one, the order of the stages' forwards and sends: a
-  stage starts a forward no earlier than its input is released to it, and
-  sends on no earlier than that forward starts and its previous send is done
+  stage starts a forward no earlier than its input is released to it, a
+  middle stage no earlier than its own earlier send settles, and each sends
+  on no earlier than that forward starts and its previous send is done
   (`pipeline_timeline`, which recomputes no time);
 - with `records` naming a pipeline's engine and `pipeline`, its model's layer
   count and send parts: each stage's TAR rows and the pipeline's releases are
@@ -40,11 +41,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from atom.compass.backends.step_grid_plan import DEFERS_OUTPUT
+from atom.compass.backends.step_labels import waited
 from atom.compass.backends.step_stub import Coefficients
 from atom.compass.clock import ARRIVAL, TAR
 from atom.compass.detect.determinism import CONFIGURATION_PREFIX, compare_step_tables
 from atom.compass.parity import read
-from atom.compass.parity.recurrence import _waited
 from atom.compass.run import (
     RAPIDSERVE,
     STEP_TABLE_FILE,
@@ -221,7 +222,11 @@ def pipeline_timeline(table: str) -> list[str]:
     after takes its batch n on ``meta#pp<k>`` and then receives its
     ``pp_data`` n, so it starts its forward n where the later of the two is
     released, or, when that falls inside one of its TARs, at that TAR's end;
-    the forward's own waits for the metadata and the tensors come after.
+    the forward's own waits for the metadata and the tensors come after. A
+    middle stage, which both receives and sends, also waits on the host for
+    its own send to settle, the ``pp_ack`` the stage after returns for it:
+    send n-2 at forward n-1's call site, or send n-1 in an idle flush, so its
+    forward n may start at the later of its input's release and either ack's.
     """
     run, tars, arrived = _rows(table)
     channels = channel_table(run)
@@ -232,6 +237,13 @@ def pipeline_timeline(table: str) -> list[str]:
         pp = sum(lp.startswith(f"{engine}-pp") for lp in lps)
         failed += _pipeline_order(engine, pp, channels, tars, arrived)
     return failed
+
+
+def _begun(tars, t: float) -> tuple[float, bool]:
+    """`t`, or the end of the TAR of `tars` that `t` falls inside, and whether
+    a TAR begins there."""
+    t = next((b for a, b in tars if a < t < b and not math.isclose(a, t)), t)
+    return t, any(math.isclose(a, t) for a, _ in tars)
 
 
 def _pipeline_order(engine: str, pp: int, channels, tars, arrived) -> list[str]:
@@ -245,11 +257,12 @@ def _pipeline_order(engine: str, pp: int, channels, tars, arrived) -> list[str]:
         data = arrived[data_ch]
         ack = arrived[f"{engine}-pp{k + 1}->{engine}-pp{k}:pp_ack#dp0"]
         for n, start in sorted(starts.items()):
-            span = (
-                b for a, b in tars[lp] if a < start < b and not math.isclose(a, start)
-            )
-            start = next(span, start)
-            if not any(math.isclose(a, start) for a, _ in tars[lp]):
+            held = [start]
+            if 0 < k < pp - 1:
+                held = [max(start, ack.get(n - m, -math.inf)) for m in (2, 1)]
+            begun = [_begun(tars[lp], t) for t in held]
+            start, ok = next((b for b in begun if b[1]), begun[0])
+            if not ok:
                 failed.append(f"{lp} starts no forward {n} at {start}")
             elif k < pp - 1 and n not in data:
                 failed.append(f"{lp} never sent forward {n}'s output on {data_ch}")
@@ -274,16 +287,19 @@ def stage_timelines(table: str, engine: str, stages, layers: int, parts) -> list
     `tokens`-row forward as `pp_send` parts. Stage k's forward is the stub's at
     its share of the layers (`get_pp_indices`); its host takes no time, so it
     returns at its launch, which waits for its device work `pp` forwards back
-    and on a later stage for its metadata, and on the last stage at its device
-    end. Its sends, receives and acks are `pp_send.StageSends`', each priced by
-    the machine's carriers. The stage loops are ATOM's:
+    and on a later stage for its metadata, and on the last stage, producing
+    output, at its device end. Its sends, receives and acks are
+    `pp_send.StageSends`', each priced by the machine's carriers. The stage
+    loops are ATOM's:
 
+    - the last stage acks each forward to the head on ``tokens`` as it
+      returns, with its tokens or, a middle chunk, none;
     - the head launches while fewer than `pp` forwards are in flight and the
-      tokens its batch waits for (`recurrence._waited`) are taken. A batch with
-      a request the head has not run starts where the table starts it: when
-      the request reached the head is the traffic's. Launching none, the head
-      flushes its last send, then waits for the first in flight's tokens, or
-      that start;
+      forward its batch waits for (`step_labels.waited`) is retired, each
+      retired at its ack. A batch with a request the head has not run starts
+      where the table starts it: when the request reached the head is the
+      traffic's. Launching none, the head flushes its last send, then waits
+      for the first in flight's ack, or that start;
     - a later stage takes its batch at its ``meta`` release; each arrival
       before it ends the stage's poll, which flushes its last send;
     - a send or flush waits for the last send's ack; a host that blocked on it
@@ -350,8 +366,8 @@ def stage_timelines(table: str, engine: str, stages, layers: int, parts) -> list
             sent[k, n], s.pending = (s.now, s.ends[-1]), n
             data = ch(k, k + 1, "pp_data#dp0")
             stamp(data, n, s.now + channels.lookahead(data))
-        elif out:
-            tokens[n] = stamp(
+        else:  # its ack, with the tokens of a forward that produces output
+            completed[n] = stamp(
                 ch(k, 0, "tokens"), n, s.now + channels.lookahead(ch(k, 0, "tokens"))
             )
 
@@ -376,7 +392,7 @@ def stage_timelines(table: str, engine: str, stages, layers: int, parts) -> list
         acks[k - 1, n] = stamp(ch(k, k - 1, "pp_ack#dp0"), n, done), s.done
         forward(k, n, called, meta, end)
 
-    head, s, tokens = stages[0], st[0], {}
+    head, s, completed = stages[0], st[0], {}
     flight, taken, seen, n = deque(), set(), set(), 0
 
     def arrival(n):  # where the table starts a forward with a request not run before
@@ -393,7 +409,7 @@ def stage_timelines(table: str, engine: str, stages, layers: int, parts) -> list
             while (
                 n < len(head)
                 and len(flight) < pp
-                and _waited(head, n, pp) in {None, *taken}
+                and waited(head, n, pp) in {None, *taken}
                 and (arrival(n) <= s.now or math.isclose(arrival(n), s.now))
             ):
                 for k in range(1, pp):
@@ -407,18 +423,17 @@ def stage_timelines(table: str, engine: str, stages, layers: int, parts) -> list
                 n, launched = n + 1, launched + 1
             if not launched:
                 settle(0)
-            # Take the tokens out, waiting for the first only if none launched.
+            # Retire each at its ack, waiting for the first only if none launched.
             while flight:
                 m = flight[0]
-                if head[m]["produces_output"]:
-                    if tokens[m] > s.now:
-                        if launched:
-                            break
-                        if s.now < (t := arrival(n)) < tokens[m]:
-                            s.now = t
-                            break
-                        s.now = tokens[m]
-                    launched = 1
+                if completed[m] > s.now:
+                    if launched:
+                        break
+                    if s.now < (t := arrival(n)) < completed[m]:
+                        s.now = t
+                        break
+                    s.now = completed[m]
+                launched = 1
                 taken.add(flight.popleft())
             else:
                 if not launched and n < len(head):  # idle until the request

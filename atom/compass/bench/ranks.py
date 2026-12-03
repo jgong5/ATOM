@@ -26,6 +26,12 @@ def layout(config) -> int:
             "measure ops starts TP x DP ranks; pipeline and context parallelism "
             "are not laid out"
         )
+    # Read with a default: bare stand-in configs reach this too.
+    if (sp := getattr(config, "sequence_parallel_size", 1)) > 1:
+        raise ValueError(
+            f"sequence_parallel_size {sp}: measure ops starts TP x DP ranks, and "
+            "Ulysses SP's ranks are not laid out"
+        )
     pc = config.parallel_config
     if config.enable_dp_attention:
         pc.data_parallel_size *= config.tensor_parallel_size
