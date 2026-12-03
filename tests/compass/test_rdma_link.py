@@ -7,6 +7,7 @@ per-prefill-rank queues."""
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 import types
 from pathlib import Path
@@ -153,3 +154,151 @@ def test_fit_publishes_the_bench_latency_and_the_rate_writes_attained(tmp_path, 
     # Latency 4 or 6 us by round; the uncontended writes moved 20 and 10 GB/s.
     assert found["link_latency_s"] == pytest.approx([5e-6, 4e-6, 6e-6], rel=0.05)
     assert found["derate"][0] == pytest.approx(1.5e10 / 5e10, rel=1e-3)
+
+
+def append(path, line):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as f:
+        f.write(json.dumps(line) + "\n")
+
+
+def nic_record(tmp_path, writes):
+    """A record directory of producer write lines (worker, hca, decode rank,
+    receipt s, write-done s, bytes), each one RDMA call from its receipt to its
+    done, and the decode rank's write-done line of each, none for a decode rank
+    of None."""
+    for i, (worker, hca, decode, a, done, n) in enumerate(writes):
+        line = {
+            "request_id": f"r{i}",
+            "write_nonce": i,
+            "hca": hca,
+            "t_receipt_ns": round(a * 1e9),
+            "rdma": [[round(a * 1e9), round(done * 1e9), n]],
+            "t_notify_ns": [round(done * 1e9), round(done * 1e9)],
+            "success": True,
+        }
+        append(tmp_path / "prefill" / f"{worker}.writes.jsonl", line)
+        if decode is not None:
+            done_line = {"request_id": f"r{i}", "pp_rank": 0, "tp_rank": 0}
+            done_line |= {"write_nonce": i, "success": True, "t_write_done_ns": 1}
+            append(tmp_path / f"{decode}.writes.jsonl", done_line)
+    return tmp_path
+
+
+def test_the_nic_fit_recovers_the_rate_writes_into_one_nic_shared(tmp_path):
+    """Writes of two prefill ranks into one NIC, timed by a `SharedNic` of 1.5
+    links' worth: the fit finds that rate, and its replay matches them where
+    the pair links, which never see the other rank's writes, run fast."""
+    from atom.compass.kv.transfer import TransferModel, shared_completions
+
+    lat, bw = 1e-3, 8e9
+    jobs = [(i * 0.004, (40 + 37 * (i % 7)) * 10**6) for i in range(60)]
+    model = TransferModel(lat, bw, 1, nic_bandwidth_bytes_per_s=1.5 * bw)
+    done = shared_completions(model, jobs)
+    writes = [
+        (f"dp{i % 2}.tp0", "rdma0", "decode/dp0.tp0", a, d, n)
+        for i, ((a, n), d) in enumerate(zip(jobs, done))
+    ]
+    found, digest = rdma.nic_writes(nic_record(tmp_path, writes))
+    assert len(found) == 60 and digest.startswith("sha256:")
+    assert rdma.nic_fit_rate(found, lat, bw) == pytest.approx(1.5 * bw)
+    shared = rdma.nic_replay(found, lat, bw, 1.5 * bw)
+    assert shared == pytest.approx([w[4] for w in found], rel=1e-6)
+    pairs = rdma.nic_replay(found, lat, bw, 0)
+    assert sum(pairs) < sum(shared)
+
+
+#: Two decode ranks, one on each of two decode nodes, on one rail index: the
+#: prefill node's HCA rdma0 carries the writes into both.
+DECODES = ("decode0/dp0.tp0", "decode1/dp0.tp0")
+
+
+def fan_in(nic, lat=1e-3, bw=8e9):
+    """Two prefill ranks' writes through HCA rdma0 into each of `DECODES`, each
+    decode rank's timed by a `SharedNic` of its own at `nic`."""
+    from atom.compass.kv.transfer import TransferModel, shared_completions
+
+    model = TransferModel(lat, bw, 1, nic_bandwidth_bytes_per_s=nic)
+    writes = []
+    for k, decode in enumerate(DECODES):
+        jobs = [(k * 0.002 + i * 0.004, (40 + 37 * (i % 7)) * 10**6) for i in range(60)]
+        done = shared_completions(model, jobs)
+        writes += [
+            (f"dp{i % 2}.tp0", "rdma0", decode, a, d, n)
+            for i, ((a, n), d) in enumerate(zip(jobs, done))
+        ]
+    return writes
+
+
+def test_two_decode_ranks_behind_one_hca_are_fitted_apart(tmp_path):
+    """Keyed by HCA, the two decode ranks' writes would share one NIC, which
+    needs about twice the rate each decode rank's NIC moves."""
+    lat, bw = 1e-3, 8e9
+    found, _ = rdma.nic_writes(nic_record(tmp_path, fan_in(1.5 * bw)))
+    assert rdma.nic_fit_rate(found, lat, bw) == pytest.approx(1.5 * bw)
+    assert len(found) == 120 and {w[1] for w in found} == set(DECODES)
+    shared = rdma.nic_replay(found, lat, bw, 1.5 * bw)
+    assert shared == pytest.approx([w[4] for w in found], rel=1e-6)
+
+
+@pytest.mark.parametrize("decodes", [(), DECODES])
+def test_a_write_not_joined_to_one_decode_ranks_write_done_is_refused(
+    tmp_path, decodes
+):
+    """A write no write-done line answers, or one answered in two decode
+    ranks' files, has no decode rank to key it by: refused by name."""
+    writes = [("dp0.tp0", "rdma0", DECODES[0], 0.0, 0.01, 10**6)]
+    run = nic_record(tmp_path, writes + [("dp1.tp0", "rdma0", None, 0.02, 0.03, 10**6)])
+    for decode in decodes:
+        line = {"request_id": "r1", "write_nonce": 1, "t_write_done_ns": 1}
+        append(run / f"{decode}.writes.jsonl", line)
+    want = "prefill/dp1.tp0's write of request_id r1, write_nonce 1 joins the "
+    want += f"write-done lines of {len(decodes)} decode ranks"
+    with pytest.raises(SystemExit, match=re.escape(want)):
+        rdma.nic_writes(run)
+
+
+def network_file(tmp_path, nic):
+    """A network file of a 1 ms + bytes / 8 GB/s inter-node link, stating the
+    NIC rate `nic` unless it is None."""
+    link = {"link_bandwidth_bytes_per_s": 1e10, "link_latency_s": 1e-3}
+    link["derate"] = 0.8
+    if nic is not None:
+        link["nic_bandwidth_bytes_per_s"] = nic
+    prov = {"authored_by": "a test", "date": "2026-12-03", "origin": "assumed"}
+    prov["notes"] = "a test's link"
+    doc = {"schema_version": 1, "name": "test", "provenance": prov}
+    path = tmp_path / "net.json"
+    path.write_text(json.dumps(doc | {"interconnect": {"inter_node": link}}))
+    return path
+
+
+def test_nic_check_replays_at_the_networks_nic_rate_by_decode_rank(tmp_path, capsys):
+    """At the rate the writes were timed at, each decode rank's shared NIC
+    replays them exactly and its pair links fast; at twice it, fast too: the
+    check reads the network file's rate, it fits none."""
+    run = nic_record(tmp_path / "run", fan_in(1.2e10))
+    for nic in (1.2e10, 2.4e10):
+        rdma.main(
+            ["nic", str(run), "--network", str(network_file(tmp_path, nic)), "--check"]
+        )
+        out = capsys.readouterr().out
+        rows = {x.split(",")[0]: x for x in out.splitlines() if " writes: " in x}
+        assert set(rows) == {"overall", *DECODES}
+        for who, row in rows.items():
+            real, shared, pairs = row.split(": ", 1)[1].split("; ")
+            shared, med, mae = shared.removeprefix("shared NIC ").split(", ")
+            if nic == 1.2e10:
+                assert shared == real.removeprefix("real ") and float(mae) < 1e-3, who
+            else:
+                assert float(med) < 0, who
+            assert float(pairs.split(", ")[1]) < 0, who
+
+
+def test_nic_check_refuses_a_network_file_that_states_no_nic_rate(tmp_path):
+    run = nic_record(tmp_path / "run", fan_in(1.2e10))
+    net = network_file(tmp_path, None)
+    with pytest.raises(
+        SystemExit, match="states no interconnect.inter_node.nic_bandwidth"
+    ):
+        rdma.main(["nic", str(run), "--network", str(net), "--check"])

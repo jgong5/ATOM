@@ -215,6 +215,39 @@ def test_v41_runs_a_dummy_s_tail_where_its_group_s_runs():
     assert v41.predict(own, graphs) == {"eager_body": 0.0, "eager_tail": 1.0}
 
 
+def test_a_v41_dummy_at_a_step_its_group_needs_eager_launches_as_predicted(tmp_path):
+    """Every other step rank 1 is a dummy at, some rank's attention backend
+    refuses a graph (every line states `group_needs_eager`), and every third
+    rank 0 finishes a prompt: ATOM runs such a dummy's body eagerly, under the
+    largest bucket, and its tail eagerly where its group runs one, at a
+    `running_bs` the decoder recorded. The labelled dummy is predicted as it
+    launched, as `fit_host` checks each one."""
+    records = _pair(tmp_path, ((3,), (2,)))[0]
+    ranks = _dummy_lines(records)
+    dummies = [s["step"] for s in ranks[1] if s["is_dummy_run"]]
+    eager, tails = set(dummies[::2]), set(dummies[::3])
+    for a, b in zip(*ranks):
+        if a["step"] in tails:
+            a["named"] = [[a["step"], "digest", f"req-{a['step']}"]]
+        if b["is_dummy_run"]:
+            on = b["step"] in eager
+            for line in (a, b):
+                line["group_needs_eager"] = on
+            tail = float(b["step"] in tails and on)
+            b["launch"] = {"eager_body": float(on), "eager_tail": tail}
+    for r, lines in zip(records, ranks):
+        r.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    held = label_run(records)[1][0][0].dummy_host
+
+    # `_pair`'s group peaks all stay under this one bucket.
+    graphs = {"token": {"prefill": [32768]}, "decoder": [[1, True]]}
+    assert [h[0] for h in held] == dummies and eager - tails and eager & tails
+    for step, view, _, launch in held:
+        assert view.group_needs_eager == (step in eager)
+        assert view.group_tail == (step in tails)
+        assert DeepseekV41().predict(view, graphs) == launch
+
+
 def test_a_run_file_s_host_laws_may_state_the_dummy_kind(tmp_path):
     segment = {"W_launch": [REPLAYED_S, 0, 0]}
     compass_run._check_host(tmp_path, {"laws": {DUMMY_KIND: segment}})

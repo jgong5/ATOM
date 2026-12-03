@@ -74,6 +74,11 @@ runs per landing batch, a task runs only the test files it adds or edits, and th
 runs on a batch that touches a trigger and, as the superset, by hand about daily (D43.1, the
 two gates).
 
+**Revised 2026-11-30 by the owner's
+[ruling on #3954](https://github.com/jgong5/ATOM/pull/3954#issuecomment-7276346424):**
+the M3-Agentic stage's cells are closed as not planned and the DSv41-DPEP stage's paused,
+each kept in the case set (D45.1, D50).
+
 **Scope.** What counts as evidence: which results are reported, how each is measured, what
 tolerance applies and where that tolerance comes from, and what invalidates a run.
 Acceptance is paired simulated and real execution of cc-traces proper, so every rule here
@@ -336,6 +341,21 @@ M3-Agentic stage (`16` D95.1), whose exit is a simulated curve that lies on the 
 grades its points by this criterion on both its backends, the step linear law and the step
 grid. Its arms offload nothing, so the CPU hit rate does not apply.
 
+**Revised 2026-11-30 by the owner's
+[ruling on #3954](https://github.com/jgong5/ATOM/pull/3954#issuecomment-7276346424):**
+the M3-Agentic stage is closed as not planned
+([#3256](https://github.com/jgong5/ATOM/issues/3256#issuecomment-7123712715)), and the DSv41-DPEP stage is paused
+([#3423](https://github.com/jgong5/ATOM/issues/3423#issuecomment-7124665920)), its platform set when it
+resumes; gpu-40 below is where both were ruled to run.
+
+**Revised 2026-11-28, 2026-11-30 and 2026-12-02 by the owner's decisions (`16` D95.3):** the
+M3 set and the M3 adoption set (D50) grade their points by this criterion too, their real
+rounds on pit2's MI355X at each cell's bound commit, not on gpu-40. A P/D point's hit rate
+is its prefill side's ([#4168](https://github.com/jgong5/ATOM/issues/4168)). A point that
+offloads does so to a Mooncake Store, whose hit rate is reported, not gated, until a
+counter names it ([#3808](https://github.com/jgong5/ATOM/issues/3808)); the CPU hit rate
+does not apply.
+
 ### Decision
 
 **At every point, each metric's simulated value lies inside the real rounds' min-to-max
@@ -590,10 +610,11 @@ Each of these voided real percentages before.
    fallback share (`09` D60; revised 2026-10-18, #1489).
 7. **A speculative acceptance cell whose simulated run assumes an acceptance its real run
    did not run under is not acceptance evidence.** It is exploration. An acceptance cell's
-   two runs take one acceptance: M2's MTP cells feed the *measured* per-position
-   distribution of the paired real run to the simulated one, and stage 4's cells state the
-   same acceptance length on both (`14` D84, *Milestone placement*); the run summary
-   reports the acceptance input's method.
+   two runs state one acceptance through ATOM's flag: stage 4's cells their length,
+   #4296's MTP reruns their per-position rates (`14` D87, *Milestone placement*); the run
+   summary reports the acceptance input's method. #1499's two MTP cells, measured rates
+   against unforced real runs, stand alone with the per-request acceptance gap as their
+   TPOT residual ([Ruling](https://github.com/jgong5/ATOM/issues/4296#issuecomment-7253033716)).
 
 ---
 
@@ -701,9 +722,11 @@ P0b.3). The sets, each driven by cc-traces:
 | **Stage 2**, M2's first gate | Qwen3.8-27B on MI308X | TP1, aggregated | 1, 4, 16; 64 and 256 dropped on a real-side limit (below) |
 | **M2** | DeepSeek-V4-Pro, 1P+1D on the MI355X pair | the four nightly configurations of [`recipes/mesh/DeepSeek-V4.md`](../../../recipes/mesh/DeepSeek-V4.md) as written, expert parallelism off: TP, DPA, TP MTP3, DPA MTP1 | each configuration's benchmark concurrencies in that recipe |
 | **Stage 4**, the last step of v1 | DeepSeek-V4.1-Flash on MI455, one 4-card node per cell | TP4 DSpark5, aggregated: A with whole-expert EP4, B with the routed experts sharded across TP | 1, 4, 16, 64, 256 on traces 0 to 255; traces 256 to 392 calibrate |
-| **M3-Agentic** (`16` D95.1) | MiniMax-M3 MXFP4 on MI355X, mi355-gpu-40 | the arms of ATOM's AgentX submission, as [#3256](https://github.com/jgong5/ATOM/issues/3256) states them, EAGLE3 in each | each arm's concurrencies there, graded at every point by D45.1 |
-| **DSv41-DPEP** (`16` D95.2) | DeepSeek-V4.1-Flash on MI355X, mi355-gpu-40 | the DP points of ATOM's AgentX submission, as [#3423](https://github.com/jgong5/ATOM/issues/3423) states them: DTP2 and DEP2, DSpark5 in each | 64; 128 and 256; graded at every point by D45.1 |
-| **Adoption showcase** (`19` D117), after v1 | MiniMax-M3 MXFP4 on MI355X, crsuse2-m2m-v3-005 and -013 | the configuration `compass advice` recommends and the runner-up, registered before their real runs | the recommended point's concurrency, each cell graded by D44 and their real order compared with the simulated one; each point's D45.1 verdict reported beside its grade, not gated |
+| **M3-Agentic** (`16` D95.1), closed as not planned ([#3256](https://github.com/jgong5/ATOM/issues/3256)) | MiniMax-M3 MXFP4 on MI355X, mi355-gpu-40 | the arms of ATOM's AgentX submission, as [#3256](https://github.com/jgong5/ATOM/issues/3256) states them, EAGLE3 in each | each arm's concurrencies there, graded at every point by D45.1 |
+| **DSv41-DPEP** (`16` D95.2), paused ([#3423](https://github.com/jgong5/ATOM/issues/3423)) | DeepSeek-V4.1-Flash on MI355X, on a node set when it resumes | the DP points of ATOM's AgentX submission, as [#3423](https://github.com/jgong5/ATOM/issues/3423) states them: DTP2 and DEP2, DSpark5 in each | 64; 128 and 256; graded at every point by D45.1 |
+| **M3** (`16` D95.3) | DeepSeek-V4.1-Flash on pit2's MI355X | the C1228 recipe of ROCm/ATOM `5effb67d4`: 8P16D (four prefill, four decode instances), 1P1D on one node, and aggregated TP4 with EP | 1228; 1, 8, 32, 64, 128, 256; 64; graded at every point by D45.1 |
+| **M3 adoption** (`16` D95.3, `19` D116) | MiniMax-M3.1-Flash on pit2's MI355X | the one-node 1P1D recipe at ROCm/ATOM `0368ec741`, decodes A and B, as `compass advice` searches them | 16, 32, 64, 140, and the recommended point; graded at every point by D45.1, the recommendation checked against the real best |
+| **Adoption showcase** (`19` D117), after M3 | MiniMax-M3 MXFP4 on MI355X, crsuse2-m2m-v3-005 and -013 | the configuration `compass advice` recommends and the runner-up, registered before their real runs | the recommended point's concurrency, each cell graded by D44 and their real order compared with the simulated one; each point's D45.1 verdict reported beside its grade, not gated |
 
 M2's flags and concurrencies are the recipe's; this document does not copy them. Stage 4's
 cells and flags are the owner's ([#2138](https://github.com/jgong5/ATOM/issues/2138)),
@@ -713,6 +736,12 @@ stated in `16` *Stage 4*; each is smoke-tested on MI355X and graded only on MI45
 variant in `.github/benchmark/models.json` is not a cell: D95 grades M2 on MI355X at its
 P/D configurations only. Stage 4's cells are aggregated because DeepSeek-V4.1 serves no
 P/D ([#2347](https://github.com/jgong5/ATOM/issues/2347)).
+
+The M3 set's 8P16D cell is priced by laws fitted on a 1P1D record at 1228 / 4 clients;
+the run fitted on its own rounds is reported beside it. Each graded cell of the two M3
+sets binds its own commit of the integration branch, registered before its first real run
+and not regraded after an upgrade; decodes A and B bind theirs after `pit2/m31pd` lands
+there.
 
 Stage 2 was registered at 1, 4, 16, 64 and 256 and now runs 1, 4 and 16, in calibration
 and grading. The case set shrank on a real-side limit, not on a simulated error: at 64 and
@@ -759,6 +788,11 @@ A configuration simulated at a tree that differs from the named one only in how 
 builds a run file counts as simulated at the named one when every other configuration's run
 file builds at the differing tree to its registered hash, so one simulator prices them all
 ([ruling on #3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6965210050)).
+A configuration simulated at a tree whose pricing code differs from the named one's counts as
+simulated at the named one too when every step of each of its ranked runs replays through the
+named tree's pricing to the same terms, so one simulator prices them all; a run whose replay
+differs in any line is void, and its cell is simulated again at the named tree
+([ruling on #1499](https://github.com/jgong5/ATOM/issues/1499#issuecomment-6970448413)).
 
 Stage 2 runs one configuration, so it has no ranking to grade; it is graded by D44's
 results alone. Stage 4 has no ranking gate either, by the owner's ruling on #2138: each
@@ -919,7 +953,8 @@ Fail closed. Each of these has a prior incident behind it.
 | an **artifact fingerprint mismatch** | doc 07 D43 |
 | a **gate state** in the artifact disagreeing with the stated configuration | *"a dead gate is worse than no gate"* — a `PRICE_KERNELS` gate read `WORLD_SIZE`, which the engine never sets, so it was false in every worker and the proof was in the artifact: breakdowns present for 164 of 237 entries |
 | **saturation** where scheduling fidelity is being claimed | see below |
-| a real record whose `run.json` names **`aiter_jit_builds`**: grading, the fits and `validate.cost` refuse the whole record | a step may have waited on the compile: about 60 s for an aiter module build, 53.6 s and 56.4 s for a fresh container's first two prefills under Inductor ([#1319](https://github.com/jgong5/ATOM/issues/1319)) |
+| a real run whose `run.json` names **`aiter_jit_builds`**: grading refuses it whole | a stall delays every request after it, so the error is no longer the simulator's ([#3817 Ruling](https://github.com/jgong5/ATOM/pull/3817#issuecomment-7025229005)) |
+| a real record whose `run.json` names **`aiter_jit_builds`** and does not time them (`jit_compiles` and `clock_ns`), or whose timed compiles overlap more of a rank's forwards than `step_labels.JIT_BOUND`: the fits and `validate.cost` refuse the whole record. Under the bound they cut each rank's steps that overlap a compile, whole, and take no host label from a forward whose host segments overlap one ([#3739](https://github.com/jgong5/ATOM/issues/3739)) | a step may have waited on the compile: about 60 s for an aiter module build, 53.6 s and 56.4 s for a fresh container's first two prefills under Inductor ([#1319](https://github.com/jgong5/ATOM/issues/1319)) |
 | any **refusal**, of any source | the run is a coverage report (D50.1); name every reason |
 
 ### Saturation deserves its own note
@@ -942,23 +977,92 @@ claims there are not.
 
 ---
 
+## D120. Every supported form is a gated scenario, at the level a real backend reaches
+
+### Problem
+
+Every scenario test in `tests/compass/` prices its steps with the step stub, mostly at
+`step_stub=CONSTANT`. The stub never refuses, so no gate prices a supported form end to end
+with a backend that can refuse it. Several forms the design supports have no scenario at
+all (pure DP, TBO, EP on a model with experts, CUDA graph mode, an HBM prefix hit,
+DeepSeek-V4 and MLA, cache_aware routing), and PP and MTP have scenarios that the step
+roofline refuses: it states no `stage_share`, so it refuses a pipeline stage, though `09`
+D54.1 fits a step linear law per prefill stage; and it lays out no drafter's passes but
+DSpark's. Nothing lists which form a test covers, so a form can be supported in the
+design, refused in the code and tested by neither. The inventory of forms, and each one's
+level today, is tracked on [#2674](https://github.com/jgong5/ATOM/issues/2674).
+
+### Decision
+
+1. **Three outcomes, two levels.** A form is at **level 0** when a scenario of it runs under
+   the step stub and passes `detect/scenario.py::check_run`; at **level 1** when the same
+   run, priced by the step roofline alone (point 3), still passes. `check_run` already fails
+   a run with any refusal or a coverage report (D50.1), so level 1 needs no check of its
+   own. A form Compass cannot run or price is **refused**: by name, at start or at its
+   first step, with a test that asserts the refusal. Level 0 alone shows that the
+   simulation runs, not that the form is supported (point 2). Timeline parity and grading
+   (D44 to D50) are not levels of this decision: they stay with the stage trackers and
+   their graded cells, and no gate runs them.
+2. **The target.** Every supported form reaches level 1. A form the step roofline refuses,
+   whose pricing issue is in M3, stays at level 0, refused by name at level 1, until that
+   issue lands. When its pricing issue is in `backlog`, the form is refused by name,
+   whatever its level 0. Either way the refusal is an issue, not a target met. A form that
+   is neither supported nor refused is decided one or the other; none stays unclear. This
+   point lists no form: [#2674](https://github.com/jgong5/ATOM/issues/2674) tracks which
+   form is where, with its level and its pricing issue.
+3. **The backend is the step roofline, alone.** It reads no measurement, so it prices any
+   scenario on any host. A level-1 case prices on a machine's spec document (`05`) checked
+   in under `tests/compass/machines/`, with memory readings the test publishes, as the
+   vertical slice does, so no card of that machine is needed for level 1. A run file naming
+   `step_roofline` and none of `step_stub`, `step_linear`, `step_grid` and `op_graph`
+   installs it as the run's only backend (`10` D64, `13` D80; built by
+   [#2661](https://github.com/jgong5/ATOM/issues/2661)). Its gaps on a level-1 path are
+   closed as tasks: an MTP drafter's passes, and a pipeline stage's share and all-gather.
+4. **The matrix is printed from the tests.** Each scenario case carries a capability mark,
+   a name and a level. `tests/compass/capabilities.py` holds the vocabulary and names each
+   refused form's refusal test; `scripts/compass/capability_table.py` prints the table from
+   pytest's collection. A CPU-gate test fails on a mark the vocabulary does not hold and on
+   a refused form whose refusal test does not collect. Nothing compares the table with
+   prose, and the target levels live on the tracker, not in code, so parallel tasks share
+   no target file.
+5. **Where it runs: the CPU gate, with no driver.** Every scenario case, at either level,
+   runs in the CPU gate on a host with no driver. Its processes start on the declared
+   arch of the machine it prices (`atom/compass/drive/on_arch.py`), as a simulated
+   server's have since [#3750](https://github.com/jgong5/ATOM/pull/3750), which meets the
+   condition the ruling on
+   [#908](https://github.com/jgong5/ATOM/issues/908#issuecomment-6515134262) set for a
+   start without one. Its inputs are a model's config and its tokenizer, and no weights.
+   No case skips for want of a GPU, and none rests on the GPU gate;
+   [#4321](https://github.com/jgong5/ATOM/issues/4321) brings in the cases that skip in
+   the CPU gate today. The matrix test runs there too. D43.1's trigger list is unchanged,
+   and a change that breaks a form's level 1 fails the CPU gate before it lands.
+
+### Not decided here
+
+Multi-node DP across real hosts (`inter_node` is unpriced, and one host cannot run it);
+level 1 under the step grid or the op level, which their own stages grade; a form
+RapidServe adds, until [#2598](https://github.com/jgong5/ATOM/issues/2598) is ruled.
+
+---
+
 ## Decision log
 
 | # | Decision | Date |
 |---|---|---|
 | D44 | Three separable results — cost accuracy, schedule agreement, end-to-end — reported side by side. Aggregate latency is never the judgement. | 2026-09-18 |
 | D45 | Noise-floor first: the real-vs-real spread is the tolerance. A metric is admissible if stable; sensitivity, tested against the ×0.97 counterfactual, is deferred until a need appears. | 2026-09-18; revised 2026-10-16 (#1025) |
-| D45.1 | Overlap, ruled by the owner for the M3-Agentic stage: at every point each simulated value lies inside the real rounds' min-to-max band, or within 5% of their mean for throughput per GPU, p90 interactivity and median TPOT, 10% for p90 TTFT, and 2 points for the GPU and CPU hit rates; InferenceX's metric definitions, against this branch's ATOM on gpu-40. A simulated run's hit rates are its engines' own counters across the client run, warmup included, as aiperf's real export reads them. | 2026-11-12 (#3257); simulated hit rates 2026-11-13 (#3326); the DSv41-DPEP stage 2026-11-14 (#3423) |
+| D45.1 | Overlap, ruled by the owner for the M3-Agentic stage: at every point each simulated value lies inside the real rounds' min-to-max band, or within 5% of their mean for throughput per GPU, p90 interactivity and median TPOT, 10% for p90 TTFT, and 2 points for the GPU and CPU hit rates; InferenceX's metric definitions, against this branch's ATOM on gpu-40. A simulated run's hit rates are its engines' own counters across the client run, warmup included, as aiperf's real export reads them. | 2026-11-12 (#3257); simulated hit rates 2026-11-13 (#3326); the DSv41-DPEP stage 2026-11-14 (#3423); M3-Agentic closed and DSv41-DPEP paused 2026-11-30 ([#3954](https://github.com/jgong5/ATOM/pull/3954#issuecomment-7276346424)) |
 | D46 | Three metric families ordered by robustness, as an extensible registry: counting invariants (preemptions and prefill tokens graded against the real spread, prefill tokens over the requests both runs issued; every other count reported, not gated), distributional (weighted most), event timing (most diagnostic). Policy agreement is a regression guard, not a discriminator. | 2026-09-18; revised 2026-10-11 (#743) and 2026-10-13 (#897) |
 | D47 | Cost accuracy on the real run's own step sequence; report totals, held-out-worst, and median per step together. Graded: every answered step with no declared term, at every backend, under #627's 5% gate; validated and unvalidated steps reported beside, not gated; declared steps apart. | 2026-09-18; revised 2026-10-23 (#2011) |
 | D48 | Memory per term, never as a sum. The gate is whether the top-1 configuration choice survives, not the byte error. | 2026-09-18 |
-| D49 | Seven hygiene refusals, each with a prior incident behind it. An op-level leaf is not extrapolated: with no same-kernel bracket it falls to its analytical law. An out-of-hull step is graded and also reported apart. | 2026-09-18; op-level leaf 2026-10-18 (#1489); out-of-hull graded 2026-10-23 (#2011) |
+| D49 | Seven hygiene refusals, each with a prior incident behind it. An op-level leaf is not extrapolated: with no same-kernel bracket it falls to its analytical law. An out-of-hull step is graded and also reported apart. A speculative cell's two runs state one acceptance. | 2026-09-18; op-level leaf 2026-10-18 (#1489); out-of-hull graded 2026-10-23 (#2011); acceptance on both runs 2026-11-29 (#4296) |
 | D50.1 | A step is refused only when some term is still unanswered after method fallback, its reasons listed per term; a fall-through and an answer of any method are not refusals, and the priced seconds are reported by method (analytical, declared, measured, estimated, unvalidated) with their steps and share of predicted seconds. Each unanswered term costs 0 s, and a step the cost backend refuses charges no device time, its answered terms included; the run continues, `--on-refusal abort` stops at the first, and the summary is written either way. Any refusal, of any source, makes the run a coverage report: no refused-seconds fraction, no threshold, and no answered step invalidates a run, whatever its method or share. No validated share refuses or makes a coverage report. | 2026-09-19; revised 2026-10-11 (#765, and again to drop the analytical cap); 2026-10-14 (#952); 2026-10-23 (#2011); 2026-10-26 (#2294) |
-| D50 | Everything registered and hashed before evaluation; the case set never shrinks, though the owner dropped stage 2's 64 and 256, whose aiperf warmup cannot finish within a capture's window (#1590). One simulated run plus a reproducibility assertion; N≥3 spaced real runs. The cells are stage 2's Qwen3.8-27B TP1 on MI308X and M2's four nightly P/D configurations of DeepSeek-V4-Pro on MI355X at their concurrencies, then the DPA two at EP8; stage 4's two DeepSeek-V4.1-Flash TP4 DSpark5 cells on MI455, with and without EP4, graded with no ranking gate; the M3-Agentic stage's MiniMax-M3 arms on gpu-40, graded point by point by D45.1, and the DSv41-DPEP stage's DeepSeek-V4.1-Flash DP points there, graded the same way; after v1, the adoption showcase's recommended MiniMax-M3 configuration and its runner-up on crsuse2-m2m-v3-005 and -013, graded by D44 with their order compared, each point's D45.1 verdict reported beside its grade. M2's ranking gate: the same best configuration as hardware at each concurrency, and rank correlation across all cells, per end-to-end metric, each inside its real-vs-real spread, with Spearman's ρ also at least 0.9, every configuration it orders simulated at one tree, named in its registration, or at a tree differing from it only in how `deploy.sh` builds a run file, where every other configuration's run file builds to its registered hash. DP mechanism tests run on a CPU fake-model DP2. | 2026-09-18; revised 2026-10-01, 2026-10-09, 2026-10-10, 2026-10-20, 2026-10-25 and 2026-10-27 (#2138), 2026-11-12 (#3257), 2026-11-13 ([#3355](https://github.com/jgong5/ATOM/issues/3355)), 2026-11-14 (#3423), 2026-11-15 ([#3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6887067640)), 2026-11-18 ([#3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6965210050)) |
+| D50 | Everything registered and hashed before evaluation; the case set never shrinks, though the owner dropped stage 2's 64 and 256, whose aiperf warmup cannot finish within a capture's window (#1590). One simulated run plus a reproducibility assertion; N≥3 spaced real runs. The cells are stage 2's Qwen3.8-27B TP1 on MI308X and M2's four nightly P/D configurations of DeepSeek-V4-Pro on MI355X at their concurrencies, then the DPA two at EP8; stage 4's two DeepSeek-V4.1-Flash TP4 DSpark5 cells on MI455, with and without EP4, graded with no ranking gate; the M3-Agentic stage's MiniMax-M3 arms on gpu-40, graded point by point by D45.1, closed as not planned (#3256), and the DSv41-DPEP stage's DeepSeek-V4.1-Flash DP points, graded the same way, paused (#3423) with its node set when it resumes; the M3 set, DeepSeek-V4.1-Flash's C1228 recipe on pit2's MI355X, and the M3 adoption set, MiniMax-M3.1-Flash's decodes A and B, graded point by point by D45.1 (`16` D95.3); after M3, the adoption showcase's recommended MiniMax-M3 configuration and its runner-up on crsuse2-m2m-v3-005 and -013, graded by D44 with their order compared, each point's D45.1 verdict reported beside its grade. M2's ranking gate: the same best configuration as hardware at each concurrency, and rank correlation across all cells, per end-to-end metric, each inside its real-vs-real spread, with Spearman's ρ also at least 0.9, every configuration it orders simulated at one tree, named in its registration, or at a tree differing from it only in how `deploy.sh` builds a run file, where every other configuration's run file builds to its registered hash, or at a tree whose pricing replays every step of the configuration's ranked runs to the named tree's terms. DP mechanism tests run on a CPU fake-model DP2. | 2026-09-18; revised 2026-10-01, 2026-10-09, 2026-10-10, 2026-10-20, 2026-10-25 and 2026-10-27 (#2138), 2026-11-12 (#3257), 2026-11-13 ([#3355](https://github.com/jgong5/ATOM/issues/3355)), 2026-11-14 (#3423), 2026-11-15 ([#3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6887067640)), 2026-11-18 ([#3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6965210050)), 2026-11-28 ([#1499](https://github.com/jgong5/ATOM/issues/1499#issuecomment-6970448413)), 2026-11-30 ([#3954](https://github.com/jgong5/ATOM/pull/3954#issuecomment-7276346424)), 2026-11-28, 2026-11-30 and 2026-12-02 (`16` D95.3) |
 | D50.2 | The MI455 projection is sound, not graded: on every measured step, at both granularities, the analytical price at attainable peaks probed on the device, composed by the IR's own joins, is at most the measured time, with measured over analytical per op kind and phase reported beside it; every MI455 input is sourced or marked assumed: the A0 samples' peaks probed on their node since stage 4, the frozen projection's the datasheet times MI355X's probed ratios, and the B0 machines' too until a B0 node is probed; the method's error, the same A0 records bounded at the frozen spec and at A0's probed spec, and before them MI308X to MI355X on Qwen3.8-27B, and the configuration ranking are reported, not gated. Replaces the bound first stated at the spec's peaks with derates at 1, and the method that carried implementation efficiencies onto the target. | 2026-10-09; revised 2026-10-17 (#1392), 2026-10-25 and 2026-10-27 (#2138), 2026-10-28 (#2141) |
 | D50.3 | The op-level empirical backend is graded by this protocol as the step-level backends are, on the same real runs: Qwen3.8-27B TP1 on MI308X on #974's runs, then M2's cells with the ranking gate. Faster than real is gated; 5× is reported. Reported, not gated: the analytical fallback's share of priced seconds, the per-step composed-over-measured gap per phase and op kind, the step-level backend's table beside it, and warm-over-cold. | 2026-10-18 (#1489) |
 | D51 | Measure a saturated cell early. Account cold costs once; report the simulator's own per-step CPU cost alongside the ratio. | 2026-09-18 |
-| D52 | Fail-closed invalidation conditions; any refusal is one, an answered step is not, whatever its method or share (D50.1). Scheduling claims require slack; throughput claims at saturation are fine. | 2026-09-18; revised 2026-10-11 twice |
+| D52 | Fail-closed invalidation conditions; any refusal is one, an answered step is not, whatever its method or share (D50.1). Scheduling claims require slack; throughput claims at saturation are fine. A real run that compiled while serving is refused by grading; the fits and `validate.cost` cut its compiles' steps, up to a bound. | 2026-09-18; revised 2026-10-11 twice, 2026-11-19 |
+| D120 | Every supported form is a gated scenario. Level 0: its scenario passes `check_run` under the step stub; level 1: the same run passes priced by the step roofline alone, on a machine's spec document checked in under `tests/compass/machines/`; otherwise refused by name, at start or at its first step, with a refusal test. Every supported form targets level 1. A form the step roofline refuses stays at level 0, refused by name at level 1, until its pricing issue lands when that issue is in M3, and is refused by name whatever its level 0 when it is in `backlog`; #2674 tracks which form is where, and none stays unclear. The capability matrix is printed from marks on the tests, checked against a vocabulary by a CPU test, never against prose. Every scenario case, at both levels, runs in the CPU gate with no driver, its processes started on the machine's declared arch, its inputs a config and a tokenizer and no weights; none skips for want of a GPU or rests on the GPU gate, and D43.1's trigger list is unchanged. Timeline parity and grading are not levels and run in no gate. | 2026-11-03 ([#2712](https://github.com/jgong5/ATOM/issues/2712)); amended 2026-11-12 (`14` D87.1) and 2026-11-30 ([ruling on #2713](https://github.com/jgong5/ATOM/pull/2713#issuecomment-7272207988)) |
 
 ---
 

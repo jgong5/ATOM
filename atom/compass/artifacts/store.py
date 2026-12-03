@@ -78,10 +78,25 @@ from .rules import ArtifactRefusal, Rule
 
 SCHEMA_VERSION = 2
 ENTRY_FILE = "entry.json"
+#: The list each open `recording` notes entries in.
+_recordings: list[list] = []
 
 
 def _digest(payload: bytes) -> str:
     return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+@contextlib.contextmanager
+def recording():
+    """The entries a resolution reads: each `ArtifactStore.read` returns in this
+    process while the block runs, `load`'s among them, in the list it yields,
+    in read order."""
+    read: list = []
+    _recordings.append(read)
+    try:
+        yield read
+    finally:
+        _recordings.remove(read)
 
 
 @contextlib.contextmanager
@@ -369,7 +384,7 @@ class ArtifactStore:
                 "hand is found out rather than believed",
             )
         self._check_directory(directory, topology, members)
-        return Entry(
+        entry = Entry(
             key,
             topology,
             members,
@@ -380,6 +395,9 @@ class ArtifactStore:
             prints,
             gate_state,
         )
+        for read in _recordings:
+            read.append(entry)
+        return entry
 
     def read_recorded(self, kind: Kind, key: Mapping, digest: str) -> Recorded:
         """The `kind` entry a run recorded: the one whose document digests
