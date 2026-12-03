@@ -1,0 +1,315 @@
+# SPDX-License-Identifier: MIT
+"""aiperf's start order: when each request one instant's credits stand for leaves its worker.
+
+Opt-in by ``ENV`` (``COMPASS_HARNESS_AIPERF_START=<params.json>``, #752); unset, nothing here runs.
+
+aiperf 0.12 issues one instant's credits serially from its timing manager, in
+the order its timers fire: a per-trace idle cap's watchdogs fire in the order
+they were armed, each releasing its trace's pending timers in their order
+(``ReplayBarrierCoordinator._enforce_root_idle_cap``,
+``LoopScheduler.cap_pending_delay_for_group``), so a capped burst leaves in one
+fixed order, the same in every run of the same inputs. Its sticky router hands
+each credit to a worker: a session's own (or, for a DAG child, its parent's)
+while that entry lives, else the least loaded by credits in flight, then
+sessions, credits sent and last send (``StickyCreditRouter.send_credit``). Each
+worker runs one event loop and serves its credits one after the other before
+their HTTP sends start: a session lookup, and on a miss the retrieval of the
+whole conversation from the dataset's memory map and the session it builds,
+then the payload and its JSON (``Worker._process_credit_with_session``,
+``InferenceClient._send_request_to_transport``). ``request_start_ns``, where
+TTFT starts, is stamped just before the send (``AioHttpClient._request``),
+and the body's write keeps the loop busy a while after it.
+
+`StartModel` prices that: the credits of an instant leave ``gap_s`` apart in
+aiperf's order (`origin`), each goes to the worker a deterministic copy of the
+sticky router names (`StickyMirror`, run on the traffic LP's own view of the
+credits in flight, so the wall-clock order in which returns reach aiperf's
+router moves nothing), and each worker serves its credits in order:
+
+    begin = max(issue, worker free);  start = begin + cost;  worker free = start + post_s_per_mb * body MB
+    cost  = a + b * body MB  (+ c * conversation MB on a session miss), never below 0
+
+per kind (``root``: agent depth 0; ``fa``: a flat agent chain, ``<trace>::fa:NNN``;
+``other``: any other child) and hit or miss. MB = 1e6 bytes: the body its worker
+reports, the conversation's serialized size in aiperf's memory-map index. The
+parameters come from a JSON fitted on CAL records' aiperf exports (credit
+issue, request start, worker, bytes sent) only.
+
+What real aiperf leaves to the wall clock stays to the seed: the sends no timer
+of the harness scheduler fired (those a return triggered, a phase start's) keep
+the traffic LP's seeded order among themselves, after the timer-fired ones.
+"""
+
+import contextvars
+import json
+import math
+import os
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+#: The variable naming the parameters: a JSON's path, or the name of one shipped
+#: here (`PARAMS_DIR`, ``<name>.json``); unset or empty, the model is off.
+ENV = "COMPASS_HARNESS_AIPERF_START"
+PARAMS_DIR = Path(__file__).parent / "aiperf_start_params"
+KINDS = ("root", "fa", "other")
+
+#: The order key of the timer whose fired task is running, set by
+#: `ClockPacedLoopScheduler` around each fire under ``ENV``: ``(0, n)`` for the
+#: n-th timer a cap released to now, ``(1, at, armed)`` for one due at its own
+#: time; None outside a timer-fired task.
+ORIGIN: contextvars.ContextVar = contextvars.ContextVar(
+    "compass_aiperf_origin", default=None
+)
+
+
+def enabled() -> bool:
+    return bool(os.environ.get(ENV))
+
+
+def params_path(value: str) -> Path:
+    """`ENV`'s value as a path: a bare name (no ``/``, no ``.json``) is a
+    parameter set shipped in `PARAMS_DIR`."""
+    if "/" not in value and not value.endswith(".json"):
+        return PARAMS_DIR / f"{value}.json"
+    return Path(value)
+
+
+def kind_of(conversation_id: str, depth) -> str:
+    """A credit's kind: ``root`` at agent depth 0, ``fa`` for a top-level flat
+    agent chain (aiperf's weka loader names it ``<trace>::fa:NNN``), else ``other``."""
+    if not depth:
+        return "root"
+    suffix = conversation_id.split("::", 1)[1] if "::" in conversation_id else ""
+    return "fa" if suffix.startswith("fa:") else "other"
+
+
+@dataclass(frozen=True)
+class Params:
+    gap_s: float
+    post_s_per_mb: float
+    #: (kind, miss) -> (a_s, b_s_per_mb, c_s_per_conversation_mb)
+    cost: dict
+
+    @classmethod
+    def load(cls, path) -> "Params":
+        d = json.loads(Path(path).read_text())
+        cost = {}
+        for kind in KINDS:
+            for miss in (False, True):
+                name = f"{kind}/{'miss' if miss else 'hit'}"
+                c = d["cost"].get(name)
+                if c is None:
+                    raise ValueError(f"{path}: no cost for {name}")
+                a, b = float(c["a_s"]), float(c["b_s_per_mb"])
+                conv = float(c.get("convmb_s", 0.0)) if miss else 0.0
+                if not miss and "convmb_s" in c:
+                    raise ValueError(f"{path}: {name} prices a conversation it has")
+                cost[kind, miss] = (a, b, conv)
+        p = cls(float(d["gap_s"]), float(d["post_s_per_mb"]), cost)
+        for v in (p.gap_s, p.post_s_per_mb, *(x for c in cost.values() for x in c)):
+            if not math.isfinite(v):
+                raise ValueError(f"{path}: {v!r} is no finite number")
+        if p.gap_s < 0 or p.post_s_per_mb < 0:
+            raise ValueError(f"{path}: gap_s and post_s_per_mb are times >= 0")
+        return p
+
+    def service(self, kind: str, miss: bool, body_mb: float, conv_mb: float) -> float:
+        a, b, c = self.cost[kind, miss]
+        return max(0.0, a + b * body_mb + (c * conv_mb if miss else 0.0))
+
+
+@dataclass(frozen=True)
+class Sent:
+    """What the model reads of a credit as aiperf sends it."""
+
+    correlation: str
+    parent: str | None
+    conversation: str
+    depth: int
+    final: bool
+    forks: bool
+    #: workers registered in aiperf's router at the send
+    workers: int
+
+
+def sent_of(credit, workers: int) -> Sent:
+    return Sent(
+        credit.x_correlation_id,
+        credit.parent_correlation_id,
+        credit.conversation_id,
+        credit.agent_depth,
+        bool(credit.is_final_turn),
+        bool(credit.has_forks),
+        workers,
+    )
+
+
+class StickyMirror:
+    """``StickyCreditRouter``'s choice of worker, on the traffic LP's view.
+
+    Workers are numbered as they join, the first ones in the order they
+    registered, which aiperf's ``last_sent_at_ns`` of registration tells
+    apart; a later one starts at the average credits sent and the latest send,
+    as aiperf's ``_register_worker`` has it.
+    """
+
+    def __init__(self) -> None:
+        self.in_flight: list[int] = []
+        self.sessions: list[int] = []
+        self.sent: list[int] = []
+        self.last: list[int] = []
+        self._tick = 0
+        #: routing key -> [worker, refcount, parent final seen]
+        self.sticky: dict[str, list] = {}
+
+    def _grow(self, workers: int) -> None:
+        while len(self.in_flight) < workers:
+            avg = sum(self.sent) // len(self.sent) if self.sent else 0
+            self.in_flight.append(0)
+            self.sessions.append(0)
+            self.sent.append(avg)
+            self.last.append(self._next())
+
+    def _next(self) -> int:
+        self._tick += 1
+        return self._tick
+
+    def route(self, s: Sent) -> int:
+        self._grow(max(1, s.workers))
+        key = s.parent or s.correlation
+        entry = self.sticky.get(key)
+        if entry is not None:
+            w = entry[0]
+        else:
+            w = min(
+                range(len(self.in_flight)),
+                key=lambda i: (
+                    self.in_flight[i],
+                    self.sessions[i],
+                    self.sent[i],
+                    self.last[i],
+                ),
+            )
+            if (not s.final or s.forks) and s.parent is None:
+                entry = self.sticky[key] = [w, 1, False]
+                self.sessions[w] += 1
+        if s.final and s.parent is None:
+            entry = entry or self.sticky.get(key)
+            if entry is not None:
+                entry[2] = True
+                entry[1] -= 1
+                if entry[1] <= 0 and not s.forks:
+                    self.sticky.pop(key, None)
+                    self.sessions[w] -= 1
+        self.in_flight[w] += 1
+        self.sent[w] += 1
+        self.last[w] = self._next()
+        return w
+
+    def returned(self, w: int) -> None:
+        if self.in_flight[w] > 0:
+            self.in_flight[w] -= 1
+
+    def register_child(self, parent: str) -> None:
+        if (entry := self.sticky.get(parent)) is not None:
+            entry[1] += 1
+
+    def release_child(self, parent: str) -> None:
+        entry = self.sticky.get(parent)
+        if entry is None:
+            return
+        entry[1] -= 1
+        if entry[1] <= 0 and entry[2]:
+            self.sticky.pop(parent, None)
+            self.sessions[entry[0]] -= 1
+
+    def evict_unclaimed(self, parent: str) -> None:
+        entry = self.sticky.get(parent)
+        if entry is None or not entry[2] or entry[1] > 0:
+            return
+        self.sticky.pop(parent, None)
+        self.sessions[entry[0]] -= 1
+
+
+class ConversationSizes:
+    """Each conversation's serialized bytes, from aiperf's memory-map index,
+    read once, when first asked: the dataset is configured before any credit."""
+
+    def __init__(self, index_path) -> None:
+        self.path = Path(index_path)
+        self._sizes: dict[str, int] | None = None
+
+    @classmethod
+    def for_benchmark(cls, benchmark_id) -> "ConversationSizes":
+        """The index aiperf's dataset manager writes (``DatasetManager``: its
+        ``MMAP_BASE_PATH``, or the temp dir, then ``aiperf_mmap_<benchmark id>``)."""
+        from aiperf.common.environment import Environment
+
+        base = Environment.DATASET.MMAP_BASE_PATH or Path(tempfile.gettempdir())
+        return cls(Path(base) / f"aiperf_mmap_{benchmark_id}" / "index.dat")
+
+    def _load(self) -> dict:
+        if not self.path.exists():
+            raise RuntimeError(
+                f"{ENV}: no aiperf memory-map index at {self.path} (a compressed "
+                "index, or a dataset not on the memory map, is not priced)"
+            )
+        index = json.loads(self.path.read_text())
+        if index.get("format") != "conversation":
+            raise RuntimeError(
+                f"{ENV}: {self.path} is a {index.get('format')!r} index; the model "
+                "prices the conversation format's session retrieval"
+            )
+        return {cid: o["size"] for cid, o in index["offsets"].items()}
+
+    def size(self, conversation_id: str) -> int:
+        if self._sizes is None:
+            self._sizes = self._load()
+        return self._sizes.get(conversation_id, 0)
+
+
+class StartModel:
+    """Per instant: each credit's start, from its issue, worker and cost."""
+
+    def __init__(self, params: Params, sizes=None) -> None:
+        self.params, self.sizes = params, sizes
+        self.router = StickyMirror()
+        self.free: dict[int, float] = {}  # worker -> when its loop comes free
+        self.sessions: dict[int, set] = {}  # worker -> the correlation ids it holds
+        self.worker_of: dict[tuple, int] = {}  # key -> worker, until returned
+        self.issue_free = -math.inf  # when the next credit can leave
+
+    @classmethod
+    def from_env(cls) -> "StartModel | None":
+        value = os.environ.get(ENV)
+        return cls(Params.load(params_path(value))) if value else None
+
+    def place(self, now: float, sends) -> list[tuple]:
+        """`sends`: one instant's ``(key, Sent, body bytes or None)``, in aiperf's
+        issue order. Returns each ``(key, start)``, in that order."""
+        p, out = self.params, []
+        issue = max(now, self.issue_free)
+        for key, s, body in sends:
+            w = self.router.route(s)
+            self.worker_of[key] = w
+            held = self.sessions.setdefault(w, set())
+            miss = s.correlation not in held
+            held.add(s.correlation)
+            if s.final:  # the worker evicts it once the final turn ends
+                held.discard(s.correlation)
+            body_mb = (body or 0) / 1e6
+            conv_mb = self.sizes.size(s.conversation) / 1e6 if miss else 0.0
+            begin = max(issue, self.free.get(w, -math.inf))
+            start = begin + p.service(kind_of(s.conversation, s.depth), miss, body_mb, conv_mb)
+            self.free[w] = start + p.post_s_per_mb * body_mb
+            out.append((key, start))
+            issue += p.gap_s
+        self.issue_free = issue
+        return out
+
+    def returned(self, key) -> None:
+        """`key`'s credit is back with aiperf (its final event, error or cancel)."""
+        w = self.worker_of.pop(key, None)
+        if w is not None:
+            self.router.returned(w)

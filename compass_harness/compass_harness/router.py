@@ -7,6 +7,11 @@ the requests sent at its instant (`send_rank`); every return reaches the
 strategy only through the return callback, so the hold wraps it. aiperf's
 cancel of the requests in flight goes through the traffic LP first. The
 controller hears when the traffic LP is done, or the error that failed it.
+
+Under ``COMPASS_HARNESS_AIPERF_START`` the traffic LP's start model reads each
+credit as it is sent (`aiperf_start.sent_of`), the conversation sizes from
+aiperf's own memory-map index for this benchmark, and mirrors the sticky
+entries aiperf's branch orchestrator moves (`aiperf_start.StickyMirror`).
 """
 
 import asyncio
@@ -16,6 +21,7 @@ from aiperf.common.messages import BaseServiceErrorMessage, ProfileCancelCommand
 from aiperf.common.models.error_models import ErrorDetails
 from aiperf.credit.sticky_router import StickyCreditRouter
 
+from compass_harness import aiperf_start
 from compass_harness.controller import TrafficDone
 from compass_harness.scheduler import ClockPacedLoopScheduler
 from compass_harness.traffic_lp import TrafficLP
@@ -50,14 +56,39 @@ class CompassCreditRouter(StickyCreditRouter):
         # Tells the controller when the traffic LP is done or fails.
         self._bus = self.comms.create_pub_client(CommAddress.EVENT_BUS_PROXY_FRONTEND)
         self.traffic = TrafficLP.from_env()
+        if (model := self.traffic.start_model) is not None:
+            model.sizes = aiperf_start.ConversationSizes.for_benchmark(
+                self.run.benchmark_id
+            )
         ClockPacedLoopScheduler.clock = self.traffic
         self.traffic.done.add_done_callback(self._on_finish)
 
     async def send_credit(self, credit) -> None:
-        self.traffic.send(
-            credit_key(credit.phase, credit.phase_index, credit.id), send_rank(credit)
-        )
+        key = credit_key(credit.phase, credit.phase_index, credit.id)
+        if self.traffic.start_model is None:
+            self.traffic.send(key, send_rank(credit))
+        else:
+            self.traffic.send(
+                key,
+                send_rank(credit),
+                aiperf_start.sent_of(credit, len(self._workers)),
+            )
         await super().send_credit(credit)
+
+    def register_child_routing(self, parent_correlation_id: str) -> None:
+        super().register_child_routing(parent_correlation_id)
+        if (model := self.traffic.start_model) is not None:
+            model.router.register_child(parent_correlation_id)
+
+    def release_child_routing(self, parent_correlation_id: str) -> None:
+        super().release_child_routing(parent_correlation_id)
+        if (model := self.traffic.start_model) is not None:
+            model.router.release_child(parent_correlation_id)
+
+    def evict_unclaimed_sticky(self, parent_correlation_id: str) -> None:
+        super().evict_unclaimed_sticky(parent_correlation_id)
+        if (model := self.traffic.start_model) is not None:
+            model.router.evict_unclaimed(parent_correlation_id)
 
     def set_return_callback(self, callback) -> None:
         super().set_return_callback(self.traffic.hold(callback))

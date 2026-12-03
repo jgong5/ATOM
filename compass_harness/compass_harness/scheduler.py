@@ -5,6 +5,12 @@ replay barrier whose per-trace idle cap times out on it.
 Imported only after ``aiperf.timing.phase.runner`` has executed (by the
 package's import hook, or by the strategy plugin aiperf loads lazily), never
 from the package ``__init__``.
+
+Under ``COMPASS_HARNESS_AIPERF_START`` (`compass_harness.aiperf_start`) each
+fired timer's task carries its order in aiperf's issue (`aiperf_start.ORIGIN`):
+a timer a cap released to now, ``(0, n)`` by the order the caps released them,
+as aiperf's ``call_soon`` runs them; one due at its own time ``(1, at, armed)``.
+Unset, no task carries one.
 """
 
 import asyncio
@@ -15,19 +21,22 @@ import math
 from aiperf.common.loop_scheduler import LoopScheduler
 from aiperf.timing.replay_dependencies import ReplayBarrierCoordinator
 
+from compass_harness import aiperf_start
 from compass_harness.timesource import ClockTimer
 
 
 class _Timer:
     """A pending entry in ``LoopScheduler._handles`` that fires at clock time ``at``.
 
-    ``LoopScheduler`` calls ``cancel`` as it drops the timer.
+    ``LoopScheduler`` calls ``cancel`` as it drops the timer. ``armed`` is its
+    arming order; ``release`` the order a cap released it to now in, or None.
     """
 
-    __slots__ = ("at", "cancel")
+    __slots__ = ("at", "cancel", "armed", "release")
 
     def __init__(self, at: float, cancel) -> None:
         self.at, self.cancel = at, cancel
+        self.armed = self.release = None
 
     def when(self) -> float:
         return self.at
@@ -65,13 +74,16 @@ class ClockPacedLoopScheduler(LoopScheduler):
         # (at, arming order, timer) of every timer armed, a heap.
         self._queue: list[tuple[float, int, _Timer]] = []
         self._armed = itertools.count()
+        # Under COMPASS_HARNESS_AIPERF_START: the caps' release order, else None.
+        self._released = itertools.count() if aiperf_start.enabled() else None
 
     def schedule_later(self, delay_sec, coro, *, group_id=None):
         if delay_sec <= 0:
             return self.execute_async(coro)
         timer = _Timer(self._clock.now() + delay_sec, self._wake)
         handle_id = self._track_handle_and_return_id(timer, coro, group_id=group_id)
-        heapq.heappush(self._queue, (timer.at, next(self._armed), timer))
+        timer.armed = next(self._armed)
+        heapq.heappush(self._queue, (timer.at, timer.armed, timer))
         if self._driver is None or self._driver.done():
             self._driver = self._loop.create_task(self._drive())
         self._wake(timer.at)
@@ -113,8 +125,16 @@ class ClockPacedLoopScheduler(LoopScheduler):
         shift = min(t.at for t in timers) - self._clock.now() - max_delay_sec
         if shift <= 0:
             return 0.0
+        now = self._clock.now()
         for t in timers:
             t.at -= shift
+            # Under COMPASS_HARNESS_AIPERF_START, a timer advanced to now (to a
+            # rounding of it) is due now, as aiperf's call_soon has it, in the
+            # order the caps release them.
+            if self._released is not None and max_delay_sec == 0 and t.at <= now + 1e-9:
+                t.at = now
+                if t.release is None:
+                    t.release = next(self._released)
         self._queue = [(t.at, armed, t) for _, armed, t in self._queue]
         heapq.heapify(self._queue)
         self._wake(self._clock.now() + max_delay_sec)
@@ -138,8 +158,18 @@ class ClockPacedLoopScheduler(LoopScheduler):
                 self._wait = (timer.at, self._clock.wait(timer.at))
                 await self._wait[1]
                 self._wait = None
-            else:
+            elif self._released is None:
                 self._safe_callback([timer], coro)
+            else:  # its task, made here, carries its order in aiperf's issue
+                token = aiperf_start.ORIGIN.set(
+                    (0, timer.release)
+                    if timer.release is not None
+                    else (1, timer.at, timer.armed)
+                )
+                try:
+                    self._safe_callback([timer], coro)
+                finally:
+                    aiperf_start.ORIGIN.reset(token)
             await asyncio.sleep(0)
         self._queue.clear()
 

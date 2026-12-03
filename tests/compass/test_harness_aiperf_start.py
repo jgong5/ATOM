@@ -1,0 +1,504 @@
+# SPDX-License-Identifier: MIT
+"""The traffic LP's aiperf start-order model (``COMPASS_HARNESS_AIPERF_START``,
+#752): aiperf's issue order from the scheduler's timers, its sticky router's
+choice of worker, each worker's serial service before its sends start, the
+stamps that follow, and nothing of it with the variable unset. Skips by name as
+``test_harness_traffic_lp.py`` does."""
+
+import asyncio
+import json
+import math
+import uuid
+from importlib import metadata
+from types import SimpleNamespace
+
+import pytest
+
+
+def _missing() -> str | None:
+    try:
+        metadata.version("compass-harness")
+        import compass_harness  # noqa: F401  checks aiperf against its pinned source
+    except metadata.PackageNotFoundError as e:
+        return f"{e.name} is not installed"
+    except RuntimeError as e:
+        return str(e)
+    return None
+
+
+if _why := _missing():
+    pytest.skip(
+        f"needs agentx-harness 56a0cf70 and compass-harness: {_why}",
+        allow_module_level=True,
+    )
+
+from aiperf.plugin import plugins  # noqa: F401  plugin discovery, as in aiperf
+
+# isort: split
+import zmq
+import zmq.asyncio
+from aiperf.common.enums import CreditPhase
+from compass_harness.aiperf_start import (
+    ENV,
+    ORIGIN,
+    ConversationSizes,
+    Params,
+    Sent,
+    StartModel,
+    StickyMirror,
+    kind_of,
+    sent_of,
+)
+from compass_harness.scheduler import ClockPacedLoopScheduler
+from compass_harness.traffic_lp import TrafficLP
+from compass_harness.transport import addresses, credit_key
+
+LOOK = 2.0**-11  # the HTTP channel's lookahead in these tests
+COST = {
+    "root/hit": {"a_s": 0.001, "b_s_per_mb": 0.002},
+    "root/miss": {"a_s": 0.003, "b_s_per_mb": 0.004, "convmb_s": 0.01},
+    "fa/hit": {"a_s": 0.0005, "b_s_per_mb": 0.0005},
+    "fa/miss": {"a_s": 0.002, "b_s_per_mb": 0.003, "convmb_s": 0.02},
+    "other/hit": {"a_s": 0.0004, "b_s_per_mb": 0.0006},
+    "other/miss": {"a_s": -0.5, "b_s_per_mb": 0.001, "convmb_s": 0.001},
+}
+
+
+def _params(tmp_path, **over) -> Params:
+    d = {"gap_s": 0.0001, "post_s_per_mb": 0.004, "cost": COST, **over}
+    p = tmp_path / f"p{uuid.uuid4().hex[:6]}.json"
+    p.write_text(json.dumps(d))
+    return Params.load(p)
+
+
+class Sizes:
+    def __init__(self, sizes) -> None:
+        self.sizes = sizes
+
+    def size(self, cid):
+        return self.sizes.get(cid, 0)
+
+
+def _sent(corr, conv=None, depth=0, final=False, parent=None, forks=False, workers=2):
+    return Sent(corr, parent, conv or corr, depth, final, forks, workers)
+
+
+# ---- the parameters and the kinds ----
+
+
+def test_a_credit_s_kind_follows_its_depth_and_its_conversation_s_suffix():
+    assert kind_of("t", 0) == "root"
+    assert kind_of("t::fa:001", 0) == "root"
+    assert kind_of("t::fa:001", 1) == "fa"
+    assert kind_of("t::aux:003", 1) == "other"
+    assert kind_of("t::sa:subagent_001_x", 1) == "other"
+    assert kind_of("t::sa:subagent_004_x:fa:003", 2) == "other"
+    assert kind_of("t", 1) == "other"
+
+
+def test_the_parameters_refuse_a_missing_class_a_negative_time_or_a_hit_s_conversation(
+    tmp_path,
+):
+    with pytest.raises(ValueError, match="no cost for fa/miss"):
+        _params(tmp_path, cost={k: v for k, v in COST.items() if k != "fa/miss"})
+    with pytest.raises(ValueError, match="times >= 0"):
+        _params(tmp_path, gap_s=-1e-6)
+    with pytest.raises(ValueError, match="root/hit prices a conversation"):
+        _params(tmp_path, cost={**COST, "root/hit": {**COST["root/hit"], "convmb_s": 1.0}})
+    with pytest.raises(ValueError, match="finite"):
+        _params(tmp_path, post_s_per_mb=math.inf)
+
+
+def test_a_service_time_is_its_class_s_line_and_never_below_zero(tmp_path):
+    p = _params(tmp_path)
+    assert p.service("root", False, 2.0, 9.0) == pytest.approx(0.001 + 0.004)
+    assert p.service("root", True, 2.0, 3.0) == pytest.approx(0.003 + 0.008 + 0.03)
+    assert p.service("other", True, 1.0, 1.0) == 0.0
+
+
+# ---- the sticky router's choice ----
+
+
+def test_the_mirror_takes_the_least_loaded_worker_first_registered_among_equals():
+    m = StickyMirror()
+    assert [m.route(_sent(f"s{k}", final=True, workers=3)) for k in range(4)] == [0, 1, 2, 0]
+    m.returned(1)
+    assert m.route(_sent("s4", final=True, workers=3)) == 1
+
+
+def test_a_session_keeps_its_worker_until_its_final_turn_and_a_child_its_parent_s():
+    m = StickyMirror()
+    assert m.route(_sent("a", workers=2)) == 0
+    assert m.route(_sent("b", workers=2)) == 1
+    m.returned(0)
+    m.returned(1)
+    assert m.route(_sent("x", workers=2, final=True)) == 0
+    assert m.route(_sent("a", workers=2)) == 0  # sticky, though 0 is busier
+    assert m.route(_sent("a::fa:000", depth=1, parent="a", workers=2)) == 0
+    assert m.route(_sent("a", workers=2, final=True)) == 0
+    assert "a" not in m.sticky and m.sessions[0] == 0
+    # with the parent's entry gone a child goes to the least loaded
+    assert m.route(_sent("a::fa:000", depth=1, parent="a", workers=2)) == 1
+
+
+def test_a_registered_child_keeps_its_parent_s_entry_past_its_final_turn():
+    m = StickyMirror()
+    m.route(_sent("p", workers=2))
+    m.register_child("p")
+    m.route(_sent("p", workers=2, final=True))
+    assert m.sticky["p"][1:] == [1, True]
+    m.release_child("p")
+    assert "p" not in m.sticky and m.sessions == [0, 0]
+
+
+def test_a_worker_joining_late_starts_at_the_average_sent_and_the_latest_send():
+    m = StickyMirror()
+    for k in range(4):
+        m.route(_sent(f"s{k}", final=True, workers=2))
+    for w in (0, 0, 1, 1):
+        m.returned(w)
+    assert m.route(_sent("late", final=True, workers=3)) == 0
+    assert m.sent == [3, 2, 2]
+
+
+# ---- each worker's serial service ----
+
+
+def test_one_instant_s_credits_leave_a_gap_apart_and_queue_on_their_worker(tmp_path):
+    """Three credits at 10 s, session a twice on one worker (the first misses,
+    building a 2 MB conversation; the second hits, after the first's body is
+    written) and b's on the other."""
+    p = _params(tmp_path)
+    m = StartModel(p, Sizes({"a": 2_000_000}))
+    placed = m.place(
+        10.0,
+        [
+            ((1,), _sent("a", workers=2), 1_000_000),
+            ((2,), _sent("b", workers=2, final=True), 500_000),
+            ((3,), _sent("a", workers=2), 1_000_000),
+        ],
+    )
+    first = 10.0 + 0.003 + 0.004 + 0.02  # miss: a + b * 1 MB + c * 2 MB
+    second = 10.0 + 0.0001 + p.service("root", True, 0.5, 0.0)
+    third = first + 0.004 * 1.0 + p.service("root", False, 1.0, 0.0)  # waits out the post
+    assert placed == [((1,), pytest.approx(first)), ((2,), pytest.approx(second)), ((3,), pytest.approx(third))]
+    assert m.issue_free == pytest.approx(10.0003)
+    # a later instant's credits queue behind the issue still out
+    assert m.place(10.0001, [((4,), _sent("c", workers=2, final=True), 0)])[0][1] >= 10.0003
+
+
+def test_a_final_turn_s_session_is_evicted_so_its_worker_misses_it_again(tmp_path):
+    m = StartModel(_params(tmp_path), Sizes({"a": 1_000_000}))
+    a = m.place(0.0, [((1,), _sent("a", final=True, workers=1), 0)])
+    b = m.place(1.0, [((2,), _sent("a", workers=1), 0)])
+    assert a[0][1] == pytest.approx(0.003 + 0.01)
+    assert b[0][1] == pytest.approx(1.0 + 0.003 + 0.01)
+
+
+def test_a_returned_credit_frees_its_worker_s_slot_once():
+    m = StartModel(None)
+    m.worker_of[(1,)] = 0
+    m.router._grow(1)
+    m.router.in_flight[0] = 1
+    m.returned((1,))
+    m.returned((1,))
+    assert m.router.in_flight == [0]
+
+
+# ---- the conversation sizes ----
+
+
+def test_the_sizes_come_from_aiperf_s_memory_map_index_for_the_benchmark(
+    tmp_path, monkeypatch
+):
+    from aiperf.common.environment import Environment
+
+    monkeypatch.setattr(Environment.DATASET, "MMAP_BASE_PATH", tmp_path)
+    sizes = ConversationSizes.for_benchmark("000000000007")
+    assert sizes.path == tmp_path / "aiperf_mmap_000000000007" / "index.dat"
+    with pytest.raises(RuntimeError, match="no aiperf memory-map index"):
+        sizes.size("t")
+    sizes.path.parent.mkdir()
+    sizes.path.write_text(json.dumps({"format": "payload_bytes", "offsets": {}}))
+    with pytest.raises(RuntimeError, match="'payload_bytes' index"):
+        ConversationSizes(sizes.path).size("t")
+    offsets = {"t": {"offset": 0, "size": 1709}}
+    sizes.path.write_text(json.dumps({"format": "conversation", "offsets": offsets}))
+    s = ConversationSizes(sizes.path)
+    assert (s.size("t"), s.size("missing")) == (1709, 0)
+
+
+def test_a_credit_is_read_as_aiperf_s_router_sees_it():
+    credit = SimpleNamespace(
+        x_correlation_id="c",
+        parent_correlation_id="p",
+        conversation_id="t::fa:001",
+        agent_depth=1,
+        is_final_turn=True,
+        has_forks=False,
+    )
+    assert sent_of(credit, 32) == Sent("c", "p", "t::fa:001", 1, True, False, 32)
+
+
+# ---- the scheduler's issue order ----
+
+
+class GrantingClock:
+    def __init__(self) -> None:
+        self.t = 1000.0
+        self.waits = []
+
+    def now(self) -> float:
+        return self.t
+
+    def wait(self, t, phase_deadline=False):
+        fut = asyncio.get_running_loop().create_future()
+        self.waits.append((t, fut))
+        return fut
+
+    def withdraw(self, fut) -> None:
+        self.waits = [w for w in self.waits if w[1] is not fut]
+        if not fut.done():
+            fut.set_result(None)
+
+    def grant(self) -> None:
+        self.t = min(t for t, _ in self.waits)
+        due = [fut for t, fut in self.waits if t <= self.t]
+        self.waits = [w for w in self.waits if w[0] > self.t]
+        for fut in due:
+            fut.set_result(None)
+
+
+def _fire(monkeypatch, on: bool, cap) -> list:
+    """Timers g0, g1, g2 (two each) armed at 1000 s; `cap(scheduler)` runs at
+    1001 s. Each fired task's (name, clock time, origin)."""
+    if on:
+        monkeypatch.setenv(ENV, "x.json")
+    else:
+        monkeypatch.delenv(ENV, raising=False)
+
+    async def main():
+        clock = GrantingClock()
+        monkeypatch.setattr(ClockPacedLoopScheduler, "clock", clock)
+        s = ClockPacedLoopScheduler()
+        fired = []
+
+        async def turn(name):
+            fired.append((name, clock.now(), ORIGIN.get()))
+
+        for g, base in (("g0", 5000.0), ("g1", 3000.0), ("g2", 4000.0)):
+            s.schedule_later(base + 1234.567, turn(f"{g}a"), group_id=g)
+            s.schedule_later(base + 1300.0, turn(f"{g}b"), group_id=g)
+        s.schedule_later(1.0, _capping(s, cap), group_id=None)
+        for _ in range(10_000):
+            if len(fired) == 6:
+                break
+            await asyncio.sleep(0)
+            if clock.waits:
+                clock.grant()
+        return fired
+
+    async def _capping(s, cap):
+        cap(s)
+
+    return asyncio.run(main())
+
+
+def test_timers_the_caps_release_to_now_issue_in_release_order_then_their_own(
+    monkeypatch,
+):
+    """At 1001 s the per-trace caps release g2, then g0, then g1 to now:
+    aiperf issues their first timers in that order, as its call_soon runs them;
+    each group's second stays its 65.433 s later and carries (1, at, armed)."""
+
+    def cap(s):
+        for g in ("g2", "g0", "g1"):
+            s.cap_pending_delay_for_group(g, 0.0)
+
+    fired = _fire(monkeypatch, True, cap)
+    assert sorted((o, n) for n, _, o in fired[:3]) == [
+        ((0, 0), "g2a"),
+        ((0, 1), "g0a"),
+        ((0, 2), "g1a"),
+    ]
+    assert all(t == 1001.0 for _, t, _ in fired[:3])
+    assert sorted(n for n, *_ in fired[3:]) == ["g0b", "g1b", "g2b"]
+    assert all(o[0] == 1 and o[1] == t and t > 1066 for _, t, o in fired[3:])
+
+
+def test_with_the_variable_unset_no_fired_task_carries_an_origin(monkeypatch):
+    def cap(s):
+        for g in ("g2", "g0", "g1"):
+            s.cap_pending_delay_for_group(g, 0.0)
+
+    fired = _fire(monkeypatch, False, cap)
+    assert {o for *_, o in fired} == {None}
+    assert sorted(n for n, *_ in fired) == ["g0a", "g0b", "g1a", "g1b", "g2a", "g2b"]
+
+
+# ---- the traffic LP ----
+
+
+class Runtime:
+    """The traffic LP's runtime at 10 s; its first grant, at 100 s, releases a
+    stream event no worker reports, which holds the traffic LP there."""
+
+    def __init__(self, now=10.0) -> None:
+        self.now, self.seq, self.sent, self.held = now, 0, [], False
+        self.stream = "frontend->traffic:stream"
+        self.released = {self.stream: set()}
+        self.table = SimpleNamespace(lookahead=lambda ch: LOOK)
+
+    def stamp_send(self, ch, at=None):
+        self.seq += 1
+        arrival = self.now + LOOK if at is None else at
+        self.sent.append(arrival)
+        return arrival, self.seq - 1
+
+    def check_arrival(self, ch, arrival, seq) -> None:
+        pass
+
+    def next_event(self, t, t_daemon=math.inf):
+        t = min(t, t_daemon)
+        if not self.held and t >= 100.0:
+            self.now, self.held = 100.0, True
+            self.released[self.stream].add(0)
+        else:
+            self.now = t
+        return self.now
+
+    def close(self) -> None:
+        pass
+
+
+def _key(num):
+    return credit_key(CreditPhase.PROFILING, 0, num)
+
+
+async def _stamps(tmp_path, model, sends, sizes, seed=None):
+    """`sends`: (num, origin or None, Sent) sent at 10 s in that order; each
+    worker reports `sizes[num]` bytes. The published stamps, by seq."""
+    prefix = str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}")
+    traffic = TrafficLP(Runtime(), prefix, seed=seed, start_model=model)
+    stamps, reports = addresses(prefix)
+    sub = zmq.asyncio.Context.instance().socket(zmq.SUB)
+    sub.connect(stamps)
+    sub.subscribe(b"")
+    await traffic.subscribed(1)
+    push = zmq.Context.instance().socket(zmq.PUSH)
+    push.connect(reports)
+    try:
+        for num, origin, s in sends:
+            token = ORIGIN.set(origin)
+            try:
+                traffic.send(_key(num), (0, "profiling", f"c{num}", 0, ""), s)
+            finally:
+                ORIGIN.reset(token)
+        with pytest.raises(TimeoutError):  # no stamp before every size is in
+            await asyncio.wait_for(sub.recv_pyobj(), 0.1)
+        for num, *_ in sends:
+            push.send_pyobj((_key(num), sizes[num]))
+        return sorted([await sub.recv_pyobj() for _ in sends], key=lambda s: s[2]), traffic
+    finally:
+        traffic.done.cancel()
+        push.close(linger=0)
+        sub.close(linger=0)
+
+
+def test_one_instant_s_sends_issue_in_timer_order_then_seeded_and_arrive_at_their_starts(
+    tmp_path,
+):
+    """Credits 0-3 at 10 s on one worker: 2 and 0 came from timers (released
+    first and second), 1 and 3 from no timer, so they leave 2, 0, then 1 and 3
+    in their ranks' order; the worker serves them in turn, each arriving at its
+    start plus the lookahead, the seqs in arrival order."""
+    p = _params(tmp_path, gap_s=0.0)
+    model = StartModel(p, Sizes({}))
+    sends = [
+        (0, (0, 1), _sent("s0", workers=1)),
+        (1, None, _sent("s1", workers=1)),
+        (2, (0, 0), _sent("s2", workers=1)),
+        (3, None, _sent("s3", workers=1)),
+    ]
+    sizes = {0: 1_000_000, 1: 0, 2: 2_000_000, 3: 500_000}
+    published, _ = asyncio.run(_stamps(tmp_path, model, sends, sizes))
+    t, starts = 10.0, {}
+    for num in (2, 0, 1, 3):
+        t += p.service("root", True, sizes[num] / 1e6, 0.0)
+        starts[num] = t
+        t += 0.004 * sizes[num] / 1e6
+    assert [(k, seq) for k, _, seq, *_ in published] == [(_key(n), i) for i, n in enumerate((2, 0, 1, 3))]
+    assert [a for _, a, *_ in published] == pytest.approx([starts[n] + LOOK for n in (2, 0, 1, 3)])
+
+
+def test_the_seqs_follow_arrivals_across_workers_not_the_issue_order(tmp_path):
+    """Credit 0 misses a 5 MB conversation on worker 0; credit 1, issued after
+    it, hits on worker 1 and arrives first, taking seq 0."""
+    model = StartModel(_params(tmp_path), Sizes({"big": 5_000_000}))
+    model.sessions[1] = {"s1"}
+    sends = [(0, (0, 0), _sent("big")), (1, (0, 1), _sent("s1"))]
+    published, _ = asyncio.run(_stamps(tmp_path, model, sends, {0: 0, 1: 0}))
+    assert [k for k, *_ in published] == [_key(1), _key(0)]
+    assert published[1][1] == pytest.approx(10.0 + 0.003 + 0.05 + LOOK)
+
+
+def test_a_cancel_under_the_model_arrives_no_earlier_than_its_request(tmp_path):
+    async def main():
+        model = StartModel(_params(tmp_path), Sizes({"big": 50_000_000}))
+        published, traffic = await _stamps(tmp_path, model, [(0, None, _sent("big"))], {0: 0})
+        return published, traffic
+
+    published, traffic = asyncio.run(main())
+    arrival = published[0][1]
+    assert arrival == pytest.approx(10.0 + 0.003 + 0.5 + LOOK)
+    assert traffic._arrivals[_key(0)] == arrival  # what the cancel waits for
+
+
+def test_the_model_refuses_an_ingress_a_credit_time_and_a_send_it_cannot_read(
+    tmp_path,
+):
+    model = StartModel(_params(tmp_path), Sizes({}))
+    ingress = SimpleNamespace()  # any ingress
+
+    async def main():
+        prefix = str(tmp_path / "lp")
+        with pytest.raises(ValueError, match="refused with an ingress"):
+            TrafficLP(Runtime(), prefix + "1", ingress=ingress, start_model=model)
+        with pytest.raises(ValueError, match="refused with an ingress"):
+            TrafficLP(Runtime(), prefix + "2", credit_s=0.001, start_model=model)
+        t = TrafficLP(Runtime(), prefix + "3", start_model=model)
+        try:
+            with pytest.raises(ValueError, match="reads its credit"):
+                t.send(_key(0), None)
+        finally:
+            t.done.cancel()
+
+    asyncio.run(main())
+
+
+def test_the_model_comes_from_its_variable_and_is_off_without_it(tmp_path, monkeypatch):
+    p = tmp_path / "params.json"
+    p.write_text(json.dumps({"gap_s": 0.0, "post_s_per_mb": 0.0, "cost": COST}))
+    monkeypatch.setenv(ENV, str(p))
+    assert StartModel.from_env().params.cost["fa", True] == (0.002, 0.003, 0.02)
+    monkeypatch.setenv(ENV, "")
+    assert StartModel.from_env() is None
+    monkeypatch.delenv(ENV)
+    assert StartModel.from_env() is None
+
+
+def test_a_bare_name_loads_a_parameter_set_shipped_with_the_package(monkeypatch):
+    """dsv41_cal1: fitted on DSv4.1's CAL records alone (hi c307, c256,
+    caladdps c307, b48, pb64); a session miss costs ~1.5 ms a MB of its
+    conversation, whatever its kind."""
+    from compass_harness.aiperf_start import PARAMS_DIR, params_path
+
+    assert params_path("dsv41_cal1") == PARAMS_DIR / "dsv41_cal1.json"
+    assert str(params_path("/x/y.json")) == "/x/y.json"
+    monkeypatch.setenv(ENV, "dsv41_cal1")
+    p = StartModel.from_env().params
+    shipped = json.loads((PARAMS_DIR / "dsv41_cal1.json").read_text())
+    assert shipped["cal_only"] and all("cellc" not in f for f in shipped["fitted_on"])
+    assert all(0.001 < p.cost[k, True][2] < 0.002 for k in ("root", "fa", "other"))
+    assert 0 < p.gap_s < 1e-4 and 0 < p.post_s_per_mb < 0.01
+
