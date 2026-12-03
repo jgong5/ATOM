@@ -514,6 +514,11 @@ class StreamCopies:
         # (`StoreShell._stage_started`, COMPASS_STORE_PAST_LEASE_GET=1); None:
         # nothing is called.
         self.on_start = None
+        # COMPASS_KV_CALL_NIC_STORE=1: called with each Store window on a rank's NIC
+        # as it is decided -- a load step's get (its ``pre``), a save step's put (its
+        # ``post`` after its kernel) -- with the rank, ``'get'`` / ``'put'``, start
+        # and end (`StoreShell._record_window`); None: nothing is called.
+        self.on_window = None
 
     def __bool__(self) -> bool:
         return bool(self._events) or any(self._queues.values())
@@ -540,6 +545,8 @@ class StreamCopies:
     def _push(self, copy: Copy, i: int, t: float) -> None:
         """Step `i` of `copy`, starting at `t`: decided at its kernel's
         enqueue, ``pre`` later."""
+        if self.on_window is not None and copy.kind == "load" and copy.steps[i][0] > 0:
+            self.on_window(copy.rank, "get", t, t + copy.steps[i][0])
         heapq.heappush(self._events, (t + copy.steps[i][0], next(self._order), copy, i))
 
     def _end(self, copy: Copy, t: float) -> None:
@@ -578,6 +585,8 @@ class StreamCopies:
                 if self.counts is not None and ret > done:
                     self.counts["hold_waits"] += 1
                     self.counts["hold_wait_s"] += ret - done
+                if self.on_window is not None and copy.kind == "save" and post > 0:
+                    self.on_window(copy.rank, "put", ret, ret + post)
                 if i + 1 < len(copy.steps):
                     self._push(copy, i + 1, ret + post)
                 else:
@@ -609,6 +618,8 @@ class StreamCopies:
                     heapq.heappush(self._events, (done, next(self._order), copy, i, (t1, done, post)))
                     continue
                 end = done + post
+                if self.on_window is not None and copy.kind == "save" and post > 0:
+                    self.on_window(copy.rank, "put", done, end)
             if i + 1 < len(copy.steps):
                 self._push(copy, i + 1, end)
             else:
@@ -659,6 +670,28 @@ _NOTES: collections.deque = collections.deque()
 _HELD: list = []  # ATOM's own kv_status messages a `drain` read first
 _READ = None  # the head transport's own recv_kv_status
 _SENT: list = []  # COMPASS_STORE_PP_REPORT=1: the head's sends, (t, requests, seq)
+#: COMPASS_KV_CALL_NIC_STORE=1: the later stages' rank Store windows the head
+#: decided and has not yet sent, by stage (`windows_out`, `_install_head`).
+_WINDOWS_OUT: dict = {}
+
+
+def windows_out(stage: int, kind: str, start: float, end: float) -> None:
+    """``COMPASS_KV_CALL_NIC_STORE=1``: a Store window (``'get'`` / ``'put'``) of
+    the rank on later stage `stage`'s NIC, to ride the next Store metadata the
+    head sends."""
+    _WINDOWS_OUT.setdefault(stage, []).append((kind, start, end))
+
+
+def _windows_of(meta) -> dict | None:
+    """The Store windows the head attached to `meta` (``compass_nic_windows``),
+    which may hold them among a composite's (``metas``)."""
+    w = getattr(meta, "compass_nic_windows", None)
+    if w is not None:
+        return w
+    for sub in getattr(meta, "metas", None) or ():
+        if (w := _windows_of(sub)) is not None:
+            return w
+    return None
 
 
 def _seq_of(meta) -> int | None:
@@ -718,6 +751,23 @@ def _install_head(transport) -> None:
 
         price_hook(priced)
 
+    from atom.compass.kv import connector as kv_connector
+
+    if kv_connector.call_nic_store_on():
+        inner_send = transport.send_metadata
+
+        def send_metadata_windows(batch):
+            # COMPASS_KV_CALL_NIC_STORE=1: the later stages' rank Store windows decided
+            # since the last send ride this metadata (as compass_stage_seq does); with
+            # no metadata object they wait for the next send.
+            meta = getattr(batch, "connector_meta_output", None)
+            if meta is not None and _WINDOWS_OUT:
+                meta.compass_nic_windows = {k: list(v) for k, v in _WINDOWS_OUT.items()}
+                _WINDOWS_OUT.clear()
+            return inner_send(batch)
+
+        transport.send_metadata = send_metadata_windows
+
     def recv_kv_status(timeout_ms: int = 0):
         got, _HELD[:] = list(_HELD), []
         for pp_rank, output in read(timeout_ms=0 if got else timeout_ms):
@@ -770,7 +820,17 @@ def _install_stage(engine, transport) -> None:
     if at_price:  # each forward's note at its price, not its return
         price_hook(lambda reply: send(StageNote(rank, rt.read_clock(), window=window_of(reply))))
 
+    from atom.compass.kv import connector as kv_connector
+
+    windows_on = kv_connector.call_nic_store_on()
+
     def call_func(func_name, *args, **kwargs):
+        if windows_on and func_name == "process_kvconnector_output" and args:
+            # COMPASS_KV_CALL_NIC_STORE=1: this stage's rank's Store windows, known from
+            # the metadata the head sent with them.
+            w = _windows_of(args[0])
+            if w and w.get(rank):
+                kv_connector.add_store_windows(w[rank])
         if func_name == "process_kvconnector_output" and args:
             seq, t = _seq_of(args[0]), rt.read_clock()
             out = inner(func_name, *args, **kwargs)

@@ -550,6 +550,14 @@ class StoreShell:
                 f"{stage_stream.NOTE_ENV}=1 and {stage_stream.LAUNCHED_ENV}=1 price the "
                 f"copies on their stage's stream: set {stage_stream.ENV}=1 with them"
             )
+        # COMPASS_KV_CALL_NIC_STORE=1: the Store's windows come off its stage streams.
+        from atom.compass.kv import connector as kv_connector
+
+        if kv_connector.call_nic_store_on() and self._stage is None:
+            raise ValueError(
+                f"{kv_connector.CALL_NIC_STORE}=1 reads the Store's windows off its stage "
+                f"streams: set {stage_stream.ENV}=1"
+            )
         # COMPASS_STORE_PAST_LEASE_GET=1: a load past its lease asks the master.
         self._past_get = store.past_lease_get()
         if self._past_get and self._stage is not None:
@@ -981,6 +989,10 @@ class StoreShell:
         )
         self._stage_seq = itertools.count()
         self._stage_pending: dict = {}  # seq -> {stage: [(rank, kind, req)]}
+        if connector.call_nic_store_on():
+            # COMPASS_KV_CALL_NIC_STORE=1: each rank's get / put windows reach the
+            # serving stage on its NIC (`_record_window`).
+            self._stage.on_window = self._record_window
         connector.DEVICE_WATCHERS.add(self)
         # COMPASS_STORE_PP_REPORT=1: a later stage's finished loads reach the
         # scheduler as its polls report them (`stage_stream.ReportPath`).
@@ -990,6 +1002,22 @@ class StoreShell:
             self._pp_path = stage_stream.ReportPath(pp, stage_stream.idle_poll_s(kv))
             self._pp_end: dict = {}  # (request, rank) -> its load's end
             self._pp_hold: list = []  # (rank, stage, field, completion, end)
+
+    def _record_window(self, k: int, kind: str, start: float, end: float) -> None:
+        """``COMPASS_KV_CALL_NIC_STORE=1``: rank `k`'s Store window ``[start, end]``
+        (``'get'`` / ``'put'``) to the fluid of the serving stage on its NIC: the
+        head's own at once, a later stage's with the next Store metadata the head
+        sends it (`stage_stream.windows_out`). A stage serves its first rank's
+        writes (``tp0``), so only that rank's windows share them."""
+        from atom.compass.kv import connector
+
+        if k % self._per_stage:
+            return
+        stage = k // self._per_stage
+        if stage == 0:
+            connector.add_store_windows([(kind, start, end)])
+        else:
+            stage_stream.windows_out(stage, kind, start, end)
 
     def _stage_meta(self, meta) -> None:
         """Number `meta` when it holds Store work; queue the head stage's

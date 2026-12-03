@@ -413,6 +413,33 @@ def call_law_check(serial: bool, serve, producer: bool):
     return CallLaw.load(path)
 
 
+#: ``COMPASS_KV_CALL_NIC_STORE=1`` (opt-in, under `transfer.CALL_NIC_PS` and
+#: ``COMPASS_STORE_STAGE_STREAM=1``; unset or 0, nothing changes; #3720 L6): each
+#: rank's Store get / put windows, as the Store's head decides them on its stage
+#: streams, join the fair-share fluid of the serving stage on the rank's NIC
+#: (`transfer.NicPS.gets` / ``puts``, weighed by the law's ``call_ps_get_weight`` /
+#: ``call_ps_put_weight``): the head's own stage at once, a later stage's with the
+#: next Store metadata (`stage_stream.windows_out`), at most a head step late, as
+#: the real stage worker learns at the hand-off. A window learned after the fluid
+#: ran past its start counts from then on.
+CALL_NIC_STORE = "COMPASS_KV_CALL_NIC_STORE"
+
+
+def call_nic_store_on() -> bool:
+    """`CALL_NIC_STORE` set to anything but 0."""
+    return os.environ.get(CALL_NIC_STORE, "0") not in ("", "0")
+
+
+def add_store_windows(items) -> None:
+    """`CALL_NIC_STORE`: Store windows ``(kind, start, end)`` of the rank on this
+    process's serving stages' NIC, onto their fluids."""
+    for stage in list(_SERVING):
+        nic = getattr(stage, "_nic", None)
+        if nic is not None:
+            for kind, start, end in items:
+                (nic.gets if kind == "get" else nic.puts).add(start, end)
+
+
 def ps_law_check(law, serve, producer: bool):
     """`transfer.CALL_NIC_PS` (#3720 L6): a serving producer stage's fair-share NIC
     law (`transfer.PSLaw`, from the file `transfer.CALL_LAW` names), None unset, on
@@ -422,6 +449,8 @@ def ps_law_check(law, serve, producer: bool):
     start-fixed price it replaces, and without `NOTICE_AT_DONE`, whose stops at a
     transfer's end decide the ends the fluid leaves undecided past a forward."""
     if not call_nic_ps_on():
+        if call_nic_store_on() and producer and serve is not None:
+            raise ValueError(f"{CALL_NIC_STORE}=1 puts the Store's windows on {CALL_NIC_PS}'s fluid: set it")
         return None
     if not (producer and serve is not None):
         return None
