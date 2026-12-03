@@ -40,7 +40,7 @@ and pays none. Writes on different links do not contend, even where real ones
 share a rail or a NIC, so writes that fan in on one are each priced at a lone
 writer's rate -- unless the link states a NIC's bandwidth
 (`nic_bandwidth_bytes_per_s`, opt-in): then the writes into one NIC share it
-(`SharedNic`). On a recorded 1P1D run at c=256 (#3720), a write alone on its
+(`SharedNic`), each rank pair's first write still paying the setup. On a recorded 1P1D run at c=256 (#3720), a write alone on its
 D rank's NIC moved 7.9 GB/s and two to five at once 5.7 to 3.1 GB/s each,
 whatever the prefill rank's other writes or forwards did: one write is held
 to the link's rate, several share a NIC's ~12 GB/s.
@@ -268,8 +268,9 @@ class SharedNic:
     bytes at `min(bandwidth, nic / n)` while `n` are: alone it reaches the
     link's rate, beside others they split the NIC's. It completes the latency
     after its last byte, once per write it takes (`TransferModel.writes`), as
-    on a `Link`, and the NIC's first write that moves bytes pays `setup_s` on
-    top. A write with no bytes completes at its arrival plus the latency.
+    on a `Link`, and each rank pair's first write that moves bytes pays
+    `setup_s` on top, as on the pair's `Link`. A write with no bytes completes
+    at its arrival plus the latency.
 
     Unlike a `Link`'s, a write's completion depends on the writes that arrive
     after it, so it is known once the NIC has been advanced past it:
@@ -292,10 +293,11 @@ class SharedNic:
         self._left: dict = {}  # key -> bytes still to move, of the writes moving
         self._tail: dict = {}  # key -> what it pays after its last byte
         self._found: list = []  # (key, completion) not yet taken
-        self._set_up = False
+        self._set_up: set = set()  # the rank pairs whose write paid setup_s
 
-    def add(self, key, a: float, blocks: int) -> None:
-        """A write of `blocks`, named `key`, arrives at `a`."""
+    def add(self, key, a: float, blocks: int, pair) -> None:
+        """A write of `blocks`, named `key`, arrives at `a` on rank pair
+        `pair`."""
         if a < self._last:
             raise ValueError(
                 f"a write arrives at {a}, before one that arrived at "
@@ -309,8 +311,8 @@ class SharedNic:
         if moved <= 0:
             self._found.append((key, a + tail))
             return
-        if not self._set_up:
-            self._set_up = True
+        if pair not in self._set_up:
+            self._set_up.add(pair)
             tail += m.setup_s
         self._left[key] = float(moved)
         self._tail[key] = tail
@@ -350,10 +352,10 @@ class SharedNic:
 
 def shared_completions(model: TransferModel, writes) -> list:
     """The completion of each `(arrival, blocks)` of `writes`, in arrival
-    order, all into one `SharedNic` of `model`: what a record's writes on one
-    NIC replay to, and what the run prices them at."""
+    order, all into one `SharedNic` of `model` as one rank pair's: what a
+    record's writes on one NIC replay to, and what the run prices them at."""
     nic = SharedNic(model)
     for i, (a, blocks) in enumerate(writes):
-        nic.add(i, a, blocks)
+        nic.add(i, a, blocks, None)
     done = dict(nic.advance(math.inf))
     return [done[i] for i in range(len(writes))]
