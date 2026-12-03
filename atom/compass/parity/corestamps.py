@@ -11,10 +11,12 @@ unset nothing here is imported, wrapped or run:
   answer (the backend's lookup returned: its hit tokens), the scheduler's first sight of the answer, every admission pass while it
   is in flight and the pass that clears it, its issue point; each lease renewal's submit, slot, RPC and
   end, and the fresh hit that skips one (``rn_fresh``).
-- ``ATOM_STAMP_LOAD=1`` (B): the early tier load's gate per candidate per tick, logged when a
-  candidate's outcome changes (``el_gate``; the silent states too: ``retry_wait``, ``not_reached`` with
-  the scan's stop, ``beyond_scan``, ``tick_cap``), one ``el_tick`` per tick with candidates, its parks,
-  submits and prefill hand-offs; each tier load armed (``ld_arm``) and handed to the workers
+- ``ATOM_STAMP_LOAD=1`` (B): the early tier load's gate per waiting request, logged when its outcome
+  changes (``el_gate``; the silent states too: ``retry_wait`` (folded into the watermark / max_frac skip
+  it waits out), ``not_reached`` with the scan's stop, ``beyond_scan`` (walked once a second),
+  ``tick_cap``), an ``el_tick`` per tick where something moved (unchanged ticks folded into
+  ``el_tick_idle`` once a second: the head can tick every millisecond while nothing is schedulable), its
+  parks, submits and prefill hand-offs; each tier load armed (``ld_arm``) and handed to the workers
   (``ld_hand``, with the path that parked it).
 - ``ATOM_STAMP_HEAD=1`` (C): each scheduler tick (``tk``: enter / exit and the thread's CPU time;
   idle ticks folded into ``tk_idle`` once a second), each forward launched on the head (``fr_launch``)
@@ -538,50 +540,110 @@ def _free_blocks(bm) -> int | None:
         return None
 
 
+#: An early-load candidate skipped for one of these is retried after `_EARLY_LOAD_RETRY_TICKS`; its
+#: retry_wait ticks in between are folded into that reason (else it would flip every 9 ticks).
+_LIMITS = ("watermark", "max_frac")
+_LIMIT: dict = {}  # seq id -> its last limit skip
+_EL = {"out": None, "stop": None, "len": -1, "first": None, "beyond_at": 0, "idle": 0, "idle_at": 0,
+       "counts": None, "prune_at": 0}
+
+
+def _family(i, got: str) -> str:
+    if got in _LIMITS:
+        _LIMIT[i] = got
+        return got
+    if got == "retry_wait":
+        return _LIMIT.get(i, got)
+    return got
+
+
+def _fold_tick(tick, now) -> None:
+    _EL["idle"] += 1
+    if now - _EL["idle_at"] >= FLUSH_NS:
+        _st("el_tick_idle", n=_EL["idle"], tick=tick)
+        _EL["idle"], _EL["idle_at"] = 0, now
+
+
 def _gate(sched, state, outcome: dict, stop, parked: int) -> None:
-    """The tick's outcome per waiting request, logged where it changed; one ``el_tick``."""
+    """The tick's early-load outcome per waiting request, logged where it changed (``el_gate``), and an
+    ``el_tick``. ATOM's head can run this every millisecond while nothing is schedulable, so a tick whose
+    recorded outcomes, stop, waiting length and head are the previous tick's is folded (``el_tick_idle``,
+    once a second); the requests past the scan are walked at most once a second."""
     from atom.model_engine.scheduler import Scheduler
 
-    scan = Scheduler._EARLY_LOAD_SCAN
-    per_tick = Scheduler._EARLY_LOAD_PER_TICK
+    now = _mono()
     waiting = sched.waiting
-    head = list(itertools.islice(waiting, 0, scan))
-    reasons: dict = {}
+    first = waiting[0].id if waiting else None
+    full = now - _EL["beyond_at"] >= FLUSH_NS
+    tick = state.tick
+    if (not parked and not full and stop == _EL["stop"] and len(waiting) == _EL["len"]
+            and first == _EL["first"] and outcome == _EL["out"]):
+        _fold_tick(tick, now)
+        return
+    _EL.update(out=dict(outcome), stop=stop, len=len(waiting), first=first)
+    scan, per_tick = Scheduler._EARLY_LOAD_SCAN, Scheduler._EARLY_LOAD_PER_TICK
+    seqs = list(itertools.islice(waiting, 0, None if full else scan))
+    if full:
+        _EL["beyond_at"] = now
+    head = seqs[:scan]
+    # Where the scan stopped: the request whose outcome broke the loop, or the last park at the per-tick cap.
+    cut = len(head) - 1
+    for k, seq in enumerate(head):
+        got = outcome.get(seq.id)
+        if (stop is not None and got in (stop, "refused")) or (parked >= per_tick and got == "park"):
+            cut = k
+            if stop is not None:
+                break
     bm = sched.block_manager
     held = state.held_blocks()
     free = _free_blocks(bm)
-    tick = state.tick
-    for k, seq in enumerate(itertools.chain(head, itertools.islice(waiting, scan, None))):
+    counts: dict = {}
+    moved = 0
+    for k, seq in enumerate(seqs):
         i = seq.id
         got = outcome.get(i)
         if got is None:
             if k >= scan:
                 got = "beyond_scan"
-            elif stop is not None:
-                got = f"not_reached:{stop}"
-            elif parked >= per_tick:
-                got = "tick_cap"
+            elif k > cut:
+                got = f"not_reached:{stop}" if stop is not None else "tick_cap"
+            elif seq.status.name != "WAITING":
+                got = "not_waiting"
+            elif i in state.settled:
+                got = "settled"
+            elif (r := state.retry_at.get(i)) is not None and tick < r:
+                got = "retry_wait"
             else:
-                got = "not_reached"
-        reasons[i] = got
-        if _GATE.get(i) != got:
-            _GATE[i] = got
+                got = "unschedulable"
+        if k < scan:
+            counts[got] = counts.get(got, 0) + 1
+        fam = _family(i, got)
+        if _GATE.get(i) != fam:
+            _GATE[i] = fam
             try:
                 want = int(bm.num_pool_blocks(len(seq)))
             except Exception:  # noqa: BLE001
                 want = None
-            _st("el_gate", sid=str(i), tick=tick, reason=got, want=want, held=held, free=free)
+            _st("el_gate", sid=str(i), tick=tick, reason=fam, want=want, held=held, free=free)
             _TK["el"] += 1
-    if tick % 256 == 0:
-        for i in [i for i in _GATE if i not in reasons]:
-            del _GATE[i]
-    counts: dict = {}
-    for r in reasons.values():
-        counts[r] = counts.get(r, 0) + 1
-    _st(
-        "el_tick", tick=tick, n=len(head), waiting=len(reasons), counts=counts, held=held,
-        parked=parked, entries=len(state.entries), running=len(sched.running), free=free,
-    )
+            moved += 1
+    beyond = max(0, len(waiting) - scan)
+    if beyond:
+        counts["beyond_scan"] = beyond
+    if full and now - _EL["prune_at"] >= 10 * FLUSH_NS:
+        alive = {seq.id for seq in seqs}
+        for d in (_GATE, _LIMIT):
+            for i in [i for i in d if i not in alive]:
+                del d[i]
+        _EL["prune_at"] = now
+    if moved or parked or counts != _EL["counts"]:
+        _EL["counts"] = counts
+        _st(
+            "el_tick", tick=tick, n=len(head), waiting=len(waiting), counts=counts, held=held,
+            parked=parked, entries=len(state.entries), running=len(sched.running), free=free,
+        )
+    else:
+        _fold_tick(tick, now)
 
 
 def _install_load() -> None:
@@ -593,7 +655,7 @@ def _install_load() -> None:
         def _early_load_tier_prefixes(self):
             state = self._early_load
             tick = state.tick
-            ctx = _T.el = {"outcome": {}, "stop": None, "cur": None}
+            ctx = _T.el = {"outcome": {}, "stop": None}
             try:
                 parked = orig(self)
             finally:
@@ -606,41 +668,11 @@ def _install_load() -> None:
 
     wrap(Scheduler, "_early_load_tier_prefixes", tier_prefixes)
 
-    def candidate(orig):
-        def _early_load_candidate(self, seq, state):
-            ctx = getattr(_T, "el", None)
-            if ctx is None:
-                return orig(self, seq, state)
-            i = seq.id
-            settled = i in state.settled
-            ctx["cur"], ctx["skip"] = i, None
-            got = orig(self, seq, state)
-            if not got and ctx["skip"] is None:
-                if seq.status.name != "WAITING":
-                    why = "not_waiting"
-                elif settled:
-                    why = "settled"
-                elif i in state.settled:
-                    why = "settled_resume"
-                elif (r := state.retry_at.get(i)) is not None and state.tick < r:
-                    why = "retry_wait"
-                else:
-                    why = "unschedulable"
-                ctx["outcome"][i] = why
-            elif got:
-                ctx["outcome"].setdefault(i, "candidate")
-            return got
-
-        return _early_load_candidate
-
-    wrap(Scheduler, "_early_load_candidate", candidate)
-
     def skip(orig):
         def skip(self, seq_id, reason):
             ctx = getattr(_T, "el", None)
             if ctx is not None:
                 ctx["outcome"][seq_id] = reason
-                ctx["skip"] = reason
                 if reason in _STOPS:
                     ctx["stop"] = reason
             return orig(self, seq_id, reason)

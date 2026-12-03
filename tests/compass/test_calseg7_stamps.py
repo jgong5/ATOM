@@ -60,8 +60,9 @@ def clean(tmp_path, monkeypatch):
                 setattr(cls, name, value)
     cst._SINK, cst._INSTALLED = None, False
     cst.REPLICAS.clear()
-    for d in (cst._SUBMIT_AT, cst._SEEN, cst._PASSES, cst._KEYS_SID, cst._ARMED, cst._GATE):
+    for d in (cst._SUBMIT_AT, cst._SEEN, cst._PASSES, cst._KEYS_SID, cst._ARMED, cst._GATE, cst._LIMIT):
         d.clear()
+    cst._EL.update(out=None, stop=None, len=-1, first=None, beyond_at=0, idle=0, idle_at=0, counts=None, prune_at=0)
     cst._EARLY.clear()
     cst._DETACHED.clear()
     cst._TICK[0] = 0
@@ -357,6 +358,7 @@ def test_group_b_early_load_gate(clean, monkeypatch):
         return True
 
     monkeypatch.setattr(Scheduler, "_early_load_admit", admit)
+    monkeypatch.setattr(cst, "FLUSH_NS", 0)  # every tick a full pass (the requests past the scan walked each tick)
     monkeypatch.setattr(Scheduler, "_EARLY_LOAD_SCAN", 4)
     monkeypatch.setattr(Scheduler, "_EARLY_LOAD_PER_TICK", 1)
     assert _install(monkeypatch, load=True)
@@ -374,6 +376,11 @@ def test_group_b_early_load_gate(clean, monkeypatch):
     monkeypatch.setattr(Scheduler, "_EARLY_LOAD_PER_TICK", 8)
     s._early_load_tier_prefixes()  # tick 4: 1 parks, 5 parks, 6 is taken back (True, nothing submitted), 7 parks
     s._early_load.note_prefill(2)
+    monkeypatch.setattr(cst, "FLUSH_NS", 10**9)
+    s.block_manager.kv.num_used = 99_990  # tick 5: 6 is skipped for the watermark, retried 8 ticks on
+    s._early_load_tier_prefixes()
+    s._early_load_tier_prefixes()  # tick 6: 6 waits out its retry: folded into watermark, no el_gate
+    s._early_load_tier_prefixes()  # tick 7: nothing moved: folded into el_tick_idle
     lines = _lines(clean)
     gates = [(x["sid"], x["tick"], x["reason"]) for x in _evs(lines, "el_gate")]
     assert gates == [
@@ -384,9 +391,13 @@ def test_group_b_early_load_gate(clean, monkeypatch):
         ("4", 3, "not_reached:seq_slots"), ("7", 3, "beyond_scan"),
         ("1", 4, "park"), ("3", 4, "retry_wait"), ("2", 4, "not_waiting"), ("4", 4, "not_waiting"), ("5", 4, "park"),
         ("6", 4, "taken_back"), ("7", 4, "park"),
+        ("1", 5, "not_waiting"), ("5", 5, "not_waiting"), ("6", 5, "watermark"), ("7", 5, "not_waiting"),
     ], gates
     ticks = _evs(lines, "el_tick")
-    assert [t["tick"] for t in ticks] == [1, 2, 3, 4]
+    assert [t["tick"] for t in ticks] == [1, 2, 3, 4, 5, 6]  # tick 6's counts moved (retry_wait), tick 7 nothing
+    assert ticks[5]["counts"]["retry_wait"] == 2
+    (idle,) = _evs(lines, "el_tick_idle")
+    assert idle["tick"] == 7 and idle["n"] == 1
     assert ticks[0]["counts"] == {"lookup_not_ready": 1, "retry_wait": 1, "park": 1, "tick_cap": 1, "beyond_scan": 2}
     assert ticks[0]["parked"] == 1 and ticks[0]["held"] == 3 and ticks[0]["running"] == 0 and ticks[0]["n"] == 4
     assert ticks[2]["running"] == 63 and ticks[2]["held"] == 6 and ticks[2]["entries"] == 2
