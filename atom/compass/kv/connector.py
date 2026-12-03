@@ -151,6 +151,11 @@ from atom.compass.kv.transfer import (
     call_nic_share_on,
     settle_serial,
     first_done,
+    CALL_NIC_PS,
+    NicPS,
+    PSLaw,
+    call_nic_ps_on,
+    settle_ps,
 )
 from atom.kv_transfer.disaggregation.base import (
     KVConnectorBase,
@@ -406,6 +411,30 @@ def call_law_check(serial: bool, serve, producer: bool):
     if not path:
         raise ValueError(f"{CALL_GAP} / {CALL_NIC_SHARE} read their law from a file: set {CALL_LAW}")
     return CallLaw.load(path)
+
+
+def ps_law_check(law, serve, producer: bool):
+    """`transfer.CALL_NIC_PS` (#3720 L6): a serving producer stage's fair-share NIC
+    law (`transfer.PSLaw`, from the file `transfer.CALL_LAW` names), None unset, on
+    decode or without a stage's serving; refused without the call gap
+    (`transfer.CALL_GAP`, under `SERIAL_SLOTS`: the law prices its send workers'
+    calls, the gap spaces them) or beside `transfer.CALL_NIC_SHARE`, the
+    start-fixed price it replaces, and without `NOTICE_AT_DONE`, whose stops at a
+    transfer's end decide the ends the fluid leaves undecided past a forward."""
+    if not call_nic_ps_on():
+        return None
+    if not (producer and serve is not None):
+        return None
+    if law is None or not call_gap_on():
+        raise ValueError(f"{CALL_NIC_PS} prices the calls {CALL_GAP}=1 gaps: set it (with {SERIAL_SLOTS}=1)")
+    if call_nic_share_on():
+        raise ValueError(f"{CALL_NIC_PS} replaces {CALL_NIC_SHARE}'s start-fixed price: unset it")
+    if not notice_at_done_on():
+        raise ValueError(
+            f"{CALL_NIC_PS} decides a call's end once its fluid reaches it: set {NOTICE_AT_DONE}=1, so the stage "
+            "stops there and the write-done leaves on time"
+        )
+    return PSLaw.load(os.environ.get(CALL_LAW, ""))
 
 
 #: ``COMPASS_KV_NOTICE_AT_DONE=1`` (opt-in, under `SERIAL_SLOTS` and the call
@@ -670,6 +699,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _serial = None  # COMPASS_KV_SERIAL_SLOTS unset: no worker, the link's device-wait share
     _call_law = None  # COMPASS_KV_CALL_GAP / COMPASS_KV_CALL_NIC_SHARE unset: E6's calls, write by write
     _notice = False  # COMPASS_KV_NOTICE_AT_DONE unset: takes and decisions where the stage's loop stops
+    _nic = None  # COMPASS_KV_CALL_NIC_PS unset: no fair-share fluid, the call law's own price
 
     def __init__(self, config) -> None:
         import zmq
@@ -785,6 +815,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._call_gap, self._call_nic = call_gap_on(), call_nic_share_on()
             self._wire, self._wspans = Wire(), Wire()
             self._call_said = False
+        # COMPASS_KV_CALL_NIC_PS: the stage NIC's fair-share fluid and issue token (None: unset).
+        ps = ps_law_check(self._call_law, self._serve, self.is_producer)
+        if ps is not None:
+            self._nic = NicPS(ps)
         # COMPASS_LAUNCH_PD_PEEK / COMPASS_HOST_LAUNCH_PA: per decode pair, the write requests a peek read
         # off its socket (`pd_calls_peek`) and not yet taken, taken first.
         self._peeked: dict = {}
@@ -1591,12 +1625,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     def _state(self) -> tuple:
         """`NOTICE_AT_DONE`: what a projection depends on that a decision, a
         take or a forward's price changes."""
-        return (
+        state = (
             len(self._jobs),
             len(self._pool_waiting),
             sum(c for job, *_ in self._jobs for c in job.calls),
             self._serial_l0,
         )
+        nic = getattr(self, "_nic", None)  # COMPASS_KV_CALL_NIC_PS: the fluid's run and posts too
+        return state if nic is None else state + (nic.tl, nic.seq, len(nic.gets), len(nic.puts))
 
     def _next_stop(self) -> float:
         """`NOTICE_AT_DONE` (`LPRuntime.stop_fn`): the earliest end past now of
@@ -1609,7 +1645,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             jobs = [job for job, *_ in self._jobs if job.done is None]
             self._stop_at = (
                 first_done(jobs, now, self._call_law, self._call_gap, self._call_nic, self._wire, self._wspans,
-                           self._pool_cap, writes=bool(self._pool_waiting))
+                           self._pool_cap, writes=bool(self._pool_waiting), ps=getattr(self, "_nic", None))
                 if jobs
                 else math.inf
             )
@@ -1771,6 +1807,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         if calls is not None:
             # COMPASS_KV_CALL_GAP / COMPASS_KV_CALL_NIC_SHARE: the stage's calls across its writes, in post order
             # (`settle_serial`); each job's `advance` below then finds them decided.
+            nic = getattr(self, "_nic", None)
             if not self._call_said:
                 self._call_said = True
                 logger.info(
@@ -1780,17 +1817,31 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     self._call_nic,
                     calls,
                 )
-            settle_serial(
-                [job for job, *_ in self._jobs],
-                now if horizon is None else horizon,
-                horizon is not None,
-                calls,
-                self._call_gap,
-                self._call_nic,
-                self._wire,
-                self._wspans,
-                self._pool_cap,
-            )
+                if nic is not None:
+                    logger.info("compass: KV call NIC fair share, stage %d: %r", self._stage, nic.law)
+            if nic is not None:  # COMPASS_KV_CALL_NIC_PS: the fluid decides, in time order
+                settle_ps(
+                    [job for job, *_ in self._jobs],
+                    now if horizon is None else horizon,
+                    horizon is not None,
+                    calls,
+                    self._call_gap,
+                    nic,
+                    self._wspans,
+                    self._pool_cap,
+                )
+            else:
+                settle_serial(
+                    [job for job, *_ in self._jobs],
+                    now if horizon is None else horizon,
+                    horizon is not None,
+                    calls,
+                    self._call_gap,
+                    self._call_nic,
+                    self._wire,
+                    self._wspans,
+                    self._pool_cap,
+                )
         for job, pair, transfer_id, blocks in self._jobs:
             if serial is not None:  # COMPASS_KV_SERIAL_SLOTS
                 c = job.advance(now if horizon is None else horizon, None, before=horizon is not None)
@@ -1881,3 +1932,5 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             floor = min(min((job.next_ask() for job, *_ in left), default=now), now) - SERVE_HORIZON_S
             self._wire.forget_before(floor)
             self._wspans.forget_before(floor)
+            if getattr(self, "_nic", None) is not None:
+                self._nic.forget_before(floor)

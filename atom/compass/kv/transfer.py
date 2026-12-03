@@ -722,13 +722,330 @@ def settle_serial(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic
     return best if first is not None else None
 
 
+#: ``COMPASS_KV_CALL_NIC_PS=1`` (opt-in, under ``COMPASS_KV_SERIAL_SLOTS=1`` and
+#: ``COMPASS_KV_CALL_GAP=1``; refused beside ``COMPASS_KV_CALL_NIC_SHARE``, whose
+#: start-fixed price it replaces; unset or 0, nothing changes; #3720 L6 e8sfu): a
+#: serving stage's NIC (stage k's P->D writes go out on rdma<k> only) is shared as a
+#: fair-share fluid by the calls on it. After `PSLaw.call_ps_c0_s` a call moves its
+#: bytes at ``min(R, C / (n_pd + pg n_get + pp n_put))``, ``n_pd`` the stage's calls
+#: on the wire, itself included, ``n_get`` / ``n_put`` its rank's Store get / put
+#: windows in flight (`NicPS.gets` / `NicPS.puts`, empty unless the Store reports
+#: them); the rate is re-read whenever that set changes, so a call that starts
+#: later slows the ones already on the wire. The stage's call issues pass one FIFO
+#: token held `PSLaw.call_ps_issue_hold_s` each (the send workers' per-call
+#: GIL-held Python): a call asked at the same time as another's issue posts after
+#: it. On MiniMax-M3.1's CAL records (#3720 L6, rules/E8FU_SEL_RULE eb3ceaf5) two
+#: equal calls posted within 20 us moved together to c0 + 2b / ~26 GB/s and ended
+#: together (fair share, not FIFO), and a completion beside another raised the
+#: next post by ~0.15 ms (p50); with the gap law kept, the fluid at C 30 GB/s, a
+#: get weighing 1.5 calls and a put 0.5, and the token at 0.15 ms reproduced the
+#: records' calls, writes in service, spans and calls on the wire where a
+#: start-fixed share (COMBO2) under-priced the calls at c160 and an unserialized
+#: fluid moved the calls in lock-step (twice the real calls on the wire).
+CALL_NIC_PS = "COMPASS_KV_CALL_NIC_PS"
+
+
+def call_nic_ps_on() -> bool:
+    """`CALL_NIC_PS` set to anything but 0."""
+    return os.environ.get(CALL_NIC_PS, "0") not in ("", "0")
+
+
+@dataclass(frozen=True, slots=True)
+class PSLaw:
+    """`CALL_NIC_PS`: the stage NIC's fair-share law, read from the ``law`` object of
+    the file `CALL_LAW` names (`load`; every field stated or refused): a call's
+    fixed part ``call_ps_c0_s``, a lone call's rate ``call_ps_solo_bytes_per_s``
+    (R), the NIC's capacity ``call_ps_nic_bytes_per_s`` (C), the weight of one of
+    the rank's Store get / put windows in the share (``call_ps_get_weight`` /
+    ``call_ps_put_weight``) and the issue token's hold ``call_ps_issue_hold_s``."""
+
+    call_ps_c0_s: float
+    call_ps_solo_bytes_per_s: float
+    call_ps_nic_bytes_per_s: float
+    call_ps_get_weight: float
+    call_ps_put_weight: float
+    call_ps_issue_hold_s: float
+
+    def __post_init__(self) -> None:
+        if min(self.call_ps_c0_s, self.call_ps_get_weight, self.call_ps_put_weight, self.call_ps_issue_hold_s) < 0:
+            raise ValueError("a fair-share law's seconds and weights must not be negative")
+        if self.call_ps_solo_bytes_per_s <= 0 or self.call_ps_nic_bytes_per_s <= 0:
+            raise ValueError("a fair-share law's rates must be positive")
+
+    @classmethod
+    def load(cls, path: str) -> PSLaw:
+        """The law in the JSON file at `path` (its ``law`` object)."""
+        import json
+
+        with open(path) as f:
+            doc = json.load(f)
+        law = doc.get("law") if isinstance(doc, dict) else None
+        if not isinstance(law, dict):
+            raise ValueError(f"{path} holds no 'law' object")
+        names = [f.name for f in dataclasses.fields(cls)]
+        if missing := [n for n in names if not isinstance(law.get(n), (int, float))]:
+            raise ValueError(f"{path}: the fair-share law states no {', '.join(missing)}")
+        return cls(**{n: float(law[n]) for n in names})
+
+    def rate(self, calls: int, gets: int = 0, puts: int = 0) -> float:
+        """Each call's bytes per second with `calls` calls (itself included) and
+        `gets` / `puts` Store windows on the NIC."""
+        w = calls + self.call_ps_get_weight * gets + self.call_ps_put_weight * puts
+        if w <= 0:
+            return self.call_ps_solo_bytes_per_s
+        return min(self.call_ps_solo_bytes_per_s, self.call_ps_nic_bytes_per_s / w)
+
+
+class NicPS:
+    """`CALL_NIC_PS`: one serving stage's NIC as a fluid. `flows`: the calls on the
+    wire, by post order, each ``[bytes left, bytes start, start, job, write,
+    bytes]`` (its bytes start moving after the law's fixed part); `tl`: the time
+    the fluid has run to; `token`: when the issue token is next free; `gets` /
+    `puts`: the rank's Store windows. A call is on the wire from its start to its
+    end and counts in the share all along; its bytes move between. A call posted
+    before `tl` (learned late: a write request taken after the fluid ran past its
+    post) joins at `tl` with what it would have moved since its bytes started at
+    the rate there taken off (`late` counts them); the calls ended before are not
+    re-priced -- `settle_serial`'s 'decided once' carried to the fluid."""
+
+    def __init__(self, law: PSLaw) -> None:
+        self.law = law
+        self.flows: dict = {}
+        self.where: dict = {}
+        self.seq = 0
+        self.tl = -math.inf
+        self.token = -math.inf
+        self.gets, self.puts = Wire(), Wire()
+        self.late = 0
+
+    def clone(self, remap: dict) -> NicPS:
+        """A copy whose calls belong to the jobs ``remap[id(job)]`` (`first_done`'s
+        clones); the windows are copied, the original left as it was."""
+        c = NicPS(self.law)
+        c.seq, c.tl, c.token, c.late = self.seq, self.tl, self.token, self.late
+        c.gets, c.puts = self.gets.copy(), self.puts.copy()
+        for s, f in self.flows.items():
+            job = remap[id(f[3])]
+            c.flows[s] = [f[0], f[1], f[2], job, f[4], f[5]]
+            c.where[(id(job), f[4])] = s
+        return c
+
+    def busy(self, job, j: int) -> bool:
+        """Whether write `j` of `job` has a call on the wire."""
+        return (id(job), j) in self.where
+
+    def rate(self, t: float, calls: int | None = None) -> float:
+        """A call's rate at `t` with `calls` on the wire (default: those on it now)."""
+        n = len(self.flows) if calls is None else calls
+        return self.law.rate(n, self.gets.count(t), self.puts.count(t))
+
+    def _boundary(self, t: float) -> float:
+        """The next Store window start or end after `t`."""
+        nb = math.inf
+        for w in (self.gets, self.puts):
+            for xs in (w._s, w._e):
+                i = bisect.bisect_right(xs, t)
+                if i < len(xs):
+                    nb = min(nb, xs[i])
+        return nb
+
+    def advance(self, t: float) -> None:
+        """Run the fluid to `t` (no call starts or ends before it)."""
+        if t <= self.tl:
+            return
+        a = self.tl
+        while self.flows and a < t:
+            b = min(t, self._boundary(a))
+            r = self.rate(a)
+            for f in self.flows.values():
+                x = max(a, f[1])
+                if b > x:
+                    f[0] -= r * (b - x)
+            a = b
+        self.tl = t
+
+    def next_end(self):
+        """``(time, seq)`` of the earliest end of a call on the wire were no call to
+        start (None with none)."""
+        if not self.flows:
+            return None
+        fl = {s: [f[0], f[1]] for s, f in self.flows.items()}
+        t, n = self.tl, len(self.flows)
+        while True:
+            r = self.rate(t, n)
+            nxt = min([self._boundary(t)] + [bs for _, bs in fl.values() if bs > t])
+            best = None
+            for s, (left, bs) in fl.items():
+                if bs <= t:
+                    e = t + max(left, 0.0) / r
+                    if best is None or (e, s) < best:
+                        best = (e, s)
+            if best is not None and best[0] <= nxt:
+                return best
+            for f in fl.values():
+                x = max(t, f[1])
+                if nxt > x:
+                    f[0] -= r * (nxt - x)
+            t = nxt
+
+    def ends(self) -> dict:
+        """Each call's end on the wire were no call to start, by seq."""
+        c = NicPS(self.law)
+        c.tl, c.gets, c.puts = self.tl, self.gets, self.puts
+        c.flows = {s: [f[0], f[1], f[2], None, f[4], f[5]] for s, f in self.flows.items()}
+        out = {}
+        while c.flows:
+            t, s = c.next_end()
+            c.advance(t)
+            del c.flows[s]
+            out[s] = t
+        return out
+
+    def forget_before(self, floor: float) -> None:
+        """Drop the Store windows ended before `floor` (`Wire.forget_before`)."""
+        self.gets.forget_before(floor)
+        self.puts.forget_before(floor)
+
+
+def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: NicPS, spans: Wire, cap: int,
+              first: tuple | None = None) -> float | None:
+    """`CALL_NIC_PS`: decide every call asked by `until` (before it, with
+    `before`) of one stage's `SerialServe` jobs on the stage's fluid `nic`, in
+    time order: a call asked is ready at its post (`SerialServe.call_start`: its
+    worker's wait and, on a write's first call, the gather), takes the issue
+    token (FIFO) and posts at ``max(ready, token free)``, the token then held
+    ``call_ps_issue_hold_s``; it joins the fluid there and ends when its bytes are
+    moved (`NicPS`). An end is decided once the fluid reaches it -- at or before
+    `until`, or before a call asked by `until` still to post -- and then, as
+    `settle_serial` does, a call that leaves bytes asks the next after
+    ``law.gap`` of the stage's write tasks in service at its end; a write whose
+    last call ended counts in `spans` until its end. A call still on the wire
+    past that stays undecided: its write's next ask reads the end it would have
+    were nothing new to come (a lower bound, as later posts only slow it) and
+    its bytes stay with the write. The worker's wait, the long-gap count, the
+    calls on the NIC at the post (``nsum``) and the log are kept as `decide` keeps
+    them. With `first` (`first_done`, ``until`` inf) it stops once nothing left
+    can end before the earliest transfer (with `writes`, write) end past `after`
+    it has decided, and returns it (``inf`` for none); None otherwise."""
+    ps = nic.law
+    hold = ps.call_ps_issue_hold_s
+
+    def tasks(t: float) -> int:
+        live = sum(1 for job in jobs if job.a <= t for w in job.writes if w[1] > 0)
+        return min(cap, live + spans.count(t))
+
+    def asked(w) -> bool:
+        return w[1] > 0 and (w[0] < until if before else w[0] <= until)
+
+    index = {id(job): i for i, job in enumerate(jobs)}
+    heap: list = []
+    order = itertools.count()
+
+    def ready(i: int, j: int) -> None:
+        heapq.heappush(heap, (jobs[i].call_start(j), 0, next(order), i, j))
+
+    for i, job in enumerate(jobs):
+        if job.done is None:
+            for j, w in enumerate(job.writes):
+                if asked(w) and not nic.busy(job, j):
+                    ready(i, j)
+    best = math.inf
+
+    def end_call(seq: int, t: float) -> None:
+        nonlocal best
+        f = nic.flows.pop(seq)
+        job, j = f[3], f[4]
+        del nic.where[(id(job), j)]
+        w = job.writes[j]
+        w[1] -= f[5]
+        w[0] = t
+        if job.log is not None:
+            job.log.append((f[2], t))
+        if gap and w[1] > 0:
+            k = tasks(t)
+            g = law.gap(k)
+            w[0] = t + g
+            job.gapped[j] += g
+            job.wsum[j] += k
+        if w[1] <= 0:
+            spans.add(job.a, t)
+            if first is not None:
+                after, writes = first
+                if writes:
+                    done = t
+                elif all(x[1] <= 0 for x in job.writes):
+                    done = max(x[0] for x in job.writes)
+                else:
+                    done = math.inf
+                if after < done < best:
+                    best = done
+        elif asked(w):
+            ready(index[id(job)], j)
+
+    while True:
+        tq = heap[0][0] if heap else math.inf
+        ne = nic.next_end()
+        te = ne[0] if ne is not None else math.inf
+        if first is not None and min(tq, te) >= best:
+            break
+        if te <= tq:  # an end first, at equal times too: it frees its share
+            if te == math.inf or not (te <= until or heap):
+                break  # nothing asked left to post, the rest past until: undecided
+            nic.advance(te)
+            end_call(ne[1], te)
+            # calls that end with it but for rounding (equal shares from equal starts) end there too
+            for s in [s for s, f in nic.flows.items() if f[1] <= te and f[0] <= 1e-9 * f[5]]:
+                end_call(s, te)
+            continue
+        t, kind, _, i, j = heapq.heappop(heap)
+        job = jobs[i]
+        w = job.writes[j]
+        if kind == 0:  # ready: the issue token, FIFO in ready time
+            s = max(t, nic.token) if hold > 0 else t
+            if hold > 0:
+                nic.token = s + hold
+            heapq.heappush(heap, (s, 1, next(order), i, j))
+            continue
+        # the post at t, as SerialServe.decide keeps its books
+        e = w[0]
+        wait = max(0.0, job.launched(e) - e) if job.serial[j] else 0.0
+        moved = min(float(job.serve.chunk_bytes), w[1])
+        n = 1 + len(nic.flows)
+        if t >= nic.tl:
+            nic.advance(t)
+            flow = [moved, t + ps.call_ps_c0_s, t, job, j, moved]
+        else:  # learned late: joins at tl
+            nic.late += 1
+            b0 = t + ps.call_ps_c0_s
+            if b0 >= nic.tl:
+                flow = [moved, b0, t, job, j, moved]
+            else:
+                flow = [max(0.0, moved - (nic.tl - b0) * nic.rate(nic.tl, n)), nic.tl, t, job, j, moved]
+        nic.flows[nic.seq] = flow
+        nic.where[(id(job), j)] = nic.seq
+        nic.seq += 1
+        job.nsum[j] += n
+        if not w[2] and wait * 1e3 > LONG_GAP_MS:
+            job.long[j] += 1
+        w[2] = False
+        job.waited[j] += wait
+        job.calls[j] += 1
+        w[0] = t
+    if first is None:
+        for s, end in nic.ends().items():
+            f = nic.flows[s]
+            f[3].writes[f[4]][0] = end
+    return best if first is not None else None
+
+
 def first_done(jobs, after: float, law: CallLaw, gap: bool, nic: bool, wire: Wire, spans: Wire, cap: int,
-               writes: bool = False) -> float:
+               writes: bool = False, ps: NicPS | None = None) -> float:
     """``COMPASS_KV_NOTICE_AT_DONE=1`` (`connector.NOTICE_AT_DONE`): the earliest
     end past `after` of one of the `SerialServe` `jobs`' transfers -- with
     `writes`, of one of their writes -- were nothing new to come: their calls
     not yet decided decided as `settle_serial` decides them, on copies of the
-    jobs, `wire` and `spans`, which are left as they were. ``inf`` for none."""
+    jobs, `wire` and `spans`, which are left as they were. ``inf`` for none.
+    With `ps` (`CALL_NIC_PS`) on a copy of the stage's fluid, by `settle_ps`."""
     clones = []
     for job in jobs:
         c = copy.copy(job)
@@ -737,6 +1054,9 @@ def first_done(jobs, after: float, law: CallLaw, gap: bool, nic: bool, wire: Wir
             setattr(c, name, list(getattr(job, name)))
         c.log = None
         clones.append(c)
+    if ps is not None:
+        remap = {id(job): c for job, c in zip(jobs, clones)}
+        return settle_ps(clones, math.inf, False, law, gap, ps.clone(remap), spans.copy(), cap, first=(after, writes))
     return settle_serial(clones, math.inf, False, law, gap, nic, wire.copy(), spans.copy(), cap, first=(after, writes))
 
 
