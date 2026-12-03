@@ -3,11 +3,16 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """`compass run --export B`: the bundle of one `compass run` command, which
 carries its calibration to a machine with no GPU; `compass run --bundle B`:
-its check and replay there.
+its check and replay there. `deploy.sh B export` and `deploy.sh D run --bundle
+B`: a `scripts/compass/deploy.sh` deployment's (`deploy`).
 
     compass run <run flags> --store S --export B -- <ATOM args>
 
     compass run --bundle B (--out D | --check) [per-run flags] -- --model DIR
+
+    deploy.sh B export <run flags> --prefill ... --decode ... --router -- ...
+
+    deploy.sh D run --bundle B [per-run flags] -- --model DIR
 
 `export` resolves the command as `--check` does (`lacking.lacking`), refusing
 each lacking input with the command that makes it, as `--check` prints it, but
@@ -45,8 +50,8 @@ its run would.
 tree, with ``--store B/store``, and ``args`` with DIR for ``{model}``. It
 takes the place of every other flag and ATOM argument, each refused beside it
 naming both values, but the user's own (`USERS`). A ``deploy.sh`` bundle
-refuses, naming the command that replays it. Before any server, refused by
-name, in order:
+beside ``--out`` refuses, naming the command that replays it. Before any
+server, refused by name, in order:
 
 - the tree: this one's ATOM digest other than ``made.tree.atom``, naming both
   and the export's commit, before any entry is read;
@@ -61,25 +66,39 @@ name, in order:
 - the configuration: each key of the replayed run file's
   `configuration_digests` other than the manifest's, or in one of them only.
 
-``--check`` stops there, exit 0.
+``--check`` stops there, exit 0; ``--check prefill`` or ``--check decode``
+beside ``--bundle`` refuses.
+
+A deployment's bundle (`deploy`) holds ``sides`` in place of ``args``, each
+side's ``args`` and its ``instances``' own words; in ``env``, beside
+``process``, each of `DEPLOYED` as set, the router log copied into
+``inputs/``; and ``router``, ``{model}`` for ``--model-path``'s value. Its
+export and check resolve each instance as ``--check prefill|decode`` resolves
+its side, under its own ``--env`` too (`_deployed`), into
+`runfile.deployment`'s run file; its replay refuses ``--prefill``,
+``--decode`` and ``--router`` beside ``--bundle``.
 """
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import shutil
 import socket
+import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactRefusal, ArtifactStore, Kind
 from atom.compass.artifacts.provenance import _run, _stamp
 from atom.compass.artifacts.store import recording
-from atom.compass.drive import identity, lacking, runfile
+from atom.compass.drive import identity, lacking, runfile, serve
 from atom.compass.run.step_grid import TABLES, keyed_env
+from atom.compass.spec import SpecRefusal
 from atom.compass.spec.layers import _locate
 
 SCHEMA_VERSION = 1
@@ -109,11 +128,19 @@ REFUSED = {
 }
 #: The flags, by dest, the manifest's ``run`` leaves out.
 LEFT_OUT = (*compass_run.PER_RUN, "export", "out", "check", "help")
-#: The command a `compass run` bundle holds; another's replays elsewhere.
-COMMAND = "compass run"
-#: The flags, by dest, a replay takes beside ``--bundle``: the user's own and
-#: the per-run ones but ``--store``, which is the bundle's.
-USERS = ("bundle", "out", "check", *(set(compass_run.PER_RUN) - {"store"}))
+#: The command a `compass run` bundle holds, and a deployment's.
+COMMAND, DEPLOY = "compass run", "deploy.sh"
+#: The script that replays a deployment's bundle.
+SCRIPT = TREE / "scripts/compass/deploy.sh"
+#: The flags, by dest, a replay takes beside ``--bundle``: the per-run ones but
+#: ``--store``, which is the bundle's, and, on `compass run`, the user's own.
+DEPLOY_USERS = ("bundle", *(set(compass_run.PER_RUN) - {"store"}))
+USERS = ("out", "check", *DEPLOY_USERS)
+#: A deployment's variables its manifest's ``env`` holds beside ``process``,
+#: as set; the last names the router log, which it carries in ``inputs/``.
+DEPLOYED = ("PREFILL_ENV", "DECODE_ENV", "SEED", "COMPASS_SIM_ROUTER_LOG")
+#: The words that start a deployment's instance or its router.
+MARKERS = ("--prefill", "--decode", "--router")
 #: Why a replay's ``machine`` moves where its entries all resolve.
 MOVED = (
     "; machine moves with a datasheet, network file or committed platform "
@@ -125,16 +152,63 @@ def export(parser, args, atom_args) -> None:
     """Write the bundle of the `compass run` command `args`, parsed by `parser`,
     and ATOM's arguments `atom_args` into ``args.export``."""
     b = Path(args.export)
-    _refuse(args, b)
+    _refuse(args, b, f"--export {b}")
     with recording() as read:
         run = _resolved(args, atom_args, f"--export {b}")
+    ranks = run["data_parallel_size"]
+
+    def held(inputs) -> dict:
+        return {
+            "command": COMMAND,
+            "run": _run_flags(parser, args, lambda d, v: _placed(d, v, inputs, ranks)),
+            "args": _model_free(atom_args),
+            "env": {"process": _process_env(inputs)},
+        }
+
+    _written(b, read, run, held)
+
+
+def export_deployment(b: Path, flags, sides: dict, router) -> None:
+    """Write into `b` the bundle of the `deploy.sh run` deployment of the run
+    flags `flags`, ``--kv-over-network`` among them when given; its `sides`,
+    ``prefill`` and ``decode``, each its ATOM arguments and its instances' own
+    words; and its router's arguments `router`."""
+    refuser = f"deploy.sh {b} export"
+    parser = _deploy_parser()
+    args = parser.parse_args(flags)
+    _refuse(args, b, refuser)
+    with recording() as read:
+        run = _deployed(args, sides, router, refuser)
+    ranks = run[compass_run.DP_WIDTHS["D"]]
+
+    def held(inputs) -> dict:
+        env = {k: os.environ[k] for k in DEPLOYED if os.environ.get(k)}
+        if log := env.get(DEPLOYED[-1]):
+            env[DEPLOYED[-1]] = inputs.place(log)
+        return {
+            "command": DEPLOY,
+            "run": _run_flags(parser, args, lambda d, v: _placed(d, v, inputs, ranks)),
+            "sides": {
+                side: {"args": _model_free(atom_args), "instances": owns}
+                for side, (atom_args, owns) in sides.items()
+            },
+            "env": {"process": _process_env(inputs), **env},
+            "router": _model_free(router, "--model-path"),
+        }
+
+    _written(b, read, run, held)
+
+
+def _written(b: Path, read, run: dict, held) -> None:
+    """Write into `b`, through a staging directory beside it, the bundle of
+    the run file `run`, whose resolution read the entries `read`: a copy of
+    each in ``store/``, and the manifest, `held(inputs)` with each entry,
+    each file `held` placed in `inputs` and the configuration."""
     b.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(dir=b.parent, prefix=f".{b.name}."))
     try:
         inputs = _Inputs(staging / INPUTS)
-        ranks = run["data_parallel_size"]
-        flags = _run_flags(parser, args, lambda d, v: _placed(d, v, inputs, ranks))
-        env = _process_env(inputs)
+        body = held(inputs)
         entries = {entry.key: entry for entry in read}
         for key, entry in entries.items():
             at = ArtifactStore(staging / STORE).directory_for(key)
@@ -142,10 +216,7 @@ def export(parser, args, atom_args) -> None:
         manifest = {
             "schema_version": SCHEMA_VERSION,
             "made": _made(),
-            "command": "compass run",
-            "run": flags,
-            "args": _model_free(atom_args),
-            "env": {"process": env},
+            **body,
             "entries": [
                 {"kind": k.kind.value, "token": k.token(), "digest": e.digest}
                 for k, e in entries.items()
@@ -175,24 +246,195 @@ def configuration_digests(run: dict) -> dict:
     }
 
 
-def replay(parser_of, words, atom_args) -> tuple:
+def replay(parser_of, words, atom_args) -> tuple | None:
     """The `compass run` command the bundle ``--bundle B`` among the run flags
     `words` holds, once B passes the check, as ``(args, atom_args, run)``: its
     flags with the user's `words` beside them, parsed by a parser
     `parser_of` makes; its ATOM arguments with the model the user's
-    `atom_args` name; and its run file."""
+    `atom_args` name; and its run file. None under ``--check``, which stops
+    after the check, a `deploy.sh` bundle's (`_deployment`) included."""
     given = _given(parser_of(), words)
     b = Path(given["bundle"]).resolve()
     manifest = json.loads((b / MANIFEST).read_text())
-    if manifest["command"] != COMMAND:
+    if given.get("check", True) is not True:
         raise ValueError(
-            f"--bundle {b} holds a {manifest['command']} deployment, which "
-            f"deploy.sh replays: deploy.sh {given.get('out', 'D')} run --bundle {b}"
+            f"--check {given['check']} beside --bundle {b}: a bundle is checked "
+            "by --check alone, each side of a deployment's included"
         )
+    if manifest["command"] != COMMAND:
+        if "out" in given or "check" not in given:
+            raise ValueError(
+                f"--bundle {b} holds a {manifest['command']} deployment, which "
+                f"deploy.sh replays: deploy.sh {given.get('out', 'D')} run --bundle {b}"
+            )
+        _deployment(b, manifest, [w for w in words if w != "--check"], atom_args)
+        return None
     run_words = [_at(word, b) for word in manifest["run"]]
     run_words += ["--store", str(b / STORE)]
-    parser, bundled = parser_of(), _given(parser_of(), run_words)
-    if beside := sorted(given.keys() - set(USERS)):
+    _beside(parser_of, b, words, run_words, USERS)
+    replays = f"ATOM's arguments {' '.join(manifest['args'])}"
+    atom_args = _modelled(manifest["args"], _model(b, atom_args, replays))
+    parser = parser_of()
+    args = parser.parse_args([*run_words, *words])
+    if not (args.out or args.check):
+        parser.error("the following arguments are required: --out, or --check")
+    _held(b, manifest)
+    _environment(b, manifest)
+    run = _resolved(args, atom_args, f"--bundle {b}")
+    _compared(b, run, manifest)
+    return None if args.check else (args, atom_args, run)
+
+
+def deploy(argv) -> None:
+    """`deploy.sh`'s bundle commands, from the words the script hands them:
+    ``export B KV`` and its words, counted, as `_handed` takes them, KV 1 for
+    ``--kv-over-network``; or ``replay D`` and the words after its ``run``,
+    which, once the bundle passes its check (`_deployment`), runs ``deploy.sh
+    D run`` with the words and variables it replays, in place of this process.
+    A refusal exits 1, naming it."""
+    command, out, *words = argv
+    try:
+        if command == "export":
+            over, *words = words
+            flags, sides, router = _handed(words)
+            flags += ["--kv-over-network"] * int(over)
+            return export_deployment(Path(out), flags, sides, router)
+        cut = words.index("--") if "--" in words else len(words)
+        flags, atom_args = words[:cut], words[cut + 1 :]
+        if marked := [w for w in flags if w in MARKERS]:
+            raise ValueError(
+                f"run --bundle replays its bundle's instances and router, and "
+                f"{' '.join(marked)} stands beside it"
+            )
+        b = Path(_given(_deploy_parser(), flags)["bundle"]).resolve()
+        manifest = json.loads((b / MANIFEST).read_text())
+        if manifest["command"] != DEPLOY:
+            raise ValueError(
+                f"--bundle {b} holds a {manifest['command']} command, which "
+                f"compass run replays: compass run --bundle {b} --out D -- --model DIR"
+            )
+        replayed = _deployment(b, manifest, flags, atom_args)
+    except (ValueError, OSError, ArtifactRefusal, SpecRefusal) as refused:
+        sys.exit(f"deploy: {refused}")
+    sys.stdout.flush()
+    os.execvp("bash", ["bash", str(SCRIPT), out, "run", *replayed])
+
+
+def _handed(words) -> tuple:
+    """The run flags, sides and router's arguments of the words `deploy.sh`
+    hands `deploy`: its run flags, the prefill side's ATOM arguments, the
+    decode side's and the router's, each counted; then each instance's side and
+    its own words, counted."""
+    words = list(words)
+
+    def counted() -> list[str]:
+        n = int(words.pop(0))
+        taken = words[:n]
+        del words[:n]
+        return taken
+
+    flags, prefill, decode, router = counted(), counted(), counted(), counted()
+    sides = {"prefill": (prefill, []), "decode": (decode, [])}
+    while words:
+        sides[words.pop(0)][1].append(counted())
+    return flags, sides, router
+
+
+def _deployment(b: Path, manifest: dict, words, atom_args) -> list[str]:
+    """The `deploy.sh run` words that replay the deployment the bundle `b`'s
+    `manifest` holds, once `b` passes the check, its variables set in this
+    process: its run flags, the per-run ones among `words` beside them and its
+    store `b`'s; each instance; and the router; the model the user's
+    `atom_args` name in each ``{model}``."""
+    run_words = [_at(word, b) for word in manifest["run"]]
+    run_words += ["--store", str(b / STORE)]
+    _beside(_deploy_parser, b, words, run_words, DEPLOY_USERS)
+    model = _model(b, atom_args, "each instance's ATOM arguments and the router's")
+    sides = {
+        side: (_modelled(held["args"], model), held["instances"])
+        for side, held in manifest["sides"].items()
+    }
+    router = _modelled(manifest["router"], model)
+    users = _less_bundle(words)
+    args = _deploy_parser().parse_args([*run_words, *users])
+    _held(b, manifest)
+    _environment(b, manifest)
+    _compared(b, _deployed(args, sides, router, f"--bundle {b}"), manifest)
+    replayed = [*run_words, *users]
+    for side, (side_args, owns) in sides.items():
+        for own in owns:
+            replayed += [f"--{side}", *own, "--", *side_args]
+    return [*replayed, "--router", "--", *router]
+
+
+def _deployed(args, sides: dict, router, refuser: str) -> dict:
+    """`runfile.deployment`'s run file of the deployment of the run flags
+    `args`, each side's ATOM arguments and instances' own words in `sides`,
+    and the router's arguments `router`, each instance resolved as ``--check
+    prefill`` or ``--check decode`` resolves its side, under its own ``--env``
+    too, those alike once, and printed as ``--check`` prints it; refused as
+    `refuser` where one lacks what `_lacking` refuses."""
+    from atom.compass.drive import run as drive_run
+
+    checked = argparse.Namespace(**vars(args), out=None, coverage=None)
+    instances = {}
+    for side, (atom_args, owns) in sides.items():
+        serve._refuse(atom_args)
+        named = [side if len(owns) == 1 else f"{side}{k}" for k in range(len(owns))]
+        envs = [drive_run.side_vars(side, os.environ) | _own_env(o) for o in owns]
+        alike = {}
+        for name, env in zip(named, envs):
+            alike.setdefault(tuple(sorted(env.items())), []).append(name)
+        connectors = (drive_run.SIMULATED, drive_run.REAL)
+        each = [drive_run.side_args(side, atom_args, c) for c in connectors]
+        for env, names in alike.items():
+            with patch.dict(os.environ, env):
+                found = _lacking(
+                    refuser, " and ".join(names), checked, *each, dict(env)
+                )
+            print(f"{', '.join(names)}:\n{found}")
+        instances[side] = [
+            (name, lambda env=env: {**os.environ, **env})
+            for name, env in zip(named, envs)
+        ]
+    over = "inter_node" if args.kv_over_network else "intra_node"
+    prefill, decode = sides["prefill"][0], sides["decode"][0]
+    return runfile.deployment(args, prefill, decode, over, instances, router)
+
+
+def _own_env(words) -> dict:
+    """The variables an instance's own `words` set, each by ``--env NAME=VALUE``."""
+    return dict(v.split("=", 1) for w, v in itertools.pairwise(words) if w == "--env")
+
+
+def _deploy_parser() -> argparse.ArgumentParser:
+    """`deploy.sh run`'s parser of its run flags (`runfile.deployment_parser`),
+    with ``--kv-over-network``, which the script takes itself, and
+    ``--bundle``."""
+    parser = runfile.deployment_parser()
+    parser.add_argument("--kv-over-network", action="store_true")
+    parser.add_argument("--bundle", metavar="B")
+    return parser
+
+
+def _less_bundle(words) -> list[str]:
+    """The run flags `words` less their ``--bundle B``."""
+    kept, given = [], iter(words)
+    for word in given:
+        if word == "--bundle":
+            next(given, None)
+        elif not word.startswith("--bundle="):
+            kept.append(word)
+    return kept
+
+
+def _beside(parser_of, b: Path, words, run_words, users) -> None:
+    """Refuse each flag of the run flags `words` but `users`, by dest, beside
+    ``--bundle b``, which replays `run_words`, naming its value here and the
+    bundle's, as parsers `parser_of` makes take them."""
+    given, bundled = _given(parser_of(), words), _given(parser_of(), run_words)
+    parser = parser_of()
+    if beside := sorted(given.keys() - set(users)):
         named = (
             f"{_said(parser, d, given[d])} here, "
             + (_said(parser, d, bundled[d]) if d in bundled else "none")
@@ -200,10 +442,12 @@ def replay(parser_of, words, atom_args) -> tuple:
             for d in beside
         )
         raise ValueError(f"--bundle {b} replays its flags: " + "; ".join(named))
-    atom_args = _atom_args(b, manifest["args"], atom_args)
-    args = parser.parse_args([*run_words, *words])
-    if not (args.out or args.check):
-        parser.error("the following arguments are required: --out, or --check")
+
+
+def _held(b: Path, manifest: dict) -> None:
+    """Refuse the bundle `b` on a tree at another ATOM digest than its
+    `manifest`'s, before any entry is read; then what in it is not as
+    `manifest` lists it (`_unsealed`)."""
     made = manifest["made"]["tree"]
     if (digest := compass_run.atom_digest()) != made["atom"]:
         raise ValueError(
@@ -215,12 +459,29 @@ def replay(parser_of, words, atom_args) -> tuple:
         raise ValueError(
             f"--bundle {b} is not as its export wrote it:\n  " + "\n  ".join(faults)
         )
-    for name in _recorded():
-        del os.environ[name]
-    process = manifest["env"]["process"].items()
-    os.environ.update({k: _at(v, b) if k.startswith(TABLES) else v for k, v in process})
+
+
+def _environment(b: Path, manifest: dict) -> None:
+    """This process's variables as the bundle `b`'s replay takes them: each one
+    export records (`_recorded`) leaves, each of `DEPLOYED` too on a
+    deployment's, and `manifest`'s are set, a table or router log at its place
+    in `b` or this tree; then a run switch set refuses."""
+    deployed = DEPLOYED if manifest["command"] == DEPLOY else ()
+    for name in [*_recorded(), *deployed]:
+        os.environ.pop(name, None)
+    held = manifest["env"]["process"] | {
+        k: v for k, v in manifest["env"].items() if k != "process"
+    }
+    places = (TABLES, DEPLOYED[-1])
+    os.environ.update(
+        {k: _at(v, b) if k.startswith(places) else v for k, v in held.items()}
+    )
     _refuse_switches(f"--bundle {b}")
-    run = _resolved(args, atom_args, f"--bundle {b}")
+
+
+def _compared(b: Path, run: dict, manifest: dict) -> None:
+    """Refuse the replay's run file `run` where its configuration differs, key
+    by key, from the bundle `b`'s `manifest`'s, naming each key."""
     here, there = configuration_digests(run), manifest["configuration"]
     differ = sorted(
         k for k in here.keys() | there.keys() if here.get(k) != there.get(k)
@@ -230,7 +491,6 @@ def replay(parser_of, words, atom_args) -> tuple:
             f"--bundle {b}: the replay's configuration differs from its "
             f"export's at {', '.join(differ)}" + (MOVED if "machine" in differ else "")
         )
-    return args, atom_args, run
 
 
 def _given(parser, words) -> dict:
@@ -257,19 +517,27 @@ def _at(word: str, b: Path) -> str:
     return str(b / word) if word.startswith(f"{INPUTS}/") else word
 
 
-def _atom_args(b: Path, bundled, atom_args) -> list[str]:
-    """The bundle `b`'s ATOM arguments `bundled`, with the model ``--model``
-    names in the user's `atom_args`, which name nothing else."""
+def _model(b: Path, atom_args, replays: str) -> str:
+    """The model directory the user's `atom_args` name, beside the bundle `b`,
+    which `replays` the rest; they name nothing else."""
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--model")
     given, rest = parser.parse_known_args(atom_args)
     if rest or not given.model:
         raise ValueError(
-            f"-- {' '.join(atom_args)} beside --bundle {b}, which replays ATOM's "
-            f"arguments {' '.join(bundled)}: give -- --model DIR alone"
+            f"-- {' '.join(atom_args)} beside --bundle {b}, which replays "
+            f"{replays}: give -- --model DIR alone"
         )
-    model = (MODEL, f"--model={MODEL}")
-    return [w.replace(MODEL, given.model) if w in model else w for w in bundled]
+    return given.model
+
+
+def _modelled(words, model: str) -> list[str]:
+    """A bundle's `words` with `model` for its `MODEL`, as a value alone or a
+    flag's after ``=``."""
+    return [
+        w.replace(MODEL, model) if w == MODEL or w.endswith(f"={MODEL}") else w
+        for w in words
+    ]
 
 
 def _unsealed(b: Path, manifest: dict) -> list[str]:
@@ -314,18 +582,25 @@ def _unsealed(b: Path, manifest: dict) -> list[str]:
 
 def _resolved(args, atom_args, refuser: str) -> dict:
     """The run file of `args` and ATOM's arguments `atom_args`, its acceptance
-    record as `compass run` names it, once `lacking.lacking` finds nothing
-    lacking but a decode rung with no vector, printed as ``--check`` prints
-    it; else refused as `refuser`, naming what lacks."""
-    lacks, apart = lacking.lacking(args, atom_args)
-    if [lack for lack in lacks if lack[1] != lacking.COVERAGE]:
-        refused = f"{refuser} refuses what the run lacks:\n"
-        raise ValueError(refused + lacking.printed(lacks, []))
+    record as `compass run` names it, once `_lacking` finds what the run
+    lacks passes, printed as ``--check`` prints it."""
+    lacks = _lacking(refuser, "the run", args, atom_args)
     run = runfile.build(args, atom_args)
     if record := args.acceptance_record:
         run[compass_run.ACCEPTANCE_RECORD] = str(Path(record).resolve())
-    print(lacking.printed(lacks, apart))
+    print(lacks)
     return run
+
+
+def _lacking(refuser: str, what: str, *given) -> str:
+    """What `lacking.lacking(*given)` finds `what` lacks, printed as ``--check``
+    prints it, when that is nothing but a decode rung with no vector; else
+    refused as `refuser`, naming what lacks."""
+    lacks, apart = lacking.lacking(*given)
+    if [lack for lack in lacks if lack[1] != lacking.COVERAGE]:
+        refused = f"{refuser} refuses what {what} lacks:\n"
+        raise ValueError(refused + lacking.printed(lacks, []))
+    return lacking.printed(lacks, apart)
 
 
 def _refuse_switches(refuser: str) -> None:
@@ -337,14 +612,15 @@ def _refuse_switches(refuser: str) -> None:
         )
 
 
-def _refuse(args, b: Path) -> None:
-    """Refuse what no bundle carries, naming it, before anything is read."""
+def _refuse(args, b: Path, refuser: str) -> None:
+    """Refuse, as `refuser`, what no bundle carries, naming it, before anything
+    is read."""
     for dest, (flag, why) in REFUSED.items():
-        if getattr(args, dest):
-            raise ValueError(f"--export {b} refuses {flag}: {why}")
-    _refuse_switches(f"--export {b}")
+        if getattr(args, dest, None):
+            raise ValueError(f"{refuser} refuses {flag}: {why}")
+    _refuse_switches(refuser)
     if b.exists() and not (b.is_dir() and not any(b.iterdir())):
-        raise ValueError(f"--export {b}: it holds something; name an absent or empty B")
+        raise ValueError(f"{refuser}: it holds something; name an absent or empty B")
 
 
 def _run_flags(parser, args, placed) -> list[str]:
@@ -433,15 +709,15 @@ def _process_env(inputs: _Inputs) -> dict:
     }
 
 
-def _model_free(atom_args) -> list[str]:
-    """ATOM's arguments `atom_args`, `MODEL` in place of ``--model``'s value."""
+def _model_free(atom_args, flag: str = "--model") -> list[str]:
+    """The arguments `atom_args`, `MODEL` in place of `flag`'s value."""
     words, given = [], iter(atom_args)
     for word in given:
-        if word == "--model":
+        if word == flag:
             words += [word, MODEL]
             next(given, None)
         else:
-            words.append(f"--model={MODEL}" if word.startswith("--model=") else word)
+            words.append(f"{flag}={MODEL}" if word.startswith(f"{flag}=") else word)
     return words
 
 
