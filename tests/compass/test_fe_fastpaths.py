@@ -15,6 +15,7 @@ is lost part way through its stream.
 import asyncio
 import gc
 
+import anyio
 import pytest
 import uvicorn
 from anyio.streams import memory
@@ -194,3 +195,75 @@ def test_a_library_at_another_version_keeps_its_own_code(other, monkeypatch):
             assert now is was
         else:
             assert now.__wrapped__ is was
+
+
+async def _receive_outcomes() -> list:
+    """What each `receive` of a memory object stream gives or raises: an item
+    buffered, a sender waiting, a receiver waiting, two receives by one task,
+    a waiting receiver cancelled before the send it waits for, and the send
+    and receive sides closed, with a receiver waiting and without."""
+    log = []
+
+    async def receive(tag, stream):
+        try:
+            log.append((tag, await stream.receive()))
+        except Exception as e:  # noqa: BLE001 - the outcome is the result
+            log.append((tag, type(e).__name__))
+
+    def started(coro):
+        return asyncio.ensure_future(coro)
+
+    send, recv = anyio.create_memory_object_stream(1)
+    await send.send("buffered")
+    await receive("buffered", recv)
+    waiting = started(receive("waiting", recv))
+    await asyncio.sleep(0)
+    await send.send("to the waiter")
+    await waiting
+    cancelled = started(receive("cancelled", recv))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    cancelled.cancel()
+    send.send_nowait("past the cancelled")  # the cancelled receiver is skipped
+    await asyncio.gather(cancelled, return_exceptions=True)
+    log.append(("cancelled task", cancelled.cancelled()))
+    await receive("after the cancel", recv)
+
+    async def two():  # one task's receives, both waited for
+        await receive("twice 1", recv)
+        await receive("twice 2", recv)
+
+    twice = started(two())
+    for item in ("one", "two"):
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        await send.send(item)
+    await twice
+    send0, recv0 = anyio.create_memory_object_stream(0)
+    sender = started(send0.send("from a waiting sender"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    await receive("sender waiting", recv0)
+    await sender
+    ends = started(receive("send side closes", recv0))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    send0.close()
+    await ends
+    await receive("send side closed", recv0)
+    recv0.close()
+    await receive("receive side closed", recv0)
+    return log
+
+
+def test_receive_gives_and_raises_what_anyio_s_own_does():
+    """Each `receive` outcome through the fast path, buffered, handed over by
+    a waiting sender or waited for, skipped by a send while its task is
+    cancelled, or ended by either side closing, is anyio's own."""
+    own = asyncio.run(asyncio.wait_for(_receive_outcomes(), 10))
+    fe_fastpaths.install()
+    fast = asyncio.run(asyncio.wait_for(_receive_outcomes(), 10))
+    assert fast == own
+    assert ("cancelled task", True) in own
+    assert ("send side closed", "EndOfStream") in own
+    assert ("receive side closed", "ClosedResourceError") in own

@@ -279,6 +279,8 @@ class LPRuntime:
     def _lowering(self) -> bool:
         """A promise made since the last request lies below the one told: the
         LP answers no call of its own until a request carries it."""
+        if not self.promises:
+            return False
         told = self.promised
         return any(t < told.get(ch, -math.inf) for ch, t in self.promises.items())
 
@@ -548,20 +550,31 @@ class LPRuntime:
     def _own_step(self, kind: str, t: float, G: float) -> None:
         """Answer a call below the ceiling, as the authority would: walk the
         messages sent ahead up to `G`, and keep the step for the next call. A
-        send offered in the walk, at an arrival up to `G`, counts before it."""
+        send offered in the walk, at an arrival up to `G`, counts before it.
+
+        Most steps walk nothing: they reach no message sent ahead, and no
+        frame read ahead of its release waits, so none can be late at `G`.
+        Such a step moves the clock to `G` in the same hold of the lock that
+        makes the offers. `G`, below the ceiling, is finite."""
+        ahead = self.ahead
+        reaches = ahead and ahead[0][0] <= G  # else the step reaches none of them
         with self.lock:
             self._make_offers()
+            bare = not reaches and not self.unreleased
+            if bare:
+                self.now = G
+                sent = len(self.send_log)
         self.calls += 1
-        walk = {}
-        ahead = self.ahead
-        if ahead and ahead[0][0] <= G:  # else the step reaches none of them
-            cut = next((k for k, m in enumerate(ahead) if m[0] > G), len(ahead))
-            for a, ch, seq in ahead[:cut]:
-                walk.setdefault(ch, []).append((seq, a))
-            del ahead[:cut]
-        self._step_through(G, walk)
-        with self.lock:
-            sent = len(self.send_log)
+        if not bare:
+            walk = {}
+            if reaches:
+                cut = next((k for k, m in enumerate(ahead) if m[0] > G), len(ahead))
+                for a, ch, seq in ahead[:cut]:
+                    walk.setdefault(ch, []).append((seq, a))
+                del ahead[:cut]
+            self._step_through(G, walk)
+            with self.lock:
+                sent = len(self.send_log)
         self.steps.append((kind, t, G, sent))
 
     def _grant(self, G: float, released: dict) -> None:

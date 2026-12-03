@@ -93,6 +93,9 @@ def _replace(owner, name: str, make) -> None:
 def _memory_stream_paths():
     """anyio's ``receive`` and ``send`` of a memory object stream, as its
     asyncio backend runs them."""
+    from asyncio import current_task, sleep
+    from weakref import WeakKeyDictionary
+
     from anyio import (
         BrokenResourceError,
         ClosedResourceError,
@@ -100,40 +103,56 @@ def _memory_stream_paths():
         WouldBlock,
     )
     from anyio._backends._asyncio import AsyncIOBackend as backend
+    from anyio._backends._asyncio import Event
     from anyio.streams.memory import _MemoryObjectItemReceiver as Receiver
 
+    # A waiting receiver's task, as the backend describes it: a sender reads
+    # only whether it has a cancellation pending, which the description reads
+    # off the task itself, so one per task serves each of its receives.
+    tasks = WeakKeyDictionary()
+
     async def receive(self):
-        await backend.checkpoint()
-        try:
+        await sleep(0)  # the backend's checkpoint
+        state = self._state
+        # Whatever but `WouldBlock` `receive_nowait` returns or raises.
+        if (
+            self._closed
+            or state.waiting_senders
+            or state.buffer
+            or not state.open_send_channels
+        ):
             return self.receive_nowait()
-        except WouldBlock:
-            if self._waiters is None:
-                self._waiters = set()
+        if self._waiters is None:
+            self._waiters = set()
 
-            receive_event = backend.create_event()
-            self._waiters.add(receive_event)
-            # What Receiver's __init__ does, with the task from the backend.
-            receiver = object.__new__(Receiver)
-            receiver.task_info = backend.get_current_task()
-            self._state.waiting_receivers[receive_event] = receiver
+        receive_event = Event()
+        self._waiters.add(receive_event)
+        # What Receiver's __init__ does, with the task from the backend.
+        receiver = object.__new__(Receiver)
+        task = current_task()
+        try:
+            receiver.task_info = tasks[task]
+        except (KeyError, TypeError):  # TypeError: no task, which the backend refuses
+            receiver.task_info = tasks[task] = backend.get_current_task()
+        state.waiting_receivers[receive_event] = receiver
 
-            try:
-                await receive_event.wait()
-            finally:
-                self._state.waiting_receivers.pop(receive_event, None)
-                if self._waiters is not None:
-                    self._waiters.remove(receive_event)
+        try:
+            await receive_event._event.wait()  # the event's wait, unset
+        finally:
+            state.waiting_receivers.pop(receive_event, None)
+            if self._waiters is not None:
+                self._waiters.remove(receive_event)
 
-            try:
-                return receiver.item
-            except AttributeError:
-                if self._closed:
-                    raise ClosedResourceError from None
-                else:
-                    raise EndOfStream from None
+        try:
+            return receiver.item
+        except AttributeError:
+            if self._closed:
+                raise ClosedResourceError from None
+            else:
+                raise EndOfStream from None
 
     async def send(self, item):
-        await backend.checkpoint()
+        await sleep(0)  # the backend's checkpoint
         try:
             self.send_nowait(item)
         except WouldBlock:
