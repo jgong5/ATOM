@@ -627,3 +627,93 @@ def test_a_phase_start_s_dispatch_is_one_trigger_only_under_the_variable(
     assert seen == [("T", phase_start(CreditPhase.PROFILING)), None]
     assert phase_start(CreditPhase.PROFILING) < _rank("a")  # rank-shaped, comparable
 
+
+# ---- a session miss's decode holds the loop, its rest yields (miss_yield) ----
+
+YIELD_COST = {
+    **COST,
+    "root/miss": {"a_s": 0.002, "b_s_per_mb": 0.0, "convmb_s": 0.01},
+}
+
+
+def _yield_params(tmp_path, **over):
+    return _params(tmp_path, cost=YIELD_COST, miss_yield=True, **over)
+
+
+def test_miss_yield_is_off_unless_the_parameters_name_it(tmp_path):
+    assert _params(tmp_path).miss_yield is False
+    assert _yield_params(tmp_path).miss_yield is True
+    with pytest.raises(ValueError, match="miss_yield"):
+        _params(tmp_path, miss_yield="yes")
+    from compass_harness.aiperf_start import PARAMS_DIR
+
+    assert "miss_yield" not in json.loads((PARAMS_DIR / "dsv41_cal1.json").read_text())
+
+
+def test_a_miss_decodes_holding_its_worker_and_starts_after_what_came_meanwhile(
+    tmp_path,
+):
+    """One worker at 10 s: miss a decodes a 5 MB conversation (50 ms), hits b and
+    c, issued 0.1 and 0.2 ms later, wait for it and start first, a hit's cost
+    each (post 0); a starts after them, its rest (2 ms) on top."""
+    p = _yield_params(tmp_path, gap_s=0.0001, post_s_per_mb=0.0)
+    m = StartModel(p, Sizes({"a": 5_000_000}))
+    m.sessions[0] = {"b", "c"}
+    placed = m.place(10.0, [((1,), _sent("a", workers=1), 0, False),
+                            ((2,), _sent("b", workers=1), 0, False),
+                            ((3,), _sent("c", workers=1), 0, False)])
+    end = 10.0 + 0.05
+    assert placed == [((2,), pytest.approx(end + 0.001)), ((3,), pytest.approx(end + 0.002))]
+    assert m.last_deferred == [((1,), pytest.approx(end))]
+    assert m.due(end - 1e-6) == []
+    assert m.due(end) == [((1,), pytest.approx(end + 0.002 + 0.002))]
+
+
+def test_a_later_credit_runs_before_a_miss_only_if_it_comes_before_the_decode_ends(
+    tmp_path,
+):
+    p = _yield_params(tmp_path, gap_s=0.0, post_s_per_mb=0.0)
+    m = StartModel(p, Sizes({"a": 5_000_000, "d": 5_000_000}))
+    m.sessions[0] = {"b", "c"}
+    m.place(10.0, [((1,), _sent("a", workers=1), 0, False)])  # decode ends 10.05
+    early = m.place(10.02, [((2,), _sent("b", workers=1), 0, False)])
+    assert early == [((2,), pytest.approx(10.051))]  # waits out the decode, then before a
+    late = m.place(10.06, [((3,), _sent("c", workers=1), 0, False)])
+    a_start = 10.051 + 0.002
+    assert late == [((1,), pytest.approx(a_start)), ((3,), pytest.approx(10.06 + 0.001))]
+
+
+def test_the_traffic_lp_stamps_a_decoding_miss_once_the_clock_reaches_its_end(tmp_path):
+    """Credits 0 (miss, 5 MB conversation) and 1 (hit) at 10 s on one worker:
+    1 is stamped at the instant; 0 only once the clock has reached its decode's
+    end, the traffic LP's own wait, after 1."""
+    p = _yield_params(tmp_path, gap_s=0.0, post_s_per_mb=0.0)
+    model = StartModel(p, Sizes({"s0": 5_000_000}))
+    model.sessions[0] = {"s1"}
+    sends = [(0, None, _sent("s0", workers=1)), (1, None, _sent("s1", workers=1))]
+    published, traffic = asyncio.run(_stamps(tmp_path, model, sends, {0: 0, 1: 0}))
+    assert [k for k, *_ in published] == [_key(1), _key(0)]
+    assert published[0][1] == pytest.approx(10.05 + 0.001 + LOOK)
+    assert published[1][1] == pytest.approx(10.05 + 0.001 + 0.002 + LOOK)
+
+
+def test_a_cancel_stamps_a_miss_still_decoding_first(tmp_path):
+    p = _yield_params(tmp_path, gap_s=0.0, post_s_per_mb=0.0)
+    model = StartModel(p, Sizes({"s0": 50_000_000}))
+
+    async def main():
+        traffic = TrafficLP(Runtime(), str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}"), start_model=model)
+        try:
+            traffic._origins[_key(0)] = (None, _sent("s0", workers=1))
+            traffic._unstamped.append(((0, "profiling", "s0", 0, ""), _key(0)))
+            traffic._bodies[_key(0)] = 0
+            traffic._stamp_placed(force=False)
+            assert _key(0) not in traffic.open  # decoding until 10.5
+            traffic._stamp_placed(force=True)
+            return dict(traffic.open), dict(traffic._arrivals)
+        finally:
+            traffic.done.cancel()
+
+    opened, arrivals = asyncio.run(main())
+    assert _key(0) in opened and arrivals[_key(0)] == pytest.approx(10.5 + 0.002 + LOOK)
+

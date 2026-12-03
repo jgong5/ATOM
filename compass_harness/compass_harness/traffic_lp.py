@@ -213,8 +213,10 @@ class TrafficLP:
             )
         self.start_model = start_model
         # Under the start model: each send not yet stamped, its order in
-        # aiperf's issue (or None) and what the model reads of it.
+        # aiperf's issue (or None) and what the model reads of it; each send
+        # placed but not yet stamped, its rank.
         self._origins: dict[tuple, tuple] = {}
+        self._ranks: dict[tuple, tuple] = {}
         stamps, reports = addresses(prefix)
         ctx = zmq.asyncio.Context.instance()
         self._pub = ctx.socket(zmq.XPUB)
@@ -381,19 +383,33 @@ class TrafficLP:
         order (`_issue_order`), each priced by the model from its worker's
         report of its body; stamped in the order of their arrivals, each its
         start plus the channel's lookahead, ties in issue order."""
+        self._stamp_placed(force=False)
+
+    def _stamp_placed(self, force: bool) -> None:
+        """`_stamp_started`'s work: first the misses whose decode ended by now
+        (every one with `force`, as a cancel needs), then this instant's sends;
+        a miss whose decode outlasts the instant (the parameters' ``miss_yield``)
+        waits for the clock to reach its end."""
+        model = self.start_model
+        placed = model.due(math.inf if force else self.rt.now)
         issued = sorted(self._unstamped, key=self._issue_order)
         sends = []
-        for _, key in issued:
+        for rank, key in issued:
             origin, sent = self._origins.pop(key)
             released = origin is not None and origin[0] == 0
             sends.append((key, sent, self._bodies.pop(key, None), released))
-        placed = self.start_model.place(self.rt.now, sends)
+            self._ranks[key] = rank
+        placed += model.place(self.rt.now, sends)
+        for key, end in model.last_deferred:
+            self.wait(end)  # the clock reaches the decode's end
+        if force:
+            placed += model.due(math.inf)
         lookahead = self.rt.table.lookahead(self.http)
         for n, (key, start) in sorted(enumerate(placed), key=lambda e: (e[1][1], e[0])):
             arrival, seq = self.rt.stamp_send(self.http, start + lookahead)
             self._arrivals[key] = arrival
             self.open[key] = None
-            jitter = self.jitter(issued[n][0])
+            jitter = self.jitter(self._ranks.pop(key))
             more = () if jitter is None else ("jitter", jitter)
             self._pub.send_pyobj((key, arrival, seq, *more))
         self._unstamped.clear()
@@ -465,6 +481,8 @@ class TrafficLP:
             self._changed.clear()
             await self._changed.wait()
         self._stamp_sends()  # none left by the hold; one sent since is closed too
+        if self.start_model is not None:  # a miss still decoding goes now, to be closed
+            self._stamp_placed(force=True)
         keys = list(self.open)
         self.open.clear()
         self.cancelled.update(keys)

@@ -30,6 +30,22 @@ router moves nothing), and each worker serves its credits in order:
     begin = max(issue, worker free);  start = begin + cost;  worker free = start + post_s_per_mb * body MB
     cost  = a + b * body MB  (+ c * conversation MB on a session miss), never below 0
 
+With ``miss_yield`` in the parameters (default off), a session miss splits as
+aiperf 0.12 runs it: the worker's session lookup finds none
+(``Worker._process_credit_with_session``) and awaits the conversation from the
+memory-map client, which decodes it in the loop's default executor
+(``MemoryMapClientStore.get_conversation``: ``run_in_executor`` of
+``MemoryMapDatasetClient.get_conversation``, ``Conversation.model_validate_json``).
+That decode, ``c * conversation MB``, holds the interpreter lock, so the loop
+serves nothing meanwhile; the credits that reached the worker meanwhile are
+ready before the miss's own continuation, which the executor's completion
+queues behind them; they run (each to its start, a hit's path awaiting nothing
+that suspends before ``request_start_ns``), then the miss's rest, ``a + b *
+body MB`` (the session it builds, the payload and its JSON), and its start.
+A miss whose decode ends after this instant waits for the clock (`due`): a
+credit of a later instant that reaches its worker before that end runs before
+it too, one that comes after does not.
+
 per kind (``root``: agent depth 0; ``fa``: a flat agent chain, ``<trace>::fa:NNN``;
 ``other``: any other child) and hit or miss. MB = 1e6 bytes: the body its worker
 reports, the conversation's serialized size in aiperf's memory-map index. The
@@ -50,6 +66,8 @@ rank order; a send with no trigger is a trigger of its own, as before.
 
 import contextlib
 import contextvars
+import heapq
+import itertools
 import json
 import math
 import os
@@ -121,6 +139,8 @@ class Params:
     cost: dict
     #: between two credits a cap released; `gap_s` when the JSON names none
     release_gap_s: float = 0.0
+    #: a session miss's decode holds the loop and its rest yields (module docstring)
+    miss_yield: bool = False
 
     @classmethod
     def load(cls, path) -> "Params":
@@ -139,7 +159,10 @@ class Params:
                 cost[kind, miss] = (a, b, conv)
         gap = float(d["gap_s"])
         release = d.get("release_gap_s")
-        p = cls(gap, float(d["post_s_per_mb"]), cost, gap if release is None else float(release))
+        yields = d.get("miss_yield", False)
+        if not isinstance(yields, bool):
+            raise ValueError(f"{path}: miss_yield {yields!r} is no bool")
+        p = cls(gap, float(d["post_s_per_mb"]), cost, gap if release is None else float(release), yields)
         for v in (p.gap_s, p.post_s_per_mb, p.release_gap_s, *(x for c in cost.values() for x in c)):
             if not math.isfinite(v):
                 raise ValueError(f"{path}: {v!r} is no finite number")
@@ -150,6 +173,15 @@ class Params:
     def service(self, kind: str, miss: bool, body_mb: float, conv_mb: float) -> float:
         a, b, c = self.cost[kind, miss]
         return max(0.0, a + b * body_mb + (c * conv_mb if miss else 0.0))
+
+    def decode(self, kind: str, conv_mb: float) -> float:
+        """A miss's conversation decode (`miss_yield`)."""
+        return max(0.0, self.cost[kind, True][2] * conv_mb)
+
+    def rest(self, kind: str, body_mb: float) -> float:
+        """A miss's work after its decode (`miss_yield`)."""
+        a, b, _ = self.cost[kind, True]
+        return max(0.0, a + b * body_mb)
 
 
 @dataclass(frozen=True)
@@ -312,6 +344,11 @@ class StartModel:
         self.sessions: dict[int, set] = {}  # worker -> the correlation ids it holds
         self.worker_of: dict[tuple, int] = {}  # key -> worker, until returned
         self.issue_free = -math.inf  # when the next credit can leave
+        # miss_yield: worker -> heap of (decode end, n, key, rest, body MB) of the
+        # misses decoded but not started; the last `place`'s new ones, (key, end)
+        self.owners: dict[int, list] = {}
+        self._n = itertools.count()
+        self.last_deferred: list[tuple] = []
 
     @classmethod
     def from_env(cls) -> "StartModel | None":
@@ -321,11 +358,18 @@ class StartModel:
     def place(self, now: float, sends) -> list[tuple]:
         """`sends`: one instant's ``(key, Sent, body bytes or None, released)``,
         in aiperf's issue order, `released` for a credit a cap released. Returns
-        each ``(key, start)``, in that order."""
+        each ``(key, start)`` it settles, in that order: the instant's sends and
+        any earlier miss whose decode ended before a later credit reached its
+        worker. Under `miss_yield` a miss whose decode outlasts the instant is
+        not among them; ``last_deferred`` lists those, ``(key, decode end)``,
+        for `due`."""
         p, out = self.params, []
+        self.last_deferred = []
         issue = max(now, self.issue_free)
         for key, s, body, released in sends:
             w = self.router.route(s)
+            if self.owners.get(w):
+                out += self._finish(w, issue)
             self.worker_of[key] = w
             held = self.sessions.setdefault(w, set())
             miss = s.correlation not in held
@@ -334,12 +378,41 @@ class StartModel:
                 held.discard(s.correlation)
             body_mb = (body or 0) / 1e6
             conv_mb = self.sizes.size(s.conversation) / 1e6 if miss else 0.0
+            kind = kind_of(s.conversation, s.depth)
             begin = max(issue, self.free.get(w, -math.inf))
-            start = begin + p.service(kind_of(s.conversation, s.depth), miss, body_mb, conv_mb)
-            self.free[w] = start + p.post_s_per_mb * body_mb
-            out.append((key, start))
+            if miss and p.miss_yield and (decode := p.decode(kind, conv_mb)) > 0:
+                self.free[w] = end = begin + decode  # the decode holds the loop
+                heapq.heappush(
+                    self.owners.setdefault(w, []),
+                    (end, next(self._n), key, p.rest(kind, body_mb), body_mb),
+                )
+                self.last_deferred.append((key, end))
+            else:
+                start = begin + p.service(kind, miss, body_mb, conv_mb)
+                self.free[w] = start + p.post_s_per_mb * body_mb
+                out.append((key, start))
             issue += p.release_gap_s if released else p.gap_s
         self.issue_free = issue
+        return out
+
+    def _finish(self, w: int, t: float) -> list[tuple]:
+        """The misses on worker `w` whose decode ended by `t`: each starts after
+        what the worker took meanwhile, plus its rest."""
+        out, heap = [], self.owners[w]
+        while heap and heap[0][0] <= t:
+            end, _, key, rest, body_mb = heapq.heappop(heap)
+            start = max(end, self.free.get(w, -math.inf)) + rest
+            self.free[w] = start + self.params.post_s_per_mb * body_mb
+            out.append((key, start))
+        return out
+
+    def due(self, now: float) -> list[tuple]:
+        """Every miss whose decode ended by `now` (all, with ``math.inf``), as
+        ``(key, start)``, worker by worker in decode-end order."""
+        out = []
+        for w in list(self.owners):
+            if self.owners[w]:
+                out += self._finish(w, now)
         return out
 
     def returned(self, key) -> None:
