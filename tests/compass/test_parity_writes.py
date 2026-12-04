@@ -575,6 +575,9 @@ def test_a_receive_is_stamped_to_its_report_and_split_to_its_first_forward(
         assert sum(stages) == pytest.approx(row["total"])
         assert row["total"] == (enters[2] - row["write_done_ns"]) / 1e6
     assert split["all"]["receives"] == 2
+    # Linear between the two ranks either side: two receives' p50 is their mean.
+    totals = [rows[r]["total"] for r in ("d-a", "d-b")]
+    assert split["all"]["total"][0] == pytest.approx(sum(totals) / 2)
     assert split["all"]["by_colanding"].keys() == {"0", "1"}
 
     # A record from before the receives files: write-done to first forward alone.

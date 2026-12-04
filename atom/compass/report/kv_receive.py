@@ -30,6 +30,7 @@ from pathlib import Path
 
 from atom.compass.backends.json_file import read_jsonl
 from atom.compass.report.split import STEPS, _side
+from atom.compass.validate.curves import percentile
 
 FILE = "kv_receive.json"
 STAGES = ("completion", "report", "admission", "total")
@@ -93,13 +94,12 @@ def _rank(steps: Path, dp: int, unsplit: dict) -> list[dict]:
 
 
 def _summary(rows: list[dict], bins: bool = True) -> dict:
-    """How many `rows`, each stage's p50, p90 and p99 over them, nearest rank;
-    with `bins`, the same by bin of ``colanding``."""
+    """How many `rows`, each stage's p50, p90 and p99 over them
+    (`percentile`); with `bins`, the same by bin of ``colanding``."""
     out = {"receives": len(rows)}
     for stage in STAGES:
-        xs = sorted(row[stage] for row in rows if row[stage] is not None)
-        at = [min(len(xs) - 1, int(q * len(xs))) for q in (0.5, 0.9, 0.99)]
-        out[stage] = [xs[i] for i in at] if xs else None
+        xs = [row[stage] for row in rows if row[stage] is not None]
+        out[stage] = [percentile(xs, p) for p in (50, 90, 99)] if xs else None
     if bins:
         held = {}
         for row in sorted(rows, key=lambda row: row["colanding"]):
