@@ -171,7 +171,7 @@ from atom.compass.kv.gil_token import (
     gil_token_on,
     project_starts,
 )
-from atom.compass.kv.launch_heads import HEADS, HeadTrace, heads_on, shift_s
+from atom.compass.kv.launch_heads import HEADS, LAW, HeadTrace, heads_on, load_term, rate_window, shift_s
 from atom.kv_transfer.disaggregation.base import (
     KVConnectorBase,
     KVConnectorSchedulerBase,
@@ -607,6 +607,16 @@ def pd_heads(now: float) -> tuple:
     return ()
 
 
+def pd_head_rate(now: float):
+    """`launch_heads.RATE_FIELD`: ``(call, lam)`` of the last hand of this process's serving stage (its own transfer starts
+    per second over the window before the call), None without one or without the field."""
+    for stage in list(_SERVING):
+        if getattr(stage, "_heads", None) is not None:
+            r = stage._heads.rate
+            return r if r is not None and r[0] == now else None
+    return None
+
+
 def send_workers(kv_config: dict) -> int:
     """The P/D producer's send pool as ATOM sizes it: its connector entry's
     ``num_worker_threads`` (`atom.kv_transfer.disaggregation.pd_producer.
@@ -661,8 +671,12 @@ def heads_check(stage):
     if not launch_pool_on():
         raise ValueError(f"{HEADS}=1 adds to {HOST_LAUNCH_POOL}=1's term: set it")
     shift = shift_s()
+    path = os.environ.get(LAW, "")
+    rw = rate_window(load_term(path), path) if path else None  # the run side refuses a missing file
     logger.info("compass: launch heads, stage %d: on, shift %r s", stage._stage, shift)
-    return HeadTrace(stage._stage, logger.info, shift)
+    if rw is not None:  # commit 3: the expected unseen heads' rate window (logged apart: the 'on' line is commit 2's)
+        logger.info("compass: launch heads, stage %d: expected unseen heads at the stage's own rate over %r s", stage._stage, rw)
+    return HeadTrace(stage._stage, logger.info, shift, rw)
 
 
 def gil_busy(now: float):

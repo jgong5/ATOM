@@ -355,3 +355,91 @@ def test_the_heads_fit_counts_each_transfer_once_and_recovers_head_s(tmp_path, c
     clean.setenv(fit_pool.HEADS_FIT_ENV, "1")
     spec = {"segments": [{"name": "a", "steps": str(steps), "window": [0.0, 1e9]}]}
     assert np.array_equal(fit_pool.of_spec(spec)["a"]["heads"], lab["heads"])
+
+
+# -- commit 3: the expected unseen heads (head_rate_window_s) --------------------------------------------------------------
+from atom.compass.kv.launch_heads import RATE_FIELD, fixed_point_exp, rate_window  # noqa: E402
+
+
+def test_without_a_rate_the_expectation_is_the_fixed_point_s():
+    import random
+
+    rng = random.Random(3)
+    for _ in range(200):
+        hs = sorted(rng.uniform(0.9, 1.2) for _ in range(rng.randrange(6)))
+        base, a = rng.uniform(0.01, 0.1), rng.uniform(0.0, 0.03)
+        n, w = fixed_point(base, a, hs, 1.0)
+        assert fixed_point_exp(base, a, hs, 1.0, 0.0, 0.97) == (n, w, 0.0)
+
+
+def test_the_expected_heads_grow_with_the_window_inside_the_fixed_point():
+    # no head known: W = 0.02 + 0.01 x 10 x (1.0 + W - 0.97) -> W = 0.023 / 0.9
+    n, w, e = fixed_point_exp(0.02, 0.01, (), 1.0, 10.0, 0.97)
+    assert n == 0 and w == pytest.approx(0.023 / 0.9) and e == pytest.approx(10.0 * (0.03 + 0.023 / 0.9))
+    assert w == pytest.approx(0.02 + 0.01 * e)
+    # a call before the lookback: the unseen span starts at start - lookback, not at the call
+    n, w, e = fixed_point_exp(0.02, 0.01, (), 1.0, 10.0, 0.5)
+    assert e == pytest.approx(10.0 * (HEAD_LOOKBACK_S + w)) and w == pytest.approx(0.02 + 0.01 * e)
+    # a known head the expected stretch reaches counts too (the same fixed point)
+    base = 0.02
+    w0 = fixed_point_exp(base, 0.01, (), 1.0, 10.0, 0.97)[1]
+    n, w, e = fixed_point_exp(base, 0.01, (1.0 + w0 - 0.0005,), 1.0, 10.0, 0.97)
+    assert n == 1 and w == pytest.approx(0.02 + 0.01 * (1 + e)) and w > w0
+    # head_s x lam >= 1: the expectation is taken at W = AHEAD_S, the price stays finite
+    n, w, e = fixed_point_exp(0.02, 0.5, (), 1.0, 10.0, 0.97)
+    assert math.isfinite(w) and e == pytest.approx(10.0 * (1.0 + launch_heads.AHEAD_S - 0.97))
+
+
+def test_the_rate_window_field_is_checked():
+    assert rate_window(TERM) is None
+    assert rate_window({**HTERM, RATE_FIELD: 10.0}) == 10.0
+    for bad in (0, -1.0, 61.0, float("inf"), True, "10"):
+        with pytest.raises(ValueError, match=RATE_FIELD):
+            rate_window({**HTERM, RATE_FIELD: bad})
+    assert launch_pool_entry({**HTERM, RATE_FIELD: 10.0}, heads=True)[RATE_FIELD] == 10.0
+    assert RATE_FIELD not in launch_pool_entry(HTERM, heads=True)
+
+
+def test_the_rate_is_the_stage_s_own_past_starts_only():
+    tr = HeadTrace(1, rate_window=10.0)
+    for t in (0.5, 3.0, 9.0, 9.9, 10.0, 10.5, 30.0):
+        tr.start(t)
+    tr.hand(10.0)
+    assert tr.rate == (10.0, pytest.approx(5 / 10.0))  # [0, 10] holds five; 10.5 and 30 start after the call: not counted
+    pl = HeadTrace(1, shift=-5.0, rate_window=2.0)
+    for t in (3.5, 4.0, 4.6, 5.2):
+        pl.start(t)
+    pl.hand(10.0)
+    assert pl.rate == (10.0, pytest.approx(3 / 2.0))  # [3, 5] of the shifted past: 3.5, 4.0, 4.6
+    assert HeadTrace(1).hand(10.0) == () and HeadTrace(1).rate is None
+
+
+def test_the_calibration_line_logs_handed_plus_expected_against_realized():
+    lines = []
+    tr = HeadTrace(2, log=lambda fmt, *a: lines.append(fmt % a), rate_window=10.0)
+    for t in (1.0, 3.0, 9.95):
+        tr.start(t)
+    tr.hand(10.0)  # lam = 0.3 / s; handed (9.95,)
+    tr.start(10.02)  # unseen at the call: realized in the window
+    tr.priced((10.0, 10.05), 10.06)
+    tr.tick(22.0)
+    exp = 0.3 * (10.05 - 10.0)
+    assert len(lines) == 1 and "realized 2 handed 1 late 1 early 0" in lines[0]
+    assert f"expected {exp:.3f}" in lines[0] and f"mean {1 + exp - 2:.4f}" in lines[0] and lines[0].endswith(">1 0/1/0/0/0")
+
+
+def test_without_the_field_a_handed_rate_changes_nothing_and_with_it_the_rate_is_needed(clean):
+    clean.setenv(HEADS, "1")
+    spans = [(-1.0, 9.0, 4)]
+    heads = (0.0, 0.002, 0.03)
+    b = batch(False, spans, heads)
+    b.compass_pd_head_rate = (0.0, 25.0)
+    plain = run_forwards([batch(False, spans, heads)], HTERM)
+    rated = run_forwards([b], HTERM)
+    assert [(s["W_launch"], w, t, h) for s, w, t, h in plain] == [(s["W_launch"], w, t, h) for s, w, t, h in rated]
+    (seg, window, tasks, n), = run_forwards([b], {**HTERM, RATE_FIELD: 10.0})
+    base = TERM["W_launch"]["middle"] + TERM["c1_s"] * 4 + TERM["c2_s"] * 16
+    want = fixed_point_exp(base, 0.012, heads, 0.001, 25.0, 0.0)
+    assert (n, seg["W_launch"]) == (want[0], pytest.approx(want[1])) and seg["W_launch"] > plain[0][0]["W_launch"]
+    with pytest.raises(ValueError, match="head rate"):
+        run_forwards([batch(False, spans, heads)], {**HTERM, RATE_FIELD: 10.0})

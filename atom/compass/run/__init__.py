@@ -2530,6 +2530,9 @@ def _watch_forwards() -> None:
             rt = clock.installed()
             if rt is not None and rt.in_run:
                 args[0].compass_pd_heads = connector.pd_heads(rt.now)
+                rate = connector.pd_head_rate(rt.now)
+                if rate is not None:  # commit 3: (call, the stage's own head rate before it)
+                    args[0].compass_pd_head_rate = rate
         out = call(self, func_name, *args, **kwargs)
         if func_name in FORWARD_CALLS and getattr(out, "predicted_s", None) is not None:
             if func_name == "forward" and args:
