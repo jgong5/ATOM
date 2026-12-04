@@ -1369,6 +1369,11 @@ class StoreShell:
             self._get_nic = (kv_transfer.GetNicLaw.load(path), kv_transfer.PSLaw.load(path))
             if len(self._get_nic[0].store_get_chunk_bytes) != pp:
                 raise ValueError(f"the get law states {len(self._get_nic[0].store_get_chunk_bytes)} stages, the run {pp}")
+            if len(self._get_nic[0].store_get_floor_s_per_chunk) != self._world:
+                raise ValueError(
+                    f"the get law states a per-chunk get floor for {len(self._get_nic[0].store_get_floor_s_per_chunk)} "
+                    f"ranks, the run {self._world}"
+                )
             self._pd_done = [kv_transfer.Wire() for _ in range(pp)]
             self._pd_live: list = [() for _ in range(pp)]
             self._win = [(kv_transfer.Wire(), kv_transfer.Wire()) for _ in range(self._world)]
@@ -1406,15 +1411,18 @@ class StoreShell:
         """``COMPASS_STORE_GET_NIC=1``: the seconds of rank `k`'s load-window get
         starting at `t` that the entry prices `pre`: its chunks (``pre`` over the entry's
         per-chunk get) times the stage's chunk bytes, at ``min(Rg, pg C / (n_pd + pg
-        (n_get + 1) + pp n_put))`` (`transfer.GET_NIC`)."""
+        (n_get + 1) + pp n_put))`` (`transfer.GET_NIC`), Rg and C each over the entry's
+        Store layout (`transfer.GET_LAYOUT`: 1.0 on the entry the law was fitted with)."""
         from atom.compass.kv import connector
         from atom.compass.kv.transfer import spans_average
 
         law, ps = self._get_nic
         stage = k // self._per_stage
-        chunks = round(pre / self._stage_terms["load"][k][1])
+        per_chunk = self._stage_terms["load"][k][1]
+        chunks = round(pre / per_chunk)
         nbytes = chunks * law.store_get_chunk_bytes[stage]
-        rg = law.store_get_solo_bytes_per_s[stage]
+        f = law.layout(k, per_chunk)  # the entry's Store layout over the law's (GET_LAYOUT)
+        rg = law.store_get_solo_bytes_per_s[stage] / f
         lone = nbytes / rg
         if stage == 0:
             own = connector.pd_state()
@@ -1424,7 +1432,7 @@ class StoreShell:
         n_pd = spans_average(done, live, t - lone, t)
         gets, puts = self._win[k]
         w = n_pd + ps.call_ps_get_weight * (gets.count(t) + 1) + ps.call_ps_put_weight * puts.count(t)
-        rate = min(rg, ps.call_ps_get_weight * ps.call_ps_nic_bytes_per_s / w)
+        rate = min(rg, ps.call_ps_get_weight * (ps.call_ps_nic_bytes_per_s / f) / w)
         return nbytes / rate if nbytes else pre
 
     def _take_pd(self, note) -> None:

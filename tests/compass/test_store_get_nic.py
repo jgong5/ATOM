@@ -27,7 +27,11 @@ def clean(monkeypatch):
 def test_the_law_file(tmp_path):
     p = tmp_path / "law.json"
     p.write_text(json.dumps({"law": {"store_get_solo_bytes_per_s": [5, 4], "store_get_chunk_bytes": [2, 1]}}))
-    assert GetNicLaw.load(str(p)) == LAW
+    with pytest.raises(ValueError, match="states no store_get_floor_s_per_chunk"):  # commit 7: the layout floor is required
+        GetNicLaw.load(str(p))
+    p.write_text(json.dumps({"law": {"store_get_solo_bytes_per_s": [5, 4], "store_get_chunk_bytes": [2, 1],
+                                     "store_get_floor_s_per_chunk": [0.5, 0.5]}}))
+    assert GetNicLaw.load(str(p)) == GetNicLaw(LAW.store_get_solo_bytes_per_s, LAW.store_get_chunk_bytes, (0.5, 0.5))
     p.write_text(json.dumps({"law": {"store_get_solo_bytes_per_s": [5, 4]}}))
     with pytest.raises(ValueError, match="states no store_get_chunk_bytes"):
         GetNicLaw.load(str(p))
@@ -130,6 +134,40 @@ def test_between_notes_the_head_sees_the_stage_s_own_calls(clean):
     for a, b in ((1.0, 1.5), (1.9, 2.4), (2.75, 2.95), (1.2, 3.0)):
         assert spans_average(sh._pd_done[1], sh._pd_live[1], a, b) == pytest.approx(spans_average(nic.done, (), a, b))
     assert spans_average(Wire(), [(0.5, 1.6)], 1.9, 2.4) == 0.0  # what the note's on-wire call alone told the head
+
+
+# commit 7 (GET_LAYOUT): stage_stream.load[k][1] of the entries, exact reprs (p2_c64unc/fits/)
+CAL_GET = (0.00018763334418942163, 0.0002068154761904762, 0.00020050189393939393, 0.00015044878981731847)  # _cal_sim_ss_dk b6366038
+CAL400_GET = (0.00018763334418942163, 0.0002068154761904762, 0.00020050189393939393, 0.00015044878981731847)  # _cal400_ d622f7ea
+G35_GET = (9.978269411631975e-05, 0.00010265476705243272, 0.00010614962447493754, 7.974603794325698e-05)  # _tgt_sim_ss_g35_dk b22683ae
+
+
+def test_the_store_layout_is_one_on_the_fitted_entry_and_scales_the_get_elsewhere(clean):
+    law = GetNicLaw((20.255e9, 19.744e9, 19.933e9, 21.174e9), (2654208.0, 2654208.0, 2654208.0, 1990656.0), CAL_GET)
+    for k in range(4):
+        assert law.layout(k, CAL_GET[k]) == 1.0 and law.layout(k, CAL400_GET[k]) == 1.0  # exactly
+    assert [round(law.layout(k, G35_GET[k]), 3) for k in range(4)] == [0.532, 0.496, 0.529, 0.530]
+    ps = dataclasses.replace(PS, call_ps_nic_bytes_per_s=30e9)
+    clean.setattr(connector, "pd_state", lambda: None)
+    price = mooncake_store.StoreShell._get_price
+
+    def shell_on(entry, floor):
+        return SimpleNamespace(_get_nic=(GetNicLaw(law.store_get_solo_bytes_per_s, law.store_get_chunk_bytes, floor), ps),
+                               _per_stage=1, _stage_terms={"load": [(0.0, g, 0.0) for g in entry]},
+                               _pd_done=[Wire() for _ in range(4)], _pd_live=[()] * 4, _win=[(Wire(), Wire()) for _ in range(4)])
+
+    for k in range(4):
+        # 100 chunks on the fitted entry: priced exactly as without the layout (commit 6's arithmetic)
+        assert price(shell_on(CAL_GET, CAL_GET), k, 10.0, 100 * CAL_GET[k]) == price(shell_on(CAL_GET, None), k, 10.0, 100 * CAL_GET[k])
+        # the g35 entry: the same 100 chunks (its own per-chunk price counts them), the get scaled by its layout
+        own = price(shell_on(G35_GET, CAL_GET), k, 10.0, 100 * G35_GET[k])
+        flat = price(shell_on(G35_GET, None), k, 10.0, 100 * G35_GET[k])
+        assert own == pytest.approx(flat * law.layout(k, G35_GET[k]), rel=1e-12)
+    # with P->D calls on the wire the capacity term scales the same (min(Rg, pg C / W) / f)
+    sh, sf = shell_on(G35_GET, CAL_GET), shell_on(G35_GET, None)
+    for s in (sh, sf):
+        s._pd_live[1] = ((0.0, 99.0), (0.0, 99.0), (0.0, 99.0))
+    assert price(sh, 1, 10.0, 100 * G35_GET[1]) == pytest.approx(price(sf, 1, 10.0, 100 * G35_GET[1]) * law.layout(1, G35_GET[1]), rel=1e-12)
 
 
 def test_the_refusal(clean):

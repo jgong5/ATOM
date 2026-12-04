@@ -985,6 +985,14 @@ def spans_average(done: Wire, live, a: float, b: float) -> float:
 #: lone get moved ~20 GB/s and 2.5-3x slower with 5+ calls on the wire; the Store
 #: entry's flat per-chunk get price could not follow it (Cell C located the same
 #: rise, 0.077 -> 0.14-0.18 ms per chunk, under the P->D surge).
+#:
+#: `GET_LAYOUT` (part of `GET_NIC`, no switch of its own; #3720 L6 commit 7, L12's locate): Rg and
+#: C were fitted with the CAL entry (one owner a pool, one node); a run entry whose per-chunk
+#: get differs carries the Store layout (item 35's factor: the TGT g35 entry's is .53 of CAL's),
+#: so the get's Rg and its capacity term are divided by the run entry's per-chunk get over the
+#: law's (``store_get_floor_s_per_chunk``, `GetNicLaw.layout`): 1.0 exactly on the CAL entry
+#: (and the cal400 entry, whose per-chunk gets are the same), where nothing changes.
+GET_LAYOUT = "store_get_floor_s_per_chunk"
 GET_NIC = "COMPASS_STORE_GET_NIC"
 
 
@@ -997,16 +1005,29 @@ def get_nic_on() -> bool:
 class GetNicLaw:
     """`GET_NIC`: per pipeline stage, a lone get's rate
     (``store_get_solo_bytes_per_s``) and a chunk's bytes (``store_get_chunk_bytes``),
-    read from the ``law`` object of the file `CALL_LAW` names (`load`)."""
+    and per rank the per-chunk get of the Store entry the law was fitted with
+    (``store_get_floor_s_per_chunk``: ``stage_stream.load[k][1]`` of the CAL entry;
+    a run entry's own over it is its Store layout, which scales the get: `GET_LAYOUT`),
+    read from the ``law`` object of the file `CALL_LAW` names (`load`, which requires
+    all three; None here only where a test builds one)."""
 
     store_get_solo_bytes_per_s: tuple
     store_get_chunk_bytes: tuple
+    store_get_floor_s_per_chunk: tuple | None = None
 
     def __post_init__(self) -> None:
         if len(self.store_get_solo_bytes_per_s) != len(self.store_get_chunk_bytes):
             raise ValueError("a get law states its rates and chunk bytes for the same stages")
         if min(self.store_get_solo_bytes_per_s + self.store_get_chunk_bytes, default=0) <= 0:
             raise ValueError("a get law's rates and chunk bytes must be positive")
+        if self.store_get_floor_s_per_chunk is not None and min(self.store_get_floor_s_per_chunk, default=0) <= 0:
+            raise ValueError("a get law's per-chunk get floor must be positive")
+
+    def layout(self, k: int, per_chunk: float) -> float:
+        """`GET_LAYOUT`: rank `k`'s run entry per-chunk get `per_chunk` over the law's
+        (1.0 exactly where they are equal, as on the entry the law was fitted with)."""
+        floor = self.store_get_floor_s_per_chunk
+        return 1.0 if floor is None else per_chunk / floor[k]
 
     @classmethod
     def load(cls, path: str) -> GetNicLaw:
@@ -1018,10 +1039,10 @@ class GetNicLaw:
         if not isinstance(law, dict):
             raise ValueError(f"{path} holds no 'law' object")
         out = {}
-        for n in ("store_get_solo_bytes_per_s", "store_get_chunk_bytes"):
+        for n in ("store_get_solo_bytes_per_s", "store_get_chunk_bytes", "store_get_floor_s_per_chunk"):
             v = law.get(n)
             if not (isinstance(v, list) and v and all(isinstance(x, (int, float)) for x in v)):
-                raise ValueError(f"{path}: the get law states no {n} (a number per stage)")
+                raise ValueError(f"{path}: the get law states no {n} (a number per stage / rank)")
             out[n] = tuple(float(x) for x in v)
         return cls(**out)
 
