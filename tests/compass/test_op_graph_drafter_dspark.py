@@ -38,7 +38,7 @@ DECODE, PREFILL = "decode B=16", "prefill T=512 B=1"
 #: the target's sparse attention kernel (`dspark.two_source_draft`, since
 #: upstream b7b5ec3f2): of the attention, only the build of those sources is
 #: the drafter's alone.
-TAIL = "atom.model_ops.deepseek_v41.dspark:fused_draft_kv_tail"
+TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
 BLOCK = "atom.model_ops.deepseek_v41.dspark:draft_src_indices"
 ATTENTION = forward.V41_ATTENTION
 MARKOV = "atom.model_ops.dspark_markov_argmax:_launch"

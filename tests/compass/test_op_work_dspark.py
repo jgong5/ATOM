@@ -23,7 +23,7 @@ def test_the_draft_kv_tail_writes_its_rows_back_and_reads_norms_and_positions(
     # the pass rounds them in place, in fp8 with a scale byte per 32 where it
     # packs them; the stages' norm weights and the 4 positions read once.
     op = leaf(
-        DSPARK + "fused_draft_kv_tail",
+        DSPARK + "_launch_draft_kv_tail",
         kv=t([1, 4, 3, 64]),
         norm_weight=t([3, 64], role="weight"),
         positions=t([4], I64),
