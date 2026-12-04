@@ -212,15 +212,16 @@ of each store entry the run reads; `inputs/`, each file the command names outsid
 tree; and `manifest.json`, the command whole, its environment and each digest
 ([bundle.py](../../atom/compass/drive/bundle.py)).
 
-**Export B on the device machine**, from the command the run would take, its serving
-replaced. It needs no GPU and starts no server. `calibrate.sh` ends by exporting
-`OUT/bundle`, or prints the export command with what is left to name. By hand, with
-the run's flags, store, ATOM arguments and router arguments, B absent or empty:
-`compass run <run flags> --store S --export B -- <ATOM args>`, or `deploy.sh B export
-<run flags> --prefill -- <ATOM args> --decode -- <ATOM args> --router -- <router args>`.
-Export resolves as `--check` does and refuses what the run lacks, naming the command
-that makes it, and `--on`; a decode rung with no vector it prints and carries. This
-page's 1P1D, in the shell that predicts:
+**Export B on the device machine.** Export resolves the command the run would take
+as `--check` does, and writes B in place of serving: it needs no GPU and starts no
+server. It refuses what the run lacks, naming the command that makes it; a decode rung
+with no vector it prints and carries, as the run refuses only a step that meets one. `calibrate.sh` ends by exporting `OUT/bundle`, or prints the export command
+with what is left to name. By hand, B absent or empty: `compass run <run flags> --store
+S --export B -- <ATOM args>`, or `deploy.sh B export <run flags> --prefill -- <ATOM
+args> --decode -- <ATOM args> --router -- <router args>`, with the run's flags as `RUN`
+holds them, the store `S` holding the calibration, and ATOM's and the router's
+arguments as step 2 gives them. This page's 1P1D, in the shell that predicts (a
+minute):
 
 ```bash
 $T/scripts/compass/deploy.sh $DATA/bundle export --kv-over-network "${RUN[@]}" \
@@ -229,26 +230,29 @@ $T/scripts/compass/deploy.sh $DATA/bundle export --kv-over-network "${RUN[@]}" \
 ```
 
 Its laws, platform readings, datasheet and network file are the tree's, written
-`{tree}/...`, so the bundle holds its manifest alone: the command, `PREFILL_ENV` and
-the shell's `AITER_BF16_FP8_MOE_BOUND` and `ATOM_MOE_GU_ITLV`. A calibration's own
-store fills `store/`, and a file it names outside the tree, such as a measured network
-file, `inputs/`.
+`{tree}/...`, so the bundle holds its manifest alone: the command and its variables,
+`PREFILL_ENV` and the shell's `AITER_BF16_FP8_MOE_BOUND` and `ATOM_MOE_GU_ITLV` among
+them. A calibration's own store fills `store/`, and a file it names outside the tree,
+such as a measured network file, `inputs/`.
 
 **Copy B** by any means, `tar`, `scp` or `rsync`; the check finds a partial or altered
 copy.
 
-**Replay it on the CPU machine**, in a container with no GPU device. Yours, as Set up
-makes them: the image; the tree at the manifest's `made.tree.commit`, or any tree at
-its ATOM digest `made.tree.atom`; the model directory, at the revision whose tokenizer
-the host laws were fitted on; the traces and the client's Python; and, where the router
-runs as LP `router`, an `atomesh` built from that tree (`deploy.sh`'s header).
+**Replay it on the CPU machine**, in a container with no GPU device from your image
+(Environment), with Set up's tree, model directory, traces and client's Python. The
+tree is at the manifest's `made.tree.commit` (the `git` line below, run once), or any
+commit at its ATOM digest `made.tree.atom`; the model directory at the revision whose
+tokenizer the host laws were fitted on. Where the router runs as LP `router`, `atomesh`
+is built from that tree (`deploy.sh`'s header). The replay sets the manifest's
+variables, so none of Predict's is needed (step 2's time, and a minute for the check):
 
 ```bash
 DATA=<data dir>
 T=$DATA/ATOM
 B=$DATA/bundle                           # the copy
 D=$DATA/replay-c16                       # the replay's directory, absent or empty
-git -C $T fetch --depth 1 origin $(jq -r .made.tree.commit $B/manifest.json) && git -C $T checkout FETCH_HEAD
+C=<commit>                               # the manifest's made.tree.commit
+git -C $T fetch --depth 1 origin $C && git -C $T checkout FETCH_HEAD
 export MODEL=$DATA/DeepSeek-V4-Pro TRACES=$DATA/cc-traces/traces.jsonl HARNESS_PYTHON=$DATA/venv/bin/python
 cd /
 $T/scripts/compass/compass run --bundle $B --check -- --model $MODEL
@@ -291,6 +295,6 @@ wait $DEPLOY; echo "deploy.sh exit $?"
 | `--bundle B refuses the run switch NAME set`, or export's | a variable of `RUN_SWITCHES` (`atom/compass/run/__init__.py`) set | unset it |
 | `--bundle B refuses what prefill lacks`, or `decode`, then lacking lines | the entries do not resolve here, as under another image, model or engine config | the image, model directory and tree the export ran on |
 | `--bundle B: the replay's configuration differs from its export's at KEY`, such as `machine` | the tree holds a datasheet, network file or platform readings copy apart from the export's | the tree at the export's commit |
-| `--bundle B replays its flags: ... here, ... in the bundle`, or `give -- --model DIR alone` | a flag, argument or instance the bundle replays given beside it | `--bundle` with yours alone, as above |
+| `--bundle B replays its flags: ... here, ... in the bundle`, `give -- --model DIR alone`, or `run --bundle replays its bundle's instances and router` | a flag, argument or instance the bundle replays given beside it | `--bundle` with yours alone, as above |
 | `--bundle B holds a deploy.sh deployment, which deploy.sh replays`, or `deploy: --bundle B holds a compass run command, which compass run replays` | `--out` beside a deployment's bundle, or `deploy.sh` given a `compass run` one | the command it names |
 | `deploy: export refuses --on` | an `--on` prefix at export | `--kv-over-network` and the side's variables, as step 2 |
