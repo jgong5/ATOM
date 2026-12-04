@@ -137,8 +137,11 @@ NOTHING, DESCEND = object(), object()
 OPS = "atom.model_ops."
 V4 = "atom.models.deepseek_v4."
 ROW = OPS + "linear.RowParallelLinear"
-#: The impl a non-MLA `Attention` runs unless its model plugs in another.
+#: The impl a non-MLA `Attention` runs unless its model plugs in another, and
+#: MiniMax-M3's dense layers' (ROCm/ATOM #2904), which runs its code on the
+#: step's scheduled rows: it only pads a prefill recorded as a token graph.
 DENSE_MHA = OPS + "attention_mha.PagedAttentionImpl"
+DENSE_MHAS = (DENSE_MHA, OPS + "attention_mha.MiniMaxM3DenseAttentionImpl")
 FP8_MOE = OPS + "moe.Fp8MoEMethod"
 NORMS = tuple(
     OPS + "layernorm." + n for n in ("RMSNorm", "GemmaRMSNorm", "RMSNormGated")
@@ -404,7 +407,7 @@ def _classify(module, name, parent):
         # An impl a model plugs in, even one derived from the dense one (as
         # MiniMax-M3's sparse attention is), runs a kernel of its own.
         impl = type(module.impl)
-        if f"{impl.__module__}.{impl.__qualname__}" != DENSE_MHA:
+        if f"{impl.__module__}.{impl.__qualname__}" not in DENSE_MHAS:
             return None
         if getattr(module.impl, "sliding_window", -1) > 0:
             return None
