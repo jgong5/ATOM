@@ -61,11 +61,14 @@ class DeepseekV41(LaunchFeatures):
     replay; `predict` reads `running_bs` off the view's `target_bs`, which
     `ForwardMode.decide` settles, and runs a DP dummy's tail where its group's
     runs (`group_tail`). A group that runs its step eagerly (`group_needs_eager`:
-    some rank's attention backend refuses a graph for it) runs that tail eagerly
-    too, on every rank: on a P DEP4 record every such step a rank of the group
-    finished ran an eager tail, whatever its `running_bs`. A step ATOM runs eagerly for a reason a view
-    does not carry, a score workspace too small for one band among them,
-    refuses its fit by name."""
+    some rank's attention backend refuses a graph for it) runs the whole step
+    eagerly, on every rank: its body, which `ForwardMode._pad_to_token_graph`
+    pads to no token graph when the step is not graphable, whatever its tokens,
+    and its tail, whatever its `running_bs`. On the c32 CAL P DEP4 records every
+    such step ran an eager body (A12 5,940 of 5,940, A34 10,148 of 10,148, those
+    under the 3072-token bucket among them) and every one a rank of the group
+    finished an eager tail. A step ATOM runs eagerly for a reason a view
+    does not carry refuses its fit by name."""
 
     features = ("eager_body", "eager_tail")
 
@@ -130,8 +133,11 @@ class DeepseekV41(LaunchFeatures):
         own = bool(view.produces_output) and not view.dp_dummy
         tail = (own or view.group_tail) and decoder is not None
         running_bs = view.target_bs or len(view.requests)
+        buckets = graphs["token"]["prefill"]
         return {
-            "eager_body": float(all(n < tokens for n in graphs["token"]["prefill"])),
+            "eager_body": float(
+                view.group_needs_eager or all(n < tokens for n in buckets)
+            ),
             "eager_tail": float(
                 tail and (view.group_needs_eager or [running_bs, True] not in decoder)
             ),
