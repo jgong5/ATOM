@@ -13,12 +13,11 @@ finishing, when another such run holds one.
 A directory `cctraces_sim.sh` wrote is graded as below when it holds
 `artifacts/client_run.json`, whole when it does not. When a real run is graded
 whole, so is every run of its cell: one `record` or `run` wrote, below, on
-every step from its warmup's start on, its warmup's included, refused for the
-reasons below but its warmup's, and when steps of a request its export does
-not name follow its own, unless the export states `server_stopped`, as
-`client.sh --stop` sets it once it stopped the server: those steps are then of
-requests aiperf cancelled at its cutoff, since no later client run reached the
-server. SIMULATED is refused
+every step from its warmup's start, refused for the reasons below but its
+warmup's, and when steps of a request its export does not name follow its own,
+unless the export states `server_stopped`, as `client.sh --stop` sets it once
+it stopped the server: those steps are then of requests aiperf cancelled at
+its cutoff, since no later client run reached the server. SIMULATED is refused
 when its run.json, the run file it ran, skips host segments, has no host laws,
 or turns the step roofline on with no step grid; a real run's server never
 reads the run file it was handed. It is also refused when an engine's hand-in
@@ -33,16 +32,14 @@ export names as its warmup's (`warmup`) is its warmup, and not graded; so is a
 step holding only requests of the earlier client runs against its servers its
 export names (`after`, each by its directory relative to its own, as
 `client.sh --after` writes it), whose exports name every request they sent
-that aiperf recorded; and so is a step before its warmup's start holding
-requests no export names, such as a smoke request a recording sends first,
-or one aiperf cancelled in flight or lost when an earlier client run was
-killed: grading never replays those steps, so naming them changes no grade.
-It is refused, naming every reason, when steps of any other request precede
-its own from its warmup's start on: they are then of a client run no export
-names, whose prefix cache it meets; when an earlier client run holds no
-export; when any step from its first on, its warmup's included, holds a
-request of an earlier client run, which had then not ended when it started;
-when its export
+that aiperf recorded; and so is a step before its warmup's start, of requests
+no export names, as a smoke request or one aiperf lost when killed: grading
+never replays it, so naming it changes no grade. It is refused, naming every
+reason, when steps of any other request precede its own from its warmup's
+start on: they are then of a client run no export names,
+whose prefix cache it meets; when an earlier client run holds no export; when
+any step from its first on, its warmup's included, holds a request of an
+earlier client run, which had then not ended when it started; when its export
 names no warmup, since its first steps may then be cold; when no step before
 its own first holds a request the export names as the warmup's, since its
 graded steps may then precede it; when any step from its own first on, its own
@@ -338,13 +335,10 @@ def _earlier(client, export) -> tuple[dict, list[str]]:
 def _client_run(cell, run, client, whole=False, simulated=False) -> tuple:
     """The steps of the client run `cell` grades, the traces its client was
     given, and its warmup: how many requests its export, in `client`, names as
-    the warmup's, and how many steps hold only those, and under `unnamed` the
-    steps before its start that hold requests no export names, where any do:
-    how many, of how many requests, and how long before its start the last
-    ends, in seconds where the record times its steps (`before_s`, else None)
-    and in step numbers (`before_steps`); refuses, naming every reason, a run
-    grading does not take. Its DP ranks step together, so their steps are
-    taken in step order, every rank's step k one."""
+    the warmup's, how many steps hold only those, and under `unnamed` the steps
+    before it holding requests no export names, where any do; refuses, naming every
+    reason, a run grading does not take. Its DP ranks step together, so their
+    steps are taken in step order, every rank's step k one."""
     if (Path(cell) / "steps" / ARRIVALS).exists():
         raise ValueError(f"{cell} is not graded: its {ARRIVALS} renumbers its steps")
     steps = _steps(cell)
@@ -441,14 +435,14 @@ def _client_run(cell, run, client, whole=False, simulated=False) -> tuple:
     if passed:
         ends = [steps[i].get("t_exit_ns") for i in passed]
         begins = steps[at].get("t_enter_ns")
-        timed = begins is not None and None not in ends
-        names = warmup_names | earlier
+        timed = None not in (begins, *ends)
+        # A request id no response id names is its own DP rank's.
+        unnamed = {
+            (split[i].get("dp_rank"), n) for i in passed for n in held[i] - earlier
+        }
         warmup["unnamed"] = {
             "steps": len(passed),
-            # A request id no response id names is its own DP rank's.
-            "requests": len(
-                {(split[i].get("dp_rank"), n) for i in passed for n in held[i] - names}
-            ),
+            "requests": len(unnamed),
             "before_s": (begins - max(ends)) / 1e9 if timed else None,
             "before_steps": start - split[passed[-1]]["step"],
         }
