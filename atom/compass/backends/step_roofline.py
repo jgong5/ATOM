@@ -194,7 +194,10 @@ class Module:
     widths), `mla_up` (heads, no-rope and value widths, latent width), `moe`
     as `run.modules` reads it, `index_keys` (index dim, head dim, compression
     ratio), `block_attention` (heads, head dim, window), `markov` (vocabulary
-    shard, rank, block width). `fmt` is its weight, KV or state format, `act` the
+    shard, rank, block width), `qsa_attention` (heads, KV heads, head dim,
+    the indexer's token budget, compression ratio, indexer heads and head
+    dim), `hc_mix` (elements a token reads, elements a token writes). `fmt`
+    is its weight, KV or state format, `act` the
     format its matrix products read activations in; `ranks` the group of the
     collective it joins, 1 for none; `fused` that the collective runs in the
     module's kernel; `layer` the decoder layer it sits in, -1 outside them;
@@ -264,6 +267,12 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         moved = 2 * tokens * (copies + 1) * width * act
         moved += mix * copies * width * ELEMENT_BYTES["fp32"]
         return Work({ACT: 2 * tokens * mix * copies * width}, moved)
+    if m.kind == "hc_mix":
+        # One elementwise kernel over Qwen4-Exp's hyper-connection streams:
+        # `d[0]` elements a token read and `d[1]` written, in bf16.
+        return Work({}, tokens * (d[0] + d[1]) * act)
+    if m.kind == "qsa_attention":
+        return _qsa_attention(m, view.requests)
     if m.kind == "sparse_attention":
         return _sparse_attention(m, view.requests)
     if m.kind == "index_keys":
@@ -546,6 +555,31 @@ def _sparse_attention(m: Module, rows) -> Work:
         work += _index_scores(rows, ratio, index_heads, index_dim, m.index, cap)
     q = sum_tokens(rows) * heads * dim
     return work + Work({}, q * (ELEMENT_BYTES[m.act] + ELEMENT_BYTES[ACT]))
+
+
+def _qsa_attention(m: Module, rows) -> Work:
+    """Qwen4-Exp's query-sparse attention, as `Qwen4ExpAttention` runs it.
+
+    The indexer scores each new query against every complete group of `ratio`
+    keys before it, its MQA heads at `index` (V4's `_index_scores`). The
+    sparse paged GQA then attends what the selection emits, at most
+    `budget + ratio - 1` tokens a query (`qsa_selection_widths`): the products
+    are `_sparse_reads`' with that width as the window, at `attention`'s rate.
+    Q is read and O written in bf16, and each request's keys and values read
+    once at `fmt`, with an fp32 scale a token and KV head under an fp8 cache.
+    ponytail: the selection is scattered; each request's reads are counted
+    as the span its first query's selection reaches, as unified windowed
+    attention's are, and the top k and expansion between the two kernels, the
+    cache writes and the group pooling are left out of this lower bound."""
+    heads, kv_heads, dim, budget, ratio, index_heads, index_dim = m.dims
+    width = budget + ratio - 1
+    keys = _sparse_reads(rows, width, 0)[0]
+    read = sum(min(r.context_tokens, r.query_tokens + width - 1) for r in rows)
+    scale = ELEMENT_BYTES["fp32"] if m.fmt == "fp8" else 0
+    moved = sum_tokens(rows) * 2 * heads * dim * ELEMENT_BYTES[ACT]
+    moved += read * 2 * kv_heads * (dim * ELEMENT_BYTES[m.fmt] + scale)
+    work = Work({_wider(ACT, m.fmt): 4 * heads * dim * keys}, moved)
+    return work + _index_scores(rows, ratio, index_heads, index_dim, m.index)
 
 
 def _index_keys(m: Module, rows) -> Work:

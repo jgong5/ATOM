@@ -388,7 +388,8 @@ def text(report: dict) -> str:
 def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str):
     """ATOM's config for its arguments, and the model it builds on the meta
     device with no driver, `arch` declared, its post-load hooks run as a
-    simulated run's are."""
+    simulated run's are, a Qwen3.8 P/D side under COMPASS_SIM_STATE_PD as
+    its run admits it (`qwen_pd_admitted`)."""
     import torch
 
     from atom.compass.capture import driverless
@@ -396,6 +397,7 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str):
     from atom.compass.runner.overrides import (
         FactoriesOnMeta,
         process_weights_after_loading,
+        qwen_pd_admitted,
     )
     from atom.config import set_current_atom_config
     from atom.utils import resolve_obj_by_qualname
@@ -411,7 +413,11 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str):
     model_class = support_model_arch_dict[config.hf_config.architectures[0]]
     torch.set_default_dtype(config.torch_dtype)
     with FactoriesOnMeta():
-        tree = resolve_obj_by_qualname(model_class)(config)
+        built = resolve_obj_by_qualname(model_class)
+        # A simulated Qwen3.8 P/D side is built as its run builds it, under
+        # the opt-in that admits the transfer ATOM refuses (CELLB_SIM_DESIGN).
+        with qwen_pd_admitted(config):
+            tree = built(config)
         process_weights_after_loading(tree)
     return config, tree
 

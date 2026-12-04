@@ -1,0 +1,289 @@
+# SPDX-License-Identifier: MIT
+"""The step roofline over Qwen4-Exp's (Qwen3.8-Flash-Next's) modules and its
+MTP drafter (#4187): query-sparse attention, the hyper-connections' kernels
+over the streams, the grouped and gated norms, the PLE layer, and the drafter
+`Qwen4ExpMTP` laid out as a serial drafter (#3984).
+
+`qsa_attention` and `hc_mix` are each checked against a count by hand, on a
+machine with no kernel floor, once memory-bound and once compute-bound.
+Qwen3.8-Flash-Next's config is its FP8 checkpoint's
+(`qwen3_8_flash_next_config.json`), cut to its first four layers (three GDN,
+one QSA; the PLE on the second), built at TP 1 under Cell A's ATOM arguments
+(MTP 2, an fp8 KV cache, bf16 index keys, block 64) on
+`tests/compass/machines/mi355x-gpu40.json`, in a process of its own as
+`test_run_modules_mtp` builds its models: every module of the target and the
+drafter is classified, and a decode and a prefill price their QSA and stream
+terms as counted by hand from the config.
+"""
+
+import dataclasses
+import json
+import os
+import pickle
+import subprocess
+import sys
+
+import pytest
+from test_backend_step_roofline_v4 import BOUND, _module, view
+from test_run_modules_mtp import BUILD, HERE, MI355X, TREE, later, serial, verify
+
+from atom.compass.backends.shape import BatchView, RequestShape, sum_tokens
+from atom.compass.backends.step_roofline import (
+    UNCLASSIFIED,
+    Module,
+    StepRooflineBackend,
+)
+from atom.compass.backends.work import Work, elementwise
+from atom.compass.run import NOW_ENV
+from atom.compass.spec import MachineSpec
+
+CONFIG = HERE / "qwen3_8_flash_next_config.json"
+MACHINE = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+LAYERS = 4
+#: Cell A's ATOM arguments but the model and TP (env_q38.sh).
+ARGS = [
+    "--kv_cache_dtype", "fp8", "--index-cache-dtype", "bf16", "--block-size", "64",
+    "--method", "mtp", "--num-speculative-tokens", "2",
+]  # fmt: skip
+
+
+def _cost(modules, step, spec):
+    cost = StepRooflineBackend(spec, modules).price(step)
+    return {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
+
+
+@BOUND
+def test_qsa_scores_every_complete_group_and_attends_at_most_its_selection(spec):
+    # 2 heads of 8 over 1 KV head, a budget of 4 tokens in groups of 2, so a
+    # selection 5 wide; an indexer of 3 heads of 4 scoring bf16 keys; fp8 K/V.
+    qsa = Module("attn", "qsa_attention", (2, 1, 8, 4, 2, 3, 4), "fp8", index="bf16")
+    rows = [(3, 10, False), (1, 7, True)]
+    keys = scored = 0
+    for q, kv, _ in rows:
+        for p in range(kv - q + 1, kv + 1):
+            keys += min(p, 5)
+            scored += p // 2
+    # Q read and O written in bf16; each row's K and V from its first query's
+    # selection on, a byte an element and a 4-byte scale a token and KV head.
+    read = min(10, 3 + 5 - 1) + min(7, 1 + 5 - 1)
+    attention = Work({"bf16": 4 * 2 * 8 * keys}, 4 * 2 * 8 * 2 * 2 + read * 2 * 12)
+    # Each row's complete groups' compressed keys read once in bf16.
+    index = Work({"bf16": 2 * 3 * 4 * scored}, (10 // 2 + 7 // 2) * 4 * 2)
+
+    assert (keys, scored, read) == (20, 16, 12)
+    assert _cost([qsa], view(*rows), spec)["roofline.qsa_attention"] == (
+        pytest.approx(_module(attention + index, spec))
+    )
+
+
+@BOUND
+def test_qsa_under_a_bf16_cache_reads_no_scale_and_is_dense_below_its_budget(spec):
+    qsa = Module("attn", "qsa_attention", (2, 1, 8, 4, 2, 3, 4), "bf16", index="bf16")
+    # Contexts within the selection's width attend every key before them.
+    rows = [(2, 4, False)]
+    attention = Work({"bf16": 4 * 2 * 8 * (3 + 4)}, 2 * 2 * 8 * 2 * 2 + 4 * 2 * 8 * 2)
+    index = Work({"bf16": 2 * 3 * 4 * (1 + 2)}, 2 * 4 * 2)
+    assert _cost([qsa], view(*rows), spec)["roofline.qsa_attention"] == (
+        pytest.approx(_module(attention + index, spec))
+    )
+
+
+@BOUND
+def test_a_stream_kernel_moves_its_elements_on_the_rows_it_runs(spec):
+    mix = Module("hc.mix", "hc_mix", (20, 5))
+    logits = dataclasses.replace(mix, name="mixer.mix", logits=True)
+    head = dataclasses.replace(mix, name="drafter.mixer.mix", head=True)
+    decode = BatchView(
+        (RequestShape(3, 9, True), RequestShape(3, 5, True)), produces_output=True
+    )
+    chunk = BatchView((RequestShape(7, 7, False),), produces_output=False)
+    last = BatchView((RequestShape(7, 7, False),), produces_output=True)
+
+    def moved(tokens):
+        return _module(Work({}, tokens * 25 * 2), spec)
+
+    assert _cost([mix], decode, spec)["roofline.hc_mix"] == pytest.approx(moved(6))
+    assert _cost([mix], chunk, spec)["roofline.hc_mix"] == pytest.approx(moved(7))
+    # In compute_logits: every row of a step that samples, none of a chunk.
+    assert _cost([logits], decode, spec)["roofline.hc_mix"] == pytest.approx(moved(6))
+    assert _cost([logits], last, spec)["roofline.hc_mix"] == pytest.approx(moved(7))
+    assert _cost([logits, mix], chunk, spec)["roofline.hc_mix"] == (
+        pytest.approx(moved(7))
+    )
+    # A head's input: the rows the LM head samples, a prefill's last.
+    assert _cost([head], last, spec)["roofline.hc_mix"] == pytest.approx(moved(1))
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    """Qwen3.8-Flash-Next's first four layers and its MTP2 drafter on meta at
+    TP 1: the walk's modules and the installed backend."""
+    root = tmp_path_factory.mktemp("qwen38")
+    hf = json.loads(CONFIG.read_text())
+    text = hf["text_config"]
+    text["num_hidden_layers"] = LAYERS
+    text["layer_types"] = text["layer_types"][:LAYERS]
+    (root / "model").mkdir()
+    (root / "model" / "config.json").write_text(json.dumps(hf))
+    argv = [str(root), str(MI355X), str(HERE), "1", *ARGS]
+    env = {k: v for k, v in os.environ.items() if k != NOW_ENV}
+    done = subprocess.run(
+        [sys.executable, "-c", BUILD, *argv],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=900,
+        cwd=TREE,
+        env={**env, "PYTHONPATH": str(TREE)},
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    return pickle.loads((root / "built.pkl").read_bytes())
+
+
+def text():
+    return json.loads(CONFIG.read_text())["text_config"]
+
+
+def test_the_target_and_its_drafter_classify_every_module(built):
+    hf, modules = text(), built["modules"]
+    h, c = hf["hidden_size"], hf["hc_count"]
+    target = [m for m in modules if not m.passes]
+    drafted = [m for m in modules if m.passes]
+    qsa = [m for m in modules if m.kind == "qsa_attention"]
+    by = {m.name: m for m in modules}
+
+    assert built["drafter"] == "Qwen4ExpMTP"
+    assert [m.name for m in modules if m.kind == UNCLASSIFIED] == []
+    assert {m.passes for m in drafted} == {2}
+    dims = (hf["num_attention_heads"], hf["num_key_value_heads"], hf["head_dim"])
+    dims += (hf["indexer_budget"], hf["indexer_compress_ratio"])
+    dims += (hf["indexer_n_heads"], hf["indexer_head_dim"])
+    # One QSA layer in the target's four, at the served fp8 K/V; the drafter's
+    # QSA layer keeps bf16 caches of its own.
+    assert [(m.name, m.dims, m.fmt, m.index) for m in qsa] == [
+        ("model.layers.3.self_attn", dims, "fp8", "bf16"),
+        ("drafter.model.layers.0.self_attn", dims, "bf16", "bf16"),
+    ]
+    # Each layer's two mixes, five kernels each; the drafter's layer mixes and
+    # combines apart; the target's last mixer combines and then mixes in
+    # compute_logits; the drafter's mixes its head's input.
+    layered = [m for m in target if m.layer >= 0 and "hyper_connection" in m.name]
+    assert len(layered) == LAYERS * 2 * 5
+    assert by["model.layers.0.attn_hyper_connection.input_mix_weight_down"].dims == (
+        hf["hc_lowrank"] + c,
+        c * h,
+    )
+    assert by["drafter.model.layers.0.mlp_hyper_connection.hc_norm"].kind == "norm"
+    mixer = [m for m in target if m.name.startswith("model.hyper_connection_mixer")]
+    assert [m.logits for m in mixer] == [False] + [True] * 5
+    head = [m for m in drafted if "hyper_connection_mixer" in m.name]
+    assert len(head) == 5 and all(m.head for m in head)
+    # The drafter's hidden projection runs on each stream of each token.
+    assert by["drafter.model.fc_hidden"].dims == (h, h, c)
+    # The PLE layer, its lookup at its embedding width.
+    assert by["model.layers.1.ple.ple_embedding"].dims == (hf["ple_embed_dim"],)
+    assert by["model.layers.1.ple.conv1d"].kind == "conv"
+    # The model's embedding once, though the root holds it twice.
+    assert [m.name for m in target if m.kind == "embedding" and m.layer < 0] == [
+        "model.embed_tokens"
+    ]
+    assert type(built["installed"]) is StepRooflineBackend
+
+
+def _qsa_by_hand(rows, fmt):
+    """The QSA layer's kernel bound over `rows` from the config, `fmt` its
+    K/V's format."""
+    hf = text()
+    heads, kv, d = hf["num_attention_heads"], hf["num_key_value_heads"], hf["head_dim"]
+    width = hf["indexer_budget"] + hf["indexer_compress_ratio"] - 1
+    ratio, ih = hf["indexer_compress_ratio"], hf["indexer_n_heads"]
+    idim = hf["indexer_head_dim"]
+    keys = scored = read = entries = 0
+    for r in rows:
+        for p in range(r.context_tokens - r.query_tokens + 1, r.context_tokens + 1):
+            keys += min(p, width)
+            scored += p // ratio
+        read += min(r.context_tokens, r.query_tokens + width - 1)
+        entries += r.context_tokens // ratio
+    element = 1 if fmt == "fp8" else 2
+    scale = 4 if fmt == "fp8" else 0
+    moved = sum_tokens(rows) * 2 * heads * d * 2 + read * 2 * kv * (d * element + scale)
+    work = Work({"bf16": 4 * heads * d * keys}, moved)
+    work += Work({"bf16": 2 * ih * idim * scored}, entries * idim * 2)
+    return serial(work, MACHINE)
+
+
+def _streams_by_hand(tokens, sampled):
+    """Every `hc_mix` kernel of the four-layer target over `tokens` rows, its
+    last mixer's in compute_logits on them too where `sampled`, each priced
+    alone as the roofline prices a module."""
+    hf = text()
+    h, c, r = hf["hidden_size"], hf["hc_count"], hf["hc_lowrank"]
+    wide = c * h
+
+    def one(reads, writes, rows=tokens):
+        return serial(elementwise(rows * (reads + writes), reads=1, writes=0), MACHINE)
+
+    # A layer's mix: the pending combine and norm, the scaled SiLU, the mean.
+    mix = one(wide + h + c, 2 * wide) + one(r, r) + one(2 * wide, h)
+    total = LAYERS * 2 * mix + one(h, wide)  # the embedding into the streams
+    # The PLE layer: the pending combine, its gate, its sum, the stream add.
+    total += one(wide + h + c, wide) + one(2 * wide + h, wide) + 2 * one(2 * wide, wide)
+    total += one(wide + h + c, wide)  # the last mixer's combine
+    if sampled:
+        total += one(r, r) + one(2 * wide, h)  # its mix in compute_logits
+    return total
+
+
+@pytest.mark.parametrize(
+    "step",
+    [verify(2), BatchView((RequestShape(3000, 9000, False),), produces_output=True)],
+    ids=["decode", "prefill"],
+)
+def test_a_decode_and_a_prefill_price_qsa_and_the_streams_by_hand(built, step):
+    """The named result: Qwen3.8-Flash-Next's first four layers, MTP2, TP 1 on
+    MI355X. Before, the roofline refused every step (`unclassified modules:
+    Qwen4ExpGroupedRMSNorm at model.layers.0.attn_hyper_connection.hc_norm,
+    Qwen4ExpRMSNormGated at model.layers.0.linear_attn.norm, ...`) and the
+    drafter was not built (`prices no draft`); now both price, the QSA and
+    stream terms as counted by hand."""
+    installed = built["installed"]
+    cost = installed.price(step)
+    terms = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
+    tokens = sum_tokens(step.requests)
+    drafted = BatchView(later(step), produces_output=True)
+    print(
+        f"\nQwen3.8-Flash-Next 4 layers MTP2 TP1 on MI355X, {tokens} tokens: target "
+        f"{cost.target_seconds:.9g} s, draft {cost.draft_seconds:.9g} s; "
+        + ", ".join(f"{n} {s * 1e6:.2f} us" for n, s in sorted(terms.items()))
+    )
+    assert cost.draft_seconds > 0
+    assert terms["roofline.qsa_attention"] == pytest.approx(
+        _qsa_by_hand(step.requests, "fp8"), rel=1e-12
+    )
+    # The drafter's QSA: its first pass over the step's rows, its second a
+    # row a request, over its bf16 caches.
+    assert terms["draft roofline.qsa_attention"] == pytest.approx(
+        _qsa_by_hand(step.requests, "bf16") + _qsa_by_hand(drafted.requests, "bf16"),
+        rel=1e-12,
+    )
+    assert terms["roofline.hc_mix"] == pytest.approx(
+        _streams_by_hand(tokens, True), rel=1e-12
+    )
+
+
+def test_a_step_that_samples_nothing_runs_no_logits_mix(built):
+    chunk = BatchView((RequestShape(512, 512, False),), produces_output=False)
+    terms = {t.name: t.seconds for t in built["installed"].price(chunk).terms}
+    assert terms["roofline.hc_mix"] == pytest.approx(
+        _streams_by_hand(512, False), rel=1e-12
+    )
+
+
+def test_qsa_under_a_cache_format_no_class_prices_is_refused_by_name():
+    from atom.compass.run.modules import _qsa
+
+    attention = type("Qwen4ExpAttention", (), {})()
+    attention.kv_format, attention.index_format = "fp8", "fp4"
+    assert "fp4 index-key cache" in _qsa(attention, "model.layers.3.self_attn")
+
