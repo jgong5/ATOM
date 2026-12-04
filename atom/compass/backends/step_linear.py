@@ -369,6 +369,10 @@ class _Kept(dict):
         return value
 
 
+#: A decode vector's `mono` route where its steps took several (an eager one).
+MIXED = "mixed"
+
+
 class _Vector:
     """One kind's (and rung's) coefficients and the hull they were fitted on.
 
@@ -401,6 +405,10 @@ class _Vector:
         self.held_out = held and Hull(f"the {name} held-out hull", axes, held["hull"])
         self.features = features
         self.declared = str(spec.get("declared", "")).strip()
+        # A decode vector fitted on DeepSeek-V4.1 mono records states the route
+        # its steps took (`backends.mono.route`): the target's, or a draft law's
+        # the draft's; ``mixed`` where they took several, None on others.
+        self.mono = spec.get("mono")
         self.rowmod = int(spec["rowmod"]) if "rowmod" in features else None
         if self.rowmod is not None and self.rowmod < 1:
             raise ValueError(f"the {name} vector's rowmod modulus is {self.rowmod}")
@@ -1023,6 +1031,15 @@ class StepLinearBackend(CostBackend):
                 raise self._refuse(
                     batch_view,
                     f"no {what}decode vector for rung {EAGER if rung is None else rung}",
+                )
+            routed = batch_view.mono and batch_view.mono[1 if what else 0]
+            if vector.mono not in (None, MIXED) and routed and routed != vector.mono:
+                raise self._refuse(
+                    batch_view,
+                    f"the {what}decode vector for rung "
+                    f"{EAGER if rung is None else rung} was fitted on "
+                    f"{vector.mono} mono-route steps, and this step's route is "
+                    f"{routed}",
                 )
             counts = (1, sum_context(decode), batch_view.graph_padding)
             if "row_padding" in vector.features:

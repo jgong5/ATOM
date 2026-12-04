@@ -309,6 +309,7 @@ import numpy as np
 
 from atom.compass.backends import json_file, launch_features, step_labels
 from atom.compass.backends.cost import fold_seconds
+from atom.compass.backends.mono import KEY as MONO_KEY
 from atom.compass.backends.shape import (
     DUTY_TAU,
     sum_context,
@@ -327,6 +328,7 @@ from atom.compass.backends.step_linear import (
     HISTORY,
     KDA,
     KDA_CHUNK,
+    MIXED,
     MOE_COLUMNS,
     PEER_SHARE,
     PREFILL,
@@ -572,6 +574,49 @@ OPT_IN = ("row_padding", "peer_tokens", *GATHER_COLUMNS, *GRAPH_COLUMNS)
 
 def _rung_key(rung: int | None) -> str:
     return EAGER if rung is None else str(rung)
+
+
+def _mono_plan(samples) -> dict | None:
+    """The DeepSeek-V4.1 mono routing (`backends.mono.routing_of`) the records
+    of `samples` state in their host keys' graph sets, None where none does;
+    records routed by two are refused: their rungs' steps took other routes."""
+    from atom.compass.backends import mono
+
+    plans = {}
+    for s in samples:
+        graphs = ((s.provenance.get("config") or {}).get("engine") or {}).get(
+            launch_features.GRAPHS
+        ) or {}
+        if (plan := graphs.get(mono.KEY)) is not None:
+            routing = mono.routing_of(plan)
+            plans[json.dumps(routing, sort_keys=True)] = routing
+    if len(plans) > 1:
+        raise ValueError(
+            f"the records state {len(plans)} DeepSeek-V4.1 mono plans "
+            f"({' / '.join(plans)}); a law is fitted on records routed alike"
+        )
+    return next(iter(plans.values()), None)
+
+
+def _mono_routes(samples, plan: dict | None, draft: bool) -> dict[str, set]:
+    """By decode rung key (`_rung_key`), the mono routes `samples`' decodes
+    took under `plan` (`backends.mono`): each's recorded launch features where
+    it states them, else its view's route; the draft's with `draft`. {}
+    without a plan."""
+    from atom.compass.backends import mono
+
+    if plan is None:
+        return {}
+    routes: dict[str, set] = {}
+    for s in samples:
+        if s.view.prefill:
+            continue
+        if "mono_target" in s.launch:
+            taken = mono.of_features(s.launch)
+        else:
+            taken = mono.route(plan, s.view)
+        routes.setdefault(_rung_key(s.view.capture_rung), set()).add(taken[int(draft)])
+    return routes
 
 
 def _prefill_counts(
@@ -3463,6 +3508,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         )
         for s in samples
     ]
+    plan = _mono_plan(samples)
+    routes = _mono_routes(samples, plan, draft)
     runs = _runs(samples, dp)
     groups, cut, spread = [], {"warm": 0, "warm_s": 0.0}, []
     for i, run in enumerate(runs.values()):
@@ -3509,6 +3556,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         law["moe_routing"] = {"experts": routing[0], "top_k": routing[1]}
     if spread:
         law["spread"] = np.percentile(spread, (50, 90)).tolist()
+    if plan is not None:
+        law[MONO_KEY] = plan
     keys = sorted(
         {g[0][1] for g in groups},
         key=lambda k: (k != "prefill", k != EAGER, k.isdigit() and int(k)),
@@ -3642,6 +3691,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             carried += list(MOE_COLUMNS) * set(MOE_COLUMNS).issubset(features)
             if carried:
                 vector["fit"]["vif"] = _vif(points, list(features), carried)
+            if (taken := routes.get(k)) is not None:
+                vector["mono"] = next(iter(taken)) if len(taken) == 1 else MIXED
             if rowmod_k:
                 vector["rowmod"] = rowmod_k
                 vector["fit"]["rowmod"] = evidence
@@ -4053,18 +4104,37 @@ def fill_rungs(law: dict, ladder) -> dict:
     Two vectors under different `rowmod` moduli combine to no vector: the
     nearer one's is taken, ties to the wider. The law names the rungs filled
     under `filled`, each to its rule, and under `FILLED_RUNGS` by law
-    (`filled_rungs`)."""
-    filled = {}
-    for of in (law, law.get("draft")):
+    (`filled_rungs`).
+
+    A law fitted on DeepSeek-V4.1 mono records (`law["mono"]`, its plan, and
+    each vector's `mono` route) fills a rung only from fitted rungs of the
+    route a step at it takes (`backends.mono.rung_route`): never across a mono
+    boundary. A rung no fitted rung of its route reaches stays without a
+    vector, named under the law's `unfitted`."""
+    from atom.compass.backends import mono
+
+    filled, plan = {}, law.get(mono.KEY)
+    for part, of in enumerate((law, law.get("draft"))):
         if not of or "decode" not in of:
             continue
         decode = of["decode"]
         fitted = sorted(int(k) for k in decode if k.isdigit())
+        routed = plan is not None and (part == 0 or plan["draft"] is not None)
         for rung in sorted(int(r) for r in ladder or ()):
             if str(rung) in decode or not fitted:
                 continue
-            below = [r for r in fitted if r < rung]
-            above = [r for r in fitted if r > rung]
+            pool = fitted
+            if routed:
+                want = mono.rung_route(plan, rung)[part]
+                pool = [r for r in fitted if decode[str(r)].get("mono", want) == want]
+                if not pool:
+                    of.setdefault("unfitted", {})[str(rung)] = (
+                        f"no fitted rung takes its mono route ({want}), and none "
+                        "is filled across a mono boundary"
+                    )
+                    continue
+            below = [r for r in pool if r < rung]
+            above = [r for r in pool if r > rung]
             if below and above:
                 pair = (below[-1], above[0])
             else:
@@ -4104,6 +4174,8 @@ def fill_rungs(law: dict, ladder) -> dict:
             }
             if a.get("rowmod"):
                 vector["rowmod"] = a["rowmod"]
+            if routed:
+                vector["mono"] = want
             decode[str(rung)] = vector
             filled[("draft " if of is not law else "") + str(rung)] = rule
     if filled:
