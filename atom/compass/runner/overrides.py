@@ -1444,7 +1444,10 @@ def qwen_pd_admitted(config: Any):
 
     from atom.compass import run
 
-    backend = importlib.import_module(QWEN_BACKEND).Qwen4ExpBackend
+    attention = importlib.import_module(QWEN_BACKEND)
+    # Installed for the process, as the instance's builder runs after the build.
+    qwen_pd_checkpoints_unconnected(config, attention.Qwen4ExpMetadataBuilder)
+    backend = attention.Qwen4ExpBackend
     check = vars(backend)["validate_config"]
     atom_check = check.__func__
 
@@ -1463,6 +1466,37 @@ def qwen_pd_admitted(config: Any):
         yield
     finally:
         backend.validate_config = check
+
+
+def qwen_pd_checkpoints_unconnected(config: Any, builder: type) -> None:
+    """Opt-in, with `qwen_pd_admitted`: a simulated Qwen3.8 P/D instance under
+    COMPASS_SIM_STATE_PD keeps the GDN state checkpoints of an instance with
+    no connector, fork slots, as Cell A's do.
+
+    ATOM's `Qwen4ExpMetadataBuilder._wants_paged_checkpoints` takes PAGE-image
+    checkpoints whenever a KV transfer is configured, the path of the offload
+    tiers its `validate_config` admits. The transfer here is the one it
+    refuses, priced by compass's own state image (`_transferred_slot`), so
+    the builder answers for the config without its ``kv_transfer_config``
+    (`_NoTransferView`), as the ATOM the Cell B design was simulated on
+    (atom digest 7d7bd41e) answered for every config. Installed for the
+    process by `qwen_pd_admitted`; the switch off, another connector or a real run leave ATOM's
+    answer as it is. `builder` is ATOM's `Qwen4ExpMetadataBuilder`, which
+    `qwen_pd_admitted` imports under the simulated arch."""
+    if _hypothetical_state_pd(config) is None:
+        return
+    wants = vars(builder).get("_wants_paged_checkpoints")
+    if wants is None or getattr(wants, "_unconnected", False):
+        return
+
+    @wraps(wants)
+    def unconnected(self, cfg):
+        if _hypothetical_state_pd(cfg) is not None:
+            cfg = _NoTransferView(cfg)
+        return wants(self, cfg)
+
+    unconnected._unconnected = True
+    builder._wants_paged_checkpoints = unconnected
 
 
 #: Each module class whose loader records the checkpoint slices it took, and
