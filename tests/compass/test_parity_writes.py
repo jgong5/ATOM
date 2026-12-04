@@ -564,6 +564,9 @@ def test_a_receive_is_stamped_to_its_report_and_split_to_its_first_forward(
             for t, batch in zip(enters, batches)
         )
     )
+    # A second TP worker of the rank reports d-b later: the engine takes it then.
+    late = dict(receives["d-b"], t_report_ns=reported["d-b"] + 1)
+    (steps / "dp6.tp1.receives.jsonl").write_text(json.dumps(late) + "\n")
     split = kv_receive.write(tmp_path)
     assert split == json.loads((tmp_path / kv_receive.FILE).read_text())
     assert split["unsplit"] == {"failed": 1}
@@ -574,6 +577,9 @@ def test_a_receive_is_stamped_to_its_report_and_split_to_its_first_forward(
         assert min(stages) >= 0
         assert sum(stages) == pytest.approx(row["total"])
         assert row["total"] == (enters[2] - row["write_done_ns"]) / 1e6
+    assert (
+        rows["d-b"]["report"] == (late["t_report_ns"] - late["t_complete_ns"][-1]) / 1e6
+    )
     assert split["all"]["receives"] == 2
     # Linear between the two ranks either side: two receives' p50 is their mean.
     totals = [rows[r]["total"] for r in ("d-a", "d-b")]
@@ -581,7 +587,8 @@ def test_a_receive_is_stamped_to_its_report_and_split_to_its_first_forward(
     assert split["all"]["by_colanding"].keys() == {"0", "1"}
 
     # A record from before the receives files: write-done to first forward alone.
-    (steps / "dp6.tp0.receives.jsonl").unlink()
+    for path in steps.glob("dp6.tp*.receives.jsonl"):
+        path.unlink()
     rows = {row["request_id"]: row for row in kv_receive.split(tmp_path)["receives"]}
     assert {rows[r][s] for r in rows for s in kv_receive.STAGES[:3]} == {None}
     assert [rows[r]["total"] for r in ("d-a", "d-b")] == [
