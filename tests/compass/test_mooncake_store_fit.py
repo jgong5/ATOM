@@ -239,3 +239,18 @@ def test_the_master_and_its_owners_go_with_store_logs_alone(
     )
     with pytest.raises(ValueError, match="lmcache_offload's logs state no Store"):
         offload_main([str(lmcache), *argv[2:], *capacity])
+
+
+def test_store_logs_with_no_lookup_line_leave_lookup_s_out(tmp_path, monkeypatch, caplog):
+    """A calibration record logs no DEBUG lookup line: store_s and load_s are
+    fitted, lookup_s is named under ``unfitted`` instead of raising."""
+    logs = store_logs(tmp_path, monkeypatch, caplog, nic="rdma7")
+    for log in logs:
+        log.write_text("".join(l + "\n" for l in log.read_text().splitlines() if "LOOKUP" not in l))
+    out = tmp_path / "entry.json"
+    argv = [*map(str, logs), "--out", str(out), "--master-flags", FLAGS]
+    offload_main([*argv, "--capacity-bytes", str(CAPACITY)])
+    entry = json.loads(out.read_text())
+    assert "lookup_s" not in entry and {"store_s", "load_s"} <= set(entry)
+    assert entry["store_s"] == pytest.approx([1e-3, 2e-3], rel=1e-6)
+    assert "lookup_s" in entry["fit"]["unfitted"]

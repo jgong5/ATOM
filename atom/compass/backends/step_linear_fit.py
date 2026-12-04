@@ -2306,7 +2306,8 @@ def _fit_store(logs, master, capacity_bytes) -> tuple[dict, dict]:
     ``protocol`` ``rdma`` where it names a NIC; logs that differ in any refuse.
     Each law of `STORE_LAWS` is fitted by the host-law solver on its lines'
     seconds over ``(1, count)``: ``store_s`` and ``load_s`` on each copy with
-    ``status=ok``, ``lookup_s`` on each lookup's call, per key it asked. The
+    ``status=ok``, ``lookup_s`` on each lookup's call, per key it asked; a law
+    no line times is left out and named under the report's ``unfitted``. The
     report keeps each copy's parts apart, their p50 and p90 milliseconds."""
     if master is None or capacity_bytes is None:
         raise ValueError(
@@ -2339,6 +2340,12 @@ def _fit_store(logs, master, capacity_bytes) -> tuple[dict, dict]:
     entry, report = dict(fields), {}
     for law, count, _, kept in STORE_LAWS.values():
         x = np.array(rows.get(law, []), dtype=np.float64).reshape(-1, 3)
+        if not len(x):
+            # A law no line times (``lookup_s`` without DEBUG lookup lines, as a
+            # calibration record logs none) is left out and named, not raised:
+            # the entry's user states it, as a committed entry does.
+            report.setdefault("unfitted", {})[law] = f"no {law} line in the logs"
+            continue
         entry[law], report[law] = _host_law(x[:, :2], x[:, 2], ["fixed", count])
         for part in kept:
             p50, p90 = np.percentile(parts[part], [50, 90]).tolist()
@@ -4558,7 +4565,7 @@ def offload_main(argv) -> None:
     entry, report = fit_offload(args.logs, args.master_flags, args.capacity_bytes)
     Path(args.out).write_text(json.dumps(entry) + "\n")
     for name, fit in report.items():
-        print(f"{name}: {json.dumps(entry[name])} {json.dumps(fit)}")
+        print(f"{name}: {json.dumps(entry.get(name, 'unfitted'))} {json.dumps(fit)}")
 
 
 def _records_parser(prog: str, description: str) -> argparse.ArgumentParser:
