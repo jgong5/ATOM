@@ -86,6 +86,7 @@ from atom.compass.artifacts import (
     member_name,
 )
 from atom.compass.backends.json_file import read_json
+from atom.compass.drive import shard_headers
 from atom.compass.fit.device import compose
 from atom.compass.fit.publish import RANK
 from atom.compass.run import memory
@@ -189,13 +190,16 @@ def _stacks(args, store) -> dict:
 
 def build(args, atom_args, across: bool = False) -> dict:
     """The run file of `args`, parsed with `add_arguments`, for a server
-    started with ATOM's arguments `atom_args`, across nodes when `across`."""
+    started with ATOM's arguments `atom_args`, across nodes when `across`. A
+    model lacking a shard's header, which ATOM's config reads, refuses
+    (`shard_headers.refuse`)."""
     return _built(args, atom_args, across)[0]
 
 
 def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
     """`build`'s run file, its hops and ingress those of the host entry its
     `instances` pick (`_picked`), and that entry, {} without host laws."""
+    shard_headers.refuse(_engine_args(atom_args).model)
     store = ArtifactStore(Path(args.store).resolve())
     picked = {}
     out = {
@@ -329,8 +333,9 @@ def prefill_decode(
     starts in: `instances`' ``prefill`` and ``decode``, as `_picked` takes
     them, each by default one instance in this process's environment.
     A price list the prefill side names that is not the decode side's
-    refuses. With ``args.acceptance_record``, a decode record, it names the
-    record as ``compass run`` does, refusing what either instance would refuse
+    refuses, as does either side's model lacking a shard's header (`build`).
+    With ``args.acceptance_record``, a decode record, it names the record as
+    ``compass run`` does, refusing what either instance would refuse
     as it joins (`drive.run.joined_atom_args`). Without ``--ids-by-ref`` or
     ``--no-ids-by-ref``, ids go by reference when `one_host`: every instance
     starts on this host, whose tmpfs holds the authority's ids directory
@@ -340,6 +345,7 @@ def prefill_decode(
     instances = instances or {}
     prefill_args = side_args("prefill", prefill_args, SIMULATED)
     decode_args = side_args("decode", decode_args, SIMULATED)
+    shard_headers.refuse(_engine_args(decode_args).model)
     across = kv_link == "inter_node"
     out, picked = _built(args, prefill_args, across, instances.get("prefill"))
     if args.ids_by_ref is None:

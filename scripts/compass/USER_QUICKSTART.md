@@ -48,8 +48,9 @@ needs its own laws, which take its GPUs (ADVICE.md, step 3).
   (`ATOM::EngineCore_DP<n>`) and its runner (`ATOM::DP<n>TP0`), 32 in all, beside the
   clock authority, two API servers, the router and the client. The times below were
   measured in a container of 16 cores of an AMD EPYC 9575F host, on 2026-11-19.
-- **Disk.** About 700 MB for the tree, the inputs and the client's Python, and 1.6 GB
-  for the run below, 330 MB of it the client's copy of the traces.
+- **Disk.** About 700 MB for the tree, the inputs and the client's Python, 16 MB of it
+  the model's shard headers, and 1.6 GB for the run below, 330 MB of it the client's
+  copy of the traces.
 
 ## Set up, once
 
@@ -58,6 +59,8 @@ DATA=<data dir>
 git clone --depth 1 --branch feature/atomcompass_new https://github.com/jgong5/ATOM $DATA/ATOM
 hf download deepseek-ai/DeepSeek-V4-Pro --revision b5968e9190ef611bbf34a7229255be88a0e937c1 \
   --exclude '*.safetensors' --local-dir $DATA/DeepSeek-V4-Pro
+PYTHONPATH=$DATA/ATOM python3 -m atom.compass.drive.shard_headers $DATA/DeepSeek-V4-Pro \
+  --repo deepseek-ai/DeepSeek-V4-Pro --revision b5968e9190ef611bbf34a7229255be88a0e937c1
 hf download semianalysisai/cc-traces-weka-062126-256k traces.jsonl --repo-type dataset \
   --revision 8fecd2fc56694469f758f0afbbb6335ad3043740 --local-dir $DATA/cc-traces
 rm -rf /tmp/ch_src && cp -r $DATA/ATOM/compass_harness /tmp/ch_src
@@ -71,9 +74,12 @@ $DATA/venv/bin/pip install --no-deps --no-build-isolation /tmp/ch_src
   git there owns it. Keep it clean: the laws load only at the ATOM source their host
   key names, which `tests/compass/test_platform_keys.py` holds every commit of the
   branch to.
-- **The model** is its configuration and tokenizer, no weights: a simulated engine
-  builds the model on meta tensors and reads no checkpoint. The revision is the one
-  whose `config.json` the laws and readings are keyed by.
+- **The model** is its configuration, tokenizer, index and each shard's safetensors
+  header, no tensor: a simulated engine builds the model on meta tensors, and ATOM's
+  quantization config reads each header for the layers a shard stores unquantized.
+  `shard_headers` fetches each header by HTTP range requests, about 30 s for the 64,
+  and a rerun resumes. The revision is the one whose `config.json` the laws and
+  readings are keyed by.
 - **The traces** are cc-traces' agentic sessions, 569 MB.
 - **The client's Python** is the image's, with agentx-harness's aiperf, plus the
   tree's `compass-harness`, which paces aiperf on the simulated clock.
@@ -202,4 +208,5 @@ vector, `declared`, since the prefill side's records held too few such steps
 | a check's `lacking host laws: stale`, `refused: the run file's host laws were fitted under another ['atom']` | the tree's ATOM source is not the one the laws are keyed at, as after an edit to its Python | a clean clone of the branch (Set up) |
 | a check's `lacking step linear law: stale` and `lacking host laws: stale`, `refused: no ... entry was fitted under this engine config`, naming fields such as `env.GPU_MAX_HW_QUEUES` | an argument or variable not as above; for those two, the decode side given the prefill side's | the variables and arrays as above, the decode started through the `--on` prefix |
 | a check's `lacking memory readings: missing`, `refused: ... no entry for memory_readings(...)` | an argument the readings are keyed by, such as `--max-num-seqs`, not as above | `P3`'s arguments; another value takes its own readings, on the target's GPUs, by the `made by:` command |
+| a check's `lacking model shard headers: missing`, naming shards | the model directory lacks their headers, as when Set up's `shard_headers` stopped early | the `made by:` command, with `--repo` and `--revision` as Set up has them |
 | `$OUT.log`: `deploy: OUT holds an earlier deployment's files` | `$OUT` holds a finished or stopped run | a fresh `OUT` |
