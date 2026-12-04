@@ -274,6 +274,9 @@ class StageServe:
         #: span ``(start, end)``, from its gather's end to its bytes' (the
         #: record's ``rdma`` call); None, nothing is logged.
         self.log: list | None = None
+        #: ``COMPASS_HOST_GIL_TOKEN=1`` (`gil_token.GIL_TOKEN`): the serving stage's busy segments
+        #: (`gil_token.Segments`), told of each call's end as `settle_ps` decides it; None, nothing is told.
+        self.gil = None
 
     def spans_ahead(self, until: float, queue: DeviceQueue) -> list:
         """``COMPASS_HOST_LAUNCH_PD=1``: the RDMA spans ``(start, end)`` of the
@@ -1115,6 +1118,8 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
         w[0] = t
         if job.log is not None:
             job.log.append((f[2], t))
+        if job.gil is not None:  # COMPASS_HOST_GIL_TOKEN: the call's end on the stage's busy segments
+            job.gil.call_end(t, job, j, job.calls[j] == 1, w[1] > 0)
         if nic.done is not None:  # COMPASS_STORE_GET_NIC: the head prices its gets on these
             nic.done.add(f[2], t)
             nic.done_new.append((f[2], t))
@@ -1216,6 +1221,7 @@ def first_done(jobs, after: float, law: CallLaw, gap: bool, nic: bool, wire: Wir
         for name in ("waited", "long", "calls", "freed", "gapped", "wsum", "nsum"):
             setattr(c, name, list(getattr(job, name)))
         c.log = None
+        c.gil = None
         clones.append(c)
     if ps is not None:
         remap = {id(job): c for job, c in zip(jobs, clones)}
@@ -1239,11 +1245,28 @@ def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: in
         for name in ("waited", "long", "calls", "freed", "gapped", "wsum", "nsum"):
             setattr(c, name, list(getattr(job, name)))
         c.log = None
+        c.gil = None
         clones.append(c)
     nic = ps.clone({id(job): c for job, c in zip(jobs, clones)})
     nic.done, nic.done_new = Wire(), []
     settle_ps(clones, until, False, law, gap, nic, spans.copy(), cap)
     return list(nic.done_new) + nic.live()
+
+
+def project_gil(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: int, ps: NicPS, sink) -> None:
+    """``COMPASS_HOST_GIL_TOKEN=1`` (`connector.gil_busy`): the calls of one stage's `SerialServe` `jobs` on its fluid
+    `ps`, were nothing new to come, decided up to `until` on copies (as `project_ps` makes them), each call's end told
+    to `sink` (`gil_token.Segments.call_end`); the jobs, `ps` and `spans` are left as they were."""
+    clones = []
+    for job in jobs:
+        c = copy.copy(job)
+        c.writes = [list(w) for w in job.writes]
+        for name in ("waited", "long", "calls", "freed", "gapped", "wsum", "nsum"):
+            setattr(c, name, list(getattr(job, name)))
+        c.log, c.gil = None, sink
+        clones.append(c)
+    nic = ps.clone({id(job): c for job, c in zip(jobs, clones)})
+    settle_ps(clones, until, False, law, gap, nic, spans.copy(), cap)
 
 
 def settle_shared(jobs, now: float, queue: DeviceQueue, ended=()) -> None:

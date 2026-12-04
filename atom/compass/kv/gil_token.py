@@ -1,0 +1,459 @@
+# SPDX-License-Identifier: MIT
+"""``COMPASS_HOST_GIL_TOKEN=1`` (opt-in; unset or 0, nothing changes; #3720 item 78): a P stage's kernel launch priced
+as CPython 3.12's GIL convoy with the stage's KV helper threads, on ``COMPASS_HOST_LAUNCH_POOL=1``'s path.
+
+In ATOM each P stage process runs its kernel launch on the main thread and its P->D KV writes on Mooncake's helpers
+in the same process (``mooncake-write-listener``, ``mooncake-send-worker`` x 16: msgpack, the transfer plan, the
+staging gather loops, descriptors, READY notices), under one GIL. CPython 3.12 hands the GIL to a waiter only on a
+drop: a holder drops on a request once the switch interval (5 ms; ATOM sets none) has passed, and a thread that
+releases around a short C call (torch dispatch, the HIP launch, zmq) takes it back at once if no waiter is on-CPU
+yet. Main releases ~1,000 times a launch, so it is held off for as long as a helper is runnable in Python and gets
+back in only at a helper-free gap longer than its wake latency ``h`` (the convoy). Item 77's replay of the stamped
+CAL records (calseg7ra/rb, calhi1, calseg2-4) over the helpers' busy segments reproduced the one-group frames, the
+pre-burst and c120 w4-7 cells and the frame-level time-lock this way (``CONV(h)``).
+
+Under the switch (`HostDeviceRecurrence._launch_pool`) a forward's ``W_launch`` is the time main needs, from its
+launch's start, to get ``B`` seconds of GIL-free time (`launch_s`): blocked through the union of the stage's helper
+busy segments each extended by ``h`` (gaps shorter than ``h`` merge), a continuous block of ``switch_s`` or more
+giving main ``tau_s`` for each whole interval (the forced switch); segments that start inside the stretched window
+count (the cascade), so the end is the fixed point of the window and its segments. With ``waiters: share`` main
+instead runs at ``tau / (tau + n (q_d + h) + h)`` while ``n`` helpers are runnable (a drop signals one waiter: item
+77's waiter-count hand-off). ``B`` is the launch-pool term's constant for the kind (lpoolhm4's ``K``, its w = 0
+price) or a table by stage and kind; the term's ``c1_s x w + c2_s x w^2`` is NOT added: the convoy replaces the
+send-pool shape, it does not add to it. Nothing else changes (``COMPASS_KV_CALL_GAP``, the helpers' own gap law,
+stays as it is).
+
+The busy segments come from the stage's own events (`GilTrace`, kept by the serving connector): ``L`` at each write
+request's arrival, one a write, in turn on the one listener thread; the head phases of each write from its
+transfer's start on the send pool, ``[busy, GIL-free]`` pairs in order; at each call's end ``ready0`` (a write's
+first call) plus ``steady`` (bytes left: the next slot's Python), and a listener credit segment per landed slot; all
+by the write's size class (its calls). The forward is handed the realized segments and those of a projection of the
+stage's undecided calls (on copies, as ``transfer.project_ps`` makes them) and of the waiting write requests' starts
+to ``ahead_s`` past its call (`connector.gil_busy`). Every number is a field of the ``gil_token`` object in the call
+law's ``law`` (the file ``COMPASS_KV_CALL_LAW`` names; `GilTokenLaw`), so a new form needs no code."""
+
+from __future__ import annotations
+
+import bisect
+import collections
+import json
+import math
+import os
+from dataclasses import dataclass
+
+#: The switch; the same name on the engine (the connector's segments) and the runner (the launch's price).
+GIL_TOKEN = "COMPASS_HOST_GIL_TOKEN"
+#: The ``law`` object's field the token reads.
+FIELD = "gil_token"
+#: How long after its end a realized segment is still handed to a forward (it can still touch a launch starting then).
+LOOKBACK_S = 0.01
+#: How long after a period's end (a checked window's end) its segments are all known: well past any decision lag.
+SETTLED_S = 1.0
+WAITERS = ("off", "share")
+
+
+def gil_token_on() -> bool:
+    """`GIL_TOKEN` set to anything but 0."""
+    return os.environ.get(GIL_TOKEN, "0") not in ("", "0")
+
+
+def _seconds(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
+
+
+@dataclass(frozen=True)
+class GilTokenLaw:
+    """The token's fields (`load`): the size classes of a write by its calls (``size_upper``: a write of ``n`` calls is
+    in the first class whose bound is at least ``n``, else the last), per class the listener segment, the head phases
+    ``((busy, free), ...)``, the first call's ``ready0`` and the ``steady`` segment after a call that leaves bytes;
+    the listener's credit work per request (``credit_request_s``, less the class's listener segment, spread over a
+    landed write's calls, writes of ``credit_min_calls`` or more); ``h_s``, ``switch_s``, ``tau_s`` (None: B /
+    ``n_release``), ``waiters`` (off / share) and ``q_d_s``; ``base`` (``lpoolhm4`` or ``{stage: {kind: s}}``);
+    ``ahead_s`` (the projection) and ``activity_s`` (the activity lines' period)."""
+
+    size_upper: tuple
+    listener_s: tuple
+    head: tuple
+    ready0_s: tuple
+    steady_s: tuple
+    credit_request_s: float
+    credit_min_calls: int
+    h_s: float
+    switch_s: float
+    tau_s: float | None
+    n_release: int
+    waiters: str
+    q_d_s: float
+    base: object
+    ahead_s: float
+    activity_s: float
+
+    def size(self, calls: int) -> int:
+        """The size class of a write of `calls` calls."""
+        return bisect.bisect_left(self.size_upper, calls)
+
+    def base_s(self, stage: int, kind: str, pool_w):
+        """``B`` for `kind` on `stage`: the launch-pool term's constant (`pool_w`, its ``W_launch`` by kind) under
+        ``lpoolhm4``, else the table's; None for a kind it states none for."""
+        if self.base == "lpoolhm4":
+            return pool_w.get(kind)
+        return self.base.get(str(stage), {}).get(kind)
+
+    def tau(self, base: float) -> float:
+        """Main's own quantum: ``tau_s``, or ``B / n_release`` where it is None."""
+        return self.tau_s if self.tau_s is not None else base / self.n_release
+
+    @classmethod
+    def of(cls, obj, where: str = FIELD) -> GilTokenLaw:
+        """The law of a ``gil_token`` mapping, every field checked."""
+        if not isinstance(obj, dict):
+            raise ValueError(f"{where} is {obj!r}, not a mapping")
+        need = ("size_upper", "listener_s", "head", "ready0_s", "steady_s", "credit", "h_s", "switch_s", "tau_s",
+                "n_release", "waiters", "q_d_s", "base", "ahead_s", "activity_s")
+        if missing := [n for n in need if n not in obj]:
+            raise ValueError(f"{where} states no {', '.join(missing)}")
+        up = obj["size_upper"]
+        if not (isinstance(up, list) and all(isinstance(x, int) and not isinstance(x, bool) and x >= 1 for x in up)
+                and up == sorted(set(up))):
+            raise ValueError(f"{where}: size_upper {up!r} is not increasing whole numbers of calls")
+        k = len(up) + 1
+        for n in ("listener_s", "ready0_s", "steady_s"):
+            v = obj[n]
+            if not (isinstance(v, list) and len(v) == k and all(_seconds(x) for x in v)):
+                raise ValueError(f"{where}: {n} {v!r} is not {k} non-negative seconds, one a size class")
+        head = obj["head"]
+        if not (isinstance(head, list) and len(head) == k and all(
+                isinstance(c, list) and all(isinstance(p, list) and len(p) == 2 and all(_seconds(x) for x in p) for p in c)
+                for c in head)):
+            raise ValueError(f"{where}: head {head!r} is not {k} lists of [busy, free] seconds, one a size class")
+        credit = obj["credit"]
+        if not (isinstance(credit, dict) and _seconds(credit.get("per_request_s"))
+                and isinstance(credit.get("min_calls"), int) and not isinstance(credit.get("min_calls"), bool)
+                and credit["min_calls"] >= 1):
+            raise ValueError(f"{where}: credit {credit!r} is not {{per_request_s: seconds, min_calls: >= 1}}")
+        for n in ("h_s", "q_d_s"):
+            if not _seconds(obj[n]):
+                raise ValueError(f"{where}: {n} {obj[n]!r} is not non-negative seconds")
+        for n in ("switch_s", "ahead_s", "activity_s"):
+            if not (_seconds(obj[n]) and obj[n] > 0):
+                raise ValueError(f"{where}: {n} {obj[n]!r} is not positive seconds")
+        if obj["tau_s"] is not None and not _seconds(obj["tau_s"]):
+            raise ValueError(f"{where}: tau_s {obj['tau_s']!r} is not non-negative seconds or null (B / n_release)")
+        nr = obj["n_release"]
+        if not (isinstance(nr, int) and not isinstance(nr, bool) and nr >= 1):
+            raise ValueError(f"{where}: n_release {nr!r} is not a positive whole number")
+        if obj["waiters"] not in WAITERS:
+            raise ValueError(f"{where}: waiters {obj['waiters']!r} is not one of {WAITERS}")
+        base = obj["base"]
+        if base != "lpoolhm4" and not (isinstance(base, dict) and base and all(
+                isinstance(s, str) and s.isdigit() and isinstance(v, dict) and v
+                and all(isinstance(kd, str) and _seconds(x) for kd, x in v.items()) for s, v in base.items())):
+            raise ValueError(f"{where}: base {base!r} is not 'lpoolhm4' or {{stage: {{kind: seconds}}}}")
+        return cls(
+            size_upper=tuple(up),
+            listener_s=tuple(float(x) for x in obj["listener_s"]),
+            head=tuple(tuple((float(b), float(f)) for b, f in c) for c in head),
+            ready0_s=tuple(float(x) for x in obj["ready0_s"]),
+            steady_s=tuple(float(x) for x in obj["steady_s"]),
+            credit_request_s=float(credit["per_request_s"]),
+            credit_min_calls=int(credit["min_calls"]),
+            h_s=float(obj["h_s"]),
+            switch_s=float(obj["switch_s"]),
+            tau_s=None if obj["tau_s"] is None else float(obj["tau_s"]),
+            n_release=int(nr),
+            waiters=obj["waiters"],
+            q_d_s=float(obj["q_d_s"]),
+            base=base if base == "lpoolhm4" else {s: {kd: float(x) for kd, x in v.items()} for s, v in base.items()},
+            ahead_s=float(obj["ahead_s"]),
+            activity_s=float(obj["activity_s"]),
+        )
+
+    @classmethod
+    def load(cls, path: str) -> GilTokenLaw:
+        """The law of the ``gil_token`` object in the ``law`` of the JSON file at `path`."""
+        if not path:
+            raise ValueError(f"{GIL_TOKEN}=1 reads its law from the call law's file: set COMPASS_KV_CALL_LAW")
+        with open(path) as f:
+            doc = json.load(f)
+        law = doc.get("law") if isinstance(doc, dict) else None
+        if not isinstance(law, dict) or FIELD not in law:
+            raise ValueError(f"{path} holds no 'law' object with a '{FIELD}' field, which {GIL_TOKEN}=1 prices by")
+        return cls.of(law[FIELD], f"{path}: {FIELD}")
+
+
+# -- the price ---------------------------------------------------------------------------------------------------------
+
+
+def union(segs, h: float = 0.0) -> tuple[list, list]:
+    """The union of the segments ``(start, end)`` (empty ones left out), each extended by `h`: its intervals' starts
+    and ends, in order; touching intervals merge."""
+    S, E = [], []
+    for a, b in sorted((float(s[0]), float(s[1]) + h) for s in segs if s[1] > s[0]):
+        if S and a <= E[-1]:
+            E[-1] = max(E[-1], b)
+        else:
+            S.append(a)
+            E.append(b)
+    return S, E
+
+
+def covered(S, E, a: float, b: float) -> float:
+    """The length of the union ``(S, E)`` inside ``[a, b]``."""
+    if b <= a:
+        return 0.0
+    out = 0.0
+    for i in range(max(0, bisect.bisect_right(S, a) - 1), len(S)):
+        if S[i] >= b:
+            break
+        lo, hi = max(S[i], a), min(E[i], b)
+        if hi > lo:
+            out += hi - lo
+    return out
+
+
+def convoy_end(S, E, start: float, base: float, switch_s: float, tau_s: float) -> float:
+    """When main, needing `base` seconds of GIL-free time from `start`, has them: blocked through the union ``(S, E)``
+    (merged, already extended by ``h``), a continuous block giving it `tau_s` for each whole `switch_s`; an interval
+    that starts inside the stretched window counts (the cascade). A block that pays it off is left at its end (item
+    77's ``CONV``)."""
+    t, rem = start, base
+    j = bisect.bisect_right(S, t) - 1
+    if j >= 0 and E[j] > t:
+        rem -= int((E[j] - t) / switch_s) * tau_s
+        t = E[j]
+    j = bisect.bisect_right(S, t)
+    while rem > 0:
+        nxt = S[j] if j < len(S) else math.inf
+        if t + rem <= nxt:
+            return t + rem
+        rem -= nxt - t
+        rem -= int((E[j] - nxt) / switch_s) * tau_s
+        t = E[j]
+        j += 1
+    return t
+
+
+def runnable(segs) -> tuple[list, list]:
+    """The step function of the segments in service: its change times and the count from each."""
+    T, N, n = [], [], 0
+    for t, s in sorted([(float(a), 1) for a, b in segs if b > a] + [(float(b), -1) for a, b in segs if b > a]):
+        n += s
+        if T and T[-1] == t:
+            N[-1] = n
+        else:
+            T.append(t)
+            N.append(n)
+    return T, N
+
+
+def share_end(T, N, start: float, base: float, tau: float, q_d: float, h: float) -> float:
+    """``waiters: share``: when main has `base` seconds of its own work done from `start`, running at ``tau / (tau +
+    n (q_d + h) + h)`` while ``n`` helpers are runnable (the step function ``(T, N)``; 1 with none): each drop signals
+    one waiter, so main waits ``n`` helper turns and its own wake per turn of `tau` (item 77's ``K``)."""
+    j = bisect.bisect_right(T, start) - 1
+    n = N[j] if j >= 0 else 0
+    t, rem = start, base
+    j += 1
+    while rem > 0:
+        r = 1.0 if n <= 0 else (tau / (tau + n * (q_d + h) + h) if tau > 0 else 0.0)
+        nxt = T[j] if j < len(T) else math.inf
+        if r > 0 and (nxt - t) * r >= rem:
+            return t + rem / r
+        if nxt == math.inf:
+            return math.inf
+        rem -= (nxt - t) * r
+        t = nxt
+        n = N[j]
+        j += 1
+    return t
+
+
+def launch_s(law: GilTokenLaw, segs, start: float, base: float) -> float:
+    """``W_launch``: from `start` until main has had `base` of the GIL, among the busy segments `segs`."""
+    if base <= 0:
+        return 0.0
+    if law.waiters == "share":
+        T, N = runnable(segs)
+        return share_end(T, N, start, base, law.tau(base), law.q_d_s, law.h_s) - start
+    S, E = union(segs, law.h_s)
+    return convoy_end(S, E, start, base, law.switch_s, law.tau(base)) - start
+
+
+# -- the segments ------------------------------------------------------------------------------------------------------
+
+
+class Segments:
+    """Busy segments as a serving stage's events make them (`arrival`, `start`, `call_end`), each ``(start, end,
+    kind)``: ``L`` listener, ``H`` head phase, ``S`` a call's end with bytes left (``ready0`` and / or ``steady``), ``R``
+    a write's only call's ``ready0``, ``C`` listener credit. `ends` keeps each write's last call's end by its worker
+    (`project`); `listener`, when the listener is next free."""
+
+    def __init__(self, law: GilTokenLaw, listener: float = -math.inf) -> None:
+        self.law = law
+        self.segs: list = []
+        self.listener = listener
+        self.ends: dict = {}
+
+    def _add(self, s: float, e: float, kind: str) -> None:
+        if e > s:
+            self.segs.append((s, e, kind))
+
+    def arrival(self, a: float, calls: int, writes: int) -> None:
+        """A transfer's write requests, one a write of `calls` calls, arrive at `a`: the listener takes each in turn."""
+        d = self.law.listener_s[self.law.size(calls)]
+        for _ in range(writes):
+            s = max(a, self.listener)
+            self.listener = s + d
+            self._add(s, s + d, "L")
+
+    def start(self, t: float, calls: int, writes: int) -> None:
+        """A transfer of `writes` writes of `calls` calls starts on the send pool at `t`: each write's head phases."""
+        phases = self.law.head[self.law.size(calls)]
+        for _ in range(writes):
+            x = t
+            for busy, free in phases:
+                self._add(x, x + busy, "H")
+                x += busy + free
+
+    def call_end(self, t: float, job, j: int, first: bool, left: bool) -> None:
+        """Write `j` of `job` (`transfer.StageServe`: ``n`` calls a write, ``workers``) ends a call at `t`."""
+        law, n = self.law, job.n
+        k = law.size(n)
+        d = (law.ready0_s[k] if first else 0.0) + (law.steady_s[k] if left else 0.0)
+        self._add(t, t + d, "S" if left else "R")
+        if law.credit_request_s > 0 and n >= law.credit_min_calls:
+            q = max(0.0, law.credit_request_s - law.listener_s[k]) / n
+            self._add(t, t + q, "C")
+        if not left:
+            workers = getattr(job, "workers", None)
+            if workers is not None:
+                self.ends[workers[j]] = t
+
+
+class GilTrace(Segments):
+    """`GIL_TOKEN`: one serving stage's realized busy segments, the forwards they are handed to, and its activity
+    lines: every `activity_s` of simulated time, the segments starting in it by kind, the transfers started (groups),
+    the union's busy seconds, and for the forwards priced in it the realized busy seconds of their launch window not
+    handed (``late``: a write request or start not known at the forward's call, a projection moved) and handed but
+    not realized (``early``), and those whose launch ran past the projection (``past``). Logged with `log`."""
+
+    def __init__(self, law: GilTokenLaw, stage: int = 0, log=None) -> None:
+        super().__init__(law)
+        self.stage, self._log = stage, log
+        self.counts: collections.Counter = collections.Counter()  # (period, kind) -> segments
+        self.groups: collections.Counter = collections.Counter()  # period -> transfers started
+        self.handed: collections.deque = collections.deque()  # (call, horizon, segments) not yet priced
+        self.checks: list = []  # (l0, l1, horizon, segments) to compare once realized
+        self.checked: dict = {}  # period -> [windows, late, early, past, handed busy]
+        self.next_p = None  # the first period not yet logged
+
+    def _period(self, t: float) -> int:
+        return math.floor(t / self.law.activity_s)
+
+    def _add(self, s: float, e: float, kind: str) -> None:
+        if e > s:
+            self.segs.append((s, e, kind))
+            p = self._period(s)
+            if self.next_p is None:
+                self.next_p = p
+            # a segment of a period already logged (none is expected: one starts by its decision) is kept, not counted
+            if p >= self.next_p:
+                self.counts[(p, kind)] += 1
+
+    def start(self, t: float, calls: int, writes: int) -> None:
+        p = self._period(t)
+        if self.next_p is None or p >= self.next_p:
+            self.groups[p] += 1
+        super().start(t, calls, writes)
+
+    def realized(self, now: float) -> list:
+        """The realized segments a launch from `now` on can meet, ``(start, end)``."""
+        return [(s, e) for s, e, _ in self.segs if e > now - LOOKBACK_S]
+
+    def handed_to(self, now: float, horizon: float, segs) -> None:
+        """A forward called at `now` is handed `segs`, projected to `horizon`."""
+        self.handed.append((now, horizon, segs))
+
+    def priced(self, window, now: float) -> None:
+        """A forward of the stage is priced: its launch ``window[:2]``, checked against what it was handed once its
+        segments are all realized."""
+        l0, l1 = float(window[0]), float(window[1])
+        got = None
+        while self.handed and self.handed[0][0] <= l0:
+            got = self.handed.popleft()
+        if got is not None:
+            self.checks.append((l0, l1, got[1], got[2]))
+        self.tick(now)
+
+    def tick(self, now: float) -> None:
+        """Compare the windows and log the periods whose segments are all realized by `now`; forget the rest."""
+        law = self.law
+        keep = []
+        for l0, l1, horizon, segs in self.checks:
+            if l1 + SETTLED_S > now:
+                keep.append((l0, l1, horizon, segs))
+                continue
+            RS, RE = union([(s, e) for s, e, _ in self.segs if e > l0 and s < l1])
+            HS, HE = union([x for x in segs if x[1] > l0 and x[0] < l1])
+            r, hd = covered(RS, RE, l0, l1), covered(HS, HE, l0, l1)
+            both = _both(RS, RE, HS, HE, l0, l1)
+            c = self.checked.setdefault(self._period(l0), [0, 0.0, 0.0, 0, 0.0])
+            c[0] += 1
+            c[1] += r - both
+            c[2] += hd - both
+            c[3] += l1 > horizon
+            c[4] += hd
+        self.checks = keep
+        if self.next_p is None and self.checked:
+            self.next_p = min(self.checked)
+        if self.next_p is None:
+            return
+        while (self.next_p + 1) * law.activity_s + SETTLED_S <= now and not any(
+                self._period(l0) <= self.next_p for l0, *_ in self.checks):
+            p = self.next_p
+            a, b = p * law.activity_s, (p + 1) * law.activity_s
+            S, E = union([(s, e) for s, e, _ in self.segs if e > a and s < b])
+            busy = covered(S, E, a, b)
+            n = {k: self.counts.pop((p, k), 0) for k in "LHSRC"}
+            w = self.checked.pop(p, [0, 0.0, 0.0, 0, 0.0])
+            if self._log is not None and (any(n.values()) or w[0]):
+                self._log(
+                    "compass: GIL token activity, stage %d: [%r, %r) L %d H %d groups %d S %d R %d C %d busy %.6f s; "
+                    "windows %d late %.6f s early %.6f s past %d handed %.6f s",
+                    self.stage, a, b, n["L"], n["H"], self.groups.pop(p, 0), n["S"], n["R"], n["C"], busy,
+                    w[0], w[1], w[2], w[3], w[4],
+                )
+            self.next_p = p + 1
+        floor = min([self.next_p * law.activity_s, now] + [l0 for l0, *_ in self.checks]) - LOOKBACK_S
+        if any(x[1] <= floor for x in self.segs):
+            self.segs = [x for x in self.segs if x[1] > floor]
+
+
+def _both(RS, RE, HS, HE, a: float, b: float) -> float:
+    """The length inside ``[a, b]`` covered by both unions."""
+    out, i, j = 0.0, 0, 0
+    while i < len(RS) and j < len(HS):
+        lo, hi = max(RS[i], HS[j], a), min(RE[i], HE[j], b)
+        if hi > lo:
+            out += hi - lo
+        if RE[i] < HE[j]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
+def project_starts(segs: Segments, waiting, free_at, floor: float, now: float, horizon: float, calls_of, writes: int) -> None:
+    """The waiting write requests' starts on the send pool, FIFO, each once `writes` workers are free (`free_at`, each
+    worker's projected free time) and no earlier than its arrival, the previous start (`floor`) and `now`, up to
+    `horizon`: their head phases onto `segs`."""
+    free = sorted(free_at)
+    for pair, transfer_id, a, blocks in waiting:
+        if len(free) < writes:
+            break
+        t = max(a, floor, now, free[writes - 1])
+        if not t < horizon:
+            break
+        segs.start(t, calls_of(blocks), writes)
+        free = sorted(free[writes:] + [math.inf] * writes)
+        floor = t

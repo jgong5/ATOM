@@ -2516,6 +2516,14 @@ def _watch_forwards() -> None:
             rt = clock.installed()
             if rt is not None and rt.in_run:
                 args[0].compass_pd_tasks = connector.pd_tasks(rt.now)
+        if func_name == "forward" and args and connector.gil_token_on():
+            # COMPASS_HOST_GIL_TOKEN: the stage's helper busy segments, realized and projected, which the
+            # forward's launch prices (`HostDeviceRecurrence._launch_gil`).
+            rt = clock.installed()
+            if rt is not None and rt.in_run:
+                busy = connector.gil_busy(rt.now)
+                if busy is not None:
+                    args[0].compass_gil_busy = busy
         out = call(self, func_name, *args, **kwargs)
         if func_name in FORWARD_CALLS and getattr(out, "predicted_s", None) is not None:
             if func_name == "forward" and args:
@@ -2735,6 +2743,7 @@ def runner(model_runner, tree) -> None:
         launch_pd = host_launch_pd(host)
         launch_pa = host_launch_pa(host)
         launch_pool = host_launch_pool(host, config)
+        gil_token = host_gil_token(launch_pool)
         from atom.compass.runner.pp_send import event_sync_on, hold_active, kend_active
         contend_pd = device_contend_pd(run.get(STEP_LINEAR))
         model_runner.compass_host = replay or HostDeviceRecurrence(
@@ -2755,6 +2764,7 @@ def runner(model_runner, tree) -> None:
             launch_pa=launch_pa,
             ipc_sync=event_sync_on(),
             launch_pool=launch_pool,
+            **({"gil_token": gil_token} if gil_token is not None else {}),
             **({"ipc_hold": True} if hold_active() else {}),
             **({"ipc_kend": True} if kend_active() else {}),
         )
@@ -2869,6 +2879,21 @@ def host_launch_pool(host: dict, config) -> dict | None:
         )
     kv = getattr(config, "kv_transfer_config", {}) or {}
     return {**host[LAUNCH_POOL], "cap": send_workers(kv)}
+
+
+def host_gil_token(launch_pool):
+    """Under ``COMPASS_HOST_GIL_TOKEN=1`` the GIL token's law (`gil_token.GilTokenLaw`, the ``gil_token`` field of
+    the call law's file, ``COMPASS_KV_CALL_LAW``), else None; with the switch on, refused without the send-pool
+    term (``COMPASS_HOST_LAUNCH_POOL=1``), on whose path it prices the launch."""
+    from atom.compass.kv.gil_token import GIL_TOKEN, GilTokenLaw, gil_token_on
+    from atom.compass.kv.transfer import CALL_LAW
+    from atom.compass.runner.overrides import LAUNCH_POOL_ENV
+
+    if not gil_token_on():
+        return None
+    if launch_pool is None:
+        raise ValueError(f"{GIL_TOKEN}=1 prices the launch on {LAUNCH_POOL_ENV}=1's term: set it")
+    return GilTokenLaw.load(os.environ.get(CALL_LAW, ""))
 
 
 def device_contend_pd(law) -> dict | None:

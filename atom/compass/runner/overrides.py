@@ -646,6 +646,7 @@ class HostDeviceRecurrence:
         launch_pool=None,
         ipc_hold=False,
         ipc_kend=False,
+        gil_token=None,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
         # `DEVICE_CONTEND_ENV`: the device term, None as before; `contend`, the
@@ -703,6 +704,18 @@ class HostDeviceRecurrence:
             None if launch_pool is None else launch_pool_entry(launch_pool, launch_pool["cap"])
         )
         self.pool_tasks = None
+        # `gil_token.GIL_TOKEN`: the launch priced as the GIL convoy on the send-pool term's path (`_launch_pool`;
+        # the term's constant or the law's table its base, its c1 / c2 shape not added), None as before;
+        # `gil_priced`, the last forward's (base, W_launch, handed busy seconds in its window, handed segments in
+        # it, its window past the projection), None where it priced none.
+        if gil_token is not None and self.launch_pool is None:
+            raise ValueError(
+                "the GIL token (COMPASS_HOST_GIL_TOKEN=1) prices the launch on the send-pool term's path, "
+                f"and no {LAUNCH_POOL} term was handed with it"
+            )
+        self.gil_token = gil_token
+        self.gil_stage = 0 if stage is None else stage[0]
+        self.gil_priced = None
         self.admit, self.columns, self.launch = admit, columns or {}, launch
         self.paths, self.stalls = paths or {}, stalls or {}
         if self.paths and stage is not None:
@@ -945,6 +958,8 @@ class HostDeviceRecurrence:
         the pool's ``cap``, and return ``w``; None, and the law's, for a kind the
         term states no constant for."""
         term = self.launch_pool
+        if self.gil_token is not None:
+            return self._launch_gil(batch, kind, start)
         if kind not in term["W_launch"]:
             return None
         w = tasks_at(getattr(batch, "compass_pd_tasks", None) or (), start, term["cap"])
@@ -952,6 +967,31 @@ class HostDeviceRecurrence:
             self.segments["W_launch"] = (
                 term["W_launch"][kind] + term["c1_s"] * w + term["c2_s"] * w * w
             )
+        return w
+
+    def _launch_gil(self, batch: Any, kind: str, start: float) -> int | None:
+        """`gil_token.GIL_TOKEN` (on `LAUNCH_POOL_ENV`'s path): set `segments`' `W_launch` to the time main needs
+        from `start`, its launch's start, to have its base of the GIL among the batch's ``compass_gil_busy``
+        segments (`gil_token.launch_s`): the base the law's table states for the stage and `kind` or the send-pool
+        term's constant; the term's ``c1_s x w + c2_s x w^2`` is not added (the convoy replaces it). Return ``w``,
+        the tasks in service the term would have priced (kept for the cost line); None, and the law's, for a kind
+        without a base."""
+        from atom.compass.kv.gil_token import covered, launch_s, union
+
+        term, law = self.launch_pool, self.gil_token
+        self.gil_priced = None
+        base = law.base_s(self.gil_stage, kind, term["W_launch"])
+        if base is None:
+            return None
+        w = tasks_at(getattr(batch, "compass_pd_tasks", None) or (), start, term["cap"])
+        handed = getattr(batch, "compass_gil_busy", None)
+        horizon, segs = handed if handed is not None else (math.inf, ())
+        launch = launch_s(law, segs, start, base)
+        if "W_launch" not in self.skip:
+            self.segments["W_launch"] = launch
+        S, E = union(segs)
+        inside = sum(1 for s, e in segs if e > start and s < start + launch)
+        self.gil_priced = (base, launch, covered(S, E, start, start + launch), inside, start + launch > horizon)
         return w
 
     def _contend_pd(self, batch: Any, start: float) -> float:
@@ -3103,6 +3143,9 @@ def _group_step_seconds(
         **({"pd_share": host.pd_share} if getattr(host, "pd_share", None) is not None else {}),
         # The P->D write tasks in service its launch priced (`LAUNCH_POOL_ENV`).
         **({"pool_tasks": host.pool_tasks} if getattr(host, "pool_tasks", None) is not None else {}),
+        # Its GIL-token price: base, W_launch, handed busy seconds and segments in its window, past the projection
+        # (`gil_token.GIL_TOKEN`).
+        **({"gil": list(host.gil_priced)} if getattr(host, "gil_priced", None) is not None else {}),
         # The P->D calls in flight at its device start and the seconds the
         # device term added for them (`DEVICE_CONTEND_ENV`).
         **(
