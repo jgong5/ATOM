@@ -445,6 +445,10 @@ class SerialServe(StageServe):
     (`stage_stream.StageTimeline.launched`, the complete view), and on any
     other worker at once. `ServeModel.device_wait` is not read."""
 
+    #: ``COMPASS_KV_HELPER_HOST=1`` (`helper_host.HelperHost`): the stage's helper-host law, set by the connector with
+    #: ``hh_b`` (each write's B, the worker's time past its write-done); None: unset, nothing is read.
+    hh = None
+
     def __init__(self, serve: ServeModel, a: float, nbytes: int, workers, serial, launched) -> None:
         super().__init__(serve, a, nbytes)
         self.workers = list(workers)
@@ -460,6 +464,11 @@ class SerialServe(StageServe):
         self.gapped = [0.0] * n
         self.wsum = [0] * n
         self.nsum = [0] * n
+
+    def notice_at(self) -> float:
+        """``COMPASS_KV_HELPER_HOST=1``: when the transfer's write-done leaves -- each write's end less its B (the worker
+        frees B after its write-done), the latest of them; the transfer's end (`done`) is the latest worker free."""
+        return max(w[0] - b for w, b in zip(self.writes, self.hh_b))
 
     def advance(self, now: float, queue=None, before: bool = False) -> float | None:
         """Decide every call asked by `now` (before it, with `before`)."""
@@ -1130,6 +1139,8 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
         e = job.writes[j][0]
         wait = max(0.0, job.launched(e) - e) if job.serial[j] else 0.0
         t = job.call_start(j)
+        if job.hh is not None and job.writes[j][2]:  # COMPASS_KV_HELPER_HOST: the first slot's host head at m(ask)
+            t += job.hh.head(job.n, max(1, tasks(e) - sum(1 for f in nic.flows.values() if f[2] <= e)))
         nic.pend[(id(job), j)] = ["ready", t, wait, job, j]
         heapq.heappush(heap, (t, 0, next(order), i, j))
 
@@ -1160,18 +1171,23 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
             nic.done_new.append((f[2], t))
         if gap and w[1] > 0:
             k = tasks(t)
-            g = law.gap(k)
+            # COMPASS_KV_HELPER_HOST: the gap at m = the writes in service less the calls on the wire (fluid at t)
+            g = law.gap(k) if job.hh is None else job.hh.gap(max(1, k - len(nic.flows)))
             w[0] = t + g
             job.gapped[j] += g
             job.wsum[j] += k
         if w[1] <= 0:
-            spans.add(job.a, t)
+            if job.hh is not None:  # COMPASS_KV_HELPER_HOST: write-done at t + A, the worker free (the write's end) at + B
+                a_, b_ = job.hh.tail(job.n, max(1, min(cap, tasks(t) + 1) - len(nic.flows)))
+                w[0] = t + a_ + b_
+                job.hh_b[j] = b_
+            spans.add(job.a, w[0])
             if first is not None:
                 after, writes = first
                 if writes:
-                    done = t
+                    done = w[0]
                 elif all(x[1] <= 0 for x in job.writes):
-                    done = max(x[0] for x in job.writes)
+                    done = max(x[0] for x in job.writes) if job.hh is None else job.notice_at()
                 else:
                     done = math.inf
                 if after < done < best:
@@ -1255,6 +1271,8 @@ def first_done(jobs, after: float, law: CallLaw, gap: bool, nic: bool, wire: Wir
         c.writes = [list(w) for w in job.writes]
         for name in ("waited", "long", "calls", "freed", "gapped", "wsum", "nsum"):
             setattr(c, name, list(getattr(job, name)))
+        if getattr(job, "hh", None) is not None:  # COMPASS_KV_HELPER_HOST: each write's B, the copy's own
+            c.hh_b = list(job.hh_b)
         c.log = None
         c.gil = None
         clones.append(c)
@@ -1279,6 +1297,8 @@ def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: in
         c.writes = [list(w) for w in job.writes]
         for name in ("waited", "long", "calls", "freed", "gapped", "wsum", "nsum"):
             setattr(c, name, list(getattr(job, name)))
+        if getattr(job, "hh", None) is not None:  # COMPASS_KV_HELPER_HOST: each write's B, the copy's own
+            c.hh_b = list(job.hh_b)
         c.log = None
         c.gil = None
         clones.append(c)
@@ -1298,6 +1318,8 @@ def project_gil(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: i
         c.writes = [list(w) for w in job.writes]
         for name in ("waited", "long", "calls", "freed", "gapped", "wsum", "nsum"):
             setattr(c, name, list(getattr(job, name)))
+        if getattr(job, "hh", None) is not None:  # COMPASS_KV_HELPER_HOST: each write's B, the copy's own
+            c.hh_b = list(job.hh_b)
         c.log, c.gil = None, sink
         if getattr(sink, "alias", None) is not None:  # each copy's write keys its job's (`gil_token.Segments.last`)
             sink.alias[id(c)] = id(job)

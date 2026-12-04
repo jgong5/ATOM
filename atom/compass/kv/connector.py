@@ -657,6 +657,26 @@ def gil_token_check(stage):
     return GilTrace(law, stage._stage, logger.info)
 
 
+def helper_host_check(stage):
+    """`helper_host.HELPER_HOST`: a serving producer stage's helper-host law (`helper_host.HelperHost`, the ``helper_host``
+    object of the call law's file), None unset, on decode or without a stage's serving; refused without the send pool's
+    workers (`SEND_POOL`, `SERIAL_SLOTS`), the call gap (`transfer.CALL_GAP`, which it replaces) and the NIC's fluid
+    (`transfer.CALL_NIC_PS`, whose calls on the wire it reads)."""
+    from atom.compass.kv.helper_host import HELPER_HOST, HelperHost, helper_host_on
+
+    if not (helper_host_on() and stage.is_producer and stage._serve is not None):
+        return None
+    if stage._pool_cap is None or stage._serial is None:
+        raise ValueError(f"{HELPER_HOST}=1 prices the send workers' writes: set {SEND_POOL}=1 and {SERIAL_SLOTS}=1")
+    if stage._call_law is None or not stage._call_gap:
+        raise ValueError(f"{HELPER_HOST}=1 replaces the call law's per-call gap: set {CALL_GAP}=1")
+    if stage._nic is None:
+        raise ValueError(f"{HELPER_HOST}=1 reads the calls on the NIC's fluid: set {CALL_NIC_PS}=1")
+    hh = HelperHost.load(os.environ.get(CALL_LAW, ""))
+    logger.info("compass: KV helper host, stage %d: on, m_fixed %r", stage._stage, hh.m_fixed)
+    return hh
+
+
 def heads_check(stage):
     """`launch_heads.HEADS`: a serving producer stage's heads (`launch_heads.HeadTrace`), None unset, on decode or
     without a stage's serving; refused beside `gil_token.GIL_TOKEN` (one prices the helpers in the launch) and
@@ -854,6 +874,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _gil = None  # COMPASS_HOST_GIL_TOKEN unset: no busy segments kept
     _v4 = None  # COMPASS_HOST_GIL_BY_TASKS unset: no writes in service kept for the segments
     _heads = None  # COMPASS_HOST_LAUNCH_HEADS unset: no heads kept
+    _hh = None  # COMPASS_KV_HELPER_HOST unset: the call law's gap, the serve model's head, no tail
 
     def __init__(self, config) -> None:
         import zmq
@@ -982,6 +1003,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._gil = gil_token_check(self)
         # COMPASS_HOST_LAUNCH_HEADS: the stage's transfer heads, handed to each forward's launch (None: unset).
         self._heads = heads_check(self)
+        # COMPASS_KV_HELPER_HOST: the send workers' host time under contention (None: unset).
+        self._hh = helper_host_check(self)
         if self._serve is not None and self._chunked:
             raise ValueError(
                 "the link states a stage's serving and this producer runs a "
@@ -2009,6 +2032,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 job = StageServe(self._serve, t, self._transfer[self._stage].bytes_moved(blocks))
             if pd_calls_on():
                 job.log = self._calls
+            if serial is not None and getattr(self, "_hh", None) is not None:  # COMPASS_KV_HELPER_HOST: the law, B per write
+                job.hh, job.hh_b = self._hh, [0.0] * len(job.writes)
             if getattr(self, "_gil", None) is not None:  # COMPASS_HOST_GIL_TOKEN: its writes' heads from its start
                 job.gil = self._gil
                 self._gil.start(t, job.n, len(job.writes))
@@ -2141,15 +2166,19 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     f"no kv_write_done channel to {pair}: a serving stage cannot "
                     "tell decode its write is done"
                 )
-            at = max(c, now) + self._latency_s
+            if getattr(job, "hh", None) is not None:  # COMPASS_KV_HELPER_HOST: the write-done leaves before the tail's B
+                c_n = job.notice_at()
+            else:
+                c_n = c
+            at = max(c_n, now) + self._latency_s
             sock.send(pickle.dumps((transfer_id, at)), at=at)
             if serial is not None:
                 logger.info(
                     "compass: KV write-done, stage %d: transfer %s done at %r, sent at %r, decided at %r simulated s",
                     self._stage,
                     transfer_id,
-                    c,
-                    max(c, now),
+                    c_n,
+                    max(c_n, now),
                     now,
                 )
             logger.info(
