@@ -2739,13 +2739,18 @@ def _named(inner):
 def _mono_plan(run: dict, config, machine) -> dict | None:
     """The DeepSeek-V4.1 mono plan summary a simulated runner routes its steps
     by (`backends.mono.plan_of` on the machine's arch, `projection.batch_view`
-    stating each step's route); None where mono does not serve the deployment
-    or `backends.mono.ROUTE_ENV` is ``0``."""
+    stating each step's route), with the widths the run file's host entry
+    recorded refused; None where mono does not serve the deployment or
+    `backends.mono.ROUTE_ENV` is ``0``. A host entry recorded under a plan this
+    run would not route by is refused (`backends.mono.with_recorded`)."""
     from atom.compass.backends import mono
+    from atom.compass.backends.launch_features import GRAPHS
 
     if os.environ.get(mono.ROUTE_ENV, "1") == "0":
         return None
-    return mono.plan_of(config, machine.value("device.arch"))
+    plan = mono.plan_of(config, machine.value("device.arch"))
+    graphs = ((run.get("host", {}).get("key") or {}).get("engine") or {}).get(GRAPHS)
+    return mono.with_recorded(plan, (graphs or {}).get(mono.KEY), "the host entry")
 
 
 def runner(model_runner, tree) -> None:
