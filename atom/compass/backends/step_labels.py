@@ -1520,7 +1520,8 @@ def _dummy_hosts(
 ) -> tuple:
     """`Sample.dummy_host` of a rank's `lines`: each dummy forward at a step
     its group prefills, its line holding a prefill row, with its view, the
-    group's fields from `peaks` and `tails` (`group_peaks`, `group_tails`), its
+    group's fields from `peaks` and `tails` (`group_peaks`, `group_tails`) and its
+    line's `group_needs_eager` (its launch provider reads it), its
     `DUMMY_SEGMENTS` in seconds, `W_pre` less its `peer_cut` (`dp_peer_cuts`)
     where one is given, and its line's launch features; none at a step of
     `dropped`, whose host segments overlap a compile (`jit_hosts`). Given
@@ -1545,6 +1546,7 @@ def _dummy_hosts(
                 dp_rank=s["dp_rank"],
                 group_max_tokens=peaks.get(s["step"]),
                 group_tail=s["step"] in tails,
+                group_needs_eager=s.get("group_needs_eager", False),
             )
         )
         view = dataclasses.replace(view, produces_output=s["produces_output"])

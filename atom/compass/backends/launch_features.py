@@ -60,7 +60,10 @@ class DeepseekV41(LaunchFeatures):
     replayed; `recorded` states the decoder's buckets, None where it does not
     replay; `predict` reads `running_bs` off the view's `target_bs`, which
     `ForwardMode.decide` settles, and runs a DP dummy's tail where its group's
-    runs (`group_tail`). A step ATOM runs eagerly for a reason a view
+    runs (`group_tail`). A group that runs its step eagerly (`group_needs_eager`:
+    some rank's attention backend refuses a graph for it) runs that tail eagerly
+    too, on every rank: on a P DEP4 record every such step a rank of the group
+    finished ran an eager tail, whatever its `running_bs`. A step ATOM runs eagerly for a reason a view
     does not carry, a score workspace too small for one band among them,
     refuses its fit by name."""
 
@@ -129,7 +132,9 @@ class DeepseekV41(LaunchFeatures):
         running_bs = view.target_bs or len(view.requests)
         return {
             "eager_body": float(all(n < tokens for n in graphs["token"]["prefill"])),
-            "eager_tail": float(tail and [running_bs, True] not in decoder),
+            "eager_tail": float(
+                tail and (view.group_needs_eager or [running_bs, True] not in decoder)
+            ),
         }
 
 

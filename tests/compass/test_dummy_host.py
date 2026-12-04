@@ -241,3 +241,51 @@ def test_a_dummy_reads_no_token_so_leaves_at_its_launch_not_its_group_s_end():
     own = HostDeviceRecurrence(laws, (), lambda: 0.0, defer=False)
     own.device_end(_dummy_batch(False, 0.0), 0.0, 0.0)
     assert own.release(late, late) == pytest.approx(late + DECODE["W_post"][0])
+
+
+def test_v41_runs_the_tail_eagerly_where_its_group_runs_eagerly():
+    """A group that runs a step eagerly (`group_needs_eager`) runs a finishing
+    tail eagerly on every rank, even at a `running_bs` the decoder recorded (A12's
+    P DEP4: every such step's tail ran eagerly; the replay prediction refused
+    `compass fit host`)."""
+    graphs = {"token": {"prefill": [256, 3072]}, "decoder": [[1, True]]}
+    v41 = DeepseekV41()
+    own = BatchView((RequestShape(7153, 7153, False),), produces_output=True)
+    assert v41.predict(own, graphs) == {"eager_body": 1.0, "eager_tail": 0.0}
+    eager = dataclasses.replace(own, group_needs_eager=True)
+    assert v41.predict(eager, graphs) == {"eager_body": 1.0, "eager_tail": 1.0}
+    # A rank mid-chunk beside a peer's finish, and a dummy beside it, alike.
+    chunk = BatchView(
+        (RequestShape(8192, 8192, False),),
+        produces_output=False,
+        group_tail=True,
+        group_needs_eager=True,
+    )
+    assert v41.predict(chunk, graphs)["eager_tail"] == 1.0
+    dummy = dummy_view(
+        BatchView(
+            (RequestShape(1, 1, False),),
+            dp_rank=1,
+            group_max_tokens=15345,
+            group_tail=True,
+            group_needs_eager=True,
+        )
+    )
+    assert v41.predict(dummy, graphs)["eager_tail"] == 1.0
+    # No rank finishes: no tail at all.
+    alone = dataclasses.replace(chunk, group_tail=False)
+    assert v41.predict(alone, graphs)["eager_tail"] == 0.0
+
+
+def test_a_dummy_s_view_states_its_line_s_group_needs_eager(tmp_path):
+    records = _pair(tmp_path, ((3,), (2,)))[0]
+    ranks = _dummy_lines(records)
+    dummies = [s for s in ranks[1] if s["is_dummy_run"]]
+    eager = {dummies[0]["step"]}
+    for s in ranks[1]:
+        if s["step"] in eager:
+            s["group_needs_eager"] = True
+    records[1].write_text("".join(json.dumps(x) + "\n" for x in ranks[1]))
+    (_, _), (one, _) = label_run(records)
+    held = one[0].dummy_host
+    assert held and {step for step, view, _, _ in held if view.group_needs_eager} == eager
