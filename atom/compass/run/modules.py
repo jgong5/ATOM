@@ -73,8 +73,8 @@ DeepSeek-V4's modules, each priced and then gone into:
   by phase, are unclassified.
 
 DeepSeek-V4.1's, each priced and then gone into, the KV and index caches at
-the formats ATOM's config states; its attention under a KV cache neither
-bf16 nor fp4 is unclassified:
+the formats ATOM's config states; its attention under a KV cache other than
+bf16, fp8 or fp4 is unclassified:
 
 - a linear with native group-32 weights (`native_a8_group_rows`): its
   product quantizes its input to fp8, so it reads fp8 activations.
@@ -435,27 +435,28 @@ def _csa2(module, name):
     """V4.1's attention: its Q and KV norms' one launch; a draft's block
     attention, or the sparse attention of its layer's mode; and where it
     compresses, the index keys it writes. The caches are at the formats
-    ATOM's config states: the KV pool bf16 or fp4, a draft's window bf16 or
-    beside an fp4 pool fp8, the index plane fp8 or fp4. None under a KV
-    cache of another format."""
+    ATOM's config states: the KV pool bf16, fp8 or fp4, a draft's window
+    bf16 or, beside an fp8 or fp4 pool, fp8 (`V41PoolGeometry.window_fp8`),
+    the index plane fp8 or fp4; an fp8 or fp4 row's E8M0 scales are left
+    out of this lower bound. None under a KV cache of another format."""
     from atom.config import get_current_atom_config
 
     config = get_current_atom_config()
-    if config.kv_cache_dtype not in ("bf16", "fp4"):
+    pool = config.kv_cache_dtype
+    if pool not in ("bf16", "fp8", "fp4"):
         return None
     hf, spec, ix = config.hf_config, module.spec, module.indexer
     q, kv = (n.weight.shape[0] for n in (module.q_norm, module.kv_norm))
     found = [Module(f"{name}.qk_norm", "norm", (q + kv, q))]
     dims = (module.heads, module.head_dim, hf.sliding_window)
-    fp4 = config.kv_cache_dtype == "fp4"
     if _is(module, DRAFT_ATTENTION):
-        return found + [Module(name, "block_attention", dims, "fp8" if fp4 else "bf16")]
+        window = "bf16" if pool == "bf16" else "fp8"
+        return found + [Module(name, "block_attention", dims, window)]
     index = "fp4" if config.index_cache_dtype == "fp4" else "fp8"
     dims += (spec.ratio, hf.index_topk if spec.ratio else 0)
     dims += (ix.heads, ix.head_dim) if ix else (0, 0)
     if ix and spec.candidate_source is not None:
         dims += (ix.topk_blocks * ix.block_size,)
-    pool = "fp4" if fp4 else "bf16"
     found.append(Module(name, "sparse_attention", dims, pool, index=index))
     if module.compressor is not None:
         keys = (ix.head_dim, module.head_dim, spec.ratio)
