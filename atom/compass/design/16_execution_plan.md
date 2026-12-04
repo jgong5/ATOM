@@ -1134,7 +1134,7 @@ issue carries `M3`; work is ordered by `Depends on` alone.
 | **ST.1** | `08` D50.4's runner and sim job: `scripts/compass/system_test.sh CELL JOB` over a cell file per graded cell, the ATOM digest check, each job's commit, the re-key, each run's drift reference and the red rules; cut under #4302 once D50.4 is approved, as are ST.2 to ST.5 | `scripts/compass/`, `tests/compass/` | 200–350, tests 150–250 | ST1 |
 | **ST.2** | D50.4's cal job: each cell's registered calibration as commands, the CPU refit on its newest records, new records under a lease when the ATOM digest or image moved, #2311's re-validation once it lands | `scripts/compass/` | 100–200, tests 50–100 | ST.1 |
 | **ST.3** | D50.4's real job: one round a point, two more at a point that misses, judged by `08` D45.1 | `scripts/compass/` | 80–150, tests 50–100 | ST.2 |
-| **ST.4** | D50.4's results: the standing issue's table and a comment per run, each cell's tip run on PF3's page | `scripts/compass/` | 50–100 | ST.1, EX.13 |
+| **ST.4** | D50.4's results: the standing issue's table and a comment per run, each cell's latest run on PF3's page | `scripts/compass/` | 50–100 | ST.1, EX.13 |
 | **ST.5** | Each graded cell's file from its registration and graded result, and its three system tests run at the tip once, results posted, each red filed: ST1's named result | none, results on the standing issue | 0; GPU as D50.4's table | ST.1–ST.4, EX.8–EX.11 |
 
 A cell whose code lands later binds a later commit; no other cell waits for it, and none
