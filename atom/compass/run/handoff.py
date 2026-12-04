@@ -53,15 +53,29 @@ and reading them goes. Without the key every id goes inline, and a decode side
 refuses a reference. A file the directory has no room for, as on docker's
 64 MB ``/dev/shm`` once full, is not left there: its ids go inline, as without
 the key, and the next hand-off tries a file again.
+
+With the key, a prompt's ids also stay one int32 buffer from prefill's
+Sequence to decode's, never a Python list. ATOM's ``generate_async`` would copy
+its Sequence's ids into a list for the response, which pydantic then dumps;
+`install` wraps it, in the API server's own namespace, to ask for none and lend
+`_writing` the Sequence's ``array("i")`` by the request's id, the response's
+(`_lending`). Ids that are all at least 0 are the buffer of the same ``"I"``
+array, which `_keep` writes as it is; any other go as the list ATOM made of
+them. The decode side reads ids that fit an int32 back into an ``array("i")``,
+which the collector does not track either and the engine's Sequence copies in
+one go, and any other as the tuple it holds ids inline in; so does a request
+that also names its ids at the top level, which ATOM compares as a list.
 """
 
 import array
 import collections
 import contextlib
+import contextvars
 import errno
 import functools
 import itertools
 import os
+import sys
 from typing import Annotated
 
 import msgspec
@@ -101,6 +115,19 @@ _PATTERN = _KEY_TEXT + _ENCODE.encode([REF])[:-1] + b","
 #: takes the list.
 _READ_BACK: collections.OrderedDict = collections.OrderedDict()
 _READ_BACK_HELD = 64
+#: ATOM's API server, whose ``generate_async`` the prefill side wraps.
+SERVER = "atom.entrypoints.openai.api_server"
+#: The list `_lending` gives the ``generate_async`` it runs, into which
+#: ``_submit_engine_requests`` puts the Sequences it submits in the same task.
+_SUBMITTED: contextvars.ContextVar = contextvars.ContextVar(
+    "compass_submitted", default=None
+)
+#: A prefill response's ids, its Sequence's ``array("i")``, by the response's
+#: id, from `_lending` until `_writing` writes them; a response that failed
+#: between the two leaves its ids until they are the oldest of more than
+#: `_LENT_HELD`.
+_LENT: collections.OrderedDict = collections.OrderedDict()
+_LENT_HELD = 4096
 
 
 def inline_extra(body: bytes) -> int:
@@ -134,15 +161,31 @@ def _packed(ints: list) -> tuple[array.array, int] | None:
             arr.fromlist(ints)  # twice as fast as array.array(code, ints)
         except OverflowError:
             continue
-        u = np.frombuffer(arr, dtype=f"u{arr.itemsize}")
-        # Each id has a digit, and one more for each power of ten it reaches.
-        top, more, power = int(u.max()), 0, 10
-        while power <= top:
-            more += int(np.count_nonzero(u >= power))
-            power *= 10
-        # "[", the digits, a comma between each two ids, "]"
-        return arr, 2 * len(ints) + 1 + more
+        return arr, _text_bytes(np.frombuffer(arr, dtype=f"u{arr.itemsize}"))
     return None
+
+
+def _packed_lent(ids) -> tuple[array.array, int] | None:
+    """`ids`, a Sequence's prompt ids `_lending` lent, as `_packed` packs
+    their list: an ``array("i")`` of ids at least 0, itself, whose buffer is
+    that of the same ids as ``"I"``; None for no ids, a negative one or any
+    other type, which go as their list."""
+    if type(ids) is not array.array or ids.typecode != "i" or not ids:
+        return None
+    u = np.frombuffer(ids, dtype=np.int32)
+    return (ids, _text_bytes(u)) if u.min() >= 0 else None
+
+
+def _text_bytes(u: np.ndarray) -> int:
+    """The bytes of the JSON text msgspec writes of `u`, ints of at least 0,
+    counted from their digits."""
+    # Each id has a digit, and one more for each power of ten it reaches.
+    top, more, power = int(u.max()), 0, 10
+    while power <= top:
+        more += int(np.count_nonzero(u >= power))
+        power *= 10
+    # "[", the digits, a comma between each two ids, "]"
+    return 2 * len(u) + 1 + more
 
 
 def _keep(arr: array.array, nbytes: int) -> bytes | None:
@@ -154,7 +197,8 @@ def _keep(arr: array.array, nbytes: int) -> bytes | None:
     path = f"{_DIR}/{pid}_{n}"
     try:
         with open(path, "wb") as f:
-            f.write(_HEADS[arr.typecode])
+            # An int32 array of ids at least 0 is the uint32 array of them.
+            f.write(_HEADS["I" if arr.typecode == "i" else arr.typecode])
             f.write(arr)
     except OSError as e:
         if e.errno != errno.ENOSPC:
@@ -167,9 +211,11 @@ def _keep(arr: array.array, nbytes: int) -> bytes | None:
 
 def _take(doc, body: bytes) -> None:
     """Put back in `doc`, `body`'s decoding, the ids its hand-off reference
-    stands for, as the tuple `_held` makes of ids inline, and remove their
-    file. The list the tuple is made of waits in `_READ_BACK` for
-    `CheckedIds`, which hands it on in place of a copy."""
+    stands for, and remove their file: ids that fit an int32 as one
+    ``array("i")``, unless `doc` also names ids at the top level, and any
+    other as the tuple `_held` makes of ids inline. What `CheckedIds` hands
+    on in place of a copy, the array or the list the tuple is made of, waits
+    in `_READ_BACK`."""
     kv = doc.get("kv_transfer_params") if type(doc) is dict else None
     ref = kv.get(KEY) if type(kv) is dict else None
     if type(ref) is not list or not ref or ref[0] != REF:
@@ -189,15 +235,27 @@ def _take(doc, body: bytes) -> None:
             f"written to another directory than {_DIR}"
         ) from None
     os.unlink(path)
-    code = data[:1].decode("latin-1")
+    code, raw = data[:1].decode("latin-1"), memoryview(data)[_HEAD:]
     try:
         if data[:_HEAD] != _HEADS.get(code):
             raise TypeError
-        read = memoryview(data)[_HEAD:].cast(code).tolist()
+        view = raw.cast(code)
     except TypeError:
         raise ValueError(f"the file of hand-off reference {ref} holds no ids") from None
-    ids = kv[KEY] = tuple(read)
-    _READ_BACK[id(ids)] = (ids, read)
+    # ATOM compares ids named at the top level too with these, as lists.
+    if (
+        code == "I"
+        and doc.get(KEY) is None
+        and len(view)
+        and np.frombuffer(view, dtype=np.int32).min() >= 0
+    ):
+        handed = ids = array.array("i")
+        ids.frombytes(raw)
+    else:
+        handed = view.tolist()
+        ids = tuple(handed)
+    kv[KEY] = ids
+    _READ_BACK[id(ids)] = (ids, handed)
     while len(_READ_BACK) > _READ_BACK_HELD:
         _READ_BACK.popitem(last=False)
 
@@ -232,6 +290,68 @@ def install(side: str | None, ids_dir: str | None = None) -> None:
 
         _once(Request, "json", _reading)
         _once(JSONResponse, "render", _writing)
+        if ids_dir is not None:
+            for server in _servers():
+                _once(server, "_submit_engine_requests", _submitting)
+                _once(server, "generate_async", _lending)
+
+
+def _servers() -> list:
+    """ATOM's API server modules in this process: run as ``__main__``
+    (``python -m``, `atom.compass.drive.on_arch`), imported, or both."""
+    found = {}
+    for mod in (sys.modules.get("__main__"), sys.modules.get(SERVER)):
+        if getattr(getattr(mod, "__spec__", None), "name", None) == SERVER:
+            found[id(mod)] = mod
+    return list(found.values())
+
+
+def _submitting(submit):
+    """``_submit_engine_requests``, putting the Sequences it submits where the
+    `_lending` ``generate_async`` that runs it in the same task looks."""
+
+    @functools.wraps(submit)
+    async def _submit_engine_requests(seqs):
+        if (submitted := _SUBMITTED.get()) is not None:
+            submitted.extend(seqs)
+        return await submit(seqs)
+
+    return _submit_engine_requests
+
+
+def _lending(generate):
+    """``generate_async`` asked by keyword for its prompt's ids, as ATOM's
+    routes ask, asked for none: its Sequence's ``array("i")`` of them is lent
+    to `_writing` by the request's id, its response's, so no list of them is
+    made and pydantic dumps none."""
+
+    @functools.wraps(generate)
+    async def generate_async(
+        prompt_or_tokens, sampling_params, request_id, *args, **kwargs
+    ):
+        if _DIR is None or args or not kwargs.get("return_token_ids"):
+            async for out in generate(
+                prompt_or_tokens, sampling_params, request_id, *args, **kwargs
+            ):
+                yield out
+            return
+        submitted = []
+        _SUBMITTED.set(submitted)
+        kwargs["return_token_ids"] = False
+        async for out in generate(
+            prompt_or_tokens, sampling_params, request_id, **kwargs
+        ):
+            if len(submitted) != 1:  # its response would go without its ids
+                raise RuntimeError(
+                    f"generate_async submitted {len(submitted)} sequences for "
+                    f"request {request_id}, and lends the ids of one"
+                )
+            _LENT[request_id] = submitted.pop().prompt_token_ids
+            while len(_LENT) > _LENT_HELD:
+                _LENT.popitem(last=False)
+            yield out
+
+    return generate_async
 
 
 def _once(owner, name: str, wrapper) -> None:
@@ -297,17 +417,19 @@ class CheckedIds:
     taking a list that msgspec checks as one: strict, so a bool, a float or a
     string goes to `adapter`, which coerces or refuses it as before. A tuple
     is the list `_held` made one of, and is taken as that list; ids read back
-    from a hand-off reference's file are taken once as the list `_take` read,
-    not checked again."""
+    from a hand-off reference's file are taken once as the array or the list
+    `_take` read, not checked again, and after that as their list."""
 
     def __init__(self, adapter) -> None:
         self.adapter = adapter
 
     def validate_python(self, ids, *args, **kwargs):
-        if type(ids) in (list, tuple) and not args and not kwargs:
+        if type(ids) in (list, tuple, array.array) and not args and not kwargs:
             held = _READ_BACK.pop(id(ids), None)
             if held is not None and held[0] is ids:
                 return held[1]
+            if type(ids) is array.array:
+                ids = ids.tolist()
             with contextlib.suppress(msgspec.ValidationError):
                 return msgspec.convert(ids, _IDS)
             if type(ids) is tuple:
@@ -319,13 +441,23 @@ def _writing(render):
     """`render`, Starlette's ``JSONResponse.render``, writing a dict's
     top-level `KEY` list with msgspec where it holds ints alone, by reference
     where it holds ids that may go so, at least one and each an int of at
-    least 0 within 64 bits, whose text is then never written."""
+    least 0 within 64 bits, whose text is then never written. A `KEY` of None
+    in the response whose ids `_lending` lent, by its ``id``, is written as
+    those ids."""
     stand_in = None  # render's text of `_STAND_IN`, the same for every response
 
     @functools.wraps(render)
     def write(response, content):
         nonlocal stand_in
         ids = content.get(KEY) if type(content) is dict else None
+        packed = text = None
+        if ids is None and _LENT and type(content) is dict and KEY in content:
+            lent = _LENT.pop(content.get("id"), None)
+            if lent is not None:
+                packed = _packed_lent(lent) if _DIR is not None else None
+                # Where it cannot go as it is, as the list ATOM made of it.
+                ids = lent if packed is not None else list(lent)
+                content = {**content, KEY: ids}
         if type(ids) is list:
             # Ints alone are written alike; anything else, render writes or
             # refuses as it always has.
@@ -334,18 +466,19 @@ def _writing(render):
             except ValueError:  # msgspec.ValidationError among them
                 ints = None
             packed = _packed(ints) if ints and _DIR is not None else None
-            text = None
             if ints is not None and packed is None:
                 with contextlib.suppress(ValueError):
                     text = _ENCODE.encode(ints)
-            if packed is not None or text is not None:
-                if stand_in is None:
-                    stand_in = render(response, _STAND_IN)
-                rest = render(response, {**content, KEY: _STAND_IN})
-                if rest.count(stand_in) == 1:
-                    if packed is not None:
-                        text = _keep(*packed) or _ENCODE.encode(ints)
-                    return rest.replace(stand_in, text)
+        if packed is not None or text is not None:
+            if stand_in is None:
+                stand_in = render(response, _STAND_IN)
+            rest = render(response, {**content, KEY: _STAND_IN})
+            if rest.count(stand_in) == 1:
+                if packed is not None:
+                    text = _keep(*packed) or _ENCODE.encode(packed[0].tolist())
+                return rest.replace(stand_in, text)
+        if type(ids) is array.array:
+            content = {**content, KEY: ids.tolist()}
         return render(response, content)
 
     return write
