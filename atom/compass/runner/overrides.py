@@ -447,12 +447,14 @@ def launch_pool_on() -> bool:
     return os.environ.get(LAUNCH_POOL_ENV, "0") not in ("", "0")
 
 
-def launch_pool_entry(entry: Any, cap: Any = None) -> dict:
+def launch_pool_entry(entry: Any, cap: Any = None, heads: bool = False) -> dict:
     """`LAUNCH_POOL`'s field as a recurrence prices it: ``W_launch`` (a constant
     in seconds by kind), ``c1_s`` (seconds a task in service) and ``c2_s``
     (seconds a task squared), none negative; with `cap`, the send pool's size,
     a positive whole number a run reads from its own deployment
-    (`atom.compass.kv.connector.send_workers`), not from the field. Its
+    (`atom.compass.kv.connector.send_workers`), not from the field. With
+    `heads` (`atom.compass.kv.launch_heads.HEADS`), also ``head_s`` (seconds a
+    transfer head in the launch's stretched window), not negative. Its
     ``centring`` and anything else it states are the fit's record, not read."""
     if not isinstance(entry, dict):
         raise ValueError(f"the host laws' {LAUNCH_POOL} is {entry!r}, not a mapping")
@@ -470,6 +472,14 @@ def launch_pool_entry(entry: Any, cap: Any = None) -> dict:
             f"W_launch {base!r}; each is seconds, not negative"
         )
     out = {"W_launch": {k: float(v) for k, v in base.items()}, "c1_s": float(c1), "c2_s": float(c2)}
+    if heads:
+        h = entry.get("head_s")
+        if not isinstance(h, (int, float)) or isinstance(h, bool) or not math.isfinite(h) or h < 0:
+            raise ValueError(
+                f"the host laws' {LAUNCH_POOL} states head_s {h!r}; COMPASS_HOST_LAUNCH_HEADS=1 prices a "
+                "transfer head by it: seconds, not negative (a fit under COMPASS_FIT_HOST_LAUNCH_POOL_HEADS=1 writes it)"
+            )
+        out["head_s"] = float(h)
     if cap is not None:
         if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
             raise ValueError(f"the send pool caps the tasks at {cap!r}, not a positive whole number")
@@ -700,10 +710,16 @@ class HostDeviceRecurrence:
                 f"{LAUNCH_POOL} prices a launch by the write tasks in service up to "
                 "the run's send pool, and none was handed with it"
             )
+        from atom.compass.kv.launch_heads import HEADS, heads_on
+
         self.launch_pool = (
-            None if launch_pool is None else launch_pool_entry(launch_pool, launch_pool["cap"])
+            None if launch_pool is None else launch_pool_entry(launch_pool, launch_pool["cap"], heads=heads_on())
         )
         self.pool_tasks = None
+        # `launch_heads.HEADS`: the transfer heads the last forward's launch priced, None where it priced none.
+        self.pool_heads = None
+        if heads_on() and gil_token is not None:
+            raise ValueError(f"{HEADS}=1 and the GIL token both price the helpers in the launch: set one")
         # `gil_token.GIL_TOKEN`: the launch priced as the GIL convoy on the send-pool term's path (`_launch_pool`;
         # the term's constant or the law's table its base, its c1 / c2 shape not added), None as before;
         # `gil_priced`, the last forward's (base, W_launch, handed busy seconds in its window, handed segments in
@@ -960,13 +976,17 @@ class HostDeviceRecurrence:
         term = self.launch_pool
         if self.gil_token is not None:
             return self._launch_gil(batch, kind, start)
+        self.pool_heads = None
         if kind not in term["W_launch"]:
             return None
         w = tasks_at(getattr(batch, "compass_pd_tasks", None) or (), start, term["cap"])
+        price = term["W_launch"][kind] + term["c1_s"] * w + term["c2_s"] * w * w
+        if "head_s" in term:  # `launch_heads.HEADS`: plus head_s a head in [start - lookback, start + W], fixed point
+            from atom.compass.kv.launch_heads import fixed_point
+
+            self.pool_heads, price = fixed_point(price, term["head_s"], getattr(batch, "compass_pd_heads", None) or (), start)
         if "W_launch" not in self.skip:
-            self.segments["W_launch"] = (
-                term["W_launch"][kind] + term["c1_s"] * w + term["c2_s"] * w * w
-            )
+            self.segments["W_launch"] = price
         return w
 
     def _launch_gil(self, batch: Any, kind: str, start: float) -> int | None:
@@ -3148,6 +3168,8 @@ def _group_step_seconds(
         **({"pd_share": host.pd_share} if getattr(host, "pd_share", None) is not None else {}),
         # The P->D write tasks in service its launch priced (`LAUNCH_POOL_ENV`).
         **({"pool_tasks": host.pool_tasks} if getattr(host, "pool_tasks", None) is not None else {}),
+        # The transfer heads its launch priced (`launch_heads.HEADS`).
+        **({"pool_heads": host.pool_heads} if getattr(host, "pool_heads", None) is not None else {}),
         # Its GIL-token price: base, W_launch, handed busy seconds and segments in its window, past the projection
         # (`gil_token.GIL_TOKEN`).
         **({"gil": list(host.gil_priced)} if getattr(host, "gil_priced", None) is not None else {}),

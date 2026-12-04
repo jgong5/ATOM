@@ -161,7 +161,17 @@ from atom.compass.kv.transfer import (
     project_ps,
     project_gil,
 )
-from atom.compass.kv.gil_token import GIL_TOKEN, GilTokenLaw, GilTrace, Segments, gil_token_on, project_starts
+from atom.compass.kv.gil_token import (
+    BY_TASKS,
+    GIL_TOKEN,
+    GilTokenLaw,
+    GilTrace,
+    Segments,
+    by_tasks_on,
+    gil_token_on,
+    project_starts,
+)
+from atom.compass.kv.launch_heads import HEADS, HeadTrace, heads_on, shift_s
 from atom.kv_transfer.disaggregation.base import (
     KVConnectorBase,
     KVConnectorSchedulerBase,
@@ -588,6 +598,15 @@ def pd_tasks(now: float) -> tuple:
     return tuple(t for stage in list(_SERVING) for t in stage.pd_tasks(now))
 
 
+def pd_heads(now: float) -> tuple:
+    """`launch_heads.HEADS`: the transfer heads this process's serving stage hands a forward called at `now`
+    (`launch_heads.HeadTrace.hand`), sorted; empty without one."""
+    for stage in list(_SERVING):
+        if getattr(stage, "_heads", None) is not None:
+            return stage.pd_heads(now)
+    return ()
+
+
 def send_workers(kv_config: dict) -> int:
     """The P/D producer's send pool as ATOM sizes it: its connector entry's
     ``num_worker_threads`` (`atom.kv_transfer.disaggregation.pd_producer.
@@ -608,6 +627,10 @@ def gil_token_check(stage):
     ``gil_token`` field of the call law's file), None unset, on decode or without a stage's serving; refused without
     the send pool's workers (`SERIAL_SLOTS`, `SEND_POOL`), the NIC's fluid (`transfer.CALL_NIC_PS`), whose calls it
     projects, and `HOST_LAUNCH_POOL`, whose launch term it prices on."""
+    if by_tasks_on() and not gil_token_on():
+        raise ValueError(f"{BY_TASKS}=1 sizes the GIL token's segments: set {GIL_TOKEN}=1 with it")
+    if heads_on() and gil_token_on():
+        raise ValueError(f"{HEADS}=1 and {GIL_TOKEN}=1 both price the helpers in the launch: set one")
     if not (gil_token_on() and stage.is_producer and stage._serve is not None):
         return None
     if stage._pool_cap is None or stage._serial is None:
@@ -618,7 +641,28 @@ def gil_token_check(stage):
         raise ValueError(f"{GIL_TOKEN}=1 prices the launch on {HOST_LAUNCH_POOL}=1's term: set it")
     law = GilTokenLaw.load(os.environ.get(CALL_LAW, ""))
     logger.info("compass: GIL token, stage %d: on, %r", stage._stage, law)
+    if law.by_tasks is not None:  # COMPASS_HOST_GIL_BY_TASKS: the stage's writes in service size the segments
+        stage._v4, stage._v4_of = [], {}
+        return GilTrace(law, stage._stage, logger.info, inservice=stage._writes_in_service)
     return GilTrace(law, stage._stage, logger.info)
+
+
+def heads_check(stage):
+    """`launch_heads.HEADS`: a serving producer stage's heads (`launch_heads.HeadTrace`), None unset, on decode or
+    without a stage's serving; refused beside `gil_token.GIL_TOKEN` (one prices the helpers in the launch) and
+    without the send pool's workers (`SEND_POOL`, `SERIAL_SLOTS`, whose starts are the heads) or
+    `HOST_LAUNCH_POOL`, whose term it adds to."""
+    if not (heads_on() and stage.is_producer and stage._serve is not None):
+        return None
+    if gil_token_on():
+        raise ValueError(f"{HEADS}=1 and {GIL_TOKEN}=1 both price the helpers in the launch: set one")
+    if stage._pool_cap is None or stage._serial is None:
+        raise ValueError(f"{HEADS}=1 counts the transfers' starts on the send pool: set {SEND_POOL}=1 and {SERIAL_SLOTS}=1")
+    if not launch_pool_on():
+        raise ValueError(f"{HEADS}=1 adds to {HOST_LAUNCH_POOL}=1's term: set it")
+    shift = shift_s()
+    logger.info("compass: launch heads, stage %d: on, shift %r s", stage._stage, shift)
+    return HeadTrace(stage._stage, logger.info, shift)
 
 
 def gil_busy(now: float):
@@ -794,6 +838,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _notice = False  # COMPASS_KV_NOTICE_AT_DONE unset: takes and decisions where the stage's loop stops
     _nic = None  # COMPASS_KV_CALL_NIC_PS unset: no fair-share fluid, the call law's own price
     _gil = None  # COMPASS_HOST_GIL_TOKEN unset: no busy segments kept
+    _v4 = None  # COMPASS_HOST_GIL_BY_TASKS unset: no writes in service kept for the segments
+    _heads = None  # COMPASS_HOST_LAUNCH_HEADS unset: no heads kept
 
     def __init__(self, config) -> None:
         import zmq
@@ -920,6 +966,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._peeked: dict = {}
         # COMPASS_HOST_GIL_TOKEN: the stage's helper busy segments, handed to each forward's launch (None: unset).
         self._gil = gil_token_check(self)
+        # COMPASS_HOST_LAUNCH_HEADS: the stage's transfer heads, handed to each forward's launch (None: unset).
+        self._heads = heads_check(self)
         if self._serve is not None and self._chunked:
             raise ValueError(
                 "the link states a stage's serving and this producer runs a "
@@ -1716,6 +1764,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         now = self._rt.now
         if getattr(self, "_gil", None) is not None:  # COMPASS_HOST_GIL_TOKEN: the launch, checked once realized
             self._gil.priced(window, now)
+        if getattr(self, "_heads", None) is not None:  # COMPASS_HOST_LAUNCH_HEADS: the launch, checked once settled
+            self._heads.priced(window, now)
         horizon = now + reply.predicted_s + (getattr(reply, "out_s", None) or 0.0)
         if self._stage:
             self._take_write_requests()
@@ -1814,6 +1864,28 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             return list(self._tasks_ended) + [(job.a, math.inf, 1) for job, *_ in self._jobs for _ in job.open_asks()]
         return list(self._tasks_ended) + [(job.a, math.inf, job.serve.writes) for job, *_ in self._jobs]
 
+    def _writes_in_service(self, t: float) -> int:
+        """`gil_token.BY_TASKS`: this serving stage's write tasks in service at `t`: started at or before it and not
+        ended by it (a write not yet decided is open)."""
+        return sum(1 for s, e in self._v4 if s <= t < e)
+
+    def pd_heads(self, now: float) -> tuple:
+        """`launch_heads.HEADS`: the heads a forward called at `now` is handed (`launch_heads.HeadTrace.hand`): the
+        transfers started and the waiting write requests' FIFO starts on the send workers free at `now` (a busy
+        worker's end is not projected); nothing is decided by reading them."""
+        projected = []
+        if self._pool_waiting and self._heads.shift == 0.0:
+
+            class _Starts:
+                def start(self, t, calls, writes):
+                    projected.append(t)
+
+            ends = self._serial.ends
+            free = list(ends) + [-math.inf] * (self._pool_cap - len(ends))
+            project_starts(_Starts(), list(self._pool_waiting), free, self._pool_floor, now, now + 2.0,
+                           lambda blocks: 1, self._serve.writes)
+        return self._heads.hand(now, projected)
+
     def pd_calls_peek(self, now: float) -> list:
         """`pd_calls`, and the calls of the write requests released to this
         serving stage by `now` and not yet taken, each as a lone `StageServe`
@@ -1843,7 +1915,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         gil = self._gil
         gil.tick(now)
         horizon = now + gil.law.ahead_s
-        proj = Segments(gil.law, gil.listener, gil.last)
+        proj = Segments(gil.law, gil.listener, gil.last, inservice=gil.inservice)
         jobs = [job for job, *_ in self._jobs if job.done is None]
         if jobs:
             project_gil(jobs, horizon, self._call_law, self._call_gap, self._wspans, self._pool_cap, self._nic, proj)
@@ -1913,6 +1985,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             if getattr(self, "_gil", None) is not None:  # COMPASS_HOST_GIL_TOKEN: its writes' heads from its start
                 job.gil = self._gil
                 self._gil.start(t, job.n, len(job.writes))
+            if getattr(self, "_v4", None) is not None:  # COMPASS_HOST_GIL_BY_TASKS: its writes in service from t
+                self._v4[:] = [e for e in self._v4 if e[1] > now - 2.0]
+                for j in range(len(job.writes)):
+                    e = [t, math.inf]
+                    self._v4.append(e)
+                    self._v4_of[(id(job), j)] = e
+            if getattr(self, "_heads", None) is not None:  # COMPASS_HOST_LAUNCH_HEADS: a transfer's head
+                self._heads.start(t)
             self._jobs.append((job, pair, transfer_id, blocks))
             logger.info(
                 "compass: KV send pool, stage %d: transfer %s arrived at %r, "
@@ -1984,6 +2064,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 c = job.advance(now if horizon is None else horizon, None, before=horizon is not None)
                 for j, end in job.ended():
                     serial.free(job.workers[j], end)
+                    if getattr(self, "_v4", None) is not None:  # COMPASS_HOST_GIL_BY_TASKS: the write's end
+                        e = self._v4_of.pop((id(job), j), None)
+                        if e is not None:
+                            e[1] = end
                     self._pool_ends.append((end, 1))
                     if launch_pool_on():
                         self._tasks_ended.append((job.a, end, 1))

@@ -2524,6 +2524,12 @@ def _watch_forwards() -> None:
                 busy = connector.gil_busy(rt.now)
                 if busy is not None:
                     args[0].compass_gil_busy = busy
+        if func_name == "forward" and args and connector.heads_on():
+            # COMPASS_HOST_LAUNCH_HEADS: the stage's transfer heads known at the call, which the forward's launch
+            # prices (`HostDeviceRecurrence._launch_pool`, `launch_heads.fixed_point`).
+            rt = clock.installed()
+            if rt is not None and rt.in_run:
+                args[0].compass_pd_heads = connector.pd_heads(rt.now)
         out = call(self, func_name, *args, **kwargs)
         if func_name in FORWARD_CALLS and getattr(out, "predicted_s", None) is not None:
             if func_name == "forward" and args:
@@ -2864,6 +2870,13 @@ def host_launch_pool(host: dict, config) -> dict | None:
         launch_pool_on,
     )
 
+    from atom.compass.kv.gil_token import GIL_TOKEN, gil_token_on
+    from atom.compass.kv.launch_heads import HEADS, heads_on
+
+    if heads_on() and not launch_pool_on():
+        raise ValueError(f"{HEADS}=1 adds to {LAUNCH_POOL_ENV}=1's term: set it")
+    if heads_on() and gil_token_on():
+        raise ValueError(f"{HEADS}=1 and {GIL_TOKEN}=1 both price the helpers in the launch: set one")
     if not launch_pool_on():
         return None
     if launch_pd_on() or launch_pa_on():
@@ -2878,6 +2891,10 @@ def host_launch_pool(host: dict, config) -> dict | None:
             "COMPASS_FIT_HOST_LAUNCH_POOL writes it"
         )
     kv = getattr(config, "kv_transfer_config", {}) or {}
+    if heads_on():  # COMPASS_HOST_LAUNCH_HEADS: the law file's term (K, c1, c2 and head_s fitted together)
+        from atom.compass.kv.launch_heads import LAW, load_term
+
+        return {**load_term(os.environ.get(LAW, "")), "cap": send_workers(kv)}
     return {**host[LAUNCH_POOL], "cap": send_workers(kv)}
 
 
@@ -2885,11 +2902,13 @@ def host_gil_token(launch_pool):
     """Under ``COMPASS_HOST_GIL_TOKEN=1`` the GIL token's law (`gil_token.GilTokenLaw`, the ``gil_token`` field of
     the call law's file, ``COMPASS_KV_CALL_LAW``), else None; with the switch on, refused without the send-pool
     term (``COMPASS_HOST_LAUNCH_POOL=1``), on whose path it prices the launch."""
-    from atom.compass.kv.gil_token import GIL_TOKEN, GilTokenLaw, gil_token_on
+    from atom.compass.kv.gil_token import BY_TASKS, GIL_TOKEN, GilTokenLaw, by_tasks_on, gil_token_on
     from atom.compass.kv.transfer import CALL_LAW
     from atom.compass.runner.overrides import LAUNCH_POOL_ENV
 
     if not gil_token_on():
+        if by_tasks_on():
+            raise ValueError(f"{BY_TASKS}=1 sizes the GIL token's segments: set {GIL_TOKEN}=1 with it")
         return None
     if launch_pool is None:
         raise ValueError(f"{GIL_TOKEN}=1 prices the launch on {LAUNCH_POOL_ENV}=1's term: set it")

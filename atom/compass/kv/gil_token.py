@@ -53,6 +53,20 @@ WAITERS = ("off", "share")
 CREDIT_AT = ("end", "next_mid")
 #: The activity lines' bins of ``k`` (helper walls open at a busy stretch's end): 0, 1, 2, 3, 4-7, 8 or more.
 K_BINS = (1, 2, 3, 4, 8)
+#: ``COMPASS_HOST_GIL_BY_TASKS=1`` (opt-in, only with `GIL_TOKEN`; #3720 item 81 V4): each helper segment's length is
+#: the law's ``by_tasks`` row for the stage's OTHER write tasks in service at the segment's start, ``c``, in place of
+#: the size-class row of the field itself. On the stamped CAL records (calseg7ra / calseg7rb post, main idle) a send
+#: worker's per-call Python grows with the tasks beside it (steady gap p50 0.17 ms alone, 0.35-0.65 ms with 6-8 others,
+#: 0.7-1.8 ms with 9-12): the convoy main meets depends on the concurrency, which one cap per size class cannot carry.
+#: A law that states ``by_tasks`` is refused with the switch unset, and the switch without one; unset, nothing changes.
+BY_TASKS = "COMPASS_HOST_GIL_BY_TASKS"
+#: The fields ``by_tasks`` restates, one row a bin of ``c``.
+BY_TASKS_FIELDS = ("listener_s", "head", "ready0_s", "steady_s", "pre_call_s")
+
+
+def by_tasks_on() -> bool:
+    """`BY_TASKS` set to anything but 0."""
+    return os.environ.get(BY_TASKS, "0") not in ("", "0")
 
 
 def gil_token_on() -> bool:
@@ -97,10 +111,20 @@ class GilTokenLaw:
     h_per_wall: float = 0.0
     pre_call_s: tuple = ()
     credit_at: str = "end"
+    by_tasks: object = None
 
     def size(self, calls: int) -> int:
         """The size class of a write of `calls` calls."""
         return bisect.bisect_left(self.size_upper, calls)
+
+    def row(self, field: str, c: int | None):
+        """`field`'s row by size class: the field's own, or under ``by_tasks`` (`BY_TASKS`) with `c` the stage's other
+        write tasks in service at the segment's start, the row of ``c``'s bin (bin ``i`` holds ``c <= upper[i]`` above
+        the bin before; past the last bound, the last row)."""
+        if self.by_tasks is None or c is None:
+            return getattr(self, field)
+        upper, rows = self.by_tasks
+        return rows[field][bisect.bisect_left(upper, c)]
 
     def base_s(self, stage: int, kind: str, pool_w):
         """``B`` for `kind` on `stage`: the launch-pool term's constant (`pool_w`, its ``W_launch`` by kind) under
@@ -164,6 +188,7 @@ class GilTokenLaw:
                 isinstance(s, str) and s.isdigit() and isinstance(v, dict) and v
                 and all(isinstance(kd, str) and _seconds(x) for kd, x in v.items()) for s, v in base.items())):
             raise ValueError(f"{where}: base {base!r} is not 'lpoolhm4' or {{stage: {{kind: seconds}}}}")
+        by_tasks = cls._by_tasks(obj.get("by_tasks"), k, where)
         return cls(
             size_upper=tuple(up),
             listener_s=tuple(float(x) for x in obj["listener_s"]),
@@ -184,7 +209,43 @@ class GilTokenLaw:
             h_per_wall=float(obj.get("h_per_wall", 0.0)),
             pre_call_s=tuple(float(x) for x in pre),
             credit_at=credit.get("at", "end"),
+            by_tasks=by_tasks,
         )
+
+    @staticmethod
+    def _by_tasks(bt, k: int, where: str):
+        """``by_tasks`` (`BY_TASKS`): ``{upper: [c bounds], listener_s / head / ready0_s / steady_s / pre_call_s: one row
+        a bin}``, each row the form of the field itself (`k` size classes), as ``(upper, {field: rows})``; None where
+        the law states none. Refused stated with the switch unset, or absent with it set."""
+        if bt is None:
+            if by_tasks_on():
+                raise ValueError(f"{BY_TASKS}=1 sizes the segments by the tasks in service, and {where} states no by_tasks")
+            return None
+        if not by_tasks_on():
+            raise ValueError(f"{where} states by_tasks, which only {BY_TASKS}=1 reads: set it or drop the field")
+        if not isinstance(bt, dict):
+            raise ValueError(f"{where}: by_tasks {bt!r} is not a mapping")
+        up = bt.get("upper")
+        if not (isinstance(up, list) and up and all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in up)
+                and up == sorted(set(up))):
+            raise ValueError(f"{where}: by_tasks.upper {up!r} is not increasing whole numbers of tasks")
+        nb = len(up) + 1
+        rows = {}
+        for n in BY_TASKS_FIELDS:
+            v = bt.get(n)
+            if not (isinstance(v, list) and len(v) == nb):
+                raise ValueError(f"{where}: by_tasks.{n} is not {nb} rows, one a bin of {up!r}")
+            if n == "head":
+                if not all(isinstance(r, list) and len(r) == k and all(
+                        isinstance(c, list) and all(isinstance(p, list) and len(p) == 2 and all(_seconds(x) for x in p)
+                                                    for p in c) for c in r) for r in v):
+                    raise ValueError(f"{where}: by_tasks.head rows are not {k} lists of [busy, free] seconds")
+                rows[n] = tuple(tuple(tuple((float(b), float(f)) for b, f in c) for c in r) for r in v)
+            else:
+                if not all(isinstance(r, list) and len(r) == k and all(_seconds(x) for x in r) for r in v):
+                    raise ValueError(f"{where}: by_tasks.{n} rows are not {k} non-negative seconds, one a size class")
+                rows[n] = tuple(tuple(float(x) for x in r) for r in v)
+        return tuple(up), rows
 
     @classmethod
     def load(cls, path: str) -> GilTokenLaw:
@@ -325,7 +386,7 @@ class Segments:
     (`project_starts`); `listener`, when the listener is next free; `last`, each write's last call end not yet followed
     by a post, keyed by ``(id(job), write)`` -- a projection's copies map to their job by `alias`."""
 
-    def __init__(self, law: GilTokenLaw, listener: float = -math.inf, last=None) -> None:
+    def __init__(self, law: GilTokenLaw, listener: float = -math.inf, last=None, inservice=None) -> None:
         self.law = law
         self.segs: list = []
         self.walls: list = []
@@ -333,6 +394,16 @@ class Segments:
         self.ends: dict = {}
         self.last: dict = {} if last is None else dict(last)
         self.alias: dict = {}
+        # `BY_TASKS`: the stage's write tasks in service at a time (started by it, not ended by it); None: the rows of
+        # the fields themselves.
+        self.inservice = inservice if law.by_tasks is not None else None
+
+    def _c(self, t: float, extra: int) -> int | None:
+        """`BY_TASKS`: the stage's write tasks in service at `t` plus `extra` (the segment's own write and its
+        transfer's other writes where the stage does not count them yet, less its own where it does), None off."""
+        if self.inservice is None:
+            return None
+        return max(0, int(self.inservice(t)) + extra)
 
     def _add(self, s: float, e: float, kind: str) -> None:
         if e > s:
@@ -343,17 +414,21 @@ class Segments:
             self.walls.append((s, e, kind))
 
     def arrival(self, a: float, calls: int, writes: int) -> None:
-        """A transfer's write requests, one a write of `calls` calls, arrive at `a`: the listener takes each in turn."""
-        d = self.law.listener_s[self.law.size(calls)]
+        """A transfer's write requests, one a write of `calls` calls, arrive at `a`: the listener takes each in turn
+        (`BY_TASKS`: its segment's row by the tasks in service when it takes it; the request is not one yet)."""
+        k = self.law.size(calls)
         for _ in range(writes):
             s = max(a, self.listener)
+            d = self.law.row("listener_s", self._c(s, 0))[k]
             self.listener = s + d
             self._add(s, s + d, "L")
             self._wall(a, s + d, "WL")
 
     def start(self, t: float, calls: int, writes: int) -> None:
-        """A transfer of `writes` writes of `calls` calls starts on the send pool at `t`: each write's head phases."""
-        phases = self.law.head[self.law.size(calls)]
+        """A transfer of `writes` writes of `calls` calls starts on the send pool at `t`: each write's head phases
+        (`BY_TASKS`: the row by the stage's tasks in service at `t`, which do not count this transfer yet, and its
+        other writes)."""
+        phases = self.law.row("head", self._c(t, writes - 1))[self.law.size(calls)]
         for _ in range(writes):
             x = t
             for busy, free in phases:
@@ -368,7 +443,8 @@ class Segments:
         post = t if post is None else post
         key = (self.alias.get(id(job), id(job)), j)
         if first:
-            pre = law.pre_call_s[k] if law.pre_call_s else 0.0
+            pcs = law.row("pre_call_s", self._c(post, -1))  # `BY_TASKS`: the write itself in service, not beside it
+            pre = pcs[k] if pcs else 0.0
             self._add(post - pre, post, "H")
             self._wall(job.a, post, "WH")
         else:
@@ -379,7 +455,8 @@ class Segments:
             self.last[key] = t
         else:
             self.last.pop(key, None)
-        d = (law.ready0_s[k] if first else 0.0) + (law.steady_s[k] if left else 0.0)
+        c = self._c(t, -1)
+        d = (law.row("ready0_s", c)[k] if first else 0.0) + (law.row("steady_s", c)[k] if left else 0.0)
         self._add(t, t + d, "S" if left else "R")
         if law.credit_request_s > 0 and n >= law.credit_min_calls:
             q = max(0.0, law.credit_request_s - law.listener_s[k]) / n
@@ -405,8 +482,8 @@ class GilTrace(Segments):
     handed (``late``: a write request or start not known at the forward's call, a projection moved) and handed but
     not realized (``early``), and those whose launch ran past the projection (``past``). Logged with `log`."""
 
-    def __init__(self, law: GilTokenLaw, stage: int = 0, log=None) -> None:
-        super().__init__(law)
+    def __init__(self, law: GilTokenLaw, stage: int = 0, log=None, inservice=None) -> None:
+        super().__init__(law, inservice=inservice)
         self.stage, self._log = stage, log
         self.counts: collections.Counter = collections.Counter()  # (period, kind) -> segments
         self.groups: collections.Counter = collections.Counter()  # period -> transfers started

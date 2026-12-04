@@ -27,7 +27,13 @@ Under `CLEAN_ENV` (``COMPASS_FIT_HOST_LAUNCH_POOL_CLEAN=1``, opt-in, with the fi
 inside a launch, its PP IPC event-destroy ``holds`` and its sender's ring-ack waits (``acks``, `atom.distributed.pp_ipc`'s
 ``_recv_obj`` in ``send``), and each label loses the time their union covers inside ``[own start, l1]``: the rule above (leave
 out what a run charges itself) extended to the holds and acks a held run prices on every frame. A segment without one, or one
-for another record, is refused. Unset, a ``clean`` field is refused and the labels are as above."""
+for another record, is refused. Unset, a ``clean`` field is refused and the labels are as above.
+
+Under `HEADS_FIT_ENV` (``COMPASS_FIT_HOST_LAUNCH_POOL_HEADS=1``, opt-in, with the fit switch; #3720 item 81 H1) each label
+also carries ``heads``: the stage's transfer heads in ``[own start - HEAD_LOOKBACK_S, own start + label]`` (the label as
+fitted, after any cleaning), a head being a transfer's earliest ``t_serve_ns`` start among its lines of the stage's
+``<stage>.tp0.writes.jsonl`` (`atom.compass.kv.launch_heads`), and the term adds ``head_s`` a head (not negative),
+fitted with the rest. Unset, the labels, columns and term are as above."""
 
 from __future__ import annotations
 
@@ -42,6 +48,15 @@ from atom.compass.fit import launch_pd
 FIT_ENV = "COMPASS_FIT_HOST_LAUNCH_POOL"
 #: Opt-in (with `FIT_ENV`): each segment's labels less its ``clean`` file's holds and acks (the module text).
 CLEAN_ENV = "COMPASS_FIT_HOST_LAUNCH_POOL_CLEAN"
+#: Opt-in (with `FIT_ENV`): each label's transfer heads and the term's ``head_s`` (the module text).
+HEADS_FIT_ENV = "COMPASS_FIT_HOST_LAUNCH_POOL_HEADS"
+
+
+def heads_fit_on() -> bool:
+    """`HEADS_FIT_ENV` set to 1."""
+    import os
+
+    return os.environ.get(HEADS_FIT_ENV, "0") == "1"
 
 
 def clean_on() -> bool:
@@ -107,6 +122,21 @@ def _serve_spans(path: Path) -> tuple[np.ndarray, np.ndarray]:
     return a, b
 
 
+def _head_starts(path: Path) -> np.ndarray:
+    """A stage's transfer heads (s), sorted: each transfer's earliest ``t_serve_ns`` start among its lines."""
+    first: dict = {}
+    if Path(path).exists():
+        for line in open(path):
+            w = json.loads(line)
+            v = w.get("t_serve_ns")
+            if v and v[0]:
+                key = w.get("transfer_id", w.get("request_id"))
+                t = v[0] / 1e9
+                if key not in first or t < first[key]:
+                    first[key] = t
+    return np.array(sorted(first.values()))
+
+
 def _in_service(a: np.ndarray, b: np.ndarray, t: float) -> int:
     if not len(a):
         return 0
@@ -115,10 +145,13 @@ def _in_service(a: np.ndarray, b: np.ndarray, t: float) -> int:
     return int(np.sum(b[lo:j] > t))
 
 
-def labels(steps: Path, window: tuple[float, float], cut=(), cap: int = CAP, clean=None) -> dict:
+def labels(steps: Path, window: tuple[float, float], cut=(), cap: int = CAP, clean=None, heads: bool = False) -> dict:
     """The labels of one segment: ``stage``, ``kind`` (0 middle, 1 prefill), ``label`` (s) and ``tasks`` arrays; with
     `clean` (`clean_intervals`), each label less its stage's intervals inside ``[own start, l1]`` and a ``cleaned``
-    array of the seconds taken off."""
+    array of the seconds taken off; with `heads` (`HEADS_FIT_ENV`), a ``heads`` array: the stage's transfer heads in
+    ``[own start - HEAD_LOOKBACK_S, own start + label]``."""
+    from atom.compass.kv.launch_heads import HEAD_LOOKBACK_S
+
     slots, uses = _event_constants()
     period = slots * uses
     files = launch_pd.stage_files(steps)
@@ -128,6 +161,8 @@ def labels(steps: Path, window: tuple[float, float], cut=(), cap: int = CAP, cle
     out = {"stage": [], "kind": [], "label": [], "tasks": []}
     if clean is not None:
         out["cleaned"] = []
+    if heads:
+        out["heads"] = []
     for k, L in enumerate(lines):
         stalled = set()
         for i, s in enumerate(L):
@@ -136,6 +171,7 @@ def labels(steps: Path, window: tuple[float, float], cut=(), cap: int = CAP, cle
             if (l1 - l0) / 1e9 > launch_pd.STALL_S or (g[1] - g[0]) / 1e9 > launch_pd.STALL_S or s["step"] in cut:
                 stalled |= {i, i + 1}
         sa, sb = _serve_spans(Path(str(files[k])[: -len(".jsonl")] + ".tp0.writes.jsonl"))
+        hs = _head_starts(Path(str(files[k])[: -len(".jsonl")] + ".tp0.writes.jsonl")) if heads else None
         cand, ordinal = [], 0
         for i, s in enumerate(L):
             if s.get("is_dummy_run"):
@@ -170,12 +206,18 @@ def labels(steps: Path, window: tuple[float, float], cut=(), cap: int = CAP, cle
             out["kind"].append(kind)
             out["label"].append(y)
             out["tasks"].append(min(_in_service(sa, sb, own), cap))
+            if heads:
+                lo, hi = own - HEAD_LOOKBACK_S, own + y
+                out["heads"].append(int(np.searchsorted(hs, hi, side="right") - np.searchsorted(hs, lo, side="left")))
     return {f: np.asarray(v, float) for f, v in out.items()}
 
 
 def design(seg: dict) -> np.ndarray:
-    """A segment's columns: a middle and a prefill constant, then the tasks in service and their square."""
+    """A segment's columns: a middle and a prefill constant, then the tasks in service and their square, and (labels
+    under `HEADS_FIT_ENV`) the transfer heads."""
     k, w = seg["kind"], seg["tasks"]
+    if "heads" in seg:
+        return np.column_stack([k == 0, k == 1, w, w * w, seg["heads"]]).astype(float)
     return np.column_stack([k == 0, k == 1, w, w * w]).astype(float)
 
 
@@ -185,6 +227,9 @@ def fit(segments: dict, how: str, cap: int = CAP) -> tuple[dict, dict]:
     if how not in launch_pd.CENTRINGS:
         raise ValueError(f"the centring {how!r} is not one of {launch_pd.CENTRINGS}")
     xs, ys, ws = [], [], []
+    with_heads = {"heads" in seg for seg in segments.values()}
+    if len(with_heads) > 1:
+        raise ValueError("some segments carry heads and some do not: label them all alike")
     for name, seg in segments.items():
         if not len(seg["label"]):
             raise ValueError(f"segment {name} has no label")
@@ -194,6 +239,8 @@ def fit(segments: dict, how: str, cap: int = CAP) -> tuple[dict, dict]:
     b = launch_pd._solve(np.vstack(xs), np.concatenate(ys), np.concatenate(ws), how == "median")
     term = {"W_launch": {"middle": float(b[0]), "prefill": float(b[1])}, "c1_s": float(b[2]), "c2_s": float(b[3]),
             "record_cap": int(cap)}
+    if with_heads == {True}:
+        term["head_s"] = float(b[4])
     report = {"centring": how, "segments": {}}
     for name, seg in segments.items():
         p = design(seg) @ b
@@ -206,6 +253,7 @@ def fit(segments: dict, how: str, cap: int = CAP) -> tuple[dict, dict]:
             "bias_s": float(np.mean(e)),
             "rmse_s": float(np.sqrt(np.mean(e * e))),
             "tasks_mean": float(np.mean(seg["tasks"])),
+            **({"heads_mean": float(np.mean(seg["heads"]))} if "heads" in seg else {}),
             **({"cleaned_mean_s": float(np.mean(seg["cleaned"]))} if "cleaned" in seg else {}),
         }
     return {**term, "centring": how}, report
@@ -230,5 +278,5 @@ def of_spec(spec: dict) -> dict:
             clean = clean_intervals(Path(seg["clean"]), Path(seg["steps"]))
         elif "clean" in seg:
             raise ValueError(f"segment {seg['name']} names a clean file and {CLEAN_ENV} is unset")
-        out[seg["name"]] = labels(Path(seg["steps"]), window, set(seg.get("cut", ())), cap, clean)
+        out[seg["name"]] = labels(Path(seg["steps"]), window, set(seg.get("cut", ())), cap, clean, heads_fit_on())
     return out
