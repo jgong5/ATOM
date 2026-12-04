@@ -976,7 +976,7 @@ class HostDeviceRecurrence:
         term's constant; the term's ``c1_s x w + c2_s x w^2`` is not added (the convoy replaces it). Return ``w``,
         the tasks in service the term would have priced (kept for the cost line); None, and the law's, for a kind
         without a base."""
-        from atom.compass.kv.gil_token import covered, launch_s, union
+        from atom.compass.kv.gil_token import covered, launch_s, open_at, union
 
         term, law = self.launch_pool, self.gil_token
         self.gil_priced = None
@@ -985,13 +985,18 @@ class HostDeviceRecurrence:
             return None
         w = tasks_at(getattr(batch, "compass_pd_tasks", None) or (), start, term["cap"])
         handed = getattr(batch, "compass_gil_busy", None)
-        horizon, segs = handed if handed is not None else (math.inf, ())
-        launch = launch_s(law, segs, start, base)
+        horizon, segs = handed[:2] if handed is not None else (math.inf, ())
+        walls = handed[2] if handed is not None and len(handed) > 2 else ()
+        launch = launch_s(law, segs, start, base, walls)
         if "W_launch" not in self.skip:
             self.segments["W_launch"] = launch
         S, E = union(segs)
         inside = sum(1 for s, e in segs if e > start and s < start + launch)
         self.gil_priced = (base, launch, covered(S, E, start, start + launch), inside, start + launch > horizon)
+        if law.h_per_wall > 0:  # h(k): the mean k at the busy stretches' ends in the window, and how many
+            ws, we = sorted(a for a, b in walls), sorted(b for a, b in walls)
+            ks = [open_at(ws, we, e) for e in E if start <= e <= start + launch]
+            self.gil_priced += (sum(ks) / len(ks) if ks else 0.0, len(ks))
         return w
 
     def _contend_pd(self, batch: Any, start: float) -> float:

@@ -1843,7 +1843,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         gil = self._gil
         gil.tick(now)
         horizon = now + gil.law.ahead_s
-        proj = Segments(gil.law, gil.listener)
+        proj = Segments(gil.law, gil.listener, gil.last)
         jobs = [job for job, *_ in self._jobs if job.done is None]
         if jobs:
             project_gil(jobs, horizon, self._call_law, self._call_gap, self._wspans, self._pool_cap, self._nic, proj)
@@ -1856,6 +1856,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                            lambda blocks: self._serve.calls(moved(blocks) / writes), writes)
         segs = tuple(sorted(gil.realized(now) + [(s, e) for s, e, _ in proj.segs]))
         gil.handed_to(now, horizon, segs)
+        if gil.law.h_per_wall > 0:  # h(k): and the helpers' walls, realized and projected
+            return horizon, segs, tuple(sorted(gil.realized_walls(now) + [(s, e) for s, e, _ in proj.walls]))
         return horizon, segs
 
     def _serve_settle(self, now: float, horizon: float | None = None) -> None:

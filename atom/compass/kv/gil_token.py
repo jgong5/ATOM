@@ -50,6 +50,9 @@ LOOKBACK_S = 0.01
 #: How long after a period's end (a checked window's end) its segments are all known: well past any decision lag.
 SETTLED_S = 1.0
 WAITERS = ("off", "share")
+CREDIT_AT = ("end", "next_mid")
+#: The activity lines' bins of ``k`` (helper walls open at a busy stretch's end): 0, 1, 2, 3, 4-7, 8 or more.
+K_BINS = (1, 2, 3, 4, 8)
 
 
 def gil_token_on() -> bool:
@@ -69,7 +72,11 @@ class GilTokenLaw:
     the listener's credit work per request (``credit_request_s``, less the class's listener segment, spread over a
     landed write's calls, writes of ``credit_min_calls`` or more); ``h_s``, ``switch_s``, ``tau_s`` (None: B /
     ``n_release``), ``waiters`` (off / share) and ``q_d_s``; ``base`` (``lpoolhm4`` or ``{stage: {kind: s}}``);
-    ``ahead_s`` (the projection) and ``activity_s`` (the activity lines' period)."""
+    ``ahead_s`` (the projection) and ``activity_s`` (the activity lines' period). Optional, each defaulting to the
+    first form: ``h_per_wall`` (0: every stretch ends with ``h``; else ``h x (1 + h_per_wall x k)``, ``k`` the helper
+    walls open at the stretch's end, `union_k`), ``pre_call_s`` per class (a head segment ending at a write's first
+    call's post; 0: none) and ``credit.at`` (``end``: at each call's end; ``next_mid``: a slot's credit at the
+    mid-point of the write's next call, the last call's at its end plus half its length)."""
 
     size_upper: tuple
     listener_s: tuple
@@ -87,6 +94,9 @@ class GilTokenLaw:
     base: object
     ahead_s: float
     activity_s: float
+    h_per_wall: float = 0.0
+    pre_call_s: tuple = ()
+    credit_at: str = "end"
 
     def size(self, calls: int) -> int:
         """The size class of a write of `calls` calls."""
@@ -129,8 +139,13 @@ class GilTokenLaw:
         credit = obj["credit"]
         if not (isinstance(credit, dict) and _seconds(credit.get("per_request_s"))
                 and isinstance(credit.get("min_calls"), int) and not isinstance(credit.get("min_calls"), bool)
-                and credit["min_calls"] >= 1):
-            raise ValueError(f"{where}: credit {credit!r} is not {{per_request_s: seconds, min_calls: >= 1}}")
+                and credit["min_calls"] >= 1 and credit.get("at", "end") in CREDIT_AT):
+            raise ValueError(f"{where}: credit {credit!r} is not {{per_request_s: seconds, min_calls: >= 1, at: {CREDIT_AT}}}")
+        pre = obj.get("pre_call_s", [0.0] * k)
+        if not (isinstance(pre, list) and len(pre) == k and all(_seconds(x) for x in pre)):
+            raise ValueError(f"{where}: pre_call_s {pre!r} is not {k} non-negative seconds, one a size class")
+        if not _seconds(obj.get("h_per_wall", 0.0)):
+            raise ValueError(f"{where}: h_per_wall {obj.get('h_per_wall')!r} is not a non-negative number")
         for n in ("h_s", "q_d_s"):
             if not _seconds(obj[n]):
                 raise ValueError(f"{where}: {n} {obj[n]!r} is not non-negative seconds")
@@ -166,6 +181,9 @@ class GilTokenLaw:
             base=base if base == "lpoolhm4" else {s: {kd: float(x) for kd, x in v.items()} for s, v in base.items()},
             ahead_s=float(obj["ahead_s"]),
             activity_s=float(obj["activity_s"]),
+            h_per_wall=float(obj.get("h_per_wall", 0.0)),
+            pre_call_s=tuple(float(x) for x in pre),
+            credit_at=credit.get("at", "end"),
         )
 
     @classmethod
@@ -195,6 +213,20 @@ def union(segs, h: float = 0.0) -> tuple[list, list]:
             S.append(a)
             E.append(b)
     return S, E
+
+
+def open_at(ws, we, t: float) -> int:
+    """The walls open at `t` (start at or before it, end after it); `ws` / `we` their sorted starts and ends."""
+    return bisect.bisect_right(ws, t) - bisect.bisect_right(we, t)
+
+
+def union_k(segs, walls, h: float, per: float) -> tuple[list, list]:
+    """``h_per_wall``: the union of the segments, each of its stretches extended by ``h x (1 + per x k)``, ``k`` the
+    `walls` ``(start, end)`` open at the stretch's end (the helper threads runnable there, whose turns main's wake
+    competes with; item 77's r77f with the sim's own walls), then merged."""
+    S0, E0 = union(segs)
+    ws, we = sorted(float(a) for a, b in walls), sorted(float(b) for a, b in walls)
+    return union([(s, e + h * (1.0 + per * max(0, open_at(ws, we, e)))) for s, e in zip(S0, E0)])
 
 
 def covered(S, E, a: float, b: float) -> float:
@@ -268,14 +300,15 @@ def share_end(T, N, start: float, base: float, tau: float, q_d: float, h: float)
     return t
 
 
-def launch_s(law: GilTokenLaw, segs, start: float, base: float) -> float:
-    """``W_launch``: from `start` until main has had `base` of the GIL, among the busy segments `segs`."""
+def launch_s(law: GilTokenLaw, segs, start: float, base: float, walls=()) -> float:
+    """``W_launch``: from `start` until main has had `base` of the GIL, among the busy segments `segs` (with
+    ``h_per_wall``, each stretch's ``h`` grown by the `walls` open at its end)."""
     if base <= 0:
         return 0.0
     if law.waiters == "share":
         T, N = runnable(segs)
         return share_end(T, N, start, base, law.tau(base), law.q_d_s, law.h_s) - start
-    S, E = union(segs, law.h_s)
+    S, E = union_k(segs, walls, law.h_s, law.h_per_wall) if law.h_per_wall > 0 else union(segs, law.h_s)
     return convoy_end(S, E, start, base, law.switch_s, law.tau(base)) - start
 
 
@@ -285,18 +318,29 @@ def launch_s(law: GilTokenLaw, segs, start: float, base: float) -> float:
 class Segments:
     """Busy segments as a serving stage's events make them (`arrival`, `start`, `call_end`), each ``(start, end,
     kind)``: ``L`` listener, ``H`` head phase, ``S`` a call's end with bytes left (``ready0`` and / or ``steady``), ``R``
-    a write's only call's ``ready0``, ``C`` listener credit. `ends` keeps each write's last call's end by its worker
-    (`project`); `listener`, when the listener is next free."""
+    a write's only call's ``ready0``, ``C`` listener credit. Beside them the helpers' uncapped WALLS ``(start, end,
+    kind)``, while a thread is runnable (in Python or waiting for the GIL): ``WL`` a write request from its arrival to
+    its listener segment's end, ``WH`` a write from its transfer's start to its first call's post, ``WS`` a write from a
+    call's end to its next call's post (``h_per_wall``'s ``k``). `ends` keeps each write's last call's end by its worker
+    (`project_starts`); `listener`, when the listener is next free; `last`, each write's last call end not yet followed
+    by a post, keyed by ``(id(job), write)`` -- a projection's copies map to their job by `alias`."""
 
-    def __init__(self, law: GilTokenLaw, listener: float = -math.inf) -> None:
+    def __init__(self, law: GilTokenLaw, listener: float = -math.inf, last=None) -> None:
         self.law = law
         self.segs: list = []
+        self.walls: list = []
         self.listener = listener
         self.ends: dict = {}
+        self.last: dict = {} if last is None else dict(last)
+        self.alias: dict = {}
 
     def _add(self, s: float, e: float, kind: str) -> None:
         if e > s:
             self.segs.append((s, e, kind))
+
+    def _wall(self, s: float, e: float, kind: str) -> None:
+        if e > s:
+            self.walls.append((s, e, kind))
 
     def arrival(self, a: float, calls: int, writes: int) -> None:
         """A transfer's write requests, one a write of `calls` calls, arrive at `a`: the listener takes each in turn."""
@@ -305,6 +349,7 @@ class Segments:
             s = max(a, self.listener)
             self.listener = s + d
             self._add(s, s + d, "L")
+            self._wall(a, s + d, "WL")
 
     def start(self, t: float, calls: int, writes: int) -> None:
         """A transfer of `writes` writes of `calls` calls starts on the send pool at `t`: each write's head phases."""
@@ -315,15 +360,38 @@ class Segments:
                 self._add(x, x + busy, "H")
                 x += busy + free
 
-    def call_end(self, t: float, job, j: int, first: bool, left: bool) -> None:
-        """Write `j` of `job` (`transfer.StageServe`: ``n`` calls a write, ``workers``) ends a call at `t`."""
+    def call_end(self, t: float, job, j: int, first: bool, left: bool, post: float | None = None) -> None:
+        """Write `j` of `job` (`transfer.StageServe`: ``a`` its start, ``n`` calls a write, ``workers``) ends a call
+        posted at `post` (None: `t`) at `t`."""
         law, n = self.law, job.n
         k = law.size(n)
+        post = t if post is None else post
+        key = (self.alias.get(id(job), id(job)), j)
+        if first:
+            pre = law.pre_call_s[k] if law.pre_call_s else 0.0
+            self._add(post - pre, post, "H")
+            self._wall(job.a, post, "WH")
+        else:
+            prev = self.last.get(key)
+            if prev is not None:
+                self._wall(prev, post, "WS")
+        if left:
+            self.last[key] = t
+        else:
+            self.last.pop(key, None)
         d = (law.ready0_s[k] if first else 0.0) + (law.steady_s[k] if left else 0.0)
         self._add(t, t + d, "S" if left else "R")
         if law.credit_request_s > 0 and n >= law.credit_min_calls:
             q = max(0.0, law.credit_request_s - law.listener_s[k]) / n
-            self._add(t, t + q, "C")
+            if law.credit_at == "end":
+                self._add(t, t + q, "C")
+            else:  # next_mid: the previous slot's credit at this call's mid-point; the last slot's at its end + half
+                if not first:
+                    m = (post + t) / 2
+                    self._add(m, m + q, "C")
+                if not left:
+                    m = t + (t - post) / 2
+                    self._add(m, m + q, "C")
         if not left:
             workers = getattr(job, "workers", None)
             if workers is not None:
@@ -369,6 +437,10 @@ class GilTrace(Segments):
     def realized(self, now: float) -> list:
         """The realized segments a launch from `now` on can meet, ``(start, end)``."""
         return [(s, e) for s, e, _ in self.segs if e > now - LOOKBACK_S]
+
+    def realized_walls(self, now: float) -> list:
+        """The realized walls open at `now` or later, ``(start, end)``."""
+        return [(s, e) for s, e, _ in self.walls if e > now - LOOKBACK_S]
 
     def handed_to(self, now: float, horizon: float, segs) -> None:
         """A forward called at `now` is handed `segs`, projected to `horizon`."""
@@ -416,17 +488,26 @@ class GilTrace(Segments):
             busy = covered(S, E, a, b)
             n = {k: self.counts.pop((p, k), 0) for k in "LHSRC"}
             w = self.checked.pop(p, [0, 0.0, 0.0, 0, 0.0])
-            if self._log is not None and (any(n.values()) or w[0]):
+            # k at each busy stretch's end in the period: the helper walls open there (h_per_wall's count)
+            ws = sorted(s for s, e, _ in self.walls)
+            we = sorted(e for s, e, _ in self.walls)
+            kb = [0] * (len(K_BINS) + 1)
+            for e in E:
+                if a <= e < b:
+                    kb[bisect.bisect_right(K_BINS, open_at(ws, we, e))] += 1
+            if self._log is not None and (any(n.values()) or w[0] or any(kb)):
                 self._log(
                     "compass: GIL token activity, stage %d: [%r, %r) L %d H %d groups %d S %d R %d C %d busy %.6f s; "
-                    "windows %d late %.6f s early %.6f s past %d handed %.6f s",
+                    "windows %d late %.6f s early %.6f s past %d handed %.6f s; k at stretch ends 0/1/2/3/4-7/8+ %s",
                     self.stage, a, b, n["L"], n["H"], self.groups.pop(p, 0), n["S"], n["R"], n["C"], busy,
-                    w[0], w[1], w[2], w[3], w[4],
+                    w[0], w[1], w[2], w[3], w[4], "/".join(str(x) for x in kb),
                 )
             self.next_p = p + 1
         floor = min([self.next_p * law.activity_s, now] + [l0 for l0, *_ in self.checks]) - LOOKBACK_S
         if any(x[1] <= floor for x in self.segs):
             self.segs = [x for x in self.segs if x[1] > floor]
+        if any(x[1] <= floor for x in self.walls):
+            self.walls = [x for x in self.walls if x[1] > floor]
 
 
 def _both(RS, RE, HS, HE, a: float, b: float) -> float:

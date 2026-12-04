@@ -393,7 +393,7 @@ def test_the_listener_takes_a_transfer_s_requests_in_turn_and_the_heads_run_per_
 def test_a_call_end_adds_ready0_steady_and_credit_and_a_write_s_end():
     law = GilTokenLaw.of({**TOKEN, "credit": {"per_request_s": 0.001, "min_calls": 2}})
     s = Segments(law)
-    job = SimpleNamespace(n=4, workers=[7, 9])
+    job = SimpleNamespace(a=0.5, n=4, workers=[7, 9])
     s.call_end(1.0, job, 0, True, True)  # first, bytes left: ready0 + steady of class 2-8
     s.call_end(2.0, job, 1, False, True)  # steady only
     s.call_end(3.0, job, 1, False, False)  # the write's last call: credit only, its worker free at 3.0
@@ -402,7 +402,7 @@ def test_a_call_end_adds_ready0_steady_and_credit_and_a_write_s_end():
                                        (3.0, 3.0 + q, "C")])
     assert s.ends == {9: 3.0}
     one = Segments(law)
-    one.call_end(1.0, SimpleNamespace(n=1, workers=[0]), 0, True, False)  # a one-call write: ready0, no credit
+    one.call_end(1.0, SimpleNamespace(a=0.5, n=1, workers=[0]), 0, True, False)  # a one-call write: ready0, no credit
     assert rounded(one.segs) == [(1.0, 1.0002, "R")] and one.ends == {0: 1.0}
 
 
@@ -527,7 +527,7 @@ def test_activity_lines_count_by_period_and_check_each_window_against_what_was_h
     tr = GilTrace(LAW, 2, lambda msg, *a: lines.append(msg % a))
     tr.arrival(1.0, 1, 1)
     tr.start(1.0, 1, 1)
-    tr.call_end(1.2, SimpleNamespace(n=4, workers=[0]), 0, True, True)
+    tr.call_end(1.2, SimpleNamespace(a=1.0, n=4, workers=[0]), 0, True, True)
     tr.handed_to(1.0, 2.0, ((1.0, 1.0001), (1.1, 1.2)))
     tr.priced((1.01, 1.25, 1.3, 1.4), 1.01)
     tr.tick(5.0)
@@ -539,4 +539,88 @@ def test_activity_lines_count_by_period_and_check_each_window_against_what_was_h
     # window 1.01-1.25: realized there only the S segment 1.2-1.2023 (the listener and heads end by 1.0035); handed
     # 1.1-1.2 (1.0-1.0001 lies before it): late 2.3 ms, early 100 ms, none in common
     assert "windows 1 late 0.002300 s early 0.100000 s past 0 handed 0.100000 s" in line
+    # stretch ends 1.001 and 1.0035 inside the head's wall (1.0 to its first post 1.2): k 1; 1.2023 after it: k 0
+    assert line.endswith("k at stretch ends 0/1/2/3/4-7/8+ 1/2/0/0/0/0")
     assert tr.segs == [] or all(e > 10.0 - 0.01 for _, e, _ in tr.segs)
+
+
+# -- commit 2: h(k), credit at the next call's mid-point, the head's pre-call segment (all default to the first form) ----
+
+
+def ref_hk(capped, reals, H30=3e-5):  # i77/r77f.py hk_union over u76.Iv, verbatim in substance
+    S0, E0 = ref_iv(capped)
+    rs = sorted(a for a, b in reals)
+    re_ = sorted(b for a, b in reals)
+    ext = []
+    for s_, e_ in zip(S0, E0):
+        kk = bisect.bisect_right(rs, e_) - bisect.bisect_right(re_, e_)
+        ext.append((s_, e_ + H30 * (1 + max(0, kk))))
+    return ref_iv(ext)
+
+
+V2 = GilTokenLaw.of({**TOKEN, "h_per_wall": 1.0})
+
+
+def test_the_new_fields_default_to_the_first_form():
+    assert LAW.h_per_wall == 0.0 and LAW.pre_call_s == (0.0, 0.0, 0.0) and LAW.credit_at == "end"
+    segs, walls = [(1.005, 1.006)], [(1.0, 1.1)] * 3
+    assert launch_s(LAW, segs, 1.0, 0.02, walls) == launch_s(LAW, segs, 1.0, 0.02)  # walls read only under h_per_wall
+    with pytest.raises(ValueError, match="credit"):
+        GilTokenLaw.of({**TOKEN, "credit": {"per_request_s": 0.0, "min_calls": 2, "at": "mid"}})
+    with pytest.raises(ValueError, match="pre_call_s"):
+        GilTokenLaw.of({**TOKEN, "pre_call_s": [0.1]})
+    with pytest.raises(ValueError, match="h_per_wall"):
+        GilTokenLaw.of({**TOKEN, "h_per_wall": -1})
+
+
+def test_h_k_grows_each_stretch_s_h_with_the_walls_open_at_its_end():
+    # one segment 1.005-1.006; two walls open at 1.006 (one ends there: not open): h x (1 + 2)
+    walls = [(1.0, 1.1), (1.006, 1.2), (1.0, 1.006)]
+    assert launch_s(V2, [(1.005, 1.006)], 1.0, 0.02, walls) == pytest.approx(0.02 + 0.001 + 3 * 3e-5)
+    assert launch_s(V2, [(1.005, 1.006)], 1.0, 0.02, ()) == pytest.approx(0.02 + 0.001 + 3e-5)  # k = 0: h
+    rng = random.Random(79)
+    for _ in range(300):
+        segs, walls = timeline(rng, rng.randint(0, 50)), timeline(rng, rng.randint(0, 50))
+        S, E = gil_token.union_k(segs, walls, 3e-5, 1.0)
+        assert (S, E) == ref_hk(segs, walls)
+        w0, Bm = rng.uniform(-0.01, 0.15), rng.uniform(1e-4, 0.04)
+        assert launch_s(V2, segs, w0, Bm, walls) == convoy_end(*ref_hk(segs, walls), w0, Bm, 0.005, 2e-5) - w0
+
+
+def test_walls_credit_at_the_next_call_s_mid_point_and_the_pre_call_head_segment():
+    law = GilTokenLaw.of({**TOKEN, "credit": {"per_request_s": 0.001, "min_calls": 2, "at": "next_mid"},
+                          "pre_call_s": [0.0001, 0.0002, 0.0003]})
+    s = Segments(law)
+    job = SimpleNamespace(a=0.5, n=4, workers=[7])
+    s.arrival(0.4, 4, 1)
+    s.call_end(1.0, job, 0, True, True, 0.9)  # first call posted at 0.9: the head's pre-call segment ends there
+    s.call_end(2.0, job, 0, False, True, 1.8)  # the previous slot's credit at this call's mid-point 1.9
+    s.call_end(3.0, job, 0, False, False, 2.6)  # mid-point 2.8; the last slot's at 3.0 + 0.2
+    q = (0.001 - 0.0002) / 4
+    assert sorted(rounded(s.segs)) == rounded([(0.4, 0.4002, "L"), (0.8998, 0.9, "H"), (1.0, 1.0023, "S"),
+                                               (1.9, 1.9 + q, "C"), (2.0, 2.002, "S"), (2.8, 2.8 + q, "C"), (3.2, 3.2 + q, "C")])
+    assert rounded(s.walls) == [(0.4, 0.4002, "WL"), (0.5, 0.9, "WH"), (1.0, 1.8, "WS"), (2.0, 2.6, "WS")]
+    assert s.ends == {7: 3.0} and s.last == {}
+
+
+def test_the_projection_s_walls_are_what_comes_and_a_forward_is_handed_them_under_h_k(clean):
+    cls, st = stage(16, law=GilTokenLaw.of({**TOKEN, "ahead_s": 100.0, "h_per_wall": 1.0}))
+    cls._serve_take(st, "A", 1, 0.0, 64)
+    st._rt.now = 0.5
+    before = live(st)
+    horizon, handed, walls = st.gil_busy(0.5)
+    assert live(st) == before and walls == tuple(sorted(walls))
+    cls._serve_settle(st, 100.0)
+    real = sorted((s, e) for s, e, k in st._gil.walls if k in ("WH", "WS"))
+    assert len(real) == 4 + 12 and flat(sorted(w for w in walls if w[1] > 0.49)) == pytest.approx(flat(real))
+    cls, st = stage(16, law=FAR)
+    cls._serve_take(st, "A", 1, 0.0, 64)
+    assert len(st.gil_busy(0.5)) == 2  # h_per_wall 0: the forward is handed no walls (as the first form)
+
+
+def test_the_recurrence_prices_h_k_with_the_handed_walls():
+    (seg, _, w, priced), = run_forwards([batch(False, [(-1.0, 9.0, 4)], (9.0, ((0.0, 0.004),), ((0.0, 0.01),)))], gil=V2)
+    assert seg["W_launch"] == pytest.approx(0.003 + 2 * 3e-5 + 0.0239) and w == 4
+    assert priced[:5] == (0.0239, seg["W_launch"], pytest.approx(0.003), 1, False) and priced[5:] == (1.0, 1)
+    (seg, _, _, priced), = run_forwards([batch(False, [], (9.0, ((0.0, 0.004),)))], gil=V2)  # handed no walls: k 0
+    assert seg["W_launch"] == pytest.approx(0.003 + 3e-5 + 0.0239) and priced[5:] == (0.0, 1)

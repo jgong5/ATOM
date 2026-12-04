@@ -1119,7 +1119,7 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
         if job.log is not None:
             job.log.append((f[2], t))
         if job.gil is not None:  # COMPASS_HOST_GIL_TOKEN: the call's end on the stage's busy segments
-            job.gil.call_end(t, job, j, job.calls[j] == 1, w[1] > 0)
+            job.gil.call_end(t, job, j, job.calls[j] == 1, w[1] > 0, f[2])
         if nic.done is not None:  # COMPASS_STORE_GET_NIC: the head prices its gets on these
             nic.done.add(f[2], t)
             nic.done_new.append((f[2], t))
@@ -1264,6 +1264,8 @@ def project_gil(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: i
         for name in ("waited", "long", "calls", "freed", "gapped", "wsum", "nsum"):
             setattr(c, name, list(getattr(job, name)))
         c.log, c.gil = None, sink
+        if getattr(sink, "alias", None) is not None:  # each copy's write keys its job's (`gil_token.Segments.last`)
+            sink.alias[id(c)] = id(job)
         clones.append(c)
     nic = ps.clone({id(job): c for job, c in zip(jobs, clones)})
     settle_ps(clones, until, False, law, gap, nic, spans.copy(), cap)
