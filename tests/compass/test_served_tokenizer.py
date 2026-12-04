@@ -107,6 +107,29 @@ def test_on_a_run_encode_and_decode_advance_the_lp_clock(run_file, rt):
     )
 
 
+INGRESS = {"fixed_s": 1.0e-3, "per_byte_s": 9.0e-9, "workers": 16}
+
+
+def test_behind_an_ingress_the_prompt_encode_is_free_and_the_decode_is_charged(
+    monkeypatch, tmp_path, rt
+):
+    """A server behind an encoding ingress took each prompt's ids: the run
+    prices the encode on the traffic LP, so the server's own encode of the
+    client's body, segment work included, charges nothing; its decode still
+    charges its term."""
+    _run_file(
+        monkeypatch, tmp_path, {"host": {"tokenizer": SEARCHED}, "ingress": INGRESS}
+    )
+    tok = _Tokenizer()
+    compass_run.tokenizer(tok, None)
+    encoded, decoded = _charges(tok, rt)
+    decode = SEARCHED["decode"]
+    assert encoded == 0.0
+    assert decoded == pytest.approx(
+        decode["fixed_s"] + OUTPUT_TOKENS / decode["tokens_per_s"]
+    )
+
+
 def test_with_no_run_file_the_tokenizer_is_left_as_it_is(monkeypatch):
     monkeypatch.delenv(compass_run.ENV, raising=False)
     tok = _Tokenizer()

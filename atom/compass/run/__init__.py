@@ -3618,6 +3618,11 @@ def _graph_pool(model_runner, machine, model):
     return reserves(piecewise=capture)
 
 
+#: The ``tokenizer`` term's kinds that price a prompt's encode, which a server
+#: behind an encoding ingress does not do (`tokenizer`).
+PROMPT_ENCODE_TERMS = ("encode", "encode_batch", "segment")
+
+
 def tokenizer(tok, config) -> None:
     """Wrap `tok`'s ``encode`` and ``decode``, and its Rust backend's
     ``encode_batch``, with the ``tokenizer`` term of this server's ``host``
@@ -3626,6 +3631,9 @@ def tokenizer(tok, config) -> None:
     ends the run before the server serves (`_end_before_serving`). With no
     term, `tok` is charged 0 s; ``segment`` wraps the segment tokenizer,
     and its ``chars_per_s`` charges each comparison of its stored-prefix search.
+    In a run file that states an encoding ingress, the term's encode kinds
+    (`PROMPT_ENCODE_TERMS`) charge nothing: the ingress encoded the prompt,
+    priced on the traffic LP, and the server took its ids.
     Beneath those charges, a segment text any frontend of the deployment has
     encoded is read back rather than encoded again (`token_ids`), charged the
     same.
@@ -3658,6 +3666,14 @@ def tokenizer(tok, config) -> None:
     except BaseException as e:
         _end_before_serving(run, e)
         raise
+    if term is not None and stated_ingress(run) is not None:
+        # Behind an encoding ingress the ingress renders and tokenizes each
+        # prompt, and the server takes its token ids and encodes nothing (a
+        # record behind it holds no encode call while its client runs). The
+        # run prices that encode on the traffic LP (`atom.compass.ingress`);
+        # the client's own body still reaches this server, which encodes it
+        # for its ids, charged nothing. Its decodes are its own.
+        term = {k: v for k, v in term.items() if k not in PROMPT_ENCODE_TERMS}
     if isinstance(run.get("host"), list):
         _frontend_host = host
     from atom.compass.run import token_ids
