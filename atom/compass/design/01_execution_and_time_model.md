@@ -65,6 +65,10 @@ write into its rank, prefill its own, and no message is added.
 D3.7 floors a running or TAR start at `N[j]`, and its roofline states the one-token output
 batch's price, which no output batch prices below.
 
+**Revised 2026-12-04 by the owner's [ruling on #4448](https://github.com/jgong5/ATOM/issues/4448#issuecomment-7400312106):**
+D6's fan-in subsection states `rdma_link.py nic` as #4449 and #4447 landed it, a replayed
+DeepSeek-V4.1 write paying the link latency once, so X's NIC rate is 9.40 GB/s.
+
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
 system must honour. It does **not** cover the cost model, the memory model, model
@@ -2854,8 +2858,9 @@ Where the link states the NIC's attained rate (`interconnect.<scope>.nic_bandwid
 `spec/fields.py::FIELDS`), the writes into one decode rank share its NIC instead of
 queueing on their pairs' links. `kv/transfer.py::SharedNic` builds it, opt-in (d1fb5ce17,
 #3720's cell B). Cell X of M3 (#4302) needs it: four prefill instances at DP 2 write into
-each of four decode instances at DP 4, under matched rails. On X's real round r8, pair links read its writes 17% short at
-p50, and the decode rank's NIC within 1.2% ([replays](https://github.com/jgong5/ATOM/issues/4307#issuecomment-7272281043)).
+each of four decode instances at DP 4, under matched rails. On X's real round r8, at its own
+link, pair links read its writes 20% short at p50, and the decode rank's NIC at its fitted
+rate within 0.8% ([replays](https://github.com/jgong5/ATOM/issues/4463)).
 
 #### Scenarios
 
@@ -2893,14 +2898,16 @@ g48's rdma0 carries both decode ranks' writes: not priced
 ```text
 X's calibration record (1P1D, c = 307, one decode node: an HCA per decode rank)
   rdma_link.py nic RECORD --network LINK --out NET  -> NET: the link and the NIC rate,
-    as it stands, each write keyed by its HCA          probed, the record's sha256
+    each write keyed by its decode rank,               probed, the record's sha256
+    paying the link latency once
   #4311 registers NET on #4309 with X's switches
 X's simulated run on NET's inter_node link          -> writes into each decode rank share it
-each graded real round of X, read once the check's code task lands (X does not wait)
+each graded real round of X
   rdma_link.py nic ROUND --network NET --check      -> overall and per decode rank: replayed
-    each write keyed by its decode rank,               and real write-done p50/p90/p99, median
-    replayed at NET's rate, no fit                     and mean |rel err|, beside pair links;
-                                                       reported, not gated (#4302 decision 2)
+    each write keyed by its decode rank,               and real write-done p50/p90/p99,
+    replayed at NET's rate, no fit                     signed median and mean |rel err|,
+                                                       beside pair links; reported, not
+                                                       gated (#4302 decision 2)
 ```
 
 #### Decisions
@@ -2908,7 +2915,7 @@ each graded real round of X, read once the check's code task lands (X does not w
 - **Priced unit: the decode rank's NIC**, its rail's ingress. Decode posts every write
   into its rank (`connector.py::SimulatedKVConnectorScheduler._post`), so its LP holds
   each arrival on that NIC before it happens. Rejected: the prefill node's NIC, the rail's
-  egress, which on r8 reads mean |rel err| 0.187 against 0.226, p50 and p90 alike; no LP
+  egress, which on r8 reads mean |rel err| 0.218 against 0.228, p50 and p90 alike; no LP
   sees its writes, so it needs #1179's one transfer LP per run, five tasks.
 - **Unpriced, with r8's reading:** the prefill node's NIC (above); a prefill rank's
   `num_worker_threads` executor (`pd_producer.py::send_worker_count`, 16 by default),
@@ -2934,45 +2941,47 @@ each graded real round of X, read once the check's code task lands (X does not w
   first write that moves bytes, as a pair link does (`05`'s `link_setup_s` row, #1172), so
   both ends add the same setup to the same write and prefill's bound holds under every
   file. A real start-up is the prefill rank's: `rail_engine_pool.py::RailEnginePool`
-  starts a prefill rank's engine on a rail at its first request. `SharedNic` pays it once
-  per NIC today, on decode's first write from any prefill rank; its code task corrects
-  that, and no file states a setup yet, so no run moves. Rejected: once per NIC, under
-  which a second prefill rank's first write pays it on prefill only and can end after
-  decode learns of it.
+  starts a prefill rank's engine on a rail at its first request. `SharedNic.add` takes the
+  write's rank pair (#4447); no network file states a setup, so no run moved. Rejected:
+  once per NIC, as `SharedNic` paid it before #4447, under which a second prefill rank's
+  first write pays it on prefill only and can end after decode learns of it.
 - **Opt-in by the network file.** A link without the NIC rate keeps the pair `Link`,
   unchanged (`TransferModel.from_spec` reads 0); X's network file states it. Rejected:
   sharing every inter-node link, which needs a NIC rate no other network file states.
 - **The check keys a write by its decode rank**, read from the consumer's write-done line
-  it joins on `write_nonce` (`parity/writes.py`), and refuses a record whose writes do
-  not all join. `rdma_link.py::nic_writes` keys by `hca`, the decode rank only with one
-  decode node: so it fits X's rate from the c = 307 record as it stands, where both keys
-  replay alike, but on X's rounds one HCA carries two decode ranks, on g53 and g52, and on
-  r8 the fitted rate per HCA, 12.2 GB/s, is not the decode rank's 10.5. Rejected: checking
-  X's rounds by `hca`.
+  it joins on `request_id` and `write_nonce` (`rdma_link.py::nic_writes`, #4449), and
+  refuses a write that joins none, or lines of several decode ranks. Keyed by `hca`, as
+  `nic` was before #4449, a write's key is its decode rank only with one decode node: on
+  the c = 307 record both keys fit 9.40 GB/s, but on X's rounds one HCA carries two decode
+  ranks, on g53 and g52, and on r8 the fitted rate per HCA, 11.35 GB/s, is not the decode
+  rank's 10.54. Rejected: checking X's rounds by `hca`.
 
 X's NIC rate comes from its calibration record, as its link does: #4302 decisions 1 and
 10, and #4309's rule for a value measured from calibration records. `nic --out` fits it
-there as it stands, so X waits for no code task (#4302's task list). That record runs on
-one node, its rail a loopback. Replayed at its link and rate, r8's writes read signed p50
-+8.4% against -11.8% for pair links; write-done p90 98.7 ms against 83.3 real, +18%,
-where pair links read 75.1, -10%; p99 229 against 206, +11%, pair links 156, -24%. So
-at X's calibration rate the shared NIC is closer at p50 and p99 and further at p90. A
-shared NIC prices one prefill stage, and refuses more.
+there at 9.40 GB/s, each write paying the link latency once, as the run prices a
+DeepSeek-V4.1 transfer ([#4448 Ruling](https://github.com/jgong5/ATOM/issues/4448#issuecomment-7400312106)).
+That record runs on one node, its rail a loopback. At its link, 0.286 ms + bytes / 7.52
+GB/s, and that rate, r8's writes read write-done p50/p90/p99 31.9/100.6/238.1 ms against
+28.3/83.3/206.1 real, signed median +8.5% against -14.1% on pair links, which read
+22.4/74.7/155.6 ([#4449](https://github.com/jgong5/ATOM/pull/4449)'s Evidence): p90 +21%,
+where pair links read -10%; p99 +16%, pair links -25%. So at X's calibration rate the
+shared NIC is closer at p50 and p99 and further at p90. A shared NIC prices one prefill
+stage, and refuses more.
 
 **What it moves.** On r8 at the c = 307 link and rate, sharing the decode rank's NIC
-lengthens the write's p50 by about 9 ms and its p90 by 24 ms. Decode's KV receive wait
+lengthens the write's p50 by about 9.5 ms and its p90 by 26 ms. Decode's KV receive wait
 panel reads p90 566 ms real against 159 simulated (LLM-Booster #745), but its window holds
 the write, whose real p90 is 97 ms; most of the gap comes after the write lands (#4323).
 
 #### Simpler alternative
 
-The shared NIC as landed, with `rdma_link.py nic` as it stands and no code task. It fits
-X's rate, but it checks X's rounds by HCA, and there an HCA carries two decode ranks: the
-check would replay writes on a NIC the run does not price and report its error as the
-run's (README principle 6). Its setup once per NIC breaks prefill's bound under any file
-that states a setup. Simpler still, pair links kept, as the #1179 Ruling had them through
-v1: they price fan-in at a lone writer's rate, which #4302 prices for cell X (EX.7, PF2),
-and r8 reads them 12 to 17% short at p50.
+The shared NIC as d1fb5ce17 landed it, with `rdma_link.py nic` keyed by HCA and no code
+task. It fits X's rate, but it checks X's rounds by HCA, and there an HCA carries two
+decode ranks: the check would replay writes on a NIC the run does not price and report its
+error as the run's (README principle 6). Its setup once per NIC breaks prefill's bound
+under any file that states a setup. Simpler still, pair links kept, as the #1179 Ruling
+had them through v1: they price fan-in at a lone writer's rate, which #4302 prices for
+cell X (EX.7, PF2), and r8 reads them 14 to 20% short at p50.
 
 #### Low confidence
 
@@ -2988,28 +2997,29 @@ The mechanism landed as d1fb5ce17.
 The deliverable is fan-in priced on a decode rank's NIC for cell X, its rate fitted from
 X's calibration record and checked on each graded round. Non-goals: the prefill node's
 NIC, the send executor, a prefill GPU's cap, fabrics without matched rails, prefill PP,
-and #4323's post-write tail. Code tasks, filed under #4302 once this text lands:
+and #4323's post-write tail. Code tasks under #4302, both landed:
 
-1. **`rdma_link.py nic` by decode rank** (`scripts/compass/rdma_link.py`): `nic_writes`
-   joins each producer write to its consumer's write-done line on `write_nonce` and keys
-   it by that decode rank, refusing an unjoined write by name; `--check` replays at the
+1. **`rdma_link.py nic` by decode rank** (`scripts/compass/rdma_link.py`, #4449,
+   647be38f0): `nic_writes` joins each producer write to its consumer's write-done line on
+   `request_id` and `write_nonce` and keys it by that decode rank, refusing a write that
+   joins none, or lines of several decode ranks, by name; `--check` replays at the
    network file's stated rate, refusing one that states none; output overall and per
    decode rank. CPU tests in `tests/compass/test_rdma_link.py`: two decode ranks behind
    one HCA fitted apart; an unjoined write refused; `--check` on the stated rate. Named
    result: r8 replayed by decode rank at the c = 307 link and rate, beside pair links.
 2. **Setup per rank pair on a shared NIC** (`atom/compass/kv/transfer.py`,
-   `atom/compass/kv/connector.py`): `SharedNic.add` takes the write's rank pair and pays
-   `setup_s` on that pair's first write that moves bytes; decode's NIC passes the pair it
-   posts on. CPU tests in `tests/compass/test_kv_simulated_connector.py` and
-   `test_kv_remote_prefill.py`: two prefill ranks' first writes into one decode rank's NIC
-   each pay the setup; under a stated setup, no prefill write is done after decode's.
-   Named result: those tests, red at the base and green at the head.
+   `atom/compass/kv/connector.py`, #4447, 76880deb9): `SharedNic.add` takes the write's
+   rank pair and pays `setup_s` on that pair's first write that moves bytes; decode's NIC
+   passes the pair it posts on. CPU tests in
+   `tests/compass/test_kv_simulated_connector.py` and `test_kv_remote_prefill.py`: two
+   prefill ranks' first writes into one decode rank's NIC each pay the setup; under a
+   stated setup, no prefill write is done after decode's. Named result: those tests, red
+   at the base and green at the head.
 
-X's recalibration (#4311) fits the NIC rate with `nic --out` as it stands on its c = 307
-record, and its registration on #4309 names the network file. Once task 1 lands,
-`nic --check` reads X's graded rounds, whose records stay. Neither task holds cell X or
-#4309. Acceptance: design review, @jgong5 asked as #1179's ruler; both tasks filed under
-#4302 with full briefs once this text lands.
+X's recalibration (#4311) fits the NIC rate with `nic --out` on its c = 307 record, and
+its registration on #4309 names the network file. `nic --check` reads X's graded rounds,
+whose records stay, once #4311 records them (#4441). Neither task held cell X or #4309.
+Acceptance: design review, @jgong5 asked as #1179's ruler.
 
 ---
 
