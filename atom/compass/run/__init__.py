@@ -2736,6 +2736,18 @@ def _named(inner):
         del os.environ[NOW_ENV]
 
 
+def _mono_plan(run: dict, config, machine) -> dict | None:
+    """The DeepSeek-V4.1 mono plan summary a simulated runner routes its steps
+    by (`backends.mono.plan_of` on the machine's arch, `projection.batch_view`
+    stating each step's route); None where mono does not serve the deployment
+    or `backends.mono.ROUTE_ENV` is ``0``."""
+    from atom.compass.backends import mono
+
+    if os.environ.get(mono.ROUTE_ENV, "1") == "0":
+        return None
+    return mono.plan_of(config, machine.value("device.arch"))
+
+
 def runner(model_runner, tree) -> None:
     """Install the cost backend and the device readings from the run file.
 
@@ -2826,6 +2838,7 @@ def runner(model_runner, tree) -> None:
         )
     machine = _machine(run)
     platform = machine_platform(machine)
+    model_runner.compass_mono = _mono_plan(run, config, machine)
     bundle = None
     if STEP_GRID in run:
         from atom.compass.run.step_grid import load

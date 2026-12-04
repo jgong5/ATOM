@@ -32,11 +32,13 @@ the direction the type cannot refuse.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import numpy as np
 import torch
 
+from atom.compass.backends import mono
 from atom.compass.backends.shape import BatchView, RequestShape
 from atom.compass.runner import shm_collectives
 from atom.compass.runner.overrides import RunnerRefusal
@@ -221,7 +223,9 @@ def batch_view(
     A target that replays no graph pads to it too (`target_bs`): an eager
     decode every rank decodes in, its inputs; a sampling prefill, its LM head.
 
-    A model with KDA layers states its step's state work (`kda`, `kda_counts`).
+    A model with KDA layers states its step's state work (`kda`, `kda_counts`),
+    and a runner routing DeepSeek-V4.1's mono decode (`compass_mono`) its route
+    (`mono`, `backends.mono.route`).
     """
     draft_moe_rows = moe_tokens = dp_rank = draft_bs = target_bs = draft_rows = None
     group_max_tokens = None
@@ -273,7 +277,7 @@ def batch_view(
         # An empty dummy reports no token to the DP sync, where the fabricated
         # one counted its row: the group's peak holds that row, as it did.
         group_max_tokens = max(group_max_tokens, _dummy_row(batch, mode).query_tokens)
-    return BatchView(
+    view = BatchView(
         shapes or (_dummy_row(batch, mode),),
         capture_rung=_rung(mode),
         moe_rows=moe_rows,
@@ -298,6 +302,11 @@ def batch_view(
         ),
         kda=kda_counts(batch, runner),
     )
+    # A simulated runner's DeepSeek-V4.1 mono plan (`run._mono_plan`) routes it.
+    plan = getattr(runner, "__dict__", {}).get("compass_mono")
+    if plan is None:
+        return view
+    return dataclasses.replace(view, mono=mono.route(plan, view))
 
 
 def kda_counts(batch: Any, runner: Any) -> tuple[int, ...] | None:

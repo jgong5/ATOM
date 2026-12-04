@@ -232,8 +232,10 @@ class StepRecord:
         (query tokens, context tokens, decode), `rung`, the graph width the
         step replays or None, and `moe_rows`, the rows the DP group's MoE
         gather carries, absent at DP width 1, and `draft_moe_rows`, `draft_bs`, `draft_rows`, `target_bs`, `moe_tokens` and `tbo_tokens`, each where the
-        view has it, `group_needs_eager` where it is true, and `kda`, a KDA
-        model's state counts (`projection.kda_counts`). The view's mode is the one `forward` settled, stamped by
+        view has it, `group_needs_eager` where it is true, `kda`, a KDA
+        model's state counts (`projection.kda_counts`), and `mono`, the
+        DeepSeek-V4.1 mono route a simulated runner priced it by
+        (`backends.mono.route`). The view's mode is the one `forward` settled, stamped by
         `run_model` under `forward_mode`; without one it is `forward_mode`'s,
         which runs the DP collective itself. Each prefill window is added to its request's
         digest; the line holding a request's final chunk names it under
@@ -355,6 +357,8 @@ class StepRecord:
             line["group_needs_eager"] = True
         if view.kda is not None:
             line["kda"] = view.kda
+        if view.mono is not None:  # a simulated runner's DeepSeek-V4.1 mono route
+            line["mono"] = list(view.mono)
         self.pending.append((line, window))
         # A simulated step is priced, not timed, and nothing grades a
         # write-through record's time: their finished lines are written now.

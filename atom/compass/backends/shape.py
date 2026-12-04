@@ -305,7 +305,9 @@ class BatchView:
     no attention: a dummy prefill of ATOM's startup sweep for dynamic chunking,
     whose attention returns before it starts (a DP dummy keeps `dp_dummy`).
     A backend that reads it counts the attention features zero and notes the
-    price `NO_ATTENTION`; `_group_step_seconds` refuses any other.
+    price `NO_ATTENTION`; `_group_step_seconds` refuses any other. `mono` is
+    the step's DeepSeek-V4.1 mono decode route (`backends.mono.route`),
+    ``(target, draft)``, where its runner routes by one; None elsewhere.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -333,6 +335,7 @@ class BatchView:
     prefill_duty: float | None = None
     kda: tuple[int, int, int, int] | None = None
     skips_attention: bool = False
+    mono: tuple[str, str | None] | None = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
