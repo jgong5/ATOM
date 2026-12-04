@@ -73,7 +73,8 @@ share over a receive's wait is 0.54 / 0.38 / 0.26 / 0.21 / 0.13 with 1 / 2 /
 2.5 / 3.5 / 4+ tokenizer threads in their Python part, about ``1 / (1 + k)``,
 where the first-gap lock runs the loop at its whole rate in any gap. Its
 HTTP-side part is `HttpChannel`'s head lag; a params set with ``loop`` terms
-also charges prefill's loop for the JSON response it relays (`_stamping`). It needs ``COMPASS_TOKENIZER_GIL=1``
+also charges prefill's loop for the JSON response it relays (`_stamping`),
+once that response has left the transport (`_flush_writes`). It needs ``COMPASS_TOKENIZER_GIL=1``
 and ``COMPASS_HTTP_INTAKE_UVLOOP=1`` and refuses ``COMPASS_TOKENIZER_GIL_SPREAD``
 above 1; unset, empty or ``0``, nothing changes.
 
@@ -2522,9 +2523,10 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,), response_loop=None):
     prefill's API server builds that JSON, its ``prompt_token_ids`` list
     included (api_server.py ``response["prompt_token_ids"]``), on its loop. The
     response is stamped that much later (arriving that much after the channel's
-    lookahead) and the loop is charged that time once it is sent: advancing the
-    clock before the send would wait for a grant the router LP, running and
-    reading this response, never gives. #752 CAL real records (cal, hi,
+    lookahead) and the loop is charged that time once it is sent, and sent
+    whole (`_flush_writes`): advancing the clock before the router LP has it
+    would wait for a grant the router LP, running and reading this response,
+    never gives. #752 CAL real records (cal, hi,
     caladdps, addp): the loop thread's CPU past F10's intake price is
     0.56 ms a response + 66 ns a prompt token (tools fit_loop.py, 2 s windows)."""
     start, chunks = None, []
@@ -2579,6 +2581,56 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,), response_loop=None):
         await send({**start, "headers": headers})
         await send({"type": "http.response.body", "body": body})
         if built[0]:
-            charge(built[0])  # the loop's own time for that build, once it is sent
+            # The loop's own time for that build, once the response has left
+            # the transport's buffer (`_flush_writes`): the charge may wait
+            # for a grant the router LP gives only once it has this response.
+            _flush_writes(asyncio.get_running_loop())
+            charge(built[0])
 
     return stamping
+
+
+def _flush_writes(loop, diag_s: float = DIAG_S) -> None:
+    """Send what `loop`'s transports hold unsent, on this thread and in wall
+    time only, until none holds any: each socket a transport waits to write is
+    polled and, once writable, written by that transport's own writer
+    callback, as the loop's next poll phase would write it. No LP time passes
+    and no other callback runs, so the run's virtual time is the one it has
+    when a write goes out whole at once.
+
+    `_stamping` calls it before it charges the loop for a relayed response's
+    build (``COMPASS_HTTP_ADMIT``'s ``loop`` terms). A charge on the loop that
+    needs a grant blocks this thread, and the router LP gives that grant only
+    once it has read this response: a large one (its ``prompt_token_ids``)
+    that the socket did not take whole stays in the transport's buffer, which
+    only this thread's next poll phase would send. #752 IRS3 on loaded hosts:
+    "released frontend-P->router:relay seq N has not reached the router",
+    for good, at a seq that depended on the wall."""
+    sel = getattr(loop, "_selector", None)
+    if sel is None:
+        return
+    warn_at = time.monotonic() + diag_s
+    while True:
+        writers = {}
+        for key in list(sel.get_map().values()):
+            handle = key.data[1] if isinstance(key.data, tuple) and len(key.data) == 2 else None
+            if key.events & selectors.EVENT_WRITE and handle is not None and not handle.cancelled():
+                writers[key.fd] = handle
+        if not writers:
+            return
+        poll = select.poll()
+        for fd in writers:
+            poll.register(fd, select.POLLOUT)
+        for fd, _ in poll.poll(50):
+            if fd in writers:
+                writers[fd]._run()
+        if warn_at is not None and time.monotonic() > warn_at:
+            logger.warning(
+                "%d socket(s) still hold unsent response bytes after %s wall "
+                "seconds; still sending them before the loop's charge",
+                len(writers),
+                diag_s,
+            )
+            if (rt := clock.installed()) is not None:
+                rt.diagnostics += 1
+            warn_at = None

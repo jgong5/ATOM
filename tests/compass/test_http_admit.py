@@ -324,6 +324,87 @@ def test_without_loop_terms_a_relayed_response_charges_nothing(monkeypatch):
     assert _relayed.stamped == [None]  # stamped at the lookahead, as before
 
 
+def test_a_relayed_response_is_sent_whole_before_its_build_is_charged(monkeypatch):
+    # #752 IRS3 on loaded hosts: a response the socket did not take whole stays
+    # in the transport's buffer, and a charge that waits for a grant blocks the
+    # loop thread, whose next poll phase alone would send the rest; the router
+    # LP, which gives that grant only once it has the response, waits on it
+    # for good. Here the charge waits, in wall time, for the peer to hold the
+    # whole response, as the clock would wait for the router LP: it does, the
+    # response having left the transport before the charge.
+    import asyncio
+    import socket
+    import threading
+    from types import SimpleNamespace
+
+    from atom.utils.compass_loop import _stamping
+
+    a, b = socket.socketpair()
+    a.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    b.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    got, whole, expect, tr = bytearray(), threading.Event(), [None], [None]
+
+    def read():
+        b.settimeout(30)
+        try:
+            while expect[0] is None or len(got) < expect[0]:
+                chunk = b.recv(1 << 16)
+                if not chunk:
+                    break
+                got.extend(chunk)
+        except OSError:
+            return
+        whole.set()
+
+    threading.Thread(target=read, daemon=True).start()
+    held, charged = [], []
+
+    def charge(d, gil=False):
+        held.append(tr[0].get_write_buffer_size())
+        charged.append(whole.wait(20))
+
+    monkeypatch.setattr(compass_loop, "charge", charge)
+    rt = SimpleNamespace(in_run=True, stamp_send=lambda ch, at=None: (1.0, 7), now=2.0,
+                         table=SimpleNamespace(lookahead=lambda ch: 0.5))
+    written = [0]
+
+    async def send(message):
+        data = b"head" if message["type"] == "http.response.start" else message.get("body", b"")
+        if message["type"] == "http.response.body" and not message.get("more_body", False):
+            expect[0] = written[0] + len(data)  # the whole response, its stamp included
+        written[0] += len(data)
+        tr[0].write(data)
+
+    async def go():
+        tr[0], _ = await asyncio.get_running_loop().create_connection(asyncio.Protocol, sock=a)
+        out = _stamping(send, rt, "P->router:relay", None, [100], (5e-4, 6e-8))
+        body = json.dumps({"prompt_token_ids": list(range(400_000)), "kv_transfer_params": {}}).encode()
+        await out({"type": "http.response.start", "status": 200,
+                   "headers": [(b"content-type", b"application/json")]})
+        await out({"type": "http.response.body", "body": body, "more_body": False})
+
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(go())
+    finally:
+        if tr[0] is not None:
+            tr[0].abort()
+        loop.close()
+        b.close()
+    assert held == [0] and charged == [True] and len(got) == expect[0]
+
+
+def test_with_nothing_unsent_the_flush_returns_at_once():
+    import asyncio
+
+    loop = asyncio.new_event_loop()
+    try:
+        compass_loop._flush_writes(loop)
+        compass_loop._flush_writes(object())  # no selector: nothing to send
+    finally:
+        loop.close()
+
+
 def test_a_json_response_that_is_not_relayed_charges_nothing(monkeypatch):
     # Only a response it stamps (kv_transfer_params) is charged: an unstamped
     # answer served while the grant is out (worker registration, /v1/models)
