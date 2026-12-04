@@ -333,7 +333,10 @@ setsid nohup env STORE=$R/store GPU=$G AIPERF_PYTHON=$REAL_PY $T/scripts/compass
 
 `$R/calibration/status` holds each step's start, its end with its wall seconds, or its
 failure with its reason. Its end prints the tokens to take as `LAW` and `HOST`,
-each step's wall seconds and the node-hours. Run it again to resume one that
+each step's wall seconds and the node-hours, and exports `$R/calibration/bundle`, which
+carries the calibration to a CPU machine
+([USER_QUICKSTART.md](USER_QUICKSTART.md#carry-a-calibration-to-a-cpu-machine)), or
+prints the export command with what is left to name. Run it again to resume one that
 failed.
 
 **5. Simulated runs** (CPU, 2 to 4 min per concurrency).
