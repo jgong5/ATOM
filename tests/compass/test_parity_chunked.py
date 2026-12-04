@@ -99,6 +99,7 @@ def _slot_transfer(
     prefill_data,
     req_id,
     *,
+    kv_cache_ready_event=None,
     engine=None,
     blocks_only=False,
 ):

@@ -187,6 +187,8 @@ def _consumer(mc, requests):
         _pending_recv_nonce={r["request_id"]: r["write_nonce"] for r in requests},
         _pending_recv_stages={},
         _pending_recv_failed=set(),
+        # ATOM #3907: the failed receives whose producer said it started writing
+        _pending_recv_started_writes=set(),
         _pending_recv_acks={},
         _pending_recv_stall_watch={},
         _pending_recv={r["request_id"] for r in requests},

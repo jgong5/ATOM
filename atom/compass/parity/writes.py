@@ -305,12 +305,13 @@ class WriteRecord:
         own = ",".join(self.connector.ib_devices) or None
         return next((d for d, e in rails.items() if e is engine), own)
 
-    def notify_transfer_result(self, call, request_data, *, success):
+    def notify_transfer_result(self, call, request_data, *, success, **kwargs):
         line = getattr(self.serving, "line", None)
         if line is None:
             line = getattr(self.chunking, "line", None)
         enter = self.clock()
-        reply = call(request_data, success=success)
+        # `kwargs`: ATOM #3907's `started_writes`, passed on
+        reply = call(request_data, success=success, **kwargs)
         if line is not None and "t_notify_ns" not in line:
             line["t_notify_ns"] = [enter, self.clock()]
             line["success"] = success
@@ -401,7 +402,9 @@ class WriteRecord:
         self.taken.fence = ([enter, self.clock()], polls[0], polls[1])
         return done
 
-    def complete_recv(self, call, req_id, failed):
+    def complete_recv(self, call, req_id, failed, *args, **kwargs):
+        """`_complete_recv`'s stamps around ATOM's own call, which passes on
+        whatever else it takes (ATOM #3907's `started_writes`)."""
         line = {
             "request_id": req_id,
             "failed": bool(failed),
@@ -412,7 +415,7 @@ class WriteRecord:
         # Kept before the call: `get_finished` may hand it over before it returns.
         self.recvs[req_id] = line
         try:
-            return call(req_id, failed)
+            return call(req_id, failed, *args, **kwargs)
         finally:
             line["t_complete_ns"][1] = self.clock()
 
