@@ -73,18 +73,22 @@ BUILD_FAILURE = (
     "built.compile_kernels = compile_kernels\n"
 )
 KERNELS = (
-    "from atom.mono.runtime import widths\n"
-    "init = widths.WidthBuilds.__init__\n"
-    "def kernels(built):\n"
+    "from atom.mono.runtime import step_kernels\n"
+    "init = step_kernels.StepKernels.__init__\n"
+    "def kernels(step):\n"
     "    raise RuntimeError('an injected kernel-list failure')\n"
-    "def builds(s, b, _, g, w, **k):\n"
-    "    init(s, b, kernels, g, w, **k)\n"
-    "widths.WidthBuilds.__init__ = builds\n"
+    "def builds(s, _, g, w, c):\n"
+    "    init(s, kernels, g, w, c)\n"
+    "step_kernels.StepKernels.__init__ = builds\n"
 )
+#: Every code object addresses 64 B of scratch a lane, as the build gate
+#: (ATOM #4032's `build_gate.elf_refusal`) reads it.
 SCRATCH = (
     "from atom.mono.runtime import compile as built\n"
-    "built.scratch_bytes = lambda launcher: 64\n"
+    "built.scratch_bytes = lambda elf: 64\n"
 )
+#: The build gate's verdict on a step whose code objects each address 64 B.
+SCRATCH_WHY = r"\S+ needs 64 B of scratch a lane(; \S+ needs 64 B of scratch a lane)*"
 
 _CAPTURES: dict = {}
 _TRACED: dict = {}
@@ -280,7 +284,7 @@ def test_gfx950_s_mono_decode_binds_builds_its_width_and_meets_its_kernels(
 
     log = done.stdout + done.stderr
     # The width's kernels compiled for the declared arch, as the deployment's.
-    assert re.search(r"V4\.1 mono: \d+ width-16 kernels compiled at gfx950,", log), log
+    assert re.search(r"V4\.1 mono: \d+ step-16 kernels compiled at gfx950$", log, re.M), log
     # The step ran mono, not the original path: refused by name where it first
     # calls a launch of the mono step whose contract a graph cannot hold, its
     # peer embedding's (only the mono runner binds one) or a mono kernel's.
@@ -300,14 +304,14 @@ def test_gfx950_s_mono_decode_binds_builds_its_width_and_meets_its_kernels(
         (
             BUILD_FAILURE,
             (
-                "V4.1 mono declined its width-16 kernels: "
+                "V4.1 mono declined its step-16 kernels: "
                 "RuntimeError('an injected build failure')"
             ),
         ),
         (
             KERNELS,
             (
-                "V4.1 mono declined its width-16 kernels: "
+                "V4.1 mono declined its step-16 kernels: "
                 "RuntimeError('an injected kernel-list failure')"
             ),
         ),
@@ -342,7 +346,7 @@ def _said_last(stderr: str) -> str:
             BIND_REFUSAL,
             lambda w: ("V4.1 mono decode", None, "an injected bind refusal"),
         ),
-        (SCRATCH, lambda w: ("V4.1 mono", w, "a kernel needs 64 B of scratch a lane")),
+        (SCRATCH, lambda w: ("V4.1 mono", w, SCRATCH_WHY)),
     ],
     ids=["bind_check", "scratch"],
 )
@@ -358,5 +362,10 @@ def test_a_mono_refusal_the_deployment_makes_too_is_declared_by_the_graphs_it_tu
         assert not [op for op in ops if ".mono." in op["op"]]
         assert len([op for op in ops if op["op"] == V41_ATTENTION]) == LAYERS
         width = int(shape.split("B=")[1]) if shape.startswith("decode") else None
-        why = [dict(zip(("runner", "width", "why"), declined(width)))]
-        assert declared.get("mono") == (why if width else None), shape
+        if not width:
+            assert declared.get("mono") is None, shape
+            continue
+        runner, step, why = declined(width)
+        [said] = declared["mono"]
+        assert (said["runner"], said["width"]) == (runner, step), shape
+        assert re.fullmatch(why, said["why"]), (shape, said["why"])
