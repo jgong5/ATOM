@@ -121,7 +121,8 @@ def main(argv: list[str]) -> None:
             f.write(header)
         os.replace(part, os.path.join(args.dir, shard))
         written += len(header)
-    print(f"{len(shards)} shard headers, {written} bytes, written in {args.dir}")
+    headers = f"{len(shards)} shard header{'s' * (len(shards) != 1)}"
+    print(f"{headers}, {written} bytes, written in {args.dir}")
 
 
 def _header(shard: str, read) -> bytes:

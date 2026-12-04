@@ -77,7 +77,7 @@ $DATA/venv/bin/pip install --no-deps --no-build-isolation /tmp/ch_src
 - **The model** is its configuration, tokenizer, index and each shard's safetensors
   header, no tensor: a simulated engine builds the model on meta tensors, and ATOM's
   quantization config reads each header for the layers a shard stores unquantized.
-  `shard_headers` fetches each header by HTTP range requests, about 40 s for the 64,
+  `shard_headers` fetches each header by HTTP range requests, about 30 s for the 64,
   and a rerun resumes. The revision is the one whose `config.json` the laws and
   readings are keyed by.
 - **The traces** are cc-traces' agentic sessions, 569 MB.
