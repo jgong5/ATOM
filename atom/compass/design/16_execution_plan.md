@@ -363,7 +363,10 @@ M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D9
   `COMPASS_DP_DUMMY_NO_DRAFT=1` (P at c = 32: refused share 20.8% without it, 0.3% with
   it); a host refit with `COMPASS_FIT_DUMMY_LOOP=1` for `dummy.E` and `E_out`; real
   records that carry an earlier client run, the rail warmup, which grading takes once
-  #4306 lands and recording leaves with no request unnamed once #4325 does; and, for X,
+  #4306 lands, and steps of requests no export names, as the P-to-D smoke the recording
+  keeps, which grading passes when they end before the graded run's warmup once #4325
+  does, so a record whose rail warmup has no export, as r8's, grades the same steps as
+  with one; and, for X,
   #4258's router fix (#4261, `236c98168`), landed by #4301 as `250fdaa3e`. Pricing a KV
   write's fan-in on its decode rank's NIC (#4307) moves X's simulated write by about 9 ms
   at p50 and 24 ms at p90, under 1% of its TTFT p90, so X does not wait for that code.
