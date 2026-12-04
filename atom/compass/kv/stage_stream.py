@@ -531,6 +531,11 @@ class StreamCopies:
         # seconds as it starts, returns the get's seconds (`StoreShell._get_price`);
         # None: the step's own.
         self.get_price = None
+        # COMPASS_STORE_PUT_NIC=1: called with a save copy, a step index, the step's
+        # put start and its post (the put, plus the fixed term on the copy's last step)
+        # as the put starts, returns the post (`StoreShell._put_price`); None: the
+        # step's own.
+        self.put_price = None
         # COMPASS_STORE_SAVE_PRESENCE=1: called with a copy, a step index whose step
         # is None (an undecided save window) and the window's start, once `advance`
         # reaches that start; it replaces the step with the window's steps
@@ -610,6 +615,9 @@ class StreamCopies:
                     self.counts["hold_wait_s"] += ret - done
                 if copy.fence_rd and not ret > done:  # SAVE_PERKERNEL: an unheld fence's own cost
                     ret += copy.fence_rd
+                if self.put_price is not None and copy.kind == "save" and post > 0:  # PUT_NIC
+                    post = self.put_price(copy, i, ret, post)
+                    copy.steps[i] = copy.steps[i][:2] + (post,)
                 if self.on_window is not None and copy.kind == "save" and post > 0:
                     self.on_window(copy.rank, "put", ret, ret + post)
                 if i + 1 < len(copy.steps):
@@ -648,6 +656,9 @@ class StreamCopies:
                     continue
                 if copy.fence_rd:  # SAVE_PERKERNEL: the fence's own record + destroy
                     done += copy.fence_rd
+                if self.put_price is not None and copy.kind == "save" and post > 0:  # PUT_NIC
+                    post = self.put_price(copy, i, done, post)
+                    copy.steps[i] = copy.steps[i][:2] + (post,)
                 end = done + post
                 if self.on_window is not None and copy.kind == "save" and post > 0:
                     self.on_window(copy.rank, "put", done, end)

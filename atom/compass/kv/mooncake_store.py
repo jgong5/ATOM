@@ -224,6 +224,22 @@ def _gate_inputs(state, seq=None, seq_id=None) -> dict:
     }
 
 
+def put_nic_check(shell) -> bool:
+    """``COMPASS_STORE_PUT_NIC`` (`transfer.PUT_NIC`): on (True) only with `transfer.GET_NIC`'s view of the
+    stage NIC built on `shell` (its ``_get_nic``: `GET_NIC`, `CALL_NIC_PS` and ``COMPASS_KV_CALL_NIC_STORE=1``,
+    on the stage streams); refused without it. Unset: False, nothing read."""
+    from atom.compass.kv import transfer as kv_transfer
+
+    if not kv_transfer.put_nic_on():
+        return False
+    if getattr(shell, "_get_nic", None) is None or getattr(shell, "_stage", None) is None:
+        raise ValueError(
+            f"{kv_transfer.PUT_NIC}=1 prices the puts as {kv_transfer.GET_NIC}=1 prices the gets, on "
+            f"{kv_transfer.CALL_NIC_PS}'s fluid with COMPASS_KV_CALL_NIC_STORE's windows: set all three"
+        )
+    return True
+
+
 def save_presence_on() -> bool:
     """`SAVE_PRESENCE` set to 1; unset or 0 false; any other value refused."""
     value = os.environ.get(SAVE_PRESENCE, "0")
@@ -856,6 +872,9 @@ class StoreShell:
                 f"{kv_connector.CALL_NIC_STORE}=1 reads the Store's windows off its stage "
                 f"streams: set {stage_stream.ENV}=1"
             )
+        # COMPASS_STORE_PUT_NIC=1: each save step's put on the head's view of its stage NIC (`_put_price`).
+        if put_nic_check(self):
+            self._stage.put_price = self._put_price
         # COMPASS_STORE_PAST_LEASE_GET=1: a load past its lease asks the master.
         self._past_get = store.past_lease_get()
         if self._past_get and self._stage is not None:
@@ -889,6 +908,8 @@ class StoreShell:
         if self._shadow is not None:
             self.counts |= {"presence_windows": 0, "presence_found": 0, "presence_runs": 0,
                             "presence_mismatch_keys": 0, "presence_late_events": 0, "presence_refused": 0}
+        if getattr(self._stage, "put_price", None) is not None:  # COMPASS_STORE_PUT_NIC=1
+            self.counts |= {"put_nic_puts": 0, "put_nic_slowed": 0, "put_nic_extra_s": 0.0}
         self.offered_late_s = 0.0  # the latest offer's lateness, at most
         if self._offer is None:
             self._install_flush()
@@ -1434,6 +1455,46 @@ class StoreShell:
         w = n_pd + ps.call_ps_get_weight * (gets.count(t) + 1) + ps.call_ps_put_weight * puts.count(t)
         rate = min(rg, ps.call_ps_get_weight * (ps.call_ps_nic_bytes_per_s / f) / w)
         return nbytes / rate if nbytes else pre
+
+    def _put_price(self, copy, i: int, t: float, post: float) -> float:
+        """``COMPASS_STORE_PUT_NIC=1``: the post of save step `i` of `copy` (its put, plus the entry's fixed
+        term on the copy's last step), the put starting at `t`: its chunks (the put over the rank's per-chunk
+        put -- `SAVE_PERKERNEL`'s ``put_chunk``, else the entry's) times the stage's chunk bytes, at ``min(Rf,
+        pp C / (n_pd + pg n_get + pp (n_put + 1)))`` (`transfer.PUT_NIC`), Rf a chunk's bytes over that
+        per-chunk put, the counts averaged over the put's lone duration before `t`: the stage's calls as
+        `_get_price` reads them, the rank's other get / put windows. Where the fluid leaves the put its
+        floor's rate, the post comes back as it was."""
+        from atom.compass.kv import connector
+        from atom.compass.kv.transfer import spans_average_local
+
+        law, ps = self._get_nic
+        k = copy.rank
+        stage = k // self._per_stage
+        fixed, _, _, per_chunk = self._stage_terms["save"][k]
+        floor = self._pk["put_chunk"][k] if self._pk is not None else per_chunk
+        tail = fixed if i == len(copy.steps) - 1 else 0.0  # the fixed term ends the save's last step
+        put = post - tail
+        chunks = round(put / floor) if floor > 0 else 0
+        if chunks <= 0:
+            return post
+        cb = law.store_get_chunk_bytes[stage]
+        a = t - chunks * floor  # the put alone, at its floor
+        if stage == 0:
+            own = connector.pd_state()
+            done, live = own if own is not None else (self._pd_done[0], ())
+        else:
+            done, live = self._pd_done[stage], self._pd_live[stage]
+        gets, puts = self._win[k]
+        w = (spans_average_local(done, live, a, t) + ps.call_ps_get_weight * spans_average_local(gets, (), a, t)
+             + ps.call_ps_put_weight * (spans_average_local(puts, (), a, t) + 1.0))
+        cap = ps.call_ps_put_weight * ps.call_ps_nic_bytes_per_s / w
+        self.counts["put_nic_puts"] += 1
+        if cap * floor >= cb:  # the floor's rate or more: the put as it was
+            return post
+        extra = chunks * cb / cap - put
+        self.counts["put_nic_slowed"] += 1
+        self.counts["put_nic_extra_s"] += extra
+        return post + extra
 
     def _take_pd(self, note) -> None:
         """``COMPASS_STORE_GET_NIC=1``: a later stage's P->D calls off its note."""

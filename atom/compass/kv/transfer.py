@@ -977,6 +977,24 @@ def spans_average(done: Wire, live, a: float, b: float) -> float:
     return area / (b - a)
 
 
+def spans_average_local(done: Wire, live, a: float, b: float) -> float:
+    """`spans_average`'s sum read from the spans of `done` that start or end inside ``[a, b)`` (`PUT_NIC`, a
+    put a save step): those open at `a` cover all of it, each starting inside covers ``b - start``, each
+    ending inside gives back ``b - end``; no pass over the spans before `a`."""
+    if b <= a:
+        return 0.0
+    s0, s1 = bisect.bisect_left(done._s, a), bisect.bisect_left(done._s, b)
+    e0, e1 = bisect.bisect_left(done._e, a), bisect.bisect_left(done._e, b)
+    area = (s0 - e0) * (b - a)
+    for s in done._s[s0:s1]:
+        area += b - s
+    for e in done._e[e0:e1]:
+        area -= b - e
+    for s, e in live:
+        area += max(0.0, min(e, b) - max(s, a))
+    return area / (b - a)
+
+
 #: ``COMPASS_STORE_GET_NIC=1`` (opt-in, under `CALL_NIC_PS`, ``COMPASS_KV_CALL_NIC_STORE=1``
 #: and ``COMPASS_STORE_STAGE_STREAM=1``; unset or 0, nothing changes; #3720 L6): the
 #: Store's head prices each load window's get on the stage NIC it shares with the
@@ -1002,6 +1020,23 @@ GET_NIC = "COMPASS_STORE_GET_NIC"
 def get_nic_on() -> bool:
     """`GET_NIC` set to anything but 0."""
     return os.environ.get(GET_NIC, "0") not in ("", "0")
+
+
+#: ``COMPASS_STORE_PUT_NIC=1`` (opt-in, refused without `GET_NIC` -- and so `CALL_NIC_PS` and
+#: ``COMPASS_KV_CALL_NIC_STORE=1``; unset or 0, nothing changes; #3720 L6, PUTNIC_SEL_RULE.2 arm B): the
+#: Store's head prices each save step's put on the fluid of the stage NIC as `GET_NIC` prices a get: its
+#: bytes, the put's chunks times the stage's chunk bytes, move at ``min(Rf, pp C / (n_pd + pg n_get + pp
+#: (n_put + 1)))``, Rf the run's own per-chunk put over a chunk's bytes (a put alone is priced as before,
+#: exactly), ``n_pd`` the stage's calls on the wire (as `GET_NIC` reads them) and ``n_get`` / ``n_put`` the
+#: rank's other get / put windows, each averaged over the put's lone duration before its start. On
+#: MiniMax-M3.1's CAL records a lone put moved at the floor and 2.5-9x slower with GETs and P->D calls on its
+#: NIC (item 80); the flat per-chunk put could not follow it (the c160 save backlog fell short of real).
+PUT_NIC = "COMPASS_STORE_PUT_NIC"
+
+
+def put_nic_on() -> bool:
+    """`PUT_NIC` set to anything but 0."""
+    return os.environ.get(PUT_NIC, "0") not in ("", "0")
 
 
 @dataclass(frozen=True)
