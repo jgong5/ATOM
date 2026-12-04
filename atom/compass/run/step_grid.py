@@ -93,6 +93,8 @@ from atom.compass.artifacts import (
     Topology,
     machine_platform,
 )
+from atom.compass.backends.mono import KEY as MONO
+from atom.compass.backends.mono import keyed_entry as mono_entry
 from atom.compass.backends.step_grid import StepGrid, StepGridBackend
 from atom.compass.backends.step_grid_fit import VALUE
 from atom.compass.backends.step_grid_plan import (  # noqa: F401
@@ -253,7 +255,9 @@ def keyed(config, ladder: bool = True) -> dict:
     its method and draft width, and `DRAFT` (`_draft`); the ladder only with
     `ladder`. Above one pipeline stage it states the stages and `PP_LAYERS`,
     each stage's layer span as ATOM's `get_pp_indices` gives it; at one stage,
-    neither."""
+    neither. Where DeepSeek-V4.1's mono decode serves the deployment, `MONO`
+    states its widths and poll spacing (`backends.mono.keyed_entry`); else
+    nothing."""
     from atom.config import Config, DCPConfig
     from atom.model_engine.arg_utils import EngineArgs
 
@@ -288,6 +292,9 @@ def keyed(config, ladder: bool = True) -> dict:
     # ATOM applies them to the model config after it reads config.json.
     if overrides := getattr(config, "hf_overrides", None):
         drafts["hf_overrides"] = overrides
+    # DeepSeek-V4.1's mono decode where it serves: its widths and poll spacing.
+    if (mono := mono_entry(config)) is not None:
+        drafts[MONO] = mono
     return drafts | {
         "kv_cache_block_size": config.kv_cache_block_size,
         "kv_cache_dtype": config.kv_cache_dtype,
