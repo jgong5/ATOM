@@ -271,7 +271,7 @@ def test_the_surface_is_every_dispatched_name_a_model_runner_answers():
     `ModelRunner` are exactly this intersection -- no list, no judgement.
     """
     assert set(RPC_SURFACE) == set(SITES) & BASE
-    assert len(RPC_SURFACE) == 18
+    assert len(RPC_SURFACE) == 20
 
 
 def test_both_filters_in_the_derivation_drop_nothing():
@@ -1117,6 +1117,18 @@ def test_what_a_hole_at_exit_loses_is_what_exit_does():
         for n in ast.walk(body)
         if isinstance(n, ast.For) and isinstance(n.iter, (ast.Tuple, ast.List))
     ]
+    # Besides the KV deletions, the PP IPC boundary's two ends close (ATOM
+    # #4127), each read by `getattr` with a default: this runner opens none.
+    ends = [
+        n
+        for n in literal_loops
+        if all(isinstance(e, ast.Call) for e in n.iter.elts)
+    ]
+    assert [ast.unparse(e) for n in ends for e in n.iter.elts] == [
+        "getattr(self, '_pp_ipc_rx', None)",
+        "getattr(self, '_pp_ipc_tx', None)",
+    ]
+    literal_loops = [n for n in literal_loops if n not in ends]
     assert len(literal_loops) == 1
     kv = literal_loops[0]
     unread = [ast.unparse(e) for e in kv.iter.elts if not isinstance(e, ast.Constant)]

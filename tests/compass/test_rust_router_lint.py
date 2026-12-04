@@ -15,8 +15,8 @@ MESH_SRC = os.path.join(os.path.dirname(atom.__file__), "mesh", "src")
 #: The reads the determinism module replaced, put back as the host reads
 #: they were: (file, routed text, host text).
 REVERTS = {
-    "dp_sticky clock": (
-        "policies/dp_sticky.rs",
+    "session table clock": (
+        "policies/session_affinity.rs",
         "crate::determinism::now()",
         "Instant::now()",
     ),

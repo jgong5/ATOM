@@ -57,12 +57,14 @@ token-graph buckets cannot be worked out, so no law is held to them. No
 """
 
 import functools
+import inspect
 import json
 import multiprocessing
 import os
 import re
 import shlex
 import tempfile
+import types
 from pathlib import Path
 
 from atom.compass import run as compass_run
@@ -378,15 +380,51 @@ def recorded_buckets(config, arch: str) -> tuple[int, ...]:
     limit = config.max_num_batched_tokens // dp // config.prefill_context_parallel_size
     sizes = sorted({n for n in envs.ATOM_TOKEN_GRAPH_SIZES if 0 < n <= limit})
     family = attn_family(get_hf_text_config(config.hf_config))
-    records = bool(sizes) and _token_graphs(family, arch)
+    records = bool(sizes) and _token_graphs(family, arch, _deployment(config))
     if isinstance(records, str):
         raise ValueError(records)  # noqa: TRY004 - why, not a wrong type
     return tuple(sizes) if records else ()
 
 
+def _deployment(config) -> tuple:
+    """What a builder whose `supports_token_graph` is a property (`_Builder`)
+    reads of the deployment `config`: whether the model has MiniMax-M3's
+    sparse attention, as `AiterAttentionMetadataBuilder.__init__` sets
+    `_has_sparse_attention`, and its DP, Ulysses SP and PCP widths."""
+    from atom.config import _is_minimax_m3_config
+
+    hf = config.hf_config
+    text = getattr(hf, "text_config", hf)
+    sparse = bool(getattr(text, "sparse_attention_config", None))
+    return (
+        sparse and _is_minimax_m3_config(hf),
+        config.parallel_config.data_parallel_size,
+        getattr(config, "sequence_parallel_size", 1),
+        getattr(config, "prefill_context_parallel_size", 1),
+    )
+
+
+class _Builder:
+    """A builder as a `supports_token_graph` property reads it, on the
+    deployment `_deployment` states: ATOM's own getter runs on it (ROCm/ATOM
+    #2904 made aiter's builder's one, which the MHA, GDN and QSA builders
+    inherit). A getter that reads anything else raises, naming it, so the
+    buckets cannot be worked out rather than guessed."""
+
+    def __init__(self, sparse: bool, dp: int, sp: int, pcp: int) -> None:
+        self._has_sparse_attention = sparse
+        config = types.SimpleNamespace(
+            parallel_config=types.SimpleNamespace(data_parallel_size=dp),
+            sequence_parallel_size=sp,
+            prefill_context_parallel_size=pcp,
+        )
+        self.model_runner = types.SimpleNamespace(config=config)
+
+
 @functools.cache
-def _token_graphs(family, arch: str) -> bool | str:
-    """Whether ATOM's attention builder for `family` records token graphs, in a
+def _token_graphs(family, arch: str, deployment: tuple) -> bool | str:
+    """Whether ATOM's attention builder for `family` records token graphs on
+    `deployment` (`_deployment`'s), in a
     process declaring a device of `arch`: its module imports aiter, which needs one.
     Compass's own defect there raises as a runtime error (`check._resolving`).
     Anything else it raises, the child dying, or the child outliving
@@ -399,7 +437,9 @@ def _token_graphs(family, arch: str) -> bool | str:
     of, spawn = "attention builder", multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(1, mp_context=spawn) as child:
         try:
-            read = child.submit(_resolving, _builder_records, family, arch, of)
+            read = child.submit(
+                _resolving, _builder_records, (family, deployment), arch, of
+            )
             records, raised, said = read.result(PROBE_SECONDS)
         except BrokenProcessPool as died:
             raised, said = "refused", f"the child reading ATOM's {of} died: {died}"
@@ -416,13 +456,20 @@ def _token_graphs(family, arch: str) -> bool | str:
     return records
 
 
-def _builder_records(family, arch: str) -> bool:
+def _builder_records(of: tuple, arch: str) -> bool:
+    """`of`'s family's builder's `supports_token_graph`: its class's value, or,
+    where it is a property, its getter's on `of`'s deployment (`_Builder`)."""
     from atom.compass.capture import driverless
     from atom.utils.selector import get_attn_backend
 
+    family, deployment = of
     with tempfile.TemporaryDirectory(prefix="compass-check-") as tmpdir:
         driverless.install(tmpdir, arch)
-        return get_attn_backend(family).get_builder_cls().supports_token_graph
+        builder = get_attn_backend(family).get_builder_cls()
+        held = inspect.getattr_static(builder, "supports_token_graph")
+        if isinstance(held, property):
+            return bool(held.fget(_Builder(*deployment)))
+        return bool(builder.supports_token_graph)
 
 
 def _state(refused) -> str:

@@ -4,7 +4,10 @@
 `atom/mesh/build.rs` embeds the git commit and status in the binary, and
 `atom/compass/run` refuses a router whose stamp is not clean or not the tree's.
 The test builds a small crate with that build script, in a subdirectory of a
-git repository of its own, and reads the stamp back after each change. Skips
+git repository of its own, and reads the stamp back after each change. Since
+ATOM #3675 the script also compiles ATOM's two protos, by their repository
+paths, in every build: the crate sits at `atom/mesh` of that repository, the
+protos at theirs, and it takes the script's proto build dependencies. Skips
 where cargo cannot resolve the script's build dependencies offline.
 """
 
@@ -15,7 +18,13 @@ import subprocess
 
 import pytest
 
-MESH = pathlib.Path(__file__).resolve().parents[2] / "atom" / "mesh"
+REPO = pathlib.Path(__file__).resolve().parents[2]
+MESH = REPO / "atom" / "mesh"
+#: The protos build.rs compiles, by their repository paths.
+PROTOS = (
+    "atom/model_engine/zmq_protocol/engine_v1.proto",
+    "atom/entrypoints/grpc/atom_grpc.proto",
+)
 
 CARGO_TOML = """\
 [package]
@@ -27,6 +36,8 @@ edition = "2021"
 ext-proc = []
 
 [build-dependencies]
+tonic-prost-build = "0.14"
+protox = "0.9"
 chrono = { version = "0.4", features = ["clock"] }
 toml = "0.9"
 """
@@ -51,8 +62,11 @@ def _git(repo, *args):
 def test_an_incremental_build_restamps_after_an_edit_and_after_a_commit(tmp_path):
     if not (shutil.which("cargo") and shutil.which("git")):
         pytest.skip("no cargo or git here")
-    repo, crate = tmp_path, tmp_path / "mesh"
+    repo, crate = tmp_path, tmp_path / "atom" / "mesh"
     (crate / "src").mkdir(parents=True)
+    for proto in PROTOS:
+        (repo / proto).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / proto, repo / proto)
     (crate / "Cargo.toml").write_text(CARGO_TOML)
     (crate / "src" / "main.rs").write_text(MAIN_RS)
     shutil.copy(MESH / "build.rs", crate / "build.rs")
@@ -92,7 +106,7 @@ def test_an_incremental_build_restamps_after_an_edit_and_after_a_commit(tmp_path
     assert stamp() == ((first, "dirty"), True)
 
     (repo / "elsewhere.txt").write_text("outside the crate\n")
-    _git(repo, "add", "mesh")
+    _git(repo, "add", "atom/mesh")
     _git(repo, "commit", "-q", "-m", "second")
     second = _git(repo, "rev-parse", "--short", "HEAD")
     assert second != first

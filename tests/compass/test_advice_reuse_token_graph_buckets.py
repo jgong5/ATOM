@@ -108,7 +108,9 @@ def judged(found: list[dict]) -> list[tuple]:
 @pytest.fixture(autouse=True)
 def builders(monkeypatch):
     """V4.1's attention builder records token graphs, and no other does."""
-    monkeypatch.setattr(lacking, "_token_graphs", lambda f, arch: f is Family.CSA2)
+    monkeypatch.setattr(
+        lacking, "_token_graphs", lambda f, arch, deployment: f is Family.CSA2
+    )
 
 
 @pytest.fixture

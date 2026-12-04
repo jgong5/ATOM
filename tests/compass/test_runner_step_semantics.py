@@ -493,8 +493,8 @@ def _reply_attribute_reads():
     """Every attribute ATOM reads off a forward reply, from ATOM's own source.
 
     A read is `fwd_out.x` or `fwd_output.x`. The reply may also be handed on
-    whole -- passed positionally to one of `HANDED_TO`, returned, or tested
-    against `None` either way. A `getattr(fwd_output, "x", default)` reads `x`.
+    whole -- passed positionally to one of `HANDED_TO`, returned, queued on
+    `unreported`, tested against `None` either way, or tested for a `str`. A `getattr(fwd_output, "x", default)` reads `x`.
     Any other use of it, a `getattr` of a computed name, an alias, a hand-off to
     any other function or method, is refused by file and line: it
     could read an attribute this set would never contain.
@@ -511,9 +511,23 @@ def _reply_attribute_reads():
             ):
                 continue
             up = parent[node]
+            # Over the PP IPC boundary (ATOM #4127) the last stage queues
+            # `(batch, fwd_out)` on `unreported`, which `_report_last_stage`
+            # unpacks under the same name, and tests whether the reply is the
+            # deferred marker (a `str`): neither reads an attribute.
+            queued = (
+                isinstance(up, ast.Tuple)
+                and ast.unparse(parent[up]) == f"unreported.append({ast.unparse(up)})"
+            )
             handed_on = (
                 isinstance(up, ast.Return)
-                or ast.unparse(up) in (f"{node.id} is None", f"{node.id} is not None")
+                or queued
+                or ast.unparse(up)
+                in (
+                    f"{node.id} is None",
+                    f"{node.id} is not None",
+                    f"isinstance({node.id}, str)",
+                )
                 or (
                     getattr(up, "func", None) is not None
                     and getattr(up.func, "attr", None) in HANDED_TO

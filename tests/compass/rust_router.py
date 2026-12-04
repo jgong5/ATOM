@@ -110,6 +110,9 @@ _KEPT = (
     ("core/job_queue.rs", "RandomState", LATENCY, _LOOKUP, 2),
     ("core/job_queue.rs", "SystemTime::now", LATENCY, "expires old job statuses", 1),
     ("core/job_queue.rs", "tokio::time", LATENCY, "expires old job statuses", 1),
+    ("core/placement/backend/atom.rs", "RandomState", LATENCY, (
+        "a warn-once set of prefills whose DP size leaves a decode rank unmapped "
+        "(ATOM #3675's shared P/D rank mapping)"), 1),
     ("core/placement/backend/sglang.rs", "rand::", LATENCY, _ID, 1),
     ("core/retry.rs", "rand::", LATENCY, "backoff jitter; pd_sim.sh passes --disable-retries", 2),
     ("core/retry.rs", "tokio::time", LATENCY, "backoff wait; pd_sim.sh passes --disable-retries", 1),
@@ -147,8 +150,9 @@ _KEPT = (
      "imports the traits the routed draws call", 2),
     ("policies/cache_aware.rs", "RandomState", LATENCY,
      "a warn-once set, and a grouping by model where each model builds its own tree", 2),
-    ("policies/dp_sticky.rs", "RandomState", LATENCY,
-     "assignments read by key, and per-worker session counts", 2),
+    ("policies/session_affinity.rs", "RandomState", LATENCY, (
+        "dp_sticky's session table (ATOM #3579): assignments read by key, and "
+        "per-worker session counts"), 2),
     ("policies/power_of_two.rs", "rand::", LATENCY, "imports the trait the routed draws call", 1),
     ("policies/power_of_two.rs", "RandomState", LATENCY, _LOOKUP, 1),
     ("policies/random.rs", "rand::", LATENCY, "imports the trait the routed draw calls", 1),
@@ -174,8 +178,7 @@ _KEPT = (
     ("routers/http_pd_router.rs", "Instant::now", LATENCY, _TIMING, 1),
     ("routers/http_pd_router.rs", "RandomState", LATENCY, (
         "startup bootstrap tables (the prefills offering early handoff and the "
-        "decodes' chunked receive among them), and a warn-once set of prefills; "
-        + _LOOKUP), 9),
+        "decodes' chunked receive among them); " + _LOOKUP), 8),
     ("routers/http_pd_router.rs", "unbiased select!", OFF_LP, (
         "races P's answer against D's once both workers are chosen: in the "
         "concurrent dispatch (--atom-pd-concurrent), which pd_sim.sh does not pass, "
@@ -188,10 +191,12 @@ _KEPT = (
     ("routers/openai/responses/conversions.rs", "RandomState", LATENCY,
      "a Responses request's template kwargs, one entry", 1),
     ("routers/prepare/chat_template.rs", "RandomState", LATENCY, _LOOKUP, 1),
+    ("routers/prepare/mod.rs", "Instant::now", LATENCY, (
+        "a request's start, which its render reads to time it (ATOM #3675); "
+        + _TIMING), 2),
     ("routers/prepare/mod.rs", "SystemTime::now", LATENCY, _STAMP, 2),
-    ("routers/render/chat_streaming.rs", "Instant::now", LATENCY, _TIMING, 2),
-    ("routers/render/generate_aggregator.rs", "Instant::now", LATENCY, _TIMING, 1),
-    ("routers/render/generate_streaming.rs", "Instant::now", LATENCY, _TIMING, 2),
+    ("routers/render/chat_streaming.rs", "Instant::now", LATENCY, _TIMING, 1),
+    ("routers/render/generate_streaming.rs", "Instant::now", LATENCY, _TIMING, 1),
     ("routers/router_manager.rs", "RandomState", LATENCY, _LOOKUP, 1),
     ("tool_parser/parsers/common.rs", "RandomState", LATENCY, _PARSER, 1),
     ("tool_parser/parsers/minimax.rs", "RandomState", LATENCY, _PARSER, 2),

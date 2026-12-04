@@ -163,6 +163,12 @@ RPC_SURFACE: dict[str, bool] = {
     # PPEngineCoreProc waits; ATOM's own answers at once, as a simulated runner
     # holds no real send and the stage loop has already waited for its own.
     "flush_pp_send": True,
+    # The last stage's over the PP stage boundary over HIP IPC (ATOM #4127), which
+    # PPEngineCoreProc waits for; ATOM's own. A simulated stage never sends them:
+    # `pp_ipc_enabled` holds only for a MiniMax-M3 P/D producer at PP4 on a gfx950
+    # host, read from the host's GPU, and the simulated forward defers no output.
+    "set_pp_async_out": True,
+    "pp_collect_output": True,
     "poll_forward_metrics": False,  # EngineUtilityHandler does not wait
     # EngineCore.__init__ hands the reply to its Scheduler; ATOM's own reads the
     # prefill token graphs recorded, which this runner states without recording

@@ -148,6 +148,8 @@ def _config(tp=1, eager=False, dp=1, dp_attention=False, ep=False, pp=1):
     return SimpleNamespace(
         tp_world_size=tp,
         tensor_parallel_size=tp,
+        pcp_group_size=1,
+        tp_rank_start=0,
         prefill_context_parallel_size=1,
         parallel_config=SimpleNamespace(
             data_parallel_size=dp,
@@ -155,6 +157,9 @@ def _config(tp=1, eager=False, dp=1, dp_attention=False, ep=False, pp=1):
             data_parallel_rank_local=0,
             data_parallel_master_ip="127.0.0.1",
             data_parallel_base_port=0,
+            # A worker's NUMA bind reads its GPU index off these since ATOM
+            # #4032, outside the bind's own failure handling.
+            pipeline_parallel_rank=0,
         ),
         enable_dp_attention=dp_attention,
         enable_expert_parallel=ep,
