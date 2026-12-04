@@ -618,6 +618,9 @@ class StepRecording:
         self._launch = for_runner(self)
         if self._launch.features:
             self._launch.install(self)
+        from atom.compass.parity import mono
+
+        mono.install(self)
         self._stamps: dict = {}
         self._last_exit = None
         processor = getattr(self, "tokenID_processor", None)
@@ -687,6 +690,15 @@ class StepRecording:
         if self._recording:
             record_kv(self, meta)
         return super().process_kvconnector_output(meta)
+
+    def capture_cudagraph(self):
+        """ATOM's capture, then, under `backends.mono.PREBUILD_ENV`, every
+        mono width built (`parity.mono.prebuild`)."""
+        reply = super().capture_cudagraph()
+        from atom.compass.parity import mono
+
+        mono.prebuild(self)
+        return reply
 
     def allocate_kv_cache(self, num_kvcache_blocks):
         reply = super().allocate_kv_cache(num_kvcache_blocks)

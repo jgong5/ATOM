@@ -138,9 +138,16 @@ def main(argv: list[str]) -> None:
             trace=args.trace,
         )
     run_json = Path(args.out) / serve.RUN_JSON
-    builds = aiter_jit.builds_since(ready.stat().st_mtime_ns) if ready.exists() else {}
+    steps = Path(args.out) / serve.STEPS
+    builds = (
+        aiter_jit.builds_since(ready.stat().st_mtime_ns, steps)
+        if ready.exists()
+        else {}
+    )
     if builds:  # the clocks that place its compiles among its steps
         builds[CLOCK] = json.loads(ready.read_text())[CLOCK]
+    if (prebuilt := aiter_jit.mono_prebuild(steps)) is not None:
+        builds[aiter_jit.PREBUILT] = prebuilt
     run = {**json.loads(run_json.read_text()), "env": env, **builds}
     if changes:
         run[PTL_CHANGES] = changes

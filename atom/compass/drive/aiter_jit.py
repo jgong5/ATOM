@@ -27,6 +27,9 @@ and Triton's and Inductor's, in their cache directories; each named by its
 file, FlyDSL's by its directory. ATOM's compile cache, ``~/.cache/atom``, is
 left out: each start derives a directory of its own there, points Triton and
 Inductor into it, and the stop removes it, so every process pays its compiles.
+So does each DeepSeek-V4.1 mono step build a recording runner timed beside its
+record (`mono_compiles`), cache hit or not, and run.json states each DP rank's
+mono prebuild (`mono_prebuild`, ``mono_prebuild``).
 
     python -m atom.compass.drive.aiter_jit RUN_JSON WALL_NS MONOTONIC_NS
 
@@ -54,6 +57,9 @@ from atom.compass.backends.step_labels import (  # noqa: F401
     refusal,
 )
 from atom.compass.run import _write_whole
+
+#: run.json's entry stating each DP rank's mono prebuild (`mono_prebuild`).
+PREBUILT = "mono_prebuild"
 
 
 def _roots() -> dict[Path, str]:
@@ -111,11 +117,14 @@ NAMES = {
 }
 
 
-def builds_since(since_ns: int) -> dict:
+def builds_since(since_ns: int, steps: Path | None = None) -> dict:
     """run.json's entries for each aiter JIT module or compiled kernel with a
     file written at or after `since_ns`, wall clock nanoseconds: its name in
     `BUILDS`, and in `COMPILES` each compile, one per artifact (`NAMES`), with
-    its first and last such file's mtime; {} when none was."""
+    its first and last such file's mtime; {} when none was. With `steps`, a
+    record's directory, each DeepSeek-V4.1 mono build its runners timed there
+    from `since_ns` on too (`mono_compiles`): a build that hit FlyDSL's disk
+    cache writes no file, and still traces every kernel while the ranks wait."""
     spans = {}
     for root, compiler in _roots().items():
         for top, _, files in os.walk(root):
@@ -127,21 +136,71 @@ def builds_since(since_ns: int) -> dict:
                         key = (compiler, named[0], str(Path(root, *named[1])))
                         first, last = spans.get(key, (ns, ns))
                         spans[key] = (min(first, ns), max(last, ns))
-    if not spans:
+    mono = mono_compiles(steps, since_ns) if steps is not None else []
+    if not spans and not mono:
         return {}
     compiles = [
         {"compiler": c, "name": n, "artifact": a, "first_ns": f, "last_ns": t}
         for (c, n, a), (f, t) in sorted(spans.items(), key=lambda kv: kv[1])
     ]
-    return {BUILDS: sorted({n for _, n, _ in spans}), COMPILES: compiles}
+    compiles = sorted(compiles + mono, key=lambda c: (c["first_ns"], c["last_ns"]))
+    names = {n for _, n, _ in spans} | {c["name"] for c in mono}
+    return {BUILDS: sorted(names), COMPILES: compiles}
+
+
+#: The compiler a DeepSeek-V4.1 mono build is named by (`mono_compiles`).
+MONO = "mono"
+
+
+def mono_compiles(steps: Path, since_ns: int) -> list[dict]:
+    """`COMPILES` entries for each mono step build a recording runner timed in
+    the record directory `steps` (`parity.mono.BUILDS`, any DP rank's) that
+    began at or after `since_ns`: compiler `MONO`, its runner and rows as its
+    name, its DP rank's file and step as its artifact."""
+    from atom.compass.parity.mono import BUILDS as MONO_BUILDS
+
+    out = []
+    for path in sorted(Path(steps).rglob(MONO_BUILDS.format("*"))):
+        for line in path.read_text().splitlines():
+            if not line.strip():
+                continue
+            b = json.loads(line)
+            if b["first_ns"] < since_ns:
+                continue
+            name = f"mono {b['runner']} step {b['step']}"
+            out.append(
+                {
+                    "compiler": MONO,
+                    "name": name,
+                    "artifact": f"{path}:{b['runner']}:{b['step']}",
+                    "first_ns": b["first_ns"],
+                    "last_ns": b["last_ns"],
+                }
+            )
+    return out
+
+
+def mono_prebuild(steps: Path) -> dict | None:
+    """Each DP rank's mono prebuild (`parity.mono.prebuild`) a record directory
+    `steps` holds, by its file's DP rank, ``dp<k>``; None where none ran."""
+    from atom.compass.parity.mono import PREBUILD
+
+    held = {}
+    for path in sorted(Path(steps).rglob(PREBUILD.format("*"))):
+        held[path.name.split(".")[1]] = json.loads(path.read_text())
+    return held or None
 
 
 def main(argv=None) -> None:
     run_json, *clock = sys.argv[1:] if argv is None else argv
     wall, monotonic = map(int, clock)
-    builds = builds_since(wall)
+    steps = Path(run_json).parent / "steps"
+    steps = steps if steps.is_dir() else None
+    builds = builds_since(wall, steps)
     if builds:  # the clocks that place its compiles among its steps
         builds[CLOCK] = [wall, monotonic]
+    if steps is not None and (prebuilt := mono_prebuild(steps)) is not None:
+        builds[PREBUILT] = prebuilt
     run = json.loads(Path(run_json).read_text()) | builds
     _write_whole(Path(run_json), json.dumps(run))
 
