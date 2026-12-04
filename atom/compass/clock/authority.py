@@ -185,6 +185,13 @@ own next look: an LP waiting in NER is not granted such a message's arrival,
 which counts toward its ``N`` only while nothing else does (target, daemon
 deadline and every other message at ``+inf``), so an LP with nothing else to
 wait for is still woken by it; the grant that reaches past it releases it.
+None is sent ahead either: an LP that asks for messages ahead has its ceiling
+stop at the earliest. Its owner picks its own steps by its target, daemon
+deadline and loud arrivals alone, so one sent ahead could sit below a ceiling
+the LP's next own event lies past, where the owner may neither step to that
+event on its own nor ask with the message unreached (#752: a TP decode, one DP
+rank, under LP fabric). Stopped there, it stays registered for the NER that
+asks past the ceiling, whose grant releases it as it does without a ceiling.
 
 Nothing here reads a clock, opens a socket or starts a thread. The caller
 carries requests in and replies out.
@@ -904,6 +911,14 @@ class ClockAuthority:
             default=math.inf,
         )
 
+    def _first_quiet(self, j: LpId) -> float:
+        """The earliest unreleased message on a quiet channel into `j`."""
+        pending = self._undelivered
+        return min(
+            (a for n in self._quiet[j] for a in pending[n].values()),
+            default=math.inf,
+        )
+
     def _row(self, i: LpId) -> tuple[tuple[LpId, float], ...]:
         nv = self._nv
         row = tuple((j, nv[j] + d) for j, d in self._from[i])
@@ -1181,6 +1196,12 @@ class ClockAuthority:
         # past it that walks it would leave that arrival behind the LP's
         # clock. Its TAR is granted the arrival first, as without a ceiling.
         ceiling = min(ceiling, self._offered(i))
+        # Nor on a quiet channel: the owner never steps to its arrival while
+        # anything else is due, so sent ahead it could strand an owner whose
+        # next own event lies past the ceiling (it may not ask with a message
+        # unreached). Kept registered, the NER asking past the ceiling is
+        # granted it as without a ceiling.
+        ceiling = min(ceiling, self._first_quiet(i))
         for name in self._into[i] if ahead else ():
             pending = self._undelivered[name]
             early = [(seq, a) for seq, a in pending.items() if a < ceiling]
