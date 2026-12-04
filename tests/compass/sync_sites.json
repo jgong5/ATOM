@@ -295,6 +295,30 @@
    "mechanism_why": "a wait inside the engine's LP on the engine's own trace process: never reported to the clock authority and carries no cost; the step is priced from the traced graph, and the run summary reports the wait as lazy_trace_wall_seconds"
   },
   {
+   "id": "atom/compass/run/handoff.py::_submitting._submit_engine_requests::_SUBMITTED.get()::queue_get#0",
+   "file": "atom/compass/run/handoff.py",
+   "symbol": "_submitting._submit_engine_requests",
+   "call": "_SUBMITTED.get",
+   "expr": "_SUBMITTED.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads from a context variable the list into which a prefill frontend's ids-by-reference generate_async collects the Sequences it submits",
+   "mechanism": "K9",
+   "mechanism_why": "a context-variable read, which cannot park"
+  },
+  {
+   "id": "atom/compass/run/handoff.py::_submitting._submit_engine_requests::submit(seqs)::executor_handoff#0",
+   "file": "atom/compass/run/handoff.py",
+   "symbol": "_submitting._submit_engine_requests",
+   "call": "submit",
+   "expr": "submit(seqs)",
+   "shape": "executor_handoff",
+   "peer": "none",
+   "why": "hands the Sequences on to ATOM's own _submit_engine_requests, which this wrapper replaces in the API server's namespace under ids by reference",
+   "mechanism": "K9",
+   "mechanism_why": "a call of ATOM's _submit_engine_requests, not an executor; the one wait inside it, its asyncio.to_thread, has its own row"
+  },
+  {
    "id": "atom/compass/run/fe_fastpaths.py::_memory_stream_paths.receive::receive_event.wait()::event_wait#0",
    "file": "atom/compass/run/fe_fastpaths.py",
    "symbol": "_memory_stream_paths.receive",
