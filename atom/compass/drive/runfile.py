@@ -402,6 +402,33 @@ def _model_digest(model: str) -> str:
     return run._file_digest(model, "config.json")
 
 
+def local_decode_env(words, base=None):
+    """`prefill_decode`'s `decode_env` for a decode instance deploy.sh starts on
+    its own node (no --on prefix): a callable returning the environment that
+    instance runs in, `base` (this process's) with the side's NAME=VALUE
+    `words` over it (deploy.sh's DECODE_ENV, then the instance's own --env,
+    which win) and what compass_env sets over it there (`drive.run.side_env`);
+    None without words, where this process's environment is the decode's. A
+    decode keyed by a variable of its own (DeepSeek-V4.1's TP8 Mono decode at
+    ATOM_DISABLE_MORI_EP=1) otherwise has its host entry picked under the
+    prefill side's environment, and refused."""
+    if not words:
+        return None
+    from atom.compass.drive.run import side_env
+
+    def env() -> dict:
+        held = dict(os.environ if base is None else base)
+        held.pop(DECODE_WORDS_ENV, None)
+        held |= dict(w.split("=", 1) for w in words)
+        return held | side_env(held)
+
+    return env
+
+
+#: deploy.sh's handing of the decode side's NAME=VALUE words to its run file.
+DECODE_WORDS_ENV = "COMPASS_DEPLOY_DECODE_WORDS"
+
+
 def _hops(hosts: list, atom_args, arch: str, env=None) -> dict:
     """The ``hops`` of the entry of `hosts` `_picked` picks."""
     return _picked(hosts, atom_args, arch, env).get("hops", {})

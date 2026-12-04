@@ -653,3 +653,17 @@ def test_a_hub_model_whose_config_json_cannot_be_fetched_refuses_naming_it(
     named = f"--model {HUB_ID}: its config.json is neither local nor fetchable: "
     with pytest.raises(ValueError, match=named + "We couldn't connect"):
         build(tmp_path, "--step-linear", token, atom=["--model", HUB_ID])
+
+
+def test_a_local_decode_is_keyed_under_its_own_words(monkeypatch):
+    """Without --on, deploy.sh starts the decode on its own node under DECODE_ENV
+    and its own --env words; the run file picks its host entry under them
+    (`runfile.local_decode_env`), not under the prefill side's environment."""
+    from atom.compass.drive import run as drive_run
+
+    assert runfile.local_decode_env([]) is None
+    monkeypatch.setattr(drive_run, "side_env", lambda env: {"SIDE": "1"})
+    base = {"A": "0", "B": "1", runfile.DECODE_WORDS_ENV: "A=2"}
+    env = runfile.local_decode_env(["A=2", "C=x=y"], base)()
+    assert env == {"A": "2", "B": "1", "C": "x=y", "SIDE": "1"}
+    assert base == {"A": "0", "B": "1", runfile.DECODE_WORDS_ENV: "A=2"}

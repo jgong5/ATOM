@@ -269,8 +269,13 @@ RUN_FILE= CLOCK=
 # listeners take one per rank from its handshake port. The decode's handshake
 # port, the prefill's plus its ranks as the nightly's 1P1D launch gives it, is
 # not held: its listeners bind ports the kernel hands out.
-ports=$(python3 - $$ "$RUN_FILE" "$KV_LINK" "$ROUTER_LP" "${decode_on[*]}" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${decode[@]}" <<'EOF'
-import argparse, json, random, socket, subprocess, sys
+# The decode side's own words (DECODE_ENV, then the first decode instance's --env, which win): without --on the
+# decode starts here under them, and the run file picks its host entry under them (`runfile.local_decode_env`).
+declare -n decode_own_env=env_$NP
+DECODE_WORDS=$(printf '%s\n' "${decode_env[@]}" "${decode_own_env[@]}")
+unset -n decode_own_env
+ports=$(COMPASS_DEPLOY_DECODE_WORDS=$DECODE_WORDS python3 - $$ "$RUN_FILE" "$KV_LINK" "$ROUTER_LP" "${decode_on[*]}" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${decode[@]}" <<'EOF'
+import argparse, json, os, random, socket, subprocess, sys
 from pathlib import Path
 from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactRefusal
@@ -330,7 +335,8 @@ runfile.add_arguments(parser)
 parser.add_argument("--acceptance-record", metavar="RECORD")
 args = parser.parse_args(flags)
 try:
-    run = runfile.prefill_decode(args, prefill, decode, kv_link, decode_env if on else None)
+    words = [w for w in os.environ.get(runfile.DECODE_WORDS_ENV, "").split("\n") if w]
+    run = runfile.prefill_decode(args, prefill, decode, kv_link, decode_env if on else runfile.local_decode_env(words))
     for side, count in (("prefill_instances", np_), ("decode_instances", nd)):
         if count > 1:
             run[side] = count
