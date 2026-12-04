@@ -1035,7 +1035,7 @@ def _features(
             if view.prefill:
                 key = "prefill"
                 where = f"{s.provenance['run']} step {s.step}"
-                shape = (form, dp, serial, draft or s.draft_s is not None, buckets)
+                shape = (form, dp, serial, draft or _drafted(s), buckets)
                 flags = (eager, cold, share, kda, cols)
                 counts = _prefill_counts(view, where, *shape, *flags)
                 if dp > 1 and not draft:
@@ -3542,7 +3542,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     prefill += ["serial_moe_rows"] * serial + ["cold_peer_rows"] * cold
     gathered = _gathered(cols)
     prefill += gathered
-    if draft or any(s.draft_s is not None for s in samples):
+    if draft or any(_drafted(s) for s in samples):
         prefill += ["seqs", *["seqs_over"] * bool(cols.get("seqs_hinge")), "out"]
     prefill += list(PEER_SHARE) * share
     prefill += list(KDA) * kda
@@ -3779,9 +3779,18 @@ def _draft_options(options, serial: bool) -> dict:
     return {**drafted, "form": "base"} if serial else drafted
 
 
+def _drafted(s) -> bool:
+    """Whether the step of `s` ran a draft: it has a draft label, or a draft-KV
+    label alone (an output prefill of a drafter that proposes nothing,
+    `step_labels.context_only`)."""
+    return s.draft_s is not None or s.draft_kv_s is not None
+
+
 def _draft_samples(samples) -> list:
     """The samples the draft law's prefill and decode vectors are fitted on,
-    each labelled with its draft label (`_draft_kv`). Under an EAGLE3 drafter
+    each labelled with its draft label (`_draft_kv`): those with a draft
+    label, and an output prefill with a draft-KV label but none, a drafter's
+    that proposes nothing (`step_labels.context_only`). Under an EAGLE3 drafter
     whose records time its passes, only the middle chunks: its decodes' and
     output prefills' drafts are its passes and the rest of their draft."""
     serial = any(s.passes_s for s in samples)
@@ -3795,7 +3804,7 @@ def _draft_samples(samples) -> list:
             passes_s=None,
         )
         for s in samples
-        if s.draft_s is not None
+        if (s.draft_s is not None or s.view.prefill and s.draft_kv_s is not None)
         and _draft_kv(s) > 0
         and not (serial and (s.passes_s or s.view.produces_output))
     ]
