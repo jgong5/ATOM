@@ -85,7 +85,13 @@ from math import comb
 import numpy as np
 
 from atom.compass.backends.base import CostBackend, Granularity
-from atom.compass.backends.cost import CostTerm, StepCost, fold_parts, fold_seconds
+from atom.compass.backends.cost import (
+    IDLE_DP_GROUP,
+    CostTerm,
+    StepCost,
+    fold_parts,
+    fold_seconds,
+)
 from atom.compass.backends.provenance import Method, Provenance, Refusal
 from atom.compass.backends.resolver import CostRefused
 from atom.compass.backends.shape import (
@@ -552,9 +558,14 @@ def _reads(work: Work) -> dict[str, list[str]]:
 class StepRooflineBackend(CostBackend):
     """A step as the sum of one roofline per module."""
 
-    def __init__(self, machine, modules, *, padded: bool = True) -> None:
+    def __init__(
+        self, machine, modules, *, padded: bool = True, idle_group: int | None = None
+    ) -> None:
         self.machine = machine
         self.padded = padded
+        #: Alone on a P/D producer of a data-parallel group this wide: its
+        #: whole-group idle dummies carry `IDLE_DP_GROUP` (`price`).
+        self.idle_group = idle_group
         modules = tuple(modules)
         self.unclassified = [m.name for m in modules if m.kind == UNCLASSIFIED]
         classified = [m for m in modules if m.kind != UNCLASSIFIED]
@@ -700,7 +711,20 @@ class StepRooflineBackend(CostBackend):
         terms = self._terms(target, "", f"at {tokens} tokens", tbo)
         terms += self._terms(kv, DRAFT_KV, "of the drafter's KV pass")
         draft = self._terms(drafts, DRAFT, "of the drafter")
-        return StepCost(terms, draft_terms=draft)
+        return StepCost(terms, self._idle(batch_view), draft_terms=draft)
+
+    def _idle(self, view: BatchView) -> tuple[str, ...]:
+        """`IDLE_DP_GROUP` for a decode-phase dummy every rank of the group
+        runs, where the run prices steps by this backend alone on a P/D
+        producer (`idle_group`): its decodes are all such steps, which its
+        host laws hold no law for, as a producer's law holds no vector for
+        them (`cost.idle_group_dummy`). Priced here all the same; the
+        treatment lets a run's `COMPASS_IDLE_DP_GROUP_PERIOD_S` give the step
+        its measured period, as under the law."""
+        dp = self.idle_group
+        if not dp or dp < 2 or view.prefill or not view.dp_dummy:
+            return ()
+        return (IDLE_DP_GROUP,) if view.group_dummies >= dp else ()
 
     def _at(self, m: Module, view: BatchView, tokens: int):
         """The batch `m` runs on in this step and its tokens, or None if it

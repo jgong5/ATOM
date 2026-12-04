@@ -139,6 +139,43 @@ def test_the_period_is_only_an_idle_group_dummy_s(monkeypatch):
     assert IDLE_DP_GROUP  # the treatment the period keys on
 
 
+def test_alone_on_a_producer_the_roofline_s_idle_group_steps_take_the_period(
+    dp2,  # noqa: F811
+):
+    """With the step roofline the run's one backend (#2661) on a producer
+    (`idle_group`), its whole-group idle dummies take the period, as under a
+    law; untagged, the producer's host laws refused each (#4501)."""
+    from test_backend_step_roofline_v4 import machine
+    from test_backend_step_roofline_v41 import TARGET
+
+    from atom.compass.backends.step_roofline import StepRooflineBackend
+
+    seen = {}
+    for idle in (None, 2):
+        backend = StepRooflineBackend(machine(1e18), [TARGET], idle_group=idle)
+        ranks = [runner(backend, dp_size=2, dp_rank=r) for r in range(2)]
+        for r in ranks:
+            r.enforce_eager, r.capture_sizes_np = False, np.array(
+                [1, 2, 4], dtype=np.int32
+            )
+            r.compass_host = HostDeviceRecurrence(
+                PRODUCER, (), lambda: 0.0, defer=False, idle_period=PERIOD
+            )
+        replies = dp2(ranks[0].dummy_execution, ranks[1].dummy_execution)
+        seen[idle] = (
+            [r.refused_commands() for r in ranks],
+            [x.predicted_s for x in replies],
+            [x.out_s for x in replies],
+        )
+
+    assert seen[None][0] == [(NO_DECODE,), (NO_DECODE,)]
+    assert seen[2][0] == [(), ()]
+    # Priced by the roofline alike either way; tagged, its loop fills the period.
+    device = seen[2][1][0]
+    assert seen[2][1] == pytest.approx(seen[None][1]) and 0 < device < PERIOD
+    assert seen[2][2] == pytest.approx([PERIOD - device] * 2)
+
+
 # ---- K2: the dummy beside an output prefill ----
 
 

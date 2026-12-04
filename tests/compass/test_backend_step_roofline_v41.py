@@ -14,6 +14,7 @@ process-global.
 """
 
 import collections
+import dataclasses
 import json
 import os
 import pathlib
@@ -228,6 +229,28 @@ def test_a_step_the_law_refuses_takes_the_drafters_terms_from_the_roofline():
     assert cost.draft_seconds == alone.draft_seconds > 0
     for term in cost.draft_terms:
         assert term.provenance.refusals == refused.value.declined
+
+
+def test_alone_on_a_producer_a_whole_group_idle_dummy_takes_the_idle_treatment():
+    # A P/D producer's group of 2, both ranks on a dummy decode row: the
+    # roofline prices it and marks it an idle group's step; one rank's dummy
+    # beside a busy peer, a prefill dummy, and any step off a producer, not.
+    from atom.compass.backends.cost import IDLE_DP_GROUP
+
+    one = (RequestShape(1, 1, True),)
+    idle = BatchView(one, moe_rows=2, moe_tokens=0, dp_dummy=True, group_dummies=2)
+    alone = StepRooflineBackend(machine(1e18), [TARGET], idle_group=2)
+    cost = alone.price(idle)
+    assert cost.treatments == (IDLE_DP_GROUP,) and cost.target_seconds > 0
+    assert (
+        cost.target_seconds
+        == StepRooflineBackend(machine(1e18), [TARGET]).price(idle).target_seconds
+    )
+    beside = dataclasses.replace(idle, group_dummies=1)
+    prefill = BatchView((RequestShape(1, 1, False),), dp_dummy=True, group_dummies=2)
+    for step in (beside, prefill):
+        assert alone.price(step).treatments == ()
+    assert StepRooflineBackend(machine(1e18), [TARGET]).price(idle).treatments == ()
 
 
 BUILD = """

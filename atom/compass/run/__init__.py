@@ -2832,7 +2832,14 @@ def runner(model_runner, tree) -> None:
         from atom.compass.run.modules import drafter, walk
 
         modules = walk(tree, drafter(config))
-        roofline = StepRooflineBackend(machine, modules, padded=padding != "none")
+        # Alone on a P/D producer, its whole-group idle dummies take the
+        # treatment a producer's law gives them (`StepRooflineBackend._idle`).
+        dpa = config.enable_dp_attention
+        dp = config.parallel_config.data_parallel_size if dpa else 1
+        idle = dp if not keys and _pd_side(config) == "P" else None
+        roofline = StepRooflineBackend(
+            machine, modules, padded=padding != "none", idle_group=idle
+        )
         backend = StepFallbackBackend(backend, roofline) if keys else roofline
     pp = getattr(config, "pipeline_parallel_size", 1)
     if pp > 1 and tp > 1 and not hasattr(backend, "all_gather_s"):
