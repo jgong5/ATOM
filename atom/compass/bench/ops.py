@@ -535,7 +535,9 @@ _FP4 = (
 _PLAN = "step.plans.{ratio}.compress_plan_gpu"
 _OFFSETS = "step.planned.v41_score_offsets_{ratio}"
 _TOPK = "aiter.ops.flydsl.topk.topk_per_row:flydsl_radix_topk_one_block"
-# aiter's other decode top-ks: FlyDSL's multi-CTA one (gfx950's) and HIP's
+# aiter's other decode top-ks: HIP's, and FlyDSL's multi-CTA one (gfx950's),
+# which aiter's decode wrapper runs where its rule (`decode_backend_for_call`)
+# answers a backend other than `default`
 _MULTI = "aiter.ops.flydsl.topk.topk_per_row:flydsl_top_k_per_row_decode"
 _PICK = "aiter._top_k_per_row_decode.default"
 # aiter's decode top-k as its routed operator, which picks its kernel itself:
@@ -707,9 +709,10 @@ PACKED_ROWS = {
 #: precedes it, unless `FLYDSL_OFF`, which no `op_graph` key states, holds
 #: one of the values aiter reads as off.
 ONE_BLOCK = ("gfx1250",)
-#: The arches on which aiter's FlyDSL decode gate precedes it: a call the gate
-#: takes by its width, rows, k and `stable` runs FlyDSL's multi-CTA kernel
-#: (`_MULTI`), as aiter's own gate reads (`_flydsl_topk_decode_shape_supported`).
+#: The arches on which aiter's FlyDSL decode gate precedes it: a call its shape
+#: rule (`decode_backend_for_shape`) gives a backend other than `default`, by
+#: its width, rows, k and `stable`, and its `values` and `max_row_len`, runs
+#: FlyDSL's multi-CTA kernel (`_MULTI`).
 GATED = ("gfx950",)
 FLYDSL_OFF = "AITER_DISABLE_FLYDSL_TOPK_DECODE"
 FLYDSL_OFF_VALUES = ("1", "true", "True", "yes", "YES")
@@ -2877,10 +2880,11 @@ def _dispatched(op) -> dict:
     """`op`, a top-k of aiter's decode wrapper (`top_k_per_row_decode`), on
     the kernel it dispatches to on this device's arch, the one `graph` read
     its graph at: HIP's (`_PICK`) while the logits are narrower than k, else
-    FlyDSL's multi-CTA one where a `GATED` arch's gate takes its width, rows
-    and k, or its one-block one there and on `ONE_BLOCK`'s; one other than
-    the capture's called as the wrapper calls it, each row bound `seqLens`,
-    or marked refused on another arch or under `FLYDSL_OFF`."""
+    FlyDSL's multi-CTA one where a `GATED` arch's shape rule, asked on the
+    meta device (`_on_meta`), gives its width, rows, k and `stable` a backend
+    other than `default`, or its one-block one there and on `ONE_BLOCK`'s;
+    one other than the capture's called as the wrapper calls it, each row
+    bound `seqLens`, or marked refused on another arch or under `FLYDSL_OFF`."""
     from atom.compass.capture.forward import device_arch
 
     name, args = op["op"], op["args"]
@@ -2896,10 +2900,18 @@ def _dispatched(op) -> dict:
     args = {taken.get(s, s): v for s, v in args.items() if s not in drop}
     kernel = _TOPK if arch in ONE_BLOCK + GATED else None
     if arch in GATED:
-        from aiter.ops.topk import _flydsl_topk_decode_shape_supported as gate
+        from aiter.ops.topk import BACKEND_DEFAULT, decode_backend_for_shape
 
-        rows, stable = args["numRows"], bool(args.get("stable", False))
-        kernel = _MULTI if gate(arch, stable, width, rows, args["k"]) else kernel
+        backend = decode_backend_for_shape(
+            _on_meta(args["logits"]),
+            _on_meta(args["seqLens"]),
+            args["numRows"],
+            args["k"],
+            bool(args.get("stable", False)),
+            _on_meta(args.get("values")),
+            args.get("max_row_len"),
+        )
+        kernel = kernel if backend == BACKEND_DEFAULT else _MULTI
     if kernel == name:
         return op
     off = os.environ.get(FLYDSL_OFF) in FLYDSL_OFF_VALUES
@@ -2910,7 +2922,8 @@ def _dispatched(op) -> dict:
     bound = "seq_lens" if kernel == _MULTI else "row_ends"
     named = {"seqLens": bound, "numRows": "num_rows"}
     called = {named.get(s, s): v for s, v in args.items()}
-    if kernel == _TOPK:
+    if kernel == _TOPK:  # which takes no `max_row_len`, as the wrapper calls it
+        called.pop("max_row_len", None)
         called |= {"row_starts": copy.deepcopy(args["seqLens"]), "is_decode": True}
     called |= {"values": args.get("values"), "plane_width": None}
     called |= {"packed_rows": False} if kernel == _TOPK else {"row_starts": None}
@@ -3840,6 +3853,14 @@ def _room(t) -> int:
 
 def _dtype(text: str) -> torch.dtype:
     return getattr(torch, text.removeprefix("torch."))
+
+
+def _on_meta(spec: dict | None) -> torch.Tensor | None:
+    """A tensor's `spec` on the meta device, the shape and dtype a rule of
+    aiter's reads off a call without its bytes; None for none."""
+    if spec is None:
+        return None
+    return torch.empty(spec["shape"], dtype=_dtype(spec["dtype"]), device="meta")
 
 
 def _spec(t) -> tuple:
