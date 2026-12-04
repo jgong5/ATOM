@@ -95,6 +95,19 @@ hosts, or on one at two loads, part at a station server-free time). With
 placements, loop holds, moved completions and frame timers are written, on the
 LP clock, to ``station.trace`` in the frontend's step record.
 
+``COMPASS_LP_PLACE=2`` places station jobs as ``1`` does and inserts the ended
+frames' timers at EVERY iteration of the loop (`CompassSelector.select`, with a
+callback ready or not), not only at its idle point: a thread's post runs in the
+loop's next iteration, after the callback that was running, as asyncio and
+uvloop run a ``call_soon_threadsafe`` callback, not once the loop next has
+nothing ready (#752 IRSW3 w1c16: under ``1`` a D frontend's frames waited out
+a chain of body-parse callbacks, >1 ms past the next iteration for 0.86% of
+them, at most 254 ms). The frames there are exactly those handled by then:
+the loop thread makes every release, and one on a thread channel returns only
+once its thread is back at its wait point (`LPRuntime._step_through`), its
+frame recorded (`job_end`), so no frame is with an output thread at a select;
+it is checked (`frames_settled`).
+
 `CompassEventLoop` is the frontend's event loop in a simulated run: its
 ``time()`` is the installed `LPRuntime`'s clock, so every timer is on LP time,
 timers due at one instant fire in the order they were set, and its selector is
@@ -221,12 +234,13 @@ LP_PLACE_ENV = "COMPASS_LP_PLACE"
 STATION_TRACE_ENV = "COMPASS_STATION_TRACE"
 
 
-def lp_place() -> bool:
-    """`LP_PLACE_ENV`: ``1`` on, ``0`` / unset / empty off; anything else is refused."""
+def lp_place() -> int:
+    """`LP_PLACE_ENV`: ``1`` (frames timed at the idle point) or ``2`` (at every
+    loop iteration) on, ``0`` / unset / empty off; anything else is refused."""
     raw = os.environ.get(LP_PLACE_ENV) or "0"
-    if raw not in ("0", "1"):
-        raise ValueError(f"{LP_PLACE_ENV}={raw!r}; it takes 0 or 1")
-    return raw == "1"
+    if raw not in ("0", "1", "2"):
+        raise ValueError(f"{LP_PLACE_ENV}={raw!r}; it takes 0, 1 or 2")
+    return int(raw)
 
 
 def _wake() -> None:
@@ -1016,7 +1030,8 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # that job posted.
         self.detok = threading.local()
         # COMPASS_LP_PLACE: frames the output threads ended, (completion,
-        # (channel, seq), their callbacks' deque), for the idle point to time.
+        # (channel, seq), their callbacks' deque), for the idle point (1) or
+        # each loop iteration (2) to time.
         self.lp = lp_place()
         self.frames: list = []
         self.frames_lock = threading.Lock()
@@ -1093,15 +1108,44 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         super().call_soon_threadsafe(_wake)
 
 
-    def drain_frames(self) -> bool:
+    def frames_settled(self) -> None:
+        """COMPASS_LP_PLACE=2, before a drain: until no thread is inside a frame
+        and no frame released on a thread channel is unread. The loop thread
+        makes every release and a thread-channel one returns once its thread is
+        back at its wait point, so this holds at once; an output thread never
+        waits on the loop (its frame is charged to its own width-1 station), so
+        the wait ends. Inline channels, read by the loop itself, are not waited
+        for. Warns once after ``diag_s`` wall seconds."""
+        rt = self.rt
+        thread_ch = [ch for ch in rt.unread if ch not in rt.inline]
+        busy = lambda: rt.taken_by or any(rt.unread[ch] for ch in thread_ch)
+        with rt.lock:
+            if busy() and not rt.cv.wait_for(lambda: not busy(), rt.diag_s):
+                logger.warning(
+                    "%s: a loop iteration waits for an output thread's frame "
+                    "after %s wall seconds; still waiting",
+                    rt.me,
+                    rt.diag_s,
+                )
+                rt.diagnostics += 1
+                rt.cv.wait_for(lambda: not busy())
+
+    def drain_frames(self, now: float | None = None) -> bool:
         """COMPASS_LP_PLACE, at the idle point with no frame at an output
-        thread: set the timers of the frames ended since, in (completion,
-        channel, seq) order; whether there were any."""
+        thread (1), or at each loop iteration once `frames_settled` (2): hand
+        the loop the frames ended since, in (completion, channel, seq) order,
+        each through a timer at its completion; with `now` (2), one already
+        due posts its callbacks at once, so they run in this iteration after
+        the callbacks already ready, as a thread's ``call_soon_threadsafe``
+        callback does. Whether there were any."""
         with self.frames_lock:
             frames, self.frames = self.frames, []
         for c, taken, due in sorted(frames, key=lambda f: (f[0], f[1])):
             self.executor.note("frame", c, taken)
-            self.call_at(c, self._post, due)
+            if now is not None and c <= now:
+                self._post(due)
+            else:
+                self.call_at(c, self._post, due)
         return bool(frames)
 
     def _post(self, due) -> None:
@@ -1373,6 +1417,12 @@ class CompassSelector(selectors.DefaultSelector):
         station = loop.executor.station
         # `timeout` is in time() units: it expires on the LP clock.
         deadline = math.inf if timeout is None else loop.time() + max(timeout, 0)
+        if loop.lp == 2 and timeout == 0:
+            # COMPASS_LP_PLACE=2: a callback is ready; the frames ended since
+            # the last iteration are handed over now: a due one's callbacks run
+            # in this iteration, after the callbacks already ready.
+            loop.frames_settled()
+            loop.drain_frames(loop.time())
         if loop.lp and timeout != 0:
             # COMPASS_LP_PLACE: no callback is ready, so the loop is idle at its
             # LP instant: the station's jobs submitted so far are placed, then
@@ -1380,7 +1430,10 @@ class CompassSelector(selectors.DefaultSelector):
             # thread), before hand-over, turns or a time request; the loop then
             # runs what that made due.
             placed = loop.executor.place_at_idle()
-            if not rt.inline_pending():
+            if loop.lp == 2:
+                loop.frames_settled()
+                placed = loop.drain_frames(loop.time()) or placed
+            elif not rt.inline_pending():
                 placed = loop.drain_frames() or placed
             if placed:
                 # The timers it set are not in this select's timeout: asyncio

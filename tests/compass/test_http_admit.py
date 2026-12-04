@@ -416,17 +416,18 @@ def test_a_json_response_that_is_not_relayed_charges_nothing(monkeypatch):
 # ---- COMPASS_LP_PLACE (#752 IRSW3): placements and frame timers only at deterministic loop points ----
 
 
-@pytest.mark.parametrize("value, on", [(None, False), ("", False), ("0", False), ("1", True)])
-def test_the_lp_place_switch(monkeypatch, value, on):
+@pytest.mark.parametrize("value, mode", [(None, 0), ("", 0), ("0", 0), ("1", 1), ("2", 2)])
+def test_the_lp_place_switch(monkeypatch, value, mode):
     if value is None:
         monkeypatch.delenv(compass_loop.LP_PLACE_ENV, raising=False)
     else:
         monkeypatch.setenv(compass_loop.LP_PLACE_ENV, value)
-    assert compass_loop.lp_place() is on
+    assert compass_loop.lp_place() == mode
 
 
-def test_a_bad_lp_place_value_is_refused(monkeypatch):
-    monkeypatch.setenv(compass_loop.LP_PLACE_ENV, "yes")
+@pytest.mark.parametrize("value", ["yes", "3", "-1"])
+def test_a_bad_lp_place_value_is_refused(monkeypatch, value):
+    monkeypatch.setenv(compass_loop.LP_PLACE_ENV, value)
     with pytest.raises(ValueError, match="COMPASS_LP_PLACE"):
         compass_loop.lp_place()
 

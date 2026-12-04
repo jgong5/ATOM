@@ -666,7 +666,7 @@ def test_compass_off_keeps_uvloop_and_on_names_a_loop_uvicorn_builds(run):
     assert config.get_loop_factory() is CompassEventLoop
 
 
-@pytest.mark.parametrize("lp", ["0", "1"], ids=["lp_place_off", "lp_place_on"])
+@pytest.mark.parametrize("lp", ["0", "1", "2"], ids=["lp_place_off", "lp_place_on", "lp_place_2"])
 def test_select_returns_nothing_only_once_its_timeout_has_passed_on_the_lp_clock(
     run, monkeypatch, lp
 ):
@@ -711,7 +711,7 @@ def test_select_returns_nothing_only_once_its_timeout_has_passed_on_the_lp_clock
         assert calls and early and all(c[4] for c in early)
 
 
-@pytest.mark.parametrize("lp", ["0", "1"], ids=["lp_place_off", "lp_place_on"])
+@pytest.mark.parametrize("lp", ["0", "1", "2"], ids=["lp_place_off", "lp_place_on", "lp_place_2"])
 def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(
     run, caplog, monkeypatch, lp
 ):
@@ -722,7 +722,7 @@ def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(
     _idle_traffic(run)
     run.rt.diag_s = 0.05
     loop = CompassEventLoop()
-    if lp == "1":  # the executor's wait warns after its station's diag_s
+    if lp != "0":  # the executor's wait warns after its station's diag_s
         loop.executor.start_run()
         loop.executor.station.diag_s = run.rt.diag_s
     stop = threading.Event()
@@ -754,6 +754,65 @@ def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(
         assert len(warned) == 1 and "station job 0 is open" in warned[0]
     else:
         assert len(warned) == 1 and "waits for station job 0, open after" in warned[0]
+
+
+@pytest.mark.parametrize(
+    "lp, late",
+    [("2", False), ("2", True), ("1", False)],
+    ids=["lp_place_2-frame_ends_in_the_callback", "lp_place_2-frame_ends_after_it", "lp_place_1"],
+)
+def test_a_frame_ending_inside_a_busy_callback_chain_runs_right_after_the_running_callback(
+    run, monkeypatch, lp, late
+):
+    # #752 IRSW3 w1c16: under COMPASS_LP_PLACE=1 a frame an output thread ends
+    # while the loop runs a chain of callbacks waits for the loop's idle point
+    # (a D frontend's frames waited out back-to-back body-parse callbacks, up to
+    # 254 ms). Under 2 its callback runs in the loop's next iteration, after the
+    # callback that was running and before the chain's later ones, as asyncio
+    # runs a call_soon_threadsafe callback, whether the thread ends the frame
+    # inside that callback or after it on the wall.
+    monkeypatch.setenv(LP_PLACE_ENV, lp)
+    _idle_traffic(run)
+    loop = CompassEventLoop()
+    out = "engine->frontend:output#dp0"
+    order, go, taken = [], threading.Event(), threading.Event()
+
+    def output_thread():
+        run.rt.handed_over(out, 0)  # took a released frame
+        taken.set()
+        go.wait(10)
+        loop.call_soon_threadsafe(order.append, "frame")  # posted by the frame
+        run.rt.back_at_wait_point()
+
+    def cb1():
+        order.append("cb1")
+        threading.Thread(target=output_thread, daemon=True).start()
+        taken.wait(10)
+        loop.call_soon(cb2)
+        if late:  # the frame ends once the loop is past this callback
+            threading.Timer(0.05, go.set).start()
+        else:
+            go.set()
+            _until(lambda: not run.rt.taken_by)
+
+    def cb2():
+        order.append("cb2")
+        loop.call_soon(cb3)
+
+    def cb3():
+        order.append("cb3")
+
+    async def chain():
+        loop.call_soon(cb1)
+        await asyncio.sleep(1)
+
+    loop.run_until_complete(chain())
+    loop.run_forever()
+    loop.close()
+    if lp == "2":
+        assert order == ["cb1", "cb2", "frame", "cb3"]
+    else:
+        assert order == ["cb1", "cb2", "cb3", "frame"]
 
 
 def test_http_channel_refuses_a_plain_asyncio_loop():
