@@ -2860,7 +2860,7 @@ queueing on their pairs' links. `kv/transfer.py::SharedNic` builds it, opt-in (d
 #3720's cell B). Cell X of M3 (#4302) needs it: four prefill instances at DP 2 write into
 each of four decode instances at DP 4, under matched rails. On X's real round r8, at its own
 link, pair links read its writes 20% short at p50, and the decode rank's NIC at its fitted
-rate within 0.8% ([replays](https://github.com/jgong5/ATOM/issues/4463)).
+rate within 0.8% ([#4467](https://github.com/jgong5/ATOM/pull/4467)'s Evidence).
 
 #### Scenarios
 
