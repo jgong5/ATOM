@@ -411,3 +411,199 @@ def test_a_json_response_that_is_not_relayed_charges_nothing(monkeypatch):
     # may not advance the clock.
     charged, sent = _relayed(monkeypatch, (5e-4, 6e-8), relay=False)
     assert charged == [] and len(sent) == 2 and _relayed.stamped == []
+
+
+# ---- COMPASS_LP_PLACE (#752 IRSW3): placements and frame timers only at deterministic loop points ----
+
+
+@pytest.mark.parametrize("value, on", [(None, False), ("", False), ("0", False), ("1", True)])
+def test_the_lp_place_switch(monkeypatch, value, on):
+    if value is None:
+        monkeypatch.delenv(compass_loop.LP_PLACE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(compass_loop.LP_PLACE_ENV, value)
+    assert compass_loop.lp_place() is on
+
+
+def test_a_bad_lp_place_value_is_refused(monkeypatch):
+    monkeypatch.setenv(compass_loop.LP_PLACE_ENV, "yes")
+    with pytest.raises(ValueError, match="COMPASS_LP_PLACE"):
+        compass_loop.lp_place()
+
+
+class _PostLoop:
+    """A loop stand-in: `call_at` recorded in order; threads' posts kept for
+    the test to run where the loop's iteration would."""
+
+    def __init__(self):
+        import queue
+
+        self.calls, self.posts = [], queue.SimpleQueue()
+
+    def time(self):
+        return 0.0
+
+    def call_at(self, when, callback, *args):
+        from types import SimpleNamespace
+
+        h = SimpleNamespace(cancelled=False)
+        h.cancel = lambda: setattr(h, "cancelled", True)
+        self.calls.append((when, args[0] if callback.__name__ == "_fire" else callback.__name__, h))
+        return h
+
+    def call_soon_threadsafe(self, callback, *args):
+        self.posts.put((callback, args))
+
+    def run_posts(self):
+        while not self.posts.empty():
+            callback, args = self.posts.get()
+            callback(*args)
+
+    def timers(self):
+        return [(w, who) for w, who, h in self.calls if not h.cancelled]
+
+
+def _until(cond, s=10.0):
+    import time
+
+    end = time.monotonic() + s
+    while not cond():
+        assert time.monotonic() < end, "a job thread did not end"
+        time.sleep(0.001)
+
+
+def loops_own_callback():
+    """The loop's own work at the instant: a timer it sets, due with the jobs."""
+
+
+def do_preprocess(ev, own):
+    """A service job (by name) that ends when the test lets it, charged `own`."""
+    ev.wait(10)
+    compass_loop.charge(own)
+    return own
+
+
+def _race(monkeypatch, lp, job1_before_the_loop):
+    """Two jobs submitted at one instant, both due at 0.3 on two servers, and
+    a same-instant loop callback that sets its own timer at 0.3; job 1's thread
+    ends before or after the loop takes that callback (the wall order). The
+    timers in the order they were set."""
+    import threading
+
+    _env(monkeypatch, "dsv41_cal1")
+    monkeypatch.setenv(compass_loop.LP_PLACE_ENV, "1" if lp else "0")
+    loop = _PostLoop()
+    ex = SimExecutor(loop, max_workers=2)
+    try:
+        ex.start_run()
+        e0, e1 = threading.Event(), threading.Event()
+        ex.submit(do_preprocess, e0, 0.3)
+        ex.submit(do_preprocess, e1, 0.3)
+        e0.set()
+        _until(lambda: loop.posts.qsize() >= 1)
+        if job1_before_the_loop:
+            e1.set()
+            _until(lambda: loop.posts.qsize() >= 2)
+        loop.run_posts()  # the loop iteration that takes the threads' posts
+        loop.call_at(0.3, loops_own_callback)  # the loop's own callback, same instant
+        if not job1_before_the_loop:
+            e1.set()
+            _until(lambda: loop.posts.qsize() >= 1)
+            loop.run_posts()
+        ex.place_at_idle()  # the loop's idle point at this instant (nothing when off)
+        loop.run_posts()
+        return loop.timers()
+    finally:
+        ex.shutdown()
+
+
+def test_job_results_are_set_in_one_order_whatever_the_wall_under_lp_place(monkeypatch):
+    # #752 IRS hi c307 (g08 vs mi308-23, or one host at two loads): a job's
+    # placement ran in whichever loop iteration took its thread's post, so its
+    # result timer went before or after the same instant's other timers. Under
+    # COMPASS_LP_PLACE the jobs are placed at the idle point only: one order.
+    a = _race(monkeypatch, True, True)
+    b = _race(monkeypatch, True, False)
+    assert a == b == [(0.3, "loops_own_callback"), (0.3, 0), (0.3, 1)]
+
+
+def test_without_lp_place_the_order_follows_the_wall(monkeypatch):
+    # The race the switch removes, as it stands unset (byte-identical paths).
+    a = _race(monkeypatch, False, True)
+    b = _race(monkeypatch, False, False)
+    assert a == [(0.3, 0), (0.3, 1), (0.3, "loops_own_callback")]
+    assert b == [(0.3, 0), (0.3, "loops_own_callback"), (0.3, 1)]
+
+
+def test_a_job_submitted_after_an_idle_point_placement_goes_at_the_next_one(monkeypatch):
+    # A message taken at the same LP instant after an idle-point placement (a
+    # request another LP released then) submits another job: whenever its
+    # thread ends against the loop's own same-instant work, it is placed at
+    # the next idle point, in job order.
+    import threading
+
+    def run(job1_before_the_loop):
+        _env(monkeypatch, "dsv41_cal1")
+        monkeypatch.setenv(compass_loop.LP_PLACE_ENV, "1")
+        loop = _PostLoop()
+        ex = SimExecutor(loop, max_workers=2)
+        try:
+            ex.start_run()
+            e0, e1 = threading.Event(), threading.Event()
+            e0.set()
+            ex.submit(do_preprocess, e0, 0.3)
+            _until(lambda: loop.posts.qsize() >= 1)
+            loop.run_posts()
+            ex.place_at_idle()  # the first idle point: job 0
+            ex.submit(do_preprocess, e1, 0.3)  # the message's job, same instant
+            if job1_before_the_loop:
+                e1.set()
+                _until(lambda: loop.posts.qsize() >= 1)
+                loop.run_posts()
+            loop.call_at(0.3, loops_own_callback)
+            if not job1_before_the_loop:
+                e1.set()
+                _until(lambda: loop.posts.qsize() >= 1)
+                loop.run_posts()
+            ex.place_at_idle()  # the next idle point: job 1
+            return loop.timers()
+        finally:
+            ex.shutdown()
+
+    assert run(True) == run(False) == [(0.3, 0), (0.3, "loops_own_callback"), (0.3, 1)]
+
+
+def test_frames_timers_are_set_in_one_order_whatever_the_wall_under_lp_place():
+    # The output threads' frames (job_begin / job_end): under COMPASS_LP_PLACE
+    # a frame's end is recorded and its timer set at the idle point, in
+    # (completion, channel, seq) order, whichever thread ended first.
+    import threading
+    from types import SimpleNamespace
+
+    from atom.utils.compass_loop import CompassEventLoop
+
+    def run(order):
+        fake = SimpleNamespace(detok=threading.local(), lp=True, frames=[], frames_lock=threading.Lock(),
+                               rt=SimpleNamespace(lock=threading.Lock(), taken_by={}), wakes=[], timed=[])
+        fake.executor = SimpleNamespace(note=lambda kind, c, taken: fake.timed.append((c, taken)))
+        fake._wake_loop = lambda: fake.wakes.append(1)
+        fake.call_at = lambda when, callback, *args: None
+        fake._post = lambda due: None
+
+        def frame(seq, cost):
+            fake.rt.taken_by[threading.current_thread()] = ("P->D:relay", seq)
+            CompassEventLoop.job_begin(fake, 1.0)
+            compass_loop.charge(cost)
+            CompassEventLoop.job_end(fake)
+
+        for seq, cost in order:
+            t = threading.Thread(target=frame, args=(seq, cost))
+            t.start()
+            t.join()
+        assert fake.timed == [] and len(fake.wakes) == 2  # nothing timed before the idle point
+        assert CompassEventLoop.drain_frames(fake) is True
+        return fake.timed
+
+    a = run([(7, 0.2), (3, 0.2)])
+    b = run([(3, 0.2), (7, 0.2)])
+    assert a == b == [(pytest.approx(1.2), ("P->D:relay", 3)), (pytest.approx(1.2), ("P->D:relay", 7))]

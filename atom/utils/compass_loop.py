@@ -78,6 +78,23 @@ once that response has left the transport (`_flush_writes`). It needs ``COMPASS_
 and ``COMPASS_HTTP_INTAKE_UVLOOP=1`` and refuses ``COMPASS_TOKENIZER_GIL_SPREAD``
 above 1; unset, empty or ``0``, nothing changes.
 
+With ``COMPASS_LP_PLACE=1`` (`LP_PLACE_ENV`) what other threads hand the loop
+takes effect only at deterministic points of it. The station's serial thread
+and the output threads post only a wake-up as they finish; a station job is
+placed (its server, completion and result timer, the completions it moves) by
+a loop charge, which places every job submitted so far before it holds the
+lock (`charge`), or at the loop's idle point at its LP instant
+(`CompassSelector.select`: no callback ready), which places them too, then
+inserts the timers of the frames the output threads ended, in (completion,
+channel, seq) order, once no frame is with an output thread. Without it a
+job is placed, and a frame's timer set, in whichever loop iteration first
+handles its thread's post, among that instant's other work, so the order of
+results due at one instant followed the wall (#752: IRS hi c307 runs on two
+hosts, or on one at two loads, part at a station server-free time). With
+``COMPASS_STATION_TRACE=1`` (`STATION_TRACE_ENV`) the station's submits,
+placements, loop holds, moved completions and frame timers are written, on the
+LP clock, to ``station.trace`` in the frontend's step record.
+
 `CompassEventLoop` is the frontend's event loop in a simulated run: its
 ``time()`` is the installed `LPRuntime`'s clock, so every timer is on LP time,
 timers due at one instant fire in the order they were set, and its selector is
@@ -194,6 +211,27 @@ GIL_PRUNE_EVERY = 4096
 ADMIT_ENV = "COMPASS_HTTP_ADMIT"
 #: Where a shipped name's parameters are, ``<name>.json``.
 ADMIT_PARAMS_DIR = Path(__file__).resolve().parents[1] / "compass" / "admit_params"
+
+#: ``1``: the tokenizer station's placements and the output threads' frame
+#: posts take effect only at deterministic points of the loop (module
+#: docstring); unset, empty or ``0``: as before.
+LP_PLACE_ENV = "COMPASS_LP_PLACE"
+#: ``1``: a frontend recording its steps writes the station's events, on the
+#: LP clock, to ``station.trace`` beside them (a diagnostic; it charges nothing).
+STATION_TRACE_ENV = "COMPASS_STATION_TRACE"
+
+
+def lp_place() -> bool:
+    """`LP_PLACE_ENV`: ``1`` on, ``0`` / unset / empty off; anything else is refused."""
+    raw = os.environ.get(LP_PLACE_ENV) or "0"
+    if raw not in ("0", "1"):
+        raise ValueError(f"{LP_PLACE_ENV}={raw!r}; it takes 0 or 1")
+    return raw == "1"
+
+
+def _wake() -> None:
+    """A thread's post that only wakes the loop (`LP_PLACE_ENV`): what the post
+    stands for takes effect at the loop's next deterministic point."""
 
 
 def http_admit() -> dict | None:
@@ -579,6 +617,10 @@ class SimExecutor(ThreadPoolExecutor):
         # COMPASS_HTTP_INTAKE_UVLOOP_STEPS: job -> its bare name, kept only once
         # the loop charges the steps those jobs' results resume (`uv_step_s`).
         self.kinds: dict[int, str] = {}
+        # COMPASS_LP_PLACE: jobs are placed only at the loop's deterministic
+        # points (`place_at_idle`, `charge`); COMPASS_STATION_TRACE: the events.
+        self.lp = False
+        self.trace = None
 
     async def placed(self) -> None:
         """On the loop: until the loop is idle at the LP clock now, every service
@@ -608,6 +650,20 @@ class SimExecutor(ThreadPoolExecutor):
         if shared:
             self.timers: dict[int, list] = {}  # job -> [timer, callback, args]
             self.station.moved = self._moved
+        self.lp = lp_place()
+        if (os.environ.get(STATION_TRACE_ENV) or "0") == "1":
+            from atom.compass import parity
+
+            if record := os.environ.get(parity.ENV):
+                Path(record).mkdir(parents=True, exist_ok=True)
+                self.trace = open(Path(record) / "station.trace", "a", buffering=1)
+
+    def note(self, kind: str, *fields) -> None:
+        """One `STATION_TRACE_ENV` line: LP ns, kind, fields; nothing when off."""
+        if self.trace is not None:
+            rt = clock.installed()
+            t = round((rt.now if rt is not None else 0.0) * 1e9)
+            self.trace.write(" ".join([str(t), kind] + [repr(f) for f in fields]) + "\n")
 
     def submit(self, fn, /, *args, **kwargs) -> Future:
         kind = "wait" if self.station is None else classify(fn)
@@ -621,6 +677,7 @@ class SimExecutor(ThreadPoolExecutor):
             cf.add_done_callback(lambda _: self.loop.call_soon_threadsafe(self._waited))
             return cf
         k = self.station.enqueue(self.loop.time())
+        self.note("submit", k, job_name(fn))
         if getattr(self.loop, "uv_step_s", None) is not None:
             self.kinds[k] = job_name(fn).rpartition(".")[2]
         out = Future()
@@ -641,7 +698,21 @@ class SimExecutor(ThreadPoolExecutor):
             finally:
                 job.cur = None
         self.done.put((k, settle))
-        self.loop.call_soon_threadsafe(self.place)
+        # COMPASS_LP_PLACE: a wake-up only; the job is placed at the loop's next
+        # deterministic point, never at whichever iteration takes this post.
+        self.loop.call_soon_threadsafe(_wake if self.lp else self.place)
+
+    def place_at_idle(self) -> bool:
+        """COMPASS_LP_PLACE, at the loop's idle point at its LP instant: place
+        every job submitted so far, in submission order (waiting for their
+        threads, which never wait on the loop); whether any was placed."""
+        if not self.lp or self.station is None:
+            return False
+        if not self.station.unresolved() and self.done.empty():
+            return False
+        self.note("idle")
+        self.place(wait=True)
+        return True
 
     def place(self, wait: bool = False) -> None:
         """On the loop thread: place the jobs whose threads are done, so a placed
@@ -661,6 +732,7 @@ class SimExecutor(ThreadPoolExecutor):
                 k, settle = self.done.get()
             self.settle[k] = settle
             for j in self.station.finish(k):
+                self.note("place", j, self.station.jobs[j][3], self.station.jobs[j][4])
                 done = self.settle.pop(j)
                 step = self._uv_step(j)
                 if done is not None and step:
@@ -685,6 +757,7 @@ class SimExecutor(ThreadPoolExecutor):
         """Under the shared lock: set again, at its new completion, the timer of
         each job whose result is still to come (in job order)."""
         for j in sorted(moved):
+            self.note("move", j, moved[j])
             entry = self.timers.get(j)
             if entry is None:
                 continue
@@ -742,7 +815,9 @@ def charge(d: float, gil: bool = False) -> None:
         if station is not None:
             loop.executor.place(wait=True)
             if station.gil:  # the loop's work holds the interpreter lock
-                rt.advance_to(station.hold(rt.now, d))
+                end = station.hold(rt.now, d)
+                loop.executor.note("hold", d, end)
+                rt.advance_to(end)
                 return
         rt.advance_to(rt.now + d)
 
@@ -938,6 +1013,11 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # Per output thread: its width-1 station, its open job, and the callbacks
         # that job posted.
         self.detok = threading.local()
+        # COMPASS_LP_PLACE: frames the output threads ended, (completion,
+        # (channel, seq), their callbacks' deque), for the idle point to time.
+        self.lp = lp_place()
+        self.frames: list = []
+        self.frames_lock = threading.Lock()
         self.ended = None  # at the +inf grant: (last LP time, wall time() then)
         super().__init__(CompassSelector(self))
         self.executor = SimExecutor(self)
@@ -996,7 +1076,31 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         d.station.finish(d.k)
         d.due.append(posted)
         c = d.station.completion(d.k)
+        if self.lp:
+            # COMPASS_LP_PLACE: the frame's timer is set at the loop's idle
+            # point (`drain_frames`), not in whichever iteration takes a post.
+            with self.rt.lock:
+                taken = self.rt.taken_by.get(threading.current_thread())
+            with self.frames_lock:
+                self.frames.append((c, taken if taken is not None else ("", d.k), d.due))
+            self._wake_loop()
+            return
         super().call_soon_threadsafe(self.call_at, c, self._post, d.due)
+
+    def _wake_loop(self) -> None:
+        super().call_soon_threadsafe(_wake)
+
+
+    def drain_frames(self) -> bool:
+        """COMPASS_LP_PLACE, at the idle point with no frame at an output
+        thread: set the timers of the frames ended since, in (completion,
+        channel, seq) order; whether there were any."""
+        with self.frames_lock:
+            frames, self.frames = self.frames, []
+        for c, taken, due in sorted(frames, key=lambda f: (f[0], f[1])):
+            self.executor.note("frame", c, taken)
+            self.call_at(c, self._post, due)
+        return bool(frames)
 
     def _post(self, due) -> None:
         # Each timer takes the oldest job's callbacks, so a thread's jobs post
@@ -1255,12 +1359,31 @@ class CompassSelector(selectors.DefaultSelector):
     def select(self, timeout=None):
         loop, rt = self.loop, self.loop.rt
         if not rt.in_run:  # before the run, or after the +inf grant
+            if loop.lp and loop.executor.station is not None:
+                # COMPASS_LP_PLACE past the run's end (wall time): what the
+                # threads ended still takes effect, as their posts did before.
+                placed = loop.executor.place_at_idle()
+                if loop.drain_frames() or placed:
+                    return []
             return super().select(timeout)
         if loop.executor.station is None:
             loop.executor.start_run()
         station = loop.executor.station
         # `timeout` is in time() units: it expires on the LP clock.
         deadline = math.inf if timeout is None else loop.time() + max(timeout, 0)
+        if loop.lp and timeout != 0:
+            # COMPASS_LP_PLACE: no callback is ready, so the loop is idle at its
+            # LP instant: the station's jobs submitted so far are placed, then
+            # the ended frames' timers set (once no frame is with an output
+            # thread), before hand-over, turns or a time request; the loop then
+            # runs what that made due.
+            placed = loop.executor.place_at_idle()
+            if not rt.inline_pending():
+                placed = loop.drain_frames() or placed
+            if placed:
+                # The timers it set are not in this select's timeout: asyncio
+                # takes them into its next one.
+                return []
         while True:
             loop.hand_over()
             ready = super().select(0)
