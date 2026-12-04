@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
-"""Mooncake's consumer takes the full transfer for a request with per-request
-cache state, even when the producer's `hash_block_size` matches its own.
-
-A block-only delta does not carry per-request state such as the SWA ring slot,
-so `has_per_req_cache` alone turns the incremental offset off. Compass's
-simulated decode side must find the same remote page geometry, and price the
-blocks Mooncake's worker slices.
+"""Mooncake's consumer skips the blocks its prefix cache holds when the
+producer's `hash_block_size` matches its own, a request with per-request cache
+state too: since ATOM #3901 that state moves whole as a slot, and its decode
+takes a KV-only hit (`supplies_state`). Before it, `has_per_req_cache` alone
+turned the incremental offset off. Compass's simulated decode side must find
+the same remote page geometry, skip the same blocks, say the same of the
+state, and price the blocks Mooncake's worker slices.
 """
 
 from __future__ import annotations
@@ -37,8 +37,8 @@ def _connector_module(monkeypatch):
     return importlib.import_module(CONNECTOR)
 
 
-@pytest.mark.parametrize("has_per_req_cache, expected", [(False, 4), (True, 0)])
-def test_per_request_cache_forces_the_full_transfer(
+@pytest.mark.parametrize("has_per_req_cache, expected", [(False, 4), (True, 4)])
+def test_a_cached_prefix_is_skipped_with_or_without_per_request_state(
     has_per_req_cache, expected, monkeypatch
 ):
     mc = _connector_module(monkeypatch)
@@ -95,7 +95,10 @@ def test_simulated_pages_line_up_matches_mooncake(consumer_dcp, monkeypatch):
         ), blob
 
 
-def test_an_unsharded_producer_into_dcp2_is_priced_on_mooncakes_slices(monkeypatch):
+@pytest.mark.parametrize("has_per_req_cache", [False, True])
+def test_an_unsharded_producer_into_dcp2_is_priced_on_mooncakes_slices(
+    has_per_req_cache, monkeypatch
+):
     """With a cached prefix, a DCP-1 producer feeding a DCP-2 consumer skips
     `src_block_skip_factor` source blocks per cached consumer block. The
     simulated decode side prices as many consumer blocks as Mooncake's worker
@@ -119,7 +122,7 @@ def test_an_unsharded_producer_into_dcp2_is_priced_on_mooncakes_slices(monkeypat
             kv_transfer_params=dict(blob),
             block_table=list(range(8)),
             state_slot=-1,
-            has_per_req_cache=False,
+            has_per_req_cache=has_per_req_cache,
             num_cached_tokens=cached * own * dcp,
         )
 
@@ -161,3 +164,26 @@ def test_an_unsharded_producer_into_dcp2_is_priced_on_mooncakes_slices(monkeypat
     assert body["num_computed_blocks"] == cached
     assert priced == len(body["dst_block_ids"]) == 3
     assert len(body["src_block_ids"]) * blob["block_size"] == priced * own * dcp
+
+
+@pytest.mark.parametrize("has_per_req_cache", [False, True])
+@pytest.mark.parametrize("is_producer", [False, True])
+@pytest.mark.parametrize("remote", [False, True])
+def test_the_simulated_side_says_what_mooncake_says_of_a_receive_s_state(
+    has_per_req_cache, is_producer, remote, monkeypatch
+):
+    """ATOM #3901: a decode receiving a per-request state model's request takes
+    its state whole from the producer (`supplies_state`), so its BlockManager
+    takes a KV-only hit; the simulated decode side says the same."""
+    mc = _connector_module(monkeypatch)
+    seq = SimpleNamespace(
+        has_per_req_cache=has_per_req_cache,
+        kv_transfer_params={"do_remote_prefill": remote},
+    )
+    ref = object.__new__(mc.MooncakeConnectorScheduler)
+    sim = object.__new__(SimulatedKVConnectorScheduler)
+    ref.is_producer = sim.is_producer = is_producer
+
+    said = ref.supplies_state(seq)
+    assert sim.supplies_state(seq) == said
+    assert said == (has_per_req_cache and remote and not is_producer)

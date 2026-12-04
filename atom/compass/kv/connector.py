@@ -872,6 +872,20 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._hash_block_size,
         )
 
+    def supplies_state(self, seq) -> bool:
+        """Mooncake's (ATOM #3901): a decode's receive of a per-request state
+        model's request (V4.1's SWA ring and compressor rows among them) has
+        its state written whole into its slot by the producer, so its
+        BlockManager takes a KV-only hit: no state gate, no restore of this
+        node's own images. The slot's bytes are priced with the transfer
+        (`TransferModel.slot_bytes`)."""
+        params = seq.kv_transfer_params or {}
+        return (
+            not self.is_producer
+            and seq.has_per_req_cache
+            and bool(params.get("do_remote_prefill"))
+        )
+
     # -- early handoff: prefill's admission (Mooncake's scheduler state) ----
 
     def admission_ready(self, seq) -> bool:
@@ -1122,12 +1136,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 f"request {seq.id!r} was prefilled over {stages} pipeline stages, "
                 f"and this connector prices {len(self._transfer)}"
             )
+        # A per-request state model's receive skips its cached prefix too: its
+        # state moves whole as a slot (ATOM #3901, Mooncake's `_receive_prefix`).
         computed = 0
-        if (
-            self._pages_line_up(params)
-            and self._hash_block_size > 0
-            and not seq.has_per_req_cache
-        ):
+        if self._pages_line_up(params) and self._hash_block_size > 0:
             computed = seq.num_cached_tokens // self._hash_block_size
         blocks = len(seq.block_table) - computed
         if self._early and params.get("chunked_transfer"):
