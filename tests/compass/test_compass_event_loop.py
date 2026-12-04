@@ -39,6 +39,7 @@ from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import (
     INTAKE_ORDER_ENV,
+    LP_PLACE_ENV,
     CompassEventLoop,
     CompassSelector,
     HttpChannel,
@@ -665,16 +666,25 @@ def test_compass_off_keeps_uvloop_and_on_names_a_loop_uvicorn_builds(run):
     assert config.get_loop_factory() is CompassEventLoop
 
 
+@pytest.mark.parametrize("lp", ["0", "1"], ids=["lp_place_off", "lp_place_on"])
 def test_select_returns_nothing_only_once_its_timeout_has_passed_on_the_lp_clock(
-    run, monkeypatch
+    run, monkeypatch, lp
 ):
+    # Under COMPASS_LP_PLACE=1 (#752 IRSW3) a select at the loop's idle point
+    # that placed station jobs returns nothing at once, so asyncio takes the
+    # timers it set into its next timeout; that is its only early return.
+    monkeypatch.setenv(LP_PLACE_ENV, lp)
     _idle_traffic(run)
     calls, select = [], CompassSelector.select
 
     def recorded(self, timeout=None):
         t0 = self.loop.time()
+        station = self.loop.executor.station
+        before = station.final if station is not None else 0
         got = select(self, timeout)
-        calls.append((t0, timeout, got, self.loop.time()))
+        station = self.loop.executor.station
+        placed = (station.final if station is not None else 0) > before
+        calls.append((t0, timeout, got, self.loop.time(), placed))
         return got
 
     monkeypatch.setattr(CompassSelector, "select", recorded)
@@ -695,13 +705,26 @@ def test_select_returns_nothing_only_once_its_timeout_has_passed_on_the_lp_clock
     early = [
         c for c in calls if not c[2] and c[3] < c[0] + (INF if c[1] is None else c[1])
     ]
-    assert calls and early == []
+    if lp == "0":
+        assert calls and early == []
+    else:
+        assert calls and early and all(c[4] for c in early)
 
 
-def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(run, caplog):
+@pytest.mark.parametrize("lp", ["0", "1"], ids=["lp_place_off", "lp_place_on"])
+def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(
+    run, caplog, monkeypatch, lp
+):
+    # Under COMPASS_LP_PLACE=1 (#752 IRSW3) the loop waits for the open job at
+    # its idle point, in the executor's placement, which warns once with its own
+    # message; the selector's stall wait is not reached.
+    monkeypatch.setenv(LP_PLACE_ENV, lp)
     _idle_traffic(run)
     run.rt.diag_s = 0.05
     loop = CompassEventLoop()
+    if lp == "1":  # the executor's wait warns after its station's diag_s
+        loop.executor.start_run()
+        loop.executor.station.diag_s = run.rt.diag_s
     stop = threading.Event()
 
     def poke():  # an unrelated fd event every 10 ms: a self-pipe write
@@ -727,7 +750,10 @@ def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(run, c
     warned = [
         r.getMessage() for r in caplog.records if "still waiting" in r.getMessage()
     ]
-    assert len(warned) == 1 and "station job 0 is open" in warned[0]
+    if lp == "0":
+        assert len(warned) == 1 and "station job 0 is open" in warned[0]
+    else:
+        assert len(warned) == 1 and "waits for station job 0, open after" in warned[0]
 
 
 def test_http_channel_refuses_a_plain_asyncio_loop():
