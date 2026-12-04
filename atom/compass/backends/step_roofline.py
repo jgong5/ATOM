@@ -297,6 +297,20 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     return work
 
 
+def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
+    """A block drafter's pass over a data-parallel group of `dp` ranks: each
+    rank runs `draft_group_bs` blocks of `width`, so the MoE gather carries
+    that many rows from every rank. Where every rank decodes, the blocks of
+    the group's decode rows are real, `moe_tokens` over this rank's query
+    length a row (DSpark's every row alike); where a rank prefills their
+    count is not known here and every gathered row is taken to route."""
+    real = None
+    if view.moe_tokens is not None and view.decode and not view.group_prefills:
+        real = view.moe_tokens // max(r.query_tokens for r in view.decode) * width
+    gathered = dp * view.draft_group_bs * width
+    return BatchView(block, moe_rows=gathered, moe_tokens=real)
+
+
 def routing_rows(view: BatchView, rows: int) -> tuple[int, int]:
     """Of `rows` rows the experts are handed, those routed to experts and the
     distinct tokens among them. On one rank (no `moe_rows`), the step's own
@@ -714,6 +728,9 @@ class StepRooflineBackend(CostBackend):
             block = tuple(
                 RequestShape(width, r.context_tokens + width, True) for r in rows
             )
+            dp = m.dims[6] if m.kind == "moe" else 1
+            if dp > 1 and view.draft_group_bs is not None:
+                return _drafter_group(view, block, dp, width), width * len(rows)
             return BatchView(block), width * len(rows)
         grouped = view.tbo_tokens is not None or view.moe_rows is not None
         if not m.replay or view.decode or grouped:

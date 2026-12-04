@@ -252,7 +252,11 @@ class BatchView:
     gather carries, which the MoE segment is priced from. It is None on one
     rank. `draft_moe_rows` is the rows the same gather carries on an MTP
     draft's first pass, which runs each rank's own token count; None on one
-    rank or with no such drafter. `draft_bs` is the batch an MTP drafter's
+    rank or with no such drafter. `draft_group_bs` is the batch a block
+    drafter's pass runs at on every rank of a data-parallel group, the
+    group's `running_bs` (`ForwardMode.decide`), which it pads its block to,
+    so its MoE gather carries that many blocks from each rank; None on one
+    rank or with no block drafter. `draft_bs` is the batch an MTP drafter's
     later passes run at, a row a sequence, padded past the rows: the step's
     `running_bs`, for a drafter that declares a draft graph; None for one
     that runs them at the rows, or with none. `draft_rows` is the rows the
@@ -316,6 +320,7 @@ class BatchView:
     capture_rung: int | None = None
     moe_rows: int | None = None
     draft_moe_rows: int | None = None
+    draft_group_bs: int | None = None
     draft_bs: int | None = None
     target_bs: int | None = None
     produces_output: bool | None = None

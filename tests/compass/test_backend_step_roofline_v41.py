@@ -14,16 +14,21 @@ process-global.
 """
 
 import collections
+import dataclasses
 import json
 import os
 import pathlib
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
+import torch
 from test_backend_step_linear import backend
 from test_backend_step_linear import view as linear_view
-from test_backend_step_roofline_v4 import BOUND, _module, machine, view
+from test_backend_step_roofline_v4 import BOUND, EP_OFF, _module, machine, view
+from test_dp_step_max import runner
+from test_moe_gather_rows import decode
 
 from atom.compass.backends import BatchView, CostRefused, RequestShape
 from atom.compass.backends.step_roofline import (
@@ -33,6 +38,7 @@ from atom.compass.backends.step_roofline import (
     StepRooflineBackend,
 )
 from atom.compass.backends.work import Work, allgather, elementwise, gemm
+from atom.compass.runner import projection
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = TREE / "tests" / "models" / "deepseek_v41" / "fixtures" / "config.json"
@@ -228,6 +234,64 @@ def test_a_step_the_law_refuses_takes_the_drafters_terms_from_the_roofline():
     assert cost.draft_seconds == alone.draft_seconds > 0
     for term in cost.draft_terms:
         assert term.provenance.refusals == refused.value.declined
+
+
+#: A drafter's MoE over a data-parallel group of 2, its block 3 wide.
+DRAFT_MOE = Module("draft.experts", "moe", EP_OFF, "fp4", ranks=2, draft=3)
+
+
+@BOUND
+def test_a_block_drafters_moe_over_a_dp_group_gathers_the_groups_batch(spec):
+    # This rank decodes two rows of 4 tokens in a group of 2 whose running
+    # batch is 4, the group's real tokens 12 (three rows): the drafter's MoE
+    # gathers 2 ranks x 4 blocks x 3 = 24 rows, the 3 rows' blocks real, as
+    # the same MoE on this rank's two blocks with that gather.
+    rows = (RequestShape(4, 9, True),) * 2
+    step = BatchView(rows, moe_rows=8, moe_tokens=12, draft_group_bs=4)
+    block = (RequestShape(3, 12, True),) * 2
+    alone = dataclasses.replace(DRAFT_MOE, draft=0)
+
+    def drafted(step):
+        cost = StepRooflineBackend(spec, [DRAFT_MOE]).price(step)
+        return {t.name: t.seconds for t in cost.draft_terms}["draft roofline.moe"]
+
+    gathered = BatchView(block, moe_rows=24, moe_tokens=9)
+    priced = _cost([alone], gathered, spec)["roofline.moe"]
+    assert drafted(step) == pytest.approx(priced)
+    # A prefilling peer: the gather's height alike, every row taken to route.
+    mixed = BatchView(rows, moe_rows=8, group_prefills=True, draft_group_bs=4)
+    every = _cost([alone], BatchView(block, moe_rows=24), spec)["roofline.moe"]
+    assert drafted(mixed) == pytest.approx(every)
+    assert every >= priced
+    # With no group batch stated the drafter's MoE is refused, by name.
+    with pytest.raises(CostRefused, match="2 data-parallel ranks, and no moe_rows"):
+        drafted(BatchView(rows, moe_rows=8, moe_tokens=12))
+
+
+def test_a_block_drafters_batch_view_states_the_groups_running_batch():
+    # Two ranks decode 3 and 2 tokens at a running batch of 4: a block drafter
+    # pads its pass to it, an MTP one states its own gather instead.
+    r = runner(None, dp_size=2)
+    sync = SimpleNamespace(
+        scheduled_tokens_per_dp_rank=torch.tensor([3, 2]),
+        ub_tokens_across_dp=None,
+        any_rank_needs_eager=False,
+        max_final_requests_across_dp=0,
+    )
+    mode = SimpleNamespace(
+        sync=sync,
+        is_prefill=False,
+        tbo_collective_active=False,
+        running_tokens_are_unified=True,
+        running_tokens=4,
+        use_cudagraph=True,
+        running_bs=4,
+    )
+    r.drafter = SimpleNamespace(is_block_drafter=True, mtp_k=5)
+    view = projection.batch_view(decode(3), mode, r)
+    assert (view.draft_group_bs, view.draft_moe_rows) == (4, None)
+    r.drafter = None
+    assert projection.batch_view(decode(3), mode, r).draft_group_bs is None
 
 
 BUILD = """

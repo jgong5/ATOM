@@ -211,7 +211,8 @@ def batch_view(
     variable-length gather carries each rank's own count. An MTP drafter's
     first pass runs each rank's target token stream unpadded, so its gather is
     always the variable-length one (`EagleProposer.propose`); a block drafter
-    pads its passes to the group and is left out. Its later passes run at
+    pads its passes to the group's `running_bs` (`draft_group_bs`), its
+    gather that batch's blocks from each rank. Its later passes run at
     `running_bs`, on any step, when it declares a draft graph, else at the
     rows (`draft_bs`), where the gather carries each rank's rows (`draft_rows`):
     every rank decoding, its tokens over a row's query, every row's alike; else
@@ -224,6 +225,7 @@ def batch_view(
     A model with KDA layers states its step's state work (`kda`, `kda_counts`).
     """
     draft_moe_rows = moe_tokens = dp_rank = draft_bs = target_bs = draft_rows = None
+    draft_group_bs = None
     group_max_tokens = None
     drafter = getattr(runner, "drafter", None)
     if getattr(drafter, "step", None) is not None:  # `EagleProposer`'s pass
@@ -246,6 +248,10 @@ def batch_view(
             moe_rows = _data_parallel_size(runner) * mode.running_tokens
         else:
             moe_rows = gathered
+        if drafter is not None and drafter.is_block_drafter:
+            # DSpark's `_propose`: the block pass runs at the group's agreed
+            # `running_bs` on every rank, its gather unified at that height.
+            draft_group_bs = int(mode.running_bs)
         if drafter is not None and not drafter.is_block_drafter:
             draft_moe_rows = gathered
             if draft_bs is None and drafter.mtp_k > 1:
@@ -278,6 +284,7 @@ def batch_view(
         capture_rung=_rung(mode),
         moe_rows=moe_rows,
         draft_moe_rows=draft_moe_rows,
+        draft_group_bs=draft_group_bs,
         draft_bs=draft_bs,
         target_bs=target_bs,
         produces_output=batch.produces_output(),
