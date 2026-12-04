@@ -368,8 +368,9 @@ M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D9
   does, so a record whose rail warmup has no export, as r8's, grades the same steps as
   with one; and, for X,
   #4258's router fix (#4261, `236c98168`), landed by #4301 as `250fdaa3e`. Pricing a KV
-  write's fan-in on its decode rank's NIC (#4307) moves X's simulated write by about 9 ms
-  at p50 and 24 ms at p90, under 1% of its TTFT p90, so X does not wait for that code.
+  write's fan-in on its decode rank's NIC (#4307) moves X's simulated write by about 9.5
+  ms at p50 and 26 ms at p90, under 1% of its TTFT p90, so X did not wait for that code,
+  which #4447 and #4449 landed.
   Each per-cell value is measured from that cell's calibration records only, and its
   registration states every switch it runs with; making them defaults comes after M3.
 
