@@ -2964,7 +2964,7 @@ That record runs on one node, its rail a loopback. At its link, 0.286 ms + bytes
 GB/s, and that rate, r8's writes read write-done p50/p90/p99 31.9/100.6/238.1 ms against
 28.3/83.3/206.1 real, signed median +8.5% against -14.1% on pair links, which read
 22.4/74.7/155.6 ([#4449](https://github.com/jgong5/ATOM/pull/4449)'s Evidence): p90 +21%,
-where pair links read -10%; p99 +16%, pair links -25%. So at X's calibration rate the
+where pair links read -10%; p99 +15.5%, pair links -24.5%. So at X's calibration rate the
 shared NIC is closer at p50 and p99 and further at p90. A shared NIC prices one prefill
 stage, and refuses more.
 
@@ -3010,9 +3010,8 @@ and #4323's post-write tail. Code tasks under #4302, both landed:
 2. **Setup per rank pair on a shared NIC** (`atom/compass/kv/transfer.py`,
    `atom/compass/kv/connector.py`, #4447, 76880deb9): `SharedNic.add` takes the write's
    rank pair and pays `setup_s` on that pair's first write that moves bytes; decode's NIC
-   passes the pair it posts on. CPU tests in
-   `tests/compass/test_kv_simulated_connector.py` and `test_kv_remote_prefill.py`: two
-   prefill ranks' first writes into one decode rank's NIC each pay the setup; under a
+   passes the pair it posts on. CPU tests in `tests/compass/test_kv_remote_prefill.py`:
+   two prefill ranks' first writes into one decode rank's NIC each pay the setup; under a
    stated setup, no prefill write is done after decode's. Named result: those tests, red
    at the base and green at the head.
 
