@@ -117,6 +117,11 @@ DEFAULT_ALLOW_LIST: dict[str, str] = {
         "step timestamps read; installed only on a real recording, and a "
         "simulated run's hold is the clocked hook's (atom/compass/kv/load_wait.py)"
     ),
+    "atom/compass/parity/mono.py": (
+        "a recording real runner's DeepSeek-V4.1 mono builds, timed on the wall "
+        "clock its run.json's compile stamps and serving start are on, and its "
+        "prebuild's seconds; a simulated run binds no mono runner, so neither runs"
+    ),
     "atom/compass/parity/traffic.py": (
         "a real run's send times, on the clock its runner's step timestamps "
         "read; a simulated run's traffic LP sends on the run's clock"
