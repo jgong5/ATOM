@@ -659,10 +659,12 @@ class SimExecutor(ThreadPoolExecutor):
                 self.trace = open(Path(record) / "station.trace", "a", buffering=1)
 
     def note(self, kind: str, *fields) -> None:
-        """One `STATION_TRACE_ENV` line: LP ns, kind, fields; nothing when off."""
+        """One `STATION_TRACE_ENV` line: LP ns, kind, fields; nothing when off. Past the run's +inf grant (teardown) the LP time
+        is not finite: written as "inf"."""
         if self.trace is not None:
             rt = clock.installed()
-            t = round((rt.now if rt is not None else 0.0) * 1e9)
+            now = rt.now if rt is not None else 0.0
+            t = round(now * 1e9) if math.isfinite(now) else "inf"
             self.trace.write(" ".join([str(t), kind] + [repr(f) for f in fields]) + "\n")
 
     def submit(self, fn, /, *args, **kwargs) -> Future:

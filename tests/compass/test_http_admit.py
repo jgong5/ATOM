@@ -607,3 +607,23 @@ def test_frames_timers_are_set_in_one_order_whatever_the_wall_under_lp_place():
     a = run([(7, 0.2), (3, 0.2)])
     b = run([(3, 0.2), (7, 0.2)])
     assert a == b == [(pytest.approx(1.2), ("P->D:relay", 3)), (pytest.approx(1.2), ("P->D:relay", 7))]
+
+
+def test_a_trace_line_past_the_inf_grant_writes_inf(monkeypatch, tmp_path):
+    # #752 IRSW3 w1c16 (g08, mi308-18): past the run's +inf grant a frontend's
+    # teardown reached the idle point with COMPASS_STATION_TRACE=1; the trace
+    # line's LP time is not finite (it raised OverflowError there, so that
+    # frontend wrote no hand-in). Written as "inf"; a finite time as LP ns.
+    from types import SimpleNamespace
+
+    ex = SimExecutor(_PostLoop(), max_workers=1)
+    try:
+        ex.trace = open(tmp_path / "station.trace", "a", buffering=1)
+        monkeypatch.setattr(compass_loop.clock, "installed", lambda: SimpleNamespace(now=float("inf")))
+        ex.note("idle")
+        monkeypatch.setattr(compass_loop.clock, "installed", lambda: SimpleNamespace(now=1.5))
+        ex.note("hold", 0.25, 1.75)
+        ex.trace.close()
+        assert (tmp_path / "station.trace").read_text().splitlines() == ["inf idle", "1500000000 hold 0.25 1.75"]
+    finally:
+        ex.shutdown()
