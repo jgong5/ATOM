@@ -4280,11 +4280,11 @@
    "mechanism_why": "starting a process cannot park; the checking command is no LP"
   },
   {
-   "id": "atom/compass/drive/lacking.py::_token_graphs::child.submit(_resolving, _builder_records, family, arch, of)::executor_handoff#0",
+   "id": "atom/compass/drive/lacking.py::_token_graphs::child.submit( _resolving, _builder_records, (family, deployment), arch, of )::executor_handoff#0",
    "file": "atom/compass/drive/lacking.py",
    "symbol": "_token_graphs",
    "call": "child.submit",
-   "expr": "child.submit(_resolving, _builder_records, family, arch, of)",
+   "expr": "child.submit( _resolving, _builder_records, (family, deployment), arch, of )",
    "shape": "executor_handoff",
    "peer": "process",
    "why": "the check hands that process the builder's attention family and the device arch",
