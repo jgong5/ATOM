@@ -130,6 +130,7 @@ import collections
 import contextlib
 import dataclasses
 import functools
+import heapq
 import itertools
 import logging
 import math
@@ -158,6 +159,23 @@ logger = logging.getLogger(__name__)
 #: ('... of ..., N chunks: queued at A, from B to C', `lmcache_offload.Lanes`); hand-off steps and first forwards are in the step
 #: tables. Logging only: no clock call, no state the run reads; unset, nothing is installed.
 LOOKUP_STAMPS = "COMPASS_LOOKUP_STAMPS"
+#: ``COMPASS_STORE_SAVE_PRESENCE=1`` (opt-in; unset or 0, nothing changes; any other value refused; with
+#: ``COMPASS_STORE_STAGE_STREAM=1`` and ``COMPASS_STORE_LAUNCHED_QUEUE=1``): each save window is decided at its own start
+#: from what the Store holds then, as ATOM's worker asks the master once a window when its save reaches it
+#: (kv_store/worker.py ``_save_segments`` l.718-764, BatchExistKey, a read lease on each key found): its held runs
+#: are skipped, each run it does not hold is one pack kernel and its put (``_held_runs`` l.170), and the save puts
+#: only those keys. The head's shell keeps a SHADOW of LP mooncake_store's master (`_Shadow`): fed every event the
+#: master has from this engine -- its puts, its windows' leases, its lookups' leases off their replies -- at the
+#: master's own times, and evicting as the master does, it holds exactly the master's objects while this engine
+#: is the Store's only client (refused otherwise). Every lookup reply checks it (``presence_mismatch_keys``).
+SAVE_PRESENCE = "COMPASS_STORE_SAVE_PRESENCE"
+#: ``COMPASS_STORE_SAVE_PERKERNEL=<law json>`` (opt-in, refused without `SAVE_PRESENCE`): a save step's Store-scope
+#: terms a rank, CAL means (s88c3loc/rules/SAVEPX_RULE): ``lookup_win`` (a window's exists call, in place of the
+#: entry's per-window floor), ``enq_seg`` (a pack's host enqueue, before its kernel joins the stream), ``put_chunk``
+#: (in place of the per-chunk floor) and ``fence_rd`` (a fence's own record + destroy outside PP IPC holds).
+SAVE_PERKERNEL = "COMPASS_STORE_SAVE_PERKERNEL"
+#: `SAVE_PERKERNEL`'s law fields, one value a writer rank each.
+PERKERNEL_FIELDS = ("lookup_win", "enq_seg", "put_chunk", "fence_rd")
 _STAMP_SHELL = None  # the shell that stamps (one Store scheduler half a process), None unset
 _STAMP_SCHED = None  # the ATOM scheduler inside its `_early_load_tier_prefixes` call, None outside (LOOKUP_STAMPS)
 _KVSPLIT_EVERY_S = 1.0  # `LOOKUP_STAMPS`: the holder split at most this often (the step loop's clock)
@@ -204,6 +222,123 @@ def _gate_inputs(state, seq=None, seq_id=None) -> dict:
         "need": int(bm.num_pool_blocks(len(seq))) if seq is not None else None,
         "held": int(state.held_blocks()),
     }
+
+
+def save_presence_on() -> bool:
+    """`SAVE_PRESENCE` set to 1; unset or 0 false; any other value refused."""
+    value = os.environ.get(SAVE_PRESENCE, "0")
+    if value not in ("", "0", "1"):
+        raise ValueError(f"{SAVE_PRESENCE}={value!r} is refused: 1 (on), or unset / 0 (off)")
+    return value == "1"
+
+
+def save_perkernel_law(world: int) -> dict | None:
+    """`SAVE_PERKERNEL`'s law, checked (`PERKERNEL_FIELDS`, `world` non-negative seconds each); None unset."""
+    import json
+
+    path = os.environ.get(SAVE_PERKERNEL, "")
+    if path in ("", "0"):
+        return None
+    if not save_presence_on():
+        raise ValueError(f"{SAVE_PERKERNEL} is refused without {SAVE_PRESENCE}=1: the two price a save together")
+    law = json.loads(Path(path).read_text())
+    for name in PERKERNEL_FIELDS:
+        value = law.get(name)
+        if not (
+            isinstance(value, list)
+            and len(value) == world
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 for v in value)
+        ):
+            raise ValueError(f"{SAVE_PERKERNEL} law {path}: {name} is {value!r}, not {world} non-negative seconds")
+    return {name: [float(v) for v in law[name]] for name in PERKERNEL_FIELDS}
+
+
+class _Shadow:
+    """`SAVE_PRESENCE`: LP mooncake_store's master as this engine's own events make it, at the master's times.
+
+    The master (`mooncake_store_server.MooncakeStoreLP`) at each of its times: finishes the calls ending then (a
+    lookup's exists, leasing each key found to the reply's deadline), then runs its events in order (puts' starts
+    and ends, a save's window leases), then an eviction round if one is due. The shadow is fed the same: a reply's
+    lease at the call's end (``deadline - TTL``; first at equal times), a sent put or save at its arrival as the
+    master takes it; `advance` runs them and the rounds up to a time, in the master's order, on the master's own
+    code (`mooncake_store_server.master_of`)."""
+
+    def __init__(self, entry: dict, ttl: float, publisher: str) -> None:
+        from atom.compass.kv import mooncake_store_server as store
+
+        self.master, self.ttl, self.publisher = store.master_of(entry), ttl, publisher
+        self.refusal = store.MooncakeStoreRefusal
+        self.events: list = []  # (time, 0 a finish | 1 an event, order, action)
+        self._order = itertools.count()
+        self.now = -math.inf
+        self.late = 0  # events fed for a time already run past
+        self.refused = 0  # puts the master refuses (it refuses the run)
+
+    def _at(self, t: float, prio: int, action) -> None:
+        if t < self.now:
+            self.late += 1
+        heapq.heappush(self.events, (t, prio, next(self._order), action))
+
+    def advance(self, t: float) -> None:
+        """Run every event and eviction round up to `t`, in the master's order."""
+        master = self.master
+        while True:
+            ne = self.events[0][0] if self.events else math.inf
+            nt = master.next_tick(self.now)
+            at = min(ne, nt)
+            if at > t:
+                break
+            self.now = max(self.now, at)
+            while self.events and self.events[0][0] <= at:
+                _, _, _, action = heapq.heappop(self.events)
+                action(at)
+            if master.next_tick(at) <= at:
+                master.evict(at)
+
+    def held(self, keys: list[str], t: float) -> list[bool]:
+        """Whether the master holds each of `keys` published at `t` (`ReadExistence`)."""
+        self.advance(t)
+        pool = getattr(self.master, "_pool", None)
+        out = []
+        for key in keys:
+            obj = (pool(key) if pool is not None else self.master).objects.get(key)
+            out.append(obj is not None and obj.published)
+        return out
+
+    def replied(self, keys: list[str], deadline: float) -> dict:
+        """A lookup's reply (its keys asked, its lease `deadline`): its exists at the call's end, first at that
+        time; returns a dict the reply's present keys are checked against once it has run."""
+        out: dict = {}
+
+        def finish(now: float) -> None:
+            split = getattr(self.master, "_split", None)
+            parts = split(keys) if split is not None else [(self.master, (keys, None))]
+            for master, (ks, _) in parts:
+                for key in ks:
+                    obj = master.objects.get(key)
+                    if obj is not None and obj.published:
+                        out[key] = obj.publisher
+                        master._lease(obj.group, deadline)
+
+        self._at(deadline - self.ttl, 0, finish)
+        return out
+
+    def saved(self, keys, groups, start: float, end: float, leases, arrival: float, kind: str = "save") -> None:
+        """A put (``"put"``) or a save (``"save"``: its windows' leases first) sent to arrive at `arrival`."""
+        master = self.master
+        if kind == "save":
+            for t_window, found in leases:
+                self._at(max(t_window, arrival), 1, lambda t, f=found: master.exists(f, t))
+
+        def take(now: float) -> None:
+            try:
+                new = master.put(keys, groups, self.publisher, now)
+            except self.refusal:
+                self.refused += 1
+                return
+            self._at(max(end, arrival), 1, lambda t: master.publish(new, t))
+
+        self._at(max(start, arrival), 1, take)
 
 
 def lookup_stamps_on() -> bool:
@@ -725,6 +860,10 @@ class StoreShell:
         self._past_get = store.past_lease_get()
         if self._past_get and self._stage is not None:
             self._stage.on_start = self._stage_started
+        # COMPASS_STORE_SAVE_PRESENCE=1 (+ COMPASS_STORE_SAVE_PERKERNEL): each save window decided at its start.
+        self._shadow = self._pk = None
+        if save_presence_on():
+            self._init_save_presence(entry, rt)
         self._tp = KVOutputAggregator(world_size=self._world)
         self._held = None  # what the ranks reported at the previous call
         self._socks: dict = {}  # channel -> its DEALER
@@ -747,6 +886,9 @@ class StoreShell:
             # COMPASS_PP_IPC_HOLD=1: fences held by a PP IPC hold, and their seconds.
             self.counts |= {"hold_waits": 0, "hold_wait_s": 0.0}
             self._stage.counts = self.counts
+        if self._shadow is not None:
+            self.counts |= {"presence_windows": 0, "presence_found": 0, "presence_runs": 0,
+                            "presence_mismatch_keys": 0, "presence_late_events": 0, "presence_refused": 0}
         self.offered_late_s = 0.0  # the latest offer's lateness, at most
         if self._offer is None:
             self._install_flush()
@@ -762,6 +904,36 @@ class StoreShell:
         while len(seen) > 4 * self._lookup.capacity:
             seen.popitem(last=False)
         _stamp("seen", sid=sid, how=how)
+
+    def _init_save_presence(self, entry: dict, rt) -> None:
+        """`SAVE_PRESENCE`: refused off the stage stream's launched queue, with a Store emptied between client runs
+        or with another engine on the Store (the shadow sees this engine's events only), or with a hop no shorter
+        than the steps' margin (a reply must be in before a window it may change is decided)."""
+        from atom.compass.kv import mooncake_store_server as store
+
+        if self._stage is None or not stage_stream.launched_queue():
+            raise ValueError(
+                f"{SAVE_PRESENCE}=1 decides each save window on its stage's stream: set "
+                f"{stage_stream.ENV}=1 and {stage_stream.LAUNCHED_ENV}=1"
+            )
+        if any(field in entry for field in store.CLIENT_RUN_FIELDS):
+            raise ValueError(f"{SAVE_PRESENCE}=1 shadows a Store never emptied: the entry states {store.CLIENT_RUN_FIELDS}")
+        target = rt.table.channel(self._xfer).target
+        others = sorted(c.name for c in rt.table.channels_into(target) if c.source != rt.me)
+        if others:
+            raise ValueError(
+                f"{SAVE_PRESENCE}=1 shadows the Store from this engine's own calls, and other engines call it: "
+                f"{', '.join(others)}"
+            )
+        if not self._hop < stage_stream.NOTE_MARGIN_S:
+            raise ValueError(
+                f"{SAVE_PRESENCE}=1: the Store hop {self._hop} s is not shorter than the steps' margin "
+                f"{stage_stream.NOTE_MARGIN_S} s"
+            )
+        self._shadow = _Shadow(entry, self._ttl, self._me)
+        self._shadow_checks: list = []  # (call end, shadow's present, reply's present)
+        self._pk = save_perkernel_law(self._world)
+        self._stage.save_step = self._save_step
 
     def __getattr__(self, name: str):
         inner = self.__dict__.get("_inner")
@@ -962,10 +1134,13 @@ class StoreShell:
             self._socks[ch] = sock
         return self._socks[ch]
 
-    def _send(self, ch: str, payload) -> None:
+    def _send(self, ch: str, payload) -> float:
+        """Send `payload` on `ch` now; return its arrival."""
         rt = self._rt
-        header = pickle.dumps((ch, *rt.stamp_send(ch)))
+        stamp = rt.stamp_send(ch)
+        header = pickle.dumps((ch, *stamp))
         self._socket(ch).send_multipart([header, pickle.dumps(payload)])
+        return stamp[0]
 
     def _take(self) -> None:
         """On the step loop in a run: flush the queued offers, then take every
@@ -1011,6 +1186,9 @@ class StoreShell:
         rid, start, deadline, present = reply
         with self._lock:
             kind, fn, args, future, keys = self._calls.pop(rid)
+        shadow = self.__dict__.get("_shadow")
+        if shadow is not None:  # SAVE_PRESENCE: the master's exists at the call's end, checked once it has run
+            self._shadow_checks.append((deadline - self._ttl, shadow.replied(keys, deadline), present))
         if kind == "get":  # COMPASS_STORE_PAST_LEASE_GET=1: a load's get
             req, k = args
             logger.info(
@@ -1309,6 +1487,21 @@ class StoreShell:
                 None,
             )
             steps = stage_stream.load_steps(terms["load"][k], size, n, fails) if n else []
+        elif self.__dict__.get("_shadow") is not None:  # SAVE_PRESENCE: each window decided at its start
+            size = terms["save_window"][k]
+            steps = [None] * len(range(n, 0, -size)) if n else []
+            if _STAMP_SHELL is not None:
+                missing = [sum(key not in present for key in keys[max(0, i - size) : i]) for i in range(n, 0, -size)]
+                _stamp(
+                    "savepx", rid=str(req.req_id), k=k, handoff=t, first=first, n=n, win=size, miss=missing,
+                    leased=str(req.req_id) in self._leases, dl=deadline,
+                )
+            lease = {"deadline": deadline, "present": present, "pres": self._presence_of(k, req, first, end, keys, size)}
+            copy = stage_stream.Copy(k, kind, req, t, steps, n, producer=True, extra=lease)
+            if self._pk is not None:
+                copy.fence_rd = self._pk["fence_rd"][k]
+            self._stage.queue(copy)
+            return
         else:
             size = terms["save_window"][k]
             # ATOM's worker takes a save's windows highest first.
@@ -1329,10 +1522,87 @@ class StoreShell:
             )
         )
 
+    def _presence_of(self, k: int, req, first: int, end: int, keys: list[str], size: int) -> dict:
+        """`SAVE_PRESENCE`: what a save's windows are decided over (`_save_step`)."""
+        from atom.kv_transfer.offload.mooncake_store.keys import chunk_group_ids
+
+        groups = chunk_group_ids(self._namespace, req.chunk_hashes, first, end) if end > first else []
+        draft = self._draft_save_keys(k, req, first, end) if self._draft_keyed is not None else []
+        return {"keys": keys, "groups": groups, "win": size, "w": 0, "draft": draft,
+                "put": [], "pgroups": [], "leases": [], "kern": 0, "found": 0}
+
+    def _save_step(self, copy, i: int, t: float) -> None:
+        """`SAVE_PRESENCE`: save window ``w`` of `copy` (step `i`), decided at its start `t` as ATOM's worker runs it
+        (`_save_segments`, `_held_runs`): its exists (the entry's per-window floor, or `SAVE_PERKERNEL`'s
+        ``lookup_win``), then for each run the Store does not hold, highest first, a pack kernel (its host enqueue
+        ``enq_seg`` first) and the run's put; a window held whole is its exists only. The keys found are leased at
+        `t` (sent with the put), the rest put. The draft objects are asked with the first window (ATOM saves them
+        first) and their seconds stay the entry's fixed term."""
+        px = copy.extra["pres"]
+        k, w = copy.rank, px["w"]
+        px["w"] = w + 1
+        size, n = px["win"], copy.chunks
+        hi = n - w * size
+        lo = max(0, hi - size)
+        keys, groups = px["keys"][lo:hi], px["groups"][lo:hi]
+        held = self._shadow.held(keys, t)
+        found = [key for key, h in zip(keys, held) if h]
+        if w == 0 and px["draft"]:
+            dheld = self._shadow.held(px["draft"], t)
+            found += [key for key, h in zip(px["draft"], dheld) if h]
+            for key, h in zip(px["draft"], dheld):
+                if not h:
+                    px["put"].append(key)
+                    px["pgroups"].append(key)  # a draft object is its own group
+        if found:
+            px["leases"].append((t, found))
+        runs, top = [], len(keys)
+        while top > 0:  # maximal runs alike, the highest first
+            state, low = held[top - 1], top - 1
+            while low > 0 and held[low - 1] == state:
+                low -= 1
+            if not state:
+                runs.append((low, top))
+            top = low
+        for low, top in runs:
+            px["put"] += keys[low:top]
+            px["pgroups"] += groups[low:top]
+        fixed, per_window, per_segment, per_chunk = self._stage_terms["save"][k]
+        pk = self._pk
+        look = pk["lookup_win"][k] if pk is not None else per_window
+        enq = pk["enq_seg"][k] if pk is not None else 0.0
+        put = pk["put_chunk"][k] if pk is not None else per_chunk
+        if runs:
+            steps = [((look if j == 0 else 0.0) + enq, per_segment, put * (top - low)) for j, (low, top) in enumerate(runs)]
+        else:
+            steps = [(look, None, 0.0)]
+        if hi - size <= 0:  # the last window: the fixed term ends the save
+            pre, kernel, post = steps[-1]
+            steps[-1] = (pre, kernel, post + fixed)
+        copy.steps[i : i + 1] = steps
+        px["kern"] += len(runs)
+        px["found"] += sum(held)
+        self.counts["presence_windows"] += 1
+        self.counts["presence_found"] += sum(held)
+        self.counts["presence_runs"] += len(runs)
+
+    def _shadow_check(self) -> None:
+        """`SAVE_PRESENCE`: each lookup reply's present keys against the shadow's exists at its end, once run."""
+        checks, keep = self._shadow_checks, []
+        for end, got, present in checks:
+            if end <= self._shadow.now:
+                self.counts["presence_mismatch_keys"] += len(set(got) ^ set(present))
+            else:
+                keep.append((end, got, present))
+        self._shadow_checks = keep
+
     def _stage_run_due(self) -> None:
         """Take the later stages' notes: their forwards join their timelines,
         their hand-offs queue their ranks' copies; decide every step due a
         note's margin ago; finish each copy ended, in end order."""
+        if self.__dict__.get("_shadow") is not None:
+            # SAVE_PRESENCE: every reply in before any window it may change is decided.
+            self._take()
         now = self._rt.read_clock()
         path = getattr(self, "_pp_path", None)  # COMPASS_STORE_PP_REPORT=1
         if path is not None:
@@ -1398,6 +1668,23 @@ class StoreShell:
             k,
         )
         first, end = self._chunks(copy.kind, req)
+        extra = getattr(copy, "extra", None)
+        px = extra.get("pres") if copy.kind == "save" and isinstance(extra, dict) else None
+        if px is not None:  # SAVE_PRESENCE
+            if end > first:
+                payload = ("save", px["put"], px["pgroups"], copy.start, copy.end, px["leases"])
+                arrival = self._send(self._xfer, payload)
+                shadow = self._shadow
+                shadow.saved(px["put"], px["pgroups"], copy.start, copy.end, px["leases"], arrival)
+                self.counts["saves"] += k == 0
+                self.counts["presence_late_events"] = shadow.late
+                self.counts["presence_refused"] = shadow.refused
+                self._shadow_check()
+                if _STAMP_SHELL is not None:
+                    _stamp("savepres", rid=str(req.req_id), k=k, start=copy.start, end=copy.end, n=copy.chunks,
+                           put=len(px["put"]), found=px["found"], kern=px["kern"], leases=len(px["leases"]))
+            rank._guard("save", rank._do_save_req, req)
+            return
         if copy.kind == "save":
             if end > first:
                 hashes = req.chunk_hashes

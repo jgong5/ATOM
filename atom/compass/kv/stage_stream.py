@@ -472,6 +472,10 @@ class Copy:
     end: float | None = None
     waited: float = 0.0  # on the stream
     slot: int = 0
+    # COMPASS_STORE_SAVE_PERKERNEL: a fence's own record + destroy seconds,
+    # added after its kernel's device end when no PP IPC hold decides its
+    # return (a held fence is the hold's); 0: nothing added.
+    fence_rd: float = 0.0
 
 
 class StreamCopies:
@@ -527,6 +531,11 @@ class StreamCopies:
         # seconds as it starts, returns the get's seconds (`StoreShell._get_price`);
         # None: the step's own.
         self.get_price = None
+        # COMPASS_STORE_SAVE_PRESENCE=1: called with a copy, a step index whose step
+        # is None (an undecided save window) and the window's start, once `advance`
+        # reaches that start; it replaces the step with the window's steps
+        # (`StoreShell._save_step`). None: every step is decided at queue time.
+        self.save_step = None
 
     def __bool__(self) -> bool:
         return bool(self._events) or any(self._queues.values())
@@ -552,7 +561,10 @@ class StreamCopies:
 
     def _push(self, copy: Copy, i: int, t: float) -> None:
         """Step `i` of `copy`, starting at `t`: decided at its kernel's
-        enqueue, ``pre`` later."""
+        enqueue, ``pre`` later; an undecided save window (None) at its start."""
+        if copy.steps[i] is None:  # COMPASS_STORE_SAVE_PRESENCE=1: `advance` decides it at t
+            heapq.heappush(self._events, (t, next(self._order), copy, i))
+            return
         if self.get_price is not None and copy.kind == "load" and copy.steps[i][0] > 0:
             pre, kernel, post = copy.steps[i]
             copy.steps[i] = (self.get_price(copy.rank, t, pre), kernel, post)
@@ -596,6 +608,8 @@ class StreamCopies:
                 if self.counts is not None and ret > done:
                     self.counts["hold_waits"] += 1
                     self.counts["hold_wait_s"] += ret - done
+                if copy.fence_rd and not ret > done:  # SAVE_PERKERNEL: an unheld fence's own cost
+                    ret += copy.fence_rd
                 if self.on_window is not None and copy.kind == "save" and post > 0:
                     self.on_window(copy.rank, "put", ret, ret + post)
                 if i + 1 < len(copy.steps):
@@ -604,6 +618,10 @@ class StreamCopies:
                     self._end(copy, ret + post)
                 continue
             t1, _, copy, i = event
+            if copy.steps[i] is None:  # COMPASS_STORE_SAVE_PRESENCE=1: the window, decided at its start
+                self.save_step(copy, i, t1)
+                self._push(copy, i, t1)
+                continue
             _, kernel, post = copy.steps[i]
             if kernel is None:
                 end = t1 + post
@@ -628,6 +646,8 @@ class StreamCopies:
                 if self._holds:  # its fence's return, decided at its device end
                     heapq.heappush(self._events, (done, next(self._order), copy, i, (t1, done, post)))
                     continue
+                if copy.fence_rd:  # SAVE_PERKERNEL: the fence's own record + destroy
+                    done += copy.fence_rd
                 end = done + post
                 if self.on_window is not None and copy.kind == "save" and post > 0:
                     self.on_window(copy.rank, "put", done, end)

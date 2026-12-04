@@ -817,6 +817,26 @@ class MooncakeStoreLP(StationLP):
                 self._at_time(max(end, arrival), lambda t: self.master.publish(new, t))
 
             self._at_time(max(start, arrival), take)
+        elif kind == "save":
+            # COMPASS_STORE_SAVE_PRESENCE=1 (sent only under it): a save whose
+            # windows each asked the master which of their keys it holds, as
+            # ATOM's worker does (BatchExistKey, a read lease on each key found,
+            # master_service.cpp ReadExistence l.3008-3021 at 206d634), and puts
+            # only the rest: each window's found keys leased at its time, no
+            # earlier than the message's arrival, then the put as a "put".
+            keys, groups, start, end, leases = body
+            engine = ch.partition("->")[0]
+            self.counts["save_presence_calls"] = self.counts.get("save_presence_calls", 0) + len(leases)
+            for t_window, found in leases:
+                self._at_time(max(t_window, arrival), lambda t, f=found: self.master.exists(f, t))
+
+            def take_save(now: float) -> None:
+                if self._stamps:
+                    self._stamp_put(engine, keys, start, end, arrival, now)
+                new = self.master.put(keys, groups, engine, now)
+                self._at_time(max(end, arrival), lambda t: self.master.publish(new, t))
+
+            self._at_time(max(start, arrival), take_save)
         elif kind in ("query", "renew", "get"):
             calls = self.calls.setdefault(ch, deque())
             call = (kind, identity, *body, arrival)
