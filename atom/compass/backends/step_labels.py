@@ -1607,6 +1607,11 @@ def _label(
     key = path.with_suffix(".key.json")
     config = read_json(key) if key.exists() else None
     tbo = (config or {}).get("engine", {}).get("enable_tbo")
+    # A mono record's views state the group's prefills: a decode beside a
+    # prefilling peer takes the original path (`backends.mono.route`).
+    mono = bool(
+        ((config or {}).get("engine", {}).get("launch_graphs") or {}).get("mono")
+    )
     run = run or digest(record)
     samples, table, prev, ranks = [], [], None, None
     busy, admits = busy_gaps(lines), admissions(lines)
@@ -1669,6 +1674,7 @@ def _label(
             group_max_tokens=peaks.get(s["step"]) if dp else None,
             group_needs_eager=s.get("group_needs_eager", False),
             group_tail=dp and s["step"] in (tails or ()),
+            group_prefills=dp and mono and s["step"] in prefills,
             prefill_duty=duties[i],
             kda=tuple(s["kda"]) if "kda" in s else None,
         )

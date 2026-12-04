@@ -105,7 +105,7 @@ from itertools import pairwise, zip_longest
 import numpy as np
 
 from atom.compass.backends.json_file import read_json, read_jsonl
-from atom.compass.backends.launch_features import GRAPHS, architecture, provider
+from atom.compass.backends.launch_features import GRAPHS, architecture, for_runner
 from atom.compass.backends.step_labels import DRAFT_PASSES, join_stamps
 
 ENV = "ATOM_COMPASS_PARITY_RECORD"
@@ -615,7 +615,7 @@ class StepRecording:
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self._launch = provider(architecture(getattr(self, "config", None)))
+        self._launch = for_runner(self)
         if self._launch.features:
             self._launch.install(self)
         self._stamps: dict = {}
