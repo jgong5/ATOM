@@ -1871,9 +1871,22 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
 
     def pd_heads(self, now: float) -> tuple:
         """`launch_heads.HEADS`: the heads a forward called at `now` is handed (`launch_heads.HeadTrace.hand`): the
-        transfers started and the waiting write requests' FIFO starts on the send workers free at `now` (a busy
-        worker's end is not projected); nothing is decided by reading them."""
+        transfers started, the waiting write requests' FIFO starts on the send workers free at `now` (a busy
+        worker's end is not projected), and the write requests released to this stage and not yet taken, each
+        transfer once at its arrival (read off their sockets into `_peeked` as `pd_calls_peek` does: the next take
+        reads them first, in each pair's order); nothing is taken or decided by reading them."""
         projected = []
+        if self._heads.shift == 0.0 and getattr(self, "is_producer", False):
+            for other, sock in getattr(self, "_socks", {}).items():
+                while sock.poll(0):
+                    self._peeked.setdefault(other, []).append(pickle.loads(sock.recv()))
+            seen = set()
+            for held in getattr(self, "_peeked", {}).values():
+                for req_id, blocks, a, rank, *chunked in held:
+                    if blocks is None or blocks == "release" or chunked or rank != self._dp_rank or req_id in seen:
+                        continue
+                    seen.add(req_id)
+                    projected.append(max(float(a), now))
         if self._pool_waiting and self._heads.shift == 0.0:
 
             class _Starts:

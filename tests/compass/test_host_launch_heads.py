@@ -231,6 +231,36 @@ def test_the_stage_s_heads_are_its_transfers_starts_and_the_waiting_ones_project
     assert free == ()
 
 
+class Sock:
+    def __init__(self, msgs):
+        self.msgs = list(msgs)
+
+    def poll(self, timeout):
+        return bool(self.msgs)
+
+    def recv(self):
+        return self.msgs.pop(0)
+
+
+def test_released_requests_not_yet_taken_are_heads_at_their_arrival_and_stay_for_the_take(clean):
+    import pickle
+
+    cls, st = stage(16)
+    st.is_producer, st._dp_rank, st._peeked = True, 0, {}
+    msgs = {"A": [pickle.dumps((7, 64, 0.40, 0)), pickle.dumps((8, 64, 0.10, 0))],  # one transfer: one request a decode rank
+            "B": [pickle.dumps((7, 64, 0.40, 0)), pickle.dumps((9, None, 0.3, 0)), pickle.dumps((5, 64, 0.5, 1))]}
+    st._socks = {k: Sock(v) for k, v in msgs.items()}
+    handed = st.pd_heads(0.2)
+    assert handed == (0.2, 0.4)  # 8 arrived before the call: at the call; 7 once; a drop and another DP rank's: none
+    assert all(not s.msgs for s in st._socks.values())  # read off the sockets
+    assert [m[0] for m in st._peeked["A"]] == [7, 8] and [m[0] for m in st._peeked["B"]] == [7, 9, 5]  # kept for the take
+    pl = HeadTrace(1, shift=-90.0)
+    st._heads = pl
+    st._peeked = {}
+    st._socks = {"A": Sock([pickle.dumps((7, 64, 0.40, 0))])}
+    assert st.pd_heads(0.2) == () and st._socks["A"].msgs  # the placebo reads nothing ahead
+
+
 def test_unset_the_stage_keeps_no_heads_and_the_check_refuses_what_it_lacks(clean):
     cls, st = stage(16, heads=False)
     cls._serve_take(st, "A", 1, 0.0, 64)
