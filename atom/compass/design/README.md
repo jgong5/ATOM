@@ -2,9 +2,8 @@
 
 **Status: reviewed and approved, 2026-09-20. Design only — no code has been written
 against it yet.** Every document carries a matching header.
-**Decisions D0–D119 and D122, and their sub-decisions** are indexed at the end of this
-file; D120 and D121 are held for the open design PRs
-[#2713](https://github.com/jgong5/ATOM/pull/2713) and
+**Decisions D0–D120 and D122, and their sub-decisions** are indexed at the end of this
+file; D121 is held for the open design PR
 [#3955](https://github.com/jgong5/ATOM/pull/3955). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
 and the cross-cutting issues. Implementation follows the execution plan in `16`.
 
@@ -69,10 +68,10 @@ ATOM's real code owns still never touch a device.
 | Component | Status | What that means concretely |
 |---|---|---|
 | **Forward pass** | **SIMULATED** | No kernels run. `CompassModelRunner.forward` evaluates a cost model and returns a predicted duration plus a correctly-shaped `ScheduledBatchOutput`. `02` D10 |
-| **Model weights** | **STUBBED** | Constructed on meta/fake tensors for geometry; no checkpoint bytes are read and nothing is resident on a device. `02`, and see `12_open_items.md` M-c |
+| **Model weights** | **STUBBED** | Constructed on meta/fake tensors for geometry; no tensor bytes are read and nothing is resident on a device. ATOM's quantization config reads each shard's safetensors header, so a directory without weights holds each header alone (`atom/compass/drive/shard_headers.py`). `02`, and see `12_open_items.md` M-c |
 | **KV cache *tensors*** | **STUBBED** | `allocate_kv_cache` allocates no bytes. It passes an empty registry to ATOM's `set_kv_cache_data`, which sets the registry to `{}` and builds the worker-side KV connector for a `compass` `kv_transfer_config`. `03` D13 |
 | **KV block accounting** | **REUSED, unmodified** | `BlockManager`, `BlockPool`, the prefix index, `plan_pools`, ref counting, eviction, preemption. It is pure arithmetic over integers, so running the real thing is *more* faithful than simulating it, and free. `03` D13 |
-| **KV *transfer* (PD disagg)** | **SIMULATED** | No RDMA, no real bytes on a fabric. A simulated connector registered in ATOM's existing factory charges `latency + bytes/bandwidth` from the machine spec, a rank pair's writes moved one at a time. `allocate_kv_cache` refuses, by name, any `kv_connector` other than `compass`, `lmcache_mp` and `lmcache_offload`, and on `dsv41/dev` `mooncake_store` (`01` D6.2), alone or in a `multi`, including a non-empty `kv_transfer_config` with no `kv_connector` key, which reads as `moriio`. A `kv_transfer_config` of `{}` (ATOM's default) or `None` builds no connector and refuses nothing; a config that lacks the field is refused by name. `01` D6 |
+| **KV *transfer* (PD disagg)** | **SIMULATED** | No RDMA, no real bytes on a fabric. A simulated connector registered in ATOM's existing factory charges `latency + bytes/bandwidth` from the machine spec, a rank pair's writes moved one at a time, or, where the link states the NIC's rate, the writes into one decode rank sharing its NIC. `allocate_kv_cache` refuses, by name, any `kv_connector` other than `compass`, `lmcache_mp` and `lmcache_offload`, and on `dsv41/dev` `mooncake_store` (`01` D6.2), alone or in a `multi`, including a non-empty `kv_transfer_config` with no `kv_connector` key, which reads as `moriio`. A `kv_transfer_config` of `{}` (ATOM's default) or `None` builds no connector and refuses nothing; a config that lacks the field is refused by name. `01` D6 |
 | **KV offload server (`lmcache_mp`)** | **SIMULATED** | The lmcache MP server is LP `lmcache`: a Compass stand-in on the real ZMQ channels, holding a content index without bytes and pricing its work on two stations; stores and loads complete as stamped replies, which the engine's shell sends and takes on its step loop. `01` D6.1 |
 | **KV offload tier (`lmcache_offload`)** | **SIMULATED** | Each rank's CPU tier is a chunk index without bytes, evicted by ATOM's SLRU policy; lookup, store and load are priced, and ATOM's scheduler half runs as real code. `03` D13.1 |
 | **Shared KV offload Store (`mooncake_store`)** | **SIMULATED**, on `dsv41/dev` | The Mooncake Store's master is LP `mooncake_store`, holding objects without bytes, their leases and Mooncake's eviction; each rank's lookups are requests and replies to it, its saves and loads are priced on its own lanes, and ATOM's scheduler half runs as real code. `01` D6.2 |
@@ -182,7 +181,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
   |                       +- op-level graph    +- weights               |
   |                       +- step-level: stub, +- KV (ATOM's arithmetic)|
   |                          linear, grid      +- activations           |
-  |                       +- step roofline, a fallback                  |
+  |                       +- step roofline, a fallback or alone         |
   |                       each term: analytical, declared, measured     |
   |                       or estimated                                  |
   |                       Cost IR: Seq/Repeat/Par, opaque leaves        |
@@ -236,7 +235,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L3 | `CostBackend` interface, granularity, the method vocabulary | [`02`](02_model_runner_and_cost_backend.md) | D11 |
 | L3 | Memory model, KV pool reuse, the `lmcache_offload` tier | [`03_memory_and_kv_model.md`](03_memory_and_kv_model.md) | D13–D16 (+ D13.1) |
 | L3 | Model capture, Cost IR | [`04_model_capture_and_cost_ir.md`](04_model_capture_and_cost_ir.md) | D17–D23 (+ D18.1) |
-| L3 | Fitting, law selection, hull guard; a pipeline stage's law | [`09_fitting_and_law_selection.md`](09_fitting_and_law_selection.md) | D53–D62 (+ D54.1) |
+| L3 | Fitting, law selection, hull guard; a pipeline stage's law | [`09_fitting_and_law_selection.md`](09_fitting_and_law_selection.md) | D53–D62 (+ D54.1, D61.1) |
 | L3 | Analytical laws, the step roofline | [`10_analytical_laws.md`](10_analytical_laws.md) | D63–D70 |
 | L3 | Step grid backend (step-level), a stage-2 candidate | [`17`](17_step_grid_backend.md) | D96–D105 |
 | L3 | The pass record and the one label rule for host-paced device time | [`18`](18_pass_record_and_host_paced_time.md) | D107 |
@@ -248,7 +247,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L5 | Machine spec layers, their schema, `measure device` and `fit device` | [`05_machine_spec_and_probes.md`](05_machine_spec_and_probes.md) | D24–D26 |
 | L5 | `compass advice`, a user's configuration space searched with calibration kept apart; each run's per-request split and report; the dashboard; a calibration carried to a CPU machine as one bundle | [`19_adoption.md`](19_adoption.md) | D108–D117, D122 |
 | L0 | Artifact store, keys, invalidation | [`07`](07_calibration_toolchain.md) | D41, D43 |
-| — | Validation protocol (judges all of it) | [`08_validation_protocol.md`](08_validation_protocol.md) | D43.1, D44–D52 (+ D45.1, D50.1, D50.2, D50.3, D50.4) |
+| — | Validation protocol (judges all of it) | [`08_validation_protocol.md`](08_validation_protocol.md) | D43.1, D44–D52 (+ D45.1, D50.1, D50.2, D50.3, D50.4), D120 |
 | L5 | Configuration surface: flags, precedence, the `compass` commands with their inputs and outputs | [`13_configuration_surface.md`](13_configuration_surface.md) | D78–D81 |
 | L2/L3 | Speculative decoding and MTP | [`14_speculative_decoding.md`](14_speculative_decoding.md) | D82–D87 (+ D87.1, D87.2) |
 | L1/L3 | Parallelism: TP, DP, PP, EP | [`15_parallelism_support.md`](15_parallelism_support.md) | D88–D94 (+ D90.1, D92.1) |
@@ -588,7 +587,7 @@ The documents use these precisely; a reader will bounce off without them.
 | Doc | Title | What it settles |
 |---|---|---|
 | [`13`](13_configuration_surface.md) | The Configuration Surface | Three homes for a setting, and the test that assigns them. Precedence is CLI > artifact > **refuse**, with no environment level. `compass run`'s flags, handed to ATOM in a run file; one `compass` entry, the only way users reach Compass, whose commands, with their inputs and outputs, run the toolchain, the original ones deprecated; one instance per `record` or `run`, serving client runs started apart; and an audit of what is deliberately *not* a flag. |
-| [`14`](14_speculative_decoding.md) | Speculative Decoding and MTP | Three of the four changes are routine. Acceptance is a **stated input** carrying a method, through ATOM's existing flags, fed the *measured per-position distribution* rather than a mean. No new cost form — decode becomes the `N_Q = 1` case of the general one. |
+| [`14`](14_speculative_decoding.md) | Speculative Decoding and MTP | Three of the four changes are routine. Acceptance is a **stated input** carrying a method, through ATOM's existing flags, a per-position distribution rather than a mean, and a graded cell states one on its real and simulated runs alike (#4296). No new cost form — decode becomes the `N_Q = 1` case of the general one. |
 | [`15`](15_parallelism_support.md) | Parallelism Support | One frame of four questions per strategy. **Only PP adds logical processes** - TP, DP and EP each sit behind a barrier ATOM already has. DP is the one that couples *scheduling decisions*, through a per-forward collective that rewrites the batch; both its collectives run for real, because both reduce over scheduling metadata rather than model outputs. Explicit M1/M2 split; PP after v1. |
 
 ### Part VI — What is not settled
@@ -622,8 +621,8 @@ The documents use these precisely; a reader will bounce off without them.
 | D24 – D26 (+ D25.1) | `05` Machine Specification and its Probes |
 | D27 – D35 (+ D34.1, D35.1) | `06` Workload Harness Contract |
 | D36 – D43 (+ D38.1, D40.1), D106, D118, D119 | `07` Calibration and Benchmarking Toolchain |
-| D43.1, D44 – D52 (+ D45.1, D50.1, D50.2, D50.3, D50.4) | `08` Validation Protocol |
-| D53 – D62 (+ D54.1) | `09` Fitting and Law Selection |
+| D43.1, D44 – D52 (+ D45.1, D50.1, D50.2, D50.3, D50.4), D120 | `08` Validation Protocol |
+| D53 – D62 (+ D54.1, D61.1) | `09` Fitting and Law Selection |
 | D63 – D70 (+ D67.1) | `10` Analytical Laws |
 | D71 – D77 | `11` Engine Metrics under Virtual Time |
 | D78 – D81 | `13` The Configuration Surface |

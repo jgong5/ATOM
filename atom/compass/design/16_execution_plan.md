@@ -363,10 +363,14 @@ M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D9
   `COMPASS_DP_DUMMY_NO_DRAFT=1` (P at c = 32: refused share 20.8% without it, 0.3% with
   it); a host refit with `COMPASS_FIT_DUMMY_LOOP=1` for `dummy.E` and `E_out`; real
   records that carry an earlier client run, the rail warmup, which grading takes once
-  #4306 lands and recording leaves with no request unnamed once #4325 does; and, for X,
+  #4306 lands, and steps of requests no export names, as the P-to-D smoke the recording
+  keeps, which grading passes when they end before the graded run's warmup once #4325
+  does, so a record whose rail warmup has no export, as r8's, grades the same steps as
+  with one; and, for X,
   #4258's router fix (#4261, `236c98168`), landed by #4301 as `250fdaa3e`. Pricing a KV
-  write's fan-in on its decode rank's NIC (#4307) moves X's simulated write by about 9 ms
-  at p50 and 24 ms at p90, under 1% of its TTFT p90, so X does not wait for that code.
+  write's fan-in on its decode rank's NIC (#4307) moves X's simulated write by about 9.5
+  ms at p50 and 26 ms at p90, under 1% of its TTFT p90, so X did not wait for that code,
+  which #4447 and #4449 landed.
   Each per-cell value is measured from that cell's calibration records only, and its
   registration states every switch it runs with; making them defaults comes after M3.
 
@@ -886,7 +890,7 @@ it.
 | **W4.4** | Calibration Phases 1b / 1c on MI355X for DeepSeek-V4-Pro's operator families: FP4 MoE GEMMs, attention with its compressors, the CSA indexer, mHC, the DP group's variable-size gather | `backends/`, calibration | 400–700 | W4.1, W4.2, GPU queue |
 | **W4.5** | Fitting and law selection for those families (`09`) | `backends/` | 300–500 | W4.4 |
 | **W4.6** | The DP-attention step: the `max` over the DP group's ranks (W3.1) with the gather priced from W4.4, and TBO's overlap | `backends/` | 300–500 | W3.1, W4.5 |
-| **W4.7** | MTP: per-position acceptance measured from W4.3's real runs, never declared (`08`), feeding the spec-decode pricing of `14` | `runner/`, `backends/` | 200–350 | W4.3 |
+| **W4.7** | MTP: acceptance fixed on each cell's real and simulated runs alike through `--spec-decode-acceptance-rates`, rates rounded from W4.3's measured real records, feeding the spec-decode pricing of `14` (`14` D87, *Milestone placement*). #1499's cells drew rates measured on `real1` against unforced real runs and stand with the per-request acceptance gap as their TPOT residual; [#4296](https://github.com/jgong5/ATOM/issues/4296) reruns them forced in M3 ([Ruling](https://github.com/jgong5/ATOM/issues/4296#issuecomment-7253033716)) | `runner/`, `backends/` | 200–350 | W4.3 |
 | **W4.8** | Mooncake transfer time from the spec, checked against the transfer timings W4.3 records | `kv/` | 150–250 | W2.3, W4.3 |
 | **W4.9** | DeepSeek-V4-Pro 1P+1D at the nightly topology: W3.5's slice with one container per node, TP8 and DP-attention on each side as the cell sets it | wiring | 150–300 | W3.1, W3.5, W4.2 |
 | **W4.10** | M2's EP8 step at step granularity: uniform routing declared (owner ruling on [#627](https://github.com/jgong5/ATOM/issues/627#issuecomment-6194442788), 2026-10-15); the step linear law fitted under the EP8 engine config on #1106's captures absorbs MORI dispatch and combine through its `moe_rows` term and intercepts, `T_moe` being the rows the group dispatches (`15` D90), with the measured received-row imbalance reported beside its accuracy (#1108). Group membership is P0.6's answer; under TBO MORI dispatch and combine overlap the other micro-batch's compute, on the comm stream or, under `--all2all-backend low-latency` within one node, as split send and receive (`04` D19, [#531](https://github.com/jgong5/ATOM/issues/531)); MORI's analytical price is stage 3c's ([#1392](https://github.com/jgong5/ATOM/issues/1392)) | `backends/` | 15–50 | W4.6, #1106 |

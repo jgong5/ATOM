@@ -28,13 +28,16 @@ from atom.compass import run as compass_run
 from atom.compass.drive import aiter_jit, serve
 from atom.compass.drive import run as drive_run
 from atom.compass.parity import ARRIVALS, TRANSFERS
+from atom.compass.validate.__main__ import _warmup
 from atom.compass.validate.runs import (
     ASSUMED,
     CLIENT_RUN,
     SIDES,
     _requests,
     grade,
+    graded,
     main,
+    named_by_prefill,
     sides,
 )
 
@@ -748,9 +751,12 @@ CROSSING = (
     "client run, 1 from step {}, so that run had not ended when it started"
 )
 UNSENT = (
-    "steps of requests it did not send precede its own, {} from step {}, and no "
-    "earlier client run's export names them"
+    "steps of requests it did not send precede its own from its warmup's start "
+    "on, {} from step {}, and no earlier client run's export names them"
 )
+#: Request `kx`, which no export names, prefills alone and decodes on into
+#: the warmup's first step.
+STRADDLING = [[(9, 20, 20, False)], [(9, 1, 21, True), *WARMED[0]], *WARMED[1:]]
 
 
 @pytest.mark.parametrize(
@@ -758,14 +764,11 @@ UNSENT = (
     [
         (CROSSED, True, [CROSSING.format(2)]),
         (SHARED_WITH_EARLIER, True, [CROSSING.format(3)]),
-        ([[(9, 20, 20, False)], *EARLIER], True, [UNSENT.format(1, 0)]),
+        (STRADDLING, True, [UNSENT.format(1, 1)]),
         (
             EARLIER,
             False,
-            [
-                f"its earlier client run ../r0-earlier holds no {CLIENT_RUN}",
-                UNSENT.format(2, 0),
-            ],
+            [f"its earlier client run ../r0-earlier holds no {CLIENT_RUN}"],
         ),
     ],
     ids=["crossing", "sharing", "unsent", "unwritten"],
@@ -822,6 +825,75 @@ def test_a_run_graded_whole_leaves_out_the_steps_of_an_earlier_client_run(tmp_pa
     real[2] = _cell(tmp_path / "r2", WARMED, EARLIER_KEYS)
 
     assert grade(real, simulated) == report
+
+
+#: Request `kx`, which no export names, prefills and decodes before `WARMED`,
+#: as a recording's smoke request does before its first client run.
+SMOKED = [[(9, 20, 20, False)], [(9, 1, 21, True)], *WARMED]
+#: The keys of `SMOKED`'s requests.
+SMOKED_KEYS = {6: "kw", 7: "ka", 8: "kb", 9: "kx"}
+
+
+def _timed(cell):
+    """`cell` with its steps timed as a real runner times them: step k entered
+    at k s and exited half a second later."""
+    path = cell / "steps" / "dp0.jsonl"
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    for line in lines:
+        line["t_enter_ns"] = line["step"] * 10**9
+        line["t_exit_ns"] = line["t_enter_ns"] + 5 * 10**8
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    return cell
+
+
+def test_steps_no_export_names_ending_before_the_warmup_starts_are_not_graded(
+    tmp_path,
+):
+    *real, simulated = _warmed(tmp_path / "one", WARMED, SMOKED_KEYS)
+    report = grade(real, simulated)
+    *real, simulated = _warmed(tmp_path / "smoked", SMOKED, SMOKED_KEYS)
+    _timed(real[0])
+
+    assert grade(real, simulated) == report
+    # The warmup starts at step 2, 0.5 s after `kx`'s last step ends at 1.5 s.
+    before = "before it, of requests no export names: requests 1, steps 2, the last"
+    rows = {cell.name: list(_warmup(cell.name, graded(cell)[2])) for cell in real[:2]}
+    assert rows == {
+        name: [
+            (
+                f"warmup {name}",
+                "warmup",
+                f"requests 1, steps 2; {before} ending {ended} before it starts",
+                "not graded",
+            )
+        ]
+        for name, ended in (("r0", "0.5 s"), ("r1", "1 steps"))
+    }
+
+
+def test_a_run_graded_whole_leaves_out_steps_no_export_names_before_its_warmup(
+    tmp_path,
+):
+    *real, simulated = _four(tmp_path / "one", WARMED, SMOKED_KEYS)
+    # r2 stays as `cctraces_sim.sh` wrote it, so every run is graded whole.
+    report = grade(real, simulated)
+    *real, simulated = _warmed(tmp_path / "smoked", SMOKED, SMOKED_KEYS)
+    real[2] = _cell(tmp_path / "r2", WARMED, SMOKED_KEYS)
+
+    assert grade(real, simulated) == report
+
+
+def test_a_step_no_export_names_on_a_lower_rank_in_the_warmup_s_first_step_refuses(
+    tmp_path,
+):
+    """Its warmup starts at a step number, every rank's: rank 0's step of a
+    request no export names sorts before rank 1's of the warmup, the same
+    forward."""
+    cells = _warmed(tmp_path, WARMED, EARLIER_KEYS, _earlier_on_rank_0)
+
+    unsent = re.escape(UNSENT.format(1, 0))
+    with pytest.raises(ValueError, match=f"r0 is not graded: {unsent}$"):
+        grade(cells[:3], cells[3])
 
 
 @pytest.mark.parametrize("warmup", [None, ()])
@@ -1349,6 +1421,40 @@ def test_a_deployment_side_whose_server_built_an_aiter_module_is_refused_naming_
     named = re.escape(f"its server ran a JIT compile of {builds} while it served")
     with pytest.raises(ValueError, match=f"r1/decode is not graded: {named}"):
         grade(real, simulated)
+
+
+def test_an_early_handoff_prefill_names_its_requests_through_its_own_transfers(
+    tmp_path,
+):
+    """Under early handoff a transfer id is the prefill request's own,
+    `early-<uuid>`, and not its request id: decode's transfers join prefill's
+    own through it, once the instance fields pick prefill's. Prefill runs at
+    DP rank 1, which decode's lines name, and its own line states rank 0,
+    which is not read. A request with no line of its own joins by its id."""
+
+    def lines(path, rows):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(x) + "\n" for x in rows))
+
+    prefill, decode = tmp_path / "prefill", tmp_path / "decode"
+    named = [[7, "ka", "p-a"], [8, "kb", "p-b"]]
+    step = {"step": 0, "batch": [[7, 64, 64], [8, 32, 32]], "named": named}
+    lines(prefill / "steps" / "dp1.jsonl", [step])
+    own = {"response_id": "p-a", "remote_dp_rank": 0, "transfer_id": "early-0a"}
+    lines(prefill / "steps" / TRANSFERS, [own])
+    port = {"remote_handshake_port": 11}
+    sent = [
+        {"response_id": "a", "remote_dp_rank": 1, "transfer_id": "early-0a"} | port,
+        {"response_id": "b", "remote_dp_rank": 1, "transfer_id": 8} | port,
+        {"response_id": "z", "remote_dp_rank": 1, "transfer_id": "early-0a"}
+        | {"remote_handshake_port": 22},
+    ]
+    lines(decode / "steps" / TRANSFERS, sent)
+    export = {"requests": {"a": 1, "b": 2, "z": 3}}
+
+    renamed = named_by_prefill(export, prefill, decode, port)
+
+    assert renamed["requests"] == {"p-a": 1, "p-b": 2, "z": 3}
 
 
 def test_deployments_and_single_servers_are_not_one_cell(tmp_path):

@@ -106,6 +106,10 @@ container, entered with `docker exec -it ${USER}_compass_gpu bash`.
   node 18 the model repo is `/data/xingjche/compass/inputs/models--Qwen--Qwen3.8-27B`,
   mounted at `/models/qwen38`, and the traces directory
   `/data/xingjche/compass/inputs/cc-traces-weka-062126-256k`, mounted at `/cc`.
+  A simulated step on a host without the weights takes the model directory less its
+  `*.safetensors`, then each shard's header, which ATOM's quantization config reads:
+  `PYTHONPATH=$T python3 -m atom.compass.drive.shard_headers DIR --from CHECKPOINT`,
+  CHECKPOINT the full directory.
 - **Disk.** At most about 400 MB a run, 8 GB the full cell and 180 MB the smoke
   cell, measured when the raw export kept every prompt; it now keeps none and is
   gzipped once the client run's export is written. A client of 256 traces maps about
@@ -329,7 +333,10 @@ setsid nohup env STORE=$R/store GPU=$G AIPERF_PYTHON=$REAL_PY $T/scripts/compass
 
 `$R/calibration/status` holds each step's start, its end with its wall seconds, or its
 failure with its reason. Its end prints the tokens to take as `LAW` and `HOST`,
-each step's wall seconds and the node-hours. Run it again to resume one that
+each step's wall seconds and the node-hours, and exports `$R/calibration/bundle`, which
+carries the calibration to a CPU machine
+([USER_QUICKSTART.md](USER_QUICKSTART.md#carry-a-calibration-to-a-cpu-machine)), or
+prints the export command with what is left to name. Run it again to resume one that
 failed.
 
 **5. Simulated runs** (CPU, 2 to 4 min per concurrency).

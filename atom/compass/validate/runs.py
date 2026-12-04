@@ -13,7 +13,7 @@ finishing, when another such run holds one.
 A directory `cctraces_sim.sh` wrote is graded as below when it holds
 `artifacts/client_run.json`, whole when it does not. When a real run is graded
 whole, so is every run of its cell: one `record` or `run` wrote, below, on
-every step, its warmup's included, refused for the reasons below but its
+every step from its warmup's start, refused for the reasons below but its
 warmup's, and when steps of a request its export does not name follow its own,
 unless the export states `server_stopped`, as `client.sh --stop` sets it once
 it stopped the server: those steps are then of requests aiperf cancelled at
@@ -32,8 +32,11 @@ export names as its warmup's (`warmup`) is its warmup, and not graded; so is a
 step holding only requests of the earlier client runs against its servers its
 export names (`after`, each by its directory relative to its own, as
 `client.sh --after` writes it), whose exports name every request they sent
-that aiperf recorded. It is refused, naming every reason, when steps of any
-other request precede its own: they are then of a client run no export names,
+that aiperf recorded; and so is a step before its warmup's start, of requests
+no export names, as a smoke request or one aiperf lost when killed: grading
+never replays it, so naming it changes no grade. It is refused, naming every
+reason, when steps of any other request precede its own from its warmup's
+start on: they are then of a client run no export names,
 whose prefix cache it meets; when an earlier client run holds no export; when
 any step from its first on, its warmup's included, holds a request of an
 earlier client run, which had then not ended when it started; when its export
@@ -70,7 +73,8 @@ families below are per side (`counts prefill`, `counts decode`, ...); end to
 end is the deployment's, once. The export names decode's response ids; a
 prefill instance's record names a request by its own, so it is split through
 every decode instance's `transfers`, which join prefill's DP rank and request
-id to the decode response id. Above one prefill instance, each numbers its
+id, or under early handoff the prefill request's own transfer id, to the
+decode response id. Above one prefill instance, each numbers its
 request ids on its own, so only the transfers that name it by the instance
 fields `report.split` reads take part (`prefill_join`). A record of several
 DP ranks is graded over every rank's steps: counts summed over ranks,
@@ -122,7 +126,7 @@ from scipy.stats import ks_2samp
 
 from atom.compass.backends.json_file import read_json, read_jsonl
 from atom.compass.drive import aiter_jit
-from atom.compass.parity import ARRIVALS, read, transfers
+from atom.compass.parity import ARRIVALS, prefill_transfer_ids, read, transfers
 from atom.compass.parity.served import served
 from atom.compass.report.split import _instances
 from atom.compass.run import (
@@ -263,7 +267,8 @@ def named_by_prefill(
 ) -> dict:
     """`export`, whose names are decode's response ids, with each request of
     its mappings at `keys` renamed by the response id `prefill`'s record names
-    it by: its prefill DP rank and request id join the decode response id in
+    it by: its prefill DP rank and request id, or under early handoff its own
+    transfer id (`parity.prefill_transfer_ids`), join the decode response id in
     `decode`'s `transfers`. `decode` is one decode instance's directory or a
     list of them; `fields`, the instance fields `prefill_join` gives, keeps
     only the transfers that came from `prefill`."""
@@ -271,12 +276,13 @@ def named_by_prefill(
     sent = {}
     for d in decodes:
         sent |= transfers(Path(d) / "steps", fields)
-    names = {}
+    own, names = prefill_transfer_ids(Path(prefill) / "steps"), {}
     for rank, steps in read(Path(prefill) / "steps").items():
         for step in steps:
             for key, request in step.get("request_ids", {}).items():
-                if (name := sent.get((rank, request))) is not None:
-                    names[name] = step["response_ids"][key]
+                response = step["response_ids"][key]
+                if (name := sent.get((rank, own.get(response, request)))) is not None:
+                    names[name] = response
 
     def renamed(requests):
         return {names.get(n, n): r for n, r in (requests or {}).items()}
@@ -329,7 +335,8 @@ def _earlier(client, export) -> tuple[dict, list[str]]:
 def _client_run(cell, run, client, whole=False, simulated=False) -> tuple:
     """The steps of the client run `cell` grades, the traces its client was
     given, and its warmup: how many requests its export, in `client`, names as
-    the warmup's, and how many steps hold only those; refuses, naming every
+    the warmup's, how many steps hold only those, and under `unnamed` the steps
+    before it holding requests no export names, where any do; refuses, naming every
     reason, a run grading does not take. Its DP ranks step together, so their
     steps are taken in step order, every rank's step k one."""
     if (Path(cell) / "steps" / ARRIVALS).exists():
@@ -357,21 +364,22 @@ def _client_run(cell, run, client, whole=False, simulated=False) -> tuple:
         {ids.get((s.get("dp_rank"), r[0]), r[0]) for r in s["batch"]} for s in split
     ]
     warm = [bool(names) and names <= warmup_names for names in held]
-    ran = [bool(names) and names <= earlier for names in held]
     mine = [s["client_run"] == 0 for s in split]
     traces = sorted({t for s, m in zip(split, mine) if m for t in s["traces"]})
     first = mine.index(True)
-    # Each step before its own first holds only its warmup's or earlier runs'.
-    before = zip(split[:first], held[:first])
-    if unsent := [s["step"] for s, n in before if n - warmup_names - earlier]:
-        why.append(
-            f"steps of requests it did not send precede its own, {len(unsent)} "
-            f"from step {unsent[0]}, and no earlier client run's export names them"
-        )
     # Its warmup starts it: an earlier run's steps all end before, on every rank.
-    start = next(
-        s["step"] for s, m, n in zip(split, mine, held) if m or n & warmup_names
-    )
+    at = next(i for i, (m, n) in enumerate(zip(mine, held)) if m or n & warmup_names)
+    start = split[at]["step"]
+    # Each step from its warmup's start to its own first holds only its
+    # warmup's or earlier runs' requests; one before, never graded, may hold any.
+    unsent = [i for i, n in enumerate(held[:first]) if n - warmup_names - earlier]
+    passed = [i for i in unsent if split[i]["step"] < start]
+    if refused := [split[i]["step"] for i in unsent if split[i]["step"] >= start]:
+        why.append(
+            "steps of requests it did not send precede its own from its warmup's "
+            f"start on, {len(refused)} from step {refused[0]}, and no earlier "
+            "client run's export names them"
+        )
     crossed = [
         s["step"] for s, n in zip(split, held) if s["step"] >= start and n & earlier
     ]
@@ -421,9 +429,23 @@ def _client_run(cell, run, client, whole=False, simulated=False) -> tuple:
         why.append("its run.json holds a run_file, so `run` wrote it")
     if why:
         raise ValueError(f"{cell} is not graded: " + "; ".join(why))
-    if whole:  # but an earlier client run's steps
-        return [s for s, r in zip(steps, ran) if not r], None, None
+    if whole:  # from its warmup's start on: no step before is graded
+        return [s for s in steps if s["step"] >= start], None, None
     warmup = {"requests": len(warmup_names), "steps": sum(warm)}
+    if passed:
+        ends = [steps[i].get("t_exit_ns") for i in passed]
+        begins = steps[at].get("t_enter_ns")
+        timed = None not in (begins, *ends)
+        # A request id no response id names is its own DP rank's.
+        unnamed = {
+            (split[i].get("dp_rank"), n) for i in passed for n in held[i] - earlier
+        }
+        warmup["unnamed"] = {
+            "steps": len(passed),
+            "requests": len(unnamed),
+            "before_s": (begins - max(ends)) / 1e9 if timed else None,
+            "before_steps": start - split[passed[-1]]["step"],
+        }
     return [s for s, m in zip(steps, mine) if m], export["traces"], warmup
 
 

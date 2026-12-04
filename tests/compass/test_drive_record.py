@@ -13,6 +13,7 @@ run.json's identity is the one `identity` builds, and `fit.samples` reads it.
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 
@@ -199,6 +200,93 @@ def test_a_dp_trace_run_refuses_before_a_server_starts(tmp_path, monkeypatch, at
 def test_a_pipeline_trace_run_is_taken(pp):
     """Each stage's ranks are reduced against its own record (`parity.busy`)."""
     record.refuse_trace(["--model", "m", "--pipeline-parallel-size", pp])
+
+
+#: The ATOM arguments `calib-c512`'s decode instance was recorded under, as its
+#: ``decode.sh`` passed them to `compass record`: DeepSeek-V4.1-Flash at TP8 with
+#: DP attention behind four front-end processes. Its record has null response
+#: ids, a header-only tokenizer.jsonl and no intake stamps.
+CALIB_C512_DECODE = shlex.split("""
+--model /models/deepseek-ai/DeepSeek-V4.1-Flash-1017 --trust-remote-code
+--kv_cache_dtype fp8 --block-size 16 --gpu-memory-utilization 0.9
+--max-num-batched-tokens 16384 --method dspark --num-speculative-tokens 5
+--spec-decode-acceptance-length 3.51 --state-checkpoint-interval-tokens 8192 -tp 8
+--data-parallel-master-ip 10.19.0.119 --data-parallel-base-port 20110
+--max-num-seqs 128 --max-num-batched-tokens 1024
+--cudagraph-capture-sizes [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,56,64,72,80,96,128]
+--cudagraph-mode FULL --level 3 --disable-uvicorn-access-log --index-cache-dtype fp4
+--attn-prefill-chunk-size 16384 --tool-call-parser dsml_v41
+--dspark-config '{"confidence_schedule":false}' --enable-dp-attention
+--enable-expert-parallel --moe-backend mega --all2all-backend high-throughput
+--dp-load-balance least_requests --api-server-count 4 --kv-transfer-config
+'{"proxy_ip": "10.19.0.119", "protocol": "rdma", "kv_role": "kv_consumer", "kv_connector": "mooncake", "handshake_port": 30390}'
+""")
+
+
+class Served(Exception):
+    """What the replaced `serve.serve` raises once it has the arguments."""
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """The ATOM arguments each call of `serve.serve`, replaced, was given."""
+    calls = []
+
+    def stand_in(atom_args, *_, **__):
+        calls.append(atom_args)
+        raise Served
+
+    monkeypatch.setattr(serve, "serve", stand_in)
+    return calls
+
+
+def _record(tmp_path, atom_args):
+    record.main(["--gpu", "7", "--out", str(tmp_path / "out"), "--", *atom_args])
+
+
+@pytest.mark.parametrize(
+    "atoms, count",
+    [
+        (["--api-server-count", "2"], 2),
+        (["--api-server-count=4"], 4),
+        (["--api_server_count", "3"], 3),
+        (["--api_server_count=2"], 2),
+        (["--api-server", "8"], 8),
+        (["--api-server-count", "1", "--api-server-count", "2"], 2),
+    ],
+)
+def test_front_end_workers_refuse_before_a_server_starts(
+    tmp_path, served, atoms, count
+):
+    refusal = f"^--api-server-count {count} is among ATOM's arguments; its front-end"
+    with pytest.raises(ValueError, match=refusal):
+        _record(tmp_path, ["--model", "m", *atoms])
+    assert served == []
+
+
+@pytest.mark.parametrize(
+    "atoms",
+    [[], ["--api-server-count", "1"], ["--api_server_count=1"], ["-tp", "2"]],
+)
+def test_one_front_end_reaches_the_server_with_its_arguments_unchanged(
+    tmp_path, served, atoms
+):
+    with pytest.raises(Served):
+        _record(tmp_path, ["--model", "m", *atoms])
+    assert served == [["--model", "m", *atoms]]
+
+
+def test_calib_c512_s_decode_refuses_and_records_once_it_serves_one_front_end(
+    tmp_path, served
+):
+    """The named result: nothing else in those arguments refuses."""
+    with pytest.raises(ValueError, match="^--api-server-count 4 is among"):
+        _record(tmp_path, CALIB_C512_DECODE)
+    assert served == []
+    one = [*CALIB_C512_DECODE, "--api-server-count", "1"]
+    with pytest.raises(Served):
+        _record(tmp_path, one)
+    assert served == [one]
 
 
 @pytest.fixture

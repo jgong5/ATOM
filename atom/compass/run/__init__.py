@@ -452,6 +452,20 @@ PER_RUN = (
     SELECT_SERVE,
     RARE_FULL_GC,
 )
+#: The variables a simulated run's code reads a switch from, which no artifact
+#: records, so a bundle carries none.
+RUN_SWITCHES = (
+    "COMPASS_HOST_QUEUE",
+    "COMPASS_PREFILL_PHASE_MAX",
+    "COMPASS_PREFILL_WAITS_PREVIOUS",
+    "COMPASS_INTAKE_HULL_EXTRAP",
+    "COMPASS_DP_DUMMY_NO_DRAFT",
+    "COMPASS_REPLAY_STALLS",
+    "COMPASS_TOKENIZER_GIL",
+    "COMPASS_TOKENIZER_BATCH_LONGEST",
+    "COMPASS_HTTP_INTAKE_ORDER",
+    "COMPASS_IDLE_DP_GROUP_S",
+)
 LP_FILE, STEP_TABLE_FILE, SUMMARY_FILE = (
     "lp-{}.json",  # by LP name, or <lp>.<member> for a member
     "step_table.txt",
@@ -472,7 +486,7 @@ HAND_IN_WAIT_S = 300.0
 PLANNED_BLOCK_WAIT_S = 300.0
 #: The format of the run summary; raise it when a field is added, changes
 #: meaning or goes.
-SUMMARY_SCHEMA_VERSION = 15
+SUMMARY_SCHEMA_VERSION = 16
 #: The reading kind of ATOM's source as `atom_digest` reads it.
 ATOM_PY = "atom_py"
 #: The terms of a ``host`` entry the frontend charges, each 0 s where it is absent.
@@ -480,6 +494,11 @@ HOST_TERMS = ("http_intake", "tokenizer")
 #: A prefill-decode run's prefill host entry's term pricing the relay of its
 #: response through the router to decode (`relay`).
 RELAY_TERM = "relay"
+#: The keys that make an ``http_intake`` or ``relay`` term's bytes part
+#: piecewise-linear with one knot (`per_bytes`): ``per_byte_s`` a byte up to
+#: ``knot_bytes``, ``per_byte_hi_s`` a byte above it. Both or neither; with
+#: neither the bytes part is ``per_byte_s`` a byte, as before.
+KNOT_KEYS = ("knot_bytes", "per_byte_hi_s")
 #: A streaming server's host entry's term pricing its API loop's work per SSE
 #: event it sends (`http_stream`).
 STREAM_TERM = "http_stream"
@@ -861,13 +880,20 @@ def spec() -> dict | None:
 def _check_host(path, host: dict) -> None:
     """Refuse a ``host`` entry the runner would read as zero host time, or
     whose ``tokenizer`` or ``http_intake`` term the frontend would misread."""
+    from atom.compass.backends.cost import IDLE_GROUP_PERIOD
     from atom.compass.backends.launch_features import LONG_TOKENS, PATHS
-    from atom.compass.backends.step_labels import FIRST_LAUNCH_KEY, STALLS, WAITS
+    from atom.compass.backends.step_labels import (
+        DECODE_QUEUED,
+        FIRST_LAUNCH_KEY,
+        STALLS,
+        WAITS,
+    )
     from atom.compass.runner.overrides import ADMISSION_IN_E, HOST_LAW_KINDS, SEGMENTS
 
     laws, columns = host.get("laws", {}), host.get("columns", {})
     paths, stalls = host.get(PATHS, {}), host.get(STALLS, {})
     waits = host.get(WAITS, [])
+    queued = host.get(DECODE_QUEUED, {})
     if (
         set(host)
         - {
@@ -881,10 +907,13 @@ def _check_host(path, host: dict) -> None:
             STALLS,
             WAITS,
             LONG_TOKENS,
+            DECODE_QUEUED,
             *HOST_TERMS,
             INGRESS,
             RELAY_TERM,
             STREAM_TERM,
+            IDLE_GROUP_PERIOD,
+            DP_WAKE,
         }
         or set(host.get("skip", ())) - set(SEGMENTS)
         or {*laws, *columns, *paths} - set(HOST_LAW_KINDS)
@@ -912,6 +941,14 @@ def _check_host(path, host: dict) -> None:
         or not (
             isinstance(host.get(LONG_TOKENS, 1), int) and host.get(LONG_TOKENS, 1) > 0
         )
+        or not isinstance(queued, dict)
+        or not all(
+            isinstance(k, str)
+            and k.isdigit()
+            and isinstance(v, (int, float))
+            and v >= 0
+            for k, v in queued.items()
+        )
     ):
         raise ValueError(
             f"{path}: host is {host!r}; it takes skip, a list of {SEGMENTS}, "
@@ -923,10 +960,13 @@ def _check_host(path, host: dict) -> None:
             f"{FIRST_LAUNCH_KEY} it was counted on, {WAITS}, a list of the kinds "
             "whose launch waits for the device end of the forward before it, "
             f"{LONG_TOKENS}, the positive context bound of the long_context feature, "
+            f"{DECODE_QUEUED}, mapping capture rungs to the non-negative seconds an "
+            "MTP decode queues ahead of its launch, "
             "admit, three coefficients on a forward's admissions or null, "
             "key, the host key the laws were fitted under, hops, the terms "
-            f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, and {INGRESS}, "
-            "the encoding ingress in front of the deployment (atom.compass.ingress)"
+            f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, {INGRESS}, "
+            "the encoding ingress in front of the deployment (atom.compass.ingress), "
+            f"and {IDLE_GROUP_PERIOD} and {DP_WAKE}"
         )
     if INGRESS in host:
         check_ingress(host[INGRESS], f"{path}: host's {INGRESS}")
@@ -960,40 +1000,52 @@ def _check_host(path, host: dict) -> None:
     hull = intake.get("bytes", [0, 0]) if isinstance(intake, dict) else None
     if intake is not None and not (
         _seconds(
-            {k: v for k, v in intake.items() if k != "bytes"},
+            {k: v for k, v in intake.items() if k not in ("bytes", "knot_bytes")},
             {"fixed_s", "per_byte_s"},
-            {"idle_s"},
+            {"idle_s", "per_byte_hi_s"},
         )
         and isinstance(hull, list)
         and _seconds(dict(enumerate(hull)), {0, 1})
         and hull[0] <= hull[1]
+        and _knot(intake)
     ):
         raise ValueError(
             f"{path}: host's http_intake is {intake!r}; it takes fixed_s and "
-            "per_byte_s, and idle_s optional, each a non-negative number, and "
-            "bytes optional, the body bytes it was fitted over, [lo, hi]"
+            "per_byte_s, and idle_s optional, each a non-negative number, "
+            "bytes optional, the body bytes it was fitted over, [lo, hi], and "
+            "knot_bytes, a positive number, with per_byte_hi_s, a non-negative "
+            "one, both or neither"
         )
     term = host.get(RELAY_TERM)
     hull = term.get("bytes", [0, 0]) if isinstance(term, dict) else None
     if term is not None and not (
         _seconds(
-            {k: v for k, v in term.items() if k != "bytes"},
+            {k: v for k, v in term.items() if k not in ("bytes", "knot_bytes")},
             {"fixed_s", "per_byte_s"},
+            {"per_byte_hi_s"},
         )
         and isinstance(hull, list)
         and _seconds(dict(enumerate(hull)), {0, 1})
         and hull[0] <= hull[1]
+        and _knot(term)
     ):
         raise ValueError(
             f"{path}: host's relay is {term!r}; it takes fixed_s and per_byte_s, "
-            "each a non-negative number, and bytes optional, the bytes of the "
-            "requests it was fitted over, [lo, hi]"
+            "each a non-negative number, bytes optional, the bytes of the "
+            "requests it was fitted over, [lo, hi], and knot_bytes, a positive "
+            "number, with per_byte_hi_s, a non-negative one, both or neither"
         )
     term = host.get(STREAM_TERM)
     if term is not None and not _seconds(term, {"per_event_s"}):
         raise ValueError(
             f"{path}: host's {STREAM_TERM} is {term!r}; it takes per_event_s, a "
             "non-negative number"
+        )
+    idle = {k: host[k] for k in (IDLE_GROUP_PERIOD, DP_WAKE) if k in host}
+    if not _seconds(idle, set(), set(idle)):
+        raise ValueError(
+            f"{path}: host's {' and '.join(idle)} is {idle!r}; {IDLE_GROUP_PERIOD} "
+            f"and {DP_WAKE} each take a non-negative number of seconds"
         )
 
 
@@ -1010,6 +1062,20 @@ def _rate(term, kind: str) -> bool:
     search = {"chars_per_s"} if kind == "segment" else set()
     return _seconds(term, {"fixed_s", "tokens_per_s"}, search) and all(
         v > 0 for k, v in term.items() if k != "fixed_s"
+    )
+
+
+def _knot(term: dict) -> bool:
+    """Whether `term` states ``knot_bytes`` and ``per_byte_hi_s`` both or
+    neither (`KNOT_KEYS`), ``knot_bytes`` a finite positive number."""
+    if not any(k in term for k in KNOT_KEYS):
+        return True
+    knot = term.get("knot_bytes")
+    return (
+        all(k in term for k in KNOT_KEYS)
+        and type(knot) in (int, float)
+        and math.isfinite(knot)
+        and knot > 0
     )
 
 
@@ -1740,8 +1806,33 @@ def _store_client_run_ended(run: dict, rt, lp):
 
 
 def configuration(run: dict) -> dict:
-    """The run file without its per-run keys."""
-    return {k: v for k, v in run.items() if k not in PER_RUN}
+    """The run file without its per-run keys or a path it read an input at: a
+    step grid bundle's ``store``, each carried readings' ``law``, and its
+    `ACCEPTANCE_RECORD`, named instead by the digest of the files it reads."""
+    from atom.compass.run.memory import CARRIED
+
+    out = {k: v for k, v in run.items() if k not in PER_RUN}
+    if grid := out.get(STEP_GRID):
+        out[STEP_GRID] = {k: v for k, v in grid.items() if k != "store"}
+    if CARRIED in out:
+        out[CARRIED] = [
+            {k: v for k, v in c.items() if k != "law"} for c in out[CARRIED]
+        ]
+    if record := out.get(ACCEPTANCE_RECORD):
+        read = hashlib.sha256()
+        ranks = run.get(DP_WIDTHS["D"]) or run["data_parallel_size"]
+        for path in acceptance_files(record, ranks):
+            read.update(path.name.encode() + b"\0" + path.read_bytes())
+        out[ACCEPTANCE_RECORD] = "sha256:" + read.hexdigest()
+    return out
+
+
+def acceptance_files(record, ranks: int) -> list[Path]:
+    """The accepted-draft histograms a run over DP ranks ``0..ranks-1`` reads
+    from the record `record`, in rank order."""
+    from atom.compass.drive.serve import STEPS
+
+    return [Path(record) / STEPS / ACCEPTANCE_FILE.format(r) for r in range(ranks)]
 
 
 def router_binary(path: str, mesh: str | None = None) -> dict:
@@ -1874,10 +1965,11 @@ class _RecordingAuthority(ClockAuthority):
 
     def record(self, lp, time_from, time_to, kind, recovered, released=(), *_):
         self._clock_before[lp] = time_from
-        self.steps.record(lp, time_from, time_to, kind, detail="recovered" * recovered)
+        record = self.steps.record  # positional: a row per step of every LP
+        record(lp, time_from, time_to, kind, "", "", "recovered" * recovered)
         for ch, seq, arrival in released:
             # From the receiver's clock as the grant found it.
-            self.steps.record(lp, time_from, arrival, "release", ch, seq)
+            record(lp, time_from, arrival, "release", ch, seq)
 
     def on_bind(self, lp):
         self.client_run_open |= lp == TRAFFIC
@@ -2314,7 +2406,9 @@ def engine(config):
         _offloads(config.kv_transfer_config, c) for c in ("lmcache_mp", ENTRY_STORE)
     ):
         _park_before_dispatch()
-        if wake := dp_wake_s():
+        picked = {"host": run.get("host", {})}
+        pick_fitted(picked, "host", config)
+        if wake := dp_wake_s(picked["host"], config):
             _wake_before_pull(wake)
     rt = _runtime(lp, run, _member, _PublishedClock)
     rt.sampler = metrics.Sampler(
@@ -2475,26 +2569,34 @@ def _park_before_dispatch() -> None:
     DPEngineCoreProc._sync_dp_state = synced
 
 
-#: The seconds each DP member of an engine offloading to a tier it looks
-#: requests up in waits back from its idle point, while its group was idle at
-#: its last DP state sync, before its input pull (`_wake_before_pull`); unset,
-#: empty or 0, none.
-DP_WAKE_ENV = "COMPASS_DP_WAKE_S"
+#: The host laws' term (`fit.host.dp_wake`) for the seconds each DP member of
+#: an engine offloading to a tier it looks requests up in waits back from its
+#: idle point, while its group was idle at its last DP state sync, before its
+#: input pull (`_wake_before_pull`).
+DP_WAKE = "dp_wake_s"
 
 
-def dp_wake_s() -> float:
-    """`DP_WAKE_ENV`'s seconds, 0.0 when unset or empty; a negative or
-    non-numeric value is refused."""
-    value = os.environ.get(DP_WAKE_ENV) or "0"
-    try:
-        seconds = float(value)
-    except ValueError:
-        seconds = -1.0
-    if not 0.0 <= seconds < math.inf:
-        raise ValueError(
-            f"{DP_WAKE_ENV}={value} is not a non-negative number of seconds"
+def dp_wake_s(host: dict, config) -> float:
+    """The host laws `host`'s `DP_WAKE` for a DP member of `config` that
+    offloads to ``lmcache_mp`` or ``mooncake_store``; 0.0 for any other engine,
+    or laws that price no step. Laws that price steps and hold none, fitted
+    before `compass fit host` fitted it, refuse."""
+    if (
+        config.parallel_config.data_parallel_size < 2
+        or not any(
+            _offloads(config.kv_transfer_config, c) for c in ("lmcache_mp", ENTRY_STORE)
         )
-    return seconds
+        or not _holds_laws(host)
+    ):
+        return 0.0
+    if DP_WAKE not in host:
+        raise ValueError(
+            f"the host laws hold no {DP_WAKE}, the wait from the receive that "
+            "wakes an idle DP group to its step's entry, which each member of "
+            "this engine takes as it offloads to a tier it looks requests up "
+            "in; refit them on their own records"
+        )
+    return host[DP_WAKE]
 
 
 def _wake_before_pull(seconds: float) -> None:
@@ -2586,9 +2688,10 @@ def runner(model_runner, tree) -> None:
     if run is None:
         return
     from atom.compass.artifacts import machine_platform
+    from atom.compass.backends.cost import IDLE_GROUP_PERIOD
     from atom.compass.backends.geometry import Parallelism
     from atom.compass.backends.launch_features import LONG_TOKENS, PATHS, stated
-    from atom.compass.backends.step_labels import STALLS, WAITS
+    from atom.compass.backends.step_labels import DECODE_QUEUED, STALLS, WAITS
     from atom.compass.backends.step_linear import StepLinearBackend, StepLinearLaw
     from atom.compass.backends.step_roofline import (
         StepFallbackBackend,
@@ -2775,6 +2878,8 @@ def runner(model_runner, tree) -> None:
             paths=host.get(PATHS),
             stalls=host.get(STALLS),
             waits=host.get(WAITS, ()),
+            queued=host.get(DECODE_QUEUED),
+            idle_period=host.get(IDLE_GROUP_PERIOD),
         )
         if replay is not None:
             replay.now = lambda: float(slot[0])
@@ -3702,6 +3807,31 @@ def relay() -> tuple[float, float, float] | None:
     return term["fixed_s"], term["per_byte_s"], hop(run, "router_s")
 
 
+def per_bytes(term: dict | None):
+    """The bytes part of an ``http_intake`` or ``relay`` `term`, a function of
+    n bytes: ``per_byte_s x n``, or with `KNOT_KEYS` ``per_byte_s x min(n,
+    knot_bytes) + per_byte_hi_s x max(0, n - knot_bytes)``
+    (wuhuikx/LLM-Booster#752, GLM Cell B: decode's intake costs less a byte
+    above ~2 MB); None for no term."""
+    if term is None:
+        return None
+    per_byte = term["per_byte_s"]
+    if "knot_bytes" not in term:
+        return lambda n: per_byte * n
+    knot, hi = term["knot_bytes"], term["per_byte_hi_s"]
+    return lambda n: per_byte * min(n, knot) + hi * max(0, n - knot)
+
+
+def http_intake_bytes():
+    """`per_bytes` of the term `http_intake` reads; None where it reads none."""
+    return per_bytes(_intake_term())
+
+
+def relay_bytes():
+    """`per_bytes` of the term `relay` reads; None where `relay` is None."""
+    return None if relay() is None else per_bytes(_host_term(RELAY_TERM))
+
+
 def http_stream() -> float | None:
     """``per_event_s``: the frontend loop's time to send one SSE event of a
     streamed response, from the ``http_stream`` term of this server's ``host``
@@ -4261,9 +4391,11 @@ def _stop_recording(engine_core, previous, signum, frame) -> None:
 
 def _until_end(run: dict, a: "_RecordingAuthority") -> bool:
     """Wait for the finish, or for an LP to hand in before it; True for the
-    latter, an early end. Gives up, False, once this process's main thread ends."""
+    latter, an early end. Gives up, False, once this process's main thread ends.
+    It looks once a wall second: each look lists the run's directory in the
+    authority's process."""
     out = Path(run["out_dir"])
-    while not a.done.wait(0.1):
+    while not a.done.wait(1.0):
         # Every LP hands in after the finish sets `done`, so read it second.
         if any(out.glob(LP_FILE.format("*"))) and not a.done.is_set():
             return True

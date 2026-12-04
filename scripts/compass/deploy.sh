@@ -7,6 +7,8 @@
 # Atomesh router between them, beside the first prefill instance.
 #
 # Usage: deploy.sh OUT run|record <flags> --prefill [<own>] -- <ATOM args> [--prefill ...] --decode [<own>] -- <ATOM args> [--decode ...] --router -- <router args>
+#        deploy.sh B export <flags> --prefill ... --decode ... --router -- <router args>
+#        deploy.sh OUT run --bundle B [<per-run flags>] -- --model DIR
 #   OUT            the deployment's directory, absent or empty
 #   <flags>        run: `compass run`'s run-file flags: the backend, --device,
 #                  --ptl, --network across nodes,
@@ -134,7 +136,9 @@
 # command, OUT/<name>.sh, which first writes its process id to OUT/<name>.pid;
 # one given --on as `PREFIX bash OUT/<name>.sh`, stopped as `PREFIX kill -TERM
 # <pid>`, a second command under the first, so srun inside an allocation takes
-# --overlap. --on on any instance makes the KV link inter_node. Each node
+# --overlap. --on on any instance makes the KV link inter_node, and, unless
+# --ids-by-ref, hands prompt ids from prefill to decode inline, not through a
+# file on this host (runfile.prefill_decode). Each node
 # other than this one that an --on prefix starts an instance on, named by the
 # address that instance's server.json URL gives (none for a loopback or
 # unspecified one, which the split takes as this node), has its CLOCK_MONOTONIC
@@ -151,13 +155,27 @@
 # parse those words again, so OUT, this tree and the caller's directory must be
 # paths `printf %q` leaves as they are. That node sees them at their paths, and,
 # simulated, this node's 127.0.0.1. Simulated, where the host entries' hops
-# differ, the decode's are picked under the environment the first decode
-# instance's prefix starts its command in, which `PREFIX env -0` shows, one more
-# command under it, as the prefill's are under this script's.
+# differ, each instance picks its entry under the variables its command starts
+# in: those its --on prefix starts it in, which `PREFIX env -0` shows, one more
+# command under it, else this script's, then its side's (PREFILL_ENV,
+# DECODE_ENV), then its own (--env). A side's instances whose picks state other
+# hops or ingress exit 1 before any process starts, naming both: the run file
+# holds one of each a side (`runfile._picked`).
+#
+# export writes into B, absent or empty, the bundle that carries the run's
+# deployment to a machine with no GPU (atom/compass/drive/bundle.py): it starts
+# nothing, resolves each instance as `compass run --check prefill|decode`
+# resolves its side, under its own variables too, and refuses what the run
+# lacks, --on, whose uses are --kv-over-network and a side's variables, and a
+# run switch set. run --bundle B checks B, refusing --prefill, --decode,
+# --router and any other run flag but the per-run ones beside it, then runs the
+# deployment B holds as run, its files from B, the model directory DIR, under
+# the variables B records. `compass run --bundle B --check -- --model DIR`
+# checks B and stops.
 set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
-USAGE="usage: deploy.sh OUT run|record <flags> --prefill [<own>] -- <ATOM args> [--prefill ...] --decode [<own>] -- <ATOM args> [--decode ...] --router -- <router args>"
+USAGE="usage: deploy.sh OUT run|record|export <flags> --prefill [<own>] -- <ATOM args> [--prefill ...] --decode [<own>] -- <ATOM args> [--decode ...] --router -- <router args>, or deploy.sh OUT run --bundle B [<per-run flags>] -- --model DIR"
 bad() { echo "deploy: $1; $USAGE" >&2; exit 2; }
 fail() { echo "deploy: $1" >&2; exit 1; }
 push() { local -n into=$1; into+=("$2"); } # ARRAY WORD
@@ -165,9 +183,20 @@ quoted() { local -n words=$1; printf '%q ' "${words[@]}"; } # ARRAY: its words, 
 ROOT=$(compass_tree_root) || exit $?
 ARGV=("$0" "$@")
 (($# >= 2)) && [[ $1 != -* ]] || bad "no OUT"
-[[ $2 == run || $2 == record ]] || bad "the command after OUT is run or record"
+[[ $2 == run || $2 == record || $2 == export ]] || bad "the command after OUT is run or record, or export to write a bundle"
 OUT=$1 cmd=$2 state=flags seen= head=0 KV_OVER_NETWORK=0
 shift 2
+BUNDLE=(python3 -c 'import sys; from atom.compass.drive.bundle import deploy; deploy(sys.argv[1:])')
+# run --bundle B: the bundle's check, which then runs this script with the words
+# and variables it replays in place of its own.
+if [[ $cmd == run ]]; then
+    for word; do
+        case $word in
+        --bundle | --bundle=*) compass_env "$ROOT" && exec "${BUNDLE[@]}" replay "$OUT" "$@" ;;
+        -- | --prefill | --decode | --router) break ;;
+        esac
+    done
+fi
 # Instance i: its side, sides[i], prefill or decode; its ATOM arguments atom_i,
 # its own flags own_i and its --on prefix on_i.
 flags=() router=() sides=()
@@ -216,14 +245,29 @@ for i in "${!sides[@]}"; do
     first=$([[ ${sides[i]} == prefill ]] && echo 0 || echo $NP)
     [[ $(quoted "atom_$i") == "$(quoted "atom_$first")" ]] || bad "${names[i]}'s ATOM arguments differ from ${names[first]}'s: every instance of a side takes the same"
 done
-declare -n prefill=atom_0 decode=atom_$NP decode_on=on_$NP
+declare -n prefill=atom_0 decode=atom_$NP
 ATOMESH=${ATOMESH:-atomesh} ROUTER_LP=
 # A simulated router chooses among a side's instances as LP `router`, as a
 # --dp-aware one chooses among DP ranks.
 [[ $cmd == record ]] || { [[ " ${router[*]} " != *" --dp-aware "* ]] && ((NP == 1 && ND == 1)); } || ROUTER_LP=$ATOMESH
-if [[ $cmd == run ]]; then
+if [[ $cmd != record ]]; then
     why=$(compass_sim_router_refusal "$([[ -n $ROUTER_LP ]] && echo 1 || echo 0)" "${router[@]}")
     [[ -z $why ]] || bad "$why"
+fi
+if [[ $cmd == export ]]; then
+    ((!any_on)) || fail "export refuses --on: --kv-over-network prices the KV on --network's link on one node, and a variable one side alone runs under goes in that side's variables, PREFILL_ENV or DECODE_ENV, or its instances' --env"
+    compass_env "$ROOT"
+    compass_require_tree "$ROOT" || exit $?
+    # Each instance's side and its own words, counted, its --env pairs among them.
+    handed=()
+    for i in "${!sides[@]}"; do
+        declare -n own=own_$i envs=env_$i
+        words=("${own[@]}")
+        for word in "${envs[@]}"; do words+=(--env "$word"); done
+        handed+=("${sides[i]}" ${#words[@]} "${words[@]}")
+        unset -n own envs
+    done
+    exec "${BUNDLE[@]}" export "$OUT" "$KV_OVER_NETWORK" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${#router[@]}" "${router[@]}" "${handed[@]}"
 fi
 for path in "$(realpath -m "$OUT")" "$ROOT" "$PWD"; do
     ((!any_on)) || [[ $(printf %q "$path") == "$path" ]] || bad "--on's prefix may parse $path again, which a shell would split or expand"
@@ -246,6 +290,16 @@ read -ra decode_env <<<"${DECODE_ENV:-}"
 for word in "${prefill_env[@]}" "${decode_env[@]}"; do
     [[ $word =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || bad "PREFILL_ENV and DECODE_ENV take NAME=VALUE words, not $word"
 done
+# Instance I's variables, vars_I: its side's, then its own (--env), which win.
+# The build picks each instance's host entry from its side, its name, its --on
+# prefix and its variables, counted.
+picks=()
+for i in "${!sides[@]}"; do
+    declare -n side_vars=${sides[i]}_env own_vars=env_$i vars=vars_$i on=on_$i
+    vars=("${side_vars[@]}" "${own_vars[@]}")
+    picks+=("${sides[i]}" "${names[i]}" "${on[*]}" ${#vars[@]} "${vars[@]}")
+    unset -n side_vars own_vars vars on
+done
 
 compass_env "$ROOT"
 compass_require_tree "$ROOT" || exit $?
@@ -258,8 +312,8 @@ RUN_FILE= CLOCK=
 # listeners take one per rank from its handshake port. The decode's handshake
 # port, the prefill's plus its ranks as the nightly's 1P1D launch gives it, is
 # not held: its listeners bind ports the kernel hands out.
-ports=$(python3 - $$ "$RUN_FILE" "$KV_LINK" "$ROUTER_LP" "${decode_on[*]}" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${decode[@]}" <<'EOF'
-import argparse, json, random, socket, subprocess, sys
+ports=$(python3 - $$ "$RUN_FILE" "$KV_LINK" "$ACROSS_NODES" "$ROUTER_LP" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${#router[@]}" "${router[@]}" "${picks[@]}" <<'EOF'
+import functools, json, os, random, socket, subprocess, sys
 from pathlib import Path
 from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactRefusal
@@ -270,11 +324,15 @@ from atom.compass.spec import SpecRefusal
 # Python names a program read from stdin <stdin>, a file that a process this
 # one spawns to resolve a side's config would run as its main, and not find.
 globals().pop("__file__", None)
-script, run_file, kv_link, router_lp, on, prefix_s, np_, nd, n, *words = sys.argv[1:]
+script, run_file, kv_link, across, router_lp, prefix_s, np_, nd, *words = sys.argv[1:]
 np_, nd = int(np_), int(nd)
-flags, words = words[: int(n)], words[int(n) :]
-k = int(words[0])
-prefill, decode = words[1 : 1 + k], words[1 + k :]
+def counted():
+    """The next words, as many as the word before them says."""
+    global words
+    n, *words = words
+    taken, words = words[: int(n)], words[int(n) :]
+    return taken
+flags, prefill, decode, router_args = counted(), counted(), counted(), counted()
 held, room = [], serve.below_ephemeral(serve.DEPLOY_PORTS)
 def block(n):
     bases = range(room.start, room.stop - n + 1)
@@ -304,28 +362,29 @@ if not run_file:
     ranks = engine.data_parallel_size * engine.tensor_parallel_size * engine.pipeline_parallel_size
     bases = [block(ranks) for _ in range(np_)]
     hand(router, prometheus, "-", "-", *bases, *(bases[0] + ranks + k for k in range(nd)))
-def decode_env():
-    """The environment --on's prefix starts the decode's command in, with what
-    compass_env sets over it there."""
-    shown = subprocess.run([*on.split(), "env", "-0"], stdin=subprocess.DEVNULL, capture_output=True, timeout=float(prefix_s))
-    if shown.returncode:
-        said = shown.stderr.decode(errors="replace").strip()
-        raise ValueError(f"--on's prefix exited {shown.returncode} showing the decode's environment: {said}")
-    env = dict(v.split("=", 1) for v in shown.stdout.decode(errors="surrogateescape").split("\0") if v)
-    return env | side_env(env)
-parser = argparse.ArgumentParser(prog="deploy.sh run")
-runfile.add_arguments(parser)
-parser.add_argument("--acceptance-record", metavar="RECORD")
-args = parser.parse_args(flags)
+def variables(name, on, words):
+    """The variables instance `name`'s command starts in: the environment its
+    --on prefix starts it in, with what compass_env sets over it there, else
+    this script's, which compass_env has set; then its `words`, NAME=VALUE."""
+    env = dict(os.environ)
+    if on:
+        shown = subprocess.run([*on.split(), "env", "-0"], stdin=subprocess.DEVNULL, capture_output=True, timeout=float(prefix_s))
+        if shown.returncode:
+            said = shown.stderr.decode(errors="replace").strip()
+            raise ValueError(f"--on's prefix exited {shown.returncode} showing the {name}'s environment: {said}")
+        env = dict(v.split("=", 1) for v in shown.stdout.decode(errors="surrogateescape").split("\0") if v)
+        env |= side_env(env)
+    return env | dict(word.split("=", 1) for word in words)
+instances = {"prefill": [], "decode": []}
+while words:
+    side, name, on, *words = words
+    instances[side].append((name, functools.partial(variables, name, on, counted())))
+args = runfile.deployment_parser().parse_args(flags)
 try:
-    run = runfile.prefill_decode(args, prefill, decode, kv_link, decode_env if on else None)
-    for side, count in (("prefill_instances", np_), ("decode_instances", nd)):
-        if count > 1:
-            run[side] = count
+    run = runfile.deployment(args, prefill, decode, kv_link, instances, router_args, across == "0")
     lookaheads = "-"
     if router_lp:
         run["router"] = compass_run.router_binary(router_lp)
-        run.setdefault("router_in_s", compass_run.hop(run, "ipc_s"))
         table = compass_run.channel_table(run)
         lookaheads = json.dumps({c.name: table.lookahead(c.name) for c in table.channels_from(compass_run.ROUTER)}, separators=(",", ":"))
 except (ValueError, OSError, subprocess.TimeoutExpired, ArtifactRefusal, SpecRefusal) as refused:
@@ -387,9 +446,7 @@ fi
 
 instance() { # I: write instance I's command, OUT/<name>.sh, and run it
     local i=$1 name=${names[$1]}
-    local -n atom=atom_$1 own=own_$1 prefix=on_$1 side_vars=${sides[$1]}_env own_vars=env_$1
-    # Its side's variables (PREFILL_ENV, DECODE_ENV), then its own (--env), which win.
-    local vars=("${side_vars[@]}" "${own_vars[@]}")
+    local -n atom=atom_$1 own=own_$1 prefix=on_$1 vars=vars_$1
     local role=kv_consumer command=("$cmd" --join "$RUN_FILE") several=$ND
     [[ ${sides[i]} == decode ]] || role=kv_producer several=$NP
     local kv="{\"kv_role\":\"$role\",\"kv_connector\":\"compass\",\"compass_kv_write_req\":\"tcp://127.0.0.1:${KV_PORTS[i]}\""

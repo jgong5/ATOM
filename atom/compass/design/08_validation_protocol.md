@@ -616,10 +616,11 @@ Each of these voided real percentages before.
    fallback share (`09` D60; revised 2026-10-18, #1489).
 7. **A speculative acceptance cell whose simulated run assumes an acceptance its real run
    did not run under is not acceptance evidence.** It is exploration. An acceptance cell's
-   two runs take one acceptance: M2's MTP cells feed the *measured* per-position
-   distribution of the paired real run to the simulated one, and stage 4's cells state the
-   same acceptance length on both (`14` D84, *Milestone placement*); the run summary
-   reports the acceptance input's method.
+   two runs state one acceptance through ATOM's flag: stage 4's cells their length,
+   #4296's MTP reruns their per-position rates (`14` D87, *Milestone placement*); the run
+   summary reports the acceptance input's method. #1499's two MTP cells, measured rates
+   against unforced real runs, stand alone with the per-request acceptance gap as their
+   TPOT residual ([Ruling](https://github.com/jgong5/ATOM/issues/4296#issuecomment-7253033716)).
 
 ---
 
@@ -1137,6 +1138,74 @@ claims there are not.
 
 ---
 
+## D120. Every supported form is a gated scenario, at the level a real backend reaches
+
+### Problem
+
+Every scenario test in `tests/compass/` prices its steps with the step stub, mostly at
+`step_stub=CONSTANT`. The stub never refuses, so no gate prices a supported form end to end
+with a backend that can refuse it. Several forms the design supports have no scenario at
+all (pure DP, TBO, EP on a model with experts, CUDA graph mode, an HBM prefix hit,
+DeepSeek-V4 and MLA, cache_aware routing), and PP and MTP have scenarios that the step
+roofline refuses: it states no `stage_share`, so it refuses a pipeline stage, though `09`
+D54.1 fits a step linear law per prefill stage; and it lays out no drafter's passes but
+DSpark's. Nothing lists which form a test covers, so a form can be supported in the
+design, refused in the code and tested by neither. The inventory of forms, and each one's
+level today, is tracked on [#2674](https://github.com/jgong5/ATOM/issues/2674).
+
+### Decision
+
+1. **Three outcomes, two levels.** A form is at **level 0** when a scenario of it runs under
+   the step stub and passes `detect/scenario.py::check_run`; at **level 1** when the same
+   run, priced by the step roofline alone (point 3), still passes. `check_run` already fails
+   a run with any refusal or a coverage report (D50.1), so level 1 needs no check of its
+   own. A form Compass cannot run or price is **refused**: by name, at start or at its
+   first step, with a test that asserts the refusal. Level 0 alone shows that the
+   simulation runs, not that the form is supported (point 2). Timeline parity and grading
+   (D44 to D50) are not levels of this decision: they stay with the stage trackers and
+   their graded cells, and no gate runs them.
+2. **The target.** Every supported form reaches level 1. A form the step roofline refuses,
+   whose pricing issue is in M3, stays at level 0, refused by name at level 1, until that
+   issue lands. When its pricing issue is in `backlog`, the form is refused by name,
+   whatever its level 0. Either way the refusal is an issue, not a target met. A form that
+   is neither supported nor refused is decided one or the other; none stays unclear. This
+   point lists no form: [#2674](https://github.com/jgong5/ATOM/issues/2674) tracks which
+   form is where, with its level and its pricing issue.
+3. **The backend is the step roofline, alone.** It reads no measurement, so it prices any
+   scenario on any host. A level-1 case prices on a machine's spec document (`05`) checked
+   in under `tests/compass/machines/`, with memory readings the test publishes, as the
+   vertical slice does, so no card of that machine is needed for level 1. A run file naming
+   `step_roofline` and none of `step_stub`, `step_linear`, `step_grid` and `op_graph`
+   installs it as the run's only backend (`10` D64, `13` D80; built by
+   [#2661](https://github.com/jgong5/ATOM/issues/2661)). Its gaps on a level-1 path are
+   closed as tasks: an MTP drafter's passes, and a pipeline stage's share and all-gather.
+4. **The matrix is printed from the tests.** Each scenario case carries a capability mark,
+   a name and a level. `tests/compass/capabilities.py` holds the vocabulary and names each
+   refused form's refusal test; `scripts/compass/capability_table.py` prints the table from
+   pytest's collection. A CPU-gate test fails on a mark the vocabulary does not hold and on
+   a refused form whose refusal test does not collect. Nothing compares the table with
+   prose, and the target levels live on the tracker, not in code, so parallel tasks share
+   no target file.
+5. **Where it runs: the CPU gate, with no driver.** Every scenario case, at either level,
+   runs in the CPU gate on a host with no driver. Its processes start on the declared
+   arch of the machine it prices (`atom/compass/drive/on_arch.py`), as a simulated
+   server's have since [#3750](https://github.com/jgong5/ATOM/pull/3750), which meets the
+   condition the ruling on
+   [#908](https://github.com/jgong5/ATOM/issues/908#issuecomment-6515134262) set for a
+   start without one. Its inputs are a model's config and its tokenizer, and no weights.
+   No case skips for want of a GPU, and none rests on the GPU gate;
+   [#4321](https://github.com/jgong5/ATOM/issues/4321) brings in the cases that skip in
+   the CPU gate today. The matrix test runs there too. D43.1's trigger list is unchanged,
+   and a change that breaks a form's level 1 fails the CPU gate before it lands.
+
+### Not decided here
+
+Multi-node DP across real hosts (`inter_node` is unpriced, and one host cannot run it);
+level 1 under the step grid or the op level, which their own stages grade; a form
+RapidServe adds, until [#2598](https://github.com/jgong5/ATOM/issues/2598) is ruled.
+
+---
+
 ## Decision log
 
 | # | Decision | Date |
@@ -1147,7 +1216,7 @@ claims there are not.
 | D46 | Three metric families ordered by robustness, as an extensible registry: counting invariants (preemptions and prefill tokens graded against the real spread, prefill tokens over the requests both runs issued; every other count reported, not gated), distributional (weighted most), event timing (most diagnostic). Policy agreement is a regression guard, not a discriminator. | 2026-09-18; revised 2026-10-11 (#743) and 2026-10-13 (#897) |
 | D47 | Cost accuracy on the real run's own step sequence; report totals, held-out-worst, and median per step together. Graded: every answered step with no declared term, at every backend, under #627's 5% gate; validated and unvalidated steps reported beside, not gated; declared steps apart. | 2026-09-18; revised 2026-10-23 (#2011) |
 | D48 | Memory per term, never as a sum. The gate is whether the top-1 configuration choice survives, not the byte error. | 2026-09-18 |
-| D49 | Seven hygiene refusals, each with a prior incident behind it. An op-level leaf is not extrapolated: with no same-kernel bracket it falls to its analytical law. An out-of-hull step is graded and also reported apart. | 2026-09-18; op-level leaf 2026-10-18 (#1489); out-of-hull graded 2026-10-23 (#2011) |
+| D49 | Seven hygiene refusals, each with a prior incident behind it. An op-level leaf is not extrapolated: with no same-kernel bracket it falls to its analytical law. An out-of-hull step is graded and also reported apart. A speculative cell's two runs state one acceptance. | 2026-09-18; op-level leaf 2026-10-18 (#1489); out-of-hull graded 2026-10-23 (#2011); acceptance on both runs 2026-11-29 (#4296) |
 | D50.1 | A step is refused only when some term is still unanswered after method fallback, its reasons listed per term; a fall-through and an answer of any method are not refusals, and the priced seconds are reported by method (analytical, declared, measured, estimated, unvalidated) with their steps and share of predicted seconds. Each unanswered term costs 0 s, and a step the cost backend refuses charges no device time, its answered terms included; the run continues, `--on-refusal abort` stops at the first, and the summary is written either way. Any refusal, of any source, makes the run a coverage report: no refused-seconds fraction, no threshold, and no answered step invalidates a run, whatever its method or share. No validated share refuses or makes a coverage report. | 2026-09-19; revised 2026-10-11 (#765, and again to drop the analytical cap); 2026-10-14 (#952); 2026-10-23 (#2011); 2026-10-26 (#2294) |
 | D50 | Everything registered and hashed before evaluation; the case set never shrinks, though the owner dropped stage 2's 64 and 256, whose aiperf warmup cannot finish within a capture's window (#1590). One simulated run plus a reproducibility assertion; N≥3 spaced real runs. The cells are stage 2's Qwen3.8-27B TP1 on MI308X and M2's four nightly P/D configurations of DeepSeek-V4-Pro on MI355X at their concurrencies, then the DPA two at EP8; stage 4's two DeepSeek-V4.1-Flash TP4 DSpark5 cells on MI455, with and without EP4, graded with no ranking gate; the M3-Agentic stage's MiniMax-M3 arms on gpu-40, graded point by point by D45.1, closed as not planned (#3256), and the DSv41-DPEP stage's DeepSeek-V4.1-Flash DP points, graded the same way, paused (#3423) with its node set when it resumes; the M3 set, DeepSeek-V4.1-Flash's C1228 recipe on pit2's MI355X, and the M3 adoption set, MiniMax-M3.1-Flash's decodes A and B, graded point by point by D45.1 (`16` D95.3); after M3, the adoption showcase's recommended MiniMax-M3 configuration and its runner-up on crsuse2-m2m-v3-005 and -013, graded by D44 with their order compared, each point's D45.1 verdict reported beside its grade. M2's ranking gate: the same best configuration as hardware at each concurrency, and rank correlation across all cells, per end-to-end metric, each inside its real-vs-real spread, with Spearman's ρ also at least 0.9, every configuration it orders simulated at one tree, named in its registration, or at a tree differing from it only in how `deploy.sh` builds a run file, where every other configuration's run file builds to its registered hash, or at a tree whose pricing replays every step of the configuration's ranked runs to the named tree's terms. DP mechanism tests run on a CPU fake-model DP2. | 2026-09-18; revised 2026-10-01, 2026-10-09, 2026-10-10, 2026-10-20, 2026-10-25 and 2026-10-27 (#2138), 2026-11-12 (#3257), 2026-11-13 ([#3355](https://github.com/jgong5/ATOM/issues/3355)), 2026-11-14 (#3423), 2026-11-15 ([#3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6887067640)), 2026-11-18 ([#3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6965210050)), 2026-11-28 ([#1499](https://github.com/jgong5/ATOM/issues/1499#issuecomment-6970448413)), 2026-11-30 ([#3954](https://github.com/jgong5/ATOM/pull/3954#issuecomment-7276346424)), 2026-11-28, 2026-11-30 and 2026-12-02 (`16` D95.3) |
 | D50.2 | The MI455 projection is sound, not graded: on every measured step, at both granularities, the analytical price at attainable peaks probed on the device, composed by the IR's own joins, is at most the measured time, with measured over analytical per op kind and phase reported beside it; every MI455 input is sourced or marked assumed: the A0 samples' peaks probed on their node since stage 4, the frozen projection's the datasheet times MI355X's probed ratios, and the B0 machines' too until a B0 node is probed; the method's error, the same A0 records bounded at the frozen spec and at A0's probed spec, and before them MI308X to MI355X on Qwen3.8-27B, and the configuration ranking are reported, not gated. Replaces the bound first stated at the spec's peaks with derates at 1, and the method that carried implementation efficiencies onto the target. | 2026-10-09; revised 2026-10-17 (#1392), 2026-10-25 and 2026-10-27 (#2138), 2026-10-28 (#2141) |
@@ -1155,6 +1224,7 @@ claims there are not.
 | D50.4 | System tests at the integration tip, by hand, for each graded cell of the two M3 sets: its simulated run daily (A and B's weekly), its calibration weekly, and, when the tip's ATOM digest or image moved, real rounds weekly, one a point and three at a point that misses. Laws reach the tip's digest by the calibration job or #2311's re-validation; a re-keyed law serves a check only. Red: a D45.1 pass turned fail, a simulated metric moved past its D45.1 distance, a new refusal reason, a fit refusal, a hang or a straggler, or A and B's recommendation or real order changed. A red is a finding issue; the bound grade stands. | 2026-12-02 ([#4302](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7329786533), #4369) |
 | D51 | Measure a saturated cell early. Account cold costs once; report the simulator's own per-step CPU cost alongside the ratio. | 2026-09-18 |
 | D52 | Fail-closed invalidation conditions; any refusal is one, an answered step is not, whatever its method or share (D50.1). Scheduling claims require slack; throughput claims at saturation are fine. A real run that compiled while serving is refused by grading; the fits and `validate.cost` cut its compiles' steps, up to a bound. | 2026-09-18; revised 2026-10-11 twice, 2026-11-19 |
+| D120 | Every supported form is a gated scenario. Level 0: its scenario passes `check_run` under the step stub; level 1: the same run passes priced by the step roofline alone, on a machine's spec document checked in under `tests/compass/machines/`; otherwise refused by name, at start or at its first step, with a refusal test. Every supported form targets level 1. A form the step roofline refuses stays at level 0, refused by name at level 1, until its pricing issue lands when that issue is in M3, and is refused by name whatever its level 0 when it is in `backlog`; #2674 tracks which form is where, and none stays unclear. The capability matrix is printed from marks on the tests, checked against a vocabulary by a CPU test, never against prose. Every scenario case, at both levels, runs in the CPU gate with no driver, its processes started on the machine's declared arch, its inputs a config and a tokenizer and no weights; none skips for want of a GPU or rests on the GPU gate, and D43.1's trigger list is unchanged. Timeline parity and grading are not levels and run in no gate. | 2026-11-03 ([#2712](https://github.com/jgong5/ATOM/issues/2712)); amended 2026-11-12 (`14` D87.1) and 2026-11-30 ([ruling on #2713](https://github.com/jgong5/ATOM/pull/2713#issuecomment-7272207988)) |
 
 ---
 

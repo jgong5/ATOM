@@ -44,6 +44,7 @@ def _tree(root):
     (root / "scripts" / "compass" / "cpu_gate_exclude.txt").write_text(
         "tests/test_kernel.py\n"
     )
+    (root / "scripts" / "compass" / "cpu_gate_alone.txt").write_text("")
     (root / "atom").mkdir()
     (root / "atom" / "__init__.py").write_text("")
     for name, text in FILES.items():
@@ -114,6 +115,24 @@ def test_a_file_the_cpu_container_cannot_run_exits_98_naming_it(tree, name):
     assert "1 passed" in out.stdout, "the runnable file still ran"
     verdict = out.stdout.splitlines()[-1]
     assert verdict.endswith(f"not run here: {name}; see 'not run here' above"), verdict
+
+
+def test_a_file_cpu_gate_alone_lists_runs_in_a_process_that_collects_it_alone(tree):
+    """`test_lone.py` fails in a process that has collected `test_plant.py`,
+    which plants a module; listed in cpu_gate_alone.txt, it passes."""
+    (tree / "tests" / "test_plant.py").write_text(
+        "import sys\nsys.modules['planted'] = sys\n"
+    )
+    (tree / "tests" / "test_lone.py").write_text(
+        "import sys\n\n\ndef test_lone():\n    assert 'planted' not in sys.modules\n"
+    )
+    (tree / "scripts" / "compass" / "cpu_gate_alone.txt").write_text(
+        "tests/test_lone.py\n"
+    )
+    lst = _changed(tree, "tests/test_lone.py", "tests/test_ok.py")
+    out = _run(tree, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert out.stdout.count("1 passed") == 2, out.stdout
 
 
 def test_the_gpu_container_runs_the_excluded_file_and_fails_a_driver_run_skip(tree):
