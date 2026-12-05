@@ -626,7 +626,8 @@ class StreamCopies:
         """Rank `k`'s copies of `kind` a worker had taken by `t` and that had not ended at `t`, as decided so far
         (``COMPASS_HOST_LAUNCH_HEADS_POP``: a launch's own rank's Store loads in service). Reads only."""
         seen = set()
-        for _, _, copy, _ in self._events:
+        for event in self._events:  # (t, order, copy, step) or, a held fence's return, (t, order, copy, step, (t1, done, post))
+            copy = event[2]
             if copy.rank == k and copy.kind == kind and copy.start is not None and copy.start <= t:
                 if copy.end is None or copy.end > t:
                     seen.add(id(copy))

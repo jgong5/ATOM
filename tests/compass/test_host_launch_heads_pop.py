@@ -209,3 +209,12 @@ def test_the_placebo_reads_l_as_its_fixed_constant():
     a = pop_price(pl, (1.0,), 1.0, 0.0, 0.99, 0)
     b = pop_price(pl, (1.0,), 1.0, 0.0, 0.99, 4)
     assert a == b and a[1] == pytest.approx(0.007 + 0.006 * 1.5)
+
+
+def test_in_service_reads_a_held_fence_s_return_event_too():
+    sc = StreamCopies([{"load": 2}], [StageTimeline()], {"load": 0.0})
+    sc.queue(Copy(0, "load", "a", 1.0, [(0.2, 0.01, 0.0)], 8))
+    held = Copy(0, "load", "h", 1.0, [(0.2, 0.01, 0.0)], 8)
+    held.start = 1.0
+    sc._events.append((1.5, 99, held, 0, (1.2, 1.21, 0.0)))  # the 5-field form a PP IPC hold pushes
+    assert sc.in_service(0, "load", 1.1) == 2
