@@ -107,7 +107,7 @@ import pickle
 import sys
 from functools import partial, wraps
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import torch
@@ -2434,6 +2434,88 @@ def replayed_stall(runner: Any, view: Any, host: Any) -> float:
     return seconds
 
 
+#: A run's switch (opt-in; unset or empty: none), a device pause that recurs on the engine's clock:
+#: ``PERIOD:SECONDS[:PHASE[:FROM]]``, in seconds. A tick falls at ``PHASE + k * PERIOD`` from the engine's first
+#: priced forward (k = 0, 1, ...), from ``FROM`` on; at each tick the device stops for ``SECONDS`` on every rank, as
+#: a whole-group pause of `REPLAY_STALLS` does, and the first step at or after the tick charges what is left of it
+#: (`periodic_pause`). A tick inside an idle stretch that the pause outlasts charges the rest to the step that ends
+#: the stretch, and nothing once the pause ended before it. Measured on ROCm/ATOM D TP8 Mono (recipes/
+#: DeepSeek-V4.1-Flash-PD.md c1 note, and the c32 CAL records A12 / A12H / BP12, 2026-12-04): a device stall on the
+#: 10.24 s grid, ~30-60 ms for the first minutes, then ~0.2-0.34 s; a D DEP8 Mono record shows none. A stated
+#: what-if, not a law: a run sets it per side (deploy.sh ``--env`` for the decode instances).
+PERIODIC_PAUSE = "COMPASS_PERIODIC_PAUSE"
+
+
+class PeriodicPause(NamedTuple):
+    """`PERIODIC_PAUSE`'s ticks: every `period_s` from `phase_s`, from `from_s` on, each `seconds` long."""
+
+    period_s: float
+    seconds: float
+    phase_s: float = 0.0
+    from_s: float = 0.0
+
+
+def periodic_pause_spec(value: str | None = None) -> PeriodicPause | None:
+    """`value` (`PERIODIC_PAUSE`'s when None) as a `PeriodicPause`; None unset or
+    empty. Raises on any other form, a period or pause that is not a finite
+    positive number, a pause as long as its period or longer, or a negative
+    phase or start, so a mistyped switch stops the run rather than leaving it off."""
+    if value is None:
+        value = os.environ.get(PERIODIC_PAUSE, "")
+    value = value.strip()
+    if not value:
+        return None
+    words = value.split(":")
+    try:
+        if not 2 <= len(words) <= 4:
+            raise ValueError
+        got = PeriodicPause(*(float(w) for w in words))
+    except ValueError:
+        got = None
+    if (
+        got is None
+        or not all(math.isfinite(v) for v in got)
+        or got.period_s <= 0
+        or got.seconds <= 0
+        or got.seconds >= got.period_s
+        or got.phase_s < 0
+        or got.from_s < 0
+    ):
+        raise ValueError(
+            f"{PERIODIC_PAUSE}={value}: it takes PERIOD:SECONDS[:PHASE[:FROM]] in seconds, "
+            "0 < SECONDS < PERIOD, PHASE and FROM >= 0, e.g. 10.24:0.25"
+        )
+    return got
+
+
+def periodic_pause(runner: Any, view: Any, host: Any) -> float:
+    """The seconds of `PERIODIC_PAUSE`'s pauses this rank's step `view` charges:
+    for each tick the engine clock (`host.now`, from the first forward it priced)
+    has reached since the last step that asked, what is left of its pause at
+    this step's entry, ``max(0, tick + seconds - now)``: a tick inside a busy
+    stretch costs its whole pause on the next step, one inside an idle gap only
+    the part that outlasts the gap. Any step takes it, a dummy run's too, as the
+    device stopped whatever it ran; under DP every rank charges the same ticks,
+    and the group's MAX makes them one pause. It draws nothing at random: 0 s
+    unset, with no clock, or with no tick due."""
+    spec = periodic_pause_spec()
+    now = getattr(host, "now", None)
+    if spec is None or now is None or view is None:
+        return 0.0
+    state = vars(runner).get("_periodic_pause")
+    if state is None:
+        state = vars(runner)["_periodic_pause"] = [now(), 0]
+    first, k = state
+    at = now() - first
+    seconds = 0.0
+    while (tick := spec.phase_s + k * spec.period_s) <= at:
+        k += 1
+        if tick >= spec.from_s:
+            seconds += max(0.0, tick + spec.seconds - at)
+    state[1] = k
+    return seconds
+
+
 def launch_stall(runner: Any, view: Any, host: Any) -> float:
     """The launch stall this rank's step `view` charges from its host laws'
     `step_labels.STALLS` (`HostDeviceRecurrence.stalls`): a forward holding a
@@ -2616,8 +2698,9 @@ def _group_step_seconds(
     those its `skip` charged as 0; `device_s` and `draft_s`, the backend's
     target and draft price, the target's with any `replayed_stall`, which
     ``replayed_stall_s`` then states, and any `history_phase_wait`, which
-    ``phase_wait_s`` states, and with any `launch_stall`, which
-    ``launch_stall_s`` states; `charge_s`, those composed with host
+    ``phase_wait_s`` states, with any `launch_stall`, which
+    ``launch_stall_s`` states, and with any `periodic_pause`, which
+    ``periodic_pause_s`` states; `charge_s`, those composed with host
     time (their sum with no host);
     `group_s`, its DP group target; `terms`, each one's `name`, `seconds`
     and its provenance's `method`, `validated` and `source`, the target's
@@ -2751,7 +2834,8 @@ def _group_step_seconds(
         terms, target_terms = (*cost.terms, *cost.draft_terms), len(cost.terms)
     stall_s = 0.0 if refused else replayed_stall(runner, view, host)
     first_s = 0.0 if refused else launch_stall(runner, view, host)
-    device_s += stall_s + first_s
+    pause_s = 0.0 if refused else periodic_pause(runner, view, host)
+    device_s += stall_s + first_s + pause_s
     lookup_s, price_s = (lazy.get(k, 0) - w for k, w in zip(WALLS, walls))
     pricing_s = price_s - lookup_s
     # `decide` returns the collective's rows for a group of one too.
@@ -2852,6 +2936,7 @@ def _group_step_seconds(
         **({"replayed_stall_s": stall_s} if stall_s else {}),
         **({"phase_wait_s": phase_s} if phase_s else {}),
         **({"launch_stall_s": first_s} if first_s else {}),
+        **({"periodic_pause_s": pause_s} if pause_s else {}),
         # The engine queue a law's queue column priced it at (`_engine_queue`).
         **({"queue": queue} if queue is not None else {}),
         "charge_s": charge_s,
