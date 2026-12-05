@@ -19,8 +19,9 @@ What each group defends:
   plus its stream hop, 1051.1777142006079, and traffic stepped on its own to
   1051.1777142006076, which the router's forward of that ``[DONE]`` reached.
   g512_4P2D ended alike at 1197.25 s, from a ``[DONE]`` stamped at
-  1197.2456008036763 under a router hop in of 8.841 us. At one API server,
-  the decode frontend's own term is the same.
+  1197.2456008036763 under a router hop in of 8.841 us, and g1280_5P2D, with
+  no decode lead, at 1258.43 s, from one stamped at 1258.4245157466053. At one
+  API server, the decode frontend's own term is the same.
 * **Every path.** For random starts, each term of an LBTS is at or below what
   any path of one or two hops with no delay between brings, hop by hop, and a
   single hop's term is its lookahead, as before.
@@ -42,7 +43,11 @@ ROUTER_IN, ROUTER_S, FLOOR = 8.930000000000001e-06, 0.0015, 2.0**-14
 #: The decode frontend's clock as it stamped the [DONE] the run ended on.
 T = 1051.1761531654515
 #: Each failing run's: that clock, and its router hop in (its prefill ipc_s).
-FAILED = {"g1280_3P1D": (T, ROUTER_IN), "g512_4P2D": (1197.2456008036763, 8.841e-06)}
+FAILED = {
+    "g1280_3P1D": (T, ROUTER_IN),
+    "g512_4P2D": (1197.2456008036763, 8.841e-06),
+    "g1280_5P2D": (1258.4245157466053, ROUTER_IN),
+}
 TRAFFIC, ROUTER = LpId("traffic"), LpId("router")
 
 
@@ -67,11 +72,12 @@ def _sender(api_servers: int) -> LpId:
 
 @pytest.mark.parametrize("run", sorted(FAILED))
 @pytest.mark.parametrize("api_servers", [1, 4])
+@pytest.mark.parametrize("lead", [True, False], ids=["lead", "no_lead"])
 def test_traffic_s_ceiling_stops_at_the_forwarded_done_of_the_failing_run(
-    api_servers, run
+    api_servers, run, lead
 ):
     T, router_in = FAILED[run]
-    table = _table(api_servers, router_in=router_in)
+    table = _table(api_servers, lead, router_in=router_in)
     ca = ClockAuthority(table, ceilings=True, wide_ceilings=True)
     sender = _sender(api_servers)
     final = f"{sender.name}->router:final"
