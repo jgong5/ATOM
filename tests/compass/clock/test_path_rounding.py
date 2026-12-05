@@ -13,12 +13,14 @@ pass the message.
 
 What each group defends:
 
-* **The failing run.** g1280_3P1D (3P1D, decode at four API servers, decode
+* **The failing runs.** g1280_3P1D (3P1D, decode at four API servers, decode
   lead and stream bypass) ended at sim 1051.18 s: a decode frontend stamped a
   ``[DONE]`` at 1051.1761531654515, traffic's ceiling rested on that start
   plus its stream hop, 1051.1777142006079, and traffic stepped on its own to
   1051.1777142006076, which the router's forward of that ``[DONE]`` reached.
-  At one API server, the decode frontend's own term is the same.
+  g512_4P2D ended alike at 1197.25 s, from a ``[DONE]`` stamped at
+  1197.2456008036763 under a router hop in of 8.841 us. At one API server,
+  the decode frontend's own term is the same.
 * **Every path.** For random starts, each term of an LBTS is at or below what
   any path of one or two hops with no delay between brings, hop by hop, and a
   single hop's term is its lookahead, as before.
@@ -39,18 +41,20 @@ INF = math.inf
 ROUTER_IN, ROUTER_S, FLOOR = 8.930000000000001e-06, 0.0015, 2.0**-14
 #: The decode frontend's clock as it stamped the [DONE] the run ended on.
 T = 1051.1761531654515
+#: Each failing run's: that clock, and its router hop in (its prefill ipc_s).
+FAILED = {"g1280_3P1D": (T, ROUTER_IN), "g512_4P2D": (1197.2456008036763, 8.841e-06)}
 TRAFFIC, ROUTER = LpId("traffic"), LpId("router")
 
 
-def _table(api_servers=1, lead=True, bypass=True):
+def _table(api_servers=1, lead=True, bypass=True, router_in=ROUTER_IN):
     return prefill_decode_table(
         admission_s=FLOOR,
-        ipc_s=ROUTER_IN,
+        ipc_s=router_in,
         stream_s=FLOOR,
         router_s=ROUTER_S,
         kv_write_req_s=1.06e-4,
         decode_ipc=(1.5631e-05, FLOOR),
-        router_in_s=ROUTER_IN,
+        router_in_s=router_in,
         stream_bypass=bypass,
         decode_lead=DecodeLead(0.01, 0.002) if lead else None,
         decode_api_servers=api_servers,
@@ -61,11 +65,13 @@ def _sender(api_servers: int) -> LpId:
     return LpId("frontend-D" if api_servers == 1 else "frontend-D-w1")
 
 
+@pytest.mark.parametrize("run", sorted(FAILED))
 @pytest.mark.parametrize("api_servers", [1, 4])
 def test_traffic_s_ceiling_stops_at_the_forwarded_done_of_the_failing_run(
-    api_servers,
+    api_servers, run
 ):
-    table = _table(api_servers)
+    T, router_in = FAILED[run]
+    table = _table(api_servers, router_in=router_in)
     ca = ClockAuthority(table, ceilings=True, wide_ceilings=True)
     sender = _sender(api_servers)
     final = f"{sender.name}->router:final"
