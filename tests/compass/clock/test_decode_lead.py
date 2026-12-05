@@ -57,6 +57,7 @@ from atom.compass.clock import (
     LpRegistry,
     Released,
 )
+from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock.channels import DecodeLead, kind_of, prefill_decode_table
 from atom.compass.clock_transport import decode, encode
 from atom.utils import clock
@@ -341,7 +342,8 @@ def test_a_raised_promise_gets_no_reply_and_grants_what_it_makes_due():
 
 
 FINISH1 = "engine-P0->frontend-P0:finish#dp1"
-FINISH_BACK = IPC + CANCEL_BACK  # a finish relayed to engine-D0
+# A finish relayed to engine-D0, a path of several hops.
+FINISH_BACK = IPC + CANCEL_BACK - PATH_SLACK_S
 
 
 @pytest.mark.parametrize("granted", [True, False], ids=["granted", "not-granted"])

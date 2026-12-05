@@ -37,6 +37,7 @@ from atom.compass.clock import (
     lp_table_dump,
     single_engine_table,
 )
+from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock_transport import connect, service
 from atom.utils.compass_loop import Station
 from tests.compass.clock.test_grant_rule import (
@@ -379,7 +380,7 @@ def test_the_dump_renders_every_lp_and_nothing_else():
         "    from a N+D 0.5s <- binds",
         "    from c N+D inf",
         "c running now 0.5s target none N 0.5s",
-        "    from a N+D 1.0s <- binds",
+        f"    from a N+D {1.0 - PATH_SLACK_S}s <- binds",  # two hops
         "    from b N+D 3.5s",
     ]
 
