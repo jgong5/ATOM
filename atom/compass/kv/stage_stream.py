@@ -47,6 +47,19 @@ progress`` (`PPKVAggregator`), and a load is done once every stage has. The
 head also notes each metadata it sends (`_install_head`), so it knows when a
 later stage cannot have woken.
 
+``COMPASS_STORE_PP_REPORT_PIPE=1`` (opt-in, `PIPE_ENV`, with `REPORT_ENV`;
+refused without it; unset, nothing changes): a stage's KV-status poll is
+pipelined one deep, as ATOM's ``AsyncIOProcManager.call_func_with_aggregation``
+(async_proc.py) keeps it: "once a batch is complete, the next batch is started
+before returning the completed result", so a poll returns the snapshot its
+workers took at the stage's previous poll. A later stage's finished load
+therefore reaches the head at the stage's SECOND poll after the copy's end
+(`ReportPath.report_at` with ``polls=2``; the first starts the snapshot that
+holds it), and the head ingests it at its next poll as it comes in on
+``kv_status``. The head's own stage, polled the same way, reports one head poll
+late (`mooncake_store.StoreShell`). No parameter: the polls are the stage's own
+forwards and ATOM's 100-ms idle wait.
+
 ``COMPASS_STORE_NOTE_AT_PRICE=1`` (opt-in, `NOTE_ENV`, with this switch; unset,
 nothing changes): a stage's forward joins its timeline when the stage PRICES
 it, not when its forward call returns (`price_hook`): a later stage sends its
@@ -132,6 +145,26 @@ REPORT_GIVEUP_S = 30.0
 
 def report_enabled() -> bool:
     return os.environ.get(REPORT_ENV, "0") == "1"
+
+
+#: Opt-in, with `REPORT_ENV`: a stage's KV-status poll returns the snapshot of
+#: its previous poll (ATOM's pipelined ``call_func_with_aggregation``).
+PIPE_ENV = "COMPASS_STORE_PP_REPORT_PIPE"
+
+
+def pipe_enabled() -> bool:
+    return os.environ.get(PIPE_ENV, "0") == "1"
+
+
+def check_pipe() -> bool:
+    """`PIPE_ENV`, refused without `ENV` and `REPORT_ENV` (it pipelines their
+    report); returns whether it is set."""
+    if pipe_enabled() and not (enabled() and report_enabled()):
+        raise ValueError(
+            f"{PIPE_ENV}=1 pipelines the report of {REPORT_ENV}=1: set {ENV}=1 and "
+            f"{REPORT_ENV}=1 with it"
+        )
+    return pipe_enabled()
 
 
 #: Opt-in, with `ENV`: a forward joins its stage's timeline at its price
@@ -249,9 +282,49 @@ class ReportPath:
             bisect.insort(self._takes[s], t)
             self._open[s].pop(seq, None)
 
-    def report_at(self, s: int, t_end: float, now: float) -> float | None:
+    def report_at(self, s: int, t_end: float, now: float, polls: int = 1) -> float | None:
         """When stage `s`'s report of a load that ended at `t_end` reached the
-        head, decided at `now`; None while the head cannot yet know."""
+        head, decided at `now`; None while the head cannot yet know. `polls`
+        (`PIPE_ENV`: 2) is the stage's poll after the copy's end that carries
+        it: the first, then each next one (`_poll_after`)."""
+        if polls < 1:
+            raise ValueError(f"a report comes at a poll: polls {polls}")
+        at = self._first_poll(s, t_end, now)
+        for _ in range(polls - 1):
+            if at is None:
+                return None
+            at = self._poll_after(s, at, now)
+        return at
+
+    def _poll_after(self, s: int, p: float, now: float) -> float | None:
+        """Stage `s`'s first poll strictly after its poll at `p`, by
+        `_first_poll`'s rules: a forward launched by `p` and not yet returned
+        polls at its return; idle, the stage's ``recv_metadata`` times out
+        ``idle_s`` after `p`, unless a metadata wakes it first (a forward's,
+        which then polls at its return, or one with no request, at its take).
+        None while the head cannot yet know."""
+        l0, l1, tk = self._l0[s], self._l1[s], self._takes[s]
+        i = bisect.bisect_right(l0, p) - 1
+        if i >= 0 and l1[i] > p:
+            return l1[i]
+        tick = p + self.idle_s
+        wakes = []
+        if i + 1 < len(l0):
+            wakes.append((l0[i + 1], l1[i + 1]))
+        j = bisect.bisect_right(tk, p)
+        if j < len(tk):
+            wakes.append((tk[j], tk[j]))
+        if wakes:
+            woke, polled = min(wakes)
+            return tick if tick < woke else polled
+        if bisect.bisect_right(self._fwd_sent, tick) > len(l0):
+            return None
+        if any(t <= tick for t in self._open[s].values()):
+            return None
+        return tick if now - NOTE_MARGIN_S >= tick else None
+
+    def _first_poll(self, s: int, t_end: float, now: float) -> float | None:
+        """Stage `s`'s first poll at or after `t_end` (`report_at`)."""
         l0, l1, tk = self._l0[s], self._l1[s], self._takes[s]
         i = bisect.bisect_right(l0, t_end) - 1
         if i >= 0 and l1[i] > t_end:

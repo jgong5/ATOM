@@ -114,6 +114,16 @@ Counted as ``pp_report_held`` (and ``pp_report_forced``, released by
 `stage_stream.REPORT_GIVEUP_S`), added then. Unset, a load is reported at the
 head's poll after its last rank's end.
 
+``COMPASS_STORE_PP_REPORT_PIPE=1`` (opt-in, with ``COMPASS_STORE_PP_REPORT=1``;
+refused without it; `stage_stream.PIPE_ENV`): ATOM's KV-status poll is
+pipelined one deep (``call_func_with_aggregation``), so a later stage's rank's
+load is held until that stage's SECOND poll after its end, then joins the
+head's report at once (the head ingests a later stage's ``kv_status`` at its
+next poll); the head stage's own ranks' loads come one call late, rank by
+rank (`_pp_head_lag`), and the loads a call completes are reported in it, not
+one call later with the rest of the ranks' report. Counted as
+``pp_pipe_head_lagged``. Unset, nothing changes.
+
 Under a pipelined prefill the writer ranks are every stage's (``world`` =
 stages x TP, ATOM's `pp_aware_rank_and_world`), all kept by the head stage's
 shell, the one that schedules: a request's lookup asks every rank's keys, a
@@ -857,6 +867,7 @@ class StoreShell:
             stream = (self._stream_windows, self._stream_backlog)
         self._lanes = Lanes(rt, self._ranks, terms, ENTRY, stream)
         self._stage = None
+        stage_stream.check_pipe()  # COMPASS_STORE_PP_REPORT_PIPE=1: refused without its report
         if stage_stream.enabled():
             self._init_stage_stream(config, entry, stream is not None)
         elif stage_stream.note_at_price() or stage_stream.launched_queue():
@@ -899,6 +910,8 @@ class StoreShell:
         self.counts = dict.fromkeys(COUNTS, 0)
         if getattr(self, "_pp_path", None) is not None:
             self.counts |= {"pp_report_held": 0, "pp_report_forced": 0}
+            if getattr(self, "_pp_polls", 1) > 1:  # COMPASS_STORE_PP_REPORT_PIPE=1
+                self.counts |= {"pp_pipe_head_lagged": 0}
         if self._stage is not None and stage_stream.note_at_price():
             self.counts |= {"late_notes": 0}  # forwards heard of after a step past their launch start
         if self._stage is not None and getattr(self._stage, "_holds", False):
@@ -1408,6 +1421,18 @@ class StoreShell:
             self._pp_path = stage_stream.ReportPath(pp, stage_stream.idle_poll_s(kv))
             self._pp_end: dict = {}  # (request, rank) -> its load's end
             self._pp_hold: list = []  # (rank, stage, field, completion, end)
+            # COMPASS_STORE_PP_REPORT_PIPE=1: the poll that carries a later stage's
+            # report, and the head stage's ranks' loads of the previous call.
+            self._pp_polls = 1
+            if stage_stream.pipe_enabled():
+                self._pp_polls = 2
+                self._pp_lag0: dict = {}  # head-stage rank -> (finished, failed) loads
+                logger.info(
+                    "compass: Store PP report pipelined: on, a later stage's load at its poll %d "
+                    "after the copy's end, idle poll %s s",
+                    self._pp_polls,
+                    self._pp_path.idle_s,
+                )
 
     def _record_window(self, k: int, kind: str, start: float, end: float) -> None:
         """``COMPASS_KV_CALL_NIC_STORE=1``: rank `k`'s Store window ``[start, end]``
@@ -1810,7 +1835,11 @@ class StoreShell:
         keep = []
         for item in self._pp_hold:
             k, stage, name, done, end = item
-            at = self._pp_path.report_at(stage, end, now)
+            polls = getattr(self, "_pp_polls", 1)
+            if polls == 1:
+                at = self._pp_path.report_at(stage, end, now)
+            else:  # COMPASS_STORE_PP_REPORT_PIPE=1
+                at = self._pp_path.report_at(stage, end, now, polls=polls)
             if at is None and now - end > stage_stream.REPORT_GIVEUP_S:
                 at = now
                 self.counts["pp_report_forced"] += 1
@@ -1819,6 +1848,22 @@ class StoreShell:
             else:
                 keep.append(item)
         self._pp_hold = keep
+        return outs
+
+    def _pp_head_lag(self, outs: list) -> list:
+        """``COMPASS_STORE_PP_REPORT_PIPE=1``: the head stage's ranks' finished
+        and failed loads reach the report one call after their ranks gave them
+        (ATOM's pipelined ``call_func_with_aggregation`` on the head's own
+        workers); their loads of the previous call join this one."""
+        for k, out in enumerate(outs):
+            if k // self._per_stage:
+                continue
+            prev = self._pp_lag0.pop(k, (set(), set()))
+            got = (set(out.finished_loading), set(out.failed_loading))
+            if got[0] or got[1]:
+                self._pp_lag0[k] = got
+                self.counts["pp_pipe_head_lagged"] += len(got[0]) + len(got[1])
+            out.finished_loading, out.failed_loading = prev
         return outs
 
     def _chunks(self, kind: str, req) -> tuple[int, int]:
@@ -2029,12 +2074,23 @@ class StoreShell:
         outs = [rank.get_finished() for rank in self._ranks]
         if getattr(self, "_pp_path", None) is not None:
             outs = self._pp_report(outs)
+        pipe = getattr(self, "_pp_polls", 1) > 1  # COMPASS_STORE_PP_REPORT_PIPE=1
+        if pipe:
+            outs = self._pp_head_lag(outs)
         held = self._tp.aggregate(outs)
+        loads = None
+        if pipe and held is not None:
+            # every rank's lag is already in: the loads this call completes go now
+            loads = (set(held.finished_loading), set(held.failed_loading))
+            held.finished_loading, held.failed_loading = set(), set()
         held, self._held = self._held, held
         for field in dataclasses.fields(held) if held is not None else ():
             value = getattr(held, field.name)
             if isinstance(value, set):
                 getattr(output, field.name).update(value)
+        if loads is not None:
+            output.finished_loading.update(loads[0])
+            output.failed_loading.update(loads[1])
         return self._inner.process_completions(output)
 
     def has_pending_work(self) -> bool:
@@ -2047,6 +2103,8 @@ class StoreShell:
             pending = pending or bool(self._stage) or bool(self._stage_pending)
         if getattr(self, "_pp_path", None) is not None:
             pending = pending or bool(self._pp_hold)
+            if getattr(self, "_pp_polls", 1) > 1:  # COMPASS_STORE_PP_REPORT_PIPE=1
+                pending = pending or any(a or b for a, b in self._pp_lag0.values())
         return pending or self._inner.has_pending_work()
 
     def offload_statistics(self) -> dict:
