@@ -35,6 +35,7 @@ from atom.compass.clock import (
     LpId,
     LpRegistry,
 )
+from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock.channels import kind_of, prefill_decode_table
 from tests.compass.clock import test_grant_rule as generated
 
@@ -154,7 +155,9 @@ def _router_term(pending, reactions=None, wide=True):
 
 
 @pytest.mark.parametrize(
-    "reactions, back", [(None, STREAM_BACK), ({}, RELAY)], ids=["declared", "#3968"]
+    "reactions, back",
+    [(None, STREAM_BACK - PATH_SLACK_S), ({}, RELAY)],  # a way back of several hops
+    ids=["declared", "#3968"],
 )
 def test_a_stream_event_pending_at_the_router_holds_a_frontend_at_its_way_back(
     reactions, back
@@ -244,7 +247,8 @@ def test_without_wide_ceilings_the_declaration_changes_nothing():
 
 @pytest.mark.parametrize(
     "reactions, back",
-    [(None, ROUTER_IN + STREAM_BACK), ({}, ROUTER_S)],
+    # Each a cycle of several hops, less the path slack.
+    [(None, ROUTER_IN + STREAM_BACK - PATH_SLACK_S), ({}, ROUTER_S - PATH_SLACK_S)],
     ids=["declared", "#3968"],
 )
 def test_a_decode_frontend_s_ceiling_passes_the_router_s_relay_hop(reactions, back):

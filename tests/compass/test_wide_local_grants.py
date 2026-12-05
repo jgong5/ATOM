@@ -47,6 +47,7 @@ from atom.compass.clock import (
     TimelineLog,
     single_engine_table,
 )
+from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock.channels import add_lmcache
 from atom.utils import clock, compass_loop
 from atom.utils.clock import LPRuntime
@@ -60,8 +61,10 @@ OUT, REQ = "engine->frontend:output#dp0", "frontend->engine:request#dp0"
 CTL, LOOK = "frontend->engine:control#dp0", "engine->lmcache:lookup#dp0"
 TABLE = single_engine_table(admission_s=0.54e-3, ipc_s=0.001, stream_s=0.002)
 # The frontend's returns by first hop: through the engine, request then
-# output; through the traffic LP, stream then http.
-VIA_ENGINE, VIA_TRAFFIC = 0.001 + 0.001, 0.002 + 0.54e-3
+# output; through the traffic LP, stream then http; each two hops, less the
+# path slack.
+VIA_ENGINE = 0.001 + 0.001 - PATH_SLACK_S
+VIA_TRAFFIC = 0.002 + 0.54e-3 - PATH_SLACK_S
 LBTS = 1.0 + 0.001  # the frontend's, with the engine at 1.0 and traffic at 2.0
 
 
