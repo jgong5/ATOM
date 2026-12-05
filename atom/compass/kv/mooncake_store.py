@@ -186,6 +186,19 @@ SAVE_PRESENCE = "COMPASS_STORE_SAVE_PRESENCE"
 SAVE_PERKERNEL = "COMPASS_STORE_SAVE_PERKERNEL"
 #: `SAVE_PERKERNEL`'s law fields, one value a writer rank each.
 PERKERNEL_FIELDS = ("lookup_win", "enq_seg", "put_chunk", "fence_rd")
+#: ``COMPASS_STORE_PUT_OWNER=<law json>`` (opt-in; refused without ``COMPASS_STORE_PUT_NIC=1``, whose hook, stage-NIC
+#: view and Store windows it prices on; unset, nothing changes): each save step's put priced as the record's puts run,
+#: REPLACING `PUT_NIC`'s NIC fluid (no residual fluid term): the floor (the step's own put, SAVEPX's ``put_chunk``) plus
+#: the put's bytes times ``a_R R + a_S S + a_O O + a_N N`` -- R the put's own rank's Store gets in flight (one NIC per
+#: worker, the stage GPU's own; per-NIC pools: that rank's pool and owner, mooncake_store/nic.py l.6-16, config.py
+#: pool_of l.74), S / O the gets of the other ranks whose owners share / do not share its owner's NUMA node
+#: (``numa_of_rank``, the record's owners ``numa:GiB:rdma`` string, kit/store/store.sh l.7 / l.104), N the P->D RDMA
+#: calls of its stage (the P/D connector registers on the same NIC, nic.py l.10-11) -- each time-averaged over the
+#: put's lone duration before its start, as `PUT_NIC` reads its counts. The coefficients come from the CAL record's
+#: own put stamps (SAVE_SEGS, fit160.py). A put with none of these in flight prices at its floor exactly.
+PUT_OWNER = "COMPASS_STORE_PUT_OWNER"
+#: `PUT_OWNER`'s law fields: R / S / O / N, seconds per byte per operation in flight.
+PUT_OWNER_FIELDS = ("R", "S", "O", "N")
 _STAMP_SHELL = None  # the shell that stamps (one Store scheduler half a process), None unset
 _STAMP_SCHED = None  # the ATOM scheduler inside its `_early_load_tier_prefixes` call, None outside (LOOKUP_STAMPS)
 _KVSPLIT_EVERY_S = 1.0  # `LOOKUP_STAMPS`: the holder split at most this often (the step loop's clock)
@@ -248,6 +261,38 @@ def put_nic_check(shell) -> bool:
             f"{kv_transfer.CALL_NIC_PS}'s fluid with COMPASS_KV_CALL_NIC_STORE's windows: set all three"
         )
     return True
+
+
+def put_owner_law(world: int):
+    """`PUT_OWNER`'s law, checked: ``a_s_per_byte`` {R, S, O, N} finite non-negative seconds per byte, ``numa_of_rank`` one
+    non-negative integer a rank of `world`; None unset. Refused (ValueError) when malformed or without `PUT_NIC`."""
+    import json
+
+    from atom.compass.kv import transfer as kv_transfer
+
+    path = os.environ.get(PUT_OWNER, "")
+    if not path:
+        return None
+    if not kv_transfer.put_nic_on():
+        raise ValueError(f"{PUT_OWNER} is refused without {kv_transfer.PUT_NIC}=1: it replaces that switch's put price")
+    with open(path) as f:
+        law = json.load(f)
+    a = law.get("a_s_per_byte")
+    if not isinstance(a, dict) or set(a) != set(PUT_OWNER_FIELDS):
+        raise ValueError(f"{PUT_OWNER} law {path}: a_s_per_byte must hold exactly {PUT_OWNER_FIELDS}")
+    coef = {}
+    for name in PUT_OWNER_FIELDS:
+        value = a[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"{PUT_OWNER} law {path}: {name} is {value!r}, not finite non-negative seconds per byte")
+        coef[name] = float(value)
+    numa = law.get("numa_of_rank")
+    if (not isinstance(numa, list) or len(numa) != world
+            or any(isinstance(n, bool) or not isinstance(n, int) or n < 0 for n in numa)):
+        raise ValueError(f"{PUT_OWNER} law {path}: numa_of_rank must list {world} non-negative integers, one a rank")
+    sib = [[j for j in range(world) if j != k and numa[j] == numa[k]] for k in range(world)]
+    oth = [[j for j in range(world) if numa[j] != numa[k]] for k in range(world)]
+    return {"coef": coef, "sib": sib, "oth": oth, "path": path, "numa": list(numa)}
 
 
 def save_presence_on() -> bool:
@@ -886,6 +931,16 @@ class StoreShell:
         # COMPASS_STORE_PUT_NIC=1: each save step's put on the head's view of its stage NIC (`_put_price`).
         if put_nic_check(self):
             self._stage.put_price = self._put_price
+        # COMPASS_STORE_PUT_OWNER=<law>: that put priced from the record's own put stamps instead (`_put_price`).
+        self._put_owner = put_owner_law(self._world)
+        if self._put_owner is not None:
+            logger.info(
+                "compass: %s PUT_OWNER on: law %s, a_s_per_byte %s, numa_of_rank %s (replaces PUT_NIC's put fluid)",
+                ENTRY,
+                self._put_owner["path"],
+                self._put_owner["coef"],
+                self._put_owner["numa"],
+            )
         # COMPASS_STORE_PAST_LEASE_GET=1: a load past its lease asks the master.
         self._past_get = store.past_lease_get()
         if self._past_get and self._stage is not None:
@@ -923,6 +978,8 @@ class StoreShell:
                             "presence_mismatch_keys": 0, "presence_late_events": 0, "presence_refused": 0}
         if getattr(self._stage, "put_price", None) is not None:  # COMPASS_STORE_PUT_NIC=1
             self.counts |= {"put_nic_puts": 0, "put_nic_slowed": 0, "put_nic_extra_s": 0.0}
+        if getattr(self, "_put_owner", None) is not None:  # COMPASS_STORE_PUT_OWNER: put_nic_* stay 0 (replaced)
+            self.counts |= {"put_owner_puts": 0, "put_owner_slowed": 0, "put_owner_extra_s": 0.0}
         self.offered_late_s = 0.0  # the latest offer's lateness, at most
         if self._offer is None:
             self._install_flush()
@@ -1510,6 +1567,23 @@ class StoreShell:
         else:
             done, live = self._pd_done[stage], self._pd_live[stage]
         gets, puts = self._win[k]
+        po = getattr(self, "_put_owner", None)
+        if po is not None:  # COMPASS_STORE_PUT_OWNER: the record's put law, in place of the fluid below
+            c = po["coef"]
+            per_byte = (
+                c["R"] * spans_average_local(gets, (), a, t)
+                + c["S"] * sum(spans_average_local(self._win[j][0], (), a, t) for j in po["sib"][k])
+                + c["O"] * sum(spans_average_local(self._win[j][0], (), a, t) for j in po["oth"][k])
+                + c["N"] * spans_average_local(done, live, a, t)
+            )
+            extra = chunks * cb * per_byte
+            if not math.isfinite(extra) or extra < 0:
+                raise ValueError(f"{PUT_OWNER}: a put's extra came out {extra!r}")
+            self.counts["put_owner_puts"] += 1
+            if extra > 0:
+                self.counts["put_owner_slowed"] += 1
+                self.counts["put_owner_extra_s"] += extra
+            return post + extra
         w = (spans_average_local(done, live, a, t) + ps.call_ps_get_weight * spans_average_local(gets, (), a, t)
              + ps.call_ps_put_weight * (spans_average_local(puts, (), a, t) + 1.0))
         cap = ps.call_ps_put_weight * ps.call_ps_nic_bytes_per_s / w
