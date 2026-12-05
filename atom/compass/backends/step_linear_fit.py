@@ -522,6 +522,23 @@ GRAPH_QUERY_CACHED_ENV = "COMPASS_FIT_GRAPH_QUERY_CACHED"
 #: `moe_imbalance`'s and `uneven_rows`' `min_spread`, `MOE_MIN_SPREAD` when unset.
 MOE_MIN_SPREAD_ENV = "COMPASS_FIT_MOE_MIN_SPREAD"
 MOE_MIN_SPREAD = 0.2
+#: How a target or draft decode vector treats `graph_padding` (opt-in; unset: fitted as before), one of
+#: `DECODE_PADS`: ``drop`` fits every decode vector with the column at 0; ``select`` keeps it only where holding each
+#: record out of the vector's steps (`_max_affine_folds`) prices them better with it than without, a tie or a vector
+#: one record holds dropping it (`_pad_choice`). ROCm/ATOM's D TP8 Mono pads no row to its batch's widest context:
+#: on the c32 CAL and hold-out records (2026-12-04) its step time does not move with `rung x max N_KV - Sum N_KV`
+#: (DX 12-05: ~1e-11 s a slot fitted per n, the final1 law's rung 2 4.4e-9 and rung 10 8.8e-10, which priced its
+#: uneven AgentX batches up to +49% at rung 2 and +15% at rung 10 out of sample).
+DECODE_PAD_ENV = "COMPASS_FIT_DECODE_PAD"
+DECODE_PADS = ("select", "drop")
+#: The first decode rung whose vector is one solve pooled over it and every wider rung (opt-in; unset or 0: a solve
+#: per rung), written under each of them, its `fit` naming them under `pooled`. ROCm/ATOM's D TP8 Mono serves a step
+#: of up to 8 requests on its mono path and every wider one on the standard path, whose time barely moves with the
+#: rung (DX 12-05: 13.3-14.4 ms over 9-16 requests on g01, 10.7-11.4 on g10) while a rung's own records are few (the
+#: final1 law's rungs 14 and 16 held out at 237% and 298%).
+DECODE_POOL_ENV = "COMPASS_FIT_DECODE_POOL_FROM"
+#: The key a pooled decode solve (`DECODE_POOL_ENV`) runs under before its vector is written under each pooled rung.
+POOLED = "pooled"
 #: How a decode rung picks its MoE column (`_moe_column`), one of `MOE_SELECTS`,
 #: the first when unset.
 MOE_SELECT_ENV = "COMPASS_FIT_MOE_SELECT"
@@ -922,6 +939,14 @@ def env_options(environ=None) -> dict:
         if not below.isdigit():
             raise ValueError(f"{SHORT_PROPOSE_ENV}={below} is not a token count")
         out["short_propose_below"] = int(below)
+    if pad := env.get(DECODE_PAD_ENV):
+        if pad not in DECODE_PADS:
+            raise ValueError(f"{DECODE_PAD_ENV}={pad} is not one of {DECODE_PADS}")
+        out["decode_pad"] = pad
+    if (pool := env.get(DECODE_POOL_ENV)) not in (None, "", "0"):
+        if not pool.isdigit() or int(pool) < 2:
+            raise ValueError(f"{DECODE_POOL_ENV}={pool} is not a decode rung of 2 or more")
+        out["decode_pool_from"] = int(pool)
     return out
 
 
@@ -2808,6 +2833,55 @@ def _fit_form(
     }
 
 
+def _unpadded(steps, at: int) -> tuple[list, dict]:
+    """`steps`, each its ranks' `fit` rows, with each row's count `at`, its
+    `graph_padding`, at 0; and each new row's original, by the new row's id."""
+    out, original = [], {}
+    for step in steps:
+        rows = []
+        for r in step:
+            flat = (*r[:2], tuple(0 if j == at else c for j, c in enumerate(r[2])), *r[3:])
+            original[id(flat)] = r
+            rows.append(flat)
+        out.append(rows)
+    return out, original
+
+
+def _decode_form(steps, names, routing, select, both, moe_folds) -> tuple:
+    """A decode vector's form over `steps` on the columns `names`: (the vector,
+    its fit, the MoE column's figures and folds), as a rung adopts them
+    (`_moe_column` under `routing`, none without)."""
+    vector, solved = {"coefficients": names}, _fit_steps(steps, names, lambda r: r[2])
+    figures = folds = None
+    if routing:
+        chosen, figures, folds = _moe_column(steps, routing, names, select, both, moe_folds)
+        if chosen:
+            vector, solved = chosen, _fit_vector(steps, chosen, routing)
+    return vector, solved, figures, folds
+
+
+def _pad_choice(steps, names, routing, select, both, moe_folds, rule: str) -> tuple:
+    """The decode form of `steps` under `DECODE_PAD_ENV`'s `rule`: (its steps,
+    each new row's original by id or None, the vector, its fit, the MoE
+    figures and folds, the rule's figures). ``drop`` fits `graph_padding` at 0
+    (`_unpadded`); ``select`` fits both forms and keeps the column only where
+    the held-out error over each record held out of the others
+    (`_held_out_error` of `_max_affine_folds`) is lower with it, a tie or a
+    vector one record holds dropping it."""
+    flat, original = _unpadded(steps, names.index("graph_padding"))
+    dropped = _decode_form(flat, names, routing, select, both, moe_folds)
+    if rule == "drop":
+        return (flat, original, *dropped, {"rule": "drop"})
+    kept = _decode_form(steps, names, routing, select, both, moe_folds)
+    errors = {
+        "graph_padding": _held_out_error(_max_affine_folds(steps, kept[0], routing)),
+        "none": _held_out_error(_max_affine_folds(flat, dropped[0], routing)),
+    }
+    keep = None not in errors.values() and errors["graph_padding"] < errors["none"]
+    figures = {"rule": "select", "held_out": errors, "picked": "graph_padding" if keep else "none"}
+    return (steps, None, *kept, figures) if keep else (flat, original, *dropped, figures)
+
+
 def _fit_vector(steps, vector: dict, routing) -> dict:
     """`_fit_steps` of `steps` on the features `vector` names under
     `coefficients`, as `_counts` counts them."""
@@ -3493,6 +3567,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     moe_folds = (options or {}).get("moe_folds") or MOE_FOLDS[0]
     peers = (options or {}).get("draft_peer_tokens" if draft else "peer_tokens")
     below = None if draft else (options or {}).get("short_propose_below")
+    pad_rule = (options or {}).get("decode_pad")
+    pool_from = (options or {}).get("decode_pool_from")
     proposes = any(s.propose_s is not None or s.passes_s for s in samples)
     if below and proposes and (dp > 1 or any(s.passes_s for s in samples)):
         raise ValueError(
@@ -3572,18 +3648,24 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     rungs = [k for k in keys if k != "prefill"]
     # Each solve: its column names, its rows, and their design matrix.
     solves = [("prefill", prefill)]
+    pooled = []
     if form == "shared" and rungs:
         solves.append(
             (None, ["context", "graph_padding"] + [f"step@{k}" for k in rungs])
         )
     else:
         base = list(DECODE) + ["row_padding"] * cols["row_padding"]
-        solves += [(k, base) for k in rungs]
+        if pool_from:
+            pooled = [k for k in rungs if k.isdigit() and int(k) >= pool_from]
+        solves += [(k, base) for k in rungs if k not in pooled]
+        solves += [(POOLED, base)] * bool(pooled)
     for key, names in solves:
         steps = [
             g
             for g in groups
-            if g[0][1] == key or (key is None and g[0][1] != "prefill")
+            if g[0][1] == key
+            or (key is None and g[0][1] != "prefill")
+            or (key == POOLED and g[0][1] in pooled)
         ]
         if not steps:
             law["unfitted"][key] = (
@@ -3611,20 +3693,22 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             )
         else:
             solved = _fit_steps(steps, names, lambda r: r[2])
-        rowmod_k = figures = folds = None
+        rowmod_k = figures = folds = original = padded = None
         rowmod_vif = {} if gated else None
-        if key and key.isdigit():
-            vector = {"coefficients": names}
-            if routing:
-                chosen, figures, folds = _moe_column(
-                    steps, routing, names, select, both, moe_folds
+        if key == POOLED or (key and key.isdigit()):
+            if pad_rule:
+                steps, original, vector, solved, figures, folds, padded = _pad_choice(
+                    steps, names, routing, select, both, moe_folds, pad_rule
                 )
-                if chosen:
-                    vector, solved = chosen, _fit_vector(steps, chosen, routing)
-            if _peer_rung(steps, int(key), vector, routing, peers):
+            else:
+                vector, solved, figures, folds = _decode_form(
+                    steps, names, routing, select, both, moe_folds
+                )
+            # A pooled vector spans several rungs: no rung's peer or row-order column.
+            if key != POOLED and _peer_rung(steps, int(key), vector, routing, peers):
                 vector = {"coefficients": [*vector["coefficients"], "peer_tokens"]}
                 solved, folds = _fit_vector(steps, vector, routing), None
-            chosen = _rowmod(
+            chosen = key != POOLED and _rowmod(
                 steps, int(key), vector, solved, seed, routing, folds, vifs=rowmod_vif
             )
             if chosen:
@@ -3647,8 +3731,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 law["warm_steps"][rec].append(members[j][4])
                 cut["warm"] += 1
                 cut["warm_s"] += members[j][3]
-        for k in rungs if key is None else [key]:
-            mine = np.array([r[1] == k for r in members])
+        for k in rungs if key is None else pooled if key == POOLED else [key]:
+            mine = np.array([r[1] in pooled if key == POOLED else r[1] == k for r in members])
             coef = solved["coef"]
             if key is None:
                 coef = (coef[2 + rungs.index(k)], *coef[:2])
@@ -3663,9 +3747,11 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                     raise ValueError(
                         f"{int(kept.sum())} steps for {len(features)} coefficients"
                     )
+                # A dropped graph_padding's hull spans the rows' own padding.
+                rows = [(original or {}).get(id(r), r) for r in members]
                 points = [
                     _counts(priced, routing, r[2], *r[5:])
-                    for r, keep in zip(members, kept)
+                    for r, keep in zip(rows, kept)
                     if keep
                 ]
                 axes = list(hull_axes(features))
@@ -3694,6 +3780,10 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 vector["fit"]["passes"] = solved["passes"]
             if figures:
                 vector["fit"]["moe_column"] = figures
+            if padded:
+                vector["fit"]["graph_padding"] = padded
+            if key == POOLED:
+                vector["fit"]["pooled"] = list(pooled)
             carried = [f for f in OPT_IN if f in features]
             carried += list(MOE_COLUMNS) * set(MOE_COLUMNS).issubset(features)
             if carried:
