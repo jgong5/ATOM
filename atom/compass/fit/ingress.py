@@ -3,7 +3,7 @@
 stamps it wrote.
 
     compass fit ingress STAMPS... [--skip N] [--processes 4] [--workers 16]
-        [--metrics FILE] --out FILE
+        [--form linear|solo-quadratic] [--metrics FILE] --out FILE
 
 Each STAMPS is a file `scripts/compass/encoding_ingress.py --stamps` wrote,
 or the prefix it was given, which reads every ``<prefix>.<pid>`` beside it.
@@ -18,7 +18,22 @@ the client's body bytes: ``fixed_s`` and ``per_byte_s`` by least squares, or
 where that would put ``fixed_s`` below 0 (an encode that grows faster than its
 body, as the V4.1 tokenizer's does past about 100 kB), ``fixed_s`` 0 and
 ``per_byte_s`` the samples' thread seconds over their bytes, which keeps their
-mean, the load the threads carry. The report sets the law's thread seconds
+mean, the load the threads carry.
+
+`--form solo-quadratic` fits ``fixed_s``, ``per_byte_s`` and ``per_byte2_s``
+(``fixed_s + per_byte_s * bytes + per_byte2_s * bytes**2``, each held at 0 or
+above: the least squares of the non-negative ones with the least residual) on
+the solo encodes alone: those whose thread ran while no other encode of the
+same ingress process did (``[start, serialized]`` overlapping no other sample's
+of its stamps file and ``proc``). An encode that shares its process's
+interpreter and cores with others runs slower (the C1228 CAL records' designed
+bursts held 1.3 others a large encode, AgentX at c32 0.26), and least squares
+over every sample prices that contention into every request; the simulated
+ingress's threads hold each request its solo time. Under 3 solo samples it
+fits every sample, and the report says so. The report gives the law against
+the solo samples and against the contended ones, and their counts.
+
+The report sets the law's thread seconds
 beside the measured ones, at p50, p90 and p99, and gives the hop's parts as
 the stamps time them; the queue it measured is the real arrivals', and in a
 simulated run, whose requests reach the ingress in wall-clock bursts, not the
@@ -48,11 +63,17 @@ import re
 import statistics
 from pathlib import Path
 
-from atom.compass.ingress import check
+from atom.compass.ingress import check, thread_s
 
 PROG = "compass fit ingress"
 #: The stamps a sample needs, in their order on the request's way.
 STAGES = ("recv", "body", "start", "parsed", "rendered", "encoded", "serialized")
+#: The field `stamps` names each row's file by: one ingress process's stamps.
+SOURCE = "stamps_file"
+#: The law forms `fit_ingress` fits.
+FORMS = ("linear", "solo-quadratic")
+#: Fewest solo samples `--form solo-quadratic` fits on.
+MIN_SOLO = 3
 #: Kinds of request the ingress sent on to the router with a chat body.
 FORWARDED = ("encoded", "fallback")
 _SERIES = re.compile(
@@ -78,6 +99,19 @@ def stamps(paths) -> list[dict]:
                 except ValueError:
                     if k < len(lines) - 1:
                         raise ValueError(f"{name}:{k + 1}: not a stamp line") from None
+    return rows
+
+
+def tagged(paths) -> list[dict]:
+    """`stamps` of `paths`, each row a copy naming its file as `SOURCE`: the
+    ingress process that wrote it, which `solo` reads."""
+    rows = []
+    for path in paths:
+        files = [path] if Path(path).is_file() else sorted(glob.glob(f"{path}.*"))
+        for name in files:
+            rows += [{**r, SOURCE: name} for r in stamps([name])]
+    if not rows:
+        stamps(paths)  # its refusal, for a path naming no file
     return rows
 
 
@@ -108,11 +142,68 @@ def _ms(xs) -> dict:
     }
 
 
-def fit_ingress(chosen: list[dict], workers: int) -> tuple[dict, dict]:
+def solo(chosen: list[dict]) -> list[bool]:
+    """Per sample of `chosen`, whether its thread ran while no other encode of
+    its process did: no other sample of its stamps file and ``proc`` holds a
+    ``[start, serialized]`` overlapping its own."""
+    by_proc: dict = {}
+    for k, r in enumerate(chosen):
+        by_proc.setdefault((r.get(SOURCE), r.get("proc", 0)), []).append(k)
+    out = [True] * len(chosen)
+    for ks in by_proc.values():
+        ks.sort(key=lambda k: chosen[k]["start"])
+        reach = None  # the latest end among the samples started before
+        for k in ks:
+            a = chosen[k]["start"]
+            if reach is not None and reach[0] > a:
+                out[k] = out[reach[1]] = False
+            end = chosen[k]["serialized"]
+            if reach is None or end > reach[0]:
+                reach = (end, k)
+    return out
+
+
+def _nonnegative_quadratic(x: list, y: list) -> list:
+    """``[c0, c1, c2]`` >= 0 of ``y = c0 + c1 x + c2 x**2``: the least squares
+    of every subset of the terms whose solution is non-negative, the least
+    residual among them (all three when theirs is)."""
+    import itertools
+
+    import numpy as np
+
+    xs = np.asarray(x, dtype=np.float64)
+    a = np.stack([np.ones_like(xs), xs, xs * xs], axis=1)
+    b = np.asarray(y, dtype=np.float64)
+    # Scale the columns so the solve is well conditioned at 3 MB bodies.
+    scale = np.maximum(np.abs(a).max(axis=0), 1e-300)
+    best = ([0.0, 0.0, 0.0], float(b @ b))
+    for n in (3, 2, 1):
+        for cols in itertools.combinations(range(3), n):
+            sub = a[:, cols] / scale[list(cols)]
+            got, *_ = np.linalg.lstsq(sub, b, rcond=None)
+            c = [0.0, 0.0, 0.0]
+            for j, v in zip(cols, got / scale[list(cols)]):
+                c[j] = float(v)
+            if min(c) < 0:
+                continue
+            r = b - a @ np.asarray(c)
+            if float(r @ r) < best[1]:
+                best = (c, float(r @ r))
+    return best[0]
+
+
+def fit_ingress(
+    chosen: list[dict], workers: int, form: str = "linear"
+) -> tuple[dict, dict]:
     """The ``ingress`` term over the `samples` `chosen`, with `workers` encode
-    threads in all, but its router part (`router_term`), and its report."""
+    threads in all, but its router part (`router_term`), and its report: the
+    module's least squares (`form` ``linear``) or its solo-quadratic form."""
     if len(chosen) < 2:
         raise ValueError(f"{len(chosen)} encoded requests: too few to fit")
+    if form not in FORMS:
+        raise ValueError(f"--form {form!r}: one of {FORMS}")
+    if form == "solo-quadratic":
+        return _fit_solo_quadratic(chosen, workers)
     x = [r["bytes"] for r in chosen]
     held = [(r["serialized"] - r["start"]) * 1e-9 for r in chosen]
     mx, my = statistics.fmean(x), statistics.fmean(held)
@@ -131,6 +222,47 @@ def fit_ingress(chosen: list[dict], workers: int) -> tuple[dict, dict]:
             f"{slope:.3g} s, so fixed_s is 0 and per_byte_s the thread seconds "
             "over the bytes"
         )
+    return _finish(chosen, workers, term, method, least, x, held)
+
+
+def _fit_solo_quadratic(chosen: list[dict], workers: int) -> tuple[dict, dict]:
+    """`fit_ingress`'s ``solo-quadratic`` form, as the module says."""
+    x = [r["bytes"] for r in chosen]
+    held = [(r["serialized"] - r["start"]) * 1e-9 for r in chosen]
+    alone = solo(chosen)
+    on = [k for k, a in enumerate(alone) if a]
+    if len({x[k] for k in on}) < MIN_SOLO:
+        on, method = list(range(len(chosen))), (
+            f"{len(on)} solo encodes (under {MIN_SOLO} body sizes): every sample fitted"
+        )
+    else:
+        method = "least squares on the solo encodes, terms held non-negative"
+    c0, c1, c2 = _nonnegative_quadratic([x[k] for k in on], [held[k] for k in on])
+    term = {"fixed_s": c0, "per_byte_s": c1, "per_byte2_s": c2}
+    term, report = _finish(chosen, workers, term, method, None, x, held)
+    law = [thread_s(term, v) for v in x]
+    report["form"] = "solo-quadratic"
+    report["solo"] = {
+        "requests": sum(alone),
+        "thread_ms": {
+            "measured": _ms([h for h, a in zip(held, alone) if a] or [0.0]),
+            "law": _ms([v for v, a in zip(law, alone) if a] or [0.0]),
+        },
+    }
+    if not all(alone):
+        report["contended"] = {
+            "requests": len(alone) - sum(alone),
+            "thread_ms": {
+                "measured": _ms([h for h, a in zip(held, alone) if not a]),
+                "law": _ms([v for v, a in zip(law, alone) if not a]),
+            },
+        }
+    return term, report
+
+
+def _finish(chosen, workers, term, method, least, x, held) -> tuple[dict, dict]:
+    """The term `fit_ingress` fitted, completed and checked, and its report."""
+    mx = statistics.fmean(x)
     forms = {(r.get("ids", "json"), r.get("spliced", False)) for r in chosen}
     if len(forms) > 1:
         raise ValueError(
@@ -139,7 +271,7 @@ def fit_ingress(chosen: list[dict], workers: int) -> tuple[dict, dict]:
         )
     [(ids, spliced)] = sorted(forms)
     term = {**term, "workers": workers, "bytes": [min(x), max(x)], "ids": ids}
-    law = [term["fixed_s"] + term["per_byte_s"] * v for v in x]
+    law = [thread_s(term, v) for v in x]
     ns = {
         part: [(r[b] - r[a]) * 1e-9 for r in chosen]
         for part, (a, b) in {
@@ -157,7 +289,7 @@ def fit_ingress(chosen: list[dict], workers: int) -> tuple[dict, dict]:
     report = {
         "requests": len(chosen),
         "method": method,
-        "least_squares": least,
+        **({"least_squares": least} if least is not None else {}),
         "thread_ms": {"measured": _ms(held), "law": _ms(law)},
         "bytes": {"p50": _q(x, 0.5), "mean": mx, "max": max(x)},
         "stamps_ms": {part: _ms(v) for part, v in ns.items()},
@@ -237,6 +369,13 @@ def main(argv: list[str]) -> None:
     )
     parser.add_argument("--workers", type=int, default=16, help="its --workers")
     parser.add_argument(
+        "--form",
+        choices=FORMS,
+        default="linear",
+        help="the thread law: least squares on every sample (linear), or "
+        "fixed + per byte + per byte squared on the solo encodes (solo-quadratic)",
+    )
+    parser.add_argument(
         "--metrics", help="atomesh's /metrics text, scraped after the last request"
     )
     parser.add_argument("--out", required=True)
@@ -246,8 +385,11 @@ def main(argv: list[str]) -> None:
             "--skip is a count of requests, --processes and --workers positive"
         )
     rows = stamps(args.stamps)
-    term, report = fit_ingress(samples(rows, args.skip), args.processes * args.workers)
-    report |= {"stamps": args.stamps, "skip": args.skip}
+    fitted = tagged(args.stamps) if args.form == "solo-quadratic" else rows
+    term, report = fit_ingress(
+        samples(fitted, args.skip), args.processes * args.workers, args.form
+    )
+    report |= {"stamps": args.stamps, "skip": args.skip, "form": args.form}
     if args.metrics:
         term["router_per_byte_s"], report["router"] = router_term(
             rows, Path(args.metrics).read_text()
