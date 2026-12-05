@@ -2533,6 +2533,10 @@ def _watch_forwards() -> None:
                 rate = connector.pd_head_rate(rt.now)
                 if rate is not None:  # commit 3: (call, the stage's own head rate before it)
                     args[0].compass_pd_head_rate = rate
+                from atom.compass.kv.launch_heads import pop_on
+
+                if pop_on():  # COMPASS_HOST_LAUNCH_HEADS_POP: the stage's rank's Store loads in service at the call
+                    args[0].compass_store_loads = connector.store_loads(rt.now)
         out = call(self, func_name, *args, **kwargs)
         if func_name in FORWARD_CALLS and getattr(out, "predicted_s", None) is not None:
             if func_name == "forward" and args:
@@ -2878,6 +2882,10 @@ def host_launch_pool(host: dict, config) -> dict | None:
 
     if heads_on() and not launch_pool_on():
         raise ValueError(f"{HEADS}=1 adds to {LAUNCH_POOL_ENV}=1's term: set it")
+    from atom.compass.kv.launch_heads import POP, pop_on
+
+    if pop_on() and not heads_on():
+        raise ValueError(f"{POP}=1 prices the heads {HEADS}=1 hands the launch: set it")
     if heads_on() and gil_token_on():
         raise ValueError(f"{HEADS}=1 and {GIL_TOKEN}=1 both price the helpers in the launch: set one")
     if not launch_pool_on():

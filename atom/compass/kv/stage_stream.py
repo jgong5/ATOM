@@ -622,6 +622,19 @@ class StreamCopies:
         self._queues[(copy.rank, copy.kind)].append(copy)
         self._start(copy.rank, copy.kind)
 
+    def in_service(self, k: int, kind: str, t: float) -> int:
+        """Rank `k`'s copies of `kind` a worker had taken by `t` and that had not ended at `t`, as decided so far
+        (``COMPASS_HOST_LAUNCH_HEADS_POP``: a launch's own rank's Store loads in service). Reads only."""
+        seen = set()
+        for _, _, copy, _ in self._events:
+            if copy.rank == k and copy.kind == kind and copy.start is not None and copy.start <= t:
+                if copy.end is None or copy.end > t:
+                    seen.add(id(copy))
+        for copy in self._done:
+            if copy.rank == k and copy.kind == kind and copy.start is not None and copy.start <= t < copy.end:
+                seen.add(id(copy))
+        return len(seen)
+
     def _start(self, k: int, kind: str) -> None:
         key = (k, kind)
         queue, free, busy = self._queues[key], self._free[key], self._busy[key]
@@ -809,6 +822,18 @@ def _windows_of(meta) -> dict | None:
     return None
 
 
+def _loads_of(meta):
+    """``COMPASS_HOST_LAUNCH_HEADS_POP``: the head's per-stage Store loads in service on the metadata `meta`, which may hold
+    them among a composite's (``metas``); None without."""
+    w = getattr(meta, "compass_store_loads", None)
+    if w is not None:
+        return w
+    for sub in getattr(meta, "metas", None) or ():
+        if (w := _loads_of(sub)) is not None:
+            return w
+    return None
+
+
 def _seq_of(meta) -> int | None:
     """The head's number on the Store metadata in `meta`, which may hold it
     among a composite's (``metas``)."""
@@ -867,6 +892,25 @@ def _install_head(transport) -> None:
         price_hook(priced)
 
     from atom.compass.kv import connector as kv_connector
+    from atom.compass.kv.launch_heads import pop_on
+
+    if pop_on():
+        from atom.compass.kv import mooncake_store
+        from atom.utils import clock as pop_clock
+
+        pop_rt, pop_send = pop_clock.installed(), transport.send_metadata
+
+        def send_metadata_loads(batch):
+            # COMPASS_HOST_LAUNCH_HEADS_POP=1: every stage's rank Store loads in service now ride the metadata (as
+            # compass_nic_windows do); a later stage's launch prices its own (`launch_heads.pop_price`).
+            meta = getattr(batch, "connector_meta_output", None)
+            if meta is not None:
+                counts = mooncake_store.loads_by_stage(pop_rt.read_clock())
+                if counts is not None:
+                    meta.compass_store_loads = counts
+            return pop_send(batch)
+
+        transport.send_metadata = send_metadata_loads
 
     if kv_connector.call_nic_store_on():
         inner_send = transport.send_metadata
@@ -943,8 +987,16 @@ def _install_stage(engine, transport) -> None:
         price_hook(lambda reply: send(StageNote(rank, rt.read_clock(), window=window_of(reply))))
 
     windows_on = kv_connector.call_nic_store_on()
+    from atom.compass.kv.launch_heads import pop_on
+
+    loads_on = pop_on()
 
     def call_func(func_name, *args, **kwargs):
+        if loads_on and func_name == "process_kvconnector_output" and args:
+            # COMPASS_HOST_LAUNCH_HEADS_POP=1: this stage's rank's Store loads in service, from the metadata the head sent.
+            counts = _loads_of(args[0])
+            if counts is not None and rank in counts:
+                kv_connector.set_store_loads(counts[rank])
         if windows_on and func_name == "process_kvconnector_output" and args:
             # COMPASS_KV_CALL_NIC_STORE=1: this stage's rank's Store windows, known from
             # the metadata the head sent with them.

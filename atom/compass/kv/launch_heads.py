@@ -104,6 +104,78 @@ def rate_window(term: dict, where: str = "the term"):
     return float(v)
 
 
+#: ``COMPASS_HOST_LAUNCH_HEADS_POP=1`` (opt-in, with `HEADS`; unset or 0, nothing changes; #3720 S88 FHI 12-05): the heads'
+#: POPULATION price. On a record (CAL folds calseg7rb / 2 / 3 / 4, stages pooled, w 0-16, post-burst) a launch with ``n`` heads in
+#: the FIXED window ``[start - POP_BEFORE_S, start + POP_AFTER_S]`` exceeds its stage's no-head launch at the same tasks in service
+#: by ``n (a + b (n - 1) + c L)``, ``L`` its own rank's Store loads in service at the start (a worker took them, they have not
+#: ended), capped at ``l_cap``: per head, per other head (the convoy) and per load. Every one of those threads runs Python in the
+#: stage's process beside the forward's launch loop and takes the GIL back after each runtime call: a transfer's head is its first
+#: slot's gather launch loop (ATOM ``mooncake_connector._write_staging_slot``, item 82's ``genq``); a load is its windows' keys,
+#: get, ``prepare_block_id_groups``, unpack launch and fence (``kv_store/worker.py`` ``_do_load_req`` / ``_copy_in_place``, on
+#: ``OFFLOAD_LOAD_WORKERS`` threads; ``atom_lmcache_staging.run_staged_pipeline``: "each of those releases the GIL and has to take
+#: it back ... about an interpreter switch interval apiece"). The sim's helper-host term (item 82) prices the helpers' own wall
+#: time and the send-pool term prices ``w``; neither prices main's launch for the heads (the sim's head - steady launch is ~0 on
+#: COMBO4D), so this term adds main-side time only. It replaces ``head_s``'s fixed point (``head_s`` must be 0) and needs
+#: `RATE_FIELD`: the heads a forward cannot know at its call are priced in expectation, Poisson at the stage's own rate.
+POP = "COMPASS_HOST_LAUNCH_HEADS_POP"
+#: The term's field: ``{"a_s", "b_s", "c_s", "l_cap"}`` and, for the placebo arm only, ``l_fixed`` (L read as that constant).
+POP_FIELD = "head_pop"
+#: The fixed window the population term counts heads in, around the launch's start (the fit's window: exogenous to the launch's
+#: own length, which a window to the launch's end would select on).
+POP_BEFORE_S = 0.05
+POP_AFTER_S = 0.10
+
+
+def pop_on() -> bool:
+    """`POP` set to anything but 0."""
+    return os.environ.get(POP, "0") not in ("", "0")
+
+
+def pop_term(term: dict, where: str = "the term") -> dict:
+    """The term's `POP_FIELD` as `pop_price` reads it; refused unless ``a_s``, ``b_s``, ``c_s`` are finite seconds, not negative,
+    and ``l_cap`` a positive whole number, and refused beside a ``head_s`` other than 0 or without `RATE_FIELD`."""
+    p = term.get(POP_FIELD) if isinstance(term, dict) else None
+    if not isinstance(p, dict):
+        raise ValueError(f"{where} states no {POP_FIELD!r} object, which {POP}=1 prices the heads by")
+    out = {}
+    for f in ("a_s", "b_s", "c_s"):
+        v = p.get(f)
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or v < 0:
+            raise ValueError(f"{where}: {POP_FIELD}.{f} {v!r} is not seconds, not negative")
+        out[f] = float(v)
+    cap = p.get("l_cap")
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
+        raise ValueError(f"{where}: {POP_FIELD}.l_cap {cap!r} is not a positive whole number")
+    out["l_cap"] = cap
+    if "l_fixed" in p:  # the placebo arm: every launch reads L as this constant (its CAL mean at heads)
+        lf = p["l_fixed"]
+        if not isinstance(lf, (int, float)) or isinstance(lf, bool) or not math.isfinite(lf) or lf < 0:
+            raise ValueError(f"{where}: {POP_FIELD}.l_fixed {lf!r} is not a load count, not negative")
+        out["l_fixed"] = float(lf)
+    h = term.get("head_s", 0.0)
+    if h != 0:
+        raise ValueError(f"{where}: {POP}=1 replaces head_s's price: head_s must be 0, not {h!r}")
+    if rate_window(term, where) is None:
+        raise ValueError(f"{where}: {POP}=1 prices the heads a forward cannot know at its call in expectation: state {RATE_FIELD}")
+    return out
+
+
+def pop_price(pop: dict, heads, start: float, lam: float, call: float, loads: int) -> tuple[int, float, float]:
+    """``(n, T, e)``: ``n`` the handed `heads` in ``[start - POP_BEFORE_S, start + POP_AFTER_S]``; ``e = lam x max(0, start +
+    POP_AFTER_S - max(call, start - POP_BEFORE_S))`` the expected heads started after the call (Poisson at the stage's rate);
+    ``T = a (n + e) + b (n (n - 1) + 2 n e + e^2) + c min(L, l_cap) (n + e)`` -- the population price's expectation."""
+    if not (math.isfinite(start) and math.isfinite(lam) and math.isfinite(call)) or lam < 0:
+        raise ValueError(f"{POP}: a forward at {start!r} handed rate {lam!r} at {call!r}")
+    if not isinstance(loads, int) or isinstance(loads, bool) or loads < 0:
+        raise ValueError(f"{POP}: a forward handed {loads!r} Store loads in service")
+    lo, hi = start - POP_BEFORE_S, start + POP_AFTER_S
+    n = count_in(sorted(float(h) for h in heads), lo, hi)
+    e = lam * max(0.0, hi - max(float(call), lo))
+    L = pop["l_fixed"] if "l_fixed" in pop else min(loads, pop["l_cap"])
+    t = pop["a_s"] * (n + e) + pop["b_s"] * (n * (n - 1) + 2 * n * e + e * e) + pop["c_s"] * L * (n + e)
+    return n, t, e
+
+
 def count_in(heads, a: float, b: float) -> int:
     """The heads (sorted) in ``[a, b]``."""
     return bisect.bisect_right(heads, b) - bisect.bisect_left(heads, a)

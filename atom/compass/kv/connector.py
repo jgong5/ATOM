@@ -607,6 +607,24 @@ def pd_heads(now: float) -> tuple:
     return ()
 
 
+#: ``COMPASS_HOST_LAUNCH_HEADS_POP``: a later stage's rank's Store loads in service, as the head last sent them.
+_STORE_LOADS = [0]
+
+
+def set_store_loads(n: int) -> None:
+    """``COMPASS_HOST_LAUNCH_HEADS_POP``: a later stage hears its rank's loads in service from the head's metadata."""
+    _STORE_LOADS[0] = int(n)
+
+
+def store_loads(now: float) -> int:
+    """``COMPASS_HOST_LAUNCH_HEADS_POP``: this process's stage's rank's Store loads in service for a forward called at `now`: the
+    head reads its shell's stream (`mooncake_store.loads_by_stage`), a later stage what the head last sent (0 before)."""
+    from atom.compass.kv import mooncake_store
+
+    by = mooncake_store.loads_by_stage(now)
+    return int(by.get(0, 0)) if by is not None else _STORE_LOADS[0]
+
+
 def pd_head_rate(now: float):
     """`launch_heads.RATE_FIELD`: ``(call, lam)`` of the last hand of this process's serving stage (its own transfer starts
     per second over the window before the call), None without one or without the field."""
@@ -696,6 +714,19 @@ def heads_check(stage):
     logger.info("compass: launch heads, stage %d: on, shift %r s", stage._stage, shift)
     if rw is not None:  # commit 3: the expected unseen heads' rate window (logged apart: the 'on' line is commit 2's)
         logger.info("compass: launch heads, stage %d: expected unseen heads at the stage's own rate over %r s", stage._stage, rw)
+    from atom.compass.kv.launch_heads import POP, POP_AFTER_S, POP_BEFORE_S, pop_on, pop_term
+
+    if pop_on():  # S88 FHI: the heads' population price (checked here too: the run side refuses a missing file)
+        from atom.compass.kv import stage_stream
+
+        if not stage_stream.enabled():
+            raise ValueError(f"{POP}=1 reads each rank's Store loads off {stage_stream.ENV}=1's stream: set it")
+        p = pop_term(load_term(path), path) if path else None
+        if p is not None:
+            logger.info(
+                "compass: launch heads pop, stage %d: on, a %r b %r c %r s, loads cap %d, window -%r / +%r s",
+                stage._stage, p["a_s"], p["b_s"], p["c_s"], p["l_cap"], POP_BEFORE_S, POP_AFTER_S,
+            )
     return HeadTrace(stage._stage, logger.info, shift, rw)
 
 

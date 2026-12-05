@@ -485,6 +485,10 @@ def launch_pool_entry(entry: Any, cap: Any = None, heads: bool = False) -> dict:
         rw = rate_window(entry, f"the host laws' {LAUNCH_POOL}")
         if rw is not None:  # commit 3: the expected unseen heads (`launch_heads.fixed_point_exp`)
             out[RATE_FIELD] = rw
+        from atom.compass.kv.launch_heads import POP_FIELD, pop_on, pop_term
+
+        if pop_on():  # `launch_heads.POP`: the heads' population price replaces head_s's fixed point
+            out[POP_FIELD] = pop_term(entry, f"the host laws' {LAUNCH_POOL}")
     if cap is not None:
         if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
             raise ValueError(f"the send pool caps the tasks at {cap!r}, not a positive whole number")
@@ -725,6 +729,8 @@ class HostDeviceRecurrence:
         # `launch_heads.RATE_FIELD`, the expected unseen ones), None where it priced none.
         self.pool_heads = None
         self.pool_heads_exp = None
+        # `launch_heads.POP`: the own rank's Store loads in service the last forward's launch priced, None where it priced none.
+        self.pool_loads = None
         if heads_on() and gil_token is not None:
             raise ValueError(f"{HEADS}=1 and the GIL token both price the helpers in the launch: set one")
         # `gil_token.GIL_TOKEN`: the launch priced as the GIL convoy on the send-pool term's path (`_launch_pool`;
@@ -985,11 +991,23 @@ class HostDeviceRecurrence:
             return self._launch_gil(batch, kind, start)
         self.pool_heads = None
         self.pool_heads_exp = None
+        self.pool_loads = None
         if kind not in term["W_launch"]:
             return None
         w = tasks_at(getattr(batch, "compass_pd_tasks", None) or (), start, term["cap"])
         price = term["W_launch"][kind] + term["c1_s"] * w + term["c2_s"] * w * w
-        if "head_s" in term:  # `launch_heads.HEADS`: plus head_s a head in [start - lookback, start + W], fixed point
+        if "head_pop" in term:  # `launch_heads.POP`: plus the heads' population price in its fixed window (no fixed point)
+            from atom.compass.kv.launch_heads import POP, pop_price
+
+            rate = getattr(batch, "compass_pd_head_rate", None)
+            loads = getattr(batch, "compass_store_loads", None)
+            if rate is None or loads is None:
+                raise ValueError(f"{POP}=1 prices a forward handed its stage's head rate and its rank's Store loads: one is missing")
+            heads = getattr(batch, "compass_pd_heads", None) or ()
+            self.pool_heads, extra, self.pool_heads_exp = pop_price(term["head_pop"], heads, start, rate[1], rate[0], loads)
+            self.pool_loads = loads
+            price += extra
+        elif "head_s" in term:  # `launch_heads.HEADS`: plus head_s a head in [start - lookback, start + W], fixed point
             from atom.compass.kv.launch_heads import fixed_point
 
             heads = getattr(batch, "compass_pd_heads", None) or ()
@@ -3190,6 +3208,8 @@ def _group_step_seconds(
         # The transfer heads its launch priced (`launch_heads.HEADS`).
         **({"pool_heads": host.pool_heads} if getattr(host, "pool_heads", None) is not None else {}),
         **({"pool_heads_exp": host.pool_heads_exp} if getattr(host, "pool_heads_exp", None) is not None else {}),
+        # Its own rank's Store loads in service the population price read (`launch_heads.POP`).
+        **({"pool_loads": host.pool_loads} if getattr(host, "pool_loads", None) is not None else {}),
         # Its GIL-token price: base, W_launch, handed busy seconds and segments in its window, past the projection
         # (`gil_token.GIL_TOKEN`).
         **({"gil": list(host.gil_priced)} if getattr(host, "gil_priced", None) is not None else {}),

@@ -200,6 +200,19 @@ PUT_OWNER = "COMPASS_STORE_PUT_OWNER"
 #: `PUT_OWNER`'s law fields: R / S / O / N, seconds per byte per operation in flight.
 PUT_OWNER_FIELDS = ("R", "S", "O", "N")
 _STAMP_SHELL = None  # the shell that stamps (one Store scheduler half a process), None unset
+# ``COMPASS_HOST_LAUNCH_HEADS_POP``: the head's shell whose stage stream holds every rank's copies, None elsewhere / before it.
+_STAGE_SHELL = None
+
+
+def loads_by_stage(t: float) -> dict | None:
+    """``COMPASS_HOST_LAUNCH_HEADS_POP``: each pipeline stage's first rank's Store loads in service at `t`
+    (`stage_stream.StreamCopies.in_service`), from the head's shell; None in a process without it (a later stage)."""
+    shell = _STAGE_SHELL
+    stage = None if shell is None else shell.__dict__.get("_stage")
+    if stage is None:
+        return None
+    per, pp = shell.__dict__["_per_stage"], len(shell.__dict__["_timelines"])
+    return {s: stage.in_service(s * per, "load", t) for s in range(pp)}
 _STAMP_SCHED = None  # the ATOM scheduler inside its `_early_load_tier_prefixes` call, None outside (LOOKUP_STAMPS)
 _KVSPLIT_EVERY_S = 1.0  # `LOOKUP_STAMPS`: the holder split at most this often (the step loop's clock)
 
@@ -1440,6 +1453,11 @@ class StoreShell:
         )
         self._stage_seq = itertools.count()
         self._stage_pending: dict = {}  # seq -> {stage: [(rank, kind, req)]}
+        from atom.compass.kv.launch_heads import pop_on
+
+        if pop_on():  # COMPASS_HOST_LAUNCH_HEADS_POP: the launches read their ranks' loads in service off this stream
+            global _STAGE_SHELL
+            _STAGE_SHELL = self
         if connector.call_nic_store_on():
             # COMPASS_KV_CALL_NIC_STORE=1: each rank's get / put windows reach the
             # serving stage on its NIC (`_record_window`).
