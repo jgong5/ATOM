@@ -21,7 +21,10 @@ it sent it, takes no thread and reaches the router at its arrival at the
 ingress.
 
 The entry's terms: ``fixed_s`` and ``per_byte_s``, each a non-negative number
-of seconds; ``workers``, the encode threads of all the ingress's processes
+of seconds; ``per_byte2_s``, optional, 0 when absent, non-negative seconds a
+byte squared: the DeepSeek-V4.1 tokenizer's encode grows faster than its body
+past about 100 kB (`compass fit ingress --form solo-quadratic` fits it);
+``workers``, the encode threads of all the ingress's processes
 (the recipe's 4 x 16), taken as one pool, since the kernel spreads the client's
 connections over the processes; ``router_per_byte_s``, optional, 0 when absent;
 ``bytes``, optional, the client bodies it was fitted over, ``[lo, hi]``; and
@@ -57,7 +60,7 @@ KEY = "ingress"
 RUN_ENV = "ATOM_COMPASS_RUN"
 #: The terms an ``ingress`` entry requires, and those it may state.
 REQUIRED = ("fixed_s", "per_byte_s", "workers")
-OPTIONAL = ("router_per_byte_s", "bytes", "ids")
+OPTIONAL = ("per_byte2_s", "router_per_byte_s", "bytes", "ids")
 #: The forms the prompt's ids go on in, ``json`` where a term states none.
 IDS = ("json", "b64")
 #: The ingress's switch for b64 ids, which a run's environment states.
@@ -68,7 +71,7 @@ def check(entry, where: str = "ingress") -> dict:
     """`entry`, refused unless it is an ``ingress`` entry: `REQUIRED` and any of
     `OPTIONAL`, each seconds a finite non-negative number, ``workers`` a
     positive int, ``bytes`` two non-negative numbers, the lower first."""
-    seconds = ("fixed_s", "per_byte_s", "router_per_byte_s")
+    seconds = ("fixed_s", "per_byte_s", "per_byte2_s", "router_per_byte_s")
     hull = entry.get("bytes", [0, 0]) if isinstance(entry, dict) else None
     if not (
         isinstance(entry, dict)
@@ -85,7 +88,8 @@ def check(entry, where: str = "ingress") -> dict:
         raise ValueError(
             f"{where} is {entry!r}; it takes fixed_s and per_byte_s, each a "
             "non-negative number of seconds, workers, a positive count of encode "
-            "threads, and, optional, router_per_byte_s, non-negative seconds, "
+            "threads, and, optional, per_byte2_s, non-negative seconds a byte "
+            "squared, router_per_byte_s, non-negative seconds, "
             "bytes, the client bodies it was fitted over, [lo, hi], and ids, the "
             f"form of the prompt ids it was fitted behind, one of {IDS}"
         )
@@ -137,6 +141,18 @@ def stated_here() -> dict | None:
         return stated(json.load(f))
 
 
+def thread_s(entry, body_bytes: int) -> float:
+    """The seconds an encode thread holds a body of `body_bytes`: `entry`'s
+    ``fixed_s + per_byte_s * bytes + per_byte2_s * bytes**2``, an entry a dict
+    or an `Ingress` (whose `admit` adds the same terms to its start)."""
+    terms = entry if isinstance(entry, dict) else vars(entry)
+    return (
+        terms["fixed_s"]
+        + terms["per_byte_s"] * body_bytes
+        + terms.get("per_byte2_s", 0) * body_bytes * body_bytes
+    )
+
+
 class Ingress:
     """The ingress's encode threads on the traffic LP's clock.
 
@@ -148,6 +164,7 @@ class Ingress:
         # lookahead_s: the HTTP channel's, the client's send to the ingress.
         check(entry)
         self.fixed_s, self.per_byte_s = entry["fixed_s"], entry["per_byte_s"]
+        self.per_byte2_s = entry.get("per_byte2_s", 0)
         self.router_per_byte_s = entry.get("router_per_byte_s", 0)
         self.lookahead_s = lookahead_s
         self._free = [-math.inf] * entry["workers"]  # each thread's next free time
@@ -160,6 +177,9 @@ class Ingress:
         if body_bytes is None:
             return at, at
         start = max(at, heapq.heappop(self._free))
+        # A linear term adds as it always did, so its runs repeat to the bit.
         done = start + self.fixed_s + self.per_byte_s * body_bytes
+        if self.per_byte2_s:
+            done += self.per_byte2_s * body_bytes * body_bytes
         heapq.heappush(self._free, done)
         return at, done + self.router_per_byte_s * body_bytes
