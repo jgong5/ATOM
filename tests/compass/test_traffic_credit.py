@@ -34,6 +34,7 @@ def traffic(credit):
     t.jitter_median, t.open, t._unstamped = 0.0, {}, []
     t._pub = SimpleNamespace(send_pyobj=lambda obj: None)
     t.credit_s, t._issue_free = credit, -math.inf
+    t.aiperf_order, t.conn_pool = False, None  # the send order and pool, off
     return t
 
 

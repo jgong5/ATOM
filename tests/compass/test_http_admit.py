@@ -328,7 +328,9 @@ def _relayed(monkeypatch, response_loop, relay=True):
         sent.append(message)
         events.append("send")
 
-    out = _stamping(send, rt, "P->router:relay", None, [100], response_loop)
+    out = _stamping(
+        send, rt, "P->router:relay", None, [100], response_loop=response_loop
+    )
     doc = {"prompt_token_ids": list(range(1000))}
     if relay:
         doc["kv_transfer_params"] = {}
@@ -433,7 +435,9 @@ def test_a_relayed_response_is_sent_whole_before_its_build_is_charged(monkeypatc
         tr[0], _ = await asyncio.get_running_loop().create_connection(
             asyncio.Protocol, sock=a
         )
-        out = _stamping(send, rt, "P->router:relay", None, [100], (5e-4, 6e-8))
+        out = _stamping(
+            send, rt, "P->router:relay", None, [100], response_loop=(5e-4, 6e-8)
+        )
         body = json.dumps(
             {"prompt_token_ids": list(range(400_000)), "kv_transfer_params": {}}
         ).encode()

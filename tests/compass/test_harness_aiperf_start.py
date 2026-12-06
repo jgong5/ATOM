@@ -422,7 +422,7 @@ async def _stamps(tmp_path, model, sends, sizes, seed=None):
         for num, origin, s in sends:
             token = ORIGIN.set(origin)
             try:
-                traffic.send(_key(num), (0, "profiling", f"c{num}", 0, ""), s)
+                traffic.send(_key(num), (0, "profiling", f"c{num}", 0, ""), sent=s)
             finally:
                 ORIGIN.reset(token)
         with pytest.raises(TimeoutError):  # no stamp before every size is in
@@ -580,7 +580,7 @@ def test_one_trigger_s_sends_leave_in_rank_order_and_triggers_in_their_seeded_pl
             for num, origin, s in sends:
                 token = ORIGIN.set(origin)
                 try:
-                    traffic.send(_key(num), ranks[num], s)
+                    traffic.send(_key(num), ranks[num], sent=s)
                 finally:
                     ORIGIN.reset(token)
             for num, *_ in sends:

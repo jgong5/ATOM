@@ -337,7 +337,7 @@ class ClockAuthority:
             for i in self._ids
         }
         self._quiet = {
-            i: frozenset(name for name in self._into[i] if channels.quiet(name))
+            i: dict.fromkeys(name for name in self._into[i] if channels.quiet(name))
             for i in self._ids
         }
         # Per channel, seq -> arrival of every registered message not yet
