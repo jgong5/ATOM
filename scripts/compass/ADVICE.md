@@ -132,7 +132,8 @@ real-run command. Copy its server command into blocks by these rules.
 - **Each `export` before the server** is `env`, its value a string.
 - **A 1P1D recipe** gives the candidate `"deployment": "1p1d"`. What both sides'
   commands share goes into the block's own `args` and `env`, what one side alone
-  takes into its `prefill` or `decode` block.
+  takes into its `prefill` or `decode` block. A recipe with several instances of
+  a side is [xPyD](#xpyd-x-prefill-and-y-decode-instances).
 - **A variant that adds to another**, as the single-node recipe's LMCache variant
   adds variables to the DP attention one, is written whole in its own value.
 - **An LMCache server's command** (`lmcache server ...`) goes into the block's
@@ -168,7 +169,7 @@ when every candidate's recipe sets it:
 | `PYTHONUNBUFFERED` | unset: it orders log lines, not the engine's work |
 | `--block-size`, on a DeepSeek-V4 checkpoint | unset: ATOM sets 256 on any DeepSeek-V4 checkpoint, so the recipe's value has no effect |
 | `ATOM_KV_OFFLOAD_EXTRA_CONFIG`, when it names only the LMCache server's host and port | unset: compass advice sets it to each point's own lmcache server, whose host and port it assigns |
-| the router's `--policy` | unset, not the recipe's: compass advice starts the router with its own flags, the same for every candidate, and with one worker a side no policy chooses |
+| the router's `--policy` | unset, not the recipe's: compass advice starts the router with its own flags, the same for every candidate; with one worker a side no policy chooses, and with more atomesh's default, cache_aware, does |
 
 Some things a recipe sets are no instance's and take no departure: the rest of
 the router's command (`deploy.sh` starts it, with `compass advice`'s flags), the
@@ -431,6 +432,8 @@ point left out with its reason. The metrics, the frontier and the rules that
 choose them are
 [19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up).
 No search point is graded, so every point reads `ungraded` or `coverage report`.
+A P/D row also names its shape, its router's arguments and each side's share
+beside its covered load ([xPyD](#xpyd-x-prefill-and-y-decode-instances)).
 
 **The dashboard.** The same run writes `OUT/dashboard.html` and prints
 `the dashboard in OUT/dashboard.html`: one static page of the search, opened
@@ -457,6 +460,72 @@ SPACE OUT` again. It prints `SPACE differs from the search in OUT only in its
 SLO: its results again, nothing checked or simulated`, and the results follow in
 seconds. A change to any other field checks again and simulates every point that
 has not finished at the head.
+
+## xPyD: x prefill and y decode instances
+
+An xPyD deployment runs x prefill and y decode instances behind one router, each
+side priced by its own laws
+([19_adoption.md, D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
+[spaces/deepseek-v4.1-cell-x-mi355x-pit2.json](spaces/deepseek-v4.1-cell-x-mi355x-pit2.json)
+searches cell X's side pair as 4P4D, 5P4D and 4P3D at 512 clients.
+
+- **The shapes.** A block's `deployment` takes `<x>p<y>d`, x and y positive
+  integers with no leading zero; `1p1d` is one instance a side. List the shapes
+  the user asks for as the values of one dimension, each value
+  `{"deployment": "<x>p<y>d"}`, and write the sides once, in `common`: every
+  instance of a side takes the side's block, its arguments and its variables,
+  and no block sets one instance apart. The search covers the shapes listed, no
+  range of x or y. `OUT/candidates.json` gives each point's instances a side as
+  its `counts`.
+- **No `per_concurrency`.** A shape with more than one instance of a side takes
+  none, on any side, and is refused by name: each instance would take the
+  factor times the whole concurrency, not its share. Write the value the recipe
+  gives each instance in `args`.
+- **One calibration for every shape.** A law is keyed by its side's engine
+  config, which x and y leave alone, so every shape over one side pair takes
+  the same verdicts. The first candidate whose side lacks a law prints its
+  calibration (step 3), and each later one names that calibration.
+- **The router** starts with `compass advice`'s own flags
+  (`atom/compass/advice/check.py::ROUTER`), and atomesh's default policy,
+  `cache_aware`, chooses among the instances; the recipe's router command is
+  left out (What a space file leaves out). Above one instance a side,
+  `deploy.sh` runs the router as LP `router`, from the binary `ATOMESH` names,
+  and refuses one built from an uncommitted tree or from router source other
+  than the searched tree's `atom/mesh`, as the containers'
+  `/usr/local/bin/atomesh` is. Build it in the clone, and export it in the
+  shell that runs the search:
+
+  ```bash
+  (cd $T/atom/mesh && cargo build --release --bin atomesh)
+  export ATOMESH=$T/atom/mesh/target/release/atomesh
+  ```
+
+- **The Store.** A candidate naming a `mooncake_store` entry starts one Store a
+  point, from prefill instance 0's frontend, and every prefill instance shares
+  it. The entry, its capacity included, is the candidate's at every shape.
+- **The ranks.** The check prints the ranks of each point of a searchable
+  candidate, TP times DP over every instance: 24, 26 and 20 for cell X's 4p4d,
+  5p4d and 4p3d. The simulation runs as many points at once as the host's CPUs
+  hold the widest point's ranks, one CPU a rank. Nothing estimates a point's
+  wall time before it runs.
+- **The results.** A row's `shape`; its `router arguments`, the words its
+  router ran with; and its `share per instance, beside its covered load`: per
+  side, the concurrency over the side's instances, C/x and C/y, beside the
+  most requests the side's calibration held in flight, the widest segment of
+  the plan `cal_v1.sh` writes beside each designed record the side's host laws
+  name, or `covered unknown` where there is none. A share past its covered load
+  is reported, never refused: ATOM's scheduler runs at most `--max-num-seqs` a
+  rank, and the rest wait in its queue. Throughput per GPU counts every
+  instance's GPUs.
+
+xPyD leaves out:
+
+- a point under early handoff, until its simulation is on the integration
+  branch ([#4426](https://github.com/jgong5/ATOM/issues/4426),
+  [#4430](https://github.com/jgong5/ATOM/issues/4430));
+- sides at two aiter stacks, which a run refuses;
+- a setting for one instance apart from the rest of its side;
+- a Store whose capacity scales with the concurrency, which 1P1D lacks too.
 
 ## With an agent
 
@@ -488,4 +557,5 @@ An agent that runs this guide for a user keeps these rules:
 | a candidate `refused` with `ATOM's parser: unrecognized arguments: ...` | a flag ATOM does not have, such as a misspelt one | correct the space file |
 | a candidate `refused` with `--server-port ... is among ATOM's arguments; the driver owns it` | an argument `compass run` assigns, `--host` or a port | leave it out, as What a space file leaves out says |
 | a candidate `refused` with `this deployment offloads KV to a Mooncake Store and the run file has no mooncake_store entry` | its prefill offloads to a Mooncake Store and no block of it names the entry | the entry's path in its block's `mooncake_store` (step 1) |
+| an xPyD candidate `refused` with `deploy: router binary ...`, or `deploy: ... No such file or directory: 'atomesh'` | `ATOMESH` names a router built from other router source than the clone's, or is unset with no `atomesh` on `PATH` | build it in the clone and export it ([xPyD](#xpyd-x-prefill-and-y-decode-instances)) |
 | a calibrated candidate still `missing a law` | its calibration failed, or it published into a store holding no platform readings, at another stack than the committed copy's or on a machine with none | its `calibration:` line; resume it, or take its store's `measure device` and `fit device` (step 3), the store `made by: no calibrate.sh command` names when it ended |
