@@ -15,7 +15,10 @@ holds those `lmcache server` flags, and each of its points
 points started at once each reach their own server. A candidate whose blocks
 set ``mooncake_store`` holds that path, the run file's ``mooncake_store``
 entry, which every one of its points runs with: each starts a Store of its
-own at a port it draws itself.
+own at a port it draws itself. A candidate's ``deployment`` is ``single`` or
+``<x>p<y>d``, x prefill and y decode instances, each instance of a side taking
+its blocks; each point's ``counts`` holds each side's number of instances. The
+space's calibration config joins the expansion, None when unset.
 
 Every refusal is a ValueError naming the file and the field: an unknown field,
 a key given twice in one object, a value of the wrong kind, an lmcache server's
@@ -23,6 +26,7 @@ a key given twice in one object, a value of the wrong kind, an lmcache server's
 that set an argument, a variable, an lmcache server flag, a departure's
 reason, its basis, its deployment or its Store's entry apart, or an argument
 both fixed and varying with the concurrency; a candidate that names no basis;
+``per_concurrency`` on a shape with more than one instance of a side;
 an empty expansion; and more offloading points than `LMCACHE_PORTS` holds. An
 excluded combination is never judged.
 """
@@ -39,8 +43,11 @@ VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 COMMIT = re.compile(r"[0-9a-f]{7,40}")
 #: `client.sh`'s ``--traces A-B`` or ``--agentx``.
 SELECT = re.compile(r"(0|[1-9][0-9]*)-(0|[1-9][0-9]*)|agentx")
-#: Each deployment's instances.
-INSTANCES = {"single": ("server",), "1p1d": ("prefill", "decode")}
+#: A P/D deployment's shape: x prefill and y decode instances, each count a
+#: positive integer with no leading zero.
+SHAPE = re.compile(r"([1-9][0-9]*)p([1-9][0-9]*)d")
+#: A P/D deployment's sides.
+PD_SIDES = ("prefill", "decode")
 #: What a block sets for one instance, and what it sets for the candidate.
 SIDE = ("args", "env", "per_concurrency")
 BLOCK = (
@@ -50,7 +57,7 @@ BLOCK = (
     "departures",
     "lmcache_server",
     "mooncake_store",
-    *INSTANCES["1p1d"],
+    *PD_SIDES,
 )
 #: The `lmcache server` flags `compass advice` sets itself: its address.
 LMCACHE_OWNED = ("--host", "--port")
@@ -101,7 +108,15 @@ def expand(path) -> dict:
         )
     for point, port in zip(offloading, LMCACHE_PORTS):
         point["lmcache_port"] = port
-    given = ("model", "machine", "store", "commit", "workload", "slo")
+    given = (
+        "model",
+        "machine",
+        "store",
+        "commit",
+        "calibration_config",
+        "workload",
+        "slo",
+    )
     return {
         "space": str(Path(path).resolve()),
         **{field: space.get(field) for field in given},
@@ -122,6 +137,7 @@ def _point(candidate: dict, n: int) -> dict:
         "name": f"{name}-c{n}",
         "candidate": name,
         "concurrency": n,
+        "counts": _counts(candidate["deployment"]),
         "instances": instances,
     }
 
@@ -164,9 +180,19 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
         raise ValueError(f"{where} names no ATOM basis: give it to common or a value")
     deployment = once.get("deployment", ("single",))[0]
     for source, block in blocks if deployment == "single" else ():
-        if side := next((s for s in INSTANCES["1p1d"] if s in block), None):
+        if side := next((s for s in PD_SIDES if s in block), None):
             raise ValueError(
                 f"{where} is single-node, and {source} gives it a {side} side"
+            )
+    counts = _counts(deployment)
+    instances = {side: _instance(side, blocks, model, where) for side in counts}
+    for side, one in instances.items() if max(counts.values()) > 1 else ():
+        if scaled := next(iter(one["per_concurrency"]), None):
+            raise ValueError(
+                f"{where}: {deployment} runs more than one instance of a side and "
+                f"takes no per_concurrency, but its {side} side sets {scaled} "
+                "per_concurrency: each instance would take the factor times the "
+                "whole concurrency, not its share"
             )
     candidate = {
         "name": name,
@@ -174,10 +200,7 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
         "deployment": deployment,
         "basis": once["basis"][0],
         "departures": dict(value for value, *_ in departures.values()),
-        "instances": {
-            side: _instance(side, blocks, model, where)
-            for side in INSTANCES[deployment]
-        },
+        "instances": instances,
     }
     if server:
         candidate["lmcache_server"] = [
@@ -186,6 +209,14 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
     if "mooncake_store" in once:
         candidate["mooncake_store"] = once["mooncake_store"][0]
     return candidate
+
+
+def _counts(deployment: str) -> dict:
+    """Each side's number of instances under `deployment`."""
+    if deployment == "single":
+        return {"server": 1}
+    x, y = SHAPE.fullmatch(deployment).groups()
+    return {"prefill": int(x), "decode": int(y)}
 
 
 def _instance(side: str, blocks: list, model: str, where: str) -> dict:
@@ -231,7 +262,7 @@ def _put(table: dict, key: str, value, shown: str, source: str, where: str) -> N
 
 def _check(space: dict, where: str) -> None:
     need = ("model", "machine", "store", "workload", "slo", "dimensions")
-    _object(where, space, need, ("commit", "common", "exclude"))
+    _object(where, space, need, ("commit", "calibration_config", "common", "exclude"))
     _is(f"{where}: model", _text(space["model"]), "a model directory or name")
     machine = _object(
         f"{where}: machine", space["machine"], ("device", "ptl"), ("stack", "network")
@@ -248,6 +279,9 @@ def _check(space: dict, where: str) -> None:
         commit = space["commit"]
         ok = isinstance(commit, str) and COMMIT.fullmatch(commit)
         _is(f"{where}: commit", ok, "a commit's hash, 7 to 40 hex digits")
+    if "calibration_config" in space:
+        ok = _absolute(space["calibration_config"])
+        _is(f"{where}: calibration_config", ok, "an absolute path")
     at = f"{where}: workload"
     workload = _object(
         at, space["workload"], ("traces", "select", "concurrency"), ("duration_s",)
@@ -321,14 +355,19 @@ def _block(where: str, block, sides: bool = True) -> None:
         ok = _absolute(block["mooncake_store"])
         _is(f"{where}.mooncake_store", ok, "its entry file's absolute path")
     if "deployment" in block:
-        ok = isinstance(block["deployment"], str) and block["deployment"] in INSTANCES
-        _is(f"{where}.deployment", ok, " or ".join(INSTANCES))
+        shape = block["deployment"]
+        ok = shape == "single" or isinstance(shape, str) and SHAPE.fullmatch(shape)
+        _is(
+            f"{where}.deployment",
+            ok,
+            "single or <x>p<y>d, x and y positive integers with no leading zero",
+        )
     at = f"{where}.departures"
     for what, reason in _map(at, block.get("departures", {})).items():
         ok = FLAG.fullmatch(what) or VARIABLE.fullmatch(what)
         _is(f"{at}: {what!r}", ok, "a long flag, --name, or a variable's name")
         _is(f"{at}.{what}", _text(reason), "its reason, as a string")
-    for side in ("prefill", "decode"):
+    for side in PD_SIDES:
         if side in block:
             _block(f"{where}.{side}", block[side], sides=False)
 
