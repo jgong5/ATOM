@@ -1,0 +1,108 @@
+{
+  "model": "/share_nfs/xingjche/x8p16d/models/dsv41",
+  "machine": {
+    "device": "mi355x",
+    "ptl": "disabled"
+  },
+  "store": "/share_nfs/xingjche/x8p16d/cstore",
+  "workload": {
+    "traces": "/share_nfs/xingjche/x8p16d/inputs/cc/traces.jsonl",
+    "select": "agentx",
+    "concurrency": [512],
+    "duration_s": 900
+  },
+  "slo": {},
+  "common": {
+    "basis": "recipes/DeepSeek-V4.1-6P16D-C1228-Share-Cache.md, as cell X's 1P1D c = 307 record runs each side: /share_nfs/xingjche/x8p16d/runs/x1p1d_c307_r1/real/prefill.sh and decode.sh",
+    "mooncake_store": "/share_nfs/xingjche/x8p16d/fits/x1p1d_c307_r1/mooncake_store_entry.json",
+    "args": {
+      "--trust-remote-code": true,
+      "--enable-dp-attention": true,
+      "--moe-backend": "standard",
+      "--all2all-backend": "high-throughput",
+      "--kv_cache_dtype": "fp8",
+      "--index-cache-dtype": "fp8",
+      "--enable_prefix_caching": true,
+      "--block-size": 16,
+      "--state-checkpoint-interval-tokens": 8192,
+      "--level": 3,
+      "--cudagraph-mode": "FULL",
+      "--method": "dspark",
+      "--num-speculative-tokens": 5,
+      "--tool-call-parser": "dsml_v41",
+      "--dspark-config": "{\"confidence_schedule\":false}",
+      "--spec-decode-acceptance-length": 3.51,
+      "--disable-uvicorn-access-log": true
+    },
+    "env": {
+      "ATOM_MONO_ENABLE": "1",
+      "ATOM_FRONTEND_PREFIX_HASH": "1",
+      "ATOM_DP_SESSION_AFFINITY": "0",
+      "ATOM_USE_CUSTOM_ALL_GATHER": "0",
+      "ATOM_DSPARK_DISABLE_COMPILE": "1",
+      "ATOM_DISABLE_MMAP": "true",
+      "NCCL_DEBUG": "WARN",
+      "ATOM_DSV41_MOE_FP8_ACTIVATIONS": "0",
+      "ATOM_ENABLE_METRICS_DEVICE_TIMER": "1"
+    },
+    "prefill": {
+      "args": {
+        "--tensor-parallel-size": 2,
+        "--enable-expert-parallel": true,
+        "--dp-load-balance": "share_cache",
+        "--gpu-memory-utilization": 0.85,
+        "--max-num-seqs": 64,
+        "--max-num-batched-tokens": 32768,
+        "--attn-prefill-chunk-size": 65536,
+        "--cudagraph-capture-sizes": "[1,2,4,8,16,24,32,40,48,64]"
+      },
+      "env": {
+        "ATOM_KV_OFFLOAD": "mooncake_store",
+        "ATOM_KV_OFFLOAD_EXTRA_CONFIG": "{\"mooncake_store.master\":\"10.19.0.134:27151\",\"mooncake_store.metadata\":\"http://10.19.0.134:27180/metadata\",\"mooncake_store.protocol\":\"rdma\",\"mooncake_store.local_hostname\":\"10.19.0.134\",\"mooncake_store.rdma_devices\":\"rdma4,rdma5\",\"mooncake_store.owner_rdma_devices\":\"rdma6\",\"mooncake_store.load_pool_mib\":1024,\"mooncake_store.save_pool_mib\":1024}",
+        "OFFLOAD_MIN_LOAD_TOKENS": "512",
+        "OFFLOAD_LOAD_WORKERS": "4",
+        "OFFLOAD_COPY_WORKERS": "4",
+        "OFFLOAD_PROFILE": "1"
+      }
+    },
+    "decode": {
+      "args": {
+        "--tensor-parallel-size": 4,
+        "--dp-load-balance": "least_requests",
+        "--gpu-memory-utilization": 0.75,
+        "--max-num-seqs": 128,
+        "--max-num-batched-tokens": 1024,
+        "--attn-prefill-chunk-size": 16384,
+        "--cudagraph-capture-sizes": "[1,2,4,8,16,24,32,48,64,96,128]"
+      }
+    },
+    "departures": {
+      "--kv-transfer-config": "unset: deploy.sh adds each side's and refuses one among ATOM's arguments",
+      "AITER_LOG_LEVEL": "unset: deploy.sh sets WARNING itself",
+      "PYTHONUNBUFFERED": "unset: it orders log lines, not the engine's work",
+      "ATOM_HOST_IP": "unset: a node's own address, which a real side takes from the node it runs on",
+      "MC_TCP_BIND_ADDRESS": "unset: a node's own address, which a real side takes from the node it runs on",
+      "NCCL_IB_DISABLE": "unset: pit2's NIC setting, which a real side takes from the node it runs on",
+      "NCCL_IB_GID_INDEX": "unset: pit2's NIC setting, which a real side takes from the node it runs on",
+      "NCCL_IB_TC": "unset: pit2's NIC setting, which a real side takes from the node it runs on",
+      "NCCL_SOCKET_IFNAME": "unset: pit2's NIC setting, which a real side takes from the node it runs on",
+      "GLOO_SOCKET_IFNAME": "unset: pit2's NIC setting, which a real side takes from the node it runs on",
+      "HSA_ENABLE_IPC_MODE_LEGACY": "unset: pit2's NIC and driver setting, which a real side takes from the node it runs on",
+      "MOONCAKE_DISABLE_HIP_DMABUF": "unset: a Mooncake transport setting, which the simulated connector replaces",
+      "MC_DISABLE_HIP": "unset: a Mooncake transport setting, which the simulated connector replaces",
+      "MC_GID_INDEX": "unset: a Mooncake transport setting, which the simulated connector replaces",
+      "MC_IB_TC": "unset: a Mooncake transport setting, which the simulated connector replaces",
+      "MC_LOG_LEVEL": "unset: a Mooncake transport setting, which the simulated connector replaces",
+      "MC_MAX_MR_SIZE": "unset: a Mooncake transport setting, which the simulated connector replaces",
+      "MC_NUM_QP_PER_EP": "unset: a Mooncake transport setting, which the simulated connector replaces",
+      "ATOM_MOONCAKE_MATCHED_RAILS": "unset: a Mooncake transport setting, which the simulated connector replaces"
+    }
+  },
+  "dimensions": {
+    "shape": {
+      "4p4d": {"deployment": "4p4d"},
+      "5p4d": {"deployment": "5p4d"},
+      "4p3d": {"deployment": "4p3d"}
+    }
+  }
+}
