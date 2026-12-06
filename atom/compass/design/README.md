@@ -2,7 +2,7 @@
 
 **Status: reviewed and approved, 2026-09-20. Design only — no code has been written
 against it yet.** Every document carries a matching header.
-**Decisions D0–D120 and D122, and their sub-decisions** are indexed at the end of this
+**Decisions D0–D120, D122 and D123, and their sub-decisions** are indexed at the end of this
 file; D121 is held for the open design PR
 [#3955](https://github.com/jgong5/ATOM/pull/3955). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
 and the cross-cutting issues. Implementation follows the execution plan in `16`.
@@ -245,7 +245,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L5 | Three bars a cut in calibration time meets; the step bench on several cards, its repeats, the op plan's rungs, and a step grid prediction planned from its simulated runs | [`07`](07_calibration_toolchain.md) | D118 |
 | L5 | A step linear law calibrated from designed load on the real server, every feature it fits, a candidate beside `19` D113's record list | [`07`](07_calibration_toolchain.md) | D119 |
 | L5 | Machine spec layers, their schema, `measure device` and `fit device` | [`05_machine_spec_and_probes.md`](05_machine_spec_and_probes.md) | D24–D26 |
-| L5 | `compass advice`, a user's configuration space searched with calibration kept apart; each run's per-request split and report; the dashboard; a calibration carried to a CPU machine as one bundle | [`19_adoption.md`](19_adoption.md) | D108–D117, D122 |
+| L5 | `compass advice`, a user's configuration space searched with calibration kept apart; each run's per-request split and report; the dashboard; a calibration carried to a CPU machine as one bundle; xPyD deployments, each side priced by its own designed calibration | [`19_adoption.md`](19_adoption.md) | D108–D117, D122, D123 |
 | L0 | Artifact store, keys, invalidation | [`07`](07_calibration_toolchain.md) | D41, D43 |
 | — | Validation protocol (judges all of it) | [`08_validation_protocol.md`](08_validation_protocol.md) | D43.1, D44–D52 (+ D45.1, D50.1, D50.2, D50.3), D120 |
 | L5 | Configuration surface: flags, precedence, the `compass` commands with their inputs and outputs | [`13_configuration_surface.md`](13_configuration_surface.md) | D78–D81 |
@@ -606,7 +606,7 @@ The documents use these precisely; a reader will bounce off without them.
 
 | Doc | Title | What it settles |
 |---|---|---|
-| [`19`](19_adoption.md) | Adoption | One `compass advice` command checks a space the user provides, simulates every candidate whose law exists and recommends a configuration; calibration stays apart, reached through the store, and calibrated data is reused only under the reuse requirements. Every run writes its per-request split and a report. Developed on MiniMax-M3.1-Flash's 1P1D recipe on pit2's MI355X, shown on MiniMax-M3. |
+| [`19`](19_adoption.md) | Adoption | One `compass advice` command checks a space the user provides, simulates every candidate whose law exists and recommends a configuration; calibration stays apart, reached through the store, and calibrated data is reused only under the reuse requirements. Every run writes its per-request split and a report. Developed on MiniMax-M3.1-Flash's 1P1D recipe on pit2's MI355X, shown on MiniMax-M3. An xPyD deployment, x prefill and y decode instances, is one more shape, priced by its sides' laws, each side calibrated on one server by the designed method. |
 
 ---
 
@@ -631,7 +631,7 @@ The documents use these precisely; a reader will bounce off without them.
 | D95 (+ D95.1, D95.2, D95.3) | `16` The Execution Plan |
 | D96 – D105 | `17` Step Grid Backend |
 | D107 | `18` One Pass Record and One Rule for Host-Paced Device Time |
-| D108 – D117, D122 | `19` Adoption |
+| D108 – D117, D122, D123 | `19` Adoption |
 
 ### Headline decisions
 
