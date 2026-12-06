@@ -777,16 +777,16 @@ def designed(d, *segments):
 def host_laws(store, records) -> str:
     """A host laws entry in `store`, params and report as `fit host` publishes
     them, its report's tokenizer kinds naming the calls of each record
-    directory in `records`, one kind all of them, another the last: its
+    directory in `records`, one kind all of them, another the last; with no
+    report when `records` is empty, as a store's host laws may hold none: its
     token."""
     calls = [str(r / "steps" / "tokenizer.jsonl") for r in records]
     residuals = [-0.1, 0.0, 0.1]
-    report = {
-        "tokenizer": {
-            "encode": {"records": dict.fromkeys(calls, residuals)},
-            "decode": {"records": {calls[-1]: residuals}},
-        }
-    }
+    bodies = {"params": {}}
+    if calls:
+        encode = {"records": dict.fromkeys(calls, residuals)}
+        decode = {"records": {calls[-1]: residuals}}
+        bodies["report"] = {"tokenizer": {"encode": encode, "decode": decode}}
     key = Key.of(
         Kind.HOST_LAWS,
         host_cpu=BASE.reading(Axis.HOST_CPU).value,
@@ -805,7 +805,7 @@ def host_laws(store, records) -> str:
         gates=GateState.of(),
         members={
             member_name(stem, rank, "json"): json.dumps(body).encode()
-            for stem, body in {"params": {}, "report": report}.items()
+            for stem, body in bodies.items()
             for rank in at
         },
     )
@@ -863,7 +863,7 @@ def xpyd(tmp_path, prefill: list, decode: list) -> dict:
     return results.results(expansion, judged, found, outcome, out)
 
 
-@pytest.mark.parametrize("decode", ["designed", "the pair's alone"])
+@pytest.mark.parametrize("decode", ["designed", "the pair's alone", "no report"])
 def test_a_4p3d_row_names_its_shape_router_and_each_side_s_share_and_covered_load(
     tmp_path, decode
 ):
@@ -871,7 +871,11 @@ def test_a_4p3d_row_names_its_shape_router_and_each_side_s_share_and_covered_loa
     prefill = designed(tmp_path / "cal" / "prefill", [64, 64], [96, 96, 64])
     designs = designed(tmp_path / "cal" / "decode", [128], [64, 64, 32])
     pair = tmp_path / "pair"
-    named = [designs, pair / "decode"] if decode == "designed" else [pair / "decode"]
+    named = {
+        "designed": [designs, pair / "decode"],
+        "the pair's alone": [pair / "decode"],
+        "no report": [],
+    }[decode]
 
     held = xpyd(tmp_path, [prefill, pair / "prefill"], named)
 

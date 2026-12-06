@@ -55,11 +55,12 @@ from pathlib import Path
 
 from atom.compass import run as compass_run
 from atom.compass.advice import check, simulate
-from atom.compass.artifacts import ArtifactStore, Kind, machine_platform
+from atom.compass.artifacts import ArtifactStore, Kind, machine_platform, member_name
 from atom.compass.backends.cost import GROUPS
 from atom.compass.backends.json_file import read_json, read_jsonl
 from atom.compass.drive import lacking, runfile, serve
 from atom.compass.drive import run as drive_run
+from atom.compass.fit.publish import RANK
 from atom.compass.run.step_grid import keyed
 from atom.compass.validate import curves
 
@@ -246,12 +247,14 @@ def _covered(law: dict) -> int | None:
     segment, its lanes' concurrencies summed, of the plan `cal_v1.sh` copies
     beside each of its records the host laws' report names (each tokenizer
     kind's ``records``, a record's ``steps/tokenizer.jsonl``). None for any
-    other verdict, for host laws a law file holds, and for a report naming no
-    such record."""
+    other verdict, for host laws a law file holds or whose entry holds no
+    report, and for a report naming no such record."""
     if law["verdict"] != "reuse" or "store" not in law:
         return None
     store = ArtifactStore(law["store"])
     entry = store.read(store.key_from_token(Kind.HOST_LAWS, law["run"][1]))
+    if member_name("report", RANK, "json") not in entry.members:
+        return None
     tokenizer = runfile._member(entry, "report").get("tokenizer", {})
     loads = []
     for path in {p for fitted in tokenizer.values() for p in fitted["records"]}:
