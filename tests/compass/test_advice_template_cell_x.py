@@ -53,8 +53,7 @@ RECORD = {
         --spec-decode-acceptance-length 3.51 --disable-uvicorn-access-log
         --kv-transfer-config '{{"protocol": "rdma", "kv_role": "kv_producer", "kv_connector": "mooncake", "handshake_port": 31263}}'
         """,
-        SHARED_ENV
-        + """
+        SHARED_ENV + """
         ATOM_KV_OFFLOAD=mooncake_store ATOM_KV_OFFLOAD_EXTRA_CONFIG='{"mooncake_store.master":"10.19.0.134:27151","mooncake_store.metadata":"http://10.19.0.134:27180/metadata","mooncake_store.protocol":"rdma","mooncake_store.local_hostname":"10.19.0.134","mooncake_store.rdma_devices":"rdma4,rdma5","mooncake_store.owner_rdma_devices":"rdma6","mooncake_store.load_pool_mib":1024,"mooncake_store.save_pool_mib":1024}'
         OFFLOAD_MIN_LOAD_TOKENS=512 OFFLOAD_LOAD_WORKERS=4 OFFLOAD_COPY_WORKERS=4
         MC_TCP_BIND_ADDRESS=10.19.0.134 MC_MAX_MR_SIZE=1073741824 ATOM_HOST_IP=10.19.0.134
