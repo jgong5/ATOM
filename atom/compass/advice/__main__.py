@@ -12,7 +12,8 @@ readings (`check.check`); and `check.STATES`, each candidate's state and each
 of its points', every command that makes what one lacks, after a start of each
 point that could be searched (`check.states`). It prints the head the check
 took, or why the tree is refused, then each candidate with its ATOM basis,
-each departure with its reason, its verdicts and its state. Then each
+each departure with its reason, its verdicts, its state and the ranks of each
+point it lists (`check.ranks`). Then each
 searchable point is simulated into its run directory under `simulate.RUNS`, a
 finished one skipped, and `simulate.SIMULATED` gets each point's outcome
 (`simulate.simulate`), printed with the CPU seconds the points took. Last,
@@ -37,7 +38,15 @@ import sys
 from pathlib import Path
 
 from atom.compass.advice import dashboard, results, simulate
-from atom.compass.advice.check import REUSE, STATES, check, lines, state_lines, states
+from atom.compass.advice.check import (
+    REUSE,
+    STATES,
+    check,
+    lines,
+    ranks,
+    state_lines,
+    states,
+)
 from atom.compass.advice.space import expand
 from atom.compass.cli import refusing
 
@@ -102,6 +111,9 @@ def _search(expansion: dict, out: Path) -> tuple[dict, dict, dict]:
         if not judged["refused"]:
             print("\n".join(lines(judged["candidates"][candidate["name"]])))
         print("\n".join(state_lines(found[candidate["name"]])))
+        listed = found[candidate["name"]]["points"]
+        if held := [p for p in expansion["points"] if p["name"] in listed]:
+            print("  ranks: " + ", ".join(f"{p['name']} {ranks(p)}" for p in held))
     searchable = sum(
         v["state"] == "searchable" for s in found.values() for v in s["points"].values()
     )
