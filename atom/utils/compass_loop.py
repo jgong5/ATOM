@@ -1425,11 +1425,13 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         A request on a new connection is read only once a poll phase has
         accepted it, one connection a phase, the first waiting in turn order
         (router-connect order), and a later phase reads it: libuv's server
-        stream takes one ``uv__accept`` a poll event (libuv 1.52 stream.c
-        :507-532), and uvloop runs ``connection_made``, which starts reading,
-        from the ready queue (handles/basetransport.pyx:24-28, :153). An accept
-        is charged nothing: the iterations it waits for are the loop's other
-        work. A request on an established connection is read in the next phase.
+        stream takes one ``uv__accept`` a poll event (libuv 1.52
+        src/unix/stream.c ``uv__server_io``), and uvloop runs
+        ``connection_made``, which starts reading, from the ready queue
+        (handles/basetransport.pyx ``_schedule_call_connection_made``,
+        ``_call_connection_made``). An accept is charged nothing: the
+        iterations it waits for are the loop's other work. A request on an
+        established connection is read in the next phase.
         A phase waits for the step turns open or due (`SimExecutor._step_then`)
         to end, as a real loop runs its whole ready phase between polls."""
         try:
@@ -1679,8 +1681,8 @@ def intake_read() -> str:
 #: A diagnostic until the frontend loop's accept model reads the marks: it
 #: charges nothing, and unset nothing changes.
 ROUTER_POOL_ENV = "COMPASS_ROUTER_POOL"
-#: atomesh's client to its workers (atom/mesh/src/app_context.rs `with_client`,
-#: :356-357): an idle connection is dropped after 50 s (`pool_idle_timeout`),
+#: atomesh's client to its workers (atom/mesh/src/app_context.rs
+#: `with_client`): an idle connection is dropped after 50 s (`pool_idle_timeout`),
 #: and at most 500 are kept idle a host (`pool_max_idle_per_host`).
 ROUTER_POOL_IDLE_S, ROUTER_POOL_MAX_IDLE = 50.0, 500
 #: ATOM's API server closes a keep-alive connection idle this long, its
@@ -1968,12 +1970,13 @@ def relay_latency():
 #: ``COMPASS_HTTP_INTAKE_READ=ps``, whose shared read it replaces.
 INTAKE_UVLOOP_ENV = "COMPASS_HTTP_INTAKE_UVLOOP"
 #: What one read of a uvloop stream takes at most: the loop's one receive
-#: buffer (uvloop 0.23 includes/consts.pxi:2 ``UV_STREAM_RECV_BUF_SIZE``,
-#: handed to every read by loop.pyx:3291-3303's allocator).
+#: buffer (uvloop 0.23 includes/consts.pxi ``UV_STREAM_RECV_BUF_SIZE``,
+#: handed to every read by loop.pyx's allocator ``__loop_alloc_buffer``).
 UV_READ_BYTES = 256000
 #: uvicorn's h11 protocol pauses a connection's reading once its unconsumed
-#: body passes this (uvicorn 0.54 protocols/http/flow_control.py:7, paused at
-#: h11_impl.py:266-267, resumed by the app's ``receive``, h11_impl.py:531), so
+#: body passes this (uvicorn 0.54 protocols/http/flow_control.py
+#: ``HIGH_WATER_LIMIT``, paused in h11_impl.py's ``H11Protocol.handle_events``,
+#: resumed by the app's ``receive``, ``RequestResponseCycle.receive``), so
 #: a read past it is the connection's last in its poll phase: libuv's up to 32
 #: reads a readable stream gets per poll stop at the pause.
 H11_HIGH_WATER = 65536
@@ -2593,9 +2596,10 @@ class HttpChannel:
         the loop handed it over; a request with none is on a new one); else it
         takes the connection idled last that has been idle no longer than the
         router's 50 s (`RouterPool` of its own: the served server never closes
-        an idle connection, compass serve.py:104 ``--timeout-keep-alive
-        1000000`` ahead of ATOM's arguments), and with none the router connects
-        anew; the connection goes back idle when the app has answered.
+        an idle connection, `atom.compass.drive.serve.KEEP_ALIVE`
+        ``--timeout-keep-alive 1000000`` ahead of ATOM's arguments), and with
+        none the router connects anew; the connection goes back idle when the
+        app has answered.
         ``COMPASS_HTTP_INTAKE_UVLOOP_CONN=pooled`` / ``new`` states every
         request's connection established / new instead."""
         if self.uv_conn != "router":
@@ -2886,15 +2890,17 @@ def _one_message(body: list[dict]) -> list[dict]:
     request the poll phases have read to its end, as its app takes them: one
     ``http.request`` with every byte and no more to come. uvicorn's receive
     hands its app every body byte buffered since the app's last receive in one
-    message (uvicorn 0.54 protocols/http/h11_impl.py:538-540), and the model's
+    message (uvicorn 0.54 protocols/http/h11_impl.py
+    ``RequestResponseCycle.receive``), and the model's
     reads (`uv_reads`) are all made before the app goes on. The messages
     `_body_messages` took off the harness's socket split the body as that
     socket happened to deliver it on the wall; replayed one by one, the
     requests a poll phase lets go on together would interleave through their
-    app's await on each receive (Starlette's BaseHTTPMiddleware,
-    middleware/base.py:113-130) by that split, and reach the station, their
-    template and tokenizer jobs, in its order rather than in turn order. A body
-    that ends otherwise (a disconnect) is kept as read."""
+    app's await on each receive (Starlette's ``BaseHTTPMiddleware.__call__``,
+    its ``call_next``'s ``receive_or_disconnect``) by that split, and reach
+    the station, their template and tokenizer jobs, in its order rather than
+    in turn order. A body that ends otherwise (a disconnect) is kept as
+    read."""
     if len(body) < 2 or any(m.get("type") != "http.request" for m in body):
         return body
     whole = b"".join(m.get("body", b"") for m in body)

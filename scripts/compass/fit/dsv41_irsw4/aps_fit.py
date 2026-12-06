@@ -7,8 +7,9 @@ request_start_ns, worker_id, http_req_data_sent, conversation_id, turn_index, x_
 
 Mechanism (aiperf 0.12): each worker process runs one asyncio loop (workers/worker.py); a credit that reaches it is served
 before its HTTP send starts (session lookup; on a session-cache miss the whole conversation is retrieved and the session
-built, worker.py:990-1050; payload build + orjson encode, inference_client.py:115-140), serially with the worker's other
-credits; request_start_ns is stamped right before the send (aiohttp_client.py:156). Model, per worker, in credit order:
+built, `Worker._process_credit_with_session`; payload build + orjson encode, `InferenceClient._send_request_to_transport`),
+serially with the worker's other credits; request_start_ns is stamped right before the send
+(`AioHttpClient._request`). Model, per worker, in credit order:
 
     begin_k = max(credit_k, free_w);  start_k = begin_k + cost_k;  free_w = start_k + post * MB_k
     cost_k  = a[cls] + b[cls] * MB_k                              (hit)
