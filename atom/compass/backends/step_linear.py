@@ -257,6 +257,12 @@ over `[1, seqs]`; there neither its decode vectors nor its prefill vector
 price the draft, which on a middle chunk is the draft-KV pass its prefill
 vector prices.
 
+A prefill vector may state `copy_contention`, seconds per byte for each kind
+of copy (`copy_contention.KINDS`) its rank's GPU moves while a forward runs:
+no term of this backend's, which prices a view; the runner adds it to a
+prefill forward's device seconds over the copies its engine hands it
+(`copy_contention`, `runner.overrides`).
+
 The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
 
     {"provenance": "<what it was fitted on>",
@@ -278,6 +284,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
               "short_tokens": k,  # a prefill vector with a `short` coefficient only
               "ranks": n,     # a prefill vector with a `GATHER_COLUMNS` column only
               "min_spread": f,  # a prefill vector with `moe_imbalance` or `uneven_rows` only
+              "copy_contention": {"seconds_per_byte": {kind: s}, ...},  # prefill only, optional
               "declared": "<where it was fitted>",  # optional
               "held_out": {"hull": HULL, "bands": {<band>: ERRORS, ...}}}  # optional
 
@@ -298,6 +305,8 @@ import math
 from collections.abc import Mapping
 
 from atom.compass.backends.base import CostBackend, Granularity
+from atom.compass.backends.copy_contention import LAW_KEY as CONTENTION_KEY
+from atom.compass.backends.copy_contention import law_entry
 from atom.compass.backends.cost import (
     DP_DUMMY_NO_DRAFT,
     CostTerm,
@@ -888,10 +897,14 @@ class StepLinearLaw:
                 "parallel layout it was fitted at"
             )
         self.prefill = None
+        # The prefill vector's copy contention, {kind: seconds per byte}, or
+        # None (`copy_contention`): what the runner adds to a prefill forward.
+        self.copy_contention = None
         if "prefill" in law:
             prefill = law["prefill"]
             extra = [f for f in PREFILL_EXTRA if f in prefill["coefficients"]]
             self.prefill = _Vector("prefill", PREFILL + tuple(extra), prefill)
+            self.copy_contention = law_entry(prefill.get(CONTENTION_KEY))
         self.decode = {
             None if rung == EAGER else int(rung): _Vector(
                 f"decode rung {rung}",

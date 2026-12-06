@@ -1044,3 +1044,67 @@ def test_each_port_a_run_hands_a_server_is_held_from_another_process_first(
 
     squatted = [line.split()[1:] for line in seen.read_text().splitlines()]
     assert squatted == [HELD] * 5  # the clock's first
+
+
+#: COMPASS_ROUTER_SEED_FROM_ORDER=1's draw for send-order seed 1 under the
+#: default SEED (`atom.compass.drive.router_seed`).
+_ROUTER_SEED_1 = str(
+    __import__("atom.compass.drive.router_seed", fromlist=["router_seed"]).router_seed(
+        20260707,
+        {"COMPASS_ROUTER_SEED_FROM_ORDER": "1", "COMPASS_HARNESS_SEND_ORDER_SEED": "1"},
+    )
+)
+
+
+@pytest.mark.parametrize(
+    "switch, order, seed",
+    [
+        (None, "1", "20260707"),
+        ("0", "1", "20260707"),
+        ("1", None, "20260707"),
+        ("1", "1", _ROUTER_SEED_1),
+    ],
+    ids=["unset", "off", "canonical-order", "on"],
+)
+def test_a_router_lp_s_seed_follows_the_send_order_seed_only_under_its_switch(
+    tmp_path, planted, switch, order, seed
+):
+    env, flags = planted
+    env["PLANTED_BUILD"] = f"{_tree_commit()} clean"
+    for name, value in (
+        ("COMPASS_ROUTER_SEED_FROM_ORDER", switch),
+        ("COMPASS_HARNESS_SEND_ORDER_SEED", order),
+    ):
+        env.pop(name, None)
+        if value is not None:
+            env[name] = value
+    d = tmp_path / "d"
+    words = argv(tmp_path, flags + router_hop(tmp_path), router=ROUTER_LP_ARGS)
+    script = subprocess.Popen(
+        words, env=env, cwd=tmp_path, stdout=subprocess.PIPE, text=True
+    )
+    _until(d / "server.json", script)
+
+    router = json.loads((tmp_path / "router.json").read_text())
+    assert router["env"]["ATOM_COMPASS_SEED"] == seed
+
+    script.send_signal(signal.SIGTERM)
+    out, _ = script.communicate(timeout=60)
+    assert script.returncode == 0, out
+
+
+def test_a_router_seed_switch_other_than_0_or_1_exits_2_before_anything_starts(
+    tmp_path, planted
+):
+    env, flags = planted
+    env["COMPASS_ROUTER_SEED_FROM_ORDER"] = "yes"
+
+    done = subprocess.run(
+        argv(tmp_path, flags + router_hop(tmp_path), router=ROUTER_LP_ARGS),
+        env=env, cwd=tmp_path, capture_output=True, text=True, check=False, timeout=60,
+    )  # fmt: skip
+
+    assert done.returncode == 2, done.stderr
+    assert "COMPASS_ROUTER_SEED_FROM_ORDER=yes is not 0 or 1" in done.stderr
+    assert not (tmp_path / "d" / "authority.argv.json").exists()
+    assert not (tmp_path / "d" / "run_file.json").exists()
