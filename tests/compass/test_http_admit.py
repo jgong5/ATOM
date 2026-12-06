@@ -49,12 +49,16 @@ def test_a_lone_section_takes_its_own_time():
 def test_sections_open_together_share_the_lock():
     # Both locked shares open at 0: each runs at half its rate, both end at 2.
     station = Station(4, gil=True, shared=True)
-    assert _place(station, [(0.0, 0.0, 1.0), (0.0, 0.0, 1.0)]) == pytest.approx([2.0, 2.0])
+    assert _place(station, [(0.0, 0.0, 1.0), (0.0, 0.0, 1.0)]) == pytest.approx(
+        [2.0, 2.0]
+    )
     # A share joining at 0.5 (after 0.5 s of own work): the first alone to 0.5,
     # then both at half rate; the later, smaller one ends first, the lock
     # never idles (work-conserving: 1.25 s of work ends at 1.25).
     station = Station(4, gil=True, shared=True)
-    assert _place(station, [(0.0, 0.0, 1.0), (0.0, 0.5, 0.25)]) == pytest.approx([1.25, 1.0])
+    assert _place(station, [(0.0, 0.0, 1.0), (0.0, 0.5, 0.25)]) == pytest.approx(
+        [1.25, 1.0]
+    )
 
 
 def test_the_loop_s_charge_shares_the_lock_and_moves_the_job_it_meets():
@@ -123,7 +127,11 @@ class _Loop:
         self.calls = []
 
     def call_at(self, when, callback, *args):
-        h = type("H", (), {"cancelled": False, "cancel": lambda s: setattr(s, "cancelled", True)})()
+        h = type(
+            "H",
+            (),
+            {"cancelled": False, "cancel": lambda s: setattr(s, "cancelled", True)},
+        )()
         self.calls.append((when, callback, args, h))
         return h
 
@@ -154,7 +162,12 @@ def test_a_job_s_result_timer_follows_its_completion_as_it_moves():
 
 
 def _env(monkeypatch, admit, gil="1", uvloop="1", spread=None):
-    for k, v in ((ADMIT_ENV, admit), (GIL_ENV, gil), (INTAKE_UVLOOP_ENV, uvloop), (GIL_SPREAD_ENV, spread)):
+    for k, v in (
+        (ADMIT_ENV, admit),
+        (GIL_ENV, gil),
+        (INTAKE_UVLOOP_ENV, uvloop),
+        (GIL_SPREAD_ENV, spread),
+    ):
         if v is None:
             monkeypatch.delenv(k, raising=False)
         else:
@@ -172,7 +185,13 @@ def test_the_shipped_parameters_are_cal_only_and_name_their_fit(monkeypatch):
     params = http_admit()
     assert params["head_s_per_byte"] == pytest.approx(6.0e-9)
     assert params["cal_only"] is True
-    assert set(params["fit"]["inputs"]) == {"hi_c307", "hi_c256", "caladdps_c307", "cal_c64", "cal_c32"}
+    assert set(params["fit"]["inputs"]) == {
+        "hi_c307",
+        "hi_c256",
+        "caladdps_c307",
+        "cal_c64",
+        "cal_c32",
+    }
 
 
 def test_a_params_file_by_path(monkeypatch, tmp_path):
@@ -185,10 +204,10 @@ def test_a_params_file_by_path(monkeypatch, tmp_path):
 @pytest.mark.parametrize(
     "kw, match",
     [
-        (dict(gil="0"), GIL_ENV),
-        (dict(gil=None), GIL_ENV),
-        (dict(uvloop="0"), INTAKE_UVLOOP_ENV),
-        (dict(spread="2"), GIL_SPREAD_ENV),
+        ({"gil": "0"}, GIL_ENV),
+        ({"gil": None}, GIL_ENV),
+        ({"uvloop": "0"}, INTAKE_UVLOOP_ENV),
+        ({"spread": "2"}, GIL_SPREAD_ENV),
     ],
 )
 def test_the_switch_refuses_what_it_cannot_act_on(monkeypatch, kw, match):
@@ -244,7 +263,9 @@ def test_the_shipped_cal2_parameters_add_the_loop_terms_and_keep_cal1(monkeypatc
     assert "loop" not in one and one["head_s_per_byte"] == two["head_s_per_byte"]
 
 
-@pytest.mark.parametrize("loop", [{"response_s": -1.0, "response_token_s": 0.0}, {"response_s": 0.0}, "x"])
+@pytest.mark.parametrize(
+    "loop", [{"response_s": -1.0, "response_token_s": 0.0}, {"response_s": 0.0}, "x"]
+)
 def test_bad_loop_terms_are_refused(monkeypatch, tmp_path, loop):
     path = tmp_path / "p.json"
     path.write_text(json.dumps({"head_s_per_byte": 1e-9, "loop": loop}))
@@ -256,9 +277,21 @@ def test_bad_loop_terms_are_refused(monkeypatch, tmp_path, loop):
 def test_a_response_s_prompt_token_ids_are_counted_where_the_api_server_puts_them():
     from atom.utils.compass_loop import _prompt_token_count
 
-    assert _prompt_token_count(json.dumps({"prompt_token_ids": [1, 2, 3]}).encode()) == 3
-    assert _prompt_token_count(json.dumps({"choices": [{"prompt_token_ids": [1] * 5}]}).encode()) == 5
-    assert _prompt_token_count(json.dumps({"outputs": [{"prompt_token_ids": []}]}).encode()) == 0
+    assert (
+        _prompt_token_count(json.dumps({"prompt_token_ids": [1, 2, 3]}).encode()) == 3
+    )
+    assert (
+        _prompt_token_count(
+            json.dumps({"choices": [{"prompt_token_ids": [1] * 5}]}).encode()
+        )
+        == 5
+    )
+    assert (
+        _prompt_token_count(
+            json.dumps({"outputs": [{"prompt_token_ids": []}]}).encode()
+        )
+        == 0
+    )
     assert _prompt_token_count(b"not json") == 0
     assert _prompt_token_count(b"[1, 2]") == 0
 
@@ -284,8 +317,12 @@ def _relayed(monkeypatch, response_loop, relay=True):
         return 1.0, 7
 
     monkeypatch.setattr(compass_loop, "charge", charge)
-    rt = SimpleNamespace(in_run=True, stamp_send=stamp_send, now=2.0,
-                         table=SimpleNamespace(lookahead=lambda ch: 0.5))
+    rt = SimpleNamespace(
+        in_run=True,
+        stamp_send=stamp_send,
+        now=2.0,
+        table=SimpleNamespace(lookahead=lambda ch: 0.5),
+    )
 
     async def send(message):
         sent.append(message)
@@ -298,8 +335,13 @@ def _relayed(monkeypatch, response_loop, relay=True):
     body = json.dumps(doc).encode()
 
     async def go():
-        await out({"type": "http.response.start", "status": 200,
-                   "headers": [(b"content-type", b"application/json")]})
+        await out(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"application/json")],
+            }
+        )
         await out({"type": "http.response.body", "body": body, "more_body": False})
 
     asyncio.run(go())
@@ -307,12 +349,14 @@ def _relayed(monkeypatch, response_loop, relay=True):
     return charged, sent
 
 
-def test_a_relayed_json_response_charges_the_loop_its_tokens_under_the_loop_terms(monkeypatch):
+def test_a_relayed_json_response_charges_the_loop_its_tokens_under_the_loop_terms(
+    monkeypatch,
+):
     # Stamped that much later (now 2.0 + lookahead 0.5 + the build), sent, and
     # only then charged on the loop: the clock never waits on the router LP
     # that is reading this very response.
     cost = 5e-4 + 6e-8 * 1000
-    charged, sent = _relayed(monkeypatch, (5e-4, 6e-8))
+    charged, _ = _relayed(monkeypatch, (5e-4, 6e-8))
     assert charged == [pytest.approx(cost)]
     assert _relayed.stamped == [pytest.approx(2.0 + 0.5 + cost)]
     assert _relayed.events == ["send", "send", "charge"]
@@ -364,23 +408,42 @@ def test_a_relayed_response_is_sent_whole_before_its_build_is_charged(monkeypatc
         charged.append(whole.wait(20))
 
     monkeypatch.setattr(compass_loop, "charge", charge)
-    rt = SimpleNamespace(in_run=True, stamp_send=lambda ch, at=None: (1.0, 7), now=2.0,
-                         table=SimpleNamespace(lookahead=lambda ch: 0.5))
+    rt = SimpleNamespace(
+        in_run=True,
+        stamp_send=lambda ch, at=None: (1.0, 7),
+        now=2.0,
+        table=SimpleNamespace(lookahead=lambda ch: 0.5),
+    )
     written = [0]
 
     async def send(message):
-        data = b"head" if message["type"] == "http.response.start" else message.get("body", b"")
-        if message["type"] == "http.response.body" and not message.get("more_body", False):
+        data = (
+            b"head"
+            if message["type"] == "http.response.start"
+            else message.get("body", b"")
+        )
+        if message["type"] == "http.response.body" and not message.get(
+            "more_body", False
+        ):
             expect[0] = written[0] + len(data)  # the whole response, its stamp included
         written[0] += len(data)
         tr[0].write(data)
 
     async def go():
-        tr[0], _ = await asyncio.get_running_loop().create_connection(asyncio.Protocol, sock=a)
+        tr[0], _ = await asyncio.get_running_loop().create_connection(
+            asyncio.Protocol, sock=a
+        )
         out = _stamping(send, rt, "P->router:relay", None, [100], (5e-4, 6e-8))
-        body = json.dumps({"prompt_token_ids": list(range(400_000)), "kv_transfer_params": {}}).encode()
-        await out({"type": "http.response.start", "status": 200,
-                   "headers": [(b"content-type", b"application/json")]})
+        body = json.dumps(
+            {"prompt_token_ids": list(range(400_000)), "kv_transfer_params": {}}
+        ).encode()
+        await out(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"application/json")],
+            }
+        )
         await out({"type": "http.response.body", "body": body, "more_body": False})
 
     loop = asyncio.new_event_loop()
@@ -416,7 +479,9 @@ def test_a_json_response_that_is_not_relayed_charges_nothing(monkeypatch):
 # ---- COMPASS_LP_PLACE (#752 IRSW3): placements and frame timers only at deterministic loop points ----
 
 
-@pytest.mark.parametrize("value, mode", [(None, 0), ("", 0), ("0", 0), ("1", 1), ("2", 2)])
+@pytest.mark.parametrize(
+    "value, mode", [(None, 0), ("", 0), ("0", 0), ("1", 1), ("2", 2)]
+)
 def test_the_lp_place_switch(monkeypatch, value, mode):
     if value is None:
         monkeypatch.delenv(compass_loop.LP_PLACE_ENV, raising=False)
@@ -449,7 +514,9 @@ class _PostLoop:
 
         h = SimpleNamespace(cancelled=False)
         h.cancel = lambda: setattr(h, "cancelled", True)
-        self.calls.append((when, args[0] if callback.__name__ == "_fire" else callback.__name__, h))
+        self.calls.append(
+            (when, args[0] if callback.__name__ == "_fire" else callback.__name__, h)
+        )
         return h
 
     def call_soon_threadsafe(self, callback, *args):
@@ -536,7 +603,9 @@ def test_without_lp_place_the_order_follows_the_wall(monkeypatch):
     assert b == [(0.3, 0), (0.3, "loops_own_callback"), (0.3, 1)]
 
 
-def test_a_job_submitted_after_an_idle_point_placement_goes_at_the_next_one(monkeypatch):
+def test_a_job_submitted_after_an_idle_point_placement_goes_at_the_next_one(
+    monkeypatch,
+):
     # A message taken at the same LP instant after an idle-point placement (a
     # request another LP released then) submits another job: whenever its
     # thread ends against the loop's own same-instant work, it is placed at
@@ -584,9 +653,18 @@ def test_frames_timers_are_set_in_one_order_whatever_the_wall_under_lp_place():
     from atom.utils.compass_loop import CompassEventLoop
 
     def run(order):
-        fake = SimpleNamespace(detok=threading.local(), lp=True, frames=[], frames_lock=threading.Lock(),
-                               rt=SimpleNamespace(lock=threading.Lock(), taken_by={}), wakes=[], timed=[])
-        fake.executor = SimpleNamespace(note=lambda kind, c, taken: fake.timed.append((c, taken)))
+        fake = SimpleNamespace(
+            detok=threading.local(),
+            lp=True,
+            frames=[],
+            frames_lock=threading.Lock(),
+            rt=SimpleNamespace(lock=threading.Lock(), taken_by={}),
+            wakes=[],
+            timed=[],
+        )
+        fake.executor = SimpleNamespace(
+            note=lambda kind, c, taken: fake.timed.append((c, taken))
+        )
         fake._wake_loop = lambda: fake.wakes.append(1)
         fake.call_at = lambda when, callback, *args: None
         fake._post = lambda due: None
@@ -601,13 +679,22 @@ def test_frames_timers_are_set_in_one_order_whatever_the_wall_under_lp_place():
             t = threading.Thread(target=frame, args=(seq, cost))
             t.start()
             t.join()
-        assert fake.timed == [] and len(fake.wakes) == 2  # nothing timed before the idle point
+        assert (
+            fake.timed == [] and len(fake.wakes) == 2
+        )  # nothing timed before the idle point
         assert CompassEventLoop.drain_frames(fake) is True
         return fake.timed
 
     a = run([(7, 0.2), (3, 0.2)])
     b = run([(3, 0.2), (7, 0.2)])
-    assert a == b == [(pytest.approx(1.2), ("P->D:relay", 3)), (pytest.approx(1.2), ("P->D:relay", 7))]
+    assert (
+        a
+        == b
+        == [
+            (pytest.approx(1.2), ("P->D:relay", 3)),
+            (pytest.approx(1.2), ("P->D:relay", 7)),
+        ]
+    )
 
 
 def test_a_trace_line_past_the_inf_grant_writes_inf(monkeypatch, tmp_path):
@@ -619,12 +706,21 @@ def test_a_trace_line_past_the_inf_grant_writes_inf(monkeypatch, tmp_path):
 
     ex = SimExecutor(_PostLoop(), max_workers=1)
     try:
-        ex.trace = open(tmp_path / "station.trace", "a", buffering=1)
-        monkeypatch.setattr(compass_loop.clock, "installed", lambda: SimpleNamespace(now=float("inf")))
+        ex.trace = open(  # noqa: SIM115 - closed below
+            tmp_path / "station.trace", "a", buffering=1
+        )
+        monkeypatch.setattr(
+            compass_loop.clock, "installed", lambda: SimpleNamespace(now=float("inf"))
+        )
         ex.note("idle")
-        monkeypatch.setattr(compass_loop.clock, "installed", lambda: SimpleNamespace(now=1.5))
+        monkeypatch.setattr(
+            compass_loop.clock, "installed", lambda: SimpleNamespace(now=1.5)
+        )
         ex.note("hold", 0.25, 1.75)
         ex.trace.close()
-        assert (tmp_path / "station.trace").read_text().splitlines() == ["inf idle", "1500000000 hold 0.25 1.75"]
+        assert (tmp_path / "station.trace").read_text().splitlines() == [
+            "inf idle",
+            "1500000000 hold 0.25 1.75",
+        ]
     finally:
         ex.shutdown()

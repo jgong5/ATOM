@@ -185,7 +185,9 @@ def test_relay_latency_off_writes_the_service_as_before(monkeypatch, value):
     body = json.dumps({"kv_transfer_params": {"x": 1}}).encode()
     at, sent = stamped(body, (1.5e-3, 1e-6, 2e-3), 4000)
     assert at is None
-    assert relay_carried(sent)[1] == pytest.approx(1.5e-3 + (4000 + len(body)) * 1e-6 - 2e-3)
+    assert relay_carried(sent)[1] == pytest.approx(
+        1.5e-3 + (4000 + len(body)) * 1e-6 - 2e-3
+    )
 
 
 def test_a_relay_latency_value_other_than_0_1_or_fixed_is_refused(monkeypatch):
@@ -213,4 +215,6 @@ def test_under_relay_latency_fixed_only_the_fixed_part_is_latency(monkeypatch):
     # A fixed part below router_s delays nothing; the bytes still serve.
     at, sent = stamped(body, (1.5e-3, 1e-6, 2e-3), 4000)
     assert at is None
-    assert relay_carried(sent)[1] == pytest.approx(1.5e-3 + (4000 + len(body)) * 1e-6 - 2e-3)
+    assert relay_carried(sent)[1] == pytest.approx(
+        1.5e-3 + (4000 + len(body)) * 1e-6 - 2e-3
+    )

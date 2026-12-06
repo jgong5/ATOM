@@ -5,6 +5,7 @@ where there is no router LP to queue in. The queue itself is the router LP's
 (`atom/mesh/src/compass_router.rs`, its `queue_tests`)."""
 
 import pytest
+
 from atom.compass.drive import router_queue
 
 

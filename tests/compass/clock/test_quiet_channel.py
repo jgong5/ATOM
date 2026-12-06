@@ -10,6 +10,7 @@ one, and the LP's own steps below a ceiling follow the same rule."""
 import math
 
 import pytest
+
 from atom.compass.clock import NER, ClockAuthority, LpId, single_engine_table
 from atom.compass.clock.channels import add_lmcache
 from atom.utils.clock import LPRuntime

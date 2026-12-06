@@ -6,7 +6,6 @@ rest of the charge stays parallel. A lone job's time is unchanged. Unset, empty
 or 0, every encode charge is as before. No device, no run."""
 
 import math
-from types import SimpleNamespace
 
 import pytest
 
@@ -24,7 +23,9 @@ class _Enc:
 @pytest.fixture
 def seen(monkeypatch):
     got = []
-    monkeypatch.setattr(compass_loop, "charge", lambda d, gil=False: got.append((d, gil)))
+    monkeypatch.setattr(
+        compass_loop, "charge", lambda d, gil=False: got.append((d, gil))
+    )
     compass_loop._encoded.ids = 0
     return got
 
@@ -48,7 +49,9 @@ def test_off_an_encode_charge_holds_no_lock(monkeypatch, seen, in_job, value):
     assert seen == [(pytest.approx(0.501), False), (pytest.approx(0.301), False)]
 
 
-def test_on_a_job_s_encode_charge_splits_its_tokens_share_into_the_lock(monkeypatch, seen, in_job):
+def test_on_a_job_s_encode_charge_splits_its_tokens_share_into_the_lock(
+    monkeypatch, seen, in_job
+):
     monkeypatch.setenv(GIL_TOKEN_ENV, "0.0002")  # 0.2 ms a token
     compass_loop.wrap_encode(lambda *a: [1] * 500, RATE)()
     # 501 ms in all: 100 ms of it (500 x 0.2 ms) under the lock.
@@ -123,30 +126,42 @@ def _place2(station, jobs):
 
 def test_spread_one_is_the_locked_share_after_the_own_work():
     from atom.utils.compass_loop import Station as St
+
     jobs = [(0.0, [(1.0, False), (0.5, True)]), (0.0, [(1.0, False), (0.5, True)])]
-    assert _place2(St(2, gil=True, spread=1), jobs) == _place2(St(2, gil=True), jobs) == [1.5, 2.0]
+    assert (
+        _place2(St(2, gil=True, spread=1), jobs)
+        == _place2(St(2, gil=True), jobs)
+        == [1.5, 2.0]
+    )
 
 
 def test_spread_cuts_the_locked_share_between_slices_of_own_work():
     from atom.utils.compass_loop import Station as St
+
     # One job alone: 1 s own in 2 slices, 0.5 s locked in 2 pieces: 0.5 own, 0.25 lock, 0.5 own, 0.25 lock = 1.5 s.
     station = St(2, gil=True, spread=2)
     assert _place2(station, [(0.0, [(1.0, False), (0.5, True)])]) == [1.5]
     assert station.gil_busy == [(0.5, 0.75), (1.25, 1.5)]
     # Two together on two servers: their pieces contend from the first slice on.
     station = St(2, gil=True, spread=2)
-    got = _place2(station, [(0.0, [(1.0, False), (0.5, True)]), (0.0, [(1.0, False), (0.5, True)])])
+    got = _place2(
+        station,
+        [(0.0, [(1.0, False), (0.5, True)]), (0.0, [(1.0, False), (0.5, True)])],
+    )
     assert got == [1.5, 1.75]
     # The event loop's work finds the lock held earlier than with the share at the end.
     assert station.held_at(0.6)
     end = St(2, gil=True)
-    _place2(end, [(0.0, [(1.0, False), (0.5, True)]), (0.0, [(1.0, False), (0.5, True)])])
+    _place2(
+        end, [(0.0, [(1.0, False), (0.5, True)]), (0.0, [(1.0, False), (0.5, True)])]
+    )
     assert not end.held_at(0.6) and end.held_at(1.2)
 
 
 @pytest.mark.parametrize("value, want", [(None, 1), ("", 1), ("1", 1), ("16", 16)])
 def test_the_spread_switch(monkeypatch, value, want):
     from atom.utils.compass_loop import GIL_SPREAD_ENV, SimExecutor, gil_spread
+
     if value is None:
         monkeypatch.delenv(GIL_SPREAD_ENV, raising=False)
     else:
@@ -163,6 +178,7 @@ def test_the_spread_switch(monkeypatch, value, want):
 @pytest.mark.parametrize("value", ["0", "-2", "x", "1.5"])
 def test_a_bad_spread_is_refused(monkeypatch, value):
     from atom.utils.compass_loop import GIL_SPREAD_ENV, gil_spread
+
     monkeypatch.setenv(GIL_SPREAD_ENV, value)
     with pytest.raises(ValueError, match=GIL_SPREAD_ENV):
         gil_spread()

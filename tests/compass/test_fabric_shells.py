@@ -7,11 +7,12 @@ import math
 from types import SimpleNamespace
 
 import pytest
+from test_fabric import CAL, LATENCY, LINK, PARAMS, top
+
 from atom.compass.kv import fabric
 from atom.compass.kv.connector import SimulatedKVConnectorScheduler
 from atom.compass.kv.mooncake_store import DeferredLanes
 from atom.compass.kv.transfer import TransferModel
-from test_fabric import CAL, LATENCY, LINK, PARAMS, top
 
 TERMS = {"load_s": [0.003, 0.00035], "store_s": [0.0276, 0.0011]}
 

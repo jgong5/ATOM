@@ -42,7 +42,7 @@ class _Timer:
     arming order; ``release`` the order a cap released it to now in, or None.
     """
 
-    __slots__ = ("at", "cancel", "armed", "release")
+    __slots__ = ("armed", "at", "cancel", "release")
 
     def __init__(self, at: float, cancel) -> None:
         self.at, self.cancel = at, cancel

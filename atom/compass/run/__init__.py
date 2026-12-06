@@ -2906,7 +2906,10 @@ def _p_wake_tick(params: dict) -> None:
         def lookup_pending(seq):
             return pending(seq) or late(seq, lambda n: phase2_s + per_token_s * n)
 
-        conn.lookup_would_defer, conn.lookup_pending = lookup_would_defer, lookup_pending
+        conn.lookup_would_defer, conn.lookup_pending = (
+            lookup_would_defer,
+            lookup_pending,
+        )
         conn.compass_p_wake = True
 
     @functools.wraps(pull)
@@ -3735,7 +3738,9 @@ def stamp_router_conn(arrival: float, new: bool, conn: int) -> None:
     if _sim_intake is None:
         return
     out, lp_ns = _sim_intake
-    out.write(f"{lp_ns()} {threading.get_ident()} conn {round(arrival * 1e9)} {int(new)} 0 {conn}\n")
+    out.write(
+        f"{lp_ns()} {threading.get_ident()} conn {round(arrival * 1e9)} {int(new)} 0 {conn}\n"
+    )
 
 
 def _record_host(tok, record: Path) -> None:

@@ -104,7 +104,9 @@ def test_the_parameters_refuse_a_missing_class_a_negative_time_or_a_hit_s_conver
     with pytest.raises(ValueError, match="times >= 0"):
         _params(tmp_path, gap_s=-1e-6)
     with pytest.raises(ValueError, match="root/hit prices a conversation"):
-        _params(tmp_path, cost={**COST, "root/hit": {**COST["root/hit"], "convmb_s": 1.0}})
+        _params(
+            tmp_path, cost={**COST, "root/hit": {**COST["root/hit"], "convmb_s": 1.0}}
+        )
     with pytest.raises(ValueError, match="finite"):
         _params(tmp_path, post_s_per_mb=math.inf)
 
@@ -121,7 +123,12 @@ def test_a_service_time_is_its_class_s_line_and_never_below_zero(tmp_path):
 
 def test_the_mirror_takes_the_least_loaded_worker_first_registered_among_equals():
     m = StickyMirror()
-    assert [m.route(_sent(f"s{k}", final=True, workers=3)) for k in range(4)] == [0, 1, 2, 0]
+    assert [m.route(_sent(f"s{k}", final=True, workers=3)) for k in range(4)] == [
+        0,
+        1,
+        2,
+        0,
+    ]
     m.returned(1)
     assert m.route(_sent("s4", final=True, workers=3)) == 1
 
@@ -180,11 +187,20 @@ def test_one_instant_s_credits_leave_a_gap_apart_and_queue_on_their_worker(tmp_p
     )
     first = 10.0 + 0.003 + 0.004 + 0.02  # miss: a + b * 1 MB + c * 2 MB
     second = 10.0 + 0.0001 + p.service("root", True, 0.5, 0.0)
-    third = first + 0.004 * 1.0 + p.service("root", False, 1.0, 0.0)  # waits out the post
-    assert placed == [((1,), pytest.approx(first)), ((2,), pytest.approx(second)), ((3,), pytest.approx(third))]
+    third = (
+        first + 0.004 * 1.0 + p.service("root", False, 1.0, 0.0)
+    )  # waits out the post
+    assert placed == [
+        ((1,), pytest.approx(first)),
+        ((2,), pytest.approx(second)),
+        ((3,), pytest.approx(third)),
+    ]
     assert m.issue_free == pytest.approx(10.0003)
     # a later instant's credits queue behind the issue still out
-    assert m.place(10.0001, [((4,), _sent("c", workers=2, final=True), 0, False)])[0][1] >= 10.0003
+    assert (
+        m.place(10.0001, [((4,), _sent("c", workers=2, final=True), 0, False)])[0][1]
+        >= 10.0003
+    )
 
 
 def test_credits_a_cap_released_leave_the_release_gap_apart(tmp_path):
@@ -413,7 +429,10 @@ async def _stamps(tmp_path, model, sends, sizes, seed=None):
             await asyncio.wait_for(sub.recv_pyobj(), 0.1)
         for num, *_ in sends:
             push.send_pyobj((_key(num), sizes[num]))
-        return sorted([await sub.recv_pyobj() for _ in sends], key=lambda s: s[2]), traffic
+        return (
+            sorted([await sub.recv_pyobj() for _ in sends], key=lambda s: s[2]),
+            traffic,
+        )
     finally:
         traffic.done.cancel()
         push.close(linger=0)
@@ -442,8 +461,12 @@ def test_one_instant_s_sends_issue_in_timer_order_then_seeded_and_arrive_at_thei
         t += p.service("root", True, sizes[num] / 1e6, 0.0)
         starts[num] = t
         t += 0.004 * sizes[num] / 1e6
-    assert [(k, seq) for k, _, seq, *_ in published] == [(_key(n), i) for i, n in enumerate((2, 0, 1, 3))]
-    assert [a for _, a, *_ in published] == pytest.approx([starts[n] + LOOK for n in (2, 0, 1, 3)])
+    assert [(k, seq) for k, _, seq, *_ in published] == [
+        (_key(n), i) for i, n in enumerate((2, 0, 1, 3))
+    ]
+    assert [a for _, a, *_ in published] == pytest.approx(
+        [starts[n] + LOOK for n in (2, 0, 1, 3)]
+    )
 
 
 def test_the_seqs_follow_arrivals_across_workers_not_the_issue_order(tmp_path):
@@ -460,7 +483,9 @@ def test_the_seqs_follow_arrivals_across_workers_not_the_issue_order(tmp_path):
 def test_a_cancel_under_the_model_arrives_no_earlier_than_its_request(tmp_path):
     async def main():
         model = StartModel(_params(tmp_path), Sizes({"big": 50_000_000}))
-        published, traffic = await _stamps(tmp_path, model, [(0, None, _sent("big"))], {0: 0})
+        published, traffic = await _stamps(
+            tmp_path, model, [(0, None, _sent("big"))], {0: 0}
+        )
         return published, traffic
 
     published, traffic = asyncio.run(main())
@@ -588,7 +613,9 @@ def test_a_return_s_callback_runs_as_its_credit_s_trigger_under_the_model(tmp_pa
         return _rank(credit.conversation_id)
 
     async def one(model):
-        traffic = TrafficLP(Runtime(), str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}"), start_model=model)
+        traffic = TrafficLP(
+            Runtime(), str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}"), start_model=model
+        )
         try:
             held = traffic.hold(callback, rank)
             credit = SimpleNamespace(
@@ -659,11 +686,19 @@ def test_a_miss_decodes_holding_its_worker_and_starts_after_what_came_meanwhile(
     p = _yield_params(tmp_path, gap_s=0.0001, post_s_per_mb=0.0)
     m = StartModel(p, Sizes({"a": 5_000_000}))
     m.sessions[0] = {"b", "c"}
-    placed = m.place(10.0, [((1,), _sent("a", workers=1), 0, False),
-                            ((2,), _sent("b", workers=1), 0, False),
-                            ((3,), _sent("c", workers=1), 0, False)])
+    placed = m.place(
+        10.0,
+        [
+            ((1,), _sent("a", workers=1), 0, False),
+            ((2,), _sent("b", workers=1), 0, False),
+            ((3,), _sent("c", workers=1), 0, False),
+        ],
+    )
     end = 10.0 + 0.05
-    assert placed == [((2,), pytest.approx(end + 0.001)), ((3,), pytest.approx(end + 0.002))]
+    assert placed == [
+        ((2,), pytest.approx(end + 0.001)),
+        ((3,), pytest.approx(end + 0.002)),
+    ]
     assert m.last_deferred == [((1,), pytest.approx(end))]
     assert m.due(end - 1e-6) == []
     assert m.due(end) == [((1,), pytest.approx(end + 0.002 + 0.002))]
@@ -677,10 +712,15 @@ def test_a_later_credit_runs_before_a_miss_only_if_it_comes_before_the_decode_en
     m.sessions[0] = {"b", "c"}
     m.place(10.0, [((1,), _sent("a", workers=1), 0, False)])  # decode ends 10.05
     early = m.place(10.02, [((2,), _sent("b", workers=1), 0, False)])
-    assert early == [((2,), pytest.approx(10.051))]  # waits out the decode, then before a
+    assert early == [
+        ((2,), pytest.approx(10.051))
+    ]  # waits out the decode, then before a
     late = m.place(10.06, [((3,), _sent("c", workers=1), 0, False)])
     a_start = 10.051 + 0.002
-    assert late == [((1,), pytest.approx(a_start)), ((3,), pytest.approx(10.06 + 0.001))]
+    assert late == [
+        ((1,), pytest.approx(a_start)),
+        ((3,), pytest.approx(10.06 + 0.001)),
+    ]
 
 
 def test_the_traffic_lp_stamps_a_decoding_miss_once_the_clock_reaches_its_end(tmp_path):
@@ -691,7 +731,7 @@ def test_the_traffic_lp_stamps_a_decoding_miss_once_the_clock_reaches_its_end(tm
     model = StartModel(p, Sizes({"s0": 5_000_000}))
     model.sessions[0] = {"s1"}
     sends = [(0, None, _sent("s0", workers=1)), (1, None, _sent("s1", workers=1))]
-    published, traffic = asyncio.run(_stamps(tmp_path, model, sends, {0: 0, 1: 0}))
+    published, _ = asyncio.run(_stamps(tmp_path, model, sends, {0: 0, 1: 0}))
     assert [k for k, *_ in published] == [_key(1), _key(0)]
     assert published[0][1] == pytest.approx(10.05 + 0.001 + LOOK)
     assert published[1][1] == pytest.approx(10.05 + 0.001 + 0.002 + LOOK)
@@ -702,7 +742,9 @@ def test_a_cancel_stamps_a_miss_still_decoding_first(tmp_path):
     model = StartModel(p, Sizes({"s0": 50_000_000}))
 
     async def main():
-        traffic = TrafficLP(Runtime(), str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}"), start_model=model)
+        traffic = TrafficLP(
+            Runtime(), str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}"), start_model=model
+        )
         try:
             traffic._origins[_key(0)] = (None, _sent("s0", workers=1))
             traffic._unstamped.append(((0, "profiling", "s0", 0, ""), _key(0)))
@@ -716,4 +758,3 @@ def test_a_cancel_stamps_a_miss_still_decoding_first(tmp_path):
 
     opened, arrivals = asyncio.run(main())
     assert _key(0) in opened and arrivals[_key(0)] == pytest.approx(10.5 + 0.002 + LOOK)
-

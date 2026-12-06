@@ -87,7 +87,9 @@ def _seq(sid):
     return SimpleNamespace(id=sid)
 
 
-@pytest.mark.parametrize("value, on", [(None, False), ("", False), ("0", False), ("dsv41_cal1", True)])
+@pytest.mark.parametrize(
+    "value, on", [(None, False), ("", False), ("0", False), ("dsv41_cal1", True)]
+)
 def test_the_switch(monkeypatch, value, on):
     if value is None:
         monkeypatch.delenv(compass_run.P_WAKE_ENV, raising=False)
@@ -110,7 +112,9 @@ def test_it_needs_the_idle_wake_and_the_store():
             compass_run._p_wake_needs(wake, store)
 
 
-def test_a_wake_s_request_answered_after_its_pull_is_in_flight_for_the_probe_only(monkeypatch, answers):
+def test_a_wake_s_request_answered_after_its_pull_is_in_flight_for_the_probe_only(
+    monkeypatch, answers
+):
     rt = _Clock()
     member, sched = _member(monkeypatch, rt, [False, True], [[(7, 32537)], []])
     member.input_queue = _Queue(["req"])
@@ -123,10 +127,15 @@ def test_a_wake_s_request_answered_after_its_pull_is_in_flight_for_the_probe_onl
     answers["7"] = 10.0009  # past Phase 2's offset too: deferred
     assert conn.lookup_pending(_seq(7)) is True
     answers["7"] = 9.9999  # before the wake: answered for every view
-    assert conn.lookup_would_defer(_seq(7)) is False and conn.lookup_pending(_seq(7)) is False
+    assert (
+        conn.lookup_would_defer(_seq(7)) is False
+        and conn.lookup_pending(_seq(7)) is False
+    )
     answers["8"] = 10.0005  # a request not pulled at this wake is untouched
     assert conn.lookup_would_defer(_seq(8)) is False
-    del answers["7"]  # no reply kept (no lookup, or not in yet): the connector's own view
+    del answers[
+        "7"
+    ]  # no reply kept (no lookup, or not in yet): the connector's own view
     assert conn.lookup_would_defer(_seq(7)) is False
     answers["7"] = 10.0005
     member._sync_dp_state(True)  # the next pull, the group busy, ends the wake's views
@@ -152,7 +161,10 @@ def test_the_store_keeps_query_reply_arrivals_only_once_asked(monkeypatch):
     assert mooncake_store.answered_at("7") is None
     mooncake_store.record_answers()
     shell = mooncake_store.StoreShell.__new__(mooncake_store.StoreShell)
-    shell._calls = {1: ("query", None, (object(), "7"), None, []), 2: ("renew", None, (object(), 0, 256), None, [])}
+    shell._calls = {
+        1: ("query", None, (object(), "7"), None, []),
+        2: ("renew", None, (object(), 0, 256), None, []),
+    }
     shell._lookup = SimpleNamespace(capacity=1)
     shell._note_answer((1, 0.0, 0.0, {}), 10.5)
     shell._note_answer((2, 0.0, 0.0, {}), 11.0)  # a renewal keeps nothing
@@ -161,5 +173,8 @@ def test_the_store_keeps_query_reply_arrivals_only_once_asked(monkeypatch):
     shell._calls[4] = ("query", None, (object(), "9"), None, [])
     shell._note_answer((3, 0.0, 0.0, {}), 12.0)
     shell._note_answer((4, 0.0, 0.0, {}), 13.0)  # bounded at 2 x capacity
-    assert mooncake_store.answered_at("7") is None and mooncake_store.answered_at("9") == 13.0
+    assert (
+        mooncake_store.answered_at("7") is None
+        and mooncake_store.answered_at("9") == 13.0
+    )
     monkeypatch.setattr(mooncake_store, "_ANSWERED_AT", None)

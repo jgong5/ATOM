@@ -2745,7 +2745,7 @@ def _group_parked(runner: Any, mode: Any, host: Any) -> int | None:
 
         t = torch.tensor([own], dtype=torch.float64)
         torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, dp_group())
-        own = int(round(t.item()))
+        own = round(t.item())
     return own
 
 

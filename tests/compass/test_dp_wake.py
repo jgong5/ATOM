@@ -98,7 +98,9 @@ class _Queue:
         return not self.items
 
 
-@pytest.mark.parametrize("value, on", [(None, False), ("", False), ("0", False), ("1", True)])
+@pytest.mark.parametrize(
+    "value, on", [(None, False), ("", False), ("0", False), ("1", True)]
+)
 def test_the_asymmetric_wake_switch(monkeypatch, value, on):
     if value is None:
         monkeypatch.delenv(compass_run.DP_WAKE_ASYM_ENV, raising=False)
@@ -112,7 +114,9 @@ def test_the_asymmetric_wake_switch(monkeypatch, value, on):
 
 
 @pytest.mark.parametrize("asym", [False, True])
-def test_a_member_holding_input_at_the_wake_waits_then_pulls_either_way(monkeypatch, asym):
+def test_a_member_holding_input_at_the_wake_waits_then_pulls_either_way(
+    monkeypatch, asym
+):
     monkeypatch.setenv(compass_run.DP_WAKE_ASYM_ENV, "1" if asym else "0")
     rt = _Clock(arrivals=[10.0005])
     member, pulls = _member(monkeypatch, rt, [False])
@@ -131,7 +135,9 @@ def test_off_a_member_without_input_also_waits_then_pulls(monkeypatch):
     assert pulls == [pytest.approx(10.002)]
 
 
-def test_asym_a_member_without_input_pulls_first_then_waits_the_same_rounds(monkeypatch):
+def test_asym_a_member_without_input_pulls_first_then_waits_the_same_rounds(
+    monkeypatch,
+):
     # Its own request landing inside the wait (10.0005) is not pulled: it
     # waits a step, as the real peer already in its all_reduce leaves it.
     monkeypatch.setenv(compass_run.DP_WAKE_ASYM_ENV, "1")

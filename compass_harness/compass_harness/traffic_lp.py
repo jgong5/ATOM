@@ -336,7 +336,9 @@ class TrafficLP:
             raise ValueError(f"client credit {credit_s!r} s is no time >= 0")
         self.credit_s = credit_s
         self._issue_free = -math.inf  # when the client issues its next credit
-        if start_model is not None and (ingress is not None or credit_s or aiperf_order):
+        if start_model is not None and (
+            ingress is not None or credit_s or aiperf_order
+        ):
             raise ValueError(
                 f"{aiperf_start.ENV} prices the client's issue and start itself: "
                 f"refused with an ingress, {CLIENT_CREDIT_ENV} or {SEND_ORDER_ENV}"

@@ -216,7 +216,9 @@ def gil_token_s() -> float:
     except ValueError:
         value = math.nan
     if not math.isfinite(value) or value < 0:
-        raise ValueError(f"{GIL_TOKEN_ENV}={raw!r} is not a non-negative number of seconds")
+        raise ValueError(
+            f"{GIL_TOKEN_ENV}={raw!r} is not a non-negative number of seconds"
+        )
     return value
 
 
@@ -280,25 +282,39 @@ def http_admit() -> dict | None:
     raw = os.environ.get(ADMIT_ENV) or "0"
     if raw == "0":
         return None
-    path = Path(raw) if raw.endswith(".json") or os.sep in raw else ADMIT_PARAMS_DIR / f"{raw}.json"
+    path = (
+        Path(raw)
+        if raw.endswith(".json") or os.sep in raw
+        else ADMIT_PARAMS_DIR / f"{raw}.json"
+    )
     if not path.is_file():
         raise ValueError(f"{ADMIT_ENV}={raw!r}: no parameters at {path}")
     params = json.loads(path.read_text())
     head = params.get("head_s_per_byte")
     if not isinstance(head, (int, float)) or not math.isfinite(head) or head < 0:
-        raise ValueError(f"{ADMIT_ENV}={raw!r}: head_s_per_byte {head!r} is not a non-negative number")
+        raise ValueError(
+            f"{ADMIT_ENV}={raw!r}: head_s_per_byte {head!r} is not a non-negative number"
+        )
     loop = params.get("loop")
     if loop is not None:
         for k in ("response_s", "response_token_s"):
             v = loop.get(k) if isinstance(loop, dict) else None
             if not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
-                raise ValueError(f"{ADMIT_ENV}={raw!r}: loop {k} {v!r} is not a non-negative number")
+                raise ValueError(
+                    f"{ADMIT_ENV}={raw!r}: loop {k} {v!r} is not a non-negative number"
+                )
     if (os.environ.get(GIL_ENV) or "0") != "1":
-        raise ValueError(f"{ADMIT_ENV} shares the station's interpreter lock: it needs {GIL_ENV}=1")
+        raise ValueError(
+            f"{ADMIT_ENV} shares the station's interpreter lock: it needs {GIL_ENV}=1"
+        )
     if not intake_uvloop():
-        raise ValueError(f"{ADMIT_ENV}'s head lag feeds the uvloop intake: it needs {INTAKE_UVLOOP_ENV}=1")
+        raise ValueError(
+            f"{ADMIT_ENV}'s head lag feeds the uvloop intake: it needs {INTAKE_UVLOOP_ENV}=1"
+        )
     if gil_spread() != 1:
-        raise ValueError(f"{ADMIT_ENV} takes a job's locked share whole: {GIL_SPREAD_ENV} must be 1")
+        raise ValueError(
+            f"{ADMIT_ENV} takes a job's locked share whole: {GIL_SPREAD_ENV} must be 1"
+        )
     return params
 
 
@@ -418,9 +434,13 @@ class Station:
         if width < 1:
             raise ValueError(f"a station needs at least one server, got {width}")
         if spread < 1:
-            raise ValueError(f"a job's locked share is spread over at least one slice, got {spread}")
+            raise ValueError(
+                f"a job's locked share is spread over at least one slice, got {spread}"
+            )
         if shared and (not gil or spread != 1):
-            raise ValueError("a shared lock is the station's one lock (gil) with each job's share whole (spread 1)")
+            raise ValueError(
+                "a shared lock is the station's one lock (gil) with each job's share whole (spread 1)"
+            )
         self.diag_s = diag_s
         self.cv = threading.Condition()
         # One row per job: [submitted, charged, done, start, completion, of
@@ -692,7 +712,10 @@ class SimExecutor(ThreadPoolExecutor):
 
             if record := os.environ.get(parity.ENV):
                 Path(record).mkdir(parents=True, exist_ok=True)
-                self.trace = open(Path(record) / "station.trace", "a", buffering=1)
+                trace = Path(record) / "station.trace"
+                self.trace = open(  # noqa: SIM115 - open for the loop's life
+                    trace, "a", buffering=1
+                )
 
     def note(self, kind: str, *fields) -> None:
         """One `STATION_TRACE_ENV` line: LP ns, kind, fields; nothing when off. Past the run's +inf grant (teardown) the LP time
@@ -701,7 +724,9 @@ class SimExecutor(ThreadPoolExecutor):
             rt = clock.installed()
             now = rt.now if rt is not None else 0.0
             t = round(now * 1e9) if math.isfinite(now) else "inf"
-            self.trace.write(" ".join([str(t), kind] + [repr(f) for f in fields]) + "\n")
+            self.trace.write(
+                " ".join([str(t), kind] + [repr(f) for f in fields]) + "\n"
+            )
 
     def submit(self, fn, /, *args, **kwargs) -> Future:
         kind = "wait" if self.station is None else classify(fn)
@@ -785,7 +810,11 @@ class SimExecutor(ThreadPoolExecutor):
         if self.station.shared is None:
             self.loop.call_at(when, callback, *args)
             return
-        self.timers[j] = [self.loop.call_at(when, self._fire, j, callback, args), callback, args]
+        self.timers[j] = [
+            self.loop.call_at(when, self._fire, j, callback, args),
+            callback,
+            args,
+        ]
 
     def _fire(self, j: int, callback, args) -> None:
         self.timers.pop(j, None)
@@ -896,7 +925,9 @@ def _charge_encode(d: float, tokens: int) -> None:
     as holding the interpreter lock, the rest not; otherwise all of it as
     `charge` does."""
     per = gil_token_s()
-    held = min(d, tokens * per) if per and getattr(job, "cur", None) is not None else 0.0
+    held = (
+        min(d, tokens * per) if per and getattr(job, "cur", None) is not None else 0.0
+    )
     if held > 0:
         if d > held:
             charge(d - held)
@@ -1192,14 +1223,15 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
             with self.rt.lock:
                 taken = self.rt.taken_by.get(threading.current_thread())
             with self.frames_lock:
-                self.frames.append((c, taken if taken is not None else ("", d.k), d.due))
+                self.frames.append(
+                    (c, taken if taken is not None else ("", d.k), d.due)
+                )
             self._wake_loop()
             return
         super().call_soon_threadsafe(self.call_at, c, self._post, d.due)
 
     def _wake_loop(self) -> None:
         super().call_soon_threadsafe(_wake)
-
 
     def frames_settled(self) -> None:
         """COMPASS_LP_PLACE=2, before a drain: until no thread is inside a frame
@@ -1443,7 +1475,10 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
             intake_order() == "lock"
             and station is not None
             and station.gil
-            and (station.held_at(self.time()) or (getattr(self, "starved", False) and intake_read() == "ps"))
+            and (
+                station.held_at(self.time())
+                or (getattr(self, "starved", False) and intake_read() == "ps")
+            )
         ):
             sent = [i for i, (order, _) in enumerate(self.turns) if order[0] < math.inf]
             if sent:
@@ -1714,20 +1749,25 @@ def _record_requests(art) -> list[tuple[int, int]]:
 
     art = Path(art)
     ttft = {}
-    for line in open(art / "profile_export.jsonl"):
-        x = json.loads(line)
-        m = x["metadata"]
-        ttft[m["conversation_id"], m["turn_index"], m.get("benchmark_phase")] = (
-            x.get("metrics", {}).get("time_to_first_token") or {}
-        ).get("value")
-    raw = art / "profile_export_raw.jsonl.gz"
-    opener = (lambda: gzip.open(raw, "rt")) if raw.exists() else (lambda: open(art / "profile_export_raw.jsonl"))
-    out = []
-    with opener() as f:
+    with open(art / "profile_export.jsonl") as f:
         for line in f:
             x = json.loads(line)
             m = x["metadata"]
-            t = ttft.get((m["conversation_id"], m["turn_index"], m.get("benchmark_phase")))
+            key = m["conversation_id"], m["turn_index"], m.get("benchmark_phase")
+            ttft[key] = (x.get("metrics", {}).get("time_to_first_token") or {}).get(
+                "value"
+            )
+    raw = art / "profile_export_raw.jsonl.gz"
+    if not raw.exists():
+        raw = art / "profile_export_raw.jsonl"
+    out = []
+    with gzip.open(raw, "rt") if raw.suffix == ".gz" else open(raw) as f:
+        for line in f:
+            x = json.loads(line)
+            m = x["metadata"]
+            t = ttft.get(
+                (m["conversation_id"], m["turn_index"], m.get("benchmark_phase"))
+            )
             dur = t * 1e6 if t else (m["request_end_ns"] - m["request_start_ns"])
             out.append((x["start_perf_ns"], x["start_perf_ns"] + int(dur)))
     return out
@@ -1751,14 +1791,19 @@ def router_pool_seed(
 
     reqs, first = [], None
     for art in sorted(Path(record).glob("*/artifacts")):
-        if not any((art / n).exists() for n in ("profile_export_raw.jsonl.gz", "profile_export_raw.jsonl")):
+        if not any(
+            (art / n).exists()
+            for n in ("profile_export_raw.jsonl.gz", "profile_export_raw.jsonl")
+        ):
             continue
         got = _record_requests(art)
         if art.parent.name == point and got:
             first = min(s for s, _ in got)
         reqs += got
     if first is None:
-        raise ValueError(f"router pool seed: no segment {point!r} with client exports under {record}")
+        raise ValueError(
+            f"router pool seed: no segment {point!r} with client exports under {record}"
+        )
     reqs.sort()
     idle: list[tuple[float, int]] = []
     busy: list[tuple[float, int]] = []
@@ -1806,9 +1851,13 @@ class RouterPool:
     `max_idle` are idle already, when it is closed. The server end closes one
     idle past its keep-alive, so `idle_s` is the smaller of the two."""
 
-    def __init__(self, idle_s: float = ROUTER_POOL_IDLE_S, max_idle: int = ROUTER_POOL_MAX_IDLE):
+    def __init__(
+        self, idle_s: float = ROUTER_POOL_IDLE_S, max_idle: int = ROUTER_POOL_MAX_IDLE
+    ):
         self.idle_s, self.max_idle = idle_s, max_idle
-        self.idle: list[tuple[float, int]] = []  # (idle since, connection), most recent last
+        self.idle: list[tuple[float, int]] = (
+            []
+        )  # (idle since, connection), most recent last
         self.opened = 0  # connections made so far
 
     def take(self, t: float) -> tuple[bool, int]:
@@ -1835,8 +1884,11 @@ class RouterPool:
         ``(t, seq, key)``, in LP order, a release before a request at one
         instant and each by seq at a tie; returns ``key -> (new, conn)``."""
         out = {}
-        events = sorted([(t, 0, seq, c) for t, seq, c in gives] + [(t, 1, seq, k) for t, seq, k in takes],
-                        key=lambda e: e[:3])
+        events = sorted(
+            [(t, 0, seq, c) for t, seq, c in gives]
+            + [(t, 1, seq, k) for t, seq, k in takes],
+            key=lambda e: e[:3],
+        )
         for t, kind, _, x in events:
             if kind == 0:
                 self.give(x, t)
@@ -1878,7 +1930,6 @@ def _shared_reads(starts, works) -> list:
                 left[j] -= share
             t = nxt
     return end
-
 
 
 #: ``1``: a prefill-decode relay's time past ``router_s`` (`atom.compass.run.relay`)
@@ -1979,7 +2030,9 @@ def intake_uvloop_conn() -> str:
     ``pooled`` and ``new`` are the others; any other value refused."""
     value = os.environ.get(INTAKE_UVLOOP_CONN_ENV) or "router"
     if value not in ("router", "pooled", "new"):
-        raise ValueError(f"{INTAKE_UVLOOP_CONN_ENV}={value!r}; it takes router, pooled or new")
+        raise ValueError(
+            f"{INTAKE_UVLOOP_CONN_ENV}={value!r}; it takes router, pooled or new"
+        )
     return value
 
 
@@ -1992,9 +2045,13 @@ def intake_uvloop_steps() -> tuple[float, float] | None:
     try:
         c, d = (float(x) for x in value.split(","))
     except ValueError:
-        raise ValueError(f"{INTAKE_UVLOOP_STEPS_ENV}={value!r}; it takes two shares, c,d") from None
+        raise ValueError(
+            f"{INTAKE_UVLOOP_STEPS_ENV}={value!r}; it takes two shares, c,d"
+        ) from None
     if not (0 <= c <= 1 and 0 <= d <= 1 and c + d <= 1):
-        raise ValueError(f"{INTAKE_UVLOOP_STEPS_ENV}={value!r}; shares in [0, 1] summing to at most 1")
+        raise ValueError(
+            f"{INTAKE_UVLOOP_STEPS_ENV}={value!r}; shares in [0, 1] summing to at most 1"
+        )
     return c, d
 
 
@@ -2006,7 +2063,7 @@ class UvRead:
     phase must accept (`accepted`, that phase's number) before the next reads
     it."""
 
-    __slots__ = ("key", "left", "first", "charge", "done", "new", "accepted")
+    __slots__ = ("accepted", "charge", "done", "first", "key", "left", "new")
 
     def __init__(self, key, left: int, charge, done, new: bool = False) -> None:
         self.key, self.left, self.first = key, left, True
@@ -2294,7 +2351,9 @@ class HttpChannel:
         # response, seconds a prompt token id it carries), or None.
         loop_terms = (admit or {}).get("loop")
         self.response_loop = (
-            (loop_terms["response_s"], loop_terms["response_token_s"]) if loop_terms else None
+            (loop_terms["response_s"], loop_terms["response_token_s"])
+            if loop_terms
+            else None
         )
         # With COMPASS_ROUTER_POOL unset: the router's pool to this server as
         # the uvloop intake keeps it (atomesh's 50 s idle drop; the served
@@ -2310,7 +2369,11 @@ class HttpChannel:
         # COMPASS_ROUTER_POOL=1: the router's pool to this instance, the requests
         # not yet given a connection ((channel, seq) -> (arrival, body read)),
         # the releases not yet applied ((t, seq, conn)) and each one's mark.
-        self.pool = RouterPool(min(ROUTER_POOL_IDLE_S, server_keep_alive())) if router_pool() else None
+        self.pool = (
+            RouterPool(min(ROUTER_POOL_IDLE_S, server_keep_alive()))
+            if router_pool()
+            else None
+        )
         # COMPASS_ROUTER_POOL_SEED=auto: the record's pool state at this point's
         # first send, applied to this channel's pool at its first HTTP request.
         self.seed_spec, self.seed_done = router_pool_seed_spec(), False
@@ -2403,7 +2466,7 @@ class HttpChannel:
             try:
                 await wake
                 order = (ready.result(), arrival, seq, ch)
-                async with (contextlib.nullcontext() if uv else loop.turn(order)):
+                async with contextlib.nullcontext() if uv else loop.turn(order):
                     # A request counts as handled only once nothing about it
                     # still waits on the socket.
                     body = await reading
@@ -2414,14 +2477,18 @@ class HttpChannel:
                         # read in the poll phases, charged read by read
                         charged = cancelled is None and self.intake is not None
                         if charged and self.uv_steps is not None:
-                            loop.uv_step_s = tuple(x * self.intake[0] for x in self.uv_steps)
+                            loop.uv_step_s = tuple(
+                                x * self.intake[0] for x in self.uv_steps
+                            )
                         at, key = arrival, order
                         if getattr(self, "head_s", None) is not None:
                             # COMPASS_HTTP_ADMIT: its head reaches this server
                             # its head lag after its arrival, the router
                             # handing it on once it has the whole body; the
                             # accept queue and the reads take it from then.
-                            at = arrival + (self.head_s * nbytes if cancelled is None else 0.0)
+                            at = arrival + (
+                                self.head_s * nbytes if cancelled is None else 0.0
+                            )
                             key = (at, *order[1:])
                             if at > loop.time():
                                 # nothing about it waits on the socket now: the
@@ -2433,9 +2500,11 @@ class HttpChannel:
                             UvRead(
                                 key,
                                 nbytes if cancelled is None else 0,
-                                partial(self._uv_charge, loop, at, nbytes)
-                                if charged
-                                else _no_read_charge,
+                                (
+                                    partial(self._uv_charge, loop, at, nbytes)
+                                    if charged
+                                    else _no_read_charge
+                                ),
                                 loop.create_future(),
                                 new=self._connection(at, (ch, seq)),
                             )
@@ -2507,9 +2576,15 @@ class HttpChannel:
                 del self.hangups[seq]
             if uv and (ch, seq) in self.uv_conns:  # the router read its response
                 self.uv_pool.give(self.uv_conns.pop((ch, seq)), loop.time())
-            if self.pool is not None and got is not None and (ch, seq) in self.pool_marks:
+            if (
+                self.pool is not None
+                and got is not None
+                and (ch, seq) in self.pool_marks
+            ):
                 # The router reads the response's end, and the connection is idle.
-                self.pool_gives.append((loop.time(), seq, self.pool_marks.pop((ch, seq))[1]))
+                self.pool_gives.append(
+                    (loop.time(), seq, self.pool_marks.pop((ch, seq))[1])
+                )
 
     def _connection(self, arrival: float, key: tuple[str, int]) -> bool:
         """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: whether request `key`,
@@ -2551,7 +2626,9 @@ class HttpChannel:
             f", idle {ages[0]:.1f}-{ages[-1]:.1f} s" if ages else "",
         )
 
-    def _uv_charge(self, loop, arrival: float, nbytes: int, read: UvRead, n: int) -> None:
+    def _uv_charge(
+        self, loop, arrival: float, nbytes: int, read: UvRead, n: int
+    ) -> None:
         """`UvRead.charge` under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: one read of
         `n` bytes of a request of `nbytes` body bytes that arrived at `arrival`,
         charged on the loop as a turn's intake is: ``per_byte_s`` x `n`, and
@@ -2571,7 +2648,12 @@ class HttpChannel:
         elif self.extrap is not None and hi < nbytes <= hi * self.extrap:
             if read.first:
                 self.extrapolated(
-                    rt.me.name, nbytes, (lo, hi), self.extrap, before, base + per_byte * nbytes
+                    rt.me.name,
+                    nbytes,
+                    (lo, hi),
+                    self.extrap,
+                    before,
+                    base + per_byte * nbytes,
                 )
             charge(cost)
         else:
@@ -2606,7 +2688,10 @@ class HttpChannel:
             ]
         if any(not reading.done() for _, _, reading in ready):
             return
-        takes, stamped = [], {}  # stamped: COMPASS_HTTP_ADMIT, each request's own arrival
+        takes, stamped = (
+            [],
+            {},
+        )  # stamped: COMPASS_HTTP_ADMIT, each request's own arrival
         # (a channel built without __init__, as a test's, has no head lag)
         head_s = getattr(self, "head_s", None)
         for key, arrival, reading in ready:
@@ -2720,7 +2805,6 @@ class HttpChannel:
             if not ready.done():
                 ready.set_result(self.accept_end)
 
-
     def _read_ps(self, key: tuple[str, int], reading) -> None:
         """Under ``COMPASS_HTTP_INTAKE_READ=ps`` a request has its body read off
         the socket: note its bytes (plus its jitter) for `_accept_ps`; one never
@@ -2757,7 +2841,9 @@ class HttpChannel:
                 for (ch, seq), entry in self.reading_ps.items()
                 if rt.is_released(ch, seq)
             )
-        if not released or any(self.reading_ps[ch, seq][3] is None for _, seq, ch in released):
+        if not released or any(
+            self.reading_ps[ch, seq][3] is None for _, seq, ch in released
+        ):
             return
         fixed, _, _ = self.intake or (0.0, 0.0, 0.0)
         bytes_s = self.intake_b or _no_bytes
@@ -3033,7 +3119,9 @@ def _stamping(
             # clock is not advanced before the send: the router LP is running,
             # reading this response, and grants no time until it has it.
             if response_loop is not None:
-                built[0] = response_loop[0] + response_loop[1] * _prompt_token_count(raw)
+                built[0] = response_loop[0] + response_loop[1] * _prompt_token_count(
+                    raw
+                )
             delay = (late or 0.0) + built[0]
             if not delay:
                 return rt.stamp_send(ch)
@@ -3077,8 +3165,16 @@ def _flush_writes(loop, diag_s: float = DIAG_S) -> None:
     while True:
         writers = {}
         for key in list(sel.get_map().values()):
-            handle = key.data[1] if isinstance(key.data, tuple) and len(key.data) == 2 else None
-            if key.events & selectors.EVENT_WRITE and handle is not None and not handle.cancelled():
+            handle = (
+                key.data[1]
+                if isinstance(key.data, tuple) and len(key.data) == 2
+                else None
+            )
+            if (
+                key.events & selectors.EVENT_WRITE
+                and handle is not None
+                and not handle.cancelled()
+            ):
                 writers[key.fd] = handle
         if not writers:
             return

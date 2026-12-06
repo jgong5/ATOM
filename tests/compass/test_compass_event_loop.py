@@ -666,7 +666,9 @@ def test_compass_off_keeps_uvloop_and_on_names_a_loop_uvicorn_builds(run):
     assert config.get_loop_factory() is CompassEventLoop
 
 
-@pytest.mark.parametrize("lp", ["0", "1", "2"], ids=["lp_place_off", "lp_place_on", "lp_place_2"])
+@pytest.mark.parametrize(
+    "lp", ["0", "1", "2"], ids=["lp_place_off", "lp_place_on", "lp_place_2"]
+)
 def test_select_returns_nothing_only_once_its_timeout_has_passed_on_the_lp_clock(
     run, monkeypatch, lp
 ):
@@ -711,7 +713,9 @@ def test_select_returns_nothing_only_once_its_timeout_has_passed_on_the_lp_clock
         assert calls and early and all(c[4] for c in early)
 
 
-@pytest.mark.parametrize("lp", ["0", "1", "2"], ids=["lp_place_off", "lp_place_on", "lp_place_2"])
+@pytest.mark.parametrize(
+    "lp", ["0", "1", "2"], ids=["lp_place_off", "lp_place_on", "lp_place_2"]
+)
 def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(
     run, caplog, monkeypatch, lp
 ):
@@ -759,7 +763,11 @@ def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(
 @pytest.mark.parametrize(
     "lp, late",
     [("2", False), ("2", True), ("1", False)],
-    ids=["lp_place_2-frame_ends_in_the_callback", "lp_place_2-frame_ends_after_it", "lp_place_1"],
+    ids=[
+        "lp_place_2-frame_ends_in_the_callback",
+        "lp_place_2-frame_ends_after_it",
+        "lp_place_1",
+    ],
 )
 def test_a_frame_ending_inside_a_busy_callback_chain_runs_right_after_the_running_callback(
     run, monkeypatch, lp, late
@@ -2463,7 +2471,9 @@ def test_an_unknown_uvloop_value_is_refused(monkeypatch, value):
         intake_uvloop()
 
 
-def test_under_uvloop_relays_still_take_decode_s_loop_one_service_at_a_time(monkeypatch):
+def test_under_uvloop_relays_still_take_decode_s_loop_one_service_at_a_time(
+    monkeypatch,
+):
     # The switch covers HTTP requests only: decode's relayed ones keep their
     # turns, each relay's service charged behind those ahead of it.
     from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
@@ -2498,18 +2508,27 @@ def test_under_uvloop_new_connections_are_accepted_one_a_poll_phase(
     assert [t for _, t in entered] == pytest.approx([t1, t1 + 3e-3, t1 + 6e-3])
 
 
-def test_without_the_router_pool_a_connection_idle_up_to_50_s_is_reused_the_last_first(monkeypatch):
+def test_without_the_router_pool_a_connection_idle_up_to_50_s_is_reused_the_last_first(
+    monkeypatch,
+):
     # COMPASS_ROUTER_POOL unset: the uvloop intake keeps the router's pool
     # itself, with atomesh's 50 s idle drop (strictly longer expires) and no
     # server-side close; the connection idled last goes first.
-    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV, ROUTER_POOL_IDLE_S
+    from atom.utils.compass_loop import (
+        INTAKE_UVLOOP_ENV,
+        ROUTER_POOL_ENV,
+        ROUTER_POOL_IDLE_S,
+    )
 
     assert ROUTER_POOL_IDLE_S == 50.0
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.delenv(ROUTER_POOL_ENV, raising=False)
     channel = HttpChannel(lambda *a: None, _stamp)
     k = [("ch", i) for i in range(6)]
-    assert channel._connection(0.0, k[0]) is True and channel._connection(0.0, k[1]) is True
+    assert (
+        channel._connection(0.0, k[0]) is True
+        and channel._connection(0.0, k[1]) is True
+    )
     channel.uv_pool.give(channel.uv_conns.pop(k[0]), 1.0)
     channel.uv_pool.give(channel.uv_conns.pop(k[1]), 2.0)
     assert channel._connection(51.0, k[2]) is False and channel.uv_conns[k[2]] == 1
@@ -2596,7 +2615,9 @@ def test_under_uvloop_steps_the_two_later_steps_take_their_share_on_the_loop(
         sent[seq] = loop.time()
 
     arrival = _burst(run, monkeypatch, 2, app)
-    assert [sent[k] for k in range(2)] == pytest.approx([arrival + 3.5e-3, arrival + 4e-3])
+    assert [sent[k] for k in range(2)] == pytest.approx(
+        [arrival + 3.5e-3, arrival + 4e-3]
+    )
 
 
 @pytest.mark.parametrize("value", ["0.5", "0.6,0.6", "a,b", "-0.1,0.2"])
@@ -2609,8 +2630,14 @@ def test_bad_uvloop_step_shares_are_refused(monkeypatch, value):
 
 
 @pytest.mark.parametrize("value, want", [("pooled", False), ("new", True)])
-def test_a_stated_uvloop_connection_rule_overrides_the_router_pool(monkeypatch, value, want):
-    from atom.utils.compass_loop import INTAKE_UVLOOP_CONN_ENV, INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
+def test_a_stated_uvloop_connection_rule_overrides_the_router_pool(
+    monkeypatch, value, want
+):
+    from atom.utils.compass_loop import (
+        INTAKE_UVLOOP_CONN_ENV,
+        INTAKE_UVLOOP_ENV,
+        ROUTER_POOL_ENV,
+    )
 
     monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
     monkeypatch.setenv(INTAKE_UVLOOP_CONN_ENV, value)
@@ -2659,7 +2686,9 @@ def test_under_uvloop_steps_a_poll_phase_waits_for_the_ready_phase_s_steps(
         sent[seq] = loop.time()
 
     arrival = _burst(run, monkeypatch, 2, app)
-    assert [sent[k] for k in range(2)] == pytest.approx([arrival + 2e-3, arrival + 4e-3])
+    assert [sent[k] for k in range(2)] == pytest.approx(
+        [arrival + 2e-3, arrival + 4e-3]
+    )
 
 
 def test_under_admit_a_request_reaches_the_poll_phases_its_head_lag_late(
@@ -2694,5 +2723,5 @@ def test_under_admit_a_new_connection_queues_for_its_accept_by_its_head(
     params.write_text(json.dumps({"head_s_per_byte": 1e-9}))
     monkeypatch.setenv(GIL_ENV, "1")
     monkeypatch.setenv(ADMIT_ENV, str(params))
-    entered, arrival = _uvloop_entered(run, monkeypatch, tmp_path, [3000, 1000], new=True)
+    entered, _ = _uvloop_entered(run, monkeypatch, tmp_path, [3000, 1000], new=True)
     assert [seq for seq, _ in entered] == [1, 0]

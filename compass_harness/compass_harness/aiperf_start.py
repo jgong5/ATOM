@@ -161,13 +161,28 @@ class Params:
         release = d.get("release_gap_s")
         yields = d.get("miss_yield", False)
         if not isinstance(yields, bool):
-            raise ValueError(f"{path}: miss_yield {yields!r} is no bool")
-        p = cls(gap, float(d["post_s_per_mb"]), cost, gap if release is None else float(release), yields)
-        for v in (p.gap_s, p.post_s_per_mb, p.release_gap_s, *(x for c in cost.values() for x in c)):
+            raise ValueError(  # noqa: TRY004 - a refusal, as its other fields'
+                f"{path}: miss_yield {yields!r} is no bool"
+            )
+        p = cls(
+            gap,
+            float(d["post_s_per_mb"]),
+            cost,
+            gap if release is None else float(release),
+            yields,
+        )
+        for v in (
+            p.gap_s,
+            p.post_s_per_mb,
+            p.release_gap_s,
+            *(x for c in cost.values() for x in c),
+        ):
             if not math.isfinite(v):
                 raise ValueError(f"{path}: {v!r} is no finite number")
         if p.gap_s < 0 or p.post_s_per_mb < 0 or p.release_gap_s < 0:
-            raise ValueError(f"{path}: gap_s, release_gap_s and post_s_per_mb are times >= 0")
+            raise ValueError(
+                f"{path}: gap_s, release_gap_s and post_s_per_mb are times >= 0"
+            )
         return p
 
     def service(self, kind: str, miss: bool, body_mb: float, conv_mb: float) -> float:

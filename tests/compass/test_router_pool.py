@@ -1,11 +1,9 @@
 """COMPASS_ROUTER_POOL=1 (#3720 item 52): atomesh's router -> instance connection pool on the LP clock
-(`atom.utils.compass_loop.RouterPool`, `HttpChannel`), new vs established connections; a diagnostic that charges nothing."""
+(`atom.utils.compass_loop.RouterPool`, `HttpChannel`), new vs established connections; a diagnostic that charges nothing.
+"""
 
 import sys
 
-import pytest
-
-from atom.utils import compass_loop
 from atom.utils.compass_loop import (
     ROUTER_POOL_ENV,
     ROUTER_POOL_IDLE_S,
@@ -24,7 +22,12 @@ def test_the_parameters_are_atomeshs():
 
 def test_a_burst_after_an_idle_pool_opens_one_connection_each_in_send_order():
     pool = RouterPool()
-    assert [pool.take(10.0) for _ in range(4)] == [(True, 0), (True, 1), (True, 2), (True, 3)]
+    assert [pool.take(10.0) for _ in range(4)] == [
+        (True, 0),
+        (True, 1),
+        (True, 2),
+        (True, 3),
+    ]
 
 
 def test_a_request_takes_the_connection_idled_most_recently():
@@ -34,7 +37,10 @@ def test_a_request_takes_the_connection_idled_most_recently():
     pool.give(0, 1.0)
     pool.give(2, 2.0)
     pool.give(1, 3.0)
-    assert pool.take(4.0) == (False, 1)  # LIFO: hyper-util pool.rs IdlePopper::pop is Vec::pop
+    assert pool.take(4.0) == (
+        False,
+        1,
+    )  # LIFO: hyper-util pool.rs IdlePopper::pop is Vec::pop
     assert pool.take(4.0) == (False, 2)
     assert pool.take(4.0) == (False, 0)
     assert pool.take(4.0) == (True, 3)
@@ -44,7 +50,10 @@ def test_idle_exactly_the_timeout_is_reused_and_longer_is_dropped():
     pool = RouterPool()
     pool.take(0.0)
     pool.give(0, 1.0)
-    assert pool.take(51.0) == (False, 0)  # Expiration::expires: idle strictly longer than the timeout
+    assert pool.take(51.0) == (
+        False,
+        0,
+    )  # Expiration::expires: idle strictly longer than the timeout
     pool.give(0, 52.0)
     assert pool.take(102.0 + 1e-6) == (True, 1)
     assert pool.idle == []  # the expired one was dropped on the way
@@ -68,7 +77,10 @@ def test_at_most_max_idle_connections_stay_idle():
         pool.take(0.0)
     for c in range(3):
         pool.give(c, 1.0)
-    assert [c for _, c in pool.idle] == [0, 1]  # the third is closed (pool.rs PoolInner::put)
+    assert [c for _, c in pool.idle] == [
+        0,
+        1,
+    ]  # the third is closed (pool.rs PoolInner::put)
 
 
 def test_apply_takes_releases_before_requests_at_one_instant_and_seq_at_a_tie():
@@ -82,7 +94,12 @@ def test_apply_takes_releases_before_requests_at_one_instant_and_seq_at_a_tie():
 
 def test_server_keep_alive_is_the_last_flag_or_atoms_default():
     assert server_keep_alive(["x"]) == 5.0
-    assert server_keep_alive(["x", "--timeout-keep-alive", "1000000", "--timeout-keep-alive", "900"]) == 900.0
+    assert (
+        server_keep_alive(
+            ["x", "--timeout-keep-alive", "1000000", "--timeout-keep-alive", "900"]
+        )
+        == 900.0
+    )
     assert server_keep_alive(["x", "--timeout-keep-alive=30"]) == 30.0
 
 
@@ -94,9 +111,21 @@ def test_the_pool_is_off_unless_set(monkeypatch):
     assert not router_pool()
 
 
-def test_a_channel_keeps_the_pool_with_the_smaller_of_the_idle_drop_and_keep_alive(monkeypatch):
+def test_a_channel_keeps_the_pool_with_the_smaller_of_the_idle_drop_and_keep_alive(
+    monkeypatch,
+):
     monkeypatch.setenv(ROUTER_POOL_ENV, "1")
-    monkeypatch.setattr(sys, "argv", ["api_server", "--timeout-keep-alive", "1000000", "--timeout-keep-alive", "900"])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "api_server",
+            "--timeout-keep-alive",
+            "1000000",
+            "--timeout-keep-alive",
+            "900",
+        ],
+    )
     ch = HttpChannel(lambda *a: None, lambda scope: None)
     assert isinstance(ch.pool, RouterPool) and ch.pool.idle_s == 50.0
     monkeypatch.setattr(sys, "argv", ["api_server", "--timeout-keep-alive", "20"])
@@ -123,7 +152,10 @@ def test_a_stamped_mark_is_one_conn_line(tmp_path, monkeypatch):
     run.stamp_router_conn(1.5, True, 3)
     run.stamp_router_conn(1.75, False, 0)
     w = [l.split() for l in lines]
-    assert [x[2:] for x in w] == [["conn", "1500000000", "1", "0", "3"], ["conn", "1750000000", "0", "0", "0"]]
+    assert [x[2:] for x in w] == [
+        ["conn", "1500000000", "1", "0", "3"],
+        ["conn", "1750000000", "0", "0", "0"],
+    ]
     assert all(x[0] == "2000000000" for x in w)
 
 
@@ -148,7 +180,9 @@ def test_the_channel_marks_released_requests_in_arrival_order_and_skips_cancels(
     from atom.compass import carriers
 
     pool = RouterPool()
-    ch, fake, loop = _channel_with(pool, [(5, 1.0, b"{}"), (3, 1.0, b"{}"), (4, 0.5, carriers.cancel_body(3))])
+    ch, fake, loop = _channel_with(
+        pool, [(5, 1.0, b"{}"), (3, 1.0, b"{}"), (4, 0.5, carriers.cancel_body(3))]
+    )
     ch._take_pool(fake)
     loop.close()
     # (arrival, seq): seq 3 then 5, both new; the cancel takes no connection
@@ -159,7 +193,9 @@ def test_the_channel_marks_released_requests_in_arrival_order_and_skips_cancels(
 def test_the_channel_applies_releases_up_to_each_arrival_first():
     pool = RouterPool()
     pool.take(0.0)  # connection 0, read back at 2.0 (a release the channel holds)
-    ch, fake, loop = _channel_with(pool, [(8, 2.0, b"{}"), (9, 2.0, b"{}")], gives=[(2.0, 1, 0)])
+    ch, fake, loop = _channel_with(
+        pool, [(8, 2.0, b"{}"), (9, 2.0, b"{}")], gives=[(2.0, 1, 0)]
+    )
     ch._take_pool(fake)
     loop.close()
     assert ch.pool_marks == {("c:http", 8): (False, 0), ("c:http", 9): (True, 1)}

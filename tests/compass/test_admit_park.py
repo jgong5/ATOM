@@ -111,12 +111,12 @@ def test_admit_fits_the_parked_tokens_under_the_switch_and_is_as_before_unset(
 ):
     cell = _parked_cell(np.random.default_rng(734))
     monkeypatch.setenv(ADMIT_PARK_ENV, "1")
-    host, report = fit_host(cell)
+    host, _ = fit_host(cell)
     assert len(host["admit"]) == len(ADMIT_PARK_FEATURES) == ADMIT_PARK_WIDTH
     assert host["admit"] == pytest.approx([*ADMIT, PARK], rel=0.1)
     # Unset, the fit ignores `parked`: three coefficients, the same entry as on samples that carry none.
     monkeypatch.delenv(ADMIT_PARK_ENV)
-    off, off_report = fit_host(cell)
+    off, _ = fit_host(cell)
     bare = [dataclasses.replace(s, parked=0) for s in cell]
     assert len(off["admit"]) == len(ADMIT_FEATURES)
     same = json.dumps(fit_host(bare)[0], sort_keys=True, default=str)
