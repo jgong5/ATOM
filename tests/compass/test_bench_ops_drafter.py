@@ -578,7 +578,7 @@ def test_the_draft_block_takes_what_its_drafter_builds_from_its_anchors(rehearse
         (f"{v41}.dspark:draft_step_indices", "positions"): "anchors",
         (f"{v41}.rope_window:_launch_rope_window", "positions"): "positions",
         ("atom.model_ops.sparse_attn_v4:_sparse_attn_triton", "topk_idxs"): "indices",
-        ("aiter._inverse_rope_group_quant_kernel.default", "positions"): "positions",
+        ("aiter_routed.inverse_rope_group_quant.default", "positions"): "positions",
     }
     taken = {
         (r["shape"], r["op"], slot, r["bound"].get(slot))
