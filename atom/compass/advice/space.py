@@ -191,8 +191,9 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
             raise ValueError(
                 f"{where}: {deployment} runs more than one instance of a side and "
                 f"takes no per_concurrency, but its {side} side sets {scaled} "
-                "per_concurrency: each instance would take the factor times the "
-                "whole concurrency, not its share"
+                "per_concurrency: on a side of more than one instance, each instance "
+                "would take the factor times the whole concurrency, not its share, so "
+                "the shape takes it on no side"
             )
     candidate = {
         "name": name,
