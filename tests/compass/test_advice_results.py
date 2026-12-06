@@ -11,17 +11,20 @@ at p90 interactivity `I` and p90 TTFT `TTFT`; their p90 end-to-end latency is
 `E2E`, worked by hand below.
 """
 
+import hashlib
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import platforms
 import pytest
 from test_advice_check import resolved, starts
 from test_advice_simulate import simulating, stubbed  # noqa: F401  the fixtures
+from test_artifact_invalidation import BASE, STANZA, STATED
 from test_calibrate import _path, _tree
 from test_memory_readings import publish_readings
 from test_run_step_grid import DOCUMENT
@@ -30,8 +33,18 @@ from test_validate_curves import INFERENCEX, _deployment, _run
 from atom.compass import cli
 from atom.compass.advice import check, results, simulate
 from atom.compass.advice.space import expand
+from atom.compass.artifacts import (
+    ArtifactStore,
+    Axis,
+    GateState,
+    Key,
+    Kind,
+    keyed_platform,
+    member_name,
+)
 from atom.compass.backends.cost import GROUPS
 from atom.compass.drive import lacking
+from atom.compass.fit.publish import ranks
 from atom.compass.validate import curves
 
 TOKENS, CACHED = 127300 + 693, 1000
@@ -726,3 +739,166 @@ def test_a_coverage_report_s_command_runs_under_the_candidate_s_own_variables(
     (command,) = held["b-c1"]["made_by"]
     assert f" {lacking.CALIBRATE} " in command
     assert "STUB_OWN=1" in shlex.split(command.split("\n")[0])
+
+
+#: A 4p3d deployment's instances, (count, tensor parallel) a side: 20 GPUs.
+INSTANCES = {"prefill": (4, 2), "decode": (3, 4)}
+
+
+def instanced(d, sides=INSTANCES):
+    """`d`, a run `made` wrote, laid out as `deploy.sh` lays out an xPyD
+    deployment: per side in `sides`, (count, tensor parallel), its instances
+    `<side><k>/`, each with its own engine record, and none beside them."""
+    (d / curves.ENGINE_RECORD).unlink()
+    (d / "steps").rmdir()
+    for side, (count, tp) in sides.items():
+        for k in range(count):
+            (d / f"{side}{k}" / "steps").mkdir(parents=True)
+            engine = {"tensor_parallel_size": tp, "data_parallel_size": 1}
+            (d / f"{side}{k}" / curves.ENGINE_RECORD).write_text(json.dumps(engine))
+    return d
+
+
+def designed(d, *segments):
+    """A `cal_v1.sh` OUT at `d`: the plan it copies in, each of `segments` its
+    lanes' concurrencies, and its record `real/`, which it returns."""
+    sequence = [
+        {
+            "segment": f"s{k}",
+            "lanes": [{"name": f"l{i}", "concurrency": c} for i, c in enumerate(lanes)],
+        }
+        for k, lanes in enumerate(segments)
+    ]
+    (d / "real" / "steps").mkdir(parents=True)
+    (d / "plan.json").write_text(json.dumps({"sequence": sequence}))
+    return d / "real"
+
+
+def host_laws(store, records) -> str:
+    """A host laws entry in `store`, params and report as `fit host` publishes
+    them, its report's tokenizer kinds naming the calls of each record
+    directory in `records`, one kind all of them, another the last: its
+    token."""
+    calls = [str(r / "steps" / "tokenizer.jsonl") for r in records]
+    residuals = [-0.1, 0.0, 0.1]
+    report = {
+        "tokenizer": {
+            "encode": {"records": dict.fromkeys(calls, residuals)},
+            "decode": {"records": {calls[-1]: residuals}},
+        }
+    }
+    key = Key.of(
+        Kind.HOST_LAWS,
+        host_cpu=BASE.reading(Axis.HOST_CPU).value,
+        atom_src="0f1e2d3c",
+        model="sha256:191e0af2",
+        engine_config="{}",
+        fit_src=hashlib.sha256(json.dumps(calls).encode()).hexdigest(),
+        **keyed_platform(Kind.HOST_LAWS, STATED),
+    )
+    at = ranks(key)
+    ArtifactStore(store).publish(
+        key,
+        provenance=STANZA,
+        topology=at[0].topology,
+        conditions=BASE,
+        gates=GateState.of(),
+        members={
+            member_name(stem, rank, "json"): json.dumps(body).encode()
+            for stem, body in {"params": {}, "report": report}.items()
+            for rank in at
+        },
+    )
+    return key.token()
+
+
+def xpyd(tmp_path, prefill: list, decode: list) -> dict:
+    """`results.results` at c = 512 over the 4p3d candidate x, its run at
+    scale 0.5 laid out as `deploy.sh` lays out its instances, each side's laws
+    reused from a store whose host laws' report names the records `prefill`
+    or `decode`; and the one-node candidate s, at TP16 under a law file. Each
+    point's record holds the command `simulate` runs it with."""
+    store = str(tmp_path / "store")
+    space = {
+        "model": "/model",
+        "machine": {"device": "mi355x", "ptl": "disabled"},
+        "store": store,
+        "workload": {"traces": "/traces.jsonl", "select": "agentx"},
+        "slo": {},
+        "common": {"basis": "a recipe"},
+        "dimensions": {"config": {"x": {"deployment": "4p3d"}, "s": {}}},
+    }
+    space["workload"]["concurrency"] = [512]
+    (tmp_path / "space.json").write_text(json.dumps(space))
+    expansion, out = expand(tmp_path / "space.json"), tmp_path / "out"
+    out.mkdir()
+    reused = {"verdict": "reuse", "requirement": None, "reason": ""}
+    laws = {
+        side: reused | {"run": ["5eed", host_laws(store, records)], "store": store}
+        for side, records in (("prefill", prefill), ("decode", decode))
+    }
+    one = {"server": reused | {"run": [LAW] * 2}}
+    judged = {
+        "candidates": {
+            "x": {"store": store, "points": {"x-c512": {"law": laws}}},
+            "s": {"store": store, "points": {"s-c512": {"law": one}}},
+        }
+    }
+    searchable = {"state": "searchable"}
+    found = {c: searchable | {"points": {f"{c}-c512": searchable}} for c in "xs"}
+    runs = {
+        "x-c512": instanced(made(out / "runs" / "x-c512", 512, scale=0.5)),
+        "s-c512": made(out / "runs" / "s-c512", 512, tp=16),
+    }
+    candidates = {c["name"]: c for c in expansion["candidates"]}
+    tree = SimpleNamespace(revision="0" * 40, dirty=0)
+    for point in expansion["points"]:
+        candidate = candidates[point["candidate"]]
+        plan = simulate._plan(expansion, judged, candidate, point, tree, out)
+        ran = {"ran": plan["ran"], "state": "finished"}
+        (plan["at"] / simulate.RAN).write_text(json.dumps(ran))
+    outcome = {"points": {}}
+    for name, run in runs.items():
+        outcome["points"][name] = {"state": "finished", "run": str(run), "tries": 1}
+    return results.results(expansion, judged, found, outcome, out)
+
+
+@pytest.mark.parametrize("decode", ["designed", "the pair's alone"])
+def test_a_4p3d_row_names_its_shape_router_and_each_side_s_share_and_covered_load(
+    tmp_path, decode
+):
+    # The prefill side's widest segment holds 256 in flight, the decode side's 160.
+    prefill = designed(tmp_path / "cal" / "prefill", [64, 64], [96, 96, 64])
+    designs = designed(tmp_path / "cal" / "decode", [128], [64, 64, 32])
+    pair = tmp_path / "pair"
+    named = [designs, pair / "decode"] if decode == "designed" else [pair / "decode"]
+
+    held = xpyd(tmp_path, [prefill, pair / "prefill"], named)
+
+    x, s = rows(held)["x-c512"], rows(held)["s-c512"]
+    covered = 160 if decode == "designed" else None
+    assert x["shape"] == "4p3d"
+    assert x["router"] == shlex.join(check.ROUTER)
+    assert x["shares"] == {
+        "prefill": {"share": 128, "covered": 256},
+        "decode": {"share": pytest.approx(512 / 3), "covered": covered},
+    }
+    # Every instance's GPUs: four at TP2 and three at TP4.
+    assert x["throughput per GPU"] == pytest.approx(TOKENS / 11.65 / 0.5 / 20)
+    # The decode share past its covered load refuses nothing: x dominates s.
+    assert (x["refusal"], x["frontier"], x["slo_met"]) == (None, True, True)
+    assert (held["recommendation"], held["runner_up"]) == ("x-c512", "s-c512")
+    shown = f"prefill 128, covered 256; decode 170.7, covered {covered or 'unknown'}"
+    printed = dict(zip([r["point"] for r in held["rows"]], results.lines(held)[2:]))
+    assert printed["x-c512"].split(" | ")[-3:] == [
+        "4p3d",
+        shlex.join(check.ROUTER),
+        shown,
+    ]
+    text = held["text"].splitlines()
+    assert text[0].startswith("Recommended: x at concurrency 512: ")
+    assert text[1] == f"Shape: 4p3d; router arguments: {shlex.join(check.ROUTER)}."
+    assert text[2].startswith("Runner-up: s at concurrency 512: ")
+    # The one-node row names none of them.
+    assert (s["shape"], s["router"], s["shares"]) == (None, None, None)
+    assert printed["s-c512"].split(" | ")[-3:] == ["-", "-", "-"]

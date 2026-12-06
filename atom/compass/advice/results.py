@@ -36,6 +36,12 @@ refusal is a coverage report, every other ungraded.
   lacks; a point whose simulation failed, with why; and one whose run directory
   cannot be read.
 
+A P/D point's row also names its shape, the arguments its router ran with,
+the words after ``--router --`` in the server command its point's record
+(`simulate.RAN`) holds, and per side its share, the concurrency over the
+side's instances, beside the side's covered load (`_covered`). A share past
+its covered load refuses nothing.
+
 The table has a row per point, in SPACE's order. The text states the
 recommendation's metrics, the runner-up's beside them, its confidence (its
 grading state, method shares and extrapolated share of steps), the laws it ran
@@ -44,14 +50,15 @@ table shows it.
 """
 
 import json
+import shlex
 from pathlib import Path
 
 from atom.compass import run as compass_run
-from atom.compass.advice import check
-from atom.compass.artifacts import machine_platform
+from atom.compass.advice import check, simulate
+from atom.compass.artifacts import ArtifactStore, Kind, machine_platform
 from atom.compass.backends.cost import GROUPS
 from atom.compass.backends.json_file import read_json, read_jsonl
-from atom.compass.drive import lacking, serve
+from atom.compass.drive import lacking, runfile, serve
 from atom.compass.drive import run as drive_run
 from atom.compass.run.step_grid import keyed
 from atom.compass.validate import curves
@@ -90,6 +97,8 @@ BOUNDS = {
 #: The tokens a record served, and those of its prompt the prefix cache held.
 SERVED = ("input_sequence_length", "output_sequence_length")
 CACHED = "usage_prompt_cache_read_tokens"
+#: The plan `cal_v1.sh` copies beside the record it takes, OUT/real.
+PLAN = "plan.json"
 #: The table's columns, by their row fields, and their labels.
 COLUMNS = {
     "configuration": "configuration",
@@ -101,6 +110,9 @@ COLUMNS = {
     "method_shares": "pricing-method shares",
     "extrapolated_share": "extrapolated share of steps",
     "refusal": "refusal reason",
+    "shape": "shape",
+    "router": "router arguments",
+    "shares": "share per instance, beside its covered load",
 }
 
 
@@ -185,10 +197,15 @@ def _row(
         "method_shares": None,
         "extrapolated_share": None,
         "refusal": None,
+        "shape": None,
+        "router": None,
+        "shares": None,
         "made_by": [],
         "laws": {side: v["run"] for side, v in laws.items() if "run" in v},
         "run": None,
     }
+    if (shape := candidates[configuration]["deployment"]) != "single":
+        row["shape"], row["shares"] = shape, _shares(point, laws)
     state = found[configuration]
     held = state["points"].get(name, state)
     if held["state"] != "searchable":
@@ -203,12 +220,57 @@ def _row(
         row |= _measured(run)
     except (OSError, ValueError) as unread:
         return row | {"refusal": f"no metrics in {run}: {unread}"}
+    if row["shape"]:
+        row["router"] = _router(run)
     if row["refusal"]:
         candidate = candidates[configuration]
         row["made_by"] = _calibrating(
             expansion, judged, candidate, point, run, out, calibrations
         )
     return row | {"run": str(run)}
+
+
+def _shares(point: dict, laws: dict) -> dict:
+    """Each side of the P/D `point`: its ``share``, the concurrency over the
+    side's instances, and its ``covered`` load under its law verdict in
+    `laws` (`_covered`)."""
+    return {
+        side: {"share": point["concurrency"] / n, "covered": _covered(laws[side])}
+        for side, n in point["counts"].items()
+    }
+
+
+def _covered(law: dict) -> int | None:
+    """The covered load of the side the law verdict `law` reuses a store's
+    laws for: the most requests its calibration held in flight, the widest
+    segment, its lanes' concurrencies summed, of the plan `cal_v1.sh` copies
+    beside each of its records the host laws' report names (each tokenizer
+    kind's ``records``, a record's ``steps/tokenizer.jsonl``). None for any
+    other verdict, for host laws a law file holds, and for a report naming no
+    such record."""
+    if law["verdict"] != "reuse" or "store" not in law:
+        return None
+    store = ArtifactStore(law["store"])
+    entry = store.read(store.key_from_token(Kind.HOST_LAWS, law["run"][1]))
+    tokenizer = runfile._member(entry, "report").get("tokenizer", {})
+    loads = []
+    for path in {p for fitted in tokenizer.values() for p in fitted["records"]}:
+        if (plan := Path(path).parent.parent.parent / PLAN).is_file():
+            segments = read_json(plan)["sequence"]
+            widest = max(sum(n["concurrency"] for n in s["lanes"]) for s in segments)
+            loads.append(widest)
+    return max(loads, default=None)
+
+
+def _router(run: Path) -> str:
+    """The arguments the router of the deployment run into `run` ran with:
+    the words after ``--router --`` in the server command its point's record
+    holds, "not stated" where there is no record."""
+    try:
+        server = read_json(run / simulate.RAN)["ran"]["server"]
+    except (OSError, ValueError, KeyError):
+        return "not stated"
+    return shlex.join(server[server.index("--router") + 2 :])
 
 
 def _measured(run: Path) -> dict:
@@ -344,6 +406,12 @@ def _shown(row: dict, column: str) -> str:
         return ", ".join(shares) or "none"
     if column == "extrapolated_share":
         return f"{value:.1%}"
+    if column == "shares":
+        return "; ".join(
+            f"{side} {round(s['share'], 1):g}, covered "
+            f"{'unknown' if s['covered'] is None else s['covered']}"
+            for side, s in value.items()
+        )
     if isinstance(value, bool):
         return "yes" if value else "no"
     return str(value)
@@ -375,6 +443,8 @@ def _text(rows: list[dict], best: dict | None, runner: dict | None) -> str:
     else:
         tpg = "throughput per GPU"
         said = [f"Recommended: {_named([best])}: {_metrics(best)}."]
+        if best["shape"]:
+            said.append(f"Shape: {best['shape']}; router arguments: {best['router']}.")
         if runner:
             said.append(
                 f"Runner-up: {_named([runner])}: {_metrics(runner)}; the "
