@@ -5,7 +5,8 @@
 
 SPACE is the space file, expanded by `space.expand`; OUT, made when absent,
 gets `CANDIDATES`, the expansion: SPACE's path, its model, machine, store,
-frozen commit, workload and SLO, its candidates and their points; and
+frozen commit, calibration config, workload and SLO, its candidates and their
+points, each point with each side's number of instances; and
 `check.REUSE`, the reuse check's verdicts on each point's laws and memory
 readings (`check.check`); and `check.STATES`, each candidate's state and each
 of its points', every command that makes what one lacks, after a start of each
