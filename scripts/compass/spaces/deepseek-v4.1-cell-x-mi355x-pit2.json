@@ -2,7 +2,8 @@
   "model": "/share_nfs/xingjche/x8p16d/models/dsv41",
   "machine": {
     "device": "mi355x",
-    "ptl": "disabled"
+    "ptl": "disabled",
+    "network": "/share_nfs/xingjche/x8p16d/fits/x1p1d_c307_r1/link.json"
   },
   "store": "/share_nfs/xingjche/x8p16d/cstore",
   "workload": {

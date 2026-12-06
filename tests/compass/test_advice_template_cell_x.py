@@ -2,7 +2,8 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """Cell X's xPyD template, expanded through `compass advice`, each side's
-arguments read back by ATOM's own parser as cell X's 1P1D record ran them."""
+arguments read back by ATOM's own parser as cell X's 1P1D record ran them, and
+each point's start pricing its KV on the record's link."""
 
 import json
 import shlex
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from atom.compass import cli
-from atom.compass.advice.check import ranks
+from atom.compass.advice.check import ranks, serving
 from atom.compass.drive.measure_memory import FRONTEND
 from atom.model_engine.arg_utils import EngineArgs
 from atom.utils.arg_parser import FlexibleArgumentParser
@@ -19,6 +20,9 @@ from atom.utils.arg_parser import FlexibleArgumentParser
 ROOT = Path(__file__).resolve().parents[2]
 SPACE = ROOT / "scripts/compass/spaces/deepseek-v4.1-cell-x-mi355x-pit2.json"
 X = "/share_nfs/xingjche/x8p16d"
+#: The c = 307 record's Store entry, and the link its KV writes were fitted to.
+ENTRY = f"{X}/fits/x1p1d_c307_r1/mooncake_store_entry.json"
+LINK = f"{X}/fits/x1p1d_c307_r1/link.json"
 #: Each shape: its instances a side and its ranks, TP times DP over them all.
 SHAPES = {
     "4p4d": ({"prefill": 4, "decode": 4}, 24),
@@ -104,8 +108,7 @@ def test_the_template_expands_into_its_three_shapes_at_512_clients(expansion):
     assert [(p["counts"], ranks(p)) for p in expansion["points"]] == list(
         SHAPES.values()
     )
-    entry = f"{X}/fits/x1p1d_c307_r1/mooncake_store_entry.json"
-    assert {c["mooncake_store"] for c in candidates} == {entry}
+    assert {c["mooncake_store"] for c in candidates} == {ENTRY}
     assert expansion["calibration_config"] is None
 
 
@@ -127,3 +130,22 @@ def test_atom_reads_each_side_as_the_c307_record_ran_it(expansion):
         # Each argument or variable of the record left out, and no other, departs.
         expected = {"--kv-transfer-config", *left_out}
         assert departures[point["candidate"]].keys() == expected
+
+
+def test_each_point_starts_with_its_kv_on_the_record_s_link(expansion, tmp_path):
+    laws = {"law": {s: {"run": [f"{s}-steps", f"{s}-host"]} for s in RECORD}}
+    named = {c["name"]: c for c in expansion["candidates"]}
+    for point in expansion["points"]:
+        candidate = named[point["candidate"]]
+        command, _ = serving(
+            expansion["machine"], candidate, point, laws, "/store", tmp_path
+        )
+        words = [str(w) for w in command]
+        flags = words[: words.index("--prefill")]
+
+        # Mooncake moves the KV over the NICs, priced on the record's own link.
+        assert "--kv-over-network" in flags
+        assert flags[flags.index("--network") + 1] == LINK
+        assert flags[flags.index("--mooncake-store") + 1] == ENTRY
+        sides = [words.count(f"--{side}") for side in RECORD]
+        assert sides == list(point["counts"].values())

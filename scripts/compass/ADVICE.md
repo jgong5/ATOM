@@ -94,7 +94,7 @@ Take each field from what the user asks for:
 | Field | From |
 |---|---|
 | `model` | the model directory the user serves; the recipe's `--model` names one too |
-| `machine` | `device`, the target's datasheet under `atom/compass/devices/` (`mi355x`); `ptl`, what `cat /sys/bus/pci/devices/*/ptl/ptl_enable` prints on the target, `disabled` where it finds no file; `network`, the name of a file under `atom/compass/networks/` without `.json`, only when a 1P1D candidate puts its sides on two nodes; `stack`, left out until a search refuses, listing the store's several readings, then the one the user runs |
+| `machine` | `device`, the target's datasheet under `atom/compass/devices/` (`mi355x`); `ptl`, what `cat /sys/bus/pci/devices/*/ptl/ptl_enable` prints on the target, `disabled` where it finds no file; `network`, the link a P/D candidate's KV moves over, when its sides are on two nodes or it is xPyD: a file under `atom/compass/networks/` named without `.json`, or a network file's absolute path, such as the link a record's own KV writes were fitted to; `stack`, left out until a search refuses, listing the store's several readings, then the one the user runs |
 | `store` | the shared store, an absolute path |
 | `commit` | only when the user freezes the search at one commit |
 | `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at; `duration_s` only when the user names one |
@@ -483,8 +483,18 @@ searches cell X's side pair as 4P4D, 5P4D and 4P3D at 512 clients.
   gives each instance in `args`.
 - **One calibration for every shape.** A law is keyed by its side's engine
   config, which x and y leave alone, so every shape over one side pair takes
-  the same verdicts. The first candidate whose side lacks a law prints its
-  calibration (step 3), and each later one names that calibration.
+  the same verdicts. A P/D side pair is calibrated as the
+  [Ruling on #4483](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129)
+  has it, by IRSW4 ([#4479](https://github.com/jgong5/ATOM/issues/4479)):
+  designed real 1P1D records, fitted by
+  [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md). The commands `compass advice`
+  prints for it are designed in
+  [#4492](https://github.com/jgong5/ATOM/issues/4492); until they land, the
+  `calibrate.sh` command it prints for a P/D side is not that route.
+- **The KV link.** Mooncake moves a point's KV through the NICs, never the
+  GPUs' links, so an xPyD space names in `machine.network` the link its KV
+  moves over; cell X's names the link its 1P1D record's own writes were fitted
+  to. Without one, every transfer is priced on the intra-node link.
 - **The router** starts with `compass advice`'s own flags
   (`atom/compass/advice/check.py::ROUTER`), and atomesh's default policy,
   `cache_aware`, chooses among the instances; the recipe's router command is
@@ -492,10 +502,12 @@ searches cell X's side pair as 4P4D, 5P4D and 4P3D at 512 clients.
   `deploy.sh` runs the router as LP `router`, from the binary `ATOMESH` names,
   and refuses one built from an uncommitted tree or from router source other
   than the searched tree's `atom/mesh`, as the containers'
-  `/usr/local/bin/atomesh` is. Build it in the clone, and export it in the
-  shell that runs the search:
+  `/usr/local/bin/atomesh` is. Build it in the clone with the image's
+  lockfile (`Cargo.lock` is ignored, so the clone stays clean), and export it
+  in the shell that runs the search:
 
   ```bash
+  cp /app/ATOM/atom/mesh/Cargo.lock $T/atom/mesh/
   (cd $T/atom/mesh && cargo build --release --bin atomesh)
   export ATOMESH=$T/atom/mesh/target/release/atomesh
   ```
