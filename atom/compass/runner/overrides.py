@@ -300,6 +300,9 @@ ADMISSION_IN_E = (0.0, 0.0, 0.0)
 #: How many results of earlier forwards a cache here keeps, by the inputs they
 #: came from, before it empties and starts again.
 KEPT = 1024
+#: The width of an `admit` that prices the DP group's parked offload-tier
+#: loads beside the admissions (`step_linear_fit.ADMIT_PARK_FEATURES`).
+ADMIT_PARK_WIDTH = 4
 #: The format of a simulated run's `dp<r>.cost.jsonl`, its first line.
 COST_TABLE_VERSION = 1
 
@@ -356,6 +359,10 @@ class HostDeviceRecurrence:
     `compass_admitted`, adds what its admissions cost to its `E`, except on a
     pipeline stage that receives its input; None, a fit that priced them apart
     and fitted no law for them, and `device_end` refuses a forward that admits.
+    Four coefficients (`step_linear_fit.ADMIT_PARK_FEATURES`) take
+    `admit_park_x` of it and the batch's `compass_parked`, the tokens of the
+    offload-tier loads its DP group parked at the step (`group_parked`); a
+    forward that admits without one is refused, naming ``admit.parked``.
     `columns[kind][segment]` prices launch features, a batch's `compass_launch`,
     which its caller sets from `predicted`; `launch`, the provider and graph
     sets predicting them, refuses a column naming a feature it lacks; a
@@ -432,12 +439,18 @@ class HostDeviceRecurrence:
         # A queue column (`step_labels.QUEUE_COLUMN`, fitted under
         # `step_linear_fit.HOST_QUEUE_ENV`) is no launch feature: a run's batch
         # states it (`_group_step_seconds`, from `compass_arrived`).
-        from atom.compass.backends.step_labels import queue_columns
+        from atom.compass.backends.step_labels import SAVE_POLL_COLUMN, queue_columns
 
         self._queue = queue_columns(named)
         named -= set(self._queue)
-        # Without a queue column, as before it: any column predicts the launch features.
-        self._launch_columns = bool(named) if self._queue else bool(self.columns)
+        # Nor is the save column (`step_labels.SAVE_POLL_ENV`): a run's batch
+        # states it (`_save_poll_q`).
+        self._save_poll = SAVE_POLL_COLUMN in named
+        named.discard(SAVE_POLL_COLUMN)
+        # Without a queue or save column, as before them: any column predicts
+        # the launch features.
+        stated = self._queue or self._save_poll
+        self._launch_columns = bool(named) if stated else bool(self.columns)
         if lacks := sorted(named - set(getattr(launch[0], "features", ()))):
             raise ValueError(
                 f"the host laws adopt launch features {lacks}, which this model's "
@@ -519,6 +532,15 @@ class HostDeviceRecurrence:
         a = getattr(batch, "compass_admitted", None)
         if self.admit is None and a and a[0] and not self.recv and "E" not in self.skip:
             missing.append("admit")
+        if (
+            self.admit is not None
+            and len(self.admit) == ADMIT_PARK_WIDTH
+            and a
+            and a[0]
+            and not self.recv
+            and getattr(batch, "compass_parked", None) is None
+        ):
+            missing.append("admit.parked")
         if period is not None:
             missing = []  # its period prices every segment it runs
         if refuse and self.laws and missing:
@@ -576,6 +598,10 @@ class HostDeviceRecurrence:
             return {**self.paths.get("decode", {}), **self.paths.get(kind, {})}
         return self.paths.get(kind, {})
 
+    def prices_save_poll(self) -> bool:
+        """Whether a law prices `step_labels.SAVE_POLL_COLUMN` (`_save_poll_q`)."""
+        return self._save_poll
+
     def queue_columns(self) -> dict[str, int]:
         """The queue columns (`step_labels.queue_columns`) any law names, each to
         its saturation; none on laws fitted without the queue."""
@@ -601,13 +627,22 @@ class HostDeviceRecurrence:
         return path(view, features)
 
     def admit_s(self, batch: Any) -> float:
-        """What `batch`'s admissions add to its `E`."""
-        from atom.compass.backends.step_labels import admit_x
+        """What `batch`'s admissions add to its `E`; with four `admit`
+        coefficients, its group's parks too (`compass_parked`, 0 where unset,
+        which `device_end` refuses on a forward that admits)."""
+        from atom.compass.backends.step_labels import admit_park_x, admit_x
 
         a = getattr(batch, "compass_admitted", None)
         if not (self.admit and a) or self.recv:
             return 0.0
+        if len(self.admit) == ADMIT_PARK_WIDTH:
+            x = admit_park_x(a, getattr(batch, "compass_parked", None) or 0)
+            return float(np.dot(self.admit, x))
         return float(np.dot(self.admit, admit_x(a)))
+
+    def prices_parks(self) -> bool:
+        """Whether `admit` prices the group's parks (four coefficients)."""
+        return self.admit is not None and len(self.admit) == ADMIT_PARK_WIDTH
 
     def prepare_end(
         self,
@@ -1986,12 +2021,37 @@ class PipelineFrames:
 
 class OffloadDecisions:
     """The offload decisions each dispatch hands the worker, kept for the
-    parity record before ATOM's own dispatch runs."""
+    parity record before ATOM's own dispatch runs; under a `compass_host` whose
+    `admit` prices parks, the tokens of the loads among them
+    (`step_labels.parked_tokens` of what the record keeps) summed into
+    ``_compass_parked`` until the next priced step takes them
+    (`_group_parked`);
+    under a `compass_host` that prices `step_labels.SAVE_POLL_COLUMN`, its Store saves
+    too (`_save_poll_q`)."""
 
     def process_kvconnector_output(self, meta: Any) -> None:
         from atom.compass.parity import record_kv
 
         record_kv(self, meta)
+        host = getattr(self, "compass_host", None)
+        if isinstance(host, HostDeviceRecurrence) and host.prices_parks():
+            parked = sum(
+                max(0, int(ls.lmcache_cached_tokens) - int(ls.hbm_cached_tokens))
+                for req in getattr(meta, "requests", ())
+                if (ls := getattr(req, "load_spec", None)) is not None
+            )
+            held = vars(self).get("_compass_parked", 0)
+            vars(self)["_compass_parked"] = held + parked
+        poll = isinstance(host, HostDeviceRecurrence) and host.prices_save_poll()
+        if poll and self.rank == 0:
+            # The Store saves handed out with this step's forward, for
+            # `_save_poll_q` (TP rank 0 prices the step): (request, tokens
+            # already saved).
+            vars(self).setdefault("_compass_saves", []).extend(
+                (req.req_id, int(ss.skip_leading_tokens))
+                for req in getattr(meta, "requests", ())
+                if (ss := getattr(req, "save_spec", None)) is not None
+            )
         return super().process_kvconnector_output(meta)
 
 
@@ -2669,6 +2729,93 @@ def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
     return None if unstamped else own
 
 
+def _group_parked(runner: Any, mode: Any, host: Any) -> int | None:
+    """The tokens of the offload-tier loads this step's DP group parked, which a
+    `HostDeviceRecurrence` whose `admit` prices them adds to the `E` of a
+    forward that admits (`step_labels.group_parked`): this rank's, handed to
+    its worker since its last priced step (`OffloadDecisions`), taken here;
+    under DP the group's largest, every rank in one all_reduce, since every
+    rank waits at the prefill delayer's all_reduce for the slowest rank's
+    parks. None when the host prices no parks."""
+    if not isinstance(host, HostDeviceRecurrence) or not host.prices_parks():
+        return None
+    own = int(vars(runner).pop("_compass_parked", 0))
+    if mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1:
+        from atom.compass.runner.projection import dp_group
+
+        t = torch.tensor([own], dtype=torch.float64)
+        torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, dp_group())
+        own = round(t.item())
+    return own
+
+
+def _save_poll_q(runner: Any, batch: Any, host: Any) -> float | None:
+    """`step_labels.SAVE_POLL_COLUMN`'s value for this step, as
+    `step_labels.save_poll_q` reads a record: the squares of the tokens of the
+    Store saves this rank handed out with its two previous forwards (dummies
+    too), summed, in 1e9 tokens^2. A save's tokens are its request's context
+    through the forward it went out with (this runner's batches' context
+    lengths) less those already saved (`OffloadDecisions`). None when the host
+    prices no such column."""
+    if not isinstance(host, HostDeviceRecurrence) or not host.prices_save_poll():
+        return None
+    from atom.compass.runner.projection import is_dummy
+
+    context = vars(runner).setdefault("_save_context", {})
+    if not is_dummy(batch):
+        for r, c in zip(batch.req_ids, batch.context_lens):
+            context[r] = int(c)
+    saves = vars(runner).pop("_compass_saves", [])
+    q = sum(max(0, context.get(r, 0) - saved) ** 2 for r, saved in saves) / 1e9
+    previous = vars(runner).setdefault("_save_q", collections.deque(maxlen=2))
+    value = float(sum(previous))
+    previous.append(q)
+    return value
+
+
+def _copy_contention(
+    runner: Any, backend: Any, batch: Any, view: Any, cost: Any, entered
+) -> tuple[float, dict | None]:
+    """The seconds this rank's forward pays for the copies its GPU moves while
+    it runs, and their bytes per kind, under a step law whose prefill vector
+    states ``copy_contention`` (`copy_contention`); ``(0.0, None)`` under one
+    that does not. Its window runs from the forward's entry, `entered`, for
+    the step law's own price of it (its prefill vector's terms,
+    `copy_contention.PREFILL_TERMS`), over the copies the engine handed it
+    (the batch's ``compass_copies``, none when it handed none); a DP dummy and
+    a decode step pay none. A law pricing a kind `copy_contention.RUN_ENV`
+    does not track, so its engine hands no such copy, is refused, as is a
+    forward with no clock."""
+    from atom.compass.backends import copy_contention
+
+    rates = getattr(getattr(backend, "law", None), "copy_contention", None)
+    if not rates:
+        return 0.0, None
+    if untracked := sorted(set(rates) - set(copy_contention.run_kinds())):
+        raise RunnerRefusal(
+            f"the step law prices the copy contention of {', '.join(untracked)}, "
+            f"which this run's engines do not track: set {copy_contention.RUN_ENV}"
+            f"={','.join(rates)}"
+        )
+    from atom.compass.runner.projection import is_dummy
+
+    if is_dummy(batch) or view is None or not view.prefill or view.dp_dummy:
+        return 0.0, {}
+    if entered is None:
+        raise RunnerRefusal(
+            "copy contention prices a forward's copies over its window from its "
+            "entry, and this runner has no clock (a compass_host's now)"
+        )
+    window = sum(
+        t.seconds
+        for t in cost.terms
+        if t.name.startswith(copy_contention.PREFILL_TERMS)
+    )
+    tp = int(_config_field(runner, "tensor_parallel_size") or 1)
+    copies = getattr(batch, "compass_copies", None) or ()
+    return copy_contention.rank_seconds(rates, copies, entered, window, tp)
+
+
 def _group_step_seconds(
     runner: Any,
     batch: Any,
@@ -2755,8 +2902,10 @@ def _group_step_seconds(
     target and draft price, the target's with any `replayed_stall`, which
     ``replayed_stall_s`` then states, and any `history_phase_wait`, which
     ``phase_wait_s`` states, and with any `launch_stall`, which
-    ``launch_stall_s`` states; `charge_s`, those composed with host
-    time (their sum with no host);
+    ``launch_stall_s`` states, and with any copy contention
+    (`_copy_contention`), which ``copy_contention_s`` states beside
+    ``copy_bytes``, its bytes per kind, wherever the law prices it;
+    `charge_s`, those composed with host time (their sum with no host);
     `group_s`, its DP group target; `terms`, each one's `name`, `seconds`
     and its provenance's `method`, `validated` and `source`, the target's
     then the draft's; `target_terms`, how many of them are the target's;
@@ -2827,6 +2976,10 @@ def _group_step_seconds(
         batch.compass_admitted = admitted(batch, seen, entry)
     dummies = dummy_ranks(batch, mode)
     queue = _engine_queue(runner, batch, mode, host)
+    parked = _group_parked(runner, mode, host)
+    if parked is not None:
+        batch.compass_parked = parked
+    save_q = _save_poll_q(runner, batch, host)
     clock = getattr(host, "now", None)
     entered = None if clock is None else clock()
     duty = vars(runner).get("_prefill_duty") or vars(runner).setdefault(
@@ -2856,6 +3009,13 @@ def _group_step_seconds(
                 batch.compass_launch = {
                     **batch.compass_launch,
                     **{c: min(queue, n) for c, n in host.queue_columns().items()},
+                }
+            if save_q is not None:
+                from atom.compass.backends.step_labels import SAVE_POLL_COLUMN
+
+                batch.compass_launch = {
+                    **batch.compass_launch,
+                    SAVE_POLL_COLUMN: save_q,
                 }
             batch.compass_path = host.path(view)
             batch.compass_dummy = bool(view.dp_dummy and view.prefill)
@@ -2902,6 +3062,12 @@ def _group_step_seconds(
     prefilling = many and not mode.running_tokens_are_unified
     phase_s = history_phase_wait(terms[:target_terms], group if prefilling else None)
     device_s += phase_s
+    copy_s, copy_bytes = 0.0, None
+    if not refused:
+        copy_s, copy_bytes = _copy_contention(
+            runner, backend, batch, view, cost, entered
+        )
+    device_s += copy_s
     charge = getattr(host, "charge", None)
     if group is not None and isinstance(host, HostDeviceRecurrence):
 
@@ -2992,6 +3158,12 @@ def _group_step_seconds(
         **({"replayed_stall_s": stall_s} if stall_s else {}),
         **({"phase_wait_s": phase_s} if phase_s else {}),
         **({"launch_stall_s": first_s} if first_s else {}),
+        # Under a law pricing copy contention (`_copy_contention`).
+        **(
+            {"copy_contention_s": copy_s, "copy_bytes": copy_bytes}
+            if copy_bytes is not None
+            else {}
+        ),
         # The engine queue a law's queue column priced it at (`_engine_queue`).
         **({"queue": queue} if queue is not None else {}),
         "charge_s": charge_s,

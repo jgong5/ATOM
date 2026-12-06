@@ -26,7 +26,11 @@ A 1P1D decode instance also writes `transfers.jsonl` (`transfers` in
 `__init__.py` says what it joins). On a real Mooncake P/D side, every worker writes
 `dp<r>.tp<t>.writes.jsonl` too, a line per KV write it served or write-done it
 received, a write-done's line saying when its write request was sent, and a
-line per write request none answered (`writes.py` says what each line holds).
+line per write request none answered (`writes.py` says what each line holds),
+and a consumer's worker `dp<r>.tp<t>.receives.jsonl`, a line per receive it
+completed. `python -m atom.compass.report.kv_receive OUT` splits each receive
+of a deployment's decode side from its write-done to the first forward holding
+it (`kv_receive.py` says how).
 
 A real run's lines also state the time each launch blocked in HIP, `blocked_ns`,
 which `W_launch` leaves out (`atom/compass/backends/step_labels.py`), when the
