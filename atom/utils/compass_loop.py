@@ -3037,12 +3037,12 @@ def _prompt_token_count(raw: bytes) -> int:
 
 
 def _id_count(ids: list) -> int:
-    """The ids a ``prompt_token_ids`` list holds: its length, or for a
-    hand-off reference ``[REF, pid, n, bytes]`` the `n` ids it stands for."""
-    from atom.compass.run.handoff import REF
+    """The ids a ``prompt_token_ids`` list holds: its length, or those a
+    hand-off reference stands for (`atom.compass.run.handoff.reference_ids`)."""
+    from atom.compass.run.handoff import REF, reference_ids
 
-    if len(ids) == 4 and ids[0] == REF:
-        return ids[2]
+    if ids and ids[0] == REF:
+        return reference_ids(ids)
     return len(ids)
 
 
