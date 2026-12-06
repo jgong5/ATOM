@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The router as a queue of servers (``COMPASS_ROUTER_QUEUE=1``, #752).
+"""The router as a queue of servers (``COMPASS_ROUTER_QUEUE=1``, wuhuikx/LLM-Booster#752).
 
 `deploy.sh run` freezes the switch into the run file as ``router_queue``
 (`build_entry`): the queue's servers and CPU terms from `PARAMS_FILE` (bench 3,

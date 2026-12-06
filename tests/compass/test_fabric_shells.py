@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The engine-side ends of the fabric terms (#752): the Store shell's
+"""The engine-side ends of the fabric terms (wuhuikx/LLM-Booster#752): the Store shell's
 deferred load lanes and the KV connector's fabric modes, each driven on
 doubles of the clock, so each test reads one rule."""
 

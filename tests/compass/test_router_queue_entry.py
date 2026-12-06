@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """COMPASS_ROUTER_QUEUE's run-file entry (`atom.compass.drive.router_queue`,
-#752): frozen from the switch with bench 3's servers and CPU terms, refused
+wuhuikx/LLM-Booster#752): frozen from the switch with bench 3's servers and CPU terms, refused
 where there is no router LP to queue in. The queue itself is the router LP's
 (`atom/mesh/src/compass_router.rs`, its `queue_tests`)."""
 

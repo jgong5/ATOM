@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """The traffic LP's aiperf start-order model (``COMPASS_HARNESS_AIPERF_START``,
-#752): aiperf's issue order from the scheduler's timers, its sticky router's
+wuhuikx/LLM-Booster#752): aiperf's issue order from the scheduler's timers, its sticky router's
 choice of worker, each worker's serial service before its sends start, the
 stamps that follow, and nothing of it with the variable unset. Skips by name as
 ``test_harness_traffic_lp.py`` does."""

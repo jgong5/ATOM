@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""#734 cell B (P at DP2, an offload-tier producer): the engine loop's poll after a forward applies the source-safe reports of
+"""wuhuikx/LLM-Booster#734 cell B (P at DP2, an offload-tier producer): the engine loop's poll after a forward applies the source-safe reports of
 the Store saves earlier forwards handed out, and on every saved chunk rebuilds the set of the whole save's blocks
 (`chunked_scheduler._source_group_finished`), so that poll grows with each save's tokens squared.
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Quiet channels (#752): a message its receiver reads at its own next look.
+"""Quiet channels (wuhuikx/LLM-Booster#752): a message its receiver reads at its own next look.
 
 LP fabric's answers are quiet (`atom.compass.kv.fabric.add_fabric`): an engine
 reads them where it polls the completions it would have priced itself, so an

@@ -50,14 +50,14 @@ frontend takes the exact intake order. A frontend under
 its bodies and their jitters ordering nothing (`atom.utils.compass_loop`).
 
 With ``CLIENT_CREDIT_ENV`` set to ``s`` (``COMPASS_CLIENT_CREDIT_S=0.00046``,
-bench 3 E5, #752), aiperf's credit issue is serial: each request the hold
+bench 3 E5, wuhuikx/LLM-Booster#752), aiperf's credit issue is serial: each request the hold
 stamps leaves ``s`` after the one before it, in seq order, and a later
 instant's requests queue behind an earlier instant's still issuing, so a
 burst's sends spread as the real client's do (0.46 ms a credit). Unset or 0,
 every request sent at one instant leaves at that instant.
 
 With ``aiperf_start.ENV`` set (``COMPASS_HARNESS_AIPERF_START=<params.json>``,
-#752), the hold stamps no request before its worker has reported its body's
+wuhuikx/LLM-Booster#752), the hold stamps no request before its worker has reported its body's
 size, as behind an ingress, and prices aiperf's own start order
 (`compass_harness.aiperf_start`): one instant's sends leave in aiperf's issue
 order, those its timers fired first, in their order (`aiperf_start.ORIGIN`),

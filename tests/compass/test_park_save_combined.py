@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""#734 cell B / C (P at DP2, an offload-tier producer): ``COMPASS_FIT_ADMIT_PARK=1`` (`admit` prices the Store loads a step
+"""wuhuikx/LLM-Booster#734 cell B / C (P at DP2, an offload-tier producer): ``COMPASS_FIT_ADMIT_PARK=1`` (`admit` prices the Store loads a step
 parks) and ``COMPASS_FIT_SAVE_POLL=1`` (`prefill.E_out` prices the poll over the saves the two previous forwards handed out)
 on together. They read different kv entries of the same lines (loads / saves), label different segments (an admitting
 forward's E / an output prefill's E_out) and a run's runner counts both off the same connector meta: on together, each

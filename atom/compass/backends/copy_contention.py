@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
 """Device contention from copies: a forward priced above its step law by the
-copy traffic its GPU moves while it runs (#752, F2').
+copy traffic its GPU moves while it runs (wuhuikx/LLM-Booster#752, F2').
 
 On a P/D producer that offloads to a Mooncake Store, a prefill forward runs
 while the GPU also moves KV it does not compute: the Store's loads into HBM
 (the requests the step resumes from the tier) and the P->D RDMA writes of
-finished requests' KV. #752's DeepSeek-V4.1 1P1D calibration records (cal,
+finished requests' KV. wuhuikx/LLM-Booster#752's DeepSeek-V4.1 1P1D calibration records (cal,
 hi, caladdps) price their burst forwards 1.45-1.65% above the P step law and
 those outside the bursts at ~0; the excess follows the copy bytes.
 

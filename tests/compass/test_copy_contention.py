@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""#752 F2' (DeepSeek-V4.1 P, Mooncake Store + P->D writes): a prefill forward pays for the copy bytes its GPU moves while
+"""wuhuikx/LLM-Booster#752 F2' (DeepSeek-V4.1 P, Mooncake Store + P->D writes): a prefill forward pays for the copy bytes its GPU moves while
 it runs (`copy_contention`).
 
 The column is one definition on both sides (`copy_contention.overlap_bytes`): each copy's bytes spread over its own

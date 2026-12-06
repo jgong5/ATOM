@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""#734 cell B (P at DP2, an offload-tier producer): a request parked for a Store load is walked and allocated in the
+"""wuhuikx/LLM-Booster#734 cell B (P at DP2, an offload-tier producer): a request parked for a Store load is walked and allocated in the
 schedule of the step it parks at, not at its own first forward.
 
 ATOM's scheduler parks a request whose prefix the offload tier holds (`Scheduler._early_load_tier_prefixes`, on any tick,

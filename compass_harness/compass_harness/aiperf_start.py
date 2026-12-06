@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """aiperf's start order: when each request one instant's credits stand for leaves its worker.
 
-Opt-in by ``ENV`` (``COMPASS_HARNESS_AIPERF_START=<params.json>``, #752); unset, nothing here runs.
+Opt-in by ``ENV`` (``COMPASS_HARNESS_AIPERF_START=<params.json>``, wuhuikx/LLM-Booster#752); unset, nothing here runs.
 
 aiperf 0.12 issues one instant's credits serially from its timing manager, in
 the order its timers fire: a per-trace idle cap's watchdogs fire in the order

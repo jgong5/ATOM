@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Bytes through shared NICs and Store owners, on any xPyD layout (#752).
+"""Bytes through shared NICs and Store owners, on any xPyD layout (wuhuikx/LLM-Booster#752).
 
 Two opt-in terms price what a deployment's *placement* does to its bytes, with
 parameters from CAL-side benches only (`PARAMS_FILE`, run b12_1130_1830) and

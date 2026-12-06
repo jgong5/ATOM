@@ -6,7 +6,7 @@
 seeded simulation varies the client's send order alone
 (`COMPASS_HARNESS_SEND_ORDER_SEED`, compass_harness/traffic_lp.py), so every
 send-order seed of one point drew the router's ties, which DP rank or instance
-a request goes to among equals, from the same generator: on #752's Cell C
+a request goes to among equals, from the same generator: on wuhuikx/LLM-Booster#752's Cell C
 (DeepSeek-V4.1 2P2D c600) three seeds placed the burst's largest requests on
 the same instances.
 

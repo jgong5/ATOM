@@ -54,13 +54,13 @@ under ``COMPASS_TOKENIZER_GIL=1``. With ``COMPASS_TOKENIZER_GIL_SPREAD=<n>``
 (`GIL_SPREAD_ENV`) a job's locked share is cut into n equal pieces, each after
 an equal slice of its own work, as the segment tokenizer interleaves its Python
 work with each backend call; unset or ``1`` all of it follows the job's own
-work, as before. #734 Cell B DeepSeek-V4.1 1P1D (P at DP2):
+work, as before. wuhuikx/LLM-Booster#734 Cell B DeepSeek-V4.1 1P1D (P at DP2):
 in the hi record's c307 burst the API loop takes ~40 requests a second for 5 s
 (heads 84 in the first second, then 37-48 a second), each request's body read
 stretching from 0.3 ms alone to 456 ms on average, while ~8 cores of tokenizer
 threads run its tokenizer jobs (196 ms CPU each): the loop starves for the lock.
 
-With ``COMPASS_HTTP_ADMIT=<params.json | shipped name>`` (`ADMIT_ENV`, #752)
+With ``COMPASS_HTTP_ADMIT=<params.json | shipped name>`` (`ADMIT_ENV`, wuhuikx/LLM-Booster#752)
 the lock is shared, not taken whole (`SharedLock`): CPython hands the GIL
 round-robin among the threads that want it every switch interval
 (``sys.getswitchinterval()``, 5 ms, short against the sections here), so each
@@ -68,7 +68,7 @@ of n open sections, a job's locked share after its own work and each event-loop
 charge, runs at 1/n of its rate; it is work-conserving, a lone section's time
 is unchanged, and an open job's completion moves (its timer with it) whenever
 a section joins. No term of its own: the locked and free parts are the law's,
-as above. #752 hi c307 (1P1D) 300 s burst, CAL real record: the API loop's CPU
+as above. wuhuikx/LLM-Booster#752 hi c307 (1P1D) 300 s burst, CAL real record: the API loop's CPU
 share over a receive's wait is 0.54 / 0.38 / 0.26 / 0.21 / 0.13 with 1 / 2 /
 2.5 / 3.5 / 4+ tokenizer threads in their Python part, about ``1 / (1 + k)``,
 where the first-gap lock runs the loop at its whole rate in any gap. Its
@@ -89,7 +89,7 @@ inserts the timers of the frames the output threads ended, in (completion,
 channel, seq) order, once no frame is with an output thread. Without it a
 job is placed, and a frame's timer set, in whichever loop iteration first
 handles its thread's post, among that instant's other work, so the order of
-results due at one instant followed the wall (#752: IRS hi c307 runs on two
+results due at one instant followed the wall (wuhuikx/LLM-Booster#752: IRS hi c307 runs on two
 hosts, or on one at two loads, part at a station server-free time). With
 ``COMPASS_STATION_TRACE=1`` (`STATION_TRACE_ENV`) the station's submits,
 placements, loop holds, moved completions and frame timers are written, on the
@@ -100,7 +100,7 @@ frames' timers at EVERY iteration of the loop (`CompassSelector.select`, with a
 callback ready or not), not only at its idle point: a thread's post runs in the
 loop's next iteration, after the callback that was running, as asyncio and
 uvloop run a ``call_soon_threadsafe`` callback, not once the loop next has
-nothing ready (#752 IRSW3 w1c16: under ``1`` a D frontend's frames waited out
+nothing ready (wuhuikx/LLM-Booster#752 IRSW3 w1c16: under ``1`` a D frontend's frames waited out
 a chain of body-parse callbacks, >1 ms past the next iteration for 0.86% of
 them, at most 254 ms). The frames there are exactly those handled by then:
 the loop thread makes every release, and one on a thread channel returns only
@@ -242,7 +242,7 @@ def gil_spread() -> int:
 GIL_KEEP_S = 60.0
 GIL_PRUNE_EVERY = 4096
 
-#: ``<params.json | shipped name>``: the prefill frontend's admit order (#752):
+#: ``<params.json | shipped name>``: the prefill frontend's admit order (wuhuikx/LLM-Booster#752):
 #: the station's lock shared (`SharedLock`) and an HTTP request's head lag
 #: (`HttpChannel`); unset, empty or ``0``: neither, as before.
 ADMIT_ENV = "COMPASS_HTTP_ADMIT"
@@ -2142,7 +2142,7 @@ class HttpChannel:
     a locked section holds it (`CompassEventLoop.next_turn`): a frontend whose
     loop keeps up reads a burst's bodies at once and takes the smallest first,
     one starved of the lock by the segment tokenizer takes requests in as
-    their heads reached it. In the #752 Cell A v2 records a tight burst at
+    their heads reached it. In the wuhuikx/LLM-Booster#752 Cell A v2 records a tight burst at
     c64-c256 reaches the engine smallest first (Spearman against size +0.58 to
     +0.70) and the c512 300 s burst, over 13 s in head order, does not (-0.06);
     ``send`` everywhere costs c128's TPOT P90 5 points. With no lock it is
@@ -2254,7 +2254,7 @@ class HttpChannel:
     read is charged on the loop as it is made: ``fixed_s`` (``idle_s`` for a
     request that finds no intake under way) with a request's first read and
     ``per_byte_s`` on every read's bytes, the ``http_intake`` term's own, its
-    hull as above; none with no term. #752 cal b48 (96 bodies of ~1.5 kB at
+    hull as above; none with no term. wuhuikx/LLM-Booster#752 cal b48 (96 bodies of ~1.5 kB at
     once): the real loop takes every head in 3-16 ms after the burst, every
     body 16-33 ms, every tokenizer submit from 33 ms and hands the first
     request to the engine at 51.7 ms, where one turn a request handed it on at
@@ -2272,7 +2272,7 @@ class HttpChannel:
     (`CompassEventLoop._polls`): after an idle gap past the router's drop a
     burst's heads come one an iteration, each iteration as long as the loop's
     other work in it, while one on connections the last traffic left pooled
-    is read in one phase (#752 cal: b48 49.8 s after b40 reuses b40's 80 and
+    is read in one phase (wuhuikx/LLM-Booster#752 cal: b48 49.8 s after b40 reuses b40's 80 and
     opens 16; b40 50.1 s after sp, and pb64 397 s after ldl2, open all).
     With ``COMPASS_HTTP_INTAKE_UVLOOP_STEPS=c,d`` a request's first read takes
     ``1 - c - d`` of its ``fixed_s`` (``idle_s``), and the steps its template
@@ -2281,7 +2281,7 @@ class HttpChannel:
     read's.
 
     With ``COMPASS_HTTP_ADMIT=<params.json | shipped name>`` (`ADMIT_ENV`,
-    #752) a request that comes on the HTTP channel reaches this server's poll
+    wuhuikx/LLM-Booster#752) a request that comes on the HTTP channel reaches this server's poll
     phases, its place in the accept queue and its read order its head lag
     after its arrival, ``head_s_per_byte`` x its body bytes: the router hands
     a request on only once it has read the whole client body and parsed it
@@ -2293,7 +2293,7 @@ class HttpChannel:
     it is handed over. The request counts handled before that wait (its body is
     off the socket), so the clock moves on to it. Relayed requests, and cancels
     (no lag), are unchanged. The station's lock is shared under it as well
-    (`SharedLock`). #752 CAL real records (hi c307, c256, caladdps c307, cal
+    (`SharedLock`). wuhuikx/LLM-Booster#752 CAL real records (hi c307, c256, caladdps c307, cal
     c64 and c32 T0+300 s bursts): ordering client sends by ``send + a x bytes``
     gives the P head order best at a = 6.0 ns/B (mean Spearman 0.951 against
     0.881 at 0; leave-one-out 4.0-6.25 ns/B).
@@ -3074,7 +3074,7 @@ def _stamping(
     lookahead) and the loop is charged that time once it is sent, and sent
     whole (`_flush_writes`): advancing the clock before the router LP has it
     would wait for a grant the router LP, running and reading this response,
-    never gives. #752 CAL real records (cal, hi,
+    never gives. wuhuikx/LLM-Booster#752 CAL real records (cal, hi,
     caladdps, addp): the loop thread's CPU past F10's intake price is
     0.56 ms a response + 66 ns a prompt token (tools fit_loop.py, 2 s windows)."""
     start, chunks = None, []
@@ -3155,7 +3155,7 @@ def _flush_writes(loop, diag_s: float = DIAG_S) -> None:
     needs a grant blocks this thread, and the router LP gives that grant only
     once it has read this response: a large one (its ``prompt_token_ids``)
     that the socket did not take whole stays in the transport's buffer, which
-    only this thread's next poll phase would send. #752 IRS3 on loaded hosts:
+    only this thread's next poll phase would send. wuhuikx/LLM-Booster#752 IRS3 on loaded hosts:
     "released frontend-P->router:relay seq N has not reached the router",
     for good, at a seq that depended on the wall."""
     sel = getattr(loop, "_selector", None)

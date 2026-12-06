@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """The traffic LP's serial credit issue (``COMPASS_CLIENT_CREDIT_S``, bench 3
-E5, #752): one instant's sends leave a credit apart in seq order and a later
+E5, wuhuikx/LLM-Booster#752): one instant's sends leave a credit apart in seq order and a later
 instant's queue behind them; unset, every send leaves at its instant."""
 
 import math

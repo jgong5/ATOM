@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The fabric terms (`atom.compass.kv.fabric`): the NIC model's processor
 sharing, the Store owner model's windows, the CAL-anchor identities and the
-refusals of a run with no topology (#752).
+refusals of a run with no topology (wuhuikx/LLM-Booster#752).
 
 Every number below is either the bench's (the parameter file in the tree) or
 arithmetic on it, so a test that fails names a law that moved."""

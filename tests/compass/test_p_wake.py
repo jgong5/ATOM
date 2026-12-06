@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""COMPASS_P_WAKE (#752 Cell B P, pbaddpf): for the requests a prefill DP member
+"""COMPASS_P_WAKE (wuhuikx/LLM-Booster#752 Cell B P, pbaddpf): for the requests a prefill DP member
 pulls at its idle group's wake, the views before Phase 2 see a Store lookup in
 flight while its reply arrived later than the probe's offset past the wake (the
 member back from its idle point), and Phase 2's while it arrived later than its

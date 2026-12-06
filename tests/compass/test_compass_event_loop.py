@@ -672,7 +672,7 @@ def test_compass_off_keeps_uvloop_and_on_names_a_loop_uvicorn_builds(run):
 def test_select_returns_nothing_only_once_its_timeout_has_passed_on_the_lp_clock(
     run, monkeypatch, lp
 ):
-    # Under COMPASS_LP_PLACE=1 (#752 IRSW3) a select at the loop's idle point
+    # Under COMPASS_LP_PLACE=1 (wuhuikx/LLM-Booster#752 IRSW3) a select at the loop's idle point
     # that placed station jobs returns nothing at once, so asyncio takes the
     # timers it set into its next timeout; that is its only early return.
     monkeypatch.setenv(LP_PLACE_ENV, lp)
@@ -719,7 +719,7 @@ def test_select_returns_nothing_only_once_its_timeout_has_passed_on_the_lp_clock
 def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(
     run, caplog, monkeypatch, lp
 ):
-    # Under COMPASS_LP_PLACE=1 (#752 IRSW3) the loop waits for the open job at
+    # Under COMPASS_LP_PLACE=1 (wuhuikx/LLM-Booster#752 IRSW3) the loop waits for the open job at
     # its idle point, in the executor's placement, which warns once with its own
     # message; the selector's stall wait is not reached.
     monkeypatch.setenv(LP_PLACE_ENV, lp)
@@ -772,7 +772,7 @@ def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(
 def test_a_frame_ending_inside_a_busy_callback_chain_runs_right_after_the_running_callback(
     run, monkeypatch, lp, late
 ):
-    # #752 IRSW3 w1c16: under COMPASS_LP_PLACE=1 a frame an output thread ends
+    # wuhuikx/LLM-Booster#752 IRSW3 w1c16: under COMPASS_LP_PLACE=1 a frame an output thread ends
     # while the loop runs a chain of callbacks waits for the loop's idle point
     # (a D frontend's frames waited out back-to-back body-parse callbacks, up to
     # 254 ms). Under 2 its callback runs in the loop's next iteration, after the
@@ -2694,7 +2694,7 @@ def test_under_uvloop_steps_a_poll_phase_waits_for_the_ready_phase_s_steps(
 def test_under_admit_a_request_reaches_the_poll_phases_its_head_lag_late(
     run, monkeypatch, tmp_path
 ):
-    # COMPASS_HTTP_ADMIT (#752): a request reaches the poll phases its head lag
+    # COMPASS_HTTP_ADMIT (wuhuikx/LLM-Booster#752): a request reaches the poll phases its head lag
     # (here 1 us a body byte) after its arrival, as the router hands it on once
     # it has the whole body. The 1000-byte one, there at +1 ms, is read alone
     # (2 ms + 1 ms) and goes on at +4 ms; the 3000-byte one, there at +3 ms

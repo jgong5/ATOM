@@ -26,7 +26,7 @@
 //! process. Without the endpoint nothing here runs.
 //!
 //! With `ATOM_COMPASS_ROUTER_QUEUE` (a JSON [`QueueSpec`]) the router's
-//! per-request CPU is a queue (`COMPASS_ROUTER_QUEUE=1`, #752): a request
+//! per-request CPU is a queue (`COMPASS_ROUTER_QUEUE=1`, wuhuikx/LLM-Booster#752): a request
 //! passes the prepare pool, then a tokio worker; its relay to decode and each
 //! stream event take a worker too. Each holds its server for its CPU (bench 3:
 //! 0.36 ms + 19.2 ns a request body byte, split between the request and its

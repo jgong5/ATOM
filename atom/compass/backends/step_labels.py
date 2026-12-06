@@ -400,7 +400,7 @@ DUMMY_LOOP_ENV = "COMPASS_FIT_DUMMY_LOOP"
 #: tick's schedule; the request's own first forward later resumes it
 #: (`offload_resume`), with no walk or allocation, so an `admit` law on its
 #: admissions alone charges the park at the resume and nothing at the park.
-#: #734's cell B P at DP2 (hi c307, burst recovery): the E of a forward that
+#: wuhuikx/LLM-Booster#734's cell B P at DP2 (hi c307, burst recovery): the E of a forward that
 #: admits grew past the law with the group's parked tokens, -0.7 ms with none to
 #: +18 ms at 1-2M; leave-one-lane-out over CAL took admit's lane-sum error from
 #: 101% to 79%. Unset or ``0``, every sample's `parked` is 0 and a fit is as
@@ -415,7 +415,7 @@ ADMIT_PARK_ENV = "COMPASS_FIT_ADMIT_PARK"
 #: each saved chunk's source-safe report in the poll after a later forward
 #: (`EngineCore._poll_kv_transfer_progress` -> `_source_group_finished`), which
 #: on every chunk rebuilds the set of the whole save's blocks: work ~ the save's
-#: blocks x its chunks, its tokens squared. #734's cell B P at DP2 (py-spy CAL
+#: blocks x its chunks, its tokens squared. wuhuikx/LLM-Booster#734's cell B P at DP2 (py-spy CAL
 #: addendum caladdps, hi c307): E_out over 20 ms held 28-34% of E_out time, two
 #: thirds of it in that poll; E_out rose from 1.2 ms with no save handed out in
 #: the two forwards before to 30 ms past 262k saved tokens. Unset or ``0``,
