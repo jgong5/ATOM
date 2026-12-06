@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`scripts/compass/fit/dsv41_irsw4/`: the fit tools behind DeepSeek-V4.1 Cell B / Cell C's IRSW4 calibration (#752),
+"""`scripts/compass/fit/dsv41_irsw4/`: the fit tools behind DeepSeek-V4.1 Cell B / Cell C's IRSW4 calibration (wuhuikx/LLM-Booster#752),
 each run on a tiny synthetic fixture. The expected numbers were computed by the tools' original versions (the ones
 the shipped params record by sha256, README.md) on these same fixtures, so a reformat or a path change that moved any
 fitted value fails here. CPU only, stdlib fixtures, a few seconds."""

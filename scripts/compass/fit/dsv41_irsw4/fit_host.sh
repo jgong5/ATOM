@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# fit_host.sh OUT TREE MODE [ENV=VAL...] : the P host law fit of DeepSeek-V4.1 Cell B (#752), as the law
+# fit_host.sh OUT TREE MODE [ENV=VAL...] : the P host law fit of DeepSeek-V4.1 Cell B (wuhuikx/LLM-Booster#752), as the law
 # v2gA_h0bsq_r3kps's P host entry (token 78e61d86647c) was fitted: `compass fit host` from TREE over the cal + hi
 # prefill records, their client runs, the stated hops, COMPASS_FIT_GRADED_ONLY=1 and every other COMPASS_FIT_* unset
 # but the ENV=VAL arguments; MODE burst also passes cal's burst segments sd b40 b48 pb64 as --intake-burst-run, plain

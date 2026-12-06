@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""mk_aps_params.py FIT.json NAME OUT.json : aiperfstart (#752; originally mk_params.py).
+"""mk_aps_params.py FIT.json NAME OUT.json : aiperfstart (wuhuikx/LLM-Booster#752; originally mk_params.py).
 
 The aiperf start model's parameters file (compass_harness/compass_harness/aiperf_start_params/NAME.json) from
 aps_fit.py's output, with provenance: fit_tool_sha256 is the sha256 of the aps_fit.py beside this file, inputs_sha256

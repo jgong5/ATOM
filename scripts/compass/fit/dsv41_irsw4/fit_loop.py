@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""fit_loop.py OUT.json W_S NAME=STEPS_DIR,COHORT.json.gz ... : admitorder (#752), CAL real records only (PLAN_admit AMENDMENT 6).
+"""fit_loop.py OUT.json W_S NAME=STEPS_DIR,COHORT.json.gz ... : admitorder (wuhuikx/LLM-Booster#752), CAL real records only (PLAN_admit AMENDMENT 6).
 The prefill API loop's work at response time, beyond F10's http_intake: per W-s window of each record, y = the loop thread's CPU (its
 intake.stamps CPU clock) - F10's intake price of the requests it took in (fixed_s, or idle_s where the request's app start came after
 the previous body end; + per_byte_s x body bytes); fitted by non-negative least squares on [n responses, their prompt tokens] (the

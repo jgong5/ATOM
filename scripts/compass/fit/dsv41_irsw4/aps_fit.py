@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """aps_fit.py OUT.json REC.json.gz... [--boot N] [--seed S] [--jobs J] [--miss-feats mb,turns,index] :
-aiperfstart (c6 sub, 12-03; #752, CAL records only).
+aiperfstart (c6 sub, 12-03; wuhuikx/LLM-Booster#752, CAL records only).
 
 Fits the aiperf start-order model's parameters from aiperf's own per-request exports (extract.py rows: credit_issued_ns,
 request_start_ns, worker_id, http_req_data_sent, conversation_id, turn_index, x_correlation_id, agent_depth).

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """graft_law.py PARENT OUT FIT --kind KIND --token TOKEN [--fit-env copy|append] [--label TEXT] [--same KEY ...]
 
-A child law set from its parent and one fresh fit, the way DeepSeek-V4.1 Cell B's law lineage was built (#752):
+A child law set from its parent and one fresh fit, the way DeepSeek-V4.1 Cell B's law lineage was built (wuhuikx/LLM-Booster#752):
 v2gA_h0bsq_r3k --(P host refit, fit_host.sh)--> v2gA_h0bsq_r3kps --(P step refit, fit_steps.sh)--> v2gA_h0bsq_r3kpsC.
 
 PARENT is a law set dir (an artifact store holding host_laws/, step_linear_law/, ...) with its token list beside it,

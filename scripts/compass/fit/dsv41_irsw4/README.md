@@ -157,7 +157,7 @@ fixed paths made arguments; no fitted value moves (`tests/compass/test_fit_dsv41
 originals' outputs, and the reproduction in LLM-Booster#799 ran both versions on the real inputs). So a params file
 made here records the sha256 of the file here, not the original's; `repro_compare.py --ignore fit_tool_sha256`.
 
-| Here | Original (#752 scratch) | Original sha256 | Note |
+| Here | Original (wuhuikx/LLM-Booster#752 scratch) | Original sha256 | Note |
 |---|---|---|---|
 | `fit_admit.py` | `admitorder/tools/fit_admit.py` | `29e91eac1de6f100…` (= shipped `fit_tool_sha256`) | reformatted |
 | `fit_loop.py` | `admitorder/tools/fit_loop.py` | `3a9cf731eca85e3a…` (= shipped) | reformatted |

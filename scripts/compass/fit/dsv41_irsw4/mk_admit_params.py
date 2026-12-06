@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""mk_admit_params.py HEADFIT.json LOOPFIT.json OUT.json : admitorder (#752; originally mk_params2.py).
+"""mk_admit_params.py HEADFIT.json LOOPFIT.json OUT.json : admitorder (wuhuikx/LLM-Booster#752; originally mk_params2.py).
 
 COMPASS_HTTP_ADMIT's shipped params set dsv41_cal2 (atom/compass/admit_params/dsv41_cal2.json) from fit_admit.py's
 and fit_loop.py's outputs, unedited (dsv41_cal1's head lag + the loop's response terms, PLAN AMENDMENT 6), with both

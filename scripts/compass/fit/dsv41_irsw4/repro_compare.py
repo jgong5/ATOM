@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """repro_compare.py law|json SHIPPED REPRO [--map SHIPPED_PREFIX=REPRO_PREFIX ...] [--ignore KEY ...] [--rtol R]
 
-Checks a reproduced calibration artifact against the shipped one (#752 DeepSeek-V4.1 IRSW4, README.md).
+Checks a reproduced calibration artifact against the shipped one (wuhuikx/LLM-Booster#752 DeepSeek-V4.1 IRSW4, README.md).
 
 law: two law set dirs (artifact stores) file by file. json: two JSON files. Each file is IDENTICAL (same bytes),
 NORMALIZED (equal once every REPRO_PREFIX in a string is read as its SHIPPED_PREFIX, the keys named by --ignore are

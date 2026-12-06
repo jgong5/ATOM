@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""fit_admit.py OUT.json NAME=REALDUMP.json.gz ... : admitorder (#752), CAL real records only. Fits the head lag of
+"""fit_admit.py OUT.json NAME=REALDUMP.json.gz ... : admitorder (wuhuikx/LLM-Booster#752), CAL real records only. Fits the head lag of
 COMPASS_HTTP_ADMIT: a request's head reaches the P frontend `head_s_per_byte` x its body bytes after its client send (beyond a
 constant), the router handing it on once it has read and parsed the whole body. Data: each CAL burst's requests (intaketail seg.py
 real dumps: client send `cs` on the client's monotonic clock, the P app stamp `app` mapped to it, body bytes). Estimator: the alpha

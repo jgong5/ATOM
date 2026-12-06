@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# fit_steps.sh OUT TREE [ENV=VAL...] : the P step law fit of DeepSeek-V4.1 Cell B (#752), as the law
+# fit_steps.sh OUT TREE [ENV=VAL...] : the P step law fit of DeepSeek-V4.1 Cell B (wuhuikx/LLM-Booster#752), as the law
 # v2gA_h0bsq_r3kpsC's P step entry (token 1ef15307edea) was fitted: `compass fit steps --backend step-linear --form
 # history` from TREE over the cal + hi prefill records, their client runs and cal's ladders (ldl, ldl2), with
 # --cold-peer-rows --peer-share --keep-peer-tail and COMPASS_PREFILL_LABEL=record COMPASS_FIT_GRADED_ONLY=1
