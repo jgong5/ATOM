@@ -257,7 +257,7 @@ def _covered(law: dict) -> int | None:
         return None
     tokenizer = runfile._member(entry, "report").get("tokenizer", {})
     loads = []
-    for path in {p for fitted in tokenizer.values() for p in fitted["records"]}:
+    for path in sorted({p for fitted in tokenizer.values() for p in fitted["records"]}):
         if (plan := Path(path).parent.parent.parent / PLAN).is_file():
             segments = read_json(plan)["sequence"]
             widest = max(sum(n["concurrency"] for n in s["lanes"]) for s in segments)
