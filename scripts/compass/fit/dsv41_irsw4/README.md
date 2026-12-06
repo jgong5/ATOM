@@ -12,7 +12,7 @@ command that made the shipped artifact, its inputs and its outputs.
 | `atom/compass/admit_params/dsv41_cal2.json` | `COMPASS_HTTP_ADMIT=dsv41_cal2` | `fit_admit.py`, `fit_loop.py`, `mk_admit_params.py` |
 | `compass_harness/compass_harness/aiperf_start_params/dsv41_cal2.json` | `COMPASS_HARNESS_AIPERF_START=dsv41_cal2` | `aps_fit.py`, `mk_aps_params.py` |
 | `P_WAKE_PARAMS["dsv41_cal1"]` in `atom/compass/run/__init__.py` | `COMPASS_P_WAKE=dsv41_cal1` | `pwfit.py` |
-| the law set re-keyed for a head that keys laws with `fit_src` (main since #4291) | — | `rekey.py` |
+| the law set re-keyed for a head that keys laws with `fit_src` (main since #4291) and reads its DP wake from them (#4437) | — | `rekey.py` |
 | checking a reproduction against the shipped artifact | — | `repro_compare.py` |
 
 The inputs are the CAL records' derived files (step records' `intake.stamps`, aiperf exports, intake and wake dumps)
@@ -138,6 +138,7 @@ JSON file: compare that line with the dict). The lookup law constants `L0`, `LK`
 ## 5. Re-keying the laws for a head
 
 ```bash
+HOST_TERMS='{"idle_group_period_s": 0.00542, "dp_wake_s": 0.00134}' \
 PYTHONPATH=$HEAD python3 scripts/compass/fit/dsv41_irsw4/rekey.py OLD_STORE NEW_STORE \
   $(cd / && PYTHONPATH=$HEAD python3 -c 'from atom.compass.run import atom_digest; print(atom_digest())') \
   'rocm 7.2.4 / aiter <the image aiter> / rccl 2.27.7' 1ef15307edea 9d1144915c99 -- 78e61d86647c 81218f891e9b
@@ -147,6 +148,15 @@ PYTHONPATH=$HEAD python3 scripts/compass/fit/dsv41_irsw4/rekey.py OLD_STORE NEW_
 probe entry to the head's atom digest and software stack and adds `fit_src` to the step and host keys, without a refit;
 prints each named token's new one and `TOKENS ...`. It needs a head whose `atom.compass.backends.step_linear_fit` has
 `fit_src` (main since #4291, so this tree once merged there); on 752/dev trees, this branch's base, it cannot import.
+
+`HOST_TERMS`, a JSON object, adds those top-level terms to each host entry's params before its `fit_src` is computed;
+an entry that already holds a term at another value refuses. A head since #4437 reads `dp_wake_s` and
+`idle_group_period_s` from the host laws, and a DP member of a Mooncake Store engine refuses laws without `dp_wake_s`,
+so `v2gA_h0bsq_r3kpsC` runs there only re-keyed with them. The two values are carried from the r3k runner env, not
+refitted: `COMPASS_DP_WAKE_S=0.00134 COMPASS_IDLE_DP_GROUP_PERIOD_S=0.00542`, which #4292's brief Notes list and every
+IRSW4 run set (c2int's `run_int4.sh`); IRSW4 neither fitted nor changed them. jgong5/ATOM#4479's named result ran on
+the store this command writes: step tokens `188dc34c0b3a 696b83187c31`, host tokens `57c5cd5bd3de 00fb71323687` at
+atom digest `ced8cfb678b0…` and aiter `82b6b4f19`.
 
 ## 6. Checking a reproduction
 
@@ -171,7 +181,7 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 | `aps_fit.py` | `aiperfstart/tools/aps_fit.py` | `e96412ff64055526…` | shipped records `6538dd75652f0efd…`, the version one minute before `--boot-sweeps` was added; it is not kept. `e96412ff…` with `--boot-sweeps 1` is that bootstrap. Reformatted; `_boot` takes the sweeps with its task |
 | `mk_aps_params.py` | `aiperfstart/tools/mk_params.py` | `aab70c99554dc351…` | reformatted; tool path beside it |
 | `pwfit.py` | `pbaddpf/tools/pwfit.py` | `b6ff1430f0d478cf…` | reformatted |
-| `rekey.py` | `task-4291/rekey.py` | `29276f4782b6180f…` | header, an unused name |
+| `rekey.py` | `task-4291/rekey.py` | `29276f4782b6180f…` | header, an unused name; `HOST_TERMS` (jgong5/ATOM#4479) |
 | `digest.py` | `cellb/tools/digest.py` | `fb18cf9902fc0686…` | reformatted |
 | `fit_host.sh` | `cellb/intake/fit_host_q.sh` | `82c0c8f6729b4d32…` | paths as arguments / env |
 | `fit_steps.sh` | `c2fix_f2p/tools/fit_f2p.sh` | `c0ded746da947287…` | paths as arguments / env |

@@ -950,3 +950,88 @@ def test_rekey_moves_a_store_to_a_head_digest(tmp_path):
     )
     assert he["key"]["fit_src"] == hp["key"]["fit_src"] == fit_src(host_law)
     assert "re-keyed without a refit by #4291" in he["provenance"]["produced_by"]
+
+
+def test_rekey_host_terms_give_a_store_dp_member_its_wake(tmp_path):
+    """With HOST_TERMS, rekey.py writes host-law terms into each host entry before its fit_src: the head reads the DP
+    wake from the host laws (#4437), and a DP member of a Mooncake Store engine refuses laws re-keyed without it, as
+    IRSW4's were fitted while runs set it by variable. A host entry that holds a term at another value refuses.
+    """
+    from types import SimpleNamespace
+
+    from atom.compass.backends.step_linear_fit import fit_src
+    from atom.compass.run import dp_wake_s
+
+    host_key = {
+        "device": "MI355X gfx950",
+        "engine_config": json.dumps(
+            {"data_parallel_size": 2, "tensor_parallel_size": 1}
+        ),
+        "model": "sha256:" + "8" * 64,
+        "software_stack": STACK_OLD,
+        "torch": "2.10.0+rocm7.2.4.git3d3aa833",
+        "atom_src": ATOM_OLD,
+        "host_cpu": "AMD EPYC 9575F 64-Core Processor",
+    }
+    host_law = {
+        "key": {"atom": ATOM_OLD, "software_stack": STACK_OLD},
+        "laws": {"prefill": {"E": [0.001, 0.0, 0.0]}},
+    }
+    terms = {"idle_group_period_s": 0.00542, "dp_wake_s": 0.00134}
+    member = SimpleNamespace(
+        parallel_config=SimpleNamespace(data_parallel_size=2),
+        kv_transfer_config={"kv_connector": "mooncake_store"},
+    )
+    stack = "rocm 7.2.4 / aiter 82b6b4f19 / rccl 2.27.7"
+
+    def rekeyed(old, name, env, check=True):
+        p = py(
+            "rekey.py",
+            old,
+            tmp_path / name,
+            "a" * 64,
+            stack,
+            "--",
+            "78e61d86647c",
+            env={**HEAD, **env},
+            check=check,
+        )
+        if not check:
+            return p
+        (d,) = (tmp_path / name / "host_laws").glob(f"*-{p.stdout.split()[-1]}")
+        return json.loads((d / "entry.json").read_text()), json.loads(
+            (d / PARAMS).read_text()
+        )
+
+    old_entry(
+        tmp_path / "old",
+        "host_laws",
+        "AMD-EPYC-7d7bd41e-78e61d86647c",
+        host_key,
+        host_law,
+    )
+    bare_entry, bare = rekeyed(tmp_path / "old", "bare", {})
+    with pytest.raises(ValueError, match="hold no dp_wake_s"):
+        dp_wake_s(bare, member)
+    entry, params = rekeyed(
+        tmp_path / "old", "terms", {"HOST_TERMS": json.dumps(terms)}
+    )
+    assert (
+        dp_wake_s(params, member) == 0.00134
+        and params["idle_group_period_s"] == 0.00542
+    )
+    assert params["laws"] == host_law["laws"] and params["key"]["atom"] == "a" * 64
+    assert (
+        entry["key"]["fit_src"] == params["key"]["fit_src"] == fit_src(host_law | terms)
+    )
+    assert entry["key"]["fit_src"] != bare_entry["key"]["fit_src"]
+    assert "host terms" in entry["provenance"]["produced_by"]
+
+    held = {**host_law, "dp_wake_s": 0.002}
+    old_entry(
+        tmp_path / "held", "host_laws", "AMD-EPYC-7d7bd41e-78e61d86647c", host_key, held
+    )
+    p = rekeyed(
+        tmp_path / "held", "refused", {"HOST_TERMS": json.dumps(terms)}, check=False
+    )
+    assert p.returncode and "dp_wake_s is 0.002, not 0.00134" in p.stderr

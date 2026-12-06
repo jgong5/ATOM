@@ -10,7 +10,14 @@ entry of the kinds in REKEYED moves:
     its atom_src cell and its params' key.atom; a step entry's key
     source_root and its atom_src cell; any other atom_src cell;
   - a step or host entry's key gains fit_src (the sha256 of its fitted
-    entry without a key, step_linear_fit.fit_src), as the head keys them.
+    entry without a key, step_linear_fit.fit_src), as the head keys them;
+  - with HOST_TERMS set to a JSON object of host-law terms, e.g.
+    '{"idle_group_period_s": 0.00542, "dp_wake_s": 0.00134}', each host
+    entry's params take those top-level terms before its fit_src is computed.
+    A head that reads a term from the host laws (#4437: dp_wake_s,
+    idle_group_period_s) refuses laws without it, where the old store's runs
+    set it by variable (COMPASS_DP_WAKE_S, COMPASS_IDLE_DP_GROUP_PERIOD_S);
+    an entry that already holds a term at another value refuses.
 Members are written back unchanged but a step entry's params, whose
 platform's stack moves, and a host entry's, whose key moves as above. Any other kind's directory is copied as it is. Prints each
 named token's new one, then "TOKENS" and the new step and host tokens.
@@ -19,6 +26,7 @@ Run with PYTHONPATH naming the head's tree.
 
 import datetime
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -74,6 +82,13 @@ def rekey(d: Path, new: ArtifactStore, kind: Kind, atom: str, stack: str) -> str
         params["key"]["atom"] = atom
         if "software_stack" in params["key"]:
             params["key"]["software_stack"] = stack
+        terms = json.loads(os.environ.get("HOST_TERMS") or "{}")
+        for term, value in terms.items():
+            if params.get(term, value) != value:
+                raise SystemExit(f"{d}: {term} is {params[term]}, not {value}")
+            params[term] = value
+        if terms:
+            moved.append(f"host terms {terms}")
         params["key"]["fit_src"] = key["fit_src"] = fit_src(params)
         members[PARAMS] = json.dumps(params).encode()
     if was_atom is not None and was_atom != atom:
