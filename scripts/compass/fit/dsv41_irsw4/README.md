@@ -24,6 +24,9 @@ file's sha256 and a step-by-step recipe, is described in LLM-Booster#799 (`compa
 
 - A CPU container of the image the fits ran in, `rocm/atom-dev:nightly_202611151511`, with `$T` on `PYTHONPATH` for the
   law fits (`compass fit host` / `compass fit steps`); no GPU. Python 3.12 (the image's). The other tools are stdlib only.
+- `fit_loop.py` and `aps_fit.py` reproduce the shipped bytes under Python 3.10 (g08's host python, 3.10.12, where they
+  first ran). Under 3.12 the compensated float `sum()` moves their last bits (about 1e-13 relative): equal values, other
+  bytes. `fit_admit.py` and `pwfit.py` give the same bytes under both.
 - `PYTHONDONTWRITEBYTECODE=1`, run from `/` (the law fits `cd /` themselves).
 - The law fits read the records at whatever path they are given and write that path into the entries' provenance;
   `repro_compare.py --map` reads a copy's path as the original's.
@@ -56,6 +59,9 @@ python3 scripts/compass/fit/dsv41_irsw4/repro_compare.py law $PKG/laws/v2gA_h0bs
   --map /var/tmp/perzhang_cellb2/runs=$PKG/inputs/runs --map <the original fit dirs>=<yours>
 ```
 
+- Both fits also read each record's D side (`$RUNS/<record>/real/decode`, beside `prefill`): `compass fit host` takes a
+  record's `../decode`, and without it the client runs match no request ("client runs [...] name no request this
+  record's steps hold").
 - `fit_host.sh OUT TREE MODE [ENV=VAL...]`: `compass fit host` over `$RUNS/{cal,hi}/real/prefill`, the client runs of
   cal's sd sp b40 b48 pb64 c64:600 c32:600 c16:600 c8:600 and hi's c256:900 c307:900, with burst mode cal's sd b40 b48
   pb64 as `--intake-burst-run`, stated hops `router_s=0.0015 kv_write_req_s=0.000106`, `COMPASS_FIT_GRADED_ONLY=1`,
