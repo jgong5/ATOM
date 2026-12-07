@@ -326,7 +326,8 @@ the prefix cache counted.
 An optional ``ingress`` states an encoding ingress in front of the run's
 first server, or its router (`atom.compass.ingress`), which a ``host`` entry
 may state as a term of its own: the traffic LP prices its hop on the HTTP
-channel, so no server LP reads it and the channel table is the same.
+channel, so the channel table is the same, and a server behind it charges no
+prompt encode (`tokenizer`).
 
 The API server's ``--compass-clock-endpoint`` sets `CLOCK_ENV`: the authority
 is not co-hosted but served by `authority`, its own process started before the
@@ -3631,12 +3632,11 @@ def tokenizer(tok, config) -> None:
     ends the run before the server serves (`_end_before_serving`). With no
     term, `tok` is charged 0 s; ``segment`` wraps the segment tokenizer,
     and its ``chars_per_s`` charges each comparison of its stored-prefix search.
-    In a run file that states an encoding ingress, the term's encode kinds
-    (`PROMPT_ENCODE_TERMS`) charge nothing: the ingress encoded the prompt,
-    priced on the traffic LP, and the server took its ids.
     Beneath those charges, a segment text any frontend of the deployment has
     encoded is read back rather than encoded again (`token_ids`), charged the
-    same.
+    same. In a run file that states an encoding ingress, the term's encode
+    kinds (`PROMPT_ENCODE_TERMS`) charge nothing: the ingress encoded the
+    prompt, priced on the traffic LP, and the server took its ids.
 
     On a real run recording its steps (`parity.ENV`), it records instead
     (`_record_host`); with neither, `tok` is left as it is.
@@ -3667,12 +3667,9 @@ def tokenizer(tok, config) -> None:
         _end_before_serving(run, e)
         raise
     if term is not None and stated_ingress(run) is not None:
-        # Behind an encoding ingress the ingress renders and tokenizes each
-        # prompt, and the server takes its token ids and encodes nothing (a
-        # record behind it holds no encode call while its client runs). The
-        # run prices that encode on the traffic LP (`atom.compass.ingress`);
-        # the client's own body still reaches this server, which encodes it
-        # for its ids, charged nothing. Its decodes are its own.
+        # A record behind an ingress holds no encode call while its client
+        # runs; the client's own body still reaches this server, which encodes
+        # it for its ids.
         term = {k: v for k, v in term.items() if k not in PROMPT_ENCODE_TERMS}
     if isinstance(run.get("host"), list):
         _frontend_host = host
