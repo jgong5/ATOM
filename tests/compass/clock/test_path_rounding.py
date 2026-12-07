@@ -69,9 +69,7 @@ def _table(lead=True, bypass=True, router_in=ROUTER_IN):
 
 @pytest.mark.parametrize("run", sorted(FAILED))
 @pytest.mark.parametrize("lead", [True, False], ids=["lead", "no_lead"])
-def test_traffic_takes_the_forwarded_done_of_the_failing_run_at_its_arrival(
-    run, lead
-):
+def test_traffic_takes_the_forwarded_done_of_the_failing_run_at_its_arrival(run, lead):
     T, router_in = FAILED[run]
     table = _table(lead, router_in=router_in)
     ca = ClockAuthority(table, ceilings=True, wide_ceilings=True)
