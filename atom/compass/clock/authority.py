@@ -21,8 +21,9 @@ call and sends nothing) or the earliest unreleased message on one of its
 offering channels, whichever is first; and while it waits in NER, the least of
 its target, its daemon deadline and its earliest unreleased message. A waiting LP *i* is granted
 exactly ``N[i]``, and only when ``N[i] < min over j != i of (N[j] + D(j->i))``.
-``D`` is the channel table's least summed lookahead over every channel path, so
-an idle LP between two others does not hide the first from the third. The comparison is strict: a
+``D`` is the channel table's least summed lookahead over every channel path,
+less `PATH_SLACK_S` on a path of two hops or more, so an idle LP between two
+others does not hide the first from the third. The comparison is strict: a
 message not yet reported arrives no earlier than its sender's ``N`` plus that
 distance, so a strict grant never reaches it. Waiting LPs are tried in
 ``(N, name)`` order and the scan restarts after every grant.

@@ -603,7 +603,8 @@ Per LP *i*: `now[i]`; a state in `{running, TAR, NER}`; and the target it asked 
 or `t` and `t_daemon`). Per channel: every registered message as `seq -> arrival`, and
 which of them a grant has already released. Static: the channel table (lookahead sources, below), from
 which the CA computes once, by Floyd–Warshall, `D(j->i)` — the least total lookahead
-over any channel path from *j* to *i*.
+over any channel path from *j* to *i*, less the path slack where that path has two hops
+or more (Grant rule).
 
 #### Grant rule
 
@@ -662,6 +663,20 @@ PDES term: Ayani's distance-between-objects LBTS (Fujimoto, ch. 3). Each part ma
   `LBTS(frontend-D) = min(9.0 + 0.6, inf, inf, inf) = 9.6`: correct.
 - **Strict.** A message not yet reported to the CA has arrival `>=` its sender's
   `now + L`, so a strict grant never reaches it.
+- **A path of two hops or more leaves off a slack.** Each LP stamps a send on the clock
+  it holds, and one that sends on what it took, as the router forwards a `[DONE]` under
+  a stream bypass (D7), holds the arrival: a message two hops out lands at
+  `(t + L1) + L2`, which floats round below `t + (L1 + L2)`, the sum a term adds to a
+  start, by up to half an ulp of the time at each addition. So every precomputed term of
+  a path of two hops or more, here and in D3.6 and D3.7 (`D(j->i)`, a ceiling's cycle, a
+  class's reach, a decode-lead group's least `L(c) + reach(c, i)`, a TAR hop), is its
+  least total lookahead less `PATH_SLACK_S`, 2^-26 s, or half that lookahead where it is
+  shorter than twice the slack (`authority.py::_path`). 2^-26 s covers 16 roundings at
+  times below 2^24 s. A one-hop term is the sender's own sum and keeps its whole
+  lookahead. Without the slack, DeepSeek-V4.1 grid runs g1280_3P1D, g512_4P2D and
+  g1280_5P2D ended with `BackdatedEvent`: traffic stepped on its own, below a ceiling
+  resting on the sum, to the arrival of a `[DONE]` the router had forwarded one ulp below
+  it ([#4508](https://github.com/jgong5/ATOM/issues/4508)).
 - **With wide local grants, `D` follows the declared channel reactions**, and an LP that
   declares them has a term of its own (*Wide local grants*, below; D3.6).
 
@@ -4317,7 +4332,7 @@ Ordered by how much they could cost.
 | D0 | Fresh design; prior branches referenced at the design level only, not as a code-port plan | 2026-09-17 |
 | D1 | Keep ATOM's multi-process / multi-thread topology; additive changes only | 2026-09-17 |
 | D2 | "Two nodes" means true PD disaggregation, realised as two containers on one physical node | 2026-09-17 |
-| D3 | Central Clock Authority acting as the HLA RTI (`advance_to` = TAR, idle point = NER, grant = TAG); an LP is a process group with one clock owner per process, and zero-lookahead couplings collapse into one LP; the CA grants a DP group's LP a round only after every rank has asked it or, under local grants below a ceiling, owes it; a grant is strictly below the lookahead-distance LBTS and waits for the messages already in transit (Fujimoto counters); a TAR holding an arrival on an offering channel is granted that arrival first, so the clock owner makes the send a handler offered at its message's arrival; a run finishes when no essential work is left; on a server open to clients that test ends a client run, as HLA's join, resign and synchronization point frame it, and the finish comes after the client runs the run file declares; under wide local grants a ceiling's cycle counts only the LPs that can react, and a TAR's grant sends its messages below the ceiling ahead | 2026-09-18; revised 2026-09-28, 2026-10-02, 2026-10-14 (#966), 2026-11-08 (#2820), 2026-11-09 (#2993), 2026-11-20 (#3767) and 2026-11-25 (#3968) |
+| D3 | Central Clock Authority acting as the HLA RTI (`advance_to` = TAR, idle point = NER, grant = TAG); an LP is a process group with one clock owner per process, and zero-lookahead couplings collapse into one LP; the CA grants a DP group's LP a round only after every rank has asked it or, under local grants below a ceiling, owes it; a grant is strictly below the lookahead-distance LBTS and waits for the messages already in transit (Fujimoto counters); a TAR holding an arrival on an offering channel is granted that arrival first, so the clock owner makes the send a handler offered at its message's arrival; a run finishes when no essential work is left; on a server open to clients that test ends a client run, as HLA's join, resign and synchronization point frame it, and the finish comes after the client runs the run file declares; under wide local grants a ceiling's cycle counts only the LPs that can react, and a TAR's grant sends its messages below the ceiling ahead; a term of a path of two hops or more leaves off a path slack, 2^-26 s, as a forwarded message's arrival rounds below its sender's start plus the path's sum | 2026-09-18; revised 2026-09-28, 2026-10-02, 2026-10-14 (#966), 2026-11-08 (#2820), 2026-11-09 (#2993), 2026-11-20 (#3767), 2026-11-25 (#3968) and 2026-12-07 (#4508) |
 | D3.1 | Single CA with a hierarchy-ready interface; LP count scales with replicas and PP stages, not with GPUs | 2026-09-18 |
 | D3.2 | Always-on causality detectors: a straggler check against the receiver's last drain (fails the run); a stall the CA cannot see prints one diagnostic after 30 wall seconds and keeps waiting, never aborting; clock-source CI lint | 2026-09-19; revised 2026-09-28 |
 | D3.3 | CA deploys two ways from one implementation: co-hosted in the API-server process by default, standalone server via `--compass-clock-endpoint` for multi-container runs (1P+1D in M1 and M2) | 2026-09-19 |
