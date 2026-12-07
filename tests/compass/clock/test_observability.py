@@ -377,11 +377,11 @@ def test_the_dump_renders_every_lp_and_nothing_else():
         "    from b N+D inf",
         "    from c N+D inf",
         "b TAR now 0.25s target 3.0s N 3.0s",
-        "    from a N+D 0.5s <- binds",
+        f"    from a N+D {0.5 - PATH_SLACK_S}s <- binds",
         "    from c N+D inf",
         "c running now 0.5s target none N 0.5s",
-        f"    from a N+D {1.0 - PATH_SLACK_S}s <- binds",  # two hops
-        "    from b N+D 3.5s",
+        f"    from a N+D {1.0 - PATH_SLACK_S}s <- binds",
+        f"    from b N+D {3.0 + (0.5 - PATH_SLACK_S)}s",
     ]
 
 

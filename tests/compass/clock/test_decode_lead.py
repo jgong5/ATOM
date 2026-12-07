@@ -224,7 +224,7 @@ def test_a_decode_frontend_woken_only_by_outputs_leaves_its_engine_at_the_long_r
     granted = [(lp, g) for lp, g, _ in replies]
     if lead is None:
         assert granted == [(FD, FLOOR)]
-        assert _term(ca, FD, ED) == pytest.approx(FLOOR + DECODE_IPC)
+        assert _term(ca, FD, ED) == pytest.approx(FLOOR + DECODE_IPC - PATH_SLACK_S)
         return
     assert granted == [(FD, FLOOR), (ED, 0.03)]
     assert _term(ca, FD, ED) == pytest.approx(FLOOR + LONG)
@@ -237,7 +237,7 @@ def test_a_relay_released_to_a_decode_frontend_holds_its_engine_at_its_request_h
     assert ca.on_request(ED, TAR, 0.03, []) == []
     replies = ca.on_request(ROUTER, NER, INF, [(D_RELAY, 0, RELAY)])
     assert [(lp, g) for lp, g, _ in replies] == [(FD, RELAY)]
-    assert _term(ca, FD, ED) == pytest.approx(RELAY + DECODE_IPC)
+    assert _term(ca, FD, ED) == pytest.approx(RELAY + DECODE_IPC - PATH_SLACK_S)
 
 
 def test_an_own_event_waking_a_decode_frontend_puts_its_request_at_its_clock():
@@ -246,7 +246,7 @@ def test_an_own_event_waking_a_decode_frontend_puts_its_request_at_its_clock():
     assert ca.on_request(ED, TAR, 0.03, []) == []
     replies = ca.on_request(FD, NER, 0.001, [])
     assert [(lp, g) for lp, g, _ in replies] == [(FD, 0.001)]
-    assert _term(ca, FD, ED) == pytest.approx(0.001 + DECODE_IPC)
+    assert _term(ca, FD, ED) == pytest.approx(0.001 + DECODE_IPC - PATH_SLACK_S)
 
 
 @pytest.mark.parametrize("target, granted", [(0.009, True), (0.0101, False)])
@@ -262,7 +262,7 @@ def test_a_timer_pending_at_the_last_ner_bounds_every_channel_from_its_deadline(
     replies = ca.on_request(ED, TAR, target, [(D_OUTPUT, 0, FLOOR)])
     got = [(lp, g) for lp, g, _ in replies]
     assert got == ([(FD, FLOOR), (ED, target)] if granted else [(FD, FLOOR)])
-    assert _term(ca, FD, ED) == pytest.approx(0.01 + DECODE_IPC)
+    assert _term(ca, FD, ED) == pytest.approx(0.01 + DECODE_IPC - PATH_SLACK_S)
 
 
 def test_an_unreleased_relay_bounds_an_idle_frontend_s_request_by_the_intake():
@@ -342,7 +342,7 @@ def test_a_raised_promise_gets_no_reply_and_grants_what_it_makes_due():
 
 
 FINISH1 = "engine-P0->frontend-P0:finish#dp1"
-# A finish relayed to engine-D0, a path of several hops.
+# A finish relayed to engine-D0, less the path slack.
 FINISH_BACK = IPC + CANCEL_BACK - PATH_SLACK_S
 
 

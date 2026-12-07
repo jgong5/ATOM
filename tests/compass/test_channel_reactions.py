@@ -156,14 +156,14 @@ def _router_term(pending, reactions=None, wide=True):
 
 @pytest.mark.parametrize(
     "reactions, back",
-    [(None, STREAM_BACK - PATH_SLACK_S), ({}, RELAY)],  # a way back of several hops
+    [(None, STREAM_BACK), ({}, RELAY)],
     ids=["declared", "#3968"],
 )
 def test_a_stream_event_pending_at_the_router_holds_a_frontend_at_its_way_back(
     reactions, back
 ):
     term = _router_term([(STREAM, 0, ROUTER_IN)], reactions)
-    assert term == pytest.approx(ROUTER_IN + back)
+    assert term == pytest.approx(ROUTER_IN + back - PATH_SLACK_S)
 
 
 @pytest.mark.parametrize("kind", [RELAY_IN, HTTP_IN], ids=["relay", "cancel"])
@@ -173,14 +173,15 @@ def test_a_relay_or_a_cancel_pending_at_the_router_holds_a_frontend_at_the_relay
     """A cancel comes from traffic, which then runs no longer: frontend-P0,
     running at 0, holds the router instead."""
     if kind == RELAY_IN:
-        assert _router_term([(kind, 0, ROUTER_IN)]) == pytest.approx(ROUTER_IN + RELAY)
+        term = _router_term([(kind, 0, ROUTER_IN)])
+        assert term == pytest.approx(ROUTER_IN + RELAY - PATH_SLACK_S)
         return
     ca = _idle_but((TRAFFIC, FD, FP))
     assert ca.on_request(FD, TAR, 0.004, []) == []
     assert ca.on_request(TRAFFIC, NER, INF, [(kind, 0, ROUTER_IN)]) == []
     rows = {r.lp: r for r in ca.lp_table()}
     assert rows[ROUTER].state == NER
-    assert dict(rows[FD].row)[ROUTER] == pytest.approx(ROUTER_IN + RELAY)
+    assert dict(rows[FD].row)[ROUTER] == pytest.approx(ROUTER_IN + RELAY - PATH_SLACK_S)
 
 
 def test_the_earliest_of_each_kind_counts_until_it_is_released():
@@ -188,7 +189,7 @@ def test_the_earliest_of_each_kind_counts_until_it_is_released():
     relay's term, 3 ms plus the relay hop, is the lesser. With every other LP
     idle, the router is granted the stream event, and only the relay is left."""
     pending = [(STREAM, 0, 0.002), (RELAY_IN, 0, 0.003)]
-    assert _router_term(pending) == pytest.approx(0.003 + RELAY)
+    assert _router_term(pending) == pytest.approx(0.003 + RELAY - PATH_SLACK_S)
     ca = _idle_but((ROUTER, FD), pending)
     assert ca.on_request(FD, NER, INF, pending[:1]) == []
     [(lp, g, released)] = ca.on_request(ROUTER, NER, INF, [])
@@ -231,12 +232,12 @@ def test_the_router_s_own_events_hold_a_frontend_at_the_relay_hop(state):
     rows = {r.lp: r for r in ca.lp_table()}
     assert rows[ROUTER].state == state
     now = 0.0 if state == "running" else 0.5
-    assert dict(rows[FD].row)[ROUTER] == pytest.approx(now + RELAY)
+    assert dict(rows[FD].row)[ROUTER] == pytest.approx(now + RELAY - PATH_SLACK_S)
 
 
 def test_without_wide_ceilings_the_declaration_changes_nothing():
     term = _router_term([(STREAM, 0, ROUTER_IN)], wide=False)
-    assert term == pytest.approx(ROUTER_IN + RELAY)
+    assert term == pytest.approx(ROUTER_IN + RELAY - PATH_SLACK_S)
     plain = ClockAuthority(_table({}), ceilings=True)
     declared = ClockAuthority(_table(), ceilings=True)
     assert plain._from == declared._from and plain._cycle == declared._cycle
@@ -247,7 +248,7 @@ def test_without_wide_ceilings_the_declaration_changes_nothing():
 
 @pytest.mark.parametrize(
     "reactions, back",
-    # Each a cycle of several hops, less the path slack.
+    # Each less the path slack.
     [(None, ROUTER_IN + STREAM_BACK - PATH_SLACK_S), ({}, ROUTER_S - PATH_SLACK_S)],
     ids=["declared", "#3968"],
 )

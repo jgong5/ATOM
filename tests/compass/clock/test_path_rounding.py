@@ -24,18 +24,32 @@ What each group defends:
   runs' decode had four API servers; at one, the decode frontend's own term
   is the same, and the cases here run that.
 * **Every path.** For random starts, each term of an LBTS is at or below what
-  any path of one or two hops with no delay between brings, hop by hop, and a
-  single hop's term is its lookahead, as before.
+  any path of one or two hops with no delay between brings, hop by hop, and
+  every term, one hop's included, leaves off `PATH_SLACK_S`.
+* **A return through an LP in TAR** (#4510). A ceiling adds that term to its
+  grant ``g``, ``g + ((N[j] - g) + L)``, where the LP sends at ``N[j] + L``:
+  of #4510's 2,000,000 draws, 8 put the ceiling above that send when the term
+  kept its whole lookahead.
+* **The run file's refusals**, which keep the slack above what a path rounds
+  by: a ``bound_s`` past 2**24 s, and a lookahead under twice the slack.
 """
 
+import json
 import math
 import random
 
 import pytest
 
+from atom.compass import run as compass_run
 from atom.compass.clock import NER, TAR, ClockAuthority, LpId
 from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.clock.channels import DecodeLead, prefill_decode_table
+from atom.compass.clock.channels import (
+    ANY,
+    ChannelTable,
+    DecodeLead,
+    prefill_decode_table,
+)
+from atom.compass.clock.registry import LpRegistry
 
 INF = math.inf
 #: g1280_3P1D's run file: prefill's ipc_s and the router's hop in, the
@@ -138,8 +152,7 @@ def test_each_term_is_at_or_below_what_any_path_brings_hop_by_hop(lead, bypass):
                 continue
             term = _term(ca, table, j, i, path[0])
             if len(path) == 1:
-                # One hop: the sender adds its lookahead as the term does.
-                assert term <= path[0].lookahead_s
+                assert term <= path[0].lookahead_s - PATH_SLACK_S
             for t in starts:
                 arrival = t
                 for hop in path:
@@ -149,7 +162,7 @@ def test_each_term_is_at_or_below_what_any_path_brings_hop_by_hop(lead, bypass):
     assert checked > 1000
 
 
-def test_a_two_hop_term_leaves_off_the_path_slack_and_one_hop_none():
+def test_every_term_leaves_off_the_path_slack_one_hop_included():
     table = _table()
     ca = ClockAuthority(table, ceilings=True, wide_ceilings=True)
     straight = table.lookahead(f"{SENDER.name}->traffic:stream")
@@ -157,4 +170,70 @@ def test_a_two_hop_term_leaves_off_the_path_slack_and_one_hop_none():
     assert _term(ca, table, SENDER, TRAFFIC, final) == straight - PATH_SLACK_S
     engine = LpId("engine-D")
     output = table.channel(f"{engine.name}->{SENDER.name}:output#dp0")
-    assert _term(ca, table, engine, SENDER, output) == output.lookahead_s
+    assert _term(ca, table, engine, SENDER, output) == (
+        output.lookahead_s - PATH_SLACK_S
+    )
+
+
+#: #4510's lookaheads, g1280_3P1D's hops and sums of them.
+LOOKAHEADS = (
+    0.000106,
+    6.103515625e-05,
+    8.93e-06,
+    1.5631e-05,
+    0.00156103515625,
+    0.00149107,
+    0.00155210515625,
+)
+
+
+def _pair(back: float) -> ClockAuthority:
+    """LP a's request to b at `FLOOR`, which b, under a decode lead, answers
+    at once on its output to a at `back`; b waits in TAR."""
+    a, b = LpId("a"), LpId("b")
+    registry = LpRegistry()
+    registry.register(a)
+    registry.register(b)
+    table = ChannelTable(registry)
+    table.declare("a->b:request", a, b, FLOOR, "inline")
+    table.declare("b->a:output", b, a, back, "inline")
+    table.decode_lead = True
+    table.mark_reactions(b, {ANY: {ANY: 0.0}})
+    ca = ClockAuthority(table, ceilings=True, wide_ceilings=True)
+    ca._state[b] = TAR
+    return ca
+
+
+def test_a_ceiling_on_a_return_through_an_lp_in_tar_is_at_or_below_its_send():
+    a, b = LpId("a"), LpId("b")
+    cas = {back: _pair(back) for back in LOOKAHEADS}
+    draw = random.Random(20261207)
+    above = []
+    for _ in range(2_000_000):
+        g = draw.uniform(1.0, 4000.0)
+        n = g + draw.uniform(-1.0, 1.0)
+        back = draw.choice(LOOKAHEADS)
+        ca = cas[back]
+        ca._nv[b] = n  # b waits in TAR at n
+        # b answers a's request at the later of n and its arrival.
+        send = max(n + back, (g + FLOOR) + back)
+        if g + ca._cycle_of(a, g) > send:  # as `_ceiling_of` adds it
+            above.append((g, n, back))
+    assert above == []
+
+
+def test_a_run_file_refuses_a_bound_past_2_24_s(tmp_path, monkeypatch):
+    path = tmp_path / "run.json"
+    monkeypatch.setenv(compass_run.ENV, str(path))
+    path.write_text(json.dumps({"bound_s": 2.0**24}))
+    assert compass_run.spec()["bound_s"] == 2.0**24
+    path.write_text(json.dumps({"bound_s": 2.0**24 + 1.0}))
+    with pytest.raises(ValueError, match=r"bound_s is 16777217.0; past 2\*\*24 s"):
+        compass_run.spec()
+
+
+def test_a_run_file_refuses_a_hop_under_twice_the_slack():
+    run = {"bound_s": 10.0, "ipc_s": 2 * PATH_SLACK_S}
+    compass_run.channel_table(run)
+    with pytest.raises(ValueError, match=r"leaves off PATH_SLACK_S"):
+        compass_run.channel_table(dict(run, ipc_s=1.5 * PATH_SLACK_S))
