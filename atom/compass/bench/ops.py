@@ -2,9 +2,9 @@
 """`compass measure ops`: each leaf of an `op_graph` timed alone on one device, cold.
 
     compass measure ops (--width W | --prefill T B)... [--context C] [--drafter]
+        [--reach FILE] --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
+    compass measure ops --plan RECORD [--plan RECORD]... [--reach FILE]
         --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
-    compass measure ops --plan RECORD [--plan RECORD]... --llc-mib M --gpu G
-        --store S --out DIR -- <ATOM args>
     compass measure ops --coverage RECORD [--coverage RECORD]... --store S
         --out DIR -- <ATOM args>
 
@@ -50,7 +50,9 @@ drafter's stage layers at the step's state slots (`Stub._windows`), and its
 draft block and cursor commit its anchors, and its RoPE and attention the
 positions and indices ATOM builds from them, at zero rejections
 (`Stub._block`); at a replayed prefill, layer 39's query rotation and the
-draft-KV tail take the positions ATOM gathers there (`_replayed`). A `Stub`
+draft-KV tail take the positions ATOM gathers there (`_replayed`), and the
+tail writing its stages' FP8 windows takes each stage's layer among the ring
+pointers as ATOM's cache gives them (`Stub._stage_layers`). A `Stub`
 calls each leaf from its contract: a tensor the capture states on the host is
 built there on every
 copy, as an activation is, pinned (`_host`); an
@@ -59,7 +61,12 @@ a table, the placement's, a router's
 top-k expert ids, drawn uniformly on every copy, past top-k the shared
 experts' ids ATOM fuses into them, at a point that states its real MoE
 rows (``R=``) each row past them routed to no expert as ATOM routes a pad
-row, one rank's batch holding its real rows alone (`_route`), the count
+row, one rank's batch holding its real rows alone (`_route`); under a reach
+table `--reach` names, which must state the run's model, routing, EP width
+and drafts or the run refuses (`Reach`), a decode point of a leaf of
+the target's that takes its layer's expert mask (`at_reach`) draws them
+within each rank's pool sized to its bin of real rows, refused at rows no
+bin holds; the count
 of rows MORI's dispatch hands aiter's fused MoE, every row the leaf holds
 (`RECEIVED`), the
 `NM_OUTPUT` slot at
@@ -208,7 +215,8 @@ S held already among them, each with its store token and the run's parallel
 layout. S gets each
 measured point as an `op_measurement`, keyed by the model, the device, stack,
 PTL state and torch run.json reads, the source root and the point, the layout
-only for a leaf on a process group (`point_key`): a point of any other leaf answers at
+only for a leaf on a process group, the reach table's digest only for a point
+drawn at one (`point_key`): a point of any other leaf answers at
 every layout, and one S holds is not measured again; one another run
 publishes to S while this one measures it is listed as S holds it, and named.
 
@@ -316,7 +324,7 @@ from atom.compass.artifacts import (
     roots_for,
 )
 from atom.compass.backends.op_graph import DRAFT, DRAFT_KV, KV, PERMILLE
-from atom.compass.bench.routing import uniform_ids
+from atom.compass.bench.routing import Reach, uniform_ids
 from atom.compass.capture.peers import COMM_FUSED, MORI
 from atom.compass.drive.gpu import add_gpu_flag
 from atom.compass.run.modules import LAYER
@@ -529,7 +537,9 @@ _FP4 = (
 _PLAN = "step.plans.{ratio}.compress_plan_gpu"
 _OFFSETS = "step.planned.v41_score_offsets_{ratio}"
 _TOPK = "aiter.ops.flydsl.topk.topk_per_row:flydsl_radix_topk_one_block"
-# aiter's other decode top-ks: FlyDSL's multi-CTA one (gfx950's) and HIP's
+# aiter's other decode top-ks: HIP's, and FlyDSL's multi-CTA one (gfx950's),
+# which aiter's decode wrapper runs where its rule (`decode_backend_for_call`)
+# answers a backend other than `default`
 _MULTI = "aiter.ops.flydsl.topk.topk_per_row:flydsl_top_k_per_row_decode"
 _PICK = "aiter._top_k_per_row_decode.default"
 # aiter's decode top-k as its routed operator, which picks its kernel itself:
@@ -547,11 +557,37 @@ _COMMIT = "atom.model_ops.attentions.deepseek_v41.speculative:_launch_commit_cur
 # its FP8 attention's pool and ring planes, as ATOM passes them (`_planes`)
 _PLANES = "attn_metadata_builder.cache.planes"
 _FP8_SLOTS = ("unified_kv", "unified_kv_scale"), ("kv", "kv_scale")
+# an FP8 prefill's window staging, as `planes.prefill_window` splits it
+# (`_staging`): the launch that stages each request's ring into it, and the
+# launches that write the step's own rows past the rings
+_STAGING = "step.prefill_window_staging"
+_STAGE = "atom.model_ops.attentions.deepseek_v41.planes:_launch_stage_window"
+_TAIL = (
+    "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window",
+    "atom.model_ops.attentions.deepseek_v41.planes:_launch_write_planes",
+)
+# the DSpark drafter's draft-KV tail, which writes its stages' FP8 windows
+# itself where `PagedAttentionCache.window_target` gives it their rings
+_DRAFT_TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
 V41_NAMES = {
+    # its ring at a decode; at a prefill, its staging of the rings and its rows
     **{
-        ("aiter.mla_sparse_prefill_v41.default", slot): f"{_PLANES}.{at}.{i}"
+        ("aiter.mla_sparse_prefill_v41.default", slot): (
+            (f"{_PLANES}.{at}.{i}", f"{_STAGING}.kv.{i}")
+            if at == "ring"
+            else f"{_PLANES}.{at}.{i}"
+        )
         for at, slots in zip(("{ratio}", "ring"), _FP8_SLOTS)
         for i, slot in enumerate(slots)
+    },
+    **{
+        (_STAGE, slot): f"{_STAGING}.planes.{i}"
+        for i, slot in enumerate(("output", "output_scale"))
+    },
+    **{
+        (f, slot): f"{_STAGING}.tail.{i}"
+        for f in _TAIL
+        for i, slot in enumerate(("values", "scales"))
     },
     ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_prefix"): f"{_CACHE}.0",
     ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_extend"): f"{_CACHE}.1",
@@ -584,6 +620,18 @@ V41_NAMES = {
     (f"{_INDPTRS}:_launch_window_rows", "eptr"): f"{_CACHE.format(ratio=0)}.1",
     (_FUSED, "state_slot_mapping"): "step.slots",
     (_SWA, "state_slot_per_seq"): "step.slots",
+    # the draft-KV tail's ring pointers and the step's rows it writes there
+    (_DRAFT_TAIL, "window_ptrs"): "attn_metadata_builder.cache.window_ptrs",
+    **{
+        (_DRAFT_TAIL, slot): f"step.{field}"
+        for slot, field in (
+            ("step_positions", "positions"),
+            ("batch_ids", "batch_ids"),
+            ("cu_seqlens_q", "cu_seqlens_q"),
+            ("slots", "slots"),
+            ("cached_until", "swa_cached_until"),
+        )
+    },
     # the cursor commit's segment starts, `step.cu_seqlens_q[:count]`
     (_COMMIT, "starts"): "step.cu_seqlens_q",
     (_ROPE, "positions", "query"): "step.positions",
@@ -678,9 +726,10 @@ PACKED_ROWS = {
 #: precedes it, unless `FLYDSL_OFF`, which no `op_graph` key states, holds
 #: one of the values aiter reads as off.
 ONE_BLOCK = ("gfx1250",)
-#: The arches on which aiter's FlyDSL decode gate precedes it: a call the gate
-#: takes by its width, rows, k and `stable` runs FlyDSL's multi-CTA kernel
-#: (`_MULTI`), as aiter's own gate reads (`_flydsl_topk_decode_shape_supported`).
+#: The arches on which aiter's FlyDSL decode gate precedes it: a call its shape
+#: rule (`decode_backend_for_shape`) gives a backend other than `default`, by
+#: its width, rows, k and `stable`, and its `values` and `max_row_len`, runs
+#: FlyDSL's multi-CTA kernel (`_MULTI`).
 GATED = ("gfx950",)
 FLYDSL_OFF = "AITER_DISABLE_FLYDSL_TOPK_DECODE"
 FLYDSL_OFF_VALUES = ("1", "true", "True", "yes", "YES")
@@ -735,6 +784,12 @@ WINDOWS = {(_WINDOWS, "addresses"), (_WINDOWS, "ptr")}
 #: A window ring's five scalars, which DeepSeek-V4.1's window writes and index
 #: builds take as its pool places a layer's ring, the capture's pool its own.
 RING = "atom.model_ops.attentions.pool_layout.v4_pool_geometry:WindowParams"
+#: DeepSeek-V4.1's output inverse RoPE: aiter's kernel, or the routed operator
+#: aiter launches for a call that passes no output buffers, as V4.1's does.
+INVERSE = (
+    "aiter._inverse_rope_group_quant_kernel.default",
+    "aiter_routed.inverse_rope_group_quant.default",
+)
 #: DeepSeek-V4.1's DSpark draft block, by the operator and slot of each leaf
 #: of its drafter's that takes its anchors or what ATOM builds from them on
 #: the device each step (`DSparkProposer.propose`, `DeepseekV41DSpark.
@@ -746,7 +801,7 @@ BLOCK = {
     (f"{_V41}.dspark:draft_step_indices", "positions"): "anchors",
     (f"{_V41}.rope_window:_launch_rope_window", "positions"): "positions",
     ("atom.model_ops.sparse_attn_v4:_sparse_attn_triton", "topk_idxs"): "indices",
-    ("aiter._inverse_rope_group_quant_kernel.default", "positions"): "positions",
+    **{(inverse, "positions"): "positions" for inverse in INVERSE},
 }
 #: DeepSeek-V4.1's leaves whose positions a replayed prefill gathers on the
 #: device from the step's, by operator and slot, a leaf of the draft block
@@ -755,9 +810,13 @@ BLOCK = {
 #: its tail's rows (`DeepseekV41DSpark.write_context_kv`, `_replayed`).
 REPLAYED = {
     (f"{_V41}.rope_window:_launch_rope_window", "positions"): "queries",
-    ("aiter._inverse_rope_group_quant_kernel.default", "positions"): "queries",
-    (f"{_V41}.dspark:fused_draft_kv_tail", "positions"): "tail",
+    **{(inverse, "positions"): "queries" for inverse in INVERSE},
+    (_DRAFT_TAIL, "positions"): "tail",
 }
+#: DeepSeek-V4.1's DSpark draft-KV tail's slot of each stage's layer among its
+#: cache's ring pointers, which ATOM builds once (`PagedAttentionCache.
+#: window_target`, `Stub._stage_layers`).
+STAGE_LAYERS = _DRAFT_TAIL, "window_layers"
 #: The one leaf and slot built past its span: aiter's `mla_decode_fwd_v4_nm`
 #: at one KV split writes its BF16 `output` at the FP32 split stride, twice
 #: the span, and past an exact buffer kills the process (aiter defect, #1977).
@@ -800,6 +859,9 @@ DRAFTED = ((True, True), (True, KV), (False, True))
 #: pool cannot hold refuses, as a ragged one does, unless every leaf it times is
 #: a collective. A cut point's rows hold a mean its context does not name.
 RAGGED = "COMPASS_OPS_RAGGED"
+#: The variable naming the reach table `--reach` gives, empty without one: the
+#: run's keys and its measuring processes read it (`_reach_table`).
+REACH = "COMPASS_OPS_REACH"
 
 
 def main(argv: list[str]) -> None:
@@ -854,7 +916,9 @@ def main(argv: list[str]) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "engine.json").write_text(json.dumps(keyed(config)))
     command = [*PROG.split(), *argv]
-    with quiet(args.gpu, out):
+    named = {REACH: str(Path(args.reach).resolve()) if args.reach else ""}
+    with quiet(args.gpu, out), patch.dict(os.environ, named):
+        reach = _reach_table()
         run = identity(out / "engine.json", config.model, command, args.gpu)
         (out / "run.json").write_text(json.dumps(run))
         key, held = keys(config, run), []
@@ -863,7 +927,8 @@ def main(argv: list[str]) -> None:
             return plan(store, key, config, run, args, command, out, atom_args)
         for shape, context, found in todo:
             for sig, (op, _) in list(found.items()):
-                at = key(shape, context, sig, exchange(op) is not None)
+                drawn = at_reach(reach, shape, op)
+                at = key(shape, context, sig, exchange(op) is not None, drawn)
                 if store.directory_for(at).exists():
                     del found[sig]
                     held.append(_stored(store, at, shape))
@@ -909,6 +974,12 @@ def _parser() -> argparse.ArgumentParser:
         "--drafter",
         action="store_true",
         help="each shape's drafter graphs alone",
+    )
+    p.add_argument(
+        "--reach",
+        metavar="FILE",
+        help="a reach table, at whose live reach an expert-parallel decode "
+        "point of the routed experts draws its expert ids",
     )
     p.add_argument(
         "--llc-mib",
@@ -1332,6 +1403,13 @@ class Stub:
         self.shared = self.topk.get("topk_ids")
         # a point's real MoE rows, its ranks and the rows its MoE runs (`point`)
         self.loads, self.real = [], None
+        # the reach table `REACH` names, the point's leaves drawn at it and
+        # what the leaf timed last drew there (`_route`)
+        self.reach_table, self.pooled, self.drawn = (
+            _reach(runner, self.moe),
+            set(),
+            None,
+        )
         # what ATOM builds for MORI's exchange: the runner's, built before
         # its pool was sized (`_runner`), else once a MORI leaf asks (`_mori`)
         self.mori = getattr(runner, "mori", None)
@@ -1429,6 +1507,7 @@ class Stub:
             raise PassRows(f"its passes run {rows} rows and its forward {running}")
         lives = {
             rows: _bound("step", step, set(), device)
+            | _staging(getattr(md, "cache", None), step)
             | live
             | ({} if count is None else {"scheduled_tokens_gpu": count})
             for rows, (step, count) in passes.items()
@@ -1499,7 +1578,8 @@ class Stub:
                 window = act and (op["op"], path) in WINDOWS
                 block = self.specs and drafted and BLOCK.get((op["op"], path))
                 replayed = act and not block and REPLAYED.get((op["op"], path))
-                built = listed is not None or window or block or replayed
+                stages = act and (op["op"], path) == STAGE_LAYERS
+                built = listed is not None or window or block or replayed or stages
                 if spec["role"] == "metadata" or index or built:
                     token = (op["op"], path) in TOKEN_IDS
                     pool = {"input_ids": input_ids} if token else live
@@ -1553,6 +1633,9 @@ class Stub:
                             pool = self._block(md.cache, fc.context, block)
                         if replayed:  # as a replayed prefill gathers them
                             pool = _replayed(plan, fc.context, replayed)
+                        if stages:  # as `window_target` gives them its pass
+                            step = passes.get(at, passes[None])[0]
+                            pool = self._stage_layers(md.cache, step)
                         if not pool:
                             raise ValueError(f"ATOM passes {path} {what}: not live")
                         name, view = _meta(spec, path, pool, what)
@@ -1694,6 +1777,19 @@ class Stub:
             cache._decode_windows(layers.long()[:, None, None], slots[:rows])
         return got
 
+    def _stage_layers(self, cache, step) -> dict[str, torch.Tensor]:
+        """Each DSpark drafter stage's layer among DeepSeek-V4.1's `cache`'s
+        ring pointers, by name, as `PagedAttentionCache.window_target` gives
+        them for `step` to the drafter's draft-KV tail (`STAGE_LAYERS`)."""
+        model = getattr(getattr(self.runner, "drafter", None), "model", None)
+        if not hasattr(model, "context_layers"):
+            raise ValueError("no DSpark drafter here writes its window rings")
+        layers = [attention.spec.layer_id for attention in model.context_layers]
+        target = cache.window_target(layers, step)
+        if target is None:
+            raise ValueError("no FP8 ring here holds every stage's window")
+        return {"window_target.layers": target[1]}
+
     def _block(self, cache, context, item) -> dict[str, torch.Tensor]:
         """`item` of what DeepSeek-V4.1's DSpark drafter builds for its block
         (`BLOCK`), by name, at the step's padded rows, as `propose` and
@@ -1818,6 +1914,9 @@ class Stub:
         room = [pool // blocks]
         room += [t.k_cache.shape[0] // taken for t in kv.values() if _stateful(t)]
         self.context, self.unplanned, self.once = _split(context)[0], {}, {}
+        self.pooled = {
+            s for s, (op, _) in found.items() if at_reach(self.reach_table, shape, op)
+        }
         tokens = sum(row[0] for row in rows)  # a drafter's rows verify its drafts
         self.leaves, self.placed, self.clones = found, [], {}
         self.written, self.later, self.fills = {}, {}, {}
@@ -1875,6 +1974,7 @@ class Stub:
             record |= {"later": later} if later else {}
             record |= {"timed": op["op"]} if op["op"] != leaf else {}
             record |= {"exchange": ex} if (ex := exchange(op)) else {}
+            record |= {"reach": self.reach_table.digest} if sig in self.pooled else {}
             # its text leaves a micro-batch's mark out, which `_densify` reads back
             record |= {"micro_batch": True} if shape.micro_batch else {}
             try:
@@ -2129,7 +2229,7 @@ class Stub:
         else:
             fn = _function(op["op"])
         m = self.cold_copies.get(sig, n)
-        self.loads, self.built = [], {}
+        self.loads, self.built, self.drawn = [], {}, None
         if self.flush is None:
             self.flush = torch.empty(
                 COLD * self.llc, dtype=torch.uint8, device=self.runner.device
@@ -2209,7 +2309,7 @@ class Stub:
             "protocol": PROTOCOL,
             "release_wait_s": _waited.pop("s", 0.0),
             "release_capped": _waited.pop("capped", 0),
-            "routing": _routing(self.loads) if self.loads else None,
+            "routing": _routing(self.loads, self.drawn) if self.loads else None,
         }
 
     def _copy(self, op, sig, instances, c, like=None):
@@ -2245,7 +2345,7 @@ class Stub:
                 at = torch.arange(c * n, (c + 1) * n, device=out.device) % rows
                 return out.copy_(self.built["rows"][at].view(out.shape))
             if isinstance(value, dict) and self._routed(value, sig, path, drafted):
-                return self._route(value, c, drafted)
+                return self._route(value, c, drafted, sig in self.pooled)
             received = (op["op"], path) in RECEIVED and isinstance(value, dict)
             if received and value.get("role") == "activation":
                 if (rows := routed_rows(op)) is None:
@@ -2366,11 +2466,13 @@ class Stub:
             and spec["shape"][1] in widths
         )
 
-    def _route(self, spec, c, drafted=False):
+    def _route(self, spec, c, drafted=False, pooled=False):
         """Copy `c`'s expert ids for `spec`: each row's experts drawn
         independently and uniformly, distinct, from the model's routed experts,
         its drafter's for a leaf of the drafter's alone (`drafted`), seeded by
-        `SEED` and `c`, and past top-k the row's ids in ATOM's buffer. At a
+        `SEED` and `c`, and past top-k the row's ids in ATOM's buffer; where
+        `pooled`, within each rank's pool the reach table sizes to the real
+        rows (`Reach.draw`), what it drew in `drawn`. At a
         point stating its real MoE rows, ids of as many rows as its MoE runs
         are routed past the real rows to -1, as ATOM routes a pad row: the
         real ones spread evenly over the ranks, first in each rank's block of
@@ -2382,8 +2484,12 @@ class Stub:
                 f"which one draws {_text(spec)} is not known"
             )
         [(experts, k)] = moe
-        device = self.runner.device
-        ids = uniform_ids(spec["shape"][0], experts, k, SEED * CALLS + c, device)
+        device, rows, seed = self.runner.device, spec["shape"][0], SEED * CALLS + c
+        if pooled:
+            real = self.real[0] if self.real and rows == self.real[2] else rows
+            ids, self.drawn = self.reach_table.draw(rows, real, seed, device)
+        else:
+            ids = uniform_ids(rows, experts, k, seed, device)
         out = _random(spec, device)
         out[:, :k] = ids
         if out.shape[1] > k:
@@ -2474,7 +2580,7 @@ class Stub:
             if isinstance(value, dict) and value.get("role") == "weight":
                 return self._weight(value, c, op["occurrences"], path)
             if isinstance(value, dict) and self._routed(value, sig, path, drafted):
-                return self._route(value, c, drafted)
+                return self._route(value, c, drafted, sig in self.pooled)
             return old
 
         kwargs, snap = like
@@ -2553,15 +2659,25 @@ def routed_rows(leaf: dict) -> int | None:
     return None
 
 
-def _routing(loads) -> dict:
+def _routing(loads, drawn=None) -> dict:
     """The drawn copies' imbalance, recorded and not priced: each copy's
-    experts that took a token, and the most tokens one expert took."""
-    return {
+    experts that took a token, and the most tokens one expert took; of copies
+    drawn at a reach table (`Reach.draw`), its bin, pool and the reach per
+    rank it aimed at, and the copies' mean experts reached per rank."""
+    routing = {
         "seed": SEED,
         "experts": len(loads[0]),
         "activated": [sum(n > 0 for n in load) for load in loads],
         "max_load": [max(load) for load in loads],
     }
+    if drawn:
+        local = len(loads[0]) // drawn["ep"]
+        ranks = [
+            load[i : i + local] for load in loads for i in range(0, len(load), local)
+        ]
+        reached = statistics.fmean(sum(n > 0 for n in rank) for rank in ranks)
+        routing["reach"] = drawn | {"reached": reached}
+    return routing
 
 
 @contextlib.contextmanager
@@ -2708,8 +2824,12 @@ def _replayed(plan, context, item) -> dict[str, torch.Tensor]:
 
 def _pass_rows(op) -> int | None:
     """The rows a leaf runs: its positions', its batch ids', its row pointers'
-    (`kv_indptr_prefix`) less one, or its first activation's."""
+    (`kv_indptr_prefix`) less one, DeepSeek-V4.1's window staging's past each
+    request's ring (`_STAGE`), or its first activation's."""
     specs = dict(_specs(op["args"]))
+    if op["op"] == _STAGE:
+        requests = specs["cu_seqlens_q"]["shape"][0] - 1
+        return specs["output"]["shape"][0] - op["args"]["ring"] * requests
     for slot, end in (("positions", 0), ("batch_ids", 0), ("kv_indptr_prefix", 1)):
         if slot in specs:
             return specs[slot]["shape"][-1] - end
@@ -2804,10 +2924,11 @@ def _dispatched(op) -> dict:
     """`op`, a top-k of aiter's decode wrapper (`top_k_per_row_decode`), on
     the kernel it dispatches to on this device's arch, the one `graph` read
     its graph at: HIP's (`_PICK`) while the logits are narrower than k, else
-    FlyDSL's multi-CTA one where a `GATED` arch's gate takes its width, rows
-    and k, or its one-block one there and on `ONE_BLOCK`'s; one other than
-    the capture's called as the wrapper calls it, each row bound `seqLens`,
-    or marked refused on another arch or under `FLYDSL_OFF`."""
+    FlyDSL's multi-CTA one where a `GATED` arch's shape rule, asked on the
+    meta device (`_on_meta`), gives its width, rows, k and `stable` a backend
+    other than `default`, or its one-block one there and on `ONE_BLOCK`'s;
+    one other than the capture's called as the wrapper calls it, each row
+    bound `seqLens`, or marked refused on another arch or under `FLYDSL_OFF`."""
     from atom.compass.capture.forward import device_arch
 
     name, args = op["op"], op["args"]
@@ -2823,10 +2944,18 @@ def _dispatched(op) -> dict:
     args = {taken.get(s, s): v for s, v in args.items() if s not in drop}
     kernel = _TOPK if arch in ONE_BLOCK + GATED else None
     if arch in GATED:
-        from aiter.ops.topk import _flydsl_topk_decode_shape_supported as gate
+        from aiter.ops.topk import BACKEND_DEFAULT, decode_backend_for_shape
 
-        rows, stable = args["numRows"], bool(args.get("stable", False))
-        kernel = _MULTI if gate(arch, stable, width, rows, args["k"]) else kernel
+        backend = decode_backend_for_shape(
+            _on_meta(args["logits"]),
+            _on_meta(args["seqLens"]),
+            args["numRows"],
+            args["k"],
+            bool(args.get("stable", False)),
+            _on_meta(args.get("values")),
+            args.get("max_row_len"),
+        )
+        kernel = kernel if backend == BACKEND_DEFAULT else _MULTI
     if kernel == name:
         return op
     off = os.environ.get(FLYDSL_OFF) in FLYDSL_OFF_VALUES
@@ -2837,7 +2966,8 @@ def _dispatched(op) -> dict:
     bound = "seq_lens" if kernel == _MULTI else "row_ends"
     named = {"seqLens": bound, "numRows": "num_rows"}
     called = {named.get(s, s): v for s, v in args.items()}
-    if kernel == _TOPK:
+    if kernel == _TOPK:  # which takes no `max_row_len`, as the wrapper calls it
+        called.pop("max_row_len", None)
         called |= {"row_starts": copy.deepcopy(args["seqLens"]), "is_decode": True}
     called |= {"values": args.get("values"), "plane_width": None}
     called |= {"packed_rows": False} if kernel == _TOPK else {"row_starts": None}
@@ -3263,6 +3393,33 @@ def _planes(cache) -> list:
     planes = {r: _split(cache.main_view(o), dim, scale) for o, r in owners}
     planes["ring"] = _split(cache.ring_view(len(cache.window_sources) - 1), dim)
     return [("planes", planes)]
+
+
+def _staging(cache, step) -> dict[str, torch.Tensor]:
+    """The pass `step`'s window staging on DeepSeek-V4.1's FP8 `cache`, as
+    `planes.prefill_window` splits it (`_STAGING`): each request's ring, then
+    the step's rows, on a data and a scale plane, as its staging launch
+    writes them (`planes`) and as the FP8 attention reads them (`kv`,
+    `fp8_attention._split`), and the rows past the rings, which the step's
+    window write fills (`tail`); nothing for another step or cache."""
+    source = getattr(step, "prefill_window_staging", None)
+    if source is None or not getattr(cache, "window_fp8", False):
+        return {}
+    from atom.model_ops.attentions.deepseek_v41.fp8_attention import _split
+    from atom.model_ops.attentions.deepseek_v41.planes import split_source
+
+    dim, rows = cache.geometry.head_dim, cache.geometry.ring_slots
+    rows *= step.cu_seqlens_q.numel() - 1
+    size = (rows + step.running_tokens) * (dim + dim // 32)
+    if source.numel() < size:
+        return {}
+    planes = split_source(source[:size], dim)
+    typed = _split(planes, dim)
+    return {
+        f"{_STAGING}.{at}.{i}": plane
+        for at, held in (("planes", planes), ("kv", typed))
+        for i, plane in enumerate(held)
+    } | {f"{_STAGING}.tail.{i}": plane[rows:] for i, plane in enumerate(typed)}
 
 
 def _cut_from(t, held) -> bool:
@@ -3742,6 +3899,14 @@ def _dtype(text: str) -> torch.dtype:
     return getattr(torch, text.removeprefix("torch."))
 
 
+def _on_meta(spec: dict | None) -> torch.Tensor | None:
+    """A tensor's `spec` on the meta device, the shape and dtype a rule of
+    aiter's reads off a call without its bytes; None for none."""
+    if spec is None:
+        return None
+    return torch.empty(spec["shape"], dtype=_dtype(spec["dtype"]), device="meta")
+
+
 def _spec(t) -> tuple:
     return tuple(t.shape), str(t.dtype), tuple(t.stride())
 
@@ -3950,7 +4115,7 @@ def _fields(held):
 
 def keys(config, run: dict):
     """`point_key` of a point measured under `config` on the platform `run`
-    reads: `key(shape, context, leaf, collective=False)`."""
+    reads: `key(shape, context, leaf, collective=False, reach=None)`."""
     from atom.compass.artifacts.keys import keyed_platform, platform_of
     from atom.compass.fit.samples import run_fields
 
@@ -3985,22 +4150,71 @@ def on_group(leaf: str, collective=False) -> bool:
     return collective or any(mark in leaf for mark in ON_GROUP)
 
 
-def point_key(fields, layout, shape, context, leaf, collective=False) -> Key:
+def at_reach(reach, shape, op) -> str | None:
+    """The digest of the reach table `reach` where the leaf `op` draws its
+    expert ids at it at `shape`: a decode point of a leaf of the target's that
+    takes its layer's expert mask (`EXPERT_MASK`), aiter's fused MoE, which
+    there is only under expert parallelism; else None."""
+    if reach is None or shape.phase != "decode" or op.get("drafted"):
+        return None
+    return reach.digest if isinstance(op["args"].get(EXPERT_MASK), dict) else None
+
+
+def _reach_table() -> Reach | None:
+    """The reach table `REACH` names, None where it names none."""
+    path = os.environ.get(REACH)
+    return Reach(Path(path).read_text()) if path else None
+
+
+def _reach(runner, moe) -> Reach | None:
+    """`_reach_table`, refused where the runner's MoE layers run under expert
+    parallelism and the table states another model, routing `moe` (`_moe`),
+    EP width or drafts."""
+    if (reach := _reach_table()) is None:
+        return None
+    from atom.compass.run import _file_digest
+
+    ep = sorted(
+        {m.ep_size for m in runner.model.modules() if getattr(m, "use_ep", False)}
+    )
+    if ep:
+        if len(moe) > 1:
+            raise ValueError(
+                f"the model's MoE layers route (experts, top-k) {moe}, and a "
+                "reach table states one"
+            )
+        [(experts, top_k)] = moe
+        spec = getattr(runner.config, "speculative_config", None)
+        reach.check(
+            model=_file_digest(runner.config.model, "config.json"),
+            experts=experts,
+            top_k=top_k,
+            ep=ep[0] if len(ep) == 1 else ep,
+            drafts=spec.num_speculative_tokens if spec else 0,
+        )
+    return reach
+
+
+def point_key(
+    fields, layout, shape, context, leaf, collective=False, reach=None
+) -> Key:
     """The `op_measurement` key of the point `(shape, context, leaf)` measured
     at `fields`, its model, platform and source root, its digest holding the
     parallel `layout` only when the leaf runs on a process group (`on_group`):
     a group is named by its role (`tp:0`), not by its ranks, while any other
     leaf's signature holds the shapes the layout gives it, so its point
-    answers at every layout."""
+    answers at every layout; and `reach`, the digest of the reach table its
+    expert ids were drawn at, where they were (`at_reach`)."""
     grouped = on_group(leaf, collective)
-    point = point_digest(shape, context, leaf, layout if grouped else None)
+    point = point_digest(shape, context, leaf, layout if grouped else None, reach)
     return Key.of(Kind.OP_MEASUREMENT, **fields, point=point)
 
 
-def point_digest(shape, context, leaf, layout=None) -> str:
-    """The digest of a point an `op_measurement` key holds, of `layout` too
-    when it is not None."""
+def point_digest(shape, context, leaf, layout=None, reach=None) -> str:
+    """The digest of a point an `op_measurement` key holds, of `layout` and
+    `reach` too when they are not None."""
     point = [str(shape), context, leaf] + ([] if layout is None else [layout])
+    point += [] if reach is None else [{"reach": reach}]
     text = json.dumps(point, sort_keys=True).encode()
     return "sha256:" + hashlib.sha256(text).hexdigest()
 
@@ -4035,7 +4249,7 @@ def publish(store, key, config, run: dict, command: str, results, out: Path, hel
     with (out / "ops.jsonl").open("w") as lines:
         for n, record in enumerate([*held, *results]):
             point = record["shape"], record["context"], record["leaf"]
-            at = key(*point, "exchange" in record)
+            at = key(*point, "exchange" in record, record.get("reach"))
             if n >= len(held) and "refused" not in record:
                 body, every = json.dumps(record).encode(), ranks(at)
                 try:
@@ -4092,12 +4306,13 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     """Measure the points the steps of `--plan`'s record directories call for,
     round by round, numbered on from the last round `out` holds, and after
     each round write every point held, a measured one with its store token, to
-    plan.jsonl in `out`."""
+    plan.jsonl in `out`; an expert leaf's decode points drawn at the reach
+    table `REACH` names, where it names one (`at_reach`)."""
     from atom.compass.artifacts import ArtifactRefusal
     from atom.compass.capture.forward import decode
     from atom.compass.runner.overrides import schedulable_ladder
 
-    steps = parts(args.plan, config)
+    steps, reach = parts(args.plan, config), _reach_table()
     # a drafter's own shapes, past their steps' or a split step's whole one,
     # and the outputs and parts its graphs are read at: a leaf a decode's width's graphs hold is that width's point,
     # and a prefill's family (`_family`) states no W, so a leaf its step's
@@ -4188,7 +4403,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                     and fam not in families
                 ):
                     continue
-                at = key(shape, context, sig, exchange(op) is not None)
+                drawn = at_reach(reach, shape, op)
+                at = key(shape, context, sig, exchange(op) is not None, drawn)
                 if store.directory_for(at).exists():
                     done[str(shape), context, sig] = _stored(store, at, shape)
                 else:
@@ -4205,7 +4421,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         with (out / "plan.jsonl").open("w") as lines:
             for r in done.values():
                 if "refused" not in r:  # a refused point is not in the store
-                    at = key(r["shape"], r["context"], r["leaf"], "exchange" in r)
+                    point = r["shape"], r["context"], r["leaf"], "exchange" in r
+                    at = key(*point, r.get("reach"))
                     r = r | {"token": at.token(), "layout": layout}
                 lines.write(json.dumps(r) + "\n")
 

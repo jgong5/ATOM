@@ -9,7 +9,9 @@ law file; ATOM's arguments resolve it in this process, changed by each of
 `compass run` and `deploy.sh` are one stub that records each start and
 answers, or, under `--fake-eplb`, raises the simulated runner's own refusal
 of a `-tp 8` that starts fewer workers into its server log, logs its stop after
-it and leaves as `compass run` does, or, under ``STUB_STALL``, never answers.
+it and leaves as `compass run` does, or, under ``STUB_STALL``, never answers;
+but where a test runs the real `deploy.sh` under `test_deploy_sh`'s planted
+instances and router.
 """
 
 import itertools
@@ -17,6 +19,8 @@ import json
 import os
 import shlex
 import shutil
+import signal
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,13 +29,20 @@ import platforms
 import pytest
 from test_advice_reuse import COVERED, law, law_file, past, resolved_here
 from test_capture_v4_pro import CONFIG as V4_PRO
+from test_deploy_sh import (  # noqa: F401  (planted is a fixture)
+    _tree_commit,
+    _until,
+    planted,
+    router_hop,
+)
 from test_memory_readings import publish_readings
+from test_mooncake_store_lp import ENTRY, STORE
 from test_run_lacking import served
 from test_run_step_grid import DOCUMENT, deployment
 
 from atom.compass import cli
 from atom.compass import run as compass_run
-from atom.compass.advice import check
+from atom.compass.advice import check, space
 from atom.compass.artifacts import Kind
 from atom.compass.bench import ops
 from atom.compass.drive import reuse
@@ -81,14 +92,13 @@ REFUSED = (
     "--fake-eplb, and a runner on the host builds its TP group from the ranks "
     "that start."
 )
-#: Why a 1P1D candidate on one node whose sides' variables differ is refused.
-ONE_ENVIRONMENT = (
-    "deploy.sh starts both sides of a deployment on one node under one "
-    "environment, and the decode side's differs from the prefill side's by -u "
-    "STUB_PREFILL STUB_SIDE=decode"
-)
 #: The network the 1P1D candidates read.
 NETWORK = "crs005-013-ionic"
+#: Cell X's sides: prefill TP2 and decode TP4, each with DP attention.
+CELL_X = {
+    "prefill": {"args": {"--tensor-parallel-size": 2, "--enable-dp-attention": True}},
+    "decode": {"args": {"--tensor-parallel-size": 4, "--enable-dp-attention": True}},
+}
 #: The check's child and the resolution it runs, which the fixture keeps here.
 CHILD, DECLARED = ops._child, drive_run._declared
 #: Why Compass refuses `compass_refusing`'s side.
@@ -454,7 +464,7 @@ def test_a_start_runs_here_taking_out_whole_the_store_holding_its_inputs_and_sta
 
 
 @pytest.mark.parametrize("network", [NETWORK, None])
-def test_a_1p1d_start_takes_the_decode_side_s_own_variables_in_a_local_prefix(
+def test_a_1p1d_start_gives_each_side_its_own_variables_as_its_instance_s_env(
     tmp_path, stubbed, monkeypatch, network
 ):
     # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets; these variables none.
@@ -462,24 +472,16 @@ def test_a_1p1d_start_takes_the_decode_side_s_own_variables_in_a_local_prefix(
     publish_readings(tmp_path / "store", stubbed.config)
     where = law_file(tmp_path, law(stubbed))
     out = tmp_path / "out"
+    # Sides that differ, on one node too, and a value holding whitespace.
     side = {
         "deployment": "1p1d",
         "env": {"STUB_BOTH": "1"},
         "prefill": {"args": {"--enable-tbo": True}, "env": {"STUB_PREFILL": "1"}},
-        "decode": {"env": {"STUB_SIDE": "decode"}},
+        "decode": {"env": {"STUB_SIDE": "the decode"}},
     }
 
     found = advise(tmp_path, {"p": side}, network=network)
 
-    if network is None:
-        assert found["p"] == {
-            "state": "refused",
-            "why": [ONE_ENVIRONMENT],
-            "made_by": [],
-            "points": {},
-        }
-        assert starts(tmp_path) == []
-        return
     assert found["p"]["state"] == "searchable"
     machine = json.loads((out / "candidates.json").read_text())["machine"]
     model = ["--model", str(tmp_path)]
@@ -489,31 +491,123 @@ def test_a_1p1d_start_takes_the_decode_side_s_own_variables_in_a_local_prefix(
         "run",
         *("--device", machine["device"], "--ptl", machine["ptl"]),
         *("--store", str(tmp_path / "store")),
-        *("--step-linear", where, "--host-laws", where, "--network", NETWORK),
-        *("--prefill", "--", *model, "--enable-tbo"),
-        *("--decode", "--on", "env -u STUB_PREFILL STUB_SIDE=decode"),
+        *("--step-linear", where, "--host-laws", where),
+        *(["--kv-over-network", "--network", NETWORK] if network else []),
+        *("--prefill", "--env", "STUB_BOTH=1", "--env", "STUB_PREFILL=1"),
+        *("--", *model, "--enable-tbo"),
+        *("--decode", "--env", "STUB_BOTH=1", "--env", "STUB_SIDE=the decode"),
         *("--", *model, "--router", "--", *check.ROUTER),
     ]
+    # deploy.sh runs under neither side's: --env adds a variable, unsetting none.
     held = ("STUB_BOTH", "STUB_PREFILL", "STUB_SIDE")
-    assert [call["env"].get(k) for k in held] == ["1", "1", None]
+    assert [call["env"].get(k) for k in held] == [None, None, None]
 
 
-def test_a_1p1d_decode_side_variable_holding_whitespace_is_refused_unstarted(
+def test_1p1d_and_4p3d_over_one_side_pair_take_its_verdicts_and_start_every_instance(
     tmp_path, stubbed, monkeypatch
 ):
+    # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
     publish_readings(tmp_path / "store", stubbed.config)
-    law_file(tmp_path, law(stubbed))
-    side = {"deployment": "1p1d", "decode": {"env": {"STUB_SIDE": "a b"}}}
+    where = law_file(tmp_path, law(stubbed))
+    out, entry = tmp_path / "out", str(tmp_path / "store.json")
+    sides = {
+        "mooncake_store": entry,
+        "prefill": {"args": {"--enable-tbo": True}, "env": {"STUB_PREFILL": "1"}},
+        "decode": {"env": {"STUB_SIDE": "the decode"}},
+    }
+    shapes = {shape: sides | {"deployment": shape} for shape in ("1p1d", "4p3d")}
 
-    found = advise(tmp_path, {"p": side}, network=NETWORK)
+    found = advise(tmp_path, shapes)
 
-    (why,) = found["p"]["why"]
-    assert why == (
-        "deploy.sh takes the decode side's own variables as one --on prefix split "
-        "on whitespace, and STUB_SIDE=a b holds whitespace"
+    assert [found[shape]["state"] for shape in shapes] == ["searchable"] * 2
+    # One instance a side judged: the same verdicts at every shape.
+    judged = json.loads((out / check.REUSE).read_text())["candidates"]
+    for n in (1, 4):
+        one, more = (judged[s]["points"][f"{s}-c{n}"] for s in shapes)
+        assert one == more
+    machine = json.loads((out / "candidates.json").read_text())["machine"]
+    model = ["--model", str(tmp_path)]
+    prefill = ["--prefill", "--env", "STUB_PREFILL=1", "--", *model, "--enable-tbo"]
+    decode = ["--decode", "--env", "STUB_SIDE=the decode", "--", *model]
+    # Each candidate's points run alike, so each starts once; one Store a point.
+    assert [call["argv"] for call in starts(tmp_path)] == [
+        [
+            *(str(out / f"starts/{shape}-c1"), "run"),
+            *("--device", machine["device"], "--ptl", machine["ptl"]),
+            *("--store", str(tmp_path / "store")),
+            *("--step-linear", where, "--host-laws", where),
+            *("--mooncake-store", entry, *prefill * x, *decode * y),
+            *("--router", "--", *check.ROUTER),
+        ]
+        for shape, x, y in (("1p1d", 1, 1), ("4p3d", 4, 3))
+    ]
+
+
+def test_a_4p3d_point_s_command_answers_through_deploy_sh_behind_the_router_lp(
+    tmp_path, planted  # noqa: F811
+):
+    env, _ = planted
+    env["PLANTED_BUILD"] = f"{_tree_commit()} clean"
+    entry = tmp_path / "store.json"
+    entry.write_text(json.dumps(ENTRY))
+    flags = platforms.flags(tmp_path / "store", DOCUMENT, tmp_path)
+    extra = json.dumps(STORE["kv_connector_extra_config"])
+    offload = {"ATOM_KV_OFFLOAD": "mooncake_store", check.EXTRA: extra}
+    common = {"basis": "cell X", "mooncake_store": str(entry), **CELL_X}
+    common["prefill"] = common["prefill"] | {"env": offload}
+    given = {
+        "model": str(tmp_path),
+        "machine": {"device": flags[1], "ptl": flags[3]},
+        "store": str(tmp_path / "store"),
+        "workload": {"traces": "/t.jsonl", "select": "agentx", "concurrency": [512]},
+        "slo": {},
+        "common": common,
+        "dimensions": {"shape": {"4p3d": {"deployment": "4p3d"}}},
+    }
+    (tmp_path / "space.json").write_text(json.dumps(given))
+    expansion = space.expand(tmp_path / "space.json")
+    (candidate,), (point,) = expansion["candidates"], expansion["points"]
+    d = tmp_path / "d"
+    command, _ = check.serving(
+        expansion["machine"], candidate, point, {"law": {}}, given["store"], d
     )
-    assert (found["p"]["state"], starts(tmp_path)) == ("refused", [])
+    # Its laws the step stub, with a host entry stating the router's hop.
+    stub = ["--step-stub", str(tmp_path / "stub.json"), *router_hop(tmp_path)]
+    words = ["bash", *map(str, command[:3]), *stub, *map(str, command[3:])]
+
+    script = subprocess.Popen(
+        words, env=env, cwd=tmp_path, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        _until(d / "server.json", script)
+        run = json.loads((d / "run_file.json").read_text())
+        router = json.loads((tmp_path / "router.json").read_text())["argv"]
+    finally:
+        script.send_signal(signal.SIGTERM)
+        said, _ = script.communicate(timeout=60)
+
+    assert script.returncode == 0, said
+    assert (run["prefill_instances"], run["decode_instances"]) == (4, 3)
+    assert run["mooncake_store"] == ENTRY
+    assert compass_run.ROUTER in compass_run.channel_table(run).registry.ids()
+    names, workers = [], []
+    for side, n in point["counts"].items():
+        for name in (f"{side}{k}" for k in range(n)):
+            # Each instance its side's ATOM arguments and variables.
+            seen = json.loads((d / f"{name}.argv.json").read_text())
+            assert seen[seen.index("--") + 1 : -2] == point["instances"][side]["args"]
+            ran = json.loads((d / f"{name}.env.json").read_text())
+            held = {k: ran.get(k) for k in offload}
+            assert held == (offload if side == "prefill" else dict.fromkeys(offload))
+            url = json.loads((d / name / "server.json").read_text())["url"]
+            names.append(name)
+            workers += [f"--{side}", url]
+    at = router.index("--pd-disaggregation")
+    assert router[at:] == ["--pd-disaggregation", *workers, *check.ROUTER]
+    written = json.loads((d / "run.json").read_text())
+    assert [i["name"] for i in written["instances"]] == names
+    print(shlex.join(words), "\nanswered:", *names, "behind the router LP")
 
 
 def test_a_1p1d_side_missing_readings_is_measured_on_the_connector_a_real_start_takes(

@@ -57,9 +57,17 @@ channels stay the PDES model's, with no message classes; D3.7 adds two channels,
 idle promises past the pull by each cost backend's least output step, and a relayed cancel
 taking the decode intake, a stated fidelity exception.
 
+**Revised 2026-11-30 by [#4307](https://github.com/jgong5/ATOM/issues/4307):** D6 prices
+fan-in on a decode rank's NIC where the link states the NIC's rate: decode times every
+write into its rank, prefill its own, and no message is added.
+
 **Revised 2026-12-01 by the owner's [ruling on #4331](https://github.com/jgong5/ATOM/issues/4331#issuecomment-7297829492):**
 D3.7 floors a running or TAR start at `N[j]`, and its roofline states the one-token output
 batch's price, which no output batch prices below.
+
+**Revised 2026-12-04 by the owner's [ruling on #4448](https://github.com/jgong5/ATOM/issues/4448#issuecomment-7400312106):**
+D6's fan-in subsection states `rdma_link.py nic` as #4449 and #4447 landed it, a replayed
+DeepSeek-V4.1 write paying the link latency once, so X's NIC rate is 9.40 GB/s.
 
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
@@ -758,9 +766,9 @@ its sends are stamped there and not yet logged. No step is replayed, since each 
 granted, and a request from such a member that does not report exactly those rounds
 aborts the run.
 
-**Wide local grants** (off by default, `compass run --wide-local-grants` turns them on,
-with local grants;
-[#3968](https://github.com/jgong5/ATOM/issues/3968)). Three changes raise a ceiling:
+**Wide local grants** (on with local grants by default, the owner's decision on
+[#4432](https://github.com/jgong5/ATOM/issues/4432), `compass run --no-wide-local-grants` turns
+them off; [#3968](https://github.com/jgong5/ATOM/issues/3968)). Three changes raise a ceiling:
 
 - **The cycle term counts only the LPs that can react.** It is the least, over each
   channel `c` out of `i` to an LP `j` that is running, waits in NER, or is reached on an
@@ -1172,7 +1180,8 @@ option `select_serve` turns on, takes most of it. In a later window at load 152 
 runs each, medians: this probe's `serve` with `clock_transport.serve`'s `select` on, set by a
 wrapper since the probe has no option for it, took 187 us a request, with reader threads
 289 us, and `direct` 142 us, a carrier of about 45 us against 147 us.
-[#4249](https://github.com/jgong5/ATOM/issues/4249) makes the selector the default. Behind it
+The run commands turn the option on unless `--no-select-serve`
+([#4432](https://github.com/jgong5/ATOM/issues/4432)). Behind it
 the authority alone still exceeds 52 us, its LBTS scan first.
 
 ### Options
@@ -2614,7 +2623,9 @@ A `SimulatedKVConnector` is registered through the existing factory. It reproduc
 `start_prefill` and `start_decode`), and implements **scheduler-side hooks only**: sends
 and receives both run on the engine's step loop, and no worker takes part.
 
-- Each decode and prefill rank pair is one FIFO link: a write arriving at `a` starts
+- Each decode and prefill rank pair is one FIFO link, unless the link states the NIC's
+  rate; then the writes into one decode rank share its NIC (*Fan-in on a decode rank's
+  NIC*, below). On a pair link a write arriving at `a` starts
   once the pair's earlier writes have moved their bytes, holds the link for
   `bytes / bandwidth`, and completes `latency` after its last byte, at `c`. Alone on
   the link, `c = a + latency + bytes / bandwidth`. FIFO, not processor sharing: on the
@@ -2665,7 +2676,8 @@ and receives both run on the engine's step loop, and no worker takes part.
   at `a`; and `c` depends only on the writes on this rank pair, which both ends see:
   decode sends them and prefill receives them, in the channel's order, and each `c` is
   fixed at its write's arrival, so both compute the same `c` (owner ruling on #1157). No channel is added; one message whose time both
-  ends already know is not simulated.
+  ends already know is not simulated. On a shared NIC only decode sees every write into
+  its rank: decode computes `c`, and prefill a lower bound from its own writes (below).
 - **The write request keeps Mooncake's channel** (D3). The real `MSG_WRITE_REQUEST`
   leaves a decode worker (`MooncakeConnector.start_load_kv`) for a prefill worker's
   listener thread (`MooncakeConnector._write_listener`); the simulated one leaves and
@@ -2673,28 +2685,27 @@ and receives both run on the engine's step loop, and no worker takes part.
   and no worker ever sends or receives across LPs. A prefill-side local timer would not
   do: when decode posts depends on its own admission, which prefill cannot know, and
   assuming "at once" frees prefill's blocks early exactly when decode is congested.
-- **Ceiling: per-pair links are a simplification under RDMA.** Each prefill-decode rank
-  pair is one FIFO link, and writes on different pairs never contend. FIFO per rank pair
-  is measured on Mooncake TCP and kept under RDMA through v1 by the owner ruling on
-  #1179. The real sharing unit depends on the fabric:
+- **Ceiling: the sharing units under RDMA.** On pair links, writes on different pairs
+  never contend: FIFO per rank pair is measured on Mooncake TCP and was kept under RDMA
+  through v1 by the owner ruling on #1179. The real sharing unit depends on the fabric:
   - With matched rails (`ATOM_MOONCAKE_MATCHED_RAILS`, as on the MI355X nodes crs005 and
     crs013), a producer writes through the rail engine of the consumer's HCA
     (`RailEnginePool.get`), so writes into one decode rank share its rail across prefill
     engines and queue within one engine, and one prefill GPU's writes stay under its cap
-    across rails (#3051).
+    across rails (#3051). A prefill node's HCA `N` carries its writes into the decode
+    rank on HCA `N` of every decode node.
   - Without matched rails, it is the prefill rank's HCA set, which `_select_ib_devices`
     resolves for its GPU.
   - Either way, `MooncakeConnector._write_listener` hands each prefill rank's write
     requests, from any decode rank, to one `_send_executor` of `send_worker_count`
     (`num_worker_threads`) threads.
 
-  Effect: fan-in on a rail is priced at a lone writer's rate, so contended writes finish
-  early, and decode admission and prefill's block release come early with them. It grows
-  with concurrency, prefill ranks per decode rank and KV bytes. #3051 has its size on
-  those nodes and #2991 its share of TTFT at #1111's cell. Pricing rail fan-in needs every
-  write into a decode rank, which its prefill ranks do not see, so decode would have to
-  send prefill each write's done time, a message the real deployment never sends; #1179
-  prices it after v1.
+  A shared NIC prices the decode rank's NIC; the other units stay unpriced, each with its
+  reading on cell X's record (*Fan-in on a decode rank's NIC*). On pair links, fan-in on
+  a rail is priced at a lone writer's rate, so contended writes finish early, and decode
+  admission and prefill's block release come early with them. It grows with concurrency,
+  prefill ranks per decode rank and KV bytes. #3051 has its size on crs005 and crs013,
+  and #2991 its share of TTFT at #1111's cell.
 - It must still emit the `kv_transfer_params` blob that Atomesh relays, so
   `AtomAdapter` works unmodified. The router hard-errors if it is absent
   (`http_pd_router.rs::PDRouter::dispatch_atom_relay_internal`). The two backends emit
@@ -2840,6 +2851,174 @@ it brackets, read on `PredictedEvent`s as the forward metrics read it
   predictor on that backend's terms (`tests/compass/test_runner_dynamic_chunking.py`).
 - **Timing noise is not modelled**, as host jitter is not (#2808): a simulated fit passes
   ATOM's gates at its first due poll, where a real fit may be rejected, retried or given up.
+
+### Fan-in on a decode rank's NIC (#4307)
+
+Where the link states the NIC's attained rate (`interconnect.<scope>.nic_bandwidth_bytes_per_s`,
+`spec/fields.py::FIELDS`), the writes into one decode rank share its NIC instead of
+queueing on their pairs' links. `kv/transfer.py::SharedNic` builds it, opt-in (d1fb5ce17,
+#3720's cell B). Cell X of M3 (#4302) needs it: four prefill instances at DP 2 write into
+each of four decode instances at DP 4, under matched rails. On X's real round r8, at its own
+link, pair links read its writes 20% short at p50, and the decode rank's NIC at its fitted
+rate within 0.8% ([#4467](https://github.com/jgong5/ATOM/pull/4467)'s Evidence).
+
+#### Scenarios
+
+**Several prefill ranks write into one decode rank.** `L` is the `kv_write_req` lookahead:
+
+```text
+engine-P0, dp0          engine-P1, dp1          engine-D2, dp0 (step loop)
+                                                admits r1 (from P0.dp0), r2 (from
+                                                P1.dp1); device_done at t: posts both
+           <--- kv_write_req#dp0.dp0 ---------- r1, arrival a = t + L
+                        <- kv_write_req#dp0.dp1 r2, arrival a
+                                                its NIC: r1 and r2 move from a, each at
+                                                min(link, NIC / 2); one left, the link's
+takes r1 inline; its    takes r2 inline; its    a poll past r1's last byte: due at
+NIC to D2.dp0 holds r1  NIC to D2.dp0 holds r2    c1 + L, c1 its last byte + latency
+alone: c1' <= c1        alone: c2' <= c2          per write; finished_recving a poll
+poll after c1':         poll after c2':           later, as on a pair link
+finished_sending,       finished_sending,       r2 the same at c2 + L
+blocks freed            blocks freed
+```
+
+Alone on its decode rank, a write moves at the link's rate and completes where its pair
+link puts it, its rank pair's first write paying the link's setup on both ends.
+
+**Two decode ranks on one rail index** (X: prefill on g48, decode on g53 and g52):
+
+```text
+g48 HCA rdma0 --+--> g53 HCA rdma0: engine-D0, dp0's NIC, shared, priced
+                +--> g52 HCA rdma0: engine-D2, dp0's NIC, shared, priced
+g48's rdma0 carries both decode ranks' writes: not priced
+```
+
+**X's calibration and the check of its rounds:**
+
+```text
+X's calibration record (1P1D, c = 307, one decode node: an HCA per decode rank)
+  rdma_link.py nic RECORD --network LINK --out NET  -> NET: the link and the NIC rate,
+    each write keyed by its decode rank,               probed, the record's sha256
+    paying the link latency once
+  #4311 registers NET on #4309 with X's switches
+X's simulated run on NET's inter_node link          -> writes into each decode rank share it
+each graded real round of X
+  rdma_link.py nic ROUND --network NET --check      -> overall and per decode rank: replayed
+    each write keyed by its decode rank,               and real write-done p50/p90/p99,
+    replayed at NET's rate, no fit                     signed median and mean |rel err|,
+                                                       beside pair links; reported, not
+                                                       gated (#4302 decision 2)
+```
+
+#### Decisions
+
+- **Priced unit: the decode rank's NIC**, its rail's ingress. Decode posts every write
+  into its rank (`connector.py::SimulatedKVConnectorScheduler._post`), so its LP holds
+  each arrival on that NIC before it happens. Rejected: the prefill node's NIC, the rail's
+  egress, which on r8 reads mean |rel err| 0.218 against 0.228, p50 and p90 alike; no LP
+  sees its writes, so it needs #1179's one transfer LP per run, five tasks.
+- **Unpriced, with r8's reading:** the prefill node's NIC (above); a prefill rank's
+  `num_worker_threads` executor (`pd_producer.py::send_worker_count`, 16 by default),
+  whose queue reads p99 6.0 ms; one prefill GPU's cap across rails, since writes with
+  company only on their prefill rank keep 7.15 to 7.48 GB/s against 7.56 alone; fabrics
+  without matched rails, where the unit is the prefill rank's HCA set. #1179 keeps them.
+  Rejected: an executor queue before the NIC, which no r8 write waited on.
+- **Discipline: processor sharing, each write capped at the link's rate** (`SharedNic`).
+  Rejected: FIFO per prefill engine inside the shared NIC (#3051), new code for the 20%
+  of r8's writes that had company on their own engine, with no accuracy target to buy.
+- **The LP: the decode deployment's engine LP**, in that DP rank's connector, one
+  `SharedNic` for its rank (`connector.py::_write`); each decode rank has its own
+  `kv_write_req#dp<d>.dp<p>` channels (`clock/channels.py::prefill_decode_table`).
+  Rejected: a transfer LP per run, 600 to 800 lines over five tasks by #1179's estimate.
+- **Prefill's done time is a lower bound, not a message.** Prefill times its own writes
+  into a decode rank on a `SharedNic` of its own, so `finished_sending` comes no later
+  than decode learns of the write, earlier by what other prefill ranks' writes cost, and
+  frees the blocks that much early. On r8 prefill's pool is far from full (KV used 11%),
+  so no admission moves. Rejected: decode sending prefill each write's done time, the
+  message the #1179 Ruling refuses. This departs from #1157's "both ends the same times",
+  which #1157 scoped to 1P1D, xPyD out of its scope.
+- **Setup per rank pair, on both ends.** A shared NIC pays `link_setup_s` on a rank pair's
+  first write that moves bytes, as a pair link does (`05`'s `link_setup_s` row, #1172), so
+  both ends add the same setup to the same write and prefill's bound holds under every
+  file. A real start-up is the prefill rank's: `rail_engine_pool.py::RailEnginePool`
+  starts a prefill rank's engine on a rail at its first request. `SharedNic.add` takes the
+  write's rank pair (#4447); no network file states a setup, so no run moved. Rejected:
+  once per NIC, as `SharedNic` paid it before #4447, under which a second prefill rank's
+  first write pays it on prefill only and can end after decode learns of it.
+- **Opt-in by the network file.** A link without the NIC rate keeps the pair `Link`,
+  unchanged (`TransferModel.from_spec` reads 0); X's network file states it. Rejected:
+  sharing every inter-node link, which needs a NIC rate no other network file states.
+- **The check keys a write by its decode rank**, read from the consumer's write-done line
+  it joins on `request_id` and `write_nonce` (`rdma_link.py::nic_writes`, #4449), and
+  refuses a write that joins none, or lines of several decode ranks. Keyed by `hca`, as
+  `nic` was before #4449, a write's key is its decode rank only with one decode node: on
+  the c = 307 record both keys fit 9.40 GB/s, but on X's rounds one HCA carries two decode
+  ranks, on g53 and g52, and on r8 the fitted rate per HCA, 11.35 GB/s, is not the decode
+  rank's 10.54. Rejected: checking X's rounds by `hca`.
+
+X's NIC rate comes from its calibration record, as its link does: #4302 decisions 1 and
+10, and #4309's rule for a value measured from calibration records. `nic --out` fits it
+there at 9.40 GB/s, each write paying the link latency once, as the run prices a
+DeepSeek-V4.1 transfer ([#4448 Ruling](https://github.com/jgong5/ATOM/issues/4448#issuecomment-7400312106)).
+That record runs on one node, its rail a loopback. At its link, 0.286 ms + bytes / 7.52
+GB/s, and that rate, r8's writes read write-done p50/p90/p99 31.9/100.6/238.1 ms against
+28.3/83.3/206.1 real, signed median +8.5% against -14.1% on pair links, which read
+22.4/74.7/155.6 ([#4449](https://github.com/jgong5/ATOM/pull/4449)'s Evidence): p90 +21%,
+where pair links read -10%; p99 +15.5%, pair links -24.5%. So at X's calibration rate the
+shared NIC is closer at p50 and p99 and further at p90. A shared NIC prices one prefill
+stage, and refuses more.
+
+**What it moves.** On r8 at the c = 307 link and rate, sharing the decode rank's NIC
+lengthens the write's p50 by about 9.5 ms and its p90 by 26 ms. Decode's KV receive wait
+panel reads p90 566 ms real against 159 simulated (LLM-Booster #745), but its window holds
+the write, whose real p90 is 97 ms; most of the gap comes after the write lands (#4323).
+
+#### Simpler alternative
+
+The shared NIC as d1fb5ce17 landed it, with `rdma_link.py nic` keyed by HCA and no code
+task. It fits X's rate, but it checks X's rounds by HCA, and there an HCA carries two
+decode ranks: the check would replay writes on a NIC the run does not price and report its
+error as the run's (README principle 6). Its setup once per NIC breaks prefill's bound
+under any file that states a setup. Simpler still, pair links kept, as the #1179 Ruling
+had them through v1: they price fan-in at a lone writer's rate, which #4302 prices for
+cell X (EX.7, PF2), and r8 reads them 14 to 20% short at p50.
+
+#### Low confidence
+
+None.
+
+#### Dependencies
+
+No spike: r8 (`x8_c1228_r8`) and the c = 307 record hold every figure above. No sync issue.
+The mechanism landed as d1fb5ce17.
+
+#### Summary
+
+The deliverable is fan-in priced on a decode rank's NIC for cell X, its rate fitted from
+X's calibration record and checked on each graded round. Non-goals: the prefill node's
+NIC, the send executor, a prefill GPU's cap, fabrics without matched rails, prefill PP,
+and #4323's post-write tail. Code tasks under #4302, both landed:
+
+1. **`rdma_link.py nic` by decode rank** (`scripts/compass/rdma_link.py`, #4449,
+   647be38f0): `nic_writes` joins each producer write to its consumer's write-done line on
+   `request_id` and `write_nonce` and keys it by that decode rank, refusing a write that
+   joins none, or lines of several decode ranks, by name; `--check` replays at the
+   network file's stated rate, refusing one that states none; output overall and per
+   decode rank. CPU tests in `tests/compass/test_rdma_link.py`: two decode ranks behind
+   one HCA fitted apart; an unjoined write refused; `--check` on the stated rate. Named
+   result: r8 replayed by decode rank at the c = 307 link and rate, beside pair links.
+2. **Setup per rank pair on a shared NIC** (`atom/compass/kv/transfer.py`,
+   `atom/compass/kv/connector.py`, #4447, 76880deb9): `SharedNic.add` takes the write's
+   rank pair and pays `setup_s` on that pair's first write that moves bytes; decode's NIC
+   passes the pair it posts on. CPU tests in `tests/compass/test_kv_remote_prefill.py`:
+   two prefill ranks' first writes into one decode rank's NIC each pay the setup; under a
+   stated setup, no prefill write is done after decode's. Named result: those tests, red
+   at the base and green at the head.
+
+X's recalibration (#4311) fits the NIC rate with `nic --out` on its c = 307 record, and
+its registration on #4309 names the network file. `nic --check` reads X's graded rounds,
+whose records stay, once #4311 records them (#4441). Neither task held cell X or #4309.
+Acceptance: design review, @jgong5 asked as #1179's ruler.
 
 ---
 
@@ -4149,7 +4328,7 @@ Ordered by how much they could cost.
 | D4 | Every synchronization site maps to one of the PDES mechanisms K1-K9, none undecided; the boundary is the LP, not the process; a DP member's step is one TAR at its own release from the group's device end, the `max` over ranks by an `all_reduce(MAX)` (with no host time, an output rank's at the `max` of the step seconds), exchanged inside the forward by K6 waits with no cost, and the lockstep `all_reduce` is K1 for its own cost; handler threads stay and TSO delivery runs them at their message's timestamp. A forward's K1 charge is one recurrence per runner over the backend's device busy time and host segments (`E`, `W_pre`, `W_launch`, `W_post`, and under MTP `W_inputs` after R1), with wait rules R1, R4 and R6 to R8; after the return the engine LP advances the host's `out_s` (`E_out`) to its input pull, a DP member's pull joining the group rounds; `host.skip` makes a what-if; ATOM's bugs, its sync stalls included, are fixed in ATOM and listed under the `atom-issue` label | 2026-09-18; revised 2026-09-28, 2026-10-01, 2026-10-11 (#815), 2026-10-16 (#829, #1267), 2026-10-18 (#1345), 2026-10-19 (#1409) and 2026-10-21 (#1859) |
 | D5 | Every timer and clock read the CA can reach runs on the LP clock, except the out-of-band control-command reply deadline; only what it cannot reach is configured or left real; metric cadence is virtual time (revising `11` D72); the profiler and RL control commands are refused by the simulated runner with a reply, counted, and make the run a coverage report; a synchronous command from the frontend's clock owner is refused by the frontend | 2026-09-18; revised 2026-09-28, 2026-10-09, 2026-10-14, 2026-10-15 |
 | D5.1 | The simulated run uses stdlib asyncio, not uvloop: only a Python event loop can host virtual time | 2026-09-28 |
-| D6 | KV transfer is simulated through a connector registered in the existing factory, reproducing Mooncake (what ATOM's PD CI deploys) through scheduler-side hooks only; a rank pair's writes queue on its link | 2026-09-18; revised 2026-09-28; link sharing 2026-10-16 (#1157); first-write setup 2026-10-16 (#1172); per-pair links kept under RDMA 2026-11-09 (#1179) |
+| D6 | KV transfer is simulated through a connector registered in the existing factory, reproducing Mooncake (what ATOM's PD CI deploys) through scheduler-side hooks only; a rank pair's writes queue on its link, or, where the link states the NIC's rate, the writes into one decode rank share its NIC, decode timing every write into it and prefill its own | 2026-09-18; revised 2026-09-28; link sharing 2026-10-16 (#1157); first-write setup 2026-10-16 (#1172); per-pair links kept under RDMA 2026-11-09 (#1179); fan-in on a decode rank's NIC 2026-11-30 (#4307) |
 | D6.1 | The lmcache MP server is LP `lmcache`, a Compass stand-in on the real ZMQ channels with a content index and two stations; a store or load completes as a stamped reply that the step loop takes in timestamp order; a blocking lookup is a request and reply whose wait is an idle point; inside a DP group each member parks before its forward, amending member join rules 1, 2 and 5, and the last park releases every member at the group's time; it sizes a chunk and the state image from its deployment's published plan before its first job, and its transfer channels are one per DP rank | 2026-10-16 (#1087, #1162); revised 2026-11-17 (#3687) |
 | D6.2 | A shared Mooncake Store's master is LP `mooncake_store`, a Compass stand-in holding objects, leases and Mooncake's eviction, its loop LP `lmcache`'s factored; each rank's lookups and renewals are requests and replies on its lookup channel, a renewal's wait an idle point with D6.1's park in a DP group; each rank's saves and loads are priced on its own lanes (`03` D13.1), a put sent as the save is queued carrying its priced start and end; ATOM's scheduler half runs as real code; the code is `dsv41/dev`'s | 2026-11-19 (#3762); revised 2026-11-24 (#3799) |
 | D7 | Atomesh gets no virtual clock: mesh-only mode; in 1P1D the router is one segment of a channel, not an LP, and its relay latency is that channel's lookahead; its bounds are configured (health check and circuit breaker off, `--worker-request-timeout-secs` set large); timestamps ride carriers it already relays; under `--dp-aware`, or with several instances per role, the router is LP `router`, handling requests, prefill responses and stream events in timestamp order (#449, #1085), and under a stream bypass of a stream's events only its last (#4228) | 2026-09-18; revised 2026-09-30, 2026-10-15, 2026-10-16, 2026-11-26 |

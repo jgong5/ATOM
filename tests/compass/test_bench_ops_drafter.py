@@ -518,7 +518,7 @@ SHAPES = ["--width", "4", "--prefill", "124", "1"]
 #: Kernels only the drafter launches: its draft-KV pass's tail, its block's
 #: attention and its Markov sampler.
 OWN_KERNELS = {
-    "atom.model_ops.deepseek_v41.dspark:fused_draft_kv_tail",
+    "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail",
     "atom.model_ops.sparse_attn_v4:_sparse_attn_triton",
     "atom.model_ops.dspark_markov_argmax:_launch",
 }
@@ -578,7 +578,7 @@ def test_the_draft_block_takes_what_its_drafter_builds_from_its_anchors(rehearse
         (f"{v41}.dspark:draft_step_indices", "positions"): "anchors",
         (f"{v41}.rope_window:_launch_rope_window", "positions"): "positions",
         ("atom.model_ops.sparse_attn_v4:_sparse_attn_triton", "topk_idxs"): "indices",
-        ("aiter._inverse_rope_group_quant_kernel.default", "positions"): "positions",
+        ("aiter_routed.inverse_rope_group_quant.default", "positions"): "positions",
     }
     taken = {
         (r["shape"], r["op"], slot, r["bound"].get(slot))
@@ -599,7 +599,7 @@ def test_the_draft_kv_tail_and_the_cursor_commit_take_what_atom_passes_them(
     """The draft-KV tail of a replayed prefill takes the step's positions at
     its tail's rows, and a decode's cursor commit its block's anchor rows and
     its step's segment starts, each request its own staged rows."""
-    tail = "atom.model_ops.deepseek_v41.dspark:fused_draft_kv_tail"
+    tail = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
     commit = "atom.model_ops.attentions.deepseek_v41.speculative:_launch_commit_cursors"
     taken = {
         (r["shape"], r["op"], slot, r["bound"].get(slot))

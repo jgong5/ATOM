@@ -126,6 +126,30 @@
    "mechanism_why": "the inline receive of the kv_write_req channel on the prefill step loop, where the frame is counted as handled"
   },
   {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._fabric_write::self._fabric.send((\"writes\", [post]), at=a)::p2p#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler._fabric_write",
+   "call": "self._fabric.send",
+   "expr": "self._fabric.send((\"writes\", [post]), at=a)",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "under COMPASS_NIC_MODEL a decode rank posts each KV write it waits for to LP fabric, which moves its bytes through every NIC, engine and GPU it shares; the step loop posts it as the write arrives",
+   "mechanism": "K4",
+   "mechanism_why": "the engine end of engine->fabric:kv#dpN: the step loop, the clock owner, stamps it as it sends it, at the write's arrival"
+  },
+  {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._egress_write::self._fabric.send((\"egress\", posts), at=a)::p2p#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler._egress_write",
+   "call": "self._fabric.send",
+   "expr": "self._fabric.send((\"egress\", posts), at=a)",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "under COMPASS_STORE_OWNER_MODEL without the NIC model a decode rank posts the egress of each KV write it waits for to LP fabric, whose owner windows hold its bytes; the step loop posts it as the write arrives",
+   "mechanism": "K4",
+   "mechanism_why": "the engine end of engine->fabric:kv#dpN: the step loop, the clock owner, stamps it as it sends it, at the write's arrival"
+  },
+  {
    "id": "atom/compass/run/__init__.py::_workers_say::workers.call_func(\"refused_commands\", wait_out=True)::worker_rpc#0",
    "file": "atom/compass/run/__init__.py",
    "symbol": "_workers_say",
@@ -210,14 +234,14 @@
    "mechanism_why": "the run has already ended with the exception being recorded; the wall bound is real on purpose, and nothing simulated waits on it"
   },
   {
-   "id": "atom/compass/run/__init__.py::_until_end::a.done.wait(0.1)::event_wait#0",
+   "id": "atom/compass/run/__init__.py::_until_end::a.done.wait(1.0)::event_wait#0",
    "file": "atom/compass/run/__init__.py",
    "symbol": "_until_end",
    "call": "a.done.wait",
-   "expr": "a.done.wait(0.1)",
+   "expr": "a.done.wait(1.0)",
    "shape": "event_wait",
    "peer": "thread",
-   "why": "the early-end watcher beside the co-hosted clock authority polls every tenth of a wall second for the finish or for an LP that handed in before it",
+   "why": "the early-end watcher beside the co-hosted clock authority polls once a wall second for the finish or for an LP that handed in before it",
    "mechanism": "K9",
    "mechanism_why": "a watcher thread that belongs to no LP: it reads no LP clock and sends on no channel, and its cadence decides only how soon after an early end the summary is written"
   },
@@ -293,6 +317,30 @@
    "why": "the engine's worker waits while its lazy-trace process traces the shape, then prices the step from the graph",
    "mechanism": "K6",
    "mechanism_why": "a wait inside the engine's LP on the engine's own trace process: never reported to the clock authority and carries no cost; the step is priced from the traced graph, and the run summary reports the wait as lazy_trace_wall_seconds"
+  },
+  {
+   "id": "atom/compass/run/handoff.py::_submitting._submit_engine_requests::_SUBMITTED.get()::queue_get#0",
+   "file": "atom/compass/run/handoff.py",
+   "symbol": "_submitting._submit_engine_requests",
+   "call": "_SUBMITTED.get",
+   "expr": "_SUBMITTED.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads from a context variable the list into which a prefill frontend's ids-by-reference generate_async collects the Sequences it submits",
+   "mechanism": "K9",
+   "mechanism_why": "a context-variable read, which cannot park"
+  },
+  {
+   "id": "atom/compass/run/handoff.py::_submitting._submit_engine_requests::submit(seqs)::executor_handoff#0",
+   "file": "atom/compass/run/handoff.py",
+   "symbol": "_submitting._submit_engine_requests",
+   "call": "submit",
+   "expr": "submit(seqs)",
+   "shape": "executor_handoff",
+   "peer": "none",
+   "why": "hands the Sequences on to ATOM's own _submit_engine_requests, which this wrapper replaces in the API server's namespace under ids by reference",
+   "mechanism": "K9",
+   "mechanism_why": "a call of ATOM's _submit_engine_requests, not an executor; the one wait inside it, its asyncio.to_thread, has its own row"
   },
   {
    "id": "atom/compass/run/fe_fastpaths.py::_memory_stream_paths.receive::receive_event.wait()::event_wait#0",
@@ -5421,6 +5469,114 @@
    "mechanism_why": "a look at a future the step loop itself sets, inline at this poll; it never parks"
   },
   {
+   "id": "atom/compass/kv/mooncake_store.py::StoreShell._post_gets::self._getfab.send((\"get\", (job, self._me, self._dp, counts)), at=at)::p2p#0",
+   "file": "atom/compass/kv/mooncake_store.py",
+   "symbol": "StoreShell._post_gets",
+   "call": "self._getfab.send",
+   "expr": "self._getfab.send((\"get\", (job, self._me, self._dp, counts)), at=at)",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "under COMPASS_STORE_OWNER_MODEL a prefill rank posts each Store load it starts to LP fabric, whose owner windows price its hand-back",
+   "mechanism": "K4",
+   "mechanism_why": "the engine end of engine->fabric:get#dpN: the step loop, the clock owner, stamps it as it sends it, at the load's start"
+  },
+  {
+   "id": "atom/compass/kv/fabric.py::Fluid.advance::while True::spin_loop#0",
+   "file": "atom/compass/kv/fabric.py",
+   "symbol": "Fluid.advance",
+   "call": "while True",
+   "expr": "while True",
+   "shape": "spin_loop",
+   "peer": "none",
+   "why": "LP fabric's processor-sharing flows advanced to a time, event by event: arithmetic over the flows' bytes and rates that parks on nothing",
+   "mechanism": "K9",
+   "mechanism_why": "a loop over host arithmetic, which cannot park"
+  },
+  {
+   "id": "atom/compass/kv/fabric.py::Fluid.advance::while self.pending and self.pending[0][0] <= ev::spin_loop#0",
+   "file": "atom/compass/kv/fabric.py",
+   "symbol": "Fluid.advance",
+   "call": "while self.pending and self.pending[0][0] <= ev",
+   "expr": "while self.pending and self.pending[0][0] <= ev",
+   "shape": "spin_loop",
+   "peer": "none",
+   "why": "LP fabric's processor-sharing flows advanced to a time, event by event: arithmetic over the flows' bytes and rates that parks on nothing",
+   "mechanism": "K9",
+   "mechanism_why": "a loop over host arithmetic, which cannot park"
+  },
+  {
+   "id": "atom/compass/kv/fabric.py::FabricLP.make._LP._send_answers::self.sock.send_multipart( [identity, pickle.dumps((back, *stamp)), pickle.dumps(payload)] )::p2p#0",
+   "file": "atom/compass/kv/fabric.py",
+   "symbol": "FabricLP.make._LP._send_answers",
+   "call": "self.sock.send_multipart",
+   "expr": "self.sock.send_multipart( [identity, pickle.dumps((back, *stamp)), pickle.dumps(payload)] )",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "LP fabric sends each answer it finds (a write done, a Store window's end) to the engine rank that posted it, at its done time plus the reply channel's lookahead",
+   "mechanism": "K4",
+   "mechanism_why": "the fabric end of fabric->engine:kv#dpN: LP fabric, its own clock owner, stamps each answer as it sends it"
+  },
+  {
+   "id": "atom/compass/kv/fabric.py::FabricLP.make._LP._pull::self.sock.recv_multipart( self.zmq.NOBLOCK )::socket_recv#0",
+   "file": "atom/compass/kv/fabric.py",
+   "symbol": "FabricLP.make._LP._pull",
+   "call": "self.sock.recv_multipart",
+   "expr": "self.sock.recv_multipart( self.zmq.NOBLOCK )",
+   "shape": "socket_recv",
+   "peer": "process",
+   "why": "LP fabric reads every post already at its ROUTER without blocking, and holds each until the authority releases it",
+   "mechanism": "K5",
+   "mechanism_why": "the fabric end of engine->fabric:kv#dpN, received inline by LP fabric's own loop and taken at its arrival"
+  },
+  {
+   "id": "atom/compass/kv/fabric.py::FabricClient._socket::threading.Event().wait(ENDPOINT_LOOK_S)::event_wait#0",
+   "file": "atom/compass/kv/fabric.py",
+   "symbol": "FabricClient._socket",
+   "call": "threading.Event().wait",
+   "expr": "threading.Event().wait(ENDPOINT_LOOK_S)",
+   "shape": "event_wait",
+   "peer": "process",
+   "why": "before an engine rank's first post it looks, every ENDPOINT_LOOK_S up to a bound, for LP fabric to name the endpoint it serves at",
+   "mechanism": "K9",
+   "mechanism_why": "the LP names its endpoint before its first clock call, so before any grant lets a request reach the engine: the wait ends before it is read in a run, reads no clock and moves none; the bound only turns a missing LP into an error naming the file"
+  },
+  {
+   "id": "atom/compass/kv/fabric.py::FabricClient.send::self._socket().send_multipart([header, pickle.dumps(payload)])::p2p#0",
+   "file": "atom/compass/kv/fabric.py",
+   "symbol": "FabricClient.send",
+   "call": "self._socket().send_multipart",
+   "expr": "self._socket().send_multipart([header, pickle.dumps(payload)])",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "an engine rank's post to LP fabric (a write, its egress or a Store get) from the step loop",
+   "mechanism": "K4",
+   "mechanism_why": "the engine end of engine->fabric:kv#dpN and engine->fabric:get#dpN: the step loop, the clock owner, stamps it as it sends it"
+  },
+  {
+   "id": "atom/compass/kv/fabric.py::FabricClient.take::self._sock.recv_multipart(zmq.NOBLOCK)::socket_recv#0",
+   "file": "atom/compass/kv/fabric.py",
+   "symbol": "FabricClient.take",
+   "call": "self._sock.recv_multipart",
+   "expr": "self._sock.recv_multipart(zmq.NOBLOCK)",
+   "shape": "socket_recv",
+   "peer": "process",
+   "why": "an engine rank reads every LP fabric answer already at its DEALER without blocking, and holds each until released",
+   "mechanism": "K5",
+   "mechanism_why": "the engine end of fabric->engine:kv#dpN and fabric->engine:get#dpN, quiet channels: received inline by the step loop where it polls the completions it would have priced itself"
+  },
+  {
+   "id": "atom/compass/kv/fabric.py::FabricClient.take::self._sock.poll()::poll#0",
+   "file": "atom/compass/kv/fabric.py",
+   "symbol": "FabricClient.take",
+   "call": "self._sock.poll",
+   "expr": "self._sock.poll()",
+   "shape": "poll",
+   "peer": "process",
+   "why": "before taking LP fabric's answers the step loop waits until every one the authority released has physically arrived; LP fabric sent each before the clock call that logged it",
+   "mechanism": "K5",
+   "mechanism_why": "the settle of an inline receive, as on a wrapped socket: it waits only for frames already released, so never past the LP's clock"
+  },
+  {
    "id": "atom/kv_transfer/offload/mp/lookup.py::_MPLookupClient.lookup::clock.sleep(self._poll_interval, time.sleep)::sleep#0",
    "file": "atom/kv_transfer/offload/mp/lookup.py",
    "symbol": "_MPLookupClient.lookup",
@@ -6659,6 +6815,18 @@
    "why": "TP rank 0 of a simulated engine observes the step it just timed in ATOM's GPU forward histograms before its forward replies; its events are complete once recorded",
    "mechanism": "K9",
    "mechanism_why": "cannot park: it queries events that are complete, inside the simulated runner's forward"
+  },
+  {
+   "id": "atom/compass/runner/overrides.py::_group_parked::torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, dp_group())::collective#0",
+   "file": "atom/compass/runner/overrides.py",
+   "symbol": "_group_parked",
+   "call": "torch.distributed.all_reduce",
+   "expr": "torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, dp_group())",
+   "shape": "collective",
+   "peer": "process",
+   "why": "every data-parallel rank's worker takes the group's most tokens of parked offload-tier loads, on the group's CPU group, once per simulated step whose host laws' admit prices parks (COMPASS_FIT_ADMIT_PARK)",
+   "mechanism": "K6",
+   "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced tokens only set each rank's own admit price"
   },
   {
    "id": "atom/compass/advice/check.py::launched::server.wait(int(START_S / serve.POLL_S), lambda: ready.is_file() or until())::event_wait#0",

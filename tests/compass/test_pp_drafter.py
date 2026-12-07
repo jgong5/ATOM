@@ -66,6 +66,21 @@ held.tree.model = nn.Module()
 held.tree.model.layers = nn.ModuleList([nn.Identity()])
 assert _resolve_decoder_layers(held) is held.tree.model.layers
 """
+#: The same lookup on a multimodal tree, which holds its stack under its
+#: language model, as Kimi-K3's does.
+RESOLVE_MULTIMODAL = """
+from atom.compass.capture.driverless import import_aiter_on
+import_aiter_on("gfx950")
+from torch import nn
+from atom.compass.runner.overrides import UnbuiltModel
+from atom.spec_decode.drafter import _resolve_decoder_layers
+held = UnbuiltModel(nn.Module)
+held.tree = nn.Module()
+held.tree.language_model = nn.Module()
+held.tree.language_model.model = nn.Module()
+held.tree.language_model.model.layers = nn.ModuleList([nn.Identity()])
+assert _resolve_decoder_layers(held) is held.tree.language_model.model.layers
+"""
 
 #: The served run's draft price, on every forward.
 DRAFT_S = 2.0**-10
@@ -132,6 +147,20 @@ def test_atom_finds_the_decoder_layers_of_an_unbuilt_model():
     env = dict(os.environ, PYTHONPATH=str(TREE))
     done = subprocess.run(
         [sys.executable, "-c", RESOLVE],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=TREE,
+        env=env,
+        timeout=600,
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+
+
+def test_atom_finds_the_decoder_layers_of_an_unbuilt_multimodal_model():
+    env = dict(os.environ, PYTHONPATH=str(TREE))
+    done = subprocess.run(
+        [sys.executable, "-c", RESOLVE_MULTIMODAL],
         capture_output=True,
         text=True,
         check=False,

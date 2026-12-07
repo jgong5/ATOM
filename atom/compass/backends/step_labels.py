@@ -231,6 +231,11 @@ line states. A dummy forward whose segments overlap a timed compile gives none.
 A step's `admitted` is what its `E` spent admitting requests (`admissions`):
 the scheduler allocates a request's whole prompt the first time it schedules
 it, walking its prefix-cache hit and taking a fresh block for each one past it.
+Under `ADMIT_PARK_ENV` a step's `parked` is the tokens of the Store loads its
+DP group parked at it (`group_parked`): a request that loads its prefix from an
+offload tier is allocated and its load handed to the worker in the schedule of
+the step it parks at, not at its own first forward, which resumes it without a
+walk; its line names it under `kv` and not in its `batch`.
 
 `write_table` writes a record's labels beside it, `dp<r>.cost.jsonl`, for
 people: a first line `{"version": TABLE_VERSION}`, then per step `step`,
@@ -255,6 +260,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from atom.compass.backends.json_file import read_json, read_jsonl
+from atom.compass.backends.launch_features import with_short
 from atom.compass.backends.shape import BatchView, PrefillDuty, RequestShape
 
 #: The recent bounds whose tightest places a step on the host clock, of either
@@ -319,6 +325,24 @@ STALLED = "stalled"
 #: path, ``first_s``, what a rank's first launch of a `first_launch_key` costs,
 #: and ``key``, `FIRST_LAUNCH_KEY`, which a run refuses any other of.
 STALLS = "stalls"
+#: The variable that, set to ``1``, has a host fit state `DECODE_QUEUED`
+#: (`decode_queued`) in its entry, which a run then charges; unset or ``0``,
+#: no entry states it and a run is as before.
+DECODE_QUEUED_ENV = "COMPASS_DECODE_QUEUED"
+#: A host entry's decode device gap under `DECODE_QUEUED_ENV`: by capture rung
+#: (a string), the median `d_gap_ns`, in seconds, of the records' MTP decode
+#: lines that follow a decode on their rank. A run's MTP decode queues it ahead
+#: of its launch as its `compass_queued_s` (`runner.overrides`), as the
+#: measured recurrence (`parity.recurrence.check`) charges each decode its own
+#: `d_gap_ns`. Without it a priced decode starts at the previous forward's
+#: device end: on wuhuikx/LLM-Booster#752's GLM-5.3-Flash step B record a
+#: rung-1 decode's period is its `d_busy_ns` plus a 0.13 ms gap (0.13-0.14 ms
+#: at rungs 1-8, 0.31 ms at 64, the same on its c1 and c8 targets), and the
+#: priced recurrence charged the record's decodes 0.82% under their periods at
+#: the median.
+DECODE_QUEUED = "decode_queued"
+#: The fewest decode lines a rung needs for `decode_queued` to state it.
+DECODE_QUEUED_MIN = 20
 #: The shape `first_launch_key` reads: a forward's prefill tokens, up to the
 #: next power of 2.
 FIRST_LAUNCH_KEY = "pow2_prefill_tokens"
@@ -367,6 +391,39 @@ DP_PEER_CUT_ENV = "COMPASS_FIT_DP_PEER_CUT"
 #: 0.8 ms mean at an engine queue of 1, 7 ms at 8-15; E_out 0.23 ms p50).
 #: Unset or ``0``, a dummy's labels are its `DUMMY_SEGMENTS` alone.
 DUMMY_LOOP_ENV = "COMPASS_FIT_DUMMY_LOOP"
+#: The variable that, set to ``1``, gives each sample its step's `parked`
+#: (`group_parked`), the `admit` law's column on it (`admit_park_x`,
+#: `step_linear_fit.ADMIT_PARK_FEATURES`). ATOM's scheduler parks a request whose
+#: prefix an offload tier holds (`Scheduler._early_load_tier_prefixes`, any
+#: tick, before the prefill delayer's DP all_reduce; Phase 2 for the head): it
+#: walks and allocates the whole prompt and hands the load to the worker in that
+#: tick's schedule; the request's own first forward later resumes it
+#: (`offload_resume`), with no walk or allocation, so an `admit` law on its
+#: admissions alone charges the park at the resume and nothing at the park.
+#: wuhuikx/LLM-Booster#734's cell B P at DP2 (hi c307, burst recovery): the E of a forward that
+#: admits grew past the law with the group's parked tokens, -0.7 ms with none to
+#: +18 ms at 1-2M; leave-one-lane-out over CAL took admit's lane-sum error from
+#: 101% to 79%. Unset or ``0``, every sample's `parked` is 0 and a fit is as
+#: before.
+ADMIT_PARK_ENV = "COMPASS_FIT_ADMIT_PARK"
+#: The variable that, set to ``1``, gives each sample its `save_q12`
+#: (`save_poll_q`), the column `SAVE_POLL_COLUMN` a P/D producer's
+#: ``prefill.E_out`` law takes on its residual (`step_linear_fit`). ATOM's
+#: offload scheduler hands a Store save out with a forward for the request's
+#: tokens through it (`chunked_scheduler` build_connector_meta: [saved,
+#: aligned)), the worker saves after the forward, and the engine loop applies
+#: each saved chunk's source-safe report in the poll after a later forward
+#: (`EngineCore._poll_kv_transfer_progress` -> `_source_group_finished`), which
+#: on every chunk rebuilds the set of the whole save's blocks: work ~ the save's
+#: blocks x its chunks, its tokens squared. wuhuikx/LLM-Booster#734's cell B P at DP2 (py-spy CAL
+#: addendum caladdps, hi c307): E_out over 20 ms held 28-34% of E_out time, two
+#: thirds of it in that poll; E_out rose from 1.2 ms with no save handed out in
+#: the two forwards before to 30 ms past 262k saved tokens. Unset or ``0``,
+#: every sample's `save_q12` is 0 and a fit is as before.
+SAVE_POLL_ENV = "COMPASS_FIT_SAVE_POLL"
+#: The host-law column `SAVE_POLL_ENV` fits and a run prices
+#: (`HostDeviceRecurrence`): `save_poll_q`'s value.
+SAVE_POLL_COLUMN = "save_q12"
 
 
 def _prefill_label() -> str:
@@ -383,6 +440,42 @@ def launch_stall_on() -> bool:
     if value not in ("0", "1"):
         raise ValueError(f"{STALL_ENV}={value!r} is not 0 or 1")
     return value == "1"
+
+
+def decode_queued_on() -> bool:
+    """Whether `DECODE_QUEUED_ENV` is on: ``1`` on, ``0`` or unset off, any
+    other refused."""
+    value = os.environ.get(DECODE_QUEUED_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{DECODE_QUEUED_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def decode_queued(runs: Iterable[Iterable[list[dict]]]) -> dict[str, float]:
+    """`DECODE_QUEUED` of `runs`, each a run's DP ranks' `lines`: per capture
+    rung, the median `d_gap_ns` in seconds over the MTP decode lines (every row
+    a decode, a `d_target_ns`, not a dummy) whose previous line on their rank is
+    such a decode too; a rung with fewer than `DECODE_QUEUED_MIN` is left out."""
+    gaps = defaultdict(list)
+    for ranks in runs:
+        for lines in ranks:
+            prev = False
+            for s in lines:
+                rows = s.get("rows") or []
+                decode = (
+                    bool(rows)
+                    and all(d for *_, d in rows)
+                    and not s.get("is_dummy_run")
+                    and "d_target_ns" in s
+                )
+                if decode and prev and "d_gap_ns" in s and s.get("rung") is not None:
+                    gaps[s["rung"]].append(s["d_gap_ns"] * 1e-9)
+                prev = decode
+    return {
+        str(r): statistics.median(v)
+        for r, v in sorted(gaps.items())
+        if len(v) >= DECODE_QUEUED_MIN
+    }
 
 
 def prefill_waits() -> bool:
@@ -449,6 +542,76 @@ def dummy_loop_on() -> bool:
     if value not in ("0", "1"):
         raise ValueError(f"{DUMMY_LOOP_ENV}={value!r} is not 0 or 1")
     return value == "1"
+
+
+def admit_park_on() -> bool:
+    """Whether `ADMIT_PARK_ENV` is on: ``1`` on, ``0`` or unset off, any other
+    refused."""
+    value = os.environ.get(ADMIT_PARK_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{ADMIT_PARK_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def parked_tokens(line: dict) -> int:
+    """The tokens of the offload-tier loads a step line hands its worker, each a
+    request parked at that step (`parity.Recorder.note_kv`'s ``load`` entries:
+    its HBM-cached tokens, then the tier's): what each load covers, summed."""
+    return sum(
+        e[3] - e[2] for e in line.get("kv", ()) if e[1] == "load" and e[3] > e[2]
+    )
+
+
+def group_parked(ranks: list[list[dict]]) -> dict[int, int]:
+    """Per step of one run's DP rank records `ranks` (each its lines; one record
+    off DP), the most `parked_tokens` any rank's line there holds: a rank parks
+    in its schedule before the prefill delayer's all_reduce, which every rank of
+    the group then waits at, so each rank's forward enters after the slowest
+    rank's parks. A step no rank parks at is absent."""
+    out: dict[int, int] = {}
+    for lines in ranks:
+        for s in lines:
+            if n := parked_tokens(s):
+                out[s["step"]] = max(out.get(s["step"], 0), n)
+    return out
+
+
+def save_poll_on() -> bool:
+    """Whether `SAVE_POLL_ENV` is on: ``1`` on, ``0`` or unset off, any other
+    refused."""
+    value = os.environ.get(SAVE_POLL_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{SAVE_POLL_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
+def save_tokens(line: dict, context: dict) -> list[int]:
+    """The tokens of each Store save a step line hands its worker (its kv
+    ``save`` entries: request, ``save``, the tokens already saved, ...): the
+    request's context through this line's forward (`context`, by request, which
+    the caller has updated with this line's batch) less those saved, none below
+    0."""
+    return [
+        max(0, context.get(e[0], 0) - e[2])
+        for e in line.get("kv", ())
+        if e[1] == "save"
+    ]
+
+
+def save_poll_q(lines: list[dict]) -> list[float]:
+    """Per line of one rank's record (dummies too, in order), `SAVE_POLL_COLUMN`'s
+    value: the squares of the tokens of the saves its two previous lines handed
+    out (`save_tokens`), summed, in 1e9 tokens^2."""
+    context: dict = {}
+    per = []
+    for s in lines:
+        for b in s.get("batch") or ():
+            context[b[0]] = b[2]
+        per.append(sum(t * t for t in save_tokens(s, context)) / 1e9)
+    return [
+        (per[i - 1] if i >= 1 else 0.0) + (per[i - 2] if i >= 2 else 0.0)
+        for i in range(len(lines))
+    ]
 
 
 def group_busy(ranks: list[list[dict]]) -> list[bool]:
@@ -821,7 +984,8 @@ class Sample:
     sample: the same set on each of the rank's samples.
     `admitted` is `(requests, uncached, cached)` of the requests it admits
     (`admissions`). `launch` is its line's, what its launch ran per launch
-    feature (`launch_features`), empty on a line that states none.
+    feature (`launch_features`), empty on a line that states none; under
+    `launch_features.SHORT_ENV` with its view's `launch_features.SHORT` added.
     `blocked` is the seconds its `W_launch` left out per blocking HIP call
     that blocked, from its line's `blocked_ns`; None on a line without it.
     `passes_s` holds the seconds of each pass an EAGLE3 drafter's `propose`
@@ -838,6 +1002,8 @@ class Sample:
     on a step within that client run's graded span (`fit.samples.load`); None on
     any other step, and wherever a record is labelled without its client runs.
     `stage` is the pipeline stage its record ran at, 0 off a pipeline.
+    `parked` is its step's `group_parked` under `ADMIT_PARK_ENV`, else 0.
+    `save_q12` is its line's `save_poll_q` under `SAVE_POLL_ENV`, else 0.
     """
 
     step: int
@@ -860,6 +1026,8 @@ class Sample:
     dummy_host: tuple = ()
     ladder: tuple | None = None
     stage: int = 0
+    parked: int = 0
+    save_q12: float = 0.0
 
 
 class Floor:
@@ -1032,6 +1200,12 @@ def admit_x(admitted: tuple) -> tuple[int, int, int]:
     every request it admits."""
     requests, uncached, cached = admitted
     return min(requests, 1), uncached, cached
+
+
+def admit_park_x(admitted: tuple, parked: int) -> tuple[int, int, int, int]:
+    """`admit_x` and the step's `parked` (`group_parked`): the `admit` law's
+    features under `ADMIT_PARK_ENV`."""
+    return (*admit_x(admitted), parked)
 
 
 def group_tokens(lines) -> int | None:
@@ -1355,6 +1529,7 @@ def label(
         None,
         spans=spans,
         stalled=stalled,
+        parked=group_parked([lines]) if admit_park_on() else None,
     )
 
 
@@ -1393,6 +1568,7 @@ def label_run(
     stalled = launch_stalls(ranks) if launch_stall_on() else None
     cuts = dp_peer_cuts(ranks) if len(ranks) > 1 and dp_peer_cut_on() else None
     loop = group_busy(ranks) if len(ranks) > 1 and dummy_loop_on() else None
+    parked = group_parked(ranks) if admit_park_on() else None
     return [
         (
             ([], [])
@@ -1412,6 +1588,7 @@ def label_run(
                 stalled=stalled,
                 peer_cut=None if cuts is None else cuts[i],
                 group_busy=loop,
+                parked=parked,
             )
         )
         for i, (r, x) in enumerate(zip(records, ranks))
@@ -1530,7 +1707,7 @@ def _dummy_hosts(
         if busy is not None and 0 < i < len(busy) and busy[i]:
             host["E"] = s["t_enter_ns"] - starts[i - 1]
         host = {k: host[k] * 1e-9 for k in keep if k in host}
-        out.append((s["step"], view, host, s.get("launch", {})))
+        out.append((s["step"], view, host, with_short(s.get("launch", {}), view)))
     return tuple(out)
 
 
@@ -1549,6 +1726,7 @@ def _label(
     stalled=None,
     peer_cut=None,
     group_busy=None,
+    parked=None,
 ) -> tuple[list[Sample], list[dict]]:
     """`label` of `record`'s `lines`, each `E` from `starts` at the line before;
     `prefills` the steps its group prefills at (`group_prefills`), read from
@@ -1557,7 +1735,8 @@ def _label(
     steps cut as `STALLED` (`launch_stalls`), none when None; `peer_cut` by
     step the ns each `W_pre` leaves out (`dp_peer_cuts`), none when None;
     `group_busy` by line index (`group_busy`), with which each dummy's engine
-    loop is labelled too (`DUMMY_LOOP_ENV`), none when None."""
+    loop is labelled too (`DUMMY_LOOP_ENV`), none when None; `parked` by step
+    each sample's `parked` (`group_parked`), 0 when None."""
     path = Path(record)
     steps = [s for s in lines if not s["is_dummy_run"]]
     dummies = frozenset(s["step"] for s in lines if s["is_dummy_run"])
@@ -1591,6 +1770,7 @@ def _label(
             [read_jsonl(p) for p in _peers(path)] if "moe_rows" in steps[0] else [lines]
         )
     duties = prefill_duties(lines, prefills)
+    save_q = save_poll_q(lines) if save_poll_on() else None
     dummy_host = ()
     if dummies and not traced and "moe_rows" in steps[0]:
         if dummy_ranks is None:
@@ -1740,12 +1920,14 @@ def _label(
                 dummies,
                 None if cut or draft_kv is None else draft_kv * 1e-9,
                 admits[i],
-                s.get("launch", {}),
+                with_short(s.get("launch", {}), view),
                 None if blocked is None else {k: v * 1e-9 for k, v in blocked.items()},
                 {} if cut else s.get("floor", {}),
                 passes,
                 dummy_host,
                 stage=stage or 0,
+                parked=(parked or {}).get(s["step"], 0),
+                save_q12=save_q[i] if save_q else 0.0,
             )
         )
         gap_ns = s.get("d_gap_ns")

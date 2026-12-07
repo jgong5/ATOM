@@ -242,23 +242,21 @@ compass_changed() {
     fi
 }
 
-# compass_cpu_ignores ROOT: sets IGN to the --ignore arguments for what the CPU
-# gate leaves out, tests/plugin and each file cpu_gate_exclude.txt lists, and
-# NEX to how many files the list names. Returns 94 with WHY set when the list
-# is unreadable or names a missing file.
+# compass_list_paths ROOT NAME [HINT]: sets LISTED to the paths
+# scripts/compass/NAME lists, one a line. Returns 94 with WHY set when the list
+# is unreadable or names a missing path, printing HINT after the missing one.
 #
 # Parsed defensively: a trailing CR is stripped so a list that has been through
 # a Windows editor does not turn into --ignore=tests/foo.py^M, which pytest
 # accepts and silently matches nothing; inline comments are dropped; and each
-# file is checked to exist, because a renamed test would otherwise be excluded
+# path is checked to exist, because a renamed test would otherwise stay listed
 # forever by a stale line nobody can see failing.
-compass_cpu_ignores() {
-    local exclude=$1/scripts/compass/cpu_gate_exclude.txt line
-    NEX=0
-    IGN=(--ignore=tests/plugin)
-    [ -r "$exclude" ] || {
-        printf 'FATAL: cannot read %s\n' "$exclude" >&2
-        WHY="exclusion list unreadable"
+compass_list_paths() {
+    local list=$1/scripts/compass/$2 line
+    LISTED=()
+    [ -r "$list" ] || {
+        printf 'FATAL: cannot read %s\n' "$list" >&2
+        WHY="$2 unreadable"
         return 94
     }
     while IFS= read -r line || [ -n "$line" ]; do
@@ -268,14 +266,30 @@ compass_cpu_ignores() {
         line=${line%"${line##*[![:space:]]}"}
         [ -n "$line" ] || continue
         [ -e "$1/$line" ] || {
-            printf 'FATAL: %s lists %s, which does not exist.\n' "$exclude" "$line" >&2
-            printf '       Re-run regen_cpu_gate_exclude.sh.\n' >&2
-            WHY="exclusion list names a missing file"
+            printf 'FATAL: %s lists %s, which does not exist.\n' "$list" "$line" >&2
+            [ -z "${3:-}" ] || printf '       %s\n' "$3" >&2
+            WHY="$2 names a missing file"
             return 94
         }
-        IGN+=(--ignore="$line")
-        NEX=$((NEX + 1))
-    done <"$exclude"
+        LISTED+=("$line")
+    done <"$list"
+}
+
+# compass_cpu_ignores ROOT: sets IGN to the --ignore arguments for what the CPU
+# gate leaves out, tests/plugin and each file cpu_gate_exclude.txt lists, and
+# NEX to how many files the list names; returns as compass_list_paths does.
+compass_cpu_ignores() {
+    compass_list_paths "$1" cpu_gate_exclude.txt "Re-run regen_cpu_gate_exclude.sh." || return
+    IGN=(--ignore=tests/plugin "${LISTED[@]/#/--ignore=}")
+    NEX=${#LISTED[@]}
+}
+
+# compass_cpu_alone ROOT: sets ALONE_FILES to the test files cpu_gate_alone.txt
+# lists, which the CPU gates run each in a pytest process that collects it
+# alone; returns as compass_list_paths does.
+compass_cpu_alone() {
+    compass_list_paths "$1" cpu_gate_alone.txt || return
+    ALONE_FILES=("${LISTED[@]}")
 }
 
 # compass_harness ROOT: when ROOT has a compass_harness, installs it, with the
