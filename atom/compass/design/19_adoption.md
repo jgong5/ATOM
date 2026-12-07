@@ -34,8 +34,8 @@ D87.1.
 
 ## Scenarios
 
-Each walks one use #3355 names through the decisions to its outcome, 11 and 12 those
-#4483 names; *Summary* lists the outcomes as acceptance items. A and B are D116's
+Each walks one use #3355 names through the decisions to its outcome, 11 to 13 those
+#4483 and #4492 name; *Summary* lists the outcomes as acceptance items. A and B are D116's
 configurations, on pit2's MI355X nodes;
 D117's development nodes are crsuse2-m2m-v3-005 and -013.
 
@@ -82,7 +82,8 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
                         -> compass advice again: searchable
    refused ............ ATOM's or Compass's refusal verbatim, never simulated:
                         another tree or a law at the head past the 5% gate
-                        (D112), a flag Compass refuses
+                        (D112) but a side pair's, which reports its figures
+                        (D123), a flag Compass refuses
                         (--disagg-constrained under RapidServe)
 ```
 
@@ -101,11 +102,19 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
    a store entry at another digest           calibrate, or in development
                                              checked in re-keyed
    re-keyed past a change moving costs (2)   calibrate
+   IRSW4's set re-keyed into a store of its
+     own (2, D123), its records at another
+     digest: its store's pairs/ entry
+       names it and the passed check         on to (3)
+       names it not                          calibrate: scenario 12's command
    a scheduled decode rung with no vector (3)
                                              calibrate, the rungs listed
-   a 08 D47 figure past 5% (4), the law's
-     records at the head's digest            refused, the figure named
-     re-keyed from an older tree             calibrate
+   a 08 D47 figure past 5% (4)
+     on a side pair's law, its store's
+       pairs/ entry naming it (D123)         reuse, each figure reported
+     else, the law's records at the
+       head's digest                         refused, the figure named
+     else, re-keyed from an older tree       calibrate
    a P/D prefill side's host laws with no
      relay term (5)                          calibrate: the side pair's
                                              calibration (D123)
@@ -298,7 +307,7 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
  with DP attention, each side in common; one dimension, shape: 4p4d, 5p4d, 4p3d, each
  {"deployment": "<x>p<y>d", "topology": its placement's file}; c = 512; no router field;
  the Store's entry; calibration_config dsv41; store: IRSW4's laws re-keyed to the head,
- holding their pairs/ entry once one real hi c307:900 record checks them (D123)
+ holding their pairs/ entry once one real hi c307:900 record checks them (scenario 13)
    |
    v
  compass advice SPACE OUT
@@ -354,6 +363,39 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
  compass advice again: calibrating, with status's progress; then both sides at their
  keys in STORE -> searchable at every shape over the pair, each point under pair.json's
  switches and its shape's topology, its shares beside pair.json's covered load
+```
+
+### 13. Cell X's side pair re-keyed and checked
+
+```
+ IRSW4's v2gA_h0bsq_r3kpsC (LLM-Booster#799's package), its step, host and readings
+ entries opened to this owner
+   |
+   v
+ re-key, on CPU   rekey.py with #4480's HOST_TERMS -> store R of its own: the tokens at
+                  the head's ATOM digest, their records' digest IRSW4's, no pairs/ entry,
+                  so the reuse check reads calibrate (D112, requirement 2)
+   |
+   v
+ record, GPU      record.sh OUT dsv41.json check under a whole-node lease, about
+                  1 node-hour: cell X's 1P1D on one node, the config's check record,
+                  hi's c307:900 point alone at seed 117, warm-up 10 a lane, Store at
+                  307 units
+   |
+   v
+ condition 1      the record's median TPOT, median TTFT and output throughput, each
+                  within 5% of IRSW4's own hi c307:900 (the package's inputs/runs/hi/)
+ condition 2      deploy.sh run of the record's command on R, canonical order, under
+                  IRSW4's 1P switches and the 1P1D layout's topology file: TTFT p90
+                  within 7.1% of the record's; TPOT p90 and throughput reported
+   |
+   +-- both hold   rekey.py writes R's pairs/ entry: the tokens, IRSW4's 2P2D switches
+   |               with the shipped params, IRSW4's covered load, the re-key and the
+   |               check -> cell X's space names R as its store -> every shape
+   |               searchable on R (scenario 11)
+   |
+   +-- either fails  no pairs/ entry; R's laws read calibrate -> scenario 12's command,
+                     the pair recalibrated from IRSW4's records, the check's among them
 ```
 
 ---
@@ -733,7 +775,11 @@ them, though each reads the head's keys; in the week to `671e2ac9d`, 250 integra
 commits moved the tree and 8 moved the digest (`07` D41). A re-keyed copy of a store law
 published at the head's key: it would answer as fitted at the head, the re-validation
 #2311 designs; IRSW4's set for cell X alone is re-keyed so, checked by one real record
-(requirement 2). A priced run per point before the search, `trace steps` and the coverage
+(requirement 2). For that set, the checked-in law file requirement 2 otherwise takes: each
+later commit re-keying the checked-in laws would carry it to the next head unchecked
+(`tests/compass/test_platform_keys.py::test_every_checked_in_law_stamps_this_trees_atom_digest`
+holds each to its tree's digest alone), its `pair.json` would have no store to sit in, and
+its entries are another user's, to copy into the tree only with their owner's leave. A priced run per point before the search, `trace steps` and the coverage
 check as `07` D37 answers a new workload: it adds a run per point beside the search's own,
 which the fourth ruling rules out. The folds' steps pooled into one figure per kind: a
 run priced high and one priced low cancel in a pooled total, where each run's own shows
@@ -1690,8 +1736,12 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
   with the `HOST_TERMS` #4480's named result took, and one real record at the head checks
   it, since what could move its costs is the engine code since `7df2238af`. The record is
   cell X's 1P1D on one node, IRSW4's `hi` c307:900 point at its seed 117 and warm-up of 10 a
-  lane, its Store at 307 units: about 1 node-hour under a whole-node lease. The check passes
-  when both hold:
+  lane, its Store at 307 units: about 1 node-hour under a whole-node lease. `dsv41.json`
+  holds it as a record of its own, `check`, that one point, so `record.sh` takes it as any
+  record, and `hi`'s c256:900 is not recorded again. The replay's NIC and Store-owner terms
+  read the 1P1D layout IRSW4's 1P runs placed (D on GPUs 0 to 3, P on 4 and 5, the Store's
+  owner on `rdma6`), from a topology file the re-key task writes. The check passes when
+  both hold (scenario 13):
   1. against IRSW4's own `hi` c307:900 record of 2026-11-25 (LLM-Booster#799's package,
      `inputs/runs/hi/`), the new record's median TPOT, median TTFT and output throughput
      each within 5%;
@@ -1708,7 +1758,7 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
   switches with the params the tree ships (`COMPASS_HTTP_ADMIT=dsv41_cal2`,
   `COMPASS_HARNESS_AIPERF_START=dsv41_cal2`, `COMPASS_P_WAKE=dsv41_cal1`), the covered load
   of IRSW4's records, and the re-key and the check, which each point's provenance then
-  names. With no entry, a law fitted under the host-queue column refuses its forwards, so no
+  names; cell X's space file then names the re-keyed store as its `store`. With no entry, a law fitted under the host-queue column refuses its forwards, so no
   point runs on laws the check has not passed. On a fail, the pair is recalibrated by
   `scripts/compass/pair/calibrate.sh` from IRSW4's records, about 4.5 node-hours, the
   check's record one of them. The re-key reads the law set's step, host and readings
@@ -1990,8 +2040,9 @@ recipe, a refit of the KV link or the Store's entry, and another model's validat
 3. Each reuse verdict names its requirement: a tree whose ATOM digest differs from the
    head's refused with both digests, a key mismatch, an invalidation, a scheduled decode
    rung with no vector listed before the search, and a `08` D47 figure past 5% on a
-   held-out run, refused at the head and sent to calibration when re-keyed; after the
-   search each point reports its extrapolated share of steps (3).
+   held-out run, refused at the head and sent to calibration when re-keyed, but on a side
+   pair's law, which is reused with each figure reported (item 20); after the search each
+   point reports its extrapolated share of steps (3).
 4. A recalibration is printed with its borrowers' readings commands, and both run on the
    new store (4).
 5. A 1P1D candidate is checked per side as `deploy.sh` resolves it; one lacking a law is
@@ -2088,7 +2139,7 @@ recipe, a refit of the KV link or the Store's entry, and another model's validat
     median TTFT and output throughput each within 5% of IRSW4's own record's, and the
     re-keyed laws' canonical replay of it within IRSW4's −7.1% on TTFT p90; on a pass the
     re-keyed store's `pairs/` entry names the re-key and the check, on a fail none is
-    written and the pair is recalibrated (11).
+    written and the pair is recalibrated (11, 13).
 
 **Code tasks**, each a module and its tests, cut once this lands; estimates in lines, a
 moved or deleted line weighing a quarter. The re-key and its check are a task of their own,
@@ -2102,18 +2153,18 @@ task its `params` and `run_switches`, in that order, and no other task edits it.
 | Task | Files | Code | Tests | Named result | Depends on |
 |---|---|---|---|---|---|
 | The tools moved | `scripts/compass/fit/dsv41_irsw4/` to `scripts/compass/pair/`, its README's paths; `tests/compass/test_fit_dsv41_irsw4.py` to `test_pair_tools.py`; `scripts/compass/ADVICE.md`'s link to the README | about 480, the move | about 260, the move | the moved test file passes at its new path, every fitted value unchanged | none |
-| Both sides' laws from a config | `scripts/compass/pair/fit.sh`, in place of `fit_host.sh` and `fit_steps.sh`; `dsv41.json` with its `records` (points, seeds, warm-ups, Store capacities) and `fits`; `tests/compass/test_pair_fit.py` | 150 to 250 | 80 to 140 | the four `compass fit` commands `fit.sh` builds from `dsv41.json` on a synthetic record set, each word for word as IRSW4 ran it (comment 7452110254), under the `TREE` given | the tools moved |
+| Both sides' laws from a config | `scripts/compass/pair/fit.sh`, in place of `fit_host.sh` and `fit_steps.sh`; `dsv41.json` with its `records` (points, seeds, warm-ups, Store capacities; the check's own record, `check`, `hi`'s c307:900 alone) and `fits`; `tests/compass/test_pair_fit.py` | 150 to 250 | 80 to 140 | the four `compass fit` commands `fit.sh` builds from `dsv41.json` on a synthetic record set, each word for word as IRSW4 ran it (comment 7452110254), under the `TREE` given | the tools moved |
 | The designs | `scripts/compass/pair/design.py`, `dsv41.json`'s `design`, `tests/compass/test_pair_design.py` | 250 to 350 | 60 to 120 | from `dsv41.json` and cell X's two sides' arguments, IRSW4's nine segments' traces and their two plans, each by its sha256 | the laws |
 | The start inputs derived | `scripts/compass/pair/derive_start.py` (`extract.py`, `convmeta.py`, `wakes.py`), `derive_common.py` (`c2common.py`, whose helpers `wakes.py` and the admit derivation import), `tests/compass/test_pair_derive_start.py` | 300 to 450 | 80 to 140 | on IRSW4's records, the aps exports, conversation sizes and wakes, each equal to the package's uncompressed | the tools moved |
 | The admit inputs derived | `scripts/compass/pair/derive_admit.py` (`cohort2.py`, `seg.py`), `tests/compass/test_pair_derive_admit.py` | 300 to 450 | 80 to 140 | on IRSW4's records, the four cohorts and the `real_c64`, `real_c32` and `real_addps` segments, each equal to the package's uncompressed | the start inputs derived |
 | The params and `pair.json` | `fit_admit.py`, `fit_loop.py`, `aps_fit.py`, `pwfit.py` and their `mk_*` reading the config; `pair.json`'s writer; `dsv41.json`'s `params` and `run_switches`; `atom/compass/run/__init__.py::p_wake`; `tests/compass/test_pair_params.py`, `test_p_wake.py` | 150 to 250 | 100 to 160 | `COMPASS_P_WAKE` from a file equal to `dsv41_cal1`; `fit_loop.py` on a host-laws entry holding r3kpsC's intake term equal to it on its constants; a `pair.json` from synthetic params | the designs, both derivations |
 | The records and the one command | `scripts/compass/pair/record.sh`, `calibrate.sh`, the README's recording section, `tests/compass/test_pair_calibrate.py` | 250 to 400 | 120 to 200 | on a stubbed `deploy.sh` and `client.sh`, `dsv41.json`'s records' points in order with their seeds, the drains, the Store mounted, emptied and shrunk at each point's capacity, the JIT gates, then the fits and `pair.json`, each step in `status`, a killed run resumed | the params |
-| The reproduction | none in the tree; its report on its issue | 0 | 0 | item 23, on g08's CPU, with each step entry's fold figures against D112's 5% | the params |
+| The reproduction | none in the tree; its report on its issue | 0 | 0 | item 23, on g08's CPU, with each step entry's fold figures reported | the params |
 | The pair's calibration printed, in place of the one-server commands, and a pair's laws judged | `advice/check.py` (`_deploying`, `_deployed` deleted), `drive/lacking.py` (`deployment_calibration` deleted), `drive/reuse.py` (requirement 5; a side's `pair.json`, from its store's `pairs/`; `_judged` reporting, not gating, the figures of a law it names), `advice/space.py` (`calibration_config` by name), `tests/compass/test_advice_check.py`, `test_advice_reuse.py`, `test_advice_calibrating.py`, `test_advice_one_calibration.py`, `test_run_lacking_calibration.py`, `test_advice_space.py` | 170 to 260 | 160 to 260 | item 20: a law a synthetic `pair.json` names, a fold figure past 5%, *reuse* with the figure reported; the same law with no `pair.json`, *refused* | the records and the one command |
 | A P/D point under its pair's switches | `advice/check.py` (`serving`, the switches of the `pair.json` the reuse check found), `advice/simulate.py`, `advice/space.py` (`topology`), `tests/compass/test_advice_check.py`, `test_advice_simulate.py`, `test_advice_space.py` | 80 to 140 | 100 to 160 | item 21's switches and topology on a step-stub space: a 4p3d point's record of what it ran holding `pair.json`'s switches and `COMPASS_TOPOLOGY`, one with no topology refused by name | the params, the pair's calibration printed |
 | A pair's row | `advice/results.py` (`_covered` reading `pair.json`'s `covered`, in place of `cal_v1.sh`'s `plan.json`; each side's verdict and figures past 5% on a pair's laws), `advice/dashboard.py`, `tests/compass/test_advice_results.py`, `test_advice_dashboard.py` | 50 to 90 | 60 to 100 | item 21's row: a 4p3d row's shares beside the covered load its pair's `pair.json` states, and each side's verdict and figures past 5%; a law that leads to no `pair.json`, covered unknown and no figures shown | the switches |
-| Cell X's pair config, topologies and guide | `scripts/compass/spaces/deepseek-v4.1-cell-x-mi355x-pit2.json` (`calibration_config` `dsv41`, each shape's `topology`), a topology file a shape beside it, `scripts/compass/ADVICE.md`'s xPyD section, `tests/compass/test_advice_template_cell_x.py` | 90 to 150 | 40 to 80 | each topology read by `fabric.Topology`, holding its shape's instances, placed by the rule the r8 8P16D deployment of the same per-instance config follows (D122's manifest and its run), which each file names; the guide naming the pair's command, its switches and the topology | the switches, the tools moved |
-| IRSW4's laws re-keyed and checked at the head | `scripts/compass/pair/rekey.py` (the re-keyed store's `pairs/` entry on a passed check, by the params task's writer), `tests/compass/test_pair_tools.py`; the check's report on its issue | 40 to 80 | 40 to 80 | item 24; GPU: one real `hi` c307:900 record, about 1 node-hour under a whole-node lease; CPU: the re-key and the replay | the records and the one command; the package's law entries opened to this owner |
+| Cell X's pair config, topologies and guide | `scripts/compass/spaces/deepseek-v4.1-cell-x-mi355x-pit2.json` (`calibration_config` `dsv41`, each shape's `topology`, `store` the re-keyed store the re-key task's report names), a topology file a shape beside it, `scripts/compass/ADVICE.md`'s xPyD section, `tests/compass/test_advice_template_cell_x.py` | 90 to 150 | 40 to 80 | each topology read by `fabric.Topology`, holding its shape's instances, placed by the rule the r8 8P16D deployment of the same per-instance config follows (D122's manifest and its run), which each file names; the guide naming the pair's command, its switches and the topology; the space's `store` the re-keyed one | the switches, the tools moved, the re-key |
+| IRSW4's laws re-keyed and checked at the head | `scripts/compass/pair/rekey.py` (the re-keyed store's `pairs/` entry on a passed check, by the params task's writer), the 1P1D layout's topology file for the replay, `tests/compass/test_pair_tools.py`; the check's report on its issue, naming the re-keyed store's path | 60 to 110 | 40 to 80 | item 24, walked as scenario 13; GPU: `record.sh OUT dsv41.json check`, one real `hi` c307:900 record, about 1 node-hour under a whole-node lease; CPU: the re-key and the replay | the records and the one command; the package's law entries opened to this owner |
 | The acceptance search | none in the tree; its report on #4483 | 0 | 0 | item 22, and the order by throughput per GPU beside the hand-run search's, not gated; GPU: none on a passed check, else the pair's recalibration, about 4.5 node-hours under a whole-node lease, about 36 GPU-hours | every task above but the reproduction |
 
 ---
