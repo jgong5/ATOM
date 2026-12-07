@@ -187,6 +187,27 @@ def apart_by_aiter_alone(stacks) -> bool:
     return len(rest) == 1
 
 
+def aiter_by_side(args, store) -> bool:
+    """Whether the run `args` names reads its sides at their own aiter builds:
+    `--stack` is named and the entries it prices with state more than one stack,
+    apart by aiter alone (`spec` let it in on the same terms)."""
+    stacks = {*_stacks(args, store).values(), *([args.stack] if args.stack else [])}
+    return bool(args.stack) and len(stacks) > 1 and apart_by_aiter_alone(stacks)
+
+
+def at_own_aiter(machine, values: dict):
+    """`machine` pinned to the aiter build an entry keyed by `values` states,
+    where its stack is apart from `machine`'s by aiter alone, else `machine`:
+    `spec` admits entries on two stacks only so, with `--stack` named."""
+    from atom.compass.artifacts import machine_platform
+
+    stack = values.get("software_stack")
+    here = machine_platform(machine)["software_stack"]
+    if not stack or stack == here or not apart_by_aiter_alone({stack, here}):
+        return machine
+    return run.with_aiter(machine, run.aiter_of(stack))
+
+
 def _stacks(args, store) -> dict:
     """The stack and torch, as `--stack` names them, of each store entry and
     law file the backend and `--host-laws` name that states them, by token; a
@@ -223,6 +244,7 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
     shard_headers.refuse(_engine_args(atom_args).model)
     store = ArtifactStore(Path(args.store).resolve())
     picked = {}
+    apart = aiter_by_side(args, store)
     out = {
         **FIXED,
         "client_runs": None,
@@ -241,6 +263,8 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
         run.SELECT_SERVE: args.select_serve,
         run.RARE_FULL_GC: args.rare_full_gc,
     }
+    if apart:  # so is this
+        out[run.AITER_BY_SIDE] = True
     if args.stream_bypass:  # part of the configuration, so written only when on
         out[run.STREAM_BYPASS] = True
     if args.decode_lead:  # so is this
@@ -327,7 +351,7 @@ def resolve(store, name: str, token: str, machine, atom_args) -> tuple:
     key = store.key_from_token(KINDS[name], token)
     if name == run.STEP_GRID:
         return {"store": str(store.root), **key.values}, _backend(store.read(key))
-    conditions = law_readings(key, machine, atom_args)
+    conditions = law_readings(key, at_own_aiter(machine, key.values), atom_args)
     entry = store.load(key, conditions=conditions, gates=GateState.of())
     engine_config = json.loads(key.values["engine_config"])
     law = {**_member(entry, "params"), "engine_config": engine_config}

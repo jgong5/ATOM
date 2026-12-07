@@ -1375,10 +1375,45 @@ def hop(run: dict, name: str) -> float:
     return HOP_FLOOR_S if value is None else value
 
 
-def _machine(run: dict):
+#: Set by `runfile.build` when a prefill and a decode ran different aiter
+#: builds, their laws' stacks apart by aiter alone (`runfile.apart_by_aiter_alone`):
+#: an engine then reads its laws and memory readings at the aiter its own step
+#: linear law states (`_machine`), the platform at the run's `--stack`.
+AITER_BY_SIDE = "aiter_by_side"
+
+
+def aiter_of(stack: str) -> str | None:
+    """The aiter version a stack, ``rocm X / aiter Y / rccl Z[ / torch T]``,
+    names, or None."""
+    for part in stack.split(" / "):
+        if part.startswith("aiter "):
+            return part[len("aiter ") :]
+    return None
+
+
+def with_aiter(machine, aiter: str):
+    """`machine`, a `MachineSpec`, pinned to aiter `aiter`: every other field,
+    the platform readings it was composed from included, as it was."""
     from atom.compass.spec import MachineSpec
 
-    return MachineSpec.from_mapping(run["machine"])
+    document = machine.echo()
+    document["device"]["software_pinned_to"]["aiter"] = aiter
+    return MachineSpec.from_mapping(document)
+
+
+def _machine(run: dict):
+    """The run file's machine spec; under `AITER_BY_SIDE`, in an engine whose
+    step linear law is picked (`pick_fitted`), pinned to the aiter that law
+    states, so its laws and memory readings are read where they were taken."""
+    from atom.compass.spec import MachineSpec
+
+    machine = MachineSpec.from_mapping(run["machine"])
+    law = run.get(STEP_LINEAR)
+    if run.get(AITER_BY_SIDE) and isinstance(law, dict):
+        stack = (law.get("platform") or {}).get("software_stack")
+        if stack and (aiter := aiter_of(stack)):
+            return with_aiter(machine, aiter)
+    return machine
 
 
 def _members(table, dp: int | tuple[int, int]) -> dict | None:
