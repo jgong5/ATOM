@@ -22,8 +22,8 @@ offering channels, whichever is first; and while it waits in NER, the least of
 its target, its daemon deadline and its earliest unreleased message. A waiting LP *i* is granted
 exactly ``N[i]``, and only when ``N[i] < min over j != i of (N[j] + D(j->i))``.
 ``D`` is the channel table's least summed lookahead over every channel path,
-less `PATH_SLACK_S` on a path of two hops or more, so an idle LP between two
-others does not hide the first from the third. The comparison is strict: a
+less `PATH_SLACK_S`, so an idle LP between two others does not hide the first
+from the third. The comparison is strict: a
 message not yet reported arrives no earlier than its sender's ``N`` plus that
 distance, so a strict grant never reaches it. Waiting LPs are tried in
 ``(N, name)`` order and the scan restarts after every grant.
@@ -206,25 +206,22 @@ PROMISE = "PROMISE"
 ARRIVAL = "ARRIVAL"
 RUNNING = "running"
 _STANDING = (PARK, math.inf, math.inf)  # a parked member's place in each round
-#: What a term of an LBTS, or of a ceiling's cycle, leaves off a path of two
-#: hops or more. A sender stamps a message's arrival on the clock it holds,
-#: and an LP that sends on what it took, as the router forwards, on the
-#: arrival or the clock it reached from it: a message two hops out arrives at
-#: ``(t + L1) + L2``, which floats round below ``t + (L1 + L2)``, the sum a
+#: What every precomputed term of an LBTS, or of a ceiling's cycle, leaves
+#: off its summed lookahead. A sender stamps a message's arrival on the clock
+#: it holds, and an LP that sends on what it took, as the router forwards, on
+#: the arrival or the clock it reached from it: a message two hops out arrives
+#: at ``(t + L1) + L2``, which floats round below ``t + (L1 + L2)``, the sum a
 #: term adds to a start, by up to half an ulp of the time at each addition.
 #: A grant resting on the sum could pass that message: g1280_3P1D (decode
 #: lead, stream bypass) ended at 1051.18 s when traffic stepped on its own to
 #: a router-forwarded ``[DONE]`` one ulp below its sender's start plus its
-#: straight stream hop. 2**-26 s, ~15 ns, covers 16 such roundings at times
-#: below 2**24 s, past any run's simulated-time bound; a hop's own term, a
-#: start plus its lookahead, is the sender's sum and keeps all of it.
+#: straight stream hop. A ceiling adds a cycle's term to its grant, not to the
+#: sender's start, so even one hop rounds: through an LP waiting in TAR it is
+#: ``g + ((N[j] - g) + L)`` against the send's ``N[j] + L``. 2**-26 s, ~15 ns,
+#: covers 16 such roundings at times below 2**24 s; a run file refuses a
+#: ``bound_s`` above that and a lookahead under twice this, so every term
+#: stays above zero.
 PATH_SLACK_S = 2.0**-26
-
-
-def _path(lookahead: float) -> float:
-    """A path's least lookahead over two hops or more, as a term adds it:
-    less `PATH_SLACK_S`, and one shorter than twice that, half of it."""
-    return lookahead - PATH_SLACK_S if lookahead > 2 * PATH_SLACK_S else lookahead / 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,7 +378,7 @@ class ClockAuthority:
                 "ceilings, and these are not wide"
             )
         self._lead = lead
-        far = self._reacted if wide_ceilings else self._distance
+        far = channels.reaction_distance if wide_ceilings else channels.distance
         declaring = dict.fromkeys(
             j
             for j in self._ids
@@ -393,7 +390,11 @@ class ClockAuthority:
             )
         )
         self._from = {
-            i: tuple((j, far(j, i)) for j in self._ids if j != i and j not in declaring)
+            i: tuple(
+                (j, far(j, i) - PATH_SLACK_S)
+                for j in self._ids
+                if j != i and j not in declaring
+            )
             for i in self._ids
         }
         # Each LP j that declares its reactions: its classes, a class being
@@ -413,8 +414,11 @@ class ClockAuthority:
             i: tuple(
                 (
                     j,
-                    self._reacted(j, i),
-                    tuple(min(self._reached(n, i) for n in names) for names in kinds),
+                    channels.reaction_distance(j, i) - PATH_SLACK_S,
+                    tuple(
+                        min(channels.reach(n, i) for n in names) - PATH_SLACK_S
+                        for names in kinds
+                    ),
                 )
                 for j, kinds in self._classes.items()
                 if j != i
@@ -448,7 +452,8 @@ class ClockAuthority:
                 (
                     j,
                     tuple(
-                        min(self._hop(c, i) for c in group)
+                        min(c.lookahead_s + channels.reach(c.name, i) for c in group)
+                        - PATH_SLACK_S
                         for group in self._grouped(j, channels=True)
                     ),
                 )
@@ -493,14 +498,14 @@ class ClockAuthority:
         self._returns = {}
         for i in self._ids if ceilings else ():
             if not wide_ceilings:
-                back = [_path(channels.distance(i, j) + d) for j, d in self._from[i]]
+                back = [channels.distance(i, j) + d for j, d in self._from[i]]
                 self._cycle[i] = min(back, default=math.inf)
                 continue
             hops = [(c, self._lp[c.target]) for c in channels.channels_from(i)]
             self._returns[i] = sorted(
                 [
                     (
-                        self._hop(c, i),
+                        c.lookahead_s + channels.reach(c.name, i) - PATH_SLACK_S,
                         j,
                         channels.offering(c.name),
                         c.name,
@@ -990,65 +995,17 @@ class ClockAuthority:
         """The least return to `i` of what a message on `c` provokes at its
         receiver, with no delay there: a first hop into it in TAR."""
         table = self._channels
-        return min(
-            (
-                self._hop(out, i)
-                for out in table.channels_from(c.target)
-                if table.reacts(c.name, out.name)
-            ),
-            default=math.inf,
+        return (
+            min(
+                (
+                    out.lookahead_s + table.reach(out.name, i)
+                    for out in table.channels_from(c.target)
+                    if table.reacts(c.name, out.name)
+                ),
+                default=math.inf,
+            )
+            - PATH_SLACK_S
         )
-
-    def _hop(self, c, i: LpId) -> float:
-        """``L(c) + reach(c, i)`` as a term adds it to a send's start: the
-        lookahead of a hop into `i`, and of a longer path `_path`'s."""
-        if c.target == i:
-            return c.lookahead_s
-        return _path(c.lookahead_s + self._channels.reach(c.name, i))
-
-    def _reacted(self, j: LpId, i: LpId) -> float:
-        """``D(j->i)`` over the reactions as a term adds it to `j`'s start:
-        the least `_hop` of `j`'s channels out; zero to itself."""
-        if j == i:
-            return 0.0
-        return min(
-            (self._hop(c, i) for c in self._channels.channels_from(j)), default=math.inf
-        )
-
-    def _distance(self, j: LpId, i: LpId) -> float:
-        """``D(j->i)`` as a term adds it to `j`'s start: the least of a hop
-        from `j` into `i` and `_path` of the least path through another LP."""
-        table = self._channels
-        direct = min(
-            (c.lookahead_s for c in table.channels_from(j) if c.target == i),
-            default=math.inf,
-        )
-        via = min(
-            (
-                table.distance(j, k) + table.distance(k, i)
-                for k in self._ids
-                if k != i and k != j
-            ),
-            default=math.inf,
-        )
-        return min(direct, _path(via))
-
-    def _reached(self, name: str, i: LpId) -> float:
-        """``reach(name, i)`` as a term adds it to an arrival on `name`: a
-        send into `i` its receiver makes at once on it, its hop's lookahead;
-        one after a delay, or a longer path, `_path` of the sum."""
-        table = self._channels
-        best = math.inf
-        for out in table.channels_from(table.channel(name).target):
-            delay = table.reaction_delay(name, out.name)
-            if delay == math.inf:
-                continue
-            if out.target == i and delay == 0.0:
-                term = out.lookahead_s
-            else:
-                term = _path(delay + out.lookahead_s + table.reach(out.name, i))
-            best = min(best, term)
-        return best
 
     def _starts_of(self, j: LpId) -> list:
         """Under a decode lead, the earliest `j` can send on each group of its
