@@ -1376,7 +1376,7 @@ def hop(run: dict, name: str) -> float:
 
 
 #: Set by `runfile.build` when a prefill and a decode ran different aiter
-#: builds, their laws' stacks apart by aiter alone (`runfile.apart_by_aiter_alone`):
+#: builds, their laws' stacks apart by aiter alone (`runfile.aiter_by_side`):
 #: an engine then reads its laws and memory readings at the aiter its own step
 #: linear law states (`_machine`), the platform at the run's `--stack`.
 AITER_BY_SIDE = "aiter_by_side"
