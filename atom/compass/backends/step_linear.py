@@ -191,9 +191,11 @@ A decode step that replays no graph (an eager runner, or a batch wider than
 the widest captured size) is the rung named `eager`, whose padding is zero.
 At that rung, under a law with no `eager` vector, a DP dummy forward and a decode
 while a peer prefills (`BatchView.dp_dummy`, `group_prefills`) cost 0 s, each
-under its treatment (`eager_beside_peer`), not refused. So does, at any rung
-the law holds no vector for, a decode-phase dummy every rank of its group runs
-(`idle_group_dummy`): a P/D producer's, whose decodes are all such steps.
+under its treatment (`eager_beside_peer`), not refused. At any rung the law
+holds no vector for, a decode-phase dummy every rank of its group runs
+(`idle_group_dummy`), a P/D producer's, whose decodes are all such steps, costs
+the law's `idle_group_s` under its treatment, estimated and unvalidated; a law
+stating none refuses it there.
 
 Every term is `estimated`, but a vector's stating `declared`, the origin of one
 fitted on another subject: those are `declared`, with that note, never validated.
@@ -270,6 +272,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
      "prefill": VECTOR,   # with a padding column, its "buckets"
      "decode": {"eager": VECTOR, "1": VECTOR, "2": VECTOR, ...},
      "moe_routing": {"experts": E, "top_k": K},   # with a moe_experts column
+     "idle_group_s": s,   # optional, seconds > 0: an idle DP group's dummy step
      "draft": {"provenance": ..., "prefill": VECTOR, "decode": {...},
                "propose": VECTOR, "draft_kv": VECTOR,   # propose: optional "tokens"
                "short_propose": VECTOR,     # with "below": tokens
@@ -309,6 +312,7 @@ from atom.compass.backends.copy_contention import LAW_KEY as CONTENTION_KEY
 from atom.compass.backends.copy_contention import law_entry
 from atom.compass.backends.cost import (
     DP_DUMMY_NO_DRAFT,
+    IDLE_GROUP,
     CostTerm,
     StepCost,
     dp_dummy_no_draft,
@@ -922,6 +926,17 @@ class StepLinearLaw:
                 "a decode vector carries moe_experts and the law states no "
                 "moe_routing, the experts and top-k it is counted over"
             )
+        idle = law.get(IDLE_GROUP)
+        if idle is not None and (
+            isinstance(idle, bool)
+            or not isinstance(idle, (int, float))
+            or not 0.0 < idle < math.inf
+        ):
+            raise ValueError(
+                f"the law's {IDLE_GROUP} is {idle!r}; it is an idle DP group's "
+                "dummy step, a positive number of seconds"
+            )
+        self.idle_group = idle
         self.draft = StepLinearLaw(law["draft"]) if "draft" in law else None
         self.propose = law.get("propose") and _Vector(
             "propose", _propose_features(law["propose"]), law["propose"]
@@ -1011,7 +1026,9 @@ class StepLinearBackend(CostBackend):
         beside = eager_beside_peer(batch_view, SOURCE)
         if beside is not None and None not in self.law.decode:
             return beside
-        idle = idle_group_dummy(batch_view, self.dp, SOURCE)
+        idle = idle_group_dummy(
+            batch_view, self.dp, self.law.idle_group, self.law.fitted_on, SOURCE
+        )
         if idle is not None and batch_view.capture_rung not in self.law.decode:
             return idle
         terms, kv = self._terms(self.law, batch_view, "")
