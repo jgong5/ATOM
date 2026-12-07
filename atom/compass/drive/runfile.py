@@ -146,7 +146,9 @@ def add_arguments(parser) -> None:
 def spec(args, store: ArtifactStore, across: bool = False):
     """The machine spec `args`' platform flags compose (`fit.device.compose`), at
     the stack and torch the entries the run prices with state, else at
-    `--stack`; entries and `--stack` that state two refuse, naming each.
+    `--stack`; entries and `--stack` that state two refuse, naming each,
+    unless `--stack` is given and they differ in their aiter build alone
+    (`apart_by_aiter_alone`): the platform is then read at `--stack`.
     `--network` is for a run across nodes (`across`), which refuses without
     one."""
     if bool(args.network) != across:
@@ -155,7 +157,13 @@ def spec(args, store: ArtifactStore, across: bool = False):
             if across
             else f"--network {args.network}: a run on one node reads no network"
         )
-    stacks = _stacks(args, store) | ({"--stack": args.stack} if args.stack else {})
+    stated = _stacks(args, store)
+    if args.stack and apart_by_aiter_alone({*stated.values(), args.stack}):
+        # A prefill and a decode on different aiter builds (lirong's c512 recipe
+        # mounts one aiter overlay on P, another on D): each side's laws state
+        # its own stack, the platform is read once, at the one `--stack` names.
+        return compose(args.device, store, args.ptl, args.stack, args.network)
+    stacks = stated | ({"--stack": args.stack} if args.stack else {})
     if len(set(stacks.values())) > 1:
         each = "; ".join(f"{name}: {stack}" for name, stack in stacks.items())
         raise ValueError(
@@ -164,6 +172,19 @@ def spec(args, store: ArtifactStore, across: bool = False):
         )
     stack = next(iter(stacks.values()), None)
     return compose(args.device, store, args.ptl, stack, args.network)
+
+
+def apart_by_aiter_alone(stacks) -> bool:
+    """Whether the stacks `stacks` (as `stack_of` writes them, ``rocm X /
+    aiter Y / rccl Z / torch T``) are alike once their aiter part is left out:
+    a platform reading measures the device, its links and the host, which an
+    aiter build's kernels do not change, while each side's step laws carry the
+    kernels it ran."""
+    rest = {
+        " / ".join(p for p in s.split(" / ") if not p.startswith("aiter "))
+        for s in stacks
+    }
+    return len(rest) == 1
 
 
 def _stacks(args, store) -> dict:
