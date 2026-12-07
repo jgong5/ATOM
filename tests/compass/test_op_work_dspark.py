@@ -169,6 +169,21 @@ def test_the_argmax_gather_reads_each_rank_s_pairs_and_writes_the_ids():
     assert work(op, STEP, TP, "bf16") == Work({}, 4 * 2 * 2 * 4 + 2 * 2 * 4)
 
 
+def test_the_confidence_head_reads_both_sources_against_its_one_weight_row():
+    # 2 requests of 3 drafted rows, each a hidden row of 8 and a Markov row of
+    # 4 in bf16, read where they are against the one weight row of 12: two
+    # flops a row and weight element, and each row's fp32 sigmoid written.
+    op = leaf(
+        "atom.model_ops.dspark_confidence:fused_confidence",
+        hidden=t([2, 3, 8]),
+        embed=t([2, 3, 4]),
+        weight=t([1, 12], role="weight"),
+    )
+
+    read = 6 * 8 * 2 + 6 * 4 * 2 + 12 * 2
+    assert work(op, STEP, TP, "bf16") == Work({"bf16": 2 * 6 * 12}, read + 6 * 4)
+
+
 def test_staging_the_anchors_reads_the_next_ids_and_their_rows():
     # The 2 next ids and the 2 rows they sit at, read once.
     op = leaf(

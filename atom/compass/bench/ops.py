@@ -784,6 +784,12 @@ WINDOWS = {(_WINDOWS, "addresses"), (_WINDOWS, "ptr")}
 #: A window ring's five scalars, which DeepSeek-V4.1's window writes and index
 #: builds take as its pool places a layer's ring, the capture's pool its own.
 RING = "atom.model_ops.attentions.pool_layout.v4_pool_geometry:WindowParams"
+#: DeepSeek-V4.1's output inverse RoPE: aiter's kernel, or the routed operator
+#: aiter launches for a call that passes no output buffers, as V4.1's does.
+INVERSE = (
+    "aiter._inverse_rope_group_quant_kernel.default",
+    "aiter_routed.inverse_rope_group_quant.default",
+)
 #: DeepSeek-V4.1's DSpark draft block, by the operator and slot of each leaf
 #: of its drafter's that takes its anchors or what ATOM builds from them on
 #: the device each step (`DSparkProposer.propose`, `DeepseekV41DSpark.
@@ -795,7 +801,7 @@ BLOCK = {
     (f"{_V41}.dspark:draft_step_indices", "positions"): "anchors",
     (f"{_V41}.rope_window:_launch_rope_window", "positions"): "positions",
     ("atom.model_ops.sparse_attn_v4:_sparse_attn_triton", "topk_idxs"): "indices",
-    ("aiter._inverse_rope_group_quant_kernel.default", "positions"): "positions",
+    **{(inverse, "positions"): "positions" for inverse in INVERSE},
 }
 #: DeepSeek-V4.1's leaves whose positions a replayed prefill gathers on the
 #: device from the step's, by operator and slot, a leaf of the draft block
@@ -804,7 +810,7 @@ BLOCK = {
 #: its tail's rows (`DeepseekV41DSpark.write_context_kv`, `_replayed`).
 REPLAYED = {
     (f"{_V41}.rope_window:_launch_rope_window", "positions"): "queries",
-    ("aiter._inverse_rope_group_quant_kernel.default", "positions"): "queries",
+    **{(inverse, "positions"): "queries" for inverse in INVERSE},
     (_DRAFT_TAIL, "positions"): "tail",
 }
 #: DeepSeek-V4.1's DSpark draft-KV tail's slot of each stage's layer among its
