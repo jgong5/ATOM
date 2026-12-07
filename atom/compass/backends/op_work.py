@@ -645,9 +645,10 @@ def _index_fill(op, view, tp, kv) -> Work:
 
 def _draft_kv_tail(op, view, tp, kv) -> Work:
     """V4.1 DSpark's draft-KV epilogue: `kv`'s rows read once and written back
-    as `_quantize` writes them, packed or rounded in place, and the stages'
-    norm weights and the positions read once. The rotary rows it reads by
-    position are left out, which only lowers M."""
+    as `_quantize` writes them, packed or rounded in place, to its outputs or
+    its stages' rings, and the stages' norm weights and the positions read
+    once. The rotary rows it reads by position are left out, which only
+    lowers M."""
     args = op["args"]
     rows = {"args": {"x": args["kv"], "dequantize": not args["packed"]}}
     norms = _only("norm_weight", "positions")(op, view, tp, kv)
@@ -1076,7 +1077,7 @@ EXTRACTORS |= {
 DSPARK = "atom.model_ops.deepseek_v41.dspark:"
 MARKOV = "atom.model_ops.dspark_markov_argmax:"
 EXTRACTORS |= {
-    DSPARK + "fused_draft_kv_tail": _draft_kv_tail,
+    DSPARK + "_launch_draft_kv_tail": _draft_kv_tail,
     DSPARK + "gather_window_rows": _window_rows,
     DSPARK + "draft_step_indices": _draft_indices,
     DSPARK + "draft_src_indices": _draft_src,
