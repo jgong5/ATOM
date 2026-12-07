@@ -199,8 +199,8 @@ def _by_side(args, stated: dict) -> bool:
     is named, and it and the entries state stacks apart by aiter alone."""
     stacks = {*stated.values(), args.stack}
     priced = getattr(args, run.STEP_LINEAR, None)
-    return bool(args.stack and priced) and len(stacks) > 1 and (
-        apart_by_aiter_alone(stacks)
+    return (
+        bool(args.stack and priced) and len(stacks) > 1 and apart_by_aiter_alone(stacks)
     )
 
 
