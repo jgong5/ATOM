@@ -8,6 +8,7 @@ capture owns its process.
 
 import contextlib
 import ctypes
+import itertools
 import json
 import os
 import pathlib
@@ -135,8 +136,14 @@ def _props(arch, read=None):
     )
 
 
-def on_wait(waiter, waited):
-    """Told of each wait one stream makes on another; the recorder replaces it."""
+def on_wait(waiter, waited, at=None):
+    """Told of each wait one stream makes on another, on its event recorded at
+    tick `at` (`ticks`), or on all its work so far; the recorder replaces it."""
+
+
+#: Orders event records and stream forks: a wait on an event recorded before
+#: its stream forked orders none of what the fork runs.
+ticks = itertools.count()
 
 
 class Stream:
@@ -152,7 +159,7 @@ class Stream:
         on_wait(self, other)
 
     def wait_event(self, event):
-        on_wait(self, event.stream)
+        on_wait(self, event.stream, event.at)
 
     def record_event(self, event=None):
         event = event or Event()
@@ -167,16 +174,17 @@ class Stream:
 
 
 class Event:
-    """An event remembers the stream it was recorded on, so a wait names it."""
+    """An event remembers the stream it was recorded on and when, so a wait
+    names it and the work there it orders."""
 
     def __init__(self, *args, **kwargs):
-        self.stream = None
+        self.stream = self.at = None
 
     def record(self, stream=None):
-        self.stream = stream or current[0]
+        self.stream, self.at = stream or current[0], next(ticks)
 
     def wait(self, stream=None):
-        on_wait(stream or current[0], self.stream)
+        on_wait(stream or current[0], self.stream, self.at)
 
     def synchronize(self):
         return None
