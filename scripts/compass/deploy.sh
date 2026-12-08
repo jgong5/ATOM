@@ -425,8 +425,14 @@ while words:
     instances[side].append((name, functools.partial(variables, name, on, counted())))
 args = runfile.deployment_parser().parse_args(flags)
 try:
+    run = runfile.deployment(args, prefill, decode, kv_link, instances, router_args, across == "0")
     chunked = os.environ.get("DEPLOY_KV_CHUNKED") == "1"
-    run = runfile.deployment(args, prefill, decode, kv_link, instances, router_args, across == "0", chunked)
+    if chunked:
+        run[compass_run.KV_CHUNKED] = True
+        # Its router drains prefill's reply, so no decode frontend would take
+        # ids by reference (run.spec): inline unless --ids-by-ref asks.
+        if args.ids_by_ref is None:
+            run[compass_run.IDS_BY_REF] = False
     # COMPASS_NIC_MODEL / COMPASS_STORE_OWNER_MODEL, frozen with the
     # deployment's topology and the bench parameters (kv/fabric.py).
     if (fab := compass_fabric.build_entry()) is not None:
