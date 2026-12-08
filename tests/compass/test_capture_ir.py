@@ -21,7 +21,7 @@ import pytest
 
 from atom.compass import cli, ir
 from atom.compass.artifacts import ArtifactStore, Kind, Topology
-from atom.compass.capture import forward, population_shapes
+from atom.compass.capture import driverless, forward, population_shapes
 from atom.compass.capture.graph import Fork, Join, Traced, build
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
@@ -104,6 +104,32 @@ def test_a_stream_the_step_never_joins_leaves_the_graph_for_left_out():
 
     assert [op.name for op, _ in _bound(region)] == ["a", "b", "x"]
     assert [op.name for op in left_out] == ["copy", "late"]
+
+
+def test_a_wait_on_an_event_recorded_before_its_stream_forked_joins_nothing(
+    monkeypatch,
+):
+    # ATOM's propose waits on the last step's draft ids' copy, on the stream
+    # this step's sampled ids' copy forks: that copy still crosses the step.
+    # A wait on an event recorded past the fork joins it.
+    recorder = forward._Recorder({})
+    monkeypatch.setattr(driverless, "on_wait", recorder.wait)
+    main, side = driverless.main_stream, driverless.Stream()
+    last = side.record_event()
+    got = {}
+    for past_fork in (False, True):
+        recorder.start()
+        recorder.on = True
+        side.wait_stream(main)
+        recorder.items.append((None, _op("copy", stream=side.stream_id)))
+        main.wait_event(side.record_event() if past_fork else last)
+        recorder.items.append((None, _op("b")))
+        recorder.on, left_out = False, []
+        region = build(recorder.items, Traced("x", ()), left_out).region
+        got[past_fork] = [op.name for op, _ in _bound(region)], left_out
+
+    assert got[False] == (["b"], [_op("copy", stream=side.stream_id)])
+    assert got[True] == (["copy", "b"], [])
 
 
 @pytest.mark.parametrize(
