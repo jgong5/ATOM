@@ -1728,7 +1728,10 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     blocks, read off the plan as the builder's regions carry it: DeepSeek-V4's
     planned slot entry, with the blocks; one unit of each of Kimi's KDA state
     regions (`state_slot_regions`), after them, its GDN state entry without the
-    kpool tail plus ReplaySSM's int32 cursor; none for any other builder. A
+    kpool tail plus ReplaySSM's int32 cursor, less ReplaySSM's flush arrival
+    counters, one int32 a value head and layer, which are scratch zero between
+    launches that no region carries (`slot_indexed_caches`); none for any
+    other builder. A
     Qwen GDN hybrid plans a slot its regions do not carry. DeepSeek-V4.1's
     builder is not V4's, but publishes the request's whole STATE slot as one
     slot-indexed region beside its PAGE units (`get_kv_transfer_tensors`'s
@@ -1749,8 +1752,12 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     ):
         return runner.pool_plan.entry_bytes[STATE_SLOT_CLASS], False
     if isinstance(builder, _KimiMLAGDNCommon):
-        cursor = torch.int32.itemsize if builder.replayssm else 0
-        return GDNStateMixin.state_spec(builder).entry_bytes + cursor, True
+        entry = GDNStateMixin.state_spec(builder).entry_bytes
+        if not builder.replayssm:
+            return entry, True
+        heads = builder._replayssm_buffer_shapes()[0][0]
+        arrivals = builder.num_state_layers() * heads * torch.int32.itemsize
+        return entry - arrivals + torch.int32.itemsize, True
     return 0, False
 
 
