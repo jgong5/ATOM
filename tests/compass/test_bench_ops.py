@@ -1281,8 +1281,9 @@ def _widened_on_gfx950(monkeypatch, top_k):
 @pytest.mark.parametrize(
     "kernel, rows, width, want",
     [
-        (ops._MULTI, 128, 4000, ops._MULTI),  # 20000 columns, the gate's edge
-        (ops._MULTI, 128, 4008, ops._TOPK),
+        (ops._MULTI, 128, 1632, ops._MULTI),  # 8160 columns, under the edge 8192
+        (ops._MULTI, 128, 1640, ops._TOPK),  # 8200
+        (ops._MULTI, 128, 4000, ops._TOPK),  # 20000, the edge before aiter#8877
         (ops._MULTI, 16, 6560, ops._MULTI),  # 32800 columns
         (ops._MULTI, 17, 6560, ops._TOPK),
         (ops._PICK, 128, 128, ops._MULTI),  # 640 columns, past k 512
@@ -1295,8 +1296,9 @@ def test_a_widened_gfx950_top_k_runs_the_kernel_aiter_s_gate_picks_by_width_and_
     monkeypatch, kernel, rows, width, want
 ):
     # aiter's gfx950 rule gives a stable call of k 512 its single-launch
-    # kernel to 20000 columns at 128 rows, 32768 to 65535 at 16, 65536 to
-    # 131072 at 32
+    # kernel to 8192 columns at 128 rows (20000 before ROCm/aiter#8877, which
+    # sends 8193 to 20000 to the one-block kernel), 32768 to 65535 at 16,
+    # 65536 to 131072 at 32
     record, call = _widened_on_gfx950(monkeypatch, _wrapped(kernel, rows, width))
 
     assert record.get("timed", kernel) == want
