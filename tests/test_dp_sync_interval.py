@@ -23,6 +23,7 @@ from atom.model_engine.engine_utility import (
     WEIGHTS_STOPPED_CMD,
     EngineUtilityHandler,
 )
+from atom.utils import clock
 
 SOURCE = Path(__file__).resolve().parents[1] / "atom/model_engine/engine_core.py"
 
@@ -140,6 +141,8 @@ def _run(
                 info=lambda *a: None, warning=lambda *a: None, exception=lambda *a: None
             ),
             "tracing": SimpleNamespace(shutdown=lambda: None),
+            # Compass's LP clock, installed by no runtime here: the machine's.
+            "clock": clock,
             # `EngineCore.hold_round` is a sleep: an event here.
             "super": lambda e=engine: SimpleNamespace(
                 hold_round=lambda: e.events.append(("held", e.tick))
