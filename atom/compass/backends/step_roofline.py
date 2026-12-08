@@ -16,11 +16,22 @@ Rows. A module that runs per token runs at the rows the step's replayed graph
 pads to, `capture_rung` rows of the decode rows' query length, or at the real
 rows when built with `padded=False` (the run file's ``padding: none``).
 Attention runs over the real rows, a pad row holding no context. The LM head
-runs on the rows that sample: each prefill row's last token and every decode
-token, none on a step that produces no output. Routed experts run on the
-real rows among those the data-parallel group's gather carries (`moe_rows`,
-`moe_tokens`), on one rank on the step's own tokens, and under expert
-parallelism on the busiest rank's expected share of them (`routing_rows`):
+runs on each prefill row's last token (`ParallelLMHead.forward` cuts to
+them) and on every row of a decode, a graph's pad rows too, which the runner
+hands it (`running_tokens`); on none of a step that produces no output. A
+target LM head at TP 1 that its data-parallel group shards (`lm_head`'s group
+width) does so on a decode every rank of the group runs, none prefilling
+(`ParallelLMHead._can_use_dp_sharded_head`): it gathers every rank's rows,
+this rank's times the group's width, multiplies them by its vocabulary shard
+and exchanges the logits, all-to-all or all-gathered (`_dp_sharded_logits`);
+on a step some rank prefills it runs the whole vocabulary on its own rows. The
+modules the model's `compute_logits` runs before it (`Module.logits`: V4's
+`hc_head`, which reduces the residual copies, and V4's and V4.1's final
+norm) run on every row of a step whose LM head samples, on none of another.
+Routed experts run on the real rows among those the data-parallel group's
+gather carries (`moe_rows`, `moe_tokens`), on one rank on the step's own
+tokens, and under expert parallelism on the busiest rank's expected share of
+them (`routing_rows`):
 a pad row, a gather's or a graph's, routes to no expert, and one rank's
 takes no shared expert either. MoRI's exchange sends a rank's own real
 tokens: a graph's pad row, routed to no expert, goes to no rank.
@@ -39,6 +50,24 @@ whose `draft` is `CONTEXT` runs on the target's rows, writing the drafter's
 KV, and replays as the target's modules do. On a step that samples, a decode
 step or a prefill that produces output, that pass runs before
 `forward_done_event`, inside the target's time.
+
+A module with `passes` is a serial drafter's (MTP), which runs once for each
+draft token. Its first pass runs the step's own rows, unpadded, its MoE
+gathering `draft_moe_rows`; on a step that samples nothing that pass alone
+runs, writing the drafter's KV. On a step that drafts, one that samples or,
+under a data-parallel group, a middle chunk, whose propose runs for the
+group's collectives, its LM head samples a row a request in every pass, and
+each later pass runs a row a request at its context: at `draft_bs` rows, the
+step's `running_bs`, where the view states it, its MoE gathering every
+rank's `draft_bs`, or `draft_rows` where a record states those. A module
+with `head` (V4's head input, its `hc_head` and `norm`) runs on the rows the
+LM head samples alone. Every pass prices among the step's `draft_terms`. Its
+LM head's TP group gathers each rank's argmax alone, a (value, id) pair a row
+in fp32 (`compute_argmax_token`), not the logits. A head at TP 1 whose
+data-parallel group shards the argmax (`ATOM_DP_DRAFT_ARGMAX`) does so on a
+later pass of at most its cap of rows, the one pass whose height every rank
+states alike: it gathers the group's rows, multiplies them by its vocabulary
+shard and gathers each rank's (value, id) pairs (`_dp_sharded_logits`).
 
 Two-batch overlap. A step the data-parallel group split (`tbo_tokens`) runs
 this rank's tokens as two micro-batches, cut at the first one's token count,
@@ -59,10 +88,19 @@ so a step under a drafter always states its draft; on a step that samples,
 its draft-KV pass prices among the target's terms instead, named
 ``draft_kv roofline.<kind>``.
 
+Pipeline stage. A stage's walk holds only its own layers, a `PPMissingLayer`
+pricing nothing, so the roofline prices the stage it was built on.
+`stage_share` states that share of the stack's layers, then of its paged
+layers, as the step stub's does, for the runner's stage check; it scales
+nothing. `all_gather_s` prices the TP all-gather a stage runs on each sharded
+tensor it receives: one collective of `hidden` bf16 elements a row over the
+`tp` ranks, its link latency and transfer alone.
+
 Refused: a step with image tokens, since nothing here prices the vision
 encoder that fills them; any step, while the walk found a module it could not
 classify; a step whose modules read a spec field the spec does not state; a
-data-parallel MoE step with no `moe_rows`; a split step whose counts name no
+data-parallel MoE step with no `moe_rows`; a step with a collective wider than
+the scale-up domain; a split step whose counts name no
 single pair for this rank, or whose MoE runs MoRI's split send and receive,
 whose overlap no stream carries.
 
@@ -72,7 +110,11 @@ roofline's terms, its draft's too, carry what the first backend declined,
 which shows the fall-through in the record; the step is answered unless the
 roofline refuses it too. Both backends
 are step-level: there is no fallback across granularities, so a first backend
-of another granularity is refused at construction.
+of another granularity is refused at construction. On a pipeline stage it
+states the first backend's `stage_share`, since the roofline prices the stage
+whichever answers, and none where the first prices a whole step; it prices
+the stage's all-gather by the first backend, or by the roofline where the
+first prices none.
 """
 
 from __future__ import annotations
@@ -133,7 +175,12 @@ class Module:
     """One module of one rank, as the walk read it off the meta build.
 
     `kind` picks its work; `dims` are its per-rank shapes in that kind's order:
-    `gemm` and `lm_head` (n, k), a pass (elements a token; a `norm`'s
+    `gemm` (n, k, then the rows it runs a token where more than one),
+    `lm_head` (n, k, then, where a serial drafter's data-parallel group may
+    shard its argmax, that group's width and the most rows it shards; where
+    the target's group shards it on a decode, that group's width and the
+    logits a row its exchange holds),
+    `hc_head` (residual copies, width), a pass (elements a token; a `norm`'s
     second, those of them it writes in fp8), `act` (output
     elements a token), `attention` (heads, KV heads, head dim),
     `linear_attention` (value heads, key heads, key dim, value dim), `mhc`
@@ -154,7 +201,13 @@ class Module:
     every row; `draft` a drafter's block width, `CONTEXT` for a drafter's
     module on the target's rows, 0 for the target's; `kv` the format of the
     cache an `mla_up` gathers a prefill's context from, and `chunk` the
-    cached tokens past which it gathers only those, 0 for none.
+    cached tokens past which it gathers only those, 0 for none; `passes` a
+    serial drafter's passes, one a draft token, 0 for any other module;
+    `gathers` that a `gemm`'s collective all-gathers its output shards over
+    `ranks` rather than all-reducing its output; `head` that it runs on the
+    rows the LM head samples, before it, none where that samples none;
+    `logits` that it runs in the model's `compute_logits`, before the LM
+    head, on every row of the step, none where that samples none.
     An unclassified module's `name` says what it is.
     """
 
@@ -172,13 +225,34 @@ class Module:
     draft: int = 0
     kv: str = "fp8"
     chunk: int = 0
+    passes: int = 0
+    gathers: bool = False
+    head: bool = False
+    logits: bool = False
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
-    """`m`'s work on a step of `tokens` executed tokens; None if it runs none."""
+    """`m`'s work on a step of `tokens` executed tokens whose LM head runs on
+    `sampled` rows; None if it runs none."""
     d, act = m.dims, ELEMENT_BYTES[ACT]
+    if (m.head or m.logits) and not sampled:
+        return None
+    if m.head:
+        tokens = sampled
     if m.kind == "gemm":
-        return gemm(tokens, *d, m.act, m.fmt) + allreduce(m.ranks, tokens * d[0] * act)
+        rows = tokens * (d[2] if len(d) > 2 else 1)
+        out = rows * d[0] * act
+        comm = (
+            allgather(m.ranks, out * m.ranks) if m.gathers else allreduce(m.ranks, out)
+        )
+        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm
+    if m.kind == "hc_head":
+        # Reduce the widened residual to one row by gates its fp32 projection
+        # of the row computes: read the copies, write the row.
+        copies, width = d
+        moved = tokens * (copies + 1) * width * act
+        moved += copies * copies * width * ELEMENT_BYTES["fp32"]
+        return Work({ACT: 2 * tokens * copies * copies * width}, moved)
     if m.kind == "mhc":
         # Fold the sub-layer's output into the widened residual and reduce it:
         # read and write both, and the mixing weights' fp32 projection.
@@ -202,8 +276,27 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "lm_head":
         if not sampled:
             return None
+        pair = 2 * ELEMENT_BYTES["fp32"]  # an argmax's (value, id)
+        if len(d) > 2 and m.passes:  # the group's sharded argmax (`_serial`)
+            dp, rows = d[2], d[2] * sampled
+            hidden = allgather(dp, rows * d[1] * act)
+            pairs = allgather(dp, dp * rows * pair)
+            return gemm(rows, d[0] // dp, d[1], b=m.fmt) + hidden + pairs
+        if len(d) > 2 and not (view.prefill or view.group_prefills):
+            # The group's sharded head: its rows gathered, multiplied by this
+            # rank's vocabulary shard, the logits exchanged at `d[3]` a row,
+            # each rank's shard spread over the group (all-to-all) or the
+            # whole vocabulary on every rank (all-gather). ponytail: the copy
+            # that then lays this rank's rows out for the sampler moves no
+            # compulsory byte; it is left out of this lower bound.
+            dp, rows = d[2], d[2] * sampled
+            hidden = allgather(dp, rows * d[1] * act)
+            logits = all_to_all(dp, rows * d[3] * act)
+            return gemm(rows, d[0] // dp, d[1], b=m.fmt) + hidden + logits
         gathered = sampled * d[0] * m.ranks * act
-        return gemm(sampled, *d, b=m.fmt) + allgather(m.ranks, gathered)
+        if m.passes:  # a serial drafter's argmax: each rank's (value, id) pair
+            gathered = sampled * pair * m.ranks
+        return gemm(sampled, *d[:2], b=m.fmt) + allgather(m.ranks, gathered)
     if m.kind in PASSES:
         # ponytail: one pass over the module's own width; a per-head norm or
         # rotary touches heads times that, left out of this lower bound.
@@ -550,15 +643,31 @@ def _reads(work: Work) -> dict[str, list[str]]:
 
 
 class StepRooflineBackend(CostBackend):
-    """A step as the sum of one roofline per module."""
+    """A step as the sum of one roofline per module.
 
-    def __init__(self, machine, modules, *, padded: bool = True) -> None:
+    `stage_share` is a pipeline stage's (layer, paged layer) share of the
+    stack, None for the whole stack; `tp` and `hidden` the TP group a stage
+    all-gathers each sharded tensor it receives over, and that tensor's
+    elements a row (`all_gather_s`)."""
+
+    def __init__(
+        self,
+        machine,
+        modules,
+        *,
+        padded: bool = True,
+        stage_share: tuple[float, float] | None = None,
+        tp: int = 1,
+        hidden: int = 0,
+    ) -> None:
         self.machine = machine
         self.padded = padded
+        self.stage_share = stage_share
+        self.tp, self.hidden = tp, hidden
         modules = tuple(modules)
         self.unclassified = [m.name for m in modules if m.kind == UNCLASSIFIED]
         classified = [m for m in modules if m.kind != UNCLASSIFIED]
-        target = [m for m in classified if not m.draft]
+        target = [m for m in classified if not (m.draft or m.passes)]
         # Modules of one shape price alike: count them, price each shape once.
         self.shapes = Counter(dataclasses.replace(m, name="", layer=-1) for m in target)
         self.outside = Counter(
@@ -566,7 +675,9 @@ class StepRooflineBackend(CostBackend):
         )
         self.layered = [m for m in target if m.layer >= 0]
         self.drafted = Counter(
-            dataclasses.replace(m, name="", layer=-1) for m in classified if m.draft
+            dataclasses.replace(m, name="", layer=-1)
+            for m in classified
+            if m.draft or m.passes
         )
         self.count = len(modules)
         self.name = machine.values.get("name", "")
@@ -607,9 +718,11 @@ class StepRooflineBackend(CostBackend):
                 f"{m.kind} reads {', '.join(dict.fromkeys(missing))}, "
                 "which the machine spec does not state"
             )
-        if work.comm and m.ranks > self.domain:
+        # Its own group's, or a data-parallel group's it joins.
+        wide = max([m.ranks, *(c.ranks for c in work.comm)])
+        if work.comm and wide > self.domain:
             return (
-                f"a {m.kind} collective over {m.ranks} ranks leaves the "
+                f"a {m.kind} collective over {wide} ranks leaves the "
                 f"scale-up domain of {self.domain} devices"
             )
         p = parts(work, self.machine)
@@ -677,9 +790,13 @@ class StepRooflineBackend(CostBackend):
         if self.padded and batch_view.capture_rung:
             pad = batch_view.capture_rung - len(decode)
             tokens += pad * max(r.query_tokens for r in decode)
+        # The rows the LM head runs on: a prefill's last ones, or a decode's
+        # every row, its graph's pad rows too.
         sampled = 0
         if batch_view.produces_output is not False:
-            sampled = len(batch_view.prefill) + sum_tokens(decode)
+            sampled = tokens
+            if batch_view.prefill:
+                sampled = len(batch_view.prefill) + sum_tokens(decode)
         target: tuple[dict, dict, dict] = ({}, {}, {})
         split = batch_view.tbo_tokens is not None
         for m, count in (self.outside if split else self.shapes).items():
@@ -690,8 +807,13 @@ class StepRooflineBackend(CostBackend):
         drafts: tuple[dict, dict, dict] = ({}, {}, {})
         kv: tuple[dict, dict, dict] = ({}, {}, {})
         samples = bool(decode or batch_view.produces_output)
+        drafting = bool(sampled) or batch_view.moe_rows is not None
         for m, count in self.drafted.items():
             sums = kv if samples and m.draft == CONTEXT else drafts
+            if m.passes:
+                for own, at, heads, alike in self._serial(m, batch_view, drafting):
+                    self._add(own, count * alike, at, heads, refuse, sums)
+                continue
             self._add(m, count, self._at(m, batch_view, tokens), 0, refuse, sums)
         if refuse:
             reasons = dict.fromkeys(refuse)
@@ -724,6 +846,32 @@ class StepRooflineBackend(CostBackend):
         tail = min(rows[0].query_tokens, m.replay)
         return BatchView((RequestShape(tail, tail, False),)), tail
 
+    def _serial(self, m: Module, view: BatchView, drafting: bool):
+        """A serial drafter's passes on this step, each as the module it runs
+        as, the batch `_at` gives, the rows its LM head samples and how many
+        passes run alike: the first, and, where the step drafts, each later
+        one (`Drafter` above)."""
+        rows = view.requests
+        own = m
+        if m.kind == "lm_head" and len(m.dims) > 2:  # unsharded, as on the first
+            own = dataclasses.replace(m, dims=m.dims[:2])
+        first = BatchView(rows, moe_rows=view.draft_moe_rows), sum_tokens(rows)
+        if not drafting:
+            return [(own, first, 0, 1)]
+        width = (self.padded and view.draft_bs) or len(rows)
+        runs = [(own, first, width, 1)]
+        if m.passes > 1:
+            gathered = view.draft_rows
+            if gathered is None and view.draft_moe_rows is not None:
+                # Every rank's later pass, padded alike; read by a MoE alone.
+                gathered = m.dims[6] * width if m.kind == "moe" else None
+            later = tuple(RequestShape(1, r.context_tokens, True) for r in rows)
+            if own is not m and width <= m.dims[3]:
+                own = m  # the group shards its argmax
+            at = BatchView(later, moe_rows=gathered), width
+            runs.append((own, at, width, m.passes - 1))
+        return runs
+
     def _add(self, m: Module, count: int, at, sampled: int, refuse, sums) -> None:
         """Add `count` times `m`'s price on `at` (`_at`) to `sums`, its
         seconds, seconds by bound and notes by kind, or why not to `refuse`. A
@@ -733,7 +881,7 @@ class StepRooflineBackend(CostBackend):
         if isinstance(unit, str):
             refuse.append(unit)
             return
-        if m.draft:
+        if m.draft or m.passes:
             priced.setdefault(m.kind, [])
         if unit:
             priced.setdefault(m.kind, []).append(sum(unit[0]) * count)
@@ -761,8 +909,20 @@ class StepRooflineBackend(CostBackend):
             )
         return terms
 
+    def all_gather_s(self, rows: int) -> float:
+        """One all-gather over the TP group of a `rows`-row tensor, as a
+        pipeline stage runs on each sharded tensor it receives: its link
+        latency and transfer, no kernel."""
+        work = allgather(self.tp, rows * self.hidden * ELEMENT_BYTES[ACT])
+        return bounds(work, self.machine)["comm"] if work.comm else 0.0
+
     def describe(self) -> str:
-        return f"step roofline; {self.count} modules"
+        share = ""
+        if self.stage_share is not None:
+            share = ", stage share {:g} of layers, {:g} of paged".format(
+                *self.stage_share
+            )
+        return f"step roofline; {self.count} modules{share}"
 
     def least_output_step_s(self) -> float:
         """The price of its smallest batch that produces output: one prefill
@@ -801,6 +961,17 @@ class StepFallbackBackend(CostBackend):
     @property
     def granularity(self) -> Granularity:
         return self.first.granularity
+
+    @property
+    def stage_share(self) -> tuple[float, float] | None:
+        """A pipeline stage's share of the stack, the first backend's; None
+        where the first prices a whole step."""
+        return getattr(self.first, "stage_share", None)
+
+    def all_gather_s(self, rows: int) -> float:
+        """A pipeline stage's all-gather of a sharded tensor, priced by the
+        first backend, or by the roofline where the first prices none."""
+        return getattr(self.first, "all_gather_s", self.roofline.all_gather_s)(rows)
 
     def price(self, batch_view: BatchView) -> StepCost:
         try:
