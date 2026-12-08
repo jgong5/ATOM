@@ -43,6 +43,15 @@ stamps and the step record (#3720: on r256 a request's send came a forward
 later than on r128b). A write request that no write-done answered by the
 record's end has a line of its own with those stamps, ``request_id`` and
 ``write_nonce``; ``t_sync_ns`` is None on one the thread never took.
+
+A consumer rank also writes a line per receive it completed to
+``dp<rank>.tp<rank>.receives.jsonl`` beside its writes file: ``request_id``,
+``failed``, ``t_complete_ns``, ``[enter, exit]`` of the `_complete_recv` call
+that published the receive, and ``t_report_ns``, when the `get_finished` call
+that first handed it to the engine returned, None where none had by the
+record's end. A report racing the call's exit may precede its exit stamp.
+`atom.compass.report.kv_receive` splits each receive's way from its write-done
+to the first forward holding it at these stamps.
 """
 
 import functools
@@ -116,11 +125,21 @@ class WriteRecord:
             # starts the thread that waits on it.
             if getattr(c, "_write_cv", None) is not None:
                 c._write_cv = _TakeStamped(c._write_cv, self)
+            c._complete_recv = functools.partial(self.complete_recv, c._complete_recv)
+            # The landing receiver was handed the unwrapped method when built.
+            if getattr(c, "_landing", None) is not None:
+                c._landing._finish = c._complete_recv
+            c.get_finished = functools.partial(self.get_finished, c.get_finished)
+            self.receives_file = path.with_name(
+                path.name.replace(".writes.", ".receives.")
+            ).open("w")
         # The worker's `start_load_kv` in progress: its receives, in the order
         # it walks them, how many it has queued, and its entry.
         self.loading = threading.local()
         self.posted: dict = {}  # id(parts) -> (parts, request stamps), until sent
         self.requested: dict = {}  # request id -> its write request's stamps
+        self.received: list[dict] = []  # each completed receive's line
+        self.unreported: dict = {}  # request id -> its receive's line, until reported
 
     def serve_write(self, call, request_data):
         keys = ("request_id", "transfer_id", "write_nonce")
@@ -236,9 +255,34 @@ class WriteRecord:
                 stamps["t_sync_ns"] = getattr(self.taken, "t", None)
         return reply
 
+    def complete_recv(self, call, req_id, failed):
+        line = {
+            "request_id": req_id,
+            "failed": failed,
+            "t_complete_ns": [self.clock()],
+            "t_report_ns": None,
+        }
+        # Kept before the call publishes the receive, so its report finds it.
+        self.unreported[req_id] = line
+        self.received.append(line)
+        try:
+            return call(req_id, failed)
+        finally:
+            line["t_complete_ns"].append(self.clock())
+
+    def get_finished(self, call):
+        out = call()
+        now = self.clock()
+        for req_id in (*out.finished_recving, *out.failed_recving):
+            line = self.unreported.pop(req_id, None)
+            if line is not None:
+                line["t_report_ns"] = now
+        return out
+
     def write(self) -> None:
         """Append the lines kept so far to the file, flushed, and a line for
-        each write request no write-done has answered."""
+        each write request no write-done has answered; on a consumer, each
+        completed receive's line to its receives file."""
         for req_id, asked in list(self.requested.items()):
             if not asked["answered"]:
                 self.lines.append(
@@ -249,6 +293,10 @@ class WriteRecord:
         lines, self.lines = self.lines, []
         self.file.write("".join(json.dumps(line) + "\n" for line in lines))
         self.file.flush()
+        if not self.connector.is_producer:
+            lines, self.received = self.received, []
+            self.receives_file.write("".join(json.dumps(x) + "\n" for x in lines))
+            self.receives_file.flush()
 
 
 def mooncake(connector):

@@ -29,6 +29,7 @@ import math
 import pytest
 
 from atom.compass.clock import ClockAbort
+from atom.compass.clock.authority import PATH_SLACK_S
 
 from .deployments import DEPLOYMENTS
 from .harness import SteppedOverEvent, SyntheticRun
@@ -153,10 +154,11 @@ class TestTheChecksFire:
 
     @pytest.mark.parametrize("name", sorted(DEPLOYMENTS))
     def test_a_message_handed_one_grant_late_is_a_step_over(self, name):
-        """Granting at `N` equal to its bound hands a tied send over a grant late."""
+        """Granting at `N` equal to its bound, the path slack added back,
+        hands a tied send over a grant late."""
         run = SyntheticRun(name, DESIGN_WORKLOAD, orders(name)[1])
         lbts = run.clock._lbts
-        run.clock._lbts = lambda i: math.nextafter(lbts(i), math.inf)
+        run.clock._lbts = lambda i: math.nextafter(lbts(i) + PATH_SLACK_S, math.inf)
         with pytest.raises(SteppedOverEvent, match="previous grant"):
             run.run()
 

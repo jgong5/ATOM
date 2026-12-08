@@ -608,6 +608,16 @@ def _quantize(op, view, tp, kv) -> Work:
     return Work({}, _bytes(x) + math.prod(x["shape"]) * each)
 
 
+def _group_quant(op, view, tp, kv) -> Work:
+    """aiter's routed group quant (`per_group_quant`): its boundary, the
+    values written in `quant_dtype` and a scale a group in `scale_type`, each
+    its schema's default, int8 and fp32, where the leaf leaves it out."""
+    args = op["args"]
+    outs = [args.get("quant_dtype", "torch.int8")]
+    outs.append(args.get("scale_type", "torch.float32"))
+    return _boundary(op, outs=outs)
+
+
 def _mx(*slots, read=()):
     """Each of `slots` read once and written once in mxfp8, a byte an element
     and an e8m0 scale per 32, and `read` read once."""
@@ -645,9 +655,10 @@ def _index_fill(op, view, tp, kv) -> Work:
 
 def _draft_kv_tail(op, view, tp, kv) -> Work:
     """V4.1 DSpark's draft-KV epilogue: `kv`'s rows read once and written back
-    as `_quantize` writes them, packed or rounded in place, and the stages'
-    norm weights and the positions read once. The rotary rows it reads by
-    position are left out, which only lowers M."""
+    as `_quantize` writes them, packed or rounded in place, to its outputs or
+    its stages' rings, and the stages' norm weights and the positions read
+    once. The rotary rows it reads by position are left out, which only
+    lowers M."""
     args = op["args"]
     rows = {"args": {"x": args["kv"], "dequantize": not args["packed"]}}
     norms = _only("norm_weight", "positions")(op, view, tp, kv)
@@ -710,6 +721,19 @@ def _markov(op, view, tp, kv) -> Work:
     fmt, logits = _fmt(w2["dtype"]), _fmt(args["base_logits"]["dtype"])
     picks = _only("prev_ids", "out", "packed", "embed_out")(op, view, tp, kv)
     return gemm(rows, shard, w2["shape"][1], fmt, fmt, logits) + picks
+
+
+def _confidence(op, view, tp, kv) -> Work:
+    """DSpark's confidence head (`fused_confidence`): each row of `hidden`
+    and of `embed`, read where it is, against the one `weight` row that spans
+    both, a GEMM of one output column at the activations' format, and each
+    row's sigmoid written in fp32."""
+    args = op["args"]
+    hidden = args["hidden"]
+    rows = math.prod(hidden["shape"][:-1])
+    products = Work({_fmt(hidden["dtype"]): 2 * rows * args["weight"]["shape"][-1]})
+    read = _only("hidden", "embed", "weight")(op, view, tp, kv)
+    return read + products + Work({}, rows * _size("torch.float32"))
 
 
 def _markov_argmax(op, view, tp, kv) -> Work:
@@ -1014,6 +1038,7 @@ EXTRACTORS |= {
     ),
     "aiter.dynamic_per_token_scaled_quant.default": _only("input", "out", "scales"),
     "aiter.dynamic_per_group_scaled_quant.default": _only("input", "out", "scales"),
+    ROUTED_OP.format("per_group_quant"): _group_quant,
     "aiter.v41_mhc_pre_delayed.default": _mhc_delayed,
     f"{V41}mhc:collapse_streams": _only("residual", "pre_mix"),
     # The initial residual streams and pre-mix it writes from the anchors'
@@ -1076,7 +1101,7 @@ EXTRACTORS |= {
 DSPARK = "atom.model_ops.deepseek_v41.dspark:"
 MARKOV = "atom.model_ops.dspark_markov_argmax:"
 EXTRACTORS |= {
-    DSPARK + "fused_draft_kv_tail": _draft_kv_tail,
+    DSPARK + "_launch_draft_kv_tail": _draft_kv_tail,
     DSPARK + "gather_window_rows": _window_rows,
     DSPARK + "draft_step_indices": _draft_indices,
     DSPARK + "draft_src_indices": _draft_src,
@@ -1085,6 +1110,7 @@ EXTRACTORS |= {
     MARKOV + "_launch": _markov,
     "aiter.dspark_markov_argmax.default": _markov_argmax,
     MARKOV + "argmax_gather": _in_place("out"),
+    "atom.model_ops.dspark_confidence:fused_confidence": _confidence,
     "atom.spec_decode.dspark_proposer:DSparkProposer._stage_anchors": _only(
         "next_token_ids", "rows"
     ),

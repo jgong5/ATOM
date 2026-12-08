@@ -155,6 +155,10 @@ class _Wakeup(threading.Event):
 
 
 class LPRuntime:
+    # Here, not at the top: an import there would move `atom_digest`.
+    from heapq import heappop as _heappop
+    from heapq import heappush as _heappush
+
     def __init__(
         self,
         me: LpId,
@@ -189,6 +193,9 @@ class LPRuntime:
         )
         # Frames read but not released, (channel, seq) -> arrival: checked at each drain.
         self.unreleased: dict[tuple[str, int], float] = {}
+        # The same as (arrival, channel, seq), least first; an entry released
+        # since is dropped once it is least.
+        self.unreleased_order: list[tuple[float, str, int]] = []
         self.taken_by: dict[threading.Thread, tuple[str, int]] = {}
         self.wakes: dict[threading.Thread, _Wakeup] = {}
         self.endpoints: dict[str, str] = {}  # address -> channel kind it carries
@@ -279,6 +286,8 @@ class LPRuntime:
     def _lowering(self) -> bool:
         """A promise made since the last request lies below the one told: the
         LP answers no call of its own until a request carries it."""
+        if not self.promises:
+            return False
         told = self.promised
         return any(t < told.get(ch, -math.inf) for ch, t in self.promises.items())
 
@@ -323,7 +332,8 @@ class LPRuntime:
             seq = self.next_seq[ch]
             self.next_seq[ch] = seq + 1
             arrival = self.now + self.table.lookahead(ch) if at is None else at
-            self.send_log.append((ch, seq, arrival))
+            # A float: a numpy one would reach the authority's frame as bytes.
+            self.send_log.append((ch, seq, float(arrival)))
         return arrival, seq
 
     def offer(self, send) -> None:
@@ -436,7 +446,12 @@ class LPRuntime:
         alive: it fires only once essential work reaches it.
         """
         self._require_open("next_event")
-        first = self.ahead[0][0] if self.ahead else math.inf
+        # A message on a quiet channel is read at the next look, not at its
+        # arrival, unless nothing else would wake the LP (the authority's rule).
+        quiet = getattr(self.table, "quiet", lambda ch: False)
+        first = min((a for a, ch, _ in self.ahead if not quiet(ch)), default=math.inf)
+        if first == math.inf and min(t, t_daemon) == math.inf and self.ahead:
+            first = self.ahead[0][0]
         own = min(t, t_daemon, first)
         # A daemon deadline is granted only at or below some essential time;
         # a lowered promise goes first.
@@ -538,12 +553,13 @@ class LPRuntime:
         # The promises made since bind the sends logged after this request.
         promises, self.promises = self.promises, {}
         self.promised.update(promises)
-        extra = (steps, ahead) if steps or ahead or rounds or promises else ()
+        # Every time a float, as `stamp_send` logs them.
+        extra = (steps, bool(ahead)) if steps or ahead or rounds or promises else ()
         if rounds or promises:
-            extra += (list(rounds),)
+            extra += ([float(r) for r in rounds],)
         if promises:
-            extra += (list(promises.items()),)
-        self.conn.send((kind, t, log, t_daemon, *extra))
+            extra += ([(ch, float(p)) for ch, p in promises.items()],)
+        self.conn.send((kind, float(t), log, float(t_daemon), *extra))
 
     def _own_step(self, kind: str, t: float, G: float) -> None:
         """Answer a call below the ceiling, as the authority would: walk the
@@ -562,7 +578,7 @@ class LPRuntime:
         self._step_through(G, walk)
         with self.lock:
             sent = len(self.send_log)
-        self.steps.append((kind, t, G, sent))
+        self.steps.append((kind, float(t), float(G), sent))
 
     def _grant(self, G: float, released: dict) -> None:
         """Take a grant: walk what it releases up to `G` and every message sent
@@ -626,9 +642,11 @@ class LPRuntime:
             if G == math.inf:
                 self.before_inf = self.now
             self.now = G
-            late = [(a, ch, s) for (ch, s), a in self.unreleased.items() if a < G]
-            if late:
-                self._straggler(*min(late))
+            order, unreleased = self.unreleased_order, self.unreleased
+            while order and order[0][1:] not in unreleased:
+                self._heappop(order)
+            if order and order[0][0] < G:
+                self._straggler(*order[0])
 
     def _straggler(self, arrival: float, ch: str, seq: int) -> None:
         raise Straggler(
@@ -662,6 +680,7 @@ class LPRuntime:
             self.unread[ch].discard(seq)
             if seq not in self.released[ch]:
                 self.unreleased[ch, seq] = arrival
+                self._heappush(self.unreleased_order, (arrival, ch, seq))
                 if arrival < self.now:
                     self._straggler(arrival, ch, seq)
 

@@ -1,0 +1,153 @@
+> 本文件是同目录 `SKILL.md`（英文，agent 加载的版本）的中文翻译，内容一致。
+
+# compass-advice：用 compass advice 做配置寻优
+
+[`scripts/compass/ADVICE.md`](../../../scripts/compass/ADVICE.md) 是指南：每一步的命令和它的输出。
+本 skill 讲 agent 按什么顺序走指南、问用户什么、报告前检查什么。本 skill 和指南或代码不一致时，以指南和代码为准，
+并告诉用户。
+
+## 寻优依靠什么
+
+- Compass 替换前向计算。每一步的耗时由 step linear law 给出，law 用真实服务在 GPU 上录的记录拟合。寻优本身在 CPU
+  上跑，不用 GPU 设备。
+- law 按实例配置建 key：模型、平台、head 的 ATOM digest、单个实例的 ATOM 参数和进 key 的环境变量。x 和 y 不改变
+  key，所以一对 P/D 两侧的一次校准，覆盖这一对上的所有 xPyD 形状
+  （[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
+  某一侧换了 TP、DP 或 EP，就是另一个 key，要另做校准。
+- 本 skill 只讲用 Perry 方法校准的 step linear law。纯 step-roofline 后端进分支之前，step roofline 不在本 skill
+  范围内：head 上它只是兜底（`atom/compass/drive/lacking.py`）。
+
+## 规则
+
+1. **只问，不替用户选。** 形状、每一侧的并行方式、并发、SLO，以及每一处偏离 recipe 的地方，都由用户定。用户没给的值
+   就是要问的问题，模板里有值也一样。
+2. **用户不点头，不动 GPU。** 每条命令都要给出它占的卡和时间：按打印的写，打印 `unknown` 就写 `unknown`，或者写完整
+   案例的时间并注明是那个案例的。用户同意后在后台启动，不等它；在 pit2 上要持有 gpool 租约
+   （`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`），跑完就释放。
+3. **拒绝也是结果。** 原样报告。没有用户同意，不改 key、law 或空间文件去绕过拒绝。
+4. **按打印的报告**，不加自己的判断；报告推荐时一定带上它的评分状态和外推 step 占比
+   （[D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)）。
+
+## 第 0 步：先读
+
+在 `origin/feature/atomcompass_new` 的 head 上读：
+
+- `scripts/compass/ADVICE.md` 全文：空间文件、各个状态、校准命令、结果、xPyD、常见坑。
+- `scripts/compass/USER_QUICKSTART.md`（CPU 容器）和 `scripts/compass/QUICKSTART.md`（GPU 容器、变量、平台读数）。
+- `atom/compass/design/19_adoption.md` 的 D109 到 D123：命令、空间文件、结果、复用检查和 xPyD。
+- [`scripts/compass/fit/dsv41_irsw4/README.md`](../../../scripts/compass/fit/dsv41_irsw4/README.md)：
+  Perry 方法拟合用的 IRSW4 工具。
+- [`scripts/compass/calib/README.md`](../../../scripts/compass/calib/README.md)：D 侧用的单机设计校准。
+- 模型自己的指南，比如 DeepSeek-V4.1-Flash 在 MI355X 上的
+  [`scripts/compass/DSV41_MI355.md`](../../../scripts/compass/DSV41_MI355.md)。
+
+## 第 1 步：从 recipe 写空间文件
+
+从 `scripts/compass/spaces/` 下最接近需求的模板开始；cell X 的模板（`deepseek-v4.1-cell-x-mi355x-pit2.json`）
+是 DeepSeek-V4.1-Flash 的 xPyD。每个字段按
+[ADVICE.md 第 1 步](../../../scripts/compass/ADVICE.md#1-fill-the-space-file) 填：
+
+- 每个值取自 recipe 或用户真跑的命令，取不到的就问（规则 1）；
+- 每一处偏离都写上原因，按
+  [What a space file leaves out](../../../scripts/compass/ADVICE.md#what-a-space-file-leaves-out)
+  和 [What the user decides](../../../scripts/compass/ADVICE.md#what-the-user-decides) 写；
+- PD 配比写成一个形状维度，每个值是 `{"deployment": "<x>p<y>d"}`，两侧只在 `common` 里写一次；并行策略写成
+  设置某一侧 TP、DP 或 EP 参数的取值；
+- recipe 里某个值随并发变化时，每个并发一个候选：一侧多于一个实例时，`per_concurrency` 会被拒绝。
+
+## 第 2 步：检查
+
+按 [Before the first search](../../../scripts/compass/ADVICE.md#before-the-first-search) 准备：head 上的
+clone、不带 GPU 设备的容器、空间文件里的每个路径都挂进容器，xPyD 还要用这个 clone 编译的 `ATOMESH`。然后运行
+`compass advice SPACE OUT`，按打印的报告每个候选的状态：
+[Each candidate's state](../../../scripts/compass/ADVICE.md#each-candidates-state) 列出了所有状态。同一条命令会在
+CPU 上仿真每个可搜索的点，一个点可能要几个小时：有可搜索的点时，运行前先告诉用户。
+
+## 第 3 步：用 Perry 方法校准
+
+[#4483 的裁决](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129) 规定用 Perry 方法校准一对
+P/D 两侧：这一对的 Cell B 设计 1P1D 录制，用 IRSW4 工具拟合；D 侧的 step law 来自单机
+[#739](https://github.com/wuhuikx/LLM-Booster/issues/739) 设计。[#4492](https://github.com/jgong5/ATOM/issues/4492)
+合入之前，`compass advice` 给 P/D 一侧打印的是 1P1D `calibrate.sh` 命令，不是这条路线：按打印的原样展示它和它的
+说明，并讲明这一点。
+
+cell X 这一对和 IRSW4 录的参数逐项相同，它等 #4492：按
+[#4492 的裁决](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)，#4492 的复现把 IRSW4 的 law
+重新建 key 到 head，并用一次真跑检查。这是 #4492 的设计拆出的任务，还没进分支；其中的重新建 key 不是本 skill 的步骤。
+它进分支之前，cell X 和其他对一样走下面的手工路线；也告诉用户可以选择等那个任务。
+
+按完整案例的做法向用户展示手工路线，每一步都给出卡和时间：
+
+1. **D 侧的 step law**：在一台服务上、用 D 侧的参数，走
+   [calib/README.md 第 3 节](../../../scripts/compass/calib/README.md#3-the-steps-with-their-commands) 的步骤，
+   由 `cal_v1.sh` 录制；[`compass-calibration`](../compass-calibration/SKILL.md) skill 带 agent 走这些步骤，
+   包括按这一侧的 TP、DP 或 EP 调整设计。完整案例：一台 D DEP8 服务，8 卡，连同冒烟录制约 1 小时。
+2. **这一对的录制**：Perry 的设计段，按这一对的部署生成，用这一对的 `deploy.sh record` 跑，另加两个并发下的高负载
+   1P1D 录制。这一对放得进一台机器就用一台，放不下就用两台。完整案例：P DEP2 用 2 卡，D DEP8 用 8 卡，两台机器，
+   Cell B 录制约 2.5 小时。
+3. **拟合**，在 CPU 上：IRSW4 工具按它的 README 给的顺序和参数跑，P 侧的 host law 带上 stated hop；D 侧的 host law
+   用 `compass fit host` 在这一对的一次录制上拟合。
+4. **每一侧的内存读数**：用检查打印的 `compass measure memory` 命令。
+
+每个 GPU 步骤都要在它的机器上单独跑。之后再运行 `compass advice SPACE OUT`，可以过一阵再跑，也可以在新会话里跑，
+SPACE 和 OUT 不变。
+
+## 第 4 步：寻优
+
+一对的两侧都在各自的 key 上之后，这一对上的所有形状都可搜索：重新运行 `compass advice SPACE OUT`，让它仿真。重跑会
+跳过已完成的点；只改 SLO 的话，几秒钟就重新排好。
+
+## 第 5 步：相信排序之前
+
+- **外推占比**：看每个点由 law 外推的 step 占比，以及每个实例的负载份额和它的已覆盖负载。超出校准覆盖范围的点，排序
+  依据的是没有测量过的 step：在它旁边注明。
+- **基准候选和它的真跑对比**：用户有 recipe 原配置的真跑时，用
+  `PYTHONPATH=$T python3 $T/scripts/compass/one_real.py REAL SIM` 对比它的仿真点，报告每项误差。完整案例在开网格
+  之前，用这种方法逐请求配对检查了两次 900 s 真跑。
+
+## 第 6 步：报告
+
+按打印的推荐文字和结果表、`OUT/dashboard.html`、每个点的评分状态和外推占比、第 5 步的误差，以及寻优遇到的每条
+下面列的限制。
+
+## 限制
+
+- 分侧的 P/D 校准：[#4492](https://github.com/jgong5/ATOM/issues/4492) 合入之前，`compass advice` 不打印 Perry
+  路线；第 3 步手工跑。
+- 提前交接（early handoff）：在它的仿真进分支之前，xPyD 不包含用它的点
+  （[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）。
+- 一对两侧超过一台机器：不打印命令；录制手工在两台机器上跑。
+
+## 常见问题
+
+先看指南的 [Traps](../../../scripts/compass/ADVICE.md#traps)。指南之外遇到过的：
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | 模型目录里的文件是链接，指向容器没挂载的路径 | 把链接的目标也只读挂进容器 |
+| 打印的 1P1D 命令附注 `no trace run, which compass record refuses of the prefill side` | `compass record --trace` 拒绝跑 DP rank 的 P 侧，所以 `calibrate.sh` 拟合不出它的 prefill | 走第 3 步的路线 |
+| `readings ...: measure, requirement 1: ... ATOM src` | store 里的读数是在另一棵树上测的 | 用户同意后，跑打印的 `compass measure memory` 命令 |
+| `refused: ... DeepSeek-V4.1 runtime does not support EPLB` | 分支上的 DeepSeek-V4.1 拒绝 EPLB | 问用户：作为偏离去掉 EPLB，或者这个候选不参加 |
+| `compass record` 拒绝大于 1 的 `--api-server-count` | 它的前端 worker 不记录 response id、tokenizer 行和 intake 时间戳（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制 |
+| 提前交接下的仿真 1P1D 卡住 | 没有 `--dp-aware` 时不启动 router LP（[#4426](https://github.com/jgong5/ATOM/issues/4426)） | 不用提前交接（见限制） |
+| 运行拒绝，报 `0 < router_in_s < router_s` | P 侧 host law 没有 stated router hop | 带上 stated hop 重新拟合（第 3 步） |
+| 客户端窗口结束后，运行以 `BackdatedEvent` 结束 | LBTS 或 cycle 项没有加 path slack（[#4508](https://github.com/jgong5/ATOM/issues/4508)） | 客户端导出是完整的；报告这个退出 |
+| 拟合出的 `prefill.peer_small` 达到秒级（完整案例里 2.37 s） | `fit_steps.sh` 的 `--keep-peer-tail` 保留了几个慢 step | 去掉它重新拟合，如完整案例的 `cbfit3` |
+| c768 和 c1280 下真跑 TTFT 是仿真的 2 到 4 倍 | 真跑 Store 的前缀读取失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)） | 只比较失败出现之前的时段 |
+
+## 完整案例
+
+DeepSeek-V4.1-Flash 用 Perry 方法做的 PD 配比研究，在团队 NFS 的 `/share_nfs/xingjche/c512opt/` 下：P DEP2 和
+D DEP8，c = 512、768 和 1280，共 18 个点的 xPyD 网格。读它的脚本取参数，不要运行。这些脚本绑定了它的机器和实验
+树，它的 law 在分支的 ATOM digest 下加载不了。
+
+| 内容 | 位置 |
+|---|---|
+| Cell B 录制 | `runsL/cbcal1`（设计段）、`runsL/cbcal1c`（c64 到 c8 的点）；由 `perry/ours/goCB.sh` 和 `recCB.sh` 录制 |
+| 设计 | `perry/ours/design_b8.py`、`design_pbadd8.py`：Perry 的设计，改成适配这一对 |
+| 拟合 | `perry/ours/fitCB.sh` 输出到 `perry/ours/fitout/cbfit3`：每个并发的 token 在 `laws_c<C>.env`，运行开关在 `switches.env` |
+| D 侧 law | `calD/`：`calD_go.sh`、`calD_rec.sh` |
+| 开网格前的检查 | `perry/ours/val/` |
+| 网格 | `gridq8.sh` 加 `irsw4/simIR.sh` |
+| 结果 | `analysis/perryA_grid_metrics.jsonl`、`analysis/errA*.txt` |
+| Perry 方法 | `perry/README.md`、`perry/RECIPE_zh.md`、`perry/CAL_DESIGN_zh.md` |
