@@ -12,7 +12,7 @@
 
 ## 0. 第一次寻优之前
 
-按 ADVICE.md 的 [Before the first search](ADVICE.md#before-the-first-search) 准备：一个不挂 GPU 设备的容器、一个检出在集成分支头部的 clone、以及那些环境变量。一侧多于一个实例时，路由从这个 clone 构建：按 ADVICE.md 的 [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 构建并导出 `ATOMESH`。
+按 ADVICE.md 的 [Before the first search](ADVICE.md#before-the-first-search) 准备：一个不挂 GPU 设备的容器、一个检出在集成分支头部的 clone、以及那些环境变量。一侧多于一个实例时，路由从这个 clone 构建：按 ADVICE.md 的 [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 构建并导出 `ATOMESH`。用户部署的 ATOM 树的 digest 和头部的不同时，先读[在自己的 ATOM 版本上仿真](#在自己的-atom-版本上仿真)。
 
 ## 1. 填写 space 文件
 
@@ -130,7 +130,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
     made by: no calibrate.sh command: it records both sides on one node, and they take 10 cards, where a node holds 8; a deployment across two nodes is not one command
 ```
 
-读到的平台是入库的那份，它的 aiter 不是最新栈的，所以第一次校准前要把目标机的平台读数放进 store。recipe 的 P 和 D 用两个不同的 aiter 构建，集成分支头部的运行在 [#4507](https://github.com/jgong5/ATOM/issues/4507) 落地前会拒绝；案例的树带了这项改动。
+读到的平台是入库的那份，它的 aiter 不是最新栈的，所以第一次校准前要把目标机的平台读数放进 store。recipe 的 P 和 D 用两个不同的 aiter 构建：用 `--stack` 指定平台时，运行按每一侧自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)），案例的树在头部之前就带了这项改动。
 
 **校准**，按第 3 步，在两个节点上：
 
@@ -166,6 +166,56 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 对照 recipe 的真实运行（`analysis/errA*.txt`，仿真除以真实再减一）：c512 2P1D 全程，每卡吞吐 −1.1%，ITL p50 +5.5%，TTFT p50 +9.8%；c1280 3P1D 在 0 到 900 s 和 900 到 1800 s，分别为 −0.4% 和 −0.2%，+0.5% 和 +0.5%，+8.9% 和 +7.7%。真实的 c768 运行，以及 c1280 约 2,000 s 之后，遇到 Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)），抬高了它们的 TTFT，任何仿真都不建模这一点。
 
+## 在自己的 ATOM 版本上仿真
+
+上面的步骤仿真的是集成分支头部所带的 ATOM。law 的键包含录制所跑的那棵树的 ATOM digest（`atom/compass/run/__init__.py::atom_digest`），所以 law 只服务于和它的录制相同的 ATOM。完整案例就是这样仿真 recipe 自己的树的。它的记录是案例目录 `/share_nfs/xingjche/c512opt/` 下的 `ALIGNMENT.md`，下面案例的文件路径都相对于这个目录。
+
+**什么时候需要**：用户的树打印出的 digest 和集成分支头部的不同。`scripts/compass/fit/dsv41_irsw4/digest.py` 不导入 ATOM 就能算出 digest。它读一个提交的 `atom/`（按 `git archive` 导出到空目录 `$D`，和检查读头部的方式一样，`atom/compass/run/__init__.py::committed_atom_digest`），以及一个 `run/__init__.py`，用其中的 `COMPASS_ONLY` 决定跳过什么：用这棵树自己的；树里没有 Compass 时用头部的：
+
+```bash
+mkdir -p $D && git -C $T archive <commit> atom | tar -x -C $D
+python3 $T/scripts/compass/fit/dsv41_irsw4/digest.py $D/atom $T/atom/compass/run/__init__.py
+```
+
+案例的结果，在 CPU 容器里：
+
+| 树 | 提交 | digest |
+|---|---|---|
+| 集成分支头部 | `8aa293b5d` | `691724f6a2d2…` |
+| recipe 实测的树 | `a118d04b8` | `7c7eaa116f95…`，用头部的 `COMPASS_ONLY` |
+| 录制和仿真用的树 | `3ba91c202` | `8b5d3fa5abfa…`，即它的 laws 的 `source_root` |
+
+**对齐树**是合入集成分支之后的用户树：用户的 ATOM 加上 Compass 和它的钩子，集成分支的其他东西都不要。`git merge-tree`（git 2.38 及以上）可以在动手之前看到它，不写任何分支：
+
+```bash
+git merge-tree --write-tree --name-only --no-messages <commit> origin/feature/atomcompass_new
+git diff --name-only <commit> <the tree it prints first> -- . ':!*compass*'
+git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new -- <file>
+```
+
+第一条打印合并后的树，然后是每个冲突文件；第二条列出合并改动的、Compass 路径以外的每个文件；第三条列出集成分支上、用户树里没有的、改过某个文件的提交。提交标题的 type 或 scope 带 compass（`compass…:`、`<x>(compass…)`，比如 `tests(compass)` 或路由的 `atomesh(compass)`）且不是合入 ROCm/ATOM 的，才算 Compass 的提交；合入 ROCm/ATOM 的提交带的是上游代码。然后 `git switch -c align-<name> <commit>`，再 `git merge origin/feature/atomcompass_new`，其中：
+
+- **冲突**保留用户的行为和 Compass 的钩子，两边各加各的就都保留。案例里：`protocol.py` 改用 Compass 的 time shim，Mooncake 连接器两边的常量都保留，MoE 和 kernel 文件取用户的。
+- **Compass 路径以外的文件**，按集成分支上改过它的提交分：只有 Compass 的提交，保留；只有其他提交，取用户的版本（`git checkout <commit> -- <file>`，用户树里没有的就删掉）；两类都有，保留 Compass 的部分，其余取用户的。后两类里，Compass 依赖的部分都保留。案例的依赖列在 ALIGNMENT.md 第 2 节：CAP-2（[#150](https://github.com/jgong5/ATOM/pull/150)）、路由的 fan-out 超时（[#478](https://github.com/jgong5/ATOM/pull/478)）、`--spec-decode-acceptance-rates`（[#1523](https://github.com/jgong5/ATOM/pull/1523)）、atomesh 构建戳（[#1153](https://github.com/jgong5/ATOM/pull/1153)）、offload 的 `lookup_would_defer` 时钟（[#3759](https://github.com/jgong5/ATOM/issues/3759)）、连接器工厂的延迟导入、V4.1 连接器拒绝的措辞、路由的 load guard 类型、agent-team 文档和测试。第三条命令什么都没列出的文件，是在某次合并的冲突解决里改的：案例的 `kv_store/scheduler.py` 只有 Compass 的时钟读取，保留。
+- **然后要能跑起来。** 在对齐树上跑用户形状的 CPU 冒烟和 CPU 门禁。按设计会失败的测试只有两种：测集成分支上退回用户版本、又不是 Compass 依赖的功能的测试，以及测头部 digest 下入库 laws 的测试。测 Compass 依赖部分的测试失败，说明对齐丢了这部分：把它加回来。用户的 ATOM 在 Compass 底下变了的地方，在 Compass 自己的路径里修，digest 不变：案例的 `e24b6af82`、`33e0d1fdb` 和 `7c940caa2` 不在头部上，所以带同样功能的树需要类似的修改。用户引擎里按墙钟的等待（门禁的时钟 lint `tests/compass/test_clock_source_lint.py` 会指出）不占仿真时间：把它改到 `atom.utils.clock` 上会改变 digest，所以录制和仿真都用那个提交（`3ba91c202`）。
+
+案例的每个判断都在 ALIGNMENT.md 第 2、4、5 节。对齐不用 GPU；案例的提交从 `a118d04b8` 到 `d235a70fb`，跨 3.5 小时。
+
+**在它上面校准和寻优。** `compass advice` 只在头部运行：space 文件的 `commit` 必须是集成分支上的提交，digest 不同的树每个候选都被拒绝，`... has ATOM digest <its>, and the head, ..., has <the head's>: only the head is supported`（`atom/compass/drive/reuse.py::refuse_another_tree`）。所以每一步用各自的命令跑，在对齐提交的 `snapshot.sh` 树上：
+
+1. **校准**按[第 3 步](#3-按-perry-方法校准每一对-pd-两侧)，卡数和耗时见它的表。每个实例的 `run.json` 记下树的 digest（`host_key.atom`），拟合按它给 laws 建键（`atom/compass/fit/samples.py`），运行按自己的 digest 查找（`atom/compass/drive/runfile.py::law_readings`）。
+2. **单独的 store**，每个 `--store` 都指向它，目标机的平台读数也放进去：案例的 `perry/ours/fitout/cbfit3/store`。用户树新增、而 `atom/compass/run/step_grid.py::keyed_env` 不建键的变量，比如案例的 `ATOM_MEGA_MOE_QUANT`，不改变键：一个 store 的所有录制里它要取同一个值。
+3. **每一侧的显存读数**：在该侧的卡上跑 `compass measure memory`，做法同案例的 `recL.sh`：这里没有检查会打印这条命令。
+4. **每个点**：每一侧跑 `compass run --check`，然后 `deploy.sh run` 和 `client.sh`，做法同 USER_QUICKSTART 的 [Predict](USER_QUICKSTART.md#predict)，每个实例一个 `--prefill` 或 `--decode`，laws 用 store 里的 token 指定（`irsw4/simIR.sh`）。没有排序：案例自己把网格的指标列成表。
+
+**保持更新。** 合并只改了 `COMPASS_ONLY` 跳过的内容，或没有改 `atom/` 下的 Python 时，digest 不变，它下面的 laws 都还能用：合并前后各跑一次 `digest.py`。案例的 `a925f8687` 合入 `647be38f0`，只改 Compass 路径，前后都是 `65213876eabd…`；`209a8fcc1`（decode law 的树，`calD/calD_go.sh`）和 `4eb110eb5`（网格的树，`gridq8.sh`）是 `3ba91c202` 之上的 Compass 工作，都打印 `8b5d3fa5abfa…`。合并带进其他 ATOM 文件时，按上面的分类处理；digest 仍然变了，就要重新校准。
+
+**案例遇到的限制。**
+
+- 没有 `compass advice`：没有候选状态、排序和 dashboard。
+- Compass 的 op 级捕获没有跟上用户的模型代码：`compass measure ops` 和 step roofline 用不了；从录制拟合的 laws 不受影响（ALIGNMENT.md 第 4 节）。
+- 路由是对齐树的 `atom/mesh`，从它构建，不是用户真跑用的二进制（ALIGNMENT.md 第 1 节）。
+
 ## FAQ：拒绝和卡住
 
 | 现象 | 原因 | 怎么做 |
@@ -175,7 +225,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/pull/4411)） | decode 侧用一个录制；本分支不建模多个 API server，案例的树建模了 |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | 打印的校准在一个节点上录制这一对 | [第 3 步](#3-按-perry-方法校准每一对-pd-两侧)，在两个节点上手工做 |
 | 并发 768 及以上的仿真点没有进展；aiperf 因连接被重置结束预热，路由日志有 `router LP: released ... has not reached the router` | 路由的 HTTP 监听用 std 默认的 backlog 128（`atom/mesh/src/server.rs`），开头的请求把它打满 | 本分支没有修复；案例的树把它设为 65535 |
-| 运行拒绝两侧在两个 aiter 栈上 | 运行把两侧都按一个 aiter 读（[#4507](https://github.com/jgong5/ATOM/issues/4507)） | 两侧用同一个栈，或等 #4507 |
+| 运行拒绝，报 `... state 2 stacks, and one run reads one platform` | 两侧的 laws 跑在两个 aiter 构建上，而没有用 `--stack` 指定平台（`atom/compass/drive/runfile.py::spec`） | 指定 `--stack`：每一侧就按自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)） |
 | 真实运行的 prefill 日志在 Store 读取上出现 `error: -800` | Mooncake Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)） | 只比较故障之前的窗口（[第 5 步](#5-相信排序之前)） |
 
 ADVICE.md 的 [Traps](ADVICE.md#traps) 列出每次寻优都会遇到的拒绝。
