@@ -19,8 +19,9 @@ Top to bottom:
   under `GROUPS`' names; a point with a refusal is grey and off its line. The
   frontier the results hold is joined by p90 interactivity, and the
   recommendation and the runner-up are ringed. A point's hover text holds its
-  metrics, total throughput, GPUs, ATOM tree, laws and refusal, and a click
-  opens its run's `REPORT`;
+  metrics, total throughput, GPUs, ATOM tree, laws and refusal, and on a P/D
+  point its shape, router arguments and each side's share beside its covered
+  load, and a click opens its run's `REPORT`;
 - the reference layer, when one is given (`reference`): each of its curves
   dotted, under its source's name;
 - the recommendation's text, its trust included;

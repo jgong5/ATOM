@@ -1116,8 +1116,9 @@ the analytical extractor and `measure ops` alike.
   an autotuner wrapping it), to the first function its `module:qualname` names, in
   whichever package: aiter's `mla_decode_fwd_v4_nm`, not the ATOM function that calls
   it. The [ruling on #2446](https://github.com/jgong5/ATOM/issues/2446#issuecomment-6490597517)
-  covers any DeepSeek-V4.1 launch under `atom/model_ops/attentions/deepseek_v41/` that
-  takes a `BatchStep` ([ruling on #4125](https://github.com/jgong5/ATOM/issues/4125#issuecomment-7276382574)):
+  covers any DeepSeek-V4.1 launch under `atom/` that takes a `BatchStep`
+  ([ruling on #4125](https://github.com/jgong5/ATOM/issues/4125#issuecomment-7276382574),
+  [ruling on #4392](https://github.com/jgong5/ATOM/issues/4392#issuecomment-7337075502)):
   it passes the fields its kernel reads to a module-level launcher, which is the leaf.
 - **The entry points.** Triton is taken at `JITFunction.run`, gluon included; a
   `warmup=True` call launches nothing; a direct `CompiledKernel` launch, through its

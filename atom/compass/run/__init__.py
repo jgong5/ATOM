@@ -326,7 +326,8 @@ the prefix cache counted.
 An optional ``ingress`` states an encoding ingress in front of the run's
 first server, or its router (`atom.compass.ingress`), which a ``host`` entry
 may state as a term of its own: the traffic LP prices its hop on the HTTP
-channel, so no server LP reads it and the channel table is the same.
+channel, so the channel table is the same, and a server behind it charges no
+prompt encode (`tokenizer`).
 
 The API server's ``--compass-clock-endpoint`` sets `CLOCK_ENV`: the authority
 is not co-hosted but served by `authority`, its own process started before the
@@ -468,7 +469,6 @@ RUN_SWITCHES = (
     "COMPASS_TOKENIZER_GIL",
     "COMPASS_TOKENIZER_BATCH_LONGEST",
     "COMPASS_HTTP_INTAKE_ORDER",
-    "COMPASS_IDLE_DP_GROUP_S",
     "COMPASS_TOKENIZER_GIL_TOKEN_S",
     "COMPASS_TOKENIZER_GIL_SPREAD",
     "COMPASS_HTTP_INTAKE_READ",
@@ -694,6 +694,37 @@ def refuse_unfitted_law(run: dict, config) -> None:
             + "; ".join(named)
             + "; a law measured on one platform is no evidence about another"
         )
+
+
+def idle_group_s(law: dict, config) -> float | None:
+    """The step linear law `law`'s ``idle_group_s`` (`cost.IDLE_GROUP`), the
+    seconds an idle DP group's dummy step takes at a rung the law holds no
+    vector for, or None. Refused at DP-attention width 2 or more on a capture
+    ladder where the law holds neither it nor a decode vector at the ladder's
+    smallest size (`schedulable_ladder`), the rung such a dummy replays: each
+    would be refused and charged 0 s, and an idle group would step without the
+    clock moving. A pipeline's law (``stages``) is not held to it."""
+    from atom.compass.backends.cost import IDLE_GROUP
+    from atom.compass.runner.overrides import schedulable_ladder
+
+    seconds = law.get(IDLE_GROUP)
+    dp = config.parallel_config.data_parallel_size
+    ladder = [] if config.enforce_eager else schedulable_ladder(config)
+    if (
+        seconds is None
+        and config.enable_dp_attention
+        and dp > 1
+        and "stages" not in law
+        and ladder
+        and str(ladder[0]) not in law.get("decode", {})
+    ):
+        raise ValueError(
+            f"the step linear law fitted on {law.get('provenance')} holds no "
+            f"decode vector at rung {ladder[0]}, where an idle DP group's dummy "
+            f"step replays, and no {IDLE_GROUP}, the seconds that step takes; "
+            "refit it on its own records with compass fit steps"
+        )
+    return seconds
 
 
 def _holds_laws(host: dict) -> bool:
@@ -2761,7 +2792,7 @@ def _wake_before_pull(seconds: float) -> None:
     holding the request schedules it at once, its peers a DP dummy beside it,
     as the records' wakes mostly do; with none it schedules at the receive
     itself, the lookup still out, and the whole group first runs an idle
-    dummy (`COMPASS_IDLE_DP_GROUP_S`). Every member waits, each idle pass, at
+    dummy (`cost.IDLE_GROUP`). Every member waits, each idle pass, at
     the same rounds: the authority joins a group's rounds of one kind, so a
     lone TAR before the sync's collective, where its peers make no call, would
     never be granted. The wait counts as the pass's idle (`clock.idle`), so an
@@ -3073,6 +3104,7 @@ def runner(model_runner, tree) -> None:
     if STEP_LINEAR in run:
         # A law prices a rank at the tensor-parallel width its engine config states.
         refuse_unfitted_law(run, config)
+        idle_group_s(run[STEP_LINEAR], config)
         # Under DP-attention every rank runs at TP 1, and experts shard over the group.
         dpa = config.enable_dp_attention
         dp = config.parallel_config.data_parallel_size if dpa else 1
@@ -3618,6 +3650,11 @@ def _graph_pool(model_runner, machine, model):
     return reserves(piecewise=capture)
 
 
+#: The ``tokenizer`` term's kinds that price a prompt's encode, which a server
+#: behind an encoding ingress does not do (`tokenizer`).
+PROMPT_ENCODE_TERMS = ("encode", "encode_batch", "segment")
+
+
 def tokenizer(tok, config) -> None:
     """Wrap `tok`'s ``encode`` and ``decode``, and its Rust backend's
     ``encode_batch``, with the ``tokenizer`` term of this server's ``host``
@@ -3628,7 +3665,9 @@ def tokenizer(tok, config) -> None:
     and its ``chars_per_s`` charges each comparison of its stored-prefix search.
     Beneath those charges, a segment text any frontend of the deployment has
     encoded is read back rather than encoded again (`token_ids`), charged the
-    same.
+    same. In a run file that states an encoding ingress, the term's encode
+    kinds (`PROMPT_ENCODE_TERMS`) charge nothing: the ingress encoded the
+    prompt, priced on the traffic LP, and the server took its ids.
 
     On a real run recording its steps (`parity.ENV`), it records instead
     (`_record_host`); with neither, `tok` is left as it is.
@@ -3658,6 +3697,11 @@ def tokenizer(tok, config) -> None:
     except BaseException as e:
         _end_before_serving(run, e)
         raise
+    if term is not None and stated_ingress(run) is not None:
+        # A record behind an ingress holds no encode call while its client
+        # runs; the client's own body still reaches this server, which encodes
+        # it for its ids.
+        term = {k: v for k, v in term.items() if k not in PROMPT_ENCODE_TERMS}
     if isinstance(run.get("host"), list):
         _frontend_host = host
     from atom.compass.run import token_ids

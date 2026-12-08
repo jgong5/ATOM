@@ -45,6 +45,7 @@ from atom.compass.artifacts import (
     member_name,
 )
 from atom.compass.backends import StepGridBackend, StepLinearBackend, StepStubBackend
+from atom.compass.backends.cost import IDLE_GROUP
 from atom.compass.backends.op_graph import OpGraphBackend
 from atom.compass.backends.step_linear import UNIFORM_ROUTING
 from atom.compass.backends.step_roofline import StepFallbackBackend
@@ -89,10 +90,10 @@ def host_laws(tmp_path, r):
     )
 
 
-def step_linear(tmp_path, r):
+def step_linear(tmp_path, r, **held):
     engine = json.dumps(keyed(r.config), sort_keys=True)
     key = {**NEW_KINDS[Kind.STEP_LINEAR_LAW], "engine_config": engine}
-    return published(tmp_path, r, Kind.STEP_LINEAR_LAW, key, law())
+    return published(tmp_path, r, Kind.STEP_LINEAR_LAW, key, law() | held)
 
 
 def build(tmp_path, *flags, atom=(), machine=DOCUMENT, platform=None):
@@ -180,7 +181,9 @@ def test_a_dp8_law_installs_at_its_own_layout_naming_uniform_routing(
     monkeypatch, tmp_path
 ):
     r = deployment(tmp_path, **DP8, parallel_config=_dp(8))
-    run = build(tmp_path, "--step-linear", step_linear(tmp_path, r).key.token())
+    # On a capture ladder, a DP-attention law prices its idle group's dummy.
+    entry = step_linear(tmp_path, r, **{IDLE_GROUP: 0.0538})
+    run = build(tmp_path, "--step-linear", entry.key.token())
 
     install(tmp_path, monkeypatch, run, r)
 
