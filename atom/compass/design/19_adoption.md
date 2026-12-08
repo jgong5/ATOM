@@ -373,7 +373,10 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
    v
  1 re-key, CPU    rekey.py with #4480's HOST_TERMS -> store R of its own: the tokens at
                   the head's ATOM digest, their records' digest IRSW4's, no pairs/ entry,
-                  so the reuse check reads calibrate (D112, requirement 2)
+                  so the reuse check reads calibrate (D112, requirement 2); the prefill
+                  step law, which the head refuses without it (#4380), gains idle_group_s,
+                  the head's fit on IRSW4's prefill records stating it, nothing else
+                  refitted
    |
    v
  2 check, GPU     record.sh OUT dsv41.json check under a whole-node lease, about
@@ -382,16 +385,18 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
                   replay: deploy.sh run of the record's command on R, canonical order,
                   IRSW4's 1P switches, the 1P1D layout's topology file
                   both client exports over the 900 graded seconds, warm-up left out:
-                  TTFT p90 within 7.1% either side (IRSW4's own hi c307 replay, -7.1%);
-                  TTFT p50, TPOT p50 and p90, throughput per GPU, and the record against
-                  IRSW4's own hi c307:900, reported
+                  condition 1, the record against IRSW4's own hi c307:900: median TPOT,
+                  median TTFT and output throughput each within 5%
+                  condition 2, the replay against the record: TTFT p90 within 7.1%
+                  either side (IRSW4's own hi c307 replay, -7.1%); TTFT p50, TPOT p50
+                  and p90 and throughput per GPU reported
    |
-   +-- 3 within    rekey.py writes R's pairs/ entry: the tokens, IRSW4's 2P2D switches
+   +-- 3 both      rekey.py writes R's pairs/ entry: the tokens, IRSW4's 2P2D switches
    |               with the shipped params, IRSW4's covered load, the re-key and the
    |               check -> cell X's space names R as its store -> every shape
    |               searchable on R (scenario 11)
    |
-   +-- 3 outside   no pairs/ entry; R's laws read calibrate -> scenario 12's command
+   +-- 3 either fails  no pairs/ entry; R's laws read calibrate -> scenario 12's command
                    re-records IRSW4's four records, about 4.5 node-hours, and fits them
 ```
 
@@ -1743,6 +1748,22 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
      store R of its own, with the `HOST_TERMS` #4480's named result took, as the package's
      recipe re-keys it
      ([section 7](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7452110254)).
+     Its prefill step law `1ef15307edea`, fitted before #4380, holds no decode vector at any
+     rung and no `idle_group_s`, so at DP attention 2 on a capture ladder the head refuses
+     it (`atom/compass/run/__init__.py::idle_group_s`, checked on CPU at `876e72384`); its
+     decode step law holds rung 1 and is not. The re-key therefore adds that one term to
+     the prefill step law, as it adds `HOST_TERMS` to the host laws: the value the head's
+     `compass fit steps` states on IRSW4's own prefill records under IRSW4's own prefill
+     step fit (`fit.sh`'s, `dsv41.json`'s), on CPU, by
+     `atom/compass/fit/host.py::idle_group`, each rank's median whole-group dummy forward;
+     a fit that names it `unfitted` leaves the law refused, which the check reads as a
+     failure. Every other coefficient stays the
+     shipped law's, which Cell C validated; the refit's own coefficients are reported beside
+     them. IRSW4's runs priced that dummy at 0 s, its tree reading the then
+     `COMPASS_IDLE_DP_GROUP_S`, which they left unset; the records time it at about 4.5 ms
+     (a median over the `cal` and `hi` prefill records' whole-group dummies), the 0.0045 s
+     Cell B's earlier runs stated (LLM-Booster#799, section 7.2) and #4517's test takes.
+     On an eager runner the same term prices it once #4517 lands; cell X captures graphs.
   2. **Check** with one real record at the head, since what could move the laws' costs is
      the engine code since IRSW4's tree `7df2238af`: 61 commits under `atom/models`,
      `atom/model_ops` and `atom/model_engine` to `a75ddccaa`. The record is cell X's 1P1D on
@@ -1754,29 +1775,40 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
      NIC and Store-owner terms reading the 1P1D layout IRSW4 placed (decode on GPUs 0 to 3,
      prefill on 4 and 5, the Store's owner on `rdma6`) from a topology file the task
      writes. Each run's client export is read over the point's 900 graded seconds, its
-     warm-up requests left out. **The gate** is TTFT p90: the replay's within 7.1% of the
-     record's, either side, the miss IRSW4's replay of its own `hi` c307:900 record showed
-     in its Cell B validation, −7.1% (5,311.8 ms against the record's 5,720.8 ms, the replay
-     #4480's table grades at 5.312 s;
-     [IRSW4's method](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7450224637),
-     section 9, the *long* row; #4480 re-ran that replay step-identical at `4ff46b140`).
-     Reported beside it, not gated: TTFT p50, TPOT p50 and p90 and output throughput per
-     GPU, for which the source states no figure on that record; the new record's same
-     metrics beside IRSW4's own `hi` c307:900 record of 2026-11-25 (the package's
-     `inputs/runs/hi/`); and the seven-run perturbation ensemble's 3.31% mean error, the
-     check running one replay. Cell B's held-out headline, 1P1D w1 c16 at −6.3% TTFT p90
-     against the mean of its two real rounds (#4479's Notes), is cited and not the band: it
-     is another load, and IRSW4's own `hi` c307 replay, at its own tree, misses by more.
-  3. **Within the band**, `rekey.py` writes R's `pairs/` entry: the re-keyed tokens, IRSW4's
+     warm-up requests left out. The check passes only when both conditions hold, as the
+     [Ruling of 2026-12-07](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711) set them and the [Ruling of 2026-12-08](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7508139871) keeps them:
+     - **Real against real**: the new record's median TPOT, median TTFT and output
+       throughput each within 5% of IRSW4's own `hi` c307:900 record of 2026-11-25 (the
+       package's `inputs/runs/hi/`), which shows whether the engine code moved the real
+       costs.
+     - **Simulated against real**: the replay's TTFT p90 within 7.1% of the new record's,
+       either side, the miss IRSW4's replay of its own `hi` c307:900 record showed in its
+       Cell B validation, −7.1% (5,311.8 ms against the record's 5,720.8 ms, the replay
+       #4480's table grades at 5.312 s;
+       [IRSW4's method](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7450224637),
+       section 9, the *long* row; #4480 re-ran that replay step-identical at `4ff46b140`),
+       which shows whether the re-keyed laws, the added term among them, still price it.
+
+     Reported beside them: the replay's TTFT p50, TPOT p50 and p90 and output throughput
+     per GPU, for which the source states no figure on that record, and the seven-run
+     perturbation ensemble's 3.31% mean error, the check running one replay. Cell B's
+     held-out headline, 1P1D w1 c16 at −6.3% TTFT p90 against the mean of its two real
+     rounds (#4479's Notes), is cited and not the band: it is another load, and IRSW4's own
+     `hi` c307 replay, at its own tree, misses by more.
+  3. **When both hold**, `rekey.py` writes R's `pairs/` entry: the re-keyed tokens, IRSW4's
      2P2D switches with the params the tree ships (`COMPASS_HTTP_ADMIT=dsv41_cal2`,
      `COMPASS_HARNESS_AIPERF_START=dsv41_cal2`, `COMPASS_P_WAKE=dsv41_cal1`), the covered
      load of IRSW4's records, and the re-key and the check, which each point's provenance
      then names; cell X's space file names R as its `store`, and the re-keyed laws price the
-     acceptance search. **Outside it**, no entry is written, R's laws read *calibrate*, and
-     `scripts/compass/pair/calibrate.sh` re-records IRSW4's four records at the head, about
-     4.5 node-hours, about 36 GPU-hours under a whole-node lease, and fits them. With no
-     entry, a law fitted under the host-queue column refuses its forwards, so no point runs
-     on laws the check has not passed.
+     acceptance search. **When either fails**, no entry is written, R's laws read
+     *calibrate*, and `scripts/compass/pair/calibrate.sh` re-records IRSW4's four records at
+     the head, about 4.5 node-hours, about 36 GPU-hours under a whole-node lease, and fits
+     them. With no entry, a law fitted under the host-queue column refuses its forwards, so
+     no point runs on laws the check has not passed. The pair-law exemption from D112's 5%
+     gate covers the laws that entry names, the prefill step law with its added term among
+     them: their fold figures are the shipped ones, which the term leaves alone; Cell C's
+     validation stands for the shipped coefficients, and the passed check, both conditions,
+     for the term and the head's engine.
 
   This replaces a byte reproduction of IRSW4's laws on their own trees: the package's
   recipe reproduced them byte for byte from its records (its section 8), and the tree's
@@ -1885,13 +1917,16 @@ D110 (the user states the space); README principle 6.
 - Cell X's side pair recalibrated at the head, about 4.5 node-hours: the
   [Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)
   re-keys IRSW4's laws and checks them on one record, about a quarter of that GPU time,
-  re-recording IRSW4's four records only outside the check's band.
+  re-recording IRSW4's four records only when the check fails.
 - The check's band from Cell B's held-out w1 c16, −6.3% TTFT p90: another load than the
   record checked, and IRSW4's own `hi` c307:900 replay, at IRSW4's tree, misses by −7.1%,
   so a band of 6.3% would fail the laws with no engine change.
-- The new record held to IRSW4's own `hi` c307:900 record within 5% as a second gate: the
-  later Ruling on #4492 gates the replay alone, which measures what the engine changes do
-  to the laws' prices; the two records' metrics are reported.
+- IRSW4's prefill step law refitted whole at the head, with IRSW4's own command on its own
+  records: 43 commits to the fit code since its tree, `07db70f49`, may move every
+  coefficient, so the set would no longer be the one Cell C validated, where the head
+  refuses the law only for want of one term the records time.
+- `idle_group_s` of 0 s, as IRSW4's runs priced the dummy: #4380 names 0 s the defect that
+  stalled a 2P1D run's clock, and the records time the step.
 - A pair's laws told by having been fitted from a prefill record beside its decode record:
   D116's A and B were fitted so too, by `calibrate.sh`'s 1P1D list, and the Ruling on
   #4492 keeps every law but a side pair's IRSW4 laws at the 5% gate.
@@ -1980,8 +2015,11 @@ No spike: the second Ruling on #4483 settles D123's calibration, validated by IR
 Cell C (#4479), and the first route's spike is dropped. The reproduction re-keys IRSW4's
 laws from LLM-Booster#799's data package on g08, whose step, host and readings entries are
 readable, and holds the only GPU time the acceptance needs: one record, and IRSW4's four
-outside the band
-([Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7488043905)).
+when the check fails
+([Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7488043905),
+[kept](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7508139871)). Its prefill
+step law needs #4380's `idle_group_s`, which the head's fit states on IRSW4's records, CPU
+only.
 D116's template waits on two syncs with
 ROCm/ATOM, each labelled `agent-team/land-as-merge`: #4047 takes upstream main `a62134f99`
 and the image `nightly_202611240650`, and #4048, after it, the tip holding ROCm/ATOM#3563
@@ -2051,7 +2089,7 @@ recipe, a refit of the KV link or the Store's entry, and another model's validat
 | `atom/compass/advice/space.py`, `advice/check.py::serving` | the block field `router`, after Compass's own (#3496) | D110, D123 |
 | `atom/compass/advice/check.py`, `advice/simulate.py` | a P/D point judged one instance a side, started and simulated with x prefill and y decode instances, its ranks over every instance; under its pair's `pair.json` switches and its shape's topology | D109, D123 |
 | `atom/compass/advice/check.py`, `drive/lacking.py`, `drive/reuse.py` | a P/D side's calibration printed as one `scripts/compass/pair/calibrate.sh` command a side pair, under each side's variables, into the store D123 chooses; a prefill side without `relay` sent to calibrate; a law its pair's `pair.json` names reporting its figures past 5%, not refused for them; no `calibrate.sh` record list, `lacking.deployment_calibration` and `check._deployed` deleted | D112, D113, D123 |
-| `scripts/compass/pair/` (moved from `scripts/compass/fit/dsv41_irsw4/`), `atom/compass/run/__init__.py::p_wake` | IRSW4's recipe: a config a model, `dsv41.json` IRSW4's; the designs; one record of the pair; both sides' fits; the params and the extractors they read; `calibrate.sh` and `pair.json` in the store's `pairs/`; `rekey.py`'s `pairs/` entry for IRSW4's re-keyed set within the check's band; `COMPASS_P_WAKE` from a JSON file | D112, D123 |
+| `scripts/compass/pair/` (moved from `scripts/compass/fit/dsv41_irsw4/`), `atom/compass/run/__init__.py::p_wake` | IRSW4's recipe: a config a model, `dsv41.json` IRSW4's; the designs; one record of the pair; both sides' fits; the params and the extractors they read; `calibrate.sh` and `pair.json` in the store's `pairs/`; `rekey.py`'s `pairs/` entry for IRSW4's re-keyed set on a passed check, its prefill step law's `idle_group_s` added; `COMPASS_P_WAKE` from a JSON file | D112, D123 |
 | `atom/compass/advice/results.py`, `advice/dashboard.py`, `scripts/compass/ADVICE.md`, `scripts/compass/spaces/` | each row's shape, router arguments and each side's share beside its covered load, read from `pair.json`; the guide's xPyD section and its pair calibration; cell X's space file, its `calibration_config` and each shape's topology | D111, D123 |
 
 **Acceptance items**, each walked by the scenario named:
@@ -2147,7 +2185,7 @@ recipe, a refit of the KV link or the Store's entry, and another model's validat
     Compass's flags.
 22. One space file over cell X's recipe (#4311) lists 4P4D, 5P4D and 4P3D at c = 512, each
     with its topology, priced by IRSW4's laws re-keyed to the head and checked (item 23),
-    or, outside the check's band, by the laws `scripts/compass/pair/calibrate.sh` fits on
+    or, when the check fails, by the laws `scripts/compass/pair/calibrate.sh` fits on
     IRSW4's four records re-recorded at the head, each point's provenance naming them; every
     point finishes,
     and the 4P4D point's client metrics equal a hand-run `deploy.sh run` of its command
@@ -2155,10 +2193,13 @@ recipe, a refit of the KV link or the Store's entry, and another model's validat
 23. The reproduction, IRSW4's laws at the head: `rekey.py` moves `v2gA_h0bsq_r3kpsC` to the
     head's key in a store of its own, on CPU, with no refit; one real `hi` c307:900 record of
     cell X's 1P1D at the head, at seed 117, and the re-keyed laws' canonical replay of it,
-    each client export read over the 900 graded seconds; the replay's TTFT p90 within 7.1%
-    of the record's, either side, the other metrics reported. Within the band the re-keyed
-    store's `pairs/` entry names the re-key and the check; outside it none is written and
-    IRSW4's four records are re-recorded at the head and fitted (11, 13).
+    the prefill step law holding the `idle_group_s` the head's fit states on IRSW4's
+    prefill records, each client export read over the 900 graded seconds. The check passes
+    when both hold: the record's median TPOT, median TTFT and output throughput each within
+    5% of IRSW4's own record's, and the replay's TTFT p90 within 7.1% of the record's,
+    either side. Then the re-keyed store's `pairs/` entry names the re-key and the check;
+    else none is written and IRSW4's four records are re-recorded at the head and fitted
+    (11, 13).
 
 **Code tasks**, each a module and its tests, cut once this lands; estimates in lines, a
 moved or deleted line weighing a quarter. The reproduction, the re-key and its check, is a
@@ -2182,7 +2223,7 @@ task its `params` and `run_switches`, in that order, and no other task edits it.
 | A P/D point under its pair's switches | `advice/check.py` (`serving`, the switches of the `pair.json` the reuse check found), `advice/simulate.py`, `advice/space.py` (`topology`), `tests/compass/test_advice_check.py`, `test_advice_simulate.py`, `test_advice_space.py` | 80 to 140 | 100 to 160 | item 21's switches and topology on a step-stub space: a 4p3d point's record of what it ran holding `pair.json`'s switches and `COMPASS_TOPOLOGY`, one with no topology refused by name | the params, the pair's calibration printed |
 | A pair's row | `advice/results.py` (`_covered` reading `pair.json`'s `covered`, in place of `cal_v1.sh`'s `plan.json`; each side's verdict and figures past 5% on a pair's laws), `advice/dashboard.py`, `tests/compass/test_advice_results.py`, `test_advice_dashboard.py` | 50 to 90 | 60 to 100 | item 21's row: a 4p3d row's shares beside the covered load its pair's `pair.json` states, and each side's verdict and figures past 5%; a law that leads to no `pair.json`, covered unknown and no figures shown | the switches |
 | Cell X's pair config, topologies and guide | `scripts/compass/spaces/deepseek-v4.1-cell-x-mi355x-pit2.json` (`calibration_config` `dsv41`, each shape's `topology`, `store` the re-keyed store the reproduction's report names), a topology file a shape beside it, `scripts/compass/ADVICE.md`'s xPyD section, `tests/compass/test_advice_template_cell_x.py` | 90 to 150 | 40 to 80 | each topology read by `fabric.Topology`, holding its shape's instances, placed by the rule the r8 8P16D deployment of the same per-instance config follows (D122's manifest and its run), which each file names; the guide naming the pair's command, its switches and the topology; the space's `store` the re-keyed one | the switches, the tools moved, the reproduction |
-| The reproduction: IRSW4's laws re-keyed and checked at the head | `scripts/compass/pair/rekey.py` (the re-keyed store's `pairs/` entry within the band, by the params task's writer), the 1P1D layout's topology file for the replay, `tests/compass/test_pair_tools.py`; the check's report on its issue: each metric of the record and of its replay, and the re-keyed store's path | 60 to 110 | 40 to 80 | item 23, walked as scenario 13; GPU: `record.sh OUT dsv41.json check`, one real `hi` c307:900 record, about 1 node-hour under a whole-node lease, and outside the band IRSW4's four records re-recorded, about 4.5 node-hours, about 36 GPU-hours; CPU: the re-key, the replay and, outside the band, the fits | the records and the one command |
+| The reproduction: IRSW4's laws re-keyed and checked at the head | `scripts/compass/pair/rekey.py` (`STEP_TERMS` beside `HOST_TERMS`, the prefill step law's `idle_group_s`; the re-keyed store's `pairs/` entry when both conditions hold, by the params task's writer), the 1P1D layout's topology file for the replay, `tests/compass/test_pair_tools.py`; the check's report on its issue: the term and the refit's coefficients beside the shipped ones, each metric of both records and of the replay, and the re-keyed store's path | 80 to 140 | 60 to 100 | item 23, walked as scenario 13; GPU: `record.sh OUT dsv41.json check`, one real `hi` c307:900 record, about 1 node-hour under a whole-node lease, and when either condition fails IRSW4's four records re-recorded, about 4.5 node-hours, about 36 GPU-hours; CPU: the prefill step fit for the term, the re-key, the replay and, on a failure, the fits | the records and the one command |
 | The acceptance search | none in the tree; its report on #4483 | 0 | 0 | item 22, and the order by throughput per GPU beside the hand-run search's, not gated; GPU: none, the reproduction holding the pair's | every task above, the reproduction's outcome naming the laws |
 
 ---
@@ -2202,7 +2243,7 @@ task its `params` and `run_switches`, in that order, and no other task edits it.
 | D116 | Developed on MiniMax-M3.1-Flash's one-node 1P1D recipe (ROCm/ATOM `b32dca87`) on pit2's MI355X, its held-out points graded by `08` D45.1 as `08` D50's M3 adoption set (`16` D95.3) and every other point ungraded: one PP4 x TP1 prefill with DSpark and a Mooncake Store tier; decode A, TP4 with indexer CP, and decode B, DEP4; each calibrated anew under a gpool lease, B's calibration borrowing A's prefill law, at 1 to 256 clients, each departure from the recipe stated; DeepSeek-V4-Pro's S1, S2, S5, P1 and P3 cut. | 2026-11-13 (#3355); P1 calibrated anew 2026-11-16 ([#3493](https://github.com/jgong5/ATOM/pull/3493#issuecomment-6906479025)); moved to pit2's MI355X and to the MiniMax-M3.1-Flash recipe 2026-11-24 ([#3670](https://github.com/jgong5/ATOM/issues/3670#issuecomment-7127634115), [Ruling](https://github.com/jgong5/ATOM/issues/3670#issuecomment-7130535680)); checked against held-out real runs at ROCm/ATOM `0368ec741`, three spaced rounds a point graded by `08` D45.1, the recommendation the real best or inside the rounds' band, and M3's adoption exit at the commit decodes A and B bind on the integration branch (`16` D95.3), 2026-11-28, 2026-11-30 and 2026-12-02 (#4145, #4171) |
 | D117 | Moved to MiniMax-M3 once its Compass features land and #3265 passes, calibrated on the development nodes from #3256's arms at one frozen commit, where its simulations and validation runs run too, every point priced by the step linear law alone, a step past its records extrapolated and reported, and the pricing reopened if #3256's grading fails the law where the step grid passes ([#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6857982216)); the showcase validation runs the recommended configuration and the runner-up real, graded by `08` D44, their real order compared with the simulated one, each point's `08` D45.1 verdict beside its grade, not gated. Amends `08` D50. | 2026-11-13 (#3355, #3363); after M3, outside its exit (`16` D95.3), 2026-11-28 |
 | D122 | A calibration carried to a CPU machine as one bundle: `store/`, a copy of each entry the run's resolution loads; `inputs/`, each file the command names outside the tree; and `manifest.json`, the command whole with its environment and each entry's and file's digest, restating no key. Written by `compass run --export` and `deploy.sh B export`, and at `calibrate.sh`'s end, refusing op-level and `--coverage` runs, `--on` and a run switch set; checked and replayed by `--bundle B` on `compass run` and `deploy.sh run`, which takes the place of every flag it replays but the per-run ones, the model directory the user's. A carried path is no part of the configuration, the check holding the replay's to the export's key by key. The idle and wake values are held by the laws of the side they price (#4380, #4341), their variables gone, and `--check` names stale a law fitted before that needs one. The image, tree, model, atomesh and workload stay the user's. A deployment's side resolves its laws under the variables its instances start with, `PREFILL_ENV` or `DECODE_ENV` and `--env` over the process's, wherever it resolves, so no side's variables need `--on`; the bundle's check compares the tree's digest before the seal and fails exactly where export refuses, a law's missing decode rungs printed and passing. Amends `13` D80, D81. | 2026-12-01 ([#4334](https://github.com/jgong5/ATOM/issues/4334)); each side's variables and the check's verdict the same day ([#4358](https://github.com/jgong5/ATOM/issues/4358)) |
-| D123 | xPyD deployments: a block's `deployment` takes `<x>p<y>d`, every instance of a side taking its block, `per_concurrency` refused above one instance a side; laws looked up by key, which x and y move not, the reuse check judging one instance a side, adding a fifth requirement, a P/D prefill side's `relay` term, and holding a side pair's laws, those its `pair.json` names, to IRSW4's Cell C validation in place of the fourth's 5% gate, their figures reported; cell X's side pair priced by IRSW4's laws re-keyed to the head and checked by one real `hi` c307:900 record, the reproduction, its replay's TTFT p90 within 7.1% of the record's, IRSW4's four records re-recorded only outside that band; each side pair calibrated by IRSW4 (#4479): designed real 1P1D records of the pair on one node and both sides' fits, recorded and fitted by one command of the tree, `scripts/compass/pair/calibrate.sh`, IRSW4's tools taken beyond DeepSeek-V4.1 by a config a model, which writes the pair's run switches, params and covered load into `pair.json`; `compass advice` printing that command once a side pair, into the shared store or the calibration's own, and no `calibrate.sh` record list; a P/D point run under IRSW4's 2P2D switches from its pair's `pair.json` and under its shape's topology, a block field; each point's C/x and C/y reported beside its side's covered load; the block field `router` optional, left out Compass's flags and atomesh's default policy; one Store a point from prefill instance 0; D111's GPU count over every instance; results D111's, rows naming the shape and router. Amends D109, D110, D111, D112, D113 and `07` D119. | 2026-12-06 ([#4483](https://github.com/jgong5/ATOM/issues/4483), [first Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7454167831)); IRSW4's calibration the same day ([second Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129), [#4492](https://github.com/jgong5/ATOM/issues/4492)); a pair's laws against requirement 4, 2026-12-07 ([Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7473817973)); cell X's side pair re-keyed from IRSW4's laws and checked by one real record, not recalibrated at the head, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)); the reproduction as that re-key and check, its band from IRSW4's Cell B validation, re-recording IRSW4's four records outside it, 2026-12-08 ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7488043905)) |
+| D123 | xPyD deployments: a block's `deployment` takes `<x>p<y>d`, every instance of a side taking its block, `per_concurrency` refused above one instance a side; laws looked up by key, which x and y move not, the reuse check judging one instance a side, adding a fifth requirement, a P/D prefill side's `relay` term, and holding a side pair's laws, those its `pair.json` names, to IRSW4's Cell C validation in place of the fourth's 5% gate, their figures reported; cell X's side pair priced by IRSW4's laws re-keyed to the head and checked by one real `hi` c307:900 record, the reproduction, passing when the record is within 5% of IRSW4's own and its replay's TTFT p90 within 7.1% of the record's, the prefill step law gaining the `idle_group_s` the head's fit states on IRSW4's records, IRSW4's four records re-recorded only on a failure; each side pair calibrated by IRSW4 (#4479): designed real 1P1D records of the pair on one node and both sides' fits, recorded and fitted by one command of the tree, `scripts/compass/pair/calibrate.sh`, IRSW4's tools taken beyond DeepSeek-V4.1 by a config a model, which writes the pair's run switches, params and covered load into `pair.json`; `compass advice` printing that command once a side pair, into the shared store or the calibration's own, and no `calibrate.sh` record list; a P/D point run under IRSW4's 2P2D switches from its pair's `pair.json` and under its shape's topology, a block field; each point's C/x and C/y reported beside its side's covered load; the block field `router` optional, left out Compass's flags and atomesh's default policy; one Store a point from prefill instance 0; D111's GPU count over every instance; results D111's, rows naming the shape and router. Amends D109, D110, D111, D112, D113 and `07` D119. | 2026-12-06 ([#4483](https://github.com/jgong5/ATOM/issues/4483), [first Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7454167831)); IRSW4's calibration the same day ([second Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129), [#4492](https://github.com/jgong5/ATOM/issues/4492)); a pair's laws against requirement 4, 2026-12-07 ([Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7473817973)); cell X's side pair re-keyed from IRSW4's laws and checked by one real record, not recalibrated at the head, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)); the reproduction as that re-key and check, its band from IRSW4's Cell B validation, re-recording IRSW4's four records outside it, 2026-12-08 ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7488043905)); both conditions gated, real against real within 5% and the replay within TTFT p90 ±7.1%, and the prefill step law given `idle_group_s` at the re-key, which #4380 makes the head require, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7508139871)) |
 
 ---
 
