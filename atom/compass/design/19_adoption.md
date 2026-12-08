@@ -1281,7 +1281,8 @@ grades reopen it.
     holding no such step name it unfitted. `atom/compass/backends/step_linear.py` prices
     from it, estimated, only at a rung the law holds no vector for, so `--check` names
     stale a law at DP-attention width 2 or more with no vector at the rung an idle group's
-    dummy runs at, its one padding row's, or `eager` on a runner capturing none, and no
+    dummy runs at, its one padding row's, or `eager` on a runner capturing none or on a P/D
+    producer keeping its drafter whose capture records no query length 1 (#4532), and no
     idle term, and the run refuses it;
   - the dummy step's whole period and the wake, in the host laws (#4341). Without the
     period, the dummy's host segments refuse, as they do with the variable unset today.
