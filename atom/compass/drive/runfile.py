@@ -52,11 +52,12 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   lead's delays and promises (`run.DECODE_LEAD`); ``--ids-by-ref``, which
   hands a prefill-decode run's prompt ids from prefill to decode by
   reference, on unless ``--no-ids-by-ref`` where `prefill_decode` is told
-  every instance runs on this host, else off unless given, refused under a
-  chunked transfer (`run.spec`); ``--select-serve``, on unless
-  ``--no-select-serve``, which serves the authority's connections on one
-  selector thread; ``--rare-full-gc``, off unless given, which raises every
-  simulated process's generation-2 collection threshold (`run.rare_full_gc`).
+  every instance runs on this host and the KV transfer is not chunked, else
+  off unless given, refused under a chunked transfer (`run.spec`);
+  ``--select-serve``, on unless ``--no-select-serve``, which serves the
+  authority's connections on one selector thread; ``--rare-full-gc``, off
+  unless given, which raises every simulated process's generation-2
+  collection threshold (`run.rare_full_gc`).
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
@@ -317,7 +318,13 @@ def resolve(store, name: str, token: str, machine, atom_args) -> tuple:
 
 
 def prefill_decode(
-    args, prefill_args, decode_args, kv_link, instances=None, one_host=False
+    args,
+    prefill_args,
+    decode_args,
+    kv_link,
+    instances=None,
+    one_host=False,
+    chunked=False,
 ) -> dict:
     """The run file `build` builds from `args` for one prefill and one decode
     instance, started with ATOM's arguments `prefill_args` and `decode_args`:
@@ -342,7 +349,10 @@ def prefill_decode(
     as it joins (`drive.run.joined_atom_args`). Without ``--ids-by-ref`` or
     ``--no-ids-by-ref``, ids go by reference when `one_host`: every instance
     starts on this host, whose tmpfs holds the authority's ids directory
-    (`run.ids_dir`), as `deploy.sh` starts them without ``--on``."""
+    (`run.ids_dir`), as `deploy.sh` starts them without ``--on``, unless
+    the KV transfer is `chunked`, which the run file then states
+    (`run.KV_CHUNKED`): its router drains prefill's reply, so no decode
+    frontend would take a reference (`run.spec` refuses one)."""
     from atom.compass.drive.run import SIMULATED, joined_atom_args, side_args
 
     instances = instances or {}
@@ -352,7 +362,9 @@ def prefill_decode(
     across = kv_link == "inter_node"
     out, picked = _built(args, prefill_args, across, instances.get("prefill"))
     if args.ids_by_ref is None:
-        out[run.IDS_BY_REF] = one_host
+        out[run.IDS_BY_REF] = one_host and not chunked
+    if chunked:
+        out[run.KV_CHUNKED] = True
     if run.PRICE_LIST in out:
         decode = _price_list_key(decode_args, run._machine(out)).values
         if decode != out[run.PRICE_LIST]:
@@ -392,16 +404,26 @@ def deployment_parser() -> argparse.ArgumentParser:
 
 
 def deployment(
-    args, prefill_args, decode_args, kv_link, instances, router, one_host=False
+    args,
+    prefill_args,
+    decode_args,
+    kv_link,
+    instances,
+    router,
+    one_host=False,
+    chunked=False,
 ) -> dict:
     """The run file of a `deploy.sh run` deployment: `prefill_decode`'s, its
     sides' `instances` each a list of ``(name, env)`` (`_picked`), every
-    instance on this host when `one_host`, with each side's count of
+    instance on this host when `one_host`, its KV transfer `chunked` as
+    `prefill_decode` takes it, with each side's count of
     instances above one as ``prefill_instances`` or ``decode_instances``,
     and ``router_in_s`` at ``ipc_s``'s where the router,
     given the arguments `router`, runs as LP ``router``: with ``--dp-aware``,
     or choosing among a side's instances."""
-    out = prefill_decode(args, prefill_args, decode_args, kv_link, instances, one_host)
+    out = prefill_decode(
+        args, prefill_args, decode_args, kv_link, instances, one_host, chunked
+    )
     counts = [len(instances[side]) for side in ("prefill", "decode")]
     for side, count in zip(("prefill_instances", "decode_instances"), counts):
         if count > 1:
