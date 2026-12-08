@@ -576,14 +576,18 @@ def rebuild_object(cls: str, state):
 
 def referenced(runner, key: str):
     """What a `ModuleRef` key names on `runner`: an attribute of the runner
-    itself, `runner.<attr>`, or of one, `runner.<attr>.<name>`, or a module of
-    its model by path."""
+    itself, `runner.<attr>`, or of one, `runner.<attr>.<name>`, a module of
+    its model by path, or an attribute of one, `<module path>.<name>`."""
     if key.startswith("runner."):
         held = runner
         for attr in key.split(".")[1:]:
             held = getattr(held, attr)
         return held
-    return runner.model.get_submodule(key)
+    try:
+        return runner.model.get_submodule(key)
+    except AttributeError:  # not a module: an attribute of one
+        path, _, name = key.rpartition(".")
+        return getattr(runner.model.get_submodule(path), name)
 
 
 def _addressable(frame) -> bool:
@@ -956,20 +960,37 @@ class _Recorder(TorchDispatchMode):
             return self._reduced(value)
         except TypeError:
             if path := self._held(value):
-                return ir.ModuleRef(path)
+                return ir.ModuleRef(self._layered(path))
             raise
 
     def _held(self, value) -> str | None:
         """`runner.<attr>.<name>` where an attribute of the runner holds
         `value`: DSpark's `_stage_anchors` takes the drafter's `DraftGraph`
-        pass, which holds its forward, a method. None where none does."""
+        pass, which holds its forward, a method. Else `<module path>.<name>`
+        where an attribute of a module of the model does: V4.1's MoE launches
+        its routing through its experts' `fused_route`, a callable `FusedRoute`
+        (#3938). None where none does."""
         held = vars(self.runner).items() if self.runner is not None else ()
         for attr, owner in held:
             if not hasattr(owner, "__dict__"):
                 continue
             if name := next((n for n, v in vars(owner).items() if v is value), None):
                 return f"runner.{attr}.{name}"
-        return None
+        # Each value with its path, by its id: held here, no other takes the id.
+        paths = vars(self).setdefault("_attribute_paths", {})
+        if id(value) not in paths:
+            model = getattr(self.runner, "model", None)
+            modules = model.named_modules() if model is not None else ()
+            paths[id(value)] = value, next(
+                (
+                    f"{path}.{name}" if path else name
+                    for path, module in modules
+                    for name, v in vars(module).items()
+                    if v is value and not isinstance(v, torch.nn.Module)
+                ),
+                None,
+            )
+        return paths[id(value)][1]
 
     def _reduced(self, value):
         """An object as pickle reduces it, its state a dict of attributes each
