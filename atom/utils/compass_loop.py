@@ -43,6 +43,71 @@ a second as the records do, mostly in the segment tokenizer's Python work
 this lock gives on average within -12..+9% of their ms a request where a
 prompt's history is not yet stored, against -60..-70% without it.
 
+With ``COMPASS_TOKENIZER_GIL_TOKEN_S=<seconds>`` (`GIL_TOKEN_ENV`) as well, a
+station job's encode charges (`wrap_encode`, `wrap_encode_batch`) hold the lock
+for that many seconds per token they encode, at most the charge itself: the
+Python side of a fast-tokenizer call, the ids handed back to the interpreter one
+object a token, runs under it while the backend's own encode releases it. A lone
+job's time is unchanged; only jobs and loop work that contend for the lock wait.
+Unset, empty or ``0``, encode charges hold no lock, as before; it acts only
+under ``COMPASS_TOKENIZER_GIL=1``. With ``COMPASS_TOKENIZER_GIL_SPREAD=<n>``
+(`GIL_SPREAD_ENV`) a job's locked share is cut into n equal pieces, each after
+an equal slice of its own work, as the segment tokenizer interleaves its Python
+work with each backend call; unset or ``1`` all of it follows the job's own
+work, as before. wuhuikx/LLM-Booster#734 Cell B DeepSeek-V4.1 1P1D (P at DP2):
+in the hi record's c307 burst the API loop takes ~40 requests a second for 5 s
+(heads 84 in the first second, then 37-48 a second), each request's body read
+stretching from 0.3 ms alone to 456 ms on average, while ~8 cores of tokenizer
+threads run its tokenizer jobs (196 ms CPU each): the loop starves for the lock.
+
+With ``COMPASS_HTTP_ADMIT=<params.json | shipped name>`` (`ADMIT_ENV`, wuhuikx/LLM-Booster#752)
+the lock is shared, not taken whole (`SharedLock`): CPython hands the GIL
+round-robin among the threads that want it every switch interval
+(``sys.getswitchinterval()``, 5 ms, short against the sections here), so each
+of n open sections, a job's locked share after its own work and each event-loop
+charge, runs at 1/n of its rate; it is work-conserving, a lone section's time
+is unchanged, and an open job's completion moves (its timer with it) whenever
+a section joins. No term of its own: the locked and free parts are the law's,
+as above. wuhuikx/LLM-Booster#752 hi c307 (1P1D) 300 s burst, CAL real record: the API loop's CPU
+share over a receive's wait is 0.54 / 0.38 / 0.26 / 0.21 / 0.13 with 1 / 2 /
+2.5 / 3.5 / 4+ tokenizer threads in their Python part, about ``1 / (1 + k)``,
+where the first-gap lock runs the loop at its whole rate in any gap. Its
+HTTP-side part is `HttpChannel`'s head lag; a params set with ``loop`` terms
+also charges prefill's loop for the JSON response it relays (`_stamping`),
+once that response has left the transport (`_flush_writes`). It needs ``COMPASS_TOKENIZER_GIL=1``
+and ``COMPASS_HTTP_INTAKE_UVLOOP=1`` and refuses ``COMPASS_TOKENIZER_GIL_SPREAD``
+above 1; unset, empty or ``0``, nothing changes.
+
+With ``COMPASS_LP_PLACE=1`` (`LP_PLACE_ENV`) what other threads hand the loop
+takes effect only at deterministic points of it. The station's serial thread
+and the output threads post only a wake-up as they finish; a station job is
+placed (its server, completion and result timer, the completions it moves) by
+a loop charge, which places every job submitted so far before it holds the
+lock (`charge`), or at the loop's idle point at its LP instant
+(`CompassSelector.select`: no callback ready), which places them too, then
+inserts the timers of the frames the output threads ended, in (completion,
+channel, seq) order, once no frame is with an output thread. Without it a
+job is placed, and a frame's timer set, in whichever loop iteration first
+handles its thread's post, among that instant's other work, so the order of
+results due at one instant followed the wall (wuhuikx/LLM-Booster#752: IRS hi c307 runs on two
+hosts, or on one at two loads, part at a station server-free time). With
+``COMPASS_STATION_TRACE=1`` (`STATION_TRACE_ENV`) the station's submits,
+placements, loop holds, moved completions and frame timers are written, on the
+LP clock, to ``station.trace`` in the frontend's step record.
+
+``COMPASS_LP_PLACE=2`` places station jobs as ``1`` does and inserts the ended
+frames' timers at EVERY iteration of the loop (`CompassSelector.select`, with a
+callback ready or not), not only at its idle point: a thread's post runs in the
+loop's next iteration, after the callback that was running, as asyncio and
+uvloop run a ``call_soon_threadsafe`` callback, not once the loop next has
+nothing ready (wuhuikx/LLM-Booster#752 IRSW3 w1c16: under ``1`` a D frontend's frames waited out
+a chain of body-parse callbacks, >1 ms past the next iteration for 0.86% of
+them, at most 254 ms). The frames there are exactly those handled by then:
+the loop thread makes every release, and one on a thread channel returns only
+once its thread is back at its wait point (`LPRuntime._step_through`), its
+frame recorded (`job_end`), so no frame is with an output thread at a select;
+it is checked (`frames_settled`).
+
 With ``COMPASS_TOKENIZER_BATCH_LONGEST=1`` (`BATCH_LONGEST_ENV`) a
 several-item ``encode_batch`` is charged its term over its longest encoding's
 ids instead of all of them: the fast tokenizer encodes a batch's items in
@@ -116,6 +181,7 @@ import time
 import weakref
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
+from pathlib import Path
 
 from atom.compass.carriers import (
     RELAYED_JSON,
@@ -136,10 +202,218 @@ logger = logging.getLogger("atom")
 #: ``1``: a station keeps one interpreter lock (`Station`'s ``gil``); unset,
 #: empty or ``0``: none.
 GIL_ENV = "COMPASS_TOKENIZER_GIL"
+#: Seconds per encoded token a station job's encode charges hold that lock
+#: (module docstring); unset, empty or ``0``: none.
+GIL_TOKEN_ENV = "COMPASS_TOKENIZER_GIL_TOKEN_S"
+
+
+def gil_token_s() -> float:
+    """`GIL_TOKEN_ENV`'s seconds a token, 0 when unset or empty; a value that
+    is not a finite non-negative number is refused."""
+    raw = os.environ.get(GIL_TOKEN_ENV) or "0"
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(
+            f"{GIL_TOKEN_ENV}={raw!r} is not a non-negative number of seconds"
+        )
+    return value
+
+
+#: The slices a station job's locked share is cut into, each after an equal
+#: slice of the job's own work (module docstring); unset, empty or ``1``: one,
+#: all of it after the job's own work.
+GIL_SPREAD_ENV = "COMPASS_TOKENIZER_GIL_SPREAD"
+
+
+def gil_spread() -> int:
+    """`GIL_SPREAD_ENV`'s slices, 1 when unset or empty; a value that is not
+    a positive integer is refused."""
+    raw = os.environ.get(GIL_SPREAD_ENV) or "1"
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError(f"{GIL_SPREAD_ENV}={raw!r} is not a positive integer")
+    return int(raw)
+
+
 #: How long a station's lock remembers its sections behind the latest one taken,
 #: and how often (in sections taken) it forgets the older ones.
 GIL_KEEP_S = 60.0
 GIL_PRUNE_EVERY = 4096
+
+#: ``<params.json | shipped name>``: the prefill frontend's admit order (wuhuikx/LLM-Booster#752):
+#: the station's lock shared (`SharedLock`) and an HTTP request's head lag
+#: (`HttpChannel`); unset, empty or ``0``: neither, as before.
+ADMIT_ENV = "COMPASS_HTTP_ADMIT"
+#: Where a shipped name's parameters are, ``<name>.json``.
+ADMIT_PARAMS_DIR = Path(__file__).resolve().parents[1] / "compass" / "admit_params"
+
+#: ``1``: the tokenizer station's placements and the output threads' frame
+#: posts take effect only at deterministic points of the loop (module
+#: docstring); unset, empty or ``0``: as before.
+LP_PLACE_ENV = "COMPASS_LP_PLACE"
+#: ``1``: a frontend recording its steps writes the station's events, on the
+#: LP clock, to ``station.trace`` beside them (a diagnostic; it charges nothing).
+STATION_TRACE_ENV = "COMPASS_STATION_TRACE"
+
+
+def lp_place() -> int:
+    """`LP_PLACE_ENV`: ``1`` (frames timed at the idle point) or ``2`` (at every
+    loop iteration) on, ``0`` / unset / empty off; anything else is refused."""
+    raw = os.environ.get(LP_PLACE_ENV) or "0"
+    if raw not in ("0", "1", "2"):
+        raise ValueError(f"{LP_PLACE_ENV}={raw!r}; it takes 0, 1 or 2")
+    return int(raw)
+
+
+def _wake() -> None:
+    """A thread's post that only wakes the loop (`LP_PLACE_ENV`): what the post
+    stands for takes effect at the loop's next deterministic point."""
+
+
+def http_admit() -> dict | None:
+    """`ADMIT_ENV`'s parameters, None when unset, empty or ``0``: the JSON at
+    that path, or the shipped one of that name (`ADMIT_PARAMS_DIR`). Refused
+    without a finite non-negative ``head_s_per_byte``, without
+    ``COMPASS_TOKENIZER_GIL=1`` or ``COMPASS_HTTP_INTAKE_UVLOOP=1`` (the lock it
+    shares and the poll phases its head lag feeds), or with
+    ``COMPASS_TOKENIZER_GIL_SPREAD`` above 1."""
+    raw = os.environ.get(ADMIT_ENV) or "0"
+    if raw == "0":
+        return None
+    path = (
+        Path(raw)
+        if raw.endswith(".json") or os.sep in raw
+        else ADMIT_PARAMS_DIR / f"{raw}.json"
+    )
+    if not path.is_file():
+        raise ValueError(f"{ADMIT_ENV}={raw!r}: no parameters at {path}")
+    params = json.loads(path.read_text())
+    head = params.get("head_s_per_byte")
+    if not isinstance(head, (int, float)) or not math.isfinite(head) or head < 0:
+        raise ValueError(
+            f"{ADMIT_ENV}={raw!r}: head_s_per_byte {head!r} is not a non-negative number"
+        )
+    loop = params.get("loop")
+    if loop is not None:
+        for k in ("response_s", "response_token_s"):
+            v = loop.get(k) if isinstance(loop, dict) else None
+            if not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+                raise ValueError(
+                    f"{ADMIT_ENV}={raw!r}: loop {k} {v!r} is not a non-negative number"
+                )
+    if (os.environ.get(GIL_ENV) or "0") != "1":
+        raise ValueError(
+            f"{ADMIT_ENV} shares the station's interpreter lock: it needs {GIL_ENV}=1"
+        )
+    if not intake_uvloop():
+        raise ValueError(
+            f"{ADMIT_ENV}'s head lag feeds the uvloop intake: it needs {INTAKE_UVLOOP_ENV}=1"
+        )
+    if gil_spread() != 1:
+        raise ValueError(
+            f"{ADMIT_ENV} takes a job's locked share whole: {GIL_SPREAD_ENV} must be 1"
+        )
+    return params
+
+
+class SharedLock:
+    """Under `ADMIT_ENV`, a station's interpreter lock as a work-conserving
+    fluid processor-sharing server (module docstring): each section, ``key ->``
+    its locked seconds, joins at its time, and while n are open each runs at
+    1/n of its rate. The state stands at `t`; sections that join later (a job's
+    locked share, after its own work) wait in `joins`; `done` holds each
+    section's completion once past, `fresh` the keys done since `take_fresh`."""
+
+    #: Locked seconds below which a section has ended (float residue).
+    EPS = 1e-12
+
+    def __init__(self) -> None:
+        self.t = -math.inf
+        self.open: dict = {}
+        self.joins: list = []  # heap of (time, order, key, seconds)
+        self.order = itertools.count()
+        self.done: dict = {}
+        self.fresh: list = []
+
+    def join(self, t: float, key, seconds: float) -> None:
+        """Section `key` of `seconds` opens at `t` (not before `self.t`)."""
+        heapq.heappush(self.joins, (max(t, self.t), next(self.order), key, seconds))
+
+    @staticmethod
+    def _run(t, open_, joins, until=math.inf, stop=None):
+        """Serve `open_` (mutated) from `t`, letting `joins` (a heap, mutated)
+        in at their times, up to `until` or until section `stop` has ended;
+        returns ``(the time reached, {key: completion} of those that ended)``."""
+        done = {}
+        while True:
+            while joins and joins[0][0] <= t:
+                _, _, k, w = heapq.heappop(joins)
+                open_[k] = open_.get(k, 0.0) + w
+            for k in [k for k, w in open_.items() if w <= SharedLock.EPS]:
+                del open_[k]
+                done[k] = t
+            if (stop is not None and stop in done) or t >= until:
+                return t, done
+            nxt = joins[0][0] if joins else math.inf
+            if not open_:
+                if min(nxt, until) == math.inf:
+                    return t, done
+                t = min(nxt, until)
+                continue
+            n, least = len(open_), min(open_.values())
+            end = t + least * n
+            if end <= min(nxt, until):
+                for k, w in open_.items():
+                    open_[k] = 0.0 if w - least <= SharedLock.EPS else w - least
+                t = end
+            else:
+                to = min(nxt, until)
+                share = (to - t) / n
+                for k in open_:
+                    open_[k] -= share
+                t = to
+
+    def _note(self, got: dict) -> None:
+        self.done.update(got)
+        self.fresh.extend(got)
+
+    def advance(self, t1: float) -> None:
+        """Serve the open sections up to `t1`."""
+        if t1 > self.t:
+            self.t, got = self._run(self.t, self.open, self.joins, until=t1)
+            self._note(got)
+
+    def hold(self, t: float, d: float) -> float:
+        """The event loop's own `d` seconds from `t` as one section; serves
+        every section to its end and returns that end."""
+        self.advance(t)
+        t = max(t, self.t)
+        if d <= 0:
+            return t
+        if not self.open and not (self.joins and self.joins[0][0] < t + d):
+            self.t = t + d  # alone in the lock throughout
+            return self.t
+        key = ("loop", next(self.order))
+        self.open[key] = d
+        self.t, got = self._run(t, self.open, self.joins, stop=key)
+        got.pop(key)
+        self._note(got)
+        return self.t
+
+    def project(self) -> dict:
+        """Each open or joining section's completion with no section added."""
+        return self._run(self.t, dict(self.open), list(self.joins))[1]
+
+    def take_fresh(self) -> list:
+        fresh, self.fresh = self.fresh, []
+        return fresh
+
+    def busy_at(self, t: float) -> bool:
+        """Whether a job's section is open at `t` (at or after `self.t`)."""
+        self.advance(t)
+        return any(k[0] == "job" for k in self.open)
 
 
 class Refused(Exception):
@@ -149,9 +423,24 @@ class Refused(Exception):
 class Station:
     """A FIFO with `width` servers, over the service time its jobs are charged."""
 
-    def __init__(self, width: int, diag_s: float = DIAG_S, gil: bool = False) -> None:
+    def __init__(
+        self,
+        width: int,
+        diag_s: float = DIAG_S,
+        gil: bool = False,
+        spread: int = 1,
+        shared: bool = False,
+    ) -> None:
         if width < 1:
             raise ValueError(f"a station needs at least one server, got {width}")
+        if spread < 1:
+            raise ValueError(
+                f"a job's locked share is spread over at least one slice, got {spread}"
+            )
+        if shared and (not gil or spread != 1):
+            raise ValueError(
+                "a shared lock is the station's one lock (gil) with each job's share whole (spread 1)"
+            )
         self.diag_s = diag_s
         self.cv = threading.Condition()
         # One row per job: [submitted, charged, done, start, completion, of
@@ -164,6 +453,14 @@ class Station:
         self.gil = gil
         self.gil_busy: list[tuple[float, float]] = []
         self.gil_sections = 0
+        # The slices a job's locked share is cut into, between equal slices of
+        # its own work (`GIL_SPREAD_ENV`); 1: all of it after its own work.
+        self.spread = spread
+        # Under ADMIT_ENV: the lock shared (`SharedLock`) in place of the
+        # first-gap busy intervals, and the hook told each placed job whose
+        # completion moved (`SimExecutor._moved`), as {job: completion}.
+        self.shared = SharedLock() if shared else None
+        self.moved = None
 
     def enqueue(self, t: float) -> int:
         with self.cv:
@@ -178,9 +475,42 @@ class Station:
 
     def hold(self, t: float, d: float) -> float:
         """The event loop's own `d` seconds from `t` under the interpreter
-        lock; returns their end."""
+        lock; returns their end. Under the shared lock, the open jobs'
+        completions it moves are handed to `moved`."""
+        if self.shared is None:
+            with self.cv:
+                return self._locked(t, d)
         with self.cv:
-            return self._locked(t, d)
+            end = self.shared.hold(t, d)
+            moved = self._reproject()
+        if moved and self.moved is not None:
+            self.moved(moved)
+        return end
+
+    def held_at(self, t: float) -> bool:
+        """Whether a locked section covers `t` (under the shared lock: a job's
+        section is open at `t`, the loop's clock)."""
+        with self.cv:
+            if self.shared is not None:
+                return self.shared.busy_at(t)
+            i = bisect.bisect_right(self.gil_busy, (t, math.inf))
+            return i > 0 and self.gil_busy[i - 1][1] > t
+
+    def _reproject(self) -> dict:
+        """Under the shared lock: set each placed job's completion to the one
+        the lock now gives it (projected for an open one, its own once past);
+        returns ``{job: completion}`` of those that moved."""
+        shared, moved = self.shared, {}
+        if not shared.open and not shared.joins and not shared.fresh:
+            return moved
+        got = shared.project()
+        for key in shared.take_fresh():
+            got.setdefault(key, shared.done[key])
+        for key, c in got.items():
+            if key[0] == "job" and self.jobs[key[1]][4] != c:
+                self.jobs[key[1]][4] = c
+                moved[key[1]] = c
+        return moved
 
     def _locked(self, t: float, d: float) -> float:
         """Take the lock for `d` seconds in its first gap from `t` that holds
@@ -217,13 +547,30 @@ class Station:
                 row = self.jobs[self.final]
                 row[3] = max(row[0], heapq.heappop(self.free))
                 row[4] = row[3] + row[1]
-                if self.gil and row[5] > 0:
+                if self.gil and row[5] > 0 and self.spread > 1:
+                    # Its own work in `spread` slices, each followed by an
+                    # equal piece of its locked share where that fits.
+                    own, piece, t = row[1] - row[5], row[5] / self.spread, row[3]
+                    for _ in range(self.spread):
+                        t = self._locked(t + own / self.spread, piece)
+                    row[4] = t
+                elif self.shared is not None and row[5] > 0:
+                    # Its own work first, then its locked share in the shared
+                    # lock: its completion as projected now; later sections
+                    # move it (`_reproject`).
+                    key = ("job", self.final)
+                    self.shared.join(row[4] - row[5], key, row[5])
+                    row[4] = self.shared.project()[key]
+                elif self.gil and row[5] > 0:
                     # Its own work first, then its locked share where it fits.
                     row[4] = self._locked(row[4] - row[5], row[5])
                 heapq.heappush(self.free, row[4])
                 self.final += 1
+            moved = self._reproject() if self.shared is not None else None
             self.cv.notify_all()
-            return range(first, self.final)
+        if moved and self.moved is not None:
+            self.moved(moved)
+        return range(first, self.final)
 
     def start_of(self, k: int) -> float:
         """Job k's start; blocks until every earlier job is placed."""
@@ -323,13 +670,22 @@ class SimExecutor(ThreadPoolExecutor):
         self.done = queue.SimpleQueue()  # (k, settle) from the serving thread
         self.serial = ThreadPoolExecutor(1)  # service jobs, in submission order
         self.placing: asyncio.Future | None = None  # `placed`'s wait
+        # COMPASS_HTTP_INTAKE_UVLOOP_STEPS: job -> its bare name, kept only once
+        # the loop charges the steps those jobs' results resume (`uv_step_s`).
+        self.kinds: dict[int, str] = {}
+        # COMPASS_LP_PLACE: jobs are placed only at the loop's deterministic
+        # points (`place_at_idle`, `charge`); COMPASS_STATION_TRACE: the events.
+        self.lp = False
+        self.trace = None
 
     async def placed(self) -> None:
         """On the loop: until the loop is idle at the LP clock now, every service
         job submitted by then placed and nothing else due by now left to run, so
         whatever else runs at this instant has run, however its awaits fell
-        against the wall (`CompassSelector.select` ends the wait)."""
-        self.placing = self.loop.create_future()
+        against the wall (`CompassSelector.select` ends the wait). Two waits
+        open at once (turns and uvloop polls on one loop) share one."""
+        if self.placing is None or self.placing.done():
+            self.placing = self.loop.create_future()
         await self.placing
 
     def shutdown(self, wait=True, *, cancel_futures=False):
@@ -337,11 +693,40 @@ class SimExecutor(ThreadPoolExecutor):
         super().shutdown(wait, cancel_futures=cancel_futures)
 
     def start_run(self) -> None:
-        """Freeze the width: the pool's, less the wait jobs resident now."""
+        """Freeze the width: the pool's, less the wait jobs resident now. Under
+        `ADMIT_ENV` the station's lock is shared and the timers of its jobs'
+        results follow their completions as they move (`_moved`)."""
+        shared = http_admit() is not None
         self.station = Station(
             self._max_workers - self.passthrough,
             gil=(os.environ.get(GIL_ENV) or "0") == "1",
+            spread=gil_spread(),
+            shared=shared,
         )
+        if shared:
+            self.timers: dict[int, list] = {}  # job -> [timer, callback, args]
+            self.station.moved = self._moved
+        self.lp = lp_place()
+        if (os.environ.get(STATION_TRACE_ENV) or "0") == "1":
+            from atom.compass import parity
+
+            if record := os.environ.get(parity.ENV):
+                Path(record).mkdir(parents=True, exist_ok=True)
+                trace = Path(record) / "station.trace"
+                self.trace = open(  # noqa: SIM115 - open for the loop's life
+                    trace, "a", buffering=1
+                )
+
+    def note(self, kind: str, *fields) -> None:
+        """One `STATION_TRACE_ENV` line: LP ns, kind, fields; nothing when off. Past the run's +inf grant (teardown) the LP time
+        is not finite: written as "inf"."""
+        if self.trace is not None:
+            rt = clock.installed()
+            now = rt.now if rt is not None else 0.0
+            t = round(now * 1e9) if math.isfinite(now) else "inf"
+            self.trace.write(
+                " ".join([str(t), kind] + [repr(f) for f in fields]) + "\n"
+            )
 
     def submit(self, fn, /, *args, **kwargs) -> Future:
         kind = "wait" if self.station is None else classify(fn)
@@ -355,6 +740,9 @@ class SimExecutor(ThreadPoolExecutor):
             cf.add_done_callback(lambda _: self.loop.call_soon_threadsafe(self._waited))
             return cf
         k = self.station.enqueue(self.loop.time())
+        self.note("submit", k, job_name(fn))
+        if getattr(self.loop, "uv_step_s", None) is not None:
+            self.kinds[k] = job_name(fn).rpartition(".")[2]
         out = Future()
         self.serial.submit(self._serve, k, partial(fn, *args, **kwargs), out)
         return out
@@ -373,7 +761,21 @@ class SimExecutor(ThreadPoolExecutor):
             finally:
                 job.cur = None
         self.done.put((k, settle))
-        self.loop.call_soon_threadsafe(self.place)
+        # COMPASS_LP_PLACE: a wake-up only; the job is placed at the loop's next
+        # deterministic point, never at whichever iteration takes this post.
+        self.loop.call_soon_threadsafe(_wake if self.lp else self.place)
+
+    def place_at_idle(self) -> bool:
+        """COMPASS_LP_PLACE, at the loop's idle point at its LP instant: place
+        every job submitted so far, in submission order (waiting for their
+        threads, which never wait on the loop); whether any was placed."""
+        if not self.lp or self.station is None:
+            return False
+        if not self.station.unresolved() and self.done.empty():
+            return False
+        self.note("idle")
+        self.place(wait=True)
+        return True
 
     def place(self, wait: bool = False) -> None:
         """On the loop thread: place the jobs whose threads are done, so a placed
@@ -393,9 +795,64 @@ class SimExecutor(ThreadPoolExecutor):
                 k, settle = self.done.get()
             self.settle[k] = settle
             for j in self.station.finish(k):
+                self.note("place", j, self.station.jobs[j][3], self.station.jobs[j][4])
                 done = self.settle.pop(j)
-                if done is not None:
-                    self.loop.call_at(self.station.completion(j), done)
+                step = self._uv_step(j)
+                if done is not None and step:
+                    self._at(j, self._step_then, j, step, done)
+                elif done is not None:
+                    self._at(j, done)
+
+    def _at(self, j: int, callback, *args) -> None:
+        """Station job `j`'s result: `callback` at its completion; under the
+        shared lock through a timer `_moved` can move."""
+        when = self.station.completion(j)
+        if self.station.shared is None:
+            self.loop.call_at(when, callback, *args)
+            return
+        self.timers[j] = [
+            self.loop.call_at(when, self._fire, j, callback, args),
+            callback,
+            args,
+        ]
+
+    def _fire(self, j: int, callback, args) -> None:
+        self.timers.pop(j, None)
+        callback(*args)
+
+    def _moved(self, moved: dict) -> None:
+        """Under the shared lock: set again, at its new completion, the timer of
+        each job whose result is still to come (in job order)."""
+        for j in sorted(moved):
+            self.note("move", j, moved[j])
+            entry = self.timers.get(j)
+            if entry is None:
+                continue
+            entry[0].cancel()
+            entry[0] = self.loop.call_at(moved[j], self._fire, j, entry[1], entry[2])
+
+    def _uv_step(self, j: int) -> float:
+        """The loop's charge for the step job `j`'s result resumes, under
+        ``COMPASS_HTTP_INTAKE_UVLOOP_STEPS`` (`CompassEventLoop.uv_step_s`); 0.0
+        for any other job or with it unset."""
+        name, share = self.kinds.pop(j, None), getattr(self.loop, "uv_step_s", None)
+        if share is None or name not in UV_STEP_JOBS:
+            return 0.0
+        return share[UV_STEP_JOBS[name]]
+
+    def _step_then(self, j: int, d: float, done) -> None:
+        """At step job `j`'s completion: the step it resumes takes a turn on
+        the loop (`CompassEventLoop.turn`), ordered by when its job completed,
+        in which its own `d` seconds are charged and its result resumes it, so
+        the resumed coroutine runs up to its next await before the next step's
+        charge starts, as one ready callback runs before the next."""
+
+        async def step():
+            async with self.loop.turn((self.loop.time(), j)):
+                charge(d)
+                done()
+
+        self.loop.create_task(step())
 
     def unplaced(self) -> bool:
         """On the loop thread: whether a service job is submitted and not yet
@@ -434,7 +891,9 @@ def charge(d: float, gil: bool = False) -> None:
             if loop.executor.unplaced():
                 loop.executor.place(wait=True)
             if station.gil:  # the loop's work holds the interpreter lock
-                rt.advance_to(station.hold(rt.now, d))
+                end = station.hold(rt.now, d)
+                loop.executor.note("hold", d, end)
+                rt.advance_to(end)
                 return
         rt.advance_to(rt.now + d)
 
@@ -460,6 +919,23 @@ def _price(rate, tokens: int) -> float:
     return rate["fixed_s"] + tokens / rate.get("tokens_per_s", math.inf)
 
 
+def _charge_encode(d: float, tokens: int) -> None:
+    """Charge an encode call's `d` seconds over `tokens` tokens: inside a
+    station job, under `GIL_TOKEN_ENV`, ``min(d, tokens x its seconds)`` of it
+    as holding the interpreter lock, the rest not; otherwise all of it as
+    `charge` does."""
+    per = gil_token_s()
+    held = (
+        min(d, tokens * per) if per and getattr(job, "cur", None) is not None else 0.0
+    )
+    if held > 0:
+        if d > held:
+            charge(d - held)
+        charge(held, gil=True)
+    else:
+        charge(d)
+
+
 def wrap_encode(encode, rate):
     """`encode`, charging the current job `_price` of `rate`, a ``host`` entry's
     ``tokenizer.encode``."""
@@ -470,7 +946,7 @@ def wrap_encode(encode, rate):
             ids = encode(*args, **kwargs)
         finally:
             _in_encode.on = False
-        charge(_price(rate, len(ids)))
+        _charge_encode(_price(rate, len(ids)), len(ids))
         return ids
 
     return charged
@@ -493,11 +969,12 @@ def wrap_encode_batch(encode_batch, one, several):
             tokens = sum(len(e.ids) for e in encodings)
             _encoded.ids = getattr(_encoded, "ids", 0) + tokens
             if len(encodings) == 1:
-                charge(_price(one, tokens))
+                d = _price(one, tokens)
             elif longest:
-                charge(_price(several, max((len(e.ids) for e in encodings), default=0)))
+                d = _price(several, max((len(e.ids) for e in encodings), default=0))
             else:
-                charge(_price(several, tokens))
+                d = _price(several, tokens)
+            _charge_encode(d, tokens)
         return encodings
 
     return charged
@@ -645,19 +1122,40 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         self.held: dict[
             tuple[str, int], tuple[float, asyncio.Future, asyncio.Future]
         ] = {}
-        # Called by `hand_over` before it orders the released requests: an
-        # `HttpChannel` whose requests come on new connections resolves when
-        # their bodies are in there, in their seqs' order (`HttpChannel._accept`).
+        # Called by `hand_over` before it orders the released requests, each
+        # an `HttpChannel` hook that resolves when its requests' bodies are in:
+        # new connections in their seqs' order (`HttpChannel._accept`), and
+        # under COMPASS_HTTP_INTAKE_READ=ps or COMPASS_ROUTER_POOL the bodies
+        # read together (`_accept_ps`) or the router pool's takes (`_take_pool`).
         self.accepts: list = []
         # Requests woken and waiting for their turn, a heap of (order, turn);
         # `_give_turns` gives one turn at a time, and the request holds it
         # until it is counted handled, so the app gets them in that order.
         self.turns: list[tuple[tuple, asyncio.Future]] = []
+        # Whether the interpreter lock held back the last intake charged on
+        # this loop (`HttpChannel`, under COMPASS_HTTP_INTAKE_ORDER=lock).
+        self.starved = False
         self.giving: asyncio.Task | None = None
         self.turn_over: asyncio.Future | None = None
+        # COMPASS_HTTP_INTAKE_UVLOOP: the requests with reads still to make
+        # (`UvRead`), and the task that runs the poll phases (`_polls`).
+        self.reads: list = []
+        self.polling: asyncio.Task | None = None
+        # COMPASS_HTTP_INTAKE_UVLOOP_STEPS: the two later steps' loop seconds
+        # (`SimExecutor._uv_step`), set by the first HTTP request's channel.
+        self.uv_step_s: tuple[float, float] | None = None
+        # Under it, a released request not yet read holds the loop's idle
+        # point (`unread_holds`).
+        self.uv_unread = intake_uvloop()
         # Per output thread: its width-1 station, its open job, and the callbacks
         # that job posted.
         self.detok = threading.local()
+        # COMPASS_LP_PLACE: frames the output threads ended, (completion,
+        # (channel, seq), their callbacks' deque), for the idle point (1) or
+        # each loop iteration (2) to time.
+        self.lp = lp_place()
+        self.frames: list = []
+        self.frames_lock = threading.Lock()
         self.ended = None  # at the +inf grant: (last LP time, wall time() then)
         super().__init__(CompassSelector(self))
         self.executor = SimExecutor(self)
@@ -719,7 +1217,61 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         d.station.finish(d.k)
         d.due.append(posted)
         c = d.station.completion(d.k)
+        if self.lp:
+            # COMPASS_LP_PLACE: the frame's timer is set at the loop's idle
+            # point (`drain_frames`), not in whichever iteration takes a post.
+            with self.rt.lock:
+                taken = self.rt.taken_by.get(threading.current_thread())
+            with self.frames_lock:
+                self.frames.append(
+                    (c, taken if taken is not None else ("", d.k), d.due)
+                )
+            self._wake_loop()
+            return
         super().call_soon_threadsafe(self.call_at, c, self._post, d.due)
+
+    def _wake_loop(self) -> None:
+        super().call_soon_threadsafe(_wake)
+
+    def frames_settled(self) -> None:
+        """COMPASS_LP_PLACE=2, before a drain: until no thread is inside a frame
+        and no frame released on a thread channel is unread. The loop thread
+        makes every release and a thread-channel one returns once its thread is
+        back at its wait point, so this holds at once; an output thread never
+        waits on the loop (its frame is charged to its own width-1 station), so
+        the wait ends. Inline channels, read by the loop itself, are not waited
+        for. Warns once after ``diag_s`` wall seconds."""
+        rt = self.rt
+        thread_ch = [ch for ch in rt.unread if ch not in rt.inline]
+        busy = lambda: rt.taken_by or any(rt.unread[ch] for ch in thread_ch)
+        with rt.lock:
+            if busy() and not rt.cv.wait_for(lambda: not busy(), rt.diag_s):
+                logger.warning(
+                    "%s: a loop iteration waits for an output thread's frame "
+                    "after %s wall seconds; still waiting",
+                    rt.me,
+                    rt.diag_s,
+                )
+                rt.diagnostics += 1
+                rt.cv.wait_for(lambda: not busy())
+
+    def drain_frames(self, now: float | None = None) -> bool:
+        """COMPASS_LP_PLACE, at the idle point with no frame at an output
+        thread (1), or at each loop iteration once `frames_settled` (2): hand
+        the loop the frames ended since, in (completion, channel, seq) order,
+        each through a timer at its completion; with `now` (2), one already
+        due posts its callbacks at once, so they run in this iteration after
+        the callbacks already ready, as a thread's ``call_soon_threadsafe``
+        callback does. Whether there were any."""
+        with self.frames_lock:
+            frames, self.frames = self.frames, []
+        for c, taken, due in sorted(frames, key=lambda f: (f[0], f[1])):
+            self.executor.note("frame", c, taken)
+            if now is not None and c <= now:
+                self._post(due)
+            else:
+                self.call_at(c, self._post, due)
+        return bool(frames)
 
     def _post(self, due) -> None:
         # Each timer takes the oldest job's callbacks, so a thread's jobs post
@@ -839,7 +1391,7 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         try:
             while self.turns:
                 await self.executor.placed()
-                _, turn = heapq.heappop(self.turns)
+                _, turn = self.next_turn()
                 if turn.done():  # its request was cancelled waiting
                     continue
                 self.turn_over = self.create_future()
@@ -847,6 +1399,97 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
                 await self.turn_over
         finally:
             self.giving = None
+
+    async def uv_read(self, read: "UvRead") -> None:
+        """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: wait until the poll phases
+        (`_polls`) have made `read`'s reads, its last one included."""
+        self.reads.append(read)
+        if self.polling is None:
+            self.polling = self.create_task(self._polls())
+        await read.done
+
+    async def _polls(self) -> None:
+        """The poll phases of a uvloop loop's iterations: each once the loop is
+        idle at its instant (`SimExecutor.placed`), so every request released
+        by then is waiting and every coroutine step due by then has run (the
+        ready phase before it). One phase makes each waiting request's reads
+        (`uv_reads`: one of at most `UV_READ_BYTES` while its body is larger
+        than the h11 mark, its app taking each in the ready phase between), in
+        turn order (`UvRead.key`), each charged as it is made: the phase is the
+        loop's, nothing else runs inside it. The requests it read to their end
+        go on together once it has ended, in that order; a station job that
+        completes inside it resumes its request after it, as a real loop runs
+        the callbacks that came during a poll phase in the ready phase that
+        follows it. A request released inside a phase is read in the next.
+
+        A request on a new connection is read only once a poll phase has
+        accepted it, one connection a phase, the first waiting in turn order
+        (router-connect order), and a later phase reads it: libuv's server
+        stream takes one ``uv__accept`` a poll event (libuv 1.52
+        src/unix/stream.c ``uv__server_io``), and uvloop runs
+        ``connection_made``, which starts reading, from the ready queue
+        (handles/basetransport.pyx ``_schedule_call_connection_made``,
+        ``_call_connection_made``). An accept is charged nothing: the
+        iterations it waits for are the loop's other work. A request on an
+        established connection is read in the next phase.
+        A phase waits for the step turns open or due (`SimExecutor._step_then`)
+        to end, as a real loop runs its whole ready phase between polls."""
+        try:
+            phase = 0
+            while self.reads:
+                await self.executor.placed()
+                # The ready phase runs to its end first: every step turn
+                # (COMPASS_HTTP_INTAKE_UVLOOP_STEPS) due by now, one at a time.
+                while self.giving is not None:
+                    await self.executor.placed()
+                # a request cancelled while it waited makes no more reads
+                self.reads = [r for r in self.reads if not r.done.cancelled()]
+                phase += 1
+                waiting = sorted(self.reads, key=lambda r: r.key)
+                pending = [r for r in waiting if r.new and r.accepted is None]
+                if pending:
+                    pending[0].accepted = phase
+                ended = []
+                for read in waiting:
+                    if read.new and (read.accepted is None or read.accepted >= phase):
+                        continue
+                    for n in uv_reads(read.left) or [0]:
+                        read.charge(read, n)
+                        read.first = False
+                        read.left -= n
+                    if read.left <= 0:
+                        ended.append(read)
+                for read in ended:
+                    self.reads.remove(read)
+                    if not read.done.done():
+                        read.done.set_result(None)
+        finally:
+            self.polling = None
+
+    def next_turn(self) -> tuple:
+        """Take the next waiting turn off `turns`: the first in order, or under
+        ``COMPASS_HTTP_INTAKE_ORDER=lock`` (`INTAKE_ORDER_ENV`), while the
+        station's interpreter lock is held at this instant
+        (`Station.held_at`), the first as sent, by ``(arrival, seq)``, of those
+        not ordered after every other (a cancel's)."""
+        station = self.executor.station
+        if (
+            intake_order() == "lock"
+            and station is not None
+            and station.gil
+            and (
+                station.held_at(self.time())
+                or (getattr(self, "starved", False) and intake_read() == "ps")
+            )
+        ):
+            sent = [i for i, (order, _) in enumerate(self.turns) if order[0] < math.inf]
+            if sent:
+                i = min(sent, key=lambda j: self.turns[j][0][1:3])
+                got, self.turns[i] = self.turns[i], self.turns[-1]
+                self.turns.pop()
+                heapq.heapify(self.turns)
+                return got
+        return heapq.heappop(self.turns)
 
     def handing_over(self) -> bool:
         """Whether a released request waits to be woken: the loop is not idle
@@ -866,6 +1509,17 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
                 default=None,
             )
 
+    def unread_holds(self) -> bool:
+        """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``, whether a released request
+        is not yet read, so the loop is not idle at this instant: a poll
+        phase or a turn that `SimExecutor.placed` lets go on finds every
+        request released by then waiting, as `_polls` and `_give_turns` state,
+        however late on the wall the sender's socket brought its bytes (the
+        router stamps a request as it places it and writes it afterwards, so
+        the clock can release it first). Without it (the turn path) it holds
+        nothing, as before."""
+        return self.uv_unread and self.unread() is not None
+
 
 class CompassSelector(selectors.DefaultSelector):
     """The loop's one blocking point: a socket wait, or a next-event request."""
@@ -881,19 +1535,51 @@ class CompassSelector(selectors.DefaultSelector):
     def select(self, timeout=None):
         loop, rt = self.loop, self.loop.rt
         if not rt.in_run:  # before the run, or after the +inf grant
+            if loop.lp and loop.executor.station is not None:
+                # COMPASS_LP_PLACE past the run's end (wall time): what the
+                # threads ended still takes effect, as their posts did before.
+                placed = loop.executor.place_at_idle()
+                if loop.drain_frames() or placed:
+                    return []
             return super().select(timeout)
         if loop.executor.station is None:
             loop.executor.start_run()
         station = loop.executor.station
         # `timeout` is in time() units: it expires on the LP clock.
         deadline = math.inf if timeout is None else loop.time() + max(timeout, 0)
+        if loop.lp == 2 and timeout == 0:
+            # COMPASS_LP_PLACE=2: a callback is ready; the frames ended since
+            # the last iteration are handed over now: a due one's callbacks run
+            # in this iteration, after the callbacks already ready.
+            loop.frames_settled()
+            loop.drain_frames(loop.time())
+        if loop.lp and timeout != 0:
+            # COMPASS_LP_PLACE: no callback is ready, so the loop is idle at its
+            # LP instant: the station's jobs submitted so far are placed, then
+            # the ended frames' timers set (once no frame is with an output
+            # thread), before hand-over, turns or a time request; the loop then
+            # runs what that made due.
+            placed = loop.executor.place_at_idle()
+            if loop.lp == 2:
+                loop.frames_settled()
+                placed = loop.drain_frames(loop.time()) or placed
+            elif not rt.inline_pending():
+                placed = loop.drain_frames() or placed
+            if placed:
+                # The timers it set are not in this select's timeout: asyncio
+                # takes them into its next one.
+                return []
         while True:
             loop.hand_over()
             ready = super().select(0)
             if ready or loop.time() >= deadline:
                 return ready
             # A positive timeout: nothing is ready or due, the loop is idle now.
-            if not loop.handing_over() and loop.executor.idle():
+            if (
+                not loop.handing_over()
+                and not loop.unread_holds()
+                and loop.executor.idle()
+            ):
                 return ready
             if rt.inline_pending() or station.unresolved():
                 # The LP clock stands still here: only an fd event ends the wait.
@@ -964,9 +1650,428 @@ GENERATION_PATHS = frozenset(
     ("/v1/completions", "/v1/chat/completions", "/v1/messages", "/v1/responses")
 )
 #: The order released requests take their turns in (`HttpChannel`): ``body``,
-#: the default, smallest body (plus intake jitter) first; ``send``, as sent.
+#: the default, smallest body (plus intake jitter) first; ``send``, as sent;
+#: ``lock``, ``body``'s while the interpreter lock is free at a turn and as sent
+#: while it is held (`CompassEventLoop.next_turn`).
 INTAKE_ORDER_ENV = "COMPASS_HTTP_INTAKE_ORDER"
-INTAKE_ORDERS = ("body", "send")
+INTAKE_ORDERS = ("body", "send", "lock")
+#: ``ps``: a released request's body is in (the time its turn is ordered by,
+#: `HttpChannel._accept_ps`) as the frontend reads a burst: it takes the
+#: requests' heads in one at a time, as sent, ``fixed_s`` each, and reads the
+#: bodies it has taken in together, sharing one loop's time, each body's read
+#: the term's bytes part over it (``bytes x per_byte_s`` but at a knot); unset
+#: or empty, each body is in at its own ``fixed_s`` plus that bytes part from
+#: its arrival, as before.
+INTAKE_READ_ENV = "COMPASS_HTTP_INTAKE_READ"
+
+
+def intake_read() -> str:
+    """`INTAKE_READ_ENV`'s model, ``own`` when unset or empty; ``ps`` is the
+    other; any other value is refused."""
+    read = os.environ.get(INTAKE_READ_ENV) or "own"
+    if read not in ("own", "ps"):
+        raise ValueError(f"{INTAKE_READ_ENV}={read!r}; it takes own or ps")
+    return read
+
+
+#: ``1``: each HTTP channel a router feeds keeps that router's connection pool
+#: to this instance (`RouterPool`) on the LP clock and marks each stamped
+#: request as sent on a new or an established connection (`HttpChannel`), in
+#: the simulated intake stamps as ``conn`` (`atom.compass.run.stamp_router_conn`).
+#: A diagnostic until the frontend loop's accept model reads the marks: it
+#: charges nothing, and unset nothing changes.
+ROUTER_POOL_ENV = "COMPASS_ROUTER_POOL"
+#: atomesh's client to its workers (atom/mesh/src/app_context.rs
+#: `with_client`): an idle connection is dropped after 50 s (`pool_idle_timeout`),
+#: and at most 500 are kept idle a host (`pool_max_idle_per_host`).
+ROUTER_POOL_IDLE_S, ROUTER_POOL_MAX_IDLE = 50.0, 500
+#: ATOM's API server closes a keep-alive connection idle this long, its
+#: ``--timeout-keep-alive`` default (api_server.py ``main``), when not given.
+SERVER_KEEP_ALIVE_DEFAULT_S = 5.0
+
+
+def router_pool() -> bool:
+    """Whether `ROUTER_POOL_ENV` is ``1``."""
+    return (os.environ.get(ROUTER_POOL_ENV) or "0") == "1"
+
+
+def server_keep_alive(argv=None) -> float:
+    """The seconds this API server keeps an idle connection open: its last
+    ``--timeout-keep-alive`` (``serve`` puts its own first and ATOM's arguments
+    after it, so the last one is the one argparse keeps), else ATOM's default."""
+    argv = sys.argv if argv is None else argv
+    out = SERVER_KEEP_ALIVE_DEFAULT_S
+    for i, a in enumerate(argv):
+        if a == "--timeout-keep-alive" and i + 1 < len(argv):
+            out = float(argv[i + 1])
+        elif a.startswith("--timeout-keep-alive="):
+            out = float(a.split("=", 1)[1])
+    return out
+
+
+#: ``auto``: a point simulated on its own starts with the router pool to its
+#: prefill instance in the state its record's earlier traffic left it
+#: (`router_pool_seed`: every client request of the record's segments sent
+#: before the point's first send, replayed through `RouterPool`'s rule), the
+#: record and point named by `ROUTER_POOL_SEED_RECORD_ENV` and
+#: `ROUTER_POOL_SEED_POINT_ENV`; workload history from the record itself, as a
+#: warm cache would be. It seeds the HTTP channel's pool (``COMPASS_ROUTER_POOL=1``'s,
+#: else the uvloop intake's own) at its first request; a relayed channel's pool
+#: is not seeded. Unset, empty or ``0``: an empty pool, as before. For a 1P
+#: record's points that do not simulate the traffic before them themselves.
+ROUTER_POOL_SEED_ENV = "COMPASS_ROUTER_POOL_SEED"
+ROUTER_POOL_SEED_RECORD_ENV = "COMPASS_ROUTER_POOL_SEED_RECORD"
+ROUTER_POOL_SEED_POINT_ENV = "COMPASS_ROUTER_POOL_SEED_POINT"
+
+
+def router_pool_seed_spec() -> tuple[str, str] | None:
+    """``(record dir, point)`` under ``COMPASS_ROUTER_POOL_SEED=auto``, None when
+    it is unset, empty or ``0``; refused for another value or without both."""
+    value = os.environ.get(ROUTER_POOL_SEED_ENV) or "0"
+    if value == "0":
+        return None
+    if value != "auto":
+        raise ValueError(f"{ROUTER_POOL_SEED_ENV}={value!r}; it takes 0 or auto")
+    record = os.environ.get(ROUTER_POOL_SEED_RECORD_ENV) or ""
+    point = os.environ.get(ROUTER_POOL_SEED_POINT_ENV) or ""
+    if not record or not point:
+        raise ValueError(
+            f"{ROUTER_POOL_SEED_ENV}=auto needs {ROUTER_POOL_SEED_RECORD_ENV} and {ROUTER_POOL_SEED_POINT_ENV}"
+        )
+    return record, point
+
+
+def _record_requests(art) -> list[tuple[int, int]]:
+    """``(send ns, first token ns)`` of every request in one segment's client
+    export `art` (``profile_export_raw.jsonl[.gz]`` for the send on the client's
+    monotonic clock, ``profile_export.jsonl`` for the time to first token; a
+    request with none is busy to its end)."""
+    import gzip
+    from pathlib import Path
+
+    art = Path(art)
+    ttft = {}
+    with open(art / "profile_export.jsonl") as f:
+        for line in f:
+            x = json.loads(line)
+            m = x["metadata"]
+            key = m["conversation_id"], m["turn_index"], m.get("benchmark_phase")
+            ttft[key] = (x.get("metrics", {}).get("time_to_first_token") or {}).get(
+                "value"
+            )
+    raw = art / "profile_export_raw.jsonl.gz"
+    if not raw.exists():
+        raw = art / "profile_export_raw.jsonl"
+    out = []
+    with gzip.open(raw, "rt") if raw.suffix == ".gz" else open(raw) as f:
+        for line in f:
+            x = json.loads(line)
+            m = x["metadata"]
+            t = ttft.get(
+                (m["conversation_id"], m["turn_index"], m.get("benchmark_phase"))
+            )
+            dur = t * 1e6 if t else (m["request_end_ns"] - m["request_start_ns"])
+            out.append((x["start_perf_ns"], x["start_perf_ns"] + int(dur)))
+    return out
+
+
+def router_pool_seed(
+    record, point: str, idle_s: float = 50.0, max_idle: int = 500
+) -> list[tuple[float, int]]:
+    """The idle connections the router's pool to a 1P record's prefill instance
+    held at segment `point`'s first send, replaying every client request of the
+    record's segments (each a directory with ``artifacts/profile_export_raw.
+    jsonl[.gz]``) sent before it, in send order, by `RouterPool`'s rule: a
+    request takes the connection idled most recently that has been idle no
+    longer than `idle_s` (atomesh's 50 s; the served server never closes one),
+    else a new one; a connection is busy from the request's send to its first
+    token (an upper bound of prefill's answer, M3.1 item 52's replay) and goes
+    back idle then unless `max_idle` are idle. Returns ``(idle since, relative
+    to that first send, s, <= 0; connection)``, most recent last, connections
+    numbered -1, -2, ... in connect order."""
+    from pathlib import Path
+
+    reqs, first = [], None
+    for art in sorted(Path(record).glob("*/artifacts")):
+        if not any(
+            (art / n).exists()
+            for n in ("profile_export_raw.jsonl.gz", "profile_export_raw.jsonl")
+        ):
+            continue
+        got = _record_requests(art)
+        if art.parent.name == point and got:
+            first = min(s for s, _ in got)
+        reqs += got
+    if first is None:
+        raise ValueError(
+            f"router pool seed: no segment {point!r} with client exports under {record}"
+        )
+    reqs.sort()
+    idle: list[tuple[float, int]] = []
+    busy: list[tuple[float, int]] = []
+    opened = 0
+
+    def release(upto: float) -> None:
+        while busy and busy[0][0] <= upto:
+            end, conn = heapq.heappop(busy)
+            if len(idle) < max_idle:
+                bisect.insort(idle, (end, conn))
+
+    for start, end in reqs:
+        if start >= first:
+            break
+        t = start / 1e9
+        release(t)
+        conn = None
+        while idle:
+            since, c = idle.pop()
+            if t - since <= idle_s:
+                conn = c
+                break
+        if conn is None:
+            opened += 1
+            conn = -opened
+        heapq.heappush(busy, (end / 1e9, conn))
+    t0 = first / 1e9
+    release(t0)
+    return [(since - t0, conn) for since, conn in idle if t0 - since <= idle_s]
+
+
+class RouterPool:
+    """The connection pool atomesh's HTTP client keeps to one worker (reqwest
+    0.12 over hyper-util 0.1.21's legacy client), on the LP clock.
+
+    A request the router sends at `t` takes the connection idled most recently
+    that is still open and idle no longer than `idle_s` (pool.rs
+    ``IdlePopper::pop``: ``Vec::pop`` from the idle list, dropping closed
+    entries and ones past the timeout, ``Expiration::expires`` = idle strictly
+    longer than it). With none, the client connects (client.rs
+    ``one_connection_for``: the checkout races a connect, and a local or rack
+    connect completes in the kernel before any later release), and the request
+    is on a new connection, its id its connect order. A connection goes back
+    idle once its response is read (pool.rs ``PoolInner::put``) unless
+    `max_idle` are idle already, when it is closed. The server end closes one
+    idle past its keep-alive, so `idle_s` is the smaller of the two."""
+
+    def __init__(
+        self, idle_s: float = ROUTER_POOL_IDLE_S, max_idle: int = ROUTER_POOL_MAX_IDLE
+    ):
+        self.idle_s, self.max_idle = idle_s, max_idle
+        self.idle: list[tuple[float, int]] = (
+            []
+        )  # (idle since, connection), most recent last
+        self.opened = 0  # connections made so far
+
+    def take(self, t: float) -> tuple[bool, int]:
+        """``(new, connection)`` for a request sent at `t`."""
+        while self.idle:
+            since, conn = self.idle.pop()
+            if t - since <= self.idle_s:
+                return False, conn
+        self.opened += 1
+        return True, self.opened - 1
+
+    def give(self, conn: int, t: float) -> None:
+        """Connection `conn`'s response was read at `t`."""
+        if len(self.idle) < self.max_idle:
+            self.idle.append((t, conn))
+
+    def seed(self, entries, t0: float) -> None:
+        """Add the idle connections `entries`, ``(idle since relative to t0,
+        connection)`` (`router_pool_seed`), as idle at LP time `t0` + each."""
+        self.idle = sorted([(t0 + rel, conn) for rel, conn in entries] + self.idle)
+
+    def apply(self, gives, takes) -> dict:
+        """Apply releases `gives`, ``(t, seq, conn)``, and requests `takes`,
+        ``(t, seq, key)``, in LP order, a release before a request at one
+        instant and each by seq at a tie; returns ``key -> (new, conn)``."""
+        out = {}
+        events = sorted(
+            [(t, 0, seq, c) for t, seq, c in gives]
+            + [(t, 1, seq, k) for t, seq, k in takes],
+            key=lambda e: e[:3],
+        )
+        for t, kind, _, x in events:
+            if kind == 0:
+                self.give(x, t)
+            else:
+                out[x] = self.take(t)
+        return out
+
+
+def _shared_reads(starts, works) -> list:
+    """Processor sharing: job k starts at ``starts[k]`` with ``works[k]``
+    seconds of reading, all jobs in progress sharing one reader equally;
+    returns each job's end. Jobs in `starts` order."""
+    n = len(starts)
+    left = list(works)
+    end = [None] * n
+    active: list = []
+    t, i = (starts[0] if n else 0.0), 0
+    while i < n or active:
+        while i < n and starts[i] <= t:
+            active.append(i)
+            i += 1
+        if not active:
+            t = starts[i]
+            continue
+        k = len(active)
+        nxt = starts[i] if i < n else math.inf
+        least = min(left[j] for j in active)
+        if t + least * k <= nxt:
+            t += least * k
+            for j in active:
+                left[j] -= least
+            done = [j for j in active if left[j] <= 1e-15]
+            for j in done:
+                end[j] = t
+            active = [j for j in active if left[j] > 1e-15]
+        else:
+            share = (nxt - t) / k
+            for j in active:
+                left[j] -= share
+            t = nxt
+    return end
+
+
+#: ``1``: a prefill-decode relay's time past ``router_s`` (`atom.compass.run.relay`)
+#: is its latency (``fixed``: its fixed part only, its per-byte part staying
+#: decode's loop's service), by which its send arrives after the channel's lookahead,
+#: and not service decode's API loop serves it with before its intake
+#: (`_stamping`). A real decode loop takes a burst of relayed requests in at its
+#: ``http_intake`` gap alone (CAL pb64: app calls ~0.9 ms apart, as that term's
+#: 0.89 ms ``fixed_s``), the relay's time overlapping between them on the
+#: prefill server, the router and the wire; unset, empty or 0, decode's loop
+#: serves each relay's time, then its intake, one request at a time, as before.
+RELAY_LATENCY_ENV = "COMPASS_RELAY_LATENCY"
+
+
+def relay_latency():
+    """`RELAY_LATENCY_ENV`: False when unset, empty or ``0``; True for ``1``;
+    ``"fixed"`` for ``fixed`` (the fixed part past ``router_s`` latency, the
+    per-byte part decode's loop's service); any other value refused."""
+    value = os.environ.get(RELAY_LATENCY_ENV) or "0"
+    if value not in ("0", "1", "fixed"):
+        raise ValueError(f"{RELAY_LATENCY_ENV}={value!r}; it takes 0, 1 or fixed")
+    return {"0": False, "1": True, "fixed": "fixed"}[value]
+
+
+#: ``1``: a frontend's HTTP intake follows a uvloop event loop's iterations
+#: (`HttpChannel`, `CompassEventLoop._polls`) in place of one turn a request:
+#: each iteration's poll phase reads every released request with bytes left
+#: once, at most `UV_READ_BYTES` of them, in turn order, charging the
+#: ``http_intake`` term as it reads (``fixed_s``, or ``idle_s``, with a
+#: request's first read, ``per_byte_s`` on each read's bytes); the requests it
+#: read to their end then go on in the ready phase together, in that order, and
+#: their later steps (template, tokenizer submit, engine send) run as their
+#: station jobs complete, behind what is due before them. Only requests that
+#: come on an HTTP channel (prefill's API server); a relayed one keeps its turn.
+#: Unset, empty or ``0``: one turn a request, as before. It supersedes
+#: ``COMPASS_HTTP_INTAKE_READ=ps``, whose shared read it replaces.
+INTAKE_UVLOOP_ENV = "COMPASS_HTTP_INTAKE_UVLOOP"
+#: What one read of a uvloop stream takes at most: the loop's one receive
+#: buffer (uvloop 0.23 includes/consts.pxi ``UV_STREAM_RECV_BUF_SIZE``,
+#: handed to every read by loop.pyx's allocator ``__loop_alloc_buffer``).
+UV_READ_BYTES = 256000
+#: uvicorn's h11 protocol pauses a connection's reading once its unconsumed
+#: body passes this (uvicorn 0.54 protocols/http/flow_control.py
+#: ``HIGH_WATER_LIMIT``, paused in h11_impl.py's ``H11Protocol.handle_events``,
+#: resumed by the app's ``receive``, ``RequestResponseCycle.receive``), so
+#: a read past it is the connection's last in its poll phase: libuv's up to 32
+#: reads a readable stream gets per poll stop at the pause.
+H11_HIGH_WATER = 65536
+
+
+def intake_uvloop() -> bool:
+    """`INTAKE_UVLOOP_ENV`: False when unset, empty or ``0``, True for ``1``;
+    any other value refused."""
+    value = os.environ.get(INTAKE_UVLOOP_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{INTAKE_UVLOOP_ENV}={value!r}; it takes 0 or 1")
+    return value == "1"
+
+
+def uv_reads(left: int, unconsumed: int = 0) -> list[int]:
+    """The reads one poll phase makes of a connection with `left` body bytes
+    still on its socket (its head counted in) and `unconsumed` read but not
+    yet taken by its app: up to 32 reads of at most `UV_READ_BYTES`, stopping
+    once the unconsumed bytes pass `H11_HIGH_WATER` (uvicorn pauses reading)
+    or nothing is left. A connection whose app took nothing since its last
+    read past the mark is paused: no read."""
+    if unconsumed > H11_HIGH_WATER:
+        return []
+    out = []
+    while left > 0 and len(out) < 32:
+        n = min(left, UV_READ_BYTES)
+        out.append(n)
+        left -= n
+        unconsumed += n
+        if unconsumed > H11_HIGH_WATER:
+            break
+    return out
+
+
+#: Under `INTAKE_UVLOOP_ENV`, ``c,d``: what of a request's ``fixed_s`` (or
+#: ``idle_s``) its two later loop steps take, the template result's resume
+#: (that submits its tokenizer job) and the tokenizer result's resume (that
+#: hands it to the engine), each charged on the loop as that step runs, the
+#: rest with its first read; unset or empty, all of it with its first read.
+INTAKE_UVLOOP_STEPS_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_STEPS"
+#: Under `INTAKE_UVLOOP_ENV`, which connection an HTTP request comes on
+#: (`HttpChannel._connection`): ``router`` (unset or empty) as the router's
+#: pool gives it, under ``COMPASS_ROUTER_POOL=1`` that pool's mark
+#: (`RouterPool`), else a pool of the uvloop intake's own with the router's
+#: 50 s idle drop and no server-side close; ``pooled`` (always an established
+#: one) or ``new`` (always a new one) state it for every request.
+INTAKE_UVLOOP_CONN_ENV = "COMPASS_HTTP_INTAKE_UVLOOP_CONN"
+#: The station jobs whose results resume those two steps, by bare name.
+UV_STEP_JOBS = {"apply_chat_template": 0, "_prepare_prompt": 0, "do_preprocess": 1}
+
+
+def intake_uvloop_conn() -> str:
+    """`INTAKE_UVLOOP_CONN_ENV`'s rule, ``router`` when unset or empty;
+    ``pooled`` and ``new`` are the others; any other value refused."""
+    value = os.environ.get(INTAKE_UVLOOP_CONN_ENV) or "router"
+    if value not in ("router", "pooled", "new"):
+        raise ValueError(
+            f"{INTAKE_UVLOOP_CONN_ENV}={value!r}; it takes router, pooled or new"
+        )
+    return value
+
+
+def intake_uvloop_steps() -> tuple[float, float] | None:
+    """`INTAKE_UVLOOP_STEPS_ENV`'s two shares, None when unset or empty;
+    refused unless both are in [0, 1] and sum to at most 1."""
+    value = os.environ.get(INTAKE_UVLOOP_STEPS_ENV) or ""
+    if not value:
+        return None
+    try:
+        c, d = (float(x) for x in value.split(","))
+    except ValueError:
+        raise ValueError(
+            f"{INTAKE_UVLOOP_STEPS_ENV}={value!r}; it takes two shares, c,d"
+        ) from None
+    if not (0 <= c <= 1 and 0 <= d <= 1 and c + d <= 1):
+        raise ValueError(
+            f"{INTAKE_UVLOOP_STEPS_ENV}={value!r}; shares in [0, 1] summing to at most 1"
+        )
+    return c, d
+
+
+class UvRead:
+    """One request's reads under `INTAKE_UVLOOP_ENV`: its turn order `key`,
+    the bytes `left` on its socket, whether its first read is still to come,
+    `charge(read, bytes)` (its intake for one read), `done`, set once its last
+    read is made, and whether it came on a `new` connection, which a poll
+    phase must accept (`accepted`, that phase's number) before the next reads
+    it."""
+
+    __slots__ = ("accepted", "charge", "done", "first", "key", "left", "new")
+
+    def __init__(self, key, left: int, charge, done, new: bool = False) -> None:
+        self.key, self.left, self.first = key, left, True
+        self.charge, self.done = charge, done
+        self.new, self.accepted = new, None
 
 
 def intake_order() -> str:
@@ -1034,6 +2139,18 @@ class HttpChannel:
     smallest-first gives about +0.94. Each request is still charged its own
     body's intake, at its turn.
 
+    With ``COMPASS_HTTP_INTAKE_ORDER=lock`` and the station's interpreter lock
+    (``COMPASS_TOKENIZER_GIL=1``), each turn goes in ``body``'s order while
+    the lock is free at its instant and as sent, by ``(arrival, seq)``, while
+    a locked section holds it (`CompassEventLoop.next_turn`): a frontend whose
+    loop keeps up reads a burst's bodies at once and takes the smallest first,
+    one starved of the lock by the segment tokenizer takes requests in as
+    their heads reached it. In the wuhuikx/LLM-Booster#752 Cell A v2 records a tight burst at
+    c64-c256 reaches the engine smallest first (Spearman against size +0.58 to
+    +0.70) and the c512 300 s burst, over 13 s in head order, does not (-0.06);
+    ``send`` everywhere costs c128's TPOT P90 5 points. With no lock it is
+    ``body``. No term of its own: when the lock is held is the station's.
+
     A request whose ``tracestate`` entry ends ``;n:1`` came on a new connection
     (the traffic LP's ``COMPASS_HARNESS_CONN_POOL``, which keeps aiperf's
     pooled connections on the clock): the frontend takes new connections in
@@ -1048,7 +2165,10 @@ class HttpChannel:
     reaching the app 20-30 a second, each body ending in the order its read
     began (Spearman +0.99). DEPA2 c512's burst comes 91-93% on new
     connections, so it is taken in about as sent; DPA4 c512's 87-93% on
-    kept-alive ones, so smallest body first.
+    kept-alive ones, so smallest body first. Under ``COMPASS_HTTP_INTAKE_READ=ps``
+    and ``COMPASS_HTTP_INTAKE_UVLOOP=1``, whose intakes take every request in
+    by their own rules (`INTAKE_READ_ENV`, `INTAKE_UVLOOP_ENV`), the entry
+    orders nothing.
 
     A stamped request whose body is a cancel
     (`atom.compass.carriers.cancel_seq`) goes to no app: it is answered 204,
@@ -1120,6 +2240,66 @@ class HttpChannel:
     a body above the hull's top and at most the factor times it is charged the
     term, as one inside, and handed in as extrapolated
     (`atom.compass.run.intake_extrapolated`), not refused.
+
+    With ``COMPASS_HTTP_INTAKE_UVLOOP=1`` (`INTAKE_UVLOOP_ENV`) a request that
+    comes on an HTTP channel takes no turn: the loop's intake follows a uvloop
+    loop's iterations (`CompassEventLoop._polls`), as prefill's real API server
+    (uvicorn 0.54, uvloop, h11) runs it. An iteration's poll phase reads every
+    readable connection, at most `UV_READ_BYTES` a read, each read handing h11
+    the bytes that make its events; the ready phase that follows runs every
+    coroutine step those events and the callbacks that came meanwhile made
+    ready, in order. So a burst of small bodies is read in one poll phase and
+    its requests reach the app together at its end, their template, tokenizer
+    submit and engine send steps following as their station jobs complete,
+    each behind what came before it; a body past the h11 mark takes one read
+    an iteration, its app taking it between (`uv_reads`). The poll phase reads
+    in turn order (``COMPASS_HTTP_INTAKE_ORDER``: ``send``, as sent), and each
+    read is charged on the loop as it is made: ``fixed_s`` (``idle_s`` for a
+    request that finds no intake under way) with a request's first read and
+    ``per_byte_s`` on every read's bytes, the ``http_intake`` term's own, its
+    hull as above; none with no term. wuhuikx/LLM-Booster#752 cal b48 (96 bodies of ~1.5 kB at
+    once): the real loop takes every head in 3-16 ms after the burst, every
+    body 16-33 ms, every tokenizer submit from 33 ms and hands the first
+    request to the engine at 51.7 ms, where one turn a request handed it on at
+    4.8 ms and the rest 0.74 ms apart, so prefill's first forward closed its
+    next batch on 58 requests where the real one took 95. A relayed request
+    (decode's) keeps its turn. The requests that go on together take their
+    bodies as one message each (`_one_message`), so they reach their template
+    jobs in turn order, never in the order the harness's own socket split
+    their bodies on the wall.
+
+    A request comes on a new connection unless the router's pool to this
+    server holds one idle no longer than its 50 s (`_connection`: the
+    ``COMPASS_ROUTER_POOL=1`` mark, else a pool of its own), and a poll phase
+    accepts one new connection, the next one a later phase reads
+    (`CompassEventLoop._polls`): after an idle gap past the router's drop a
+    burst's heads come one an iteration, each iteration as long as the loop's
+    other work in it, while one on connections the last traffic left pooled
+    is read in one phase (wuhuikx/LLM-Booster#752 cal: b48 49.8 s after b40 reuses b40's 80 and
+    opens 16; b40 50.1 s after sp, and pb64 397 s after ldl2, open all).
+    With ``COMPASS_HTTP_INTAKE_UVLOOP_STEPS=c,d`` a request's first read takes
+    ``1 - c - d`` of its ``fixed_s`` (``idle_s``), and the steps its template
+    and tokenizer results resume take ``c`` and ``d`` of ``fixed_s`` on the
+    loop as they run (`SimExecutor._uv_step`); unset, all of it is the first
+    read's.
+
+    With ``COMPASS_HTTP_ADMIT=<params.json | shipped name>`` (`ADMIT_ENV`,
+    wuhuikx/LLM-Booster#752) a request that comes on the HTTP channel reaches this server's poll
+    phases, its place in the accept queue and its read order its head lag
+    after its arrival, ``head_s_per_byte`` x its body bytes: the router hands
+    a request on only once it has read the whole client body and parsed it
+    (atomesh ``routers/ingress.rs`` ``read_body``, ``axum::body::to_bytes``,
+    then ``parse_for_routing``'s typed parse and PD ``serde_json::from_slice``
+    in its prepare pool), which the router's LP runs untimed at its fixed
+    lookahead. Its connection is checked out of the router's pool
+    (``COMPASS_ROUTER_POOL=1``) at that time too, against the releases known as
+    it is handed over. The request counts handled before that wait (its body is
+    off the socket), so the clock moves on to it. Relayed requests, and cancels
+    (no lag), are unchanged. The station's lock is shared under it as well
+    (`SharedLock`). wuhuikx/LLM-Booster#752 CAL real records (hi c307, c256, caladdps c307, cal
+    c64 and c32 T0+300 s bursts): ordering client sends by ``send + a x bytes``
+    gives the P head order best at a = 6.0 ns/B (mean Spearman 0.951 against
+    0.881 at 0; leave-one-out 4.0-6.25 ns/B).
     """
 
     def __init__(self, app, stamp) -> None:
@@ -1128,6 +2308,7 @@ class HttpChannel:
             http_intake_bytes,
             http_intake_extrap,
             http_intake_hull,
+            http_intake_knot,
             http_stream,
             intake_extrapolated,
             relay,
@@ -1140,7 +2321,7 @@ class HttpChannel:
         # The terms' bytes parts (`atom.compass.run.per_bytes`).
         self.intake_b, self.relay_b = http_intake_bytes(), relay_bytes()
         # Whether bodies (and jitters) order the turns (`INTAKE_ORDER_ENV`).
-        self.by_body = intake_order() == "body"
+        self.by_body = intake_order() in ("body", "lock")
         self.relay, self.per_event = relay(), http_stream()
         self.intake_end = -math.inf  # the LP time the last intake ended
         # New connections (`_accept`): when the last one taken in had its body
@@ -1148,20 +2329,80 @@ class HttpChannel:
         # service, when its body is in, its bytes once read].
         self.accept_end = -math.inf
         self.accepting: dict[tuple[str, int], list] = {}
+        # COMPASS_HTTP_INTAKE_READ=ps (`_accept_ps`): the released requests not
+        # yet in, (channel, seq) -> [arrival, relay service, when its body is
+        # in, its bytes plus jitter once read]; when the last head was taken in.
+        # COMPASS_HTTP_INTAKE_UVLOOP (`UvRead`, `_uv_charge`): an HTTP request's
+        # reads follow the loop's poll phases; it supersedes the ps read.
+        self.uvloop = intake_uvloop()
+        if self.uvloop and http_intake_knot():
+            raise ValueError(
+                f"{INTAKE_UVLOOP_ENV}=1 charges each read per_byte_s a byte, and the "
+                "http_intake term states a knot (knot_bytes, per_byte_hi_s)"
+            )
+        self.shared = intake_read() == "ps" and not self.uvloop
+        # Under it: the loop-step shares of fixed_s (INTAKE_UVLOOP_STEPS_ENV),
+        # and the LP times this server's idle keep-alive connections went idle,
+        # the last last (`_connection`).
+        self.uv_steps = intake_uvloop_steps() if self.uvloop else None
+        self.uv_conn = intake_uvloop_conn() if self.uvloop else "router"
+        # COMPASS_HTTP_ADMIT (`http_admit`): an HTTP request's head lag, in
+        # seconds a body byte; None with it unset.
+        admit = http_admit()
+        self.head_s = admit["head_s_per_byte"] if admit is not None else None
+        # Its loop work at a relayed JSON response (`_stamping`): (seconds a
+        # response, seconds a prompt token id it carries), or None.
+        loop_terms = (admit or {}).get("loop")
+        self.response_loop = (
+            (loop_terms["response_s"], loop_terms["response_token_s"])
+            if loop_terms
+            else None
+        )
+        # With COMPASS_ROUTER_POOL unset: the router's pool to this server as
+        # the uvloop intake keeps it (atomesh's 50 s idle drop; the served
+        # server never closes an idle connection, compass serve.py's
+        # --timeout-keep-alive 1000000), and each request's connection in it.
+        self.uv_pool = RouterPool(ROUTER_POOL_IDLE_S, ROUTER_POOL_MAX_IDLE)
+        self.uv_conns: dict[tuple[str, int], int] = {}
+        self.reading_ps: dict[tuple[str, int], list] = {}
+        self.head_end = -math.inf
         # http seq -> its hang-up, for each stamped request the app is serving
         self.hangups: dict[int, asyncio.Event] = {}
         self.cancel_s: float | None = None  # a relayed cancel's (`_cancel_s`)
+        # COMPASS_ROUTER_POOL=1: the router's pool to this instance, the requests
+        # not yet given a connection ((channel, seq) -> (arrival, body read)),
+        # the releases not yet applied ((t, seq, conn)) and each one's mark.
+        self.pool = (
+            RouterPool(min(ROUTER_POOL_IDLE_S, server_keep_alive()))
+            if router_pool()
+            else None
+        )
+        # COMPASS_ROUTER_POOL_SEED=auto: the record's pool state at this point's
+        # first send, applied to this channel's pool at its first HTTP request.
+        self.seed_spec, self.seed_done = router_pool_seed_spec(), False
+        self.pool_takes: dict[tuple[str, int], tuple] = {}
+        self.pool_gives: list[tuple[float, int, int]] = []
+        self.pool_marks: dict[tuple[str, int], tuple[bool, int]] = {}
 
     async def __call__(self, scope, receive, send):
         rt = clock.installed()
         relay_in = relay_out = hangup = None
+        uv = False  # COMPASS_HTTP_INTAKE_UVLOOP: an HTTP request's reads, not a turn
         taken = [0]  # the request's body bytes, once taken in
         if rt is not None and scope["type"] == "http":
             relay_in = _relay(rt.table.channels_into(rt.me))
             relay_out = _relay(rt.table.channels_from(rt.me))
             send = _stamping_events(send, rt, self.per_event)
         if relay_out is not None:
-            send = _stamping(send, rt, relay_out, self.relay, taken, self.relay_b)
+            send = _stamping(
+                send,
+                rt,
+                relay_out,
+                self.relay,
+                taken,
+                self.relay_b,
+                getattr(self, "response_loop", None),
+            )
         service = 0.0  # the seconds its relay serves it for, where stated
         extra = 0  # the bytes its ids would add inline, less their reference's
         if relay_in is not None:
@@ -1199,7 +2440,16 @@ class HttpChannel:
             wake, ready = loop.create_future(), loop.create_future()
             # Its body leaves the socket as it comes, not at its turn.
             reading = asyncio.ensure_future(_body_messages(receive))
-            if relay_in is None and _new_conn(scope):
+            if self.shared and self.by_body and relay_in is None:
+                if self._accept_ps not in loop.accepts:
+                    loop.accepts.append(self._accept_ps)
+                self.reading_ps[ch, seq] = [arrival, service, ready, None, jitter]
+                reading.add_done_callback(partial(self._read_ps, (ch, seq)))
+            elif (
+                relay_in is None
+                and not (self.shared or self.uvloop)
+                and _new_conn(scope)
+            ):
                 if self._accept not in loop.accepts:
                     loop.accepts.append(self._accept)
                 self.accepting[ch, seq] = [arrival, service, ready, None]
@@ -1209,16 +2459,62 @@ class HttpChannel:
                     partial(self._ready, ready, arrival, jitter, service, extra)
                 )
             loop.held[ch, seq] = (arrival, wake, ready)
+            uv = self.uvloop and relay_in is None
+            if self.pool is not None:
+                if self._take_pool not in loop.accepts:
+                    loop.accepts.append(self._take_pool)
+                self.pool_takes[ch, seq] = (arrival, reading)
+                if relay_in is not None:
+                    self.seed_done = True  # a relayed channel's pool is not seeded
             try:
                 await wake
-                async with loop.turn((ready.result(), arrival, seq, ch)):
+                order = (ready.result(), arrival, seq, ch)
+                async with contextlib.nullcontext() if uv else loop.turn(order):
                     # A request counts as handled only once nothing about it
                     # still waits on the socket.
                     body = await reading
                     cancelled = cancel_seq(body[0].get("body", b""))
                     nbytes = sum(len(m.get("body", b"")) for m in body) + extra
                     taken[0] = nbytes
-                    if service and cancelled is None:
+                    if uv:
+                        # read in the poll phases, charged read by read
+                        charged = cancelled is None and self.intake is not None
+                        if charged and self.uv_steps is not None:
+                            loop.uv_step_s = tuple(
+                                x * self.intake[0] for x in self.uv_steps
+                            )
+                        at, key = arrival, order
+                        if getattr(self, "head_s", None) is not None:
+                            # COMPASS_HTTP_ADMIT: its head reaches this server
+                            # its head lag after its arrival, the router
+                            # handing it on once it has the whole body; the
+                            # accept queue and the reads take it from then.
+                            at = arrival + (
+                                self.head_s * nbytes if cancelled is None else 0.0
+                            )
+                            key = (at, *order[1:])
+                            if at > loop.time():
+                                # nothing about it waits on the socket now: the
+                                # clock may move to its head
+                                with rt.lock:
+                                    rt.count_done_locked(ch, seq)
+                                await asyncio.sleep(at - loop.time())
+                        await loop.uv_read(
+                            UvRead(
+                                key,
+                                nbytes if cancelled is None else 0,
+                                (
+                                    partial(self._uv_charge, loop, at, nbytes)
+                                    if charged
+                                    else _no_read_charge
+                                ),
+                                loop.create_future(),
+                                new=self._connection(at, (ch, seq)),
+                            )
+                        )
+                        # its app takes the body read as one message (`_one_message`)
+                        body = _one_message(body)
+                    if service and cancelled is None and not uv:
                         # The relay serves it on this loop, behind those ahead.
                         charge(service)
                     # A relayed cancel's hang-up, and the abort it sends, no
@@ -1226,11 +2522,12 @@ class HttpChannel:
                     relayed = cancelled is not None and relay_in is not None
                     if relayed and (least := self._cancel_s(rt, relay_in)):
                         charge(least)
-                    if self.intake is not None and cancelled is None:
+                    if self.intake is not None and cancelled is None and not uv:
                         fixed, _, idle = self.intake
                         if arrival >= self.intake_end:
                             fixed = idle
                         lo, hi = self.hull or (0, math.inf)
+                        before = loop.time()
                         if lo <= nbytes <= hi:
                             charge(fixed + self.intake_b(nbytes))
                         elif (
@@ -1247,6 +2544,12 @@ class HttpChannel:
                                 f"{lo:.0f} to {hi:.0f} bytes its http_intake was "
                                 "fitted on"
                             )
+                        # Held back by the interpreter lock: the loop is
+                        # starved, and takes the next heads in as sent.
+                        loop.starved = (
+                            loop.time() - before
+                            > (fixed + self.intake_b(nbytes)) * (1 + 1e-9) + 1e-12
+                        )
                         self.intake_end = loop.time()
                     with rt.lock:
                         rt.count_done_locked(ch, seq)
@@ -1274,6 +2577,147 @@ class HttpChannel:
         finally:
             if hangup is not None:
                 del self.hangups[seq]
+            if uv and (ch, seq) in self.uv_conns:  # the router read its response
+                self.uv_pool.give(self.uv_conns.pop((ch, seq)), loop.time())
+            if (
+                self.pool is not None
+                and got is not None
+                and (ch, seq) in self.pool_marks
+            ):
+                # The router reads the response's end, and the connection is idle.
+                self.pool_gives.append(
+                    (loop.time(), seq, self.pool_marks.pop((ch, seq))[1])
+                )
+
+    def _connection(self, arrival: float, key: tuple[str, int]) -> bool:
+        """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: whether request `key`,
+        arriving at `arrival`, comes on a new connection. Under
+        ``COMPASS_ROUTER_POOL=1`` the router pool's mark (`_take_pool`, made as
+        the loop handed it over; a request with none is on a new one); else it
+        takes the connection idled last that has been idle no longer than the
+        router's 50 s (`RouterPool` of its own: the served server never closes
+        an idle connection, `atom.compass.drive.serve.KEEP_ALIVE`
+        ``--timeout-keep-alive 1000000`` ahead of ATOM's arguments), and with
+        none the router connects anew; the connection goes back idle when the
+        app has answered.
+        ``COMPASS_HTTP_INTAKE_UVLOOP_CONN=pooled`` / ``new`` states every
+        request's connection established / new instead."""
+        if self.uv_conn != "router":
+            return self.uv_conn == "new"
+        if self.pool is not None:
+            mark = self.pool_marks.get(key)
+            return True if mark is None else mark[0]
+        self._seed(self.uv_pool, arrival)
+        new, self.uv_conns[key] = self.uv_pool.take(arrival)
+        return new
+
+    def _seed(self, pool: RouterPool, t0: float) -> None:
+        """``COMPASS_ROUTER_POOL_SEED=auto``: once, at this HTTP channel's first
+        request (LP time `t0`), give `pool` the idle connections its record's
+        traffic before the point left (`router_pool_seed`), and log them."""
+        if getattr(self, "seed_spec", None) is None or self.seed_done:
+            return  # (a channel built without __init__, as a test's, has none)
+        self.seed_done = True
+        record, point = self.seed_spec
+        entries = router_pool_seed(record, point, pool.idle_s, pool.max_idle)
+        pool.seed(entries, t0)
+        ages = sorted(-rel for rel, _ in entries)
+        logger.info(
+            "router pool seed %s of %s: %d idle connections%s",
+            point,
+            record,
+            len(entries),
+            f", idle {ages[0]:.1f}-{ages[-1]:.1f} s" if ages else "",
+        )
+
+    def _uv_charge(
+        self, loop, arrival: float, nbytes: int, read: UvRead, n: int
+    ) -> None:
+        """`UvRead.charge` under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: one read of
+        `n` bytes of a request of `nbytes` body bytes that arrived at `arrival`,
+        charged on the loop as a turn's intake is: ``per_byte_s`` x `n`, and
+        with its first read ``fixed_s``, or ``idle_s`` where it finds no intake
+        under way; a body outside the term's hull charged nothing and named
+        once, one the hull extrapolation takes charged and named once."""
+        rt = loop.rt
+        fixed, per_byte, idle = self.intake
+        base = (idle if arrival >= self.intake_end else fixed) if read.first else 0.0
+        if self.uv_steps is not None:  # the rest is charged at its later steps
+            base *= 1.0 - sum(self.uv_steps)
+        cost = base + per_byte * n
+        lo, hi = self.hull or (0, math.inf)
+        before = loop.time()
+        if lo <= nbytes <= hi:
+            charge(cost)
+        elif self.extrap is not None and hi < nbytes <= hi * self.extrap:
+            if read.first:
+                self.extrapolated(
+                    rt.me.name,
+                    nbytes,
+                    (lo, hi),
+                    self.extrap,
+                    before,
+                    base + per_byte * nbytes,
+                )
+            charge(cost)
+        else:
+            cost = 0.0
+            if read.first:
+                rt.refusals.append(
+                    f"http:intake of a {nbytes}-byte body, outside the "
+                    f"{lo:.0f} to {hi:.0f} bytes its http_intake was fitted on"
+                )
+        # Held back by the interpreter lock: the loop is starved.
+        loop.starved = loop.time() - before > cost * (1 + 1e-9) + 1e-12
+        self.intake_end = loop.time()
+
+    def _take_pool(self, loop: "CompassEventLoop") -> None:
+        """``COMPASS_ROUTER_POOL=1``: as the loop hands requests over, once
+        every released request's body is read, give each (a cancel, which the
+        traffic LP posts to this instance directly, takes none) its connection
+        from the router's pool, after every release up to its arrival, in LP
+        order (`RouterPool.apply`); stamp each mark. Charges nothing. One
+        released request still being read holds the others back, as
+        `CompassEventLoop.hand_over` wakes them together: the releases applied
+        before each request are then those up to its arrival, never one that
+        came later and went first because its body came late on the wall."""
+        from atom.compass.run import stamp_router_conn
+
+        rt = loop.rt
+        with rt.lock:
+            ready = [
+                (key, arrival, reading)
+                for key, (arrival, reading) in self.pool_takes.items()
+                if rt.is_released(*key)
+            ]
+        if any(not reading.done() for _, _, reading in ready):
+            return
+        takes, stamped = (
+            [],
+            {},
+        )  # stamped: COMPASS_HTTP_ADMIT, each request's own arrival
+        # (a channel built without __init__, as a test's, has no head lag)
+        head_s = getattr(self, "head_s", None)
+        for key, arrival, reading in ready:
+            del self.pool_takes[key]
+            if reading.cancelled() or reading.exception() is not None:
+                continue
+            body = reading.result()
+            if body and cancel_seq(body[0].get("body", b"")) is not None:
+                continue
+            if head_s is not None:  # COMPASS_HTTP_ADMIT: the router checks
+                # a connection out as it hands the request on, its head lag on
+                stamped[key] = arrival
+                arrival += head_s * sum(len(m.get("body", b"")) for m in body)
+            takes.append((arrival, key[1], key))
+        if not takes:
+            return
+        self._seed(self.pool, min(t for t, _, _ in takes))
+        marks = self.pool.apply(self.pool_gives, takes)
+        self.pool_gives = []
+        for arrival, seq, key in sorted(takes, key=lambda x: x[:2]):
+            new, conn = self.pool_marks[key] = marks[key]
+            stamp_router_conn(stamped.get(key, arrival), new, conn)
 
     def _cancel_s(self, rt, relay_in: str) -> float:
         """The seconds a cancel relayed on `relay_in` charges the loop before
@@ -1365,6 +2809,59 @@ class HttpChannel:
             if not ready.done():
                 ready.set_result(self.accept_end)
 
+    def _read_ps(self, key: tuple[str, int], reading) -> None:
+        """Under ``COMPASS_HTTP_INTAKE_READ=ps`` a request has its body read off
+        the socket: note its bytes (plus its jitter) for `_accept_ps`; one never
+        read is in at its arrival, a cancel after every request, as `_ready`."""
+        entry = self.reading_ps.get(key)
+        if entry is None:
+            return
+        if reading.cancelled() or reading.exception() is not None:
+            del self.reading_ps[key]
+            if not entry[2].done():
+                entry[2].set_result(entry[0])
+            return
+        body = reading.result()
+        if cancel_seq(body[0].get("body", b"")) is not None:
+            del self.reading_ps[key]
+            if not entry[2].done():
+                entry[2].set_result(math.inf)
+            return
+        entry[3] = sum(len(m.get("body", b"")) for m in body) + entry[4]
+
+    def _accept_ps(self, loop: "CompassEventLoop") -> None:
+        """``COMPASS_HTTP_INTAKE_READ=ps``: once every released request not yet
+        in has its body off the socket, say when each is in. Heads are taken in
+        one at a time, by ``(arrival, seq)``, each ``fixed_s`` after
+        ``max(its arrival plus its relay's service, the previous head)``; from
+        its head on, a body is read together with every other body being read,
+        the loop's time shared equally (`_shared_reads`), each body's read the
+        term's bytes part over it (`atom.compass.run.per_bytes`). Depends on
+        nothing the wall decides."""
+        rt = loop.rt
+        with rt.lock:
+            released = sorted(
+                (entry[0], seq, ch)
+                for (ch, seq), entry in self.reading_ps.items()
+                if rt.is_released(ch, seq)
+            )
+        if not released or any(
+            self.reading_ps[ch, seq][3] is None for _, seq, ch in released
+        ):
+            return
+        fixed, _, _ = self.intake or (0.0, 0.0, 0.0)
+        bytes_s = self.intake_b or _no_bytes
+        starts, works, readies = [], [], []
+        for _, seq, ch in released:
+            arrival, service, ready, nbytes, _ = self.reading_ps.pop((ch, seq))
+            self.head_end = max(arrival + service, self.head_end) + fixed
+            starts.append(self.head_end)
+            works.append(bytes_s(nbytes))
+            readies.append(ready)
+        for ready, end in zip(readies, _shared_reads(starts, works)):
+            if not ready.done():
+                ready.set_result(end)
+
 
 def _no_bytes(n) -> float:
     """The bytes part of no intake term: 0.0 s."""
@@ -1381,6 +2878,33 @@ def _new_conn(scope) -> bool:
             if k.lower() == b"tracestate"
         )
     )
+
+
+def _no_read_charge(read: UvRead, n: int) -> None:
+    """`UvRead.charge` of a request whose reads cost nothing: a cancel, or
+    any request with no ``http_intake`` term."""
+
+
+def _one_message(body: list[dict]) -> list[dict]:
+    """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``, the body messages `body` of a
+    request the poll phases have read to its end, as its app takes them: one
+    ``http.request`` with every byte and no more to come. uvicorn's receive
+    hands its app every body byte buffered since the app's last receive in one
+    message (uvicorn 0.54 protocols/http/h11_impl.py
+    ``RequestResponseCycle.receive``), and the model's
+    reads (`uv_reads`) are all made before the app goes on. The messages
+    `_body_messages` took off the harness's socket split the body as that
+    socket happened to deliver it on the wall; replayed one by one, the
+    requests a poll phase lets go on together would interleave through their
+    app's await on each receive (Starlette's ``BaseHTTPMiddleware.__call__``,
+    its ``call_next``'s ``receive_or_disconnect``) by that split, and reach
+    the station, their template and tokenizer jobs, in its order rather than
+    in turn order. A body that ends otherwise (a disconnect) is kept as
+    read."""
+    if len(body) < 2 or any(m.get("type") != "http.request" for m in body):
+        return body
+    whole = b"".join(m.get("body", b"") for m in body)
+    return [{"type": "http.request", "body": whole, "more_body": False}]
 
 
 def _intake_jitter(scope) -> float:
@@ -1495,7 +3019,42 @@ def _inline_extra(body: bytes) -> int:
     return inline_extra(body)
 
 
-def _stamping(send, rt, ch: str, relay=None, taken=(0,), relay_b=None):
+def _prompt_token_count(raw: bytes) -> int:
+    """The number of prompt token ids a JSON response `raw` carries (prefill's
+    response to the router: ``prompt_token_ids`` at its top level or in the
+    first item of one of its lists), those a hand-off reference stands for
+    (`atom.compass.run.handoff`) counted as inline; 0 for none or a body that
+    is not JSON."""
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return 0
+    if not isinstance(doc, dict):
+        return 0
+    ids = doc.get("prompt_token_ids")
+    if isinstance(ids, list):
+        return _id_count(ids)
+    for v in doc.values():
+        if isinstance(v, list) and v and isinstance(v[0], dict):
+            ids = v[0].get("prompt_token_ids")
+            if isinstance(ids, list):
+                return _id_count(ids)
+    return 0
+
+
+def _id_count(ids: list) -> int:
+    """The ids a ``prompt_token_ids`` list holds: its length, or those a
+    hand-off reference stands for (`atom.compass.run.handoff.reference_ids`)."""
+    from atom.compass.run.handoff import REF, reference_ids
+
+    if ids and ids[0] == REF:
+        return reference_ids(ids)
+    return len(ids)
+
+
+def _stamping(
+    send, rt, ch: str, relay=None, taken=(0,), relay_b=None, response_loop=None
+):
     """`send`, holding a JSON response back until its body is whole, to stamp it
     for `ch`, arriving at the channel's lookahead; with `relay`,
     `atom.compass.run.relay`'s ``(fixed_s, per_byte_s, router_s)``, carrying
@@ -1504,8 +3063,29 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,), relay_b=None):
     `HttpChannel` charges on its loop. ``bytes`` are those of the request the
     router builds for decode from the client's request, whose body's bytes
     `taken` holds, and this response's prompt token ids: the two bodies'
-    bytes, the ids counted as if inline where a reference stands for them."""
+    bytes, the ids counted as if inline where a reference stands for them.
+    Under ``COMPASS_RELAY_LATENCY=1`` (`RELAY_LATENCY_ENV`) that time is the
+    relay's latency instead: the send arrives that much after the channel's
+    lookahead and carries no service time, so decode's loop takes it in at its
+    own ``http_intake`` cost alone, at its turn.
+
+    With `response_loop`, ``(response_s, response_token_s)`` (``COMPASS_HTTP_ADMIT``'s
+    ``loop`` terms, `http_admit`), a response it stamps (one with a
+    ``kv_transfer_params`` object; no other is charged) takes ``response_s +
+    response_token_s x`` the prompt token ids it carries (`_prompt_token_count`,
+    those a hand-off reference stands for too):
+    prefill's API server builds that JSON, its ``prompt_token_ids`` list
+    included (api_server.py ``response["prompt_token_ids"]``), on its loop. The
+    response is stamped that much later (arriving that much after the channel's
+    lookahead) and the loop is charged that time once it is sent, and sent
+    whole (`_flush_writes`): advancing the clock before the router LP has it
+    would wait for a grant the router LP, running and reading this response,
+    never gives. wuhuikx/LLM-Booster#752 CAL real records (cal, hi,
+    caladdps, addp): the loop thread's CPU past F10's intake price is
+    0.56 ms a response + 66 ns a prompt token (tools fit_loop.py, 2 s windows)."""
     start, chunks = None, []
+    latency = relay_latency()
+    fixed_only = latency == "fixed"
 
     async def stamping(message):
         nonlocal start
@@ -1520,17 +3100,103 @@ def _stamping(send, rt, ch: str, relay=None, taken=(0,), relay_b=None):
         chunks.append(message.get("body", b""))
         if message.get("more_body", False):
             return
-        raw, service = b"".join(chunks), None
+        raw, service, late = b"".join(chunks), None, None
         if relay is not None:
             fixed_s, per_byte_s, router_s = relay
             n = taken[0] + len(raw) + _inline_extra(raw)
             # The term's bytes part (`relay_b`, `atom.compass.run.relay_bytes`).
             extra = fixed_s + (relay_b(n) if relay_b else n * per_byte_s) - router_s
-            service = extra if extra > 0 else None
-        body = with_relay_stamp(raw, lambda: rt.stamp_send(ch), service)
+            if fixed_only:
+                # The fixed part past router_s is the relay's latency; its
+                # per-byte part stays decode's loop's service, which receives
+                # and parses the relayed body as it arrives.
+                late = max(fixed_s - router_s, 0.0) or None
+                rest = extra - (late or 0.0)
+                service = rest if rest > 0 else None
+            elif extra > 0:
+                late, service = (extra, None) if latency else (None, extra)
+
+        built = [0.0]  # COMPASS_HTTP_ADMIT: the loop's build of a relayed response
+
+        def stamp():
+            # COMPASS_HTTP_ADMIT loop terms: a relayed response (one that
+            # carries kv_transfer_params, which alone is stamped) leaves its
+            # build time on the loop later; any other is charged nothing. The
+            # clock is not advanced before the send: the router LP is running,
+            # reading this response, and grants no time until it has it.
+            if response_loop is not None:
+                built[0] = response_loop[0] + response_loop[1] * _prompt_token_count(
+                    raw
+                )
+            delay = (late or 0.0) + built[0]
+            if not delay:
+                return rt.stamp_send(ch)
+            return rt.stamp_send(ch, rt.now + rt.table.lookahead(ch) + delay)
+
+        body = with_relay_stamp(raw, stamp, service)
         headers = [(k, v) for k, v in start["headers"] if k != b"content-length"]
         headers.append((b"content-length", str(len(body)).encode()))
         await send({**start, "headers": headers})
         await send({"type": "http.response.body", "body": body})
+        if built[0]:
+            # The loop's own time for that build, once the response has left
+            # the transport's buffer (`_flush_writes`): the charge may wait
+            # for a grant the router LP gives only once it has this response.
+            _flush_writes(asyncio.get_running_loop())
+            charge(built[0])
 
     return stamping
+
+
+def _flush_writes(loop, diag_s: float = DIAG_S) -> None:
+    """Send what `loop`'s transports hold unsent, on this thread and in wall
+    time only, until none holds any: each socket a transport waits to write is
+    polled and, once writable, written by that transport's own writer
+    callback, as the loop's next poll phase would write it. No LP time passes
+    and no other callback runs, so the run's virtual time is the one it has
+    when a write goes out whole at once.
+
+    `_stamping` calls it before it charges the loop for a relayed response's
+    build (``COMPASS_HTTP_ADMIT``'s ``loop`` terms). A charge on the loop that
+    needs a grant blocks this thread, and the router LP gives that grant only
+    once it has read this response: a large one (its ``prompt_token_ids``)
+    that the socket did not take whole stays in the transport's buffer, which
+    only this thread's next poll phase would send. wuhuikx/LLM-Booster#752 IRS3 on loaded hosts:
+    "released frontend-P->router:relay seq N has not reached the router",
+    for good, at a seq that depended on the wall."""
+    sel = getattr(loop, "_selector", None)
+    if sel is None:
+        return
+    warn_at = time.monotonic() + diag_s
+    while True:
+        writers = {}
+        for key in list(sel.get_map().values()):
+            handle = (
+                key.data[1]
+                if isinstance(key.data, tuple) and len(key.data) == 2
+                else None
+            )
+            if (
+                key.events & selectors.EVENT_WRITE
+                and handle is not None
+                and not handle.cancelled()
+            ):
+                writers[key.fd] = handle
+        if not writers:
+            return
+        poll = select.poll()
+        for fd in writers:
+            poll.register(fd, select.POLLOUT)
+        for fd, _ in poll.poll(50):
+            if fd in writers:
+                writers[fd]._run()
+        if warn_at is not None and time.monotonic() > warn_at:
+            logger.warning(
+                "%d socket(s) still hold unsent response bytes after %s wall "
+                "seconds; still sending them before the loop's charge",
+                len(writers),
+                diag_s,
+            )
+            if (rt := clock.installed()) is not None:
+                rt.diagnostics += 1
+            warn_at = None

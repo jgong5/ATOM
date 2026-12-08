@@ -94,7 +94,7 @@ steps it has seen end; else ``searchable``. A searchable candidate's point
 whose readings a verdict sends to measure is ``missing readings``, with its
 command. Each other point starts with no traffic, as the search will run it,
 for what only a start shows, in the directory the check resolved its arguments
-in: `compass run`, or `deploy.sh run` on 1P1D with `ROUTER`'s router arguments,
+in: `compass run`, or `deploy.sh run` on xPyD with `ROUTER`'s router arguments,
 each side's variables its instance's own (`serving`); a point offloading to an
 lmcache server with the run file's ``lmcache`` entry, its server at the point's
 own port; a point of a candidate naming a Mooncake Store's entry with that file,
@@ -205,14 +205,14 @@ REFITS = (
     "new one would take, its law at this configuration's key at the head's ATOM "
     "digest, so a new one refits the law it published into {}"
 )
-#: What a start runs: a server on one node, a deployment on 1P1D.
+#: What a start runs: a server on one node, a deployment on xPyD.
 COMPASS, DEPLOY = (
     serve.TREE / "scripts" / "compass" / n for n in ("compass", "deploy.sh")
 )
 #: Seconds a start has to answer, and its stop to leave: deploy.sh's default
 #: wait for each of its instances and its router.
 START_S = 3 * 600
-#: The router arguments of a 1P1D start: ATOM's adapter, which asks the
+#: The router arguments of an xPyD start: ATOM's adapter, which asks the
 #: prefill side for the KV transfer the decode side takes, where the router's
 #: default is SGLang's; and none of the wall-clock failure detectors, which
 #: `deploy.sh run` leaves its caller to switch off.
@@ -449,8 +449,9 @@ def _start(machine, candidate, point, verdicts, store, at: Path) -> str | None:
 def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list, dict]:
     """The command that serves `point` of `candidate` on `machine` from
     `store`, under the laws its `verdicts` name, into `at`, and the variables
-    it runs under: `compass run`, or `deploy.sh run` on 1P1D under none of
-    them, each side's its instance's ``--env`` words, as ``--env`` adds a
+    it runs under: `compass run`, or `deploy.sh run` on xPyD under none of
+    them, each side's block once for each instance the point ``counts``, with
+    its instance's ``--env`` words, as ``--env`` adds a
     variable and unsets none, and its KV priced on `machine`'s network with
     both sides on this node (``--kv-over-network``) where it names one. A
     point with an ``lmcache_port`` takes ``--lmcache``, its entry written
@@ -477,8 +478,20 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     command = [DEPLOY, at, "run", *flags]
     for side in ("prefill", "decode"):
         own = [w for k, v in sides[side]["env"].items() for w in ("--env", f"{k}={v}")]
-        command += [f"--{side}", *own, "--", *sides[side]["args"]]
+        block = [f"--{side}", *own, "--", *sides[side]["args"]]
+        command += block * point["counts"][side]
     return command + ["--router", "--", *ROUTER], {}
+
+
+def ranks(point: dict) -> int:
+    """The ranks `point` runs: TP times DP over every instance, each side's
+    as many times as the point ``counts`` its instances."""
+    total = 0
+    for side, one in point["instances"].items():
+        stated = serve.widths(one["args"])
+        width = stated.tensor_parallel_size * stated.data_parallel_size
+        total += point["counts"][side] * width
+    return total
 
 
 def _lmcache(candidate: dict, point: dict, at: Path) -> tuple[Path, dict]:

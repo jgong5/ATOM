@@ -11,7 +11,7 @@ to 2026-11-13, and the owner's rulings on its design PR #3363
 [sixth](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6871001927)). Its code tasks are cut from *Summary* by
 [#3355's plan](https://github.com/jgong5/ATOM/issues/3355#issuecomment-6878189760).
 
-**Depends on:** `01` (D6.2), `07` (the store, D37), `08` (D44, D45, D45.1, D50, D50.1),
+**Depends on:** `01` (D6.2), `07` (the store, D37, D119), `08` (D44, D45, D45.1, D50, D50.1),
 `13` (D78, D79, D80, D81), `16` (D95.1), and the M3-Agentic stage's `03` D13.1, `06` D35.1 and `14`
 D87.1.
 
@@ -28,13 +28,15 @@ D87.1.
 | `13` D81: nothing recorded by reference | a path a run read an input at is no part of its configuration | D122 |
 | `13` D78, D79: the idle and wake values, read from environment variables | held by the laws of the side they price, fitted from its records; the variables go | D122 |
 | `13` D80: what `deploy.sh run` and `run --check prefill\|decode` resolve a side's laws under | the variables its instances start with, `PREFILL_ENV` or `DECODE_ENV` and `--env` over the process's | D122 |
+| `07` D119: a designed calibration of a 1P1D side left open (T121) | a route, each side on one server by the designed method and the `relay` term from a 1P1D record of the pair; T121 stays open until the owner confirms it and the spike measures it | D123 |
 
 ---
 
 ## Scenarios
 
-Each walks one use #3355 names through the decisions to its outcome; *Summary* lists the
-outcomes as acceptance items. A and B are D116's configurations, on pit2's MI355X nodes;
+Each walks one use #3355 names through the decisions to its outcome, 11 and 12 those
+#4483 names; *Summary* lists the outcomes as acceptance items. A and B are D116's
+configurations, on pit2's MI355X nodes;
 D117's development nodes are crsuse2-m2m-v3-005 and -013.
 
 ### 1. A search, from the space file to the recommendation
@@ -68,7 +70,8 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
  step 1's state (D109): per candidate, and per point for its readings
    searchable ......... simulated in step 2
    missing a law ...... the calibrate.sh command of its record list, every
-                        argument and the expected time (D113)
+                        argument and the expected time (D113); on a P/D
+                        side scenario 12's commands (D123)
                         -> started by the user on the target machine type, in
                            the background (D108): it publishes into STORE and
                            appends each step to its status file
@@ -103,6 +106,9 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
    a 08 D47 figure past 5% (4), the law's
      records at the head's digest            refused, the figure named
      re-keyed from an older tree             calibrate
+   a P/D prefill side's host laws with no
+     relay term (5)                          calibrate: the pair's record and
+                                             the host refit (D123)
    otherwise                                 reuse
  each point's readings
    none at its key, or another digest        measure
@@ -135,7 +141,8 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
    check      each side by compass run --check, resolved as deploy.sh resolves it,
               with --kv-transfer-config, each under its own variables (D109); a
               law and readings per side, B's prefill side at A's keys (D112)
-   calibrate  A: one calibrate.sh, each record a deploy.sh record of both sides,
+   calibrate  as A and B were, before D123 (scenario 12 since):
+              A: one calibrate.sh, each record a deploy.sh record of both sides,
               fitting both sides into one store S (D113)
               B: its prefill side named as A's calibration, which publishes its
               law and readings into S; one calibrate.sh fitting B's decode alone
@@ -283,6 +290,74 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
    SPACE names a network -> --kv-over-network --network NET; no --on
 ```
 
+### 11. An xPyD search: cell X's shapes at c = 512
+
+```
+ SPACE (D110, D123): cell X's recipe (#4311), P -tp 2 with DP attention and EP, D -tp 4
+ with DP attention, each side in common; one dimension, shape: 4p4d, 5p4d, 4p3d, each
+ {"deployment": "<x>p<y>d"}; c = 512; no router field; the Store's entry
+   |
+   v
+ compass advice SPACE OUT
+   expand    three candidates; every prefill instance takes the prefill block, every
+             decode instance the decode block; a per_concurrency -> refused by name
+   check     one prefill and one decode instance judged (D112): the same keys at every
+             shape, so one verdict pair for all three
+               both laws at the head's key -> searchable
+               a side without one          -> missing a law: scenario 12's commands,
+                                              printed once for the side pair
+             a start with no traffic: deploy.sh run, x --prefill and y --decode, the
+             router as LP router (ATOMESH built from this tree), Compass's router flags
+             and atomesh's default policy; LP mooncake_store from prefill instance 0
+   simulate  each point as its start, one client.sh run at c = 512; as many points at
+             once as the CPUs hold the widest point's ranks, every instance counted
+   results   GPUs over prefill<k>/ and decode<k>/: 24, 26, 20
+             rows: shape; router: Compass's flags, cache_aware by default;
+             prefill share C/x 128, 102.4, 128 and decode share C/y 128, 128, 170.7,
+             each beside its side's covered load
+   |
+   v
+ OUT: the frontier, the recommendation by throughput per GPU, dashboard.html;
+ the 4p4d point's client metrics equal a hand-run deploy.sh run of its command
+```
+
+### 12. A P/D side pair calibrated by the designed method
+
+```
+ a P/D candidate's side whose law verdict is calibrate (D112), or a prefill side whose
+ host laws hold no relay term (D112, requirement 5)
+   -> compass advice prints, once per side pair, and runs nothing (D108, D123);
+      both sides' cards on one node, else why no command serves;
+      SPACE names no calibration_config -> why no command serves
+   the store: D113's for the pair, written to cal/<pair>/inputs at the first print;
+     every later print takes it
+   per side, one server under the side's ATOM arguments and no --kv-transfer-config,
+   each command under VARS: the variables the check resolved the side's key under
+   (check._side), AITER_LOG_LEVEL among them, and ATOM_MONO_POLL_SLEEP_UNITS=16
+   (COPY_SAFE) where the block leaves it unset
+     SIDE_ARGS      the side's ATOM arguments with --index-cache-dtype as the check
+                    resolved it on the side, where they state none; resolved again,
+                    the one server's key must be the side's, else why not
+     smoke record   compass record --gpu G --store S -- SIDE_ARGS, a client at c = 4
+     smoke law      fit steps and fit host on the smoke record into cal/<side>/smoke_store
+                    -> LAW_DIR, a store the search never reads
+     dry run        RECORD=SMOKE dry_v1.sh CONFIG LAW_DIR OUT, CONFIG the space's
+                    calibration_config; a failing vector fixed in its segments by a
+                    person (scripts/compass/calib/README.md, section 4), then frozen
+     record, check  cal_v1.sh OUT/design REC record --gpu G --store S -- SIDE_ARGS;
+                    check_v1.py OUT/design REC --law LAW_DIR's law --host its host laws
+     fit steps      on REC/real alone -> the side's step linear law in S
+   the pair, once   deploy.sh PAIR record --prefill -- P_ARGS --decode -- D_ARGS
+                    --router -- ..., a smoke load; each side's readings (D113)
+   per side         fit host on REC/real and PAIR/<side>, each with its client runs
+                    -> the side's host laws in S; the prefill side's with the relay
+   |
+   v
+ compass advice again: both sides at their keys in S -> searchable, at every shape
+ over that side pair; each point's share beside the covered load in the plan.json beside
+ REC/real, found from the host laws' report (D123)
+```
+
 ---
 
 ## D108. Fitting apart from searching
@@ -319,7 +394,8 @@ calibration #3355 keeps outside the search.
 
 1. **Check.** Expand SPACE (D110) and give each candidate one state: *searchable*;
    *missing a law*, the reuse check's *calibrate*, a law absent or short of a decode
-   rung, with the `calibrate.sh` command of D113's record list; *calibrating*, with its
+   rung, with the `calibrate.sh` command of D113's record list, or on a P/D side the
+   designed calibration's commands (D123); *calibrating*, with its
    `status` file's progress; or *refused*, with ATOM's or Compass's refusal verbatim. A
    searchable candidate's point whose readings D112 answers *measure* is *missing
    readings*, with the `compass measure memory` command `compass run --check` prints for
@@ -336,8 +412,9 @@ calibration #3355 keeps outside the search.
    over the host's cores and ports, a failed one retried and then listed with its
    reason, a finished one skipped. A 1P1D point's router takes Compass's own flags, the
    same for every candidate: `--backend atom`, and the health check, circuit breaker and
-   retries off, as `scripts/compass/pd_sim.sh` starts it; the space file states none
-   (the [#3477 Ruling](https://github.com/jgong5/ATOM/issues/3477#issuecomment-6887140315)).
+   retries off, as `scripts/compass/pd_sim.sh` starts it
+   (the [#3477 Ruling](https://github.com/jgong5/ATOM/issues/3477#issuecomment-6887140315)),
+   then a block's `router` arguments, where one gives them (D123).
    Each side's variables are its instance's `--env` words, `deploy.sh` itself running under
    `compass advice`'s environment with neither side's, and a SPACE naming a network adds
    `--kv-over-network`; no `--on` (D122, scenario 10).
@@ -399,6 +476,7 @@ field not listed here, or a key given twice in one object, is refused by name.
 | `machine` | `device`; `ptl`, `enabled` or `disabled`; `stack`; `network`: `compass run`'s platform flags | `stack` and `network` unset |
 | `store` | the shared store (D113), an absolute path | required |
 | `commit` | the frozen commit, 7 to 40 hex digits (D112) | unset: the integration head |
+| `calibration_config` | the model's design config of `scripts/compass/calib/`, an absolute path, which a P/D side's printed calibration takes (D123) | unset: a P/D side lacking a law prints why no command serves |
 | `workload` | `traces`, a traces file's absolute path; `select`, `A-B` or `agentx`, as `client.sh`'s `--traces A-B` or `--agentx`; `concurrency`, distinct positive integers; `duration_s`, as `client.sh`'s `--duration` | `traces`, `select` and `concurrency` required; `duration_s` `client.sh`'s |
 | `slo` | `min_interactivity_p90`, tokens a second per user, and `max_ttft_p90_s`, seconds, each positive (D111) | required; a bound left out bounds nothing |
 | `common` | a block every candidate takes | none |
@@ -406,7 +484,8 @@ field not listed here, or a key given twice in one object, is refused by name.
 | `exclude` | a list of objects, each naming a value of some dimensions; a combination holding every one of them is left out | none |
 
 A block's fields are all optional: `basis`, the recipe its arguments follow; `deployment`,
-`single` or `1p1d`, `single` when no block names one; `args`, each ATOM long flag to its
+`single` or `<x>p<y>d`, x prefill and y decode instances, `1p1d` among them (D123), `single`
+when no block names one; `args`, each ATOM long flag to its
 value, a string, a number, or `true` for a bare flag; `env`, each environment variable to
 its value; `per_concurrency`, each ATOM long flag to a positive integer, its value at a
 point that integer times the point's concurrency, as MiniMax-M3's `--max-num-seqs` is 2;
@@ -415,10 +494,10 @@ its reason, the flag read as an argument is and written with dashes; `lmcache_se
 candidate offloading to an lmcache server (`lmcache_mp`), each `lmcache server` long flag
 to its value as `args` takes one, `--host` and `--port` refused by name;
 `mooncake_store`, on a candidate offloading to a Mooncake Store (`mooncake_store`), the
-absolute path of the run file's `mooncake_store` entry (`01` D6.2); and, on a 1P1D
+absolute path of the run file's `mooncake_store` entry (`01` D6.2); and, on a P/D
 candidate, `prefill` and `decode`, each holding one side's `args`, `env` and
-`per_concurrency`. Router arguments are no block's: a 1P1D point's router takes
-Compass's own (D109).
+`per_concurrency`, which every instance of the side takes, and `router`, `atomesh launch`
+arguments a point's router takes after Compass's own (D109, D123).
 
 **The expansion.** Each combination of the dimensions' values that no exclusion names is a
 candidate, named by its values joined with `-`, the first dimension varying slowest and each
@@ -428,9 +507,10 @@ block's, a side's after its own block's. It is refused, naming both blocks, when
 them set one thing apart: an argument, which ATOM's parser reads with `--a_b` as `--a-b`
 and `--no-x` as `--x`'s negation, a variable, an lmcache server flag, which lmcache's
 parser reads with `--no-x` as `--x`'s negation, a departure's reason, the basis, the
-deployment or the Store's entry; or an argument both fixed and varying with the
-concurrency. It is refused when
-no block names its basis, and when a block gives a single-node candidate a side. An
+deployment, the Store's entry or the router's arguments; or an argument both fixed and
+varying with the concurrency. It is refused when
+no block names its basis, when a block gives a single-node candidate a side, and when a
+shape with more than one instance of a side takes `per_concurrency` (D123). An
 excluded combination is never judged. A point is a candidate at one concurrency, in the
 workload's order, named `<candidate>-c<concurrency>`. A setting that holds only for some
 combination of values is written in one value of one dimension, as D116's template writes
@@ -496,8 +576,9 @@ token; P90 TTFT. The search adds two of its own from the same export: throughput
 of the tokens the engine computed, the input and output tokens less
 `usage_prompt_cache_read_tokens`; P90 end-to-end latency, from `request_latency`. A
 point's GPUs are those its engine records state, each tensor parallel times data
-parallel: a 1P1D point's are its prefill side's plus its decode side's, each read from
-that side's own record, in the `prefill/` and `decode/` that `deploy.sh` writes.
+parallel: a P/D point's are every instance's, summed, each read from that instance's own
+record, in the `prefill/` and `decode/`, or `prefill<k>/` and `decode<k>/`, that
+`deploy.sh` writes (D123).
 
 - **Frontier**: throughput per GPU, InferenceX's, against P90 interactivity; the points
   no other dominates on both.
@@ -511,7 +592,8 @@ that side's own record, in the `prefill/` and `decode/` that `deploy.sh` writes.
 - **The result table**, a row per point: configuration, concurrency, both throughputs,
   both interactivities, P90 TTFT, P90 end-to-end latency, SLO met, on the frontier,
   grading state, pricing-method shares under `08` D50.1's names, extrapolated share of
-  steps (D112), refusal reason.
+  steps (D112), refusal reason; on a P/D point its shape, its router's arguments and each
+  side's share beside its covered load (D123).
 - **The recommendation's text**: its metrics, the runner-up and the gap, its confidence
   (grading state, method shares, extrapolated share of steps), its laws' sources, every
   point left out with its reason; each number in it is in the table.
@@ -606,6 +688,9 @@ the run's provenance.
    splits the vectors over is folded with that source's own records, form and options, as
    `sources` and the provenance state them, and a law with no `sources` as one fit. A law
    with no figures is *calibrate*.
+5. **A P/D prefill side's relay** (D123): its host laws hold the `relay` term, which only a
+   record of its side pair times. Failing: *calibrate*, with that record and the side's
+   host refit.
 
 **Reason.** Each requirement guards one way a reused law stops matching the subject it was
 fitted on, and one check outside the search gives every caller one answer. A law fitted at
@@ -655,24 +740,19 @@ both (README finding 2).
   output directory (`cal/<config>/` under the search's OUT), which `compass advice`
   reads; a failed calibration resumes where it stopped. The guide runs it under `setsid`
   or `nohup`, its exit trap unchanged.
-- **A 1P1D configuration** takes one `calibrate.sh` command too, each record one
-  `deploy.sh record` of both sides, and publishes into one store, since its candidate's
-  runs read the one store holding both sides' inputs
-  (`atom/compass/drive/reuse.py::stores`). It fits only the sides the reuse check sends
-  to calibrate in that store, less a side an earlier candidate's calibration publishes
-  there at the same key, since the store refuses a second publish at a key: that side is
-  borrowed, as on one server (`atom/compass/advice/check.py::_borrowing`), with no
-  readings command of its own where its readings key is the lender side's, as B's prefill
-  side's is A's. Its store is the one a side's lender
-  publishes into, an ended lender's too, when that holds nothing at the keys of the sides
-  it fits, once the lender has started where it is the lender's own; else the one a lone
-  server's calibration would take, judged over the sides it fits. Into a store of its own
-  it fits both sides, as that store holds neither. Its records are the decode side's
-  rungs at its DP width, on which a prefill side's host laws fit too, and the trace runs
-  when it fits the prefill. Both sides take cards of one node: a configuration whose
-  sides take more cards than one node holds gets why no command serves, as a deployment
-  across two nodes is not one command, and lends no side. D116's configurations are the
-  first 1P1D ones to need a new law (#4053); scenario 5 walks A, then B.
+- **A P/D configuration** is calibrated a side at a time by the designed method on one
+  server, with one `deploy.sh record` of the side pair (D123). Both sides publish into one
+  store, since its candidate's runs read the one store holding both sides' inputs
+  (`atom/compass/drive/reuse.py::stores`): the one a lone server's calibration would take,
+  judged over the sides it fits, or, where a side's law is an earlier candidate's
+  calibration's at the same key, that calibration's store, from which the side is
+  borrowed, as on one server (`atom/compass/advice/check.py::_borrowing`), with no readings
+  command of its own where its readings key is the lender side's. Both sides take cards of
+  one node: a configuration whose sides take more cards than one node holds gets why no
+  command serves, as a deployment across two nodes is not one command, and lends no side.
+  D116's A and B were calibrated before D123, by `calibrate.sh`'s 1P1D record list, each
+  record a `deploy.sh record` of both sides (#4053, #4256), which stays a command a user may
+  run; scenario 5 walks them.
 - **A readings gap is measured**: `compass measure memory` for the point, the command
   `compass run --check` prints, into the store its candidate's law is read from, the
   shared one for a checked-in law.
@@ -1141,8 +1221,8 @@ grades reopen it.
   beside it naming both values, as `--join` takes the place of the run-file flags (`13`
   D80). The user's stay beside it: `--out`, `--check`,
   `--model`, and the flags whose run-file keys are per-run
-  (`atom/compass/run/__init__.py::PER_RUN`): `--local-grants` or `--no-local-grants`,
-  `--wide-local-grants`, `--ids-by-ref`, `--select-serve`, `--rare-full-gc`. A bundle is
+  (`atom/compass/run/__init__.py::PER_RUN`): `--local-grants`, `--wide-local-grants`,
+  `--ids-by-ref` and `--select-serve`, each or its `--no-` form, and `--rare-full-gc`. A bundle is
   checked without serving by `compass run --bundle B --check -- --model DIR`, a `deploy.sh`
   bundle too: `deploy.sh` takes no `--check`, so `compass run` checks each of its instances
   as `deploy.sh run` resolves it, under its side's variables (above).
@@ -1193,10 +1273,16 @@ grades reopen it.
   and fitted from the records that already time them, and `COMPASS_IDLE_DP_GROUP_S`,
   `COMPASS_IDLE_DP_GROUP_PERIOD_S` and `COMPASS_DP_WAKE_S` go. Each term, and what a law
   fitted before does without it:
-  - the idle-group dummy's device seconds, in the step linear law, in the form #3689
-    settles. `atom/compass/backends/step_linear.py` prices from it only at a rung the law
-    holds no vector for, so `--check` names stale a law at DP 2 or more with no vector at
-    the rung an idle group's dummy replays, its one padding row's, and no idle term;
+  - the idle-group dummy's device seconds, in the step linear law, as `idle_group_s` at
+    its top beside `decode` (#4380). `compass fit steps` on DP records takes the steps every
+    rank ran as a dummy, from each record's first sample to its last, each rank's median
+    of their forward's entry to exit, and states the mean of those medians over every rank
+    of every record, rounded to 0.1 ms (`atom/compass/fit/host.py::idle_group`); records
+    holding no such step name it unfitted. `atom/compass/backends/step_linear.py` prices
+    from it, estimated, only at a rung the law holds no vector for, so `--check` names
+    stale a law at DP-attention width 2 or more with no vector at the rung an idle group's
+    dummy runs at, its one padding row's, or `eager` on a runner capturing none, and no
+    idle term, and the run refuses it;
   - the dummy step's whole period and the wake, in the host laws (#4341). Without the
     period, the dummy's host segments refuse, as they do with the variable unset today.
     Without the wake, the host laws of a DP member offloading to `lmcache_mp` or
@@ -1418,6 +1504,176 @@ where README principle 6 refuses rather than guesses.
 
 ---
 
+## D123. xPyD deployments: x prefill and y decode instances, each side priced by its own designed calibration
+
+Decided 2026-12-06 on [#4483](https://github.com/jgong5/ATOM/issues/4483): the owner's
+decision that a P/D block's router is optional, and the
+[Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7454167831) that each side's
+laws come from the designed calibration of #4012, not from one 1P1D record at one
+concurrency. The route that calibration takes for a P/D side, below, waits on the owner's
+confirmation and on the spike named under *Low confidence*.
+
+**Rule.**
+
+- **The shape.** A block's `deployment` takes `single` or `<x>p<y>d`: x prefill and y decode
+  instances, each a positive integer with no leading zero. `1p1d` is the shape of one each and
+  reads as before. A space lists the shapes it searches as the values of a dimension, which
+  combine with the sides' settings and the exclusions as any value does; `compass advice`
+  searches no range of x or y. Every instance of a side takes that side's block, its
+  arguments and its variables, as `deploy.sh` runs one engine config a side, and no block sets
+  one instance apart. `per_concurrency` on a shape with more than one instance of a side is
+  refused by name: a factor times the concurrency on each instance would give each x or y
+  times its share. `candidates.json` states each candidate's shape and each point's instances
+  a side.
+- **The laws.** Laws are looked up by key (D112), and x and y move none:
+  `atom/compass/run/step_grid.py::keyed` holds no instance count or concurrency and reads no
+  `--kv-transfer-config`, which `atom/compass/drive/run.py::side_args` adds with the side's
+  role and `scripts/compass/deploy.sh` with each instance's `compass_instance` above one
+  instance a side. The reuse check judges one instance a side, so every shape over one side
+  pair takes that pair's verdicts and calibration. To D112's requirements it adds a fifth:
+  a P/D prefill side's host laws hold the `relay` term, which only a record of the pair
+  times; without it the side is *calibrate*, since a run would charge each relayed request
+  nothing (`atom/compass/run/__init__.py::relay`), and its command is the pair's record and
+  the side's host refit below, on the records its host laws' report names, or the side's
+  whole calibration where those are not on this host.
+- **A side's calibration** is the designed one of `scripts/compass/calib/README.md`
+  (wuhuikx/LLM-Booster#739's v1.1 method), as the Ruling has it, not D113's record list. That
+  method records one server, so this design calibrates a P/D side as one, a route that waits
+  on the owner's confirmation and on the spike under *Low confidence*. Its inputs:
+  - **the config**: the space file's `calibration_config`, the model's design config, since
+    one serves every deployment of a model and a new model needs its own (the guide's
+    section 6). A space naming none prints, for a P/D side lacking a law, why no command
+    serves;
+  - **the arguments**: the side's ATOM arguments, and each keyed value ATOM resolves from
+    the transfer config stated among them as the check resolved it: DeepSeek-V4's
+    `--index-cache-dtype`, which resolves to fp8 on a P/D side and to fp4 on one gfx950
+    server with no `--kv-transfer-config` (`atom/config.py::Config`), so a one-server law
+    left without it publishes under another key. The check resolves the one-server
+    arguments too, under the variables below, and a key other than the side's prints why no
+    command serves, naming the field that differs;
+  - **the variables** each command runs under: those `compass advice` resolved the side's key
+    under (`atom/compass/advice/check.py::_side`), the side's block over `deploy.sh`'s
+    defaults, `AITER_LOG_LEVEL` among them, which `keyed_env` reads and `deploy.sh` sets
+    while `cal_v1.sh` and `compass record` do not; and `ATOM_MONO_POLL_SLEEP_UNITS` at
+    `atom/mono/polling_env.py::COPY_SAFE` where the block leaves it unset, as ATOM sets it
+    beside a connector (`atom/config.py::_resolve_mono_poll_sleep_units`) and no key holds
+    it. Both keep the one server's law at the key the check reads, and its Mono kernels at
+    the side's spacing;
+  - **the dry run's law**: `fit steps` and `fit host` on the side's smoke record into a
+    store of the calibration's own, their `--out` the `steps/` and `host/` of the law
+    directory `dry_v1.sh` reads, whose files `check_v1.py` takes as `--law` and `--host`, as
+    the guide's step 3 allows; it never reaches the store the search reads, so the check
+    never finds a smoke law at the side's key.
+
+  Per side, on one server under the side's ATOM arguments and no `--kv-transfer-config`,
+  the guide's steps 1 to 8 run in its order, with `fit steps` on the designed record alone.
+  Then, once a side pair, one `deploy.sh record` of the pair at a smoke load, as the guide's
+  step 1 takes one server's, each side's memory readings measured as D113 measures them.
+  Last, per side, `fit host` on its designed record and on its own directory of the pair's
+  record: the prefill side's entry then holds the `relay` term, which
+  `atom/compass/fit/host.py::host_laws` fits only from a `prefill/` beside its `decode/`.
+  `router_s` and `kv_write_req_s` stay stated hops, and the KV link the network file's.
+  Scenario 12 walks the commands.
+- **What `compass advice` prints** for a P/D side whose law verdict is *calibrate*: those
+  commands, written out with the config, the variables and each directory under OUT's
+  `cal/`, into the one store D113 gives the pair, the pair's record once a side pair. The
+  first print writes that store into the side pair's calibration directory as `INPUTS`
+  does, and every later print takes the store it names, so a step that has published
+  moves no later step to another store. The state is *missing a law*: no `status` file is
+  written. A side borrows as one server's law does, so a side pair calibrated for one
+  candidate serves every candidate at its keys, at any shape. Both sides take cards of one
+  node, for the pair's record and the relay it times on one host's clock; past one node no
+  command serves, as D113 has it. `calibrate.sh`'s 1P1D record list stays a command a user
+  may run, and `compass advice` prints it for no candidate.
+- **Coverage of a point's load.** A design's segments are sized from its deployment, not from
+  a concurrency: each decode rung at its rows, prefills across the batched-token budget,
+  contexts to the KV pool, and, in its widest segments, every rank at its `--max-num-seqs`
+  (`atom/compass/calib/deploy.py::count`). A point at concurrency C holds about C/x sessions
+  an instance on the prefill side and C/y on the decode side, as the router's policy spreads
+  them. Whatever the share, ATOM's scheduler runs at most `--max-num-seqs` a rank, so a
+  larger share runs more steps inside the range the design spans, not wider ones, its other
+  requests waiting in the scheduler's queue. Each point reports C/x and C/y beside its side's
+  covered load: the most requests the side's calibration held in flight, its plan's widest
+  segment, read from the `plan.json` that `cal_v1.sh` writes beside its record, found from
+  the records the side's host laws' report names (each tokenizer kind's `records`, by
+  path); a step law's report names its runs by digest alone. Host laws whose report names
+  no such record report it unknown. A share past it is reported, never refused, as an
+  extrapolated share is (D112).
+- **The router.** A P/D block's field `router`, `atomesh launch` arguments after Compass's own
+  (D109), refused when two blocks set it apart, is optional; its code is
+  [#3496](https://github.com/jgong5/ATOM/issues/3496)'s, and no other task waits on it.
+  Left out, Compass's flags and atomesh's default policy, `cache_aware`
+  (`atom/mesh/src/cliargs.rs::CliArgs`), choose among the instances. The results name the
+  arguments the router ran with. Above one instance a side, or with `--dp-aware`, `deploy.sh`
+  runs the router as LP `router`, so `ATOMESH` is built from the searched tree
+  (`atom/compass/run/__init__.py::router_binary`), and `deploy.sh run`'s refusals of router
+  arguments apply; the check's start meets both.
+- **The Store.** One a point: LP `mooncake_store` starts once, from prefill instance 0's
+  frontend, and every prefill instance shares it, as the searched recipes deploy it
+  (`atom/compass/run/__init__.py::_launch_mooncake_store`, `01` D6.2). Its entry, and with it
+  its capacity, is the candidate's at every shape, since the entry's `world` is an
+  instance's width, not a count of instances.
+- **The GPU count** is D111's, over every instance's own engine record:
+  `atom/compass/validate/runs.py::sides` reads `prefill<k>/` and `decode<k>/` beside
+  `prefill/` and `decode/`. Per-GPU metrics stay InferenceX's. Nodes are modelled no further
+  than the network file: where it states the NIC's rate, the writes into one decode rank
+  share its NIC (`01`, *Fan-in on a decode rank's NIC*).
+- **Cost bounds.** The point count is the space's, every shape listed by the user. The check
+  prints each point's ranks, every instance's as `atom/compass/advice/simulate.py::_plan`
+  counts them, and the simulation runs as many points at once as the host's CPUs hold the
+  widest point's ranks (`simulate.py::simulate`); points whose instances run alike start
+  once in the check, as now. No wall time is estimated before a run.
+- **Results.** The frontier, the SLO filter, the recommendation and the runner-up are D111's.
+  A row gains the shape, the router's arguments and each side's share beside its covered
+  load, and the recommendation's text names the shape and the router.
+- **Out.** A point under early handoff, until its simulation is on the integration branch
+  (#4426, #4430); sides at two aiter stacks, which a run refuses; per-instance settings; a
+  Store's capacity that scales with the concurrency, which 1P1D lacks too.
+
+**Reason.** A shape is one more value of the field that already names a deployment, so a
+dimension lists shapes as it lists any setting, and the refusal of two blocks that set it
+apart already holds. Laws are keyed by the engine config an instance runs, which x and y
+leave alone, so one side pair's calibration serves every shape over it, and a shape costs
+the search CPU alone. The designed calibration derives its segments from the deployment's
+bounds, not from a workload, so a point's share decides which part of the calibrated range
+it visits, and the covered load it reports shows where a share passes what the calibration
+ran. The method records one server; what one server cannot show a P/D side is its own step
+loop and its connector's copies, so the pair's record adds the one term only it times, and
+the spike measures the rest. **Basis.** The owner on #4483 and its Ruling;
+`atom/compass/advice/space.py::_candidate`, which takes `deployment` once across a
+candidate's blocks; `scripts/compass/deploy.sh`, whose instances of a side take one set of
+ATOM arguments and whose router runs as LP `router` above one instance a side;
+`atom/compass/fit/host.py::host_laws`; wuhuikx/LLM-Booster#739 sections 2.2 and 7 (a load
+is a weighted combination of the range's points; a step law fitted on two records together
+priced worse); D110 (the user states the space); README principle 6.
+
+**Rejected.**
+
+- `deployment` `xpyd` beside a block field `instances` naming x and y, as #4483's brief
+  sketched: two fields that must agree, and a new field with its own refusals, for what one
+  value names.
+- x and y searched over a range: the user states the space (D110), and a range adds points
+  nobody chose.
+- A block for one instance, as the r8 deployment gives each prefill instance its own pair of
+  NICs (D122's manifest): no simulated input reads what sets them apart, and `deploy.sh`
+  runs one engine config a side.
+- `per_concurrency` on each instance's share, rounded: a rounding rule no recipe states,
+  where the searched recipes fix each instance's bounds.
+- The design recorded through a 1P1D `deploy.sh record` of the pair: it shows each side's
+  step loop and copies in place, but changes the method throughout, `cal_v1.sh` driving a
+  deployment, a design a side, the rehearsal of a pair, the check a side and rank pins
+  through the router. The spike decides whether the per-side route's residual calls for it.
+- D113's record list for a P/D side: the Ruling rules it out.
+- A Store per prefill instance: no searched recipe deploys one, and the router's spread of a
+  session over the prefill instances rides on the shared Store.
+- Ranking by total throughput: InferenceX ranks per GPU (D111). At c = 512 the hand-run
+  shapes of #4483 put out total throughput within 1% of each other, so per GPU orders them
+  by GPU count, and p90 interactivity is what an SLO trades.
+- A wall-time estimate per point before a run, from the 2026-12-02 rates: one host and one
+  recipe give no basis for another shape (#4148).
+
+---
+
 ## Simpler alternative
 
 A guide over the commands that exist, with no `compass advice`: `compass run --check` per
@@ -1443,13 +1699,22 @@ fails #4358's first point: where a side's host laws state other hops than its pe
 USER_QUICKSTART's `--check prefill`, its variables moved into `PREFILL_ENV`, finds no step
 law fitted under the side's engine config.
 
+For D123, a guide's section running `deploy.sh run` by hand for each shape, as the
+2026-12-02 search of #4483 did, with `compass advice` left at one server and 1P1D. It fails
+#4483's named result, one space file listing the shapes, and #3355's one command whose rerun
+is the whole loop. For D123's calibration, each side on one server with no record of the
+pair: the prefill side's host laws then hold no `relay` term, and a relayed request is
+charged none (`atom/utils/compass_loop.py::HttpChannel`), an unmeasured time read as zero,
+which README principle 6 refuses.
+
 ---
 
 ## Low confidence
 
 D116's entries are departures of its template from its recipe, the owner's trade; D122's
 rest on facts nothing lists or on a reading of `13` D79. No measurement settles any of
-them. The earlier last entry, D110's space file against the config file
+them. D123's, the last, a spike settles before the one code task it gates. The earlier
+entry on D110's space file against the config file
 `13` D79 rejects, is settled by the
 [sixth ruling](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6871001927).
 
@@ -1472,12 +1737,40 @@ them. The earlier last entry, D110's space file against the config file
   `COMPASS_FIT_HOST_QUEUE` needs; no Ruling has applied the rule to them. Recording them and
   setting them on replay, as D79 rule 3's echo of the resolved configuration reads, is the
   alternative, at the cost of carrying an environment level.
+- **A P/D side calibrated on one server** (D123). A measurement settles it, and it is listed
+  here because it gates one code task, not the design: the spike runs before the task that
+  prints the calibration, while the shape, start, simulation and results tasks proceed,
+  since none of them reads how a law was fitted. One server shows a P/D side neither its own
+  step loop, `PrefillEngineCore` or `DecodeEngineCore` in place of `EngineCore`'s
+  (`atom/model_engine/engine_core.py`), nor its device time beside the connector's KV
+  copies, nor a producer's prefill, which writes the drafter's KV and proposes nothing
+  (`atom/config.py::Config`: "A producer never speculates"). The Mono kernels' wider poll
+  spacing beside a connector, which no key holds, the route sets on the one server itself.
+  **The spike**, on cell X's side pair (#4311) at the head:
+  - each side calibrated by D123's route, its one server at `COPY_SAFE` spacing;
+  - three real 1P1D rounds of 600 s at each of item 22's per-instance shares, c = 128 and
+    c = 171;
+  - per side, `validate.cost`'s three `08` D47 figures per kind, prefill, decode and draft,
+    on those rounds' steps under the side's designed law, each beside the law's own
+    held-out figure, so the residual is the route's;
+  - a simulated `deploy.sh run` of each round's command on the designed laws, against the
+    rounds' TTFT and TPOT at p50 and p90 and their throughput;
+  - each miss assigned to device, host or relay time.
 
+  It holds when each D47 figure is within #627's 5% gate and each client metric within
+  the README's targets or the rounds' spread. A host or relay miss is a fix to the host
+  fit; a device miss tied to the P/D step loop calls for the design recorded through the
+  pair, rejected under D123, in a revision. GPU about 3 node-hours: each side's designed
+  record about 40 minutes of server time on #739's take 1 (32 GPU minutes recorded, a 7 to
+  8 minute start), a smoke record of about 15 minutes a side, and the six rounds with their
+  starts about 2 hours on six cards.
 ---
 
 ## Dependencies
 
-No spike: no decision waits on a measurement. D116's template waits on two syncs with
+One spike, opened once the owner confirms D123's route: that route measured on cell X's
+side pair as *Low confidence* states, before the code task that prints a P/D side's
+calibration; no other decision waits on a measurement. D116's template waits on two syncs with
 ROCm/ATOM, each labelled `agent-team/land-as-merge`: #4047 takes upstream main `a62134f99`
 and the image `nightly_202611240650`, and #4048, after it, the tip holding ROCm/ATOM#3563
 and ROCm/ATOM#3564, which decode B needs. Its other tasks are in
@@ -1488,9 +1781,11 @@ have no subject in it. Other issues settle what decisions leave to them: #3256's
 grading, which reopens the showcase's pricing if it fails the step linear law where the
 step grid passes on a cell the showcase runs (D117); #3054 the indexer-CP key MiniMax-M3's move waits on (D117); #2311 who judges a change that
 moves step costs (D112); `12` T107 trees other than the head, after v1 (D112); #1498 the
-op-family split's inputs on DeepSeek-V4-Pro (D114); #3689 the form of the idle-group
-dummy's term and #4341 the period's and the wake's, which a bundle of a DP deployment that
-needs them waits on (D122).
+op-family split's inputs on DeepSeek-V4-Pro (D114); #4380 the idle-group dummy's term
+and #4341 the period's and the wake's, which a bundle of a DP deployment that
+needs them waits on (D122); #3496 the block field `router`, which no D123 task waits on,
+the router being optional; #4426 and #4430 a P/D run under early handoff, which D123 leaves out until
+its simulation is on the integration branch; #4148 the speed an xPyD point runs at (D123).
 
 ---
 
@@ -1501,7 +1796,8 @@ a configuration; the reuse check it calls and the calibration it prints; each ru
 per-request split, op-family split and report; the dashboard; the guide. Built on
 MiniMax-M3.1-Flash's 1P1D recipe on pit2's MI355X, shown on MiniMax-M3. A calibration
 carried from the device machine to a CPU machine as one bundle, written by export and
-checked and replayed by `--bundle` (D122).
+checked and replayed by `--bundle` (D122). xPyD deployments in the search, x prefill and y
+decode instances, each side priced by its own designed calibration (D123).
 
 **Scope and non-goals.** How a user finds the configuration to deploy, what each run
 writes for a person to read, and where the tool is built, on pit2's MI355X, and shown, on
@@ -1512,7 +1808,9 @@ single-node, tracked apart. Out of D122: op-level runs and runs with `--coverage
 (T138), a deployment across nodes as `--on` starts it, the run switches other than the idle
 and wake values (T139), a bundle in `compass advice`, the image, tree, model and
 atomesh, the user's, an instance's own `--env` on `--check prefill|decode`, and numbering a
-deployment's instances alike across runs.
+deployment's instances alike across runs. Out of D123: a point under early handoff, sides
+at two aiter stacks, per-instance settings, a Store's capacity scaling with the
+concurrency, and a P/D side pair whose cards pass one node's.
 
 **Changes.**
 
@@ -1532,8 +1830,13 @@ deployment's instances alike across runs.
 | `scripts/compass/deploy.sh`, `calibrate.sh` | `deploy.sh B export` and `run --bundle B -- --model DIR`; `calibrate.sh` ending with `OUT/bundle`, or the export command with what is left | D122 |
 | `scripts/compass/deploy.sh`, `drive/runfile.py::prefill_decode`, `drive/run.py`, `advice/check.py::serving` | each side's hops picked under each of its instances' variables, a disagreement refused; `--check prefill\|decode` reading `PREFILL_ENV` or `DECODE_ENV`; `compass advice`'s 1P1D sides by `--env`, `deploy.sh` under neither side's variables, `--kv-over-network` for a network | D122 |
 | `atom/compass/run/__init__.py::configuration`, `spec/layers.py::composed` | a carried path out of the configuration | D122 |
-| `atom/compass/backends/cost.py`, `run/__init__.py`, `backends/step_linear_fit.py`, the host fit | the idle and wake values from the laws (#3689, #4341), their variables gone; the other run switches in one tuple, which export refuses | D122 |
+| `atom/compass/backends/cost.py`, `run/__init__.py`, `backends/step_linear_fit.py`, the host fit | the idle and wake values from the laws (#4380, #4341), their variables gone; the other run switches in one tuple, which export refuses | D122 |
 | `scripts/compass/USER_QUICKSTART.md` | carrying a calibration to a CPU machine; the 1P1D's prefill variables in `PREFILL_ENV`, `--kv-over-network` in place of `--on` | D122 |
+| `atom/compass/advice/space.py` | the shape `<x>p<y>d`, every instance of a side taking its block, `per_concurrency` refused above one instance a side; the space's `calibration_config` | D110, D123 |
+| `atom/compass/advice/space.py`, `advice/check.py::serving` | the block field `router`, after Compass's own (#3496) | D110, D123 |
+| `atom/compass/advice/check.py`, `advice/simulate.py` | a P/D point judged one instance a side, started and simulated with x prefill and y decode instances, its ranks over every instance | D109, D123 |
+| `atom/compass/advice/check.py`, `drive/lacking.py`, `drive/reuse.py`, `scripts/compass/calib/README.md` | a P/D side's calibration printed as the designed method's commands, under the side's variables, its dry run on its smoke law, the pair's record once a side pair, into a store kept in `cal/`; a prefill side without `relay` sent to calibrate; no `calibrate.sh` record list, `lacking.deployment_calibration` and `check._deployed` deleted | D112, D113, D123 |
+| `atom/compass/advice/results.py`, `advice/dashboard.py`, `scripts/compass/ADVICE.md`, `scripts/compass/spaces/` | each row's shape, router arguments and each side's share beside its covered load; the guide's xPyD section; cell X's space file | D111, D123 |
 
 **Acceptance items**, each walked by the scenario named:
 
@@ -1607,6 +1910,35 @@ deployment's instances alike across runs.
     in place of `--on`, states the configuration `--on` gave; it exports with no `--on`, and
     on a CPU machine its bundle checks, exit 0, printing the decode law's missing rungs, and
     replays (9).
+19. A dimension lists shapes `<x>p<y>d`, `1p1d` reading as before; every instance of a side
+    takes its block; `per_concurrency` above one instance a side is refused by name;
+    `candidates.json` states each shape (11).
+20. A P/D candidate's verdicts are one instance a side's, alike at every shape over one side
+    pair; a prefill side whose host laws hold no `relay` is *calibrate*; a side lacking a
+    law, in a space naming its `calibration_config`, prints the designed method's commands
+    on one server under the variables its key was resolved under, with the index cache
+    dtype the side resolves, its one-server key the side's, its dry run on its smoke law, and the pair's record once a side pair, into the store the first print kept, never
+    `calibrate.sh`'s record list (3, 11, 12).
+21. An xPyD point starts and finishes with x prefill and y decode instances, the router as LP
+    `router` under Compass's flags, one Store; its GPUs are every instance's; its row names
+    the shape, the router's arguments and each side's share beside its covered load (11).
+    With #3496, a block's `router` follows Compass's flags.
+22. One space file over cell X's recipe (#4311) lists 4P4D, 5P4D and 4P3D at c = 512, priced
+    by one law pair at the head's key from D123's calibration; every point finishes, and the
+    4P4D point's client metrics equal a hand-run `deploy.sh run` of its command, as D122's
+    replay equals its source (11).
+
+**Code tasks**, each a module and its tests, cut once this lands; estimates in lines, a
+moved or deleted line weighing a quarter:
+
+| Task | Files | Code | Tests | Named result | Depends on |
+|---|---|---|---|---|---|
+| The shape | `atom/compass/advice/space.py`, `tests/compass/test_advice_space.py` | 40 to 70 | 60 to 100 | item 19, `calibration_config` read | none |
+| Start and simulation of x and y instances | `advice/check.py` (`serving`, the ranks), `advice/simulate.py`, `tests/compass/test_advice_check.py`, `test_advice_simulate.py` | 40 to 80 | 100 to 150 | item 21's start and GPU count, on a step-stub space | the shape |
+| The spike | none in the tree; its report on its issue | 0 | 0 | *Low confidence*'s figures | none; GPU about 3 node-hours |
+| A P/D side's calibration printed | `advice/check.py` (`_deploying`, `_deployed` deleted), `drive/lacking.py` (`deployment_calibration` deleted), `drive/reuse.py` (requirement 5), `scripts/compass/calib/README.md`, `tests/compass/test_advice_check.py`, `test_advice_reuse.py`, `test_advice_calibrating.py`, `test_advice_one_calibration.py`, `test_run_lacking_calibration.py` | 120 to 180 | 100 to 160 | item 20 | the shape, the spike, the owner's route |
+| Results, dashboard, guide, cell X's space file | `advice/results.py`, `advice/dashboard.py`, `scripts/compass/ADVICE.md`, `scripts/compass/spaces/`, `tests/compass/test_advice_results.py`, `test_advice_dashboard.py` | 70 to 120 | 60 to 100 | item 21's row | the start task |
+| The acceptance search | none in the tree; its report on #4483 | 0 | 0 | item 22, and the order by throughput per GPU beside the hand-run search's, not gated | every task above |
 
 ---
 
@@ -1618,17 +1950,20 @@ deployment's instances alike across runs.
 | D109 | `compass advice SPACE OUT` checks each candidate (searchable, missing a law, calibrating, refused) and each point's readings (missing readings, with the `measure memory` command `run --check` prints), simulates each searchable point on a fresh server with no step roofline, and writes the results; it never calibrates, and runs at the integration head, on any host's CPU with no GPU device. Amends `13` D80: it starts the client and takes a workload, and `run --check` resolves a prefill or decode side. | 2026-11-13 (#3355, #3363); any host's CPU with no GPU device 2026-11-24 ([#4006 Ruling](https://github.com/jgong5/ATOM/pull/4006#issuecomment-7130990480)) |
 | D110 | The user provides the space file, by hand or through an agent following the guide from what the user asks for, a recipe or real-run arguments; it names the shared store and, for a frozen search, its commit; it expands deterministically into candidates, each naming its ATOM basis and departures; the templates live in `scripts/compass/spaces/`, no default; it is the search's input, not a level of `13` D79's precedence nor the config file it rejects. Its format: one JSON object, the dimensions' product less the exclusions, each candidate `common`'s block and its values', two blocks setting one thing apart refused; a candidate offloading to a Mooncake Store names its run-file entry, which every point takes. | 2026-11-13 (#3355, #3363); D79 settled 2026-11-14 ([#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6871001927)); the format 2026-11-14 (#3448); the `lmcache_server` field, each offloading point's port and the router's flags 2026-11-15 ([#3477](https://github.com/jgong5/ATOM/issues/3477#issuecomment-6887140315)); the `mooncake_store` field 2026-11-24 ([#3670](https://github.com/jgong5/ATOM/issues/3670)) |
 | D111 | InferenceX's metrics by #3264's code, and the search's computed-token throughput and P90 end-to-end latency from the same export; the frontier of throughput per GPU against P90 interactivity; the recommendation, the most throughput per GPU meeting the SLO, which bounds P90 interactivity, with no refusal; the runner-up, another configuration's best at its concurrency; the result table and the recommendation's text. A 1P1D point's GPUs are its prefill side's plus its decode side's, each from its own engine record. | 2026-11-13 (#3355); the GPU count 2026-11-14 ([#3454](https://github.com/jgong5/ATOM/issues/3454)) |
-| D112 | Calibrated data serves a candidate only with the same key, not invalidated, enough coverage (a decode vector for every scheduled rung before the search, each point's extrapolated share reported after it) and `08` D47's three figures on each leave-one-run-out fold within #627's 5% gate, a law at the head past it refused; a law's verdict is reuse or calibrate, a point's readings' reuse or measure, and a tree whose ATOM digest is not the head's, the remote tip's or a frozen commit's, is refused naming both. A store law reaches a later head only checked in re-keyed. A search may mix laws fitted at different commits, each point's provenance naming its law's commit; the showcase's are all fitted at its one frozen commit. | 2026-11-13 (#3355, #3363; the head by ATOM's digest, [#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6854911957); coverage in two parts, [#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6857982216); the accuracy bar, [#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6869501859)); requirement 2's readings taken again by `07` D41's rule, 2026-11-17 ([#2899](https://github.com/jgong5/ATOM/issues/2899)) |
+| D112 | Calibrated data serves a candidate only with the same key, not invalidated, enough coverage (a decode vector for every scheduled rung before the search, each point's extrapolated share reported after it) and `08` D47's three figures on each leave-one-run-out fold within #627's 5% gate, a law at the head past it refused; a law's verdict is reuse or calibrate, a point's readings' reuse or measure, and a tree whose ATOM digest is not the head's, the remote tip's or a frozen commit's, is refused naming both. A store law reaches a later head only checked in re-keyed. A search may mix laws fitted at different commits, each point's provenance naming its law's commit; the showcase's are all fitted at its one frozen commit. | 2026-11-13 (#3355, #3363; the head by ATOM's digest, [#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6854911957); coverage in two parts, [#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6857982216); the accuracy bar, [#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6869501859)); requirement 2's readings taken again by `07` D41's rule, 2026-11-17 ([#2899](https://github.com/jgong5/ATOM/issues/2899)); a P/D prefill side's relay, requirement 5, 2026-12-06 (D123) |
 | D113 | The step linear backend lists a configuration's missing records, for a missing law or decode rung, as one `calibrate.sh` command, which takes a GPU list, publishes into `STORE` and reports each step in `status`; a readings gap is measured alone; with no top-up in place, a configuration lacking coverage is calibrated again into a new store, the readings of every configuration borrowing its law with it, as is a publish meeting a readings key an older tree's entry holds, and each candidate runs on the latest store holding its store inputs; each calibration is timed per step; a 1P1D configuration takes one command, its records `deploy.sh record`s, publishing into one store and fitting only the sides that store will lack, a side an earlier candidate's calibration publishes there borrowed. | 2026-11-13 (#3355, #3363); the 1P1D calibration due 2026-11-24 ([#3670](https://github.com/jgong5/ATOM/issues/3670)) |
 | D114 | Every run writes its per-request split when it ends, apart from `summary.json`; an op-level run's op-family split sums pricing's prices per step phase. Amends `13` D80's outputs of `run`, `record` and `deploy.sh`. | 2026-11-13 (#3355); the format 2026-11-14 ([#3458](https://github.com/jgong5/ATOM/issues/3458)); a `resource_bound` `Par` shown whole 2026-11-18 ([#3707](https://github.com/jgong5/ATOM/pull/3707#issuecomment-6968684379)), host time named beside the DP group's slowest rank the same day ([#3707](https://github.com/jgong5/ATOM/pull/3707#discussion_r4609386973)) |
 | D115 | Two static views reading files only: the search's dashboard, a page of Compass's own, each point marked by grading state and method shares, with a reference layer from the file `--reference` names; and every run's `report.html`, a graded cell's grades read from the `grades.json` grading writes into the cell, which renders the cell's reports again. Beside `report.html`, every simulated run's `prometheus.html`: CI's report, `export_report.py` unchanged, over the run's series (`11` D74), marked simulated, the GPU panels predicted, the router's TTFT empty; or `prometheus.txt` with why, the stop not failing. | 2026-11-13 (#3355, #3363); the page Compass's own 2026-11-15 ([#3465](https://github.com/jgong5/ATOM/issues/3465)); the Prometheus report 2026-11-16 ([#3584](https://github.com/jgong5/ATOM/issues/3584)); its query's end and the tools written whole 2026-11-17 ([#3611](https://github.com/jgong5/ATOM/issues/3611)); no reference layer on the development template 2026-11-24 ([#3670](https://github.com/jgong5/ATOM/issues/3670)) |
 | D116 | Developed on MiniMax-M3.1-Flash's one-node 1P1D recipe (ROCm/ATOM `b32dca87`) on pit2's MI355X, its held-out points graded by `08` D45.1 as `08` D50's M3 adoption set (`16` D95.3) and every other point ungraded: one PP4 x TP1 prefill with DSpark and a Mooncake Store tier; decode A, TP4 with indexer CP, and decode B, DEP4; each calibrated anew under a gpool lease, B's calibration borrowing A's prefill law, at 1 to 256 clients, each departure from the recipe stated; DeepSeek-V4-Pro's S1, S2, S5, P1 and P3 cut. | 2026-11-13 (#3355); P1 calibrated anew 2026-11-16 ([#3493](https://github.com/jgong5/ATOM/pull/3493#issuecomment-6906479025)); moved to pit2's MI355X and to the MiniMax-M3.1-Flash recipe 2026-11-24 ([#3670](https://github.com/jgong5/ATOM/issues/3670#issuecomment-7127634115), [Ruling](https://github.com/jgong5/ATOM/issues/3670#issuecomment-7130535680)); checked against held-out real runs at ROCm/ATOM `0368ec741`, three spaced rounds a point graded by `08` D45.1, the recommendation the real best or inside the rounds' band, and M3's adoption exit at the commit decodes A and B bind on the integration branch (`16` D95.3), 2026-11-28, 2026-11-30 and 2026-12-02 (#4145, #4171) |
 | D117 | Moved to MiniMax-M3 once its Compass features land and #3265 passes, calibrated on the development nodes from #3256's arms at one frozen commit, where its simulations and validation runs run too, every point priced by the step linear law alone, a step past its records extrapolated and reported, and the pricing reopened if #3256's grading fails the law where the step grid passes ([#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6857982216)); the showcase validation runs the recommended configuration and the runner-up real, graded by `08` D44, their real order compared with the simulated one, each point's `08` D45.1 verdict beside its grade, not gated. Amends `08` D50. | 2026-11-13 (#3355, #3363); after M3, outside its exit (`16` D95.3), 2026-11-28 |
-| D122 | A calibration carried to a CPU machine as one bundle: `store/`, a copy of each entry the run's resolution loads; `inputs/`, each file the command names outside the tree; and `manifest.json`, the command whole with its environment and each entry's and file's digest, restating no key. Written by `compass run --export` and `deploy.sh B export`, and at `calibrate.sh`'s end, refusing op-level and `--coverage` runs, `--on` and a run switch set; checked and replayed by `--bundle B` on `compass run` and `deploy.sh run`, which takes the place of every flag it replays but the per-run ones, the model directory the user's. A carried path is no part of the configuration, the check holding the replay's to the export's key by key. The idle and wake values are held by the laws of the side they price (#3689, #4341), their variables gone, and `--check` names stale a law fitted before that needs one. The image, tree, model, atomesh and workload stay the user's. A deployment's side resolves its laws under the variables its instances start with, `PREFILL_ENV` or `DECODE_ENV` and `--env` over the process's, wherever it resolves, so no side's variables need `--on`; the bundle's check compares the tree's digest before the seal and fails exactly where export refuses, a law's missing decode rungs printed and passing. Amends `13` D80, D81. | 2026-12-01 ([#4334](https://github.com/jgong5/ATOM/issues/4334)); each side's variables and the check's verdict the same day ([#4358](https://github.com/jgong5/ATOM/issues/4358)) |
+| D122 | A calibration carried to a CPU machine as one bundle: `store/`, a copy of each entry the run's resolution loads; `inputs/`, each file the command names outside the tree; and `manifest.json`, the command whole with its environment and each entry's and file's digest, restating no key. Written by `compass run --export` and `deploy.sh B export`, and at `calibrate.sh`'s end, refusing op-level and `--coverage` runs, `--on` and a run switch set; checked and replayed by `--bundle B` on `compass run` and `deploy.sh run`, which takes the place of every flag it replays but the per-run ones, the model directory the user's. A carried path is no part of the configuration, the check holding the replay's to the export's key by key. The idle and wake values are held by the laws of the side they price (#4380, #4341), their variables gone, and `--check` names stale a law fitted before that needs one. The image, tree, model, atomesh and workload stay the user's. A deployment's side resolves its laws under the variables its instances start with, `PREFILL_ENV` or `DECODE_ENV` and `--env` over the process's, wherever it resolves, so no side's variables need `--on`; the bundle's check compares the tree's digest before the seal and fails exactly where export refuses, a law's missing decode rungs printed and passing. Amends `13` D80, D81. | 2026-12-01 ([#4334](https://github.com/jgong5/ATOM/issues/4334)); each side's variables and the check's verdict the same day ([#4358](https://github.com/jgong5/ATOM/issues/4358)) |
+| D123 | xPyD deployments: a block's `deployment` takes `<x>p<y>d`, every instance of a side taking its block, `per_concurrency` refused above one instance a side; laws looked up by key, which x and y move not, the reuse check judging one instance a side and adding a fifth requirement, a P/D prefill side's `relay` term; each side's laws from the designed calibration of `scripts/compass/calib/README.md`, by a route pending the owner's confirmation and a spike: each side on one server under the variables its key was resolved under, the index cache dtype the side resolves and the side's Mono poll spacing, its one-server key held to the side's, the dry run on a law fitted from its smoke record, the space's `calibration_config` its config, and the `relay` term from one 1P1D record of the pair; `compass advice` printing those commands into a store it keeps, and no `calibrate.sh` record list; each point's C/x and C/y reported beside its side's covered load; the block field `router` optional, left out Compass's flags and atomesh's default policy; one Store a point from prefill instance 0; D111's GPU count over every instance; results D111's, rows naming the shape and router. Amends D109, D110, D111, D112, D113 and `07` D119. | 2026-12-06 ([#4483](https://github.com/jgong5/ATOM/issues/4483), [Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7454167831)); the route pending the owner and the spike |
 
 ---
 
 ## Open items
 
 T108 to T114, and D122's T138 and T139, registered in [`12_open_items.md`](12_open_items.md)
-under *Topic 19*.
+under *Topic 19*. D123 states a route for T121, a designed calibration of a 1P1D side,
+which stays open until the owner confirms the route and the spike measures it; the Ruling
+on #4483 settles T120 for a P/D side.

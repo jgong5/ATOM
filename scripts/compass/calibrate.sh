@@ -69,8 +69,9 @@
 # OUT gets each step's directory and log (<step>.log, and <step>.client.log for
 # a record): warm/, memory/, cal<k>-c<C>/ for the k-th RECORD, fit_steps/ and
 # fit_host/, on 1P1D memory_<side>/, fit_steps_<side>/ and fit_host_<side>/
-# for each side FIT names; store/, the store, unless STORE names one; inputs,
-# what the first run was given, which a run given other inputs refuses; and
+# for each side FIT names; bundle/ (below); store/, the store, unless STORE
+# names one; inputs, what the first run was given, which a run given other
+# inputs refuses; and
 # status, a line per step's start, end with its wall seconds, or failure with
 # its reason, each stamped with its UTC time and appended by every run, and once
 # a run has fitted every law `end calibration` with the node-hours of every
@@ -82,12 +83,22 @@
 # built a JIT kernel, names it: remove that record's directory and run again. A
 # record left to take once a fit has published refuses, before it serves: the
 # fit's key names no record, so the store refuses that fit again, and the
-# calibration needs a new OUT. It prints the tokens, the law's held-out errors
-# per band, the `compass run` line that prices by the law, its DATASHEET and PTL
-# left to name and its store to hold the platform's readings (`compass fit
-# device`), each step's wall seconds as status last records them, the
-# node-hours, and this run's wall time; on 1P1D, each fitted side's tokens and
-# held-out errors, and no run line, as the store holds each side's law.
+# calibration needs a new OUT.
+# Once the laws are fitted, step bundle exports OUT/bundle, which carries the
+# calibration to a machine with no GPU (atom/compass/drive/bundle.py): `compass
+# run --export` of the run the law prices, or on 1P1D `deploy.sh export` of the
+# deployment recorded, each side's tokens and its PREFILL_ENV or DECODE_ENV,
+# under the datasheet and PTL the records' run.json state. It is done once
+# OUT/bundle holds its manifest. Where the records name no one datasheet and
+# PTL, or FIT leaves a side out, whose laws an earlier calibration's store
+# holds, it prints the export command with those left to name; a refused
+# export, such as of a store lacking the platform's readings, prints the command
+# and the refusal, which names what makes them, and fails no calibration.
+# It prints the tokens, the law's held-out errors per band, the `compass run`
+# line that prices by the law, each step's wall seconds as status last records
+# them, the node-hours, the export, and this run's wall time; on 1P1D, each
+# fitted side's tokens and held-out errors, and no run line, as the store holds
+# each side's law.
 # It exits 2 on bad arguments or inputs, or while another calibrate.sh, or a
 # step one started, runs in OUT; 90 to 99 as _lib.sh's tree checks refuse, else
 # 1 naming the step that failed, a SIGTERM, SIGINT or SIGHUP included. Under
@@ -309,12 +320,57 @@ for u in "${units[@]}"; do fit ${u:+"$u"}; done
 
 token() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["token"])' "$OUT/$1"; }
 laws=()
+# Each side's tokens; a side FIT leaves out borrows its laws, so they are left to name.
+law_prefill=PREFILL_STEP_LINEAR host_prefill=PREFILL_HOST_LAWS
+law_decode=DECODE_STEP_LINEAR host_decode=DECODE_HOST_LAWS
 for u in "${units[@]}"; do
     as=${u:+_$u}
     law=$(token "fit_steps$as/step_linear_law.json") host=$(token "fit_host$as/host_laws.json")
+    printf -v "law$as" %s "$law"
+    printf -v "host$as" %s "$host"
     echo "calibrate: ${u:+$u: }memory_readings $(token "memory$as/memory_readings.json"), step_linear_law $law, host_laws $host"
     laws+=("$u" "$OUT/fit_steps$as/step_linear_law.json")
 done
+# The calibration's bundle: of the run the law prices, or on 1P1D of the
+# deployment, under the datasheet and PTL the records' run.json state; exported
+# once nothing is left to name.
+ran=()
+for n in "${names[@]}"; do
+    for side in "${SIDES[@]:-}"; do ran+=("$OUT/$n${side:+/$side}/run.json"); done
+done
+platform=$(python3 -c 'import sys
+from atom.compass.drive.bundle import recorded_platform
+print(*recorded_platform(sys.argv[1:]) or ())' "${ran[@]}") || platform=
+read -r device ptl <<<"${platform:-DATASHEET PTL}"
+left=() vars=() flags=(--device "$device" --ptl "$ptl" "${M[@]}")
+[[ -n $platform ]] || left=(DATASHEET PTL)
+if ((${#SIDES[@]} == 0)); then
+    flags=(--step-linear "$law" --host-laws "$host" "${flags[@]}")
+    run=("$ROOT/scripts/compass/compass" run "${flags[@]}" --out DIR -- "${ATOM_ARGS[@]}")
+    bundle=(python3 -c "$CLI" run "${flags[@]}" --export "$OUT/bundle" -- "${ATOM_ARGS[@]}")
+    shown=("${run[0]}" "${bundle[@]:3}")
+else
+    for side in "${SIDES[@]}"; do
+        [[ " ${FIT[*]} " == *" $side "* ]] || left+=("${side^^}_STEP_LINEAR" "${side^^}_HOST_LAWS")
+    done
+    for v in PREFILL_ENV DECODE_ENV; do [[ -z ${!v-} ]] || vars+=("$v=${!v}"); done
+    flags=(--step-linear "$law_prefill" --step-linear "$law_decode" --host-laws "$host_prefill" --host-laws "$host_decode" "${flags[@]}")
+    bundle=("$ROOT/scripts/compass/deploy.sh" "$OUT/bundle" export "${flags[@]}"
+        --prefill -- "${PREFILL_ATOM[@]}" --decode -- "${DECODE_ATOM[@]}" --router -- "${ROUTER[@]}")
+    shown=("${bundle[@]}")
+fi
+refused=
+if ((${#left[@]} == 0)) && todo bundle manifest.json; then
+    begin bundle
+    "${bundle[@]}" >"$OUT/bundle.log" 2>&1 &
+    if wait $!; then
+        ended
+    else
+        refused="exit $?; see $OUT/bundle.log"
+        status fail bundle "$((SECONDS - began)) s: $refused"
+        current=
+    fi
+fi
 python3 - "$OUT/status" "$GPU" "${laws[@]}" <<'EOF' || fail held_out "cannot read $OUT/status or a law under $OUT"
 import json, sys, time
 
@@ -348,8 +404,14 @@ now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 open(status, "a").write(f"{now} end calibration {hours}\n")
 EOF
 # On 1P1D, compass advice runs the deployment, each side priced by its law in the store.
-if ((${#SIDES[@]} == 0)); then
-    run=("$ROOT/scripts/compass/compass" run --step-linear "$law" --host-laws "$host" --device DATASHEET --ptl PTL "${M[@]}" --out DIR -- "${ATOM_ARGS[@]}")
-    echo "calibrate: a run priced by the law: $(printf '%q ' "${run[@]}")"
+((${#SIDES[@]})) || echo "calibrate: a run priced by the law: $(printf '%q ' "${run[@]}")"
+said=$(printf '%q ' "${vars[@]}" "${shown[@]}")
+if ((${#left[@]})); then
+    echo "calibrate: no bundle until ${left[*]} are named; then export it: $said"
+elif [[ -n $refused ]]; then
+    echo "calibrate: export refused ($refused); once what it lacks is made, export again: $said"
+    cat "$OUT/bundle.log"
+else
+    echo "calibrate: bundle $OUT/bundle/manifest.json, exported by: $said"
 fi
 echo "calibrate: calibrated in $(((SECONDS - start) / 60)) min"

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""A simulated step settles its TBO forward mode as a real step does.
+"""A simulated step settles its TBO forward mode as a real step does, and a
+P/D producer's dummy decode its replay decision.
 
 Two ranks of a gloo group, through `test_dp_step_max`'s `dp2`. The real side is
 ATOM's own `ModelRunner.prepare_model`, compiled from its source with the
@@ -25,7 +26,7 @@ from test_runner_non_allocating import ATOM_RUNNER, PACKAGE, _classes
 from atom.compass.runner import projection
 from atom.compass.runner.overrides import NonAllocatingRunner
 from atom.model_engine.scheduler import ScheduledBatch
-from atom.utils.forward_context import ForwardMode
+from atom.utils.forward_context import ForwardMode, request_bucket
 from atom.utils.tbo.ubatching import prefill_tbo_vote
 
 #: The `ModelRunner` methods `prepare_model` runs up to and including `decide`.
@@ -144,3 +145,28 @@ def test_a_dp2_step_agrees_the_mode_and_payload_a_real_step_agrees(
         assert settled(simulated) == settled(real_mode)
         assert simulated.tbo_collective_active is (split is not None)
         assert view.tbo_tokens == split
+
+
+def test_a_producer_s_dummy_decode_misses_its_recorded_buckets_on_both_sides(
+    dp2,  # noqa: F811
+):
+    """Recorded at q=mtp_k+1 = 6, a producer's q=1 dummies run eagerly."""
+
+    def on_rank(rank):
+        def step():
+            r = runner(rank)
+            r.capture_sizes_np, r.enforce_eager = np.array([1, 2], np.int32), False
+            r.config.compilation_config = SimpleNamespace(cudagraph_mode=None)
+            r.tokenID_processor = SimpleNamespace(is_pd_producer=True)
+            r.drafter = SimpleNamespace(
+                is_block_drafter=False, uses_confidence_schedule=False
+            )
+            r.req_graph = {request_bucket(1, 6), request_bucket(2, 6)}
+            batch = ScheduledBatch(seqs={}, num_scheduled_tokens=[], total_tokens_num=0)
+            return real(r, batch), projection.forward_mode(batch, r)
+
+        return step
+
+    for real_mode, simulated in dp2(on_rank(0), on_rank(1)):
+        assert not real_mode.use_cudagraph
+        assert settled(simulated) == settled(real_mode)
