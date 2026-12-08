@@ -2159,6 +2159,14 @@ class NonAllocatingRunner(
         """
         from atom.model_engine.model_runner import DeviceMemoryReadings
 
+        if _config_field(self, "enable_mixed_prefill_decode"):
+            # `get_num_blocks` then runs an eager mixed prefill/decode sweep
+            # (`profile_mixed_memory`) and reads the driver again after it.
+            raise RunnerRefusal(
+                "--enable-mixed-prefill-decode sizes the KV pool off an eager "
+                "mixed prefill/decode sweep run and measured on the device; the "
+                "device model states no reading for that sweep"
+            )
         readings = _installed_readings(self)
         return DeviceMemoryReadings(
             free=readings.free.total,
