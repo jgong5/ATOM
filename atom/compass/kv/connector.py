@@ -502,15 +502,65 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         has this side's block size and runs DCP 1 or this side's DCP. A blob
         without both fields lines up when its ``hash_block_size`` is this
         side's block size or its hash block size."""
+        return self._remote_dcp(params) is not None
+
+    def _remote_dcp(self, params) -> int | None:
+        """The producer's DCP where its pages line up (`_pages_line_up`), as
+        Mooncake's `_remote_page_geometry` reads it; None where they do not."""
         block_size, dcp_size = params.get("block_size"), params.get("dcp_size")
         if block_size is not None and dcp_size is not None:
-            return int(block_size) == self._block_size and int(dcp_size) in (
+            lines_up = int(block_size) == self._block_size and int(dcp_size) in (
                 1,
                 self._dcp_size,
             )
-        return params.get("hash_block_size") in (
-            self._block_size,
-            self._hash_block_size,
+            return int(dcp_size) if lines_up else None
+        hashed = params.get("hash_block_size")
+        if hashed == self._block_size:
+            return 1
+        return self._dcp_size if hashed == self._hash_block_size else None
+
+    def _receive_offset(self, params, num_blocks: int, num_cached: int) -> int:
+        """The decode blocks a receive keeps of the `num_cached` its prefix
+        cache holds, as Mooncake's worker slices them and its admission
+        charges them (`_receive_block_offset`, #4114): none where the pages do
+        not line up, where that prefix covers every one of the `num_blocks`
+        destination blocks, or, unchunked, the source blocks it skips (this
+        side's DCP over the producer's a block) cover every one P holds. A
+        per-request state moves whole as a slot (`supplies_state`, #3901), so
+        it forces no full transfer."""
+        remote = self._remote_dcp(params)
+        if remote is None or self._hash_block_size <= 0:
+            return 0
+        sources = len(params.get("remote_block_ids") or [])
+        if (
+            num_cached < 0
+            or num_cached >= num_blocks
+            or (
+                not params.get("chunked_transfer")
+                and num_cached * (self._dcp_size // remote) >= sources
+            )
+        ):
+            return 0
+        return num_cached
+
+    def pd_receive_block_offset(self, seq, num_blocks, num_cached_blocks):
+        """The first destination block a decode's receive takes, as Mooncake's
+        consumer answers its admission (`_receive_offset`); None for any other
+        load."""
+        params = seq.kv_transfer_params or {}
+        if self.is_producer or not params.get("do_remote_prefill"):
+            return None
+        return self._receive_offset(params, num_blocks, num_cached_blocks)
+
+    def supplies_state(self, seq) -> bool:
+        """A decode's receive of a per-request state model: its producer
+        writes the state whole into the slot, as Mooncake's does (#3901), so
+        admission resumes none of this node's own."""
+        params = seq.kv_transfer_params or {}
+        return (
+            not self.is_producer
+            and seq.has_per_req_cache
+            and bool(params.get("do_remote_prefill"))
         )
 
     def update_state_after_alloc(self, seq) -> None:
@@ -537,14 +587,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 f"request {seq.id!r} was prefilled over {stages} pipeline stages, "
                 f"and this connector prices {len(self._transfer)}"
             )
-        computed = 0
-        if (
-            self._pages_line_up(params)
-            and self._hash_block_size > 0
-            and not seq.has_per_req_cache
-        ):
-            computed = seq.num_cached_tokens // self._hash_block_size
-        blocks = len(seq.block_table) - computed
+        cached = (
+            seq.num_cached_tokens // self._hash_block_size
+            if self._hash_block_size > 0
+            else 0
+        )
+        blocks = len(seq.block_table) - self._receive_offset(
+            params, len(seq.block_table), cached
+        )
         self._queued.append((seq.id, params, blocks))
 
     def device_done(self, end: float | None) -> None:
