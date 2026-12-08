@@ -52,8 +52,9 @@ KV, and replays as the target's modules do. On a step that samples, a decode
 step or a prefill that produces output, that pass runs before
 `forward_done_event`, inside the target's time.
 
-A module with `passes` is a serial drafter's (MTP), which runs once for each
-draft token. Its first pass runs the step's own rows, unpadded, its MoE
+A module with `passes` is a serial drafter's (MTP or Eagle3), which runs once
+for each draft token, or with `passes` 1, once before them (Eagle3's `fc`,
+in its first pass). Its first pass runs the step's own rows, unpadded, its MoE
 gathering `draft_moe_rows`; on a step that samples nothing that pass alone
 runs, writing the drafter's KV. On a step that drafts, one that samples or,
 under a data-parallel group, a middle chunk, whose propose runs for the
@@ -187,12 +188,17 @@ class Module:
     `hc_head` (residual copies, width), a pass (elements a token; a `norm`'s
     second, those of them it writes in fp8), `act` (output
     elements a token), `gated_norm` (elements a token), `attention` (heads,
-    KV heads, head dim), `linear_attention` (value heads, key heads, key dim,
-    value dim), `kda` (heads, head dim, 1 where its decode rows run
-    ReplaySSM), `mhc`
+    KV heads, head dim, then where it attends a sliding window, the window and
+    1 where a prefill row reads its whole context, 0 where every row reads only
+    the keys its queries attend, under unified attention), `linear_attention`
+    (value heads, key heads, key dim, value dim), `kda` (heads, head dim, 1
+    where its decode rows run ReplaySSM), `mhc`
     (residual copies, width), `sparse_attention` (heads, head dim, window,
     compression ratio, top k, indexer heads and head dim, then optionally the
-    most compressed entries the indexer scores), `mla_attention`
+    most compressed entries the indexer scores), `block_sparse_attention`
+    (heads, KV heads, head dim, top-k blocks, block width, indexer heads and
+    head dim, no indexer heads where the layer reuses an earlier layer's
+    selection), `mla_attention`
     (heads, the decode kernel's padded heads, latent, rope, no-rope and value
     widths), `mla_up` (heads, no-rope and value widths, latent width), `moe`
     as `run.modules` reads it, `index_keys` (index dim, head dim, compression
@@ -202,13 +208,15 @@ class Module:
     collective it joins, 1 for none; `fused` that the collective runs in the
     module's kernel; `layer` the decoder layer it sits in, -1 outside them;
     `wire` the formats a `moe`'s all-to-all dispatch and combine send;
-    `index` the format a `sparse_attention`'s indexer scores at; `replay`
+    `index` the format a `sparse_attention`'s or `block_sparse_attention`'s
+    indexer scores at; `replay`
     the rows of each finishing request a replayed prefill runs it on, 0 for
     every row; `draft` a drafter's block width, `CONTEXT` for a drafter's
     module on the target's rows, 0 for the target's; `kv` the format of the
     cache an `mla_up` gathers a prefill's context from, and `chunk` the
     cached tokens past which it gathers only those, 0 for none; `passes` a
-    serial drafter's passes, one a draft token, 0 for any other module;
+    serial drafter's passes, one a draft token, 1 for one of its modules that
+    runs once before them, 0 for any other module;
     `gathers` that a `gemm`'s collective all-gathers its output shards over
     `ranks` rather than all-reducing its output; `head` that it runs on the
     rows the LM head samples, before it, none where that samples none;
@@ -269,6 +277,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return Work({ACT: 2 * tokens * mix * copies * width}, moved)
     if m.kind == "sparse_attention":
         return _sparse_attention(m, view.requests)
+    if m.kind == "block_sparse_attention":
+        return _block_sparse_attention(m, view)
     if m.kind == "index_keys":
         return _index_keys(m, view.requests)
     if m.kind == "block_attention":
@@ -319,6 +329,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     rows = view.requests
     if m.kind == "kda":
         return _kda(m, view)
+    if m.kind == "attention" and len(d) > 3:
+        return _windowed_attention(m, rows)
     if m.kind == "attention":
         q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
         return attention(q, kv, d[0], d[2], d[1], kv_fmt=m.fmt)
@@ -562,6 +574,32 @@ def _index_scores(rows, ratio, heads, dim, fmt, cap=None) -> Work:
     return Work({fmt: 2 * heads * dim * scored}, entries * dim * ELEMENT_BYTES[fmt])
 
 
+def _windowed_attention(m: Module, rows) -> Work:
+    """Dense attention over a sliding `window`, as `PagedAttentionImpl` runs
+    it: a query at position `p` attends the last `min(p, window)` keys, every
+    kernel skipping the tiles before them, so the products are
+    `_sparse_reads`' over the window, at `attention`'s rate. Q is read and O
+    written in bf16, and each request's keys and values read once at `fmt`.
+    Under unified attention (not `whole`), which runs every row, each row
+    reads the span its first query's window opens. Else a prefill row reads
+    its whole context (the CK kernel's new rows, the cached ones gathered
+    first by `_gather_prefix_and_concat_kv`), and a decode row its last
+    `window`, where the gluon kernel starts: at most what unified attention
+    reads past gluon's limit."""
+    heads, kv_heads, dim, window, whole = m.dims
+    keys, read = _sparse_reads(rows, window, 0)[0], 0
+    for r in rows:
+        if not whole:
+            read += min(r.context_tokens, r.query_tokens + window - 1)
+        elif r.decode:
+            read += min(r.context_tokens, window)
+        else:
+            read += r.context_tokens
+    moved = sum_tokens(rows) * 2 * heads * ELEMENT_BYTES[ACT]
+    moved += read * 2 * kv_heads * ELEMENT_BYTES[m.fmt]
+    return Work({_wider(ACT, m.fmt): 4 * heads * dim * keys}, moved * dim)
+
+
 def _sparse_attention(m: Module, rows) -> Work:
     """V4's attention (`_sparse_products`) at Q's format `act` and the KV's
     `fmt`, at most the top `k` compressed entries where it has a top k, which
@@ -585,6 +623,56 @@ def _index_keys(m: Module, rows) -> Work:
     return gemm(made, index_dim, head_dim) + elementwise(
         made * index_dim, reads=0, fmt=m.fmt
     )
+
+
+def _block_keys(n: np.ndarray, top: int, block: int) -> np.ndarray:
+    """The keys a query at each position `1..n` attends over its `top`
+    selected `block`-token blocks, summed, for each `n`: every key before it
+    while it has at most `top` blocks, else `top - 1` whole blocks and its own,
+    `(p - 1) % block + 1` keys. Exact where the selection pins each query's
+    own block, as MiniMax-M3's does; the least it can attend otherwise."""
+    past = np.maximum(n - top * block, 0)  # positions past the first top blocks
+    dropped = past + _prefix(np.maximum(past - 1, 0), block)  # blocks not attended
+    return n * (n + 1) // 2 - block * dropped
+
+
+def _block_sparse_attention(m: Module, view: BatchView) -> Work:
+    """MiniMax-M3's sparse attention (`SparseMHAPagedAttentionImpl`) over the
+    step's rows, a pad row holding no context.
+
+    Its indexer (`minimax_m3_index_topk`, `minimax_m3_index_topk_decode`)
+    scores each new query at each index head against every key before it,
+    one product of the index dim at the wider of the index query's format and
+    the cache's `index`: the prefill scorer casts the query to the cache's
+    format, the decode scorer lifts the key to the query's, which is bf16, or
+    e4m3 over an fp4 cache. It reads that query once and each request's index
+    keys once. A layer that reuses an earlier layer's selection scores none.
+    The top-`top` selection runs no product, and the block scores it reads are
+    the module's own (`10` D64): it adds no work.
+    The attention (`sparse_pa_per_row`) attends each query over its selected
+    blocks (`_block_keys`), two products of the head dim per head and key at
+    the wider of Q's format `act` and the KV's `fmt`. The blocks a request
+    reads include those its last query selects, whose K and V are counted
+    once at each KV head; Q is read at `act`, O written in bf16.
+    """
+    heads, kv_heads, dim, top, block, index_heads, index_dim = m.dims
+    rows = view.requests
+    seen = np.array([r.context_tokens for r in rows])
+    held = seen - np.array([r.query_tokens for r in rows])
+    upto = _block_keys(seen, top, block)
+    keys = int((upto - _block_keys(held, top, block)).sum())
+    last = int((upto - _block_keys(np.maximum(seen - 1, 0), top, block)).sum())
+    tokens = sum_tokens(rows)
+    moved = tokens * heads * dim * (ELEMENT_BYTES[m.act] + ELEMENT_BYTES[ACT])
+    moved += last * 2 * kv_heads * dim * ELEMENT_BYTES[m.fmt]
+    work = Work({_wider(m.act, m.fmt): 4 * heads * dim * keys}, moved)
+    if not index_heads:
+        return work
+    q = "fp8" if m.index == "fp4" else ACT
+    rate = _wider(m.index, "fp8" if view.prefill else q)
+    moved = tokens * index_heads * index_dim * ELEMENT_BYTES[q]
+    moved += sum_context(rows) * index_dim * ELEMENT_BYTES[m.index]
+    return work + Work({rate: 2 * index_heads * index_dim * _pairs(rows)}, moved)
 
 
 def _block_attention(m: Module, rows) -> Work:
