@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import functools
 import gc
+import inspect
 import json
 import os
 import pathlib
@@ -1182,12 +1183,20 @@ def test_v41_fp4_pick_s_block_maxima_and_top_k_count_and_rank_their_packed_rows(
     assert ranked[7:8].eq(0).all() and ranked[11:].eq(0).all()
 
 
+def _on_arch(monkeypatch, arch):
+    """This device's arch `arch`, as Compass and aiter's decode top-k rule read
+    it, the rule's card an MI355X of 256 CUs, with aiter's FlyDSL switch unset."""
+    monkeypatch.setattr("atom.compass.capture.forward.device_arch", lambda: arch)
+    monkeypatch.setattr("aiter.ops.topk_decode_gate.get_gfx_runtime", lambda: arch)
+    monkeypatch.setattr("aiter.ops.topk_decode_gate.get_cu_num_device", lambda i: 256)
+    monkeypatch.delenv("AITER_DISABLE_FLYDSL_TOPK_DECODE", raising=False)
+
+
 def _pick(monkeypatch, arch, k, env=None):
     """V4.1's pick's HIP top-k of k as a prefill of 256 tokens traced it, 32
     index blocks, on `arch` with aiter's FlyDSL switch at `env`; and the list
     each point's records go to."""
-    monkeypatch.setattr("atom.compass.capture.forward.device_arch", lambda: arch)
-    monkeypatch.delenv("AITER_DISABLE_FLYDSL_TOPK_DECODE", raising=False)
+    _on_arch(monkeypatch, arch)
     if env:
         monkeypatch.setenv("AITER_DISABLE_FLYDSL_TOPK_DECODE", env)
     records, I32 = [], "torch.int32"
@@ -1232,23 +1241,41 @@ def test_a_v41_prefill_pick_widened_to_its_k_runs_the_top_k_aiter_dispatches_the
     assert [call[b].tolist() for b in bounds] == [ends] * len(bounds)
 
 
-def _wrapped(kernel, rows, width, k=512):
-    """A stable top-k of `rows` rows aiter's decode wrapper launched on `kernel`
-    over logits `width` wide, each row's bound the staged one."""
+def _wrapped(kernel, rows, width, k=512, stable=True, bound=None):
+    """A top-k of `rows` rows aiter's decode wrapper launched on `kernel` over
+    logits `width` wide, each row's bound the staged one, the multi-CTA one's
+    call stating `bound` as its `max_row_len`."""
     I32, plane = "torch.int32", ("logits", _t([rows, width], "activation"))
     ends = _t([rows], "metadata", dtype=I32)
     out = ("indices", _t([rows, k], "activation", dtype=I32))
-    ints = [("stride0", width), ("stride1", 1), ("k", k), ("stable", True)]
+    ints = [("stride0", width), ("stride1", 1), ("k", k), ("stable", stable)]
     if kernel == ops._PICK:
         scratch = ("workspace", _t([1], "activation", dtype="torch.uint8"))
         args = [("next_n", 1), ("seqLens", ends), out, ("numRows", rows)]
         return _leaf(kernel, plane, *args, *ints, scratch)
     if kernel == ops._MULTI:
         args = [("next_n", 1), ("seq_lens", ends), out, ("num_rows", rows)]
-        return _leaf(kernel, plane, *args, *ints, ("row_starts", None))
+        ints += [("max_row_len", bound), ("row_starts", None)]
+        return _leaf(kernel, plane, *args, *ints)
     args = [("row_starts", ends), ("row_ends", ends), out, ("values", None)]
     args += [("num_rows", rows), *ints, ("is_decode", True), ("next_n", 1)]
     return _leaf(kernel, plane, *args, ("packed_rows", False))
+
+
+VISIBLE = list(range(1025, 1281))
+
+
+def _widened_on_gfx950(monkeypatch, top_k):
+    """`top_k`'s record and call at a prefill of 256 tokens past 1024 cached,
+    which ranks 5 times the columns it traced, on gfx950; the call one its
+    timed kernel takes."""
+    _on_arch(monkeypatch, "gfx950")
+    records = []
+    monkeypatch.setattr(ops, "_journal", lambda path, got: records.extend(got) or got)
+    [call] = _v41_index(monkeypatch, VISIBLE, [top_k], prefill(256, 1), 1024)
+    [record] = records
+    inspect.signature(ops._function(record.get("timed", top_k.name))).bind(**call)
+    return record, call
 
 
 @pytest.mark.parametrize(
@@ -1267,21 +1294,31 @@ def _wrapped(kernel, rows, width, k=512):
 def test_a_widened_gfx950_top_k_runs_the_kernel_aiter_s_gate_picks_by_width_and_rows(
     monkeypatch, kernel, rows, width, want
 ):
-    # a prefill of 256 tokens past 1024 cached ranks 5 times the columns it
-    # traced; aiter's gfx950 gate takes a stable call of k 512 to 20000
-    # columns at 128 rows, 32768 to 65535 at 16, 65536 to 131072 at 32
-    monkeypatch.setattr("atom.compass.capture.forward.device_arch", lambda: "gfx950")
-    monkeypatch.delenv("AITER_DISABLE_FLYDSL_TOPK_DECODE", raising=False)
-    records, visible = [], list(range(1025, 1281))
-    monkeypatch.setattr(ops, "_journal", lambda path, got: records.extend(got) or got)
-    top_k = _wrapped(kernel, rows, width)
-    [call] = _v41_index(monkeypatch, visible, [top_k], prefill(256, 1), 1024)
+    # aiter's gfx950 rule gives a stable call of k 512 its single-launch
+    # kernel to 20000 columns at 128 rows, 32768 to 65535 at 16, 65536 to
+    # 131072 at 32
+    record, call = _widened_on_gfx950(monkeypatch, _wrapped(kernel, rows, width))
 
-    [record] = records
     assert record.get("timed", kernel) == want
     assert call["logits"].shape == (rows, 5 * width)
     bounds = ("row_starts", "row_ends") if want == ops._TOPK else ("seq_lens",)
-    assert [call[b].tolist() for b in bounds] == [visible[:rows]] * len(bounds)
+    assert [call[b].tolist() for b in bounds] == [VISIBLE[:rows]] * len(bounds)
+
+
+@pytest.mark.parametrize("bound, want", [(65536, ops._MULTI), (None, ops._TOPK)])
+def test_a_widened_gfx950_top_k_aiter_s_rule_runs_adaptively_stays_on_flydsl_s_entry(
+    monkeypatch, bound, want
+):
+    # an unstable call of k 256 over 5000 columns at 16 rows: no single-launch
+    # band of gfx950 takes k 256, but once the call bounds its rows, the
+    # bound rounds up to the adaptive band of 8192 columns to 16 rows
+    top_k = _wrapped(ops._MULTI, 16, 1000, k=256, stable=False, bound=bound)
+    record, call = _widened_on_gfx950(monkeypatch, top_k)
+
+    assert record.get("timed", ops._MULTI) == want
+    assert call["logits"].shape == (16, 5000)
+    bounds = ("row_starts", "row_ends") if want == ops._TOPK else ("seq_lens",)
+    assert [call[b].tolist() for b in bounds] == [VISIBLE[:16]] * len(bounds)
 
 
 def test_a_v41_prefill_pick_s_points_either_side_of_its_k_fit_one_family_by_context(

@@ -342,7 +342,13 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
     rec.own_draft = any("t_draft_read_ns" in s for s in steps)
     kinds = [_kind(s, b) for s, b in zip(steps, step_labels.busy_gaps(steps))]
     admits = step_labels.admissions(steps)
-    for s, kind, admitted in zip(steps, kinds, admits):
+    # A law with the save column (`step_labels.SAVE_POLL_ENV`) prices it from
+    # the steps' own saves.
+    saving = any(
+        step_labels.SAVE_POLL_COLUMN in c for v in columns.values() for c in v.values()
+    )
+    save_q = step_labels.save_poll_q(steps) if saving else [0.0] * len(steps)
+    for s, kind, admitted, sq in zip(steps, kinds, admits, save_q):
         if (view := views.get(s["step"])) is None:
             raise ValueError(f"step {s['step']} has no labelled sample to price")
         rec.laws, rec.columns = hosts, columns
@@ -361,7 +367,14 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
             total_seqs_num_prefill=len(view.prefill),
             produces_output=lambda out=s["produces_output"]: out,
             compass_admitted=None if kind == "idle" else admitted,
-            compass_launch=rec.predicted(view),
+            # One rank's record: its own parks (`step_labels.parked_tokens`),
+            # where a run takes its group's largest.
+            compass_parked=step_labels.parked_tokens(s),
+            compass_launch=(
+                {**rec.predicted(view), step_labels.SAVE_POLL_COLUMN: sq}
+                if saving
+                else rec.predicted(view)
+            ),
             compass_path=rec.path(view),
         )
         clock[0] = exit_ + out_s

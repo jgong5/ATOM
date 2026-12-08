@@ -127,8 +127,12 @@ def forward_mode(batch: Any, runner: Any) -> ForwardMode:
     settles a query length as well, and that is what `is_block_drafter` feeds.
     The width and the replay decision come from `capture_sizes`,
     `enforce_eager`, the attention builder's `step_needs_eager`,
-    `tbo_decode_graphs`, the batch and the collective alone; the group's running tokens land in the runner's own
-    `running_tokens_per_dp_rank`, as the real forward's do.
+    `tbo_decode_graphs`, the request buckets a P/D producer keeping its
+    drafter looks its decodes up in (`graph_shapes`, ATOM's
+    `_producer_graph_shapes`, over the buckets `capture_cudagraph` states),
+    the batch and the collective alone; the group's running tokens land in the runner's own
+    `running_tokens_per_dp_rank`, as the real forward's do. A runner holding
+    no stated buckets passes none, as `_producer_graph_shapes` would.
     """
     dp_size = _data_parallel_size(runner)
     tbo_on = runner.config.enable_tbo
@@ -155,6 +159,11 @@ def forward_mode(batch: Any, runner: Any) -> ForwardMode:
         ),
         max_seqlen_q=batch.num_spec_step + 1,
         running_tokens_per_dp_rank=runner.running_tokens_per_dp_rank,
+        graph_shapes=(
+            None
+            if getattr(runner, "req_graph", None) is None
+            else runner._producer_graph_shapes()
+        ),
         tbo_decode=bool(runner.config.enable_tbo_decode),
         tbo_decode_graphs=runner.tbo_decode_graphs,
     )

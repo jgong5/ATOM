@@ -1456,8 +1456,18 @@ Mooncake role, here `D` and `KV`:
 compass trace ops --model <DeepSeek-V4-Pro> --tp 8 --arch gfx950 --width 1 --width 8 \
   --width 32 --store S -- D --kv-transfer-config KV
 compass measure ops --width 1 --width 8 --width 32 --context 8192 --llc-mib 256 \
+  --reach scripts/compass/reach/deepseek-v4-pro-dpa8-ep8.json \
   --gpu 0,1,2,3,4,5,6,7 --store S --out O -- D --kv-transfer-config KV --enforce-eager --level 0
 ```
+
+`--reach` names V4-Pro DPA8-EP8's reach table, from
+[#4346](https://github.com/jgong5/ATOM/issues/4346) and
+[#4428](https://github.com/jgong5/ATOM/issues/4428)'s live decode cells: per bin of group
+rows, the experts live rows reach on a rank against uniform routing's. A decode point of
+aiter's fused MoE draws its expert ids within each rank's pool sized to its bin, keyed
+apart from a uniform point; rows no bin holds refuse the point, and prefill points and
+MORI's leaves draw uniformly (`atom/compass/bench/routing.py::Reach`). A table of another
+model, EP width or drafts refuses the run.
 
 `measure ops` skips a point its store holds, so each repeat measures into a copy of
 the traced store of its own. `fit ops` prices both leaves over their message bytes,
@@ -1672,7 +1682,7 @@ each side under the EP8 cell's arguments and environment, with these differences
   today's keys by `python3 scripts/compass/migrate_keys.py --machines tests/compass/machines
   --store OLD NEW`. Over `NEW`, `measure ops --plan` measures only what EP8 adds: on one
   GPU the routed MoE over one rank's experts, and on all eight the collectives, MORI's
-  dispatch and combine among them.
+  dispatch and combine among them; each run passes `--reach` as above.
 - **MORI on the prefill side.** A prefill step's shape under DP-attention states its
   group's rows, `G=`, and a MORI exchange there takes about what its largest rank sends,
   not `G`. `measure ops` sends each rank its own share of `G` through MORI's dispatch and
@@ -1800,10 +1810,12 @@ store. A record without a store touches no library.
    `compass fit host` on the calibration records alone; each prints its store token.
    Steps 1 to 3, after a warm record, are `calibrate.sh $R/cal 1 4 16 "trace 16" "trace 4"` with
    `MODEL`, `GPU`, `TRACES` and `AIPERF_PYTHON` set, its store the one `STORE`
-   names, else `$R/cal/store`; it reads no platform, so it prints the tokens, the law's held-out
-   errors per band and the `compass run` line of step 5 with `$M` left as `--device
-   DATASHEET --ptl PTL`. `$R/cal/store` holds no `platform_readings` entry, and step 5's
-   `compass run` refuses a store with none: publish one into it with
+   names, else `$R/cal/store`; it prints the tokens, the law's held-out errors per band and
+   the `compass run` line of step 5, `$M` the datasheet and PTL its records state, and
+   exports that run's bundle into `$R/cal/bundle` once its store holds every input the
+   run reads. `$R/cal/store` holds no `platform_readings` entry, so the export, as step
+   5's `compass run`, refuses it, and calibrate.sh prints the export command: publish one
+   into it with
    `compass measure device` and `compass fit device`, as the platform's bullet in
    [QUICKSTART.md](QUICKSTART.md#environment) does, before step 5, or name a
    store that holds one as `STORE`. A RECORD after its
