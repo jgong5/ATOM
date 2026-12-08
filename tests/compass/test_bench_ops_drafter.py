@@ -15,6 +15,7 @@ holds them, reaches each leaf's launch off the card (`v41_ops_rehearsal.py`).
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -36,7 +37,7 @@ from test_capture_ir import MAIN
 from test_capture_v41_flash import CONFIG as V41
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
-from atom.compass.artifacts import ArtifactRefusal, Rule
+from atom.compass.artifacts import ArtifactRefusal, ArtifactStore, Kind, Rule, Topology
 from atom.compass.backends.op_graph import KV
 from atom.compass.bench import ops
 from atom.compass.capture.forward import decode, prefill
@@ -518,7 +519,7 @@ SHAPES = ["--width", "4", "--prefill", "124", "1"]
 #: Kernels only the drafter launches: its draft-KV pass's tail, its block's
 #: attention and its Markov sampler.
 OWN_KERNELS = {
-    "atom.model_ops.deepseek_v41.dspark:fused_draft_kv_tail",
+    "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail",
     "atom.model_ops.sparse_attn_v4:_sparse_attn_triton",
     "atom.model_ops.dspark_markov_argmax:_launch",
 }
@@ -536,13 +537,14 @@ def _run(*argv):
         env=env,
     )
     assert done.returncode == 0, done.stderr[-4000:]
+    return done.stdout
 
 
 @pytest.fixture(scope="module")
-def rehearsed(model_dir, tmp_path_factory):  # noqa: F811
-    """Each leaf of the drafter's graphs alone at a decode of 4 rows of 1024
-    tokens and a prefill of 124 past as many, traced at TP2 on gfx950, as
-    the rehearsal records it."""
+def traced(model_dir, tmp_path_factory):  # noqa: F811
+    """The drafter's model and `trace ops`' store of its graphs at a decode of
+    4 rows and a prefill of 124 tokens, traced at TP2 on gfx950; and each graph
+    it published, by its shape, with its declarations."""
     root = tmp_path_factory.mktemp("drafter")
     (model := root / "model").mkdir()
     shutil.copy(V41, model / "config.json")
@@ -550,13 +552,45 @@ def rehearsed(model_dir, tmp_path_factory):  # noqa: F811
         shutil.copy(model_dir / name, model / name)
     store, tp = root / "store", ["--tp", "2"]
     trace = ["trace", "ops", "--model", model, *tp, "--arch", "gfx950"]
-    _run("-c", MAIN, *trace, "--store", store, *SHAPES, "--", *CELL.split())
+    printed = _run("-c", MAIN, *trace, "--store", store, *SHAPES, "--", *CELL.split())
+    held, rank = ArtifactStore(str(store)), next(iter(Topology().ranks()))
+    entries = [
+        held.read(held.key_from_token(Kind.OP_GRAPH, token))
+        for token in re.findall(r"^published .* as (\w+)$", printed, re.MULTILINE)
+    ]
+    declared = [
+        (e.key.values["shape"], json.loads(e.read_member("declared", rank, "json")))
+        for e in entries
+    ]
+    return root, declared
+
+
+@pytest.fixture(scope="module")
+def rehearsed(traced):
+    """Each leaf of the drafter's graphs alone at those shapes, the decode's rows
+    of 1024 tokens and the prefill past as many, as the rehearsal records it."""
+    root, _ = traced
     harness = pathlib.Path(__file__).with_name("v41_ops_rehearsal.py")
-    point = [*SHAPES, "--context", "1024", "--llc-mib", "256", "--store", store]
-    atom = ["--model", model, "-tp", "2", "--enforce-eager", "--level", "0"]
+    point = [*SHAPES, "--context", "1024", "--llc-mib", "256"]
+    point += ["--store", root / "store"]
+    atom = ["--model", root / "model", "-tp", "2", "--enforce-eager", "--level", "0"]
     flags = ["--drafter", "--arch", "gfx950"]
     _run(harness, root / "drafter.json", *flags, *point, "--", *atom, *CELL.split())
     return json.loads((root / "drafter.json").read_text())
+
+
+def test_the_sampled_ids_copy_to_the_host_crosses_the_step_at_both_shapes(traced):
+    """ATOM's copy of a step's sampled ids to the host runs on its token
+    processor's copy stream past the step: the drafter's propose waits there
+    on the last step's draft ids' copy alone, so no graph holds it."""
+    _, declared = traced
+    crossing = {
+        (shape, tuple(op["out"][0]))
+        for shape, held in declared
+        for op in held["left_out"]
+        if op["why"] == "step-crossing" and op["op"] == "aten.to.dtype_layout"
+    }
+    assert crossing == {("decode B=4", (4, 6)), ("prefill T=124 B=1", (1,))}
 
 
 def test_each_leaf_of_a_drafter_s_graphs_reaches_its_launch(rehearsed):
@@ -578,7 +612,7 @@ def test_the_draft_block_takes_what_its_drafter_builds_from_its_anchors(rehearse
         (f"{v41}.dspark:draft_step_indices", "positions"): "anchors",
         (f"{v41}.rope_window:_launch_rope_window", "positions"): "positions",
         ("atom.model_ops.sparse_attn_v4:_sparse_attn_triton", "topk_idxs"): "indices",
-        ("aiter._inverse_rope_group_quant_kernel.default", "positions"): "positions",
+        ("aiter_routed.inverse_rope_group_quant.default", "positions"): "positions",
     }
     taken = {
         (r["shape"], r["op"], slot, r["bound"].get(slot))
@@ -599,7 +633,7 @@ def test_the_draft_kv_tail_and_the_cursor_commit_take_what_atom_passes_them(
     """The draft-KV tail of a replayed prefill takes the step's positions at
     its tail's rows, and a decode's cursor commit its block's anchor rows and
     its step's segment starts, each request its own staged rows."""
-    tail = "atom.model_ops.deepseek_v41.dspark:fused_draft_kv_tail"
+    tail = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
     commit = "atom.model_ops.attentions.deepseek_v41.speculative:_launch_commit_cursors"
     taken = {
         (r["shape"], r["op"], slot, r["bound"].get(slot))

@@ -659,6 +659,7 @@ class _Recorder(TorchDispatchMode):
     def start(self):
         self.layer, self.items, self.left_out = None, [], []
         self.leaf = None  # the frame of the leaf call in progress
+        self.forked = {}  # each side stream's earliest fork no join answered, its tick
 
     def __exit__(self, *exc):
         super().__exit__(*exc)
@@ -878,16 +879,25 @@ class _Recorder(TorchDispatchMode):
             return value.key
         return referenced(self.runner, value.key)
 
-    def wait(self, waiter, waited):
-        """A side stream waiting on the main one forks; the reverse joins."""
+    def wait(self, waiter, waited, at=None, now=None):
+        """A side stream waiting on the main one forks; the reverse joins,
+        unless it waits on an event recorded (at tick `at`) before the side
+        stream's earliest fork no join answered: that orders none of the fork's
+        work, as ATOM's wait for the last step's draft ids' copy orders none of
+        this step's sampled ids' copy on the same stream."""
         if not self.on:
             return
+        now = next(driverless.ticks) if now is None else now
         if self.leaf is not None:
-            self.inner.append(lambda: self.wait(waiter, waited))
+            self.inner.append(lambda: self.wait(waiter, waited, at, now))
             return
         if waited is driverless.main_stream and waiter is not waited:
+            self.forked.setdefault(waiter.stream_id, now)
             item = Fork(waiter.stream_id)
         elif waiter is driverless.main_stream and waited not in (None, waiter):
+            if at is not None and at < self.forked.get(waited.stream_id, at):
+                return
+            self.forked.pop(waited.stream_id, None)
             item = Join(waited.stream_id)
         else:
             return

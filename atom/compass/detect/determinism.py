@@ -11,9 +11,12 @@ The text is the rows sorted by `(time, LP, channel, seq)`, the time being
 and messages handed over, and the sort takes that order out. It is stable, so
 rows of one LP under one key keep the order the LP produced them in, and the
 channel is in the key, so two channels between one pair of LPs stay apart.
-"""
 
-from dataclasses import dataclass
+A recorder keeps each row as the tuple it was given, ``(lp, time_from,
+time_to, event, channel, seq, detail)``; only the text reads them as names and
+seconds. A run records a row for every step of every LP, so a row costs a
+tuple until then.
+"""
 
 #: The header line, so a table of one configuration is never compared as if
 #: it were a table of another.
@@ -23,55 +26,36 @@ CONFIGURATION_PREFIX = "configuration "
 ENDS_HERE = "<the record ends here>"
 
 
-@dataclass(frozen=True)
-class StepRow:
-    """One event of one LP. `channel` and `seq` are empty on a step row."""
+def _key(row: tuple) -> tuple:
+    lp, _, time_to, _, channel, seq, _ = row
+    return (float(time_to), str(lp), channel, seq)
 
-    lp: str
-    time_from: float
-    time_to: float
-    event: str
-    channel: str = ""
-    seq: int | str = ""
-    detail: str = ""
 
-    def key(self) -> tuple:
-        return (self.time_to, self.lp, self.channel, self.seq)
-
-    def __str__(self) -> str:
-        return (
-            f"{self.lp} {self.time_from!r} {self.time_to!r} {self.event} "
-            f"{self.channel or '-'} {self.seq if self.channel else '-'} "
-            f"{self.detail or '-'}"
-        )
+def _line(row: tuple) -> str:
+    lp, time_from, time_to, event, channel, seq, detail = row
+    return (
+        f"{lp} {float(time_from)!r} {float(time_to)!r} {event} "
+        f"{channel or '-'} {seq if channel else '-'} {str(detail) or '-'}"
+    )
 
 
 class StepTable:
-    """The rows one run produced, in the order they reached it."""
+    """The rows one run produced, in the order they reached it. `channel` and
+    `seq` are empty on a step row."""
 
     def __init__(self, configuration: str) -> None:
         self.configuration = configuration
-        self.rows: list[StepRow] = []
+        self.rows: list[tuple] = []
 
     def record(
         self, lp, time_from, time_to, event, channel="", seq="", detail=""
     ) -> None:
-        self.rows.append(
-            StepRow(
-                str(lp),
-                float(time_from),
-                float(time_to),
-                event,
-                channel,
-                seq,
-                str(detail),
-            )
-        )
+        self.rows.append((lp, time_from, time_to, event, channel, seq, detail))
 
     def text(self) -> str:
         """The header, then the rows sorted by `(time, LP, channel, seq)`."""
-        rows = sorted(self.rows, key=StepRow.key)
-        return "\n".join([CONFIGURATION_PREFIX + self.configuration, *map(str, rows)])
+        rows = sorted(self.rows, key=_key)
+        return "\n".join([CONFIGURATION_PREFIX + self.configuration, *map(_line, rows)])
 
 
 def compare_step_tables(
