@@ -259,7 +259,8 @@ class StepCost:
         return tuple((t.name, t.seconds, str(t.provenance)) for t in _every(self))
 
 
-#: The treatment of a DP dummy forward that replays no graph, priced 0 s.
+#: The treatment of a DP dummy forward that replays no graph beside a peer
+#: holding a request, priced 0 s.
 EAGER_DP_DUMMY = "eager DP dummy"
 #: The treatment of a decode that replays no graph while a DP peer prefills, 0 s.
 EAGER_DECODE_BESIDE_PREFILL = "eager decode beside prefill"
@@ -268,7 +269,8 @@ EAGER_DECODE_BESIDE_PREFILL = "eager decode beside prefill"
 def eager_beside_peer(view: BatchView, source: str) -> StepCost | None:
     """0 s, under its treatment, for a DP dummy forward or a decode while a peer
     prefills that replays no graph; None for any other step. The group's
-    device-end max already carries the peer it waits on."""
+    device-end max already carries the peer it waits on, which a dummy of a
+    group every rank of which is idle (`idle_group`) does not have."""
     if view.prefill or view.capture_rung is not None:
         return None
     if view.dp_dummy:
@@ -295,24 +297,24 @@ IDLE_DP_GROUP = "idle DP group dummy"
 IDLE_GROUP = "idle_group_s"
 
 
+def idle_group(view: BatchView, dp: int) -> bool:
+    """Whether `view` is a decode-phase DP dummy forward that every rank of its
+    group of `dp` runs (`group_dummies`), no rank holding a request: a P/D
+    producer's group stepping while its sends finish, whose decodes are all
+    such steps once its requests leave at their first token."""
+    return not view.prefill and view.dp_dummy and dp >= 2 and view.group_dummies >= dp
+
+
 def idle_group_dummy(
     view: BatchView, dp: int, seconds: float | None, detail: str, source: str
 ) -> StepCost | None:
     """`seconds`, a law's `IDLE_GROUP` fitted on the records `detail` names,
     estimated and unvalidated, as no held-out hull bounds it, under its
-    treatment, for a decode-phase DP dummy forward that every rank of its
-    group of `dp` runs (`group_dummies`), no rank holding a request: a P/D
-    producer's group stepping while its sends finish, whose decodes are all
-    such steps once its requests leave at their first token. A record's
-    dummies give no rung vector a sample, so no law fitted on that side holds
-    one for their rung; None for any other step, or without a term."""
-    if (
-        seconds is None
-        or view.prefill
-        or not view.dp_dummy
-        or dp < 2
-        or view.group_dummies < dp
-    ):
+    treatment, for a dummy of an idle group of `dp` (`idle_group`), whether it
+    replays a graph or runs eagerly. A record's dummies give no rung vector a
+    sample, so no law fitted on that side holds one for their rung; None for
+    any other step, or without a term."""
+    if seconds is None or not idle_group(view, dp):
         return None
     said = Provenance(Method.ESTIMATED, detail, source)
     return StepCost([CostTerm("idle_dp_group", seconds, said)], (IDLE_DP_GROUP,))
