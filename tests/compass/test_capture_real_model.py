@@ -180,12 +180,13 @@ TOTAL_MEMORY_BYTES = 192 * (1 << 30)
 # moves when the kinds of work change, which is the thing worth holding.
 
 TP1_DISTINCT_OPS = 34
-TP2_DISTINCT_OPS = 40
+TP2_DISTINCT_OPS = 41
 
 # What the width changes, by name. It swaps the embedding for its
 # vocab-parallel form, adds the collectives -- the row-parallel reduces fused
-# into the RMSNorm after them among them -- and adds the `movedim` the
-# non-custom gather uses to rearrange what it gathered. Nothing else.
+# into the RMSNorm after them among them -- and adds the `new_empty` the
+# non-custom gather allocates its buffer with (ROCm/aiter#8095) and the
+# `movedim` it uses to rearrange what it gathered. Nothing else.
 TP1_ONLY_OPS = ("aten.embedding.default",)
 TP2_ONLY_OPS = (
     "_c10d_functional.all_gather_into_tensor.default",
@@ -195,6 +196,7 @@ TP2_ONLY_OPS = (
     "aiter.fused_allreduce_rmsnorm_.default",
     "aiter.masked_embedding.default",
     "aten.movedim.int",
+    "aten.new_empty.default",
 )
 
 # The lines a TP2 decode step issues a collective from. Named, because a
@@ -425,6 +427,8 @@ OP_FAMILIES = (
         (
             "aten.empty",
             "aten.empty_like",
+            # aiter's non-custom gather allocates its buffer (ROCm/aiter#8095)
+            "aten.new_empty",
             "aten.full",
             "aten.scalar_tensor",
             "aten.zeros",
@@ -956,10 +960,11 @@ def _functional_collectives():
     contract, so the shapes a reader sees are the shapes the legacy call would
     have produced.
 
-    The one arrangement the substitution does change is recorded here rather
-    than inferred anywhere. ATOM hands `all_gather_into_tensor` an output
-    buffer of `(world_size,) + input_size`; the functional form concatenates
-    along dim 0 into `(world_size * rows,) + rest` and the shim reshapes. Both
+    The arrangement of a gather is recorded here rather than inferred
+    anywhere. aiter hands `all_gather_into_tensor` an output buffer of
+    `(world_size * rows,) + rest` (ROCm/aiter#8095; `(world_size,) +
+    input_size` before it), the functional form concatenates along dim 0 into
+    the same, and the shim reshapes into whichever buffer it was handed. Both
     are measured off the live call, so a reader of the record never has to
     guess which of the two a shape belongs to.
     """
@@ -975,9 +980,9 @@ def _functional_collectives():
 
     def all_gather_into_tensor(output, input, group=None, async_op=False):
         gathered = all_gather_tensor(input, 0, group or dist.group.WORLD)
-        # aiter stages the gather into a `(world_size,) + input_size` buffer and
-        # reshapes afterwards; the functional form concatenates along dim 0.
-        # Same elements, same order, different arrangement.
+        # aiter allocates the gather concatenated along dim 0, as the
+        # functional form returns it (ROCm/aiter#8095); before, it staged a
+        # `(world_size,) + input_size` buffer. Same elements, same order.
         buffers.append(
             {
                 "op": "all_gather_into_tensor",
@@ -2522,20 +2527,21 @@ def test_the_two_arrangements_of_the_vocab_gather_are_both_measured():
     The dispatched operator carries only its input, so the destination shape
     is not in the inventory at all and stating one from the width would be
     arithmetic wearing a measurement's clothes. Both are read off the live
-    call instead: ATOM stages the gather into `(world_size,) + input_size`,
-    and the functional form the substitution routes to concatenates along
-    dim 0 before the shim reshapes into ATOM's buffer.
+    call instead: aiter allocates the gather concatenated along dim 0
+    (ROCm/aiter#8095; it staged `(world_size,) + input_size` before), and the
+    functional form the substitution routes to concatenates along dim 0 too,
+    before the shim reshapes into aiter's buffer.
 
     Which arrangement a shape belongs to is the distinction, because only the
     first is a fact about ATOM at TP2 and only the second is a fact about this
-    capture's substitution.
+    capture's substitution; since #8095 the two agree.
     """
     assert capture(1)["gather_buffers"] == []
     assert capture(2)["gather_buffers"] == [
         {
             "op": "all_gather_into_tensor",
             "input": ["2", "124160"],
-            "atom_output": ["2", "2", "124160"],
+            "atom_output": ["4", "124160"],
             "functional_output": ["4", "124160"],
         }
     ]

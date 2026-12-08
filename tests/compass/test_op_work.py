@@ -297,6 +297,7 @@ def test_an_aten_operator_takes_torch_s_flop_formula_and_its_boundary():
             "aten.split_with_sizes.default", [[2], [4]], self=t([6]), split_sizes=[2, 4]
         ),
         leaf("aten.empty.memory_format", [[6]], size=[6], dtype=BF16),
+        leaf("aten.new_empty.default", [[8, 6]], self=t([2, 6]), size=[8, 6]),
         leaf("_c10d_functional.wait_tensor.default", [[6]], tensor=t([6])),
         # It writes no element, whatever its source holds.
         leaf("aten.fill_.Scalar", [[0]], self=t([0], I32), value=-1),

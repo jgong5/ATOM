@@ -87,8 +87,9 @@ FORMATS = {
     "torch.float8_e4m3fnuz": "fp8",
     "torch.float4_e2m1fn_x2": "fp4",
 }
-#: Aten operators that allocate and launch nothing.
-ALLOCATIONS = ("aten.empty.", "aten.empty_like.")
+#: Aten operators that allocate and launch nothing: aiter's non-custom gather
+#: allocates its buffer with `new_empty` (ROCm/aiter#8095).
+ALLOCATIONS = ("aten.empty.", "aten.empty_like.", "aten.new_empty.")
 
 
 class _Unpriced(Exception):
