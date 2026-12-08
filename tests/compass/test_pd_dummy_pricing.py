@@ -139,6 +139,56 @@ def test_the_period_is_only_an_idle_group_dummy_s(monkeypatch):
     assert IDLE_DP_GROUP  # the treatment the period keys on
 
 
+def _roofline_idle_step(dp2, drafted, idle_group):  # noqa: F811
+    """Each rank's refusals, predicted seconds and out seconds after a P/D
+    producer's DP2 group, priced by the step roofline alone, the drafter's
+    modules with it where `drafted`, steps one dummy on both ranks."""
+    from test_backend_step_roofline_v4 import machine
+    from test_backend_step_roofline_v41 import DRAFTER, TARGET
+
+    from atom.compass.backends.step_roofline import StepRooflineBackend
+
+    modules = [TARGET, *DRAFTER] if drafted else [TARGET]
+    backend = StepRooflineBackend(machine(1e18), modules, idle_group=idle_group)
+    ranks = [runner(backend, dp_size=2, dp_rank=r) for r in range(2)]
+    for r in ranks:
+        if drafted:
+            _speculative(r)
+        r.enforce_eager = False
+        r.capture_sizes_np = np.array([1, 2, 4], dtype=np.int32)
+        r.compass_host = HostDeviceRecurrence(
+            PRODUCER, (), lambda: 0.0, defer=False, idle_period=PERIOD
+        )
+    replies = dp2(ranks[0].dummy_execution, ranks[1].dummy_execution)
+    return (
+        [r.refused_commands() for r in ranks],
+        [x.predicted_s for x in replies],
+        [x.out_s for x in replies],
+    )
+
+
+@pytest.mark.parametrize("drafted", [False, True], ids=["target", "drafter"])
+def test_alone_on_a_producer_the_roofline_s_idle_group_steps_take_the_period(
+    dp2, drafted  # noqa: F811
+):
+    """With the step roofline the run's one backend (#2661) on a producer
+    (`idle_group`), its whole-group idle dummies take the period, as under a
+    law, a drafter's work none of it; untagged, the producer's host laws
+    refused each (#4501)."""
+    untagged = _roofline_idle_step(dp2, drafted, None)
+    tagged = _roofline_idle_step(dp2, drafted, 2)
+    refused, device_s, _ = _roofline_idle_step(dp2, False, None)
+
+    assert refused == untagged[0] == [(NO_DECODE,), (NO_DECODE,)]
+    assert tagged[0] == [(), ()]
+    # Tagged, the target's device time alone, then the loop fills the period.
+    assert 0 < device_s[0] < PERIOD
+    assert tagged[1] == pytest.approx(device_s)
+    assert tagged[2] == pytest.approx([PERIOD - device_s[0]] * 2)
+    # Untagged, the roofline prices the drafter's work beside the target's.
+    assert (untagged[1][0] > device_s[0]) is drafted
+
+
 # ---- K2: the dummy beside an output prefill ----
 
 

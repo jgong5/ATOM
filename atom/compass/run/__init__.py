@@ -102,9 +102,11 @@ run` writes, a shape the store holds no graph at is traced first, in the
 one process each engine spawns for its traces, the model built once there,
 and published there, or from a tree with uncommitted files kept for this run
 alone, unpublished, and a trace that fails ends the run, naming the shape),
+or none of them and ``step_roofline`` alone;
 ``step_roofline`` (optional, ``true`` or ``false``: with ``true`` a
 `StepRooflineBackend` prices the steps the backend refuses, through
-`StepFallbackBackend`, as it always does under ``step_grid``, from the
+`StepFallbackBackend`, as it always does under ``step_grid``, or, with none of
+the four, every step, as the run's only backend; from the
 modules `run.modules.walk` reads off the meta build and its block drafter's,
 `run.modules.drafter`), ``padding`` (optional:
 ``none`` prices a replayed graph's real rows in place of the rows it pads to,
@@ -565,6 +567,7 @@ _PARALLEL_TOKENIZER = {"TOKENIZERS_PARALLELISM": "true"}
 INSTALL_WRITTEN = Path("_version.py")
 #: The run-file key of each backend a flag names (`atom.compass.drive.runfile`).
 STEP_STUB, STEP_LINEAR, STEP_GRID = "step_stub", "step_linear", "step_grid"
+STEP_ROOFLINE = "step_roofline"
 OP_GRAPH, PRICE_LIST = "op_graph", "price_list"
 #: The run-file key of ATOM's arguments an op graph run's server was started with.
 ATOM_ARGS = "atom_args"
@@ -3103,6 +3106,30 @@ def _named(inner):
         del os.environ[NOW_ENV]
 
 
+def _stage_span(config) -> tuple[int, int, tuple[float, float] | None]:
+    """This pipeline stage's span of the stack, the one ATOM's `make_layers`
+    builds it from, and its share of the stack's layers, then of its paged
+    layers; the whole stack and None at pipeline width 1."""
+    hf, pp = config.hf_config, getattr(config, "pipeline_parallel_size", 1)
+    depth = hf.num_hidden_layers
+    if pp == 1:
+        return 0, depth, None
+    from atom.compass.backends.geometry import paged_layers
+    from atom.models.utils import get_pp_indices
+
+    pp_rank = config.parallel_config.pipeline_parallel_rank
+    start, end = get_pp_indices(depth, pp_rank, pp)
+    text = getattr(hf, "text_config", hf)
+    paged = paged_layers(text, 0, depth)
+    if not paged:
+        raise ValueError(
+            "a pipeline stage prices its history terms on its share of the "
+            "paged layers, and this stack has no layer that holds a cache "
+            "of every past token"
+        )
+    return start, end, ((end - start) / depth, paged_layers(text, start, end) / paged)
+
+
 def runner(model_runner, tree) -> None:
     """Install the cost backend and the device readings from the run file.
 
@@ -3138,10 +3165,20 @@ def runner(model_runner, tree) -> None:
         pick_fitted(run, name, config)
     backends = (STEP_STUB, STEP_LINEAR, STEP_GRID, OP_GRAPH)
     keys = [k for k in backends if k in run]
-    if len(keys) != 1:
+    fallback = run.get(STEP_ROOFLINE, False)
+    if not isinstance(fallback, bool):
+        raise TypeError(
+            f"the run file's step_roofline is {fallback!r}; it is true, which "
+            "prices the steps the backend refuses by the step roofline, or every "
+            "step when the run file names no other backend, or false"
+        )
+    # The step roofline alone prices every step; beside one backend, the steps
+    # that backend refuses.
+    if len(keys) > 1 or not (keys or fallback):
         raise ValueError(
-            f"a run file prices its steps from one of {', '.join(backends[:-1])} "
-            f"and {backends[-1]}, and this one has {' and '.join(keys) or 'none'}"
+            f"a run file prices its steps from one of {', '.join(backends)}, or "
+            f"from {STEP_ROOFLINE} alone, and this one has "
+            f"{' and '.join(keys) or 'none'}"
         )
     replay = None
     if "replay" in run:
@@ -3167,26 +3204,9 @@ def runner(model_runner, tree) -> None:
         dp = config.parallel_config.data_parallel_size if dpa else 1
         backend = StepLinearBackend(StepLinearLaw(run[STEP_LINEAR]), dp)
     elif STEP_STUB in run:
-        # A pipeline stage is priced for its own span of the stack, the span
-        # ATOM's `make_layers` builds it from.
-        hf, pp = config.hf_config, getattr(config, "pipeline_parallel_size", 1)
-        depth, share = hf.num_hidden_layers, None
-        start, end = 0, depth
-        if pp > 1:
-            from atom.compass.backends.geometry import paged_layers
-            from atom.models.utils import get_pp_indices
-
-            pp_rank = config.parallel_config.pipeline_parallel_rank
-            start, end = get_pp_indices(depth, pp_rank, pp)
-            text = getattr(hf, "text_config", hf)
-            paged = paged_layers(text, 0, depth)
-            if not paged:
-                raise ValueError(
-                    "a pipeline stage prices its history terms on its share of the "
-                    "paged layers, and this stack has no layer that holds a cache "
-                    "of every past token"
-                )
-            share = ((end - start) / depth, paged_layers(text, start, end) / paged)
+        # A pipeline stage is priced for its own span of the stack.
+        start, end, share = _stage_span(config)
+        pp = getattr(config, "pipeline_parallel_size", 1)
         backend = StepStubBackend(
             Coefficients(**run[STEP_STUB]),
             Parallelism(tp_size=tp, pp_size=pp),
@@ -3215,12 +3235,6 @@ def runner(model_runner, tree) -> None:
     # reading warmed up with are the ones this deployment's warmup runs.
     warmup = measured.values["warmup_tokens"]
     model = ModelTerms.from_tree(tree, activations=measured.activations())
-    fallback = run.get("step_roofline", False)
-    if not isinstance(fallback, bool):
-        raise TypeError(
-            f"the run file's step_roofline is {fallback!r}; it is true, which "
-            "prices the steps the backend refuses by the step roofline, or false"
-        )
     padding = run.get("padding", "executed")
     if padding not in ("executed", "none"):
         raise ValueError(
@@ -3251,8 +3265,23 @@ def runner(model_runner, tree) -> None:
         from atom.compass.run.modules import drafter, walk
 
         modules = walk(tree, drafter(config))
-        roofline = StepRooflineBackend(machine, modules, padded=padding != "none")
-        backend = StepFallbackBackend(backend, roofline)
+        # Alone on a P/D producer, an idle group's dummies take the treatment
+        # the host laws' idle-group period prices (`StepRooflineBackend._idle`).
+        dpa = config.enable_dp_attention
+        dp = config.parallel_config.data_parallel_size if dpa else 1
+        idle = dp if not keys and _pd_side(config) == "P" else None
+        # A stage's walk holds only its own layers; it states their share.
+        hf = config.hf_config
+        roofline = StepRooflineBackend(
+            machine,
+            modules,
+            padded=padding != "none",
+            stage_share=_stage_span(config)[2],
+            tp=tp,
+            hidden=getattr(hf, "text_config", hf).hidden_size,
+            idle_group=idle,
+        )
+        backend = StepFallbackBackend(backend, roofline) if keys else roofline
     pp = getattr(config, "pipeline_parallel_size", 1)
     if pp > 1 and tp > 1 and not hasattr(backend, "all_gather_s"):
         from atom.utils import envs

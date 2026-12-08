@@ -44,6 +44,10 @@ On the head of `origin/feature/atomcompass_new`:
 
 - `scripts/compass/ADVICE.md`, whole: the space file, the states, the calibration commands,
   the results, xPyD, the traps.
+- For a P/D ratio or a side's parallel shape,
+  [`scripts/compass/PD_CONFIG_SEARCH.md`](../../../scripts/compass/PD_CONFIG_SEARCH.md), whole:
+  ADVICE.md's steps in a P/D search's order, a side pair's calibration by Perry's method by
+  hand, and the complete DeepSeek-V4.1-Flash latest-stack case.
 - `scripts/compass/USER_QUICKSTART.md` (the CPU container) and `scripts/compass/QUICKSTART.md`
   (the GPU container, the variables, the platform readings).
 - `atom/compass/design/19_adoption.md`, D109 to D123: the command, the space file, the results,
@@ -164,7 +168,6 @@ The guide's [Traps](../../../scripts/compass/ADVICE.md#traps) first. Met beyond 
 | `compass record` refuses `--api-server-count` above 1 | its front-end workers record no response ids, tokenizer lines or intake stamps ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server |
 | a simulated 1P1D under early handoff hangs | no router LP starts without `--dp-aware` ([#4426](https://github.com/jgong5/ATOM/issues/4426)) | leave early handoff out (Limits) |
 | a run refuses with `0 < router_in_s < router_s` | prefill host laws with no stated router hop | refit them with the stated hops (Step 3) |
-| a run ends with `BackdatedEvent` after the client's window | an LBTS or cycle term with no path slack ([#4508](https://github.com/jgong5/ATOM/issues/4508)) | the client's export is complete; report the exit |
 | a fitted `prefill.peer_small` of seconds (2.37 s in the complete case) | `fit_steps.sh`'s `--keep-peer-tail` keeping a few slow steps | refit without it, as the complete case's `cbfit3` did |
 | real TTFT 2 to 4 times the simulated one at c768 and c1280 | the real Store's prefix reads failing ([#4505](https://github.com/jgong5/ATOM/issues/4505)) | compare the windows before the failures |
 

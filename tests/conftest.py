@@ -64,6 +64,18 @@ from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
 from atom.utils.region_graph import ReqGraph
 
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "capability(name, level): the form a scenario case runs, at level 0 under "
+        "the step stub or 1 under the step roofline (tests/compass/capabilities.py)",
+    )
+    # Compass's driver-run hooks (see their import above).
+    if not config.pluginmanager.is_registered(driver_run_skips):
+        config.pluginmanager.register(driver_run_skips, "compass_driver_run_skips")
+
+
 # ── 3. MockConfig ──────────────────────────────────────────────────────────
 
 
@@ -721,12 +733,6 @@ def _leftover_message(where: str, left: list[str]) -> str:
         f"`aiter_stub.stubbed_aiter()` / `atom_under_stubs()`, which take them "
         f"back: {left}"
     )
-
-
-def pytest_configure(config):
-    # Compass's driver-run hooks (see their import above).
-    if not config.pluginmanager.is_registered(driver_run_skips):
-        config.pluginmanager.register(driver_run_skips, "compass_driver_run_skips")
 
 
 @pytest.hookimpl(wrapper=True)
