@@ -2218,14 +2218,21 @@ def test_sparse_prefill_width_matches_its_own_persistence_predicate(
     persistent = mla_dcp_sparse_prefill_is_persistent(
         dcp, True, sparse_metadata_rebuild=rebuild
     )
-    w = mla_dcp_sparse_prefill_num_heads(
-        num_heads,
-        dcp,
-        HEAD_WIDTH_MIN,
-        persistent=persistent,
-        dtype_q=torch.bfloat16,
-        dtype_kv=torch.bfloat16,
-    )[0]
+    try:
+        w = mla_dcp_sparse_prefill_num_heads(
+            num_heads,
+            dcp,
+            HEAD_WIDTH_MIN,
+            persistent=persistent,
+            dtype_q=torch.bfloat16,
+            dtype_kv=torch.bfloat16,
+        )[0]
+    except RuntimeError as why:
+        # A width it asks aiter's MLA shape support for probes the device's
+        # arch; this file imports with no GPU where `linear` does (Compass).
+        if torch.cuda.is_available() or "No HIP GPUs" not in str(why):
+            raise
+        pytest.skip("this width asks aiter's MLA shape support of a GPU")
     allowed = range(16, 129, 16) if persistent else _MLA_DCP_SPARSE_PREFILL_WIDTHS
     gathered = max(num_heads * dcp, HEAD_WIDTH_MIN)
     if gathered <= allowed[-1]:
