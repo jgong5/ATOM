@@ -26,7 +26,7 @@ import pytest
 import torch
 from test_backend_step_linear import backend
 from test_backend_step_linear import view as linear_view
-from test_backend_step_roofline_v4 import BOUND, EP_OFF, _module, machine, view
+from test_backend_step_roofline_v4 import BOUND, EP2, EP_OFF, _module, machine, view
 from test_dp_step_max import runner
 from test_moe_gather_rows import decode
 
@@ -236,12 +236,17 @@ def test_a_step_the_law_refuses_takes_the_drafters_terms_from_the_roofline():
         assert term.provenance.refusals == refused.value.declined
 
 
-#: A drafter's MoE over a data-parallel group of 2, its block 3 wide.
+#: A drafter's MoE over a data-parallel group of 2, its block 3 wide: with
+#: expert parallelism off, and at EP2, whose dispatch sends the block's rows.
 DRAFT_MOE = Module("draft.experts", "moe", EP_OFF, "fp4", ranks=2, draft=3)
+DRAFT_MOE_EP2 = Module(
+    "draft.experts", "moe", EP2, "fp4", ranks=2, act="fp8", wire=("fp4", "fp8"), draft=3
+)
 
 
 @BOUND
-def test_a_block_drafters_moe_over_a_dp_group_gathers_the_groups_batch(spec):
+@pytest.mark.parametrize("moe", [DRAFT_MOE, DRAFT_MOE_EP2], ids=["ep-off", "ep2"])
+def test_a_block_drafters_moe_over_a_dp_group_gathers_the_groups_batch(spec, moe):
     # This rank decodes two rows of 4 tokens in a group of 2 whose running
     # batch is 4, the group's real tokens 12 (three rows): the drafter's MoE
     # gathers 2 ranks x 4 blocks x 3 = 24 rows, the 3 rows' blocks real, as
@@ -249,10 +254,10 @@ def test_a_block_drafters_moe_over_a_dp_group_gathers_the_groups_batch(spec):
     rows = (RequestShape(4, 9, True),) * 2
     step = BatchView(rows, moe_rows=8, moe_tokens=12, draft_group_bs=4)
     block = (RequestShape(3, 12, True),) * 2
-    alone = dataclasses.replace(DRAFT_MOE, draft=0)
+    alone = dataclasses.replace(moe, draft=0)
 
     def drafted(step):
-        cost = StepRooflineBackend(spec, [DRAFT_MOE]).price(step)
+        cost = StepRooflineBackend(spec, [moe]).price(step)
         return {t.name: t.seconds for t in cost.draft_terms}["draft roofline.moe"]
 
     gathered = BatchView(block, moe_rows=24, moe_tokens=9)
@@ -272,8 +277,9 @@ def test_a_block_drafters_moe_over_a_dp_group_gathers_the_groups_batch(spec):
 
 
 def test_a_block_drafters_batch_view_states_the_groups_running_batch():
-    # Two ranks decode 3 and 2 tokens at a running batch of 4: a block drafter
-    # pads its pass to it, an MTP one states its own gather instead.
+    # Two ranks decode 3 and 2 tokens at a running batch of 4, 8 tokens a rank
+    # in the graph: a block drafter pads its pass to the batch, not the
+    # tokens; an MTP one states its own gather instead.
     r = runner(None, dp_size=2)
     sync = SimpleNamespace(
         scheduled_tokens_per_dp_rank=torch.tensor([3, 2]),
@@ -286,7 +292,7 @@ def test_a_block_drafters_batch_view_states_the_groups_running_batch():
         is_prefill=False,
         tbo_collective_active=False,
         running_tokens_are_unified=True,
-        running_tokens=4,
+        running_tokens=8,
         use_cudagraph=True,
         running_bs=4,
     )
