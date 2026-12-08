@@ -11,7 +11,7 @@
 #
 # THE RULE: an atom module named by an excluded test is a blind spot unless a
 # CPU-gate test that actually runs names it too. Imports are read at any
-# indentation on the excluded side -- 2135 of this tree's `import atom.*`
+# indentation on the excluded side -- 2199 of this tree's `import atom.*`
 # lines are indented -- but coverage is credited only for a module-level import
 # in a CPU-gate file that collects at least one test, because those are the only
 # imports that provably execute. At 236abfd9a the MODULE-LEVEL half carried both
@@ -44,19 +44,19 @@
 #
 # A trailing / matches the whole subtree.
 #
-# Measured at 60c631125f67a85daa73e373aafca71f91d7a40e over this tree:
-#   tests/       1394 files  = 92 in tests/plugin/ + 100 excluded + 1202 CPU gate
-#   CPU gate     1121 files collect >=1 test, 81 collect none
-#   imports      2135 indented `import atom.*` lines in non-plugin test files
-#   collected  26358 tests by --collect-only. A run of the same set reports
-#              the same 26358 outcomes. Its "skipped" total is LARGER than any
-#              skip count here, because a module-level skip in one of the 81
+# Measured at 8a32d67b8cb13c55bc8654ff7aaeb08982665597 over this tree:
+#   tests/       1454 files  = 92 in tests/plugin/ + 100 excluded + 1262 CPU gate
+#   CPU gate     1177 files collect >=1 test, 85 collect none
+#   imports      2199 indented `import atom.*` lines in non-plugin test files
+#   collected  27096 tests by --collect-only. A run of the same set reports
+#              the same 27096 outcomes. Its "skipped" total is LARGER than any
+#              skip count here, because a module-level skip in one of the 85
 #              files that collect nothing is counted as skipped without ever
 #              becoming a collected test. This file states the set; gate_cpu.sh
 #              prints the run, and is the only source for its outcome counts.
 #   candidates    269 paths named by an excluded test, any indentation
-#   covered       557 paths named at module level by a live CPU-gate file
-#   triggers      139 derived paths below, then 4 listed by name
+#   covered       568 paths named at module level by a live CPU-gate file
+#   triggers      136 derived paths below, then 4 listed by name
 atom/distributed/pcp_utils.py
 atom/distributed/pp_comm.py
 atom/model_engine/pp_engine_core.py
@@ -118,7 +118,6 @@ atom/model_ops/qwen4_exp/hyperconnection.py
 atom/model_ops/qwen4_exp/ops/ple.py
 atom/model_ops/qwen4_exp/ops/qsa.py
 atom/model_ops/qwen4_exp/ops/qsa_gfx1250.py
-atom/model_ops/qwen4_exp/ple_layer.py
 atom/model_ops/qwen4_exp/qsa_attention.py
 atom/model_ops/sparse_indexer_fp4.py
 atom/model_ops/topK.py
@@ -154,7 +153,6 @@ atom/models/glm52/mono/kernels/op.py
 atom/models/glm52/mono/kernels/tp4_op.py
 atom/models/glm52/mono/weights.py
 atom/models/glm5_next_mtp.py
-atom/models/kimi_k3/model.py
 atom/models/kimi_k3/mono/dispatch.py
 atom/models/kimi_k3/mono/weights.py
 atom/models/kimi_k3_dspark.py
@@ -178,7 +176,6 @@ atom/models/qwen38/mono/kernels/weights/source.py
 atom/models/qwen38/mono/ple.py
 atom/models/qwen38/mono/runner.py
 atom/models/qwen38/mono/step_meta.py
-atom/models/qwen4_exp.py
 atom/models/qwen4_exp_mtp.py
 atom/mono/device/mx.py
 atom/mono/device/ops.py
