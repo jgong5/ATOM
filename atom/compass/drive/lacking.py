@@ -213,6 +213,8 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
     arch = machine.value("device.arch")
     config = drive_run._config(atom_args, arch)
     run = {"machine": machine.echo(), "store": str(store.root)}
+    if runfile.aiter_by_side(args, store):
+        run[compass_run.AITER_BY_SIDE] = True
     flags = {k: getattr(args, k) for k in runfile.KINDS if getattr(args, k)}
     made_by, out = dict(MADE_BY), args.out or CALIBRATION_OUT
     if side:
@@ -277,7 +279,7 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
     if "host" in run and met(
         host, made_by["host"], compass_run.pick_fitted, run, "host", config
     ):
-        given = run["host"], config, machine_platform(machine)
+        given = run["host"], config, machine_platform(compass_run._machine(run))
         met(host, made_by["host"], compass_run.refuse_unfitted_host, *given)
         given = config, buckets, {"host": run["host"]}
         met(host, made_by["host"], compass_run.refuse_other_buckets, *given)
@@ -295,13 +297,13 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
     def made() -> str:
         """The readings command, built only once they lack: into the run's
         store, else, where an entry there holds their key, the new store."""
-        into, key = args.store, memory.key_of(config, machine)
+        into, key = args.store, memory.key_of(config, compass_run._machine(run))
         if holds(into, key):
             into = readings_store(Path(out).resolve(), compass_run.atom_digest())
         return measuring(into, key, real or atom_args, env)
 
     carried = runfile.carried(runfile.priced_by(args))
-    given = run["store"], config, machine, 0, carried
+    given = run["store"], config, compass_run._machine(run), 0, carried
     read = met("memory readings", made, memory.load, *given)
     if read and (why := stale_page_bound(read, config)):
         lacks.append(("memory readings", "stale", why, made()))
