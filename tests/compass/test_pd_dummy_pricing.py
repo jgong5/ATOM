@@ -2,9 +2,9 @@
 """#734 cell B (P at DP2, a P/D producer): its two kinds of DP dummy step, priced in full where a run refused them.
 
 - An idle-group dummy, every rank of the group stepping while sends and Store work pend, is priced at its device time
-  (``COMPASS_IDLE_DP_GROUP_S``) and its host refused, the producer's host entry holding no decode law. Under
-  ``COMPASS_IDLE_DP_GROUP_PERIOD_S`` the step takes that period in all, the rest of it its engine loop after the forward,
-  and asks the host laws for nothing.
+  (the step linear law's ``idle_group_s``) and its host refused, the producer's host entry holding no decode law.
+  Where the host laws hold the period (``cost.IDLE_GROUP_PERIOD``) the step takes it in all, the rest of it its engine
+  loop after the forward, and asks the host laws for nothing.
 - A rank's dummy beside its peer's output prefill gets no draft from an ``output_prefill_kv`` draft law and was refused
   as a step that prices no draft, its target's own price thrown away. Under ``COMPASS_DP_DUMMY_NO_DRAFT=1`` it keeps that
   price (`cost.DP_DUMMY_NO_DRAFT`), and the group's device end, an all_reduce(MAX), then holds the real rank back exactly
@@ -30,12 +30,9 @@ from atom.compass.backends.cost import (
     DP_DUMMY_NO_DRAFT,
     DP_DUMMY_NO_DRAFT_ENV,
     IDLE_DP_GROUP,
-    IDLE_DP_GROUP_PERIOD_S,
-    IDLE_DP_GROUP_S,
     CostTerm,
     StepCost,
     dp_dummy_no_draft,
-    idle_group_period,
 )
 from atom.compass.backends.provenance import Method, Provenance
 from atom.compass.backends.step_linear_fit import DUMMY, HOST_QUEUE_ENV, fit_host
@@ -70,19 +67,6 @@ def _idle_batch(period=None):
 # ---- K1: the idle-group dummy's period ----
 
 
-def test_the_period_switch_takes_a_positive_number_and_reads_unset_as_off(monkeypatch):
-    monkeypatch.delenv(IDLE_DP_GROUP_PERIOD_S, raising=False)
-    assert idle_group_period() is None
-    monkeypatch.setenv(IDLE_DP_GROUP_PERIOD_S, "")
-    assert idle_group_period() is None
-    monkeypatch.setenv(IDLE_DP_GROUP_PERIOD_S, "0.00542")
-    assert idle_group_period() == 0.00542
-    for bad in ("0", "-1", "abc", "inf", "nan"):
-        monkeypatch.setenv(IDLE_DP_GROUP_PERIOD_S, bad)
-        with pytest.raises(ValueError, match=IDLE_DP_GROUP_PERIOD_S):
-            idle_group_period()
-
-
 def test_an_idle_step_with_a_period_asks_no_law_and_takes_the_period_in_all():
     host = HostDeviceRecurrence(PRODUCER, (), lambda: 0.0, defer=False)
     exit_ = host.charge(_idle_batch(PERIOD), DEVICE, 0.0)
@@ -113,20 +97,19 @@ def test_unset_the_idle_step_is_refused_as_before_and_a_short_period_raises():
         host.charge(_idle_batch(DEVICE / 2), DEVICE, 0.0)
 
 
-@pytest.mark.parametrize("period", [None, str(PERIOD)], ids=["unset", "set"])
-def test_a_producer_s_idle_group_steps_at_its_period_under_the_switch(
-    monkeypatch, dp2, period  # noqa: F811
+@pytest.mark.parametrize("graphs", [True, False], ids=["graph", "eager"])
+@pytest.mark.parametrize("period", [None, PERIOD], ids=["unset", "set"])
+def test_a_producer_s_idle_group_steps_at_the_period_its_host_laws_hold(
+    monkeypatch, dp2, period, graphs  # noqa: F811
 ):
-    monkeypatch.setenv(IDLE_DP_GROUP_S, str(DEVICE))
-    if period is None:
-        monkeypatch.delenv(IDLE_DP_GROUP_PERIOD_S, raising=False)
-    else:
-        monkeypatch.setenv(IDLE_DP_GROUP_PERIOD_S, period)
-    ranks = [runner(no_eager(2), dp_size=2, dp_rank=r) for r in range(2)]
+    ranks = [runner(no_eager(2, DEVICE), dp_size=2, dp_rank=r) for r in range(2)]
     for r in ranks:
-        # A graph rung the law holds no vector for (an eager dummy is `eager_beside_peer`'s 0 s).
-        r.enforce_eager, r.capture_sizes_np = False, np.array([1, 2, 4], dtype=np.int32)
-        r.compass_host = HostDeviceRecurrence(PRODUCER, (), lambda: 0.0, defer=False)
+        if graphs:  # a graph rung the law holds no vector for; else the eager runner's
+            r.enforce_eager = False
+            r.capture_sizes_np = np.array([1, 2, 4], dtype=np.int32)
+        r.compass_host = HostDeviceRecurrence(
+            PRODUCER, (), lambda: 0.0, defer=False, idle_period=period
+        )
 
     replies = dp2(ranks[0].dummy_execution, ranks[1].dummy_execution)
 
@@ -140,20 +123,20 @@ def test_a_producer_s_idle_group_steps_at_its_period_under_the_switch(
 
 
 def test_the_period_is_only_an_idle_group_dummy_s(monkeypatch):
-    """A step priced otherwise, an output prefill here, is charged by its laws as before under the switch."""
+    """A step priced otherwise, an output prefill here, is charged by its laws as before beside a period."""
     monkeypatch.setattr("torch.distributed.all_reduce", None)
-    monkeypatch.setenv(IDLE_DP_GROUP_PERIOD_S, str(PERIOD))
     r = runner(StepStubBackend())
-    r.compass_host = HostDeviceRecurrence(PRODUCER, (), lambda: 0.0, defer=False)
+    r.compass_host = HostDeviceRecurrence(
+        PRODUCER, (), lambda: 0.0, defer=False, idle_period=PERIOD
+    )
     batch = prefill(8)
     on = r.forward(batch)
     assert getattr(batch, "compass_idle_period", "unset") is None
-    monkeypatch.delenv(IDLE_DP_GROUP_PERIOD_S)
     r2 = runner(StepStubBackend())
     r2.compass_host = HostDeviceRecurrence(PRODUCER, (), lambda: 0.0, defer=False)
     off = r2.forward(prefill(8))
     assert (on.predicted_s, on.out_s) == (off.predicted_s, off.out_s)
-    assert IDLE_DP_GROUP  # the treatment the switch keys on
+    assert IDLE_DP_GROUP  # the treatment the period keys on
 
 
 # ---- K2: the dummy beside an output prefill ----

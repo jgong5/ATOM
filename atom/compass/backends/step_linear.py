@@ -129,6 +129,18 @@ prefill vector like any rank, and the group's step is the max over its ranks:
 on real DPA records it holds its peers for about as long as a full-budget
 prefill, whatever their tokens, which a one-token row's other features do not
 carry.
+Last of all a prefill vector may add `short` (`step_linear_fit.PREFILL_SHORT_ENV`):
+`max(0, K - tokens)` at the vector's `short_tokens` K, the tokens a short step
+falls below K. A short prefill's device labels sit on its host launch's pace
+(GLM-5.3-Flash's eager prefill launch runs ~70 ms whatever its tokens), so a
+vector over `[1, tokens, ...]` alone takes its intercept from them and prices
+the device-bound steps between them and the full step budget high: on
+wuhuikx/LLM-Booster#752's CAL (cal.v2 + cal.add1, TP4) 1-6k-token prefills read
+7-23% over their labels in-sample, and the targets' middle chunks of 2-4k
+tokens 12-19% over. The
+column gives the short steps their own slope, so `step` and `tokens` follow the
+device-bound ones. A vector with it states `short_tokens`, a positive token
+count.
 
 A law prices one rank's step; the runner takes the group's step as the max
 over its ranks. Its parallel layout is its `engine_config`'s, which a run
@@ -158,6 +170,13 @@ rows' own rectangle less their context, `len.max N_KV - Sum N_KV`: how uneven
 the requests the step decodes are, apart from the slots its rung adds past them,
 which `graph_padding` also holds. At one data-parallel rank the two follow each
 other within a rung; a step whose rung a wider peer set separates them.
+After it a decode vector may add `padded` (`padded`), 1 on a step whose decode
+rows are fewer than its capture rung, a graph replayed with pad rows, else 0
+(0 eager). On GLM-5.3-Flash at TP4 with MTP3 (#3720, wuhuikx/LLM-Booster#752)
+a decode graph replayed with pad rows runs 11-18 ms longer than the same rung's
+full one at rungs 16-64, whatever the padding: a padding column, linear in the
+slots or in their context, prices the full rung's steps 50-66% slow. It is an
+indicator, no hull coordinate (`hull_axes`).
 After the MoE column it may add `peer_tokens` (`peer_tokens`), the real MoE
 tokens its data-parallel peers bring to the gather, `moe_tokens` less its own
 decode rows' tokens, 0 on one rank: at a rung whose `moe_experts` reaches
@@ -170,11 +189,14 @@ take at a different cost; `rowmod(1)` is Sum N_KV.
 
 A decode step that replays no graph (an eager runner, or a batch wider than
 the widest captured size) is the rung named `eager`, whose padding is zero.
-At that rung, under a law with no `eager` vector, a DP dummy forward and a decode
-while a peer prefills (`BatchView.dp_dummy`, `group_prefills`) cost 0 s, each
-under its treatment (`eager_beside_peer`), not refused. So does, at any rung
-the law holds no vector for, a decode-phase dummy every rank of its group runs
-(`idle_group_dummy`): a P/D producer's, whose decodes are all such steps.
+At any rung the law holds no vector for, `eager` included, a decode-phase dummy
+every rank of its group runs (`cost.idle_group`), a P/D producer's, whose
+decodes are all such steps, costs the law's `idle_group_s` under its treatment
+(`idle_group_dummy`), estimated and unvalidated; a law stating none refuses it
+there. At rung `eager`, under a law with no `eager` vector, any other DP dummy
+forward, beside a peer holding a request, and a decode while a peer prefills
+(`BatchView.dp_dummy`, `group_prefills`) cost 0 s, each under its treatment
+(`eager_beside_peer`), not refused.
 
 Every term is `estimated`, but a vector's stating `declared`, the origin of one
 fitted on another subject: those are `declared`, with that note, never validated.
@@ -206,11 +228,23 @@ does not say whether it produces output is refused.
 Beside `propose` it may hold a `short_propose` vector over `[1, seqs]` with a
 `below` entry, a token count: an output prefill of fewer tokens prices its
 pass by it instead.
+Either may add `tokens` (`PROPOSE_EXTRA`), the step's prefill tokens: a
+drafter that runs its output prefill's propose pass over every token the step
+computes, as Qwen3.8-Flash-Next's MTP does; and then `query_cached`, the
+prefill rows' summed query x cached history, the prefill vector's column: a
+drafter whose pass attends each of those tokens over its row's history, as
+GLM-5.3-Flash's MTP does. A serial drafter's `propose`, which prices the rest
+of a decode's draft too, adds none.
 A draft law may also hold a `draft_kv` vector over `[1, seqs]`: on a decode
 step it adds the drafter's draft-KV pass, which runs before
 `forward_done_event`, so its terms are the target's. A draft law with
 `output_prefill_kv` true prices that pass on a prefill step that produces
-output by its prefill vector, whose terms there are the target's too.
+output by its prefill vector, whose terms there are the target's too. One
+stating `output_prefill_draft` ``propose`` (`step_linear_fit.DRAFT_MIDDLE_ENV`)
+prices nothing by its prefill vector on such a step: its `propose` vector,
+fitted on the step's whole draft label, is that step's draft, the drafter
+filling its KV inside the pass, and its prefill vector, fitted on the middle
+chunks alone, prices theirs. A law stating both is refused.
 A data-parallel rank's dummy forward (`BatchView.dp_dummy`) runs no draft-KV
 pass, so neither prices one there: its draft is the rest of the draft law's.
 Under ``COMPASS_DP_DUMMY_NO_DRAFT=1`` such a dummy at a prefill step that
@@ -226,6 +260,12 @@ over `[1, seqs]`; there neither its decode vectors nor its prefill vector
 price the draft, which on a middle chunk is the draft-KV pass its prefill
 vector prices.
 
+A prefill vector may state `copy_contention`, seconds per byte for each kind
+of copy (`copy_contention.KINDS`) its rank's GPU moves while a forward runs:
+no term of this backend's, which prices a view; the runner adds it to a
+prefill forward's device seconds over the copies its engine hands it
+(`copy_contention`, `runner.overrides`).
+
 The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
 
     {"provenance": "<what it was fitted on>",
@@ -233,8 +273,9 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
      "prefill": VECTOR,   # with a padding column, its "buckets"
      "decode": {"eager": VECTOR, "1": VECTOR, "2": VECTOR, ...},
      "moe_routing": {"experts": E, "top_k": K},   # with a moe_experts column
+     "idle_group_s": s,   # optional, seconds > 0: an idle DP group's dummy step
      "draft": {"provenance": ..., "prefill": VECTOR, "decode": {...},
-               "propose": VECTOR, "draft_kv": VECTOR,
+               "propose": VECTOR, "draft_kv": VECTOR,   # propose: optional "tokens"
                "short_propose": VECTOR,     # with "below": tokens
                "output_prefill_kv": true,
                "forward": VECTOR}}          # with "passes": K; each optional
@@ -244,8 +285,10 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
               "rowmod": k,    # a decode vector with a `rowmod` coefficient only
               "duty_tau": s,  # a prefill vector with a `cold_peer_rows` coefficient only
               "kda_chunk": c, # a prefill vector with `KDA` coefficients only
+              "short_tokens": k,  # a prefill vector with a `short` coefficient only
               "ranks": n,     # a prefill vector with a `GATHER_COLUMNS` column only
               "min_spread": f,  # a prefill vector with `moe_imbalance` or `uneven_rows` only
+              "copy_contention": {"seconds_per_byte": {kind: s}, ...},  # prefill only, optional
               "declared": "<where it was fitted>",  # optional
               "held_out": {"hull": HULL, "bands": {<band>: ERRORS, ...}}}  # optional
 
@@ -266,12 +309,16 @@ import math
 from collections.abc import Mapping
 
 from atom.compass.backends.base import CostBackend, Granularity
+from atom.compass.backends.copy_contention import LAW_KEY as CONTENTION_KEY
+from atom.compass.backends.copy_contention import law_entry
 from atom.compass.backends.cost import (
     DP_DUMMY_NO_DRAFT,
+    IDLE_GROUP,
     CostTerm,
     StepCost,
     dp_dummy_no_draft,
     eager_beside_peer,
+    idle_group,
     idle_group_dummy,
 )
 from atom.compass.backends.hull import Hull
@@ -322,6 +369,7 @@ PREFILL_EXTRA = (
     "graph_query_cached",
     "eager_dummy",
     "eager_dummy_tail",
+    "short",
 )
 #: The prefill vector's columns over a DP dummy forward run eagerly (`eager_dummy`).
 EAGER_DUMMY = ("eager_dummy", "eager_dummy_tail")
@@ -336,7 +384,7 @@ DECODE = ("step", "context", "graph_padding")
 #: The MoE columns a decode vector may add, over its step's real MoE tokens.
 MOE_COLUMNS = ("moe_tokens", "moe_experts")
 #: The decode vector's optional features, in the order they follow `DECODE`.
-DECODE_EXTRA = ("row_padding",) + MOE_COLUMNS + ("peer_tokens", "rowmod")
+DECODE_EXTRA = ("row_padding", "padded") + MOE_COLUMNS + ("peer_tokens", "rowmod")
 #: The prefill vector's columns over its data-parallel group's MoE gather that
 #: state the group's width, `ranks`.
 GATHER_COLUMNS = (
@@ -349,6 +397,10 @@ GATHER_COLUMNS = (
 #: The `GATHER_COLUMNS` that state the vector's `min_spread`.
 SPREAD_COLUMNS = ("moe_imbalance", "uneven_rows")
 PROPOSE = ("step", "seqs")
+#: The `propose` (and `short_propose`) vector's optional features, after
+#: `PROPOSE`, in this order: the step's prefill tokens, and its prefill rows'
+#: summed query x cached history (`sum_query_cached`).
+PROPOSE_EXTRA = ("tokens", "query_cached")
 EAGER = "eager"
 SOURCE = "step-linear"
 EXTRAPOLATED = "step-linear-extrapolated"
@@ -433,6 +485,18 @@ class _Vector:
                     f"the {name} vector carries seqs_over and no seqs, the "
                     "sequences up to its seqs_hinge"
                 )
+        self.short = None
+        if "short" in features:
+            self.short = spec.get("short_tokens")
+            if (
+                not isinstance(self.short, int)
+                or isinstance(self.short, bool)
+                or self.short < 1
+            ):
+                raise ValueError(
+                    f"the {name} vector carries short and states its short_tokens as "
+                    f"{self.short!r}, not a positive token count"
+                )
         self.buckets = None
         if "padding" in features:
             self.buckets = tuple(sorted(int(b) for b in spec.get("buckets") or ()))
@@ -477,12 +541,34 @@ class _Vector:
         self.verdicts, self.kept = _Kept(), _Kept()
 
 
+#: Text model types whose gated delta-net layers (`layer_types`
+#: "linear_attention") keep their recurrent state in ATOM's state slots and
+#: checkpoints (`GDNStateMixin`), which the scheduler saves, forks and moves as
+#: it does Kimi-K3's KDA states: Qwen3.8-Flash-Next's. Their state work is
+#: stated and fitted as KDA layers'. Other GDN models (Qwen3.5, Qwen3.8 dense)
+#: keep stating none, so their records and laws are unchanged.
+GDN_STATE_MODELS = ("qwen4_exp_text",)
+
+
 def kda_layers(hf_config) -> int:
     """How many KDA layers the model config `hf_config` states, in its text
-    config's `linear_attn_config` (Kimi-K3's, Kimi-Linear's); 0 for none."""
+    config's `linear_attn_config` (Kimi-K3's, Kimi-Linear's), or, for a model
+    of `GDN_STATE_MODELS`, its gated delta-net layers; 0 for none."""
     text = getattr(hf_config, "text_config", None) or hf_config
     linear = getattr(text, "linear_attn_config", None) or {}
-    return len(linear.get("kda_layers") or ()) if isinstance(linear, Mapping) else 0
+    if isinstance(linear, Mapping) and linear.get("kda_layers"):
+        return len(linear["kda_layers"])
+    return gdn_state_layers(
+        getattr(text, "model_type", None), getattr(text, "layer_types", None)
+    )
+
+
+def gdn_state_layers(model_type, layer_types) -> int:
+    """The gated delta-net layers of a `GDN_STATE_MODELS` text config of
+    `model_type` and `layer_types`; 0 for any other model."""
+    if model_type not in GDN_STATE_MODELS:
+        return 0
+    return sum(t == "linear_attention" for t in layer_types or ())
 
 
 def kda_columns(view: BatchView) -> tuple | None:
@@ -671,6 +757,13 @@ def row_padding(rows) -> int:
     return len(rows) * max(r.context_tokens for r in rows) - sum_context(rows)
 
 
+def padded(view: BatchView) -> int:
+    """1 when `view`'s decode rows are fewer than its capture rung, the graph
+    it replays running pad rows, else 0; 0 for an eager step (no rung)."""
+    rung = view.capture_rung
+    return int(rung is not None and len(view.decode) < rung)
+
+
 def peer_tokens(view: BatchView) -> int | None:
     """The real MoE tokens `view`'s data-parallel peers bring to its group's
     gather: `moe_tokens` less its own decode rows' tokens, 0 on one rank. None
@@ -684,14 +777,17 @@ def peer_tokens(view: BatchView) -> int | None:
 
 def hull_axes(features) -> tuple[int, ...]:
     """The positions in `features` of a vector's hull coordinates: all but the
-    intercept, first, the `EAGER_DUMMY` and `PEER_SHARE` indicators and the
-    `tail_peers` count of 0 to `ranks` less 1, which
+    intercept, first, the `EAGER_DUMMY` and `PEER_SHARE` indicators, the decode
+    `padded` indicator and the `tail_peers` count of 0 to `ranks` less 1, which
     a hull in their extra dimensions would only split into its 0 and 1 faces,
     at a cost qhull's facet count grows by."""
     return tuple(
         i
         for i, f in enumerate(features)
-        if i and f not in EAGER_DUMMY and f not in PEER_SHARE and f != "tail_peers"
+        if i
+        and f not in EAGER_DUMMY
+        and f not in PEER_SHARE
+        and f not in ("tail_peers", "padded")
     )
 
 
@@ -788,6 +884,12 @@ def serial_passes(view: BatchView, passes: int) -> list[tuple]:
     return [features(first, sum_tokens(first))] + [features(later, rows)] * (passes - 1)
 
 
+def _propose_features(spec: Mapping) -> tuple[str, ...]:
+    """A `propose` (or `short_propose`) vector's features: `PROPOSE`, then
+    those of `PROPOSE_EXTRA` its coefficients name."""
+    return PROPOSE + tuple(f for f in PROPOSE_EXTRA if f in spec["coefficients"])
+
+
 class StepLinearLaw:
     """A prefill vector, a decode vector per rung, each with its hull."""
 
@@ -801,10 +903,14 @@ class StepLinearLaw:
                 "parallel layout it was fitted at"
             )
         self.prefill = None
+        # The prefill vector's copy contention, {kind: seconds per byte}, or
+        # None (`copy_contention`): what the runner adds to a prefill forward.
+        self.copy_contention = None
         if "prefill" in law:
             prefill = law["prefill"]
             extra = [f for f in PREFILL_EXTRA if f in prefill["coefficients"]]
             self.prefill = _Vector("prefill", PREFILL + tuple(extra), prefill)
+            self.copy_contention = law_entry(prefill.get(CONTENTION_KEY))
         self.decode = {
             None if rung == EAGER else int(rung): _Vector(
                 f"decode rung {rung}",
@@ -822,12 +928,25 @@ class StepLinearLaw:
                 "a decode vector carries moe_experts and the law states no "
                 "moe_routing, the experts and top-k it is counted over"
             )
+        idle = law.get(IDLE_GROUP)
+        if idle is not None and (
+            isinstance(idle, bool)
+            or not isinstance(idle, (int, float))
+            or not 0.0 < idle < math.inf
+        ):
+            raise ValueError(
+                f"the law's {IDLE_GROUP} is {idle!r}; it is an idle DP group's "
+                "dummy step, a positive number of seconds"
+            )
+        self.idle_group = idle
         self.draft = StepLinearLaw(law["draft"]) if "draft" in law else None
         self.propose = law.get("propose") and _Vector(
-            "propose", PROPOSE, law["propose"]
+            "propose", _propose_features(law["propose"]), law["propose"]
         )
         short = law.get("short_propose")
-        self.short_propose = short and _Vector("short_propose", PROPOSE, short)
+        self.short_propose = short and _Vector(
+            "short_propose", _propose_features(short), short
+        )
         if short and ("below" not in short or not self.propose):
             lacks = "no below" if "below" not in short else "no propose vector"
             raise ValueError(
@@ -839,12 +958,29 @@ class StepLinearLaw:
             "draft_kv", PROPOSE, law["draft_kv"]
         )
         self.output_prefill_kv = bool(law.get("output_prefill_kv"))
+        self.output_prefill_draft = law.get("output_prefill_draft")
+        if self.output_prefill_draft not in (None, "propose"):
+            raise ValueError(
+                f"output_prefill_draft {self.output_prefill_draft!r} is not 'propose'"
+            )
+        if self.output_prefill_draft and self.output_prefill_kv:
+            raise ValueError(
+                "the law states output_prefill_kv and output_prefill_draft: an output "
+                "prefill's draft-KV pass is priced by its prefill vector or held in "
+                "its propose vector, not both"
+            )
         self.forward = law.get("forward") and _Vector(
             "forward", PREFILL, law["forward"]
         )
         self.passes = self.forward and int(law["forward"]["passes"])
         if self.forward and self.passes < 1:
             raise ValueError(f"the forward vector states {self.passes} passes")
+        if self.forward and self.propose and self.propose.features != PROPOSE:
+            raise ValueError(
+                "a serial drafter's propose vector prices the rest of a decode's "
+                f"draft too, over {list(PROPOSE)}; this one has "
+                f"{list(self.propose.features)}"
+            )
 
 
 class StepLinearBackend(CostBackend):
@@ -862,6 +998,19 @@ class StepLinearBackend(CostBackend):
     def _refuse(self, view: BatchView, reason: str) -> CostRefused:
         return CostRefused(view, [Refusal(SOURCE, reason)])
 
+    def least_output_step_s(self) -> float:
+        """The prefill vector's `step`, `seqs` and `out` at one sequence, the
+        least a prefill step that produces output is priced at, every other
+        feature being at least 0 and every coefficient not negative (`_Vector`);
+        0 s with no prefill vector, or under a serial drafter's `forward`,
+        which prices such a step apart. A decode engine finishes nothing a
+        decode lead waits on."""
+        vector = self.law.prefill
+        if vector is None or self.law.forward:
+            return 0.0
+        at_one = dict(zip(vector.features, vector.coefficients))
+        return sum(at_one.get(f, 0.0) for f in ("step", "seqs", "out"))
+
     def price(self, batch_view: BatchView) -> StepCost:
         if not isinstance(batch_view, BatchView):
             raise TypeError(
@@ -876,12 +1025,18 @@ class StepLinearBackend(CostBackend):
                 "a step mixing prefill and decode rows; "
                 "the law prices a step of one kind",
             )
-        beside = eager_beside_peer(batch_view, SOURCE)
-        if beside is not None and None not in self.law.decode:
-            return beside
-        idle = idle_group_dummy(batch_view, self.dp, SOURCE)
+        idle = idle_group_dummy(
+            batch_view, self.dp, self.law.idle_group, self.law.fitted_on, SOURCE
+        )
         if idle is not None and batch_view.capture_rung not in self.law.decode:
             return idle
+        beside = eager_beside_peer(batch_view, SOURCE)
+        if (
+            beside is not None
+            and None not in self.law.decode
+            and not idle_group(batch_view, self.dp)
+        ):
+            return beside
         terms, kv = self._terms(self.law, batch_view, "")
         drafts, treatments = [], self.treatments
         if self.law.draft is not None:
@@ -1003,6 +1158,8 @@ class StepLinearBackend(CostBackend):
                         "which says whether its group runs the step eagerly",
                     )
                 counts += tuple(dict(zip(EAGER_DUMMY, got))[f] for f in eager)
+            if vector.short is not None:
+                counts += (max(0, vector.short - sum_tokens(prefill)),)
         else:
             rung, kind = batch_view.capture_rung, "decode"
             vector = law.decode.get(rung)
@@ -1014,6 +1171,8 @@ class StepLinearBackend(CostBackend):
             counts = (1, sum_context(decode), batch_view.graph_padding)
             if "row_padding" in vector.features:
                 counts += (row_padding(decode),)
+            if "padded" in vector.features:
+                counts += (padded(batch_view),)
             if moe := [f for f in MOE_COLUMNS if f in vector.features]:
                 tokens = moe_tokens(batch_view)
                 if tokens is None:
@@ -1032,12 +1191,19 @@ class StepLinearBackend(CostBackend):
         dummy = batch_view.dp_dummy
         if prefill and law.output_prefill_kv and batch_view.produces_output:
             terms, kv = [], ([] if dummy else terms)
+        if prefill and law.output_prefill_draft and batch_view.produces_output:
+            terms, kv = [], []
         seqs = (1, len(batch_view.requests))
         if prefill and law.propose is not None and batch_view.produces_output:
             propose = law.propose
             if law.short_propose and sum_tokens(prefill) < law.below:
                 propose = law.short_propose
-            terms += self._priced(law, propose, "propose", seqs, what)
+            extra = {
+                "tokens": lambda: sum_tokens(prefill),
+                "query_cached": lambda: sum_query_cached(prefill),
+            }
+            counts = seqs + tuple(extra[f]() for f in propose.features[len(PROPOSE) :])
+            terms += self._priced(law, propose, "propose", counts, what)
         if decode and law.draft_kv is not None and not dummy:
             kv = self._priced(law, law.draft_kv, "draft_kv", seqs, what)
         return terms, kv

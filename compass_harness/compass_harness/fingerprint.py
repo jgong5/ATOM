@@ -75,6 +75,9 @@ PINNED = {
     "aiperf.timing.strategies.agentic_replay:AgenticReplayStrategy._cancel_system_idle_watchdog": "272b852cce3db18c82e8a85d01588bb280ad9633fa0e88b68f180fc9fef53160",
     "aiperf.timing.phase.runner:PhaseRunner._wait_for_event_with_timeout": "02074d907a91cc440a678e5e8648f17d9a89c8cdad83f80e683204de8867c55b",
     "aiperf.timing.phase.runner:PhaseRunner._wait_for_returning_complete": "4e130c806fdb0a7ef884284602eecd2aba15ffef4ad8cc0cb479b73db04b4a12",
+    # The phase's lifetime, whose end withdraws its grace deadline from the
+    # traffic LP (ClockPhaseRunner.run).
+    "aiperf.timing.phase.runner:PhaseRunner.run": "2eb36b02f5dca71bcb06d4a12f74f3577a386f4108c5b68992d0c6bbaefba861",
     # The accelerated warmup's drain ClockPhaseRunner moves onto the clock, and
     # the handoff that waits on it.
     "aiperf.timing.phase.runner:PhaseRunner._wait_for_accelerated_warmup_wire_drain": "89b02fa3f70bf569ed244bf8585c148f4574eb8f978f8b34cfcfd422ba92098a",
@@ -101,6 +104,18 @@ PINNED = {
     # the one start-method setting aiperf makes, and the service start.
     "aiperf.cli_runner._process_setup:_configure_multiprocessing_start_method": "09f9ae3d4d97fec66f7c3559af51b638d51a8330cb9c6f2f2da9e18b9a3c5ceb",
     "aiperf.controller.multiprocess_service_manager:MultiProcessServiceManager.run_service": "555fbe13a7a51fd7797df905382a8f678752dbb4971bed8092c682d6a1c667ce",
+    # The start model (COMPASS_HARNESS_AIPERF_START, aiperf_start): the sticky
+    # entries the router's overrides mirror, the load its StickyMirror copies,
+    # the memory-map index it reads, and the worker's session path it prices.
+    "aiperf.credit.sticky_router:StickyCreditRouter.register_child_routing": "23a2d9664868496a46d6c756dfd87bc18b99b1fc734d4c307c1182e4de5ad339",
+    "aiperf.credit.sticky_router:StickyCreditRouter.release_child_routing": "45ba53df50128b67f42a562c3e9b55ffc52a225a49055e1176f5062227a8aaca",
+    "aiperf.credit.sticky_router:StickyCreditRouter.evict_unclaimed_sticky": "5b942b68fa228b3dd79d011a57d0c2652a70437880a7274575d96e91dcbf84db",
+    "aiperf.credit.sticky_router:StickyCreditRouter._register_worker": "4e3c3c442cb907a34c8e6ca4dd4ab9071a864e56cda67815cae399e90cf1c2c4",
+    "aiperf.dataset.dataset_manager:DatasetManager._run_mmap_paths": "ac4d3b5a8926ad45851193b02073dfee7a24c1aafc16e3a3048c401fea7cdb4e",
+    "aiperf.workers.worker:Worker._process_credit_with_session": "0ce2167946cfbafbb015690a6a443ef273bc7c8679d79404e7cea133970afed7",
+    "aiperf.workers.worker:Worker._handle_terminal_disposition": "4a208ec5ac8d9729833b7d68b562ea1230191d9f3da1933a3b1c563b06ddf754",
+    # i3xCA-IR: the phase start's dispatch CompassAgenticReplay.execute_phase wraps as one trigger.
+    "aiperf.timing.strategies.agentic_replay:AgenticReplayStrategy.execute_phase": "94804858fdfcc6dbf364ebe43871d182eeb5be5057ebd2ec25ffddf02c598ddc",
 }
 
 #: Call sites the router relies on being the only ones: every credit leaves

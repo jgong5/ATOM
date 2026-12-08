@@ -64,8 +64,11 @@ def assembled(cache, rows, tokens):
     built.geometry, built.device, built.block_size = cache.geometry, "cpu", BLOCK
     built.cache, built.score_workspace = cache, None
     # Before any sampler output: ATOM's own `verify_ctx_lens`, which a verify
-    # step's `prepare_decode` calls, then moves no context length.
-    processor = SimpleNamespace(num_rejected=None, is_deferred_out=True)
+    # step's `prepare_decode` calls, then moves no context length, and no
+    # verify's status is owed (`tokenIDProcessor.__init__`).
+    processor = SimpleNamespace(
+        num_rejected=None, is_deferred_out=True, spec_status_owed=False
+    )
     processor.verify_ctx_lens = tokenIDProcessor.verify_ctx_lens.__get__(processor)
     built.model_runner = SimpleNamespace(
         forward_vars=metadata_buffers(rows, tokens, 8, "cpu", cache.geometry),

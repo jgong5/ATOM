@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""COMPASS_DP_WAKE_S (#734 Cell B): while its group was idle at its last DP
-state sync, a DP member back from its idle point waits the wake's seconds
-there (next_event, the rounds every member asks alike) before its input
-pull, and its next idle point waits as before; a busy group's member pulls
-at once; the waits' clocks are handed in. The variable is unset by default
-and refuses a negative or non-numeric value. No device."""
+"""The DP wake (#734 Cell B): while its group was idle at its last DP state
+sync, a DP member back from its idle point waits the wake's seconds there
+(next_event, the rounds every member asks alike) before its input pull, and
+its next idle point waits as before; a busy group's member pulls at once; the
+waits' clocks are handed in. A member offloading to a tier it looks requests
+up in reads the wake from its host laws, which refuse without one. No device."""
+
+from types import SimpleNamespace
 
 import pytest
 
@@ -68,12 +70,85 @@ def test_an_idle_group_s_member_waits_the_wake_before_its_pull(monkeypatch):
     assert pulls[-1] == pytest.approx(10.006)
 
 
-def test_the_variable_is_off_by_default_and_refuses_bad_values(monkeypatch):
-    monkeypatch.delenv(compass_run.DP_WAKE_ENV, raising=False)
-    assert compass_run.dp_wake_s() == 0.0
-    monkeypatch.setenv(compass_run.DP_WAKE_ENV, "0.00134")
-    assert compass_run.dp_wake_s() == pytest.approx(0.00134)
-    for bad in ("-1", "x", "inf"):
-        monkeypatch.setenv(compass_run.DP_WAKE_ENV, bad)
-        with pytest.raises(ValueError, match="not a non-negative number"):
-            compass_run.dp_wake_s()
+def _engine(dp, connector):
+    kv = {"kv_connector": connector} if connector else {}
+    return SimpleNamespace(
+        parallel_config=SimpleNamespace(data_parallel_size=dp), kv_transfer_config=kv
+    )
+
+
+@pytest.mark.parametrize("connector", ["mooncake_store", "lmcache_mp"])
+def test_an_offloading_member_reads_its_wake_from_the_host_laws(connector):
+    laws = {"laws": {"prefill": {"E": [1e-3, 0.0, 0.0]}}}
+    host = {**laws, compass_run.DP_WAKE: 0.00134}
+    assert compass_run.dp_wake_s(host, _engine(2, connector)) == 0.00134
+    with pytest.raises(ValueError, match="hold no dp_wake_s.*refit them"):
+        compass_run.dp_wake_s(laws, _engine(2, connector))
+    # No other engine waits, nor one whose host laws price no step.
+    for engine in (_engine(1, connector), _engine(2, "lmcache_offload")):
+        assert compass_run.dp_wake_s(laws, engine) == 0.0
+    assert compass_run.dp_wake_s({}, _engine(2, connector)) == 0.0
+
+
+class _Queue:
+    def __init__(self, items=()):
+        self.items = list(items)
+
+    def empty(self):
+        return not self.items
+
+
+@pytest.mark.parametrize(
+    "value, on", [(None, False), ("", False), ("0", False), ("1", True)]
+)
+def test_the_asymmetric_wake_switch(monkeypatch, value, on):
+    if value is None:
+        monkeypatch.delenv(compass_run.DP_WAKE_ASYM_ENV, raising=False)
+    else:
+        monkeypatch.setenv(compass_run.DP_WAKE_ASYM_ENV, value)
+    assert compass_run.dp_wake_asym() is on
+    for bad in ("2", "yes"):
+        monkeypatch.setenv(compass_run.DP_WAKE_ASYM_ENV, bad)
+        with pytest.raises(ValueError, match=compass_run.DP_WAKE_ASYM_ENV):
+            compass_run.dp_wake_asym()
+
+
+@pytest.mark.parametrize("asym", [False, True])
+def test_a_member_holding_input_at_the_wake_waits_then_pulls_either_way(
+    monkeypatch, asym
+):
+    monkeypatch.setenv(compass_run.DP_WAKE_ASYM_ENV, "1" if asym else "0")
+    rt = _Clock(arrivals=[10.0005])
+    member, pulls = _member(monkeypatch, rt, [False])
+    member.input_queue = _Queue(["req"])
+    member.pull_and_process_input_queue()
+    assert pulls == [pytest.approx(10.002)]
+    assert rt.asked == [pytest.approx(10.002), pytest.approx(10.002)]
+
+
+def test_off_a_member_without_input_also_waits_then_pulls(monkeypatch):
+    monkeypatch.delenv(compass_run.DP_WAKE_ASYM_ENV, raising=False)
+    rt = _Clock(arrivals=[10.0005])
+    member, pulls = _member(monkeypatch, rt, [False])
+    member.input_queue = _Queue()
+    member.pull_and_process_input_queue()
+    assert pulls == [pytest.approx(10.002)]
+
+
+def test_asym_a_member_without_input_pulls_first_then_waits_the_same_rounds(
+    monkeypatch,
+):
+    # Its own request landing inside the wait (10.0005) is not pulled: it
+    # waits a step, as the real peer already in its all_reduce leaves it.
+    monkeypatch.setenv(compass_run.DP_WAKE_ASYM_ENV, "1")
+    rt = _Clock(arrivals=[10.0005])
+    member, pulls = _member(monkeypatch, rt, [True])
+    member.input_queue = _Queue()
+    assert member.pull_and_process_input_queue() is False
+    assert pulls == [pytest.approx(10.0)]
+    assert rt.asked == [pytest.approx(10.002), pytest.approx(10.002)]  # same rounds
+    assert rt.dp_wakes == [pytest.approx(10.002)] and rt.idle_calls == rt.calls
+    member._sync_dp_state(True)  # the group busy: the next pull is at once
+    member.input_queue = _Queue(["req"])
+    member.pull_and_process_input_queue()
+    assert pulls[-1] == pytest.approx(10.002) and len(rt.asked) == 2

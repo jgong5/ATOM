@@ -16,6 +16,7 @@ requests it names.
 from __future__ import annotations
 
 import ast
+import copy
 import dataclasses
 import ipaddress
 import itertools
@@ -33,11 +34,12 @@ import torch
 from conftest import MockConfig, atom_config_double
 from test_kv_simulated_connector import BLOCK_SIZE, CONFIG_JSON, PEAKS, TICK, model_for
 from test_runner_non_allocating import ATOM_RUNNER, PACKAGE, _classes
+from test_spec_schema import DOCUMENT
 from transformers import PretrainedConfig
 
 from atom.compass.backends import KvGeometry
 from atom.compass.clock import LpId, prefill_decode_table
-from atom.compass.kv import TRANSFER_KEY, WRITE_REQ_KEY
+from atom.compass.kv import TRANSFER_KEY, WRITE_REQ_KEY, Scope, TransferModel
 from atom.compass.kv import connector as connector_module
 from atom.compass.kv.connector import SimulatedKVConnector
 from atom.compass.kv.handoff import (
@@ -47,6 +49,7 @@ from atom.compass.kv.handoff import (
     transfer_params,
 )
 from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
+from atom.compass.spec import MachineSpec
 from atom.kv_transfer import disaggregation
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import ConnectorMetadata, KVConnectorOutput
@@ -581,6 +584,119 @@ def test_a_shared_nic_prices_one_prefill_stage(geometry, monkeypatch):
         KVConnectorFactory.create_connector(
             atom_config_double(kv_transfer_config=kv), role="scheduler"
         )
+
+
+#: A rank pair's setup, far above a write's bytes and latency.
+SETUP = 1.0
+
+
+@pytest.fixture
+def fan_in(geometry, monkeypatch):
+    """Prefill ranks 0 and 1 and decode rank 1, as `test_pd_dp.py::ranks` builds
+    them, on an inter-node link whose spec states the setup and a NIC of 1.5
+    links' worth."""
+    document = copy.deepcopy(DOCUMENT)
+    link = document["interconnect"]["inter_node"]
+    rate = link["link_bandwidth_bytes_per_s"] * link["derate"]
+    link.update(link_setup_s=SETUP, nic_bandwidth_bytes_per_s=1.5 * rate)
+    spec = MachineSpec.from_mapping(document)
+    model = TransferModel.from_spec(spec, geometry.bytes_per_block, Scope.INTER_NODE)
+    address = f"inproc://kv-write-req-{next(_PAIRS)}:5000"
+    table = prefill_decode_table(
+        admission_s=0.54e-3, ipc_s=L, stream_s=L, router_s=L, kv_write_req_s=L, dp=2
+    )
+
+    def rank(lp, role, r):
+        rt = LPRuntime(LpId(lp), table, Script())
+        rt.start_run()
+        parallel = SimpleNamespace(data_parallel_rank=r, data_parallel_size=2)
+        half = connector(
+            rt,
+            monkeypatch,
+            model,
+            kv_role=role,
+            address=address,
+            parallel_config=parallel,
+        )
+        return rt, half
+
+    p = [rank("engine-P", "kv_producer", r) for r in range(2)]
+    return SimpleNamespace(model=model, p=p, d=rank("engine-D", "kv_consumer", 1))
+
+
+def post(fan_in, req_id, prefill_rank, t):
+    """Request `req_id`, which prefill rank `prefill_rank` finished at 0: decode
+    rank 1 posts its write of two blocks as a forward returns at `t`. Its write
+    request: channel, sequence number and arrival."""
+    rt_d, d = fan_in.d
+    at(rt_d, t)
+    params = {
+        "do_remote_prefill": True,
+        "transfer_id": req_id,
+        "dp_rank": prefill_rank,
+    }
+    d.update_state_after_alloc(
+        SimpleNamespace(
+            id=req_id,
+            kv_transfer_params=params,
+            block_table=[0, 1],
+            has_per_req_cache=False,
+            num_cached_tokens=0,
+        )
+    )
+    d.device_done(None)
+    fan_in.p[prefill_rank][1].request_finished(
+        SimpleNamespace(
+            id=req_id,
+            kv_transfer_params={"do_remote_decode": True},
+            block_table=[0, 1],
+            output_tokens=[7],
+        )
+    )
+    return rt_d.send_log[-1]
+
+
+def reported(rt, half, polls):
+    """The poll at which `half`, polled at each of `polls`, reports each request."""
+    when = {}
+    for t in polls:
+        at(rt, t)
+        out = half.process_completions(KVConnectorOutput())
+        for req_id in out.finished_sending | out.finished_recving:
+            when[req_id] = t
+    return when
+
+
+def test_each_prefill_ranks_first_write_into_a_shared_nic_pays_the_setup(fan_in):
+    """Decode rank 1 posts a write from each prefill rank at once: they share
+    its NIC, and each, its rank pair's first, completes the setup after its
+    last byte. Decode reports both a poll after the one that reaches that."""
+    rt_d, d = fan_in.d
+    *_, a = post(fan_in, 1, 0, 0.0)
+    post(fan_in, 2, 1, 0.0)
+    m = fan_in.model
+    last_byte = a + 2 * m.bytes_moved(2) / m.nic_bandwidth_bytes_per_s
+    ready = last_byte + m.latency_s + SETUP + L
+    polls = [ready - SETUP / 2, ready - TICK, ready + TICK, ready + 2 * TICK]
+    assert reported(rt_d, d, polls) == {1: polls[-1], 2: polls[-1]}
+
+
+def test_no_prefill_write_is_done_after_decode_learns_of_it_under_a_setup(fan_in):
+    """Prefill rank 0's write, then, once it has moved, prefill rank 1's first
+    into the same decode rank: polled alike, each prefill rank reports its
+    write no later than decode does."""
+    rt_d, d = fan_in.d
+    sent = {0: post(fan_in, 1, 0, 0.0), 1: post(fan_in, 2, 1, SETUP / 2)}
+    polls = [SETUP / 2 + k * SETUP / 8 for k in range(1, 17)]
+    decode, prefill = reported(rt_d, d, polls), {}
+    for r, (channel, seq, a) in sent.items():
+        rt_p, p = fan_in.p[r]
+        rt_p.conn.grants.append((a, {channel: [(seq, a)]}))
+        rt_p.advance_to(a)
+        p.process_completions(KVConnectorOutput())
+        prefill.update(reported(rt_p, p, polls))
+    assert decode.keys() == prefill.keys() == {1, 2}
+    assert all(prefill[i] <= decode[i] for i in (1, 2)), (prefill, decode)
 
 
 def test_a_prefill_the_router_does_not_send_on_is_freed_at_once(pd):

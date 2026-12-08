@@ -15,13 +15,15 @@ and latency read simulated time measured from the send: the request's arrival,
 or behind an encoding ingress the start its stamp names, its arrival at the
 ingress. When the run file states an ingress (`atom.compass.ingress`), the
 worker first reports the size of the body it is about to send, which the
-traffic LP prices the ingress's hop on before it stamps the request.
+traffic LP prices the ingress's hop on before it stamps the request; under
+``COMPASS_HARNESS_AIPERF_START`` it does so for the traffic LP's start model.
 
 When the traffic LP closes a request aiperf is cancelling, it publishes a
 stamp for the cancel; the worker that sent the request POSTs it to the
 request's URL, or on the request's path to the URL the stamp names, with the
-request's own seq in its body, reports it written, and reads the frontend's
-answer before it stops.
+request's own seq in its body and, under a decode lead, the channel it was
+stamped on in its ``tracestate`` entry (`atom.compass.carriers`), reports it
+written, and reads the frontend's answer before it stops.
 
 The two sockets live under the path prefix in ``COMPASS_HARNESS_IPC``.
 """
@@ -44,7 +46,7 @@ from atom.compass.carriers import (
     sse_stamp,
     tracestate_with,
 )
-from compass_harness import ADDRESS_ENV
+from compass_harness import ADDRESS_ENV, aiperf_start
 from compass_harness.timesource import sim_ns as _ns
 
 
@@ -88,8 +90,9 @@ class CompassTransport(AioHttpTransport):
         self._sub.subscribe(b"")
         self._push = ctx.socket(zmq.PUSH)
         self._push.connect(reports)
-        # Behind an encoding ingress each request's body size goes ahead of it.
-        self._sizes = ingress.stated_here() is not None
+        # Behind an encoding ingress, or under the start model
+        # (COMPASS_HARNESS_AIPERF_START), each request's body size goes ahead of it.
+        self._sizes = ingress.stated_here() is not None or aiperf_start.enabled()
         self._reader = asyncio.create_task(self._read_stamps())
 
     @on_stop
@@ -119,16 +122,19 @@ class CompassTransport(AioHttpTransport):
                 new = bool(named.get("new"))
                 fut.set_result((arrival, seq, named.get("jitter"), start, new))
 
-    async def _cancel(self, key: tuple, arrival: float, seq: int, to=None) -> None:
+    async def _cancel(
+        self, key: tuple, arrival: float, seq: int, to=None, channel=None
+    ) -> None:
         """Write `key`'s stamped cancel, to its request's URL or on that URL's
-        path to `to`, report it, and read the answer."""
+        path to `to`, its stamp naming `channel` when given, report it, and
+        read the answer."""
         url, cancelled = self._sent[key]
         u, body = urlsplit(url), cancel_body(cancelled)
         at = urlsplit(to or url)
         reader, writer = await asyncio.open_connection(at.hostname, at.port or 80)
         writer.write(
             f"POST {u.path} HTTP/1.1\r\nHost: {at.netloc}\r\n"
-            f"tracestate: {tracestate_with(None, arrival, seq)}\r\n"
+            f"tracestate: {tracestate_with(None, arrival, seq, channel=channel)}\r\n"
             f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
             "Connection: close\r\n\r\n".encode() + body
         )

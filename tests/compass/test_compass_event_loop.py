@@ -39,6 +39,7 @@ from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import (
     INTAKE_ORDER_ENV,
+    LP_PLACE_ENV,
     CompassEventLoop,
     CompassSelector,
     HttpChannel,
@@ -665,16 +666,27 @@ def test_compass_off_keeps_uvloop_and_on_names_a_loop_uvicorn_builds(run):
     assert config.get_loop_factory() is CompassEventLoop
 
 
+@pytest.mark.parametrize(
+    "lp", ["0", "1", "2"], ids=["lp_place_off", "lp_place_on", "lp_place_2"]
+)
 def test_select_returns_nothing_only_once_its_timeout_has_passed_on_the_lp_clock(
-    run, monkeypatch
+    run, monkeypatch, lp
 ):
+    # Under COMPASS_LP_PLACE=1 (wuhuikx/LLM-Booster#752 IRSW3) a select at the loop's idle point
+    # that placed station jobs returns nothing at once, so asyncio takes the
+    # timers it set into its next timeout; that is its only early return.
+    monkeypatch.setenv(LP_PLACE_ENV, lp)
     _idle_traffic(run)
     calls, select = [], CompassSelector.select
 
     def recorded(self, timeout=None):
         t0 = self.loop.time()
+        station = self.loop.executor.station
+        before = station.final if station is not None else 0
         got = select(self, timeout)
-        calls.append((t0, timeout, got, self.loop.time()))
+        station = self.loop.executor.station
+        placed = (station.final if station is not None else 0) > before
+        calls.append((t0, timeout, got, self.loop.time(), placed))
         return got
 
     monkeypatch.setattr(CompassSelector, "select", recorded)
@@ -695,13 +707,28 @@ def test_select_returns_nothing_only_once_its_timeout_has_passed_on_the_lp_clock
     early = [
         c for c in calls if not c[2] and c[3] < c[0] + (INF if c[1] is None else c[1])
     ]
-    assert calls and early == []
+    if lp == "0":
+        assert calls and early == []
+    else:
+        assert calls and early and all(c[4] for c in early)
 
 
-def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(run, caplog):
+@pytest.mark.parametrize(
+    "lp", ["0", "1", "2"], ids=["lp_place_off", "lp_place_on", "lp_place_2"]
+)
+def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(
+    run, caplog, monkeypatch, lp
+):
+    # Under COMPASS_LP_PLACE=1 (wuhuikx/LLM-Booster#752 IRSW3) the loop waits for the open job at
+    # its idle point, in the executor's placement, which warns once with its own
+    # message; the selector's stall wait is not reached.
+    monkeypatch.setenv(LP_PLACE_ENV, lp)
     _idle_traffic(run)
     run.rt.diag_s = 0.05
     loop = CompassEventLoop()
+    if lp != "0":  # the executor's wait warns after its station's diag_s
+        loop.executor.start_run()
+        loop.executor.station.diag_s = run.rt.diag_s
     stop = threading.Event()
 
     def poke():  # an unrelated fd event every 10 ms: a self-pipe write
@@ -727,7 +754,73 @@ def test_a_stall_warns_once_across_diag_s_periods_and_unrelated_fd_events(run, c
     warned = [
         r.getMessage() for r in caplog.records if "still waiting" in r.getMessage()
     ]
-    assert len(warned) == 1 and "station job 0 is open" in warned[0]
+    if lp == "0":
+        assert len(warned) == 1 and "station job 0 is open" in warned[0]
+    else:
+        assert len(warned) == 1 and "waits for station job 0, open after" in warned[0]
+
+
+@pytest.mark.parametrize(
+    "lp, late",
+    [("2", False), ("2", True), ("1", False)],
+    ids=[
+        "lp_place_2-frame_ends_in_the_callback",
+        "lp_place_2-frame_ends_after_it",
+        "lp_place_1",
+    ],
+)
+def test_a_frame_ending_inside_a_busy_callback_chain_runs_right_after_the_running_callback(
+    run, monkeypatch, lp, late
+):
+    # wuhuikx/LLM-Booster#752 IRSW3 w1c16: under COMPASS_LP_PLACE=1 a frame an output thread ends
+    # while the loop runs a chain of callbacks waits for the loop's idle point
+    # (a D frontend's frames waited out back-to-back body-parse callbacks, up to
+    # 254 ms). Under 2 its callback runs in the loop's next iteration, after the
+    # callback that was running and before the chain's later ones, as asyncio
+    # runs a call_soon_threadsafe callback, whether the thread ends the frame
+    # inside that callback or after it on the wall.
+    monkeypatch.setenv(LP_PLACE_ENV, lp)
+    _idle_traffic(run)
+    loop = CompassEventLoop()
+    out = "engine->frontend:output#dp0"
+    order, go, taken = [], threading.Event(), threading.Event()
+
+    def output_thread():
+        run.rt.handed_over(out, 0)  # took a released frame
+        taken.set()
+        go.wait(10)
+        loop.call_soon_threadsafe(order.append, "frame")  # posted by the frame
+        run.rt.back_at_wait_point()
+
+    def cb1():
+        order.append("cb1")
+        threading.Thread(target=output_thread, daemon=True).start()
+        taken.wait(10)
+        loop.call_soon(cb2)
+        if late:  # the frame ends once the loop is past this callback
+            threading.Timer(0.05, go.set).start()
+        else:
+            go.set()
+            _until(lambda: not run.rt.taken_by)
+
+    def cb2():
+        order.append("cb2")
+        loop.call_soon(cb3)
+
+    def cb3():
+        order.append("cb3")
+
+    async def chain():
+        loop.call_soon(cb1)
+        await asyncio.sleep(1)
+
+    loop.run_until_complete(chain())
+    loop.run_forever()
+    loop.close()
+    if lp == "2":
+        assert order == ["cb1", "cb2", "frame", "cb3"]
+    else:
+        assert order == ["cb1", "cb2", "cb3", "frame"]
 
 
 def test_http_channel_refuses_a_plain_asyncio_loop():
@@ -1457,6 +1550,106 @@ def test_body_order_is_the_default_order(run, monkeypatch, tmp_path, value):
     assert [t for _, t in entered] == pytest.approx(at)
 
 
+@pytest.mark.parametrize("gil", [None, "1"], ids=["no lock", "lock never held"])
+def test_lock_order_is_body_order_while_the_lock_is_free(
+    run, monkeypatch, tmp_path, gil
+):
+    # COMPASS_HTTP_INTAKE_ORDER=lock with no interpreter lock, or with one no
+    # tokenizer job holds: smallest body first, as ``body``.
+    from atom.utils.compass_loop import GIL_ENV
+
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "lock")
+    if gil is None:
+        monkeypatch.delenv(GIL_ENV, raising=False)
+    else:
+        monkeypatch.setenv(GIL_ENV, gil)
+    sizes = [3000, 1000, 2000, 1000]
+    entered, arrival = _entered_in_turns(run, monkeypatch, tmp_path, sizes)
+    at, t = [], arrival
+    for seq in [1, 3, 2, 0]:
+        t += 2e-3 + 1e-6 * sizes[seq]
+        at.append(t)
+    assert [seq for seq, _ in entered] == [1, 3, 2, 0]
+    assert [t for _, t in entered] == pytest.approx(at)
+
+
+def test_lock_order_takes_a_burst_as_sent_while_the_lock_is_held(
+    run, monkeypatch, tmp_path
+):
+    # The lock held at every turn's instant: (arrival, seq) order, as ``send``,
+    # each request charged its own body's intake.
+    from atom.utils.compass_loop import GIL_ENV
+
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "lock")
+    monkeypatch.setenv(GIL_ENV, "1")
+    monkeypatch.setattr(Station, "held_at", lambda self, t: True)
+    sizes = [3000, 1000, 2000, 1500]
+    entered, arrival = _entered_in_turns(run, monkeypatch, tmp_path, sizes)
+    at, t = [], arrival
+    for seq in range(4):
+        t += 2e-3 + 1e-6 * sizes[seq]
+        at.append(t)
+    assert [seq for seq, _ in entered] == [0, 1, 2, 3]
+    assert [t for _, t in entered] == pytest.approx(at)
+
+
+def _turns_loop(held):
+    """A stand-in loop for `CompassEventLoop.next_turn`: a station whose lock
+    is `held`, three requests and a cancel waiting."""
+    import heapq
+
+    station = Station(1, gil=True)
+    station.held_at = lambda t: held
+    turns = [
+        ((1.0, 0.3, 0, "c"), "a"),  # smallest body, sent last
+        ((2.0, 0.1, 1, "c"), "b"),
+        ((3.0, 0.2, 2, "c"), "c"),
+        ((math.inf, 0.0, 3, "c"), "cancel"),  # a cancel: after every other
+    ]
+    heapq.heapify(turns)
+    return SimpleNamespace(
+        executor=SimpleNamespace(station=station), turns=turns, time=lambda: 5.0
+    )
+
+
+@pytest.mark.parametrize(
+    "held, want",
+    [(False, ["a", "b", "c", "cancel"]), (True, ["b", "c", "a", "cancel"])],
+    ids=["lock free", "lock held"],
+)
+def test_next_turn_takes_the_first_sent_while_the_lock_is_held(monkeypatch, held, want):
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "lock")
+    fake = _turns_loop(held)
+    got = [CompassEventLoop.next_turn(fake)[1] for _ in range(4)]
+    assert got == want
+
+
+def test_next_turn_is_the_heap_s_first_outside_lock_order(monkeypatch):
+    monkeypatch.delenv(INTAKE_ORDER_ENV, raising=False)
+    fake = _turns_loop(True)
+    assert [CompassEventLoop.next_turn(fake)[1] for _ in range(4)] == [
+        "a",
+        "b",
+        "c",
+        "cancel",
+    ]
+
+
+def test_a_station_lock_is_held_inside_its_sections_only():
+    station = Station(1, gil=True)
+    station.hold(1.0, 1.0)
+    station.hold(3.0, 0.5)
+    assert [station.held_at(t) for t in (0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5)] == [
+        False,
+        True,
+        True,
+        False,
+        False,
+        True,
+        False,
+    ]
+
+
 @pytest.mark.parametrize("value", ["fifo", "Send", "size"])
 def test_an_unknown_intake_order_is_refused(monkeypatch, value):
     monkeypatch.setenv(INTAKE_ORDER_ENV, value)
@@ -1622,6 +1815,32 @@ def test_a_body_outside_the_intake_hull_is_charged_nothing_and_named(
         "http:intake of a 3000-byte body, outside the 500 to 2000 bytes its "
         + "http_intake was fitted on"
     ]
+
+
+def test_an_intake_with_a_knot_charges_the_bytes_above_it_at_its_own_rate(
+    run, monkeypatch, tmp_path
+):
+    from atom.compass import run as compass_run
+
+    intake = {
+        "fixed_s": 2e-3,
+        "per_byte_s": 1e-6,
+        "idle_s": 2e-3,
+        "bytes": [500, 4000],
+        "knot_bytes": 2000,
+        "per_byte_hi_s": 2.5e-7,
+    }
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps({"bound_s": 600.0, "host": {"http_intake": intake}}))
+    monkeypatch.setenv(compass_run.ENV, str(path))
+    entered = []
+
+    async def app(scope, receive, send):
+        entered.append(asyncio.get_running_loop().time())
+
+    arrival = _burst(run, monkeypatch, 2, app, {0: 1000, 1: 3000})
+    first = arrival + 2e-3 + 1000 * 1e-6
+    assert entered == pytest.approx([first, first + 2e-3 + 2000 * 1e-6 + 1000 * 2.5e-7])
 
 
 def test_a_request_that_finds_no_intake_on_the_loop_is_charged_the_idle_one(
@@ -1958,3 +2177,551 @@ def test_naming_the_unread_request_costs_the_same_however_many_frames_came_befor
     assert (
         costs[1] < 5 * costs[0] + 5
     ), f"{costs[0]:.1f} us after 10 frames, {costs[1]:.1f} us after 50,000"
+
+
+# ---------------------------------------------------------------------------
+# COMPASS_HTTP_INTAKE_UVLOOP=1: the intake follows a uvloop loop's iterations.
+
+
+def _uvloop_entered(run, monkeypatch, tmp_path, sizes, value="1", new=False):
+    """The (seq, LP time) each request of a same-instant burst of bodies of
+    `sizes` bytes enters the app at under COMPASS_HTTP_INTAKE_UVLOOP=`value`
+    and the send order, an intake of 2 ms + 1 us a byte, every request on an
+    established connection (`new` False) or a new one; and that arrival."""
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, value)
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: new)
+    return _entered_in_turns(run, monkeypatch, tmp_path, sizes)
+
+
+def test_under_uvloop_a_small_burst_is_read_in_one_poll_and_goes_on_at_its_end(
+    run, monkeypatch, tmp_path
+):
+    # One poll phase reads the four bodies (each under the h11 mark) as sent,
+    # charging each read its intake; the four go on together at its end, in
+    # that order, where one turn a request let each go on at its own charge.
+    sizes = [3000, 1000, 2000, 1500]
+    entered, arrival = _uvloop_entered(run, monkeypatch, tmp_path, sizes)
+    end = arrival + sum(2e-3 + 1e-6 * s for s in sizes)
+    print(f"\n  app entered {entered}")
+    assert [seq for seq, _ in entered] == [0, 1, 2, 3]
+    assert [t for _, t in entered] == pytest.approx([end] * 4)
+
+
+@pytest.mark.parametrize("value", ["0", ""])
+def test_uvloop_off_keeps_one_turn_a_request(run, monkeypatch, tmp_path, value):
+    sizes = [3000, 1000, 2000, 1500]
+    entered, arrival = _uvloop_entered(run, monkeypatch, tmp_path, sizes, value)
+    at, t = [], arrival
+    for s in sizes:
+        t += 2e-3 + 1e-6 * s
+        at.append(t)
+    assert [seq for seq, _ in entered] == [0, 1, 2, 3]
+    assert [t for _, t in entered] == pytest.approx(at)
+
+
+@pytest.mark.parametrize(
+    "splits", [(4, 1), (1, 4)], ids=["first split", "second split"]
+)
+def test_under_uvloop_requests_going_on_together_read_their_bodies_in_turn_order(
+    run, monkeypatch, tmp_path, splits
+):
+    # Requests 0 and 1 are read in one poll phase and go on together. One's
+    # body came off the harness's socket in four messages, the other's in one;
+    # each app takes its body as one message, as uvicorn's receive hands over
+    # every byte buffered, so an app that awaits once more on each receive
+    # (Starlette's BaseHTTPMiddleware) has read both in turn order, whatever
+    # the wall's split. Replayed as split, the one-message body was read first.
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
+
+    sizes, done = [4000, 1000], []
+
+    async def app(scope, receive, send):
+        seq = api_server._tracestate_stamp(scope)[1]
+        got, more = 0, True
+        while more:
+            message = await receive()
+            await asyncio.sleep(0)  # the middleware's own await on a receive
+            got += len(message.get("body", b""))
+            more = message.get("more_body", False)
+        done.append((seq, got))
+
+    def receives(seq):
+        left = [sizes[seq] // splits[seq]] * splits[seq]
+
+        async def receive():
+            n = left.pop()
+            more = bool(left)
+            return {"type": "http.request", "body": b"x" * n, "more_body": more}
+
+        return receive
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: False)
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 1e-6))
+    _burst(run, monkeypatch, 2, app, receives=receives)
+    print(f"\n  bodies read {done}")
+    assert done == [(0, 4000), (1, 1000)]
+
+
+def test_one_message_joins_a_split_body_and_keeps_one_ended_by_a_disconnect():
+    from atom.utils.compass_loop import _one_message
+
+    one = [{"type": "http.request", "body": b"ab", "more_body": False}]
+    assert _one_message(one) is one
+    split = [
+        {"type": "http.request", "body": b"ab", "more_body": True},
+        {"type": "http.request", "body": b"cd", "more_body": False},
+    ]
+    whole = {"type": "http.request", "body": b"abcd", "more_body": False}
+    assert _one_message(split) == [whole]
+    cut = [split[0], {"type": "http.disconnect"}]
+    assert _one_message(cut) is cut
+
+
+def test_under_uvloop_a_body_past_one_read_takes_one_read_an_iteration(
+    run, monkeypatch, tmp_path
+):
+    # Request 0's 600000-byte body takes three reads, 256000 + 256000 + 88000
+    # bytes, one an iteration; request 1's 1000 bytes are read in the first
+    # poll phase, after request 0's first read, and it goes on at its end while
+    # request 0 is still being read.
+    sizes = [600000, 1000]
+    entered, arrival = _uvloop_entered(run, monkeypatch, tmp_path, sizes)
+    t1 = arrival + (2e-3 + 1e-6 * 256000) + (2e-3 + 1e-6 * 1000)
+    t3 = t1 + 1e-6 * 256000 + 1e-6 * 88000
+    print(f"\n  app entered {entered}")
+    assert [seq for seq, _ in entered] == [1, 0]
+    assert [t for _, t in entered] == pytest.approx([t1, t3])
+
+
+def test_under_uvloop_the_idle_charge_and_a_request_released_inside_a_poll(
+    run, monkeypatch, tmp_path
+):
+    # Requests 0 and 1 arrive together and are read in one poll phase: 0 finds
+    # no intake under way (idle_s), 1 follows it (fixed_s); both go on at its
+    # end. Request 2 arrives a second later on an idle loop (idle_s); request 3
+    # arrives inside request 2's read and is read in the next poll (fixed_s).
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: False)
+    fixed, per_byte, idle = 2e-3, 1e-6, 5e-4
+    _intake_run_file(monkeypatch, tmp_path, (fixed, per_byte, idle))
+    sends, stamps = [0.0, 0.0, 1.0, 1.0001], queue.Queue()
+
+    def traffic():
+        rt = LPRuntime(TRAFFIC, TABLE, clock_transport.connect(TRAFFIC, run.endpoint))
+        rt.start_run()
+        for at in sends:
+            rt.advance_to(at)
+            stamps.put(rt.stamp_send(HTTP))
+        rt.next_event(INF)
+        rt.close()
+
+    thread = threading.Thread(target=traffic, name="traffic", daemon=True)
+    thread.start()
+    arrivals = [at + TABLE.lookahead(HTTP) for at in sends]
+    sizes, entered = [1000, 3000, 2000, 4000], {}
+
+    async def app(scope, receive, send):
+        entered[_stamp(scope)[1]] = asyncio.get_running_loop().time()
+
+    def request(seq):
+        scope = {
+            "type": "http",
+            "headers": [(b"x-test-stamp", b"%r %d" % (arrivals[seq], seq))],
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"x" * sizes[seq]}
+
+        return scope, receive, None
+
+    async def go():
+        channel = HttpChannel(app, _stamp)
+        await asyncio.gather(*(channel(*request(seq)) for seq in range(len(sends))))
+
+    loop = CompassEventLoop()
+    try:
+        loop.run_until_complete(go())
+        loop.run_forever()
+    finally:
+        thread.join(10)
+    loop.close()
+    assert [stamps.get(timeout=10) for _ in sends] == list(zip(arrivals, range(4)))
+    e1 = arrivals[0] + idle + sizes[0] * per_byte + fixed + sizes[1] * per_byte
+    e2 = arrivals[2] + idle + sizes[2] * per_byte
+    e3 = e2 + fixed + sizes[3] * per_byte
+    print(f"\n  app entered at {entered}")
+    assert [entered[seq] for seq in range(4)] == pytest.approx([e1, e1, e2, e3])
+
+
+def test_under_uvloop_a_request_released_unread_is_read_in_the_next_poll_however_late(
+    run, monkeypatch, tmp_path
+):
+    # Request 0's 600000-byte body takes three reads, one a poll phase; request
+    # 1 arrives inside the first and is read in the second, though its bytes
+    # reach the loop half a wall second after the clock released it: the loop
+    # is not idle while it is unread, so the second phase waits for it. Before,
+    # the phases went on without it and read it in whichever phase came after
+    # its bytes, here after all three.
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: False)
+    fixed, per_byte = 2e-3, 1e-6
+    _intake_run_file(monkeypatch, tmp_path, (fixed, per_byte))
+    sends, stamps = [0.0, 1e-4], queue.Queue()
+
+    def traffic():
+        rt = LPRuntime(TRAFFIC, TABLE, clock_transport.connect(TRAFFIC, run.endpoint))
+        rt.start_run()
+        for at in sends:
+            rt.advance_to(at)
+            stamps.put(rt.stamp_send(HTTP))
+        rt.next_event(INF)
+        rt.close()
+
+    thread = threading.Thread(target=traffic, name="traffic", daemon=True)
+    thread.start()
+    arrivals = [at + TABLE.lookahead(HTTP) for at in sends]
+    sizes, entered = [600000, 1000], {}
+
+    async def app(scope, receive, send):
+        entered[_stamp(scope)[1]] = asyncio.get_running_loop().time()
+
+    def request(seq):
+        scope = {
+            "type": "http",
+            "headers": [(b"x-test-stamp", b"%r %d" % (arrivals[seq], seq))],
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"x" * sizes[seq]}
+
+        return scope, receive, None
+
+    loop = CompassEventLoop()
+
+    async def go():
+        channel = HttpChannel(app, _stamp)
+        late = loop.create_future()
+        threading.Timer(0.5, loop.call_soon_threadsafe, (late.set_result, None)).start()
+
+        async def second():
+            await late  # its bytes come half a wall second on
+            await channel(*request(1))
+
+        await asyncio.gather(channel(*request(0)), second())
+
+    try:
+        loop.run_until_complete(go())
+        loop.run_forever()
+    finally:
+        thread.join(10)
+    loop.close()
+    assert [stamps.get(timeout=10) for _ in sends] == list(zip(arrivals, range(2)))
+    first = arrivals[0] + fixed + 256000 * per_byte
+    e1 = first + 256000 * per_byte + fixed + sizes[1] * per_byte
+    e0 = e1 + 88000 * per_byte
+    print(f"\n  app entered at {entered}")
+    assert [entered[seq] for seq in range(2)] == pytest.approx([e0, e1])
+
+
+def test_under_uvloop_each_read_takes_the_interpreter_lock(run, monkeypatch, tmp_path):
+    # COMPASS_TOKENIZER_GIL=1: a poll phase's reads are the loop's own work and
+    # hold the lock, each waiting for it as a turn's intake does; here the lock
+    # is taken 1 ms before each section can start.
+    from atom.utils.compass_loop import GIL_ENV
+
+    monkeypatch.setenv(GIL_ENV, "1")
+    monkeypatch.setattr(Station, "hold", lambda self, t, d: t + 1e-3 + d)
+    sizes = [3000, 1000]
+    entered, arrival = _uvloop_entered(run, monkeypatch, tmp_path, sizes)
+    end = arrival + sum(1e-3 + 2e-3 + 1e-6 * s for s in sizes)
+    assert [seq for seq, _ in entered] == [0, 1]
+    assert [t for _, t in entered] == pytest.approx([end] * 2)
+
+
+def test_uv_reads_take_one_read_past_the_h11_mark_and_none_while_paused():
+    from atom.utils.compass_loop import H11_HIGH_WATER, UV_READ_BYTES, uv_reads
+
+    assert UV_READ_BYTES == 256000 and H11_HIGH_WATER == 65536
+    assert uv_reads(0) == []
+    assert uv_reads(1500) == [1500]
+    assert uv_reads(65536) == [65536]
+    assert uv_reads(200000) == [200000]
+    assert uv_reads(600000) == [256000]
+    assert uv_reads(30000, unconsumed=30000) == [30000]
+    assert uv_reads(1000, unconsumed=65537) == []
+
+
+@pytest.mark.parametrize("value", ["2", "yes", "on"])
+def test_an_unknown_uvloop_value_is_refused(monkeypatch, value):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, intake_uvloop
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, value)
+    with pytest.raises(ValueError, match=INTAKE_UVLOOP_ENV):
+        intake_uvloop()
+
+
+def test_under_uvloop_relays_still_take_decode_s_loop_one_service_at_a_time(
+    monkeypatch,
+):
+    # The switch covers HTTP requests only: decode's relayed ones keep their
+    # turns, each relay's service charged behind those ahead of it.
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    service = {0: 4e-3, 1: 2e-3, 3: 3e-3}
+
+    def bodies(k, arrival):
+        params = {"compass": f"a:{arrival!r};s:{k}"}
+        if k in service:
+            params[carriers.RELAY_SERVICE] = service[k]
+        return json.dumps({"kv_transfer_params": params}).encode()
+
+    entered, lookahead = _relayed_to_decode([0.0, 0.0, 0.0, 1.0], bodies)
+    t0, t1 = lookahead, 1.0 + lookahead
+    assert [k for k, _ in entered] == [2, 1, 0, 3]
+    assert [t for _, t in entered] == pytest.approx(
+        [t0, t0 + 2e-3, t0 + 2e-3 + 4e-3, t1 + 3e-3]
+    )
+
+
+def test_under_uvloop_new_connections_are_accepted_one_a_poll_phase(
+    run, monkeypatch, tmp_path
+):
+    # Three requests at once on new connections: the first poll phase accepts
+    # request 0 and reads nothing; each later one accepts the next and reads
+    # the one accepted before it, so each goes on one read after the last.
+    sizes = [1000, 1000, 1000]
+    entered, arrival = _uvloop_entered(run, monkeypatch, tmp_path, sizes, new=True)
+    t1 = arrival + 2e-3 + 1e-3
+    assert [seq for seq, _ in entered] == [0, 1, 2]
+    assert [t for _, t in entered] == pytest.approx([t1, t1 + 3e-3, t1 + 6e-3])
+
+
+def test_without_the_router_pool_a_connection_idle_up_to_50_s_is_reused_the_last_first(
+    monkeypatch,
+):
+    # COMPASS_ROUTER_POOL unset: the uvloop intake keeps the router's pool
+    # itself, with atomesh's 50 s idle drop (strictly longer expires) and no
+    # server-side close; the connection idled last goes first.
+    from atom.utils.compass_loop import (
+        INTAKE_UVLOOP_ENV,
+        ROUTER_POOL_ENV,
+        ROUTER_POOL_IDLE_S,
+    )
+
+    assert ROUTER_POOL_IDLE_S == 50.0
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.delenv(ROUTER_POOL_ENV, raising=False)
+    channel = HttpChannel(lambda *a: None, _stamp)
+    k = [("ch", i) for i in range(6)]
+    assert (
+        channel._connection(0.0, k[0]) is True
+        and channel._connection(0.0, k[1]) is True
+    )
+    channel.uv_pool.give(channel.uv_conns.pop(k[0]), 1.0)
+    channel.uv_pool.give(channel.uv_conns.pop(k[1]), 2.0)
+    assert channel._connection(51.0, k[2]) is False and channel.uv_conns[k[2]] == 1
+    assert channel._connection(52.0, k[3]) is True  # connection 0 idle 51 s: dropped
+    channel.uv_pool.give(channel.uv_conns.pop(k[2]), 60.0)
+    assert channel._connection(110.0, k[4]) is False  # idle exactly 50 s: kept
+    assert channel._connection(110.0, k[5]) is True
+
+
+def test_under_the_router_pool_its_mark_is_the_connection(monkeypatch):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(ROUTER_POOL_ENV, "1")
+    channel = HttpChannel(lambda *a: None, _stamp)
+    channel.pool_marks[("ch", 0)] = (False, 3)
+    channel.pool_marks[("ch", 1)] = (True, 4)
+    assert channel._connection(0.0, ("ch", 0)) is False
+    assert channel._connection(0.0, ("ch", 1)) is True
+    assert channel._connection(0.0, ("ch", 2)) is True  # no mark: new
+    assert channel.uv_conns == {}  # its own pool stays unused
+
+
+def test_under_uvloop_and_the_router_pool_a_pooled_burst_is_read_in_one_phase(
+    run, monkeypatch, tmp_path
+):
+    # The router pool gives every request an established connection (its marks
+    # drive the accept model): the burst is read in one poll phase.
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV, RouterPool
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(ROUTER_POOL_ENV, "1")
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(RouterPool, "take", lambda self, t: (False, 0))
+    sizes = [1000, 1000, 1000]
+    entered, arrival = _entered_in_turns(run, monkeypatch, tmp_path, sizes)
+    end = arrival + 3 * (2e-3 + 1e-3)
+    assert [seq for seq, _ in entered] == [0, 1, 2]
+    assert [t for _, t in entered] == pytest.approx([end] * 3)
+
+
+def test_under_uvloop_and_the_router_pool_an_empty_pool_accepts_one_a_phase(
+    run, monkeypatch, tmp_path
+):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, ROUTER_POOL_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(ROUTER_POOL_ENV, "1")
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    sizes = [1000, 1000, 1000]
+    entered, arrival = _entered_in_turns(run, monkeypatch, tmp_path, sizes)
+    t1 = arrival + 2e-3 + 1e-3
+    assert [t for _, t in entered] == pytest.approx([t1, t1 + 3e-3, t1 + 6e-3])
+
+
+def test_under_uvloop_steps_the_two_later_steps_take_their_share_on_the_loop(
+    run, monkeypatch, tmp_path
+):
+    # COMPASS_HTTP_INTAKE_UVLOOP_STEPS=0.25,0.25: each first read takes half of
+    # fixed_s (1 ms), the template result's resume and the tokenizer result's a
+    # quarter each (0.5 ms), on the loop as they run, behind what is due first:
+    # both reads (to 2 ms), both template resumes (to 3 ms), then each tokenizer
+    # resume, which hands its request on (3.5 and 4 ms).
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, INTAKE_UVLOOP_STEPS_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, "0.25,0.25")
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: False)
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 0.0))
+    sent = {}
+
+    async def app(scope, receive, send):
+        loop, seq = asyncio.get_running_loop(), api_server._tracestate_stamp(scope)[1]
+
+        def apply_chat_template():
+            return None
+
+        def do_preprocess():
+            return None
+
+        await loop.run_in_executor(None, apply_chat_template)
+        await loop.run_in_executor(None, do_preprocess)
+        sent[seq] = loop.time()
+
+    arrival = _burst(run, monkeypatch, 2, app)
+    assert [sent[k] for k in range(2)] == pytest.approx(
+        [arrival + 3.5e-3, arrival + 4e-3]
+    )
+
+
+@pytest.mark.parametrize("value", ["0.5", "0.6,0.6", "a,b", "-0.1,0.2"])
+def test_bad_uvloop_step_shares_are_refused(monkeypatch, value):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_STEPS_ENV, intake_uvloop_steps
+
+    monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, value)
+    with pytest.raises(ValueError, match=INTAKE_UVLOOP_STEPS_ENV):
+        intake_uvloop_steps()
+
+
+@pytest.mark.parametrize("value, want", [("pooled", False), ("new", True)])
+def test_a_stated_uvloop_connection_rule_overrides_the_router_pool(
+    monkeypatch, value, want
+):
+    from atom.utils.compass_loop import (
+        INTAKE_UVLOOP_CONN_ENV,
+        INTAKE_UVLOOP_ENV,
+        ROUTER_POOL_ENV,
+    )
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(INTAKE_UVLOOP_CONN_ENV, value)
+    monkeypatch.setenv(ROUTER_POOL_ENV, "1")
+    channel = HttpChannel(lambda *a: None, _stamp)
+    channel.pool_marks[("ch", 0)] = (not want, 0)
+    assert channel._connection(1.0, ("ch", 0)) is want
+    assert channel._connection(100.0, ("ch", 1)) is want
+
+
+def test_an_unknown_uvloop_connection_rule_is_refused(monkeypatch):
+    from atom.utils.compass_loop import INTAKE_UVLOOP_CONN_ENV, intake_uvloop_conn
+
+    monkeypatch.setenv(INTAKE_UVLOOP_CONN_ENV, "reuse")
+    with pytest.raises(ValueError, match=INTAKE_UVLOOP_CONN_ENV):
+        intake_uvloop_conn()
+
+
+def test_under_uvloop_steps_a_poll_phase_waits_for_the_ready_phase_s_steps(
+    run, monkeypatch, tmp_path
+):
+    # Two requests on new connections, steps 0.25,0.25 of a 2 ms fixed_s: phase
+    # 1 accepts request 0, phase 2 accepts 1 and reads 0 (1 ms); request 0's
+    # template and tokenizer steps (0.5 ms each) run before phase 3 reads
+    # request 1, so 0 is handed on at 2 ms and 1 at 4 ms.
+    from atom.utils.compass_loop import INTAKE_UVLOOP_ENV, INTAKE_UVLOOP_STEPS_ENV
+
+    monkeypatch.setenv(INTAKE_UVLOOP_ENV, "1")
+    monkeypatch.setenv(INTAKE_UVLOOP_STEPS_ENV, "0.25,0.25")
+    monkeypatch.setenv(INTAKE_ORDER_ENV, "send")
+    monkeypatch.setattr(HttpChannel, "_connection", lambda self, arrival, key: True)
+    _intake_run_file(monkeypatch, tmp_path, (2e-3, 0.0))
+    sent = {}
+
+    async def app(scope, receive, send):
+        loop, seq = asyncio.get_running_loop(), api_server._tracestate_stamp(scope)[1]
+
+        def apply_chat_template():
+            return None
+
+        def do_preprocess():
+            return None
+
+        await loop.run_in_executor(None, apply_chat_template)
+        await loop.run_in_executor(None, do_preprocess)
+        sent[seq] = loop.time()
+
+    arrival = _burst(run, monkeypatch, 2, app)
+    assert [sent[k] for k in range(2)] == pytest.approx(
+        [arrival + 2e-3, arrival + 4e-3]
+    )
+
+
+def test_under_admit_a_request_reaches_the_poll_phases_its_head_lag_late(
+    run, monkeypatch, tmp_path
+):
+    # COMPASS_HTTP_ADMIT (wuhuikx/LLM-Booster#752): a request reaches the poll phases its head lag
+    # (here 1 us a body byte) after its arrival, as the router hands it on once
+    # it has the whole body. The 1000-byte one, there at +1 ms, is read alone
+    # (2 ms + 1 ms) and goes on at +4 ms; the 3000-byte one, there at +3 ms
+    # inside that read, in the next phase (2 ms + 3 ms), at +9 ms. Without the
+    # lag both are read in one phase as sent and go on together at +8 ms.
+    from atom.utils.compass_loop import ADMIT_ENV, GIL_ENV
+
+    params = tmp_path / "admit.json"
+    params.write_text(json.dumps({"head_s_per_byte": 1e-6}))
+    monkeypatch.setenv(GIL_ENV, "1")
+    monkeypatch.setenv(ADMIT_ENV, str(params))
+    entered, arrival = _uvloop_entered(run, monkeypatch, tmp_path, [3000, 1000])
+    assert [seq for seq, _ in entered] == [1, 0]
+    assert [t for _, t in entered] == pytest.approx([arrival + 4e-3, arrival + 9e-3])
+
+
+def test_under_admit_a_new_connection_queues_for_its_accept_by_its_head(
+    run, monkeypatch, tmp_path
+):
+    # On new connections each poll phase accepts the first waiting by its head
+    # (arrival plus lag), and a later phase reads it: the 1000-byte request is
+    # accepted first although sent second.
+    from atom.utils.compass_loop import ADMIT_ENV, GIL_ENV
+
+    params = tmp_path / "admit.json"
+    params.write_text(json.dumps({"head_s_per_byte": 1e-9}))
+    monkeypatch.setenv(GIL_ENV, "1")
+    monkeypatch.setenv(ADMIT_ENV, str(params))
+    entered, _ = _uvloop_entered(run, monkeypatch, tmp_path, [3000, 1000], new=True)
+    assert [seq for seq, _ in entered] == [1, 0]

@@ -6,7 +6,8 @@ vector and by a replay step grid, where each refused it before. A real eager
 decode step and a dummy forward on one rank are still refused, an eager bundle
 prices the dummy from its grid, and the run summary counts the treatment by step.
 Under a speculative config the dummy needs no draft term; any other step without
-one is still refused.
+one is still refused. A dummy every rank of its group runs, which has no busy
+peer, takes the law's idle term at a graph rung and eagerly alike.
 """
 
 import pytest
@@ -24,12 +25,17 @@ from atom.compass.backends import (
     StepLinearBackend,
     StepLinearLaw,
 )
-from atom.compass.backends.cost import EAGER_DP_DUMMY, IDLE_DP_GROUP
+from atom.compass.backends.cost import EAGER_DP_DUMMY, IDLE_DP_GROUP, IDLE_GROUP
+
+#: The seconds an idle DP group's dummy step takes, as a law states them.
+IDLE_S = 0.0075
 
 
-def no_eager(dp=1):
+def no_eager(dp=1, idle=None):
     spec = law()
     del spec["decode"]["eager"]
+    if idle is not None:
+        spec[IDLE_GROUP] = idle
     return StepLinearBackend(StepLinearLaw(spec), dp)
 
 
@@ -59,11 +65,16 @@ def test_an_eager_decode_step_that_is_no_dp_dummy_still_refuses(backend, reason)
         backend().price(dummy(dp_dummy=False))
 
 
-def test_a_law_with_an_eager_vector_prices_the_dummy_with_it():
-    cost = StepLinearBackend(StepLinearLaw(law()), 2).price(dummy())
+@pytest.mark.parametrize(
+    "view", [dummy, lambda: idle(rung=None)], ids=["beside-a-peer", "idle-group"]
+)
+def test_a_law_with_an_eager_vector_prices_the_dummy_with_it(view):
+    cost = StepLinearBackend(StepLinearLaw(law() | {IDLE_GROUP: IDLE_S}), 2).price(
+        view()
+    )
 
     assert cost.seconds > 0.0
-    assert EAGER_DP_DUMMY not in cost.treatments
+    assert not {EAGER_DP_DUMMY, IDLE_DP_GROUP} & set(cost.treatments)
 
 
 def test_the_run_summary_counts_each_eager_dummy_step(
@@ -132,32 +143,51 @@ def idle(rung=1, dummies=2, prefilling=False):
     )
 
 
-def test_a_dummy_every_rank_of_its_group_runs_at_a_rung_with_no_vector_is_0_s():
+@pytest.mark.parametrize("rung", [1, None], ids=["rung-1", "eager"])
+def test_a_dummy_every_rank_of_its_group_runs_at_a_rung_with_no_vector_is_the_law_s_term(
+    rung,
+):
     """A P/D producer's group stepping while its sends finish: every rank a
-    dummy, at a graph rung the law, fitted on no dummy, holds no vector for."""
-    cost = no_eager(2).price(idle(rung=1))
+    dummy, at a rung the law, fitted on no dummy, holds no vector for, a graph's
+    or eagerly."""
+    cost = no_eager(2, IDLE_S).price(idle(rung=rung))
 
-    assert cost.seconds == 0.0
+    assert cost.seconds == IDLE_S
     assert IDLE_DP_GROUP in cost.treatments
-    assert [t.provenance.method for t in cost.terms] == [Method.DECLARED]
+    assert [t.provenance.method for t in cost.terms] == [Method.ESTIMATED]
+
+
+@pytest.mark.parametrize(
+    "rung, name", [(1, "1"), (None, "eager")], ids=["rung-1", "eager"]
+)
+def test_without_the_term_that_dummy_meets_its_rung_s_refusal(monkeypatch, rung, name):
+    monkeypatch.setenv("COMPASS_IDLE_DP_GROUP_S", str(IDLE_S))  # read by nothing
+    with pytest.raises(CostRefused, match=f"no decode vector for rung {name}"):
+        no_eager(2).price(idle(rung=rung))
 
 
 def test_a_dummy_beside_a_busy_peer_still_needs_its_rung_s_vector():
     with pytest.raises(CostRefused, match="no decode vector for rung 1"):
-        no_eager(2).price(idle(rung=1, dummies=1))
+        no_eager(2, IDLE_S).price(idle(rung=1, dummies=1))
+
+
+def test_an_eager_dummy_beside_a_busy_peer_is_still_0_s_beside_the_term():
+    cost = no_eager(2, IDLE_S).price(idle(rung=None, dummies=1))
+
+    assert cost.seconds == 0.0 and cost.treatments == (EAGER_DP_DUMMY,)
 
 
 def test_only_a_decode_phase_dummy_of_a_whole_idle_group_takes_the_treatment():
     from atom.compass.backends.cost import idle_group_dummy
 
-    assert idle_group_dummy(idle(), 2, "s") is not None
-    assert idle_group_dummy(idle(prefilling=True), 2, "s") is None
-    assert idle_group_dummy(idle(dummies=1), 2, "s") is None
-    assert idle_group_dummy(idle(dummies=1), 1, "s") is None
+    assert idle_group_dummy(idle(), 2, IDLE_S, "law", "s") is not None
+    assert idle_group_dummy(idle(prefilling=True), 2, IDLE_S, "law", "s") is None
+    assert idle_group_dummy(idle(dummies=1), 2, IDLE_S, "law", "s") is None
+    assert idle_group_dummy(idle(dummies=1), 1, IDLE_S, "law", "s") is None
 
 
 def test_an_idle_group_s_dummy_at_a_rung_the_law_holds_is_priced_by_its_vector():
-    cost = no_eager(2).price(idle(rung=2))
+    cost = no_eager(2, IDLE_S).price(idle(rung=2))
 
     assert cost.seconds > 0.0
     assert IDLE_DP_GROUP not in cost.treatments
