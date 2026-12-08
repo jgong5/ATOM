@@ -23,7 +23,7 @@ def test_the_draft_kv_tail_writes_its_rows_back_and_reads_norms_and_positions(
     # the pass rounds them in place, in fp8 with a scale byte per 32 where it
     # packs them; the stages' norm weights and the 4 positions read once.
     op = leaf(
-        DSPARK + "fused_draft_kv_tail",
+        DSPARK + "_launch_draft_kv_tail",
         kv=t([1, 4, 3, 64]),
         norm_weight=t([3, 64], role="weight"),
         positions=t([4], I64),
@@ -167,6 +167,21 @@ def test_the_argmax_gather_reads_each_rank_s_pairs_and_writes_the_ids():
     op = leaf(MARKOV + "argmax_gather", pairs=t([4, 2, 2], F32), out=t([2], I32))
 
     assert work(op, STEP, TP, "bf16") == Work({}, 4 * 2 * 2 * 4 + 2 * 2 * 4)
+
+
+def test_the_confidence_head_reads_both_sources_against_its_one_weight_row():
+    # 2 requests of 3 drafted rows, each a hidden row of 8 and a Markov row of
+    # 4 in bf16, read where they are against the one weight row of 12: two
+    # flops a row and weight element, and each row's fp32 sigmoid written.
+    op = leaf(
+        "atom.model_ops.dspark_confidence:fused_confidence",
+        hidden=t([2, 3, 8]),
+        embed=t([2, 3, 4]),
+        weight=t([1, 12], role="weight"),
+    )
+
+    read = 6 * 8 * 2 + 6 * 4 * 2 + 12 * 2
+    assert work(op, STEP, TP, "bf16") == Work({"bf16": 2 * 6 * 12}, read + 6 * 4)
 
 
 def test_staging_the_anchors_reads_the_next_ids_and_their_rows():

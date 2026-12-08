@@ -20,7 +20,8 @@ What each group defends:
   message sent ahead by its own step, not a request, and its timeline is that
   of a run without local grants.
 * **The run keys.** `compass run --wide-local-grants` and `--select-serve`
-  write their run-file keys, off by default and per run; the run's authority
+  write their run-file keys, on unless their ``--no-`` forms say otherwise
+  (#4432), and per run; the run's authority
   reads the first, refuses it without local grants, and refuses either as
   anything but a bool.
 """
@@ -46,6 +47,7 @@ from atom.compass.clock import (
     TimelineLog,
     single_engine_table,
 )
+from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock.channels import add_lmcache
 from atom.utils import clock, compass_loop
 from atom.utils.clock import LPRuntime
@@ -59,9 +61,12 @@ OUT, REQ = "engine->frontend:output#dp0", "frontend->engine:request#dp0"
 CTL, LOOK = "frontend->engine:control#dp0", "engine->lmcache:lookup#dp0"
 TABLE = single_engine_table(admission_s=0.54e-3, ipc_s=0.001, stream_s=0.002)
 # The frontend's returns by first hop: through the engine, request then
-# output; through the traffic LP, stream then http.
-VIA_ENGINE, VIA_TRAFFIC = 0.001 + 0.001, 0.002 + 0.54e-3
-LBTS = 1.0 + 0.001  # the frontend's, with the engine at 1.0 and traffic at 2.0
+# output; through the traffic LP, stream then http; each less the path
+# slack, as every term is.
+VIA_ENGINE = 0.001 + 0.001 - PATH_SLACK_S
+VIA_TRAFFIC = 0.002 + 0.54e-3 - PATH_SLACK_S
+# The frontend's, with the engine at 1.0 and traffic at 2.0.
+LBTS = 1.0 + (0.001 - PATH_SLACK_S)
 
 
 def _table(offering=False):
@@ -298,11 +303,12 @@ def test_a_frontend_walks_a_message_sent_ahead_by_its_own_step(monkeypatch):
     ],
     ids=["wide", "select"],
 )
-def test_a_run_key_is_off_unless_the_command_turns_it_on(tmp_path, key, flag, on):
+def test_a_run_key_is_on_unless_the_command_turns_it_off(tmp_path, key, flag, on):
     stub = tmp_path / "stub.json"
     stub.write_text(json.dumps(dataclasses.asdict(Coefficients())))
 
-    run = build(tmp_path, "--step-stub", str(stub), *([flag] if on else []))
+    no = "--no-" + flag[2:]
+    run = build(tmp_path, "--step-stub", str(stub), *([] if on else [no]))
 
     assert run[key] is on
     off = dict(run, **{key: not on})
