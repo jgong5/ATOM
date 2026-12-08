@@ -2562,8 +2562,6 @@ def engine(config):
     _hand_copies()
     utils.LP_OF_RANK = dict.fromkeys(range(pc.data_parallel_size), lp)
     _member = f"dp{pc.data_parallel_rank}" if pc.data_parallel_size > 1 else None
-    name = lp.name if _member is None else f"{lp.name}.{_member}"
-    os.environ[NOW_ENV] = str(Path(run["out_dir"]) / NOW_FILE.format(name))
     if _member is not None:
         # Under the clock's wrap, so a call settles before it waits on its peers.
         shm_collectives.install()
@@ -2580,7 +2578,15 @@ def engine(config):
     if side == "P" and _member is not None and (pw := p_wake()) is not None:
         _p_wake_needs(wake, _offloads(config.kv_transfer_config, ENTRY_STORE))
         _p_wake_tick(pw)
-    rt = _runtime(lp, run, _member, _PublishedClock)
+    # Set past the refusals above; a refusal in `_runtime` unsets it again, as
+    # `_named` does when the construction ends.
+    name = lp.name if _member is None else f"{lp.name}.{_member}"
+    os.environ[NOW_ENV] = str(Path(run["out_dir"]) / NOW_FILE.format(name))
+    try:
+        rt = _runtime(lp, run, _member, _PublishedClock)
+    except BaseException:
+        del os.environ[NOW_ENV]
+        raise
     rt.sampler = metrics.Sampler(
         rt, "engine", metrics.ROLES[side], _frontend_lp(config, run).name
     )
