@@ -218,7 +218,7 @@ class WriteRecord:
         finally:
             loading.ids = None
 
-    def enqueue_write_requests(self, call, write_requests):
+    def enqueue_write_requests(self, call, write_requests, *args, **kwargs):
         loading = self.loading
         ids = getattr(loading, "ids", None)
         if ids is not None:
@@ -242,7 +242,7 @@ class WriteRecord:
                 self.requested[req_id] = stamps
                 for _, parts in write_requests:
                     self.posted[id(parts)] = (parts, stamps)
-        return call(write_requests)
+        return call(write_requests, *args, **kwargs)
 
     def send_on_socket(self, call, addr, parts, *args, **kwargs):
         posted = self.posted.pop(id(parts), None)
@@ -255,7 +255,7 @@ class WriteRecord:
                 stamps["t_sync_ns"] = getattr(self.taken, "t", None)
         return reply
 
-    def complete_recv(self, call, req_id, failed):
+    def complete_recv(self, call, req_id, failed, *args, **kwargs):
         line = {
             "request_id": req_id,
             "failed": failed,
@@ -266,7 +266,7 @@ class WriteRecord:
         self.unreported[req_id] = line
         self.received.append(line)
         try:
-            return call(req_id, failed)
+            return call(req_id, failed, *args, **kwargs)
         finally:
             line["t_complete_ns"].append(self.clock())
 

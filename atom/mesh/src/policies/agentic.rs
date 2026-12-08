@@ -103,7 +103,7 @@ impl AgenticCost {
         prompt_tokens: usize,
         candidates: &[Candidate],
     ) -> Option<Selection> {
-        self.select_with_rng(prompt_tokens, candidates, &mut rand::rng())
+        self.select_with_rng(prompt_tokens, candidates, &mut crate::determinism::rng())
     }
 
     fn select_with_rng(

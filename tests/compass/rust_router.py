@@ -14,7 +14,8 @@ defects, not exemptions.
 
 It matches tokens, not a parse, so cargo is not needed. Comments, string and
 char literals are blanked first, and code under `#[cfg(test)]` is skipped,
-including a module file a `#[cfg(test)] mod name;` declares.
+including a module file a `#[cfg(test)] mod name;` declares, or the file its
+`#[path = "..."]` names.
 
 **What this pass does not see:**
 
@@ -87,6 +88,11 @@ _KV_EVENTS = (
     "the KV event monitor and its index, built only with --kv-events, which a "
     "simulated launch does not pass"
 )
+_KV_STORAGE = (
+    "the Mooncake Store lookup on the request path, built only with --kv-events, "
+    "which a simulated launch does not pass"
+)
+_GRPC = "the gRPC engine, for grpc:// workers; a simulated launch's are http://"
 
 # fmt: off
 _KEPT = (
@@ -102,6 +108,10 @@ _KEPT = (
         "queues only for a lock"), 1),
     ("core/circuit_breaker.rs", "Instant::now", BOUND, "--disable-circuit-breaker", 1),
     ("core/job_queue.rs", "Instant::now", LATENCY, _STARTUP, 1),
+    ("core/model_profile.rs", "RandomState", LATENCY,
+     "a model's default chat template arguments; " + _LOOKUP, 1),
+    ("core/placement/backend/atom.rs", "RandomState", LATENCY,
+     "a warn-once set of prefills", 1),
     ("core/job_queue.rs", "RandomState", LATENCY, _LOOKUP, 2),
     ("core/job_queue.rs", "SystemTime::now", LATENCY, "expires old job statuses", 1),
     ("core/job_queue.rs", "tokio::time", LATENCY, "expires old job statuses", 1),
@@ -142,7 +152,8 @@ _KEPT = (
      "imports the traits the routed draws call", 2),
     ("policies/cache_aware.rs", "RandomState", LATENCY,
      "a warn-once set, and a grouping by model where each model builds its own tree", 2),
-    ("policies/dp_sticky.rs", "RandomState", LATENCY,
+    ("policies/agentic.rs", "rand::", LATENCY, "imports the traits the routed draw calls", 1),
+    ("policies/session_affinity.rs", "RandomState", LATENCY,
      "assignments read by key, and per-worker session counts", 2),
     ("policies/power_of_two.rs", "rand::", LATENCY, "imports the trait the routed draws call", 1),
     ("policies/power_of_two.rs", "RandomState", LATENCY, _LOOKUP, 1),
@@ -160,20 +171,39 @@ _KEPT = (
     ("routers/comm/persistence_utils.rs", "Utc::now", LATENCY, _STAMP, 1),
     ("routers/grpc/completion_adapter.rs", "SystemTime::now", LATENCY, _STAMP, 2),
     ("routers/grpc/engine/mod.rs", "rand::", LATENCY, _ID, 1),
+    ("routers/grpc/engine/mod.rs", "unbiased select!", OFF_LP,
+     _GRPC + "; it reads P while D's call opens", 1),
+    *((f"routers/grpc/engine/atom/{name}", pattern, OFF_LP, _GRPC + "; " + why, n)
+      for name, pattern, why, n in (
+        ("mod.rs", "tokio::time", "bounds a server info read", 1),
+        ("session.rs", "Instant::now", "sweeps the Sessions of unregistered workers", 2),
+        ("session.rs", "RandomState", "a Session's open and unsent requests; " + _LOOKUP, 2),
+        ("session.rs", "tokio::time", "bounds a Session's opening", 1),
+        ("session.rs", "unbiased select!", "a Session's opening and its inbound reads", 2))),
     ("routers/grpc/engine/worker_client_cache.rs", "RandomState", LATENCY, _LOOKUP, 1),
     ("routers/grpc/pipeline.rs", "Instant::now", LATENCY, _TIMING, 2),
     ("routers/http_pd_router.rs", "Instant::now", LATENCY, _TIMING, 1),
-    ("routers/http_pd_router.rs", "RandomState", LATENCY,
-     "startup bootstrap tables, and a warn-once set of prefills; " + _LOOKUP, 7),
+    ("routers/http_pd_router.rs", "RandomState", LATENCY, (
+        "startup tables: the bootstrap addresses, the prefills' TP sizes, chunked "
+        "transfer and early handoff, the decodes' chunked receives; " + _LOOKUP), 8),
+    ("routers/http_pd_router.rs", "unbiased select!", OFF_LP, (
+        "races P's answer or end against D's in the late-kv dispatch "
+        "(--atom-pd-concurrent) and under early handoff, which only a Mooncake "
+        "prefill offers; a simulated launch passes neither"), 2),
     ("routers/http_pd_router.rs", "tokio::time", BOUND, (
         "aborts a prefill after 5 wall seconds and drops its load guard, on the "
         "vLLM backend only; pd_sim.sh passes --backend atom"), 1),
+    ("routers/openai/responses/conversions.rs", "RandomState", LATENCY,
+     "a request's chat template arguments; " + _LOOKUP, 1),
     ("routers/openai/responses/streaming.rs", "Utc::now", LATENCY, _STAMP, 1),
-    ("routers/prepare/chat_template.rs", "RandomState", LATENCY, _LOOKUP, 1),
+    ("routers/prepare/mod.rs", "Instant::now", LATENCY, _TIMING, 2),
     ("routers/prepare/mod.rs", "SystemTime::now", LATENCY, _STAMP, 2),
-    ("routers/render/chat_streaming.rs", "Instant::now", LATENCY, _TIMING, 2),
-    ("routers/render/generate_aggregator.rs", "Instant::now", LATENCY, _TIMING, 1),
-    ("routers/render/generate_streaming.rs", "Instant::now", LATENCY, _TIMING, 2),
+    ("routers/render/chat_streaming.rs", "Instant::now", LATENCY, _TIMING, 1),
+    ("routers/render/chat_streaming.rs", "unbiased select!", OFF_LP,
+     _GRPC + "; it ends the stream of a client that left", 1),
+    ("routers/render/generate_streaming.rs", "Instant::now", LATENCY, _TIMING, 1),
+    ("routers/render/generate_streaming.rs", "unbiased select!", OFF_LP,
+     _GRPC + "; it ends the stream of a client that left", 1),
     ("routers/router_manager.rs", "RandomState", LATENCY, _LOOKUP, 1),
     ("tool_parser/parsers/common.rs", "RandomState", LATENCY, _PARSER, 1),
     ("tool_parser/parsers/minimax.rs", "RandomState", LATENCY, _PARSER, 2),
@@ -193,6 +223,8 @@ _KEPT = (
         ("index/index.rs", "Instant::now", 1), ("index/index.rs", "RandomState", 1),
         ("index/partition.rs", "Instant::now", 1), ("index/partition.rs", "RandomState", 2),
         ("index/partition.rs", "tokio::time", 1))),
+    *(("kv_storage/lookup.rs", pattern, OFF_LP, _KV_STORAGE, n)
+      for pattern, n in (("Instant::now", 5), ("tokio::time", 1))),
     ("observability/route_trace.rs", "rand::", LATENCY,
      "samples which requests log a route trace", 2),
     ("routers/ingress.rs", "Instant::now", LATENCY, _TIMING, 3),
@@ -210,6 +242,7 @@ ALLOW_LIST = {(path, pattern): rest for path, pattern, *rest in _KEPT}
 
 _TEST_ATTR = re.compile(r"#\[cfg\(test\)\]")
 _MOD_DECL = re.compile(r"\bmod\s+(\w+)\s*;")
+_PATH_ATTR = re.compile(r'#\[path\s*=\s*"([^"]+)"\s*\]')
 
 
 _START = re.compile(r"""//|/\*|(?<!\w)b?r(#*)"|(?<!\w)b?"|'""")
@@ -283,14 +316,16 @@ def _item_end(code: str, start: int) -> int:
     return len(code)
 
 
-def strip_tests(code: str) -> tuple[str, list[str]]:
+def strip_tests(code: str, source: str | None = None) -> tuple[str, list[str]]:
     """`code` with every `#[cfg(test)]` item blanked, and the module names
-    that `#[cfg(test)] mod name;` declares."""
+    that `#[cfg(test)] mod name;` declares, or the file a `#[path = "..."]`
+    on it names, read from `source`, the text `code` blanked."""
     out, test_mods = list(code), []
     for attr in _TEST_ATTR.finditer(code):
         end = _item_end(code, attr.end())
         if code[end - 1] == ";" and (decl := _MOD_DECL.search(code, attr.end(), end)):
-            test_mods.append(decl.group(1))
+            named = _PATH_ATTR.search(source or code, attr.end(), decl.start())
+            test_mods.append(named.group(1) if named else decl.group(1))
         for k in range(attr.start(), end):
             if out[k] != "\n":
                 out[k] = " "
@@ -310,7 +345,7 @@ def _module_files(path: str, name: str) -> tuple[str, str]:
 def hits(source: str) -> tuple[list[tuple[int, str]], list[str]]:
     """(line, pattern) of every hit in one file's text, in line order, and the
     test-only module names it declares."""
-    code, test_mods = strip_tests(blank(source))
+    code, test_mods = strip_tests(blank(source), source)
     found = [
         (code.count("\n", 0, match.start()) + 1, name)
         for name, pattern in PATTERNS.items()
@@ -330,7 +365,10 @@ def scan(root: str) -> list[tuple[str, int, str]]:
                 with open(path, encoding="utf-8") as handle:
                     texts[path] = hits(handle.read())
                 for module in texts[path][1]:
-                    skipped.update(_module_files(path, module))
+                    if module.endswith(".rs"):  # a `#[path]`, beside its file
+                        skipped.add(os.path.join(directory, module))
+                    else:
+                        skipped.update(_module_files(path, module))
     return [
         (os.path.relpath(path, root).replace(os.sep, "/"), line, pattern)
         for path, (found, _) in texts.items()

@@ -516,7 +516,7 @@ impl LoadBalancingPolicy for SessionAffinityPolicy {
         let Some(key) = self.binding_key(info.headers) else {
             return self.inner.select_with_decision(workers, info).await;
         };
-        let now = Instant::now();
+        let now = crate::determinism::now();
         let prompt = self.profile.prefill.and_then(|_| prompt_tokens(info));
         // Read before a hit forgets them: a rebalance measures against, and moves
         // away from, the workers the session failed on since its last hit.

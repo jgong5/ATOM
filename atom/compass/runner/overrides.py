@@ -163,6 +163,11 @@ RPC_SURFACE: dict[str, bool] = {
     # PPEngineCoreProc waits; ATOM's own answers at once, as a simulated runner
     # holds no real send and the stage loop has already waited for its own.
     "flush_pp_send": True,
+    # PPEngineCoreProc's last stage over IPC waits for both. ATOM's own: the
+    # first sets a flag; the second is asked only for an output a forward
+    # deferred, and this runner's forward (replaced here) defers none.
+    "set_pp_async_out": True,
+    "pp_collect_output": True,
     "poll_forward_metrics": False,  # EngineUtilityHandler does not wait
     # EngineCore.__init__ hands the reply to its Scheduler; ATOM's own reads the
     # prefill token graphs recorded, which this runner states without recording
@@ -173,7 +178,8 @@ RPC_SURFACE: dict[str, bool] = {
     "profile_dynamic_chunking": True,  # EngineCore.__init__ reads the reply
     # ATOM's own, fitted to the prefills `_time_target` prices.
     "take_dynamic_chunking_fit": True,  # EngineCore reads the reply
-    "release_multimodal_requests": False,  # EngineCore does not wait
+    # EngineCore._release_request_resources does not wait.
+    "release_requests": False,
     "release_constraints": False,  # EngineCore does not wait
     # Refused by `RefusedControlCommands`: ATOM's own starts a real profiler.
     "start_profiler": True,  # EngineUtilityHandler forwards the reply unread
@@ -1809,6 +1815,13 @@ class RefusedControlCommands:
     resume_memory = _refused("resume_memory")
     clear_kv_cache = _refused("clear_kv_cache")
     configure_hidden_states = _refused("configure_hidden_states")
+    # A weight cache daemon's stop, load and restore (`weights_stopped`,
+    # `weights_in_use`): ATOM's own synchronize a device, read the weights'
+    # keepers and move EPLB's placement.
+    await_forwards = _refused("await_forwards")
+    other_weights_refusal = _refused("other_weights_refusal")
+    weights_changed = _refused("weights_changed")
+    undo_weight_changes = _refused("undo_weight_changes")
 
     def refused_commands(self) -> tuple[str, ...]:
         """Every refusal this runner answered, in order, for the run summary:
