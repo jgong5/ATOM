@@ -603,7 +603,8 @@ Per LP *i*: `now[i]`; a state in `{running, TAR, NER}`; and the target it asked 
 or `t` and `t_daemon`). Per channel: every registered message as `seq -> arrival`, and
 which of them a grant has already released. Static: the channel table (lookahead sources, below), from
 which the CA computes once, by Floyd–Warshall, `D(j->i)` — the least total lookahead
-over any channel path from *j* to *i*.
+over any channel path from *j* to *i*. Each `LBTS(i)` term and each ceiling's cycle leaves
+off the path slack once (Grant rule).
 
 #### Grant rule
 
@@ -662,6 +663,25 @@ PDES term: Ayani's distance-between-objects LBTS (Fujimoto, ch. 3). Each part ma
   `LBTS(frontend-D) = min(9.0 + 0.6, inf, inf, inf) = 9.6`: correct.
 - **Strict.** A message not yet reported to the CA has arrival `>=` its sender's
   `now + L`, so a strict grant never reaches it.
+- **Every term leaves off a slack.** Each LP stamps a send on the clock it holds, and
+  one that sends on what it took, as the router forwards a `[DONE]` under a stream
+  bypass (D7), holds the arrival: a message two hops out lands at `(t + L1) + L2`, which
+  floats round below `t + (L1 + L2)`, the sum a term adds to a start, by up to half an
+  ulp of the time at each addition. A ceiling adds its cycle's term to its grant `g`, not
+  to the sender's start, so even one hop rounds: through an LP *j* waiting in TAR it is
+  `g + ((N[j] - g) + L)`, against *j*'s send at `N[j] + L`. So every precomputed term,
+  here and in D3.6 and D3.7, one hop included, leaves off `PATH_SLACK_S`, 2^-26 s, once.
+  `D` stays the whole least lookahead: an `LBTS(i)` term is `N[j] + D(j->i)` less the
+  slack, a ceiling's cycle `D(i->j) + D(j->i)`, or under wide local grants
+  `L(c) + D(j->i)`, less it once, and a class's reach, a decode-lead group's least
+  `L(c) + reach(c, i)` and a TAR hop are each their least total lookahead less it. The
+  slack covers 16 roundings at times below 2^24 s. A run file refuses a `bound_s` above
+  2^24 s and a lookahead under twice the slack, so every term stays above zero. Without
+  the slack, DeepSeek-V4.1 grid runs g1280_3P1D, g512_4P2D and g1280_5P2D ended with
+  `BackdatedEvent`: traffic stepped on its own, below a ceiling resting on the sum, to
+  the arrival of a `[DONE]` the router had forwarded one ulp below it
+  ([#4508](https://github.com/jgong5/ATOM/issues/4508),
+  [#4510](https://github.com/jgong5/ATOM/issues/4510)).
 - **With wide local grants, `D` follows the declared channel reactions**, and an LP that
   declares them has a term of its own (*Wide local grants*, below; D3.6).
 
@@ -728,8 +748,9 @@ owner's ruling (c) on
 [#2542](https://github.com/jgong5/ATOM/issues/2542#issuecomment-6539617449) and the
 [#3086 ruling](https://github.com/jgong5/ATOM/pull/3086#issuecomment-6739389313)). A grant to an
 LP without members, other than a recovery's, also carries a ceiling: the least of
-`LBTS(i)`, `G` plus the LP's shortest cycle `min over j of D(i->j) + D(j->i)`, its
-earliest unreleased arrival, and the bound on simulated time. Nothing reaches the LP below
+`LBTS(i)`, `G` plus the LP's shortest cycle `min over j of D(i->j) + D(j->i)` less the
+path slack (Grant rule), its earliest unreleased arrival, and the bound on simulated
+time. Nothing reaches the LP below
 it: a message not yet sent arrives at or past `LBTS(i)`, and one its own sends provoke at
 or past the cycle; a time past the bound is asked for, and aborts as any grant past it
 does. Its owner answers its own TAR and NER below the ceiling as the CA would and reports
@@ -4317,7 +4338,7 @@ Ordered by how much they could cost.
 | D0 | Fresh design; prior branches referenced at the design level only, not as a code-port plan | 2026-09-17 |
 | D1 | Keep ATOM's multi-process / multi-thread topology; additive changes only | 2026-09-17 |
 | D2 | "Two nodes" means true PD disaggregation, realised as two containers on one physical node | 2026-09-17 |
-| D3 | Central Clock Authority acting as the HLA RTI (`advance_to` = TAR, idle point = NER, grant = TAG); an LP is a process group with one clock owner per process, and zero-lookahead couplings collapse into one LP; the CA grants a DP group's LP a round only after every rank has asked it or, under local grants below a ceiling, owes it; a grant is strictly below the lookahead-distance LBTS and waits for the messages already in transit (Fujimoto counters); a TAR holding an arrival on an offering channel is granted that arrival first, so the clock owner makes the send a handler offered at its message's arrival; a run finishes when no essential work is left; on a server open to clients that test ends a client run, as HLA's join, resign and synchronization point frame it, and the finish comes after the client runs the run file declares; under wide local grants a ceiling's cycle counts only the LPs that can react, and a TAR's grant sends its messages below the ceiling ahead | 2026-09-18; revised 2026-09-28, 2026-10-02, 2026-10-14 (#966), 2026-11-08 (#2820), 2026-11-09 (#2993), 2026-11-20 (#3767) and 2026-11-25 (#3968) |
+| D3 | Central Clock Authority acting as the HLA RTI (`advance_to` = TAR, idle point = NER, grant = TAG); an LP is a process group with one clock owner per process, and zero-lookahead couplings collapse into one LP; the CA grants a DP group's LP a round only after every rank has asked it or, under local grants below a ceiling, owes it; a grant is strictly below the lookahead-distance LBTS and waits for the messages already in transit (Fujimoto counters); a TAR holding an arrival on an offering channel is granted that arrival first, so the clock owner makes the send a handler offered at its message's arrival; a run finishes when no essential work is left; on a server open to clients that test ends a client run, as HLA's join, resign and synchronization point frame it, and the finish comes after the client runs the run file declares; under wide local grants a ceiling's cycle counts only the LPs that can react, and a TAR's grant sends its messages below the ceiling ahead; every LBTS and cycle term leaves off a path slack, 2^-26 s, as a forwarded message's arrival rounds below its sender's start plus the path's sum, and a run file bounds simulated time at 2^24 s | 2026-09-18; revised 2026-09-28, 2026-10-02, 2026-10-14 (#966), 2026-11-08 (#2820), 2026-11-09 (#2993), 2026-11-20 (#3767), 2026-11-25 (#3968) and 2026-12-07 (#4508) |
 | D3.1 | Single CA with a hierarchy-ready interface; LP count scales with replicas and PP stages, not with GPUs | 2026-09-18 |
 | D3.2 | Always-on causality detectors: a straggler check against the receiver's last drain (fails the run); a stall the CA cannot see prints one diagnostic after 30 wall seconds and keeps waiting, never aborting; clock-source CI lint | 2026-09-19; revised 2026-09-28 |
 | D3.3 | CA deploys two ways from one implementation: co-hosted in the API-server process by default, standalone server via `--compass-clock-endpoint` for multi-container runs (1P+1D in M1 and M2) | 2026-09-19 |

@@ -30,6 +30,7 @@ from atom.compass.clock import (
     Released,
     single_engine_table,
 )
+from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock_transport import (
     MalformedMessage,
     connect,
@@ -296,7 +297,8 @@ def test_a_report_gets_no_reply_and_hands_out_the_grants_it_makes_due(served, en
     # Round 2.5 is granted at dp1's return, below the ceiling 4.0, and what it
     # releases to dp1 goes ahead.
     grant = _ask(dp1, (TAR, 2.0, [], INF))
-    assert grant == (2.0, {REQ1: [(0, 2.4)]}) and grant[1].ceiling == 4.0
+    assert grant == (2.0, {REQ1: [(0, 2.4)]})
+    assert grant[1].ceiling == 4.0 - PATH_SLACK_S  # a cycle of two hops
     assert _result(held) == (2.5, {REQ0: []})
     steps = [(TAR, 2.5, 2.5, 1)]  # after its send, stamped at its return
     _result(_later(dp1.send, (REPORT, 2.5, [(OUT1, 0, 3.0)], INF, steps, False)))
