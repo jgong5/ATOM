@@ -199,3 +199,11 @@ def test_a_pp4_prefill_s_store_logs_give_its_per_rank_fields_and_laws(
         )
         assert of_rank(entry, "load_s", r) == pytest.approx([0.5e-3, 1.5e-3])
     assert len(entry["fit"]["store_s"]["ranks"]) == 4
+
+
+def test_the_fitter_states_the_per_rank_fields_the_server_takes():
+    """`step_linear_fit` states the fields a rank may hold apart itself, as its
+    package imports nothing outside it, so the fitter's list is the server's."""
+    from atom.compass.backends.step_linear_fit import STORE_PER_RANK
+
+    assert STORE_PER_RANK == store.PER_RANK

@@ -863,6 +863,8 @@ def test_a_tree_that_is_not_the_head_refuses_every_verdict_by_name(
 ):
     tree = tmp_path / "tree"
     monkeypatch.setattr(reuse, "TREE", tree)
+    # the repository's integration branch is origin's, whatever line a gate names
+    monkeypatch.delenv(reuse.INTEGRATION_REF, raising=False)
     tree.mkdir()
     commit = None
     if case != "no repository":
@@ -902,6 +904,7 @@ def test_the_head_is_the_frozen_commit_of_the_integration_branch_with_its_atom(
 ):
     tree = tmp_path / "tree"
     monkeypatch.setattr(reuse, "TREE", tree)
+    monkeypatch.delenv(reuse.INTEGRATION_REF, raising=False)
     tree.mkdir()
     frozen, tip = repository(tree, "X = 1\n", "X = 2\n")
     (tmp_path / "frozen" / "atom").mkdir(parents=True)
