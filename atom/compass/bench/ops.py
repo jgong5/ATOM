@@ -842,6 +842,10 @@ REPLAYED = {
 #: cache's ring pointers, which ATOM builds once (`PagedAttentionCache.
 #: window_target`, `Stub._stage_layers`).
 STAGE_LAYERS = _DRAFT_TAIL, "window_layers"
+#: DeepSeek-V4.1's DSpark draft's `PeerEmbedding`, its block's anchors' rows
+#: read from the target's vocab shards (`write_peer_stream_state`), as a
+#: capture names it (`_Recorder._held`); `_bind_peer_embedding` binds it.
+DSPARK_PEER = "runner.drafter.model._embed_peer"
 #: The one leaf and slot built past its span: aiter's `mla_decode_fwd_v4_nm`
 #: at one KV split writes its BF16 `output` at the FP32 split stride, twice
 #: the span, and past an exact buffer kills the process (aiter defect, #1977).
@@ -1261,6 +1265,15 @@ def _runner(config, rank: int):
 
         def _maybe_warmup(self):
             pass
+
+        def _kv_pool_memory(self):
+            # The pool is this process's own: a measurement moves no KV, so
+            # no connector is built to take it over (#3482), as before it.
+            from atom.model_engine.kv_block_pool import make_pool_memory
+
+            if self._kv_pool_memory_provider is None:
+                self._kv_pool_memory_provider = make_pool_memory(self.config, self.rank)
+            return self._kv_pool_memory_provider
 
     pc, store = config.parallel_config, None
     if not pc._managed_distributed_store:  # one rank: the store is its own
@@ -2426,6 +2439,8 @@ class Stub:
                 held = (
                     referenced(self.runner, key) if module else self.contexts.get(key)
                 )
+                if module and held is None and key == DSPARK_PEER:
+                    held = _bind_peer_embedding(self.runner.drafter.model)
                 if isinstance(held, torch.nn.Module):
                     _fill(held, self.runner.device)
                 return (_module_copy(held) if fresh else held) if module else key
@@ -4127,6 +4142,21 @@ def _fill(module, device) -> None:
         t = torch.empty_like(p, device=device)
         m._parameters[n] = torch.nn.Parameter(t, requires_grad=False)
     initialize_dummy_weights(module, "xavier")
+
+
+def _bind_peer_embedding(draft):
+    """V4.1 DSpark's `PeerEmbedding`, which its draft binds on its first eager
+    draft step (`_bind_embedding`), a step no measurement runs: bound to the
+    draft as a capture binds it, every shard's address this rank's own
+    (`driverless.PeerView`, no handle exchange). Its leaf then reads each
+    anchor's row from this rank's shard, in its own HBM rather than a peer's
+    across the fabric: the same rows and bytes, not the remote latency."""
+    from atom.compass.capture import driverless
+    from atom.model_ops import peer_embedding
+
+    with patch.object(peer_embedding, "PeerView", driverless.PeerView):
+        draft._embed_peer = peer_embedding.PeerEmbedding(draft.embed, None)
+    return draft._embed_peer
 
 
 def _module_copy(module):
