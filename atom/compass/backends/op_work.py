@@ -803,6 +803,24 @@ def _peer_stream_state(op, view, tp, kv) -> Work:
     return read + Work({}, rows)
 
 
+def _draft_prologue(op, view, tp, kv) -> Work:
+    """V4.1 DSpark's draft prologue in one launch (`fused_draft_prologue`):
+    the positions, anchor ids and noise row read, an embedding row an anchor,
+    and what `draft_step_indices` and `build_block_state` write: each row's
+    block positions, index lists and ring positions, and its block's stream
+    state in the embedding's dtype with its fp32 pre-mix."""
+    args = op["args"]
+    weight, positions = args["embed_weight"], args["positions"]
+    rows, hidden = math.prod(positions["shape"]), weight["shape"][-1]
+    width, ring, streams = args["width"], args["ring"], args["hc_mult"]
+    pos, value = _size(positions["dtype"]), _size(weight["dtype"])
+    embedded = math.prod(args["anchor_ids"]["shape"]) * hidden * value
+    written = rows * width * (pos + (ring + width) * 4 + streams * (hidden * value + 4))
+    written += rows * ring * pos
+    read = _only("positions", "anchor_ids", "noise_embed")(op, view, tp, kv)
+    return read + Work({}, embedded + written)
+
+
 def _mixed_sample(op, view, tp, kv) -> Work:
     """aiter's exponential race, or a greedy row's argmax, over each row's
     logits (`fused_mixed_sample`): the logits, their noise and the
@@ -1090,6 +1108,7 @@ EXTRACTORS |= {
     # embeddings, and a DSpark block's fill.
     f"{V41}mhc:write_stream_state": _only("residual", "pre_mix", "anchors", "fill"),
     f"{V41}mhc:write_peer_stream_state": _peer_stream_state,
+    f"{V41}draft_prologue:fused_draft_prologue": _draft_prologue,
     "atom.model_ops.engram.device.gate:engram_post_wkv": _only(
         "hidden", "kv", "weight"
     ),
