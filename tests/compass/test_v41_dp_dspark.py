@@ -446,6 +446,7 @@ def test_fit_steps_takes_the_drafter_s_routing_from_the_served_model(fitted, tmp
         peer_share=None,
         keep_peer_tail=None,
         ladder_run=None,
+        inputs=[],  # the command's records: no idle DP group term here
     )
     law = steps._step_linear(samples, config, args)[1]
     assert law["moe_routing"] == {"experts": 384, "top_k": 6}

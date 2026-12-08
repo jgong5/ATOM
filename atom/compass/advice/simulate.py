@@ -4,7 +4,7 @@ searchable: a fresh server per point, driven by one `client.sh` run.
 
 Each point runs into OUT's ``runs/<point>``: its server is the command the
 check's start runs (`check.serving`), `compass run`, or `deploy.sh run` on
-1P1D, from the store and under the laws its verdicts name; once the server
+xPyD, from the store and under the laws its verdicts name; once the server
 names itself in ``server.json``, `client.sh` runs once against it on SPACE's
 traces, selection and duration at the point's concurrency, under ``MODEL``
 and ``TRACES``, with ``--stop``, and the server is waited for. The point is
@@ -129,7 +129,7 @@ def _plan(expansion: dict, judged: dict, candidate: dict, point: dict, tree, out
     """What `point` of `candidate` runs into `out`'s `RUNS`: its ``at``; as
     ``ran``, the revision of `tree`, the tree that runs it, and its count of
     uncommitted files, and its server's and its client's commands and
-    variables; and its ``ranks``, TP times DP over its instances."""
+    variables; and its ``ranks`` (`check.ranks`)."""
     held = judged["candidates"][candidate["name"]]
     at, verdicts = out / RUNS / point["name"], held["points"][point["name"]]
     machine, store = expansion["machine"], held["store"]
@@ -145,11 +145,7 @@ def _plan(expansion: dict, judged: dict, candidate: dict, point: dict, tree, out
         "client": list(map(str, [*client, "--stop"])),
         "client_env": {"MODEL": expansion["model"], "TRACES": workload["traces"]},
     }
-    ranks = 0
-    for one in point["instances"].values():
-        stated = serve.widths(one["args"])
-        ranks += stated.tensor_parallel_size * stated.data_parallel_size
-    return {"name": point["name"], "at": at, "ran": ran, "ranks": ranks}
+    return {"name": point["name"], "at": at, "ran": ran, "ranks": check.ranks(point)}
 
 
 def _record(plan: dict) -> dict | None:
