@@ -13,7 +13,9 @@ module's own per-rank parameter shapes and attributes:
   (GDN keeps its `conv1d` in a column-parallel linear): one pass over its
   channels.
 - `VocabParallelEmbedding`, `ParallelLMHead`: a lookup and its all-reduce; a
-  GEMM and its all-gather.
+  GEMM and its all-gather. A target's at TP 1 under a data-parallel group
+  that shards its vocabulary on a decode (`_dp_head`) carries that group's
+  width and the logits a row its exchange holds.
 - `RMSNorm`, `GemmaRMSNorm`, `RMSNormGated`: one pass over the weight's
   width; an `RMSNorm` built with `fused_allreduce` joins its all-reduce
   inside the norm, and so do the norms MiniMax-M3's decoder reduces the
@@ -47,6 +49,11 @@ module's own per-rank parameter shapes and attributes:
 
 DeepSeek-V4's modules, each priced and then gone into:
 
+- `DeepseekV4Model`: its `hc_head`, which reduces each row's residual copies
+  by the model's own mixing weights before the final norm and the LM head
+  (`DeepseekV4ForCausalLM.compute_logits`, a method of the LM head, not a
+  module). It and the final norm run in `compute_logits` alone, on a step
+  whose LM head samples (`Module.logits`).
 - `Block`: two hyper-connection mixes, one per sub-layer, each folding the
   previous sub-layer's output into the widened residual and reducing it to the
   next input; the block's two norms run inside them.
@@ -88,6 +95,8 @@ bf16 nor fp4 is unclassified:
   its indexer's key projection and norm in those index keys.
 - the rotary tables, the vision tower and the runtime's compiled stages,
   which hold the model outside the tree: nothing.
+- the final norm, as V4's: in `compute_logits` alone
+  (`DeepseekV41RuntimeModel.compute_logits`), on a step whose LM head samples.
 
 On a prefill that replays its decoder (`replay`), its layers after the first
 decoder layer run on each finishing request's last window of rows, the last
@@ -101,6 +110,26 @@ the stages' KV projections, one fp8 product, and the first stage's
 `main_proj` and `main_norm`. `DraftAttention` attends its block and the
 window before it; the block's LM head, the target's, runs on its vocabulary
 shard, and the Markov sampler on that shard, once a position.
+
+It reads a serial drafter's model too, the MTP layer `EagleProposer` runs once
+for each draft token: Qwen3.5's, DeepSeek-V3's and DeepSeek-V4's (`SERIAL`).
+Its modules carry its passes, the config's `num_speculative_tokens`
+(`Module.passes`). Each pass runs the first of its MTP layers, since
+`EagleProposer` passes no `spec_step_idx`. A drafter that holds no LM head of
+its own runs the target's, and its embedding, in each pass (V4's
+`share_with_target`), so those of the target's are its modules too, the
+head without the target's decode sharding (a draft pass takes none). V4's MTP
+block norms its two inputs itself, as a V4 block does not, its hidden-state
+norm and `h_proj` on each residual copy of a token; before the LM head it
+reduces its residual copies (`hc_head`, by its own mixing weights) and
+norms the result, on the rows the head samples alone (`Module.head`,
+`DeepseekV4MTPModel._head_input`). Qwen3.5's all-gathers its `fc`'s output
+over the TP group. Where a data-parallel group shards a draft's argmax
+(`ATOM_DP_DRAFT_ARGMAX`, a head at TP 1, its vocabulary split evenly), its LM
+head carries the group's width and the most rows it shards
+(`ParallelLMHead._can_use_dp_sharded_argmax`). An Eagle3 drafter is not
+built, and a step under one prices no draft (#3962), nor are the other
+serial drafters ATOM maps (#3984).
 
 A module of any other class is gone into when it has children. One without,
 or a listed one in a format or layout not priced here, is unclassified: the
@@ -154,11 +183,23 @@ M3 = "atom.models.minimax_m3.model."
 V4_ROPE = V4 + "_V4RoPE"
 V41 = "atom.models.deepseek_v41."
 V41_BLOCK, DRAFT_BLOCK = V41 + "model.Block", V41 + "dspark.DraftBlock"
+V41_RUNTIME = V41 + "runtime.DeepseekV41RuntimeModel"
+#: The models whose final norm runs in `compute_logits`, not in the forward.
+NORMED_IN_LOGITS = (V4 + "DeepseekV4Model", V41_RUNTIME)
 V41_ATTENTION, V41_INDEXER = V41 + "attention.Attention", V41 + "attention.Indexer"
 DRAFT_ATTENTION = V41 + "dspark.DraftAttention"
 COMPRESSOR = "atom.model_ops.deepseek_v41.compressor.Compressor"
 #: The block drafter whose passes the step roofline lays out.
 DSPARK = V41 + "dspark.DeepseekV41DSpark"
+#: The serial drafters whose passes it lays out, one a draft token.
+SERIAL = (
+    "atom.models.qwen3_5_mtp.Qwen3_5MTP",
+    "atom.models.deepseek_mtp.DeepSeekMTP",
+    "atom.models.deepseek_v4_mtp.DeepseekV4MTP",
+)
+#: V4's MTP block and Qwen3.5's MTP layer, read apart (`walk`).
+V4_MTP_BLOCK = "atom.models.deepseek_v4_mtp.MTPBlock"
+QWEN35_MTP = "atom.models.qwen3_5_mtp.Qwen3_5MultiTokenPredictor"
 #: V4.1's rotary tables, read inside its attention and index kernels, its
 #: vision tower, the runtime's compiled stages, and DSpark's Markov tables,
 #: priced at the drafter's root.
@@ -171,17 +212,20 @@ V41_SILENT = (
 )
 #: What the routed experts' kernel reads once for each expert it runs.
 HELD = tuple(f"w{w}_{p}" for w in (13, 2) for p in ("weight", "weight_scale", "bias"))
+#: The containers a serial drafter's model holds its MTP layers in.
+LISTS = (torch.nn.ModuleList, torch.nn.ModuleDict)
 LAYER = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
 
 
 def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order, then
-    those of `drafted`, the model its block drafter runs (`drafter`)."""
+    those of `drafted`, the model its drafter runs (`drafter`): a block
+    drafter's at its block width, a serial drafter's at its passes."""
     found: list[Module] = []
     seen: set[type] = set()
     replay = _replay(tree)
 
-    def visit(module, name, parent, draft):
+    def visit(module, name, parent, draft, passes=0):
         m = _classify(module, name, parent)
         *priced, then = m if isinstance(m, tuple) else (m,)
         if isinstance(then, Module):
@@ -189,31 +233,100 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         layer = LAYER.search(name)
         layer = int(layer.group(1)) if layer else -1
         for p in priced:
-            p = dataclasses.replace(p, layer=layer, draft=p.draft or draft)
-            rows = _replayed(replay, layer, name, p.kind) if not p.draft else 0
+            p = dataclasses.replace(
+                p, layer=layer, draft=p.draft or draft, passes=passes
+            )
+            rows = 0 if p.draft or passes else _replayed(replay, layer, name, p.kind)
             if p.draft == CONTEXT and replay:
                 rows = replay[2]
             found.append(dataclasses.replace(p, replay=rows))
         if then is DESCEND:
-            for child, sub in module.named_children():
+            children = list(module.named_children())
+            if passes and parent is drafted.model and isinstance(module, LISTS):
+                children = children[:1]  # its MTP layers: the first runs
+            for child, sub in children:
                 inner = CONTEXT if _drafts_kv(sub, module) else draft
-                visit(sub, f"{name}.{child}" if name else child, module, inner)
+                at = f"{name}.{child}" if name else child
+                visit(sub, at, module, inner, passes)
         elif then is None and type(module) not in seen:
             seen.add(type(module))
             where = f"{type(module).__name__} at {name or 'the root'}"
             found.append(Module(where, UNCLASSIFIED))
 
     visit(tree, "", None, 0)
-    if drafted is not None:
+    found[:] = [_dp_head(m) if m.kind == "lm_head" else m for m in found]
+    if drafted is None:
+        return found
+    if not _is(drafted, *SERIAL):
         visit(drafted, "drafter", None, drafted.block_size)
+        return found
+    from atom.config import get_current_atom_config
+
+    config = get_current_atom_config()
+    passes = config.speculative_config.num_speculative_tokens
+    target = list(found)
+    visit(drafted, "drafter", None, 0, passes)
+    if not any(m.passes and m.kind == "lm_head" for m in found):
+        # V4's MTP blocks run the target's (`share_with_target`), a draft's
+        # head unsharded by the target's group (`is_draft`).
+        shared = [m for m in target if m.kind in ("embedding", "lm_head")]
+        found += [
+            dataclasses.replace(
+                m,
+                name=f"drafter, the target's {m.name}",
+                passes=passes,
+                dims=m.dims[:2],
+            )
+            for m in shared
+        ]
+    shards = _dp_argmax(config)
+    for i, m in enumerate(found):
+        head = m.passes and m.kind == "lm_head" and m.ranks == 1  # at TP 1
+        if shards and head and not m.dims[0] % shards[0]:
+            found[i] = dataclasses.replace(m, dims=m.dims + shards)
     return found
+
+
+def _dp_argmax(config) -> tuple[int, ...]:
+    """The data-parallel group's width and the most rows of a draft pass it
+    shards a TP-1 LM head's argmax over (`ATOM_DP_DRAFT_ARGMAX`,
+    `ATOM_DP_DRAFT_ARGMAX_MAX_ROWS`); none on one rank or with it off."""
+    from atom.utils import envs
+
+    dp = config.parallel_config.data_parallel_size
+    if dp <= 1 or not envs.ATOM_DP_DRAFT_ARGMAX:
+        return ()
+    return dp, envs.ATOM_DP_DRAFT_ARGMAX_MAX_ROWS
+
+
+def _dp_head(head: Module) -> Module:
+    """`head`, a target's LM head, carrying its data-parallel group's width
+    and the logits a row its exchange holds where the group shards its
+    vocabulary on a decode (`ParallelLMHead._can_use_dp_sharded_head`): at
+    TP 1, over a group of two or more ranks that divides the vocabulary,
+    under `ATOM_DP_LM_HEAD_MODE` all2all, its default, each rank's shard, sent
+    to the ranks whose rows it holds, or allgather, the whole vocabulary
+    every rank gathers. Else `head`."""
+    if head.ranks != 1:
+        return head
+    from atom.config import get_current_atom_config
+    from atom.utils import envs
+
+    vocab = head.dims[0]
+    dp = get_current_atom_config().parallel_config.data_parallel_size
+    mode = envs.ATOM_DP_LM_HEAD_MODE
+    if dp <= 1 or vocab % dp or mode not in ("all2all", "allgather"):
+        return head
+    width = vocab // dp if mode == "all2all" else vocab
+    return dataclasses.replace(head, dims=head.dims + (dp, width))
 
 
 def drafter(config):
     """The model `config`'s drafter runs, built on the meta device as a
     simulated run builds its target, its post-load hooks run; None without a
     drafter, or for one whose passes the step roofline does not lay out: any
-    but DeepSeek-V4.1's DSpark, whose weights ship with the target's.
+    but DeepSeek-V4.1's DSpark, whose weights ship with the target's, and the
+    serial drafters of `SERIAL`, which ATOM builds from the target's config.
 
     It registers its layers in a copy of ATOM's forward context: ATOM's own
     drafter build registers the same names, and refuses one twice."""
@@ -223,7 +336,8 @@ def drafter(config):
     from atom.spec_decode.drafter import support_draft_model_arch_dict
 
     arch = spec.draft_model_hf_config.architectures[0]
-    if support_draft_model_arch_dict.get(arch) != DSPARK:
+    built = support_draft_model_arch_dict.get(arch)
+    if built not in (DSPARK, *SERIAL):
         return None
     import copy
 
@@ -239,7 +353,7 @@ def drafter(config):
     own.compilation_config = copy.copy(config.compilation_config)
     own.compilation_config.static_forward_context = {}
     with use_custom_atom_config(own), FactoriesOnMeta(), simulated_arch():
-        model = resolve_obj_by_qualname(DSPARK)(own)
+        model = resolve_obj_by_qualname(built)(own)
         process_weights_after_loading(model)
     return model
 
@@ -247,7 +361,7 @@ def drafter(config):
 def _replay(tree):
     """The first decoder layer, the last layer and the window of a V4.1
     `tree` that replays its decoder on a prefill's last rows, else None."""
-    if not (_is(tree, V41 + "runtime.DeepseekV41RuntimeModel") and tree.replay):
+    if not (_is(tree, V41_RUNTIME) and tree.replay):
         return None
     return tree.decoder_start, tree.last_layer, tree.config.sliding_window
 
@@ -330,7 +444,13 @@ def _classify(module, name, parent):
     fmt = FORMATS.get(getattr(weight, "dtype", None))
     if _is(module, V4 + "Block"):
         mix = Module(name, "mhc", (module.hc_mult, module.attn_norm.weight.shape[0]))
-        return mix, mix, DESCEND
+        if not _is(module, V4_MTP_BLOCK):
+            return mix, mix, DESCEND
+        head = Module(f"{name}.hc_head", "hc_head", mix.dims, head=True)
+        return mix, mix, head, DESCEND
+    if _is(module, V4 + "DeepseekV4Model"):
+        dims = (module.hc_mult, module.norm.weight.shape[0])
+        return Module(f"{name}.hc_head", "hc_head", dims, logits=True), DESCEND
     if _is(module, V41_BLOCK):
         width = module.attn_norm.weight.shape[0]
         mix = Module(name, "mhc", (module.hc_attn_fn.shape[1] // width, width))
@@ -388,13 +508,25 @@ def _classify(module, name, parent):
             chunk = get_current_atom_config().attn_prefill_chunk_size
             return kv and Module(name, "mla_up", dims, fmt, act=act, kv=kv, chunk=chunk)
         dims = (weight.shape[0], _in_width(module))
-        return Module(name, "gemm", dims, fmt, ranks, act=act)
+        if _is(parent, V4_MTP_BLOCK) and module is parent.h_proj:
+            dims += (parent.hc_mult,)  # each residual copy of each token
+        if gathers := _is(parent, QWEN35_MTP) and module is parent.fc:
+            ranks = module.tp_size
+        return Module(name, "gemm", dims, fmt, ranks, act=act, gathers=gathers)
     if _is(module, *NORMS):
+        if _is(parent, V4_MTP_BLOCK) and any(
+            module is n for n in (parent.enorm, parent.hnorm, parent.norm)
+        ):
+            copies = parent.hc_mult if module is parent.hnorm else 1
+            head = module is parent.norm  # its LM head's input
+            return Module(name, "norm", (copies * weight.shape[0],), head=head)
         if parent is not None and _is(parent, V4 + "Block"):
             return NOTHING
         tp = module.tp_size if getattr(module, "fused_allreduce", False) else 1
         tp = _tp_width() if _m3_reduces(module, name, parent) else tp
-        return Module(name, "norm", (weight.shape[0],), ranks=tp, fused=tp > 1)
+        logits = _is(parent, *NORMED_IN_LOGITS) and module is parent.norm
+        dims = (weight.shape[0],)
+        return Module(name, "norm", dims, ranks=tp, fused=tp > 1, logits=logits)
     if _is(module, "aiter.rotary_embedding.RotaryEmbedding"):
         return Module(name, "rotary", (module.rotary_dim,))
     if _is(module, OPS + "paged_attention.Attention"):
