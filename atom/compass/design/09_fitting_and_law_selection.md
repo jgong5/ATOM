@@ -1145,7 +1145,9 @@ uniform's (received rows 10 against 10, 42 against 43) but fewer experts within 
 Drawn uniformly (`bench/routing.py::uniform_ids` through `bench/ops.py::Stub._route`), an
 EP8 16-row `fused_moe_` point runs its two expert GEMMs in 50.0 and 24.4 us against live's
 27.5 and 15.4 ([#3930](https://github.com/jgong5/ATOM/pull/3930#issuecomment-7106718924)).
-#4429 builds this decision, after #4428; until it lands every point draws uniformly.
+Counted past each run's start ([#4428](https://github.com/jgong5/ATOM/issues/4428)), 46 to 90
+rows read 0.71 and a steady 12 to 22 rows 0.85; `scripts/compass/reach/` holds the table of
+both spikes' bins, and `bench/ops.py` draws at it (#4429).
 
 **Decision.**
 
@@ -1169,10 +1171,10 @@ EP8 16-row `fused_moe_` point runs its two expert GEMMs in 50.0 and 24.4 us agai
    `Stub._route` draws for, which re-keys every EP8 MORI point and re-measures it on eight
    cards for received rows that do not move.
 4. **The draw.** Each copy draws its ids uniformly and distinct within a seeded pool of `m`
-   of each rank's experts. `m` is the pool whose reach `m·(1 − (1 − 1/m)^d)`, at
-   `d = R·k/W` routes per rank, is nearest the bin's ratio times uniform's over all the
-   rank's experts; `R` is the point's real rows, or every row its ids route where it states
-   none. Equal pools leave the ranks a row reaches nearly as uniform's. Basis: it reuses
+   of each rank's experts. `m` is the pool, at least `k/W` so a row finds `k` experts, whose
+   reach `m·(1 − (1 − 1/m)^d)`, at `d = R·k/W` routes per rank, is nearest the bin's ratio
+   times uniform's over all the rank's experts; `R` is the point's real rows, or every row
+   its ids route where it states none. Equal pools leave the ranks a row reaches nearly as uniform's. Basis: it reuses
    `uniform_ids` over the pooled experts. Rejected: a popularity-weighted draw (Zipf, or
    each expert's measured frequency) fitted to reach and the busiest expert: a fitted
    artifact per layer for a figure the Ruling does not name, and its reach at #4346's rows
@@ -1206,8 +1208,8 @@ measure ops, a point of a leaf with routed ids
          +- R in no bin of T ... the point refuses -> fit ops: none -> run: analytical, counted
          +- R in bin b ......... pool m from b's ratio at d = R*k/W, ids within the pools,
                                  key holding T's digest
-                                 V4-Pro EP8 at 64 rows: m = 24, about 21 of 48 reached, not 31;
-                                 at 16 rows, at the ratio #4428's steady run reads
+                                 V4-Pro EP8 at 64 rows: m = 26, about 22 of 48 reached, not 31;
+                                 at 16 rows m = 19, about 9 of 48, not 11
 ```
 
 **Simpler alternative.** Keep the uniform draw and scale the point's price by live over
