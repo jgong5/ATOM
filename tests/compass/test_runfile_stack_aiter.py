@@ -6,8 +6,13 @@ c512 PD recipe mounts one aiter overlay on each. With `--stack` named and the
 entries apart by aiter alone, the run reads the platform at `--stack`, and each
 side's check and engine read its step linear law, host laws and memory readings
 at the aiter its own step linear law states. Without `--stack`, with the
-entries apart in more than aiter, or in a run priced by no step linear law,
-whose engines have no side's aiter to read at, the run refuses as before.
+entries apart in more than aiter, in a run priced by no step linear law, whose
+engines have no side's aiter to read at, or with the step roofline, which reads
+the card's compute rates, the run refuses as before.
+
+That holds only while a step linear engine reads none of the readings an
+entry sets on the card, only its memory capacity, which the datasheet states,
+and its links: a readings entry's FP4 GEMM rate can be aiter's.
 
 The pair is `test_run_check_side`'s crs005 DPA8 pair less the readings it
 carries, its decode side re-keyed to another aiter build. The store holds the
@@ -18,8 +23,10 @@ at its own alone.
 import argparse
 import copy
 import json
+from unittest import mock
 
 import pytest
+from test_backend_step_linear import _installed, law, view
 from test_drive_run import stub
 from test_memory_readings import publish_readings
 from test_run_check_side import (  # noqa: F401  the environment fixture
@@ -41,7 +48,8 @@ from atom.compass.drive import run as drive_run
 from atom.compass.drive import runfile
 from atom.compass.run import memory
 from atom.compass.spec import MachineSpec
-from atom.compass.spec.layers import stack_of
+from atom.compass.spec.fields import BY_PATH
+from atom.compass.spec.layers import DATASHEET, stack_of
 
 #: Each side's aiter build: the prefill side's the pair's own.
 AITERS = {"prefill": MACHINE["device"]["software_pinned_to"]["aiter"]}
@@ -135,7 +143,7 @@ def test_the_pair_builds_and_each_engine_reads_its_own_side_s_laws(
     memory.load(run["store"], config, own, 0)
 
 
-@pytest.mark.parametrize("case", ["no-stack", "rccl", "stub"])
+@pytest.mark.parametrize("case", ["no-stack", "rccl", "stub", "roofline"])
 def test_without_stack_apart_beyond_aiter_or_unpriced_by_a_step_law_it_refuses(
     tmp_path, monkeypatch, case
 ):
@@ -144,6 +152,8 @@ def test_without_stack_apart_beyond_aiter_or_unpriced_by_a_step_law_it_refuses(
         flags = [*laws(tmp_path, flags=["--host-laws"]), "--step-stub", stub(tmp_path)]
     else:
         flags = laws(tmp_path, "2.28.0" if case == "rccl" else None)
+    if case == "roofline":
+        flags.append("--step-roofline")
     stack = [] if case == "no-stack" else ["--stack", STACK]
 
     with pytest.raises(ValueError, match="one run reads one platform"):
@@ -186,3 +196,60 @@ def test_a_store_entry_apart_by_aiter_is_read_at_its_own_and_any_other_at_the_ru
     other = own.replace("rccl 2.27.7", "rccl 2.28.0")
     assert runfile.at_own_aiter(SPEC, {"software_stack": other}) is SPEC
     assert runfile.at_own_aiter(SPEC, {}) is SPEC
+
+
+#: The readings an entry sets on the card, which `--stack` selects: every
+#: device field but the datasheet's and the entry's key.
+CARD_READINGS = {
+    path
+    for path in BY_PATH
+    if path.startswith("device.")
+    and path not in DATASHEET
+    and not path.startswith("device.software_pinned_to.")
+    and path != "device.ptl"
+}
+
+
+class Recorded(dict):
+    """A spec's values, recording into `read` each field a reader looks up."""
+
+    def __init__(self, values, read: set):
+        super().__init__(values)
+        self.read = read
+
+    def __getitem__(self, path):
+        self.read.add(path)
+        return super().__getitem__(path)
+
+    def get(self, path, default=None):
+        self.read.add(path)
+        return super().get(path, default)
+
+    def __contains__(self, path):
+        self.read.add(path)
+        return super().__contains__(path)
+
+
+def test_a_step_linear_engine_reads_none_of_the_card_s_readings(monkeypatch, tmp_path):
+    read = set()
+    made, echo, install = MachineSpec.from_mapping, MachineSpec.echo, compass_run.runner
+
+    def recorded(cls, document):
+        return cls(Recorded(made(document).values, read))
+
+    def runner(model_runner, tree):
+        """`run.runner`, each spec it reads recording its reads, an echo none."""
+        with (
+            mock.patch.object(MachineSpec, "from_mapping", classmethod(recorded)),
+            mock.patch.object(
+                MachineSpec, "echo", lambda s: echo(MachineSpec(dict(s.values)))
+            ),
+        ):
+            install(model_runner, tree)
+
+    monkeypatch.setattr(compass_run, "runner", runner)
+    backend = _installed(monkeypatch, tmp_path, step_linear=law())
+    backend.price(view((40, 40, False)))
+
+    assert "device.memory.capacity_bytes" in read
+    assert read & CARD_READINGS == set()

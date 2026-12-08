@@ -174,10 +174,13 @@ def spec(args, store: ArtifactStore, across: bool = False):
 
 def apart_by_aiter_alone(stacks) -> bool:
     """Whether the stacks `stacks` (as `stack_of` writes them, ``rocm X /
-    aiter Y / rccl Z / torch T``) are alike once their aiter part is left out:
-    a platform reading measures the device, its links and the host, which an
-    aiter build's kernels do not change, while each side's step laws carry the
-    kernels it ran."""
+    aiter Y / rccl Z / torch T``) are alike once their aiter part is left out.
+    Their platform readings can still differ: a readings entry's FP4 GEMM rate
+    is the best of hipBLASLt, Triton and aiter's (`device_probe.probe`). A run
+    priced by step linear laws alone reads no field an aiter build sets: from
+    the platform it reads only the card's memory capacity and its links, whose
+    probes run no aiter kernel, and no compute rate, bandwidth curve or kernel
+    floor, while each side's step law carries the kernels it ran."""
     rest = {
         " / ".join(p for p in s.split(" / ") if not p.startswith("aiter "))
         for s in stacks
@@ -195,10 +198,15 @@ def aiter_by_side(args, store) -> bool:
 
 def _by_side(args, stated: dict) -> bool:
     """`aiter_by_side` of the stacks `stated` (`_stacks`): the run is priced by
-    step linear laws, whose own stack each engine reads its laws at, `--stack`
-    is named, and it and the entries state stacks apart by aiter alone."""
+    step linear laws, whose own stack each engine reads its laws at, with no
+    step roofline, which reads the card's compute rates; `--stack` is named,
+    and it and the entries state stacks apart by aiter alone.
+
+    A stopgap until #4515, under which each side reads the platform at its own
+    stack: it holds only while a step linear run reads no field a readings
+    entry sets on the card (`apart_by_aiter_alone`)."""
     stacks = {*stated.values(), args.stack}
-    priced = getattr(args, run.STEP_LINEAR, None)
+    priced = getattr(args, run.STEP_LINEAR, None) and not args.step_roofline
     return (
         bool(args.stack and priced) and len(stacks) > 1 and apart_by_aiter_alone(stacks)
     )
