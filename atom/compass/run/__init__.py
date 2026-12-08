@@ -77,8 +77,9 @@ member, the frontend's included, connects to.
   writes the series it sampled, `metrics.FILE` beside its hand-in, whole or
   not at all.
 
-Run file keys: ``clock_endpoint``, ``bound_s`` (finite), the hops `HOPS` (each
-optional, the lookahead of the channels it names, `HOP_FLOOR_S` where absent,
+Run file keys: ``clock_endpoint``, ``bound_s`` (finite, at most 2**24 s), the
+hops `HOPS` (each optional, the lookahead of the channels it names, at least
+twice the clock's `PATH_SLACK_S`, `HOP_FLOOR_S` where absent,
 which the run summary names under ``unmeasured_hops``), one of ``step_stub`` (a
 `Coefficients` mapping,
 priced by `StepStubBackend`), ``step_linear`` (a `StepLinearLaw` mapping,
@@ -386,6 +387,7 @@ from atom.compass.clock import (
     prefill_decode_table,
     single_engine_table,
 )
+from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock.channels import add_lmcache, add_mooncake_store
 from atom.compass.clock_transport import connect, connect_here, serve
 from atom.compass.detect.determinism import StepTable
@@ -906,6 +908,11 @@ def spec() -> dict | None:
             f"{path}: bound_s is {bound!r}; a run needs a finite simulated-time "
             "bound, or a timer nobody declared daemon keeps it alive forever"
         )
+    if bound > 2.0**24:
+        raise ValueError(
+            f"{path}: bound_s is {bound!r}; past 2**24 s, a sum of lookaheads "
+            "can round by more than the clock's PATH_SLACK_S"
+        )
     if run.get("on_refusal", "mark") not in ("mark", "abort"):
         raise ValueError(
             f"{path}: on_refusal is {run['on_refusal']!r}; a step no cost source "
@@ -1239,6 +1246,13 @@ def channel_table(run: dict):
         rpc_s = store.store_rpc_s(run[store.ENTRY])
         add_mooncake_store(table, engines, rpc_s, _dp(run, "P" if pd else None))
     _add_fabric(run, table)
+    for lp in table.registry.ids():
+        for c in table.channels_from(lp):
+            if c.lookahead_s < 2 * PATH_SLACK_S:
+                raise ValueError(
+                    f"the lookahead of {c.name} is {c.lookahead_s!r} s; every "
+                    "LBTS term leaves off PATH_SLACK_S, and a hop takes twice that"
+                )
     return table
 
 
