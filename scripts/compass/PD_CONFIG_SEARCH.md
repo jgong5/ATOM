@@ -83,9 +83,12 @@ P/D ones. For a P/D recipe:
   a multi-node recipe also its addresses, ports, card selection and NIC and
   Mooncake transport variables, as the
   [template](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) lists them.
-- **What the user decides** is asked, never picked: a value no recipe gives, and
+- **What the user decides** is asked, never picked: a value no recipe gives;
   each setting the head refuses, such as DeepSeek-V4.1's EPLB
-  ([FAQ](#faq-refusals-and-hangs)).
+  ([FAQ](#faq-refusals-and-hangs)); and each it does not model, which the check
+  passes without a word, such as a decode side's `--api-server-count` above 1
+  ([Limits](#limits)). Ask whether to depart from it, each decode instance then
+  running one API server, or to keep it, which no part of the branch models.
 
 ## 2. Check
 
@@ -121,7 +124,7 @@ in the complete case, and start one only on the user's yes.
 
 | Run | Cards | In the complete case |
 |---|---|---|
-| The target stack's platform readings | two idle cards | QUICKSTART's [Environment](QUICKSTART.md#environment) |
+| The target stack's platform readings, as QUICKSTART's [Environment](QUICKSTART.md#environment) says | two idle cards | 2 cards, about 20 min a stack |
 | Cell B records: the designed segments on one deployment of the pair | P's on one node, D's on another | 10 cards; two records, 1.0 h and 1.5 h |
 | Load records: the pair at a load, 900 s | as above | 10 cards; two, 1.6 h and 1.7 h |
 | The decode side's step law, one server, designed by wuhuikx/LLM-Booster#739 | D's | 8 cards, 1 h |
@@ -233,9 +236,10 @@ container. Each candidate prints its departures, then:
     refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
 ```
 
-It ends `0 points searchable`. With `--enable-eplb`, `--eplb-config` and
-`ATOM_EPLB_MAX_REBALANCES` departed, the user's decision, both sides read
-`calibrate`, and every candidate:
+It ends `0 points searchable`. D's `--api-server-count 4` passes without a word,
+though the branch does not model it: the user's decision too (step 1). With
+`--enable-eplb`, `--eplb-config` and `ATOM_EPLB_MAX_REBALANCES` departed, the
+user's decision, both sides read `calibrate`, and every candidate:
 
 ```
   state: missing a law
@@ -300,9 +304,9 @@ tree that models them (`analysis/perryA_grid_metrics.jsonl`):
 | 1280 | 5P2D | 26 | 320,687 | 4.70 | 400 / 781 |
 | 1280 | 6P2D | 28 | 298,624 | 4.71 | 344 / 674 |
 
-With no SLO, throughput per GPU puts the fewest prefill instances first, whose
-TTFT p90 runs to seconds; a TTFT bound is what moves the recommendation to more
-prefill instances.
+With no SLO, throughput per GPU puts first 1P1D at 512 clients, 2P1D (the
+recipe's own) at 768 and 2P1D at 1280, whose TTFT p90 is 9.5 s, 1.4 s and
+12.5 s; a TTFT bound is what moves the recommendation to more prefill instances.
 
 Against the recipe's real runs (`analysis/errA*.txt`, simulated over real, less
 one): c512 2P1D over the whole run, throughput per GPU −1.1%, ITL p50 +5.5%, TTFT
@@ -330,6 +334,10 @@ ADVICE.md's [Traps](ADVICE.md#traps) list the refusals every search meets.
 
 - A P/D side pair's calibration is by hand until
   [#4492](https://github.com/jgong5/ATOM/issues/4492) lands its commands.
+- One API server a side: nothing under `atom/compass/` models a side's several,
+  `compass record` refuses an `--api-server-count` above 1
+  ([#4411](https://github.com/jgong5/ATOM/pull/4411)), and the check passes one
+  without a word. The complete case's tree modeled the recipe's four.
 - A printed calibration takes one node; a wider pair prints why none serves
   ([D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
 - No point under early handoff

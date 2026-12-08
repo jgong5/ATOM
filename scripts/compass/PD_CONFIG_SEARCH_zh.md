@@ -36,7 +36,7 @@ ADVICE.md 的 [第 1 步](ADVICE.md#1-fill-the-space-file) 给出字段，以及
 - **每个并发一个候选**，当 recipe 在不同并发下设不同的值时：一个 space 里的每个候选都跑 `workload` 列出的每个并发，而一侧多于一个实例时 `per_concurrency` 系数不能表达它，所以每个并发写一个 space 文件。
 - **KV 链路和 Store。** `machine.network` 指定 KV 在节点间走的链路，`mooncake_store` 指定 Store 的计价条目，两者都拟合自这一对的 1P1D 录制（[第 3 步](#3-按-perry-方法校准每一对-pd-两侧)）。
 - **实例从所在节点拿的值**作为 departure 写出，附原因，按 ADVICE.md 的 [What a space file leaves out](ADVICE.md#what-a-space-file-leaves-out)；多节点 recipe 还包括地址、端口、选卡、网卡和 Mooncake 传输变量，[模板](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) 逐条列出。
-- **由用户决定的**要问，不能替用户选：recipe 没给的值，以及集成分支头部拒绝的设置，比如 DeepSeek-V4.1 的 EPLB（[FAQ](#faq拒绝和卡住)）。
+- **由用户决定的**要问，不能替用户选：recipe 没给的值；集成分支头部拒绝的设置，比如 DeepSeek-V4.1 的 EPLB（[FAQ](#faq拒绝和卡住)）；以及它不建模、检查却一声不吭放过的设置，比如 decode 侧大于 1 的 `--api-server-count`（[限制](#限制)）。问用户是作为 departure 去掉它，让每个 decode 实例只开一个 API server，还是保留它，而本分支没有任何部分建模它。
 
 ## 2. 检查
 
@@ -57,7 +57,7 @@ compass advice SPACE OUT
 
 | 录制 | 卡 | 完整案例中 |
 |---|---|---|
-| 目标栈的平台读数 | 两张空闲卡 | QUICKSTART 的 [Environment](QUICKSTART.md#environment) |
+| 目标栈的平台读数，按 QUICKSTART 的 [Environment](QUICKSTART.md#environment) | 两张空闲卡 | 2 卡，每个栈约 20 min |
 | Cell B 录制：这一对的一个部署上跑设计好的各段 | P 的卡在一个节点，D 的在另一个 | 10 卡；两次录制，1.0 h 和 1.5 h |
 | 负载录制：这一对在某个负载下，900 s | 同上 | 10 卡；两次，1.6 h 和 1.7 h |
 | decode 侧的 step law：单服务，按 wuhuikx/LLM-Booster#739 设计 | D 的卡 | 8 卡，1 h |
@@ -114,7 +114,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
     refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
 ```
 
-最后一行是 `0 points searchable`。用户决定把 `--enable-eplb`、`--eplb-config` 和 `ATOM_EPLB_MAX_REBALANCES` 作为 departure 去掉之后，两侧都是 `calibrate`，每个候选：
+最后一行是 `0 points searchable`。D 的 `--api-server-count 4` 一声不吭地通过了检查，但本分支不建模它：这也由用户决定（第 1 步）。用户决定把 `--enable-eplb`、`--eplb-config` 和 `ATOM_EPLB_MAX_REBALANCES` 作为 departure 去掉之后，两侧都是 `calibrate`，每个候选：
 
 ```
   state: missing a law
@@ -153,7 +153,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 | 1280 | 5P2D | 26 | 320,687 | 4.70 | 400 / 781 |
 | 1280 | 6P2D | 28 | 298,624 | 4.71 | 344 / 674 |
 
-没有 SLO 时，按每卡吞吐排在前面的是 prefill 实例最少的形状，它们的 TTFT p90 达到秒级；加上 TTFT 上限，推荐才会移到 prefill 实例更多的形状。
+没有 SLO 时，按每卡吞吐排第一的是：512 并发下的 1P1D，768 并发下的 2P1D（即 recipe 在该并发的形状），以及 1280 并发下的 2P1D；它们的 TTFT p90 分别是 9.5 s、1.4 s 和 12.5 s。加上 TTFT 上限，推荐才会移到 prefill 实例更多的形状。
 
 对照 recipe 的真实运行（`analysis/errA*.txt`，仿真除以真实再减一）：c512 2P1D 全程，每卡吞吐 −1.1%，ITL p50 +5.5%，TTFT p50 +9.8%；c1280 3P1D 在 0 到 900 s 和 900 到 1800 s，分别为 −0.4% 和 −0.2%，+0.5% 和 +0.5%，+8.9% 和 +7.7%。真实的 c768 运行，以及 c1280 约 2,000 s 之后，遇到 Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)），抬高了它们的 TTFT，任何仿真都不建模这一点。
 
@@ -175,6 +175,7 @@ ADVICE.md 的 [Traps](ADVICE.md#traps) 列出每次寻优都会遇到的拒绝�
 ## 限制
 
 - P/D 两侧的校准在 [#4492](https://github.com/jgong5/ATOM/issues/4492) 落地命令之前只能手工做。
+- 每侧只建模一个 API server：`atom/compass/` 下没有代码建模一侧的多个 API server，`compass record` 拒绝大于 1 的 `--api-server-count`（[#4411](https://github.com/jgong5/ATOM/pull/4411)），检查却一声不吭地放过它。完整案例的树建模了 recipe 的四个。
 - 打印的校准只用一个节点；超过一个节点的一对会打印为什么没有命令（[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
 - 不支持 early handoff 下的点（[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)），不能单独设定一侧中的某个实例，Store 容量不随并发缩放，点运行之前不估计墙钟时间（ADVICE.md 的 [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)）。
 - [FAQ](#faq拒绝和卡住) 里的拒绝和卡住，各附 issue。
