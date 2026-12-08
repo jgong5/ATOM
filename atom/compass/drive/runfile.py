@@ -41,7 +41,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   `compass advice` writes it, at that key; and ``--mooncake-store FILE``, a
   shared Mooncake Store's ``mooncake_store`` entry, at that key.
 - ``--device``, ``--ptl``, ``--stack`` and ``--network``, the platform
-  flags, whose spec `spec` composes, as ``machine``; ``--store``'s root as
+  flags, whose spec `spec` composes, as ``machine``, with
+  ``aiter_by_side`` where the run's sides read their laws at two aiter
+  builds (`aiter_by_side`); ``--store``'s root as
   ``store``; ``--on-refusal``;
   ``--step-roofline``; ``--padding none``, which prices a replayed graph's
   real rows; ``--local-grants``, on unless ``--no-local-grants``, which gives
@@ -146,16 +148,20 @@ def add_arguments(parser) -> None:
 def spec(args, store: ArtifactStore, across: bool = False):
     """The machine spec `args`' platform flags compose (`fit.device.compose`), at
     the stack and torch the entries the run prices with state, else at
-    `--stack`; entries and `--stack` that state two refuse, naming each.
-    `--network` is for a run across nodes (`across`), which refuses without
-    one."""
+    `--stack`; entries and `--stack` that state two refuse, naming each,
+    unless they differ in their aiter build alone in a run its sides read so
+    (`aiter_by_side`), whose platform is read at `--stack`. `--network` is for
+    a run across nodes (`across`), which refuses without one."""
     if bool(args.network) != across:
         raise ValueError(
             "a run across nodes reads a network file and names none"
             if across
             else f"--network {args.network}: a run on one node reads no network"
         )
-    stacks = _stacks(args, store) | ({"--stack": args.stack} if args.stack else {})
+    stated = _stacks(args, store)
+    if _by_side(args, stated):
+        return compose(args.device, store, args.ptl, args.stack, args.network)
+    stacks = stated | ({"--stack": args.stack} if args.stack else {})
     if len(set(stacks.values())) > 1:
         each = "; ".join(f"{name}: {stack}" for name, stack in stacks.items())
         raise ValueError(
@@ -164,6 +170,57 @@ def spec(args, store: ArtifactStore, across: bool = False):
         )
     stack = next(iter(stacks.values()), None)
     return compose(args.device, store, args.ptl, stack, args.network)
+
+
+def apart_by_aiter_alone(stacks) -> bool:
+    """Whether the stacks `stacks` (as `stack_of` writes them, ``rocm X /
+    aiter Y / rccl Z / torch T``) are alike once their aiter part is left out.
+    Their platform readings can still differ: a readings entry's FP4 GEMM rate
+    is the best of hipBLASLt, Triton and aiter's (`device_probe.probe`). A run
+    priced by step linear laws alone reads no field an aiter build sets: from
+    the platform it reads only the card's memory capacity and its links, whose
+    probes run no aiter kernel, and no compute rate, bandwidth curve or kernel
+    floor, while each side's step law carries the kernels it ran."""
+    rest = {
+        " / ".join(p for p in s.split(" / ") if not p.startswith("aiter "))
+        for s in stacks
+    }
+    return len(rest) == 1
+
+
+def aiter_by_side(args, store) -> bool:
+    """Whether the run `args` names reads each side's laws at its own aiter
+    build (`run.AITER_BY_SIDE`), its platform at `--stack`: a prefill and a
+    decode that ran two aiter builds, as DeepSeek-V4.1-Flash's c512 PD recipe
+    mounts one aiter overlay on each."""
+    return _by_side(args, _stacks(args, store))
+
+
+def _by_side(args, stated: dict) -> bool:
+    """`aiter_by_side` of the stacks `stated` (`_stacks`): the run is priced by
+    step linear laws, whose own stack each engine reads its laws at, with no
+    step roofline, which reads the card's compute rates; `--stack` is named,
+    and it and the entries state stacks apart by aiter alone.
+
+    A stopgap until #4515, under which each side reads the platform at its own
+    stack: it holds only while a step linear run reads no field a readings
+    entry sets on the card (`apart_by_aiter_alone`)."""
+    stacks = {*stated.values(), args.stack}
+    priced = getattr(args, run.STEP_LINEAR, None) and not args.step_roofline
+    return (
+        bool(args.stack and priced) and len(stacks) > 1 and apart_by_aiter_alone(stacks)
+    )
+
+
+def at_own_aiter(machine, values: dict):
+    """`machine` pinned to the aiter build an entry keyed by `values` states,
+    where its stack is apart from `machine`'s by aiter alone, else `machine`:
+    `spec` admits entries on two stacks only so (`aiter_by_side`)."""
+    stack = values.get("software_stack")
+    here = machine_platform(machine)["software_stack"]
+    if not stack or stack == here or not apart_by_aiter_alone({stack, here}):
+        return machine
+    return run.with_aiter(machine, run.aiter_of(stack))
 
 
 def _stacks(args, store) -> dict:
@@ -224,6 +281,8 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
         out[run.STREAM_BYPASS] = True
     if args.decode_lead:  # so is this
         out[run.DECODE_LEAD] = True
+    if aiter_by_side(args, store):  # and this
+        out[run.AITER_BY_SIDE] = True
     # Read back as the runner reads it, so a spec it would refuse refuses
     # before a server starts.
     machine = run._machine(out)
@@ -306,7 +365,7 @@ def resolve(store, name: str, token: str, machine, atom_args) -> tuple:
     key = store.key_from_token(KINDS[name], token)
     if name == run.STEP_GRID:
         return {"store": str(store.root), **key.values}, _backend(store.read(key))
-    conditions = law_readings(key, machine, atom_args)
+    conditions = law_readings(key, at_own_aiter(machine, key.values), atom_args)
     entry = store.load(key, conditions=conditions, gates=GateState.of())
     engine_config = json.loads(key.values["engine_config"])
     law = {**_member(entry, "params"), "engine_config": engine_config}

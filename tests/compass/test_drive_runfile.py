@@ -64,16 +64,17 @@ LAWS = {"decode": {"W_pre": [1e-4, 1e-8, 1e-7]}, "prefill": {"E": [2e-4, 0, 0]}}
 REPORT = {"provenance": [{"source": "record", "run": "r1", "traces": ["trace-a"]}]}
 
 
-def published(tmp_path, r, kind, key, params, report=REPORT):
+def published(tmp_path, r, kind, key, params, report=REPORT, conditions=None):
     """`params` and `report` handed off at `key` as `fit` hands them off, at
-    each rank of the layout `key` states."""
+    each rank of the layout `key` states, under `r`'s own readings unless
+    others are given."""
     key = Key.of(kind, **key)
     at = ranks(key)
     return ArtifactStore(tmp_path / "store").publish(
         key,
         provenance=STANZA,
         topology=at[0].topology,
-        conditions=readings(r),
+        conditions=conditions or readings(r),
         gates=GateState.of(),
         members={
             member_name(stem, rank, "json"): json.dumps(body).encode()
