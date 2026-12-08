@@ -133,6 +133,8 @@ def test_an_offloading_member_waits_the_wake_its_host_laws_hold(
     waits = []
     monkeypatch.setattr(compass_run, "_wake_before_pull", waits.append)
     monkeypatch.setattr(compass_run, "connect", lambda *_: None)
+    # `run.engine` sets it for the member's processes; undone after the case
+    monkeypatch.setenv(compass_run.NOW_ENV, str(tmp_path / "now.bin"))
     laws = {"laws": {"prefill": {"E": [1e-3, 0.0, 0.0]}}}
     host = laws if wake is None else {**laws, compass_run.DP_WAKE: wake}
     path = tmp_path / "with_host.json"
