@@ -44,12 +44,12 @@
 #
 # A trailing / matches the whole subtree.
 #
-# Measured at 8a32d67b8cb13c55bc8654ff7aaeb08982665597 over this tree:
-#   tests/       1454 files  = 92 in tests/plugin/ + 100 excluded + 1262 CPU gate
-#   CPU gate     1177 files collect >=1 test, 85 collect none
+# Measured at d34359349bcf5dbdeca7ce8f737ea509910aec17 over this tree:
+#   tests/       1456 files  = 92 in tests/plugin/ + 100 excluded + 1264 CPU gate
+#   CPU gate     1179 files collect >=1 test, 85 collect none
 #   imports      2199 indented `import atom.*` lines in non-plugin test files
-#   collected  27096 tests by --collect-only. A run of the same set reports
-#              the same 27096 outcomes. Its "skipped" total is LARGER than any
+#   collected  27137 tests by --collect-only. A run of the same set reports
+#              the same 27137 outcomes. Its "skipped" total is LARGER than any
 #              skip count here, because a module-level skip in one of the 85
 #              files that collect nothing is counted as skipped without ever
 #              becoming a collected test. This file states the set; gate_cpu.sh
