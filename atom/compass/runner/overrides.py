@@ -2336,6 +2336,13 @@ class NonAllocatingRunner(
         token-graph buckets the base's capture would record are stated
         (`state_prefill_buckets`), so the scheduler and `decide` see them, and
         the run file's laws are held to them (`run.refuse_other_buckets`).
+        On a runner keeping a drafter, off TR_HYBRID, the decode request
+        buckets the base records are stated as `req_graph`, a set nothing
+        replays: `request_bucket` of each ladder size at each query length of
+        `_dspark_capture_q_buckets`. A P/D producer's `decide` looks a decode
+        up in them (`_producer_graph_shapes`), so its q=1 decodes, its DP
+        dummy among them, run eagerly where a real one's do. Without a drafter
+        nothing reads them, and `req_graph` stays None.
 
         `EngineCore.__init__` reaches this method only when `not enforce_eager
         and not disagg_is_decode`, so on an eager deployment the override never
@@ -2354,6 +2361,13 @@ class NonAllocatingRunner(
         self.tbo_decode_graphs = (
             self.config.enable_tbo_decode and not self._tr_hybrid_active()
         )
+        if hasattr(self, "drafter") and not self._tr_hybrid_active():
+            from atom.utils.forward_context import request_bucket
+
+            q_lengths = self._dspark_capture_q_buckets(self.drafter.mtp_k + 1)
+            self.req_graph = {
+                request_bucket(bs, q) for q in q_lengths for bs in self.capture_sizes
+            }
         buckets = state_prefill_buckets(self)
         from atom.compass import run
 
@@ -2872,7 +2886,8 @@ def _group_step_seconds(
     ATOM's dynamic-chunking sweep (`_sweeping`) runs no attention, so its view
     `skips_attention`, and it is refused unless its backend
     `reads_skips_attention`. It runs at startup, before the engine's window,
-    so it is charged to no `compass_host`.
+    so it is charged to no `compass_host`. A fallback states the share of the
+    backend it asks first, and is refused naming it.
 
     A step the cost backend refuses charges no device time on this rank, its
     answered terms included, and still counts as a priced step; its reason,
@@ -2927,9 +2942,11 @@ def _group_step_seconds(
         return 0.0
     pp = int(_config_field(runner, "pipeline_parallel_size") or 1)
     if pp > 1 and getattr(backend, "stage_share", None) is None:
+        # A fallback states the share of the backend it asks first.
+        whole = getattr(backend, "first", backend)
         raise RunnerRefusal(
             "this runner is one stage of a pipeline and runs only its own "
-            f"layers, but {type(backend).__name__} prices a whole step; charging "
+            f"layers, but {type(whole).__name__} prices a whole step; charging "
             "each stage the whole model would count it once per stage"
         )
     sweeping = vars(runner).get("_sweeping", False)

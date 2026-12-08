@@ -50,7 +50,9 @@ drafter's stage layers at the step's state slots (`Stub._windows`), and its
 draft block and cursor commit its anchors, and its RoPE and attention the
 positions and indices ATOM builds from them, at zero rejections
 (`Stub._block`); at a replayed prefill, layer 39's query rotation and the
-draft-KV tail take the positions ATOM gathers there (`_replayed`). A `Stub`
+draft-KV tail take the positions ATOM gathers there (`_replayed`), and the
+tail writing its stages' FP8 windows takes each stage's layer among the ring
+pointers as ATOM's cache gives them (`Stub._stage_layers`). A `Stub`
 calls each leaf from its contract: a tensor the capture states on the host is
 built there on every
 copy, as an activation is, pinned (`_host`); an
@@ -554,6 +556,11 @@ _GATHER = "atom.model_ops.attentions.token_layout.gather:gather_rows"
 _COMMIT = "atom.model_ops.attentions.deepseek_v41.speculative:_launch_commit_cursors"
 # its FP8 attention's pool and ring planes, as ATOM passes them (`_planes`)
 _PLANES = "attn_metadata_builder.cache.planes"
+# and raw, uint8, as ATOM passes them (`_planes`): its last layer's ring
+# (`ring_view`) and each ratio's pool, paged as its compressor writes it
+# (`compressed_rows`) and whole (`main_view`), which the typed planes view
+_RING = "attn_metadata_builder.cache.ring_view"
+_ROWS = "attn_metadata_builder.cache.compressed_rows"
 _FP8_SLOTS = ("unified_kv", "unified_kv_scale"), ("kv", "kv_scale")
 # an FP8 prefill's window staging, as `planes.prefill_window` splits it
 # (`_staging`): the launch that stages each request's ring into it, and the
@@ -564,6 +571,9 @@ _TAIL = (
     "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window",
     "atom.model_ops.attentions.deepseek_v41.planes:_launch_write_planes",
 )
+# the DSpark drafter's draft-KV tail, which writes its stages' FP8 windows
+# itself where `PagedAttentionCache.window_target` gives it their rings
+_DRAFT_TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
 V41_NAMES = {
     # its ring at a decode; at a prefill, its staging of the rings and its rows
     **{
@@ -583,6 +593,19 @@ V41_NAMES = {
         (f, slot): f"{_STAGING}.tail.{i}"
         for f in _TAIL
         for i, slot in enumerate(("values", "scales"))
+    },
+    # its ring raw: what a prefill's staging copies and its window write
+    # stores to, and a decode's RoPE stores to (`pool`)
+    **{
+        (f, slot): f"{_RING}.{i}"
+        for f in (_STAGE, _TAIL[1])
+        for i, slot in enumerate(("data", "scale"))
+    },
+    (_TAIL[0], "pool"): (f"{_RING}.0", f"{_RING}.1"),
+    # its pool raw, paged, where its compressor writes the ratio's rows
+    **{
+        (_FUSED, slot): f"{_ROWS}.{{ratio}}.{i}"
+        for i, slot in enumerate(("kv_cache", "cache_scale"))
     },
     ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_prefix"): f"{_CACHE}.0",
     ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_extend"): f"{_CACHE}.1",
@@ -615,6 +638,18 @@ V41_NAMES = {
     (f"{_INDPTRS}:_launch_window_rows", "eptr"): f"{_CACHE.format(ratio=0)}.1",
     (_FUSED, "state_slot_mapping"): "step.slots",
     (_SWA, "state_slot_per_seq"): "step.slots",
+    # the draft-KV tail's ring pointers and the step's rows it writes there
+    (_DRAFT_TAIL, "window_ptrs"): "attn_metadata_builder.cache.window_ptrs",
+    **{
+        (_DRAFT_TAIL, slot): f"step.{field}"
+        for slot, field in (
+            ("step_positions", "positions"),
+            ("batch_ids", "batch_ids"),
+            ("cu_seqlens_q", "cu_seqlens_q"),
+            ("slots", "slots"),
+            ("cached_until", "swa_cached_until"),
+        )
+    },
     # the cursor commit's segment starts, `step.cu_seqlens_q[:count]`
     (_COMMIT, "starts"): "step.cu_seqlens_q",
     (_ROPE, "positions", "query"): "step.positions",
@@ -767,6 +802,12 @@ WINDOWS = {(_WINDOWS, "addresses"), (_WINDOWS, "ptr")}
 #: A window ring's five scalars, which DeepSeek-V4.1's window writes and index
 #: builds take as its pool places a layer's ring, the capture's pool its own.
 RING = "atom.model_ops.attentions.pool_layout.v4_pool_geometry:WindowParams"
+#: DeepSeek-V4.1's output inverse RoPE: aiter's kernel, or the routed operator
+#: aiter launches for a call that passes no output buffers, as V4.1's does.
+INVERSE = (
+    "aiter._inverse_rope_group_quant_kernel.default",
+    "aiter_routed.inverse_rope_group_quant.default",
+)
 #: DeepSeek-V4.1's DSpark draft block, by the operator and slot of each leaf
 #: of its drafter's that takes its anchors or what ATOM builds from them on
 #: the device each step (`DSparkProposer.propose`, `DeepseekV41DSpark.
@@ -778,7 +819,7 @@ BLOCK = {
     (f"{_V41}.dspark:draft_step_indices", "positions"): "anchors",
     (f"{_V41}.rope_window:_launch_rope_window", "positions"): "positions",
     ("atom.model_ops.sparse_attn_v4:_sparse_attn_triton", "topk_idxs"): "indices",
-    ("aiter._inverse_rope_group_quant_kernel.default", "positions"): "positions",
+    **{(inverse, "positions"): "positions" for inverse in INVERSE},
 }
 #: DeepSeek-V4.1's leaves whose positions a replayed prefill gathers on the
 #: device from the step's, by operator and slot, a leaf of the draft block
@@ -787,9 +828,13 @@ BLOCK = {
 #: its tail's rows (`DeepseekV41DSpark.write_context_kv`, `_replayed`).
 REPLAYED = {
     (f"{_V41}.rope_window:_launch_rope_window", "positions"): "queries",
-    ("aiter._inverse_rope_group_quant_kernel.default", "positions"): "queries",
-    (f"{_V41}.dspark:fused_draft_kv_tail", "positions"): "tail",
+    **{(inverse, "positions"): "queries" for inverse in INVERSE},
+    (_DRAFT_TAIL, "positions"): "tail",
 }
+#: DeepSeek-V4.1's DSpark draft-KV tail's slot of each stage's layer among its
+#: cache's ring pointers, which ATOM builds once (`PagedAttentionCache.
+#: window_target`, `Stub._stage_layers`).
+STAGE_LAYERS = _DRAFT_TAIL, "window_layers"
 #: The one leaf and slot built past its span: aiter's `mla_decode_fwd_v4_nm`
 #: at one KV split writes its BF16 `output` at the FP32 split stride, twice
 #: the span, and past an exact buffer kills the process (aiter defect, #1977).
@@ -1551,7 +1596,8 @@ class Stub:
                 window = act and (op["op"], path) in WINDOWS
                 block = self.specs and drafted and BLOCK.get((op["op"], path))
                 replayed = act and not block and REPLAYED.get((op["op"], path))
-                built = listed is not None or window or block or replayed
+                stages = act and (op["op"], path) == STAGE_LAYERS
+                built = listed is not None or window or block or replayed or stages
                 if spec["role"] == "metadata" or index or built:
                     token = (op["op"], path) in TOKEN_IDS
                     pool = {"input_ids": input_ids} if token else live
@@ -1605,6 +1651,9 @@ class Stub:
                             pool = self._block(md.cache, fc.context, block)
                         if replayed:  # as a replayed prefill gathers them
                             pool = _replayed(plan, fc.context, replayed)
+                        if stages:  # as `window_target` gives them its pass
+                            step = passes.get(at, passes[None])[0]
+                            pool = self._stage_layers(md.cache, step)
                         if not pool:
                             raise ValueError(f"ATOM passes {path} {what}: not live")
                         name, view = _meta(spec, path, pool, what)
@@ -1745,6 +1794,19 @@ class Stub:
         with patch.object(v41, "gather_prefix_rows", gather):
             cache._decode_windows(layers.long()[:, None, None], slots[:rows])
         return got
+
+    def _stage_layers(self, cache, step) -> dict[str, torch.Tensor]:
+        """Each DSpark drafter stage's layer among DeepSeek-V4.1's `cache`'s
+        ring pointers, by name, as `PagedAttentionCache.window_target` gives
+        them for `step` to the drafter's draft-KV tail (`STAGE_LAYERS`)."""
+        model = getattr(getattr(self.runner, "drafter", None), "model", None)
+        if not hasattr(model, "context_layers"):
+            raise ValueError("no DSpark drafter here writes its window rings")
+        layers = [attention.spec.layer_id for attention in model.context_layers]
+        target = cache.window_target(layers, step)
+        if target is None:
+            raise ValueError("no FP8 ring here holds every stage's window")
+        return {"window_target.layers": target[1]}
 
     def _block(self, cache, context, item) -> dict[str, torch.Tensor]:
         """`item` of what DeepSeek-V4.1's DSpark drafter builds for its block
@@ -2033,7 +2095,10 @@ class Stub:
                     # its window rings: a ring cut from it (`ring_view`), smaller
                     # than the widest of it a leaf stating its window takes, read
                     # a window a token, or the view a leaf given the ring's
-                    # `window` writes a row a token; a ring a request at most
+                    # `window` writes a row a token of its pass (`_pass_rows`,
+                    # V4.1's window write's values `[1, T, dim]` under FP4); a
+                    # ring a request at most. With no activation nor `window`,
+                    # V4.1's prefill staging copies each request's ring whole
                     whole = _whole(s["shape"], s["stride"]) * itemsize
                     widest = max(
                         _whole(v["shape"], v["stride"]) * itemsize
@@ -2042,9 +2107,13 @@ class Stub:
                     )
                     given = op["args"].get("window")
                     writes = isinstance(given, dict) and "object" in given
-                    ring = name.startswith(f"{_PLANES}.ring.")  # planes of its own
+                    # planes of its own
+                    ring = name.startswith((f"{_PLANES}.ring.", f"{_RING}."))
                     if ring or (whole < widest if window else writes):
-                        reach = acts[0]["shape"][0] + rows * ((window or 1) - 1)
+                        reach = rows * self.ring
+                        if acts or writes:
+                            lead = _pass_rows(op) if writes else acts[0]["shape"][0]
+                            reach = lead + rows * ((window or 1) - 1)
                         unit, slotted = min(reach, rows * self.ring), 1
                     elif window and not decode:
                         # a prefill's prefix reads each request's history
@@ -3338,7 +3407,10 @@ def _planes(cache) -> list:
     """DeepSeek-V4.1's split FP8 KV `cache` as ATOM's FP8 attention takes it
     (`fp8_attention._split`): each ratio's pool, none at ratio 0, and its
     last layer's ring (`ring`), each its data and its scales, as `planes`;
-    nothing for another object."""
+    and the same bytes uint8, as ATOM passes them to what views or writes
+    them: each ratio's pool (`main_view`), paged as its compressor writes it
+    (`compressed_rows`), and the ring (`ring_view`); nothing for another
+    object."""
     if not getattr(cache, "window_fp8", False) or not hasattr(cache, "ring_view"):
         return []
     from atom.model_ops.attentions.deepseek_v41.fp8_attention import _split
@@ -3346,9 +3418,13 @@ def _planes(cache) -> list:
     dim = cache.geometry.head_dim
     scale = torch.float8_e4m3fn if cache.packed else torch.float8_e8m0fnu
     owners = ((None, 0), *cache.geometry.owners)
-    planes = {r: _split(cache.main_view(o), dim, scale) for o, r in owners}
-    planes["ring"] = _split(cache.ring_view(len(cache.window_sources) - 1), dim)
-    return [("planes", planes)]
+    main = {r: cache.main_view(o) for o, r in owners}
+    ring = cache.ring_view(len(cache.window_sources) - 1)
+    planes = {r: _split(raw, dim, scale) for r, raw in main.items()}
+    planes["ring"] = _split(ring, dim)
+    rows = {r: cache.compressed_rows(o, r)[:2] for o, r in cache.geometry.owners}
+    held = ("main_view", main), ("compressed_rows", rows), ("ring_view", ring)
+    return [("planes", planes), *held]
 
 
 def _staging(cache, step) -> dict[str, torch.Tensor]:
@@ -3397,7 +3473,7 @@ def _state(runner, held) -> dict[str, bool]:
     DeepSeek-V4.1's `cache.state`: its fields, a layer of one, the cursor),
     each to False; and each that holds such an arena past its pages as one
     view (V4.1's `cache.pool`, whose window rings lie in it) to True, as is
-    a ring on planes of its own (V4.1's FP8 one, `_planes`).
+    a ring on planes of its own (V4.1's FP8 one, `_planes`, typed or raw).
     A KV registry entry of it caps a point's placements at its slots instead."""
     from atom.model_ops.attentions.pool_layout.entry_arena import SplitEntryMajorArena
 
@@ -3415,7 +3491,7 @@ def _state(runner, held) -> dict[str, bool]:
         or any(_inside(t, buf) for buf in bufs)
         for n in (name, f"{name}.{len(t) - 1}" if t.dim() else name)
     }
-    rings = {n: True for n in held if n.startswith(f"{_PLANES}.ring.")}
+    rings = {n: True for n in held if n.startswith((f"{_PLANES}.ring.", f"{_RING}."))}
     return (
         {n: True for n, t in held.items() for b in bufs if _inside(b, t)}
         | named
