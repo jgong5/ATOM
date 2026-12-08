@@ -72,7 +72,7 @@ def test_a_request_from_the_input_thread_wakes_an_idle_loop(idle, monkeypatch):
         register=lambda *args: None, poll=lambda: [(sock, core.zmq.POLLIN)]
     )
     monkeypatch.setattr(core, "make_zmq_socket", lambda *a, **k: nullcontext(sock))
-    monkeypatch.setattr(core.zmq, "Poller", lambda: poller)
+    monkeypatch.setitem(vars(core.zmq), "Poller", lambda: poller)
     seq = core.Sequence([1, 2, 3], block_size=4)
     inputs = threading.Thread(
         target=engine.process_input_sockets, args=("input", "control"), daemon=True

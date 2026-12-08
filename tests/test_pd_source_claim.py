@@ -192,6 +192,7 @@ def _producer_rank():
     prefills_lock = threading.Lock()
     rank.__dict__.update(
         is_producer=True,
+        pp_size=1,
         request_id_to_transfer_id={},
         _completion_lock=threading.Lock(),
         _completed_prefills={},
@@ -260,8 +261,12 @@ def _engine(rank):
     core.label = "prefill"
     core.scheduler = Scheduler(MockConfig())
     core.scheduler.kv_connector = _mooncake()
+    # Each scheduled batch reads it (`note_scheduled_tokens`), early handoff
+    # or not.
+    core.scheduler.kv_connector._pending_early_answers = {}
     core.kv_transfer_enabled = True
-    core._kv_progress_event = threading.Event()
+    core._release_attention_requests = False
+    core._wake_event = threading.Event()
     core.runner_mgr = _Workers(rank)
     core.input_queue = queue.Queue()
     core.utility_queue = queue.Queue()
