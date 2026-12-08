@@ -85,11 +85,11 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 ## 4. 寻优
 
-现在或之后的会话里再跑一次 `compass advice SPACE OUT`：每个 searchable 的点被仿真并排序（[ADVICE.md 第 2 步](ADVICE.md#2-run-the-search)）。检查会打印每个点的 rank 数，含所有实例；仿真同时跑的点数，是本机 CPU 能容纳最宽那个点的 rank 数的份数，每个 rank 一个 CPU。
+现在或之后的会话里再跑一次 `compass advice SPACE OUT`：每个 searchable 的点被仿真并排序（[ADVICE.md 第 2 步](ADVICE.md#2-run-the-search)）。同时跑几个点，见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The ranks** 一条。
 
 ## 5. 相信排序之前
 
-- **每一侧的外推占比。** 结果行的 `extrapolated share of steps` 统计所有 rank 上被 law 在支撑域之外定价的 step；`PYTHONPATH=$T python3 -m atom.compass.report.extrapolation OUT/runs/<point>` 按实例拆开，并给出每个组 step 的关键 rank。结果行的 `share per instance, beside its covered load` 把 C/x 和 C/y 放在该侧校准同时在飞的最多请求数旁边；手工校准的一侧，录制里没有 `cal_v1.sh` 的 plan，显示 `covered unknown`。
+- **每一侧的外推占比。** 结果行的 `extrapolated share of steps` 统计所有 rank 上被 law 在支撑域之外定价的 step；`PYTHONPATH=$T python3 -m atom.compass.report.extrapolation OUT/runs/<point>` 按实例拆开，并给出每个组 step 的关键 rank。结果行的 `share per instance, beside its covered load` 见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The results** 一条；手工校准的一侧，录制里没有 `cal_v1.sh` 的 plan，显示 `covered unknown`。
 - **基准候选对照它的真实运行。** recipe 自己的形状在它的并发下有真实运行。若真实运行由 `deploy.sh record` 产生，`scripts/compass/one_real.py` 打印该点的误差。若由 recipe 自己的启动脚本产生，没有引擎录制：按窗口比较它和该点的 aiperf 导出，做法同完整案例的 `bin/errtab.py`。真实运行遇到故障时，比如 Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)），只比较故障之前的窗口。
 
 ## 6. 汇报
@@ -100,7 +100,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 [spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) 寻优 ROCm/ATOM [`recipes/DeepSeek-V4.1-Flash-PD.md`](https://github.com/ROCm/ATOM/blob/0d1da623a472abc3204f8aa98945573be0ebb5da/recipes/DeepSeek-V4.1-Flash-PD.md#latest-stack-setup-c512-c2048) 最新栈的这一对两侧，P DEP2 和 D DEP8，形状从 1P1D 到 6P2D，并发 512、768 和 1280。团队在一棵实验树上手工做过这次寻优，那棵树是 recipe 的 ATOM 树合入本分支；文件在团队 NFS 的 `/share_nfs/xingjche/c512opt/` 下，下面的路径都相对于它。脚本用来看参数，不是要运行的命令；它的 laws 按那棵树的 ATOM 源码建键，与集成分支头部的不同。
 
-**space 文件。** 按第 1 步，从 recipe 的 DEP2 `start_p` 和 D 命令得到。D 命令给了两次 `--max-num-batched-tokens`；ATOM 的解析器取第二个，1024。`ATOM_KV_OFFLOAD_EXTRA_CONFIG` 是 prefill 实例 0 的，地址取案例 c512 1P1D 录制的：没有 block 能单独设定某个实例。Store 条目和链路是那次录制的（`fitsL/recP2D8b_c512/`），256 GiB，即 recipe 在 c512 的 Store，每个并发都用它；recipe 在 c768 和 c1280 是 2 TiB，案例给每个并发用了它自己录制的条目、链路和 host laws。一个 store 在一侧的键上只放一份 host law，所以按案例做 c768 和 c1280 的寻优，要每个并发一个 space 文件，各用自己的 store 和条目。
+**space 文件。** 按第 1 步，从 recipe 的 DEP2 `start_p` 和 D 命令得到。D 命令给了两次 `--max-num-batched-tokens`；ATOM 的解析器取第二个，1024。`ATOM_KV_OFFLOAD_EXTRA_CONFIG` 是 prefill 实例 0 的，地址取案例 c512 1P1D 录制的：没有 block 能单独设定某个实例。Store 条目和链路是那次录制的（`fitsL/recP2D8b_c512/`），每个并发都用它，条目容量 256 GiB，即 recipe 在 c512 的 Store。案例给每个并发用了它自己录制的条目、链路和 host laws，并把每个条目的容量设为 recipe 在该并发的 Store（`irsw4/simIR.sh`，取 `gridq8.sh` 的 `STORE_GIB`）：c768 和 c1280 是 2 TiB，而它们的录制跑的是 384 GiB 和 640 GiB。一个 store 在一侧的键上只放一份 host law，所以按案例做 c768 和 c1280 的寻优，要每个并发一个 space 文件，各用自己的 store，以及该并发录制的条目，`capacity_bytes` 设为 2 TiB，并像 `simIR.sh` 写的那样不带 `capacity_by_client_run` 和 `clear_between_client_runs`：`capacity_by_client_run` 的第一个容量不等于 `capacity_bytes` 的条目，运行会拒绝（`atom/compass/kv/mooncake_store_server.py::check_entry`）。
 
 **检查**，在集成分支头部 `23bb3eb94`（2026-12-08），CPU 容器里。每个候选先打印它的 departures，然后：
 
@@ -126,7 +126,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 **校准**，按第 3 步，在两个节点上：
 
 1. **Cell B 录制**，P 在一个节点的两张卡上，D 在另一个节点的全部八张卡上（`gpool acquire -g 2,8`），D 一个 API server，Store 32 GiB。`perry/ours/goCB.sh` 申请租约并启动两侧和 Store；`perry/ours/recCB.sh` 跑录制和各段。`runsL/cbcal1` 有设计段 `sd`、`sp`、`b40`、`b48`、`ldp`、`ldl`、`ldl2` 和 `pb64`（`perry/ours/design_b8.py`）以及 `pbadd`（`design_pbadd8.py`）；`runsL/cbcal1c` 有 c64、c32、c16 和 c8 的 agentx 段，各 600 s，因为 cbcal1 在它们之前没能清空 Store 而重录。
-2. **prefill 侧的 laws**：`perry/ours/fitCB.sh` 在 Cell B 录制和两次负载录制 `runsL/recP2D8b_c256`、`recP2D8b_c427` 上拟合：`compass fit host` 对每个并发拟合一次，各带 recipe 放在路由前面的分词 ingress 在该并发下的项；`compass fit steps` 加 `COMPASS_FIT_COPY_CONTENTION=load`，不加 `--keep-peer-tail`（加了它，这些录制上 `prefill.peer_small` 拟合成 2.37 s）；然后是 admit 参数。输出到 `perry/ours/fitout/cbfit3/`：step law `0dbfda21825c`，c512、c768、c1280 的 host laws `1c27c06439b7`、`6aed8a79fbd7`、`e7b022bef62f`，以及 `switches.env`。
+2. **prefill 侧的 laws**：`perry/ours/fitCB.sh` 在 Cell B 录制和两次负载录制 `runsL/recP2D8b_c256`、`recP2D8b_c427` 上拟合：`compass fit host` 对每个并发拟合一次，各带 recipe 放在路由前面的分词 ingress 在该并发下的项；`compass fit steps` 加 `COMPASS_FIT_COPY_CONTENTION=load`，不加 `--keep-peer-tail`（加了它，`perry/ours/fitout/cbfit2/` 在这些录制上把 `prefill.peer_small` 拟合成 2.37 s）；然后是 admit 参数。输出到 `perry/ours/fitout/cbfit3/`：step law `0dbfda21825c`，c512、c768、c1280 的 host laws `1c27c06439b7`、`6aed8a79fbd7`、`e7b022bef62f`，以及 `switches.env`。
 3. **decode 侧的 step law** `99ebcdbb7777`：一个 D DEP8 单服务（`calD/calD_go.sh`；录制和拟合在 `calD/calD_f1_080215/`）。每个并发的 decode host law、链路和 Store 条目取自该并发的 1P1D 录制（`fitsL/recP2D8b_c<C>/`）。
 4. **寻优前对照真实运行**，每个请求和它的真实请求配对（`perry/ours/val/`）：TTFT 均值在 c427 录制上 −9.2%，在 c512 录制上 −4.0%。
 
@@ -178,4 +178,4 @@ ADVICE.md 的 [Traps](ADVICE.md#traps) 列出每次寻优都会遇到的拒绝�
 - 每侧只建模一个 API server：`atom/compass/` 下没有代码建模一侧的多个 API server，`compass record` 拒绝大于 1 的 `--api-server-count`（[#4411](https://github.com/jgong5/ATOM/pull/4411)），检查却一声不吭地放过它。完整案例的树建模了 recipe 的四个。
 - 打印的校准只用一个节点；超过一个节点的一对会打印为什么没有命令（[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
 - 不支持 early handoff 下的点（[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)），不能单独设定一侧中的某个实例，Store 容量不随并发缩放，点运行之前不估计墙钟时间（ADVICE.md 的 [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)）。
-- [FAQ](#faq拒绝和卡住) 里的拒绝和卡住，各附 issue。
+- [FAQ](#faq拒绝和卡住) 里的拒绝和卡住，有 issue 的附 issue。

@@ -175,9 +175,8 @@ complete case ran each point under the switches its fits wrote.
 
 Run `compass advice SPACE OUT` again, now or in a later session: each searchable
 point is simulated and ranked ([ADVICE.md, step 2](ADVICE.md#2-run-the-search)).
-The check prints each point's ranks, every instance's; the simulation runs as
-many points at once as the host's CPUs hold the widest point's ranks, one CPU a
-rank.
+How many points run at once: **The ranks** in ADVICE.md's
+[xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances).
 
 ## 5. Before trusting the ranking
 
@@ -185,9 +184,10 @@ rank.
   counts every rank's steps a law priced past its support;
   `PYTHONPATH=$T python3 -m atom.compass.report.extrapolation OUT/runs/<point>`
   splits it by instance and gives each group step's critical rank. A row's
-  `share per instance, beside its covered load` sets C/x and C/y beside the most
-  requests the side's calibration held in flight; a side calibrated by hand,
-  whose records hold no `cal_v1.sh` plan, reads `covered unknown`.
+  `share per instance, beside its covered load` reads as **The results** in
+  ADVICE.md's [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)
+  says; a side calibrated by hand, whose records hold no `cal_v1.sh` plan, reads
+  `covered unknown`.
 - **The basis candidate against its real run.** The recipe's own shape at its
   concurrency has a real run. Against one that `deploy.sh record` made,
   `scripts/compass/one_real.py` prints the point's errors. One the recipe's own
@@ -218,12 +218,17 @@ run; its laws are keyed by that tree's ATOM source, which the head's is not.
 command. D's command gives `--max-num-batched-tokens` twice; ATOM's parser keeps
 the second, 1024. `ATOM_KV_OFFLOAD_EXTRA_CONFIG` is prefill instance 0's, at the
 addresses of the case's c512 1P1D record: no block sets one instance apart. The
-Store's entry and the link are that record's (`fitsL/recP2D8b_c512/`), 256 GiB,
-the recipe's Store at c512, at every concurrency; the recipe's is 2 TiB at
-c768 and c1280, and the case gave each concurrency its own record's entry, link
-and host laws. A store holds one host law at a side's key, so a search that
+Store's entry and the link are that record's (`fitsL/recP2D8b_c512/`) at every
+concurrency, the entry at 256 GiB, the recipe's Store at c512. The case gave each
+concurrency its own record's entry, link and host laws, and set each entry's
+capacity to the recipe's Store at that concurrency (`irsw4/simIR.sh`, from
+`gridq8.sh`'s `STORE_GIB`): 2 TiB at c768 and c1280, whose records ran 384 GiB
+and 640 GiB. A store holds one host law at a side's key, so a search that
 follows the case at c768 and c1280 takes a space file per concurrency, each with
-its own store and entry.
+its own store and its record's entry with `capacity_bytes` at 2 TiB and, as
+`simIR.sh` writes it, no `capacity_by_client_run` or `clear_between_client_runs`:
+a run refuses an entry whose `capacity_by_client_run` starts at another size
+(`atom/compass/kv/mooncake_store_server.py::check_entry`).
 
 **The check**, at the integration head `23bb3eb94` (2026-12-08), in a CPU
 container. Each candidate prints its departures, then:
@@ -268,8 +273,9 @@ carried that change.
    records and two load records, `runsL/recP2D8b_c256` and `recP2D8b_c427`:
    `compass fit host` once for each concurrency's term for the recipe's
    tokenizing ingress in front of the router; `compass fit steps` with
-   `COMPASS_FIT_COPY_CONTENTION=load` and without `--keep-peer-tail`, which fitted
-   `prefill.peer_small` to 2.37 s on these records; then the admit parameters.
+   `COMPASS_FIT_COPY_CONTENTION=load` and without `--keep-peer-tail` (with it,
+   `perry/ours/fitout/cbfit2/` fitted `prefill.peer_small` to 2.37 s on these
+   records); then the admit parameters.
    Into `perry/ours/fitout/cbfit3/`: step law `0dbfda21825c`, host laws
    `1c27c06439b7`, `6aed8a79fbd7` and `e7b022bef62f` for c512, c768 and c1280, and
    `switches.env`.
@@ -349,4 +355,4 @@ ADVICE.md's [Traps](ADVICE.md#traps) list the refusals every search meets.
   concurrency, and no wall-time estimate before a point runs (ADVICE.md's
   [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)).
 - The refusals and hangs of the [FAQ](#faq-refusals-and-hangs), each with its
-  issue.
+  issue where one exists.
