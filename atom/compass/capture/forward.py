@@ -1361,7 +1361,9 @@ def _mono(recorder, unpatched):
     takes (`driverless.uncached_bytes`); a peer embedding's every shard address
     is this rank's (`driverless.PeerView`), and a dual area's copy word is
     declared (`driverless.scratch_word`); a step begin's clear is checked but
-    for where its every-step ranges lie (`clear_checked`). A step's kernels
+    for where its every-step ranges lie (`clear_checked`), and V4.1's K2a
+    arguments are not checked for a KV plane at address 0, where a fake
+    tensor's address always is (`check_kv_planes`). A step's kernels
     (`StepKernels`) compile for real, compile-only at the declared arch
     through `unpatched`, and the build gate reads their binaries as the
     deployment's does. A refusal the deployment makes too, a bind check's
@@ -1374,6 +1376,7 @@ def _mono(recorder, unpatched):
 
     from atom.distributed import group_agreement
     from atom.model_ops import peer_embedding
+    from atom.models.deepseek_v41.mono.kernels import attn_post as k2a
     from atom.mono.runtime import (
         code_objects,
         consensus,
@@ -1552,6 +1555,7 @@ def _mono(recorder, unpatched):
         (route.LazyRunner, "ready", turned_away),
         (step_kernels.StepKernels, "prepare", built),
         (begin, "check_clear", clear_checked),
+        (k2a, "check_kv_planes", lambda args, selects, kv_fp8: None),
     )
 
 
