@@ -17,7 +17,8 @@ and its links: a readings entry's FP4 GEMM rate can be aiter's.
 The pair is `test_run_check_side`'s crs005 DPA8 pair less the readings it
 carries, its decode side re-keyed to another aiter build. The store holds the
 platform readings at the prefill side's stack, and each side's memory readings
-at its own alone.
+at its own alone. A second pair, `test_drive_runfile`'s, publishes each side's
+laws as store entries at its own aiter build, which the run names by token.
 """
 
 import argparse
@@ -28,7 +29,9 @@ from unittest import mock
 import pytest
 from test_backend_step_linear import _installed, law, view
 from test_drive_run import stub
-from test_memory_readings import publish_readings
+from test_drive_runfile import LAWS, PD_BOUNDS, as_side, build, install, published
+from test_drive_runfile import SIDES as ENGINES
+from test_memory_readings import DOCUMENT, publish_readings
 from test_run_check_side import (  # noqa: F401  the environment fixture
     COVERED,
     MACHINE,
@@ -40,13 +43,15 @@ from test_run_check_side import (  # noqa: F401  the environment fixture
     side_args,
 )
 from test_run_lacking import lacked
+from test_run_step_grid import NEW_KINDS, PLATFORM, deployment, host_laws_key
 
 from atom.compass import run as compass_run
-from atom.compass.artifacts import machine_platform
+from atom.compass.artifacts import Kind, keyed_platform, machine_platform
 from atom.compass.backends.json_file import read_json
 from atom.compass.drive import run as drive_run
 from atom.compass.drive import runfile
-from atom.compass.run import memory
+from atom.compass.run import memory, step_grid
+from atom.compass.run.step_grid import keyed
 from atom.compass.spec import MachineSpec
 from atom.compass.spec.fields import BY_PATH
 from atom.compass.spec.layers import DATASHEET, stack_of
@@ -58,11 +63,16 @@ AITERS["decode"] = "977531f13"
 STACK = stack_of(read_json(PAIR["prefill"])["platform"])
 
 
+def at_aiter(document: dict, aiter: str) -> dict:
+    """The machine `document` at aiter build `aiter`."""
+    document = copy.deepcopy(document)
+    document["device"]["software_pinned_to"]["aiter"] = aiter
+    return document
+
+
 def machine(side: str) -> dict:
     """The pair's machine at `side`'s aiter build."""
-    document = copy.deepcopy(MACHINE)
-    document["device"]["software_pinned_to"]["aiter"] = AITERS[side]
-    return document
+    return at_aiter(MACHINE, AITERS[side])
 
 
 def laws(tmp_path, rccl=None, flags=("--step-linear", "--host-laws")) -> list:
@@ -158,6 +168,62 @@ def test_without_stack_apart_beyond_aiter_or_unpriced_by_a_step_law_it_refuses(
 
     with pytest.raises(ValueError, match="one run reads one platform"):
         built(tmp_path, "prefill", atom_args, *flags, *stack)
+
+
+#: `test_drive_runfile`'s pair's aiter builds: the prefill side's the suite
+#: machine's.
+ENTRY_AITERS = {"P": DOCUMENT["device"]["software_pinned_to"]["aiter"]}
+ENTRY_AITERS["D"] = AITERS["decode"]
+
+
+def store_pair(tmp_path, monkeypatch) -> dict:
+    """`test_drive_runfile.planted_pair` with each side's step linear law, host
+    laws and memory readings published at its own aiter build: per side, its
+    runner and its law's and host laws' tokens."""
+    pair = {}
+    for i, (name, side) in enumerate(ENGINES.items()):
+        as_side(monkeypatch, side["env"])
+        config = {k: v for k, v in side.items() if k != "env"}
+        r = deployment(tmp_path, **PD_BOUNDS, **config)
+        document = at_aiter(DOCUMENT, ENTRY_AITERS[name])
+        spec = MachineSpec.from_mapping(document)
+        publish_readings(tmp_path / "store", r.config, document)
+        conditions = step_grid.conditions(r.config, spec)
+        stated = keyed_platform(Kind.STEP_LINEAR_LAW, machine_platform(spec))
+        engine = json.dumps(keyed(r.config), sort_keys=True)
+        key = {**NEW_KINDS[Kind.STEP_LINEAR_LAW], **stated, "engine_config": engine}
+        params = {**law(), "provenance": name, "platform": stated}
+        fitted = published(
+            tmp_path, r, Kind.STEP_LINEAR_LAW, key, params, conditions=conditions
+        )
+        hosted = keyed_platform(Kind.HOST_LAWS, machine_platform(spec))
+        host = {**compass_run.host_key(r.config), **hosted}
+        params = {"key": host, "laws": {**LAWS, "prefill": {"E": [i, 0, 0]}}}
+        key = {**host_laws_key(r), **hosted}
+        hosts = published(
+            tmp_path, r, Kind.HOST_LAWS, key, params, conditions=conditions
+        )
+        pair[name] = (r, fitted.key.token(), hosts.key.token())
+    return pair
+
+
+def test_a_pair_of_store_entries_named_by_token_installs_each_side_s_own(
+    tmp_path, monkeypatch
+):
+    pair = store_pair(tmp_path, monkeypatch)
+    flags = [
+        *("--step-linear", pair["P"][1], "--step-linear", pair["D"][1]),
+        *("--host-laws", pair["P"][2], "--host-laws", pair["D"][2]),
+    ]
+
+    run = build(tmp_path, *flags, "--stack", stack_of(PLATFORM))
+
+    assert run[compass_run.AITER_BY_SIDE] is True
+    for i, (name, (r, _, _)) in enumerate(pair.items()):
+        as_side(monkeypatch, ENGINES[name]["env"])
+        install(tmp_path, monkeypatch, run, r)
+        assert r.compass_backend.law.fitted_on == name
+        assert r.compass_host.laws["prefill"] == {"E": [i, 0, 0]}
 
 
 #: The pair's machine, a spec as a run file holds it.
