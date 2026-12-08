@@ -142,8 +142,17 @@ SCRIPT = TREE / "scripts/compass/deploy.sh"
 DEPLOY_USERS = ("bundle", *(k for k in compass_run.PER_RUN if k != "store"))
 USERS = ("out", "check", *DEPLOY_USERS)
 #: A deployment's variables its manifest's ``env`` holds beside ``process``,
-#: as set; the last names the router log, which it carries in ``inputs/``.
-DEPLOYED = ("PREFILL_ENV", "DECODE_ENV", "SEED", "COMPASS_SIM_ROUTER_LOG")
+#: as set, each side's KV setting among them, which `deploy.sh` reads from its
+#: own environment alone; the last names the router log, which it carries in
+#: ``inputs/``.
+DEPLOYED = (
+    "PREFILL_ENV",
+    "DECODE_ENV",
+    "PREFILL_KV_EXTRA",
+    "DECODE_KV_EXTRA",
+    "SEED",
+    "COMPASS_SIM_ROUTER_LOG",
+)
 #: The words that start a deployment's instance or its router.
 MARKERS = ("--prefill", "--decode", "--router")
 #: Why a replay's ``machine`` moves where its entries all resolve.
