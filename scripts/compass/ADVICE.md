@@ -32,6 +32,9 @@ and parallel-shape search, and walks a complete case.
   freezes. A tree whose ATOM digest (`atom/compass/run/__init__.py::atom_digest`)
   differs from that commit's is refused, both digests named. A change outside
   ATOM's Python, such as a Compass task's own, leaves the digest alone and passes.
+  PD_CONFIG_SEARCH.md's
+  [Simulating your own ATOM tree](PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree)
+  simulates another tree without this command.
 
 ## Before the first search
 
