@@ -237,6 +237,58 @@ def test_a_router_in_s_leaving_a_hop_no_lookahead_is_refused(bad):
         _pd_at(router_in_s=bad)
 
 
+@pytest.mark.parametrize("prefill, decode", [(2, 1), (1, 3)])
+def test_a_chunked_transfer_behind_the_router_lp_sends_to_both_and_drains_each_reply(
+    prefill, decode
+):
+    """The router sends each request on to a prefill and a decode frontend,
+    and takes each prefill reply in on a hop of its own, sending nothing on."""
+    table = prefill_decode_table(
+        admission_s=ADMIT,
+        ipc_s=IPC,
+        stream_s=STREAM,
+        router_s=ROUTER,
+        kv_write_req_s=KV,
+        router_in_s=R_IN,
+        prefill=prefill,
+        decode=decode,
+        chunked=True,
+    )
+    ps = [f"P{k}" if prefill > 1 else "P" for k in range(prefill)]
+    ds = [f"D{k}" if decode > 1 else "D" for k in range(decode)]
+    whole = _whole(table)
+    hops_in = {
+        "traffic->router:http": (T, R, R_IN, "thread"),
+        **{
+            f"frontend-{s}->router:{kind}": (LpId(f"frontend-{s}"), R, R_IN, "thread")
+            for sides, kind in ((ps, "relay"), (ds, "stream"))
+            for s in sides
+        },
+    }
+    hops_out = {
+        "router->traffic:stream": (R, T, STREAM + ROUTER - R_IN, "inline"),
+        **{
+            f"router->frontend-{s}:http": (
+                R,
+                LpId(f"frontend-{s}"),
+                ADMIT + ROUTER - R_IN,
+                "inline",
+            )
+            for s in ps + ds
+        },
+    }
+    assert {n: v for n, v in whole.items() if R in v[:2]} == hops_in | hops_out
+    assert {n for n in whole if ":kv_write_req" in n} == {
+        f"engine-{d}->engine-{p}:kv_write_req" for d in ds for p in ps
+    }
+    assert {n for n in whole if ":kv_write_done" in n} == {
+        f"engine-{p}->engine-{d}:kv_write_done" for p in ps for d in ds
+    }
+    # A drained reply provokes no send, so it reaches no decode frontend.
+    reply = f"frontend-{ps[0]}->router:relay"
+    assert table.reach(reply, LpId(f"frontend-{ds[0]}")) == math.inf
+
+
 # --- distance ----------------------------------------------------------------
 
 

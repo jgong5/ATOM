@@ -126,6 +126,54 @@
    "mechanism_why": "the inline receive of the kv_write_req channel on the prefill step loop, where the frame is counted as handled"
   },
   {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._settle_chunked::sock.send(pickle.dumps((transfer_id, at)), at=at)::p2p#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler._settle_chunked",
+   "call": "sock.send",
+   "expr": "sock.send(pickle.dumps((transfer_id, at)), at=at)",
+   "shape": "p2p",
+   "peer": "deployment",
+   "why": "under a chunked transfer each prefill stage's write-done notice to the decode engine of another deployment, sent on the step loop as its chunked send is decided done, arriving at the send's end plus the channel's lookahead",
+   "mechanism": "K4",
+   "mechanism_why": "the prefill end of the kv_write_done channel: the wrapped socket stamps the send with the arrival it is given, never before the LP's time plus the lookahead, and the step loop that makes it is the clock owner"
+  },
+  {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._fail::sock.send(pickle.dumps((transfer_id, at, False)), at=at)::p2p#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler._fail",
+   "call": "sock.send",
+   "expr": "sock.send(pickle.dumps((transfer_id, at, False)), at=at)",
+   "shape": "p2p",
+   "peer": "deployment",
+   "why": "under a chunked transfer the prefill engine's notice that a chunked receive failed, its request having left before allocating, sent on the step loop to the decode engine of another deployment",
+   "mechanism": "K4",
+   "mechanism_why": "the prefill end of the kv_write_done channel, as the write-done notice: the wrapped socket stamps the send with the arrival it is given, never before the LP's time plus the lookahead, on the clock owner"
+  },
+  {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._heard::sock.poll(0)::poll#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler._heard",
+   "call": "sock.poll",
+   "expr": "sock.poll(0)",
+   "shape": "poll",
+   "peer": "deployment",
+   "why": "the decode engine asks, on its step loop, whether a write-done notice from a prefill deployment has been released to it; a zero bound never idles the loop",
+   "mechanism": "K5",
+   "mechanism_why": "the decode end of the kv_write_done channel, received inline by the clock owner: the poll waits only until every frame already released has physically arrived, and reports one ready once the LP's clock passes its arrival"
+  },
+  {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._heard::sock.recv()::socket_recv#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler._heard",
+   "call": "sock.recv",
+   "expr": "sock.recv()",
+   "shape": "socket_recv",
+   "peer": "deployment",
+   "why": "takes a write-done notice the poll before it reported ready, so the frame is already here and the call returns at once",
+   "mechanism": "K5",
+   "mechanism_why": "the inline receive of the kv_write_done channel on the decode step loop, where the frame is counted as handled"
+  },
+  {
    "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._fabric_write::self._fabric.send((\"writes\", [post]), at=a)::p2p#0",
    "file": "atom/compass/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._fabric_write",

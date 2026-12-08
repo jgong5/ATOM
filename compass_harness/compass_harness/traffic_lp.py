@@ -316,6 +316,8 @@ class TrafficLP:
         self.cancel_ch = cancel
         # Each running phase's grace deadline, less `PROMISE_MARGIN_S`.
         self._phase_deadlines: dict[int, float] = {}
+        # The other frontends each request goes to at once (`from_env`).
+        self.also: tuple[str, ...] = ()
         self.streams = (stream, *bypass)
         self.cancel_url, self.seed = cancel_url, seed
         # aiperf_order: one instant's sends take seqs in aiperf's send order;
@@ -416,15 +418,20 @@ class TrafficLP:
         table = compass_run.channel_table(run)
         # One channel each way: into the frontend (frontend-P, or the router
         # LP, behind a PD router) and back from the one that streams
-        # (frontend-D, or the router LP); under a stream bypass, the router's
-        # `final` and each decode frontend's own; under a decode lead, the
-        # router's `cancel` beside `http`.
+        # (frontend-D, or the router LP). Under a chunked transfer the router
+        # sends each request to both frontends at once: it takes both, each
+        # request stamped alike on each (`also`). Under a stream bypass, the
+        # router's `final` and each decode frontend's own; under a decode lead,
+        # the router's `cancel` beside `http`.
         outs, into = table.channels_from(TRAFFIC), table.channels_into(TRAFFIC)
-        (http,) = [c for c in outs if not c.name.endswith(":cancel")]
+        http, *also = sorted(
+            (c for c in outs if not c.name.endswith(":cancel")),
+            key=lambda c: c.name != PREFILL_HTTP,
+        )
         cancel = next((c.name for c in outs if c.name.endswith(":cancel")), None)
         (stream,) = [c for c in into if c.name.endswith(":final")] or into
         entry = compass_ingress.stated(run)
-        return cls(
+        lp = cls(
             LPRuntime(TRAFFIC, table, conn),
             os.environ[ADDRESS_ENV],
             http.name,
@@ -443,6 +450,19 @@ class TrafficLP:
             float(os.environ.get(CLIENT_CREDIT_ENV) or 0.0),
             aiperf_start.StartModel.from_env(),
         )
+        lp.also = tuple(c.name for c in also)
+        return lp
+
+    def _stamp(self, at: float | None = None) -> tuple[float, int]:
+        """Stamp one request on `http`, and alike on each of `also`."""
+        arrival, seq = self.rt.stamp_send(self.http, at)
+        for ch in self.also:
+            if self.rt.stamp_send(ch, arrival) != (arrival, seq):
+                raise RuntimeError(
+                    f"{ch} and {self.http} take every request together, so each "
+                    "stamp is the same on both"
+                )
+        return arrival, seq
 
     # ---- the clock ClockPacedLoopScheduler paces on ----
 
@@ -549,14 +569,14 @@ class TrafficLP:
         for rank, key in ordered:
             issue = self._issue()
             if self.ingress is None and issue is None:
-                arrival, seq = self.rt.stamp_send(self.http)
+                arrival, seq = self._stamp()
             elif self.ingress is None:
                 at = issue + self.rt.table.lookahead(self.http)
-                arrival, seq = self.rt.stamp_send(self.http, at)
+                arrival, seq = self._stamp(at)
             else:
                 now = self.rt.now if issue is None else issue
                 start, at = self.ingress.admit(now, self._bodies.pop(key))
-                arrival, seq = self.rt.stamp_send(self.http, at)
+                arrival, seq = self._stamp(at)
                 self._arrivals[key] = arrival
             self.open[key] = None
             jitter = self.jitter(rank)
@@ -608,7 +628,7 @@ class TrafficLP:
             placed += model.due(math.inf)
         lookahead = self.rt.table.lookahead(self.http)
         for n, (key, start) in sorted(enumerate(placed), key=lambda e: (e[1][1], e[0])):
-            arrival, seq = self.rt.stamp_send(self.http, start + lookahead)
+            arrival, seq = self._stamp(start + lookahead)
             self._arrivals[key] = arrival
             self.open[key] = None
             jitter = self.jitter(self._ranks.pop(key))

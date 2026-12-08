@@ -52,11 +52,11 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   lead's delays and promises (`run.DECODE_LEAD`); ``--ids-by-ref``, which
   hands a prefill-decode run's prompt ids from prefill to decode by
   reference, on unless ``--no-ids-by-ref`` where `prefill_decode` is told
-  every instance runs on this host, else off unless given;
-  ``--select-serve``, on unless ``--no-select-serve``, which serves the
-  authority's connections on one selector thread; ``--rare-full-gc``, off
-  unless given, which raises every simulated process's generation-2
-  collection threshold (`run.rare_full_gc`).
+  every instance runs on this host, else off unless given, refused under a
+  chunked transfer (`run.spec`); ``--select-serve``, on unless
+  ``--no-select-serve``, which serves the authority's connections on one
+  selector thread; ``--rare-full-gc``, off unless given, which raises every
+  simulated process's generation-2 collection threshold (`run.rare_full_gc`).
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
@@ -276,6 +276,9 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
     for name in ("lmcache", "lmcache_offload", "mooncake_store"):
         if entry := getattr(args, name, None):
             out[name] = json.loads(Path(entry).read_text())
+    # A pipeline above one stage: its width, which each stage's LP names.
+    if (pp := _engine_args(atom_args).pipeline_parallel_size) > 1:
+        out["pipeline_parallel_size"] = pp
     return out, picked
 
 
@@ -358,6 +361,9 @@ def prefill_decode(
                 f"and the decode side's {decode}; one run file names one"
             )
     del out["data_parallel_size"]
+    # A pipelined prefill's width; the decode side runs one stage.
+    if (pp := out.pop("pipeline_parallel_size", 1)) > 1:
+        out[run.PREFILL_PP] = pp
     out[run.DP_WIDTHS["P"]] = _dp_width(prefill_args)
     out[run.DP_WIDTHS["D"]] = _dp_width(decode_args)
     if (stages := _engine_args(prefill_args).pipeline_parallel_size) > 1:

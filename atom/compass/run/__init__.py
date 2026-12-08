@@ -87,7 +87,9 @@ and its ``engine_config``, `step_grid.keyed` as it was fitted, refuse a run unde
 any other, a run whose ladder is a prefix of the law's read at the law's, and a
 law missing either refuses; a runner that records prefill token-graph buckets
 refuses a law whose prefill vector, or else engine config, states none or others, and keeps
-one with no prefill vector, which prices no prefill step (`refuse_other_buckets`); a list of them is one per engine config, a process taking its own), ``step_grid`` (an artifact store's root and a
+one with no prefill vector, which prices no prefill step (`refuse_other_buckets`); a list of them is one per engine config, a process taking its own;
+above one pipeline stage, a law of one part per stage under ``stages``, each
+stage priced by its own (`stage_part`)), ``step_grid`` (an artifact store's root and a
 bundle's key, priced by `StepGridBackend`; see `step_grid`), ``op_graph``
 (``true``: `OpGraphBackend` prices each step from the `op_graph` ``store``
 holds at its shape and output, traced under this process's torch, each file it
@@ -143,10 +145,11 @@ frontend takes a relayed cancel after its least intake, which ATOM does not,
 `prefill_decode_table`; the channel table differs, so the key is part of the
 configuration),
 ``ids_by_ref`` (optional, ``false``, the default, or ``true`` in a
-prefill-decode run: its prefill frontends hand a prompt's ids to its decode
-frontends by reference, through `ids_dir`, which the run's authority makes
-and removes, and every count of a body's bytes counts them as if inline,
-`handoff`),
+prefill-decode run not under a chunked transfer, ``kv_chunked``, whose router
+drains prefill's reply: its prefill frontends hand a prompt's ids to its
+decode frontends by reference, through `ids_dir`, which the run's authority
+makes and removes, and every count of a body's bytes counts them as if
+inline, `handoff`),
 ``select_serve`` (optional, ``false``, the default, or ``true``: the authority's
 ``tcp`` serve side reads every LP's connection on one selector thread, in place
 of a reader thread a connection, `clock_transport.serve`'s ``select``; it
@@ -198,7 +201,9 @@ prefill-decode run with no entry stating it names under
 charged 0 s and the run summary names it, a kind of tokenizer call as
 ``tokenizer.<kind>`` and a ``segment`` without ``chars_per_s`` as
 ``tokenizer.segment.chars_per_s``, under ``uncharged_host_terms``; ``hops``, the
-`HOPS` `runfile` writes to the run file; a list of them as ``step_linear``'s),
+`HOPS` `runfile` writes to the run file; a list of them as ``step_linear``'s;
+an entry with laws above one pipeline stage holds each stage's `STAGE_HOST` as
+a part under ``stages``, which that stage reads (`host_part`)),
 or in its place ``replay`` (a real run's parity record directory, or for a
 prefill-decode run one holding each deployment's as ``prefill/`` and
 ``decode/``, ``prefill<k>/`` and ``decode<k>/`` above one of a side, and for a
@@ -413,6 +418,11 @@ INSTANCES = {"P": "prefill_instances", "D": "decode_instances"}
 DP_WIDTHS = {"P": "prefill_data_parallel_size", "D": "decode_data_parallel_size"}
 #: The run-file key of a prefill-decode run's prefill pipeline width.
 PREFILL_PP = "prefill_pipeline_parallel_size"
+#: The run-file key that a prefill-decode run transfers its KV chunked
+#: (Mooncake's ``enable_chunked_transfer`` on the prefill side, which
+#: `deploy.sh run` sets from PREFILL_KV_EXTRA): `prefill_decode_table`'s
+#: `chunked`.
+KV_CHUNKED = "kv_chunked"
 #: The kv_transfer_config key a deployment names its index among them by.
 INSTANCE_KEY = "compass_instance"
 #: The run-file key of each side's worker order in the router, a per-run outcome.
@@ -647,6 +657,35 @@ def pick_fitted(run: dict, name: str, config) -> None:
     run[name] = _fitted_here(run[name], keyed(config), engines[name], name)
 
 
+def stage_part(entry: dict, config, what: str) -> dict:
+    """The run file's step linear law or host laws `entry`, named `what`, as
+    `config`'s pipeline stage reads them: above one stage, its part under
+    ``stages`` at the stage's rank, beside what the entry states once for
+    every stage; on one stage, `entry` itself. Refused where its parts are not
+    one per stage of `config`'s pipeline."""
+    pp = getattr(config, "pipeline_parallel_size", 1)
+    parts = entry.get("stages")
+    if parts is None and pp == 1:
+        return entry
+    if parts is None or len(parts) != pp:
+        held = "no part per stage" if parts is None else f"{len(parts)} stages' parts"
+        raise ValueError(
+            f"the run file's {what} holds {held}, and this run has {pp} pipeline "
+            f"stage{'s' * (pp > 1)}, each priced by its own part of one entry, as "
+            "compass fit steps and fit host fit a pipeline"
+        )
+    rank = config.parallel_config.pipeline_parallel_rank
+    return {k: v for k, v in entry.items() if k != "stages"} | parts[rank]
+
+
+def host_part(host: dict, config) -> dict:
+    """`stage_part` of the run file's host entry `host`; an entry with neither
+    laws nor parts prices no forward on any stage, and is read as it is."""
+    if "laws" not in host and "stages" not in host:
+        return host
+    return stage_part(host, config, "host laws")
+
+
 def refuse_unfitted_law(run: dict, config) -> None:
     """Refuse the run file's step linear law where `config` is not what it was
     fitted under: its engine config, at its ladder where this run's is a prefix
@@ -778,11 +817,12 @@ def refuse_context_parallel(name: str, config, widths=CONTEXT_PARALLEL) -> None:
 
 
 def refuse_unfitted_host(host: dict, config, platform: dict) -> None:
-    """Refuse the run file's host laws `host` when fitted under another host
-    key than this run's, on `platform` (`machine_platform`), the host CPU,
-    graph sets and digest of what was fitted (``fit_src``) their key states
-    taken as this run's, which records none, and its engine config read at
-    their ladder where this run's is a prefix of it."""
+    """Refuse the run file's host laws `host`, a pipeline's with a part per
+    stage among them, when fitted under another host key than this run's, on
+    `platform` (`machine_platform`), the host CPU, graph sets and digest of
+    what was fitted (``fit_src``) their key states taken as this run's, which
+    records none, and its engine config read at their ladder where this run's
+    is a prefix of it."""
     from atom.compass.artifacts import Kind, keyed_platform
     from atom.compass.backends.launch_features import GRAPHS, stated
     from atom.compass.backends.step_grid_plan import at_ladder
@@ -833,6 +873,9 @@ TOKENIZER_RECORD, INTAKE_RECORD = "tokenizer.jsonl", "intake.stamps"
 LOCAL = ".local"
 #: This server's ``host`` entry among several, which `tokenizer` resolves.
 _frontend_host: dict | None = None
+#: The laws a pipeline's ``host`` entry holds per stage, in its parts under
+#: ``stages``, and never beside them (with `launch_features.PATHS`).
+STAGE_HOST = ("laws", "admit", "columns")
 
 
 def rare_full_gc(run: dict | None) -> None:
@@ -886,11 +929,15 @@ def spec() -> dict | None:
             "of client runs, or null for no limit"
         )
     by_ref = run.get(IDS_BY_REF, False)
-    if type(by_ref) is not bool or (by_ref and "router_s" not in run):
+    if type(by_ref) is not bool or (
+        by_ref and ("router_s" not in run or run.get(KV_CHUNKED, False))
+    ):
         raise ValueError(
             f"{path}: {IDS_BY_REF} is {by_ref!r}; it is true only in a "
             "prefill-decode run, whose prefill frontends hand ids to its decode "
-            "frontends, or false"
+            "frontends, or false. Under a chunked transfer they hand none: the "
+            "router sends each request to both sides and drains prefill's reply, "
+            "so no decode frontend would take a reference and remove its file"
         )
     if type(rare := run.get(RARE_FULL_GC, False)) is not bool:
         raise ValueError(f"{path}: {RARE_FULL_GC} is {rare!r}; it is true or false")
@@ -903,7 +950,10 @@ def spec() -> dict | None:
 
 def _check_host(path, host: dict) -> None:
     """Refuse a ``host`` entry the runner would read as zero host time, or
-    whose ``tokenizer`` or ``http_intake`` term the frontend would misread."""
+    whose ``tokenizer`` or ``http_intake`` term the frontend would misread; a
+    pipeline's holds each stage's part under ``stages``, each checked as an
+    entry is with no key or parts of its own, and none of `STAGE_HOST` beside
+    them."""
     from atom.compass.backends.cost import IDLE_GROUP_PERIOD
     from atom.compass.backends.launch_features import LONG_TOKENS, PATHS
     from atom.compass.backends.step_labels import (
@@ -919,6 +969,21 @@ def _check_host(path, host: dict) -> None:
         SEGMENTS,
     )
 
+    stages = host.get("stages")
+    if stages is not None and not (
+        isinstance(stages, list)
+        and stages
+        and all(isinstance(p, dict) and not {"key", "stages"} & set(p) for p in stages)
+        and not {*STAGE_HOST, PATHS} & set(host)
+    ):
+        raise ValueError(
+            f"{path}: host's stages is {stages!r}; a pipeline's entry holds there "
+            "a part per stage, in stage order, each an entry with no key or parts "
+            f"of its own, and states none of {', '.join((*STAGE_HOST, PATHS))} "
+            "beside them"
+        )
+    for part in stages or ():
+        _check_host(path, part)
     laws, columns = host.get("laws", {}), host.get("columns", {})
     paths, stalls = host.get(PATHS, {}), host.get(STALLS, {})
     waits = host.get(WAITS, [])
@@ -937,6 +1002,7 @@ def _check_host(path, host: dict) -> None:
             WAITS,
             LONG_TOKENS,
             DECODE_QUEUED,
+            "stages",
             *HOST_TERMS,
             INGRESS,
             RELAY_TERM,
@@ -1181,15 +1247,11 @@ def channel_table(run: dict):
     from atom.compass.kv import mooncake_store_server as store
 
     pd = "router_s" in run
-    for entry, why in (
-        ("lmcache", "ATOM's lmcache_mp does not run under PP"),
-        (store.ENTRY, "LP mooncake_store serves no pipelined prefill"),
-    ):
-        if entry in run and _pp(run, "P") > 1:
-            raise ValueError(
-                f"the run file's {entry} entry and a pipeline above one stage: "
-                f"{why}"
-            )
+    if "lmcache" in run and _pp(run, "P") > 1:
+        raise ValueError(
+            "the run file's lmcache entry and a pipeline above one stage: ATOM's "
+            "lmcache_mp does not run under PP"
+        )
     table = _engines_table(run)
     if "lmcache" in run:
         add_lmcache(
@@ -1200,9 +1262,10 @@ def channel_table(run: dict):
             envs.OFFLOAD_MP_LOOKUP_THREAD,
         )
     if store.ENTRY in run:
-        # Every engine LP of the prefill side, or the run's one engine.
+        # Every engine LP of the prefill side, or the run's one engine; of a
+        # pipeline, its head stage, the one that schedules.
         names = [lp.name for lp in table.registry.ids()]
-        engines = [n for n in names if re.fullmatch(r"engine(-P\d*)?", n)]
+        engines = [n for n in names if re.fullmatch(r"engine(-P\d*)?(-pp0)?", n)]
         store.check_entry(run[store.ENTRY])
         rpc_s = store.store_rpc_s(run[store.ENTRY])
         add_mooncake_store(table, engines, rpc_s, _dp(run, "P" if pd else None))
@@ -1267,6 +1330,7 @@ def _engines_table(run: dict):
             decode=run.get(INSTANCES["D"], 1),
             prefill_pp=pp,
             pp_links=links,
+            chunked=run.get(KV_CHUNKED, False),
             stream_bypass=bypass,
             decode_lead=lead,
         )
@@ -1480,14 +1544,18 @@ def publish_transfer(
     staging_bytes: int = 0,
     slot_after_blocks: bool = False,
     image_bytes: int = 0,
+    heads_tp: int | None = None,
 ) -> None:
     """Write one paged KV block's bytes, the state slot a transfer moves beside
     a request's blocks, or after them, the staging row it moves in a second
     write, and the state image an lmcache save carries, as a runner at TP `tp`
-    planned them, where `_planned_transfer` and `_lmcache_plan` read them."""
+    planned them, where `_planned_transfer` and `_lmcache_plan` read them.
+    `heads_tp`, `tp` when None, is the width its attention splits KV heads
+    over: 1 under DP attention."""
     planned = {
         "block_bytes": int(block_bytes),
         "tp": tp,
+        "heads_tp": tp if heads_tp is None else int(heads_tp),
         "slot_bytes": int(slot_bytes),
         "staging_bytes": int(staging_bytes),
         "slot_after_blocks": bool(slot_after_blocks),
@@ -1513,6 +1581,33 @@ def _published_plans(run: dict, names: list[str]) -> dict:
     return {n: json.loads(f.read_text()) for n, f in files.items()}
 
 
+def _head_cut(planned: dict, prefill: list[str]) -> dict:
+    """By decode deployment member whose KV heads Mooncake cuts out of a TP1
+    prefill's (`MooncakeConnectorWorker._unit_plan`), what its ``h`` heads-TP
+    ranks receive a block between them: each its own planned block, its heads
+    of each region split by head and the whole of every other. So its block
+    is at least the prefill's ``1/h`` (every region split) and short of all
+    of it (none split), and it moves no state slot or staging row, which no
+    head cut carries."""
+    sides = [s for u in prefill for s in planned[u].values()]
+    whole = sum(s["block_bytes"] for s in planned[prefill[0]].values())
+    if any(s.get("heads_tp", s["tp"]) != 1 for s in sides) or any(
+        s["slot_bytes"] or s["staging_bytes"] for s in sides
+    ):
+        return {}
+    out = {}
+    for u, stages in planned.items():
+        if u in prefill or len(stages) != 1:
+            continue
+        (s,) = stages.values()
+        heads = s.get("heads_tp", s["tp"])
+        block = s["block_bytes"]
+        moves_state = s["slot_bytes"] or s["staging_bytes"]
+        if heads > 1 and whole <= heads * block < heads * whole and not moves_state:
+            out[u] = heads * block
+    return out
+
+
 def _planned_transfer() -> tuple:
     """One transfer model per prefill stage, each pricing the block, the state
     slot and the staging row that stage's runner planned, once every engine of
@@ -1521,7 +1616,12 @@ def _planned_transfer() -> tuple:
 
     Refused unless every deployment plans one block, one slot and one row,
     each summed over its stages, and every prefill deployment splits them
-    alike: both ends of a write price it, each from its own copy."""
+    alike: both ends of a write price it, each from its own copy. The one
+    exception is Mooncake's head cut (`_head_cut`): a TP1 prefill writes each
+    decode TP rank its own KV heads and a whole copy of every region not split
+    by head, so a decode at heads TP ``h`` plans a block between the prefill's
+    ``1/h`` and all of it, and the ``h`` ranks receive ``h`` of its blocks,
+    which the stages' writes carry in proportion to their blocks."""
     from atom.compass.kv import Scope, TransferModel
 
     run = spec()
@@ -1537,6 +1637,7 @@ def _planned_transfer() -> tuple:
         stages = planned.setdefault(deployment + dot + member, {})
         stages[int(stage or 0)] = published
     prefill = [u for u in planned if u.startswith(f"{ENGINE.name}-P")]
+    received = _head_cut(planned, prefill)
     for key, what in (
         ("block_bytes", "KV block"),
         ("slot_bytes", "state slot"),
@@ -1545,6 +1646,8 @@ def _planned_transfer() -> tuple:
         sizes = {u: [s[k][key] for k in sorted(s)] for u, s in planned.items()}
         first = sizes[prefill[0]]
         for u, b in sizes.items():
+            if key == "block_bytes" and u in received:
+                continue
             if b != first if u in prefill else sum(b) != sum(first):
                 (a, x), (c, y) = (
                     (f"{v} at TP {planned[v][0]['tp']}", " + ".join(map(str, sizes[v])))
@@ -1557,10 +1660,22 @@ def _planned_transfer() -> tuple:
                 )
     machine, scope = _machine(run), Scope(run["kv_link"])
     stages = planned[prefill[0]]
+    whole = sum(s["block_bytes"] for s in stages.values())
+    wire = {received.get(u, whole) for u in planned if u not in prefill}
+    if len(wire) > 1:
+        raise ValueError(
+            f"the decode deployments receive {' and '.join(map(str, sorted(wire)))} "
+            "B a block between their ranks: one prefill write prices one"
+        )
+    wire = wire.pop()
     return tuple(
         TransferModel.from_spec(
             machine,
-            s["block_bytes"],
+            # Under a head cut each stage's write carries its block's share of
+            # what the decode ranks receive (`_head_cut`): a stage whose split
+            # and whole regions stand in another ratio than the others' is
+            # priced at the mean. Its whole block otherwise.
+            s["block_bytes"] * wire // whole,
             scope,
             s["slot_bytes"],
             s["staging_bytes"],
@@ -1755,12 +1870,6 @@ def _launch_mooncake_store(config, run: dict, side: str | None) -> None:
             "this decode side offloads KV to a Mooncake Store; LP mooncake_store "
             "serves the prefill side"
         )
-    if config.pipeline_parallel_size > 1:
-        raise ValueError(
-            f"this deployment runs {config.pipeline_parallel_size} pipeline stages "
-            "and offloads KV to a Mooncake Store; LP mooncake_store serves no "
-            "pipelined prefill"
-        )
     entry = run[store.ENTRY]
     store.check_entry(entry)
     cfg = parse_mooncake_store_config(sub.kv_transfer_config)
@@ -1769,19 +1878,32 @@ def _launch_mooncake_store(config, run: dict, side: str | None) -> None:
             f"mooncake_store.pools addresses {len(masters)} masters "
             f"({', '.join(m.master for m in masters)}); LP mooncake_store plays one"
         )
-    stride = _round_up(entry["chunk_bytes"], _SLOT_ALIGN)
+    # ATOM's writer ranks: a DP replica's TP ranks, of each pipeline stage
+    # (`pp_aware_rank_and_world`); each rank's slots from its own chunk.
+    tp = 1 if config.enable_dp_attention else config.tensor_parallel_size
+    world = tp * config.pipeline_parallel_size
     here = {
         "protocol": cfg.protocol,
         "chunk_tokens": cfg.chunk_tokens,
-        "world": 1 if config.enable_dp_attention else config.tensor_parallel_size,
-        "save_slots": cfg.save_pool_bytes // stride,
-        "load_slots": cfg.load_pool_bytes // stride,
+        "world": world,
         "save_workers": envs.OFFLOAD_COPY_WORKERS,
         "load_workers": envs.OFFLOAD_LOAD_WORKERS,
     }
-    if differ := [
+    differ = [
         f"{k} {v} (the entry's {entry[k]})" for k, v in here.items() if v != entry[k]
-    ]:
+    ]
+    for rank in range(world if world == entry["world"] else 0):
+        stride = _round_up(store.of_rank(entry, "chunk_bytes", rank), _SLOT_ALIGN)
+        for k, pool in (
+            ("save_slots", "save_pool_bytes"),
+            ("load_slots", "load_pool_bytes"),
+        ):
+            if (v := getattr(cfg, pool) // stride) != store.of_rank(entry, k, rank):
+                differ.append(
+                    f"rank {rank}'s {k} {v} (the entry's "
+                    f"{store.of_rank(entry, k, rank)})"
+                )
+    if differ:
         raise ValueError(
             f"this deployment's {', '.join(differ)}: the {store.ENTRY} entry's "
             "laws were fitted at its fields"
@@ -1892,7 +2014,13 @@ def mooncake_store(block_tokens: int) -> None:
     entry = run[store.ENTRY]
     rt = _runtime(MOONCAKE_STORE, run)
     served = {c.source.name for c in rt.table.channels_into(MOONCAKE_STORE)}
-    members = [n for n in _hand_ins(run) if n.partition(".")[0] in served]
+    # A pipeline's head stage is served; every stage's members plan a chunk.
+    heads = {re.sub(r"-pp0$", "", n) for n in sorted(served)}
+    members = [
+        n
+        for n in _hand_ins(run)
+        if re.sub(r"-pp\d+$", "", n.partition(".")[0]) in heads
+    ]
 
     def check_plans() -> None:
         store.check_plans(entry, _published_plans(run, members), block_tokens)
@@ -2519,7 +2647,11 @@ def engine(config):
         lp = LpId(f"{lp.name}-pp{pc.pipeline_parallel_rank}")
     if side is not None:
         _bind_transfer(config, run)
-    if side == "D":
+    if side == "D" or (
+        side == "P" and (_pd_kv(config) or {}).get("enable_chunked_transfer")
+    ):
+        # Decode posts its write requests at a forward's device end; a chunked
+        # producer publishes its prompts' blocks at each forward's.
         _watch_forwards()
     if "lmcache" in run:
         from atom.compass.kv.lmcache_mp import substitute
@@ -2972,7 +3104,10 @@ def _watch_forwards() -> None:
     def watched(self, func_name, *args, **kwargs):
         out = call(self, func_name, *args, **kwargs)
         if func_name in FORWARD_CALLS and getattr(out, "predicted_s", None) is not None:
-            connector.forward_returned(out)
+            if func_name == "forward" and args:
+                connector.forward_returned(out, args[0])  # the batch it ran
+            else:
+                connector.forward_returned(out)
         return out
 
     watched.compass_watched = True
@@ -3046,6 +3181,8 @@ def runner(model_runner, tree) -> None:
 
     config = model_runner.config
     tp = config.tensor_parallel_size
+    pp = getattr(config, "pipeline_parallel_size", 1)
+    stage = (config.parallel_config.pipeline_parallel_rank, pp) if pp > 1 else None
     refuse_renamed_keys(run, "the run file")
     for name in (STEP_LINEAR, "host"):
         pick_fitted(run, name, config)
@@ -3066,30 +3203,31 @@ def runner(model_runner, tree) -> None:
         from atom.compass.parity.replay import ReplayHost
 
         dp_rank = config.parallel_config.data_parallel_rank
-        stage = config.parallel_config.pipeline_parallel_rank
+        pp_rank = config.parallel_config.pipeline_parallel_rank
         # This engine's record: prefill/, or prefill1/ for engine-P1.
         name = _engine_name(config, run) or ""
         side = {"P": "prefill", "D": "decode"}.get(name[:1], "") + name[1:]
-        replay = ReplayHost(Path(run["replay"]) / side, dp_rank, stage)
+        replay = ReplayHost(Path(run["replay"]) / side, dp_rank, pp_rank)
     if STEP_LINEAR in run:
         # A law prices a rank at the tensor-parallel width its engine config states.
         refuse_unfitted_law(run, config)
         # Under DP-attention every rank runs at TP 1, and experts shard over the group.
         dpa = config.enable_dp_attention
         dp = config.parallel_config.data_parallel_size if dpa else 1
-        backend = StepLinearBackend(StepLinearLaw(run[STEP_LINEAR]), dp)
+        # A pipeline stage is priced by its own part of the law.
+        law = StepLinearLaw(stage_part(run[STEP_LINEAR], config, "step linear law"))
+        backend = StepLinearBackend(law, dp, stage)
     elif STEP_STUB in run:
         # A pipeline stage is priced for its own span of the stack, the span
         # ATOM's `make_layers` builds it from.
-        hf, pp = config.hf_config, getattr(config, "pipeline_parallel_size", 1)
+        hf = config.hf_config
         depth, share = hf.num_hidden_layers, None
         start, end = 0, depth
         if pp > 1:
             from atom.compass.backends.geometry import paged_layers
             from atom.models.utils import get_pp_indices
 
-            pp_rank = config.parallel_config.pipeline_parallel_rank
-            start, end = get_pp_indices(depth, pp_rank, pp)
+            start, end = get_pp_indices(depth, stage[0], pp)
             text = getattr(hf, "text_config", hf)
             paged = paged_layers(text, 0, depth)
             if not paged:
@@ -3165,7 +3303,6 @@ def runner(model_runner, tree) -> None:
         modules = walk(tree, drafter(config))
         roofline = StepRooflineBackend(machine, modules, padded=padding != "none")
         backend = StepFallbackBackend(backend, roofline)
-    pp = getattr(config, "pipeline_parallel_size", 1)
     if pp > 1 and tp > 1 and not hasattr(backend, "all_gather_s"):
         from atom.utils import envs
 
@@ -3188,11 +3325,9 @@ def runner(model_runner, tree) -> None:
         if planned and model_runner.rank == 0:
             model_runner.compass_block_file = _block_file(now)
         slot = np.memmap(now, np.float64, "r", shape=(1,))
-        host = run.get("host", {})
+        host = host_part(run.get("host", {}), config)
         refuse_unfitted_host(host, config, platform)
         launch = stated(host.get("key"), host.get(LONG_TOKENS))
-        pp = getattr(config, "pipeline_parallel_size", 1)
-        stage = (config.parallel_config.pipeline_parallel_rank, pp) if pp > 1 else None
         # A drafter's runner waits for the last output's MTP status when it
         # defers its output.
         mtp = bool(getattr(config, "speculative_config", None)) and (
@@ -4525,7 +4660,8 @@ def _engine_hand_in(run: dict, engine_core, sections: dict, client_run=None) -> 
     An engine whose ``lmcache_offload`` or ``mooncake_store`` is simulated
     hands in ``offload``: `OffloadShell.offload_statistics` or
     `StoreShell.offload_statistics`, and under ``cache`` its prefix cache's
-    counters (`EngineStats.cache_statistics`)."""
+    counters (`EngineStats.cache_statistics`); a later pipeline stage's Store
+    shell states none, and its engine hands in no ``offload``."""
     said = _workers_say(engine_core)
     rt = clock.installed()
     lp = rt.me.name if _member is None else f"{rt.me.name}.{_member}"
@@ -4545,9 +4681,12 @@ def _engine_hand_in(run: dict, engine_core, sections: dict, client_run=None) -> 
     if getattr(getattr(scheduler, "engine_stats", None), "spec_enabled", False):
         sections = sections | {"speculative": _acceptance(scheduler, run)}
     for half in getattr(kv, "_connectors", None) or [kv]:
-        if callable(tier := getattr(half, "offload_statistics", None)):
+        tier = getattr(half, "offload_statistics", None)
+        # A later pipeline stage's Store shell is inert and states nothing:
+        # the head's keeps the ranks and their counters.
+        if callable(tier) and (stated := tier()):
             cache = scheduler.engine_stats.cache_statistics()
-            sections = sections | {"offload": tier() | {"cache": cache}}
+            sections = sections | {"offload": stated | {"cache": cache}}
     _hand_in(run, lp, reasons, client_run, **said, **sections)
 
 
