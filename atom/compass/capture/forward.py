@@ -1122,6 +1122,11 @@ def _patches(recorder):
       device generator seeded by its sampler's count of steps: the generator
       is a host one, the declared device having none, and the count stays at
       zero, so a decode's two contexts seed alike.
+    * A data-parallel DSpark block keeps its replicated LM head: ATOM shards
+      it over the group only at a row pad it measures on the device to keep
+      the GEMM bit-identical (`dp_vocab_shard_pad.shard_gemm_pad`, #3939),
+      and a capture has no device; ATOM answers the same inside a stream
+      capture. No pad is exact, by the host alone, with no collective.
     """
     import flydsl
     import triton
@@ -1135,7 +1140,12 @@ def _patches(recorder):
     from triton.runtime.jit import JITFunction
 
     from atom.model_loader import loader
-    from atom.model_ops import module_dispatch_ops, moe, rejection_sampler
+    from atom.model_ops import (
+        dp_vocab_shard_pad,
+        module_dispatch_ops,
+        moe,
+        rejection_sampler,
+    )
     from atom.model_ops.attentions import gdn_attn
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
     from atom.utils import CpuGpuBuffer, forward_context
@@ -1320,6 +1330,12 @@ def _patches(recorder):
         ),
         (module_dispatch_ops, "_dual_stream_is_active", one_stream_in_micro_batch),
         (rejection_sampler, "_synthetic_generator", lambda device: torch.Generator()),
+        (
+            dp_vocab_shard_pad,
+            "_exact_pads",
+            lambda *a: [False] * len(dp_vocab_shard_pad.PAD_CANDIDATES),
+        ),
+        (dp_vocab_shard_pad, "group_min_each", lambda values, group: values),
         *peers.comm_fused(recorder),
         *_mono(recorder, unpatched),
     ):
