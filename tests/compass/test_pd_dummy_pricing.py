@@ -97,14 +97,16 @@ def test_unset_the_idle_step_is_refused_as_before_and_a_short_period_raises():
         host.charge(_idle_batch(DEVICE / 2), DEVICE, 0.0)
 
 
+@pytest.mark.parametrize("graphs", [True, False], ids=["graph", "eager"])
 @pytest.mark.parametrize("period", [None, PERIOD], ids=["unset", "set"])
 def test_a_producer_s_idle_group_steps_at_the_period_its_host_laws_hold(
-    monkeypatch, dp2, period  # noqa: F811
+    monkeypatch, dp2, period, graphs  # noqa: F811
 ):
     ranks = [runner(no_eager(2, DEVICE), dp_size=2, dp_rank=r) for r in range(2)]
     for r in ranks:
-        # A graph rung the law holds no vector for (an eager dummy is `eager_beside_peer`'s 0 s).
-        r.enforce_eager, r.capture_sizes_np = False, np.array([1, 2, 4], dtype=np.int32)
+        if graphs:  # a graph rung the law holds no vector for; else the eager runner's
+            r.enforce_eager = False
+            r.capture_sizes_np = np.array([1, 2, 4], dtype=np.int32)
         r.compass_host = HostDeviceRecurrence(
             PRODUCER, (), lambda: 0.0, defer=False, idle_period=period
         )

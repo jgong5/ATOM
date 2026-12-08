@@ -699,29 +699,31 @@ def refuse_unfitted_law(run: dict, config) -> None:
 def idle_group_s(law: dict, config) -> float | None:
     """The step linear law `law`'s ``idle_group_s`` (`cost.IDLE_GROUP`), the
     seconds an idle DP group's dummy step takes at a rung the law holds no
-    vector for, or None. Refused at DP-attention width 2 or more on a capture
-    ladder where the law holds neither it nor a decode vector at the ladder's
-    smallest size (`schedulable_ladder`), the rung such a dummy replays: each
-    would be refused and charged 0 s, and an idle group would step without the
-    clock moving. A pipeline's law (``stages``) is not held to it."""
+    vector for, or None. Refused at DP-attention width 2 or more where the law
+    holds neither it nor a decode vector at the rung such a dummy runs at: the
+    capture ladder's smallest size (`schedulable_ladder`), or `eager` on a
+    runner capturing none. Each would be refused and charged 0 s, and an idle
+    group would step without the clock moving. A pipeline's law (``stages``)
+    is not held to it."""
     from atom.compass.backends.cost import IDLE_GROUP
+    from atom.compass.backends.step_linear import EAGER
     from atom.compass.runner.overrides import schedulable_ladder
 
     seconds = law.get(IDLE_GROUP)
     dp = config.parallel_config.data_parallel_size
     ladder = [] if config.enforce_eager else schedulable_ladder(config)
+    rung = str(ladder[0]) if ladder else EAGER
     if (
         seconds is None
         and config.enable_dp_attention
         and dp > 1
         and "stages" not in law
-        and ladder
-        and str(ladder[0]) not in law.get("decode", {})
+        and rung not in law.get("decode", {})
     ):
         raise ValueError(
             f"the step linear law fitted on {law.get('provenance')} holds no "
-            f"decode vector at rung {ladder[0]}, where an idle DP group's dummy "
-            f"step replays, and no {IDLE_GROUP}, the seconds that step takes; "
+            f"decode vector at rung {rung}, where an idle DP group's dummy step "
+            f"runs, and no {IDLE_GROUP}, the seconds that step takes; "
             "refit it on its own records with compass fit steps"
         )
     return seconds
