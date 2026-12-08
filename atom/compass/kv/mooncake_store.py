@@ -938,7 +938,8 @@ class DeferredLanes:
 
         self._base = Lanes(rt, ranks, terms, name)
         self._rt = rt
-        self._load = self._base._terms["load"]
+        # Each rank's load term (`Lanes`: a pipelined prefill's ranks may differ).
+        self._load = [t["load"] for t in self._base._terms]
         # Per rank, each load lane: [free from, the job last started on it].
         self._lanes = [[[0.0, None] for _ in range(r.load_workers)] for r in ranks]
         # job -> (rank, lane, request, start, priced end, lease, order)
@@ -966,7 +967,7 @@ class DeferredLanes:
         which posts nothing and is handed back at its start."""
         base = self._base
         now, lanes = self._rt.read_clock(), self._lanes[k]
-        fixed, per_chunk = self._load
+        fixed, per_chunk = self._load[k]
         j = min(range(len(lanes)), key=lambda i: (lanes[i][0], i))
         start = max(now, lanes[j][0])
         end = start + (fixed + per_chunk * chunks if chunks else 0.0)

@@ -284,6 +284,9 @@ class SendAfterCancel(RuntimeError):
 class TrafficLP:
     #: aiperf's start order (`aiperf_start.StartModel`), or None: off.
     start_model = None
+    #: The other frontends each request goes to at once, under a chunked
+    #: transfer (`from_env`); none otherwise.
+    also: tuple[str, ...] = ()
 
     def __init__(
         self,
@@ -316,8 +319,6 @@ class TrafficLP:
         self.cancel_ch = cancel
         # Each running phase's grace deadline, less `PROMISE_MARGIN_S`.
         self._phase_deadlines: dict[int, float] = {}
-        # The other frontends each request goes to at once (`from_env`).
-        self.also: tuple[str, ...] = ()
         self.streams = (stream, *bypass)
         self.cancel_url, self.seed = cancel_url, seed
         # aiperf_order: one instant's sends take seqs in aiperf's send order;
@@ -455,7 +456,10 @@ class TrafficLP:
 
     def _stamp(self, at: float | None = None) -> tuple[float, int]:
         """Stamp one request on `http`, and alike on each of `also`."""
-        arrival, seq = self.rt.stamp_send(self.http, at)
+        if at is None:
+            arrival, seq = self.rt.stamp_send(self.http)
+        else:
+            arrival, seq = self.rt.stamp_send(self.http, at)
         for ch in self.also:
             if self.rt.stamp_send(ch, arrival) != (arrival, seq):
                 raise RuntimeError(

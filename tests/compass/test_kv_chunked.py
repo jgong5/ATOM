@@ -693,7 +693,10 @@ def test_a_chunked_run_s_traffic_lp_sends_to_both_frontends_and_settles_decode_s
 
     class Runtime(ScriptedRuntime):
         def stamp_send(self, ch, at=None):
-            arrival, seq = super().stamp_send(ch, at)
+            # Each channel numbers its own sends, as `LPRuntime.stamp_send`
+            # does: a request stamped on two channels takes one seq on each.
+            arrival, _ = super().stamp_send(ch, at)
+            seq = sum(c == ch for c, _, _ in sent)
             sent.append((ch, seq, arrival))
             return arrival, seq
 
