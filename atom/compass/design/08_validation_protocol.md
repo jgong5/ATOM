@@ -79,6 +79,12 @@ two gates).
 the M3-Agentic stage's cells are closed as not planned and the DSv41-DPEP stage's paused,
 each kept in the case set (D45.1, D50).
 
+**Revised 2026-12-02 by the owner's
+[ruling on #4302](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7329786533):**
+system tests rerun each graded cell's simulated run, calibration and simulated run against
+real rounds at the integration tip, by hand, daily or weekly; a red is an issue, and the
+cell's bound grade stands (D50.4).
+
 **Scope.** What counts as evidence: which results are reported, how each is measured, what
 tolerance applies and where that tolerance comes from, and what invalidates a run.
 Acceptance is paired simulated and real execution of cc-traces proper, so every rule here
@@ -741,7 +747,7 @@ The M3 set's 8P16D cell is priced by laws fitted on a 1P1D record at 1228 / 4 cl
 the run fitted on its own rounds is reported beside it. Each graded cell of the two M3
 sets binds its own commit of the integration branch, registered before its first real run
 and not regraded after an upgrade; decodes A and B bind theirs after `pit2/m31pd` lands
-there.
+there. System tests rerun each graded cell at the integration tip (D50.4).
 
 Stage 2 was registered at 1, 4, 16, 64 and 256 and now runs 1, 4 and 16, in calibration
 and grading. The case set shrank on a real-side limit, not on a simulated error: at 64 and
@@ -915,6 +921,221 @@ step is D50.1's. Faster than real is gated; 5× is reported (D51).
 
 ---
 
+## D50.4. System tests: each graded cell rerun at the integration tip
+
+The owner's [ruling on #4302](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7329786533),
+2026-12-02, exit item ST1 of `16` D95.3; designed by
+[#4369](https://github.com/jgong5/ATOM/issues/4369). Its budget and drift judging were ruled
+on [#4406](https://github.com/jgong5/ATOM/pull/4406#issuecomment-7396304766) on 2026-12-04,
+and its note rule by that PR's
+[design review](https://github.com/jgong5/ATOM/pull/4406#issuecomment-7413833079).
+
+### Problem
+
+Each graded cell of the two M3 sets (D50) binds its own commit, is graded there and is not
+regraded after an upgrade. Later commits still change how its configuration simulates,
+calibrates and serves. The CPU gate's scenario case of each cell
+([#4370](https://github.com/jgong5/ATOM/issues/4370)) runs on every landing, with no
+driver and no law; nothing reruns a cell's long jobs at the integration tip.
+
+The ATOM digest moves often. `run.atom_digest` hashes ATOM's Python less Compass's own
+(`run.COMPASS_ONLY`), and every law, record and store entry is keyed to it. From
+2026-11-02 to 2026-12-02 it moved in 16 first-parent commits of `feature/atomcompass_new`,
+on 13 of 31 days and in each of the five weeks: upstream merges, cherry-picks, and Compass
+changes that reach ATOM's own files. A law refuses at a moved digest (`07` D43), so a
+simulated run at the tip needs [#2311](https://github.com/jgong5/ATOM/issues/2311)'s short
+re-validation or a recalibration after each such commit.
+
+### Decision
+
+**Each graded cell has three system tests at the integration tip, run by hand: its full
+simulated run, its calibration, and its simulated run against real rounds. A red is an
+issue, and the cell's bound grade stands.**
+
+The cells are X, P and T of the M3 set and decodes A and B of the M3 adoption set. A cell's
+tests start once its graded result is posted. Its registration (#4309, #4310) and that
+result give the bound commit, ATOM digest, image, nodes, store, laws, switches, commands,
+real rounds and verdicts. The head is `feature/atomcompass_new`'s head when a job starts.
+
+**The real side is keyed by the ATOM digest and the image**, on the registration's nodes
+(D49 rule 2). A run's rounds are the newest real rounds at its commit's digest and image,
+starting with the bound commit's. While the head's digest and image are the bound
+commit's, the bound laws and rounds stand for it, and only the simulated run reruns.
+
+| Job | Its commit | What runs | Judged against |
+|---|---|---|---|
+| **sim** | the head | the cell's simulated run as registered: `deploy.sh run` for X and for each point of P, `compass run` for T, `compass advice` over the space for A and B, all twelve points | its rounds, and its drift reference below |
+| **cal** | chosen by its digest check at the start: the head when the head's digest or image is not that of the cell's newest published laws, new or republished, else the newest sim run's commit, cal jobs' closing runs included | at the head: #2311's re-validation of each law once #2311 lands, then, for each law it does not republish, new records by the registered path, none where records at that digest and image exist, and their fits: X's 1P1D record at c = 307 under `fit_src`, P's records as #4312 takes them, T's record after a JIT sweep, and what `compass advice` lists for A and B through `calibrate.sh`. At the newest sim run's commit: the cell's fits on its newest records, on CPU. Every cal job ends with a closing sim run at its commit priced by the laws it leaves there, new, republished, re-keyed or a refit's own; a finished run at that commit on the same laws serves as it. An interrupted cal job resumes at its commit as `calibrate.sh` resumes its steps, and the real job waits for it. One whose fits refused is red by item 3 and still ends with its closing run on the laws it leaves there, re-keyed; the real job proceeds against that run, and the next cal job refits those records at the head. Laws from new records are published to the cell's store at that digest; a refit of older ones is judged only | as sim; at a digest with no rounds yet, by the real job's rounds |
+| **real** | the cal job's commit that week, checked out again if the head moved on | when that commit's digest or image is not the newest rounds', one round a point by the registered command: `deploy.sh record`, or for T `compass record` under `client.sh --agentx`. Two more, spaced (D45), at a point that misses | the sim run at that commit priced by the laws keyed there, the cal job's, #2311's or re-keyed ones, by D45.1: `one_real.py`'s errors for one round, `validate --curves` for three |
+
+Since every cal job ends with a sim run at its commit, a refit finds its reference there,
+and the real job always finds a sim run at its own commit and digest, whether the laws
+keyed there are new, republished or re-keyed.
+
+**How a law reaches the head's digest.** A run prices by the laws keyed to its commit's
+ATOM digest and image: the bound laws while they match, otherwise the newest the cal job
+published there. Once #2311 lands, its short re-validation republishes a law as a new entry
+when it reproduces it within its kind's repeat spread
+([Ruling](https://github.com/jgong5/ATOM/issues/2311#issuecomment-6498580126)), and the
+cal job takes new records only where it does not. Until a law exists at a run's digest, it
+prices by the newest published laws with each host key's `atom` re-keyed to its commit,
+their coefficients unchanged. The re-keyed copy lives in the run's own checkout under
+`scripts/compass/laws/`, its provenance saying re-keyed, never in the store, whose entries
+`19` D112 keeps immutable. A system-test red is not a grade, so `16` D95.3's rule that a
+re-keyed law serves no grade does not stop that run from being judged for drift
+([ruling](https://github.com/jgong5/ATOM/pull/4406#issuecomment-7396304766)).
+
+**What is red.** A test is red when, at any point:
+
+1. a gated metric of D45.1 fails against the run's rounds where it passed at the bound
+   commit; a run at a digest with no rounds yet skips this item, its errors against the
+   newest rounds reported;
+2. a simulated metric moved from its drift reference by more than its D45.1 distance,
+   relative to the reference's value for the percentage rows and in absolute points for the
+   hit rates, unless the move is a note (below);
+3. a run refuses for a reason the bound run did not have, a fit refuses, a run hangs, or a
+   straggler fails it (`01` D3.2);
+4. for A and B, advice's recommendation, or the real order A5 checks, differs from the
+   bound result's.
+
+**The drift reference** of a sim run is the newest earlier run priced by the same law
+coefficients, every law it prices, that finished and was not voided. So drift is judged
+after a digest move too:
+
+- Laws an earlier run priced, at the bound digest, re-keyed to a fresh one or republished
+  by #2311: the newest such run, the bound commit's first. Its move is every Compass change
+  since that run, and after a digest move ATOM's too.
+- Laws from new records, which no run has priced: none. That run is judged by item 1 on
+  the real job's rounds at its commit, and it is the next run's reference. A set mixing
+  #2311's republished laws with new ones counts as new.
+- A refit of older records whose coefficients differ from the published laws': the sim
+  run at the cal job's commit priced by the published laws, so its move is the fit change
+  alone.
+
+**A move toward the real mean is a note only where its reference failed.** Per metric and
+point, a move past the distance is a note when its drift reference fails D45.1 there
+against the run's rounds (outside their band and past the distance from their mean), the
+run's distance from that mean is smaller, and item 1 holds. A move whose reference passes
+stays red: with both ends inside D45.1, which one sits nearer the mean is noise in the
+mean. With median TPOT rounds of 48, 50 and 52 ms and a reference at 51.5 ms, a run at
+48.6 ms sits 1.40 ms from the mean and one at 48.4 ms 1.60 ms, apart by 0.2 ms against the
+mean's standard error of 1.15 ms. Distance decides, not side: a failing reference at -8%
+and a run at +4% is a note. Each metric is judged apart, so a note and a red can share one
+issue. A note is posted with the run's result and says the bound grade now describes an
+older simulator.
+
+**Where there are no rounds.** A move at a digest with no rounds yet has no direction and
+is filed as red. The next rounds the real job takes settle it: the newest finished run on
+the red's coefficients at those rounds' digest is judged by the note rule against the red
+run's reference, and the issue closes as a note or stays red. So that run exists, a cal
+job about to publish new laws first prices its commit by the laws it replaces, re-keyed,
+but only while an unsettled red priced by those laws is open at a point the week's real
+job takes rounds at, and no finished run on them exists at its digest yet. That pre-run is
+judged as any run there, its own reds settled on the same week's rounds. A red with no
+finished run on its coefficients at the rounds' digest stays open until a person settles
+it.
+
+A move at a point that never has rounds has no direction and stays red: A and B's c = 8
+and 256, held out at 16, 32, 64 and 140, unless advice picks one, since `16` D95.3 then
+takes rounds there too. Its issue closes once it names the landed change that caused the
+move.
+
+**Voided runs.** Only D49's and D52's measurement conditions void a run: a tenant on the
+node, or a JIT build while serving, its record or round then taken again. A fit that
+refuses a record for such a build voids that record. Any other refusal, of a run or a fit,
+is judged by item 3 and not rerun.
+
+**What a red does.** It is filed as a finding issue, `Part of` the milestone's umbrella,
+naming the cell, the job, its commit and ATOM digest, the last green commit and the run
+directory. A red already filed is not filed again; its issue takes the later results. Its
+fix lands as any change does. The cell's registration, bound grade and exit verdict stand:
+a cell is not regraded after an upgrade (`16` D95.3).
+
+### Cadence, hardware and duration
+
+CPU jobs run on the node the team's pool keeps for functional tests (pit2-p03-g08 on
+2026-12-02), in a container with no `/dev/kfd`. GPU jobs run on pit2's MI355X under one
+lease of the team's pool each, on the registration's nodes. A node-hour is one lease for
+an hour, of a whole node or half of one, as the cells' issues count them. A duration is
+measured where its source measured it, and estimated otherwise.
+
+| Cell | Job | Cadence | Hardware | Duration | Node-hours in a week the digest moved |
+|---|---|---|---|---|---|
+| X | sim | daily | 24 cores | about 0.9 h, estimated: its whole client run took 3,306 s, 1.33 times real, on the decode lead's prototype ([LLM-Booster #596](https://github.com/wuhuikx/LLM-Booster/issues/596#issuecomment-7211372938)), which #4404 landed | 0 |
+| X | cal | weekly | CPU; one node, 6 GPUs, for new records | the c = 307 record 1 h 04, measured (#4311); fits about 3.5 CPU hours, estimated from #3720's re-measure plan | 1.1 |
+| X | real | weekly | three RDMA-linked nodes, 24 GPUs | about 1 h a round, estimated: a real client run of 2,494 s plus start-up (#4311) | 3 |
+| P | sim | daily | CPU | about 4 h for six points, estimated from #3720's re-measure plan; unmeasured on Q1's basis (#4315) | 0 |
+| P | cal | weekly | CPU; one node, 6 GPUs, for new records | about 5 node-hours, estimated (#4312); fits as X's | 5 |
+| P | real | weekly | one node, 6 GPUs | about 0.7 node-hours a point, estimated from #3720's 45 min c = 128 run (#4312); six points | 4.2 |
+| T | sim | daily | CPU | its 900 s window in 614 s, measured at `97e81c843` (#4315) | 0 |
+| T | cal | weekly | half a node, 4 GPUs, for new records | about 1.5 h with its JIT sweep, estimated (#4248, #4313) | 1.5 |
+| T | real | weekly | half a node, 4 GPUs | about 0.75 node-hours a round, estimated from #4248's 45 min record | 0.75 |
+| A, B | sim | weekly | 64 cores, twelve points at once | at least 7.45 h, its longest point A at c = 256; 27.8 CPU hours for the twelve; measured on #4256's runs on `pit2/m31pd` | 0 |
+| A, B | cal | weekly | one node, 8 GPUs, for new records | 12.86 node-hours, measured: platform 0.75, A 4.92, B 6.36, and Ap 0.83, the prefill side's records under decode A (#4256) | 12.86 |
+| A, B | real | weekly | one node, 8 GPUs | about 6 node-hours for eight points, one round each, measured (#4256) | 6 |
+
+**About 34 node-hours a week** while the ATOM digest moves weekly, as it did through
+November, and none in a week it stays; two more rounds at each point that misses. CPU: X, P
+and T about 5 hours a day, run one after another; A and B 7.45 hours a week on 64 cores.
+The cal job's closing sim run adds one more of the cell's sim runs in a week the digest
+moved or a refit changed coefficients, for A and B a second search of 7.45 h; a pre-run,
+only while an unsettled red on the laws it replaces is open, adds a third.
+
+A sim job runs daily where its wall time leaves the shared CPUs to the gates for most of a
+day; A and B's sim job runs weekly, since its search holds 64 cores for 7.45 h. GPU jobs run
+weekly: each holds hours of a shared pool, and a week without a digest move skips them.
+Each test's wall time is reported, not graded: Q1 times a cell at its bound commit on a
+node running nothing else (`16` D95.3).
+
+**Trigger.** By hand, as the GPU gate's superset is (D43.1): PerryZhang01 or an
+orchestrator runs each job at its commit by the cadence above, one command per cell and job.
+In a week the digest moved, the cal job runs before the real job. A scheduled trigger
+comes after M3.
+
+**Where results go.** Each run writes its directory on `/share_nfs`, named by cell, job and
+commit, with its verdict file. One standing issue under the umbrella holds a table of each
+cell's latest result per job, its body updated in place, and takes one comment per run;
+the umbrella's ST1 row links it. The page of PF3 shows each cell's latest run beside its
+bound one, its commit and digest in the cell's `note`.
+
+**Rejected.** Three rounds a point every week: P's real job would take 12.6 node-hours and
+A and B's 18, against 4.2 and 6. Real rounds after a Compass-only commit: its real side is
+the bound commit's. A daily GPU job: the pool is shared, and a digest moves about weekly.
+Drift judged only at the bound digest: at November's digest moves, with calibration
+weekly, about two daily sim runs in three would judge only refusals and hangs. A red that
+holds a landing: the CPU gate's scenario cases gate landings (#4370); these tests take
+hours and report after.
+
+### Build tasks
+
+Each is cut under [#4302](https://github.com/jgong5/ATOM/issues/4302) once this design is
+approved, by PerryZhang01, as ST.1 to ST.5 of `16` *Stage M3 exit*:
+
+1. **ST.1, the runner and the sim job**: `scripts/compass/system_test.sh CELL JOB`,
+   reading a cell file `scripts/compass/system_tests/<cell>.json`; the digest check by
+   `run.committed_atom_digest`, each job's commit, the re-key, each run's drift reference,
+   a wall bound per job from the durations above, and a verdict file by the red rules.
+   Tests: the rules and the check on recorded verdicts, CPU only.
+2. **ST.2, the cal job**: each cell's registered calibration as commands, the CPU refit,
+   new records under a lease when the digest or image moved, #2311's re-validation once it
+   lands, the resume, the pre-run and the closing sim run.
+3. **ST.3, the real job**: one round a point, two more at a miss, judged by D45.1.
+4. **ST.4, the results**: the standing issue's table and comments, and the latest runs on
+   PF3's page through #4316's manifest.
+5. **ST.5, the first run**: each cell's file from its registration and graded result, then
+   its three tests at the tip once, results posted, each red filed: ST1's named result.
+
+### Open questions
+
+- **Nodes.** A cell's GPU jobs run on its registration's nodes, and none is registered on
+  2026-12-02 (#4309 waits for X, P and T; #4310 for #4305). Whether a GPU job may take other
+  nodes when the pool cannot lease those is unsettled; a run on others names them.
+- **Stores and laws.** Each cell binds those its registration names; none is posted yet.
+- **Durations.** P's simulated run is unmeasured, and A and B's was measured on
+  `pit2/m31pd`, not on the integration branch; ST.5 measures both at the tip.
+
+---
+
 ## D51. Simulation speed
 
 ### What was measured before
@@ -1060,6 +1281,7 @@ RapidServe adds, until [#2598](https://github.com/jgong5/ATOM/issues/2598) is ru
 | D50 | Everything registered and hashed before evaluation; the case set never shrinks, though the owner dropped stage 2's 64 and 256, whose aiperf warmup cannot finish within a capture's window (#1590). One simulated run plus a reproducibility assertion; N≥3 spaced real runs. The cells are stage 2's Qwen3.8-27B TP1 on MI308X and M2's four nightly P/D configurations of DeepSeek-V4-Pro on MI355X at their concurrencies, then the DPA two at EP8; stage 4's two DeepSeek-V4.1-Flash TP4 DSpark5 cells on MI455, with and without EP4, graded with no ranking gate; the M3-Agentic stage's MiniMax-M3 arms on gpu-40, graded point by point by D45.1, closed as not planned (#3256), and the DSv41-DPEP stage's DeepSeek-V4.1-Flash DP points, graded the same way, paused (#3423) with its node set when it resumes; the M3 set, DeepSeek-V4.1-Flash's C1228 recipe on pit2's MI355X, and the M3 adoption set, MiniMax-M3.1-Flash's decodes A and B, graded point by point by D45.1 (`16` D95.3); after M3, the adoption showcase's recommended MiniMax-M3 configuration and its runner-up on crsuse2-m2m-v3-005 and -013, graded by D44 with their order compared, each point's D45.1 verdict reported beside its grade. M2's ranking gate: the same best configuration as hardware at each concurrency, and rank correlation across all cells, per end-to-end metric, each inside its real-vs-real spread, with Spearman's ρ also at least 0.9, every configuration it orders simulated at one tree, named in its registration, or at a tree differing from it only in how `deploy.sh` builds a run file, where every other configuration's run file builds to its registered hash, or at a tree whose pricing replays every step of the configuration's ranked runs to the named tree's terms. DP mechanism tests run on a CPU fake-model DP2. | 2026-09-18; revised 2026-10-01, 2026-10-09, 2026-10-10, 2026-10-20, 2026-10-25 and 2026-10-27 (#2138), 2026-11-12 (#3257), 2026-11-13 ([#3355](https://github.com/jgong5/ATOM/issues/3355)), 2026-11-14 (#3423), 2026-11-15 ([#3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6887067640)), 2026-11-18 ([#3179](https://github.com/jgong5/ATOM/issues/3179#issuecomment-6965210050)), 2026-11-28 ([#1499](https://github.com/jgong5/ATOM/issues/1499#issuecomment-6970448413)), 2026-11-30 ([#3954](https://github.com/jgong5/ATOM/pull/3954#issuecomment-7276346424)), 2026-11-28, 2026-11-30 and 2026-12-02 (`16` D95.3) |
 | D50.2 | The MI455 projection is sound, not graded: on every measured step, at both granularities, the analytical price at attainable peaks probed on the device, composed by the IR's own joins, is at most the measured time, with measured over analytical per op kind and phase reported beside it; every MI455 input is sourced or marked assumed: the A0 samples' peaks probed on their node since stage 4, the frozen projection's the datasheet times MI355X's probed ratios, and the B0 machines' too until a B0 node is probed; the method's error, the same A0 records bounded at the frozen spec and at A0's probed spec, and before them MI308X to MI355X on Qwen3.8-27B, and the configuration ranking are reported, not gated. Replaces the bound first stated at the spec's peaks with derates at 1, and the method that carried implementation efficiencies onto the target. | 2026-10-09; revised 2026-10-17 (#1392), 2026-10-25 and 2026-10-27 (#2138), 2026-10-28 (#2141) |
 | D50.3 | The op-level empirical backend is graded by this protocol as the step-level backends are, on the same real runs: Qwen3.8-27B TP1 on MI308X on #974's runs, then M2's cells with the ranking gate. Faster than real is gated; 5× is reported. Reported, not gated: the analytical fallback's share of priced seconds, the per-step composed-over-measured gap per phase and op kind, the step-level backend's table beside it, and warm-over-cold. | 2026-10-18 (#1489) |
+| D50.4 | System tests at the integration tip, by hand, for each graded cell of the two M3 sets: its simulated run daily at the head (A and B's weekly); its calibration weekly, at the head when the head's ATOM digest or image is not its newest published laws', re-validated by #2311 or recorded there, else at the newest sim run's commit, refitting, each ending with a sim run at its commit; and, when the digest or image moved, real rounds weekly at the calibration's commit, one a point and three at a point that misses. Laws reach a run's digest by the calibration job or #2311's re-validation; a run on re-keyed laws, copied into its checkout and never the store, is judged for drift, as a system-test red is not a grade. Red: a D45.1 pass turned fail; a simulated metric moved past its D45.1 distance from the newest finished, unvoided run priced by the same coefficients, a note instead when that reference fails D45.1 against the same rounds, the run is nearer their mean and item 1 holds; a move with no rounds red until the next rounds settle it, the calibration first pricing its commit by the laws it replaces only while an unsettled red on them is open and no run on them exists there, and a red with no run on its coefficients at the rounds' digest left to a person; a move at a point that never has rounds red until its issue names the landed change that caused it; a new refusal reason, a fit refusal, a hang or a straggler, only a tenant or a compile while serving voiding a run; or A and B's recommendation or real order changed. A red is a finding issue; the bound grade stands. | 2026-12-02 ([#4302](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7329786533), #4369); budget and drift 2026-12-04 ([#4406](https://github.com/jgong5/ATOM/pull/4406#issuecomment-7396304766)); note rule 2026-12-04 ([review](https://github.com/jgong5/ATOM/pull/4406#issuecomment-7413833079)) |
 | D51 | Measure a saturated cell early. Account cold costs once; report the simulator's own per-step CPU cost alongside the ratio. | 2026-09-18 |
 | D52 | Fail-closed invalidation conditions; any refusal is one, an answered step is not, whatever its method or share (D50.1). Scheduling claims require slack; throughput claims at saturation are fine. A real run that compiled while serving is refused by grading; the fits and `validate.cost` cut its compiles' steps, up to a bound. | 2026-09-18; revised 2026-10-11 twice, 2026-11-19 |
 | D120 | Every supported form is a gated scenario. Level 0: its scenario passes `check_run` under the step stub; level 1: the same run passes priced by the step roofline alone, on a machine's spec document checked in under `tests/compass/machines/`; otherwise refused by name, at start or at its first step, with a refusal test. Every supported form targets level 1. A form the step roofline refuses stays at level 0, refused by name at level 1, until its pricing issue lands when that issue is in M3, and is refused by name whatever its level 0 when it is in `backlog`; #2674 tracks which form is where, and none stays unclear. The capability matrix is printed from marks on the tests, checked against a vocabulary by a CPU test, never against prose. Every scenario case, at both levels, runs in the CPU gate with no driver, its processes started on the machine's declared arch, its inputs a config and a tokenizer and no weights; none skips for want of a GPU or rests on the GPU gate, and D43.1's trigger list is unchanged. Timeline parity and grading are not levels and run in no gate. | 2026-11-03 ([#2712](https://github.com/jgong5/ATOM/issues/2712)); amended 2026-11-12 (`14` D87.1) and 2026-11-30 ([ruling on #2713](https://github.com/jgong5/ATOM/pull/2713#issuecomment-7272207988)) |

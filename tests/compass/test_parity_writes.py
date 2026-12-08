@@ -488,3 +488,141 @@ def test_an_unrecorded_run_wraps_nothing(mc, monkeypatch):
     assert sorted(call[0] for call in log) == ["ionic_2"] * 3 + ["ionic_6"] * 3
     for runner in runners:
         runner.exit()
+
+
+def _reporting(mc, requests):
+    """`_consumer`, with the state its `get_finished` reads."""
+    c = _consumer(mc, requests)
+    lock = threading.Lock()
+    c.__dict__.update(
+        _write_request_error=None,
+        _landing=None,
+        _completed_prefills_lock=lock,
+        _chunked_admissions={},
+        _pending_chunked_requests=[],
+        _chunked_local_ids={},
+        _retired_chunked_transfers=OrderedDict(),
+        _chunked_prefills={},
+        _admission_results=set(),
+        done_sending=set(),
+    )
+    return c
+
+
+def _write_done(mc, request, success=True):
+    done = {
+        "request_id": request["request_id"],
+        "pp_rank": 0,
+        "tp_rank": 0,
+        "write_nonce": request["write_nonce"],
+        "success": success,
+    }
+    return [b"p", mc.MSG_WRITE_DONE, msgpack.dumps(done)]
+
+
+def test_a_receive_is_stamped_to_its_report_and_split_to_its_first_forward(
+    mc, tmp_path, monkeypatch
+):
+    """D stamps each receive's `_complete_recv` and the `get_finished` that
+    first handed it over; the reader splits its write-done to the first
+    forward holding it at those stamps, in order."""
+    from atom.compass.report import kv_receive
+
+    a, b, c = _requests()
+    consumer = _reporting(mc, [a, b, c])
+    steps = tmp_path / "decode" / "steps"
+    monkeypatch.setenv(ENV, str(steps))
+    decode = _runner(consumer, monkeypatch)
+    _listen(mc, monkeypatch, consumer._notification_listener, [_write_done(mc, a)])
+    assert consumer.get_finished().finished_recving == {"d-a"}
+    frames = [_write_done(mc, b), _write_done(mc, b), _write_done(mc, c, False)]
+    _listen(mc, monkeypatch, consumer._notification_listener, frames)
+    out = consumer.get_finished()
+    assert (out.finished_recving, out.failed_recving) == ({"d-b"}, {"d-c"})
+    assert not consumer.get_finished().finished_recving
+    decode.exit()
+
+    dones = _lines(steps / "dp6.tp0.writes.jsonl")
+    receives = _lines(steps / "dp6.tp0.receives.jsonl")
+    assert receives.keys() == {"d-a", "d-b", "d-c"}
+    assert [receives[r]["failed"] for r in ("d-a", "d-b", "d-c")] == [
+        False,
+        False,
+        True,
+    ]
+    for request, line in receives.items():
+        stamps = [dones[request]["t_write_done_ns"], *line["t_complete_ns"]]
+        assert stamps + [line["t_report_ns"]] == sorted(stamps + [line["t_report_ns"]])
+    reported = {r: receives[r]["t_report_ns"] for r in ("d-a", "d-b")}
+    assert reported["d-a"] < dones["d-b"]["t_write_done_ns"]
+    # Two forwards holding neither, then one holding both.
+    enters = [reported["d-a"] - 1, reported["d-a"] + 1, reported["d-b"] + 2]
+    batches = [[], [], [["d-a", 6, 9], ["d-b", 6, 9]]]
+    (steps / "dp6.jsonl").write_text(
+        "".join(
+            json.dumps({"t_enter_ns": t, "batch": batch}) + "\n"
+            for t, batch in zip(enters, batches)
+        )
+    )
+    # A second TP worker of the rank reports d-b later: the engine takes it then.
+    late = dict(receives["d-b"], t_report_ns=reported["d-b"] + 1)
+    (steps / "dp6.tp1.receives.jsonl").write_text(json.dumps(late) + "\n")
+    split = kv_receive.write(tmp_path)
+    assert split == json.loads((tmp_path / kv_receive.FILE).read_text())
+    assert split["unsplit"] == {"failed": 1}
+    rows = {row["request_id"]: row for row in split["receives"]}
+    assert [rows[r]["colanding"] for r in ("d-a", "d-b")] == [0, 1]
+    for request, row in rows.items():
+        stages = [row[stage] for stage in kv_receive.STAGES[:3]]
+        assert min(stages) >= 0
+        assert sum(stages) == pytest.approx(row["total"])
+        assert row["total"] == (enters[2] - row["write_done_ns"]) / 1e6
+    assert (
+        rows["d-b"]["report"] == (late["t_report_ns"] - late["t_complete_ns"][-1]) / 1e6
+    )
+    assert split["all"]["receives"] == 2
+    # Linear between the two ranks either side: two receives' p50 is their mean.
+    totals = [rows[r]["total"] for r in ("d-a", "d-b")]
+    assert split["all"]["total"][0] == pytest.approx(sum(totals) / 2)
+    assert split["all"]["by_colanding"].keys() == {"0", "1"}
+
+    # A record from before the receives files: write-done to first forward alone.
+    for path in steps.glob("dp6.tp*.receives.jsonl"):
+        path.unlink()
+    rows = {row["request_id"]: row for row in kv_receive.split(tmp_path)["receives"]}
+    assert {rows[r][s] for r in rows for s in kv_receive.STAGES[:3]} == {None}
+    assert [rows[r]["total"] for r in ("d-a", "d-b")] == [
+        (enters[2] - dones[r]["t_write_done_ns"]) / 1e6 for r in ("d-a", "d-b")
+    ]
+
+
+@pytest.mark.parametrize("recorded", [False, True], ids=["unrecorded", "recorded"])
+def test_a_landing_receive_is_stamped_only_when_recorded(
+    mc, tmp_path, monkeypatch, recorded
+):
+    """The landing receiver holds the `_complete_recv` it was built with: a
+    recorded run hands it the stamped one, and a run that does not record
+    wraps nothing."""
+    consumer = _reporting(mc, [])
+    original = consumer._complete_recv
+    consumer._landing = SimpleNamespace(_finish=original)
+    if recorded:
+        monkeypatch.setenv(ENV, str(tmp_path))
+    else:
+        monkeypatch.delenv(ENV, raising=False)
+    runner = _runner(consumer, monkeypatch)
+    consumer._landing._finish("d-x", False)
+    runner.exit()
+    assert consumer.done_recving == {"d-x"}
+    if not recorded:
+        assert not {"_complete_recv", "get_finished"} & vars(consumer).keys()
+        assert consumer._landing._finish == original
+        assert not list(tmp_path.iterdir())
+        return
+    assert consumer._landing._finish is consumer._complete_recv
+    (line,) = _lines(tmp_path / "dp6.tp0.receives.jsonl").values()
+    assert (line["request_id"], line["failed"], line["t_report_ns"]) == (
+        "d-x",
+        False,
+        None,
+    )

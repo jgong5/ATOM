@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "name": "pit2-mi355x-fabric-b12",
+  "provenance": {
+    "authored_by": "compass agent for perzhang (LLM-Booster #752, c6 xpyd_impl)",
+    "date": "2026-11-30",
+    "origin": "probed",
+    "benches": {
+      "b12": "benches 1+2, run b12_1130_1830: g27 = node A, g40 = node B, gpool lease L45a430 18:30-19:06Z; image ad256a94209d, Mooncake TE/Store as in the image, MC_NUM_QP_PER_EP=1, MC_IB_TC=104, MC_GID_INDEX=1; DSv4.1 Store client and slot pool vendored from 0510b4492; plan.json from CAL hi + caladdps (loads, saves, P->D write sizes) and item 35's M3.1 plan. Raw: g08 /var/tmp/perzhang_benches/b12/b12_1130_1830; tables ~/agent_scratch/752/benches/b12/runs/b12_1130_1830/fit/{fit_b12.txt,params_b12.json}, fan_detail.txt.",
+      "b3": "bench 3 (router + client CPU), ~/agent_scratch/752/benches/b3/results/ (e4_g1_fit.txt, e5_g2_table.txt, g1_summary.json, p32_summary.json)."
+    },
+    "rule": "CAL-side only (owner, 11-30 03:29Z): every value is a bench fit or CAL 1P1D data; no Cell C record (c2_r2, c2_r3, TGT3) went into any of them.",
+    "notes": "Rates are bytes per second. The link's solo rates are ratios to the CAL's own path class (cross-NUMA matched rail, GPU 4/5 -> rdma0-3, layout A), applied to the run's link rate, so a lone write on the CAL path is the run's link (g08-gpuwrite-w1: 1.3 ms + B / 8.2 GB/s) exactly. Store rates are the bench's; LP fabric divides them, and multiplies the window's fixed time, by the model's cal_scale (the CAL record's get time over the bench's at the CAL anchor condition)."
+  },
+  "link": {
+    "solo_ratio": {
+      "cross_numa": 1.0,
+      "same_numa": 1.261,
+      "own_nic": 1.453
+    },
+    "caps_bytes_per_s": {
+      "nic_tx": 34.2e9,
+      "nic_rx": 44.6e9,
+      "nic_loopback": 32.0e9,
+      "cross_numa_nic": 12.2e9,
+      "engine_nic": 26.5e9,
+      "qp_pair": 16.7e9,
+      "gpu_source": 56.8e9
+    },
+    "sources": {
+      "solo_ratio.cross_numa": "the CAL class itself: e_cal_8k 8.34 GB/s (A4 -> A0 via A rdma0, one node), e_xm_8k 8.40 (A4 -> B0 via A rdma0, cross-node = same-node); reference 8.37",
+      "solo_ratio.same_numa": "fi_sm_1 10.55 GB/s (B1 -> B0 through B rdma0, same NUMA, not its own NIC) / 8.37",
+      "solo_ratio.own_nic": "e_own_8k 12.16 GB/s (A4 -> B4 via A rdma4, the GPU's own NIC) / 8.37; fi_own_1 12.0, fi_xm_1 12.08 agree",
+      "entry size": "8192 B entries (bench 2 sweep: the size whose CAL-path solo rate matches the CAL's 7.95 GB/s); latency intercept <= 0 at every size, so the run's link latency (1.3 ms, Mooncake serve/submit/poll above the engine) stays the tail",
+      "nic_tx": "fi_xm_8 34.24 GB/s (8 GPUs of node A through A rdma0 -> B0)",
+      "nic_rx": "fi_own_15 44.63 GB/s (15 writers on their own NICs into B rdma0); fi_own_8 41.8",
+      "nic_loopback": "fi_sm_7 31.99 GB/s (7 writers of node B through B rdma0 into B0: TX and RX on one NIC)",
+      "cross_numa_nic": "the P-side cross-NUMA limit per NIC (GPUs on the other NUMA node reaching a NIC through the host): calrep_s4 12.2 GB/s per D NIC (A4+A5 -> A0-3, 2 writes a NIC), fi_xm_4/fi_xm_8 far-NUMA writers' sum 11.6/13.1; the CAL record's plateau 12.6-13.9 (refix/nic capacity_and_s2.txt). Value: the bench's calrep_s4 12.2, checked on the CAL records' own writes (xpyd_impl/tools/cal_mcurve_replay.py, cal_mcurve_replay_*.txt): hi span mean +0.5% p90 +3.5%, cal -3.1% / -1.5%, m-curve x(1+m) hi 8.20/9.66/12.15/12.61/12.67 vs real 7.95/9.46/11.48/13.21/13.86 (today's pair-FIFO link on the same writes: hi -0.6% / +10.6%, cal -4.8% / -1.6%, m-curve 8.20/8.19/14.99/21.77/29.42); 12.2-13.0 all within 4%",
+      "engine_nic": "fo_own_4/8/15 26.0/26.2/27.0 GB/s (one process, its own NIC, 4/8/15 targets); fo_xm_8 55 GB/s over 8 NICs shows it is per NIC",
+      "qp_pair": "fi_1x2 14.6, fi_1x4 16.7 GB/s (one engine -> one target over 2/4 streams, MC_NUM_QP_PER_EP=1)",
+      "gpu_source": "fo_xm_8/15 55.0/56.8 GB/s (one GPU over 8/15 rails)",
+      "not modelled": "a get's TX on a NIC slowing writes leaving by it (j_ovl: writes 28.6 -> 24.4 GB/s beside P4 gets); cross-direction coupling (<= 0.5 %/GB/s: j_eg*, j_own*); cross-rack (every pool node is p03)"
+    }
+  },
+  "store": {
+    "owner_tx_bytes_per_s": 42.6e9,
+    "mixed_tx_bytes_per_s": 38.0e9,
+    "requester_rx_bytes_per_s": 44.6e9,
+    "pair_bytes_per_s_by_loaders": {"1": 21.3e9, "2": 28.0e9, "4": 30.6e9, "8": 30.7e9},
+    "models": {
+      "dsv41": {
+        "chunk_bytes": 422400,
+        "window_fixed_s": 0.21e-3,
+        "window_per_chunk_s": 0.0182e-3,
+        "cal_scale": 1.6095,
+        "sources": {
+          "window": "c_base window OLS: 0.21 ms + 0.0182 ms a chunk (P1, owner B4, 1 loader, unloaded)",
+          "cal_scale": "CAL record's load get_ms per chunk p50 0.0338 (hi + caladdps, plan.json) over the bench's CAL anchor (c_anchor: P1 local, A4+A5, 4 loaders, CAL gaps) p50 0.0210 ms = 1.6095; anchor drift c_anchor2/c_anchor 1.056"
+        }
+      },
+      "m31": {
+        "chunk_bytes": 2654208,
+        "window_fixed_s": 3.09e-3,
+        "window_per_chunk_s": 0.0889e-3,
+        "cal_scale": 1.0,
+        "sources": {
+          "window": "m_cal1_u window OLS: 3.09 ms + 0.0889 ms a chunk (M3.1 CAL layout, 1 owner a pool on the stage NIC, CAL gaps; item 35 c2u)",
+          "cal_scale": "1.0: m_cal1 per-stage chunk ms [0.2208, 0.2212, 0.2219, 0.1666] reproduce item 35's CAL [0.223, 0.225, 0.227, 0.169] within 1%",
+          "chunk_bytes": "the bench's M3.1 stage 0-2 chunk (reqs_info_m31.json: 2654208 B, 101-chunk load windows); stage 3's 1990656 B (134-chunk windows) is not stated, so a run with it is refused until session 97 adds it",
+          "pair caps": "the pair caps by loaders are DSv4.1's (422400 B chunks); M3.1's were not benched per loader count. With them the bench's M4 x2 pool (2 loaders) gives 0.137 ms a chunk vs 0.121 measured, and its egress ratios (test_fabric.py::test_m31_item_50_slope_comes_out_of_the_owner_share)"
+        }
+      }
+    },
+    "sources": {
+      "owner_tx": "c_o1r_n2..n8 42.5-42.7 GB/s (1 owner), c_o2_* 85.2-86.1 (2), c_o4_* 165-167 (4); local = remote (c_o1l/c_o1r 1.000/0.999); fit X = min(O x 42.5, N x 36.0), rms log err 0.085",
+      "mixed_tx": "same-direction P->D egress on an owner NIC: j_comb owner TX = gets 26.6 + writes 10 = 36.6 GB/s; j_ovl one of 4 owners also sends 24.4 GB/s of writes, its gets ~15, the pool 166.7 -> 60.5 GB/s (the slowest owner gates the window)",
+      "requester_rx": "not binding in the grid (c_o4_n4 41.3 GB/s each requester reading 4 owners); bench 2's NIC RX cap 44.6",
+      "pair_by_loaders": "c_base 21.3, c_lo2 28.0, c_o1r_n1 30.6, c_lo8 30.7 GB/s (one requester, one owner, 1/2/4/8 loaders back to back)",
+      "closed loop": "chunk time = S x cb / min(sum owners, sum pairs): c_o1r_n8 pred 0.316 meas 0.317 ms, c_o4_n12 0.118 / 0.120, c_o1r_n1 0.055 / 0.054",
+      "puts": "puts land on owner RX: gets unchanged (c_put_o1 1.003, c_put_o2 1.002); not posted",
+      "owner choice": "Mooncake RandomAllocationStrategy (mooncake-store include/allocation_strategy.h, vendored at g08 /var/tmp/perzhang_m31agx/p2_pastlease/mooncake-store): a uniform random start segment, first with room; equal-size owners make it by capacity"
+    }
+  }
+}
