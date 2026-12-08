@@ -21,11 +21,15 @@ import os
 import pathlib
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
+import torch
 from test_backend_step_linear import backend
 from test_backend_step_linear import view as linear_view
-from test_backend_step_roofline_v4 import BOUND, _module, machine, view
+from test_backend_step_roofline_v4 import BOUND, EP2, EP_OFF, _module, machine, view
+from test_dp_step_max import runner
+from test_moe_gather_rows import decode
 
 from atom.compass.backends import BatchView, CostRefused, RequestShape
 from atom.compass.backends.step_roofline import (
@@ -35,6 +39,7 @@ from atom.compass.backends.step_roofline import (
     StepRooflineBackend,
 )
 from atom.compass.backends.work import Work, allgather, elementwise, gemm
+from atom.compass.runner import projection
 from atom.compass.spec import MachineSpec
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
@@ -282,6 +287,76 @@ def test_alone_on_a_producer_a_whole_group_idle_dummy_takes_the_idle_treatment(
     assert alone.price(beside) == off
     assert bool(off.draft_terms) is drafted
     assert len(off.terms) == len(target.terms) + drafted  # the draft KV pass
+
+
+#: A drafter's MoE over a data-parallel group of 2, its block 3 wide: with
+#: expert parallelism off, and at EP2, whose dispatch sends the block's rows.
+DRAFT_MOE = Module("draft.experts", "moe", EP_OFF, "fp4", ranks=2, draft=3)
+DRAFT_MOE_EP2 = Module(
+    "draft.experts", "moe", EP2, "fp4", ranks=2, act="fp8", wire=("fp4", "fp8"), draft=3
+)
+
+
+@BOUND
+@pytest.mark.parametrize("moe", [DRAFT_MOE, DRAFT_MOE_EP2], ids=["ep-off", "ep2"])
+def test_a_block_drafters_moe_over_a_dp_group_gathers_the_groups_batch(spec, moe):
+    # This rank decodes two rows of 4 tokens in a group of 2 whose running
+    # batch is 4, the group's real tokens 12 (three rows): the drafter's MoE
+    # gathers 2 ranks x 4 blocks x 3 = 24 rows, the 3 rows' blocks real, as
+    # the same MoE on this rank's two blocks with that gather.
+    rows = (RequestShape(4, 9, True),) * 2
+    step = BatchView(rows, moe_rows=8, moe_tokens=12, draft_group_bs=4)
+    block = (RequestShape(3, 12, True),) * 2
+    alone = dataclasses.replace(moe, draft=0)
+
+    def drafted(step):
+        cost = StepRooflineBackend(spec, [moe]).price(step)
+        return {t.name: t.seconds for t in cost.draft_terms}["draft roofline.moe"]
+
+    gathered = BatchView(block, moe_rows=24, moe_tokens=9)
+    priced = _cost([alone], gathered, spec)["roofline.moe"]
+    assert drafted(step) == pytest.approx(priced)
+    # A prefilling peer: the gather's height alike, every row taken to route,
+    # whatever real tokens the step states.
+    mixed = BatchView(
+        rows, moe_rows=8, moe_tokens=20, group_prefills=True, draft_group_bs=4
+    )
+    every = _cost([alone], BatchView(block, moe_rows=24), spec)["roofline.moe"]
+    assert drafted(mixed) == pytest.approx(every)
+    assert every >= priced
+    # With no group batch stated the drafter's MoE is refused, by name.
+    with pytest.raises(CostRefused, match="2 data-parallel ranks, and no moe_rows"):
+        drafted(BatchView(rows, moe_rows=8, moe_tokens=12))
+
+
+def test_a_block_drafters_batch_view_states_the_groups_running_batch():
+    # Two ranks decode 3 and 2 tokens at a running batch of 4, 8 tokens a rank
+    # in the graph: a block drafter pads its pass to the batch, not the
+    # tokens; an MTP one states its own gather instead.
+    r = runner(None, dp_size=2)
+    sync = SimpleNamespace(
+        scheduled_tokens_per_dp_rank=torch.tensor([3, 2]),
+        ub_tokens_across_dp=None,
+        any_rank_needs_eager=False,
+        max_final_requests_across_dp=0,
+    )
+    mode = SimpleNamespace(
+        sync=sync,
+        is_prefill=False,
+        tbo_collective_active=False,
+        running_tokens_are_unified=True,
+        running_tokens=8,
+        use_cudagraph=True,
+        running_bs=4,
+    )
+    r.drafter = SimpleNamespace(is_block_drafter=True, mtp_k=5)
+    view = projection.batch_view(decode(3), mode, r)
+    assert (view.draft_group_bs, view.draft_moe_rows) == (4, None)
+    r.drafter = SimpleNamespace(is_block_drafter=False, mtp_k=1)
+    view = projection.batch_view(decode(3), mode, r)
+    assert view.draft_group_bs is None and view.draft_moe_rows is not None
+    r.drafter = None
+    assert projection.batch_view(decode(3), mode, r).draft_group_bs is None
 
 
 BUILD = """
