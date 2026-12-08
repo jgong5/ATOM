@@ -100,7 +100,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 [spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) 寻优 ROCm/ATOM [`recipes/DeepSeek-V4.1-Flash-PD.md`](https://github.com/ROCm/ATOM/blob/0d1da623a472abc3204f8aa98945573be0ebb5da/recipes/DeepSeek-V4.1-Flash-PD.md#latest-stack-setup-c512-c2048) 最新栈的这一对两侧，P DEP2 和 D DEP8，形状从 1P1D 到 6P2D，并发 512、768 和 1280。团队在一棵实验树上手工做过这次寻优，那棵树是 recipe 的 ATOM 树合入本分支；文件在团队 NFS 的 `/share_nfs/xingjche/c512opt/` 下，下面的路径都相对于它。脚本用来看参数，不是要运行的命令；它的 laws 按那棵树的 ATOM 源码建键，与集成分支头部的不同。
 
-**space 文件。** 按第 1 步，从 recipe 的 DEP2 `start_p` 和 D 命令得到。D 命令给了两次 `--max-num-batched-tokens`；ATOM 的解析器取第二个，1024。`ATOM_KV_OFFLOAD_EXTRA_CONFIG` 是 prefill 实例 0 的，地址取案例 c512 1P1D 录制的：没有 block 能单独设定某个实例。Store 条目和链路是那次录制的（`fitsL/recP2D8b_c512/`），256 GiB，即 recipe 在 c512 的 Store，三个并发都用它；recipe 在 c768 和 c1280 是 2 TiB，案例给每个并发用了它自己录制的条目、链路和 host laws。一个 store 在一侧的键上只放一份 host law，所以按案例做 c768 和 c1280 的寻优，要每个并发一个 space 文件，各用自己的 store 和条目。
+**space 文件。** 按第 1 步，从 recipe 的 DEP2 `start_p` 和 D 命令得到。D 命令给了两次 `--max-num-batched-tokens`；ATOM 的解析器取第二个，1024。`ATOM_KV_OFFLOAD_EXTRA_CONFIG` 是 prefill 实例 0 的，地址取案例 c512 1P1D 录制的：没有 block 能单独设定某个实例。Store 条目和链路是那次录制的（`fitsL/recP2D8b_c512/`），256 GiB，即 recipe 在 c512 的 Store，每个并发都用它；recipe 在 c768 和 c1280 是 2 TiB，案例给每个并发用了它自己录制的条目、链路和 host laws。一个 store 在一侧的键上只放一份 host law，所以按案例做 c768 和 c1280 的寻优，要每个并发一个 space 文件，各用自己的 store 和条目。
 
 **检查**，在集成分支头部 `23bb3eb94`（2026-12-08），CPU 容器里。每个候选先打印它的 departures，然后：
 

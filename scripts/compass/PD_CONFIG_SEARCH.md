@@ -214,7 +214,7 @@ command. D's command gives `--max-num-batched-tokens` twice; ATOM's parser keeps
 the second, 1024. `ATOM_KV_OFFLOAD_EXTRA_CONFIG` is prefill instance 0's, at the
 addresses of the case's c512 1P1D record: no block sets one instance apart. The
 Store's entry and the link are that record's (`fitsL/recP2D8b_c512/`), 256 GiB,
-the recipe's Store at c512, at all three concurrencies; the recipe's is 2 TiB at
+the recipe's Store at c512, at every concurrency; the recipe's is 2 TiB at
 c768 and c1280, and the case gave each concurrency its own record's entry, link
 and host laws. A store holds one host law at a side's key, so a search that
 follows the case at c768 and c1280 takes a space file per concurrency, each with
