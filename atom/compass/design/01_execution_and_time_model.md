@@ -603,7 +603,8 @@ Per LP *i*: `now[i]`; a state in `{running, TAR, NER}`; and the target it asked 
 or `t` and `t_daemon`). Per channel: every registered message as `seq -> arrival`, and
 which of them a grant has already released. Static: the channel table (lookahead sources, below), from
 which the CA computes once, by Floyd–Warshall, `D(j->i)` — the least total lookahead
-over any channel path from *j* to *i*, less the path slack (Grant rule).
+over any channel path from *j* to *i*. Each `LBTS(i)` term and each ceiling's cycle leaves
+off the path slack once (Grant rule).
 
 #### Grant rule
 
@@ -669,14 +670,16 @@ PDES term: Ayani's distance-between-objects LBTS (Fujimoto, ch. 3). Each part ma
   ulp of the time at each addition. A ceiling adds its cycle's term to its grant `g`, not
   to the sender's start, so even one hop rounds: through an LP *j* waiting in TAR it is
   `g + ((N[j] - g) + L)`, against *j*'s send at `N[j] + L`. So every precomputed term,
-  here and in D3.6 and D3.7 (`D(j->i)`, a ceiling's cycle, a class's reach, a
-  decode-lead group's least `L(c) + reach(c, i)`, a TAR hop), one hop included, is its
-  least total lookahead less `PATH_SLACK_S`, 2^-26 s, which covers 16 roundings at
-  times below 2^24 s. A run file refuses a `bound_s` above 2^24 s and a lookahead under
-  twice the slack, so every term stays above zero. Without the slack, DeepSeek-V4.1 grid
-  runs g1280_3P1D, g512_4P2D and g1280_5P2D ended with `BackdatedEvent`: traffic stepped
-  on its own, below a ceiling resting on the sum, to the arrival of a `[DONE]` the
-  router had forwarded one ulp below it
+  here and in D3.6 and D3.7, one hop included, leaves off `PATH_SLACK_S`, 2^-26 s, once.
+  `D` stays the whole least lookahead: an `LBTS(i)` term is `N[j] + D(j->i)` less the
+  slack, a ceiling's cycle `D(i->j) + D(j->i)`, or under wide local grants
+  `L(c) + D(j->i)`, less it once, and a class's reach, a decode-lead group's least
+  `L(c) + reach(c, i)` and a TAR hop are each their least total lookahead less it. The
+  slack covers 16 roundings at times below 2^24 s. A run file refuses a `bound_s` above
+  2^24 s and a lookahead under twice the slack, so every term stays above zero. Without
+  the slack, DeepSeek-V4.1 grid runs g1280_3P1D, g512_4P2D and g1280_5P2D ended with
+  `BackdatedEvent`: traffic stepped on its own, below a ceiling resting on the sum, to
+  the arrival of a `[DONE]` the router had forwarded one ulp below it
   ([#4508](https://github.com/jgong5/ATOM/issues/4508),
   [#4510](https://github.com/jgong5/ATOM/issues/4510)).
 - **With wide local grants, `D` follows the declared channel reactions**, and an LP that
@@ -745,8 +748,9 @@ owner's ruling (c) on
 [#2542](https://github.com/jgong5/ATOM/issues/2542#issuecomment-6539617449) and the
 [#3086 ruling](https://github.com/jgong5/ATOM/pull/3086#issuecomment-6739389313)). A grant to an
 LP without members, other than a recovery's, also carries a ceiling: the least of
-`LBTS(i)`, `G` plus the LP's shortest cycle `min over j of D(i->j) + D(j->i)`, its
-earliest unreleased arrival, and the bound on simulated time. Nothing reaches the LP below
+`LBTS(i)`, `G` plus the LP's shortest cycle `min over j of D(i->j) + D(j->i)` less the
+path slack (Grant rule), its earliest unreleased arrival, and the bound on simulated
+time. Nothing reaches the LP below
 it: a message not yet sent arrives at or past `LBTS(i)`, and one its own sends provoke at
 or past the cycle; a time past the bound is asked for, and aborts as any grant past it
 does. Its owner answers its own TAR and NER below the ceiling as the CA would and reports
