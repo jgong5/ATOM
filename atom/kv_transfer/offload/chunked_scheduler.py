@@ -1586,10 +1586,10 @@ class ChunkedOffloadSchedulerBase(OffloadSchedulerMixin, KVConnectorSchedulerBas
         self._ensure_save_retry_state()
         progress = self._save_progress.get(sid)
         if progress is None or progress[0] is not seq:
-            self._save_progress[sid] = [seq, int(frontier), time.monotonic()]
+            self._save_progress[sid] = [seq, int(frontier), clock.now(time.monotonic)]
         elif frontier > progress[1]:
             progress[1] = int(frontier)
-            progress[2] = time.monotonic()
+            progress[2] = clock.now(time.monotonic)
 
     def _save_stored(self, sid: str, seq) -> None:
         """A save of ``seq`` was stored: its retry budget starts over."""
@@ -1599,7 +1599,7 @@ class ChunkedOffloadSchedulerBase(OffloadSchedulerMixin, KVConnectorSchedulerBas
             self._failed_save_retries.pop(sid, None)
         progress = self._save_progress.get(sid)
         if progress is not None and progress[0] is seq:
-            progress[2] = time.monotonic()
+            progress[2] = clock.now(time.monotonic)
 
     def _save_retries_expired(self, sid: str, seq) -> bool:
         """Whether ``seq``'s save has made no progress for the abandon timeout.
@@ -1615,7 +1615,7 @@ class ChunkedOffloadSchedulerBase(OffloadSchedulerMixin, KVConnectorSchedulerBas
         if progress is None or progress[0] is not seq:
             return False
         timeout = float(self.save_abandon_timeout_s())
-        return timeout > 0 and time.monotonic() - progress[2] >= timeout
+        return timeout > 0 and clock.now(time.monotonic) - progress[2] >= timeout
 
     def _forget_save_retries(self, sid: str, seq) -> None:
         """Drop ``seq``'s retry bookkeeping once its save is no longer tracked."""

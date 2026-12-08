@@ -10,7 +10,6 @@ import contextlib
 import json
 import logging
 import threading
-import time
 from argparse import Namespace
 from collections import defaultdict
 from collections.abc import Callable
@@ -52,6 +51,7 @@ from atom.structured_output.validation import (
     schema_from_format,
 )
 from atom.utils import envs
+from atom.utils import time_shim as time
 
 logger = logging.getLogger("atom")
 

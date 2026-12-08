@@ -8,7 +8,6 @@ id-free item per request it ended."""
 import asyncio
 import enum
 import logging
-import time
 from collections import deque
 from dataclasses import dataclass, replace
 from functools import partial
@@ -19,6 +18,7 @@ from atom.entrypoints.openai.protocol import ServerAborted, resolve_prompt_token
 from atom.model_engine.request import RequestOutput, server_abort
 from atom.model_engine.zmq_protocol import engine_v1_pb2 as v1
 from atom.utils import envs
+from atom.utils import time_shim as time
 
 logger = logging.getLogger("atom")
 
