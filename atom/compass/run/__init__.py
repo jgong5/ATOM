@@ -469,7 +469,6 @@ RUN_SWITCHES = (
     "COMPASS_TOKENIZER_GIL",
     "COMPASS_TOKENIZER_BATCH_LONGEST",
     "COMPASS_HTTP_INTAKE_ORDER",
-    "COMPASS_IDLE_DP_GROUP_S",
     "COMPASS_TOKENIZER_GIL_TOKEN_S",
     "COMPASS_TOKENIZER_GIL_SPREAD",
     "COMPASS_HTTP_INTAKE_READ",
@@ -695,6 +694,39 @@ def refuse_unfitted_law(run: dict, config) -> None:
             + "; ".join(named)
             + "; a law measured on one platform is no evidence about another"
         )
+
+
+def idle_group_s(law: dict, config) -> float | None:
+    """The step linear law `law`'s ``idle_group_s`` (`cost.IDLE_GROUP`), the
+    seconds an idle DP group's dummy step takes at a rung the law holds no
+    vector for, or None. Refused at DP-attention width 2 or more where the law
+    holds neither it nor a decode vector at the rung such a dummy runs at: the
+    capture ladder's smallest size (`schedulable_ladder`), or `eager` on a
+    runner capturing none. Each would be refused and charged 0 s, and an idle
+    group would step without the clock moving. A pipeline's law (``stages``)
+    is not held to it."""
+    from atom.compass.backends.cost import IDLE_GROUP
+    from atom.compass.backends.step_linear import EAGER
+    from atom.compass.runner.overrides import schedulable_ladder
+
+    seconds = law.get(IDLE_GROUP)
+    dp = config.parallel_config.data_parallel_size
+    ladder = [] if config.enforce_eager else schedulable_ladder(config)
+    rung = str(ladder[0]) if ladder else EAGER
+    if (
+        seconds is None
+        and config.enable_dp_attention
+        and dp > 1
+        and "stages" not in law
+        and rung not in law.get("decode", {})
+    ):
+        raise ValueError(
+            f"the step linear law fitted on {law.get('provenance')} holds no "
+            f"decode vector at rung {rung}, where an idle DP group's dummy step "
+            f"runs, and no {IDLE_GROUP}, the seconds that step takes; "
+            "refit it on its own records with compass fit steps"
+        )
+    return seconds
 
 
 def _holds_laws(host: dict) -> bool:
@@ -2530,8 +2562,6 @@ def engine(config):
     _hand_copies()
     utils.LP_OF_RANK = dict.fromkeys(range(pc.data_parallel_size), lp)
     _member = f"dp{pc.data_parallel_rank}" if pc.data_parallel_size > 1 else None
-    name = lp.name if _member is None else f"{lp.name}.{_member}"
-    os.environ[NOW_ENV] = str(Path(run["out_dir"]) / NOW_FILE.format(name))
     if _member is not None:
         # Under the clock's wrap, so a call settles before it waits on its peers.
         shm_collectives.install()
@@ -2548,7 +2578,15 @@ def engine(config):
     if side == "P" and _member is not None and (pw := p_wake()) is not None:
         _p_wake_needs(wake, _offloads(config.kv_transfer_config, ENTRY_STORE))
         _p_wake_tick(pw)
-    rt = _runtime(lp, run, _member, _PublishedClock)
+    # Set past the refusals above; a refusal in `_runtime` unsets it again, as
+    # `_named` does when the construction ends.
+    name = lp.name if _member is None else f"{lp.name}.{_member}"
+    os.environ[NOW_ENV] = str(Path(run["out_dir"]) / NOW_FILE.format(name))
+    try:
+        rt = _runtime(lp, run, _member, _PublishedClock)
+    except BaseException:
+        del os.environ[NOW_ENV]
+        raise
     rt.sampler = metrics.Sampler(
         rt, "engine", metrics.ROLES[side], _frontend_lp(config, run).name
     )
@@ -2762,7 +2800,7 @@ def _wake_before_pull(seconds: float) -> None:
     holding the request schedules it at once, its peers a DP dummy beside it,
     as the records' wakes mostly do; with none it schedules at the receive
     itself, the lookup still out, and the whole group first runs an idle
-    dummy (`COMPASS_IDLE_DP_GROUP_S`). Every member waits, each idle pass, at
+    dummy (`cost.IDLE_GROUP`). Every member waits, each idle pass, at
     the same rounds: the authority joins a group's rounds of one kind, so a
     lone TAR before the sync's collective, where its peers make no call, would
     never be granted. The wait counts as the pass's idle (`clock.idle`), so an
@@ -3074,6 +3112,7 @@ def runner(model_runner, tree) -> None:
     if STEP_LINEAR in run:
         # A law prices a rank at the tensor-parallel width its engine config states.
         refuse_unfitted_law(run, config)
+        idle_group_s(run[STEP_LINEAR], config)
         # Under DP-attention every rank runs at TP 1, and experts shard over the group.
         dpa = config.enable_dp_attention
         dp = config.parallel_config.data_parallel_size if dpa else 1
