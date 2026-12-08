@@ -1035,7 +1035,8 @@ def _patches(recorder):
     * A raw Triton or FlyDSL launch goes to the driver below the dispatcher: it
       is told to the recorder and not launched. Triton's is taken at
       `JITFunction.run`, a warmup aside, and so is a direct `CompiledKernel`
-      launch; FlyDSL's at `JitFunction.__call__` and at a
+      launch, and aiter's fast launcher takes Triton's ordinary path to it
+      (`_ordinary_triton_launches`); FlyDSL's at `JitFunction.__call__` and at a
       `CompiledFunction`'s call, which `flyc.compile` maps to its jit function.
     * Each call of a launching function, its entry and its return, is told to
       the recorder through `sys.monitoring`, on those functions alone; a raise
@@ -1280,6 +1281,7 @@ def _patches(recorder):
         (topk, "topk_mb_workspace_size", lambda *a: 0),
         (mxfp4, "_instances", driverless.mqa_logits_instances),
         *_in_no_graph_capture(),
+        *_ordinary_triton_launches(),
         # Where FusedMoE.forward calls it: the op's eager caller, which holds
         # the op itself, so replacing `torch.ops.aiter.moe_forward` reaches no
         # call and breaks the op's own dispatch.
@@ -1310,6 +1312,20 @@ def _in_no_graph_capture():
     from aiter.utility import graph_alloc
 
     return ((graph_alloc, "_capture_id", lambda stream: None),)
+
+
+def _ordinary_triton_launches():
+    """aiter's fast launcher (ROCm/aiter#8061), which ATOM's deferred decode
+    ids and KV-index kernels launch through (#3851), sent the ordinary way, to
+    `JITFunction.run`, as `(owner, name, value)` patches: its own path binds
+    the compiled kernel past `run` and asks the Triton driver for the current
+    device, which a device-free capture has none of. None where aiter has no
+    fast launcher."""
+    if importlib.util.find_spec("aiter.ops.triton.utils.fast_launch") is None:
+        return ()
+    from aiter.ops.triton.utils import fast_launch
+
+    return ((fast_launch, "_BYPASS", True),)
 
 
 def _mono(recorder, unpatched):
