@@ -22,4 +22,4 @@ compass = "compass_harness.plugin:plugins.yaml"
 packages = ["compass_harness"]
 
 [tool.setuptools.package-data]
-compass_harness = ["plugin/plugins.yaml"]
+compass_harness = ["plugin/plugins.yaml", "aiperf_start_params/*.json"]

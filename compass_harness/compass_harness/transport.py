@@ -15,7 +15,8 @@ and latency read simulated time measured from the send: the request's arrival,
 or behind an encoding ingress the start its stamp names, its arrival at the
 ingress. When the run file states an ingress (`atom.compass.ingress`), the
 worker first reports the size of the body it is about to send, which the
-traffic LP prices the ingress's hop on before it stamps the request.
+traffic LP prices the ingress's hop on before it stamps the request; under
+``COMPASS_HARNESS_AIPERF_START`` it does so for the traffic LP's start model.
 
 When the traffic LP closes a request aiperf is cancelling, it publishes a
 stamp for the cancel; the worker that sent the request POSTs it to the
@@ -45,7 +46,7 @@ from atom.compass.carriers import (
     sse_stamp,
     tracestate_with,
 )
-from compass_harness import ADDRESS_ENV
+from compass_harness import ADDRESS_ENV, aiperf_start
 from compass_harness.timesource import sim_ns as _ns
 
 
@@ -89,8 +90,9 @@ class CompassTransport(AioHttpTransport):
         self._sub.subscribe(b"")
         self._push = ctx.socket(zmq.PUSH)
         self._push.connect(reports)
-        # Behind an encoding ingress each request's body size goes ahead of it.
-        self._sizes = ingress.stated_here() is not None
+        # Behind an encoding ingress, or under the start model
+        # (COMPASS_HARNESS_AIPERF_START), each request's body size goes ahead of it.
+        self._sizes = ingress.stated_here() is not None or aiperf_start.enabled()
         self._reader = asyncio.create_task(self._read_stamps())
 
     @on_stop
