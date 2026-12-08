@@ -569,12 +569,13 @@ D command:
 - One Store entry and one link serve every concurrency, those fitted to that
   record (`fitsL/recP2D8b_c512/`: `mooncake_store_entry_fast.json`, 256 GiB, and
   `link.json`). The recipe's Store is 2 TiB at c768 and c1280, and the study gave
-  each concurrency its own record's entry, at the recipe's size, its link and its
-  host laws; a candidate takes one entry at all its concurrencies, so a search at
-  both sizes takes a space file each.
-- The store, `/share_nfs/xingjche/dsv41pd/cstore`, holds nothing yet.
+  each concurrency its own record's entry, at the recipe's size, and link, and its
+  own host laws; a candidate takes one entry at all its concurrencies, so a search
+  at both sizes takes a space file each.
+- The store is a new one, `/share_nfs/xingjche/dsv41pd/cstore`: the study's
+  stores hold laws at its tree's ATOM digest, which the head does not read.
 
-**The check**, at the head in a CPU container as
+**The check**, at the head of 2026-12-08, in a CPU container as
 [Before the first search](#before-the-first-search) sets one up. Each candidate
 prints its departures, then:
 
@@ -600,7 +601,7 @@ candidate:
     made by: no calibrate.sh command: it records both sides on one node, and they take 10 cards, where a node holds 8; a deployment across two nodes is not one command
 ```
 
-The platform read is the committed copy's, at aiter 41d4d8d7e, not the latest
+The platform read is the committed copy's, whose aiter is not the latest
 stack's, so the target's platform readings go into the store before the first
 calibration (Before the first search).
 
@@ -620,7 +621,8 @@ steps:
 2. **The prefill side's laws**: `perry/ours/fitCB.sh` runs the fits of
    [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md) on the Cell B records and two
    900 s 1P1D records, `runsL/recP2D8b_c256` and `recP2D8b_c427`: `compass fit
-   host` once for each concurrency's ingress term; `compass fit steps` with
+   host` once for each concurrency's term for the recipe's tokenizing ingress in
+   front of the router; `compass fit steps` with
    `COMPASS_FIT_COPY_CONTENTION=load` and without `--keep-peer-tail`, which
    fitted `prefill.peer_small` to 2.37 s on these records; then the admit
    parameters. Into `perry/ours/fitout/cbfit3/`: step law `0dbfda21825c`, host
