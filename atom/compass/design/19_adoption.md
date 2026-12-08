@@ -158,6 +158,8 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
 
 ```
  the user asks an agent for a search (D108)
+   -> the agent loads the compass-advice skill, which takes it through the
+      guide in order (D108)
    -> the agent fills SPACE from what the user asks for, a recipe or the
       user's real-run arguments, following the guide (D110)
    -> compass advice SPACE OUT: each state and printed command (D109)
@@ -382,8 +384,9 @@ built and replaced alone, and a rerun takes up whatever calibration has finished
 an agent follows saves the user the split's round trips. **Basis.** The owner on #3355 and
 #3363; `07` D37; #2317 (`calibrate.sh` plans nothing). A skill needs its own ruling: the
 [#2722 Ruling](https://github.com/jgong5/ATOM/issues/2722#issuecomment-6678010091)
-removed `compass-onboard`, and the owner's [ruling on #4533](https://github.com/jgong5/ATOM/pull/4539#issuecomment-7511780917) added
-`compass-advice`.
+removed `compass-onboard`, and the owner's
+[ruling on #4533](https://github.com/jgong5/ATOM/pull/4539#issuecomment-7511780917)
+added `compass-advice`.
 
 **Rejected.** `compass advice` calibrating what a candidate lacks, one command from space
 to recommendation: it would spend GPU hours without the user's yes and own the
@@ -1828,7 +1831,7 @@ concurrency, and a P/D side pair whose cards pass one node's.
 | `atom/compass/run/metrics.py` (new), `run/__init__.py`, `runner/overrides.py`, `drive/run.py`, `.github/scripts/atomesh/observability/collect_metrics.py` | the series the Prometheus report reads, its predicted GPU panels, and its tools (`11`, *The first build*) | D115 |
 | `atom/compass/validate/__main__.py`, `validate/curves.py` | `grades.json` in each graded cell, its runs' `report.html` rendered again; a 1P1D point's GPUs over both sides | D115, D111 |
 | `scripts/compass/spaces/` (new) | the development template, MiniMax-M3.1-Flash's 1P1D, and MiniMax-M3's | D110, D116, D117 |
-| `scripts/compass/ADVICE.md` (new), `QUICKSTART.md` | the guide, linked both ways | D108 |
+| `scripts/compass/ADVICE.md` (new), `QUICKSTART.md`, `.claude/skills/compass-advice/` (new) | the guide, linked both ways; the skill an agent enters it through | D108 |
 | `atom/compass/drive/bundle.py` (new), `drive/run.py`, `drive/runfile.py`, `drive/lacking.py` | the bundle: export's copy and manifest from what `--check`'s resolution loads, a path in the tree as `{tree}/`; the tree's digest before the seal, the seal, the replay's environment, `--check`'s resolution failing where export refuses, and the flags it refuses beside it; each command replaying its own kind | D122 |
 | `scripts/compass/deploy.sh`, `calibrate.sh` | `deploy.sh B export` and `run --bundle B -- --model DIR`; `calibrate.sh` ending with `OUT/bundle`, or the export command with what is left | D122 |
 | `scripts/compass/deploy.sh`, `drive/runfile.py::prefill_decode`, `drive/run.py`, `advice/check.py::serving` | each side's hops picked under each of its instances' variables, a disagreement refused; `--check prefill\|decode` reading `PREFILL_ENV` or `DECODE_ENV`; `compass advice`'s 1P1D sides by `--env`, `deploy.sh` under neither side's variables, `--kv-over-network` for a network | D122 |
