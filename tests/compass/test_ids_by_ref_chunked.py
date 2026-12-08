@@ -18,12 +18,28 @@ from test_deploy_sh_side_kv import CHUNKED
 
 from atom.compass import run as compass_run
 
+#: The planted router's health check, as `test_deploy_sh.ROUTER` asks it.
+HEALTH = '"/health", timeout=10)'
+#: Here it waits longer: a host at load 90 to 130 has taken over 10 s to
+#: answer it, and the router then exits before the run starts.
+PATIENT = '"/health", timeout=60)'
+
+
+def _patient(tmp_path) -> None:
+    """Give this test's planted router PATIENT's health check, leaving the
+    fixture's own as it is."""
+    router = tmp_path / "bin" / "atomesh"
+    text = router.read_text()
+    assert text.count(HEALTH) == 1, "the planted router's health check moved"
+    router.write_text(text.replace(HEALTH, PATIENT))
+
 
 @pytest.mark.parametrize("flags", [(), ("--ids-by-ref",)], ids=["unset", "asked"])
 def test_a_one_host_chunked_deployment_hands_ids_inline_unless_the_command_asks(
     tmp_path, planted, monkeypatch, flags  # noqa: F811
 ):
     env, run_flags = planted
+    _patient(tmp_path)
     env["PREFILL_KV_EXTRA"] = json.dumps(CHUNKED)
     d = tmp_path / "d"
     script = subprocess.Popen(
