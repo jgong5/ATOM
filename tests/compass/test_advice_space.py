@@ -409,3 +409,109 @@ def test_python_m_runs_compass_advice(tmp_path):
     assert refused.returncode == 1 and "Traceback" not in refused.stderr
     assert refused.stderr.startswith("compass advice: ")
     assert not (tmp_path / "out").exists()
+
+
+#: Cell X's shapes, one value each of one dimension.
+SHAPES = {"4p4d": (4, 4), "5p4d": (5, 4), "4p3d": (4, 3)}
+TAKES_A_SHAPE = "takes single or <x>p<y>d, x and y positive integers with no leading"
+
+
+def shapes(**fields) -> dict:
+    """`small`'s space over `SHAPES`, each side's arguments in common."""
+    common = {
+        "basis": "a recipe",
+        "prefill": {"args": {"--tensor-parallel-size": 2}},
+        "decode": {"args": {"--tensor-parallel-size": 4}},
+    }
+    dimensions = {"shape": {shape: {"deployment": shape} for shape in SHAPES}}
+    return small(**{"common": common, "dimensions": dimensions, **fields})
+
+
+def test_each_shape_is_a_candidate_and_each_point_counts_its_instances(tmp_path):
+    expansion = advise(tmp_path, shapes(calibration_config="/calib/cellX.json"))
+
+    assert expansion["calibration_config"] == "/calib/cellX.json"
+    candidates, points = expansion["candidates"], expansion["points"]
+    assert [(c["name"], c["deployment"]) for c in candidates] == [
+        (shape, shape) for shape in SHAPES
+    ]
+    assert [(p["candidate"], p["counts"]) for p in points] == [
+        (shape, {"prefill": x, "decode": y})
+        for shape, (x, y) in SHAPES.items()
+        for _ in (1, 4)
+    ]
+    # One entry a side, alike at every shape: the counts stay out of it.
+    assert {json.dumps(p["instances"]) for p in points} == {
+        json.dumps(
+            {
+                side: {
+                    "args": ["--model", "/m", "--tensor-parallel-size", tp],
+                    "env": {},
+                }
+                for side, tp in (("prefill", "2"), ("decode", "4"))
+            }
+        )
+    }
+
+
+def test_single_and_1p1d_points_read_as_before_with_their_counts(tmp_path):
+    expansion = advise(tmp_path, TEMPLATE)
+
+    assert expansion["calibration_config"] is None
+    points = {p["name"]: p for p in expansion["points"]}
+    s1, p1 = points["S1-c1"], points["P1-c1"]
+    assert list(p1) == ["name", "candidate", "concurrency", "counts", "instances"]
+    assert (s1["counts"], p1["counts"]) == ({"server": 1}, {"prefill": 1, "decode": 1})
+    assert list(s1["instances"]) == ["server"]
+    assert list(p1["instances"]) == ["prefill", "decode"]
+
+
+@pytest.mark.parametrize(
+    "change, named",
+    [
+        (
+            lambda s: s["dimensions"]["shape"]["4p4d"].update(deployment="0p1d"),
+            f"dimensions.shape.4p4d.deployment {TAKES_A_SHAPE}",
+        ),
+        (
+            lambda s: s["dimensions"]["shape"]["4p4d"].update(deployment="01p1d"),
+            f"dimensions.shape.4p4d.deployment {TAKES_A_SHAPE}",
+        ),
+        (
+            lambda s: s["dimensions"]["shape"]["4p4d"].update(deployment="2p"),
+            f"dimensions.shape.4p4d.deployment {TAKES_A_SHAPE}",
+        ),
+        (
+            lambda s: s.update(calibration_config="calib/cellX.json"),
+            "space.json: calibration_config takes an absolute path",
+        ),
+    ],
+)
+def test_a_malformed_shape_or_a_relative_calibration_config_is_refused(
+    tmp_path, change, named
+):
+    space = shapes()
+    change(space)
+
+    assert named in refusal(tmp_path, space)
+
+
+def test_per_concurrency_is_refused_above_one_instance_a_side_and_kept_on_1p1d(
+    tmp_path,
+):
+    space = shapes(
+        dimensions={"shape": {s: {"deployment": s} for s in ("2p1d", "1p1d")}}
+    )
+    space["common"]["decode"]["per_concurrency"] = {"--max-num-seqs": 2}
+
+    assert (
+        "candidate 2p1d: 2p1d runs more than one instance of a side and takes no "
+        "per_concurrency, but its decode side sets --max-num-seqs per_concurrency"
+    ) in refusal(tmp_path, space)
+
+    expansion = advise(tmp_path, {**space, "exclude": [{"shape": "2p1d"}]})
+
+    assert [p["instances"]["decode"]["args"][-2:] for p in expansion["points"]] == [
+        ["--max-num-seqs", "2"],
+        ["--max-num-seqs", "8"],
+    ]

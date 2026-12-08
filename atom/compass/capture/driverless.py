@@ -7,6 +7,8 @@ capture owns its process.
 """
 
 import contextlib
+import ctypes
+import itertools
 import json
 import os
 import pathlib
@@ -134,8 +136,14 @@ def _props(arch, read=None):
     )
 
 
-def on_wait(waiter, waited):
-    """Told of each wait one stream makes on another; the recorder replaces it."""
+def on_wait(waiter, waited, at=None):
+    """Told of each wait one stream makes on another, on its event recorded at
+    tick `at` (`ticks`), or on all its work so far; the recorder replaces it."""
+
+
+#: Orders event records and stream forks: a wait on an event recorded before
+#: its stream forked orders none of what the fork runs.
+ticks = itertools.count()
 
 
 class Stream:
@@ -151,7 +159,7 @@ class Stream:
         on_wait(self, other)
 
     def wait_event(self, event):
-        on_wait(self, event.stream)
+        on_wait(self, event.stream, event.at)
 
     def record_event(self, event=None):
         event = event or Event()
@@ -166,16 +174,17 @@ class Stream:
 
 
 class Event:
-    """An event remembers the stream it was recorded on, so a wait names it."""
+    """An event remembers the stream it was recorded on and when, so a wait
+    names it and the work there it orders."""
 
     def __init__(self, *args, **kwargs):
-        self.stream = None
+        self.stream = self.at = None
 
     def record(self, stream=None):
-        self.stream = stream or current[0]
+        self.stream, self.at = stream or current[0], next(ticks)
 
     def wait(self, stream=None):
-        on_wait(stream or current[0], self.stream)
+        on_wait(stream or current[0], self.stream, self.at)
 
     def synchronize(self):
         return None
@@ -323,6 +332,22 @@ def _mla_arch_as(arch: str) -> None:
         attention._mla_cpp_gpu_arch = lambda device_index: arch
 
 
+#: aiter's padded-M query, a host scalar op: the rows its tuned GEMM tables
+#: pad an M to, at a granularity level, when M itself has no row.
+PADDED_M = "aiter.get_padded_m.default"
+
+
+def padded_m(M: int, N: int, K: int, gl: int) -> int:
+    """aiter's `get_padded_m` answered on the host: `module_gemm_common`'s
+    `getPaddedM`, the library aiter's own op calls, through ctypes. aiter's op
+    reads its answer through a dispatch whose fake carries no value, and its
+    caller asks HIP for a stream the function never reads."""
+    from aiter.jit.core import build_ctypes_module
+
+    common = ctypes.CDLL(build_ctypes_module("module_gemm_common"))
+    return common.getPaddedM(*map(ctypes.c_int, (M, N, K, gl)))
+
+
 def mqa_logits_instances(device):
     """aiter's `pa_mqa_logits_mxfp4._instances` on the declared device: the
     instances `MQA_LOGITS` lists for its arch, each mode's slots resident at
@@ -372,7 +397,9 @@ def driverless_mode(shape_env):
     `avoid_device_init` keeps `torch.tensor` on the host, makes the device guard
     a no-op and skips constant propagation across a device move, each of which
     would otherwise reach a driver. Its dispatch cache also takes the operators
-    of `CACHED` whose schema mutates no argument.
+    of `CACHED` whose schema mutates no argument. aiter's padded-M query answers
+    its host value (`padded_m`), so a tuned-table lookup at an M with no row of
+    its own walks to the row a device's lookup reaches.
     """
     from torch._subclasses.fake_tensor import FakeTensorMode
 
@@ -390,6 +417,12 @@ def driverless_mode(shape_env):
             if func is to and kwargs.get("device", host).type != "cpu":
                 with self:
                     return func.decompose(*args, **kwargs)
+            if str(func) == PADDED_M:
+                # Its first tensor is a dummy aiter's schema adds, as is the
+                # one it returns beside the answer.
+                with self:
+                    dummy = torch.empty_like(args[0])
+                return dummy, padded_m(*args[1:], **kwargs)
             return super()._dispatch_impl(func, types, args, kwargs)
 
         def _validate_cache_key(self, func, args, kwargs):
