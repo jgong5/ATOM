@@ -48,11 +48,11 @@ os.environ.pop("ATOM_DP_LM_HEAD_MODE", None)
 from atom.compass.drive.gpu import kfd_pid
 
 # A compass test that skips for want of a driver-run input fails unless
-# scripts/compass/gpu_gate_driver_run.txt lists its file.
-from tests.compass.driver_run_skips import (  # noqa: F401
-    pytest_make_collect_report,
-    pytest_runtest_makereport,
-)
+# scripts/compass/gpu_gate_driver_run.txt lists its file. Its hooks load as a
+# plugin of their own (`pytest_configure` below), not imported by name: this
+# file has a `pytest_make_collect_report` of its own, the kernel stand-in
+# check, which would replace an imported one.
+from tests.compass import driver_run_skips
 
 kfd_pid()
 
@@ -721,6 +721,12 @@ def _leftover_message(where: str, left: list[str]) -> str:
         f"`aiter_stub.stubbed_aiter()` / `atom_under_stubs()`, which take them "
         f"back: {left}"
     )
+
+
+def pytest_configure(config):
+    # Compass's driver-run hooks (see their import above).
+    if not config.pluginmanager.is_registered(driver_run_skips):
+        config.pluginmanager.register(driver_run_skips, "compass_driver_run_skips")
 
 
 @pytest.hookimpl(wrapper=True)
