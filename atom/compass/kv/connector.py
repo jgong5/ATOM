@@ -65,12 +65,29 @@ learns of the write, and earlier by what another prefill rank's writes into
 the same NIC cost. Both ends pay the link's setup on a rank pair's first
 write, as on its `Link`. One prefill stage only.
 
+Under a run file whose ``fabric`` entry turns the NIC model on
+(`atom.compass.kv.fabric`, ``COMPASS_NIC_MODEL=1``), decode posts each write
+to LP ``fabric`` as it sends the write request, at the same arrival, and is
+ready when LP fabric's answer arrives: the write's last byte, moved among
+every write of the run on the NICs, engines and queue pairs it shares, plus
+its tail and the notify. Prefill moves its own writes by the same rule in an
+engine of its own, so it frees its blocks no later than decode learns of
+them. Where only the Store owner model runs, decode keeps its links and posts
+each write's bytes on them to LP fabric, for the owners' egress.
+
+Under `copy_contention.RUN_ENV` naming ``write``, a producer adds each write
+it times on a rank pair's link, but one for an aborted request, to its
+engine's `copy_contention.Board`: the write's bytes over the link from its
+start to its last byte, which its forwards then pay for; a shared NIC or
+several prefill stages refuse.
+
 The worker half reports nothing. The engine still builds and polls it.
 """
 
 from __future__ import annotations
 
 import collections
+import itertools
 import logging
 import math
 import pickle
@@ -180,6 +197,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _shared = False
     _nics: ClassVar[dict] = {}
     _extra: ClassVar[dict] = {}
+    _fabric_mode = None
+    _awaiting: ClassVar[dict] = {}
+    _board = None
 
     def __init__(self, config) -> None:
         import zmq
@@ -221,6 +241,18 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             )
         self._nics = collections.defaultdict(lambda: SharedNic(self._transfer[0]))
         self._extra: dict = {}  # request -> what its due adds to its write-done
+        # `copy_contention.RUN_ENV` tracking writes: a producer hands its
+        # forwards the bytes its rank pairs' links move (`_write`).
+        if self.is_producer:
+            from atom.compass.backends import copy_contention
+
+            self._board = copy_contention.board("write")
+        if self._board is not None and (self._shared or len(self._transfer) > 1):
+            raise ValueError(
+                "COMPASS_COPY_CONTENTION tracks writes on a rank pair's link, "
+                "each write's interval fixed as it arrives; this deployment prices "
+                + ("a shared NIC" if self._shared else "several prefill stages")
+            )
         self._snapshot: list = []  # done at the last poll, reported at the next
         # Mooncake's send claim: a producer keeps a request's blocks from the
         # pool from `request_finished` until its write is reported done.
@@ -282,6 +314,47 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._latency_s = table.lookahead(pairs[0])
         if not self.is_producer:
             _CONSUMERS.add(self)
+        self._fabric_setup()
+
+    def _fabric_setup(self) -> None:
+        """Under the run file's ``fabric`` entry: decode posts to LP fabric
+        (``post`` under the NIC model, ``egress`` under the Store model alone),
+        prefill moves its own writes in an engine of its own (``local``)."""
+        from atom.compass import run as compass_run
+        from atom.compass.kv import fabric
+
+        run = compass_run.spec() or {}
+        entry = fabric.check_entry(run)
+        if entry is None or not (entry.nic_model or entry.posts_egress):
+            return
+        if self._shared:
+            raise fabric.FabricRefusal(
+                "the link states nic_bandwidth_bytes_per_s and the fabric entry is on: "
+                "the NIC model prices every NIC a write meets, so take the "
+                "link's NIC bandwidth out"
+            )
+        me = self._rt.me.name
+        self._seq = itertools.count()
+        if not self.is_producer:
+            self._fabric_mode = "post" if entry.nic_model else "egress"
+            self._fabric = fabric.FabricClient(
+                self._rt, run["out_dir"], f"{me}->{fabric.LP_NAME}:kv#dp{self._dp_rank}"
+            )
+            self._awaiting = {}  # post key -> (request, what its due adds)
+        elif entry.nic_model:
+            if self._board is not None:
+                raise fabric.FabricRefusal(
+                    "COMPASS_COPY_CONTENTION tracks writes on a rank pair's link, "
+                    "each write's interval fixed as it arrives; under the NIC model "
+                    "a write's last byte moves with every write it shares a NIC, "
+                    "engine or GPU with, known only once LP fabric has moved them"
+                )
+            self._fabric_mode = "local"
+            model = fabric.Model(
+                entry.topology, entry.params, self._transfer[0].bandwidth_bytes_per_s
+            )
+            self._own = fabric.Fabric(model, answer_writes=True)
+            self._keyreq: dict = {}  # own post key -> request
 
     def _written(self, pair, a: float, blocks: int) -> float:
         """When the last prefill stage's write of `blocks`, arriving at `a` on
@@ -291,12 +364,24 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     def _write(self, pair, req_id, a: float, blocks: int, extra: float) -> None:
         """Time `req_id`'s write of `blocks`, arriving at `a` on rank pair
         `pair`: due `extra` after its write-done, at once on the pair's link,
-        or under a shared NIC once `_settle` has advanced the NIC past it. A
-        `req_id` of None is timed and reported to no one."""
+        or under a shared NIC once `_settle` has advanced the NIC past it, or
+        under the fabric entry once LP fabric (decode) or the own engine
+        (prefill) has moved it. A `req_id` of None is timed and reported to no
+        one."""
+        if self._fabric_mode in ("post", "local"):
+            self._fabric_write(pair, req_id, a, blocks, extra)
+            return
+        if self._fabric_mode == "egress":
+            self._egress_write(pair, req_id, a, blocks, extra)
+            return
         if not self._shared:
             done = self._written(pair, a, blocks)
             if req_id is not None:
                 self._due[req_id] = done + extra
+                if self._board is not None:
+                    # Shared by the producer rank's TP group (`copy_contention`).
+                    for link in self._links[pair]:
+                        self._board.add("write", *link.moving, rank=None)
             return
         # Decode's writes all share its own NIC, each pair paying the setup on
         # its first; prefill's, its pair's.
@@ -304,6 +389,93 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         nic.add(req_id, a, blocks, pair)
         if req_id is not None:
             self._extra[req_id] = extra
+
+    def _ends(self, pair, req_id) -> tuple:
+        """``(prefill LP, prefill rank, decode LP, decode rank)`` of a write
+        on rank pair `pair`, which is ``(prefill LP, prefill rank)`` on decode
+        and ``(decode LP, decode rank)`` on prefill."""
+        me, other = self._rt.me.name, pair[0]
+        if self.is_producer:
+            return me, self._dp_rank, other, pair[1]
+        return other, pair[1], me, self._dp_rank
+
+    def _post_of(self, key, pair, blocks) -> tuple:
+        """LP fabric's post of a write of `blocks` on `pair`: its key, ends,
+        each stage's bytes, its tail and the link's setup."""
+        p_lp, p_rank, d_lp, d_rank = self._ends(pair, None)
+        staged = len(self._transfer) > 1
+        stages = [
+            (k if staged else None, m.bytes_moved(blocks))
+            for k, m in enumerate(self._transfer)
+        ]
+        tail = max(m.writes(blocks) * m.latency_s for m in self._transfer)
+        return (
+            key,
+            p_lp,
+            p_rank,
+            d_lp,
+            d_rank,
+            stages,
+            tail,
+            self._transfer[0].setup_s,
+        )
+
+    def _fabric_write(self, pair, req_id, a: float, blocks: int, extra: float) -> None:
+        """Decode: post the write to LP fabric, its due the answer's arrival
+        plus what `extra` adds past the notify; prefill: move it in its own
+        engine, due `extra` after its write-done."""
+        key = (self._rt.me.name, self._dp_rank, next(self._seq))
+        post = self._post_of(key, pair, blocks)
+        if self._fabric_mode == "post":
+            self._fabric.send(("writes", [post]), at=a)
+            self._awaiting[key] = (req_id, extra - self._latency_s)
+            return
+        self._own.post_write(None, a, post)
+        self._keyreq[key] = req_id
+        if req_id is not None:
+            self._extra[req_id] = extra
+
+    def _egress_write(self, pair, req_id, a: float, blocks: int, extra: float) -> None:
+        """The Store model alone: time the write on the pair's links as
+        ever, and post each stage's bytes on its link to LP fabric."""
+        dones = [link.start(a, blocks) for link in self._links[pair]]
+        if req_id is not None:
+            self._due[req_id] = max(dones) + extra
+        p_lp, p_rank, d_lp, d_rank = self._ends(pair, req_id)
+        staged = len(self._transfer) > 1
+        posts = []
+        for k, (m, done) in enumerate(zip(self._transfer, dones)):
+            moved = m.bytes_moved(blocks)
+            end = done - m.writes(blocks) * m.latency_s
+            lp = f"{p_lp.partition('-pp')[0]}-pp{k}" if staged else p_lp
+            key = (self._rt.me.name, self._dp_rank, next(self._seq))
+            posts.append(
+                (
+                    key,
+                    lp,
+                    p_rank,
+                    d_lp,
+                    d_rank,
+                    end - moved / m.bandwidth_bytes_per_s,
+                    end,
+                    moved,
+                )
+            )
+        self._fabric.send(("egress", posts), at=a)
+
+    def _fabric_settle(self, now: float) -> None:
+        """Each write LP fabric answered by `now` (decode), or the own
+        engine moved by `now` (prefill), is due."""
+        if self._fabric_mode == "post":
+            for arrival, (key, _) in self._fabric.take():
+                req_id, extra = self._awaiting.pop(key)
+                if req_id is not None:
+                    self._due[req_id] = arrival + extra
+        elif self._fabric_mode == "local":
+            for _, (key, _), done in self._own.advance(now):
+                req_id = self._keyreq.pop(key)
+                if req_id is not None:
+                    self._due[req_id] = done + self._extra.pop(req_id)
 
     def _settle(self, now: float) -> None:
         """Under a shared NIC: each write whose bytes have moved by `now`
@@ -525,6 +697,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         now = self._rt.read_clock()
         if self._shared:
             self._settle(now)
+        if self._fabric_mode in ("post", "local"):
+            self._fabric_settle(now)
         done, self._snapshot = self._snapshot, [
             req_id for req_id, t in self._due.items() if t <= now
         ]
@@ -543,4 +717,6 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             or self._snapshot
             or self._queued
             or any(nic.busy() for nic in self._nics.values())
+            or bool(self._awaiting)
+            or (self._fabric_mode == "local" and self._own.busy())
         )

@@ -17,7 +17,9 @@ graded, and whether one is, in a run `record` or `run` wrote and in a `cctraces_
 run holding `artifacts/client_run.json`, and grades every run whole when a real run
 holds none. Rows: `validate.runs`' grades, TTFT p50 per band of
 uncached prompt tokens graded alike; per such run, its warmup: how many requests
-its export names as such and how many steps hold only those; `validate.cost` on the
+its export names as such and how many steps hold only those, and of the steps
+before it holding requests no export names, how many, of how many requests,
+and how long before it the last ends; `validate.cost` on the
 steps graded (with the steps it leaves out, declines with their most frequent
 reasons, or extrapolates), its graded rows gated and its validated, unvalidated
 and declared rows not, and `memory.check` per real run; and the simulated run's refusals by source, its steps
@@ -138,6 +140,13 @@ def _runs(real: list[Path], sim: Path):
 def _warmup(name: str, warmup: dict | None):
     if warmup is not None:  # None: a run graded whole
         value = f"requests {warmup['requests']}, steps {warmup['steps']}"
+        if u := warmup.get("unnamed"):
+            s = u["before_s"]
+            before = f"{u['before_steps']} steps" if s is None else f"{s:.1f} s"
+            value += (
+                f"; before it, of requests no export names: requests {u['requests']}"
+                f", steps {u['steps']}, the last ending {before} before it starts"
+            )
         yield f"warmup {name}", "warmup", value, "not graded"
 
 
@@ -279,8 +288,8 @@ def _warm_over_cold(run_file: dict):
             point = json.loads(
                 entry.read_member("point", entry.topology.ranks()[0], "json")
             )
-            ran = point["shape"], point["context"], point["leaf"]
-            if point_key(stated, layout, *ran, "exchange" in point) != at:
+            ran = point["shape"], point["context"], point["leaf"], "exchange" in point
+            if point_key(stated, layout, *ran, point.get("reach")) != at:
                 continue  # a point on a process group, at another layout
             by.setdefault(point["op"], []).append(point.get("warm_over_cold"))
     for op, ratios in sorted(by.items()):
