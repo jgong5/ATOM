@@ -2432,6 +2432,7 @@ the right behaviour. Disabling it was a second mechanism for no gain.
 | Atomesh health check + circuit breaker | `--disable-health-check --disable-circuit-breaker` | switched off; the flags are already used in ATOM's own CI launcher |
 | Atomesh fan-out request bound, default 5 s (`request_timeout` in `atom/mesh/src/core/worker_manager.rs`) | `--worker-request-timeout-secs` (#478) | set large |
 | Atomesh request bound, default 1800 s: reqwest's total timeout on each request to a worker, its streamed response included (`AppContextBuilder::with_client` in `atom/mesh/src/app_context.rs`) | `--request-timeout-secs` | set to a year by `deploy.sh` and `pd_sim.sh`; a simulated stream outlasted 1800 wall s at c=256 (#2450) |
+| Atomesh prepare queue, default 10 jobs a prepare thread, the threads half the host's CPUs (`PREPARE_QUEUE_SLOTS_PER_WORKER` in `atom/mesh/src/config/types.rs`); a full queue answers `503 prepare_queue_full` | `--prepare-queue-capacity` | set past any run's requests in flight by `deploy.sh` and `pd_sim.sh` (`COMPASS_SIM_ROUTER_BOUNDS` in `scripts/compass/_lib.sh`), under a recorded router's pool too; in 1P1D the traffic LP's bursts, released faster in wall time than requests arrive, overflowed 60 jobs at c=256, and a refused request, already stamped on both frontends' channels, left frontend-P and frontend-D each waiting on the other (#4541) |
 
 The 30 s `DEFAULT_WORKER_HTTP_TIMEOUT_SECS`
 (`atom/mesh/src/core/worker.rs`) is never reached: it is the default of a client whose
