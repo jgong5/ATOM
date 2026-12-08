@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Compass PD 配比 + 并行寻优指南
 
-本指南从一份 P/D 分离部署的 recipe 出发，得到 Compass 为它推荐的配置：起几个 prefill 实例、几个 decode 实例（P/D 配比，xPyD），以及每个实例的并行方式。它把 `compass advice` 的参考文档 [ADVICE.md](ADVICE.md) 的步骤按 P/D 寻优的顺序排好，并走完一个完整案例：[最新栈上的 DeepSeek-V4.1-Flash](#完整案例最新栈上的-deepseek-v41-flash)。人和 agent 走同样的步骤；agent 另外遵守 ADVICE.md 的 [With an agent](ADVICE.md#with-an-agent) 规则。[English](PD_CONFIG_SEARCH.md)。
+本指南从一份 P/D 分离部署的 recipe 出发，得到 Compass 为它推荐的配置：起几个 prefill 实例、几个 decode 实例（P/D 配比，xPyD），以及每个实例的并行方式。它把 `compass advice` 的参考文档 [ADVICE.md](ADVICE.md) 的步骤按 P/D 寻优的顺序排好，并走完一个完整案例：[最新栈上的 DeepSeek-V4.1-Flash](#完整案例最新栈上的-deepseek-v41-flash)。人和 agent 走同样的步骤；agent 另外加载 [compass-advice skill](../../.claude/skills/compass-advice/SKILL_zh.md)，并遵守 ADVICE.md 的 [With an agent](ADVICE.md#with-an-agent) 规则。[English](PD_CONFIG_SEARCH.md)。
 
 ## 寻优依据什么
 

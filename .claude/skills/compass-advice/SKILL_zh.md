@@ -33,6 +33,8 @@
 在 `origin/feature/atomcompass_new` 的 head 上读：
 
 - `scripts/compass/ADVICE.md` 全文：空间文件、各个状态、校准命令、结果、xPyD、常见坑。
+- 寻优 P/D 配比或一侧的并行方式时，[`scripts/compass/PD_CONFIG_SEARCH.md`](../../../scripts/compass/PD_CONFIG_SEARCH.md) 全文（中文版 [`PD_CONFIG_SEARCH_zh.md`](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md)）：
+  按 P/D 寻优的顺序排好的 ADVICE.md 步骤、按 Perry 方法手工校准一对 P/D 两侧，以及最新栈上 DeepSeek-V4.1-Flash 的完整案例。
 - `scripts/compass/USER_QUICKSTART.md`（CPU 容器）和 `scripts/compass/QUICKSTART.md`（GPU 容器、变量、平台读数）。
 - `atom/compass/design/19_adoption.md` 的 D109 到 D123：命令、空间文件、结果、复用检查和 xPyD。
 - [`scripts/compass/fit/dsv41_irsw4/README.md`](../../../scripts/compass/fit/dsv41_irsw4/README.md)：

@@ -7,8 +7,10 @@ xPyD) and each instance's parallel shape. It orders the steps of
 [ADVICE.md](ADVICE.md), the reference of `compass advice`, for a P/D search, and
 walks one complete case,
 [DeepSeek-V4.1-Flash at the latest stack](#the-complete-case-deepseek-v41-flash-at-the-latest-stack).
-A person and an agent follow the same steps; an agent also keeps ADVICE.md's
-[With an agent](ADVICE.md#with-an-agent) rules. [中文版](PD_CONFIG_SEARCH_zh.md).
+A person and an agent follow the same steps; an agent also loads the
+[compass-advice skill](../../.claude/skills/compass-advice/SKILL.md) and keeps
+ADVICE.md's [With an agent](ADVICE.md#with-an-agent) rules.
+[中文版](PD_CONFIG_SEARCH_zh.md).
 
 ## What a search rests on
 
