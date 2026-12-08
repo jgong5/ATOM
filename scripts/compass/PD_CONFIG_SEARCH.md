@@ -332,7 +332,6 @@ raise their TTFT and which no simulation models.
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/pull/4411)) | record the decode side with one; the branch models no several API servers, which the complete case's tree did |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | a printed calibration records the pair on one node | [step 3](#3-calibrate-each-side-pair-by-perrys-method), by hand on two nodes |
 | a simulated point at 768 clients or more makes no progress; aiperf ends its warmup on connection resets, and the router logs `router LP: released ... has not reached the router` | the router's HTTP listener takes std's backlog of 128 (`atom/mesh/src/server.rs`), which the first sends overrun | the branch has no fix; the complete case's tree asked for 65535 |
-| a run aborts with `BackdatedEvent` | a clock term that leaves off a path slack ([#4508](https://github.com/jgong5/ATOM/issues/4508)) | a simulator defect: report it, never retry around it |
 | a run refuses sides at two aiter stacks | a run reads both sides at one aiter ([#4507](https://github.com/jgong5/ATOM/issues/4507)) | both sides at one stack, or wait for #4507 |
 | the real run's prefill logs `error: -800` on Store reads | Mooncake Store read failures ([#4505](https://github.com/jgong5/ATOM/issues/4505)) | grade the windows before them ([step 5](#5-before-trusting-the-ranking)) |
 

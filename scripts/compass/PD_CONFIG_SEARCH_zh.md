@@ -166,7 +166,6 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/pull/4411)） | decode 侧用一个录制；本分支不建模多个 API server，案例的树建模了 |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | 打印的校准在一个节点上录制这一对 | [第 3 步](#3-按-perry-方法校准每一对-pd-两侧)，在两个节点上手工做 |
 | 并发 768 及以上的仿真点没有进展；aiperf 因连接被重置结束预热，路由日志有 `router LP: released ... has not reached the router` | 路由的 HTTP 监听用 std 默认的 backlog 128（`atom/mesh/src/server.rs`），开头的请求把它打满 | 本分支没有修复；案例的树把它设为 65535 |
-| 运行以 `BackdatedEvent` 中止 | 时钟项漏了路径余量（[#4508](https://github.com/jgong5/ATOM/issues/4508)） | 仿真器缺陷：报告它，不要靠重试绕过 |
 | 运行拒绝两侧在两个 aiter 栈上 | 运行把两侧都按一个 aiter 读（[#4507](https://github.com/jgong5/ATOM/issues/4507)） | 两侧用同一个栈，或等 #4507 |
 | 真实运行的 prefill 日志在 Store 读取上出现 `error: -800` | Mooncake Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)） | 只比较故障之前的窗口（[第 5 步](#5-相信排序之前)） |
 
