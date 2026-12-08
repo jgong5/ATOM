@@ -590,7 +590,7 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
     e4m3 over an fp4 cache. It reads that query once and each request's index
     keys once. A layer that reuses an earlier layer's selection scores none.
     The top-`top` selection runs no product, and the block scores it reads are
-    the module's own (`10` D64): it adds no work.
+    written inside this module, so they count as no traffic: it adds no work.
     The attention (`sparse_pa_per_row`) attends each query over its selected
     blocks (`_block_keys`), two products of the head dim per head and key at
     the wider of Q's format `act` and the KV's `fmt`. The blocks a request
