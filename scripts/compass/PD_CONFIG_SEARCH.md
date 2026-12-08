@@ -93,10 +93,11 @@ P/D ones. For a P/D recipe:
 compass advice SPACE OUT
 ```
 
-With nothing calibrated the run ends after the check, each candidate in a state
-of ADVICE.md's [table](ADVICE.md#each-candidates-state). Every shape over one
-side pair takes the same verdicts. Where a P/D candidate's side lacks a law, its
-`made by:` line is not Perry's method:
+With nothing calibrated no point is simulated: each candidate keeps a state of
+ADVICE.md's [table](ADVICE.md#each-candidates-state), and the results read
+`No recommendation`. Every shape over one side pair takes the same verdicts.
+Where a P/D candidate's side lacks a law, its `made by:` line is not Perry's
+method:
 
 - with both sides on one node's cards, a `calibrate.sh` command, which records
   the pair but is not the designed route (ADVICE.md's xPyD section);
