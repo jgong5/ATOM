@@ -4,8 +4,11 @@
 """A deployment's bundle carries each side's KV setting, PREFILL_KV_EXTRA and
 DECODE_KV_EXTRA, which `deploy.sh run` reads from its own environment alone
 (#4527): export records each as set, and the replay runs under the bundle's,
-none of the replaying process's own. The deployment's resolution is stubbed
-here; `test_deploy_sh_bundle` exports and replays a resolved one."""
+none of the replaying process's own. The configuration it compares states
+the chunked transfer the prefill side's setting turns on, as `deploy.sh`'s run
+file does, so a replay whose variables lost it is refused. The deployment's
+resolution is stubbed here; `test_deploy_sh_bundle` exports and replays a
+resolved one."""
 
 import json
 import os
@@ -13,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 import platforms
+import pytest
 from test_memory_readings import DOCUMENT
 
 from atom.compass import run as compass_run
@@ -64,3 +68,57 @@ def test_a_deployment_s_replay_runs_under_the_bundle_s_kv_settings_alone(tmp_pat
         "PREFILL_KV_EXTRA": KV["PREFILL_KV_EXTRA"],
         "DECODE_KV_EXTRA": None,
     }
+
+
+def _deployment(tmp_path, monkeypatch) -> tuple:
+    """`bundle._deployed`'s run flags and sides for a 1P1D deployment of one
+    instance a side, each side's resolution and the run file's build stubbed."""
+    monkeypatch.setattr(bundle, "_lacking", lambda *_: "nothing lacking")
+    monkeypatch.setattr(bundle.runfile, "deployment", lambda *_: {"kv_link": "-"})
+    store, stub = tmp_path / "store", tmp_path / "stub.json"
+    flags = [*platforms.flags(store, DOCUMENT, tmp_path), "--store", str(store)]
+    flags += ["--step-stub", str(stub)]
+    sides = {side: (["--model", str(tmp_path)], [[]]) for side in ("prefill", "decode")}
+    return bundle._deploy_parser().parse_args(flags), sides
+
+
+def _deployed(args, sides, env) -> dict:
+    """`bundle._deployed`'s run file under the variables `env`, this process's
+    KV settings left out."""
+    held = {k: v for k, v in _unswitched().items() if k not in KV} | env
+    with mock.patch.dict(os.environ, held, clear=True):
+        return bundle._deployed(args, sides, [], "deploy.sh B export")
+
+
+def test_a_deployment_s_configuration_states_the_chunked_transfer(
+    tmp_path, monkeypatch
+):
+    args, sides = _deployment(tmp_path, monkeypatch)
+
+    chunked, decode_only = _deployed(args, sides, KV), _deployed(args, sides, {})
+
+    assert chunked[compass_run.KV_CHUNKED] is True
+    assert chunked[compass_run.IDS_BY_REF] is False
+    assert compass_run.KV_CHUNKED in bundle.configuration_digests(chunked)
+    assert compass_run.KV_CHUNKED not in decode_only
+
+
+@pytest.mark.parametrize("exported", [KV, {}], ids=["chunked", "unchunked"])
+def test_a_replay_whose_variables_lost_the_chunked_transfer_is_refused(
+    tmp_path, monkeypatch, exported
+):
+    """A bundle exported under the settings refuses a replay without them,
+    naming ``kv_chunked``; one exported without them, as every bundle before
+    the key, compares as before."""
+    args, sides = _deployment(tmp_path, monkeypatch)
+    manifest = {
+        "configuration": bundle.configuration_digests(_deployed(args, sides, exported))
+    }
+
+    replayed = _deployed(args, sides, {})
+
+    if exported:
+        with pytest.raises(ValueError, match="from its export's at kv_chunked$"):
+            bundle._compared(tmp_path, replayed, manifest)
+    else:
+        bundle._compared(tmp_path, replayed, manifest)

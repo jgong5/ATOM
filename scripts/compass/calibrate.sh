@@ -54,6 +54,9 @@
 #   PREFILL_ENV DECODE_ENV
 #                   NAME=VALUE words, split on whitespace, set in that side
 #                   alone, as deploy.sh takes them
+#   PREFILL_KV_EXTRA DECODE_KV_EXTRA
+#                   JSON objects merged into that side's kv config, such as a
+#                   prefill's chunked transfer, as deploy.sh takes them
 #   FIT             the sides whose laws it fits: prefill, decode, or "prefill
 #                   decode" (default)
 #   ROUTER_ARGS     the router's arguments, split on whitespace, as deploy.sh
@@ -87,7 +90,8 @@
 # Once the laws are fitted, step bundle exports OUT/bundle, which carries the
 # calibration to a machine with no GPU (atom/compass/drive/bundle.py): `compass
 # run --export` of the run the law prices, or on 1P1D `deploy.sh export` of the
-# deployment recorded, each side's tokens and its PREFILL_ENV or DECODE_ENV,
+# deployment recorded, each side's tokens, its PREFILL_ENV or DECODE_ENV and
+# its PREFILL_KV_EXTRA or DECODE_KV_EXTRA, each set before the printed command,
 # under the datasheet and PTL the records' run.json state. It is done once
 # OUT/bundle holds its manifest. Where the records name no one datasheet and
 # PTL, or FIT leaves a side out, whose laws an earlier calibration's store
@@ -353,7 +357,7 @@ else
     for side in "${SIDES[@]}"; do
         [[ " ${FIT[*]} " == *" $side "* ]] || left+=("${side^^}_STEP_LINEAR" "${side^^}_HOST_LAWS")
     done
-    for v in PREFILL_ENV DECODE_ENV; do [[ -z ${!v-} ]] || vars+=("$v=${!v}"); done
+    for v in PREFILL_ENV DECODE_ENV PREFILL_KV_EXTRA DECODE_KV_EXTRA; do [[ -z ${!v-} ]] || vars+=("$v=${!v}"); done
     flags=(--step-linear "$law_prefill" --step-linear "$law_decode" --host-laws "$host_prefill" --host-laws "$host_decode" "${flags[@]}")
     bundle=("$ROOT/scripts/compass/deploy.sh" "$OUT/bundle" export "${flags[@]}"
         --prefill -- "${PREFILL_ATOM[@]}" --decode -- "${DECODE_ATOM[@]}" --router -- "${ROUTER[@]}")

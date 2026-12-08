@@ -981,8 +981,12 @@ departures:
   sets both in `common`: the prefill's chunked transfer and the decode's `pd_admission` and
   `ib_device`. `compass advice` starts `deploy.sh` under them (`check.KV_EXTRAS`, #4527),
   so a simulated run is chunked (`kv_chunked`) and its decode admits under `pd_admission`,
-  both of which the simulated connector carries (#3720). The real records leave them unset
-  (#4054).
+  both of which the simulated connector carries (#3720). The records the calibration
+  `compass advice` prints take both too: the space's `common` variables, alike on both
+  sides, precede its `calibrate.sh` command (`lacking.deployment_calibration`), whose
+  `deploy.sh record` merges each into its side's real kv config, every key but the role,
+  connector and port the script sets. A calibration run by hand under neither setting
+  records without them.
 - **`OFFLOAD_PROFILE=1`** only in the Store's two profiled records (`01` D6.2's
   calibration).
 - **The router** takes Compass's flags (D109), without `--dp-aware`: ATOM's
@@ -1256,8 +1260,10 @@ grades reopen it.
   `--check` prints them and pass, though `compass run --check` alone still exits 1 on them.
   Last the replay's `run.configuration` against the manifest's `configuration`, each key that
   differs named: a datasheet, network file or committed platform readings copy the user's
-  tree holds apart from the export's moves `machine`, which no key holds. `--check` beside
-  `--bundle` stops there.
+  tree holds apart from the export's moves `machine`, which no key holds. A deployment's
+  configuration states `kv_chunked` where `PREFILL_KV_EXTRA` turns the chunked transfer on,
+  as `deploy.sh`'s run file does, so a replay whose variables lose it is refused naming it
+  (#4527). `--check` beside `--bundle` stops there.
 - **The user's** are the image, the model directory less its weights, the tree, the atomesh
   build and the workload. The tree is the export's commit or any tree at its ATOM digest
   (D112, requirement 1); the model's `config.json` is held to the entries' `model` key; the
@@ -1730,10 +1736,11 @@ entry on D110's space file against the config file
   for both, against about 32 at the recipe's sizes; the template then departs from the
   recipe in the batches its graphs pad to. It rests on the #3468 Ruling that thinned the
   earlier template's, a Ruling on another template.
-- **The P/D options.** Chunked transfer and `pd_admission` stay off in real records
-  (#4054), while simulated runs take them from the space file's KV settings (D116, #4527).
-  The recipe notes its decodes are bound by KV capacity near 100 clients, where
-  `pd_admission` acts, so the template's upper points depart there most.
+- **The P/D options.** The calibration's records and the simulated runs alike take the
+  chunked transfer and `pd_admission` from the space file's KV settings (D116, #4527). The
+  recipe notes its decodes are bound by KV capacity near 100 clients, where `pd_admission`
+  acts, so the template's upper points rest most on how the simulated connector admits
+  (#3720).
 - **The recorded environment** (D122). Its names, ATOM's registry, the `ATOM_`, `OFFLOAD_`
   and `LMCACHE_` prefixes, `VLLM_PP_LAYER_PARTITION` and `keyed_env`, come from a survey of
   what `atom/` reads at `250fdaa3e`: the rest are GPU kernels' switches (`FLA_`, `MONO_`,
