@@ -46,6 +46,18 @@ or renewal reply found, all or nothing; one whose lane starts past that
 reply's lease is refused by name (`PAST_LEASE`) and counted, and stops only a
 run whose ``on_refusal`` is ``abort``.
 
+Under a run file whose ``fabric`` entry runs the Store owner model and whose
+topology lets it move a window (`atom.compass.kv.fabric`,
+``COMPASS_STORE_OWNER_MODEL=1``), each load's lane holds it past its priced
+end by what LP fabric answers for its window (`DeferredLanes`): the window is
+posted on ``get#dp<N>`` as its lane starts the load, with its chunks on each
+of the pool's owners; the load is handed back once the answer is taken, and
+its lane frees at the answered end for the loads queued after it.
+
+Under `copy_contention.RUN_ENV` naming ``load``, each rank's load, its chunks
+times the entry's ``chunk_bytes`` over its lane's start and end, joins the
+engine's `copy_contention.Board`, which its forwards pay for.
+
 `process_completions` reports what the ranks' `get_finished`, aggregated over
 the TP group, gave at the previous call, as the engine's aggregation answers
 one poll behind. Importing this module loads no third-party package; using it
@@ -58,6 +70,7 @@ import collections
 import contextlib
 import dataclasses
 import functools
+import heapq
 import itertools
 import logging
 import math
@@ -315,12 +328,31 @@ def _clocked_lookup():
     return ClockedLookup
 
 
+#: Each query reply's arrival on the engine's clock by lookup id, kept only
+#: once `record_answers` ran (`run.P_WAKE_ENV`); None otherwise.
+_ANSWERED_AT: collections.OrderedDict | None = None
+
+
+def record_answers() -> None:
+    """Keep the query replies' arrivals from now on (`answered_at`)."""
+    global _ANSWERED_AT
+    if _ANSWERED_AT is None:
+        _ANSWERED_AT = collections.OrderedDict()
+
+
+def answered_at(sid: str) -> float | None:
+    """The engine's clock at which lookup `sid`'s reply arrived, or None (not
+    kept, not answered yet, or no query)."""
+    return None if _ANSWERED_AT is None else _ANSWERED_AT.get(sid)
+
+
 class StoreShell:
     """ATOM's `mooncake_store` scheduler half, its Store calls on LP
     ``mooncake_store`` and its ranks' copies on the step loop."""
 
     def __init__(self, config) -> None:
         from atom.compass import run as compass_run
+        from atom.compass.backends import copy_contention as contention
         from atom.compass.kv import mooncake_store_server as store
         from atom.compass.kv.lmcache_offload import Lanes
         from atom.compass.kv.lmcache_server import reply_channel
@@ -383,6 +415,12 @@ class StoreShell:
             self._ranks.append(rank)
         terms = {name: entry[name] for name in store.TERMS}
         self._lanes = Lanes(rt, self._ranks, terms, ENTRY)
+        self._getfab = None
+        self._copying: dict = {}  # job -> its copy on the Board, till answered
+        self._fabric_setup(run, me, dp, terms)
+        # `copy_contention.RUN_ENV` tracking loads: each rank's load lanes'
+        # copies, handed to the engine's forwards (`_queue`).
+        self._board = contention.board("load")
         self._tp = KVOutputAggregator(world_size=self._world)
         self._held = None  # what the ranks reported at the previous call
         self._socks: dict = {}  # channel -> its DEALER
@@ -400,6 +438,28 @@ class StoreShell:
         self.offered_late_s = 0.0  # the latest offer's lateness, at most
         if self._offer is None:
             self._install_flush()
+
+    def _fabric_setup(self, run: dict, me: str, dp: int, terms: dict) -> None:
+        """Under the Store owner model where it moves windows: deferred load
+        lanes and this rank's channel to LP fabric."""
+        from atom.compass.kv import fabric
+
+        entry = fabric.check_entry(run)
+        if entry is None or not entry.gets:
+            return
+        if self._world != 1:
+            raise fabric.FabricRefusal(
+                f"{me} has {self._world} Store writer ranks per DP rank; the Store "
+                "owner model prices one requester per DP rank"
+            )
+        inst, _ = fabric.instance_of(me)
+        self._owners = len(entry.topology.owners(entry.topology.pool_of(inst)))
+        self._getfab = fabric.FabricClient(
+            self._rt, run["out_dir"], f"{me}->{fabric.LP_NAME}:get#dp{dp}"
+        )
+        self._get_s = self._rt.table.lookahead(self._getfab.ch)
+        self._dp = dp
+        self._lanes = DeferredLanes(self._rt, self._ranks, terms, ENTRY)
 
     def __getattr__(self, name: str):
         inner = self.__dict__.get("_inner")
@@ -575,8 +635,22 @@ class StoreShell:
             )
             for _, seq in due:
                 rt.count_done_locked(back, seq)
-        for _, seq in due:
-            self._answer(pickle.loads(self._read.pop(seq)[1]))
+        for arrival, seq in due:
+            reply = pickle.loads(self._read.pop(seq)[1])
+            if _ANSWERED_AT is not None:
+                self._note_answer(reply, arrival)
+            self._answer(reply)
+
+    def _note_answer(self, reply, arrival: float) -> None:
+        """Keep a query reply's arrival by its lookup id (`answered_at`)."""
+        call = self._calls.get(reply[0])
+        if call is None or call[0] != "query":
+            return
+        sid = call[2][1]
+        _ANSWERED_AT[sid] = arrival
+        _ANSWERED_AT.move_to_end(sid)
+        while len(_ANSWERED_AT) > 2 * self._lookup.capacity:
+            _ANSWERED_AT.popitem(last=False)
 
     def _answer(self, reply) -> None:
         """Run the call a reply answers over it: `_StoreLookup.lookup`, its
@@ -652,9 +726,31 @@ class StoreShell:
             # The request's last reply, as the load's get reads it.
             deadline, present = self._leases.get(str(req.req_id), (-math.inf, {}))
             lease = {"deadline": deadline, "present": present}
+            if self._getfab is not None:
+                hashes = req.chunk_hashes
+                keys = (
+                    chunk_keys(self._namespace, k, self._world, hashes, first, end)
+                    if end > first
+                    else []
+                )
+                started = self._lanes.queue_load(k, req, end - first, lease, keys)
+                if self._board is not None:
+                    # F2': the load's bytes over its lane's start and priced
+                    # end, as `Lanes` gives them, stretched at the answer.
+                    nbytes = (end - first) * self._ranks[k]._chunk_bytes
+                    for job, start, _, _ in started:
+                        stop = self._lanes.priced_end(job, start)
+                        self._board.add("load", start, stop, nbytes, rank=k)
+                        if job is not None:
+                            self._copying[job] = ("load", start, stop, nbytes, k)
+                self._post_gets(started)
+                return
         start, stop = self._lanes.queue(k, kind, req, end - first, lease)
         if lease is not None:
             lease["start"] = start
+        if kind == "load" and self._board is not None:
+            nbytes = (end - first) * self._ranks[k]._chunk_bytes
+            self._board.add("load", start, stop, nbytes, rank=k)
         if kind == "save" and end > first:
             hashes = req.chunk_hashes
             keys = chunk_keys(self._namespace, k, self._world, hashes, first, end)
@@ -667,6 +763,7 @@ class StoreShell:
         worker runs it, in end order: a load over its last reply's answer."""
         from atom.kv_transfer.offload.mooncake_store.keys import chunk_keys
 
+        self._take_fabric()
         for k, kind, req, lease in self._lanes.due():
             rank = self._ranks[k]
             if kind == "save":
@@ -689,6 +786,36 @@ class StoreShell:
                 rank._guard(kind, rank._do_load_req, req)
             finally:
                 self._client.answer = {}
+
+    def _post_gets(self, started) -> None:
+        """Post each load window a lane started to LP fabric: its chunks on
+        each owner of the pool, arriving at its start, or a hop from now when
+        it started earlier."""
+        from atom.compass.kv.fabric import owner_of
+
+        rt = self._rt
+        for job, start, keys, lease in started:
+            lease["start"] = start
+            if job is None:
+                continue
+            counts = [0] * self._owners
+            for key in keys:
+                counts[owner_of(key, self._owners)] += 1
+            at = max(start, rt.now + self._get_s)
+            self._getfab.send(("get", (job, self._me, self._dp, counts)), at=at)
+
+    def _take_fabric(self) -> None:
+        """On the step loop: each window LP fabric answered so far holds its
+        load ``W - W_cf`` past its priced end, and under F2' its copy on the
+        engine's `copy_contention.Board` to that end."""
+        if self._getfab is None or threading.current_thread() is not self._rt.owner:
+            return
+        for _, (job, w, w_cf) in self._getfab.take():
+            self._post_gets(self._lanes.resolve(job, w - w_cf))
+            copy = self._copying.pop(job, None)
+            if copy is not None:
+                _, start, stop, _, _ = copy
+                self._board.stretch(*copy, max(start, stop + w - w_cf))
 
     def _past_lease(self, req, k: int, start: float, deadline: float) -> None:
         """Refuse, by name, a load whose lane starts after its lease ran out:
@@ -735,6 +862,7 @@ class StoreShell:
 
     def has_pending_work(self) -> bool:
         self._flush()
+        self._take_fabric()
         held = self._held is not None and not self._held.is_empty()
         pending = bool(self._lanes) or held or bool(self._offered)
         return pending or self._inner.has_pending_work()
@@ -753,3 +881,87 @@ class StoreShell:
             rank.close()
         for sock in self._socks.values():
             sock.close(linger=0)
+        if self._getfab is not None:
+            self._getfab.close()
+
+
+class DeferredLanes:
+    """`lmcache_offload.Lanes` whose loads end when LP fabric answers their
+    window. A load starts exactly as `Lanes` starts it, on the lane that frees
+    first, and its window is posted at that start; it ends at its priced end
+    plus the answer's extra, never before its start, and is not handed back
+    before the answer is taken. Once answered, its lane frees at that end for
+    every load queued from then on (one queued before it took the priced
+    end). With every extra 0 the starts, ends and the order loads are handed
+    back in are `Lanes`' own. Saves are `Lanes`' own."""
+
+    def __init__(self, rt, ranks, terms: dict, name: str) -> None:
+        from atom.compass.kv.lmcache_offload import Lanes
+
+        self._base = Lanes(rt, ranks, terms, name)
+        self._rt = rt
+        self._load = self._base._terms["load"]
+        # Per rank, each load lane: [free from, the job last started on it].
+        self._lanes = [[[0.0, None] for _ in range(r.load_workers)] for r in ranks]
+        # job -> (rank, lane, request, start, priced end, lease, order)
+        self._open: dict = {}
+        self._jobs = itertools.count()
+
+    def __bool__(self) -> bool:
+        return bool(self._base) or bool(self._open)
+
+    def queue(self, k: int, kind: str, req, chunks: int, extra=None):
+        """A save, on `Lanes`' save lanes."""
+        if kind == "load":
+            raise ValueError("a load under the Store owner model goes to queue_load")
+        return self._base.queue(k, kind, req, chunks, extra)
+
+    def due(self):
+        return self._base.due()
+
+    def copies(self) -> dict:
+        return self._base.copies()
+
+    def queue_load(self, k: int, req, chunks: int, lease, keys) -> list:
+        """Queue rank `k`'s load of `req`, `chunks` chunks, now:
+        ``[(job, start, keys, lease)]``, `job` None for a load of no chunk,
+        which posts nothing and is handed back at its start."""
+        base = self._base
+        now, lanes = self._rt.read_clock(), self._lanes[k]
+        fixed, per_chunk = self._load
+        j = min(range(len(lanes)), key=lambda i: (lanes[i][0], i))
+        start = max(now, lanes[j][0])
+        end = start + (fixed + per_chunk * chunks if chunks else 0.0)
+        order = next(base._order)
+        if k == 0:
+            c = base._copied["load"]
+            c.update(copies=1, chunks=chunks)
+            c["seconds"] += end - start
+            c["waited"] += start - now
+        if not chunks:
+            lanes[j] = [end, None]
+            heapq.heappush(base._due, (end, order, k, "load", req, lease))
+            return [(None, start, keys, lease)]
+        job = next(self._jobs)
+        lanes[j] = [end, job]
+        self._open[job] = (k, j, req, start, end, lease, order)
+        return [(job, start, keys, lease)]
+
+    def priced_end(self, job, start: float) -> float:
+        """The priced end of `job`'s load, still unanswered; `start` for a
+        load of no chunk (job None)."""
+        return start if job is None else self._open[job][4]
+
+    def resolve(self, job, extra: float) -> list:
+        """LP fabric answered `job`'s window with `extra` seconds: the load
+        ends then, is handed back from then, and its lane frees then if no
+        load has started on it since."""
+        k, j, req, start, end, lease, order = self._open.pop(job)
+        done = max(start, end + extra)
+        if self._lanes[k][j][1] == job:
+            self._lanes[k][j] = [done, None]
+        base = self._base
+        heapq.heappush(base._due, (done, order, k, "load", req, lease))
+        if k == 0:
+            base._copied["load"]["seconds"] += done - end
+        return []

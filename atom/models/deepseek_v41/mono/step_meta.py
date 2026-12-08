@@ -214,13 +214,13 @@ def write_step_meta(
     # search never ends
     assert n < BLOCKS or not walk_plans, n
     assert all(p.shape[0] >= BLOCKS + n for p in walk_plans.values())
-    ratios = tuple(walk_plans)
-    _step_meta_kernel[(1 + len(ratios),)](
+    _launch_step_meta(
         step.batch_ids,
         step.slots,
         step.positions,
         ring_rel,
         key_meta,
+        tuple(walk_plans),
         tuple(walk_plans.values()),
         walk_lo,
         walk_lo + walk_n,
@@ -228,6 +228,47 @@ def write_step_meta(
         window.slot_rows,
         window.ring_slots,
         geometry.window_size,
+        tp,
+        rank,
+    )
+
+
+def _launch_step_meta(
+    batch_ids,
+    slots,
+    positions,
+    ring_rel,
+    key_meta,
+    ratios,
+    walk_plans,
+    walk_lo,
+    walk_hi,
+    table_stride,
+    slot_rows,
+    ring_slots,
+    window_size,
+    tp,
+    rank,
+) -> None:
+    """``write_step_meta``'s launch, on the fields it reads: the step's batch
+    ids, slots, positions and block table row stride, the window's slot rows
+    and ring slots, the geometry's window size. ``ratios``: each walk plan's
+    ratio, in ``walk_plans``' order; ``walk_lo`` .. ``walk_hi``: the rows the
+    plans cover."""
+    n = ring_rel.shape[0]
+    _step_meta_kernel[(1 + len(ratios),)](
+        batch_ids,
+        slots,
+        positions,
+        ring_rel,
+        key_meta,
+        walk_plans,
+        walk_lo,
+        walk_hi,
+        table_stride,
+        slot_rows,
+        ring_slots,
+        window_size,
         n,
         rank,
         WORDS=KMETA,
