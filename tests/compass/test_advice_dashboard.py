@@ -12,6 +12,7 @@ advice` itself.
 import json
 import math
 import re
+import shlex
 import sys
 from html import escape
 
@@ -28,8 +29,10 @@ from test_advice_results import (
     SERVER,
     SHARES,
     SUMMARY,
+    designed,
     made,
     search,
+    xpyd,
 )
 from test_advice_simulate import simulating, stubbed  # noqa: F401  the fixtures
 from test_run_step_grid import DOCUMENT
@@ -390,3 +393,38 @@ def test_compass_advice_ends_in_its_dashboard_and_a_changed_slo_draws_it_again(
 
     # A search stopped before its outcomes leaves no dashboard of the last one.
     assert not (out / dashboard.FILE).exists()
+
+
+def test_a_4p3d_point_shows_every_instance_s_gpus_its_shape_router_and_shares(
+    tmp_path,
+):
+    prefill = designed(tmp_path / "cal" / "prefill", [64, 64], [96, 96, 64])
+    xpyd(tmp_path, [prefill], [tmp_path / "pair" / "decode"])
+    out, head = tmp_path / "out", {"commit": "f" * 40, "ref": "r", "atom": "e" * 64}
+    verdicts = {"head": head, "refused": None, "candidates": {}}
+    (out / check.REUSE).write_text(json.dumps(verdicts))
+    (out / "candidates.json").write_text(json.dumps(expand(tmp_path / "space.json")))
+
+    page = dashboard.write(out, out / "candidates.json").read_text()
+
+    table = page.split('<div class="wide">')[1].split("</table>")[0]
+    shown = {}
+    for row in table.split("<tr")[2:]:
+        cell = dict(zip(dashboard.COLUMNS, re.findall(r"<td>(.*?)</td>", row)))
+        shown[f"{cell['configuration']}-c{cell['concurrency']}"] = cell
+    router = shlex.join(check.ROUTER)
+    shares = "prefill 128, covered 256; decode 170.7, covered unknown"
+    named = ("gpus", "shape", "router", "shares")
+    # Four prefill instances at TP2 and three decode instances at TP4.
+    assert [shown["x-c512"][k] for k in named] == ["20", "4p3d", router, shares]
+    assert [shown["s-c512"][k] for k in named] == ["16", "-", "-", "-"]
+    said = drawn(page)["throughput per GPU", "p90 interactivity"]
+    x = said["x-c512"]["title"].split("\n")
+    assert {
+        "GPUs: 20",
+        "shape: 4p3d",
+        f"router arguments: {router}",
+        f"{results.COLUMNS['shares']}: {shares}",
+    } <= set(x)
+    s = said["s-c512"]["title"]
+    assert "shape" not in s and "router" not in s and "covered" not in s

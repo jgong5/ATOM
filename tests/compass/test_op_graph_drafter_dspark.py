@@ -38,13 +38,18 @@ DECODE, PREFILL = "decode B=16", "prefill T=512 B=1"
 #: the target's sparse attention kernel (`dspark.two_source_draft`, since
 #: upstream b7b5ec3f2): of the attention, only the build of those sources is
 #: the drafter's alone.
-TAIL = "atom.model_ops.deepseek_v41.dspark:fused_draft_kv_tail"
+TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
 BLOCK = "atom.model_ops.deepseek_v41.dspark:draft_src_indices"
 ATTENTION = forward.V41_ATTENTION
 MARKOV = "atom.model_ops.dspark_markov_argmax:_launch"
 DRAFTER = {TAIL, BLOCK, MARKOV}
-#: The target's sampler, which runs after the pass.
-SAMPLER = "aiter.mixed_sample_outer_exponential.default"
+#: The target's sampler, which runs after the pass, by shape: a decode's rows
+#: verify, so each draws its own noise (`Sampler._independent_noise_sample`);
+#: a prefill's rows share one noise row.
+SAMPLER = {
+    DECODE: "aiter.ops.triton.fusions.fused_mixed_sample:fused_mixed_sample",
+    PREFILL: "aiter.mixed_sample_outer_exponential.default",
+}
 #: A decode row verifies its 5 drafts and one over 1024 tokens of context.
 VERIFY = BatchView((RequestShape(6, 1024, True),) * 16, produces_output=True)
 #: Under DP attention a rank's LM head is whole: its drafter samples each
@@ -102,7 +107,7 @@ def test_a_sampling_step_is_its_target_its_draft_kv_pass_and_its_propose(
     # The target runs none of the drafter's kernels, and keeps the sampling
     # that follows the pass.
     assert not _kinds(target) & DRAFTER
-    assert SAMPLER in _kinds(target) - _kinds(kv)
+    assert SAMPLER[shape] in _kinds(target) - _kinds(kv)
     # The propose drafts the block and samples it, and writes no context.
     assert _kinds(propose) & DRAFTER == {BLOCK, MARKOV}
     assert ATTENTION in _kinds(propose)

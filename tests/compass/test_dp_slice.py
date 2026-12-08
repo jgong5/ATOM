@@ -300,9 +300,11 @@ def test_the_authority_joins_the_ranks_and_releases_each_its_own_channels(tmp_pa
     released = {to[1]: r for to, _, r in replies}
     assert released["dp1"][request] == [(0, 1.0)]
     assert all(ch.endswith("#dp0") for ch in released["dp0"])
-    assert [str(r) for r in ca.steps.rows if r.event == "release"] == [
-        f"engine 0.0 1.0 release {request} 0 -"
-    ]
+    assert [
+        (str(lp), t, at, ch, seq, detail)
+        for lp, t, at, event, ch, seq, detail in ca.steps.rows
+        if event == "release"
+    ] == [("engine", 0.0, 1.0, request, 0, "")]
 
 
 # Each rank's own `priced_steps` reply; no field is equal across the ranks.
