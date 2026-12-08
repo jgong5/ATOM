@@ -2331,6 +2331,10 @@ STORE_LAWS = {
     "LOAD-PROF": ("load_s", "chunks", "total_ms", ("get_ms", "unpack_ms")),
     "LOOKUP": ("lookup_s", "keys", "elapsed_ms", ()),
 }
+#: The entry's fields a pipelined prefill's ranks may each state apart, the
+#: server's `atom.compass.kv.mooncake_store_server.PER_RANK`; stated here, as
+#: this package imports nothing from the engine.
+STORE_PER_RANK = ("chunk_bytes", "save_slots", "load_slots", "store_s", "load_s")
 
 
 def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
@@ -2415,17 +2419,15 @@ def _fit_store(logs, master, capacity_bytes) -> tuple[dict, dict]:
     report keeps each copy's parts apart, their p50 and p90 milliseconds.
 
     A pipelined prefill's ranks (``world`` of them, every stage's) differ in
-    the fields `mooncake_store_server.PER_RANK` names, as each stage holds
-    other layers: where they do, the entry states each such field a rank, in
-    rank order, and ``store_s`` and ``load_s`` each rank's own, fitted on its
-    copies' lines (``rank=``). Ranks that agree give the entry as before."""
+    the fields `STORE_PER_RANK` names, as each stage holds other layers: where
+    they do, the entry states each such field a rank, in rank order, and
+    ``store_s`` and ``load_s`` each rank's own, fitted on its copies' lines
+    (``rank=``). Ranks that agree give the entry as before."""
     if master is None or capacity_bytes is None:
         raise ValueError(
             "no log states the Store master's flags or its owners' bytes: give "
             "--master-flags and --capacity-bytes"
         )
-    from atom.compass.kv.mooncake_store_server import PER_RANK
-
     stated, rows, parts, ranked = {}, {}, {}, {}
     for log in logs:
         for line in Path(log).read_text(errors="replace").splitlines():
@@ -2464,7 +2466,7 @@ def _fit_store(logs, master, capacity_bytes) -> tuple[dict, dict]:
         len(stated) != len(logs)
         or any(len(fs) != 1 for fs in by_rank.values())
         or len(world) != 1
-        or set(apart) - set(PER_RANK)
+        or set(apart) - set(STORE_PER_RANK)
         or (apart and ranks != list(range(next(iter(world)))))
     ):
         matched = sorted({line for fs in by_rank.values() for line in fs})
@@ -2479,7 +2481,7 @@ def _fit_store(logs, master, capacity_bytes) -> tuple[dict, dict]:
     for law, count, _, kept in STORE_LAWS.values():
         x = np.array(rows.get(law, []), dtype=np.float64).reshape(-1, 3)
         entry[law], report[law] = _host_law(x[:, :2], x[:, 2], ["fixed", count])
-        if apart and law in PER_RANK:
+        if apart and law in STORE_PER_RANK:
             each = [
                 _host_law(
                     np.array(ranked.get((law, r), []), dtype=np.float64).reshape(-1, 3)[
