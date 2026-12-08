@@ -84,6 +84,7 @@ NOT_RUN = (
     "tools/**",  # developer tools
     "recipes/**",  # deployment guides
     "atomrl/**",  # its own package and CI
+    "compass_harness/**",  # Compass's traffic harness: its own package, its own gate
     ".claude/**",  # agent instructions
     "CLAUDE.md",
     ".github/CODEOWNERS",  # review rules, read from the base branch

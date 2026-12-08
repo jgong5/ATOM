@@ -44,7 +44,11 @@ def engine(monkeypatch):
         seq = Sequence(list(tokens), BLOCK, sampling_params, kv_transfer_params=params)
         stream_callback(
             SimpleNamespace(
-                output_tokens=[5], finished=True, finish_reason="length", logprobs=None
+                output_tokens=[5],
+                finished=True,
+                finish_reason="length",
+                logprobs=None,
+                kv_transfer_params_output=None,
             )
         )
         return seq

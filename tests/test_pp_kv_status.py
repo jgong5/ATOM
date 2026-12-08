@@ -488,6 +488,12 @@ def test_downstream_reports_ready_without_waiting_for_a_forward(
 # --- load terminals pushed by the stage runners (`stages_push_load_terminals`) ---
 
 
+def _reported(proc):
+    """What the head handed its scheduler, less the empty non-offload output
+    each poll passes on (`_poll_kv_transfer_progress`, as the base engine's)."""
+    return [out for out in proc.scheduler.outputs if not out.is_empty()]
+
+
 def test_a_pushed_load_terminal_still_needs_every_stage():
     """A runner's push lands on the head's kv_status socket as its stage's
     report, the head's own stage (0) included: the quorum is unchanged."""
@@ -505,7 +511,7 @@ def test_a_pushed_load_terminal_still_needs_every_stage():
     proc._poll_kv_transfer_progress()
     assert not any(out.finished_loading for out in proc.scheduler.outputs)
     proc._poll_kv_transfer_progress()
-    assert [out.finished_loading for out in proc.scheduler.outputs] == [{op}]
+    assert [out.finished_loading for out in _reported(proc)] == [{op}]
 
 
 def test_a_pushed_load_failure_fails_closed_once_every_stage_reported():
@@ -519,9 +525,9 @@ def test_a_pushed_load_failure_fails_closed_once_every_stage_reported():
         ],
     )
     proc._poll_kv_transfer_progress()
-    assert proc.scheduler.outputs == []  # stage 0 is still loading into the blocks
+    assert _reported(proc) == []  # stage 0 is still loading into the blocks
     proc._poll_kv_transfer_progress()
-    [out] = proc.scheduler.outputs
+    [out] = _reported(proc)
     assert out.failed_loading == {op} and out.finished_loading == set()
 
 

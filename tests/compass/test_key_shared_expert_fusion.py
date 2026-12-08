@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Whether a DP-attention MoE fuses its shared expert into aiter's top-k table
+"""Whether an expert-parallel MoE fuses its shared expert into aiter's top-k table
 changes its `op_graph`: fused, the fused-MoE leaf takes the shared expert's id
 in each row; unfused, the shared MLP runs beside it. ATOM decides it from
 ``ATOM_FUSE_SHARED_EXPERT``, ``ATOM_DISABLE_MORI_EP``, whether mori imports and
@@ -35,14 +35,14 @@ V3 = pathlib.Path(__file__).with_name("deepseek_v3_config.json")
 ARCH = "gfx950"
 #: Eager, the mode a run reads its graphs in, so `measure ops` reads the same.
 DPA_TP8 = ("-tp", "8", "--kv_cache_dtype", "fp8", "--enable-dp-attention")
-DPA_TP8 += ("--enforce-eager",)
+DPA_TP8 += ("--enable-expert-parallel", "--enforce-eager")
 FUSE = "ATOM_FUSE_SHARED_EXPERT"
 MORI_EP = "ATOM_DISABLE_MORI_EP"
 MXFP8 = "ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4"
 #: The field `keyed` states where mori does not import.
 MORI = "mori_imports"
 FIND_SPEC = importlib.util.find_spec
-#: Each input changed alone from a DP-attention server with mori and
+#: Each input changed alone from a DP-attention expert-parallel server with mori and
 #: `ATOM_FUSE_SHARED_EXPERT=0`, whose MoE ATOM does not fuse: ATOM's arguments,
 #: the environment (None unsets a variable), whether mori imports, and the
 #: field a refusal names with its value there and here.
@@ -71,7 +71,7 @@ CHANGES = {
 
 
 def server(tmp_path, monkeypatch, args=(), env=None, mori=True):
-    """A DP-attention V3 server's config on `ARCH`, ATOM's own fusion switch
+    """A DP-attention expert-parallel V3 server's config on `ARCH`, ATOM's own fusion switch
     at 0, with ATOM's arguments `args`, the variables `env` set or unset, and
     mori importing or not (`mori`), each held while the test reads the key."""
     for name in (*PERFORMANCE_KEYS, BUCKETS, FUSE, MORI_EP, MXFP8):
@@ -183,7 +183,7 @@ def test_a_reader_under_one_refuses_a_graph_traced_under_the_other_naming_it(
 def test_an_mxfp8_shared_expert_fused_into_mxfp4_keys_the_graph_apart(
     tmp_path, monkeypatch
 ):
-    # At ATOM's own fusion switch's default the DP-attention gate passes, and
+    # At ATOM's own fusion switch's default the MoRI EP gate passes, and
     # the dtypes differ: ATOM fuses only under the MXFP8 switch.
     quant = mxfp8_beside_mxfp4(monkeypatch)
     base = server(tmp_path, monkeypatch, env={FUSE: None})

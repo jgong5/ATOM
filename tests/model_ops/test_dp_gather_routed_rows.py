@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 import torch
-from aiter_stub import stubbed_aiter
+from aiter_stub import atom_under_stubs, stubbed_aiter
 
 from atom.model_ops.fused_moe.shared_expert_dispatch import _remap_torch
 from atom.utils import forward_context as fc
@@ -37,6 +37,10 @@ with (
     # infer schemas from the fake AITER enum defaults and retain stub kernels
     # in torch's process-wide registry after stubbed_aiter removes its modules.
     patch("atom.utils.custom_register.direct_register_custom_op"),
+    # Each module first imported here binds that patch's mock, and keeps it
+    # where the AITER modules above were already imported for real (no stub
+    # handed it anything): these leave `sys.modules` again either way.
+    atom_under_stubs(),
 ):
     from atom.model_ops import eplb, moe, topK
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode

@@ -4581,8 +4581,11 @@ def test_a_ragged_point_runs_its_rows_at_their_longest_or_refuses_past_the_pool(
     assert refused["refused"] == "its rows need more than the pool's 64 KV blocks"
 
 
-#: Five DSpark drafts: a decode row verifies six tokens.
-DSPARK5 = SimpleNamespace(num_speculative_tokens=5, use_dspark=lambda: True)
+#: Five DSpark drafts: a decode row verifies six tokens. No draft config: no
+#: draft window (`spec_decode.draft_window`) keeps per-request state.
+DSPARK5 = SimpleNamespace(
+    num_speculative_tokens=5, use_dspark=lambda: True, draft_model_hf_config=None
+)
 
 
 @pytest.mark.parametrize("context", [2048, 65536])
