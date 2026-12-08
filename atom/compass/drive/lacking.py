@@ -17,11 +17,13 @@ run's engine config, widths, platform and host key
 (`run.pick_fitted`, `run.refuse_unfitted_law`, `run.refuse_unfitted_host`),
 and to the prefill token-graph buckets it records (`run.refuse_other_buckets`),
 and the step linear law's decode vectors against the rungs this configuration
-schedules (`uncovered_rungs`); the host laws' tokenizer term against the
+schedules (`uncovered_rungs`), and its idle DP group's dummy step under
+DP-attention (`run.idle_group_s`); the host laws' tokenizer term against the
 backend of the tokenizer ATOM's server loads (`run.tokenizer_term`), and
 their wake where a DP member offloads to a tier it looks requests up in
-(`run.dp_wake_s`), which laws fitted before it lack, stale, made by the
-command their entry records, rerun on their own records; a step
+(`run.dp_wake_s`). Laws fitted before the idle term or the wake, where this
+run needs it, are stale, made by the command their entry records, rerun on
+their own records (`refit`); a step
 grid bundle's load; the configuration's memory readings; an op graph's price
 list; and an `--acceptance-record`, a deployment side's as it joins
 (`drive.run.joined_atom_args`). An input is missing when nothing resolves
@@ -259,6 +261,9 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
         if met(law, made, compass_run.refuse_unfitted_law, run, config):
             given = config, buckets, {STEP_LINEAR: run[STEP_LINEAR]}
             met(law, made, compass_run.refuse_other_buckets, *given)
+            given = store, Kind.STEP_LINEAR_LAW, args.step_linear, run[STEP_LINEAR]
+            made = functools.partial(refit, *given, made)
+            met(law, made, compass_run.idle_group_s, run[STEP_LINEAR], config)
         if rungs := uncovered_rungs(run[STEP_LINEAR], config):
             whose = (
                 " in the law or its draft law" if "draft" in run[STEP_LINEAR] else ""
@@ -278,7 +283,7 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
         met(host, made_by["host"], compass_run.refuse_other_buckets, *given)
         tok = load_tokenizer(engine.model, engine.trust_remote_code)
         met(host, made_by["host"], compass_run.tokenizer_term, run, tok, config)
-        given = store, args.host_laws, run["host"], made_by["host"]
+        given = store, Kind.HOST_LAWS, args.host_laws, run["host"], made_by["host"]
         made = functools.partial(refit, *given)
         met(host, made, compass_run.dp_wake_s, run["host"], config)
     grid, made = NAMES[STEP_GRID], MADE_BY[STEP_GRID]
@@ -337,14 +342,15 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
     return lacks, apart
 
 
-def refit(store, tokens, host: dict, otherwise: str) -> str:
-    """The command that fitted the host laws `host`, as the entry of `tokens`
-    in `store` that holds them records it, to rerun on their own records;
-    `otherwise` for laws a law file holds."""
+def refit(store, kind, tokens, held: dict, otherwise: str) -> str:
+    """The command that fitted `held`, the run file's entry of the artifact
+    `kind`, as the entry of `tokens` in `store` whose params it holds records
+    it (a step linear law's adds its key's engine config), to rerun on its own
+    records; `otherwise` for laws a law file holds."""
     for token in tokens:
         if not Path(token).is_file():
-            entry = store.read(store.key_from_token(Kind.HOST_LAWS, token))
-            if runfile._member(entry, "params") == host:
+            entry = store.read(store.key_from_token(kind, token))
+            if runfile._member(entry, "params").items() <= held.items():
                 return entry.provenance.produced_by
     return otherwise
 
@@ -483,8 +489,9 @@ def uncovered_rungs(law: dict, config) -> list:
 
     A prefill-decode producer (`_producer`) schedules none: its requests leave
     after their prefill, and the one decode-phase step it takes, the dummy a
-    DP group runs with every rank idle, is priced without a vector
-    (`cost.idle_group_dummy`)."""
+    DP group runs with every rank idle, is priced by the law's idle term
+    where it holds no vector (`cost.idle_group_dummy`), which
+    `run.idle_group_s` holds the law to."""
     if _producer(config):
         return []
     rungs = scheduled_rungs(_ladder(config), schedulable_bound(config))

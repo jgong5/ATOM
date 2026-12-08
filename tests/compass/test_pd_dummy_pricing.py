@@ -2,9 +2,9 @@
 """#734 cell B (P at DP2, a P/D producer): its two kinds of DP dummy step, priced in full where a run refused them.
 
 - An idle-group dummy, every rank of the group stepping while sends and Store work pend, is priced at its device time
-  (``COMPASS_IDLE_DP_GROUP_S``) and its host refused, the producer's host entry holding no decode law. Where the host
-  laws hold the period (``cost.IDLE_GROUP_PERIOD``) the step takes it in all, the rest of it its engine loop after the
-  forward, and asks the host laws for nothing.
+  (the step linear law's ``idle_group_s``) and its host refused, the producer's host entry holding no decode law.
+  Where the host laws hold the period (``cost.IDLE_GROUP_PERIOD``) the step takes it in all, the rest of it its engine
+  loop after the forward, and asks the host laws for nothing.
 - A rank's dummy beside its peer's output prefill gets no draft from an ``output_prefill_kv`` draft law and was refused
   as a step that prices no draft, its target's own price thrown away. Under ``COMPASS_DP_DUMMY_NO_DRAFT=1`` it keeps that
   price (`cost.DP_DUMMY_NO_DRAFT`), and the group's device end, an all_reduce(MAX), then holds the real rank back exactly
@@ -30,7 +30,6 @@ from atom.compass.backends.cost import (
     DP_DUMMY_NO_DRAFT,
     DP_DUMMY_NO_DRAFT_ENV,
     IDLE_DP_GROUP,
-    IDLE_DP_GROUP_S,
     CostTerm,
     StepCost,
     dp_dummy_no_draft,
@@ -102,8 +101,7 @@ def test_unset_the_idle_step_is_refused_as_before_and_a_short_period_raises():
 def test_a_producer_s_idle_group_steps_at_the_period_its_host_laws_hold(
     monkeypatch, dp2, period  # noqa: F811
 ):
-    monkeypatch.setenv(IDLE_DP_GROUP_S, str(DEVICE))
-    ranks = [runner(no_eager(2), dp_size=2, dp_rank=r) for r in range(2)]
+    ranks = [runner(no_eager(2, DEVICE), dp_size=2, dp_rank=r) for r in range(2)]
     for r in ranks:
         # A graph rung the law holds no vector for (an eager dummy is `eager_beside_peer`'s 0 s).
         r.enforce_eager, r.capture_sizes_np = False, np.array([1, 2, 4], dtype=np.int32)

@@ -2,9 +2,10 @@
 """`lacking.uncovered_rungs` holds a prefill-decode producer to no decode rung.
 
 A producer's requests leave after their prefill, and the one decode-phase step
-it takes, a DP group's dummy with every rank idle, is priced without a vector
-(`cost.idle_group_dummy`), so `compass run --check` on a prefill side's law
-names no decode rung it lacks, whatever its capture ladder. Whether a config
+it takes, a DP group's dummy with every rank idle, is priced by the law's idle
+term where it holds no vector (`cost.idle_group_dummy`), so `compass run
+--check` on a prefill side's law names no decode rung it lacks, whatever its
+capture ladder. Whether a config
 is one reads its KV transports' roles, a `multi` expanded and its offload
 tiers left out, as the C1228 recipe's prefill runs a Mooncake ``kv_producer``
 beside its ``mooncake_store`` offload.

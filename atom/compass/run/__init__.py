@@ -469,7 +469,6 @@ RUN_SWITCHES = (
     "COMPASS_TOKENIZER_GIL",
     "COMPASS_TOKENIZER_BATCH_LONGEST",
     "COMPASS_HTTP_INTAKE_ORDER",
-    "COMPASS_IDLE_DP_GROUP_S",
     "COMPASS_TOKENIZER_GIL_TOKEN_S",
     "COMPASS_TOKENIZER_GIL_SPREAD",
     "COMPASS_HTTP_INTAKE_READ",
@@ -695,6 +694,37 @@ def refuse_unfitted_law(run: dict, config) -> None:
             + "; ".join(named)
             + "; a law measured on one platform is no evidence about another"
         )
+
+
+def idle_group_s(law: dict, config) -> float | None:
+    """The step linear law `law`'s ``idle_group_s`` (`cost.IDLE_GROUP`), the
+    seconds an idle DP group's dummy step takes at a rung the law holds no
+    vector for, or None. Refused at DP-attention width 2 or more on a capture
+    ladder where the law holds neither it nor a decode vector at the ladder's
+    smallest size (`schedulable_ladder`), the rung such a dummy replays: each
+    would be refused and charged 0 s, and an idle group would step without the
+    clock moving. A pipeline's law (``stages``) is not held to it."""
+    from atom.compass.backends.cost import IDLE_GROUP
+    from atom.compass.runner.overrides import schedulable_ladder
+
+    seconds = law.get(IDLE_GROUP)
+    dp = config.parallel_config.data_parallel_size
+    ladder = [] if config.enforce_eager else schedulable_ladder(config)
+    if (
+        seconds is None
+        and config.enable_dp_attention
+        and dp > 1
+        and "stages" not in law
+        and ladder
+        and str(ladder[0]) not in law.get("decode", {})
+    ):
+        raise ValueError(
+            f"the step linear law fitted on {law.get('provenance')} holds no "
+            f"decode vector at rung {ladder[0]}, where an idle DP group's dummy "
+            f"step replays, and no {IDLE_GROUP}, the seconds that step takes; "
+            "refit it on its own records with compass fit steps"
+        )
+    return seconds
 
 
 def _holds_laws(host: dict) -> bool:
@@ -2762,7 +2792,7 @@ def _wake_before_pull(seconds: float) -> None:
     holding the request schedules it at once, its peers a DP dummy beside it,
     as the records' wakes mostly do; with none it schedules at the receive
     itself, the lookup still out, and the whole group first runs an idle
-    dummy (`COMPASS_IDLE_DP_GROUP_S`). Every member waits, each idle pass, at
+    dummy (`cost.IDLE_GROUP`). Every member waits, each idle pass, at
     the same rounds: the authority joins a group's rounds of one kind, so a
     lone TAR before the sync's collective, where its peers make no call, would
     never be granted. The wait counts as the pass's idle (`clock.idle`), so an
@@ -3074,6 +3104,7 @@ def runner(model_runner, tree) -> None:
     if STEP_LINEAR in run:
         # A law prices a rank at the tensor-parallel width its engine config states.
         refuse_unfitted_law(run, config)
+        idle_group_s(run[STEP_LINEAR], config)
         # Under DP-attention every rank runs at TP 1, and experts shard over the group.
         dpa = config.enable_dp_attention
         dp = config.parallel_config.data_parallel_size if dpa else 1

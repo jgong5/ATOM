@@ -79,6 +79,14 @@ each stage's under `stages`. Only the last stage runs the drafter, so only
 its part holds a draft law, and every stage's decode steps are cut
 (`step_labels.PIPELINED`), so no part holds a decode vector.
 
+On records of more than one DP rank, `step-linear`'s law states, at its top,
+``idle_group_s`` (`cost.IDLE_GROUP`), the device seconds of a step every rank
+of a group ran as a dummy, which prices it at a rung the law holds no vector
+for (`fit.host.idle_group`, over the steps from each run's first sample to its
+last, before `--ladder-run`'s cut), and the report its figures; records
+holding no such step name it under the law's `unfitted`. A pipeline's law
+states none.
+
 Under `COMPASS_FIT_COPY_CONTENTION=<kinds>` (`copy_contention.FIT_ENV`, copy
 kinds comma separated), `step-linear` then fits, with the law held fixed, its
 prefill vector's ``copy_contention``: the seconds per byte its forwards pay for
@@ -128,9 +136,11 @@ from pathlib import Path
 
 from atom.compass.artifacts import ArtifactStore, GateState, Key, Kind, keyed_platform
 from atom.compass.backends import copy_contention, step_grid_fit, step_linear_fit
+from atom.compass.backends.cost import IDLE_GROUP
 from atom.compass.backends.step_labels import digest
 from atom.compass.bench import measure
 from atom.compass.fit import publish
+from atom.compass.fit.host import dp_records, idle_group
 from atom.compass.fit.samples import MEMBER
 from atom.compass.run import _file_digest
 
@@ -188,6 +198,7 @@ def _model_kda(model: str) -> bool:
 
 def _step_linear(samples, config, args) -> tuple[dict, dict, dict]:
     form = args.form or "history"
+    windows = samples
     samples, ladder = step_linear_fit.ladder_cut(samples)
     options = {"form": form, "dp": step_linear_fit.join_width(config["engine_config"])}
     options["moe_routing"] = args.moe_routing or (
@@ -224,6 +235,11 @@ def _step_linear(samples, config, args) -> tuple[dict, dict, dict]:
             "stages": [p[0] for p in parts],
         }
         report = {"stages": [p[1] for p in parts]}
+    elif dp := dp_records(args.inputs):
+        try:
+            law[IDLE_GROUP], report[IDLE_GROUP] = idle_group(dp, windows)
+        except ValueError as e:
+            law["unfitted"][IDLE_GROUP] = str(e)
     if tracked:
         extra, _ = step_linear_fit.ladder_cut(getattr(args, "contention_samples", []))
         records = [*args.inputs, *(r for r, _ in args.contention_run or ())]
