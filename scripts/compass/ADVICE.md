@@ -547,7 +547,8 @@ xPyD leaves out:
 
 ## With an agent
 
-An agent that runs this guide for a user keeps these rules:
+An agent loads the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md),
+which takes it through these steps in order, and keeps these rules:
 
 1. Fill the space file from what the user asks for and the recipes or real-run
    arguments they name (step 1). Each value it cannot take from them is a
