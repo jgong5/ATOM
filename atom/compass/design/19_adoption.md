@@ -1622,7 +1622,7 @@ confirmation and on the spike named under *Low confidence*.
   load, and the recommendation's text names the shape and the router.
 - **Out.** A point under early handoff, until its simulation is on the integration branch
   (#4426, #4430); sides at two aiter stacks, which `compass run` reads with `--stack` (`05`
-  D25 rule 3) and the check looks up at the machine's one stack; per-instance settings; a
+  D25 rule 3) and the check looks up at the machine's one stack (#4516); per-instance settings; a
   Store's capacity that scales with the concurrency, which 1P1D lacks too.
 
 **Reason.** A shape is one more value of the field that already names a deployment, so a
