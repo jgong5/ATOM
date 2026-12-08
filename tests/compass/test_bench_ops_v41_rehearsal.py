@@ -72,9 +72,8 @@ ROPE = "aiter.rope_cached_positions_fwd_impl.default"
 #: pageable memory, which no CUDA graph captures: `measure ops` refuses it.
 HOST_COPY = "aten.to.dtype_layout"
 #: What V4.1's step holds on the host and passes a leaf, by operator and slot:
-#: the source of each copy of its staged cursors and slots, and a fill's value
-#: that is a Python number.
-HOSTED = {("aten.copy_.default", "src"), ("aten.fill_.Tensor", "value")}
+#: the source of each copy of its staged cursors and slots.
+HOSTED = {("aten.copy_.default", "src")}
 #: aten's leaves of V4.1 whose table, not an index, is bound by name: the
 #: sampler's search of each request's draft counts, and the gather of a
 #: replay's queries' pointers.
@@ -401,7 +400,7 @@ def test_layer_39_s_queries_rotate_at_the_positions_its_replay_gathers(rehearsed
     for them."""
     got, _ = rehearsed
     rope = "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window"
-    inverse = "aiter._inverse_rope_group_quant_kernel.default"
+    inverse = "aiter_routed.inverse_rope_group_quant.default"
     taken = {
         (r["op"], r["bound"].get("positions"))
         for r in got["cached"] + got["fresh"]

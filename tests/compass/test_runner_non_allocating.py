@@ -375,7 +375,8 @@ def test_the_overrides_bind_no_attribute_that_could_hold_a_tensor():
     free of any tensor library. `capture_sizes` and `capture_sizes_np` are the
     base's own ladder, rebound to a list of ints and a host int32 array as
     ATOM's capture rebinds them, and `tbo_decode_graphs` the bool its capture
-    sets. `_least_output_s` is the float the backend states as its least
+    sets. `req_graph` is a set of the int pairs ATOM's capture keys its decode
+    recordings by. `_least_output_s` is the float the backend states as its least
     output step, cached at the first step with no output. Anything else
     appearing here is a tensor this class put on a device, which is the thing
     it exists not to do.
@@ -388,6 +389,7 @@ def test_the_overrides_bind_no_attribute_that_could_hold_a_tensor():
         "capture_sizes",
         "capture_sizes_np",
         "tbo_decode_graphs",
+        "req_graph",
         "_least_output_s",
     }
 
