@@ -130,7 +130,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
     made by: no calibrate.sh command: it records both sides on one node, and they take 10 cards, where a node holds 8; a deployment across two nodes is not one command
 ```
 
-读到的平台是入库的那份，它的 aiter 不是最新栈的，所以第一次校准前要把目标机的平台读数放进 store。recipe 的 P 和 D 用两个不同的 aiter 构建，集成分支头部的运行在 [#4507](https://github.com/jgong5/ATOM/issues/4507) 落地前会拒绝；案例的树带了这项改动。
+读到的平台是入库的那份，它的 aiter 不是最新栈的，所以第一次校准前要把目标机的平台读数放进 store。recipe 的 P 和 D 用两个不同的 aiter 构建：用 `--stack` 指定平台时，运行按每一侧自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)），案例的树在头部之前就带了这项改动。
 
 **校准**，按第 3 步，在两个节点上：
 
@@ -225,7 +225,7 @@ git log --format='%h %s' $(git merge-base <commit> origin/feature/atomcompass_ne
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/pull/4411)） | decode 侧用一个录制；本分支不建模多个 API server，案例的树建模了 |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | 打印的校准在一个节点上录制这一对 | [第 3 步](#3-按-perry-方法校准每一对-pd-两侧)，在两个节点上手工做 |
 | 并发 768 及以上的仿真点没有进展；aiperf 因连接被重置结束预热，路由日志有 `router LP: released ... has not reached the router` | 路由的 HTTP 监听用 std 默认的 backlog 128（`atom/mesh/src/server.rs`），开头的请求把它打满 | 本分支没有修复；案例的树把它设为 65535 |
-| 运行拒绝两侧在两个 aiter 栈上 | 运行把两侧都按一个 aiter 读（[#4507](https://github.com/jgong5/ATOM/issues/4507)） | 两侧用同一个栈，或等 #4507 |
+| 运行拒绝，报 `... state 2 stacks, and one run reads one platform` | 两侧的 laws 跑在两个 aiter 构建上，而没有用 `--stack` 指定平台（`atom/compass/drive/runfile.py::spec`） | 指定 `--stack`：每一侧就按自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)） |
 | 真实运行的 prefill 日志在 Store 读取上出现 `error: -800` | Mooncake Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)） | 只比较故障之前的窗口（[第 5 步](#5-相信排序之前)） |
 
 ADVICE.md 的 [Traps](ADVICE.md#traps) 列出每次寻优都会遇到的拒绝。

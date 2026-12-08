@@ -275,9 +275,10 @@ user's decision, both sides read `calibrate`, and every candidate:
 
 The platform read is the committed copy's, whose aiter is not the latest stack's,
 so the target's platform readings go into the store before the first calibration.
-The recipe's P and D run two aiter builds, which a run at the head refuses until
-[#4507](https://github.com/jgong5/ATOM/issues/4507) lands; the case's tree
-carried that change.
+The recipe's P and D run two aiter builds: with `--stack` naming the platform, a
+run reads each side's laws at its own build
+([#4507](https://github.com/jgong5/ATOM/issues/4507)), which the case's tree did
+before the head.
 
 **The calibration**, by step 3 on two nodes:
 
@@ -457,7 +458,7 @@ classification above; if the digest still moves, a new calibration.
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/pull/4411)) | record the decode side with one; the branch models no several API servers, which the complete case's tree did |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | a printed calibration records the pair on one node | [step 3](#3-calibrate-each-side-pair-by-perrys-method), by hand on two nodes |
 | a simulated point at 768 clients or more makes no progress; aiperf ends its warmup on connection resets, and the router logs `router LP: released ... has not reached the router` | the router's HTTP listener takes std's backlog of 128 (`atom/mesh/src/server.rs`), which the first sends overrun | the branch has no fix; the complete case's tree asked for 65535 |
-| a run refuses sides at two aiter stacks | a run reads both sides at one aiter ([#4507](https://github.com/jgong5/ATOM/issues/4507)) | both sides at one stack, or wait for #4507 |
+| a run refuses `... state 2 stacks, and one run reads one platform` | the sides' laws ran two aiter builds and no `--stack` names the platform (`atom/compass/drive/runfile.py::spec`) | name `--stack`: each side then reads its laws at its own build ([#4507](https://github.com/jgong5/ATOM/issues/4507)) |
 | the real run's prefill logs `error: -800` on Store reads | Mooncake Store read failures ([#4505](https://github.com/jgong5/ATOM/issues/4505)) | grade the windows before them ([step 5](#5-before-trusting-the-ranking)) |
 
 ADVICE.md's [Traps](ADVICE.md#traps) list the refusals every search meets.
