@@ -387,22 +387,33 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 
 The first prints the merged tree, then each conflicting file; the second, each file
 outside Compass's paths the merge changes; the third, the branch's commits the user's
-tree lacks that changed one. A commit is Compass's when its subject's scope is
-(`compass:`, `compass(...)`, `tests(compass)`) and it merges no ROCm/ATOM, whose code
-it carries. Then `git switch -c align-<name> <commit>` and `git merge
-origin/feature/atomcompass_new`, where:
+tree lacks that changed one. A commit is Compass's when its subject's type or scope
+names compass (`compass…:`, `<x>(compass…)`, such as `tests(compass)` or the
+router's `atomesh(compass)`) and it merges no ROCm/ATOM, whose code it carries. Then
+`git switch -c align-<name> <commit>` and `git merge origin/feature/atomcompass_new`,
+where:
 
 - **A conflict** keeps the user's behaviour and Compass's hook, both sides where
   they add apart. The case's: `protocol.py` takes Compass's time shim, the
   Mooncake connector keeps both sides' constants, the MoE and kernel files the user's.
 - **A file outside Compass's paths**, by the branch's commits that changed it:
   Compass's alone, kept; others alone, the user's (`git checkout <commit> --
-  <file>`, deleted where the user has none), unless Compass needs it, as
-  [#478](https://github.com/jgong5/ATOM/issues/478)'s router timeout; both,
-  Compass's parts kept and the rest the user's.
+  <file>`, deleted where the user has none); both, Compass's parts kept and the
+  rest the user's. Under the last two, a part Compass needs stays. ALIGNMENT.md
+  section 2 lists the case's: CAP-2 ([#150](https://github.com/jgong5/ATOM/pull/150)),
+  the router's fan-out timeout ([#478](https://github.com/jgong5/ATOM/pull/478)),
+  `--spec-decode-acceptance-rates` ([#1523](https://github.com/jgong5/ATOM/pull/1523)),
+  the atomesh build stamp ([#1153](https://github.com/jgong5/ATOM/pull/1153)), the
+  offload's `lookup_would_defer` clock ([#3759](https://github.com/jgong5/ATOM/issues/3759)),
+  the connector factory's lazy import, the V4.1 connector refusal's words, the
+  router's load-guard type, the agent-team docs and tests. A file the third command
+  lists nothing for changed in a merge's resolution: the case's
+  `kv_store/scheduler.py` held Compass's clock reads alone, kept.
 - **Then it must start.** Run a CPU smoke of the user's shape and the CPU gate on
-  it. A test of what went back to the user's, or of a committed law at the head's
-  digest, fails by design. Where the user's ATOM moved under Compass, fix Compass in
+  it. Two kinds of test fail by design: a test of a branch feature that went back to
+  the user's, not a part Compass needs, and a test of a committed law at the head's
+  digest. A test of a part Compass needs that fails shows the alignment dropped it:
+  restore that part. Where the user's ATOM moved under Compass, fix Compass in
   its own paths, which keeps the digest: the case's `e24b6af82`, `33e0d1fdb` and
   `7c940caa2`, which the head lacks, so a tree with the same features needs their like.
   A wait the user's engine takes on the wall clock, which the gate's clock lint
