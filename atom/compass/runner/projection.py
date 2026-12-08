@@ -212,8 +212,8 @@ def batch_view(
     first pass runs each rank's target token stream unpadded, so its gather is
     always the variable-length one (`EagleProposer.propose`); a block drafter
     pads its passes to the group's `running_bs` (`draft_group_bs`), its
-    gather that batch's blocks from each rank. Its later passes run at
-    `running_bs`, on any step, when it declares a draft graph, else at the
+    gather that batch's blocks from each rank. An MTP drafter's later passes
+    run at `running_bs`, on any step, when it declares a draft graph, else at the
     rows (`draft_bs`), where the gather carries each rank's rows (`draft_rows`):
     every rank decoding, its tokens over a row's query, every row's alike; else
     at least the widest rank's rows and one each peer, an idle one's dummy. A
