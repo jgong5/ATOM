@@ -218,13 +218,13 @@ do not claim green.
 ## The CPU gate container
 
 `gate_cpu.sh` and the two list regenerators run in a container on
-`rocm/atom-dev:nightly_202611240650`, built from upstream `dc6cd23bb` with aiter
-`82b6b4f19`, with no GPU device and the worktree root's parent mounted at its
+`rocm/atom-dev:nightly_202612080903`, built from upstream `798e0a571` with aiter
+`a4be7a9bf`, with no GPU device and the worktree root's parent mounted at its
 own path:
 
 ```
 docker run -d --init --name <user>_gate --network host -v <parent>:<parent> \
-  rocm/atom-dev:nightly_202611240650 sleep infinity
+  rocm/atom-dev:nightly_202612080903 sleep infinity
 docker exec <user>_gate bash -c 'cd /app/ATOM/atom/mesh && cargo fetch --locked'
 docker exec <user>_gate bash -c 'tar -C <tree> --exclude=atom/mesh/target -cf - atom/mesh |
   tar -x -C /tmp && cd /tmp/atom/mesh && cp /app/ATOM/atom/mesh/Cargo.lock . &&
@@ -234,7 +234,7 @@ docker exec <user>_gate python3 -m pip install --no-deps -r <tree>/scripts/compa
 ```
 
 "atomesh's cargo tests run offline" below says why `cargo fetch` runs once. The
-image built atomesh from `dc6cd23bb`'s manifest. When the tree's
+image built atomesh from `798e0a571`'s manifest. When the tree's
 `atom/mesh/Cargo.toml` asks for a crate that lockfile lacks, the gate's cargo
 probe fails offline and a diff touching `atom/mesh` exits 96. The third line
 resolves the tree's manifest starting from the image's lockfile, which adds
