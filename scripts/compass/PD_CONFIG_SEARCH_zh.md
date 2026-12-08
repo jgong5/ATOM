@@ -190,14 +190,14 @@ python3 $T/scripts/compass/fit/dsv41_irsw4/digest.py $D/atom $T/atom/compass/run
 ```bash
 git merge-tree --write-tree --name-only --no-messages <commit> origin/feature/atomcompass_new
 git diff --name-only <commit> <the tree it prints first> -- . ':!*compass*'
-git log --format='%h %s' $(git merge-base <commit> origin/feature/atomcompass_new)..origin/feature/atomcompass_new -- <file>
+git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new -- <file>
 ```
 
-第一条打印合并后的树，然后是每个冲突文件；第二条列出合并改动的、Compass 路径以外的每个文件；第三条列出集成分支上改过某个文件的提交。然后 `git switch -c align-<name> <commit>`，再 `git merge origin/feature/atomcompass_new`，其中：
+第一条打印合并后的树，然后是每个冲突文件；第二条列出合并改动的、Compass 路径以外的每个文件；第三条列出集成分支上、用户树里没有的、改过某个文件的提交。提交标题的 scope 是 Compass 的（`compass:`、`compass(...)`、`tests(compass)`）且不是合入 ROCm/ATOM 的，才算 Compass 的提交；合入 ROCm/ATOM 的提交带的是上游代码。然后 `git switch -c align-<name> <commit>`，再 `git merge origin/feature/atomcompass_new`，其中：
 
 - **冲突**保留用户的行为和 Compass 的钩子，两边各加各的就都保留。案例里：`protocol.py` 改用 Compass 的 time shim，Mooncake 连接器两边的常量都保留，MoE 和 kernel 文件取用户的。
 - **Compass 路径以外的文件**，按集成分支上改过它的提交分：只有 Compass 的提交，保留；只有其他提交，取用户的版本（`git checkout <commit> -- <file>`，用户树里没有的就删掉），除非 Compass 依赖它，比如 [#478](https://github.com/jgong5/ATOM/issues/478) 的路由超时；两类都有，保留 Compass 的部分，其余取用户的。
-- **然后要能跑起来。** 在对齐树上跑用户形状的 CPU 冒烟和 CPU 门禁。测退回用户版本的功能的测试，以及测头部 digest 下入库 laws 的测试，按设计会失败。用户的 ATOM 在 Compass 底下变了的地方，在 Compass 自己的路径里修，digest 不变（`e24b6af82`、`33e0d1fdb`、`7c940caa2`）。用户引擎里按墙钟的等待（门禁的时钟 lint `tests/compass/test_clock_source_lint.py` 会指出）不占仿真时间：把它改到 `atom.utils.clock` 上会改变 digest，所以录制和仿真都用那个提交（`3ba91c202`）。
+- **然后要能跑起来。** 在对齐树上跑用户形状的 CPU 冒烟和 CPU 门禁。测退回用户版本的功能的测试，以及测头部 digest 下入库 laws 的测试，按设计会失败。用户的 ATOM 在 Compass 底下变了的地方，在 Compass 自己的路径里修，digest 不变：案例的 `e24b6af82`、`33e0d1fdb` 和 `7c940caa2` 不在头部上，所以带同样功能的树需要类似的修改。用户引擎里按墙钟的等待（门禁的时钟 lint `tests/compass/test_clock_source_lint.py` 会指出）不占仿真时间：把它改到 `atom.utils.clock` 上会改变 digest，所以录制和仿真都用那个提交（`3ba91c202`）。
 
 案例的每个判断都在 ALIGNMENT.md 第 2、4、5 节。对齐不用 GPU；案例的提交从 `a118d04b8` 到 `d235a70fb`，跨 3.5 小时。
 

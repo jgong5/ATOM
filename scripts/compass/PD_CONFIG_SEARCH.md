@@ -382,12 +382,14 @@ Compass and its hooks on the user's ATOM, and nothing else of the branch.
 ```bash
 git merge-tree --write-tree --name-only --no-messages <commit> origin/feature/atomcompass_new
 git diff --name-only <commit> <the tree it prints first> -- . ':!*compass*'
-git log --format='%h %s' $(git merge-base <commit> origin/feature/atomcompass_new)..origin/feature/atomcompass_new -- <file>
+git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new -- <file>
 ```
 
 The first prints the merged tree, then each conflicting file; the second, each file
-outside Compass's paths the merge changes; the third, the branch's commits that
-changed one. Then `git switch -c align-<name> <commit>` and `git merge
+outside Compass's paths the merge changes; the third, the branch's commits the user's
+tree lacks that changed one. A commit is Compass's when its subject's scope is
+(`compass:`, `compass(...)`, `tests(compass)`) and it merges no ROCm/ATOM, whose code
+it carries. Then `git switch -c align-<name> <commit>` and `git merge
 origin/feature/atomcompass_new`, where:
 
 - **A conflict** keeps the user's behaviour and Compass's hook, both sides where
@@ -401,7 +403,8 @@ origin/feature/atomcompass_new`, where:
 - **Then it must start.** Run a CPU smoke of the user's shape and the CPU gate on
   it. A test of what went back to the user's, or of a committed law at the head's
   digest, fails by design. Where the user's ATOM moved under Compass, fix Compass in
-  its own paths, which keeps the digest (`e24b6af82`, `33e0d1fdb`, `7c940caa2`).
+  its own paths, which keeps the digest: the case's `e24b6af82`, `33e0d1fdb` and
+  `7c940caa2`, which the head lacks, so a tree with the same features needs their like.
   A wait the user's engine takes on the wall clock, which the gate's clock lint
   (`tests/compass/test_clock_source_lint.py`) names, costs no simulated time: moving
   it onto `atom.utils.clock` moves the digest, so record and simulate at that commit
