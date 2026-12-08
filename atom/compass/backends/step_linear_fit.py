@@ -122,7 +122,14 @@ on `step_labels.admit_x`, prices what the forwards of every kind that admit spen
 beyond it, fitted on their `E` with their kind's law as a fixed part. Records
 on too few such forwards give `admit` null, so a run refuses a forward that
 admits a request rather than charge it nothing, and the report says why under
-`unfitted`.
+`unfitted`. Under `step_labels.ADMIT_PARK_ENV` `admit` takes a fourth feature,
+the tokens of the offload-tier loads the forward's DP group parked at its step
+(`ADMIT_PARK_FEATURES`, `step_labels.group_parked`), which a run reads off the
+loads it hands its workers.
+Under `step_labels.SAVE_POLL_ENV` the `prefill.E_out` law, fitted as
+always, gains `step_labels.SAVE_POLL_COLUMN` fitted on what it leaves of its labels
+(`_fit_save_poll`): the Store saves the forward's two previous forwards handed out,
+whose chunks' source-safe reports the engine loop applies in this poll.
 
 Under a launch provider that declares features (`launch_features`), a step it
 predicts otherwise than its line observed refuses, naming it; each host law
@@ -443,6 +450,10 @@ TOKENIZER_FEATURES = ("fixed", "tokens", "chars")
 #: What a forward that admits requests spends once, per prompt token past the
 #: prefix-cache hit and per token within it (`step_labels.admit_x`).
 ADMIT_FEATURES = ("admits", "uncached", "cached")
+#: `ADMIT_FEATURES` and the tokens of the offload-tier loads the forward's DP
+#: group parked at its step (`step_labels.admit_park_x`), under
+#: `step_labels.ADMIT_PARK_ENV`.
+ADMIT_PARK_FEATURES = (*ADMIT_FEATURES, "parked")
 #: The host segments that take a queue column (opt-in; unset: none),
 #: ``Q0:kind.segment,...`` (e.g. ``16:prefill.E,prefill.W_pre``), groups with
 #: their own Q0 joined by ``;`` (``16:prefill.E;64:prefill.E_out``): each
@@ -1205,6 +1216,43 @@ def _host_rows(samples, blocks: int = 0, launch_of=None) -> list[tuple]:
     return rows
 
 
+#: The host law `step_labels.SAVE_POLL_ENV` gives `step_labels.SAVE_POLL_COLUMN`:
+#: a producer's output prefill's `E_out`, the engine loop's poll after the
+#: forward.
+SAVE_POLL_SEGMENT = ("prefill", "E_out")
+
+
+def _with_save_poll(launch_of=None):
+    """`launch_of` (default: a sample's `launch`) with each sample's `save_q12`
+    under `step_labels.SAVE_POLL_COLUMN`."""
+    of = launch_of or (lambda s: s.launch)
+    return lambda s: {**of(s), step_labels.SAVE_POLL_COLUMN: s.save_q12}
+
+
+def _fit_save_poll(members, coef, adopted, weight, host) -> dict:
+    """`step_labels.SAVE_POLL_COLUMN`'s coefficient on `SAVE_POLL_SEGMENT`'s
+    labels `members` (`_host_rows`' rows) less the law just fitted on them
+    (`coef` on `HOST_FEATURES` and the `adopted` columns), by weighted least
+    squares with `weight` (None: each the same), at least 0; the law and its
+    other columns are kept as fitted, so the column takes only what they leave.
+    Added to `host`'s columns; returns the report's figures."""
+    n, k = len(members), len(HOST_FEATURES)
+    x = np.array([r[2] for r in members], dtype=float)
+    cols = np.array([[r[5][f] for f in adopted] for r in members], dtype=float)
+    price = x @ np.array(coef[:k]) + cols.reshape(n, len(adopted)) @ np.array(coef[k:])
+    q = np.array([r[5][step_labels.SAVE_POLL_COLUMN] for r in members], dtype=float)
+    w = np.ones(n) if weight is None else np.asarray(weight, dtype=float)
+    left = np.array([r[3] for r in members]) - price
+    den = float((w * q * q).sum())
+    c = max(0.0, float((w * q * left).sum()) / den) if den > 0 else 0.0
+    kind, segment = SAVE_POLL_SEGMENT
+    host.setdefault("columns", {}).setdefault(kind, {}).setdefault(segment, {})[
+        step_labels.SAVE_POLL_COLUMN
+    ] = c
+    column = step_labels.SAVE_POLL_COLUMN
+    return {"column": column, "coef": c, "samples": int((q > 0).sum())}
+
+
 def _host_price(host, kind, segment, x, launch) -> float | None:
     """What the host entry `host` prices a `kind` forward's `segment` at `x`
     that launched `launch`, its columns included; None with no law."""
@@ -1214,13 +1262,19 @@ def _host_price(host, kind, segment, x, launch) -> float | None:
     return None if c is None else float(np.dot(c, x)) + priced
 
 
-def _admit_rows(samples, host, launch_of=None) -> list[tuple]:
+def _admit_rows(samples, host, launch_of=None, park=False) -> list[tuple]:
     """(`admit_x` of admitted, `E` its kind's law prices, `E`) per sample
     that admits requests, has a positive `E` and a kind with an `E` law;
-    `launch_of` as `_host_rows` takes it."""
+    `launch_of` as `_host_rows` takes it. With `park`, `admit_park_x` of
+    admitted and the sample's `parked` in place of `admit_x`."""
     of = launch_of or (lambda s: s.launch)
+    x = (
+        (lambda s: step_labels.admit_park_x(s.admitted, s.parked))
+        if park
+        else (lambda s: step_labels.admit_x(s.admitted))
+    )
     return [
-        (step_labels.admit_x(s.admitted), base, s.host["E"])
+        (x(s), base, s.host["E"])
         for s in samples
         if s.admitted[0]
         and s.host.get("E", 0) > 0
@@ -1351,6 +1405,9 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
                 },
             }
 
+    save_poll = step_labels.save_poll_on()
+    if save_poll:
+        launch_of = _with_save_poll(launch_of)
     # One run holds out spans of its own steps to choose its launch columns.
     one = len({s.provenance["run"] for s in kept}) == 1
     rows = _host_rows(kept, RUN_BLOCKS if one else 0, launch_of)
@@ -1404,11 +1461,19 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
             if adopted:
                 c = dict(zip(adopted, coef[len(HOST_FEATURES) :]))
                 host.setdefault("columns", {}).setdefault(kind, {})[segment] = c
+            if save_poll and (kind, segment) == SAVE_POLL_SEGMENT:
+                weight = weighed.get("weight")
+                poll = _fit_save_poll(members, coef, adopted, weight, host)
+                figures = figures | {"save_poll": poll}
             report[f"{kind}.{segment}"] = fitted | figures
     _fit_dummy(samples, launch, graphs, host, report, queue)
-    a, base, labels = list(zip(*_admit_rows(kept, host, launch_of))) or [(), (), ()]
+    park = step_labels.admit_park_on()
+    rows = _admit_rows(kept, host, launch_of, park)
+    a, base, labels = list(zip(*rows)) or [(), (), ()]
     try:
-        host["admit"], report["admit"] = _host_law(a, labels, ADMIT_FEATURES, base)
+        host["admit"], report["admit"] = _host_law(
+            a, labels, ADMIT_PARK_FEATURES if park else ADMIT_FEATURES, base
+        )
     except (ValueError, QhullError) as e:
         host["admit"] = None  # a run refuses a forward that admits a request
         report["unfitted"]["admit"] = str(e).splitlines()[0]
@@ -3871,6 +3936,86 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     return law, report
 
 
+def fit_copy_contention(
+    samples, extra, options, law: dict, tracked, directories
+) -> tuple[dict, dict]:
+    """The prefill vector's ``copy_contention`` (`copy_contention.LAW_KEY`) for
+    the copy kinds `tracked`, with `law`, fitted on `samples`, held fixed, and
+    its report: `copy_contention.fit` over every prefill step of `samples` and
+    of `extra`, records only this fit prices (``--contention-run``), each
+    step's label (less its draft-KV pass, as `fit` labels it) against each
+    rank's row priced by the law's prefill vector, plus its contention over
+    the copies its record states on that rank (`copy_contention.record_copies`,
+    from the record directory `directories` names by run). The rows are
+    `fit`'s, under the same `options`, the eager and serial columns as
+    `samples` give them."""
+    from atom.compass.backends import copy_contention
+
+    if not law.get("prefill"):
+        raise ValueError(
+            "copy contention prices the prefill vector, and none was fitted"
+        )
+    form, dp = _options(options)
+    grouping = {
+        "serial": _serial(samples, options),
+        "routing": _routing(options),
+        "buckets": _buckets(options),
+        "eager": _eager_dummies(samples, options),
+        "cold": _cold(options),
+        "share": _share(options),
+        "kda": _kda(options),
+        "cols": _columns(options),
+    }
+    names = list(law["prefill"]["coefficients"])
+    coef = np.array(
+        [law["prefill"]["coefficients"][n] for n in names], dtype=np.float64
+    )
+    every = [
+        (
+            s
+            if s.draft_kv_s is None
+            else dataclasses.replace(s, device_s=s.device_s - s.draft_kv_s)
+        )
+        for s in [*samples, *extra]
+    ]
+    steps, per_run = [], {}
+    for run, ranks in _runs(every, dp).items():
+        copies = copy_contention.record_copies(directories[run], tracked)
+        got, _, _ = _groups(ranks, form, **grouping)
+        n = 0
+        for group in got:
+            first = next(iter(group.values()))
+            if first[0] != "prefill":
+                continue
+            priced = []
+            for rank, row in group.items():
+                x = np.asarray(row[1], dtype=np.float64)
+                if len(x) != len(coef):
+                    raise ValueError(
+                        f"{run} step {first[3]}: a prefill row of {len(x)} features "
+                        f"against the law's {len(coef)} ({', '.join(names)})"
+                    )
+                price = float(x @ coef)
+                bytes_ = copy_contention.record_columns(copies, rank, first[3], price)
+                priced.append((price, bytes_ or {}))
+            steps.append((first[2], priced))
+            n += 1
+        per_run[str(directories[run])] = n
+    if not steps:
+        raise ValueError("no prefill step to fit copy contention on")
+    rates, how = copy_contention.fit(steps, tuple(tracked))
+    entry = {
+        "seconds_per_byte": dict(zip(tracked, rates)),
+        "fit": {"steps": len(steps), "records": per_run, **how},
+    }
+    report = {
+        "kinds": list(tracked),
+        "ms_per_gb": {k: v * 1e12 for k, v in zip(tracked, rates)},
+        **entry["fit"],
+    }
+    return entry, report
+
+
 def _draft_options(options, serial: bool) -> dict:
     """`options` for the draft law, which adds no padding, and adopts no MoE
     column at `dp` 1; above it, over `draft_moe_routing`, the drafter's own
@@ -4520,13 +4665,15 @@ def host_held_out(samples) -> dict:
         host = fit_host(others)[0]
         admit = host.get("admit")
         mine = [s for s in samples if s.provenance["run"] == run]
+        of = _with_save_poll() if step_labels.save_poll_on() else None
         rows = [
             (f"{kind} {segment}", _host_price(host, kind, segment, x, launch), seconds)
-            for kind, segment, x, seconds, _, launch in _host_rows(mine)
+            for kind, segment, x, seconds, _, launch in _host_rows(mine, launch_of=of)
         ]
+        park = bool(admit) and len(admit) == len(ADMIT_PARK_FEATURES)
         rows += [
             ("admit E", admit and base + float(np.dot(admit, a)), e)
-            for a, base, e in _admit_rows(mine, host)
+            for a, base, e in _admit_rows(mine, host, park=park)
         ]
         for band, price, seconds in rows:
             if seconds > 0:
