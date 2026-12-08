@@ -41,8 +41,12 @@ def test_the_per_group_fp8_fused_norm_is_one_leaf_at_tp2(request, tmp_path):
         return
     driverless.install(str(tmp_path), "gfx942")
     driverless.group(2, 1)
-    from atom.config import QuantizationConfig
+    from atom.config import QuantizationConfig, set_current_atom_config
     from atom.model_ops.layernorm import RMSNorm
+
+    # A TP norm's reduce asks the current config whether TBO is on
+    # (`_tbo_aware_tp_reduce`): this process runs none, as a capture's.
+    set_current_atom_config(types.SimpleNamespace(enable_tbo=False))
 
     hf = types.SimpleNamespace(
         torch_dtype=torch.bfloat16, quantization_config=FP8_BLOCK

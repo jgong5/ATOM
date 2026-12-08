@@ -179,8 +179,12 @@ TOTAL_MEMORY_BYTES = 192 * (1 << 30)
 # ATOM's forward -- a fused kernel, one more view -- while the distinct set
 # moves when the kinds of work change, which is the thing worth holding.
 
-TP1_DISTINCT_OPS = 34
-TP2_DISTINCT_OPS = 41
+# Measured again at the merge of ROCm/ATOM 798e0a571: a step with no greedy
+# row selects none (#3839), so `aten.le`, `aten.where` and the argmax's
+# `get_gfx` query are gone, and TP1 looks its embedding up with aiter's
+# replicated kernel rather than `aten.embedding`.
+TP1_DISTINCT_OPS = 31
+TP2_DISTINCT_OPS = 38
 
 # What the width changes, by name. It swaps the embedding for its
 # vocab-parallel form, adds the collectives -- the row-parallel reduces fused
@@ -202,10 +206,13 @@ TP2_ONLY_OPS = (
 # The lines a TP2 decode step issues a collective from. Named, because a
 # collective's operator says what ran and only its call site says which of
 # ATOM's communication paths ran it.
-ROW_PARALLEL = "atom/model_ops/layernorm.py:1018 in _forward_fused_allreduce"
-VOCAB_EMBEDDING = "atom/model_ops/embed_head.py:180 in forward"
-VOCAB_LM_HEAD = "atom/model_ops/embed_head.py:373 in gather_logits"
-SAMPLER = "atom/model_engine/model_runner.py:3642 in postprocess"
+ROW_PARALLEL = (
+    "atom/model_ops/communication_op.py:93"
+    " in tensor_model_parallel_fused_allreduce_rmsnorm"
+)
+VOCAB_EMBEDDING = "atom/model_ops/embed_head.py:179 in forward"
+VOCAB_LM_HEAD = "atom/model_ops/embed_head.py:387 in gather_logits"
+SAMPLER = "atom/model_engine/model_runner.py:4217 in postprocess"
 
 # Where a free symbol stops being free, each as the value it takes and the
 # innermost ATOM frames it takes it through. Three, and in an order: a symbol
@@ -219,7 +226,7 @@ SAMPLER = "atom/model_engine/model_runner.py:3642 in postprocess"
 # bound, `_pad_tokens`, which `stage_decode` calls.
 SITE_ONE = (
     "2",
-    ("atom/model_ops/attentions/backends.py:1317 in _pad_tokens",),
+    ("atom/model_ops/attentions/backends.py:1354 in _pad_tokens",),
 )
 # The H2D publication binds each staged buffer in `ModelRunner.__init__` and
 # checks that its host and device sides have one shape. With a symbol on every
@@ -227,7 +234,7 @@ SITE_ONE = (
 # no staged dimension is free by the time a step begins.
 SITE_TWO = (
     "16384",
-    ("atom/utils/h2d.py:133 in bind", "atom/utils/h2d.py:285 in __init__"),
+    ("atom/utils/h2d.py:133 in bind", "atom/utils/h2d.py:297 in __init__"),
 )
 # The MRoPE positions' host view, reached once site one no longer takes
 # `__index__` of the bound. It slices the staged buffer's flattened numpy array
@@ -236,7 +243,7 @@ SITE_TWO = (
 # so this comes before the publication's count check, `H2D_COUNT_CHECK`.
 SITE_THREE = (
     "2",
-    ("atom/model_ops/attentions/backends.py:1096 in _mrope_cpu_view",),
+    ("atom/model_ops/attentions/backends.py:1139 in _mrope_cpu_view",),
 )
 # The H2D publication's count check, `operator.index` of each staged count.
 H2D_COUNT_CHECK = "atom/utils/h2d.py:51 in _count"
@@ -247,7 +254,7 @@ H2D_COUNT_CHECK = "atom/utils/h2d.py:51 in _count"
 # second site's pin that no specialisation site covers, because a repair inside
 # `__init__` changes what it allocates rather than where a symbol is solved.
 # Measured: 23 buffers, each one host allocation and one numpy view.
-BUFFER_INIT = "atom/utils/__init__.py:715"
+BUFFER_INIT = "atom/utils/__init__.py:723"
 BUFFER_COUNT = 23
 
 # The `torch.cuda` names `_declare_cuda` stubs, which are exactly the names a
@@ -453,18 +460,19 @@ OP_FAMILIES = (
 COST_BEARING_FAMILIES = ("gemm", "attention", "normalisation")
 
 # The applicability of the step-symbol pass: where the traced graph stops being
-# valid. Three kinds of bound, none an equality, which is the same fact as
+# valid. Two kinds of bound, none an equality, which is the same fact as
 # `replacements` being empty:
 #
 # * staging buffers' capacities read against the step's width -- ATOM's
 #   `max_num_batched_tokens`, its largest attention batch and its
 #   `max_num_seqs`;
-# * the H2D publication's slice of a 512-row buffer, which torch guards as
-#   neither empty nor one row short;
-# * the split count of the greedy sampler's argmax, `ceil(1024 / rows)` in
-#   aiter's `topk_per_row_argmax_splits`. It is the tightest of them: the graph
-#   covers decode steps of at most 17 rows, because a wider step launches the
-#   argmax with fewer splits.
+# * the linear-attention decode metadata's copy into a 512-row buffer past the
+#   step's rows (`_attach_gdn_decode_metadata`), which torch guards as neither
+#   empty nor one row.
+#
+# A third, the split count of the greedy sampler's argmax, went with that
+# argmax: a step with no greedy row runs none (#3839), and this one samples
+# every row at its temperature.
 #
 # TP2 installs one fewer of them. The per-token bound is the one that goes: the
 # width halves each rank's share of the rows that bound reads, and what is left
@@ -475,8 +483,6 @@ COST_BEARING_FAMILIES = ("gemm", "attention", "normalisation")
 EXPECTED_GUARDS = {
     1: frozenset(
         {
-            "-(((-1024)//<axis>)) > 60",
-            "-(((-1024)//<axis>)) >= 15",
             "28*<axis> <= 8192",
             "<axis> < 128",
             "<axis> <= 512",
@@ -521,26 +527,25 @@ WIDTH_COUNTED_COPIES = STAGED_COPIES - 1
 # one that only reaches a host value does not, which is why this is asserted
 # rather than left to the digest.
 EXPECTED_HOST_RESOLUTIONS = {
-    "atom/model_ops/attentions/aiter_attention.py:1039 in stage_decode": 1,
-    "atom/model_ops/attentions/aiter_attention.py:1046 in stage_decode": 1,
-    "atom/model_ops/attentions/aiter_attention.py:1048 in stage_decode": 1,
-    "atom/model_ops/attentions/aiter_attention.py:1049 in stage_decode": 2,
-    "atom/model_ops/attentions/backends.py:167 in query_lengths": 1,
-    "atom/model_ops/attentions/backends.py:710 in prepare_block_tables": 1,
-    "atom/model_ops/attentions/backends.py:1094 in _mrope_cpu_view": 1,
-    "atom/model_ops/attentions/backends.py:1096 in _mrope_cpu_view": 1,
-    "atom/model_ops/attentions/backends.py:1149 in _build_mrope_decode_positions": 1,
-    "atom/model_ops/attentions/backends.py:1236 in decode_spans": 1,
-    "atom/model_ops/attentions/backends.py:1237 in decode_spans": 1,
-    "atom/model_ops/attentions/backends.py:1317 in _pad_tokens": 2,
-    "atom/model_ops/attentions/backends.py:1318 in _pad_tokens": 2,
+    "atom/model_ops/attentions/aiter_attention.py:1068 in stage_decode": 1,
+    "atom/model_ops/attentions/aiter_attention.py:1075 in stage_decode": 1,
+    "atom/model_ops/attentions/aiter_attention.py:1077 in stage_decode": 1,
+    "atom/model_ops/attentions/aiter_attention.py:1078 in stage_decode": 2,
+    "atom/model_ops/attentions/backends.py:176 in query_lengths": 1,
+    "atom/model_ops/attentions/backends.py:753 in prepare_block_tables": 1,
+    "atom/model_ops/attentions/backends.py:1137 in _mrope_cpu_view": 1,
+    "atom/model_ops/attentions/backends.py:1139 in _mrope_cpu_view": 1,
+    "atom/model_ops/attentions/backends.py:1192 in _build_mrope_decode_positions": 1,
+    "atom/model_ops/attentions/backends.py:1274 in decode_spans": 1,
+    "atom/model_ops/attentions/backends.py:1354 in _pad_tokens": 2,
+    "atom/model_ops/attentions/backends.py:1355 in _pad_tokens": 2,
     "atom/model_ops/attentions/token_layout/batch_ids.py:53 in build_batch_ids": 1,
     "atom/model_ops/attentions/token_layout/batch_ids.py:86 in build_cu_seqlens": 2,
-    "atom/model_engine/model_runner.py:620 in prepare_input_ids": 3,
-    "atom/model_engine/model_runner.py:721 in _stage_input_ids": 1,
-    "atom/model_engine/model_runner.py:724 in _stage_input_ids": 1,
-    "atom/model_engine/model_runner.py:2800 in prepare_sample": 1,
-    "atom/model_ops/sampler.py:49 in _apply_greedy_tokens": 1,
+    "atom/model_engine/model_runner.py:642 in prepare_input_ids": 3,
+    "atom/model_engine/model_runner.py:691 in _stage_input_ids": 2,
+    # whether any row samples greedily, read on the host (#3839)
+    "atom/model_engine/model_runner.py:902 in _any_greedy": 1,
+    "atom/model_engine/model_runner.py:3207 in prepare_sample": 1,
     "atom/utils/forward_context.py:372 in decide": 1,
     H2D_COUNT_CHECK: WIDTH_COUNTED_COPIES,
 }
@@ -1620,7 +1625,10 @@ class _TritonLaunches:
 
 
 def _decode_batch(width=DECODE_SEQS, axis=None):
-    """Two sequences of one token each, built the way ATOM builds a dummy step.
+    """Two sequences of one token each, built the way ATOM builds a dummy step,
+    but not marked one: a dummy decode builds no linear-attention metadata
+    (`GDNStateMixin.finish_decode`, the pre-KV warmup's), so its GDN layers
+    would return zeros and the trace would hold no recurrence.
 
     Two, not one: a dimension whose trace-time hint is 1 is silently specialised
     to a constant, and a decode step has exactly one token per sequence, so a
@@ -1663,7 +1671,7 @@ def _decode_batch(width=DECODE_SEQS, axis=None):
         total_tokens_num_decode=width,
         total_seqs_num=width,
         total_seqs_num_decode=width,
-        is_dummy_run=True,
+        is_dummy_run=False,
     )
     if axis is not None:
         for name in STEP_WIDTH_FIELDS:
@@ -2286,8 +2294,8 @@ def test_a_decode_step_traces_at_both_widths():
 
     Both inventories are diagnostic, and the record says so because it counted
     the raw kernels it skipped, not because a literal says it: the Triton
-    kernels the config predicts, and the two FlyDSL kernels of the greedy
-    sampler's argmax in aiter, the same at both widths.
+    kernels the config predicts, and no FlyDSL kernel -- the step samples no
+    row greedily, so aiter's argmax does not run (#3839) -- at both widths.
     """
     tp1 = capture(1)
     tp2 = capture(2)
@@ -2296,10 +2304,7 @@ def test_a_decode_step_traces_at_both_widths():
         assert record["atom_package"].startswith(tree_root)
         assert record["ops"] > 0
         assert record["triton_launches"] == raw_triton_launches()
-        assert record["flydsl_launches"] == {
-            "launch_argmax_slice": 1,
-            "launch_argmax_fold": 1,
-        }
+        assert record["flydsl_launches"] == {}
         assert record["diagnostic_inventory"] is True
         assert record["model"]["architecture"] == "Qwen3_5ForConditionalGeneration"
     assert len(tp1["distinct_ops"]) == TP1_DISTINCT_OPS
@@ -2372,7 +2377,7 @@ def test_apply_simulated_tp_is_called_only_where_the_capture_does_not_go():
         "apply_simulated_tp": {("atom/model_engine/model_setup.py", "init_model_env")},
         "init_model_env": {
             ("atom/model_engine/model_runner.py", "_setup_device_and_distributed"),
-            ("atom/model_loader/weight_cache/daemon.py", "_serve_rank"),
+            ("atom/model_loader/weight_cache/daemon.py", "_init_env"),
         },
     }
     # And that method is the one the capture's runner replaces.

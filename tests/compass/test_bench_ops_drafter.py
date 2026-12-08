@@ -633,9 +633,11 @@ def test_the_draft_block_takes_what_its_drafter_builds_from_its_anchors(rehearse
 def test_the_draft_kv_tail_and_the_cursor_commit_take_what_atom_passes_them(
     rehearsed,
 ):
-    """The draft-KV tail of a replayed prefill takes the step's positions at
-    its tail's rows, and a decode's cursor commit its block's anchor rows and
-    its step's segment starts, each request its own staged rows."""
+    """The draft-KV tail takes its decoder step's positions, cut to that
+    step's rows (#4104): at the replayed prefill the tail's one request holds
+    all 124 of the step's rows, so the step's own; and a decode's cursor commit
+    its block's anchor rows and its step's segment starts, each request its own
+    staged rows."""
     tail = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
     commit = "atom.model_ops.attentions.deepseek_v41.speculative:_launch_commit_cursors"
     taken = {
@@ -645,7 +647,7 @@ def test_the_draft_kv_tail_and_the_cursor_commit_take_what_atom_passes_them(
         if r["op"] == op
     }
     assert taken == {
-        ("prefill T=124 B=1", tail, "positions", "plan.tail_rows.positions"),
+        ("prefill T=124 B=1", tail, "positions", "step.positions"),
         ("decode B=4", tail, "positions", "step.positions"),
         ("decode B=4", commit, "anchors", "draft_step.rows"),
         ("decode B=4", commit, "starts", "step.cu_seqlens_q"),
