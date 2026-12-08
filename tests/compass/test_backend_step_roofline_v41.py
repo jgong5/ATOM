@@ -81,6 +81,28 @@ def test_a_layer_reads_the_top_k_it_is_given_and_scores_at_most_its_candidates(
 
 
 @BOUND
+def test_an_fp8_pool_is_read_at_a_byte_and_multiplied_at_qs_format(spec):
+    # The choosing layer above over an fp8 pool (`--kv_cache_dtype fp8`),
+    # where ATOM runs Q in MXFP8: its window and top 2 read at a byte each,
+    # its products at fp8, Q read at a byte; the indexer and O as at bf16.
+    dims = (2, 8, 4, 3, 2, 3, 4, 1)
+    layer = Module("attn", "sparse_attention", dims, "fp8", act="fp8")
+    rows = [(3, 10, False), (1, 7, True)]
+    keys = scored = 0
+    for q, kv, _ in rows:
+        for p in range(kv - q + 1, kv + 1):
+            keys += min(p, 4) + min(p // 3, 2)
+            scored += min(p // 3, 1)
+    read = (4 + 2) + (4 + 2)
+    attention = Work({"fp8": 4 * 2 * 8 * keys}, 4 * 2 * 8 * (1 + 2) + read * 8)
+    index = Work({"fp8": 2 * 3 * 4 * scored}, 2 * 4)
+
+    assert _cost([layer], view(*rows), spec)["roofline.sparse_attention"] == (
+        pytest.approx(_module(attention + index, spec))
+    )
+
+
+@BOUND
 def test_index_keys_and_the_fused_norm_by_hand(spec):
     keys = Module("attn.indexer", "index_keys", (4, 8, 3), "fp8")
     norm = Module("attn.qk_norm", "norm", (12, 8))
@@ -267,10 +289,14 @@ for name, step in steps.items():
                     for terms in (cost.terms, cost.draft_terms)]
 found = [[m.draft, m.replay, m.kind, m.dims, m.fmt, m.act] for m in modules]
 logits = [m.name for m in modules if m.logits]
-config.kv_cache_dtype = "fp8"  # a pool format the walk does not price
+config.kv_cache_dtype = "fp8"  # the recipes' pool: fp8 rows, its window fp8
+fp8 = [[m.kind, m.fmt, m.act] for m in walk(tree, draft)]
+fp8_steps = StepRooflineBackend(spec, walk(tree, draft))
+fp8_priced = {name: fp8_steps.price(step).seconds for name, step in steps.items()}
+config.kv_cache_dtype = "fp16"  # a pool format the walk does not price
 other = [m.name for m in walk(tree, draft) if m.kind == "unclassified"]
-print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": other,
-                  "logits": logits}))
+print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
+                  "fp8_priced": fp8_priced, "other": other, "logits": logits}))
 """
 
 
@@ -310,8 +336,17 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
 
     assert done["kept"]
     assert not [m for m in found if m[2] == "unclassified"]
-    # Under a KV cache of another format the attention is refused, by name.
-    assert done["fp8"] == [
+    # Under an fp8 pool every module classifies, the attention reading it
+    # with an fp8 Q and the draft its fp8 window; under a format it does not
+    # price the attention is refused, by name.
+    fp8 = collections.Counter(tuple(m[:2]) for m in done["fp8"])
+    assert not [m for m in fp8 if m[0] == "unclassified"]
+    acts = {m[2] for m in done["fp8"] if m[0] == "sparse_attention"}
+    assert fp8["sparse_attention", "fp8"] == sum(attention.values())
+    assert acts == {"fp8"}
+    assert fp8["block_attention", "fp8"] == 3
+    assert not fp8["sparse_attention", "bf16"]
+    assert done["other"] == [
         "Attention at layers.0.attn",
         "DraftAttention at drafter.mtp.0.attn",
     ]
@@ -391,6 +426,9 @@ def test_the_v41_flash_tp4_dspark_steps_price_target_and_draft_apart(built):
     assert target["middle"] < target["prefill"]
     assert "roofline.lm_head" not in priced["middle"][0]
     assert draft["middle"] == 0 < draft["prefill"]
+    # An fp8 pool reads each KV entry at half bf16's bytes: no step costs more.
+    for name, seconds in done["fp8_priced"].items():
+        assert 0 < seconds <= target[name] + draft[name]
 
 
 MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-gpu40.json"
