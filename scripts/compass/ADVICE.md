@@ -13,6 +13,8 @@ records, fits, real runs and grading. This page uses its variables, its platform
 readings and, for a search that prints a command and the commands it prints, its
 GPU container, and never grades. [USER_QUICKSTART.md](USER_QUICKSTART.md) predicts
 one configuration on a host with no GPU at all.
+[PD_CONFIG_SEARCH.md](PD_CONFIG_SEARCH.md) orders these steps for a P/D ratio
+and parallel-shape search, and walks a complete case.
 
 ## Limits
 
@@ -468,8 +470,8 @@ side priced by its own laws
 ([19_adoption.md, D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
 [spaces/deepseek-v4.1-cell-x-mi355x-pit2.json](spaces/deepseek-v4.1-cell-x-mi355x-pit2.json)
 searches cell X's side pair as 4P4D, 5P4D and 4P3D at 512 clients;
-[the example below](#example-the-latest-stack-calibrated-by-perrys-method)
-walks a search from a recipe's latest stack to its results.
+[PD_CONFIG_SEARCH.md](PD_CONFIG_SEARCH.md) walks a P/D search from a recipe to
+its results, its calibration included.
 
 - **The shapes.** A block's `deployment` takes `<x>p<y>d`, x and y positive
   integers with no leading zero; `1p1d` is one instance a side. List the shapes
@@ -492,9 +494,9 @@ walks a search from a recipe's latest stack to its results.
   [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md). The commands `compass advice`
   prints for it are designed in
   [#4492](https://github.com/jgong5/ATOM/issues/4492); until they land, the
-  `calibrate.sh` command it prints for a P/D side is not that route, and the
-  [example](#example-the-latest-stack-calibrated-by-perrys-method) takes it by
-  hand.
+  `calibrate.sh` command it prints for a P/D side is not that route, and
+  [PD_CONFIG_SEARCH.md](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-perrys-method)
+  takes it by hand.
 - **The KV link.** Mooncake moves a point's KV through the NICs, never the
   GPUs' links, so an xPyD space names in `machine.network` the link its KV
   moves over; cell X's names the link its 1P1D record's own writes were fitted
@@ -542,137 +544,6 @@ xPyD leaves out:
 - sides at two aiter stacks, which a run refuses;
 - a setting for one instance apart from the rest of its side;
 - a Store whose capacity scales with the concurrency, which 1P1D lacks too.
-
-### Example: the latest stack, calibrated by Perry's method
-
-[spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json)
-searches the side pair of the latest stack in ROCm/ATOM's
-[`recipes/DeepSeek-V4.1-Flash-PD.md`](https://github.com/ROCm/ATOM/blob/0d1da623a472abc3204f8aa98945573be0ebb5da/recipes/DeepSeek-V4.1-Flash-PD.md#latest-stack-setup-c512-c2048),
-P DEP2 and D DEP8, as shapes 1P1D to 6P2D at 512, 768 and 1280 clients. The team
-ran that search by hand on an experiment tree, the recipe's ATOM tree with this
-branch merged. Its files are on the team NFS under `/share_nfs/xingjche/c512opt/`,
-named below from there; its scripts show the parameters, and are not commands to
-run.
-
-**The space file**, by step 1's rules from the recipe's `start_p` at DEP2 and its
-D command:
-
-- What both sides set alike is in `common`, the rest in each side's block. D's
-  command gives `--max-num-batched-tokens` twice; ATOM's parser keeps the second,
-  1024.
-- The departures are what an instance takes from its own node: addresses, ports
-  and cards (`--data-parallel-*`, `ATOM_DP_*`, `ROCR_VISIBLE_DEVICES` and
-  `ATOM_GPU_UUID_ORDER`, which only the recipe's card-selection patch reads), and
-  pit2's NIC and Mooncake transport variables, as cell X's.
-- `ATOM_KV_OFFLOAD_EXTRA_CONFIG` is prefill instance 0's, at the addresses of the
-  study's c512 1P1D record: no block sets one instance apart.
-- One Store entry and one link serve every concurrency, those fitted to that
-  record (`fitsL/recP2D8b_c512/`: `mooncake_store_entry_fast.json`, 256 GiB, and
-  `link.json`). The recipe's Store is 2 TiB at c768 and c1280, and the study gave
-  each concurrency its own record's entry, at the recipe's size, and link, and its
-  own host laws; a candidate takes one entry at all its concurrencies, so a search
-  at both sizes takes a space file each.
-- The store is a new one, `/share_nfs/xingjche/dsv41pd/cstore`: the study's
-  stores hold laws at its tree's ATOM digest, which the head does not read.
-
-**The check**, at the head of 2026-12-08, in a CPU container as
-[Before the first search](#before-the-first-search) sets one up. Each candidate
-prints its departures, then:
-
-```
-  looked up in /share_nfs/xingjche/dsv41pd/cstore
-  law prefill: refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
-  law decode: calibrate, requirement 1: no step linear law at its key, ... platform {'device': 'MI355X gfx950', 'software_stack': 'rocm 7.2.4 / aiter 41d4d8d7e / rccl 2.27.7', ...}, in /share_nfs/xingjche/dsv41pd/cstore, ...
-  readings prefill: refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
-  readings decode: measure, requirement 1: resolution names its answer: no entry for memory_readings(...)...
-  state: refused
-    refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB
-```
-
-It ends `0 points searchable`. The recipe's prefill takes `--enable-eplb`, which
-this branch's DeepSeek-V4.1 refuses: ROCm/ATOM#3186 brought EPLB to it upstream,
-and the study's tree carried it, but this branch does not. Departing from EPLB is
-the user's decision. With `--enable-eplb`, `--eplb-config` and
-`ATOM_EPLB_MAX_REBALANCES` departed, both sides read `calibrate`, and every
-candidate:
-
-```
-  state: missing a law
-    made by: no calibrate.sh command: it records both sides on one node, and they take 10 cards, where a node holds 8; a deployment across two nodes is not one command
-```
-
-The platform read is the committed copy's, whose aiter is not the latest
-stack's, so the target's platform readings go into the store before the first
-calibration (Before the first search).
-
-**The calibration, by Perry's method**, by hand on two nodes until
-[#4492](https://github.com/jgong5/ATOM/issues/4492)'s commands land. The study's
-steps:
-
-1. **Cell B records** of the side pair: P DEP2 on two cards of one node, D DEP8
-   on all eight of another (`gpool acquire -g 2,8`), D with one API server, as
-   `compass record` refuses more, and a 32 GiB Store. `perry/ours/goCB.sh` takes
-   the lease and starts the sides and the Store; `perry/ours/recCB.sh` runs
-   `deploy.sh record` and the segments one after another. `runsL/cbcal1` holds the
-   designed segments `sd`, `sp`, `b40`, `b48`, `ldp`, `ldl`, `ldl2` and `pb64`
-   (`perry/ours/design_b8.py`) and `pbadd` (`design_pbadd8.py`); `runsL/cbcal1c`
-   the agentx segments at c64, c32, c16 and c8, 600 s each, recorded again after
-   cbcal1's Store failed to clear before them.
-2. **The prefill side's laws**: `perry/ours/fitCB.sh` runs the fits of
-   [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md) on the Cell B records and two
-   900 s 1P1D records, `runsL/recP2D8b_c256` and `recP2D8b_c427`: `compass fit
-   host` once for each concurrency's term for the recipe's tokenizing ingress in
-   front of the router; `compass fit steps` with
-   `COMPASS_FIT_COPY_CONTENTION=load` and without `--keep-peer-tail`, which
-   fitted `prefill.peer_small` to 2.37 s on these records; then the admit
-   parameters. Into `perry/ours/fitout/cbfit3/`: step law `0dbfda21825c`, host
-   laws `1c27c06439b7`, `6aed8a79fbd7` and `e7b022bef62f` for c512, c768 and
-   c1280, and `switches.env`, the IRSW4 switches a simulation runs under.
-3. **The decode side's step law**, `99ebcdbb7777`: one D DEP8 server on one
-   node, designed by wuhuikx/LLM-Booster#739's method (`calD/calD_go.sh`; record
-   and fit in `calD/calD_f1_080215/`). Each concurrency's decode host law is its
-   1P1D record's.
-4. **A check against real runs** before the search, each request paired with its
-   real one (`perry/ours/val/`): mean TTFT −9.2% on the c427 record and −4.0% on
-   the c512 one.
-
-**The results.** `gridq8.sh` ran each point as a 3600 s `deploy.sh run` through
-`irsw4/simIR.sh`, under `switches.env`, D at the recipe's four API servers
-(`analysis/perryA_grid_metrics.jsonl`):
-
-| Clients | Shape | GPUs | Throughput per GPU (tok/s) | ITL p50 (ms) | TTFT p50 / p90 (ms) |
-|---:|---|---:|---:|---:|---|
-| 512 | 1P1D | 10 | 301,548 | 4.43 | 2,414 / 9,471 |
-| 512 | 2P1D, the recipe's | 12 | 279,598 | 4.48 | 411 / 894 |
-| 512 | 3P1D | 14 | 240,984 | 4.49 | 308 / 618 |
-| 512 | 3P2D | 22 | 158,011 | 3.83 | 296 / 619 |
-| 512 | 4P2D | 24 | 145,079 | 3.83 | 253 / 511 |
-| 512 | 5P2D | 26 | 134,103 | 3.83 | 235 / 464 |
-| 768 | 1P1D | 10 | 323,194 | 4.50 | 16,512 / 22,449 |
-| 768 | 2P1D, the recipe's | 12 | 407,796 | 5.19 | 639 / 1,447 |
-| 768 | 3P1D | 14 | 353,232 | 5.20 | 399 / 767 |
-| 768 | 3P2D | 22 | 234,564 | 4.18 | 384 / 761 |
-| 768 | 4P2D | 24 | 215,320 | 4.18 | 307 / 608 |
-| 768 | 5P2D | 26 | 198,950 | 4.18 | 268 / 527 |
-| 1280 | 2P1D | 12 | 551,010 | 6.29 | 5,015 / 12,529 |
-| 1280 | 3P1D, the recipe's | 14 | 536,606 | 7.01 | 773 / 1,621 |
-| 1280 | 4P1D | 16 | 474,925 | 7.03 | 520 / 953 |
-| 1280 | 4P2D | 24 | 346,653 | 4.70 | 507 / 1,012 |
-| 1280 | 5P2D | 26 | 320,687 | 4.70 | 400 / 781 |
-| 1280 | 6P2D | 28 | 298,624 | 4.71 | 344 / 674 |
-
-Against the recipe's real runs (`analysis/errA*.txt`, simulated over real, less
-one): c512 2P1D over the whole run, throughput per GPU −1.1%, ITL p50 +5.5%, TTFT
-p50 +9.8%; c1280 3P1D over 0 to 900 s and 900 to 1800 s, −0.4% and −0.2%, +0.5%
-both, +8.9% and +7.7%. The real c768 run, and c1280's from about 2,000 s, met Store
-read failures ([#4505](https://github.com/jgong5/ATOM/issues/4505)), which raise
-their TTFT and which no simulation models.
-
-At the head the same commands calibrate anew, since the study's laws are keyed by
-its tree's ATOM digest. Beside EPLB, that tree had two things the head lacks: the
-platform read at one side's stack where P and D run two aiter builds, as the
-recipe's do (sides at two aiter stacks, above), and a model of D's four API
-servers (its `atom/compass/run/api_workers.py`).
 
 ## With an agent
 
