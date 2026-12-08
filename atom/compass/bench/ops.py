@@ -662,6 +662,8 @@ V41_NAMES = {
     ("aten.index.Tensor", "self", "kv"): (f"{_CACHE}.0", f"{_CACHE}.1"),
     # the sampler's request of each draft row, a search of its drafts' counts
     ("aten.searchsorted.Tensor", "sorted_sequence"): "cu_num_draft_tokens",
+    # the same counts' prefix, which a sampled verify's one pick takes (#3863)
+    ("aiter_routed.spec_verify_pick.default", "cu_draft"): "cu_num_draft_tokens",
     ("aten.index_put_.default", "indices"): ("plan.tail_rows", "plan.last_rows"),
     # the cursor write, `cursor[step.slots[:n].long()] = staged[:n]`, whose
     # values at one row are the staging's first, its unit dim dropped
@@ -819,6 +821,11 @@ BLOCK = {
     (f"{_V41}.dspark:draft_step_indices", "positions"): "anchors",
     (f"{_V41}.rope_window:_launch_rope_window", "positions"): "positions",
     ("atom.model_ops.sparse_attn_v4:_sparse_attn_triton", "topk_idxs"): "indices",
+    # The same list over the context and draft keys where each lies.
+    (
+        "atom.model_ops.sparse_attn_two_buffers:sparse_attn_two_buffers",
+        "topk_idxs",
+    ): "indices",
     **{(inverse, "positions"): "positions" for inverse in INVERSE},
 }
 #: DeepSeek-V4.1's leaves whose positions a replayed prefill gathers on the

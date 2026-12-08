@@ -163,6 +163,7 @@ def test_linear_attention_counts_the_recurrence_and_each_row_s_state():
     "name, table, index",
     [
         ("aiter.masked_embedding.default", "weight", "x"),
+        ("aiter.replicated_embedding.default", "weight", "x"),
         ("aten.embedding.default", "weight", "indices"),
         ("aten.index.Tensor", "self", "indices"),
     ],
