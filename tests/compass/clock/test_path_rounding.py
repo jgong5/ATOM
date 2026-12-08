@@ -27,9 +27,9 @@ What each group defends:
   any path of one or two hops with no delay between brings, hop by hop, and
   every term, one hop's included, leaves off `PATH_SLACK_S`.
 * **A return through an LP in TAR** (#4510). A ceiling adds that term to its
-  grant ``g``, ``g + ((N[j] - g) + L)``, where the LP sends at ``N[j] + L``:
-  of #4510's 2,000,000 draws, 8 put the ceiling above that send when the term
-  kept its whole lookahead.
+  grant ``g``, ``g + ((N[j] - g) + L)``, where the LP sends at ``N[j] + L``;
+  with the term's whole lookahead, some of #4510's draws put the ceiling above
+  that send.
 * **The run file's refusals**, which keep the slack above what a path rounds
   by: a ``bound_s`` past 2**24 s, and a lookahead under twice the slack.
 """
