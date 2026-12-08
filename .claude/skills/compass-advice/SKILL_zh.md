@@ -69,13 +69,19 @@ CPU 上仿真每个可搜索的点，一个点可能要几个小时：有可搜�
 P/D 两侧：这一对的 Cell B 设计 1P1D 录制，用 IRSW4 工具拟合；D 侧的 step law 来自单机
 [#739](https://github.com/wuhuikx/LLM-Booster/issues/739) 设计。[#4492](https://github.com/jgong5/ATOM/issues/4492)
 合入之前，`compass advice` 给 P/D 一侧打印的是 1P1D `calibrate.sh` 命令，不是这条路线：按打印的原样展示它和它的
-说明，并讲明这一点。cell X 这一对和 IRSW4 录的参数逐项相同，它改为重新建 key 并用一次真跑检查
-（[#4492 的裁决](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)）。其他情况，按完整案例的
-做法向用户展示手工路线，每一步都给出卡和时间：
+说明，并讲明这一点。
+
+cell X 这一对和 IRSW4 录的参数逐项相同，它等 #4492：按
+[#4492 的裁决](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)，#4492 的复现把 IRSW4 的 law
+重新建 key 到 head，并用一次真跑检查。这是 #4492 的设计拆出的任务，还没进分支；其中的重新建 key 不是本 skill 的步骤。
+它进分支之前，cell X 和其他对一样走下面的手工路线；也告诉用户可以选择等那个任务。
+
+按完整案例的做法向用户展示手工路线，每一步都给出卡和时间：
 
 1. **D 侧的 step law**：在一台服务上、用 D 侧的参数，走
    [calib/README.md 第 3 节](../../../scripts/compass/calib/README.md#3-the-steps-with-their-commands) 的步骤，
-   由 `cal_v1.sh` 录制。完整案例：一台 D DEP8 服务，8 卡，连同冒烟录制约 1 小时。
+   由 `cal_v1.sh` 录制；[`compass-calibration`](../compass-calibration/SKILL.md) skill 带 agent 走这些步骤，
+   包括按这一侧的 TP、DP 或 EP 调整设计。完整案例：一台 D DEP8 服务，8 卡，连同冒烟录制约 1 小时。
 2. **这一对的录制**：Perry 的设计段，按这一对的部署生成，用这一对的 `deploy.sh record` 跑，另加两个并发下的高负载
    1P1D 录制。这一对放得进一台机器就用一台，放不下就用两台。完整案例：P DEP2 用 2 卡，D DEP8 用 8 卡，两台机器，
    Cell B 录制约 2.5 小时。

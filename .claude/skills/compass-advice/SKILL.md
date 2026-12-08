@@ -90,15 +90,24 @@ by the IRSW4 tools, with the decode side's step law from a one-server
 [#739](https://github.com/wuhuikx/LLM-Booster/issues/739) design. Until
 [#4492](https://github.com/jgong5/ATOM/issues/4492) lands, `compass advice` prints a 1P1D
 `calibrate.sh` command for a P/D side, which is not that route: show it as printed, with its
-notes, and say so. Cell X's pair, which IRSW4 recorded flag for flag, is re-keyed and checked
-on one real record instead ([#4492's Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)).
-Otherwise show the user the by-hand route, as the complete case ran it, each step with its
-cards and time:
+notes, and say so.
+
+Cell X's pair, which IRSW4 recorded flag for flag, waits on #4492: by
+[its Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711), #4492's
+reproduction re-keys IRSW4's laws to the head and checks them on one real record. That is a
+task #4492's design cuts, not yet on the branch, and its re-key is not a step of this skill.
+Until it lands, cell X takes the by-hand route below like any other pair; tell the user they
+may wait for that task instead.
+
+Show the user the by-hand route, as the complete case ran it, each step with its cards and
+time:
 
 1. **The decode side's step law**: the steps of
    [calib/README.md section 3](../../../scripts/compass/calib/README.md#3-the-steps-with-their-commands)
-   on one server under the decode side's arguments, `cal_v1.sh` recording. The complete case:
-   one D DEP8 server on 8 cards, about 1 hour with its smoke record.
+   on one server under the decode side's arguments, `cal_v1.sh` recording; the
+   [`compass-calibration`](../compass-calibration/SKILL.md) skill takes an agent through them,
+   adapting the design to the side's TP, DP or EP included. The complete case: one D DEP8
+   server on 8 cards, about 1 hour with its smoke record.
 2. **The pair's records**: Perry's designed segments, generated for the pair's deployment and
    run through `deploy.sh record` of the pair, plus high-load 1P1D records at two
    concurrencies. One node when the pair fits on it, two when it is wider. The complete case:
