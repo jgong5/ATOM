@@ -367,20 +367,23 @@ exists; fitting and searching meet only through the artifact store and a calibra
 `status` file (D113). The search consumes laws and calls the reuse check (D112); it owns
 no calibration, fitting, reuse judgement or version management, and reaches profiling
 (D114) and the views (D115) only through files in each run's directory. A user guide
-comes first, and no skill: `scripts/compass/ADVICE.md`, linked both ways with
-`QUICKSTART.md` and #2893's page, gives each step one command and its expected output,
-has a section on filling the space file (D110) and states D109's limits, exact enough
-that an agent following it fills the development template's space file from the
-recipe D116 names. An agent shows the user a printed calibration's GPU time, starts it
-in the background only on the user's yes, reruns `compass advice` later rather than
-waiting, and adds no judgement of its own.
+comes first: `scripts/compass/ADVICE.md`, linked both ways with `QUICKSTART.md` and
+#2893's page, gives each step one command and its expected output, has a section on
+filling the space file (D110) and states D109's limits, exact enough that an agent
+following it fills the development template's space file from the recipe D116 names.
+An agent enters it through the `compass-advice` skill (`.claude/skills/compass-advice/`),
+which follows the guide step by step and restates none of its commands. An agent shows
+the user a printed calibration's GPU time, starts it in the background only on the
+user's yes, reruns `compass advice` later rather than waiting, and adds no judgement of
+its own.
 
 **Reason.** A calibration spends GPU hours and a search CPU minutes: apart, each half is
 built and replaced alone, and a rerun takes up whatever calibration has finished; a guide
 an agent follows saves the user the split's round trips. **Basis.** The owner on #3355 and
 #3363; `07` D37; #2317 (`calibrate.sh` plans nothing). A skill needs its own ruling: the
 [#2722 Ruling](https://github.com/jgong5/ATOM/issues/2722#issuecomment-6678010091)
-removed `compass-onboard`.
+removed `compass-onboard`, and the owner's [ruling on #4533](https://github.com/jgong5/ATOM/pull/4539#issuecomment-7511780917) added
+`compass-advice`.
 
 **Rejected.** `compass advice` calibrating what a candidate lacks, one command from space
 to recommendation: it would spend GPU hours without the user's yes and own the
@@ -450,7 +453,7 @@ answers a changed SLO.
 ## D110. The space file
 
 **Rule.** The user provides the space, by hand or through an agent that fills it,
-following the guide, not a skill (D108), from what the user asks for, a recipe or the
+following the guide, or the skill on it (D108), from what the user asks for, a recipe or the
 user's real-run arguments. It states the model, the machine, the shared store (D113), the
 workload (traces and concurrencies), the SLO, the ATOM arguments every candidate shares,
 the dimensions searched with their values, exclusions, arguments that vary with the
@@ -1946,7 +1949,7 @@ moved or deleted line weighing a quarter:
 
 | # | Decision | Date |
 |---|---|---|
-| D108 | Fitting apart from searching: a candidate is simulated once its law exists; the halves meet only through the store and a calibration's `status` file, the search owning no calibration, fitting, reuse judgement or version management. A user guide, `scripts/compass/ADVICE.md`, exact enough that an agent following it fills the development template's space file, and no skill; an agent starts a calibration only on the user's yes. | 2026-11-13 ([#3355](https://github.com/jgong5/ATOM/issues/3355), [#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6845852318)) |
+| D108 | Fitting apart from searching: a candidate is simulated once its law exists; the halves meet only through the store and a calibration's `status` file, the search owning no calibration, fitting, reuse judgement or version management. A user guide, `scripts/compass/ADVICE.md`, exact enough that an agent following it fills the development template's space file, entered by an agent through the `compass-advice` skill, which follows it; an agent starts a calibration only on the user's yes. | 2026-11-13 ([#3355](https://github.com/jgong5/ATOM/issues/3355), [#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6845852318)); the skill 2026-12-08 ([ruling on #4533](https://github.com/jgong5/ATOM/pull/4539#issuecomment-7511780917)) |
 | D109 | `compass advice SPACE OUT` checks each candidate (searchable, missing a law, calibrating, refused) and each point's readings (missing readings, with the `measure memory` command `run --check` prints), simulates each searchable point on a fresh server with no step roofline, and writes the results; it never calibrates, and runs at the integration head, on any host's CPU with no GPU device. Amends `13` D80: it starts the client and takes a workload, and `run --check` resolves a prefill or decode side. | 2026-11-13 (#3355, #3363); any host's CPU with no GPU device 2026-11-24 ([#4006 Ruling](https://github.com/jgong5/ATOM/pull/4006#issuecomment-7130990480)) |
 | D110 | The user provides the space file, by hand or through an agent following the guide from what the user asks for, a recipe or real-run arguments; it names the shared store and, for a frozen search, its commit; it expands deterministically into candidates, each naming its ATOM basis and departures; the templates live in `scripts/compass/spaces/`, no default; it is the search's input, not a level of `13` D79's precedence nor the config file it rejects. Its format: one JSON object, the dimensions' product less the exclusions, each candidate `common`'s block and its values', two blocks setting one thing apart refused; a candidate offloading to a Mooncake Store names its run-file entry, which every point takes. | 2026-11-13 (#3355, #3363); D79 settled 2026-11-14 ([#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6871001927)); the format 2026-11-14 (#3448); the `lmcache_server` field, each offloading point's port and the router's flags 2026-11-15 ([#3477](https://github.com/jgong5/ATOM/issues/3477#issuecomment-6887140315)); the `mooncake_store` field 2026-11-24 ([#3670](https://github.com/jgong5/ATOM/issues/3670)) |
 | D111 | InferenceX's metrics by #3264's code, and the search's computed-token throughput and P90 end-to-end latency from the same export; the frontier of throughput per GPU against P90 interactivity; the recommendation, the most throughput per GPU meeting the SLO, which bounds P90 interactivity, with no refusal; the runner-up, another configuration's best at its concurrency; the result table and the recommendation's text. A 1P1D point's GPUs are its prefill side's plus its decode side's, each from its own engine record. | 2026-11-13 (#3355); the GPU count 2026-11-14 ([#3454](https://github.com/jgong5/ATOM/issues/3454)) |
