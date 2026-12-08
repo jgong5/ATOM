@@ -68,6 +68,7 @@ import os
 import pathlib
 import re
 import sys
+import types
 from typing import NamedTuple
 from unittest.mock import patch
 
@@ -1312,44 +1313,64 @@ def _in_no_graph_capture():
 
 
 def _mono(recorder, unpatched):
-    """What a mono runner's bind and width builds run under the capture, as
-    `(owner, name, value)` patches; `unpatched` are FlyDSL's entries before
+    """What a mono runner's bind and step kernel builds run under the capture,
+    as `(owner, name, value)` patches; `unpatched` are FlyDSL's entries before
     `_patches` replaced them.
 
-    Every rank of a capture is this one: the TP consensus runs on the host,
-    outside the fake mode and the recorder, and agrees with this rank, and the
-    peer buffer is one of the sizes the runner asks for on the declared device
+    Every rank of a capture is this one: the TP votes run on the host, outside
+    the fake mode and the recorder, and agree with this rank, and the peer
+    buffer is one of the sizes the runner asks for on the declared device
     (`driverless.PeerBuffer`), as is each uncached scratch a bind or a build
     takes (`driverless.uncached_bytes`); a peer embedding's every shard address
     is this rank's (`driverless.PeerView`), and a dual area's copy word is
-    declared (`driverless.scratch_word`). A width's kernels compile for real,
-    compile-only at the declared arch through `unpatched`, so their scratch is
-    read off their binaries. A refusal the deployment makes too, a bind check's
-    `MonoUnsupported` or a kernel that needs scratch, leaves the original path
-    to trace and is told to `recorder.declined` by every step it turns away;
-    any other bind or build failure is refused by name.
+    declared (`driverless.scratch_word`); a step begin's clear is checked but
+    for where its every-step ranges lie (`clear_checked`). A step's kernels
+    (`StepKernels`) compile for real, compile-only at the declared arch
+    through `unpatched`, and the build gate reads their binaries as the
+    deployment's does. A refusal the deployment makes too, a bind check's
+    `MonoUnsupported` or a build the gate refuses (a kernel that addresses
+    scratch), leaves the original path to trace and is told to
+    `recorder.declined` by every step it turns away; any other bind or build
+    failure is refused by name.
     """
     from torch.utils._python_dispatch import _disable_current_modes
 
     from atom.distributed import group_agreement
     from atom.model_ops import peer_embedding
-    from atom.mono.runtime import consensus, lifecycle, numa, route, uncached, widths
-    from atom.mono.runtime.compile import compile_kernels, scratch_bytes
+    from atom.mono.runtime import (
+        code_objects,
+        consensus,
+        lifecycle,
+        numa,
+        route,
+        step_kernels,
+        uncached,
+    )
+    from atom.mono.runtime import kernels as mono_kernels
+    from atom.mono.runtime import step_begin as begin
+    from atom.mono.runtime.compile import compile_kernels
 
-    agree, init = group_agreement.group_agree, route.LazyRunner.__init__
-    ready, prepare = route.LazyRunner.ready, widths.WidthBuilds.prepare
-    spilled_anywhere = widths.WidthBuilds._spilled_anywhere
-    refused = {}  # each refusal, by its runner and width (None for a bind)
+    agree, most = group_agreement.group_agree, group_agreement.group_max
+    init, ready = route.LazyRunner.__init__, route.LazyRunner.ready
+    prepare = step_kernels.StepKernels.prepare
+    check_clear = begin.check_clear
+    refused = {}  # each refusal, by its runner and step (None for a bind)
+
+    def clear_checked(peer_at, peer_bytes, peer_n, ranges, epoch_off, every):
+        """`check_clear` but for where the every-step ranges lie against the
+        peer data and each other: a fake tensor's address is 0, so only the
+        deployment can say. Their count and sizes are checked here."""
+        assert len(every) <= begin.EVERY_STEP, every
+        assert all(n % begin.ZERO_ALIGN == 0 for _, n in every), every
+        check_clear(peer_at, peer_bytes, peer_n, ranges, epoch_off, [])
 
     def host_agree(ok, group):
         with _disable_current_modes():
             return agree(ok, group)
 
-    def spilled_here(self, scratch):
-        """Where any rank's build spilled: where this rank's did, since every
-        rank of a capture is this one and its fake group gathers nothing."""
-        with patch.object(self, "_group", None):
-            return spilled_anywhere(self, scratch)
+    def host_max(value, group):
+        with _disable_current_modes():
+            return most(value, group)
 
     def driverless_scratch():
         """Each loaded module's `uncached_bytes`, ATOM's ctypes HIP allocation,
@@ -1390,15 +1411,15 @@ def _mono(recorder, unpatched):
             recorder.declined.append(refused[self, None])
         return held
 
-    def built(self, width):
-        new = width not in self._built and width not in self._refused
-        held = building(self, width) if new else prepare(self, width)
+    def built(self, step):
+        new = step not in self._held and step not in self._refused
+        held = building(self, step) if new else prepare(self, step)
         if not held:  # the step takes the original path
-            recorder.declined.append(refused[self, width])
+            recorder.declined.append(refused[self, step])
         return held
 
-    def building(self, width):
-        failed, scratch = [], []
+    def building(self, step):
+        failed, scratch, gated = [], [], []
 
         def noted(fn):
             def call(*args):
@@ -1410,53 +1431,90 @@ def _mono(recorder, unpatched):
 
             return call
 
+        def real():
+            """FlyDSL's own entries at the declared arch, outside the fake
+            mode: the deployment's binaries, compiled without a launch."""
+            stack = contextlib.ExitStack()
+            for owner, name, value in unpatched:
+                stack.enter_context(patch.object(owner, name, value))
+            stack.enter_context(patch.dict(os.environ, ARCH=device_arch()))
+            stack.enter_context(_disable_current_modes())
+            return stack
+
         def compiled(kernels):
-            arch = device_arch()
-            with contextlib.ExitStack() as real:
-                for owner, name, value in unpatched:
-                    real.enter_context(patch.object(owner, name, value))
-                real.enter_context(patch.dict(os.environ, ARCH=arch))
-                real.enter_context(_disable_current_modes())
+            with real():
                 launchers = compile_kernels(kernels)
-            scratch.extend(map(scratch_bytes, launchers))
+                scratch.extend(map(code_objects.used_scratch_bytes, launchers))
             logger.info(
-                "%s: %d width-%d kernels compiled at %s, scratch %s B a lane",
-                *(self._what, len(launchers), width, arch, scratch),
+                "%s: %d width-%s kernels compiled at %s, scratch %s B a lane",
+                *(self._what, len(launchers), step, device_arch(), scratch),
             )
             return launchers
 
+        code = self._compiled_code
+
+        def gate_refusal(key):
+            with real():
+                why = code.gate_refusal(key)
+            if why:
+                gated.append(why)
+            return why
+
+        def kernel_names(launcher):
+            with real():
+                return code.kernel_names(launcher)
+
+        # The build gate and the kernel names, read off the real binaries.
+        gate = types.SimpleNamespace(
+            gate_refusal=noted(gate_refusal), kernel_names=noted(kernel_names)
+        )
         with contextlib.ExitStack() as noting:
-            for name in ("_build", "_kernels", "_scratch_free"):
+            noting.enter_context(
+                patch.object(self, "_kernels_of", noted(self._kernels_of))
+            )
+            noting.enter_context(patch.object(self, "_compiled_code", gate))
+            for name in ("launcher", "abi"):
                 noting.enter_context(
-                    patch.object(self, name, noted(getattr(self, name)))
+                    patch.object(mono_kernels, name, noted(getattr(mono_kernels, name)))
                 )
             noting.enter_context(
-                patch.object(widths, "compile_kernels", noted(compiled))
+                patch.object(step_kernels, "compile_kernels", noted(compiled))
             )
             noting.enter_context(driverless_scratch())
-            held = prepare(self, width)
-        if failed or not (held or any(scratch)):
-            why = repr(failed[0]) if failed else "no kernel needs scratch"
+            try:
+                held = prepare(self, step)
+            except Exception as error:  # a fault naming the step's kernels
+                raise ValueError(
+                    f"{self._what} declined its width-{step} kernels: {error!r}"
+                ) from error
+        if failed or not (held or gated):
+            why = repr(failed[0]) if failed else "the build gate refused no kernel"
             raise ValueError(
-                f"{self._what} declined its width-{width} kernels: {why}"
+                f"{self._what} declined its width-{step} kernels: {why}"
             ) from (failed[0] if failed else None)
-        if not held:  # a kernel needs scratch, which the deployment refuses too
-            why = f"a kernel needs {max(scratch)} B of scratch a lane"
-            refused[self, width] = {"runner": self._what, "width": width, "why": why}
+        if not held:  # the build gate refuses, as the deployment's does
+            why = (
+                f"a kernel needs {max(scratch)} B of scratch a lane"
+                if any(scratch)
+                else gated[0]
+            )
+            refused[self, step] = {"runner": self._what, "width": step, "why": why}
         return held
 
     return (
-        # Upstream's `group_agree` (was `consensus.tp_agree`), where the mono
-        # runtime binds it and where a caller imports it at its call.
+        # Upstream's `group_agree` and `group_max`, where the mono runtime
+        # binds them and where a caller imports them at its call.
         (consensus, "group_agree", host_agree),
-        (widths, "group_agree", host_agree),
+        (step_kernels, "group_agree", host_agree),
+        (step_kernels, "group_max", host_max),
         (group_agreement, "group_agree", host_agree),
+        (group_agreement, "group_max", host_max),
         (lifecycle, "PeerBuffer", driverless.PeerBuffer),
         (peer_embedding, "PeerView", driverless.PeerView),
         (route.LazyRunner, "__init__", lazy),
         (route.LazyRunner, "ready", turned_away),
-        (widths.WidthBuilds, "prepare", built),
-        (widths.WidthBuilds, "_spilled_anywhere", spilled_here),
+        (step_kernels.StepKernels, "prepare", built),
+        (begin, "check_clear", clear_checked),
     )
 
 

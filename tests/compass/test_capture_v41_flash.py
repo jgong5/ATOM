@@ -74,13 +74,13 @@ BUILD_FAILURE = (
     "built.compile_kernels = compile_kernels\n"
 )
 KERNELS = (
-    "from atom.mono.runtime import widths\n"
-    "init = widths.WidthBuilds.__init__\n"
-    "def kernels(built):\n"
+    "from atom.mono.runtime import step_kernels\n"
+    "init = step_kernels.StepKernels.__init__\n"
+    "def kernels(step):\n"
     "    raise RuntimeError('an injected kernel-list failure')\n"
-    "def builds(s, b, _, g, w, **k):\n"
-    "    init(s, b, kernels, g, w, **k)\n"
-    "widths.WidthBuilds.__init__ = builds\n"
+    "def builds(s, _, g, w, c):\n"
+    "    init(s, kernels, g, w, c)\n"
+    "step_kernels.StepKernels.__init__ = builds\n"
 )
 SCRATCH = (
     "from atom.mono.runtime import compile as built\n"
