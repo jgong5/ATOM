@@ -438,7 +438,9 @@ def _csa2(module, name):
     ATOM's config states: the KV pool bf16, fp8 or fp4, a draft's window
     bf16 or, beside an fp8 or fp4 pool, fp8 (`V41PoolGeometry.window_fp8`),
     the index plane fp8 or fp4; an fp8 or fp4 row's E8M0 scales are left
-    out of this lower bound. None under a KV cache of another format."""
+    out of this lower bound. Over an fp8 pool the attention's Q is MXFP8
+    (`cache.query_fp8`), else bf16. None under a KV cache of another
+    format."""
     from atom.config import get_current_atom_config
 
     config = get_current_atom_config()
@@ -457,7 +459,8 @@ def _csa2(module, name):
     dims += (ix.heads, ix.head_dim) if ix else (0, 0)
     if ix and spec.candidate_source is not None:
         dims += (ix.topk_blocks * ix.block_size,)
-    found.append(Module(name, "sparse_attention", dims, pool, index=index))
+    q = "fp8" if pool == "fp8" else "bf16"
+    found.append(Module(name, "sparse_attention", dims, pool, act=q, index=index))
     if module.compressor is not None:
         keys = (ix.head_dim, module.head_dim, spec.ratio)
         found.append(Module(f"{name}.indexer", "index_keys", keys, index))
