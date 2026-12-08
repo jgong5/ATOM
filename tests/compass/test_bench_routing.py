@@ -5,8 +5,13 @@ are replaced by a uniform draw, the same on every pass and on every rank.
 
 A layer is the attributes `route_uniformly` reads of ATOM's `FusedMoE`, its
 own routing function a stand-in called as `FusedMoE.select_experts` calls one.
+
+The op bench's draw at a reach table: within a pool of each rank's experts
+sized so the rows reach the table's live share of uniform's experts per rank.
 """
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -136,3 +141,61 @@ def test_a_pass_of_more_rows_than_the_draw_holds_refuses():
 
     with pytest.raises(ValueError, match="a pass routes 9 rows, and the bench drew 8"):
         _routed(layer, 9)
+
+
+#: DeepSeek-V4-Pro DPA8-EP8's reach table, as `measure ops --reach` reads it.
+TABLE = Path(__file__).resolve().parents[2] / (
+    "scripts/compass/reach/deepseek-v4-pro-dpa8-ep8.json"
+)
+
+
+def _per_rank(ids, experts, ranks):
+    """The experts `ids` reach on each of `ranks` ranks, each holding
+    `experts // ranks` in order."""
+    local = experts // ranks
+    return [len(ids[ids // local == r].unique()) for r in range(ranks)]
+
+
+@pytest.mark.parametrize("rows", [16, 64])
+def test_a_table_s_draw_reaches_its_bin_s_share_of_uniform_s_experts(rows):
+    """V4-Pro's 384 experts over 8 ranks, top-6: over 256 copies, the experts
+    a rank's routes reach, on mean, within 3% of the bin's live share of what
+    uniform draws of the same rows reach."""
+    reach = routing.Reach(TABLE.read_text())
+    copies, (experts, k, ep) = 256, (384, 6, 8)
+    [ratio] = [r for lo, hi, r in reach.bins if lo <= rows <= hi]
+
+    drawn, uniform = [], []
+    for seed in range(copies):
+        ids, how = reach.draw(rows, rows, seed, "cpu")
+        assert all(len(set(row)) == k for row in ids.tolist())
+        # every copy draws within a pool of `pool` experts on each rank
+        assert max(_per_rank(ids, experts, ep)) <= how["pool"] < experts // ep
+        drawn += _per_rank(ids, experts, ep)
+        uniform += _per_rank(routing.uniform_ids(rows, experts, k, seed, "cpu"), 384, 8)
+
+    target = ratio * sum(uniform) / len(uniform)
+    assert abs(sum(drawn) / len(drawn) / target - 1) < 0.03
+
+
+def test_pooled_ids_are_seeded_and_draw_a_pool_per_copy():
+    a, b = (routing.pooled_ids(64, 16, 2, 4, 2, seed, "cpu") for seed in (0, 1))
+
+    assert torch.equal(routing.pooled_ids(64, 16, 2, 4, 2, 0, "cpu"), a)
+    assert _per_rank(a, 16, 4) == [2] * 4
+    assert not torch.equal(a.unique(), b.unique())
+
+
+def test_a_table_refuses_another_run_naming_each_difference_and_overlapping_bins():
+    table = json.loads(TABLE.read_text())
+    reach = routing.Reach(TABLE.read_text())
+    run = {name: table[name] for name in routing.STATED}
+
+    reach.check(**run)
+    with pytest.raises(ValueError, match="top_k 6, the run 8; ep 8, the run 4$"):
+        reach.check(**run | {"top_k": 8, "ep": 4})
+    with pytest.raises(ValueError, match="no bin of the reach table holds 4 rows"):
+        reach.draw(4, 4, 0, "cpu")
+    overlap = table | {"bins": table["bins"] + [table["bins"][0]]}
+    with pytest.raises(ValueError, match="bins overlap at 1 rows"):
+        routing.Reach(json.dumps(overlap))

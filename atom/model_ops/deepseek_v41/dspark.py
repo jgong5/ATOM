@@ -680,14 +680,14 @@ def fused_draft_kv_tail(
             )
     ptrs, layers, ring, cached = window or (None, None, 1, None)
     if tokens:
-        _fused_draft_kv_tail_kernel[(stages * tokens,)](
+        _launch_draft_kv_tail(
             kv,
             norm_weight,
             positions,
             cos_cache,
             sin_cache,
             values,
-            None if scales is None else scales.view(torch.uint8),
+            scales,
             ptrs,
             layers,
             None if window is None else step.positions,
@@ -695,24 +695,71 @@ def fused_draft_kv_tail(
             None if window is None else step.cu_seqlens_q,
             None if window is None else step.slots,
             cached,
-            tokens,
-            cos_cache.shape[0],
-            kv.stride(0),
-            kv.stride(1),
-            cos_cache.stride(0),
-            eps,
-            D=dim,
-            PE_DIM=pe_dim,
-            GROUPS=dim // _GROUP,
-            DEQUANT=not packed,
-            WINDOW=window is not None,
-            CACHED=cached is not None,
-            RING=ring,
-            # 4 waves over a 512-wide row leave each lane a handful of elements,
-            # which is where the fp32 reduction stops dominating.
-            num_warps=4,
-            num_stages=2,
+            eps=eps,
+            packed=packed,
+            ring=ring,
         )
     if window is not None:
         return None
     return (values, scales) if packed else values
+
+
+def _launch_draft_kv_tail(
+    kv,
+    norm_weight,
+    positions,
+    cos_cache,
+    sin_cache,
+    values,
+    scales,
+    window_ptrs,
+    window_layers,
+    step_positions,
+    batch_ids,
+    cu_seqlens_q,
+    slots,
+    cached_until,
+    *,
+    eps,
+    packed,
+    ring,
+):
+    """`fused_draft_kv_tail`'s launch over `kv`'s ``[W, L, D]`` rows, from the
+    step's fields it reads: no `BatchStep`, whose per-request host state the
+    kernel does not read. `window_ptrs` None writes `values` (and `scales`),
+    else each row to its stage's ring at `window_layers`."""
+    stages, dim = norm_weight.shape
+    tokens = kv.shape[0]
+    _fused_draft_kv_tail_kernel[(stages * tokens,)](
+        kv,
+        norm_weight,
+        positions,
+        cos_cache,
+        sin_cache,
+        values,
+        None if scales is None else scales.view(torch.uint8),
+        window_ptrs,
+        window_layers,
+        step_positions,
+        batch_ids,
+        cu_seqlens_q,
+        slots,
+        cached_until,
+        tokens,
+        cos_cache.shape[0],
+        kv.stride(0),
+        kv.stride(1),
+        cos_cache.stride(0),
+        eps,
+        D=dim,
+        PE_DIM=cos_cache.shape[-1] * 2,
+        GROUPS=dim // _GROUP,
+        DEQUANT=not packed,
+        WINDOW=window_ptrs is not None,
+        CACHED=cached_until is not None,
+        RING=ring,
+        # 4 waves over a 512-wide row leave each lane a handful of elements,
+        # which is where the fp32 reduction stops dominating.
+        num_warps=4,
+        num_stages=2,
+    )
