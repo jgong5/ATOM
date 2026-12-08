@@ -969,7 +969,10 @@ class _Recorder(TorchDispatchMode):
         pass, which holds its forward, a method. Else `<module path>.<name>`
         where an attribute of a module of the model does: V4.1's MoE launches
         its routing through its experts' `fused_route`, a callable `FusedRoute`
-        (#3938). None where none does."""
+        (#3938). Else `runner.drafter.model.<module path>.<name>` where one of
+        the drafter's model does: V4.1's DSpark draft reads its anchors through
+        the `PeerEmbedding` it holds (`write_peer_stream_state`). None where
+        none does."""
         held = vars(self.runner).items() if self.runner is not None else ()
         for attr, owner in held:
             if not hasattr(owner, "__dict__"):
@@ -980,11 +983,14 @@ class _Recorder(TorchDispatchMode):
         paths = vars(self).setdefault("_attribute_paths", {})
         if id(value) not in paths:
             model = getattr(self.runner, "model", None)
-            modules = model.named_modules() if model is not None else ()
+            drafter = getattr(getattr(self.runner, "drafter", None), "model", None)
+            trees = (("", model), ("runner.drafter.model.", drafter))
             paths[id(value)] = value, next(
                 (
-                    f"{path}.{name}" if path else name
-                    for path, module in modules
+                    prefix + (f"{path}.{name}" if path else name)
+                    for prefix, tree in trees
+                    if tree is not None
+                    for path, module in tree.named_modules()
                     for name, v in vars(module).items()
                     if v is value and not isinstance(v, torch.nn.Module)
                 ),
