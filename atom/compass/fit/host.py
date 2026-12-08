@@ -322,7 +322,7 @@ def host_laws(
             host[term], report[term] = fit()
         except (ValueError, QhullError) as e:
             report["unfitted"][term] = str(e).splitlines()[0]
-    if dp := [r for r in records if len(_rank_files(r)) > 1]:
+    if dp := dp_records(records):
         for term, fit in ((IDLE_GROUP_PERIOD, idle_period), (DP_WAKE, dp_wake)):
             try:
                 host[term], report[term] = fit(dp, samples)
@@ -365,24 +365,66 @@ def _median(ns: list, count: str, why: str) -> tuple[float, dict]:
     return p50, {"p10_s": p10, "p50_s": p50, "p90_s": p90, count: len(ns)}
 
 
+def dp_records(records) -> list:
+    """The record directories of `records` holding more than one DP rank's
+    record."""
+    return [r for r in records if len(_rank_files(r)) > 1]
+
+
+def _idle_steps(records, samples):
+    """Each of the DP record directories `records` whose run gives `samples`:
+    its rank records' paths, the steps `_windowed` keeps, and per rank its
+    lines of those every rank ran as a dummy (`group_dummies`)."""
+    for files, ranks, window in _windowed(records, samples):
+        whole = group_dummies(ranks)
+        yield files, window, [
+            [s for s in lines if s["step"] in window and whole[s["step"]] == len(ranks)]
+            for lines in ranks
+        ]
+
+
 def idle_period(records, samples) -> tuple[float, dict]:
     """The ``IDLE_GROUP_PERIOD`` term of the DP record directories `records`
     and its report: the median, over each rank's line of a step every rank ran
-    as a dummy within the steps `_windowed` keeps, of its forward's entry to the
-    rank's next input pull."""
-    ns = []
-    for _, ranks, window in _windowed(records, samples):
-        whole = group_dummies(ranks)
-        ns += [
-            s["t_pull_ns"] - s["t_enter_ns"]
-            for lines in ranks
-            for s in lines
-            if s["step"] in window
-            and whole[s["step"]] == len(ranks)
-            and "t_pull_ns" in s
-        ]
+    as a dummy within the steps `_windowed` keeps (`_idle_steps`), of its
+    forward's entry to the rank's next input pull."""
+    ns = [
+        s["t_pull_ns"] - s["t_enter_ns"]
+        for _, _, idle in _idle_steps(records, samples)
+        for lines in idle
+        for s in lines
+        if "t_pull_ns" in s
+    ]
     why = "no step a whole DP group ran as a dummy has its next pull stamped"
     return _median(ns, "steps", why)
+
+
+def idle_group(records, samples) -> tuple[float, dict]:
+    """The ``IDLE_GROUP`` term of the DP record directories `records`, the
+    seconds a step linear law prices an idle DP group's dummy at, and its
+    report: per rank, the median of its forward's entry to exit over the steps
+    `idle_period` reads (`_idle_steps`), then the mean of those medians over
+    every rank of every record, rounded to 0.1 ms; refused when no record holds
+    such a step. The report states each record's window, each rank's count and
+    median, and the mean unrounded."""
+    medians, read = [], []
+    for files, window, idle in _idle_steps(records, samples):
+        ranks = []
+        for lines in filter(None, idle):
+            ns = [s["t_exit_ns"] - s["t_enter_ns"] for s in lines]
+            ranks.append({"steps": len(ns), "median_s": float(np.median(ns)) * 1e-9})
+            medians.append(ranks[-1]["median_s"])
+        record = str(files[0].parents[1])
+        read.append(
+            {"record": record, "window": [window[0], window[-1]], "ranks": ranks}
+        )
+    if not medians:
+        raise ValueError(
+            "no step in the records' windows that every rank of a DP group ran as "
+            "a dummy"
+        )
+    mean = float(np.mean(medians))
+    return round(mean, 4), {"records": read, "mean_s": mean}
 
 
 def dp_wake(records, samples) -> tuple[float, dict]:

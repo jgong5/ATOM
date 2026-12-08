@@ -10,7 +10,8 @@ once memory-bound and once compute-bound. The published V4.1-Flash config at
 TP4 under DSpark5, expert parallelism off and at EP4, builds on the meta
 device with its drafter, every module classified, and prices on MI455 B0's
 spec; the build owns its process because the driverless declarations are
-process-global.
+process-global. Built as its recipe serves it at DP4 (each rank at TP 1) on
+MI355X's arch, its LM head is sharded over the group on a decode.
 """
 
 import collections
@@ -39,6 +40,7 @@ from atom.compass.backends.step_roofline import (
 )
 from atom.compass.backends.work import Work, allgather, elementwise, gemm
 from atom.compass.runner import projection
+from atom.compass.spec import MachineSpec
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = TREE / "tests" / "models" / "deepseek_v41" / "fixtures" / "config.json"
@@ -80,6 +82,28 @@ def test_a_layer_reads_the_top_k_it_is_given_and_scores_at_most_its_candidates(
         pytest.approx(_module(attention, spec))
     )
     assert _cost([reindex], view(*rows), spec)["roofline.sparse_attention"] == (
+        pytest.approx(_module(attention + index, spec))
+    )
+
+
+@BOUND
+def test_an_fp8_pool_is_read_at_a_byte_and_multiplied_at_qs_format(spec):
+    # The choosing layer above over an fp8 pool (`--kv_cache_dtype fp8`),
+    # where ATOM runs Q in MXFP8: its window and top 2 read at a byte each,
+    # its products at fp8, Q read at a byte; the indexer and O as at bf16.
+    dims = (2, 8, 4, 3, 2, 3, 4, 1)
+    layer = Module("attn", "sparse_attention", dims, "fp8", act="fp8")
+    rows = [(3, 10, False), (1, 7, True)]
+    keys = scored = 0
+    for q, kv, _ in rows:
+        for p in range(kv - q + 1, kv + 1):
+            keys += min(p, 4) + min(p // 3, 2)
+            scored += min(p // 3, 1)
+    read = (4 + 2) + (4 + 2)
+    attention = Work({"fp8": 4 * 2 * 8 * keys}, 4 * 2 * 8 * (1 + 2) + read * 8)
+    index = Work({"fp8": 2 * 3 * 4 * scored}, 2 * 4)
+
+    assert _cost([layer], view(*rows), spec)["roofline.sparse_attention"] == (
         pytest.approx(_module(attention + index, spec))
     )
 
@@ -236,6 +260,35 @@ def test_a_step_the_law_refuses_takes_the_drafters_terms_from_the_roofline():
         assert term.provenance.refusals == refused.value.declined
 
 
+@pytest.mark.parametrize("drafted", [False, True], ids=["target", "drafter"])
+def test_alone_on_a_producer_a_whole_group_idle_dummy_takes_the_idle_treatment(
+    drafted,
+):
+    # A P/D producer's group of 2, both ranks on a dummy decode row: the
+    # roofline prices its target alone and marks it an idle group's step, the
+    # drafter, which never proposes there, and its KV pass, which a dummy
+    # skips, unpriced; one rank's dummy beside a busy peer, a prefill dummy, and
+    # any step off a producer, not marked, a drafter's terms all priced.
+    from atom.compass.backends.cost import IDLE_DP_GROUP
+
+    modules = [TARGET, *DRAFTER] if drafted else [TARGET]
+    one = (RequestShape(1, 1, True),)
+    idle = BatchView(one, moe_rows=2, moe_tokens=0, dp_dummy=True, group_dummies=2)
+    target = StepRooflineBackend(machine(1e18), [TARGET]).price(idle)
+    alone = StepRooflineBackend(machine(1e18), modules, idle_group=2)
+    cost = alone.price(idle)
+    assert cost.treatments == (IDLE_DP_GROUP,) and cost.target_seconds > 0
+    assert cost.terms == target.terms and cost.draft_terms == ()
+    beside = dataclasses.replace(idle, group_dummies=1)
+    prefill = BatchView((RequestShape(1, 1, False),), dp_dummy=True, group_dummies=2)
+    off = StepRooflineBackend(machine(1e18), modules).price(idle)
+    for step in (alone.price(beside), alone.price(prefill), off):
+        assert step.treatments == ()
+    assert alone.price(beside) == off
+    assert bool(off.draft_terms) is drafted
+    assert len(off.terms) == len(target.terms) + drafted  # the draft KV pass
+
+
 #: A drafter's MoE over a data-parallel group of 2, its block 3 wide: with
 #: expert parallelism off, and at EP2, whose dispatch sends the block's rows.
 DRAFT_MOE = Module("draft.experts", "moe", EP_OFF, "fp4", ranks=2, draft=3)
@@ -340,9 +393,15 @@ for name, step in steps.items():
     priced[name] = [{t.name: t.seconds for t in terms}
                     for terms in (cost.terms, cost.draft_terms)]
 found = [[m.draft, m.replay, m.kind, m.dims, m.fmt, m.act] for m in modules]
-config.kv_cache_dtype = "fp8"  # a pool format the walk does not price
+logits = [m.name for m in modules if m.logits]
+config.kv_cache_dtype = "fp8"  # the recipes' pool: fp8 rows, its window fp8
+fp8 = [[m.kind, m.fmt, m.act] for m in walk(tree, draft)]
+fp8_steps = StepRooflineBackend(spec, walk(tree, draft))
+fp8_priced = {name: fp8_steps.price(step).seconds for name, step in steps.items()}
+config.kv_cache_dtype = "fp16"  # a pool format the walk does not price
 other = [m.name for m in walk(tree, draft) if m.kind == "unclassified"]
-print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": other}))
+print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
+                  "fp8_priced": fp8_priced, "other": other, "logits": logits}))
 """
 
 
@@ -382,8 +441,17 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
 
     assert done["kept"]
     assert not [m for m in found if m[2] == "unclassified"]
-    # Under a KV cache of another format the attention is refused, by name.
-    assert done["fp8"] == [
+    # Under an fp8 pool every module classifies, the attention reading it
+    # with an fp8 Q and the draft its fp8 window; under a format it does not
+    # price the attention is refused, by name.
+    fp8 = collections.Counter(tuple(m[:2]) for m in done["fp8"])
+    assert not [m for m in fp8 if m[0] == "unclassified"]
+    acts = {m[2] for m in done["fp8"] if m[0] == "sparse_attention"}
+    assert fp8["sparse_attention", "fp8"] == sum(attention.values())
+    assert acts == {"fp8"}
+    assert fp8["block_attention", "fp8"] == 3
+    assert not fp8["sparse_attention", "bf16"]
+    assert done["other"] == [
         "Attention at layers.0.attn",
         "DraftAttention at drafter.mtp.0.attn",
     ]
@@ -422,6 +490,11 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
         (5120,): 1,
     }
     assert not target["gemm", (128, 512)]
+    # Its stack ends by collapsing its streams at the last seam's mix
+    # (`SinglePassHCState.collapse`): it holds no `hc_head` before its norm.
+    assert not [k for k in target if k[0] == "hc_head"]
+    # The final norm runs in `compute_logits` alone, as V4's.
+    assert done["logits"] == ["norm"]
     # The drafter: three stages over blocks of 5 attending the window, the
     # LM head and the sampler on a quarter of the vocabulary, and its KV pass
     # on the target's rows, on a replayed prefill's window as the decoder.
@@ -458,3 +531,76 @@ def test_the_v41_flash_tp4_dspark_steps_price_target_and_draft_apart(built):
     assert target["middle"] < target["prefill"]
     assert "roofline.lm_head" not in priced["middle"][0]
     assert draft["middle"] == 0 < draft["prefill"]
+    # An fp8 pool reads each KV entry at half bf16's bytes: no step costs more.
+    for name, seconds in done["fp8_priced"].items():
+        assert 0 < seconds <= target[name] + draft[name]
+
+
+MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-gpu40.json"
+#: V4.1-Flash as its recipe serves it at DP4 on MI355X (`--enable-dp-attention
+#: -tp 4 --enable-expert-parallel`: four ranks, each at TP 1, EP4), built on
+#: gfx950's meta device, its walk's LM heads as JSON, under ATOM's default
+#: `ATOM_DP_LM_HEAD_MODE`.
+DEP4 = """
+import json, sys
+root = sys.argv[1]
+from atom.compass.validate.bound import _build
+args = ["--kv_cache_dtype", "bf16", "--index-cache-dtype", "fp8",
+        "--enable-dp-attention", "--enable-expert-parallel"]
+config, tree = _build(root + "/model", 4, args, "gfx950", root)
+from atom.compass.run.modules import walk
+heads = [[m.name, m.dims, m.fmt, m.ranks] for m in walk(tree) if m.kind == "lm_head"]
+print(json.dumps({"dp": config.parallel_config.data_parallel_size, "heads": heads}))
+"""
+
+
+def test_a_v41_flash_dep4_decode_shards_its_lm_head_over_the_group(tmp_path):
+    """A named result: V4.1-Flash at DP4 TP1 on MI355X, 64 requests a rank
+    decoding in a rung-64 graph. Before, its LM head was one GEMM of the
+    whole vocabulary on the rank's 64 rows, no collective; ATOM gathers the
+    group's 256 rows, multiplies them by a quarter of the vocabulary and
+    sends each rank the logits of its rows (`_dp_sharded_logits`, all2all)."""
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model" / "config.json").write_bytes(CONFIG.read_bytes())
+    env = {k: v for k, v in os.environ.items() if k != "ATOM_DP_LM_HEAD_MODE"}
+    done = subprocess.run(
+        [sys.executable, "-c", DEP4, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=900,
+        cwd=TREE,
+        env={**env, "PYTHONPATH": str(TREE)},
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    built = json.loads(done.stdout.splitlines()[-1])
+    text = json.loads(CONFIG.read_text())["text_config"]
+    vocab, d = text["vocab_size"], text["hidden_size"]
+    shard = vocab // 4
+    assert built == {"dp": 4, "heads": [["head", [vocab, d, 4, shard], "bf16", 1]]}
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    head = Module("head", "lm_head", (vocab, d, 4, shard))
+    before = Module("head", "lm_head", (vocab, d))
+    decode = BatchView(
+        (RequestShape(1, 4096, True),) * 64, capture_rung=64, produces_output=True
+    )
+
+    def priced(module):
+        cost = StepRooflineBackend(spec, [module]).price(decode)
+        return {t.name: t.seconds for t in cost.terms}["roofline.lm_head"]
+
+    # The rows and the weight read and the logits written, in bf16.
+    whole = Work({"bf16": 2 * 64 * vocab * d}, (64 * d + vocab * d + 64 * vocab) * 2)
+    sharded = Work(
+        {"bf16": 2 * 256 * shard * d}, (256 * d + shard * d + 256 * shard) * 2
+    )
+    # The 256 rows gathered, and each rank's 256 x shard logits spread over
+    # the group.
+    sharded += allgather(4, 256 * d * 2) + allgather(4, 256 * shard * 2)
+    was, now = priced(before), priced(head)
+    print(
+        f"\nV4.1-Flash DP4 TP1 on MI355X, 64 requests a rank at rung 64: LM head "
+        f"{was * 1e6:.2f} us before, {now * 1e6:.2f} us after"
+    )
+    assert was == pytest.approx(_module(whole, spec), rel=1e-12)
+    assert now == pytest.approx(_module(sharded, spec), rel=1e-12)

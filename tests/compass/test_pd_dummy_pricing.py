@@ -2,9 +2,9 @@
 """#734 cell B (P at DP2, a P/D producer): its two kinds of DP dummy step, priced in full where a run refused them.
 
 - An idle-group dummy, every rank of the group stepping while sends and Store work pend, is priced at its device time
-  (``COMPASS_IDLE_DP_GROUP_S``) and its host refused, the producer's host entry holding no decode law. Where the host
-  laws hold the period (``cost.IDLE_GROUP_PERIOD``) the step takes it in all, the rest of it its engine loop after the
-  forward, and asks the host laws for nothing.
+  (the step linear law's ``idle_group_s``) and its host refused, the producer's host entry holding no decode law.
+  Where the host laws hold the period (``cost.IDLE_GROUP_PERIOD``) the step takes it in all, the rest of it its engine
+  loop after the forward, and asks the host laws for nothing.
 - A rank's dummy beside its peer's output prefill gets no draft from an ``output_prefill_kv`` draft law and was refused
   as a step that prices no draft, its target's own price thrown away. Under ``COMPASS_DP_DUMMY_NO_DRAFT=1`` it keeps that
   price (`cost.DP_DUMMY_NO_DRAFT`), and the group's device end, an all_reduce(MAX), then holds the real rank back exactly
@@ -30,7 +30,6 @@ from atom.compass.backends.cost import (
     DP_DUMMY_NO_DRAFT,
     DP_DUMMY_NO_DRAFT_ENV,
     IDLE_DP_GROUP,
-    IDLE_DP_GROUP_S,
     CostTerm,
     StepCost,
     dp_dummy_no_draft,
@@ -98,15 +97,16 @@ def test_unset_the_idle_step_is_refused_as_before_and_a_short_period_raises():
         host.charge(_idle_batch(DEVICE / 2), DEVICE, 0.0)
 
 
+@pytest.mark.parametrize("graphs", [True, False], ids=["graph", "eager"])
 @pytest.mark.parametrize("period", [None, PERIOD], ids=["unset", "set"])
 def test_a_producer_s_idle_group_steps_at_the_period_its_host_laws_hold(
-    monkeypatch, dp2, period  # noqa: F811
+    monkeypatch, dp2, period, graphs  # noqa: F811
 ):
-    monkeypatch.setenv(IDLE_DP_GROUP_S, str(DEVICE))
-    ranks = [runner(no_eager(2), dp_size=2, dp_rank=r) for r in range(2)]
+    ranks = [runner(no_eager(2, DEVICE), dp_size=2, dp_rank=r) for r in range(2)]
     for r in ranks:
-        # A graph rung the law holds no vector for (an eager dummy is `eager_beside_peer`'s 0 s).
-        r.enforce_eager, r.capture_sizes_np = False, np.array([1, 2, 4], dtype=np.int32)
+        if graphs:  # a graph rung the law holds no vector for; else the eager runner's
+            r.enforce_eager = False
+            r.capture_sizes_np = np.array([1, 2, 4], dtype=np.int32)
         r.compass_host = HostDeviceRecurrence(
             PRODUCER, (), lambda: 0.0, defer=False, idle_period=period
         )
@@ -137,6 +137,56 @@ def test_the_period_is_only_an_idle_group_dummy_s(monkeypatch):
     off = r2.forward(prefill(8))
     assert (on.predicted_s, on.out_s) == (off.predicted_s, off.out_s)
     assert IDLE_DP_GROUP  # the treatment the period keys on
+
+
+def _roofline_idle_step(dp2, drafted, idle_group):  # noqa: F811
+    """Each rank's refusals, predicted seconds and out seconds after a P/D
+    producer's DP2 group, priced by the step roofline alone, the drafter's
+    modules with it where `drafted`, steps one dummy on both ranks."""
+    from test_backend_step_roofline_v4 import machine
+    from test_backend_step_roofline_v41 import DRAFTER, TARGET
+
+    from atom.compass.backends.step_roofline import StepRooflineBackend
+
+    modules = [TARGET, *DRAFTER] if drafted else [TARGET]
+    backend = StepRooflineBackend(machine(1e18), modules, idle_group=idle_group)
+    ranks = [runner(backend, dp_size=2, dp_rank=r) for r in range(2)]
+    for r in ranks:
+        if drafted:
+            _speculative(r)
+        r.enforce_eager = False
+        r.capture_sizes_np = np.array([1, 2, 4], dtype=np.int32)
+        r.compass_host = HostDeviceRecurrence(
+            PRODUCER, (), lambda: 0.0, defer=False, idle_period=PERIOD
+        )
+    replies = dp2(ranks[0].dummy_execution, ranks[1].dummy_execution)
+    return (
+        [r.refused_commands() for r in ranks],
+        [x.predicted_s for x in replies],
+        [x.out_s for x in replies],
+    )
+
+
+@pytest.mark.parametrize("drafted", [False, True], ids=["target", "drafter"])
+def test_alone_on_a_producer_the_roofline_s_idle_group_steps_take_the_period(
+    dp2, drafted  # noqa: F811
+):
+    """With the step roofline the run's one backend (#2661) on a producer
+    (`idle_group`), its whole-group idle dummies take the period, as under a
+    law, a drafter's work none of it; untagged, the producer's host laws
+    refused each (#4501)."""
+    untagged = _roofline_idle_step(dp2, drafted, None)
+    tagged = _roofline_idle_step(dp2, drafted, 2)
+    refused, device_s, _ = _roofline_idle_step(dp2, False, None)
+
+    assert refused == untagged[0] == [(NO_DECODE,), (NO_DECODE,)]
+    assert tagged[0] == [(), ()]
+    # Tagged, the target's device time alone, then the loop fills the period.
+    assert 0 < device_s[0] < PERIOD
+    assert tagged[1] == pytest.approx(device_s)
+    assert tagged[2] == pytest.approx([PERIOD - device_s[0]] * 2)
+    # Untagged, the roofline prices the drafter's work beside the target's.
+    assert (untagged[1][0] > device_s[0]) is drafted
 
 
 # ---- K2: the dummy beside an output prefill ----

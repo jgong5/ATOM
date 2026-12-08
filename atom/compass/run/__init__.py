@@ -77,8 +77,9 @@ member, the frontend's included, connects to.
   writes the series it sampled, `metrics.FILE` beside its hand-in, whole or
   not at all.
 
-Run file keys: ``clock_endpoint``, ``bound_s`` (finite), the hops `HOPS` (each
-optional, the lookahead of the channels it names, `HOP_FLOOR_S` where absent,
+Run file keys: ``clock_endpoint``, ``bound_s`` (finite, at most 2**24 s), the
+hops `HOPS` (each optional, the lookahead of the channels it names, at least
+twice the clock's `PATH_SLACK_S`, `HOP_FLOOR_S` where absent,
 which the run summary names under ``unmeasured_hops``), one of ``step_stub`` (a
 `Coefficients` mapping,
 priced by `StepStubBackend`), ``step_linear`` (a `StepLinearLaw` mapping,
@@ -101,9 +102,11 @@ run` writes, a shape the store holds no graph at is traced first, in the
 one process each engine spawns for its traces, the model built once there,
 and published there, or from a tree with uncommitted files kept for this run
 alone, unpublished, and a trace that fails ends the run, naming the shape),
+or none of them and ``step_roofline`` alone;
 ``step_roofline`` (optional, ``true`` or ``false``: with ``true`` a
 `StepRooflineBackend` prices the steps the backend refuses, through
-`StepFallbackBackend`, as it always does under ``step_grid``, from the
+`StepFallbackBackend`, as it always does under ``step_grid``, or, with none of
+the four, every step, as the run's only backend; from the
 modules `run.modules.walk` reads off the meta build and its block drafter's,
 `run.modules.drafter`), ``padding`` (optional:
 ``none`` prices a replayed graph's real rows in place of the rows it pads to,
@@ -326,7 +329,8 @@ the prefix cache counted.
 An optional ``ingress`` states an encoding ingress in front of the run's
 first server, or its router (`atom.compass.ingress`), which a ``host`` entry
 may state as a term of its own: the traffic LP prices its hop on the HTTP
-channel, so no server LP reads it and the channel table is the same.
+channel, so the channel table is the same, and a server behind it charges no
+prompt encode (`tokenizer`).
 
 The API server's ``--compass-clock-endpoint`` sets `CLOCK_ENV`: the authority
 is not co-hosted but served by `authority`, its own process started before the
@@ -385,6 +389,7 @@ from atom.compass.clock import (
     prefill_decode_table,
     single_engine_table,
 )
+from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock.channels import add_lmcache, add_mooncake_store
 from atom.compass.clock_transport import connect, connect_here, serve
 from atom.compass.detect.determinism import StepTable
@@ -468,7 +473,6 @@ RUN_SWITCHES = (
     "COMPASS_TOKENIZER_GIL",
     "COMPASS_TOKENIZER_BATCH_LONGEST",
     "COMPASS_HTTP_INTAKE_ORDER",
-    "COMPASS_IDLE_DP_GROUP_S",
     "COMPASS_TOKENIZER_GIL_TOKEN_S",
     "COMPASS_TOKENIZER_GIL_SPREAD",
     "COMPASS_HTTP_INTAKE_READ",
@@ -563,6 +567,7 @@ _PARALLEL_TOKENIZER = {"TOKENIZERS_PARALLELISM": "true"}
 INSTALL_WRITTEN = Path("_version.py")
 #: The run-file key of each backend a flag names (`atom.compass.drive.runfile`).
 STEP_STUB, STEP_LINEAR, STEP_GRID = "step_stub", "step_linear", "step_grid"
+STEP_ROOFLINE = "step_roofline"
 OP_GRAPH, PRICE_LIST = "op_graph", "price_list"
 #: The run-file key of ATOM's arguments an op graph run's server was started with.
 ATOM_ARGS = "atom_args"
@@ -694,6 +699,39 @@ def refuse_unfitted_law(run: dict, config) -> None:
             + "; ".join(named)
             + "; a law measured on one platform is no evidence about another"
         )
+
+
+def idle_group_s(law: dict, config) -> float | None:
+    """The step linear law `law`'s ``idle_group_s`` (`cost.IDLE_GROUP`), the
+    seconds an idle DP group's dummy step takes at a rung the law holds no
+    vector for, or None. Refused at DP-attention width 2 or more where the law
+    holds neither it nor a decode vector at the rung such a dummy runs at: the
+    capture ladder's smallest size (`schedulable_ladder`), or `eager` on a
+    runner capturing none. Each would be refused and charged 0 s, and an idle
+    group would step without the clock moving. A pipeline's law (``stages``)
+    is not held to it."""
+    from atom.compass.backends.cost import IDLE_GROUP
+    from atom.compass.backends.step_linear import EAGER
+    from atom.compass.runner.overrides import schedulable_ladder
+
+    seconds = law.get(IDLE_GROUP)
+    dp = config.parallel_config.data_parallel_size
+    ladder = [] if config.enforce_eager else schedulable_ladder(config)
+    rung = str(ladder[0]) if ladder else EAGER
+    if (
+        seconds is None
+        and config.enable_dp_attention
+        and dp > 1
+        and "stages" not in law
+        and rung not in law.get("decode", {})
+    ):
+        raise ValueError(
+            f"the step linear law fitted on {law.get('provenance')} holds no "
+            f"decode vector at rung {rung}, where an idle DP group's dummy step "
+            f"runs, and no {IDLE_GROUP}, the seconds that step takes; "
+            "refit it on its own records with compass fit steps"
+        )
+    return seconds
 
 
 def _holds_laws(host: dict) -> bool:
@@ -872,6 +910,11 @@ def spec() -> dict | None:
         raise ValueError(
             f"{path}: bound_s is {bound!r}; a run needs a finite simulated-time "
             "bound, or a timer nobody declared daemon keeps it alive forever"
+        )
+    if bound > 2.0**24:
+        raise ValueError(
+            f"{path}: bound_s is {bound!r}; past 2**24 s, a sum of lookaheads "
+            "can round by more than the clock's PATH_SLACK_S"
         )
     if run.get("on_refusal", "mark") not in ("mark", "abort"):
         raise ValueError(
@@ -1206,6 +1249,13 @@ def channel_table(run: dict):
         rpc_s = store.store_rpc_s(run[store.ENTRY])
         add_mooncake_store(table, engines, rpc_s, _dp(run, "P" if pd else None))
     _add_fabric(run, table)
+    for lp in table.registry.ids():
+        for c in table.channels_from(lp):
+            if c.lookahead_s < 2 * PATH_SLACK_S:
+                raise ValueError(
+                    f"the lookahead of {c.name} is {c.lookahead_s!r} s; every "
+                    "LBTS term leaves off PATH_SLACK_S, and a hop takes twice that"
+                )
     return table
 
 
@@ -1374,10 +1424,45 @@ def hop(run: dict, name: str) -> float:
     return HOP_FLOOR_S if value is None else value
 
 
-def _machine(run: dict):
+#: Set by `runfile.build` when a prefill and a decode ran different aiter
+#: builds, their laws' stacks apart by aiter alone (`runfile.aiter_by_side`):
+#: an engine then reads its laws and memory readings at the aiter its own step
+#: linear law states (`_machine`), the platform at the run's `--stack`.
+AITER_BY_SIDE = "aiter_by_side"
+
+
+def aiter_of(stack: str) -> str | None:
+    """The aiter version a stack, ``rocm X / aiter Y / rccl Z[ / torch T]``,
+    names, or None."""
+    for part in stack.split(" / "):
+        if part.startswith("aiter "):
+            return part[len("aiter ") :]
+    return None
+
+
+def with_aiter(machine, aiter: str):
+    """`machine`, a `MachineSpec`, pinned to aiter `aiter`: every other field,
+    the platform readings it was composed from included, as it was."""
     from atom.compass.spec import MachineSpec
 
-    return MachineSpec.from_mapping(run["machine"])
+    document = machine.echo()
+    document["device"]["software_pinned_to"]["aiter"] = aiter
+    return MachineSpec.from_mapping(document)
+
+
+def _machine(run: dict):
+    """The run file's machine spec; under `AITER_BY_SIDE`, in an engine whose
+    step linear law is picked (`pick_fitted`), pinned to the aiter that law
+    states, so its laws and memory readings are read where they were taken."""
+    from atom.compass.spec import MachineSpec
+
+    machine = MachineSpec.from_mapping(run["machine"])
+    law = run.get(STEP_LINEAR)
+    if run.get(AITER_BY_SIDE) and isinstance(law, dict):
+        stack = (law.get("platform") or {}).get("software_stack")
+        if stack and (aiter := aiter_of(stack)):
+            return with_aiter(machine, aiter)
+    return machine
 
 
 def _members(table, dp: int | tuple[int, int]) -> dict | None:
@@ -2529,8 +2614,6 @@ def engine(config):
     _hand_copies()
     utils.LP_OF_RANK = dict.fromkeys(range(pc.data_parallel_size), lp)
     _member = f"dp{pc.data_parallel_rank}" if pc.data_parallel_size > 1 else None
-    name = lp.name if _member is None else f"{lp.name}.{_member}"
-    os.environ[NOW_ENV] = str(Path(run["out_dir"]) / NOW_FILE.format(name))
     if _member is not None:
         # Under the clock's wrap, so a call settles before it waits on its peers.
         shm_collectives.install()
@@ -2547,7 +2630,15 @@ def engine(config):
     if side == "P" and _member is not None and (pw := p_wake()) is not None:
         _p_wake_needs(wake, _offloads(config.kv_transfer_config, ENTRY_STORE))
         _p_wake_tick(pw)
-    rt = _runtime(lp, run, _member, _PublishedClock)
+    # Set past the refusals above; a refusal in `_runtime` unsets it again, as
+    # `_named` does when the construction ends.
+    name = lp.name if _member is None else f"{lp.name}.{_member}"
+    os.environ[NOW_ENV] = str(Path(run["out_dir"]) / NOW_FILE.format(name))
+    try:
+        rt = _runtime(lp, run, _member, _PublishedClock)
+    except BaseException:
+        del os.environ[NOW_ENV]
+        raise
     rt.sampler = metrics.Sampler(
         rt, "engine", metrics.ROLES[side], _frontend_lp(config, run).name
     )
@@ -2761,7 +2852,7 @@ def _wake_before_pull(seconds: float) -> None:
     holding the request schedules it at once, its peers a DP dummy beside it,
     as the records' wakes mostly do; with none it schedules at the receive
     itself, the lookup still out, and the whole group first runs an idle
-    dummy (`COMPASS_IDLE_DP_GROUP_S`). Every member waits, each idle pass, at
+    dummy (`cost.IDLE_GROUP`). Every member waits, each idle pass, at
     the same rounds: the authority joins a group's rounds of one kind, so a
     lone TAR before the sync's collective, where its peers make no call, would
     never be granted. The wait counts as the pass's idle (`clock.idle`), so an
@@ -3015,6 +3106,30 @@ def _named(inner):
         del os.environ[NOW_ENV]
 
 
+def _stage_span(config) -> tuple[int, int, tuple[float, float] | None]:
+    """This pipeline stage's span of the stack, the one ATOM's `make_layers`
+    builds it from, and its share of the stack's layers, then of its paged
+    layers; the whole stack and None at pipeline width 1."""
+    hf, pp = config.hf_config, getattr(config, "pipeline_parallel_size", 1)
+    depth = hf.num_hidden_layers
+    if pp == 1:
+        return 0, depth, None
+    from atom.compass.backends.geometry import paged_layers
+    from atom.models.utils import get_pp_indices
+
+    pp_rank = config.parallel_config.pipeline_parallel_rank
+    start, end = get_pp_indices(depth, pp_rank, pp)
+    text = getattr(hf, "text_config", hf)
+    paged = paged_layers(text, 0, depth)
+    if not paged:
+        raise ValueError(
+            "a pipeline stage prices its history terms on its share of the "
+            "paged layers, and this stack has no layer that holds a cache "
+            "of every past token"
+        )
+    return start, end, ((end - start) / depth, paged_layers(text, start, end) / paged)
+
+
 def runner(model_runner, tree) -> None:
     """Install the cost backend and the device readings from the run file.
 
@@ -3050,10 +3165,20 @@ def runner(model_runner, tree) -> None:
         pick_fitted(run, name, config)
     backends = (STEP_STUB, STEP_LINEAR, STEP_GRID, OP_GRAPH)
     keys = [k for k in backends if k in run]
-    if len(keys) != 1:
+    fallback = run.get(STEP_ROOFLINE, False)
+    if not isinstance(fallback, bool):
+        raise TypeError(
+            f"the run file's step_roofline is {fallback!r}; it is true, which "
+            "prices the steps the backend refuses by the step roofline, or every "
+            "step when the run file names no other backend, or false"
+        )
+    # The step roofline alone prices every step; beside one backend, the steps
+    # that backend refuses.
+    if len(keys) > 1 or not (keys or fallback):
         raise ValueError(
-            f"a run file prices its steps from one of {', '.join(backends[:-1])} "
-            f"and {backends[-1]}, and this one has {' and '.join(keys) or 'none'}"
+            f"a run file prices its steps from one of {', '.join(backends)}, or "
+            f"from {STEP_ROOFLINE} alone, and this one has "
+            f"{' and '.join(keys) or 'none'}"
         )
     replay = None
     if "replay" in run:
@@ -3073,31 +3198,15 @@ def runner(model_runner, tree) -> None:
     if STEP_LINEAR in run:
         # A law prices a rank at the tensor-parallel width its engine config states.
         refuse_unfitted_law(run, config)
+        idle_group_s(run[STEP_LINEAR], config)
         # Under DP-attention every rank runs at TP 1, and experts shard over the group.
         dpa = config.enable_dp_attention
         dp = config.parallel_config.data_parallel_size if dpa else 1
         backend = StepLinearBackend(StepLinearLaw(run[STEP_LINEAR]), dp)
     elif STEP_STUB in run:
-        # A pipeline stage is priced for its own span of the stack, the span
-        # ATOM's `make_layers` builds it from.
-        hf, pp = config.hf_config, getattr(config, "pipeline_parallel_size", 1)
-        depth, share = hf.num_hidden_layers, None
-        start, end = 0, depth
-        if pp > 1:
-            from atom.compass.backends.geometry import paged_layers
-            from atom.models.utils import get_pp_indices
-
-            pp_rank = config.parallel_config.pipeline_parallel_rank
-            start, end = get_pp_indices(depth, pp_rank, pp)
-            text = getattr(hf, "text_config", hf)
-            paged = paged_layers(text, 0, depth)
-            if not paged:
-                raise ValueError(
-                    "a pipeline stage prices its history terms on its share of the "
-                    "paged layers, and this stack has no layer that holds a cache "
-                    "of every past token"
-                )
-            share = ((end - start) / depth, paged_layers(text, start, end) / paged)
+        # A pipeline stage is priced for its own span of the stack.
+        start, end, share = _stage_span(config)
+        pp = getattr(config, "pipeline_parallel_size", 1)
         backend = StepStubBackend(
             Coefficients(**run[STEP_STUB]),
             Parallelism(tp_size=tp, pp_size=pp),
@@ -3126,12 +3235,6 @@ def runner(model_runner, tree) -> None:
     # reading warmed up with are the ones this deployment's warmup runs.
     warmup = measured.values["warmup_tokens"]
     model = ModelTerms.from_tree(tree, activations=measured.activations())
-    fallback = run.get("step_roofline", False)
-    if not isinstance(fallback, bool):
-        raise TypeError(
-            f"the run file's step_roofline is {fallback!r}; it is true, which "
-            "prices the steps the backend refuses by the step roofline, or false"
-        )
     padding = run.get("padding", "executed")
     if padding not in ("executed", "none"):
         raise ValueError(
@@ -3162,8 +3265,23 @@ def runner(model_runner, tree) -> None:
         from atom.compass.run.modules import drafter, walk
 
         modules = walk(tree, drafter(config))
-        roofline = StepRooflineBackend(machine, modules, padded=padding != "none")
-        backend = StepFallbackBackend(backend, roofline)
+        # Alone on a P/D producer, an idle group's dummies take the treatment
+        # the host laws' idle-group period prices (`StepRooflineBackend._idle`).
+        dpa = config.enable_dp_attention
+        dp = config.parallel_config.data_parallel_size if dpa else 1
+        idle = dp if not keys and _pd_side(config) == "P" else None
+        # A stage's walk holds only its own layers; it states their share.
+        hf = config.hf_config
+        roofline = StepRooflineBackend(
+            machine,
+            modules,
+            padded=padding != "none",
+            stage_share=_stage_span(config)[2],
+            tp=tp,
+            hidden=getattr(hf, "text_config", hf).hidden_size,
+            idle_group=idle,
+        )
+        backend = StepFallbackBackend(backend, roofline) if keys else roofline
     pp = getattr(config, "pipeline_parallel_size", 1)
     if pp > 1 and tp > 1 and not hasattr(backend, "all_gather_s"):
         from atom.utils import envs
@@ -3618,6 +3736,11 @@ def _graph_pool(model_runner, machine, model):
     return reserves(piecewise=capture)
 
 
+#: The ``tokenizer`` term's kinds that price a prompt's encode, which a server
+#: behind an encoding ingress does not do (`tokenizer`).
+PROMPT_ENCODE_TERMS = ("encode", "encode_batch", "segment")
+
+
 def tokenizer(tok, config) -> None:
     """Wrap `tok`'s ``encode`` and ``decode``, and its Rust backend's
     ``encode_batch``, with the ``tokenizer`` term of this server's ``host``
@@ -3628,7 +3751,9 @@ def tokenizer(tok, config) -> None:
     and its ``chars_per_s`` charges each comparison of its stored-prefix search.
     Beneath those charges, a segment text any frontend of the deployment has
     encoded is read back rather than encoded again (`token_ids`), charged the
-    same.
+    same. In a run file that states an encoding ingress, the term's encode
+    kinds (`PROMPT_ENCODE_TERMS`) charge nothing: the ingress encoded the
+    prompt, priced on the traffic LP, and the server took its ids.
 
     On a real run recording its steps (`parity.ENV`), it records instead
     (`_record_host`); with neither, `tok` is left as it is.
@@ -3658,6 +3783,11 @@ def tokenizer(tok, config) -> None:
     except BaseException as e:
         _end_before_serving(run, e)
         raise
+    if term is not None and stated_ingress(run) is not None:
+        # A record behind an ingress holds no encode call while its client
+        # runs; the client's own body still reaches this server, which encodes
+        # it for its ids.
+        term = {k: v for k, v in term.items() if k not in PROMPT_ENCODE_TERMS}
     if isinstance(run.get("host"), list):
         _frontend_host = host
     from atom.compass.run import token_ids
