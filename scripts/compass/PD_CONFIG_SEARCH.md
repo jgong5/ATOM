@@ -71,8 +71,12 @@ P/D ones. For a P/D recipe:
   ```
 
   gives `dep2-1p1d`, `dep2-2p1d`, `dep4-1p1d` and `dep4-2p1d`. What the recipe
-  tunes for each shape, such as its EPLB redundancy or its aiter build, goes
-  into the same value.
+  tunes for each shape, such as its EPLB redundancy or an aiter tuning variable
+  (`AITER_MEGA_EP2_LARGE_TUNE` at P DEP2), goes into the same value. A block
+  holds no aiter build: a space file reads one platform, at its `machine.stack`
+  (`atom/compass/advice/space.py::_check`). So a shape the recipe runs on
+  another aiter build, as it runs P DEP4, takes a space file of its own, at that
+  build's `machine.stack`.
 - **One candidate per concurrency** where the recipe sets a value apart at each
   concurrency: every candidate of a space runs at each concurrency its `workload`
   lists, and above one instance a side no `per_concurrency` factor states it, so
@@ -158,14 +162,28 @@ in the complete case, and start one only on the user's yes.
    steps` on the Cell B and load records with the flags of
    [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md)'s `fit_host.sh` and
    `fit_steps.sh`, `router_s` and `kv_write_req_s` as stated hops, then its admit,
-   start and wake parameters.
+   start and wake parameters. Behind an encoding ingress, as the recipe's
+   tokenizing one in front of the router, the host law is fitted per concurrency
+   instead (item 5).
 4. **The decode side's step law**: [calib/README.md](calib/README.md)'s steps 1
    to 8 on one server under the decode side's arguments.
-5. **Per concurrency**, from that concurrency's record: the decode side's host
-   laws (`compass fit host`), and the KV link and the Store's entry, which the
-   complete case fitted with tools of its own, not in the tree
-   (`/share_nfs/xingjche/c512opt/fitL.sh`); `scripts/compass/rdma_link.py` fits a
-   link from a benchmark of the two nodes.
+5. **Per concurrency**, from that concurrency's record:
+   - behind an encoding ingress, as the recipe's, the ingress term and the
+     prefill side's host law: `compass fit ingress` on the stamps the record's
+     ingress wrote, then item 3's `compass fit host` with `--ingress` naming that
+     term's file. DSV41_MI355.md's
+     [encoding ingress](DSV41_MI355.md#the-encoding-ingress-in-front-of-the-router-the-c1228-recipe-3720)
+     gives the stamps, the flags and what the fit needs:
+
+     ```bash
+     compass fit ingress REC/ingress.stamps --skip N --processes P --workers W \
+       --metrics REC/atomesh_end.prom --out FIT/ingress.json
+     compass fit host <item 3's records and flags> --ingress FIT/ingress.json --out FIT/prefill-host
+     ```
+   - the decode side's host laws (`compass fit host`);
+   - the KV link and the Store's entry, which the complete case fitted with tools
+     of its own, not in the tree (`/share_nfs/xingjche/c512opt/fitL.sh`);
+     `scripts/compass/rdma_link.py` fits a link from a benchmark of the two nodes.
 
 A law is keyed by the ATOM source its records ran, so record and fit at the head.
 Which IRSW4 switches a searched point runs under is #4492's to state; the
@@ -271,8 +289,11 @@ carried that change.
    cbcal1's Store failed to clear before them.
 2. **The prefill side's laws**: `perry/ours/fitCB.sh` runs the fits on the Cell B
    records and two load records, `runsL/recP2D8b_c256` and `recP2D8b_c427`:
-   `compass fit host` once for each concurrency's term for the recipe's
-   tokenizing ingress in front of the router; `compass fit steps` with
+   `compass fit host` once a concurrency, `--ingress
+   fitsL/recP2D8b_c<C>/ingress.json` naming the term for the recipe's
+   tokenizing ingress in front of the router, which `fitL.sh` fitted by
+   `compass fit ingress` on that record's stamps (`recL.sh` wrote them from the
+   ingress's timing lines with `bin/ingress_stamps.py`); `compass fit steps` with
    `COMPASS_FIT_COPY_CONTENTION=load` and without `--keep-peer-tail` (with it,
    `perry/ours/fitout/cbfit2/` fitted `prefill.peer_small` to 2.37 s on these
    records); then the admit parameters.

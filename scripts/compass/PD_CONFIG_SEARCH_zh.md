@@ -32,7 +32,7 @@ ADVICE.md 的 [第 1 步](ADVICE.md#1-fill-the-space-file) 给出字段，以及
   }
   ```
 
-  得到 `dep2-1p1d`、`dep2-2p1d`、`dep4-1p1d` 和 `dep4-2p1d`。recipe 为每种形状单独调的值，比如 EPLB 冗余专家数或 aiter 构建，放进同一个取值。
+  得到 `dep2-1p1d`、`dep2-2p1d`、`dep4-1p1d` 和 `dep4-2p1d`。recipe 为每种形状单独调的值，比如 EPLB 冗余专家数或 aiter 的调优变量（P DEP2 的 `AITER_MEGA_EP2_LARGE_TUNE`），放进同一个取值。block 里没有 aiter 构建这一项：一个 space 文件只读一个平台，即它的 `machine.stack`（`atom/compass/advice/space.py::_check`）。所以 recipe 用另一个 aiter 构建跑的形状，比如它的 P DEP4，要单独写一个 space 文件，`machine.stack` 设为那个构建的。
 - **每个并发一个候选**，当 recipe 在不同并发下设不同的值时：一个 space 里的每个候选都跑 `workload` 列出的每个并发，而一侧多于一个实例时 `per_concurrency` 系数不能表达它，所以每个并发写一个 space 文件。
 - **KV 链路和 Store。** `machine.network` 指定 KV 在节点间走的链路，`mooncake_store` 指定 Store 的计价条目，两者都拟合自这一对的 1P1D 录制（[第 3 步](#3-按-perry-方法校准每一对-pd-两侧)）。
 - **实例从所在节点拿的值**作为 departure 写出，附原因，按 ADVICE.md 的 [What a space file leaves out](ADVICE.md#what-a-space-file-leaves-out)；多节点 recipe 还包括地址、端口、选卡、网卡和 Mooncake 传输变量，[模板](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) 逐条列出。
@@ -77,9 +77,18 @@ compass advice SPACE OUT
 
    decode 侧只开一个 API server：`compass record` 拒绝更多（[#4411](https://github.com/jgong5/ATOM/pull/4411)）。
 2. **负载录制**：同样的部署，一个 agentx 客户端在该负载下跑 recipe 的 traces，`client.sh REC/real --agentx --concurrency C --duration 900 --stop`。
-3. **prefill 侧的 laws**，在 CPU 上：在 Cell B 和负载录制上跑 `compass fit host` 和 `compass fit steps`，用 [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md) 的 `fit_host.sh` 和 `fit_steps.sh` 的参数，`router_s` 和 `kv_write_req_s` 作为声明的 hop；然后拟合它的 admit、start 和 wake 参数。
+3. **prefill 侧的 laws**，在 CPU 上：在 Cell B 和负载录制上跑 `compass fit host` 和 `compass fit steps`，用 [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md) 的 `fit_host.sh` 和 `fit_steps.sh` 的参数，`router_s` 和 `kv_write_req_s` 作为声明的 hop；然后拟合它的 admit、start 和 wake 参数。前面有编码 ingress 时，比如 recipe 放在路由前面的分词 ingress，host law 改为每个并发拟合一次（第 5 项）。
 4. **decode 侧的 step law**：在 decode 侧参数下的单个服务上做 [calib/README.md](calib/README.md) 的第 1 到 8 步。
-5. **每个并发**，用该并发的录制：decode 侧的 host laws（`compass fit host`），以及 KV 链路和 Store 条目；完整案例用自己的工具拟合后两者，它们不在代码树里（`/share_nfs/xingjche/c512opt/fitL.sh`）；`scripts/compass/rdma_link.py` 可以用两个节点间的 benchmark 拟合链路。
+5. **每个并发**，用该并发的录制：
+   - 前面有编码 ingress 时，比如 recipe 的，拟合 ingress 项和 prefill 侧的 host law：在录制的 ingress 写下的 stamps 上跑 `compass fit ingress`，然后跑第 3 项的 `compass fit host` 加 `--ingress`，指向该项的文件。DSV41_MI355.md 的 [encoding ingress 一节](DSV41_MI355.md#the-encoding-ingress-in-front-of-the-router-the-c1228-recipe-3720) 给出 stamps、参数和这次拟合需要的东西：
+
+     ```bash
+     compass fit ingress REC/ingress.stamps --skip N --processes P --workers W \
+       --metrics REC/atomesh_end.prom --out FIT/ingress.json
+     compass fit host <item 3's records and flags> --ingress FIT/ingress.json --out FIT/prefill-host
+     ```
+   - decode 侧的 host laws（`compass fit host`）；
+   - KV 链路和 Store 条目：完整案例用自己的工具拟合，它们不在代码树里（`/share_nfs/xingjche/c512opt/fitL.sh`）；`scripts/compass/rdma_link.py` 可以用两个节点间的 benchmark 拟合链路。
 
 law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录制和拟合。寻优中的点开哪些 IRSW4 开关由 #4492 规定；完整案例每个点都开它的拟合写下的开关。
 
@@ -126,7 +135,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 **校准**，按第 3 步，在两个节点上：
 
 1. **Cell B 录制**，P 在一个节点的两张卡上，D 在另一个节点的全部八张卡上（`gpool acquire -g 2,8`），D 一个 API server，Store 32 GiB。`perry/ours/goCB.sh` 申请租约并启动两侧和 Store；`perry/ours/recCB.sh` 跑录制和各段。`runsL/cbcal1` 有设计段 `sd`、`sp`、`b40`、`b48`、`ldp`、`ldl`、`ldl2` 和 `pb64`（`perry/ours/design_b8.py`）以及 `pbadd`（`design_pbadd8.py`）；`runsL/cbcal1c` 有 c64、c32、c16 和 c8 的 agentx 段，各 600 s，因为 cbcal1 在它们之前没能清空 Store 而重录。
-2. **prefill 侧的 laws**：`perry/ours/fitCB.sh` 在 Cell B 录制和两次负载录制 `runsL/recP2D8b_c256`、`recP2D8b_c427` 上拟合：`compass fit host` 对每个并发拟合一次，各带 recipe 放在路由前面的分词 ingress 在该并发下的项；`compass fit steps` 加 `COMPASS_FIT_COPY_CONTENTION=load`，不加 `--keep-peer-tail`（加了它，`perry/ours/fitout/cbfit2/` 在这些录制上把 `prefill.peer_small` 拟合成 2.37 s）；然后是 admit 参数。输出到 `perry/ours/fitout/cbfit3/`：step law `0dbfda21825c`，c512、c768、c1280 的 host laws `1c27c06439b7`、`6aed8a79fbd7`、`e7b022bef62f`，以及 `switches.env`。
+2. **prefill 侧的 laws**：`perry/ours/fitCB.sh` 在 Cell B 录制和两次负载录制 `runsL/recP2D8b_c256`、`recP2D8b_c427` 上拟合：`compass fit host` 每个并发拟合一次，`--ingress fitsL/recP2D8b_c<C>/ingress.json` 指向 recipe 放在路由前面的分词 ingress 在该并发下的项，它由 `fitL.sh` 在该录制的 stamps 上用 `compass fit ingress` 拟合（stamps 由 `recL.sh` 用 `bin/ingress_stamps.py` 从 ingress 的计时行写出）；`compass fit steps` 加 `COMPASS_FIT_COPY_CONTENTION=load`，不加 `--keep-peer-tail`（加了它，`perry/ours/fitout/cbfit2/` 在这些录制上把 `prefill.peer_small` 拟合成 2.37 s）；然后是 admit 参数。输出到 `perry/ours/fitout/cbfit3/`：step law `0dbfda21825c`，c512、c768、c1280 的 host laws `1c27c06439b7`、`6aed8a79fbd7`、`e7b022bef62f`，以及 `switches.env`。
 3. **decode 侧的 step law** `99ebcdbb7777`：一个 D DEP8 单服务（`calD/calD_go.sh`；录制和拟合在 `calD/calD_f1_080215/`）。每个并发的 decode host law、链路和 Store 条目取自该并发的 1P1D 录制（`fitsL/recP2D8b_c<C>/`）。
 4. **寻优前对照真实运行**，每个请求和它的真实请求配对（`perry/ours/val/`）：TTFT 均值在 c427 录制上 −9.2%，在 c512 录制上 −4.0%。
 
