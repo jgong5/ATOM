@@ -258,8 +258,11 @@ def test_a_block_drafters_moe_over_a_dp_group_gathers_the_groups_batch(spec):
     gathered = BatchView(block, moe_rows=24, moe_tokens=9)
     priced = _cost([alone], gathered, spec)["roofline.moe"]
     assert drafted(step) == pytest.approx(priced)
-    # A prefilling peer: the gather's height alike, every row taken to route.
-    mixed = BatchView(rows, moe_rows=8, group_prefills=True, draft_group_bs=4)
+    # A prefilling peer: the gather's height alike, every row taken to route,
+    # whatever real tokens the step states.
+    mixed = BatchView(
+        rows, moe_rows=8, moe_tokens=20, group_prefills=True, draft_group_bs=4
+    )
     every = _cost([alone], BatchView(block, moe_rows=24), spec)["roofline.moe"]
     assert drafted(mixed) == pytest.approx(every)
     assert every >= priced
@@ -290,6 +293,9 @@ def test_a_block_drafters_batch_view_states_the_groups_running_batch():
     r.drafter = SimpleNamespace(is_block_drafter=True, mtp_k=5)
     view = projection.batch_view(decode(3), mode, r)
     assert (view.draft_group_bs, view.draft_moe_rows) == (4, None)
+    r.drafter = SimpleNamespace(is_block_drafter=False, mtp_k=1)
+    view = projection.batch_view(decode(3), mode, r)
+    assert view.draft_group_bs is None and view.draft_moe_rows is not None
     r.drafter = None
     assert projection.batch_view(decode(3), mode, r).draft_group_bs is None
 
