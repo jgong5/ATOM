@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from atom.process_env import scoped_env
+from tests.compass.process_env_writes import COMPASS_WRITES
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "atom"
@@ -134,6 +135,35 @@ def env_writes(source: str) -> list[tuple[int, str]]:
     return sorted(visitor.found)
 
 
+def _owner(tree, line: int) -> str:
+    """The dotted name of the innermost function or class around `line`."""
+    names, node = [], tree
+    while inner := next(
+        (
+            n
+            for n in ast.iter_child_nodes(node)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and n.lineno <= line <= n.end_lineno
+        ),
+        None,
+    ):
+        names.append(inner.name)
+        node = inner
+    return ".".join(names) or "<module>"
+
+
+def _unlisted(path: Path) -> list[tuple[int, str]]:
+    """`env_writes` of `path` but those of a function `COMPASS_WRITES` lists
+    (tests/compass/process_env_writes.py has each one's reason)."""
+    source = path.read_text(encoding="utf-8")
+    tree, here = ast.parse(source), path.relative_to(ROOT)
+    return [
+        (line, what)
+        for line, what in env_writes(source)
+        if f"{here}::{_owner(tree, line)}" not in COMPASS_WRITES
+    ]
+
+
 def test_no_environment_write_outside_process_env():
     paths = [p for p in sorted(PACKAGE.rglob("*.py")) if PLUGIN not in p.parents]
     assert ALLOWED in paths
@@ -141,9 +171,20 @@ def test_no_environment_write_outside_process_env():
         f"{path.relative_to(ROOT)}:{line}: {what}"
         for path in paths
         if path != ALLOWED
-        for line, what in env_writes(path.read_text(encoding="utf-8"))
+        for line, what in _unlisted(path)
     ]
     assert not bad, "\n".join(bad)
+
+
+def test_each_listed_compass_write_is_still_made():
+    """A `COMPASS_WRITES` entry names a function that writes, so the list
+    holds no stale permission."""
+    made = set()
+    for path in sorted(PACKAGE.rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        tree, here = ast.parse(source), path.relative_to(ROOT)
+        made |= {f"{here}::{_owner(tree, line)}" for line, _ in env_writes(source)}
+    assert not COMPASS_WRITES.keys() - made, sorted(COMPASS_WRITES.keys() - made)
 
 
 @pytest.mark.parametrize(
