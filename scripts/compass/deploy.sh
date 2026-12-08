@@ -67,6 +67,26 @@
 #                  and the frontend refuses it as arrived twice
 #   ATOMESH        the router binary (default atomesh)
 #   SEED           the router LP's seed (default 20260707, client.sh's)
+#   COMPASS_ROUTER_SEED_FROM_ORDER
+#                  1: with COMPASS_HARNESS_SEND_ORDER_SEED set, the router
+#                  LP's seed is atom.compass.drive.router_seed's draw of SEED
+#                  and that seed, so each send order seed also draws the
+#                  router's tie-breaks; unset or 0, or with no send order
+#                  seed, the router LP's seed is SEED (any other value exits 2)
+#   COMPASS_NIC_MODEL, COMPASS_STORE_OWNER_MODEL
+#                  run only: 1 turns the term on (atom/compass/kv/fabric.py),
+#                  frozen into the run file's `fabric` entry with the
+#                  topology file COMPASS_TOPOLOGY names (refused if unset)
+#                  and the parameter file COMPASS_FABRIC_PARAMS names (default
+#                  networks/pit2-mi355x-fabric-b12.json);
+#                  COMPASS_STORE_OWNER_MODEL_FORCE=1 runs the Store term's LP
+#                  path even where the topology lets it move nothing (an
+#                  identity check on the CAL layout)
+#   COMPASS_ROUTER_QUEUE
+#                  run only, with a router LP: 1 makes the router a queue
+#                  (atom/compass/drive/router_queue.py), frozen into the run
+#                  file's `router_queue` entry (COMPASS_ROUTER_QUEUE_PARAMS,
+#                  COMPASS_ROUTER_QUEUE_MODE wait|replace)
 #   WAIT_S         seconds each instance and the router have to answer, and
 #                  the deployment to leave once stopped: real, the prefill
 #                  instances to leave, then, from the decode instances' stop,
@@ -254,6 +274,7 @@ if [[ $cmd != record ]]; then
     why=$(compass_sim_router_refusal "$([[ -n $ROUTER_LP ]] && echo 1 || echo 0)" "${router[@]}")
     [[ -z $why ]] || bad "$why"
 fi
+[[ ${COMPASS_ROUTER_SEED_FROM_ORDER:-0} =~ ^[01]$ ]] || bad "COMPASS_ROUTER_SEED_FROM_ORDER=$COMPASS_ROUTER_SEED_FROM_ORDER is not 0 or 1"
 if [[ $cmd == export ]]; then
     ((!any_on)) || fail "export refuses --on: --kv-over-network prices the KV on --network's link on one node, and a variable one side alone runs under goes in that side's variables, PREFILL_ENV or DECODE_ENV, or its instances' --env"
     compass_env "$ROOT"
@@ -305,6 +326,10 @@ compass_env "$ROOT"
 compass_require_tree "$ROOT" || exit $?
 RUN_FILE= CLOCK=
 [[ $cmd == record ]] || RUN_FILE=$OUT/run_file.json
+ROUTER_SEED=${SEED:-20260707}
+if [[ -n $ROUTER_LP ]]; then
+    ROUTER_SEED=$(cd / && python3 -m atom.compass.drive.router_seed "$ROUTER_SEED") || bad "SEED=${SEED:-} is no router seed"
+fi
 # The ports, all held together so no two are the same: the router's and its
 # metrics', and each side's KV block. Simulated, both sides share one block of
 # write requests, one per prefill and decode rank pair, and the authority
@@ -317,8 +342,9 @@ import functools, json, os, random, socket, subprocess, sys
 from pathlib import Path
 from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactRefusal
-from atom.compass.drive import runfile, serve
+from atom.compass.drive import router_queue, runfile, serve
 from atom.compass.drive.run import side_env
+from atom.compass.kv import fabric as compass_fabric
 from atom.compass.spec import SpecRefusal
 
 # Python names a program read from stdin <stdin>, a file that a process this
@@ -382,9 +408,16 @@ while words:
 args = runfile.deployment_parser().parse_args(flags)
 try:
     run = runfile.deployment(args, prefill, decode, kv_link, instances, router_args, across == "0")
+    # COMPASS_NIC_MODEL / COMPASS_STORE_OWNER_MODEL, frozen with the
+    # deployment's topology and the bench parameters (kv/fabric.py).
+    if (fab := compass_fabric.build_entry()) is not None:
+        run[compass_fabric.ENTRY] = fab
     lookaheads = "-"
     if router_lp:
         run["router"] = compass_run.router_binary(router_lp)
+        # COMPASS_ROUTER_QUEUE (drive/router_queue.py).
+        if (rq := router_queue.build_entry(run)) is not None:
+            run[router_queue.ENTRY] = rq
         table = compass_run.channel_table(run)
         lookaheads = json.dumps({c.name: table.lookahead(c.name) for c in table.channels_from(compass_run.ROUTER)}, separators=(",", ":"))
 except (ValueError, OSError, subprocess.TimeoutExpired, ArtifactRefusal, SpecRefusal) as refused:
@@ -512,7 +545,14 @@ ROUTER+=(--pd-disaggregation)
 for i in "${!sides[@]}"; do ROUTER+=("--${sides[i]}" "${urls[i]}"); done
 ROUTER+=("${router[@]}")
 router_env=()
-[[ -z $ROUTER_LP ]] || router_env=(ATOM_COMPASS_CLOCK_ENDPOINT="$CLOCK" ATOM_COMPASS_SEED="${SEED:-20260707}" ATOM_COMPASS_ROUTER_LOOKAHEADS="$LOOKAHEADS")
+[[ -z $ROUTER_LP ]] || router_env=(ATOM_COMPASS_CLOCK_ENDPOINT="$CLOCK" ATOM_COMPASS_SEED="$ROUTER_SEED" ATOM_COMPASS_ROUTER_LOOKAHEADS="$LOOKAHEADS")
+# The run file's router_queue entry, if any (COMPASS_ROUTER_QUEUE, drive/router_queue.py).
+if [[ -n $ROUTER_LP ]]; then
+    queue=$(python3 -c 'import json, sys
+q = json.load(open(sys.argv[1])).get("router_queue")
+print(json.dumps(q, separators=(",", ":")) if q else "")' "$RUN_FILE")
+    [[ -z $queue ]] || router_env+=(ATOM_COMPASS_ROUTER_QUEUE="$queue")
+fi
 if [[ -n $ROUTER_LP ]] && ((NP > 1 || ND > 1)); then
     # As pd_sim.sh gives them: the router LP's workers in `worker_order`'s
     # order as (URL, DP rank) pairs, and above one instance of a side each

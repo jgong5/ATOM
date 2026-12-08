@@ -415,6 +415,7 @@ def test_exactly_these_config_fields_are_read_with_no_default():
         "pipeline_parallel_size",
         "speculative_config",
         "stop_token_ids",
+        "tensor_parallel_size",
         "trust_remote_code",
     ]
 

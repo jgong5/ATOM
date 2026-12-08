@@ -31,7 +31,12 @@ from pathlib import Path
 
 import platforms
 import pytest
-from test_advice_check import NETWORK, starts, stubbed  # noqa: F401  the fixture
+from test_advice_check import (  # noqa: F401  the fixture
+    CELL_X,
+    NETWORK,
+    starts,
+    stubbed,
+)
 from test_advice_reuse import law, law_file
 from test_memory_readings import publish_readings
 from test_run_step_grid import DOCUMENT
@@ -385,6 +390,26 @@ def test_a_1p1d_point_runs_its_deployment_and_one_client_through_it(
     ]
     assert [c["client"][0] for c in calls(tmp_path, "client")].count(str(at)) == 1
     assert found["at_once"] == max(1, len(os.sched_getaffinity(0)) // 2)
+
+
+def test_an_xpyd_point_s_ranks_count_every_instance_printed_and_planned(
+    tmp_path, simulating, monkeypatch, capsys
+):
+    # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets.
+    monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
+    publish_readings(tmp_path / "store", simulating.config)
+    law_file(tmp_path, law(simulating))
+    # 52 CPUs hold the widest point's 26 ranks twice.
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(52)))
+    shapes = {s: CELL_X | {"deployment": s} for s in ("4p4d", "5p4d", "4p3d")}
+
+    found = searched(tmp_path, shapes)
+
+    assert [p["state"] for p in found["points"].values()] == ["finished"] * 6
+    assert found["at_once"] == 2
+    printed = capsys.readouterr().out
+    for shape, ranks in (("4p4d", 24), ("5p4d", 26), ("4p3d", 20)):
+        assert f"  ranks: {shape}-c1 {ranks}, {shape}-c4 {ranks}\n" in printed
 
 
 def test_with_harness_python_unset_no_point_runs_and_each_says_why(

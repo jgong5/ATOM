@@ -165,7 +165,9 @@ segment it runs and ``skip`` does not name is refused, that segment costing 0 s
 (`HostDeviceRecurrence.device_end`); ``key``, the `host_key` they were
 fitted under and the platform fields of their store key, which a run with
 laws must match; ``admit``, coefficients on
-a forward's admissions, which add to its ``E``, or null to refuse a forward
+a forward's admissions, which add to its ``E``, three, or four with the tokens
+of the offload-tier loads its DP group parked at its step
+(`step_labels.ADMIT_PARK_ENV`), or null to refuse a forward
 that admits a request, and absent from an entry whose ``E`` laws hold them;
 ``skip``, segments zeroed for a what-if run, which the graders refuse;
 ``columns``, per kind and segment, coefficients on launch features
@@ -324,7 +326,8 @@ the prefix cache counted.
 An optional ``ingress`` states an encoding ingress in front of the run's
 first server, or its router (`atom.compass.ingress`), which a ``host`` entry
 may state as a term of its own: the traffic LP prices its hop on the HTTP
-channel, so no server LP reads it and the channel table is the same.
+channel, so the channel table is the same, and a server behind it charges no
+prompt encode (`tokenizer`).
 
 The API server's ``--compass-clock-endpoint`` sets `CLOCK_ENV`: the authority
 is not co-hosted but served by `authority`, its own process started before the
@@ -400,6 +403,8 @@ NOW_ENV, NOW_FILE = "ATOM_COMPASS_NOW", "now-{}.bin"
 FRONTEND, ENGINE, TRAFFIC = LpId("frontend"), LpId("engine"), LpId("traffic")
 ROUTER, LMCACHE = LpId("router"), LpId("lmcache")
 MOONCAKE_STORE = LpId("mooncake_store")
+#: LP `fabric`, where the run file's ``fabric`` entry runs it.
+FABRIC = LpId("fabric")
 #: The run-file key, and the connector name, of a shared Mooncake Store.
 ENTRY_STORE = MOONCAKE_STORE.name
 #: Run-file keys for how many deployments of each prefill-decode side run.
@@ -464,7 +469,25 @@ RUN_SWITCHES = (
     "COMPASS_TOKENIZER_GIL",
     "COMPASS_TOKENIZER_BATCH_LONGEST",
     "COMPASS_HTTP_INTAKE_ORDER",
-    "COMPASS_IDLE_DP_GROUP_S",
+    "COMPASS_TOKENIZER_GIL_TOKEN_S",
+    "COMPASS_TOKENIZER_GIL_SPREAD",
+    "COMPASS_HTTP_INTAKE_READ",
+    "COMPASS_HTTP_INTAKE_UVLOOP",
+    "COMPASS_HTTP_INTAKE_UVLOOP_CONN",
+    "COMPASS_HTTP_INTAKE_UVLOOP_STEPS",
+    "COMPASS_HTTP_ADMIT",
+    "COMPASS_LP_PLACE",
+    "COMPASS_ROUTER_POOL",
+    "COMPASS_ROUTER_POOL_SEED",
+    "COMPASS_ROUTER_SEED_FROM_ORDER",
+    "COMPASS_ROUTER_QUEUE",
+    "COMPASS_RELAY_LATENCY",
+    "COMPASS_DP_WAKE_ASYM",
+    "COMPASS_P_WAKE",
+    "COMPASS_COPY_CONTENTION",
+    "COMPASS_NIC_MODEL",
+    "COMPASS_STORE_OWNER_MODEL",
+    "COMPASS_STORE_OWNER_MODEL_FORCE",
 )
 LP_FILE, STEP_TABLE_FILE, SUMMARY_FILE = (
     "lp-{}.json",  # by LP name, or <lp>.<member> for a member
@@ -671,6 +694,39 @@ def refuse_unfitted_law(run: dict, config) -> None:
             + "; ".join(named)
             + "; a law measured on one platform is no evidence about another"
         )
+
+
+def idle_group_s(law: dict, config) -> float | None:
+    """The step linear law `law`'s ``idle_group_s`` (`cost.IDLE_GROUP`), the
+    seconds an idle DP group's dummy step takes at a rung the law holds no
+    vector for, or None. Refused at DP-attention width 2 or more where the law
+    holds neither it nor a decode vector at the rung such a dummy runs at: the
+    capture ladder's smallest size (`schedulable_ladder`), or `eager` on a
+    runner capturing none. Each would be refused and charged 0 s, and an idle
+    group would step without the clock moving. A pipeline's law (``stages``)
+    is not held to it."""
+    from atom.compass.backends.cost import IDLE_GROUP
+    from atom.compass.backends.step_linear import EAGER
+    from atom.compass.runner.overrides import schedulable_ladder
+
+    seconds = law.get(IDLE_GROUP)
+    dp = config.parallel_config.data_parallel_size
+    ladder = [] if config.enforce_eager else schedulable_ladder(config)
+    rung = str(ladder[0]) if ladder else EAGER
+    if (
+        seconds is None
+        and config.enable_dp_attention
+        and dp > 1
+        and "stages" not in law
+        and rung not in law.get("decode", {})
+    ):
+        raise ValueError(
+            f"the step linear law fitted on {law.get('provenance')} holds no "
+            f"decode vector at rung {rung}, where an idle DP group's dummy step "
+            f"runs, and no {IDLE_GROUP}, the seconds that step takes; "
+            "refit it on its own records with compass fit steps"
+        )
+    return seconds
 
 
 def _holds_laws(host: dict) -> bool:
@@ -888,7 +944,12 @@ def _check_host(path, host: dict) -> None:
         STALLS,
         WAITS,
     )
-    from atom.compass.runner.overrides import ADMISSION_IN_E, HOST_LAW_KINDS, SEGMENTS
+    from atom.compass.runner.overrides import (
+        ADMISSION_IN_E,
+        ADMIT_PARK_WIDTH,
+        HOST_LAW_KINDS,
+        SEGMENTS,
+    )
 
     laws, columns = host.get("laws", {}), host.get("columns", {})
     paths, stalls = host.get(PATHS, {}), host.get(STALLS, {})
@@ -927,7 +988,7 @@ def _check_host(path, host: dict) -> None:
             for s, p in v.items()
         )
         or {len(c) for v in laws.values() for c in v.values()} - {3}
-        or len(host.get("admit") or ADMISSION_IN_E) != 3
+        or len(host.get("admit") or ADMISSION_IN_E) not in (3, ADMIT_PARK_WIDTH)
         or not all(
             isinstance(v, dict)
             and set(v) == {"first_s", "key"}
@@ -962,7 +1023,8 @@ def _check_host(path, host: dict) -> None:
             f"{LONG_TOKENS}, the positive context bound of the long_context feature, "
             f"{DECODE_QUEUED}, mapping capture rungs to the non-negative seconds an "
             "MTP decode queues ahead of its launch, "
-            "admit, three coefficients on a forward's admissions or null, "
+            "admit, three coefficients on a forward's admissions, or four with "
+            "its DP group's parked offload loads, or null, "
             "key, the host key the laws were fitted under, hops, the terms "
             f"{' and '.join(HOST_TERMS)}, {RELAY_TERM}, {STREAM_TERM}, {INGRESS}, "
             "the encoding ingress in front of the deployment (atom.compass.ingress), "
@@ -1176,7 +1238,33 @@ def channel_table(run: dict):
         store.check_entry(run[store.ENTRY])
         rpc_s = store.store_rpc_s(run[store.ENTRY])
         add_mooncake_store(table, engines, rpc_s, _dp(run, "P" if pd else None))
+    _add_fabric(run, table)
     return table
+
+
+def _add_fabric(run: dict, table) -> None:
+    """LP ``fabric`` and its channels, where the run file's ``fabric`` entry
+    has a term move anything (`atom.compass.kv.fabric.add_fabric`). Refused on
+    a run that is not prefill-decode: both terms price bytes between
+    deployments."""
+    from atom.compass.kv import fabric
+
+    entry = fabric.check_entry(run)
+    if entry is None:
+        return
+    if "router_s" not in run:
+        raise fabric.FabricRefusal(
+            f"the run file's {fabric.ENTRY} entry prices bytes between a prefill "
+            "and a decode deployment, and this run is not prefill-decode"
+        )
+    fabric.add_fabric(
+        table,
+        entry,
+        _dp(run, "P"),
+        _dp(run, "D"),
+        hop(run, "kv_write_req_s"),
+        _pp(run, "P"),
+    )
 
 
 def _lmcache_engine(run: dict) -> str:
@@ -1734,6 +1822,82 @@ def _launch_mooncake_store(config, run: dict, side: str | None) -> None:
         _start_lp(MOONCAKE_STORE_MAIN, str(config.kv_cache_block_size))
 
 
+def _launch_fabric(config, run: dict, side: str | None) -> None:
+    """Start LP `fabric` in a process of its own, from the first prefill
+    deployment's frontend, where the run file's ``fabric`` entry has a term
+    move anything."""
+    from atom.compass.kv import fabric
+
+    entry = fabric.check_entry(run)
+    if entry is None or not entry.lp or side != "P":
+        return
+    if (_pd_kv(config) or {}).get(INSTANCE_KEY, 0) == 0:
+        _start_lp(FABRIC_MAIN)
+
+
+#: LP `fabric`'s process.
+FABRIC_MAIN = "from atom.compass import run; run.fabric_lp()"
+
+
+def _link_rate(run: dict) -> float:
+    """The run's KV link rate, its spec peak times its derate, as
+    `TransferModel.from_spec` reads it; refused where the link states a NIC
+    bandwidth, which the NIC model replaces."""
+    from atom.compass.kv import fabric
+
+    machine, link = _machine(run), f"interconnect.{run['kv_link']}"
+    if machine.values.get(f"{link}.nic_bandwidth_bytes_per_s", 0.0) > 0:
+        raise fabric.FabricRefusal(
+            f"{link} states nic_bandwidth_bytes_per_s and the fabric entry is on; "
+            "the NIC model prices every NIC a write meets"
+        )
+    return machine.value(f"{link}.link_bandwidth_bytes_per_s") * machine.value(
+        f"{link}.derate"
+    )
+
+
+def fabric_lp() -> None:
+    """LP `fabric` (`atom.compass.kv.fabric`): every write the NIC model
+    moves and every window the Store owner model moves, on the run's clock
+    until its ``+inf`` grant, then its hand-in, which carries its counts as
+    ``fabric``. It serves at a port on the clock endpoint's host and names
+    that endpoint in the out_dir's `fabric.ENDPOINT_FILE`."""
+    import zmq
+
+    from atom.compass.kv import fabric
+
+    _outlive_the_group_stop()
+    run = spec()
+    entry = fabric.check_entry(run)
+    rt = _runtime(FABRIC, run)
+    store_entry = run.get(ENTRY_STORE) if entry.gets else None
+    model = fabric.Model(
+        entry.topology,
+        entry.params,
+        _link_rate(run) if entry.nic_model else None,
+        store_entry,
+        (entry.topology.store or {}).get("model"),
+    )
+    state = fabric.Fabric(model, answer_writes=entry.nic_model)
+    rt.client_run_ended = lambda k: _hand_in(
+        run, FABRIC.name, rt.refusals, k, fabric=dict(state.counts)
+    )
+    sock = zmq.Context.instance().socket(zmq.ROUTER)
+    sock.setsockopt(zmq.SNDHWM, 0)
+    host = run["clock_endpoint"].rpartition(":")[0]
+    port = sock.bind_to_random_port(host)
+    _write_whole(Path(run["out_dir"]) / fabric.ENDPOINT_FILE, f"{host}:{port}")
+    ended = []
+    try:
+        fabric.FabricLP.make(rt, sock, state).serve()
+    except BaseException as e:
+        ended = [f"ended:{FABRIC.name} raised {e!r}"]
+        raise
+    finally:
+        _hand_in(run, FABRIC.name, rt.refusals + ended, fabric=dict(state.counts))
+        sock.close(linger=0)
+
+
 #: LP `mooncake_store`'s process, given the deployment's KV block tokens.
 MOONCAKE_STORE_MAIN = (
     "import sys; from atom.compass import run; run.mooncake_store(int(sys.argv[1]))"
@@ -2220,6 +2384,7 @@ def frontend(config):
         _early_end.start()
     _launch_lmcache(config, run, side)
     _launch_mooncake_store(config, run, side)
+    _launch_fabric(config, run, side)
     # A co-hosting frontend reaches the authority in-process, with no socket.
     rt = _runtime(lp, run, cls=_StoppingClock, here=authority is not None)
     rt.client_run_ended = lambda k: _frontend_hand_in(run, rt, k)
@@ -2394,6 +2559,7 @@ def engine(config):
         substitute()
     _offload_tier(config, run)
     _store_shell(config, run)
+    _hand_copies()
     utils.LP_OF_RANK = dict.fromkeys(range(pc.data_parallel_size), lp)
     _member = f"dp{pc.data_parallel_rank}" if pc.data_parallel_size > 1 else None
     name = lp.name if _member is None else f"{lp.name}.{_member}"
@@ -2402,6 +2568,7 @@ def engine(config):
         # Under the clock's wrap, so a call settles before it waits on its peers.
         shm_collectives.install()
     clock.settle_before_collectives()
+    wake = 0.0
     if _member is not None and any(
         _offloads(config.kv_transfer_config, c) for c in ("lmcache_mp", ENTRY_STORE)
     ):
@@ -2410,6 +2577,9 @@ def engine(config):
         pick_fitted(picked, "host", config)
         if wake := dp_wake_s(picked["host"], config):
             _wake_before_pull(wake)
+    if side == "P" and _member is not None and (pw := p_wake()) is not None:
+        _p_wake_needs(wake, _offloads(config.kv_transfer_config, ENTRY_STORE))
+        _p_wake_tick(pw)
     rt = _runtime(lp, run, _member, _PublishedClock)
     rt.sampler = metrics.Sampler(
         rt, "engine", metrics.ROLES[side], _frontend_lp(config, run).name
@@ -2599,6 +2769,22 @@ def dp_wake_s(host: dict, config) -> float:
     return host[DP_WAKE]
 
 
+#: ``1``: under the DP wake (`dp_wake_s`), only a member that holds input when
+#: its idle group wakes waits before its pull; one that holds none pulls first,
+#: then waits the same rounds (`_wake_before_pull`); unset, empty or ``0``:
+#: every member waits, then pulls, as before.
+DP_WAKE_ASYM_ENV = "COMPASS_DP_WAKE_ASYM"
+
+
+def dp_wake_asym() -> bool:
+    """Whether `DP_WAKE_ASYM_ENV` is on: ``1``; unset, empty or ``0`` off; any
+    other value refused."""
+    value = os.environ.get(DP_WAKE_ASYM_ENV) or "0"
+    if value not in ("0", "1"):
+        raise ValueError(f"{DP_WAKE_ASYM_ENV}={value!r} is not 0 or 1")
+    return value == "1"
+
+
 def _wake_before_pull(seconds: float) -> None:
     """While its DP group was idle at its last DP state sync (no rank ran a
     request), a member back from its idle point waits `seconds` more there
@@ -2608,7 +2794,7 @@ def _wake_before_pull(seconds: float) -> None:
     holding the request schedules it at once, its peers a DP dummy beside it,
     as the records' wakes mostly do; with none it schedules at the receive
     itself, the lookup still out, and the whole group first runs an idle
-    dummy (`COMPASS_IDLE_DP_GROUP_S`). Every member waits, each idle pass, at
+    dummy (`cost.IDLE_GROUP`). Every member waits, each idle pass, at
     the same rounds: the authority joins a group's rounds of one kind, so a
     lone TAR before the sync's collective, where its peers make no call, would
     never be granted. The wait counts as the pass's idle (`clock.idle`), so an
@@ -2619,21 +2805,40 @@ def _wake_before_pull(seconds: float) -> None:
     step a median 1.34 ms after the receive (cal and addp, 233 wakes); on a
     request with a lookup, 12% of cal's and 15% of addp's wakes first ran a
     whole-group dummy, and the simulated wakes 85-100%. A member hands in the
-    clock each wait ended at under ``wakes``."""
+    clock each wait ended at under ``wakes``.
+
+    With `DP_WAKE_ASYM_ENV` on, the wait stays where a member holding input
+    takes it, and a member that holds none when its group wakes pulls first,
+    then waits the same rounds: a real idle group's loops spin input pull then
+    the DP state sync's CPU all_reduce (``DPEngineCoreProc.busy_loop``), so a
+    peer sits in that all_reduce with its pull already taken when another rank
+    receives the request that wakes the group, and a request reaching it
+    after that pull waits a whole step, while the 1.34 ms runs from the
+    waking rank's receive to the step's entry. wuhuikx/LLM-Booster#734 Cell B: the calibration
+    records' short-burst onsets (cal b40, b48, pb64) all start with one rank's
+    lone request beside its peer's DP dummy (34 ms), whose early return pulls
+    the next batch; with the symmetric wait both ranks catch their first
+    requests and run them together."""
     from atom.model_engine.engine_core import DPEngineCoreProc
 
     sync = DPEngineCoreProc._sync_dp_state
     pull = DPEngineCoreProc.pull_and_process_input_queue
+    asym = dp_wake_asym()
 
     @functools.wraps(pull)
     def pulled(self, *args, **kwargs):
         rt = clock.installed()
         if getattr(self, "_compass_group_idle", True) and rt is not None and rt.in_run:
+            # A member with no input at the wake pulls before its wait.
+            first = asym and self.input_queue.empty()
+            got = pull(self, *args, **kwargs) if first else None
             until = rt.now + seconds
             while rt.in_run and rt.now < until:
                 rt.next_event(until)
             rt.idle_calls = rt.calls
             rt.__dict__.setdefault("dp_wakes", []).append(rt.now)
+            if first:
+                return got
         return pull(self, *args, **kwargs)
 
     @functools.wraps(sync)
@@ -2644,6 +2849,143 @@ def _wake_before_pull(seconds: float) -> None:
 
     DPEngineCoreProc.pull_and_process_input_queue = pulled
     DPEngineCoreProc._sync_dp_state = synced
+
+
+#: A prefill DP member's wake tick under a Mooncake Store's lookups
+#: (`_p_wake_tick`): the name of a params set in `P_WAKE_PARAMS`; unset, empty
+#: or ``0``, off.
+P_WAKE_ENV = "COMPASS_P_WAKE"
+
+#: ``probe_s``: the prefillable probe's offset past the wake (a member back
+#: from its idle point, where a real one pulls the request);
+#: ``phase2_s`` + ``phase2_per_token_s`` x the prompt's tokens: Phase 2's lookup
+#: check's. ``dsv41_cal1``: wuhuikx/LLM-Booster#752 Cell B P (DP2, Mooncake Store), fitted on the
+#: CAL records' sleeping-group wakes of fresh requests holding a lookup (cal's
+#: c8-c64:600, sp, ldl2 and addp's pbadd; pbaddpf tools/pwfit.py), with the
+#: run's CAL lookup law (``lookup_s``: 0.372 ms + 2.25 us a 256-token key):
+#: every wake whose engine took its request after the input thread's offer
+#: (116 of 121) ran a probe that saw no answer, so ``probe_s`` < 0.396 ms (0
+#: taken), and a Phase 2 that saw one, so Phase 2 is at least the lookup's
+#: latency past the wake; the wakes whose engine took its request first and
+#: ran a dummy (25) bound it from above by 0.27 ms more: the lookup law plus
+#: 0.147 ms, half the median such bound.
+P_WAKE_PARAMS = {
+    "dsv41_cal1": {
+        "probe_s": 0.0,
+        "phase2_s": 0.000518323,
+        "phase2_per_token_s": 8.800349e-09,
+    },
+}
+
+
+def p_wake() -> dict | None:
+    """`P_WAKE_ENV`'s params, None when unset, empty or ``0``; a name with no
+    params set is refused."""
+    value = os.environ.get(P_WAKE_ENV) or "0"
+    if value == "0":
+        return None
+    if value not in P_WAKE_PARAMS:
+        raise ValueError(
+            f"{P_WAKE_ENV}={value!r} is not 0 and names no params set "
+            f"({', '.join(sorted(P_WAKE_PARAMS))})"
+        )
+    return dict(P_WAKE_PARAMS[value])
+
+
+def _p_wake_needs(wake_s: float, store: bool) -> None:
+    """Refuse `P_WAKE_ENV` on a prefill DP member without its host laws' idle
+    wake (`DP_WAKE`, `wake_s`; its DP state sync tells it the group was idle)
+    or without a Mooncake Store's lookups."""
+    if not wake_s or not store:
+        raise ValueError(
+            f"{P_WAKE_ENV} times a prefill DP member's wake on a Mooncake Store's "
+            f"lookups and needs the host laws' {DP_WAKE}"
+        )
+
+
+def _p_wake_tick(params: dict) -> None:
+    """The tick after a prefill DP member's input pull at an idle group's wake,
+    as a real one orders it (`P_WAKE_ENV`).
+
+    A real engine's input thread offers each arrival's Store lookup
+    (`offer_lookups`), and its step loop, back from its idle point, pulls the
+    request, runs the DP state sync, then the tick: the prefillable probe
+    (`_can_admit_head_prefill`, which skips a head whose lookup is in flight,
+    `_head_waits_on_tier_lookup`) and the scans before it, the delayer's
+    all_reduce of the prefill costs, then Phase 2 (`_admission_probe`, then
+    `lookup_pending`). The lookup answers between the probe and Phase 2: the
+    probe reports no prefill work, the rank no chunk cost, the delayer fires
+    vacuously and sets no cost target, and Phase 2 admits the request whole
+    (wuhuikx/LLM-Booster#752 Cell B CAL: 116 of 121 such wakes, an odd prompt's first chunk never
+    cut by the cost's integer truncation; `PrefillDelayer` reduces the costs
+    as int64). A simulated tick runs at one instant, after the DP wake's
+    wait, when the reply has long arrived, so every scan would see it answered.
+
+    Here, for the requests a member holding input pulls at such a wake (after
+    the DP wake's wait), the views before Phase 2 (the connector's
+    `lookup_would_defer`) see the lookup in flight while its reply
+    (`mooncake_store.answered_at`) arrived later than ``probe_s`` past the
+    wake, the member back from its idle point (where a real one pulls it), and
+    Phase 2's (`lookup_pending`) while it arrived later than ``phase2_s +
+    phase2_per_token_s`` x the prompt's tokens past it (then deferred, its
+    group runs a dummy). Both read the reply's
+    arrival as it stands; a reply not in yet is in flight either way. Until
+    the member's next pull; requests pulled otherwise are untouched."""
+    from atom.compass.kv import mooncake_store
+    from atom.model_engine.engine_core import DPEngineCoreProc
+
+    probe_s = params["probe_s"]
+    phase2_s, per_token_s = params["phase2_s"], params["phase2_per_token_s"]
+    pull = DPEngineCoreProc.pull_and_process_input_queue
+    woke: dict = {}  # lookup id -> (the wake's clock, prompt tokens)
+    mooncake_store.record_answers()
+
+    def late(seq, offset) -> bool:
+        at = woke.get(str(seq.id))
+        if at is None:
+            return False
+        answered = mooncake_store.answered_at(str(seq.id))
+        return answered is not None and answered > at[0] + offset(at[1])
+
+    def viewing(conn) -> None:
+        if getattr(conn, "compass_p_wake", False):
+            return
+        would, pending = conn.lookup_would_defer, conn.lookup_pending
+
+        def lookup_would_defer(seq):
+            return would(seq) or late(seq, lambda n: probe_s)
+
+        def lookup_pending(seq):
+            return pending(seq) or late(seq, lambda n: phase2_s + per_token_s * n)
+
+        conn.lookup_would_defer, conn.lookup_pending = (
+            lookup_would_defer,
+            lookup_pending,
+        )
+        conn.compass_p_wake = True
+
+    @functools.wraps(pull)
+    def pulled(self, *args, **kwargs):
+        woke.clear()
+        rt = clock.installed()
+        if not (
+            getattr(self, "_compass_group_idle", True)
+            and rt is not None
+            and rt.in_run
+            and not self.input_queue.empty()
+        ):
+            return pull(self, *args, **kwargs)
+        at, sched = rt.now, self.scheduler
+        before = {seq.id for seq in sched.waiting}
+        out = pull(self, *args, **kwargs)
+        for seq in sched.waiting:
+            if seq.id not in before:
+                woke[str(seq.id)] = (at, int(seq.num_prompt_tokens))
+        if woke and sched.kv_connector is not None:
+            viewing(sched.kv_connector)
+        return out
+
+    DPEngineCoreProc.pull_and_process_input_queue = pulled
 
 
 def _watch_forwards() -> None:
@@ -2667,6 +3009,33 @@ def _watch_forwards() -> None:
 
     watched.compass_watched = True
     AsyncIOProcManager.call_func = watched
+
+
+def _hand_copies() -> None:
+    """Under `copy_contention.RUN_ENV`, have the engine's `call_func` hand each
+    forward it dispatches the copies in flight on its GPUs then, the Store's
+    loads and the producer's writes the engine has queued
+    (`copy_contention.Board`), as the batch's ``compass_copies``, which a
+    runner whose law states copy contention prices; once in a process. Unset,
+    nothing."""
+    from atom.compass.backends import copy_contention
+    from atom.model_engine.async_proc import AsyncIOProcManager
+
+    board = copy_contention.board()
+    call = AsyncIOProcManager.call_func
+    if board is None or getattr(call, "compass_copies", False):
+        return
+
+    @functools.wraps(call)
+    def handing(self, func_name, *args, **kwargs):
+        if func_name == "forward" and args:
+            rt = clock.installed()
+            now = rt.now if rt is not None and rt.in_run else -math.inf
+            args[0].compass_copies = board.snapshot(now)
+        return call(self, func_name, *args, **kwargs)
+
+    handing.compass_copies = True
+    AsyncIOProcManager.call_func = handing
 
 
 @contextlib.contextmanager
@@ -2737,6 +3106,7 @@ def runner(model_runner, tree) -> None:
     if STEP_LINEAR in run:
         # A law prices a rank at the tensor-parallel width its engine config states.
         refuse_unfitted_law(run, config)
+        idle_group_s(run[STEP_LINEAR], config)
         # Under DP-attention every rank runs at TP 1, and experts shard over the group.
         dpa = config.enable_dp_attention
         dp = config.parallel_config.data_parallel_size if dpa else 1
@@ -3282,6 +3652,11 @@ def _graph_pool(model_runner, machine, model):
     return reserves(piecewise=capture)
 
 
+#: The ``tokenizer`` term's kinds that price a prompt's encode, which a server
+#: behind an encoding ingress does not do (`tokenizer`).
+PROMPT_ENCODE_TERMS = ("encode", "encode_batch", "segment")
+
+
 def tokenizer(tok, config) -> None:
     """Wrap `tok`'s ``encode`` and ``decode``, and its Rust backend's
     ``encode_batch``, with the ``tokenizer`` term of this server's ``host``
@@ -3292,7 +3667,9 @@ def tokenizer(tok, config) -> None:
     and its ``chars_per_s`` charges each comparison of its stored-prefix search.
     Beneath those charges, a segment text any frontend of the deployment has
     encoded is read back rather than encoded again (`token_ids`), charged the
-    same.
+    same. In a run file that states an encoding ingress, the term's encode
+    kinds (`PROMPT_ENCODE_TERMS`) charge nothing: the ingress encoded the
+    prompt, priced on the traffic LP, and the server took its ids.
 
     On a real run recording its steps (`parity.ENV`), it records instead
     (`_record_host`); with neither, `tok` is left as it is.
@@ -3311,6 +3688,7 @@ def tokenizer(tok, config) -> None:
         return
     # Read by the tokenizers library at each call, so it holds from here on.
     os.environ.update(_PARALLEL_TOKENIZER)
+    _stamp_sim_intake()
     from tokenizers import Tokenizer
 
     from atom.compass.spec.rules import FingerprintMismatch
@@ -3321,6 +3699,11 @@ def tokenizer(tok, config) -> None:
     except BaseException as e:
         _end_before_serving(run, e)
         raise
+    if term is not None and stated_ingress(run) is not None:
+        # A record behind an ingress holds no encode call while its client
+        # runs; the client's own body still reaches this server, which encodes
+        # it for its ids.
+        term = {k: v for k, v in term.items() if k not in PROMPT_ENCODE_TERMS}
     if isinstance(run.get("host"), list):
         _frontend_host = host
     from atom.compass.run import token_ids
@@ -3377,6 +3760,52 @@ def tokenizer_term(run: dict, tok, config) -> tuple[dict, dict | None]:
             "order of magnitude apart on one tokenizer.json"
         )
     return host, term
+
+
+#: ``1``: a simulated frontend recording its steps (`parity.ENV`) stamps each
+#: HTTP request's intake into `INTAKE_RECORD` as a recorded one does, on its LP
+#: clock (`_stamp_sim_intake`); a diagnostic that charges nothing.
+SIM_INTAKE_STAMPS_ENV = "COMPASS_SIM_INTAKE_STAMPS"
+
+
+def _stamp_sim_intake() -> None:
+    """Under ``COMPASS_SIM_INTAKE_STAMPS=1`` on a simulated frontend that
+    records its steps, `_stamp_intake` on the LP clock (a station job's thread
+    reads its job's time), so a simulated burst's path through the frontend
+    (``app``, ``body``, ``tmpl``, ``prep``, ``send``, ``out``) reads as a
+    recorded one's. It only writes lines: no LP time is charged."""
+    from atom.compass import parity
+    from atom.utils import clock
+
+    record = os.environ.get(parity.ENV)
+    if (os.environ.get(SIM_INTAKE_STAMPS_ENV) or "0") != "1" or not record:
+        return
+
+    def lp_ns() -> int:
+        rt = clock.installed()
+        return time.monotonic_ns() if rt is None else round(rt.read_clock() * 1e9)
+
+    Path(record).mkdir(parents=True, exist_ok=True)
+    global _sim_intake
+    _sim_intake = (_LineFile(Path(record) / INTAKE_RECORD), lp_ns)
+    _stamp_intake(_sim_intake[0], now_ns=lp_ns)
+
+
+#: The simulated intake stamps' file and LP clock (`_stamp_sim_intake`), once on.
+_sim_intake = None
+
+
+def stamp_router_conn(arrival: float, new: bool, conn: int) -> None:
+    """Under ``COMPASS_SIM_INTAKE_STAMPS=1``, stamp a request's router
+    connection (``COMPASS_ROUTER_POOL=1``, `atom.utils.compass_loop.RouterPool`)
+    into the intake stamps: ``<LP ns> <thread> conn <its arrival ns> <1 new, 0
+    established> 0 <connection id>``. Writes a line only."""
+    if _sim_intake is None:
+        return
+    out, lp_ns = _sim_intake
+    out.write(
+        f"{lp_ns()} {threading.get_ident()} conn {round(arrival * 1e9)} {int(new)} 0 {conn}\n"
+    )
 
 
 def _record_host(tok, record: Path) -> None:
@@ -3625,7 +4054,7 @@ def _recorded(call, kind: str, out: _LineFile, count):
     return timed
 
 
-def _stamp_intake(out: _LineFile) -> None:
+def _stamp_intake(out: _LineFile, now_ns=None) -> None:
     """Stamp each HTTP request's intake into `out` as
     ``scripts/compass/http_intake.py serve`` does, one line
     ``<end ns> <thread id> <kind> <start ns> <size> <end cpu ns> <start cpu ns>``
@@ -3639,7 +4068,12 @@ def _stamp_intake(out: _LineFile) -> None:
     each row of an engine output its output thread took in, and
     ``head``, an SSE response's head sent, size 0. Patches the
     classes, and every loaded module's binding of ``apply_chat_template``, for
-    the rest of the process."""
+    the rest of the process.
+
+    `now_ns`, given, is the clock the stamps read (a simulated frontend's LP
+    clock, `_stamp_sim_intake`), and the executor's ``wait`` is not stamped."""
+    sim = now_ns is not None
+    now_ns = now_ns or time.monotonic_ns
     import asyncio
     from concurrent.futures import ThreadPoolExecutor
 
@@ -3653,24 +4087,26 @@ def _stamp_intake(out: _LineFile) -> None:
 
     def stamp(kind: str, start: int, size: int, cpu: int) -> None:
         out.write(
-            f"{time.monotonic_ns()} {threading.get_ident()} {kind} {start} {size} "
+            f"{now_ns()} {threading.get_ident()} {kind} {start} {size} "
             f"{time.thread_time_ns()} {cpu}\n"
         )
 
     def timed(call, kind: str, size=lambda got: 0):
         def timed(*args, **kwargs):
-            start, cpu = time.monotonic_ns(), time.thread_time_ns()
+            start, cpu = now_ns(), time.thread_time_ns()
             got = call(*args, **kwargs)
             stamp(kind, start, size(got), cpu)
             return got
 
-        return timed
+        # A simulated frontend's executor sorts its jobs by qualified name
+        # (`compass_loop.classify`): the wrapped call keeps the call's.
+        return functools.wraps(call)(timed) if sim else timed
 
     read, handle = Request.body, Starlette.__call__
 
     def waited(receive):
         async def received():
-            start, cpu = time.monotonic_ns(), time.thread_time_ns()
+            start, cpu = now_ns(), time.thread_time_ns()
             try:
                 return await receive()
             finally:
@@ -3680,7 +4116,7 @@ def _stamp_intake(out: _LineFile) -> None:
 
     async def body(self):
         cached, receive = hasattr(self, "_body"), self._receive
-        start, cpu = time.monotonic_ns(), time.thread_time_ns()
+        start, cpu = now_ns(), time.thread_time_ns()
         if not cached:
             self._receive = waited(receive)
         try:
@@ -3693,13 +4129,13 @@ def _stamp_intake(out: _LineFile) -> None:
 
     async def app(self, scope, receive, send):
         if scope["type"] == "http":
-            stamp("app", time.monotonic_ns(), 0, time.thread_time_ns())
+            stamp("app", now_ns(), 0, time.thread_time_ns())
             send = heads(send)
         await handle(self, scope, receive, send)
 
     def heads(send):
         async def sent(message):
-            start, cpu = time.monotonic_ns(), time.thread_time_ns()
+            start, cpu = now_ns(), time.thread_time_ns()
             await send(message)
             if message["type"] == "http.response.start":
                 kind = dict(message.get("headers", [])).get(b"content-type", b"")
@@ -3727,7 +4163,7 @@ def _stamp_intake(out: _LineFile) -> None:
             # caller is `_submit_engine_requests`, which holds none, and a
             # `request_id = None` here hid the handler's from it.
             request_id = parity._caller_request_id()  # noqa: F841
-            start, cpu = time.monotonic_ns(), time.thread_time_ns()
+            start, cpu = now_ns(), time.thread_time_ns()
             got = add(*args, **kwargs)
             stamp("send", start, 0, cpu)
             return got
@@ -3748,10 +4184,12 @@ def _stamp_intake(out: _LineFile) -> None:
             finally:
                 stamp("wait", *self.since)
 
+    if sim:  # a simulated frontend's executor is its tokenizer station
+        return
     submit = ThreadPoolExecutor.submit
 
     def submitted(self, fn, /, *args, **kwargs):
-        since = time.monotonic_ns(), 0, time.thread_time_ns()
+        since = now_ns(), 0, time.thread_time_ns()
         job = submit(self, fn, *args, **kwargs)
         if getattr(fn, "__name__", None) != "do_preprocess":
             return job
@@ -3825,6 +4263,11 @@ def per_bytes(term: dict | None):
 def http_intake_bytes():
     """`per_bytes` of the term `http_intake` reads; None where it reads none."""
     return per_bytes(_intake_term())
+
+
+def http_intake_knot() -> bool:
+    """Whether the term `http_intake` reads states a knot (`KNOT_KEYS`)."""
+    return any(k in (_intake_term() or {}) for k in KNOT_KEYS)
 
 
 def relay_bytes():

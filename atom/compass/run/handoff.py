@@ -143,6 +143,20 @@ def inline_extra(body: bytes) -> int:
     return _checked(JSON_DECODER.decode(body[start:end]))[3] - (end - start)
 
 
+def reference_ids(ref: list) -> int:
+    """The number of ids hand-off reference `ref` stands for: its file's
+    bytes past the header over the size of the typecode the header names,
+    read while the file is there, before the decode side takes it (`_take`)."""
+    _checked(ref)
+    with open(f"{_DIR}/{ref[1]}_{ref[2]}", "rb") as f:
+        head = f.read(_HEAD)
+        size = os.fstat(f.fileno()).st_size
+    code = head[:1].decode("latin-1")
+    if head != _HEADS.get(code):
+        raise ValueError(f"the file of hand-off reference {ref} holds no ids")
+    return (size - _HEAD) // array.array(code).itemsize
+
+
 def _checked(ref: list) -> list:
     """`ref`, a list whose first item is `REF`, refused unless it is a reference."""
     if len(ref) != 4 or not all(type(v) is int and v >= 0 for v in ref[1:]):
