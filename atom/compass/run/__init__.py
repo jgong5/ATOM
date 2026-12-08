@@ -77,8 +77,9 @@ member, the frontend's included, connects to.
   writes the series it sampled, `metrics.FILE` beside its hand-in, whole or
   not at all.
 
-Run file keys: ``clock_endpoint``, ``bound_s`` (finite), the hops `HOPS` (each
-optional, the lookahead of the channels it names, `HOP_FLOOR_S` where absent,
+Run file keys: ``clock_endpoint``, ``bound_s`` (finite, at most 2**24 s), the
+hops `HOPS` (each optional, the lookahead of the channels it names, at least
+twice the clock's `PATH_SLACK_S`, `HOP_FLOOR_S` where absent,
 which the run summary names under ``unmeasured_hops``), one of ``step_stub`` (a
 `Coefficients` mapping,
 priced by `StepStubBackend`), ``step_linear`` (a `StepLinearLaw` mapping,
@@ -388,6 +389,7 @@ from atom.compass.clock import (
     prefill_decode_table,
     single_engine_table,
 )
+from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock.channels import add_lmcache, add_mooncake_store
 from atom.compass.clock_transport import connect, connect_here, serve
 from atom.compass.detect.determinism import StepTable
@@ -909,6 +911,11 @@ def spec() -> dict | None:
             f"{path}: bound_s is {bound!r}; a run needs a finite simulated-time "
             "bound, or a timer nobody declared daemon keeps it alive forever"
         )
+    if bound > 2.0**24:
+        raise ValueError(
+            f"{path}: bound_s is {bound!r}; past 2**24 s, a sum of lookaheads "
+            "can round by more than the clock's PATH_SLACK_S"
+        )
     if run.get("on_refusal", "mark") not in ("mark", "abort"):
         raise ValueError(
             f"{path}: on_refusal is {run['on_refusal']!r}; a step no cost source "
@@ -1242,6 +1249,13 @@ def channel_table(run: dict):
         rpc_s = store.store_rpc_s(run[store.ENTRY])
         add_mooncake_store(table, engines, rpc_s, _dp(run, "P" if pd else None))
     _add_fabric(run, table)
+    for lp in table.registry.ids():
+        for c in table.channels_from(lp):
+            if c.lookahead_s < 2 * PATH_SLACK_S:
+                raise ValueError(
+                    f"the lookahead of {c.name} is {c.lookahead_s!r} s; every "
+                    "LBTS term leaves off PATH_SLACK_S, and a hop takes twice that"
+                )
     return table
 
 
@@ -1410,10 +1424,45 @@ def hop(run: dict, name: str) -> float:
     return HOP_FLOOR_S if value is None else value
 
 
-def _machine(run: dict):
+#: Set by `runfile.build` when a prefill and a decode ran different aiter
+#: builds, their laws' stacks apart by aiter alone (`runfile.aiter_by_side`):
+#: an engine then reads its laws and memory readings at the aiter its own step
+#: linear law states (`_machine`), the platform at the run's `--stack`.
+AITER_BY_SIDE = "aiter_by_side"
+
+
+def aiter_of(stack: str) -> str | None:
+    """The aiter version a stack, ``rocm X / aiter Y / rccl Z[ / torch T]``,
+    names, or None."""
+    for part in stack.split(" / "):
+        if part.startswith("aiter "):
+            return part[len("aiter ") :]
+    return None
+
+
+def with_aiter(machine, aiter: str):
+    """`machine`, a `MachineSpec`, pinned to aiter `aiter`: every other field,
+    the platform readings it was composed from included, as it was."""
     from atom.compass.spec import MachineSpec
 
-    return MachineSpec.from_mapping(run["machine"])
+    document = machine.echo()
+    document["device"]["software_pinned_to"]["aiter"] = aiter
+    return MachineSpec.from_mapping(document)
+
+
+def _machine(run: dict):
+    """The run file's machine spec; under `AITER_BY_SIDE`, in an engine whose
+    step linear law is picked (`pick_fitted`), pinned to the aiter that law
+    states, so its laws and memory readings are read where they were taken."""
+    from atom.compass.spec import MachineSpec
+
+    machine = MachineSpec.from_mapping(run["machine"])
+    law = run.get(STEP_LINEAR)
+    if run.get(AITER_BY_SIDE) and isinstance(law, dict):
+        stack = (law.get("platform") or {}).get("software_stack")
+        if stack and (aiter := aiter_of(stack)):
+            return with_aiter(machine, aiter)
+    return machine
 
 
 def _members(table, dp: int | tuple[int, int]) -> dict | None:
@@ -3057,6 +3106,30 @@ def _named(inner):
         del os.environ[NOW_ENV]
 
 
+def _stage_span(config) -> tuple[int, int, tuple[float, float] | None]:
+    """This pipeline stage's span of the stack, the one ATOM's `make_layers`
+    builds it from, and its share of the stack's layers, then of its paged
+    layers; the whole stack and None at pipeline width 1."""
+    hf, pp = config.hf_config, getattr(config, "pipeline_parallel_size", 1)
+    depth = hf.num_hidden_layers
+    if pp == 1:
+        return 0, depth, None
+    from atom.compass.backends.geometry import paged_layers
+    from atom.models.utils import get_pp_indices
+
+    pp_rank = config.parallel_config.pipeline_parallel_rank
+    start, end = get_pp_indices(depth, pp_rank, pp)
+    text = getattr(hf, "text_config", hf)
+    paged = paged_layers(text, 0, depth)
+    if not paged:
+        raise ValueError(
+            "a pipeline stage prices its history terms on its share of the "
+            "paged layers, and this stack has no layer that holds a cache "
+            "of every past token"
+        )
+    return start, end, ((end - start) / depth, paged_layers(text, start, end) / paged)
+
+
 def runner(model_runner, tree) -> None:
     """Install the cost backend and the device readings from the run file.
 
@@ -3131,26 +3204,9 @@ def runner(model_runner, tree) -> None:
         dp = config.parallel_config.data_parallel_size if dpa else 1
         backend = StepLinearBackend(StepLinearLaw(run[STEP_LINEAR]), dp)
     elif STEP_STUB in run:
-        # A pipeline stage is priced for its own span of the stack, the span
-        # ATOM's `make_layers` builds it from.
-        hf, pp = config.hf_config, getattr(config, "pipeline_parallel_size", 1)
-        depth, share = hf.num_hidden_layers, None
-        start, end = 0, depth
-        if pp > 1:
-            from atom.compass.backends.geometry import paged_layers
-            from atom.models.utils import get_pp_indices
-
-            pp_rank = config.parallel_config.pipeline_parallel_rank
-            start, end = get_pp_indices(depth, pp_rank, pp)
-            text = getattr(hf, "text_config", hf)
-            paged = paged_layers(text, 0, depth)
-            if not paged:
-                raise ValueError(
-                    "a pipeline stage prices its history terms on its share of the "
-                    "paged layers, and this stack has no layer that holds a cache "
-                    "of every past token"
-                )
-            share = ((end - start) / depth, paged_layers(text, start, end) / paged)
+        # A pipeline stage is priced for its own span of the stack.
+        start, end, share = _stage_span(config)
+        pp = getattr(config, "pipeline_parallel_size", 1)
         backend = StepStubBackend(
             Coefficients(**run[STEP_STUB]),
             Parallelism(tp_size=tp, pp_size=pp),
@@ -3214,8 +3270,16 @@ def runner(model_runner, tree) -> None:
         dpa = config.enable_dp_attention
         dp = config.parallel_config.data_parallel_size if dpa else 1
         idle = dp if not keys and _pd_side(config) == "P" else None
+        # A stage's walk holds only its own layers; it states their share.
+        hf = config.hf_config
         roofline = StepRooflineBackend(
-            machine, modules, padded=padding != "none", idle_group=idle
+            machine,
+            modules,
+            padded=padding != "none",
+            stage_share=_stage_span(config)[2],
+            tp=tp,
+            hidden=getattr(hf, "text_config", hf).hidden_size,
+            idle_group=idle,
         )
         backend = StepFallbackBackend(backend, roofline) if keys else roofline
     pp = getattr(config, "pipeline_parallel_size", 1)

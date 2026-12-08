@@ -2886,7 +2886,8 @@ def _group_step_seconds(
     ATOM's dynamic-chunking sweep (`_sweeping`) runs no attention, so its view
     `skips_attention`, and it is refused unless its backend
     `reads_skips_attention`. It runs at startup, before the engine's window,
-    so it is charged to no `compass_host`.
+    so it is charged to no `compass_host`. A fallback states the share of the
+    backend it asks first, and is refused naming it.
 
     A step the cost backend refuses charges no device time on this rank, its
     answered terms included, and still counts as a priced step; its reason,
@@ -2941,9 +2942,11 @@ def _group_step_seconds(
         return 0.0
     pp = int(_config_field(runner, "pipeline_parallel_size") or 1)
     if pp > 1 and getattr(backend, "stage_share", None) is None:
+        # A fallback states the share of the backend it asks first.
+        whole = getattr(backend, "first", backend)
         raise RunnerRefusal(
             "this runner is one stage of a pipeline and runs only its own "
-            f"layers, but {type(backend).__name__} prices a whole step; charging "
+            f"layers, but {type(whole).__name__} prices a whole step; charging "
             "each stage the whole model would count it once per stage"
         )
     sweeping = vars(runner).get("_sweeping", False)
