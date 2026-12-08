@@ -18,6 +18,7 @@ No device: aiter's arch probe answers a declared arch.
 
 import copy
 import dataclasses
+import enum
 import json
 from types import SimpleNamespace
 
@@ -45,6 +46,10 @@ LEFT_OUT = {
     "max_model_len": BOUND,
     "max_num_seqs": BOUND,
     "max_num_batched_tokens": BOUND,
+    "enable_mixed_prefill_decode": (
+        "a simulated runner refuses it before any reading "
+        "(`NonAllocatingRunner._read_device_memory`), so no priced run has it on"
+    ),
     "index_cache_layout": (
         "resolved from the index cache's dtype, which `keyed` names, the model's "
         "config.json, the arch the law's device names, and ATOM_V4_UNIFIED_MQA, "
@@ -103,6 +108,8 @@ def other(value):
         return value + "x"
     if isinstance(value, list):
         return value[:-1] or [OTHER]
+    if isinstance(value, enum.Enum):  # the hash asks the cudagraph mode's own
+        return next(m for m in type(value) if m is not value)
     return OTHER
 
 

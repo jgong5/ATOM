@@ -187,7 +187,7 @@ TP2_DISTINCT_OPS = 41
 # into the RMSNorm after them among them -- and adds the `new_empty` the
 # non-custom gather allocates its buffer with (ROCm/aiter#8095) and the
 # `movedim` it uses to rearrange what it gathered. Nothing else.
-TP1_ONLY_OPS = ("aten.embedding.default",)
+TP1_ONLY_OPS = ("aiter.replicated_embedding.default",)
 TP2_ONLY_OPS = (
     "_c10d_functional.all_gather_into_tensor.default",
     "_c10d_functional.broadcast.default",
@@ -391,7 +391,10 @@ OP_FAMILIES = (
         ),
     ),
     ("activation", ("aiter.silu_and_mul", "aten.silu", "aten.sigmoid")),
-    ("embedding", ("aten.embedding", "aiter.masked_embedding")),
+    (
+        "embedding",
+        ("aten.embedding", "aiter.masked_embedding", "aiter.replicated_embedding"),
+    ),
     (
         "collective",
         (
@@ -1572,17 +1575,25 @@ class _TritonLaunches:
     it returns and calls `compile` again while that is `None`, so returning
     `None` records every launch. Without this a launch fails in the driver
     with nothing raised.
+
+    aiter's `fast_launch` wrapper (ATOM's KV-index build launches through it)
+    reads the driver's current device before it reaches `JITFunction.run`;
+    its `bypassed()` routes each of its launches the ordinary way, here.
     """
 
     def __init__(self):
         self.launches = {}
         self.flydsl_launches = {}
         self._original = None
+        self._bypassed = None
 
     def __enter__(self):
         import flydsl.compiler
+        from aiter.ops.triton.utils import fast_launch
         from triton.runtime.jit import JITFunction
 
+        self._bypassed = fast_launch.bypassed()
+        self._bypassed.__enter__()
         self._original = JITFunction.run, flydsl.compiler.compile
         launches, flydsl_launches = self.launches, self.flydsl_launches
 
@@ -1603,6 +1614,8 @@ class _TritonLaunches:
 
         JITFunction.run, flydsl.compiler.compile = self._original
         self._original = None
+        self._bypassed.__exit__(*exc)
+        self._bypassed = None
         return False
 
 

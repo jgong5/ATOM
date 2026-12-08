@@ -516,11 +516,14 @@ CELL = (
     " --method dspark --num-speculative-tokens 5 --spec-decode-acceptance-length 3.51"
 )
 SHAPES = ["--width", "4", "--prefill", "124", "1"]
+#: The drafter's block attention, over its context and draft keys where each
+#: lies (`dspark.sparse_attn_two_buffers`).
+TWO_BUFFERS = "atom.model_ops.sparse_attn_two_buffers:sparse_attn_two_buffers"
 #: Kernels only the drafter launches: its draft-KV pass's tail, its block's
 #: attention and its Markov sampler.
 OWN_KERNELS = {
     "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail",
-    "atom.model_ops.sparse_attn_v4:_sparse_attn_triton",
+    TWO_BUFFERS,
     "atom.model_ops.dspark_markov_argmax:_launch",
 }
 
@@ -611,7 +614,7 @@ def test_the_draft_block_takes_what_its_drafter_builds_from_its_anchors(rehearse
         (f"{stage}:DSparkProposer._stage_anchors", "rows"): "rows",
         (f"{v41}.dspark:draft_step_indices", "positions"): "anchors",
         (f"{v41}.rope_window:_launch_rope_window", "positions"): "positions",
-        ("atom.model_ops.sparse_attn_v4:_sparse_attn_triton", "topk_idxs"): "indices",
+        (TWO_BUFFERS, "topk_idxs"): "indices",
         ("aiter_routed.inverse_rope_group_quant.default", "positions"): "positions",
     }
     taken = {

@@ -550,7 +550,8 @@ def test_a_decode_point_takes_an_integer_affine_in_the_context_at_its_own(
     rule,  # noqa: F811
 ):
     kernel = _Launches()
-    monkeypatch.setattr(block_convert, "kv_indices_generate_kernel", kernel)
+    # ATOM launches the kernel through aiter's fast launcher, bound at import.
+    monkeypatch.setattr(block_convert, "_kv_indices_launch", kernel)
     monkeypatch.setattr(fctx._forward_kv_cache_context, "kv_cache_data", {})
 
     def call(stub, op, sig, instances, n):

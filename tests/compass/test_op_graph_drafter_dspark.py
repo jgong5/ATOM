@@ -44,10 +44,10 @@ ATTENTION = forward.V41_ATTENTION
 MARKOV = "atom.model_ops.dspark_markov_argmax:_launch"
 DRAFTER = {TAIL, BLOCK, MARKOV}
 #: The target's sampler, which runs after the pass, by shape: a decode's rows
-#: verify, so each draws its own noise (`Sampler._independent_noise_sample`);
-#: a prefill's rows share one noise row.
+#: verify, each on its own noise, their picks in one aiter call
+#: (`Sampler.verify_picks`, #3863); a prefill's rows share one noise row.
 SAMPLER = {
-    DECODE: "aiter.ops.triton.fusions.fused_mixed_sample:fused_mixed_sample",
+    DECODE: "aiter_routed.spec_verify_pick.default",
     PREFILL: "aiter.mixed_sample_outer_exponential.default",
 }
 #: A decode row verifies its 5 drafts and one over 1024 tokens of context.
