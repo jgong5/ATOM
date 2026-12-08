@@ -44,7 +44,12 @@ PROMPTS = (23, 40, 90)
 
 
 def spec(drafts, dspark):
-    return SimpleNamespace(num_speculative_tokens=drafts, use_dspark=lambda: dspark)
+    # A draft that keeps no window of its own (`draft_window`).
+    return SimpleNamespace(
+        num_speculative_tokens=drafts,
+        use_dspark=lambda: dspark,
+        draft_model_hf_config=None,
+    )
 
 
 def config(model_dir, drafter):  # noqa: F811

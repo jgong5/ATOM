@@ -1947,7 +1947,7 @@ class Tracer:
 
         from atom.compass.run import _file_digest
         from atom.config import set_current_atom_config
-        from atom.model_engine.llm_engine import InputOutputProcessor
+        from atom.model_engine.per_request_state import holds_per_request_state
 
         config, stack = self.config, self.stack
         tp, dp = config.tensor_parallel_size, config.parallel_config.data_parallel_size
@@ -1999,8 +1999,7 @@ class Tracer:
         models = [runner.model, *drafted]
         weights = map(_storage, (w for m in models for w in _weights(m)))
         recorder.roles = dict.fromkeys(weights, ir.Role.WEIGHT)
-        per_req = InputOutputProcessor._per_req_cache_model_types()
-        self.stateful = config.hf_config.model_type in per_req
+        self.stateful = holds_per_request_state(config)
         with fake_mode, pinned, torch.inference_mode():
             runner.get_num_blocks()  # sizes the pools, as `EngineCore` does
         # A warmup copy whose bytes nobody reads, like `_maybe_warmup`.
