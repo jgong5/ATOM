@@ -40,6 +40,13 @@ KV, and replays as the target's modules do. On a step that samples, a decode
 step or a prefill that produces output, that pass runs before
 `forward_done_event`, inside the target's time.
 
+Idle group. Built with `idle_group`, the width of a P/D producer's
+data-parallel group when the run prices its steps by this backend alone, a
+dummy forward that every rank of the group runs (`cost.idle_group`) carries
+`IDLE_DP_GROUP`, the treatment under which the host laws' idle-group period
+prices it, and runs no drafter module: a producer's drafter never proposes,
+and a dummy run writes no draft KV.
+
 Two-batch overlap. A step the data-parallel group split (`tbo_tokens`) runs
 this rank's tokens as two micro-batches, cut at the first one's token count,
 a cut request's second part attending the first as history. Each layer's
@@ -55,7 +62,8 @@ seconds under its largest bound and its collectives' as `comm.latency` and
 `comm.transfer`, a fused module's under the largest of all (`work.binding`);
 ``roofline.tbo``'s is empty. A drafter's modules price the step's
 `draft_terms`, ``draft roofline.<kind>``, each at 0 s where it runs nothing,
-so a step under a drafter always states its draft; on a step that samples,
+so a step under a drafter always states its draft, but an idle group's
+dummy, which states none (Idle group, above); on a step that samples,
 its draft-KV pass prices among the target's terms instead, named
 ``draft_kv roofline.<kind>``.
 
@@ -91,6 +99,7 @@ from atom.compass.backends.cost import (
     StepCost,
     fold_parts,
     fold_seconds,
+    idle_group,
 )
 from atom.compass.backends.provenance import Method, Provenance, Refusal
 from atom.compass.backends.resolver import CostRefused
@@ -564,7 +573,7 @@ class StepRooflineBackend(CostBackend):
         self.machine = machine
         self.padded = padded
         #: Alone on a P/D producer of a data-parallel group this wide: its
-        #: whole-group idle dummies carry `IDLE_DP_GROUP` (`price`).
+        #: idle group's dummies carry `IDLE_DP_GROUP` (`_idle`).
         self.idle_group = idle_group
         modules = tuple(modules)
         self.unclassified = [m.name for m in modules if m.kind == UNCLASSIFIED]
@@ -701,7 +710,8 @@ class StepRooflineBackend(CostBackend):
         drafts: tuple[dict, dict, dict] = ({}, {}, {})
         kv: tuple[dict, dict, dict] = ({}, {}, {})
         samples = bool(decode or batch_view.produces_output)
-        for m, count in self.drafted.items():
+        idle = self._idle(batch_view)
+        for m, count in ({} if idle else self.drafted).items():
             sums = kv if samples and m.draft == CONTEXT else drafts
             self._add(m, count, self._at(m, batch_view, tokens), 0, refuse, sums)
         if refuse:
@@ -711,20 +721,17 @@ class StepRooflineBackend(CostBackend):
         terms = self._terms(target, "", f"at {tokens} tokens", tbo)
         terms += self._terms(kv, DRAFT_KV, "of the drafter's KV pass")
         draft = self._terms(drafts, DRAFT, "of the drafter")
-        return StepCost(terms, self._idle(batch_view), draft_terms=draft)
+        return StepCost(terms, idle, draft_terms=draft)
 
     def _idle(self, view: BatchView) -> tuple[str, ...]:
-        """`IDLE_DP_GROUP` for a decode-phase dummy every rank of the group
-        runs, where the run prices steps by this backend alone on a P/D
-        producer (`idle_group`): its decodes are all such steps, which its
-        host laws hold no law for, as a producer's law holds no vector for
-        them (`cost.idle_group_dummy`). Priced here all the same; the
-        treatment lets a run's `COMPASS_IDLE_DP_GROUP_PERIOD_S` give the step
-        its measured period, as under the law."""
+        """`IDLE_DP_GROUP` for a dummy of an idle group of `idle_group`
+        (`cost.idle_group`), set where the run prices its steps by this
+        backend alone on a P/D producer, else none. Its target is priced
+        here all the same; the treatment lets the host laws'
+        `cost.IDLE_GROUP_PERIOD` give the step its whole measured period,
+        as under a step linear law."""
         dp = self.idle_group
-        if not dp or dp < 2 or view.prefill or not view.dp_dummy:
-            return ()
-        return (IDLE_DP_GROUP,) if view.group_dummies >= dp else ()
+        return (IDLE_DP_GROUP,) if dp and idle_group(view, dp) else ()
 
     def _at(self, m: Module, view: BatchView, tokens: int):
         """The batch `m` runs on in this step and its tokens, or None if it

@@ -3209,8 +3209,8 @@ def runner(model_runner, tree) -> None:
         from atom.compass.run.modules import drafter, walk
 
         modules = walk(tree, drafter(config))
-        # Alone on a P/D producer, its whole-group idle dummies take the
-        # treatment a producer's law gives them (`StepRooflineBackend._idle`).
+        # Alone on a P/D producer, an idle group's dummies take the treatment
+        # the host laws' idle-group period prices (`StepRooflineBackend._idle`).
         dpa = config.enable_dp_attention
         dp = config.parallel_config.data_parallel_size if dpa else 1
         idle = dp if not keys and _pd_side(config) == "P" else None
