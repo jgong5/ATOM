@@ -3265,6 +3265,11 @@ def runner(model_runner, tree) -> None:
         from atom.compass.run.modules import drafter, walk
 
         modules = walk(tree, drafter(config))
+        # Alone on a P/D producer, an idle group's dummies take the treatment
+        # the host laws' idle-group period prices (`StepRooflineBackend._idle`).
+        dpa = config.enable_dp_attention
+        dp = config.parallel_config.data_parallel_size if dpa else 1
+        idle = dp if not keys and _pd_side(config) == "P" else None
         # A stage's walk holds only its own layers; it states their share.
         hf = config.hf_config
         roofline = StepRooflineBackend(
@@ -3274,6 +3279,7 @@ def runner(model_runner, tree) -> None:
             stage_share=_stage_span(config)[2],
             tp=tp,
             hidden=getattr(hf, "text_config", hf).hidden_size,
+            idle_group=idle,
         )
         backend = StepFallbackBackend(backend, roofline) if keys else roofline
     pp = getattr(config, "pipeline_parallel_size", 1)
