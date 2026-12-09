@@ -27,6 +27,9 @@ GATE = "scripts/compass/gate_gpu.sh"
 # The gate reads the pair of the GPU target torch names for the first card.
 PAIR = "scripts/compass/gpu_gate_baselines/gfx950"
 KNOWN_TXT = f"{PAIR}/gpu_gate_known_failures.txt"
+# The pair's tests of this tree outside tests/compass: a throwaway tree has none
+# but what a case lists.
+TREE_TXT = f"{PAIR}/gpu_gate_tree_tests.txt"
 BASELINE = REPO / PAIR / "gpu_gate_baseline.env"
 BASH = shutil.which("bash")
 BASE = dict(re.findall(r"^(BASE_\w+)=(\S+)$", BASELINE.read_text(), re.MULTILINE))
@@ -71,6 +74,10 @@ BROKEN = (
     "    raise RuntimeError('no device')\n\n\n"
     "def test_errs(broken):\n    pass\n"
 )
+# Two tests outside tests/compass that the pair's baseline lacks, and the list
+# naming them.
+TREE = "def test_a():\n    pass\n\n\ndef test_b():\n    pass\n"
+LISTED = "# a comment\ntests/test_tree.py::test_a\ntests/test_tree.py::test_b\n"
 
 
 def _torch(arch="gfx950"):
@@ -113,6 +120,53 @@ CASES = {
         1,
         "-- 1 collection/teardown error(s)",
         {"tests/test_suite.py": _suite(EXPECT, BROKEN)},
+        "",
+    ),
+    "tree-listed": (
+        0,
+        "",
+        {"tests/test_suite.py": _suite(EXPECT), "tests/test_tree.py": TREE, TREE_TXT: LISTED},
+        "",
+    ),
+    "tree-unlisted": (
+        1,
+        f"-- {EXPECT + 2} passed, expected {EXPECT + 1}",
+        {
+            "tests/test_suite.py": _suite(EXPECT),
+            "tests/test_tree.py": TREE,
+            TREE_TXT: LISTED.replace("tests/test_tree.py::test_b\n", ""),
+        },
+        "",
+    ),
+    "tree-fails": (
+        1,
+        "first tests/test_tree.py::test_b; 2 more",
+        {
+            "tests/test_suite.py": _suite(EXPECT),
+            "tests/test_tree.py": TREE.replace("b():\n    pass", "b():\n    assert False"),
+            TREE_TXT: LISTED,
+        },
+        "",
+    ),
+    "tree-gone": (
+        93,
+        "gpu_gate_tree_tests.txt names tests/test_gone.py::test_a,",
+        {TREE_TXT: "tests/test_gone.py::test_a\n"},
+        "",
+    ),
+    "tree-compass": (
+        93,
+        "names tests/compass/test_c.py::test_c,",
+        {
+            "tests/compass/test_c.py": "def test_c():\n    pass\n",
+            TREE_TXT: "tests/compass/test_c.py::test_c\n",
+        },
+        "",
+    ),
+    "tree-twice": (
+        93,
+        "names a test twice",
+        {"tests/test_tree.py": TREE, TREE_TXT: LISTED + "tests/test_tree.py::test_a\n"},
         "",
     ),
     "no-fail-lines": (1, "0 FAILED line(s) were printed; 2 more", {}, " --no-summary"),
@@ -187,6 +241,7 @@ def _tree(root, case):
     files = {
         "scripts/compass/preflight.sh": _preflight(0),
         KNOWN_TXT: "\n".join(KNOWN) + "\n",
+        TREE_TXT: "",
         "atom/__init__.py": "",
         # The probes read only torch's version and card; a real import costs 1.6 s.
         "torch/__init__.py": _torch(),

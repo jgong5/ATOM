@@ -20,6 +20,7 @@ from test_gate_gpu_verdict_through_pipe import (
     GATE,
     KNOWN,
     KNOWN_TXT,
+    TREE_TXT,
     _preflight,
     _suite,
     _torch,
@@ -41,6 +42,7 @@ def _run(tmp_path, target):
     files = {
         "scripts/compass/preflight.sh": _preflight(0),
         KNOWN_TXT: "\n".join(KNOWN) + "\n",
+        TREE_TXT: "",
         "scripts/compass/gpu_gate_skip.txt": f"# a comment\n{target} tests/test_stall.py\n",
         "atom/__init__.py": "",
         "torch/__init__.py": _torch(),
