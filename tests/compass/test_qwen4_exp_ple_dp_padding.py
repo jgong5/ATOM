@@ -24,22 +24,40 @@ import torch
 pytest.importorskip("triton")
 pytest.importorskip("aiter.ops.enum", exc_type=ImportError)
 
-# aiter resolves the GPU arch and its FP8 dtype when its modules are imported. A
-# host with no driver has neither: the arch probe falls back to jax, and the
-# FP8 dtype comes out as uint8 (the QSA module takes its finfo at import).
-# Everything here runs on the host, so state MI355X's (gfx950) when the probes
-# found none.
-from aiter.ops.triton.utils._triton import arch_info  # noqa: E402
-from aiter.utility import dtypes as aiter_dtypes  # noqa: E402
 
-if arch_info._CACHED_ARCH is None:
-    arch_info._CACHED_ARCH = "gfx950"
-if not aiter_dtypes.fp8.is_floating_point:
-    aiter_dtypes.fp8 = torch.float8_e4m3fn
+def _import_engine_modules():
+    """Import the builder and the PLE ops on a host with no driver.
 
-from atom.model_ops.attentions import qwen4_exp_attn
-from atom.model_ops.attentions.token_layout.batch_ids import build_cu_seqlens
-from atom.model_ops.qwen4_exp.ops import ple as ple_ops
+    aiter resolves the GPU arch and its FP8 dtype when its modules are
+    imported. A host with no driver has neither: the arch probe falls back to
+    jax, and the FP8 dtype comes out as uint8, whose finfo the QSA module
+    takes at import. Nothing here launches a kernel, so lend MI355X's (gfx950)
+    arch and FP8 dtype for the imports and put both back afterwards.
+    """
+    from aiter.ops.triton.utils._triton import arch_info
+    from aiter.utility import dtypes
+
+    fp8 = dtypes.fp8
+    lent_arch = arch_info._CACHED_ARCH is None
+    lent_fp8 = not fp8.is_floating_point
+    if lent_arch:
+        arch_info._CACHED_ARCH = "gfx950"
+    if lent_fp8:
+        dtypes.fp8 = torch.float8_e4m3fn
+    try:
+        from atom.model_ops.attentions import qwen4_exp_attn
+        from atom.model_ops.attentions.token_layout import batch_ids
+        from atom.model_ops.qwen4_exp.ops import ple
+
+        return qwen4_exp_attn, batch_ids.build_cu_seqlens, ple
+    finally:
+        if lent_arch:
+            arch_info._CACHED_ARCH = None
+        if lent_fp8:
+            dtypes.fp8 = fp8
+
+
+qwen4_exp_attn, build_cu_seqlens, ple_ops = _import_engine_modules()
 
 NGRAM = 3  # Qwen3.8-Flash-Next's ngram_size: a two-token history window
 HEADS = 8
