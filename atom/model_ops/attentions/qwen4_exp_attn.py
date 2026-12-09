@@ -743,6 +743,21 @@ class Qwen4ExpMetadataBuilder(GDNAttentionMetadataBuilder):
         conv_state = getattr(self.model_runner, "ple_conv_state", None)
         if conv_state is None:
             return None
+        # PLE runs over the requests GDN holds state slots for. `num_reqs` is
+        # the step's `running_bs`, and `prepare_gdn_metadata` slices a decode's
+        # slots to the requests this rank scheduled. Outside a captured graph
+        # the two differ only under DP, on a decode the group runs eagerly at
+        # its batch (`ForwardMode.decide`): beside a prefilling peer, or with
+        # every rank decoding under `--enforce-eager` or past the top captured
+        # size. The rows past the scheduled requests are zero long
+        # (`build_cu_seqlens`) on PAD slots, so leaving them out changes no
+        # token.
+        num_reqs = min(num_reqs, state_indices_out.numel())
+        if not num_reqs:
+            # An idle rank's dummy decode: no request holds a slot, so the layer
+            # runs PLE over the padding rows without state, as on a dummy
+            # prefill (`finish_prefill`).
+            return None
 
         return Qwen4ExpPLEMetadata(
             query_start_loc=attn_metadata.cu_seqlens_q[: num_reqs + 1],
