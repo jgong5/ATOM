@@ -16,7 +16,9 @@ is `test_calibrate.py`'s stub.
 """
 
 import json
+import shlex
 import shutil
+from pathlib import Path
 
 import pytest
 from test_calibrate import CLI, DEPLOY, ONE_P_ONE_D, ROUTER, _calibrate, _tree
@@ -27,6 +29,12 @@ from atom.compass.drive import bundle, lacking
 RECORDED = {"RECORDED": "mi355x disabled"}
 #: A real record's GPU.
 MI355X = {"name": "MI355X", "arch": "gfx950"}
+#: MiniMax-M3.1's 1P1D space on pit2, whose common variables set each side's
+#: KV setting.
+M31 = (
+    Path(__file__).resolve().parents[2]
+    / "scripts/compass/spaces/minimax-m31-pd-pit2.json"
+)
 RUN = """import os, sys
 from atom.compass.stub_cli import main as stub
 def main():
@@ -152,6 +160,21 @@ def test_an_export_left_to_name_is_printed_and_not_run(tmp_path, env, left, flag
     assert f"calibrate: no bundle until {left} are named; then export it: " in _end(r)
     assert f" {flags} --store {tmp_path}/o/store " in _end(r)
     assert not (tmp_path / "o" / "bundle").exists()
+
+
+def test_a_printed_1p1d_export_carries_each_side_s_kv_setting(tmp_path):
+    """The M3.1 template's B fits its decode side alone, so the calibration
+    prints its export command: in a fresh shell, that runs the deployment it
+    recorded, chunked, under each side's KV setting (#4527)."""
+    _stubbed(tmp_path)
+    common = json.loads(M31.read_text())["common"]["env"]
+    kv = {k: common[k] for k in ("PREFILL_KV_EXTRA", "DECODE_KV_EXTRA")}
+    r, _ = _calibrate(tmp_path, "1", **ONE_P_ONE_D, **RECORDED, FIT="decode", **kv)
+    assert r.returncode == 0, r.stderr
+    printed = shlex.split(_end(r).split("then export it: ", 1)[1])
+    script = next(k for k, word in enumerate(printed) if word.endswith("/deploy.sh"))
+    set_before = dict(word.split("=", 1) for word in printed[:script])
+    assert {k: set_before.get(k) for k in kv} == kv
 
 
 def test_a_refused_export_fails_no_calibration_and_a_resume_takes_it_again(tmp_path):
