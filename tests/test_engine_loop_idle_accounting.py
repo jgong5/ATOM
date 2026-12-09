@@ -162,11 +162,6 @@ class _Engine:
     def has_pending_kv_work(self):
         return False
 
-    def _wait_for_input(self, next_metrics_push):
-        # The real one parks on the input queue; the next pass is the
-        # schedule's.
-        return None
-
     def _advance_idle_kv_transfer(self):
         raise AssertionError("no KV work was scripted")
 
