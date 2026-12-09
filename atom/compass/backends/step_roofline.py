@@ -710,8 +710,8 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
 def _block_attention(m: Module, rows) -> Work:
     """DSpark's draft attention: each request's block of queries attends every
     key of the block and the last `window` tokens of its context before it,
-    every one where `window` is 0. V4.1's: Q, O and the block's keys are
-    bf16, the context's one entry a token is read once at `fmt`. A standalone
+    every one where `window` is 0. V4.1's and V4's: Q, O and the block's
+    keys are bf16, the context's one entry a token is read once at `fmt`. A standalone
     draft's GQA (`dims` then holds its KV heads): Q read and O written in
     bf16, and K and V of each key it attends, the block's and the context's,
     read once at each KV head at `fmt`."""

@@ -125,6 +125,20 @@ the stages' KV projections, one fp8 product, and the first stage's
 window before it; the block's LM head, the target's, runs on its vocabulary
 shard, and the Markov sampler on that shard, once a position.
 
+DeepSeek-V4's DSpark, whose weights also ship with the target's, is built
+from the target's config, as `DSparkProposer` builds it, and laid out as
+`DeepseekV4DSpark` runs it. Its pass over the target's rows
+(`write_context_kv`): the first stage's `main_proj` and `main_norm` over the
+joined taps, then each stage's whole QKV A projection, KV norm and rotation
+of its rope dims, whose rows it writes to its window. Its block: the
+block's tokens through the target's embedding; each stage, a V4 block, its
+two mixes and its sub-layers as the target's, but its attention over the
+block and the window before it, the window at fp8 beside an fp8 KV cache,
+else bf16; the last stage's reduction of its residual copies and its norm
+on every block row, the target's LM head on each, the Markov sampler over
+the whole vocabulary those logits gather to, once a position, and the
+confidence head.
+
 It reads a serial drafter's model too, the MTP layer `EagleProposer` runs once
 for each draft token: Qwen3.5's, DeepSeek-V3's, DeepSeek-V4's, Qwen3-Next's
 and MiMo-V2's (`SERIAL`).
@@ -175,11 +189,14 @@ layer runs it, its attention over the block and the context before it (the
 last `sliding_window` keys, or all of them where it has none) at each KV
 head, the final norm, the target's LM head on every block row and the
 Markov sampler over the whole vocabulary those logits gather to, once a
-position, then the confidence head where it has one. A layer whose
-attention is not GQA (Kimi-K3's MLA draft) is unclassified. Under any block
-drafter a P/D producer runs only the pass over the target's rows
-(`Drafter.context_kv_only`), and a pipeline holds any drafter on its last
-stage alone.
+position, then the confidence head where it has one. Kimi-K3's MLA draft
+writes each layer's latent from the whole A projection, its latent norm and
+rotation (`write_context_kv_latent`), over the joined taps that
+`context_proj` and `context_norm` project; its block attends through each
+layer's MLA `Attention`, read as a target's is. A layer of another attention
+is unclassified. Under any block drafter a P/D producer runs only the pass
+over the target's rows (`Drafter.context_kv_only`), and a pipeline holds
+any drafter on its last stage alone.
 
 A module of any other class is gone into when it has children. One without,
 or a listed one in a format or layout not priced here, is unclassified: the
@@ -252,6 +269,9 @@ DRAFT_ATTENTION = V41 + "dspark.DraftAttention"
 COMPRESSOR = "atom.model_ops.deepseek_v41.compressor.Compressor"
 #: The block drafter whose passes the step roofline lays out.
 DSPARK = V41 + "dspark.DeepseekV41DSpark"
+#: DeepSeek-V4's DSpark, whose stages are V4 blocks, and a stage.
+V4_DSPARK = "atom.models.deepseek_v4_dspark.DeepseekV4DSpark"
+V4_DSPARK_LAYER = "atom.models.deepseek_v4_dspark.DSparkLayer"
 #: The serial drafters whose passes it lays out, one a draft token.
 SERIAL = (
     "atom.models.qwen3_5_mtp.Qwen3_5MTP",
@@ -270,10 +290,11 @@ GATHERED_FC = (
     "atom.models.qwen3_5_mtp.Qwen3_5MultiTokenPredictor",
     "atom.models.qwen3_next_mtp.Qwen3NextMultiTokenPredictor",
 )
-#: A standalone DSpark draft, its GQA layer, and what a draft pool binds a
-#: layer's cache onto, which prices nothing.
+#: A standalone DSpark draft, its GQA layer, Kimi-K3's MLA one, and what a
+#: draft pool binds a layer's cache onto, which prices nothing.
 DRAFT_MODEL = "atom.models.dspark_draft.DSparkDraftModel"
 GQA_DRAFT_LAYER = "atom.models.dspark_draft.DSparkGQADecoderLayer"
+MLA_DRAFT_LAYER = "atom.models.kimi_k3_dspark.K3DSparkDecoderLayer"
 KV_BINDING = "atom.models.dspark_draft.KVCacheBinding"
 #: MiniMax-M3's dense MLP, whose SwiGLU runs in its forward, not a module.
 M3_MLP = "atom.models.minimax_m3.model.MiniMaxM3MLP"
@@ -354,7 +375,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     if not _is(drafted, *SERIAL, EAGLE3):
         start, width = len(found), _block_width(drafted)
         visit(drafted, "drafter", None, width)
-        if _standalone(drafted):
+        if not _is(drafted, DSPARK):
             # Its block embeds through, and samples from, the target's own,
             # the head unsharded: a draft pass never takes the group's
             # sharded head (`ParallelLMHead._can_use_dp_sharded_head`).
@@ -435,7 +456,8 @@ def drafter(config):
     simulated run builds its target, its post-load hooks run; None without a
     drafter, on a pipeline stage but the last, which holds none, or for one
     whose passes the step roofline does not lay out: any but DeepSeek-V4.1's
-    DSpark, whose weights ship with the target's, a standalone DSpark draft,
+    and DeepSeek-V4's DSpark, whose weights ship with the target's, a
+    standalone DSpark draft,
     which `DSparkProposer` builds from the draft's own config, the serial
     drafters of `SERIAL`, which ATOM builds from the target's config, and the
     Eagle3 drafter of `EAGLE3`, which it builds from its own.
@@ -450,7 +472,7 @@ def drafter(config):
     arch = spec.draft_model_hf_config.architectures[0]
     built = support_draft_model_arch_dict.get(arch)
     standalone = spec.use_dspark_with_draft()
-    if built not in (DSPARK, *SERIAL, EAGLE3) and not standalone:
+    if built not in (DSPARK, V4_DSPARK, *SERIAL, EAGLE3) and not standalone:
         return None
     import copy
 
@@ -488,21 +510,21 @@ def drafter(config):
 
 def _standalone(drafted) -> bool:
     """Whether `drafted` is a standalone DSpark draft."""
-    return _is(drafted, DRAFT_MODEL) and not _is(drafted, DSPARK)
+    return _is(drafted, DRAFT_MODEL) and not _is(drafted, DSPARK, V4_DSPARK)
 
 
 def _block_width(drafted) -> int:
     """The tokens `drafted` drafts a block of: V4.1's DSpark states its own;
-    a standalone draft's, as `DSparkProposer` resolves it, are the speculative
-    tokens, else its config's block size."""
-    width = getattr(drafted, "block_size", None)
-    if width and not _standalone(drafted):
-        return int(width)
+    another's, as `DSparkProposer` resolves it, are the speculative tokens,
+    else its config's block size, at most its window where it has one."""
+    if _is(drafted, DSPARK):
+        return int(drafted.block_size)
     from atom.config import get_current_atom_config
 
     spec = get_current_atom_config().speculative_config
     hf = spec.draft_model_hf_config
-    return int(spec.num_speculative_tokens or getattr(hf, "dspark_block_size", 0))
+    width = int(spec.num_speculative_tokens or getattr(hf, "dspark_block_size", 0))
+    return min(width, int(getattr(drafted, "window_size", None) or width))
 
 
 def _producer() -> bool:
@@ -517,11 +539,13 @@ def _producer() -> bool:
 def _draft(module, name, width: int):
     """A standalone DSpark draft's work outside its layers' modules: the
     Markov sampler over the whole vocabulary, which the target's LM head
-    gathers its logits to, once a position; and for each GQA layer its
-    attention over the block and the context before it, at the draft's KV
-    format, and the QKV projection, K norm and rotation that write the
-    layer's KV from the target's rows. A layer of another attention is
-    unclassified, by its attention's class."""
+    gathers its logits to, once a position; for each GQA layer its attention
+    over the block and the context before it, at the draft's KV format; and
+    for each layer the modules that write its KV from the target's rows: a
+    GQA layer's QKV projection, K norm and rotation, an MLA layer's whole A
+    projection, latent norm and rotation (`write_context_kv_latent`), whose
+    block attends through its MLA `Attention`. A layer of another attention
+    is unclassified, by its attention's class."""
     from atom.config import get_current_atom_config
 
     markov = (module.vocab_size, module.markov_head.rank, width)
@@ -532,19 +556,64 @@ def _draft(module, name, width: int):
     for i, layer in enumerate(module.layers):
         attn, where = layer.self_attn, f"{name}.layers.{i}.self_attn"
         kv = FORMATS.get(getattr(attn, "kv_cache_dtype", None) or drafted)
-        if not (_is(layer, GQA_DRAFT_LAYER) and kv):
+        if _is(layer, MLA_DRAFT_LAYER):
+            parts = ("fused_qkv_a_proj", "kv_a_layernorm", "rotary_emb")
+        elif _is(layer, GQA_DRAFT_LAYER) and kv:
+            dims = (attn.num_heads, attn.head_dim, window, attn.num_kv_heads)
+            found.append(Module(where, "block_attention", dims, kv))
+            parts = ("qkv_proj", "k_norm", "rotary_emb")
+        else:
             what = f"{type(attn).__name__} at {where}"
             found.append(Module(what, UNCLASSIFIED, draft=CONTEXT))
             continue
-        dims = (attn.num_heads, attn.head_dim, window, attn.num_kv_heads)
-        found.append(Module(where, "block_attention", dims, kv))
-        for part in ("qkv_proj", "k_norm", "rotary_emb"):
-            m = _classify(getattr(attn, part), f"{where}.{part}", attn)
-            if not isinstance(m, Module):
-                what = f"{type(getattr(attn, part)).__name__} at {where}.{part}"
-                m = Module(what, UNCLASSIFIED)
-            found.append(dataclasses.replace(m, draft=CONTEXT))
+        found += _context(attn, where, parts)
     return found
+
+
+def _context(attn, where: str, parts) -> list[Module]:
+    """`attn`'s modules `parts`, each as `_classify` reads it, on the
+    target's rows."""
+    found = []
+    for part in parts:
+        m = _classify(getattr(attn, part), f"{where}.{part}", attn)
+        if not isinstance(m, Module):
+            what = f"{type(getattr(attn, part)).__name__} at {where}.{part}"
+            m = Module(what, UNCLASSIFIED)
+        found.append(dataclasses.replace(m, draft=CONTEXT))
+    return found
+
+
+def _v4_dspark(module, name, width: int):
+    """DeepSeek-V4's DSpark outside its stages' modules: the last stage's
+    reduction of its residual copies (`hc_head`), and the Markov sampler over
+    the whole vocabulary, which the target's LM head gathers its logits to,
+    once a position."""
+    last = module.model.mtp[-1]
+    dims = (last.hc_mult, last.norm.weight.shape[0])
+    markov = (module.vocab_size, module.markov_rank, width)
+    return (
+        Module(f"{name}.hc_head", "hc_head", dims),
+        Module(f"{name}.markov", "markov", markov),
+    )
+
+
+def _v4_stage(attn, name):
+    """A DeepSeek-V4 DSpark stage's attention: over the block and the window
+    before it, the window at fp8 beside an fp8 KV cache, else bf16
+    (`DSparkLayer.dspark_fp8_planned`); then the modules that write the
+    window's KV from the target's rows (`_compute_main_kv`): the whole QKV A
+    projection, the KV norm and the rotation of its rope dims, which V4's
+    rotary tables run inside the kernel that reads them."""
+    from atom.config import get_current_atom_config
+
+    window = "fp8" if get_current_atom_config().kv_cache_dtype == "fp8" else "bf16"
+    dims = (attn.n_local_heads, attn.head_dim, attn.window_size)
+    rotary = Module(f"{name}.rotary_emb", "rotary", (attn.rope_head_dim,))
+    return (
+        Module(name, "block_attention", dims, window),
+        *_context(attn, name, ("wqkv_a", "kv_norm")),
+        dataclasses.replace(rotary, draft=CONTEXT),
+    )
 
 
 def _replay(tree):
@@ -570,10 +639,13 @@ def _replayed(replay, layer: int, name: str, kind: str) -> int:
 
 def _drafts_kv(module, parent) -> bool:
     """Whether `module` runs in its drafter's pass over the target's rows: a
-    V4.1 stage's `main_proj` and `main_norm`, a standalone draft's `fc` and
-    `hidden_norm`."""
-    held = ("main_proj", "main_norm") if _is(parent, DRAFT_BLOCK) else ()
-    held = ("fc", "hidden_norm") if _standalone(parent) else held
+    V4.1 or V4 stage's `main_proj` and `main_norm`, a standalone draft's
+    `fc` and `hidden_norm`, or Kimi-K3's `context_proj` and `context_norm`."""
+    held = ()
+    if _is(parent, DRAFT_BLOCK, V4_DSPARK_LAYER):
+        held = ("main_proj", "main_norm")
+    elif _standalone(parent):
+        held = ("fc", "hidden_norm", "context_proj", "context_norm")
     return any(module is getattr(parent, h, None) for h in held)
 
 
@@ -677,6 +749,10 @@ def _classify(module, name, parent):
         return (*_dspark(module, name), DESCEND)
     if _standalone(module):
         return (*_draft(module, name, _block_width(module)), DESCEND)
+    if _is(module, V4_DSPARK):
+        return (*_v4_dspark(module, name, _block_width(module)), DESCEND)
+    if _is(module, V4 + "DeepseekV4Attention") and _is(parent, V4_DSPARK_LAYER):
+        return (*_v4_stage(module, name), DESCEND)
     if _is(module, M3_MLP):
         return Module(name, "act", (_in_width(module.down_proj),)), DESCEND
     if _is(module, V4 + "DeepseekV4Attention"):
@@ -741,8 +817,9 @@ def _classify(module, name, parent):
             copies = parent.hc_mult if module is parent.hnorm else 1
             head = module is parent.norm  # its LM head's input
             return Module(name, "norm", (copies * weight.shape[0],), head=head)
-        if parent is not None and _is(parent, V4 + "Block"):
-            return NOTHING
+        mixed = (getattr(parent, "attn_norm", None), getattr(parent, "ffn_norm", None))
+        if _is(parent, V4 + "Block") and any(module is n for n in mixed):
+            return NOTHING  # it runs in its block's mixes
         tp = module.tp_size if getattr(module, "fused_allreduce", False) else 1
         tp = _tp_width() if _m3_reduces(module, name, parent) else tp
         logits = _is(parent, *NORMED_IN_LOGITS) and module is parent.norm
