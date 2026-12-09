@@ -427,12 +427,51 @@ def recorded_buckets(config, arch: str) -> tuple[int, ...]:
     records = bool(sizes) and _token_graphs(family, arch)
     if isinstance(records, str):
         raise ValueError(records)  # noqa: TRY004 - why, not a wrong type
+    if isinstance(records, tuple):  # the builder decides per deployment
+        records = _deployment_records(records[1], config)
     return tuple(sizes) if records else ()
 
 
+#: The builders whose `supports_token_graph` is a property of the deployment,
+#: by `module.qualname`: MiniMax-M3's prefill token graphs (#2904) on
+#: aiter's builder, Kimi-K3's (#2942) on its MLA/GDN one.
+AITER_BUILDER = (
+    "atom.model_ops.attentions.aiter_attention.AiterAttentionMetadataBuilder"
+)
+
+
+def _deployment_records(builder: str, config) -> bool:
+    """Whether `builder`, whose `supports_token_graph` is a property, records
+    prefill token graphs under `config`, by what that property reads. Neither
+    records under DP. Aiter's records for a MiniMax-M3 config with its sparse
+    attention (the builder's `_has_sparse_attention`, set from the config
+    alone) without SP or PCP. Any other such builder reads the model it builds
+    (Kimi-K3's, its MLA layers' prefill split), which a check does not build:
+    a value error says so."""
+    from atom.config import _is_minimax_m3_config
+
+    if config.parallel_config.data_parallel_size != 1:
+        return False
+    if builder == AITER_BUILDER:
+        text = getattr(config.hf_config, "text_config", config.hf_config)
+        sparse = bool(getattr(text, "sparse_attention_config", None))
+        return (
+            sparse
+            and _is_minimax_m3_config(config.hf_config)
+            and config.sequence_parallel_size == 1
+            and config.prefill_context_parallel_size == 1
+        )
+    raise ValueError(
+        f"{builder} decides from the model it builds whether a prefill records "
+        "token graphs, so the prefill token-graph buckets this run records "
+        "cannot be worked out before it builds"
+    )
+
+
 @functools.cache
-def _token_graphs(family, arch: str) -> bool | str:
-    """Whether ATOM's attention builder for `family` records token graphs, in a
+def _token_graphs(family, arch: str) -> bool | str | tuple[str, str]:
+    """Whether ATOM's attention builder for `family` records token graphs
+    (`_builder_records`: a tuple where the deployment decides), in a
     process declaring a device of `arch`: its module imports aiter, which needs one.
     Compass's own defect there raises as a runtime error (`check._resolving`).
     Anything else it raises, the child dying, or the child outliving
@@ -462,13 +501,26 @@ def _token_graphs(family, arch: str) -> bool | str:
     return records
 
 
-def _builder_records(family, arch: str) -> bool:
+def _builder_records(family, arch: str) -> bool | tuple[str, str]:
+    """The builder's `supports_token_graph` where its class states it, else
+    ``("per deployment", "<module>.<qualname>")`` of the class that defines it
+    a property, which reads the deployment (`_deployment_records`): Qwen3.5's
+    GDN builder takes aiter's."""
+    import inspect
+
     from atom.compass.capture import driverless
     from atom.utils.selector import get_attn_backend
 
     with tempfile.TemporaryDirectory(prefix="compass-check-") as tmpdir:
         driverless.install(tmpdir, arch)
-        return get_attn_backend(family).get_builder_cls().supports_token_graph
+        builder = get_attn_backend(family).get_builder_cls()
+        stated = inspect.getattr_static(builder, "supports_token_graph")
+        if isinstance(stated, property):
+            owner = next(
+                c for c in builder.__mro__ if "supports_token_graph" in vars(c)
+            )
+            return "per deployment", f"{owner.__module__}.{owner.__qualname__}"
+        return bool(stated)
 
 
 def _state(refused) -> str:

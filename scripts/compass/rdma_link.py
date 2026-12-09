@@ -75,9 +75,10 @@ STARTUP = {
 
 
 def hca(gpu: int) -> str:
-    from atom.kv_transfer.disaggregation.mooncake import mooncake_connector as mc
+    """The HCA numbered like `gpu`, by name alone (rdmaN, else ionic_N)."""
+    from atom.utils import mooncake_hca
 
-    return mc._auto_select_ib_device(gpu)
+    return mooncake_hca.numbered_ib_device(gpu)
 
 
 def port_rate(gpu: int) -> float:

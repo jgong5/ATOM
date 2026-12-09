@@ -29,6 +29,14 @@ gfx950 tests/model_ops/test_native_1x32_scale.py
 gfx950 tests/test_gc_utils.py
 gfx950 tests/test_rdma_weight_stream_multiprocess.py
 gfx950 tests/test_triton_inductor_pairing.py
+# UPSYNC follow-up (issue filed with the ROCm/ATOM 798e0a571 merge): under
+# nightly_202612080903 each test that patches get_gfx errors at teardown,
+# the stubbed module's attribute already gone (48 errors, the CPU gate's too).
+gfx950 tests/model_ops/test_replayssm_launch_config.py
+# UPSYNC follow-up (finding issue filed with the ROCm/ATOM 798e0a571 merge):
+# on nightly_202612080903 test_compact_moves_weights_out_of_segments_with_gaps
+# passes and fails at random between runs (3 of 6).
+gfx950 tests/test_weight_cache.py
 # #2914: FlyDSL 0.4.0's compile aborts the process on gfx1250.
 gfx1250 tests/models/deepseek_v41/test_index_fp4.py
 gfx1250 tests/models/glm52/kernels/test_glm5_tp4_index_fp8.py

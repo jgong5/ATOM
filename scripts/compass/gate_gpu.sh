@@ -102,8 +102,9 @@ compass_describe "$ROOT"
 # figure for either scope (below). The pass count is checked for EQUALITY
 # against BASE_PASSED adjusted by what the compass files the scope runs
 # contribute on this tree, so a surplus is accounted for rather than absorbed.
-# Every Compass task adds tests there; a task that adds tests anywhere else makes
-# this an explicit mismatch, which is the point.
+# Every Compass task adds tests there; a task that adds tests anywhere else names
+# them in gpu_gate_tree_tests.txt (below), or this is an explicit mismatch, which
+# is the point.
 #
 # Both sides are PASS counts. This one was a pass count all along; the tree side
 # used to be a COLLECTED count, so the first Compass test to skip or xfail on a
@@ -140,6 +141,33 @@ KNOWN_N=$(known_ids | grep -c .)
         "$BASE_FAILED" "$KNOWN_FILE" "$KNOWN_N" >&2
     finish 93 "BASE_FAILED disagrees with the known-failures list; nothing was run"
 }
+
+# The tests this tree has outside tests/compass/ and tests/plugin/ that
+# BASE_COMMIT lacks, by node-id, one line per collected test. The pair is
+# measured on pure upstream, so BASE_PASSED holds none of them, though this tree
+# passes them in the run below. Each comes onto the expectation, and the
+# EQUALITY there holds the list to account: a listed test that skips leaves the
+# count short, an unlisted one leaves it over, and a listed one that fails is a
+# failure the baseline does not name. A listed test in a file gpu_gate_skip.txt
+# leaves out is right too: that file's collected tests, its own among them,
+# come off again. Every change that adds a test outside tests/compass/ adds its
+# node-ids here, reviewed, as the known failures are kept; a pair without the
+# file lists none.
+TREE_FILE=$PAIR/gpu_gate_tree_tests.txt
+TREE_IDS=()
+[ ! -e "$TREE_FILE" ] || mapfile -t TREE_IDS < <(grep -vE '^[[:space:]]*(#|$)' "$TREE_FILE")
+for id in "${TREE_IDS[@]}"; do
+    case "$id" in
+    tests/compass/* | tests/plugin/*) ;;
+    tests/*::*) [ ! -f "${id%%::*}" ] || continue ;;
+    esac
+    printf 'FATAL: %s names %s, which is no test file of this tree outside tests/compass/ and tests/plugin/.\n' \
+        "$TREE_FILE" "$id" >&2
+    finish 93 "$(basename "$TREE_FILE") names $id, no test of this tree outside tests/compass; nothing was run"
+done
+TREE_N=${#TREE_IDS[@]}
+[ "$(printf '%s\n' "${TREE_IDS[@]}" | sort -u | grep -c .)" -eq "$TREE_N" ] ||
+    finish 93 "$(basename "$TREE_FILE") names a test twice; nothing was run"
 
 # pytest's -r is store-last-wins, so a caller's -rE silently replaces the -rfE
 # below and the by-name check loses its input. (EXECUTED: `gate_gpu.sh -rE` on
@@ -331,9 +359,9 @@ CARGO=$(grep -E "$COMPASS_CARGO_SKIP" "$COUT")
 DEVICE=$(HIP_VISIBLE_DEVICES=${GPUS%%,*} python -c 'import torch; print(torch.cuda.get_device_name(0))' 2>/dev/null)
 printf 'device: %s\n' "${DEVICE:-UNKNOWN}"
 LEFT_OUT=$((SKIP_N - ${BASE_LEFT_OUT:-0}))
-EXPECT_PASSED=$((BASE_PASSED + COMPASS_N - BASE_COMPASS_TESTS - LEFT_OUT))
-printf 'expected: %s passed = %s baseline + (%s - %s) tests/compass, %s - (%s - %s) left out here and there\n' \
-    "$EXPECT_PASSED" "$BASE_PASSED" "$COMPASS_N" "$BASE_COMPASS_TESTS" "$SCOPE" "$SKIP_N" "${BASE_LEFT_OUT:-0}"
+EXPECT_PASSED=$((BASE_PASSED + COMPASS_N - BASE_COMPASS_TESTS + TREE_N - LEFT_OUT))
+printf 'expected: %s passed = %s baseline + (%s - %s) tests/compass, %s - (%s - %s) left out here and there + %s listed outside tests/compass\n' \
+    "$EXPECT_PASSED" "$BASE_PASSED" "$COMPASS_N" "$BASE_COMPASS_TESTS" "$SCOPE" "$SKIP_N" "${BASE_LEFT_OUT:-0}" "$TREE_N"
 printf '\n'
 
 OUT=$(mktemp)
@@ -405,8 +433,22 @@ fail() { printf '%s\n' "$1" >&2; VERDICT=$((VERDICT + 1)); [ -n "$WHY" ] || WHY=
 OBS_IDS=$(mktemp)
 ERR_IDS=$(mktemp)
 KNOWN_IDS=$(mktemp)
-grep '^FAILED ' "$OUT" | sed -e 's/^FAILED //' -e 's/ - .*$//' | sort -u >"$OBS_IDS"
-grep '^ERROR ' "$OUT" | sed -e 's/^ERROR //' -e 's/ - .*$//' | sort -u >"$ERR_IDS"
+# Read from pytest's short test summary sections and nowhere else. A test's
+# captured log prints each record as `ERROR    <logger>:<file>:<line> ...`, and
+# its captured output may print anything at all: the baseline's own failures
+# log three ERROR records (ubatch_wrapper's `[TBO] ubatch 0 crashed` among
+# them), which, read as erroring tests, failed every run against it (#4609).
+summary_ids() {
+    awk -v kind="$1" '
+        /^=+ short test summary info =+$/ { on = 1; next }
+        on && /^(FAILED|ERROR|SKIPPED|XFAIL|XPASS) / {
+            if ($1 == kind) { sub(/^[A-Z]+ /, ""); sub(/ - .*$/, ""); print }
+            next
+        }
+        { on = 0 }' "$2" | sort -u
+}
+summary_ids FAILED "$OUT" >"$OBS_IDS"
+summary_ids ERROR "$OUT" >"$ERR_IDS"
 known_ids | sort -u >"$KNOWN_IDS"
 OBS_N=$(grep -c . "$OBS_IDS")
 ERR_N=$(grep -c . "$ERR_IDS")
@@ -461,17 +503,19 @@ rm -f "$OBS_IDS" "$ERR_IDS" "$KNOWN_IDS"
     fail "$(printf '%s passed, expected %s. The difference decomposes as:
     baseline        %s   at %s
     tests/compass   %s now, %s at the baseline (delta %s)
+    listed outside  %s   in %s
     left out        %s   here, less at the baseline
     expected        %s
     observed        %s
     unaccounted     %s
   A surplus is not slack: it absorbs a file that stopped being collected. Both
   tests/compass figures are pass counts, so a skip or an xfail there is already
-  accounted for; if this tree adds tests outside tests/compass/, account for
-  them here.' \
+  accounted for. A test this tree adds outside tests/compass/ goes into
+  %s by node-id.' \
         "$PASSED" "$EXPECT_PASSED" "$BASE_PASSED" "$BASE_COMMIT" \
-        "$COMPASS_N" "$BASE_COMPASS_TESTS" "$((COMPASS_N - BASE_COMPASS_TESTS))" "$LEFT_OUT" \
-        "$EXPECT_PASSED" "$PASSED" "$((PASSED - EXPECT_PASSED))")" \
+        "$COMPASS_N" "$BASE_COMPASS_TESTS" "$((COMPASS_N - BASE_COMPASS_TESTS))" \
+        "$TREE_N" "$(basename "$TREE_FILE")" "$LEFT_OUT" \
+        "$EXPECT_PASSED" "$PASSED" "$((PASSED - EXPECT_PASSED))" "$TREE_FILE")" \
     "$PASSED passed, expected $EXPECT_PASSED"
 
 rm -f "$OUT"

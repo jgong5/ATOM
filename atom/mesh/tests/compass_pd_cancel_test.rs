@@ -137,6 +137,7 @@ async fn a_cancel_goes_to_prefill_before_the_relay_and_to_decode_after() {
             decode_urls: vec![],
             prefill_policy: None,
             decode_policy: None,
+            encode: Default::default(),
         },
         ..Default::default()
     };

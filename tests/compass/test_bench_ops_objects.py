@@ -30,6 +30,12 @@ V4 = "atom.model_ops.v4_kernels."
 FOUND = "COMPASS_TEST_FOUND"
 
 
+#: The test again in a process that declares gfx950 before aiter loads, as
+#: Compass's runs declare theirs (`on_arch`): upstream's blockscale
+#: quantization reads aiter's fp8 dtype at import, uint8 with no device.
+ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx950", "-m", "pytest")
+
+
 def test_a_runner_attribute_is_the_runner_s_own_and_an_object_is_rebuilt():
     runner = _Runner()
     runner.pool = object()
@@ -93,7 +99,7 @@ def test_v4_pro_s_index_writing_leaves_rebuild_their_arguments_and_launch(
         )
         env = {**os.environ, "COMPASS_ARCH_DECLARED": "1", FOUND: str(found)}
         done = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+            [sys.executable, *ON_ARCH, "-q", "-p", "no:cacheprovider"]
             + [f"{__file__}::{request.node.name}"],
             env=env,
             capture_output=True,

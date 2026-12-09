@@ -163,6 +163,9 @@ def factory(monkeypatch):
     registry = KVConnectorFactory._registry
     for name in ("mooncake_store", "multi"):
         monkeypatch.setitem(registry, name, registry[name])
+    monkeypatch.setattr(
+        KVConnectorFactory, "_classes_for", dict(KVConnectorFactory._classes_for)
+    )
     for cls, name in (
         (AsyncIOProcManager, "call_func"),
         (DPEngineCoreProc, "_sync_dp_state"),
@@ -642,6 +645,9 @@ def test_the_store_s_hbm_reserve_is_the_real_worker_s_before_and_after_it_substi
     registry = KVConnectorFactory._registry
     for name in ("mooncake_store", "multi"):
         monkeypatch.setitem(registry, name, registry[name])
+    monkeypatch.setattr(
+        KVConnectorFactory, "_classes_for", dict(KVConnectorFactory._classes_for)
+    )
     config = _config()
     real = MooncakeStoreOffloadConnector.kv_budget_reserve_bytes(config)
     assert real > 256 << 20  # the save and load pools and the staging bounds
@@ -668,6 +674,9 @@ def test_a_multi_beside_the_prefill_connector_builds_multishell(monkeypatch):
     registry = KVConnectorFactory._registry
     for name in ("mooncake_store", "multi"):
         monkeypatch.setitem(registry, name, registry[name])
+    monkeypatch.setattr(
+        KVConnectorFactory, "_classes_for", dict(KVConnectorFactory._classes_for)
+    )
     shell_mod.substitute()
     assert registry["multi"]["scheduler_class"] == lmcache_mp.MultiShell.__name__
     assert registry["mooncake_store"]["scheduler_class"] == StoreShell.__name__

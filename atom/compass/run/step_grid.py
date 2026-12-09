@@ -130,7 +130,7 @@ BUCKETS = "ATOM_TOKEN_GRAPH_SIZES"
 #: draft's whole embedding, with no all-reduce after it), and the three that
 #: decide, with the all-to-all backend and whether mori imports (`MORI`), whether
 #: a MoE fuses its shared expert into aiter's top-k table (`model_ops/topK.py`):
-#: two under DP attention, and one for an MXFP8 shared expert beside MXFP4
+#: two under MoRI expert parallelism, and one for an MXFP8 shared expert beside MXFP4
 #: routed ones; and DeepSeek-V4's and V4.1's FP4 index scorer on gfx950, from
 #: which ATOM resolves the index cache's layout (`Config.index_cache_layout`).
 READ_OFF_DEFAULT = (

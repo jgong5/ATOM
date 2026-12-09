@@ -26,6 +26,12 @@ ATTEND = "atom.model_ops.sparse_attn_v4:_sparse_attn_triton"
 INVERSE = "aiter._inverse_rope_group_quant_kernel.default"
 
 
+#: The test again in a process that declares gfx1250 before aiter loads, as
+#: Compass's runs declare theirs (`on_arch`): upstream's blockscale
+#: quantization reads aiter's fp8 dtype at import, uint8 with no device.
+ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx1250", "-m", "pytest")
+
+
 def _in_own_process(request) -> bool:
     """Whether this process runs the test: V4.1's DSpark kernels import aiter,
     which needs an arch declared, once a process, and run on the host under
@@ -33,7 +39,7 @@ def _in_own_process(request) -> bool:
     if "COMPASS_ARCH_DECLARED" in os.environ:
         return True
     done = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        [sys.executable, *ON_ARCH, "-q", "-p", "no:cacheprovider"]
         + [f"{__file__}::{request.node.name}"],
         env={**os.environ, "COMPASS_ARCH_DECLARED": "1", "TRITON_INTERPRET": "1"},
         capture_output=True,

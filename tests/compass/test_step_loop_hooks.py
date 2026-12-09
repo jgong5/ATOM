@@ -107,6 +107,8 @@ class Scheduler:
     engine_stats = SimpleNamespace(
         note_busy=lambda now: None, note_idle=lambda now: None, bump_step=lambda: None
     )
+    # An idle DP pass completes the last PAGE checkpoint batch.
+    block_manager = SimpleNamespace(complete_previous_checkpoint_batch=lambda: None)
 
     def __init__(self):
         self.waiting = []
@@ -152,6 +154,7 @@ class Engine(EngineCore):
     """ATOM's engine methods over fake workers, scheduler and utility handler."""
 
     _execute_dummy_batch = DPEngineCoreProc._execute_dummy_batch
+    _validate_dp_sync_interval = DPEngineCoreProc._validate_dp_sync_interval
     _pp_head_step = EngineCore._process_engine_step
 
     def __init__(self, reply):
@@ -164,13 +167,17 @@ class Engine(EngineCore):
             push_metrics=lambda: self.pushes.append(clock.installed().now),
         )
         self.label, self.kv_transfer_enabled = "engine", False
+        # No DP group: the sync interval agreement returns this rank's own.
+        self.dp_group, self._release_attention_requests = None, False
+        self._idle_when_blocked = False  # ATOM_DP_IDLE_WHEN_BLOCKED off
         self._is_rl_weights_offloaded, self._next_idle_kv_drain = False, 0.0
         self._weight_sync_fenced = self._generation_paused = False
-        self._ingested_seqs, self._kv_progress_event = 0, threading.Event()
+        self._ingested_seqs, self._wake_event = 0, threading.Event()
         self.engines_running, self._in_flight = True, []
 
-    def _sync_dp_state(self, unfinished, shutdown, offloaded):
-        return unfinished, shutdown, offloaded
+    def _sync_dp_state(self, unfinished, shutdown, held, hidden=False):
+        self._dp_group_hidden_work = hidden
+        return unfinished, shutdown, held
 
 
 @pytest.fixture
@@ -372,7 +379,10 @@ def test_the_frontend_stops_the_engines_only_after_the_finish(installed):
     call = _install(ca, "frontend")
     in_run_when_stopped = []
     engine = SimpleNamespace(
-        core_mgr=SimpleNamespace(close=lambda: in_run_when_stopped.append(ca.rt.in_run))
+        core_mgr=SimpleNamespace(
+            close=lambda: in_run_when_stopped.append(ca.rt.in_run)
+        ),
+        _weight_session=False,
     )
     call(LLMEngine.close, engine)
     assert [(k, G) for k, _, _, G in ca.calls] == [("NER", 1.0), ("NER", INF)]

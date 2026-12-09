@@ -506,6 +506,49 @@ def test_a_drafter_s_moe_draws_its_ids_over_its_own_experts():
     assert [len(loads) for loads in stub.loads] == [384, 128]
 
 
+def test_the_peer_embedding_binds_over_rows_filled_on_the_device(monkeypatch):
+    """The bench builds the drafter's parameters on the meta device, where a
+    weight's `data_ptr` is 0, and a `PeerEmbedding` takes its embedding's
+    address once, as it binds: its rows are filled first, or every read of
+    `write_peer_stream_state` faults on the card (291 of 293 points measured,
+    its two refused as "the measuring process died", before the fill). The
+    modules that reach a GPU driver as they import stand in here."""
+    from atom import model_loader, model_ops
+    from atom.compass import capture
+
+    bound, filled = [], []
+    driverless = SimpleNamespace(PeerView="every address this rank's")
+    peer_embedding = SimpleNamespace(PeerView="exchanged handles")
+    peer_embedding.PeerEmbedding = (
+        lambda embed, group: bound.append(
+            (embed.weight.device.type, filled[:], peer_embedding.PeerView, group)
+        )
+        or "peer"
+    )
+    loader = SimpleNamespace(
+        initialize_dummy_weights=lambda module, mode: filled.append(mode)
+    )
+    for package, name, module in (
+        (capture, "driverless", driverless),
+        (model_ops, "peer_embedding", peer_embedding),
+        (model_loader, "loader", loader),
+    ):
+        monkeypatch.setitem(sys.modules, f"{package.__name__}.{name}", module)
+        monkeypatch.setattr(package, name, module, raising=False)
+
+    class Embedding(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            meta = torch.empty(8, 4, dtype=torch.bfloat16, device="meta")
+            self.weight = torch.nn.Parameter(meta, requires_grad=False)
+
+    draft = SimpleNamespace(embed=Embedding())
+
+    assert ops._bind_peer_embedding(draft, torch.device("cpu")) == "peer"
+    assert bound == [("cpu", ["xavier"], "every address this rank's", None)]
+    assert draft._embed_peer == "peer"
+
+
 #: Trace run b's engine arguments past the model and TP, in the setup a capture
 #: holds: a BF16 KV cache, an FP8 index plane, and V4.1's mono decode off.
 CELL = (
@@ -516,11 +559,14 @@ CELL = (
     " --method dspark --num-speculative-tokens 5 --spec-decode-acceptance-length 3.51"
 )
 SHAPES = ["--width", "4", "--prefill", "124", "1"]
+#: The drafter's block attention, over its context and draft keys where each
+#: lies (`dspark.sparse_attn_two_buffers`).
+TWO_BUFFERS = "atom.model_ops.sparse_attn_two_buffers:sparse_attn_two_buffers"
 #: Kernels only the drafter launches: its draft-KV pass's tail, its block's
 #: attention and its Markov sampler.
 OWN_KERNELS = {
     "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail",
-    "atom.model_ops.sparse_attn_v4:_sparse_attn_triton",
+    TWO_BUFFERS,
     "atom.model_ops.dspark_markov_argmax:_launch",
 }
 
@@ -611,7 +657,7 @@ def test_the_draft_block_takes_what_its_drafter_builds_from_its_anchors(rehearse
         (f"{stage}:DSparkProposer._stage_anchors", "rows"): "rows",
         (f"{v41}.dspark:draft_step_indices", "positions"): "anchors",
         (f"{v41}.rope_window:_launch_rope_window", "positions"): "positions",
-        ("atom.model_ops.sparse_attn_v4:_sparse_attn_triton", "topk_idxs"): "indices",
+        (TWO_BUFFERS, "topk_idxs"): "indices",
         ("aiter_routed.inverse_rope_group_quant.default", "positions"): "positions",
     }
     taken = {
@@ -630,9 +676,11 @@ def test_the_draft_block_takes_what_its_drafter_builds_from_its_anchors(rehearse
 def test_the_draft_kv_tail_and_the_cursor_commit_take_what_atom_passes_them(
     rehearsed,
 ):
-    """The draft-KV tail of a replayed prefill takes the step's positions at
-    its tail's rows, and a decode's cursor commit its block's anchor rows and
-    its step's segment starts, each request its own staged rows."""
+    """The draft-KV tail takes its decoder step's positions, cut to that
+    step's rows (#4104): at the replayed prefill the tail's one request holds
+    all 124 of the step's rows, so the step's own; and a decode's cursor commit
+    its block's anchor rows and its step's segment starts, each request its own
+    staged rows."""
     tail = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
     commit = "atom.model_ops.attentions.deepseek_v41.speculative:_launch_commit_cursors"
     taken = {
@@ -642,7 +690,7 @@ def test_the_draft_kv_tail_and_the_cursor_commit_take_what_atom_passes_them(
         if r["op"] == op
     }
     assert taken == {
-        ("prefill T=124 B=1", tail, "positions", "plan.tail_rows.positions"),
+        ("prefill T=124 B=1", tail, "positions", "step.positions"),
         ("decode B=4", tail, "positions", "step.positions"),
         ("decode B=4", commit, "anchors", "draft_step.rows"),
         ("decode B=4", commit, "starts", "step.cu_seqlens_q"),
