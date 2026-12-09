@@ -11,7 +11,7 @@
 #
 # THE RULE: an atom module named by an excluded test is a blind spot unless a
 # CPU-gate test that actually runs names it too. Imports are read at any
-# indentation on the excluded side -- 2565 of this tree's `import atom.*`
+# indentation on the excluded side -- 2569 of this tree's `import atom.*`
 # lines are indented -- but coverage is credited only for a module-level import
 # in a CPU-gate file that collects at least one test, because those are the only
 # imports that provably execute. At 236abfd9a the MODULE-LEVEL half carried both
@@ -44,19 +44,19 @@
 #
 # A trailing / matches the whole subtree.
 #
-# Measured at f3d698c6e42e803096519e262032765adf6c58c7 over this tree:
-#   tests/       1692 files  = 103 in tests/plugin/ + 59 excluded + 1530 CPU gate
+# Measured at 1475bbc0a8eeeab6a2eb6e948cc0eca0d16c186a over this tree:
+#   tests/       1700 files  = 103 in tests/plugin/ + 67 excluded + 1530 CPU gate
 #   CPU gate     1335 files collect >=1 test, 195 collect none
-#   imports      2565 indented `import atom.*` lines in non-plugin test files
-#   collected  32499 tests by --collect-only. A run of the same set reports
-#              the same 32499 outcomes. Its "skipped" total is LARGER than any
+#   imports      2569 indented `import atom.*` lines in non-plugin test files
+#   collected  32332 tests by --collect-only. A run of the same set reports
+#              the same 32332 outcomes. Its "skipped" total is LARGER than any
 #              skip count here, because a module-level skip in one of the 195
 #              files that collect nothing is counted as skipped without ever
 #              becoming a collected test. This file states the set; gate_cpu.sh
 #              prints the run, and is the only source for its outcome counts.
-#   candidates    208 paths named by an excluded test, any indentation
-#   covered       595 paths named at module level by a live CPU-gate file
-#   triggers      109 derived paths below, then 4 listed by name
+#   candidates    211 paths named by an excluded test, any indentation
+#   covered       591 paths named at module level by a live CPU-gate file
+#   triggers      113 derived paths below, then 4 listed by name
 atom/distributed/pcp_utils.py
 atom/model_engine/model_runner.py
 atom/model_loader/loader.py
@@ -121,6 +121,7 @@ atom/models/deepseek_v41/dspark.py
 atom/models/deepseek_v41/mono/dispatch.py
 atom/models/deepseek_v41/mono/gfx1250/
 atom/models/deepseek_v41/mono/hi_gate.py
+atom/models/deepseek_v41/pool_geometry.py
 atom/models/deepseek_v41/runtime.py
 atom/models/deepseek_v4_dspark.py
 atom/models/dspark_draft.py
@@ -134,6 +135,7 @@ atom/models/kimi_k3/mono/weights.py
 atom/models/kimi_k3_dspark.py
 atom/models/kimi_k3_dspark_gqa.py
 atom/models/minimax_m3/dspark.py
+atom/models/minimax_m3/image_processing.py
 atom/models/minimax_m3/mono/contract.py
 atom/models/minimax_m3/mono/kernels/dense_post.py
 atom/models/minimax_m3/mono/kernels/post_attn.py
@@ -162,6 +164,8 @@ atom/mono/weights/layer.py
 atom/plugin/vllm/v41_core_overrides.py
 atom/rollout/model_runner_ext.py
 atom/spec_decode/dspark_lossless.py
+atom/spec_decode/dspark_proposer.py
+atom/spec_decode/eagle_proposer.py
 atom/spec_decode/pp_aux_relay.py
 atom/structured_output/schema.py
 atom/utils/decorators.py
