@@ -124,9 +124,14 @@ tests/test_deepseek_v41_mono_hi_rope.py
 # fails without a driver on nightly 20261026: Triton's arch probe finds `0 active
 # drivers` and aiter's fallback raises `No module named 'jax'`; pure upstream e893780f4 + f6a0c132 fails the same, ca8a54916
 tests/test_deepseek_v4_wo_a_dequant.py
-# 2 tests fail without a driver on nightly_202612080903: blockscale_kernels/
-# quantization.py raises `torch.finfo() requires a floating point input type`,
-# aiter's fp8 dtype unresolved; the GPU gate runs the file, #4598
+# 2 tests fail without a driver on nightly_202612080903, on #4598's import:
+# minimax_m3/dspark.py reaches blockscale_kernels/quantization.py, which raises
+# `torch.finfo() requires a floating point input type`. Pure upstream 798e0a571
+# runs none of the file: its importorskip of atom.spec_decode.drafter fails at
+# aiter's arch probe (`No module named 'jax'`, importing
+# aiter.ops.triton.utils.types). Here a CPU-gate process has that module loaded
+# by tests/compass/test_bench_ops_gdn_state.py's collection, so the import
+# succeeds and the other 8 pass; the GPU gate runs the file, #4598
 tests/test_drafter_weight_sharing.py
 # test_the_hook_serves_a_step_with_the_launcher_and_otherwise_the_own_forward
 # fails without a driver on nightly 20261103: `No HIP GPUs are available` in
