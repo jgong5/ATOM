@@ -112,8 +112,6 @@ store 缺的一次校准；用 roofline 时，是一次读数。
 ## 完整案例
 
 - law：`compass-advice` 的 [完整案例](../compass-advice/SKILL_zh.md#完整案例)：DeepSeek-V4.1-Flash 用 Perry 方法做的
-  PD 配比研究，P DEP2 和 D DEP8。
+  PD 配比研究，P DEP2 和 D DEP8。它的脚本绑定了它的机器和代码树：读它们取参数，一个都不要运行。
 - roofline：[ROOFLINE_zh.md 的案例](../../../scripts/compass/ROOFLINE_zh.md#案例deepseek-v41-flash-的-p-dep4-和-d-dep8)：
-  1P1D 和 2P1D 各一个 case，再把同样的形状作为一次寻优。
-
-读它们的文件取参数；不要原样运行。
+  1P1D 和 2P1D 各一个 case，再把同样的形状作为一次寻优，用的是占位读数。

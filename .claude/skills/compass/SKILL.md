@@ -136,8 +136,7 @@ Each guide's FAQ or Traps lists the refusals met after the first.
 ## Complete cases
 
 - Under laws, `compass-advice`'s [Complete case](../compass-advice/SKILL.md#complete-case):
-  DeepSeek-V4.1-Flash's P/D ratio study by Perry's method, P DEP2 and D DEP8.
+  DeepSeek-V4.1-Flash's P/D ratio study by Perry's method, P DEP2 and D DEP8. Its scripts
+  are bound to its nodes and its tree: read them for parameters, run none.
 - Under the roofline, [ROOFLINE.md's worked case](../../../scripts/compass/ROOFLINE.md#the-worked-case-deepseek-v41-flashs-p-dep4-and-d-dep8):
-  one case at 1P1D and 2P1D, then the same shapes as a search.
-
-Read their files for parameters; run none of them as they are.
+  one case at 1P1D and 2P1D, then the same shapes as a search, on placeholder readings.
