@@ -391,7 +391,16 @@ CONTEXT_PARALLEL = ("prefill_context_parallel_size", "decode_context_parallel_si
 #: Those a law cannot price at: the decode width is keyed in the law's engine
 #: config (`run.step_grid.keyed`), so a run at another width refuses it there.
 UNKEYED_CONTEXT_PARALLEL = ("prefill_context_parallel_size",)
-MAD_K = 3.5
+#: Scaled MADs past which a step's relative residual drops it (`_solve`).
+#: ``COMPASS_FIT_MAD_K`` sets it, 3.5 by default. Kimi-K3's prefill (12-02):
+#: whole 8192-token chunks dominate a record and fit within a 1.3% MAD, so at
+#: 3.5 every short prefill, whose device time the line through the chunks
+#: overstates by 30% or more, is dropped as an outlier and the intercept stays
+#: the chunks' (272 ms); at 8 they stay and the intercept falls to 146 ms.
+MAD_K_ENV = "COMPASS_FIT_MAD_K"
+MAD_K = float(os.environ.get(MAD_K_ENV) or 3.5)
+if not math.isfinite(MAD_K) or MAD_K <= 0:
+    raise ValueError(f"{MAD_K_ENV}={os.environ.get(MAD_K_ENV)!r}: a positive number of MADs")
 #: A relative residual this small is never an outlier, however tight the rest.
 MAD_FLOOR = 0.01
 MAD_PASSES = 20
@@ -673,6 +682,11 @@ PROPOSE_QUERY_CACHED_ENV = "COMPASS_FIT_PROPOSE_QUERY_CACHED"
 #: 0.1%; at K = 2048 the 15-segment LOSO prefill MAE fell from 1.87% to 0.67%
 #: (wuhuikx/LLM-Booster#739, pre-registered).
 PREFILL_SHORT_ENV = "COMPASS_FIT_PREFILL_SHORT"
+#: The KDA prefill columns to leave out of a KDA model's prefill vector, comma
+#: separated (`_kda`): ``kda_pad_blocks`` folds the chunk padding, about a
+#: constant share of a chunk on each finishing row of whole-block prompts, into
+#: the per-row `kda_seqs` (#752's Kimi K-merge; Kimi-K3's laws, #4550).
+KDA_DROP_ENV = "COMPASS_FIT_KDA_DROP"
 #: The share of the routed experts past which a rung's median step's
 #: `moe_experts` count is saturated: past it the column barely moves with the
 #: group's tokens.
@@ -757,7 +771,8 @@ def _prefill_counts(
                 f"{where} states no kda counts, which a KDA model's law prices "
                 "prefill from; its record predates them"
             )
-        counts += columns
+        kept = _kda_kept(kda)
+        counts += tuple(c for f, c in zip(KDA, columns) if f in kept)
     if buckets:
         if (padding := token_padding(view, buckets)) is None:
             raise ValueError(
@@ -824,12 +839,22 @@ def _keep_peer_tail(options) -> bool:
     return True
 
 
-def _kda(options) -> bool:
-    """Whether the prefill vector adds `KDA`'s columns: as `options`' `kda`
-    states, False by default; `compass fit steps --model` sets it for a model
-    with KDA layers (`step_linear.kda_layers`). A fitted prefill step whose
-    view states no `kda` counts refuses (`_prefill_counts`)."""
-    return bool((options or {}).get("kda"))
+def _kda(options):
+    """The `KDA` columns the prefill vector adds, False for none: as `options`'
+    `kda` states, False by default (`compass fit steps --model` sets it for a
+    model with KDA layers, `step_linear.kda_layers`), True for all of them or
+    the columns themselves, less `kda_drop`'s (`KDA_DROP_ENV`). A fitted
+    prefill step whose view states no `kda` counts refuses (`_prefill_counts`)."""
+    kda = (options or {}).get("kda")
+    if not kda:
+        return False
+    drop = set((options or {}).get("kda_drop") or ())
+    return tuple(f for f in _kda_kept(kda) if f not in drop) or False
+
+
+def _kda_kept(kda) -> tuple:
+    """The `KDA` columns `kda`, `_kda`'s answer or True, keeps."""
+    return KDA if kda is True else tuple(f for f in KDA if f in kda)
 
 
 def _min_spread(cols) -> float | None:
@@ -1035,6 +1060,11 @@ def env_options(environ=None) -> dict:
                 f"{PREFILL_SHORT_ENV}={short} is not 0 or a positive token count"
             )
         out["prefill_short"] = int(short)
+    if drop := env.get(KDA_DROP_ENV):
+        names = tuple(d for d in drop.split(",") if d)
+        if unknown := [d for d in names if d not in KDA]:
+            raise ValueError(f"{KDA_DROP_ENV}: {unknown} are not KDA columns {KDA}")
+        out["kda_drop"] = names
     return out
 
 
@@ -2313,6 +2343,17 @@ OFFLOAD_COPY = re.compile(
     r"\[OFFLOAD-(SAVE|LOAD)-PROF\] .*? chunks=(\d+) .*? total_ms=([\d.]+)"
 )
 OFFLOAD_PERF = "[OFFLOAD-PERF] "
+#: ATOM's Kimi-K3 offload worker line saying its state tier is up, naming its
+#: rank, and its state codec's line stating a rank's image bytes.
+STATE_TIER_UP = re.compile(r"kimi_k3 offload: state tier up, .*? rank=(\d+),")
+STATE_ENTRY = re.compile(r"state offload: entry_bytes=(\d+) ")
+#: The state tier's per-copy line under `OFFLOAD_PROFILE`: whether the copy
+#: stored or hit, and the milliseconds the tier's thread spent on it.
+STATE_COPY = re.compile(
+    r"\[OFFLOAD-STATE-(SAVE|LOAD)-PROF\] .*? (?:stored|hit)=(\d) .*? total_ms=([\d.]+)"
+)
+#: The state tier's line for a load that waited for its lane.
+STATE_LANE_WAIT = re.compile(r"state offload: a state load waited (\d+)ms for its lane")
 #: The Mooncake Store worker's start line, with the fields its entry matches
 #: against a deployment; ``nic`` names the protocol, or under rdma the NIC.
 STORE_WORKER = re.compile(
@@ -2348,6 +2389,16 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
     asked over the chunk size. The entry's ``fit`` holds the logs and the
     report.
 
+    Logs whose workers keep Kimi-K3's state tier give the entry's state fields
+    (`atom.compass.kv.lmcache_offload.STATE_FIELDS`) too, and logs that differ
+    in whether they keep one, or in a rank's image bytes, refuse:
+    ``state_bytes`` is the image each state codec logs, and ``state_store_s``
+    and ``state_load_s`` the p50 seconds of the state tier's copies that stored
+    or hit, by its profile lines. Logs that time no state copy of a kind price
+    it on the KV law of that kind at the image's bytes in chunks, which the
+    report names as its source, with the state loads' lane waits the logs
+    state for comparison.
+
     Logs of the Mooncake Store's workers give its ``mooncake_store`` entry
     instead (`_fit_store`), with the master's flags `master`, as argv, and the
     owners' mounted bytes `capacity_bytes`, which no log states."""
@@ -2356,6 +2407,7 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
     if master is not None or capacity_bytes is not None:
         raise ValueError("lmcache_offload's logs state no Store master or owners")
     workers, copies, lookups = {}, {"SAVE": [], "LOAD": []}, []
+    states, state_copies, waits = {}, {"SAVE": [], "LOAD": []}, []
     for log in logs:
         perf = []
         for line in Path(log).read_text(errors="replace").splitlines():
@@ -2363,6 +2415,14 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
                 workers.setdefault(log, {})[int(m[1])] = (int(m[2]), int(m[3]))
             elif (m := OFFLOAD_COPY.search(line)) and int(m[2]):
                 copies[m[1]].append((1, int(m[2]), float(m[3]) * 1e-3))
+            elif m := STATE_TIER_UP.search(line):
+                states.setdefault(log, [set(), set()])[0].add(int(m[1]))
+            elif m := STATE_ENTRY.search(line):
+                states.setdefault(log, [set(), set()])[1].add(int(m[1]))
+            elif (m := STATE_COPY.search(line)) and int(m[2]):
+                state_copies[m[1]].append(float(m[3]) * 1e-3)
+            elif m := STATE_LANE_WAIT.search(line):
+                waits.append(float(m[1]))
             elif OFFLOAD_PERF in line:
                 said = line.partition(OFFLOAD_PERF)[2].partition(" | ")[0]
                 perf.append(json.loads(said))
@@ -2399,8 +2459,57 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
     entry["lookup_s"], report["lookup_s"] = _host_law(
         x, rows[:, 2] * 1e-6, ["lookups", "chunks"]
     )
+    if states:
+        _fit_state(entry, report, logs, states, state_copies, waits)
     entry["fit"] = {"logs": [str(log) for log in logs], **report}
     return entry, report
+
+
+def _fit_state(entry, report, logs, states, copies, waits) -> None:
+    """`fit_offload`'s state fields, into `entry` and `report`, from the logs'
+    `states` (per log, the ranks whose state tier came up and the image bytes
+    its codecs logged), the state copies' seconds by kind, `copies`, and the
+    state loads' lane waits in milliseconds, `waits`."""
+    stated = {(len(ranks), tuple(sorted(images))) for ranks, images in states.values()}
+    if len(states) != len(logs) or len(stated) != 1:
+        raise ValueError(
+            f"the logs state (state tiers, image bytes) {sorted(stated)}, and "
+            f"{len(logs) - len(states)} keep no state tier; an entry is fitted "
+            "on one"
+        )
+    [(ranks, images)] = sorted(stated)
+    if ranks != entry["tensor_parallel_size"] or len(images) != 1:
+        raise ValueError(
+            f"{ranks} of the {entry['tensor_parallel_size']} workers keep a state "
+            f"tier, of image bytes {list(images)}: an entry is fitted on every "
+            "rank's one image"
+        )
+    [entry["state_bytes"]] = images
+    chunks = entry["state_bytes"] / entry["chunk_bytes"]
+    for name, kind, law in (
+        ("state_store_s", "SAVE", "store_s"),
+        ("state_load_s", "LOAD", "load_s"),
+    ):
+        if seconds := copies[kind]:
+            p10, p50, p90 = np.percentile(seconds, [10, 50, 90]).tolist()
+            entry[name] = p50
+            report[name] = {
+                "source": f"OFFLOAD-STATE-{kind}-PROF",
+                "samples": len(seconds),
+                "p10": p10,
+                "p90": p90,
+            }
+        else:
+            fixed, per_chunk = entry[law]
+            entry[name] = fixed + per_chunk * chunks
+            report[name] = {"source": law, "chunks": chunks}
+    if waits:
+        p50, p90 = np.percentile(waits, [50, 90]).tolist()
+        report["state_load_s"]["lane_waits_ms"] = {
+            "lines": len(waits),
+            "p50": p50,
+            "p90": p90,
+        }
 
 
 def _fit_store(logs, master, capacity_bytes) -> tuple[dict, dict]:
@@ -3684,7 +3793,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     if draft or any(s.draft_s is not None for s in samples):
         prefill += ["seqs", *["seqs_over"] * bool(cols.get("seqs_hinge")), "out"]
     prefill += list(PEER_SHARE) * share
-    prefill += list(KDA) * kda
+    prefill += list(_kda_kept(kda)) if kda else []
     prefill += ["padding"] * bool(buckets)
     prefill += [f for f in GRAPH_COLUMNS if cols[f]]
     prefill += list(EAGER_DUMMY) * eager
@@ -4987,7 +5096,7 @@ def figures_main(argv) -> None:
     samples, _, options, _ = _labelled(args)
     options["draft_moe_routing"] = _law_routing(law.get("draft", {}))
     fitted_with = (law.get("prefill") or {}).get("coefficients", {})
-    options["kda"] = any(f in fitted_with for f in KDA)
+    options["kda"] = tuple(f for f in KDA if f in fitted_with) or False
     given = {s.provenance["run"] for s in samples}
     if differ := sorted(given ^ set(runs)):
         raise ValueError(

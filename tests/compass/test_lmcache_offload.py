@@ -6,8 +6,13 @@ process does, inside `compass_run.engine`, against an authority served here,
 and drive ATOM's own MiniMax-M3 offload scheduler through it on the step loop:
 a save, then a lookup on every rank and the load it arms, each reported one
 step after the step that runs it, at times derived by hand from the entry's
-terms. The tier tests drive one rank's tier under ATOM's SLRU policy, and the
-fit test fits an entry on log lines written here.
+terms. The Kimi-K3 engine tests drive ATOM's K3 halves the same way, each
+rank with its state tier: a state store indexed at its priced end, touches
+that say which ranks still hold an image, a joint load reported once both its
+legs have landed, and the refusals of an entry, a deployment and an engine
+that disagree on the state tier. The tier tests drive one rank's tier under
+ATOM's SLRU policy, and the fit test fits an entry on log lines written here;
+`test_lmcache_offload_state` tests the state tier without an engine.
 """
 
 import argparse
@@ -35,10 +40,14 @@ from atom.compass.drive import runfile
 from atom.compass.kv import SimulatedKVConnector
 from atom.compass.kv.lmcache_offload import (
     ENTRY,
+    STATE_COUNTS,
     Lookup,
     OffloadShell,
+    StateImages,
+    StateLeg,
     Tier,
     chunk_keys,
+    tier_config,
 )
 from atom.compass.parity import read
 from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
@@ -46,6 +55,12 @@ from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import (
     KVConnectorOutput,
     LoadOperationId,
+    StateStoreOperationId,
+)
+from atom.kv_transfer.offload.hybrid.kimi_k3.connector import (
+    STATE_LOAD_DISPOSITION_CHANNEL,
+    KimiK3OffloadConnector,
+    KimiK3OffloadScheduler,
 )
 from atom.kv_transfer.offload.hybrid.m3.connector import (
     M3OffloadConnector,
@@ -128,7 +143,7 @@ class Engine:
     """An engine process's connector on the step loop, against an authority
     served here; every other LP idles."""
 
-    def __init__(self, tmp_path, monkeypatch, entry=None) -> None:
+    def __init__(self, tmp_path, monkeypatch, entry=None, config=None) -> None:
         for name, value in LMCACHE.items():
             monkeypatch.setenv(name, value)
         registry = KVConnectorFactory._registry
@@ -160,7 +175,7 @@ class Engine:
         ]
         for conn in self.idle:
             conn.send(("NER", math.inf, [], math.inf))
-        self.config = _config()
+        self.config = config or _config()
         # As `Config` resolves it, from the environment set above.
         self.config.offload_min_load_tokens = (
             KVConnectorFactory.resolve_min_load_tokens(self.config)
@@ -533,3 +548,259 @@ def test_a_client_run_counts_its_own_hits_and_copies(monkeypatch, tmp_path):
     assert offload["cache"]["full_tokens"] == 2000
     assert offload["gpu_hit_rate"] == pytest.approx(300 / 2000)
     assert offload["cpu_hit_rate"] == pytest.approx(1000 / 2000)
+
+
+#: Kimi-K3's state tier at test scale: a 256 MiB image, a store and a load
+#: priced at a whole number of steps' fractions, and a 0.5 GiB state budget,
+#: which holds two images.
+IMAGE, STATE_STORE_S, STATE_LOAD_S = 2**28, 2.0**-5, 2.0**-4
+STATE_GIB, STATE_ENTRIES = "0.5", 2
+
+
+class _KimiLinear(PretrainedConfig):
+    """A text config of the `kimi_linear` family, which ATOM's offload
+    selector maps to the `kimi_k3` layout."""
+
+    model_type = "kimi_linear"
+
+
+#: As ATOM's offload layout and LMCache's key namespace read Kimi-K3.
+KIMI = {
+    "num_hidden_layers": 2,
+    "num_attention_heads": 8,
+    "num_key_value_heads": 1,
+    "hidden_size": 256,
+    "kv_lora_rank": 64,
+    "qk_rope_head_dim": 16,
+}
+
+
+def _kimi_entry(**fields):
+    return _entry(
+        state_bytes=IMAGE,
+        state_store_s=STATE_STORE_S,
+        state_load_s=STATE_LOAD_S,
+        **fields,
+    )
+
+
+def _kimi_config(kv=OFFLOAD):
+    return atom_config_double(
+        kv_transfer_config=kv,
+        hf_config=_KimiLinear(**KIMI),
+        tensor_parallel_size=TP,
+        kv_cache_block_size=BLOCK,
+        kv_cache_dtype="fp8",
+    )
+
+
+def _kimi(tmp_path, monkeypatch, entry=None):
+    monkeypatch.setenv("OFFLOAD_STATE_CPU_SIZE", STATE_GIB)
+    return Engine(tmp_path, monkeypatch, entry or _kimi_entry(), _kimi_config())
+
+
+def test_the_factory_builds_atom_s_k3_halves_with_a_state_tier_per_rank(
+    tmp_path, monkeypatch
+):
+    from lmcache.v1.memory_management import AddressManager
+
+    engine = _kimi(tmp_path, monkeypatch)
+    shell = engine.shell
+    assert type(shell._inner._impl) is KimiK3OffloadScheduler
+    assert shell.has_state_tier
+    assert [type(r) for r in shell._ranks] == [KimiK3OffloadConnector] * TP
+    assert [type(r._state_tier) for r in shell._ranks] == [StateLeg] * TP
+    # Chunks and images share the 0.75 GiB pool in the allocator's units.
+    align = AddressManager.ALIGN_BYTES
+    assert [t.free for t in shell._tiers] == [int(0.75 * 2**30) // align] * TP
+    assert {t.chunk_slots for t in shell._tiers} == {-(-CHUNK_BYTES // align)}
+    assert {leg.images.max_entries for leg in shell._states} == {STATE_ENTRIES}
+    said = shell.offload_statistics()
+    assert said["state"] == dict.fromkeys(STATE_COUNTS, 0) | {"held_images": 0}
+    nothing = {"copies": 0, "chunks": 0, "seconds": 0.0, "waited": 0.0}
+    assert said["copies"] == dict.fromkeys(
+        ("load", "save", "state_load", "state_save"), nothing
+    )
+    engine.finish()
+
+
+def test_a_state_store_is_indexed_on_every_rank_at_its_priced_end(
+    tmp_path, monkeypatch
+):
+    engine = _kimi(tmp_path, monkeypatch)
+    shell, rt = engine.shell, engine.rt
+    op = StateStoreOperationId(0xBEEF, 0)
+    assert shell.enqueue_state_stores([(op, (3, 4))])
+    sent = rt.now
+    assert shell.build_connector_meta().state_stores == [(op, (3, 4))]
+    stored = sent + STATE_STORE_S
+    seen = []
+    while rt.now < stored + 3 * STEP:
+        engine.step()
+        reports = (*shell.take_state_reports(), shell.take_state_source_releases())
+        if any(reports):
+            seen.append((rt.now, *reports))
+    # Run at the first step at or after its end, reported at the next one.
+    at = pytest.approx(sent + _at_step(STATE_STORE_S) + STEP)
+    assert seen == [(at, {op}, set(), {op})]
+    assert all(leg.images.held(0xBEEF) for leg in shell._states)
+    said = shell.offload_statistics()
+    assert (said["state"]["stored"], said["state"]["held_images"]) == (TP, 1)
+    assert said["copies"]["state_save"] == {
+        "copies": 1,
+        "chunks": 1,
+        "seconds": STATE_STORE_S,
+        "waited": 0.0,
+    }
+    # The same image again is a copy of none, reported a step later.
+    again = StateStoreOperationId(0xBEEF, 1)
+    shell.enqueue_state_stores([(again, (3, 4))])
+    shell.build_connector_meta()
+    engine.step()
+    engine.step()
+    assert shell.take_state_reports() == ({again}, set())
+    assert shell.offload_statistics()["state"]["duplicates"] == TP
+    engine.finish()
+
+
+def test_a_touch_says_whether_every_rank_still_holds_the_image(tmp_path, monkeypatch):
+    engine = _kimi(tmp_path, monkeypatch)
+    shell = engine.shell
+    for leg in shell._states:
+        leg.images.put(1, 0.0)
+        leg.images.put(2, 0.0)
+    shell._tiers[1].remove(StateImages.key(2))  # rank 1 lost image 2
+    assert shell.enqueue_state_touches([1, 2])
+    shell.build_connector_meta()
+    verdicts = {}
+    for _ in range(3):
+        engine.step()
+        verdicts |= shell.take_state_touch_verdicts()
+    # One rank's miss is the verdict: a load needs every rank's shard.
+    assert verdicts == {1: True, 2: False}
+    said = shell.offload_statistics()
+    assert (said["state"]["touches"], said["state"]["touches_gone"]) == (2 * TP, 1)
+    assert said["connector"]["state_touches_unrefreshed"] == 0
+    engine.finish()
+
+
+def _joint(engine, monkeypatch, h, req_id="j"):
+    """Hand every rank, at once, ATOM's metadata for a joint load of
+    `req_id`: the KV leg of four whole chunks every tier holds, and the state
+    leg of the image under `h`. ATOM's scheduler half is left out of this
+    one step; what the ranks report is recorded as the shell aggregates it."""
+    from atom.kv_transfer.offload.metadata import (
+        LMCacheOffloadMetadata,
+        LMCacheReqMeta,
+        LoadSpec,
+    )
+
+    shell = engine.shell
+    tokens = list(range(1, 4 * CHUNK + 1))
+    for tier in shell._tiers:
+        tier.store(chunk_keys(tokens, CHUNK), 0.0)
+    meta = LMCacheOffloadMetadata()
+    kv = LoadOperationId(req_id, 0)
+    meta.add_request(
+        LMCacheReqMeta(
+            req_id,
+            tokens,
+            list(range(len(tokens) // BLOCK)),
+            load_spec=LoadSpec(0, len(tokens), can_load=True),
+            load_operation=kv,
+        )
+    )
+    meta.state_loads = [(req_id, h, 0)]
+    monkeypatch.setattr(shell._inner, "build_connector_meta", lambda: meta)
+    monkeypatch.setattr(shell._inner, "process_completions", lambda out: out)
+    shell.build_connector_meta()
+    return kv
+
+
+def test_a_joint_load_is_reported_once_both_its_legs_have_landed(
+    tmp_path, monkeypatch
+):
+    engine = _kimi(tmp_path, monkeypatch)
+    shell, rt = engine.shell, engine.rt
+    for leg in shell._states:
+        leg.images.put(7, 0.0)
+    sent = rt.now
+    kv = _joint(engine, monkeypatch, 7)
+    kv_end = sent + LOAD_S[0] + 4 * LOAD_S[1]
+    assert kv_end < sent + STATE_LOAD_S  # the state leg lands last
+    seen, dispositions = [], set()
+    while rt.now < sent + STATE_LOAD_S + 3 * STEP:
+        rt.advance_to(rt.now + STEP)
+        out = shell.process_completions(KVConnectorOutput())
+        if out.finished_loading or out.failed_loading:
+            seen.append((rt.now, out.finished_loading, out.failed_loading))
+            dispositions = {
+                (c.operation_id, c.succeeded)
+                for c in out.connector_completions
+                if c.channel == STATE_LOAD_DISPOSITION_CHANNEL
+            }
+    at = pytest.approx(sent + _at_step(STATE_LOAD_S) + STEP)
+    assert seen == [(at, {kv}, set())]
+    assert dispositions == {(kv, True)}
+    said = shell.offload_statistics()
+    assert said["state"]["loads"] == TP and said["state"]["load_misses"] == 0
+    engine.finish()
+
+
+def test_a_joint_load_whose_image_is_gone_fails_whole(tmp_path, monkeypatch):
+    engine = _kimi(tmp_path, monkeypatch)
+    shell, rt = engine.shell, engine.rt
+    for leg in shell._states[1:]:  # rank 0 never held it
+        leg.images.put(7, 0.0)
+    sent = rt.now
+    kv = _joint(engine, monkeypatch, 7)
+    seen = []
+    while rt.now < sent + STATE_LOAD_S + 3 * STEP:
+        rt.advance_to(rt.now + STEP)
+        out = shell.process_completions(KVConnectorOutput())
+        if out.finished_loading or out.failed_loading:
+            seen.append((rt.now, out.finished_loading, out.failed_loading))
+    # Half a load would leave state claiming a prefix: the pair recomputes.
+    at = pytest.approx(sent + _at_step(STATE_LOAD_S) + STEP)
+    assert seen == [(at, set(), {kv})]
+    assert shell.offload_statistics()["state"]["load_misses"] == 1
+    engine.finish()
+
+
+def test_an_entry_and_a_deployment_disagreeing_on_the_state_tier_are_refused(
+    monkeypatch,
+):
+    monkeypatch.setenv("OFFLOAD_STATE_CPU_SIZE", STATE_GIB)
+    for name, value in LMCACHE.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match="'kimi_k3' layout keeps a state tier .*no"):
+        tier_config(_entry(), _kimi_config())
+    with pytest.raises(ValueError, match="'m3' layout keeps no state tier .*one"):
+        tier_config(_kimi_entry(), _config())
+    monkeypatch.setenv("OFFLOAD_STATE_CPU_SIZE", "0.125")  # half an image
+    with pytest.raises(ValueError, match="less than one 268435456 B image"):
+        tier_config(_kimi_entry(), _kimi_config())
+    # Under a multi, the lmcache_offload sub-connector's config is read.
+    monkeypatch.setenv("OFFLOAD_STATE_CPU_SIZE", STATE_GIB)
+    multi = {
+        "kv_connector": "multi",
+        "connectors": [{"kv_connector": "mooncake", "kv_role": "kv_producer"}, OFFLOAD],
+    }
+    cfg, world = tier_config(_kimi_entry(), _kimi_config(multi))
+    assert (cfg.chunk_size, world) == (CHUNK, TP)
+
+
+def test_an_engine_planning_another_state_image_is_refused(tmp_path, monkeypatch):
+    engine = _kimi(tmp_path, monkeypatch)
+
+    def planning(image_bytes):
+        spec = SimpleNamespace(image_bytes=image_bytes)
+        coordinator = SimpleNamespace(store=SimpleNamespace(spec=spec))
+        return SimpleNamespace(paged_state_checkpoints=coordinator)
+
+    with pytest.raises(ValueError, match="fitted at state_bytes 268435456, and"):
+        engine.shell.bind_block_manager(planning(IMAGE + 4096))
+    with pytest.raises(ValueError, match="plans none"):
+        engine.shell.bind_block_manager(SimpleNamespace(paged_state_checkpoints=None))
+    engine.shell.bind_block_manager(planning(IMAGE))
+    engine.finish()
