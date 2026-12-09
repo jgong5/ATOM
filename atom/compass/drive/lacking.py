@@ -59,9 +59,9 @@ Printed apart, outside the exit status: the gaps `--coverage`'s check counts;
 an op graph's absent price list, which prices every leaf by its analytical
 law, unless `--coverage` asks for its check, which then refuses; and the
 modules the step roofline leaves unclassified on the model built on the meta
-device, when it prices the steps the backend refuses; and why the prefill
-token-graph buckets cannot be worked out, so no law is held to them. No
-`compass run` backend is the step roofline itself.
+device, when it prices every step, as ``--step-roofline`` alone, or the steps
+the backend refuses; and why the prefill token-graph buckets cannot be worked
+out, so no law is held to them.
 """
 
 import functools
@@ -740,7 +740,7 @@ def _unclassified(atom_args, arch: str) -> list[str]:
     modules = _child(walked, atom_args, arch)
     if names := [m.name for m in modules if m.kind == UNCLASSIFIED]:
         return [
-            "the step roofline below the backend refuses each step it is asked "
-            "for, leaving these modules unclassified: " + ", ".join(names)
+            "the step roofline refuses each step it is asked for, leaving these "
+            "modules unclassified: " + ", ".join(names)
         ]
     return []

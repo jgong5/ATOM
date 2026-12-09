@@ -102,6 +102,7 @@ Take each field from what the user asks for:
 | `machine` | `device`, the target's datasheet under `atom/compass/devices/` (`mi355x`); `ptl`, what `cat /sys/bus/pci/devices/*/ptl/ptl_enable` prints on the target, `disabled` where it finds no file; `network`, the link a P/D candidate's KV moves over, when its sides are on two nodes or it is xPyD: a file under `atom/compass/networks/` named without `.json`, or a network file's absolute path, such as the link a record's own KV writes were fitted to; `stack`, left out until a search refuses, listing the store's several readings, then the one the user runs |
 | `store` | the shared store, an absolute path |
 | `commit` | only when the user freezes the search at one commit |
+| `backend` | left out, for step linear laws; `step_roofline` only when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)) |
 | `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at; `duration_s` only when the user names one |
 | `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing |
 
@@ -232,6 +233,26 @@ memory-readings entry. Its two variables, `AITER_BF16_FP8_MOE_BOUND` and
 
 `--host` and `--server-port` take their departures in `common`, since every
 recipe sets them.
+
+### A search on the step roofline alone
+
+`"backend": "step_roofline"` prices every point by the step roofline alone, from
+its memory readings: no law is looked up and no calibration printed, so a P/D
+ratio or parallel search over many side configurations takes minutes of GPU for
+readings, not hours of calibration each. The rule is
+[19_adoption.md, D109](../../atom/compass/design/19_adoption.md#d109-compass-advice-one-command-three-steps).
+What changes:
+
+- The check prints `roofline <instance>: classified` in place of each law
+  verdict, and no candidate is `missing a law` or `calibrating`.
+- A model holding a module the roofline cannot price is `refused` with `the step
+  roofline refuses each step it is asked for, leaving these modules
+  unclassified: <modules>`, and stays out.
+- A point missing its readings prints its `compass measure memory` command, as
+  under laws.
+- Each point runs with `--step-roofline` and no host laws, every hop at its
+  floor. The text reads `Laws: none; the step roofline alone priced every
+  step.`, and a coverage report names no command.
 
 ## 2. Run the search
 
