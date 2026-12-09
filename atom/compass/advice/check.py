@@ -142,6 +142,7 @@ from atom.compass.kv.lmcache_server import DECLARED_LAWS
 from atom.compass.run import memory
 from atom.compass.run.step_grid import keyed
 from atom.compass.spec import SpecRefusal
+from atom.compass.spec.layers import stack_of
 
 #: The verdicts, in OUT.
 REUSE = "reuse.json"
@@ -237,6 +238,10 @@ EXTRA = "ATOM_KV_OFFLOAD_EXTRA_CONFIG"
 #: when SPACE names it the backend; and why one serves.
 ROOFLINE = "roofline"
 CLASSIFIED = "the step roofline classifies every module of the model it builds"
+#: Each side's KV settings, which `deploy.sh` reads from its own environment
+#: alone and merges into that side's instances' kv config, such as a prefill's
+#: chunked transfer: the variable of each side.
+KV_EXTRAS = {"prefill": "PREFILL_KV_EXTRA", "decode": "DECODE_KV_EXTRA"}
 
 
 def check(expansion: dict, out: Path) -> dict:
@@ -466,7 +471,8 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     `store`, under the laws its `verdicts` name, or the step roofline alone
     where they were judged under it (`ROOFLINE`), into `at`, and the variables
     it runs under: `compass run`, or `deploy.sh run` on xPyD under none of
-    them, each side's block once for each instance the point ``counts``, with
+    them but each side's `KV_EXTRAS` variable, the script's own setting, each
+    side's block once for each instance the point ``counts``, with
     its instance's ``--env`` words, as ``--env`` adds a
     variable and unsets none, and its KV priced on `machine`'s network with
     both sides on this node (``--kv-over-network``) where it names one. A
@@ -474,9 +480,16 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     beside `at` (`_lmcache`); a point of a candidate naming a
     ``mooncake_store`` entry takes ``--mooncake-store`` and that file, as each
     of its points does, since each deployment's Store binds a port of its own.
-    A ValueError says why a point cannot reach its lmcache server."""
+    A ValueError says why a point cannot reach its lmcache server. A law
+    verdict stating another aiter build (`reuse.law`) needs the platform named,
+    so the run reads each side's laws at its own build: where `machine` names
+    no ``stack``, it is the stack of the platform the check composed."""
     flags = ["--device", machine["device"], "--ptl", machine["ptl"], "--store", store]
-    flags += ["--stack", machine["stack"]] if machine.get("stack") else []
+    stack = machine.get("stack")
+    if not stack and any(reuse.STACK in v for v in verdicts["law"].values()):
+        spec = compose(machine["device"], ArtifactStore(Path(store)), machine["ptl"])
+        stack = stack_of(machine_platform(spec))
+    flags += ["--stack", stack] if stack else []
     flags += ["--step-roofline"] if ROOFLINE in verdicts else []
     for flag, i in (("--step-linear", 0), ("--host-laws", 1)):
         for value in dict.fromkeys(v["run"][i] for v in verdicts["law"].values()):
@@ -497,7 +510,8 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
         own = [w for k, v in sides[side]["env"].items() for w in ("--env", f"{k}={v}")]
         block = [f"--{side}", *own, "--", *sides[side]["args"]]
         command += block * point["counts"][side]
-    return command + ["--router", "--", *ROUTER], {}
+    kv = {n: sides[s]["env"][n] for s, n in KV_EXTRAS.items() if n in sides[s]["env"]}
+    return command + ["--router", "--", *ROUTER], kv
 
 
 def ranks(point: dict) -> int:
@@ -705,9 +719,13 @@ def _judged(
     as two candidates' deployments may run a side alike. An instance holding a
     verdict as ``refused`` takes it for both; one holding a command as
     ``beside`` gives it its readings' ``measuring``, to run beside the
-    engine. With `roofline`, the first verdict is the step roofline's on the
-    model the instance builds (`_classified`), walked once an instance and kept
-    in `seen`, and the readings carry none a law file holds."""
+    engine. An instance whose law verdict states another aiter build than
+    `machine`'s (`reuse.law`) has its readings judged and measured, and its
+    calibration keyed, at that build, as a run reads them there. With
+    `roofline`, the first verdict is the step roofline's on the model the
+    instance builds (`_classified`), walked once an instance and kept in
+    `seen`, which states no aiter build, and the readings carry none a law
+    file holds."""
     if isinstance(machine, dict):
         return machine, machine
     if "refused" in one:
@@ -729,6 +747,7 @@ def _judged(
                     law = seen[walked]
                 else:
                     law = seen[walked] = _or_refused(_classified, args, arch)
+                machine = runfile.at_own_aiter(machine, law)
                 given = store, config, machine, None if roofline else law
                 readings = _or_refused(reuse.readings, *given)
                 refused = "refused" in (law["verdict"], readings["verdict"])

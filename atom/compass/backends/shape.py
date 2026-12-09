@@ -280,9 +280,13 @@ class BatchView:
     dummy forward, run because a peer has work and this rank has none; False
     on one rank. `group_dummies` counts the ranks of the data-parallel group
     that run a dummy forward at this step, this one among them when
-    `dp_dummy`; 0 on one rank. Unlike a pad row, a dummy's row is scheduled
-    and reaches the MoE gate, and every dummy runs the same rows, from token 0
-    at position 0, so the group's dummies route alike.
+    `dp_dummy`; 0 on one rank. `empty_dummies` says those dummies are empty
+    batches, as ATOM's `dummy_execution` builds them: every row they run is a
+    pad row, which `moe_tokens` does not count and which routes to no expert.
+    Without it, as a record from before ATOM's dummy was empty states them,
+    a dummy's row is scheduled, counted in `moe_tokens` and reaches the MoE
+    gate, and every dummy runs the same rows, from token 0 at position 0, so
+    the group's dummies route alike.
     `group_prefills` says some rank of the data-parallel group
     prefills at this step; False on one rank. `group_tail` says some rank of
     the group finishes a prompt's prefill at this step, which runs the decoder
@@ -333,6 +337,7 @@ class BatchView:
     group_prefills: bool = False
     draft_rows: int | None = None
     group_dummies: int = 0
+    empty_dummies: bool = False
     group_max_tokens: int | None = None
     group_needs_eager: bool = False
     group_tail: bool = False
