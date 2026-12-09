@@ -642,6 +642,7 @@ def prefill_decode_table(
     decode: int = 1,
     prefill_pp: int = 1,
     pp_links=(),
+    chunked: bool = False,
     stream_bypass: bool = False,
     decode_lead: DecodeLead | None = None,
 ) -> ChannelTable:
@@ -684,6 +685,18 @@ def prefill_decode_table(
     ``engine-P-pp<k>`` (`_pipeline`, with `pp_links`), and decode writes to its
     head, ``engine-P-pp0``. A pipeline runs at DP width one.
 
+    With `chunked`, Mooncake's chunked transfer: the router sends each request
+    to prefill and to decode at once (atomesh's `dispatch_atom_chunked_internal`),
+    so traffic has a request path into each frontend and prefill relays
+    nothing, its reply drained by the router; and prefill tells decode its write
+    is done on ``kv_write_done`` (prefill engine to decode engine, a channel per
+    rank pair as ``kv_write_req``, ``#dp<prefill rank>.dp<decode rank>``, at the
+    write request's lookahead), from each stage of a pipelined prefill. With
+    LP ``router`` the two request paths share their hop in, and the router
+    sends on both hops out in the turn that places the request; each prefill
+    frontend has a hop into the router, ``relay``, on which the router takes
+    its reply and drains it, sending nothing on.
+
     A prefill deployment's ZMQ messages each take `ipc_s`, but an engine's
     output to its frontend, which takes `ipc_out_s` (`ipc_s` when None); a
     decode deployment's take `decode_ipc`, decode's ``(ipc_s, ipc_out_s)``,
@@ -716,9 +729,16 @@ def prefill_decode_table(
     ds = [f"D{k}" if decode > 1 else "D" for k in range(decode)]
     paths = [("traffic", f"frontend-{p}", "http", admission_s + router_s) for p in ps]
     paths += [(f"frontend-{d}", "traffic", "stream", stream_s + router_s) for d in ds]
-    paths += [
-        (f"frontend-{p}", f"frontend-{d}", "relay", router_s) for p in ps for d in ds
-    ]
+    if chunked:
+        paths += [
+            ("traffic", f"frontend-{d}", "http", admission_s + router_s) for d in ds
+        ]
+    else:
+        paths += [
+            (f"frontend-{p}", f"frontend-{d}", "relay", router_s)
+            for p in ps
+            for d in ds
+        ]
     # Each deployment's engine LPs and their channels to its frontend.
     engines, rows = {}, []
     for s in ps + ds:
@@ -758,6 +778,13 @@ def prefill_decode_table(
         hops.update(dict.fromkeys((*path, "inline") for path in straight))
         if decode_lead is not None:
             hops[("traffic", "router", CANCEL, router_in_s, "thread")] = None
+        if chunked:
+            hops.update(
+                dict.fromkeys(
+                    (f"frontend-{p}", "router", "relay", router_in_s, "thread")
+                    for p in ps
+                )
+            )
     else:
         raise ValueError(
             f"router_in_s is {router_in_s!r} and router_s {router_s!r}; each hop "
@@ -766,6 +793,8 @@ def prefill_decode_table(
         )
     pairs = [f"#dp{d}.dp{p}" for d in range(dp_d) for p in range(dp_p)]
     pairs = [""] if pairs == ["#dp0.dp0"] else pairs
+    done = [f"#dp{p}.dp{d}" for p in range(dp_p) for d in range(dp_d)]
+    done = [""] if done == ["#dp0.dp0"] else done
     table = _table(
         lps,
         [*hops]
@@ -780,6 +809,13 @@ def prefill_decode_table(
             for d in ds
             for p in ps
             for pair in pairs
+        ]
+        + [
+            (stage, f"engine-{d}", "kv_write_done" + pair, kv_write_req_s, "inline")
+            for p in ps
+            for stage in engines[p]
+            for d in ds
+            for pair in (done if chunked else ())
         ]
         + rows,
     )
