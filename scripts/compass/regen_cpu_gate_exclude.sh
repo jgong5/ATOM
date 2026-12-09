@@ -26,12 +26,15 @@ set -uo pipefail
 ROOT=$(compass_tree_root) || exit $?
 cd "$ROOT" || exit 90
 compass_env "$ROOT"
+# The compass_harness tests run, or the gate refuses (_lib.sh, compass_harness):
+# as gate_cpu.sh, so they collect here as they do there.
+compass_harness "$ROOT" || { RC=$?; printf '%s; nothing was run\n' "$WHY" >&2; exit "$RC"; }
 compass_require_tree "$ROOT" || exit $?
 
 OUT=$ROOT/scripts/compass/cpu_gate_exclude.txt
 WORK=$(mktemp)
 MANUAL=$(mktemp)
-trap 'rm -f "$WORK" "$MANUAL"' EXIT
+trap 'rm -rf "${HARNESS:-}" "$WORK" "$MANUAL"' EXIT
 
 # This script regenerates one section of an existing file; it does not author
 # the header or the manual section.

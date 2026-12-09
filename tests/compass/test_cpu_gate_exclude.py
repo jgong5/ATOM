@@ -253,3 +253,16 @@ def test_every_trigger_path_still_exists(entry):
         f"{entry} is listed in {TRIGGERS.name} but does not exist. "
         "Regenerate with scripts/compass/regen_gpu_gate_triggers.sh."
     )
+
+
+def test_the_regenerator_installs_compass_harness_before_it_collects():
+    # gate_cpu.sh collects with the tree's compass_harness installed. A
+    # regenerator that collects without it reads the compass_harness tests'
+    # imports (aiperf, compass_harness.traffic_lp) as collection errors and lists
+    # them, taking them out of the gate that runs them.
+    text = (REPO / "scripts" / "compass" / "regen_cpu_gate_exclude.sh").read_text()
+    assert (
+        text.index('compass_env "$ROOT"')
+        < text.index('compass_harness "$ROOT" ||')
+        < text.index("python -m pytest")
+    ), "the regenerator must install compass_harness before it collects"
