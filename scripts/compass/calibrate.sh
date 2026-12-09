@@ -58,6 +58,19 @@
 #                   decode" (default)
 #   ROUTER_ARGS     the router's arguments, split on whitespace, as deploy.sh
 #                   takes them after --router -- (required)
+#   DECODE_ON DECODE_HOST
+#                   both or neither: the decode side on another node, DECODE_ON
+#                   a command prefix, split on whitespace, that runs a command
+#                   there, as deploy.sh's --on takes it, and DECODE_HOST the
+#                   address the router reaches it at, its --host. Each record's
+#                   decode instance starts through it, given the blocking-call
+#                   tool as its own --env word since a prefix carries none of
+#                   this environment, and so does the decode side's `compass
+#                   measure memory`, as OUT/memory_decode.sh. That node sees
+#                   OUT, the store, this tree and MODEL at their paths.
+#                   deploy.sh reads PREFIX_S and CLOCK_PAIR_PREFIX_<node> from
+#                   this environment; DECODE_HOST is an input, so a resume on
+#                   another node refuses
 # Each server is then a `deploy.sh record` of both sides, the prefill side on
 # the cards PREFILL_GPU names and the decode side on DECODE_GPU's, which one
 # client run stops; a trace run traces its prefill side, which FIT must fit.
@@ -123,6 +136,13 @@ SIDES=()
 cards=(GPU) needed=(GPU)
 ((${#SIDES[@]} == 0)) || cards=(PREFILL_GPU DECODE_GPU) needed=(PREFILL_GPU DECODE_GPU PREFILL_ARGS DECODE_ARGS ROUTER_ARGS)
 for v in MODEL "${needed[@]}" TRACES AIPERF_PYTHON; do [[ -n ${!v-} ]] || bad "$v is not set"; done
+# The decode side's node, when it is not this one: deploy.sh's --on prefix.
+ON=()
+if [[ -n ${DECODE_ON-}${DECODE_HOST-} ]]; then
+    ((${#SIDES[@]})) || bad "DECODE_ON and DECODE_HOST place a 1P1D configuration's decode side, and this is none"
+    [[ -n ${DECODE_ON-} && -n ${DECODE_HOST-} ]] || bad "DECODE_ON and DECODE_HOST go together"
+    read -ra ON <<<"$DECODE_ON"
+fi
 for v in "${cards[@]}"; do
     [[ ${!v} =~ ^[0-9]+(,[0-9]+)*$ ]] || bad "$v '${!v}' is not a comma-separated list of GPU indices"
 done
@@ -157,9 +177,15 @@ atom=("atom ${ATOM_ARGS[*]}")
     "router ${ROUTER[*]}" "fit ${FIT[*]}")
 inputs=$(printf '%s\n' "tree $sha" "${atom[@]}" \
     "traces $TRACES $CAL" "duration $DURATION_S" "trace duration $TRACE_S" "${@/#/record }")
+((${#ON[@]} == 0)) || inputs+=$'\n'"decode host $DECODE_HOST"
 # A store named is an input: a resume publishing elsewhere would split the
 # calibration across two stores.
 [[ -n ${STORE-} ]] && STORE=$(realpath "$STORE") && inputs+=$'\n'"store $STORE"
+# The prefix's shell may parse OUT/memory_decode.sh's path and its words again.
+for path in "$(realpath -m "$OUT")" "$ROOT"; do
+    ((${#ON[@]} == 0)) || [[ $(printf %q "$path") == "$path" ]] ||
+        bad "DECODE_ON's prefix may parse $path again, which a shell would split or expand"
+done
 mkdir -p "$OUT" && OUT=$(realpath "$OUT")
 if [[ -e $OUT/inputs ]]; then
     diff "$OUT/inputs" <(echo "$inputs") >&2 || bad "$OUT was started with other inputs (<) than these (>)"
@@ -232,9 +258,13 @@ serve() {
     local name=$1 dir=$OUT/$1 pid deadline tool=(ROCP_TOOL_LIBRARIES="$TOOL") waits=()
     local server=(python3 -c "$CLI" record --gpu "$GPU" ${6:+"$6"} --out "$dir" -- "${ATOM_ARGS[@]}")
     if ((${#SIDES[@]})); then
+        local decode=(--gpu "$DECODE_GPU")
+        ((${#ON[@]} == 0)) || decode+=(--on "$DECODE_ON" --host "$DECODE_HOST")
+        # A prefix carries none of this environment: the decode's tool goes as its own variable.
+        ((${#ON[@]} == 0)) || [[ -n ${6-} ]] || decode+=(--env "ROCP_TOOL_LIBRARIES=$TOOL")
         server=("$ROOT/scripts/compass/deploy.sh" "$dir" record
             --prefill --gpu "$PREFILL_GPU" ${6:+"$6"} -- "${PREFILL_ATOM[@]}"
-            --decode --gpu "$DECODE_GPU" -- "${DECODE_ATOM[@]}" --router -- "${ROUTER[@]}")
+            --decode "${decode[@]}" -- "${DECODE_ATOM[@]}" --router -- "${ROUTER[@]}")
         waits=(WAIT_S="$WAIT_S")
     fi
     # A trace run's server writes its trace as it stops.
@@ -257,7 +287,9 @@ serve() {
 
 # measure [SIDE]: `compass measure memory` into OUT/memory, of the server; or
 # into OUT/memory_SIDE, of 1P1D side SIDE on its cards, under its variables and
-# the connector a real start of it takes, as deploy.sh record starts it.
+# the connector a real start of it takes, as deploy.sh record starts it. The
+# decode side's runs on its node when DECODE_ON names one, as deploy.sh runs a
+# decode instance there: OUT/memory_decode.sh, through the prefix.
 measure() {
     local as=${1:+_$1} cards=$GPU vars=() atom=("${ATOM_ARGS[@]}") role=kv_producer
     if [[ -n ${1-} ]]; then
@@ -266,9 +298,15 @@ measure() {
         [[ $1 == decode ]] && role=kv_consumer
         atom+=(--kv-transfer-config "{\"kv_role\": \"$role\", \"kv_connector\": \"mooncake\"}")
     fi
-    todo "memory$as" memory_readings.json &&
-        step "memory$as" env "${vars[@]}" python3 -c "$CLI" measure memory --gpu "$cards" \
-            "${M[@]}" --out "$OUT/memory$as" -- "${atom[@]}"
+    todo "memory$as" memory_readings.json || return 0
+    local cmd=(env "${vars[@]}" python3 -c "$CLI" measure memory --gpu "$cards" "${M[@]}" --out "$OUT/memory$as" -- "${atom[@]}")
+    if [[ ${1-} == decode ]] && ((${#ON[@]})); then
+        printf '. %q && compass_env %q && compass_require_tree %q && cd / &&\n    exec' \
+            "$ROOT/scripts/compass/_lib.sh" "$ROOT" "$ROOT" >"$OUT/memory$as.sh"
+        printf ' %q' "${cmd[@]}" >>"$OUT/memory$as.sh"
+        cmd=("${ON[@]}" bash "$OUT/memory$as.sh")
+    fi
+    step "memory$as" "${cmd[@]}"
 }
 
 # fit [SIDE]: `compass fit steps` into OUT/fit_steps and `compass fit host` into
