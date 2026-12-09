@@ -405,8 +405,22 @@ fail() { printf '%s\n' "$1" >&2; VERDICT=$((VERDICT + 1)); [ -n "$WHY" ] || WHY=
 OBS_IDS=$(mktemp)
 ERR_IDS=$(mktemp)
 KNOWN_IDS=$(mktemp)
-grep '^FAILED ' "$OUT" | sed -e 's/^FAILED //' -e 's/ - .*$//' | sort -u >"$OBS_IDS"
-grep '^ERROR ' "$OUT" | sed -e 's/^ERROR //' -e 's/ - .*$//' | sort -u >"$ERR_IDS"
+# Read from pytest's short test summary sections and nowhere else. A test's
+# captured log prints each record as `ERROR    <logger>:<file>:<line> ...`, and
+# its captured output may print anything at all: the baseline's own failures
+# log three ERROR records (ubatch_wrapper's `[TBO] ubatch 0 crashed` among
+# them), which, read as erroring tests, failed every run against it (#4609).
+summary_ids() {
+    awk -v kind="$1" '
+        /^=+ short test summary info =+$/ { on = 1; next }
+        on && /^(FAILED|ERROR|SKIPPED|XFAIL|XPASS) / {
+            if ($1 == kind) { sub(/^[A-Z]+ /, ""); sub(/ - .*$/, ""); print }
+            next
+        }
+        { on = 0 }' "$2" | sort -u
+}
+summary_ids FAILED "$OUT" >"$OBS_IDS"
+summary_ids ERROR "$OUT" >"$ERR_IDS"
 known_ids | sort -u >"$KNOWN_IDS"
 OBS_N=$(grep -c . "$OBS_IDS")
 ERR_N=$(grep -c . "$ERR_IDS")

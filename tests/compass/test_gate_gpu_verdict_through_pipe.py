@@ -44,14 +44,33 @@ EXPECT = (
 pytestmark = pytest.mark.skipif(BASH is None, reason="needs bash")
 
 
-def _suite(passing, extra=""):
+def _suite(passing, extra="", known="    assert False\n"):
     return (
         "import pytest\n\n\n"
         f"@pytest.mark.parametrize('i', range({passing}))\n"
         "def test_ok(i):\n    pass\n\n\n"
         f"@pytest.mark.parametrize('i', range({len(KNOWN)}))\n"
-        "def test_known(i):\n    assert False\n" + extra
+        "def test_known(i):\n" + known + extra
     )
+
+
+# A known failure that, before it fails, logs an ERROR record, as test_tbo.py's
+# `[TBO] ubatch 0 crashed`, and prints a line in a summary line's form. Both
+# open a line with ERROR; neither is an erroring test (#4609).
+LOGGED = (
+    "    import logging\n"
+    "    logging.getLogger('atom').error('[TBO] ubatch %d crashed', i)\n"
+    "    print(f'ERROR tests/test_suite.py::test_known[{i}] - printed')\n"
+    "    assert False\n"
+)
+# A test whose fixture raises, after logging at ERROR: one erroring test.
+BROKEN = (
+    "\n\n@pytest.fixture\ndef broken():\n"
+    "    import logging\n"
+    "    logging.getLogger('atom').error('no device')\n"
+    "    raise RuntimeError('no device')\n\n\n"
+    "def test_errs(broken):\n    pass\n"
+)
 
 
 def _torch(arch="gfx950"):
@@ -87,6 +106,13 @@ CASES = {
         1,
         f"-- {EXPECT + 1} passed, expected {EXPECT}",
         {"tests/test_suite.py": _suite(EXPECT + 1)},
+        "",
+    ),
+    "logged-error": (0, "", {"tests/test_suite.py": _suite(EXPECT, known=LOGGED)}, ""),
+    "fixture-error": (
+        1,
+        "-- 1 collection/teardown error(s)",
+        {"tests/test_suite.py": _suite(EXPECT, BROKEN)},
         "",
     ),
     "no-fail-lines": (1, "0 FAILED line(s) were printed; 2 more", {}, " --no-summary"),
@@ -212,6 +238,14 @@ def test_the_verdict_key_is_printed_exactly_once_and_last(tmp_path, case):
     assert not lines[-1].endswith(":"), lines[-1]
     if CASES[case][0] == 0:
         assert lines[-1] == head, lines[-1]
+
+
+def test_an_erroring_test_is_named_by_the_summary_alone(tmp_path):
+    out = _run(tmp_path, "fixture-error", "2>&1")
+    named = out.stdout.split("erroring node-id(s):\n")[1].splitlines()
+    assert named[0] == "  tests/test_suite.py::test_errs", named[:2]
+    assert not named[1].startswith("  "), named[:2]
+    assert "ERROR line(s) were printed" not in out.stdout, out.stdout[-3000:]
 
 
 @pytest.mark.parametrize(
