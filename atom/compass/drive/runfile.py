@@ -56,11 +56,11 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   lead's delays and promises (`run.DECODE_LEAD`); ``--ids-by-ref``, which
   hands a prefill-decode run's prompt ids from prefill to decode by
   reference, on unless ``--no-ids-by-ref`` where `prefill_decode` is told
-  every instance runs on this host, else off unless given;
-  ``--select-serve``, on unless ``--no-select-serve``, which serves the
-  authority's connections on one selector thread; ``--rare-full-gc``, off
-  unless given, which raises every simulated process's generation-2
-  collection threshold (`run.rare_full_gc`).
+  every instance runs on this host, else off unless given, refused under a
+  chunked transfer (`run.spec`); ``--select-serve``, on unless
+  ``--no-select-serve``, which serves the authority's connections on one
+  selector thread; ``--rare-full-gc``, off unless given, which raises every
+  simulated process's generation-2 collection threshold (`run.rare_full_gc`).
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
@@ -358,6 +358,9 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
     for name in ("lmcache", "lmcache_offload", "mooncake_store"):
         if entry := getattr(args, name, None):
             out[name] = json.loads(Path(entry).read_text())
+    # A pipeline above one stage: its width, which each stage's LP names.
+    if (pp := _engine_args(atom_args).pipeline_parallel_size) > 1:
+        out["pipeline_parallel_size"] = pp
     return out, picked
 
 
@@ -440,6 +443,9 @@ def prefill_decode(
                 f"and the decode side's {decode}; one run file names one"
             )
     del out["data_parallel_size"]
+    # A pipelined prefill's width; the decode side runs one stage.
+    if (pp := out.pop("pipeline_parallel_size", 1)) > 1:
+        out[run.PREFILL_PP] = pp
     out[run.DP_WIDTHS["P"]] = _dp_width(prefill_args)
     out[run.DP_WIDTHS["D"]] = _dp_width(decode_args)
     if (stages := _engine_args(prefill_args).pipeline_parallel_size) > 1:
@@ -474,16 +480,21 @@ def deployment(
     sides' `instances` each a list of ``(name, env)`` (`_picked`), every
     instance on this host when `one_host`, with each side's count of
     instances above one as ``prefill_instances`` or ``decode_instances``,
-    and ``router_in_s`` at ``ipc_s``'s where the router,
-    given the arguments `router`, runs as LP ``router``: with ``--dp-aware``,
-    or choosing among a side's instances."""
+    and ``router_in_s`` where the router, given the arguments `router`, runs
+    as LP ``router``: with ``--dp-aware``, or choosing among a side's
+    instances. It is ``ipc_s``'s hop where the run file states ``router_s``,
+    else half the floor (`run.HOP_FLOOR_S`): ``router_s`` is then the floor,
+    as ``ipc_s`` is with no host laws, and a hop into LP ``router`` must lie
+    below it, the router's whole hop still the floor."""
     out = prefill_decode(args, prefill_args, decode_args, kv_link, instances, one_host)
     counts = [len(instances[side]) for side in ("prefill", "decode")]
     for side, count in zip(("prefill_instances", "decode_instances"), counts):
         if count > 1:
             out[side] = count
     if "--dp-aware" in router or max(counts) > 1:
-        out.setdefault("router_in_s", run.hop(out, "ipc_s"))
+        stated = out["router_s"] is not None
+        hop_in = run.hop(out, "ipc_s") if stated else run.HOP_FLOOR_S / 2
+        out.setdefault("router_in_s", hop_in)
     return out
 
 

@@ -14,8 +14,9 @@ inline: the relay service prefill stamps on its response, and decode's
 intake charges and turn order behind `HttpChannel` in its run. Ids that are
 not non-negative ints within 64 bits go inline, and with no directory
 nothing changes. `compass run --ids-by-ref` writes the key, which only a
-prefill-decode run takes; its authority makes the run's directory for the
-run and removes it after.
+prefill-decode run that relays prefill's reply to decode takes, not one under
+a chunked transfer; its authority makes the run's directory for the run and
+removes it after.
 
 Writing the file as an array and counting the ids' text from their digits
 changes no byte: prefill's response is the inline one with the reference in
@@ -485,6 +486,22 @@ def test_a_run_refuses_ids_by_reference_outside_a_prefill_decode_run(
 ):
     monkeypatch.setenv(compass_run.ENV, str(_run_file(tmp_path, **keys)))
     with pytest.raises(ValueError, match="ids_by_ref"):
+        compass_run.spec()
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_a_run_under_a_chunked_transfer_refuses_ids_by_reference(
+    tmp_path, monkeypatch, chunked
+):
+    """A prefill frontend hands ids to decode's only through its reply, which
+    a chunked transfer's router drains: no decode frontend would take a
+    reference back and remove its file."""
+    keys = {**PD, "ids_by_ref": True, compass_run.KV_CHUNKED: chunked}
+    monkeypatch.setenv(compass_run.ENV, str(_run_file(tmp_path, **keys)))
+    if not chunked:
+        assert compass_run.spec()[compass_run.IDS_BY_REF] is True
+        return
+    with pytest.raises(ValueError, match="ids_by_ref is True.*chunked transfer"):
         compass_run.spec()
 
 

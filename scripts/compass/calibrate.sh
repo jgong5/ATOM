@@ -59,6 +59,9 @@
 #   PREFILL_ENV DECODE_ENV
 #                   NAME=VALUE words, split on whitespace, set in that side
 #                   alone, as deploy.sh takes them
+#   PREFILL_KV_EXTRA DECODE_KV_EXTRA
+#                   JSON objects merged into that side's kv config, such as a
+#                   prefill's chunked transfer, as deploy.sh takes them
 #   FIT             the sides whose laws it fits: prefill, decode, or "prefill
 #                   decode" (default)
 #   ROUTER_ARGS     the router's arguments, split on whitespace, as deploy.sh
@@ -105,7 +108,8 @@
 # Once the laws are fitted, step bundle exports OUT/bundle, which carries the
 # calibration to a machine with no GPU (atom/compass/drive/bundle.py): `compass
 # run --export` of the run the law prices, or on 1P1D `deploy.sh export` of the
-# deployment recorded, each side's tokens and its PREFILL_ENV or DECODE_ENV,
+# deployment recorded, each side's tokens, its PREFILL_ENV or DECODE_ENV and
+# its PREFILL_KV_EXTRA or DECODE_KV_EXTRA, each set before the printed command,
 # under the datasheet and PTL the records' run.json state. It is done once
 # OUT/bundle holds its manifest. Where the records name no one datasheet and
 # PTL, or FIT leaves a side out, whose laws an earlier calibration's store
@@ -399,7 +403,7 @@ else
     for side in "${SIDES[@]}"; do
         [[ " ${FIT[*]} " == *" $side "* ]] || left+=("${side^^}_STEP_LINEAR" "${side^^}_HOST_LAWS")
     done
-    for v in PREFILL_ENV DECODE_ENV; do [[ -z ${!v-} ]] || vars+=("$v=${!v}"); done
+    for v in PREFILL_ENV DECODE_ENV PREFILL_KV_EXTRA DECODE_KV_EXTRA; do [[ -z ${!v-} ]] || vars+=("$v=${!v}"); done
     flags=(--step-linear "$law_prefill" --step-linear "$law_decode" --host-laws "$host_prefill" --host-laws "$host_decode" "${flags[@]}")
     bundle=("$ROOT/scripts/compass/deploy.sh" "$OUT/bundle" export "${flags[@]}"
         --prefill -- "${PREFILL_ATOM[@]}" --decode -- "${DECODE_ATOM[@]}" --router -- "${ROUTER[@]}")
@@ -425,13 +429,18 @@ for side, path in zip(laws[::2], laws[1::2]):
     law = json.load(open(path))["params"]
     if side:
         print(f"calibrate: the {side} side's law")
-    if law["unfitted"]:
-        print(f"calibrate: unfitted, so refusing every step they price: {law['unfitted']}")
-    rows = [
-        f"{band} | {e['steps']} | " + " | ".join(f"{e[p]:+.1%}" for p in ("p10", "p50", "p90"))
-        for vector in (law.get("prefill"), *law["decode"].values())
-        for band, e in (vector or {}).get("held_out", {}).get("bands", {}).items()
-    ]
+    # A pipelined side's law holds a part a stage (`stages`), each fitted alone.
+    parts = law.get("stages") or [law]
+    rows = []
+    for k, part in enumerate(parts):
+        at = f"stage {k} " if len(parts) > 1 else ""
+        if part.get("unfitted"):
+            print(f"calibrate: {at}unfitted, so refusing every step they price: {part['unfitted']}")
+        rows += [
+            f"{at}{band} | {e['steps']} | " + " | ".join(f"{e[p]:+.1%}" for p in ("p10", "p50", "p90"))
+            for vector in (part.get("prefill"), *(part.get("decode") or {}).values())
+            for band, e in (vector or {}).get("held_out", {}).get("bands", {}).items()
+        ]
     print("\n".join(["held out | steps | p10 | p50 | p90", *rows]) if rows else
           "calibrate: no held-out errors: fit steps holds out each of two or more records")
 # Each step's wall seconds as its last end states them; the node-hours, every

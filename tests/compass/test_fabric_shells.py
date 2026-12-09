@@ -152,6 +152,9 @@ def connector(producer, mode):
     c._latency_s = 0.000106
     c._fabric_mode = mode
     c._due, c._extra, c._snapshot, c._queued = {}, {}, [], []
+    # The chunked transfer's state, as `__init__` sets it with nothing in flight.
+    c._sends, c._notices, c._listening, c._released, c._reads = {}, [], {}, {}, {}
+    c._failed, c._failed_snapshot, c._stage = {}, [], 0
     import itertools
 
     c._seq = itertools.count()

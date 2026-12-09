@@ -44,7 +44,8 @@
   Perry 方法拟合用的 IRSW4 工具。
 - [`scripts/compass/calib/README.md`](../../../scripts/compass/calib/README.md)：D 侧用的单机设计校准。
 - 模型自己的指南，比如 DeepSeek-V4.1-Flash 在 MI355X 上的
-  [`scripts/compass/DSV41_MI355.md`](../../../scripts/compass/DSV41_MI355.md)。
+  [`scripts/compass/DSV41_MI355.md`](../../../scripts/compass/DSV41_MI355.md)，或 MiniMax-M3.1-Flash
+  在 pit2 上用 `scripts/compass/pit2/` 的脚本做 1P1D 寻优的 [PIT2.md](PIT2.md)。
 
 ## 第 1 步：从 recipe 写空间文件
 
