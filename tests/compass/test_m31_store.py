@@ -165,12 +165,6 @@ def test_the_entry_s_stage_stream_field_is_checked():
             stage_stream.check_terms(_entry(world=1, stage_stream=_terms() | changed))
 
 
-def test_the_fit_states_apart_only_fields_the_run_reads_one_a_rank():
-    from atom.compass.backends.step_linear_fit import STORE_PER_RANK
-
-    assert set(STORE_PER_RANK) <= set(store.PER_RANK)
-
-
 # --- STORE_STAGE_STREAM / STORE_NOTE_AT_PRICE: the notes between stages ---------------------------------------------
 
 

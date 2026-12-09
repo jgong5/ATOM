@@ -28,7 +28,7 @@ def _config(engine):
     return SimpleNamespace(
         kv_transfer_config={"pd_admission": {"enabled": True}}, pipeline_parallel_size=1,
         decode_context_parallel_size=1, prefill_context_parallel_size=1, sequence_parallel_size=1,
-        parallel_config=SimpleNamespace(), pool_entry_bytes={"kv": 1000},
+        parallel_config=SimpleNamespace(), pool_entry_bytes={"kv": 1000}, pool_entries_per_req={},
         num_kvcache_blocks=engine.block_manager.kv.num_blocks,
     )  # fmt: skip
 
@@ -71,7 +71,7 @@ def test_a_receive_past_the_byte_budget_waits_for_the_one_pending(pd, seq_factor
 # -- deploy.sh: each side's kv settings ----------------------------------------------------------------------------
 
 ADMISSION = {"pd_admission": {"enabled": True, "max_pending_kv_fraction": 0.15, "num_reserved_decode_tokens": 512}}
-CHUNKED = {"enable_chunked_transfer": True, "chunked_admission_timeout_s": 1500}
+RECIPE = {"protocol": "rdma"}  # the M3.1 recipe's P_KV_EXTRA: no simulated connector takes it
 
 
 def test_a_simulated_run_keeps_of_each_side_s_kv_settings_only_what_its_connector_honours(tmp_path, planted):  # noqa: F811
@@ -79,7 +79,7 @@ def test_a_simulated_run_keeps_of_each_side_s_kv_settings_only_what_its_connecto
     done = subprocess.run(argv(tmp_path, flags), env={**env, "DECODE_KV_EXTRA": "[1]"}, cwd=tmp_path,
                           capture_output=True, text=True, check=False, timeout=60)  # fmt: skip
     assert done.returncode == 2 and "DECODE_KV_EXTRA is no JSON object: [1]" in done.stderr
-    env |= {"PREFILL_KV_EXTRA": json.dumps(CHUNKED), "DECODE_KV_EXTRA": json.dumps({**ADMISSION, "ib_device": "rdma4"})}
+    env |= {"PREFILL_KV_EXTRA": json.dumps(RECIPE), "DECODE_KV_EXTRA": json.dumps({**ADMISSION, "ib_device": "rdma4"})}
     d = tmp_path / "d"
     script = subprocess.Popen(argv(tmp_path, flags), env=env, cwd=tmp_path, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True)  # fmt: skip
@@ -92,8 +92,8 @@ def test_a_simulated_run_keeps_of_each_side_s_kv_settings_only_what_its_connecto
     assert (p["kv_role"], dk["kv_role"], p["kv_connector"], dk["kv_connector"]) == (
         "kv_producer", "kv_consumer", "compass", "compass")
     assert dk["pd_admission"] == ADMISSION["pd_admission"] and "pd_admission" not in p
-    assert "ib_device" not in dk and not set(CHUNKED) & set(p)
-    assert "DECODE_KV_EXTRA leaves ['ib_device'] out" in err and "PREFILL_KV_EXTRA leaves" in err
+    assert "ib_device" not in dk and "protocol" not in p
+    assert "DECODE_KV_EXTRA leaves ['ib_device'] out" in err and "PREFILL_KV_EXTRA leaves ['protocol'] out" in err
 
 
 # -- COMPASS_KV_BLOCKS: a pin may only lower the sized pool --------------------------------------------------------
@@ -132,12 +132,14 @@ def _polls(n):
     st = SimpleNamespace(
         _take_write_requests=lambda: None, _jobs=(), _queued=[], _dummies=0, _polled_queued=False, _done_socks={},
         is_producer=False, _shared=False, _fabric_mode=None, _due={"a": 1.0, "b": 2.0}, _recv_polls=n, _held=[],
-        _snapshot=[], _rt=None,
+        _snapshot=[], _rt=None, _sends={}, _notices=[], _failed={}, _failed_snapshot=[],
     )  # fmt: skip
     out = []
     for t in (1.0, 2.0, 3.0, 4.0, 5.0):
         st._rt = SimpleNamespace(read_clock=lambda t=t: t, now=t)
-        got = connector.SimulatedKVConnectorScheduler.process_completions(st, SimpleNamespace(finished_recving=set()))
+        got = connector.SimulatedKVConnectorScheduler.process_completions(
+            st, SimpleNamespace(finished_recving=set(), failed_recving=set())
+        )
         out.append(sorted(got.finished_recving))
     return out
 

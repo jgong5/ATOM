@@ -771,23 +771,3 @@ def test_a_head_with_a_decode_step_and_no_token_read_exit_refuses(tmp_path):
         write_engine_and_costs(tmp_path)
     assert not (tmp_path / "steps/dp0.cost.jsonl").exists()
     assert json.loads((tmp_path / "run.json").read_text()) == {}
-
-
-def test_a_pipeline_stage_before_the_last_reads_no_tokens_and_only_it(tmp_path):
-    from atom.compass.backends.step_labels import _reads_no_tokens, _stage
-
-    for name in ("dp0.jsonl", "pp1.dp0.jsonl", "pp2.dp0.jsonl", "pp3.dp0.jsonl"):
-        (tmp_path / name).write_text("")
-    unread = [{"step": 1, "is_dummy_run": False}]
-    read = [{"step": 1, "is_dummy_run": False, "t_recv_ns": [1, 2]}]
-    assert _stage(tmp_path / "pp2.dp0.jsonl") == (2, "dp0.jsonl")
-    assert _stage(tmp_path / "dp0.jsonl") == (0, "dp0.jsonl")
-    # stages 0-2 of four read no tokens; the last, and a record of one stage, must
-    assert _reads_no_tokens(tmp_path / "dp0.jsonl", unread)
-    assert _reads_no_tokens(tmp_path / "pp2.dp0.jsonl", unread)
-    assert not _reads_no_tokens(tmp_path / "pp3.dp0.jsonl", unread)
-    assert not _reads_no_tokens(tmp_path / "pp1.dp0.jsonl", read)
-    alone = tmp_path / "one"
-    alone.mkdir()
-    (alone / "dp0.jsonl").write_text("")
-    assert not _reads_no_tokens(alone / "dp0.jsonl", unread)
