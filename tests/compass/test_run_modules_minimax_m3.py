@@ -3,9 +3,11 @@
 attention, and its sparse ones as attention over the blocks each query
 selects, with their indexer's scoring, so the step roofline prices an M3 step;
 the sparse attention is checked against a count by hand, once memory-bound
-and once compute-bound. Its MoE layers are priced as their routed experts with
+and once compute-bound, with its indexer sharding a decode row's context
+too. Its MoE layers are priced as their routed experts with
 the shared one fused beside them, though its MoE block holds no TP width.
 Above TP1 each sub-layer's output is all-reduced once, inside the next norm.
+MiniMax-M3.1 classifies over FP4 caches, its vision model pricing nothing.
 
 The build owns its process because the driverless declarations are
 process-global.
@@ -28,7 +30,7 @@ from atom.compass.backends.step_roofline import (
     StepRooflineBackend,
     _block_keys,
 )
-from atom.compass.backends.work import Work
+from atom.compass.backends.work import Work, all_to_all
 from atom.compass.spec import MachineSpec
 
 #: The published MiniMax-M3 text config at its widths, cut to its first dense
@@ -185,14 +187,20 @@ def _walk_index(index: str) -> list:
     layer, dims and index format of each sparse attention module."""
     cache = f'index_cache_dtype="{index}", kv_cache_block_size=128,'
     script = BUILD.replace('kv_cache_dtype="fp8",', 'kv_cache_dtype="fp8", ' + cache)
-    assert script != BUILD
     script += (
         "print(json.dumps([[m.layer, list(m.dims), m.index] for m in walk(tree)"
         " if m.kind == 'block_sparse_attention']))\n"
     )
+    return _run(script, M3)
+
+
+def _run(script: str, config: dict):
+    """What `script`, `BUILD` changed, prints last, building `config`'s model
+    at TP4."""
+    assert script != BUILD
     with tempfile.TemporaryDirectory() as root:
         (pathlib.Path(root) / "model").mkdir()
-        (pathlib.Path(root) / "model" / "config.json").write_text(json.dumps(M3))
+        (pathlib.Path(root) / "model" / "config.json").write_text(json.dumps(config))
         done = subprocess.run(
             [sys.executable, "-c", script, "tp4", root],
             capture_output=True,
@@ -212,16 +220,93 @@ def test_the_indexer_scores_at_its_own_caches_format(monkeypatch):
     assert _walk_index("fp4") == [[1, [16, 1, 128, 16, 128, 1, 128], "fp4"]]
 
 
-def test_an_indexer_sharding_the_context_is_unclassified(monkeypatch):
+def test_an_indexer_sharding_the_context_carries_the_groups_width(monkeypatch):
     monkeypatch.setenv("ATOM_MONO_ENABLE", "0")
     # Indexer context parallelism, valid at TP4 over M3's 4 KV heads: each
     # rank scores every index head over a quarter of the blocks.
     monkeypatch.setenv("ATOM_M3_INDEXER_CP", "1")
     walked = _build("tp4", M3)
 
-    assert [m.name for m in walked if m.kind == "unclassified"] == [
-        "Attention at model.layers.1.self_attn.attn"
-    ]
+    # The index head a prefill row scores at its rank, as at TP4 alone, then
+    # the group's width.
+    assert not [m.name for m in walked if m.kind == "unclassified"]
+    assert [
+        (m.layer, m.dims) for m in walked if m.kind == "block_sparse_attention"
+    ] == [(1, (16, 1, 128, 16, 128, 1, 128, 4))]
+
+
+@BOUND
+def test_indexer_cp_shards_a_decode_rows_context_and_exchanges_its_top_k(spec):
+    tp = Module("attn", "block_sparse_attention", DIMS, "fp8")
+    cp = Module("attn", "block_sparse_attention", DIMS + (2,), "fp8")
+    # Each of 2 ranks scores the group's 4 index heads over half of the
+    # decode's 22 pairs, lifting the fp8 keys to bf16: the 3 tokens' queries
+    # at 4 heads of 4 in bf16, half of the 17 index keys at a byte. Then each
+    # head's top 2 for each token, an 8-byte key, goes to the rank that owns
+    # the head.
+    index = Work({"bf16": 2 * 4 * 4 * 22 / 2}, 3 * 4 * 4 * 2 + 17 * 4 / 2)
+    exchange = all_to_all(2, 4 * 3 * 2 * 8)
+    term = "roofline.block_sparse_attention"
+    assert _price([cp], view(*DECODE), spec)[term] == pytest.approx(
+        _module(_attention(DECODE) + index + exchange, spec)
+    )
+    # A prefill row scores at the rank's own index heads, as without it.
+    assert _price([cp], view(*PREFILL), spec)[term] == pytest.approx(
+        _price([tp], view(*PREFILL), spec)[term]
+    )
+
+
+#: MiniMax-M3.1 at `M3`'s widths: its vision model, every attention layer
+#: sparse.
+M31 = {
+    **M3,
+    "architectures": ["MiniMaxM3SparseForConditionalGeneration"],
+    "sparse_attention_config": {
+        **M3["sparse_attention_config"],
+        "use_sparse_attention": True,
+        "sparse_attention_freq": [1, 1],
+    },
+}
+#: M3.1's published vision config, cut to one layer. ATOM reads it through the
+#: checkpoint's own configuration code, so the build sets it on the config.
+VISION = """
+from types import SimpleNamespace
+config.hf_config.vision_config = SimpleNamespace(
+    hidden_size=1280, num_attention_heads=16, num_hidden_layers=1,
+    intermediate_size=5120, patch_size=14, layer_norm_eps=1e-05, hidden_act="gelu",
+    img_token_compression_config={"spatial_merge_size": 2, "temporal_patch_size": 2},
+)
+"""
+CONFIGURED = "set_current_atom_config(config)\n"
+
+
+@pytest.mark.parametrize("kv, q", [("nvfp4", "bf16"), ("fp4", "fp8")])
+def test_m31_over_fp4_caches_classifies_and_its_vision_model_prices_nothing(
+    kv, q, monkeypatch
+):
+    monkeypatch.setenv("ATOM_MONO_ENABLE", "0")
+    # M3.1 eager at TP4 over FP4 KV and index caches, as its recipe runs: the
+    # first pipeline stage builds the vision tower, the projector and the
+    # patch merger.
+    caches = f'kv_cache_dtype="{kv}", index_cache_dtype="{kv}",'
+    caches += " kv_cache_block_size=128, enforce_eager=True,"
+    script = BUILD.replace('kv_cache_dtype="fp8",', caches)
+    script = script.replace(CONFIGURED, CONFIGURED + VISION)
+    script += (
+        "print(json.dumps([tree.has_vision_tower, [[m.name, m.kind, m.layer,"
+        " list(m.dims), m.fmt, m.act, m.index] for m in walk(tree)]]))\n"
+    )
+    tower, walked = _run(script, M31)
+
+    assert tower
+    assert not [name for name, kind, *_ in walked if kind == "unclassified"]
+    vision = ("vision_tower", "multi_modal_projector", "patch_merge_mlp")
+    assert not [name for name, *_ in walked if name.startswith(vision)]
+    # FP4 KV and index keys; an e4m3 Q over the MXFP4 KV, as its attention
+    # takes it.
+    sparse = [w[2:] for w in walked if w[1] == "block_sparse_attention"]
+    dims = [16, 1, 128, 16, 128, 1, 128]
+    assert sparse == [[layer, dims, "fp4", q, "fp4"] for layer in (0, 1)]
 
 
 #: The published MXFP4 checkpoint's scheme: fp4 weights and activations, an

@@ -31,8 +31,10 @@ module's own per-rank parameter shapes and attributes:
   MiniMax-M3's sparse one (`SparseMHAPagedAttentionImpl`): attention over the
   blocks each query selects, with its indexer's scoring where the layer does
   not reuse an earlier layer's selection, the KV and index keys at their
-  caches' formats; under indexer context parallelism, unclassified. A layer
-  that reuses the selection runs no indexer norm.
+  caches' formats, an FP4 one (MXFP4 or NVFP4) as FP4, its Q in e4m3 over an
+  MXFP4 KV cache; under indexer context parallelism, the group's width,
+  over which a decode row scores every index head on a share of its
+  context. A layer that reuses the selection runs no indexer norm.
 - `Attention` over MLA: its attention kernels, at the rank's heads, the
   heads the decode kernel pads them to, and the latent, rope, no-rope and
   value widths, the KV at the cache's format. Its up-projection linear
@@ -52,8 +54,9 @@ module's own per-rank parameter shapes and attributes:
   Its in-projection is one GEMM, its beta and forget-gate projections folded
   into it after load; its q, k and v convolutions run as the one. Its
   `KimiRMSNormGated` normalizes each head of a token by its gate.
-- a torch or transformers activation module, the vision towers, a NoPE
-  model's identity rotary, and V4's rotary tables: nothing. ATOM's text
+- a torch or transformers activation module, the vision towers and the
+  projectors that run on their output alone, a NoPE model's identity rotary,
+  and V4's rotary tables: nothing. ATOM's text
   stacks call no bare activation module (GDN holds one it never calls), the
   backend refuses a step with images, and V4 reads its tables inside the
   attention and compressor kernels.
@@ -186,6 +189,9 @@ FORMATS = {
     torch.float4_e2m1fn_x2: "fp4",
     "bf16": "bf16",
     "fp8": "fp8",
+    # An FP4 cache, MXFP4 or NVFP4: its scales are left out of this lower bound.
+    "fp4": "fp4",
+    "nvfp4": "fp4",
 }
 #: What MoRI's combine sends back, by `ATOM_MORI_COMBINE_QUANT`.
 MORI_COMBINE = {
@@ -201,9 +207,8 @@ V4 = "atom.models.deepseek_v4."
 ROW = OPS + "linear.RowParallelLinear"
 #: The impl a non-MLA `Attention` runs unless its model plugs in another.
 DENSE_MHA = OPS + "attention_mha.PagedAttentionImpl"
-#: MiniMax-M3's sparse impl, and the index cache formats it is priced at.
+#: MiniMax-M3's sparse impl.
 SPARSE_MHA = OPS + "attention_mha.SparseMHAPagedAttentionImpl"
-INDEX_FORMATS = ("bf16", "fp8", "fp4")
 FP8_MOE = OPS + "moe.Fp8MoEMethod"
 NORMS = tuple(
     OPS + "layernorm." + n for n in ("RMSNorm", "GemmaRMSNorm", "RMSNormGated")
@@ -215,6 +220,9 @@ VISION = (
     "atom.models.qwen3_5_vl.Qwen3VisionTransformer",
     "atom.models.kimi_k3_vl.KimiK3VisionTower",
     "atom.models.kimi_k3_vl.KimiK3PatchMergerProjector",
+    # MiniMax-M3.1's; its patch merger derives from the projector.
+    "atom.models.minimax_m3.vl.MiniMaxM3VisionTower",
+    "atom.models.minimax_m3.vl.MiniMaxM3MultiModalProjector",
 )
 #: The rotary of a model with no positional encoding: its forward returns Q
 #: and K as they are (Kimi-K3's MLA layers).
@@ -789,19 +797,23 @@ def _mla(impl, name, kv):
 
 def _m3_sparse(attention, name, kv):
     """MiniMax-M3's sparse attention from its `Attention`, or None where its
-    indexer runs context-parallel or its index cache is of no format priced
-    here. A layer that reuses an earlier layer's selection
-    (`skip_index_topk`) runs no indexer."""
+    index cache is of no format priced here. A layer that reuses an earlier
+    layer's selection (`skip_index_topk`) runs no indexer. Its index heads are
+    those a prefill row scores, one a KV head of the rank's; under indexer
+    context parallelism the group's width follows, every rank projecting
+    every index head. Over an MXFP4 KV cache its Q is e4m3 (`rope_cache`)."""
     from atom.model_ops.minimax_m3.geometry import SPARSE_BLOCK_SIZE
 
     impl = attention.impl
-    index = impl.index_cache_dtype
-    if impl.indexer_cp_group is not None or index not in INDEX_FORMATS:
+    index, cp = FORMATS.get(impl.index_cache_dtype), impl.indexer_cp_world
+    if index is None:
         return None
+    heads = 0 if impl.skip_index_topk else impl.num_idx_heads // cp
     dims = (attention.num_heads, attention.num_kv_heads, attention.head_dim)
-    dims += (impl.topk, SPARSE_BLOCK_SIZE)
-    dims += (0 if impl.skip_index_topk else impl.num_idx_heads, impl.index_head_dim)
-    return Module(name, "block_sparse_attention", dims, kv, index=index)
+    dims += (impl.topk, SPARSE_BLOCK_SIZE, heads, impl.index_head_dim)
+    dims += (cp,) if cp > 1 else ()
+    act = "fp8" if impl.kv_cache_dtype == "fp4" else "bf16"
+    return Module(name, "block_sparse_attention", dims, kv, act=act, index=index)
 
 
 def _mla_up_of(linear, parent):
