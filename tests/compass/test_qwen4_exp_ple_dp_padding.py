@@ -63,7 +63,7 @@ def _import_engine_modules():
 
 qwen4_exp_attn, build_cu_seqlens, ple_ops, qwen4_exp = _import_engine_modules()
 
-from atom.utils.forward_context import ForwardMode  # noqa: E402
+from atom.utils.forward_context import ForwardMode
 
 NGRAM = 3  # Qwen3.8-Flash-Next's ngram_size: a two-token history window
 HEADS = 8
@@ -377,9 +377,7 @@ def test_an_all_decode_step_run_eagerly_addresses_this_ranks_requests(
     assert ple.state_indices_out.numel() == scheduled
 
 
-def test_an_idle_ranks_eager_dummy_decode_runs_ple_without_state(
-    monkeypatch, launches
-):
+def test_an_idle_ranks_eager_dummy_decode_runs_ple_without_state(monkeypatch, launches):
     """Under --enforce-eager an idle rank decodes a dummy batch of the group's
     3 requests' rows, 9, beside its decoding peer. GDN holds no slot for it, so
     the layer runs PLE over those rows without state, as on a dummy prefill."""
