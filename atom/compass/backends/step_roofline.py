@@ -548,14 +548,15 @@ def routing_rows(view: BatchView, rows: int) -> tuple[int, int]:
     tokens: ATOM runs no expert on a row past them, a graph's pad row.
     Of a data-parallel gather's, its real rows, `moe_tokens`, or all `rows`
     where the view states none. A padded gather's pad rows route to no expert,
-    and the group's dummy forwards (`group_dummies`) each route one row, token
-    0 at position 0, so together they reach one token's experts."""
+    an empty dummy's (`empty_dummies`) among them; a dummy that schedules its
+    row (`group_dummies` without `empty_dummies`) routes it, token 0 at
+    position 0, so together they reach one token's experts."""
     if view.moe_rows is None:
         real = min(rows, sum_tokens(view.requests))
         return real, real
     if view.moe_tokens is None:
         return rows, rows
-    dummies = max(view.group_dummies - 1, 0)
+    dummies = 0 if view.empty_dummies else max(view.group_dummies - 1, 0)
     return min(rows, view.moe_tokens), min(rows, view.moe_tokens - dummies)
 
 
