@@ -117,6 +117,45 @@ decoder layer run on each finishing request's last window of rows, the last
 layer on its last row, and the first decoder layer on that window but for its
 compression.
 
+Qwen4-Exp's (Qwen3.8-Flash-Next's), each priced and then gone into, but for
+the hyper-connections, which are priced whole:
+
+- `Qwen4ExpAttention`: query-sparse attention (`qsa_attention`): the
+  indexer's scoring of the complete key groups and the sparse GQA over what
+  it selects, at the K/V and compressed-key formats the layer serves; its Q
+  and K norms in one launch (`qk_norm`), and its sigmoid output gate
+  between the attention and `o_proj`. Its linears, rotary and its indexer's
+  projection, norms and rotary are priced as theirs.
+- `Qwen4ExpHyperConnection`: its kernels over the `hc_count` streams
+  (`hc_mix`) and its low-rank gate's GEMMs. A decoder layer's own mix
+  (`fused_hc`) folds the previous sub-layer's combine into its grouped norm,
+  and runs its down and inject projections as one GEMM; the drafter's layer
+  mixes and combines apart, its norm a pass of its own. The target's last
+  mixer folds the last combine into the streams in its forward and mixes in
+  `compute_logits`, on every row of a step whose LM head samples, under a
+  drafter (`return_hc_state`), else mixes as a layer's; the drafter's mixes
+  its head's input on the rows its LM head samples.
+- `Qwen4ExpGroupedRMSNorm`: one pass over its whole width;
+  `Qwen4ExpRMSNormGated`, GDN's gated output norm, over every value head of
+  the rank.
+- the PLE layer: its n-gram lookup (`embedding`, `ple_embed_dim` a token,
+  the table's ``tp_size`` its all-reduce), its depthwise dilated `Conv1d`
+  (`conv`), its gate, its output's sum, the stream add and the pending
+  combine it materializes first (`hc_mix`); its projections and norms as
+  theirs.
+- `Qwen4ExpModel`: the embedding copied into each stream (`hc_mix`); the
+  root's `embed_tokens`, the model's held twice: nothing.
+- `Qwen4ExpSparseMoeBlock` with its shared expert apart: the shared
+  expert's gated output added to the routed experts' (`act`).
+- the drafter's predictor: its input sum over the streams (`hc_mix`), its
+  `fc_hidden` on each stream of a token.
+
+Above TP 1, where ATOM shards a large forward's tokens over the ranks
+(`ATOM_QWEN4_EXP_SP_MIN_TOKENS`), the model and its drafter are
+unclassified. Qwen3.8 Mono runs a served verify step's decoder layers as one
+program a layer (`atom/models/qwen38/mono/`); the roofline still prices them
+module by module.
+
 `walk` also reads a block drafter's model, `drafter` builds it: DSpark's, as
 V4.1 ships it. Its modules carry its block width (`Module.draft`), and the
 pass that writes its KV over the target's rows is marked apart (`CONTEXT`):
@@ -126,8 +165,8 @@ window before it; the block's LM head, the target's, runs on its vocabulary
 shard, and the Markov sampler on that shard, once a position.
 
 It reads a serial drafter's model too, the MTP layer `EagleProposer` runs once
-for each draft token: Qwen3.5's, DeepSeek-V3's, DeepSeek-V4's, Qwen3-Next's
-and MiMo-V2's (`SERIAL`).
+for each draft token: Qwen3.5's, DeepSeek-V3's, DeepSeek-V4's, Qwen3-Next's,
+MiMo-V2's and Qwen4-Exp's (`SERIAL`).
 Its modules carry its passes, the config's `num_speculative_tokens`
 (`Module.passes`). Each pass runs the first of its MTP layers, since
 `EagleProposer` passes no `spec_step_idx`. A drafter that holds no LM head of
@@ -161,8 +200,8 @@ bound. The `ReplicatedEmbedding` reading also classifies GLM-5.2's target and
 MTP embeddings (`use_replicated_vocab_embed`) and GLM-5.3-Flash's MTP one; no
 step of theirs prices for it, as their DSA layers stay unclassified (#4186).
 Kimi-K2.6's EAGLE 3.1 MLA drafter is not built, and a step under it prices no
-draft (#4190), nor are GLM-5-Next's and Qwen4-Exp's MTP drafters, whose sparse
-attention no roofline class prices (#4186, #4187).
+draft (#4190), nor is GLM-5-Next's MTP drafter, whose sparse attention no
+roofline class prices (#4186).
 
 A module of any other class is gone into when it has children. One without,
 or a listed one in a format or layout not priced here, is unclassified: the
@@ -242,10 +281,23 @@ SERIAL = (
     "atom.models.deepseek_v4_mtp.DeepseekV4MTP",
     "atom.models.qwen3_next_mtp.Qwen3NextMTP",
     "atom.models.mimo_v2_mtp.MiMoV2MTP",
+    "atom.models.qwen4_exp_mtp.Qwen4ExpMTP",
 )
 #: The Eagle3 drafter whose passes it lays out, serially, and its layer.
 EAGLE3 = "atom.models.eagle3_llama.Eagle3LlamaModel"
 EAGLE3_LAYER = "atom.models.eagle3_llama.Eagle3LlamaDecoderLayer"
+#: Qwen4-Exp's modules, read apart (`_qwen`).
+QWEN, QWEN_OPS = "atom.models.qwen4_exp.", "atom.model_ops.qwen4_exp."
+QWEN_LAYER, QWEN_MODEL = QWEN + "Qwen4ExpDecoderLayer", QWEN + "Qwen4ExpModel"
+QWEN_ROOT = QWEN + "Qwen4ExpForConditionalGeneration"
+QWEN_MOE = QWEN + "Qwen4ExpSparseMoeBlock"
+QWEN_GATED_NORM = QWEN + "Qwen4ExpRMSNormGated"
+QWEN_MTP = "atom.models.qwen4_exp_mtp.Qwen4ExpMultiTokenPredictor"
+QSA = QWEN_OPS + "qsa_attention.Qwen4ExpAttention"
+QWEN_HC = QWEN_OPS + "hyperconnection.Qwen4ExpHyperConnection"
+QWEN_NORM = QWEN_OPS + "hyperconnection.Qwen4ExpGroupedRMSNorm"
+QWEN_PLE = QWEN_OPS + "ple_layer.Qwen4ExpPLELayer"
+QWEN_NGRAM = QWEN_OPS + "ple_layer.Qwen4ExpNGramEmbedding"
 #: V4's MTP block, read apart (`walk`), and the MTP layers that all-gather
 #: their `fc`'s output: Qwen3.5's and Qwen3-Next's.
 V4_MTP_BLOCK = "atom.models.deepseek_v4_mtp.MTPBlock"
@@ -473,7 +525,8 @@ def _inside(module, parent) -> bool:
     block's norms in its mixes, an attention's Q and KV norms in their one
     launch, a compressor's norm in its pooling, an indexer's key projection
     and norm in its index keys; or inside a KDA layer's convolution or
-    in-projection (`KDA_HELD`). Or not at all: the indexer norms of a
+    in-projection (`KDA_HELD`); or, Qwen4-Exp's, inside its attention's one
+    Q and K norm launch (`qk_norm`). Or not at all: the indexer norms of a
     MiniMax-M3 sparse layer that reuses an earlier layer's selection."""
     held = ()
     if _is(parent, M3_SPARSE) and parent.skip_index_topk:
@@ -482,6 +535,8 @@ def _inside(module, parent) -> bool:
         held = ("attn_norm", "ffn_norm")
     elif _is(parent, V41_ATTENTION):
         held = ("q_norm", "kv_norm")
+    elif _is(parent, QSA):
+        held = ("q_norm", "k_norm", "qk_norm")
     elif _is(parent, COMPRESSOR):
         held = ("norm",)
     elif _is(parent, V41_INDEXER):
@@ -534,6 +589,8 @@ def _classify(module, name, parent):
         return (*_kda(module, name), DESCEND)
     weight = getattr(module, "weight", None)
     fmt = FORMATS.get(getattr(weight, "dtype", None))
+    if (qwen := _qwen(module, name, parent, fmt)) is not None:
+        return qwen
     if _is(module, V4 + "Block"):
         mix = Module(name, "mhc", (module.hc_mult, module.attn_norm.weight.shape[0]))
         if not _is(module, V4_MTP_BLOCK):
@@ -604,6 +661,8 @@ def _classify(module, name, parent):
         dims = (weight.shape[0], _in_width(module))
         if _is(parent, V4_MTP_BLOCK) and module is parent.h_proj:
             dims += (parent.hc_mult,)  # each residual copy of each token
+        if _is(parent, QWEN_MTP) and module is parent.fc_hidden:
+            dims += (parent.hc_count,)  # each stream of each token
         if gathers := _is(parent, *GATHERED_FC) and module is parent.fc:
             ranks = module.tp_size
         return Module(name, "gemm", dims, fmt, ranks, act=act, gathers=gathers)
@@ -690,6 +749,149 @@ def _eagle3(module, name, parent):
 def _widths(norms) -> int:
     """The widths of `norms` together."""
     return sum(n.weight.shape[0] for n in norms)
+
+
+def _qwen(module, name, parent, fmt):
+    """A Qwen4-Exp module's classification, as `_classify` returns one, or
+    None for a module of any other model (the module docstring's list)."""
+    if _is(module, QSA):
+        return _qsa(module, name)
+    if _is(module, QWEN_HC):
+        found = _hyper_connection(module, name, parent)
+        return (*found, NOTHING) if isinstance(found, list) else found
+    if _is(module, QWEN_NORM):
+        return Module(name, "norm", (module.weight.shape[0],))
+    if _is(module, QWEN_GATED_NORM):
+        heads = parent.num_v_heads // parent.tp_size
+        return Module(name, "norm", (heads * module.weight.shape[0],))
+    if _is(module, QWEN_NGRAM):
+        table = module.ngram_embedding
+        ranks, fmt = getattr(table, "tp_size", 1), FORMATS.get(table.weight.dtype)
+        dims = (module.embedding_dim,)
+        found = fmt and Module(name, "embedding", dims, fmt, ranks=ranks)
+        return found or "a PLE n-gram table in a format no roofline class prices"
+    if _is(parent, QWEN_PLE) and module is parent.conv1d:
+        conv = fmt and Module(name, "conv", (module.weight.shape[0],), fmt)
+        return conv or "a PLE convolution in a format no roofline class prices"
+    if _is(module, QWEN_PLE):
+        # Its gate over the key, query and value, its output's sum with the
+        # convolution's, and in its decoder layer the pending combine folded
+        # into the streams before it and its output added to them after.
+        wide, w, c = module.hc_hidden_size, module.hidden_size, module.hc_count
+        passes = {
+            "combine": (wide + w + c, wide),
+            "gate": (2 * wide + w, wide),
+            "out": (2 * wide, wide),
+            "add": (2 * wide, wide),
+        }
+        if parent.layer_idx == 0:  # no layer before it, no combine pending
+            del passes["combine"]
+        found = [Module(f"{name}.{k}", "hc_mix", d) for k, d in passes.items()]
+        return (*found, DESCEND)
+    if _is(module, QWEN_MODEL):
+        if module.sp_start_layer < module.end_layer and (why := _token_shards()):
+            return why
+        hidden = module.config.hidden_size
+        streams = Module(
+            f"{name}.streams", "hc_mix", (hidden, module.hc_count * hidden)
+        )
+        return streams, DESCEND
+    if _is(parent, QWEN_ROOT) and module is parent.embed_tokens:
+        return NOTHING  # the model's own embedding, held twice
+    if _is(module, QWEN_MOE) and not module.fuse_shared:
+        # The shared expert's output, gated by its sigmoid logit, added to
+        # the routed experts' (`sigmoid_mul`).
+        hidden = module.experts.hidden_size
+        return Module(f"{name}.shared_gate", "act", (hidden,)), DESCEND
+    if _is(module, QWEN_MTP):
+        if why := _token_shards():
+            return why
+        wide = module.hc_count * module.hidden_size
+        summed = Module(f"{name}.add", "hc_mix", (wide + module.hidden_size, wide))
+        return summed, DESCEND
+    return None
+
+
+def _token_shards() -> str | None:
+    """Why a Qwen4-Exp model is refused above TP 1: a forward of at least
+    `ATOM_QWEN4_EXP_SP_MIN_TOKENS` tokens, past the PLE layer in the target
+    and more than 1024 there, runs its hyper-connections, the drafter's input
+    norms and projections, and the indexer's scoring on each rank's share of
+    the tokens (`_SequenceParallel`), which no roofline class prices. None at
+    TP 1, or with it 0."""
+    from atom.utils import envs
+
+    least = envs.ATOM_QWEN4_EXP_SP_MIN_TOKENS
+    if _tp_width() == 1 or least <= 0:
+        return None
+    return (
+        f"each TP rank's share of a forward of {least} tokens or more "
+        "(ATOM_QWEN4_EXP_SP_MIN_TOKENS), which no roofline class prices"
+    )
+
+
+def _qsa(module, name):
+    """Qwen4-Exp's attention: its Q and K norms' one launch, QSA at the K/V
+    and compressed-key formats it serves, and its sigmoid output gate; or why
+    it is refused, under a cache format the roofline does not price."""
+    kv, index = FORMATS.get(module.kv_format), FORMATS.get(module.index_format)
+    if not (kv and index):
+        return (
+            f"QSA over a {module.kv_format} K/V and a {module.index_format} "
+            "index-key cache, which no roofline class prices"
+        )
+    ix, heads, kv_heads = module.indexer, module.num_heads, module.num_kv_heads
+    dim = module.head_dim
+    dims = (heads, kv_heads, dim, ix.token_topk, ix.compress_ratio)
+    dims += (ix.index_n_heads, ix.index_head_dim)
+    return (
+        Module(f"{name}.qk_norm", "norm", ((heads + kv_heads) * dim,)),
+        Module(name, "qsa_attention", dims, kv, index=index),
+        Module(f"{name}.gate", "act", (heads * dim,)),
+        DESCEND,
+    )
+
+
+def _hyper_connection(hc, name, parent):
+    """Qwen4-Exp's hyper-connection as the module its parent runs it in
+    (module docstring): its kernels over the streams and its GEMMs, or why it
+    is refused."""
+    c, w = hc.hc_count, hc.hidden_size
+    wide, rank = c * w, hc.input_mix_weight_down.weight.shape[0]
+    held = getattr(hc.block_inject_weight, "weight", None)
+    inject = 0 if held is None else held.shape[0]
+    fmt = FORMATS.get(hc.input_mix_weight_up.weight.dtype)
+    if not fmt:
+        return "a hyper-connection gate in a format no roofline class prices"
+    gate = Module(f"{name}.gate", "hc_mix", (rank, rank))  # its scaled SiLU
+    up = Module(f"{name}.input_mix_weight_up", "gemm", (wide, rank), fmt)
+    mean = Module(f"{name}.mix", "hc_mix", (2 * wide, w))  # the gated mean
+    combine = Module(f"{name}.combine", "hc_mix", (wide + w + c, wide))
+    drafted = _is(parent, QWEN_MTP)
+    logits = _is(parent, QWEN_MODEL) and parent.return_hc_state
+    if not (drafted or logits or _is(parent, QWEN_LAYER) and not parent.fused_hc):
+        # `mix_fused`: the pending combine and the grouped norm in one kernel,
+        # writing the streams and the normed copy, then one GEMM of the down
+        # and inject projections. The first layer's attention mix has no
+        # combine pending, nor has the PLE layer's, which applies it first:
+        # its norm reads the streams and writes the normed copy alone.
+        alone = _is(parent, QWEN_LAYER) and hc is parent.attn_hyper_connection
+        alone = alone and (parent.layer_idx == 0 or parent.ple is not None)
+        dims = (wide, wide) if alone else (wide + w + c, 2 * wide)
+        norm = Module(f"{name}.hc_norm", "hc_mix", dims)
+        down = Module(
+            f"{name}.input_mix_weight_down", "gemm", (rank + inject, wide), fmt
+        )
+        return [norm, down, gate, up, mean]
+    norm = Module(f"{name}.hc_norm", "norm", (wide,))
+    down = Module(f"{name}.input_mix_weight_down", "gemm", (rank, wide), fmt)
+    mix = [norm, down, gate, up, mean]
+    if logits:
+        return [combine] + [dataclasses.replace(m, logits=True) for m in mix]
+    if drafted:
+        return [dataclasses.replace(m, head=True) for m in mix]
+    project = Module(f"{name}.block_inject_weight", "gemm", (inject, wide), fmt)
+    return [*mix, project, combine]
 
 
 def _in_width(linear) -> int:
