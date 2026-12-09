@@ -63,7 +63,8 @@ On the head of `origin/feature/atomcompass_new`:
   one-server calibration the decode side takes.
 - The model's own guide, such as
   [`scripts/compass/DSV41_MI355.md`](../../../scripts/compass/DSV41_MI355.md) for
-  DeepSeek-V4.1-Flash on MI355X.
+  DeepSeek-V4.1-Flash on MI355X, or [PIT2.md](PIT2.md) for MiniMax-M3.1-Flash's 1P1D search
+  on pit2 with the scripts in `scripts/compass/pit2/`.
 
 ## Step 1. The space file from the recipe
 

@@ -443,8 +443,10 @@ def gathered_off_default(
 def real_rows(own: int, gathered: int | None, tokens: int | None, dummies: int):
     """The real rows a decode step's MoE runs, its others pad rows that route
     to no expert: where its DP group's MoE gathers `gathered` rows, the group's
-    `tokens` with its `dummies` dummy forwards' rows as one, every dummy
-    running the same row, or None where it states no tokens; else its `own`."""
+    `tokens` with the rows of its `dummies` dummy forwards that schedule one as
+    one, every dummy running the same row (an empty dummy's are pad rows,
+    `BatchView.empty_dummies`, none of `tokens`), or None where it states no
+    tokens; else its `own`."""
     if gathered is None:
         return own
     return tokens and tokens - max(dummies - 1, 0)
@@ -763,7 +765,8 @@ class OpGraphBackend(CostBackend):
         if phase == "decode":  # its max, then its mean over B: a pad row holds none
             bound = (phase, t, b, g, top, sum(c for _, c in rows) / b)
         own = sum(r.query_tokens for r in view.requests)
-        real = real_rows(own, view.moe_rows, view.moe_tokens, view.group_dummies)
+        dummies = 0 if view.empty_dummies else view.group_dummies
+        real = real_rows(own, view.moe_rows, view.moe_tokens, dummies)
         bound += (real if phase == "decode" and not draft else None,)
         stated = g is not None and not draft
         bound += (view.group_max_tokens if stated else None, counted_rows(rows))

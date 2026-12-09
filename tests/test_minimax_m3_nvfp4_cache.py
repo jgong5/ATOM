@@ -307,8 +307,10 @@ def test_nvfp4_pages_run_under_mooncake_pd_and_store(kvt):
     ],
 )
 def test_one_transport_that_moves_no_nvfp4_pages_refuses_nvfp4(kvt):
+    # `compass`, Compass's simulated connector, declares NVFP4 pages too (factory.py)
     with pytest.raises(
-        ValueError, match="only under lmcache_offload, mooncake, mooncake_store$"
+        ValueError,
+        match="only under compass, lmcache_offload, mooncake, mooncake_store$",
     ):
         check(kv_transfer_config=kvt, **NV)
 
@@ -395,7 +397,10 @@ def test_moving_nvfp4_pages_does_not_imply_moving_a_draft_dtype(monkeypatch):
         spec.kv_cache_dtype = "fp8"
         with pytest.raises(
             ValueError,
-            match="draft KV dtype fp8 differs.*under lmcache_offload, mooncake_store",
+            match=(
+                "draft KV dtype fp8 differs.*"
+                "under compass, lmcache_offload, mooncake_store"
+            ),
         ):
             _m3(monkeypatch, kv_transfer_config=kvt, speculative_config=spec, **nvfp4)
 
@@ -442,7 +447,10 @@ def test_one_transport_that_moves_no_own_dtype_draft_refuses_it(monkeypatch, kvt
     spec.kv_cache_dtype = "fp8"
     with pytest.raises(
         ValueError,
-        match="draft KV dtype fp8 differs.*under lmcache_offload, mooncake, mooncake_store",
+        match=(
+            "draft KV dtype fp8 differs.*"
+            "under compass, lmcache_offload, mooncake, mooncake_store"
+        ),
     ):
         _m3(
             monkeypatch,

@@ -648,6 +648,37 @@ def test_an_entry_with_no_topology_or_no_store_is_refused():
         fabric.check_entry(run)
 
 
+def test_a_chunked_run_takes_no_term_that_prices_decodes_posts():
+    """Under a chunked transfer prefill moves each write on its rank pair's
+    link and decode posts none, so the NIC model, and the Store model where it
+    moves anything (decode's egress), would price nothing: each is refused by
+    name. The Store model on the CAL moves nothing and stays the identity."""
+    from atom.compass import run as compass_run
+
+    for doc, nic, store in ((CAL, True, False), (C2R2, False, True)):
+        run = run_file(doc, nic, store)
+        assert fabric.check_entry(run).lp
+        run[compass_run.KV_CHUNKED] = True
+        with pytest.raises(FabricRefusal, match=r"chunked transfer \(kv_chunked\)"):
+            fabric.check_entry(run)
+    run = run_file(CAL, False, True)
+    run[compass_run.KV_CHUNKED] = True
+    assert not fabric.check_entry(run).lp
+
+
+def test_a_store_entry_stated_a_writer_rank_is_refused_by_name():
+    """A pipelined prefill's Store entry states a chunk a writer rank (the
+    M3.1 recipe's four stage ranks); the Store owner model was benched at one
+    chunk and prices no pipelined prefill, so it refuses by name."""
+    run = run_file(C2R2, False, True)
+    run["mooncake_store"] = {
+        **STORE,
+        "chunk_bytes": [2654208, 2654208, 2654208, 4612096],
+    }
+    with pytest.raises(FabricRefusal, match="one a writer rank"):
+        fabric.check_entry(run)
+
+
 def test_a_store_model_benched_at_another_chunk_is_refused():
     with pytest.raises(FabricRefusal, match="422400 B chunks"):
         Model(top(CAL), PARAMS, LINK, {"chunk_bytes": 1000}, "dsv41")
