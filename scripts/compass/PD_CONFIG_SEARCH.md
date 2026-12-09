@@ -18,7 +18,10 @@ ADVICE.md's [With an agent](ADVICE.md#with-an-agent) rules.
   server and router run as real code on a simulated clock, and each step costs
   what a step linear law predicts, fitted on records a real server wrote on GPUs
   ([the design](../../atom/compass/design/README.md)). A search runs on CPUs;
-  only a calibration takes GPUs.
+  only a calibration takes GPUs. A search with no calibration may price every step
+  by the step roofline alone, from each side's memory readings:
+  [ROOFLINE.md](ROOFLINE.md) walks one on DeepSeek-V4.1-Flash's P DEP4 and D DEP8,
+  with what it leaves uncharged.
 - **A law is keyed per instance configuration**: the model, the platform, ATOM's
   source and the instance's engine config (`atom/compass/run/step_grid.py::keyed`:
   TP and DP widths, expert parallel, MoE backend, capture sizes, speculative

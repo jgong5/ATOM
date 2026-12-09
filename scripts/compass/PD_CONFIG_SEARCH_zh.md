@@ -5,7 +5,7 @@
 
 ## 寻优依据什么
 
-- **只预测前向。** ATOM 的调度器、前缀缓存、API server 和路由作为真实代码跑在仿真时钟上，每一步的耗时由 step linear law 预测，law 拟合自真实服务在 GPU 上写下的录制（[设计文档](../../atom/compass/design/README.md)）。寻优只用 CPU，只有校准要用 GPU。
+- **只预测前向。** ATOM 的调度器、前缀缓存、API server 和路由作为真实代码跑在仿真时钟上，每一步的耗时由 step linear law 预测，law 拟合自真实服务在 GPU 上写下的录制（[设计文档](../../atom/compass/design/README.md)）。寻优只用 CPU，只有校准要用 GPU。不做校准时，寻优也可以只用 step roofline 给每一步计价，只需每一侧的显存读数：[ROOFLINE_zh.md](ROOFLINE_zh.md) 在 DeepSeek-V4.1-Flash 的 P DEP4 和 D DEP8 上走一遍，并说明它不计哪些时间。
 - **law 按实例配置建键**：模型、平台、ATOM 源码，以及实例的引擎配置（`atom/compass/run/step_grid.py::keyed`：TP 和 DP 宽度、专家并行、MoE 后端、capture 档位、投机解码方法、性能相关的环境变量）。键里没有实例个数，也没有并发，所以同一对 prefill、decode 配置上的所有 xPyD 共用这一对的 laws：实例个数只花 CPU，每种实例形状只校准一次。
 - **一次寻优同时覆盖两件事。** 实例个数是一个维度的取值，某一侧的并行方式是另一个维度的取值（[第 1 步](#1-填写-space-文件)）；候选是它们的乘积，再减去 `exclude` 去掉的组合。
 - **模型拒绝的形状也是结果。** DeepSeek-V4.1 拒绝流水线并行和上下文并行等（`atom/models/deepseek_v41/config.py::validate_runtime_config`）：检查会把这样的候选打印为 `refused`，附 ATOM 的原话，它不进入寻优。
