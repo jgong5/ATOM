@@ -16,8 +16,8 @@ module's own per-rank parameter shapes and attributes:
   GEMM and its all-gather. A target's at TP 1 under a data-parallel group
   that shards its vocabulary on a decode (`_dp_head`) carries that group's
   width and the logits a row its exchange holds.
-- `RMSNorm`, `GemmaRMSNorm`, `RMSNormGated`: one pass over the weight's
-  width; an `RMSNorm` built with `fused_allreduce` joins its all-reduce
+- `RMSNorm`, `GemmaRMSNorm`, `RMSNormGated`, `LayerNorm`: one pass over the
+  weight's width; an `RMSNorm` built with `fused_allreduce` joins its all-reduce
   inside the norm, and so do the norms MiniMax-M3's decoder reduces the
   sub-layer before them in: a decoder layer's two, but the first layer's
   input norm, and the model's final norm.
@@ -40,15 +40,18 @@ module's own per-rank parameter shapes and attributes:
   two batched GEMMs on a decode step, over each request's context on a
   prefill one, gathered out of the cache where the prefill holds cached
   tokens, the cached ones alone past ATOM's `attn_prefill_chunk_size`.
-  Dense MLA whose KV is sharded over a decode context-parallel group, with
-  query replication, the projection before the merge and the all-to-all
-  merge (Kimi-K3's at DCP8), carries the group: its decode kernel runs the
+  GLM-5-Next's sparse MLA (its `Glm5NextMLAAttention`'s) carries the top k
+  each query attends, `index_topk`, its up-projection too. Dense MLA whose
+  KV is sharded over a decode context-parallel group, with query
+  replication, the projection before the merge and the all-to-all merge
+  (Kimi-K3's at DCP8), carries the group: its decode kernel runs the
   group's heads over this rank's share of the entries, its absorbed products
   run at the group's heads, and its query projection (`Module.qrep`) at the
-  group's heads on a decode row and this rank's on a prefill one. Sparse
-  MLA, MLA under a decode context-parallel group in any other form, and its
-  fp8 forms switched on by `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` and
-  `ATOM_USE_TRITON_MXFP4_BMM`, are unclassified.
+  group's heads on a decode row and this rank's on a prefill one. Any other
+  sparse MLA, sparse MLA or MLA in any other form under a decode
+  context-parallel group, and its fp8 forms switched on by
+  `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` and `ATOM_USE_TRITON_MXFP4_BMM`, are
+  unclassified.
 - `SiluAndMul`, Kimi-K3's `SituAndMul`: the input width of the one
   row-parallel linear beside it.
 - Kimi-K3's `KimiKDAAttention` (GLM-5.3-Flash's too), priced and then gone
@@ -57,6 +60,8 @@ module's own per-rank parameter shapes and attributes:
   Its in-projection is one GEMM, its beta and forget-gate projections folded
   into it after load; its q, k and v convolutions run as the one. Its
   `KimiRMSNormGated` normalizes each head of a token by its gate.
+- a plain `torch.nn.Linear` with fp32 weights (GLM-5-Next's router gate): a
+  GEMM of its weight, its input and output in fp32.
 - a torch or transformers activation module, the vision towers, a NoPE
   model's identity rotary, and V4's rotary tables: nothing. ATOM's text
   stacks call no bare activation module (GDN holds one it never calls), the
@@ -117,6 +122,30 @@ bf16, fp8 or fp4 is unclassified:
 - the final norm, as V4's: in `compute_logits` alone
   (`DeepseekV41RuntimeModel.compute_logits`), on a step whose LM head samples.
 
+GLM-5-Next's (GLM-5.3-Flash's), each priced and then gone into; its KDA
+layers are Kimi-K3's, above:
+
+- `Glm5NextDecoderLayer`: two hyper-connection mixes, as V4's `Block`
+  (`Glm5NextHyperConnection`: the same mixing layout, aiter's `mhc_pre` and
+  `mhc_post`); its two norms run inside them, and the connection, which holds
+  no weight, prices nothing itself.
+- `Glm5NextMLP`: its clamped SwiGLU (`swiglu_oai_split`, a function), at the
+  input width of its down-projection.
+- `Glm5NextIndexer`, on its pooled path (`use_kpool`; its unpooled one is
+  unclassified): its query's Hadamard rotation and fp8 quantization
+  (`fwht128_quant_fp8`), one pass over its heads written in fp8, and
+  `sparse_attn_indexer_kpool`, which pools each `index_kpool` tokens' keys
+  into the index cache and scores each query against the pooled keys before
+  it, at fp8, but for a prefill's queries where its MLA runs dense; its key
+  norm, a `LayerNorm`, as a norm; `DeepseekV32IndexerCache`, which only holds
+  that cache, nothing.
+- its MLA (`Attention` under `Glm5NextMLAAttention`), sparse over the top
+  `index_topk` tokens, as the MLA above.
+
+The model's widening of the embedding into its residual copies and its mean of
+them before the final norm, tensor operations in its forward and no module's,
+are left out of this lower bound.
+
 On a prefill that replays its decoder (`replay`), its layers after the first
 decoder layer run on each finishing request's last window of rows, the last
 layer on its last row, and the first decoder layer on that window but for its
@@ -131,8 +160,8 @@ window before it; the block's LM head, the target's, runs on its vocabulary
 shard, and the Markov sampler on that shard, once a position.
 
 It reads a serial drafter's model too, the MTP layer `EagleProposer` runs once
-for each draft token: Qwen3.5's, DeepSeek-V3's, DeepSeek-V4's, Qwen3-Next's
-and MiMo-V2's (`SERIAL`).
+for each draft token: Qwen3.5's, DeepSeek-V3's, DeepSeek-V4's, Qwen3-Next's,
+MiMo-V2's and GLM-5-Next's (`SERIAL`).
 Its modules carry its passes, the config's `num_speculative_tokens`
 (`Module.passes`). Each pass runs the first of its MTP layers, since
 `EagleProposer` passes no `spec_step_idx`. A drafter that holds no LM head of
@@ -145,7 +174,11 @@ reduces its residual copies (`hc_head`, by its own mixing weights) and
 norms the result, on the rows the head samples alone (`Module.head`,
 `DeepseekV4MTPModel._head_input`). Qwen3.5's and Qwen3-Next's all-gather
 their `fc`'s output over the TP group. MiMo-V2's MTP block attends a sliding
-window, priced over it as the target's windowed layers are. Where a
+window, priced over it as the target's windowed layers are. GLM-5-Next's
+MTP layer, a plain residual block with no hyper-connection, runs its indexer
+in the first pass alone where its config shares the selection with the later
+passes (`index_share_for_mtp_iteration`, `EagleProposer.share_mtp_indices`),
+which attend that selection. Where a
 data-parallel group shards a draft's argmax (`ATOM_DP_DRAFT_ARGMAX`, a head
 at TP 1, its vocabulary split evenly), its LM head carries the group's width
 and the most rows it shards (`ParallelLMHead._can_use_dp_sharded_argmax`).
@@ -164,10 +197,10 @@ target's aux capture, the concatenation `fc` reads and, with `norm_output`
 off, the plain residual add that ends its forward are left out of this lower
 bound. The `ReplicatedEmbedding` reading also classifies GLM-5.2's target and
 MTP embeddings (`use_replicated_vocab_embed`) and GLM-5.3-Flash's MTP one; no
-step of theirs prices for it, as their DSA layers stay unclassified (#4186).
+step of GLM-5.2's prices for it, as its DSA layers stay unclassified.
 Kimi-K2.6's EAGLE 3.1 MLA drafter is not built, and a step under it prices no
-draft (#4190), nor are GLM-5-Next's and Qwen4-Exp's MTP drafters, whose sparse
-attention no roofline class prices (#4186, #4187).
+draft (#4190), nor is Qwen4-Exp's MTP drafter, whose sparse attention no
+roofline class prices (#4187).
 
 A module of any other class is gone into when it has children. One without,
 or a listed one in a format or layout not priced here, is unclassified: the
@@ -211,7 +244,8 @@ SPARSE_MHA = OPS + "attention_mha.SparseMHAPagedAttentionImpl"
 INDEX_FORMATS = ("bf16", "fp8", "fp4")
 FP8_MOE = OPS + "moe.Fp8MoEMethod"
 NORMS = tuple(
-    OPS + "layernorm." + n for n in ("RMSNorm", "GemmaRMSNorm", "RMSNormGated")
+    OPS + "layernorm." + n
+    for n in ("RMSNorm", "GemmaRMSNorm", "RMSNormGated", "LayerNorm")
 )
 #: Modules that price nothing: activation modules ATOM's text stacks hold and
 #: never call, and the vision towers.
@@ -247,6 +281,7 @@ SERIAL = (
     "atom.models.deepseek_v4_mtp.DeepseekV4MTP",
     "atom.models.qwen3_next_mtp.Qwen3NextMTP",
     "atom.models.mimo_v2_mtp.MiMoV2MTP",
+    "atom.models.glm5_next_mtp.Glm5NextMTP",
 )
 #: The Eagle3 drafter whose passes it lays out, serially, and its layer.
 EAGLE3 = "atom.models.eagle3_llama.Eagle3LlamaModel"
@@ -282,6 +317,14 @@ ACTS = (OPS + "activation.SiluAndMul", K3 + "model.SituAndMul")
 #: load (`KimiKDAAttention.process_weights_after_loading`).
 KDA_HELD = ("q_conv1d", "k_conv1d", "v_conv1d", "b_proj", "f_a_proj")
 KDA_HELD += ("g_a_proj", "g_b_proj")
+GLM = "atom.models.glm5_next."
+#: GLM-5-Next's decoder layer and its hyper-connection, whose mixes fold the
+#: layer's two norms; its MLA attention, the k-pool indexer it drives and the
+#: index cache that indexer writes; its dense FFN.
+GLM_LAYER, GLM_HC = GLM + "Glm5NextDecoderLayer", GLM + "Glm5NextHyperConnection"
+GLM_MLA, GLM_INDEXER = GLM + "Glm5NextMLAAttention", GLM + "Glm5NextIndexer"
+INDEX_CACHE = "atom.models.deepseek_v2.DeepseekV32IndexerCache"
+GLM_MLP = GLM + "Glm5NextMLP"
 LAYER = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
 
 
@@ -467,24 +510,34 @@ def _drafts_kv(module, parent) -> bool:
 
 
 def _before_passes(module, parent) -> bool:
-    """Whether `module` runs once a step, before its Eagle3 drafter's first
-    pass: the drafter's `fc` and its aux chunks' norms (`fc_norm`)."""
+    """Whether `module` runs once a step, in its serial drafter's first pass
+    alone: an Eagle3 drafter's `fc` and its aux chunks' norms (`fc_norm`),
+    before that pass; a GLM-5-Next MTP layer's indexer where its config shares
+    the first pass's selection with the later ones
+    (`index_share_for_mtp_iteration`), as `EagleProposer.share_mtp_indices`
+    reads it."""
     held = ("fc", "fc_norm") if _is(parent, EAGLE3) else ()
+    if _is(parent, GLM_MLA):
+        shares = getattr(parent.config, "index_share_for_mtp_iteration", False)
+        held = ("indexer",) if shares else ()
     return any(module is getattr(parent, h, None) for h in held)
 
 
 def _inside(module, parent) -> bool:
-    """Whether `module` runs inside a kernel its V4.1 parent is priced as: a
-    block's norms in its mixes, an attention's Q and KV norms in their one
-    launch, a compressor's norm in its pooling, an indexer's key projection
-    and norm in its index keys; or inside a KDA layer's convolution or
-    in-projection (`KDA_HELD`). Or not at all: the indexer norms of a
-    MiniMax-M3 sparse layer that reuses an earlier layer's selection."""
+    """Whether `module` runs inside a kernel its V4.1 or GLM-5-Next parent is
+    priced as: a block's or a GLM layer's norms in its mixes, an attention's
+    Q and KV norms in their one launch, a compressor's norm in its pooling,
+    an indexer's key projection and norm in its index keys; or inside a KDA
+    layer's convolution or in-projection (`KDA_HELD`). Or not at all: the
+    indexer norms of a MiniMax-M3 sparse layer that reuses an earlier
+    layer's selection."""
     held = ()
     if _is(parent, M3_SPARSE) and parent.skip_index_topk:
         held = ("index_q_norm", "index_k_norm")
     elif _is(parent, V41_BLOCK):
         held = ("attn_norm", "ffn_norm")
+    elif _is(parent, GLM_LAYER):
+        held = ("input_layernorm", "post_attention_layernorm")
     elif _is(parent, V41_ATTENTION):
         held = ("q_norm", "kv_norm")
     elif _is(parent, COMPRESSOR):
@@ -537,6 +590,15 @@ def _classify(module, name, parent):
         return NOTHING
     if _is(module, KDA):
         return (*_kda(module, name), DESCEND)
+    if _is(module, GLM_LAYER):
+        width = module.input_layernorm.weight.shape[0]
+        mix = Module(name, "mhc", (module.hc.hc_mult, width))
+        return mix, mix, DESCEND
+    if _is(module, GLM_INDEXER):
+        found = _kpool_index(module, name)
+        return found and (*found, DESCEND)
+    if _is(module, GLM_MLP):
+        return Module(name, "act", (_in_width(module.down_proj),)), DESCEND
     weight = getattr(module, "weight", None)
     fmt = FORMATS.get(getattr(weight, "dtype", None))
     if _is(module, V4 + "Block"):
@@ -580,6 +642,10 @@ def _classify(module, name, parent):
         if not _first_stage():
             return NOTHING
         return Module(name, "embedding", (weight.shape[1],), ranks=module.tp_size)
+    if _is(module, "torch.nn.modules.linear.Linear") and weight.dtype == torch.float32:
+        # Its input cast to fp32, its output fp32 (GLM-5-Next's router gate).
+        dims = (weight.shape[0], weight.shape[1])
+        return Module(name, "gemm", dims, "fp32", act="fp32")
     if _is(module, OPS + "linear.LinearBase", "torch.nn.modules.linear.Linear"):
         if not fmt:
             return None
@@ -604,8 +670,11 @@ def _classify(module, name, parent):
             mla, kv = attention.impl, FORMATS.get(attention.kv_cache_dtype)
             dims = (mla.num_heads, mla.qk_nope_head_dim, mla.v_head_dim)
             dims += (_in_width(module),)
+            top = mla.topk_tokens if mla.is_sparse_mla else 0
             if (dcp := _dcp(mla)) > 1:
-                dims += (dcp,)
+                dims += (top, dcp)
+            elif top:
+                dims += (top,)
             chunk = get_current_atom_config().attn_prefill_chunk_size
             return kv and Module(name, "mla_up", dims, fmt, act=act, kv=kv, chunk=chunk)
         dims = (weight.shape[0], _in_width(module))
@@ -641,7 +710,7 @@ def _classify(module, name, parent):
     if _is(module, OPS + "paged_attention.Attention"):
         kv = FORMATS.get(module.kv_cache_dtype)
         if module.use_mla:
-            return kv and _mla(module.impl, name, kv)
+            return kv and _mla(module.impl, name, kv, _is(parent, GLM_MLA))
         # An impl a model plugs in, even one derived from the dense one (as
         # MiniMax-M3's sparse attention is), runs a kernel of its own.
         impl = type(module.impl)
@@ -668,6 +737,8 @@ def _classify(module, name, parent):
         down = [c for c in parent.children() if _is(c, ROW)]
         return len(down) == 1 and Module(name, "act", (_in_width(down[0]),)) or None
     if _is(module, *VISION, NOPE, V4_ROPE, PP_MISSING, *V41_SILENT):
+        return NOTHING
+    if _is(module, GLM_HC, INDEX_CACHE):
         return NOTHING
     if type(module).__module__.startswith(SILENT):
         return NOTHING
@@ -783,26 +854,29 @@ def _dspark(module, name):
     )
 
 
-def _mla(impl, name, kv):
-    """MLA attention's `Module` from its `MLAAttention` impl, or None where it
-    runs sparse, its prefill attention in fp8, or its KV sharded over a decode
-    context-parallel group in a form other than Kimi-K3's: dense, the decode's
-    query replicated (`_qrep_width`), the output projected before the merge
-    (`pbm_enabled`) and the partials merged by one all-to-all
-    (`dcp_comm_backend` ``a2a``). Under that group its `ranks` are the group
-    and its dims go on with the heads its decode kernel runs
-    (`dcp_kernel_num_heads`)."""
-    if impl.is_sparse_mla or impl.use_flydsl_fp8_prefill_attn:
+def _mla(impl, name, kv, glm=False):
+    """MLA attention's `Module` from its `MLAAttention` impl, carrying the top
+    k each query attends where it runs GLM-5-Next's sparse MLA (`glm`); None
+    where it runs any other sparse MLA, its prefill attention in fp8, or its
+    KV sharded over a decode context-parallel group in a form other than
+    Kimi-K3's: dense, the decode's query replicated (`_qrep_width`), the
+    output projected before the merge (`pbm_enabled`) and the partials merged
+    by one all-to-all (`dcp_comm_backend` ``a2a``). Under that group its
+    `ranks` are the group and its dims go on with 0 for the top k and the
+    heads its decode kernel runs (`dcp_kernel_num_heads`)."""
+    if impl.is_sparse_mla and not glm or impl.use_flydsl_fp8_prefill_attn:
         return None
     dcp = _dcp(impl)
-    if dcp > 1 and not (
-        _qrep_width(impl) and impl.pbm_enabled and impl.dcp_comm_backend == "a2a"
-    ):
+    form = _qrep_width(impl) and impl.pbm_enabled and impl.dcp_comm_backend == "a2a"
+    if dcp > 1 and (impl.is_sparse_mla or not form):
         return None
     dims = (impl.num_heads, impl.padded_num_heads, impl.kv_lora_rank)
     dims += (impl.qk_rope_head_dim, impl.qk_nope_head_dim, impl.v_head_dim)
+    top = impl.topk_tokens if impl.is_sparse_mla else 0
     if dcp > 1:
-        dims += (impl.dcp_kernel_num_heads,)
+        dims += (top, impl.dcp_kernel_num_heads)
+    elif top:
+        dims += (top,)
     return Module(name, "mla_attention", dims, kv, dcp)
 
 
@@ -851,6 +925,24 @@ def _m3_sparse(attention, name, kv):
     dims += (impl.topk, SPARSE_BLOCK_SIZE)
     dims += (0 if impl.skip_index_topk else impl.num_idx_heads, impl.index_head_dim)
     return Module(name, "block_sparse_attention", dims, kv, index=index)
+
+
+def _kpool_index(module, name):
+    """GLM-5-Next's k-pool indexer outside its linears and key norm
+    (`Glm5NextIndexer.forward_impl`): its query's Hadamard rotation and fp8
+    quantization (`fwht128_quant_fp8`), a pass over its heads written in fp8;
+    and `sparse_attn_indexer_kpool`, at its heads, head dim, pool width and
+    the top k (`index_topk`) its attention runs sparse past, its query,
+    pooled keys and scores in fp8. None on its unpooled path (`use_kpool`
+    off), DeepSeek-V3.2's indexer."""
+    if not module.use_kpool():
+        return None
+    width = module.n_head * module.head_dim
+    dims = (module.n_head, module.head_dim, module.index_kpool, module.topk_tokens)
+    return (
+        Module(f"{name}.fwht", "rotary", (width, width)),
+        Module(name, "kpool_index", dims, "fp8"),
+    )
 
 
 def _mla_up_of(linear, parent):

@@ -33,11 +33,11 @@ from atom.compass.run import modules
 from atom.compass.spec import MachineSpec
 
 #: Heads, the decode kernel's padded heads, latent, rope, no-rope and value;
-#: under a DCP group of 2, the 8 heads its decode kernel runs for the group's
-#: 4 real ones.
-DCP = mla.MLA + (8,)
-#: Heads, no-rope and value widths, latent width, and the group of 2.
-UP = (2, 6, 5, 8, 2)
+#: dense (no top k); under a DCP group of 2, the 8 heads its decode kernel
+#: runs for the group's 4 real ones.
+DCP = mla.MLA + (0, 8)
+#: Heads, no-rope and value widths, latent width, dense, and the group of 2.
+UP = (2, 6, 5, 8, 0, 2)
 #: A decode row's 1 and 2 query tokens over 10 and 7 entries: 23 causal pairs.
 DECODE = [(1, 10, True), (2, 7, True)]
 #: A prefill row of 4 new tokens over 6 cached ones: 34 causal pairs.
@@ -135,15 +135,16 @@ K3_MLA = {
         {"qrep_enabled": False},
         # The segmented layout gathers the query even with replication on.
         {"use_seg_mla": True},
-        {"is_sparse_mla": True},
+        # GLM-5-Next's sparse MLA, classified at DCP 1.
+        {"is_sparse_mla": True, "topk_tokens": 2048},
     ],
     ids=["mailbox", "ag_rs", "no-pbm", "no-qrep", "seg", "sparse"],
 )
 def test_another_dcp_form_or_a_sparse_layer_stays_unclassified(form):
     assert modules._mla(SimpleNamespace(**K3_MLA), "attn", "fp8") == Module(
-        "attn", "mla_attention", (12, 16, 512, 64, 128, 128, 96), "fp8", 8
+        "attn", "mla_attention", (12, 16, 512, 64, 128, 128, 0, 96), "fp8", 8
     )
-    assert modules._mla(SimpleNamespace(**K3_MLA | form), "attn", "fp8") is None
+    assert modules._mla(SimpleNamespace(**K3_MLA | form), "attn", "fp8", True) is None
 
 
 def test_an_mla_at_dcp_1_is_read_as_before():
@@ -215,8 +216,8 @@ def test_kimi_k3_at_tp8_dcp8_classifies_every_module_its_mla_over_the_group():
     # the group's 96 heads of 192 on a decode row. The linears read bf16:
     # this build quantizes none of the attention's.
     assert found == {
-        ("attn", "mla_attention", (12, 16, 512, 64, 128, 128, 96), "fp8", 8, 0): 24,
-        ("kv_b_proj", "mla_up", (12, 128, 128, 512, 8), "bf16", 1, 0): 24,
+        ("attn", "mla_attention", (12, 16, 512, 64, 128, 128, 0, 96), "fp8", 8, 0): 24,
+        ("kv_b_proj", "mla_up", (12, 128, 128, 512, 0, 8), "bf16", 1, 0): 24,
         ("q_b_proj", "gemm", (96 * 192, 1536), "bf16", 1, 8): 24,
     }
     assert {"roofline.mla_attention", "roofline.mla_up"} <= {t.name for t in terms}

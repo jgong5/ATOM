@@ -61,7 +61,16 @@ from atom.compass.backends.step_labels import CLOCK, TRACE
 from atom.compass.drive import jit_cache
 from atom.compass.drive.gpu import KFD, hip_visible, quiet
 from atom.compass.drive.identity import _device, _stack, clock_ns, identity
-from atom.compass.run import ATOM_ARGS, CLOCK_ENV, ENV, OP_GRAPH, _machine, _write_whole
+from atom.compass.run import (
+    ATOM_ARGS,
+    CLOCK_ENV,
+    ENV,
+    KEEP_ENV,
+    KEPT_PREFIX,
+    OP_GRAPH,
+    _machine,
+    _write_whole,
+)
 from atom.utils import set_ulimit
 from atom.utils.arg_parser import FlexibleArgumentParser
 
@@ -288,12 +297,16 @@ def serve(
 def drop_compiled(log) -> None:
     """Remove each directory ATOM derived in its compiled-graph cache that the
     stopped server's log `log` names. A directory configured outside the cache
-    root stays."""
+    root stays, and under `KEEP_ENV` so does a kept one."""
     root = Path(CACHE_ROOT, "torch_compile_cache")
     text = Path(log).read_text("utf-8", "replace")
+    keep = os.environ.get(KEEP_ENV) == "1"
     for used in map(Path, CACHE_LINE.findall(text)):
         if used.is_relative_to(root) and used != root:
-            shutil.rmtree(root / used.relative_to(root).parts[0], ignore_errors=True)
+            top = used.relative_to(root).parts[0]
+            if keep and top.startswith(KEPT_PREFIX):
+                continue  # `KEEP_ENV`: the next start reuses it
+            shutil.rmtree(root / top, ignore_errors=True)
 
 
 def _model(atom_args) -> str:

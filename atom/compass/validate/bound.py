@@ -387,8 +387,10 @@ def text(report: dict) -> str:
 
 def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str):
     """ATOM's config for its arguments, and the model it builds on the meta
-    device with no driver, `arch` declared, its post-load hooks run as a
-    simulated run's are."""
+    device with no driver, `arch` declared, its quantization config's layer
+    names remapped to the model's modules first, as `model_setup.get_model`
+    remaps them (GLM-5.3-Flash's KDA in-projection fusion reads them), its
+    post-load hooks run as a simulated run's are."""
     import torch
 
     from atom.compass.capture import driverless
@@ -408,10 +410,19 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str):
     set_current_atom_config(config)
     from atom.models.registry import support_model_arch_dict
 
-    model_class = support_model_arch_dict[config.hf_config.architectures[0]]
+    model_class = resolve_obj_by_qualname(
+        support_model_arch_dict[config.hf_config.architectures[0]]
+    )
+    config.quant_config.remap_layer_name(
+        config.hf_config,
+        packed_modules_mapping=getattr(model_class, "packed_modules_mapping", {}),
+        quant_exclude_name_mapping=getattr(
+            model_class, "quant_exclude_name_mapping", {}
+        ),
+    )
     torch.set_default_dtype(config.torch_dtype)
     with FactoriesOnMeta():
-        tree = resolve_obj_by_qualname(model_class)(config)
+        tree = model_class(config)
         process_weights_after_loading(tree)
     return config, tree
 
