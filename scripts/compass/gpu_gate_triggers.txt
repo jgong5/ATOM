@@ -11,7 +11,7 @@
 #
 # THE RULE: an atom module named by an excluded test is a blind spot unless a
 # CPU-gate test that actually runs names it too. Imports are read at any
-# indentation on the excluded side -- 2199 of this tree's `import atom.*`
+# indentation on the excluded side -- 2216 of this tree's `import atom.*`
 # lines are indented -- but coverage is credited only for a module-level import
 # in a CPU-gate file that collects at least one test, because those are the only
 # imports that provably execute. At 236abfd9a the MODULE-LEVEL half carried both
@@ -44,18 +44,18 @@
 #
 # A trailing / matches the whole subtree.
 #
-# Measured at d34359349bcf5dbdeca7ce8f737ea509910aec17 over this tree:
-#   tests/       1456 files  = 92 in tests/plugin/ + 100 excluded + 1264 CPU gate
-#   CPU gate     1179 files collect >=1 test, 85 collect none
-#   imports      2199 indented `import atom.*` lines in non-plugin test files
-#   collected  27137 tests by --collect-only. A run of the same set reports
-#              the same 27137 outcomes. Its "skipped" total is LARGER than any
+# Measured at 62af72c19dc3a3ee67b8700de3b79dd806df1cbb over this tree:
+#   tests/       1479 files  = 92 in tests/plugin/ + 100 excluded + 1287 CPU gate
+#   CPU gate     1202 files collect >=1 test, 85 collect none
+#   imports      2216 indented `import atom.*` lines in non-plugin test files
+#   collected  27425 tests by --collect-only. A run of the same set reports
+#              the same 27425 outcomes. Its "skipped" total is LARGER than any
 #              skip count here, because a module-level skip in one of the 85
 #              files that collect nothing is counted as skipped without ever
 #              becoming a collected test. This file states the set; gate_cpu.sh
 #              prints the run, and is the only source for its outcome counts.
 #   candidates    269 paths named by an excluded test, any indentation
-#   covered       568 paths named at module level by a live CPU-gate file
+#   covered       570 paths named at module level by a live CPU-gate file
 #   triggers      136 derived paths below, then 4 listed by name
 atom/distributed/pcp_utils.py
 atom/distributed/pp_comm.py
