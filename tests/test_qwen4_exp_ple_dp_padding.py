@@ -24,6 +24,19 @@ import torch
 pytest.importorskip("triton")
 pytest.importorskip("aiter.ops.enum", exc_type=ImportError)
 
+# aiter resolves the GPU arch and its FP8 dtype when its modules are imported. A
+# host with no driver has neither: the arch probe falls back to jax, and the
+# FP8 dtype comes out as uint8 (the QSA module takes its finfo at import).
+# Everything here runs on the host, so state MI355X's (gfx950) when the probes
+# found none.
+from aiter.ops.triton.utils._triton import arch_info  # noqa: E402
+from aiter.utility import dtypes as aiter_dtypes  # noqa: E402
+
+if arch_info._CACHED_ARCH is None:
+    arch_info._CACHED_ARCH = "gfx950"
+if not aiter_dtypes.fp8.is_floating_point:
+    aiter_dtypes.fp8 = torch.float8_e4m3fn
+
 from atom.model_ops.attentions import qwen4_exp_attn
 from atom.model_ops.attentions.token_layout.batch_ids import build_cu_seqlens
 from atom.model_ops.qwen4_exp.ops import ple as ple_ops
