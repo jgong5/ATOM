@@ -506,6 +506,49 @@ def test_a_drafter_s_moe_draws_its_ids_over_its_own_experts():
     assert [len(loads) for loads in stub.loads] == [384, 128]
 
 
+def test_the_peer_embedding_binds_over_rows_filled_on_the_device(monkeypatch):
+    """The bench builds the drafter's parameters on the meta device, where a
+    weight's `data_ptr` is 0, and a `PeerEmbedding` takes its embedding's
+    address once, as it binds: its rows are filled first, or every read of
+    `write_peer_stream_state` faults on the card (291 of 293 points measured,
+    its two refused as "the measuring process died", before the fill). The
+    modules that reach a GPU driver as they import stand in here."""
+    from atom import model_loader, model_ops
+    from atom.compass import capture
+
+    bound, filled = [], []
+    driverless = SimpleNamespace(PeerView="every address this rank's")
+    peer_embedding = SimpleNamespace(PeerView="exchanged handles")
+    peer_embedding.PeerEmbedding = (
+        lambda embed, group: bound.append(
+            (embed.weight.device.type, filled[:], peer_embedding.PeerView, group)
+        )
+        or "peer"
+    )
+    loader = SimpleNamespace(
+        initialize_dummy_weights=lambda module, mode: filled.append(mode)
+    )
+    for package, name, module in (
+        (capture, "driverless", driverless),
+        (model_ops, "peer_embedding", peer_embedding),
+        (model_loader, "loader", loader),
+    ):
+        monkeypatch.setitem(sys.modules, f"{package.__name__}.{name}", module)
+        monkeypatch.setattr(package, name, module, raising=False)
+
+    class Embedding(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            meta = torch.empty(8, 4, dtype=torch.bfloat16, device="meta")
+            self.weight = torch.nn.Parameter(meta, requires_grad=False)
+
+    draft = SimpleNamespace(embed=Embedding())
+
+    assert ops._bind_peer_embedding(draft, torch.device("cpu")) == "peer"
+    assert bound == [("cpu", ["xavier"], "every address this rank's", None)]
+    assert draft._embed_peer == "peer"
+
+
 #: Trace run b's engine arguments past the model and TP, in the setup a capture
 #: holds: a BF16 KV cache, an FP8 index plane, and V4.1's mono decode off.
 CELL = (

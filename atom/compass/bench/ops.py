@@ -2440,7 +2440,9 @@ class Stub:
                     referenced(self.runner, key) if module else self.contexts.get(key)
                 )
                 if module and held is None and key == DSPARK_PEER:
-                    held = _bind_peer_embedding(self.runner.drafter.model)
+                    held = _bind_peer_embedding(
+                        self.runner.drafter.model, self.runner.device
+                    )
                 if isinstance(held, torch.nn.Module):
                     _fill(held, self.runner.device)
                 return (_module_copy(held) if fresh else held) if module else key
@@ -4144,16 +4146,22 @@ def _fill(module, device) -> None:
     initialize_dummy_weights(module, "xavier")
 
 
-def _bind_peer_embedding(draft):
+def _bind_peer_embedding(draft, device):
     """V4.1 DSpark's `PeerEmbedding`, which its draft binds on its first eager
     draft step (`_bind_embedding`), a step no measurement runs: bound to the
     draft as a capture binds it, every shard's address this rank's own
     (`driverless.PeerView`, no handle exchange). Its leaf then reads each
     anchor's row from this rank's shard, in its own HBM rather than a peer's
-    across the fabric: the same rows and bytes, not the remote latency."""
+    across the fabric: the same rows and bytes, not the remote latency.
+
+    The bench builds the drafter's parameters on the meta device, whose
+    `data_ptr` is 0, and a `PeerEmbedding` takes its embedding's address
+    once, as it binds: the rows are filled on `device` first (`_fill`), or
+    each read of the leaf faults on the card and its measuring process dies."""
     from atom.compass.capture import driverless
     from atom.model_ops import peer_embedding
 
+    _fill(draft.embed, device)
     with patch.object(peer_embedding, "PeerView", driverless.PeerView):
         draft._embed_peer = peer_embedding.PeerEmbedding(draft.embed, None)
     return draft._embed_peer
