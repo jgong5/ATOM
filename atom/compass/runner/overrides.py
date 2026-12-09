@@ -1639,8 +1639,9 @@ def publish_planned_transfer(runner: Any) -> None:
     """Publish one entry of the paged class `get_num_blocks` planned, the state
     slot a transfer moves beside a request's blocks (`_transferred_slot`),
     the staging row a second write moves after them (`_staging_row_bytes`),
-    the state image an lmcache save carries (`_saved_image_bytes`) and the
-    runner's TP width, at the file `compass_block_file` names, which
+    the state image an lmcache save carries (`_saved_image_bytes`), the
+    runner's TP width and the width its attention splits KV heads over, at
+    the file `compass_block_file` names, which
     `run.runner` gives TP rank 0 of a prefill-decode deployment and of one that
     offloads to an lmcache server: its connector prices a transfer at them, and
     LP lmcache sizes a chunk and an image. A prefill-decode deployment is
@@ -1661,7 +1662,10 @@ def publish_planned_transfer(runner: Any) -> None:
         staging = _staging_row_bytes(runner)
         block = plan.entry_bytes[plan.paged_class]
         image = _saved_image_bytes(runner)
-        run.publish_transfer(path, block, tp, slot, staging, after_blocks, image)
+        heads = 1 if runner.config.enable_dp_attention else tp
+        run.publish_transfer(
+            path, block, tp, slot, staging, after_blocks, image, heads_tp=heads
+        )
 
 
 def _saved_image_bytes(runner: Any) -> int:
@@ -2881,8 +2885,9 @@ def _group_step_seconds(
     two is largest.
 
     A pipeline stage runs only its own layers, so it is refused unless its
-    backend states the `stage_share` it prices; any other backend prices the
-    whole step, and every stage would charge the whole model. A forward of
+    backend states the `stage_share` it prices, or the `stage` it prices,
+    ``(rank, stages)``, as this runner's; any other backend prices the whole
+    step, and every stage would charge the whole model. A forward of
     ATOM's dynamic-chunking sweep (`_sweeping`) runs no attention, so its view
     `skips_attention`, and it is refused unless its backend
     `reads_skips_attention`. It runs at startup, before the engine's window,
@@ -2941,13 +2946,20 @@ def _group_step_seconds(
         # collectives are inside the step that rank prices.
         return 0.0
     pp = int(_config_field(runner, "pipeline_parallel_size") or 1)
-    if pp > 1 and getattr(backend, "stage_share", None) is None:
+    stage = getattr(backend, "stage", None)
+    if pp > 1 and getattr(backend, "stage_share", None) is None and stage is None:
         # A fallback states the share of the backend it asks first.
         whole = getattr(backend, "first", backend)
         raise RunnerRefusal(
             "this runner is one stage of a pipeline and runs only its own "
             f"layers, but {type(whole).__name__} prices a whole step; charging "
             "each stage the whole model would count it once per stage"
+        )
+    here = stage and (runner.config.parallel_config.pipeline_parallel_rank, pp)
+    if stage != here:
+        raise RunnerRefusal(
+            f"this runner is pipeline stage {here[0]} of {pp}, and "
+            f"{type(backend).__name__} prices stage {stage[0]} of {stage[1]}"
         )
     sweeping = vars(runner).get("_sweeping", False)
     if sweeping and not getattr(backend, "reads_skips_attention", False):
