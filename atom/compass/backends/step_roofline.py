@@ -220,7 +220,8 @@ class Module:
     (heads, the decode kernel's padded heads, latent, rope, no-rope and value
     widths, then, with its KV sharded over a decode context-parallel group of
     `ranks`, the heads its decode kernel runs for the group and, where it runs
-    sparse, the heads a "q" prefill gathers for the group), `mla_up` (heads,
+    sparse, the heads a "q" prefill gathers for the group and the rows past
+    which its merge goes head-major, 0 for none), `mla_up` (heads,
     no-rope and value widths, latent width, then that group's width where
     there is one), `moe`
     as `run.modules` reads it, `index_keys` (index dim, head dim, compression
@@ -500,7 +501,8 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     (`_dcp_sparse_prefill_kv`); or the "q" transport: the rank's query heads
     all-gathered at the cache's format, the kernel at the `dims[7]` heads it
     pads them to over the rank's share of the selection, and the partials
-    merged as a decode's (`_dcp_sparse_prefill`). ponytail: GLM-5-Next's
+    merged as a decode's (`_dcp_sparse_prefill`), unpacked past `dims[8]`
+    rows (`_dcp_merge`). ponytail: GLM-5-Next's
     trailing partial pool, up to `index_kpool - 1` tokens past the top k, is
     left out of this lower bound.
     """
@@ -520,10 +522,10 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
             held = sum_context(rows)
             work += Work({}, 2 * held / dcp * entry) + allgather(dcp, held * entry)
             return work + _latent(m, rows, padded)
-        q = sum_tokens(rows)
+        q, past = sum_tokens(rows), m.dims[8]
         work += allgather(dcp, q * heads * dcp * entry)
         work += _latent(m, rows, m.dims[7], dcp)
-        return work + _dcp_merge(q, heads, dcp, v, packed=False)
+        return work + _dcp_merge(q, heads, dcp, v, packed=not past or q <= past)
     if rows:
         width = nope + rope + v
         moved = (sum_tokens(rows) + sum_context(rows)) * heads * width
@@ -610,13 +612,13 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
 def _dcp_merge(q: int, heads: int, dcp: int, v: int, packed: bool = True) -> Work:
     """The merge of `q` query rows' partial attention over a decode
     context-parallel group of `dcp` ranks, `heads` real heads a rank, each
-    partial projected to the value width `v`, by one all-to-all
-    (`cp_lse_a2a`): every rank's partials of the group's heads, each with its
-    LSE packed as two bf16 slots, packed (read, written) where `packed`,
-    exchanged, then read and combined into the rank's own heads. A prefill's
-    merge past a short tail sends its projection as it lies, packing nothing
-    (`cp_lse_a2a_head_major`), so a prefill's pack is left out of this lower
-    bound."""
+    partial projected to the value width `v`, by all-to-all: every rank's
+    partials of the group's heads, each with its LSE as two bf16 slots,
+    exchanged, then read and combined into the rank's own heads. `packed`
+    (`cp_lse_a2a`, a decode's and, by default, a "q" sparse prefill's), they
+    are first read and written into one buffer; else (a "q" prefill's on the
+    bf16 absorb's route past its tail, `cp_lse_a2a_head_major`) they go as
+    the projection wrote them, the LSE in fp32, as many bytes."""
     sent = q * heads * dcp * (v + 2) * ELEMENT_BYTES[ACT]
     combined = Work({}, sent + q * heads * v * ELEMENT_BYTES[ACT])
     pack = Work({}, 2 * sent) if packed else Work()

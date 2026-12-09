@@ -4,10 +4,11 @@
 """The step roofline over DSA sparse MLA and its indexer, as GLM-5.3 runs
 them, alone and over a decode context-parallel group: a decode, a prefill
 past the top k on the latent kernel, one within it dense, and under DCP a
-prefill's "kv" and "q" transports; the sparse forms left unclassified and
-the "kv" transport's bound as ATOM resolves it; GLM-5.3's meta build at
-TP4 DCP4 and at PP4 TP1, every module classified; and Kimi-K3.1's DSA layer,
-whose indexer stays unclassified by name.
+prefill's "kv" and "q" transports, the "q" merge packed or head-major; the
+sparse forms left unclassified and the "kv" transport's bound as ATOM
+resolves it; GLM-5.3's meta build at TP4 DCP4, its "q" merge on the route
+each absorb binds, and at PP4 TP1, every module classified; and Kimi-K3.1's
+DSA layer, whose indexer stays unclassified by name.
 
 Each price is checked against a count by hand, on a machine with no kernel
 floor, once memory-bound and once compute-bound. The builds own their
@@ -46,13 +47,14 @@ DECODE = [(1, 10, True), (2, 7, True)]
 PREFILL = [(4, 10, False)]
 
 
-def _modules(dcp=1, bound=()):
+def _modules(dcp=1, bound=(), past=0):
     """A sparse MLA layer of `mla.MLA`'s widths, top k `TOP`: its attention,
-    under a DCP group the 8 heads its decode kernel runs and the 16 a "q"
-    prefill pads them to; its up-projection; and its indexer of 2 heads of 8,
-    at fp8. `bound` is the "kv" transport's."""
+    under a DCP group the 8 heads its decode kernel runs, the 16 a "q"
+    prefill pads them to and the rows `past` which its merge goes head-major;
+    its up-projection; and its indexer of 2 heads of 8, at fp8. `bound` is
+    the "kv" transport's."""
     sparse = (TOP, *bound)
-    dims = mla.MLA + ((8, 16) if dcp > 1 else ())
+    dims = mla.MLA + ((8, 16, past) if dcp > 1 else ())
     up = (2, 6, 5, 8) + ((dcp,) if dcp > 1 else ())
     return [
         Module("attn", "mla_attention", dims, "fp8", dcp, sparse=sparse),
@@ -137,8 +139,14 @@ def test_a_sparse_dcp4_decode_runs_the_groups_heads_over_its_share_by_hand(spec)
 
 
 @BOUND
-@pytest.mark.parametrize("transport", ["kv", "q"])
-def test_a_sparse_dcp4_prefill_takes_the_kv_or_the_q_transport_by_hand(spec, transport):
+@pytest.mark.parametrize(
+    "transport,past",
+    [("kv", 0), ("q", 0), ("q", 4), ("q", 3)],
+    ids=["kv", "q-packed", "q-within-the-tail", "q-head-major"],
+)
+def test_a_sparse_dcp4_prefill_takes_the_kv_or_the_q_transport_by_hand(
+    spec, transport, past
+):
     # "kv" while the 10 context tokens are at most 2 + 2 a new token; at 1 a
     # new token, at most 6, "q".
     bound = (2, 2 if transport == "kv" else 1, 100)
@@ -154,12 +162,15 @@ def test_a_sparse_dcp4_prefill_takes_the_kv_or_the_q_transport_by_hand(spec, tra
         # kernel at the 16 heads the group's 8 pad to, over this rank's
         # quarter of the 16 pairs and 4 entries, with an fp32 LSE a head; the
         # output projected at the group's 8 heads and merged as a decode's,
-        # but sent as it lies, unpacked.
+        # packed, on the default route or the bf16 absorb's tail of 4 rows;
+        # past a tail of 3, sent as it lies.
         attn = allgather(4, 4 * 2 * 4 * 12)
         attn += Work({"fp8": 16 / 4 * 16 * 40})
         attn += Work({}, 4 * 16 * 12 + 4 / 4 * 12 + 4 * 16 * (8 * 2 + 4))
         sent = 4 * 2 * 4 * (5 + 2) * 2
         attn += all_to_all(4, sent) + Work({}, sent + 4 * 2 * 5 * 2)
+        if past != 3:
+            attn += Work({}, 2 * sent)
         out = 8
     # The indexer scores its quarter of the 34 pairs against all 10 keys, its
     # own 2.5 read, copied out and gathered, and the 4 rows' selections of 4
@@ -167,13 +178,14 @@ def test_a_sparse_dcp4_prefill_takes_the_kv_or_the_q_transport_by_hand(spec, tra
     index = Work({"fp8": 2 * 2 * 8 * 34 / 4}, 4 * 16 * 3 + 4 / 4 * (16 + 8))
     index += Work({}, 4 / 4 * 16 + 10 * 8 + 2 * 10 / 4 * 8)
     index += allgather(4, 10 * 8) + allgather(4, 4 * 4 * 4)
-    priced = _price(_modules(4, bound), view(*PREFILL), spec)
+    priced = _price(_modules(4, bound, past), view(*PREFILL), spec)
 
     assert priced == _expect(spec, attn, _absorbed(4, 2, out), index)
 
 
 #: GLM-5.3's MLA impl at TP4 DCP4 as its meta build reads it: 16 of the 64
-#: heads a rank, the decode kernel and a "q" prefill running the group's 64.
+#: heads a rank, the decode kernel and a "q" prefill running the group's 64,
+#: the default fp8 absorb's prefill merge, which packs.
 GLM53_MLA = {
     "is_sparse_mla": True,
     "use_flydsl_fp8_prefill_attn": False,
@@ -195,6 +207,7 @@ GLM53_MLA = {
     "dcp_kernel_num_heads": 64,
     "dcp_sparse_prefill_num_heads": 64,
     "topk_tokens": 2048,
+    "_dcp_prefill_merge_out": SimpleNamespace(__name__="_dcp_project_merge_out"),
 }
 #: Its "kv" transport's bound under ATOM's defaults: "auto", 200K tokens of
 #: context plus 52 a new token at 16 heads a rank, at most 2**20.
@@ -211,7 +224,7 @@ def test_a_sparse_form_not_priced_stays_unclassified(form):
     attention = Module(
         "attn",
         "mla_attention",
-        (16, 16, 512, 64, 192, 256, 64, 64),
+        (16, 16, 512, 64, 192, 256, 64, 64, 0),
         "fp8",
         4,
         sparse=(2048, *AUTO),
@@ -362,8 +375,9 @@ PRODUCER = (
 
 
 @functools.cache
-def _glm53(*atom_args: str) -> tuple:
-    """GLM-5.3 walked at `atom_args`, a process of its own a pipeline stage."""
+def _glm53(*atom_args: str, env: tuple = ()) -> tuple:
+    """GLM-5.3 walked at `atom_args` and the `env` pairs, a process of its own
+    a pipeline stage."""
     pp = int(atom_args[atom_args.index("-pp") + 1]) if "-pp" in atom_args else 1
     with tempfile.TemporaryDirectory() as root:
         (pathlib.Path(root) / "model").mkdir()
@@ -377,7 +391,7 @@ def _glm53(*atom_args: str) -> tuple:
                 check=False,
                 timeout=900,
                 cwd=mla.TREE,
-                env={**os.environ, "PYTHONPATH": str(mla.TREE)},
+                env={**os.environ, **dict(env), "PYTHONPATH": str(mla.TREE)},
             )
             assert done.returncode == 0, done.stderr[-4000:]
             return json.loads(done.stdout.splitlines()[-1])
@@ -421,12 +435,12 @@ def test_glm_5_3_at_tp4_dcp4_classifies_every_module_its_dsa_over_the_group():
     # group's 64 on the decode kernel and a "q" prefill; the 21 layers that
     # select their own top k run the indexer's 32 heads of 128 over the
     # group; and the MTP layer the same in each of its 3 passes, DCP sharing
-    # no selection between them.
+    # no selection between them. The default fp8 absorb's "q" merge always
+    # packs.
+    attention = (16, 16, 512, 64, 192, 256, 64, 64, 0)
     assert _counts(walked) == {
-        ("mla_attn", "mla_attention", (16, 16, 512, 64, 192, 256, 64, 64), 4, 0)
-        + (0, sparse): 78,
-        ("mla_attn", "mla_attention", (16, 16, 512, 64, 192, 256, 64, 64), 4, 3)
-        + (0, sparse): 1,
+        ("mla_attn", "mla_attention", attention, 4, 0, 0, sparse): 78,
+        ("mla_attn", "mla_attention", attention, 4, 3, 0, sparse): 1,
         ("kv_b_proj", "mla_up", (16, 192, 256, 512, 4), 1, 0, 0, sparse): 78,
         ("kv_b_proj", "mla_up", (16, 192, 256, 512, 4), 1, 3, 0, sparse): 1,
         ("q_b_proj", "gemm", (64 * 256, 2048), 1, 0, 4, ()): 78,
@@ -444,6 +458,17 @@ def test_glm_5_3_at_tp4_dcp4_classifies_every_module_its_dsa_over_the_group():
     ):
         names = {t.name for t in backend.price(step).terms}
         assert {"roofline.mla_attention", "roofline.dsa_index"} <= names
+
+
+def test_glm_5_3_at_tp4_dcp4_under_the_bf16_absorb_packs_a_q_merge_to_32_rows():
+    bf16 = (("ATOM_MLA_ABSORB_BF16", "1"),)
+    dcp4 = ("-tp", "4", "--decode-context-parallel-size", "4")
+    (walked,) = _glm53(*dcp4, *MTP3, env=bf16)
+
+    # Its bf16 W_V binds the route that sends past 32 rows head-major, in each
+    # of the 78 layers and the MTP layer.
+    attention = [m.dims for m in walked if m.kind == "mla_attention"]
+    assert attention == [(16, 16, 512, 64, 192, 256, 64, 64, 32)] * 79
 
 
 def test_glm_5_3_at_pp4_tp1_classifies_every_module_on_every_stage():

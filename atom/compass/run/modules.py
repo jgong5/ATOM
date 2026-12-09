@@ -1337,7 +1337,8 @@ def _mla(impl, name, kv, dsa=False):
     (`dcp_comm_backend` ``a2a``). Under that group its `ranks` are the group
     and its dims go on with the heads its decode kernel runs
     (`dcp_kernel_num_heads`) and, sparse, those a "q" prefill gathers
-    (`dcp_sparse_prefill_num_heads`)."""
+    (`dcp_sparse_prefill_num_heads`) and the rows past which its merge goes
+    head-major (`_head_major_past`)."""
     sparse = _sparse(impl) if dsa or not impl.is_sparse_mla else None
     if sparse is None or impl.use_flydsl_fp8_prefill_attn:
         return None
@@ -1350,8 +1351,23 @@ def _mla(impl, name, kv, dsa=False):
     dims += (impl.qk_rope_head_dim, impl.qk_nope_head_dim, impl.v_head_dim)
     if dcp > 1:
         dims += (impl.dcp_kernel_num_heads,)
-        dims += (impl.dcp_sparse_prefill_num_heads,) if sparse else ()
+        if sparse:
+            dims += (impl.dcp_sparse_prefill_num_heads, _head_major_past(impl))
     return Module(name, "mla_attention", dims, kv, dcp, sparse=sparse)
+
+
+def _head_major_past(impl) -> int:
+    """The rows past which a "q" sparse prefill's DCP merge sends its
+    projection head-major, unpacked, on the route the impl binds
+    (`_configure_dcp_prefill_routes`): the bf16 absorb's
+    (`_dcp_project_merge_out_prefill`, `ATOM_MLA_ABSORB_BF16`) packs only a
+    short tail; 0 where the merge always packs (`_dcp_project_merge_out`,
+    the default fp8 absorb's)."""
+    if impl._dcp_prefill_merge_out.__name__ != "_dcp_project_merge_out_prefill":
+        return 0
+    from atom.model_ops.attention_mla import _DCP_BF16_PACKED_TAIL_MAX_ROWS
+
+    return _DCP_BF16_PACKED_TAIL_MAX_ROWS
 
 
 def _sparse(impl):
