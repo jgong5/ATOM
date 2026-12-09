@@ -102,7 +102,7 @@ def test_a_stated_hop_is_written_into_the_entry_s_hops_and_named_in_its_report(
     tmp_path,
 ):
     """`--stated-hop`: a hop no record times, such as the router's forward a
-    `--dp-aware` deployment's router LP needs above the IPC hop it borrows."""
+    `--dp-aware` deployment's router LP splits around the IPC hop it borrows."""
     r = deployment(tmp_path)
     publish(tmp_path, r)
     key = compass_run.host_key(r.config)
