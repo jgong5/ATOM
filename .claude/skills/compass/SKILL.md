@@ -1,0 +1,142 @@
+---
+name: compass
+description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree) and asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass, or which parallel layout (TP, DP, EP, DEP) or P/D ratio serves a model better, such as DEP8 or TP8 for a decode side. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 并行策略, 用 DEP8 还是 TP8, 校准, 仿真对实测.
+---
+
+# compass
+
+This skill is where an agent enters Compass. It takes the user's ask to one route, asks
+which backend prices the steps, and hands over to the route's guide or skill, which owns
+every command. Where this skill and a guide or the code disagree, the guide and the code
+win: say so to the user.
+
+## What Compass is
+
+- **Compass replaces only ATOM's forward pass.** ATOM's scheduler, KV block manager,
+  prefix cache, API server and router run as real code on a simulated clock, so a
+  simulated run makes a real run's scheduling decisions
+  ([the design](../../../atom/compass/design/README.md#the-one-idea-that-explains-all-the-others)).
+- **A simulation runs on CPU**, in a container with no GPU device. GPUs are taken only to
+  measure what a backend prices from: records for laws, memory readings for every backend.
+- **Memory is a real start's.** Each side's KV pool is sized from the memory readings a
+  real engine start of its configuration took on the target's cards.
+
+## The backend: asked, never picked
+
+Ask the user which backend prices the steps, with this table, and start nothing before the
+answer; when the user names one, confirm it. In the same reply, show the GPU work each
+backend takes for this ask: each command in its guide's form, the values still open as
+placeholders, with the cards it takes and its time (Rule 2).
+
+| Backend | Prices each step from | GPU before the first simulation | What its result may claim |
+|---|---|---|---|
+| **step linear laws** | laws fitted on records a real server wrote on the target's GPUs, and host laws; keyed per instance configuration: the model, the platform, the head's ATOM digest, one instance's ATOM arguments and keyed variables | none where a law at the key exists, as for USER_QUICKSTART's committed DeepSeek-V4-Pro laws; else a calibration of each side configuration, hours: a P/D side pair's records take P's cards plus D's, its decode step law D's ([PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-perrys-method) gives each run's cards and its time in the complete case, whose P DEP2 and D DEP8 take 10 cards) | a prediction: a law is held to real runs before a search reuses it ([D112](../../../atom/compass/design/19_adoption.md#d112-calibrated-data-is-reused-only-when-every-requirement-holds)), a point can be graded against real runs of it (route 4), and each point states its extrapolated share of steps |
+| **step roofline** | the card's datasheet and probed peaks, and the modules of the model ATOM builds; no host time, each hop at its floor | each side configuration's memory readings, minutes: [ROOFLINE.md, step 1](../../../scripts/compass/ROOFLINE.md#1-memory-readings) gives the cards and the times | ungraded: a lower bound on device time with no host time, so throughput and interactivity read high; it ranks shapes against each other, never against a real run, and sizes no deployment ([ROOFLINE.md](../../../scripts/compass/ROOFLINE.md#what-it-rests-on-and-what-it-leaves-uncharged)) |
+
+A side's other TP, DP or EP is another key: under laws, another calibration; under the
+roofline, other readings. Routes 3 and 5 run under laws alone: say so in place of asking.
+
+## Rules
+
+1. **Ask; never pick.** The backend, the model and the recipe or real-run arguments, each
+   side's parallel layout, the shapes, the concurrencies, the workload and its duration,
+   the SLO and every departure from the recipe are the user's. A value the user has not
+   given stays a question, even where a template or a guide's case holds one; offer that
+   value as the case's, never as the answer.
+2. **No GPU work without the user's yes.** Show each GPU command with the cards it takes
+   and its time: as printed, `unknown` where it prints so, or a guide's case's, said to
+   be that case's. On a yes, start it in the background and do not wait; on pit2 it
+   holds a gpool lease (`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`), released when it
+   ends.
+3. **Say how long a simulation takes before starting one.** A guide's case gives its
+   wall time; a searched point can take hours on CPU.
+4. **A refusal is a result.** Report it verbatim. Never edit a key, a law, a space file or
+   the tree to get past one without the user.
+5. **Report as printed**, with no judgement of your own, each number beside its backend
+   and what that backend's result may claim (the table above).
+
+## Step 0. Read
+
+On the head of `origin/feature/atomcompass_new`, before showing the user anything, read
+whole the documents the route's row names under **Reads first**, then follow its guide or
+skill.
+
+## Routes
+
+| The user asks | Route | Reads first |
+|---|---|---|
+| how one configuration serves one workload: a single server, 1P1D or xPyD at a concurrency | 1. one case | laws: [USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md); roofline: [ROOFLINE.md](../../../scripts/compass/ROOFLINE.md), steps 0 to 5 |
+| how many prefill and decode instances (a P/D ratio, xPyD), or a side's TP, DP or EP, such as a decode side's DEP8 against its TP8 | 2. a search | the [`compass-advice`](../compass-advice/SKILL.md) skill, under any backend |
+| fit laws for a configuration, or adapt a calibration to a changed deployment | 3. calibration, laws only | the [`compass-calibration`](../compass-calibration/SKILL.md) skill; a P/D side pair, [PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-perrys-method) |
+| how far a simulation is from a real run | 4. sim vs real | one real run: `scripts/compass/one_real.py`'s docstring and [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md); two or more: [README.md, `python -m atom.compass.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-atomcompassvalidate) and [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) step 6 |
+| the user's own ATOM tree, whose ATOM digest is not the head's | 5. own tree, laws only | [PD_CONFIG_SEARCH.md, Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree) |
+
+An ask that fits two rows, such as one case the user then wants searched, takes them in
+turn; ask which comes first.
+
+### 1. One case
+
+- Under laws, `compass run --check` on each side lists what it lacks. A configuration no
+  law serves needs route 3 first: show its runs with their cards and times.
+- Under the roofline, ROOFLINE.md's worked case is DeepSeek-V4.1-Flash's P DEP4 and
+  D DEP8, 1P1D and 2P1D at 64 clients, on placeholder readings and a placeholder Store
+  entry. The user's case takes readings of its own sides; a prefill offloading to a
+  Mooncake Store also takes a Store entry, which the guide says how to make.
+
+### 2. A search
+
+`compass-advice` takes it from the space file to the report. The space file's `backend`
+field carries the user's answer ([ADVICE.md, step 1](../../../scripts/compass/ADVICE.md#1-fill-the-space-file)).
+Under laws, each side configuration a search names is a calibration the store lacks; under
+the roofline, readings.
+
+### 3. Calibration
+
+GPU hours, always shown run by run before any starts. A P/D side pair is calibrated by
+Perry's method by hand, since `compass advice` prints none of its runs; `compass-advice`'s
+Step 3 shows them. The roofline takes no calibration: an ask for one under the roofline is
+an ask for readings.
+
+### 4. Sim vs real
+
+- Both commands need a real run of the simulated configuration under the same client
+  arguments. Without one, a real run is GPU work: show it with its cards and time.
+- `one_real.py` prints each error against one real run and grades nothing; `python -m
+  atom.compass.validate` grades a cell holding two or more real runs.
+- Under the roofline, a result is a bound, not a prediction: no grade applies.
+  `python -m atom.compass.validate.bound` checks that it prices a real record's steps at
+  most at their measured device time ([README.md](../../../scripts/compass/README.md#the-analytical-bound--python--m-atomcompassvalidatebound)).
+
+### 5. Own tree
+
+`compass advice` refuses a tree off the head, so the guide aligns the tree and runs each
+step by its own command: show the alignment's preview and each calibration run with its
+cards and time; start neither without the user's yes. The case it walks found the step
+roofline did not serve its tree (its *Limits the case met*).
+
+## Out of scope
+
+By the owner: `compass project` (real records priced on another device), the op-level
+backend and the step grid. Tell the user no route here covers them.
+
+## FAQ: the first refusal each route meets
+
+| Route | Symptom | Cause | What to do |
+|---|---|---|---|
+| any | `lacking model shard headers: missing` | the model directory holds no shard headers | `shard_headers`, as [ROOFLINE.md, step 0](../../../scripts/compass/ROOFLINE.md#0-set-up) runs it (CPU) |
+| 1, roofline | `lacking memory readings: missing` | no start of this side's configuration was measured | its printed `compass measure memory` command, with its cards and time, on the user's yes |
+| 1, 2, roofline | `the step roofline refuses each step it is asked for, leaving these modules unclassified: ...` | the roofline has no form for a module of the model | ROOFLINE.md's [FAQ](../../../scripts/compass/ROOFLINE.md#faq) |
+| 1, laws | `lacking step linear law <token>: missing` or `stale (<what moved>)` | no law at this configuration's key | route 3, shown run by run |
+| 2 | every candidate `refused`, `... only the head is supported` | the clone is off the head | ADVICE.md's [Traps](../../../scripts/compass/ADVICE.md#traps), or route 5 for the user's own tree |
+| 3 | `--api-server-count <n> is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server |
+| 4 | `<cell> holds 1 of real*/; a cell holds two or more real runs` | one real run | `one_real.py` |
+
+Each guide's FAQ or Traps lists the refusals met after the first.
+
+## Complete cases
+
+- Under laws, `compass-advice`'s [Complete case](../compass-advice/SKILL.md#complete-case):
+  DeepSeek-V4.1-Flash's P/D ratio study by Perry's method, P DEP2 and D DEP8. Its scripts
+  are bound to its nodes and its tree: read them for parameters, run none.
+- Under the roofline, [ROOFLINE.md's worked case](../../../scripts/compass/ROOFLINE.md#the-worked-case-deepseek-v41-flashs-p-dep4-and-d-dep8):
+  one case at 1P1D and 2P1D, then the same shapes as a search, on placeholder readings.

@@ -1,6 +1,6 @@
 ---
 name: compass-advice
-description: Take a user through a Compass configuration search with `compass advice` on jgong5/ATOM's feature/atomcompass_new, step by step - a P/D ratio (xPyD shapes) or a parallel strategy (each instance's TP, DP and EP) - from a recipe to a space file, the check, a calibration by Perry's method started only on the user's yes, the search and the report. Use when asked for a configuration search, compass advice, a space file, xPyD, a P/D ratio, a parallel strategy, or 配置寻优, PD 配比, 并行策略, 并行配置.
+description: Take a user through a Compass configuration search with `compass advice` on jgong5/ATOM's feature/atomcompass_new, step by step - a P/D ratio (xPyD shapes) or a parallel strategy (each instance's TP, DP and EP) - under step linear laws or the step roofline, from a recipe to a space file, the check, a calibration by Perry's method or memory readings started only on the user's yes, the search and the report. The `compass` entry skill routes a search here once the user has chosen the backend. Use when asked for a configuration search, compass advice, a space file, xPyD, a P/D ratio, a parallel strategy, or 配置寻优, PD 配比, 并行策略, 并行配置.
 ---
 
 # compass-advice
@@ -12,16 +12,18 @@ disagree, the guide and the code win: say so to the user.
 
 ## What a search rests on
 
-- Compass replaces the forward pass. Each step costs what a step linear law prices, fitted on
-  records a real server wrote on GPUs. The search itself runs on CPU, with no GPU device.
+- Compass replaces the forward pass. Each step costs what the space file's backend prices:
+  a step linear law, fitted on records a real server wrote on GPUs, or the step roofline
+  alone. The search itself runs on CPU, with no GPU device.
 - Laws are keyed per instance configuration: the model, the platform, the head's ATOM digest,
   one instance's ATOM arguments and keyed variables. x and y move no key, so one calibration of
   a P/D side pair serves every xPyD shape over it
   ([D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
   A side's other TP, DP or EP is another key, and another calibration.
-- This skill covers step linear laws calibrated by Perry's method. The step roofline is out of
-  its scope until a pure roofline backend is on the branch: at the head it is only a fallback
-  (`atom/compass/drive/lacking.py`).
+- Under the step roofline (`"backend": "step_roofline"`), no law is looked up: each point
+  takes each side's memory readings and no calibration, and ranks against its peers,
+  ungraded ([ROOFLINE.md](../../../scripts/compass/ROOFLINE.md)). The backend is the user's:
+  the [`compass`](../compass/SKILL.md) skill asks it.
 
 ## Rules
 
@@ -53,6 +55,8 @@ On the head of `origin/feature/atomcompass_new`:
   `compass advice` refuses that tree, so its alignment and calibration run by hand. Show the
   alignment's preview and each calibration run with its cards and time; start neither without
   the user's yes.
+- Under the step roofline, [`scripts/compass/ROOFLINE.md`](../../../scripts/compass/ROOFLINE.md),
+  whole: what it leaves uncharged, the readings, and its worked case as a search.
 - `scripts/compass/USER_QUICKSTART.md` (the CPU container) and `scripts/compass/QUICKSTART.md`
   (the GPU container, the variables, the platform readings).
 - `atom/compass/design/19_adoption.md`, D109 to D123: the command, the space file, the results,
@@ -80,7 +84,9 @@ Start from the template under `scripts/compass/spaces/` nearest the ask; cell X'
 - a P/D ratio as one dimension of shapes, each `{"deployment": "<x>p<y>d"}`, the sides once in
   `common`; a parallel strategy as values that set a side's TP, DP or EP arguments;
 - one candidate per concurrency where the recipe varies a value with it: above one instance a
-  side, `per_concurrency` is refused.
+  side, `per_concurrency` is refused;
+- `backend` as the user chose it: left out for step linear laws, `step_roofline` for the
+  roofline.
 
 ## Step 2. The check
 
@@ -93,6 +99,11 @@ The same command simulates each searchable point on CPU, which can take hours a 
 before a run that has searchable points.
 
 ## Step 3. Calibrate by Perry's method
+
+Skipped under `"backend": "step_roofline"`: no candidate is missing a law. A point missing
+its readings prints its `compass measure memory` command: show it with its cards and time
+([ROOFLINE.md, step 1](../../../scripts/compass/ROOFLINE.md#1-memory-readings)), start it
+only on the user's yes, then go to Step 4.
 
 The [Ruling on #4483](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129)
 calibrates a P/D side pair by Perry's method: designed Cell B 1P1D records of the pair, fitted
@@ -145,6 +156,9 @@ SLO alone reranks in seconds.
   own configuration, compare its simulated point with it,
   `PYTHONPATH=$T python3 $T/scripts/compass/one_real.py REAL SIM`, and report each error. The
   complete case checked two real 900 s runs this way, by per-request pairing, before its grid.
+- **Under the step roofline**, each point reads `ungraded` and 0% extrapolated, and no
+  comparison with a real run applies: the roofline prices a lower bound with no host time,
+  so report the points' order, not their levels.
 
 ## Step 6. The report
 
@@ -178,6 +192,10 @@ The guide's [Traps](../../../scripts/compass/ADVICE.md#traps) first. Met beyond 
 | real TTFT 2 to 4 times the simulated one at c768 and c1280 | the real Store's prefix reads failing ([#4505](https://github.com/jgong5/ATOM/issues/4505)) | compare the windows before the failures |
 
 ## Complete case
+
+Under the step roofline, ROOFLINE.md's
+[worked case](../../../scripts/compass/ROOFLINE.md#the-worked-case-deepseek-v41-flashs-p-dep4-and-d-dep8)
+searches 1P1D and 2P1D of P DEP4 and D DEP8 in its step 6. Under laws:
 
 DeepSeek-V4.1-Flash's P/D ratio study by Perry's method, on the team NFS under
 `/share_nfs/xingjche/c512opt/`: P DEP2 and D DEP8 at c = 512, 768 and 1280, an 18-point xPyD

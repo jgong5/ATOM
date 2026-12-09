@@ -8,14 +8,15 @@
 
 ## 寻优依靠什么
 
-- Compass 替换前向计算。每一步的耗时由 step linear law 给出，law 用真实服务在 GPU 上录的记录拟合。寻优本身在 CPU
-  上跑，不用 GPU 设备。
+- Compass 替换前向计算。每一步的耗时由空间文件的后端给出：step linear law（用真实服务在 GPU 上录的记录拟合），
+  或者只用 step roofline。寻优本身在 CPU 上跑，不用 GPU 设备。
 - law 按实例配置建 key：模型、平台、head 的 ATOM digest、单个实例的 ATOM 参数和进 key 的环境变量。x 和 y 不改变
   key，所以一对 P/D 两侧的一次校准，覆盖这一对上的所有 xPyD 形状
   （[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
   某一侧换了 TP、DP 或 EP，就是另一个 key，要另做校准。
-- 本 skill 只讲用 Perry 方法校准的 step linear law。纯 step-roofline 后端进分支之前，step roofline 不在本 skill
-  范围内：head 上它只是兜底（`atom/compass/drive/lacking.py`）。
+- 用 step roofline 时（`"backend": "step_roofline"`），不查 law：每个点用每一侧的显存读数，不做校准，只和同一次
+  寻优的其他点排序，不打分（[ROOFLINE_zh.md](../../../scripts/compass/ROOFLINE_zh.md)）。后端由用户定：
+  [`compass`](../compass/SKILL_zh.md) skill 负责问。
 
 ## 规则
 
@@ -38,6 +39,8 @@
 - 用户部署的 ATOM 树的 digest 和 head 的不同时，读 PD_CONFIG_SEARCH.md 的
   [在自己的 ATOM 版本上仿真](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#在自己的-atom-版本上仿真)：
   `compass advice` 拒绝这样的树，对齐和校准都手工做。给用户看对齐的预览和每一项校准（卡和时间）；用户同意前两样都不启动。
+- 用 step roofline 时，[`scripts/compass/ROOFLINE_zh.md`](../../../scripts/compass/ROOFLINE_zh.md) 全文：它不计哪些
+  时间、读数，以及作为一次寻优的案例。
 - `scripts/compass/USER_QUICKSTART.md`（CPU 容器）和 `scripts/compass/QUICKSTART.md`（GPU 容器、变量、平台读数）。
 - `atom/compass/design/19_adoption.md` 的 D109 到 D123：命令、空间文件、结果、复用检查和 xPyD。
 - [`scripts/compass/fit/dsv41_irsw4/README.md`](../../../scripts/compass/fit/dsv41_irsw4/README.md)：
@@ -59,7 +62,8 @@
   和 [What the user decides](../../../scripts/compass/ADVICE.md#what-the-user-decides) 写；
 - PD 配比写成一个形状维度，每个值是 `{"deployment": "<x>p<y>d"}`，两侧只在 `common` 里写一次；并行策略写成
   设置某一侧 TP、DP 或 EP 参数的取值；
-- recipe 里某个值随并发变化时，每个并发一个候选：一侧多于一个实例时，`per_concurrency` 会被拒绝。
+- recipe 里某个值随并发变化时，每个并发一个候选：一侧多于一个实例时，`per_concurrency` 会被拒绝；
+- `backend` 按用户的选择写：用 step linear law 就不写，用 roofline 写 `step_roofline`。
 
 ## 第 2 步：检查
 
@@ -70,6 +74,10 @@ clone、不带 GPU 设备的容器、空间文件里的每个路径都挂进容�
 CPU 上仿真每个可搜索的点，一个点可能要几个小时：有可搜索的点时，运行前先告诉用户。
 
 ## 第 3 步：用 Perry 方法校准
+
+`"backend": "step_roofline"` 时跳过：没有候选缺 law。缺读数的点会打印它的 `compass measure memory` 命令：给出卡和
+时间（[ROOFLINE_zh.md 第 1 步](../../../scripts/compass/ROOFLINE_zh.md#1-显存读数)），用户同意后才启动，然后到
+第 4 步。
 
 [#4483 的裁决](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129) 规定用 Perry 方法校准一对
 P/D 两侧：这一对的 Cell B 设计 1P1D 录制，用 IRSW4 工具拟合；D 侧的 step law 来自单机
@@ -110,6 +118,8 @@ SPACE 和 OUT 不变。
 - **基准候选和它的真跑对比**：用户有 recipe 原配置的真跑时，用
   `PYTHONPATH=$T python3 $T/scripts/compass/one_real.py REAL SIM` 对比它的仿真点，报告每项误差。完整案例在开网格
   之前，用这种方法逐请求配对检查了两次 900 s 真跑。
+- **用 step roofline 时**，每个点都是 `ungraded`、外推 0%，也不和真跑对比：roofline 给的是不含 host 时间的下界，
+  所以报告点之间的顺序，不报告它们的绝对水平。
 
 ## 第 6 步：报告
 
@@ -141,6 +151,10 @@ SPACE 和 OUT 不变。
 | c768 和 c1280 下真跑 TTFT 是仿真的 2 到 4 倍 | 真跑 Store 的前缀读取失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)） | 只比较失败出现之前的时段 |
 
 ## 完整案例
+
+用 step roofline 时，ROOFLINE_zh.md 的
+[案例](../../../scripts/compass/ROOFLINE_zh.md#案例deepseek-v41-flash-的-p-dep4-和-d-dep8) 在第 6 步把 P DEP4 和
+D DEP8 的 1P1D 和 2P1D 作为一次寻优。用 law 时：
 
 DeepSeek-V4.1-Flash 用 Perry 方法做的 PD 配比研究，在团队 NFS 的 `/share_nfs/xingjche/c512opt/` 下：P DEP2 和
 D DEP8，c = 512、768 和 1280，共 18 个点的 xPyD 网格。读它的脚本取参数，不要运行。这些脚本绑定了它的机器和实验
