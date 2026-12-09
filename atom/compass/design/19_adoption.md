@@ -722,6 +722,13 @@ the run's provenance.
    `source_root`, host laws' `atom`, readings' `atom_src`) is then held against the
    tree's. A law with no entry at its key is *calibrate*; readings with none, or measured
    at another digest, *measure*, since they re-key with a law only under #3122's design.
+   A law's stack may be the machine's but for the aiter build
+   (`atom/compass/drive/runfile.py::apart_by_aiter_alone`), as `compass run --stack` reads
+   each P/D side's laws at its own aiter (`05` D25 rule 3,
+   [#4507 Ruling](https://github.com/jgong5/ATOM/pull/4512#issuecomment-7475359423)): its
+   host laws and readings are then read at that aiter, and the space names `machine.stack`,
+   the platform its starts read. Laws of one engine config at two aiter builds are
+   *refused*, each named, since a configuration runs one (#4516).
 2. **Not invalidated**: no ATOM change since the calibration moves step costs, and only
    then is a law re-keyed onto the new tree (README principle 10, #2594); a change that
    moves what a start under the law's engine config holds takes its readings again
@@ -1936,8 +1943,7 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
   with its run, kind and figure, as the check words them, reported and not refused, so the
   user reads what the 5% gate would have said.
 - **Out.** A point under early handoff, until its simulation is on the integration branch
-  (#4426, #4430); sides at two aiter stacks, which `compass run` reads with `--stack` (`05`
-  D25 rule 3) and the check looks up at the machine's one stack (#4516); per-instance settings; a
+  (#4426, #4430); per-instance settings; a
   Store's capacity that scales with the concurrency, which 1P1D lacks too; the node's setup
   in the recipe; a refit of the KV link or the Store's entry; a validation of another
   model's pair, IRSW4's being Cell C's alone; a bundle of a point under its pair's
@@ -2145,8 +2151,8 @@ single-node, tracked apart. Out of D122: op-level runs and runs with `--coverage
 (T138), a deployment across nodes as `--on` starts it, the run switches other than the idle
 and wake values (T139), a bundle in `compass advice`, the image, tree, model and
 atomesh, the user's, an instance's own `--env` on `--check prefill|decode`, and numbering a
-deployment's instances alike across runs. Out of D123: a point under early handoff, sides
-at two aiter stacks, per-instance settings, a Store's capacity scaling with the
+deployment's instances alike across runs. Out of D123: a point under early handoff,
+per-instance settings, a Store's capacity scaling with the
 concurrency, a P/D side pair whose cards pass one node's, the node's setup in the
 recipe, a refit of the KV link or the Store's entry, and another model's validation.
 

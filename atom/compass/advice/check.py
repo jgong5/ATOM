@@ -685,7 +685,9 @@ def _judged(store, machine, atom, seen: dict, made, side: str, one: dict) -> tup
     as two candidates' deployments may run a side alike. An instance holding a
     verdict as ``refused`` takes it for both; one holding a command as
     ``beside`` gives it its readings' ``measuring``, to run beside the
-    engine."""
+    engine. An instance whose law verdict states another aiter build than
+    `machine`'s (`reuse.law`) has its readings judged and measured, and its
+    calibration keyed, at that build, as a run reads them there."""
     if isinstance(machine, dict):
         return machine, machine
     if "refused" in one:
@@ -703,6 +705,7 @@ def _judged(store, machine, atom, seen: dict, made, side: str, one: dict) -> tup
                 verdicts = config, config
             else:
                 law = _or_refused(reuse.law, store, config, machine, args, atom)
+                machine = runfile.at_own_aiter(machine, law)
                 readings = _or_refused(reuse.readings, store, config, machine, law)
                 refused = "refused" in (law["verdict"], readings["verdict"])
                 if side in drive_run.ROLES and not refused:
