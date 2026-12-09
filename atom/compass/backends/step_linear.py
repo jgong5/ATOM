@@ -193,11 +193,14 @@ take at a different cost; `rowmod(1)` is Sum N_KV.
 
 A decode step that replays no graph (an eager runner, or a batch wider than
 the widest captured size) is the rung named `eager`, whose padding is zero.
-At that rung, under a law with no `eager` vector, a DP dummy forward and a decode
-while a peer prefills (`BatchView.dp_dummy`, `group_prefills`) cost 0 s, each
-under its treatment (`eager_beside_peer`), not refused. So does, at any rung
-the law holds no vector for, a decode-phase dummy every rank of its group runs
-(`idle_group_dummy`): a P/D producer's, whose decodes are all such steps.
+At any rung the law holds no vector for, `eager` included, a decode-phase dummy
+every rank of its group runs (`cost.idle_group`), a P/D producer's, whose
+decodes are all such steps, costs the law's `idle_group_s` under its treatment
+(`idle_group_dummy`), estimated and unvalidated; a law stating none refuses it
+there. At rung `eager`, under a law with no `eager` vector, any other DP dummy
+forward, beside a peer holding a request, and a decode while a peer prefills
+(`BatchView.dp_dummy`, `group_prefills`) cost 0 s, each under its treatment
+(`eager_beside_peer`), not refused.
 
 Every term is `estimated`, but a vector's stating `declared`, the origin of one
 fitted on another subject: those are `declared`, with that note, never validated.
@@ -274,6 +277,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
      "prefill": VECTOR,   # with a padding column, its "buckets"
      "decode": {"eager": VECTOR, "1": VECTOR, "2": VECTOR, ...},
      "moe_routing": {"experts": E, "top_k": K},   # with a moe_experts column
+     "idle_group_s": s,   # optional, seconds > 0: an idle DP group's dummy step
      "draft": {"provenance": ..., "prefill": VECTOR, "decode": {...},
                "propose": VECTOR, "draft_kv": VECTOR,   # propose: optional "tokens"
                "short_propose": VECTOR,     # with "below": tokens
@@ -313,10 +317,12 @@ from atom.compass.backends.copy_contention import LAW_KEY as CONTENTION_KEY
 from atom.compass.backends.copy_contention import law_entry
 from atom.compass.backends.cost import (
     DP_DUMMY_NO_DRAFT,
+    IDLE_GROUP,
     CostTerm,
     StepCost,
     dp_dummy_no_draft,
     eager_beside_peer,
+    idle_group,
     idle_group_dummy,
 )
 from atom.compass.backends.hull import Hull
@@ -871,7 +877,7 @@ def serial_passes(view: BatchView, passes: int) -> list[tuple]:
     """The `PREFILL` features of each of a serial drafter's `passes` draft
     forwards over `view`'s step: the first runs the step's own rows; each
     later one a row a request, at its context, run at `view.draft_bs` rows
-    where the drafter pads them to a draft graph's batch."""
+    where the view states the step's batch the drafter pads them to."""
     first = view.requests
     later = tuple(RequestShape(1, r.context_tokens, True) for r in first)
     rows = len(later) if view.draft_bs is None else view.draft_bs
@@ -926,6 +932,17 @@ class StepLinearLaw:
                 "a decode vector carries moe_experts and the law states no "
                 "moe_routing, the experts and top-k it is counted over"
             )
+        idle = law.get(IDLE_GROUP)
+        if idle is not None and (
+            isinstance(idle, bool)
+            or not isinstance(idle, (int, float))
+            or not 0.0 < idle < math.inf
+        ):
+            raise ValueError(
+                f"the law's {IDLE_GROUP} is {idle!r}; it is an idle DP group's "
+                "dummy step, a positive number of seconds"
+            )
+        self.idle_group = idle
         self.draft = StepLinearLaw(law["draft"]) if "draft" in law else None
         self.propose = law.get("propose") and _Vector(
             "propose", _propose_features(law["propose"]), law["propose"]
@@ -1015,12 +1032,18 @@ class StepLinearBackend(CostBackend):
                 "a step mixing prefill and decode rows; "
                 "the law prices a step of one kind",
             )
-        beside = eager_beside_peer(batch_view, SOURCE)
-        if beside is not None and None not in self.law.decode:
-            return beside
-        idle = idle_group_dummy(batch_view, self.dp, SOURCE)
+        idle = idle_group_dummy(
+            batch_view, self.dp, self.law.idle_group, self.law.fitted_on, SOURCE
+        )
         if idle is not None and batch_view.capture_rung not in self.law.decode:
             return idle
+        beside = eager_beside_peer(batch_view, SOURCE)
+        if (
+            beside is not None
+            and None not in self.law.decode
+            and not idle_group(batch_view, self.dp)
+        ):
+            return beside
         terms, kv = self._terms(self.law, batch_view, "")
         drafts, treatments = [], self.treatments
         if self.law.draft is not None:

@@ -13,6 +13,7 @@ offloading member's host laws without a wake stale, made by the command that
 fitted them."""
 
 import json
+import os
 
 import pytest
 from test_backend_step_labels import pulled
@@ -146,9 +147,20 @@ def test_an_offloading_member_waits_the_wake_its_host_laws_hold(
     if wake is None:
         with pytest.raises(ValueError, match="hold no dp_wake_s"):
             _enter(1, LMCACHE_MP)
+        # Nothing a later process starts, or a runner built here, reads it.
+        assert compass_run.NOW_ENV not in os.environ
     else:
         _enter(1, LMCACHE_MP)
         assert waits == [wake]
+
+
+def test_an_engine_refused_past_naming_its_clock_file_unsets_it(
+    monkeypatch, dp2  # noqa: F811
+):
+    monkeypatch.setenv(compass_run.CLOCK_ENV, "nowhere")
+    with pytest.raises(ValueError, match="no carrier is guessed"):
+        _enter(1, {})
+    assert compass_run.NOW_ENV not in os.environ
 
 
 def test_check_names_an_offloading_member_s_wakeless_host_laws_stale_with_their_refit(

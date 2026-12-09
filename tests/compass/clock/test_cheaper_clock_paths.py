@@ -42,6 +42,7 @@ from atom.compass.clock import (
     Released,
     TimelineLog,
 )
+from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock_transport import (
     MalformedMessage,
     connect,
@@ -346,9 +347,9 @@ def test_a_straggler_is_the_least_unreleased_frame_a_grant_passed():
 
 
 def test_a_step_reaching_messages_sent_ahead_takes_them_by_channel_as_a_grant_does():
-    """c, granted 1.2 below a ceiling of 3.2, has b->c seq 1 (1.8) and a->c seq
-    0 (2.0) sent ahead; its own TAR(2.5) reaches both, and its record hands
-    them over by channel, as a grant does, not by arrival."""
+    """c, granted 1.2 below a ceiling just under 3.2, has b->c seq 1 (1.8) and
+    a->c seq 0 (2.0) sent ahead; its own TAR(2.5) reaches both, and its record
+    hands them over by channel, as a grant does, not by arrival."""
     rows = [("a", "c", 1.0), ("b", "c", 1.0), ("c", "a", 1.0), ("c", "b", 1.0)]
     table = generated._table(("a", "b", "c"), rows)
     a, b, c = (LpId(name) for name in "abc")
@@ -357,7 +358,8 @@ def test_a_step_reaching_messages_sent_ahead_takes_them_by_channel_as_a_grant_do
     assert ca.on_request(c, NER, INF, [], ahead=True) == []
     assert ca.on_request(b, TAR, 5.0, [(bc, 0, 1.2), (bc, 1, 1.8)]) == []
     ((to, g, released),) = ca.on_request(a, TAR, 5.0, [(ac, 0, 2.0)])
-    assert (to, g, released.ceiling) == (c, 1.2, 3.2)
+    # c's cycle, two hops, less the path slack.
+    assert (to, g, released.ceiling) == (c, 1.2, 3.2 - PATH_SLACK_S)
     assert released == {ac: [(0, 2.0)], bc: [(0, 1.2), (1, 1.8)]}
     ca.on_request(c, NER, INF, [], steps=[(TAR, 2.5, 2.5, 0)], ahead=True)
     (step,) = [r for r in ca.timeline.records() if r.lp == c and r.time_to == 2.5]

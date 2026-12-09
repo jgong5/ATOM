@@ -1,304 +1,196 @@
 ---
 name: compass-advice
-description: Run a Compass `compass advice` parallel-configuration search on pit2 (MI355X, pit2-p03-gXX) end to end - a space file from a recipe, the search on CPU, the calibrations it prints run on GPUs under gpool, the results and dashboard, held-out real runs (one_real.py) and H1 send-order seeds. Use when asked to 并行寻优, 寻优, 推荐并行配置, 用 advice 比较并行配置, compass advice, advise a parallel configuration, compare TP/DP/EP/PP or P/D configurations by simulation on pit2, or to rerun or extend the MiniMax-M3.1 1P1D search.
-version: 0.1.0
-scope: jgong5/ATOM pit2 line (pit2/m31pd), scripts/compass/pit2/, scripts/compass/ADVICE.md, atom/compass/advice/
-last_updated: 2026-11-27
+description: Take a user through a Compass configuration search with `compass advice` on jgong5/ATOM's feature/atomcompass_new, step by step - a P/D ratio (xPyD shapes) or a parallel strategy (each instance's TP, DP and EP) - from a recipe to a space file, the check, a calibration by Perry's method started only on the user's yes, the search and the report. Use when asked for a configuration search, compass advice, a space file, xPyD, a P/D ratio, a parallel strategy, or 配置寻优, PD 配比, 并行策略, 并行配置.
 ---
 
-# compass-advice (pit2)
+# compass-advice
 
-This skill lives on the pit2 line by the owner's request. Design 19's D108
-(`atom/compass/design/19_adoption.md`) decides "a user guide, no skill" for
-`feature/atomcompass_new`, and #2722 removed `compass-onboard`; moving this skill
-there needs its own ruling first.
+[`scripts/compass/ADVICE.md`](../../../scripts/compass/ADVICE.md) is the guide: each step's
+command and what it prints. This skill is the order an agent takes it in, what it asks the
+user, and what it checks before it reports. Where this skill and the guide or the code
+disagree, the guide and the code win: say so to the user.
 
-Read `scripts/compass/ADVICE.md` first. It is the general guide: the space
-file's fields, each candidate's state, what a calibration prints, the results.
-This skill adds what pit2 needs on top: the containers, gpool, the Store, the
-scripts in `scripts/compass/pit2/` (each says its usage in its header), and the
-traps hit on the M3.1 search (LLM-Booster #781, jgong5/ATOM #4256).
+## What a search rests on
 
-## 0. What it costs, and what is already there
+- Compass replaces the forward pass. Each step costs what a step linear law prices, fitted on
+  records a real server wrote on GPUs. The search itself runs on CPU, with no GPU device.
+- Laws are keyed per instance configuration: the model, the platform, the head's ATOM digest,
+  one instance's ATOM arguments and keyed variables. x and y move no key, so one calibration of
+  a P/D side pair serves every xPyD shape over it
+  ([D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
+  A side's other TP, DP or EP is another key, and another calibration.
+- This skill covers step linear laws calibrated by Perry's method. The step roofline is out of
+  its scope until a pure roofline backend is on the branch: at the head it is only a fallback
+  (`atom/compass/drive/lacking.py`).
 
-- **Search:** CPU only, in a container with no GPU. Each point is one
-  simulated deployment and one client run. A 900 s M3.1 point takes 20 to 80 CPU
-  minutes.
-- **A configuration whose laws the store lacks:** one calibration on a whole
-  node. M3.1 took 4.9 node-hours for decode A and 6.4 for B (calibrate.sh records
-  of 900 s each).
-- **Platform readings:** once per image and machine, about 0.75 node-hours.
-- **Reusable store:** `/share_nfs/xingjche/m31pd/store` holds MiniMax-M3.1-Flash's
-  laws for a PP4×TP1 prefill on the Mooncake Store with decode A (TP4,
-  `ATOM_M3_INDEXER_CP=1`) or B (DEP4). It also holds pit2's platform readings
-  under `rocm/atom-dev:nightly_202611240650`.
-  - A variant of `scripts/compass/spaces/minimax-m31-pd-pit2.json` that changes
-    only the concurrencies, the duration, the SLO or the trace selection runs
-    with no GPU.
-  - Any other engine argument or performance variable re-keys the laws and
-    needs a calibration.
+## Rules
 
-## 1. Setup, once
+1. **Ask; never pick.** The shapes, each side's parallel layout, the concurrencies, the SLO and
+   every departure from the recipe are the user's. A value the user has not given stays a
+   question, even where a template holds one.
+2. **No GPU work without the user's yes.** Show each command with the cards it takes and its
+   time: as printed, `unknown` where it prints so, or the complete case's, said to be that
+   case's. On a yes, start it in the background and do not wait; on pit2 it holds a gpool
+   lease (`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`), released when it ends.
+3. **A refusal is a result.** Report it verbatim. Never edit a key, a law or the space file to
+   get past one without the user.
+4. **Report as printed**, with no judgement of your own, and never a recommendation without its
+   grading state and its extrapolated share of steps
+   ([D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)).
 
-On the host, with a clone or worktree of the pit2 line at its head (`git fetch
-origin && git checkout --detach origin/pit2/m31pd`):
+## Step 0. Read
 
-```bash
-export PIT2_DATA=/share_nfs/<you>/compass-pit2      # your shared directory: logs, real runs, Store runs
-export PIT2_MOUNTS=/share_nfs/xingjche/m31pd        # the shared store, traces, network and Store entry the space file names
-scripts/compass/pit2/containers.sh cpu <you>_advice_cpu 0-63
-docker exec -it <you>_advice_cpu bash
-# inside:
-export PIT2_DATA=/share_nfs/<you>/compass-pit2
-. <tree>/scripts/compass/pit2/env.sh
-<tree>/scripts/compass/pit2/bootstrap.sh            # prints "venv-sim ok", atomesh's commit, BOOTSTRAP_DONE
-```
+On the head of `origin/feature/atomcompass_new`:
 
-- `bootstrap.sh` builds `venv-sim` (HARNESS_PYTHON) and atomesh (ATOMESH, about
-  10 minutes) under `PIT2_WORK`.
-- An atomesh already built at the tree's commit may be passed instead:
-  `SKIP_ATOMESH=1 ATOMESH=<binary>`.
-- Source `env.sh` in every shell a step runs from. It sets `HARNESS_PYTHON`,
-  `AIPERF_PYTHON`, `ATOMESH`, `AITER_LOG_LEVEL=WARNING` and
-  `COMPASS_INTEGRATION_REF` (default `origin/pit2/m31pd`; Traps), and puts
-  the tree's `compass` on PATH, where `taskset` and `nice` find it.
+- `scripts/compass/ADVICE.md`, whole: the space file, the states, the calibration commands,
+  the results, xPyD, the traps.
+- For a P/D ratio or a side's parallel shape,
+  [`scripts/compass/PD_CONFIG_SEARCH.md`](../../../scripts/compass/PD_CONFIG_SEARCH.md), whole:
+  ADVICE.md's steps in a P/D search's order, a side pair's calibration by Perry's method by
+  hand, and the complete DeepSeek-V4.1-Flash latest-stack case.
+- When the user deploys an ATOM tree whose digest is not the head's, PD_CONFIG_SEARCH.md's
+  [Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree):
+  `compass advice` refuses that tree, so its alignment and calibration run by hand. Show the
+  alignment's preview and each calibration run with its cards and time; start neither without
+  the user's yes.
+- `scripts/compass/USER_QUICKSTART.md` (the CPU container) and `scripts/compass/QUICKSTART.md`
+  (the GPU container, the variables, the platform readings).
+- `atom/compass/design/19_adoption.md`, D109 to D123: the command, the space file, the results,
+  the reuse check and xPyD.
+- [`scripts/compass/fit/dsv41_irsw4/README.md`](../../../scripts/compass/fit/dsv41_irsw4/README.md):
+  the IRSW4 fit tools Perry's method fits with.
+- [`scripts/compass/calib/README.md`](../../../scripts/compass/calib/README.md): the designed
+  one-server calibration the decode side takes.
+- The model's own guide, such as
+  [`scripts/compass/DSV41_MI355.md`](../../../scripts/compass/DSV41_MI355.md) for
+  DeepSeek-V4.1-Flash on MI355X, or [PIT2.md](PIT2.md) for MiniMax-M3.1-Flash's 1P1D search
+  on pit2 with the scripts in `scripts/compass/pit2/`.
 
-## 2. The space file
+## Step 1. The space file from the recipe
 
-- Write it from a recipe as ADVICE.md "1. Fill the space file" says.
-- The worked example is `scripts/compass/spaces/minimax-m31-pd-pit2.json`, the
-  recipe `recipes/mesh/MiniMax-M3.1-PD-PP4-MooncakeStore.md`. It holds:
-  - `machine`: `mi355x`, PTL disabled, and the network file
-    `/share_nfs/xingjche/m31pd/net/pit2-link.json`, probed on pit2 (#3720
-    cell B);
-  - `store`;
-  - `commit`, the frozen ATOM;
-  - `workload`: agentx traces `/share_nfs/xingjche/m31pd/inputs/traces.jsonl`,
-    `select: agentx`, the concurrencies, `duration_s`;
-  - `slo`: `min_interactivity_p90`, `max_ttft_p90_s`, empty for none;
-  - `common`: the 1P1D basis, the prefill's arguments and variables, and the
-    Store entry `/share_nfs/xingjche/m31pd/store_entry/mooncake_store.json`;
-  - `dimensions`: `{"decode": {"A": ..., "B": ...}}`, one candidate per value.
-- A variant whose laws exist:
+Start from the template under `scripts/compass/spaces/` nearest the ask; cell X's
+(`deepseek-v4.1-cell-x-mi355x-pit2.json`) is DeepSeek-V4.1-Flash xPyD. Fill each field as
+[ADVICE.md step 1](../../../scripts/compass/ADVICE.md#1-fill-the-space-file) says:
 
-```bash
-python3 - <<'EOF'
-import json
-d = json.load(open("<tree>/scripts/compass/spaces/minimax-m31-pd-pit2.json"))
-d["workload"].update(concurrency=[16, 32], duration_s=300)
-d["slo"] = {"min_interactivity_p90": 150, "max_ttft_p90_s": 3}
-json.dump(d, open("/share_nfs/<you>/compass-pit2/space.json", "w"), indent=1)
-EOF
-```
+- each value from the recipe or the user's real-run command, and each value it cannot take from
+  them asked (Rule 1);
+- each departure with its reason, as
+  [What a space file leaves out](../../../scripts/compass/ADVICE.md#what-a-space-file-leaves-out)
+  and [What the user decides](../../../scripts/compass/ADVICE.md#what-the-user-decides) say;
+- a P/D ratio as one dimension of shapes, each `{"deployment": "<x>p<y>d"}`, the sides once in
+  `common`; a parallel strategy as values that set a side's TP, DP or EP arguments;
+- one candidate per concurrency where the recipe varies a value with it: above one instance a
+  side, `per_concurrency` is refused.
 
-Keep the shared files read-only.
-- Put the space file and OUT under `PIT2_DATA`: both containers mount it, and a
-  calibration writes into `OUT/cal/`.
-- A calibration publishes into the space file's `store`. Before calibrating a
-  new configuration, copy the store, 56 MB, and name the copy in your space file:
-  `cp -a /share_nfs/xingjche/m31pd/store $PIT2_DATA/store`. The copy keeps the
-  M3.1 laws and pit2's readings.
-- Likewise a new Store entry or network file goes in your own directory.
+## Step 2. The check
 
-## 3. Run the search
+Set up as [Before the first search](../../../scripts/compass/ADVICE.md#before-the-first-search)
+says: a clone at the head, a container with no GPU device, every path the space file names
+mounted there, and `ATOMESH` built from the clone for xPyD. Then run `compass advice SPACE OUT`
+and report each candidate's state as printed:
+[Each candidate's state](../../../scripts/compass/ADVICE.md#each-candidates-state) lists them.
+The same command simulates each searchable point on CPU, which can take hours a point: say so
+before a run that has searchable points.
 
-```bash
-cd / && taskset -c 0-11 nice -n 19 compass advice SPACE OUT > OUT.log 2>&1
-```
+## Step 3. Calibrate by Perry's method
 
-- It checks, simulates and ranks in one run, and prints each step once that step
-  has ended (ADVICE.md "2. Run the search").
-- It runs `cpus // the widest point's ranks` points at once. An M3.1 point is 5
-  ranks, so `taskset -c 0-11` runs 2 at once.
-- A rerun into the same OUT skips each finished point.
-- Each candidate's state is in `OUT/states.json`:
+The [Ruling on #4483](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129)
+calibrates a P/D side pair by Perry's method: designed Cell B 1P1D records of the pair, fitted
+by the IRSW4 tools, with the decode side's step law from a one-server
+[#739](https://github.com/wuhuikx/LLM-Booster/issues/739) design. Until
+[#4492](https://github.com/jgong5/ATOM/issues/4492) lands, `compass advice` prints a 1P1D
+`calibrate.sh` command for a P/D side, which is not that route: show it as printed, with its
+notes, and say so.
 
-```bash
-python3 -c "import json; s = json.load(open('OUT/states.json')); [print(c, v['state'], {p: q['state'] for p, q in v.get('points', {}).items()}) for c, v in s.items()]"
-```
+Cell X's pair, which IRSW4 recorded flag for flag, waits on #4492: by
+[its Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711), #4492's
+reproduction re-keys IRSW4's laws to the head and checks them on one real record. That is a
+task #4492's design cuts, not yet on the branch, and its re-key is not a step of this skill.
+Until it lands, cell X takes the by-hand route below like any other pair; tell the user they
+may wait for that task instead.
 
-A worked run, the variant above (A and B at c=16 and 32, 300 s, SLO 150
-tok/s/user and 3 s, `taskset -c 0-11`):
-- The check took 6 minutes and the 4 points 18 more, 2797 CPU s.
-- It printed, in order:
-  - `the reuse check at f1230b51a... (origin/pit2/m31pd-advice)`;
-  - for each candidate, `law prefill: reuse: step_linear_law 61eb9c870c2e in
-    /share_nfs/xingjche/m31pd/store` and `state: searchable, 2 of 2 points
-    searchable`;
-  - `A-c16: finished in OUT/runs/A-c16, 493 CPU s`;
-  - the table;
-  - `Recommended: A at concurrency 32: 17030.4 tok/s/GPU ...`;
-  - `Runner-up: B at concurrency 32: 15224.3 tok/s/GPU ...`.
-- Compare figures only between runs of the same duration: the client's warmup
-  is a larger share of a short run, so the same point's throughput is lower at
-  300 s than at 900 s (A c=32: 17,030 against 28,551 tok/s/GPU).
+Show the user the by-hand route, as the complete case ran it, each step with its cards and
+time:
 
-| state | next |
-|---|---|
-| `searchable` | it simulates; read the results (5) |
-| `missing a law` | save its `made by:` command and calibrate (4) |
-| `calibrating` | wait; run the search again later |
-| `missing readings` | run the `compass measure memory` command it prints on the GPUs (4) |
-| `refused` | read the reason (Traps, ADVICE.md). A refusal is a result, not a step to work around |
+1. **The decode side's step law**: the steps of
+   [calib/README.md section 3](../../../scripts/compass/calib/README.md#3-the-steps-with-their-commands)
+   on one server under the decode side's arguments, `cal_v1.sh` recording; the
+   [`compass-calibration`](../compass-calibration/SKILL.md) skill takes an agent through them,
+   adapting the design to the side's TP, DP or EP included. The complete case: one D DEP8
+   server on 8 cards, about 1 hour with its smoke record.
+2. **The pair's records**: Perry's designed segments, generated for the pair's deployment and
+   run through `deploy.sh record` of the pair, plus high-load 1P1D records at two
+   concurrencies. One node when the pair fits on it, two when it is wider. The complete case:
+   P DEP2 on 2 cards and D DEP8 on 8 cards, two nodes, about 2.5 hours for the Cell B records.
+3. **The fits**, on CPU: the IRSW4 tools in the order and with the flags its README gives, the
+   prefill side's host laws with the stated hops; the decode side's host laws by `compass fit
+   host` on a record of the pair.
+4. **Each side's memory readings**: the `compass measure memory` command the check prints.
 
-## 4. GPU steps under gpool
+Run each GPU step alone on its node. Then run `compass advice SPACE OUT` again, later or in a
+new session, with the same SPACE and OUT.
 
-Every GPU step holds a whole-node gpool lease of its own and releases it when
-the step ends (read the gpu-pool skill once). `gpool_steps.sh` does both, from
-the host, in the background:
+## Step 4. The search
 
-```bash
-export PIT2_DATA=/share_nfs/<you>/compass-pit2
-setsid nohup <tree>/scripts/compass/pit2/gpool_steps.sh g40,g52 STEP... > /dev/null 2>&1 &
-tail -f $PIT2_DATA/logs/gpool_steps.log        # "granted <lease> on <node>", "released <lease>: <exit line>", ALL_DONE
-```
+Once both sides of a pair are at their keys, every shape over it is searchable: rerun
+`compass advice SPACE OUT` and let it simulate. A rerun skips each finished point; a changed
+SLO alone reranks in seconds.
 
-- **NODES** is one node, a comma list (the pool grants one of them) or `any`.
-  Leave out the node whose CPUs your search uses.
-- Each step goes through these stages, in order:
-  1. it queues with `--wait --timeout 3h`;
-  2. it starts the GPU container on the granted node;
-  3. it checks that the GPUs are idle;
-  4. it runs the step;
-  5. it releases the lease with the step's exit line.
-- A failed calibration or platform step stops the list.
+## Step 5. Before trusting a ranking
 
-| STEP | what | out |
+- **Extrapolated share**: read each point's share of steps a law extrapolated, and its share
+  per instance beside its covered load. A point past what its calibration held ranks on steps
+  nothing measured: say so beside it.
+- **The basis candidate against its real run**: where the user has a real run of the recipe's
+  own configuration, compare its simulated point with it,
+  `PYTHONPATH=$T python3 $T/scripts/compass/one_real.py REAL SIM`, and report each error. The
+  complete case checked two real 900 s runs this way, by per-request pairing, before its grid.
+
+## Step 6. The report
+
+The recommendation's text and the result table as printed, `OUT/dashboard.html`, each
+point's grading state and extrapolated share, Step 5's errors, and each limit below that the
+search met.
+
+## Limits
+
+- Per-side P/D calibration: `compass advice` prints no Perry route until
+  [#4492](https://github.com/jgong5/ATOM/issues/4492) lands; Step 3 runs it by hand.
+- Early handoff: xPyD leaves out a point under it until its simulation is on the branch
+  ([#4426](https://github.com/jgong5/ATOM/issues/4426),
+  [#4430](https://github.com/jgong5/ATOM/issues/4430)).
+- A side pair wider than one node: no command is printed; the records run on two nodes by hand.
+
+## FAQ
+
+The guide's [Traps](../../../scripts/compass/ADVICE.md#traps) first. Met beyond them:
+
+| Symptom | Cause | Fix |
 |---|---|---|
-| `platform:STORE` | platform readings into STORE (`platform.sh`), when the store has none at the image's stack | `PLATFORM_EXIT 0` |
-| `cal:OUT/cal/A.cmd` | the calibration `compass advice` printed (`cal_step.sh`) | `CAL_EXIT A 0` |
-| `real:OUT/cal/A.cmd:16` | a held-out real run of A at c=16 (`real_step.sh`) | `REAL_EXIT A 16 client=0 deploy=0` |
+| `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | the model directory's files are links to a path the container does not mount | mount the links' target too, read-only |
+| a printed 1P1D command notes `no trace run, which compass record refuses of the prefill side` | `compass record --trace` refuses a prefill side running DP ranks, so `calibrate.sh` leaves its prefill unfitted | Step 3's route |
+| `readings ...: measure, requirement 1: ... ATOM src` | the store's readings were measured on another tree | the printed `compass measure memory` command, on the user's yes |
+| `refused: ... DeepSeek-V4.1 runtime does not support EPLB` | the branch's DeepSeek-V4.1 refuses EPLB | ask the user: a departure without EPLB, or the candidate stays out |
+| `compass record` refuses `--api-server-count` above 1 | its front-end workers record no response ids, tokenizer lines or intake stamps ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server |
+| a simulated 1P1D under early handoff hangs | no router LP starts without `--dp-aware` ([#4426](https://github.com/jgong5/ATOM/issues/4426)) | leave early handoff out (Limits) |
+| a run refuses with `0 < router_in_s < router_s` | prefill host laws with no stated router hop | refit them with the stated hops (Step 3) |
+| a fitted `prefill.peer_small` of seconds (2.37 s in the complete case) | `fit_steps.sh`'s `--keep-peer-tail` keeping a few slow steps | refit without it, as the complete case's `cbfit3` did |
+| real TTFT 2 to 4 times the simulated one at c768 and c1280 | the real Store's prefix reads failing ([#4505](https://github.com/jgong5/ATOM/issues/4505)) | compare the windows before the failures |
 
-**Calibrate:**
-1. Save each candidate's `made by:` command, its first line, as
-   `OUT/cal/<candidate>.cmd`.
-2. Run `RECORDS_ONLY=1 gpool_steps.sh NODES cal:OUT/cal/A.cmd cal:OUT/cal/B.cmd`.
-   `cal_step.sh` moves the command's Store address to the node, starts a fresh
-   Store there (`store.sh`), and runs each record for 900 s (`DURATION_S`).
-3. With `RECORDS_ONLY=1` it stops calibrate.sh at its first fit, so the lease is
-   not held through CPU work. Then run the fits in the CPU container:
-   `scripts/compass/pit2/cal_fits.sh OUT/cal/A`. It prints `CAL_FITS_EXIT 0`, and
-   `OUT/cal/A/status` ends with `end calibration <h> node-hours`.
-4. Run `compass advice SPACE OUT` again.
+## Complete case
 
-**Machine inputs a new configuration may need:**
-- **Platform readings:** the `platform:` step, when `compass advice` refuses a
-  candidate for missing readings at the image's stack.
-- **The Store entry:** `fit_store.sh ENTRY OUT/cal/A OUT/cal/B` in the CPU
-  container, after the calibrations. It needs `OFFLOAD_PROFILE=1` on the prefill
-  (the M3.1 space sets it). It also needs one calibration's prefill at
-  `ATOM_LOG_LEVEL=DEBUG`, for the lookup lines; without them `lookup_s` stays
-  unfitted.
-- **The network file:** reuse `pit2-link.json` on pit2. A new fabric takes
-  `scripts/compass/rdma_link.py` on two nodes.
+DeepSeek-V4.1-Flash's P/D ratio study by Perry's method, on the team NFS under
+`/share_nfs/xingjche/c512opt/`: P DEP2 and D DEP8 at c = 512, 768 and 1280, an 18-point xPyD
+grid. Read its scripts for parameters; do not run them. They are bound to its nodes and its
+experiment tree, and its laws do not load at the branch's ATOM digest.
 
-## 5. Read the results
-
-- **`OUT/results.json`**: its `text` starts `Recommended:` or `No
-  recommendation:`, followed by its rows. `OUT.log` ends with the same table and
-  `Left out:` lines.
-- **`OUT/dashboard.html`**: throughput per GPU against p90 interactivity, the
-  frontier and the recommendation, colored by configuration. Serve it from the
-  CPU host: `python3 -m http.server 8767 --bind 0.0.0.0 --directory OUT`, then
-  open `http://<host address>:8767/dashboard.html`. Stop the server when done.
-
-What a row's state means:
-- **ungraded**: the point simulated with no input outside its laws' fitted
-  ranges. Advice never compares a point with a real run, so every clean point is
-  ungraded. That says nothing bad about it; grade it yourself (6).
-- **coverage report**: some input fell outside the range a law was fitted on, so
-  the simulator extrapolated. One such input excludes the point from the
-  recommendation, however small its effect.
-  - M3.1's A c=32 and c=64 were excluded for one or two requests whose bodies
-    were just under `http_intake`'s fitted minimum. Each moved its intake time by
-    about 1 µs of 1.5 ms, and both points' throughput was within 1.3% of the real
-    runs.
-  - The row names what the law lacks; calibrating with such inputs, or a
-    tolerance in the rule, brings the point back.
-- **refused / failed**: the point did not run, or did not finish (`Left out:`
-  with each try's reason).
-  - A finished point keeps `OUT/runs/<point>/point.json`; a failed point has
-    none, and is tried again from a fresh directory on the next search.
-- **The recommendation** is the most throughput per GPU among the points that
-  meet the SLO and are not excluded, or among all of them when there is no SLO.
-  An excluded point may still be the real best: say so beside the
-  recommendation.
-
-## 6. Optional: grade the answer
-
-- **Held-out real runs:** run `gpool_steps.sh NODES real:OUT/cal/A.cmd:16
-  real:OUT/cal/B.cmd:16 ...`, into `PIT2_DATA/real/<candidate>-c<K>`. Then, in
-  the CPU container:
-  `PYTHONPATH=$PIT2_TREE python3 $PIT2_TREE/scripts/compass/one_real.py REAL OUT/runs/A-c16`.
-  - It prints each metric's error and the real run's own 95% interval.
-  - It refuses a real run whose server compiled while it served. If the compile
-    stalled nothing graded, `COMPASS_ACCEPT_JIT_BUILDS=1` accepts it; say so.
-  - Report throughput per GPU with every GPU counted, the PP stages included.
-- **H1, three send orders (LLM-Booster #778):** one real run against the mean of
-  three simulated runs with seeds 0, 1, 2:
-  `PYTHONPATH=$PIT2_TREE AT_ONCE=3 nice -n 19 python3 $PIT2_TREE/scripts/compass/pit2/seed_sims.py OUT_SEEDS OUT/runs/A-c16 ... --seeds 0,1,2`,
-  then `one_real.py REAL OUT_SEEDS/runs/A-c16-s0 ...-s1 ...-s2`.
-  - Report each seed's error and the mean, TTFT p90, TPOT p90 and throughput per
-    GPU first.
-  - The unseeded run is not seed 0: do not count it.
-- **A simulator fix on points a search left failed:**
-  `rerun_points.py OUT_FIX NAME=OUT/runs/<finished point of the same candidate>:C ...`.
-  For advice's own answer afterwards, search again.
-- **A candidate searched apart**, its calibration ending late:
-  `merge_results.py OUT_MERGED OUT_FULL OUT_PART B`. Searching the whole space
-  again once every calibration has ended gives the same answer.
-
-## Traps
-
-- **`the reuse check refuses: the frozen commit ... is not one of <ref>'s`**:
-  `COMPASS_INTEGRATION_REF` must name a branch holding the space file's `commit`.
-  `env.sh` sets `origin/pit2/m31pd`, which holds f1230b51a since #4256 merged;
-  `git fetch origin` first, as the check reads the ref as last fetched. Left at
-  `compass`'s default `origin/feature/atomcompass_new`, the pit2 tree's digest is
-  refused.
-- **`OMP_NUM_THREADS`, `MKL_NUM_THREADS` or `OPENBLAS_NUM_THREADS` set in a
-  search's or calibration's shell:** a law's key holds the performance
-  variables, so every law is looked up at another key and found missing. Use
-  `nice -n 19` and the cpuset for courtesy, never thread caps.
-- **calibrate.sh refuses a resume (`started with other inputs`):** its `inputs`
-  hold the commit's SHA as `tree`, `DURATION_S`, the traces, the arguments and
-  the store.
-  - After a commit that touched only `atom/compass` (the laws' ATOM digest
-    leaves it out), copy `inputs` aside and move its first line to the new
-    commit (`cal_fits.sh`'s header).
-  - After any other commit, calibrate anew.
-- **A record taken while a kernel compiled, or while the tree had uncommitted
-  files:** take it again.
-  - Move its directory aside (`mv OUT/cal/B/cal3-c16 OUT/cal/B/cal3-c16.dirty`)
-    and resume; calibrate.sh takes the missing step again.
-  - Never edit the tree while a record runs.
-- **Never edit, commit or check out over a script a run executes:** bash reads
-  it as it runs. A commit to calibrate.sh mid-run killed a calibration ("Stale
-  file handle" over NFS). Commit in another worktree, or wait.
-- **Files a container wrote are root's:** `docker exec NAME chown -R
-  $(id -u):$(id -g) DIR` before moving or deleting them from the host. A failed
-  point's retry that could not clear its directory fails at once with `holds an
-  earlier deployment's files`.
-- **pit2-p03-g27's CPUs are shared:**
-  - another session's sim-speed timing runs on 0-63 and owns 64-127;
-  - keep searches and fits at nice 19, within 0-63;
-  - run no GPU step on g27.
-- **Killing your own run:**
-  - `pgrep -f <pattern>` and `pkill -f` match the shell running them when the
-    pattern is in its own command line;
-  - kill by process-group number (`kill -TERM -- -PGID`) after listing with `ps`;
-  - only your own processes, never another user's.
-- **`docker exec NAME python3 - <<EOF` runs nothing:** without `-i` the heredoc
-  never reaches the container. Use `docker exec -i`.
-- **`from atom.utils import envs` at a module's top in `atom/compass/kv`**
-  loads torch, which `test_kv_driverless_import` refuses. Import it where it is
-  used.
-- **A high-concurrency 1P1D point stalls with the clock stuck** (`PD
-  backpressure: parked=N, waiting=M, running=0`, the client silent): chunked P/D
-  transfer with `pd_admission` under overload. Fixed on the pit2 line by
-  9fa2fa45e, 2c11a9979 and 96d7c7e93; a tree without them stalls A c=256 and
-  B c=64 to 256. A `BackdatedEvent` on `engine-P-pp0->mooncake_store:lookup` is
-  fixed by 719738582.
-- **Deployments:** a space file states `single` or `1p1d` only, so there is no
-  xPyD (1P2D) and no multi-node. Each parallel configuration is a block you write;
-  advice does not expand TP/DP/EP sizes itself.
+| What | Where |
+|---|---|
+| Cell B records | `runsL/cbcal1` (designed segments), `runsL/cbcal1c` (c64 to c8 points); recorded by `perry/ours/goCB.sh` and `recCB.sh` |
+| Designs | `perry/ours/design_b8.py`, `design_pbadd8.py`: Perry's, adapted to this pair |
+| Fits | `perry/ours/fitCB.sh` into `perry/ours/fitout/cbfit3`: each concurrency's tokens in `laws_c<C>.env`, the run switches in `switches.env` |
+| Decode law | `calD/`: `calD_go.sh`, `calD_rec.sh` |
+| Checks before the grid | `perry/ours/val/` |
+| Grid | `gridq8.sh` with `irsw4/simIR.sh` |
+| Results | `analysis/perryA_grid_metrics.jsonl`, `analysis/errA*.txt` |
+| Perry's method | `perry/README.md`, `perry/RECIPE_zh.md`, `perry/CAL_DESIGN_zh.md` |

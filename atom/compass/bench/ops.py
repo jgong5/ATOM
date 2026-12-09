@@ -556,6 +556,11 @@ _GATHER = "atom.model_ops.attentions.token_layout.gather:gather_rows"
 _COMMIT = "atom.model_ops.attentions.deepseek_v41.speculative:_launch_commit_cursors"
 # its FP8 attention's pool and ring planes, as ATOM passes them (`_planes`)
 _PLANES = "attn_metadata_builder.cache.planes"
+# and raw, uint8, as ATOM passes them (`_planes`): its last layer's ring
+# (`ring_view`) and each ratio's pool, paged as its compressor writes it
+# (`compressed_rows`) and whole (`main_view`), which the typed planes view
+_RING = "attn_metadata_builder.cache.ring_view"
+_ROWS = "attn_metadata_builder.cache.compressed_rows"
 _FP8_SLOTS = ("unified_kv", "unified_kv_scale"), ("kv", "kv_scale")
 # an FP8 prefill's window staging, as `planes.prefill_window` splits it
 # (`_staging`): the launch that stages each request's ring into it, and the
@@ -588,6 +593,19 @@ V41_NAMES = {
         (f, slot): f"{_STAGING}.tail.{i}"
         for f in _TAIL
         for i, slot in enumerate(("values", "scales"))
+    },
+    # its ring raw: what a prefill's staging copies and its window write
+    # stores to, and a decode's RoPE stores to (`pool`)
+    **{
+        (f, slot): f"{_RING}.{i}"
+        for f in (_STAGE, _TAIL[1])
+        for i, slot in enumerate(("data", "scale"))
+    },
+    (_TAIL[0], "pool"): (f"{_RING}.0", f"{_RING}.1"),
+    # its pool raw, paged, where its compressor writes the ratio's rows
+    **{
+        (_FUSED, slot): f"{_ROWS}.{{ratio}}.{i}"
+        for i, slot in enumerate(("kv_cache", "cache_scale"))
     },
     ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_prefix"): f"{_CACHE}.0",
     ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_extend"): f"{_CACHE}.1",
@@ -2077,7 +2095,10 @@ class Stub:
                     # its window rings: a ring cut from it (`ring_view`), smaller
                     # than the widest of it a leaf stating its window takes, read
                     # a window a token, or the view a leaf given the ring's
-                    # `window` writes a row a token; a ring a request at most
+                    # `window` writes a row a token of its pass (`_pass_rows`,
+                    # V4.1's window write's values `[1, T, dim]` under FP4); a
+                    # ring a request at most. With no activation nor `window`,
+                    # V4.1's prefill staging copies each request's ring whole
                     whole = _whole(s["shape"], s["stride"]) * itemsize
                     widest = max(
                         _whole(v["shape"], v["stride"]) * itemsize
@@ -2086,9 +2107,13 @@ class Stub:
                     )
                     given = op["args"].get("window")
                     writes = isinstance(given, dict) and "object" in given
-                    ring = name.startswith(f"{_PLANES}.ring.")  # planes of its own
+                    # planes of its own
+                    ring = name.startswith((f"{_PLANES}.ring.", f"{_RING}."))
                     if ring or (whole < widest if window else writes):
-                        reach = acts[0]["shape"][0] + rows * ((window or 1) - 1)
+                        reach = rows * self.ring
+                        if acts or writes:
+                            lead = _pass_rows(op) if writes else acts[0]["shape"][0]
+                            reach = lead + rows * ((window or 1) - 1)
                         unit, slotted = min(reach, rows * self.ring), 1
                     elif window and not decode:
                         # a prefill's prefix reads each request's history
@@ -3382,7 +3407,10 @@ def _planes(cache) -> list:
     """DeepSeek-V4.1's split FP8 KV `cache` as ATOM's FP8 attention takes it
     (`fp8_attention._split`): each ratio's pool, none at ratio 0, and its
     last layer's ring (`ring`), each its data and its scales, as `planes`;
-    nothing for another object."""
+    and the same bytes uint8, as ATOM passes them to what views or writes
+    them: each ratio's pool (`main_view`), paged as its compressor writes it
+    (`compressed_rows`), and the ring (`ring_view`); nothing for another
+    object."""
     if not getattr(cache, "window_fp8", False) or not hasattr(cache, "ring_view"):
         return []
     from atom.model_ops.attentions.deepseek_v41.fp8_attention import _split
@@ -3390,9 +3418,13 @@ def _planes(cache) -> list:
     dim = cache.geometry.head_dim
     scale = torch.float8_e4m3fn if cache.packed else torch.float8_e8m0fnu
     owners = ((None, 0), *cache.geometry.owners)
-    planes = {r: _split(cache.main_view(o), dim, scale) for o, r in owners}
-    planes["ring"] = _split(cache.ring_view(len(cache.window_sources) - 1), dim)
-    return [("planes", planes)]
+    main = {r: cache.main_view(o) for o, r in owners}
+    ring = cache.ring_view(len(cache.window_sources) - 1)
+    planes = {r: _split(raw, dim, scale) for r, raw in main.items()}
+    planes["ring"] = _split(ring, dim)
+    rows = {r: cache.compressed_rows(o, r)[:2] for o, r in cache.geometry.owners}
+    held = ("main_view", main), ("compressed_rows", rows), ("ring_view", ring)
+    return [("planes", planes), *held]
 
 
 def _staging(cache, step) -> dict[str, torch.Tensor]:
@@ -3441,7 +3473,7 @@ def _state(runner, held) -> dict[str, bool]:
     DeepSeek-V4.1's `cache.state`: its fields, a layer of one, the cursor),
     each to False; and each that holds such an arena past its pages as one
     view (V4.1's `cache.pool`, whose window rings lie in it) to True, as is
-    a ring on planes of its own (V4.1's FP8 one, `_planes`).
+    a ring on planes of its own (V4.1's FP8 one, `_planes`, typed or raw).
     A KV registry entry of it caps a point's placements at its slots instead."""
     from atom.model_ops.attentions.pool_layout.entry_arena import SplitEntryMajorArena
 
@@ -3459,7 +3491,7 @@ def _state(runner, held) -> dict[str, bool]:
         or any(_inside(t, buf) for buf in bufs)
         for n in (name, f"{name}.{len(t) - 1}" if t.dim() else name)
     }
-    rings = {n: True for n in held if n.startswith(f"{_PLANES}.ring.")}
+    rings = {n: True for n in held if n.startswith((f"{_PLANES}.ring.", f"{_RING}."))}
     return (
         {n: True for n, t in held.items() for b in bufs if _inside(b, t)}
         | named

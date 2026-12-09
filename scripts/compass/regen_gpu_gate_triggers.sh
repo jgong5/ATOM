@@ -145,18 +145,54 @@ N_LIVE=$(grep -c . "$D/live")
 N_DEAD=$((N_CPU - N_LIVE))
 
 # --- import extraction -------------------------------------------------------
+# Imports are read from a test file's whole text, the scripts its string
+# literals hold included: most are `python -c` scripts the test runs, whose
+# imports run as its code's do. A reference only such a string makes that names
+# no path in this tree is skipped, not refused: a test may write a script into a
+# scratch tree, as tests/compass/test_calibrate_bundle.py's imports
+# atom.compass.stub_cli, a module only that tree holds (#4524). A reference code
+# makes that names no path still refuses, below.
+#
+# code_only: the files named on stdin, as text with their string literals
+# blanked line for line, so a reference code makes reads apart from one only a
+# string holds. A path that is no readable file is skipped, as grep skips it; a
+# file Python cannot parse is read whole, as code.
+code_only() {
+    xargs -r python -I -c '
+import ast, sys
+for path in sys.argv[1:]:
+    try:
+        with open(path, "rb") as f:
+            lines = f.read().splitlines(keepends=True)
+        todo = [ast.parse(b"".join(lines))]
+    except OSError:
+        continue
+    except (SyntaxError, ValueError):
+        todo = []
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.JoinedStr) or (
+            isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))
+        ):
+            for n in range(node.lineno - 1, node.end_lineno):
+                line = lines[n]
+                a = node.col_offset if n == node.lineno - 1 else 0
+                end = len(line.rstrip(b"\r\n"))
+                b = node.end_col_offset if n == node.end_lineno - 1 else end
+                lines[n] = line[:a] + b" " * (b - a) + line[b:]
+        else:
+            todo.extend(ast.iter_child_nodes(node))
+    sys.stdout.buffer.write(b"".join(lines).rstrip(b"\n") + b"\n")
+'
+}
+IMPORT_RE='[[:space:]]+atom\.[A-Za-z0-9_.]+([[:space:]]+import[[:space:]]+[A-Za-z0-9_,() ]+)?'
+
 # `from a.b import c, d` yields a.b.c and a.b.d, not the bare package a.b. The
 # previous version produced a.b, and `from atom.model_ops import eplb` therefore
 # resolved to the whole atom/model_ops/ subtree, which then swallowed
 # every sibling entry by the subtree rule at the bottom of this script.
-refs() { # $1 = the import-keyword prefix regex. The difference between the two
-         # call sites is entirely here, so get it wrong and the asymmetry that
-         # decision 3 rests on silently disappears: an anchor written as
-         # '^[[:space:]]*' is not module-level, it matches every indented import
-         # there is, and the two sides collapse into one.
-    local kw=$1
-    xargs -r grep -hoE "${kw}[[:space:]]+atom\.[A-Za-z0-9_.]+([[:space:]]+import[[:space:]]+[A-Za-z0-9_,() ]+)?" 2>/dev/null |
-        sed -E 's/^[[:space:]]+//' |
+parsed() { # import text on stdin, as `kind<TAB>dotted` lines
+    sed -E 's/^[[:space:]]+//' |
         awk '
         /^import[[:space:]]/ { print "mod\t" $2; next }
         /^from[[:space:]]/ {
@@ -178,13 +214,29 @@ refs() { # $1 = the import-keyword prefix regex. The difference between the two
         }' | sort -u
 }
 
+refs() { # $1 = the import-keyword prefix regex. The difference between the two
+         # call sites is entirely here, so get it wrong and the asymmetry that
+         # decision 3 rests on silently disappears: an anchor written as
+         # '^[[:space:]]*' is not module-level, it matches every indented import
+         # there is, and the two sides collapse into one.
+         # Each reference of the files named on stdin, `kind<TAB>dotted`, with a
+         # third field `string` where only a string literal holds it.
+    local kw=$1 files
+    files=$(mktemp -p "$D")
+    cat >"$files"
+    xargs -r grep -hoE "${kw}${IMPORT_RE}" <"$files" 2>/dev/null | parsed >"$files.text"
+    code_only <"$files" | grep -oE "${kw}${IMPORT_RE}" | parsed >"$files.code"
+    cat "$files.code"
+    comm -23 "$files.text" "$files.code" | awk '{ print $0 "\tstring" }'
+}
+
 # Resolve a dotted reference to a path in this tree. A `mod` reference names a
 # module, so a package becomes the subtree. A `sym` reference names something
 # inside its parent, so when the symbol is not itself a module the answer is the
 # parent's own file -- atom/model_ops/__init__.py, never atom/model_ops/.
 resolve() {
-    local kind dotted p parent
-    while IFS=$'\t' read -r kind dotted; do
+    local kind dotted where p parent
+    while IFS=$'\t' read -r kind dotted where; do
         [ -n "$dotted" ] || continue
         p=${dotted//.//}
         if [ -f "$p.py" ]; then printf '%s.py\n' "$p"; continue; fi
@@ -194,11 +246,13 @@ resolve() {
             if [ -f "$parent.py" ]; then printf '%s.py\n' "$parent"; continue; fi
             if [ -f "$parent/__init__.py" ]; then printf '%s/__init__.py\n' "$parent"; continue; fi
         fi
+        [ "$where" = string ] && printf '%s\t%s\n' "$kind" "$dotted" >>"$D/skipped" && continue
         printf '%s\t%s\n' "$kind" "$dotted" >>"$D/unres"
     done | sort -u
 }
 
 : >"$D/unres"
+: >"$D/skipped"
 refs "^[[:space:]]*(from|import)" <"$D/ex" | resolve >"$D/cand"          # candidates: any indentation
 comm -12 "$D/cpu" "$D/live" >"$D/cpulive"      # CPU-gate files that collect a test
 refs '^(from|import)' <"$D/cpulive" | resolve >"$D/covered" # coverage: module level, live files only
@@ -216,6 +270,12 @@ N_UNRES=$(sort -u "$D/unres" | grep -c .)
     printf '         known which, the derived sets are incomplete by an unknown\n' >&2
     printf '         amount. %s left untouched.\n' "$OUT" >&2
     exit 98
+}
+N_SKIP=$(sort -u "$D/skipped" | grep -c .)
+[ "$N_SKIP" -eq 0 ] || {
+    printf 'skipped: %s atom.* reference(s) only a string literal holds name no path\n' "$N_SKIP" >&2
+    printf '         in this tree, as a script a test writes into a scratch tree:\n' >&2
+    sort -u "$D/skipped" | sed 's/^/  /' >&2
 }
 
 grep -v '^#' <<<"$NAMED" | sort >"$D/named"
