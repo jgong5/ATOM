@@ -48,6 +48,11 @@ On the head of `origin/feature/atomcompass_new`:
   [`scripts/compass/PD_CONFIG_SEARCH.md`](../../../scripts/compass/PD_CONFIG_SEARCH.md), whole:
   ADVICE.md's steps in a P/D search's order, a side pair's calibration by Perry's method by
   hand, and the complete DeepSeek-V4.1-Flash latest-stack case.
+- When the user deploys an ATOM tree whose digest is not the head's, PD_CONFIG_SEARCH.md's
+  [Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree):
+  `compass advice` refuses that tree, so its alignment and calibration run by hand. Show the
+  alignment's preview and each calibration run with its cards and time; start neither without
+  the user's yes.
 - `scripts/compass/USER_QUICKSTART.md` (the CPU container) and `scripts/compass/QUICKSTART.md`
   (the GPU container, the variables, the platform readings).
 - `atom/compass/design/19_adoption.md`, D109 to D123: the command, the space file, the results,

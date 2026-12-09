@@ -32,6 +32,9 @@ and parallel-shape search, and walks a complete case.
   freezes. A tree whose ATOM digest (`atom/compass/run/__init__.py::atom_digest`)
   differs from that commit's is refused, both digests named. A change outside
   ATOM's Python, such as a Compass task's own, leaves the digest alone and passes.
+  PD_CONFIG_SEARCH.md's
+  [Simulating your own ATOM tree](PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree)
+  simulates another tree without this command.
 
 ## Before the first search
 
@@ -541,7 +544,9 @@ xPyD leaves out:
 - a point under early handoff, until its simulation is on the integration
   branch ([#4426](https://github.com/jgong5/ATOM/issues/4426),
   [#4430](https://github.com/jgong5/ATOM/issues/4430));
-- sides at two aiter stacks, which a run refuses;
+- sides at two aiter stacks, which `compass run` reads with `--stack` and the check
+  still looks up at the machine's one stack
+  ([#4516](https://github.com/jgong5/ATOM/issues/4516));
 - a setting for one instance apart from the rest of its side;
 - a Store whose capacity scales with the concurrency, which 1P1D lacks too.
 

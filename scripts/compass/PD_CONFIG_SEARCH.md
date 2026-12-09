@@ -41,7 +41,9 @@ Set up as ADVICE.md's [Before the first search](ADVICE.md#before-the-first-searc
 does: a container with no GPU device, a clone at the integration head, and the
 variables. Above one instance a side the router runs from the clone: build it and
 export `ATOMESH`, as ADVICE.md's
-[xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) shows.
+[xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) shows. When the user
+deploys an ATOM tree whose digest is not the head's, read
+[Simulating your own ATOM tree](#simulating-your-own-atom-tree) first.
 
 ## 1. Fill the space file
 
@@ -273,9 +275,10 @@ user's decision, both sides read `calibrate`, and every candidate:
 
 The platform read is the committed copy's, whose aiter is not the latest stack's,
 so the target's platform readings go into the store before the first calibration.
-The recipe's P and D run two aiter builds, which a run at the head refuses until
-[#4507](https://github.com/jgong5/ATOM/issues/4507) lands; the case's tree
-carried that change.
+The recipe's P and D run two aiter builds: with `--stack` naming the platform, a
+run reads each side's laws at its own build
+([#4507](https://github.com/jgong5/ATOM/issues/4507)), which the case's tree did
+before the head.
 
 **The calibration**, by step 3 on two nodes:
 
@@ -344,6 +347,122 @@ both, +8.9% and +7.7%. The real c768 run, and c1280's from about 2,000 s, met
 Store read failures ([#4505](https://github.com/jgong5/ATOM/issues/4505)), which
 raise their TTFT and which no simulation models.
 
+## Simulating your own ATOM tree
+
+The steps above simulate the ATOM the integration head carries. A law's key holds
+the ATOM digest of the tree its records ran (`atom/compass/run/__init__.py::atom_digest`),
+so no law serves another ATOM than its records'. The complete case simulated the
+recipe's own tree this way. Its record is `ALIGNMENT.md` in the case's directory,
+`/share_nfs/xingjche/c512opt/`, from which its files below are named.
+
+**When it applies**: the user's tree prints another digest than the head's.
+`scripts/compass/fit/dsv41_irsw4/digest.py` computes one without importing ATOM. It
+reads a commit's `atom/` as `git archive` ships it into an empty directory `$D`, as
+the check reads the head (`atom/compass/run/__init__.py::committed_atom_digest`),
+and the `run/__init__.py` whose `COMPASS_ONLY` it leaves out: the tree's own, or the
+head's for a tree without Compass:
+
+```bash
+mkdir -p $D && git -C $T archive <commit> atom | tar -x -C $D
+python3 $T/scripts/compass/fit/dsv41_irsw4/digest.py $D/atom $T/atom/compass/run/__init__.py
+```
+
+The case's, in a CPU container:
+
+| Tree | Commit | Digest |
+|---|---|---|
+| the integration head | `8aa293b5d` | `691724f6a2d2…` |
+| the recipe's measured tree | `a118d04b8` | `7c7eaa116f95…`, at the head's `COMPASS_ONLY` |
+| the recorded and simulated tree | `3ba91c202` | `8b5d3fa5abfa…`, its laws' `source_root` |
+
+**The aligned tree** is the user's tree with the integration branch merged in:
+Compass and its hooks on the user's ATOM, and nothing else of the branch.
+`git merge-tree` (git 2.38 or later) shows it before it is made, writing no branch:
+
+```bash
+git merge-tree --write-tree --name-only --no-messages <commit> origin/feature/atomcompass_new
+git diff --name-only <commit> <the tree it prints first> -- . ':!*compass*'
+git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new -- <file>
+```
+
+The first prints the merged tree, then each conflicting file; the second, each file
+outside Compass's paths the merge changes; the third, the branch's commits the user's
+tree lacks that changed one. A commit is Compass's when its subject's type or scope
+names compass (`compass…:`, `<x>(compass…)`, such as `tests(compass)` or the
+router's `atomesh(compass)`) and it merges no ROCm/ATOM, whose code it carries. Then
+`git switch -c align-<name> <commit>` and `git merge origin/feature/atomcompass_new`,
+where:
+
+- **A conflict** keeps the user's behaviour and Compass's hook, both sides where
+  they add apart. The case's: `protocol.py` takes Compass's time shim, the
+  Mooncake connector keeps both sides' constants, the MoE and kernel files the user's.
+- **A file outside Compass's paths**, by the branch's commits that changed it:
+  Compass's alone, kept; others alone, the user's (`git checkout <commit> --
+  <file>`, deleted where the user has none); both, Compass's parts kept and the
+  rest the user's. Under the last two, a part Compass needs stays. ALIGNMENT.md
+  section 2 lists the case's: CAP-2 ([#150](https://github.com/jgong5/ATOM/pull/150)),
+  the router's fan-out timeout ([#478](https://github.com/jgong5/ATOM/pull/478)),
+  `--spec-decode-acceptance-rates` ([#1523](https://github.com/jgong5/ATOM/pull/1523)),
+  the atomesh build stamp ([#1153](https://github.com/jgong5/ATOM/pull/1153)), the
+  offload's `lookup_would_defer` clock ([#3759](https://github.com/jgong5/ATOM/issues/3759)),
+  the connector factory's lazy import, the V4.1 connector refusal's words, the
+  router's load-guard type, the agent-team docs and tests. A file the third command
+  lists nothing for changed in a merge's resolution: the case's
+  `kv_store/scheduler.py` held Compass's clock reads alone, kept.
+- **Then it must start.** Run a CPU smoke of the user's shape and the CPU gate on
+  it. Two kinds of test fail by design: a test of a branch feature that went back to
+  the user's, not a part Compass needs, and a test of a committed law at the head's
+  digest. A test of a part Compass needs that fails shows the alignment dropped it:
+  restore that part. Where the user's ATOM moved under Compass, fix Compass in
+  its own paths, which keeps the digest: the case's `e24b6af82`, `33e0d1fdb` and
+  `7c940caa2`, which the head lacks, so a tree with the same features needs their like.
+  A wait the user's engine takes on the wall clock, which the gate's clock lint
+  (`tests/compass/test_clock_source_lint.py`) names, costs no simulated time: moving
+  it onto `atom.utils.clock` moves the digest, so record and simulate at that commit
+  (`3ba91c202`).
+
+ALIGNMENT.md sections 2, 4 and 5 hold each of the case's calls. The alignment takes
+no GPU; the case's commits span 3.5 hours, `a118d04b8` to `d235a70fb`.
+
+**Calibrating and searching on it.** `compass advice` runs at the head alone: a
+space file's `commit` must be one of the branch's, and a tree at another digest
+refuses every candidate, `... has ATOM digest <its>, and the head, ..., has
+<the head's>: only the head is supported` (`atom/compass/drive/reuse.py::refuse_another_tree`).
+So each step runs by its own command, from a `snapshot.sh` tree of the aligned commit:
+
+1. **The calibration** of [step 3](#3-calibrate-each-side-pair-by-perrys-method),
+   with the cards and times of its table. Each instance's `run.json` states its
+   tree's digest (`host_key.atom`), a fit keys its laws by it
+   (`atom/compass/fit/samples.py`), and a run looks them up at its own
+   (`atom/compass/drive/runfile.py::law_readings`).
+2. **A store of its own**, every `--store`, the target's platform readings included:
+   the case's `perry/ours/fitout/cbfit3/store`. A variable the user's tree adds and
+   `atom/compass/run/step_grid.py::keyed_env` does not key, such as the case's
+   `ATOM_MEGA_MOE_QUANT`, moves no key: hold it at one value across a store's records.
+3. **Each side's memory readings**, `compass measure memory` on its cards, as the
+   case's `recL.sh` ran them: no check prints it here.
+4. **Each point**: `compass run --check` on each side, then `deploy.sh run` and
+   `client.sh`, as USER_QUICKSTART's [Predict](USER_QUICKSTART.md#predict) runs
+   them, each instance a `--prefill` or `--decode`, the laws named by their store
+   tokens (`irsw4/simIR.sh`). No ranking: the case tabulated its grid's metrics.
+
+**Keeping it current.** A merge that changes only what `COMPASS_ONLY` leaves out, or
+no Python under `atom/`, keeps the digest, so every law at it still serves: run
+`digest.py` before and after. The case's `a925f8687` merged `647be38f0`, Compass's
+paths only, at `65213876eabd…` both sides; `209a8fcc1` (the decode law's,
+`calD/calD_go.sh`) and `4eb110eb5` (the grid's, `gridq8.sh`), Compass's work on
+`3ba91c202`, print its `8b5d3fa5abfa…`. A merge bringing other ATOM files takes the
+classification above; if the digest still moves, a new calibration.
+
+**Limits the case met.**
+
+- No `compass advice`: no candidate states, ranking or dashboard.
+- Compass's op-level capture did not follow the user's model code: `compass measure
+  ops` and the step roofline do not serve; laws fitted from records do (ALIGNMENT.md
+  section 4).
+- The router is the aligned tree's `atom/mesh`, built from it, not the user's
+  binary (ALIGNMENT.md section 1).
+
 ## FAQ: refusals and hangs
 
 | Symptom | Cause | What to do |
@@ -353,7 +472,7 @@ raise their TTFT and which no simulation models.
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/pull/4411)) | record the decode side with one; the branch models no several API servers, which the complete case's tree did |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | a printed calibration records the pair on one node | [step 3](#3-calibrate-each-side-pair-by-perrys-method), by hand on two nodes |
 | a simulated point at 768 clients or more makes no progress; aiperf ends its warmup on connection resets, and the router logs `router LP: released ... has not reached the router` | the router's HTTP listener takes std's backlog of 128 (`atom/mesh/src/server.rs`), which the first sends overrun | the branch has no fix; the complete case's tree asked for 65535 |
-| a run refuses sides at two aiter stacks | a run reads both sides at one aiter ([#4507](https://github.com/jgong5/ATOM/issues/4507)) | both sides at one stack, or wait for #4507 |
+| a run refuses `... state 2 stacks, and one run reads one platform` | the sides' laws ran two aiter builds and no `--stack` names the platform (`atom/compass/drive/runfile.py::spec`) | name `--stack`: each side then reads its laws at its own build ([#4507](https://github.com/jgong5/ATOM/issues/4507)) |
 | the real run's prefill logs `error: -800` on Store reads | Mooncake Store read failures ([#4505](https://github.com/jgong5/ATOM/issues/4505)) | grade the windows before them ([step 5](#5-before-trusting-the-ranking)) |
 
 ADVICE.md's [Traps](ADVICE.md#traps) list the refusals every search meets.
