@@ -83,6 +83,13 @@ its readings into a new store under OUT's ``cal/`` (`READINGS`), those at their
 key in that store too, as a run reads one store; `reuse.stores` looks every
 candidate up there.
 
+Where SPACE names the step roofline the backend, no law is judged and no
+calibration named: each instance takes, in place of its law verdicts, the step
+roofline's (`ROOFLINE`), ``refused`` with the line `compass run --check` prints
+where the model its arguments build holds a module the roofline leaves
+unclassified, else ``classified``; its readings are judged as under a law, from
+the store alone; and each start runs with ``--step-roofline`` alone.
+
 `states` gives each candidate one state: ``refused``, with each refusal
 verbatim, when any verdict is; else, when a law's verdict is ``calibrate``,
 ``calibrating`` while the `STATUS` file in the candidate's calibration
@@ -226,6 +233,10 @@ ROUTER = (
 #: The variable ATOM reads its KV offload connector's extra config from, which
 #: names the lmcache server an offloading point reaches.
 EXTRA = "ATOM_KV_OFFLOAD_EXTRA_CONFIG"
+#: Where a point's verdicts on the step roofline go, in place of law verdicts,
+#: when SPACE names it the backend; and why one serves.
+ROOFLINE = "roofline"
+CLASSIFIED = "the step roofline classifies every module of the model it builds"
 
 
 def check(expansion: dict, out: Path) -> dict:
@@ -260,11 +271,14 @@ def _judging(
     calibration a borrower's readings meet a stale entry in the store of
     (`_borrowing`)."""
     judged, machine, calibrations, moving = {}, expansion["machine"], {}, set()
+    roofline = expansion["backend"] == compass_run.STEP_ROOFLINE
+    priced_by = ROOFLINE if roofline else "law"
     for candidate in expansion["candidates"]:
         points = [p for p in expansion["points"] if p["candidate"] == candidate["name"]]
         if refused:
             verdicts = {
-                p["name"]: _point(p, lambda *_: (refused, refused)) for p in points
+                p["name"]: _point(p, lambda *_: (refused, refused), priced_by)
+                for p in points
             }
             judged[candidate["name"]] = {"store": None, "points": verdicts}
             continue
@@ -276,8 +290,9 @@ def _judging(
             given = (machine["device"], store, machine["ptl"])
             given += (machine.get("stack"), machine.get("network"))
             spec = _or_refused(compose, *given)
-            judge = functools.partial(_judged, store, spec, head["atom"], seen, made)
-            verdicts = {p["name"]: _point(p, judge) for p in reached}
+            given = store, spec, head["atom"], seen, made, roofline
+            judge = functools.partial(_judged, *given)
+            verdicts = {p["name"]: _point(p, judge, priced_by) for p in reached}
             if isinstance(spec, dict):
                 continue
             if all(v["requirement"] != 1 for v in _each(verdicts)):
@@ -302,10 +317,10 @@ def lines(judged: dict) -> list[str]:
     distinct verdict per input and instance, naming its points where they
     differ."""
     out = [f"  looked up in {judged['store']}"]
-    for what in ("law", "readings"):
+    for what in ("law", ROOFLINE, "readings"):
         held = {}
         for point, verdicts in judged["points"].items():
-            for side, v in verdicts[what].items():
+            for side, v in verdicts.get(what, {}).items():
                 held.setdefault((side, json.dumps(v)), []).append(point)
         for (side, v), points in held.items():
             v, every = json.loads(v), len(points) == len(judged["points"])
@@ -448,7 +463,8 @@ def _start(machine, candidate, point, verdicts, store, at: Path) -> str | None:
 
 def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list, dict]:
     """The command that serves `point` of `candidate` on `machine` from
-    `store`, under the laws its `verdicts` name, into `at`, and the variables
+    `store`, under the laws its `verdicts` name, or the step roofline alone
+    where they were judged under it (`ROOFLINE`), into `at`, and the variables
     it runs under: `compass run`, or `deploy.sh run` on xPyD under none of
     them, each side's block once for each instance the point ``counts``, with
     its instance's ``--env`` words, as ``--env`` adds a
@@ -461,6 +477,7 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     A ValueError says why a point cannot reach its lmcache server."""
     flags = ["--device", machine["device"], "--ptl", machine["ptl"], "--store", store]
     flags += ["--stack", machine["stack"]] if machine.get("stack") else []
+    flags += ["--step-roofline"] if ROOFLINE in verdicts else []
     for flag, i in (("--step-linear", 0), ("--host-laws", 1)):
         for value in dict.fromkeys(v["run"][i] for v in verdicts["law"].values()):
             flags += [flag, value]
@@ -655,16 +672,19 @@ def _state(state: str, verdicts=(), **more) -> dict:
     }
 
 
-def _point(point: dict, judge) -> dict:
+def _point(point: dict, judge, priced_by: str) -> dict:
     """`point`'s ``law`` and ``readings`` verdicts per instance, as `judge`
-    gives them for each, given its side."""
-    verdicts = {"law": {}, "readings": {}}
+    gives them for each, given its side; with `priced_by` `ROOFLINE`, its law
+    verdicts none and the first of each pair its `ROOFLINE` verdict."""
+    verdicts = {"law": {}, priced_by: {}, "readings": {}}
     for side, one in point["instances"].items():
-        verdicts["law"][side], verdicts["readings"][side] = judge(side, one)
+        verdicts[priced_by][side], verdicts["readings"][side] = judge(side, one)
     return verdicts
 
 
-def _judged(store, machine, atom, seen: dict, made, side: str, one: dict) -> tuple:
+def _judged(
+    store, machine, atom, seen: dict, made, roofline: bool, side: str, one: dict
+) -> tuple:
     """The instance `one`'s law and readings verdicts in `store` on `machine`,
     a spec or the verdict its refusal gives, at the head's ATOM digest `atom`:
     each instance's config resolved once, under its variables, and judged once
@@ -685,7 +705,9 @@ def _judged(store, machine, atom, seen: dict, made, side: str, one: dict) -> tup
     as two candidates' deployments may run a side alike. An instance holding a
     verdict as ``refused`` takes it for both; one holding a command as
     ``beside`` gives it its readings' ``measuring``, to run beside the
-    engine."""
+    engine. With `roofline`, the first verdict is the step roofline's on the
+    model the instance builds (`_classified`), walked once an instance and kept
+    in `seen`, and the readings carry none a law file holds."""
     if isinstance(machine, dict):
         return machine, machine
     if "refused" in one:
@@ -693,19 +715,24 @@ def _judged(store, machine, atom, seen: dict, made, side: str, one: dict) -> tup
     args, env = _side(side, one, drive_run.SIMULATED)
     if isinstance(args, dict):
         return args, args
-    instance = (tuple(args), tuple(env.items()))
+    instance, arch = (tuple(args), tuple(env.items())), machine.value("device.arch")
     if (at := (store.root, made[2], *instance)) not in seen:
         with _env(env):
             if instance not in seen:
-                arch = machine.value("device.arch")
                 seen[instance] = _or_refused(_resolved, args, arch)
             if isinstance(config := seen[instance], dict):
                 verdicts = config, config
             else:
-                law = _or_refused(reuse.law, store, config, machine, args, atom)
-                readings = _or_refused(reuse.readings, store, config, machine, law)
+                if not roofline:
+                    law = _or_refused(reuse.law, store, config, machine, args, atom)
+                elif (walked := (ROOFLINE, *instance)) in seen:
+                    law = seen[walked]
+                else:
+                    law = seen[walked] = _or_refused(_classified, args, arch)
+                given = store, config, machine, None if roofline else law
+                readings = _or_refused(reuse.readings, *given)
                 refused = "refused" in (law["verdict"], readings["verdict"])
-                if side in drive_run.ROLES and not refused:
+                if side in drive_run.ROLES and not refused and not roofline:
                     given = one["args"], config, one["env"]
                     law["side"] = lacking.calibrate_inputs(*given)
                     law["side"] |= _keys(config, machine, atom)
@@ -739,6 +766,16 @@ def _judged(store, machine, atom, seen: dict, made, side: str, one: dict) -> tup
                 verdicts = law, readings
         seen[at] = verdicts
     return seen[at]
+
+
+def _classified(args, arch: str) -> dict:
+    """The step roofline's verdict on the model ATOM's arguments `args` build
+    on the meta device of `arch`: ``refused`` with the line `compass run
+    --check` prints where it leaves a module unclassified, as it then refuses
+    every step; else ``classified``."""
+    if left := lacking._unclassified(args, arch):
+        return {"verdict": "refused", "requirement": None, "reason": left[0]}
+    return {"verdict": "classified", "requirement": None, "reason": CLASSIFIED}
 
 
 def _side(side: str, one: dict, connector: str) -> tuple:
