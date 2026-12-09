@@ -34,6 +34,11 @@
 #   TRACES          a cc-traces traces.jsonl (required, as client.sh takes it)
 #   AIPERF_PYTHON   the Python with agentx-harness and no compass-harness, for
 #                   the records' clients (required)
+#   CLIENT_ARGS     aiperf arguments every client run takes ahead of its RECORD's,
+#                   the warm record's included, such as
+#                   --tokenizer-trust-remote-code for a model whose tokenizer is
+#                   remote code (default none); an input, so a resume under
+#                   others refuses
 #   CAL_TRACES      the traces each record's client is given (default 256-392)
 #   DURATION_S      each record's client run's benchmark duration (default 1800)
 #   TRACE_S         each trace run's client run's benchmark duration (default 120)
@@ -178,6 +183,7 @@ atom=("atom ${ATOM_ARGS[*]}")
 inputs=$(printf '%s\n' "tree $sha" "${atom[@]}" \
     "traces $TRACES $CAL" "duration $DURATION_S" "trace duration $TRACE_S" "${@/#/record }")
 ((${#ON[@]} == 0)) || inputs+=$'\n'"decode host $DECODE_HOST"
+[[ -z ${CLIENT_ARGS-} ]] || inputs+=$'\n'"client args $CLIENT_ARGS"
 # A store named is an input: a resume publishing elsewhere would split the
 # calibration across two stores.
 [[ -n ${STORE-} ]] && STORE=$(realpath "$STORE") && inputs+=$'\n'"store $STORE"
@@ -278,7 +284,9 @@ serve() {
         ((SECONDS < deadline)) || fail "$name" "no server after $WAIT_S s"
         sleep 1
     done
-    env "${waits[@]}" HARNESS_PYTHON="$AIPERF_PYTHON" AIPERF_EXTRA_ARGS="$5" "$ROOT/scripts/compass/client.sh" \
+    local args=$5
+    [[ -z ${CLIENT_ARGS-} ]] || args="$CLIENT_ARGS${5:+ $5}"
+    env "${waits[@]}" HARNESS_PYTHON="$AIPERF_PYTHON" AIPERF_EXTRA_ARGS="$args" "$ROOT/scripts/compass/client.sh" \
         "$dir" --traces "$2" --concurrency "$3" --duration "$4" --stop >"$OUT/$name.client.log" 2>&1 &
     wait $! || fail "$name" "client.sh exit $?; see $OUT/$name.client.log"
     wait $pid || fail "$name" "its server exit $?; see $OUT/$name.log"
