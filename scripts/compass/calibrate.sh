@@ -63,9 +63,11 @@
 #                   a command prefix, split on whitespace, that runs a command
 #                   there, as deploy.sh's --on takes it, and DECODE_HOST the
 #                   address the router reaches it at, its --host. Each record's
-#                   decode instance starts through it, and so does the decode
-#                   side's `compass measure memory`, as OUT/memory_decode.sh.
-#                   That node sees OUT, this tree and MODEL at their paths.
+#                   decode instance starts through it, given the blocking-call
+#                   tool as its own --env word since a prefix carries none of
+#                   this environment, and so does the decode side's `compass
+#                   measure memory`, as OUT/memory_decode.sh. That node sees
+#                   OUT, the store, this tree and MODEL at their paths.
 #                   deploy.sh reads PREFIX_S and CLOCK_PAIR_PREFIX_<node> from
 #                   this environment; DECODE_HOST is an input, so a resume on
 #                   another node refuses
@@ -179,12 +181,12 @@ inputs=$(printf '%s\n' "tree $sha" "${atom[@]}" \
 # A store named is an input: a resume publishing elsewhere would split the
 # calibration across two stores.
 [[ -n ${STORE-} ]] && STORE=$(realpath "$STORE") && inputs+=$'\n'"store $STORE"
-mkdir -p "$OUT" && OUT=$(realpath "$OUT")
 # The prefix's shell may parse OUT/memory_decode.sh's path and its words again.
-for path in "$OUT" "$ROOT"; do
+for path in "$(realpath -m "$OUT")" "$ROOT"; do
     ((${#ON[@]} == 0)) || [[ $(printf %q "$path") == "$path" ]] ||
         bad "DECODE_ON's prefix may parse $path again, which a shell would split or expand"
 done
+mkdir -p "$OUT" && OUT=$(realpath "$OUT")
 if [[ -e $OUT/inputs ]]; then
     diff "$OUT/inputs" <(echo "$inputs") >&2 || bad "$OUT was started with other inputs (<) than these (>)"
 else
@@ -258,6 +260,8 @@ serve() {
     if ((${#SIDES[@]})); then
         local decode=(--gpu "$DECODE_GPU")
         ((${#ON[@]} == 0)) || decode+=(--on "$DECODE_ON" --host "$DECODE_HOST")
+        # A prefix carries none of this environment: the decode's tool goes as its own variable.
+        ((${#ON[@]} == 0)) || [[ -n ${6-} ]] || decode+=(--env "ROCP_TOOL_LIBRARIES=$TOOL")
         server=("$ROOT/scripts/compass/deploy.sh" "$dir" record
             --prefill --gpu "$PREFILL_GPU" ${6:+"$6"} -- "${PREFILL_ATOM[@]}"
             --decode "${decode[@]}" -- "${DECODE_ATOM[@]}" --router -- "${ROUTER[@]}")
