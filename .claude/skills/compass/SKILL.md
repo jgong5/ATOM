@@ -17,20 +17,20 @@ win: say so to the user.
   simulated run makes a real run's scheduling decisions
   ([the design](../../../atom/compass/design/README.md#the-one-idea-that-explains-all-the-others)).
 - **A simulation runs on CPU**, in a container with no GPU device. GPUs are taken only to
-  measure what a backend prices from: records for laws, memory readings for both.
+  measure what a backend prices from: records for laws, memory readings for every backend.
 - **Memory is a real start's.** Each side's KV pool is sized from the memory readings a
   real engine start of its configuration took on the target's cards.
 
 ## The backend: asked, never picked
 
-Two backends price a forward step. Ask the user which one with this table, and start
-nothing before the answer; when the user names one, confirm it. In the same reply, show the
-GPU work each backend takes for this ask: each command in its guide's form, the values still
-open as placeholders, with the cards it takes and its time (Rule 2).
+Ask the user which backend prices the steps, with this table, and start nothing before the
+answer; when the user names one, confirm it. In the same reply, show the GPU work each
+backend takes for this ask: each command in its guide's form, the values still open as
+placeholders, with the cards it takes and its time (Rule 2).
 
 | Backend | Prices each step from | GPU before the first simulation | What its result may claim |
 |---|---|---|---|
-| **step linear laws** | laws fitted on records a real server wrote on the target's GPUs, and host laws; keyed per instance configuration: the model, the platform, the head's ATOM digest, one instance's ATOM arguments and keyed variables | none where a law at the key exists, as for USER_QUICKSTART's committed DeepSeek-V4-Pro laws; else a calibration of each side configuration, hours of 8 to 10 cards ([PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-perrys-method) times each run) | a prediction: a law is held to real runs before a search reuses it ([D112](../../../atom/compass/design/19_adoption.md#d112-calibrated-data-is-reused-only-when-every-requirement-holds)), a point can be graded against real runs of it (route 4), and each point states its extrapolated share of steps |
+| **step linear laws** | laws fitted on records a real server wrote on the target's GPUs, and host laws; keyed per instance configuration: the model, the platform, the head's ATOM digest, one instance's ATOM arguments and keyed variables | none where a law at the key exists, as for USER_QUICKSTART's committed DeepSeek-V4-Pro laws; else a calibration of each side configuration, hours: a P/D side pair's records take P's cards plus D's, its decode step law D's ([PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-perrys-method) gives each run's cards and its time in the complete case, whose P DEP2 and D DEP8 take 10 cards) | a prediction: a law is held to real runs before a search reuses it ([D112](../../../atom/compass/design/19_adoption.md#d112-calibrated-data-is-reused-only-when-every-requirement-holds)), a point can be graded against real runs of it (route 4), and each point states its extrapolated share of steps |
 | **step roofline** | the card's datasheet and probed peaks, and the modules of the model ATOM builds; no host time, each hop at its floor | each side configuration's memory readings, minutes: [ROOFLINE.md, step 1](../../../scripts/compass/ROOFLINE.md#1-memory-readings) gives the cards and the times | ungraded: a lower bound on device time with no host time, so throughput and interactivity read high; it ranks shapes against each other, never against a real run, and sizes no deployment ([ROOFLINE.md](../../../scripts/compass/ROOFLINE.md#what-it-rests-on-and-what-it-leaves-uncharged)) |
 
 A side's other TP, DP or EP is another key: under laws, another calibration; under the
@@ -66,7 +66,7 @@ skill.
 | The user asks | Route | Reads first |
 |---|---|---|
 | how one configuration serves one workload: a single server, 1P1D or xPyD at a concurrency | 1. one case | laws: [USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md); roofline: [ROOFLINE.md](../../../scripts/compass/ROOFLINE.md), steps 0 to 5 |
-| how many prefill and decode instances (a P/D ratio, xPyD), or a side's TP, DP or EP, such as a decode side's DEP8 against its TP8 | 2. a search | the [`compass-advice`](../compass-advice/SKILL.md) skill, under either backend |
+| how many prefill and decode instances (a P/D ratio, xPyD), or a side's TP, DP or EP, such as a decode side's DEP8 against its TP8 | 2. a search | the [`compass-advice`](../compass-advice/SKILL.md) skill, under any backend |
 | fit laws for a configuration, or adapt a calibration to a changed deployment | 3. calibration, laws only | the [`compass-calibration`](../compass-calibration/SKILL.md) skill; a P/D side pair, [PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-perrys-method) |
 | how far a simulation is from a real run | 4. sim vs real | one real run: `scripts/compass/one_real.py`'s docstring and [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md); two or more: [README.md, `python -m atom.compass.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-atomcompassvalidate) and [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) step 6 |
 | the user's own ATOM tree, whose ATOM digest is not the head's | 5. own tree, laws only | [PD_CONFIG_SEARCH.md, Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree) |
@@ -92,10 +92,10 @@ the roofline, readings.
 
 ### 3. Calibration
 
-GPU hours, always shown run by run before any starts. A P/D side pair follows Perry's
-method by hand until [#4492](https://github.com/jgong5/ATOM/issues/4492) lands, as
-`compass-advice`'s Step 3 says. The roofline takes no calibration: an ask for one under the
-roofline is an ask for readings.
+GPU hours, always shown run by run before any starts. A P/D side pair is calibrated by
+Perry's method by hand, since `compass advice` prints none of its runs; `compass-advice`'s
+Step 3 shows them. The roofline takes no calibration: an ask for one under the roofline is
+an ask for readings.
 
 ### 4. Sim vs real
 

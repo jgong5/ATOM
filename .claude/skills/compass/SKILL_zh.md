@@ -10,19 +10,18 @@ skill，命令都由它们给出。本 skill 和指南或代码不一致时，�
 - **Compass 只替换 ATOM 的前向计算。** ATOM 的调度器、KV block 管理、前缀缓存、API server 和路由都作为真实代码
   跑在仿真时钟上，所以一次仿真做出和真跑一样的调度决策
   （[设计文档](../../../atom/compass/design/README.md#the-one-idea-that-explains-all-the-others)）。
-- **仿真跑在 CPU 上**，容器里不带 GPU 设备。只有测量后端计价所依据的东西时才用 GPU：law 要录制，两种后端都要显存
+- **仿真跑在 CPU 上**，容器里不带 GPU 设备。只有测量后端计价所依据的东西时才用 GPU：law 要录制，每种后端都要显存
   读数。
 - **显存来自真实启动。** 每一侧的 KV 池按该侧配置在目标卡上真实启动一次取得的显存读数确定大小。
 
 ## 后端：只问，不替用户选
 
-给一步前向计价的后端有两个。用下表问用户选哪一个，得到回答之前什么都不启动；用户已经说了的，向用户确认。在同一次
-回复里给出每个后端为这个需求要做的 GPU 工作：每条命令按它的指南的写法，还没定的值留作占位符，并注明占的卡和时间
-（规则 2）。
+用下表问用户由哪个后端给每一步计价，得到回答之前什么都不启动；用户已经说了的，向用户确认。在同一次回复里给出每个
+后端为这个需求要做的 GPU 工作：每条命令按它的指南的写法，还没定的值留作占位符，并注明占的卡和时间（规则 2）。
 
 | 后端 | 每一步依据什么计价 | 第一次仿真之前要用的 GPU | 结果能说明什么 |
 |---|---|---|---|
-| **step linear law** | 用真实服务在目标 GPU 上录的记录拟合的 law，加上 host law；按实例配置建 key：模型、平台、head 的 ATOM digest、单个实例的 ATOM 参数和进 key 的环境变量 | key 上已有 law 时不用，比如 USER_QUICKSTART 里提交在树里的 DeepSeek-V4-Pro law；否则每种一侧配置都要校准，8 到 10 张卡跑几个小时（[PD_CONFIG_SEARCH_zh.md 第 3 步](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#3-按-perry-方法校准每一对-pd-两侧) 给出每次运行的时间） | 预测：寻优复用一条 law 之前要先拿它和真跑对照（[D112](../../../atom/compass/design/19_adoption.md#d112-calibrated-data-is-reused-only-when-every-requirement-holds)），一个点可以和它的真跑对比打分（路线 4），每个点都给出外推 step 占比 |
+| **step linear law** | 用真实服务在目标 GPU 上录的记录拟合的 law，加上 host law；按实例配置建 key：模型、平台、head 的 ATOM digest、单个实例的 ATOM 参数和进 key 的环境变量 | key 上已有 law 时不用，比如 USER_QUICKSTART 里提交在树里的 DeepSeek-V4-Pro law；否则每种一侧配置都要校准，要几个小时：一对 P/D 两侧的录制占 P 的卡加 D 的卡，D 侧的 step law 占 D 的卡（[PD_CONFIG_SEARCH_zh.md 第 3 步](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#3-按-perry-方法校准每一对-pd-两侧) 给出每次运行的卡数和它在完整案例里的时间；完整案例是 P DEP2 和 D DEP8，占 10 张卡） | 预测：寻优复用一条 law 之前要先拿它和真跑对照（[D112](../../../atom/compass/design/19_adoption.md#d112-calibrated-data-is-reused-only-when-every-requirement-holds)），一个点可以和它的真跑对比打分（路线 4），每个点都给出外推 step 占比 |
 | **step roofline** | 卡的 datasheet 和探测到的峰值，以及 ATOM 构建的模型的各个模块；不计 host 时间，每一跳取下限 | 每种一侧配置的显存读数，几分钟：[ROOFLINE_zh.md 第 1 步](../../../scripts/compass/ROOFLINE_zh.md#1-显存读数) 给出卡数和时间 | 不打分：是设备时间的下界，不含 host 时间，所以吞吐和交互性偏高；只用来在形状之间排序，不和真跑比，也不用来确定部署规模（[ROOFLINE_zh.md](../../../scripts/compass/ROOFLINE_zh.md#依据什么不计哪些时间)） |
 
 某一侧换了 TP、DP 或 EP 就是另一个 key：用 law 要另做校准，用 roofline 要另取读数。路线 3 和 5 只能用 law：直接
@@ -50,7 +49,7 @@ skill，命令都由它们给出。本 skill 和指南或代码不一致时，�
 | 用户问的 | 路线 | 先读 |
 |---|---|---|
 | 一个配置在一个负载下的表现：单个服务、1P1D 或 xPyD，在某个并发下 | 1. 单个 case | law：[USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md)；roofline：[ROOFLINE_zh.md](../../../scripts/compass/ROOFLINE_zh.md) 第 0 到 5 步 |
-| 起几个 prefill、几个 decode 实例（P/D 配比，xPyD），或某一侧的 TP、DP 或 EP，比如 decode 侧用 DEP8 还是 TP8 | 2. 寻优 | [`compass-advice`](../compass-advice/SKILL_zh.md) skill，两种后端都可以 |
+| 起几个 prefill、几个 decode 实例（P/D 配比，xPyD），或某一侧的 TP、DP 或 EP，比如 decode 侧用 DEP8 还是 TP8 | 2. 寻优 | [`compass-advice`](../compass-advice/SKILL_zh.md) skill，哪种后端都可以 |
 | 给一个配置拟合 law，或者部署变了要调整校准 | 3. 校准，只用 law | [`compass-calibration`](../compass-calibration/SKILL.md) skill；一对 P/D 两侧看 [PD_CONFIG_SEARCH_zh.md 第 3 步](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#3-按-perry-方法校准每一对-pd-两侧) |
 | 仿真和真跑差多少 | 4. 仿真对实测 | 一次真跑：`scripts/compass/one_real.py` 的 docstring 和 [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md)；两次以上：[README.md 的 `python -m atom.compass.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-atomcompassvalidate) 和 [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) 第 6 步 |
 | 用户自己的 ATOM 树，它的 ATOM digest 和 head 的不同 | 5. 自己的树，只用 law | [PD_CONFIG_SEARCH_zh.md 的在自己的 ATOM 版本上仿真](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#在自己的-atom-版本上仿真) |
@@ -73,9 +72,9 @@ store 缺的一次校准；用 roofline 时，是一次读数。
 
 ### 3. 校准
 
-要用几个小时 GPU，每次运行都要先给用户看，再启动。一对 P/D 两侧在 [#4492](https://github.com/jgong5/ATOM/issues/4492)
-合入之前按 Perry 方法手工校准，见 `compass-advice` 的第 3 步。roofline 不需要校准：在 roofline 下要校准，其实是要
-取读数。
+要用几个小时 GPU，每次运行都要先给用户看，再启动。一对 P/D 两侧按 Perry 方法手工校准，因为 `compass advice`
+不打印其中任何一次运行；`compass-advice` 的第 3 步给出这些运行。roofline 不需要校准：在 roofline 下要校准，其实
+是要取读数。
 
 ### 4. 仿真对实测
 
