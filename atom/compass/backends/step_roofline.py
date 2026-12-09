@@ -216,7 +216,8 @@ class Module:
     most compressed entries the indexer scores), `block_sparse_attention`
     (heads, KV heads, head dim, top-k blocks, block width, indexer heads and
     head dim, no indexer heads where the layer reuses an earlier layer's
-    selection), `mla_attention`
+    selection, then the indexer's context-parallel width where above 1),
+    `mla_attention`
     (heads, the decode kernel's padded heads, latent, rope, no-rope and value
     widths, then, with its KV sharded over a decode context-parallel group of
     `ranks`, the heads its decode kernel runs for the group), `mla_up` (heads,
@@ -825,8 +826,16 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
     the wider of Q's format `act` and the KV's `fmt`. The blocks a request
     reads include those its last query selects, whose K and V are counted
     once at each KV head; Q is read at `act`, O written in bf16.
+
+    Under indexer context parallelism over `dims[7]` ranks, a decode row
+    (`_cp_index_topk_decode`) scores the group's index heads, every rank's,
+    over this rank's one in that many of its context, the mean a lower bound
+    on the busiest, then all-to-alls each head's local top `top`, an int64
+    key each, to the rank that owns the head (`exchange_candidates`): its
+    mailbox and its all-gather move no less. A prefill row scores as it does
+    without it, at this rank's own index heads.
     """
-    heads, kv_heads, dim, top, block, index_heads, index_dim = m.dims
+    heads, kv_heads, dim, top, block, index_heads, index_dim = m.dims[:7]
     rows = view.requests
     seen = np.array([r.context_tokens for r in rows])
     held = seen - np.array([r.query_tokens for r in rows])
@@ -841,9 +850,14 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
         return work
     q = "fp8" if m.index == "fp4" else ACT
     rate = _wider(m.index, "fp8" if view.prefill else q)
-    moved = tokens * index_heads * index_dim * ELEMENT_BYTES[q]
-    moved += sum_context(rows) * index_dim * ELEMENT_BYTES[m.index]
-    return work + Work({rate: 2 * index_heads * index_dim * _pairs(rows)}, moved)
+    cp = m.dims[7] if len(m.dims) > 7 and not view.prefill else 1
+    scored = index_heads * cp
+    moved = tokens * scored * index_dim * ELEMENT_BYTES[q]
+    moved += sum_context(rows) * index_dim * ELEMENT_BYTES[m.index] / cp
+    work += Work({rate: 2 * index_heads * index_dim * _pairs(rows)}, moved)
+    if cp > 1:
+        work += all_to_all(cp, scored * tokens * top * 8)
+    return work
 
 
 def _kpool_index(m: Module, view: BatchView) -> Work:
