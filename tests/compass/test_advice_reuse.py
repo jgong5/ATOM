@@ -415,6 +415,80 @@ def test_a_figure_past_5_percent_names_requirement_4(
     assert figure in found["reason"] and named in found["reason"]
 
 
+def pair_entry(store, *tokens) -> str:
+    """A side pair entry in `store`'s ``pairs/`` listing `tokens` beside the
+    other side's two; its path."""
+    path = store / "pairs" / "r.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"tokens": [*tokens, "a" * 12, "b" * 12]}))
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "entry, records, verdict, named",
+    [
+        ("its step and host tokens", "at the head", ("reuse", None), ""),
+        ("its step and host tokens", "re-keyed", ("reuse", None), ""),
+        ("its step token alone", "at the head", ("refused", 4), "run at the head"),
+        ("both, in another store", "at the head", ("refused", 4), "run at the head"),
+        ("none", "at the head", ("refused", 4), "run at the head"),
+        ("none", "re-keyed", ("calibrate", 4), "re-keyed from ATOM digest 0000"),
+    ],
+)
+def test_a_store_law_its_store_s_pair_entry_names_is_reused_its_figures_past_5_percent_reported(
+    tmp_path, searched, entry, records, verdict, named
+):
+    r = searched
+    held, run = past(r)
+    other = held["runs"][2]
+    held["sources"]["lone"]["figures"][other]["decode"]["on_totals"] = -0.0731
+    if records == "re-keyed":
+        held["records_atom"] = "0" * 64
+    where = stored(tmp_path, r, held=held)
+    step, host = where.split()[1], Key.of(Kind.HOST_LAWS, **host_laws_key(r)).token()
+    if entry == "both, in another store":
+        # Looked up first, it holds no law, so the law is read from the shared one.
+        platforms.flags(tmp_path / "out/cal/a/store", DOCUMENT, tmp_path)
+        pair_entry(tmp_path / "out/cal/a/store", step, host)
+    elif entry != "none":
+        tokens = [step, host] if entry == "its step and host tokens" else [step]
+        pairs = pair_entry(tmp_path / "store", *tokens)
+
+    found = verdicts(advise(tmp_path), "law")
+
+    assert [(v["verdict"], v["requirement"]) for v in found] == [verdict] * 2
+    assert {v["store"] for v in found} == {str(tmp_path / "store")}
+    figure = f"run {other}, decode, on_totals -7.31% of source lone"
+    if verdict[0] != "reuse":
+        # As before: the worst figure alone, named.
+        assert f"{where}: {figure}, past 5%, on records " in found[0]["reason"]
+        assert named in found[0]["reason"]
+        return
+    figures = f"run {run}, decode, median +5.12% of source refitted; {figure}"
+    reported = f"{where}, a side pair's law {pairs} names: {figures}, past 5%, reported"
+    assert found[0]["reason"] == reported
+    assert found[0]["run"] == [step, host]
+
+
+@pytest.mark.parametrize(
+    "entry", [{}, [], {"tokens": "a" * 12}], ids=["no tokens", "a list", "a string"]
+)
+def test_a_pairs_entry_listing_no_tokens_refuses_its_store_s_laws_by_name(
+    tmp_path, searched, entry
+):
+    stored(tmp_path, searched)
+    path = tmp_path / "store" / "pairs" / "r.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(entry))
+
+    found = verdicts(advise(tmp_path), "law")
+
+    named = f"{path} is no side pair entry: it lists no tokens"
+    assert [(v["verdict"], v["requirement"], v["reason"]) for v in found] == [
+        ("refused", None, named)
+    ] * 2
+
+
 #: A prefill-decode producer's transfer config, as the development template's
 #: PP4 prefill side runs: it schedules no decode rung.
 PRODUCER = {"kv_role": "kv_producer", "kv_connector": "compass"}
@@ -863,6 +937,8 @@ def test_a_tree_that_is_not_the_head_refuses_every_verdict_by_name(
 ):
     tree = tmp_path / "tree"
     monkeypatch.setattr(reuse, "TREE", tree)
+    # the repository's integration branch is origin's, whatever line a gate names
+    monkeypatch.delenv(reuse.INTEGRATION_REF, raising=False)
     tree.mkdir()
     commit = None
     if case != "no repository":
@@ -902,6 +978,7 @@ def test_the_head_is_the_frozen_commit_of_the_integration_branch_with_its_atom(
 ):
     tree = tmp_path / "tree"
     monkeypatch.setattr(reuse, "TREE", tree)
+    monkeypatch.delenv(reuse.INTEGRATION_REF, raising=False)
     tree.mkdir()
     frozen, tip = repository(tree, "X = 1\n", "X = 2\n")
     (tmp_path / "frozen" / "atom").mkdir(parents=True)
@@ -920,3 +997,41 @@ def test_the_head_is_the_frozen_commit_of_the_integration_branch_with_its_atom(
     assert reuse.head()["atom"] != digest
     with pytest.raises(ValueError, match=f"the frozen commit {off} is not one of"):
         reuse.head(off)
+
+
+@pytest.mark.parametrize("named", ["pit2/line", "origin/pit2/line"])
+def test_the_integration_ref_names_another_line_s_branch_as_the_head(
+    tmp_path, monkeypatch, named
+):
+    tree = tmp_path / "tree"
+    monkeypatch.setattr(reuse, "TREE", tree)
+    tree.mkdir()
+    (main,) = repository(tree, "X = 1\n")
+    (tree / "atom" / "x.py").write_text("X = 2\n")
+    git(tree, "commit", "-q", "-am", "the line")
+    line = git(tree, "rev-parse", "HEAD")
+    git(tree, "update-ref", "refs/remotes/origin/pit2/line", line)
+
+    monkeypatch.setenv(reuse.INTEGRATION_REF, named)
+    taken = reuse.head()
+    frozen = reuse.head(line[:7])
+    monkeypatch.delenv(reuse.INTEGRATION_REF)
+
+    assert taken["commit"] == line and taken["ref"] == "origin/pit2/line"
+    assert frozen["commit"] == line
+    assert reuse.head()["commit"] == main
+    with pytest.raises(ValueError, match=f"the frozen commit {line} is not one of"):
+        reuse.head(line)
+
+
+def test_an_integration_ref_no_remote_holds_refuses_by_name(tmp_path, monkeypatch):
+    tree = tmp_path / "tree"
+    monkeypatch.setattr(reuse, "TREE", tree)
+    tree.mkdir()
+    repository(tree, "X = 1\n")
+    monkeypatch.setenv(reuse.INTEGRATION_REF, "pit2/absent")
+
+    with pytest.raises(
+        ValueError, match="0 commits at a remote-tracking ref of pit2/absent"
+    ):
+        reuse.head()

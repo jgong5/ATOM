@@ -1076,24 +1076,29 @@ _early_answer_listener: list[EarlyAnswerListener] = []
 _EARLY_SCHEDULED = "pd_early_scheduled"
 
 
-def _mooncake_connector(cfg, role: str) -> dict[str, Any] | None:
-    """This server's Mooncake connector config of `role`, or None."""
+def _mooncake_connector(
+    cfg, role: str, connector: str = "mooncake"
+) -> dict[str, Any] | None:
+    """This server's Mooncake connector config of `role`, or None; with
+    `connector`, that connector's instead (Compass's simulated "compass")."""
     from atom.kv_transfer.disaggregation.pd_producer import iter_connector_configs
 
     for sub, _ in iter_connector_configs(cfg.kv_transfer_config or {}):
         if (
-            sub.get("kv_connector") == "mooncake"
+            sub.get("kv_connector") == connector
             and sub.get("kv_role", "kv_producer") == role
         ):
             return sub
     return None
 
 
-def _mooncake_producer_endpoint(cfg, sub: dict[str, Any]) -> dict[str, Any]:
+def _mooncake_producer_endpoint(
+    cfg, sub: dict[str, Any], host: str | None = None
+) -> dict[str, Any]:
     from atom.utils.network import get_ip
 
     return producer_endpoint(
-        host=get_ip(),
+        host=host or get_ip(),
         handshake_port=sub.get("handshake_port", DEFAULT_HANDSHAKE_PORT),
         pp_size=cfg.pipeline_parallel_size,
         block_size=cfg.kv_cache_block_size,
@@ -4380,9 +4385,16 @@ def kv_transfer_info_body() -> dict:
         "handshake_port": handshake_port,
     }
     producer = _mooncake_connector(cfg, "kv_producer")
+    simulated = _mooncake_connector(cfg, "kv_producer", connector="compass")
     if producer is not None and producer.get("enable_chunked_transfer", False):
         # Router-chunked mode: the router dispatches P and D concurrently.
         info["chunked_transfer"] = _mooncake_producer_endpoint(cfg, producer)
+    elif simulated is not None and simulated.get("enable_chunked_transfer", False):
+        # Compass's simulated producer stands in for Mooncake's and names no
+        # host (`atom.compass.kv.handoff`).
+        info["chunked_transfer"] = _mooncake_producer_endpoint(
+            cfg, simulated, host="compass-simulated.invalid"
+        )
     elif _early_handoff_endpoint() is not None:
         # Router-chunked mode takes precedence; otherwise the router may ask
         # this P for early handoff per request, for a D that can receive it.

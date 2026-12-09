@@ -206,6 +206,12 @@ class Params:
                 f"the fabric parameters state no Store model {name!r} "
                 f"(they state {sorted(self.models)})"
             )
+        if isinstance(chunk_bytes, list):
+            raise FabricRefusal(
+                f"Store model {name!r} prices one chunk size and the run's Store "
+                f"entry states one a writer rank ({chunk_bytes}), a pipelined "
+                "prefill's, which the Store owner model does not price"
+            )
         if int(m["chunk_bytes"]) != int(chunk_bytes):
             raise FabricRefusal(
                 f"Store model {name!r} was benched at {m['chunk_bytes']} B chunks and "
@@ -1057,7 +1063,8 @@ class Entry:
 def check_entry(run: dict) -> Entry | None:
     """The run file's ``fabric`` entry, or None where it has none. Refused when
     a switch is on and the topology or parameters are missing, or the topology
-    does not place the run's engines."""
+    does not place the run's engines, and under a chunked transfer where a term
+    prices decode's write posts (the NIC model, the Store model's egress)."""
     entry = run.get(ENTRY)
     if entry is None:
         return None
@@ -1084,6 +1091,16 @@ def check_entry(run: dict) -> Entry | None:
     engaged, why = top.store_engaged() if store else (False, "off")
     if store and entry.get("store_force"):
         engaged, why = True, f"forced ({STORE_FORCE_ENV}); the topology alone: {why}"
+    from atom.compass.run import KV_CHUNKED
+
+    if run.get(KV_CHUNKED, False) and (nic or (store and engaged)):
+        raise FabricRefusal(
+            f"{NIC_ENV if nic else STORE_ENV} prices the P->D writes decode posts "
+            f"to LP {LP_NAME}, and under a chunked transfer ({KV_CHUNKED}) decode "
+            "posts none: prefill moves each write on its rank pair's link, so the "
+            "term would price nothing. A chunked run takes neither the NIC model "
+            "nor the Store model's egress"
+        )
     if store and engaged:
         Model(
             top,

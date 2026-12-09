@@ -34,6 +34,11 @@
 #   TRACES          a cc-traces traces.jsonl (required, as client.sh takes it)
 #   AIPERF_PYTHON   the Python with agentx-harness and no compass-harness, for
 #                   the records' clients (required)
+#   CLIENT_ARGS     aiperf arguments every client run takes ahead of its RECORD's,
+#                   the warm record's included, such as
+#                   --tokenizer-trust-remote-code for a model whose tokenizer is
+#                   remote code (default none); an input, so a resume under
+#                   others refuses
 #   CAL_TRACES      the traces each record's client is given (default 256-392)
 #   DURATION_S      each record's client run's benchmark duration (default 1800)
 #   TRACE_S         each trace run's client run's benchmark duration (default 120)
@@ -54,10 +59,26 @@
 #   PREFILL_ENV DECODE_ENV
 #                   NAME=VALUE words, split on whitespace, set in that side
 #                   alone, as deploy.sh takes them
+#   PREFILL_KV_EXTRA DECODE_KV_EXTRA
+#                   JSON objects merged into that side's kv config, such as a
+#                   prefill's chunked transfer, as deploy.sh takes them
 #   FIT             the sides whose laws it fits: prefill, decode, or "prefill
 #                   decode" (default)
 #   ROUTER_ARGS     the router's arguments, split on whitespace, as deploy.sh
 #                   takes them after --router -- (required)
+#   DECODE_ON DECODE_HOST
+#                   both or neither: the decode side on another node, DECODE_ON
+#                   a command prefix, split on whitespace, that runs a command
+#                   there, as deploy.sh's --on takes it, and DECODE_HOST the
+#                   address the router reaches it at, its --host. Each record's
+#                   decode instance starts through it, given the blocking-call
+#                   tool as its own --env word since a prefix carries none of
+#                   this environment, and so does the decode side's `compass
+#                   measure memory`, as OUT/memory_decode.sh. That node sees
+#                   OUT, the store, this tree and MODEL at their paths.
+#                   deploy.sh reads PREFIX_S and CLOCK_PAIR_PREFIX_<node> from
+#                   this environment; DECODE_HOST is an input, so a resume on
+#                   another node refuses
 # Each server is then a `deploy.sh record` of both sides, the prefill side on
 # the cards PREFILL_GPU names and the decode side on DECODE_GPU's, which one
 # client run stops; a trace run traces its prefill side, which FIT must fit.
@@ -87,7 +108,8 @@
 # Once the laws are fitted, step bundle exports OUT/bundle, which carries the
 # calibration to a machine with no GPU (atom/compass/drive/bundle.py): `compass
 # run --export` of the run the law prices, or on 1P1D `deploy.sh export` of the
-# deployment recorded, each side's tokens and its PREFILL_ENV or DECODE_ENV,
+# deployment recorded, each side's tokens, its PREFILL_ENV or DECODE_ENV and
+# its PREFILL_KV_EXTRA or DECODE_KV_EXTRA, each set before the printed command,
 # under the datasheet and PTL the records' run.json state. It is done once
 # OUT/bundle holds its manifest. Where the records name no one datasheet and
 # PTL, or FIT leaves a side out, whose laws an earlier calibration's store
@@ -123,6 +145,13 @@ SIDES=()
 cards=(GPU) needed=(GPU)
 ((${#SIDES[@]} == 0)) || cards=(PREFILL_GPU DECODE_GPU) needed=(PREFILL_GPU DECODE_GPU PREFILL_ARGS DECODE_ARGS ROUTER_ARGS)
 for v in MODEL "${needed[@]}" TRACES AIPERF_PYTHON; do [[ -n ${!v-} ]] || bad "$v is not set"; done
+# The decode side's node, when it is not this one: deploy.sh's --on prefix.
+ON=()
+if [[ -n ${DECODE_ON-}${DECODE_HOST-} ]]; then
+    ((${#SIDES[@]})) || bad "DECODE_ON and DECODE_HOST place a 1P1D configuration's decode side, and this is none"
+    [[ -n ${DECODE_ON-} && -n ${DECODE_HOST-} ]] || bad "DECODE_ON and DECODE_HOST go together"
+    read -ra ON <<<"$DECODE_ON"
+fi
 for v in "${cards[@]}"; do
     [[ ${!v} =~ ^[0-9]+(,[0-9]+)*$ ]] || bad "$v '${!v}' is not a comma-separated list of GPU indices"
 done
@@ -157,9 +186,16 @@ atom=("atom ${ATOM_ARGS[*]}")
     "router ${ROUTER[*]}" "fit ${FIT[*]}")
 inputs=$(printf '%s\n' "tree $sha" "${atom[@]}" \
     "traces $TRACES $CAL" "duration $DURATION_S" "trace duration $TRACE_S" "${@/#/record }")
+((${#ON[@]} == 0)) || inputs+=$'\n'"decode host $DECODE_HOST"
+[[ -z ${CLIENT_ARGS-} ]] || inputs+=$'\n'"client args $CLIENT_ARGS"
 # A store named is an input: a resume publishing elsewhere would split the
 # calibration across two stores.
 [[ -n ${STORE-} ]] && STORE=$(realpath "$STORE") && inputs+=$'\n'"store $STORE"
+# The prefix's shell may parse OUT/memory_decode.sh's path and its words again.
+for path in "$(realpath -m "$OUT")" "$ROOT"; do
+    ((${#ON[@]} == 0)) || [[ $(printf %q "$path") == "$path" ]] ||
+        bad "DECODE_ON's prefix may parse $path again, which a shell would split or expand"
+done
 mkdir -p "$OUT" && OUT=$(realpath "$OUT")
 if [[ -e $OUT/inputs ]]; then
     diff "$OUT/inputs" <(echo "$inputs") >&2 || bad "$OUT was started with other inputs (<) than these (>)"
@@ -232,9 +268,13 @@ serve() {
     local name=$1 dir=$OUT/$1 pid deadline tool=(ROCP_TOOL_LIBRARIES="$TOOL") waits=()
     local server=(python3 -c "$CLI" record --gpu "$GPU" ${6:+"$6"} --out "$dir" -- "${ATOM_ARGS[@]}")
     if ((${#SIDES[@]})); then
+        local decode=(--gpu "$DECODE_GPU")
+        ((${#ON[@]} == 0)) || decode+=(--on "$DECODE_ON" --host "$DECODE_HOST")
+        # A prefix carries none of this environment: the decode's tool goes as its own variable.
+        ((${#ON[@]} == 0)) || [[ -n ${6-} ]] || decode+=(--env "ROCP_TOOL_LIBRARIES=$TOOL")
         server=("$ROOT/scripts/compass/deploy.sh" "$dir" record
             --prefill --gpu "$PREFILL_GPU" ${6:+"$6"} -- "${PREFILL_ATOM[@]}"
-            --decode --gpu "$DECODE_GPU" -- "${DECODE_ATOM[@]}" --router -- "${ROUTER[@]}")
+            --decode "${decode[@]}" -- "${DECODE_ATOM[@]}" --router -- "${ROUTER[@]}")
         waits=(WAIT_S="$WAIT_S")
     fi
     # A trace run's server writes its trace as it stops.
@@ -248,7 +288,9 @@ serve() {
         ((SECONDS < deadline)) || fail "$name" "no server after $WAIT_S s"
         sleep 1
     done
-    env "${waits[@]}" HARNESS_PYTHON="$AIPERF_PYTHON" AIPERF_EXTRA_ARGS="$5" "$ROOT/scripts/compass/client.sh" \
+    local args=$5
+    [[ -z ${CLIENT_ARGS-} ]] || args="$CLIENT_ARGS${5:+ $5}"
+    env "${waits[@]}" HARNESS_PYTHON="$AIPERF_PYTHON" AIPERF_EXTRA_ARGS="$args" "$ROOT/scripts/compass/client.sh" \
         "$dir" --traces "$2" --concurrency "$3" --duration "$4" --stop >"$OUT/$name.client.log" 2>&1 &
     wait $! || fail "$name" "client.sh exit $?; see $OUT/$name.client.log"
     wait $pid || fail "$name" "its server exit $?; see $OUT/$name.log"
@@ -257,7 +299,9 @@ serve() {
 
 # measure [SIDE]: `compass measure memory` into OUT/memory, of the server; or
 # into OUT/memory_SIDE, of 1P1D side SIDE on its cards, under its variables and
-# the connector a real start of it takes, as deploy.sh record starts it.
+# the connector a real start of it takes, as deploy.sh record starts it. The
+# decode side's runs on its node when DECODE_ON names one, as deploy.sh runs a
+# decode instance there: OUT/memory_decode.sh, through the prefix.
 measure() {
     local as=${1:+_$1} cards=$GPU vars=() atom=("${ATOM_ARGS[@]}") role=kv_producer
     if [[ -n ${1-} ]]; then
@@ -266,9 +310,15 @@ measure() {
         [[ $1 == decode ]] && role=kv_consumer
         atom+=(--kv-transfer-config "{\"kv_role\": \"$role\", \"kv_connector\": \"mooncake\"}")
     fi
-    todo "memory$as" memory_readings.json &&
-        step "memory$as" env "${vars[@]}" python3 -c "$CLI" measure memory --gpu "$cards" \
-            "${M[@]}" --out "$OUT/memory$as" -- "${atom[@]}"
+    todo "memory$as" memory_readings.json || return 0
+    local cmd=(env "${vars[@]}" python3 -c "$CLI" measure memory --gpu "$cards" "${M[@]}" --out "$OUT/memory$as" -- "${atom[@]}")
+    if [[ ${1-} == decode ]] && ((${#ON[@]})); then
+        printf '. %q && compass_env %q && compass_require_tree %q && cd / &&\n    exec' \
+            "$ROOT/scripts/compass/_lib.sh" "$ROOT" "$ROOT" >"$OUT/memory$as.sh"
+        printf ' %q' "${cmd[@]}" >>"$OUT/memory$as.sh"
+        cmd=("${ON[@]}" bash "$OUT/memory$as.sh")
+    fi
+    step "memory$as" "${cmd[@]}"
 }
 
 # fit [SIDE]: `compass fit steps` into OUT/fit_steps and `compass fit host` into
@@ -353,7 +403,7 @@ else
     for side in "${SIDES[@]}"; do
         [[ " ${FIT[*]} " == *" $side "* ]] || left+=("${side^^}_STEP_LINEAR" "${side^^}_HOST_LAWS")
     done
-    for v in PREFILL_ENV DECODE_ENV; do [[ -z ${!v-} ]] || vars+=("$v=${!v}"); done
+    for v in PREFILL_ENV DECODE_ENV PREFILL_KV_EXTRA DECODE_KV_EXTRA; do [[ -z ${!v-} ]] || vars+=("$v=${!v}"); done
     flags=(--step-linear "$law_prefill" --step-linear "$law_decode" --host-laws "$host_prefill" --host-laws "$host_decode" "${flags[@]}")
     bundle=("$ROOT/scripts/compass/deploy.sh" "$OUT/bundle" export "${flags[@]}"
         --prefill -- "${PREFILL_ATOM[@]}" --decode -- "${DECODE_ATOM[@]}" --router -- "${ROUTER[@]}")
@@ -379,13 +429,18 @@ for side, path in zip(laws[::2], laws[1::2]):
     law = json.load(open(path))["params"]
     if side:
         print(f"calibrate: the {side} side's law")
-    if law["unfitted"]:
-        print(f"calibrate: unfitted, so refusing every step they price: {law['unfitted']}")
-    rows = [
-        f"{band} | {e['steps']} | " + " | ".join(f"{e[p]:+.1%}" for p in ("p10", "p50", "p90"))
-        for vector in (law.get("prefill"), *law["decode"].values())
-        for band, e in (vector or {}).get("held_out", {}).get("bands", {}).items()
-    ]
+    # A pipelined side's law holds a part a stage (`stages`), each fitted alone.
+    parts = law.get("stages") or [law]
+    rows = []
+    for k, part in enumerate(parts):
+        at = f"stage {k} " if len(parts) > 1 else ""
+        if part.get("unfitted"):
+            print(f"calibrate: {at}unfitted, so refusing every step they price: {part['unfitted']}")
+        rows += [
+            f"{at}{band} | {e['steps']} | " + " | ".join(f"{e[p]:+.1%}" for p in ("p10", "p50", "p90"))
+            for vector in (part.get("prefill"), *(part.get("decode") or {}).values())
+            for band, e in (vector or {}).get("held_out", {}).get("bands", {}).items()
+        ]
     print("\n".join(["held out | steps | p10 | p50 | p90", *rows]) if rows else
           "calibrate: no held-out errors: fit steps holds out each of two or more records")
 # Each step's wall seconds as its last end states them; the node-hours, every

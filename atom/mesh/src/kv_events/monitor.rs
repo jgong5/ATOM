@@ -648,6 +648,7 @@ fn record(status: &mut SourceStatus, trust: Trust, seq: u64, batch: &DecodedBatc
 
 #[cfg(test)]
 mod tests {
+    use tokio::net::TcpSocket;
     use zeromq::{util::PeerIdentity, PubSocket, RouterSocket};
 
     use super::*;
@@ -655,6 +656,8 @@ mod tests {
 
     const WORKER: &str = "http://127.0.0.1:8000@1";
     const CLEAR: &str = r#"[{"type": "AllBlocksCleared"}]"#;
+    /// A loopback endpoint whose port the socket binding it chooses, and so holds from the start.
+    const ANY_PORT: &str = "tcp://127.0.0.1:0";
 
     /// A batch of DP rank `rank` made now.
     fn payload(events: &str, rank: u32) -> Bytes {
@@ -783,9 +786,15 @@ mod tests {
         panic!("no KV events at {:?}", status(monitor));
     }
 
-    fn free_endpoint() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("tcp://{}", listener.local_addr().unwrap())
+    /// An endpoint on a loopback port held while the returned socket lives. Bound with
+    /// SO_REUSEADDR and never listening, the holder keeps other sockets' port-0 binds and
+    /// outgoing connections off the port, while an engine's publisher, which binds with
+    /// SO_REUSEADDR too, binds and listens beside it, again after a restart.
+    fn held_endpoint() -> (String, TcpSocket) {
+        let holder = TcpSocket::new_v4().unwrap();
+        holder.set_reuseaddr(true).unwrap();
+        holder.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        (format!("tcp://{}", holder.local_addr().unwrap()), holder)
     }
 
     /// Waits for the writers to apply the prompts routed, until `workers` match `hits`.
@@ -826,7 +835,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_rank_stream_is_followed_from_attach_to_detach() {
-        let endpoint = free_endpoint();
+        let (endpoint, _held) = held_endpoint();
         let monitor = KvEventMonitor::start().unwrap();
         let source = KvEventSource {
             endpoint: endpoint.clone(),
@@ -886,10 +895,10 @@ mod tests {
 
     #[tokio::test]
     async fn missed_batches_are_replayed_while_the_engine_keeps_them() {
-        let (endpoint, replay_endpoint) = (free_endpoint(), free_endpoint());
         let mut router = RouterSocket::new();
-        router.bind(&replay_endpoint).await.unwrap();
-        let mut publisher = bind(&endpoint).await;
+        let replay_endpoint = router.bind(ANY_PORT).await.unwrap().to_string();
+        let mut publisher = PubSocket::new();
+        let endpoint = publisher.bind(ANY_PORT).await.unwrap().to_string();
         let monitor = KvEventMonitor::start().unwrap();
         let source = KvEventSource {
             endpoint,
@@ -929,9 +938,8 @@ mod tests {
     /// to fill in.
     #[tokio::test]
     async fn a_replay_that_never_ends_is_given_up_at_its_deadline() {
-        let endpoint = free_endpoint();
         let mut router = RouterSocket::new();
-        router.bind(&endpoint).await.unwrap();
+        let endpoint = router.bind(ANY_PORT).await.unwrap().to_string();
         let mut rank = rank();
         rank.admit(decoded(0, &payload(CLEAR, 1)), true).await;
         let (from, first) = rank
@@ -959,9 +967,8 @@ mod tests {
     /// applied, and its next batch clears its holder.
     #[tokio::test]
     async fn a_connection_lost_during_a_replay_leaves_the_rank_partial() {
-        let endpoint = free_endpoint();
         let mut router = RouterSocket::new();
-        router.bind(&endpoint).await.unwrap();
+        let endpoint = router.bind(ANY_PORT).await.unwrap().to_string();
         let mut rank = rank();
         rank.admit(decoded(0, &payload(CLEAR, 1)), true).await;
         let second = payload("[]", 1);

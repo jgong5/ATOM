@@ -1437,6 +1437,10 @@ ATOM_HOST_IP=10.245.151.159 PREFIX_S=300 scripts/compass/deploy.sh OUT record --
   --router -- <router args>
 ```
 
+`calibrate.sh` calibrates the pair with that prefix as `DECODE_ON` and
+`10.245.149.94` as `DECODE_HOST`: each record's decode starts through it, and so
+does the decode side's `compass measure memory`.
+
 A simulated deployment, `deploy.sh run`, runs both instances on 005: each
 reaches the clock authority and the write-request block at this node's
 127.0.0.1, which 013 cannot. A local prefix, such as `env -u GPU_MAX_HW_QUEUES

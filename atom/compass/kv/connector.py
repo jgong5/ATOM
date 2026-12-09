@@ -46,7 +46,10 @@ prefill rank pair has its own channel and address, the configured port plus
 the pair's index among the run's write-request channels. Decode sends to the
 prefill deployment the relayed ``remote_engine_id`` names (`engine_id`), at
 the rank its ``dp_rank`` names, and a prefill rank refuses a write request
-for another rank.
+for another rank. A chunked request reaches decode before prefill has named
+itself, so it carries no ``remote_engine_id``: above one prefill deployment,
+decode writes to the engine of the prefill frontend the router LP names,
+``compass_prefill``.
 
 Above prefill pipeline width one, the transfer model bound is a tuple, one
 per prefill stage, each pricing that stage's layers on a `Link` of its own
@@ -81,6 +84,38 @@ engine's `copy_contention.Board`: the write's bytes over the link from its
 start to its last byte, which its forwards then pay for; a shared NIC or
 several prefill stages refuse.
 
+Under ``enable_chunked_transfer`` on the producer, a request the router sent
+both sides at once (``chunked_transfer``, the transfer id shared) transfers as
+Mooncake's chunked path does: decode admits it and sends its write request
+(the 5-tuple's last field marks it chunked); prefill's `admission_ready`
+holds the request until that write request is in, past
+``chunked_admission_timeout_s`` aborting it; once allocated, its prefill
+publishes the prompt's blocks at each forward's device end
+(`forward_returned`, the scheduled batch's ``context_lens``), and a
+`ChunkedSend` reads them onto the pair's link as they come
+(`transfer.chunk_writes`). At the handoff, prefill's send is done at the last
+write and the handoff, ``c``, and it sends decode a write-done notice on
+``kv_write_done`` (prefill to decode, the address at
+``kv_transfer_config[WRITE_DONE_KEY]``), arriving at ``c + notify``, when
+decode is ready. Decode takes the handoff's first token as the prompt's last.
+A request prefill drops before allocating, at its admission timeout or
+aborted, retires its transfer: decode's write request for it, in or still to
+come, fails, prefill sending a failure notice in place of the write-done, as it
+does for a send aborted midway. Decode reports the failed receive
+``ATOM_PD_FAILED_WRITE_HOLD_S`` after the notice, and the scheduler aborts it.
+
+Above one prefill stage each stage writes its own layers, as each of
+Mooncake's stage workers serves its own reads: the head relays each admitted
+chunked request (its transfer id, the write request's arrival and the blocks
+to write) in every connector metadata it builds until its own send is done,
+which the scheduled batches carry to every stage (`relayed`), a stage opening
+each once: a connector-only batch, which runs no forward there, carries none; a stage's `ChunkedSend` reads its forwards' publications onto
+its own stage link and sends its own notice on its ``kv_write_done``. Decode is
+ready once every stage's notice is in, and tells the head (a release on the
+write-request channel), whose blocks are freed then, as Mooncake's head frees
+the shared page table on the consumer's release. On a `Link`; a shared NIC is
+refused.
+
 The worker half reports nothing. The engine still builds and polls it.
 """
 
@@ -95,7 +130,13 @@ import weakref
 from typing import ClassVar
 
 from atom.compass.kv.handoff import SIMULATED_ENGINE_ID, transfer_params, whole_number
-from atom.compass.kv.transfer import Link, SharedNic, TransferModel
+from atom.compass.kv.transfer import (
+    ChunkedSend,
+    Link,
+    SharedNic,
+    TransferModel,
+    chunk_writes,
+)
 from atom.kv_transfer.disaggregation.base import (
     KVConnectorBase,
     KVConnectorSchedulerBase,
@@ -111,6 +152,17 @@ TRANSFER_KEY = "compass_transfer"
 #: The zmq address the write requests travel over.
 WRITE_REQ_KEY = "compass_kv_write_req"
 
+#: The zmq address a chunked transfer's write-done notices travel over, from
+#: prefill to decode, which binds it.
+WRITE_DONE_KEY = "compass_kv_write_done"
+
+#: Mooncake's default for ``chunked_admission_timeout_s``.
+CHUNKED_ADMISSION_TIMEOUT_S = 300.0
+
+#: How many retired chunked transfer ids a producer remembers, as Mooncake's
+#: ``CHUNKED_RETIRED_TRANSFER_LIMIT`` bounds its own.
+RETIRED_LIMIT = 1 << 16
+
 
 def engine_id(lp: str) -> str:
     """The engine id a producer that is engine LP `lp` gives: one label, with
@@ -124,17 +176,24 @@ def engine_id(lp: str) -> str:
 #: The consumers built in this process, each told of every forward its
 #: engine's workers return (`forward_returned`).
 _CONSUMERS: weakref.WeakSet[SimulatedKVConnectorScheduler] = weakref.WeakSet()
+#: The chunked producers built in this process, each told of every forward and
+#: the batch it ran.
+_CHUNKED: weakref.WeakSet[SimulatedKVConnectorScheduler] = weakref.WeakSet()
 
 
-def forward_returned(reply) -> None:
+def forward_returned(reply, batch=None) -> None:
     """Tell each consumer built in this process that its engine's workers
     returned the forward, or the DP group's dummy, whose reply is `reply`: its
     device work ends at the reply's ``device_end``, the runner's
-    `HostDeviceRecurrence` end, or with none at its return.
+    `HostDeviceRecurrence` end, or with none at its return; and each chunked
+    producer which prompts the forward's `batch` computed, by then.
     `atom.compass.run.engine` has the engine's `call_func` call this."""
     end = getattr(reply, "device_end", None)
     for consumer in list(_CONSUMERS):
         consumer.device_done(end)
+    if batch is not None:
+        for producer in list(_CHUNKED):
+            producer.prefill_done(end, batch)
 
 
 class UnboundSeam(RuntimeError):
@@ -263,12 +322,59 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         # the device, and when the last forward's device work ends.
         self._queued: list = []
         self._device_end = -math.inf
+        # Whether the last KV poll found write requests queued with no forward
+        # since: above DP width one the group's dummy normally follows it.
+        self._polled_queued = False
         # Above DP width one an admission step with nothing to run is followed
         # by the group's dummy forward.
         self._dummies = getattr(parallel, "data_parallel_size", 1) > 1
         self._socks: dict[tuple[str, int], clock.WrappedSocket] = {}
-        if getattr(parallel, "pipeline_parallel_rank", 0):
-            return  # Mooncake reports a send on the head stage only.
+        # Mooncake's chunked transfer, on the producer's switch.
+        self._chunked = bool(kv_config.get("enable_chunked_transfer", False))
+        self._admission_timeout_s = float(
+            kv_config.get("chunked_admission_timeout_s", CHUNKED_ADMISSION_TIMEOUT_S)
+        )
+        self._reads: dict = {}  # prefill: transfer id -> (pair, blocks, a)
+        self._waiting: dict = {}  # prefill: request -> its admission deadline
+        # prefill: request -> (ChunkedSend, pair, transfer id, prompt tokens)
+        self._sends: dict = {}
+        self._notices: list = []  # prefill: (c, pair, transfer id) to send
+        self._done_socks: dict = {}  # each pair's write-done notice socket
+        self._listening: dict = (
+            {}
+        )  # decode: transfer id -> [request, notices due, latest]
+        self._stage = int(getattr(parallel, "pipeline_parallel_rank", 0) or 0)
+        # Prefill head: each chunked send it admitted, told to the stages in
+        # every connector metadata until its own send is done or aborted.
+        self._relay: dict = {}
+        # A later stage: the chunked sends it opened from a relay, so a
+        # relay repeated in a later metadata opens none again.
+        self._relayed: collections.OrderedDict = collections.OrderedDict()
+        self._released: dict = (
+            {}
+        )  # prefill head: request -> its send, done, awaiting release
+        # Prefill head: the transfer ids of chunked requests that left before
+        # allocating (`_retire`); a write request for one fails at once.
+        self._retired: collections.OrderedDict = collections.OrderedDict()
+        # Decode: request -> when its failed receive is reported (`_heard`),
+        # and the ones reported at the next poll.
+        self._failed: dict = {}
+        self._failed_snapshot: list = []
+        if self._stage:
+            # Mooncake reports a send on the head stage only; under a chunked
+            # transfer a later stage writes its own layers (`relayed`).
+            if self.is_producer and self._chunked:
+                table = self._rt.table
+                pairs = [
+                    c.name
+                    for c in table.channels_from(self._rt.me)
+                    if ":kv_write_done" in c.name
+                ]
+                if pairs:
+                    self._latency_s = table.lookahead(pairs[0])
+                self._bind_write_done(kv_config, table, self._rt.me)
+                _CHUNKED.add(self)
+            return
         address = kv_config.get(WRITE_REQ_KEY)
         if not isinstance(address, str):
             raise UnboundSeam(
@@ -314,7 +420,57 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._latency_s = table.lookahead(pairs[0])
         if not self.is_producer:
             _CONSUMERS.add(self)
+        self._bind_write_done(kv_config, table, me)
+        if self.is_producer and self._chunked:
+            if self._shared:
+                raise ValueError(
+                    "a chunked transfer is priced on its rank pair's link; this "
+                    "deployment's link states a shared NIC"
+                )
+            _CHUNKED.add(self)
         self._fabric_setup()
+
+    def _bind_write_done(self, kv_config: dict, table, me) -> None:
+        """Each rank pair's write-done notice socket, where the run declares
+        ``kv_write_done`` channels: prefill sends, decode receives."""
+        import zmq
+
+        from atom.utils import clock
+
+        pairs = sorted(
+            c.name
+            for lp in table.registry.ids()
+            for c in table.channels_from(lp)
+            if c.name.partition(":")[2].startswith("kv_write_done")
+        )
+        if not pairs:
+            return
+        address = kv_config.get(WRITE_DONE_KEY)
+        if not isinstance(address, str):
+            raise UnboundSeam(
+                f"kv_transfer_config[{WRITE_DONE_KEY!r}] holds {address!r}, where "
+                "a chunked transfer's connector needs the zmq address of its "
+                "write-done notices"
+            )
+        for k, channel in enumerate(pairs):
+            ends = table.channel(channel).source, table.channel(channel).target
+            if me not in ends:
+                continue
+            p, _, d = channel.partition("#")[2].replace("dp", "").partition(".")
+            mine, other = (p, d) if self.is_producer else (d, p)
+            if mine and int(mine) != self._dp_rank:
+                continue
+            head, _, port = address.rpartition(":")
+            raw = zmq.Context.instance().socket(
+                zmq.PUSH if self.is_producer else zmq.PULL
+            )
+            (raw.connect if self.is_producer else raw.bind)(
+                f"{head}:{int(port) + k}" if k else address
+            )
+            peer = ends[ends[0] == me].name
+            self._done_socks[peer, int(other or 0)] = clock.WrappedSocket(
+                self._rt, raw, channel
+            )
 
     def _fabric_setup(self) -> None:
         """Under the run file's ``fabric`` entry: decode posts to LP fabric
@@ -495,7 +651,15 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         return 0, False
 
     def build_connector_meta(self) -> ConnectorMetadata:
-        return ConnectorMetadata()
+        meta = ConnectorMetadata()
+        if self._relay:
+            # Each chunked send the stages write their share of (`relayed`),
+            # in every metadata until the head's own is done: a connector-only
+            # batch, which runs no forward on the stages, does not carry it to
+            # their `relayed`, and the batch of the request's first forward
+            # does.
+            meta.compass_chunked = dict(self._relay)
+        return meta
 
     def _pages_line_up(self, params) -> bool:
         """Mooncake's rule for skipping decode's cached prefix: the producer
@@ -571,6 +735,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         request has a parked request waiting for it.
         """
         params = seq.kv_transfer_params or {}
+        if (
+            self.is_producer
+            and params.get("chunked_transfer")
+            and params.get("do_remote_decode")
+            and seq.id not in self._sends
+        ):
+            self._chunked_alloc(seq, params)
+            return
         if not params.get("do_remote_prefill"):
             return
         if self.is_producer:
@@ -592,9 +764,17 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             if self._hash_block_size > 0
             else 0
         )
-        blocks = len(seq.block_table) - self._receive_offset(
-            params, len(seq.block_table), cached
-        )
+        offset = self._receive_offset(params, len(seq.block_table), cached)
+        blocks = len(seq.block_table) - offset
+        if params.get("chunked_transfer"):
+            # Its prompt pages, not the lookahead past them (`_prompt_block_ids`).
+            page = self._block_size * self._dcp_size
+            blocks = max(0, -(-seq.num_prompt_tokens // page) - offset)
+            self._listening[params["transfer_id"]] = [
+                seq,
+                params.get("remote_pp_size", 1),
+                -math.inf,
+            ]
         self._queued.append((seq.id, params, blocks))
 
     def device_done(self, end: float | None) -> None:
@@ -606,6 +786,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         now = self._rt.now
         self._device_end = max(self._device_end, now if end is None else end)
         self._post(self._device_end)
+        self._polled_queued = False
 
     def _post(self, t: float) -> None:
         """Decode: send every queued write request, leaving at `t`, no earlier
@@ -613,7 +794,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         a = max(t, self._rt.now) + self._latency_s
         for req_id, params, blocks in self._queued:
             key, _ = self._send(params, blocks, a)
-            self._write(key, req_id, a, blocks, self._latency_s)
+            if not params.get("chunked_transfer"):
+                self._write(key, req_id, a, blocks, self._latency_s)
+            # A chunked transfer's write-done comes from prefill (`_heard`).
         self._queued.clear()
 
     def _send(self, params, blocks, a=None) -> tuple[tuple[str, int], float]:
@@ -622,14 +805,21 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         served it, arriving at `a`, by default after the channel's latency;
         its rank pair and its arrival there."""
         peers = self._peers
-        peer = (
-            peers[params["remote_engine_id"]]
-            if len(peers) > 1
-            else next(iter(peers.values()))
-        )
-        key = peer, params["dp_rank"] if self._wide else 0
+        chunked = bool(params.get("chunked_transfer"))
+        if len(peers) == 1:
+            peer = next(iter(peers.values()))
+        elif chunked:
+            front = params["compass_prefill"].removeprefix("frontend-")
+            peer = peers[engine_id(f"engine-{front}")]
+        else:
+            peer = peers[params["remote_engine_id"]]
+        # A chunked request was sent here by the router, which names prefill's
+        # DP rank as remote_dp_rank, never prefill's own dp_rank.
+        rank = params.get("remote_dp_rank", 0) if chunked else params.get("dp_rank")
+        key = peer, rank if self._wide else 0
         a = self._rt.now + self._latency_s if a is None else a
-        message = pickle.dumps((params["transfer_id"], blocks, a, key[1]))
+        said = (params["transfer_id"], blocks, a, key[1])
+        message = pickle.dumps(said + (True,) if chunked else said)
         self._socks[key].send(message, at=a)
         return key, a
 
@@ -642,6 +832,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         request, so decode tells prefill that none will come, once.
         """
         params = getattr(seq, "kv_transfer_params", None) or {}
+        if self.is_producer and params.get("chunked_transfer"):
+            self._handoff(seq)
+            return
         if self.is_producer:
             self._ready.setdefault(seq.id, self._rt.read_clock())
             if getattr(seq, "leave_reason", None) != "aborted" and params.get(
@@ -660,6 +853,255 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             dcp_size=self._dcp_size,
             engine_id=engine_id(self._rt.me.name),
         )
+
+    # -- Mooncake's chunked transfer ------------------------------------------
+
+    def admission_ready(self, seq) -> bool:
+        """Prefill: whether a chunked request may allocate, which it may once
+        its consumer's write request is in (Mooncake's ``pd_admission_ready``);
+        past ``chunked_admission_timeout_s`` waiting it is aborted, as
+        Mooncake's scheduler aborts it. Any other request may at once."""
+        from atom.model_engine.sequence import SequenceStatus
+
+        params = seq.kv_transfer_params or {}
+        if not (self.is_producer and params.get("chunked_transfer")):
+            return True
+        if not self._chunked or not params.get("transfer_id"):
+            raise ValueError(
+                "chunked admission requires enable_chunked_transfer and transfer_id"
+            )
+        if str(seq.id) in self._awaiting_send:
+            return True
+        if seq.status == SequenceStatus.ABORTED:
+            return False
+        self._take_write_requests()
+        if params["transfer_id"] in self._reads:
+            self._waiting.pop(seq.id, None)
+            return True
+        now = self._rt.now
+        deadline = self._waiting.setdefault(seq.id, now + self._admission_timeout_s)
+        if now < deadline:
+            return False
+        logger.warning(
+            "compass: chunked P/D admission timed out for request %s", seq.id
+        )
+        self._waiting.pop(seq.id, None)
+        seq.status = SequenceStatus.ABORTED
+        seq.leave_reason = "aborted"
+        self.request_finished(seq)
+        return False
+
+    def _chunked_alloc(self, seq, params) -> None:
+        """Prefill: a chunked request allocated its prompt; its consumer's
+        reads start from the write request's arrival, its blocks pinned."""
+        pair, blocks, a = self._reads.pop(params["transfer_id"])
+        total = -(-seq.num_prompt_tokens // (self._block_size * self._dcp_size))
+        send = ChunkedSend(self._links[pair][0], a, max(0, total - blocks), total)
+        self._sends[seq.id] = (send, pair, params["transfer_id"], seq.num_prompt_tokens)
+        self._awaiting_send.add(str(seq.id))
+        if self._pp_size > 1:
+            self._relay[seq.id] = (
+                params["transfer_id"],
+                pair,
+                a,
+                blocks,
+                seq.num_prompt_tokens,
+            )
+
+    def relayed(self, batch) -> None:
+        """A later stage: start a send for each chunked request the head
+        admitted, its metadata riding the batch (`build_connector_meta`)."""
+        meta = getattr(batch, "connector_meta_output", None)
+        metas = getattr(meta, "metas", None) or ([meta] if meta is not None else [])
+        page = self._block_size * self._dcp_size
+        for m in metas:
+            for req_id, (tid, pair, a, blocks, prompt) in (
+                getattr(m, "compass_chunked", None) or {}
+            ).items():
+                if req_id in self._relayed:
+                    continue  # repeated in a later metadata
+                self._relayed[req_id] = None
+                if len(self._relayed) > RETIRED_LIMIT:
+                    self._relayed.popitem(last=False)
+                total = -(-prompt // page)
+                link = self._links[pair][self._stage]
+                send = ChunkedSend(link, a, max(0, total - blocks), total)
+                self._sends[req_id] = (send, pair, tid, prompt)
+
+    def prefill_done(self, end, batch) -> None:
+        """Prefill: the forward that ran `batch` returned, its device work
+        ending at `end` (None: now): each chunked request's prompt computed
+        through its ``context_lens`` is published then."""
+        if self._stage:
+            self.relayed(batch)
+        if not self._sends:
+            return
+        t = self._rt.now if end is None else end
+        prefills = getattr(batch, "total_seqs_num_prefill", len(batch.req_ids))
+        for req_id, tokens in zip(
+            batch.req_ids[:prefills], list(batch.context_lens)[:prefills]
+        ):
+            if (held := self._sends.get(req_id)) is not None:
+                page = self._block_size * self._dcp_size
+                held[0].publish(t, int(tokens), held[3], page)
+                if self._stage and int(tokens) >= held[3]:
+                    # A later stage hands off with its last forward: the head
+                    # samples once the last stage's has run.
+                    held[0].finish(t)
+        if self._stage:
+            # A later stage takes no step loop's poll: it settles at its
+            # forwards, deciding every send to its end as far as what is
+            # published allows -- one whose prompt is all published to its
+            # end, its notice stamped to arrive then -- in time order across
+            # them (`ChunkedSend.step`: a later publication's write queues
+            # behind what is decided).
+            chunk_writes([v[0] for v in self._sends.values()], math.inf)
+            self._settle_chunked(self._rt.now)
+
+    def _handoff(self, seq) -> None:
+        """Prefill: a chunked request finished its prefill, or was aborted;
+        its handoff time, with nothing relayed (the router drains the reply)."""
+        held = self._sends.get(seq.id)
+        aborted = getattr(seq, "leave_reason", None) == "aborted"
+        if held is not None and not aborted:
+            held[0].finish(self._rt.read_clock())
+        elif held is not None:
+            # Its reads stop at once; what is written stays written, and
+            # decode hears that its writer failed.
+            del self._sends[seq.id]
+            self._relay.pop(seq.id, None)
+            self._due[seq.id] = self._rt.read_clock()
+            self._fail(held[1], held[2], self._rt.read_clock())
+        elif aborted and not self._stage:
+            # It left before allocating, at its admission timeout or aborted.
+            self._retire((seq.kv_transfer_params or {}).get("transfer_id"))
+        self._waiting.pop(seq.id, None)
+        seq.kv_transfer_params_output = None
+
+    def _retire(self, transfer_id) -> None:
+        """Prefill head: a chunked request left before allocating, so no
+        source will serve its transfer: decode's write request for it, in now
+        or still to come, fails, as Mooncake's dispatcher fails a retired
+        transfer's reader (`_dispatch_ready_chunked_requests`). Without the
+        failure decode keeps the request parked, its reservation charged to
+        ``pd_admission``, for good."""
+        if transfer_id is None:
+            return
+        self._retired[transfer_id] = None
+        if len(self._retired) > RETIRED_LIMIT:
+            self._retired.popitem(last=False)
+        if (read := self._reads.pop(transfer_id, None)) is not None:
+            pair, _, a = read
+            self._fail(pair, transfer_id, a)
+
+    def _fail(self, pair, transfer_id, c: float) -> None:
+        """Prefill: tell decode that its chunked receive of `transfer_id`
+        failed, the notice leaving at `c`, no earlier than now
+        (`_notify_transfer_result` with ``success=False``)."""
+        sock = self._done_socks.get(pair)
+        if sock is None:
+            raise UnboundSeam(
+                f"no kv_write_done channel to {pair}: the run declares none, "
+                "so a chunked transfer cannot tell decode its write failed"
+            )
+        at = max(c, self._rt.now) + self._latency_s
+        sock.send(pickle.dumps((transfer_id, at, False)), at=at)
+        logger.info(
+            "compass: chunked KV transfer %s failed, told at %r", transfer_id, at
+        )
+
+    def _settle_chunked(self, now: float) -> None:
+        """Prefill: decide the chunked sends up to `now`; each one done is
+        due at its write-done, and its notice leaves for decode."""
+        if not self._sends:
+            return
+        sends = {id(v[0]): (req_id, v) for req_id, v in self._sends.items()}
+        chunk_writes([v[0] for v in self._sends.values()], now)
+        # Each send done, now or decided to its end at its last forward.
+        finished = sorted(
+            (v[0] for v in self._sends.values() if v[0].done is not None),
+            key=lambda send: send.done,
+        )
+        for send in finished:
+            req_id, (_, pair, transfer_id, _) = sends[id(send)]
+            del self._sends[req_id]
+            if self._stage:
+                pass  # the head's scheduler holds the blocks; it frees them
+            elif self._pp_size > 1:
+                # Freed on decode's release, once every stage's write is done.
+                self._released[transfer_id] = req_id
+                self._relay.pop(req_id, None)
+            else:
+                self._due[req_id] = send.done
+            self._notices.append((send.done, pair, transfer_id))
+            logger.info(
+                "compass: chunked KV transfer %s, %d writes, %d blocks, from %r "
+                "to %r simulated s%s",
+                req_id,
+                len(send.writes),
+                sum(w[2] for w in send.writes),
+                send.writes[0][0] if send.writes else send.done,
+                send.done,
+                (
+                    f", queued {send.clamped:.6f} s behind writes decided before"
+                    if send.clamped
+                    else ""
+                ),
+            )
+        for c, pair, transfer_id in self._notices:
+            sock = self._done_socks.get(pair)
+            if sock is None:
+                raise UnboundSeam(
+                    f"no kv_write_done channel to {pair}: the run declares none, "
+                    "so a chunked transfer cannot tell decode its write is done"
+                )
+            at = max(c, self._rt.now) + self._latency_s
+            sock.send(pickle.dumps((transfer_id, at)), at=at)
+        self._notices.clear()
+
+    def _heard(self) -> None:
+        """Decode: each write-done notice released so far: its request is
+        ready at the notice's arrival, its first token the prompt's last."""
+        for sock in self._done_socks.values() if not self.is_producer else ():
+            while sock.poll(0):
+                transfer_id, at, *ok = pickle.loads(sock.recv())
+                held = self._listening.get(transfer_id)
+                if held is None:
+                    continue
+                seq, left, latest = held
+                if ok and not ok[0]:
+                    # Not at the top: `atom.utils` loads torch, and importing
+                    # this package loads no device runtime.
+                    from atom.utils import envs
+
+                    # Its writer failed: no stage writes it any more. Mooncake's
+                    # consumer reports the failure once a write that may still
+                    # land cannot (``ATOM_PD_FAILED_WRITE_HOLD_S``), and the
+                    # scheduler aborts the request (`_abort_failed_remote_receive`).
+                    del self._listening[transfer_id]
+                    self._failed[seq.id] = at + envs.ATOM_PD_FAILED_WRITE_HOLD_S
+                    continue
+                latest = max(latest, at)
+                if left > 1:
+                    self._listening[transfer_id] = [seq, left - 1, latest]
+                    continue
+                del self._listening[transfer_id]
+                params = seq.kv_transfer_params
+                params.setdefault("first_token_id", int(seq.prompt_token_ids[-1]))
+                params.setdefault("draft_token_ids", [])
+                self._due[seq.id] = latest
+                if params.get("remote_pp_size", 1) > 1:
+                    # Mooncake's release: the head may reuse its page table.
+                    self._send(
+                        params, "release", max(latest, self._rt.now) + self._latency_s
+                    )
+
+    @property
+    def supports_pd_admission(self) -> bool:
+        """Decode admits a receive under ``pd_admission`` as Mooncake's
+        consumer does (`PdAdmissionController`): this connector's decode side
+        receives the range `pd_receive_block_offset` names."""
+        return not self.is_producer
 
     def should_defer_free(self, seq) -> bool:
         return str(seq.id) in self._awaiting_send
@@ -696,8 +1138,26 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 yield other, pickle.loads(sock.recv())
 
     def _take_write_requests(self) -> None:
-        """Prefill: time each write request released so far on its link."""
-        for other, (req_id, blocks, a, rank) in self._write_requests():
+        """Prefill: time each write request released so far on its link; a
+        chunked one opens its request's admission (`admission_ready`)."""
+        for other, (req_id, blocks, a, rank, *chunked) in self._write_requests():
+            if blocks == "release":
+                # Decode received every stage's chunked write.
+                if (done := self._released.pop(req_id, None)) is not None:
+                    self._due[done] = a
+                continue
+            if chunked and blocks is not None:
+                if not self._chunked:
+                    raise ValueError(
+                        f"a chunked write request for {req_id!r} reached a "
+                        "producer without enable_chunked_transfer"
+                    )
+                if req_id in self._retired:
+                    # Its request left before allocating (`_retire`).
+                    self._fail(other, req_id, a)
+                    continue
+                self._reads[req_id] = (other, blocks, a)
+                continue
             if rank != self._dp_rank:
                 raise ValueError(
                     f"the write request for {req_id!r} is for prefill DP rank "
@@ -742,9 +1202,18 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._take_write_requests()
         if self._queued and not self._dummies:
             self._post(self._device_end)
+        elif self._queued and self._polled_queued:
+            # A second poll and still no dummy: no rank of the group had a
+            # forward to run, so none follows, and the device is idle now.
+            self._post(self._device_end)
+        self._polled_queued = bool(self._queued)
         # The engine's aggregation keeps one poll in flight, so a poll returns
         # the snapshot the workers took at the previous poll: report that one.
         now = self._rt.read_clock()
+        if self._sends or self._notices:
+            self._settle_chunked(now)
+        if self._done_socks and not self.is_producer:
+            self._heard()
         if self._shared:
             self._settle(now)
         if self._fabric_mode in ("post", "local"):
@@ -758,14 +1227,33 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             output.finished_sending.update(done)
         else:
             output.finished_recving.update(done)
+            failed, self._failed_snapshot = self._failed_snapshot, [
+                req_id for req_id, t in self._failed.items() if t <= now
+            ]
+            for req_id in self._failed_snapshot:
+                del self._failed[req_id]
+            output.failed_recving.update(failed)
         return output
 
     def has_pending_work(self) -> bool:
-        """Keeps an idle decode engine polling until its parked requests are ready."""
+        """Keeps an idle decode engine polling until its parked requests are
+        ready. A later prefill stage's sends keep none: each moves only at the
+        stage's forwards, which wake it, and is settled to its end at its last
+        one (`prefill_done`); a send whose request the head aborted midway gets
+        no forward again, and polling for it kept the stage, and the run, from
+        ever going idle."""
         return bool(
             self._due
             or self._snapshot
             or self._queued
+            or (self._sends and not self._stage)
+            or self._notices
+            or self._listening
+            or self._failed
+            or self._failed_snapshot
+            or self._released
+            # A chunked request's write request is in: its admission is due.
+            or bool(self._reads)
             or any(nic.busy() for nic in self._nics.values())
             or bool(self._awaiting)
             or (self._fabric_mode == "local" and self._own.busy())
