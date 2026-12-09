@@ -336,9 +336,11 @@ else is ADVICE.md's: the fields and the rules that copy a recipe into blocks
 ([A search on the step roofline alone](ADVICE.md#a-search-on-the-step-roofline-alone)),
 and the results ([step 4](ADVICE.md#4-read-the-results)). The worked case's space file,
 `$DATA/space.json`, holds steps 0 to 2's inputs and the two shapes as one dimension.
-Its `common` block holds the sides as step 0 sets them: `ARGS` less `--model` as its
-`args`, the shell's variables as its `env`, the Store's entry as its `mooncake_store`,
-and each side's own arguments and `PREFILL_ENV` in its `prefill` and `decode` blocks.
+Its `common` block holds the recipe line as its `basis`,
+`ROCm/ATOM recipes/DeepSeek-V4.1-Flash-PD.md, c256: P DEP4, D DEP8, MegaMoE (#778's sides)`,
+and the sides as step 0 sets them: `ARGS` less `--model` as its `args`, the shell's
+variables as its `env`, the Store's entry as its `mooncake_store`, and each side's own
+arguments and `PREFILL_ENV` in its `prefill` and `decode` blocks.
 The rest, as written (`<data dir>` for the path):
 
 ```json
