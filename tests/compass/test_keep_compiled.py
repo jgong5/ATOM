@@ -79,8 +79,9 @@ def test_the_jit_gate_counts_no_write_in_atoms_cache(monkeypatch, tmp_path):
         (d / "k.hsaco").write_text("x")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(aiter_jit, "_roots", lambda: {kept: "triton", other: "triton"})
-    assert aiter_jit.builds_since(0) == {
-        aiter_jit.BUILDS: ["k"]
-    }  # the other root's only
+    built = aiter_jit.builds_since(0)
+    assert built[aiter_jit.BUILDS] == ["k"]
+    # The other root's compile only: none of the kept cache's files is one.
+    assert [c["artifact"] for c in built[aiter_jit.COMPILES]] == [str(other)]
     monkeypatch.setattr(aiter_jit, "_roots", lambda: {kept: "triton"})
     assert aiter_jit.builds_since(0) == {}

@@ -438,15 +438,15 @@ def test_logs_that_differ_on_the_state_tier_are_refused(tmp_path):
 
 def test_a_simulated_state_tier_reads_the_lp_clock_with_the_engine_s_bytes_unchanged():
     # The engine's state tier reads `time.monotonic` itself; a simulated run
-    # rebinds each of those names in its process (`lp_clock_state_tier`), so
-    # the engine's source, and ATOM's digest, are the recorded tree's.
+    # rebinds each of those names in its process (`run.state_clock.install`),
+    # so the engine's source, and ATOM's digest, are the recorded tree's.
     import importlib
 
-    from atom.compass.kv.lmcache_offload import STATE_CLOCK_READS, lp_clock_state_tier
+    from atom.compass.run.state_clock import STATE_CLOCK_READS, install
     from atom.utils import time_shim
 
-    lp_clock_state_tier()
-    lp_clock_state_tier()  # idempotent
+    install()
+    install()  # idempotent
     for module, name, reading in STATE_CLOCK_READS:
         held = getattr(importlib.import_module(module), name)
         assert held is (time_shim if reading is None else getattr(time_shim, reading))
