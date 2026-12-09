@@ -47,7 +47,9 @@
 #                  `router`, refusing an ATOMESH not built from this tree,
 #                  and the run file gains `router_in_s`, each hop into it,
 #                  at `ipc_s`, borrowed: Atomesh logs no receipt to measure
-#                  its own from. run refuses --prefill and --decode, a worker more to
+#                  its own from; with no `router_s` stated, the router's hop
+#                  is the floor and `router_in_s` half of it
+#                  (`runfile.deployment`). run refuses --prefill and --decode, a worker more to
 #                  choose, and --max-concurrent-requests and
 #                  --rate-limit-tokens-per-second, a limiter on the wall
 #                  clock; it sets --request-timeout-secs,
