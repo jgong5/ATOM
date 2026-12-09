@@ -54,12 +54,13 @@ module's own per-rank parameter shapes and attributes:
   its prefill query replicated (`ATOM_DCP_PREFILL_QREP`), and its fp8 forms
   switched on by `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` and
   `ATOM_USE_TRITON_MXFP4_BMM`, are unclassified.
-- DeepSeek-V3.2's `Indexer` (GLM-5.3's too), priced and then gone into: its
-  scoring and top k, at its heads, head dim and top k, its index cache's
-  format and the decode context-parallel group that cache is sharded over;
-  its key norm and its cache run inside it. One whose layer reuses an earlier
-  layer's selection (`skip_topk`) runs nothing; one under prefill context
-  parallelism is unclassified. An MTP drafter's runs in its first pass alone
+- DeepSeek-V3.2's `Indexer` in its own attention (GLM-5.3's too), priced and
+  then gone into: its scoring and top k, at its heads, head dim and top k,
+  its index cache's format and the decode context-parallel group that cache
+  is sharded over; its key norm and its cache run inside it. One whose layer
+  reuses an earlier layer's selection (`skip_topk`) runs nothing; one under
+  prefill context parallelism, or in another model's attention (Kimi-K3.1's
+  DSA layers), is unclassified. An MTP drafter's runs in its first pass alone
   where its config shares that selection with the later passes
   (`EagleProposer.share_mtp_indices`).
 - `SiluAndMul`, Kimi-K3's `SituAndMul`: the input width of the one
@@ -584,6 +585,8 @@ def _classify(module, name, parent):
     if _is(module, KDA):
         return (*_kda(module, name), DESCEND)
     if _exactly(module, DSA_INDEXER):
+        if not _is(parent, DSA_ATTENTION):
+            return None  # another attention's (Kimi-K3.1's DSA layer's)
         if parent.skip_topk:
             return NOTHING
         found = _dsa_index(module, name, parent)

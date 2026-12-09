@@ -5,8 +5,9 @@
 them, alone and over a decode context-parallel group: a decode, a prefill
 past the top k on the latent kernel, one within it dense, and under DCP a
 prefill's "kv" and "q" transports; the sparse forms left unclassified and
-the "kv" transport's bound as ATOM resolves it; and GLM-5.3's meta build at
-TP4 DCP4 and at PP4 TP1, every module classified.
+the "kv" transport's bound as ATOM resolves it; GLM-5.3's meta build at
+TP4 DCP4 and at PP4 TP1, every module classified; and Kimi-K3.1's DSA layer,
+whose indexer stays unclassified by name.
 
 Each price is checked against a count by hand, on a machine with no kernel
 floor, once memory-bound and once compute-bound. The builds own their
@@ -26,6 +27,7 @@ from types import SimpleNamespace
 
 import pytest
 import test_backend_step_roofline_mla as mla
+import test_run_modules_kimi_k3 as k3
 from test_backend_step_roofline_v4 import BOUND, _module, _price, view
 
 from atom.compass.backends import BatchView, RequestShape
@@ -452,3 +454,39 @@ def test_glm_5_3_at_pp4_tp1_classifies_every_module_on_every_stage():
     attention = ("mla_attn", "mla_attention", (64, 64, 512, 64, 192, 256), 1)
     assert last[attention + (3, 0, (2048,))] == 1
     assert last[("indexer", "dsa_index", (32, 128, 2048), 1, 1, 0, ())] == 1
+
+
+#: Kimi-K3.1's DSA config, its indexer of 32 heads of 128 with no rope.
+K31_DSA = {
+    "dsa_layers": [2],
+    "index_topk": 2048,
+    "index_num_heads": 32,
+    "index_head_dim": 128,
+    "index_rope_dim": 0,
+    "index_k_norm_type": "layernorm",
+    "indexer_use_fp8": False,
+    "index_topk_freq": 1,
+    "index_skip_topk_offset": 1,
+}
+
+
+def test_kimi_k3_1s_dsa_layer_leaves_its_indexer_unclassified_by_name(monkeypatch):
+    """Kimi-K3.1's DSA layer builds the same `Indexer` under an attention of
+    its own, a form not priced here: the walk names it and goes no further
+    into it."""
+    assert mla.BUILD.count(k3.CONFIGURED) == 1
+    monkeypatch.setattr(
+        mla, "BUILD", mla.BUILD.replace(k3.CONFIGURED, k3.CONFIGURED + k3.VISION)
+    )
+    text = k3.CONFIG["text_config"]
+    kda = {**text["linear_attn_config"], "kda_layers": [1], "full_attn_layers": [2]}
+    text = {**text, "num_hidden_layers": 2, "linear_attn_config": kda}
+    walked = mla._build(
+        "tp8", {**k3.CONFIG, "text_config": text | {"dsa_config": K31_DSA}}
+    )
+
+    # Its attention is ATOM's one sparse MLA; the step stays refused by the
+    # indexer alone.
+    assert [m.name for m in walked if m.kind == "unclassified"] == [
+        "Indexer at language_model.model.layers.1.self_attn.indexer"
+    ]
