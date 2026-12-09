@@ -294,7 +294,10 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
                                 instances and the field
      each instance started under its variables -> its own laws in-process
  compass advice, a 1P1D point (D109)
-   deploy.sh runs under compass advice's environment, neither side's
+   deploy.sh runs under compass advice's environment, neither side's, but
+     each side's KV setting (check.KV_EXTRAS, #4527): the prefill's
+     PREFILL_KV_EXTRA and the decode's DECODE_KV_EXTRA, which the script
+     reads from its own environment alone into that side's kv config
    --prefill --env K=V ...  the prefill block's variables
    --decode --env K=V ...   the decode block's: --env adds a variable and
                             unsets none, so the decode inherits none of the
@@ -495,7 +498,10 @@ calibration #3355 keeps outside the search.
    then a block's `router` arguments, where one gives them (D123). A P/D point runs under
    its side pair's run switches and its shape's topology (D123).
    Each side's variables are its instance's `--env` words, `deploy.sh` itself running under
-   `compass advice`'s environment with neither side's, and a SPACE naming a network adds
+   `compass advice`'s environment with neither side's but each side's KV setting, the
+   prefill side's `PREFILL_KV_EXTRA` and the decode side's `DECODE_KV_EXTRA`
+   (`check.KV_EXTRAS`, #4527), which the script reads from its own environment alone, so a
+   prefill's chunked transfer reaches the run (`kv_chunked`). A SPACE naming a network adds
    `--kv-over-network`; no `--on` (D122, scenario 10).
    An offloading point's lmcache server runs at its own port (D110). No
    `--step-roofline`: a refusal means a calibration is missing, and the law is completed,
@@ -1074,9 +1080,17 @@ departures:
   takes about a third of the node-hours, as the
   [#3468 Ruling](https://github.com/jgong5/ATOM/issues/3468#issuecomment-6944202685)
   thinned the earlier template's.
-- **The P/D options.** `deploy.sh` fills each side's `--kv-transfer-config`, so the
-  prefill's chunked transfer and the decode's `pd_admission` and `ib_device` are unset, in
-  real records and simulated runs alike: the simulated connector carries neither (#4054).
+- **The P/D options.** `deploy.sh` fills each side's `--kv-transfer-config` and merges
+  into it that side's KV setting, `PREFILL_KV_EXTRA` or `DECODE_KV_EXTRA`. The space file
+  sets both in `common`: the prefill's chunked transfer and the decode's `pd_admission` and
+  `ib_device`. `compass advice` starts `deploy.sh` under them (`check.KV_EXTRAS`, #4527),
+  so a simulated run is chunked (`kv_chunked`) and its decode admits under `pd_admission`,
+  both of which the simulated connector carries (#3720). The records the calibration
+  `compass advice` prints take both too: the space's `common` variables, alike on both
+  sides, precede its `calibrate.sh` command (`lacking.deployment_calibration`), whose
+  `deploy.sh record` merges each into its side's real kv config, every key but the role,
+  connector and port the script sets. A calibration run by hand under neither setting
+  records without them.
 - **`OFFLOAD_PROFILE=1`** only in the Store's two profiled records (`01` D6.2's
   calibration).
 - **The router** takes Compass's flags (D109), without `--dp-aware`: ATOM's
@@ -1257,7 +1271,7 @@ grades reopen it.
   platform readings copy, a checked-in law file.
 - **The command** goes in whole: its run flags; each instance's ATOM arguments and own words
   (`--env`); the router's arguments; and its environment: on `deploy.sh`, `PREFILL_ENV`,
-  `DECODE_ENV` and `SEED` as set, and on both commands each variable of the exporting
+  `DECODE_ENV`, `PREFILL_KV_EXTRA`, `DECODE_KV_EXTRA` and `SEED` as set, and on both commands each variable of the exporting
   process that `atom/utils/envs.py::environment_variables` names, that starts `ATOM_`,
   `OFFLOAD_` or `LMCACHE_` (LMCache reads its own, `LMCacheEngineConfig.from_env` in
   `atom/kv_transfer/offload/config.py`, sizing the simulated tier), `VLLM_PP_LAYER_PARTITION`,
@@ -1279,8 +1293,10 @@ grades reopen it.
   and `ATOM_NUMA_BIND` in `PREFILL_ENV` and prices its KV on `--network` by
   `--kv-over-network`, the configuration its `--on` prefix gave; `compass advice` runs
   `deploy.sh` under its own environment, neither side's, as `--env` adds a variable and
-  unsets none, and gives each side's variables as `--env` words, which keep a value's
-  whitespace that `PREFILL_ENV`'s split words lose (D109).
+  unsets none, but each side's KV setting, the prefill side's `PREFILL_KV_EXTRA` and the
+  decode side's `DECODE_KV_EXTRA` (`check.KV_EXTRAS`), which the script reads from its own
+  environment alone; it gives each side's variables as `--env` words, both settings among
+  them, which keep a value's whitespace that `PREFILL_ENV`'s split words lose (D109).
 - **The manifest** is one JSON object: `schema_version`; `made`, the export's time and host,
   its tree's commit and ATOM digest and its image's stack, provenance only but for the
   digest, which the check compares first; `command`, `compass run` or `deploy.sh`; `run`, the
@@ -1288,7 +1304,8 @@ grades reopen it.
   `{tree}/` and that path, any other into B;
   `args` for `compass run`, or `sides` for `deploy.sh`, each side's ATOM arguments and each
   instance's own words; `env`, the exporting process's variables as `process` and, on
-  `deploy.sh`, `PREFILL_ENV`, `DECODE_ENV` and `SEED`; `router`; `entries`, each entry's
+  `deploy.sh`, `PREFILL_ENV`, `DECODE_ENV`, `PREFILL_KV_EXTRA`, `DECODE_KV_EXTRA` and
+  `SEED`; `router`; `entries`, each entry's
   kind, token and document
   digest (`ArtifactStore.read`'s `digest`); `inputs`, each file's name and sha256;
   `configuration`, each top-level key of the export's `run.configuration` to `sha256:` and
@@ -1317,7 +1334,8 @@ grades reopen it.
   the manifest's command, its store `B/store`, each file from `B/inputs/`, a variable that
   names one (`COMPASS_SIM_ROUTER_LOG`, `AITER_CONFIG_*`) set to its copy, and each `{model}`
   the user's DIR, under the user's environment less each variable the command records
-  (above) and `PREFILL_ENV`, `DECODE_ENV` and `SEED`, with the manifest's set. Each command
+  (above) and `PREFILL_ENV`, `DECODE_ENV`, `PREFILL_KV_EXTRA`, `DECODE_KV_EXTRA` and
+  `SEED`, with the manifest's set. Each command
   replays its own kind: `--out` beside a `deploy.sh` bundle is refused naming `deploy.sh D
   run --bundle B`, and `deploy.sh` refuses a `compass run` bundle naming `compass run
   --bundle B`, as the script owns a deployment's authority (`13` D80). It takes the place of
@@ -1346,8 +1364,10 @@ grades reopen it.
   `--check` prints them and pass, though `compass run --check` alone still exits 1 on them.
   Last the replay's `run.configuration` against the manifest's `configuration`, each key that
   differs named: a datasheet, network file or committed platform readings copy the user's
-  tree holds apart from the export's moves `machine`, which no key holds. `--check` beside
-  `--bundle` stops there.
+  tree holds apart from the export's moves `machine`, which no key holds. A deployment's
+  configuration states `kv_chunked` where `PREFILL_KV_EXTRA` turns the chunked transfer on,
+  as `deploy.sh`'s run file does, so a replay whose variables lose it is refused naming it
+  (#4527). `--check` beside `--bundle` stops there.
 - **The user's** are the image, the model directory less its weights, the tree, the atomesh
   build and the workload. The tree is the export's commit or any tree at its ATOM digest
   (D112, requirement 1); the model's `config.json` is held to the entries' `model` key; the
@@ -2075,10 +2095,11 @@ against the config file
   for both, against about 32 at the recipe's sizes; the template then departs from the
   recipe in the batches its graphs pad to. It rests on the #3468 Ruling that thinned the
   earlier template's, a Ruling on another template.
-- **The P/D options left unset.** Chunked transfer and `pd_admission` stay off in real
-  records and simulated runs alike until the simulated connector carries them (#4054).
-  The recipe notes its decodes are bound by KV capacity near 100 clients, where
-  `pd_admission` acts, so the template's upper points depart there most.
+- **The P/D options.** The calibration's records and the simulated runs alike take the
+  chunked transfer and `pd_admission` from the space file's KV settings (D116, #4527). The
+  recipe notes its decodes are bound by KV capacity near 100 clients, where `pd_admission`
+  acts, so the template's upper points rest most on how the simulated connector admits
+  (#3720).
 - **The recorded environment** (D122). Its names, ATOM's registry, the `ATOM_`, `OFFLOAD_`
   and `LMCACHE_` prefixes, `VLLM_PP_LAYER_PARTITION` and `keyed_env`, come from a survey of
   what `atom/` reads at `250fdaa3e`: the rest are GPU kernels' switches (`FLA_`, `MONO_`,
@@ -2166,7 +2187,7 @@ recipe, a refit of the KV link or the Store's entry, and another model's validat
 | `scripts/compass/ADVICE.md` (new), `QUICKSTART.md`, `.claude/skills/compass-advice/` (new) | the guide, linked both ways; the skill an agent enters it through | D108 |
 | `atom/compass/drive/bundle.py` (new), `drive/run.py`, `drive/runfile.py`, `drive/lacking.py` | the bundle: export's copy and manifest from what `--check`'s resolution loads, a path in the tree as `{tree}/`; the tree's digest before the seal, the seal, the replay's environment, `--check`'s resolution failing where export refuses, and the flags it refuses beside it; each command replaying its own kind | D122 |
 | `scripts/compass/deploy.sh`, `calibrate.sh` | `deploy.sh B export` and `run --bundle B -- --model DIR`; `calibrate.sh` ending with `OUT/bundle`, or the export command with what is left | D122 |
-| `scripts/compass/deploy.sh`, `drive/runfile.py::prefill_decode`, `drive/run.py`, `advice/check.py::serving` | each side's hops picked under each of its instances' variables, a disagreement refused; `--check prefill\|decode` reading `PREFILL_ENV` or `DECODE_ENV`; `compass advice`'s 1P1D sides by `--env`, `deploy.sh` under neither side's variables, `--kv-over-network` for a network | D122 |
+| `scripts/compass/deploy.sh`, `drive/runfile.py::prefill_decode`, `drive/run.py`, `advice/check.py::serving` | each side's hops picked under each of its instances' variables, a disagreement refused; `--check prefill\|decode` reading `PREFILL_ENV` or `DECODE_ENV`; `compass advice`'s 1P1D sides by `--env`, `deploy.sh` under neither side's variables but each side's KV setting (`check.KV_EXTRAS`), `--kv-over-network` for a network | D122 |
 | `atom/compass/run/__init__.py::configuration`, `spec/layers.py::composed` | a carried path out of the configuration | D122 |
 | `atom/compass/backends/cost.py`, `run/__init__.py`, `backends/step_linear_fit.py`, the host fit | the idle and wake values from the laws (#4380, #4341), their variables gone; the other run switches in one tuple, which export refuses | D122 |
 | `scripts/compass/USER_QUICKSTART.md` | carrying a calibration to a CPU machine; the 1P1D's prefill variables in `PREFILL_ENV`, `--kv-over-network` in place of `--on` | D122 |
@@ -2245,7 +2266,9 @@ recipe, a refit of the KV link or the Store's entry, and another model's validat
     resolve each side under the variables its instances start with: the process's, then
     `PREFILL_ENV` or `DECODE_ENV`, then, but on `--check`, `--env`; `deploy.sh run` refuses
     instances of a side whose hop picks differ, naming both; `compass advice` starts a 1P1D
-    point with no `--on`, `deploy.sh` under neither side's variables (10).
+    point with no `--on`, `deploy.sh` under neither side's variables but each side's KV
+    setting, `PREFILL_KV_EXTRA` from the prefill side and `DECODE_KV_EXTRA` from the decode
+    side (`check.KV_EXTRAS`), so the M3.1 space's points run chunked (10).
 18. USER_QUICKSTART's 1P1D, its prefill variables in `PREFILL_ENV` and `--kv-over-network`
     in place of `--on`, states the configuration `--on` gave; it exports with no `--on`, and
     on a CPU machine its bundle checks, exit 0, printing the decode law's missing rungs, and

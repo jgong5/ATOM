@@ -1550,9 +1550,9 @@ LBTS, which a ceiling never passes.
    message arriving at `i`, over the declared reactions; `D(j->i)` is the least
    `L(c) + reach(c, i)` over `j`'s outbound channels `c`. Basis: code,
    `atom/mesh/src/compass_router.rs` (module doc, `Lp::restamp`): each released message
-   sends exactly one on, of its own kind, and a cancel on `http` goes on as `http` or
-   `relay`. Rejected: counting the router unable to react while it waits in NER: it
-   answers a relay or a cancel at once.
+   sends on its own kind alone, one message but under a chunked transfer, and a cancel
+   on `http` goes on as `http` or `relay`. Rejected: counting the router unable to react
+   while it waits in NER: it answers a relay or a cancel at once.
 3. **Only the router declares**: `http` to `http` and `relay`, `relay` to `relay`, `stream`
    to `stream`, and `final`, a stream's last event under the stream bypass
    ([#4228](https://github.com/jgong5/ATOM/issues/4228)), to `final`. Basis: code. Traffic receives only `stream` and sends only `http`, so its
@@ -4013,7 +4013,9 @@ own process with the policy code untouched. It is (owner ruling on
   time in (arrival, channel, seq) order. Each sends exactly one message on, stamped at
   its arrival plus the hop out's lookahead, which keeps every path's total, except a
   prefill response read after its request's cancel and a cancel whose request is
-  nowhere (below), which send nothing. A request is
+  nowhere (below), which send nothing; and, under a chunked transfer (below), a request
+  or a cancel while its request is at both sides, which sends two, and a drained
+  prefill reply, which sends none. A request is
   handled once its pair holds load, a prefill response once prefill's load is dropped,
   and a stream's last event once decode's load is dropped. The router prices no work and
   waits with NER only.
@@ -4061,6 +4063,20 @@ own process with the policy code untouched. It is (owner ruling on
   which the authority refuses as backdated. The channel table differs, so the key is part
   of the configuration the step table names. A run file with the key and no `router_in_s`
   refuses.
+- **Chunked transfer** ([#4383](https://github.com/jgong5/ATOM/issues/4383); run-file key
+  `kv_chunked`, set from a prefill's `enable_chunked_transfer`). Atomesh sends a request to
+  prefill and decode at once and drains prefill's reply
+  (`PDRouter::dispatch_atom_chunked_internal`). Under LP `router` the turn that places the
+  request sends both: on `router->frontend-P<k>:http` and on `router->frontend-D<j>:http`,
+  each with its own stamp, and the decode request's `kv_transfer_params` names the prefill
+  frontend as `compass_prefill`, since a chunked request reaches decode before prefill has
+  named itself and carries no `remote_engine_id`; decode's KV connector writes to that
+  frontend's engine (`connector.py::SimulatedKVConnectorScheduler._send`). Each prefill
+  frontend has a hop into the router, `frontend-P<k>->router:relay`, on which the reply is
+  held and drained: its turn drops prefill's load and sends nothing on
+  (`channels.py::prefill_decode_table`). A cancel goes to both while the request is at both,
+  to decode alone once the reply is drained. Decode's stream is held from its response's
+  start, so an event that reaches the router before prefill's reply is handled in its turn.
 - **Unchanged.** A clock error ends the router process.
 - **Periodic tasks.** Under the LP, `PeriodicTask` (cache_aware's tree eviction) starts
   no thread: the task's next deadline is the daemon deadline of each NER, and it runs
@@ -4352,7 +4368,7 @@ Ordered by how much they could cost.
 | D6 | KV transfer is simulated through a connector registered in the existing factory, reproducing Mooncake (what ATOM's PD CI deploys) through scheduler-side hooks only; a rank pair's writes queue on its link, or, where the link states the NIC's rate, the writes into one decode rank share its NIC, decode timing every write into it and prefill its own | 2026-09-18; revised 2026-09-28; link sharing 2026-10-16 (#1157); first-write setup 2026-10-16 (#1172); per-pair links kept under RDMA 2026-11-09 (#1179); fan-in on a decode rank's NIC 2026-11-30 (#4307) |
 | D6.1 | The lmcache MP server is LP `lmcache`, a Compass stand-in on the real ZMQ channels with a content index and two stations; a store or load completes as a stamped reply that the step loop takes in timestamp order; a blocking lookup is a request and reply whose wait is an idle point; inside a DP group each member parks before its forward, amending member join rules 1, 2 and 5, and the last park releases every member at the group's time; it sizes a chunk and the state image from its deployment's published plan before its first job, and its transfer channels are one per DP rank | 2026-10-16 (#1087, #1162); revised 2026-11-17 (#3687) |
 | D6.2 | A shared Mooncake Store's master is LP `mooncake_store`, a Compass stand-in holding objects, leases and Mooncake's eviction, its loop LP `lmcache`'s factored; each rank's lookups and renewals are requests and replies on its lookup channel, a renewal's wait an idle point with D6.1's park in a DP group; each rank's saves and loads are priced on its own lanes (`03` D13.1), a put sent as the save is queued carrying its priced start and end; ATOM's scheduler half runs as real code; the code is `dsv41/dev`'s | 2026-11-19 (#3762); revised 2026-11-24 (#3799) |
-| D7 | Atomesh gets no virtual clock: mesh-only mode; in 1P1D the router is one segment of a channel, not an LP, and its relay latency is that channel's lookahead; its bounds are configured (health check and circuit breaker off, `--worker-request-timeout-secs` set large); timestamps ride carriers it already relays; under `--dp-aware`, or with several instances per role, the router is LP `router`, handling requests, prefill responses and stream events in timestamp order (#449, #1085), and under a stream bypass of a stream's events only its last (#4228) | 2026-09-18; revised 2026-09-30, 2026-10-15, 2026-10-16, 2026-11-26 |
+| D7 | Atomesh gets no virtual clock: mesh-only mode; in 1P1D the router is one segment of a channel, not an LP, and its relay latency is that channel's lookahead; its bounds are configured (health check and circuit breaker off, `--worker-request-timeout-secs` set large); timestamps ride carriers it already relays; under `--dp-aware`, or with several instances per role, the router is LP `router`, handling requests, prefill responses and stream events in timestamp order (#449, #1085), and under a stream bypass of a stream's events only its last (#4228); under a chunked transfer a request goes to prefill and decode in one turn and prefill's reply is drained (#4383) | 2026-09-18; revised 2026-09-30, 2026-10-15, 2026-10-16, 2026-11-26, 2026-12-02 |
 | D8 | Arrivals are messages in transit, covered by the send and receive counts for closed and open workloads alike; the arrival timestamp rides the `tracestate` header | 2026-09-18; revised 2026-09-28 |
 | D9 | The ATOM diff is enumerated (~1,980 lines with tests) and completeness enforced by test rather than by review; ATOM's own suite is the gate (`08` D43.1) | 2026-09-18; revised 2026-09-28 |
 
