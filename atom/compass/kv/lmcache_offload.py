@@ -771,6 +771,11 @@ class OffloadShell:
     simulated on the step loop, and under a layout of `STATE_LAYOUTS` each
     rank's state tier (`StateLeg`) beside its chunks."""
 
+    # ATOM's `lmcache_offload` scheduler loads in `schedule()` (its base's
+    # `supports_early_load`); `KVConnectorFactory.loads_early` reads this off
+    # the class.
+    supports_early_load = False
+
     def __init__(self, config) -> None:
         from lmcache.v1.lookup_client.factory import LookupClientFactory
         from lmcache.v1.memory_management import AddressManager
