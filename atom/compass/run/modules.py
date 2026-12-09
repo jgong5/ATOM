@@ -151,8 +151,8 @@ the hyper-connections, which are priced whole:
   `fc_hidden` on each stream of a token.
 
 Above TP 1, where ATOM shards a large forward's tokens over the ranks
-(`ATOM_QWEN4_EXP_SP_MIN_TOKENS`), the model and its drafter are
-unclassified. Qwen3.8 Mono runs a served verify step's decoder layers as one
+(`ATOM_QWEN4_EXP_SP_MIN_TOKENS`), the model and its drafter are unclassified
+(#4557). Qwen3.8 Mono runs a served verify step's decoder layers as one
 program a layer (`atom/models/qwen38/mono/`); the roofline still prices them
 module by module.
 
