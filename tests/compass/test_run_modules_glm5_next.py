@@ -120,9 +120,10 @@ def test_the_dsa_layer_is_sparse_mla_over_the_top_k_with_a_k_pool_indexer(built)
         "fp8",
     )
     assert layer[".kv_b_proj"] == ("mla_up", (16, 256, 256, 512, 2048), "bf16")
-    # 32 index heads of 128, a pooled key a 4 tokens; the query rotated and
-    # written in fp8; the key norm a pass over the index head.
-    assert layer[".indexer"] == ("kpool_index", (32, 128, 4), "fp8")
+    # 32 index heads of 128, a pooled key a 4 tokens, scoring past the top
+    # 2048; the query rotated and written in fp8; the key norm a pass over
+    # the index head.
+    assert layer[".indexer"] == ("kpool_index", (32, 128, 4, 2048), "fp8")
     assert layer[".indexer.fwht"] == ("rotary", (4096, 4096), "bf16")
     assert layer[".indexer.k_norm"] == ("norm", (128,), "bf16")
     assert {".indexer.k_cache", ".rotary_emb"}.isdisjoint(layer)

@@ -129,8 +129,9 @@ layers are Kimi-K3's, above:
   (`fwht128_quant_fp8`), one pass over its heads written in fp8, and
   `sparse_attn_indexer_kpool`, which pools each `index_kpool` tokens' keys
   into the index cache and scores each query against the pooled keys before
-  it, at fp8; its key norm, a `LayerNorm`, as a norm; `DeepseekV32IndexerCache`,
-  which only holds that cache, nothing.
+  it, at fp8, but for a prefill's queries where its MLA runs dense; its key
+  norm, a `LayerNorm`, as a norm; `DeepseekV32IndexerCache`, which only holds
+  that cache, nothing.
 - its MLA (`Attention` under `Glm5NextMLAAttention`), sparse over the top
   `index_topk` tokens, as the MLA above.
 
@@ -507,9 +508,9 @@ def _before_passes(module, parent) -> bool:
     before that pass; a GLM-5-Next MTP layer's indexer where its config shares
     the first pass's selection with the later ones
     (`index_share_for_mtp_iteration`), as `EagleProposer.share_mtp_indices`
-    reads it, its KV unsharded."""
+    reads it."""
     held = ("fc", "fc_norm") if _is(parent, EAGLE3) else ()
-    if _is(parent, GLM_MLA) and parent.mla_attn.impl.dcp_world_size == 1:
+    if _is(parent, GLM_MLA):
         shares = getattr(parent.config, "index_share_for_mtp_iteration", False)
         held = ("indexer",) if shares else ()
     return any(module is getattr(parent, h, None) for h in held)
@@ -520,8 +521,9 @@ def _inside(module, parent) -> bool:
     priced as: a block's or a GLM layer's norms in its mixes, an attention's
     Q and KV norms in their one launch, a compressor's norm in its pooling,
     an indexer's key projection and norm in its index keys; or inside a KDA
-    layer's convolution or in-projection (`KDA_HELD`). Or not at all: the indexer norms of a
-    MiniMax-M3 sparse layer that reuses an earlier layer's selection."""
+    layer's convolution or in-projection (`KDA_HELD`). Or not at all: the
+    indexer norms of a MiniMax-M3 sparse layer that reuses an earlier
+    layer's selection."""
     held = ()
     if _is(parent, M3_SPARSE) and parent.skip_index_topk:
         held = ("index_q_norm", "index_k_norm")
@@ -877,13 +879,14 @@ def _kpool_index(module, name):
     """GLM-5-Next's k-pool indexer outside its linears and key norm
     (`Glm5NextIndexer.forward_impl`): its query's Hadamard rotation and fp8
     quantization (`fwht128_quant_fp8`), a pass over its heads written in fp8;
-    and `sparse_attn_indexer_kpool`, at its heads, head dim and pool width,
-    its query, pooled keys and scores in fp8. None on its unpooled path
-    (`use_kpool` off), DeepSeek-V3.2's indexer."""
+    and `sparse_attn_indexer_kpool`, at its heads, head dim, pool width and
+    the top k (`index_topk`) its attention runs sparse past, its query,
+    pooled keys and scores in fp8. None on its unpooled path (`use_kpool`
+    off), DeepSeek-V3.2's indexer."""
     if not module.use_kpool():
         return None
     width = module.n_head * module.head_dim
-    dims = (module.n_head, module.head_dim, module.index_kpool)
+    dims = (module.n_head, module.head_dim, module.index_kpool, module.topk_tokens)
     return (
         Module(f"{name}.fwht", "rotary", (width, width)),
         Module(name, "kpool_index", dims, "fp8"),

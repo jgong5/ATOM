@@ -3,7 +3,8 @@
 sparse MLA, each query on its top k keys, a decode and a prefill past the top
 k on the latent kernel, the prefill's up-projection absorbed as a decode's; a
 prefill at or below the top k dense, as MLA's; the k-pool indexer's scoring
-and pooled keys; and its fp32 router gate.
+and pooled keys, a dense prefill's pooled keys alone; and its fp32 router
+gate.
 
 Each is checked against a count by hand, on a machine with no kernel floor,
 once memory-bound and once compute-bound (`test_backend_step_roofline_v4`).
@@ -79,24 +80,40 @@ def test_a_prefill_within_the_top_k_runs_dense_as_mla_does(spec):
     assert _price(_modules(), step, spec) == _price(_modules(top=0), step, spec)
 
 
+#: The k-pool indexer: two heads of 8, one pooled key a 4 tokens, at fp8.
+INDEXER = Module("indexer", "kpool_index", (2, 8, 4, TOP), "fp8")
+
+
 @BOUND
 def test_the_k_pool_indexer_by_hand(spec):
-    # Two heads of 8, one pooled key a 4 tokens, at fp8. The first request's
-    # 6 new queries at 5..10 see 1, 1, 1, 2, 2, 2 pooled keys, the second's at
-    # 1..3 none: 9 scores. Its 2 pooled keys are read once and the one it
+    # A prefill past the top k scores its queries. The first request's 6 new
+    # queries at 5..10 see 1, 1, 1, 2, 2, 2 pooled keys, the second's at 1..3
+    # none: 9 scores. Its 2 pooled keys are read once and the one it
     # completes (10 // 4 - 4 // 4) written once; each of the 9 tokens reads
     # its fp8 query and its bf16 key and pooling gate.
-    indexer = Module("indexer", "kpool_index", (2, 8, 4), "fp8")
     moved = 2 * 8 + 9 * (2 * 8 + 2 * 8 * 2) + 1 * 8
     by_hand = Work({"fp8": 2 * 2 * 8 * 9}, moved)
     prefill = view((6, 10, False), (3, 3, False))
-    assert _price([indexer], prefill, spec)["roofline.kpool_index"] == pytest.approx(
+    assert _price([INDEXER], prefill, spec)["roofline.kpool_index"] == pytest.approx(
         _module(by_hand, spec)
     )
     # Two decode rows at 9: 2 pooled keys each scored and read, none completed.
     decode = view((1, 9, True), (1, 9, True))
     by_hand = Work({"fp8": 2 * 2 * 8 * 4}, 4 * 8 + 2 * (2 * 8 + 2 * 8 * 2))
-    assert _price([indexer], decode, spec)["roofline.kpool_index"] == pytest.approx(
+    assert _price([INDEXER], decode, spec)["roofline.kpool_index"] == pytest.approx(
+        _module(by_hand, spec)
+    )
+
+
+@BOUND
+def test_a_prefill_within_the_top_k_writes_pools_and_scores_none_by_hand(spec):
+    # No row sees more keys than the top k: ATOM stages no index rows, so the
+    # indexer only pools. Each of the 7 tokens reads its bf16 key and pooling
+    # gate; the first request completes one pool (6 // 4 - 2 // 4), written
+    # once. No query is read or scored.
+    step = view((4, 6, False), (3, 3, False))
+    by_hand = Work({}, 7 * 2 * 8 * 2 + 1 * 8)
+    assert _price([INDEXER], step, spec)["roofline.kpool_index"] == pytest.approx(
         _module(by_hand, spec)
     )
 

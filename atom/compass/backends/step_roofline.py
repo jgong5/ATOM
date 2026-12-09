@@ -220,10 +220,11 @@ class Module:
     `mla_up` (heads, no-rope and value widths, latent width, then where its
     attention runs sparse, that top k), `moe`
     as `run.modules` reads it, `index_keys` (index dim, head dim, compression
-    ratio), `kpool_index` (heads, head dim, pool width), `block_attention`
-    (heads, head dim, window), `markov` (vocabulary shard, rank, block
-    width). `fmt` is its weight, KV or state format, `act` the format its
-    matrix products read activations in; `ranks` the group of the
+    ratio), `kpool_index` (heads, head dim, pool width, the top k its
+    attention runs sparse past), `block_attention` (heads, head dim,
+    window), `markov` (vocabulary shard, rank, block width). `fmt` is its
+    weight, KV or state format, `act` the format its matrix products read
+    activations in; `ranks` the group of the
     collective it joins, 1 for none; `fused` that the collective runs in the
     module's kernel; `layer` the decoder layer it sits in, -1 outside them;
     `wire` the formats a `moe`'s all-to-all dispatch and combine send;
@@ -307,7 +308,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "index_keys":
         return _index_keys(m, view.requests)
     if m.kind == "kpool_index":
-        return _kpool_index(m, view.requests)
+        return _kpool_index(m, view)
     if m.kind == "block_attention":
         return _block_attention(m, view.requests)
     if m.kind == "markov":
@@ -744,21 +745,30 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
     return work + Work({rate: 2 * index_heads * index_dim * _pairs(rows)}, moved)
 
 
-def _kpool_index(m: Module, rows) -> Work:
-    """GLM-5-Next's k-pool indexer over `rows` (`sparse_attn_indexer_kpool`):
-    one key a `pool` tokens, pooled from the tokens' keys by their gate, so
-    each new query is scored against every pooled key before it, V4's
-    indexer at ratio `pool` (`_index_scores`), at `fmt`. Q is read at `fmt`
-    and each token's key and pooling gate in bf16, once; each request's
-    pooled keys are read once, and the pools the step completes written
-    once, at `fmt`. Its top-k over the pools, the selection it writes, the
-    partial pool each request keeps and the scores' weights are left out of
-    this lower bound."""
-    heads, dim, pool = m.dims
+def _kpool_index(m: Module, view: BatchView) -> Work:
+    """GLM-5-Next's k-pool indexer over the step's rows
+    (`sparse_attn_indexer_kpool`): one key a `pool` tokens, pooled from the
+    tokens' keys by their gate. Each token's key and pooling gate are read in
+    bf16, once, and the pools the step completes written once, at `fmt`.
+    It scores its decode rows, and its prefill rows on a sparse prefill
+    (`_sparse_prefill` past top k `top`): each such query against every
+    pooled key before it, V4's indexer at ratio `pool` (`_index_scores`), at
+    `fmt`, its Q read at `fmt` and each request's pooled keys once. A prefill
+    run dense scores nothing, as ATOM stages it no index rows. Its top-k over
+    the pools, the selection it writes, the partial pool each request keeps
+    and the scores' weights are left out of this lower bound."""
+    heads, dim, pool, top = m.dims
+    rows = view.requests
     made = sum(r.context_tokens // pool - r.cached_tokens // pool for r in rows)
-    each = heads * dim * ELEMENT_BYTES[m.fmt] + 2 * dim * ELEMENT_BYTES[ACT]
-    moved = sum_tokens(rows) * each + made * dim * ELEMENT_BYTES[m.fmt]
-    return _index_scores(rows, pool, heads, dim, m.fmt) + Work({}, moved)
+    moved = sum_tokens(rows) * 2 * dim * ELEMENT_BYTES[ACT]
+    work = Work({}, moved + made * dim * ELEMENT_BYTES[m.fmt])
+    scored = view.decode
+    if _sparse_prefill(view.prefill, top):
+        scored += view.prefill
+    if not scored:
+        return work
+    queries = Work({}, sum_tokens(scored) * heads * dim * ELEMENT_BYTES[m.fmt])
+    return work + queries + _index_scores(scored, pool, heads, dim, m.fmt)
 
 
 def _block_attention(m: Module, rows) -> Work:
