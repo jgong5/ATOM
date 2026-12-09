@@ -1,6 +1,6 @@
 ---
 name: compass
-description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree) and asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 校准, 仿真对实测.
+description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree) and asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass, or which parallel layout (TP, DP, EP, DEP) or P/D ratio serves a model better, such as DEP8 or TP8 for a decode side. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 并行策略, 用 DEP8 还是 TP8, 校准, 仿真对实测.
 ---
 
 # compass
