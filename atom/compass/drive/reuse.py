@@ -36,8 +36,8 @@ the stack as ``software_stack``. The requirement a verdict names:
    fitted on another host CPU serve, predicting the host they timed, and of
    several beside a law, those of this host CPU are taken first, then the
    newest (``produced_at``): a refit whose laws differ is another entry;
-   laws of the config at two aiter builds, each named, since a configuration
-   runs one (refused);
+   laws of the config that would be reused at two aiter builds, each named,
+   since a configuration runs one (refused);
 2. not invalidated: a store law the store refuses to load under the head's
    readings (calibrate);
 3. coverage: a decode rung the config schedules with no vector
@@ -254,15 +254,16 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
             f"fit_src, its law's own digest, or in {LAWS}"
         )
         return _verdict("calibrate", 1, why)
-    if len(builds := set(stacks.values())) > 1:
-        each = "; ".join(f"{where} at {stack}" for where, stack in stacks.items())
+    reused = {v["law"]: stacks[v["law"]] for v in found if v["verdict"] == "reuse"}
+    if len(builds := set(reused.values())) > 1:
+        each = "; ".join(f"{where} at {stack}" for where, stack in reused.items())
         why = (
-            f"step linear laws of this engine config at {len(builds)} aiter "
+            f"step linear laws of this engine config reused at {len(builds)} aiter "
             f"builds, and a configuration runs one: {each}"
         )
         return _verdict("refused", 1, why)
     taken = min(found, key=lambda v: PREFERRED.index(v["verdict"]))
-    (stack,) = builds
+    stack = stacks[taken["law"]]
     return taken if stack == stated[STACK] else taken | {STACK: stack}
 
 
