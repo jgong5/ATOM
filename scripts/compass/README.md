@@ -768,6 +768,8 @@ file instead, for the daily run.
 | `ATOM_COMPASS_IMAGE_MODEL` | the Qwen3.5-9B snapshot there |
 | `ATOM_COMPASS_MTP_MODEL` | the Qwen3.5-0.8B snapshot there, for `test_spec_scenario.py`'s MTP1 run |
 | `ATOM_COMPASS_DSPARK_MODEL` | `/root/cells/deepseek-v41-flash-dspark`, for its DSpark run: `tests/models/deepseek_v41/fixtures/config.json` as `config.json` beside DeepSeek-V4-Flash's `tokenizer.json` and `tokenizer_config.json`. Both speculative runs read a config and a tokenizer, never a weight |
+| `ATOM_COMPASS_M3_MODEL` | `/root/cells/minimax-m3-mxfp4`, for `test_eagle3_m3.py`'s EAGLE3 run at TP 4: every file of amd/MiniMax-M3-MXFP4 but its `*.safetensors`, the remote config code among them; the run reads its config and tokenizer, no weight. On a pit2 node, `/share_nfs/models/amd/MiniMax-M3-MXFP4` |
+| `ATOM_COMPASS_M3_EAGLE3` | `/root/cells/minimax-m3-eagle3`, its drafter: Inferact/MiniMax-M3-EAGLE3's `config.json`, the one file it reads. On a pit2 node, `/share_nfs/models/Inferact/MiniMax-M3-EAGLE3` |
 | `ATOM_COMPASS_CCTRACES_MODEL` | the Qwen3.8-27B snapshot there: the cc-traces smoke runs alone with it as its slice model, since its first turn is longer than Qwen3-0.6B's context |
 | `ATOM_COMPASS_CCTRACES` | `/root/cells/cc-traces-256k/traces.jsonl` |
 | `COMPASS_HARNESS_PYTHON` | `/root/cells/venv/bin/python`, agentx-harness with compass-harness installed; the smoke runs with this tree's `compass_harness` first on `PYTHONPATH` |
@@ -782,7 +784,7 @@ atomesh` in `atom/mesh`) in a git checkout of the snapshot's commit; a cargo bui
 in the snapshot itself names no commit and is refused.
 
 After the run, a `SKIPPED` line under `tests/compass/` whose reason names the slice,
-image, MTP or DSpark model, `ATOM_COMPASS_CCTRACES`, `COMPASS_AIPERF_PYTHON` or `atomesh` is a
+image, MTP, DSpark or MiniMax-M3 model, the M3 drafter, `ATOM_COMPASS_CCTRACES`, `COMPASS_AIPERF_PYTHON` or `atomesh` is a
 finding by its file and line: that test did not run. The tests that cargo-build
 atomesh run offline (`CARGO_NET_OFFLINE=true` unless set), from the container's
 crate cache under the image's `Cargo.lock`, as in `gate_cpu.sh`; where cargo cannot resolve its crates they
@@ -791,6 +793,32 @@ skip, and the gate exits 96 naming the first, before the rest of `tests/`.
 On node 18 (`xiaobizh_n18_next13`), `tests/attentions/deepseek_v41/test_tbo.py`
 hangs; a run that passes `--ignore` for it reads that file's passes short of
 `BASE_PASSED`.
+
+### The capability matrix — `capability_table.py`
+
+Each scenario case carries a mark, `capability(name, level)`, naming a form of
+`tests/compass/capabilities.py` (`08` D120): level 0 when its run file names the
+step stub, level 1 when it names the step roofline alone, on
+`tests/compass/machines/mi355x-gpu40.json` (`cost_overrides`). A level-1 case
+holds its level-0 twin's checks but those on step timing, which its docstring
+names: always the hand-computed timeline, which `check_run` computes only for a
+constant stub, and at DP above 1 which rank serves which request. The table is
+printed from pytest's collection:
+
+```bash
+python3 scripts/compass/capability_table.py                    # every collected case counts
+scripts/compass/gate_gpu.sh -vv 2>&1 | tee gate_gpu.log
+python3 scripts/compass/capability_table.py --log gate_gpu.log # only a case it reports PASSED counts
+```
+
+A row gives a form's highest level, its cases at level 0 and at level 1, or for a
+refused form its refusal test; a form with no case or no refusal test yet names
+the issue that adds it. The script exits 1 naming each finding: an unknown form
+or level, a mark on a refused form, a supported form with no level-0 case, a
+refusal test that does not collect, and an entry still naming its issue once a
+case of it collects or it names its refusal test. The change that adds a form's
+first case or refusal test drops the issue from its entry.
+`tests/compass/test_capability_matrix.py` runs it in the CPU gate.
 
 ## Why the gates refuse a caller-supplied `-r`
 

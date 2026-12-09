@@ -13,6 +13,8 @@ records, fits, real runs and grading. This page uses its variables, its platform
 readings and, for a search that prints a command and the commands it prints, its
 GPU container, and never grades. [USER_QUICKSTART.md](USER_QUICKSTART.md) predicts
 one configuration on a host with no GPU at all.
+[PD_CONFIG_SEARCH.md](PD_CONFIG_SEARCH.md) orders these steps for a P/D ratio
+and parallel-shape search, and walks a complete case.
 
 ## Limits
 
@@ -30,6 +32,9 @@ one configuration on a host with no GPU at all.
   freezes. A tree whose ATOM digest (`atom/compass/run/__init__.py::atom_digest`)
   differs from that commit's is refused, both digests named. A change outside
   ATOM's Python, such as a Compass task's own, leaves the digest alone and passes.
+  PD_CONFIG_SEARCH.md's
+  [Simulating your own ATOM tree](PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree)
+  simulates another tree without this command.
 
 ## Before the first search
 
@@ -467,7 +472,9 @@ An xPyD deployment runs x prefill and y decode instances behind one router, each
 side priced by its own laws
 ([19_adoption.md, D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
 [spaces/deepseek-v4.1-cell-x-mi355x-pit2.json](spaces/deepseek-v4.1-cell-x-mi355x-pit2.json)
-searches cell X's side pair as 4P4D, 5P4D and 4P3D at 512 clients.
+searches cell X's side pair as 4P4D, 5P4D and 4P3D at 512 clients;
+[PD_CONFIG_SEARCH.md](PD_CONFIG_SEARCH.md) walks a P/D search from a recipe to
+its results, its calibration included.
 
 - **The shapes.** A block's `deployment` takes `<x>p<y>d`, x and y positive
   integers with no leading zero; `1p1d` is one instance a side. List the shapes
@@ -490,7 +497,9 @@ searches cell X's side pair as 4P4D, 5P4D and 4P3D at 512 clients.
   [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md). The commands `compass advice`
   prints for it are designed in
   [#4492](https://github.com/jgong5/ATOM/issues/4492); until they land, the
-  `calibrate.sh` command it prints for a P/D side is not that route.
+  `calibrate.sh` command it prints for a P/D side is not that route, and
+  [PD_CONFIG_SEARCH.md](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-perrys-method)
+  takes it by hand.
 - **The KV link.** Mooncake moves a point's KV through the NICs, never the
   GPUs' links, so an xPyD space names in `machine.network` the link its KV
   moves over; cell X's names the link its 1P1D record's own writes were fitted
@@ -535,13 +544,16 @@ xPyD leaves out:
 - a point under early handoff, until its simulation is on the integration
   branch ([#4426](https://github.com/jgong5/ATOM/issues/4426),
   [#4430](https://github.com/jgong5/ATOM/issues/4430));
-- sides at two aiter stacks, which a run refuses;
+- sides at two aiter stacks, which `compass run` reads with `--stack` and the check
+  still looks up at the machine's one stack
+  ([#4516](https://github.com/jgong5/ATOM/issues/4516));
 - a setting for one instance apart from the rest of its side;
 - a Store whose capacity scales with the concurrency, which 1P1D lacks too.
 
 ## With an agent
 
-An agent that runs this guide for a user keeps these rules:
+An agent loads the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md),
+which takes it through these steps in order, and keeps these rules:
 
 1. Fill the space file from what the user asks for and the recipes or real-run
    arguments they name (step 1). Each value it cannot take from them is a

@@ -6,9 +6,10 @@ median of its forward's entry to exit over the steps every rank ran as a dummy
 between the record's first sample and its last, then the mean of those medians
 over every rank, rounded to 0.1 ms; a DP record holding no such step names it
 unfitted, and a one-rank record states nothing. A run at DP-attention width 2
-or more on a capture ladder refuses a law holding neither that term nor a
-decode vector at the ladder's smallest rung, and `compass run --check` names
-it stale, made by the command that fitted it.
+or more refuses a law holding neither that term nor a decode vector at the rung
+such a dummy runs at, the capture ladder's smallest or, on an eager runner,
+`eager`, and `compass run --check` names it stale, made by the command that
+fitted it.
 """
 
 import json
@@ -35,12 +36,14 @@ from atom.compass.artifacts import Kind
 from atom.compass.backends import BatchView, Method, RequestShape
 from atom.compass.backends.cost import IDLE_DP_GROUP, IDLE_GROUP
 from atom.compass.backends.json_file import read_json
+from atom.compass.backends.step_linear import EAGER
 from atom.compass.run.step_grid import keyed
 
 #: The steps past `DUMMY` that every rank of `_dp2`'s record also runs as a dummy.
 MORE = (DUMMY + 1, DUMMY + 2)
-#: The refusal of a law with neither the term nor a vector at rung 1.
-NO_TERM = "holds no decode vector at rung 1, where an idle DP group's dummy"
+#: The refusal of a law with neither the term nor a vector at the rung, 1 or
+#: `EAGER`, where an idle group's dummy runs.
+NO_TERM = "holds no decode vector at rung {}, where an idle DP group's dummy step runs"
 
 
 def _group(tmp_path):
@@ -132,10 +135,13 @@ def _dpa2(tmp_path, **config):
     )
 
 
-def _published(tmp_path, r, held):
+def _published(tmp_path, r, held, rung="1"):
     """A step linear law fitted under `r`'s engine config, holding `held`: the
-    idle term, a decode vector at rung 1, or neither (None)."""
-    params = law(**{"1": TRIANGLE}) if held == "rung 1" else law()
+    idle term, a decode vector at `rung` (``"rung"``), where an idle group's
+    dummy runs, or neither (None)."""
+    params = law(**{"1": TRIANGLE})
+    if held != "rung":
+        del params["decode"][rung]
     if held == "term":
         params[IDLE_GROUP] = 0.0538
     engine = json.dumps(keyed(r.config), sort_keys=True)
@@ -143,11 +149,11 @@ def _published(tmp_path, r, held):
     return published(tmp_path, r, Kind.STEP_LINEAR_LAW, key, params)
 
 
-def _idle():
-    """An idle group's dummy forward on rank 0 of 2, at rung 1."""
+def _idle(rung="1"):
+    """An idle group's dummy forward on rank 0 of 2, at `rung`."""
     return BatchView(
         (RequestShape(1, 1, True),),
-        capture_rung=1,
+        capture_rung=None if rung == EAGER else int(rung),
         dp_dummy=True,
         group_dummies=2,
         dp_rank=0,
@@ -157,29 +163,37 @@ def _idle():
     )
 
 
-def test_the_runner_refuses_a_law_with_neither_term_nor_rung_1_vector(
-    tmp_path, monkeypatch
-):
-    r = _dpa2(tmp_path)
-    run = build(tmp_path, "--step-linear", _published(tmp_path, r, None).key.token())
+#: The rung an idle group's dummy runs at, on `_dpa2`'s ladder and eagerly.
+RUNGS = pytest.mark.parametrize("rung", ["1", EAGER])
 
-    with pytest.raises(ValueError, match=NO_TERM) as refused:
+
+@RUNGS
+def test_the_runner_refuses_a_law_with_neither_term_nor_its_dummy_s_rung_vector(
+    tmp_path, monkeypatch, rung
+):
+    r = _dpa2(tmp_path, enforce_eager=rung == EAGER)
+    entry = _published(tmp_path, r, None, rung)
+    run = build(tmp_path, "--step-linear", entry.key.token())
+
+    with pytest.raises(ValueError, match=NO_TERM.format(rung)) as refused:
         install(tmp_path, monkeypatch, run, r)
     assert str(refused.value).endswith(
         "refit it on its own records with compass fit steps"
     )
 
 
-@pytest.mark.parametrize("held", ["term", "rung 1"])
+@RUNGS
+@pytest.mark.parametrize("held", ["term", "rung"])
 def test_the_runner_takes_a_law_with_either_and_prices_the_idle_dummy_by_it(
-    tmp_path, monkeypatch, held
+    tmp_path, monkeypatch, held, rung
 ):
-    r = _dpa2(tmp_path)
-    run = build(tmp_path, "--step-linear", _published(tmp_path, r, held).key.token())
+    r = _dpa2(tmp_path, enforce_eager=rung == EAGER)
+    entry = _published(tmp_path, r, held, rung)
+    run = build(tmp_path, "--step-linear", entry.key.token())
 
     install(tmp_path, monkeypatch, run, r)
 
-    cost = r.compass_backend.price(_idle())
+    cost = r.compass_backend.price(_idle(rung))
     if held == "term":
         assert cost.seconds == 0.0538 and cost.treatments == (IDLE_DP_GROUP,)
         assert [t.provenance.method for t in cost.terms] == [Method.ESTIMATED]
@@ -187,29 +201,33 @@ def test_the_runner_takes_a_law_with_either_and_prices_the_idle_dummy_by_it(
         assert IDLE_DP_GROUP not in cost.treatments and cost.seconds > 0
 
 
+@RUNGS
 def test_check_names_a_producer_s_law_with_neither_stale_with_the_command_that_fitted_it(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, rung
 ):
-    r = _dpa2(tmp_path, kv_transfer_config=PRODUCER)
+    r = _dpa2(tmp_path, kv_transfer_config=PRODUCER, enforce_eager=rung == EAGER)
     served(monkeypatch, r.config)
-    entry = _published(tmp_path, r, None)
+    entry = _published(tmp_path, r, None, rung)
 
     assert checked(tmp_path, "--step-linear", entry.key.token()) == 1
 
     out = capsys.readouterr().out
     assert lacked(out) == ["step linear law: stale"]
-    assert NO_TERM in out
+    assert NO_TERM.format(rung) in out
     assert f"  made by: {entry.provenance.produced_by}\n" in out
 
 
-@pytest.mark.parametrize("held", ["term", "rung 1"])
-def test_check_holds_a_producer_s_law_with_either(tmp_path, monkeypatch, capsys, held):
-    r = _dpa2(tmp_path, kv_transfer_config=PRODUCER)
+@RUNGS
+@pytest.mark.parametrize("held", ["term", "rung"])
+def test_check_holds_a_producer_s_law_with_either(
+    tmp_path, monkeypatch, capsys, held, rung
+):
+    r = _dpa2(tmp_path, kv_transfer_config=PRODUCER, enforce_eager=rung == EAGER)
     served(monkeypatch, r.config)
-    entry = _published(tmp_path, r, held)
+    entry = _published(tmp_path, r, held, rung)
 
     assert checked(tmp_path, "--step-linear", entry.key.token()) == 0
-    assert NO_TERM not in capsys.readouterr().out
+    assert NO_TERM.format(rung) not in capsys.readouterr().out
 
 
 LAWS = sorted(

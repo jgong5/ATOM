@@ -172,6 +172,7 @@ class TestPerRequestSums:
             "capture_rung",
             "moe_rows",
             "draft_moe_rows",
+            "draft_group_bs",
             "draft_bs",
             "target_bs",
             "produces_output",
