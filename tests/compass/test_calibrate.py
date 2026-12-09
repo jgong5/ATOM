@@ -363,6 +363,23 @@ def test_a_trace_run_refused_at_its_stop_is_taken_again(tmp_path):
     assert log[0] == f"record --gpu 7 --trace --out {tmp_path}/o/trace2-c4"
 
 
+def test_every_client_run_takes_client_args_ahead_of_its_record_s(tmp_path):
+    trust = "--tokenizer-trust-remote-code"
+    r, log = _calibrate(tmp_path, "1 --x 1", "trace 4", CLIENT_ARGS=trust)
+    assert r.returncode == 0, r.stderr
+    o, python = tmp_path / "o", "/real/python"
+    clients = [line for line in log if line.startswith("client ")]
+    assert [c.split(f"{python} ")[1] for c in clients] == [
+        f"[{trust}]",
+        f"[{trust} --x 1]",
+        f"[{trust}]",
+    ]
+    assert f"client args {trust}" in (o / "inputs").read_text().splitlines()
+    r, log = _calibrate(tmp_path, "1 --x 1", "trace 4", CLIENT_ARGS="--other")
+    assert r.returncode == 2 and "was started with other inputs" in r.stderr
+    assert log == []
+
+
 def test_every_server_but_a_trace_run_s_loads_the_tool(tmp_path):
     r, _ = _calibrate(tmp_path, "1", "trace 4")
     assert r.returncode == 0, r.stderr
