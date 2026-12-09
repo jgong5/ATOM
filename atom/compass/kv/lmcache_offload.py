@@ -535,7 +535,10 @@ class StateLeg:
     `queue` with the images it copies, one or none, and run on the rank's
     `images` at its priced end (`run`); its reports are drained as the tier's
     are, a store's source released whether or not it stored, as ATOM's
-    `SaveLifecycle` releases it."""
+    `SaveLifecycle` releases it. A load is unreported, as the tier's
+    `loads_unreported` says, from its submission until `get_finished` drains
+    it. ATOM's LMCache connector passes no `deadline`
+    (`_state_transfer_deadline`), so a copy has none to miss."""
 
     def __init__(self, images: StateImages, queue) -> None:
         self.images, self._queue = images, queue
@@ -546,6 +549,7 @@ class StateLeg:
         self._indexed: set = set()
         self._index_failed: set = set()
         self._released: set = set()
+        self._loads_unreported: set = set()
 
     def _touch(self, h: int):
         """`StateByteCodec.touch`: refreshed or gone; a CPU tier alone holds
@@ -554,15 +558,20 @@ class StateLeg:
 
         return TouchResult.REFRESHED if self.images.touch(h) else TouchResult.GONE
 
-    def submit_store(self, op, unit_ids, ready_event) -> None:
+    def submit_store(self, op, unit_ids, ready_event, deadline=None) -> None:
         """Queue the store of `op`'s image; an image already held copies none."""
-        del unit_ids, ready_event
+        del unit_ids, ready_event, deadline
         self._queue("state_save", op, 0 if self.images.held(op.prefix_hash) else 1)
 
-    def submit_load(self, req_id, h: int, slot) -> None:
+    def submit_load(self, req_id, h: int, slot, deadline=None) -> None:
         """Queue the load of the image under `h` for `req_id`."""
-        del slot
+        del slot, deadline
+        self._loads_unreported.add(req_id)
         self._queue("state_load", SimpleNamespace(req_id=req_id, prefix_hash=h), 1)
+
+    def loads_unreported(self) -> set:
+        """The requests whose state load is still to report."""
+        return set(self._loads_unreported)
 
     def run(self, kind: str, what, now: float) -> None:
         """Run the state copy `what` of `kind` at its priced end `now`."""
@@ -586,6 +595,7 @@ class StateLeg:
     def get_finished(self) -> tuple[set, set]:
         done, failed = self._done, self._failed
         self._done, self._failed = set(), set()
+        self._loads_unreported -= done | failed
         return done, failed
 
     def drain(self) -> None:
