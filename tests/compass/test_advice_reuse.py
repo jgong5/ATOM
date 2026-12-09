@@ -418,7 +418,7 @@ def test_a_figure_past_5_percent_names_requirement_4(
 def pair_entry(store, *tokens) -> str:
     """A side pair entry in `store`'s ``pairs/`` listing `tokens` beside the
     other side's two; its path."""
-    path = store / reuse.PAIRS / "r.json"
+    path = store / "pairs" / "r.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"tokens": [*tokens, "a" * 12, "b" * 12]}))
     return str(path)
