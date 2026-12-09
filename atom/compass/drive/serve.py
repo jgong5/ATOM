@@ -61,7 +61,16 @@ from atom.compass.backends.step_labels import CLOCK, TRACE
 from atom.compass.drive import jit_cache
 from atom.compass.drive.gpu import KFD, hip_visible, quiet
 from atom.compass.drive.identity import _device, _stack, clock_ns, identity
-from atom.compass.run import ATOM_ARGS, CLOCK_ENV, ENV, OP_GRAPH, _machine, _write_whole
+from atom.compass.run import (
+    ATOM_ARGS,
+    CLOCK_ENV,
+    ENV,
+    KEEP_ENV,
+    KEPT_PREFIX,
+    OP_GRAPH,
+    _machine,
+    _write_whole,
+)
 from atom.utils import set_ulimit
 from atom.utils.arg_parser import FlexibleArgumentParser
 
@@ -127,15 +136,6 @@ CACHE_LINE = re.compile(r"Using cache directory: (\S+) for vLLM's torch\.compile
 #: ATOM's `atom.utils.backends.VLLM_CACHE_ROOT`, stated here because importing
 #: that module opens a HIP context on every GPU the calling process can see.
 CACHE_ROOT = os.path.expanduser("~/.cache/atom")
-#: Keep a real server's compiled-graph cache across starts (opt-in, ``1``; unset:
-#: each start derives its own directory and the stop removes it, as before): the
-#: engine names one directory per configuration, ``kept-<k>`` under
-#: ``torch_compile_cache`` (`run.kept_cache_dir`), which `drop_compiled` leaves, so
-#: the next start of the same configuration reuses its Triton, Inductor and
-#: compiled graphs. A line keeps ``~/.cache/atom`` on its host, keyed by image,
-#: atom digest and arch (the kit's keep_compiled.sh).
-KEEP_ENV = "COMPASS_KEEP_COMPILED"
-KEPT_PREFIX = "kept-"
 #: ATOM's switch that heads each log line with its process, `<name>:<pid>`, so
 #: `memory.check` can pair a DP x TP log's Memory budget lines with DP ranks.
 LOG_MORE = {"ATOM_LOG_MORE": "1"}

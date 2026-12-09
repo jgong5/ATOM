@@ -229,8 +229,8 @@ are simulated.**
   the Store worker's own lines. Each DP rank's engine process holds its own lanes, so they
   serve at any DP width; the tier is LP `mooncake_store`, not an index per rank, and the
   lookup is a request to it, not this tier's synchronous one.
-- **Kimi-K3's state tier** (the `kimi_k3` layout, `hybrid/kimi_k3/`; local branch
-  `kimi-k3-lmcache`, not yet ruled on). ATOM's `KimiK3OffloadScheduler` and the engine's
+- **Kimi-K3's state tier** (the `kimi_k3` layout, ATOM's
+  `kv_transfer/offload/hybrid/kimi_k3/`). ATOM's `KimiK3OffloadScheduler` and the engine's
   `StateOffloadIndex` and PAGE-backed checkpoints run as real code; each rank's worker is
   ATOM's `KimiK3OffloadConnector`, whose state half of `start_load_kv` (touches, the joint
   park, state loads) runs as ATOM's, its state tier simulated. A rank's KDA state images
@@ -240,7 +240,8 @@ are simulated.**
   eviction only when a touch, store or load finds the image gone (`StateByteCodec`). A
   state store and a state load each wait on the rank's one state lane of their kind and
   are priced per image, fitted on the state tier's `OFFLOAD_PROFILE` lines where the logs
-  have them, else on the KV laws at the image's bytes; a touch is free; a store of a held
+  have them, else on the KV laws at the image's bytes (this tree's ATOM writes no such
+  line, so its logs take the KV laws); a touch is free; a store of a held
   image copies nothing. The entry states `state_bytes`, and an engine planning another
   image is refused.
 

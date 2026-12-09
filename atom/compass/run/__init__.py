@@ -2560,14 +2560,22 @@ def _price_images(price: float | None) -> None:
     MediaLoader.load_image = priced
 
 
-#: `atom.compass.drive.serve.KEEP_ENV`, stated here as that module's import is
-#: not this one's to make.
+#: Keep a real server's compiled-graph cache across starts (opt-in, ``1``; unset:
+#: each start derives its own directory and the stop removes it, as before): the
+#: engine names one directory per configuration, `KEPT_PREFIX` + ``<k>`` under
+#: ``torch_compile_cache`` (`kept_cache_dir`), which
+#: `atom.compass.drive.serve.drop_compiled` leaves, so the next start of the same
+#: configuration reuses its Triton, Inductor and compiled graphs. A line keeps
+#: ``~/.cache/atom`` on its host, keyed by image, atom digest and arch (the kit's
+#: keep_compiled.sh).
 KEEP_ENV = "COMPASS_KEEP_COMPILED"
+#: The name prefix of a kept compiled-graph cache directory (`kept_cache_dir`).
+KEPT_PREFIX = "kept-"
 
 
 def kept_cache_dir(config) -> tuple[str, dict]:
     """The compiled-graph cache directory a real server of `config` keeps under
-    `KEEP_ENV`, ``~/.cache/atom/torch_compile_cache/kept-<k>``, and its key's
+    `KEEP_ENV`, ``~/.cache/atom/torch_compile_cache/<KEPT_PREFIX><k>``, and its key's
     inputs: ``k`` is ATOM's own `Config.compute_hash` with the DP master's
     address and port blank (they change at every start, which is why ATOM's own
     directory is never found again), so every other configuration ATOM keys its
@@ -2580,7 +2588,7 @@ def kept_cache_dir(config) -> tuple[str, dict]:
     finally:
         pc.data_parallel_master_ip, pc.data_parallel_master_port = held
     path = os.path.join(
-        os.path.expanduser("~/.cache/atom"), "torch_compile_cache", f"kept-{k}"
+        os.path.expanduser("~/.cache/atom"), "torch_compile_cache", KEPT_PREFIX + k
     )
     inputs = {
         "key": k,
