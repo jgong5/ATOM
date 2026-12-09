@@ -21,8 +21,12 @@ ladder the config's is a prefix of, and of those at one key but their law's
 digest (``fit_src``), the newest (``produced_at``): a refit whose law differs
 is another entry; of several, reuse comes
 first, then refused, then calibrate. A store entry whose key lacks a field its
-kind is keyed by, published before the kind gained it, is passed by. The
-requirement a verdict names:
+kind is keyed by, published before the kind gained it, is passed by. A law's
+software stack may be apart from the machine's by the aiter build alone
+(`runfile.apart_by_aiter_alone`), as `compass run --stack` reads each side's
+laws at its own aiter: the law is then judged, and its host laws found, on the
+machine pinned to that aiter (`runfile.at_own_aiter`), and its verdict states
+the stack as ``software_stack``. The requirement a verdict names:
 
 1. the same key: none there, a store law, or host laws beside it, at another
    ATOM digest than the head's, or a law file whose host key states another,
@@ -32,6 +36,8 @@ requirement a verdict names:
    fitted on another host CPU serve, predicting the host they timed, and of
    several beside a law, those of this host CPU are taken first, then the
    newest (``produced_at``): a refit whose laws differ is another entry;
+   laws of the config that would be reused at two aiter builds, each named,
+   since a configuration runs one (refused);
 2. not invalidated: a store law the store refuses to load under the head's
    readings (calibrate);
 3. coverage: a decode rung the config schedules with no vector
@@ -111,6 +117,9 @@ PREFERRED = ("reuse", "refused", "calibrate")
 #: A store's directory of side pair entries, ``<name>.json`` each, beside its
 #: kinds' and read by none of them.
 PAIRS = "pairs"
+#: The platform field stating ROCm's, aiter's and RCCL's versions, a law's
+#: matching the machine's but for the aiter build.
+STACK = "software_stack"
 
 
 def head(commit: str | None = None) -> dict:
@@ -190,21 +199,24 @@ def stores(shared: str, out: Path) -> list[ArtifactStore]:
 def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
     """The verdict on the laws `config`, ATOM's arguments `atom_args` resolved,
     runs under on `machine`, from `LAWS` and `store`, at the head's ATOM digest
-    `atom`."""
+    `atom`, a law at another aiter build judged on `machine` pinned to it."""
     model = compass_run._file_digest(config.model, "config.json")
     engine, platform = keyed(config), machine_platform(machine)
     stated = keyed_platform(Kind.STEP_LINEAR_LAW, platform)
-    found = []
+    found, stacks = [], {}
     for path in sorted([*LAWS.glob("*.json"), *LAWS.glob(f"*.json{XZ}")]):
         held = read_json(path)
         host = held.get("host")
-        at = host and (held.get("platform"), host["key"].get("model"))
-        if at == (stated, model) and _same(held.get("engine_config"), engine):
-            found.append(_law_file(str(path), held, config, machine, atom))
+        at = host and _on(held.get("platform"), stated) and host["key"].get("model")
+        if at == model and _same(held.get("engine_config"), engine):
+            own = runfile.at_own_aiter(machine, held["platform"])
+            found.append(_law_file(str(path), held, config, own, atom))
             found[-1]["run"] = [str(path)] * 2
-    laws = _keyed(store, Kind.STEP_LINEAR_LAW, engine, model=model, **stated)
-    for key in _newest(store, laws):
+            stacks[str(path)] = held["platform"][STACK]
+    laws = _keyed(store, Kind.STEP_LINEAR_LAW, engine, model=model)
+    for key in _newest(store, [k for k in laws if _on(k.values, stated)]):
         where = f"{key.kind} {key.token()} in {store.root}"
+        stacks[where] = key.values[STACK]
         if (ran := key.values["source_root"]) != compass_run.source_root(atom):
             why = f"ran at {ran}, and a store entry is never re-keyed"
             found.append(_verdict("calibrate", 1, f"{where} {why}", law=where))
@@ -217,8 +229,9 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
                 raise
             found.append(_verdict("calibrate", 2, f"{where}: {refused}", **read))
             continue
+        own = runfile.at_own_aiter(machine, key.values)
         here = {"model": model, "atom_src": atom}
-        here |= keyed_platform(Kind.HOST_LAWS, platform)
+        here |= keyed_platform(Kind.HOST_LAWS, machine_platform(own))
         hosts = _keyed(store, Kind.HOST_LAWS, engine, **here)
         if not hosts:
             why = (
@@ -232,16 +245,26 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
         host = runfile._member(store.read(hosts[0]), "params")
         tokens = [key.token(), hosts[0].token()]
         pair = _pair(store, tokens)
-        found.append(_judged(where, step[0], host, config, machine, atom, pair) | read)
+        found.append(_judged(where, step[0], host, config, own, atom, pair) | read)
         found[-1]["run"] = tokens
     if not found:
         why = (
             f"no step linear law at its key, model {model}, this engine config and "
-            f"platform {stated}, in {store.root}, keyed by fit_src, its law's own "
-            f"digest, or in {LAWS}"
+            f"platform {stated} at any aiter build, in {store.root}, keyed by "
+            f"fit_src, its law's own digest, or in {LAWS}"
         )
         return _verdict("calibrate", 1, why)
-    return min(found, key=lambda v: PREFERRED.index(v["verdict"]))
+    reused = {v["law"]: stacks[v["law"]] for v in found if v["verdict"] == "reuse"}
+    if len(builds := set(reused.values())) > 1:
+        each = "; ".join(f"{where} at {stack}" for where, stack in reused.items())
+        why = (
+            f"step linear laws of this engine config reused at {len(builds)} aiter "
+            f"builds, and a configuration runs one: {each}"
+        )
+        return _verdict("refused", 1, why)
+    taken = min(found, key=lambda v: PREFERRED.index(v["verdict"]))
+    stack = stacks[taken["law"]]
+    return taken if stack == stated[STACK] else taken | {STACK: stack}
 
 
 def readings(store: ArtifactStore, config, machine, law: dict) -> dict:
@@ -272,6 +295,16 @@ def _law_file(where: str, held: dict, config, machine, atom: str) -> dict:
         return _verdict("calibrate", 1, why, law=where)
     step = {k: v for k, v in held.items() if k not in runfile.NOT_STEP_LAW}
     return _judged(where, step, held["host"], config, machine, atom)
+
+
+def _on(fields, stated: dict) -> bool:
+    """Whether `fields`, a law file's platform or a store law's key, state the
+    platform `stated`, their software stack apart from its by the aiter build
+    alone (`runfile.apart_by_aiter_alone`)."""
+    if not isinstance(fields, dict) or not isinstance(fields.get(STACK), str):
+        return False
+    same = all(fields.get(f) == v for f, v in stated.items() if f != STACK)
+    return same and runfile.apart_by_aiter_alone({fields[STACK], stated[STACK]})
 
 
 def _pair(store: ArtifactStore, tokens: list[str]) -> str | None:

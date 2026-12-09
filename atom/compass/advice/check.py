@@ -135,6 +135,7 @@ from atom.compass.kv.lmcache_server import DECLARED_LAWS
 from atom.compass.run import memory
 from atom.compass.run.step_grid import keyed
 from atom.compass.spec import SpecRefusal
+from atom.compass.spec.layers import stack_of
 
 #: The verdicts, in OUT.
 REUSE = "reuse.json"
@@ -463,9 +464,16 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     beside `at` (`_lmcache`); a point of a candidate naming a
     ``mooncake_store`` entry takes ``--mooncake-store`` and that file, as each
     of its points does, since each deployment's Store binds a port of its own.
-    A ValueError says why a point cannot reach its lmcache server."""
+    A ValueError says why a point cannot reach its lmcache server. A law
+    verdict stating another aiter build (`reuse.law`) needs the platform named,
+    so the run reads each side's laws at its own build: where `machine` names
+    no ``stack``, it is the stack of the platform the check composed."""
     flags = ["--device", machine["device"], "--ptl", machine["ptl"], "--store", store]
-    flags += ["--stack", machine["stack"]] if machine.get("stack") else []
+    stack = machine.get("stack")
+    if not stack and any(reuse.STACK in v for v in verdicts["law"].values()):
+        spec = compose(machine["device"], ArtifactStore(Path(store)), machine["ptl"])
+        stack = stack_of(machine_platform(spec))
+    flags += ["--stack", stack] if stack else []
     for flag, i in (("--step-linear", 0), ("--host-laws", 1)):
         for value in dict.fromkeys(v["run"][i] for v in verdicts["law"].values()):
             flags += [flag, value]
@@ -691,7 +699,9 @@ def _judged(store, machine, atom, seen: dict, made, side: str, one: dict) -> tup
     as two candidates' deployments may run a side alike. An instance holding a
     verdict as ``refused`` takes it for both; one holding a command as
     ``beside`` gives it its readings' ``measuring``, to run beside the
-    engine."""
+    engine. An instance whose law verdict states another aiter build than
+    `machine`'s (`reuse.law`) has its readings judged and measured, and its
+    calibration keyed, at that build, as a run reads them there."""
     if isinstance(machine, dict):
         return machine, machine
     if "refused" in one:
@@ -709,6 +719,7 @@ def _judged(store, machine, atom, seen: dict, made, side: str, one: dict) -> tup
                 verdicts = config, config
             else:
                 law = _or_refused(reuse.law, store, config, machine, args, atom)
+                machine = runfile.at_own_aiter(machine, law)
                 readings = _or_refused(reuse.readings, store, config, machine, law)
                 refused = "refused" in (law["verdict"], readings["verdict"])
                 if side in drive_run.ROLES and not refused:
