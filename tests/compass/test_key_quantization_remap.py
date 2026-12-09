@@ -22,6 +22,7 @@ import sys
 import tempfile
 
 import pytest
+from on_arch_apart import handed_on
 from test_key_index_cache_dtype import served
 from test_memory_readings import DOCUMENT, publish_readings
 from test_run_modules_minimax_m3 import M3, MXFP4
@@ -115,7 +116,13 @@ def unbuilt(request, tmp_path, monkeypatch):
     return served(tmp_path, monkeypatch, "gfx950", model, "-tp", "4")
 
 
-def test_readings_the_worker_keys_load_for_the_unbuilt_config(unbuilt, tmp_path):
+def test_readings_the_worker_keys_load_for_the_unbuilt_config(
+    unbuilt, tmp_path, request
+):
+    # MiniMax-M3's build imports upstream's blockscale quantization, in a child
+    # this process spawns.
+    if handed_on(request, "gfx950"):
+        return
     worker = built(unbuilt)
     publish_readings(tmp_path / "store", worker)
     machine = MachineSpec.from_mapping(json.loads(json.dumps(DOCUMENT)))

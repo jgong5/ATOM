@@ -23,6 +23,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from on_arch_apart import handed_on
 from test_drive_runfile import build, install, step_linear
 from test_key_index_cache_dtype import QWEN, V41, V41_SERVER, served
 from test_run_step_grid import LADDER, deployment
@@ -168,8 +169,12 @@ def config(tmp_path, monkeypatch):
 
 
 def test_each_input_that_moves_the_hash_is_keyed_digested_or_left_out(
-    config, monkeypatch
+    config, monkeypatch, request
 ):
+    # The hash reads MiniMax-M3's attention output kernel, whose module
+    # imports upstream's blockscale quantization.
+    if handed_on(request, "gfx950"):
+        return
     hashed, engine = config.compute_hash(), keyed(config)
 
     left_out = set()
