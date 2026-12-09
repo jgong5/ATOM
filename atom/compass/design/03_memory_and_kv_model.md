@@ -229,6 +229,21 @@ are simulated.**
   the Store worker's own lines. Each DP rank's engine process holds its own lanes, so they
   serve at any DP width; the tier is LP `mooncake_store`, not an index per rank, and the
   lookup is a request to it, not this tier's synchronous one.
+- **Kimi-K3's state tier** (the `kimi_k3` layout, ATOM's
+  `kv_transfer/offload/hybrid/kimi_k3/`). ATOM's `KimiK3OffloadScheduler` and the engine's
+  `StateOffloadIndex` and PAGE-backed checkpoints run as real code; each rank's worker is
+  ATOM's `KimiK3OffloadConnector`, whose state half of `start_load_kv` (touches, the joint
+  park, state loads) runs as ATOM's, its state tier simulated. A rank's KDA state images
+  share its CPU tier with the chunks by their aligned bytes and under one cache policy,
+  each keyed by ATOM's prefix hash, at most `OFFLOAD_STATE_CPU_SIZE` over an image by the
+  codec's own count, which removes its oldest image first and learns of an LMCache
+  eviction only when a touch, store or load finds the image gone (`StateByteCodec`). A
+  state store and a state load each wait on the rank's one state lane of their kind and
+  are priced per image, fitted on the state tier's `OFFLOAD_PROFILE` lines where the logs
+  have them, else on the KV laws at the image's bytes (this tree's ATOM writes no such
+  line, so its logs take the KV laws); a touch is free; a store of a held
+  image copies nothing. The entry states `state_bytes`, and an engine planning another
+  image is refused.
 
 ### Consequences
 
@@ -241,6 +256,10 @@ are simulated.**
 - Not modelled: a copy's contention with the forward it overlaps. The arm's law pools
   records with the tier on and off, so it carries that contention only on average.
 - A tier below the CPU's, LMCache's local disk, is refused by name.
+- The other state-owning layouts (DeepSeek-V4's `hybrid` SLOT sidecar, GDN's `qwen`)
+  are refused by name, and so is a pipeline width above 1; the CPU pool's fragmentation,
+  and a copy's contention with the KV copies and the forward it overlaps, are not
+  modelled.
 
 ---
 
