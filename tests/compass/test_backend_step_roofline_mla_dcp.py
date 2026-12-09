@@ -4,8 +4,8 @@
 """The step roofline over dense MLA whose KV is sharded over a decode
 context-parallel group, as Kimi-K3 runs it at TP8 DCP8: query replication,
 the projection before the merge and the all-to-all merge. Any other DCP form
-and a sparse layer stay unclassified; and Kimi-K3's meta build at TP8 DCP8
-classifies every module, its MLA over the group.
+stays unclassified; and Kimi-K3's meta build at TP8 DCP8 classifies every
+module, its MLA over the group.
 
 Each price is checked against a count by hand, on a machine with no kernel
 floor, once memory-bound and once compute-bound. The builds own their
@@ -135,11 +135,10 @@ K3_MLA = {
         {"qrep_enabled": False},
         # The segmented layout gathers the query even with replication on.
         {"use_seg_mla": True},
-        {"is_sparse_mla": True},
     ],
-    ids=["mailbox", "ag_rs", "no-pbm", "no-qrep", "seg", "sparse"],
+    ids=["mailbox", "ag_rs", "no-pbm", "no-qrep", "seg"],
 )
-def test_another_dcp_form_or_a_sparse_layer_stays_unclassified(form):
+def test_another_dcp_form_stays_unclassified(form):
     assert modules._mla(SimpleNamespace(**K3_MLA), "attn", "fp8") == Module(
         "attn", "mla_attention", (12, 16, 512, 64, 128, 128, 96), "fp8", 8
     )

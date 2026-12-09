@@ -1,0 +1,454 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""The step roofline over DSA sparse MLA and its indexer, as GLM-5.3 runs
+them, alone and over a decode context-parallel group: a decode, a prefill
+past the top k on the latent kernel, one within it dense, and under DCP a
+prefill's "kv" and "q" transports; the sparse forms left unclassified and
+the "kv" transport's bound as ATOM resolves it; and GLM-5.3's meta build at
+TP4 DCP4 and at PP4 TP1, every module classified.
+
+Each price is checked against a count by hand, on a machine with no kernel
+floor, once memory-bound and once compute-bound. The builds own their
+processes because the driverless declarations are process-global.
+"""
+
+import concurrent.futures
+import dataclasses
+import functools
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+
+import pytest
+import test_backend_step_roofline_mla as mla
+from test_backend_step_roofline_v4 import BOUND, _module, _price, view
+
+from atom.compass.backends import BatchView, RequestShape
+from atom.compass.backends.step_roofline import Module, StepRooflineBackend
+from atom.compass.backends.work import Work, all_to_all, allgather, grouped_gemm
+from atom.compass.run import modules
+from atom.compass.spec import MachineSpec
+
+#: The top k each query attends.
+TOP = 4
+#: A decode row's 1 and 2 query tokens over 10 and 7 entries: 23 causal
+#: pairs, of which each query attends at most 4, 12 in all.
+DECODE = [(1, 10, True), (2, 7, True)]
+#: A prefill row of 4 new tokens over 6 cached ones, past the top k: 34
+#: causal pairs, 16 within each query's top k.
+PREFILL = [(4, 10, False)]
+
+
+def _modules(dcp=1, bound=()):
+    """A sparse MLA layer of `mla.MLA`'s widths, top k `TOP`: its attention,
+    under a DCP group the 8 heads its decode kernel runs and the 16 a "q"
+    prefill pads them to; its up-projection; and its indexer of 2 heads of 8,
+    at fp8. `bound` is the "kv" transport's."""
+    sparse = (TOP, *bound)
+    dims = mla.MLA + ((8, 16) if dcp > 1 else ())
+    up = (2, 6, 5, 8) + ((dcp,) if dcp > 1 else ())
+    return [
+        Module("attn", "mla_attention", dims, "fp8", dcp, sparse=sparse),
+        Module("up", "mla_up", up, "fp8", act="fp8", sparse=sparse),
+        Module("indexer", "dsa_index", (2, 8, TOP), "fp8", dcp),
+    ]
+
+
+def _absorbed(rows, into, out):
+    """The two absorbed products over `rows` rows, into the latent width at
+    `into` heads and out to the value width at `out`."""
+    work = grouped_gemm(rows * into, 8, 6, into, "fp8", "fp8")
+    return work + grouped_gemm(rows * out, 5, 8, out, "fp8", "fp8")
+
+
+def _expect(spec, attn, up, index):
+    return {
+        "roofline.mla_attention": pytest.approx(_module(attn, spec)),
+        "roofline.mla_up": pytest.approx(_module(up, spec)),
+        "roofline.dsa_index": pytest.approx(_module(index, spec)),
+    }
+
+
+@BOUND
+def test_a_sparse_decode_attends_each_querys_top_k_by_hand(spec):
+    # Four kernel heads score each of the 12 pairs at 8 + 4 and sum values at
+    # 8: Q of 3 tokens and the 4 + 4 entries the requests select at a byte,
+    # the latent output in bf16.
+    attn = Work({"fp8": 12 * 4 * (2 * 12 + 2 * 8)})
+    attn += Work({}, 3 * 4 * 12 + 8 * 12 + 3 * 4 * 8 * 2)
+    # The indexer: each query's 2 heads of 8 read in bf16 and written at a
+    # byte, each new key read in bf16 and written; every query scores all 23
+    # pairs, reading its query and the 10 + 7 keys.
+    index = Work({"fp8": 2 * 2 * 8 * 23}, 3 * 16 * 3 + 3 * (16 + 8))
+    index += Work({}, 3 * 16 + 17 * 8)
+
+    assert _price(_modules(), view(*DECODE), spec) == _expect(
+        spec, attn, _absorbed(3, 2, 2), index
+    )
+
+
+@BOUND
+def test_a_prefill_past_the_top_k_runs_the_latent_kernel_and_within_it_dense(spec):
+    # Its 4 queries attend 4 keys each, the request selecting 4 entries: the
+    # latent kernel at the 4 padded heads, as a decode's, absorbed alike.
+    attn = Work({"fp8": 16 * 4 * 40}, 4 * 4 * 12 + 4 * 12 + 4 * 4 * 16)
+    # The indexer scores all 34 pairs, reading the 10 keys.
+    index = Work({"fp8": 2 * 2 * 8 * 34}, 4 * 16 * 3 + 4 * (16 + 8))
+    index += Work({}, 4 * 16 + 10 * 8)
+    assert _price(_modules(), view(*PREFILL), spec) == _expect(
+        spec, attn, _absorbed(4, 2, 2), index
+    )
+    # Within the top k it runs as dense MLA, and the indexer writes alone.
+    within = view((3, 4, False))
+    dense = [dataclasses.replace(m, sparse=()) for m in _modules()[:2]]
+    priced = _price(_modules(), within, spec)
+    assert priced == _price(dense, within, spec) | {
+        "roofline.dsa_index": pytest.approx(
+            _module(Work({}, 3 * 16 * 3 + 3 * (16 + 8)), spec)
+        )
+    }
+
+
+@BOUND
+def test_a_sparse_dcp4_decode_runs_the_groups_heads_over_its_share_by_hand(spec):
+    # The group's 8 kernel heads over this rank's quarter of the 12 pairs and
+    # 8 entries, Q of 3 tokens at 8 heads, the latent output in bf16 and an
+    # fp32 LSE a head; then the merge of the 2 real heads, as dense MLA's.
+    attn = Work({"fp8": 12 / 4 * 8 * 40})
+    attn += Work({}, 3 * 8 * 12 + 8 / 4 * 12 + 3 * 8 * (8 * 2 + 4))
+    sent = 3 * 2 * 4 * (5 + 2) * 2
+    attn += Work({}, 2 * sent) + all_to_all(4, sent) + Work({}, sent + 3 * 2 * 5 * 2)
+    # The indexer: every query written, a quarter of the keys; its quarter of
+    # the 23 pairs and 17 keys; then each row's 4 top-k scores all-gathered
+    # from the 4 ranks in fp32.
+    index = Work({"fp8": 2 * 2 * 8 * 23 / 4}, 3 * 16 * 3 + 3 / 4 * (16 + 8))
+    index += Work({}, 3 * 16 + 17 / 4 * 8) + allgather(4, 4 * 3 * 4 * 4)
+    priced = _price(_modules(4, (100, 0, 100)), view(*DECODE), spec)
+
+    assert sent == 336
+    assert priced == _expect(spec, attn, _absorbed(3, 8, 8), index)
+
+
+@BOUND
+@pytest.mark.parametrize("transport", ["kv", "q"])
+def test_a_sparse_dcp4_prefill_takes_the_kv_or_the_q_transport_by_hand(spec, transport):
+    # "kv" while the 10 context tokens are at most 2 + 2 a new token; at 1 a
+    # new token, at most 6, "q".
+    bound = (2, 2 if transport == "kv" else 1, 100)
+    if transport == "kv":
+        # This rank's 2.5 of the 10 entries read and copied out, the 10
+        # all-gathered; the kernel then at the rank's 4 padded heads, as at
+        # DCP 1, and the output projected at its 2 heads.
+        attn = Work({}, 2 * 10 / 4 * 12) + allgather(4, 10 * 12)
+        attn += Work({"fp8": 16 * 4 * 40}, 4 * 4 * 12 + 4 * 12 + 4 * 4 * 16)
+        out = 2
+    else:
+        # The rank's 2 heads of the 4 queries all-gathered at a byte; the
+        # kernel at the 16 heads the group's 8 pad to, over this rank's
+        # quarter of the 16 pairs and 4 entries, with an fp32 LSE a head; the
+        # output projected at the group's 8 heads and merged as a decode's.
+        attn = allgather(4, 4 * 2 * 4 * 12)
+        attn += Work({"fp8": 16 / 4 * 16 * 40})
+        attn += Work({}, 4 * 16 * 12 + 4 / 4 * 12 + 4 * 16 * (8 * 2 + 4))
+        sent = 4 * 2 * 4 * (5 + 2) * 2
+        attn += Work({}, 2 * sent) + all_to_all(4, sent)
+        attn += Work({}, sent + 4 * 2 * 5 * 2)
+        out = 8
+    # The indexer scores its quarter of the 34 pairs against all 10 keys, its
+    # own 2.5 read, copied out and gathered, and the 4 rows' selections of 4
+    # int32 all-gathered.
+    index = Work({"fp8": 2 * 2 * 8 * 34 / 4}, 4 * 16 * 3 + 4 / 4 * (16 + 8))
+    index += Work({}, 4 / 4 * 16 + 10 * 8 + 2 * 10 / 4 * 8)
+    index += allgather(4, 10 * 8) + allgather(4, 4 * 4 * 4)
+    priced = _price(_modules(4, bound), view(*PREFILL), spec)
+
+    assert priced == _expect(spec, attn, _absorbed(4, 2, out), index)
+
+
+#: GLM-5.3's MLA impl at TP4 DCP4 as its meta build reads it: 16 of the 64
+#: heads a rank, the decode kernel and a "q" prefill running the group's 64.
+GLM53_MLA = {
+    "is_sparse_mla": True,
+    "use_flydsl_fp8_prefill_attn": False,
+    "use_triton_mla": False,
+    "kv_shuffled": False,
+    "dcp_prefill_qrep": False,
+    "kv_cache_dtype": "fp8",
+    "dcp_world_size": 4,
+    "qrep_enabled": True,
+    "use_seg_mla": False,
+    "pbm_enabled": True,
+    "dcp_comm_backend": "a2a",
+    "num_heads": 16,
+    "padded_num_heads": 16,
+    "kv_lora_rank": 512,
+    "qk_rope_head_dim": 64,
+    "qk_nope_head_dim": 192,
+    "v_head_dim": 256,
+    "dcp_kernel_num_heads": 64,
+    "dcp_sparse_prefill_num_heads": 64,
+    "topk_tokens": 2048,
+}
+#: Its "kv" transport's bound under ATOM's defaults: "auto", 200K tokens of
+#: context plus 52 a new token at 16 heads a rank, at most 2**20.
+AUTO = (200 * 1024, 52, 1 << 20)
+
+
+@pytest.mark.parametrize(
+    "form",
+    [{"use_triton_mla": True}, {"kv_shuffled": True}, {"dcp_prefill_qrep": True}],
+    ids=["triton-decode", "shuffled-cache", "prefill-qrep"],
+)
+def test_a_sparse_form_not_priced_stays_unclassified(form):
+    glm = SimpleNamespace(**GLM53_MLA)
+    attention = Module(
+        "attn",
+        "mla_attention",
+        (16, 16, 512, 64, 192, 256, 64, 64),
+        "fp8",
+        4,
+        sparse=(2048, *AUTO),
+    )
+
+    assert modules._mla(glm, "attn", "fp8") == attention
+    assert modules._mla(SimpleNamespace(**GLM53_MLA | form), "attn", "fp8") is None
+    # At DCP 1 a sparse MLA carries its top k alone, and a replicated
+    # prefill query, which needs the group, changes nothing.
+    one = GLM53_MLA | {"dcp_world_size": 1, "dcp_prefill_qrep": True}
+    assert modules._mla(SimpleNamespace(**one), "attn", "fp8") == Module(
+        "attn", "mla_attention", (16, 16, 512, 64, 192, 256), "fp8", sparse=(2048,)
+    )
+
+
+@pytest.mark.parametrize(
+    "env,heads,kv,bound",
+    [
+        ({}, 16, "fp8", AUTO),
+        ({}, 8, "fp8", (200 * 1024, 40, 1 << 20)),
+        ({"ATOM_DCP_SPARSE_PREFILL": "q"}, 16, "fp8", (-1, 0, 0)),
+        (
+            {"ATOM_DCP_SPARSE_PREFILL_KV_MAX_TOKENS": "4096"},
+            16,
+            "fp8",
+            AUTO[:2] + (4096,),
+        ),
+        ({"ATOM_DCP_SPARSE_PREFILL": "kv"}, 16, "fp8", (1 << 20, 0, 1 << 20)),
+        ({}, 16, "bf16", (-1, 0, 0)),
+        ({"ATOM_MLA_PAGE_SIZE": "64"}, 16, "fp8", (-1, 0, 0)),
+    ],
+    ids=["auto", "auto-8-heads", "q", "auto-capped", "kv", "bf16-cache", "page-64"],
+)
+def test_the_kv_transport_bound_is_the_builders(monkeypatch, env, heads, kv, bound):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    impl = SimpleNamespace(num_heads=heads, kv_cache_dtype=kv)
+
+    assert modules._kv_bound(impl) == bound
+
+
+#: GLM-5.3's config, `amd/GLM-5.3-MXFP4`'s less its quantization: every
+#: linear reads bf16 here. Its first three layers and every fourth from the
+#: seventh select their own top k, the rest reuse it; the first three are
+#: dense, the rest MoE.
+GLM53 = {
+    "architectures": ["GlmMoeDsaForCausalLM"],
+    "model_type": "glm_moe_dsa",
+    "dtype": "bfloat16",
+    "attention_bias": False,
+    "first_k_dense_replace": 3,
+    "head_dim": 192,
+    "hidden_act": "silu",
+    "hidden_size": 6144,
+    "index_head_dim": 128,
+    "index_n_heads": 32,
+    "index_share_for_mtp_iteration": True,
+    "index_skip_topk_offset": 3,
+    "index_topk": 2048,
+    "index_topk_freq": 4,
+    "index_topk_pattern": None,
+    "indexer_rope_interleave": True,
+    "indexer_types": ["full"] * 3
+    + ["shared"] * 3
+    + ["full", "shared", "shared", "shared"] * 18,
+    "intermediate_size": 12288,
+    "kv_lora_rank": 512,
+    "max_position_embeddings": 1048576,
+    "mlp_layer_types": ["dense"] * 3 + ["sparse"] * 75,
+    "moe_intermediate_size": 2048,
+    "moe_layer_freq": 1,
+    "moe_router_dtype": "float32",
+    "n_group": 1,
+    "n_routed_experts": 256,
+    "n_shared_experts": 1,
+    "norm_topk_prob": True,
+    "num_attention_heads": 64,
+    "num_experts_per_tok": 8,
+    "num_hidden_layers": 78,
+    "num_key_value_heads": 64,
+    "num_nextn_predict_layers": 1,
+    "q_lora_rank": 2048,
+    "qk_head_dim": 256,
+    "qk_nope_head_dim": 192,
+    "qk_rope_head_dim": 64,
+    "rms_norm_eps": 1e-05,
+    "rope_interleave": True,
+    "rope_parameters": {"rope_theta": 8000000, "rope_type": "default"},
+    "routed_scaling_factor": 2.5,
+    "scoring_func": "sigmoid",
+    "tie_word_embeddings": False,
+    "topk_group": 1,
+    "topk_method": "noaux_tc",
+    "v_head_dim": 256,
+    "vocab_size": 154880,
+}
+
+#: Builds the model under argv's root at the ATOM arguments argv gives,
+#: driverless with aiter's MLA planner answering gfx950 as a simulated run's
+#: does, on a fake pipeline group standing at argv's stage, and prints the
+#: modules the walk reads off it and its drafter, as a simulated run walks
+#: them.
+BUILD = """
+import json, sys, torch
+root, rank, *atom_args = sys.argv[1:]
+from atom.compass.capture import driverless, forward
+driverless.install(root, "gfx950")
+driverless._mla_arch_as("gfx950")
+config = forward._config(root + "/model", 1, atom_args)
+pp, rank = config.pipeline_parallel_size, int(rank)
+if pp > 1:
+    import torch.distributed as dist
+    from aiter.dist import parallel_state as ps
+    from torch.testing._internal.distributed.fake_pg import FakeStore
+    dist.init_process_group(backend="fake", store=FakeStore(), rank=rank, world_size=pp)
+    group, new_group = ps.init_model_parallel_group, dist.new_group
+    off = dict(use_device_communicator=False, use_message_queue_broadcaster=False)
+    ps.init_model_parallel_group = lambda *a, **k: group(*a, **k | off)
+    dist.new_group = lambda ranks=None, **k: new_group(ranks, backend="fake")
+    ps.init_distributed_environment(world_size=pp, rank=rank, backend="fake", local_rank=0)
+    ps.initialize_model_parallel(pipeline_model_parallel_size=pp, backend="fake")
+else:
+    driverless.group(config.tensor_parallel_size, 1)
+from atom.config import set_current_atom_config
+set_current_atom_config(config)
+from atom.models.registry import support_model_arch_dict
+from atom.utils import resolve_obj_by_qualname
+from atom.compass.runner.overrides import FactoriesOnMeta, process_weights_after_loading
+from atom.compass.run.modules import drafter, walk
+model = resolve_obj_by_qualname(support_model_arch_dict[config.hf_config.architectures[0]])
+torch.set_default_dtype(config.torch_dtype)
+with FactoriesOnMeta():
+    tree = model(config)
+    process_weights_after_loading(tree)
+walked = [[m.name, m.kind, list(m.dims), m.fmt, m.ranks, m.layer, m.passes, m.qrep,
+           list(m.sparse)] for m in walk(tree, drafter(config))]
+print(json.dumps(walked))
+"""
+#: GLM-5.3's MTP3 at an fp8 KV cache, a prefill instance's under a pipeline.
+MTP3 = ("--kv_cache_dtype", "fp8", "--method", "mtp", "--num-speculative-tokens", "3")
+PRODUCER = (
+    "--kv-transfer-config",
+    '{"kv_role": "kv_producer", "kv_connector": "compass"}',
+)
+
+
+@functools.cache
+def _glm53(*atom_args: str) -> tuple:
+    """GLM-5.3 walked at `atom_args`, a process of its own a pipeline stage."""
+    pp = int(atom_args[atom_args.index("-pp") + 1]) if "-pp" in atom_args else 1
+    with tempfile.TemporaryDirectory() as root:
+        (pathlib.Path(root) / "model").mkdir()
+        (pathlib.Path(root) / "model" / "config.json").write_text(json.dumps(GLM53))
+
+        def stage(rank):
+            done = subprocess.run(
+                [sys.executable, "-c", BUILD, root, str(rank), *atom_args],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=900,
+                cwd=mla.TREE,
+                env={**os.environ, "PYTHONPATH": str(mla.TREE)},
+            )
+            assert done.returncode == 0, done.stderr[-4000:]
+            return json.loads(done.stdout.splitlines()[-1])
+
+        with concurrent.futures.ThreadPoolExecutor(pp) as pool:
+            stages = list(pool.map(stage, range(pp)))
+    return tuple(
+        tuple(
+            Module(n, k, tuple(d), f, r, layer=at, passes=p, qrep=q, sparse=tuple(s))
+            for n, k, d, f, r, at, p, q, s in walked
+        )
+        for walked in stages
+    )
+
+
+def _counts(walked):
+    found = {}
+    for m in walked:
+        if m.kind in ("mla_attention", "mla_up", "dsa_index") or m.qrep:
+            key = (m.name.rsplit(".", 1)[-1], m.kind, m.dims, m.ranks, m.passes)
+            key += (m.qrep, m.sparse)
+            found[key] = found.get(key, 0) + 1
+    return found
+
+
+def test_glm_5_3_at_tp4_dcp4_classifies_every_module_its_dsa_over_the_group():
+    (walked,) = _glm53("-tp", "4", "--decode-context-parallel-size", "4", *MTP3)
+    machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
+    backend = StepRooflineBackend(machine, walked)
+    decode = BatchView((RequestShape(4, 65536, True),) * 64, capture_rung=64)
+    sparse = (2048, *AUTO)
+
+    assert not [m.name for m in walked if m.kind == "unclassified"]
+    # Each of the 78 layers' sparse MLA at 16 of the 64 heads a rank, the
+    # group's 64 on the decode kernel and a "q" prefill; the 21 layers that
+    # select their own top k run the indexer's 32 heads of 128 over the
+    # group; and the MTP layer the same in each of its 3 passes, DCP sharing
+    # no selection between them.
+    assert _counts(walked) == {
+        ("mla_attn", "mla_attention", (16, 16, 512, 64, 192, 256, 64, 64), 4, 0)
+        + (0, sparse): 78,
+        ("mla_attn", "mla_attention", (16, 16, 512, 64, 192, 256, 64, 64), 4, 3)
+        + (0, sparse): 1,
+        ("kv_b_proj", "mla_up", (16, 192, 256, 512, 4), 1, 0, 0, sparse): 78,
+        ("kv_b_proj", "mla_up", (16, 192, 256, 512, 4), 1, 3, 0, sparse): 1,
+        ("q_b_proj", "gemm", (64 * 256, 2048), 1, 0, 4, ()): 78,
+        ("q_b_proj", "gemm", (64 * 256, 2048), 1, 3, 4, ()): 1,
+        ("indexer", "dsa_index", (32, 128, 2048), 4, 0, 0, ()): 21,
+        ("indexer", "dsa_index", (32, 128, 2048), 4, 3, 0, ()): 1,
+    }
+    # A decode step and prefills within the top k, past it under "kv" and
+    # past the "kv" bound under "q" all price.
+    for step in (
+        decode,
+        view((2048, 2048, False)),
+        view((2048, 8192, False)),
+        view((2048, 400_000, False)),
+    ):
+        names = {t.name for t in backend.price(step).terms}
+        assert {"roofline.mla_attention", "roofline.dsa_index"} <= names
+
+
+def test_glm_5_3_at_pp4_tp1_classifies_every_module_on_every_stage():
+    stages = _glm53("-pp", "4", *MTP3, *PRODUCER)
+    own = [
+        {m.layer for m in s if m.kind == "mla_attention" and not m.passes}
+        for s in stages
+    ]
+
+    assert [m.name for s in stages for m in s if m.kind == "unclassified"] == []
+    # The stages hold the 78 layers between them, each its own.
+    assert sorted(layer for layers in own for layer in layers) == list(range(78))
+    # At TP1 every MLA runs its 64 heads, sparse over its top k alone, and the
+    # MTP layer's indexer runs in its first pass alone, the later two reusing
+    # its selection.
+    last = _counts(stages[-1])
+    attention = ("mla_attn", "mla_attention", (64, 64, 512, 64, 192, 256), 1)
+    assert last[attention + (3, 0, (2048,))] == 1
+    assert last[("indexer", "dsa_index", (32, 128, 2048), 1, 1, 0, ())] == 1
