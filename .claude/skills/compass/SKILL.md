@@ -23,8 +23,10 @@ win: say so to the user.
 
 ## The backend: asked, never picked
 
-Two backends price a forward step. Ask the user which one, with this table, before any
-command; when the user names one, confirm it.
+Two backends price a forward step. Ask the user which one with this table, and start
+nothing before the answer; when the user names one, confirm it. In the same reply, show the
+GPU work each backend takes for this ask: each command in its guide's form, the values still
+open as placeholders, with the cards it takes and its time (Rule 2).
 
 | Backend | Prices each step from | GPU before the first simulation | What its result may claim |
 |---|---|---|---|
