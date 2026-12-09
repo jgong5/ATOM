@@ -3196,15 +3196,16 @@ class MooncakeConnector(KVConnectorBase):
                     self._release_aborted(transfer_id)
 
     def _release_aborted(self, transfer_id: TransferId) -> None:
-        """Report an aborted request's send, unless this rank already did.
-        Caller holds ``_completion_lock``."""
+        """Report an aborted request's send, unless this rank already did,
+        through the hooks a finished send takes: a send process reports it to
+        its stage. Caller holds ``_completion_lock``."""
         with self._completed_prefills_lock:
             held = self._completed_prefills.pop(transfer_id, None) is not None
-            self._kv_cache_ready_events.pop(transfer_id, None)
+        self._drop_completed_prefill(transfer_id)
         with self._transfer_refcount_lock:
             self._transfer_refcount.pop(transfer_id, None)
         if held:
-            self.done_sending.add(transfer_id)
+            self._mark_done_sending(transfer_id)
 
     def _record_release(self, transfer_id: TransferId, consumer_tp_size: int) -> None:
         """Count a consumer-rank release; free the shared page after all ranks.

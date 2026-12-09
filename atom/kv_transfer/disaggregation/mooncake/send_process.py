@@ -33,6 +33,8 @@ from atom.utils import envs
 logger = logging.getLogger("atom")
 
 READY, SAVED, STOP = "ready", "saved", "stop"
+# The stage's aborted requests: their saved prefills are the send process's.
+ABORT = "abort"
 BOUND, DONE, FATAL = "bound", "done", "fatal"
 # Spawn to BOUND: the child's imports (25 s cold from NFS on a CPU host), engine,
 # staging, warm-up and bind. A child that dies is seen at once (EOF).
@@ -219,6 +221,9 @@ class StageLink:
     def saved(self, entries: dict) -> None:
         self._queue.put((SAVED, entries))
 
+    def aborted(self, transfer_ids: list) -> None:
+        self._queue.put((ABORT, transfer_ids))
+
     def ready(self, event, req_ids: list) -> None:
         self._queue.put((READY, (event, list(req_ids))))
 
@@ -324,6 +329,11 @@ def stage_class():
 
         def cache_saved_prefills(self, entries: dict) -> None:
             self._send_process.saved(entries)
+
+        def _abort_transfers(self, transfer_ids) -> None:
+            # The saved prefills, and so the sends an abort reports, are the
+            # send process's; the relay keeps it behind their SAVED.
+            self._send_process.aborted(list(transfer_ids))
 
         def get_finished(self):
             released = self._send_process.poll_done()  # raises once it is gone
@@ -598,7 +608,7 @@ def child_main(spec: SendProcessSpec, from_stage, to_stage) -> None:
 
 
 def _follow_stage(connector, from_stage) -> None:
-    """Apply the stage's READY and SAVED until STOP or the stage is gone."""
+    """Apply the stage's READY, SAVED and ABORT until STOP or the stage is gone."""
     while True:
         try:
             kind, payload = from_stage.recv()
@@ -608,5 +618,7 @@ def _follow_stage(connector, from_stage) -> None:
             connector._ready.mark(payload)
         elif kind == SAVED:
             connector.cache_saved_prefills(payload)
+        elif kind == ABORT:
+            connector._abort_transfers(payload)
         else:
             return
