@@ -565,9 +565,6 @@ xPyD leaves out:
 - a point under early handoff, until its simulation is on the integration
   branch ([#4426](https://github.com/jgong5/ATOM/issues/4426),
   [#4430](https://github.com/jgong5/ATOM/issues/4430));
-- sides at two aiter stacks, which `compass run` reads with `--stack` and the check
-  still looks up at the machine's one stack
-  ([#4516](https://github.com/jgong5/ATOM/issues/4516));
 - a setting for one instance apart from the rest of its side;
 - a Store whose capacity scales with the concurrency, which 1P1D lacks too.
 

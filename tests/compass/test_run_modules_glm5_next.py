@@ -114,12 +114,10 @@ def test_the_dsa_layer_is_sparse_mla_over_the_top_k_with_a_k_pool_indexer(built)
 
     # 16 of the 64 heads a rank, the latent 512 and its 64 zero rope lanes,
     # no-rope and value 256, each query on its top 2048, the KV at fp8.
-    assert layer[".mla_attn"] == (
-        "mla_attention",
-        (16, 16, 512, 64, 256, 256, 2048),
-        "fp8",
-    )
-    assert layer[".kv_b_proj"] == ("mla_up", (16, 256, 256, 512, 2048), "bf16")
+    assert layer[".mla_attn"] == ("mla_attention", (16, 16, 512, 64, 256, 256), "fp8")
+    assert layer[".kv_b_proj"] == ("mla_up", (16, 256, 256, 512), "bf16")
+    sparse = {m.name: m.sparse for m in built["modules"] if m.kind.startswith("mla")}
+    assert sparse[f"{DSA}.mla_attn"] == sparse[f"{DSA}.kv_b_proj"] == (2048,)
     # 32 index heads of 128, a pooled key a 4 tokens, scoring past the top
     # 2048; the query rotated and written in fp8; the key norm a pass over
     # the index head.
