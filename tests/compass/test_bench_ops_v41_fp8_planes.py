@@ -37,6 +37,17 @@ from atom.compass.bench import ops
 from atom.compass.capture import driverless
 
 ARCHES = ["gfx950", "gfx1250"]
+#: Upstream PR 2903 fuses V4.1's fp8 path through aiter, and Compass has no
+#: trace or op-work rule for it yet (#4603). Strict, so its fix turns these
+#: XPASS, red, and takes the mark off.
+PR_2903 = pytest.mark.xfail(
+    strict=True,
+    reason="#4603: Compass has no trace or op-work rule for upstream PR 2903's "
+    "fused fp8 path",
+)
+#: Both archs: `rehearsed` traces them in one go, and each decode trace
+#: refuses PR 2903's fused fp8-KV decode, so every arch's case errors.
+ARCHES_2903 = [pytest.param(arch, marks=PR_2903) for arch in ARCHES]
 ATOM = "--kv_cache_dtype fp8"
 #: The shapes rehearsed, each with the point `measure ops` takes it at.
 SHAPES = {"prefill": "--prefill 512 1", "decode": "--width 16 --context 2048"}
@@ -241,7 +252,7 @@ def rehearsed(tmp_path_factory, model_dir):  # noqa: F811
 
 
 @pytest.mark.parametrize("shape", SHAPES)
-@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("arch", ARCHES_2903)
 def test_every_leaf_on_a_raw_plane_reaches_its_launch(arch, shape, rehearsed):
     """Before, 16 of a prefill's 17 refused leaves and 15 of a decode's 16
     refused on a raw plane: the staging, the window write, the decode's RoPE,

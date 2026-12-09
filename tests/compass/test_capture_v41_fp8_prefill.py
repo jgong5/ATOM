@@ -37,6 +37,16 @@ from atom.compass.capture import driverless
 
 ARGS = "--prefill 512 1 -- --kv_cache_dtype fp8"
 ARCHES = ["gfx950", "gfx1250"]
+#: Upstream PR 2903 fuses V4.1's fp8 path through aiter, and Compass has no
+#: trace or op-work rule for it yet (#4603). Strict, so its fix turns these
+#: XPASS, red, and takes the mark off.
+PR_2903 = pytest.mark.xfail(
+    strict=True,
+    reason="#4603: Compass has no trace or op-work rule for upstream PR 2903's "
+    "fused fp8 path",
+)
+#: gfx950's prefill staging is the path PR 2903 fused.
+ARCHES_2903 = [pytest.param("gfx950", marks=PR_2903), "gfx1250"]
 PLANES = "atom.model_ops.attentions.deepseek_v41.planes"
 #: The function that took the step, and its launcher.
 PREFILL_WINDOW, STAGE = f"{PLANES}:prefill_window", f"{PLANES}:_launch_stage_window"
@@ -160,7 +170,7 @@ def _graphs(done, root) -> list:
     ]
 
 
-@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("arch", ARCHES_2903)
 def test_each_layer_s_window_staging_is_a_leaf_holding_no_step(arch, traces):
     """Before the launcher, the trace exited 1: `prefill_window` has no
     contract a graph can hold, an ndarray in it."""
@@ -208,7 +218,7 @@ def rehearsed(traces, model_dir):  # noqa: F811
         return dict(zip(jobs, pool.map(lambda job: _run(*job), jobs.values())))
 
 
-@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("arch", ARCHES_2903)
 def test_measure_ops_binds_the_staging_planes_where_prefill_window_splits_them(
     arch, rehearsed
 ):
