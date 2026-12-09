@@ -1229,6 +1229,12 @@ class StepFallbackBackend(CostBackend):
         where the first prices a whole step."""
         return getattr(self.first, "stage_share", None)
 
+    @property
+    def stage(self) -> tuple[int, int] | None:
+        """The pipeline stage the first backend prices, its rank and the
+        pipeline's width; None where the first states none."""
+        return getattr(self.first, "stage", None)
+
     def all_gather_s(self, rows: int) -> float:
         """A pipeline stage's all-gather of a sharded tensor, priced by the
         first backend, or by the roofline where the first prices none."""

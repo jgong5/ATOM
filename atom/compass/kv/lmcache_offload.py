@@ -668,8 +668,17 @@ class Lanes:
     def __init__(self, rt, ranks, terms: dict, name: str, more=None) -> None:
         self._rt, self._name = rt, name
         more = more or {}
-        self._terms = {kind: tuple(terms[term]) for kind, term in COPY_TERMS.items()}
-        self._terms |= {kind: tuple(term) for kind, (_, term) in more.items()}
+        # A term is ``[fixed, per chunk]``, or one such a rank (a pipelined
+        # prefill's ranks copy other layers' chunks).
+        self._terms = [
+            {
+                kind: tuple(t[k] if isinstance(t[0], (list, tuple)) else t)
+                for kind, term in COPY_TERMS.items()
+                for t in (terms[term],)
+            }
+            | {kind: tuple(term) for kind, (_, term) in more.items()}
+            for k in range(len(ranks))
+        ]
         self._free = [
             {"load": [0.0] * r.load_workers, "save": [0.0] * r.save_workers}
             | {kind: [0.0] * width for kind, (width, _) in more.items()}
@@ -679,7 +688,7 @@ class Lanes:
         self._order = itertools.count()
         self._copied = {
             kind: collections.Counter(copies=0, chunks=0, seconds=0.0, waited=0.0)
-            for kind in self._terms
+            for kind in (*COPY_TERMS, *more)
         }
 
     def __bool__(self) -> bool:
@@ -689,7 +698,7 @@ class Lanes:
         """Queue rank `k`'s `kind` copy of `req`, `chunks` chunks, now; its
         priced start and end. `extra` comes back with it from `due`."""
         now, lanes = self._rt.read_clock(), self._free[k][kind]
-        fixed, per_chunk = self._terms[kind]
+        fixed, per_chunk = self._terms[k][kind]
         start = max(now, heapq.heappop(lanes))
         end = start + (fixed + per_chunk * chunks if chunks else 0.0)
         heapq.heappush(lanes, end)
