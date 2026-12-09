@@ -124,9 +124,9 @@ def _decode_metadata(scheduled, running_bs):
     and accepted counts sliced to the scheduled requests, the query prefix
     published out to `running_bs`."""
     slots = torch.full((MAX_BS, MTP_K + 1), PAD, dtype=torch.int32)
-    slots[:scheduled] = torch.arange(
-        scheduled * (MTP_K + 1), dtype=torch.int32
-    ).view(scheduled, MTP_K + 1)
+    slots[:scheduled] = torch.arange(scheduled * (MTP_K + 1), dtype=torch.int32).view(
+        scheduled, MTP_K + 1
+    )
     return SimpleNamespace(
         cu_seqlens_q=_cu_seqlens([MTP_K + 1] * scheduled, running_bs),
         gdn_metadata=SimpleNamespace(
