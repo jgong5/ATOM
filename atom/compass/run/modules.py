@@ -1321,7 +1321,7 @@ def _mla_up_of(linear, parent):
 #: experts it runs on, which replace the checkpoint's `w13` and `w2` on load.
 MEGA = OPS + "moe.MegaMxfp4MoEMethod"
 MEGA_HELD = ("_mega_w1", "_mega_w1_scale", "_mega_w2", "_mega_w2_scale")
-#: The activations a MegaMoE instance's products read, by its `mega_quant`.
+#: The activations a MegaMoE instance's products read, by its `mega_quant()`.
 MEGA_ACTS = {"a4w4": "fp4", "a8w4": "fp8"}
 
 
@@ -1346,7 +1346,7 @@ def _mega(module, name, parent):
     if getattr(module, "num_fused_shared_experts", 0):
         return None
     fmt = FORMATS.get(held[0].dtype)
-    act = MEGA_ACTS.get(getattr(method, "mega_quant", None))
+    act = MEGA_ACTS.get(method.mega_quant())
     ranks, local = config.ep_size, module.local_num_experts
     dp = ranks // attention_tp
     if not (fmt and act and dp > 1 and local):
