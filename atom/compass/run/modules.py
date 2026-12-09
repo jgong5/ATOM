@@ -59,8 +59,10 @@ module's own per-rank parameter shapes and attributes:
 - DeepSeek-V3.2's `Indexer` in its own attention (GLM-5.3's too), priced and
   then gone into: its scoring and top k, at its heads, head dim and top k,
   its index cache's format and the decode context-parallel group that cache
-  is sharded over; its key norm, a `LayerNorm`, as a norm, and its cache,
-  nothing, as GLM-5-Next's below. One whose layer reuses an earlier layer's
+  is sharded over. Its key norm and rotary run inside its key write where
+  that write is fused (`_inside`, GLM-5.3's default), else as a norm and a
+  rotary; its cache prices nothing, as GLM-5-Next's below. One whose layer
+  reuses an earlier layer's
   selection (`skip_topk`) runs nothing; one under prefill context
   parallelism, or in another model's attention (Kimi-K3.1's DSA layers'), is
   unclassified. An MTP drafter's runs in its first pass alone where the
@@ -562,7 +564,9 @@ def _inside(module, parent) -> bool:
     priced as: a block's or a GLM layer's norms in its mixes, an attention's
     Q and KV norms in their one launch, a compressor's norm in its pooling,
     an indexer's key projection and norm in its index keys; or inside a KDA
-    layer's convolution or in-projection (`KDA_HELD`). Or not at all: the
+    layer's convolution or in-projection (`KDA_HELD`); or a DSA indexer's key
+    norm and rotary in its fused key write, where `Indexer.forward_impl`
+    calls neither (the rope, NoPE and OPUS writers). Or not at all: the
     indexer norms of a MiniMax-M3 sparse layer that reuses an earlier
     layer's selection."""
     held = ()
@@ -580,6 +584,12 @@ def _inside(module, parent) -> bool:
         held = ("wk", "k_norm")
     elif _is(parent, KDA):
         held = KDA_HELD
+    elif _exactly(parent, DSA_INDEXER) and (
+        parent.use_qk_rope_cache_fusion
+        or parent.use_nope_cache_fusion
+        or parent._indexer_opus
+    ):
+        held = ("k_norm", "rotary_emb")
     return any(module is getattr(parent, h, None) for h in held)
 
 

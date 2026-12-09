@@ -411,6 +411,12 @@ def test_glm_5_3_at_tp4_dcp4_classifies_every_module_its_dsa_over_the_group():
     sparse = (2048, *AUTO)
 
     assert not [m.name for m in walked if m.kind == "unclassified"]
+    # Its fused key write (`use_qk_rope_cache_fusion`, on by default) norms and
+    # rotates the indexer's keys: of its submodules, its linears alone price,
+    # `wk_weights_proj` the MTP layer's, the target's folded into its
+    # attention's projection.
+    held = {m.name.rsplit(".", 1)[-1] for m in walked if ".indexer." in m.name}
+    assert held == {"wq_b", "wk_weights_proj"}
     # Each of the 78 layers' sparse MLA at 16 of the 64 heads a rank, the
     # group's 64 on the decode kernel and a "q" prefill; the 21 layers that
     # select their own top k run the indexer's 32 heads of 128 over the
