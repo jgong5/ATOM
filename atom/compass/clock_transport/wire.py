@@ -23,9 +23,12 @@ A message is a tuple, one of these shapes:
   above that also promises, `promises` being ``[(channel, t)]``; a
   ``("PROMISE", t, log, t_daemon, steps, ahead, rounds, promises)`` only
   promises, with its send log, and gets no reply (a decode lead's);
+* ``(kind, t, log, t_daemon, steps, ahead, rounds, promises, floor)`` -- a
+  request that also states a send floor (`ClockAuthority.on_request`'s
+  `floor`), its `promises` ``[]`` when it promises none;
 * ``("GRANT", G, released)`` -- the reply, `released` being
-  ``{channel: [(seq, arrival)]}`` and, when it has one, its ``ceiling``
-  (`Released`); ``("GRANT", G, released, k)`` also marks the end of client
+  ``{channel: [(seq, arrival)]}`` and, when it has them, its ``ceiling``,
+  ``wide`` and ``horizon`` (`Released`); ``("GRANT", G, released, k)`` also marks the end of client
   run `k`;
 * ``("REFUSED", error, reason, table)`` -- the request was refused; `error` names
   the exception the requester raises, and `table` is the LP table a `ClockAbort`
@@ -163,7 +166,7 @@ def _row_in(fields: list) -> LpRow:
 
 
 def _request_out(
-    kind, t, log, t_daemon, steps=(), ahead=False, rounds=(), promises=()
+    kind, t, log, t_daemon, steps=(), ahead=False, rounds=(), promises=(), floor=None
 ) -> dict:
     body = {
         "kind": kind,
@@ -179,6 +182,8 @@ def _request_out(
         body["rounds"] = [_out(r) for r in rounds]
     if promises:
         body["promises"] = [[_channel(c), _out(p)] for c, p in promises]
+    if floor is not None:
+        body["floor"] = _out(floor)
     return body
 
 
@@ -189,16 +194,20 @@ def _request_in(body) -> tuple:
         [_entry(*e) for e in body["log"]],
         _in(body["t_daemon"]),
     )
-    if not {"steps", "ahead", "rounds", "promises"} & body.keys():
+    if not {"steps", "ahead", "rounds", "promises", "floor"} & body.keys():
         return request
     steps = [_step(*s) for s in body.get("steps", ())]
     request += (steps, body.get("ahead") is True)
-    if not {"rounds", "promises"} & body.keys():
+    if not {"rounds", "promises", "floor"} & body.keys():
         return request
     request += ([_in(r) for r in body.get("rounds", ())],)
-    if "promises" not in body:
+    if not {"promises", "floor"} & body.keys():
         return request
-    return (*request, [(_channel(c), _in(p)) for c, p in body["promises"]])
+    # A send floor rides after the promises slot, empty when it promises none.
+    request += ([(_channel(c), _in(p)) for c, p in body.get("promises", ())],)
+    if "floor" not in body:
+        return request
+    return (*request, _in(body["floor"]))
 
 
 def _channel(name) -> str:
@@ -268,6 +277,10 @@ def _grant_out(_, g, released, *ended) -> dict:
         (body["ended"],) = ended
     if getattr(released, "ceiling", None) is not None:
         body["ceiling"] = _out(released.ceiling)
+    if getattr(released, "wide", None) is not None:
+        body["wide"] = _out(released.wide)
+    if getattr(released, "horizon", None) is not None:
+        body["horizon"] = _out(released.horizon)
     return body
 
 
@@ -278,6 +291,10 @@ def _grant_in(body) -> tuple:
     )
     if "ceiling" in body:
         released.ceiling = _in(body["ceiling"])
+    if "wide" in body:
+        released.wide = _in(body["wide"])
+    if "horizon" in body:
+        released.horizon = _in(body["horizon"])
     ended = (body["ended"],) if "ended" in body else ()
     return (GRANT, _in(body["G"]), released, *ended)
 
@@ -311,11 +328,20 @@ def _bind_packed(_, lp, member=None) -> tuple:
     return (BIND, lp.name) if member is None else (BIND, lp.name, _member(member))
 
 
+#: A grant's fields past its ceiling that a binary frame carries in a trailing
+#: dict, present only when the grant has one (`Released`'s ``wide`` and
+#: ``horizon``); a grant with neither is the frame it was without them.
+_GRANT_EXTRAS = ("wide", "horizon")
+
+
 def _grant_packed(_, g, released, *ended) -> tuple:
     ceiling = getattr(released, "ceiling", None)
     if math.isnan(g) or ceiling is not None and math.isnan(ceiling):
         raise ValueError(f"a grant's time and ceiling are never NaN: {g}, {ceiling}")
-    return (GRANT, g, dict(released), ceiling, *ended)
+    extras = {
+        k: v for k in _GRANT_EXTRAS if (v := getattr(released, k, None)) is not None
+    }
+    return (GRANT, g, dict(released), ceiling, *ended, *((extras,) if extras else ()))
 
 
 def _unpacked(message) -> tuple:
@@ -331,17 +357,23 @@ def _bind_unpacked(_, lp, *member) -> tuple:
 
 
 def _grant_unpacked(_, g, released, ceiling, *ended) -> tuple:
-    if type(released) is not dict or len(ended) > 1:
-        raise TypeError("a grant is (GRANT, G, {channel: releases}, ceiling[, run])")
+    extras = ended[-1] if ended and type(ended[-1]) is dict else {}
+    ended = ended[:-1] if extras else ended
+    if type(released) is not dict or len(ended) > 1 or extras.keys() - set(_GRANT_EXTRAS):
+        raise TypeError(
+            "a grant is (GRANT, G, {channel: releases}, ceiling[, run][, {wide, horizon}])"
+        )
     out = Released(released)
     out.ceiling = None if ceiling is None else _number(ceiling)
+    for k, v in extras.items():
+        setattr(out, k, _number(v))
     return (GRANT, _number(g), out, *ended)
 
 
 def _request_unpacked(kind, t, log, t_daemon, *more) -> tuple:
     """A request as `_request_in` reads one; its steps are the authority's to
     check (`ClockAuthority._catch_up`)."""
-    if type(log) is not list or len(more) not in (0, 2, 3, 4):
+    if type(log) is not list or len(more) not in (0, 2, 3, 4, 5):
         raise TypeError("a request is (kind, t, log, t_daemon[, steps, ahead, ...])")
     for channel, seq, arrival in log:
         if type(channel) is not str or type(seq) is not int:
@@ -351,13 +383,18 @@ def _request_unpacked(kind, t, log, t_daemon, *more) -> tuple:
         _number(arrival)
     if more:
         steps, ahead, *later = more
+        later, floor = later[:2], later[2:]  # a send floor rides after promises
         if type(ahead) is not bool or any(type(x) is not list for x in (steps, *later)):
-            raise TypeError(f"{more!r} is not ([steps], ahead[, [rounds], [promises]])")
+            raise TypeError(
+                f"{more!r} is not ([steps], ahead[, [rounds], [promises][, floor]])"
+            )
         for r in later[0] if later else ():
             _number(r)
         for channel, at in later[1] if len(later) > 1 else ():
             _channel(channel)
             _number(at)
+        for f in floor:
+            _number(f)
     return (kind, _number(t), log, _number(t_daemon), *more)
 
 

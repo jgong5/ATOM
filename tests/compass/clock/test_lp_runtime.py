@@ -507,3 +507,61 @@ def test_pending_and_unread_follow_each_request_read_released_and_handled():
             rt.count_done_locked(HTTP, seq)
     check()
     assert not rt.inline_pending() and not rt.unread[HTTP]
+
+
+def test_a_stop_s_inf_grant_to_a_tar_ends_the_run_and_asks_no_later_round():
+    """A stop answers an LP waiting in TAR with ``+inf``: the run ends there, as
+    at an NER's ``+inf`` grant, and the step's later rounds are neither asked
+    nor owed, each past the run's end; a clock call after it raises `RunEnded`,
+    a RuntimeError."""
+    rt, call = _runtime(ENGINE, (INF, {}))  # one reply: a second recv would fail
+    rt.start_run()
+    call(rt.advance_group, [0.1, 0.2, 0.3], 0.2)
+    assert rt.conn.sent == [("TAR", 0.1, [], INF)]
+    assert (rt.now, rt.before_inf, rt.in_run, rt.owed) == (INF, 0.0, False, [])
+    call(rt.settle)
+    assert len(rt.conn.sent) == 1
+    assert issubclass(LPRuntime.RunEnded, RuntimeError)
+    with pytest.raises(LPRuntime.RunEnded, match=r"^advance_to from engine after"):
+        call(rt.advance_to, 1.0)
+    rt.close()
+
+
+def test_an_owner_that_unwinds_leaves_its_step_at_a_tar_s_inf_grant():
+    """An engine's owner leaves the step it prices at the stop's ``+inf`` grant,
+    raising `RunEnded` from the TAR it answered, with no later round asked."""
+    rt, call = _runtime(ENGINE, (0.1, {}), (INF, {}))
+    rt.start_run()
+    rt.unwinds = True
+    ended = r"^engine: the \+inf grant ended the run at its TAR to 0.2, from 0.1$"
+    with pytest.raises(LPRuntime.RunEnded, match=ended):
+        call(rt.advance_group, [0.1, 0.2, 0.3], 0.3)
+    assert rt.conn.sent == [("TAR", t, [], INF) for t in (0.1, 0.2)]
+    assert (rt.now, rt.in_run, rt.owed) == (INF, False, [])
+
+
+def test_a_member_owes_no_round_past_a_stop_s_inf_grant():
+    """A DP member whose call for its rounds a stop answers owes no later round,
+    so its settle asks the authority nothing, which answers nothing after the
+    finish."""
+    rt, call = _member((INF, {}))
+    rt.start_run()
+    call(rt.advance_group, [0.1, 0.3, 0.4], 0.3)
+    assert rt.conn.sent == [("TAR", 0.1, [], INF, [], False, [0.3])]
+    assert (rt.now, rt.owed, rt.in_run) == (INF, [], False)
+    call(rt.settle)
+    assert len(rt.conn.sent) == 1
+
+
+def test_a_send_a_stop_cut_off_is_named_at_the_run_s_end_not_a_straggler():
+    """A stop finishes the run while a sender has a send out whose log rides
+    its next request, which reaches the authority after the finish: no grant
+    releases that frame. Read before the ``+inf`` grant or after it, it is
+    named as cut off by the run's end, never handed over, not a straggler."""
+    rt, call = _runtime(ENGINE, (INF, {}))
+    rt.start_run()
+    rt.check_arrival(REQ, 10.1, 0)
+    assert call(rt.next_event, INF) == INF
+    rt.check_arrival(REQ, 10.15, 1)
+    assert rt.cut_off == [(REQ, 0, 10.1), (REQ, 1, 10.15)]
+    assert rt.unreleased == {} and not rt.released[REQ]

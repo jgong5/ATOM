@@ -16,6 +16,12 @@ the station; ``Queue.get`` is a wait job passed straight through, since a
 channel event completes it and zero simulated time is right; anything else is
 refused, so a job ATOM later adds to the pool is reported, not timed as free.
 A service job's result reaches its coroutine at ``c_k``, through ``call_at``.
+Its job's thread posts the placement that sets that timer; a result due once
+placed fires the loop turn after the one the post lands in, which follows the
+wall. Under ``COMPASS_LOOP_PLACE_ON_LOOP=1`` (`PLACE_ON_LOOP_ENV`) the thread
+only wakes the loop, and a job is placed on the loop's own turns: by a charge
+on the loop thread, which waits for every open job, or once the loop is idle at
+its instant, so the turn a result fires in follows the LP clock alone.
 
 A thread serving a station job reads the clock as the job's start plus the
 service charged so far (`atom.utils.clock.current_job_time`).
@@ -165,6 +171,7 @@ import asyncio
 import bisect
 import collections
 import contextlib
+import contextvars
 import heapq
 import itertools
 import json
@@ -677,6 +684,10 @@ class SimExecutor(ThreadPoolExecutor):
         # points (`place_at_idle`, `charge`); COMPASS_STATION_TRACE: the events.
         self.lp = False
         self.trace = None
+        # `PLACE_ON_LOOP_ENV`: on a `CompassEventLoop`, whose select places
+        self.on_loop = isinstance(loop, CompassEventLoop) and os.environ.get(
+            PLACE_ON_LOOP_ENV, "0"
+        ) not in ("", "0")
 
     async def placed(self) -> None:
         """On the loop: until the loop is idle at the LP clock now, every service
@@ -707,6 +718,11 @@ class SimExecutor(ThreadPoolExecutor):
             self.timers: dict[int, list] = {}  # job -> [timer, callback, args]
             self.station.moved = self._moved
         self.lp = lp_place()
+        if self.lp and self.on_loop:
+            raise ValueError(
+                f"{LP_PLACE_ENV} and {PLACE_ON_LOOP_ENV} each place a station job "
+                "at a loop point of their own; set one"
+            )
         if (os.environ.get(STATION_TRACE_ENV) or "0") == "1":
             from atom.compass import parity
 
@@ -763,7 +779,12 @@ class SimExecutor(ThreadPoolExecutor):
         self.done.put((k, settle))
         # COMPASS_LP_PLACE: a wake-up only; the job is placed at the loop's next
         # deterministic point, never at whichever iteration takes this post.
-        self.loop.call_soon_threadsafe(_wake if self.lp else self.place)
+        if self.lp:
+            self.loop.call_soon_threadsafe(_wake)
+        elif self.on_loop:  # a wake only: the loop places it on a turn of its own
+            self.loop._write_to_self()
+        else:
+            self.loop.call_soon_threadsafe(self.place)
 
     def place_at_idle(self) -> bool:
         """COMPASS_LP_PLACE, at the loop's idle point at its LP instant: place
@@ -1164,12 +1185,43 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
 
         fe_fastpaths.install()
         self.rt.loop = self
+        # Trigger messages released whose sends to the engine may still come:
+        # a request's, until it reaches the engine or its handler ends; a
+        # cancel's, until its request's handler ends (`send_floor`).
+        self.unsettled: set = set()
+        self.cancel_waits: dict = {}
+        if os.environ.get(SEND_FLOOR_ENV, "0") not in ("", "0"):
+            self.rt.on_trigger = lambda ch, seq: self.unsettled.add((ch, seq))
+            self.rt.floor_fn = self.send_floor
         self.stopped = None  # the signal that stopped the run, by name
+        # After the run's end: uvicorn's server it asked to exit, and what a
+        # stop signal then did, ``{"signal", "cancelled"}`` (`stop_run`).
+        self.server = None
+        self.after_end = None
         self.handlers_before = {}  # each stop signal's handler before this loop's
         if threading.current_thread() is threading.main_thread():
             for sig in STOP_SIGNALS:
                 self.handlers_before[sig] = signal.getsignal(sig)
                 self.add_signal_handler(sig, self.stop_run, sig)
+
+    def send_floor(self) -> float:
+        """The earliest LP time this frontend may send to its engine without a
+        trigger message released to it first: its clock while a trigger is
+        unsettled or a station job unplaced, else its earliest timer, the
+        output posts aside (handling an engine's output sends it nothing)."""
+        now = self.rt.now
+        station = self.executor.station
+        if self.unsettled or (station is not None and station.unresolved()):
+            return now
+        post = CompassEventLoop._post
+        t = math.inf
+        for h in self._scheduled:
+            if not h._cancelled and getattr(h._callback, "__func__", None) is not post:
+                t = min(t, h._when)
+        return max(now, t)
+
+    def settle(self, key) -> None:
+        self.unsettled.discard(key)
 
     def time(self) -> float:
         if self.ended is None:
@@ -1183,7 +1235,7 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         for task in asyncio.all_tasks(self):
             coro = task.get_coro()
             if getattr(coro, "__qualname__", None) == "Server.serve":  # uvicorn's
-                server = coro.cr_frame.f_locals["self"]
+                server = self.server = coro.cr_frame.f_locals["self"]
                 server.should_exit = True
                 if self.stopped is not None:  # what is open, only a grant finishes
                     server.config.timeout_graceful_shutdown = 0
@@ -1193,11 +1245,24 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         self.stop()
 
     def stop_run(self, sig: int) -> None:
-        """Signal `sig` ends the run at the LP clock; outside it, nothing."""
+        """Signal `sig` ends the run at the LP clock. After the run's end, with
+        uvicorn shutting down, it cancels the requests uvicorn still serves, as
+        uvicorn's own graceful timeout would: the ``+inf`` grant, a stop's
+        elsewhere, left them open, and no grant can finish them now, so uvicorn
+        would wait on them for ever and the frontend never hand in
+        (`after_end` names the signal and how many it cancelled). Before the
+        run, nothing."""
         if self.rt.in_run:
             self.stopped = signal.Signals(sig).name
             self.rt.end_run()
             self.finish(self.rt.now)
+        elif self.ended is not None and self.server is not None:
+            open_ = [t for t in self.server.server_state.tasks if not t.done()]
+            if open_:  # uvicorn raises a caught signal again once it has left
+                name = signal.Signals(sig).name
+                self.after_end = {"signal": name, "cancelled": len(open_)}
+            for task in open_:
+                task.cancel(msg="the run ended at the +inf grant; a stop signal came")
 
     def job_begin(self, arrival: float) -> None:
         """A thread took a released frame: handling it is one job on its station."""
@@ -1535,6 +1600,14 @@ class CompassSelector(selectors.DefaultSelector):
     def select(self, timeout=None):
         loop, rt = self.loop, self.loop.rt
         if not rt.in_run:  # before the run, or after the +inf grant
+            ran = loop.executor.station is not None
+            if rt.now == math.inf and loop.ended is None and ran:
+                # A stop's +inf grant answered a TAR the loop's own charge
+                # asked in its run, not a select's request: it ends the run as
+                # that grant would.
+                loop.finish(rt.before_inf if rt.before_inf is not None else rt.now)
+            if loop.executor.on_loop and not loop.executor.done.empty():
+                return self._place_next_turn()  # a job the run's end left open
             if loop.lp and loop.executor.station is not None:
                 # COMPASS_LP_PLACE past the run's end (wall time): what the
                 # threads ended still takes effect, as their posts did before.
@@ -1581,6 +1654,10 @@ class CompassSelector(selectors.DefaultSelector):
                 and loop.executor.idle()
             ):
                 return ready
+            if loop.executor.on_loop and not loop.executor.done.empty():
+                # Idle with a station job's thread done: placed on the next
+                # turn, as its post would be once the loop waits for it.
+                return self._place_next_turn()
             if rt.inline_pending() or station.unresolved():
                 # The LP clock stands still here: only an fd event ends the wait.
                 unread = loop.unread()
@@ -1636,6 +1713,14 @@ class CompassSelector(selectors.DefaultSelector):
             polled = {fd for fd, _ in waiting.poll()}
             if rt.conn.fileno() in polled and self._granted(self.end, rt.take_grant()):
                 return super().select(0)
+
+    def _place_next_turn(self) -> list:
+        """Under `PLACE_ON_LOOP_ENV`: the done station jobs are placed on the
+        next turn, first, then the wake read, as the thread's own post would
+        run (`SimExecutor._serve`); the wake is the fd event this select reports."""
+        self.loop.call_soon(self.loop.executor.place)
+        self.loop._write_to_self()
+        return super().select(0)
 
     def _granted(self, end: float, g: float) -> bool:
         """Whether grant `g` is ``+inf``, which ends the run at LP time `end`."""
@@ -2436,6 +2521,7 @@ class HttpChannel:
             )
             arrival, seq = got
             rt.check_arrival(ch, arrival, seq)
+            trigger = _TRIGGER.set((ch, seq))
             jitter = 0.0 if relay_in is not None else _intake_jitter(scope)
             wake, ready = loop.create_future(), loop.create_future()
             # Its body leaves the socket as it comes, not at its turn.
@@ -2558,6 +2644,11 @@ class HttpChannel:
             if cancelled is not None:
                 if (hangup := self.hangups.get(cancelled)) is not None:
                     hangup.set()
+                    # Settled once the cancelled request's handler has ended.
+                    loop.cancel_waits.setdefault(cancelled, []).append((ch, seq))
+                else:
+                    loop.settle((ch, seq))
+                _TRIGGER.reset(trigger)
                 await send({"type": "http.response.start", "status": 204})
                 await send({"type": "http.response.body", "body": b""})
                 return
@@ -2588,6 +2679,10 @@ class HttpChannel:
                 self.pool_gives.append(
                     (loop.time(), seq, self.pool_marks.pop((ch, seq))[1])
                 )
+            if got is not None and rt is not None and rt.loop is not None:
+                rt.loop.settle((ch, seq))
+                for key in rt.loop.cancel_waits.pop(seq, ()):
+                    rt.loop.settle(key)
 
     def _connection(self, arrival: float, key: tuple[str, int]) -> bool:
         """Under ``COMPASS_HTTP_INTAKE_UVLOOP=1``: whether request `key`,
@@ -2905,6 +3000,27 @@ def _one_message(body: list[dict]) -> list[dict]:
         return body
     whole = b"".join(m.get("body", b"") for m in body)
     return [{"type": "http.request", "body": whole, "more_body": False}]
+
+
+#: ``1`` states a send floor (`CompassEventLoop.send_floor`); unset or ``0``,
+#: none (opt-in, M3.1 kit word).
+SEND_FLOOR_ENV = "COMPASS_SEND_FLOOR"
+#: ``1``: a station job is placed on the loop's own turns only, by a charge or
+#: once the loop is idle at its instant, never by its thread's post: the loop
+#: turn a post lands in follows the wall, and the timer of a result due once
+#: placed fires the turn after the one that sets it (`SimExecutor._serve`).
+PLACE_ON_LOOP_ENV = "COMPASS_LOOP_PLACE_ON_LOOP"
+#: The trigger message of the request this task serves, ``(channel, seq)``.
+_TRIGGER = contextvars.ContextVar("compass_trigger", default=None)
+
+
+def settle_trigger() -> None:
+    """The request this task serves has reached its engine: its trigger is settled."""
+    rt = clock.installed()
+    key = _TRIGGER.get()
+    if key is not None and rt is not None and rt.loop is not None:
+        if threading.current_thread() is rt.owner:
+            rt.loop.settle(key)
 
 
 def _intake_jitter(scope) -> float:

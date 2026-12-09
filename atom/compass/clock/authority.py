@@ -188,10 +188,31 @@ which counts toward its ``N`` only while nothing else does (target, daemon
 deadline and every other message at ``+inf``), so an LP with nothing else to
 wait for is still woken by it; the grant that reaches past it releases it.
 
+Under `PP_QUIET` (opt-in), a pipeline stage past the head (`downstream_stage`)
+may state a send floor of ``+inf`` with its NER: until a message is released to
+it, it sends nothing, its idle wakes included. Every channel out of it is
+covered and every channel into it is a trigger, so its term in another LP's
+LBTS is the earliest message still unreleased to it plus the distance on: none
+while nothing is on its way to it. A grant releasing it anything voids the
+floor; a send it logs under the floor aborts the run. Its grants with a
+ceiling carry the essential horizon ``H`` (`Released.horizon`), which only
+grows, so the stage may answer its own NER for a daemon deadline at or below
+it; and its own NER, as its TARs, may pass its ceiling up to the ceiling less
+the cycle term while its sends since the grant allow (`_replay`).
+
+Under `NER_WIDE` (opt-in), every engine LP with no offering channel into it
+(`ner_wide_lps`; engine-D of a prefill-decode run, a pipeline's later stages)
+gets the same for its NERs, without a floor: its grants with a ceiling carry
+the horizon, and its own NER may pass the ceiling up to the ceiling less the
+cycle term while its sends since the grant allow, for a daemon deadline only
+at or below the horizon. Nothing reaches it below that ceiling, so each step
+is the grant its own request would have had; `_replay` checks each.
+
 Nothing here reads a clock, opens a socket or starts a thread. The caller
 carries requests in and replies out.
 """
 
+import heapq
 import math
 from dataclasses import dataclass, field
 
@@ -223,6 +244,63 @@ _STANDING = (PARK, math.inf, math.inf)  # a parked member's place in each round
 #: ``bound_s`` above that and a lookahead under twice this, so every term
 #: stays above zero.
 PATH_SLACK_S = 2.0**-26
+#: Set to 1 (opt-in; unset or 0, nothing changes), the authority honours a
+#: downstream pipeline stage's quiet floor and hands it the horizon (the module
+#: text). Read by whoever builds the authority (its ``pp_quiet``) and by each
+#: stage's process alike; this package reads no environment.
+PP_QUIET = "COMPASS_PP_QUIET"
+
+
+def downstream_stage(name: str) -> bool:
+    """An LP named as a pipelined engine's stage past the head,
+    ``engine<...>-pp<k>`` with ``k >= 1`` (`channels._pipeline`)."""
+    head, sep, k = name.rpartition("-pp")
+    return bool(sep) and head.startswith("engine") and k.isdigit() and int(k) >= 1
+
+
+def quiet_stages(ids, on: bool = False) -> dict:
+    """The LPs among `ids` that `PP_QUIET` makes quiet, as a dict with None
+    values: with the switch `on`, each downstream stage whose pipeline's head
+    (``<engine>-pp0``) is among `ids` too. A run with no pipelined deployment
+    has none, so there the switch is a no-op: every LP's channels, grants and
+    replays are as with it off."""
+    if not on:
+        return {}
+    names = dict.fromkeys(i.name for i in ids)
+    return dict.fromkeys(
+        i
+        for i in ids
+        if downstream_stage(i.name) and f"{i.name.rpartition('-pp')[0]}-pp0" in names
+    )
+
+
+#: Set to 1 (opt-in; unset or 0, nothing changes), an engine LP with no
+#: offering channel into it answers its own NERs past its ceiling (the module
+#: text). Read by whoever builds the authority alone (its ``ner_wide``): an LP
+#: takes the wider rule only from a grant that carries the horizon.
+NER_WIDE = "COMPASS_NER_WIDE"
+#: Set to 1 (opt-in; unset or 0, a TAR answered past the ceiling is replayed
+#: whole), the authority cuts a TAR it replays at its wide (``tar_cut``), which
+#: `PP_QUIET` and `NER_WIDE` both need.
+TAR_CUT = "COMPASS_CA_TAR_CUT"
+#: Set to 1 (opt-in), the refined LBTS reads the router's outputs by kind
+#: (`_answer_maps`'s ``router_cause``).
+ROUTER_CAUSE = "COMPASS_CA_ROUTER_CAUSE"
+
+
+def ner_wide_lps(channels, ids, on: bool = False) -> dict:
+    """The LPs among `ids` that `NER_WIDE` lets answer their own NERs past the
+    ceiling, as a dict with None values: with the switch `on`, each engine LP
+    no offering channel goes into (an offering message's handler may send at
+    its arrival, which an own step past it would leave behind)."""
+    if not on:
+        return {}
+    return dict.fromkeys(
+        i
+        for i in ids
+        if i.name.startswith("engine")
+        and not any(channels.offering(c.name) for c in channels.channels_into(i))
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +354,12 @@ class Released(dict):
     def __init__(self, released=(), /) -> None:
         super().__init__(released)
         self.ceiling: float | None = None
+        # The ceiling without its cycle term, below which the LP answers its
+        # own TARs while its sends since the grant allow (`_replay`).
+        self.wide: float | None = None
+        # Under `PP_QUIET`, a downstream stage's: the essential horizon at the
+        # grant, at or below which a daemon deadline would be granted.
+        self.horizon: float | None = None
 
 
 def _seconds(value, finite: bool, what: str, *args) -> float:
@@ -329,6 +413,10 @@ class ClockAuthority:
         client_runs: float = 1,
         ceilings: bool = False,
         wide_ceilings: bool = False,
+        pp_quiet: bool = False,
+        ner_wide: bool = False,
+        tar_cut: bool = False,
+        router_cause: bool = False,
     ) -> None:
         if not client_runs >= 1 or client is None and client_runs != 1:
             raise ValueError(
@@ -462,6 +550,101 @@ class ClockAuthority:
                 for j in self._groups
                 if j != i
             )
+        # A send floor (`on_request`'s `floor`) covers an LP's channels into an
+        # engine LP; a message on a channel into it from no engine LP voids it.
+        self._covered = {
+            i: dict.fromkeys(
+                c.name for c in channels.channels_from(i)
+                if c.target.name.startswith("engine")
+            )
+            for i in self._ids
+        }
+        self._triggers = {
+            i: dict.fromkeys(
+                c.name for c in channels.channels_into(i)
+                if not c.source.name.startswith("engine")
+            )
+            for i in self._ids
+        }
+        # Under `PP_QUIET`: the downstream stages, whose floor (a quiet one,
+        # ``+inf``) covers every channel out and is voided by any message in;
+        # dicts with None values, read for membership as the ones above. None
+        # on a run with no pipeline (`quiet_stages`): there the switch is a no-op.
+        self._pp_quiet = quiet_stages(self._ids, pp_quiet)
+        # Under `NER_WIDE`: the engine LPs answering their own NERs past the
+        # ceiling (none unless set).
+        self._ner_wide = ner_wide_lps(channels, self._ids, ner_wide)
+        for i in self._pp_quiet:
+            self._covered[i] = dict.fromkeys(c.name for c in channels.channels_from(i))
+            self._triggers[i] = dict.fromkeys(c.name for c in channels.channels_into(i))
+        self._floor = {}  # LP -> its send floor in force
+        # i -> (j, D(j->i), D over a covered first hop, D over any other)
+
+        def first_hop(j, i, covered):
+            return min(
+                (
+                    c.lookahead_s + (0.0 if c.target == i else channels.distance(c.target, i))
+                    for c in channels.channels_from(j)
+                    if (c.name in self._covered[j]) == covered
+                ),
+                default=math.inf,
+            )
+
+        # i -> {j: (D over j's covered first hop, D over its others)}, for each
+        # j whose covered first hop is the shorter: the terms a floor can raise.
+        # Each less PATH_SLACK_S, as every term of an LBTS.
+        self._floored = {}
+        for i in self._ids:
+            pairs = ((j, first_hop(j, i, True), first_hop(j, i, False)) for j, _ in self._from[i])
+            self._floored[i] = {
+                j: (dc - PATH_SLACK_S, du - PATH_SLACK_S)
+                for j, dc, du in pairs
+                if dc < du
+            }
+        # The refined LBTS (`_refined_eit`): each LP's input filters (0 every
+        # channel, 1 offering, 2 trigger, 3.. one per answered set), its output
+        # groups ((kind, filter): kind 0 any, 1 into an engine under a floor, 2
+        # answering that filter alone), and each group's channels out as
+        # (target index, lookahead, mask of the target's filters), the least
+        # lookahead of each.
+        self._cut = tar_cut  # `TAR_CUT`, opt-in
+        if (self._pp_quiet or self._ner_wide) and not self._cut:
+            # Both widen a grant by its TAR wide, which only the cut states.
+            raise ValueError(
+                f"{PP_QUIET} / {NER_WIDE} pass a grant's ceiling up to its TAR "
+                f"wide, which {TAR_CUT}=1 states: set it with them "
+                "(the M3.1 kit does)"
+            )
+        self._index = {i: k for k, i in enumerate(self._ids)}
+        answers = _answer_maps(channels, self._ids, router_cause)
+        self._filters, self._out_groups, group_of = [], [], {}
+        for i in self._ids:
+            amap = answers.get(i, {})
+            # Each answered set once, in the order of its sorted names.
+            sets = sorted(dict.fromkeys(amap.values()))
+            self._filters.append(sets)
+            self._out_groups.append([(0, 0), (1, 2), *((2, 3 + f) for f in range(len(sets)))])
+            for c in channels.channels_from(i):
+                if c.name in amap:
+                    group_of[c.name] = 2 + sets.index(amap[c.name])
+                else:
+                    group_of[c.name] = 1 if c.name in self._covered[i] else 0
+        self._edges = []
+        for x, i in enumerate(self._ids):
+            least = [{} for _ in self._out_groups[x]]
+            for c in channels.channels_from(i):
+                t = c.target
+                y = self._index[t]
+                mask = 1 | (2 if c.name in self._offering[t] else 0)
+                mask |= 4 if c.name in self._triggers[t] else 0
+                for f, names in enumerate(self._filters[y]):
+                    mask |= (1 << (3 + f)) if c.name in names else 0
+                d = least[group_of[c.name]]
+                d[y, mask] = min(d.get((y, mask), math.inf), c.lookahead_s)
+            self._edges.append(
+                [tuple((y, la, m) for (y, m), la in sorted(d.items())) for d in least]
+            )
+        self._hint = None  # (LP, its refined EIT) for the grant being made
         self.timeline = timeline
         self._sent = {i: [] for i in self._ids}  # logged since its last reply
         self.grants = {i.name: 0 for i in self._ids}
@@ -517,6 +700,16 @@ class ClockAuthority:
                 ],
                 key=lambda hop: hop[0],
             )
+        # LP -> its latest grant's ceiling less the cycle term, for its TARs
+        self._tar_wide = {}
+        # LP -> min over its sends since its latest grant of the arrival plus
+        # the least distance from the receiver back to it
+        self._sent_min = {}
+        # LP -> channel out of it -> the least distance from its receiver back
+        self._back = {
+            i: {c.name: channels.distance(c.target, i) for c in channels.channels_from(i)}
+            for i in self._ids
+        }
         for lp, owned in (members or {}).items():
             channels.registry.require(lp)
             if not owned:
@@ -559,6 +752,7 @@ class ClockAuthority:
         ahead: bool = False,
         rounds=(),
         promises=(),
+        floor=None,
     ) -> list:
         """Register `lp`'s send log, record its request, and grant what is due.
 
@@ -574,6 +768,9 @@ class ClockAuthority:
         ``(channel, t)``, each a promise of no send on that promising channel
         out of `lp` before `t`, binding the sends logged after this request;
         a ``PROMISE`` makes them alone, with its send log, and gets no reply.
+        `floor` is a TAR's or NER's send floor (no member's): no message on a
+        covered channel out of `lp` departs before it until a trigger is
+        released to `lp`; ``None`` states none.
         Returns the replies made due, as ``(lp, G, released)`` in the order
         issued, where ``released`` maps each channel into that LP to its newly
         released ``(seq, arrival)`` pairs; a member's reply is addressed
@@ -658,6 +855,11 @@ class ClockAuthority:
             self._refuse_unjoinable(lp, member, kind, t)
         for name, seq, arrival in log:
             self._register(lp, name, seq, arrival, member)
+        if member is None and kind in (TAR, NER):
+            if floor is None:
+                self._floor.pop(lp, None)
+            else:
+                self._floor[lp] = _seconds(floor, False, "the send floor of {}", lp)
         if self.timeline is not None:
             self._sent[lp] += map(tuple, log)
         for name, at in promises:  # binding only the sends logged after them
@@ -903,6 +1105,17 @@ class ClockAuthority:
                 f"{self._promise[name]} plus the channel's lookahead "
                 f"{channel.lookahead_s}: the promise was broken"
             )
+        elif (
+            member is None
+            and name in self._covered[lp]
+            and (h := self._floor.get(lp)) is not None
+            and a < h + channel.lookahead_s
+        ):
+            raise ClockAbort(
+                f"{name} seq {seq} arrives at {a}, below {lp}'s send floor {h} "
+                f"plus the lookahead {channel.lookahead_s}",
+                self.lp_table(),
+            )
         else:
             self._undelivered[name][seq] = a
             declared = self._class_of.get(name)
@@ -964,7 +1177,10 @@ class ClockAuthority:
 
     def _row(self, i: LpId) -> tuple[tuple[LpId, float], ...]:
         nv = self._nv
-        row = tuple((j, nv[j] + d) for j, d in self._from[i])
+        if self._floor and self._floored[i]:
+            row = self._floored_terms(i)
+        else:
+            row = tuple((j, nv[j] + d) for j, d in self._from[i])
         if self._lead:
             return row + tuple(
                 (j, min(s + h for s, h in zip(self._starts_of(j), hs)))
@@ -1068,18 +1284,51 @@ class ClockAuthority:
                 term = first + back
         return term
 
+    def _floored_terms(self, i: LpId) -> tuple[tuple[LpId, float], ...]:
+        """`_row(i)`'s terms of the LPs `i` reads directly, while a send floor
+        in force may raise some of them (`_floored`)."""
+        nv, floor, refined = self._nv, self._floor, self._floored[i]
+        out = []
+        for j, d in self._from[i]:
+            n = term = nv[j]
+            term += d
+            if j in refined and (h := floor.get(j)) is not None and h > n:
+                # j sends into an engine no earlier than its floor or its
+                # earliest trigger, and never below its N; the term stays
+                # no less than its unrefined one.
+                reacts = min(h, self._trigger_pending(j))
+                if reacts > n:
+                    dc, du = refined[j]
+                    term = max(term, min(reacts + dc, n + du))
+            out.append((j, term))
+        return tuple(out)
+
+    def _trigger_pending(self, j: LpId) -> float:
+        """The earliest unreleased message on a channel into `j` that voids its floor."""
+        pending = self._undelivered
+        return min(
+            (a for n in self._triggers[j] for a in pending[n].values()),
+            default=math.inf,
+        )
+
     def _lbts(self, i: LpId) -> float:
         """The least of `_row(i)`'s terms, summed in place without building
         the row; the grant scan reads the same terms through `_due`. A
-        subclass that redefines `_row` gets its own rule."""
+        subclass that redefines `_row` gets its own rule, and so does an LP
+        some of whose terms a send floor in force may raise (`_floored`)."""
         if type(self)._row is not ClockAuthority._row:
             return min((term for _, term in self._row(i)), default=math.inf)
         nv = self._nv
         least = math.inf
-        for j, d in self._from[i]:
-            term = nv[j] + d
-            if term < least:  # noqa: PLR1730 - a min() call per term costs more
-                least = term
+        if self._floor and self._floored[i]:
+            for _, term in self._floored_terms(i):
+                if term < least:  # noqa: PLR1730
+                    least = term
+        else:
+            for j, d in self._from[i]:
+                term = nv[j] + d
+                if term < least:  # noqa: PLR1730 - a min() call per term costs more
+                    least = term
         if self._lead:
             for j, hs in self._from_lead[i]:
                 for s, h in zip(self._starts_of(j), hs):
@@ -1096,7 +1345,11 @@ class ClockAuthority:
         """`_lbts(i)` if `i`, waiting at `n`, is due (``n < _lbts(i)``), else
         None, as soon as one term is at or below `n`. The term that last
         held `i` there is tried first, as it mostly still does. Each term is
-        the sum `_lbts` makes, and the least is taken in its order."""
+        the sum `_lbts` makes, and the least is taken in its order. With a
+        send floor in force that may raise one of its terms, `_lbts` decides."""
+        if self._floor and self._floored[i]:
+            least = self._lbts(i)
+            return least if n < least else None
         nv, starts, held = self._nv, self._starts, self._held_by.get(i)
         if held is not None:
             lead, j, x = held
@@ -1137,6 +1390,84 @@ class ClockAuthority:
                 least = term
         return least
 
+    def _lbts_granted(self, i: LpId) -> float:
+        """LBTS(i) for the grant being made: as the scan that found it due
+        summed it, or the refined one it was made on."""
+        least = self._least
+        lbts = least[1] if least is not None and least[0] is i else self._lbts(i)
+        hint = self._hint
+        return max(lbts, hint[1]) if hint is not None and hint[0] == i else lbts
+
+    def _refined_eit(self) -> list:
+        """EIT of each LP, by index: see `tarcut.py`'s and `tarcut2.py`'s rule."""
+        ids, state, nv, floor = self._ids, self._state, self._nv, self._floor
+        target, daemon, und = self._target, self._daemon, self._undelivered
+        inf = math.inf
+        k = len(ids)
+        e = [[inf] * (3 + len(self._filters[x])) for x in range(k)]
+        cache = {}
+
+        def pend(x, f):
+            """The earliest unreleased message on filter f's channels into x."""
+            p = cache.get((x, f))
+            if p is None:
+                j = ids[x]
+                names = self._triggers[j] if f == 2 else self._filters[x][f - 3]
+                p = min((a for n in names for a in und[n].values()), default=inf)
+                cache[x, f] = p
+            return p
+
+        def labels(x):
+            j = ids[x]
+            n, st, ex = nv[j], state[j], e[x]
+            base = min(n, ex[1] if st == TAR else ex[0])
+            out = []
+            for kind, f in self._out_groups[x]:
+                if kind == 0:
+                    out.append(base)
+                elif kind == 1:
+                    h = floor.get(j)
+                    # A trigger may land before N (an NER's N bounds no future
+                    # arrival): only the floor stands under the max.
+                    out.append(base if h is None else min(max(n, h), pend(x, 2), ex[2]))
+                elif st != NER:  # running, its work in hand may answer any
+                    out.append(base)
+                else:
+                    t = target[j]
+                    out.append(min(inf if t is None else t, daemon[j], pend(x, f), ex[f]))
+            return out
+
+        eot, heap = [], []
+        for x in range(k):
+            lab = labels(x)
+            eot.append(lab)
+            heap += [(v, x, g) for g, v in enumerate(lab)]
+        heapq.heapify(heap)
+        edges = self._edges
+        while heap:
+            v, x, g = heapq.heappop(heap)
+            if v == inf:
+                break
+            if v != eot[x][g]:
+                continue
+            for y, la, mask in edges[x][g]:
+                a = v + la
+                ey = e[y]
+                changed, f = False, 0
+                while mask:
+                    if mask & 1 and a < ey[f]:
+                        ey[f] = a
+                        changed = True
+                    mask >>= 1
+                    f += 1
+                if changed:
+                    old = eot[y]
+                    for g2, u in enumerate(labels(y)):
+                        if u < old[g2]:
+                            old[g2] = u
+                            heapq.heappush(heap, (u, y, g2))
+        return [ex[0] for ex in e]
+
     def _grant_due(self) -> list:
         replies = []
         state, nv = self._state, self._nv
@@ -1148,6 +1479,7 @@ class ClockAuthority:
         # stay in name order without comparing two LpIds.
         waiting = sorted([i for i, s in state.items() if s != RUNNING], key=nv.get)
         while True:
+            self._hint = None
             # Sorted by N, the grantable ones (N <= H) come first.
             horizon, due = self._horizon, None
             for i in waiting:
@@ -1158,11 +1490,23 @@ class ClockAuthority:
                 if least is not None and n < least:
                     due = i, n
                     break
+            if due is None and self._cut and waiting and nv[waiting[0]] <= horizon:
+                # None is due on its LBTS: the refined one (`_refined_eit`),
+                # which its grant's ceiling then rests on (`_lbts_granted`).
+                eit, index = self._refined_eit(), self._index
+                for i in waiting:
+                    n = nv[i]
+                    if n > horizon:
+                        break
+                    if n < eit[index[i]]:
+                        due, least = (i, n), None
+                        self._hint = (i, eit[index[i]])
+                        break
             if due is not None:
                 short = state[due[0]] == TAR and due[1] < self._target[due[0]]
                 # Its grant's ceiling reads this LBTS: nothing it rests on
                 # moves before then.
-                self._least = None if lbts is None else (due[0], least)
+                self._least = None if lbts is None or least is None else (due[0], least)
                 replies.append(self._grant(*due))
                 self._least = None
                 replies += [] if short else self._grant_ahead(due[0])
@@ -1252,8 +1596,14 @@ class ClockAuthority:
                 for seq, a in sorted([*reached.get(c, {}).items(), *released[c]])
             ]
         self._ceiling.pop(i, None)
+        self._tar_wide.pop(i, None)
+        self._sent_min[i] = math.inf
         if self._ceilings and not recovered and g < math.inf and i not in self._members:
             released.ceiling = self._ceiling[i] = self._ceiling_of(i, g, released)
+            if self._cut and not self._offering[i]:
+                released.wide = self._tar_wide[i] = self._wide_of(i, g)
+            if i in self._pp_quiet or i in self._ner_wide:
+                released.horizon = self._horizon
         if i in self._cfirst:  # what the grant released or sent ahead is gone
             pending = self._undelivered
             self._cfirst[i] = [
@@ -1265,6 +1615,10 @@ class ClockAuthority:
             for name, msgs in released.items():
                 if msgs:
                     live[cls[name][1]] = None
+        if i in self._floor and any(
+            msgs for name, msgs in released.items() if name in self._triggers[i]
+        ):
+            del self._floor[i]  # a trigger it is given voids its floor
         target = self._target[i]
         short = self._state[i] == TAR and g < target
         if self.timeline is not None:
@@ -1306,9 +1660,7 @@ class ClockAuthority:
         below it when `i` asked for them ahead, or, with wide ceilings, when
         the grant answers a TAR. An LP with members takes none: the rounds
         granted below it release them."""
-        least = self._least  # LBTS(i), as the scan that found it due summed it
-        lbts = least[1] if least is not None and least[0] is i else self._lbts(i)
-        ceiling = min(lbts, g + self._cycle_of(i, g), self._bound)
+        ceiling = min(self._lbts_granted(i), g + self._cycle_of(i, g), self._bound)
         if i in self._members:
             return ceiling
         ahead = self._asks.get(i) or self._wide and self._state[i] == TAR
@@ -1350,6 +1702,12 @@ class ClockAuthority:
             if term < best:  # noqa: PLR1730
                 best = term
         return best
+
+    def _wide_of(self, i: LpId, g: float) -> float:
+        """The ceiling of `i`'s grant to `g` less its cycle term: LBTS(i), the
+        bound and every message still unreleased to it, those sent ahead gone."""
+        rest = [a for n in self._into[i] for a in self._undelivered[n].values()]
+        return max(g, min([self._lbts_granted(i), self._bound, *rest]))
 
     def _catch_up(self, lp: LpId, steps, log, member) -> list:
         """Register the sends `lp` logged before each of its own `steps`, and
@@ -1404,7 +1762,8 @@ class ClockAuthority:
         # stay as they are, and what was sent ahead of it loses only what a
         # step reaches: those first in arrival order, handed over in channel
         # order. A step the checks refuse is left to `_replay`, which
-        # refuses it.
+        # refuses it, unless it is a TAR (or a wide NER) past the ceiling
+        # that its sends since the grant allow (`_replay`).
         into, ceiling = self._into[lp], self._ceiling.get(lp, -math.inf)
         pending = self._undelivered
         first = min(
@@ -1414,10 +1773,15 @@ class ClockAuthority:
         order, q = _by_arrival(ahead, into), 0
         reach = order[0][0] if order else math.inf
         now, nv, grants = self._now, self._nv, self.grants
+        back, sent_min = self._back[lp], self._sent_min
         for kind, t, to, n in steps:
             if k < n:
                 for name, seq, arrival in log[k:n]:
                     self._register(lp, name, seq, arrival, None)
+                    # what bounds its TARs past the ceiling (`_replay`)
+                    back_at = float(arrival) + back[name]
+                    if back_at < sent_min.get(lp, math.inf):
+                        sent_min[lp] = back_at
                 if recording:
                     self._sent[lp] += map(tuple, log[k:n])
                 k = n
@@ -1430,7 +1794,7 @@ class ClockAuthority:
                 and to <= self._horizon
                 and to < first
             ):
-                self._replay(lp, kind, t, to)  # which refuses it
+                self._replay(lp, kind, t, to)  # which refuses it, or widens
                 order, q = _by_arrival(ahead, into), 0
                 reach = order[0][0] if order else math.inf
                 continue
@@ -1468,8 +1832,17 @@ class ClockAuthority:
 
     def _replay(self, i: LpId, kind: str, t: float, to: float) -> None:
         """One step `i` took on its own, asking `t` and answered `to`, as the
-        grant its own request would have had."""
+        grant its own request would have had. A TAR, and under `PP_QUIET` a
+        downstream stage's NER or under `NER_WIDE` an engine LP's NER (with no
+        offering channel into it), may pass the ceiling up to the ceiling less
+        its cycle term while the sends before it allow."""
         ceiling = self._ceiling.get(i, -math.inf)
+        wide_ner = kind == NER and (i in self._pp_quiet or i in self._ner_wide)
+        if (kind == TAR or wide_ner) and to >= ceiling:
+            ceiling = max(
+                ceiling,
+                min(self._tar_wide.get(i, -math.inf), self._sent_min.get(i, math.inf)),
+            )
         if t < math.inf:
             self._horizon = max(self._horizon, t)
         if (
@@ -1513,6 +1886,8 @@ class ClockAuthority:
         end, k = max(self._now.values()), len(self.ended)
         self._ceiling.clear()  # no LP runs below one now
         self._starts.clear()
+        self._tar_wide.clear()
+        self._floor.clear()
         clocks, grants = tuple(self._now.items()), dict(self.grants)
         diagnostics = self.diagnostics - self._diagnosed
         served = dict(self.requests_served)
@@ -1555,3 +1930,35 @@ class ClockAuthority:
         """Hand the timeline `i`'s reply, with what it sent since its last one."""
         sent, self._sent[i] = tuple(self._sent[i]), []
         self.timeline.record(i, self._now[i], g, kind, recovered, released, sent)
+
+
+def _answer_maps(channels: ChannelTable, ids, router_cause: bool = False) -> dict:
+    """Each LP's outputs that answer certain inputs alone, {LP: {channel out:
+    the sorted names of the channels in, as a tuple}}: LP mooncake_store's reply
+    on lookup#dp<r> to an engine answers that engine's calls on its lookup#dp<r>
+    (its puts and eviction send nothing); with `router_cause` (`ROUTER_CAUSE`), the router's stream
+    sends answer the stream in, its requests to a prefill frontend traffic's
+    requests, its relays to a decode frontend the relays and traffic's
+    cancels (its timers send nothing)."""
+    out = {}
+    for i in ids:
+        into = [c.name for c in channels.channels_into(i)]
+        if i.name == "mooncake_store":
+            m = {}
+            for c in channels.channels_from(i):
+                back = f"{c.target.name}->{i.name}:{c.name.partition(':')[2]}"
+                if back in into:
+                    m[c.name] = (back,)
+            out[i] = m
+        elif i.name == "router" and router_cause:
+            by = {
+                kind: tuple(sorted(n for n in into if n.endswith(":" + kind)))
+                for kind in ("stream", "http", "relay")
+            }
+            by["relay"] = tuple(sorted(by["relay"] + by["http"]))
+            out[i] = {
+                c.name: by[kind]
+                for c in channels.channels_from(i)
+                if (kind := c.name.rpartition(":")[2]) in by
+            }
+    return out

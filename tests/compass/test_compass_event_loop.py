@@ -8,13 +8,16 @@ and uvicorn's server tick and keep-alive timeout.
 """
 
 import asyncio
+import contextlib
 import errno
 import http.client
 import importlib.util
 import json
 import logging
 import math
+import os
 import queue
+import signal
 import socket
 import threading
 import time
@@ -2725,3 +2728,77 @@ def test_under_admit_a_new_connection_queues_for_its_accept_by_its_head(
     monkeypatch.setenv(ADMIT_ENV, str(params))
     entered, _ = _uvloop_entered(run, monkeypatch, tmp_path, [3000, 1000], new=True)
     assert [seq for seq, _ in entered] == [1, 0]
+
+
+def test_a_stop_s_inf_grant_to_the_loop_s_own_charge_ends_its_run(monkeypatch):
+    """A charge on the loop, a TAR, that a stop elsewhere answers with ``+inf``
+    ends the loop's run as that grant to a select's request would: its clock
+    stops at the charge's start and, with no uvicorn on it, the loop stops."""
+    sent = []
+    rt = LPRuntime(FRONTEND, TABLE, SimpleNamespace(send=sent.append, recv=lambda: (INF, {})))
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    loop = CompassEventLoop()
+    loop.call_soon(charge, 0.5)
+    loop.run_forever()
+    assert sent == [("TAR", 0.5, [], INF)]
+    assert (rt.now, rt.in_run, loop.ended[0], loop.stopped) == (INF, False, 0.0, None)
+    loop.close()
+
+
+def test_a_stop_signal_after_the_run_s_end_cancels_what_uvicorn_still_serves(
+    run, caplog, monkeypatch
+):
+    """A stop elsewhere, frontend-P's, ends this frontend's run at the ``+inf``
+    grant with a request still open, which no grant can finish now: uvicorn's
+    shutdown would wait on it for ever. The stop signal the server takes then
+    cancels it, as uvicorn's graceful timeout would, so the server leaves, and
+    the loop names that signal and what it cancelled (`after_end`)."""
+    monkeypatch.setattr(logging.getLogger("uvicorn"), "propagate", True)
+    stamps, entered, loops = queue.Queue(), threading.Event(), []
+
+    async def app(scope, receive, send):
+        loops.append(asyncio.get_running_loop())
+        entered.set()
+        await asyncio.Event().wait()  # an engine output no grant will bring
+
+    server = uvicorn.Server(
+        uvicorn.Config(
+            HttpChannel(app, _stamp),
+            host="127.0.0.1",
+            port=0,
+            loop="atom.utils.compass_loop:CompassEventLoop",
+            lifespan="off",
+            log_config=None,
+        )
+    )
+    # The traffic LP stamps the request, then idles: once the app holds it,
+    # every LP waits and the run finishes, +inf to the frontend.
+    traffic = _traffic(run, stamps, before_ner=lambda: None)
+    arrival, seq = stamps.get(timeout=10)
+
+    def client():
+        _until(lambda: server.started and run.rt.is_released(HTTP, seq))
+        port = server.servers[0].sockets[0].getsockname()[1]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        conn.request("GET", "/", headers={"x-test-stamp": f"{arrival!r} {seq}"})
+        assert entered.wait(10)
+        _until(lambda: "Waiting for connections to close. (CTRL+C to force quit)"
+               in caplog.messages)
+        os.kill(os.getpid(), signal.SIGTERM)
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            conn.getresponse().read()
+        conn.close()
+
+    thread = threading.Thread(target=client, daemon=True)
+    thread.start()
+    with caplog.at_level(logging.INFO, "uvicorn.error"):
+        server.run()
+    thread.join(10)
+    traffic.join(10)
+    assert not thread.is_alive()
+    assert run.rt.now == INF
+    assert (loops[0].stopped, loops[0].after_end) == (
+        None,
+        {"signal": "SIGTERM", "cancelled": 1},
+    )

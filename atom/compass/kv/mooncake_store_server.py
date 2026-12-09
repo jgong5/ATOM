@@ -5,7 +5,9 @@ share, as Mooncake's master answers them at commit 206d634.
 `Master` holds the index: objects keyed as ATOM keys them, each in its chunk's
 group, the bytes they take against the owners' mounted capacity, and the leases
 and eviction that decide what later lookups find. Every object takes the
-entry's ``chunk_bytes``, or under a pipelined prefill its rank's (`PER_RANK`).
+entry's ``chunk_bytes``, or under a pipelined prefill its rank's (`PER_RANK`);
+a draft object, which only a shell under ``COMPASS_STORE_DRAFT_KEYS=1`` puts,
+its ``draft_chunk_bytes`` (`DRAFT_FIELD`), in a group of its own.
 
 - A group's members share one lease, a deadline that only grows. A query or
   renewal leases each present key's group to its end plus
@@ -41,19 +43,31 @@ socket carries; each payload is pickled:
   channel's queued queries. Its reply, ``(request id, start, lease deadline,
   {present key: publishing engine LP})``, leaves at its job's end, its start
   when it reached the master;
+- with ``COMPASS_STORE_PAST_LEASE_GET=1`` (`PAST_LEASE_GET`, opt-in) also on
+  ``lookup#dp<r>``: ``("get", request id, keys)``, the master call a load's
+  get makes (``batch_get_into``'s ``BatchQuery``) when its copy starts past
+  the lease of the reply it was armed on. It is served as a renewal is, ahead
+  of the queued queries; its reply, of the same form, holds the keys the
+  master holds at its job's end, each one's group leased again to that end
+  plus the TTL (``ReadReplicaList`` grants a fresh read lease): a key evicted
+  since is absent, and the load's all-or-nothing get fails on it
+  (OBJECT_NOT_FOUND);
 - on ``transfer#dp<r>``: ``("put", keys, groups, start, end)``, a save's keys,
   each one's group and the save lane's start and end. Its bytes are taken at
   the start and its objects published at the end, neither before its
   arrival; it gets no reply.
 
 The LP hands in its lookups, the keys they found present, those another
-engine LP published, its renewals and the objects it evicted (`COUNTS`).
+engine LP published, its renewals and the objects it evicted (`COUNTS`), and,
+only once it has served one, its gets (``gets``) and the keys they missed
+(``get_missing_keys``).
 
 With ``clear_between_client_runs`` the Store is emptied at the end of each
 client run, and mounted again at ``capacity_by_client_run``'s next size
 (`MooncakeStoreLP.clear`), as a record's launcher empties it between segments.
 
-What it does not model: contention at the owners, a get's own master call,
+What it does not model: contention at the owners, a get's own master call
+(unless ``COMPASS_STORE_PAST_LEASE_GET=1``, for a load past its lease),
 failures, soft pins, tenants, the owners' allocator and its fragmentation, and
 the eviction thread's phase. The master flags it reads are
 ``--default_kv_lease_ttl``, ``--eviction_high_watermark_ratio``,
@@ -71,9 +85,11 @@ standard library.
 from __future__ import annotations
 
 import argparse
+import collections
 import heapq
 import itertools
 import math
+import os
 import pickle
 import re
 from collections import deque
@@ -94,13 +110,37 @@ TERMS = ("lookup_s", "store_s", "load_s")
 #: ``capacity_by_client_run``: the owners' bytes for client run ``k``, the
 #: last repeating, its first ``capacity_bytes``'s.
 CLIENT_RUN_FIELDS = ("clear_between_client_runs", "capacity_by_client_run")
+#: An optional field only a run under ``COMPASS_STORE_STAGE_STREAM=1`` reads
+#: (`atom.compass.kv.stage_stream.check_terms`): each rank's copy floors, its
+#: windows' chunks and the share of the running forward each kind waits.
+STAGE_FIELD = "stage_stream"
+#: An optional field only a run under ``COMPASS_STORE_DRAFT_KEYS=1`` reads
+#: (`mooncake_store.StoreShell`): the bytes one draft object of
+#: ``ATOM_MOONCAKE_STORE_DRAFT_WINDOW`` takes in its draft rank's pool, a
+#: positive int. A draft object (``{namespace}/draft/w{rank}of{world}/...``) is
+#: in no group, so it is leased and evicted by itself. The real worker states
+#: its ``draft_chunk_bytes`` at startup; an entry whose draft rank's chunk and
+#: pool were scaled for the simulated stage scales it by the same factor.
+DRAFT_FIELD = "draft_chunk_bytes"
+#: The path segment that names a draft object's key
+#: (`kv_store.keys.draft_namespace`).
+DRAFT_SEGMENT = "/draft/w"
 #: The entry's fields a pipelined prefill's writer ranks may each state apart:
 #: a list of one value per rank, ``world`` of them in ATOM's rank order
 #: (``pp_rank x tp + tp_rank``, `pp_aware_rank_and_world`). Its stages hold
 #: different layers, so each stage's chunk takes other bytes, its pools other
 #: slots and its copies other seconds. An entry fitted on one stage's ranks
 #: states each as one value, which every rank takes.
-PER_RANK = ("chunk_bytes", "save_slots", "load_slots", "store_s", "load_s")
+PER_RANK = (
+    "chunk_bytes",
+    "save_slots",
+    "load_slots",
+    "store_s",
+    "load_s",
+    # Per-NIC pools (`mooncake_store.pools`): a master a pool, the writer
+    # rank on the pool's NIC putting there (`Pools`).
+    "capacity_bytes",
+)
 #: A chunk key's rank and world (`kv_store.keys.rank_key_prefix`).
 KEY_RANK = re.compile(r"/w(\d+)of(\d+)/")
 #: The entry's fields the deployment must match.
@@ -136,6 +176,21 @@ COUNTS = ("lookups", "hit_keys", "foreign_hit_keys", "renewals", "evicted")
 ENDPOINT_FILE = "mooncake_store_endpoint.txt"
 #: The eviction thread's wakes and the eviction index's buckets, a second.
 TICKS_PER_S, BUCKETS_PER_S = 100, 10
+#: Set to 1 (opt-in; unset or 0: off), a load whose copy starts past the lease
+#: of the reply it was armed on asks the master for its keys then, as Mooncake's
+#: ``batch_get_into`` does (its own ``BatchQuery``; the read path checks no lease,
+#: master_service.cpp ReadReplicaList, v0.3.14 206d6340), in place of the
+#: shell's refusal (`mooncake_store.PAST_LEASE`): the keys the master still
+#: holds are served and leased again, those it evicted fail the load's get
+#: (OBJECT_NOT_FOUND) and ATOM prefills the request from its HBM hit. Read by
+#: the prefill engine's shell (SIM_P_ENV); this LP serves a ``get`` whatever
+#: its own environment says, and none is sent with the switch off.
+PAST_LEASE_GET = "COMPASS_STORE_PAST_LEASE_GET"
+
+
+def past_lease_get() -> bool:
+    """Whether `PAST_LEASE_GET` is set: a value other than empty or 0."""
+    return os.environ.get(PAST_LEASE_GET, "0") not in ("", "0")
 
 
 class MooncakeStoreRefusal(ValueError):
@@ -197,7 +252,11 @@ def check_entry(entry) -> argparse.Namespace:
         raise MooncakeStoreRefusal(
             f"the run file's {ENTRY} entry lacks {', '.join(missing)}"
         )
-    if extra := sorted(entry.keys() - need - {"fit", *CLIENT_RUN_FIELDS}):
+    if extra := sorted(
+        entry.keys()
+        - need
+        - {"fit", *CLIENT_RUN_FIELDS, STAGE_FIELD, DRAFT_FIELD}
+    ):
         raise MooncakeStoreRefusal(
             f"the run file's {ENTRY} entry has unknown {', '.join(extra)}"
         )
@@ -234,6 +293,10 @@ def check_entry(entry) -> argparse.Namespace:
                 f"{ENTRY}.{name} is {entry[name]!r}, not a positive int"
                 + (" or one a rank" if name in PER_RANK else "")
             )
+    if DRAFT_FIELD in entry and not positive(entry[DRAFT_FIELD]):
+        raise MooncakeStoreRefusal(
+            f"{ENTRY}.{DRAFT_FIELD} is {entry[DRAFT_FIELD]!r}, not a positive int"
+        )
     clear = entry.get("clear_between_client_runs", False)
     if type(clear) is not bool:
         raise MooncakeStoreRefusal(
@@ -390,7 +453,15 @@ class Master:
 
     def size(self, key: str) -> int:
         """The bytes object `key` takes: the entry's ``chunk_bytes``, or the
-        one of the rank its key names where it states one a rank."""
+        one of the rank its key names where it states one a rank; a draft
+        object's, ``draft_chunk_bytes`` (`DRAFT_FIELD`)."""
+        if DRAFT_SEGMENT in key:
+            if DRAFT_FIELD not in self._entry:
+                raise MooncakeStoreRefusal(
+                    f"draft object {key!r}, and the {ENTRY} entry states no "
+                    f"{DRAFT_FIELD}"
+                )
+            return self._entry[DRAFT_FIELD]
         if not isinstance(self.chunk_bytes, list):
             return self.chunk_bytes
         m = KEY_RANK.search(key)
@@ -531,13 +602,104 @@ class Master:
         return g is not None and g.rank is not None and g.deadline == deadline
 
 
+def master_of(entry: dict):
+    """The Store this LP plays for `entry`: one `Master`, or, with
+    ``capacity_bytes`` a list of one size a writer rank, a pool a rank
+    (`Pools`)."""
+    return Pools(entry) if isinstance(entry["capacity_bytes"], list) else Master(entry)
+
+
+class Pools:
+    """Mooncake's per-NIC pools (``mooncake_store.pools``, the 1P2D recipe's
+    ``per_nic``): a master a pool, each with its own owners and capacity, a
+    worker saving to the pool of the NIC its Store client uses. A pipelined
+    prefill puts each stage's rank on its own NIC, so the pool of a chunk is
+    its key's rank (`KEY_RANK`), each pool a `Master` of
+    ``capacity_bytes[rank]``, filling and evicting by itself. A lookup asks
+    every pool for every key and a key is held where its rank's pool holds it,
+    so one call on the LP stands for the concurrent calls Mooncake makes, one
+    a master, at the same keys."""
+
+    def __init__(self, entry: dict) -> None:
+        self.sizes = list(entry["capacity_bytes"])
+        self.masters = [Master({**entry, "capacity_bytes": b}) for b in self.sizes]
+        first = self.masters[0]
+        self.ttl, self.threads, self.chunk_bytes = (
+            first.ttl,
+            first.threads,
+            first.chunk_bytes,
+        )
+
+    def _pool(self, key: str) -> Master:
+        m = KEY_RANK.search(key)
+        if m is None:
+            raise MooncakeStoreRefusal(
+                f"key {key!r} names no rank, and the {ENTRY} entry states a pool a "
+                "rank"
+            )
+        return self.masters[int(m[1])]
+
+    def _split(self, keys, groups=None) -> dict:
+        by = collections.defaultdict(lambda: ([], []))
+        for i, key in enumerate(keys):
+            held = by[id(pool := self._pool(key))]
+            held[0].append(key)
+            held[1].append(None if groups is None else groups[i])
+            by[id(pool)] = held
+        pools = {id(m): m for m in self.masters}
+        return {pools[k]: v for k, v in by.items()}.items()
+
+    def size(self, key: str) -> int:
+        return self._pool(key).size(key)
+
+    def reset(self, capacity) -> None:
+        """Every pool empty, at ``capacity`` a pool (a list), or the entry's
+        sizes scaled to ``capacity`` in all."""
+        if isinstance(capacity, list):
+            sizes = capacity
+        else:
+            sizes = [b * capacity // sum(self.sizes) for b in self.sizes]
+        for master, size in zip(self.masters, sizes, strict=True):
+            master.reset(size)
+
+    def put(self, keys, groups, publisher: str, now: float) -> list:
+        new = []
+        for master, (ks, gs) in self._split(keys, groups):
+            new += master.put(ks, gs, publisher, now)
+        return new
+
+    def publish(self, keys, now: float) -> None:
+        for master, (ks, _) in self._split(keys):
+            master.publish(ks, now)
+
+    def exists(self, keys, now: float) -> dict:
+        present = {}
+        for master, (ks, _) in self._split(keys):
+            present |= master.exists(ks, now)
+        return present
+
+    def next_tick(self, now: float) -> float:
+        return min(master.next_tick(now) for master in self.masters)
+
+    def evict(self, now: float) -> Round:
+        """A round on each pool whose eviction thread runs at `now`."""
+        rounds = [m.evict(now) for m in self.masters if m.next_tick(now) <= now]
+        return Round(
+            max((r.target for r in rounds), default=0.0),
+            sum(r.goal for r in rounds),
+            sum(r.objects for r in rounds),
+            [g for r in rounds for g in r.evicted],
+            [g for r in rounds for g in r.skipped],
+        )
+
+
 class MooncakeStoreLP(StationLP):
     """LP ``mooncake_store``'s loop over `master`: its lookups and renewals on
     the master's handler threads, its puts' starts and ends and the eviction
     thread's rounds as daemon deadlines. `check_plans()` runs at the first
     stamped request, when every engine it serves has planned its pool."""
 
-    def __init__(self, rt, sock, master: Master, *, lookup_s, check_plans):
+    def __init__(self, rt, sock, master, *, lookup_s, check_plans):
         super().__init__(rt, sock, {"master": master.threads})
         self.master, self.per_key, self.hop = master, lookup_s[1], lookup_s[0] / 2
         self._check_plans = check_plans
@@ -563,11 +725,32 @@ class MooncakeStoreLP(StationLP):
                 self._at_time(max(end, arrival), lambda t: self.master.publish(new, t))
 
             self._at_time(max(start, arrival), take)
-        elif kind in ("query", "renew"):
+        elif kind == "save":
+            # COMPASS_STORE_SAVE_PRESENCE=1 (sent only under it): a save whose
+            # windows each asked the master which of their keys it holds, as
+            # ATOM's worker does (BatchExistKey, a read lease on each key found,
+            # master_service.cpp ReadExistence l.3008-3021 at 206d634), and puts
+            # only the rest: each window's found keys leased at its time, no
+            # earlier than the message's arrival, then the put as a "put".
+            keys, groups, start, end, leases = body
+            engine = ch.partition("->")[0]
+            self.counts["save_presence_calls"] = self.counts.get("save_presence_calls", 0) + len(leases)
+            for t_window, found in leases:
+                self._at_time(max(t_window, arrival), lambda t, f=found: self.master.exists(f, t))
+
+            def take_save(now: float) -> None:
+                new = self.master.put(keys, groups, engine, now)
+                self._at_time(max(end, arrival), lambda t: self.master.publish(new, t))
+
+            self._at_time(max(start, arrival), take_save)
+        elif kind in ("query", "renew", "get"):
             calls = self.calls.setdefault(ch, deque())
             call = (kind, identity, *body, arrival)
-            if kind == "renew":  # behind the renewals ahead, before the queries
-                calls.insert(sum(1 for c in calls if c[0] == "renew"), call)
+            # A renewal, or a load's get (`PAST_LEASE_GET`), goes behind the
+            # renewals and gets ahead, before the queries.
+            if kind in ("renew", "get"):
+                ahead = sum(1 for c in calls if c[0] in ("renew", "get"))
+                calls.insert(ahead, call)
             else:
                 calls.append(call)
         else:
@@ -611,6 +794,14 @@ class MooncakeStoreLP(StationLP):
             present = self.master.exists(keys, end)
             if kind == "renew":
                 self.counts["renewals"] += 1
+            elif kind == "get":
+                # Counted only once one is served: a run without leaves the
+                # hand-in as it was.
+                missing = len(keys) - len(present)
+                self.counts["gets"] = self.counts.get("gets", 0) + 1
+                self.counts["get_missing_keys"] = (
+                    self.counts.get("get_missing_keys", 0) + missing
+                )
             else:
                 self.counts["lookups"] += 1
                 self.counts["hit_keys"] += len(present)

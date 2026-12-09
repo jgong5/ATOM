@@ -275,7 +275,9 @@ column `gather_pad_rows` in its place, the gather's pad rows alone, and
 `MOE_IMBALANCE_ENV`, `UNEVEN_ROWS_ENV`, `MOE_MIN_SPREAD_ENV`); `graph_tokens` and
 `graph_query_cached` add those prefill columns (`GRAPH_COLUMNS`) after
 `padding`, at any `dp`, to records stating their prefill buckets
-(`GRAPH_TOKENS_ENV`, `GRAPH_QUERY_CACHED_ENV`); `moe_select` ``insample`` makes each
+(`GRAPH_TOKENS_ENV`, `GRAPH_QUERY_CACHED_ENV`); `short_hinge` at a knee K adds
+the prefill column of that name, max(0, K - Sum N_Q), after the form's columns,
+the vector stating K as `short_knee` (`SHORT_HINGE_ENV`); `moe_select` ``insample`` makes each
 target decode rung adopt the MoE column its fit on all its steps prices nearest
 (`_moe_column`, `MOE_SELECT_ENV`), and ``fallback`` only each rung its records
 cannot hold out, which adopts none under the default rule; `moe_both` adds to
@@ -593,6 +595,10 @@ PHASE_COLUMNS = ("query_cached", "history", "query_square")
 #: prefill token graph.
 GRAPH_TOKENS_ENV = "COMPASS_FIT_GRAPH_TOKENS"
 GRAPH_QUERY_CACHED_ENV = "COMPASS_FIT_GRAPH_QUERY_CACHED"
+#: The prefill column `short_hinge` at this knee, in tokens (a positive whole
+#: number; unset or 0, none): a MoE prefill's floor below the chunk whose
+#: experts' rows fill a tile, its knee set from that roofline, not fitted.
+SHORT_HINGE_ENV = "COMPASS_FIT_SHORT_HINGE"
 #: `moe_imbalance`'s and `uneven_rows`' `min_spread`, `MOE_MIN_SPREAD` when unset.
 MOE_MIN_SPREAD_ENV = "COMPASS_FIT_MOE_MIN_SPREAD"
 MOE_MIN_SPREAD = 0.2
@@ -701,6 +707,7 @@ OPT_IN = (
     *GATHER_COLUMNS,
     *GRAPH_COLUMNS,
     "short",
+    "short_hinge",
 )
 
 
@@ -734,6 +741,8 @@ def _prefill_counts(
         counts += (sum_context(r) - sum_tokens(r),)
     if form == "cached_seqs":
         counts += (cached_seqs(r),)
+    if cols and cols.get("short_hinge"):
+        counts += (max(0, cols["short_hinge"] - sum_tokens(r)),)
     if dp > 1:
         if view.moe_rows is None:
             raise ValueError(
@@ -894,12 +903,16 @@ def _columns(options, draft: bool = False) -> dict:
         "seqs_hinge": options.get("seqs_hinge") or None,
         **{f: bool(options.get(f)) for f in GRAPH_COLUMNS},
         "short": options.get("prefill_short") or None,
+        "short_hinge": options.get("short_hinge"),
     }
     short = cols["short"]
     if short is not None and (
         not isinstance(short, int) or isinstance(short, bool) or short < 1
     ):
         raise ValueError(f"prefill_short is {short!r}, not a positive token count")
+    knee = cols["short_hinge"]
+    if knee is not None and (type(knee) is not int or knee < 1):
+        raise ValueError(f"short_hinge's knee is {knee!r}, not a positive token count")
     if draft:
         return {f: None for f in cols} | {
             "row_padding": False,
@@ -986,6 +999,10 @@ def env_options(environ=None) -> dict:
         raise ValueError(f"{DECODE_SHARED_ENV}={shared} is not 0 or 1 (or moe_tokens)")
     elif _switch(env, DECODE_SHARED_ENV):
         out["decode_shared"] = True
+    if (knee := env.get(SHORT_HINGE_ENV) or "0") != "0":
+        if not knee.isdigit():
+            raise ValueError(f"{SHORT_HINGE_ENV}={knee} is not a whole number of tokens")
+        out["short_hinge"] = int(knee)
     if (gather := env.get(GATHER_ROWS_ENV)) == "pad":
         out["gather_rows"] = "pad"
     elif gather not in (None, "", "0", "1"):
@@ -2589,8 +2606,14 @@ def _fit_store(logs, master, capacity_bytes) -> tuple[dict, dict]:
     for f in apart:  # a pipelined prefill's: one a rank
         entry[f] = [dict(next(iter(by_rank[r])))[f] for r in ranks]
     report = {}
-    for law, count, _, kept in STORE_LAWS.values():
+    for line, (law, count, _, kept) in STORE_LAWS.items():
         x = np.array(rows.get(law, []), dtype=np.float64).reshape(-1, 3)
+        if not len(x):
+            # No line fits it: the scheduler's lookup lines are DEBUG-only, so a
+            # run at INFO states none. The entry leaves the law out, and a run
+            # refuses it until it is stated.
+            report[law] = {"samples": 0, "missing": f"no [OFFLOAD-{line}] line in the logs"}
+            continue
         entry[law], report[law] = _host_law(x[:, :2], x[:, 2], ["fixed", count])
         if apart and law in STORE_PER_RANK:
             each = [
@@ -3839,7 +3862,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         for k, v in c.items():
             cut[k] = cut.get(k, 0) + v
     prefill = list(HISTORY if form == "history" else PREFILL)
-    prefill += ["cached_seqs"] * (form == "cached_seqs") + ["moe_rows"] * (dp > 1)
+    prefill += ["cached_seqs"] * (form == "cached_seqs")
+    prefill += ["short_hinge"] * bool(cols["short_hinge"]) + ["moe_rows"] * (dp > 1)
     prefill += ["serial_moe_rows"] * serial + ["cold_peer_rows"] * cold
     gathered = _gathered(cols)
     prefill += gathered
@@ -4046,6 +4070,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                     vector["kda_chunk"] = KDA_CHUNK
                 if cols["short"]:
                     vector["short_tokens"] = cols["short"]
+                if cols["short_hinge"]:
+                    vector["short_knee"] = cols["short_hinge"]
                 if gathered:
                     vector["ranks"] = dp
                 if (spread := _min_spread(cols)) is not None:
@@ -5014,7 +5040,7 @@ def offload_main(argv) -> None:
     entry, report = fit_offload(args.logs, args.master_flags, args.capacity_bytes)
     Path(args.out).write_text(json.dumps(entry) + "\n")
     for name, fit in report.items():
-        print(f"{name}: {json.dumps(entry[name])} {json.dumps(fit)}")
+        print(f"{name}: {json.dumps(entry.get(name))} {json.dumps(fit)}")
 
 
 def _records_parser(prog: str, description: str) -> argparse.ArgumentParser:

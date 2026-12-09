@@ -58,9 +58,68 @@ Under `copy_contention.RUN_ENV` naming ``load``, each rank's load, its chunks
 times the entry's ``chunk_bytes`` over its lane's start and end, joins the
 engine's `copy_contention.Board`, which its forwards pay for.
 
+``COMPASS_STORE_PAST_LEASE_GET=1`` (`mooncake_store_server.PAST_LEASE_GET`,
+opt-in) asks the master instead, as Mooncake's ``batch_get_into`` does with its
+own ``BatchQuery`` (the master's read path checks no lease; only eviction
+removes an object, and never one whose lease runs): a load whose copy starts
+past its reply's lease sends a ``get`` of its rank's keys on the lookup channel
+as its worker takes it (`StreamCopies.on_start`, under
+``COMPASS_STORE_STAGE_STREAM=1``; at its priced end on the lanes), waits for the
+reply at its end if it has not come, and runs ATOM's ``_do_load_req`` over that
+reply: what the master still holds is served, a key it evicted fails the
+all-or-nothing get (OBJECT_NOT_FOUND) and ATOM prefills the request from its HBM
+hit. No refusal: each such load is counted (``past_lease_loads``,
+``past_lease_gets``, ``past_lease_gets_failed``, the last two only once one is
+asked) and noted on the runtime (`PAST_LEASE_GETS`), which every hand-in of the
+engine carries. A load inside its lease reads its reply as before: an object
+leased cannot be evicted, so the reply is what its get would find.
+
 `process_completions` reports what the ranks' `get_finished`, aggregated over
 the TP group, gave at the previous call, as the engine's aggregation answers
 one poll behind.
+
+``COMPASS_STORE_STAGE_STREAM=1`` prices each copy on its own stage's forward
+stream (`atom.compass.kv.stage_stream`): a copy's windows on the
+entry's ``stage_stream`` floors, each kernel after the forwards its stage's
+host queued ahead of the running one, a save's first pack after its producer,
+every kernel after the copies queued before it on the rank's stream; a load
+fails at the window its reply did not find. Rank `k` of a later stage takes
+its copies at that stage's hand-off of the metadata, on that stage's forwards,
+as the stage reports both on its ``kv_status`` channel; a save's put is sent
+at its end.
+
+``COMPASS_STORE_DRAFT_KEYS=1`` keeps the draft objects of
+``ATOM_MOONCAKE_STORE_DRAFT_WINDOW`` in the Store as ATOM's worker does
+(`kv_store.worker._save_draft_chunks`): a query and a renewal also ask the
+draft keys `_StoreLookup.lookup` and ``renew`` ask (the draft ranks' keys of
+the prompt's read window, `_draft_range`), so the master's reply answers them
+and `_gate_draft_rows` cuts a hit only where a draft object is missing; a
+draft rank's save also puts the draft objects of its request's
+``draft_chunks`` inside its chunks, each in a group of its own at the entry's
+``draft_chunk_bytes`` (`mooncake_store_server.DRAFT_FIELD`). Unset, the shell
+asks and puts the target ranks' keys only, so every hit reaching the read
+window is cut back to its first chunk, d0. Refused without a draft window or
+without the entry's field.
+
+``COMPASS_STORE_PP_REPORT=1`` (opt-in, with ``COMPASS_STORE_STAGE_STREAM=1``
+on a pipelined prefill; `stage_stream.ReportPath`): a later stage's rank's
+finished load (or failed one) is held from the ranks' report until that stage
+has polled after the copy's end, as ATOM's `_downstream_busy_loop` polls (at a
+forward's return, a metadata with no request, an idle pass) and its head
+ingests (`PPKVAggregator`): the request is schedulable once every stage has.
+Counted as ``pp_report_held`` (and ``pp_report_forced``, released by
+`stage_stream.REPORT_GIVEUP_S`), added then. Unset, a load is reported at the
+head's poll after its last rank's end.
+
+``COMPASS_STORE_PP_REPORT_PIPE=1`` (opt-in, with ``COMPASS_STORE_PP_REPORT=1``;
+refused without it; `stage_stream.PIPE_ENV`): ATOM's KV-status poll is
+pipelined one deep (``call_func_with_aggregation``), so a later stage's rank's
+load is held until that stage's SECOND poll after its end, then joins the
+head's report at once (the head ingests a later stage's ``kv_status`` at its
+next poll); the head stage's own ranks' loads come one call late, rank by
+rank (`_pp_head_lag`), and the loads a call completes are reported in it, not
+one call later with the rest of the ranks' report. Counted as
+``pp_pipe_head_lagged``. Unset, nothing changes.
 
 Under a pipelined prefill the writer ranks are every stage's (``world`` =
 stages x TP, ATOM's `pp_aware_rank_and_world`), all kept by the head stage's
@@ -82,6 +141,7 @@ import heapq
 import itertools
 import logging
 import math
+import os
 import pickle
 import threading
 from concurrent.futures import Future
@@ -89,16 +149,217 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 from types import SimpleNamespace
 
+from atom.compass.kv import stage_stream
 from atom.compass.kv.connector import SimulatedKVConnector
 
 logger = logging.getLogger(__name__)
+
+#: ``COMPASS_STORE_SAVE_PRESENCE=1`` (opt-in; unset or 0, nothing changes; any other value refused; with
+#: ``COMPASS_STORE_STAGE_STREAM=1`` and ``COMPASS_STORE_LAUNCHED_QUEUE=1``): each save window is decided at its own start
+#: from what the Store holds then, as ATOM's worker asks the master once a window when its save reaches it
+#: (kv_store/worker.py ``_save_segments`` l.718-764, BatchExistKey, a read lease on each key found): its held runs
+#: are skipped, each run it does not hold is one pack kernel and its put (``_held_runs`` l.170), and the save puts
+#: only those keys. The head's shell keeps a SHADOW of LP mooncake_store's master (`_Shadow`): fed every event the
+#: master has from this engine -- its puts, its windows' leases, its lookups' leases off their replies -- at the
+#: master's own times, and evicting as the master does, it holds exactly the master's objects while this engine
+#: is the Store's only client (refused otherwise). Every lookup reply checks it (``presence_mismatch_keys``).
+SAVE_PRESENCE = "COMPASS_STORE_SAVE_PRESENCE"
+#: ``COMPASS_STORE_SAVE_PERKERNEL=<law json>`` (opt-in, refused without `SAVE_PRESENCE`): a save step's Store-scope
+#: terms a rank, CAL means (s88c3loc/rules/SAVEPX_RULE): ``lookup_win`` (a window's exists call, in place of the
+#: entry's per-window floor), ``enq_seg`` (a pack's host enqueue, before its kernel joins the stream), ``put_chunk``
+#: (in place of the per-chunk floor) and ``fence_rd`` (a fence's own record + destroy outside PP IPC holds).
+SAVE_PERKERNEL = "COMPASS_STORE_SAVE_PERKERNEL"
+#: `SAVE_PERKERNEL`'s law fields, one value a writer rank each.
+PERKERNEL_FIELDS = ("lookup_win", "enq_seg", "put_chunk", "fence_rd")
+#: ``COMPASS_STORE_PUT_OWNER=<law json>`` (opt-in; refused without ``COMPASS_STORE_PUT_NIC=1``, whose hook, stage-NIC
+#: view and Store windows it prices on; unset, nothing changes): each save step's put priced as the record's puts run,
+#: REPLACING `PUT_NIC`'s NIC fluid (no residual fluid term): the floor (the step's own put, SAVEPX's ``put_chunk``) plus
+#: the put's bytes times ``a_R R + a_S S + a_O O + a_N N`` -- R the put's own rank's Store gets in flight (one NIC per
+#: worker, the stage GPU's own; per-NIC pools: that rank's pool and owner, mooncake_store/nic.py l.6-16, config.py
+#: pool_of l.74), S / O the gets of the other ranks whose owners share / do not share its owner's NUMA node
+#: (``numa_of_rank``, the record's owners ``numa:GiB:rdma`` string, kit/store/store.sh l.7 / l.104), N the P->D RDMA
+#: calls of its stage (the P/D connector registers on the same NIC, nic.py l.10-11) -- each time-averaged over the
+#: put's lone duration before its start, as `PUT_NIC` reads its counts. The coefficients come from the CAL record's
+#: own put stamps (SAVE_SEGS, fit160.py). A put with none of these in flight prices at its floor exactly.
+PUT_OWNER = "COMPASS_STORE_PUT_OWNER"
+#: `PUT_OWNER`'s law fields: R / S / O / N, seconds per byte per operation in flight.
+PUT_OWNER_FIELDS = ("R", "S", "O", "N")
+
+
+def put_nic_check(shell) -> bool:
+    """``COMPASS_STORE_PUT_NIC`` (`transfer.PUT_NIC`): on (True) only with `transfer.GET_NIC`'s view of the
+    stage NIC built on `shell` (its ``_get_nic``: `GET_NIC`, `CALL_NIC_PS` and ``COMPASS_KV_CALL_NIC_STORE=1``,
+    on the stage streams); refused without it. Unset: False, nothing read."""
+    from atom.compass.kv import transfer as kv_transfer
+
+    if not kv_transfer.put_nic_on():
+        return False
+    if getattr(shell, "_get_nic", None) is None or getattr(shell, "_stage", None) is None:
+        raise ValueError(
+            f"{kv_transfer.PUT_NIC}=1 prices the puts as {kv_transfer.GET_NIC}=1 prices the gets, on "
+            f"{kv_transfer.CALL_NIC_PS}'s fluid with COMPASS_KV_CALL_NIC_STORE's windows: set all three"
+        )
+    return True
+
+
+def put_owner_law(world: int):
+    """`PUT_OWNER`'s law, checked: ``a_s_per_byte`` {R, S, O, N} finite non-negative seconds per byte, ``numa_of_rank`` one
+    non-negative integer a rank of `world`; None unset. Refused (ValueError) when malformed or without `PUT_NIC`."""
+    import json
+
+    from atom.compass.kv import transfer as kv_transfer
+
+    path = os.environ.get(PUT_OWNER, "")
+    if not path:
+        return None
+    if not kv_transfer.put_nic_on():
+        raise ValueError(f"{PUT_OWNER} is refused without {kv_transfer.PUT_NIC}=1: it replaces that switch's put price")
+    with open(path) as f:
+        law = json.load(f)
+    a = law.get("a_s_per_byte")
+    if not isinstance(a, dict) or set(a) != set(PUT_OWNER_FIELDS):
+        raise ValueError(f"{PUT_OWNER} law {path}: a_s_per_byte must hold exactly {PUT_OWNER_FIELDS}")
+    coef = {}
+    for name in PUT_OWNER_FIELDS:
+        value = a[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"{PUT_OWNER} law {path}: {name} is {value!r}, not finite non-negative seconds per byte")
+        coef[name] = float(value)
+    numa = law.get("numa_of_rank")
+    if (not isinstance(numa, list) or len(numa) != world
+            or any(isinstance(n, bool) or not isinstance(n, int) or n < 0 for n in numa)):
+        raise ValueError(f"{PUT_OWNER} law {path}: numa_of_rank must list {world} non-negative integers, one a rank")
+    sib = [[j for j in range(world) if j != k and numa[j] == numa[k]] for k in range(world)]
+    oth = [[j for j in range(world) if numa[j] != numa[k]] for k in range(world)]
+    return {"coef": coef, "sib": sib, "oth": oth, "path": path, "numa": list(numa)}
+
+
+def save_presence_on() -> bool:
+    """`SAVE_PRESENCE` set to 1; unset or 0 false; any other value refused."""
+    value = os.environ.get(SAVE_PRESENCE, "0")
+    if value not in ("", "0", "1"):
+        raise ValueError(f"{SAVE_PRESENCE}={value!r} is refused: 1 (on), or unset / 0 (off)")
+    return value == "1"
+
+
+def save_perkernel_law(world: int) -> dict | None:
+    """`SAVE_PERKERNEL`'s law, checked (`PERKERNEL_FIELDS`, `world` non-negative seconds each); None unset."""
+    import json
+
+    path = os.environ.get(SAVE_PERKERNEL, "")
+    if path in ("", "0"):
+        return None
+    if not save_presence_on():
+        raise ValueError(f"{SAVE_PERKERNEL} is refused without {SAVE_PRESENCE}=1: the two price a save together")
+    law = json.loads(Path(path).read_text())
+    for name in PERKERNEL_FIELDS:
+        value = law.get(name)
+        if not (
+            isinstance(value, list)
+            and len(value) == world
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 for v in value)
+        ):
+            raise ValueError(f"{SAVE_PERKERNEL} law {path}: {name} is {value!r}, not {world} non-negative seconds")
+    return {name: [float(v) for v in law[name]] for name in PERKERNEL_FIELDS}
+
+
+class _Shadow:
+    """`SAVE_PRESENCE`: LP mooncake_store's master as this engine's own events make it, at the master's times.
+
+    The master (`mooncake_store_server.MooncakeStoreLP`) at each of its times: finishes the calls ending then (a
+    lookup's exists, leasing each key found to the reply's deadline), then runs its events in order (puts' starts
+    and ends, a save's window leases), then an eviction round if one is due. The shadow is fed the same: a reply's
+    lease at the call's end (``deadline - TTL``; first at equal times), a sent put or save at its arrival as the
+    master takes it; `advance` runs them and the rounds up to a time, in the master's order, on the master's own
+    code (`mooncake_store_server.master_of`)."""
+
+    def __init__(self, entry: dict, ttl: float, publisher: str) -> None:
+        from atom.compass.kv import mooncake_store_server as store
+
+        self.master, self.ttl, self.publisher = store.master_of(entry), ttl, publisher
+        self.refusal = store.MooncakeStoreRefusal
+        self.events: list = []  # (time, 0 a finish | 1 an event, order, action)
+        self._order = itertools.count()
+        self.now = -math.inf
+        self.late = 0  # events fed for a time already run past
+        self.refused = 0  # puts the master refuses (it refuses the run)
+
+    def _at(self, t: float, prio: int, action) -> None:
+        if t < self.now:
+            self.late += 1
+        heapq.heappush(self.events, (t, prio, next(self._order), action))
+
+    def advance(self, t: float) -> None:
+        """Run every event and eviction round up to `t`, in the master's order."""
+        master = self.master
+        while True:
+            ne = self.events[0][0] if self.events else math.inf
+            nt = master.next_tick(self.now)
+            at = min(ne, nt)
+            if at > t:
+                break
+            self.now = max(self.now, at)
+            while self.events and self.events[0][0] <= at:
+                _, _, _, action = heapq.heappop(self.events)
+                action(at)
+            if master.next_tick(at) <= at:
+                master.evict(at)
+
+    def held(self, keys: list[str], t: float) -> list[bool]:
+        """Whether the master holds each of `keys` published at `t` (`ReadExistence`)."""
+        self.advance(t)
+        pool = getattr(self.master, "_pool", None)
+        out = []
+        for key in keys:
+            obj = (pool(key) if pool is not None else self.master).objects.get(key)
+            out.append(obj is not None and obj.published)
+        return out
+
+    def replied(self, keys: list[str], deadline: float) -> dict:
+        """A lookup's reply (its keys asked, its lease `deadline`): its exists at the call's end, first at that
+        time; returns a dict the reply's present keys are checked against once it has run."""
+        out: dict = {}
+
+        def finish(now: float) -> None:
+            split = getattr(self.master, "_split", None)
+            parts = split(keys) if split is not None else [(self.master, (keys, None))]
+            for master, (ks, _) in parts:
+                for key in ks:
+                    obj = master.objects.get(key)
+                    if obj is not None and obj.published:
+                        out[key] = obj.publisher
+                        master._lease(obj.group, deadline)
+
+        self._at(deadline - self.ttl, 0, finish)
+        return out
+
+    def saved(self, keys, groups, start: float, end: float, leases, arrival: float, kind: str = "save") -> None:
+        """A put (``"put"``) or a save (``"save"``: its windows' leases first) sent to arrive at `arrival`."""
+        master = self.master
+        if kind == "save":
+            for t_window, found in leases:
+                self._at(max(t_window, arrival), 1, lambda t, f=found: master.exists(f, t))
+
+        def take(now: float) -> None:
+            try:
+                new = master.put(keys, groups, self.publisher, now)
+            except self.refusal:
+                self.refused += 1
+                return
+            self._at(max(end, arrival), 1, lambda t: master.publish(new, t))
+
+        self._at(max(start, arrival), 1, take)
+
 
 #: The run-file key of the entry (`mooncake_store_server.ENTRY`).
 ENTRY = "mooncake_store"
 #: What the shell counts: queries and renewals sent, rank 0's loads, those that
 #: read another instance's saves, its saves of one chunk or more, loads (of any
 #: rank) whose lane starts past their lease, and arrival-time offers, with the
-#: offers the owner stamped later than their message's arrival.
+#: offers the owner stamped later than their message's arrival. Under
+#: COMPASS_STORE_PAST_LEASE_GET=1, once a load past its lease has asked the
+#: master, also ``past_lease_gets`` and ``past_lease_gets_failed`` (those whose
+#: answer missed a key), added then, so a run without them counts as before.
 COUNTS = (
     "lookups",
     "renewals",
@@ -111,15 +372,37 @@ COUNTS = (
 )
 #: The refusal a load whose lane starts past its lease hands in.
 PAST_LEASE = "mooncake_store:a load starts past its lease"
+#: Under COMPASS_STORE_PAST_LEASE_GET=1, the runtime attribute and hand-in
+#: section (`atom.compass.run.PAST_LEASE_GETS`) that note each load whose copy
+#: started past its lease and asked the master: its request, rank, start, lease
+#: deadline, lateness, when it asked, the keys it asked and missed, and whether
+#: it was served.
+PAST_LEASE_GETS = "past_lease_gets"
 #: Wall seconds a shell waits for LP mooncake_store to name its endpoint, and
 #: how often it looks.
 ENDPOINT_WAIT_S, ENDPOINT_LOOK_S = 300.0, 0.05
+
+
+def _clock_kv_store_scheduler() -> None:
+    """Have the kv_store scheduler's clock reads -- its lookup pins, its save
+    backoff and its loads' dispatch stamps -- take the LP clock in a simulated
+    process (`atom.utils.time_shim`), where mooncake_store's own sites read
+    `clock.now` and the tree's core reads the wall clock."""
+    try:
+        from atom.kv_transfer.offload.kv_store import scheduler
+    except ImportError:  # a tree with no kv_store split
+        return
+    import atom.utils.time_shim as shim
+
+    scheduler.time = shim
 
 
 def substitute() -> None:
     """Build this module's halves for every `mooncake_store` connector from now
     on, and `MultiShell` for a `multi`."""
     from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
+
+    _clock_kv_store_scheduler()
 
     registry = KVConnectorFactory._registry
     registry["mooncake_store"] = registry["mooncake_store"] | {
@@ -169,10 +452,12 @@ class StandInClient:
     def exists(self, keys):
         return [int(k in self.answer) for k in keys]
 
-    def put(self, keys, ptrs, sizes, group_ids=None):
+    def put(self, keys, ptrs, sizes, group_ids=None, *, tally=""):
+        # `tally` names the op a real client counts the call under (the 1P2D
+        # repro's draft window puts its draft chunks under "draft_").
         return [0] * len(keys)
 
-    def get(self, keys, ptrs, sizes):
+    def get(self, keys, ptrs, sizes, *, tally=""):
         return [self.size(k) if k in self.answer else self.missing for k in keys]
 
     def stats(self) -> dict:
@@ -372,6 +657,9 @@ class StoreShell:
     # Its loads start in `schedule()`, as before ATOM's Store loaded ahead of
     # it (`KVConnectorFactory.loads_early` reads this off the class).
     supports_early_load = False
+    #: The draft ranks whose draft objects the shell asks and puts under
+    #: ``COMPASS_STORE_DRAFT_KEYS=1``; None unset.
+    _draft_keyed: frozenset | None = None
 
     def __init__(self, config) -> None:
         from atom.compass import run as compass_run
@@ -430,13 +718,20 @@ class StoreShell:
             scheduler.AsyncStoreLookup = made
         self._lookup = self._inner._lookup_client
         backend = self._lookup.backend
-        [pool] = backend._pools  # one master, as LP mooncake_store's launch holds
+        # One master, or per-NIC pools LP mooncake_store plays as one Store a
+        # rank a pool (`Pools`): a lookup asks it once for the keys each pool
+        # would be asked, at once, for.
+        pool = backend._pools[0]
+        backend._pools = [pool]
+        pool.executor = None
         self._client = StandInClient(
-            pool.pool.master, entry["chunk_bytes"], store.Master(entry).size
+            pool.pool.master, entry["chunk_bytes"], store.master_of(entry).size
         )
         pool.client = self._client
         self.chunk, self._world = self._inner.chunk_size, backend._world
         self._namespace = self._inner._namespace
+        if os.environ.get("COMPASS_STORE_DRAFT_KEYS", "0") == "1":
+            self._draft_keyed = self._init_draft_keys(entry, backend)
         self._ranks = []
         for k in range(self._world):
             rank = MooncakeStoreOffloadConnector(config)
@@ -452,9 +747,64 @@ class StoreShell:
         self._getfab = None
         self._copying: dict = {}  # job -> its copy on the Board, till answered
         self._fabric_setup(run, me, dp, terms)
+        if self._getfab is not None and stage_stream.enabled():
+            from atom.compass.kv import fabric
+
+            # A stage stream's copies bypass the lanes the owner model defers.
+            raise fabric.FabricRefusal(
+                f"the fabric entry runs the Store owner model and {stage_stream.ENV}=1 "
+                "prices the Store's copies on their stage's stream: each prices the "
+                "load windows, so take one"
+            )
         # `copy_contention.RUN_ENV` tracking loads: each rank's load lanes'
         # copies, handed to the engine's forwards (`_queue`).
         self._board = contention.board("load")
+        self._stage = None
+        stage_stream.check_pipe()  # COMPASS_STORE_PP_REPORT_PIPE=1: refused without its report
+        if stage_stream.enabled():
+            if self._board is not None:
+                # A stage stream's copies leave the lanes (`_stage_queue`), so
+                # the Board would see none of its loads.
+                raise ValueError(
+                    "copy_contention.RUN_ENV naming load tracks the Store's load "
+                    f"lanes, and {stage_stream.ENV}=1 prices the copies on their "
+                    "stage's stream: take one"
+                )
+            self._init_stage_stream(config, entry)
+        elif stage_stream.note_at_price() or stage_stream.launched_queue():
+            raise ValueError(
+                f"{stage_stream.NOTE_ENV}=1 and {stage_stream.LAUNCHED_ENV}=1 price the "
+                f"copies on their stage's stream: set {stage_stream.ENV}=1 with them"
+            )
+        # COMPASS_KV_CALL_NIC_STORE=1: the Store's windows come off its stage streams.
+        from atom.compass.kv import connector as kv_connector
+
+        if kv_connector.call_nic_store_on() and self._stage is None:
+            raise ValueError(
+                f"{kv_connector.CALL_NIC_STORE}=1 reads the Store's windows off its stage "
+                f"streams: set {stage_stream.ENV}=1"
+            )
+        # COMPASS_STORE_PUT_NIC=1: each save step's put on the head's view of its stage NIC (`_put_price`).
+        if put_nic_check(self):
+            self._stage.put_price = self._put_price
+        # COMPASS_STORE_PUT_OWNER=<law>: that put priced from the record's own put stamps instead (`_put_price`).
+        self._put_owner = put_owner_law(self._world)
+        if self._put_owner is not None:
+            logger.info(
+                "compass: %s PUT_OWNER on: law %s, a_s_per_byte %s, numa_of_rank %s (replaces PUT_NIC's put fluid)",
+                ENTRY,
+                self._put_owner["path"],
+                self._put_owner["coef"],
+                self._put_owner["numa"],
+            )
+        # COMPASS_STORE_PAST_LEASE_GET=1: a load past its lease asks the master.
+        self._past_get = store.past_lease_get()
+        if self._past_get and self._stage is not None:
+            self._stage.on_start = self._stage_started
+        # COMPASS_STORE_SAVE_PRESENCE=1 (+ COMPASS_STORE_SAVE_PERKERNEL): each save window decided at its start.
+        self._shadow = self._pk = None
+        if save_presence_on():
+            self._init_save_presence(entry, rt)
         self._tp = KVOutputAggregator(world_size=self._world)
         self._held = None  # what the ranks reported at the previous call
         self._socks: dict = {}  # channel -> its DEALER
@@ -469,9 +819,56 @@ class StoreShell:
         self._offered: list = []
         self._lock = threading.Lock()
         self.counts = dict.fromkeys(COUNTS, 0)
+        if getattr(self, "_pp_path", None) is not None:
+            self.counts |= {"pp_report_held": 0, "pp_report_forced": 0}
+            if getattr(self, "_pp_polls", 1) > 1:  # COMPASS_STORE_PP_REPORT_PIPE=1
+                self.counts |= {"pp_pipe_head_lagged": 0}
+        if self._stage is not None and stage_stream.note_at_price():
+            self.counts |= {"late_notes": 0}  # forwards heard of after a step past their launch start
+        if self._stage is not None and getattr(self._stage, "_holds", False):
+            # COMPASS_PP_IPC_HOLD=1: fences held by a PP IPC hold, and their seconds.
+            self.counts |= {"hold_waits": 0, "hold_wait_s": 0.0}
+            self._stage.counts = self.counts
+        if self._shadow is not None:
+            self.counts |= {"presence_windows": 0, "presence_found": 0, "presence_runs": 0,
+                            "presence_mismatch_keys": 0, "presence_late_events": 0, "presence_refused": 0}
+        if getattr(self._stage, "put_price", None) is not None:  # COMPASS_STORE_PUT_NIC=1
+            self.counts |= {"put_nic_puts": 0, "put_nic_slowed": 0, "put_nic_extra_s": 0.0}
+        if getattr(self, "_put_owner", None) is not None:  # COMPASS_STORE_PUT_OWNER: put_nic_* stay 0 (replaced)
+            self.counts |= {"put_owner_puts": 0, "put_owner_slowed": 0, "put_owner_extra_s": 0.0}
         self.offered_late_s = 0.0  # the latest offer's lateness, at most
         if self._offer is None:
             self._install_flush()
+
+    def _init_save_presence(self, entry: dict, rt) -> None:
+        """`SAVE_PRESENCE`: refused off the stage stream's launched queue, with a Store emptied between client runs
+        or with another engine on the Store (the shadow sees this engine's events only), or with a hop no shorter
+        than the steps' margin (a reply must be in before a window it may change is decided)."""
+        from atom.compass.kv import mooncake_store_server as store
+
+        if self._stage is None or not stage_stream.launched_queue():
+            raise ValueError(
+                f"{SAVE_PRESENCE}=1 decides each save window on its stage's stream: set "
+                f"{stage_stream.ENV}=1 and {stage_stream.LAUNCHED_ENV}=1"
+            )
+        if any(field in entry for field in store.CLIENT_RUN_FIELDS):
+            raise ValueError(f"{SAVE_PRESENCE}=1 shadows a Store never emptied: the entry states {store.CLIENT_RUN_FIELDS}")
+        target = rt.table.channel(self._xfer).target
+        others = sorted(c.name for c in rt.table.channels_into(target) if c.source != rt.me)
+        if others:
+            raise ValueError(
+                f"{SAVE_PRESENCE}=1 shadows the Store from this engine's own calls, and other engines call it: "
+                f"{', '.join(others)}"
+            )
+        if not self._hop < stage_stream.NOTE_MARGIN_S:
+            raise ValueError(
+                f"{SAVE_PRESENCE}=1: the Store hop {self._hop} s is not shorter than the steps' margin "
+                f"{stage_stream.NOTE_MARGIN_S} s"
+            )
+        self._shadow = _Shadow(entry, self._ttl, self._me)
+        self._shadow_checks: list = []  # (call end, shadow's present, reply's present)
+        self._pk = save_perkernel_law(self._world)
+        self._stage.save_step = self._save_step
 
     def _fabric_setup(self, run: dict, me: str, dp: int, terms: dict) -> None:
         """Under the Store owner model where it moves windows: deferred load
@@ -522,6 +919,61 @@ class StoreShell:
             keys += chunk_keys(self._namespace, rank, self._world, hashes, first, last)
         return keys
 
+    # -- COMPASS_STORE_DRAFT_KEYS=1 -------------------------------------------
+
+    @staticmethod
+    def _init_draft_keys(entry: dict, backend) -> frozenset:
+        """The draft ranks ATOM's lookup asks draft objects of; refused without
+        a draft window (``ATOM_MOONCAKE_STORE_DRAFT_WINDOW``) or without the
+        entry's ``draft_chunk_bytes``."""
+        from atom.compass.kv.mooncake_store_server import DRAFT_FIELD
+
+        if getattr(backend, "draft_window", None) is None:
+            raise ValueError(
+                "COMPASS_STORE_DRAFT_KEYS=1 keys the draft objects of a draft "
+                "window, and this engine runs none (ATOM_MOONCAKE_STORE_DRAFT_WINDOW "
+                "unset, or no DSpark draft reading a sliding window)"
+            )
+        if DRAFT_FIELD not in entry:
+            raise ValueError(
+                f"COMPASS_STORE_DRAFT_KEYS=1 puts draft objects, and the run file's "
+                f"{ENTRY} entry states no {DRAFT_FIELD} for their bytes"
+            )
+        return frozenset(backend.draft_ranks)
+
+    def _draft_lookup_keys(self, seq, first: int, last: int | None) -> list[str]:
+        """The draft keys ATOM's Store lookup asks with `seq`'s rank keys of
+        chunks ``[first, last)``: a query's (`last` None), the prompt's read
+        window ``_draft_range``; a renewal's, the window's chunks from
+        ``max(first, d0)`` to `last` (`_StoreLookup.renew`)."""
+        from atom.kv_transfer.offload.mooncake_store.keys import DIGEST_BYTES
+        from atom.kv_transfer.offload.mooncake_store.scheduler import (
+            prompt_chunk_hashes,
+        )
+
+        backend = self._lookup.backend
+        hashes = prompt_chunk_hashes(seq, self.chunk)
+        chunks = len(hashes) // DIGEST_BYTES
+        if last is None:
+            return backend._draft_keys(hashes, backend._draft_range(seq, chunks))
+        last = min(last, chunks)
+        d0 = backend._draft_range(seq, last).start
+        return backend._draft_keys(hashes, range(max(first, d0), last))
+
+    def _draft_save_keys(self, k: int, req, first: int, end: int) -> list[str]:
+        """Rank `k`'s draft objects a save of chunks ``[first, end)`` of `req`
+        puts, as ATOM's worker does (`_draft_chunks_of`): its ``draft_chunks``
+        inside them, a draft rank's only; none unset."""
+        from atom.kv_transfer.offload.mooncake_store.keys import draft_chunk_keys
+
+        span = getattr(req, "draft_chunks", None)
+        if self._draft_keyed is None or k not in self._draft_keyed or span is None:
+            return []
+        lo, hi = max(int(span[0]), first), min(int(span[1]), end)
+        if lo >= hi:
+            return []
+        return draft_chunk_keys(self._namespace, k, self._world, req.chunk_hashes, lo, hi)
+
     def _call(self, kind: str, fn, args) -> Future:
         """A query (`fn` ``_query``, `args` the sequence and its lookup id) or a
         renewal (``_renew``, the sequence and its tokens' range) the lookup
@@ -529,8 +981,13 @@ class StoreShell:
         future, rt, seq = _Reply(self), self._rt, args[0]
         if kind == "query":
             keys = self._keys(seq, 0, None)
+            if getattr(self, "_draft_keyed", None) is not None:
+                keys += self._draft_lookup_keys(seq, 0, None)
         else:
-            keys = self._keys(seq, args[1] // self.chunk, args[2] // self.chunk)
+            first, last = args[1] // self.chunk, args[2] // self.chunk
+            keys = self._keys(seq, first, last)
+            if getattr(self, "_draft_keyed", None) is not None:
+                keys += self._draft_lookup_keys(seq, first, last)
         if not keys or not rt.in_run:
             # Nothing a master would be asked, which ATOM answers itself (0),
             # or no clock to ask it on, outside the run: no answer, and a
@@ -632,10 +1089,13 @@ class StoreShell:
             self._socks[ch] = sock
         return self._socks[ch]
 
-    def _send(self, ch: str, payload) -> None:
+    def _send(self, ch: str, payload) -> float:
+        """Send `payload` on `ch` now; return its arrival."""
         rt = self._rt
-        header = pickle.dumps((ch, *rt.stamp_send(ch)))
+        stamp = rt.stamp_send(ch)
+        header = pickle.dumps((ch, *stamp))
         self._socket(ch).send_multipart([header, pickle.dumps(payload)])
+        return stamp[0]
 
     def _take(self) -> None:
         """On the step loop in a run: flush the queued offers, then take every
@@ -693,6 +1153,22 @@ class StoreShell:
         rid, start, deadline, present = reply
         with self._lock:
             kind, fn, args, future, keys = self._calls.pop(rid)
+        shadow = self.__dict__.get("_shadow")
+        if shadow is not None:  # SAVE_PRESENCE: the master's exists at the call's end, checked once it has run
+            self._shadow_checks.append((deadline - self._ttl, shadow.replied(keys, deadline), present))
+        if kind == "get":  # COMPASS_STORE_PAST_LEASE_GET=1: a load's get
+            req, k = args
+            logger.info(
+                "compass: mooncake_store get of %s for rank %d at %r: %d of %d "
+                "keys present",
+                req.req_id,
+                k,
+                self._rt.now,
+                len(present),
+                len(keys),
+            )
+            future.set_result(present)
+            return
         seq = args[0]
         sid = args[1] if kind == "query" else str(seq.id)
         logger.info(
@@ -732,6 +1208,557 @@ class StoreShell:
             self._client.answer = {}
 
     # -- the ranks' copies ---------------------------------------------------
+
+    # -- COMPASS_STORE_STAGE_STREAM=1 -----------------------------------------
+
+    def device_forward(self, window) -> None:
+        """The head stage's forward returned: its launch and device run,
+        `window` (`HostDeviceRecurrence.window`), join the head stage's
+        timeline (`stage_stream.StageTimeline`), unless it joined at its
+        price."""
+        if window is not None and getattr(self, "_stage", None) is not None:
+            if not stage_stream.priced_here():  # else added at its price
+                self._timelines[0].add(*window)
+
+    def priced_forward(self, window) -> None:
+        """``COMPASS_STORE_NOTE_AT_PRICE=1``: the head stage's forward, priced:
+        its launch and device run join its stage's timeline now
+        (`stage_stream.price_hook`)."""
+        if window is not None and getattr(self, "_stage", None) is not None:
+            self._note_late(window)
+            self._timelines[0].add(*window)
+
+    def _note_late(self, window) -> None:
+        """Count a forward heard of after a step past its launch start was decided."""
+        decided = self.__dict__.get("_decided")
+        if decided is not None and window[0] < decided:
+            self.counts["late_notes"] += 1
+
+    def _init_stage_stream(self, config, entry: dict) -> None:
+        """Each rank's copies on its stage's stream (`stage_stream`): the
+        entry's ``stage_stream`` floors, a timeline a stage (the head's from
+        its own forwards, a later stage's from its notes), the ranks'
+        workers."""
+        from atom.compass.kv import connector
+
+        self._stage_terms = stage_stream.check_terms(entry)
+        # ATOM keeps the stage count on the config itself ().
+        pp = int(getattr(config, "pipeline_parallel_size", 1) or 1)
+        if self._world % pp:
+            raise ValueError(f"world {self._world} is no multiple of {pp} stages")
+        self._per_stage = self._world // pp
+        self._timelines = [stage_stream.StageTimeline() for _ in range(pp)]
+        workers = [{"load": r.load_workers, "save": r.save_workers} for r in self._ranks]
+        # COMPASS_STORE_LAUNCHED_QUEUE=1: a copy waits for the work queued on its
+        # stream at its enqueue; on a pipeline the head must know a later stage's
+        # forward from its price (COMPASS_STORE_NOTE_AT_PRICE=1) for that.
+        launched = stage_stream.launched_queue()
+        if launched and pp > 1 and not stage_stream.note_at_price():
+            raise ValueError(
+                f"{stage_stream.LAUNCHED_ENV}=1 on {pp} pipeline stages needs "
+                f"{stage_stream.NOTE_ENV}=1: a later stage's forward in launch reaches "
+                "the head only when its call returns otherwise"
+            )
+        # COMPASS_PP_IPC_HOLD=1: the stages' PP IPC holds hold the copies'
+        # fences (refused without COMPASS_STORE_LAUNCHED_QUEUE=1; inert
+        # without a pipeline priced under PP_IPC and EVENT_SYNC).
+        from atom.compass.runner.pp_send import hold_active
+
+        holds = hold_active() and pp > 1
+        self._stage = stage_stream.StreamCopies(
+            workers,
+            [self._timelines[k // self._per_stage] for k in range(self._world)],
+            self._stage_terms["share"],
+            launched=launched,
+            **({"holds": True} if holds else {}),
+        )
+        self._stage_seq = itertools.count()
+        self._stage_pending: dict = {}  # seq -> {stage: [(rank, kind, req)]}
+        if connector.call_nic_store_on():
+            # COMPASS_KV_CALL_NIC_STORE=1: each rank's get / put windows reach the
+            # serving stage on its NIC (`_record_window`).
+            self._stage.on_window = self._record_window
+        from atom.compass.kv import transfer as kv_transfer
+
+        self._get_nic = None
+        if kv_transfer.get_nic_on():
+            # COMPASS_STORE_GET_NIC=1: each load window's get priced on its stage NIC's
+            # fluid (`_get_price`), from the stages' P->D calls (the head's own, the later
+            # stages' notes) and the ranks' windows as the head decides them.
+            if not (connector.call_nic_store_on() and kv_transfer.call_nic_ps_on()):
+                raise ValueError(
+                    f"{kv_transfer.GET_NIC}=1 prices the gets on {kv_transfer.CALL_NIC_PS}'s fluid with "
+                    f"{connector.CALL_NIC_STORE}'s windows: set both"
+                )
+            path = os.environ.get(kv_transfer.CALL_LAW, "")
+            self._get_nic = (kv_transfer.GetNicLaw.load(path), kv_transfer.PSLaw.load(path))
+            if len(self._get_nic[0].store_get_chunk_bytes) != pp:
+                raise ValueError(f"the get law states {len(self._get_nic[0].store_get_chunk_bytes)} stages, the run {pp}")
+            if len(self._get_nic[0].store_get_floor_s_per_chunk) != self._world:
+                raise ValueError(
+                    f"the get law states a per-chunk get floor for {len(self._get_nic[0].store_get_floor_s_per_chunk)} "
+                    f"ranks, the run {self._world}"
+                )
+            self._pd_done = [kv_transfer.Wire() for _ in range(pp)]
+            self._pd_live: list = [() for _ in range(pp)]
+            self._win = [(kv_transfer.Wire(), kv_transfer.Wire()) for _ in range(self._world)]
+            self._stage.get_price = self._get_price
+        connector.DEVICE_WATCHERS.add(self)
+        # COMPASS_STORE_PP_REPORT=1: a later stage's finished loads reach the
+        # scheduler as its polls report them (`stage_stream.ReportPath`).
+        self._pp_path = None
+        if stage_stream.report_enabled() and pp > 1:
+            kv = getattr(config, "kv_transfer_config", None)
+            self._pp_path = stage_stream.ReportPath(pp, stage_stream.idle_poll_s(kv))
+            self._pp_end: dict = {}  # (request, rank) -> its load's end
+            self._pp_hold: list = []  # (rank, stage, field, completion, end)
+            # COMPASS_STORE_PP_REPORT_PIPE=1: the poll that carries a later stage's
+            # report, and the head stage's ranks' loads of the previous call.
+            self._pp_polls = 1
+            if stage_stream.pipe_enabled():
+                self._pp_polls = 2
+                self._pp_lag0: dict = {}  # head-stage rank -> (finished, failed) loads
+                logger.info(
+                    "compass: Store PP report pipelined: on, a later stage's load at its poll %d "
+                    "after the copy's end, idle poll %s s",
+                    self._pp_polls,
+                    self._pp_path.idle_s,
+                )
+
+    def _record_window(self, k: int, kind: str, start: float, end: float) -> None:
+        """``COMPASS_KV_CALL_NIC_STORE=1``: rank `k`'s Store window ``[start, end]``
+        (``'get'`` / ``'put'``) to the fluid of the serving stage on its NIC: the
+        head's own at once, a later stage's with the next Store metadata the head
+        sends it (`stage_stream.windows_out`). A stage serves its first rank's
+        writes (``tp0``), so only that rank's windows share them."""
+        from atom.compass.kv import connector
+
+        if getattr(self, "_get_nic", None) is not None:  # COMPASS_STORE_GET_NIC: the head's own view
+            gets, puts = self._win[k]
+            (gets if kind == "get" else puts).add(start, end)
+        if k % self._per_stage:
+            return
+        stage = k // self._per_stage
+        if stage == 0:
+            connector.add_store_windows([(kind, start, end)])
+        else:
+            stage_stream.windows_out(stage, kind, start, end)
+
+    def _get_price(self, k: int, t: float, pre: float) -> float:
+        """``COMPASS_STORE_GET_NIC=1``: the seconds of rank `k`'s load-window get
+        starting at `t` that the entry prices `pre`: its chunks (``pre`` over the entry's
+        per-chunk get) times the stage's chunk bytes, at ``min(Rg, pg C / (n_pd + pg
+        (n_get + 1) + pp n_put))`` (`transfer.GET_NIC`), Rg and C each over the entry's
+        Store layout (`transfer.GET_LAYOUT`: 1.0 on the entry the law was fitted with)."""
+        from atom.compass.kv import connector
+        from atom.compass.kv.transfer import spans_average
+
+        law, ps = self._get_nic
+        stage = k // self._per_stage
+        per_chunk = self._stage_terms["load"][k][1]
+        chunks = round(pre / per_chunk)
+        nbytes = chunks * law.store_get_chunk_bytes[stage]
+        f = law.layout(k, per_chunk)  # the entry's Store layout over the law's (GET_LAYOUT)
+        rg = law.store_get_solo_bytes_per_s[stage] / f
+        lone = nbytes / rg
+        if stage == 0:
+            own = connector.pd_state()
+            done, live = own if own is not None else (self._pd_done[0], ())
+        else:
+            done, live = self._pd_done[stage], self._pd_live[stage]
+        n_pd = spans_average(done, live, t - lone, t)
+        gets, puts = self._win[k]
+        w = n_pd + ps.call_ps_get_weight * (gets.count(t) + 1) + ps.call_ps_put_weight * puts.count(t)
+        rate = min(rg, ps.call_ps_get_weight * (ps.call_ps_nic_bytes_per_s / f) / w)
+        return nbytes / rate if nbytes else pre
+
+    def _put_price(self, copy, i: int, t: float, post: float) -> float:
+        """``COMPASS_STORE_PUT_NIC=1``: the post of save step `i` of `copy` (its put, plus the entry's fixed
+        term on the copy's last step), the put starting at `t`: its chunks (the put over the rank's per-chunk
+        put -- `SAVE_PERKERNEL`'s ``put_chunk``, else the entry's) times the stage's chunk bytes, at ``min(Rf,
+        pp C / (n_pd + pg n_get + pp (n_put + 1)))`` (`transfer.PUT_NIC`), Rf a chunk's bytes over that
+        per-chunk put, the counts averaged over the put's lone duration before `t`: the stage's calls as
+        `_get_price` reads them, the rank's other get / put windows. Where the fluid leaves the put its
+        floor's rate, the post comes back as it was."""
+        from atom.compass.kv import connector
+        from atom.compass.kv.transfer import spans_average_local
+
+        law, ps = self._get_nic
+        k = copy.rank
+        stage = k // self._per_stage
+        fixed, _, _, per_chunk = self._stage_terms["save"][k]
+        floor = self._pk["put_chunk"][k] if self._pk is not None else per_chunk
+        tail = fixed if i == len(copy.steps) - 1 else 0.0  # the fixed term ends the save's last step
+        put = post - tail
+        chunks = round(put / floor) if floor > 0 else 0
+        if chunks <= 0:
+            return post
+        cb = law.store_get_chunk_bytes[stage]
+        a = t - chunks * floor  # the put alone, at its floor
+        if stage == 0:
+            own = connector.pd_state()
+            done, live = own if own is not None else (self._pd_done[0], ())
+        else:
+            done, live = self._pd_done[stage], self._pd_live[stage]
+        gets, puts = self._win[k]
+        po = getattr(self, "_put_owner", None)
+        if po is not None:  # COMPASS_STORE_PUT_OWNER: the record's put law, in place of the fluid below
+            c = po["coef"]
+            per_byte = (
+                c["R"] * spans_average_local(gets, (), a, t)
+                + c["S"] * sum(spans_average_local(self._win[j][0], (), a, t) for j in po["sib"][k])
+                + c["O"] * sum(spans_average_local(self._win[j][0], (), a, t) for j in po["oth"][k])
+                + c["N"] * spans_average_local(done, live, a, t)
+            )
+            extra = chunks * cb * per_byte
+            if not math.isfinite(extra) or extra < 0:
+                raise ValueError(f"{PUT_OWNER}: a put's extra came out {extra!r}")
+            self.counts["put_owner_puts"] += 1
+            if extra > 0:
+                self.counts["put_owner_slowed"] += 1
+                self.counts["put_owner_extra_s"] += extra
+            return post + extra
+        w = (spans_average_local(done, live, a, t) + ps.call_ps_get_weight * spans_average_local(gets, (), a, t)
+             + ps.call_ps_put_weight * (spans_average_local(puts, (), a, t) + 1.0))
+        cap = ps.call_ps_put_weight * ps.call_ps_nic_bytes_per_s / w
+        self.counts["put_nic_puts"] += 1
+        if cap * floor >= cb:  # the floor's rate or more: the put as it was
+            return post
+        extra = chunks * cb / cap - put
+        self.counts["put_nic_slowed"] += 1
+        self.counts["put_nic_extra_s"] += extra
+        return post + extra
+
+    def _take_pd(self, note) -> None:
+        """``COMPASS_STORE_GET_NIC=1``: a later stage's P->D calls off its note."""
+        pd = getattr(note, "pd", None)
+        if pd is None or getattr(self, "_get_nic", None) is None:
+            return
+        done, live = pd
+        for s, e in done:
+            self._pd_done[note.pp_rank].add(s, e)
+        self._pd_live[note.pp_rank] = tuple(live)
+
+    def _stage_meta(self, meta) -> None:
+        """Number `meta` when it holds Store work; queue the head stage's
+        ranks' copies now, and hold a later stage's for its hand-off."""
+        work = [
+            (kind, req)
+            for req in meta.requests
+            for kind, spec in (("load", req.load_spec), ("save", req.save_spec))
+            if spec is not None
+        ]
+        if not work:
+            return
+        seq = next(self._stage_seq)
+        meta.compass_stage_seq = seq
+        now = self._rt.read_clock()
+        for k, rank in enumerate(self._ranks):
+            stage = k // self._per_stage
+            for kind, req in work:
+                if not (rank._do_load if kind == "load" else rank._do_save):
+                    continue
+                if stage == 0:
+                    self._stage_queue(k, kind, req, now)
+                else:
+                    held = self._stage_pending.setdefault(seq, {})
+                    held.setdefault(stage, []).append((k, kind, req))
+
+    def _stage_queue(self, k: int, kind: str, req, t: float) -> None:
+        """Queue rank `k`'s copy of `req`, handed over at `t`, its steps from
+        the request's last reply (`stage_stream.load_steps`, `save_steps`)."""
+        from atom.kv_transfer.offload.mooncake_store.keys import chunk_keys
+
+        first, end = self._chunks(kind, req)
+        n = end - first
+        deadline, present = self._leases.get(str(req.req_id), (-math.inf, {}))
+        keys = (
+            chunk_keys(self._namespace, k, self._world, req.chunk_hashes, first, end)
+            if n
+            else []
+        )
+        terms = self._stage_terms
+        if kind == "load":
+            size = terms["load_window"][k]
+            fails = next(
+                (
+                    w
+                    for w, i in enumerate(range(0, n, size))
+                    if any(key not in present for key in keys[i : i + size])
+                ),
+                None,
+            )
+            steps = stage_stream.load_steps(terms["load"][k], size, n, fails) if n else []
+        elif self.__dict__.get("_shadow") is not None:  # SAVE_PRESENCE: each window decided at its start
+            size = terms["save_window"][k]
+            steps = [None] * len(range(n, 0, -size)) if n else []
+            lease = {"deadline": deadline, "present": present, "pres": self._presence_of(k, req, first, end, keys, size)}
+            copy = stage_stream.Copy(k, kind, req, t, steps, n, producer=True, extra=lease)
+            if self._pk is not None:
+                copy.fence_rd = self._pk["fence_rd"][k]
+            self._stage.queue(copy)
+            return
+        else:
+            size = terms["save_window"][k]
+            # ATOM's worker takes a save's windows highest first.
+            missing = [
+                sum(key not in present for key in keys[max(0, i - size) : i])
+                for i in range(n, 0, -size)
+            ]
+            steps = stage_stream.save_steps(terms["save"][k], missing) if n else []
+        lease = {"deadline": deadline, "present": present}
+        self._stage.queue(
+            stage_stream.Copy(
+                k, kind, req, t, steps, n, producer=kind == "save", extra=lease
+            )
+        )
+
+    def _presence_of(self, k: int, req, first: int, end: int, keys: list[str], size: int) -> dict:
+        """`SAVE_PRESENCE`: what a save's windows are decided over (`_save_step`)."""
+        from atom.kv_transfer.offload.mooncake_store.keys import chunk_group_ids
+
+        groups = chunk_group_ids(self._namespace, req.chunk_hashes, first, end) if end > first else []
+        draft = self._draft_save_keys(k, req, first, end) if self._draft_keyed is not None else []
+        return {"keys": keys, "groups": groups, "win": size, "w": 0, "draft": draft,
+                "put": [], "pgroups": [], "leases": [], "kern": 0, "found": 0}
+
+    def _save_step(self, copy, i: int, t: float) -> None:
+        """`SAVE_PRESENCE`: save window ``w`` of `copy` (step `i`), decided at its start `t` as ATOM's worker runs it
+        (`_save_segments`, `_held_runs`): its exists (the entry's per-window floor, or `SAVE_PERKERNEL`'s
+        ``lookup_win``), then for each run the Store does not hold, highest first, a pack kernel (its host enqueue
+        ``enq_seg`` first) and the run's put; a window held whole is its exists only. The keys found are leased at
+        `t` (sent with the put), the rest put. The draft objects are asked with the first window (ATOM saves them
+        first) and their seconds stay the entry's fixed term."""
+        px = copy.extra["pres"]
+        k, w = copy.rank, px["w"]
+        px["w"] = w + 1
+        size, n = px["win"], copy.chunks
+        hi = n - w * size
+        lo = max(0, hi - size)
+        keys, groups = px["keys"][lo:hi], px["groups"][lo:hi]
+        held = self._shadow.held(keys, t)
+        found = [key for key, h in zip(keys, held) if h]
+        if w == 0 and px["draft"]:
+            dheld = self._shadow.held(px["draft"], t)
+            found += [key for key, h in zip(px["draft"], dheld) if h]
+            for key, h in zip(px["draft"], dheld):
+                if not h:
+                    px["put"].append(key)
+                    px["pgroups"].append(key)  # a draft object is its own group
+        if found:
+            px["leases"].append((t, found))
+        runs, top = [], len(keys)
+        while top > 0:  # maximal runs alike, the highest first
+            state, low = held[top - 1], top - 1
+            while low > 0 and held[low - 1] == state:
+                low -= 1
+            if not state:
+                runs.append((low, top))
+            top = low
+        for low, top in runs:
+            px["put"] += keys[low:top]
+            px["pgroups"] += groups[low:top]
+        fixed, per_window, per_segment, per_chunk = self._stage_terms["save"][k]
+        pk = self._pk
+        look = pk["lookup_win"][k] if pk is not None else per_window
+        enq = pk["enq_seg"][k] if pk is not None else 0.0
+        put = pk["put_chunk"][k] if pk is not None else per_chunk
+        if runs:
+            steps = [((look if j == 0 else 0.0) + enq, per_segment, put * (top - low)) for j, (low, top) in enumerate(runs)]
+        else:
+            steps = [(look, None, 0.0)]
+        if hi - size <= 0:  # the last window: the fixed term ends the save
+            pre, kernel, post = steps[-1]
+            steps[-1] = (pre, kernel, post + fixed)
+        copy.steps[i : i + 1] = steps
+        px["kern"] += len(runs)
+        px["found"] += sum(held)
+        self.counts["presence_windows"] += 1
+        self.counts["presence_found"] += sum(held)
+        self.counts["presence_runs"] += len(runs)
+
+    def _shadow_check(self) -> None:
+        """`SAVE_PRESENCE`: each lookup reply's present keys against the shadow's exists at its end, once run."""
+        checks, keep = self._shadow_checks, []
+        for end, got, present in checks:
+            if end <= self._shadow.now:
+                self.counts["presence_mismatch_keys"] += len(set(got) ^ set(present))
+            else:
+                keep.append((end, got, present))
+        self._shadow_checks = keep
+
+    def _stage_run_due(self) -> None:
+        """Take the later stages' notes: their forwards join their timelines,
+        their hand-offs queue their ranks' copies; decide every step due a
+        note's margin ago; finish each copy ended, in end order."""
+        if self.__dict__.get("_shadow") is not None:
+            # SAVE_PRESENCE: every reply in before any window it may change is decided.
+            self._take()
+        now = self._rt.read_clock()
+        path = getattr(self, "_pp_path", None)  # COMPASS_STORE_PP_REPORT=1
+        if path is not None:
+            for t, requests, seq in stage_stream.drain_sent():
+                path.sent(t, requests, seq)
+        for note in stage_stream.drain():
+            if not 0 < note.pp_rank < len(self._timelines):
+                raise ValueError(
+                    f"a note from pipeline stage {note.pp_rank}, of {len(self._timelines)}"
+                )
+            timeline = self._timelines[note.pp_rank]
+            if getattr(self, "_get_nic", None) is not None:  # COMPASS_STORE_GET_NIC
+                StoreShell._take_pd(self, note)
+            if note.window is not None:
+                if "late_notes" in self.counts:
+                    self._note_late(note.window)
+                timeline.add(*note.window)
+                if path is not None:
+                    path.forward(note.pp_rank, note.window[0], note.window[1])
+            if note.seq is not None and path is not None:
+                path.take(note.pp_rank, note.t, note.seq)
+            if note.seq is not None:
+                held = self._stage_pending.get(note.seq, {})
+                for k, kind, req in held.pop(note.pp_rank, ()):
+                    self._stage_queue(k, kind, req, note.t)
+                if not held:
+                    self._stage_pending.pop(note.seq, None)
+        self._stage.advance(now - stage_stream.NOTE_MARGIN_S)
+        if "late_notes" in self.counts:
+            self._decided = now - stage_stream.NOTE_MARGIN_S
+        for timeline in self._timelines:
+            timeline.forget_before(now - 600.0)
+        if getattr(self, "_get_nic", None) is not None:  # COMPASS_STORE_GET_NIC: a minute back is plenty
+            for w in self._pd_done:
+                w.forget_before(now - 60.0)
+            for gets, puts in self._win:
+                gets.forget_before(now - 60.0)
+                puts.forget_before(now - 60.0)
+        for copy in self._stage.done():
+            self._stage_finish(copy)
+
+    def _stage_finish(self, copy) -> None:
+        """Run `copy` as its rank's worker runs it at its end: a save's put
+        goes to LP mooncake_store now, with its start and end; a load reads
+        its reply's answer, refused by name when it started past its lease."""
+        from atom.kv_transfer.offload.mooncake_store.keys import (
+            chunk_group_ids,
+            chunk_keys,
+        )
+
+        k, req, rank = copy.rank, copy.req, self._ranks[copy.rank]
+        logger.info(
+            "compass: %s %s of %s, %d chunks: queued at %r, from %r to %r, %r s "
+            "on the stream, rank %d",
+            ENTRY,
+            copy.kind,
+            req.req_id,
+            copy.chunks,
+            copy.handoff,
+            copy.start,
+            copy.end,
+            copy.waited,
+            k,
+        )
+        first, end = self._chunks(copy.kind, req)
+        extra = getattr(copy, "extra", None)
+        px = extra.get("pres") if copy.kind == "save" and isinstance(extra, dict) else None
+        if px is not None:  # SAVE_PRESENCE
+            if end > first:
+                payload = ("save", px["put"], px["pgroups"], copy.start, copy.end, px["leases"])
+                arrival = self._send(self._xfer, payload)
+                shadow = self._shadow
+                shadow.saved(px["put"], px["pgroups"], copy.start, copy.end, px["leases"], arrival)
+                self.counts["saves"] += k == 0
+                self.counts["presence_late_events"] = shadow.late
+                self.counts["presence_refused"] = shadow.refused
+                self._shadow_check()
+            rank._guard("save", rank._do_save_req, req)
+            return
+        if copy.kind == "save":
+            if end > first:
+                hashes = req.chunk_hashes
+                keys = chunk_keys(self._namespace, k, self._world, hashes, first, end)
+                groups = chunk_group_ids(self._namespace, hashes, first, end)
+                if getattr(self, "_draft_keyed", None) is not None:
+                    # A draft object is in no group: its own key is its group.
+                    draft = self._draft_save_keys(k, req, first, end)
+                    keys, groups = keys + draft, groups + draft
+                self._send(self._xfer, ("put", keys, groups, copy.start, copy.end))
+                self.counts["saves"] += k == 0
+            rank._guard("save", rank._do_save_req, req)
+            return
+        lease = copy.extra
+        present = lease["present"]
+        if copy.start > lease["deadline"]:
+            if self.__dict__.get("_past_get"):
+                present = self._past_lease_get(req, k, copy.start, lease)
+            else:
+                self._past_lease(req, k, copy.start, lease["deadline"])
+        if k == 0 and end > first:
+            keys = chunk_keys(self._namespace, k, self._world, req.chunk_hashes, first, end)
+            self.counts["loads"] += 1
+            self.counts["foreign_loads"] += any(
+                lease["present"].get(key, self._me) != self._me for key in keys
+            )
+        if getattr(self, "_pp_path", None) is not None and k // self._per_stage:
+            self._pp_end[(str(req.req_id), k)] = copy.end
+        self._client.answer = present
+        try:
+            rank._guard("load", rank._do_load_req, req)
+        finally:
+            self._client.answer = {}
+
+    def _pp_report(self, outs: list) -> list:
+        """``COMPASS_STORE_PP_REPORT=1``: hold each later stage's rank's
+        finished or failed load from `outs` (the ranks' reports) until its
+        stage's poll has reported it (`stage_stream.ReportPath.report_at`)."""
+        from atom.kv_transfer.disaggregation.types import req_id_of
+
+        now = self._rt.read_clock()
+        for k, out in enumerate(outs):
+            if not k // self._per_stage:
+                continue
+            for name in ("finished_loading", "failed_loading"):
+                got = getattr(out, name)
+                for done in list(got):
+                    end = self._pp_end.pop((req_id_of(done), k), None)
+                    if end is None:
+                        continue
+                    got.discard(done)
+                    self._pp_hold.append((k, k // self._per_stage, name, done, end))
+                    self.counts["pp_report_held"] += 1
+        keep = []
+        for item in self._pp_hold:
+            k, stage, name, done, end = item
+            polls = getattr(self, "_pp_polls", 1)
+            if polls == 1:
+                at = self._pp_path.report_at(stage, end, now)
+            else:  # COMPASS_STORE_PP_REPORT_PIPE=1
+                at = self._pp_path.report_at(stage, end, now, polls=polls)
+            if at is None and now - end > stage_stream.REPORT_GIVEUP_S:
+                at = now
+                self.counts["pp_report_forced"] += 1
+            if at is not None and at <= now:
+                getattr(outs[k], name).add(done)
+            else:
+                keep.append(item)
+        self._pp_hold = keep
+        return outs
+
+    def _pp_head_lag(self, outs: list) -> list:
+        """``COMPASS_STORE_PP_REPORT_PIPE=1``: the head stage's ranks' finished
+        and failed loads reach the report one call after their ranks gave them
+        (ATOM's pipelined ``call_func_with_aggregation`` on the head's own
+        workers); their loads of the previous call join this one."""
+        for k, out in enumerate(outs):
+            if k // self._per_stage:
+                continue
+            prev = self._pp_lag0.pop(k, (set(), set()))
+            got = (set(out.finished_loading), set(out.failed_loading))
+            if got[0] or got[1]:
+                self._pp_lag0[k] = got
+                self.counts["pp_pipe_head_lagged"] += len(got[0]) + len(got[1])
+            out.finished_loading, out.failed_loading = prev
+        return outs
 
     def _chunks(self, kind: str, req) -> tuple[int, int]:
         """The chunks ``[first, end)`` ATOM's worker copies for `req`."""
@@ -789,6 +1816,9 @@ class StoreShell:
             hashes = req.chunk_hashes
             keys = chunk_keys(self._namespace, k, self._world, hashes, first, end)
             groups = chunk_group_ids(self._namespace, hashes, first, end)
+            if getattr(self, "_draft_keyed", None) is not None:
+                draft = self._draft_save_keys(k, req, first, end)
+                keys, groups = keys + draft, groups + draft
             self._send(self._xfer, ("put", keys, groups, start, stop))
             self.counts["saves"] += k == 0
 
@@ -797,16 +1827,22 @@ class StoreShell:
         worker runs it, in end order: a load over its last reply's answer."""
         from atom.kv_transfer.offload.mooncake_store.keys import chunk_keys
 
+        if self._stage is not None:
+            self._stage_run_due()
+            return
         self._take_fabric()
         for k, kind, req, lease in self._lanes.due():
             rank = self._ranks[k]
             if kind == "save":
                 rank._guard(kind, rank._do_save_req, req)
                 continue
-            present = lease["present"]
+            present = answer = lease["present"]
             first, end = self._chunks(kind, req)
             if lease["start"] > lease["deadline"]:
-                self._past_lease(req, k, lease["start"], lease["deadline"])
+                if self.__dict__.get("_past_get"):
+                    answer = self._past_lease_get(req, k, lease["start"], lease)
+                else:
+                    self._past_lease(req, k, lease["start"], lease["deadline"])
             if k == 0 and end > first:
                 keys = chunk_keys(
                     self._namespace, k, self._world, req.chunk_hashes, first, end
@@ -815,7 +1851,7 @@ class StoreShell:
                 self.counts["foreign_loads"] += any(
                     present.get(key, self._me) != self._me for key in keys
                 )
-            self._client.answer = present
+            self._client.answer = answer
             try:
                 rank._guard(kind, rank._do_load_req, req)
             finally:
@@ -851,6 +1887,94 @@ class StoreShell:
                 _, start, stop, _, _ = copy
                 self._board.stretch(*copy, max(start, stop + w - w_cf))
 
+    # -- COMPASS_STORE_PAST_LEASE_GET=1 ---------------------------------------
+
+    def _load_keys(self, k: int, req) -> list[str]:
+        """Every key rank `k`'s load of `req` may get: its chunks' and its draft
+        objects', as ATOM's ``_do_load_req`` asks them window by window."""
+        rank = self._ranks[k]
+        first, end = self._chunks("load", req)
+        if end <= first:
+            return []
+        keys = rank._window_keys(req, range(first, end))
+        drafts_of = getattr(rank, "_draft_chunks_of", None)  # no draft layout: none
+        drafts = drafts_of(req, first, end) if drafts_of is not None else ()
+        return keys + (rank._draft_keys(req, drafts) if len(drafts) else [])
+
+    def _ask_get(self, k: int, req, lease: dict) -> None:
+        """Send rank `k`'s get of `req` to the master now (the shell's clock),
+        its future and keys kept on the copy's `lease`."""
+        keys = self._load_keys(k, req)
+        future, rt = _Reply(self), self._rt
+        lease["get"], lease["get_keys"], lease["asked_at"] = future, keys, rt.read_clock()
+        if not keys or not rt.in_run:
+            # Nothing to get (ATOM's load returns before any get) or no clock
+            # to ask on: an empty answer.
+            future.set_result({})
+            return
+        with self._lock:
+            rid = next(self._ids)
+            self._calls[rid] = ("get", None, (req, k), future, keys)
+        self._send_lookup(("get", rid, keys))
+
+    def _stage_started(self, copy) -> None:
+        """`StreamCopies.on_start`: a load a worker takes past its reply's
+        lease asks the master for its keys now, as its first window's get
+        would at this start (a poll after it, at most)."""
+        lease = copy.extra
+        if copy.kind == "load" and lease is not None and copy.start > lease["deadline"]:
+            self._ask_get(copy.rank, copy.req, lease)
+
+    def _past_lease_get(self, req, k: int, start: float, lease: dict) -> dict:
+        """The master's answer to rank `k`'s get of `req`, its copy started at
+        `start` past its reply's lease: asked now if its start did not ask it,
+        waited for if it has not come (an idle point, as a renewal's). Counted
+        and noted on the runtime (`PAST_LEASE_GETS`), not refused."""
+        if "get" not in lease:
+            self._ask_get(k, req, lease)
+        present = lease["get"].result()
+        keys = lease["get_keys"]
+        missing = sum(1 for key in keys if key not in present)
+        self.counts["past_lease_loads"] += 1
+        self.counts["past_lease_gets"] = self.counts.get("past_lease_gets", 0) + 1
+        self.counts["past_lease_gets_failed"] = self.counts.get(
+            "past_lease_gets_failed", 0
+        ) + bool(missing)
+        deadline = lease["deadline"]
+        note = {
+            "req": str(req.req_id),
+            "rank": k,
+            "start": start,
+            "deadline": deadline,
+            "late_s": start - deadline,
+            "asked_at": lease["asked_at"],
+            "keys": len(keys),
+            "missing": missing,
+            "served": not missing,
+        }
+        rt = self._rt
+        notes = getattr(rt, PAST_LEASE_GETS, None)
+        if notes is None:
+            notes = []
+            setattr(rt, PAST_LEASE_GETS, notes)
+        notes.append(note)
+        logger.info(
+            "compass: mooncake_store past-lease get: %s: rank %d's load of %s starts "
+            "at %r, %.6f s past its lease to %r; asked the master at %r: %d of %d "
+            "keys missing, %s",
+            self._me,
+            k,
+            req.req_id,
+            start,
+            start - deadline,
+            deadline,
+            lease["asked_at"],
+            missing,
+            len(keys),
+            "served" if not missing else "its get fails (OBJECT_NOT_FOUND)",
+        )
+        return present
+
     def _past_lease(self, req, k: int, start: float, deadline: float) -> None:
         """Refuse, by name, a load whose lane starts after its lease ran out:
         whether the master still held the objects is what its get would ask."""
@@ -877,6 +2001,9 @@ class StoreShell:
             return ConnectorMetadata()
         meta = self._inner.build_connector_meta()
         self._run_due()
+        if self._stage is not None:
+            self._stage_meta(meta)
+            return meta
         for k, rank in enumerate(self._ranks):
             for req in meta.requests:
                 if req.load_spec is not None and rank._do_load:
@@ -892,12 +2019,26 @@ class StoreShell:
             return output
         self._flush()
         self._run_due()
-        held = self._tp.aggregate([rank.get_finished() for rank in self._ranks])
+        outs = [rank.get_finished() for rank in self._ranks]
+        if getattr(self, "_pp_path", None) is not None:
+            outs = self._pp_report(outs)
+        pipe = getattr(self, "_pp_polls", 1) > 1  # COMPASS_STORE_PP_REPORT_PIPE=1
+        if pipe:
+            outs = self._pp_head_lag(outs)
+        held = self._tp.aggregate(outs)
+        loads = None
+        if pipe and held is not None:
+            # every rank's lag is already in: the loads this call completes go now
+            loads = (set(held.finished_loading), set(held.failed_loading))
+            held.finished_loading, held.failed_loading = set(), set()
         held, self._held = self._held, held
         for field in dataclasses.fields(held) if held is not None else ():
             value = getattr(held, field.name)
             if isinstance(value, set):
                 getattr(output, field.name).update(value)
+        if loads is not None:
+            output.finished_loading.update(loads[0])
+            output.failed_loading.update(loads[1])
         return self._inner.process_completions(output)
 
     def has_pending_work(self) -> bool:
@@ -907,6 +2048,12 @@ class StoreShell:
         self._take_fabric()
         held = self._held is not None and not self._held.is_empty()
         pending = bool(self._lanes) or held or bool(self._offered)
+        if self._stage is not None:
+            pending = pending or bool(self._stage) or bool(self._stage_pending)
+        if getattr(self, "_pp_path", None) is not None:
+            pending = pending or bool(self._pp_hold)
+            if getattr(self, "_pp_polls", 1) > 1:  # COMPASS_STORE_PP_REPORT_PIPE=1
+                pending = pending or any(a or b for a, b in self._pp_lag0.values())
         return pending or self._inner.has_pending_work()
 
     def offload_statistics(self) -> dict:
