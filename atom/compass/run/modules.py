@@ -40,15 +40,28 @@ module's own per-rank parameter shapes and attributes:
   two batched GEMMs on a decode step, over each request's context on a
   prefill one, gathered out of the cache where the prefill holds cached
   tokens, the cached ones alone past ATOM's `attn_prefill_chunk_size`.
-  Dense MLA whose KV is sharded over a decode context-parallel group, with
-  query replication, the projection before the merge and the all-to-all
-  merge (Kimi-K3's at DCP8), carries the group: its decode kernel runs the
-  group's heads over this rank's share of the entries, its absorbed products
-  run at the group's heads, and its query projection (`Module.qrep`) at the
-  group's heads on a decode row and this rank's on a prefill one. Sparse
-  MLA, MLA under a decode context-parallel group in any other form, and its
-  fp8 forms switched on by `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` and
+  MLA whose KV is sharded over a decode context-parallel group, with query
+  replication, the projection before the merge and the all-to-all merge
+  (Kimi-K3's at DCP8, GLM-5.3's at DCP4 and DCP8), carries the group: its
+  decode kernel runs the group's heads over this rank's share of the
+  entries, its absorbed products run at the group's heads, and its query
+  projection (`Module.qrep`) at the group's heads on a decode row and this
+  rank's on a prefill one. Sparse MLA (DeepSeek-V3.2's and GLM-5.3's)
+  carries the top k each query attends, its up-projection too, and under
+  that group the bound on a prefill's "kv" transport (`_sparse`). MLA under
+  a decode context-parallel group in any other form, sparse MLA under prefill
+  context parallelism, over the Triton decode or the shuffled cache, or with
+  its prefill query replicated (`ATOM_DCP_PREFILL_QREP`), and its fp8 forms
+  switched on by `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` and
   `ATOM_USE_TRITON_MXFP4_BMM`, are unclassified.
+- DeepSeek-V3.2's `Indexer` (GLM-5.3's too), priced and then gone into: its
+  scoring and top k, at its heads, head dim and top k, its index cache's
+  format and the decode context-parallel group that cache is sharded over;
+  its key norm and its cache run inside it. One whose layer reuses an earlier
+  layer's selection (`skip_topk`) runs nothing; one under prefill context
+  parallelism is unclassified. An MTP drafter's runs in its first pass alone
+  where its config shares that selection with the later passes
+  (`EagleProposer.share_mtp_indices`).
 - `SiluAndMul`, Kimi-K3's `SituAndMul`: the input width of the one
   row-parallel linear beside it.
 - Kimi-K3's `KimiKDAAttention` (GLM-5.3-Flash's too), priced and then gone
@@ -163,8 +176,9 @@ norm runs in `compute_draft_ids`, on the rows its LM head samples alone. The
 target's aux capture, the concatenation `fc` reads and, with `norm_output`
 off, the plain residual add that ends its forward are left out of this lower
 bound. The `ReplicatedEmbedding` reading also classifies GLM-5.2's target and
-MTP embeddings (`use_replicated_vocab_embed`) and GLM-5.3-Flash's MTP one; no
-step of theirs prices for it, as their DSA layers stay unclassified (#4186).
+MTP embeddings (`use_replicated_vocab_embed`), GLM-5.3's, and GLM-5.3-Flash's
+MTP one; no step of GLM-5.3-Flash's prices for it, as its DSA layers stay
+unclassified (#4186).
 Kimi-K2.6's EAGLE 3.1 MLA drafter is not built, and a step under it prices no
 draft (#4190), nor are GLM-5-Next's and Qwen4-Exp's MTP drafters, whose sparse
 attention no roofline class prices (#4186, #4187).
@@ -282,6 +296,10 @@ ACTS = (OPS + "activation.SiluAndMul", K3 + "model.SituAndMul")
 #: load (`KimiKDAAttention.process_weights_after_loading`).
 KDA_HELD = ("q_conv1d", "k_conv1d", "v_conv1d", "b_proj", "f_a_proj")
 KDA_HELD += ("g_a_proj", "g_b_proj")
+#: DeepSeek-V3.2's MLA attention and its indexer (GLM-5.3's too), the
+#: indexer by its own class: GLM-5.3-Flash's derives from it and pools keys.
+DSA_ATTENTION = "atom.models.deepseek_v2.DeepseekV2MLAAttention"
+DSA_INDEXER = "atom.models.deepseek_v2.Indexer"
 LAYER = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
 
 
@@ -467,10 +485,30 @@ def _drafts_kv(module, parent) -> bool:
 
 
 def _before_passes(module, parent) -> bool:
-    """Whether `module` runs once a step, before its Eagle3 drafter's first
-    pass: the drafter's `fc` and its aux chunks' norms (`fc_norm`)."""
+    """Whether `module` runs once a step, in its serial drafter's first pass
+    alone: an Eagle3 drafter's `fc` and its aux chunks' norms (`fc_norm`),
+    before that pass; an MTP layer's DSA indexer where the later passes reuse
+    its selection (`_mtp_shares_selection`)."""
     held = ("fc", "fc_norm") if _is(parent, EAGLE3) else ()
+    if _is(parent, DSA_ATTENTION) and _mtp_shares_selection(parent):
+        held = ("indexer",)
     return any(module is getattr(parent, h, None) for h in held)
+
+
+def _mtp_shares_selection(attention) -> bool:
+    """Whether an MTP drafter's later passes reuse the selection its first
+    pass's indexer makes, as `EagleProposer.share_mtp_indices` decides it: the
+    MTP method, a draft config with a top k that says so
+    (`index_share_for_mtp_iteration`), no decode or prefill context
+    parallelism."""
+    from atom.config import get_current_atom_config
+    from atom.distributed.pcp_utils import pcp_is_enabled
+
+    spec = get_current_atom_config().speculative_config
+    draft = spec.draft_model_hf_config
+    shares = getattr(draft, "index_share_for_mtp_iteration", False)
+    one = _dcp(attention.mla_attn.impl) == 1 and not pcp_is_enabled()
+    return spec.method == "mtp" and shares and hasattr(draft, "index_topk") and one
 
 
 def _inside(module, parent) -> bool:
@@ -478,7 +516,8 @@ def _inside(module, parent) -> bool:
     block's norms in its mixes, an attention's Q and KV norms in their one
     launch, a compressor's norm in its pooling, an indexer's key projection
     and norm in its index keys; or inside a KDA layer's convolution or
-    in-projection (`KDA_HELD`). Or not at all: the indexer norms of a
+    in-projection (`KDA_HELD`), or a DSA indexer's key norm and its cache in
+    that indexer's key write. Or not at all: the indexer norms of a
     MiniMax-M3 sparse layer that reuses an earlier layer's selection."""
     held = ()
     if _is(parent, M3_SPARSE) and parent.skip_index_topk:
@@ -493,6 +532,8 @@ def _inside(module, parent) -> bool:
         held = ("wk", "k_norm")
     elif _is(parent, KDA):
         held = KDA_HELD
+    elif _exactly(parent, DSA_INDEXER):
+        held = ("k_norm", "k_cache")
     return any(module is getattr(parent, h, None) for h in held)
 
 
@@ -530,6 +571,11 @@ def _is(module, *names: str) -> bool:
     )
 
 
+def _exactly(module, name: str) -> bool:
+    """Whether `module`'s class is `name` itself."""
+    return f"{type(module).__module__}.{type(module).__qualname__}" == name
+
+
 def _classify(module, name, parent):
     """`module`'s `Module`, `NOTHING`, `DESCEND`, None if unclassified, or why
     it is refused."""
@@ -537,6 +583,11 @@ def _classify(module, name, parent):
         return NOTHING
     if _is(module, KDA):
         return (*_kda(module, name), DESCEND)
+    if _exactly(module, DSA_INDEXER):
+        if parent.skip_topk:
+            return NOTHING
+        found = _dsa_index(module, name, parent)
+        return found and (found, DESCEND)
     weight = getattr(module, "weight", None)
     fmt = FORMATS.get(getattr(weight, "dtype", None))
     if _is(module, V4 + "Block"):
@@ -607,7 +658,11 @@ def _classify(module, name, parent):
             if (dcp := _dcp(mla)) > 1:
                 dims += (dcp,)
             chunk = get_current_atom_config().attn_prefill_chunk_size
-            return kv and Module(name, "mla_up", dims, fmt, act=act, kv=kv, chunk=chunk)
+            # A sparse form not priced leaves its attention unclassified.
+            sparse = _sparse(mla) or ()
+            return kv and Module(
+                name, "mla_up", dims, fmt, act=act, kv=kv, chunk=chunk, sparse=sparse
+            )
         dims = (weight.shape[0], _in_width(module))
         if qrep := _qrep_of(module, parent):
             return Module(name, "gemm", dims, fmt, ranks, act=act, qrep=qrep)
@@ -785,14 +840,16 @@ def _dspark(module, name):
 
 def _mla(impl, name, kv):
     """MLA attention's `Module` from its `MLAAttention` impl, or None where it
-    runs sparse, its prefill attention in fp8, or its KV sharded over a decode
-    context-parallel group in a form other than Kimi-K3's: dense, the decode's
-    query replicated (`_qrep_width`), the output projected before the merge
-    (`pbm_enabled`) and the partials merged by one all-to-all
-    (`dcp_comm_backend` ``a2a``). Under that group its `ranks` are the group
-    and its dims go on with the heads its decode kernel runs
-    (`dcp_kernel_num_heads`)."""
-    if impl.is_sparse_mla or impl.use_flydsl_fp8_prefill_attn:
+    runs its prefill attention in fp8, sparse in a form `_sparse` does not
+    price, or its KV sharded over a decode context-parallel group in a form
+    other than Kimi-K3's: the decode's query replicated (`_qrep_width`), the
+    output projected before the merge (`pbm_enabled`) and the partials merged
+    by one all-to-all (`dcp_comm_backend` ``a2a``). Under that group its
+    `ranks` are the group and its dims go on with the heads its decode kernel
+    runs (`dcp_kernel_num_heads`) and, sparse, those a "q" prefill gathers
+    (`dcp_sparse_prefill_num_heads`)."""
+    sparse = _sparse(impl)
+    if sparse is None or impl.use_flydsl_fp8_prefill_attn:
         return None
     dcp = _dcp(impl)
     if dcp > 1 and not (
@@ -803,7 +860,71 @@ def _mla(impl, name, kv):
     dims += (impl.qk_rope_head_dim, impl.qk_nope_head_dim, impl.v_head_dim)
     if dcp > 1:
         dims += (impl.dcp_kernel_num_heads,)
-    return Module(name, "mla_attention", dims, kv, dcp)
+        dims += (impl.dcp_sparse_prefill_num_heads,) if sparse else ()
+    return Module(name, "mla_attention", dims, kv, dcp, sparse=sparse)
+
+
+def _sparse(impl):
+    """`Module.sparse` for an `MLAAttention` impl: () for dense; the top k each
+    query attends, then under a decode context-parallel group the "kv"
+    prefill transport's bound (`_kv_bound`); None for a sparse form not priced
+    here: under prefill context parallelism, over the Triton decode
+    (`ATOM_USE_TRITON_MLA`) or the shuffled cache (`ATOM_MLA_KV_SHUFFLED`),
+    each of which reads its own layout, or under DCP with the prefill's query
+    replicated (`ATOM_DCP_PREFILL_QREP`)."""
+    if not impl.is_sparse_mla:
+        return ()
+    from atom.distributed.pcp_utils import pcp_is_enabled
+
+    dcp = _dcp(impl)
+    if pcp_is_enabled() or impl.use_triton_mla or impl.kv_shuffled:
+        return None
+    if dcp > 1 and impl.dcp_prefill_qrep:
+        return None
+    return (impl.topk_tokens,) + (_kv_bound(impl) if dcp > 1 else ())
+
+
+def _kv_bound(impl) -> tuple[int, int, int]:
+    """The bound under which a sparse prefill over a decode context-parallel
+    group takes the "kv" transport, as `AiterMLAMetadataBuilder` resolves
+    `ATOM_DCP_SPARSE_PREFILL` and plans each step: its context at most a base
+    plus so much a new token (`dcp_sparse_prefill_kv_context_bound`, at the
+    rank's heads), and at most the cap
+    (`ATOM_DCP_SPARSE_PREFILL_KV_MAX_TOKENS`). Forced "kv" holds to the cap
+    alone; "q", or a layout "kv" cannot run (`dcp_sparse_prefill_kv_blocker`:
+    the cache's format and the MLA page), never."""
+    from atom.model_ops.dcp_ops import (
+        DCP_SPARSE_PREFILL_KV_CONTEXT_BASE,
+        dcp_sparse_prefill_kv_blocker,
+        dcp_sparse_prefill_kv_context_per_new_token,
+        dcp_sparse_prefill_kv_max_tokens_env,
+        dcp_sparse_prefill_mode_env,
+    )
+    from atom.utils import envs
+
+    mode = dcp_sparse_prefill_mode_env()
+    page = max(envs.ATOM_MLA_PAGE_SIZE, 1)
+    if mode == "q" or dcp_sparse_prefill_kv_blocker(impl.kv_cache_dtype, page):
+        return (-1, 0, 0)
+    cap = dcp_sparse_prefill_kv_max_tokens_env()
+    if mode == "kv":
+        return (cap, 0, cap)
+    per_token = dcp_sparse_prefill_kv_context_per_new_token(impl.num_heads)
+    return (DCP_SPARSE_PREFILL_KV_CONTEXT_BASE, per_token, cap)
+
+
+def _dsa_index(indexer, name, attention):
+    """A DSA indexer's `Module` (`sparse_attn_indexer`), at its heads, head dim
+    and top k, its index cache's format and the decode context-parallel group
+    of its `attention`'s MLA; None under prefill context parallelism, whose
+    indexer gathers its keys in a form not priced here."""
+    from atom.distributed.pcp_utils import pcp_is_enabled
+
+    if pcp_is_enabled():
+        return None
+    dims = (indexer.n_head, indexer.head_dim, indexer.topk_tokens)
+    fmt = "fp4" if indexer._indexer_fp4 else "fp8"
+    return Module(name, "dsa_index", dims, fmt, _dcp(attention.mla_attn.impl))
 
 
 def _dcp(impl) -> int:
