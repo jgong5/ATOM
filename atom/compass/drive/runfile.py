@@ -480,16 +480,21 @@ def deployment(
     sides' `instances` each a list of ``(name, env)`` (`_picked`), every
     instance on this host when `one_host`, with each side's count of
     instances above one as ``prefill_instances`` or ``decode_instances``,
-    and ``router_in_s`` at ``ipc_s``'s where the router,
-    given the arguments `router`, runs as LP ``router``: with ``--dp-aware``,
-    or choosing among a side's instances."""
+    and ``router_in_s`` where the router, given the arguments `router`, runs
+    as LP ``router``: with ``--dp-aware``, or choosing among a side's
+    instances. It is ``ipc_s``'s hop where the run file states ``router_s``,
+    else half the floor (`run.HOP_FLOOR_S`): ``router_s`` is then the floor,
+    as ``ipc_s`` is with no host laws, and a hop into LP ``router`` must lie
+    below it, the router's whole hop still the floor."""
     out = prefill_decode(args, prefill_args, decode_args, kv_link, instances, one_host)
     counts = [len(instances[side]) for side in ("prefill", "decode")]
     for side, count in zip(("prefill_instances", "decode_instances"), counts):
         if count > 1:
             out[side] = count
     if "--dp-aware" in router or max(counts) > 1:
-        out.setdefault("router_in_s", run.hop(out, "ipc_s"))
+        stated = out["router_s"] is not None
+        hop_in = run.hop(out, "ipc_s") if stated else run.HOP_FLOOR_S / 2
+        out.setdefault("router_in_s", hop_in)
     return out
 
 

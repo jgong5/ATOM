@@ -92,11 +92,15 @@ DeepSeek-V4's modules, each priced and then gone into:
   does. Shared experts the
   kernel runs with them (`num_fused_shared_experts`) take every row, or
   under expert parallelism on one data-parallel rank, where aiter's top-k
-  table deals them, a rank's share. An
+  table deals them, a rank's share. aiter's MegaMoE (`--moe-backend mega`)
+  runs the routed experts and their expert-parallel exchange over a
+  data-parallel group in one kernel: MXFP4 weights, MegaMoE's own copies of
+  them, activations at the format its `mega_quant` names, quantized and
+  sent at it in the dispatch, and the combine sending bf16 back. An
   expert-parallel MoE over a data-parallel group whose exchange is not MoRI's
   (`--all2all-backend rccl` or `none`, `ATOM_DISABLE_MORI_EP`), one over such
-  a group that fuses its shared experts, the Mega kernel, and experts picked
-  by phase, are unclassified.
+  a group that fuses its shared experts, MegaMoE on one data-parallel rank,
+  and experts picked by phase, are unclassified.
 
 DeepSeek-V4.1's, each priced and then gone into, the KV and index caches at
 the formats ATOM's config states; its attention under a KV cache other than
@@ -1313,6 +1317,46 @@ def _mla_up_of(linear, parent):
     return None
 
 
+#: aiter's MegaMoE method (`--moe-backend mega`), and the copies of the routed
+#: experts it runs on, which replace the checkpoint's `w13` and `w2` on load.
+MEGA = OPS + "moe.MegaMxfp4MoEMethod"
+MEGA_HELD = ("_mega_w1", "_mega_w1_scale", "_mega_w2", "_mega_w2_scale")
+#: The activations a MegaMoE instance's products read, by its `mega_quant`.
+MEGA_ACTS = {"a4w4": "fp4", "a8w4": "fp8"}
+
+
+def _mega(module, name, parent):
+    """aiter's MegaMoE, the routed experts and their expert-parallel exchange
+    in one kernel, or None if unclassified.
+
+    `_moe`'s dims under expert parallelism over a data-parallel group, with no
+    MoRI split send, a local expert's bytes those of MegaMoE's copies.
+    The kernel quantizes each bf16 row to its `mega_quant` activation format
+    inside the dispatch, sends it at that format, and its combine sends bf16
+    back (`wire`); the exchange runs inside the kernel (`fused`). Fused shared
+    experts, no expert parallelism, a data-parallel group of one, missing
+    copies, and a weight or activation format not priced here are
+    unclassified.
+    """
+    method, config = module.quant_method, module.moe_parallel_config
+    attention_tp = getattr(parent, "tp_size", None) or _tp_width()
+    held = [getattr(module, p, None) for p in MEGA_HELD]
+    if any(t is None for t in held) or not (config.use_ep and attention_tp):
+        return None
+    if getattr(module, "num_fused_shared_experts", 0):
+        return None
+    fmt = FORMATS.get(held[0].dtype)
+    act = MEGA_ACTS.get(getattr(method, "mega_quant", None))
+    ranks, local = config.ep_size, module.local_num_experts
+    dp = ranks // attention_tp
+    if not (fmt and act and dp > 1 and local):
+        return None
+    dims = (module.global_num_experts, local, module.top_k)
+    dims += (method.intermediate_size, module.hidden_size, ranks, dp, 0)
+    dims += (sum(t.nbytes for t in held) // local,)
+    return Module(name, "moe", dims, fmt, ranks, True, act=act, wire=(act, "bf16"))
+
+
 def _moe(module, name, parent):
     """The routed experts and their exchange, or None if unclassified.
 
@@ -1338,12 +1382,15 @@ def _moe(module, name, parent):
     unclassified. Under expert parallelism with no all-to-all, on one
     data-parallel rank, aiter's top-k table deals each row's fused shared
     experts to rank `row mod ranks`; fused shared experts under expert
-    parallelism in any other layout are unclassified.
+    parallelism in any other layout are unclassified. MegaMoE's layers are
+    `_mega`'s.
     """
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
     from atom.utils import envs
 
     method, w13 = module.quant_method, module.w13_weight
+    if _is(method, MEGA):
+        return _mega(module, name, parent)
     act = getattr(getattr(method, "act_quant", None), "value", None)
     fmt = FORMATS.get(w13.dtype)
     attention_tp = getattr(parent, "tp_size", None) or _tp_width()
@@ -1366,8 +1413,7 @@ def _moe(module, name, parent):
     elif _is(method, OPS + "moe.UnquantizedFusedMoEMethod"):
         act = fmt
     held = sum(t.nbytes for p in HELD if (t := getattr(module, p, None)) is not None)
-    mega = _is(method, OPS + "moe.MegaMxfp4MoEMethod")
-    if mega or not (act and fmt and attention_tp):
+    if not (act and fmt and attention_tp):
         return None
     config = module.moe_parallel_config
     shared = getattr(module, "num_fused_shared_experts", 0)
