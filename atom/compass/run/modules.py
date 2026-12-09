@@ -499,7 +499,7 @@ def drafter(config):
         # As `DSparkProposer._build_draft_model`: the draft's config at its
         # KV format, uncompiled, its layers numbered after the target's.
         own.hf_config = spec.draft_model_hf_config
-        own.kv_cache_dtype = getattr(spec, "draft_kv_dtype", None) or own.kv_cache_dtype
+        own.kv_cache_dtype = spec.draft_kv_dtype
         own.compilation_config.level = CompilationLevel.NO_COMPILATION
         after = {"layer_offset": config.hf_config.num_hidden_layers}
     with use_custom_atom_config(own), FactoriesOnMeta(), simulated_arch():
@@ -551,8 +551,7 @@ def _draft(module, name, width: int):
     markov = (module.vocab_size, module.markov_head.rank, width)
     found = [Module(f"{name}.markov", "markov", markov)]
     window = int(getattr(module, "sliding_window", 0) or 0)
-    spec = get_current_atom_config().speculative_config
-    drafted = getattr(spec, "draft_kv_dtype", None)
+    drafted = get_current_atom_config().speculative_config.draft_kv_dtype
     for i, layer in enumerate(module.layers):
         attn, where = layer.self_attn, f"{name}.layers.{i}.self_attn"
         kv = FORMATS.get(getattr(attn, "kv_cache_dtype", None) or drafted)
