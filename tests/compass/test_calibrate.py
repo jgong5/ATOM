@@ -17,7 +17,8 @@ takes for an entry of its own; FAIL, matched against a command's
 words, makes it refuse. `deploy.sh` logs its arguments and each side's
 variables, and serves as a `record` does, each side's record in its own
 directory, its prefill side's busy lines with `--trace` among that side's own
-flags. `client.sh` logs its arguments, its Python and its scenario, stops its
+flags; a side given `--on` sees only its own `--env` words, as a prefix carries
+none of the caller's environment. `client.sh` logs its arguments, its Python and its scenario, stops its
 server and writes its export marked `server_stopped`, or writes it unmarked and
 exits 1 without stopping the server when CLIENT_FAIL is in its OUT.
 
@@ -98,7 +99,10 @@ for side, end in (("prefill", "--decode"), ("decode", "--router")):
     out.joinpath(side).mkdir()
     started = {"args": argv[split + 1 : argv.index(end)], "env": keyed}
     out.joinpath(side, "started.json").write_text(json.dumps(started))
-    out.joinpath(side, "tool").write_text(os.environ.get("ROCP_TOOL_LIBRARIES", ""))
+    # A side started through --on runs under its own --env words alone.
+    words = dict(own[side][i + 1].split("=", 1) for i, w in enumerate(own[side]) if w == "--env")
+    tool = (words if "--on" in own[side] else os.environ).get("ROCP_TOOL_LIBRARIES", "")
+    out.joinpath(side, "tool").write_text(tool)
 def stop(*_):
     out.joinpath("run.json").write_text("{}")
     if "--trace" in own["prefill"]:
@@ -461,11 +465,15 @@ def test_a_1p1d_calibration_across_two_nodes_starts_the_decode_through_its_prefi
     r, log = _calibrate(tmp_path, "1", **across)
     assert r.returncode == 0, r.stderr
     o, store = tmp_path / "o", f"--store {tmp_path / 'o'}/store"
-    # Each record's decode instance starts on the other node, reached at its host.
+    # Each record's decode instance starts on the other node, reached at its
+    # host, and loads the tool, which the prefix carries as its own variable.
+    tool = f"{o}/tool/libcompass_blocked.so"
     deployed = [line for line in log if line.startswith("deploy ")]
     assert [line.split(" -- ")[1].split(" --decode ")[1] for line in deployed] == [
-        f"--gpu 2,3 --on {on} n2 --host 10.0.0.2"
+        f"--gpu 2,3 --on {on} n2 --host 10.0.0.2 --env ROCP_TOOL_LIBRARIES={tool}"
     ] * 2
+    loaded = [(o / d / "decode" / "tool").read_text() for d in ("warm", "cal1-c1")]
+    assert loaded == [tool, tool]
     # The decode side's memory is measured there, under that side's variables;
     # the prefill side's here.
     measured = log[
@@ -482,6 +490,16 @@ def test_a_1p1d_calibration_across_two_nodes_starts_the_decode_through_its_prefi
     r, log = _calibrate(tmp_path, "1", **across | {"DECODE_HOST": "10.0.0.3"})
     assert r.returncode == 2 and "was started with other inputs" in r.stderr
     assert log == []
+
+
+def test_an_out_a_shell_would_split_refuses_a_cross_node_run_before_making_it(
+    tmp_path,
+):
+    across = ONE_P_ONE_D | {"DECODE_ON": "ssh n2", "DECODE_HOST": "10.0.0.2"}
+    r, log = _calibrate(tmp_path, "1", out="o x", **across)
+    assert r.returncode == 2
+    assert "DECODE_ON's prefix may parse" in r.stderr
+    assert log == [] and not (tmp_path / "o x").exists()
 
 
 def test_two_1p1d_calibrations_sharing_a_prefill_side_publish_each_key_once(
