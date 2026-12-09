@@ -41,10 +41,10 @@ module's own per-rank parameter shapes and attributes:
   prefill one, gathered out of the cache where the prefill holds cached
   tokens, the cached ones alone past ATOM's `attn_prefill_chunk_size`.
   GLM-5-Next's sparse MLA (its `Glm5NextMLAAttention`'s) carries the top k
-  each query attends, `index_topk`, its up-projection too. Dense MLA whose
-  KV is sharded over a decode context-parallel group, with query
-  replication, the projection before the merge and the all-to-all merge
-  (Kimi-K3's at DCP8), carries the group: its decode kernel runs the
+  each query attends, `index_topk` (`Module.sparse`), its up-projection too.
+  Dense MLA whose KV is sharded over a decode context-parallel group, with
+  query replication, the projection before the merge and the all-to-all
+  merge (Kimi-K3's at DCP8), carries the group: its decode kernel runs the
   group's heads over this rank's share of the entries, its absorbed products
   run at the group's heads, and its query projection (`Module.qrep`) at the
   group's heads on a decode row and this rank's on a prefill one. Any other
@@ -670,13 +670,13 @@ def _classify(module, name, parent):
             mla, kv = attention.impl, FORMATS.get(attention.kv_cache_dtype)
             dims = (mla.num_heads, mla.qk_nope_head_dim, mla.v_head_dim)
             dims += (_in_width(module),)
-            top = mla.topk_tokens if mla.is_sparse_mla else 0
             if (dcp := _dcp(mla)) > 1:
-                dims += (top, dcp)
-            elif top:
-                dims += (top,)
+                dims += (dcp,)
+            sparse = (mla.topk_tokens,) if mla.is_sparse_mla else ()
             chunk = get_current_atom_config().attn_prefill_chunk_size
-            return kv and Module(name, "mla_up", dims, fmt, act=act, kv=kv, chunk=chunk)
+            return kv and Module(
+                name, "mla_up", dims, fmt, act=act, kv=kv, chunk=chunk, sparse=sparse
+            )
         dims = (weight.shape[0], _in_width(module))
         if qrep := _qrep_of(module, parent):
             return Module(name, "gemm", dims, fmt, ranks, act=act, qrep=qrep)
@@ -862,8 +862,8 @@ def _mla(impl, name, kv, glm=False):
     Kimi-K3's: dense, the decode's query replicated (`_qrep_width`), the
     output projected before the merge (`pbm_enabled`) and the partials merged
     by one all-to-all (`dcp_comm_backend` ``a2a``). Under that group its
-    `ranks` are the group and its dims go on with 0 for the top k and the
-    heads its decode kernel runs (`dcp_kernel_num_heads`)."""
+    `ranks` are the group and its dims go on with the heads its decode kernel
+    runs (`dcp_kernel_num_heads`)."""
     if impl.is_sparse_mla and not glm or impl.use_flydsl_fp8_prefill_attn:
         return None
     dcp = _dcp(impl)
@@ -872,12 +872,10 @@ def _mla(impl, name, kv, glm=False):
         return None
     dims = (impl.num_heads, impl.padded_num_heads, impl.kv_lora_rank)
     dims += (impl.qk_rope_head_dim, impl.qk_nope_head_dim, impl.v_head_dim)
-    top = impl.topk_tokens if impl.is_sparse_mla else 0
     if dcp > 1:
-        dims += (top, impl.dcp_kernel_num_heads)
-    elif top:
-        dims += (top,)
-    return Module(name, "mla_attention", dims, kv, dcp)
+        dims += (impl.dcp_kernel_num_heads,)
+    sparse = (impl.topk_tokens,) if impl.is_sparse_mla else ()
+    return Module(name, "mla_attention", dims, kv, dcp, sparse=sparse)
 
 
 def _dcp(impl) -> int:
