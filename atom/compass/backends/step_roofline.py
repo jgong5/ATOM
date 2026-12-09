@@ -46,7 +46,8 @@ replays nothing.
 
 Drafter. A module with a `draft` width is a block drafter's: after the
 target, it runs once for each request that samples, on that many tokens:
-every decode row, or on a prefill one finishing row, counted as above. One
+every decode row, or on a prefill one finishing row, counted as above. Each
+of a block's rows samples, so an `lm_head` there runs on every one. One
 whose `draft` is `CONTEXT` runs on the target's rows, writing the drafter's
 KV, and replays as the target's modules do. On a step that samples, a decode
 step or a prefill that produces output, that pass runs before
@@ -96,7 +97,8 @@ seconds under its largest bound and its collectives' as `comm.latency` and
 so a step under a drafter always states its draft, but an idle group's
 dummy, which states none (Idle group, above); on a step that samples,
 its draft-KV pass prices among the target's terms instead, named
-``draft_kv roofline.<kind>``.
+``draft_kv roofline.<kind>``; a drafter with no block, a producer's, then
+states each of its kinds among the draft's at 0 s.
 
 Pipeline stage. A stage's walk holds only its own layers, a `PPMissingLayer`
 pricing nothing, so the roofline prices the stage it was built on.
@@ -221,13 +223,14 @@ class Module:
     attention runs sparse, that top k), `moe`
     as `run.modules` reads it, `index_keys` (index dim, head dim, compression
     ratio), `kpool_index` (heads, head dim, pool width, the top k its
-    attention runs sparse past), `block_attention` (heads, head dim,
-    window), `markov` (vocabulary shard, rank, block width), `qsa_attention`
-    (heads, KV heads, head dim, the indexer's token budget, compression
-    ratio, indexer heads and head dim), `hc_mix` (elements a token reads,
-    elements a token writes). `fmt` is its weight, KV or state format, `act`
-    the format its matrix products read activations in; `ranks` the group of
-    the collective it joins, 1 for none; `fused` that the collective runs in the
+    attention runs sparse past), `block_attention` (heads, head dim, window,
+    0 for the whole context, then a GQA draft's KV heads), `markov`
+    (vocabulary shard, rank, block width), `qsa_attention` (heads, KV heads,
+    head dim, the indexer's token budget, compression ratio, indexer heads
+    and head dim), `hc_mix` (elements a token reads, elements a token
+    writes). `fmt` is its weight, KV or state format, `act` the format its
+    matrix products read activations in; `ranks` the group of the
+    collective it joins, 1 for none; `fused` that the collective runs in the
     module's kernel; `layer` the decoder layer it sits in, -1 outside them;
     `wire` the formats a `moe`'s all-to-all dispatch and combine send;
     `index` the format a `sparse_attention`'s or `block_sparse_attention`'s
@@ -806,16 +809,25 @@ def _kpool_index(m: Module, view: BatchView) -> Work:
 
 def _block_attention(m: Module, rows) -> Work:
     """DSpark's draft attention: each request's block of queries attends every
-    key of the block and the last `window` tokens of its context before it.
-    Q, O and the block's keys are bf16, the context is read once at `fmt`."""
-    heads, dim, window = m.dims
+    key of the block and the last `window` tokens of its context before it,
+    every one where `window` is 0. V4.1's and V4's: Q, O and the block's
+    keys are bf16, the context's one entry a token is read once at `fmt`. A standalone
+    draft's GQA (`dims` then holds its KV heads): Q read and O written in
+    bf16, and K and V of each key it attends, the block's and the context's,
+    read once at each KV head at `fmt`."""
+    heads, dim, window = m.dims[:3]
     keys = held = 0
     for r in rows:
-        context = min(r.cached_tokens, window)
+        context = min(r.cached_tokens, window) if window else r.cached_tokens
         keys += r.query_tokens * (context + r.query_tokens)
         held += context
     q, act = sum_tokens(rows), ELEMENT_BYTES[ACT]
-    moved = q * (2 * heads + 1) * dim * act + held * dim * ELEMENT_BYTES[m.fmt]
+    if len(m.dims) > 3:
+        kv_heads = m.dims[3]
+        moved = q * 2 * heads * dim * act
+        moved += (held + q) * 2 * kv_heads * dim * ELEMENT_BYTES[m.fmt]
+    else:
+        moved = q * (2 * heads + 1) * dim * act + held * dim * ELEMENT_BYTES[m.fmt]
     return Work({_wider(ACT, m.fmt): 4 * heads * dim * keys}, moved)
 
 
@@ -1095,7 +1107,16 @@ class StepRooflineBackend(CostBackend):
                 for own, at, heads, alike in self._serial(m, batch_view, drafting):
                     self._add(own, count * alike, at, heads, refuse, sums)
                 continue
-            self._add(m, count, self._at(m, batch_view, tokens), 0, refuse, sums)
+            at = self._at(m, batch_view, tokens)
+            # Every row of a block samples: a standalone draft's LM head runs
+            # on each.
+            block = at[1] if at and m.draft > 0 else 0
+            self._add(m, count, at, block, refuse, sums)
+        if self.drafted and not drafts[0] and not idle:
+            # A drafter that only writes its KV (a P/D producer's) still states
+            # its draft, at 0 s, on a step whose KV pass is the target's.
+            for m in self.drafted:
+                drafts[0].setdefault(m.kind, [])
         if refuse:
             reasons = dict.fromkeys(refuse)
             raise CostRefused(batch_view, [Refusal(SOURCE, r) for r in reasons])
