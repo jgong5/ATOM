@@ -16,7 +16,7 @@ Each is checked against a count by hand.
 from math import comb
 
 import pytest
-from test_backend_step_roofline_v4 import BOUND, EP2, LINK, _module, _price
+from test_backend_step_roofline_v4 import EP2, LINK, _module, _price, machine
 from test_bench_ops_real_rows import _Asked
 from test_dp_step_max import Recording, decode, dp2, runner  # noqa: F401  dp2
 from test_op_graph import g
@@ -64,10 +64,10 @@ def test_six_real_tokens_beside_seven_empty_dummies_route_six_distinct_tokens():
     assert routing_rows(beside_recorded(), 48) == (13, 7)
 
 
-@BOUND
-def test_under_expert_parallelism_the_experts_six_tokens_reach_are_read(spec):
-    # EP2: the busiest rank's share of 6 real rows' routes, through the experts
-    # 6 tokens reach; MoRI sends this rank's 6 real rows.
+def test_under_expert_parallelism_the_experts_six_tokens_reach_are_read():
+    # EP2, memory-bound: the busiest rank's share of 6 real rows' routes,
+    # through the experts 6 tokens reach; MoRI sends this rank's 6 real rows.
+    spec = machine(1e18)
     ep2 = Module("experts", "moe", EP2, "fp4", ranks=2, act="fp8", wire=("fp4", "fp8"))
     load, hit = max_rank_load(6, 2, 8, 2), activated_experts(8, 2, 6)
     row = 32 * (0.5 + 2) + 16
