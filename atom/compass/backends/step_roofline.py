@@ -195,7 +195,8 @@ class Module:
     """One module of one rank, as the walk read it off the meta build.
 
     `kind` picks its work; `dims` are its per-rank shapes in that kind's order:
-    `gemm` (n, k, then the rows it runs a token where more than one),
+    `gemm` (n, k, then the rows it runs a token where more than one; at
+    `fmt` fp32, its products at the bf16 rate),
     `lm_head` (n, k, then, where a serial drafter's data-parallel group may
     shard its argmax, that group's width and the most rows it shards; where
     the target's group shards it on a decode, that group's width and the
@@ -221,9 +222,10 @@ class Module:
     no-rope and value widths, latent width, then that group's width where
     there is one), `moe`
     as `run.modules` reads it, `index_keys` (index dim, head dim, compression
-    ratio), `dsa_index` (heads, head dim, top k), `block_attention` (heads,
-    head dim, window), `markov` (vocabulary
-    shard, rank, block width). `fmt` is its weight, KV or state format, `act` the
+    ratio), `dsa_index` (heads, head dim, top k), `kpool_index` (heads, head
+    dim, pool width, the top k its attention runs sparse past),
+    `block_attention` (heads, head dim, window), `markov` (vocabulary shard,
+    rank, block width). `fmt` is its weight, KV or state format, `act` the
     format its matrix products read activations in; `ranks` the group of the
     collective it joins, 1 for none; `fused` that the collective runs in the
     module's kernel; `layer` the decoder layer it sits in, -1 outside them;
@@ -297,6 +299,12 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         comm = (
             allgather(m.ranks, out * m.ranks) if m.gathers else allreduce(m.ranks, out)
         )
+        if m.fmt == "fp32":
+            # ponytail: no machine spec states an fp32 rate; its products at
+            # the bf16 rate, a lower bound, its bytes in fp32 (GLM-5-Next's
+            # router gate), as `linear_attention` prices its fp32 state.
+            work = gemm(rows, d[0], d[1], m.act, m.fmt, out=m.fmt)
+            return Work({ACT: 2 * rows * d[0] * d[1]}, work.bytes) + comm
         return gemm(rows, d[0], d[1], m.act, m.fmt) + comm
     if m.kind == "hc_head":
         # Reduce the widened residual to one row by gates its fp32 projection
@@ -321,6 +329,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return _index_keys(m, view.requests)
     if m.kind == "dsa_index":
         return _dsa_index(m, view)
+    if m.kind == "kpool_index":
+        return _kpool_index(m, view)
     if m.kind == "block_attention":
         return _block_attention(m, view.requests)
     if m.kind == "markov":
@@ -442,6 +452,14 @@ def _pairs(rows) -> int:
     )
 
 
+def _sparse_prefill(rows, top: int) -> bool:
+    """Whether prefill `rows` run a sparse MLA of top k `top`, 0 for dense: where
+    some row's keys outnumber it (`attn_metadata.run_sparse`,
+    `max_seqlen_k > index_topk`); at or below it top-k selects every key, and
+    ATOM runs the prefill dense."""
+    return bool(top and rows) and max(r.context_tokens for r in rows) > top
+
+
 def _mla_attention(m: Module, view: BatchView) -> Work:
     """MLA's attention kernels, as ATOM runs them.
 
@@ -461,15 +479,18 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     the cache, all-gathered over the group, the attention then running at the
     rank's heads over the whole context as above.
 
-    A sparse MLA's query attends at most its top k (`sparse`). A prefill whose
-    keys outnumber that runs sparse (`_runs_sparse`), the latent kernel at the
-    padded heads, each query a row of its own; else dense, as above. Under
-    DCP a sparse prefill takes the "kv" transport (`_kv_transport`): every
-    request's context gathered as above, the kernel at the rank's padded heads
-    over it (`_dcp_sparse_prefill_kv`); or the "q" transport: the rank's
-    query heads all-gathered at the cache's format, the kernel at the
-    `dims[7]` heads it pads them to over the rank's share of the selection,
-    and the partials merged as a decode's (`_dcp_sparse_prefill`).
+    A sparse MLA's query (DeepSeek-V3.2's, GLM-5.3's and GLM-5-Next's)
+    attends at most its top k (`sparse`). A prefill whose keys outnumber that
+    runs sparse (`_sparse_prefill`), the latent kernel at the padded heads,
+    each query a row of its own; else dense, as above. Under DCP a sparse
+    prefill takes the "kv" transport (`_kv_transport`): every request's
+    context gathered as above, the kernel at the rank's padded heads over it
+    (`_dcp_sparse_prefill_kv`); or the "q" transport: the rank's query heads
+    all-gathered at the cache's format, the kernel at the `dims[7]` heads it
+    pads them to over the rank's share of the selection, and the partials
+    merged as a decode's (`_dcp_sparse_prefill`). ponytail: GLM-5-Next's
+    trailing partial pool, up to `index_kpool - 1` tokens past the top k, is
+    left out of this lower bound.
     """
     heads, padded, latent, rope, nope, v = m.dims[:6]
     dcp, entry, work = m.ranks, (latent + rope) * ELEMENT_BYTES[m.fmt], Work()
@@ -479,8 +500,8 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
             work += _dcp_merge(sum_tokens(rows), heads, dcp, v)
         else:
             work += _latent(m, rows, padded)
-    rows = view.prefill
-    if _runs_sparse(rows, m.sparse[:1]):
+    rows, top = view.prefill, m.sparse[0] if m.sparse else 0
+    if _sparse_prefill(rows, top):
         if dcp == 1:
             return work + _latent(m, rows, padded)
         if _kv_transport(m, rows):
@@ -525,14 +546,6 @@ def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
     return Work({m.fmt: 2 * heads * (2 * latent + rope) * pairs / share}, moved)
 
 
-def _runs_sparse(rows, top) -> bool:
-    """Whether prefill `rows` run sparse under the top k `top` holds, if any
-    (`AiterMLAMetadataBuilder._run_sparse`): once some row's keys outnumber
-    it; at or below it the selection holds every key, and the prefill runs
-    dense."""
-    return bool(top and rows) and max(r.context_tokens for r in rows) > top[0]
-
-
 def _kv_transport(m: Module, rows) -> bool:
     """Whether a sparse MLA's prefill of `rows` under a decode context-parallel
     group takes the "kv" transport (`_dcp_sparse_prefill_kv_plan`): while the
@@ -553,7 +566,7 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
     head dim a head at `fmt`, each request's keys read once: under DCP each
     rank its own share of them, then the group all-gathers each row's top-k
     scores in fp32 (`dcp_decode_candidate_exchange_fused`). A prefill scores
-    only where it runs sparse (`_runs_sparse`): each row against every key
+    only where it runs sparse (`_sparse_prefill`): each row against every key
     before it, each request's keys read once; under DCP each rank its share
     of the rows, against every key, its own read and copied out of the cache
     and all-gathered over the group, and the group all-gathers the
@@ -571,7 +584,7 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
         moved = n * query + sum_context(rows) / dcp * key
         work += Work({m.fmt: 2 * heads * dim * _pairs(rows) / dcp}, moved)
         work += allgather(dcp, dcp * n * top * ELEMENT_BYTES["fp32"])
-    if _runs_sparse(rows := view.prefill, (top,)):
+    if _sparse_prefill(rows := view.prefill, top):
         n, held = sum_tokens(rows), sum_context(rows)
         moved = n / dcp * query + held * key
         work += Work({m.fmt: 2 * heads * dim * _pairs(rows) / dcp}, moved)
@@ -611,7 +624,7 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     tokens always takes the chunked path (`_build_mla_chunk_meta_dcp`),
     gathering the cached ones alone.
 
-    A sparse prefill (`_runs_sparse`) absorbs it as a decode does, over its
+    A sparse prefill (`_sparse_prefill`) absorbs it as a decode does, over its
     new rows at the rank's heads; under DCP the "q" transport
     (`_kv_transport`) projects its output at the group's heads, before the
     merge.
@@ -623,7 +636,7 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
         work += _absorbed(decoded, heads * dcp, heads * dcp, nope, v, latent)
     if not (rows := view.prefill):
         return work
-    if _runs_sparse(rows, m.sparse[:1]):
+    if _sparse_prefill(rows, m.sparse[0] if m.sparse else 0):
         out = heads if dcp == 1 or _kv_transport(m, rows) else heads * dcp
         return work + _absorbed(sum_tokens(rows), heads, out, nope, v, latent)
     width, new = heads * (nope + v), sum_tokens(rows)
@@ -872,6 +885,32 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
     moved = tokens * index_heads * index_dim * ELEMENT_BYTES[q]
     moved += sum_context(rows) * index_dim * ELEMENT_BYTES[m.index]
     return work + Work({rate: 2 * index_heads * index_dim * _pairs(rows)}, moved)
+
+
+def _kpool_index(m: Module, view: BatchView) -> Work:
+    """GLM-5-Next's k-pool indexer over the step's rows
+    (`sparse_attn_indexer_kpool`): one key a `pool` tokens, pooled from the
+    tokens' keys by their gate. Each token's key and pooling gate are read in
+    bf16, once, and the pools the step completes written once, at `fmt`.
+    It scores its decode rows, and its prefill rows on a sparse prefill
+    (`_sparse_prefill` past top k `top`): each such query against every
+    pooled key before it, V4's indexer at ratio `pool` (`_index_scores`), at
+    `fmt`, its Q read at `fmt` and each request's pooled keys once. A prefill
+    run dense scores nothing, as ATOM stages it no index rows. Its top-k over
+    the pools, the selection it writes, the partial pool each request keeps
+    and the scores' weights are left out of this lower bound."""
+    heads, dim, pool, top = m.dims
+    rows = view.requests
+    made = sum(r.context_tokens // pool - r.cached_tokens // pool for r in rows)
+    moved = sum_tokens(rows) * 2 * dim * ELEMENT_BYTES[ACT]
+    work = Work({}, moved + made * dim * ELEMENT_BYTES[m.fmt])
+    scored = view.decode
+    if _sparse_prefill(view.prefill, top):
+        scored += view.prefill
+    if not scored:
+        return work
+    queries = Work({}, sum_tokens(scored) * heads * dim * ELEMENT_BYTES[m.fmt])
+    return work + queries + _index_scores(scored, pool, heads, dim, m.fmt)
 
 
 def _block_attention(m: Module, rows) -> Work:

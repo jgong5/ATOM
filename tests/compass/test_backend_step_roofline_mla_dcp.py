@@ -142,7 +142,7 @@ def test_another_dcp_form_stays_unclassified(form):
     assert modules._mla(SimpleNamespace(**K3_MLA), "attn", "fp8") == Module(
         "attn", "mla_attention", (12, 16, 512, 64, 128, 128, 96), "fp8", 8
     )
-    assert modules._mla(SimpleNamespace(**K3_MLA | form), "attn", "fp8") is None
+    assert modules._mla(SimpleNamespace(**K3_MLA | form), "attn", "fp8", True) is None
 
 
 def test_an_mla_at_dcp_1_is_read_as_before():

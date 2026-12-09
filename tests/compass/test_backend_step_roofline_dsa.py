@@ -217,12 +217,15 @@ def test_a_sparse_form_not_priced_stays_unclassified(form):
         sparse=(2048, *AUTO),
     )
 
-    assert modules._mla(glm, "attn", "fp8") == attention
-    assert modules._mla(SimpleNamespace(**GLM53_MLA | form), "attn", "fp8") is None
+    assert modules._mla(glm, "attn", "fp8", dsa=True) == attention
+    form = SimpleNamespace(**GLM53_MLA | form)
+    assert modules._mla(form, "attn", "fp8", dsa=True) is None
+    # Outside a DSA attention priced here, any sparse MLA.
+    assert modules._mla(glm, "attn", "fp8") is None
     # At DCP 1 a sparse MLA carries its top k alone, and a replicated
     # prefill query, which needs the group, changes nothing.
-    one = GLM53_MLA | {"dcp_world_size": 1, "dcp_prefill_qrep": True}
-    assert modules._mla(SimpleNamespace(**one), "attn", "fp8") == Module(
+    one = SimpleNamespace(**GLM53_MLA | {"dcp_world_size": 1, "dcp_prefill_qrep": True})
+    assert modules._mla(one, "attn", "fp8", dsa=True) == Module(
         "attn", "mla_attention", (16, 16, 512, 64, 192, 256), "fp8", sparse=(2048,)
     )
 
@@ -471,9 +474,9 @@ K31_DSA = {
 
 
 def test_kimi_k3_1s_dsa_layer_leaves_its_indexer_unclassified_by_name(monkeypatch):
-    """Kimi-K3.1's DSA layer builds the same `Indexer` under an attention of
-    its own, a form not priced here: the walk names it and goes no further
-    into it."""
+    """Kimi-K3.1's DSA layer builds the same `Indexer` and a sparse MLA under
+    an attention of its own, a form not priced here: the walk names both and
+    goes no further into the indexer."""
     assert mla.BUILD.count(k3.CONFIGURED) == 1
     monkeypatch.setattr(
         mla, "BUILD", mla.BUILD.replace(k3.CONFIGURED, k3.CONFIGURED + k3.VISION)
@@ -485,8 +488,8 @@ def test_kimi_k3_1s_dsa_layer_leaves_its_indexer_unclassified_by_name(monkeypatc
         "tp8", {**k3.CONFIG, "text_config": text | {"dsa_config": K31_DSA}}
     )
 
-    # Its attention is ATOM's one sparse MLA; the step stays refused by the
-    # indexer alone.
+    layer = "language_model.model.layers.1.self_attn"
     assert [m.name for m in walked if m.kind == "unclassified"] == [
-        "Indexer at language_model.model.layers.1.self_attn.indexer"
+        f"Indexer at {layer}.indexer",
+        f"Attention at {layer}.attn",
     ]
