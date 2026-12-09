@@ -153,13 +153,13 @@ def test_a_sparse_dcp4_prefill_takes_the_kv_or_the_q_transport_by_hand(spec, tra
         # The rank's 2 heads of the 4 queries all-gathered at a byte; the
         # kernel at the 16 heads the group's 8 pad to, over this rank's
         # quarter of the 16 pairs and 4 entries, with an fp32 LSE a head; the
-        # output projected at the group's 8 heads and merged as a decode's.
+        # output projected at the group's 8 heads and merged as a decode's,
+        # but sent as it lies, unpacked.
         attn = allgather(4, 4 * 2 * 4 * 12)
         attn += Work({"fp8": 16 / 4 * 16 * 40})
         attn += Work({}, 4 * 16 * 12 + 4 / 4 * 12 + 4 * 16 * (8 * 2 + 4))
         sent = 4 * 2 * 4 * (5 + 2) * 2
-        attn += Work({}, 2 * sent) + all_to_all(4, sent)
-        attn += Work({}, sent + 4 * 2 * 5 * 2)
+        attn += all_to_all(4, sent) + Work({}, sent + 4 * 2 * 5 * 2)
         out = 8
     # The indexer scores its quarter of the 34 pairs against all 10 keys, its
     # own 2.5 read, copied out and gathered, and the 4 rows' selections of 4

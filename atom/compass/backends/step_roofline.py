@@ -522,7 +522,8 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
             return work + _latent(m, rows, padded)
         q = sum_tokens(rows)
         work += allgather(dcp, q * heads * dcp * entry)
-        return work + _latent(m, rows, m.dims[7], dcp) + _dcp_merge(q, heads, dcp, v)
+        work += _latent(m, rows, m.dims[7], dcp)
+        return work + _dcp_merge(q, heads, dcp, v, packed=False)
     if rows:
         width = nope + rope + v
         moved = (sum_tokens(rows) + sum_context(rows)) * heads * width
@@ -606,16 +607,20 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
     return work
 
 
-def _dcp_merge(q: int, heads: int, dcp: int, v: int) -> Work:
+def _dcp_merge(q: int, heads: int, dcp: int, v: int, packed: bool = True) -> Work:
     """The merge of `q` query rows' partial attention over a decode
     context-parallel group of `dcp` ranks, `heads` real heads a rank, each
     partial projected to the value width `v`, by one all-to-all
     (`cp_lse_a2a`): every rank's partials of the group's heads, each with its
-    LSE packed as two bf16 slots, packed (read, written), exchanged, then
-    read and combined into the rank's own heads."""
+    LSE packed as two bf16 slots, packed (read, written) where `packed`,
+    exchanged, then read and combined into the rank's own heads. A prefill's
+    merge past a short tail sends its projection as it lies, packing nothing
+    (`cp_lse_a2a_head_major`), so a prefill's pack is left out of this lower
+    bound."""
     sent = q * heads * dcp * (v + 2) * ELEMENT_BYTES[ACT]
     combined = Work({}, sent + q * heads * v * ELEMENT_BYTES[ACT])
-    return Work({}, 2 * sent) + all_to_all(dcp, sent) + combined
+    pack = Work({}, 2 * sent) if packed else Work()
+    return pack + all_to_all(dcp, sent) + combined
 
 
 def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
