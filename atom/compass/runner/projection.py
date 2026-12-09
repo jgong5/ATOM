@@ -206,7 +206,9 @@ def batch_view(
     `is_dummy_run` batch is its `dp_dummy`, a step some rank prefills its
     `group_prefills`, and `dummies`, the group's dummy forwards as
     `dummy_ranks` sums them, its `group_dummies`: a caller that does not run
-    that collective, as a recording real run does not, passes none. The most
+    that collective, as a recording real run does not, passes none. ATOM's
+    dummy is an empty batch (`is_dummy`), so a data-parallel view's
+    `empty_dummies` holds. The most
     tokens any rank scheduled is its `group_max_tokens`. A single
     rank reads none of the collective's other counts, though `decide` returns
     them for a group of one. Every rank, a lone one too, reads the
@@ -291,6 +293,7 @@ def batch_view(
         dp_rank=dp_rank,
         dp_dummy=dp_rank is not None and is_dummy(batch),
         group_dummies=dummies if dp_rank is not None else 0,
+        empty_dummies=dp_rank is not None,
         group_prefills=dp_rank is not None and not mode.running_tokens_are_unified,
         group_max_tokens=group_max_tokens,
         group_needs_eager=mode.sync is not None and mode.sync.any_rank_needs_eager,
