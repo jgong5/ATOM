@@ -296,9 +296,6 @@ FORMATS = {
     torch.float4_e2m1fn_x2: "fp4",
     "bf16": "bf16",
     "fp8": "fp8",
-    # An FP4 cache, MXFP4 or NVFP4: its scales are left out of this lower bound.
-    "fp4": "fp4",
-    "nvfp4": "fp4",
 }
 #: What MoRI's combine sends back, by `ATOM_MORI_COMBINE_QUANT`.
 MORI_COMBINE = {
@@ -314,8 +311,11 @@ V4 = "atom.models.deepseek_v4."
 ROW = OPS + "linear.RowParallelLinear"
 #: The impl a non-MLA `Attention` runs unless its model plugs in another.
 DENSE_MHA = OPS + "attention_mha.PagedAttentionImpl"
-#: MiniMax-M3's sparse impl.
+#: MiniMax-M3's sparse impl, and the formats its KV and index caches are
+#: priced at: an FP4 one, MXFP4 or NVFP4, as FP4, its scales left out of this
+#: lower bound.
 SPARSE_MHA = OPS + "attention_mha.SparseMHAPagedAttentionImpl"
+SPARSE_CACHES = {"bf16": "bf16", "fp8": "fp8", "fp4": "fp4", "nvfp4": "fp4"}
 FP8_MOE = OPS + "moe.Fp8MoEMethod"
 NORMS = tuple(
     OPS + "layernorm." + n
@@ -976,7 +976,7 @@ def _classify(module, name, parent):
         # MiniMax-M3's sparse attention is), runs a kernel of its own.
         impl = type(module.impl)
         if f"{impl.__module__}.{impl.__qualname__}" == SPARSE_MHA:
-            return kv and _m3_sparse(module, name, kv)
+            return _m3_sparse(module, name)
         if f"{impl.__module__}.{impl.__qualname__}" != DENSE_MHA:
             return None
         dims = (module.num_heads, module.num_kv_heads, module.head_dim)
@@ -1274,19 +1274,23 @@ def _mla(impl, name, kv, glm=False):
     return Module(name, "mla_attention", dims, kv)
 
 
-def _m3_sparse(attention, name, kv):
+def _m3_sparse(attention, name):
     """MiniMax-M3's sparse attention from its `Attention`, or None where its
-    index cache is of no format priced here. A layer that reuses an earlier
-    layer's selection (`skip_index_topk`) runs no indexer. Its index heads are
-    those a prefill row scores, one a KV head of the rank's; under indexer
-    context parallelism the group's width follows, every rank projecting
-    every index head. Over an MXFP4 KV cache its Q is e4m3 (`rope_cache`)."""
+    KV or index cache is of no format priced here (`SPARSE_CACHES`). A layer
+    that reuses an earlier layer's selection (`skip_index_topk`) runs no
+    indexer. Its index heads are those a prefill row scores, one a KV head of
+    the rank's; under indexer context parallelism the group's width follows,
+    every rank projecting every index head. Over an MXFP4 KV cache its Q is
+    e4m3 (`rope_cache`)."""
     from atom.model_ops.minimax_m3.geometry import SPARSE_BLOCK_SIZE
 
     impl = attention.impl
-    index, cp = FORMATS.get(impl.index_cache_dtype), impl.indexer_cp_world
-    if index is None:
+    kv, index = (
+        SPARSE_CACHES.get(c) for c in (impl.kv_cache_dtype, impl.index_cache_dtype)
+    )
+    if not (kv and index):
         return None
+    cp = impl.indexer_cp_world
     heads = 0 if impl.skip_index_topk else impl.num_idx_heads // cp
     dims = (attention.num_heads, attention.num_kv_heads, attention.head_dim)
     dims += (impl.topk, SPARSE_BLOCK_SIZE, heads, impl.index_head_dim)
