@@ -1812,8 +1812,9 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
      (`atom/compass/runner/overrides.py::HostDeviceRecurrence.idle_period_end`). It equals
      the `COMPASS_IDLE_DP_GROUP_S=0.0045` Cell B's earlier runs set
      ([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799), section 7.2),
-     which #4517's test takes; on an eager runner the same term prices the step once #4517
-     lands, and cell X captures graphs.
+     which #4517's test takes. Cell X's producer captures graphs, yet keeping its drafter it
+     runs its idle dummies eagerly in simulation, as ATOM does (#4531), and on an eager
+     runner the term prices that step (#4520, #4517's fix).
   2. **Check** with one real record at the head, since what could move the laws' costs is
      the engine code since IRSW4's tree `7df2238af`: 61 commits under `atom/models`,
      `atom/model_ops` and `atom/model_engine` to `a75ddccaa`. The record is cell X's 1P1D on
@@ -1854,11 +1855,12 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
      *calibrate*, and `scripts/compass/pair/calibrate.sh` re-records IRSW4's four records at
      the head, about 4.5 node-hours, about 36 GPU-hours under a whole-node lease, and fits
      them. With no entry, a law fitted under the host-queue column refuses its forwards, so
-     no point runs on laws the check has not passed. The pair-law exemption from D112's 5%
-     gate covers the laws that entry names, the prefill step law with its added term among
-     them: their fold figures are the shipped ones, which the term leaves alone; Cell C's
-     validation stands for the shipped coefficients, and the passed check, both conditions,
-     for the term and the head's engine.
+     no point runs on laws the check has not passed, M3's case aside: its script writes its
+     store's entry before any check, as D112 requirement 2's one exception allows. The
+     pair-law exemption from D112's 5% gate covers the laws that entry names, the prefill
+     step law with its added term among them: their fold figures are the shipped ones,
+     which the term leaves alone; Cell C's validation stands for the shipped coefficients,
+     and the passed check, both conditions, for the term and the head's engine.
 
   This replaces a byte reproduction of IRSW4's laws on their own trees: the package's
   recipe reproduced them byte for byte from its records (its section 8), and the tree's

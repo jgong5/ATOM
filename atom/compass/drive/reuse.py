@@ -43,7 +43,11 @@ requirement a verdict names:
    law's records ran at the head's ATOM digest (`records_atom`), since a
    calibration refits the same miss, else calibrate. A law above one pipeline
    stage is judged on each stage's part under ``stages`` as a law is, the
-   stage named.
+   stage named. A side pair's store law, one whose step and host laws' tokens
+   an entry in the ``pairs/`` of the store it is read from lists under
+   ``tokens`` (`PAIRS`), is reuse instead, each figure past `GATE` reported
+   and the entry named; a law no entry in its store names, and every law file,
+   which sits in no store, keeps those verdicts.
 
 A verdict on a law found names, as ``run``, the ``--step-linear`` and
 ``--host-laws`` values a run of it takes, and one on a store's own step linear
@@ -99,6 +103,9 @@ INTEGRATION = "feature/atomcompass_new"
 GATE, GATED = 0.05, ("on_totals", "held_out", "median")
 #: A configuration's verdicts on its laws, the first preferred.
 PREFERRED = ("reuse", "refused", "calibrate")
+#: A store's directory of side pair entries, ``<name>.json`` each, beside its
+#: kinds' and read by none of them.
+PAIRS = "pairs"
 
 
 def head(commit: str | None = None) -> dict:
@@ -215,8 +222,10 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
         cpu = compass_run.host_cpu()
         hosts.sort(key=lambda k: (k.values["host_cpu"] != cpu, -_produced(store, k)))
         host = runfile._member(store.read(hosts[0]), "params")
-        found.append(_judged(where, step[0], host, config, machine, atom) | read)
-        found[-1]["run"] = [key.token(), hosts[0].token()]
+        tokens = [key.token(), hosts[0].token()]
+        pair = _pair(store, tokens)
+        found.append(_judged(where, step[0], host, config, machine, atom, pair) | read)
+        found[-1]["run"] = tokens
     if not found:
         why = (
             f"no step linear law at its key, model {model}, this engine config and "
@@ -257,11 +266,23 @@ def _law_file(where: str, held: dict, config, machine, atom: str) -> dict:
     return _judged(where, step, held["host"], config, machine, atom)
 
 
-def _judged(where: str, law: dict, host: dict, config, machine, atom: str) -> dict:
+def _pair(store: ArtifactStore, tokens: list[str]) -> str | None:
+    """The first of `store`'s side pair entries whose ``tokens`` list each of
+    `tokens`, by path; None where none does."""
+    for path in sorted((store.root / PAIRS).glob("*.json")):
+        if set(tokens) <= set(json.loads(path.read_text())["tokens"]):
+            return str(path)
+    return None
+
+
+def _judged(
+    where: str, law: dict, host: dict, config, machine, atom: str, pair=None
+) -> dict:
     """The verdict on the step linear law `law` and host laws `host` found at
     `where`, both at the head's key, on any host CPU, the one they timed being
     the one predicted: requirement 1's prefill token-graph buckets, then
-    requirements 3 and 4."""
+    requirements 3 and 4, a side pair's law, one the entry `pair` names, reused
+    with each figure past `GATE` reported."""
     compass_run.refuse_unfitted_law(
         {STEP_LINEAR: law, "machine": machine.echo()}, config
     )
@@ -297,6 +318,10 @@ def _judged(where: str, law: dict, host: dict, config, machine, atom: str) -> di
         ]
     if not past:
         return _verdict("reuse", None, where, law=where)
+    if pair:
+        figures = "; ".join(figure for _, figure in past)
+        why = f"{where}, a side pair's law {pair} names: {figures}, past {GATE:.0%}"
+        return _verdict("reuse", None, f"{why}, reported", law=where)
     worst = f"{where}: {max(past)[1]}, past {GATE:.0%}"
     if (ran := law.get("records_atom")) == atom:
         why = f"{worst}, on records run at the head, which a calibration refits alike"
