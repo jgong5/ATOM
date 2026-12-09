@@ -159,9 +159,9 @@
 # settings its connector honours as Mooncake's does (`pd_admission`, and the
 # chunked transfer's), and the script names on stderr each key it leaves out.
 # A prefill's `enable_chunked_transfer` true makes a simulated run's KV
-# transfer chunked: the run file's `kv_chunked`, and each instance's
-# write-done notice address (`compass_kv_write_done`), from a port block of
-# its own.
+# transfer chunked: the run file's `kv_chunked`, its ids inline unless
+# --ids-by-ref (which the run refuses), and each instance's write-done notice
+# address (`compass_kv_write_done`), from a port block of its own.
 # Each instance runs its
 # command, OUT/<name>.sh, which first writes its process id to OUT/<name>.pid;
 # one given --on as `PREFIX bash OUT/<name>.sh`, stopped as `PREFIX kill -TERM
@@ -429,6 +429,10 @@ try:
     chunked = os.environ.get("DEPLOY_KV_CHUNKED") == "1"
     if chunked:
         run[compass_run.KV_CHUNKED] = True
+        # Its router drains prefill's reply, so no decode frontend would take
+        # ids by reference (run.spec): inline unless --ids-by-ref asks.
+        if args.ids_by_ref is None:
+            run[compass_run.IDS_BY_REF] = False
     # COMPASS_NIC_MODEL / COMPASS_STORE_OWNER_MODEL, frozen with the
     # deployment's topology and the bench parameters (kv/fabric.py).
     if (fab := compass_fabric.build_entry()) is not None:
