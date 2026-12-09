@@ -139,7 +139,11 @@ def test_a_backend_that_prices_no_all_gather_is_refused_by_name(tmp_path, monkey
 
     r = _stub_run(tmp_path, monkeypatch)
     run = json.loads((tmp_path / "run.json").read_text())
-    run["step_linear"] = law() | {"engine_config": keyed(r.config)}
+    # A pipeline's step linear law holds one part per stage.
+    part = law()
+    shared = {k: part.pop(k) for k in ("provenance", "platform")}
+    staged = {"engine_config": keyed(r.config), "stages": [part] * 2}
+    run["step_linear"] = shared | staged
     del run["step_stub"]
     (tmp_path / "run.json").write_text(json.dumps(run))
     with pytest.raises(ValueError, match="StepLinearBackend prices no all-gather"):

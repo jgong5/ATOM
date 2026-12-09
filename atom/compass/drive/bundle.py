@@ -142,8 +142,17 @@ SCRIPT = TREE / "scripts/compass/deploy.sh"
 DEPLOY_USERS = ("bundle", *(k for k in compass_run.PER_RUN if k != "store"))
 USERS = ("out", "check", *DEPLOY_USERS)
 #: A deployment's variables its manifest's ``env`` holds beside ``process``,
-#: as set; the last names the router log, which it carries in ``inputs/``.
-DEPLOYED = ("PREFILL_ENV", "DECODE_ENV", "SEED", "COMPASS_SIM_ROUTER_LOG")
+#: as set, each side's KV setting among them, which `deploy.sh` reads from its
+#: own environment alone; the last names the router log, which it carries in
+#: ``inputs/``.
+DEPLOYED = (
+    "PREFILL_ENV",
+    "DECODE_ENV",
+    "PREFILL_KV_EXTRA",
+    "DECODE_KV_EXTRA",
+    "SEED",
+    "COMPASS_SIM_ROUTER_LOG",
+)
 #: The words that start a deployment's instance or its router.
 MARKERS = ("--prefill", "--decode", "--router")
 #: Why a replay's ``machine`` moves where its entries all resolve.
@@ -400,7 +409,10 @@ def _deployed(args, sides: dict, router, refuser: str) -> dict:
     and the router's arguments `router`, each instance resolved as ``--check
     prefill`` or ``--check decode`` resolves its side, under its own ``--env``
     too, those alike once, and printed as ``--check`` prints it; refused as
-    `refuser` where one lacks what `_lacking` refuses."""
+    `refuser` where one lacks what `_lacking` refuses. Chunked where the
+    prefill side's KV setting turns the chunked transfer on (`_chunked`), its
+    ids inline unless ``--ids-by-ref`` asks, as `deploy.sh`'s run file is, so
+    a replay whose variables lose the setting compares unlike its export."""
     from atom.compass.drive import run as drive_run
 
     checked = argparse.Namespace(**vars(args), out=None, coverage=None)
@@ -426,7 +438,19 @@ def _deployed(args, sides: dict, router, refuser: str) -> dict:
         ]
     over = "inter_node" if args.kv_over_network else "intra_node"
     prefill, decode = sides["prefill"][0], sides["decode"][0]
-    return runfile.deployment(args, prefill, decode, over, instances, router)
+    run = runfile.deployment(args, prefill, decode, over, instances, router)
+    if _chunked(os.environ):
+        run[compass_run.KV_CHUNKED] = True
+        if args.ids_by_ref is None:
+            run[compass_run.IDS_BY_REF] = False
+    return run
+
+
+def _chunked(env) -> bool:
+    """Whether the prefill side's KV setting in `env`, PREFILL_KV_EXTRA, turns
+    Mooncake's chunked transfer on, as `deploy.sh` reads it for ``kv_chunked``."""
+    extra = env.get("PREFILL_KV_EXTRA")
+    return bool(extra) and json.loads(extra).get("enable_chunked_transfer") is True
 
 
 def _own_env(words) -> dict:

@@ -226,7 +226,7 @@ unmeasured hops: ['admission_s', 'decode_hops.ipc_out_s', 'decode_hops.ipc_s', '
 
 ### 6. 一次寻优
 
-space 文件用 `"backend": "step_roofline"` 指定 step roofline，`compass advice` 就只凭读数检查、仿真并给候选排序。其余都按 ADVICE.md：字段和把 recipe 抄进 block 的规则（[第 1 步](ADVICE.md#1-fill-the-space-file)）、roofline 下有哪些不同（[A search on the step roofline alone](ADVICE.md#a-search-on-the-step-roofline-alone)），以及结果（[第 4 步](ADVICE.md#4-read-the-results)）。本案例的 space 文件 `$DATA/space.json` 放第 0 到 2 步的输入，两种形状作为一个维度。它的 `common` block 按第 0 步设置两侧：`args` 为去掉 `--model` 的 `ARGS`，`env` 为 shell 里的环境变量，`mooncake_store` 为 Store 的条目，每一侧自己的参数和 `PREFILL_ENV` 放在它的 `prefill` 和 `decode` block 里。其余字段原样如下（路径写作 `<data dir>`）：
+space 文件用 `"backend": "step_roofline"` 指定 step roofline，`compass advice` 就只凭读数检查、仿真并给候选排序。其余都按 ADVICE.md：字段和把 recipe 抄进 block 的规则（[第 1 步](ADVICE.md#1-fill-the-space-file)）、roofline 下有哪些不同（[A search on the step roofline alone](ADVICE.md#a-search-on-the-step-roofline-alone)），以及结果（[第 4 步](ADVICE.md#4-read-the-results)）。本案例的 space 文件 `$DATA/space.json` 放第 0 到 2 步的输入，两种形状作为一个维度。它的 `common` block 以 recipe 行 `ROCm/ATOM recipes/DeepSeek-V4.1-Flash-PD.md, c256: P DEP4, D DEP8, MegaMoE (#778's sides)` 为 `basis`，并按第 0 步设置两侧：`args` 为去掉 `--model` 的 `ARGS`，`env` 为 shell 里的环境变量，`mooncake_store` 为 Store 的条目，每一侧自己的参数和 `PREFILL_ENV` 放在它的 `prefill` 和 `decode` block 里。其余字段原样如下（路径写作 `<data dir>`）：
 
 ```json
 {
