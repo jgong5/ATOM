@@ -458,12 +458,13 @@ def test_a_store_law_its_store_s_pair_entry_names_is_reused_its_figures_past_5_p
 
     assert [(v["verdict"], v["requirement"]) for v in found] == [verdict] * 2
     assert {v["store"] for v in found} == {str(tmp_path / "store")}
-    figure = f"run {run}, decode, median +5.12% of source refitted"
+    figure = f"run {other}, decode, on_totals -7.31% of source lone"
     if verdict[0] != "reuse":
+        # As before: the worst figure alone, named.
         assert f"{where}: {figure}, past 5%, on records " in found[0]["reason"]
         assert named in found[0]["reason"]
         return
-    figures = f"{figure}; run {other}, decode, on_totals -7.31% of source lone"
+    figures = f"run {run}, decode, median +5.12% of source refitted; {figure}"
     reported = f"{where}, a side pair's law {pairs} names: {figures}, past 5%, reported"
     assert found[0]["reason"] == reported
     assert found[0]["run"] == [step, host]
