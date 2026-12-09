@@ -155,7 +155,17 @@ def _config(tp=1, eager=False, dp=1, dp_attention=False, ep=False, pp=1):
             data_parallel_rank_local=0,
             data_parallel_master_ip="127.0.0.1",
             data_parallel_base_port=0,
+            pipeline_parallel_rank=0,
         ),
+        # Read by each worker on start: `local_device_index` (its NUMA bind)
+        # and `setup_model_runner_process` (its rendezvous and AITER options).
+        pcp_group_size=1,
+        tp_rank_start=0,
+        master_addr="127.0.0.1",
+        port=29500,
+        hf_config=SimpleNamespace(model_type="bench"),
+        torch_dtype=torch.bfloat16,
+        mono_poll_sleep_units=None,
         enable_dp_attention=dp_attention,
         enable_expert_parallel=ep,
         pipeline_parallel_size=pp,

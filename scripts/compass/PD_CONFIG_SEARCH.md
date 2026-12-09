@@ -18,7 +18,10 @@ ADVICE.md's [With an agent](ADVICE.md#with-an-agent) rules.
   server and router run as real code on a simulated clock, and each step costs
   what a step linear law predicts, fitted on records a real server wrote on GPUs
   ([the design](../../atom/compass/design/README.md)). A search runs on CPUs;
-  only a calibration takes GPUs.
+  only a calibration takes GPUs. A search with no calibration may price every step
+  by the step roofline alone, from each side's memory readings:
+  [ROOFLINE.md](ROOFLINE.md) walks one on DeepSeek-V4.1-Flash's P DEP4 and D DEP8,
+  with what it leaves uncharged.
 - **A law is keyed per instance configuration**: the model, the platform, ATOM's
   source and the instance's engine config (`atom/compass/run/step_grid.py::keyed`:
   TP and DP widths, expert parallel, MoE backend, capture sizes, speculative
@@ -76,9 +79,10 @@ P/D ones. For a P/D recipe:
   tunes for each shape, such as its EPLB redundancy or an aiter tuning variable
   (`AITER_MEGA_EP2_LARGE_TUNE` at P DEP2), goes into the same value. A block
   holds no aiter build: a space file reads one platform, at its `machine.stack`
-  (`atom/compass/advice/space.py::_check`). So a shape the recipe runs on
-  another aiter build, as it runs P DEP4, takes a space file of its own, at that
-  build's `machine.stack`.
+  (`atom/compass/advice/space.py::_check`), and the check finds a side's laws at
+  another aiter build, apart from that stack by it alone, as a run reads them
+  ([#4516](https://github.com/jgong5/ATOM/issues/4516)). So a shape the recipe
+  runs on another aiter build, as it runs P DEP4, stays in the same space file.
 - **One candidate per concurrency** where the recipe sets a value apart at each
   concurrency: every candidate of a space runs at each concurrency its `workload`
   lists, and above one instance a side no `per_concurrency` factor states it, so

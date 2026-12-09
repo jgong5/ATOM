@@ -28,7 +28,9 @@ module's own per-rank parameter shapes and attributes:
   sliding window carries it, and whether a prefill reads its whole context,
   as it does but under unified attention; one whose model plugs in an impl
   other than ATOM's dense `PagedAttentionImpl` is unclassified, but
-  MiniMax-M3's sparse one (`SparseMHAPagedAttentionImpl`): attention over the
+  MiniMax-M3's dense one (`MiniMaxM3DenseAttentionImpl`), the dense kernels
+  on the step's scheduled rows, priced as the dense one, and its sparse one
+  (`SparseMHAPagedAttentionImpl`): attention over the
   blocks each query selects, with its indexer's scoring where the layer does
   not reuse an earlier layer's selection, the KV and index keys at their
   caches' formats, an FP4 one (MXFP4 or NVFP4) as FP4, its Q in e4m3 over an
@@ -43,10 +45,17 @@ module's own per-rank parameter shapes and attributes:
   prefill one, gathered out of the cache where the prefill holds cached
   tokens, the cached ones alone past ATOM's `attn_prefill_chunk_size`.
   GLM-5-Next's sparse MLA (its `Glm5NextMLAAttention`'s) carries the top k
-  each query attends, `index_topk`, its up-projection too. Any other sparse
-  MLA, MLA whose KV is sharded over a decode context-parallel group, and its
-  fp8 forms switched on by `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` and
-  `ATOM_USE_TRITON_MXFP4_BMM`, are unclassified.
+  each query attends, `index_topk` (`Module.sparse`), its up-projection too.
+  Dense MLA whose KV is sharded over a decode context-parallel group, with
+  query replication, the projection before the merge and the all-to-all
+  merge (Kimi-K3's at DCP8), carries the group: its decode kernel runs the
+  group's heads over this rank's share of the entries, its absorbed products
+  run at the group's heads, and its query projection (`Module.qrep`) at the
+  group's heads on a decode row and this rank's on a prefill one. Any other
+  sparse MLA, sparse MLA or MLA in any other form under a decode
+  context-parallel group, and its fp8 forms switched on by
+  `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` and `ATOM_USE_TRITON_MXFP4_BMM`, are
+  unclassified.
 - `SiluAndMul`, Kimi-K3's `SituAndMul`: the input width of the one
   row-parallel linear beside it.
 - Kimi-K3's `KimiKDAAttention` (GLM-5.3-Flash's too), priced and then gone
@@ -309,8 +318,13 @@ NOTHING, DESCEND = object(), object()
 OPS = "atom.model_ops."
 V4 = "atom.models.deepseek_v4."
 ROW = OPS + "linear.RowParallelLinear"
-#: The impl a non-MLA `Attention` runs unless its model plugs in another.
-DENSE_MHA = OPS + "attention_mha.PagedAttentionImpl"
+#: The impl a non-MLA `Attention` runs unless its model plugs in another, and
+#: MiniMax-M3's dense layers' impl, which runs its kernels on the step's
+#: scheduled rows, a padded prefill's pads cut off (#2904).
+DENSE_MHA = tuple(
+    OPS + "attention_mha." + n
+    for n in ("PagedAttentionImpl", "MiniMaxM3DenseAttentionImpl")
+)
 #: MiniMax-M3's sparse impl, and the formats its KV and index caches are
 #: priced at: an FP4 one, MXFP4 or NVFP4, as FP4, its scales left out of this
 #: lower bound.
@@ -933,11 +947,16 @@ def _classify(module, name, parent):
             mla, kv = attention.impl, FORMATS.get(attention.kv_cache_dtype)
             dims = (mla.num_heads, mla.qk_nope_head_dim, mla.v_head_dim)
             dims += (_in_width(module),)
-            if mla.is_sparse_mla:
-                dims += (mla.topk_tokens,)
+            if (dcp := _dcp(mla)) > 1:
+                dims += (dcp,)
+            sparse = (mla.topk_tokens,) if mla.is_sparse_mla else ()
             chunk = get_current_atom_config().attn_prefill_chunk_size
-            return kv and Module(name, "mla_up", dims, fmt, act=act, kv=kv, chunk=chunk)
+            return kv and Module(
+                name, "mla_up", dims, fmt, act=act, kv=kv, chunk=chunk, sparse=sparse
+            )
         dims = (weight.shape[0], _in_width(module))
+        if qrep := _qrep_of(module, parent):
+            return Module(name, "gemm", dims, fmt, ranks, act=act, qrep=qrep)
         if _is(parent, V4_MTP_BLOCK) and module is parent.h_proj:
             dims += (parent.hc_mult,)  # each residual copy of each token
         if _is(parent, QWEN_MTP) and module is parent.fc_hidden:
@@ -977,7 +996,7 @@ def _classify(module, name, parent):
         impl = type(module.impl)
         if f"{impl.__module__}.{impl.__qualname__}" == SPARSE_MHA:
             return _m3_sparse(module, name)
-        if f"{impl.__module__}.{impl.__qualname__}" != DENSE_MHA:
+        if f"{impl.__module__}.{impl.__qualname__}" not in DENSE_MHA:
             return None
         dims = (module.num_heads, module.num_kv_heads, module.head_dim)
         if (window := getattr(module.impl, "sliding_window", -1)) > 0:
@@ -1261,17 +1280,55 @@ def _dspark(module, name):
 def _mla(impl, name, kv, glm=False):
     """MLA attention's `Module` from its `MLAAttention` impl, carrying the top
     k each query attends where it runs GLM-5-Next's sparse MLA (`glm`); None
-    where it runs any other sparse MLA, its KV sharded over a decode
-    context-parallel group, or its prefill attention in fp8."""
-    if impl.is_sparse_mla and not glm or impl.dcp_world_size > 1:
+    where it runs any other sparse MLA, its prefill attention in fp8, or its
+    KV sharded over a decode context-parallel group in a form other than
+    Kimi-K3's: dense, the decode's query replicated (`_qrep_width`), the
+    output projected before the merge (`pbm_enabled`) and the partials merged
+    by one all-to-all (`dcp_comm_backend` ``a2a``). Under that group its
+    `ranks` are the group and its dims go on with the heads its decode kernel
+    runs (`dcp_kernel_num_heads`)."""
+    if impl.is_sparse_mla and not glm or impl.use_flydsl_fp8_prefill_attn:
         return None
-    if impl.use_flydsl_fp8_prefill_attn:
+    dcp = _dcp(impl)
+    form = _qrep_width(impl) and impl.pbm_enabled and impl.dcp_comm_backend == "a2a"
+    if dcp > 1 and (impl.is_sparse_mla or not form):
         return None
     dims = (impl.num_heads, impl.padded_num_heads, impl.kv_lora_rank)
     dims += (impl.qk_rope_head_dim, impl.qk_nope_head_dim, impl.v_head_dim)
-    if impl.is_sparse_mla:
-        dims += (impl.topk_tokens,)
-    return Module(name, "mla_attention", dims, kv)
+    if dcp > 1:
+        dims += (impl.dcp_kernel_num_heads,)
+    sparse = (impl.topk_tokens,) if impl.is_sparse_mla else ()
+    return Module(name, "mla_attention", dims, kv, dcp, sparse=sparse)
+
+
+def _dcp(impl) -> int:
+    """The decode context-parallel width an attention impl's KV is sharded
+    over."""
+    return max(getattr(impl, "dcp_world_size", 1), 1)
+
+
+def _qrep_width(impl) -> int:
+    """The decode context-parallel width at which an MLA impl's decode
+    projects its query at the group's heads, skipping the query all-gather,
+    as `MLAAttention.forward_impl` decides it (`qrep_for_step`: query
+    replication on, outside the segmented cache layout); 0 for none."""
+    from atom.config import qrep_for_step
+
+    dcp = _dcp(impl)
+    qrep = getattr(impl, "qrep_enabled", False)
+    seg = getattr(impl, "use_seg_mla", False)
+    return dcp if dcp > 1 and qrep_for_step(qrep, seg, False, False) else 0
+
+
+def _qrep_of(linear, parent) -> int:
+    """The decode context-parallel width at which `linear`, the query
+    projection of an MLA `Attention` beside it, runs a decode row's query at
+    the group's heads (`_qrep_width`), or 0."""
+    for sibling in parent.children() if parent is not None else ():
+        impl = getattr(sibling, "impl", None)
+        if getattr(impl, "q_proj", None) is linear:
+            return _qrep_width(impl)
+    return 0
 
 
 def _m3_sparse(attention, name):
@@ -1330,7 +1387,7 @@ def _mla_up_of(linear, parent):
 #: experts it runs on, which replace the checkpoint's `w13` and `w2` on load.
 MEGA = OPS + "moe.MegaMxfp4MoEMethod"
 MEGA_HELD = ("_mega_w1", "_mega_w1_scale", "_mega_w2", "_mega_w2_scale")
-#: The activations a MegaMoE instance's products read, by its `mega_quant`.
+#: The activations a MegaMoE instance's products read, by its `mega_quant()`.
 MEGA_ACTS = {"a4w4": "fp4", "a8w4": "fp8"}
 
 
@@ -1355,7 +1412,7 @@ def _mega(module, name, parent):
     if getattr(module, "num_fused_shared_experts", 0):
         return None
     fmt = FORMATS.get(held[0].dtype)
-    act = MEGA_ACTS.get(getattr(method, "mega_quant", None))
+    act = MEGA_ACTS.get(method.mega_quant())
     ranks, local = config.ep_size, module.local_num_experts
     dp = ranks // attention_tp
     if not (fmt and act and dp > 1 and local):

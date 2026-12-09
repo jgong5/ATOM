@@ -216,6 +216,7 @@ def test_atom_s_k3_worker_holds_a_joint_load_until_its_state_leg_lands():
         kv_transfer_config={"kv_connector": "lmcache_offload", "kv_role": "offload"},
         kv_cache_block_size=4,
         decode_context_parallel_size=1,
+        kv_progress_doorbell_addr=None,
     )
     rank = KimiK3OffloadConnector(config)
     queued = []

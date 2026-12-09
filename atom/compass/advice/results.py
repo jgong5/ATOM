@@ -24,9 +24,10 @@ refusal is a coverage report, every other ungraded.
   configuration's point at its concurrency. Of equals, the first in SPACE's
   order.
 - A point with a refusal, a coverage report, is out of all three: its row
-  names what it lacks, each refusal with its count, and the commands that
-  calibrate its configuration anew, as the check names them for a missing law,
-  or, once its candidate's latest calibration has ended, why none can.
+  names what it lacks, each refusal with its count, and, under step linear
+  laws, the commands that calibrate its configuration anew, as the check names
+  them for a missing law, or, once its candidate's latest calibration has
+  ended, why none can; under the step roofline alone, no command.
   At an earlier candidate's law key, by model, platform and engine config, the
   row names that candidate's calibration instead, as the check names it, with
   the command measuring its readings into the store that calibration publishes
@@ -45,8 +46,8 @@ its covered load refuses nothing.
 The table has a row per point, in SPACE's order. The text states the
 recommendation's metrics, the runner-up's beside them, its confidence (its
 grading state, method shares and extrapolated share of steps), the laws it ran
-under, and each point left out with its reason, every number in it shown as the
-table shows it.
+under, or that the step roofline alone priced it, and each point left out with
+its reason, every number in it shown as the table shows it.
 """
 
 import json
@@ -120,7 +121,8 @@ COLUMNS = {
 def results(expansion: dict, judged: dict, found: dict, outcome: dict, out: Path):
     """The results of the search in `out` of `expansion`'s points, from the
     `check.check` verdicts `judged`, the `check.states` entries `found` and
-    the `simulate.simulate` outcome `outcome`: its ``slo``, its ``rows``, the
+    the `simulate.simulate` outcome `outcome`: its ``slo``, the ``backend``
+    that priced it, its ``rows``, the
     ``recommendation`` and the ``runner_up`` by point, and the ``text``,
     written into `out` as `RESULTS`."""
     candidates = {c["name"]: c for c in expansion["candidates"]}
@@ -151,10 +153,11 @@ def results(expansion: dict, judged: dict, found: dict, outcome: dict, out: Path
     )
     written = {
         "slo": slo,
+        "backend": expansion["backend"],
         "rows": rows,
         "recommendation": best and best["point"],
         "runner_up": runner and runner["point"],
-        "text": _text(rows, best, runner),
+        "text": _text(rows, best, runner, expansion["backend"]),
     }
     (out / RESULTS).write_text(json.dumps(written, indent=1) + "\n")
     return written
@@ -223,7 +226,7 @@ def _row(
         return row | {"refusal": f"no metrics in {run}: {unread}"}
     if row["shape"]:
         row["router"] = _router(run)
-    if row["refusal"]:
+    if row["refusal"] and expansion["backend"] == compass_run.STEP_LINEAR:
         candidate = candidates[configuration]
         row["made_by"] = _calibrating(
             expansion, judged, candidate, point, run, out, calibrations
@@ -234,9 +237,13 @@ def _row(
 def _shares(point: dict, laws: dict) -> dict:
     """Each side of the P/D `point`: its ``share``, the concurrency over the
     side's instances, and its ``covered`` load under its law verdict in
-    `laws` (`_covered`)."""
+    `laws` (`_covered`), None with no law verdict, as under the step
+    roofline."""
     return {
-        side: {"share": point["concurrency"] / n, "covered": _covered(laws[side])}
+        side: {
+            "share": point["concurrency"] / n,
+            "covered": _covered(laws[side]) if side in laws else None,
+        }
         for side, n in point["counts"].items()
     }
 
@@ -439,8 +446,11 @@ def _metrics(row: dict) -> str:
     )
 
 
-def _text(rows: list[dict], best: dict | None, runner: dict | None) -> str:
-    """The recommendation's text."""
+def _text(
+    rows: list[dict], best: dict | None, runner: dict | None, backend: str
+) -> str:
+    """The recommendation's text, its laws' or, under the step roofline
+    `backend`, the backend's line."""
     if best is None:
         said = ["No recommendation: no point meets the SLO with no refusal."]
     else:
@@ -464,8 +474,13 @@ def _text(rows: list[dict], best: dict | None, runner: dict | None) -> str:
             f"{_shown(best, 'method_shares')}; {_shown(best, 'extrapolated_share')}"
             " of steps extrapolated."
         )
-        laws = [f"{s} {', '.join(dict.fromkeys(r))}" for s, r in best["laws"].items()]
-        said.append(f"Laws: {'; '.join(laws)}.")
+        if backend == compass_run.STEP_ROOFLINE:
+            said.append("Laws: none; the step roofline alone priced every step.")
+        else:
+            laws = [
+                f"{s} {', '.join(dict.fromkeys(r))}" for s, r in best["laws"].items()
+            ]
+            said.append(f"Laws: {'; '.join(laws)}.")
     left = {}
     for r in rows:
         if r["refusal"]:

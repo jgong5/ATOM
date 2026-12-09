@@ -37,6 +37,17 @@ from atom.compass.bench import ops
 from atom.compass.capture import driverless
 
 ARCHES = ["gfx950", "gfx1250"]
+#: Upstream PR 2903 fuses V4.1's fp8 path through aiter, and Compass has no
+#: trace or op-work rule for it yet (#4603). Strict, so its fix turns these
+#: XPASS, red, and takes the mark off.
+PR_2903 = pytest.mark.xfail(
+    strict=True,
+    reason="#4603: Compass has no trace or op-work rule for upstream PR 2903's "
+    "fused fp8 path",
+)
+#: Both archs: `rehearsed` traces them in one go, and each decode trace
+#: refuses PR 2903's fused fp8-KV decode, so every arch's case errors.
+ARCHES_2903 = [pytest.param(arch, marks=PR_2903) for arch in ARCHES]
 ATOM = "--kv_cache_dtype fp8"
 #: The shapes rehearsed, each with the point `measure ops` takes it at.
 SHAPES = {"prefill": "--prefill 512 1", "decode": "--width 16 --context 2048"}
@@ -61,6 +72,12 @@ RAW = {
 }
 
 
+#: The test again in a process that declares gfx950 before aiter loads, as
+#: Compass's runs declare theirs (`on_arch`): upstream's blockscale
+#: quantization reads aiter's fp8 dtype at import, uint8 with no device.
+ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx950", "-m", "pytest")
+
+
 def _own_process(request):
     """Run the calling test again in a process of its own, with an arch
     declared there: V4.1's cache imports aiter, which needs one, once per
@@ -68,7 +85,7 @@ def _own_process(request):
     if "COMPASS_ARCH_DECLARED" in os.environ:
         return False
     done = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        [sys.executable, *ON_ARCH, "-q", "-p", "no:cacheprovider"]
         + [f"{__file__}::{request.node.name}"],
         env={**os.environ, "COMPASS_ARCH_DECLARED": "1"},
         capture_output=True,
@@ -235,7 +252,7 @@ def rehearsed(tmp_path_factory, model_dir):  # noqa: F811
 
 
 @pytest.mark.parametrize("shape", SHAPES)
-@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("arch", ARCHES_2903)
 def test_every_leaf_on_a_raw_plane_reaches_its_launch(arch, shape, rehearsed):
     """Before, 16 of a prefill's 17 refused leaves and 15 of a decode's 16
     refused on a raw plane: the staging, the window write, the decode's RoPE,

@@ -15,10 +15,15 @@ MESH_SRC = os.path.join(os.path.dirname(atom.__file__), "mesh", "src")
 #: The reads the determinism module replaced, put back as the host reads
 #: they were: (file, routed text, host text).
 REVERTS = {
-    "dp_sticky clock": (
-        "policies/dp_sticky.rs",
+    "session_affinity clock": (
+        "policies/session_affinity.rs",
         "crate::determinism::now()",
         "Instant::now()",
+    ),
+    "agentic rng": (
+        "policies/agentic.rs",
+        "&mut crate::determinism::rng()",
+        "&mut rand::rng()",
     ),
     "cache_aware rng": (
         "policies/cache_aware.rs",
@@ -140,6 +145,14 @@ def test_a_test_module_file_is_skipped(tmp_path):
     (tmp_path / "router.rs").write_text("#[cfg(test)]\nmod load_tests;\n")
     (tmp_path / "router").mkdir()
     (tmp_path / "router" / "load_tests.rs").write_text("fn t() { Instant::now(); }\n")
+    assert rust_router.scan(str(tmp_path)) == []
+
+
+def test_a_test_module_file_a_path_attribute_names_is_skipped(tmp_path):
+    (tmp_path / "session.rs").write_text(
+        '#[cfg(test)]\n#[path = "session_test.rs"]\nmod tests;\n'
+    )
+    (tmp_path / "session_test.rs").write_text("fn t() { Instant::now(); }\n")
     assert rust_router.scan(str(tmp_path)) == []
 
 

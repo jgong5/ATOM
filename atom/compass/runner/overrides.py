@@ -163,6 +163,11 @@ RPC_SURFACE: dict[str, bool] = {
     # PPEngineCoreProc waits; ATOM's own answers at once, as a simulated runner
     # holds no real send and the stage loop has already waited for its own.
     "flush_pp_send": True,
+    # PPEngineCoreProc's last stage over IPC waits for both. ATOM's own: the
+    # first sets a flag; the second is asked only for an output a forward
+    # deferred, and this runner's forward (replaced here) defers none.
+    "set_pp_async_out": True,
+    "pp_collect_output": True,
     "poll_forward_metrics": False,  # EngineUtilityHandler does not wait
     # EngineCore.__init__ hands the reply to its Scheduler; ATOM's own reads the
     # prefill token graphs recorded, which this runner states without recording
@@ -173,7 +178,8 @@ RPC_SURFACE: dict[str, bool] = {
     "profile_dynamic_chunking": True,  # EngineCore.__init__ reads the reply
     # ATOM's own, fitted to the prefills `_time_target` prices.
     "take_dynamic_chunking_fit": True,  # EngineCore reads the reply
-    "release_multimodal_requests": False,  # EngineCore does not wait
+    # EngineCore._release_request_resources does not wait.
+    "release_requests": False,
     "release_constraints": False,  # EngineCore does not wait
     # Refused by `RefusedControlCommands`: ATOM's own starts a real profiler.
     "start_profiler": True,  # EngineUtilityHandler forwards the reply unread
@@ -1726,7 +1732,10 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     blocks, read off the plan as the builder's regions carry it: DeepSeek-V4's
     planned slot entry, with the blocks; one unit of each of Kimi's KDA state
     regions (`state_slot_regions`), after them, its GDN state entry without the
-    kpool tail plus ReplaySSM's int32 cursor; none for any other builder. A
+    kpool tail plus ReplaySSM's int32 cursor, less ReplaySSM's flush arrival
+    counters, one int32 a value head and layer, which are scratch zero between
+    launches that no region carries (`slot_indexed_caches`); none for any
+    other builder. A
     Qwen GDN hybrid plans a slot its regions do not carry. DeepSeek-V4.1's
     builder is not V4's, but publishes the request's whole STATE slot as one
     slot-indexed region beside its PAGE units (`get_kv_transfer_tensors`'s
@@ -1747,8 +1756,12 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     ):
         return runner.pool_plan.entry_bytes[STATE_SLOT_CLASS], False
     if isinstance(builder, _KimiMLAGDNCommon):
-        cursor = torch.int32.itemsize if builder.replayssm else 0
-        return GDNStateMixin.state_spec(builder).entry_bytes + cursor, True
+        entry = GDNStateMixin.state_spec(builder).entry_bytes
+        if not builder.replayssm:
+            return entry, True
+        heads = builder._replayssm_buffer_shapes()[0][0]
+        arrivals = builder.num_state_layers() * heads * torch.int32.itemsize
+        return entry - arrivals + torch.int32.itemsize, True
     return 0, False
 
 
@@ -1813,6 +1826,13 @@ class RefusedControlCommands:
     resume_memory = _refused("resume_memory")
     clear_kv_cache = _refused("clear_kv_cache")
     configure_hidden_states = _refused("configure_hidden_states")
+    # A weight cache daemon's stop, load and restore (`weights_stopped`,
+    # `weights_in_use`): ATOM's own synchronize a device, read the weights'
+    # keepers and move EPLB's placement.
+    await_forwards = _refused("await_forwards")
+    other_weights_refusal = _refused("other_weights_refusal")
+    weights_changed = _refused("weights_changed")
+    undo_weight_changes = _refused("undo_weight_changes")
 
     def refused_commands(self) -> tuple[str, ...]:
         """Every refusal this runner answered, in order, for the run summary:
@@ -2150,6 +2170,14 @@ class NonAllocatingRunner(
         """
         from atom.model_engine.model_runner import DeviceMemoryReadings
 
+        if _config_field(self, "enable_mixed_prefill_decode"):
+            # `get_num_blocks` then runs an eager mixed prefill/decode sweep
+            # (`profile_mixed_memory`) and reads the driver again after it.
+            raise RunnerRefusal(
+                "--enable-mixed-prefill-decode sizes the KV pool off an eager "
+                "mixed prefill/decode sweep run and measured on the device; the "
+                "device model states no reading for that sweep"
+            )
         readings = _installed_readings(self)
         return DeviceMemoryReadings(
             free=readings.free.total,

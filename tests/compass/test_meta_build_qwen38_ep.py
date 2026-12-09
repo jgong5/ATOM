@@ -26,7 +26,7 @@ from atom.models import qwen4_exp
 
 def experts(device):
     e = SimpleNamespace(
-        moe_parallel_config=SimpleNamespace(tp_rank=0),
+        moe_parallel_config=SimpleNamespace(tp_rank=0, tp_size=1),
         expert_layout=SimpleNamespace(num_routed=4),
         expert_map=torch.tensor([-1, -1, 0, 1, -1], dtype=torch.int32, device=device),
         w13_weight=nn.Parameter(torch.zeros(2, 4, 3, device=device), requires_grad=False),

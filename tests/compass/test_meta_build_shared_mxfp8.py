@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from on_arch_apart import handed_on
 from test_weights_meta_build import _built
 from torch import nn
 
@@ -115,9 +116,12 @@ def test_a_staging_of_real_bytes_fuses_as_before(moe):
     assert experts.shared_expert_staging.staged is not None
 
 
-def test_minimax_binds_its_drafter_into_the_meta_tree(arch):
+def test_minimax_binds_its_drafter_into_the_meta_tree(arch, request):
     """ATOM's runner hands its installer the model it holds after the build;
     MiniMax's binds the DSpark drafter into the model's mono router."""
+    # The installer's module imports upstream's blockscale quantization.
+    if handed_on(request, "gfx950"):
+        return
     from atom.models.registry import mono_decode_installers
     from atom.utils import resolve_obj_by_qualname
 

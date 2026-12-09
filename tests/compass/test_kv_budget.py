@@ -113,10 +113,38 @@ def test_the_budget_method_names_no_device_read_of_its_own():
     """What makes "substitute the readings, reuse the arithmetic" possible.
 
     A fifth read added to that method upstream lands here as a failure rather
-    than as a block count that quietly came off the host's own card.
+    than as a block count that quietly came off the host's own card. The one
+    branch that reads the device itself, the re-read after the eager mixed
+    sweep, runs under a config a simulated runner refuses (below).
     """
     runner = _classes(ATOM_RUNNER)["ModelRunner"]
-    assert _device_reads(_method(runner, "get_num_blocks")) == set()
+    method = _method(runner, "get_num_blocks")
+    [mixed] = [
+        node
+        for node in method.body
+        if isinstance(node, ast.If)
+        and ast.unparse(node.test) == "config.enable_mixed_prefill_decode"
+    ]
+    assert _device_reads(mixed) == {"mem_get_info", "memory_reserved"}
+    rest = [node for node in method.body if node is not mixed]
+    assert set().union(*map(_device_reads, rest)) == set()
+
+
+def test_a_simulated_runner_refuses_the_mixed_sweep_before_any_reading():
+    """Read off the source: importing the runner module needs a driver."""
+    overrides = _classes(COMPASS / "runner" / "overrides.py")["NonAllocatingRunner"]
+    body = _method(overrides, "_read_device_memory").body
+    [at] = [
+        i
+        for i, node in enumerate(body)
+        if isinstance(node, ast.If)
+        and ast.unparse(node.test)
+        == "_config_field(self, 'enable_mixed_prefill_decode')"
+    ]
+    [refusal] = body[at].body
+    assert isinstance(refusal, ast.Raise)
+    assert ast.unparse(refusal.exc.func) == "RunnerRefusal"
+    assert "_installed_readings" not in "".join(map(ast.unparse, body[:at]))
 
 
 def test_the_extracted_seam_holds_the_reads_it_took_over():
@@ -407,6 +435,7 @@ def test_exactly_these_config_fields_are_read_with_no_default():
     assert _fields_read_with_no_default() == [
         "decode_context_parallel_size",
         "disagg_is_decode",
+        "enable_mixed_prefill_decode",
         "enforce_eager",
         "eos_token_id",
         "kv_cache_block_size",

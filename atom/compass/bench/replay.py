@@ -66,7 +66,8 @@ import torch
 from atom.compass.runner.step_output import filler_token_ids
 from atom.model_engine.block_manager import draft_kv_lookahead
 from atom.model_engine.kv_block import STATE_SLOT_CLASS
-from atom.model_engine.llm_engine import InputOutputProcessor, load_tokenizer
+from atom.model_engine.llm_engine import load_tokenizer
+from atom.model_engine.per_request_state import holds_per_request_state
 from atom.model_engine.scheduler import ScheduledBatch
 from atom.model_engine.sequence import (
     Sequence,
@@ -133,10 +134,8 @@ class ReplayRule:
         self.num_blocks = config.num_kvcache_blocks
         self.max_model_len = config.max_model_len
         self.columns = -(-config.max_model_len // self.block_size)
-        self.stateful = (
-            config.hf_config.model_type
-            in InputOutputProcessor._per_req_cache_model_types()
-        )
+        # A sequence holds a state slot as the engine gives it one.
+        self.stateful = holds_per_request_state(config)
         self.slots_per_row = state_slots_per_request(config)
         spec = config.speculative_config
         self.drafts = spec.num_speculative_tokens if spec else 0
