@@ -268,9 +268,15 @@ def _law_file(where: str, held: dict, config, machine, atom: str) -> dict:
 
 def _pair(store: ArtifactStore, tokens: list[str]) -> str | None:
     """The first of `store`'s side pair entries whose ``tokens`` list each of
-    `tokens`, by path; None where none does."""
+    `tokens`, by path; None where none does. An entry that is no JSON object
+    listing ``tokens`` is refused by name."""
     for path in sorted((store.root / PAIRS).glob("*.json")):
-        if set(tokens) <= set(json.loads(path.read_text())["tokens"]):
+        held = json.loads(path.read_text())
+        if not isinstance(held, dict) or not isinstance(held.get("tokens"), list):
+            raise ValueError(  # noqa: TRY004 - a refusal, not a wrong argument type
+                f"{path} is no side pair entry: it lists no tokens"
+            )
+        if set(tokens) <= set(held["tokens"]):
             return str(path)
     return None
 

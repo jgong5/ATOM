@@ -470,6 +470,25 @@ def test_a_store_law_its_store_s_pair_entry_names_is_reused_its_figures_past_5_p
     assert found[0]["run"] == [step, host]
 
 
+@pytest.mark.parametrize(
+    "entry", [{}, [], {"tokens": "a" * 12}], ids=["no tokens", "a list", "a string"]
+)
+def test_a_pairs_entry_listing_no_tokens_refuses_its_store_s_laws_by_name(
+    tmp_path, searched, entry
+):
+    stored(tmp_path, searched)
+    path = tmp_path / "store" / "pairs" / "r.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(entry))
+
+    found = verdicts(advise(tmp_path), "law")
+
+    named = f"{path} is no side pair entry: it lists no tokens"
+    assert [(v["verdict"], v["requirement"], v["reason"]) for v in found] == [
+        ("refused", None, named)
+    ] * 2
+
+
 #: A prefill-decode producer's transfer config, as the development template's
 #: PP4 prefill side runs: it schedules no decode rung.
 PRODUCER = {"kv_role": "kv_producer", "kv_connector": "compass"}

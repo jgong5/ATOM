@@ -1813,8 +1813,8 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
      the `COMPASS_IDLE_DP_GROUP_S=0.0045` Cell B's earlier runs set
      ([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799), section 7.2),
      which #4517's test takes. Cell X's producer captures graphs, yet keeping its drafter it
-     runs its idle dummies eagerly in simulation, as ATOM does (#4531), and on an eager
-     runner the term prices that step (#4520, #4517's fix).
+     runs its idle dummies at rung eager in simulation, as ATOM does (#4531), and the term
+     prices those eager dummies there (#4520, #4517's fix).
   2. **Check** with one real record at the head, since what could move the laws' costs is
      the engine code since IRSW4's tree `7df2238af`: 61 commits under `atom/models`,
      `atom/model_ops` and `atom/model_engine` to `a75ddccaa`. The record is cell X's 1P1D on
