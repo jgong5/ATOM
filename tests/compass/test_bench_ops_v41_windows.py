@@ -41,6 +41,12 @@ def _read(runner, pool):
     return geometry, ops.leaves(_graph(leaf, layers=1)["region"])
 
 
+#: The test again in a process that declares gfx1250 before aiter loads, as
+#: Compass's runs declare theirs (`on_arch`): upstream's blockscale
+#: quantization reads aiter's fp8 dtype at import, uint8 with no device.
+ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx1250", "-m", "pytest")
+
+
 def test_the_drafter_s_window_read_takes_its_stage_layers_rows_at_the_step_s_slots(
     monkeypatch, request, tmp_path
 ):
@@ -50,7 +56,7 @@ def test_the_drafter_s_window_read_takes_its_stage_layers_rows_at_the_step_s_slo
         # V4.1's cache imports aiter, which needs an arch declared: once per
         # process, so in a process of its own.
         done = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+            [sys.executable, *ON_ARCH, "-q", "-p", "no:cacheprovider"]
             + [f"{__file__}::{request.node.name}"],
             env={**os.environ, "COMPASS_ARCH_DECLARED": "1"},
             capture_output=True,
