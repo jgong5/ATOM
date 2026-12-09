@@ -286,6 +286,17 @@ def test_a_resume_under_other_inputs_runs_nothing(tmp_path):
             ONE_P_ONE_D | {"FIT": "decode"},
             "RECORD 'trace 4' traces the prefill side, which FIT does not fit",
         ),
+        (["1"], ONE_P_ONE_D | {"DECODE_ON": "ssh n2"}, "DECODE_ON and DECODE_HOST go"),
+        (
+            ["1"],
+            ONE_P_ONE_D | {"DECODE_HOST": "10.0.0.2"},
+            "DECODE_ON and DECODE_HOST go",
+        ),
+        (
+            ["1"],
+            {"DECODE_ON": "ssh n2", "DECODE_HOST": "10.0.0.2"},
+            "DECODE_ON and DECODE_HOST place a 1P1D configuration's decode side",
+        ),
     ],
 )
 def test_bad_arguments_run_nothing(tmp_path, records, env, refusal):
@@ -428,6 +439,49 @@ def test_a_1p1d_calibration_records_deployments_and_fits_each_side_on_its_own(
     assert "calibrate: the decode side's law\nheld out | steps" in r.stdout
     assert "a run priced by the law" not in r.stdout
     assert "on GPUs 0,1,2,3" in r.stdout
+
+
+#: A stub command prefix: it logs the node it names, then runs its command
+#: there, which here is this host.
+ON_NODE = """#!/bin/bash
+echo "on $1" >> "$LOG"
+shift
+exec "$@"
+"""
+
+
+def test_a_1p1d_calibration_across_two_nodes_starts_the_decode_through_its_prefix(
+    tmp_path,
+):
+    _tree(tmp_path)
+    on = tmp_path / "bin" / "on_node"
+    on.write_text(ON_NODE)
+    on.chmod(0o755)
+    across = ONE_P_ONE_D | {"DECODE_ON": f"{on} n2", "DECODE_HOST": "10.0.0.2"}
+    r, log = _calibrate(tmp_path, "1", **across)
+    assert r.returncode == 0, r.stderr
+    o, store = tmp_path / "o", f"--store {tmp_path / 'o'}/store"
+    # Each record's decode instance starts on the other node, reached at its host.
+    deployed = [line for line in log if line.startswith("deploy ")]
+    assert [line.split(" -- ")[1].split(" --decode ")[1] for line in deployed] == [
+        f"--gpu 2,3 --on {on} n2 --host 10.0.0.2"
+    ] * 2
+    # The decode side's memory is measured there, under that side's variables;
+    # the prefill side's here.
+    measured = log[
+        log.index(f"measure memory --gpu 0,1 {store} --out {o}/memory_prefill") :
+    ]
+    assert measured[1:3] == [
+        "on n2",
+        f"measure memory --gpu 2,3 {store} --out {o}/memory_decode",
+    ]
+    decode = [e for e in _entries(o / "store", "memory_readings") if "4" in e[0]]
+    assert [env for _, env in decode] == [{"GPU_MAX_HW_QUEUES": "2"}]
+    # The decode's host is an input: a resume on another node pair refuses.
+    assert "decode host 10.0.0.2" in (o / "inputs").read_text().splitlines()
+    r, log = _calibrate(tmp_path, "1", **across | {"DECODE_HOST": "10.0.0.3"})
+    assert r.returncode == 2 and "was started with other inputs" in r.stderr
+    assert log == []
 
 
 def test_two_1p1d_calibrations_sharing_a_prefill_side_publish_each_key_once(
