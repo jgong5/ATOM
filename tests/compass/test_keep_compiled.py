@@ -15,14 +15,20 @@ class _Config:
 
     def __init__(self, port, tp=1):
         self.parallel_config = types.SimpleNamespace(
-            data_parallel_master_ip="10.0.0.1", data_parallel_master_port=port, pipeline_parallel_rank=0
+            data_parallel_master_ip="10.0.0.1",
+            data_parallel_master_port=port,
+            pipeline_parallel_rank=0,
         )
         self.tensor_parallel_size, self.pipeline_parallel_size, self.model = tp, 4, "/m"
         self.compilation_config = types.SimpleNamespace(cache_dir="")
 
     def compute_hash(self):
         pc = self.parallel_config
-        factors = [pc.data_parallel_master_ip, pc.data_parallel_master_port, self.tensor_parallel_size]
+        factors = [
+            pc.data_parallel_master_ip,
+            pc.data_parallel_master_port,
+            self.tensor_parallel_size,
+        ]
         return hashlib.sha256(str(factors).encode()).hexdigest()
 
 
@@ -45,7 +51,12 @@ def test_the_stop_keeps_a_kept_directory_under_the_switch_only(monkeypatch, tmp_
     for d in ("kept-abc", "1234567890"):
         (root / d / "rank_0").mkdir(parents=True)
     log = tmp_path / "server.log"
-    log.write_text("".join(f"Using cache directory: {root / d / 'rank_0'} for vLLM's torch.compile\n" for d in ("kept-abc", "1234567890")))
+    log.write_text(
+        "".join(
+            f"Using cache directory: {root / d / 'rank_0'} for vLLM's torch.compile\n"
+            for d in ("kept-abc", "1234567890")
+        )
+    )
     monkeypatch.setattr(serve, "CACHE_ROOT", str(tmp_path))
     monkeypatch.setenv(serve.KEEP_ENV, "1")
     serve.drop_compiled(log)
@@ -59,13 +70,17 @@ def test_the_jit_gate_counts_no_write_in_atoms_cache(monkeypatch, tmp_path):
     from atom.compass.drive import aiter_jit
 
     home = tmp_path / "home"
-    kept = home / ".cache" / "atom" / "torch_compile_cache" / "kept-abc" / "triton_cache"
+    kept = (
+        home / ".cache" / "atom" / "torch_compile_cache" / "kept-abc" / "triton_cache"
+    )
     other = tmp_path / "triton"
     for d in (kept, other):
         d.mkdir(parents=True)
         (d / "k.hsaco").write_text("x")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(aiter_jit, "_roots", lambda: {kept: "triton", other: "triton"})
-    assert aiter_jit.builds_since(0) == {aiter_jit.BUILDS: ["k"]}  # the other root's only
+    assert aiter_jit.builds_since(0) == {
+        aiter_jit.BUILDS: ["k"]
+    }  # the other root's only
     monkeypatch.setattr(aiter_jit, "_roots", lambda: {kept: "triton"})
     assert aiter_jit.builds_since(0) == {}

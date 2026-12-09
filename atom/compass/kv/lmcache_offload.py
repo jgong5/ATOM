@@ -133,7 +133,11 @@ STATE_COPY_TERMS = {"state_load": "state_load_s", "state_save": "state_store_s"}
 #: were made with, and a real run reads exactly what it did.
 STATE_CLOCK_READS = (
     ("atom.model_engine.state_offload", "monotonic", "read_monotonic"),
-    ("atom.kv_transfer.offload.hybrid.kimi_k3.state_tier", "monotonic", "read_monotonic"),
+    (
+        "atom.kv_transfer.offload.hybrid.kimi_k3.state_tier",
+        "monotonic",
+        "read_monotonic",
+    ),
     ("atom.kv_transfer.offload.hybrid.kimi_k3.connector", "time", None),
 )
 #: The lanes of each kind of state copy on a rank: `StateOffloadTier`'s load
@@ -187,7 +191,9 @@ def lp_clock_state_tier() -> None:
                 f"{module} reads no {name}: the state tier's clock reads moved, "
                 "and a simulated run would age them on the wall clock"
             )
-        setattr(held, name, time_shim if reading is None else getattr(time_shim, reading))
+        setattr(
+            held, name, time_shim if reading is None else getattr(time_shim, reading)
+        )
 
 
 def substitute() -> None:

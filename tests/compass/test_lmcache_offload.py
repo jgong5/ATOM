@@ -717,9 +717,7 @@ def _joint(engine, monkeypatch, h, req_id="j"):
     return kv
 
 
-def test_a_joint_load_is_reported_once_both_its_legs_have_landed(
-    tmp_path, monkeypatch
-):
+def test_a_joint_load_is_reported_once_both_its_legs_have_landed(tmp_path, monkeypatch):
     engine = _kimi(tmp_path, monkeypatch)
     shell, rt = engine.shell, engine.rt
     for leg in shell._states:

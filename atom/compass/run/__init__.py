@@ -2591,7 +2591,10 @@ def kept_cache_dir(config) -> tuple[str, dict]:
             getattr(pc, "pipeline_parallel_rank", None),
             getattr(config, "pipeline_parallel_size", None),
         ],
-        "blanked": {"data_parallel_master_ip": held[0], "data_parallel_master_port": held[1]},
+        "blanked": {
+            "data_parallel_master_ip": held[0],
+            "data_parallel_master_port": held[1],
+        },
     }
     return path, inputs
 
@@ -2603,7 +2606,9 @@ def _keep_compiled(config, record) -> None:
     path, inputs = kept_cache_dir(config)
     config.compilation_config.cache_dir = path
     if record:
-        _write_whole(Path(record) / f"kept_cache.{os.getpid()}.json", json.dumps(inputs))
+        _write_whole(
+            Path(record) / f"kept_cache.{os.getpid()}.json", json.dumps(inputs)
+        )
 
 
 def engine(config):

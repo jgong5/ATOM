@@ -400,7 +400,9 @@ UNKEYED_CONTEXT_PARALLEL = ("prefill_context_parallel_size",)
 MAD_K_ENV = "COMPASS_FIT_MAD_K"
 MAD_K = float(os.environ.get(MAD_K_ENV) or 3.5)
 if not math.isfinite(MAD_K) or MAD_K <= 0:
-    raise ValueError(f"{MAD_K_ENV}={os.environ.get(MAD_K_ENV)!r}: a positive number of MADs")
+    raise ValueError(
+        f"{MAD_K_ENV}={os.environ.get(MAD_K_ENV)!r}: a positive number of MADs"
+    )
 #: A relative residual this small is never an outlier, however tight the rest.
 MAD_FLOOR = 0.01
 MAD_PASSES = 20
