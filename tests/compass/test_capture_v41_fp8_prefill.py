@@ -37,6 +37,16 @@ from atom.compass.capture import driverless
 
 ARGS = "--prefill 512 1 -- --kv_cache_dtype fp8"
 ARCHES = ["gfx950", "gfx1250"]
+#: Upstream PR 2903 fuses V4.1's fp8 path through aiter, and Compass has no
+#: trace or op-work rule for it yet (#4603). Strict, so its fix turns these
+#: XPASS, red, and takes the mark off.
+PR_2903 = pytest.mark.xfail(
+    strict=True,
+    reason="#4603: Compass has no trace or op-work rule for upstream PR 2903's "
+    "fused fp8 path",
+)
+#: gfx950's prefill staging is the path PR 2903 fused.
+ARCHES_2903 = [pytest.param("gfx950", marks=PR_2903), "gfx1250"]
 PLANES = "atom.model_ops.attentions.deepseek_v41.planes"
 #: The function that took the step, and its launcher.
 PREFILL_WINDOW, STAGE = f"{PLANES}:prefill_window", f"{PLANES}:_launch_stage_window"
@@ -56,6 +66,12 @@ STAGED = {
 }
 
 
+#: The test again in a process that declares gfx950 before aiter loads, as
+#: Compass's runs declare theirs (`on_arch`): upstream's blockscale
+#: quantization reads aiter's fp8 dtype at import, uint8 with no device.
+ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx950", "-m", "pytest")
+
+
 def _own_process(request):
     """Run the calling test again in a process of its own, with an arch
     declared there: importing the staging imports aiter, which needs one,
@@ -64,7 +80,7 @@ def _own_process(request):
     if "COMPASS_ARCH_DECLARED" in os.environ:
         return False
     done = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        [sys.executable, *ON_ARCH, "-q", "-p", "no:cacheprovider"]
         + [f"{__file__}::{request.node.name}"],
         env={**os.environ, "COMPASS_ARCH_DECLARED": "1"},
         capture_output=True,
@@ -154,7 +170,7 @@ def _graphs(done, root) -> list:
     ]
 
 
-@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("arch", ARCHES_2903)
 def test_each_layer_s_window_staging_is_a_leaf_holding_no_step(arch, traces):
     """Before the launcher, the trace exited 1: `prefill_window` has no
     contract a graph can hold, an ndarray in it."""
@@ -202,7 +218,7 @@ def rehearsed(traces, model_dir):  # noqa: F811
         return dict(zip(jobs, pool.map(lambda job: _run(*job), jobs.values())))
 
 
-@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("arch", ARCHES_2903)
 def test_measure_ops_binds_the_staging_planes_where_prefill_window_splits_them(
     arch, rehearsed
 ):

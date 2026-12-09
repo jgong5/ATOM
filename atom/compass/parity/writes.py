@@ -50,14 +50,17 @@ when `start_load_kv` took the step's metadata that asked for it, the engine
 having admitted the request; ``t_post_ns``, when it was queued for the
 write-request thread (`_enqueue_write_requests`); ``t_sync_ns``, when that
 thread took it off the queue, with the requests queued beside it, and began
-the device synchronize it posts them after (`_post_queued_write_requests`:
-the return of its wait on the queue's condition, the one wait that condition
-serves); and ``t_send_ns``, ``[enter, exit]`` of each `_send_on_socket` call
-that sent it, one per producer stage, after that synchronize. Between
-``t_sync_ns`` and the first send's enter the device ran every forward already
-launched, so which forwards a write request waited for is read off these
-stamps and the step record (#3720: on r256 a request's send came a forward
-later than on r128b). A write request that no write-done answered by the
+the fence wait it posts them after (`_post_queued_write_requests`: the return
+of its wait on the queue's condition, the one wait that condition serves);
+and ``t_send_ns``, ``[enter, exit]`` of each `_send_on_socket` call that sent
+it, one per producer stage, after that wait. The fence is the events
+`start_load_kv` recorded for the requests (`_record_write_fence`,
+ATOM_PD_WRITE_EVENT_FENCE, on by default since #4064), or a device synchronize
+when one came without an event. Between ``t_sync_ns`` and the first send's
+enter the device ran the work queued ahead of those events, every forward
+already launched under the synchronize, so which forwards a write request
+waited for is read off these stamps and the step record (#3720: on r256 a
+request's send came a forward later than on r128b). A write request that no write-done answered by the
 record's end has a line of its own with those stamps, ``request_id`` and
 ``write_nonce``; ``t_sync_ns`` is None on one the thread never took.
 
@@ -84,7 +87,7 @@ REQUEST_STAMPS = ("t_load_ns", "t_post_ns", "t_sync_ns", "t_send_ns")
 class _TakeStamped:
     """A consumer's write-request condition, `cv`, stamping on `record` when
     each `wait_for` returns on the thread that called it: the write-request
-    thread taking the queue, right before its device synchronize. Everything
+    thread taking the queue, right before its fence wait. Everything
     else is the condition's own."""
 
     def __init__(self, cv, record) -> None:
@@ -321,7 +324,7 @@ class WriteRecord:
         finally:
             loading.ids = None
 
-    def enqueue_write_requests(self, call, write_requests):
+    def enqueue_write_requests(self, call, write_requests, *args, **kwargs):
         loading = self.loading
         ids = getattr(loading, "ids", None)
         if ids is not None:
@@ -345,7 +348,7 @@ class WriteRecord:
                 self.requested[req_id] = stamps
                 for _, parts in write_requests:
                     self.posted[id(parts)] = (parts, stamps)
-        return call(write_requests)
+        return call(write_requests, *args, **kwargs)
 
     def send_on_socket(self, call, addr, parts, *args, **kwargs):
         posted = self.posted.pop(id(parts), None)
@@ -358,7 +361,7 @@ class WriteRecord:
                 stamps["t_sync_ns"] = getattr(self.taken, "t", None)
         return reply
 
-    def complete_recv(self, call, req_id, failed):
+    def complete_recv(self, call, req_id, failed, *args, **kwargs):
         line = {
             "request_id": req_id,
             "failed": failed,
@@ -369,7 +372,7 @@ class WriteRecord:
         self.unreported[req_id] = line
         self.received.append(line)
         try:
-            return call(req_id, failed)
+            return call(req_id, failed, *args, **kwargs)
         finally:
             line["t_complete_ns"].append(self.clock())
 

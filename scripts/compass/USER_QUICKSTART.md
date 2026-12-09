@@ -11,7 +11,9 @@ Nothing is recorded, fitted or graded. The configuration is DeepSeek-V4-Pro serv
 
 [QUICKSTART.md](QUICKSTART.md) is the developer's path, which fits such laws on a GPU
 and grades a simulation against real runs; [ADVICE.md](ADVICE.md) searches several
-configurations for the one to deploy.
+configurations for the one to deploy. [ROOFLINE.md](ROOFLINE.md) predicts a
+configuration that has no law, every step priced by the step roofline from its memory
+readings alone.
 
 ## What the prediction rests on
 

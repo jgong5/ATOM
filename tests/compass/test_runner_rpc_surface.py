@@ -271,7 +271,7 @@ def test_the_surface_is_every_dispatched_name_a_model_runner_answers():
     `ModelRunner` are exactly this intersection -- no list, no judgement.
     """
     assert set(RPC_SURFACE) == set(SITES) & BASE
-    assert len(RPC_SURFACE) == 18
+    assert len(RPC_SURFACE) == 20
 
 
 def test_both_filters_in_the_derivation_drop_nothing():
@@ -373,15 +373,20 @@ def test_a_name_the_runner_lacks_is_skipped_and_not_raised():
     assert any(isinstance(n, ast.Continue) for n in ast.walk(busy))
 
 
+#: How `busy_loop` hands a reply on: a socket send from the thread that
+#: computed it (`PushSender`), the all-rank RPC's as a multipart message.
+SENDS = ("send", "send_multipart")
+
+
 def test_a_reply_is_forwarded_only_when_it_is_not_none():
     """A present method answering None parks its caller like an absent one.
 
     Asserted as the structure rather than as a string, because the claim is
     that *every* way a reply leaves the loop is behind that guard. `busy_loop`
-    puts on two queues -- the primary output queue and the KV queue -- and if
-    either one were ever moved outside the `if`, a None would start reaching a
-    caller on that path and this file's whole account of the surface would be
-    wrong for it.
+    sends on two sockets -- the primary output and the KV output -- and if
+    either send were ever moved outside the `if`, a None would start reaching
+    a caller on that path and this file's whole account of the surface would
+    be wrong for it.
 
     The one exception is the all-rank RPC's branch, `if payload is not None:`,
     whose reply is the `RpcResult` `_run_generic_rpc` or `_failure` built and
@@ -401,12 +406,12 @@ def test_a_reply_is_forwarded_only_when_it_is_not_none():
     puts = [
         n.lineno
         for n in ast.walk(busy)
-        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "put_nowait"
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) in SENDS
     ]
     guarded = [
         n.lineno
         for n in ast.walk(guards[0])
-        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "put_nowait"
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) in SENDS
     ]
     generic = next(
         n
@@ -425,7 +430,7 @@ def test_a_reply_is_forwarded_only_when_it_is_not_none():
         n.lineno
         for stmt in generic.body
         for n in ast.walk(stmt)
-        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "put_nowait"
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) in SENDS
     ]
     assert guarded and in_generic
     assert sorted(puts) == sorted(guarded + in_generic)
@@ -447,11 +452,12 @@ def test_the_caller_that_waits_has_no_timeout_to_rescue_it():
 
 
 def test_the_worker_cannot_break_on_an_unpack_and_the_wait_is_unbounded():
-    """`busy_loop` binds the resolved method's return to a single name, so
-    there is no unpacking in the worker for a `None` reply to fail at; the sole
-    unpack is in the module that constructs the manager, which is the parent.
-    And `call_func` reads the output queue with no timeout, which is what makes
-    a reply that never arrives a park rather than an error.
+    """`busy_loop` binds the resolved method's return to a single name (one
+    call under the KV metadata lock, one without), so there is no unpacking in
+    the worker for a `None` reply to fail at; the sole unpack is in the module
+    that constructs the manager, which is the parent. And `call_func` reads
+    the output queue with no timeout (again after each queued wake), which is
+    what makes a reply that never arrives a park rather than an error.
     """
     module = ast.parse(ASYNC_PROC)
     defs = {n.name: n for n in ast.walk(module) if isinstance(n, ast.FunctionDef)}
@@ -462,9 +468,9 @@ def test_the_worker_cannot_break_on_an_unpack_and_the_wait_is_unbounded():
         and isinstance(node.value, ast.Call)
         and getattr(node.value.func, "id", None) == "func"
     ]
-    assert len(dispatched) == 1 and isinstance(
-        dispatched[0].targets[0], ast.Name
-    ), "busy_loop no longer binds the resolved method's reply to a single name"
+    assert dispatched and {ast.unparse(d.targets[0]) for d in dispatched} == {
+        "out"
+    }, "busy_loop no longer binds the resolved method's reply to a single name"
     reads = [
         node
         for node in ast.walk(defs["call_func"])
@@ -472,9 +478,9 @@ def test_the_worker_cannot_break_on_an_unpack_and_the_wait_is_unbounded():
         and getattr(node.func, "attr", None) == "get"
         and getattr(getattr(node.func, "value", None), "attr", None) == "outputs_queue"
     ]
-    assert (
-        len(reads) == 1 and not reads[0].args and not reads[0].keywords
-    ), "call_func's read of the output queue is no longer a single untimed get"
+    assert reads and not any(
+        r.args or r.keywords for r in reads
+    ), "call_func's reads of the output queue are no longer untimed gets"
     assert any(
         isinstance(node, ast.Call)
         and getattr(node.func, "id", None) == "AsyncIOProcManager"
@@ -638,7 +644,13 @@ def test_get_num_blocks_refuses_and_the_keys_its_caller_reads_are_named():
         and getattr(n.func.value, "id", None) == "block_info"
     }
     assert required == {"num_kvcache_blocks", "state_runtime"}
-    assert optional == {"pool_entries", "pool_entry_bytes", "pool_entries_per_req"}
+    assert optional == {
+        "pool_entries",
+        "pool_entry_bytes",
+        "pool_entries_per_req",
+        "state_transfer_slots",
+        "keeps_request_state",
+    }
     answered = next(
         n
         for n in ast.walk(_classes(ATOM_RUNNER)["ModelRunner"])
@@ -1000,7 +1012,7 @@ def test_the_names_no_caller_waits_for_and_what_replying_costs():
         "exit",
         "poll_forward_metrics",
         "process_kvconnector_output",
-        "release_multimodal_requests",
+        "release_requests",
         "release_constraints",
     }
     bodies = {
@@ -1011,7 +1023,7 @@ def test_the_names_no_caller_waits_for_and_what_replying_costs():
     for name in (
         "poll_forward_metrics",
         "process_kvconnector_output",
-        "release_multimodal_requests",
+        "release_requests",
         "release_constraints",
     ):
         returns = [n for n in ast.walk(bodies[name]) if isinstance(n, ast.Return)]
@@ -1109,7 +1121,12 @@ def test_what_a_hole_at_exit_loses_is_what_exit_does():
     literal_loops = [
         n
         for n in ast.walk(body)
-        if isinstance(n, ast.For) and isinstance(n.iter, (ast.Tuple, ast.List))
+        if isinstance(n, ast.For)
+        and isinstance(n.iter, (ast.Tuple, ast.List))
+        and any(
+            getattr(getattr(c, "func", None), "id", None) == "delattr"
+            for c in ast.walk(n)
+        )
     ]
     assert len(literal_loops) == 1
     kv = literal_loops[0]

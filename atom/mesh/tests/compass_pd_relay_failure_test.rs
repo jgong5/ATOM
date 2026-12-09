@@ -106,6 +106,7 @@ async fn request_on_a_prefill_registered_late() {
             decode_urls: vec![],
             prefill_policy: None,
             decode_policy: None,
+            encode: Default::default(),
         },
         // As a simulated launch runs the router LP: a retry would place the
         // request again, and hold its relay again, past the run's clock.

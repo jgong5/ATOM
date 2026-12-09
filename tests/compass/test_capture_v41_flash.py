@@ -22,6 +22,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from child_stderr import last_line
 from test_capture_ir import MAIN, _decoder, _ops
 
 from atom.compass.artifacts import ArtifactStore, Kind, Topology
@@ -73,13 +74,13 @@ BUILD_FAILURE = (
     "built.compile_kernels = compile_kernels\n"
 )
 KERNELS = (
-    "from atom.mono.runtime import widths\n"
-    "init = widths.WidthBuilds.__init__\n"
-    "def kernels(built):\n"
+    "from atom.mono.runtime import step_kernels\n"
+    "init = step_kernels.StepKernels.__init__\n"
+    "def kernels(step):\n"
     "    raise RuntimeError('an injected kernel-list failure')\n"
-    "def builds(s, b, _, g, w, **k):\n"
-    "    init(s, b, kernels, g, w, **k)\n"
-    "widths.WidthBuilds.__init__ = builds\n"
+    "def builds(s, _, g, w, c):\n"
+    "    init(s, kernels, g, w, c)\n"
+    "step_kernels.StepKernels.__init__ = builds\n"
 )
 SCRATCH = (
     "from atom.mono.runtime import compile as built\n"
@@ -284,7 +285,7 @@ def test_gfx950_s_mono_decode_binds_builds_its_width_and_meets_its_kernels(
     # The step ran mono, not the original path: refused by name where it first
     # calls a launch of the mono step whose contract a graph cannot hold, its
     # peer embedding's (only the mono runner binds one) or a mono kernel's.
-    refusal = done.stderr.strip().splitlines()[-1]
+    refusal = last_line(done.stderr)
     assert done.returncode and "published" not in done.stdout, refusal
     mono = r"atom\.(model_ops\.peer_embedding|(mono|models\.deepseek_v41\.mono)\.[\w.]+):\w"
     assert re.match(rf"compass trace ops: {mono}", refusal), refusal
@@ -320,7 +321,7 @@ def test_a_mono_failure_the_capture_makes_stops_it_by_name(
     [(done, _)] = traced(tmp_path_factory, (MONO, "gfx950", prelude))
 
     assert done.returncode and "published" not in done.stdout
-    assert done.stderr.strip().splitlines()[-1] == f"compass trace ops: {refusal}"
+    assert last_line(done.stderr) == f"compass trace ops: {refusal}"
 
 
 @pytest.mark.parametrize(

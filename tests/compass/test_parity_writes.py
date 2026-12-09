@@ -14,25 +14,25 @@ an offload tier, as a prefill instance with the Mooncake Store runs.
 
 import importlib
 import json
-import sys
 import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import msgpack
 import pytest
+from aiter_stub import stubbed_aiter
 
 from atom.compass.parity import ENV, StepRecording
 from atom.compass.parity.writes import REQUEST_STAMPS
 
 PRODUCER = {"pp_rank": 0, "dp_rank": 2, "tp_rank": 0}
 CONSUMER = {"pp_rank": 0, "dp_rank": 6, "tp_rank": 0}
-#: The producer's KV regions and their bytes per block; each prefill holds three blocks.
-REGIONS, BLOCK_BYTES, BLOCKS = [0x10000, 0x20000], [64, 32], [1, 2, 3]
+#: The producer's KV regions and their bytes per block; each prefill holds three
+#: blocks, apart, so no run of them is written as one descriptor (#4119).
+REGIONS, BLOCK_BYTES, BLOCKS = [0x10000, 0x20000], [64, 32], [1, 3, 5]
 #: Six descriptors, two per RDMA call.
 CALL_BYTES = [64 + 64, 64 + 32, 32 + 32]
 PRODUCER_FIELDS = {
@@ -56,12 +56,23 @@ CONSUMER_FIELDS = {
 }
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _aiter_stand_ins():
+    """The connector binds `aiter.dist` names at import and looks
+    `parallel_state` up again at call time: both against stand-ins for this
+    file's tests, dropped with the modules that bound them after."""
+    with stubbed_aiter():
+        yield
+
+
 @pytest.fixture
 def mc(monkeypatch):
-    """ATOM's Mooncake connector module, its process groups stubbed: on a CPU
-    runner the real ones probe a GPU arch on import."""
-    monkeypatch.setitem(sys.modules, "aiter.dist.parallel_state", MagicMock())
+    """ATOM's Mooncake connector module, its process groups stubbed
+    (`_aiter_stand_ins`): on a CPU runner the real ones probe a GPU arch on
+    import. A consumer fences its write requests with a device synchronize,
+    not a stream event: a CPU runner has no stream."""
     monkeypatch.setenv("ATOM_PD_FAILED_WRITE_HOLD_S", "0")
+    monkeypatch.setenv("ATOM_PD_WRITE_EVENT_FENCE", "0")
     return importlib.import_module(
         "atom.kv_transfer.disaggregation.mooncake.mooncake_connector"
     )
@@ -187,6 +198,7 @@ def _consumer(mc, requests):
         _pending_recv_nonce={r["request_id"]: r["write_nonce"] for r in requests},
         _pending_recv_stages={},
         _pending_recv_failed=set(),
+        _pending_recv_started_writes=set(),
         _pending_recv_acks={},
         _pending_recv_stall_watch={},
         _pending_recv={r["request_id"] for r in requests},
@@ -368,6 +380,7 @@ def _receiving(mc, sent):
         _mla_landing=None,
         _cuda_device=0,
         _write_queue=[],
+        _write_fences=[],
         _write_cv=threading.Condition(),
         _write_closed=False,
         _write_thread=object(),  # no thread: `_post_queued_write_requests` by hand

@@ -168,7 +168,9 @@ def _server(tok):
     """A chat handler as the API server's: the body, the template through the
     server's binding, the tokenizer pool job, the engine send."""
     processor = InputOutputProcessor(
-        SimpleNamespace(hf_config=SimpleNamespace(model_type="llama")),
+        SimpleNamespace(
+            hf_config=SimpleNamespace(model_type="llama"), speculative_config=None
+        ),
         tokenizer=tok,
         block_size=16,
     )
@@ -326,7 +328,11 @@ def test_a_recorded_server_s_engine_send_keeps_its_caller_s_response_id(record, 
     manager._seq_id_to_callback = {}
     manager._send_request = lambda _rank, payload: None
     processor = InputOutputProcessor(
-        SimpleNamespace(hf_config=SimpleNamespace(model_type="llama")), tok, 16
+        SimpleNamespace(
+            hf_config=SimpleNamespace(model_type="llama"), speculative_config=None
+        ),
+        tok,
+        16,
     )
     seq = processor.preprocess("hi there", SamplingParams())
     request_id = "chatcmpl-1"  # noqa: F841 -- the API server's handler holds it
@@ -348,7 +354,11 @@ def test_a_recorded_server_s_engine_send_through_the_submit_helper_keeps_the_han
     manager._send_request = lambda _rank, payload: None
     monkeypatch.setattr(api_server, "engine", SimpleNamespace(core_mgr=manager))
     processor = InputOutputProcessor(
-        SimpleNamespace(hf_config=SimpleNamespace(model_type="llama")), tok, 16
+        SimpleNamespace(
+            hf_config=SimpleNamespace(model_type="llama"), speculative_config=None
+        ),
+        tok,
+        16,
     )
     seq = processor.preprocess("hi there", SamplingParams())
 

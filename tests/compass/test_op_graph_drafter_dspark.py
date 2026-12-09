@@ -44,18 +44,19 @@ ATTENTION = forward.V41_ATTENTION
 MARKOV = "atom.model_ops.dspark_markov_argmax:_launch"
 DRAFTER = {TAIL, BLOCK, MARKOV}
 #: The target's sampler, which runs after the pass, by shape: a decode's rows
-#: verify, so each draws its own noise (`Sampler._independent_noise_sample`);
-#: a prefill's rows share one noise row.
+#: verify, each on its own noise, their picks in one aiter call
+#: (`Sampler.verify_picks`, #3863); a prefill's rows share one noise row.
 SAMPLER = {
-    DECODE: "aiter.ops.triton.fusions.fused_mixed_sample:fused_mixed_sample",
+    DECODE: "aiter_routed.spec_verify_pick.default",
     PREFILL: "aiter.mixed_sample_outer_exponential.default",
 }
 #: A decode row verifies its 5 drafts and one over 1024 tokens of context.
 VERIFY = BatchView((RequestShape(6, 1024, True),) * 16, produces_output=True)
 #: Under DP attention a rank's LM head is whole: its drafter samples each
-#: drafted position over the whole vocabulary.
+#: drafted position over the whole vocabulary, launching the Markov kernel
+#: from its eager draft head (`dspark_markov_argmax_into`, #4104) at vocab
+#: offset 0 rather than through aiter's op.
 DP = DSPARK + " --enable-dp-attention"
-WHOLE = "aiter.dspark_markov_argmax.default"
 #: A DP4 decode of 4 rows a rank, every rank alike: the MoE gathers 96 rows.
 DP_VERIFY = BatchView(
     (RequestShape(6, 1024, True),) * 4,
@@ -183,12 +184,17 @@ def test_a_dp_rank_s_drafter_samples_its_block_over_the_whole_vocabulary(tmp_pat
     cost = compass_run.op_graph(store, config, MI455, ep=TP).price(DP_VERIFY)
 
     propose = graphs["draft", "decode B=4"]
-    sampled = [op for op in _ops(propose["region"]) if op["op"] == WHOLE]
+    sampled = [op for op in _ops(propose["region"]) if op["op"] == MARKOV]
     # One sampling of the block per drafted token, none off a vocabulary shard.
-    assert len(sampled) == 5 and MARKOV not in _kinds(propose)
+    assert len(sampled) == 5
+    for op in sampled:
+        args = op["args"]
+        vocab = args["markov_w1"]["shape"][0]
+        assert (args["vocab_offset"], args["packed"]) == (0, None)
+        assert args["base_logits"]["shape"][-1] == vocab
     drafted = {t.name: t.seconds for t in cost.draft_terms}
     each = [price(work(op, DP_VERIFY, 1, "bf16", TP), MI455) for op in sampled]
-    assert drafted[f"{DRAFT}op.{WHOLE}"] == fold_seconds(each) > 0
+    assert drafted[f"{DRAFT}op.{MARKOV}"] == fold_seconds(each) > 0
     assert 0 < cost.draft_seconds < cost.target_seconds
 
 

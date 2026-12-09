@@ -28,7 +28,9 @@ module's own per-rank parameter shapes and attributes:
   sliding window carries it, and whether a prefill reads its whole context,
   as it does but under unified attention; one whose model plugs in an impl
   other than ATOM's dense `PagedAttentionImpl` is unclassified, but
-  MiniMax-M3's sparse one (`SparseMHAPagedAttentionImpl`): attention over the
+  MiniMax-M3's dense one (`MiniMaxM3DenseAttentionImpl`), the dense kernels
+  on the step's scheduled rows, priced as the dense one, and its sparse one
+  (`SparseMHAPagedAttentionImpl`): attention over the
   blocks each query selects, with its indexer's scoring where the layer does
   not reuse an earlier layer's selection, the KV and index keys at their
   caches' formats; under indexer context parallelism, unclassified. A layer
@@ -329,8 +331,13 @@ NOTHING, DESCEND = object(), object()
 OPS = "atom.model_ops."
 V4 = "atom.models.deepseek_v4."
 ROW = OPS + "linear.RowParallelLinear"
-#: The impl a non-MLA `Attention` runs unless its model plugs in another.
-DENSE_MHA = OPS + "attention_mha.PagedAttentionImpl"
+#: The impl a non-MLA `Attention` runs unless its model plugs in another, and
+#: MiniMax-M3's dense layers' impl, which runs its kernels on the step's
+#: scheduled rows, a padded prefill's pads cut off (#2904).
+DENSE_MHA = tuple(
+    OPS + "attention_mha." + n
+    for n in ("PagedAttentionImpl", "MiniMaxM3DenseAttentionImpl")
+)
 #: MiniMax-M3's sparse impl, and the index cache formats it is priced at.
 SPARSE_MHA = OPS + "attention_mha.SparseMHAPagedAttentionImpl"
 INDEX_FORMATS = ("bf16", "fp8", "fp4")
@@ -1038,7 +1045,7 @@ def _classify(module, name, parent):
         impl = type(module.impl)
         if f"{impl.__module__}.{impl.__qualname__}" == SPARSE_MHA:
             return kv and _m3_sparse(module, name, kv)
-        if f"{impl.__module__}.{impl.__qualname__}" != DENSE_MHA:
+        if f"{impl.__module__}.{impl.__qualname__}" not in DENSE_MHA:
             return None
         dims = (module.num_heads, module.num_kv_heads, module.head_dim)
         if (window := getattr(module.impl, "sliding_window", -1)) > 0:
@@ -1488,7 +1495,7 @@ def _mla_up_of(linear, parent):
 #: experts it runs on, which replace the checkpoint's `w13` and `w2` on load.
 MEGA = OPS + "moe.MegaMxfp4MoEMethod"
 MEGA_HELD = ("_mega_w1", "_mega_w1_scale", "_mega_w2", "_mega_w2_scale")
-#: The activations a MegaMoE instance's products read, by its `mega_quant`.
+#: The activations a MegaMoE instance's products read, by its `mega_quant()`.
 MEGA_ACTS = {"a4w4": "fp4", "a8w4": "fp8"}
 
 
@@ -1513,7 +1520,7 @@ def _mega(module, name, parent):
     if getattr(module, "num_fused_shared_experts", 0):
         return None
     fmt = FORMATS.get(held[0].dtype)
-    act = MEGA_ACTS.get(getattr(method, "mega_quant", None))
+    act = MEGA_ACTS.get(method.mega_quant())
     ranks, local = config.ep_size, module.local_num_experts
     dp = ranks // attention_tp
     if not (fmt and act and dp > 1 and local):

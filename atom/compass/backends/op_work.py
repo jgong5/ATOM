@@ -87,8 +87,9 @@ FORMATS = {
     "torch.float8_e4m3fnuz": "fp8",
     "torch.float4_e2m1fn_x2": "fp4",
 }
-#: Aten operators that allocate and launch nothing.
-ALLOCATIONS = ("aten.empty.", "aten.empty_like.")
+#: Aten operators that allocate and launch nothing: aiter's non-custom gather
+#: allocates its buffer with `new_empty` (ROCm/aiter#8095).
+ALLOCATIONS = ("aten.empty.", "aten.empty_like.", "aten.new_empty.")
 
 
 class _Unpriced(Exception):
@@ -779,6 +780,47 @@ def _head_pick(op, view, tp, kv) -> Work:
     return _only("logits")(op, view, tp, kv) + Work({}, pairs)
 
 
+def _fused_route(op, view, tp, kv) -> Work:
+    """V4.1's routing for a step in one launch after the gate GEMM
+    (`fused_route.FusedRoute`): the router logits read once, and each row's
+    weights and dispatch ids written, fp32 and int32. The selection bias and
+    the EPLB tables it reads by expert, which its layer holds, are left out,
+    which only lowers M."""
+    return _boundary(op, outs=["torch.float32", "torch.int32"])
+
+
+def _peer_stream_state(op, view, tp, kv) -> Work:
+    """V4.1 DSpark's draft block state with its anchors read off the peers'
+    vocab shards (`mhc.write_peer_stream_state`): the stream state, the ids and
+    the fill as `write_stream_state` moves them, and a hidden row in the
+    residual's dtype an id."""
+    # ponytail: an anchor row a peer holds crosses the fabric, counted here as
+    # local bytes; no collective is issued, so none is priced.
+    args = op["args"]
+    residual, ids = args["residual"], args["ids"]
+    rows = math.prod(ids["shape"]) * residual["shape"][-1] * _size(residual["dtype"])
+    read = _only("residual", "pre_mix", "ids", "fill")(op, view, tp, kv)
+    return read + Work({}, rows)
+
+
+def _draft_prologue(op, view, tp, kv) -> Work:
+    """V4.1 DSpark's draft prologue in one launch (`fused_draft_prologue`):
+    the positions, anchor ids and noise row read, an embedding row an anchor,
+    and what `draft_step_indices` and `build_block_state` write: each row's
+    block positions, index lists and ring positions, and its block's stream
+    state in the embedding's dtype with its fp32 pre-mix."""
+    args = op["args"]
+    weight, positions = args["embed_weight"], args["positions"]
+    rows, hidden = math.prod(positions["shape"]), weight["shape"][-1]
+    width, ring, streams = args["width"], args["ring"], args["hc_mult"]
+    pos, value = _size(positions["dtype"]), _size(weight["dtype"])
+    embedded = math.prod(args["anchor_ids"]["shape"]) * hidden * value
+    written = rows * width * (pos + (ring + width) * 4 + streams * (hidden * value + 4))
+    written += rows * ring * pos
+    read = _only("positions", "anchor_ids", "noise_embed")(op, view, tp, kv)
+    return read + Work({}, embedded + written)
+
+
 def _mixed_sample(op, view, tp, kv) -> Work:
     """aiter's exponential race, or a greedy row's argmax, over each row's
     logits (`fused_mixed_sample`): the logits, their noise and the
@@ -875,6 +917,9 @@ EXTRACTORS = {
     "aiter.mhc_res_repeat.default": _in_place(),
     "aiter.mhc_pre.default": _mhc("residual"),
     "aiter.mhc_post.default": _in_place(),
+    # The post and the stream reduction after it in one launch: the reduced
+    # rows written, the settled residual never.
+    "aiter.mhc_post_reduce.default": _in_place(),
     "aiter.mhc_fused_post_pre.default": _mhc("residual_in"),
     "aiter.v4_attention_with_output.default": _unstated,
     "aiter._aiter_rms_quant.default": _quant("value_dtype"),
@@ -935,6 +980,10 @@ EXTRACTORS = {
     "aiter._topk_softmax.default": _in_place(
         "topk_weights", "topk_indices", "token_expert_indices"
     ),
+    # ATOM's Triton port of the same routing, its two outputs written in place.
+    "atom.model_ops.triton_topk_softmax:triton_topk_softmax": _in_place(
+        "topk_weights", "topk_ids"
+    ),
     "aiter.per_group_quant_hip.default": lambda op, view, tp, kv: _boundary(
         op, outs=[op["args"]["quant_dtype"], "torch.float32"]
     ),
@@ -975,9 +1024,16 @@ EXTRACTORS = {
     "aiter.unified_attention_with_output_base.default": _attention,
     "aiter.linear_attention_with_output_base.default": _linear_attention,
     "aiter.silu_and_mul.default": _in_place(),
+    # The same activation with its output quantized in the launch: an fp8
+    # value an element and an e8m0 scale per 32.
+    "aiter.silu_and_mul_mxfp8_fuse.default": lambda op, view, tp, kv: _boundary(
+        op, outs=["torch.float8_e4m3fn", "torch.float8_e8m0fnu"]
+    ),
     "aiter._fused_qk_rmsnorm_group_quant_kernel.default": _in_place(),
     "aiter.mixed_sample_outer_exponential.default": _in_place(),
     "aiter.masked_embedding.default": _gather("weight"),
+    # The same masked lookup over the whole table, every rank's rows held.
+    "aiter.replicated_embedding.default": _gather("weight"),
     "aten.embedding.default": _gather("weight"),
     "aten.index.Tensor": _gather("self"),
     "aiter.all_reduce_.default": _all_reduce("tensor"),
@@ -1039,11 +1095,20 @@ EXTRACTORS |= {
     "aiter.dynamic_per_token_scaled_quant.default": _only("input", "out", "scales"),
     "aiter.dynamic_per_group_scaled_quant.default": _only("input", "out", "scales"),
     ROUTED_OP.format("per_group_quant"): _group_quant,
+    # A sampled verify step's picks in one call: the logits, both noises, the
+    # temperatures and the row tables read once, each row's id written.
+    **dict.fromkeys(
+        ("aiter.spec_verify_pick.default", ROUTED_OP.format("spec_verify_pick")),
+        _in_place(),
+    ),
+    f"{V41}fused_route:FusedRoute.__call__": _fused_route,
     "aiter.v41_mhc_pre_delayed.default": _mhc_delayed,
     f"{V41}mhc:collapse_streams": _only("residual", "pre_mix"),
     # The initial residual streams and pre-mix it writes from the anchors'
     # embeddings, and a DSpark block's fill.
     f"{V41}mhc:write_stream_state": _only("residual", "pre_mix", "anchors", "fill"),
+    f"{V41}mhc:write_peer_stream_state": _peer_stream_state,
+    f"{V41}draft_prologue:fused_draft_prologue": _draft_prologue,
     "atom.model_ops.engram.device.gate:engram_post_wkv": _only(
         "hidden", "kv", "weight"
     ),
@@ -1107,6 +1172,11 @@ EXTRACTORS |= {
     DSPARK + "draft_src_indices": _draft_src,
     DSPARK + "build_block_state": _block_state,
     "atom.model_ops.sparse_attn_v4:_sparse_attn_triton": _block_attention,
+    # The same attention over its context and draft keys where each lies, no
+    # concatenated copy: both read once, as the one source was.
+    "atom.model_ops.sparse_attn_two_buffers:sparse_attn_two_buffers": (
+        _block_attention
+    ),
     MARKOV + "_launch": _markov,
     "aiter.dspark_markov_argmax.default": _markov_argmax,
     MARKOV + "argmax_gather": _in_place("out"),

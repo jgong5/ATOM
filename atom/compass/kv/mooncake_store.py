@@ -132,6 +132,10 @@ def substitute() -> None:
         "scheduler_module": "atom.compass.kv.lmcache_mp",
         "scheduler_class": "MultiShell",
     }
+    # ATOM picks the Store's halves per config ahead of the registry
+    # (`store_worker_class`, `store_scheduler_class`): these halves stand for
+    # every layout.
+    KVConnectorFactory._classes_for.pop("mooncake_store", None)
 
 
 class SimulatedStoreWorker(SimulatedKVConnector):
@@ -364,6 +368,10 @@ def answered_at(sid: str) -> float | None:
 class StoreShell:
     """ATOM's `mooncake_store` scheduler half, its Store calls on LP
     ``mooncake_store`` and its ranks' copies on the step loop."""
+
+    # Its loads start in `schedule()`, as before ATOM's Store loaded ahead of
+    # it (`KVConnectorFactory.loads_early` reads this off the class).
+    supports_early_load = False
 
     def __init__(self, config) -> None:
         from atom.compass import run as compass_run

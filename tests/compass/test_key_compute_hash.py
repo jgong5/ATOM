@@ -18,10 +18,12 @@ No device: aiter's arch probe answers a declared arch.
 
 import copy
 import dataclasses
+import enum
 import json
 from types import SimpleNamespace
 
 import pytest
+from on_arch_apart import handed_on
 from test_drive_runfile import build, install, step_linear
 from test_key_index_cache_dtype import QWEN, V41, V41_SERVER, served
 from test_run_step_grid import LADDER, deployment
@@ -45,6 +47,10 @@ LEFT_OUT = {
     "max_model_len": BOUND,
     "max_num_seqs": BOUND,
     "max_num_batched_tokens": BOUND,
+    "enable_mixed_prefill_decode": (
+        "a simulated runner refuses it before any reading "
+        "(`NonAllocatingRunner._read_device_memory`), so no priced run has it on"
+    ),
     "index_cache_layout": (
         "resolved from the index cache's dtype, which `keyed` names, the model's "
         "config.json, the arch the law's device names, and ATOM_V4_UNIFIED_MQA, "
@@ -103,6 +109,8 @@ def other(value):
         return value + "x"
     if isinstance(value, list):
         return value[:-1] or [OTHER]
+    if isinstance(value, enum.Enum):  # the hash asks the cudagraph mode's own
+        return next(m for m in type(value) if m is not value)
     return OTHER
 
 
@@ -161,8 +169,12 @@ def config(tmp_path, monkeypatch):
 
 
 def test_each_input_that_moves_the_hash_is_keyed_digested_or_left_out(
-    config, monkeypatch
+    config, monkeypatch, request
 ):
+    # The hash reads MiniMax-M3's attention output kernel, whose module
+    # imports upstream's blockscale quantization.
+    if handed_on(request, "gfx950"):
+        return
     hashed, engine = config.compute_hash(), keyed(config)
 
     left_out = set()

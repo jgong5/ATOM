@@ -18,16 +18,18 @@ entry, which every one of its points runs with: each starts a Store of its
 own at a port it draws itself. A candidate's ``deployment`` is ``single`` or
 ``<x>p<y>d``, x prefill and y decode instances, each instance of a side taking
 its blocks; each point's ``counts`` holds each side's number of instances. The
-space's calibration config joins the expansion, None when unset.
+space's calibration config joins the expansion, None when unset, and its
+``backend``, what prices each point's steps: `BACKENDS`' first, step linear
+laws, when unset, or the step roofline alone, which needs no law.
 
 Every refusal is a ValueError naming the file and the field: an unknown field,
-a key given twice in one object, a value of the wrong kind, an lmcache server's
-``--host`` or ``--port``; contradictory values, two blocks of one candidate
-that set an argument, a variable, an lmcache server flag, a departure's
-reason, its basis, its deployment or its Store's entry apart, or an argument
-both fixed and varying with the concurrency; a candidate that names no basis;
-``per_concurrency`` on a shape with more than one instance of a side;
-an empty expansion; and more offloading points than `LMCACHE_PORTS` holds. An
+a key given twice in one object, a value of the wrong kind, a backend not in
+`BACKENDS`, an lmcache server's ``--host`` or ``--port``; contradictory values,
+two blocks of one candidate that set an argument, a variable, an lmcache server
+flag, a departure's reason, its basis, its deployment or its Store's entry
+apart, or an argument both fixed and varying with the concurrency; a candidate
+that names no basis; ``per_concurrency`` on a shape with more than one
+instance of a side; an empty expansion; and more offloading points than `LMCACHE_PORTS` holds. An
 excluded combination is never judged.
 """
 
@@ -36,6 +38,10 @@ import json
 import re
 from pathlib import Path
 
+from atom.compass.run import STEP_LINEAR, STEP_ROOFLINE
+
+#: What may price each point's steps, by its run-file key, the default first.
+BACKENDS = (STEP_LINEAR, STEP_ROOFLINE)
 #: A dimension's or a value's name; a candidate's joins its values with "-".
 NAME = re.compile(r"[A-Za-z0-9_.]+")
 FLAG = re.compile(r"--[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -120,6 +126,7 @@ def expand(path) -> dict:
     return {
         "space": str(Path(path).resolve()),
         **{field: space.get(field) for field in given},
+        "backend": space.get("backend", BACKENDS[0]),
         "candidates": candidates,
         "points": points,
     }
@@ -263,7 +270,8 @@ def _put(table: dict, key: str, value, shown: str, source: str, where: str) -> N
 
 def _check(space: dict, where: str) -> None:
     need = ("model", "machine", "store", "workload", "slo", "dimensions")
-    _object(where, space, need, ("commit", "calibration_config", "common", "exclude"))
+    given = ("commit", "calibration_config", "backend", "common", "exclude")
+    _object(where, space, need, given)
     _is(f"{where}: model", _text(space["model"]), "a model directory or name")
     machine = _object(
         f"{where}: machine", space["machine"], ("device", "ptl"), ("stack", "network")
@@ -283,6 +291,8 @@ def _check(space: dict, where: str) -> None:
     if "calibration_config" in space:
         ok = _absolute(space["calibration_config"])
         _is(f"{where}: calibration_config", ok, "an absolute path")
+    if "backend" in space:
+        _is(f"{where}: backend", space["backend"] in BACKENDS, " or ".join(BACKENDS))
     at = f"{where}: workload"
     workload = _object(
         at, space["workload"], ("traces", "select", "concurrency"), ("duration_s",)

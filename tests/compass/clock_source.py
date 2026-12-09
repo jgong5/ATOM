@@ -210,6 +210,20 @@ _STATE_TIER = (
     "the state-cache offload tier's verdict and touch ages; a simulated run "
     "refuses an lmcache_offload layout that keeps a state tier"
 )
+_STEP_HOOK = (
+    "the KV offload load wait (#3772) and the forward timing it reads, an engine "
+    "step hook installed only when the offload tier loads early; a simulated "
+    "Store does not (StoreShell.supports_early_load), so no hook is installed"
+)
+_ASYNC_RENEW = (
+    "the asynchronous lease renewal (ATOM_STORE_ASYNC_RENEW), which a simulated "
+    "run refuses"
+)
+_UMBP = (
+    "the MORI-UMBP shared KV pool (umbp_pool connector), which Compass does not "
+    "model: a simulated run has no mori_umbp_l1 to fetch from or stamp for"
+)
+_EPLB = "plans and moves expert weights inside the real forward, which a simulated run replaces"
 _CONTROL_DEADLINE = (
     "the reply deadline of an out-of-band control command, which produces no "
     "simulated event; it stays real on purpose, because the LP clock moves only "
@@ -245,6 +259,10 @@ _KEPT_REAL = (
      "K9", _LOG_ONLY, 2),
     ("atom/model_engine/engine_core.py", "_process_engine_step_inner", "time.perf_counter",
      "K9", _LOG_ONLY, 2),
+    ("atom/model_engine/engine_core.py", "_process_engine_step_inner", "time.monotonic",
+     "K9", _STEP_HOOK, 2),
+    ("atom/model_engine/engine_core.py", "_execute_dummy_batch", "time.monotonic",
+     "K9", _STEP_HOOK, 2),
     ("atom/model_engine/engine_core_mgr.py", "close", "time.monotonic",
      "K9", "the engine processes' shutdown grace period, after the simulated window", 2),
     ("atom/model_engine/engine_core_mgr.py", "collective_rpc", "time.monotonic",
@@ -252,7 +270,7 @@ _KEPT_REAL = (
     ("atom/model_engine/engine_core_mgr.py", "collective_rpc", "time.time",
      "K8", _CONTROL_DEADLINE, 1),
     ("atom/model_engine/engine_core_mgr.py", "_broadcast_and_wait", "time.monotonic",
-     "K8", _CONTROL_DEADLINE, 2),
+     "K8", _CONTROL_DEADLINE, 3),
     ("atom/model_engine/engine_core_mgr.py", "_broadcast_and_wait", "time.time",
      "K8", _CONTROL_DEADLINE, 1),
     ("atom/model_engine/engine_utility.py", "_execute_utility_command", "time.monotonic",
@@ -262,6 +280,8 @@ _KEPT_REAL = (
     ("atom/model_engine/engine_utility.py", "_prepare_engine", "time.monotonic",
      "K8", _CONTROL_DEADLINE, 1),
     ("atom/model_engine/engine_utility.py", "_handle_pause_generation", "time.monotonic",
+     "K8", _CONTROL_DEADLINE, 1),
+    ("atom/model_engine/engine_utility.py", "_handle_weights_stopped", "time.monotonic",
      "K8", _CONTROL_DEADLINE, 1),
     ("atom/model_engine/engine_core.py", "prepare_kv_change", "time.monotonic",
      "K8", _CONTROL_DEADLINE, 2),
@@ -304,8 +324,11 @@ _KEPT_REAL = (
      "K9", _REPLACED_RUNNER, 2),
     ("atom/model_engine/model_runner.py", "_disagg_collect_rank_files", "time.monotonic",
      "K9", _REPLACED_RUNNER, 2),
-    ("atom/kv_transfer/disaggregation/mooncake/rail_engine_pool.py", "get",
-     "time.monotonic", "K9", _REPLACED_TRANSFER, 2),
+    *(
+        ("atom/kv_transfer/disaggregation/mooncake/rail_engine_pool.py", scope,
+         "time.monotonic", "K9", _REPLACED_TRANSFER, 2)
+        for scope in ("_initialize", "initialize_rails")
+    ),
     ("atom/kv_transfer/disaggregation/moriio/moriio_connector.py", "_execute_handshake",
      "time.perf_counter", "K9", _REPLACED_TRANSFER, 3),
     ("atom/kv_transfer/offload/_offload_common.py", "_perf_maybe_log", "time.monotonic",
@@ -356,7 +379,12 @@ _KEPT_REAL = (
                 ("sweep", "monotonic", 1), ("_unquarantine_locked", "monotonic", 1))),
             ("disaggregation/chunked_prefill.py", (
                 ("__init__", "monotonic", 1), ("publish", "monotonic", 1),
-                ("finish", "monotonic", 1), ("source_safe", "monotonic", 1))),
+                ("finish", "monotonic", 1), ("source_safe", "monotonic", 1),
+                ("release", "monotonic", 1))),
+            ("disaggregation/mooncake/send_process.py", (
+                ("__init__", "monotonic", 1), ("_await_bound", "monotonic", 1),
+                ("_get_kv_cache_ready_event", "monotonic", 1),
+                ("child_main", "monotonic", 2))),
             ("disaggregation/mooncake/mooncake_connector.py", (
                 ("admission_ready", "monotonic", 1), ("build_connector_meta", "monotonic", 1),
                 ("_complete_recv", "monotonic", 1),
@@ -373,13 +401,16 @@ _KEPT_REAL = (
                 ("_forget_finished_writes", "monotonic", 1), ("_hold_failure", "monotonic", 1),
                 ("_issue_ready_reads", "monotonic", 1),
                 ("_report_held_failures", "monotonic", 1), ("_request_write", "time", 1),
-                ("_service_write_requests", "monotonic", 1),
+                ("_service_write_requests", "monotonic", 2),
                 ("_service_write_requests", "time", 1), ("start_load_kv", "monotonic", 1))),
             ("offload/mooncake_store/async_lookup.py", (
                 ("_warn_failure", "monotonic", 1), ("_query", "monotonic", 1))),
             ("offload/mooncake_store/client.py", (
                 ("__init__", "monotonic", 1), ("__init__", "time", 1),
                 ("seconds", "monotonic", 1), ("seconds", "time", 1))),
+            ("offload/mooncake_store/state_tier.py", (
+                ("_past", "monotonic", 1), ("_stamp_state_dispatch", "monotonic", 1),
+                ("_state_transfer_deadline", "monotonic", 1))),
             ("offload/mooncake_store/scheduler.py", (
                 ("_connect", "monotonic", 1), ("_exists_on", "monotonic", 1),
                 ("lookup", "perf_counter", 2), ("_pause", "monotonic", 1),
@@ -404,7 +435,7 @@ _KEPT_REAL = (
     ("atom/model_loader/loader.py", "load_model", "time.perf_counter", "K9", _LOAD, 2),
     ("atom/model_loader/loader.py", "_save_online_quant_info", "time.time_ns",
      "K9", "names a file the loader writes at startup, before the simulated window", 1),
-    ("atom/model_loader/loading_core.py", "load_weights_into_model", "time.perf_counter",
+    ("atom/model_loader/loading_core.py", "_load", "time.perf_counter",
      "K9", _LOAD, 8),
     ("atom/model_loader/weight_iterator.py", "_run", "time.perf_counter", "K9", _LOAD, 2),
     ("atom/model_loader/weight_utils.py", "download_weights_from_hf", "time.perf_counter",
@@ -420,33 +451,53 @@ _KEPT_REAL = (
         for path, scope, call, n in (
             ("__main__.py", "_status", "time", 1),
             ("client.py", "__init__", "perf_counter", 2),
-            ("client.py", "_stop_and_reclaim", "monotonic", 5),
-            ("client.py", "_wait_together", "monotonic", 5),
+            ("client.py", "_wait_serving", "monotonic", 5),
             ("client.py", "load_drafter_from_cache", "perf_counter", 2),
             ("client.py", "load_from_cache", "perf_counter", 4),
+            ("daemon.py", "__call__", "perf_counter", 2),
+            ("daemon.py", "__init__", "perf_counter", 1),
+            ("daemon.py", "_lap", "perf_counter", 1),
+            ("daemon.py", "_load", "monotonic", 3),
+            ("daemon.py", "begin", "perf_counter", 1),
             ("daemon.py", "_load_and_serve", "perf_counter", 1),
             ("daemon.py", "_serve_rank", "perf_counter", 1),
             ("daemon.py", "run_daemon", "monotonic", 2),
             ("preload.py", "_hold_unused", "monotonic", 2),
-            ("preload.py", "_record_launch", "time", 1),
-            ("preload.py", "_spawn_daemon", "monotonic", 2),
+            ("preload.py", "await_freed", "monotonic", 5),
+            ("preload.py", "record_launch", "time", 1),
+            ("session.py", "change_weights", "monotonic", 2),
             ("preload.py", "stop_daemon", "monotonic", 4),
             ("transport.py", "__init__", "monotonic", 3),
             ("transport.py", "__init__", "perf_counter", 2),
             ("transport.py", "__init__", "time", 1),
-            ("transport.py", "_handle", "monotonic", 1),
+            ("transport.py", "_answered", "monotonic", 2),
+            ("transport.py", "_handle", "monotonic", 2),
             ("transport.py", "_hold", "monotonic", 1),
             ("transport.py", "_idle_for", "monotonic", 1),
             ("transport.py", "set_state", "time", 1),
+            ("transport.py", "_use", "monotonic", 1),
             ("transport.py", "watch", "monotonic", 1),
         )
     ),
-    ("atom/kv_transfer/offload/mooncake_store/async_lookup.py", "renew_async",
-     "time.monotonic", "K9",
-     "the asynchronous lease renewal (ATOM_STORE_ASYNC_RENEW), which a simulated run refuses", 2),
-    ("atom/entrypoints/atomesh/token_bridge.py", "render_chat", "time.monotonic", "K9",
-     ("the Rust frontend's rendered-prompt cache (--frontend rust), which a "
-      "simulated launch does not start"), 1),
+    *(
+        ("atom/kv_transfer/offload/mooncake_store/async_lookup.py", scope,
+         "time.monotonic", "K9", _ASYNC_RENEW, n)
+        for scope, n in (("renew_async", 2), ("arm", 1), ("_run", 1))
+    ),
+    *(
+        ("atom/kv_transfer/offload/load_wait.py", scope, "time.monotonic", "K9", _STEP_HOOK, n)
+        for scope, n in (
+            ("__init__", 1), ("_collect_answer_after", 1), ("_fetch_fresh_answer", 1),
+            ("_take_doorbell", 1), ("_wait_for_loads", 2), ("before_schedule", 2),
+            ("maybe_log", 1))
+    ),
+    *(
+        ("atom/kv_transfer/pool/umbp/pool.py", scope, f"time.{call}", "K9", _UMBP, n)
+        for scope, call, n in (
+            ("fetch", "perf_counter", 2), ("fetch_async", "perf_counter", 1),
+            ("flush", "monotonic_ns", 1), ("poll_fetches", "perf_counter", 1),
+            ("writes_issued", "monotonic_ns", 1))
+    ),
     ("atom/rollout/rdma_weight_receiver.py", "receive_weight_stream", "time.perf_counter",
      "K9", "times the rollout runner's RDMA weight stream, which a simulated runner refuses", 2),
     ("atom/models/deepseek_v41/mono/hi_contract.py", "main", "time.time", "K9",
@@ -461,8 +512,11 @@ _KEPT_REAL = (
      "K9", _REPLACED_RUNNER, 1),
     ("atom/models/deepseek_v41/mono/gfx1250/runner.py", "__init__", "time.perf_counter",
      "K9", _REPLACED_RUNNER, 2),
-    ("atom/model_ops/eplb.py", "_execute_runtime_rebalance", "time.perf_counter",
-     "K9", "moves expert weights inside the real forward, which a simulated run replaces", 4),
+    ("atom/models/deepseek_v41/mono/weight_refresh.py", "rebuild", "time.perf_counter",
+     "K9", _REPLACED_RUNNER, 2),
+    ("atom/model_ops/eplb.py", "plan", "time.perf_counter", "K9", _EPLB, 2),
+    ("atom/model_ops/eplb.py", "_migrate", "time.perf_counter", "K9", _EPLB, 2),
+    ("atom/model_ops/eplb_swap.py", "plan", "time.perf_counter", "K9", _EPLB, 2),
     ("atom/observability/tracing.py", "now", "time.perf_counter_ns", "K9", _TRACE, 1),
     ("atom/observability/tracing.py", "enqueue", "time.perf_counter_ns", "K9", _TRACE, 1),
     ("atom/observability/tracing.py", "enqueue", "time.time_ns", "K9", _TRACE, 1),

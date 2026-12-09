@@ -271,7 +271,7 @@ class Topology:
       less ``engine-``) -> ``{"node", "gpus"}``, ``gpus[r]`` the GPU of DP
       rank `r` (or pipeline stage `r` of a pipelined prefill), and optional
       ``requester_nics`` (the Store client's NIC by rank; default each GPU's
-      own, as ``rdma_nic`` picks it);
+      own, as ``atom.utils.mooncake_hca`` picks it);
     - ``write_nic``: ``matched_rail`` (Mooncake's matched rails: a write
       leaves through the prefill node's NIC on the destination's rail) or
       ``own_nic`` (the prefill GPU's own);

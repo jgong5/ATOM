@@ -25,6 +25,7 @@ from test_gate_gpu_verdict_through_pipe import (
     GATE,
     KNOWN,
     KNOWN_TXT,
+    TREE_TXT,
     _preflight,
     _suite,
     _torch,
@@ -80,6 +81,7 @@ def _tree(tmp_path, driver=DRIVER, smoke=SMOKE):
     files = {
         "scripts/compass/preflight.sh": _preflight(0),
         KNOWN_TXT: "\n".join(KNOWN) + "\n",
+        TREE_TXT: "",
         "atom/__init__.py": "",
         "atom/compass/__init__.py": "",
         "atom/compass/run.py": ROUTER,

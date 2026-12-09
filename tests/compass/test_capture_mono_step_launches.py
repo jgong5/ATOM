@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
+from child_stderr import last_line
 from test_capture_ir import MAIN
 from test_capture_step_objects import (
     PAGES,
@@ -94,7 +95,7 @@ def test_a_mono_capture_refuses_no_launch_for_the_step_it_takes(deployment, trac
     log = done.stdout + done.stderr
     assert "V4.1 mono decode on" in log, log[-4000:]
     # A capture that stops names the leaf it refused on its last line.
-    refusal = done.stderr.strip().splitlines()[-1] if done.returncode else ""
+    refusal = last_line(done.stderr) if done.returncode else ""
     refused = [
         name
         for name in STEP_LAUNCHES
