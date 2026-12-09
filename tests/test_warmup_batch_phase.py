@@ -83,6 +83,8 @@ def test_dp_decode_warmup_independent_of_mixed(
     producer,
     expected_rows,
 ):
+    # The native A8 prewarm reads a model these runners hold none of.
+    monkeypatch.setenv("ATOM_PREWARM_NATIVE_A8", "0")
     runner = runner_module.ModelRunner.__new__(runner_module.ModelRunner)
     runner.config = SimpleNamespace(
         max_model_len=128,
@@ -363,6 +365,8 @@ def test_warmup_agrees_on_a_mega_moe_timeout_after_the_dummy_forward(
 ):
     # The startup dummy forward is MegaMoE's first big-M launch: a wait it
     # timed out on is agreed and reset right after it, not at the first request.
+    # The native A8 prewarm reads a model these runners hold none of.
+    monkeypatch.setenv("ATOM_PREWARM_NATIVE_A8", "0")
     runner = runner_module.ModelRunner.__new__(runner_module.ModelRunner)
     runner.config = SimpleNamespace(
         max_model_len=4096,
