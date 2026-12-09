@@ -234,30 +234,6 @@
    "mechanism_why": "the engine end of engine->fabric:kv#dpN: the step loop, the clock owner, stamps it as it sends it, at the write's arrival"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._heard::sock.poll(0)::poll#0",
-   "file": "atom/compass/kv/connector.py",
-   "symbol": "SimulatedKVConnectorScheduler._heard",
-   "call": "sock.poll",
-   "expr": "sock.poll(0)",
-   "shape": "poll",
-   "peer": "deployment",
-   "why": "under kv_serve the decode engine asks, on its step loop, whether a prefill stage's write-done notice has been released to it; a zero bound never idles the loop",
-   "mechanism": "K5",
-   "mechanism_why": "the decode end of the kv_write_done channel, received inline by the clock owner: the poll waits only until every frame already released has physically arrived, and reports one ready once the LP's clock passes its arrival"
-  },
-  {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._heard::sock.recv()::socket_recv#0",
-   "file": "atom/compass/kv/connector.py",
-   "symbol": "SimulatedKVConnectorScheduler._heard",
-   "call": "sock.recv",
-   "expr": "sock.recv()",
-   "shape": "socket_recv",
-   "peer": "deployment",
-   "why": "takes a write-done notice the poll before it reported ready, so the frame is already here and the call returns at once",
-   "mechanism": "K5",
-   "mechanism_why": "the inline receive of the kv_write_done channel on the decode step loop, where the frame is counted as handled"
-  },
-  {
    "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._post::self._socks[peer, rank].send(pickle.dumps(said), at=a)::p2p#0",
    "file": "atom/compass/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._post",
