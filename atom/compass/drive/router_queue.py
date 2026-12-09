@@ -35,7 +35,8 @@ FIELDS = ("workers", "request_s", "relay_s", "chunk_s", "prepare", "mode")
 
 def build_entry(run: dict, environ=None) -> dict | None:
     """The run file's ``router_queue`` entry, or None with the switch off.
-    Refused on a run with no router LP (``router_in_s``) to queue in."""
+    Refused on a run with no router LP (``router_in_s``) to queue in, and under
+    a chunked transfer, whose decode copy the router sends with no relay."""
     environ = os.environ if environ is None else environ
     value = environ.get(ENV, "")
     if value not in ("", "0", "1"):
@@ -44,6 +45,14 @@ def build_entry(run: dict, environ=None) -> dict | None:
         return None
     if "router_in_s" not in run or "router_s" not in run:
         raise ValueError(f"{ENV}=1 queues in the router LP and this run has none")
+    from atom.compass.run import KV_CHUNKED
+
+    if run.get(KV_CHUNKED, False):
+        raise ValueError(
+            f"{ENV}=1 queues each request's relay to decode in the router LP, and "
+            f"under a chunked transfer ({KV_CHUNKED}) the router sends decode its "
+            "copy with no relay, so the queue would hold none of that CPU"
+        )
     path = Path(environ.get(ROUTER_QUEUE_PARAMS_ENV) or PARAMS_FILE)
     doc = json.loads(path.read_text())
     entry = {k: doc[k] for k in FIELDS}

@@ -6,9 +6,10 @@
 //! response and each decode stream event. A message waits at its hold point
 //! until it is released; its handler then runs with the policies' clock at its
 //! arrival, and the next message is released only once it is handled. Each
-//! message sends exactly one on, on the outbound channel of its kind (`http`,
-//! `relay` or `stream`) to the frontend it goes to, stamped at its arrival plus
-//! that channel's lookahead, from `ATOM_COMPASS_ROUTER_LOOKAHEADS`
+//! message sends one on, but under a chunked transfer (below), on the outbound
+//! channel of its kind (`http`, `relay` or `stream`) to the frontend it goes
+//! to, stamped at its arrival plus that channel's lookahead, from
+//! `ATOM_COMPASS_ROUTER_LOOKAHEADS`
 //! (`{"<channel>": seconds}`); a request is sent on once it is placed. Under a
 //! stream bypass, which those name as `router->traffic:final`, a decode
 //! stream's events but its last go straight to traffic, each naming its
@@ -36,6 +37,12 @@
 //! or past `router_s` once its waits and CPU outlast it (`replace`). A
 //! request that finds the prepare queue past its bound is counted and logged,
 //! and served: the real router's 503 has no simulated path.
+//! Under a chunked transfer, which those name as an `http` channel into a
+//! decode frontend, the turn that places a request sends it on to its prefill
+//! and its decode at once, each on its own `http` channel with its own stamp
+//! ([`header_to`]), the decode request naming its prefill frontend
+//! ([`name_prefill`]). The prefill reply comes in on its `relay` channel and is
+//! drained there, sending nothing on ([`drained`]).
 //!
 //! A stamped cancel is answered 204 and goes on to where its request is
 //! ([`ingress`]). It is held on `traffic->router:http`, or under a decode lead
@@ -202,8 +209,8 @@ impl Queue {
     }
 }
 
-/// A released message being handled. It holds the clock client, for the one
-/// message it sends on; dropping it hands the client back and marks it handled.
+/// A released message being handled. It holds the clock client, for the
+/// messages it sends on; dropping it hands the client back and marks it handled.
 pub struct Turn {
     arrival: f64,
     client: Option<ClockClient>,
@@ -263,13 +270,16 @@ struct Lp {
 
 /// Where a request is: the outbound channel it last went on, the worker's
 /// base URL and its seq there, its decode's base URL until it goes there, and
-/// the loads it holds ([`cancellable`]).
+/// the loads it holds ([`cancellable`]). Under a chunked transfer it is at its
+/// decode too until its prefill reply is drained: `also`, that channel, base
+/// URL and seq.
 #[derive(Default)]
 struct Placed {
     channel: String,
     url: String,
     seq: u64,
     decode: String,
+    also: Option<(String, String, u64)>,
     loads: Vec<Weak<parking_lot::Mutex<Option<WorkerLoadGuard>>>>,
 }
 
@@ -286,8 +296,8 @@ struct Timer {
 static LP: OnceLock<Lp> = OnceLock::new();
 
 /// The request being handled: its seq on `traffic->router:http`, its turn
-/// until it is placed, then its prefill stamp and its (prefill, decode)
-/// frontends.
+/// until it is placed, then its prefill stamp, its (prefill, decode)
+/// frontends and, under a chunked transfer, its decode's base URL and stamp.
 #[derive(Default)]
 struct Handling {
     seq: u64,
@@ -296,6 +306,7 @@ struct Handling {
     turn: Option<Turn>,
     stamp: Option<String>,
     pair: Option<(String, String)>,
+    decode_stamp: Option<(String, String)>,
 }
 
 tokio::task_local! {
@@ -456,15 +467,16 @@ impl Lp {
         }
     }
 
-    /// The frontend LP of the worker at base URL `url`, among those the
-    /// outbound `kind` channels reach: the one `WORKERS_ENV` names, or the only one.
-    fn frontend(&self, url: Option<&str>, kind: &str) -> String {
+    /// The frontend LP of the worker at base URL `url`, among the frontends of
+    /// `side` (`frontend-P` or `frontend-D`) the outbound channels reach: the
+    /// one `WORKERS_ENV` names, or the only one.
+    fn frontend(&self, url: Option<&str>, side: &str) -> String {
         if let Some(lp) = url.and_then(|u| self.workers.get(u)) {
             return lp.clone();
         }
         let reached: Vec<&str> = (self.lookaheads.keys())
-            .filter(|ch| self::kind(ch) == kind)
             .filter_map(|ch| ch.strip_prefix("router->")?.split(':').next())
+            .filter(|lp| lp.starts_with(side))
             .collect();
         match reached[..] {
             [only] => only.to_owned(),
@@ -472,6 +484,13 @@ impl Lp {
                 "{WORKERS_ENV} names no frontend LP for worker {url:?}"
             )),
         }
+    }
+
+    /// Whether a request goes to its decode as it goes to its prefill, under a
+    /// chunked transfer: an outbound `http` channel reaches a decode frontend.
+    fn chunked(&self) -> bool {
+        (self.lookaheads.keys())
+            .any(|ch| ch.starts_with("router->frontend-D") && kind(ch) == "http")
     }
 
     /// The hold point that read (`channel`, `seq`), once it has.
@@ -502,32 +521,33 @@ impl Lp {
 
     /// Handle a cancel, posted to `path`, of the request with seq `seq` on
     /// `traffic->router:http`: it goes on to where that request is, if anywhere,
-    /// and that request ends, dropping the loads it still holds.
+    /// both its prefill and its decode while it is at both, and that request
+    /// ends, dropping the loads it still holds.
     fn cancel(&self, mut turn: Turn, seq: u64, path: &str) -> Response {
         let placed = self.requests.lock().remove(&seq);
         if let Some(at) = placed {
             for load in at.loads.iter().filter_map(Weak::upgrade) {
                 load.lock().take();
             }
-            // On a relay the stamp rides in the body, elsewhere in `tracestate`.
-            let stamp = entry(turn.send(&at.channel));
-            let body = match kind(&at.channel) {
-                "relay" => format!(
-                    r#"{{"compass_cancel": {}, "kv_transfer_params": {{"compass": "{stamp}"}}}}"#,
-                    at.seq
-                ),
-                _ => format!(r#"{{"compass_cancel": {}}}"#, at.seq),
-            };
-            let post = (self.client.post(format!("{}{path}", at.url)))
-                .header("content-type", "application/json")
-                .header("tracestate", format!("compass={stamp}"))
-                .body(body);
-            let to = at.channel.clone();
-            tokio::spawn(async move {
-                if let Err(error) = post.send().await {
-                    fail(format!("a cancel on {to} was not delivered: {error}"));
-                }
-            });
+            for (to, url, seq) in std::iter::once((at.channel, at.url, at.seq)).chain(at.also) {
+                // On a relay the stamp rides in the body, elsewhere in `tracestate`.
+                let stamp = entry(turn.send(&to));
+                let body = match kind(&to) {
+                    "relay" => format!(
+                        r#"{{"compass_cancel": {seq}, "kv_transfer_params": {{"compass": "{stamp}"}}}}"#
+                    ),
+                    _ => format!(r#"{{"compass_cancel": {seq}}}"#),
+                };
+                let post = (self.client.post(format!("{url}{path}")))
+                    .header("content-type", "application/json")
+                    .header("tracestate", format!("compass={stamp}"))
+                    .body(body);
+                tokio::spawn(async move {
+                    if let Err(error) = post.send().await {
+                        fail(format!("a cancel on {to} was not delivered: {error}"));
+                    }
+                });
+            }
         }
         StatusCode::NO_CONTENT.into_response()
     }
@@ -636,7 +656,8 @@ pub async fn ingress(request: Request, next: Next) -> Response {
 }
 
 /// The request being handled holds the load of the workers at base URLs
-/// `prefill` and `decode`: it goes on to that prefill, and is handled.
+/// `prefill` and `decode`: it goes on to that prefill, and under a chunked
+/// transfer to that decode too, and is handled.
 pub fn placed(prefill: &str, decode: &str) {
     let Some(lp) = LP.get() else {
         return;
@@ -646,17 +667,24 @@ pub fn placed(prefill: &str, decode: &str) {
         let Some(mut turn) = handling.turn.take() else {
             return;
         };
-        let p = lp.frontend(Some(prefill), "http");
+        let p = lp.frontend(Some(prefill), "frontend-P");
         let channel = format!("router->{p}:http");
         let sent = turn.send_after(&channel, Some(Job::Request(handling.bytes)));
         handling.stamp = Some(entry(sent));
-        handling.pair = Some((p, lp.frontend(Some(decode), "relay")));
-        let (url, decode) = (prefill.to_owned(), decode.to_owned());
+        let d = lp.frontend(Some(decode), "frontend-D");
+        let also = lp.chunked().then(|| {
+            let to = format!("router->{d}:http");
+            let sent = turn.send(&to);
+            handling.decode_stamp = Some((decode.to_owned(), entry(sent)));
+            (to, decode.to_owned(), sent.1)
+        });
+        handling.pair = Some((p, d));
         let at = Placed {
             channel,
-            url,
+            url: prefill.to_owned(),
             seq: sent.1,
-            decode,
+            decode: decode.to_owned(),
+            also,
             ..Default::default()
         };
         lp.requests.lock().insert(handling.seq, at);
@@ -676,15 +704,23 @@ pub fn cancellable(loads: [WorkerLoadGuard; 2]) -> [Load; 2] {
     loads
 }
 
-/// Request header `name`'s `value` as it goes to a worker: a `tracestate`
-/// with its `compass` entry restamped for the prefill the request was placed on
-/// and moved first. The other entries keep their order; empty ones are
-/// dropped, and so are entries from the end past W3C Trace Context's limit of 32.
-pub fn header(name: &str, value: &str) -> String {
+/// Request header `name`'s `value` as it goes to the worker at base URL `to`:
+/// a `tracestate` with its `compass` entry restamped for the prefill the
+/// request was placed on, or under a chunked transfer for its decode when `to`
+/// is that decode's, and moved first. The other entries keep their order;
+/// empty ones are dropped, and so are entries from the end past W3C Trace
+/// Context's limit of 32.
+pub fn header_to(to: &str, name: &str, value: &str) -> String {
     let stamp = (name == "tracestate")
         .then(|| {
             REQUEST
-                .try_with(|h| h.borrow().stamp.clone())
+                .try_with(|h| {
+                    let h = h.borrow();
+                    match &h.decode_stamp {
+                        Some((url, stamp)) if url == to => Some(stamp.clone()),
+                        _ => h.stamp.clone(),
+                    }
+                })
                 .ok()
                 .flatten()
         })
@@ -734,7 +770,9 @@ pub async fn relay(body: &mut Value) -> Option<Turn> {
         (Some(h.seq), h.pair.clone(), h.bytes)
     }))
     .unwrap_or_default();
-    let (p, d) = pair.unwrap_or_else(|| (lp.frontend(None, "http"), lp.frontend(None, "relay")));
+    let (p, d) = pair.unwrap_or_else(|| {
+        (lp.frontend(None, "frontend-P"), lp.frontend(None, "frontend-D"))
+    });
     let mut turn = lp.hold(&format!("{p}->router:relay"), seq).await;
     let mut requests = lp.requests.lock();
     let at = request.and_then(|r| requests.get_mut(&r));
@@ -747,6 +785,45 @@ pub async fn relay(body: &mut Value) -> Option<Turn> {
     *entry = Value::String(self::entry(sent));
     if let Some(at) = at {
         (at.channel, at.url, at.seq) = (channel, std::mem::take(&mut at.decode), sent.1);
+    }
+    Some(turn)
+}
+
+/// Whether the router runs as LP `router`.
+pub fn active() -> bool {
+    LP.get().is_some()
+}
+
+/// Under a chunked transfer: name in the decode request `body`'s
+/// `kv_transfer_params` the prefill frontend the request was placed on, as
+/// `compass_prefill`, whose engine decode's KV connector writes to.
+pub fn name_prefill(body: &mut Value) {
+    let prefill = (REQUEST.try_with(|h| h.borrow().pair.as_ref().map(|(p, _)| p.clone())))
+        .ok()
+        .flatten();
+    let params = body.get_mut("kv_transfer_params").and_then(Value::as_object_mut);
+    if let (Some(prefill), Some(params)) = (prefill, params) {
+        params.insert("compass_prefill".to_owned(), Value::String(prefill));
+    }
+}
+
+/// Under a chunked transfer: hold the prefill reply `body` on its `relay`
+/// channel until it is released; it sends nothing on, and is handled when the
+/// returned turn drops. From then its request is at its decode alone. None for
+/// a reply with no stamp.
+pub async fn drained(body: &[u8]) -> Option<Turn> {
+    let lp = LP.get()?;
+    let doc: Value = serde_json::from_slice(body).ok()?;
+    let seq = stamp(doc.get("kv_transfer_params")?.get("compass")?.as_str()?).1;
+    let (request, pair) =
+        (REQUEST.try_with(|h| (Some(h.borrow().seq), h.borrow().pair.clone()))).unwrap_or_default();
+    let p = pair.map_or_else(|| lp.frontend(None, "frontend-P"), |(p, _)| p);
+    let turn = lp.hold(&format!("{p}->router:relay"), seq).await;
+    let mut requests = lp.requests.lock();
+    if let Some(at) = request.and_then(|r| requests.get_mut(&r)) {
+        if let Some((channel, url, seq)) = at.also.take() {
+            (at.channel, at.url, at.seq) = (channel, url, seq);
+        }
     }
     Some(turn)
 }
@@ -769,7 +846,7 @@ where
     };
     let (request, pair) =
         (REQUEST.try_with(|h| (Some(h.borrow().seq), h.borrow().pair.clone()))).unwrap_or_default();
-    let decode = pair.map_or_else(|| lp.frontend(None, "relay"), |(_, d)| d);
+    let decode = pair.map_or_else(|| lp.frontend(None, "frontend-D"), |(_, d)| d);
     let from = format!("{decode}->router:{}", lp.held_stream_kind());
     let events = futures_util::stream::unfold(
         (upstream.boxed(), Vec::new(), Some(guard)),
@@ -928,7 +1005,7 @@ mod queue_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{header, stamp, Handling, REQUEST};
+    use super::{header_to, stamp, Handling, REQUEST};
     use std::cell::RefCell;
 
     /// A send to a worker that leaves the body unread for 40 wall seconds, as a
@@ -980,7 +1057,9 @@ mod tests {
         };
         let others: Vec<String> = (0..40).map(|i| format!("k{i}=v")).collect();
         let value = format!("k=v, ,compass=a:1.0;s:0,{}", others.join(","));
-        let sent = REQUEST.sync_scope(RefCell::new(placed), || header("tracestate", &value));
+        let sent = REQUEST.sync_scope(RefCell::new(placed), || {
+            header_to("http://p", "tracestate", &value)
+        });
         let sent: Vec<&str> = sent.split(',').collect();
         assert_eq!(sent.len(), 32);
         assert_eq!(sent[..3], ["compass=a:2.0;s:1", "k=v", "k0=v"]);

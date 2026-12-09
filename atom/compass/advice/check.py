@@ -226,6 +226,10 @@ ROUTER = (
 #: The variable ATOM reads its KV offload connector's extra config from, which
 #: names the lmcache server an offloading point reaches.
 EXTRA = "ATOM_KV_OFFLOAD_EXTRA_CONFIG"
+#: Each side's KV settings, which `deploy.sh` reads from its own environment
+#: alone and merges into that side's instances' kv config, such as a prefill's
+#: chunked transfer: the variable of each side.
+KV_EXTRAS = {"prefill": "PREFILL_KV_EXTRA", "decode": "DECODE_KV_EXTRA"}
 
 
 def check(expansion: dict, out: Path) -> dict:
@@ -450,7 +454,8 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     """The command that serves `point` of `candidate` on `machine` from
     `store`, under the laws its `verdicts` name, into `at`, and the variables
     it runs under: `compass run`, or `deploy.sh run` on xPyD under none of
-    them, each side's block once for each instance the point ``counts``, with
+    them but each side's `KV_EXTRAS` variable, the script's own setting, each
+    side's block once for each instance the point ``counts``, with
     its instance's ``--env`` words, as ``--env`` adds a
     variable and unsets none, and its KV priced on `machine`'s network with
     both sides on this node (``--kv-over-network``) where it names one. A
@@ -480,7 +485,8 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
         own = [w for k, v in sides[side]["env"].items() for w in ("--env", f"{k}={v}")]
         block = [f"--{side}", *own, "--", *sides[side]["args"]]
         command += block * point["counts"][side]
-    return command + ["--router", "--", *ROUTER], {}
+    kv = {n: sides[s]["env"][n] for s, n in KV_EXTRAS.items() if n in sides[s]["env"]}
+    return command + ["--router", "--", *ROUTER], kv
 
 
 def ranks(point: dict) -> int:
