@@ -56,6 +56,12 @@ STAGED = {
 }
 
 
+#: The test again in a process that declares gfx950 before aiter loads, as
+#: Compass's runs declare theirs (`on_arch`): upstream's blockscale
+#: quantization reads aiter's fp8 dtype at import, uint8 with no device.
+ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx950", "-m", "pytest")
+
+
 def _own_process(request):
     """Run the calling test again in a process of its own, with an arch
     declared there: importing the staging imports aiter, which needs one,
@@ -64,7 +70,7 @@ def _own_process(request):
     if "COMPASS_ARCH_DECLARED" in os.environ:
         return False
     done = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        [sys.executable, *ON_ARCH, "-q", "-p", "no:cacheprovider"]
         + [f"{__file__}::{request.node.name}"],
         env={**os.environ, "COMPASS_ARCH_DECLARED": "1"},
         capture_output=True,
