@@ -732,9 +732,9 @@ the run's provenance.
    (`atom/compass/drive/runfile.py::apart_by_aiter_alone`), as `compass run --stack` reads
    each P/D side's laws at its own aiter (`05` D25 rule 3,
    [#4507 Ruling](https://github.com/jgong5/ATOM/pull/4512#issuecomment-7475359423)): its
-   host laws and readings are then read at that aiter, and the space names `machine.stack`,
-   the platform its starts read. Laws of one engine config at two aiter builds are
-   *refused*, each named, since a configuration runs one (#4516).
+   host laws and readings are then read at that aiter, and its starts name the platform the
+   check composed as `--stack`. Laws of one engine config that would be reused at two
+   aiter builds are *refused*, each named, since a configuration runs one (#4516).
 2. **Not invalidated**: no ATOM change since the calibration moves step costs, and only
    then is a law re-keyed onto the new tree (README principle 10, #2594); a change that
    moves what a start under the law's engine config holds takes its readings again
