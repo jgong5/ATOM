@@ -194,7 +194,7 @@ def planted(tmp_path):
 
 def router_hop(tmp_path) -> list[str]:
     """`--host-laws` naming a law file whose host entry states the router's hop
-    alone: a router LP splits it around its hop in, which the floor cannot hold."""
+    alone: a router LP splits it around its hop in, the IPC hop it borrows."""
     law = tmp_path / "router_hop.json"
     host = {"key": {}, "laws": {}, "hops": {"router_s": 1.5e-3}}
     law.write_text(json.dumps({"host": host}))

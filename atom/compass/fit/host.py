@@ -40,8 +40,9 @@ file's `host` entry as its params.
 
 `--stated-hop NAME=SECONDS` writes a hop no record times into the entry's
 ``hops``, as a committed law file states it: ``router_s``, the router's
-per-request forward, which a `deploy.sh run` with a `--dp-aware` router needs
-above the IPC hop it borrows for ``router_in_s``, and ``kv_write_req_s``,
+per-request forward, which a `deploy.sh run` with a `--dp-aware` router splits
+around ``router_in_s``, the IPC hop it borrows (with none stated, the router's
+hop is the floor and its hop in half of it), and ``kv_write_req_s``,
 Mooncake's write request (`STATED_HOPS`). The report's ``stated_hops`` names
 each, so the entry says which hops were stated rather than fitted.
 
