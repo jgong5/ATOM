@@ -1042,7 +1042,8 @@ def test_the_bundle_fitted_from_ragged_s_out_is_the_one_its_tokens_fit(
 ):
     """The grid is planned over the record's decode lines, its prefill lines
     marked as a dummy run's, so it holds decode points alone; the record's
-    steps are the residual's targets."""
+    steps are the residual's targets. A rerun's --out lists the same views,
+    each read once."""
     monkeypatch.setattr(publish, "roots_for", lambda _: (ATOM_ROOT, AITER_ROOT))
     rec, decode = str(run.record), run.tmp / "decode"
     shutil.copytree(run.record, decode)
@@ -1055,9 +1056,10 @@ def test_the_bundle_fitted_from_ragged_s_out_is_the_one_its_tokens_fit(
     )
     grid = [*planned(run, str(decode)), *run.named(decode)]
     store = run(rec, *RAGGED, *grid)
+    run(rec, *RAGGED, *grid, out="again")
     ragged = [key.token() for key, m in entries(store) if m["origin"] == "ragged"]
-    copies = []
-    for name, targets in (("out", [run.tmp / "out"]), ("tokens", ragged)):
+    copies, outs = [], [run.tmp / "out", run.tmp / "again"]
+    for name, targets in (("outs", outs), ("tokens", ragged)):
         shutil.copytree(store.root, run.tmp / name / "store")
         tail = ["--store", run.tmp / name / "store", "--out", run.tmp / name / "fit"]
         fit = ["--backend", "step-grid", rec, *targets, *grid, *tail]
