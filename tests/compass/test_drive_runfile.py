@@ -346,18 +346,12 @@ def test_a_fit_s_out_or_its_copy_builds_the_run_file_its_token_builds(tmp_path, 
         (
             "--step-linear",
             "fit-host/host_laws.json",
-            (
-                "is a fit's copy of a host_laws entry, and this flag names a "
-                "step_linear_law entry"
-            ),
+            "is a copy of a host_laws entry; --step-linear names a step_linear_law entry",
         ),
         (
             "--host-laws",
             "fit",
-            (
-                "holds no host_laws.json, the copy of the host_laws entry a fit "
-                "writes in its --out"
-            ),
+            "holds no host_laws.json, the copy of a host_laws entry its command",
         ),
         ("--step-grid", "empty", "holds no step_grid_bundle.json"),
     ],

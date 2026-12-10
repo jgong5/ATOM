@@ -91,7 +91,7 @@ from atom.compass.artifacts import (
     machine_platform,
     member_name,
 )
-from atom.compass.backends.json_file import read_json
+from atom.compass.backends.json_file import copy_token, read_json
 from atom.compass.drive import shard_headers
 from atom.compass.fit.device import compose
 from atom.compass.fit.publish import RANK
@@ -122,7 +122,7 @@ def add_arguments(parser) -> None:
     for key in (run.STEP_STUB, *KINDS):
         flag, given = "--" + key.replace("_", "-"), {}
         if key in KINDS:
-            given = {"type": _copy_token(KINDS[key]), "help": FIT_OUT}
+            given = {"type": _copy_token(KINDS[key], flag), "help": FIT_OUT}
         if key == run.STEP_LINEAR:
             given |= {"action": "append", "help": FIT_OUT + LAW_FILE}
         backend.add_argument(flag, dest=key, metavar="FILE", **given)
@@ -131,7 +131,7 @@ def add_arguments(parser) -> None:
         "--host-laws",
         metavar="FILE",
         action="append",
-        type=_copy_token(Kind.HOST_LAWS),
+        type=_copy_token(Kind.HOST_LAWS, "--host-laws"),
         help=FIT_OUT + LAW_FILE,
     )
     parser.add_argument("--lmcache", metavar="FILE", help="the lmcache entry")
@@ -628,35 +628,18 @@ def _member(entry, stem: str):
     return json.loads(entry.read_member(stem, RANK, "json"))
 
 
-def _copy_token(kind: Kind):
-    """The argparse type of a flag naming a `kind` entry: the token stated by
-    the copy `fit.publish.publish` writes in a fit's ``--out`` as
-    ``<kind>.json``, given that directory or a file holding top-level ``key``
-    and ``token``, as a copy does and no law file does; so every reader of the
-    flag resolves the store entry, as for the token. A token or a law file is
-    taken as given. A copy named for another kind, and a directory holding no
-    copy at ``<kind>.json``, refuse naming the path."""
+def _copy_token(kind: Kind, flag: str):
+    """The argparse type of `flag`, which names a `kind` entry: the token the
+    copy of one states, given a fit's ``--out`` or the copy there
+    (`json_file.copy_token`), so every reader of the flag resolves the store
+    entry as for the token; a token or a law file as given."""
 
     def token(value: str) -> str:
-        given = Path(value)
-        path = given / f"{kind}.json" if given.is_dir() else given
         try:
-            copy = read_json(path) if path.is_file() else {}
-        except ValueError as unread:
-            raise argparse.ArgumentTypeError(str(unread)) from unread
-        if not {"key", "token"} <= copy.keys():
-            if not given.is_dir():
-                return value
-            raise argparse.ArgumentTypeError(
-                f"{value} holds no {path.name}, the copy of the {kind} entry a "
-                "fit writes in its --out"
-            )
-        if path.name != f"{kind}.json":
-            raise argparse.ArgumentTypeError(
-                f"{path} is a fit's copy of a {path.stem} entry, and this flag "
-                f"names a {kind} entry"
-            )
-        return copy["token"]
+            copied = copy_token(value, kind, flag)
+        except ValueError as refused:
+            raise argparse.ArgumentTypeError(str(refused)) from refused
+        return value if copied is None else copied
 
     return token
 
