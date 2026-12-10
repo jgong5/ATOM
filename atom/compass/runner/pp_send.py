@@ -257,16 +257,9 @@ class StageSends:
             self.rt.advance_to(at)
 
 
-def install(engine, spec) -> dict:
+def install(engine, spec) -> None:
     """Put `StageSends` in front of a pipeline stage's runner calls, and make
-    the stage's bounded polls essential while it holds a send or KV work.
-
-    Returns what the stage hands in: on the head, under `REQUESTLESS`, the
-    seq of each of the run's metadata sends that holds no request, as each
-    ``meta#pp<k>`` numbers it, filled as the head sends. ATOM's head sends
-    such a batch for a KV connector's work alone
-    (`PPEngineCoreProc._dispatch_connector_only_batch`), and a later stage
-    runs no forward for it."""
+    the stage's bounded polls essential while it holds a send or KV work."""
     from atom.utils import clock
 
     rt = clock.installed()
@@ -281,9 +274,19 @@ def install(engine, spec) -> dict:
     )
     mgr.call_func = sends
     rt.holds_work = lambda: sends.pending is not None or engine.has_pending_kv_work()
-    if engine.pp_rank:
-        return {}
-    send, sent, listed = engine.pp_transport.send_metadata, itertools.count(), []
+
+
+def list_requestless(transport) -> list[int]:
+    """Put a count in front of a pipeline head's metadata sends, `transport`'s,
+    and return the list it fills as the head sends: the seq of each of the
+    run's sends that holds no request, as each ``meta#pp<k>`` numbers it.
+    ATOM's head sends such a batch for a KV connector's work alone
+    (`PPEngineCoreProc._dispatch_connector_only_batch`), and a later stage
+    runs no forward for it."""
+    from atom.utils import clock
+
+    rt = clock.installed()
+    send, sent, listed = transport.send_metadata, itertools.count(), []
 
     def send_metadata(batch) -> None:
         if rt.in_run:  # a send outside the run takes no seq
@@ -292,5 +295,5 @@ def install(engine, spec) -> dict:
                 listed.append(seq)
         send(batch)
 
-    engine.pp_transport.send_metadata = send_metadata
-    return {REQUESTLESS: listed}
+    transport.send_metadata = send_metadata
+    return listed

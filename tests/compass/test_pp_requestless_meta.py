@@ -15,7 +15,6 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from test_dp_slice import DP_MACHINE
 from test_pp_stages import (
     ACKED,
     DATA,
@@ -44,7 +43,6 @@ from atom.compass.detect import scenario
 from atom.compass.detect.determinism import StepTable
 from atom.compass.detect.scenario import pipeline_timeline, stage_timelines
 from atom.compass.runner import pp_send
-from atom.compass.spec import MachineSpec
 from atom.distributed.pp_transport import PPStageTransport
 from atom.model_engine.scheduler import ScheduledBatch
 from atom.model_engine.sequence import Sequence, SequenceType
@@ -140,20 +138,15 @@ def test_the_head_lists_each_metadata_send_of_the_run_holding_no_request(
     config = SimpleNamespace(parallel_config=pc, disagg_p2d_addr="", disagg_d2p_addr="")
     clock.name_endpoints(0, "in", "ctl", "out", config)
     head = PPStageTransport(0, 2, meta, tokens)
-    engine = SimpleNamespace(
-        pp_rank=0,
-        pp_size=2,
-        runner_mgr=SimpleNamespace(call_func=None),
-        pp_transport=head,
-    )
-    said = pp_send.install(engine, MachineSpec.from_mapping(DP_MACHINE))
+    got = pp_send.list_requestless(head)
     head.send_metadata(_batch(None))  # before the run, it takes no seq
     rt.start_run()
     for req_id in requests:
         head.send_metadata(_batch(req_id))
     head.close()
     assert [s for ch, s, _ in rt.send_log if ch == META] == list(range(len(requests)))
-    assert said == {pp_send.REQUESTLESS: listed}
+    assert got == listed
     # The head's LP file carries the list to the scenario checks.
+    said = {pp_send.REQUESTLESS: got}
     compass_run._hand_in({"out_dir": str(tmp_path)}, "engine-pp0", [], **said)
     assert scenario._requestless(tmp_path) == {"engine-pp0": listed}
