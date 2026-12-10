@@ -114,14 +114,14 @@ def error(real, sim) -> str:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2:
-        print(__doc__.split("\n\n")[1], file=sys.stderr)
-        return 2
     # --loose-arguments: REAL's client is another launcher's (a recipe harness's
     # agentx run, CI's flags) over the same traces: name each argument the two
     # were given differently, then compare anyway.
     loose = "--loose-arguments" in argv
     argv = [a for a in argv if a != "--loose-arguments"]
+    if len(argv) < 2:
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
     real, *sims = map(Path, argv)
     switch = os.environ.get(WARMUP_HITS_ENV) or "0"
     if switch not in ("0", "1"):
