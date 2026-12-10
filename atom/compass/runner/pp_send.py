@@ -63,6 +63,16 @@ PREFIX = "interconnect.intra_node.pp"
 #: waited for 24 KiB a token, where RCCL's tensors held the next stage's
 #: device for 36-72 KiB a token and its sender's stream for the rendezvous.
 PP_IPC = "COMPASS_PP_IPC"
+
+#: ``COMPASS_PP_BATCH_WORK=1`` (opt-in; unset or 0, nothing changes): a batch
+#: a pipeline stage past the head takes from the head counts as its loop
+#: pass's work, as a clock call does (`_looks_again`). `clock.idle` waits for
+#: the next event only after a pass that made no clock call, and a pass that
+#: takes an empty, connector-only batch makes none: its idle point then waits
+#: with the head's later batches already released and unread, while the head
+#: waits on this stage's ack. A MiniMax-M3.1 1P2D sim at concurrency 240
+#: stopped so, every LP waiting, its client run cut short.
+BATCH_WORK = "COMPASS_PP_BATCH_WORK"
 #: The ring's slots, `atom.distributed.pp_ipc.SLOTS`; held here so a stage loop
 #: imports no torch for it (tests/compass/test_m31_pp.py checks it).
 SLOTS = 3
@@ -495,13 +505,7 @@ class StageSends:
         if is_rendezvous(self.models, gloo):
             ack = {"seq": seq, "tensors_done": self.tensors_done, "gloo_done": sent}
             self.call("send_pp_frame", "pp_ack", ack, wait_out=True)
-            # The ack says when the parts completed (`gloo_done`), and reaches the
-            # sender no earlier than this stage's clock and the channel's lookahead
-            # allow: a receive this stage posted late (the 1P2D repro at C240, a
-            # threshold of bytes left before it) completes before its own clock,
-            # and the sender, granted up to that promise, may already be past it.
-            lookahead = self.rt.table.lookahead(self.ack_out)
-            self.rt.stamp_send(self.ack_out, max(sent, self.rt.now + lookahead))
+            self.rt.stamp_send(self.ack_out, sent)
         return (called, meta), end
 
     def send(self, ready: float, parts) -> None:
@@ -685,7 +689,9 @@ class StageSends:
 def install(engine, spec) -> None:
     """Put `StageSends` in front of a pipeline stage's runner calls, and make
     the stage's bounded polls essential while it holds a send or KV work.
-    Under `PP_QUIET` a later stage's empty bounded poll is quiet (`_quiet_polls`)."""
+    Under `BATCH_WORK` a batch a later stage takes counts as its pass's work
+    (`_looks_again`), and under `PP_QUIET` its empty bounded poll is quiet
+    (`_quiet_polls`)."""
     from atom.compass.clock.authority import PP_QUIET
     from atom.utils import clock
 
@@ -703,7 +709,9 @@ def install(engine, spec) -> None:
     rt.holds_work = lambda: sends.pending is not None or engine.has_pending_kv_work()
     transport = getattr(engine, "pp_transport", None)
     if engine.pp_rank > 0 and transport is not None:
-        recv = _looks_again(rt, transport.recv_metadata)
+        recv = transport.recv_metadata
+        if switch_on(BATCH_WORK):
+            recv = _looks_again(rt, recv)
         # A stage past the head of a pipeline only: on any other engine the
         # switch is a no-op (no floor, no own NER past the ceiling).
         if switch_on(PP_QUIET) and engine.pp_size > 1:
@@ -755,12 +763,8 @@ def _quiet_polls(rt, recv_metadata):
 
 
 def _looks_again(rt, recv_metadata):
-    """`recv_metadata` such that a batch it returns counts as the loop pass's
-    work. `clock.idle` waits for the next event only after a pass that made no
-    clock call; a later stage's pass that takes an empty, connector-only batch
-    makes none, and its idle point then waits with the head's later batches
-    already released and unread, while the head waits on this stage's ack: the
-    1P2D C240 sim's client run ended at ~367 s, every LP waiting."""
+    """Under `BATCH_WORK`, `recv_metadata` such that a batch it returns counts
+    as the loop pass's work, a clock call."""
 
     def taken(*args, **kwargs):
         batch = recv_metadata(*args, **kwargs)

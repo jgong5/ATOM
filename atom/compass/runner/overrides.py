@@ -318,6 +318,15 @@ COST_TABLE_VERSION = 1
 #: where the runner has a host recurrence. A diagnostic: it changes no price,
 #: and unset every line is as before.
 COST_WINDOW_ENV = "COMPASS_COST_WINDOW"
+#: ``COMPASS_EXPOSE_LANGUAGE_MODEL=1`` (opt-in; unset or 0, nothing changes):
+#: the stand-in model of a pipeline stage, or of a tree with a mono decode
+#: (``_mono``, MiniMax-M3's), answers `UnbuiltModel.language_model` with the
+#: tree's language model. ATOM's readers that walk a model's
+#: ``language_model`` then reach the tree's: `verify_head.argmax_lm_head` its LM
+#: head, so a verify step takes the argmax verify head where the loaded model's
+#: would, and the drafter's target resolution (`atom.spec_decode.drafter`) its
+#: base model. Unset, the stand-in has no such attribute and they fall back.
+EXPOSE_LANGUAGE_MODEL = "COMPASS_EXPOSE_LANGUAGE_MODEL"
 #: Host-entry fields that earlier MiniMax-M3.1 fits wrote beside `LAUNCH_POOL`
 #: (#3720) and that a run file may still carry: this tree
 #: prices neither, and reads neither past accepting it.
@@ -1877,8 +1886,7 @@ class UnbuiltModel(torch.nn.Module):
         self.model_class_name = getattr(model_class, "__name__", repr(model_class))
 
     #: Whether `language_model` answers (`NonAllocatingRunner`'s build sets it
-    #: for a pipeline stage and for a MiniMax-M3 mono tree); off, there is no
-    #: such attribute, as on the model it stands for.
+    #: under `EXPOSE_LANGUAGE_MODEL`); off, there is no such attribute.
     exposes_language_model = False
 
     @property
@@ -1892,10 +1900,7 @@ class UnbuiltModel(torch.nn.Module):
     @property
     def language_model(self) -> Any:
         """Under `exposes_language_model`, the tree's language model, else the
-        tree, held as an attribute, not a submodule: where a pipeline stage's
-        aux relay finds the target's decoder layers (`PPAuxRelay`,
-        `_resolve_decoder_layers`) and MiniMax-M3's mono installer its router
-        (`install_mono_decode`)."""
+        tree, held as an attribute, not a submodule (`EXPOSE_LANGUAGE_MODEL`)."""
         if not self.exposes_language_model:
             raise AttributeError("language_model")
         return getattr(self.tree, "language_model", self.tree)
@@ -2412,12 +2417,10 @@ class NonAllocatingRunner(
             model.tree = model_class(config)
             process_weights_after_loading(model.tree)
         inner = getattr(model.tree, "language_model", model.tree)
-        if int(_config_field(self, "pipeline_parallel_size") or 1) > 1 or hasattr(
-            inner, "_mono"
+        if switch_on(EXPOSE_LANGUAGE_MODEL) and (
+            int(_config_field(self, "pipeline_parallel_size") or 1) > 1
+            or hasattr(inner, "_mono")
         ):
-            # A pipeline stage's aux relay and MiniMax-M3's mono installer read
-            # the tree's language model as `language_model`; their hooks arm on
-            # the meta tree, which runs no forward.
             model.exposes_language_model = True
         from atom.compass import run
 
