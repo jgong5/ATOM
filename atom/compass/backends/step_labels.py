@@ -211,7 +211,8 @@ receive, a wait for the stage before's send.
 Where the record stamps input pulls (`dp<r>.pulls.jsonl`), `E` runs from the
 pull after the previous exit, and `E_out` from the exit to the pull after it.
 `L_mtp` is `mtp_copy`'s time on a forward whose MTP status wait began before
-the event it waits for. A forward has no host label when a timed compile
+the event it waits for, and 0 on one whose wait follows its launch, as its
+`W_inputs`. A forward has no host label when a timed compile
 overlaps its segments, from the previous line's exit to its own pull
 (`jit_hosts`): one between two forwards would sit in the later one's `E`.
 `label_run` labels a run's DP ranks together: there `E` runs from the latest
@@ -2190,7 +2191,9 @@ def _label(
             host = take_prefill_wait(host, prev, s, host_kind(view))
         if peer_cut:
             host["W_pre"] -= peer_cut.get(s["step"], 0)
-        if copy.get(s["step"], (0, False))[1]:
+        if "t_mtp_ns" in s and s["t_mtp_ns"][0] > s["t_launch_ns"][0]:
+            host["L_mtp"] = 0  # a wait after the launch holds no launch back
+        elif copy.get(s["step"], (0, False))[1]:
             host["L_mtp"] = copy[s["step"]][0]
         idle = prev is not None and not busy[i]
         if prev is not None and not idle:

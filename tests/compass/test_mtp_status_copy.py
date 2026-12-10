@@ -211,3 +211,66 @@ def test_an_output_prefill_s_draft_kv_pass_prices_as_target_and_a_middle_chunk_s
         cost = backend.price(view)
         assert cost.target_seconds == pytest.approx(s + kv * out, rel=1e-4)
         assert cost.draft_seconds == pytest.approx(draft if out else kv, rel=1e-4)
+
+
+def _late_prefills(launches, n=16):
+    """`_waited`'s decodes, and at each step `launches` names an output prefill
+    of that many ms of launch whose status wait follows it, as every output
+    prefill of #4313's DeepSeek-V4.1 DSpark record stamps it: a 1 ms launch
+    ends before the previous target's event, so its wait begins before it."""
+    steps, exit_, end, done = [], -1.0, None, None
+    for i in range(n):
+        enter, late = exit_ + 1, launches.get(i)
+        m0 = enter + 1 if late is None else enter + 1 + late + 0.002
+        m1 = m0 if done is None else max(m0, done + COPY)
+        launch = (m1, m1 + 1) if late is None else (enter + 1, enter + 1 + late)
+        start = launch[0] if end is None else max(end, launch[0])
+        rows = [[2, 150 + i, True]] if late is None else [[256 * i, 256 * i, False]]
+        s = line(i, rows, True, enter, (enter,) * 2, launch, None, 0)
+        s["t_mtp_ns"] = [m0 * MS, m1 * MS]
+        read = max(launch[1], m1)
+        s["t_recv_ns"] = [read * MS] * 2
+        s["t_draft_recv_ns"] = [(read + 1) * MS] * 2
+        exit_ = read + 1
+        s["t_exit_ns"] = exit_ * MS
+        s["d_busy_ns"] = (10.5 + KV) * MS
+        s["d_target_ns"], s["d_draft_kv_ns"] = 10 * MS, KV * MS
+        if end is not None:
+            s["d_gap_ns"] = (start - end) * MS
+        done, end = start + 10 + KV, start + 10.5 + KV
+        steps.append(s | {"rung": None, "named": []})
+    return steps
+
+
+#: Output prefills by step and their launch ms: the first launch ends before
+#: the previous target's event, the others after it.
+LAUNCHES = {3: 1, 6: 8, 9: 8, 12: 8, 15: 8}
+
+
+def test_a_status_wait_after_the_launch_labels_no_status_copy_and_fits_a_zero_law(
+    tmp_path,
+):
+    """Before its launch a late-waiting output prefill waits for no status, so
+    it labels `L_mtp` 0, even where its wait then began before the event; the
+    fit gives `prefill.L_mtp` a zero law, and a run charges the prefill no
+    copy instead of refusing it for want of a law (#4615)."""
+    path = tmp_path / "dp0.jsonl"
+    path.write_text("".join(json.dumps(s) + "\n" for s in _late_prefills(LAUNCHES)))
+    samples = label_records([path])[0]
+    labelled = {s.step: s.host.get(MTP_COPY) for s in samples}
+    assert [labelled[i] for i in LAUNCHES] == [0] * len(LAUNCHES)
+    assert labelled[4] == pytest.approx(COPY * 1e-3)
+    host, report = fit_host(samples)
+    assert "prefill.L_mtp" not in report["unfitted"]
+    assert host["laws"]["prefill"][MTP_COPY] == [0.0, 0.0, 0.0]
+    assert host["laws"]["decode"][MTP_COPY][0] == pytest.approx(COPY * 1e-3)
+
+    rec = HostDeviceRecurrence(host["laws"], (), lambda: 0.0, mtp=True)
+    batch = SimpleNamespace(
+        total_seqs_num_prefill=1,
+        total_tokens_num=1024,
+        total_seqs_num=1,
+        produces_output=lambda: True,
+    )
+    rec.charge(batch, 0.01, 0.0)
+    assert rec.segments[MTP_COPY] == 0.0

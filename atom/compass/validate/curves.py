@@ -19,8 +19,8 @@ phase or name none. A percentile interpolates linearly between ranks.
 
 - throughput per GPU: the input and output tokens over the time from the first
   request's start to the last one's end, over the GPUs its engine records
-  state, each `tensor_parallel_size` times `data_parallel_size`: a
-  deployment's are its prefill side's plus its decode side's;
+  state (`gpus`): a deployment's are its prefill side's plus its decode
+  side's;
 - p90 TTFT; median TPOT, the median inter-token latency;
 - p90 interactivity, one over the p90 inter-token latency; p90 E2E-normalized
   interactivity, one over the p90 of each request's latency per output token;
@@ -192,9 +192,12 @@ def profiled(sent: list[dict]) -> list[dict]:
 def gpus(run) -> int:
     """The GPUs of the run directory `run`: each side's engine record's
     ``tensor_parallel_size`` times ``data_parallel_size`` times its pipeline
-    stages, summed: a pipelined side runs each stage on its own cards. Its
-    stages are the head's record's ``pipeline_parallel_size``, or, where the
-    head's states none, the head and the later stages' own records beside it
+    stages times ``prefill_context_parallel_size``, summed: a pipelined side
+    runs each stage on its own cards, and a prefill context-parallel side each
+    context rank. A record states ``pipeline_parallel_size`` and
+    ``prefill_context_parallel_size`` only above one. A side's stages are the
+    head's record's ``pipeline_parallel_size``, or, where the head's states
+    none, the head and the later stages' own records beside it
     (``pp<k>.dp0.engine.json``)."""
     total = 0
     for side in sides(run):
@@ -203,7 +206,12 @@ def gpus(run) -> int:
         stages = e.get("pipeline_parallel_size") or 1 + sum(
             1 for _ in record.parent.glob(f"pp*.{record.name}")
         )
-        total += e["tensor_parallel_size"] * (e.get("data_parallel_size") or 1) * stages
+        total += (
+            e["tensor_parallel_size"]
+            * (e.get("data_parallel_size") or 1)
+            * stages
+            * (e.get("prefill_context_parallel_size") or 1)
+        )
     return total
 
 

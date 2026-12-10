@@ -365,11 +365,11 @@ with the copy committed for SPACE's machine (Before the first search), and
 passed by where there is none. So once a calibration has ended whose stack is
 not the copy's, or whose machine has no copy, take the platform readings into
 its store on two idle cards of the target, as QUICKSTART's Environment ("The
-platform") takes them, `<token>` the one the first command prints:
+platform") takes them:
 
 ```bash
 compass measure device --gpu <a card>,<another card> --store OUT/cal/S1/store --out OUT/cal/S1.device
-compass fit device <token> --store OUT/cal/S1/store --out OUT/cal/S1.readings
+compass fit device OUT/cal/S1.device --store OUT/cal/S1/store --out OUT/cal/S1.readings
 ```
 
 - **Check on it**: `compass advice SPACE OUT` prints the candidate `calibrating`
