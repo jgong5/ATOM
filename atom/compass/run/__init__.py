@@ -323,10 +323,11 @@ offloading to ``lmcache_mp`` does.
 
 A deployment that offloads KV through ATOM's in-process ``lmcache_offload``
 needs an ``lmcache_offload`` entry, which `atom.compass.kv.lmcache_offload`
-states, and a run file with one needs such a deployment, at DP and pipeline
-width 1. `engine(config)` then has the connector factory build it as Compass's,
-whose scheduler half keeps each TP rank's CPU tier and prices the tier's
-lookups and copies from the entry. Each such engine's hand-in holds
+states, and a run file with one needs such a deployment, at DP width 1.
+`engine(config)` then has the connector factory build it as Compass's, whose
+scheduler half keeps each rank's CPU tier, under a pipeline every stage's on
+the head stage's half, and prices the tier's lookups and copies from the
+entry. Each such engine's hand-in holds
 ``offload``, and the summary carries it over the client run's steps, with the
 GPU and CPU hit rates: prefix-cache hits and tier loads over the prompt tokens
 the prefix cache counted.
@@ -2900,8 +2901,7 @@ def _offload_tier(config, run: dict) -> None:
 def refuse_offload_tier(config, run: dict) -> None:
     """Refuse a deployment and a run file that disagree on whether it offloads
     KV through ``lmcache_offload``, an entry the connector cannot read, and a
-    deployment above DP or pipeline width 1, whose ranks' tiers this does not
-    join."""
+    deployment above DP width 1, whose replicas' tiers this does not join."""
     from atom.compass.kv import lmcache_offload
 
     offloads = _offloads(config.kv_transfer_config, "lmcache_offload")
@@ -2913,14 +2913,10 @@ def refuse_offload_tier(config, run: dict) -> None:
         )
     if not offloads:
         return
-    widths = {
-        "data_parallel_size": config.parallel_config.data_parallel_size,
-        "pipeline_parallel_size": getattr(config, "pipeline_parallel_size", 1),
-    }
-    if wide := [f"{k} {v}" for k, v in widths.items() if v > 1]:
+    if (dp := config.parallel_config.data_parallel_size) > 1:
         raise ValueError(
-            f"lmcache_offload is simulated at DP and pipeline width 1; this "
-            f"deployment runs {', '.join(wide)}"
+            "lmcache_offload is simulated at DP width 1; this deployment runs "
+            f"data_parallel_size {dp}"
         )
     lmcache_offload.check_entry(run[lmcache_offload.ENTRY])
 
@@ -4838,8 +4834,8 @@ def _engine_hand_in(run: dict, engine_core, sections: dict, client_run=None) -> 
     An engine whose ``lmcache_offload`` or ``mooncake_store`` is simulated
     hands in ``offload``: `OffloadShell.offload_statistics` or
     `StoreShell.offload_statistics`, and under ``cache`` its prefix cache's
-    counters (`EngineStats.cache_statistics`); a later pipeline stage's Store
-    shell states none, and its engine hands in no ``offload``."""
+    counters (`EngineStats.cache_statistics`); a later pipeline stage's shell
+    states none, and its engine hands in no ``offload``."""
     said = _workers_say(engine_core)
     rt = clock.installed()
     lp = rt.me.name if _member is None else f"{rt.me.name}.{_member}"
@@ -4860,8 +4856,8 @@ def _engine_hand_in(run: dict, engine_core, sections: dict, client_run=None) -> 
         sections = sections | {"speculative": _acceptance(scheduler, run)}
     for half in getattr(kv, "_connectors", None) or [kv]:
         tier = getattr(half, "offload_statistics", None)
-        # A later pipeline stage's Store shell is inert and states nothing:
-        # the head's keeps the ranks and their counters.
+        # A later pipeline stage's shell states nothing: the head's keeps
+        # the ranks and their counters.
         if callable(tier) and (stated := tier()):
             cache = scheduler.engine_stats.cache_statistics()
             sections = sections | {"offload": stated | {"cache": cache}}
