@@ -262,7 +262,9 @@ class Module:
     every row; `draft` a drafter's block width, `CONTEXT` for a drafter's
     module on the target's rows, 0 for the target's; `kv` the format of the
     cache an `mla_up` gathers a prefill's context from, and `chunk` the
-    cached tokens past which it gathers only those, 0 for none; `passes` a
+    cached tokens past which it gathers only those, 0 for none, as an fp8
+    prefill's `mla_attention` (`act` fp8) reads them too; `kv_out` the format
+    that chunked gather writes the cached K and V in, for both; `passes` a
     serial drafter's passes, one a draft token, 1 for one of its modules that
     runs once before them, 0 for any other module;
     `gathers` that a `gemm`'s collective all-gathers its output shards over
@@ -297,6 +299,7 @@ class Module:
     draft: int = 0
     kv: str = "fp8"
     chunk: int = 0
+    kv_out: str = ACT
     passes: int = 0
     gathers: bool = False
     head: bool = False
@@ -507,9 +510,10 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     """MLA's attention kernels, as ATOM runs them.
 
     Decode rows run the latent kernel (`_latent`) at the kernel's padded
-    heads. Prefill rows run bf16 attention at the rank's heads over the
+    heads. Prefill rows run attention at the rank's heads over the
     up-projected keys and values of each request's context: QK at the no-rope
-    and rope widths, PV at the value width.
+    and rope widths, PV at the value width, in bf16, or where `act` says so in
+    FlyDSL's fp8 kernel, which quantizes what it reads first (`_fp8_bytes`).
 
     Under decode context parallelism over `ranks` ranks (`dims[6]`, MLA with
     query replication, the projection before the merge and the all-to-all
@@ -557,17 +561,49 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
         work += _latent(m, rows, m.dims[7], dcp)
         return work + _dcp_merge(q, heads, dcp, v, packed=not past or q <= past)
     if rows:
-        width = nope + rope + v
-        moved = (sum_tokens(rows) + sum_context(rows)) * heads * width
-        work += Work(
-            {ACT: 2 * heads * width * _pairs(rows)}, moved * ELEMENT_BYTES[ACT]
-        )
-        if dcp > 1 and (cached := sum_context(rows) - sum_tokens(rows)):
+        width, new, held = nope + rope + v, sum_tokens(rows), sum_context(rows)
+        moved = (new + held) * heads * width * ELEMENT_BYTES[ACT]
+        if m.act != ACT:
+            moved = _fp8_bytes(m, new, held)
+        work += Work({m.act: 2 * heads * width * _pairs(rows)}, moved)
+        if dcp > 1 and (cached := held - new):
             # This rank's share of the cached entries read and copied out
             # (`dcp_gather_compressed_kv`), then gathered over the group.
             work += Work({}, 2 * cached / dcp * entry)
             work += allgather(dcp, cached * entry)
     return work
+
+
+def _fp8_bytes(m: Module, new: int, held: int) -> float:
+    """The bytes an `mla_attention`'s fp8 prefill moves for `new` new tokens
+    over `held` context tokens, the new among them, as
+    `MLAAttention._flash_attn_prefill` runs FlyDSL's kernel: Q, K and V read
+    at `act`'s byte, O written in bf16. Each is quantized first, read in bf16
+    and written at a byte (`fused_qkv_per_tensor_quant`): Q; on the one-pass
+    path the K and V gathered of the whole context; else the new tokens' K
+    and V, K's rope read once a token (`k_rope`), and the cached tokens'
+    where the chunked path's gather writes them in bf16 (`kv_out`).
+    ponytail: a large tensor's quantization reads it once more for its amax
+    first; that read is left out of this lower bound."""
+    heads, _, _, rope, nope, v = m.dims[:6]
+    qk, cached = nope + rope, held - new
+    low, bf16 = ELEMENT_BYTES[m.act], ELEMENT_BYTES[ACT]
+    moved = new * heads * (qk * low + v * bf16) + held * heads * (qk + v) * low
+    if cached and not _chunked(m.chunk, cached, m.ranks):
+        kv = read = held * heads * (qk + v)
+    else:
+        kv = (new + (cached if m.kv_out == ACT else 0)) * heads * (qk + v)
+        read = kv - new * (heads - 1) * rope
+    return moved + (new * heads * qk + read) * bf16 + (new * heads * qk + kv) * low
+
+
+def _chunked(chunk: int, cached: int, dcp: int) -> bool:
+    """Whether a prefill with `cached` cached tokens takes MLA's chunked
+    context path, which gathers those alone: past `chunk` of them, or under a
+    decode context-parallel group of `dcp` ranks any
+    (`_build_mla_chunk_meta_dcp`); else the one-pass path gathers the whole
+    context."""
+    return bool(cached) and (dcp > 1 or 0 < chunk < cached)
 
 
 def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
@@ -665,7 +701,9 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     tokens gathers rows out of the cache into one product, the latent read
     at the cache's format `kv`, the product at the wider of that and the
     weight's, bf16 for an fp4 weight: every request's whole context, or past
-    `chunk` cached tokens those alone, the new rows running the linear.
+    `chunk` cached tokens those alone, the new rows running the linear
+    (`_chunked`). The one-pass gather writes bf16, the chunked one `kv_out`:
+    fp8 where it feeds an fp8 prefill attention through FlyDSL's gather.
 
     Under a decode context-parallel group (`dims[4]`), with the query
     replicated and the output projected before the merge, a decode absorbs
@@ -690,12 +728,14 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
         return work + _absorbed(sum_tokens(rows), heads, out, nope, v, latent)
     width, new = heads * (nope + v), sum_tokens(rows)
     cached = sum_context(rows) - new
-    linear = new if not cached or dcp > 1 or 0 < m.chunk < cached else 0
+    chunked = _chunked(m.chunk, cached, dcp)
+    linear = new if not cached or chunked else 0
     if linear:
         work += gemm(linear, width, latent, m.act, m.fmt)
     if gathered := cached + new - linear:
         rate = _wider(m.kv, ACT if m.fmt == "fp4" else m.fmt)
-        moved = gemm(gathered, width, latent, m.kv, m.fmt).bytes
+        out = m.kv_out if chunked else ACT
+        moved = gemm(gathered, width, latent, m.kv, m.fmt, out).bytes
         work += Work({rate: 2 * gathered * width * latent}, moved)
     return work
 

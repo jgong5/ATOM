@@ -5,7 +5,10 @@
 context-parallel group, as Kimi-K3 runs it at TP8 DCP8: query replication,
 the projection before the merge and the all-to-all merge. Any other DCP form
 stays unclassified; and Kimi-K3's meta build at TP8 DCP8 classifies every
-module, its MLA over the group.
+module, its MLA over the group. Under `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`, as
+Kimi-K3's recipe runs it, a dense MLA's prefill attention runs in FlyDSL's
+fp8 kernel, alone and over the group, its chunked context gather writing fp8
+where FlyDSL's gather serves the layer.
 
 Each price is checked against a count by hand, on a machine with no kernel
 floor, once memory-bound and once compute-bound. The builds own their
@@ -22,8 +25,10 @@ import tempfile
 from types import SimpleNamespace
 
 import pytest
+import test_backend_step_roofline_dsa as dsa
 import test_backend_step_roofline_mla as mla
 import test_run_modules_kimi_k3 as k3
+import torch
 from test_backend_step_roofline_v4 import BOUND, _module, _price, view
 
 from atom.compass.backends import BatchView, RequestShape
@@ -228,3 +233,177 @@ def test_kimi_k3_at_tp8_dcp8_without_the_projection_before_the_merge_is_refused(
     assert len(refused) == 1
     assert refused[0].startswith("Attention at language_model.model.layers.")
     assert refused[0].endswith(".self_attn.attn")
+
+
+#: An fp8 prefill of 4 new tokens over 10, 6 of them cached, by the path ATOM
+#: takes (`chunk`, the DCP group, the format the chunked gather writes): the
+#: elements quantized first, read in bf16 and written at a byte, and the rows
+#: `kv_b_proj` runs as a linear and as a gather, with the gather's output
+#: format. Q is 80 elements, two heads at 10. The one-pass path gathers the
+#: whole context's K and V in bf16, 300 at 15 a head, whatever FlyDSL's
+#: gather serves. The chunked path's new tokens' K and V are 120, their K's
+#: rope of 4 read once a token, not a head (16 fewer read); the cached ones'
+#: 180 join them where the gather writes bf16. Under DCP the path is chunked
+#: below the chunk too.
+FP8 = {
+    "one-pass": (16384, 1, "fp8", (80 + 300, 80 + 300), (0, 10, "bf16")),
+    "chunked": (4, 1, "fp8", (80 + 120 - 16, 80 + 120), (4, 6, "fp8")),
+    "chunked-bf16-gather": (4, 1, "bf16", (80 + 300 - 16, 80 + 300), (4, 6, "bf16")),
+    "dcp": (16384, 2, "fp8", (80 + 120 - 16, 80 + 120), (4, 6, "fp8")),
+    "dcp-bf16-gather": (16384, 2, "bf16", (80 + 300 - 16, 80 + 300), (4, 6, "bf16")),
+}
+
+
+@BOUND
+@pytest.mark.parametrize("path", FP8)
+def test_an_fp8_prefill_quantizes_then_reads_at_a_byte_by_hand(spec, path):
+    chunk, group, out, (read, written), (linear, gathered, wrote) = FP8[path]
+    fp8 = {"act": "fp8", "chunk": chunk, "kv_out": out}
+    attn = Module(
+        "attn", "mla_attention", DCP if group > 1 else mla.MLA, "fp8", group, **fp8
+    )
+    up = Module("up", "mla_up", UP if group > 1 else UP[:4], "fp8", **fp8)
+    # Two heads over the 34 pairs, QK at 10 and PV at 5, in fp8: Q of the 4
+    # tokens at 10 a byte, O at 5 in bf16, K and V of the 10 at 15 a byte.
+    kernel = Work({"fp8": 34 * 2 * (2 * 10 + 2 * 5)}, 80 + 4 * 2 * 5 * 2 + 300)
+    kernel += Work({}, read * 2 + written)
+    if group > 1:
+        # This rank's 3 of the 6 cached entries read and copied out, the 6
+        # all-gathered over the group, as at bf16.
+        kernel += Work({}, 2 * 3 * 12) + allgather(2, 6 * 12)
+    moved = gemm(gathered, 22, 8, "fp8", "fp8", wrote).bytes
+    product = Work({"fp8": 2 * gathered * 22 * 8}, moved)
+    if linear:
+        product += gemm(linear, 22, 8, "fp8", "fp8")
+    by_name = _price([attn, up], view(*PREFILL), spec)
+
+    assert by_name["roofline.mla_attention"] == pytest.approx(_module(kernel, spec))
+    assert by_name["roofline.mla_up"] == pytest.approx(_module(product, spec))
+
+
+@BOUND
+def test_an_fp8_prefill_with_nothing_cached_quantizes_its_own_tokens_by_hand(spec):
+    attn = Module("attn", "mla_attention", mla.MLA, "fp8", act="fp8", chunk=4)
+    # 4 tokens over themselves, 10 pairs: Q, K and V of the 4 at a byte, O
+    # in bf16; Q's 80 and K and V's 120 quantized first, K's rope of 4 read
+    # once a token.
+    moved = 80 + 4 * 2 * 5 * 2 + 4 * 2 * 15 + (80 + 120 - 16) * 2 + 80 + 120
+    kernel = Work({"fp8": 10 * 2 * (2 * 10 + 2 * 5)}, moved)
+    priced = _price([attn], view((4, 4, False)), spec)["roofline.mla_attention"]
+
+    assert priced == pytest.approx(_module(kernel, spec))
+
+
+#: `K3_MLA` asking for FlyDSL's fp8 prefill attention.
+K3_FP8 = K3_MLA | {
+    "use_flydsl_fp8_prefill_attn": True,
+    "rope_is_zero_pad": False,
+    "dtype": torch.bfloat16,
+}
+
+
+@pytest.mark.parametrize(
+    "form",
+    [{"rope_is_zero_pad": True}, {"dtype": torch.float16}],
+    ids=["nope-zero-pad", "fp16-query"],
+)
+def test_an_fp8_prefill_flydsl_does_not_serve_is_read_as_before(form):
+    # ATOM falls back to bf16 for a NoPE model's zero pad and a query not in
+    # bf16 (`_check_flydsl_fp8_mha`).
+    impl = SimpleNamespace(**K3_FP8 | form)
+
+    assert modules._mla(impl, "attn", "fp8") == Module(
+        "attn", "mla_attention", (12, 16, 512, 64, 128, 128, 96), "fp8", 8
+    )
+
+
+def test_a_sparse_mla_under_the_fp8_prefill_stays_unclassified():
+    glm = dsa.GLM53_MLA | {"use_flydsl_fp8_prefill_attn": True}
+
+    assert modules._mla(SimpleNamespace(**glm), "attn", "fp8", dsa=True) is None
+
+
+#: The online quantization Kimi-K3's recipe runs (`recipes/Agentic-Kimi-K3.md`),
+#: which quantizes `kv_b_proj` to fp8 with a scale a row.
+PTPC = {
+    "global_quant_config": "ptpc_fp8",
+    "exclude_layer": [
+        "lm_head",
+        "model.embed_tokens",
+        "*self_attn.[qkv]_conv1d*",
+        "*block_sparse_moe.experts*",
+        "*block_sparse_moe.routed_expert_*",
+        "*vision_tower*",
+        "*mm_projector*",
+    ],
+}
+#: `BUILD` with the online quantization `sys.argv[4]` names, each module's
+#: `chunk` and `kv_out` kept.
+FP8_BUILD = BUILD.replace(
+    "**dpa, **dcp)", "**dpa, **dcp, online_quant_config=json.loads(sys.argv[4]))"
+).replace("m.qrep]", "m.qrep, m.chunk, m.kv_out]")
+
+
+@functools.cache
+def _k3_fp8(quant: str) -> tuple:
+    """The published Kimi-K3, walked in a process of its own at TP8 DCP8
+    under `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`, its online quantization `quant`,
+    a JSON object or null."""
+    assert FP8_BUILD.count("sys.argv[4]") == FP8_BUILD.count("m.kv_out]") == 1
+    with tempfile.TemporaryDirectory() as root:
+        (pathlib.Path(root) / "model").mkdir()
+        (pathlib.Path(root) / "model" / "config.json").write_text(json.dumps(k3.CONFIG))
+        done = subprocess.run(
+            [sys.executable, "-c", FP8_BUILD, "tp8", root, "{}", quant],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=900,
+            cwd=mla.TREE,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(mla.TREE),
+                "ATOM_USE_FLYDSL_FP8_PREFILL_ATTN": "1",
+                "ATOM_USE_FLYDSL_GATHER_KV_B_PROJ": "1",
+            },
+        )
+    assert done.returncode == 0, done.stderr[-4000:]
+    return tuple(
+        Module(n, k, tuple(d), f, r, x, a, layer, qrep=q, chunk=c, kv_out=o)
+        for n, k, d, f, a, r, x, layer, q, c, o in json.loads(
+            done.stdout.splitlines()[-1]
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "quant, gathered",
+    [(json.dumps(PTPC), "fp8"), ("null", "bf16")],
+    ids=["ptpc-fp8", "unquantized"],
+)
+def test_kimi_k3_under_the_fp8_prefill_classifies_every_module(quant, gathered):
+    walked = _k3_fp8(quant)
+    found = {}
+    for m in walked:
+        if m.kind in ("mla_attention", "mla_up"):
+            key = (m.name.rsplit(".", 1)[-1], m.kind, m.dims, m.fmt, m.act)
+            key += (m.ranks, m.chunk, m.kv_out)
+            found[key] = found.get(key, 0) + 1
+    up = "fp8" if quant != "null" else "bf16"
+
+    assert not [m.name for m in walked if m.kind == "unclassified"]
+    # FlyDSL's fp8 kernel serves each of the 24 full attention layers' 12
+    # heads of 192 and 128 on gfx950, past the default chunk of 16384 cached
+    # tokens; its gather writes fp8 over the fp8 latent cache only where the
+    # recipe's online quantization gives `kv_b_proj` an fp8 weight, and an
+    # unquantized one takes the Triton gather, in bf16.
+    assert found == {
+        ("attn", "mla_attention", (12, 16, 512, 64, 128, 128, 96), "fp8", "fp8")
+        + (8, 16384, gathered): 24,
+        ("kv_b_proj", "mla_up", (12, 128, 128, 512, 8), up, up)
+        + (1, 16384, gathered): 24,
+    }
+    machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
+    step = BatchView((RequestShape(4096, 20480, False),))
+    terms = StepRooflineBackend(machine, walked).price(step).terms
+    assert {"roofline.mla_attention", "roofline.mla_up"} <= {t.name for t in terms}

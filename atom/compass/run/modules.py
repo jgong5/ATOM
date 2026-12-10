@@ -54,12 +54,16 @@ module's own per-rank parameter shapes and attributes:
   (DeepSeek-V3.2's and GLM-5.3's `DeepseekV2MLAAttention`, GLM-5-Next's
   `Glm5NextMLAAttention`) carries the top k each query attends, its
   up-projection too, and under that group the bound on a prefill's "kv"
-  transport (`_sparse`). MLA under a decode context-parallel group in any
+  transport (`_sparse`). Dense MLA runs its prefill attention in fp8 where
+  `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` asks for FlyDSL's fp8 kernel and it
+  serves the layer (`_fp8_prefill`), bf16 where ATOM falls back; its chunked
+  context path's gather then writes K and V in fp8 where FlyDSL's gather
+  serves it (`_kv_out`). MLA under a decode context-parallel group in any
   other form; sparse MLA in any other attention (Kimi-K3.1's DSA layers'),
   under prefill context parallelism, over the Triton decode or the shuffled
-  cache, or with its prefill query replicated (`ATOM_DCP_PREFILL_QREP`); and
-  its fp8 forms switched on by `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` and
-  `ATOM_USE_TRITON_MXFP4_BMM`, are unclassified.
+  cache, with its prefill query replicated (`ATOM_DCP_PREFILL_QREP`), or with
+  that fp8 prefill asked for; and the fp4 form `ATOM_USE_TRITON_MXFP4_BMM`
+  switches on, are unclassified.
 - DeepSeek-V3.2's `Indexer` in its own attention (GLM-5.3's too), priced and
   then gone into: its scoring and top k, at its heads, head dim and top k,
   its index cache's format and the decode context-parallel group that cache
@@ -1096,7 +1100,15 @@ def _classify(module, name, parent):
             # A sparse form not priced leaves its attention unclassified.
             sparse = _sparse(mla) or ()
             return kv and Module(
-                name, "mla_up", dims, fmt, act=act, kv=kv, chunk=chunk, sparse=sparse
+                name,
+                "mla_up",
+                dims,
+                fmt,
+                act=act,
+                kv=kv,
+                chunk=chunk,
+                kv_out=_kv_out(mla),
+                sparse=sparse,
             )
         dims = (weight.shape[0], _in_width(module))
         if qrep := _qrep_of(module, parent):
@@ -1423,9 +1435,10 @@ def _dspark(module, name):
 
 def _mla(impl, name, kv, dsa=False):
     """MLA attention's `Module` from its `MLAAttention` impl, or None where it
-    runs its prefill attention in fp8; sparse outside a DSA attention priced
-    here (`dsa`: DeepSeek-V3.2's and GLM-5.3's, GLM-5-Next's) or in a form
-    `_sparse` does not price; or its KV sharded over a decode
+    runs sparse with FlyDSL's fp8 prefill attention asked for
+    (`ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`); sparse outside a DSA attention
+    priced here (`dsa`: DeepSeek-V3.2's and GLM-5.3's, GLM-5-Next's) or in a
+    form `_sparse` does not price; or its KV sharded over a decode
     context-parallel group in a form other than Kimi-K3's: the decode's query
     replicated (`_qrep_width`), the output projected before the merge
     (`pbm_enabled`) and the partials merged by one all-to-all
@@ -1433,9 +1446,12 @@ def _mla(impl, name, kv, dsa=False):
     and its dims go on with the heads its decode kernel runs
     (`dcp_kernel_num_heads`) and, sparse, those a "q" prefill gathers
     (`dcp_sparse_prefill_num_heads`) and the rows past which its merge goes
-    head-major (`_head_major_past`)."""
+    head-major (`_head_major_past`). Dense, where it runs its prefill
+    attention in fp8 (`_fp8_prefill`), its `act` is fp8, `chunk` the cached
+    tokens past which a prefill takes the chunked context path, and `kv_out`
+    the format that path's gather writes (`_kv_out`)."""
     sparse = _sparse(impl) if dsa or not impl.is_sparse_mla else None
-    if sparse is None or impl.use_flydsl_fp8_prefill_attn:
+    if sparse is None or (sparse and impl.use_flydsl_fp8_prefill_attn):
         return None
     dcp = _dcp(impl)
     if dcp > 1 and not (
@@ -1448,7 +1464,80 @@ def _mla(impl, name, kv, dsa=False):
         dims += (impl.dcp_kernel_num_heads,)
         if sparse:
             dims += (impl.dcp_sparse_prefill_num_heads, _head_major_past(impl))
-    return Module(name, "mla_attention", dims, kv, dcp, sparse=sparse)
+    fp8 = {}
+    if _fp8_prefill(impl):
+        from atom.config import get_current_atom_config
+
+        chunk = get_current_atom_config().attn_prefill_chunk_size
+        fp8 = {"act": "fp8", "chunk": chunk, "kv_out": _kv_out(impl)}
+    return Module(name, "mla_attention", dims, kv, dcp, sparse=sparse, **fp8)
+
+
+def _fp8_prefill(impl) -> bool:
+    """Whether an MLA impl runs its prefill attention in FlyDSL's fp8 kernel,
+    as `MLAAttention._check_flydsl_fp8_mha` decides it at its first prefill,
+    on the query `_prefill_q` projects at the rank's heads in the model's
+    dtype: asked for (`ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`), the kernel
+    importable, a bf16 query, no NoPE zero pad, and heads and widths the
+    kernel serves on the device (`flydsl_flash_attn_fp8_supported`)."""
+    asked = impl.use_flydsl_fp8_prefill_attn and impl.dtype == torch.bfloat16
+    if not asked or impl.rope_is_zero_pad:
+        return False
+    from atom.model_ops import attention_mla as mla
+
+    return mla._FLYDSL_FP8_MHA_AVAILABLE and mla.flydsl_flash_attn_fp8_supported(
+        torch.device("cuda"),
+        impl.num_heads,
+        impl.num_heads,
+        impl.qk_head_dim,
+        impl.v_head_dim,
+    )
+
+
+def _kv_out(impl) -> str:
+    """The format an MLA impl's chunked prefill context path writes the K and
+    V it gathers out of the cache in, as `MLAAttention._kv_b_proj_gather`
+    writes them: fp8 where its prefill attention runs in fp8 (`_fp8_prefill`)
+    and FlyDSL's gather, asked for (`ATOM_USE_FLYDSL_GATHER_KV_B_PROJ`) and
+    importable, serves the layer's cache rows, weight and fp8 outputs; else
+    bf16, the Triton gather's, which the shuffled cache takes outside a decode
+    context-parallel group. aiter's two probes are asked of meta stand-ins,
+    one cache entry a page as both the paged cache and a DCP group's gathered
+    block are laid out, that read as on the GPU (`_MetaOnDevice`); FlyDSL's
+    arch query (`get_rocm_arch`, which reads `FLYDSL_GPU_ARCH` before it asks
+    rocminfo) answers the arch `torch.cuda` states, the device's the walk
+    prices."""
+    if not _fp8_prefill(impl):
+        return "bf16"
+    from atom.model_ops import attention_mla as mla
+
+    asked = impl.use_flydsl_gather_kv_b_proj and mla._FLYDSL_GATHER_AVAILABLE
+    if not asked or (impl.kv_shuffled and _dcp(impl) == 1):
+        return "bf16"
+    from atom.compass.runner.overrides import _MetaOnDevice
+    from atom.config import get_current_atom_config, kv_cache_torch_dtype
+    from atom.process_env import scoped_env
+
+    proj = impl.kv_b_proj
+    weight = mla._maybe_view_mxfp4_weight_for_gather(proj, proj.weight)
+    scale = getattr(proj, "weight_scale", None)
+    cache = kv_cache_torch_dtype(get_current_atom_config().kv_cache_dtype)
+
+    def meta(*shape, dtype=torch.bfloat16):
+        return torch.empty(shape, dtype=dtype, device="meta")
+
+    rows = meta(1, 1, impl.kv_lora_rank + impl.qk_rope_head_dim, dtype=cache)
+    k, v = (meta(1, impl.num_heads, w) for w in (impl.qk_head_dim, impl.v_head_dim))
+    k8, v8 = (t.to(torch.float8_e4m3fn) for t in (k, v))
+    descale = meta(1, dtype=torch.float32)
+    arch = torch.cuda.get_device_properties(None).gcnArchName.split(":")[0]
+    with scoped_env(FLYDSL_GPU_ARCH=arch), _MetaOnDevice():
+        served = mla.gather_kv_b_proj_flydsl_supported(
+            rows, weight, scale, k, v
+        ) and mla.gather_kv_b_proj_flydsl_fp8_supported(
+            rows, weight, scale, k8, v8, k_out_scale=descale, v_out_scale=descale
+        )
+    return "fp8" if served else "bf16"
 
 
 def _head_major_past(impl) -> int:
