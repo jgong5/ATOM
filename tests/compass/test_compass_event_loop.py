@@ -34,6 +34,7 @@ from atom.compass.clock import (
     NER,
     ClockAuthority,
     LpId,
+    Released,
     prefill_decode_table,
     single_engine_table,
 )
@@ -2733,9 +2734,11 @@ def test_under_admit_a_new_connection_queues_for_its_accept_by_its_head(
 def test_a_stop_s_inf_grant_to_the_loop_s_own_charge_ends_its_run(monkeypatch):
     """A charge on the loop, a TAR, that a stop elsewhere answers with ``+inf``
     ends the loop's run as that grant to a select's request would: its clock
-    stops at the charge's start and, with no uvicorn on it, the loop stops."""
-    sent = []
-    rt = LPRuntime(FRONTEND, TABLE, SimpleNamespace(send=sent.append, recv=lambda: (INF, {})))
+    stops at the charge's start and, with no uvicorn on it, the loop stops.
+    The run's authority marks a stop's grant (`Released.stopped`)."""
+    sent, stop = [], Released()
+    stop.stopped = True
+    rt = LPRuntime(FRONTEND, TABLE, SimpleNamespace(send=sent.append, recv=lambda: (INF, stop)))
     rt.start_run()
     monkeypatch.setattr(clock, "_installed", rt)
     loop = CompassEventLoop()
