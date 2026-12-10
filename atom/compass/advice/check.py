@@ -515,14 +515,12 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
 
 
 def ranks(point: dict) -> int:
-    """The ranks `point` runs: TP times DP over every instance, each side's
-    as many times as the point ``counts`` its instances."""
-    total = 0
-    for side, one in point["instances"].items():
-        stated = serve.widths(one["args"])
-        width = stated.tensor_parallel_size * stated.data_parallel_size
-        total += point["counts"][side] * width
-    return total
+    """The ranks `point` runs: each instance's GPUs (`runfile.gpus`), each
+    side's as many times as the point ``counts`` its instances."""
+    return sum(
+        point["counts"][side] * runfile.gpus(one["args"])
+        for side, one in point["instances"].items()
+    )
 
 
 def _lmcache(candidate: dict, point: dict, at: Path) -> tuple[Path, dict]:
