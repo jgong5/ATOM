@@ -186,8 +186,12 @@ def run(batches, stage=(1, 4), laws=LAWS, **kw):
 
 def test_the_event_sync_switch_and_cadence(monkeypatch):
     monkeypatch.delenv(pp_send.EVENT_SYNC, raising=False)
+    monkeypatch.delenv(pp_send.PP_IPC, raising=False)
     assert not pp_send.event_sync_on()
     monkeypatch.setenv(pp_send.EVENT_SYNC, "1")
+    with pytest.raises(ValueError, match=f"{pp_send.EVENT_SYNC}=1 is refused without {pp_send.PP_IPC}=1"):
+        pp_send.event_sync_on()  # the events of a boundary no switch prices: no effect
+    monkeypatch.setenv(pp_send.PP_IPC, "1")
     assert pp_send.event_sync_on()
     cad = EventCadence(3, 2)  # a slot's event made at its first record and every 2 records after
     assert [cad.record(i % 3) for i in range(9)] == [True] * 3 + [False] * 3 + [True] * 3
@@ -196,20 +200,27 @@ def test_the_event_sync_switch_and_cadence(monkeypatch):
 def test_the_hold_switches(monkeypatch):
     for name in (pp_send.HOLD, pp_send.HOLD_LAUNCHED, pp_send.PP_IPC, pp_send.EVENT_SYNC, pp_send.HOLD_KEND):
         monkeypatch.delenv(name, raising=False)
-    assert not pp_send.hold_on() and not pp_send.hold_active() and not pp_send.kend_on()
+    assert not pp_send.hold_on() and not pp_send.kend_on()
     monkeypatch.setenv(pp_send.HOLD_KEND, "1")
     with pytest.raises(ValueError, match="without"):
         pp_send.kend_on()
     monkeypatch.setenv(pp_send.HOLD, "1")
+    monkeypatch.setenv(pp_send.HOLD_LAUNCHED, "1")
+    # No boundary and no events to hold on: refused by name, not inert.
+    hold_ipc = f"{pp_send.HOLD}=1 is refused without {pp_send.PP_IPC}=1 and {pp_send.EVENT_SYNC}=1"
+    with pytest.raises(ValueError, match=hold_ipc):
+        pp_send.hold_on()
+    with pytest.raises(ValueError, match=hold_ipc):
+        pp_send.kend_on()
+    monkeypatch.setenv(pp_send.PP_IPC, "1")
+    with pytest.raises(ValueError, match=hold_ipc):
+        pp_send.hold_on()
+    monkeypatch.setenv(pp_send.EVENT_SYNC, "1")
+    assert pp_send.hold_on() and pp_send.kend_on()
+    monkeypatch.delenv(pp_send.HOLD_LAUNCHED)
     with pytest.raises(ValueError, match="LAUNCHED"):
         pp_send.hold_on()
     monkeypatch.setenv(pp_send.HOLD_LAUNCHED, "1")
-    assert pp_send.hold_on() and pp_send.kend_on()
-    assert not pp_send.hold_active() and not pp_send.kend_active()  # no PP_IPC / EVENT_SYNC: inert
-    monkeypatch.setenv(pp_send.PP_IPC, "1")
-    assert not pp_send.hold_active()
-    monkeypatch.setenv(pp_send.EVENT_SYNC, "1")
-    assert pp_send.hold_active() and pp_send.kend_active()
     monkeypatch.setenv(pp_send.HOLD, "2")
     with pytest.raises(ValueError, match="refused"):
         pp_send.hold_on()
@@ -340,13 +351,16 @@ def pooled(batches, cap=16, **kw):
 
 
 def test_the_pool_switch_and_a_run_s_term_with_its_own_send_pool(monkeypatch):
-    assert connector.HOST_LAUNCH_POOL == overrides.LAUNCH_POOL_ENV
-    monkeypatch.delenv(overrides.LAUNCH_POOL_ENV, raising=False)
+    assert not hasattr(overrides, "launch_pool_on")  # one home: the connector's
+    monkeypatch.delenv(connector.HOST_LAUNCH_POOL, raising=False)
     host = {"laws": LAWS, LAUNCH_POOL: TERM, "launch_pa": PA_TERM, "launch_pd": PD_TERM}
     cfg = SimpleNamespace(kv_transfer_config={"kv_role": "kv_producer", "kv_connector": "mooncake"})
     assert not connector.launch_pool_on() and compass_run.host_launch_pool(host, cfg) is None
-    monkeypatch.setenv(overrides.LAUNCH_POOL_ENV, "1")
-    assert overrides.launch_pool_on() and connector.launch_pool_on()
+    monkeypatch.setenv(connector.HOST_LAUNCH_POOL, "true")
+    with pytest.raises(ValueError, match=f"{connector.HOST_LAUNCH_POOL}='true' is refused"):
+        compass_run.host_launch_pool(host, cfg)
+    monkeypatch.setenv(connector.HOST_LAUNCH_POOL, "1")
+    assert connector.launch_pool_on()
     assert compass_run.host_launch_pool(host, cfg) == {**TERM, "cap": 16}  # ATOM's default pool
     four = SimpleNamespace(kv_transfer_config={"kv_role": "kv_producer", "num_worker_threads": 4})
     assert compass_run.host_launch_pool(host, four)["cap"] == 4 and connector.send_workers({}) == 16
@@ -409,9 +423,9 @@ def test_a_decided_transfer_is_kept_until_its_end_only_with_the_switch(monkeypat
         cls._serve_settle(st, 100.0)  # decided at once: every call asked by 100 s
         return job, st
 
-    monkeypatch.delenv(overrides.LAUNCH_POOL_ENV, raising=False)
+    monkeypatch.delenv(connector.HOST_LAUNCH_POOL, raising=False)
     assert settle()[1]._tasks_ended == []
-    monkeypatch.setenv(overrides.LAUNCH_POOL_ENV, "1")
+    monkeypatch.setenv(connector.HOST_LAUNCH_POOL, "1")
     job, st = settle()
     assert st._jobs == [] and st._tasks_ended == [(0.0, job.done, 4)] and job.done is not None
     open_job = StageServe(SERVE, 2.0, 16)

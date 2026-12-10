@@ -40,6 +40,8 @@ from pathlib import Path
 
 import numpy as np
 
+from atom.compass.switches import switch_on
+
 #: The fit switch: ``median`` or ``mean`` (unset: no term is fitted).
 FIT_ENV = "COMPASS_FIT_HOST_LAUNCH_POOL"
 #: `FIT_ENV`'s values, the centrings.
@@ -135,8 +137,8 @@ def _solve(x, y, w, median: bool):
 
 
 def clean_on() -> bool:
-    """`CLEAN_ENV` set to 1."""
-    return os.environ.get(CLEAN_ENV, "0") == "1"
+    """`CLEAN_ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(CLEAN_ENV)
 
 
 def clean_intervals(path: Path, steps: Path) -> dict:

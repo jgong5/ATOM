@@ -76,8 +76,10 @@ import enum
 import heapq
 import itertools
 import math
-import os
 from dataclasses import dataclass
+
+from atom.compass.switches import switch_on
+
 
 class Scope(enum.Enum):
     """Which side of the node boundary a transfer crosses.
@@ -485,8 +487,8 @@ CALL_LAW = "COMPASS_KV_CALL_LAW"
 
 
 def call_gap_on() -> bool:
-    """`CALL_GAP` set to anything but 0."""
-    return os.environ.get(CALL_GAP, "0") not in ("", "0")
+    """`CALL_GAP` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(CALL_GAP)
 
 
 @dataclass(frozen=True, slots=True)
@@ -648,8 +650,8 @@ CALL_NIC_PS = "COMPASS_KV_CALL_NIC_PS"
 
 
 def call_nic_ps_on() -> bool:
-    """`CALL_NIC_PS` set to anything but 0."""
-    return os.environ.get(CALL_NIC_PS, "0") not in ("", "0")
+    """`CALL_NIC_PS` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(CALL_NIC_PS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -914,8 +916,8 @@ GET_NIC = "COMPASS_STORE_GET_NIC"
 
 
 def get_nic_on() -> bool:
-    """`GET_NIC` set to anything but 0."""
-    return os.environ.get(GET_NIC, "0") not in ("", "0")
+    """`GET_NIC` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(GET_NIC)
 
 
 #: ``COMPASS_STORE_PUT_NIC=1`` (opt-in, refused without `GET_NIC` -- and so `CALL_NIC_PS` and
@@ -931,8 +933,8 @@ PUT_NIC = "COMPASS_STORE_PUT_NIC"
 
 
 def put_nic_on() -> bool:
-    """`PUT_NIC` set to anything but 0."""
-    return os.environ.get(PUT_NIC, "0") not in ("", "0")
+    """`PUT_NIC` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(PUT_NIC)
 
 
 @dataclass(frozen=True)

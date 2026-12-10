@@ -228,11 +228,8 @@ def put_owner_law(world: int):
 
 
 def save_presence_on() -> bool:
-    """`SAVE_PRESENCE` set to 1; unset or 0 false; any other value refused."""
-    value = os.environ.get(SAVE_PRESENCE, "0")
-    if value not in ("", "0", "1"):
-        raise ValueError(f"{SAVE_PRESENCE}={value!r} is refused: 1 (on), or unset / 0 (off)")
-    return value == "1"
+    """`SAVE_PRESENCE` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(SAVE_PRESENCE)
 
 
 def save_perkernel_law(world: int) -> dict | None:
@@ -641,6 +638,32 @@ def answered_at(sid: str) -> float | None:
     return None if _ANSWERED_AT is None else _ANSWERED_AT.get(sid)
 
 
+def stage_stream_on(entry: dict) -> bool:
+    """Whether the head's shell prices the Store's copies on their stage's
+    stream (`stage_stream.ENV`), the run file's `ENTRY` `entry` stating its
+    terms. Refused: the switches that read that stream without it
+    (`stage_stream.NOTE_ENV`, `stage_stream.LAUNCHED_ENV`,
+    `stage_stream.REPORT_ENV` and its `stage_stream.PIPE_ENV`), and with it off
+    the entry's `stage_stream.FIELD`, which nothing else reads. Here, not in
+    `store.check_entry`, which every process of the run reads: the switch is
+    the prefill engine's alone."""
+    stage_stream.check_report()
+    stage_stream.check_pipe()
+    if stage_stream.enabled():
+        return True
+    if stage_stream.note_at_price() or stage_stream.launched_queue():
+        raise ValueError(
+            f"{stage_stream.NOTE_ENV}=1 and {stage_stream.LAUNCHED_ENV}=1 price the "
+            f"copies on their stage's stream: set {stage_stream.ENV}=1 with them"
+        )
+    if stage_stream.FIELD in entry:
+        raise ValueError(
+            f"the run file's {ENTRY} entry states {stage_stream.FIELD}, which "
+            f"only {stage_stream.ENV}=1 reads: set it, or drop the field"
+        )
+    return False
+
+
 class StoreShell:
     """ATOM's `mooncake_store` scheduler half, its Store calls on LP
     ``mooncake_store`` and its ranks' copies on the step loop."""
@@ -752,8 +775,7 @@ class StoreShell:
         # copies, handed to the engine's forwards (`_queue`).
         self._board = contention.board("load")
         self._stage = None
-        stage_stream.check_pipe()  # COMPASS_STORE_PP_REPORT_PIPE=1: refused without its report
-        if stage_stream.enabled():
+        if stage_stream_on(entry):
             if self._board is not None:
                 # A stage stream's copies leave the lanes (`_stage_queue`), so
                 # the Board would see none of its loads.
@@ -763,11 +785,6 @@ class StoreShell:
                     "stage's stream: take one"
                 )
             self._init_stage_stream(config, entry)
-        elif stage_stream.note_at_price() or stage_stream.launched_queue():
-            raise ValueError(
-                f"{stage_stream.NOTE_ENV}=1 and {stage_stream.LAUNCHED_ENV}=1 price the "
-                f"copies on their stage's stream: set {stage_stream.ENV}=1 with them"
-            )
         # COMPASS_KV_CALL_NIC_STORE=1: the Store's windows come off its stage streams.
         from atom.compass.kv import connector as kv_connector
 
@@ -1193,11 +1210,11 @@ class StoreShell:
                 "the head only when its call returns otherwise"
             )
         # COMPASS_PP_IPC_HOLD=1: the stages' PP IPC holds hold the copies'
-        # fences (refused without COMPASS_STORE_LAUNCHED_QUEUE=1; inert
-        # without a pipeline priced under PP_IPC and EVENT_SYNC).
-        from atom.compass.runner.pp_send import hold_active
+        # fences (refused without COMPASS_STORE_LAUNCHED_QUEUE=1, PP_IPC and
+        # EVENT_SYNC; inert without a pipeline).
+        from atom.compass.runner.pp_send import hold_on
 
-        holds = hold_active() and pp > 1
+        holds = hold_on() and pp > 1
         self._stage = stage_stream.StreamCopies(
             workers,
             [self._timelines[k // self._per_stage] for k in range(self._world)],

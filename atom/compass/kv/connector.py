@@ -185,6 +185,7 @@ from atom.compass.kv.transfer import (
     settle_ps,
     settle_serial,
 )
+from atom.compass.switches import switch_on
 from atom.kv_transfer.disaggregation.base import (
     KVConnectorBase,
     KVConnectorSchedulerBase,
@@ -242,8 +243,8 @@ _CHUNKED: weakref.WeakSet[SimulatedKVConnectorScheduler] = weakref.WeakSet()
 _SERVING: weakref.WeakSet[SimulatedKVConnectorScheduler] = weakref.WeakSet()
 
 
-#: ``COMPASS_HOST_LAUNCH_POOL=1`` (opt-in; the run switch of
-#: `atom.compass.runner.overrides.LAUNCH_POOL_ENV`, the same name): the serving
+#: ``COMPASS_HOST_LAUNCH_POOL=1`` (opt-in; the one switch of the host entry's
+#: `atom.compass.runner.overrides.LAUNCH_POOL` term too): the serving
 #: stages keep the spans of their transfers decided and not yet ended, and the
 #: engine hands each forward the P->D write tasks in service (`pd_tasks`), whose
 #: launch the host entry's ``launch_pool`` prices up to the send pool
@@ -252,8 +253,8 @@ HOST_LAUNCH_POOL = "COMPASS_HOST_LAUNCH_POOL"
 
 
 def launch_pool_on() -> bool:
-    """`HOST_LAUNCH_POOL` set to anything but 0."""
-    return os.environ.get(HOST_LAUNCH_POOL, "0") not in ("", "0")
+    """`HOST_LAUNCH_POOL` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(HOST_LAUNCH_POOL)
 
 
 #: ``COMPASS_KV_SEND_POOL=1`` (opt-in; unset or 0, nothing changes; #3720):
@@ -269,8 +270,8 @@ SEND_POOL = "COMPASS_KV_SEND_POOL"
 
 
 def send_pool_on() -> bool:
-    """`SEND_POOL` set to anything but 0."""
-    return os.environ.get(SEND_POOL, "0") not in ("", "0")
+    """`SEND_POOL` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(SEND_POOL)
 
 
 #: ``COMPASS_KV_TAKE_ARRIVAL=1`` (opt-in, with `SEND_POOL`; unset or 0, nothing
@@ -288,8 +289,8 @@ TAKE_ARRIVAL = "COMPASS_KV_TAKE_ARRIVAL"
 
 
 def take_arrival_on() -> bool:
-    """`TAKE_ARRIVAL` set to anything but 0."""
-    return os.environ.get(TAKE_ARRIVAL, "0") not in ("", "0")
+    """`TAKE_ARRIVAL` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(TAKE_ARRIVAL)
 
 
 def take_arrival_check(pool_cap, serve, producer: bool) -> bool:
@@ -364,8 +365,8 @@ SERIAL_WORKERS = frozenset({0, 6, 10, 14})
 
 
 def serial_slots_on() -> bool:
-    """`SERIAL_SLOTS` set to anything but 0."""
-    return os.environ.get(SERIAL_SLOTS, "0") not in ("", "0")
+    """`SERIAL_SLOTS` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(SERIAL_SLOTS)
 
 
 def serial_slots_check(pool_cap, serve, producer: bool) -> bool:
@@ -417,8 +418,8 @@ CALL_NIC_STORE = "COMPASS_KV_CALL_NIC_STORE"
 
 
 def call_nic_store_on() -> bool:
-    """`CALL_NIC_STORE` set to anything but 0."""
-    return os.environ.get(CALL_NIC_STORE, "0") not in ("", "0")
+    """`CALL_NIC_STORE` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(CALL_NIC_STORE)
 
 
 def add_store_windows(items) -> None:
@@ -498,8 +499,8 @@ NOTICE_AT_DONE = "COMPASS_KV_NOTICE_AT_DONE"
 
 
 def notice_at_done_on() -> bool:
-    """`NOTICE_AT_DONE` set to anything but 0."""
-    return os.environ.get(NOTICE_AT_DONE, "0") not in ("", "0")
+    """`NOTICE_AT_DONE` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(NOTICE_AT_DONE)
 
 
 def notice_at_done_check(serial: bool, law, serve, producer: bool) -> bool:
@@ -528,12 +529,28 @@ def _hook_stops(stage) -> None:
     """`NOTICE_AT_DONE`: `stage`'s LP clock stops at its next transfer's end
     and inside a TAR at most every `notice_take_every`, where it takes and
     decides (`LPRuntime.stop_fn` / `on_stop` / `stop_every`); one serving
-    stage a process."""
+    stage a process, on an LP of its own: a DP group's member asks its group
+    step's rounds in one call, which a stop would split. Refused where
+    `notice_take_every` is not positive: each TAR round would stop where the
+    clock stands."""
     rt = stage._rt
     if rt.stop_fn is not None:
         raise ValueError(f"{NOTICE_AT_DONE}=1: a second serving stage in one process")
+    if rt.member is not None:
+        raise ValueError(
+            f"{NOTICE_AT_DONE}=1 is refused on a DP group's member LP ({rt.me}): it "
+            "asks its group step's rounds in one call, and the stops at a "
+            "transfer's end would split them"
+        )
+    every = notice_take_every(stage._serve, stage._call_law)
+    if not every > 0:
+        raise ValueError(
+            f"{NOTICE_AT_DONE}=1 stops a TAR round every serve_gather_s plus the "
+            f"call law's call_c0_s, here {every!r} s: each round would stop where "
+            "the clock stands; state them positive"
+        )
     rt.stop_fn, rt.on_stop = stage._next_stop, stage._at_stop
-    rt.stop_every = notice_take_every(stage._serve, stage._call_law)
+    rt.stop_every = every
 
 
 #: `SERIAL_SLOTS`: set once this process's forwards reach its serving stages
@@ -581,6 +598,27 @@ def send_workers(kv_config: dict) -> int:
             entry = c
             break
     return send_worker_count(entry)
+
+
+def refuse_unserved_switches() -> None:
+    """Refuse, on a producer whose link states no serving (no ``serve_*`` field,
+    `transfer.ServeModel.from_spec`), every switch that prices a serving
+    stage's writes, which takes no effect there: the send pool (`SEND_POOL`),
+    its arrival order (`TAKE_ARRIVAL`), its workers (`SERIAL_SLOTS`), the call
+    law (`transfer.CALL_GAP`), the NIC's fluid (`transfer.CALL_NIC_PS`) and
+    what joins it (`CALL_NIC_STORE`, `transfer.GET_NIC`), the stops at a
+    transfer's end (`NOTICE_AT_DONE`) and the helper host
+    (`helper_host.HELPER_HOST`)."""
+    from atom.compass.kv.helper_host import HELPER_HOST
+
+    names = (SEND_POOL, TAKE_ARRIVAL, SERIAL_SLOTS, CALL_GAP, CALL_NIC_PS)
+    names += (CALL_NIC_STORE, GET_NIC, NOTICE_AT_DONE, HELPER_HOST)
+    if on := [name for name in names if switch_on(name)]:
+        raise ValueError(
+            f"{', '.join(f'{name}=1' for name in on)} is refused: it prices a "
+            "serving stage's writes, and this producer's link states no serving "
+            "(no serve_* field); state the link's serve_* fields or unset it"
+        )
 
 
 def helper_host_check(stage):
@@ -836,6 +874,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         # done; decode posts its write request to every stage and waits for
         # each one's notice.
         self._serve = self._transfer[self._stage if self.is_producer else 0].serve
+        if self.is_producer and self._serve is None:
+            refuse_unserved_switches()
         self._queue = DeviceQueue()  # a serving stage's forwards
         self._jobs: list = []  # a serving stage's (StageServe, pair, transfer id)
         self._tasks_ended: list = []  # COMPASS_HOST_LAUNCH_POOL: decided, not yet ended

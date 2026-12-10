@@ -151,6 +151,18 @@ def tracestate_with(
     return ",".join([entry, *others][:_MAX_ENTRIES])
 
 
+def stream_clock_done() -> bool:
+    """`STREAM_CLOCK_ENV` set to ``done``; unset, empty or ``all``, false; any
+    other value refused."""
+    value = os.environ.get(STREAM_CLOCK_ENV, "")
+    if value not in ("", "all", "done"):
+        raise ValueError(
+            f"{STREAM_CLOCK_ENV}={value!r} is refused: set it to done, or to all "
+            "or unset for every event"
+        )
+    return value == "done"
+
+
 def stamp_split_events(
     events: list[str], tail: str, rt, ch: str, final: str | None = None
 ) -> str:
@@ -168,7 +180,7 @@ def stamp_split_events(
     """
     if tail:
         raise ValueError(f"unterminated SSE frame {tail!r}: no blank line after it")
-    every = os.environ.get(STREAM_CLOCK_ENV, "all") != "done"
+    every = not stream_clock_done()
     out, named = [], "" if final is None else f" c={ch}"
     for event in events:
         if final is not None and event.endswith("data: [DONE]"):

@@ -87,7 +87,6 @@ import collections
 import heapq
 import itertools
 import math
-import os
 import pickle
 import re
 from collections import deque
@@ -95,6 +94,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from atom.compass.kv.lmcache_server import StationLP
+from atom.compass.switches import switch_on
 
 #: The run-file key of the entry.
 ENTRY = "mooncake_store"
@@ -110,7 +110,10 @@ TERMS = ("lookup_s", "store_s", "load_s")
 CLIENT_RUN_FIELDS = ("clear_between_client_runs", "capacity_by_client_run")
 #: An optional field only a run under ``COMPASS_STORE_STAGE_STREAM=1`` reads
 #: (`atom.compass.kv.stage_stream.check_terms`): each rank's copy floors, its
-#: windows' chunks and the share of the running forward each kind waits.
+#: windows' chunks and the share of the running forward each kind waits. The
+#: prefill head's shell refuses it with the switch off
+#: (`atom.compass.kv.mooncake_store.stage_stream_on`): every process of the run
+#: checks the entry here, and the switch is the prefill engine's alone.
 STAGE_FIELD = "stage_stream"
 #: The entry's fields a pipelined prefill's writer ranks may each state apart:
 #: a list of one value per rank, ``world`` of them in ATOM's rank order
@@ -176,8 +179,8 @@ PAST_LEASE_GET = "COMPASS_STORE_PAST_LEASE_GET"
 
 
 def past_lease_get() -> bool:
-    """Whether `PAST_LEASE_GET` is set: a value other than empty or 0."""
-    return os.environ.get(PAST_LEASE_GET, "0") not in ("", "0")
+    """`PAST_LEASE_GET` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(PAST_LEASE_GET)
 
 
 class MooncakeStoreRefusal(ValueError):

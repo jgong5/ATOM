@@ -686,9 +686,7 @@ class SimExecutor(ThreadPoolExecutor):
         self.lp = False
         self.trace = None
         # `PLACE_ON_LOOP_ENV`: on a `CompassEventLoop`, whose select places
-        self.on_loop = isinstance(loop, CompassEventLoop) and os.environ.get(
-            PLACE_ON_LOOP_ENV, "0"
-        ) not in ("", "0")
+        self.on_loop = isinstance(loop, CompassEventLoop) and places_on_loop()
 
     async def placed(self) -> None:
         """On the loop: until the loop is idle at the LP clock now, every service
@@ -1191,7 +1189,7 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # cancel's, until its request's handler ends (`send_floor`).
         self.unsettled: set = set()
         self.cancel_waits: dict = {}
-        if switch_on(SEND_FLOOR_ENV):
+        if send_floor_on():
             self.rt.on_trigger = lambda ch, seq: self.unsettled.add((ch, seq))
             self.rt.floor_fn = self.send_floor
             settle_at_engine_send()
@@ -3013,6 +3011,18 @@ SEND_FLOOR_ENV = "COMPASS_SEND_FLOOR"
 #: turn a post lands in follows the wall, and the timer of a result due once
 #: placed fires the turn after the one that sets it (`SimExecutor._serve`).
 PLACE_ON_LOOP_ENV = "COMPASS_LOOP_PLACE_ON_LOOP"
+
+
+def send_floor_on() -> bool:
+    """`SEND_FLOOR_ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(SEND_FLOOR_ENV)
+
+
+def places_on_loop() -> bool:
+    """`PLACE_ON_LOOP_ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(PLACE_ON_LOOP_ENV)
+
+
 #: The trigger message of the request this task serves, ``(channel, seq)``.
 _TRIGGER = contextvars.ContextVar("compass_trigger", default=None)
 

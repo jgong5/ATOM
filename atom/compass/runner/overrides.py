@@ -119,6 +119,7 @@ from atom.compass.memory import EAGER_SOURCE, DeviceReadings, SizedKVPool
 from atom.compass.memory.readings import PAGE_BOUND
 from atom.compass.runner import shm_collectives
 from atom.compass.runner.step_output import DeferredTokenStream, filler_token_ids
+from atom.compass.switches import switch_on
 
 logger = logging.getLogger(__name__)
 
@@ -317,9 +318,6 @@ COST_TABLE_VERSION = 1
 #: where the runner has a host recurrence. A diagnostic: it changes no price,
 #: and unset every line is as before.
 COST_WINDOW_ENV = "COMPASS_COST_WINDOW"
-#: `atom.compass.kv.stage_stream.LAUNCHED_ENV` (COMPASS_STORE_LAUNCHED_QUEUE=1): a
-#: forward's reply states its target's device end, ``device_target``.
-STORE_LAUNCHED_ENV = "COMPASS_STORE_LAUNCHED_QUEUE"
 #: Host-entry fields that earlier MiniMax-M3.1 fits wrote beside `LAUNCH_POOL`
 #: (#3720) and that a run file may still carry: this tree
 #: prices neither, and reads neither past accepting it.
@@ -347,14 +345,9 @@ RETIRED_HOST_TERMS = ("launch_pd", "launch_pa")
 #: tasks)`` spans its serving connector states (`atom.compass.kv.connector.
 #: pd_tasks`); the cap is the run's own pool (`connector.send_workers`), never
 #: the field's.
-LAUNCH_POOL_ENV = "COMPASS_HOST_LAUNCH_POOL"
-#: The host entry's field `LAUNCH_POOL_ENV` prices launches by.
+#: The host entry's field that switch (`atom.compass.kv.connector.HOST_LAUNCH_POOL`)
+#: prices launches by.
 LAUNCH_POOL = "launch_pool"
-
-
-def launch_pool_on() -> bool:
-    """`LAUNCH_POOL_ENV` set to anything but 0."""
-    return os.environ.get(LAUNCH_POOL_ENV, "0") not in ("", "0")
 
 
 def launch_pool_entry(entry: Any, cap: Any = None) -> dict:
@@ -533,9 +526,9 @@ class HostDeviceRecurrence:
         # end (its launch end before its finish_aux / send holds); None off.
         self.ipc_kend = bool(ipc_kend)
         self.kernels_end = None
-        # `LAUNCH_POOL_ENV`: the send-pool term, None as before; `pool_tasks`, the
-        # write tasks in service the last forward's launch priced, None where it
-        # priced none.
+        # `connector.HOST_LAUNCH_POOL`: the send-pool term, None as before;
+        # `pool_tasks`, the write tasks in service the last forward's launch
+        # priced, None where it priced none.
         if launch_pool is not None and not isinstance(launch_pool, dict):
             raise ValueError(f"the host laws' {LAUNCH_POOL} is {launch_pool!r}, not a mapping")
         if launch_pool is not None and launch_pool.get("cap") is None:
@@ -787,11 +780,11 @@ class HostDeviceRecurrence:
         return end
 
     def _launch_pool(self, batch: Any, kind: str, start: float) -> int | None:
-        """`LAUNCH_POOL_ENV`: set `segments`' `W_launch` to the send-pool term's
-        constant for `kind` plus ``c1_s x w + c2_s x w^2``, ``w`` the batch's
-        ``compass_pd_tasks`` in service at `start`, its launch's start, at most
-        the pool's ``cap``, and return ``w``; None, and the law's, for a kind the
-        term states no constant for."""
+        """`connector.HOST_LAUNCH_POOL`: set `segments`' `W_launch` to the
+        send-pool term's constant for `kind` plus ``c1_s x w + c2_s x w^2``,
+        ``w`` the batch's ``compass_pd_tasks`` in service at `start`, its
+        launch's start, at most the pool's ``cap``, and return ``w``; None, and
+        the law's, for a kind the term states no constant for."""
         term = self.launch_pool
         if kind not in term["W_launch"]:
             return None
@@ -3513,9 +3506,12 @@ def _group_step_seconds(
     vars(runner)["_device_window"] = (
         host.window if isinstance(host, HostDeviceRecurrence) else None
     )
-    if isinstance(host, HostDeviceRecurrence) and os.environ.get(STORE_LAUNCHED_ENV) == "1":
-        # COMPASS_STORE_LAUNCHED_QUEUE=1: its target's device end, which bounds
-        # what its launch queues (a drafter's passes are queued after it).
+    from atom.compass.kv import stage_stream
+
+    if isinstance(host, HostDeviceRecurrence) and stage_stream.launched_queue():
+        # COMPASS_STORE_LAUNCHED_QUEUE=1 (`stage_stream.LAUNCHED_ENV`): its
+        # target's device end, which bounds what its launch queues (a drafter's
+        # passes are queued after it).
         vars(runner)["_device_target"] = host.target_end
     if isinstance(host, HostDeviceRecurrence) and getattr(host, "ipc_holds", None) is not None:
         # COMPASS_PP_IPC_HOLD=1: its holds and its stage's lists after them.
@@ -3595,14 +3591,15 @@ def _group_step_seconds(
         **({"ipc_sync": host.ipc_synced} if getattr(host, "ipc_synced", None) else {}),
         # Its PP IPC event-destroy holds, (start, end, site) (`pp_send.HOLD`).
         **({"ipc_holds": [list(h) for h in host.ipc_holds]} if getattr(host, "ipc_holds", None) else {}),
-        # The P->D write tasks in service its launch priced (`LAUNCH_POOL_ENV`).
+        # The P->D write tasks in service its launch priced
+        # (`connector.HOST_LAUNCH_POOL`).
         **({"pool_tasks": host.pool_tasks} if getattr(host, "pool_tasks", None) is not None else {}),
         "charge_s": charge_s,
         "group_s": group_s,
     }
     tail = {"target_terms": target_terms, "refused": refused}
     window = vars(runner).get("_device_window")
-    if window is not None and os.environ.get(COST_WINDOW_ENV) == "1":
+    if window is not None and switch_on(COST_WINDOW_ENV):
         tail["window"] = list(window)  # COMPASS_COST_WINDOW=1
     # One JSON object, `head`, then `terms`, then `tail`, as `json.dumps` writes
     # it; each term's text is the one an earlier line held for it.

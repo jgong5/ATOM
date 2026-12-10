@@ -50,9 +50,10 @@ sends back before it sends, its copy for that slot's device end.
 
 import ast
 import math
-import os
 from dataclasses import dataclass, fields
 from pathlib import Path
+
+from atom.compass.switches import switch_on
 
 CARRIERS = ("rccl", "gloo")
 PREFIX = "interconnect.intra_node.pp"
@@ -70,11 +71,11 @@ IPC_LEAD = 2
 
 
 def ipc_on() -> bool:
-    """`PP_IPC` set to anything but 0."""
-    return os.environ.get(PP_IPC, "0") not in ("", "0")
+    """`PP_IPC` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(PP_IPC)
 
 
-#: Set to 1 (opt-in, under `PP_IPC`; unset or 0, nothing changes): ATOM's IPC
+#: Set to 1 (opt-in, refused without `PP_IPC`; unset or 0, nothing changes): ATOM's IPC
 #: boundary makes each ring slot's interprocess event anew at its first record
 #: and every ``EVENT_USES`` records after (`atom.distributed.pp_ipc._Rotating`:
 #: ``torch.cuda.Event(interprocess=True)`` and its ``ipc_handle()``, the old one
@@ -94,8 +95,16 @@ EVENT_SYNC = "COMPASS_PP_IPC_EVENT_SYNC"
 
 
 def event_sync_on() -> bool:
-    """`EVENT_SYNC` set to anything but 0."""
-    return os.environ.get(EVENT_SYNC, "0") not in ("", "0")
+    """`EVENT_SYNC` set to 1; refused without `PP_IPC`, the boundary whose
+    events it prices."""
+    if not switch_on(EVENT_SYNC):
+        return False
+    if not ipc_on():
+        raise ValueError(
+            f"{EVENT_SYNC}=1 is refused without {PP_IPC}=1: it prices the events "
+            "of ATOM's HIP IPC stage boundary, which only that switch prices"
+        )
+    return True
 
 
 def ipc_constants() -> tuple[int, int]:
@@ -137,8 +146,8 @@ class EventCadence:
         return made
 
 
-#: ``COMPASS_PP_IPC_HOLD=1`` (opt-in; unset or 0, nothing changes; any other
-#: value refused, and 1 without ``COMPASS_STORE_LAUNCHED_QUEUE=1``): the event
+#: ``COMPASS_PP_IPC_HOLD=1`` (opt-in; unset or 0, nothing changes; refused
+#: without `PP_IPC`, `EVENT_SYNC` and ``COMPASS_STORE_LAUNCHED_QUEUE=1``): the event
 #: destroy holds of ATOM's IPC boundary, which REPLACE `EVENT_SYNC`'s launch
 #: rule (never added to it). `atom.distributed.pp_ipc` keeps two `_Retired`
 #: lists a stage: its receiver's (the peer's ``ready`` / ``aux_ready`` it opened,
@@ -167,7 +176,7 @@ class EventCadence:
 #: stamped hipEventDestroy 99 % / 91 %. Not modelled (a residual): a fence
 #: that its own add's reap finds complete (~20 % of the sender's
 #: ``consumed`` on those segments, a race the copy stream's state does not
-#: decide: the stream is idle at 77-100 % of those adds). Inert without
+#: decide: the stream is idle at 77-100 % of those adds). Refused without
 #: `PP_IPC` or `EVENT_SYNC`.
 HOLD = "COMPASS_PP_IPC_HOLD"
 HOLD_LAUNCHED = "COMPASS_STORE_LAUNCHED_QUEUE"
@@ -182,25 +191,23 @@ DESTROY_S = 1.3817e-3
 
 
 def hold_on() -> bool:
-    """`HOLD` set to 1; unset or 0 false; refused for any other value and for 1
-    without ``COMPASS_STORE_LAUNCHED_QUEUE=1``, whose copies the holds hold."""
-    value = os.environ.get(HOLD, "0")
-    if value in ("", "0"):
+    """`HOLD` set to 1; refused without `PP_IPC` and `EVENT_SYNC`, the
+    boundary and the events whose destroys it holds on, and without
+    ``COMPASS_STORE_LAUNCHED_QUEUE=1``, whose copies the holds hold."""
+    if not switch_on(HOLD):
         return False
-    if value != "1":
-        raise ValueError(f"{HOLD}={value!r} is refused: 1 (on), or unset / 0 (off)")
-    if os.environ.get(HOLD_LAUNCHED, "0") != "1":
+    if not (ipc_on() and event_sync_on()):
+        raise ValueError(
+            f"{HOLD}=1 is refused without {PP_IPC}=1 and {EVENT_SYNC}=1: it holds "
+            "on the destroys of the interprocess events of ATOM's HIP IPC stage "
+            "boundary, which only those switches price"
+        )
+    if not switch_on(HOLD_LAUNCHED):
         raise ValueError(
             f"{HOLD}=1 is refused without {HOLD_LAUNCHED}=1: the holds hold the "
             "Store copies priced on their stage's launched queue"
         )
     return True
-
-
-def hold_active() -> bool:
-    """`HOLD` on a run that prices ATOM's IPC boundary and its events (`PP_IPC`
-    and `EVENT_SYNC`); else the switch is inert."""
-    return hold_on() and ipc_on() and event_sync_on()
 
 
 #: ``COMPASS_PP_IPC_HOLD_KEND=1`` (opt-in, with `HOLD` on; unset or 0, nothing
@@ -213,7 +220,7 @@ def hold_active() -> bool:
 #: no model kernel on the forward stream after its send's entry (pp_ipc
 #: `PPIpcSender.send`: the reap, the ack, then every call on the sender's own
 #: copy stream; run_model returns after it), and a hold comes after the last
-#: kernel. The launch-pool term's tail (`overrides.LAUNCH_POOL_ENV`) stays in it:
+#: kernel. The launch-pool term's tail (`connector.HOST_LAUNCH_POOL`) stays in it:
 #: kernels are still launched then. On the #3720 CAL segment with stamped
 #: destroys the record's timeline de-inflated so moved the replayed rank-1/2
 #: save backlog with the base queue law from 10.1 / 9.4 to 17.6 / 19.9 s (real
@@ -222,21 +229,12 @@ HOLD_KEND = "COMPASS_PP_IPC_HOLD_KEND"
 
 
 def kend_on() -> bool:
-    """`HOLD_KEND` set to 1; unset or 0 false; refused for any other value and
-    for 1 without `HOLD`=1."""
-    value = os.environ.get(HOLD_KEND, "0")
-    if value in ("", "0"):
+    """`HOLD_KEND` set to 1; refused without `HOLD`=1."""
+    if not switch_on(HOLD_KEND):
         return False
-    if value != "1":
-        raise ValueError(f"{HOLD_KEND}={value!r} is refused: 1 (on), or unset / 0 (off)")
     if not hold_on():
         raise ValueError(f"{HOLD_KEND}=1 is refused without {HOLD}=1")
     return True
-
-
-def kend_active() -> bool:
-    """`HOLD_KEND` on a run where `HOLD` is active; else inert."""
-    return kend_on() and hold_active()
 
 
 class HoldCadence:
@@ -429,7 +427,7 @@ class StageSends:
         # HOLD: this stage's two `_Retired` lists, each its retired events'
         # fence completions (`HostDeviceRecurrence` prices their reaps).
         self.hold = None
-        if self.ipc and hold_active():
+        if self.ipc and hold_on():
             slots, uses = ipc_constants()
             self.hold = {
                 role: HoldCadence(slots, uses)
@@ -708,7 +706,7 @@ def install(engine, spec) -> None:
         recv = _looks_again(rt, transport.recv_metadata)
         # A stage past the head of a pipeline only: on any other engine the
         # switch is a no-op (no floor, no own NER past the ceiling).
-        if os.environ.get(PP_QUIET, "0") not in ("", "0") and engine.pp_size > 1:
+        if switch_on(PP_QUIET) and engine.pp_size > 1:
             recv = _quiet_polls(rt, recv)
         transport.recv_metadata = recv
 

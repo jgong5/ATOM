@@ -30,7 +30,8 @@ from __future__ import annotations
 
 import json
 import math
-import os
+
+from atom.compass.switches import switch_on
 
 HELPER_HOST = "COMPASS_KV_HELPER_HOST"
 SIZES = ("1", "2-8", "9+")
@@ -38,8 +39,8 @@ KINDS = ("head", "tail", "gap")
 
 
 def helper_host_on() -> bool:
-    """`HELPER_HOST` set to anything but 0."""
-    return os.environ.get(HELPER_HOST, "0") not in ("", "0")
+    """`HELPER_HOST` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(HELPER_HOST)
 
 
 def size_of(calls: int) -> str:

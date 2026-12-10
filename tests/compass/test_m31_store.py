@@ -551,6 +551,51 @@ def test_the_report_switches_and_the_idle_wait(monkeypatch):
     assert stage_stream.idle_poll_s(chunked) == 0.001 and stage_stream.idle_poll_s(chunked | {"kv_role": "kv_consumer"}) == 0.1
 
 
+def test_the_report_is_refused_without_the_stage_stream(monkeypatch):
+    assert stage_stream.check_report() is False
+    monkeypatch.setenv(stage_stream.REPORT_ENV, "1")
+    with pytest.raises(ValueError, match=f"{stage_stream.REPORT_ENV}=1 is refused without {stage_stream.ENV}=1"):
+        stage_stream.check_report()  # a later stage's loads as no stage stream prices them: no effect
+    monkeypatch.setenv(stage_stream.ENV, "1")
+    assert stage_stream.check_report() is True
+
+
+STORE_SWITCHES = [(stage_stream.enabled, stage_stream.ENV), (stage_stream.report_enabled, stage_stream.REPORT_ENV),
+                  (stage_stream.pipe_enabled, stage_stream.PIPE_ENV), (stage_stream.note_at_price, stage_stream.NOTE_ENV),
+                  (stage_stream.launched_queue, stage_stream.LAUNCHED_ENV), (ms.save_presence_on, ms.SAVE_PRESENCE),
+                  (store.past_lease_get, store.PAST_LEASE_GET)]
+
+
+@pytest.mark.parametrize("read, name", STORE_SWITCHES, ids=[name for _, name in STORE_SWITCHES])
+def test_a_store_switch_is_on_at_1_off_unset_or_0_and_refused_otherwise(monkeypatch, read, name):
+    assert read() is False
+    for value, on in (("0", False), ("", False), ("1", True)):
+        monkeypatch.setenv(name, value)
+        assert read() is on
+    for value in ("true", "2", "off"):
+        monkeypatch.setenv(name, value)
+        with pytest.raises(ValueError, match=f"{name}='{value}' is refused"):
+            read()
+
+
+def test_the_head_s_shell_takes_the_stage_stream_s_switches_and_field_together(monkeypatch):
+    entry = {"world": 1, stage_stream.FIELD: _terms()}
+    assert ms.stage_stream_on({"world": 1}) is False  # neither: the lanes, as before
+    # The field only the stage stream reads, with its switch off: refused, not ignored.
+    with pytest.raises(ValueError, match=f"states {stage_stream.FIELD}, which only {stage_stream.ENV}=1 reads"):
+        ms.stage_stream_on(entry)
+    monkeypatch.setenv(stage_stream.ENV, "1")
+    assert ms.stage_stream_on(entry) is True
+    monkeypatch.delenv(stage_stream.ENV)
+    for name in (stage_stream.NOTE_ENV, stage_stream.LAUNCHED_ENV, stage_stream.REPORT_ENV):
+        monkeypatch.setenv(name, "1")
+        with pytest.raises(ValueError, match=stage_stream.ENV):
+            ms.stage_stream_on({"world": 1})
+        monkeypatch.delenv(name)
+    # Every process of the run checks the entry; the switch is the prefill engine's alone.
+    check_entry(_entry(**{stage_stream.FIELD: _terms()}))
+
+
 def _path():
     p = stage_stream.ReportPath(2, 0.1)
     p.sent(0.9, True, None)

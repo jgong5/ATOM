@@ -615,6 +615,13 @@ class ClockAuthority:
                 f"wide, which {TAR_CUT}=1 states: set it with them "
                 "(the M3.1 kit does)"
             )
+        if router_cause and not self._cut:
+            # The router's outputs by kind are read by the refined LBTS alone,
+            # which only the cut runs.
+            raise ValueError(
+                f"{ROUTER_CAUSE}=1 is refused without {TAR_CUT}=1: it reads the "
+                "router's outputs by kind in the refined LBTS, which only the cut runs"
+            )
         self._index = {i: k for k, i in enumerate(self._ids)}
         answers = _answer_maps(channels, self._ids, router_cause)
         self._filters, self._out_groups, group_of = [], [], {}

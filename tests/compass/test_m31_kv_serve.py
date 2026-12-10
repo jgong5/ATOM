@@ -37,13 +37,14 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import atom_config_double
-from test_kv_remote_prefill import L, Script
+from test_kv_remote_prefill import L, Script, runtime
+from test_kv_remote_prefill import connector as built_half
 from test_spec_schema import DOCUMENT
 
 from atom.compass.clock import LpId, prefill_decode_table, single_engine_table
 from atom.compass.kv import TRANSFER_KEY, WRITE_REQ_KEY, connector, mooncake_store, stage_stream, transfer
 from atom.compass.kv.connector import WRITE_DONE_KEY
-from atom.compass.kv.helper_host import HELPER_HOST, HelperHost
+from atom.compass.kv.helper_host import HELPER_HOST, HelperHost, helper_host_on
 from atom.compass.kv.stage_stream import Copy, StageTimeline, StreamCopies
 from atom.compass.kv.transfer import (
     CallLaw,
@@ -62,7 +63,6 @@ from atom.compass.kv.transfer import (
     settle_ps,
     settle_serial,
 )
-from atom.compass.runner import overrides
 from atom.compass.spec import MachineSpec
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
@@ -77,9 +77,9 @@ FLAT = CallLaw(gap_g0_s=0.1, gap_g1_s=0.0, gap_k_s=1.0, gap_c1_s=0.0, gap_c2_s=0
 # alone 4 B/s; two calls 6 / 2 = 3 B/s each; a get weighs 1.5 calls, a put 0.5
 PS = PSLaw(call_ps_c0_s=0.1, call_ps_solo_bytes_per_s=4.0, call_ps_nic_bytes_per_s=6.0, call_ps_get_weight=1.5,
            call_ps_put_weight=0.5, call_ps_issue_hold_s=0.0)
-ENVS = (connector.SEND_POOL, connector.TAKE_ARRIVAL, connector.SERIAL_SLOTS, overrides.LAUNCH_POOL_ENV,
+ENVS = (connector.SEND_POOL, connector.TAKE_ARRIVAL, connector.SERIAL_SLOTS, connector.HOST_LAUNCH_POOL,
         stage_stream.LAUNCHED_ENV, transfer.CALL_GAP, transfer.CALL_LAW, transfer.CALL_NIC_PS, connector.NOTICE_AT_DONE,
-        connector.CALL_NIC_STORE, transfer.GET_NIC, HELPER_HOST)
+        connector.CALL_NIC_STORE, transfer.GET_NIC, transfer.PUT_NIC, HELPER_HOST)
 
 
 @pytest.fixture
@@ -426,7 +426,7 @@ def test_only_a_serialized_worker_s_slots_wait_the_complete_view_ahead():
 
 
 def test_the_pool_and_pd_tasks_count_each_write_until_its_own_end(clean):
-    clean.setenv(overrides.LAUNCH_POOL_ENV, "1")
+    clean.setenv(connector.HOST_LAUNCH_POOL, "1")
     cls, st = stage(8)
     st._serial_tl.add(-1.0, -0.99, -1.0, 10.0)  # 10 s of queued work at 0: worker 0's and 6's slots wait for it
     for pair, tid in (("A", 1), ("A", 2), ("B", 3)):
@@ -875,3 +875,71 @@ def test_the_stage_sends_the_write_done_after_a_and_frees_the_workers_after_b(cl
     cls._serve_settle(st, end + 0.2)  # where KV_NOTICE_AT_DONE's stop lands (first_done: the notice)
     assert done_at(st)[1] == pytest.approx(end + 0.2 + 0.01)  # write-done at end + A (+ the latency)
     assert sorted(e for e, _ in st._pool_ends) == pytest.approx([end + 0.25] * 4)  # workers free at end + A + B
+
+
+# -- the switches' reader and the switches that take no effect --------------------------------------------------------
+
+SWITCHES = [(connector.launch_pool_on, connector.HOST_LAUNCH_POOL), (connector.send_pool_on, connector.SEND_POOL),
+            (connector.take_arrival_on, connector.TAKE_ARRIVAL), (connector.serial_slots_on, connector.SERIAL_SLOTS),
+            (connector.call_nic_store_on, connector.CALL_NIC_STORE),
+            (connector.notice_at_done_on, connector.NOTICE_AT_DONE), (transfer.call_gap_on, transfer.CALL_GAP),
+            (transfer.call_nic_ps_on, transfer.CALL_NIC_PS), (transfer.get_nic_on, transfer.GET_NIC),
+            (transfer.put_nic_on, transfer.PUT_NIC), (helper_host_on, HELPER_HOST)]
+
+
+@pytest.mark.parametrize("read, name", SWITCHES, ids=[name for _, name in SWITCHES])
+def test_a_serving_switch_is_on_at_1_off_unset_or_0_and_refused_otherwise(clean, read, name):
+    assert read() is False
+    for value, on in (("0", False), ("", False), ("1", True)):
+        clean.setenv(name, value)
+        assert read() is on
+    for value in ("true", "2", "off"):
+        clean.setenv(name, value)
+        with pytest.raises(ValueError, match=f"{name}='{value}' is refused"):
+            read()
+
+
+#: The switches that price a serving stage's writes, which a producer whose link states no serving refuses.
+UNSERVED = (connector.SEND_POOL, connector.TAKE_ARRIVAL, connector.SERIAL_SLOTS, transfer.CALL_GAP, transfer.CALL_NIC_PS,
+            connector.CALL_NIC_STORE, transfer.GET_NIC, connector.NOTICE_AT_DONE, HELPER_HOST)
+
+
+def test_a_serving_switch_is_refused_on_a_producer_whose_link_states_no_serving(clean):
+    def build(role="kv_producer"):
+        lp = "engine-P" if role == "kv_producer" else "engine-D"
+        return built_half(runtime(lp), clean, TransferModel(L, 1.0, 4), kv_role=role, address=f"inproc://unserved-{lp}")
+
+    for name in UNSERVED:
+        clean.setenv(name, "1")
+        with pytest.raises(ValueError, match=f"{name}=1 is refused: it prices a serving stage's writes, and this "
+                                             "producer's link states no serving"):
+            build()
+        clean.delenv(name)
+    clean.setenv(connector.SEND_POOL, "1")
+    clean.setenv(connector.SERIAL_SLOTS, "1")
+    with pytest.raises(ValueError, match=f"{connector.SEND_POOL}=1, {connector.SERIAL_SLOTS}=1 is refused"):
+        build()
+    assert build("kv_consumer")._serve is None  # decode serves nothing either way: built
+    clean.delenv(connector.SEND_POOL)
+    clean.delenv(connector.SERIAL_SLOTS)
+    assert build()._serve is None  # none set: built as before
+
+
+def _hooked(member=None, serve=SERVE, law=LAW):
+    st = Stage(_rt=SimpleNamespace(me="engine-P-pp1", member=member, stop_fn=None, on_stop=None, stop_every=INF),
+               _serve=serve, _call_law=law, _next_stop=lambda: INF, _at_stop=lambda now: None)
+    connector._hook_stops(st)
+    return st
+
+
+def test_the_stops_take_an_lp_of_their_own_and_a_positive_cadence():
+    st = _hooked()
+    assert st._rt.stop_fn is st._next_stop and st._rt.stop_every == pytest.approx(0.5 + 0.1)
+    with pytest.raises(ValueError, match="a second serving stage"):
+        connector._hook_stops(st)
+    # A DP member asks its group step's rounds in one call: a stop would split them.
+    with pytest.raises(ValueError, match=f"{connector.NOTICE_AT_DONE}=1 is refused on a DP group's member LP"):
+        _hooked(member="dp1")
+    # No gather and no call's fixed part: every TAR round would stop where the clock stands.
+    with pytest.raises(ValueError, match=r"here 0\.0 s: each round would stop where the clock stands"):
+        _hooked(serve=dataclasses.replace(SERVE, gather_s=0.0), law=dataclasses.replace(LAW, call_c0_s=0.0))

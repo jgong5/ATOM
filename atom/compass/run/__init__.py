@@ -408,6 +408,7 @@ from atom.compass.ingress import KEY as INGRESS
 from atom.compass.ingress import check as check_ingress
 from atom.compass.ingress import stated as stated_ingress
 from atom.compass.runner import COMPASS_RAPIDSERVE_QUALNAME, COMPASS_RUNNER_QUALNAME
+from atom.compass.switches import switch_on
 from atom.utils import clock, envs
 
 ENV = "ATOM_COMPASS_RUN"
@@ -715,10 +716,36 @@ def stage_vectors(entry: dict) -> bool:
     fit steps --stage-record` and ``--stage-draft``): no parts under
     ``stages``, but a later stage's prefill vector (``stage_prefill``) or the
     stage that runs the drafter (``draft_stage``). Such a run reads its host
-    entry as it is on every stage."""
-    return "stages" not in entry and (
-        bool(entry.get("stage_prefill")) or entry.get("draft_stage") is not None
-    )
+    entry as it is on every stage (`stage_host`). A law stating parts and
+    either is refused: it says both how its stages are priced and that they
+    are not."""
+    vectors = bool(entry.get("stage_prefill")) or entry.get("draft_stage") is not None
+    if vectors and "stages" in entry:
+        raise ValueError(
+            "the run file's step linear law holds a part per stage under stages "
+            "and stage_prefill or draft_stage beside them; a pipeline's law is "
+            "either, the parts of compass fit steps on its stages' records or the "
+            "one entry of its --stage-record and --stage-draft"
+        )
+    return vectors
+
+
+def stage_host(host: dict, law: dict, config) -> dict:
+    """The run file's host entry `host` as `config`'s pipeline stage reads it
+    under the step linear law `law`: as it is where `law` prices the stages by
+    vectors of its own (`stage_vectors`), else its `host_part`. Under stage
+    vectors an entry holding parts under ``stages`` is refused: no stage
+    would read them."""
+    if not stage_vectors(law):
+        return host_part(host, config)
+    if "stages" in host:
+        raise ValueError(
+            "the run file's host entry holds a part per stage under stages, and "
+            "its step linear law prices the stages by stage_prefill or "
+            "draft_stage, under which every stage reads the host entry as it is; "
+            "fit the host laws as one entry beside that law"
+        )
+    return host
 
 
 def refuse_unfitted_law(run: dict, config) -> None:
@@ -2393,11 +2420,6 @@ def _hand_ins(run: dict) -> list[str]:
     ]
 
 
-def _switched(name: str) -> bool:
-    """The environment variable `name` set to anything but empty or 0."""
-    return os.environ.get(name, "0") not in ("", "0")
-
-
 class _RecordingAuthority(ClockAuthority):
     """The authority, recording the step table: a row per grant, each step an
     LP took on its own below a ceiling included, and a row per message each
@@ -2466,10 +2488,10 @@ class _RecordingAuthority(ClockAuthority):
             wide_ceilings=wide,
             # The authority's opt-in switches, read here: the clock package
             # reads no environment.
-            pp_quiet=_switched(PP_QUIET),
-            ner_wide=_switched(NER_WIDE),
-            tar_cut=_switched(TAR_CUT),
-            router_cause=os.environ.get(ROUTER_CAUSE, "0") == "1",
+            pp_quiet=switch_on(PP_QUIET),
+            ner_wide=switch_on(NER_WIDE),
+            tar_cut=switch_on(TAR_CUT),
+            router_cause=switch_on(ROUTER_CAUSE),
         )
 
     def record(self, lp, time_from, time_to, kind, recovered, released=(), *_):
@@ -3742,9 +3764,7 @@ def runner(model_runner, tree) -> None:
         if planned and model_runner.rank == 0:
             model_runner.compass_block_file = _block_file(now)
         slot = np.memmap(now, np.float64, "r", shape=(1,))
-        host = run.get("host", {})
-        if not stage_vectors(run.get(STEP_LINEAR, {})):
-            host = host_part(host, config)
+        host = stage_host(run.get("host", {}), run.get(STEP_LINEAR, {}), config)
         refuse_unfitted_host(host, config, platform)
         _check_first_compiles(host.get(STALLS) or {})
         launch = stated(host.get("key"), host.get(LONG_TOKENS))
@@ -3757,7 +3777,7 @@ def runner(model_runner, tree) -> None:
         rapid = getattr(config, "enable_rapidserve", False)
         processor = getattr(model_runner, "tokenID_processor", None)
         launch_pool = host_launch_pool(host, config)
-        from atom.compass.runner.pp_send import event_sync_on, hold_active, kend_active
+        from atom.compass.runner.pp_send import event_sync_on, hold_on, kend_on
         model_runner.compass_host = replay or HostDeviceRecurrence(
             host.get("laws", {}),
             host.get("skip", ()),
@@ -3776,8 +3796,8 @@ def runner(model_runner, tree) -> None:
             idle_period=host.get(IDLE_GROUP_PERIOD),
             ipc_sync=event_sync_on(),
             launch_pool=launch_pool,
-            **({"ipc_hold": True} if hold_active() else {}),
-            **({"ipc_kend": True} if kend_active() else {}),
+            **({"ipc_hold": True} if hold_on() else {}),
+            **({"ipc_kend": True} if kend_on() else {}),
         )
         if replay is not None:
             replay.now = lambda: float(slot[0])
@@ -3805,22 +3825,18 @@ def runner(model_runner, tree) -> None:
 
 def host_launch_pool(host: dict, config) -> dict | None:
     """The host entry's send-pool term (`overrides.LAUNCH_POOL`) under
-    ``COMPASS_HOST_LAUNCH_POOL=1``, with ``cap``, the send pool of this
+    `connector.HOST_LAUNCH_POOL`, with ``cap``, the send pool of this
     deployment's producer (`connector.send_workers` of its kv_transfer_config:
     ``num_worker_threads``, ATOM's default where unset); else None, whatever
     the entry states. With the switch on, an entry that states none is refused."""
-    from atom.compass.kv.connector import send_workers
-    from atom.compass.runner.overrides import (
-        LAUNCH_POOL,
-        LAUNCH_POOL_ENV,
-        launch_pool_on,
-    )
+    from atom.compass.kv.connector import HOST_LAUNCH_POOL, launch_pool_on, send_workers
+    from atom.compass.runner.overrides import LAUNCH_POOL
 
     if not launch_pool_on():
         return None
     if host.get(LAUNCH_POOL) is None:
         raise ValueError(
-            f"{LAUNCH_POOL_ENV}=1 prices each launch by the host laws' {LAUNCH_POOL}, "
+            f"{HOST_LAUNCH_POOL}=1 prices each launch by the host laws' {LAUNCH_POOL}, "
             "which these host laws do not state; a fit under "
             "COMPASS_FIT_HOST_LAUNCH_POOL writes it"
         )

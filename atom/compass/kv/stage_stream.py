@@ -112,8 +112,9 @@ import dataclasses
 import heapq
 import itertools
 import math
-import os
 import pickle
+
+from atom.compass.switches import switch_on
 
 #: The switch, read in every process of a run (`enabled`).
 ENV = "COMPASS_STORE_STAGE_STREAM"
@@ -128,7 +129,8 @@ NOTE_MARGIN_S = 1e-3
 
 
 def enabled() -> bool:
-    return os.environ.get(ENV, "0") == "1"
+    """`ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(ENV)
 
 
 #: Opt-in, with `ENV` (`ReportPath`): a later stage's finished load reaches the
@@ -144,7 +146,19 @@ REPORT_GIVEUP_S = 30.0
 
 
 def report_enabled() -> bool:
-    return os.environ.get(REPORT_ENV, "0") == "1"
+    """`REPORT_ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(REPORT_ENV)
+
+
+def check_report() -> bool:
+    """`REPORT_ENV`, refused without `ENV` (it reports the loads the stage
+    stream prices on a later stage); returns whether it is set."""
+    if report_enabled() and not enabled():
+        raise ValueError(
+            f"{REPORT_ENV}=1 is refused without {ENV}=1: it reports a later "
+            "stage's loads as the stage stream prices them, set it with them"
+        )
+    return report_enabled()
 
 
 #: Opt-in, with `REPORT_ENV`: a stage's KV-status poll returns the snapshot of
@@ -153,7 +167,8 @@ PIPE_ENV = "COMPASS_STORE_PP_REPORT_PIPE"
 
 
 def pipe_enabled() -> bool:
-    return os.environ.get(PIPE_ENV, "0") == "1"
+    """`PIPE_ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(PIPE_ENV)
 
 
 def check_pipe() -> bool:
@@ -176,11 +191,13 @@ LAUNCHED_ENV = "COMPASS_STORE_LAUNCHED_QUEUE"
 
 
 def note_at_price() -> bool:
-    return os.environ.get(NOTE_ENV, "0") == "1"
+    """`NOTE_ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(NOTE_ENV)
 
 
 def launched_queue() -> bool:
-    return os.environ.get(LAUNCHED_ENV, "0") == "1"
+    """`LAUNCHED_ENV` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(LAUNCHED_ENV)
 
 
 def window_of(reply):
