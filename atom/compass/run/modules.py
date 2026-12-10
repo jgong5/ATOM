@@ -314,10 +314,11 @@ extend K and the positions its window write addresses, an fp8 cache's packed
 NoPE and bf16 rope (`DeepseekV4Attention._sparse_attention`), a bf16 cache's
 KV; each layer's compressor projections, in bf16, where it compresses
 (`_pcp_gather_compressor_inputs`); and the residual copies before the LM head
-(`DeepseekV4ForCausalLM.forward`). Any other model under it holds one
+(`DeepseekV4ForCausalLM.forward`). The routed experts, where
+`ATOM_PCP_MOE_MERGE` shards them over the group too, gather the group's
+routed rows themselves (`_moe`). Any other model under it holds one
 unclassified module named for it (`PCP`), and V4 one for each setting its
-split prefill is not priced under: its routed experts merged over the group
-(`ATOM_PCP_MOE_MERGE`), a drafter, two-batch overlap.
+split prefill is not priced under: a drafter, two-batch overlap.
 """
 
 import dataclasses
@@ -626,15 +627,11 @@ def _pcp(tree, found: list[Module]) -> list[Module]:
     module for each reason it is not priced."""
     from atom.config import get_current_atom_config
     from atom.distributed.pcp_utils import get_pcp_world_size
-    from atom.utils import envs
 
     if not _is(tree, V4_ROOT):
         return found + [Module(PCP, UNCLASSIFIED)]
     config = get_current_atom_config()
     unpriced = {
-        "the routed experts merged over its group (ATOM_PCP_MOE_MERGE=1)": (
-            envs.ATOM_PCP_MOE_MERGE
-        ),
         "a drafter": config.speculative_config is not None,
         "two-batch overlap": config.enable_tbo,
     }
@@ -1663,9 +1660,11 @@ def _moe(module, name, parent):
     count the routed ones only. The data-parallel
     width is the MoE group's over the attention's TP width: the parent MoE
     block's, or the TP group's where the block holds none (MiniMax-M3's,
-    Mixtral's). Under expert parallelism over that group, `wire` is what
+    Mixtral's), and over the prefill context-parallel width where
+    `ATOM_PCP_MOE_MERGE` folds that group into the MoE group's (`merged`).
+    Under expert parallelism over a data-parallel group, `wire` is what
     MoRI's dispatch sends, as ATOM resolves it, and what its combine sends
-    back.
+    back. A merged MoE's own all-reduce runs over the TP group alone.
 
     The products read activations at the format of the kernel the method runs.
     Its Triton experts under expert parallelism, and its fused SiLU ones
@@ -1678,13 +1677,21 @@ def _moe(module, name, parent):
     unclassified. Under expert parallelism with no all-to-all, on one
     data-parallel rank, aiter's top-k table deals each row's fused shared
     experts to rank `row mod ranks`; fused shared experts under expert
-    parallelism in any other layout are unclassified. MegaMoE's layers are
-    `_mega`'s.
+    parallelism in any other layout are unclassified. So is a merged MoE on
+    MegaMoE, or whose method sends its routed rows in a wire of its own
+    (`routed_rows_wire`), and Ulysses SP's fold of its group, whose every
+    pass splits. MegaMoE's other layers are `_mega`'s.
     """
+    from atom.distributed.pcp_utils import get_pcp_world_size, pcp_is_enabled
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
     from atom.utils import envs
 
     method, w13 = module.quant_method, module.w13_weight
+    config = module.moe_parallel_config
+    merge = get_pcp_world_size() if getattr(config, "pcp_merge", False) else 1
+    sends = getattr(method, "routed_rows_wire", None)
+    if merge > 1 and (_is(method, MEGA) or sends or not pcp_is_enabled()):
+        return None
     if _is(method, MEGA):
         return _mega(module, name, parent)
     act = getattr(getattr(method, "act_quant", None), "value", None)
@@ -1711,10 +1718,9 @@ def _moe(module, name, parent):
     held = sum(t.nbytes for p in HELD if (t := getattr(module, p, None)) is not None)
     if not (act and fmt and attention_tp):
         return None
-    config = module.moe_parallel_config
     shared = getattr(module, "num_fused_shared_experts", 0)
     ranks = config.ep_size if config.use_ep else config.tp_size
-    dp = ranks // attention_tp
+    dp = ranks // attention_tp // merge
     legacy = SharedExpertMode.LEGACY_AITER
     if shared and config.use_ep and (dp > 1 or module.expert_layout.mode != legacy):
         return None
@@ -1728,14 +1734,15 @@ def _moe(module, name, parent):
         # norm's fused all-reduce; MiniMax-M3's always does.
         leaves = _is(parent, M3 + "MiniMaxM3MoE")
         reduces = dims[6] > 1 or getattr(parent, "reduce_results", not leaves)
-        return Module(name, "moe", dims, fmt, ranks if reduces else 1, fused, act=act)
+        group = ranks // merge if reduces else 1
+        return Module(name, "moe", dims, fmt, group, fused, act=act, merged=merge > 1)
     from atom.model_ops.fused_moe.routed_rows import resolve_routed_rows_wire
 
     mori = config.requested_all2all_backend in ("auto", "mori") and not (
         envs.ATOM_DISABLE_MORI_EP or envs.ATOM_MORI_V2
     )
     # The method's routed-rows wire, as `_maybe_make_prepare_finalize` takes it.
-    sent = getattr(method, "routed_rows_wire", None) or resolve_routed_rows_wire(
+    sent = sends or resolve_routed_rows_wire(
         module.moe_config.in_dtype, module.hidden_size
     )
     wire = (FORMATS.get(sent.dtype), MORI_COMBINE.get(envs.ATOM_MORI_COMBINE_QUANT))

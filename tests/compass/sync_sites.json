@@ -78,6 +78,18 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
+   "id": "atom/compass/backends/step_roofline.py::_moe::reduce_scatter(width, rows * hidden * act)::collective#0",
+   "file": "atom/compass/backends/step_roofline.py",
+   "symbol": "_moe",
+   "call": "reduce_scatter",
+   "expr": "reduce_scatter(width, rows * hidden * act)",
+   "shape": "collective",
+   "peer": "none",
+   "why": "a work primitive that counts the bytes a MoE merged over a prefill context-parallel group reduce-scatters its output back with, so the step roofline can price it; nothing is sent",
+   "mechanism": "K9",
+   "mechanism_why": "arithmetic inside the cost backend, which cannot park"
+  },
+  {
    "id": "atom/compass/backends/step_roofline.py::_moe::all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[0]])::collective#0",
    "file": "atom/compass/backends/step_roofline.py",
    "symbol": "_moe",
