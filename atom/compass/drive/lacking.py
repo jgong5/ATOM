@@ -131,8 +131,8 @@ MEASURED = (
 AXIS = re.compile(r"` x `([^`]+)`")
 #: The script that takes a step linear law's records and fits it.
 CALIBRATE = Path(__file__).resolve().parents[3] / "scripts/compass/calibrate.sh"
-#: The designed calibration's guide: the route for a law at prefill context
-#: parallelism, which `calibrate.sh` does not take.
+#: The designed calibration's guide, which a law at prefill context parallelism
+#: is left to: `calibrate.sh` makes none.
 DESIGNED = CALIBRATE.parent / "calib" / "README.md"
 #: Its directory when `--out` names none, in the current one.
 CALIBRATION_OUT = "cal"
@@ -595,7 +595,7 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     server's decode, ``refused`` alone says why: a server above one pipeline
     stage that decodes, unlike a producer (`_producer`), whose stages' decode
     steps every fit cuts (`step_labels.PIPELINED`); one above one prefill
-    context-parallel rank, whose law the designed calibration makes
+    context-parallel rank, whose law is left to the designed calibration
     (`DESIGNED`)."""
     from atom.compass.drive.record import refuse_trace
     from atom.compass.run.step_grid import keyed_env
@@ -615,7 +615,8 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     if (pcp := engine.prefill_context_parallel_size) > 1:
         return {
             "refused": f"it splits each prefill over {pcp} prefill context-parallel "
-            f"ranks, whose step linear law the designed calibration makes: {DESIGNED}"
+            "ranks, whose step linear law is left to the designed calibration: "
+            f"{DESIGNED}"
         }
     try:
         refuse_trace(atom_args)

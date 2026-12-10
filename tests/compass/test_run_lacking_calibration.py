@@ -223,8 +223,8 @@ def test_a_server_over_prefill_context_parallel_ranks_names_the_designed_calibra
         return
     assert command == (
         "no calibrate.sh command: it splits each prefill over 2 prefill "
-        "context-parallel ranks, whose step linear law the designed calibration "
-        f"makes: {lacking.CALIBRATE.parent / 'calib' / 'README.md'}"
+        "context-parallel ranks, whose step linear law is left to the designed "
+        f"calibration: {lacking.CALIBRATE.parent / 'calib' / 'README.md'}"
     )
     assert after == []
 
