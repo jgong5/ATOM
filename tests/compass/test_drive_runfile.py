@@ -24,6 +24,7 @@ from test_backend_step_linear import law
 from test_memory_readings import CONFIG_JSON, DOCUMENT, META_8B
 from test_op_graph import FLAT
 from test_run_step_grid import (
+    BUNDLE,
     KEY,
     NEW_KINDS,
     PLATFORM,
@@ -55,6 +56,7 @@ from atom.compass.detect import scenario
 from atom.compass.detect.determinism import CONFIGURATION_PREFIX
 from atom.compass.drive import run as drive_run
 from atom.compass.drive import runfile, serve
+from atom.compass.fit import publish as fit
 from atom.compass.fit.publish import ranks
 from atom.compass.run.step_grid import keyed
 from atom.compass.spec import SpecRefusal
@@ -270,6 +272,108 @@ def test_a_token_no_entry_of_the_flags_kind_ends_in_refuses_naming_it(tmp_path, 
         ArtifactRefusal, match=f"0 step_grid_bundle entries in .* end in '{token}'"
     ):
         build(tmp_path, "--step-grid", token)
+
+
+def fit_out(tmp_path, r, kind, key, params, out):
+    """`params` published at `key` under `r`'s readings as a fit publishes
+    them (`fit.publish`), its copy in ``tmp_path / out``, the fit's --out:
+    that directory and the token the fit prints."""
+    args = SimpleNamespace(
+        store=str(tmp_path / "store"), out=str(tmp_path / out), ptl=None
+    )
+    key = Key.of(kind, **key)
+    fit.publish(args, "compass fit", key, readings(r), params, REPORT)
+    return tmp_path / out, key.token()
+
+
+def fitted_law(tmp_path, r, out, **params):
+    engine = json.dumps(keyed(r.config), sort_keys=True)
+    key = {**NEW_KINDS[Kind.STEP_LINEAR_LAW], "engine_config": engine}
+    return fit_out(tmp_path, r, Kind.STEP_LINEAR_LAW, key, law() | params, out)
+
+
+def fitted_host(tmp_path, r, out):
+    key = {**compass_run.host_key(r.config), **keyed_platform(Kind.HOST_LAWS, PLATFORM)}
+    params = {"key": key, "laws": LAWS}
+    return fit_out(tmp_path, r, Kind.HOST_LAWS, host_laws_key(r), params, out)
+
+
+def fits(tmp_path, named: str) -> list:
+    """Each flag `named` gives and the --out and token of the fit it names."""
+    if named == "two-step-linears":
+        laws = []
+        for block in (16, 32):
+            r = deployment(tmp_path, kv_cache_block_size=block)
+            laws.append(
+                fitted_law(tmp_path, r, f"fit{block}", provenance=f"law {block}")
+            )
+        return [("--step-linear", *each) for each in laws]
+    r = deployment(tmp_path)
+    if named == "step-grid":
+        grid = fit_out(tmp_path, r, Kind.STEP_GRID_BUNDLE, KEY, BUNDLE, "fit-grid")
+        return [("--step-grid", *grid)]
+    given = [("--step-linear", *fitted_law(tmp_path, r, "fit"))]
+    if named == "step-linear-and-host-laws":
+        given.append(("--host-laws", *fitted_host(tmp_path, r, "fit-host")))
+    return given
+
+
+@pytest.mark.parametrize(
+    "named",
+    ["step-linear", "two-step-linears", "step-linear-and-host-laws", "step-grid"],
+)
+def test_a_fit_s_out_or_its_copy_builds_the_run_file_its_token_builds(tmp_path, named):
+    given = fits(tmp_path, named)
+    forms = {
+        "token": lambda out, token: token,
+        "directory": lambda out, token: str(out),
+        # The one file a fit's --out holds: its copy, named for its kind.
+        "copy": lambda out, token: str(*out.iterdir()),
+    }
+
+    def flags(value):
+        return [w for flag, out, token in given for w in (flag, value(out, token))]
+
+    built = {form: build(tmp_path, *flags(value)) for form, value in forms.items()}
+
+    assert built["directory"] == built["token"]
+    assert built["copy"] == built["token"]
+
+
+@pytest.mark.parametrize(
+    "flag, given, refusal",
+    [
+        (
+            "--step-linear",
+            "fit-host/host_laws.json",
+            (
+                "is a fit's copy of a host_laws entry, and this flag names a "
+                "step_linear_law entry"
+            ),
+        ),
+        (
+            "--host-laws",
+            "fit",
+            (
+                "holds no host_laws.json, the copy of the host_laws entry a fit "
+                "writes in its --out"
+            ),
+        ),
+        ("--step-grid", "empty", "holds no step_grid_bundle.json"),
+    ],
+    ids=["copy-of-another-kind", "directory-of-another-kind", "empty-directory"],
+)
+def test_a_copy_of_another_kind_or_a_directory_with_none_refuses_naming_it(
+    tmp_path, capsys, flag, given, refusal
+):
+    r = deployment(tmp_path)
+    fitted_law(tmp_path, r, "fit")
+    fitted_host(tmp_path, r, "fit-host")
+    (tmp_path / "empty").mkdir()
+
+    with pytest.raises(SystemExit):
+        build(tmp_path, flag, str(tmp_path / given))
+    assert f"argument {flag}: {tmp_path / given} {refusal}" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

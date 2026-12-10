@@ -1840,7 +1840,8 @@ store. A record without a store touches no library.
    $R/trace/c* --client-run $R/cal/c<C> $R/cal/c<C>/artifacts/client_run.json ... $S
    --out $R/fit`, every record and trace run named before the first `--client-run`,
    `--model` naming the model directory, whose config gives a MoE model's routing, and
-   `compass fit host` on the calibration records alone; each prints its store token.
+   `compass fit host` on the calibration records alone, `--out $R/fit-host`; each prints
+   its store token, and its `--out` holds the entry's copy, which states it.
    Steps 1 to 3, after a warm record, are `calibrate.sh $R/cal 1 4 16 "trace 16" "trace 4"` with
    `MODEL`, `GPU`, `TRACES` and `AIPERF_PYTHON` set, its store the one `STORE`
    names, else `$R/cal/store`; it prints the tokens, the law's held-out errors per band and
@@ -1860,7 +1861,9 @@ store. A record without a store touches no library.
    --traces 0-255 --concurrency <C> --stop`, at most two GPUs at once.
 5. `compass run --step-linear LAW --host-laws HOST $M $S --out
    $R/cell/c<C>/step_linear -- $ATOM`, with `client.sh $R/cell/c<C>/step_linear
-   --traces 0-255 --concurrency <C> --stop`.
+   --traces 0-255 --concurrency <C> --stop`. LAW and HOST are each fit's `--out`
+   directory, `$R/fit` and `$R/fit-host` (calibrate.sh's `$R/cal/fit_steps` and
+   `$R/cal/fit_host`), or the token it printed.
 
 **The trace runs.** Only a trace run labels a prefill step: without one, `compass fit
 steps` names `prefill` under the law's `unfitted`, as `no prefill step carries a trace
@@ -1943,7 +1946,7 @@ powers of two and no margin:
     token, and its report's `alpha` states per rung whether alpha was kept. A
     second fit of one definition into one store is refused as an overwrite:
     refit into a fresh store.
-9. `compass run --step-grid BUNDLE --host-laws HOST --coverage $R/cell/c<C>/real*
+9. `compass run --step-grid $R/fit-grid --host-laws HOST --coverage $R/cell/c<C>/real*
     $M $S --out $R/cell-grid/c<C>/step_grid -- $ATOM`, serving the same client run as
     step 5. The check counts the real steps the bundle covers, extrapolates past
     the residual's hull or the KV pool, and leaves to the step roofline; grading

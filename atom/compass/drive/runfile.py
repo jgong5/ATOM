@@ -15,7 +15,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   source name, when ``--store`` holds one there. Or none of them and
   ``--step-roofline`` alone: the step roofline prices every step, its
   ``backend`` stated (`named_backend`).
-  A KEY is the token `Key.token` prints, resolved under ``--store``; for
+  A KEY is the token `Key.token` prints, resolved under ``--store``, or the
+  fit's ``--out`` directory, or the copy there, which states it, read as the
+  flag is parsed (`_copy_token`); for
   ``--step-linear`` and ``--host-laws`` a law file `step_linear_fit` writes
   may stand in: its law less ``host``, ``host_fit`` and ``memory_readings``,
   or its ``host``, each at the keys it states, and its ``backend`` stated as a
@@ -107,6 +109,10 @@ NOT_STEP_LAW = ("host", "host_fit", memory.LAW_MEMBER)
 #: A host entry's fields a side's run file holds one of, from the entry its
 #: instances pick (`_picked`).
 PICKED = ("hops", run.INGRESS)
+#: What a flag naming a fitted entry takes, and what ``--step-linear`` and
+#: ``--host-laws`` take beside it.
+FIT_OUT = "a fit's --out directory, the copy in it, or its token"
+LAW_FILE = ", or a law file"
 
 
 def add_arguments(parser) -> None:
@@ -114,12 +120,19 @@ def add_arguments(parser) -> None:
     # None of them names the step roofline alone, which `named_backend` checks.
     backend = parser.add_mutually_exclusive_group()
     for key in (run.STEP_STUB, *KINDS):
-        flag, stub = "--" + key.replace("_", "-"), key == run.STEP_STUB
-        many = {"action": "append"} if key == run.STEP_LINEAR else {}
-        backend.add_argument(flag, dest=key, metavar="FILE" if stub else "KEY", **many)
+        flag, given = "--" + key.replace("_", "-"), {}
+        if key in KINDS:
+            given = {"type": _copy_token(KINDS[key]), "help": FIT_OUT}
+        if key == run.STEP_LINEAR:
+            given |= {"action": "append", "help": FIT_OUT + LAW_FILE}
+        backend.add_argument(flag, dest=key, metavar="FILE", **given)
     backend.add_argument("--op-graph", dest=run.OP_GRAPH, action="store_true")
     parser.add_argument(
-        "--host-laws", metavar="KEY", action="append", help="a token or law file"
+        "--host-laws",
+        metavar="FILE",
+        action="append",
+        type=_copy_token(Kind.HOST_LAWS),
+        help=FIT_OUT + LAW_FILE,
     )
     parser.add_argument("--lmcache", metavar="FILE", help="the lmcache entry")
     for entry in ("lmcache_offload", "mooncake_store"):
@@ -613,6 +626,39 @@ def _price_list_key(atom_args, machine) -> Key:
 def _member(entry, stem: str):
     """`entry`'s `stem` member, as `fit` publishes one, read as JSON."""
     return json.loads(entry.read_member(stem, RANK, "json"))
+
+
+def _copy_token(kind: Kind):
+    """The argparse type of a flag naming a `kind` entry: the token stated by
+    the copy `fit.publish.publish` writes in a fit's ``--out`` as
+    ``<kind>.json``, given that directory or a file holding top-level ``key``
+    and ``token``, as a copy does and no law file does; so every reader of the
+    flag resolves the store entry, as for the token. A token or a law file is
+    taken as given. A copy named for another kind, and a directory holding no
+    copy at ``<kind>.json``, refuse naming the path."""
+
+    def token(value: str) -> str:
+        given = Path(value)
+        path = given / f"{kind}.json" if given.is_dir() else given
+        try:
+            copy = read_json(path) if path.is_file() else {}
+        except ValueError as unread:
+            raise argparse.ArgumentTypeError(str(unread)) from unread
+        if not {"key", "token"} <= copy.keys():
+            if not given.is_dir():
+                return value
+            raise argparse.ArgumentTypeError(
+                f"{value} holds no {path.name}, the copy of the {kind} entry a "
+                "fit writes in its --out"
+            )
+        if path.name != f"{kind}.json":
+            raise argparse.ArgumentTypeError(
+                f"{path} is a fit's copy of a {path.stem} entry, and this flag "
+                f"names a {kind} entry"
+            )
+        return copy["token"]
+
+    return token
 
 
 def _law_file(value: str) -> dict | None:
