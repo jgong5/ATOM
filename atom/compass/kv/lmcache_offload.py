@@ -735,8 +735,8 @@ class Lanes:
     the entry's ``load_s`` or ``store_s``; a copy of no chunk takes nothing.
     `due` hands back, in end order, each copy whose end the clock has reached,
     for the caller to run as the rank's worker runs it. Each rank's copies are
-    counted, and rank 0's logged. `more` maps each further kind of copy to its lanes'
-    width and its ``(fixed, per chunk)`` seconds, alike on every rank.
+    counted, and rank 0's logged. `more` maps each further kind of copy to its
+    lanes' width and its ``(fixed, per chunk)`` seconds, alike on every rank.
     `OffloadShell` and the Mooncake Store's shell
     (`atom.compass.kv.mooncake_store`) price their copies here."""
 
@@ -1064,15 +1064,14 @@ class OffloadShell:
         pipeline stage's, states nothing."""
         if not self._tiers:
             return {}
-        images = [leg.images.held_count() for leg in self._states]
-        ranks = {
-            str(k): {
-                "tier": dict(tier.counts)
-                | {"held_chunks": len(tier.chunks) - (images[k] if images else 0)},
+        images = {k: leg.images.held_count() for k, leg in enumerate(self._states)}
+        ranks = {}
+        for k, tier in enumerate(self._tiers):
+            held = len(tier.chunks) - images.get(k, 0)
+            ranks[str(k)] = {
+                "tier": dict(tier.counts) | {"held_chunks": held},
                 "copies": self._lanes.copies(k),
             }
-            for k, tier in enumerate(self._tiers)
-        }
         tiers = collections.Counter()
         for tier in self._tiers:
             tiers.update(tier.counts)  # `+` would drop the zeros
