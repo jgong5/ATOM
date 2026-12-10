@@ -379,7 +379,7 @@ ENDPOINT_WAIT_S, ENDPOINT_LOOK_S = 300.0, 0.05
 #: dispatch stamp a load's or save's deadline counts from) takes the LP clock
 #: (`atom.utils.time_shim`), so they move with the simulated run, not with the
 #: wall time its process happens to take. Unset, they read the process's own
-#: monotonic clock.
+#: clock, as on the tip.
 LP_CLOCK = "COMPASS_STORE_LP_CLOCK"
 
 
