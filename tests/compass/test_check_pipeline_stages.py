@@ -3,10 +3,11 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """`compass run --check`'s walk of the modules the step roofline leaves
 unclassified (`drive.lacking._unclassified`, over `validate.bound.walked`), on
-a pipeline-parallel side: GLM-5.3 at four stages under a
-`VLLM_PP_LAYER_PARTITION` builds each stage at its own stage rank, every layer
-walked once, on the stage the partition gives it; a side at width 1 walks one
-stage; and a module left unclassified is named with its stage above one.
+a pipeline-parallel side: GLM-5.3 at four stages of TP 1, and at two stages of
+TP 2, under a `VLLM_PP_LAYER_PARTITION` builds each stage at its own stage
+rank, every layer walked once, on the stage the partition gives it; a side at
+width 1 walks one stage; and a module left unclassified is named with its stage
+above one.
 
 The GLM-5.3 build runs a process a stage, as the driverless declarations are
 process-global; the naming cases stand a walk in for each stage's build, read
@@ -23,20 +24,28 @@ from atom.compass.bench import ops
 from atom.compass.drive import lacking
 from atom.compass.validate import bound
 
-#: The GLM-5.3 PP4 prefill recipe's partition of its 78 layers.
-PARTITION = (20, 20, 20, 18)
 LEFT = (
     "the step roofline refuses each step it is asked for, leaving these modules "
     "unclassified: "
 )
 
 
-def test_a_pp4_side_under_its_partition_walks_every_layer_once_on_its_stage(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "widths, partition",
+    [
+        # The GLM-5.3 PP4 prefill recipe's partition of its 78 layers.
+        (("-pp", "4"), (20, 20, 20, 18)),
+        # Two ranks a stage: stage 1's first rank is the world's rank 2.
+        (("-tp", "2", "-pp", "2"), (40, 38)),
+    ],
+    ids=["tp1-pp4", "tp2-pp2"],
+)
+def test_a_pp_side_under_its_partition_walks_every_layer_once_on_its_stage(
+    tmp_path, monkeypatch, widths, partition
 ):
     (tmp_path / "config.json").write_text(json.dumps(GLM53))
-    monkeypatch.setenv("VLLM_PP_LAYER_PARTITION", ",".join(map(str, PARTITION)))
-    args = ["--model", str(tmp_path), "-pp", "4", *MTP3, *PRODUCER]
+    monkeypatch.setenv("VLLM_PP_LAYER_PARTITION", ",".join(map(str, partition)))
+    args = ["--model", str(tmp_path), *widths, *MTP3, *PRODUCER]
     child, stages = ops._child, []
     monkeypatch.setattr(
         ops, "_child", lambda fn, *a: stages.append(child(fn, *a)) or stages[-1]
@@ -47,8 +56,8 @@ def test_a_pp4_side_under_its_partition_walks_every_layer_once_on_its_stage(
         sorted({m.layer for m in s if m.kind == "mla_attention" and not m.passes})
         for s in stages
     ]
-    ends = [sum(PARTITION[: k + 1]) for k in range(len(PARTITION))]
-    assert layers == [list(range(e - n, e)) for e, n in zip(ends, PARTITION)]
+    ends = [sum(partition[: k + 1]) for k in range(len(partition))]
+    assert layers == [list(range(e - n, e)) for e, n in zip(ends, partition)]
 
 
 @pytest.fixture
