@@ -47,7 +47,7 @@ def walked(stubbed, monkeypatch):  # noqa: F811
 
     def walk(atom_args, arch):
         held.calls.append(atom_args)
-        return held.modules
+        return [held.modules]
 
     monkeypatch.setattr(bound, "walked", walk)
     monkeypatch.setattr(ops, "_child", lambda fn, *args: fn(*args))

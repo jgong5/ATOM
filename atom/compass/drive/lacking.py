@@ -59,9 +59,9 @@ Printed apart, outside the exit status: the gaps `--coverage`'s check counts;
 an op graph's absent price list, which prices every leaf by its analytical
 law, unless `--coverage` asks for its check, which then refuses; and the
 modules the step roofline leaves unclassified on the model built on the meta
-device, when it prices every step, as ``--step-roofline`` alone, or the steps
-the backend refuses; and why the prefill token-graph buckets cannot be worked
-out, so no law is held to them.
+device, each pipeline stage's, when it prices every step, as
+``--step-roofline`` alone, or the steps the backend refuses; and why the
+prefill token-graph buckets cannot be worked out, so no law is held to them.
 """
 
 import functools
@@ -782,15 +782,21 @@ def _coverage(report: dict) -> str:
 
 def _unclassified(atom_args, arch: str) -> list[str]:
     """The line naming each module the step roofline leaves unclassified on the
-    model ATOM's arguments build on the meta device of `arch`, which refuses
-    every step it is asked for; none when it classifies all. The build declares
-    a device process-wide, so it runs in a process of its own."""
+    model ATOM's arguments build on the meta device of `arch`, each pipeline
+    stage's (`validate.bound.walked`), which refuses every step it is asked
+    for; none when it classifies all. Above one stage, a module is named with
+    the stage it sits in."""
     from atom.compass.backends.step_roofline import UNCLASSIFIED
-    from atom.compass.bench.ops import _child
     from atom.compass.validate.bound import walked
 
-    modules = _child(walked, atom_args, arch)
-    if names := [m.name for m in modules if m.kind == UNCLASSIFIED]:
+    stages = walked(atom_args, arch)
+    names = [
+        m.name + (f" on pipeline stage {k}" if len(stages) > 1 else "")
+        for k, modules in enumerate(stages)
+        for m in modules
+        if m.kind == UNCLASSIFIED
+    ]
+    if names:
         return [
             "the step roofline refuses each step it is asked for, leaving these "
             "modules unclassified: " + ", ".join(names)
