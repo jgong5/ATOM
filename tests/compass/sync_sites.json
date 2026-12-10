@@ -126,6 +126,18 @@
    "mechanism_why": "a simulated runner checks it while it is built, before its first forward asks the clock anything, and the fit that states it is a command that is no LP; no simulated time passes in it"
   },
   {
+   "id": "atom/compass/backends/step_roofline.py::_block_sparse_attention::all_to_all(cp, scored * tokens * top * 8)::collective#0",
+   "file": "atom/compass/backends/step_roofline.py",
+   "symbol": "_block_sparse_attention",
+   "call": "all_to_all",
+   "expr": "all_to_all(cp, scored * tokens * top * 8)",
+   "shape": "collective",
+   "peer": "none",
+   "why": "a work primitive that counts the bytes MiniMax-M3's indexer context-parallel group exchanges its decode top-k candidates with, so the step roofline can price it; nothing is sent",
+   "mechanism": "K9",
+   "mechanism_why": "arithmetic inside the cost backend, which cannot park"
+  },
+  {
    "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._send::self._socks[key].send(message, at=a)::p2p#0",
    "file": "atom/compass/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._send",
