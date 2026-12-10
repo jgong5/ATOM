@@ -6,8 +6,8 @@
 ATOM's head also sends a later stage a batch with no request, for a KV
 connector's work alone (`PPEngineCoreProc._dispatch_connector_only_batch`),
 and the stage runs no forward for it. The head lists each such send's seq in
-its LP file (`pp_send.install`), and the scenario checks number each
-``meta#pp<k>`` past them (`detect.scenario`).
+its LP file (`pp_send.list_requestless`), and the scenario checks number
+each ``meta#pp<k>`` past them (`detect.scenario`).
 """
 
 import dataclasses

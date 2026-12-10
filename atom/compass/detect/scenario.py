@@ -28,7 +28,8 @@ Each OUT_DIR holds one run of one run file, each under its own
   `stage_timelines`'.
 
 Both pipeline checks skip the head's metadata sends that held no request,
-which its LP file lists (`pp_send.install`): no stage runs a forward for one.
+which its LP file lists (`pp_send.list_requestless`): no stage runs a forward
+for one.
 
 The CLI checks the runs and the records it is given; the traffic's view is a
 harness's, so `sent` is for callers that hold one.
