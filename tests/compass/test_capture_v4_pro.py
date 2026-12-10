@@ -405,6 +405,18 @@ def test_a_step_split_into_two_micro_batches_is_refused_by_name(traces):
     )
 
 
+def test_a_prefill_at_pcp_2_is_refused_by_name_before_any_trace(tmp_path):
+    # Its split prefill gathers the keys on the PCP group's device
+    # communicator, which the capture declines.
+    done = trace(tmp_path, "--prefill 512 1 -- --kv_cache_dtype fp8 -pcp 2")
+
+    assert done.returncode != 0
+    assert "prefill T=512 B=1 at prefill context-parallel width 2" in last_line(
+        done.stderr
+    )
+    assert "captured" not in done.stdout
+
+
 def test_the_attention_body_runs_as_a_real_step_then_the_batch_is_dummy_again(
     monkeypatch,
 ):

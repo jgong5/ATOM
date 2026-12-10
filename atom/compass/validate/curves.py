@@ -19,8 +19,8 @@ phase or name none. A percentile interpolates linearly between ranks.
 
 - throughput per GPU: the input and output tokens over the time from the first
   request's start to the last one's end, over the GPUs its engine records
-  state, each `tensor_parallel_size` times `data_parallel_size`: a
-  deployment's are its prefill side's plus its decode side's;
+  state (`gpus`): a deployment's are its prefill side's plus its decode
+  side's;
 - p90 TTFT; median TPOT, the median inter-token latency;
 - p90 interactivity, one over the p90 inter-token latency; p90 E2E-normalized
   interactivity, one over the p90 of each request's latency per output token;
@@ -192,12 +192,15 @@ def profiled(sent: list[dict]) -> list[dict]:
 def gpus(run) -> int:
     """The GPUs of the run directory `run`: each side's engine record's
     ``tensor_parallel_size`` times ``data_parallel_size`` times
-    ``pipeline_parallel_size``, summed: a pipelined side runs each stage on
-    its own cards."""
+    ``pipeline_parallel_size`` times ``prefill_context_parallel_size``,
+    summed: a pipelined side runs each stage on its own cards, and a prefill
+    context-parallel side each context rank. A record states those two only
+    above one."""
     return sum(
         e["tensor_parallel_size"]
         * (e.get("data_parallel_size") or 1)
         * (e.get("pipeline_parallel_size") or 1)
+        * (e.get("prefill_context_parallel_size") or 1)
         for e in (read_json(side / ENGINE_RECORD) for side in sides(run))
     )
 

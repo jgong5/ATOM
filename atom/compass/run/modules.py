@@ -304,6 +304,20 @@ or a listed one in a format or layout not priced here, is unclassified: the
 first of each class comes back as an `unclassified` module named by class
 and path, which the backend refuses. Each module carries the index of the
 decoder layer it sits in, read off its path.
+
+Under prefill context parallelism (`_pcp`), DeepSeek-V4's split prefill: each
+module carries the group's width (`Module.pcp`) but those that run on every
+row, the compressors' pooling (their norms), and after the last gather the
+LM head and the modules `compute_logits` runs. The walk adds the gathers over
+the group (`pcp_gather`), each at the bytes a row it sends: each attention's
+extend K and the positions its window write addresses, an fp8 cache's packed
+NoPE and bf16 rope (`DeepseekV4Attention._sparse_attention`), a bf16 cache's
+KV; each layer's compressor projections, in bf16, where it compresses
+(`_pcp_gather_compressor_inputs`); and the residual copies before the LM head
+(`DeepseekV4ForCausalLM.forward`). Any other model under it holds one
+unclassified module named for it (`PCP`), and V4 one for each setting its
+split prefill is not priced under: its routed experts merged over the group
+(`ATOM_PCP_MOE_MERGE`), a drafter, two-batch overlap.
 """
 
 import dataclasses
@@ -312,6 +326,7 @@ import re
 import torch
 
 from atom.compass.backends.step_roofline import CONTEXT, UNCLASSIFIED, Module
+from atom.compass.backends.work import ELEMENT_BYTES
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -464,6 +479,16 @@ DSA_INDEXER = "atom.models.deepseek_v2.Indexer"
 #: The attentions whose sparse MLA is priced: DeepSeek-V3.2's and GLM-5-Next's.
 DSA = (DSA_ATTENTION, GLM_MLA)
 LAYER = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
+#: The module a walk under prefill context parallelism holds, unclassified,
+#: for a model whose split prefill is not priced.
+PCP = (
+    "prefill context parallelism (each rank's share of a split prefill and "
+    "the gathers over its group)"
+)
+#: The model whose split prefill is priced, and its compressor.
+V4_ROOT, V4_COMPRESSOR = V4 + "DeepseekV4ForCausalLM", V4 + "Compressor"
+#: The bytes of a position, which ATOM holds in int64.
+POSITION = 8
 
 
 def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
@@ -509,6 +534,10 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             )
 
     visit(tree, "", None, 0)
+    from atom.distributed.pcp_utils import pcp_is_enabled
+
+    if pcp_is_enabled():
+        found[:] = _pcp(tree, found)
     found[:] = [_dp_head(m) if m.kind == "lm_head" else m for m in found]
     if drafted is None:
         return found
@@ -589,6 +618,67 @@ def _dp_head(head: Module) -> Module:
         return head
     width = vocab // dp if mode == "all2all" else vocab
     return dataclasses.replace(head, dims=head.dims + (dp, width))
+
+
+def _pcp(tree, found: list[Module]) -> list[Module]:
+    """`found`, the modules of `tree` on a rank of a prefill context-parallel
+    group (module docstring): DeepSeek-V4's split prefill, or an unclassified
+    module for each reason it is not priced."""
+    from atom.config import get_current_atom_config
+    from atom.distributed.pcp_utils import get_pcp_world_size
+    from atom.utils import envs
+
+    if not _is(tree, V4_ROOT):
+        return found + [Module(PCP, UNCLASSIFIED)]
+    config = get_current_atom_config()
+    unpriced = {
+        "the routed experts merged over its group (ATOM_PCP_MOE_MERGE=1)": (
+            envs.ATOM_PCP_MOE_MERGE
+        ),
+        "a drafter": config.speculative_config is not None,
+        "two-batch overlap": config.enable_tbo,
+    }
+    if why := [w for w, on in unpriced.items() if on]:
+        return found + [
+            Module(f"prefill context parallelism with {w}", UNCLASSIFIED) for w in why
+        ]
+    width = get_pcp_world_size()
+    pooled = {f"{n}.norm" for n, m in tree.named_modules() if _is(m, V4_COMPRESSOR)}
+
+    def split(m: Module) -> Module:
+        # On every row: the compressors' pooling, and after the last gather
+        # `compute_logits` and the LM head.
+        whole = m.logits or m.kind == "lm_head" or m.name in pooled
+        return m if whole else dataclasses.replace(m, pcp=width)
+
+    return [split(m) for m in found] + _pcp_gathers(tree, width)
+
+
+def _pcp_gathers(tree, width: int) -> list[Module]:
+    """The gathers of DeepSeek-V4's split prefill over its prefill
+    context-parallel group of `width` ranks, each at the bytes a row it sends
+    (module docstring)."""
+    bf16, found = ELEMENT_BYTES["bf16"], []
+    for name, module in tree.named_modules():
+        layer = LAYER.search(name)
+        at = {"ranks": width, "pcp": width, "layer": int(layer[1]) if layer else -1}
+        if _is(module, V4 + "DeepseekV4Model"):
+            row = module.hc_mult * module.norm.weight.shape[0] * bf16
+            found.append(Module(f"{name}.pcp_gather", "pcp_gather", (row,), **at))
+        if not _is(module, V4 + "DeepseekV4Attention"):
+            continue
+        k = module.head_dim * bf16
+        if module.kv_fp8:
+            from atom.model_ops.v4_kernels.v4_quant import V4_DIM_QK_PACKED, V4_DIM_ROPE
+
+            k = V4_DIM_QK_PACKED + V4_DIM_ROPE * bf16
+        row = k + POSITION
+        found.append(Module(f"{name}.pcp_gather", "pcp_gather", (row,), **at))
+        pairs = module._compressor_streams()
+        if row := sum(c.wkv_gate.weight.shape[0] for c, _ in pairs) * bf16:
+            where = f"{name}.compressors.pcp_gather"
+            found.append(Module(where, "pcp_gather", (row,), **at))
+    return found
 
 
 def drafter(config):

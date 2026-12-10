@@ -1046,6 +1046,46 @@ def test_each_port_a_run_hands_a_server_is_held_from_another_process_first(
     assert squatted == [HELD] * 5  # the clock's first
 
 
+@pytest.mark.parametrize(
+    "prefill, ranks",
+    [
+        (["-tp", "1", "-pcp", "2"], 2),
+        (["-tp", "2", "-pcp", "2"], 4),
+        (["-tp", "2", "-pp", "4"], 8),
+        (["-tp", "8", "--enable-dp-attention"], 8),
+    ],
+    ids=["tp1-pcp2", "tp2-pcp2", "tp2-pp4", "dpa8"],
+)
+def test_a_record_holds_a_handshake_port_for_each_gpu_its_prefill_runs(
+    tmp_path, planted, prefill, ranks
+):
+    """A real 1P1D: the prefill's Mooncake block, a port for each GPU its ATOM
+    arguments run, is held from another process while it serves, and the
+    decode's handshake port is the first past that block."""
+    env, _ = planted
+    words = argv(tmp_path, ["--gpu", "0,1"], prefill=prefill)
+    words[3] = "record"
+    d = tmp_path / "d"
+    script = subprocess.Popen(
+        words, env=env, cwd=tmp_path, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        _until(d / "server.json", script)
+        kv = [
+            json.loads(json.loads((d / f"{side}.argv.json").read_text())[-1])
+            for side in ("prefill", "decode")
+        ]
+        base = kv[0]["handshake_port"]
+        squat = [sys.executable, "-c", SQUAT, *map(str, range(base, base + ranks))]
+        done = subprocess.run(squat, capture_output=True, text=True, check=True)
+    finally:
+        script.send_signal(signal.SIGTERM)
+        script.communicate(timeout=60)
+
+    assert [line.split()[1:] for line in done.stdout.splitlines()] == [HELD] * ranks
+    assert kv[1]["handshake_port"] == base + ranks
+
+
 #: COMPASS_ROUTER_SEED_FROM_ORDER=1's draw for send-order seed 1 under the
 #: default SEED (`atom.compass.drive.router_seed`).
 _ROUTER_SEED_1 = str(

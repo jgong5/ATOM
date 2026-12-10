@@ -396,6 +396,30 @@ def test_a_pipelined_side_counts_every_stage_s_gpus(tmp_path):
     assert got["throughput per GPU"] == pytest.approx(TOKENS_PER_S / 8, rel=1e-12)
 
 
+@pytest.mark.parametrize(
+    "engine, gpus",
+    [
+        # -tp 1 -pcp 2 and -tp 2 -pcp 2: each context rank on GPUs of its own.
+        ({"tensor_parallel_size": 1, "prefill_context_parallel_size": 2}, 2),
+        ({"tensor_parallel_size": 2, "prefill_context_parallel_size": 2}, 4),
+        ({"tensor_parallel_size": 2, "pipeline_parallel_size": 4}, 8),
+        # -tp 8 --enable-dp-attention, whose engines run TP 1 at DP 8.
+        ({"tensor_parallel_size": 1, "data_parallel_size": 8}, 8),
+    ],
+    ids=["tp1-pcp2", "tp2-pcp2", "tp2-pp4", "dpa8"],
+)
+def test_a_run_counts_a_gpu_for_every_rank_its_engine_record_states(
+    tmp_path, engine, gpus
+):
+    run = _run(tmp_path / "real1", 256)
+    stated = {"data_parallel_size": 1} | engine
+    (run / curves.ENGINE_RECORD).write_text(json.dumps(stated))
+
+    assert curves.gpus(run) == gpus
+    got = curves.metrics(run)["throughput per GPU"]
+    assert got == pytest.approx(TOKENS_PER_S / gpus, rel=1e-12)
+
+
 def _sent() -> float:
     """When `RECORDS` sent its earliest record, the warmup's, on the Compass
     clock: aiperf's stamp less the epoch."""
