@@ -492,10 +492,12 @@ def import_aiter_on(arch: str) -> None:
                 os.environ[name] = value
 
 
-def group(tp: int, dp: int, pp: int = 1, stage: int = 0) -> dict:
-    """A TP x DP process group in one process, its transport declined; over
-    `pp` pipeline stages, this process the first TP rank of stage `stage`, as
-    ATOM numbers a stage's ranks, so a model builds that stage's layers.
+def group(tp: int, dp: int, pp: int = 1, stage: int = 0, pcp: int = 1) -> dict:
+    """A TP x DP process group in one process, its transport declined, with
+    `pcp` prefill context-parallel ranks a stage, as a simulated rank builds
+    them; over `pp` pipeline stages, this process the first TP and PCP rank of
+    stage `stage`, as ATOM numbers a stage's ranks, so a model builds that
+    stage's layers.
 
     Every shard is the one a `tp`-way deployment holds and every collective ATOM
     issues is dispatched; aiter's `all_reduce_` and fused all-reduce norms
@@ -508,7 +510,7 @@ def group(tp: int, dp: int, pp: int = 1, stage: int = 0) -> dict:
     from torch.distributed import _functional_collectives as functional
     from torch.testing._internal.distributed.fake_pg import FakeStore
 
-    world, rank = tp * pp * dp, stage * tp
+    world, rank = tp * pcp * pp * dp, stage * tp * pcp
     os.environ.update(RANK=str(rank), LOCAL_RANK="0", WORLD_SIZE=str(world))
     os.environ["HIP_VISIBLE_DEVICES"] = ",".join(map(str, range(world)))
     dist.init_process_group(
@@ -535,7 +537,7 @@ def group(tp: int, dp: int, pp: int = 1, stage: int = 0) -> dict:
     )
     try:
         parallel_state.init_distributed_environment(
-            world_size=tp * pp,
+            world_size=tp * pcp * pp,
             rank=rank,
             backend="fake",
             local_rank=0,
@@ -545,6 +547,7 @@ def group(tp: int, dp: int, pp: int = 1, stage: int = 0) -> dict:
             tensor_model_parallel_size=tp,
             pipeline_model_parallel_size=pp,
             data_parallel_size=dp,
+            prefill_context_model_parallel_size=pcp,
             backend="fake",
         )
     finally:

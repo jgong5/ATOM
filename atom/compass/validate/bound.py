@@ -390,8 +390,9 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
     device with no driver, `arch` declared, its quantization config's layer
     names remapped to the model's modules first, as `model_setup.get_model`
     remaps them (GLM-5.3-Flash's KDA in-projection fusion reads them), its
-    post-load hooks run as a simulated run's are. Above one pipeline stage,
-    stage `stage`'s config and model, built as that stage's ranks build it."""
+    post-load hooks run as a simulated run's are, under its prefill
+    context-parallel group. Above one pipeline stage, stage `stage`'s config
+    and model, built as that stage's ranks build it."""
     import torch
 
     from atom.compass.capture import driverless
@@ -411,6 +412,7 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
         config.parallel_config.data_parallel_size,
         config.pipeline_parallel_size,
         stage,
+        config.prefill_context_parallel_size,
     )
     set_current_atom_config(config)
     from atom.models.registry import support_model_arch_dict
