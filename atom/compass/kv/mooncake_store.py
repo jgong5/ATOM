@@ -373,15 +373,21 @@ PAST_LEASE_GETS = "past_lease_gets"
 ENDPOINT_WAIT_S, ENDPOINT_LOOK_S = 300.0, 0.05
 
 
+#: ``COMPASS_STORE_LP_CLOCK=1`` (opt-in; unset or 0, nothing changes): every
+#: clock read of ATOM's kv_store scheduler (`atom.kv_transfer.offload.kv_store.
+#: scheduler`: its lookup pins, its stats cadence, its save backoff and the
+#: dispatch stamp a load's or save's deadline counts from) takes the LP clock
+#: (`atom.utils.time_shim`), so they move with the simulated run, not with the
+#: wall time its process happens to take. Unset, they read the process's own
+#: monotonic clock.
+LP_CLOCK = "COMPASS_STORE_LP_CLOCK"
+
+
 def _clock_kv_store_scheduler() -> None:
-    """Have the kv_store scheduler's clock reads -- its lookup pins, its save
-    backoff and its loads' dispatch stamps -- take the LP clock in a simulated
-    process (`atom.utils.time_shim`), where mooncake_store's own sites read
-    `clock.now` and the tree's core reads the wall clock."""
-    try:
-        from atom.kv_transfer.offload.kv_store import scheduler
-    except ImportError:  # a tree with no kv_store split
-        return
+    """Under `LP_CLOCK`, the kv_store scheduler's clock reads take the LP
+    clock (`atom.utils.time_shim`)."""
+    from atom.kv_transfer.offload.kv_store import scheduler
+
     import atom.utils.time_shim as shim
 
     scheduler.time = shim
@@ -392,7 +398,8 @@ def substitute() -> None:
     on, and `MultiShell` for a `multi`."""
     from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 
-    _clock_kv_store_scheduler()
+    if switch_on(LP_CLOCK):
+        _clock_kv_store_scheduler()
 
     registry = KVConnectorFactory._registry
     registry["mooncake_store"] = registry["mooncake_store"] | {
