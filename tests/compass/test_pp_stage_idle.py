@@ -181,14 +181,7 @@ def test_a_stage_runs_the_forward_behind_a_connector_only_batch_before_it_idles(
     # connector-only batch, and the next runs forward 1 at once, logging its
     # ack with the forward's TAR: no NER at the idle point between.
     assert asked[6:8] == [("NER", INF, []), ("TAR", 1.5 + C, [ACK_OUT])]
-    assert [kind for kind, *_ in asked] == [
-        "NER",
-        "TAR",
-        "NER",
-        *["NER"] * 4,
-        "TAR",
-        "NER",
-    ]
+    assert [kind for kind, *_ in asked] == ["NER", "TAR", *["NER"] * 5, "TAR", "NER"]
 
 
 def test_the_idle_point_waits_once_a_pass_took_nothing_or_nothing_waits(monkeypatch):
