@@ -178,6 +178,11 @@ def test_a_remote_code_config_keys_alike_once_its_tokenizer_runs_its_module_agai
     # A process of its own, as the check is: transformers places its module
     # cache as it imports, and the model's config module is written there.
     monkeypatch.setenv("HF_MODULES_CACHE", str(tmp_path / "modules"))
+    # The child starts from this process's sys.path, which holds this process's
+    # module cache once a check has run here: its `transformers_modules` would
+    # hide the child's.
+    cached = [p for p in sys.path if pathlib.Path(p, "transformers_modules").is_dir()]
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p not in cached])
 
     before, after, moved = _child(keyed_across_its_tokenizer, str(model))
 

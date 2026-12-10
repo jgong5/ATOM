@@ -2,17 +2,20 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """The step roofline over DeepSeek-V4's prefill split over a prefill
-context-parallel (PCP) group, at ATOM_PCP_MOE_MERGE=0: each module on this
-rank's share of the rows, its TP collectives with them, the sparse attention
-at the mean rank's share of the queries, and the gathers over the group; the
-compressors' pooling, `compute_logits` and the LM head on every row; a decode,
-which ATOM does not split, as without PCP.
+context-parallel (PCP) group: each module on this rank's share of the rows,
+its TP collectives with them, the sparse attention at the mean rank's share of
+the queries, and the gathers over the group; the compressors' pooling,
+`compute_logits` and the LM head on every row; a decode, which ATOM does not
+split, as without PCP. Under ATOM_PCP_MOE_MERGE=1 the routed experts, sharded
+over the group too, gather the group's routed rows on a split prefill and
+reduce-scatter them back, and all-reduce over the group on a decode.
 
 Each is checked against a count by hand at PCP 2, TP 1 and TP 2, on a machine
 with no kernel floor, once memory-bound and once compute-bound. DeepSeek-V4-
-Flash's meta build at -tp 1 -pcp 2 classifies every module, its gathers at
-ATOM's formats; the walk names each setting the split is not priced under;
-and `validate.bound` refuses a record of another PCP width.
+Flash's meta build at -tp 1 -pcp 2 classifies every module at either merge,
+its gathers at ATOM's formats; the walk names each setting the split is not
+priced under, and leaves a merged MoE it does not price unclassified; and
+`validate.bound` refuses a record of another PCP width.
 """
 
 import collections
@@ -32,6 +35,7 @@ from atom.compass.backends.work import (
     allgather,
     allreduce,
     gemm,
+    reduce_scatter,
 )
 from atom.compass.bench import ops
 from atom.compass.run.modules import walk
@@ -58,16 +62,20 @@ V4_FLASH = {
 }
 
 
-def v4(tp: int, pcp: int) -> list[Module]:
+def v4(tp: int, pcp: int, merged: bool = False) -> list[Module]:
     """A V4 layer's modules on a rank of TP `tp`, as the walk reads them under
     a PCP group of `pcp`: each on this rank's share of a split prefill but the
     compressor's norm, `compute_logits`' `hc_head` and the LM head, and the
     gathers of the extend K (an fp8 cache's packed NoPE, bf16 rope and int64
     position, 648 bytes a row) and of the residual's four copies before the
     LM head. Window 4, every 3 tokens compressed, the indexer keeping the top
-    2; one routed expert's 816 bytes, each row to 2 of 8."""
+    2; one routed expert's 816 bytes, each row to 2 of 8, or, `merged` over
+    the group, half its intermediate and bytes over a MoE group `pcp` times
+    the TP group's width."""
     at = {"pcp": pcp}
     moe = (8, 8, 2, 16, 32, tp, 1, 0, 816)
+    if merged:
+        moe = (8, 8, 2, 16 // pcp, 32, tp * pcp, 1, 0, 816 // pcp)
     found = [
         Module("model.embed", "embedding", (16,), ranks=tp, **at),
         Module("layers.0.attn.wo_b", "gemm", (16, 32), ranks=tp, layer=0, **at),
@@ -81,7 +89,16 @@ def v4(tp: int, pcp: int) -> list[Module]:
             **at,
         ),
         Module("layers.0.attn.compressor.norm", "norm", (8,), layer=0),
-        Module("layers.0.ffn.experts", "moe", moe, "fp4", ranks=tp, layer=0, **at),
+        Module(
+            "layers.0.ffn.experts",
+            "moe",
+            moe,
+            "fp4",
+            ranks=tp,
+            layer=0,
+            merged=merged,
+            **at,
+        ),
         Module("model.hc_head", "hc_head", (4, 16), logits=True),
         Module("model.head", "lm_head", (32, 16), ranks=tp),
     ]
@@ -176,6 +193,96 @@ def test_a_decode_is_not_split_and_gathers_nothing(spec, tp):
     )
 
 
+@BOUND
+@pytest.mark.parametrize("tp", [1, 2], ids=["tp1", "tp2"])
+@pytest.mark.parametrize("split", [True, False], ids=["prefill", "decode"])
+def test_a_merged_moe_by_hand(spec, tp, split):
+    step, rows = (PREFILL, 9) if split else (DECODE, 2)
+    # The experts on the step's real rows, at half the intermediate and half
+    # an expert's bytes, each row read in bf16 with its two top-k weights and
+    # ids and written in bf16.
+    experts = Work(
+        {"bf16": 2 * rows * 2 * (16 + 8) * 32},
+        activated_experts(8, 2, rows) * 408 + rows * 144,
+    )
+    if split:
+        # Each rank's 5 rows gathered, bf16 hidden states with fp32 weights
+        # and int32 ids; the group's 10 reduce-scattered back; this rank's 5
+        # all-reduced over TP.
+        exchange = allgather(2, 10 * (32 * 2 + 16))
+        exchange += reduce_scatter(2, 10 * 32 * 2) + allreduce(tp, 5 * 32 * 2)
+    else:
+        # Both rows on each rank, all-reduced over the group, then over TP.
+        exchange = allreduce(2, 2 * 32 * 2) + allreduce(tp, 2 * 32 * 2)
+    by_name = _price(v4(tp, 2, merged=True), step, spec)
+    unmerged = _price(v4(tp, 2), step, spec)
+
+    assert by_name.pop("roofline.moe") == pytest.approx(
+        _module(experts + exchange, spec)
+    )
+    del unmerged["roofline.moe"]
+    assert by_name == pytest.approx(unmerged)
+
+
+class FusedMoE(torch.nn.Module):
+    """ATOM's routed experts by their name."""
+
+
+class MegaMxfp4MoEMethod(SimpleNamespace):
+    """aiter's MegaMoE method by its name."""
+
+
+for cls in FusedMoE, MegaMxfp4MoEMethod:
+    cls.__module__ = "atom.model_ops.moe"
+
+
+@pytest.mark.parametrize(
+    "method, wire, sp, walked",
+    [
+        (SimpleNamespace, None, False, ("moe", (4, 4, 2, 8, 32, 4, 1, 0, 1024), 2)),
+        (SimpleNamespace, "mxfp8", False, None),
+        (MegaMxfp4MoEMethod, None, False, None),
+        (SimpleNamespace, None, True, None),
+    ],
+    ids=["priced", "routed-rows-wire", "mega", "ulysses-sp"],
+)
+def test_a_merged_moe_walks_its_pcp_width_apart_from_dp(
+    monkeypatch, method, wire, sp, walked
+):
+    monkeypatch.setattr(pcp_utils, "get_pcp_world_size", lambda: 2)
+    monkeypatch.setattr(pcp_utils, "pcp_is_enabled", lambda: not sp)
+    # Four bf16 experts, each row to 2, intermediate 16 over a MoE group of
+    # 4: TP 2 folded with PCP 2 (`FusedMoEParallelConfig.make`). As MegaMoE
+    # it holds its copies of two of them, expert-parallel over the 4.
+    moe = FusedMoE()
+    moe.quant_method = method(
+        act_quant=SimpleNamespace(value="bf16"),
+        routed_rows_wire=wire,
+        mega_quant=lambda: "a8w4",
+        intermediate_size=8,
+    )
+    moe.w13_weight = torch.empty(4, 16, 32, dtype=torch.bfloat16, device="meta")
+    moe.global_num_experts, moe.top_k, moe.hidden_size = 4, 2, 32
+    moe._comm_fused_moe, moe.local_num_experts = None, 2
+    for held in ("_mega_w1", "_mega_w1_scale", "_mega_w2", "_mega_w2_scale"):
+        setattr(moe, held, torch.empty(2, 8, dtype=torch.bfloat16, device="meta"))
+    mega = method is MegaMxfp4MoEMethod
+    moe.moe_parallel_config = SimpleNamespace(
+        use_ep=mega, ep_size=4, tp_size=4, low_latency=False, pcp_merge=True
+    )
+    block = torch.nn.Module()
+    block.tp_size, block.experts = 2, moe
+
+    (found,) = [m for m in walk(block) if m.name.endswith("experts")]
+
+    if walked is None:
+        assert (found.kind, found.name) == (UNCLASSIFIED, "FusedMoE at experts")
+    else:
+        # One data-parallel rank; the all-reduce over TP alone.
+        assert (found.kind, found.dims, found.ranks) == walked
+        assert found.merged
+
+
 class DeepseekV4ForCausalLM(torch.nn.Module):
     """A V4 root by its name, holding one bf16 linear the walk prices."""
 
@@ -185,17 +292,16 @@ class DeepseekV4ForCausalLM(torch.nn.Module):
 
 
 DeepseekV4ForCausalLM.__module__ = "atom.models.deepseek_v4"
-MERGED = "the routed experts merged over its group (ATOM_PCP_MOE_MERGE=1)"
 
 
 @pytest.mark.parametrize(
     "merge, drafter, tbo, named",
     [
         ("0", None, False, []),
-        ("1", None, False, [MERGED]),
+        ("1", None, False, []),
         ("0", "mtp", False, ["a drafter"]),
         ("0", None, True, ["two-batch overlap"]),
-        ("1", "mtp", True, [MERGED, "a drafter", "two-batch overlap"]),
+        ("1", "mtp", True, ["a drafter", "two-batch overlap"]),
     ],
     ids=["priced", "merged", "drafter", "tbo", "all"],
 )
@@ -218,10 +324,13 @@ def test_a_v4_walk_under_pcp_names_each_setting_its_split_is_not_priced_under(
     ]
 
 
-def test_the_v4_flash_tp1_pcp2_build_classifies_every_module(tmp_path, monkeypatch):
+@pytest.mark.parametrize("merge", ["0", "1"])
+def test_the_v4_flash_tp1_pcp2_build_classifies_every_module(
+    tmp_path, monkeypatch, merge
+):
     config = json.loads(CONFIG.read_text()) | V4_FLASH
     (tmp_path / "config.json").write_text(json.dumps(config))
-    monkeypatch.setenv("ATOM_PCP_MOE_MERGE", "0")
+    monkeypatch.setenv("ATOM_PCP_MOE_MERGE", merge)
     args = [
         "--model",
         str(tmp_path),
@@ -260,6 +369,14 @@ def test_the_v4_flash_tp1_pcp2_build_classifies_every_module(tmp_path, monkeypat
     }
     pooled = {m.layer for m in modules if m.name.endswith(".compressors.pcp_gather")}
     assert pooled == set(range(2, 43))
+    # The routed experts' intermediate, MoE group and data-parallel widths:
+    # merged, the 2048 sharded over the group, one data-parallel rank and no
+    # TP all-reduce; at merge 0 whole on each rank.
+    moes = {
+        (m.dims[3], m.dims[5:7], m.ranks, m.merged) for m in modules if m.kind == "moe"
+    }
+    merged = (1024, (2, 1), 1, True) if merge == "1" else (2048, (1, 1), 1, False)
+    assert moes == {merged}
 
 
 def test_bound_refuses_a_record_of_another_pcp_width(monkeypatch, tmp_path):
