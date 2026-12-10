@@ -385,12 +385,13 @@ def text(report: dict) -> str:
     return "\n".join(out)
 
 
-def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str):
+def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 0):
     """ATOM's config for its arguments, and the model it builds on the meta
     device with no driver, `arch` declared, its quantization config's layer
     names remapped to the model's modules first, as `model_setup.get_model`
     remaps them (GLM-5.3-Flash's KDA in-projection fusion reads them), its
-    post-load hooks run as a simulated run's are."""
+    post-load hooks run as a simulated run's are. Above one pipeline stage,
+    stage `stage`'s config and model, built as that stage's ranks build it."""
     import torch
 
     from atom.compass.capture import driverless
@@ -404,8 +405,12 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str):
 
     driverless.install(tmpdir, arch)
     config = _config(model, tp, atom_args)
+    config.parallel_config.pipeline_parallel_rank = stage
     driverless.group(
-        config.tensor_parallel_size, config.parallel_config.data_parallel_size
+        config.tensor_parallel_size,
+        config.parallel_config.data_parallel_size,
+        config.pipeline_parallel_size,
+        stage,
     )
     set_current_atom_config(config)
     from atom.models.registry import support_model_arch_dict
@@ -427,18 +432,19 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str):
     return config, tree
 
 
-def walked(atom_args, arch: str) -> list:
+def walked(atom_args, arch: str, stage: int = 0) -> list:
     """The modules `run.modules.walk` reads off the model a server's ATOM
     arguments `atom_args` build, `arch` declared, and off its block drafter
-    (`run.modules.drafter`), as a simulated run walks them. It declares a device
-    process-wide, so it runs in a process of its own."""
+    (`run.modules.drafter`), as a simulated run walks them; above one pipeline
+    stage, stage `stage`'s, built at its own stage rank (`_build`). It declares
+    a device process-wide, so it runs in a process of its own."""
     from atom.compass.drive import runfile
     from atom.compass.run.modules import drafter, walk
 
     engine, kept = runfile._engine_args(atom_args), runfile.engine_only(atom_args)
     with tempfile.TemporaryDirectory(prefix="compass-walk-") as tmpdir:
         config, tree = _build(
-            engine.model, engine.tensor_parallel_size, kept, arch, tmpdir
+            engine.model, engine.tensor_parallel_size, kept, arch, tmpdir, stage
         )
         drafted = drafter(config)
     return walk(tree, drafted)
