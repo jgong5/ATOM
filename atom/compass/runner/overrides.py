@@ -327,6 +327,15 @@ COST_WINDOW_ENV = "COMPASS_COST_WINDOW"
 #: would, and the drafter's target resolution (`atom.spec_decode.drafter`) its
 #: base model. Unset, the stand-in has no such attribute and they fall back.
 EXPOSE_LANGUAGE_MODEL = "COMPASS_EXPOSE_LANGUAGE_MODEL"
+
+
+def exposes_language_model(pp_size: int, tree: Any) -> bool:
+    """Whether the stand-in over `tree` answers `language_model`
+    (`EXPOSE_LANGUAGE_MODEL`): a pipeline stage's, or a mono tree's."""
+    inner = getattr(tree, "language_model", tree)
+    return switch_on(EXPOSE_LANGUAGE_MODEL) and (pp_size > 1 or hasattr(inner, "_mono"))
+
+
 #: Host-entry fields that earlier MiniMax-M3.1 fits wrote beside `LAUNCH_POOL`
 #: (#3720) and that a run file may still carry: this tree
 #: prices neither, and reads neither past accepting it.
@@ -2370,12 +2379,8 @@ class NonAllocatingRunner(
         with FactoriesOnMeta(), simulated_arch(), ple_table_placed_on_device():
             model.tree = model_class(config)
             process_weights_after_loading(model.tree)
-        inner = getattr(model.tree, "language_model", model.tree)
-        if switch_on(EXPOSE_LANGUAGE_MODEL) and (
-            int(_config_field(self, "pipeline_parallel_size") or 1) > 1
-            or hasattr(inner, "_mono")
-        ):
-            model.exposes_language_model = True
+        pp = int(_config_field(self, "pipeline_parallel_size") or 1)
+        model.exposes_language_model = exposes_language_model(pp, model.tree)
         from atom.compass import run
 
         run.runner(self, model.tree)

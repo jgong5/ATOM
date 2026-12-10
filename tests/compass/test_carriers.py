@@ -335,3 +335,21 @@ def test_a_new_connection_mark_rides_last_in_the_compass_entry():
         False,
         False,
     ]
+
+
+@pytest.mark.parametrize(
+    "value, done", [(None, False), ("", False), ("all", False), ("done", True)]
+)
+def test_the_stream_clock_reads_done_or_all_and_refuses_any_other_value(
+    monkeypatch, value, done
+):
+    from atom.compass import carriers
+
+    if value is None:
+        monkeypatch.delenv(carriers.STREAM_CLOCK_ENV, raising=False)
+    else:
+        monkeypatch.setenv(carriers.STREAM_CLOCK_ENV, value)
+    assert carriers.stream_clock_done() is done
+    monkeypatch.setenv(carriers.STREAM_CLOCK_ENV, "1")
+    with pytest.raises(ValueError, match=r"ATOM_COMPASS_STREAM_CLOCK='1' is refused"):
+        carriers.stream_clock_done()

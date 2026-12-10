@@ -453,3 +453,56 @@ def test_under_the_cost_window_each_line_is_as_before_plus_its_forwards_window(s
         assert line["t_s"] == clock <= l0 <= l1 <= d1 and d0 >= line["t_s"]
         assert l1 - l0 == pytest.approx(line["W_launch"], abs=1e-12)
         clock += charge
+
+
+@pytest.mark.parametrize(
+    "switch, pp, mono, exposed",
+    [
+        (None, 4, False, False),
+        ("0", 1, True, False),
+        ("1", 4, False, True),
+        ("1", 1, True, True),
+        ("1", 1, False, False),
+    ],
+)
+def test_the_stand_in_answers_language_model_only_under_its_switch(
+    monkeypatch, switch, pp, mono, exposed
+):
+    """``COMPASS_EXPOSE_LANGUAGE_MODEL=1``: a pipeline stage's or a mono tree's
+    stand-in answers `language_model` with the tree's language model, which
+    ATOM's readers that walk it then reach; unset or 0, it has no such attribute."""
+    if switch is None:
+        monkeypatch.delenv(overrides.EXPOSE_LANGUAGE_MODEL, raising=False)
+    else:
+        monkeypatch.setenv(overrides.EXPOSE_LANGUAGE_MODEL, switch)
+    language_model = SimpleNamespace(lm_head="the tree's head")
+    if mono:
+        language_model._mono = object()
+    model = overrides.UnbuiltModel(SimpleNamespace)
+    model.tree = SimpleNamespace(language_model=language_model)
+    model.exposes_language_model = overrides.exposes_language_model(pp, model.tree)
+    assert hasattr(model, "language_model") is exposed
+    if exposed:
+        assert model.language_model is language_model
+
+
+def test_the_language_model_switch_refuses_a_value_but_1_or_0(monkeypatch):
+    monkeypatch.setenv(overrides.EXPOSE_LANGUAGE_MODEL, "yes")
+    refused = r"COMPASS_EXPOSE_LANGUAGE_MODEL='yes' is refused"
+    with pytest.raises(ValueError, match=refused):
+        overrides.exposes_language_model(4, SimpleNamespace())
+
+
+@pytest.mark.parametrize("vector", [{"stage_prefill": {"a": 1.0}}, {"draft_stage": 3}])
+def test_a_law_stating_stage_parts_beside_stage_vectors_is_refused(vector):
+    assert compass_run.stage_vectors(vector) is True
+    assert compass_run.stage_vectors({"stages": [{}, {}]}) is False
+    with pytest.raises(ValueError, match="stage_prefill or draft_stage beside them"):
+        compass_run.stage_vectors({"stages": [{}, {}], **vector})
+
+
+def test_a_host_entry_with_stage_parts_is_refused_under_stage_vectors():
+    host = {"laws": {"x": 1.0}}
+    assert compass_run.stage_host(host, {"draft_stage": 3}, None) is host
+    with pytest.raises(ValueError, match="holds a part per stage under stages"):
+        compass_run.stage_host({"stages": [host, host]}, {"draft_stage": 3}, None)

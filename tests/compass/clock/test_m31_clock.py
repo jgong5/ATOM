@@ -621,3 +621,10 @@ def test_the_lp_takes_the_wider_rule_only_from_a_grant_with_the_horizon():
         for t in (1.0, 1.001, 1.002):  # essential NERs, as a decode engine's KV drain
             assert rt.next_event(t) == t
         assert len(rt.conn.sent) == calls
+
+
+def test_the_router_cause_is_refused_without_the_tar_cut():
+    refused = r"COMPASS_CA_ROUTER_CAUSE=1 is refused without COMPASS_CA_TAR_CUT=1"
+    with pytest.raises(ValueError, match=refused):
+        ClockAuthority(_loop_table(), router_cause=True)
+    ClockAuthority(_loop_table(), router_cause=True, tar_cut=True)

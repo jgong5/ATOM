@@ -806,3 +806,23 @@ def test_the_draft_keys_switch_is_refused_by_name(monkeypatch):
 def test_an_entry_stating_draft_chunk_bytes_is_refused_as_unknown():
     with pytest.raises(MooncakeStoreRefusal, match="unknown draft_chunk_bytes"):
         check_entry(_entry(draft_chunk_bytes=2))
+
+
+@pytest.mark.parametrize("switch", ["1", "0", None])
+def test_the_kv_store_scheduler_reads_the_lp_clock_only_under_its_switch(
+    monkeypatch, factory, switch
+):
+    """``COMPASS_STORE_LP_CLOCK=1``: the Store's substitute has ATOM's kv_store
+    scheduler read the LP clock; unset or 0 it leaves the scheduler's clock alone."""
+    import time
+
+    import atom.utils.time_shim as shim
+    from atom.kv_transfer.offload.kv_store import scheduler
+
+    monkeypatch.setattr(scheduler, "time", time)
+    if switch is None:
+        monkeypatch.delenv(ms.LP_CLOCK, raising=False)
+    else:
+        monkeypatch.setenv(ms.LP_CLOCK, switch)
+    ms.substitute()
+    assert scheduler.time is (shim if switch == "1" else time)
