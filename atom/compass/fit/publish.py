@@ -4,7 +4,9 @@
 A fit reads record directories, each with the client runs its server served,
 by their exports (`--client-run RECORD EXPORT`, in the order they ran), and a
 fit taking replayed batches reads step measurements too, each named by the
-token `Key.token` prints; it loads their samples under one configuration
+token `Key.token` prints, or by a `measure steps --out` directory, which
+stands for the tokens its `MEASUREMENTS` lists and is no record though it
+holds run.json; it loads their samples under one configuration
 (`samples.load`). A record no `--client-run` names refuses: its steps would
 name no trace they served. A deployment's export names decode's response ids,
 so a RECORD that is one of its prefill instances, `prefill/` or `prefill<k>/`
@@ -69,6 +71,9 @@ FLOOR = "device.profiler_floor_s"
 NO_PTL = "the records carry no PTL state; --ptl states their cards' state"
 #: The rank a fit whose key states no layout writes at.
 RANK = Topology().ranks()[0]
+#: The file in `measure steps --out` listing its replayed and ragged views'
+#: tokens.
+MEASUREMENTS = "measurements.json"
 #: The engine fields the `measure ops` points a trace run's drafter kernels take
 #: their own lengths from share with its records: what changes a kernel.
 SAME_OPS = (
@@ -97,7 +102,8 @@ def parser(prog: str, description: str) -> argparse.ArgumentParser:
         "inputs",
         nargs="+",
         metavar="INPUT",
-        help="record directories, and step_measurement tokens where the fit takes them",
+        help="record directories, and where the fit takes step measurements, "
+        "measure steps --out directories or step_measurement tokens",
     )
     p.add_argument(
         "--client-run",
@@ -134,7 +140,11 @@ def inputs(args, sources, ops=()) -> tuple[list, dict]:
     records' model, platform, source root and `SAME_OPS`."""
     from atom.compass.fit import ops as fit_ops
 
-    runs = {Path(i): [] for i in args.inputs if (Path(i) / "run.json").is_file()}
+    runs = {
+        Path(i): []
+        for i in args.inputs
+        if (Path(i) / "run.json").is_file() and not (Path(i) / MEASUREMENTS).is_file()
+    }
     tokens = [i for i in args.inputs if Path(i) not in runs]
     if tokens and "replay" not in sources:
         raise ValueError(
@@ -160,7 +170,9 @@ def inputs(args, sources, ops=()) -> tuple[list, dict]:
             "runs its server served, so the fit records the traces they sent"
         )
     store = ArtifactStore(args.store)
-    measurements = [store.key_from_token(Kind.STEP_MEASUREMENT, t) for t in tokens]
+    # A list may name an entry another names too; it is one sample.
+    listed = dict.fromkeys(t for i in tokens for t in _listed(i))
+    measurements = [store.key_from_token(Kind.STEP_MEASUREMENT, t) for t in listed]
     floored = None
     if ops:
         points, measured, keyed = fit_ops.read(store, map(Path, ops))
@@ -204,6 +216,18 @@ def inputs(args, sources, ops=()) -> tuple[list, dict]:
         "platform": ran,
         "readings": here,
     }
+
+
+def _listed(name: str) -> list[str]:
+    """The step measurement tokens the input `name` stands for: those the
+    `MEASUREMENTS` of a `measure steps --out` lists, else `name` itself. A list
+    naming none refuses: its run measured no replayed or ragged view."""
+    path = Path(name) / MEASUREMENTS
+    if not path.is_file():
+        return [name]
+    if not (tokens := read_json(path)):
+        raise ValueError(f"{path} lists no replayed or ragged view measure steps took")
+    return tokens
 
 
 def _floor(store, runs, measurements, ptl) -> float:
