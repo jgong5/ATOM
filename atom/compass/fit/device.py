@@ -52,7 +52,7 @@ from atom.compass.artifacts import (
     member_name,
     roots_for,
 )
-from atom.compass.backends.json_file import read_json
+from atom.compass.backends.json_file import copy_token
 from atom.compass.spec import MachineSpec
 from atom.compass.spec.layers import (
     BANDWIDTH,
@@ -154,24 +154,12 @@ def _records(store: ArtifactStore, named: list[str]) -> tuple[dict, dict]:
 
 def _token(record: str) -> str:
     """The token RECORD `record` names: the one the copy `COPY` states, given
-    `measure device`'s --out or that copy; else `record` itself. A directory
-    holding no copy, and a file that is no copy or copies another kind, refuse
-    naming the path."""
-    path = Path(record)
-    copy = path / COPY if path.is_dir() else path
-    if not copy.is_file():
-        if path.is_dir():
-            raise ValueError(f"{path} holds no {COPY}, the copy measure device writes")
-        return record
-    stated = read_json(copy)
-    if not (isinstance(stated, dict) and {"key", "token"} <= stated.keys()):
-        raise ValueError(f"{copy} is no copy of an entry: it states no key and token")
-    if copy.name != COPY:
-        raise ValueError(
-            f"{copy} is a copy of a {copy.stem} entry; RECORD names a "
-            f"{Kind.PROBE_RECORD} entry"
-        )
-    return stated["token"]
+    `measure device`'s --out or that copy (`json_file.copy_token`); else
+    `record` itself, but a file that is no copy refuses naming the path."""
+    token = copy_token(record, Kind.PROBE_RECORD, "RECORD")
+    if token is None and Path(record).is_file():
+        raise ValueError(f"{record} is no copy of an entry: it states no key and token")
+    return record if token is None else token
 
 
 def readings(
