@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """The M3.1 1P1D decode side: decode admission (`pd_admission`) over the simulated connector, as over Mooncake's
 consumer; `deploy.sh`'s per-side kv settings (PREFILL_KV_EXTRA / DECODE_KV_EXTRA); the KV pool pinned to the real
-record's count (``COMPASS_KV_BLOCKS``); a finished receive reported N polls late (``COMPASS_KV_RECV_POLLS``).
+record's count (``COMPASS_KV_BLOCKS``); a finished receive reported N polls late (``COMPASS_KV_RECV_POLLS``); a
+write landed (``ATOM_PD_MINIMAX_LANDING``) only where ATOM lands it.
 
 The engines are `test_kv_remote_prefill`'s (real schedulers stepped in `EngineCore`'s order on scripted clocks); the
 deployment is `test_deploy_sh`'s planted one."""
@@ -13,8 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 from test_deploy_sh import _until, argv, planted  # noqa: F401  a fixture
+from test_dp_slice import DP_MACHINE
 from test_kv_remote_prefill import PROMPT, SEND, R, admit, at, geometry, pd, prefilled  # noqa: F401  fixtures
+from test_pd_planned_block import CUT_STAGES, CUT_WRITES, _connector, publish, served  # noqa: F401  a fixture
 
+from atom.compass import run as compass_run
 from atom.compass.kv import connector
 from atom.compass.runner import overrides
 from atom.kv_transfer.disaggregation.pd_admission import PdAdmissionController
@@ -148,3 +152,31 @@ def test_recv_polls_reports_a_receive_that_many_polls_late():
     assert connector.RECV_POLLS == "COMPASS_KV_RECV_POLLS"
     assert _polls(1) == [[], ["a"], ["b"], [], []]  # unset: one poll behind, as the engine's aggregation reads it
     assert _polls(3) == [[], [], [], ["a"], ["b"]]
+
+
+# -- ATOM_PD_MINIMAX_LANDING: a write landed only where ATOM lands it ---------------------------------------------
+
+M3 = SimpleNamespace(architectures=["MiniMaxM3SparseForCausalLM"])
+
+
+@pytest.mark.parametrize(
+    "hf, dcp, lands", [(M3, 1, True), (M3, 2, False), (None, 1, False)], ids=["minimax-m3", "dcp2", "other-model"]
+)
+def test_a_wider_decode_takes_the_write_landed_only_where_atom_lands_it(  # noqa: F811
+    served, tmp_path, monkeypatch, hf, dcp, lands
+):
+    """With ATOM's landing switch on, a TP4 decode under DP attention, which no head cut serves, takes a TP1
+    prefill's write landed, its TP times its block per prefill block, only where ATOM's connector lands it
+    (`staging_config.minimax_landing_admitted`: MiniMax-M3 without DCP). On any other model, or under DCP, the two
+    sides' blocks are compared as without the switch, and refused."""
+    monkeypatch.setenv("ATOM_PD_MINIMAX_LANDING", "1")
+    served(machine=DP_MACHINE, **{compass_run.PREFILL_PP: 4})
+    for k, block in enumerate(CUT_STAGES):
+        publish(tmp_path, f"engine-P-pp{k}", block)
+    publish(tmp_path, "engine-D", 1200, tp=4, heads_tp=1)
+    config = {"hf_config": hf, "decode_context_parallel_size": dcp}
+    if lands:
+        assert [m.bytes_per_block for m in _connector("kv_consumer", **config)._transfer] == CUT_WRITES
+        return
+    with pytest.raises(ValueError, match="engine-D at TP 4 .* 1200 B and engine-P"):
+        _connector("kv_consumer", **config)

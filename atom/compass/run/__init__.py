@@ -1710,7 +1710,7 @@ def _bind_transfer(config, run: dict) -> None:
     its pool."""
     from atom.compass.kv import TRANSFER_KEY
 
-    _pd_kv(config)[TRANSFER_KEY] = _planned_transfer
+    _pd_kv(config)[TRANSFER_KEY] = functools.partial(_planned_transfer, config)
 
 
 def publish_transfer(
@@ -1785,11 +1785,11 @@ def _head_cut(planned: dict, prefill: list[str]) -> dict:
     return out
 
 
-def _planned_transfer() -> tuple:
+def _planned_transfer(config) -> tuple:
     """One transfer model per prefill stage, each pricing the block, the state
     slot and the staging row that stage's runner planned, once every engine of
     the prefill-decode run, each member and stage, has published them
-    (`publish_transfer`).
+    (`publish_transfer`). `config` is this engine's.
 
     Refused unless every deployment plans one block, one slot and one row,
     each summed over its stages, and every prefill deployment splits them
@@ -1798,13 +1798,18 @@ def _planned_transfer() -> tuple:
     decode TP rank its own KV heads and a whole copy of every region not split
     by head, so a decode at heads TP ``h`` plans a block between the prefill's
     ``1/h`` and all of it, and the ``h`` ranks receive ``h`` of its blocks,
-    which the stages' writes carry in proportion to their blocks. Under ATOM's
-    own MiniMax landing switch (``ATOM_PD_MINIMAX_LANDING``, opt-in) a decode
-    at a wider TP than the prefill's lands it instead, its TP times its block
-    per prefill block, each stage's write rounded to the byte."""
+    which the stages' writes carry in proportion to their blocks. Where ATOM
+    lands a write (`staging_config.minimax_landing_admitted`: its MiniMax
+    landing switch ``ATOM_PD_MINIMAX_LANDING``, opt-in, on MiniMax-M3 without
+    decode context parallelism), a decode at a wider TP than the prefill's
+    lands it instead, its TP times its block per prefill block, each stage's
+    write rounded to the byte."""
     import dataclasses
 
     from atom.compass.kv import Scope, TransferModel
+    from atom.kv_transfer.disaggregation.staging_config import (
+        minimax_landing_admitted,
+    )
 
     run = spec()
     if not _block_file(Path(os.environ[NOW_ENV])).exists():
@@ -1819,10 +1824,10 @@ def _planned_transfer() -> tuple:
         stages = planned.setdefault(deployment + dot + member, {})
         stages[int(stage or 0)] = published
     prefill = [u for u in planned if u.startswith(f"{ENGINE.name}-P")]
-    # ATOM's own MiniMax P/D landing switch, as the engine's Mooncake
-    # connector reads it in this process (opt-in): it, not the head cut,
-    # prices a wider decode's block.
-    landing, lands = 1.0, bool(envs.ATOM_PD_MINIMAX_LANDING)
+    # ATOM's own MiniMax P/D landing, where the engine's Mooncake connector
+    # admits it for this engine's config: it, not the head cut, prices a
+    # wider decode's block.
+    landing, lands = 1.0, minimax_landing_admitted(config)
     received = {} if lands else _head_cut(planned, prefill)
     for key, what in (
         ("block_bytes", "KV block"),
@@ -1842,7 +1847,7 @@ def _planned_transfer() -> tuple:
                 and tp_u > tp_p
                 and tp_u * sum(b) >= sum(first) > sum(b)
             ):
-                # ATOM_PD_MINIMAX_LANDING=1: a decode at a wider TP than
+                # Where ATOM lands: a decode at a wider TP than
                 # prefill's (the 1P2D recipe's TP1 PP4 prefill landing on TP4
                 # decodes, as ATOM's landing does): each decode rank takes its own
                 # block, its head slice of each sharded region and each
@@ -1884,7 +1889,7 @@ def _planned_transfer() -> tuple:
             # Under a head cut each stage's write carries its block's share of
             # what the decode ranks receive (`_head_cut`): a stage whose split
             # and whole regions stand in another ratio than the others' is
-            # priced at the mean. Under the landing switch, its block at the
+            # priced at the mean. Where ATOM lands, its block at the
             # landing's scale. Its whole block otherwise.
             round(s["block_bytes"] * landing)
             if lands
@@ -2652,10 +2657,6 @@ def frontend(config):
             "workers, and a simulated start joins TP x PCP ranks; Ulysses SP's "
             "ranks are not laid out"
         )
-    from atom.compass.run import fastjson
-
-    if fastjson.wanted():  # opt-in: COMPASS_FASTJSON or COMPASS_SEND_FLOOR
-        fastjson.install()
     pc = config.parallel_config
     rapid = config.enable_rapidserve
     if rapid != run.get(RAPIDSERVE, False):

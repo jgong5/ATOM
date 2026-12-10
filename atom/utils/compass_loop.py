@@ -200,6 +200,7 @@ from atom.compass.carriers import (
     tracestate_new_conn,
     with_relay_stamp,
 )
+from atom.compass.switches import switch_on
 from atom.utils import clock
 from atom.utils.clock import DIAG_S, job
 
@@ -1190,9 +1191,10 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
         # cancel's, until its request's handler ends (`send_floor`).
         self.unsettled: set = set()
         self.cancel_waits: dict = {}
-        if os.environ.get(SEND_FLOOR_ENV, "0") not in ("", "0"):
+        if switch_on(SEND_FLOOR_ENV):
             self.rt.on_trigger = lambda ch, seq: self.unsettled.add((ch, seq))
             self.rt.floor_fn = self.send_floor
+            settle_at_engine_send()
         self.stopped = None  # the signal that stopped the run, by name
         # After the run's end: uvicorn's server it asked to exit, and what a
         # stop signal then did, ``{"signal", "cancelled"}`` (`stop_run`).
@@ -3002,8 +3004,9 @@ def _one_message(body: list[dict]) -> list[dict]:
     return [{"type": "http.request", "body": whole, "more_body": False}]
 
 
-#: ``1`` states a send floor (`CompassEventLoop.send_floor`); unset or ``0``,
-#: none (opt-in, M3.1 kit word).
+#: ``1`` states a send floor (`CompassEventLoop.send_floor`), a request's
+#: trigger settled once the request reaches its engine (`settle_at_engine_send`);
+#: unset or ``0``, none (opt-in, M3.1 kit word).
 SEND_FLOOR_ENV = "COMPASS_SEND_FLOOR"
 #: ``1``: a station job is placed on the loop's own turns only, by a charge or
 #: once the loop is idle at its instant, never by its thread's post: the loop
@@ -3021,6 +3024,34 @@ def settle_trigger() -> None:
     if key is not None and rt is not None and rt.loop is not None:
         if threading.current_thread() is rt.owner:
             rt.loop.settle(key)
+
+
+#: The attribute marking an ``add_request`` that `settle_at_engine_send` wrapped.
+_SETTLES = "compass_settles_trigger"
+
+
+def settle_at_engine_send() -> None:
+    """Have every engine manager's ``add_request`` in this process settle the
+    trigger of the request it sends to its engine (`settle_trigger`), once a
+    process: under the send floor, a trigger is unsettled until then."""
+    from atom.model_engine import engine_core_mgr
+
+    for cls in vars(engine_core_mgr).values():
+        add_request = vars(cls).get("add_request") if isinstance(cls, type) else None
+        if add_request is not None and not getattr(add_request, _SETTLES, False):
+            cls.add_request = _settling(add_request)
+
+
+def _settling(add_request):
+    """`add_request`, which settles the trigger of the request it sends."""
+
+    def added(self, *args, **kwargs):
+        out = add_request(self, *args, **kwargs)
+        settle_trigger()
+        return out
+
+    setattr(added, _SETTLES, True)
+    return added
 
 
 def _intake_jitter(scope) -> float:
