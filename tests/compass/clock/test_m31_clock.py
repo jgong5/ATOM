@@ -290,6 +290,22 @@ def test_the_horizon_rides_the_wire_and_its_absence_changes_nothing():
     assert back.horizon == 7.25 and back == plain
 
 
+def test_a_stop_s_mark_rides_both_frames_and_a_grant_without_it_frames_as_before():
+    plain = Released({"x": [(0, 1.0)]})
+    plain.ceiling = 2.0
+    assert "stopped" not in wire._grant_out(None, INF, plain)
+    assert wire._grant_packed(None, INF, plain) == (wire.GRANT, INF, dict(plain), 2.0)
+    assert wire._grant_in(wire._grant_out(None, INF, plain))[2].stopped is False
+    stop = Released({"x": [(0, 1.0)]})
+    stop.stopped = True
+    json_back = wire._grant_in(wire._grant_out(None, INF, stop))[2]
+    binary_back = wire._unpacked(wire._grant_packed(None, INF, stop))[2]
+    for back in (json_back, binary_back):
+        assert back.stopped is True and back == stop
+    with pytest.raises(TypeError, match="a grant is"):
+        wire._unpacked((wire.GRANT, INF, {}, None, {"stopped": 1}))
+
+
 def test_a_stage_states_the_floor_only_in_an_empty_bounded_poll_once_a_grant_carried_the_horizon():
     rt = type("Rt", (), {})()
     rt.work, rt.horizon, rt.floor_fn, rt.quiet_ok, rt.calls = False, 5.0, None, False, 0

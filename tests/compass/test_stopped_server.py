@@ -44,7 +44,7 @@ from test_vertical_slice import _run_file
 from atom.compass import clock_transport
 from atom.compass import run as compass_run
 from atom.compass.carriers import tracestate_with
-from atom.compass.clock import NER, PARK, TAR, LpId, single_engine_table
+from atom.compass.clock import NER, PARK, TAR, LpId, Released, single_engine_table
 from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.sequence import SequenceStatus
 from atom.utils import clock, get_open_zmq_ipc_path, make_zmq_socket, zmq_shim
@@ -516,6 +516,8 @@ def test_a_stop_hands_a_dp_member_what_was_held_for_it(tmp_path, held_by):
     assert [(g, {c: r for c, r in held.items() if r}) for g, held in dp0] == [
         (inf, {req0: [(0, 0.25)]})
     ]
+    # Marked as a stop's, so dp0 names what the stop cut off rather than refuse it.
+    assert [held.stopped for _, held in dp0] == [True]
     assert [at for _, _, at, _, ch, *_ in ca.steps.rows if ch == req0] == [0.25]
 
 
@@ -631,7 +633,9 @@ def test_an_engine_whose_step_a_stop_ends_hands_in_as_at_the_finish(
     monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
     monkeypatch.setattr(compass_run, "_member", None)
     sent = []
-    conn = SimpleNamespace(send=sent.append, recv=lambda: (math.inf, {}))
+    stop = Released()
+    stop.stopped = True  # a stop's +inf grant, as the run's authority marks it
+    conn = SimpleNamespace(send=sent.append, recv=lambda: (math.inf, stop))
     engine = LPRuntime(compass_run.ENGINE, TABLE, conn)
     engine.start_run()
     monkeypatch.setattr(clock, "_installed", engine)

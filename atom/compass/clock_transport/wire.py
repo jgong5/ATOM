@@ -28,7 +28,8 @@ A message is a tuple, one of these shapes:
   `floor`), its `promises` ``[]`` when it promises none;
 * ``("GRANT", G, released)`` -- the reply, `released` being
   ``{channel: [(seq, arrival)]}`` and, when it has them, its ``ceiling``,
-  ``wide`` and ``horizon`` (`Released`); ``("GRANT", G, released, k)`` also marks the end of client
+  ``wide`` and ``horizon``, and ``stopped`` for a stop's ``+inf`` grant
+  (`Released`); ``("GRANT", G, released, k)`` also marks the end of client
   run `k`;
 * ``("REFUSED", error, reason, table)`` -- the request was refused; `error` names
   the exception the requester raises, and `table` is the LP table a `ClockAbort`
@@ -281,6 +282,8 @@ def _grant_out(_, g, released, *ended) -> dict:
         body["wide"] = _out(released.wide)
     if getattr(released, "horizon", None) is not None:
         body["horizon"] = _out(released.horizon)
+    if getattr(released, "stopped", False):
+        body["stopped"] = True
     return body
 
 
@@ -295,6 +298,8 @@ def _grant_in(body) -> tuple:
         released.wide = _in(body["wide"])
     if "horizon" in body:
         released.horizon = _in(body["horizon"])
+    if body.get("stopped") is True:
+        released.stopped = True
     ended = (body["ended"],) if "ended" in body else ()
     return (GRANT, _in(body["G"]), released, *ended)
 
@@ -330,7 +335,8 @@ def _bind_packed(_, lp, member=None) -> tuple:
 
 #: A grant's fields past its ceiling that a binary frame carries in a trailing
 #: dict, present only when the grant has one (`Released`'s ``wide`` and
-#: ``horizon``); a grant with neither is the frame it was without them.
+#: ``horizon``, and ``stopped`` only when true); a grant with none is the frame
+#: it was without them.
 _GRANT_EXTRAS = ("wide", "horizon")
 
 
@@ -341,6 +347,8 @@ def _grant_packed(_, g, released, *ended) -> tuple:
     extras = {
         k: v for k in _GRANT_EXTRAS if (v := getattr(released, k, None)) is not None
     }
+    if getattr(released, "stopped", False):
+        extras["stopped"] = True
     return (GRANT, g, dict(released), ceiling, *ended, *((extras,) if extras else ()))
 
 
@@ -359,14 +367,20 @@ def _bind_unpacked(_, lp, *member) -> tuple:
 def _grant_unpacked(_, g, released, ceiling, *ended) -> tuple:
     extras = ended[-1] if ended and type(ended[-1]) is dict else {}
     ended = ended[:-1] if extras else ended
-    if type(released) is not dict or len(ended) > 1 or extras.keys() - set(_GRANT_EXTRAS):
+    if (
+        type(released) is not dict
+        or len(ended) > 1
+        or extras.keys() - {*_GRANT_EXTRAS, "stopped"}
+        or extras.get("stopped", True) is not True
+    ):
         raise TypeError(
-            "a grant is (GRANT, G, {channel: releases}, ceiling[, run][, {wide, horizon}])"
+            "a grant is (GRANT, G, {channel: releases}, ceiling[, run]"
+            "[, {wide, horizon, stopped}])"
         )
     out = Released(released)
     out.ceiling = None if ceiling is None else _number(ceiling)
     for k, v in extras.items():
-        setattr(out, k, _number(v))
+        setattr(out, k, v if k == "stopped" else _number(v))
     return (GRANT, _number(g), out, *ended)
 
 

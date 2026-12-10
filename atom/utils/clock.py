@@ -175,9 +175,9 @@ class LPRuntime:
     QUIET_STEPS = 4096
 
     class RunEnded(RuntimeError):
-        """A clock call after the ``+inf`` grant that ended the run, or, on an
-        owner that `unwinds`, the TAR that grant answered: the run is over, so
-        no time can be given to what asked."""
+        """After a stop's ``+inf`` grant (`stop_ended`), a clock call, or, on
+        an owner that `unwinds`, the TAR that grant answered: the run is over,
+        so no time can be given to what asked."""
 
     def __init__(
         self,
@@ -277,14 +277,18 @@ class LPRuntime:
         self.before_inf: float | None = None
         # Sends offered off the owner (`offer`), in order, not yet made.
         self.offers: list = []
-        # Whether a TAR the ``+inf`` grant answers raises `RunEnded`, so the
-        # owner leaves the step it was pricing at the run's end rather than
-        # finish it past that end: an engine's (`atom.compass.run.engine_loop`).
+        # Whether a TAR a stop's ``+inf`` grant answers raises `RunEnded`, so
+        # the owner leaves the step it was pricing at the run's end rather
+        # than finish it past that end: an engine's (`atom.compass.run.engine_loop`).
         self.unwinds = False
+        # Whether the ``+inf`` grant was a stop's (`Released.stopped`): the run
+        # ended where a signal found it, not at the finish, where every LP waits.
+        self.stop_ended = False
         # Stamped frames a stop's ``+inf`` grant left unreleased, read before
         # or after it, as ``(channel, seq, arrival)``: each sender logged its
         # send with a request that reached the authority after the stop had
-        # finished the run, so no grant releases it (`check_arrival`).
+        # finished the run, so no grant releases it (`check_arrival`). At the
+        # finish such a frame is a straggler, as before it.
         self.cut_off: list[tuple[str, int, float]] = []
         # The send floor stated with each TAR and NER (`floor_fn`, None for
         # none), and the trigger messages it is told of as they are released:
@@ -456,9 +460,9 @@ class LPRuntime:
     def _rounds(self, rounds: list) -> None:
         """TAR through `rounds`, answering one below the ceiling itself. A grant
         short of the last released a message on an offering channel at its
-        arrival: the rounds left are asked again. A grant to ``+inf``, a stop's,
-        ends the run here as `take_grant`'s does, and asks none of the rounds
-        left, which would fall past its end; an owner that `unwinds` leaves
+        arrival: the rounds left are asked again. A grant to ``+inf`` asks none
+        of the rounds left, which would fall past the run's end; a stop's ends
+        the run here as `take_grant`'s does, and an owner that `unwinds` leaves
         with `RunEnded`. Under `stop_fn` a round past the next stop, or more
         than `stop_every` past the clock, is asked to there first, and
         `on_stop` called there, as at a grant that released a message on an
@@ -478,12 +482,13 @@ class LPRuntime:
             else:
                 self._own_step("TAR", t, t)
             if self.now == math.inf:
-                self.end_run()
-                if self.unwinds:
-                    raise self.RunEnded(
-                        f"{self.me}: the +inf grant ended the run at its TAR "
-                        f"to {rounds[0]}, from {self.before_inf}"
-                    )
+                if self.stop_ended:
+                    self.end_run()
+                    if self.unwinds:
+                        raise self.RunEnded(
+                            f"{self.me}: the +inf grant ended the run at its TAR "
+                            f"to {rounds[0]}, from {self.before_inf}"
+                        )
                 return
             if self.on_stop is not None and ((granted and self.woken) or (cut and self.now >= stop)):
                 self.on_stop(self.now)
@@ -500,7 +505,7 @@ class LPRuntime:
         """A DP group step: each distinct target is a round every member asks,
         ascending; this one returns at `mine` and owes the later rounds. A
         member asks its rounds up to `mine` in one call. Once a round's grant
-        is ``+inf``, the run's end, it asks and owes none of the rest.
+        is a stop's ``+inf``, the run's end, it asks and owes none of the rest.
 
         A prefill engine that promises its finishing outputs (`finish_ch`)
         promises, at this call, none before `mine`, its pull, plus how far
@@ -526,18 +531,19 @@ class LPRuntime:
             self.advance_to(*asked)
         else:
             for t in asked:
-                if self.now == math.inf:
+                if self.now == math.inf and self.stop_ended:
                     break
                 self.advance_to(t)
-        self.owed = [] if self.now == math.inf else [t for t in rounds if t > mine]
+        ended = self.now == math.inf and self.stop_ended
+        self.owed = [] if ended else [t for t in rounds if t > mine]
 
     def settle(self) -> None:
         """Pay the owed rounds: step through those granted ahead, below the
         owed ceiling, and join the rest in one call that reports the steps, or
         with none left report them without waiting. They end the owing step,
-        so `idle` counts none. After the ``+inf`` grant none is owed: each
+        so `idle` counts none. After a stop's ``+inf`` grant none is owed: each
         would fall past the run's end."""
-        if self.now == math.inf:
+        if self.now == math.inf and self.stop_ended:
             self.owed = []
         if not self.owed:
             return
@@ -574,6 +580,8 @@ class LPRuntime:
             stop = self._next_stop()
             n = self.n_released
             G = self._next_event(min(t, stop), t_daemon)
+            if G == math.inf:
+                return G
             released = self.n_released != n
             if self.on_stop is not None and (released or G >= stop) and self.now < math.inf:
                 self.on_stop(self.now)
@@ -685,7 +693,8 @@ class LPRuntime:
     def _require_open(self, what: str) -> None:
         self._require_owner(what)
         if self.now == float("inf"):
-            raise self.RunEnded(f"{what} from {self.me} after the +inf grant")
+            ended = self.RunEnded if self.stop_ended else RuntimeError
+            raise ended(f"{what} from {self.me} after the +inf grant")
 
     def _ca_call(self, kind: str, t: float, t_daemon: float = float("inf"), rounds=()):
         if self.parking:
@@ -749,6 +758,8 @@ class LPRuntime:
         ahead before it, and keep its ceiling and the messages it sends ahead."""
         ceiling = getattr(released, "ceiling", None)
         below = -math.inf if ceiling is None else ceiling
+        if G == math.inf:
+            self.stop_ended = bool(getattr(released, "stopped", False))
         offering = self.table.offering
         self.woken = any(msgs and offering(ch) for ch, msgs in released.items())
         if self.member is None:
@@ -818,7 +829,7 @@ class LPRuntime:
             order, unreleased = self.unreleased_order, self.unreleased
             while order and order[0][1:] not in unreleased:
                 self._heappop(order)
-            if order and order[0][0] < G and G == math.inf:
+            if order and order[0][0] < G and G == math.inf and self.stop_ended:
                 # cut off by a stop, not late (`cut_off`)
                 late = sorted((a, ch, s) for (ch, s), a in unreleased.items() if a < G)
                 self.cut_off += [(ch, s, a) for a, ch, s in late]
@@ -852,15 +863,15 @@ class LPRuntime:
 
     def check_arrival(self, ch: str, arrival: float, seq: int) -> None:
         """Called once per stamped frame read; frames may arrive in any order.
-        One read unreleased after the ``+inf`` grant is a send a stop cut off
-        (`cut_off`), never handed over; before it, past the clock, a straggler."""
+        One read unreleased after a stop's ``+inf`` grant is a send the stop cut
+        off (`cut_off`), never handed over; else, past the clock, a straggler."""
         with self.lock:
             if seq in self.arrived[ch]:
                 raise RuntimeError(f"{ch} seq {seq} arrived twice")
             self.arrived[ch].add(seq)
             self.unread[ch].discard(seq)
             if seq not in self.released[ch]:
-                if self.now == math.inf:
+                if self.now == math.inf and self.stop_ended:
                     self.cut_off.append((ch, seq, arrival))
                     return
                 self.unreleased[ch, seq] = arrival

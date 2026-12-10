@@ -400,6 +400,7 @@ from atom.compass.clock.authority import (
     PP_QUIET,
     ROUTER_CAUSE,
     TAR_CUT,
+    Released,
 )
 from atom.compass.clock.channels import add_lmcache, add_mooncake_store
 from atom.compass.clock_transport import connect, connect_here, serve
@@ -2544,7 +2545,9 @@ class _RecordingAuthority(ClockAuthority):
                     for seq, arrival in msgs:
                         clock = self._clock_before[i]
                         self.steps.record(i, clock, arrival, "release", ch, seq)
-                replies.append((to, g, {ch: [*held[ch], *added[ch]] for ch in held}))
+                released = Released((ch, [*held[ch], *added[ch]]) for ch in held)
+                released.stopped = True
+                replies.append((to, g, released))
         else:
             replies = super().on_request(
                 lp,
@@ -5389,7 +5392,7 @@ def engine_loop(engine_core):
                 ask.join(10.0)
             said = box[0] if box else {}
             rt = clock.installed()
-            if isinstance(e, clock.LPRuntime.RunEnded) and rt.now == math.inf and said:
+            if isinstance(e, clock.LPRuntime.RunEnded) and rt.stop_ended and said:
                 # A stop's +inf grant ended the run under the step: hand in
                 # as at the finish, what the step still had to do being past
                 # the run's end; `ENDED_MID_STEP` names where (teardown only).
