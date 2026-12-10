@@ -148,8 +148,9 @@ def inputs(args, sources, ops=()) -> tuple[list, dict]:
     tokens = [i for i in args.inputs if Path(i) not in runs]
     if tokens and "replay" not in sources:
         raise ValueError(
-            f"{', '.join(tokens)} is not a record directory (no run.json), and "
-            f"this fit takes {' and '.join(sources)} samples only"
+            f"{', '.join(tokens)} is not a record directory (no run.json, or "
+            f"{MEASUREMENTS} beside it), and this fit takes "
+            f"{' and '.join(sources)} samples only"
         )
     ladders: dict[Path, dict[int, tuple]] = {}
     named = [(r, e, None) for r, e in args.client_run]
