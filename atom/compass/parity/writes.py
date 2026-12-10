@@ -128,7 +128,7 @@ class WriteRecord:
         if c.is_producer:
             c._serve_write = functools.partial(self.serve_write, c._serve_write)
             # A listener that hands a write request to `_execute_transfer`
-            # itself (the 1P2D repro's) serves it there; the line is opened
+            # itself (the tree the 1P2D recipe runs) serves it there; the line is opened
             # by whichever of the two runs first on the send worker.
             if hasattr(c, "_execute_transfer"):
                 c._execute_transfer = functools.partial(

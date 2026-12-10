@@ -7467,7 +7467,7 @@
    "lp": "engine",
    "why": "the Store's scheduler half starts one daemon worker thread per executor: the arrival-time query worker, the renewal worker, and a lookup worker per Store pool when several pools are asked at once",
    "mechanism": "K9",
-   "mechanism_why": "no DaemonExecutor is built in a simulated run: the Store shell builds AsyncStoreLookup with its own sends in place of the query and renewal workers, and LP mooncake_store plays one master, so _StoreLookup asks one pool, which takes no worker; ATOM refuses several masters under share_cache and the launch refuses them under any policy"
+   "mechanism_why": "no DaemonExecutor is built in a simulated run: the Store shell builds AsyncStoreLookup with its own sends in place of the query and renewal workers, and keeps one pool, which takes no worker: LP mooncake_store plays one master, or per-NIC pools (a pool a writer rank, where the entry states capacity_bytes a rank) as one Store whose one call stands for every master's; the launch refuses several masters otherwise"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/async_lookup.py::DaemonExecutor._run::self._queue.get()::queue_get#0",
@@ -7599,7 +7599,7 @@
    "peer": "thread",
    "why": "a lookup that asks several Store pools hands each pool's exists call to that pool's lookup worker, so the masters answer it concurrently",
    "mechanism": "K9",
-   "mechanism_why": "a lookup of several pools; LP mooncake_store plays one master, and the launch refuses pools on several, so a simulated run asks one pool inline, over the shell's stand-in client"
+   "mechanism_why": "a lookup of several pools; LP mooncake_store plays one master, or per-NIC pools as one Store whose one call stands for every master's (the launch refuses several masters unless the entry states capacity_bytes a rank), so a simulated run asks one pool inline, over the shell's stand-in client"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/scheduler.py::_StoreLookup._exists_on::futures[index].result()::event_wait#0",
@@ -7611,7 +7611,7 @@
    "peer": "thread",
    "why": "the query worker waits for each pool's lookup worker to bring back its master's answer to the exists call",
    "mechanism": "K9",
-   "mechanism_why": "a lookup of several pools; LP mooncake_store plays one master, and the launch refuses pools on several, so a simulated run asks one pool inline, over the shell's stand-in client"
+   "mechanism_why": "a lookup of several pools; LP mooncake_store plays one master, or per-NIC pools as one Store whose one call stands for every master's (the launch refuses several masters unless the entry states capacity_bytes a rank), so a simulated run asks one pool inline, over the shell's stand-in client"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/taint.py::TaintMarker.place::threading.Thread( target=self._retry, name=\"mooncake-store-taint\", daemon=True )::thread_start#0",

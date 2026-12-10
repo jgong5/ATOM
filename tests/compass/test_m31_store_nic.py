@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """The Store's calls priced on the stage NIC it shares with the stage's P->D
-calls (#3720 L6), under ``COMPASS_KV_CALL_NIC_PS=1`` and
+calls (#3720), under ``COMPASS_KV_CALL_NIC_PS=1`` and
 ``COMPASS_KV_CALL_NIC_STORE=1``, each off by default:
 
 * **STORE_GET_NIC**: the head prices each load window's get on that NIC's
@@ -119,10 +119,10 @@ def test_a_get_priced_on_its_stage_s_nic(clean):
 
 def test_the_store_layout_is_one_on_the_fitted_entry_and_scales_the_get_elsewhere(clean):
     cal = (0.00018763334418942163, 0.0002068154761904762, 0.00020050189393939393, 0.00015044878981731847)
-    g35 = (9.978269411631975e-05, 0.00010265476705243272, 0.00010614962447493754, 7.974603794325698e-05)
+    target = (9.978269411631975e-05, 0.00010265476705243272, 0.00010614962447493754, 7.974603794325698e-05)
     law = GetNicLaw((20.255e9, 19.744e9, 19.933e9, 21.174e9), (2654208.0, 2654208.0, 2654208.0, 1990656.0), cal)
     assert [law.layout(k, cal[k]) for k in range(4)] == [1.0] * 4  # exactly
-    assert [round(law.layout(k, g35[k]), 3) for k in range(4)] == [0.532, 0.496, 0.529, 0.530]
+    assert [round(law.layout(k, target[k]), 3) for k in range(4)] == [0.532, 0.496, 0.529, 0.530]
     ps = dataclasses.replace(PS, call_ps_nic_bytes_per_s=30e9)
 
     def on(entry, floor):
@@ -132,8 +132,8 @@ def test_the_store_layout_is_one_on_the_fitted_entry_and_scales_the_get_elsewher
 
     for k in range(4):
         assert GET(on(cal, cal), k, 10.0, 100 * cal[k]) == GET(on(cal, None), k, 10.0, 100 * cal[k])
-        scaled = GET(on(g35, None), k, 10.0, 100 * g35[k]) * law.layout(k, g35[k])
-        assert GET(on(g35, cal), k, 10.0, 100 * g35[k]) == pytest.approx(scaled, rel=1e-12)
+        scaled = GET(on(target, None), k, 10.0, 100 * target[k]) * law.layout(k, target[k])
+        assert GET(on(target, cal), k, 10.0, 100 * target[k]) == pytest.approx(scaled, rel=1e-12)
 
 
 def test_the_head_takes_a_later_stage_s_calls_off_its_note_and_the_stream_takes_the_price():
@@ -181,7 +181,7 @@ def test_a_lone_put_is_its_floor_exactly(clean):
     sh = shell()  # stage 0: Rf = 2 B / 0.5 s = 4 B/s; alone pp C / pp = 6 >= 4
     assert PUT(sh, save(0, 0.5 * 3), 0, 10.0, 0.5 * 3) == 0.5 * 3
     assert PUT(sh, save(0, 0.5 * 2 + 0.25, last=True), 0, 10.0, 0.5 * 2 + 0.25) == 0.5 * 2 + 0.25  # + the fixed term
-    # the run's numbers: rank 0's SAVEPX floor, its chunk of 2654208 B, C 30 GB/s, pg 1.5, pp 0.5
+    # the run's numbers: rank 0's per-kernel put floor, its chunk of 2654208 B, C 30 GB/s, pg 1.5, pp 0.5
     real = PSLaw(call_ps_c0_s=2.037e-4, call_ps_solo_bytes_per_s=20.349e9, call_ps_nic_bytes_per_s=30e9,
                  call_ps_get_weight=1.5, call_ps_put_weight=0.5, call_ps_issue_hold_s=1.5e-4)
     floor = 0.00015570000000000002

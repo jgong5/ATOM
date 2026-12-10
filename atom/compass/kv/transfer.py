@@ -56,7 +56,7 @@ worker's calls one by one (`settle_serial`; unset, nothing changes):
 ``COMPASS_KV_CALL_GAP=1`` holds each non-final call's successor back by the
 worker's per-call Python gap, which grows with the stage's write tasks in
 service (`CallLaw.gap`). Its numbers are read from the file
-``COMPASS_KV_CALL_LAW`` names (#3720 COMBO2).
+``COMPASS_KV_CALL_LAW`` names (#3720).
 
 Nothing in this module imports the engine or a tensor library. Reaching it
 through the package around it is not the same import: `atom.compass.kv` loads
@@ -301,7 +301,7 @@ def pool_starts(waiting, cap: int, writes: int, held: int, bound: float, ends, f
 
 
 #: ``COMPASS_KV_SERIAL_SLOTS=1``: a staging slot's wait above which the gap
-#: before its RDMA call counts as long, in ms (the record's analysis bar, #3720 E6).
+#: before its RDMA call counts as long, in ms (the record's analysis bar, #3720).
 LONG_GAP_MS = 20
 
 
@@ -470,15 +470,15 @@ class SerialServe(StageServe):
 
 
 #: ``COMPASS_KV_CALL_GAP=1`` (opt-in, under ``COMPASS_KV_SERIAL_SLOTS=1``; unset
-#: or 0, nothing changes; #3720 COMBO2): between two RDMA calls of one write
+#: or 0, nothing changes; #3720): between two RDMA calls of one write
 #: ATOM's send worker runs Python under its process's GIL -- the next staging
 #: slot, ``gather_units``' launches, the descriptors, the pybind list
 #: conversion into ``batch_transfer_sync_write`` and the READY notice
 #: (mooncake_connector ``_execute_staged_transfer`` / ``_write_staging_slot``
 #: / ``_rdma_write``), shared with the stage's other send workers. Each call
 #: that leaves bytes asks the next `CallLaw.gap` of the stage's write tasks in
-#: service at its end after it ends (item 66: g0 + g1 x S(w), S the launch-pool
-#: law's shape on lpoolhm4's K / c1 / c2).
+#: service at its end after it ends (g0 + g1 x S(w), S the host launch-pool
+#: law's shape at its own fitted K / c1 / c2, `fit.launch_pool`).
 CALL_GAP = "COMPASS_KV_CALL_GAP"
 #: The JSON file the call switches read their law from (`CallLaw.load`).
 CALL_LAW = "COMPASS_KV_CALL_LAW"
@@ -497,7 +497,7 @@ class CallLaw:
 
     ``gap(w) = gap_g0_s + gap_g1_s x (gap_c1_s w + gap_c2_s w^2) / gap_k_s``;
     ``call_c0_s`` is a call's fixed part (`connector.notice_take_every`). On
-    MiniMax-M3.1's CAL records (#3720, items 66 and COMBO2; 10 folds) the gap
+    MiniMax-M3.1's CAL records (#3720; 10 folds) the gap
     was 0.38 + 0.27 x S(w) ms and a lone 8 MiB call's fixed part 0.222 ms."""
 
     gap_g0_s: float
@@ -626,7 +626,7 @@ def settle_serial(jobs, until: float, before: bool, law: CallLaw, gap: bool, spa
 
 
 #: ``COMPASS_KV_CALL_NIC_PS=1`` (opt-in, under ``COMPASS_KV_SERIAL_SLOTS=1`` and
-#: ``COMPASS_KV_CALL_GAP=1``; unset or 0, nothing changes; #3720 L6 e8sfu): a
+#: ``COMPASS_KV_CALL_GAP=1``; unset or 0, nothing changes; #3720): a
 #: serving stage's NIC (stage k's P->D writes go out on rdma<k> only) is shared as a
 #: fair-share fluid by the calls on it. After `PSLaw.call_ps_c0_s` a call moves its
 #: bytes at ``min(R, C / (n_pd + pg n_get + pp n_put))``, ``n_pd`` the stage's calls
@@ -636,7 +636,7 @@ def settle_serial(jobs, until: float, before: bool, law: CallLaw, gap: bool, spa
 #: later slows the ones already on the wire. The stage's call issues pass one FIFO
 #: token held `PSLaw.call_ps_issue_hold_s` each (the send workers' per-call
 #: GIL-held Python): a call asked at the same time as another's issue posts after
-#: it. On MiniMax-M3.1's CAL records (#3720 L6, rules/E8FU_SEL_RULE eb3ceaf5) two
+#: it. On MiniMax-M3.1's CAL records (#3720) two
 #: equal calls posted within 20 us moved together to c0 + 2b / ~26 GB/s and ended
 #: together (fair share, not FIFO), and a completion beside another raised the
 #: next post by ~0.15 ms (p50); with the gap law kept, the fluid at C 30 GB/s, a
@@ -726,7 +726,7 @@ class NicPS:
         # told to the head (`connector.pd_note`); None: not kept.
         self.done = None
         self.done_new = None
-        # `next_end`'s last answer and what it read (#3720 L6 commit 6: the same answer, computed once)
+        # `next_end`'s last answer and what it read (the same answer, computed once)
         self._ne_key = None
         self._ne_val = None
 
@@ -892,7 +892,7 @@ def spans_average_local(done: Wire, live, a: float, b: float) -> float:
 
 
 #: ``COMPASS_STORE_GET_NIC=1`` (opt-in, under `CALL_NIC_PS`, ``COMPASS_KV_CALL_NIC_STORE=1``
-#: and ``COMPASS_STORE_STAGE_STREAM=1``; unset or 0, nothing changes; #3720 L6): the
+#: and ``COMPASS_STORE_STAGE_STREAM=1``; unset or 0, nothing changes; #3720): the
 #: Store's head prices each load window's get on the stage NIC it shares with the
 #: stage's P->D calls (the reverse of `CALL_NIC_PS`'s windows): its bytes, the
 #: window's chunks times the stage's chunk bytes, move at ``min(Rg, pg C / (n_pd + pg
@@ -900,15 +900,15 @@ def spans_average_local(done: Wire, live, a: float, b: float) -> float:
 #: calls on the wire averaged over the get's lone duration before its start, ``n_get``
 #: / ``n_put`` the rank's other windows in flight then. On MiniMax-M3.1's CAL records a
 #: lone get moved ~20 GB/s and 2.5-3x slower with 5+ calls on the wire; the Store
-#: entry's flat per-chunk get price could not follow it (Cell C located the same
+#: entry's flat per-chunk get price could not follow it (a 1P2D record showed the same
 #: rise, 0.077 -> 0.14-0.18 ms per chunk, under the P->D surge).
 #:
-#: `GET_LAYOUT` (part of `GET_NIC`, no switch of its own; #3720 L6 commit 7, L12's locate): Rg and
+#: `GET_LAYOUT` (part of `GET_NIC`, no switch of its own; #3720): Rg and
 #: C were fitted with the CAL entry (one owner a pool, one node); a run entry whose per-chunk
-#: get differs carries the Store layout (item 35's factor: the TGT g35 entry's is .53 of CAL's),
+#: get differs carries the Store layout (a target run's entry's per-chunk get is .53 of the CAL entry's),
 #: so the get's Rg and its capacity term are divided by the run entry's per-chunk get over the
 #: law's (``store_get_floor_s_per_chunk``, `GetNicLaw.layout`): 1.0 exactly on the CAL entry
-#: (and the cal400 entry, whose per-chunk gets are the same), where nothing changes.
+#: (and on any entry whose per-chunk gets are the same), where nothing changes.
 GET_LAYOUT = "store_get_floor_s_per_chunk"
 GET_NIC = "COMPASS_STORE_GET_NIC"
 
@@ -919,14 +919,14 @@ def get_nic_on() -> bool:
 
 
 #: ``COMPASS_STORE_PUT_NIC=1`` (opt-in, refused without `GET_NIC` -- and so `CALL_NIC_PS` and
-#: ``COMPASS_KV_CALL_NIC_STORE=1``; unset or 0, nothing changes; #3720 L6, PUTNIC_SEL_RULE.2 arm B): the
+#: ``COMPASS_KV_CALL_NIC_STORE=1``; unset or 0, nothing changes; #3720): the
 #: Store's head prices each save step's put on the fluid of the stage NIC as `GET_NIC` prices a get: its
 #: bytes, the put's chunks times the stage's chunk bytes, move at ``min(Rf, pp C / (n_pd + pg n_get + pp
 #: (n_put + 1)))``, Rf the run's own per-chunk put over a chunk's bytes (a put alone is priced as before,
 #: exactly), ``n_pd`` the stage's calls on the wire (as `GET_NIC` reads them) and ``n_get`` / ``n_put`` the
 #: rank's other get / put windows, each averaged over the put's lone duration before its start. On
 #: MiniMax-M3.1's CAL records a lone put moved at the floor and 2.5-9x slower with GETs and P->D calls on its
-#: NIC (item 80); the flat per-chunk put could not follow it (the c160 save backlog fell short of real).
+#: NIC; the flat per-chunk put could not follow it (the c160 save backlog fell short of real).
 PUT_NIC = "COMPASS_STORE_PUT_NIC"
 
 
@@ -943,7 +943,7 @@ class GetNicLaw:
     (``store_get_floor_s_per_chunk``: ``stage_stream.load[k][1]`` of the CAL entry;
     a run entry's own over it is its Store layout, which scales the get: `GET_LAYOUT`),
     read from the ``law`` object of the file `CALL_LAW` names (`load`, which requires
-    all three; None here only where a test builds one)."""
+    each; None here only where a test builds one)."""
 
     store_get_solo_bytes_per_s: tuple
     store_get_chunk_bytes: tuple
@@ -1170,7 +1170,7 @@ def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: in
     were nothing new to come -- on copies of the jobs (as `first_done` makes them),
     `ps` and `spans`, which are left as they were. (A note that told only the calls
     on the wire, a write's one call in flight, left the head's view of the stage at
-    none one call after it; #3720 L6.)"""
+    none one call after it; #3720.)"""
     clones = []
     for job in jobs:
         c = copy.copy(job)

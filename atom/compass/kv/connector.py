@@ -256,8 +256,8 @@ def launch_pool_on() -> bool:
     return os.environ.get(HOST_LAUNCH_POOL, "0") not in ("", "0")
 
 
-#: ``COMPASS_KV_SEND_POOL=1`` (opt-in; unset or 0, nothing changes; #3720
-#: E5): ATOM's P/D producer serves its write requests on a pool of
+#: ``COMPASS_KV_SEND_POOL=1`` (opt-in; unset or 0, nothing changes; #3720):
+#: ATOM's P/D producer serves its write requests on a pool of
 #: `send_workers` threads (mooncake_connector: ThreadPoolExecutor(max_workers=
 #: send_worker_count), each decode peer's write request one task), so a request
 #: arriving at a full pool waits for a worker. Under the switch a serving stage
@@ -274,7 +274,7 @@ def send_pool_on() -> bool:
 
 
 #: ``COMPASS_KV_TAKE_ARRIVAL=1`` (opt-in, with `SEND_POOL`; unset or 0, nothing
-#: changes; #3720 COMBO3): ATOM's producer receives every consumer's write
+#: changes; #3720): ATOM's producer receives every consumer's write
 #: requests on one zmq ROUTER socket and submits each to its send pool as it
 #: receives it (mooncake_connector ``_write_listener``), so the pool's FIFO
 #: runs in arrival order across decode instances. A stage here reads the write
@@ -334,7 +334,7 @@ def send_pool_cap(kv_config: dict, serve, producer: bool) -> int | None:
 
 #: ``COMPASS_KV_SERIAL_SLOTS=1`` (opt-in, with `SEND_POOL` and the Store's
 #: complete view ``COMPASS_STORE_LAUNCHED_QUEUE=1``; unset or 0, nothing
-#: changes; #3720 E6): ATOM's send worker gathers each staging slot on its own
+#: changes; #3720): ATOM's send worker gathers each staging slot on its own
 #: stream and synchronizes it (mooncake_connector ``_write_staging_slot``:
 #: ``gather_units`` under ``torch.cuda.stream(stream)``, ``stream.synchronize()``).
 #: ROCm clr maps streams of one priority onto 4 hardware queues
@@ -342,11 +342,11 @@ def send_pool_cap(kv_config: dict, serve, producer: bool) -> int | None:
 #: and PyTorch hands out its 32-stream pool round robin, each worker taking one
 #: at its first transfer: the workers whose stream lands on the compute
 #: stream's queue gather behind every kernel queued there. On #3720's CAL
-#: calseg5 stage 3 those were workers {0, 6, 10, 14} (`SERIAL_WORKERS`: mean
-#: slot sync 529-637 ms a write vs 5-9 ms on the other twelve; E6W_TEST,
-#: permutation p < 1e-4). Under the switch a serving stage runs its send pool's
+#: (a segment's stage 3) those were workers {0, 6, 10, 14} (`SERIAL_WORKERS`:
+#: mean slot sync 529-637 ms a write vs 5-9 ms on the other workers; a
+#: permutation test's p < 1e-4). Under the switch a serving stage runs its send pool's
 #: threads as CPython does (`transfer.SendWorkers`: created on demand, idle
-#: ones FIFO with the drain's tail rotation), E5's FIFO hands each write of a
+#: ones FIFO with the drain's tail rotation), `SEND_POOL`'s FIFO hands each write of a
 #: starting transfer to one, a staging slot of a worker in `SERIAL_WORKERS`
 #: waits the device work queued ahead of its ask on the stage's complete-view
 #: timeline (`stage_stream.StageTimeline.launched`, every stage, the last
@@ -359,7 +359,7 @@ def send_pool_cap(kv_config: dict, serve, producer: bool) -> int | None:
 #: right after the last RDMA call. Nothing is fitted.
 SERIAL_SLOTS = "COMPASS_KV_SERIAL_SLOTS"
 #: `SERIAL_SLOTS`: the send workers (creation order) whose staging stream
-#: shares the compute stream's hardware queue (#3720 E6, frozen on calseg5).
+#: shares the compute stream's hardware queue (#3720, as that CAL segment measured them).
 SERIAL_WORKERS = frozenset({0, 6, 10, 14})
 
 
@@ -387,7 +387,7 @@ def serial_slots_check(pool_cap, serve, producer: bool) -> bool:
 
 
 def call_law_check(serial: bool, serve, producer: bool):
-    """`transfer.CALL_GAP` (#3720 COMBO2): a serving producer stage's call law
+    """`transfer.CALL_GAP` (#3720): a serving producer stage's call law
     (`transfer.CallLaw`, from the file `transfer.CALL_LAW` names), None unset,
     on decode or without a stage's serving; refused without `SERIAL_SLOTS`
     running on the stage (its send workers' writes are what it prices) or
@@ -405,7 +405,7 @@ def call_law_check(serial: bool, serve, producer: bool):
 
 
 #: ``COMPASS_KV_CALL_NIC_STORE=1`` (opt-in, under `transfer.CALL_NIC_PS` and
-#: ``COMPASS_STORE_STAGE_STREAM=1``; unset or 0, nothing changes; #3720 L6): each
+#: ``COMPASS_STORE_STAGE_STREAM=1``; unset or 0, nothing changes; #3720): each
 #: rank's Store get / put windows, as the Store's head decides them on its stage
 #: streams, join the fair-share fluid of the serving stage on the rank's NIC
 #: (`transfer.NicPS.gets` / ``puts``, weighed by the law's ``call_ps_get_weight`` /
@@ -462,7 +462,7 @@ def pd_note(t: float):
 
 
 def ps_law_check(law, serve, producer: bool):
-    """`transfer.CALL_NIC_PS` (#3720 L6): a serving producer stage's fair-share NIC
+    """`transfer.CALL_NIC_PS` (#3720): a serving producer stage's fair-share NIC
     law (`transfer.PSLaw`, from the file `transfer.CALL_LAW` names), None unset, on
     decode or without a stage's serving; refused without the call gap
     (`transfer.CALL_GAP`, under `SERIAL_SLOTS`: the law prices its send workers'
@@ -487,13 +487,13 @@ def ps_law_check(law, serve, producer: bool):
 
 
 #: ``COMPASS_KV_NOTICE_AT_DONE=1`` (opt-in, under `SERIAL_SLOTS` and the call
-#: law; unset or 0, nothing changes; #3720 L5): a serving stage takes each
+#: law; unset or 0, nothing changes; #3720): a serving stage takes each
 #: write request at its arrival and decides its calls wherever its clock owner
 #: waits, so each write-done notice leaves at its transfer's end (the module's
-#: docstring). On MiniMax-M3.1's CAL c120 (cal2, calseg3, calseg4) decode had
+#: docstring). On MiniMax-M3.1's CAL c120 segments decode had
 #: the last write-done 0.3 ms (p50; p90 0.9) after the last RDMA call, where
-#: COMBO2's stages, taking and deciding only where their own loop stops, sent
-#: it 51 ms late at p90.
+#: stages under the call law alone, taking and deciding only where their own
+#: loop stops, sent it 51 ms late at p90.
 NOTICE_AT_DONE = "COMPASS_KV_NOTICE_AT_DONE"
 
 
@@ -720,11 +720,11 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _pool_cap = None  # COMPASS_KV_SEND_POOL unset: every transfer starts on arrival
     _take_arrival = False  # COMPASS_KV_TAKE_ARRIVAL unset: write requests taken pair by pair
     _serial = None  # COMPASS_KV_SERIAL_SLOTS unset: no worker, the link's device-wait share
-    _call_law = None  # COMPASS_KV_CALL_GAP unset: E6's calls, write by write
+    _call_law = None  # COMPASS_KV_CALL_GAP unset: the serial slots' calls, write by write
     _notice = False  # COMPASS_KV_NOTICE_AT_DONE unset: takes and decisions where the stage's loop stops
     _nic = None  # COMPASS_KV_CALL_NIC_PS unset: no fair-share fluid, the call law's own price
     _hh = None  # COMPASS_KV_HELPER_HOST unset: the call law's gap, the serve model's head, no tail
-    # What `has_pending_work` reads of K2's queues, empty on a connector
+    # What `has_pending_work` reads of the serving queues, empty on a connector
     # built without `__init__` (main's fabric tests build one so); `__init__`
     # makes each.
     _held = _listening = _released = ()

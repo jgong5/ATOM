@@ -92,7 +92,7 @@ def test_ipc_off_by_default_and_the_ring_is_atoms(monkeypatch):
     assert not pp_send.ipc_on()
     monkeypatch.setenv(pp_send.PP_IPC, "0")
     assert not pp_send.ipc_on()
-    pp_ipc = pytest.importorskip("atom.distributed.pp_ipc", reason="the M3.1 repro base's HIP IPC ring")
+    pp_ipc = pytest.importorskip("atom.distributed.pp_ipc", reason="ATOM's HIP IPC ring")
     assert (pp_send.SLOTS, pp_send.IPC_LEAD) == (pp_ipc.SLOTS, len(pp_ipc._KEYS))
 
 
@@ -216,7 +216,7 @@ def test_the_hold_switches(monkeypatch):
 
 
 def test_the_head_prices_a_queue_column_and_a_later_stage_takes_none():
-    """K2's host_queue pin, kept: a PP4 prefill's host laws whose only columns are queue columns build on every
+    """The host_queue pin, kept: a PP4 prefill's host laws whose only columns are queue columns build on every
     stage (the head prices them, a later stage takes none); a launch column, or the save column, still refuses."""
     laws = {"middle": {"E": [0.0, 0.0, 0.0], "W_pre": [0.0, 0.0, 0.0], "W_launch": [0.02, 0.0, 0.0]}}
     columns = {"middle": {"E": {"queue_sat4": 0.002}, "W_launch": {"queue_sat4": 0.003}}}
@@ -243,7 +243,7 @@ def test_the_head_prices_a_queue_column_and_a_later_stage_takes_none():
 
 
 def test_reap_frees_the_completed_and_holds_to_idle_and_a_destroy_cost_each():
-    assert DESTROY_S == pytest.approx(1.3817e-3)  # HOLD88M2_RULE.txt's pooled calseg2 constant
+    assert DESTROY_S == pytest.approx(1.3817e-3)  # the pooled CAL constant `DESTROY_S` states
     holds = []
     left, t = reap([1.0, 2.0, 5.0], 3.0, 4.5, holds, "tx")
     assert left == [5.0] and t == pytest.approx(4.5 + 2 * DESTROY_S) and holds == [(3.0, t, "tx")]

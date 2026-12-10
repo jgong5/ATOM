@@ -320,8 +320,8 @@ COST_WINDOW_ENV = "COMPASS_COST_WINDOW"
 #: `atom.compass.kv.stage_stream.LAUNCHED_ENV` (COMPASS_STORE_LAUNCHED_QUEUE=1): a
 #: forward's reply states its target's device end, ``device_target``.
 STORE_LAUNCHED_ENV = "COMPASS_STORE_LAUNCHED_QUEUE"
-#: Host-entry fields that fits on the M3.1 wip line wrote beside `LAUNCH_POOL`
-#: (#3720 items 41 and 45) and that a run file may still carry: this tree
+#: Host-entry fields that earlier MiniMax-M3.1 fits wrote beside `LAUNCH_POOL`
+#: (#3720) and that a run file may still carry: this tree
 #: prices neither, and reads neither past accepting it.
 RETIRED_HOST_TERMS = ("launch_pd", "launch_pa")
 #: ``COMPASS_HOST_LAUNCH_POOL=1`` (opt-in; unset or 0, every launch as the laws
@@ -333,14 +333,14 @@ RETIRED_HOST_TERMS = ("launch_pd", "launch_pa")
 #: the stage before's metadata is in), at most the producer's send pool. In
 #: ATOM each P stage process's Mooncake producer serves every write request (the
 #: consumer posts one a worker, i.e. one a decode TP rank: ``mooncake_connector``
-#: l.2367) as one task of its send executor (``ThreadPoolExecutor`` of
-#: ``num_worker_threads``, l.1526-1535; ``pd_producer.send_worker_count``,
+#: ``_write_listener``) as one task of its send executor (``ThreadPoolExecutor``
+#: of ``num_worker_threads``; ``pd_producer.send_worker_count``,
 #: default ``types.DEFAULT_SHARDED_STAGING_WORKERS`` = 16): numpy descriptors,
 #: staging gathers and RDMA batches in Python, beside the main thread's kernel
-#: launch, under the process's one GIL. On MiniMax-M3.1's CAL (#3720 item 55:
-#: cal2 c24/c64/c120, caladd1 xf, caladd3 lb, calhi1) a free launch took ~24 ms
+#: launch, under the process's one GIL. On MiniMax-M3.1's CAL (#3720, its
+#: segments from c24 to the highest concurrency) a free launch took ~24 ms
 #: with up to two tasks in service, 65-95 ms with 6-9 and 180-240 ms with 14-16
-#: (never more than 16), caladd3's main thread running 0.95 -> 0.33 of its
+#: (never more than 16), one segment's main thread running 0.95 -> 0.33 of its
 #: launch; leave one segment out (mean-centred) the term's RMSE was 31.5 ms
 #: against 36.8 and 37.5 for terms on the share of the launch P->D calls cover
 #: and on their count. A batch's ``compass_pd_tasks`` are ``(start, end,
@@ -2030,9 +2030,9 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
 
     builder = runner.attn_metadata_builder
     # V4.1's builder, read where its module is loaded: a runner whose builder is
-    # V4.1's loaded it, and one that did not needs no import of it (on the 1P2D
-    # repro its Engram device runtime imports a host-memory helper the merged
-    # Engram lacks).
+    # V4.1's loaded it, and one that did not needs no import of it (on the tree
+    # the 1P2D recipe runs, its Engram device runtime imports a host-memory
+    # helper the merged Engram lacks).
     v41 = sys.modules.get("atom.model_ops.attentions.deepseek_v41.backend")
     builders = (DeepseekV4AttentionMetadataBuilder,) + (
         (v41.DeepseekV41MetadataBuilder,) if v41 is not None else ()

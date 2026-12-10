@@ -1399,7 +1399,12 @@ class ClockAuthority:
         return max(lbts, hint[1]) if hint is not None and hint[0] == i else lbts
 
     def _refined_eit(self) -> list:
-        """EIT of each LP, by index: see `tarcut.py`'s and `tarcut2.py`'s rule."""
+        """EIT of each LP, by index: a shortest-path pass over `_edges` (Dijkstra on
+        each LP's output labels). An LP's labels are its earliest outputs: its next
+        event time bounded by its own EIT, its trigger floor, or, waiting on its
+        target, the target, its daemon's time and the earliest unreleased message on
+        a filter's channels; each edge adds its lookahead and lowers the EIT
+        components of its target LP that its mask names."""
         ids, state, nv, floor = self._ids, self._state, self._nv, self._floor
         target, daemon, und = self._target, self._daemon, self._undelivered
         inf = math.inf

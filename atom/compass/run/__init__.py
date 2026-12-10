@@ -2072,8 +2072,9 @@ def _launch_mooncake_store(config, run: dict, side: str | None) -> None:
     one, start LP `mooncake_store` in a process of its own, given its KV block
     tokens. Refuse a deployment and a run file that disagree on whether the
     Store runs, a decode side or a pipeline that offloads to it, pools that
-    address several masters, and a deployment whose Store settings or worker
-    widths differ from those the entry was fitted at."""
+    address several masters where the entry states one capacity_bytes, and a
+    deployment whose Store settings or worker widths differ from those the
+    entry was fitted at."""
     from atom.compass.kv import mooncake_store_server as store
     from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
     from atom.kv_transfer.offload.kv_store.pool import _SLOT_ALIGN, _round_up

@@ -1,19 +1,19 @@
 # SPDX-License-Identifier: MIT
-"""``COMPASS_KV_HELPER_HOST=1`` (opt-in; unset or 0, nothing changes; #3720 item 82, RULE82): a serving P stage's send workers'
-host time under contention.
+"""``COMPASS_KV_HELPER_HOST=1`` (opt-in; unset or 0, nothing changes; #3720): a serving P stage's send workers' host
+time under contention.
 
 On MiniMax-M3.1's CAL records a send worker's host time grows with the helpers of its stage that are in service and NOT inside
-an RDMA call (item 82, +90 s placebos): the first staging slot's gather launch loop (``_write_staging_slot``'s ``gather_units``
+an RDMA call (against placebo runs): the first staging slot's gather launch loop (``_write_staging_slot``'s ``gather_units``
 per region, under the GIL) of a 1-call write 7 -> 31 ms, the gap between calls at a fixed number of writes in service (more
 writes in Python, fewer on the wire: longer gaps), and the write's tail after its last call -- the final LANDING_READY send and
-``stream.synchronize`` (A), then the write-done, three sends under ``_notify_sockets_lock`` (B) -- 0.2 -> 4-5 ms each. The
-fair-share NIC (`transfer.NicPS`) already prices the calls themselves; the launch arms (H1 / V4, item 78's token) price the
-main thread's wait. This prices the helpers' own wall, by
+``stream.synchronize`` (A), then the write-done sends under ``_notify_sockets_lock`` (B) -- 0.2 -> 4-5 ms each. The
+fair-share NIC (`transfer.NicPS`) already prices the calls themselves; the host launch laws price the main thread's
+wait. This prices the helpers' own wall, by
 
     m = the stage's write tasks in service (`transfer.settle_ps`'s tasks, the pool's cap) - the stage's calls on the wire,
 
 the write itself included (>= 1), from CAL tables and a CAL refit read from the ``helper_host`` object of the call law's file
-(``COMPASS_KV_CALL_LAW``; RULE82's mklaw82.py):
+(``COMPASS_KV_CALL_LAW``):
 
 - a write's first call posts ``head_excess_s[size][bin(m)]`` later than the serve model's head (its host share at m 1-2
   replaced by the CAL host head at m), m read at its ask;
@@ -22,7 +22,7 @@ the write itself included (>= 1), from CAL tables and a CAL refit read from the 
 - a write whose last call ends at e tells decode at ``e + tail_a_s`` and frees its worker (ends) at ``e + tail_a_s +
   tail_b_s``, m read at e.
 
-Sizes by the write's calls (1 / 2-8 / 9+); m bins ``m_bins``. ``m_fixed`` (RULE82's placebo): every lookup at a fixed m per
+Sizes by the write's calls (1 / 2-8 / 9+); m bins ``m_bins``. ``m_fixed`` (a placebo control): every lookup at a fixed m per
 kind (head / tail / gap), no contention. Refused without `connector.SERIAL_SLOTS`, `transfer.CALL_GAP` and
 `transfer.CALL_NIC_PS` (whose calls on the wire it reads). Nothing here imports the engine."""
 

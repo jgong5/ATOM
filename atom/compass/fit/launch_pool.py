@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """The P host send-pool launch term `COMPASS_HOST_LAUNCH_POOL` prices (`runner.overrides.LAUNCH_POOL`), fitted on a
-pipelined prefill's records under ``COMPASS_FIT_HOST_LAUNCH_POOL`` (opt-in; #3720 item 55).
+pipelined prefill's records under ``COMPASS_FIT_HOST_LAUNCH_POOL`` (opt-in; #3720).
 
 A launch's own part, per pipeline stage and forward of a record's parity steps (`stage_files`): the launch window
 ``t_launch_ns`` less, on a later stage, its wait for the stage before's launch end (the IPC metadata it receives
@@ -12,19 +12,19 @@ itself, and the stage's interprocess-event frames, whose launch a run holds to i
 (`runner.pp_send.EVENT_SYNC`): ATOM's `pp_ipc` replaces a slot's event every ``EVENT_USES`` uses, so a stage's
 replacement frames are ``SLOTS`` consecutive forwards every ``SLOTS x EVENT_USES`` (`pp_send.ipc_constants`), whose
 place in a record's forward count is the ``SLOTS``-wide window of the forward ordinal modulo that period carrying the
-most launch time over the stage's median (#3720 item 51's rule; 73-93 % of the long launches at CAL c120's drain).
+most launch time over the stage's median (73-93 % of the long launches at the drain of the CAL's c120, #3720).
 
 Each label's state ``w`` is the P->D write tasks in service in its stage's process at its launch's own start: the
 lines of the stage's ``<stage>.tp0.writes.jsonl`` (one a consumer worker's write request) whose ``t_serve_ns`` span
 holds it, at most the record's send pool (``num_worker_threads``, `CAP` unless a spec states its own). The term is
 ``W_launch[kind] + c1_s x w + c2_s x w^2``, ``kind`` the forward's (``middle``, ``prefill``: its output forward), the
 coefficients not negative, fitted over every stage's labels pooled, each segment weighted 1 in total: ``mean``
-centring by weighted least squares, ``median`` by weighted least absolute deviations. On MiniMax-M3.1's CAL (cal2
-c24/c64/c120, caladd1 xf, caladd3 lb, calhi1; leave one segment out, mean-centred) the held-out launch RMSE was 31.52
-ms against the share term's 36.76 and the count term's 37.52, |bias| 6.98 against 8.47 and 9.28 ms, and the same form
-on the state read 24 frames earlier or later explained no more than the constants (RMSE 40.1 / 39.9 against 40.9).
+centring by weighted least squares, ``median`` by weighted least absolute deviations. On MiniMax-M3.1's CAL (#3720;
+every segment left out in turn, mean-centred) the held-out launch RMSE was 31.52 ms against the share term's 36.76
+and the count term's 37.52, |bias| 6.98 against 8.47 and 9.28 ms, and the same form on the state read 24 frames
+earlier or later explained no more than the constants (RMSE 40.1 / 39.9 against 40.9).
 
-Under `CLEAN_ENV` (``COMPASS_FIT_HOST_LAUNCH_POOL_CLEAN=1``, opt-in, with the fit switch; #3720 HM4) every spec segment names a
+Under `CLEAN_ENV` (``COMPASS_FIT_HOST_LAUNCH_POOL_CLEAN=1``, opt-in, with the fit switch; #3720) every spec segment names a
 ``clean`` file: per stage the intervals (s, on the record's step clock) a run under ``COMPASS_PP_IPC_HOLD=1`` charges itself
 inside a launch, its PP IPC event-destroy ``holds`` and its sender's ring-ack waits (``acks``, `atom.distributed.pp_ipc`'s
 ``_recv_obj`` in ``send``), and each label loses the time their union covers inside ``[own start, l1]``: the rule above (leave

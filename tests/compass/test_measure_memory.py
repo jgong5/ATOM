@@ -790,7 +790,7 @@ def pipeline_wrote(tmp_path, pp, tp, readings):
     return r
 
 
-#: A PP4 x TP1 prefill's stages as the 1P2D AgentX G0 read them (MiniMax-M3.1,
+#: A PP4 x TP1 prefill's stages as a 1P2D AgentX run read them (MiniMax-M3.1,
 #: 16/16/16/12 layers): each stage's own non-torch reserve, the last holding
 #: the head, 45% above the first.
 STAGES = [5_209_325_568, 6_079_643_648, 6_650_068_992, 7_558_135_808]

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""fit_launch_pool.py SRC_STORE DST_STORE HOST_TOKEN SPEC.json: under COMPASS_FIT_HOST_LAUNCH_POOL=mean|median (#3720
-item 55), a law store DST that is SRC with the host_laws entry HOST_TOKEN (a pipelined prefill's host laws) also stating
+"""fit_launch_pool.py SRC_STORE DST_STORE HOST_TOKEN SPEC.json: under COMPASS_FIT_HOST_LAUNCH_POOL=mean|median
+(#3720), a law store DST that is SRC with the host_laws entry HOST_TOKEN (a pipelined prefill's host laws) also stating
 the send-pool term `COMPASS_HOST_LAUNCH_POOL` prices (`atom.compass.runner.overrides.LAUNCH_POOL`), fitted on the
 segments SPEC names by `atom.compass.fit.launch_pool.fit` (its report under the same name). Every other byte of the
 entry and of the store is SRC's; a run without COMPASS_HOST_LAUNCH_POOL=1 prices nothing from the new field.
@@ -72,8 +72,8 @@ def main(argv) -> None:
         conditions=Conditions.of(**cells),
         gates=entry.gate_state,
         members={pname: json.dumps(params).encode(), rname: json.dumps(report).encode()},
-        notes=f"{getattr(entry, 'notes', None) or ''} + {LAUNCH_POOL} ({how}-centred, #3720 item 55"
-        f"{'; labels less the HM-charged holds and acks, #3720 HM4' if cleaned else ''})".strip(" +"),
+        notes=f"{getattr(entry, 'notes', None) or ''} + {LAUNCH_POOL} ({how}-centred, #3720"
+        f"{'; labels less the holds and acks a held run charges itself' if cleaned else ''})".strip(" +"),
     )
     print("published", out.key.token(), "at", out.directory)
     print(json.dumps(term))

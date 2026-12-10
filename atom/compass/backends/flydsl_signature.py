@@ -1,17 +1,21 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """A forward's FlyDSL first compiles: the ``flydsl_signature`` key of a host entry's `step_labels.STALLS` (#3720).
 
 aiter builds a FlyDSL kernel the first time a process meets its compile-time configuration and keeps what it built in
 that process's memory only (`kernels_common.run_cached`'s `_compiled_cache`, `tensor_shim._run_compiled`'s compiled
 callable): each pipeline stage process builds its own, a server start empties the set, and the same forwards stall on
 every start. Which configuration a forward selects is aiter's own decision, a function of the forward's shape and the
-device alone, with no benchmark: this module asks aiter, on any host, with the device's two readings stated
+device alone, with no benchmark: this module asks aiter, on any host, with the device's readings stated
 (`Selector`: the arch and its CU count). A host without the device answers as the device would: aiter's tuned-CSV
-lookup takes the arch and CU count as arguments, its `getPaddedM` is called through its own library, and the two
+lookup takes the arch and CU count as arguments, its `getPaddedM` is called through its own library, and the
 places that read the device, the gfx950 GEMM's LDS check (`get_rocm_arch`) and the index scorer's CU count
 (`_cu_count`), read the stated values while a lookup runs (`_stated`), and only then.
 
-Two families, MiniMax-M3's on MI355X, as cellb_diag2's in-process stack samples show them compiling (P PP4 x TP1,
-eager): every forward the replay below names compiles in every stage process, and none it does not name does.
+The families of `FAMILIES`, MiniMax-M3's on MI355X, as a running P's in-process stack samples show them compiling
+(P PP4 x TP1, eager): every forward the replay below names compiles in every stage process, and none it does not
+name does.
 
 - ``a16w16``: the MoE router GEMM (`ReplicatedLinear` hidden -> experts, bf16 in and out, no bias), the only
   ``torch.ops.aiter.gemm_a16w16`` in P's graphs, at M = the forward's tokens. aiter's tuned-CSV lookup
@@ -83,7 +87,7 @@ class Selector:
 
     @classmethod
     def of_entry(cls, value: dict) -> "Selector":
-        """A host entry's ``selector``; anything but its seven fields refuses."""
+        """A host entry's ``selector``; anything but exactly its fields refuses."""
         names = {f.name for f in dataclasses.fields(cls)}
         if not isinstance(value, dict) or set(value) != names:
             raise ValueError(f"a flydsl_signature selector states exactly {sorted(names)}, got {value!r}")
@@ -189,7 +193,7 @@ def _padded_m():
 
 @contextlib.contextmanager
 def _stated(selector: Selector):
-    """aiter's three device reads answered from `selector` while the block runs, then restored."""
+    """aiter's device reads answered from `selector` while the block runs, then restored."""
     import aiter.tuned_gemm as tg
     from aiter.ops.flydsl.kernels import gemm_a16w16_gfx950 as g950
     from aiter.ops.flydsl.kernels import minimax_m3_index_score_prefill as isp
@@ -328,8 +332,8 @@ def read_seed(path: str, selector: Selector) -> frozenset[tuple[str, str]]:
 
 def main(argv=None) -> int:
     """``python -m atom.compass.backends.flydsl_signature seed RUN_DIR POINT --out FILE``: the seed of the record
-    run RUN_DIR (cal.sh's: RUN_DIR/real/prefill and RUN_DIR/<point>/artifacts/profile_export_raw.jsonl.gz) for its
-    point POINT, from every point that sent before it."""
+    run RUN_DIR (its real P's log under RUN_DIR/real/prefill and
+    RUN_DIR/<point>/artifacts/profile_export_raw.jsonl.gz) for its point POINT, from every point that sent before it."""
     import argparse
     import gzip
 

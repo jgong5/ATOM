@@ -47,7 +47,7 @@ DELAYS = [(serve, out) for serve in ("fast", "slow") for out in ("fast", "slow")
 FLIP = pytest.mark.xfail(
     strict=True,
     reason="base: a station result's timer is set in the loop turn the serve "
-    "thread's place() post lands in (compass_loop.py:286)",
+    "thread's place() post lands in (`atom.utils.compass_loop`)",
 )
 
 

@@ -59,7 +59,7 @@ PREFIX = "interconnect.intra_node.pp"
 #: Set to 1 (opt-in; unset or 0: the gloo and RCCL boundary above), every stage
 #: boundary is priced as ATOM's HIP IPC one (the module text): MiniMax-M3.1's P
 #: (PP4 x TP1, ATOM_PP_IPC=1) on #3720's CAL ran it, and its last stage's input
-#: waited for 24 KiB a token, where RCCL's three tensors held the next stage's
+#: waited for 24 KiB a token, where RCCL's tensors held the next stage's
 #: device for 36-72 KiB a token and its sender's stream for the rendezvous.
 PP_IPC = "COMPASS_PP_IPC"
 #: The ring's slots, `atom.distributed.pp_ipc.SLOTS`; held here so a stage loop
@@ -80,7 +80,7 @@ def ipc_on() -> bool:
 #: ``torch.cuda.Event(interprocess=True)`` and its ``ipc_handle()``, the old one
 #: retired), and on #3720's CAL the host then waited for its stage's device to
 #: finish every forward it had queued, its own included: a stage's launch on
-#: those frames (three running every ``SLOTS x EVENT_USES``) ended within
+#: those frames (``SLOTS`` running every ``SLOTS x EVENT_USES``) ended within
 #: 0.1 ms of its own forward's device end on every CAL segment and held 21-67 %
 #: of the stage's launch excess. Under this switch a stage's forward on which
 #: it makes an event is flagged (`EventCadence`, `StageSends`) where ATOM makes
@@ -162,21 +162,21 @@ class EventCadence:
 #: holds (recv-entry and the ready's add before the launch, finish_aux's add
 #: at its end, the send's entry after it) and hands back the lists and the
 #: holds (``device_holds``). Each destroy holds the lock `DESTROY_S` past the
-#: drain (HM2). On #3720's CAL calseg2 the holds' placement covered 98 % of
-#: the observed hold time (92 % of the predicted observed), and on calseg3
-#: (stamped hipEventDestroy) 99 % / 91 %. Not modelled (a residual): a fence
+#: drain. On a #3720 CAL segment the holds' placement covered 98 % of the
+#: observed hold time (92 % of the predicted observed), and on one with
+#: stamped hipEventDestroy 99 % / 91 %. Not modelled (a residual): a fence
 #: that its own add's reap finds complete (~20 % of the sender's
-#: ``consumed`` on calseg2 / calseg3, a race the copy stream's state does not
+#: ``consumed`` on those segments, a race the copy stream's state does not
 #: decide: the stream is idle at 77-100 % of those adds). Inert without
 #: `PP_IPC` or `EVENT_SYNC`.
 HOLD = "COMPASS_PP_IPC_HOLD"
 HOLD_LAUNCHED = "COMPASS_STORE_LAUNCHED_QUEUE"
-#: HM2 (b): the seconds each interprocess-event destroy holds the lock past
+#: The seconds each interprocess-event destroy holds the lock past
 #: the drain, one pooled CAL constant for every stage and both lists: the
 #: slope through 0 of a reap's end past its stage's all-stream drain on the
-#: events it destroyed, over #3720's calseg2 receiver reaps of stages 1-3 (664
-#: reaps, 2485 destroys; per stage 1.28 / 1.39 / 1.45 ms, intercepts ~0;
-#: HOLD88M2_RULE.txt). Mechanism open (~IPCEvent's 1-ms sleep-poll, or
+#: events it destroyed, over the first of those segments' receiver reaps of
+#: stages 1-3 (#3720; 664 reaps, 2485 destroys; per stage 1.28 / 1.39 / 1.45
+#: ms, intercepts ~0). Mechanism open (~IPCEvent's 1-ms sleep-poll, or
 #: SyncAllStreams' finish over idle streams).
 DESTROY_S = 1.3817e-3
 
@@ -214,9 +214,10 @@ def hold_active() -> bool:
 #: `PPIpcSender.send`: the reap, the ack, then every call on the sender's own
 #: copy stream; run_model returns after it), and a hold comes after the last
 #: kernel. The launch-pool term's tail (`overrides.LAUNCH_POOL_ENV`) stays in it:
-#: kernels are still launched then. On #3720's calseg3 (discovery) the record's
-#: timeline de-inflated so moved the replayed rank-1/2 save backlog with the
-#: base queue law from 10.1 / 9.4 to 17.6 / 19.9 s (real 22.8 / 24.3).
+#: kernels are still launched then. On the #3720 CAL segment with stamped
+#: destroys the record's timeline de-inflated so moved the replayed rank-1/2
+#: save backlog with the base queue law from 10.1 / 9.4 to 17.6 / 19.9 s (real
+#: 22.8 / 24.3).
 HOLD_KEND = "COMPASS_PP_IPC_HOLD_KEND"
 
 

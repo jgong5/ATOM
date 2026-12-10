@@ -182,7 +182,7 @@ records' first launches of a `first_launch_key` on a rank, and the key, which a
 run charges on each such first launch (`runner.overrides.launch_stall`), with
 no randomness. With `KEY_ENV` naming `FLYDSL_KEY` the host fit counts instead
 the FlyDSL kernel builds aiter's own selection says each forward makes in its
-process (`flydsl_signature`; M3.1 Cell B's P, whose all-stage short-forward
+process (`flydsl_signature`; MiniMax-M3.1's PP4 P, whose all-stage short-forward
 stalls are those builds), each new build charged its family's ``first_s``
 (`signature_prices`, `runner.overrides.first_compiles`). Unset or ``0``, no
 step is cut so, no host entry states stalls, and every label is as before.
@@ -907,7 +907,7 @@ def stage_signature_prices(
     forwards that build nothing new with the same row count, tokens within
     `PEER_TOKENS` either side and context within one power of 2; its
     ``excess_s`` is the mean over the stages, which a run charges each stage
-    (`runner.overrides.first_compiles`). On M3.1 Cell B's CAL a router-GEMM
+    (`runner.overrides.first_compiles`). On MiniMax-M3.1's PP4 P CAL a router-GEMM
     build costs every stage alike (~75 ms), but an index scorer build often
     costs stage 0 several times what it costs the stages after it, which find
     the artifact stage 0 just compiled in the shared FlyDSL disk cache: the

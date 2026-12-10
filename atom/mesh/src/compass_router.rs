@@ -584,9 +584,6 @@ fn cancel_seq(body: &[u8]) -> Option<u64> {
     seq.parse().ok()
 }
 
-/// The channel a stamp names after its seq, `a:<arrival>;s:<seq>;c:<channel>`:
-/// a decode lead's cancel's, which traffic sends on a channel of its own;
-/// None where it names none.
 /// The arrival of a stream event that carries its stamp and is no clock
 /// message, `a=<arrival> s=-`; None for any other stamp.
 fn unsent(text: &str) -> Option<f64> {
@@ -598,6 +595,9 @@ fn unsent(text: &str) -> Option<f64> {
     )
 }
 
+/// The channel a stamp names after its seq, `a:<arrival>;s:<seq>;c:<channel>`:
+/// a decode lead's cancel's, which traffic sends on a channel of its own;
+/// None where it names none.
 fn stamp_channel(text: &str) -> Option<&str> {
     text.split(';').find_map(|part| part.strip_prefix("c:"))
 }

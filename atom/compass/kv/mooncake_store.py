@@ -150,15 +150,15 @@ DRAFT_KEYS = "COMPASS_STORE_DRAFT_KEYS"
 #: ``COMPASS_STORE_SAVE_PRESENCE=1`` (opt-in; unset or 0, nothing changes; any other value refused; with
 #: ``COMPASS_STORE_STAGE_STREAM=1`` and ``COMPASS_STORE_LAUNCHED_QUEUE=1``): each save window is decided at its own start
 #: from what the Store holds then, as ATOM's worker asks the master once a window when its save reaches it
-#: (kv_store/worker.py ``_save_segments`` l.718-764, BatchExistKey, a read lease on each key found): its held runs
-#: are skipped, each run it does not hold is one pack kernel and its put (``_held_runs`` l.170), and the save puts
-#: only those keys. The head's shell keeps a SHADOW of LP mooncake_store's master (`_Shadow`): fed every event the
+#: (ATOM's kv_store/worker.py ``_save_segments``, BatchExistKey, a read lease on each key found): its held runs are
+#: skipped, each run it does not hold is one pack kernel and its put (``_held_runs``), and the save puts only those
+#: keys. The head's shell keeps a SHADOW of LP mooncake_store's master (`_Shadow`): fed every event the
 #: master has from this engine -- its puts, its windows' leases, its lookups' leases off their replies -- at the
 #: master's own times, and evicting as the master does, it holds exactly the master's objects while this engine
 #: is the Store's only client (refused otherwise). Every lookup reply checks it (``presence_mismatch_keys``).
 SAVE_PRESENCE = "COMPASS_STORE_SAVE_PRESENCE"
 #: ``COMPASS_STORE_SAVE_PERKERNEL=<law json>`` (opt-in, refused without `SAVE_PRESENCE`): a save step's Store-scope
-#: terms a rank, CAL means (s88c3loc/rules/SAVEPX_RULE): ``lookup_win`` (a window's exists call, in place of the
+#: terms a rank, CAL means: ``lookup_win`` (a window's exists call, in place of the
 #: entry's per-window floor), ``enq_seg`` (a pack's host enqueue, before its kernel joins the stream), ``put_chunk``
 #: (in place of the per-chunk floor) and ``fence_rd`` (a fence's own record + destroy outside PP IPC holds).
 SAVE_PERKERNEL = "COMPASS_STORE_SAVE_PERKERNEL"
@@ -166,14 +166,14 @@ SAVE_PERKERNEL = "COMPASS_STORE_SAVE_PERKERNEL"
 PERKERNEL_FIELDS = ("lookup_win", "enq_seg", "put_chunk", "fence_rd")
 #: ``COMPASS_STORE_PUT_OWNER=<law json>`` (opt-in; refused without ``COMPASS_STORE_PUT_NIC=1``, whose hook, stage-NIC
 #: view and Store windows it prices on; unset, nothing changes): each save step's put priced as the record's puts run,
-#: REPLACING `PUT_NIC`'s NIC fluid (no residual fluid term): the floor (the step's own put, SAVEPX's ``put_chunk``) plus
-#: the put's bytes times ``a_R R + a_S S + a_O O + a_N N`` -- R the put's own rank's Store gets in flight (one NIC per
-#: worker, the stage GPU's own; per-NIC pools: that rank's pool and owner, mooncake_store/nic.py l.6-16, config.py
-#: pool_of l.74), S / O the gets of the other ranks whose owners share / do not share its owner's NUMA node
-#: (``numa_of_rank``, the record's owners ``numa:GiB:rdma`` string, kit/store/store.sh l.7 / l.104), N the P->D RDMA
-#: calls of its stage (the P/D connector registers on the same NIC, nic.py l.10-11) -- each time-averaged over the
-#: put's lone duration before its start, as `PUT_NIC` reads its counts. The coefficients come from the CAL record's
-#: own put stamps (SAVE_SEGS, fit160.py). A put with none of these in flight prices at its floor exactly.
+#: REPLACING `PUT_NIC`'s NIC fluid (no residual fluid term): the floor (the step's own put, `SAVE_PERKERNEL`'s
+#: ``put_chunk``) plus the put's bytes times ``a_R R + a_S S + a_O O + a_N N`` -- R the put's own rank's Store gets in
+#: flight (one NIC per worker, the stage GPU's own; per-NIC pools: that rank's pool and owner, ATOM's
+#: mooncake_store/nic.py and config.py ``pool_of``), S / O the gets of the other ranks whose owners share / do not share
+#: its owner's NUMA node (``numa_of_rank``, the record's owners ``numa:GiB:rdma`` string, as its Store launch states
+#: them), N the P->D RDMA calls of its stage (the P/D connector registers on the same NIC, ATOM's nic.py) -- each
+#: time-averaged over the put's lone duration before its start, as `PUT_NIC` reads its counts. The coefficients come
+#: from the CAL record's own put stamps. A put with none of these in flight prices at its floor exactly.
 PUT_OWNER = "COMPASS_STORE_PUT_OWNER"
 #: `PUT_OWNER`'s law fields: R / S / O / N, seconds per byte per operation in flight.
 PUT_OWNER_FIELDS = ("R", "S", "O", "N")
@@ -190,7 +190,7 @@ def put_nic_check(shell) -> bool:
     if getattr(shell, "_get_nic", None) is None or getattr(shell, "_stage", None) is None:
         raise ValueError(
             f"{kv_transfer.PUT_NIC}=1 prices the puts as {kv_transfer.GET_NIC}=1 prices the gets, on "
-            f"{kv_transfer.CALL_NIC_PS}'s fluid with COMPASS_KV_CALL_NIC_STORE's windows: set all three"
+            f"{kv_transfer.CALL_NIC_PS}'s fluid with COMPASS_KV_CALL_NIC_STORE's windows: set each"
         )
     return True
 

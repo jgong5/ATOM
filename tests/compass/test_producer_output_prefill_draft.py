@@ -63,7 +63,7 @@ def test_a_draft_the_law_prices_among_the_target_is_graded_with_it_not_apart(tmp
 
 
 def test_a_pipelined_producer_prices_its_draft_on_the_drafter_stage_alone(tmp_path):
-    # M3.1's P PP4 (#3720): the drafter writes draft K/V on the last stage only; cal2's P law, fitted on stage 0,
+    # M3.1's P PP4 (#3720): the drafter writes draft K/V on the last stage only; the CAL's P law, fitted on stage 0,
     # held no draft law, and every step on every stage was refused ("prices no draft") and charged 0 s.
     law = _producer_law(tmp_path)
     law["draft_stage"] = 3

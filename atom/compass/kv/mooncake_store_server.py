@@ -704,7 +704,7 @@ class MooncakeStoreLP(StationLP):
             # COMPASS_STORE_SAVE_PRESENCE=1 (sent only under it): a save whose
             # windows each asked the master which of their keys it holds, as
             # ATOM's worker does (BatchExistKey, a read lease on each key found,
-            # master_service.cpp ReadExistence l.3008-3021 at 206d634), and puts
+            # master_service.cpp ReadExistence at 206d634), and puts
             # only the rest: each window's found keys leased at its time, no
             # earlier than the message's arrival, then the put as a "put".
             keys, groups, start, end, leases = body

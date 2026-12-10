@@ -5,7 +5,7 @@ pipeline stage's forward stream, as ATOM's worker runs it there.
 ATOM's Store worker stages a copy's every window on its stage's forward stream
 (`STAGES_ON_FORWARD_STREAM`) and waits for it (`fence_submitted_work`): a load
 gets a window's chunks, then unpacks them; a save looks a window up, packs the
-chunks the Store does not hold, then puts them. On the CAL (MiniMax-M3.1 cal2,
+chunks the Store does not hold, then puts them. On the CAL (MiniMax-M3.1,
 c64 and c120) a window's kernel runs once the forwards its stage's host had
 queued ahead of the running one have run (a copy does not wait for the forward
 the device is running when it is queued: 0 of its remaining time on a load,
@@ -81,8 +81,8 @@ to its device end, and of the forward in launch the share its host has
 launched, ``(t - l0) / (l1 - l0)`` of its target's device run (a later
 stage's launch is counted from its input's receive: ATOM's ``recv`` blocks
 before the forward queues any kernel; a drafter's passes are queued after the
-launch). No share of a running forward and no fitted coefficient: on the CAL
-record calseg1 (#3720 item 58) each copy's queue ahead, timed by its own
+launch). No share of a running forward and no fitted coefficient: on a CAL
+record segment (#3720) each copy's queue ahead, timed by its own
 device events, is this queue with slope 0.98-1.03 on every rank, saves and
 loads alike.
 
@@ -97,7 +97,7 @@ record) and destroys it (once synchronized), each under that lock. A copy's
 fence returns no earlier than the end of a hold of its stage holding its
 enqueue, nor than that of one holding its device end, and on while that end
 falls in another (`StreamCopies`; decided once the head has heard of every
-forward priced by then). On #3720's CAL calseg3 (stamped destroys): 95 % of
+forward priced by then). On a #3720 CAL segment with stamped destroys, 95 % of
 the fences created in a hold and 97 % of those synchronized in one returned
 at its end (placebo 1 %).
 

@@ -499,8 +499,8 @@ def test_the_call_gap_and_its_law(clean, tmp_path):
     with pytest.raises(ValueError, match="must be positive"):
         CallLaw(0.1, 0.0, 0.0, 0.0, 0.0, 0.1)
     assert LAW.gap(0) == pytest.approx(0.1) and LAW.gap(3) == pytest.approx(0.25)
-    hm4 = CallLaw(0.000378, 0.000273, 0.020836, 0.0009456, 0.0008898, 0.000222)
-    assert hm4.gap(1) * 1e3 == pytest.approx(0.378 + 0.273 * (0.9456 + 0.8898) / 20.836)
+    cal = CallLaw(0.000378, 0.000273, 0.020836, 0.0009456, 0.0008898, 0.000222)
+    assert cal.gap(1) * 1e3 == pytest.approx(0.378 + 0.273 * (0.9456 + 0.8898) / 20.836)
 
 
 def test_the_wire_counts_spans_at_an_instant_and_forgets_exactly():

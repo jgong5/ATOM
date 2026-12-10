@@ -49,7 +49,7 @@ def test_the_router_gemm_s_build_follows_aiter_s_tuned_rows():
     # M 1: a skinny row, M 1024: an asm row; no FlyDSL build.
     assert sig[1] is None and sig[1024] is None
     built = {m: s for m, s in sig.items() if s is not None}
-    # cellb_diag2's eight type A forwards (M 17 .. 394) each built a new router config, all different.
+    # A running P's type A forwards (M 17 .. 394) each built a new router config, all different.
     assert len({built[m] for m in (17, 55, 144, 154, 203, 214, 299, 394)}) == 8
     # M 8 (t16x32x128x6, split-K 8) and M 144 (the same tile, split-K 6): one compile key, since the param holds
     # whether split-K, not its count.
