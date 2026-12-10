@@ -57,9 +57,10 @@ point whose leaf the analytical price refuses is counted by its reason; one
 the plan refused to measure is counted apart.
 
 Refused: a record whose engine block (`dp<r>.engine.json`, else the `engine`
-of `dp<r>.key.json`) states another TP width or KV cache format than ATOM's
-arguments resolve; two-batch overlap of decode steps, whose split no step
-line states; a data-parallel step some rank's record lacks; a
+of `dp<r>.key.json`) states another TP width, KV cache format or
+context-parallel width, 1 where it states none, than ATOM's arguments
+resolve; two-batch overlap of decode steps, whose split no step line states;
+a data-parallel step some rank's record lacks; a
 step of an MTP record without `d_target_ns`, whose `d_busy_ns` holds the
 draft, which the gate does not compare. Refused too: a record, or an `--ops`
 run, whose engine block states another performance environment (`env`) than
@@ -460,7 +461,7 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
     `ops`, that ran under another engine or other performance variables than
     this process's; two-batch overlap of decode steps."""
     from atom.compass.backends.step_roofline import StepRooflineBackend
-    from atom.compass.run import ep_width, op_graph, step_grid
+    from atom.compass.run import CONTEXT_PARALLEL, ep_width, op_graph, step_grid
     from atom.compass.run.modules import drafter, walk
 
     arch = machine.value("device.arch")
@@ -485,12 +486,14 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
         engines.append((ops, json.loads(Path(ops, "engine.json").read_text())))
     here = {"env": step_grid.keyed_env()}
     for where, ran in engines:
-        if differ := [k for k in PRICED if ran.get(k) != getattr(config, k)]:
+        # A context-parallel width is stated only above one.
+        held = {k: (ran.get(k), getattr(config, k)) for k in PRICED}
+        held |= {k: (ran.get(k, 1), getattr(config, k, 1)) for k in CONTEXT_PARALLEL}
+        if differ := [k for k, (a, b) in held.items() if a != b]:
             raise ValueError(
                 f"{where} ran under another engine than ATOM's arguments resolve: "
                 + "; ".join(
-                    f"{k} {ran.get(k)!r} there, {getattr(config, k)!r} here"
-                    for k in differ
+                    "{} {!r} there, {!r} here".format(k, *held[k]) for k in differ
                 )
             )
         stated = {"env": ran.get("env", here["env"])}

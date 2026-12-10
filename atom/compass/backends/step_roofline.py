@@ -37,6 +37,18 @@ a pad row, a gather's or a graph's, routes to no expert, and one rank's
 takes no shared expert either. MoRI's exchange sends a rank's own real
 tokens: a graph's pad row, routed to no expert, goes to no rank.
 
+Prefill context parallelism. On a prefill step, which ATOM splits round robin
+over a prefill context-parallel group (DeepSeek-V4's), a module with that
+group's width (`pcp`) runs on this rank's share of the rows: the step's
+tokens padded to a multiple of the width, then divided
+(`pcp_round_robin_split`), its TP collectives with them. Its sparse attention
+runs the mean rank's share, its queries one in the width of the step's, each
+over its request's whole context (`_sparse_attention`). A `pcp_gather` sends
+this rank's rows to the group's, padded alike, and writes them in order
+(`pcp_allgather_rerange`). The rest run on every row, as every module does on
+a step ATOM does not split, a decode. The broadcast of the sampled ids over
+the group, outside the forward, is left out.
+
 A prefill that replays its decoder runs a module with a `replay` on each
 request that finishes its prompt, on its last `replay` rows, which attend
 only each other as their window; on none when the step samples nothing. A view
@@ -232,8 +244,9 @@ class Module:
     a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width),
     `qsa_attention` (heads, KV heads, head dim, the indexer's token budget,
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
-    token reads, elements a token writes). `fmt` is its weight, KV or state
-    format, `act` the format its matrix products read activations in;
+    token reads, elements a token writes), `pcp_gather` (bytes a row). `fmt`
+    is its weight, KV or state format, `act` the format its matrix products
+    read activations in;
     `ranks` the group of the
     collective it joins, 1 for none; `fused` that the collective runs in the
     module's kernel; `layer` the decoder layer it sits in, -1 outside them;
@@ -258,8 +271,10 @@ class Module:
     for a sparse MLA's `mla_attention` and `mla_up`, the top k each query
     attends, then, under a decode context-parallel group, the bound under
     which a prefill takes the "kv" transport (`_kv_transport`): its context at
-    most a base plus so much a new token, and at most a cap; () for dense MLA.
-    An unclassified module's `name` says what it is.
+    most a base plus so much a new token, and at most a cap; () for dense MLA;
+    `pcp` the width of the prefill context-parallel group over which it runs
+    on this rank's share of a split prefill's rows, 1 for one that runs on
+    every row. An unclassified module's `name` says what it is.
     """
 
     name: str
@@ -282,6 +297,7 @@ class Module:
     logits: bool = False
     qrep: int = 0
     sparse: tuple[int, ...] = ()
+    pcp: int = 1
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -336,7 +352,13 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "qsa_attention":
         return _qsa_attention(m, view.requests)
     if m.kind == "sparse_attention":
-        return _sparse_attention(m, view.requests)
+        return _sparse_attention(m, view.requests, m.pcp if view.prefill else 1)
+    if m.kind == "pcp_gather":
+        if not view.prefill:
+            return None  # a step ATOM does not split gathers nothing
+        # This rank's `tokens` rows read once, the group's written once.
+        gathered = tokens * m.pcp * d[0]
+        return Work({}, tokens * d[0] + gathered) + allgather(m.ranks, gathered)
     if m.kind == "block_sparse_attention":
         return _block_sparse_attention(m, view)
     if m.kind == "index_keys":
@@ -833,18 +855,28 @@ def _windowed_attention(m: Module, rows) -> Work:
     return Work({_wider(ACT, m.fmt): 4 * heads * dim * keys}, moved * dim)
 
 
-def _sparse_attention(m: Module, rows) -> Work:
+def _sparse_attention(m: Module, rows, share: int = 1) -> Work:
     """V4's attention (`_sparse_products`) at Q's format `act` and the KV's
     `fmt`, at most the top `k` compressed entries where it has a top k, which
     an indexer scores where it has one, every compressed entry, or at most its
-    `cap`, at `index`. Q is read at `act`, O written in bf16."""
+    `cap`, at `index`. Q is read at `act`, O written in bf16.
+
+    On a prefill split over `share` ranks, the mean rank's share of it: its
+    queries are one in `share` of the step's, each over its request's whole
+    context, so it runs that share of the products and of the Q and O
+    traffic. Each request's KV entries, read once on each rank its queries
+    reach, are counted at that share too, a lower bound."""
     heads, dim, window, ratio, top, index_heads, index_dim = m.dims[:7]
     cap = m.dims[7] if len(m.dims) > 7 else None
     work = _sparse_products(rows, heads, dim, m.act, m.fmt, window, ratio, top or None)
     if ratio and index_heads:
         work += _index_scores(rows, ratio, index_heads, index_dim, m.index, cap)
     q = sum_tokens(rows) * heads * dim
-    return work + Work({}, q * (ELEMENT_BYTES[m.act] + ELEMENT_BYTES[ACT]))
+    work += Work({}, q * (ELEMENT_BYTES[m.act] + ELEMENT_BYTES[ACT]))
+    if share == 1:
+        return work
+    flops = {f: n / share for f, n in work.flops_by_format.items()}
+    return Work(flops, work.bytes / share)
 
 
 def _qsa_attention(m: Module, rows) -> Work:
@@ -1303,8 +1335,13 @@ class StepRooflineBackend(CostBackend):
 
     def _at(self, m: Module, view: BatchView, tokens: int):
         """The batch `m` runs on in this step and its tokens, or None if it
-        runs on none: a drafter's block, a replayed prefill's finishing rows,
-        or the step's own."""
+        runs on none: a drafter's block, this rank's share of a split
+        prefill's tokens, a replayed prefill's finishing rows, or the step's
+        own."""
+        if m.pcp > 1 and view.prefill:
+            # The step's tokens padded to a multiple of the group, dealt round
+            # robin.
+            return view, -(-tokens // m.pcp)
         if m.draft > 0:
             rows = view.decode or _finishing(view)
             if not rows:
