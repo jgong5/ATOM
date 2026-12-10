@@ -385,7 +385,7 @@ def text(report: dict) -> str:
     return "\n".join(out)
 
 
-def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage=0):
+def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 0):
     """ATOM's config for its arguments, and the model it builds on the meta
     device with no driver, `arch` declared, its quantization config's layer
     names remapped to the model's modules first, as `model_setup.get_model`
@@ -432,21 +432,12 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage=0):
     return config, tree
 
 
-def walked(atom_args, arch: str) -> list[list]:
-    """Per pipeline stage of a server's ATOM arguments `atom_args`, one at
-    width 1, the modules `run.modules.walk` reads off the model that stage
-    builds, `arch` declared, and off its block drafter
-    (`run.modules.drafter`), as a simulated run walks them. Each stage builds
-    in a process of its own, as the build declares a device process-wide."""
-    from atom.compass.bench.ops import _child
-    from atom.compass.drive import runfile
-
-    stages = runfile._engine_args(atom_args).pipeline_parallel_size
-    return [_child(_stage_walked, atom_args, arch, k) for k in range(stages)]
-
-
-def _stage_walked(atom_args, arch: str, stage: int) -> list:
-    """Stage `stage`'s modules as `walked` reads them, built in this process."""
+def walked(atom_args, arch: str, stage: int = 0) -> list:
+    """The modules `run.modules.walk` reads off the model a server's ATOM
+    arguments `atom_args` build, `arch` declared, and off its block drafter
+    (`run.modules.drafter`), as a simulated run walks them; above one pipeline
+    stage, stage `stage`'s, built at its own stage rank (`_build`). It declares
+    a device process-wide, so it runs in a process of its own."""
     from atom.compass.drive import runfile
     from atom.compass.run.modules import drafter, walk
 

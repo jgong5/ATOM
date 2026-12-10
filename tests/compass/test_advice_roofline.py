@@ -45,9 +45,9 @@ def walked(stubbed, monkeypatch):  # noqa: F811
     classified unless a test adds one; every child in this process."""
     held = SimpleNamespace(calls=[], modules=[Module("gemm at a", "gemm")])
 
-    def walk(atom_args, arch):
+    def walk(atom_args, arch, stage=0):
         held.calls.append(atom_args)
-        return [held.modules]
+        return held.modules
 
     monkeypatch.setattr(bound, "walked", walk)
     monkeypatch.setattr(ops, "_child", lambda fn, *args: fn(*args))

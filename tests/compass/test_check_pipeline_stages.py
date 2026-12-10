@@ -2,8 +2,8 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """`compass run --check`'s walk of the modules the step roofline leaves
-unclassified (`validate.bound.walked`, `drive.lacking._unclassified`), over a
-pipeline-parallel side: GLM-5.3 at four stages under a
+unclassified (`drive.lacking._unclassified`, over `validate.bound.walked`), on
+a pipeline-parallel side: GLM-5.3 at four stages under a
 `VLLM_PP_LAYER_PARTITION` builds each stage at its own stage rank, every layer
 walked once, on the stage the partition gives it; a side at width 1 walks one
 stage; and a module left unclassified is named with its stage above one.
@@ -37,16 +37,18 @@ def test_a_pp4_side_under_its_partition_walks_every_layer_once_on_its_stage(
     (tmp_path / "config.json").write_text(json.dumps(GLM53))
     monkeypatch.setenv("VLLM_PP_LAYER_PARTITION", ",".join(map(str, PARTITION)))
     args = ["--model", str(tmp_path), "-pp", "4", *MTP3, *PRODUCER]
+    child, stages = ops._child, []
+    monkeypatch.setattr(
+        ops, "_child", lambda fn, *a: stages.append(child(fn, *a)) or stages[-1]
+    )
 
-    stages = bound.walked(args, "gfx950")
-
+    assert lacking._unclassified(args, "gfx950") == []
     layers = [
         sorted({m.layer for m in s if m.kind == "mla_attention" and not m.passes})
         for s in stages
     ]
     ends = [sum(PARTITION[: k + 1]) for k in range(len(PARTITION))]
     assert layers == [list(range(e - n, e)) for e, n in zip(ends, PARTITION)]
-    assert [m.name for s in stages for m in s if m.kind == UNCLASSIFIED] == []
 
 
 @pytest.fixture
@@ -55,7 +57,7 @@ def stand_in(monkeypatch):
     asked for recorded: each leaves a module of its own layer unclassified."""
     built = []
 
-    def stage_walked(atom_args, arch, stage):
+    def walked(atom_args, arch, stage=0):
         built.append(stage)
         return [
             Module(f"gemm at model.layers.{stage}.mlp", "gemm"),
@@ -63,7 +65,7 @@ def stand_in(monkeypatch):
         ]
 
     monkeypatch.setattr(ops, "_child", lambda fn, *args: fn(*args))
-    monkeypatch.setattr(bound, "_stage_walked", stage_walked)
+    monkeypatch.setattr(bound, "walked", walked)
     return built
 
 
