@@ -16,8 +16,8 @@ default:
   the pipe (`ReportPath`).
 * **STORE_PAST_LEASE_GET**: a load past its lease asks the master for its keys
   as Mooncake's ``batch_get_into`` does, in place of the refusal.
-* **STORE_DRAFT_KEYS**: the draft window's objects, each its own group at the
-  entry's ``draft_chunk_bytes``.
+* **STORE_DRAFT_KEYS**: refused by name, as this ATOM keeps no draft window in
+  the Store.
 """
 
 import array
@@ -53,7 +53,7 @@ from atom.compass.kv import mooncake_store as ms
 from atom.compass.kv import mooncake_store_server as store
 from atom.compass.kv.lmcache_server import reply_channel
 from atom.compass.kv.mooncake_store import PAST_LEASE_GETS, StoreShell, _Shadow
-from atom.compass.kv.mooncake_store_server import DRAFT_FIELD, Master, MooncakeStoreRefusal, check_entry
+from atom.compass.kv.mooncake_store_server import MooncakeStoreRefusal, check_entry
 from atom.compass.kv.stage_stream import Copy, StageNote, StageTimeline, StreamCopies, load_steps, save_steps
 from atom.kv_transfer.offload.mooncake_store.keys import chunk_group_ids, chunk_keys
 
@@ -497,11 +497,11 @@ def _presence_shell(monkeypatch, pk=None):
     monkeypatch.setattr(stage_stream, "drain", lambda: [])
     fake, req, clock, done, sent, refused = _shell(world=1)
     fake._send = lambda ch, payload: (sent.append(payload), clock.t + 0.0005)[1]
-    fake._take, fake._shadow_checks, fake._pk, fake._draft_keyed = (lambda: None), [], pk, None
+    fake._take, fake._shadow_checks, fake._pk = (lambda: None), [], pk
     fake._shadow = _Shadow(_entry(), 10.0, "engine-P-pp0")
     fake.counts |= dict.fromkeys(("presence_windows", "presence_found", "presence_runs", "presence_mismatch_keys",
                                   "presence_late_events", "presence_refused"), 0)
-    for name in ("_presence_of", "_save_step", "_shadow_check", "_draft_save_keys"):
+    for name in ("_presence_of", "_save_step", "_shadow_check"):
         setattr(fake, name, functools.partial(getattr(StoreShell, name), fake))
     fake._stage = StreamCopies([{"load": 2, "save": 1}], fake._timelines, {"load": 0.0, "save": 0.0}, launched=True)
     fake._stage.save_step = fake._save_step
@@ -741,52 +741,23 @@ def test_the_engine_hands_in_its_past_lease_gets_only_when_it_has_any(tmp_path, 
 # --- STORE_DRAFT_KEYS -------------------------------------------------------------------------------------------------
 
 
-def test_a_draft_object_is_its_own_group_at_the_entry_s_bytes_and_evicted_by_itself():
-    pp = dict(world=4, chunk_bytes=[3, 3, 3, 5], capacity_bytes=[10**6] * 4)
-    check_entry(_entry(**pp, **{DRAFT_FIELD: 2}))
-    check_entry(_entry(**pp))  # optional
-    for value in (0, -1, 1.5, "2", [2, 2, 2, 2]):
-        with pytest.raises(MooncakeStoreRefusal, match=f"{DRAFT_FIELD} is"):
-            check_entry(_entry(**pp, **{DRAFT_FIELD: value}))
-    with pytest.raises(MooncakeStoreRefusal, match=f"states no {DRAFT_FIELD}"):
-        Master(_entry()).size("ns/draft/w0of1/" + "a" * 32)
-    m = Master(_entry(**{DRAFT_FIELD: 1, "capacity_bytes": 4, "chunk_bytes": 1}))
-    a, b = "ns/draft/w0of1/" + "a" * 32, "ns/draft/w0of1/" + "b" * 32
-    m.publish(m.put([a, b], [a, b], "engine", 0.0), 0.0)
-    m.exists([b], 1.0)  # leased to 1 + ttl
-    m.publish(m.put(["ns/w0of1/" + "c" * 32, "ns/w0of1/" + "d" * 32], ["g", "g"], "engine", 2.0), 2.0)
-    assert m.used == 4 and m.next_tick(2.0) <= 2.0 + 0.01
-    m.evict(2.01)
-    assert a not in m.objects and b in m.objects  # a alone, b's own lease runs
+def test_the_draft_keys_switch_is_refused_by_name(monkeypatch):
+    """This ATOM keeps no draft window in the Store, so a shell asked to key its
+    objects refuses before it builds anything; off, it goes on to its build."""
+    name = "COMPASS_STORE_DRAFT_KEYS"
+    monkeypatch.setattr("atom.utils.clock._installed", None)
+    monkeypatch.setenv(name, "1")
+    with pytest.raises(ValueError, match=f"{name}=1 is refused: .*draft_chunk_keys"):
+        StoreShell(None)
+    monkeypatch.setenv(name, "true")
+    with pytest.raises(ValueError, match=f"{name}='true' is refused"):
+        StoreShell(None)
+    monkeypatch.setenv(name, "0")
+    with pytest.raises(RuntimeError, match="no LP runtime"):
+        StoreShell(None)
+    assert ms.DRAFT_KEYS == name
 
 
-def test_a_query_asks_the_draft_keys_atom_s_lookup_asks():
-    import itertools
-    import threading
-
-    pytest.importorskip("atom.spec_decode.draft_window_geometry", reason="needs ATOM's draft-window Store layout")
-    keys_mod = pytest.importorskip("atom.kv_transfer.offload.kv_store.keys")
-    from atom.kv_transfer.offload.kv_store.scheduler import StoreLookupBase, prompt_chunk_hashes
-    from atom.spec_decode.draft_window_geometry import DraftReadWindow
-
-    def backend(window=DraftReadWindow(window=24, read_page=8)):
-        return StoreLookupBase(namespace="ns", world=4, chunk_tokens=8, draft_window=window, draft_ranks=range(3, 4))
-
-    with pytest.raises(ValueError, match="runs none"):
-        StoreShell._init_draft_keys({DRAFT_FIELD: 2}, backend(window=None))
-    with pytest.raises(ValueError, match=f"states no {DRAFT_FIELD}"):
-        StoreShell._init_draft_keys({}, backend())
-    shell = object.__new__(StoreShell)
-    shell._lookup = SimpleNamespace(backend=backend())
-    shell.chunk, shell._world, shell._namespace = 8, 4, "ns"
-    shell._rt = SimpleNamespace(in_run=True, now=0.0)
-    shell._lock, shell._ids, shell._calls = threading.Lock(), itertools.count(), {}
-    shell.counts, shell.sent = dict.fromkeys(ms.COUNTS, 0), []
-    shell._send_lookup = shell.sent.append
-    shell._draft_keyed = StoreShell._init_draft_keys({DRAFT_FIELD: 2}, shell._lookup.backend)
-    assert shell._draft_keyed == {3}
-    seq = SimpleNamespace(id=1, token_ids=array.array("i", range(100)), num_prompt_tokens=100, cache_seed=None)
-    shell._call("query", None, (seq, "1"))
-    [(kind, _, keys)] = shell.sent
-    hashes = prompt_chunk_hashes(seq, 8)
-    assert kind == "query" and keys[-3:] == keys_mod.draft_chunk_keys("ns", 3, 4, hashes, 9, 12)
+def test_an_entry_stating_draft_chunk_bytes_is_refused_as_unknown():
+    with pytest.raises(MooncakeStoreRefusal, match="unknown draft_chunk_bytes"):
+        check_entry(_entry(draft_chunk_bytes=2))

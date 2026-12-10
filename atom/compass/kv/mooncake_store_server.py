@@ -5,9 +5,7 @@ share, as Mooncake's master answers them at commit 206d634.
 `Master` holds the index: objects keyed as ATOM keys them, each in its chunk's
 group, the bytes they take against the owners' mounted capacity, and the leases
 and eviction that decide what later lookups find. Every object takes the
-entry's ``chunk_bytes``, or under a pipelined prefill its rank's (`PER_RANK`);
-a draft object, which only a shell under ``COMPASS_STORE_DRAFT_KEYS=1`` puts,
-its ``draft_chunk_bytes`` (`DRAFT_FIELD`), in a group of its own.
+entry's ``chunk_bytes``, or under a pipelined prefill its rank's (`PER_RANK`).
 
 - A group's members share one lease, a deadline that only grows. A query or
   renewal leases each present key's group to its end plus
@@ -114,17 +112,6 @@ CLIENT_RUN_FIELDS = ("clear_between_client_runs", "capacity_by_client_run")
 #: (`atom.compass.kv.stage_stream.check_terms`): each rank's copy floors, its
 #: windows' chunks and the share of the running forward each kind waits.
 STAGE_FIELD = "stage_stream"
-#: An optional field only a run under ``COMPASS_STORE_DRAFT_KEYS=1`` reads
-#: (`mooncake_store.StoreShell`): the bytes one draft object of
-#: ``ATOM_MOONCAKE_STORE_DRAFT_WINDOW`` takes in its draft rank's pool, a
-#: positive int. A draft object (``{namespace}/draft/w{rank}of{world}/...``) is
-#: in no group, so it is leased and evicted by itself. The real worker states
-#: its ``draft_chunk_bytes`` at startup; an entry whose draft rank's chunk and
-#: pool were scaled for the simulated stage scales it by the same factor.
-DRAFT_FIELD = "draft_chunk_bytes"
-#: The path segment that names a draft object's key
-#: (`kv_store.keys.draft_namespace`).
-DRAFT_SEGMENT = "/draft/w"
 #: The entry's fields a pipelined prefill's writer ranks may each state apart:
 #: a list of one value per rank, ``world`` of them in ATOM's rank order
 #: (``pp_rank x tp + tp_rank``, `pp_aware_rank_and_world`). Its stages hold
@@ -255,7 +242,7 @@ def check_entry(entry) -> argparse.Namespace:
     if extra := sorted(
         entry.keys()
         - need
-        - {"fit", *CLIENT_RUN_FIELDS, STAGE_FIELD, DRAFT_FIELD}
+        - {"fit", *CLIENT_RUN_FIELDS, STAGE_FIELD}
     ):
         raise MooncakeStoreRefusal(
             f"the run file's {ENTRY} entry has unknown {', '.join(extra)}"
@@ -293,10 +280,6 @@ def check_entry(entry) -> argparse.Namespace:
                 f"{ENTRY}.{name} is {entry[name]!r}, not a positive int"
                 + (" or one a rank" if name in PER_RANK else "")
             )
-    if DRAFT_FIELD in entry and not positive(entry[DRAFT_FIELD]):
-        raise MooncakeStoreRefusal(
-            f"{ENTRY}.{DRAFT_FIELD} is {entry[DRAFT_FIELD]!r}, not a positive int"
-        )
     clear = entry.get("clear_between_client_runs", False)
     if type(clear) is not bool:
         raise MooncakeStoreRefusal(
@@ -453,15 +436,7 @@ class Master:
 
     def size(self, key: str) -> int:
         """The bytes object `key` takes: the entry's ``chunk_bytes``, or the
-        one of the rank its key names where it states one a rank; a draft
-        object's, ``draft_chunk_bytes`` (`DRAFT_FIELD`)."""
-        if DRAFT_SEGMENT in key:
-            if DRAFT_FIELD not in self._entry:
-                raise MooncakeStoreRefusal(
-                    f"draft object {key!r}, and the {ENTRY} entry states no "
-                    f"{DRAFT_FIELD}"
-                )
-            return self._entry[DRAFT_FIELD]
+        one of the rank its key names where it states one a rank."""
         if not isinstance(self.chunk_bytes, list):
             return self.chunk_bytes
         m = KEY_RANK.search(key)
