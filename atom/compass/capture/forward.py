@@ -384,8 +384,8 @@ def structure(
     `device_arch()`, its engine config (`graph_engine`), which names every
     variable that picks a kernel and a drafter's method and width, its
     performance environment `env` when given, as an engine file states one,
-    else this process's, the TP width, the DP
-    width and the EP group's when they are set, the phase and the mode,
+    else this process's, the TP width, the prefill context-parallel width above
+    one, the DP width and the EP group's when they are set, the phase and the mode,
     `config`'s unless `eager` names it, ``no output`` unless the step produces
     output (`output`), and ``draft`` for the drafter's part of the step
     (`draft`), ``draft kv`` for a block drafter's draft-KV pass on a step that
@@ -402,7 +402,11 @@ def structure(
     mode = "eager" if (config.enforce_eager if eager is None else eager) else "graph"
     arch, device = config.hf_config.architectures[0], device or device_arch()
     tp, dp = config.tensor_parallel_size, config.parallel_config.data_parallel_size
-    widths = f"tp={tp}" + (f" dp={dp}" if dp > 1 else "")
+    # By default a MoE splits its experts over the PCP group too
+    # (`ATOM_PCP_MOE_MERGE`).
+    pcp = getattr(config, "prefill_context_parallel_size", 1)
+    widths = f"tp={tp}" + (f" pcp={pcp}" if pcp > 1 else "")
+    widths += f" dp={dp}" if dp > 1 else ""
     widths += f" ep={tp * dp}" if config.enable_expert_parallel else ""
     key = f"{arch} {device} {digest} {engine} {widths} {phase} {mode}"
     key = f"{key} micro-batch" if micro_batch else key
