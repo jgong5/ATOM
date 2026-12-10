@@ -19,7 +19,7 @@ An input refuses unless a `--client-run` names it, its kept lines served
 requests under `--sampling` alone, and it states the engine ATOM's arguments
 resolve, `keyed`'s fields, at data-parallel width 1, the bench's. With no
 `--sampling`, the request parameters are the one set the inputs' kept lines
-state; none refuses, and so do two, naming each and the inputs stating it.
+state; two refuse, naming each and the inputs stating it.
 
 A prefill or decode context-parallel width above 1 refuses: a bundle states
 no such width. So does a Ulysses sequence-parallel width above 1, whose ranks
@@ -410,16 +410,12 @@ def _sampling(text: str, named: str = "--sampling") -> dict:
 
 def _sent(read: dict) -> dict:
     """The one set of request parameters the kept lines of the inputs `read`
-    holds state; none or two refuse, naming each and the inputs stating it."""
+    holds state, which a kept line serving a client run's request does; two
+    refuse, naming each and the inputs stating it."""
     sent = {}
     for name, (_, lines, _) in read.items():
         for text in sorted({p for line in lines for p in line["sampling"]}):
             sent.setdefault(text, []).append(name)
-    if not sent:
-        raise ValueError(
-            "no line the inputs keep states its request parameters; --sampling "
-            "states them"
-        )
     if len(sent) > 1:
         raise ValueError(
             "the inputs' kept lines state "
@@ -488,9 +484,9 @@ def _points(args, store, engine: dict, given, out: Path) -> tuple[dict, int, dic
     """Each distinct view to measure, by its digest: replayed views drawn as
     `--sample` says, or the ragged views composed from them, then planned
     points; the largest KV pool an input's engine states; and the request
-    parameters, `given`, or with none the one set the inputs state (`_sent`)."""
+    parameters, `given`, or with none and a point the one set the inputs state
+    (`_sent`)."""
     read = read_inputs(args, [*args.inputs, *args.grid], store, engine, given)
-    sampling = _sent(read) if given is None else given
     points = {}
     for name in args.inputs:
         source, lines, _ = read[name]
@@ -522,6 +518,7 @@ def _points(args, store, engine: dict, given, out: Path) -> tuple[dict, int, dic
         made = grid["provenance"]
         for line in grid["plan"]["lines"]:
             _add(points, line, "plan", made["inputs"], made["traces"], made["run"])
+    sampling = _sent(read) if given is None and points else given
     return points, max(r[2]["num_kvcache_blocks"] for r in read.values()), sampling
 
 

@@ -12,6 +12,10 @@ other performance variables than the grading process's is refused, each named.
 
 import json
 import math
+import os
+import pathlib
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import platforms
@@ -29,6 +33,7 @@ from atom.compass.backends.op_graph import DRAFT_KV, OpGraphBackend
 from atom.compass.backends.provenance import Method, Provenance, Refusal
 from atom.compass.backends.step_roofline import CONTEXT, Module, StepRooflineBackend
 from atom.compass.backends.work import Work, allgather, gemm, price
+from atom.compass.bench import ops
 from atom.compass.bench.ops import signature
 from atom.compass.run.step_grid import BUCKETS
 from atom.compass.validate import bound
@@ -638,3 +643,78 @@ def test_one_rank_under_tbo_prices_a_split_prefill_as_two_micro_batches(
     assert view.tbo_tokens == ((4500,), (4500,))
     assert set(asked) == {(4500, True)}
     assert [report[k]["steps_refused"] for k in ("step", "op")] == [0, 0]
+
+
+TREE = pathlib.Path(__file__).resolve().parents[2]
+V4_PRO = pathlib.Path(__file__).with_name("deepseek_v4_pro_config.json")
+#: The TP, PCP, PP, DP and EP groups a meta build's process joins after
+#: `driverless.group` at the widths the second argument lists, each by its
+#: ranks, and whether ATOM reads prefill context parallelism as on; in a
+#: process of its own, as the driverless declarations are process-wide.
+GROUPS = """
+import json, sys
+from types import SimpleNamespace
+from atom.compass.capture import driverless
+driverless.install(sys.argv[1], "gfx950")
+driverless.group(*json.loads(sys.argv[2]))
+from aiter.dist import parallel_state
+from atom.config import set_current_atom_config
+from atom.distributed.pcp_utils import pcp_is_enabled
+set_current_atom_config(SimpleNamespace(sequence_parallel_size=1))
+names = ("tp", "pcp", "pp", "dp", "ep")
+ranks = [getattr(parallel_state, f"get_{n}_group")().ranks for n in names]
+print(json.dumps([ranks, pcp_is_enabled()]))
+"""
+
+
+@pytest.mark.parametrize(
+    "widths, ranks, enabled",
+    [
+        # TP 1 under PCP 2: one rank of a two-rank PCP group, the experts' too.
+        ((1, 1, 1, 0, 2), ([0], [0, 1], [0], [0], [0, 1]), True),
+        # Stage 1 of TP 2 x PCP 2 x PP 2: its first rank is the world's rank 4.
+        ((2, 1, 2, 1, 2), ([4, 5], [4, 6], [0, 4], [4], [4, 5, 6, 7]), True),
+        # At PCP width 1, TP 2 x DP 2 as before.
+        ((2, 2, 1, 0, 1), ([0, 1], [0], [0], [0, 2], [0, 1, 2, 3]), False),
+    ],
+    ids=["tp1-pcp2", "tp2-pcp2-pp2-stage1", "tp2-dp2"],
+)
+def test_a_meta_build_joins_the_groups_a_simulated_rank_of_its_widths_joins(
+    tmp_path, widths, ranks, enabled
+):
+    done = subprocess.run(
+        [sys.executable, "-c", GROUPS, str(tmp_path), json.dumps(widths)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+        cwd=TREE,
+        env={**os.environ, "PYTHONPATH": str(TREE)},
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+
+    assert json.loads(done.stdout.splitlines()[-1]) == [list(ranks), enabled]
+
+
+@pytest.mark.parametrize(
+    "merge, experts",
+    [
+        # ATOM's default folds the PCP group into the experts' TP width: each
+        # of the two ranks holds half of every expert's intermediate.
+        ("1", (1536, 2)),
+        # Unmerged, each rank holds every expert whole.
+        ("0", (3072, 1)),
+    ],
+    ids=["merged", "unmerged"],
+)
+def test_walked_at_pcp_2_shards_the_experts_as_atoms_merge_does(
+    tmp_path, monkeypatch, merge, experts
+):
+    (tmp_path / "config.json").write_bytes(V4_PRO.read_bytes())
+    monkeypatch.setenv("ATOM_PCP_MOE_MERGE", merge)
+    args = ["--model", str(tmp_path), "--kv-cache-dtype", "fp8", "-pcp", "2"]
+
+    modules = ops._child(bound.walked, args, "gfx950")
+
+    # The intermediate a rank holds, and the ranks the experts span.
+    assert {(m.dims[3], m.dims[5]) for m in modules if m.kind == "moe"} == {experts}

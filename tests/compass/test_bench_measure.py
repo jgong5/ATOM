@@ -702,8 +702,8 @@ def test_a_batch_the_bench_refuses_is_not_published_and_is_named_after_the_rest(
 
 
 def test_every_point_has_its_first_burst_before_any_point_has_its_second(run):
-    """`17` D98: a point's two bursts are a pass of the bench apart, the passes
-    in one order. The fake bench's bursts agree, so each point keeps ten."""
+    """A point's two bursts are a pass of the bench apart, the passes in one
+    order. The fake bench's bursts agree, so each point keeps ten."""
     rec = str(run.record)
     store = run(rec, "--sample", "all", *run.named(rec))
 
@@ -1021,7 +1021,9 @@ def test_with_no_sampling_the_keys_are_those_under_the_sampling_the_exports_stat
 
 
 @pytest.mark.parametrize("stated", ["two", "none"])
-def test_with_no_sampling_inputs_stating_two_sets_or_none_refuse(run, stated):
+def test_with_no_sampling_inputs_stating_two_sets_or_keeping_no_line_refuse(
+    run, stated
+):
     population, rec = published_population(run).token(), str(run.record)
     other = {**SAMPLING, "temperature": 0.5}
     if stated == "two":
@@ -1031,7 +1033,7 @@ def test_with_no_sampling_inputs_stating_two_sets_or_none_refuse(run, stated):
         refusal = f"state {sets[0]} ({rec}) and {sets[1]} ({population}); a measure"
     else:
         args = [rec, "--sample", "all", "--sessions", "4:9", *run.named(rec)]
-        refusal = "no line the inputs keep states its request parameters; --sampling"
+        refusal = "the inputs hold no batch to measure once filtered"
     with pytest.raises(SystemExit, match=re.escape(refusal)):
         unsampled(run, *args)
     assert Bench.started == []

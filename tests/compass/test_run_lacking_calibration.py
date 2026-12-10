@@ -13,7 +13,8 @@ in the stub tree `test_calibrate` runs `calibrate.sh` in. A side of a
 `deploy.sh record` and a fit of that side's records for its step linear law
 and host laws instead. A server that decodes on pipeline stages prints why no
 command serves, as the fit cuts a stage's decode steps; a 1P1D producer on
-pipeline stages keeps its trace runs.
+pipeline stages keeps its trace runs. A server over prefill context-parallel
+ranks prints the designed calibration in place of a command.
 """
 
 import os
@@ -203,6 +204,27 @@ def test_a_server_that_decodes_on_pipeline_stages_prints_why_in_place_of_a_comma
         "cuts each stage's decode steps, whose window holds the stream hold of "
         "the stage's last send and its wait for the stage before, which no label "
         "parts from its own work"
+    )
+    assert after == []
+
+
+@pytest.mark.parametrize("pcp", [1, 2])
+def test_a_server_over_prefill_context_parallel_ranks_names_the_designed_calibration(
+    tmp_path, monkeypatch, capsys, pcp
+):
+    atom_args = ["-tp", "2", "-pcp", str(pcp)]
+    _, command, after = printed(
+        tmp_path, monkeypatch, capsys, atom_args, prefill_context_parallel_size=pcp
+    )
+
+    if pcp == 1:
+        env, script, *_ = parts(command)
+        assert (script, env["GPU"]) == (str(lacking.CALIBRATE), "0,1")
+        return
+    assert command == (
+        "no calibrate.sh command: it splits each prefill over 2 prefill "
+        "context-parallel ranks, whose step linear law is left to the designed "
+        f"calibration: {lacking.CALIBRATE.parent / 'calib' / 'README.md'}"
     )
     assert after == []
 

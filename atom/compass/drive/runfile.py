@@ -585,6 +585,18 @@ def _dp_width(atom_args) -> int:
     return engine.data_parallel_size * ranks
 
 
+def gpus(atom_args) -> int:
+    """The GPUs ATOM's arguments run: TP x DP x PP x PCP, a rank on each.
+    Under DP attention each TP rank is a DP rank on the same GPU."""
+    engine = _engine_args(atom_args)
+    return (
+        engine.tensor_parallel_size
+        * engine.data_parallel_size
+        * engine.pipeline_parallel_size
+        * engine.prefill_context_parallel_size
+    )
+
+
 def _stated(value) -> dict:
     """The ``backend`` of a backend the run file states whole as `value`."""
     stated = json.dumps(value, sort_keys=True).encode()

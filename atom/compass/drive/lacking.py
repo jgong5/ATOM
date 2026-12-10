@@ -59,9 +59,9 @@ Printed apart, outside the exit status: the gaps `--coverage`'s check counts;
 an op graph's absent price list, which prices every leaf by its analytical
 law, unless `--coverage` asks for its check, which then refuses; and the
 modules the step roofline leaves unclassified on the model built on the meta
-device, when it prices every step, as ``--step-roofline`` alone, or the steps
-the backend refuses; and why the prefill token-graph buckets cannot be worked
-out, so no law is held to them.
+device, each pipeline stage's, when it prices every step, as
+``--step-roofline`` alone, or the steps the backend refuses; and why the
+prefill token-graph buckets cannot be worked out, so no law is held to them.
 """
 
 import functools
@@ -131,6 +131,9 @@ MEASURED = (
 AXIS = re.compile(r"` x `([^`]+)`")
 #: The script that takes a step linear law's records and fits it.
 CALIBRATE = Path(__file__).resolve().parents[3] / "scripts/compass/calibrate.sh"
+#: The designed calibration's guide, which a law at prefill context parallelism
+#: is left to: `calibrate.sh` makes none.
+DESIGNED = CALIBRATE.parent / "calib" / "README.md"
 #: Its directory when `--out` names none, in the current one.
 CALIBRATION_OUT = "cal"
 #: The variables `calibrate.sh` requires for its clients, which no configuration
@@ -584,14 +587,16 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     that ATOM's arguments `atom_args` start under its variables `env`, resolved
     as `config`, under this process's environment: its ``model``; its
     ``server`` arguments (`_server_args`); ``env``, `env` and the environment
-    as a law's key states it (`keyed_env`); ``gpus``, as many as its ranks
-    use; ``rungs``, a first-turn
+    as a law's key states it (`keyed_env`); ``gpus``, those its arguments
+    run (`runfile.gpus`); ``rungs``, a first-turn
     record of each decode rung it schedules (`step_linear_plan.records`); and
     ``untraced``, why `compass record --trace` refuses it, else None. Where
     `calibrate.sh` cannot take its arguments, or no law it fits prices the
     server's decode, ``refused`` alone says why: a server above one pipeline
     stage that decodes, unlike a producer (`_producer`), whose stages' decode
-    steps every fit cuts (`step_labels.PIPELINED`)."""
+    steps every fit cuts (`step_labels.PIPELINED`); one above one prefill
+    context-parallel rank, whose law is left to the designed calibration
+    (`DESIGNED`)."""
     from atom.compass.drive.record import refuse_trace
     from atom.compass.run.step_grid import keyed_env
 
@@ -606,20 +611,24 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
             "stage's last send and its wait for the stage before, which no label "
             "parts from its own work"
         }
+    engine = runfile._engine_args(atom_args)
+    if (pcp := engine.prefill_context_parallel_size) > 1:
+        return {
+            "refused": f"it splits each prefill over {pcp} prefill context-parallel "
+            "ranks, whose step linear law is left to the designed calibration: "
+            f"{DESIGNED}"
+        }
     try:
         refuse_trace(atom_args)
         untraced = None
     except ValueError as refused:
         untraced = str(refused)
-    engine = runfile._engine_args(atom_args)
-    gpus = engine.tensor_parallel_size * engine.data_parallel_size
-    gpus *= engine.pipeline_parallel_size * engine.prefill_context_parallel_size
     bound, width = schedulable_bound(config), runfile._dp_width(atom_args)
     return {
         "model": str(Path(engine.model).resolve()),
         "server": server,
         "env": dict(sorted(((env or {}) | keyed_env()).items())),
-        "gpus": gpus,
+        "gpus": runfile.gpus(atom_args),
         "rungs": records(_ladder(config), bound, width, False),
         "untraced": untraced,
     }
@@ -782,15 +791,20 @@ def _coverage(report: dict) -> str:
 
 def _unclassified(atom_args, arch: str) -> list[str]:
     """The line naming each module the step roofline leaves unclassified on the
-    model ATOM's arguments build on the meta device of `arch`, which refuses
-    every step it is asked for; none when it classifies all. The build declares
-    a device process-wide, so it runs in a process of its own."""
+    model ATOM's arguments build on the meta device of `arch`, each pipeline
+    stage's, which refuses every step it is asked for; none when it classifies
+    all. Above one stage, a module is named with the stage it sits in. Each
+    build declares a device process-wide, so it runs in a process of its own."""
     from atom.compass.backends.step_roofline import UNCLASSIFIED
     from atom.compass.bench.ops import _child
     from atom.compass.validate.bound import walked
 
-    modules = _child(walked, atom_args, arch)
-    if names := [m.name for m in modules if m.kind == UNCLASSIFIED]:
+    names, stages = [], runfile._engine_args(atom_args).pipeline_parallel_size
+    for stage in range(stages):
+        on = f" on pipeline stage {stage}" if stages > 1 else ""
+        modules = _child(walked, atom_args, arch, stage)
+        names += [m.name + on for m in modules if m.kind == UNCLASSIFIED]
+    if names:
         return [
             "the step roofline refuses each step it is asked for, leaving these "
             "modules unclassified: " + ", ".join(names)
