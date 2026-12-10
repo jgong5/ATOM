@@ -41,11 +41,11 @@ a callable bound there. A block is one entry of decode's block table,
 sends for it to every decode rank (`atom.compass.run._planned_transfer`): to a
 TP4 DCP4 decode four of its pages, one a rank, and to a TP4 MLA decode without
 DCP four copies of one. A producer rank above TP1 keeps one decode rank's
-block, though it may serve several (#4639). Both ends feed the model the same
-writes in the same order, so write-done is not a message: both already know
-its time. The write request travels over the zmq address at
-``kv_transfer_config[WRITE_REQ_KEY]``, which prefill binds and decode connects
-to.
+block, though it may serve several (#4639).
+Both ends feed the model the same writes in the
+same order, so write-done is not a message: both already know its time. The write
+request travels over the zmq address at ``kv_transfer_config[WRITE_REQ_KEY]``,
+which prefill binds and decode connects to.
 
 Above DP width one, or above one deployment of a side, each decode and
 prefill rank pair has its own channel and address, the configured port plus
