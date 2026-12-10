@@ -47,7 +47,12 @@ over its request's whole context (`_sparse_attention`). A `pcp_gather` sends
 this rank's rows to the group's, padded alike, and writes them in order
 (`pcp_allgather_rerange`). The rest run on every row, as every module does on
 a step ATOM does not split, a decode. The broadcast of the sampled ids over
-the group, outside the forward, is left out.
+the group, outside the forward, is left out. Routed experts the group shards
+as well (`merged`, under `ATOM_PCP_MOE_MERGE`) run on the group's rows on a
+split prefill: each rank routes its share, gathers the group's routed rows
+and reduce-scatters the output back. On any other step each rank runs them on
+every row and all-reduces the output over the group
+(`FusedMoE._run_experts`). The TP all-reduce follows either way.
 
 A prefill that replays its decoder runs a module with a `replay` on each
 request that finishes its prompt, on its last `replay` rows, which attend
@@ -274,7 +279,8 @@ class Module:
     most a base plus so much a new token, and at most a cap; () for dense MLA;
     `pcp` the width of the prefill context-parallel group over which it runs
     on this rank's share of a split prefill's rows, 1 for one that runs on
-    every row. An unclassified module's `name` says what it is.
+    every row; `merged` that a `moe`'s experts are sharded over that group
+    too. An unclassified module's `name` says what it is.
     """
 
     name: str
@@ -298,6 +304,7 @@ class Module:
     qrep: int = 0
     sparse: tuple[int, ...] = ()
     pcp: int = 1
+    merged: bool = False
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -747,11 +754,17 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     hidden states and router logits are gathered and the output scattered
     back; under expert parallelism MoRI sends each of this rank's real tokens
     once to every rank holding one of its experts, and back: a pad row routes
-    to no expert, so it goes to no rank.
+    to no expert, so it goes to no rank. Merged over a prefill context-parallel
+    group, on a split prefill the experts run on the group's rows, each rank's
+    `tokens` rows gathered in bf16 with their top-k weights and ids, and the
+    output is reduce-scattered back; on any other step they run on the step's
+    rows and the output is all-reduced over the group. The all-reduce over
+    `ranks` follows.
     """
     experts, local, k, inter, hidden, ranks, dp, _, held = m.dims[:9]
     shared = m.dims[9] if len(m.dims) > 9 else 0
-    rows, act = view.moe_rows if dp > 1 else tokens, ELEMENT_BYTES[ACT]
+    width = m.pcp if m.merged and view.prefill else 1
+    rows, act = view.moe_rows if dp > 1 else tokens * width, ELEMENT_BYTES[ACT]
     real, distinct = routing_rows(view, rows)
     routed, groups = real * k, activated_experts(experts, k, distinct)
     # A gather's pad rows still take the shared experts; one rank's run none.
@@ -769,7 +782,13 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     row = hidden * (ELEMENT_BYTES[m.wire[0]] + act) + ids
     work = Work(flops.flops_by_format, groups * held + routed / k * row)
     if dp == 1:
-        return Work(), work, allreduce(m.ranks, tokens * hidden * act)
+        out = allreduce(m.ranks, tokens * hidden * act)
+        if width > 1:
+            gather = allgather(width, rows * (hidden * act + ids))
+            return gather, work, reduce_scatter(width, rows * hidden * act) + out
+        if m.merged:
+            out = allreduce(m.pcp, tokens * hidden * act) + out
+        return Work(), work, out
     if local == experts:
         gather = allgather(dp, rows * (hidden + experts) * act)
         return gather, work, reduce_scatter(dp, rows * hidden * act)
