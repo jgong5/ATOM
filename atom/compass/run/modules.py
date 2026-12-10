@@ -303,7 +303,8 @@ A module of any other class is gone into when it has children. One without,
 or a listed one in a format or layout not priced here, is unclassified: the
 first of each class comes back as an `unclassified` module named by class
 and path, which the backend refuses. Each module carries the index of the
-decoder layer it sits in, read off its path.
+decoder layer it sits in, read off its path. Under prefill context
+parallelism the walk also holds one unclassified module named for it (`PCP`).
 """
 
 import dataclasses
@@ -464,6 +465,11 @@ DSA_INDEXER = "atom.models.deepseek_v2.Indexer"
 #: The attentions whose sparse MLA is priced: DeepSeek-V3.2's and GLM-5-Next's.
 DSA = (DSA_ATTENTION, GLM_MLA)
 LAYER = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
+#: The module a walk under prefill context parallelism holds, unclassified.
+PCP = (
+    "prefill context parallelism (each rank's share of a split prefill and "
+    "the gathers over its group)"
+)
 
 
 def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
@@ -509,6 +515,13 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             )
 
     visit(tree, "", None, 0)
+    from atom.distributed.pcp_utils import pcp_is_enabled
+
+    if pcp_is_enabled():
+        # A stopgap until the step roofline prices a split prefill (#4628,
+        # #4629): priced as TP alone, each rank would run every row and gather
+        # nothing.
+        found.append(Module(PCP, UNCLASSIFIED))
     found[:] = [_dp_head(m) if m.kind == "lm_head" else m for m in found]
     if drafted is None:
         return found

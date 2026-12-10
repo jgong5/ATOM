@@ -3,7 +3,9 @@
 its own layout, and a step linear law or a step grid bundle, which states no
 context-parallel width, refuses it by name. A step linear law states a decode
 context-parallel width in its engine config (`step_grid.keyed`), so it runs at
-the width it was fitted at and refuses another by name.
+the width it was fitted at and refuses another by name. Under prefill context
+parallelism the walk holds one unclassified module named for it, so the step
+roofline refuses each step by that name.
 
 The deployment is `test_run_step_grid`'s Qwen3.8-27B worker on the suite's
 machine document.
@@ -12,16 +14,27 @@ machine document.
 import json
 
 import pytest
-from test_backend_step_linear import law
+import torch
+from test_backend_step_linear import law, view
+from test_backend_step_roofline import MACHINE
 from test_memory_readings import META_8B
 from test_run_step_grid import deployment, publish, run_file
 from test_vertical_slice import _run_file
 
 from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactRefusal
+from atom.compass.backends import CostRefused
+from atom.compass.backends.step_roofline import StepRooflineBackend
+from atom.compass.run.modules import walk
 from atom.compass.run.step_grid import keyed
+from atom.distributed import pcp_utils
 
 PCP2 = {"prefill_context_parallel_size": 2}
+#: The module a walk under prefill context parallelism holds.
+PCP = (
+    "prefill context parallelism (each rank's share of a split prefill and the "
+    "gathers over its group)"
+)
 DCP2 = {
     "tensor_parallel_size": 2,
     "tp_world_size": 2,
@@ -144,3 +157,38 @@ def test_a_measured_backend_refuses_a_context_parallel_engine_by_name(
         refused.value
     )
     assert f"{name} {value}" in str(refused.value)
+
+
+def _linear():
+    """A tree of one bf16 linear, which the step roofline prices alone."""
+    linear = torch.nn.Linear(16, 32, dtype=torch.bfloat16, device="meta")
+    return torch.nn.Sequential(linear)
+
+
+@pytest.mark.parametrize("pcp", [False, True], ids=["pcp1", "pcp2"])
+def test_a_walk_holds_a_module_named_for_prefill_context_parallelism_under_it_alone(
+    monkeypatch, pcp
+):
+    monkeypatch.setattr(pcp_utils, "pcp_is_enabled", lambda: pcp)
+
+    modules = walk(_linear())
+
+    named = [(PCP, "unclassified")] if pcp else []
+    assert [(m.name, m.kind) for m in modules] == [("0", "gemm"), *named]
+
+
+@pytest.mark.parametrize(
+    "batch",
+    [view((4096, 4096, False)), view((1, 900, True))],
+    ids=["prefill", "decode"],
+)
+def test_under_prefill_context_parallelism_the_roofline_refuses_each_step_by_name(
+    monkeypatch, batch
+):
+    monkeypatch.setattr(pcp_utils, "pcp_is_enabled", lambda: True)
+    roofline = StepRooflineBackend(MACHINE, walk(_linear()))
+
+    with pytest.raises(CostRefused) as refused:
+        roofline.price(batch)
+    print(f"\n{refused.value}")
+    assert str(refused.value).endswith(f"unclassified modules: {PCP})")
