@@ -388,7 +388,9 @@ def text(report: dict) -> str:
 
 def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 0):
     """ATOM's config for its arguments, and the model it builds on the meta
-    device with no driver, `arch` declared, its quantization config's layer
+    device with no driver, `arch` declared (aiter's MLA planner's arch probe
+    too, which an MLA layer asks as it builds under decode context
+    parallelism or at few query heads), its quantization config's layer
     names remapped to the model's modules first, as `model_setup.get_model`
     remaps them (GLM-5.3-Flash's KDA in-projection fusion reads them), its
     post-load hooks run as a simulated run's are, under its prefill
@@ -406,6 +408,7 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
     from atom.utils import resolve_obj_by_qualname
 
     driverless.install(tmpdir, arch)
+    driverless._mla_arch_as(arch)
     config = _config(model, tp, atom_args)
     config.parallel_config.pipeline_parallel_rank = stage
     driverless.group(
