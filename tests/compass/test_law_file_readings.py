@@ -5,17 +5,20 @@ their key, through the run file `drive.runfile` builds: keyed as a store entry
 is, at the ATOM digest of the law's host key. An entry at the key that does not
 read refuses, readings at another key refuse, naming the fields they differ in,
 and readings at another ATOM digest name both. Host laws fitted on another host
-CPU serve a run, which predicts the host they timed. ``python -m
-atom.compass.run.memory`` writes a store entry's readings into a law file.
+CPU serve a run, which predicts the host they timed. ``compass carry memory``
+writes a store entry's readings into a law file, named by ``compass measure
+memory``'s --out, its copy there or its token.
 """
 
 import json
 import shutil
 
 import pytest
+from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_drive_run import stub
 from test_drive_runfile import LAWS, build, install
 from test_drive_runfile_law_file import law_file
+from test_measure_memory import started
 from test_memory_readings import DOCUMENT, READINGS
 from test_run_check_side import COVERAGE, pair, side_args
 from test_run_check_side import checked as side_checked
@@ -23,6 +26,7 @@ from test_run_lacking import checked, lacked, served
 from test_run_step_grid import PLATFORM, deployment
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
+from atom.compass import cli
 from atom.compass import run as compass_run
 from atom.compass.artifacts import (
     ArtifactRefusal,
@@ -34,6 +38,7 @@ from atom.compass.artifacts import (
 )
 from atom.compass.artifacts.store import ENTRY_FILE
 from atom.compass.backends.json_file import read_json, write_json
+from atom.compass.drive import measure_memory
 from atom.compass.run import memory
 from atom.compass.run.step_grid import keyed
 from atom.compass.spec import MachineSpec
@@ -162,27 +167,72 @@ def test_host_laws_fitted_on_another_cpu_serve_the_run(tmp_path):
         )
 
 
+def measured(tmp_path, r):
+    """`compass measure memory`'s --out of `r`, its readings published in the
+    store at their key, as a start of `r` on the suite's machine leaves them."""
+    out = tmp_path / "out"
+    started(out, r.config, [READINGS[1]])
+    measure_memory.publish(out, machine_platform(MACHINE), tmp_path / "store", "c")
+    return out
+
+
+def carry(tmp_path, r, readings, name="law.json", **moved):
+    """The law file `name` of `r`'s engine config moved by `moved`, at this
+    tree's ATOM digest, once `compass carry memory` writes into it the readings
+    `readings` names."""
+    path = tmp_path / name
+    atom = {"key": {"atom": compass_run.atom_digest()}}
+    write_json({"engine_config": keyed(r.config) | moved, "host": atom}, path)
+    argv = ["carry", "memory", str(path), str(readings)]
+    cli.main([*argv, "--store", str(tmp_path / "store"), "--assumed", ASSUMED])
+    return path
+
+
 @pytest.mark.parametrize(
     "moved", [{}, {"kv_cache_dtype": "fp8"}], ids=["same", "other"]
 )
-def test_the_writer_carries_a_store_s_entry_into_the_law_file(tmp_path, capsys, moved):
-    r = deployment(tmp_path)
-    path, token = tmp_path / "law.json", memory.key_of(r.config, MACHINE).token()
-    atom = {"key": {"atom": compass_run.atom_digest()}}
-    write_json({"engine_config": keyed(r.config) | moved, "host": atom}, path)
-    argv = [str(path), "--store", str(tmp_path / "store")]
-    argv += ["--token", token, "--assumed", ASSUMED]
+def test_the_writer_carries_a_store_s_entry_into_the_law_file(
+    tmp_path, capsys, bare, moved
+):
+    out = measured(tmp_path, bare)
 
     if moved:
         with pytest.raises(SystemExit):
-            memory.main(argv)
+            carry(tmp_path, bare, out, **moved)
         assert f"measured under another {list(moved)}" in capsys.readouterr().err
         return
-    memory.main(argv)
+    path = carry(tmp_path, bare, out)
     shutil.rmtree(tmp_path / "store" / Kind.MEMORY_READINGS.value)
 
     given = [memory.carried_by(read_json(path), str(path))]
-    assert load(tmp_path, r, given).assumed == ASSUMED
+    assert load(tmp_path, bare, given).assumed == ASSUMED
+
+
+@pytest.mark.parametrize("named", ["out", "copy"])
+def test_measure_memory_s_out_or_its_copy_carries_what_its_token_carries(
+    tmp_path, bare, named
+):
+    out = measured(tmp_path, bare)
+    readings = out if named == "out" else out / "memory_readings.json"
+    token = memory.key_of(bare.config, MACHINE).token()
+
+    assert read_json(carry(tmp_path, bare, readings)) == read_json(
+        carry(tmp_path, bare, token, "token.json")
+    )
+
+
+def test_a_copy_of_another_kind_refuses_naming_it_and_both_kinds(tmp_path, bare):
+    out = measured(tmp_path, bare)
+    other = tmp_path / "fit-host" / "host_laws.json"
+    other.parent.mkdir()
+    shutil.copy(out / "memory_readings.json", other)
+
+    with pytest.raises(SystemExit) as refused:
+        carry(tmp_path, bare, other)
+    assert refused.value.code == (
+        f"compass carry memory: {other} is a copy of a host_laws entry; READINGS "
+        "names a memory_readings entry"
+    )
 
 
 def test_check_lacks_no_readings_a_law_file_of_another_cpu_carries(

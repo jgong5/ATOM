@@ -1224,9 +1224,9 @@ A simulated run prices by a checked-in law when the law file stands in for both 
 `scripts/compass/laws/` (or any law file `step_linear_fit` writes), and `$S` the store that
 holds the platform's readings at the stack the file states, and the configuration's
 `memory_readings` unless a law file named carries them. A law file carries a store
-entry's readings once
-`PYTHONPATH=$T python -m atom.compass.run.memory LAW --store S --token T --assumed NOTE`
-writes them in, each member stating NOTE, where and at which tree they were taken; a run
+entry's readings once `compass carry memory LAW READINGS $S --assumed NOTE` writes them
+in, READINGS the `compass measure memory --out` directory, its copy or the token it
+printed, each member stating NOTE, where and at which tree they were taken; a run
 whose store holds none at their key reads them, at the `atom` digest of the law's host
 key (`atom/compass/run/memory.py`). The run takes the step law at the platform
 and engine config the file states, and its `host` at the host key the file states, the
