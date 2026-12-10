@@ -97,9 +97,9 @@ container, entered with `docker exec -it ${USER}_compass_gpu bash`.
   `atom/compass/devices/` (`mi308x` on node 18), their PTL state, which
   `cat /sys/bus/pci/devices/*/ptl/ptl_enable` prints, and their readings, a
   `platform_readings` entry in the store. Publish the readings once per node and
-  stack, on two or more idle cards, `<token>` the one the first command prints:
+  stack, on two or more idle cards:
   `compass measure device --gpu $G,<another card> $S --out $R/device`, then
-  `compass fit device <token> $S --out $R/readings`. `run` reads them at the
+  `compass fit device $R/device $S --out $R/readings`. `run` reads them at the
   stack its law and host laws state, and refuses a store with none.
 - **Inputs you supply:** a model directory; a cc-traces `traces.jsonl` (sha256
   `e39cd2ff3eba...`, 568,864,747 bytes); and two client Pythons (Variables). On

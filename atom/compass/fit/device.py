@@ -6,7 +6,8 @@ records, or assumed from another device's for a device never run.
     compass fit device --device DATASHEET --assume-from DEVICE --ptl P
         [--stack STACK] --store S --out D
 
-Each RECORD is a `probe_record` in S, named by the token its key prints. The
+Each RECORD is a `probe_record` in S, named by the token its key prints, or
+by `measure device`'s `--out`, or the copy `COPY` there, which states it. The
 `platform_readings` entry published in S, keyed by the records' device, stack,
 PTL state and torch, holds each reading `measure device` took as the median
 over the records stating it, its p10 and p90 the lowest p10 and the highest
@@ -51,6 +52,7 @@ from atom.compass.artifacts import (
     member_name,
     roots_for,
 )
+from atom.compass.backends.json_file import read_json
 from atom.compass.spec import MachineSpec
 from atom.compass.spec.layers import (
     BANDWIDTH,
@@ -72,6 +74,8 @@ PP = "interconnect.intra_node.pp"
 #: A shipped law's platform's readings entry, as the readable copy `--out`
 #: gets, one per key and named by its token, read where a store holds none.
 COPIES = ROOT.parents[1] / "scripts/compass/laws/platform_readings"
+#: The copy of its probe record, key and token, `measure device` writes in --out.
+COPY = f"{Kind.PROBE_RECORD}.json"
 
 
 def fold(records: Mapping[str, dict]) -> tuple[dict, dict]:
@@ -127,9 +131,11 @@ def assumed(readings: Mapping, sheet: Mapping) -> dict:
     return out
 
 
-def _records(store: ArtifactStore, tokens: list[str]) -> tuple[dict, dict]:
-    """The probe records `tokens` name, by token, and their one platform."""
+def _records(store: ArtifactStore, named: list[str]) -> tuple[dict, dict]:
+    """The probe records the RECORDs `named` name (`_token`), by token, and
+    their one platform."""
     records, platforms = {}, {}
+    tokens = [_token(record) for record in named]
     for token in tokens:
         key = store.key_from_token(Kind.PROBE_RECORD, token)
         body = store.read(key).read_member("record", RANK, "json")
@@ -144,6 +150,28 @@ def _records(store: ArtifactStore, tokens: list[str]) -> tuple[dict, dict]:
                 "a platform's readings fold records of that one platform"
             )
     return records, platforms[tokens[0]]
+
+
+def _token(record: str) -> str:
+    """The token RECORD `record` names: the one the copy `COPY` states, given
+    `measure device`'s --out or that copy; else `record` itself. A directory
+    holding no copy, and a file that is no copy or copies another kind, refuse
+    naming the path."""
+    path = Path(record)
+    copy = path / COPY if path.is_dir() else path
+    if not copy.is_file():
+        if path.is_dir():
+            raise ValueError(f"{path} holds no {COPY}, the copy measure device writes")
+        return record
+    stated = read_json(copy)
+    if not (isinstance(stated, dict) and {"key", "token"} <= stated.keys()):
+        raise ValueError(f"{copy} is no copy of an entry: it states no key and token")
+    if copy.name != COPY:
+        raise ValueError(
+            f"{copy} is a copy of a {copy.stem} entry; RECORD names a "
+            f"{Kind.PROBE_RECORD} entry"
+        )
+    return stated["token"]
 
 
 def readings(
@@ -326,7 +354,10 @@ def main(argv: list[str]) -> None:
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n\n")[0])
     p.add_argument(
-        "records", nargs="*", metavar="RECORD", help="a probe record's token"
+        "records",
+        nargs="*",
+        metavar="RECORD",
+        help=f"measure device's --out, the {COPY} there, or its token",
     )
     p.add_argument("--device", help="with --assume-from: the datasheet, SKU or path")
     p.add_argument("--assume-from", help="the device name whose readings to assume")
