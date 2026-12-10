@@ -119,7 +119,6 @@ from atom.compass.memory import EAGER_SOURCE, DeviceReadings, SizedKVPool
 from atom.compass.memory.readings import PAGE_BOUND
 from atom.compass.runner import shm_collectives
 from atom.compass.runner.step_output import DeferredTokenStream, filler_token_ids
-from atom.compass.switches import switch_on
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +185,15 @@ RPC_SURFACE: dict[str, bool] = {
     "start_profiler": True,  # EngineUtilityHandler forwards the reply unread
     "stop_profiler": True,  # EngineUtilityHandler forwards the reply unread
 }
+
+
+def switch_on(name: str) -> bool:
+    """`atom.compass.switches.switch_on`, imported at the call, as this package
+    imports the compass modules outside it: importing a runner module reads no
+    more of `atom` than `test_runner_non_allocating` allows."""
+    from atom.compass.switches import switch_on as read
+
+    return read(name)
 
 
 def unanswered_rpc_names(runner: Any) -> tuple[str, ...]:

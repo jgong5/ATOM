@@ -53,8 +53,6 @@ import math
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-from atom.compass.switches import switch_on
-
 CARRIERS = ("rccl", "gloo")
 PREFIX = "interconnect.intra_node.pp"
 #: Set to 1 (opt-in; unset or 0: the gloo and RCCL boundary above), every stage
@@ -78,6 +76,15 @@ BATCH_WORK = "COMPASS_PP_BATCH_WORK"
 SLOTS = 3
 #: The leading tensor parts the receiver's forward waits for (pp_ipc._KEYS).
 IPC_LEAD = 2
+
+
+def switch_on(name: str) -> bool:
+    """`atom.compass.switches.switch_on`, imported at the call, as this package
+    imports the compass modules outside it: importing a runner module reads no
+    more of `atom` than `test_runner_non_allocating` allows."""
+    from atom.compass.switches import switch_on as read
+
+    return read(name)
 
 
 def ipc_on() -> bool:
