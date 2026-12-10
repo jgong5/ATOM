@@ -2072,7 +2072,8 @@ class Tracer:
 
         config, stack = self.config, self.stack
         tp, dp = config.tensor_parallel_size, config.parallel_config.data_parallel_size
-        self.declared["group"] = driverless.group(tp, dp)
+        pcp = config.prefill_context_parallel_size
+        self.declared["group"] = driverless.group(tp, dp, pcp=pcp)
         set_current_atom_config(config)
         self.digest = _file_digest(config.model, "config.json")
         fake_mode = self.fake_mode = driverless.driverless_mode(ShapeEnv())
@@ -2213,6 +2214,14 @@ class Tracer:
             raise ValueError(f"{gathering[0]} gathers a DP group's rows on one rank")
         if symbolic and (dp == 1 or any(s.phase != "prefill" for s in shapes)):
             raise ValueError("only a DP prefill's graph holds the rows it gathers")
+        pcp = config.prefill_context_parallel_size
+        if pcp > 1 and (split := [s for s in shapes if s.phase == "prefill"]):
+            # A stopgap until the capture stands in for that gather (#4632).
+            raise ValueError(
+                f"{split[0]} at prefill context-parallel width {pcp}: ATOM gathers "
+                "a split prefill's keys on the PCP group's device communicator, "
+                "which a capture declines"
+            )
         fewer = [s for s in shapes if s.verifies is not None]
         if fewer and not kv_config_has_producer(config.kv_transfer_config):
             raise ValueError(
