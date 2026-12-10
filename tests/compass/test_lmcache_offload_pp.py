@@ -9,7 +9,8 @@ half, as `test_lmcache_offload` builds a PP1 one, at PP4 x TP2: it keeps every
 stage's rank, each tier at its stage's share of the pool and its own chunk
 bytes, each rank's copies at its own laws, and a save reported once every rank
 ran it; a prefix a stage's tier evicted hits nothing, and a later stage's shell
-keeps no rank. The fit test fits a PP4 log's per-rank fields."""
+keeps no rank. The cells' decode side offloads nothing, and takes the run
+file's entry. The fit test fits a PP4 log's per-rank fields."""
 
 import json
 import math
@@ -219,6 +220,21 @@ def test_a_pipeline_holds_an_entry_of_its_world_alone(monkeypatch):
     kimi = _pp_config(_KimiLinear(**KIMI))
     with pytest.raises(ValueError, match="'kimi_k3' layout is simulated at pipeline"):
         tier_config(_kimi_entry(tensor_parallel_size=WORLD), kimi)
+
+
+def test_a_decode_side_that_offloads_nothing_takes_the_run_file_s_entry():
+    """A prefill-decode run's file serves both sides, and the cells offload
+    on their prefill side alone; a prefill side that offloads nothing still
+    refuses it."""
+    run = {ENTRY: _pp_entry()}
+
+    def side(role):
+        kv = {"kv_connector": "compass", "kv_role": role}
+        return atom_config_double(kv_transfer_config=kv)
+
+    compass_run.refuse_offload_tier(side("kv_consumer"), run)
+    with pytest.raises(ValueError, match="offloads no KV through lmcache_offload"):
+        compass_run.refuse_offload_tier(side("kv_producer"), run)
 
 
 @pytest.mark.parametrize(

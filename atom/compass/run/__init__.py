@@ -323,7 +323,8 @@ offloading to ``lmcache_mp`` does.
 
 A deployment that offloads KV through ATOM's in-process ``lmcache_offload``
 needs an ``lmcache_offload`` entry, which `atom.compass.kv.lmcache_offload`
-states, and a run file with one needs such a deployment, at DP width 1.
+states, and a run file with one needs such a deployment, at DP width 1, but
+for a decode side that offloads nothing: its prefill side may offload alone.
 `engine(config)` then has the connector factory build it as Compass's, whose
 scheduler half keeps each rank's CPU tier, under a pipeline every stage's on
 the head stage's half, and prices the tier's lookups and copies from the
@@ -2900,12 +2901,15 @@ def _offload_tier(config, run: dict) -> None:
 
 def refuse_offload_tier(config, run: dict) -> None:
     """Refuse a deployment and a run file that disagree on whether it offloads
-    KV through ``lmcache_offload``, an entry the connector cannot read, and a
-    deployment above DP width 1, whose replicas' tiers this does not join."""
+    KV through ``lmcache_offload``, but for a decode side that offloads
+    nothing, as the run file of a prefill-decode run serves both sides; an
+    entry the connector cannot read; and a deployment above DP width 1, whose
+    replicas' tiers this does not join."""
     from atom.compass.kv import lmcache_offload
 
     offloads = _offloads(config.kv_transfer_config, "lmcache_offload")
-    if offloads != (lmcache_offload.ENTRY in run):
+    entry = lmcache_offload.ENTRY in run
+    if offloads != entry and (offloads or _pd_side(config) != "D"):
         raise ValueError(
             f"this deployment {'offloads' if offloads else 'offloads no'} KV "
             f"through lmcache_offload and the run file "
