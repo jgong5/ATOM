@@ -347,7 +347,7 @@ KEY         for --step-linear, --step-grid and --host-laws, the entry a fit publ
             places its points over, with the nodes and margin --grid-definition states
 <targets>   record directories, and step_measurement entries of replayed or ragged
             batches: measure steps' --out directory, whose measurements.json lists
-            each such entry its store held when the command ended, or their keys
+            those its run replayed or composed, held ones included, or their keys
 <sample>    --sample N --seed S, or --sample all
 MEASURED    measure ops --out directories, whose points fit ops reads from --store
 ```
