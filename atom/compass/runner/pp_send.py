@@ -33,11 +33,14 @@ flush waits for the previous send the same way. The frames move between the
 stages' TP-rank-0 workers over the PP CPU group.
 """
 
+import itertools
 import math
 from dataclasses import dataclass, fields
 
 CARRIERS = ("rccl", "gloo")
 PREFIX = "interconnect.intra_node.pp"
+#: Under it, a pipeline head's LP file lists its metadata sends holding no request.
+REQUESTLESS = "requestless_meta"
 
 
 @dataclass(frozen=True)
@@ -254,9 +257,16 @@ class StageSends:
             self.rt.advance_to(at)
 
 
-def install(engine, spec) -> None:
+def install(engine, spec) -> dict:
     """Put `StageSends` in front of a pipeline stage's runner calls, and make
-    the stage's bounded polls essential while it holds a send or KV work."""
+    the stage's bounded polls essential while it holds a send or KV work.
+
+    Returns what the stage hands in: on the head, under `REQUESTLESS`, the
+    seq of each of the run's metadata sends that holds no request, as each
+    ``meta#pp<k>`` numbers it, filled as the head sends. ATOM's head sends
+    such a batch for a KV connector's work alone
+    (`PPEngineCoreProc._dispatch_connector_only_batch`), and a later stage
+    runs no forward for it."""
     from atom.utils import clock
 
     rt = clock.installed()
@@ -271,3 +281,16 @@ def install(engine, spec) -> None:
     )
     mgr.call_func = sends
     rt.holds_work = lambda: sends.pending is not None or engine.has_pending_kv_work()
+    if engine.pp_rank:
+        return {}
+    send, sent, listed = engine.pp_transport.send_metadata, itertools.count(), []
+
+    def send_metadata(batch) -> None:
+        if rt.in_run:  # a send outside the run takes no seq
+            seq = next(sent)
+            if not batch.req_ids:
+                listed.append(seq)
+        send(batch)
+
+    engine.pp_transport.send_metadata = send_metadata
+    return {REQUESTLESS: listed}

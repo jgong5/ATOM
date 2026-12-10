@@ -5017,7 +5017,8 @@ def engine_loop(engine_core):
     or the bundle's request, and however it leaves puts back the handler set
     aside at READY, or else the one it found.
 
-    A pipeline stage's runner calls go through `pp_send.install`'s sends. A
+    A pipeline stage's runner calls go through `pp_send.install`'s sends, and
+    the head hands in its metadata sends that held no request. A
     recorded real run's SIGTERM goes through `_stop_recording`, its input
     queue stamps each request frame's handoff (`clock.stamp_input`), and
     however it leaves the loop, the stamps its engine held are written
@@ -5033,7 +5034,7 @@ def engine_loop(engine_core):
         if run is not None and getattr(engine_core, "pp_size", 1) > 1:
             from atom.compass.runner import pp_send
 
-            pp_send.install(engine_core, _machine(run))
+            sections |= pp_send.install(engine_core, _machine(run))
         if run is not None and os.environ.get(QUEUE_ENV) == "1":
             _stamp_arrivals(engine_core)
         if run is not None and STEP_GRID in run:
