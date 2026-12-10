@@ -1919,29 +1919,30 @@ powers of two and no margin:
 6. Per concurrency, `compass trace steps --step-linear LAW --host-laws HOST $M $S
    --out $R/pop/<traces>/c<C> -- $ATOM`, with `client.sh $R/pop/<traces>/c<C>
    --traces <traces> --concurrency <C> --stop`, `<traces>` 256-392 and 0-255; its
-   stop publishes a `shape_population`, `POP` below.
+   stop publishes a `shape_population`, and its `--out`, a record directory, is
+   `POP` below.
 7. `compass measure steps --grid POP... $R/cell/c*/real* --grid-definition $G
-   --client-run POP $R/pop/<traces>/c<C>/artifacts/client_run.json --client-run
-   <real run> <real run>/artifacts/client_run.json ... --sampling '{"ignore_eos":
-   true}' --gpu G $S --out $R/grid -- $ATOM`, naming every population and every
-   real run. The deep-context prefill corners take most of its hours. Several
-   GPUs each take a subset of the inputs into a store of its own, starts a minute
-   apart; copying each store's `step_measurement` entries into one, and this step
-   again over every input, measures what remains.
+   --client-run POP POP/artifacts/client_run.json --client-run <real run>
+   <real run>/artifacts/client_run.json ... --gpu G $S --out $R/grid -- $ATOM`,
+   naming every population and every real run. It measures under the request
+   parameters the inputs' requests were sent with, `{"ignore_eos": true}`, and
+   refuses inputs sent with two sets. The deep-context prefill corners take most
+   of its hours. Several GPUs each take a subset of the inputs into a store of its
+   own, starts a minute apart; copying each store's `step_measurement` entries
+   into one, and this step again over every input, measures what remains.
    Then `compass measure steps $R/cal/c* --sample 6 --seed N --ragged --grid POP...
    $R/cell/c*/real* --grid-definition $G --client-run $R/cal/c<C>
-   $R/cal/c<C>/artifacts/client_run.json ... --sampling '{"ignore_eos": true}'
-   --gpu G $S --out $R/ragged -- $ATOM`, naming every record, population and real
-   run: it draws six decode steps a rung and measures the ragged views composed
-   from each, and the cells the planner places for them, each view's longest
-   row's among them, which alpha reads; the grid's other points are held. Alpha
-   is fitted on these views alone. Each view measured prints `measured ragged
-   decode rung <R> <token>: ...`; keep every such token, since a rerun prints
-   only the views the store lacked.
+   $R/cal/c<C>/artifacts/client_run.json ... --gpu G $S --out $R/ragged -- $ATOM`,
+   naming every record, population and real run: it draws six decode steps a rung
+   and measures the ragged views composed from each, and the cells the planner
+   places for them, each view's longest row's among them, which alpha reads; the
+   grid's other points are held. Alpha is fitted on these views alone.
+   `$R/ragged/measurements.json` lists every view the store holds when it ends,
+   those a rerun finds held included.
 8. `compass fit steps --backend step-grid --grid POP... $R/cell/c*/real*
-    --grid-definition $G $R/cal/c* RAGGED... --client-run ...`, naming every
-    population, real run and record, and as `RAGGED` every view token step 7's
-    `--ragged` run printed, `$S --out $R/fit-grid`; it plans the views' cells
+    --grid-definition $G $R/cal/c* $R/ragged --client-run ...`, naming every
+    population, real run and record, and step 7's `--ragged` run's `--out` for
+    its views, `$S --out $R/fit-grid`; it plans the views' cells
     again and refuses naming any not measured. It prints the bundle's
     token, and its report's `alpha` states per rung whether alpha was kept. A
     second fit of one definition into one store is refused as an overwrite:
