@@ -324,18 +324,13 @@ split prefill is not priced under: its routed experts merged over the group
 (`ATOM_PCP_MOE_MERGE`), a drafter, two-batch overlap.
 """
 
-import contextlib
 import dataclasses
-import os
 import re
 
 import torch
 
 from atom.compass.backends.step_roofline import CONTEXT, UNCLASSIFIED, Module
 from atom.compass.backends.work import ELEMENT_BYTES
-
-#: FlyDSL's override of the arch it would ask the device for.
-FLYDSL_ARCH = "FLYDSL_GPU_ARCH"
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -1509,9 +1504,12 @@ def _kv_out(impl) -> str:
     and FlyDSL's gather, asked for (`ATOM_USE_FLYDSL_GATHER_KV_B_PROJ`) and
     importable, serves the layer's cache rows, weight and fp8 outputs; else
     bf16, the Triton gather's, which the shuffled cache takes outside a decode
-    context-parallel group. aiter's two probes are asked of meta stand-ins on
-    the device the walk prices (`_on_device`): one cache entry a page, as
-    both the paged cache and a DCP group's gathered block are laid out."""
+    context-parallel group. aiter's two probes are asked of meta stand-ins,
+    one cache entry a page as both the paged cache and a DCP group's gathered
+    block are laid out, that read as on the GPU (`_MetaOnDevice`); FlyDSL's
+    arch query (`get_rocm_arch`, which reads `FLYDSL_GPU_ARCH` before it asks
+    rocminfo) answers the arch `torch.cuda` states, the device's the walk
+    prices."""
     if not _fp8_prefill(impl):
         return "bf16"
     from atom.model_ops import attention_mla as mla
@@ -1519,7 +1517,9 @@ def _kv_out(impl) -> str:
     asked = impl.use_flydsl_gather_kv_b_proj and mla._FLYDSL_GATHER_AVAILABLE
     if not asked or (impl.kv_shuffled and _dcp(impl) == 1):
         return "bf16"
+    from atom.compass.runner.overrides import _MetaOnDevice
     from atom.config import get_current_atom_config, kv_cache_torch_dtype
+    from atom.process_env import scoped_env
 
     proj = impl.kv_b_proj
     weight = mla._maybe_view_mxfp4_weight_for_gather(proj, proj.weight)
@@ -1533,34 +1533,14 @@ def _kv_out(impl) -> str:
     k, v = (meta(1, impl.num_heads, w) for w in (impl.qk_head_dim, impl.v_head_dim))
     k8, v8 = (t.to(torch.float8_e4m3fn) for t in (k, v))
     descale = meta(1, dtype=torch.float32)
-    with _on_device():
+    arch = torch.cuda.get_device_properties(None).gcnArchName.split(":")[0]
+    with scoped_env(FLYDSL_GPU_ARCH=arch), _MetaOnDevice():
         served = mla.gather_kv_b_proj_flydsl_supported(
             rows, weight, scale, k, v
         ) and mla.gather_kv_b_proj_flydsl_fp8_supported(
             rows, weight, scale, k8, v8, k_out_scale=descale, v_out_scale=descale
         )
     return "fp8" if served else "bf16"
-
-
-@contextlib.contextmanager
-def _on_device():
-    """A meta tensor reads as on the GPU (`_MetaOnDevice`), and FlyDSL's arch
-    query (`get_rocm_arch`, which reads `FLYDSL_GPU_ARCH` before it asks
-    rocminfo) answers the arch `torch.cuda` states, the device's the walk
-    prices."""
-    from atom.compass.runner.overrides import _MetaOnDevice
-
-    arch = torch.cuda.get_device_properties(None).gcnArchName.split(":")[0]
-    held = os.environ.get(FLYDSL_ARCH)
-    os.environ[FLYDSL_ARCH] = arch
-    try:
-        with _MetaOnDevice():
-            yield
-    finally:
-        if held is None:
-            del os.environ[FLYDSL_ARCH]
-        else:
-            os.environ[FLYDSL_ARCH] = held
 
 
 def _head_major_past(impl) -> int:
