@@ -587,8 +587,8 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     that ATOM's arguments `atom_args` start under its variables `env`, resolved
     as `config`, under this process's environment: its ``model``; its
     ``server`` arguments (`_server_args`); ``env``, `env` and the environment
-    as a law's key states it (`keyed_env`); ``gpus``, as many as its ranks
-    use; ``rungs``, a first-turn
+    as a law's key states it (`keyed_env`); ``gpus``, those its arguments
+    run (`runfile.gpus`); ``rungs``, a first-turn
     record of each decode rung it schedules (`step_linear_plan.records`); and
     ``untraced``, why `compass record --trace` refuses it, else None. Where
     `calibrate.sh` cannot take its arguments, or no law it fits prices the
@@ -623,14 +623,12 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
         untraced = None
     except ValueError as refused:
         untraced = str(refused)
-    gpus = engine.tensor_parallel_size * engine.data_parallel_size
-    gpus *= engine.pipeline_parallel_size * engine.prefill_context_parallel_size
     bound, width = schedulable_bound(config), runfile._dp_width(atom_args)
     return {
         "model": str(Path(engine.model).resolve()),
         "server": server,
         "env": dict(sorted(((env or {}) | keyed_env()).items())),
-        "gpus": gpus,
+        "gpus": runfile.gpus(atom_args),
         "rungs": records(_ladder(config), bound, width, False),
         "untraced": untraced,
     }
