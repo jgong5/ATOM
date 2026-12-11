@@ -49,8 +49,10 @@ from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import (
     KVConnectorOutput,
 )
+from atom.kv_transfer.offload import config as offload_config
 from atom.kv_transfer.offload import load_wait
 from atom.kv_transfer.offload.mooncake_store import async_lookup
+from atom.kv_transfer.offload.mooncake_store.config import store_scheduler_class
 from atom.kv_transfer.offload.mooncake_store.scheduler import (
     MooncakeStoreOffloadScheduler,
 )
@@ -58,7 +60,9 @@ from atom.kv_transfer.offload.mooncake_store.worker import (
     MooncakeStoreOffloadConnector,
 )
 from atom.model_engine.async_proc import AsyncIOProcManager
+from atom.model_engine.early_load import EarlyLoadState
 from atom.model_engine.engine_core import DPEngineCoreProc
+from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import SequenceStatus
 from atom.utils import clock, forward_context
 from atom.utils.clock import LPRuntime
@@ -486,6 +490,62 @@ def test_the_store_shell_loads_early_as_atom_s_store_half_does(monkeypatch):
     )
     assert load_wait.load_wait_hook.compass_clocked
     assert getattr(progress_doorbell.serve, "__wrapped__", None) is not None
+
+
+def test_the_shell_a_simulated_engine_builds_passes_the_early_load_gate(
+    tmp_path, monkeypatch, factory
+):
+    """Over the Store shell a simulated engine builds, alone and as a
+    `multi`'s offload tier beside a P/D connector, the instance answers True,
+    so `Scheduler._early_load_tier_prefixes` passes its gate: its early-load
+    tick advances."""
+    engine = Engine(tmp_path, monkeypatch)
+    multi = lmcache_mp.MultiShell.__new__(lmcache_mp.MultiShell)
+    multi._connectors = [SimpleNamespace(is_offload=False), engine.shell]
+    multi.is_offload = True
+    for connector in (engine.shell, multi):
+        assert connector.supports_early_load is True
+        sched = SimpleNamespace(
+            kv_connector=connector,
+            _early_load=EarlyLoadState(),
+            block_manager=None,
+            waiting=[],
+            _connector_flag=lambda name, c=connector: bool(getattr(c, name, False)),
+        )
+        Scheduler._early_load_tier_prefixes(sched)
+        assert sched._early_load.tick == 1
+    assert engine.finish()["refusals"] == []
+
+
+@pytest.mark.parametrize(
+    "hf, layout",
+    [(None, "dense"), ({"architectures": ["DeepseekV41ForCausalLM"]}, "dsv41")],
+    ids=["dense", "dsv41-page"],
+)
+def test_the_shell_answers_as_atom_s_store_scheduler_for_the_config(hf, layout):
+    """The class value `KVConnectorFactory.loads_early` reads is ATOM's Store
+    scheduler's for a config whose state the Store does not keep."""
+    hf_config = hf and PretrainedConfig.from_dict(hf)
+    config = SimpleNamespace(kv_transfer_config=STORE, hf_config=hf_config)
+    assert offload_config.select_offload_layout(config) == layout
+    assert StoreShell.supports_early_load is (
+        store_scheduler_class(config).supports_early_load
+    )
+
+
+def test_a_layout_whose_state_the_store_keeps_is_refused_by_name(monkeypatch, factory):
+    """M3 with its draft window kept as state (as Kimi-K3's layout): ATOM's
+    Store scheduler there is the state tier's, which loads nothing early, over
+    a state leg the shell never runs, so the run refuses before it
+    substitutes."""
+    from atom.spec_decode import draft_window as dw
+
+    window = dw.DraftWindow(window=40, read_page=4, lookahead=4, block_size=4)
+    monkeypatch.setattr(dw, "draft_window", lambda _config: window)
+    config = _config()
+    assert not store_scheduler_class(config).supports_early_load
+    with pytest.raises(ValueError, match="layout 'm3' \\(store_state_tier\\)"):
+        compass_run._store_shell(config, {store.ENTRY: _entry()})
 
 
 def test_the_lp_outlives_its_server_group_s_sigterm_and_hands_in_at_the_finish(

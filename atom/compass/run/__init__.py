@@ -2935,9 +2935,14 @@ def _store_shell(config, run: dict) -> None:
     """Have the connector factory build ``mooncake_store`` as Compass's
     (`atom.compass.kv.mooncake_store`) when this deployment offloads to a
     Mooncake Store; refuse one whose run file has no ``mooncake_store`` entry,
-    or under ``ATOM_STORE_ASYNC_RENEW``. Its frontend checked the rest against
-    the entry (`_launch_mooncake_store`)."""
+    under ``ATOM_STORE_ASYNC_RENEW``, or whose layout's request state the Store
+    keeps: ATOM's Store scheduler there (`store_scheduler_class`) is the state
+    tier's, which loads nothing early, over a state leg the shell never runs,
+    so no answer the shell gives is ATOM's. Its frontend checked the rest
+    against the entry (`_launch_mooncake_store`)."""
     from atom.compass.kv import mooncake_store
+    from atom.kv_transfer.offload import config as offcfg
+    from atom.kv_transfer.offload.mooncake_store.config import store_state_tier
     from atom.utils import envs
 
     if not _offloads(config.kv_transfer_config, ENTRY_STORE):
@@ -2952,6 +2957,13 @@ def _store_shell(config, run: dict) -> None:
             "ATOM_STORE_ASYNC_RENEW renews a load's prebuilt keys and polls the "
             "renewal on the wall clock; the simulated Store renews a sequence's "
             "range on LP mooncake_store"
+        )
+    if store_state_tier(config):
+        raise ValueError(
+            "the Mooncake Store keeps this model's request state under offload "
+            f"layout {offcfg.select_offload_layout(config)!r} (store_state_tier): "
+            "ATOM schedules it with MooncakeStoreStateScheduler, and the simulated "
+            "Store runs no state leg (MooncakeStoreStateConnector)"
         )
     mooncake_store.substitute()
 
