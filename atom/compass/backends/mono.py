@@ -49,22 +49,24 @@ AGREED = {
 
 def with_recorded(plan: dict | None, recorded: dict | None, where: str) -> dict | None:
     """`plan`, a run's, with the widths `recorded`, a record's plan summary
-    found `where`, refused; `plan` as it is without one. Refused where the two
-    route otherwise: mono on in one and off in the other (a record whose
-    target runner never bound is off), or a width or the poll spacing apart
-    (`AGREED`). A draft runner the record never bound routes no block mono
-    here either."""
+    found `where`, refused; `plan` as it is without one, and None where
+    neither the run nor the record's runners route mono. Refused where the two
+    route otherwise: a record either of whose runners bound against a run that
+    routes none, a record whose target runner never bound against one that
+    routes by its plan, or a width or the poll spacing apart (`AGREED`). A
+    draft runner the record never bound routes no block mono here either."""
     if recorded is None:
         return plan
-    bound = recorded["target"]["on"]
-    if bound != (plan is not None):
+    target_on = recorded["target"]["on"]
+    draft_on = recorded["draft"] is not None and recorded["draft"]["on"]
+    if plan is None and not (target_on or draft_on):
+        return None
+    if plan is None or not target_on:
         raise ValueError(
             f"{where} was recorded with DeepSeek-V4.1 mono decode "
-            f"{'on' if bound else 'off'}, and this run's deployment routes "
-            f"{'none' if plan is None else 'by it'}"
+            f"{'on' if plan is None else 'off on its target'}, and this run's "
+            f"deployment routes {'none' if plan is None else 'by it'}"
         )
-    if plan is None:
-        return None
     apart = [
         f"{side}.{f}: recorded {recorded[side][f]}, here {plan[side][f]}"
         for side, fields in AGREED.items()

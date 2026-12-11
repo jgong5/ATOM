@@ -47,6 +47,11 @@ def test_a_run_takes_the_widths_its_host_entry_recorded_refused(monkeypatch):
             "mono decode on, and this run's deployment routes none",
         ),
         (DEP8, _recorded(DEP8, target__on=False), "mono decode off"),
+        (
+            None,
+            _recorded(DEP8, target__on=False),
+            "mono decode on, and this run's deployment routes none",
+        ),
     ],
 )
 def test_a_run_routed_otherwise_than_its_host_entry_is_refused(

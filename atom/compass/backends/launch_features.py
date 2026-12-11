@@ -197,7 +197,7 @@ class ShortLaunch(LaunchFeatures):
 
 class Mono(LaunchFeatures):
     """A provider, `base`, with DeepSeek-V4.1's mono decode route (ROCm/ATOM
-    #4032) as three more features (`backends.mono.FEATURES`): whether a step's
+    #4032) as the features `backends.mono.FEATURES` names: whether a step's
     target ran on the mono kernels, whether its MoE ran on MegaMoE inside
     them, and whether its DSpark draft block did. A recording runner whose
     model ATOM wrapped for it observes them and states its runners' plan

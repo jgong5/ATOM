@@ -127,7 +127,7 @@ def test_a_recorded_plan_lends_its_refused_widths_and_refuses_another_plan():
         mono.with_recorded(DEP8, _recorded(DEP8, draft__max_requests=8), "law")
     with pytest.raises(ValueError, match="mono decode on, and this run's deployment"):
         mono.with_recorded(None, _recorded(DEP8), "law")
-    with pytest.raises(ValueError, match="mono decode off, and this run's deployment"):
+    with pytest.raises(ValueError, match="mono decode off on its target, and this run"):
         mono.with_recorded(DEP8, _recorded(DEP8, target__on=False), "law")
     with pytest.raises(ValueError, match="poll_sleep_units: recorded 4, here 16"):
         mono.with_recorded(DEP8, {**_recorded(DEP8), "poll_sleep_units": 4}, "law")
@@ -138,8 +138,17 @@ def test_a_recorded_plan_lends_its_refused_widths_and_refuses_another_plan():
 
 
 def test_a_record_mono_never_bound_holds_a_run_it_does_not_serve():
-    """Neither the record's target runner nor this run routes a step mono."""
-    assert mono.with_recorded(None, _recorded(DEP8, target__on=False), "law") is None
+    """Neither of the record's runners bound, and this run routes no step mono."""
+    unbound = _recorded(DEP8, target__on=False, draft__on=False)
+    assert mono.with_recorded(None, unbound, "law") is None
+
+
+def test_a_record_whose_draft_alone_bound_refuses_a_run_that_routes_none():
+    """The record's draft blocks ran mono, which a run routing none would not."""
+    drafted = _recorded(DEP8, target__on=False)
+    assert mono.route(mono.routing_of(drafted), decode(1)) == ("std", "mono")
+    with pytest.raises(ValueError, match="mono decode on, and this run's deployment"):
+        mono.with_recorded(None, drafted, "law")
 
 
 def test_the_routing_of_a_recorded_plan_leaves_out_what_a_record_adds():
