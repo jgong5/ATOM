@@ -6,6 +6,7 @@ rebuilt (the recipe's frozen script is not public).
         --host HOST --port PORT --processes 4 --workers 16 --queued 1280 \
         --max-connections 2048 --max-keepalive-connections 512 \
         --timeout-keep-alive 600 --segment-cache-mib 0 [--stamps FILE] [--bodies DIR]
+        [--ids-b64] [--splice-body]
 
 The argv is the recipe's frozen template. Each of `--processes` processes binds
 PORT with SO_REUSEPORT and serves HTTP (uvicorn, `--timeout-keep-alive` its
@@ -36,6 +37,17 @@ keep-alive and the pooled upstream connections' expiry. `--segment-cache-mib`
 must be 0: the recipe ran with the segment cache off, and this ingress has
 none, so each prompt is tokenized whole.
 
+With `--ids-b64` (default: ``ATOM_FRONT_IDS_B64=1`` in the environment, as
+the DeepSeek-V4.1-Flash P/D recipe's ingress sets it, ROCm/ATOM #3854) the ids
+go as ``prompt_token_ids_b64``, the base64 of their little-endian uint32
+bytes, one JSON string ATOM reads with ``ATOM_PROMPT_IDS_B64=1`` (its default)
+in place of a JSON list; a P/D prefill leg then echoes no ids, so the router
+carries no second copy to decode, which reads the same field from the body
+the router forwards. With `--splice-body` (default ``ATOM_FRONT_SPLICE_BODY=1``)
+that one field is spliced into the client's body as it came, ahead of its
+first key, instead of the body being decoded and serialized again. A body that
+already carries either id field goes through unchanged.
+
 `--stamps FILE` appends one JSON line a request to ``FILE.<pid>``, monotonic ns
 (one clock for every process on a host): ``recv`` the handler's start,
 ``body`` its body read, ``start`` its encode job's start, ``parsed``,
@@ -44,14 +56,18 @@ upstream request handed to the pool, ``head`` the upstream response's head,
 ``first`` its first body chunk, ``end`` its last relayed; with ``tokens``,
 ``bytes`` (body in), ``sent_bytes`` (body out), ``status`` and ``kind``
 (``encoded``, ``passthrough`` or ``fallback``), ``cancelled`` when the client
-left first. The ingress hop is ``sent - recv``. `compass fit ingress` fits a
+left first; an encoded request's ``ids`` (``json`` or ``b64``) and
+``spliced``, the form it went on in. The ingress hop is ``sent - recv``. `compass fit ingress` fits a
 simulated run's ``ingress`` term on these stamps (`atom.compass.fit.ingress`).
 `--bodies DIR` keeps the first chat bodies it takes (100 a process) in DIR,
 which the equivalence test replays.
 """
 
 import argparse
+import array
 import asyncio
+import base64
+import functools
 import json
 import multiprocessing
 import os
@@ -77,6 +93,12 @@ DROPPED = {
     "accept-encoding",
 }
 CHAT_PATH = "/v1/chat/completions"
+#: The fields a pre-tokenized chat body carries its ids in: a JSON list, or
+#: ATOM #3854's base64 of their little-endian uint32 bytes.
+IDS, IDS_B64 = "prompt_token_ids", "prompt_token_ids_b64"
+#: The recipe ingress's switches, each on at ``1``: send `IDS_B64`, and splice
+#: the one field into the client's body.
+IDS_B64_ENV, SPLICE_ENV = "ATOM_FRONT_IDS_B64", "ATOM_FRONT_SPLICE_BODY"
 #: Chat bodies `--bodies` keeps, a process.
 KEEP_BODIES = 100
 
@@ -97,6 +119,18 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--tool-call-parser", default="dsml_v41")
     p.add_argument(
         "--trust-remote-code", action=argparse.BooleanOptionalAction, default=True
+    )
+    p.add_argument(
+        "--ids-b64",
+        action=argparse.BooleanOptionalAction,
+        default=os.environ.get(IDS_B64_ENV) == "1",
+        help=f"send the ids as {IDS_B64} (default: {IDS_B64_ENV}=1)",
+    )
+    p.add_argument(
+        "--splice-body",
+        action=argparse.BooleanOptionalAction,
+        default=os.environ.get(SPLICE_ENV) == "1",
+        help=f"splice the ids' field into the client's body (default: {SPLICE_ENV}=1)",
     )
     p.add_argument("--stamps", help="append each request's stamps to STAMPS.<pid>")
     p.add_argument("--bodies", help="keep the first chat bodies in this directory")
@@ -166,10 +200,38 @@ class Encoder:
         return self.srv.tokenizer.encode(prompt)
 
 
-def encode_body(encoder: Encoder, raw: bytes, stamps: dict) -> tuple[bytes, str, int]:
-    """`raw`, the client's body, as it goes on: with ``prompt_token_ids`` for a
-    chat request ATOM renders (``encoded``), else as it came (``passthrough``,
-    or ``fallback`` where the render refused); and the token count."""
+def ids_b64(ids) -> str:
+    """`IDS_B64`'s value for `ids`: the base64 of their uint32 little-endian
+    bytes (`atom.entrypoints.openai.protocol.decode_prompt_token_ids_b64`)."""
+    packed = array.array("I", ids)
+    assert packed.itemsize == 4
+    if sys.byteorder != "little":
+        packed.byteswap()
+    return base64.b64encode(packed.tobytes()).decode("ascii")
+
+
+def splice(raw: bytes, field: str, value) -> bytes:
+    """`raw`, a JSON object with at least one key and no `field`, with `field`
+    ahead of its first key and every byte of it kept."""
+    import msgspec
+
+    at = raw.index(b"{") + 1
+    return raw[:at] + msgspec.json.encode({field: value})[1:-1] + b"," + raw[at:]
+
+
+def encode_body(
+    encoder: Encoder,
+    raw: bytes,
+    stamps: dict,
+    *,
+    b64: bool = False,
+    spliced: bool = False,
+) -> tuple[bytes, str, int]:
+    """`raw`, the client's body, as it goes on: with its ids for a chat request
+    ATOM renders (``encoded``), as `IDS` or with `b64` `IDS_B64`, the body
+    serialized again or with `spliced` the field spliced into `raw`; else as
+    it came (``passthrough``, or ``fallback`` where the render refused); and
+    the token count."""
     import msgspec
 
     stamps["start"] = time.monotonic_ns()
@@ -181,7 +243,8 @@ def encode_body(encoder: Encoder, raw: bytes, stamps: dict) -> tuple[bytes, str,
     if (
         not isinstance(body, dict)
         or "messages" not in body
-        or "prompt_token_ids" in body
+        or IDS in body
+        or IDS_B64 in body
     ):
         return raw, "passthrough", 0
     try:
@@ -191,9 +254,14 @@ def encode_body(encoder: Encoder, raw: bytes, stamps: dict) -> tuple[bytes, str,
     stamps["rendered"] = time.monotonic_ns()
     ids = encoder.ids(text)
     stamps["encoded"] = time.monotonic_ns()
-    body["prompt_token_ids"] = ids
-    out = msgspec.json.encode(body)
+    field, value = (IDS_B64, ids_b64(ids)) if b64 else (IDS, ids)
+    if spliced:
+        out = splice(raw, field, value)
+    else:
+        body[field] = value
+        out = msgspec.json.encode(body)
     stamps["serialized"] = time.monotonic_ns()
+    stamps |= {"ids": "b64" if b64 else "json", "spliced": spliced}
     return out, "encoded", len(ids)
 
 
@@ -207,6 +275,9 @@ def serve_process(args, index: int, ready) -> None:
     from starlette.routing import Route
 
     encoder = Encoder(args.model, args.tool_call_parser, args.trust_remote_code)
+    encode = functools.partial(
+        encode_body, encoder, b64=args.ids_b64, spliced=args.splice_body
+    )
     pool = ThreadPoolExecutor(max_workers=args.workers, thread_name_prefix="encode")
     waiting_cap = max(1, args.queued // args.processes)
     state = {"jobs": 0}
@@ -296,9 +367,7 @@ def serve_process(args, index: int, ready) -> None:
         state["jobs"] += 1
         try:
             loop = asyncio.get_running_loop()
-            out, kind, tokens = await loop.run_in_executor(
-                pool, encode_body, encoder, raw, line
-            )
+            out, kind, tokens = await loop.run_in_executor(pool, encode, raw, line)
         finally:
             state["jobs"] -= 1
         line |= {"kind": kind, "tokens": tokens}
@@ -372,7 +441,9 @@ def main(argv=None) -> int:
                     q.terminate()
                 return 1
     print(
-        f"ingress: serving {args.host}:{args.port} with {args.processes} processes",
+        f"ingress: serving {args.host}:{args.port} with {args.processes} processes, "
+        f"ids as {IDS_B64 if args.ids_b64 else IDS}"
+        f"{', spliced' if args.splice_body else ''}",
         flush=True,
     )
 
