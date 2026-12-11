@@ -213,7 +213,7 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 | `graft_law.py` | `cellb/intake/mk_h0bsq.py`, `c2fix_f2p/tools/mk_law.sh` | `9e833facc9522892…`, `06478b1246fb9f2f…` | one scripted graft for both, writes the same law dir plus a manifest |
 | `repro_compare.py` | — | — | new |
 | `derive_start.py` | `aiperfstart/tools/extract.py`, `aiperfstart/tools/convmeta.py`, `pbaddpf/tools/wakes.py` | `eb581010ddd0cd38…`, `b03d9d70d90594b7…`, `10647ca66a9b5a93…` | one command a subcommand each; `wakes` reads its DP ranks and chunk grid from the record, where the original held two ranks and a grid of 128 |
-| `derive_common.py` | `cellb/refix/tools/c2common.py` | `8f35ea41b93ecfe3…` | the readers `wakes` imports, `jl` and `profiling`, on one node's clock |
+| `derive_common.py` | `cellb/refix/tools/c2common.py` | `8f35ea41b93ecfe3…` | the readers `derive_start.py` imports, `jl`, `metric` and `profiling`, on one node's clock |
 
 Not here: the extractors that turned the records into the admit inputs (intake dumps, cohorts). Their outputs are in the data package with sha256; the package's inventory names each one's producer.
 

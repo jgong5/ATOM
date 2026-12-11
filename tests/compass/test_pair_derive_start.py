@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from atom.model_engine.dynamic_chunking import chunk_alignment
 
 TOOLS = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "pair"
@@ -140,11 +141,12 @@ def step(n, enter_ms, exit_ms, batch=(), dummy=False):
     }
 
 
-def test_wakes_over_three_ranks_on_the_records_chunk_grid(tmp_path):
-    """Three DP ranks, a KV block of 16: a cut chunk lands on ATOM's chunk grid for that block, and a dummy beside
-    one peer's rows is not the group's."""
+@pytest.mark.parametrize("block", [16, 256])
+def test_wakes_over_three_ranks_on_the_records_chunk_grid(tmp_path, block):
+    """Three DP ranks: a cut chunk lands on ATOM's chunk grid for the record's KV block, one below the grid's floor
+    and one above it, and a dummy beside one peer's rows is not the group's."""
     # 1000 prompt tokens cut at the last grid line below them
-    cut = 999 // chunk_alignment(16) * chunk_alignment(16)
+    cut = 999 // chunk_alignment(block) * chunk_alignment(block)
     st = tmp_path / "rec/real/prefill/steps"
     jsonl(
         st / "routes.jsonl",
@@ -172,7 +174,7 @@ def test_wakes_over_three_ranks_on_the_records_chunk_grid(tmp_path):
     dp2 = [step(1, 101, 110, **d), step(2, 201, 205, **d), step(3, 301, 310, **d)]
     jsonl(st / "dp2.jsonl", [*dp2, step(4, 311, 320, [[2, 500, 500]])])
     (st.parent / "run.json").write_text(
-        json.dumps({"engine": {"kv_cache_block_size": 16}})
+        json.dumps({"engine": {"kv_cache_block_size": block}})
     )
     # one profiled request sent at 50 ms: p1's receipts end 30 s after it
     art = tmp_path / "rec/p1/artifacts"
