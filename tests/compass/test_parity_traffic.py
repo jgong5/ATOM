@@ -4,7 +4,9 @@
 import threading
 from types import SimpleNamespace
 
-from atom.compass.parity.traffic import WORDS, bodies
+from atom.compass.parity.traffic import DONE, WORDS, bodies
+
+STREAM = "router->traffic:out"
 
 
 def test_long_gives_request_0_alone_that_many_output_tokens():
@@ -30,22 +32,41 @@ def test_no_default_prompt_repeats_a_run_of_eight_words():
         assert len(set(runs)) == len(runs), f"request {k} repeats itself"
 
 
+def _traffic_lp(monkeypatch, checked):
+    """A traffic LP reading a stream under ``ATOM_COMPASS_STREAM_CLOCK=done``:
+    a token event with no seq, then ``[DONE]`` at seq 0."""
+    from atom.compass.parity import traffic
+
+    lines = [": compass a=1.5 s=-", 'data: {"text": "a"}', ""]
+    lines += [": compass a=2.0 s=0", traffic.DONE, ""]
+    monkeypatch.setattr(traffic, "post", lambda port, body, headers: iter(lines))
+    lp = traffic.Traffic.__new__(traffic.Traffic)
+    lp.port, lp.stream, lp.cv = 0, STREAM, threading.Condition()
+    lp.frames, lp.errors = {}, []
+    lp.rt = SimpleNamespace(check_arrival=lambda *read: checked.append(read))
+    return lp
+
+
 def test_the_traffic_lp_takes_each_clock_message_and_reads_past_an_event_with_no_seq(
     monkeypatch,
 ):
     """Under ``ATOM_COMPASS_STREAM_CLOCK=done`` a stream's events but its
     ``[DONE]`` carry their arrival and no seq: no clock message to check or
     hold for the run's release."""
-    from atom.compass.parity import traffic
-
-    stream = "router->traffic:out"
-    lines = [": compass a=1.5 s=-", 'data: {"text": "a"}', ""]
-    lines += [": compass a=2.0 s=0", traffic.DONE, ""]
-    monkeypatch.setattr(traffic, "post", lambda port, body, headers: iter(lines))
     checked = []
-    lp = traffic.Traffic.__new__(traffic.Traffic)
-    lp.port, lp.stream, lp.cv, lp.frames, lp.errors = 0, stream, threading.Condition(), {}, []
-    lp.rt = SimpleNamespace(check_arrival=lambda *read: checked.append(read))
+    lp = _traffic_lp(monkeypatch, checked)
     lp._read({}, "")
-    assert lp.errors == [] and checked == [(stream, 2.0, 0)]
-    assert lp.frames == {(stream, 0): traffic.DONE}
+    assert lp.errors == [] and checked == [(STREAM, 2.0, 0)]
+    assert lp.frames == {(STREAM, 0): DONE}
+
+
+def test_a_sender_waiting_on_the_first_token_refuses_an_event_with_no_seq(monkeypatch):
+    """A sweep's parked decodes are sent once their first tokens came; with no
+    seq on a token, the reader could tell them only at the stream's end, so
+    it fails the run instead."""
+    checked, first = [], threading.Event()
+    lp = _traffic_lp(monkeypatch, checked)
+    lp._read({}, "", first)
+    [error] = lp.errors
+    assert "stamps no seq on a stream's tokens" in str(error)
+    assert checked == [] and lp.frames == {} and not first.is_set()

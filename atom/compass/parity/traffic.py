@@ -32,7 +32,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from atom.compass import run as compass_run
-from atom.compass.carriers import sse_channel, sse_stamp, tracestate_with
+from atom.compass.carriers import (
+    STREAM_CLOCK_ENV,
+    sse_channel,
+    sse_stamp,
+    tracestate_with,
+)
 from atom.compass.clock_transport import connect
 from atom.compass.parity import ARRIVALS
 from atom.utils.clock import LPRuntime
@@ -215,11 +220,17 @@ class Traffic:
     def _read(self, body: dict, tracestate: str, first=None) -> None:
         """Read the request to its end; `first`, an event, is set at its first frame.
         An event whose stamp names no seq is no clock message (`carriers.UNSENT`,
-        under ``ATOM_COMPASS_STREAM_CLOCK=done``) and is read past."""
+        under ``ATOM_COMPASS_STREAM_CLOCK=done``) and is read past, but refused
+        where `first` is given: it would be set only at the stream's end."""
         try:
             stamp = None
             for line in post(self.port, body, {"tracestate": tracestate}):
                 if (read := sse_stamp(line)) is not None:
+                    if read[1] is None and first is not None:
+                        raise RuntimeError(
+                            f"{STREAM_CLOCK_ENV}=done stamps no seq on a stream's "
+                            "tokens, and this request's sender waits on its first"
+                        )
                     stamp = read if read[1] is not None else None
                     ch = sse_channel(line) or self.stream
                 if line.startswith("data:") and stamp is not None:
