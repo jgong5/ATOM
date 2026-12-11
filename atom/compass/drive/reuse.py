@@ -372,17 +372,7 @@ def _judged(
             for figure in GATED
             if (v := figures.get(figure)) is not None and abs(v) > GATE
         ]
-    if past and not pair:
-        worst = f"{where}: {max(past)[1]}, past {GATE:.0%}"
-        if (ran := law.get("records_atom")) == atom:
-            why = (
-                f"{worst}, on records run at the head, which a calibration refits alike"
-            )
-            return _verdict("refused", 4, why, law=where)
-        ran = f"from ATOM digest {ran}" if ran else "stating no ATOM digest"
-        why = f"{worst}, on records re-keyed {ran}"
-        return _verdict("calibrate", 4, why, law=where)
-    if prefill and compass_run.RELAY_TERM not in host:
+    if (not past or pair) and prefill and compass_run.RELAY_TERM not in host:
         why = (
             f"{where}'s host laws hold no {compass_run.RELAY_TERM} term, which only "
             "a record of its side pair times, so a run would charge each relayed "
@@ -391,9 +381,16 @@ def _judged(
         return _verdict("calibrate", 5, why, law=where)
     if not past:
         return _verdict("reuse", None, where, law=where)
-    figures = "; ".join(figure for _, figure in past)
-    why = f"{where}, a side pair's law {pair} names: {figures}, past {GATE:.0%}"
-    return _verdict("reuse", None, f"{why}, reported", law=where)
+    if pair:
+        figures = "; ".join(figure for _, figure in past)
+        why = f"{where}, a side pair's law {pair} names: {figures}, past {GATE:.0%}"
+        return _verdict("reuse", None, f"{why}, reported", law=where)
+    worst = f"{where}: {max(past)[1]}, past {GATE:.0%}"
+    if (ran := law.get("records_atom")) == atom:
+        why = f"{worst}, on records run at the head, which a calibration refits alike"
+        return _verdict("refused", 4, why, law=where)
+    ran = f"from ATOM digest {ran}" if ran else "stating no ATOM digest"
+    return _verdict("calibrate", 4, f"{worst}, on records re-keyed {ran}", law=where)
 
 
 def _folded(law: dict) -> list[tuple[str, dict]]:
