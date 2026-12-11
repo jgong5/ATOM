@@ -2,7 +2,7 @@
 """`scripts/compass/pair/calibrate.sh` and `record.sh` in a stub tree: `deploy.sh` logs its words, writes each
 instance's server.json and metrics, and at its SIGTERM each instance's run.json and the decode side's acceptance;
 `client.sh` logs its words, aiperf arguments, traces and the requests in flight as it starts; a warm run writes RAILS
-PD_RAIL_READY lines 0.5 s in and serves until its SIGTERM, logging the lines then, any other leaves 2 in flight for 0.3 s, writes its export and its
+PD_RAIL_READY lines 2 s in and serves until its SIGTERM, logging the lines then, any other leaves 2 in flight for 0.3 s, writes its export and its
 dataset cache entry, and touches a JIT file at the point JIT_POINT names; STORE_RESET logs the capacity it is given;
 `compass` logs its words and publishes an entry a fit; design.py and the params tools log their words and write their
 outputs; the `atom` modules the scripts import stand in for the engine key, the JIT roots and the store. fit.sh,
@@ -65,7 +65,7 @@ mkdir "$out/client"
 n=$(cat "$real"/*/metrics | awk '{s += $NF} END {print s + 0}')
 echo "client $name $* [$AIPERF_EXTRA_ARGS] ${TRACES##*/} inflight=$n" >>"$LOG"
 rails() { cat "$real/prefill/server.log" 2>/dev/null | grep -c PD_RAIL_READY; }
-[[ $name != warm ]] || { trap 'echo "warm stopped at $(rails) rails" >>"$LOG"; exit 0' TERM; sleep 0.5
+[[ $name != warm ]] || { trap 'echo "warm stopped at $(rails) rails" >>"$LOG"; exit 0' TERM; sleep 2
     yes PD_RAIL_READY | head -"$RAILS" >"$real/prefill/server.log"; while :; do sleep 0.1; done; }
 [[ $name != "${GATE%%=*}" ]] || until [[ -e ${GATE#*=} ]]; do sleep 0.1; done
 for f in "$real"/*/metrics; do echo "atom:requests_running 2" >"$f"; done
