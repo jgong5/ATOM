@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 """Kimi-K3's meta build: every module classified, its KDA layer priced as
 ATOM runs it, and a step priced by the step roofline alone, the KDA
-recurrence by hand.
+recurrence by hand; at TP8 and TP4 each layer's attention and shared
+experts' partial sums all-reduced wherever the layer reduces them, the
+reduce an MoE layer's attention hands its decoder at TP8 by hand.
 
 The build owns its process because the driverless declarations are
 process-global.
@@ -17,7 +19,7 @@ from test_backend_step_roofline_v4 import _module
 
 from atom.compass.backends import BatchView, RequestShape
 from atom.compass.backends.step_roofline import StepRooflineBackend
-from atom.compass.backends.work import Work
+from atom.compass.backends.work import Work, allreduce, gemm
 from atom.compass.spec import MachineSpec
 
 #: The published Kimi-K3 config (`kimi_k3_config.json`).
@@ -36,17 +38,19 @@ ATTENTION = "language_model.model.layers.0.self_attn"
 
 
 @functools.cache
-def _k3() -> tuple:
-    """Kimi-K3 cut to its first two layers, a KDA one then a full attention
-    one, built at TP8 with its vision tower."""
+def _k3(mode: str = "tp8", kda: tuple = (1,)) -> tuple:
+    """Kimi-K3 cut to its KDA layers `kda` (one-based) then a full attention
+    one, built at `mode` with its vision tower: by default its first two
+    layers, a KDA one with the dense MLP, then an MoE one."""
     assert mla.BUILD.count(CONFIGURED) == 1
     built = mla.BUILD.replace(CONFIGURED, CONFIGURED + VISION)
-    text = CONFIG["text_config"]
-    kda = {**text["linear_attn_config"], "kda_layers": [1], "full_attn_layers": [2]}
-    text = {**text, "num_hidden_layers": 2, "linear_attn_config": kda}
+    text, full = CONFIG["text_config"], len(kda) + 1
+    cut = {"kda_layers": list(kda), "full_attn_layers": [full]}
+    cut = {**text["linear_attn_config"], **cut}
+    text = {**text, "num_hidden_layers": full, "linear_attn_config": cut}
     saved, mla.BUILD = mla.BUILD, built
     try:
-        return mla._build("tp8", {**CONFIG, "text_config": text})
+        return mla._build(mode, {**CONFIG, "text_config": text})
     finally:
         mla.BUILD = saved
 
@@ -95,3 +99,45 @@ def test_a_decode_step_prices_the_kda_recurrence_by_hand():
     assert moved == 101_654_064
     assert by_name["roofline.kda"] == pytest.approx(_module(recurrence, machine))
     assert {"roofline.conv", "roofline.gated_norm", "roofline.act"} <= set(by_name)
+
+
+#: The linears whose partial sums the layers reduce, by layer and name.
+REDUCED = ("self_attn.o_proj", "mlp.down_proj", "shared_experts.down_proj")
+
+
+def _reduces(walked) -> dict:
+    """Each of `REDUCED`'s linears' all-reduce group, by layer and name."""
+    return {
+        (m.layer, m.name.split(f"layers.{m.layer}.", 1)[1]): m.ranks
+        for m in walked
+        if m.name.endswith(REDUCED)
+    }
+
+
+@pytest.mark.parametrize("tp", [8, 4])
+def test_each_layer_all_reduces_its_attention_and_shared_experts_output(tp):
+    walked = _k3(f"tp{tp}", kda=(1, 2))
+
+    assert not [m.name for m in walked if m.kind == "unclassified"]
+    # The KDA layer with the dense MLP reduces its attention output in
+    # `o_proj` and its MLP's in `down_proj`. At TP8 an MoE layer, KDA or MLA,
+    # hands its attention's partial sum to `kimi_k3_post_attention_forward`,
+    # which all-reduces it; at TP4 `o_proj` reduces it itself. The latent
+    # MoE's shared experts' partial sum is all-reduced after them at either.
+    moe = {"self_attn.o_proj": tp, "block_sparse_moe.shared_experts.down_proj": tp}
+    assert _reduces(walked) == {
+        (0, "self_attn.o_proj"): tp,
+        (0, "mlp.down_proj"): tp,
+    } | {(layer, name): r for layer in (1, 2) for name, r in moe.items()}
+
+
+def test_a_decode_step_prices_the_handed_off_reduce_by_hand():
+    machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
+    step = BatchView((RequestShape(1, 4096, True),) * 64, capture_rung=64)
+    (o_proj,) = [m for m in _k3() if m.name.endswith("layers.1.self_attn.o_proj")]
+    priced = StepRooflineBackend(machine, [o_proj]).price(step).terms
+    # The MLA layer's 12 heads of 128 projected to 7168, then the 64 rows'
+    # 7168 bf16 elements all-reduced over TP8.
+    work = gemm(64, 7168, 12 * 128) + allreduce(8, 64 * 7168 * 2)
+
+    assert [t.seconds for t in priced] == [pytest.approx(_module(work, machine))]

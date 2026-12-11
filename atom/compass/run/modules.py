@@ -7,7 +7,9 @@ back one `Module` per module that works on a step, its dims read off the
 module's own per-rank parameter shapes and attributes:
 
 - a linear class (`LinearBase`, `torch.nn.Linear`): a GEMM of its weight,
-  joining an all-reduce over its TP group when it reduces its result, its
+  joining an all-reduce over its TP group when it reduces its result, or
+  when the Kimi-K3 layer around it all-reduces its partial sum right after
+  it (`_reduced_after`), its
   input width counting both elements of each byte an fp4 weight packs. A
   weight that is not a matrix is the kernel of a depthwise causal convolution
   (GDN keeps its `conv1d` in a column-parallel linear): one pass over its
@@ -462,6 +464,9 @@ LISTS = (torch.nn.ModuleList, torch.nn.ModuleDict)
 K3 = "atom.models.kimi_k3."
 #: Kimi-K3's KDA attention, its gated output norm and its activation.
 KDA, GATED_NORM = K3 + "model.KimiKDAAttention", K3 + "model.KimiRMSNormGated"
+#: Kimi-K3's decoder layer and MoE block, which reduce partial sums their
+#: linears leave (`_reduced_after`).
+K3_LAYER, K3_MOE = K3 + "model.KimiDecoderLayer", K3 + "model.KimiSparseMoeBlock"
 ACTS = (OPS + "activation.SiluAndMul", K3 + "model.SituAndMul")
 #: What a KDA layer runs inside its own kernels: one causal convolution over
 #: `conv_weight`, the q, k and v kernels concatenated, and the in-projection
@@ -503,6 +508,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     found: list[Module] = []
     seen: set[type] = set()
     replay = _replay(tree)
+    reduced = _reduced_after(tree)
 
     def visit(module, name, parent, draft, passes=0):
         m = _eagle3(module, name, parent) or _classify(module, name, parent)
@@ -512,8 +518,9 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         layer = LAYER.search(name)
         layer = int(layer.group(1)) if layer else -1
         for p in priced:
+            ranks = reduced.get(id(module), p.ranks)
             p = dataclasses.replace(
-                p, layer=layer, draft=p.draft or draft, passes=passes
+                p, layer=layer, draft=p.draft or draft, passes=passes, ranks=ranks
             )
             rows = 0 if p.draft or passes else _replayed(replay, layer, name, p.kind)
             if p.draft == CONTEXT and replay:
@@ -865,6 +872,35 @@ def _replayed(replay, layer: int, name: str, kind: str) -> int:
         return 1
     compresses = ".compressor" in name or kind == "index_keys"
     return window if layer > start or layer == start and not compresses else 0
+
+
+def _reduced_after(tree) -> dict[int, int]:
+    """The linears of `tree` built not to reduce their result whose Kimi-K3
+    layer all-reduces their partial sum right after them, by `id`, each to
+    its TP width: an MoE layer's attention output projection at TP8, handed
+    to `kimi_k3_post_attention_forward` (`KimiDecoderLayer.post_attention_op`,
+    a KDA layer's and an MLA layer's alike, DCP or not), and a latent MoE's
+    shared experts' down projection (`KimiSparseMoeBlock.split_moe_forward`,
+    the dual-stream form's on its side stream). A prefill the TP8 tail
+    row-shards (`takes_row_tail`, 4096 tokens or more) reduce-scatters each
+    and all-gathers what follows it, the attention's into the MoE input, the
+    shared experts' into the layer's output: the all-reduce's bytes in one
+    link hop more, which this lower bound leaves out. That tail also
+    reduce-scatters the routed experts' partial where `moe` prices an
+    all-reduce, and runs the routed norm and up projection and the residual
+    mix on a rank's eighth of the rows, which are priced on every row: an
+    over-count on those steps, not priced apart here."""
+    found = {}
+    for module in tree.modules():
+        if _is(module, K3_LAYER) and getattr(module, "post_attention_op", False):
+            o_proj = module.self_attn.o_proj
+            found[id(o_proj)] = o_proj.tp_size
+        shared = getattr(module, "shared_experts", None)
+        if _is(module, K3_MOE) and module.use_latent_moe and shared is not None:
+            down = shared.down_proj
+            if not down.reduce_results:
+                found[id(down)] = down.tp_size
+    return found
 
 
 def _drafts_kv(module, parent) -> bool:
