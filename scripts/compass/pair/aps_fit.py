@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""aps_fit.py OUT.json REC.json.gz... [--boot N] [--seed S] [--jobs J] [--miss-feats mb,turns,index] :
-aiperfstart (c6 sub, 12-03; wuhuikx/LLM-Booster#752, CAL records only).
+"""aps_fit.py OUT CONFIG [--jobs J] : aiperfstart (c6 sub, 12-03; wuhuikx/LLM-Booster#752, CAL records only).
 
-Fits the aiperf start-order model's parameters from aiperf's own per-request exports (extract.py rows: credit_issued_ns,
-request_start_ns, worker_id, http_req_data_sent, conversation_id, turn_index, x_correlation_id, agent_depth).
+Fits the aiperf start-order model's parameters from aiperf's own per-request exports (derive_start.py aps rows:
+credit_issued_ns, request_start_ns, worker_id, http_req_data_sent, conversation_id, turn_index, x_correlation_id,
+agent_depth), those of each point CONFIG's `params.aiperf_start.runs` names, {record: [point, ...]}, in that order:
+OUT/derived/<record>/<point>/aps.json.gz, beside the sizes of the conversations its client read (derive_start.py conv,
+conv.json.gz there). CONFIG's `params.aiperf_start.flags` are the fit's: [--boot N] [--seed S] [--boot-sweeps K]
+[--miss-feats mb,turns,index] [--miss-yield]. --jobs does not change the result. Writes OUT/params/aps_fit.json.
 
 Mechanism (aiperf 0.12): each worker process runs one asyncio loop (workers/worker.py); a credit that reaches it is served
 before its HTTP send starts (session lookup; on a session-cache miss the whole conversation is retrieved and the session
@@ -35,6 +38,9 @@ import sys
 from collections import defaultdict
 from itertools import pairwise
 from multiprocessing import Pool
+from pathlib import Path
+
+from derive_common import derived
 
 KINDS = ("root", "fa", "other")
 CLS = [(k, m) for k in KINDS for m in (False, True)]
@@ -333,8 +339,17 @@ def names(c):
 
 def main():
     global MISS_FEATS
-    a = sys.argv[1:]
-    out = a[0]
+    if len(sys.argv) not in (3, 5) or sys.argv[3:4] not in ([], ["--jobs"]):
+        sys.exit("usage: aps_fit.py OUT CONFIG [--jobs J]")
+    start = json.loads(Path(sys.argv[2]).read_text())["params"]["aiperf_start"]
+    recs = [
+        ":".join(str(derived(sys.argv[1], record, point, f)) for f in ("aps", "conv"))
+        for record, points in start["runs"].items()
+        for point in points
+    ]
+    out = Path(sys.argv[1], "params", "aps_fit.json")
+    out.parent.mkdir(exist_ok=True)
+    a = [str(out), *recs, *start["flags"], *sys.argv[3:]]
     opt = lambda k, d: a[a.index(k) + 1] if k in a else d
     nboot, seed, jobs = (
         int(opt("--boot", 0)),
@@ -352,9 +367,6 @@ def main():
         "convmb",
     ], "--miss-yield prices the decode on convmb"
     assert MISS_FEATS[0] == "mb"
-    recs = [
-        p for p in a[1:] if p.endswith(".json.gz")
-    ]  # REC.json.gz[:CONVMETA.json.gz]
     blocks, per_rec, gaps, rel = [], {}, [], []
     for p in recs:
         w = load(p)

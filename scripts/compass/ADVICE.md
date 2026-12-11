@@ -412,9 +412,18 @@ whose readings that store holds too, as a run reads one store. A search looks
 it up as it does a calibration's own: it starts with no platform readings, so
 take them into it as a calibration's store takes them (above).
 
-**A 1P1D candidate's laws** take one `calibrate.sh` command, as one server's
-do, on one node: each record is a `deploy.sh record` of both sides, the prefill
-side on the first cards and the decode side on the next. In place of `GPU` and
+**A P/D side pair's laws**, a 1P1D or an xPyD candidate's, come by default from
+IRSW4, PerryZhang01's calibration of a side pair
+([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
+[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)):
+designed real 1P1D records of the pair, fitted by IRSW4's tools
+([pair/](pair/README.md)).
+[PD_CONFIG_SEARCH.md, step 3](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4)
+takes it by hand until [#4692](https://github.com/jgong5/ATOM/issues/4692) lands
+its command. Until then, `compass advice` prints the older route for a P/D side,
+one `calibrate.sh` command on one node, as for one server. Each record is a
+`deploy.sh record` of both sides, the prefill side on the first cards and the
+decode side on the next. In place of `GPU` and
 `SERVER_ARGS` it sets `PREFILL_GPU` and `DECODE_GPU`, `PREFILL_ARGS` and
 `DECODE_ARGS`, each side's own variables as `PREFILL_ENV` and `DECODE_ENV`, the
 router's arguments as `ROUTER_ARGS`, and `FIT`, the sides whose laws it fits:
@@ -513,14 +522,12 @@ its results, its calibration included.
   config, which x and y leave alone, so every shape over one side pair takes
   the same verdicts. A P/D side pair is calibrated as the
   [Ruling on #4483](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129)
-  has it, by IRSW4 ([#4479](https://github.com/jgong5/ATOM/issues/4479)):
-  designed real 1P1D records, fitted by
-  [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md). The commands `compass advice`
-  prints for it are designed in
-  [#4492](https://github.com/jgong5/ATOM/issues/4492); until they land, the
-  `calibrate.sh` command it prints for a P/D side is not that route, and
-  [PD_CONFIG_SEARCH.md](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-perrys-method)
-  takes it by hand.
+  has it, by IRSW4 ([step 3](#3-calibrate-what-is-missing)). Until
+  [#4692](https://github.com/jgong5/ATOM/issues/4692) lands, the
+  `calibrate.sh` command `compass advice` prints for a P/D side is the older
+  route, and
+  [PD_CONFIG_SEARCH.md](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4)
+  takes IRSW4 by hand.
 - **The KV link.** Mooncake moves a point's KV through the NICs, never the
   GPUs' links, so an xPyD space names in `machine.network` the link its KV
   moves over; cell X's names the link its 1P1D record's own writes were fitted

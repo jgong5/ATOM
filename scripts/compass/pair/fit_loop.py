@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: MIT
-"""fit_loop.py OUT.json W_S NAME=STEPS_DIR,COHORT.json.gz ... : admitorder (wuhuikx/LLM-Booster#752), CAL real records only (PLAN_admit AMENDMENT 6).
-The prefill API loop's work at response time, beyond F10's http_intake: per W-s window of each record, y = the loop thread's CPU (its
-intake.stamps CPU clock) - F10's intake price of the requests it took in (fixed_s, or idle_s where the request's app start came after
-the previous body end; + per_byte_s x body bytes); fitted by non-negative least squares on [n responses, their prompt tokens] (the
-cohort's requests whose prefill finished, 'done', in the window), optionally + a per-second baseline (kept only if >= 5% of the fitted
-excess); each record's windows weighted 1 / its count; LOSO by record; 90% CI from 400 within-record window bootstraps (seed 752).
-Stdlib only."""
+"""fit_loop.py OUT CONFIG HOST_LAWS : admitorder (wuhuikx/LLM-Booster#752), CAL real records only (PLAN_admit AMENDMENT 6).
+The prefill API loop's work at response time, beyond F10's http_intake, the term HOST_LAWS holds, the prefill side's host laws
+entry `fit.sh` published (its params member): per W-s window (CONFIG's `params.loop.window_s`) of each record CONFIG's
+`params.loop.runs` names, {record: point}, y = the loop thread's CPU (OUT/<record>/real/prefill/steps/intake.stamps' CPU clock) -
+F10's intake price of the requests it took in (fixed_s, or idle_s where the request's app start came after the previous body end;
++ per_byte_s x body bytes); fitted by non-negative least squares on [n responses, their prompt tokens] (the requests of the point's
+cohort, OUT/derived/<record>/<point>/cohort.json.gz, whose prefill finished, 'done', in the window), optionally + a per-second
+baseline (kept only if >= 5% of the fitted excess); each record's windows weighted 1 / its count; LOSO by record; 90% CI from 400
+within-record window bootstraps (seed 752). Writes OUT/params/loop.json. Stdlib only."""
 
 import bisect
 import gzip
@@ -15,14 +17,31 @@ import json
 import random
 import sys
 from collections import Counter
+from pathlib import Path
 
-FIX, PB, IDLE = (
-    0.0007336938032950756,
-    6.241795562943503e-09,
-    0.001763226300934885,
-)  # v2gA_h0bsq_r3kpsC prefill http_intake
-out, W = sys.argv[1], float(sys.argv[2])
-srcs = [a.split("=", 1) for a in sys.argv[3:]]
+from derive_common import derived
+
+#: The member `compass fit host` publishes a host laws entry's params in.
+PARAMS = "params.dp0of1.pp0of1.pcp0of1.tp0of1.json"
+law = Path(sys.argv[3], PARAMS)
+intake = json.loads(law.read_text()).get("http_intake")
+if not intake:
+    sys.exit(f"refused: {law} holds no http_intake")
+FIX, PB, IDLE = intake["fixed_s"], intake["per_byte_s"], intake["idle_s"]
+loop = json.loads(Path(sys.argv[2]).read_text())["params"]["loop"]
+W = float(loop["window_s"])
+srcs = [
+    (
+        record,
+        (
+            f"{sys.argv[1]}/{record}/real/prefill/steps",
+            str(derived(sys.argv[1], record, point, "cohort")),
+        ),
+    )
+    for record, point in loop["runs"].items()
+]
+out = Path(sys.argv[1], "params", "loop.json")
+out.parent.mkdir(exist_ok=True)
 
 
 def windows(steps, coh):
@@ -132,7 +151,7 @@ def fit(recs, base):
     return nnls(X, y, wt)
 
 
-R = {name: windows(*spec.split(",")) for name, spec in srcs}
+R = {name: windows(*spec) for name, spec in srcs}
 full = fit(R, True)
 excess = {n: sum(w["cpu"] - w["law"] for w in win) for n, win in R.items()}
 base_share = sum(full[2] * W * len(win) for win in R.values()) / max(
@@ -191,11 +210,11 @@ res = {
         },
         "boot": 400,
         "seed": 752,
-        "law": "v2gA_h0bsq_r3kpsC prefill http_intake fixed/idle/per_byte (F10), held fixed",
+        "law": {"path": str(law), "sha256": sha256(law)},
         "inputs": {
             n: {
                 p: sha256(p + ("/intake.stamps" if i == 0 else ""))
-                for i, p in enumerate(spec.split(","))
+                for i, p in enumerate(spec)
             }
             for n, spec in srcs
         },

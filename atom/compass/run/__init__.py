@@ -2935,9 +2935,14 @@ def _store_shell(config, run: dict) -> None:
     """Have the connector factory build ``mooncake_store`` as Compass's
     (`atom.compass.kv.mooncake_store`) when this deployment offloads to a
     Mooncake Store; refuse one whose run file has no ``mooncake_store`` entry,
-    or under ``ATOM_STORE_ASYNC_RENEW``. Its frontend checked the rest against
-    the entry (`_launch_mooncake_store`)."""
+    under ``ATOM_STORE_ASYNC_RENEW``, or whose layout's request state the Store
+    keeps: ATOM's Store scheduler there (`store_scheduler_class`) is the state
+    tier's, which loads nothing early, over a state leg the shell never runs,
+    so no answer the shell gives is ATOM's. Its frontend checked the rest
+    against the entry (`_launch_mooncake_store`)."""
     from atom.compass.kv import mooncake_store
+    from atom.kv_transfer.offload import config as offcfg
+    from atom.kv_transfer.offload.mooncake_store.config import store_state_tier
     from atom.utils import envs
 
     if not _offloads(config.kv_transfer_config, ENTRY_STORE):
@@ -2952,6 +2957,13 @@ def _store_shell(config, run: dict) -> None:
             "ATOM_STORE_ASYNC_RENEW renews a load's prebuilt keys and polls the "
             "renewal on the wall clock; the simulated Store renews a sequence's "
             "range on LP mooncake_store"
+        )
+    if store_state_tier(config):
+        raise ValueError(
+            "the Mooncake Store keeps this model's request state under offload "
+            f"layout {offcfg.select_offload_layout(config)!r} (store_state_tier): "
+            "ATOM schedules it with MooncakeStoreStateScheduler, and the simulated "
+            "Store runs no state leg (MooncakeStoreStateConnector)"
         )
     mooncake_store.substitute()
 
@@ -3109,9 +3121,12 @@ def _wake_before_pull(seconds: float) -> None:
 
 
 #: A prefill DP member's wake tick under a Mooncake Store's lookups
-#: (`_p_wake_tick`): the name of a params set in `P_WAKE_PARAMS`; unset, empty
-#: or ``0``, off.
+#: (`_p_wake_tick`): a params JSON's path, as `scripts/compass/pair/pwfit.py`
+#: writes one, or the name of a params set in `P_WAKE_PARAMS`; unset, empty or
+#: ``0``, off.
 P_WAKE_ENV = "COMPASS_P_WAKE"
+#: The params a set holds, each a non-negative number of seconds.
+P_WAKE_KEYS = ("probe_s", "phase2_s", "phase2_per_token_s")
 
 #: ``probe_s``: the prefillable probe's offset past the wake (a member back
 #: from its idle point, where a real one pulls the request);
@@ -3136,11 +3151,25 @@ P_WAKE_PARAMS = {
 
 
 def p_wake() -> dict | None:
-    """`P_WAKE_ENV`'s params, None when unset, empty or ``0``; a name with no
-    params set is refused."""
+    """`P_WAKE_ENV`'s params, None when unset, empty or ``0``: those of the JSON
+    at that path, a value ending in ``.json`` or holding a path separator, else
+    the params set of that name. A name with no params set, and a file without
+    `P_WAKE_KEYS` each a finite non-negative number, are refused."""
     value = os.environ.get(P_WAKE_ENV) or "0"
     if value == "0":
         return None
+    if value.endswith(".json") or os.sep in value:
+        path = Path(value)
+        if not path.is_file():
+            raise ValueError(f"{P_WAKE_ENV}={value!r}: no params at {path}")
+        held = json.loads(path.read_text())
+        params = {k: held.get(k) for k in P_WAKE_KEYS}
+        for k, v in params.items():
+            if not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+                raise ValueError(
+                    f"{P_WAKE_ENV}={value!r}: {k} {v!r} is not a non-negative number"
+                )
+        return params
     if value not in P_WAKE_PARAMS:
         raise ValueError(
             f"{P_WAKE_ENV}={value!r} is not 0 and names no params set "
@@ -3332,6 +3361,15 @@ def _stage_span(config) -> tuple[int, int, tuple[float, float] | None]:
     return start, end, ((end - start) / depth, paged_layers(text, start, end) / paged)
 
 
+def _mono_plan(config, machine) -> dict | None:
+    """The DeepSeek-V4.1 mono plan summary a simulated runner routes its steps
+    by (`mono_plan.plan_of` on the machine's arch, `projection.batch_view`
+    stating each step's route); None where mono does not serve the deployment."""
+    from atom.compass.run.mono_plan import plan_of
+
+    return plan_of(config, machine.value("device.arch"))
+
+
 def runner(model_runner, tree) -> None:
     """Install the cost backend and the device readings from the run file.
 
@@ -3420,6 +3458,7 @@ def runner(model_runner, tree) -> None:
         )
     machine = _machine(run)
     platform = machine_platform(machine)
+    model_runner.compass_mono = _mono_plan(config, machine)
     bundle = None
     if STEP_GRID in run:
         from atom.compass.run.step_grid import load
@@ -5416,10 +5455,12 @@ def _summary(
     return summary
 
 
-#: Counters of an ``offload`` hand-in that are levels, not counts: reported as
-#: they stand, never less an earlier client run's.
+#: Counters of an ``offload`` hand-in that are levels, not counts, and the
+#: Store shell's ``load_wait`` note: reported as they stand, never less an
+#: earlier client run's.
 OFFLOAD_LEVELS = frozenset(
     {
+        "load_wait",
         "held_chunks",
         "held_images",
         "loads_pending",
