@@ -50,9 +50,13 @@ module's own per-rank parameter shapes and attributes:
   decode kernel runs the group's heads over this rank's share of the
   entries, its absorbed products run at the group's heads, and its query
   projection (`Module.qrep`) at the group's heads on a decode row and this
-  rank's on a prefill one. Sparse MLA in its model's own attention
-  (DeepSeek-V3.2's and GLM-5.3's `DeepseekV2MLAAttention`, GLM-5-Next's
-  `Glm5NextMLAAttention`) carries the top k each query attends, its
+  rank's on a prefill one. Without query replication (GLM-5-Next's at DCP4
+  and DCP8, whose wrapped query projection QREP does not widen) a decode
+  instead all-gathers the rank's query heads over the group
+  (`Module.gathers`), its query absorbed at the rank's heads before. Sparse
+  MLA in its model's own attention (DeepSeek-V3.2's and GLM-5.3's
+  `DeepseekV2MLAAttention`, GLM-5-Next's `Glm5NextMLAAttention`) carries
+  the top k each query attends, its
   up-projection too, and under that group the bound on a prefill's "kv"
   transport (`_sparse`). Dense MLA runs its prefill attention in fp8 where
   `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` asks for FlyDSL's fp8 kernel and it
@@ -165,9 +169,10 @@ layers are Kimi-K3's, above:
   (`fwht128_quant_fp8`), one pass over its heads written in fp8, and
   `sparse_attn_indexer_kpool`, which pools each `index_kpool` tokens' keys
   into the index cache and scores each query against the pooled keys before
-  it, at fp8, but for a prefill's queries where its MLA runs dense; its key
-  norm, a `LayerNorm`, as a norm; `DeepseekV32IndexerCache`, which only holds
-  that cache, nothing.
+  it, at fp8, but for a prefill's queries where its MLA runs dense, its
+  pooled keys sharded a pool per rank in turn over its MLA's decode
+  context-parallel group (`ranks`); its key norm, a `LayerNorm`, as a
+  norm; `DeepseekV32IndexerCache`, which only holds that cache, nothing.
 - its MLA (`Attention` under `Glm5NextMLAAttention`), sparse over the top
   `index_topk` tokens, as the MLA above.
 
@@ -1002,7 +1007,7 @@ def _classify(module, name, parent):
         mix = Module(name, "mhc", (module.hc.hc_mult, width))
         return mix, mix, DESCEND
     if _is(module, GLM_INDEXER):
-        found = _kpool_index(module, name)
+        found = _kpool_index(module, name, parent)
         return found and (*found, DESCEND)
     if _is(module, GLM_MLP):
         return Module(name, "act", (_in_width(module.down_proj),)), DESCEND
@@ -1109,6 +1114,7 @@ def _classify(module, name, parent):
                 chunk=chunk,
                 kv_out=_kv_out(mla),
                 sparse=sparse,
+                gathers=_gathers_query(mla),
             )
         dims = (weight.shape[0], _in_width(module))
         if qrep := _qrep_of(module, parent):
@@ -1439,24 +1445,20 @@ def _mla(impl, name, kv, dsa=False):
     (`ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`); sparse outside a DSA attention
     priced here (`dsa`: DeepSeek-V3.2's and GLM-5.3's, GLM-5-Next's) or in a
     form `_sparse` does not price; or its KV sharded over a decode
-    context-parallel group in a form other than Kimi-K3's: the decode's query
-    replicated (`_qrep_width`), the output projected before the merge
-    (`pbm_enabled`) and the partials merged by one all-to-all
-    (`dcp_comm_backend` ``a2a``). Under that group its `ranks` are the group
-    and its dims go on with the heads its decode kernel runs
-    (`dcp_kernel_num_heads`) and, sparse, those a "q" prefill gathers
-    (`dcp_sparse_prefill_num_heads`) and the rows past which its merge goes
-    head-major (`_head_major_past`). Dense, where it runs its prefill
-    attention in fp8 (`_fp8_prefill`), its `act` is fp8, `chunk` the cached
-    tokens past which a prefill takes the chunked context path, and `kv_out`
-    the format that path's gather writes (`_kv_out`)."""
+    context-parallel group in a form `_dcp_form_priced` does not price. Under
+    that group its `ranks` are the group, `gathers` whether its decode
+    all-gathers the query (`_gathers_query`), and its dims go on with the
+    heads its decode kernel runs (`dcp_kernel_num_heads`) and, sparse, those
+    a "q" prefill gathers (`dcp_sparse_prefill_num_heads`) and the rows past
+    which its merge goes head-major (`_head_major_past`). Dense, where it
+    runs its prefill attention in fp8 (`_fp8_prefill`), its `act` is fp8,
+    `chunk` the cached tokens past which a prefill takes the chunked context
+    path, and `kv_out` the format that path's gather writes (`_kv_out`)."""
     sparse = _sparse(impl) if dsa or not impl.is_sparse_mla else None
     if sparse is None or (sparse and impl.use_flydsl_fp8_prefill_attn):
         return None
     dcp = _dcp(impl)
-    if dcp > 1 and not (
-        _qrep_width(impl) and impl.pbm_enabled and impl.dcp_comm_backend == "a2a"
-    ):
+    if dcp > 1 and not _dcp_form_priced(impl):
         return None
     dims = (impl.num_heads, impl.padded_num_heads, impl.kv_lora_rank)
     dims += (impl.qk_rope_head_dim, impl.qk_nope_head_dim, impl.v_head_dim)
@@ -1470,7 +1472,38 @@ def _mla(impl, name, kv, dsa=False):
 
         chunk = get_current_atom_config().attn_prefill_chunk_size
         fp8 = {"act": "fp8", "chunk": chunk, "kv_out": _kv_out(impl)}
-    return Module(name, "mla_attention", dims, kv, dcp, sparse=sparse, **fp8)
+    gathers = _gathers_query(impl)
+    return Module(
+        name, "mla_attention", dims, kv, dcp, sparse=sparse, gathers=gathers, **fp8
+    )
+
+
+def _dcp_form_priced(impl) -> bool:
+    """Whether an MLA impl's KV, sharded over a decode context-parallel group,
+    runs in a form priced here: the output projected before the merge
+    (`pbm_enabled`), the partials merged by one all-to-all
+    (`dcp_comm_backend` ``a2a``), and the decode's query either replicated
+    (`_qrep_width`, Kimi-K3's) or all-gathered over the group
+    (`_gathers_query`, GLM-5-Next's, whose query projection QREP does not
+    widen)."""
+    return bool(
+        (_qrep_width(impl) or _gathers_query(impl))
+        and impl.pbm_enabled
+        and impl.dcp_comm_backend == "a2a"
+    )
+
+
+def _gathers_query(impl) -> bool:
+    """Whether an MLA impl's decode all-gathers its rank's query heads over its
+    decode context-parallel group (`MLAAttention._dcp_decode` without
+    `use_qrep`): under a group, no query replication for the layer
+    (`qrep_enabled`), outside the segmented cache layout, whose query the
+    walk does not price."""
+    return (
+        _dcp(impl) > 1
+        and not getattr(impl, "qrep_enabled", False)
+        and not getattr(impl, "use_seg_mla", False)
+    )
 
 
 def _fp8_prefill(impl) -> bool:
@@ -1672,21 +1705,23 @@ def _m3_sparse(attention, name):
     return Module(name, "block_sparse_attention", dims, kv, act=act, index=index)
 
 
-def _kpool_index(module, name):
+def _kpool_index(module, name, attention):
     """GLM-5-Next's k-pool indexer outside its linears and key norm
     (`Glm5NextIndexer.forward_impl`): its query's Hadamard rotation and fp8
     quantization (`fwht128_quant_fp8`), a pass over its heads written in fp8;
     and `sparse_attn_indexer_kpool`, at its heads, head dim, pool width and
     the top k (`index_topk`) its attention runs sparse past, its query,
-    pooled keys and scores in fp8. None on its unpooled path (`use_kpool`
-    off), DeepSeek-V3.2's indexer."""
+    pooled keys and scores in fp8, its pooled keys sharded over the decode
+    context-parallel group of its `attention`'s MLA. None on its unpooled
+    path (`use_kpool` off), DeepSeek-V3.2's indexer."""
     if not module.use_kpool():
         return None
     width = module.n_head * module.head_dim
     dims = (module.n_head, module.head_dim, module.index_kpool, module.topk_tokens)
+    dcp = _dcp(attention.mla_attn.impl)
     return (
         Module(f"{name}.fwht", "rotary", (width, width)),
-        Module(name, "kpool_index", dims, "fp8"),
+        Module(name, "kpool_index", dims, "fp8", dcp),
     )
 
 

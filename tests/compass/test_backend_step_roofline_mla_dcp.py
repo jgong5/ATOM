@@ -3,8 +3,10 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """The step roofline over dense MLA whose KV is sharded over a decode
 context-parallel group, as Kimi-K3 runs it at TP8 DCP8: query replication,
-the projection before the merge and the all-to-all merge. Any other DCP form
-stays unclassified; and Kimi-K3's meta build at TP8 DCP8 classifies every
+the projection before the merge and the all-to-all merge; without query
+replication, as GLM-5-Next runs it, the decode's query all-gathered over the
+group. Any other DCP form stays unclassified; and Kimi-K3's meta build at
+TP8 DCP8 classifies every
 module, its MLA over the group. Under `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`, as
 Kimi-K3's recipe runs it, a dense MLA's prefill attention runs in FlyDSL's
 fp8 kernel, alone and over the group, its chunked context gather writing fp8
@@ -137,17 +139,58 @@ K3_MLA = {
         {"dcp_comm_backend": "mailbox"},
         {"dcp_comm_backend": "ag_rs"},
         {"pbm_enabled": False},
-        {"qrep_enabled": False},
         # The segmented layout gathers the query even with replication on.
         {"use_seg_mla": True},
+        {"use_seg_mla": True, "qrep_enabled": False},
     ],
-    ids=["mailbox", "ag_rs", "no-pbm", "no-qrep", "seg"],
+    ids=["mailbox", "ag_rs", "no-pbm", "seg", "seg-no-qrep"],
 )
 def test_another_dcp_form_stays_unclassified(form):
     assert modules._mla(SimpleNamespace(**K3_MLA), "attn", "fp8") == Module(
         "attn", "mla_attention", (12, 16, 512, 64, 128, 128, 96), "fp8", 8
     )
     assert modules._mla(SimpleNamespace(**K3_MLA | form), "attn", "fp8", True) is None
+
+
+def test_without_query_replication_a_dcp_mla_gathers_its_query():
+    """No query replication, the projection before the merge and the
+    all-to-all merge: the decode all-gathers the query over the group
+    (`gathers`), priced with the rest of the form alike."""
+    gathered = SimpleNamespace(**K3_MLA | {"qrep_enabled": False})
+    assert modules._mla(gathered, "attn", "fp8") == Module(
+        "attn",
+        "mla_attention",
+        (12, 16, 512, 64, 128, 128, 96),
+        "fp8",
+        8,
+        gathers=True,
+    )
+    # Its merge must still be the priced one.
+    mailbox = SimpleNamespace(**vars(gathered) | {"dcp_comm_backend": "mailbox"})
+    assert modules._mla(mailbox, "attn", "fp8") is None
+
+
+@BOUND
+def test_a_dcp_decode_that_gathers_its_query_by_hand(spec):
+    attn = Module("attn", "mla_attention", DCP, "fp8", 2, gathers=True)
+    up = Module("up", "mla_up", UP, "fp8", act="fp8", gathers=True)
+    step = BatchView(tuple(RequestShape(*r) for r in DECODE))
+    replicated = _price([Module("attn", "mla_attention", DCP, "fp8", 2)], step, spec)[
+        "roofline.mla_attention"
+    ]
+    # On top of the replicated form's kernel and merge, the rank's 2 heads of
+    # the 3 tokens' query at 8 + 4 bytes, all-gathered over the group of 2.
+    query = allgather(2, 3 * 2 * 2 * 12)
+    # The query absorbed into the latent at the rank's 2 heads before the
+    # gather; the output out to the value width at the group's 4 (`W_V_dcp`).
+    head = grouped_gemm(3 * 2, 8, 6, 2, "fp8", "fp8")
+    head += grouped_gemm(3 * 4, 5, 8, 4, "fp8", "fp8")
+    by_name = _price([attn, up], step, spec)
+
+    assert by_name["roofline.mla_attention"] == pytest.approx(
+        replicated + _module(query, spec)
+    )
+    assert by_name["roofline.mla_up"] == pytest.approx(_module(head, spec))
 
 
 def test_an_mla_at_dcp_1_is_read_as_before():

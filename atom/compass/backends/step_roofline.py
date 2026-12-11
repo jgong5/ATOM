@@ -268,7 +268,10 @@ class Module:
     serial drafter's passes, one a draft token, 1 for one of its modules that
     runs once before them, 0 for any other module;
     `gathers` that a `gemm`'s collective all-gathers its output shards over
-    `ranks` rather than all-reducing its output; `head` that it runs on the
+    `ranks` rather than all-reducing its output, and that an `mla_attention`
+    or its `mla_up` over a decode context-parallel group all-gathers a decode
+    row's query over the group rather than projecting the group's heads (no
+    query replication); `head` that it runs on the
     rows the LM head samples, before it, none where that samples none;
     `logits` that it runs in the model's `compute_logits`, before the LM
     head, on every row of the step, none where that samples none; `qrep` the
@@ -516,9 +519,11 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     FlyDSL's fp8 kernel, which quantizes what it reads first (`_fp8_bytes`).
 
     Under decode context parallelism over `ranks` ranks (`dims[6]`, MLA with
-    query replication, the projection before the merge and the all-to-all
-    merge), a rank holds every request's KV entries one in `ranks`,
-    interleaved. A decode row's query arrives at the group's heads, and the
+    the projection before the merge and the all-to-all merge), a rank holds
+    every request's KV entries one in `ranks`, interleaved. A decode row's
+    query arrives at the group's heads: projected there under query
+    replication, else (`gathers`, GLM-5-Next's) the rank's heads all-gathered
+    over the group at the cache's format (`dcp_all_gather_query_heads`). The
     kernel runs its `dims[6]` heads over the rank's entries; once projected to
     the value width (`mla_up`), the partials merge (`_dcp_merge`). A prefill
     row gathers the cached entries the group holds
@@ -544,6 +549,8 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     dcp, entry, work = m.ranks, (latent + rope) * ELEMENT_BYTES[m.fmt], Work()
     if rows := view.decode:
         if dcp > 1:
+            if m.gathers:
+                work += allgather(dcp, sum_tokens(rows) * heads * dcp * entry)
             work += _latent(m, rows, m.dims[6], dcp)
             work += _dcp_merge(sum_tokens(rows), heads, dcp, v)
         else:
@@ -705,11 +712,12 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     (`_chunked`). The one-pass gather writes bf16, the chunked one `kv_out`:
     fp8 where it feeds an fp8 prefill attention through FlyDSL's gather.
 
-    Under a decode context-parallel group (`dims[4]`), with the query
-    replicated and the output projected before the merge, a decode absorbs
-    at the group's heads (`W_K_qrep`, `W_V_dcp`), and a prefill with cached
-    tokens always takes the chunked path (`_build_mla_chunk_meta_dcp`),
-    gathering the cached ones alone.
+    Under a decode context-parallel group (`dims[4]`), with the output
+    projected before the merge, a decode absorbs its output at the group's
+    heads (`W_V_dcp`) and its query there too under query replication
+    (`W_K_qrep`), else (`gathers`) at the rank's heads before the query's
+    all-gather; a prefill with cached tokens always takes the chunked path
+    (`_build_mla_chunk_meta_dcp`), gathering the cached ones alone.
 
     A sparse prefill (`_sparse_prefill`) absorbs it as a decode does, over its
     new rows at the rank's heads; under DCP the "q" transport
@@ -720,7 +728,8 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     dcp = m.dims[4] if len(m.dims) > 4 else 1
     work = Work()
     if view.decode:
-        work += _absorbed(decoded, heads * dcp, heads * dcp, nope, v, latent)
+        into = heads if m.gathers else heads * dcp
+        work += _absorbed(decoded, into, heads * dcp, nope, v, latent)
     if not (rows := view.prefill):
         return work
     if _sparse_prefill(rows, m.sparse[0] if m.sparse else 0):
@@ -1046,21 +1055,43 @@ def _kpool_index(m: Module, view: BatchView) -> Work:
     (`_sparse_prefill` past top k `top`): each such query against every
     pooled key before it, V4's indexer at ratio `pool` (`_index_scores`), at
     `fmt`, its Q read at `fmt` and each request's pooled keys once. A prefill
-    run dense scores nothing, as ATOM stages it no index rows. Its top-k over
-    the pools, the selection it writes, the partial pool each request keeps
-    and the scores' weights are left out of this lower bound."""
+    run dense scores nothing, as ATOM stages it no index rows.
+
+    Over a decode context-parallel group of `ranks` the pooled keys are
+    sharded a pool per rank in turn (`atom/model_ops/glm5_next/dcp.py`), each
+    written by its own rank alone. A decode row scores the rank's share of
+    its pools, its whole query read, and the group all-gathers every row's
+    local top `top / pool` candidates, an fp32 score and an int32 id each. A
+    sparse prefill reads and copies each rank's shard of its pooled keys out
+    of the cache and all-gathers them over the group; each rank scores its
+    share of the rows against every key, and the group all-gathers the
+    selections, an int32 an entry. Its top-k over the pools, the candidates'
+    merge, the selection it writes and the rank's KV slots of it, the partial
+    pool each request keeps and the scores' weights are left out of this
+    lower bound."""
     heads, dim, pool, top = m.dims
+    dcp, key = m.ranks, dim * ELEMENT_BYTES[m.fmt]
+    query = heads * dim * ELEMENT_BYTES[m.fmt]
     rows = view.requests
     made = sum(r.context_tokens // pool - r.cached_tokens // pool for r in rows)
     moved = sum_tokens(rows) * 2 * dim * ELEMENT_BYTES[ACT]
-    work = Work({}, moved + made * dim * ELEMENT_BYTES[m.fmt])
-    scored = view.decode
-    if _sparse_prefill(view.prefill, top):
-        scored += view.prefill
-    if not scored:
-        return work
-    queries = Work({}, sum_tokens(scored) * heads * dim * ELEMENT_BYTES[m.fmt])
-    return work + queries + _index_scores(scored, pool, heads, dim, m.fmt)
+    work = Work({}, moved + made / dcp * key)
+    if decode := view.decode:
+        n = sum_tokens(decode)
+        _, _, scored, held = _sparse_reads(decode, 0, pool)
+        moved = n * query + held / dcp * key
+        work += Work({m.fmt: 2 * heads * dim * scored / dcp}, moved)
+        if dcp > 1:
+            work += allgather(dcp, dcp * n * (top // pool) * 8)
+    if _sparse_prefill(prefill := view.prefill, top):
+        n = sum_tokens(prefill)
+        _, _, scored, held = _sparse_reads(prefill, 0, pool)
+        moved = n / dcp * query + held * key
+        work += Work({m.fmt: 2 * heads * dim * scored / dcp}, moved)
+        if dcp > 1:
+            work += Work({}, 2 * held / dcp * key) + allgather(dcp, held * key)
+            work += allgather(dcp, n * (top // pool) * ELEMENT_BYTES["fp32"])
+    return work
 
 
 def _block_attention(m: Module, rows) -> Work:
