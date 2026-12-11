@@ -73,6 +73,22 @@ are IRSW4's records
 ([how they were designed and recorded](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7453753263)), and
 `check`, the reproduction's own record, `hi`'s c307:900 alone.
 
+## The designed segments: `design.py`
+
+```bash
+PYTHONPATH=$T python3 scripts/compass/pair/design.py OUT scripts/compass/pair/dsv41.json \
+  --prefill <the prefill side's ATOM args> --decode <the decode side's ATOM args>
+```
+
+`design.py` writes the designed segments a pair's records serve, each a traces file `client.sh --traces` sends whole
+at its plan's concurrency: `OUT/<segment>.jsonl`, `OUT/plan.json` and `OUT/pbadd.plan.json`. Each side's DP ranks,
+`--max-num-seqs` and capture sizes, the prefill side's step budget and the decode side's acceptance length come from
+its ATOM arguments as ATOM's parser reads them; the rest from the config's `design`, whose keys the script's docstring
+names, each segment with its own. It refuses a `design` key it does not read or lacks, and a pair its design cannot
+pace. From `dsv41.json` and cell X's two sides, as `compass advice` resolves them from
+`scripts/compass/spaces/deepseek-v4.1-cell-x-mi355x-pit2.json`, with OUT `traces_v5`, it writes IRSW4's nine segments
+and two plans byte for byte (`tests/compass/test_pair_design.py`).
+
 ## 1. The law set `v2gA_h0bsq_r3kpsC`
 
 Lineage: `v2gA_h0bsq_r3k` (Cell B, #4292) → `v2gA_h0bsq_r3kps` (P host law 78e61d86647c refitted with
@@ -250,6 +266,7 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 | `repro_compare.py` | — | — | new |
 | `derive_start.py` | `aiperfstart/tools/extract.py`, `aiperfstart/tools/convmeta.py`, `pbaddpf/tools/wakes.py` | `eb581010ddd0cd38…`, `b03d9d70d90594b7…`, `10647ca66a9b5a93…` | one command a subcommand each; `wakes` reads its DP ranks and chunk grid from the record, where the original held two ranks and a grid of 128 |
 | `derive_common.py` | `cellb/refix/tools/c2common.py` | `8f35ea41b93ecfe3…` | the readers `derive_start.py` imports, `jl`, `metric` and `profiling`, on one node's clock |
+| `design.py` | the package's `tools/recording/design/design_b.py` (run with `--ldl`), `tools/recording/addp/design_pbadd.py` | `bdcc8c792b59bf64…`, `c076821818dfd194…` | one command for both; each side's sizes read from its ATOM arguments, the rest from the config |
 
 Not here: the extractors that turned the records into the admit inputs (intake dumps, cohorts). Their outputs are in the data package with sha256; the package's inventory names each one's producer.
 
