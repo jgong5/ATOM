@@ -12,25 +12,36 @@ model class's module imports aiter.
 A model whose config class is its checkpoint's own code keys alike once the
 check's tokenizer load runs that code again, giving the class a new object.
 
+ATOM builds a serial MTP drafter after the target, from the target's quant
+config, and `DeepSeekMTP` appends an exclude to it in place where the
+checkpoint ships no scale for its entry projection; each runner Compass builds
+pins the key's quantization before that.
+
 No device: aiter's arch probe answers a declared arch.
 """
 
+import contextlib
 import copy
 import json
 import pathlib
 import sys
 import tempfile
+import types
+from types import SimpleNamespace
 
 import pytest
+import torch
 from on_arch_apart import handed_on
+from test_backend_step_roofline_dsa import GLM53, MTP3
 from test_key_index_cache_dtype import served
 from test_memory_readings import DOCUMENT, publish_readings
 from test_run_modules_minimax_m3 import M3, MXFP4
 from tokenizers import Tokenizer, models
 
 from atom.compass.bench.ops import _child
+from atom.compass.drive.run import _config
 from atom.compass.run import memory
-from atom.compass.run.step_grid import keyed
+from atom.compass.run.step_grid import keyed, quantization
 from atom.compass.spec import MachineSpec
 
 QWEN35 = pathlib.Path(__file__).with_name("qwen3_5_35b_a3b_fp8_config.json")
@@ -188,3 +199,120 @@ def test_a_remote_code_config_keys_alike_once_its_tokenizer_runs_its_module_agai
 
     assert moved
     assert after == before
+
+
+#: GLM-5.3-MXFP4's checkpoint config as ATOM reads it, its excludes cut to
+#: their kinds: no shard holds ``eh_proj.weight_scale``.
+GLM53_MXFP4 = GLM53 | {
+    "quantization_config": MXFP4
+    | {
+        "exclude": [
+            "lm_head",
+            "*.mlp.gate",
+            "*.self_attn.indexer.weights_proj",
+            "model.layers.78.eh_proj",
+        ]
+    }
+}
+
+
+def drafted_on_its_walk(atom_args) -> tuple:
+    """`keyed` of the config ATOM's arguments `atom_args` resolve, its target
+    built as `--check` walks it (`validate.bound._build`), then once
+    `run.modules.drafter` built its drafter on it, as ATOM builds it from the
+    target's config; and the excludes the drafter added to the quant config."""
+    from atom.compass.drive import runfile
+    from atom.compass.run.modules import drafter
+    from atom.compass.validate.bound import _build
+
+    engine, kept = runfile._engine_args(atom_args), runfile.engine_only(atom_args)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tp = engine.tensor_parallel_size
+        config, _ = _build(engine.model, tp, kept, "gfx950", tmpdir)
+        held, built = list(config.quant_config.exclude_layers), keyed(config)
+        drafter(config)
+    added = [e for e in config.quant_config.exclude_layers if e not in held]
+    return built, keyed(config), added
+
+
+def test_glm_5_3_at_tp4_dcp4_keys_its_unbuilt_quantization_once_its_drafter_built(
+    tmp_path,
+):
+    model = tmp_path / "GLM-5.3-MXFP4"
+    model.mkdir()
+    (model / "config.json").write_text(json.dumps(GLM53_MXFP4))
+    args = ["--model", str(model), "-tp", "4", "--decode-context-parallel-size", "4"]
+    args += MTP3
+
+    built, drafted, added = _child(drafted_on_its_walk, args)
+
+    assert added == ["*.eh_proj"]
+    assert drafted == built
+    assert drafted["quantization"] == keyed(_config(args, "gfx950"))["quantization"]
+
+
+class Quant:
+    """A quant config its runner remapped, as `quantization` reads it."""
+
+    def __init__(self):
+        self.exclude_layers = ["lm_head"]
+
+    def compute_hash(self) -> str:
+        return ",".join(self.exclude_layers)
+
+
+class Target(torch.nn.Module):
+    def __init__(self, config):
+        super().__init__()
+
+
+class Drafting:
+    """ATOM's runner as far as its key goes: it builds the target, then its
+    serial MTP drafter, which appends an exclude to the target's quant config
+    in place, as `DeepSeekMTP` does."""
+
+    def __init__(self, rank, config):
+        self.config = config
+        self.model = self._build_and_load_model(config, Target, None)
+        config.quant_config.exclude_layers.append("*.eh_proj")
+
+    def _build_and_load_model(self, config, model_class, device):
+        return model_class(config)
+
+
+def built_by(runner: str) -> tuple:
+    """The quantization a config keys unbuilt, once `runner` built it over
+    `Drafting` in place of ATOM's runner, and the hash its quant config holds
+    then."""
+    from atom.compass.runner.overrides import NonAllocatingRunner
+
+    config = SimpleNamespace(speculative_config=None, quant_config=Quant())
+    unbuilt = quantization(config)
+    atom = types.ModuleType("atom.model_engine.model_runner")
+    atom.ModelRunner = atom.RapidServeModelRunner = Drafting
+    atom.DeviceMemoryReadings = tuple
+    sys.modules[atom.__name__] = atom
+    if runner == "capture":
+        from atom.compass.capture import forward
+
+        forward._build_runner(config, contextlib.nullcontext())
+    else:
+        from atom.compass.drive import memory_runner
+        from atom.compass.parity import runner as recording
+
+        memory_runner._allocated = lambda which: 0  # no device
+        cls = {
+            "simulated": type("Simulated", (NonAllocatingRunner, Drafting), {}),
+            "recording": recording.RecordingModelRunner,
+            "memory": memory_runner.MemoryReadingModelRunner,
+        }[runner]
+        Drafting.__init__(cls.__new__(cls), 0, config)
+    return unbuilt, quantization(config), config.quant_config.compute_hash()
+
+
+@pytest.mark.parametrize("runner", ["simulated", "recording", "memory", "capture"])
+def test_each_runner_keys_the_quantization_its_target_build_left(runner):
+    unbuilt, built, held = _child(built_by, runner)
+
+    assert held == "lm_head,*.eh_proj"
+    assert built == unbuilt
