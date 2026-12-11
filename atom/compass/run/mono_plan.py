@@ -1,0 +1,250 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""A deployment's DeepSeek-V4.1 mono plan summary (`backends.mono`), made by
+ATOM's own refusals and build plans from the engine config alone.
+
+A simulated runner never runs a forward, so it never binds a mono runner.
+`plan_of` states what ATOM's `install_mono_decode` and its runners would plan
+for the deployment (`config.config_refusal`, `hi_gate.refusal`,
+`config.atom_refusal`, `build_plan.of_target_config` / `of_draft_config`), or
+None where mono does not serve it, and `refusal` why. The device's arch is a
+parameter (gfx950 by default, the only one mono serves).
+
+`keyed_entry` is what keys a law where mono serves (`step_grid.keyed`): the
+inputs ATOM's plans read beyond the keyed engine config, so a key imports none
+of ATOM's kernel modules.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import patch
+
+#: The architecture whose model mono decodes here.
+ARCHITECTURE = "DeepseekV41ForCausalLM"
+#: The one device arch mono's kernels are built for.
+ARCH = "gfx950"
+
+
+def refusal(config, arch: str = ARCH) -> str | None:
+    """Why mono does not serve `config`'s deployment on a device of `arch`, or
+    None: ATOM's `install_mono_decode` refusals, in its order, which import
+    none of its kernels. The premises its two paths share
+    (`config.config_refusal`), the hi monokernels serving it (`hi_gate.refusal`,
+    which compass does not price), ATOM's kernels' own (`config.atom_refusal`).
+
+    Every module of those refusals that binds `deployment._takes_weight_updates`
+    answers that the runner takes no weight update: a simulated runner answers
+    `update_weights` with a refusal, and the ATOM runner it stands for, the only
+    one a simulated or recorded run names (`run.frontend`), takes none."""
+    if not _v41(config):
+        return f"not {ARCHITECTURE}"
+    from atom.models.deepseek_v41.mono import config as mono_config
+    from atom.models.deepseek_v41.mono import hi_gate
+    from atom.mono.runtime import deployment
+
+    folded = _Folded(config)
+    with (
+        patch.object(deployment, "_gfx", lambda: arch),
+        patch.object(deployment, "_takes_weight_updates", lambda c: False),
+        patch.object(mono_config, "_takes_weight_updates", lambda c: False),
+        patch.object(hi_gate, "_device", lambda: (arch, hi_gate.CUS)),
+    ):
+        why = mono_config.config_refusal(folded)
+        if why is not None:
+            return why
+        if hi_gate.mode() != "0":
+            drafter = None
+            if _dspark(config):
+                model = SimpleNamespace(block_backbone=None)
+                drafter = SimpleNamespace(model=model, lossless=None)
+            host = SimpleNamespace(uva=True, overlap=True)
+            builder = SimpleNamespace(engram=SimpleNamespace(host=host))
+            ranks = deployment.dp_attention_ranks(folded)
+            if not hi_gate.refusal(folded, drafter, builder, ranks):
+                return "the hi monokernels serve it, which compass does not price"
+        return mono_config.atom_refusal(folded)
+
+
+def plan_of(config, arch: str = ARCH) -> dict | None:
+    """The plan summary (`backends.mono`) of `config`'s deployment on a device
+    of `arch`, None where mono does not serve it, no build refused: ATOM's
+    build plans of its HF text config, with `Deploy` filled as
+    `runner.target_plan` and `draft_runner.draft_plan` fill it from the loaded
+    model."""
+    if refusal(config, arch) is not None:
+        return None
+    from atom.model_ops import moe
+    from atom.models.deepseek_v41.mono import build_plan
+    from atom.utils import envs
+
+    folded, dspark = _Folded(config), _dspark(config)
+    tp = folded.tensor_parallel_size
+    dp = folded.parallel_config.data_parallel_size if tp == 1 else 1
+    hf = config.hf_config
+    spec = getattr(config, "speculative_config", None)
+    drafts = 0 if spec is None else int(spec.num_speculative_tokens)
+    index_fp4 = config.index_cache_dtype == "fp4"
+    ep = bool(config.enable_expert_parallel)
+    # `runner.experts_on_mega`: the routed experts' method is MegaMoE's, as
+    # ATOM picks it for this config
+    with patch.object(moe, "get_current_atom_config", lambda: config):
+        mega = moe._mxfp4_moe_method_cls() is moe.MegaMxfp4MoEMethod
+    aux = ()
+    if dspark:
+        draft_config = getattr(spec, "draft_model_hf_config", None) or hf
+        aux = tuple(
+            int(i) for i in getattr(draft_config, "dspark_target_layer_ids", ())
+        )
+    deploy = build_plan.Deploy(
+        tp=tp,
+        dp=dp,
+        ep_on=ep,
+        mega=mega,
+        kv_fp8=config.kv_cache_dtype == "fp8",
+        index_fp4=index_fp4,
+        index_layout=config.index_cache_layout if index_fp4 else "fp8",
+        max_model_len=int(config.max_model_len),
+        aux_ids=aux,
+        check=bool(envs.ATOM_MONO_CHECK),
+        timeline=bool(envs.ATOM_MONO_TIMELINE),
+        debug=bool(envs.ATOM_MONO_DEBUG),
+        num_speculative_tokens=drafts,
+    )
+    # `runner.target_plan`: under TP a token-parallel step's row gather needs
+    # aiter's custom all-gather (`custom_gather_fits`), which its switch keeps
+    if dp <= 1 and not envs.ATOM_USE_CUSTOM_ALL_GATHER:
+        deploy = replace(deploy, custom_gather=False)
+    target = build_plan.of_target_config(hf, deploy)
+    widths = range(1, target.max_rows + 1)
+    summary = {
+        "target": {
+            "max_rows": target.max_rows,
+            "verify_rows": drafts + 1,
+            "mega_from": next((s for s in widths if target.experts_mega(s)), None),
+            "tok_par_from": next((s for s in widths if target.tok_par(s)), None),
+            "refused": [],
+        },
+        "draft": None,
+        "poll_sleep_units": poll_sleep_units(config),
+    }
+    if dspark:
+        # `draft_runner.draft_plan`; a draft caching its KV in fp8 is never
+        # routed (`MonoDraftModel.block_backbone`)
+        draft = build_plan.of_draft_config(
+            hf,
+            build_plan.Deploy(
+                tp=tp,
+                dp=dp,
+                ep_on=ep,
+                mega=mega,
+                kv_fp8=config.kv_cache_dtype == "fp8",
+                debug=bool(envs.ATOM_MONO_DEBUG),
+            ),
+        )
+        summary["draft"] = {
+            "max_requests": (
+                0 if _draft_kv_fp8(config) else draft.max_rows // draft.block_rows
+            ),
+            "block_rows": draft.block_rows,
+            "refused": [],
+        }
+    return summary
+
+
+def keyed_entry(config) -> dict | None:
+    """What keys a law where mono serves `config`'s deployment
+    (`step_grid.keyed`): the poll spacing its kernels are built with, and what
+    ATOM's plans read beyond the keyed engine config -- under TP, whether a
+    token-parallel step's row gather has aiter's custom all-gather
+    (``custom_all_gather``); a DSpark draft caching its KV in fp8, which mono
+    never routes (``draft_kv_fp8``, where it does). The plans' widths follow
+    from these, the engine config and ATOM's source, which the key holds too,
+    so a key states no width and imports no kernel. None where mono does not
+    serve the deployment, or for a config that is not a whole V4.1 engine
+    config (a test's); on the arch this process's device has
+    (`_device_arch`)."""
+    if not _v41(config) or refusal(config, _device_arch()) is not None:
+        return None
+    from atom.utils import envs
+
+    entry = {"poll_sleep_units": poll_sleep_units(config)}
+    if _Folded(config).parallel_config.data_parallel_size <= 1:
+        entry["custom_all_gather"] = bool(envs.ATOM_USE_CUSTOM_ALL_GATHER)
+    if _dspark(config) and _draft_kv_fp8(config):
+        entry["draft_kv_fp8"] = True
+    return entry
+
+
+def poll_sleep_units(config) -> int:
+    """``ATOM_MONO_POLL_SLEEP_UNITS`` as `config`'s model runner reads it: the
+    value its engine settled (`Config.mono_poll_sleep_units`: ``COPY_SAFE``
+    beside a KV connector where unset), else the variable's own."""
+    from atom.mono import polling_env
+
+    settled = getattr(config, "mono_poll_sleep_units", None)
+    if settled is not None:
+        return int(settled)
+    return polling_env.units(os.environ.get(polling_env.ENV))
+
+
+def _device_arch() -> str:
+    """The arch aiter finds this process's device at (a run's declared one,
+    `driverless` or a simulated runner's), `ARCH` where it finds none."""
+    try:
+        from aiter.jit.utils.chip_info import get_gfx
+
+        return get_gfx()
+    except Exception:  # noqa: BLE001 - no device to ask: the arch mono serves
+        return ARCH
+
+
+def _v41(config) -> bool:
+    """Whether `config` is a whole engine config of DeepSeek-V4.1: its
+    architecture, and an HF text config holding its layers."""
+    hf = getattr(config, "hf_config", None)
+    archs = getattr(hf, "architectures", None) or [None]
+    return archs[0] == ARCHITECTURE and hasattr(hf, "num_hidden_layers")
+
+
+def _dspark(config) -> bool:
+    spec = getattr(config, "speculative_config", None)
+    return getattr(spec, "method", None) == "dspark"
+
+
+def _draft_kv_fp8(config) -> bool:
+    return getattr(getattr(config, "dspark", None), "draft_kv_dtype", None) == "fp8"
+
+
+class _Folded:
+    """`config` as a worker reads it under DP attention: ATOM's CoreManager
+    folds TP into DP (`deployment.dp_attention_ranks` reads TP 1 and the DP
+    ranks), whichever form `config` holds."""
+
+    def __init__(self, config) -> None:
+        self._config = config
+        tp = int(config.tensor_parallel_size)
+        pc = config.parallel_config
+        dp = int(pc.data_parallel_size)
+        if getattr(config, "enable_dp_attention", False) and tp * dp > 1:
+            self.tensor_parallel_size, ranks = 1, tp * dp
+        else:
+            self.tensor_parallel_size, ranks = tp, dp
+        self.parallel_config = _Over(pc, data_parallel_size=ranks)
+
+    def __getattr__(self, name):
+        return getattr(self._config, name)
+
+
+class _Over:
+    """`base` with the attributes `over` names replaced."""
+
+    def __init__(self, base, **over) -> None:
+        self._base = base
+        self.__dict__.update(over)
+
+    def __getattr__(self, name):
+        return getattr(self._base, name)
