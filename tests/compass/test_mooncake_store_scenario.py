@@ -370,3 +370,22 @@ def test_the_kv_budget_holds_the_store_s_reserve(store_runs):
             text = (run["out"] / f"prefill{k}.log").read_text()
             said = re.findall(r"Reserving (\S+)GB for KV connector buffers", text)
             assert said == [f"{reserve / (1 << 30):.2f}"] * 2, said
+
+
+@NEEDS_A_STORE_RUN
+def test_beside_the_recipe_s_prefill_delayer_the_run_states_its_load_wait_skipped(
+    store_runs,
+):
+    """At ATOM's default env each DP2 prefill runs the prefill delayer, so its
+    members build no offload load wait (#4672) and run as with
+    ``ATOM_OFFLOAD_LOAD_EVENT_WAIT=0``; the run's summary states that for each
+    prefill member, and the members' hand-ins do."""
+    from atom.compass.kv.load_wait import DELAYER_NOTE
+
+    for run in store_runs:
+        summary = json.loads((run["out"] / compass_run.SUMMARY_FILE).read_text())
+        offload = summary["offload"]
+        stated = {n: o.get("load_wait") for n, o in offload.items()}
+        assert len(stated) == 4 and set(stated.values()) == {DELAYER_NOTE}, stated
+        hand = _hand_ins(run["out"])
+        assert {hand[n]["offload"]["load_wait"] for n in stated} == {DELAYER_NOTE}
