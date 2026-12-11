@@ -4,7 +4,9 @@ the host laws: `compass fit steps` and `fit host` write one entry a pipeline,
 a part per stage under ``stages``, and `run.runner` builds each stage's
 `StepLinearBackend` and `HostDeviceRecurrence` from the part at its rank. The
 backend states its stage, which `_group_step_seconds` admits as it admits a
-step stub's `stage_share`; only the last stage holds a draft law.
+step stub's `stage_share`; only the last stage holds a draft law. No part
+holds a decode vector, so a stage's decode is refused naming its stage and
+`07` T129.
 
 The served run is `test_pp_drafter`'s 1P1D, its PP2 x TP1 prefill drafting,
 priced by a planted two-part law and host entry in place of the step stub,
@@ -37,6 +39,7 @@ from test_vertical_slice import MAX_TOKENS, TREE, _run_file, publish_entry_on_ar
 from atom.compass import run as compass_run
 from atom.compass.artifacts import Kind, keyed_platform, machine_platform
 from atom.compass.backends.launch_features import GRAPHS
+from atom.compass.backends.resolver import CostRefused
 from atom.compass.backends.shape import BatchView, RequestShape
 from atom.compass.backends.step_linear import StepLinearBackend, StepLinearLaw
 from atom.compass.backends.step_stub import Coefficients
@@ -192,6 +195,35 @@ def test_each_stage_charges_its_own_part_and_the_last_alone_its_draft():
     ]
     assert seconds == [PREFILL_S[0], PREFILL_S[1] + DRAFT_S]
     assert [s.refused_commands() for s in stages] == [(), ()]
+
+
+#: One decode row on a 64-token context, at no capture rung: a stage runs eager.
+DECODE = BatchView((RequestShape(1, 64, True),))
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_a_stage_s_decode_is_refused_naming_its_stage_and_t129(rank):
+    """A part the fit writes holds no decode vector, every stage's decode steps
+    cut, so a stage's decode names its stage and the open item it waits on."""
+    backend = StepLinearBackend(StepLinearLaw(PARTS[rank]), stage=(rank, 2))
+    named = (
+        f"no decode vector for rung eager: pipeline stage {rank} of 2's part "
+        r"holds none, as the fit cuts a stage's decode steps \(07 T129\)"
+    )
+    with pytest.raises(CostRefused, match=named):
+        backend.price(DECODE)
+
+
+def test_one_stage_s_missing_rung_keeps_its_plain_refusal():
+    """Off a pipeline, or in a part holding other rungs, the refusal names the
+    rung alone, as before."""
+    one = StepLinearBackend(StepLinearLaw(PARTS[0]))
+    held = StepLinearBackend(StepLinearLaw(law()), stage=(0, 2))
+    for backend, rung in ((one, None), (held, 4)):
+        with pytest.raises(CostRefused) as refused:
+            backend.price(BatchView((RequestShape(1, 64, True),), capture_rung=rung))
+        (why,) = (r.reason for r in refused.value.declined)
+        assert why == f"no decode vector for rung {'eager' if rung is None else rung}"
 
 
 def test_a_backend_pricing_another_stage_is_refused_naming_both():

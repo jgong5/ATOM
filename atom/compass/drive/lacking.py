@@ -594,7 +594,8 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
     `calibrate.sh` cannot take its arguments, or no law it fits prices the
     server's decode, ``refused`` alone says why: a server above one pipeline
     stage that decodes, unlike a producer (`_producer`), whose stages' decode
-    steps every fit cuts (`step_labels.PIPELINED`); one above one prefill
+    steps every fit cuts (`step_labels.PIPELINED`), naming the open item a
+    stage's decode law waits on, `07` T129 (`09` D54.1); one above one prefill
     context-parallel rank, whose law is left to the designed calibration
     (`DESIGNED`)."""
     from atom.compass.drive.record import refuse_trace
@@ -609,7 +610,7 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
             "refused": f"it decodes on {stages} pipeline stages, and the fit cuts "
             "each stage's decode steps, whose window holds the stream hold of the "
             "stage's last send and its wait for the stage before, which no label "
-            "parts from its own work"
+            "parts from its own work (07 T129)"
         }
     engine = runfile._engine_args(atom_args)
     if (pcp := engine.prefill_context_parallel_size) > 1:
