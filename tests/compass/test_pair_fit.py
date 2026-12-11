@@ -318,11 +318,24 @@ def test_fit_sh_refuses_before_any_fit_runs(tmp_path):
     (other / "run.json").write_text((out / "cal/real/prefill/run.json").read_text())
     kept = out / "fit/prefill/host"
     kept.mkdir(parents=True)
-    for name, text in (("DONE", "rc=0 1 s token=abc123\n"), ("argv.txt", "fit\nhost\n"), ("env.txt", "")):
+    for name, text in (
+        ("DONE", "rc=0 1 s token=abc123\n"),
+        ("argv.txt", "fit\nhost\n"),
+        ("env.txt", ""),
+    ):
         (kept / name).write_text(text)
     p = run(PAIR / "fit.sh", out, CONFIG, tree)
-    assert p.returncode == 1 and f"{kept} fitted another command or environment" in p.stderr
-    assert sorted(f.name for f in (out / "fit").rglob("*")) == ["DONE", "argv.txt", "env.txt", "host", "prefill"]
+    assert (
+        p.returncode == 1
+        and f"{kept} fitted another command or environment" in p.stderr
+    )
+    assert sorted(f.name for f in (out / "fit").rglob("*")) == [
+        "DONE",
+        "argv.txt",
+        "env.txt",
+        "host",
+        "prefill",
+    ]
 
 
 def test_a_rerun_keeps_each_fit_that_finished_and_takes_the_others_again(tmp_path):

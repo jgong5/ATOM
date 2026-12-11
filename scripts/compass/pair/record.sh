@@ -60,6 +60,8 @@ for v in MODEL TRACES HARNESS_PYTHON PREFILL_GPU DECODE_GPU PREFILL_ARGS DECODE_
     [[ -n ${!v-} ]] || bad "$v is not set"
 done
 [[ $RAILS =~ ^[0-9]+$ ]] || bad "RAILS '$RAILS' is not a count"
+MODEL=$(realpath -m "$MODEL") TRACES=$(realpath -m "$TRACES")
+export MODEL TRACES
 OUT=$(realpath -m "$1") R=$3
 D=$OUT/$R
 [[ ! -e $D ]] || bad "$D exists"

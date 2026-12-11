@@ -47,8 +47,9 @@ for v in MODEL TRACES HARNESS_PYTHON PREFILL_GPU DECODE_GPU PREFILL_ARGS DECODE_
 done
 OUT=$(realpath -m "$1")
 CONFIG=$(realpath "$2") || bad "no CONFIG $2"
-STORE=$(realpath -m "${STORE:-$OUT/store}")
-export STORE
+STORE=$(realpath -m "${STORE:-$OUT/store}") MODEL=$(realpath -m "$MODEL") TRACES=$(realpath -m "$TRACES")
+STORE_ENTRY=$(realpath -m "$STORE_ENTRY")
+export STORE MODEL TRACES STORE_ENTRY
 # The records, in CONFIG's order, that a fit or a params fit reads.
 records=$(python3 - "$CONFIG" <<'EOF'
 import json
