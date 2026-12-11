@@ -5357,7 +5357,7 @@
    "peer": "none",
    "why": "ATOM #3772's hold on a simulated engine on the Mooncake Store: each turn takes a rung doorbell's answer, or idles until the next load lands",
    "mechanism": "K3",
-   "mechanism_why": "a turn with no unread ring is an idle point on the LP clock (ClockedLoadWait._idle, LPRuntime.next_event) to the hold's bound, the next load's priced end or an arrival, whichever is first; a turn that polls makes progress (a fresh answer reads the ring), and the loop ends once every load landed, at the bound, or when the run ends"
+   "mechanism_why": "a turn with no unread ring is an idle point on the LP clock (ClockedLoadWait._idle, LPRuntime.next_event) to the hold's bound, the next load's priced end or an arrival, whichever is first; under the Store owner model, past that priced end with LP fabric's quiet answer still due, one engine KV poll on; a turn that polls makes progress (a fresh answer reads the ring), and the loop ends once every load landed, at the bound, or when the run ends"
   },
   {
    "id": "atom/compass/kv/mooncake_store.py::StoreShell._flush::send()::p2p#0",
