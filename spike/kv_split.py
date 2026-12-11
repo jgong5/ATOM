@@ -35,6 +35,7 @@ next) with its wait for the delayer (``landed>fire``, report + fire).
 A tick is a step line; DP ranks step in lockstep (equal line counts), and a
 group dummy is a tick where every rank's step is a dummy with no batch. For
 the simulated run the hook's ``resolve`` stamp checks the inferred FIRE tick.
+Also how many matched requests ran on the same decode DP rank in both runs.
 Also, for the requests that waited (``admit`` or ``fire`` over 0), the ticks
 waited and the mean tick length, and the delayer's FIRE reasons (simulated,
 from ``dl``). Prints markdown.
@@ -218,6 +219,10 @@ def main(real, sim, out=None):
     keys = [k for k in sorted(set(R) & set(S)) if R[k][0] in rr and S[k][0] in sr]
     print(
         f"Matched {len(set(R) & set(S))} profiling requests; {len(keys)} with every decode-side stamp on both sides."
+    )
+    same = sum(rr[R[k][0]]["rank"] == sr[S[k][0]]["rank"] for k in keys)
+    print(
+        f"On the same decode DP rank in both runs: {same} of {len(keys)} (chance: a quarter)."
     )
     print(
         f"Simulated FIRE tick inferred from the group dummy agrees with the hook's resolve stamp: {check[0]} of {check[1]}.\n"
