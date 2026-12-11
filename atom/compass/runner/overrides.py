@@ -1619,14 +1619,12 @@ def eplb_runtime_unbuilt() -> None:
     to start there. The engine config still states EPLB, which keys the memory
     readings and laws the run reads. Any other runner still binds. ATOM's
     runner module is loaded before the runner it defines builds the model;
-    where it is not loaded nothing is patched. Installed again, it wraps the
-    bind once.
+    where it is not loaded, or holds no bind, nothing is patched: no runner
+    there calls one. Installed again, it wraps the bind once.
     """
     runner = sys.modules.get("atom.model_engine.model_runner")
-    if runner is None:
-        return
-    bind = runner.initialize_eplb_runtime
-    if getattr(bind, "skips_simulated", False):
+    bind = getattr(runner, "initialize_eplb_runtime", None)
+    if bind is None or getattr(bind, "skips_simulated", False):
         return
 
     @wraps(bind)
