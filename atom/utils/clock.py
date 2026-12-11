@@ -227,11 +227,9 @@ class LPRuntime:
         # into it, whose messages a TAR must stop at.
         self.wide = -math.inf
         self.may_widen = not any(table.offering(c) for c in into)
-        # A downstream pipeline stage under COMPASS_PP_QUIET (set by its stage
-        # loop's install, which states its floor), and the essential horizon
-        # its latest grant carried: with one, `next_event` answers more of its
-        # own NERs.
-        self.quiet_ok = False
+        # The essential horizon its latest grant carried (a downstream pipeline
+        # stage under COMPASS_PP_QUIET, whose stage loop's install states its
+        # floor): with one, `next_event` answers more of its own NERs.
         self.horizon: float | None = None
         # Min over its sends since its last call of the arrival plus the least
         # distance from the receiver back to it: a reaction reaches it no earlier.

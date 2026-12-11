@@ -756,7 +756,6 @@ def _quiet_polls(rt, recv_metadata):
 
     rt.holds_work = holds
     rt.floor_fn = floor
-    rt.quiet_ok = True
     return polled
 
 

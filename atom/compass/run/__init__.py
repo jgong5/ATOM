@@ -2113,9 +2113,10 @@ def _launch_mooncake_store(config, run: dict, side: str | None) -> None:
     one, start LP `mooncake_store` in a process of its own, given its KV block
     tokens. Refuse a deployment and a run file that disagree on whether the
     Store runs, a decode side or a pipeline that offloads to it, pools that
-    address several masters where the entry states one capacity_bytes, and a
-    deployment whose Store settings or worker widths differ from those the
-    entry was fitted at."""
+    address several masters where the entry states one capacity_bytes, or
+    another count of masters than its list of them, and a deployment whose
+    Store settings or worker widths differ from those the entry was fitted
+    at."""
     from atom.compass.kv import mooncake_store_server as store
     from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
     from atom.kv_transfer.offload.kv_store.pool import _SLOT_ALIGN, _round_up
@@ -2151,6 +2152,13 @@ def _launch_mooncake_store(config, run: dict, side: str | None) -> None:
             f"mooncake_store.pools addresses {len(masters)} masters "
             f"({', '.join(m.master for m in masters)}); LP mooncake_store plays one, "
             "or a pool a writer rank where the entry states capacity_bytes a rank"
+        )
+    if pooled and len(entry["capacity_bytes"]) != len(masters):
+        raise ValueError(
+            f"the {store.ENTRY} entry states capacity_bytes for "
+            f"{len(entry['capacity_bytes'])} pools, and mooncake_store.pools "
+            f"addresses {len(masters)} master(s): LP mooncake_store plays a master "
+            "a pool"
         )
     # ATOM's writer ranks: a DP replica's TP ranks, of each pipeline stage
     # (`pp_aware_rank_and_world`); each rank's slots from its own chunk.

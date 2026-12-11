@@ -55,8 +55,8 @@ from pathlib import Path
 
 #: The families `signatures` names, in a host entry's per-family ``first_s`` order.
 FAMILIES = ("a16w16", "index_score_prefill")
-#: The variable whose value the real P's env leaves unset (the recipe's p_env.sh unsets it, so aiter merges its
-#: per-model bf16 CSVs); a process that sets it reads another table, which `Selector.check` refuses.
+#: The variable the real prefill's environment leaves unset, so that aiter merges its per-model bf16 GEMM tables; a
+#: process that sets it reads another table, which `Selector.check` refuses.
 BF16_CONFIG_ENV = "AITER_CONFIG_GEMM_BF16"
 #: The variable naming a seed file (`seed`): the builds a simulated P's processes start with, besides `warmed`.
 SEED_ENV = "COMPASS_FIRST_COMPILE_SEED"

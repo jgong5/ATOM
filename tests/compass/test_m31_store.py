@@ -48,6 +48,8 @@ from test_mooncake_store_shell import (  # noqa: F401  (factory is a fixture)
 from test_mooncake_store_shell import _entry as _shell_entry
 
 from atom.compass import run as compass_run
+from atom.compass.clock import LpId, single_engine_table
+from atom.compass.clock.channels import add_mooncake_store
 from atom.compass.kv import connector, stage_stream
 from atom.compass.kv import mooncake_store as ms
 from atom.compass.kv import mooncake_store_server as store
@@ -434,6 +436,27 @@ def test_the_presence_switches(monkeypatch, tmp_path):
     assert ms.save_perkernel_law(2) == {f: [0.001, 0.002] for f in ms.PERKERNEL_FIELDS}
     with pytest.raises(ValueError, match="non-negative"):
         ms.save_perkernel_law(3)
+
+
+@pytest.mark.parametrize("dp", [1, 2])
+def test_the_shadow_is_refused_beside_another_dp_rank_of_its_own_engine(monkeypatch, dp):
+    """Each DP rank's shell calls the Store on its own channels and shadows only
+    its own calls, so a DP2 prefill's other rank is another client, as another
+    engine is."""
+    monkeypatch.setenv(stage_stream.LAUNCHED_ENV, "1")
+    table = single_engine_table(admission_s=1e-3, ipc_s=1e-3, stream_s=1e-3, dp=dp)
+    add_mooncake_store(table, ["engine"], LP_HOP, dp)
+    shell = StoreShell.__new__(StoreShell)
+    shell.__dict__.update(_stage=SimpleNamespace(), _look=f"engine->{ms.ENTRY}:lookup#dp0",
+                          _xfer=f"engine->{ms.ENTRY}:transfer#dp0", _hop=LP_HOP, _ttl=LP_TTL, _me="engine", _world=1)
+    rt = SimpleNamespace(table=table, me=LpId("engine"))
+    if dp == 1:  # the Store's one client
+        shell._init_save_presence(_entry(), rt)
+        assert shell._stage.save_step == shell._save_step
+        return
+    with pytest.raises(ValueError, match=r"other clients call it: engine->mooncake_store:lookup#dp1, "
+                                         r"engine->mooncake_store:transfer#dp1$"):
+        shell._init_save_presence(_entry(), rt)
 
 
 def test_an_undecided_window_is_decided_at_its_start_and_a_fence_s_seconds_are_added_unheld_only():

@@ -903,7 +903,6 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._serial = SendWorkers(self._pool_cap)
             self._serial_tl = StageTimeline()
             self._serial_l0 = -math.inf
-            self._serial_late = 0
         # COMPASS_KV_CALL_GAP: the call law and the stage's decided writes' spans (None: unset).
         self._call_law = call_law_check(self._serial is not None, self._serve, self.is_producer)
         if self._call_law is not None:
@@ -1923,8 +1922,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         if window is not None and self._stage < self._pp_size - 1:
             self._queue.add(*window)
         if getattr(self, "_serial", None) is not None and window is not None and window[0] > self._serial_l0:
-            # COMPASS_KV_SERIAL_SLOTS: a forward not seen at its price joins now (counted, logged).
-            self._serial_late += 1
+            # COMPASS_KV_SERIAL_SLOTS: a forward not seen at its price joins now (logged).
             logger.warning("compass: KV serial slots, stage %d: a forward at %r not seen at its price", self._stage, window[0])
             self._serial_add(tuple(window)[:4])
         if self._stage:
