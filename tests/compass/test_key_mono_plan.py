@@ -85,6 +85,7 @@ def test_the_recipes_d_engines_plan_as_atom_does(tmp_path):
     env.pop("ATOM_MONO_POLL_SLEEP_UNITS", None)
     done = subprocess.run(
         [sys.executable, "-c", PLANS, json.dumps(shapes)],
+        check=False,
         capture_output=True,
         text=True,
         env=env,
