@@ -39,6 +39,7 @@ import functools
 import math
 import os
 
+from atom.compass.backends import mono
 from atom.compass.backends.shape import sum_tokens
 
 #: The host key's engine-config field holding a recording runner's graph sets:
@@ -194,6 +195,26 @@ class ShortLaunch(LaunchFeatures):
         return {**own, SHORT: short_value(view)}
 
 
+class Mono(LaunchFeatures):
+    """A provider, `base`, with DeepSeek-V4.1's mono decode route (ROCm/ATOM
+    #4032) as three more features (`backends.mono.FEATURES`): whether a step's
+    target ran on the mono kernels, whether its MoE ran on MegaMoE inside
+    them, and whether its DSpark draft block did. A recording runner whose
+    model ATOM wrapped for it observes them and states its runners' plan
+    summary in the graph sets under `backends.mono.KEY` (`parity.mono`);
+    `predict` is `backends.mono.route` of a step's view under that summary's
+    routing, the widths its runners refused included."""
+
+    def __init__(self, base: LaunchFeatures) -> None:
+        self.base = base
+        self.features = (*base.features, *mono.FEATURES)
+
+    def predict(self, view, graphs: dict) -> dict[str, float]:
+        own = self.base.predict(view, graphs) if self.base.features else {}
+        routing = mono.routing_of(graphs[mono.KEY])
+        return {**own, **mono.features(mono.route(routing, view))}
+
+
 def short_on() -> bool:
     """Whether `SHORT_ENV` is on: ``1`` on, ``0`` or unset off, any other
     refused."""
@@ -291,12 +312,15 @@ def architecture(config) -> str | None:
 def stated(
     key: dict | None, long_tokens: int | None = None
 ) -> tuple[LaunchFeatures, dict | None]:
-    """The provider and graph sets the host key `key` states, if any; with
+    """The provider and graph sets the host key `key` states, if any: with the
+    mono route (`Mono`) where they state a recording runner's mono plan; with
     `long_tokens`, a host entry's `LONG_TOKENS`, the provider with the
     `LONG_CONTEXT` feature at that bound (`LongContext`); under `SHORT_ENV`,
     with `SHORT` too (`ShortLaunch`)."""
     graphs = ((key or {}).get("engine") or {}).get(GRAPHS)
     base = provider(graphs and graphs["architecture"])
+    if graphs and mono.KEY in graphs:
+        base = Mono(base)
     own = LongContext(base, long_tokens) if long_tokens else base
     return (ShortLaunch(own) if short_on() else own), graphs
 

@@ -8,8 +8,11 @@ summary: the c32 recipe's D TP8 (48 rows, the draft's 8 blocks) and the c64
 recipe's D DEP8 with MegaMoE (48 rows a rank, MegaMoE's MoE from 37 rows, the
 draft's 2 blocks a rank). A replayed decode routes by its rung, an eager one by
 its rows; a step beside a prefill, a split or a refused width takes the
-original path.
+original path. A recorded plan lends a run its refused widths and refuses a
+run routed otherwise (`with_recorded`).
 """
+
+import json
 
 import pytest
 
@@ -84,3 +87,64 @@ def test_an_eager_decode_routes_by_its_own_rows_and_its_padding():
 def test_no_plan_no_route_and_no_drafter_no_draft_route():
     assert mono.route(None, decode(2)) is None
     assert mono.route({**TP8, "draft": None}, decode(2)) == ("mono", None)
+
+
+def test_features_state_the_route():
+    assert mono.features(None) == dict.fromkeys(mono.FEATURES, 0.0)
+    assert mono.features(("mega", None)) == {
+        "mono_target": 1.0,
+        "mono_mega": 1.0,
+        "mono_draft": 0.0,
+    }
+    assert mono.features(("mono", "mono")) == {
+        "mono_target": 1.0,
+        "mono_mega": 0.0,
+        "mono_draft": 1.0,
+    }
+    assert mono.features(("std", "std")) == dict.fromkeys(mono.FEATURES, 0.0)
+
+
+def _recorded(plan, **over):
+    """`plan` as a recording runner states it (`parity.mono.recorded_plan`):
+    each runner bound, with the widths it held; `over` sets ``<side>__<field>``."""
+    out = json.loads(json.dumps(plan))
+    out["target"] |= {"on": True, "held": [6, 12]}
+    out["draft"] |= {"on": True, "held": [5]}
+    for k, v in over.items():
+        side, field = k.split("__")
+        out[side][field] = v
+    return out
+
+
+def test_a_recorded_plan_lends_its_refused_widths_and_refuses_another_plan():
+    taken = mono.with_recorded(DEP8, _recorded(DEP8, target__refused=[42]), "law")
+    assert taken["target"]["refused"] == [42]
+    assert mono.route(taken, decode(7))[0] == "std"
+    assert mono.with_recorded(DEP8, None, "law") is DEP8
+    with pytest.raises(ValueError, match=r"target.max_rows: recorded 36, here 48"):
+        mono.with_recorded(DEP8, _recorded(DEP8, target__max_rows=36), "law")
+    with pytest.raises(ValueError, match=r"draft.max_requests: recorded 8, here 2"):
+        mono.with_recorded(DEP8, _recorded(DEP8, draft__max_requests=8), "law")
+    with pytest.raises(ValueError, match="mono decode on, and this run's deployment"):
+        mono.with_recorded(None, _recorded(DEP8), "law")
+    with pytest.raises(ValueError, match="mono decode off, and this run's deployment"):
+        mono.with_recorded(DEP8, _recorded(DEP8, target__on=False), "law")
+    with pytest.raises(ValueError, match="poll_sleep_units: recorded 4, here 16"):
+        mono.with_recorded(DEP8, {**_recorded(DEP8), "poll_sleep_units": 4}, "law")
+    with pytest.raises(ValueError, match="draft: recorded without a DSpark drafter"):
+        mono.with_recorded(DEP8, {**_recorded(DEP8), "draft": None}, "law")
+    unbound = mono.with_recorded(DEP8, _recorded(DEP8, draft__on=False), "law")
+    assert mono.route(unbound, decode(1)) == ("mono", "std")
+
+
+def test_a_record_mono_never_bound_holds_a_run_it_does_not_serve():
+    """Neither the record's target runner nor this run routes a step mono."""
+    assert mono.with_recorded(None, _recorded(DEP8, target__on=False), "law") is None
+
+
+def test_the_routing_of_a_recorded_plan_leaves_out_what_a_record_adds():
+    routing = mono.routing_of(_recorded(DEP8, draft__on=False))
+    assert routing["target"] == DEP8["target"]
+    assert routing["draft"] == {**DEP8["draft"], "max_requests": 0}
+    unbound = mono.routing_of(_recorded(DEP8, target__on=False))
+    assert mono.route(unbound, decode(1))[0] == "std"

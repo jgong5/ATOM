@@ -23,6 +23,11 @@ rows, K + 1), ``mega_from`` (the first width whose MoE is MegaMoE, or None),
 ``draft``: None without a DSpark drafter, else ``max_requests`` (0 where the
 draft never runs mono), ``block_rows``, ``refused`` (rows).
 ``poll_sleep_units``: ``ATOM_MONO_POLL_SLEEP_UNITS`` as the runner reads it.
+
+A recording runner's plan summary (`parity.mono.recorded_plan`, in its host
+key's graph sets under `KEY`) also states, per runner, ``on`` (whether it
+bound) and ``held`` (the widths it built). `with_recorded` holds a run's plan
+to it, and `routing_of` is what of it routes a step.
 """
 
 from __future__ import annotations
@@ -30,8 +35,95 @@ from __future__ import annotations
 #: A step's routes: the mono kernels; the mono kernels with the original
 #: MegaMoE as their MoE (`experts_mega`, a target's only); the original path.
 MONO, MEGA, STD = "mono", "mega", "std"
-#: The key of what keys a law where mono serves, in `run.step_grid.keyed`.
+#: The key of what keys a law where mono serves, in `run.step_grid.keyed`, and
+#: of a recording runner's plan summary in its host key's graph sets.
 KEY = "mono"
+#: The launch features a route states (`launch_features.Mono`).
+FEATURES = ("mono_target", "mono_mega", "mono_draft")
+#: The fields a recorded plan and a run's must agree on, by runner.
+AGREED = {
+    "target": ("max_rows", "verify_rows", "mega_from", "tok_par_from"),
+    "draft": ("max_requests", "block_rows"),
+}
+
+
+def with_recorded(plan: dict | None, recorded: dict | None, where: str) -> dict | None:
+    """`plan`, a run's, with the widths `recorded`, a record's plan summary
+    found `where`, refused; `plan` as it is without one. Refused where the two
+    route otherwise: mono on in one and off in the other (a record whose
+    target runner never bound is off), or a width or the poll spacing apart
+    (`AGREED`). A draft runner the record never bound routes no block mono
+    here either."""
+    if recorded is None:
+        return plan
+    bound = recorded["target"]["on"]
+    if bound != (plan is not None):
+        raise ValueError(
+            f"{where} was recorded with DeepSeek-V4.1 mono decode "
+            f"{'on' if bound else 'off'}, and this run's deployment routes "
+            f"{'none' if plan is None else 'by it'}"
+        )
+    if plan is None:
+        return None
+    apart = [
+        f"{side}.{f}: recorded {recorded[side][f]}, here {plan[side][f]}"
+        for side, fields in AGREED.items()
+        if recorded[side] is not None and plan[side] is not None
+        for f in fields
+        if recorded[side][f] != plan[side][f]
+    ]
+    if (recorded["draft"] is None) != (plan["draft"] is None):
+        without = "out" if recorded["draft"] is None else ""
+        apart.append(f"draft: recorded with{without} a DSpark drafter")
+    if recorded["poll_sleep_units"] != plan["poll_sleep_units"]:
+        apart.append(
+            f"poll_sleep_units: recorded {recorded['poll_sleep_units']}, "
+            f"here {plan['poll_sleep_units']}"
+        )
+    if apart:
+        raise ValueError(
+            f"{where}'s DeepSeek-V4.1 mono plan is not this run's ({'; '.join(apart)})"
+        )
+    target = {**plan["target"], "refused": sorted(recorded["target"]["refused"])}
+    out = {**plan, "target": target}
+    if plan["draft"] is not None:
+        draft = recorded["draft"]
+        out["draft"] = {**plan["draft"], "refused": sorted(draft["refused"])}
+        if not draft["on"]:
+            out["draft"]["max_requests"] = 0
+    return out
+
+
+def routing_of(recorded: dict) -> dict:
+    """What of `recorded`, a record's plan summary, routes a step (`route`):
+    its widths, refused widths and poll spacing, less what a record adds. A
+    runner the record never bound routed nothing mono: its target
+    ``max_rows`` 0, its draft ``max_requests`` 0."""
+    target, draft = recorded["target"], recorded["draft"]
+    out = {
+        "target": {k: target[k] for k in AGREED["target"]},
+        "draft": None,
+        "poll_sleep_units": recorded["poll_sleep_units"],
+    }
+    out["target"]["refused"] = sorted(target["refused"])
+    if not target["on"]:
+        out["target"]["max_rows"] = 0
+    if draft is not None:
+        out["draft"] = {k: draft[k] for k in AGREED["draft"]}
+        out["draft"]["refused"] = sorted(draft["refused"])
+        if not draft["on"]:
+            out["draft"]["max_requests"] = 0
+    return out
+
+
+def features(routed: tuple[str, str | None] | None) -> dict[str, float]:
+    """The launch features (`FEATURES`) of the route `routed`; all 0 with none."""
+    target, draft = routed or (STD, None)
+    return {
+        "mono_target": float(target in (MONO, MEGA)),
+        "mono_mega": float(target == MEGA),
+        "mono_draft": float(draft == MONO),
+    }
 
 
 def route(plan: dict | None, view) -> tuple[str, str | None] | None:
