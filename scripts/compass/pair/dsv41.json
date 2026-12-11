@@ -134,5 +134,36 @@
       "target_s": 0.56,
       "duration_ms": 1500
     }
+  },
+  "params": {
+    "admit": {
+      "runs": {"hi": ["c307:900", "c256:900"], "caladdps": ["c307:900"], "cal": ["c64:600", "c32:600"]},
+      "at_s": 300
+    },
+    "loop": {
+      "runs": {"cal": "c64:600", "hi": "c256:900", "caladdps": "c307:900", "addp": "pbadd"},
+      "window_s": 2
+    },
+    "aiperf_start": {
+      "runs": {"hi": ["c307:900", "c256:900"], "caladdps": ["c307:900"], "cal": ["b48", "pb64"]},
+      "flags": ["--miss-feats", "mb,convmb", "--miss-yield", "--boot", "100", "--seed", "752", "--boot-sweeps", "1"]
+    },
+    "p_wake": {"records": ["cal", "addp"]}
+  },
+  "run_switches": {
+    "COMPASS_HOST_QUEUE": "1",
+    "COMPASS_DP_DUMMY_NO_DRAFT": "1",
+    "COMPASS_INTAKE_HULL_EXTRAP": "1.10",
+    "COMPASS_TOKENIZER_GIL": "1",
+    "COMPASS_HTTP_INTAKE_ORDER": "send",
+    "COMPASS_DP_WAKE_ASYM": "1",
+    "COMPASS_RELAY_LATENCY": "fixed",
+    "COMPASS_HTTP_INTAKE_UVLOOP": "1",
+    "COMPASS_ROUTER_POOL": "1",
+    "COMPASS_ROUTER_SEED_FROM_ORDER": "1",
+    "COMPASS_NIC_MODEL": "1",
+    "COMPASS_STORE_OWNER_MODEL": "1",
+    "COMPASS_COPY_CONTENTION": "load",
+    "COMPASS_LP_PLACE": "2"
   }
 }

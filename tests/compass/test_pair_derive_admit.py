@@ -6,6 +6,7 @@ that consumes them. CPU only, stdlib fixtures."""
 
 import gzip
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -165,10 +166,18 @@ def test_cohort_and_segments_feed_fit_admit(tmp_path):
     # sent 0.5 ms to 1.5 ms after the first: arrival 1 alone
     derive("seg", "s", st, coh, 0.0005, "--win", 0.001, "--out", tmp_path / "w.json.gz")
     assert [r["k"] for r in read_gz(tmp_path / "w.json.gz")["rows"]] == [3]
-    out = tmp_path / "head.json"
-    p = run("fit_admit.py", out, f"a={seg}", f"b={seg}")
+    out = (
+        tmp_path / "cal"
+    )  # a calibration, its points r/a and r/b derived where the fit reads them
+    for point in ("a", "b"):
+        (out / "derived/r" / point).mkdir(parents=True)
+        shutil.copy(seg, out / "derived/r" / point / "seg.json.gz")
+    admit = {"runs": {"r": ["a", "b"]}}
+    (tmp_path / "pair.json").write_text(json.dumps({"params": {"admit": admit}}))
+    p = run("fit_admit.py", out, tmp_path / "pair.json")
     assert p.returncode == 0, p.stderr
-    assert json.loads(out.read_text())["fit"]["n"] == {"a": 3, "b": 3}
+    head = json.loads((out / "params/head.json").read_text())
+    assert head["fit"]["n"] == {"r_a": 3, "r_b": 3}
 
 
 def test_refusals(tmp_path):

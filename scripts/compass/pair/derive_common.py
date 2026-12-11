@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The readers and the writer a side pair's derivations share over its real 1P1D records. Standard library only.
+"""The readers and the writer a side pair's derivations share over its real 1P1D records, and where the params fits read
+what they derive. Standard library only.
 
 A real record's stamps (step entry and exit, handoff, intake) and aiperf's `start_perf_ns` are CLOCK_MONOTONIC of the
 one node both sides and the client ran on, so they compare as they are."""
@@ -18,6 +19,13 @@ def dump(out, obj):
     """OBJ as one gzipped JSON document at OUT."""
     with gzip.open(out, "wt") as f:
         json.dump(obj, f)
+
+
+def derived(out, record, point, name):
+    """A calibration OUT's derived input NAME of a record's point, where the params fits read it:
+    OUT/derived/<record>/<point>/<NAME>.json.gz, the point's ':' written '_' (`aps_fit.py` joins two inputs with ':').
+    """
+    return Path(out) / "derived" / record / point.replace(":", "_") / f"{name}.json.gz"
 
 
 def dp_ranks(steps):
