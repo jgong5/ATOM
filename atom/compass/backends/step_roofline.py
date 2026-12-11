@@ -526,19 +526,19 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     the cache, all-gathered over the group, the attention then running at the
     rank's heads over the whole context as above.
 
-    A sparse MLA's query (DeepSeek-V3.2's, GLM-5.3's and GLM-5-Next's)
-    attends at most its top k (`sparse`). A prefill whose keys outnumber that
-    runs sparse (`_sparse_prefill`), the latent kernel at the padded heads,
-    each query a row of its own; else dense, as above. Under DCP a sparse
-    prefill takes the "kv" transport (`_kv_transport`): every request's
-    context gathered as above, the kernel at the rank's padded heads over it
-    (`_dcp_sparse_prefill_kv`); or the "q" transport: the rank's query heads
-    all-gathered at the cache's format, the kernel at the `dims[7]` heads it
-    pads them to over the rank's share of the selection, and the partials
-    merged as a decode's (`_dcp_sparse_prefill`), unpacked past `dims[8]`
-    rows (`_dcp_merge`). ponytail: GLM-5-Next's
-    trailing partial pool, up to `index_kpool - 1` tokens past the top k, is
-    left out of this lower bound.
+    A sparse MLA's query (DeepSeek-V3.2's, GLM-5.3's, GLM-5-Next's and
+    Kimi-K3.1's) attends at most its top k (`sparse`). A prefill whose keys
+    outnumber that runs sparse (`_sparse_prefill`), the latent kernel at the
+    padded heads, each query a row of its own; else dense, as above. Under
+    DCP a sparse prefill takes the "kv" transport (`_kv_transport`): every
+    request's context gathered as above, the kernel at the rank's padded
+    heads over it (`_dcp_sparse_prefill_kv`); or the "q" transport: the
+    rank's query heads all-gathered at the cache's format, the kernel at the
+    `dims[7]` heads it pads them to over the rank's share of the selection,
+    and the partials merged as a decode's (`_dcp_sparse_prefill`), unpacked
+    past `dims[8]` rows (`_dcp_merge`). ponytail: GLM-5-Next's trailing
+    partial pool, up to `index_kpool - 1` tokens past the top k, is left out
+    of this lower bound.
     """
     heads, padded, latent, rope, nope, v = m.dims[:6]
     dcp, entry, work = m.ranks, (latent + rope) * ELEMENT_BYTES[m.fmt], Work()
@@ -643,7 +643,9 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
 
     Each row's query is read in bf16 and written at `fmt`, every head; each
     new token's key read in bf16 and written to the cache at `fmt` by the rank
-    that owns it. A decode row scores every key before it, one product of the
+    that owns it, by the fused RoPE writer or, for a NoPE indexer's
+    (Kimi-K3.1's), `indexer_nope_quant_and_cache`, both norming the key on
+    the way. A decode row scores every key before it, one product of the
     head dim a head at `fmt`, each request's keys read once: under DCP each
     rank its own share of them, then the group all-gathers each row's top-k
     scores in fp32 (`dcp_decode_candidate_exchange_fused`). A prefill scores
@@ -653,7 +655,14 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
     and all-gathered over the group, and the group all-gathers the
     selections, an int32 an entry. The logits, the top-k's reads of them, the
     selection it writes and the head weights are left out of this lower
-    bound."""
+    bound.
+
+    Kimi-K3 Mono (`ATOM_MONO_ENABLE=1`, its default) runs a Kimi-K3.1 decode
+    of at most 64 rows at TP8 as one launch a DSA layer
+    (`atom/mono/dsa_indexer/`), `wq_b` and this scoring in it: under DCP over
+    each rank's own keys, as priced here; without, each long row's keys split
+    over the TP ranks, where this prices the original path, every rank
+    scoring all of them."""
     heads, dim, top = m.dims
     dcp, key = m.ranks, dim * ELEMENT_BYTES[m.fmt]
     q = sum_tokens(view.requests)

@@ -8,7 +8,8 @@ prefill's "kv" and "q" transports, the "q" merge packed or head-major; the
 sparse forms left unclassified and the "kv" transport's bound as ATOM
 resolves it; GLM-5.3's meta build at TP4 DCP4, its "q" merge on the route
 each absorb binds, and at PP4 TP1, every module classified; and Kimi-K3.1's
-DSA layer, whose indexer stays unclassified by name.
+meta build at TP8 and TP8 DCP8, alone and under its MLA DSpark draft, and
+at PP2 TP4, its DSA layer's indexer and sparse MLA classified and priced.
 
 Each price is checked against a count by hand, on a machine with no kernel
 floor, once memory-bound and once compute-bound. The builds own their
@@ -28,6 +29,7 @@ from types import SimpleNamespace
 
 import pytest
 import test_backend_step_roofline_mla as mla
+import test_run_modules_dspark_k3 as dspark_k3
 import test_run_modules_kimi_k3 as k3
 from test_backend_step_roofline_v4 import BOUND, _module, _price, view
 
@@ -331,26 +333,14 @@ GLM53 = {
 #: modules the walk reads off it and its drafter, as a simulated run walks
 #: them.
 BUILD = """
-import json, sys, torch
+import dataclasses, json, sys, torch
 root, rank, *atom_args = sys.argv[1:]
 from atom.compass.capture import driverless, forward
 driverless.install(root, "gfx950")
 driverless._mla_arch_as("gfx950")
 config = forward._config(root + "/model", 1, atom_args)
 pp, rank = config.pipeline_parallel_size, int(rank)
-if pp > 1:
-    import torch.distributed as dist
-    from aiter.dist import parallel_state as ps
-    from torch.testing._internal.distributed.fake_pg import FakeStore
-    dist.init_process_group(backend="fake", store=FakeStore(), rank=rank, world_size=pp)
-    group, new_group = ps.init_model_parallel_group, dist.new_group
-    off = dict(use_device_communicator=False, use_message_queue_broadcaster=False)
-    ps.init_model_parallel_group = lambda *a, **k: group(*a, **k | off)
-    dist.new_group = lambda ranks=None, **k: new_group(ranks, backend="fake")
-    ps.init_distributed_environment(world_size=pp, rank=rank, backend="fake", local_rank=0)
-    ps.initialize_model_parallel(pipeline_model_parallel_size=pp, backend="fake")
-else:
-    driverless.group(config.tensor_parallel_size, 1)
+driverless.group(config.tensor_parallel_size, 1, pp, rank)
 from atom.config import set_current_atom_config
 set_current_atom_config(config)
 from atom.models.registry import support_model_arch_dict
@@ -362,9 +352,7 @@ torch.set_default_dtype(config.torch_dtype)
 with FactoriesOnMeta():
     tree = model(config)
     process_weights_after_loading(tree)
-walked = [[m.name, m.kind, list(m.dims), m.fmt, m.ranks, m.layer, m.passes, m.qrep,
-           list(m.sparse)] for m in walk(tree, drafter(config))]
-print(json.dumps(walked))
+print(json.dumps([dataclasses.asdict(m) for m in walk(tree, drafter(config))]))
 """
 #: GLM-5.3's MTP3 at an fp8 KV cache, a prefill instance's under a pipeline.
 MTP3 = ("--kv_cache_dtype", "fp8", "--method", "mtp", "--num-speculative-tokens", "3")
@@ -378,14 +366,23 @@ PRODUCER = (
 def _glm53(*atom_args: str, env: tuple = ()) -> tuple:
     """GLM-5.3 walked at `atom_args` and the `env` pairs, a process of its own
     a pipeline stage."""
+    return _stages(BUILD, {"model": GLM53}, atom_args, env)
+
+
+def _stages(build: str, configs: dict, atom_args, env=()) -> tuple:
+    """The models of `configs`, each written to its name under a root, walked
+    by `build` at `atom_args`, ``<root>`` in them that root, and the `env`
+    pairs, a process of its own a pipeline stage."""
     pp = int(atom_args[atom_args.index("-pp") + 1]) if "-pp" in atom_args else 1
     with tempfile.TemporaryDirectory() as root:
-        (pathlib.Path(root) / "model").mkdir()
-        (pathlib.Path(root) / "model" / "config.json").write_text(json.dumps(GLM53))
+        for name, config in configs.items():
+            (pathlib.Path(root) / name).mkdir()
+            (pathlib.Path(root) / name / "config.json").write_text(json.dumps(config))
+        args = [a.replace("<root>", root) for a in atom_args]
 
         def stage(rank):
             done = subprocess.run(
-                [sys.executable, "-c", BUILD, root, str(rank), *atom_args],
+                [sys.executable, "-c", build, root, str(rank), *args],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -400,8 +397,8 @@ def _glm53(*atom_args: str, env: tuple = ()) -> tuple:
             stages = list(pool.map(stage, range(pp)))
     return tuple(
         tuple(
-            Module(n, k, tuple(d), f, r, layer=at, passes=p, qrep=q, sparse=tuple(s))
-            for n, k, d, f, r, at, p, q, s in walked
+            Module(**{k: tuple(v) if isinstance(v, list) else v for k, v in m.items()})
+            for m in walked
         )
         for walked in stages
     )
@@ -490,7 +487,8 @@ def test_glm_5_3_at_pp4_tp1_classifies_every_module_on_every_stage():
     assert last[("indexer", "dsa_index", (32, 128, 2048), 1, 1, 0, ())] == 1
 
 
-#: Kimi-K3.1's DSA config, its indexer of 32 heads of 128 with no rope.
+#: Kimi-K3.1's DSA config (`dsa_config`), its indexer of 32 heads of 128 with
+#: no rope, on the one full attention layer of the cut below.
 K31_DSA = {
     "dsa_layers": [2],
     "index_topk": 2048,
@@ -502,25 +500,160 @@ K31_DSA = {
     "index_topk_freq": 1,
     "index_skip_topk_offset": 1,
 }
+#: Kimi-K3.1, the published Kimi-K3 with that DSA config as ATOM loads it, cut
+#: to its first two layers, a KDA one then a DSA one.
+K31 = {
+    **k3.CONFIG,
+    "text_config": k3.CONFIG["text_config"]
+    | {
+        "num_hidden_layers": 2,
+        "linear_attn_config": k3.CONFIG["text_config"]["linear_attn_config"]
+        | {"kda_layers": [1], "full_attn_layers": [2]},
+        "dsa_config": K31_DSA,
+    },
+}
+#: The caches `recipes/Kimi-K3.1.md` launches with: the latent KV in bf16, the
+#: index keys in fp8.
+K31_CACHES = ("--kv_cache_dtype", "bf16", "--index-cache-dtype", "fp8")
+TP8 = ("-tp", "8")
+DCP8 = ("-tp", "8", "--decode-context-parallel-size", "8")
+#: Kimi-K3's MLA DSpark draft at 7 (`test_run_modules_dspark_k3.DRAFT`, two
+#: layers tapping the cut's two), as the recipe runs it.
+DSPARK = ("--method", "dspark", "--draft-model", "<root>/draft")
+DSPARK += ("--num-speculative-tokens", "7")
+#: `BUILD` with the vision tower's config, which ATOM reads through the
+#: checkpoint's own configuration code, taken from config.json as
+#: `test_run_modules_kimi_k3` takes it.
+K31_BUILD = BUILD.replace(
+    "set_current_atom_config(config)\n",
+    "set_current_atom_config(config)\n"
+    "from types import SimpleNamespace\n"
+    'raw = json.load(open(root + "/model/config.json"))\n'
+    'vision = SimpleNamespace(**raw["vision_config"])\n'
+    "config.multimodal_config = SimpleNamespace(vision_config=vision)\n",
+)
+#: The DSA layer's attention in the cut.
+K31_LAYER = "language_model.model.layers.1.self_attn"
 
 
-def test_kimi_k3_1s_dsa_layer_leaves_its_indexer_unclassified_by_name(monkeypatch):
-    """Kimi-K3.1's DSA layer builds the same `Indexer` and a sparse MLA under
-    an attention of its own, a form not priced here: the walk names both and
-    goes no further into the indexer."""
-    assert mla.BUILD.count(k3.CONFIGURED) == 1
-    monkeypatch.setattr(
-        mla, "BUILD", mla.BUILD.replace(k3.CONFIGURED, k3.CONFIGURED + k3.VISION)
-    )
-    text = k3.CONFIG["text_config"]
-    kda = {**text["linear_attn_config"], "kda_layers": [1], "full_attn_layers": [2]}
-    text = {**text, "num_hidden_layers": 2, "linear_attn_config": kda}
-    walked = mla._build(
-        "tp8", {**k3.CONFIG, "text_config": text | {"dsa_config": K31_DSA}}
-    )
+@functools.cache
+def _k31(*atom_args: str) -> tuple:
+    """`K31` walked at the recipe's caches and `atom_args`, a process of its
+    own a pipeline stage, under Kimi-K3's MLA draft where they name it."""
+    assert K31_BUILD.count("multimodal_config") == 1
+    configs = {"model": K31, "draft": dspark_k3.DRAFT}
+    return _stages(K31_BUILD, configs, (*K31_CACHES, *atom_args))
 
-    layer = "language_model.model.layers.1.self_attn"
-    assert [m.name for m in walked if m.kind == "unclassified"] == [
-        f"Indexer at {layer}.indexer",
-        f"Attention at {layer}.attn",
-    ]
+
+def _dsa_layer(walked) -> set:
+    """The DSA layer's modules, each by its name in the layer, kind, dims,
+    format, group, query replication and top k."""
+    return {
+        (m.name.removeprefix(K31_LAYER), m.kind, m.dims, m.fmt, m.ranks, m.qrep)
+        + (m.sparse,)
+        for m in walked
+        if m.name.startswith(K31_LAYER)
+    }
+
+
+def _k31_common(tp: int) -> set:
+    """What the DSA layer runs at `tp` outside its attention kernels and the
+    projections around them, DCP or not: one replicated GEMM of q_a, kv_a,
+    the index key and the index heads' weights (1536 + 512 + 64 + 128 + 32
+    rows); the two latent norms; the gate and the output projection at the
+    rank's heads, the projection all-reduced over the group but at TP8,
+    where it leaves its partial sum to the MoE layer's row-shardable tail
+    (`kimi_k3_post_attention_forward`), whose reduce the walk does not
+    price; the indexer's replicated `wq_b`, 32 heads of 128 from the q
+    latent. The NoPE key write norms the index keys and the attention's NoPE
+    rotary runs nothing."""
+    heads, reduced = 96 // tp, 1 if tp == 8 else tp
+    return {
+        (".fused_qkv_a_proj", "gemm", (2272, 7168), "bf16", 1, 0, ()),
+        (".q_a_layernorm", "norm", (1536,), "bf16", 1, 0, ()),
+        (".kv_a_layernorm", "norm", (512,), "bf16", 1, 0, ()),
+        (".g_proj", "gemm", (heads * 128, 7168), "bf16", 1, 0, ()),
+        (".o_proj", "gemm", (7168, heads * 128), "bf16", reduced, 0, ()),
+        (".indexer.wq_b", "gemm", (32 * 128, 1536), "bf16", 1, 0, ()),
+    }
+
+
+def _priced(walked, drafted: bool):
+    """`walked` prices a decode step, a prefill within the top k and one past
+    it, each through its sparse MLA and its indexer; a verify step's draft,
+    where `drafted`, through the draft's dense MLA."""
+    machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
+    backend = StepRooflineBackend(machine, walked)
+    decode = BatchView((RequestShape(1, 65536, True),) * 64, capture_rung=64)
+    for step in (decode, view((2048, 2048, False)), view((2048, 8192, False))):
+        names = {t.name for t in backend.price(step).terms}
+        assert {"roofline.mla_attention", "roofline.dsa_index"} <= names
+    if drafted:
+        verify = BatchView((RequestShape(8, 4096, True),), produces_output=True)
+        draft = {t.name: t.seconds for t in backend.price(verify).draft_terms}
+        assert draft["draft roofline.mla_attention"] > 0
+
+
+@pytest.mark.parametrize("drafted", [False, True], ids=["alone", "dspark"])
+def test_kimi_k3_1_at_tp8_prices_its_dsa_layer(drafted):
+    (walked,) = _k31(*TP8, *(DSPARK if drafted else ()))
+
+    assert not [m.name for m in walked if m.kind == "unclassified"]
+    # Its 12 of the 96 heads a rank, padded to the decode kernel's 16, sparse
+    # over the top 2048 of the bf16 latent cache, the up-projection too; the
+    # q projection at the rank's heads; the indexer's 32 heads of 128 scored
+    # at fp8 on every rank.
+    assert _dsa_layer(walked) == _k31_common(8) | {
+        (".q_b_proj", "gemm", (12 * 192, 1536), "bf16", 1, 0, ()),
+        (".kv_b_proj", "mla_up", (12, 128, 128, 512), "bf16", 1, 0, (2048,)),
+        (".indexer", "dsa_index", (32, 128, 2048), "fp8", 1, 0, ()),
+        (".attn", "mla_attention", (12, 16, 512, 64, 128, 128), "bf16", 1, 0)
+        + ((2048,),),
+    }
+    # The draft's MLA is dense, 8 of its 64 heads a rank.
+    attends = {m.dims for m in walked if m.draft and m.kind == "mla_attention"}
+    assert attends == ({(8, 16, 512, 64, 128, 128)} if drafted else set())
+    _priced(walked, drafted)
+
+
+@pytest.mark.parametrize("drafted", [False, True], ids=["alone", "dspark"])
+def test_kimi_k3_1_at_tp8_dcp8_prices_its_dsa_layer_over_the_group(drafted):
+    (walked,) = _k31(*DCP8, *(DSPARK if drafted else ()))
+
+    assert not [m.name for m in walked if m.kind == "unclassified"]
+    # Over the group: the decode kernel runs the group's 96 heads, a "q"
+    # prefill gathers them to 128, and the merge always packs (the default
+    # fp8 absorb's route); a bf16 cache never takes the "kv" transport. The
+    # absorbed products and a decode row's query at the group's heads; the
+    # indexer's keys one in 8 a rank.
+    sparse = (2048, -1, 0, 0)
+    assert _dsa_layer(walked) == _k31_common(8) | {
+        (".q_b_proj", "gemm", (96 * 192, 1536), "bf16", 1, 8, ()),
+        (".kv_b_proj", "mla_up", (12, 128, 128, 512, 8), "bf16", 1, 0, sparse),
+        (".indexer", "dsa_index", (32, 128, 2048), "fp8", 8, 0, ()),
+        (".attn", "mla_attention", (12, 16, 512, 64, 128, 128, 96, 128, 0))
+        + ("bf16", 8, 0, sparse),
+    }
+    attends = {
+        (m.dims, m.ranks) for m in walked if m.draft and m.kind == "mla_attention"
+    }
+    assert attends == ({((8, 16, 512, 64, 128, 128, 64), 8)} if drafted else set())
+    _priced(walked, drafted)
+
+
+def test_kimi_k3_1_at_pp2_tp4_prices_its_dsa_layer_on_its_stage():
+    stages = _k31("-pp", "2", "-tp", "4")
+
+    assert [m.name for s in stages for m in s if m.kind == "unclassified"] == []
+    # The first stage holds the KDA layer, the second the DSA layer: 24 of
+    # the 96 heads a rank, padded to the decode kernel's 32, sparse over the
+    # top 2048; the indexer whole on every rank.
+    assert not _dsa_layer(stages[0])
+    assert _dsa_layer(stages[1]) == _k31_common(4) | {
+        (".q_b_proj", "gemm", (24 * 192, 1536), "bf16", 1, 0, ()),
+        (".kv_b_proj", "mla_up", (24, 128, 128, 512), "bf16", 1, 0, (2048,)),
+        (".indexer", "dsa_index", (32, 128, 2048), "fp8", 1, 0, ()),
+        (".attn", "mla_attention", (24, 32, 512, 64, 128, 128), "bf16", 1, 0)
+        + ((2048,),),
+    }
+    _priced(stages[1], drafted=False)
