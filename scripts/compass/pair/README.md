@@ -82,7 +82,7 @@ python3 scripts/compass/pair/repro_compare.py law $PKG/laws/v2gA_h0bsq_r3kpsC $W
 ## 2. `COMPASS_HTTP_ADMIT=dsv41_cal2`
 
 ```bash
-D=scripts/compass/pair; I=$PKG/inputs/admit
+D=scripts/compass/pair; I=$PKG/inputs/derived/admit
 python3 $D/fit_admit.py head.json hi_c307=$I/real307.json.gz hi_c256=$I/real256.json.gz \
   caladdps_c307=$I/real_addps.json.gz cal_c64=$I/real_c64.json.gz cal_c32=$I/real_c32.json.gz
 python3 $D/fit_loop.py loop.json 2 cal=$PKG/inputs/runs/cal/real/prefill/steps,$I/coh_real_c64.json.gz \
@@ -106,7 +106,7 @@ python3 $D/repro_compare.py json atom/compass/admit_params/dsv41_cal2.json dsv41
 ## 3. `COMPASS_HARNESS_AIPERF_START=dsv41_cal2`
 
 ```bash
-cd $PKG/inputs/aiperfstart   # fitted_on names rec/... relative paths, as the shipped file does
+cd $PKG/inputs/derived/aiperfstart   # fitted_on names rec/... relative paths, as the shipped file does
 python3 $T/scripts/compass/pair/aps_fit.py $W/aps_fit.json \
   rec/hi_c307_900.json.gz:rec/conv_41aac45c6fc96bfbe81ae15a4461ddac.json.gz \
   rec/hi_c256_900.json.gz:rec/conv_0cbd76697baed777abb301c412108ebb.json.gz \
@@ -127,7 +127,7 @@ python3 $T/scripts/compass/pair/mk_aps_params.py $W/aps_fit.json dsv41_cal2 $W/d
 ## 4. `COMPASS_P_WAKE=dsv41_cal1`
 
 ```bash
-python3 scripts/compass/pair/pwfit.py $PKG/inputs/pwake/wakes_real.json.gz
+python3 scripts/compass/pair/pwfit.py $PKG/inputs/derived/pwake/wakes_real.json.gz
 #   => probe_s = 0.000000, phase2_s = 0.000518323, phase2_per_token_s = 8.800349e-09
 ```
 
@@ -165,6 +165,31 @@ atom digest `ced8cfb678b0…` and aiter `82b6b4f19`.
 ignored keys dropped — `produced_at` by default in law mode — and an entry's member sha256 dropped where the member
 itself compares equal) or DIFFERENT, a verdict line, exit 1 on any DIFFERENT.
 
+## 7. The start inputs, derived from the records
+
+```bash
+cd $PKG/inputs/runs   # the shipped exports' `point` field holds the point as given, relative to here
+python3 $T/scripts/compass/pair/derive_start.py aps hi/c307:900 $W/rec/hi_c307_900.json.gz
+python3 $T/scripts/compass/pair/derive_start.py conv /root/.cache/aiperf/dataset_mmap/41aac45c6fc96bfbe81ae15a4461ddac \
+  $W/rec/conv_41aac45c6fc96bfbe81ae15a4461ddac.json.gz
+python3 $T/scripts/compass/pair/derive_start.py wakes $PKG/inputs/runs/cal $PKG/inputs/runs/addp --out $W/wakes_real.json.gz
+```
+
+- `derive_start.py aps POINT OUT`: section 3's aiperf start export of one client run, a row per request of
+  `POINT/artifacts/profile_export.jsonl` (or `.jsonl.gz`), warm-up and profiling; `rec/<record>_<point>.json.gz` in the
+  package, for `hi` c307:900 and c256:900, `caladdps` c307:900, and `cal` b48 and pb64.
+- `derive_start.py conv CACHE_DIR OUT`: the conversation sizes of the aiperf dataset cache entry that client run read
+  (`manifest.json`, `index.dat`), each conversation's turns and serialized bytes; `rec/conv_<hash>.json.gz`, the hash
+  section 3 pairs with each export. The shipped files' `cache` field is the client container's
+  `/root/.cache/aiperf/dataset_mmap/<hash>`; the package holds each entry's two files under `inputs/aiperf_dataset_mmap/`.
+- `derive_start.py wakes RECORD... --out OUT`: section 4's wakes, every request each record's prefill side received
+  (`RECORD/real/prefill/steps`), with the point whose client sends span it; `pwake/wakes_real.json.gz` over `cal` and
+  `addp`. A first chunk's class reads the chunk grid from the prefill side's `run.json` (its KV block size, under ATOM's
+  floor) and the DP ranks from its step files.
+- `derive_common.py`: the readers the derivations share, each record's stamps on its one node's monotonic clock.
+
+On the package's records, each output's decompressed bytes equal the shipped file's (jgong5/ATOM#4687).
+
 ## Versions
 
 The shipped params record their fit tools by sha256. The files here are those tools reformatted for this repository's
@@ -187,8 +212,9 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 | `fit_steps.sh` | `c2fix_f2p/tools/fit_f2p.sh` | `c0ded746da947287…` | paths as arguments / env |
 | `graft_law.py` | `cellb/intake/mk_h0bsq.py`, `c2fix_f2p/tools/mk_law.sh` | `9e833facc9522892…`, `06478b1246fb9f2f…` | one scripted graft for both, writes the same law dir plus a manifest |
 | `repro_compare.py` | — | — | new |
+| `derive_start.py` | `aiperfstart/tools/extract.py`, `aiperfstart/tools/convmeta.py`, `pbaddpf/tools/wakes.py` | `eb581010ddd0cd38…`, `b03d9d70d90594b7…`, `10647ca66a9b5a93…` | one command a subcommand each; `wakes` reads its DP ranks and chunk grid from the record, where the original held two ranks and a grid of 128 |
+| `derive_common.py` | `cellb/refix/tools/c2common.py` | `8f35ea41b93ecfe3…` | the readers `derive_start.py` imports, `jl`, `metric` and `profiling`, on one node's clock |
 
-Not here: the extractors that turned the records into the derived inputs (intake dumps, cohorts, aiperf exports, wake
-dumps). Their outputs are in the data package with sha256; the package's inventory names each one's producer.
+Not here: the extractors that turned the records into the admit inputs (intake dumps, cohorts). Their outputs are in the data package with sha256; the package's inventory names each one's producer.
 
-Tests: `python -m pytest tests/compass/test_pair_tools.py` (CPU, a few seconds; fixtures are synthetic).
+Tests: `python -m pytest tests/compass/test_pair_tools.py tests/compass/test_pair_derive_start.py` (CPU, a few seconds; fixtures are synthetic).
