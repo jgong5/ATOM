@@ -22,7 +22,7 @@ from test_parity_record import BLOCK, _config, _key, _prompt, _Runner
 from atom.compass import run
 from atom.compass.parity import ENV, TRANSFERS, compare, read, transfers
 from atom.compass.parity.served import served
-from atom.compass.validate.runs import _requests
+from atom.compass.validate.runs import _requests, named_by_prefill
 from atom.entrypoints.openai import api_server
 from atom.entrypoints.openai.protocol import CompletionRequest
 from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
@@ -200,37 +200,35 @@ def test_a_record_written_before_response_ids_reads_as_it_did(tmp_path):
     assert _requests(steps) == {(8, 0): 8}
 
 
-@pytest.mark.parametrize("taken_twice", [False, True])
-def test_a_prefill_side_s_requests_are_named_by_the_decode_ids_their_client_saw(
-    tmp_path, taken_twice
+def test_a_prefill_side_splits_by_its_export_renamed_once_as_its_record_names_it(
+    tmp_path,
 ):
-    """A deployment's prefill names each request by its own response id, which
-    its transfer id joins to the decode's, the one the client exported."""
-    prefill, decode = tmp_path / "prefill" / "steps", tmp_path / "decode" / "steps"
-    prefill.mkdir(parents=True)
-    decode.mkdir(parents=True)
+    """A deployment's prefill names each request by its own response id, and
+    the router hands both sides a transfer id of its own (``xfer-<uuid>``),
+    which each side's transfers state. The export, named by decode's response
+    ids, is renamed through them once (`named_by_prefill`), and `served` splits
+    the record by those names and joins nothing again: the decode's names
+    split nothing."""
+    prefill, decode = tmp_path / "prefill", tmp_path / "decode"
+    for side, response in ((prefill, "chatcmpl-P1"), (decode, "chatcmpl-D1")):
+        (side / "steps").mkdir(parents=True)
+        line = {"response_id": response, "remote_dp_rank": 0, "transfer_id": "xfer-1"}
+        (side / "steps" / TRANSFERS).write_text(json.dumps(line) + "\n")
     step = {"step": 0, "batch": [[1, 8, 8]], "rows": [[8, 0, False]]}
     named = [[1, "k1", "chatcmpl-P1"]]
-    (prefill / "dp0.jsonl").write_text(json.dumps(step | {"named": named}) + "\n")
-    lines = {
-        prefill: [("chatcmpl-P1", "xfer-1")],
-        decode: [("chatcmpl-D1", "xfer-1")] + [("chatcmpl-D2", "xfer-1")] * taken_twice,
-    }
-    for side, said in lines.items():
-        text = "".join(
-            json.dumps({"response_id": r, "remote_dp_rank": 0, "transfer_id": t}) + "\n"
-            for r, t in said
-        )
-        (side / TRANSFERS).write_text(text)
-    export = {"chatcmpl-D1": {"trace": "t0", "sampling": SAMPLING}}
+    (prefill / "steps" / "dp0.jsonl").write_text(
+        json.dumps(step | {"named": named}) + "\n"
+    )
+    sent = {"trace": "t0", "sampling": SAMPLING}
+    export = {"requests": {"chatcmpl-D1": sent}}
 
-    if taken_twice:
-        with pytest.raises(ValueError, match=r"client runs \[0\] name no request"):
-            served(prefill, [export])
-        return
-    (split,) = served(prefill, [export])[0]
+    renamed = named_by_prefill(export, prefill, decode)["requests"]
+    (split,) = served(prefill / "steps", [renamed])[0]
 
+    assert renamed == {"chatcmpl-P1": sent}
     assert split["client_run"] == 0 and split["traces"] == ["t0"]
+    with pytest.raises(ValueError, match=r"client runs \[0\] name no request"):
+        served(prefill / "steps", [export["requests"]])
 
 
 def _complete_decode(tokens, transfer_id, remote_dp_rank) -> str:
