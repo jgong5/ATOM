@@ -212,12 +212,24 @@ the hyper-connections, which are priced whole:
   expert's gated output added to the routed experts' (`act`).
 - the drafter's predictor: its input sum over the streams (`hc_mix`), its
   `fc_hidden` on each stream of a token.
+- `Qwen4ExpDecoderLayer` above TP 1: the exchange of each of its two
+  sub-layers' partial sums over the TP group (`sublayer_reduce`), the
+  attention's in the layer, the MoE block's in the block, routed and shared
+  experts together; so the block's routed experts join no collective of
+  their own.
 
-Above TP 1, where ATOM shards a large forward's tokens over the ranks
-(`ATOM_QWEN4_EXP_SP_MIN_TOKENS`), the model and its drafter are unclassified
-(#4557). Qwen3.8 Mono runs a served verify step's decoder layers as one
-program a layer (`atom/models/qwen38/mono/`); the roofline still prices them
-module by module.
+Above TP 1, ATOM shards a forward's tokens over the TP ranks from
+`ATOM_QWEN4_EXP_SP_MIN_TOKENS` of them (`_SequenceParallel`; the target's
+past `HC_QUANT_ROWS_MAX` too, from the layer after the last PLE layer on):
+each rank runs the hyper-connections, the drafter's input norms and
+projections, and the indexer's scoring on its own share of the rows, the
+sub-layers all-gather their input and reduce-scatter their output, and the
+forward ends gathering the streams, or the target's mixed rows where it has
+no drafter (`_token_shards`). Each of those modules carries the TP width and
+the least rows its forward shards from (`Module.shards`). Qwen3.8 Mono runs a
+served verify step's decoder layers as one program a layer
+(`atom/models/qwen38/mono/`); the roofline still prices them module by
+module.
 
 `walk` also reads a block drafter's model, `drafter` builds it: DSpark's, as
 V4.1 ships it. Its modules carry its block width (`Module.draft`), and the
@@ -543,6 +555,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
 
     if pcp_is_enabled():
         found[:] = _pcp(tree, found)
+    found[:] = _token_shards(tree, found)
     found[:] = [_dp_head(m) if m.kind == "lm_head" else m for m in found]
     if drafted is None:
         return found
@@ -570,6 +583,8 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     passes = config.speculative_config.num_speculative_tokens
     target = list(found)
     visit(drafted, "drafter", None, 0, passes)
+    own = found[len(target) :]
+    found[len(target) :] = _token_shards(drafted, own, "drafter", passes)
     if not any(m.passes and m.kind == "lm_head" for m in found):
         # V4's MTP blocks run the target's (`share_with_target`), a draft's
         # head unsharded by the target's group (`is_draft`).
@@ -1245,9 +1260,17 @@ def _qwen(module, name, parent, fmt):
             del passes["combine"]
         found = [Module(f"{name}.{k}", "hc_mix", d) for k, d in passes.items()]
         return (*found, DESCEND)
+    if _is(module, QWEN_LAYER) and module.tp_size > 1:
+        # The attention's partial sums all-reduced in the layer, the MoE
+        # block's in the block; a token-sharded forward exchanges them in the
+        # layer (`_token_shards`).
+        width, tp = module.attn_hyper_connection.hidden_size, module.tp_size
+        return (
+            Module(f"{name}.attn_reduce", "sublayer_reduce", (width,), ranks=tp),
+            Module(f"{name}.mlp_reduce", "sublayer_reduce", (width,), ranks=tp),
+            DESCEND,
+        )
     if _is(module, QWEN_MODEL):
-        if module.sp_start_layer < module.end_layer and (why := _token_shards()):
-            return why
         hidden = module.config.hidden_size
         streams = Module(
             f"{name}.streams", "hc_mix", (hidden, module.hc_count * hidden)
@@ -1261,30 +1284,72 @@ def _qwen(module, name, parent, fmt):
         hidden = module.experts.hidden_size
         return Module(f"{name}.shared_gate", "act", (hidden,)), DESCEND
     if _is(module, QWEN_MTP):
-        if why := _token_shards():
-            return why
         wide = module.hc_count * module.hidden_size
         summed = Module(f"{name}.add", "hc_mix", (wide + module.hidden_size, wide))
         return summed, DESCEND
     return None
 
 
-def _token_shards() -> str | None:
-    """Why a Qwen4-Exp model is refused above TP 1: a forward of at least
-    `ATOM_QWEN4_EXP_SP_MIN_TOKENS` tokens, past the PLE layer in the target
-    and more than 1024 there, runs its hyper-connections, the drafter's input
-    norms and projections, and the indexer's scoring on each rank's share of
-    the tokens (`_SequenceParallel`), which no roofline class prices. None at
-    TP 1, or with it 0."""
+def _token_shards(tree, found: list[Module], prefix="", passes=0) -> list[Module]:
+    """`found`, the modules of `tree` walked from `prefix`, those of each
+    Qwen4-Exp forward that shards its tokens over the TP group carrying that
+    group's width and the least tokens it shards from (`Module.shards`), then
+    the gather that forward ends with, a serial drafter's at its `passes`.
+
+    The target, from `ATOM_QWEN4_EXP_SP_MIN_TOKENS` tokens and past
+    `HC_QUANT_ROWS_MAX` (`Qwen4ExpModel._sequence_parallel`), on the layers
+    after the last PLE layer: their hyper-connections, their sub-layers'
+    exchanges and their QSA; its last mixer's combine under a drafter, which
+    then gathers the streams, else its whole mix, which gathers the mixed
+    rows. Its drafter, from that many tokens (`_SequenceParallel.maybe`): its
+    input norms, projections and sum, its layer's hyper-connections,
+    exchanges and QSA, then the streams' gather. `found` itself for another
+    model, at TP 1 or with the sharding off."""
     from atom.utils import envs
 
-    least = envs.ATOM_QWEN4_EXP_SP_MIN_TOKENS
-    if _tp_width() == 1 or least <= 0:
-        return None
-    return (
-        f"each TP rank's share of a forward of {least} tokens or more "
-        "(ATOM_QWEN4_EXP_SP_MIN_TOKENS), which no roofline class prices"
-    )
+    # By the module's own name (`exact`: the exchanges, the QSA, the
+    # drafter's inputs, the mixer's combine), or by the hyper-connection it
+    # is one of the kernels of (`owners`).
+    owners, exact, gathers = {}, {}, []
+    for name, module in tree.named_modules(prefix=prefix):
+        if not _is(module, QWEN_MODEL, QWEN_MTP):
+            continue
+        width, least = _tp_width(), envs.ATOM_QWEN4_EXP_SP_MIN_TOKENS
+        if width == 1 or least <= 0:
+            return found
+        under = f"{name}." if name else ""  # as `walk` names its children
+        if _is(module, QWEN_MODEL) and module.sp_start_layer < module.end_layer:
+            from atom.model_ops.qwen4_exp.hyperconnection import HC_QUANT_ROWS_MAX
+
+            at = (width, max(least, HC_QUANT_ROWS_MAX + 1))
+            first, hidden = module.sp_start_layer, module.config.hidden_size
+            layers = [f"{under}layers.{i}" for i in range(first, module.end_layer)]
+            mixer = f"{under}hyper_connection_mixer"
+            if module.return_hc_state:
+                exact[f"{mixer}.combine"], row = at, module.hc_count * hidden
+            else:
+                owners[mixer], row = at, hidden
+        elif _is(module, QWEN_MTP):
+            at, layers = (width, least), [f"{under}layers.0"]
+            inputs = ("pre_fc_norm_embedding", "fc_embedding", "pre_fc_norm_hidden")
+            for n in (*inputs, "fc_hidden", "add"):
+                exact[f"{under}{n}"] = at
+            row = module.hc_count * module.hidden_size
+        else:
+            continue
+        for layer in layers:
+            for n in ("attn_hyper_connection", "mlp_hyper_connection"):
+                owners[f"{layer}.{n}"] = at
+            for n in ("attn_reduce", "mlp_reduce", "self_attn"):
+                exact[f"{layer}.{n}"] = at
+        gather = Module(f"{under}gather", "shard_gather", (row,), ranks=width)
+        gathers.append(dataclasses.replace(gather, shards=at, passes=passes))
+
+    def mark(m: Module) -> Module:
+        at = exact.get(m.name) or owners.get(m.name.rpartition(".")[0])
+        return dataclasses.replace(m, shards=at) if at else m
+
+    return [mark(m) for m in found] + gathers
 
 
 def _qsa(module, name):
@@ -1753,7 +1818,8 @@ def _moe(module, name, parent):
     `ATOM_PCP_MOE_MERGE` folds that group into the MoE group's (`merged`).
     Under expert parallelism over a data-parallel group, `wire` is what
     MoRI's dispatch sends, as ATOM resolves it, and what its combine sends
-    back. A merged MoE's own all-reduce runs over the TP group alone.
+    back. A merged MoE's own all-reduce runs over the TP group alone, and a
+    Qwen4-Exp block's is its decoder layer's (`sublayer_reduce`).
 
     The products read activations at the format of the kernel the method runs.
     Its Triton experts under expert parallelism, and its fused SiLU ones
@@ -1820,8 +1886,10 @@ def _moe(module, name, parent):
     fused = module._comm_fused_moe is not None
     if not (config.use_ep and dims[6] > 1):
         # A block that does not reduce its output leaves it to the next
-        # norm's fused all-reduce; MiniMax-M3's always does.
-        leaves = _is(parent, M3 + "MiniMaxM3MoE")
+        # norm's fused all-reduce; MiniMax-M3's always does. Qwen4-Exp's
+        # reduces the routed and shared experts' sum, which its decoder
+        # layer's exchange prices (`sublayer_reduce`).
+        leaves = _is(parent, M3 + "MiniMaxM3MoE", QWEN_MOE)
         reduces = dims[6] > 1 or getattr(parent, "reduce_results", not leaves)
         group = ranks // merge if reduces else 1
         return Module(name, "moe", dims, fmt, group, fused, act=act, merged=merge > 1)

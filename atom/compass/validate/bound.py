@@ -394,8 +394,11 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
     names remapped to the model's modules first, as `model_setup.get_model`
     remaps them (GLM-5.3-Flash's KDA in-projection fusion reads them), its
     post-load hooks run as a simulated run's are, under its prefill
-    context-parallel group. Above one pipeline stage, stage `stage`'s config
-    and model, built as that stage's ranks build it."""
+    context-parallel group. Qwen3.8-Flash-Next's MoE under expert parallelism
+    installs no stacked-expert loader on its meta expert map, as on a
+    simulated run (`stacked_experts_unloaded_on_meta`), nor, for the life of
+    the process, does its drafter's, built after. Above one pipeline stage,
+    stage `stage`'s config and model, built as that stage's ranks build it."""
     import torch
 
     from atom.compass.capture import driverless
@@ -403,6 +406,7 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
     from atom.compass.runner.overrides import (
         FactoriesOnMeta,
         process_weights_after_loading,
+        stacked_experts_unloaded_on_meta,
     )
     from atom.config import set_current_atom_config
     from atom.utils import resolve_obj_by_qualname
@@ -432,6 +436,7 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
         ),
     )
     torch.set_default_dtype(config.torch_dtype)
+    stacked_experts_unloaded_on_meta()
     with FactoriesOnMeta():
         tree = model_class(config)
         process_weights_after_loading(tree)
