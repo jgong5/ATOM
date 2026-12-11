@@ -619,15 +619,16 @@ def test_an_engine_whose_input_thread_reads_shutdown_first_takes_the_released_re
         ctx.destroy(linger=0)
 
 
-@pytest.mark.parametrize("workers", ["answer", "stopped"])
+@pytest.mark.parametrize("workers", ["answer", "once", "stopped"])
 def test_an_engine_whose_step_a_stop_ends_hands_in_as_at_the_finish(
     monkeypatch, tmp_path, workers
 ):
     """A stop's ``+inf`` grant answers the TAR of an engine's priced forward:
     the engine leaves its step there, asking none of its later rounds, and
     hands in what its workers say their steps cost as at the finish, the
-    grant's place under `ENDED_MID_STEP`; with workers that say nothing it
-    hands in the exception, as before."""
+    grant's place under `ENDED_MID_STEP`, asking them once (``once``: workers
+    that answer no second ask); with workers that say nothing it hands in the
+    exception, as before."""
     run = {"bound_s": 100.0, "out_dir": str(tmp_path)}
     (tmp_path / "run.json").write_text(json.dumps(run))
     monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
@@ -642,9 +643,12 @@ def test_an_engine_whose_step_a_stop_ends_hands_in_as_at_the_finish(
     said = {"refused_commands": ["a refused command"], "predicted_memory": {}}
     said["priced_steps"] = {"steps": 3, "seconds": 0.75}
 
+    asked = []
+
     def call_func(name, wait_out):
-        if workers == "stopped":
+        if workers == "stopped" or (workers == "once" and name in asked):
             raise RuntimeError("the workers stopped")
+        asked.append(name)
         return said[name]
 
     ended = "engine: the +inf grant ended the run at its TAR to 0.25, from 0.0"
@@ -657,7 +661,7 @@ def test_an_engine_whose_step_a_stop_ends_hands_in_as_at_the_finish(
         raise AssertionError("the step went on past the +inf grant")
     assert sent == [("TAR", 0.25, [], math.inf)]
     hand_in = json.loads((tmp_path / compass_run.LP_FILE.format("engine")).read_text())
-    if workers == "answer":
+    if workers != "stopped":
         assert hand_in["refusals"] == ["a refused command"]
         assert hand_in["priced"] == said["priced_steps"]
         assert hand_in[compass_run.ENDED_MID_STEP] == ended

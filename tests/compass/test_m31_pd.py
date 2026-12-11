@@ -180,3 +180,16 @@ def test_a_wider_decode_takes_the_write_landed_only_where_atom_lands_it(  # noqa
         return
     with pytest.raises(ValueError, match="engine-D at TP 4 .* 1200 B and engine-P"):
         _connector("kv_consumer", **config)
+
+
+def test_a_heads_cut_decode_takes_the_write_landed_not_rank_by_rank(served, tmp_path, monkeypatch):  # noqa: F811
+    """Where ATOM lands a MiniMax-M3 write, a TP4 decode that cuts its heads four ways takes it landed as well, its TP
+    times its block per prefill block: the landing, not a TP1 prefill's rank-by-rank writes (`_rank_writes`), prices
+    a decode's block wherever ATOM lands."""
+    monkeypatch.setenv("ATOM_PD_MINIMAX_LANDING", "1")
+    served(machine=DP_MACHINE, **{compass_run.PREFILL_PP: 4})
+    for k, block in enumerate(CUT_STAGES):
+        publish(tmp_path, f"engine-P-pp{k}", block)
+    publish(tmp_path, "engine-D", 1200, tp=4, heads_tp=4)
+    config = {"hf_config": M3, "decode_context_parallel_size": 1}
+    assert [m.bytes_per_block for m in _connector("kv_consumer", **config)._transfer] == CUT_WRITES
