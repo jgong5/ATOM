@@ -733,11 +733,10 @@ class HostDeviceRecurrence:
         # output_end stays -inf on a PP stage
         if self.mtp and kind != "middle" and not deferred:
             host = max(host, self.output_end + seg[MTP_COPY])
-        if waits and self.mtp and kind == "prefill":
-            # an MTP output prefill, past any MTP status wait before its
-            # launch, waits for it too, ATOM's own prefill wait; its W_inputs
-            # labels hold only the host part after that
-            host = max(host, self.ends[-1])
+            if waits and kind == "prefill":
+                # an MTP output prefill, past its MTP status wait, waits for
+                # it too; its W_inputs labels hold only the host part after that
+                host = max(host, self.ends[-1])
         return host + seg[MTP_SEGMENT], seg
 
     def idle_period_end(

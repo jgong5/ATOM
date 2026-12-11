@@ -102,14 +102,14 @@ def test_a_forward_that_takes_its_status_after_its_launch_waits_for_none_before_
     assert asked == batches
 
 
-@pytest.mark.parametrize("switch, exits", [("1", [4, 14]), ("0", [4, 13])])
-def test_with_prefill_waits_previous_a_deferred_prefill_still_waits_for_the_device(
-    monkeypatch, switch, exits
+@pytest.mark.parametrize("switch", ["1", "0"])
+def test_with_prefill_waits_previous_a_deferred_prefill_launches_at_its_prepare_end(
+    monkeypatch, switch
 ):
     """A decode of 10 s of target, then an output prefill that takes its
-    status after its launch, `SEG` per forward. Under the switch, ATOM's own
-    prefill wait holds its launch until the decode's device end (12), not its
-    prepare end (6)."""
+    status after its launch, `SEG` per forward. With the switch on too, it
+    launches at its own prepare end (6), not the decode's device end (12):
+    its labels' `prefill_wait_ns` is 0, so `W_pre` keeps any wait."""
     monkeypatch.setenv(PREFILL_WAIT_ENV, switch)
     clock = [0.0]
     host = HostDeviceRecurrence(
@@ -126,7 +126,7 @@ def test_with_prefill_waits_previous_a_deferred_prefill_still_waits_for_the_devi
         )
         clock[0] += host.charge(b, 10, 0)
         out.append(clock[0])
-    assert out == pytest.approx(exits)
+    assert out == pytest.approx([4, 13])
 
 
 def _late_status():
