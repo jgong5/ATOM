@@ -2,7 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """ATOM #3772's offload load wait on a simulated run's clock
-(`atom.compass.kv.load_wait.ClockedLoadWait`).
+(`ClockedLoadWait`, `atom.compass.kv.load_wait._clocked_load_wait`).
 
 ATOM's engine step (`EngineCore._process_engine_step_inner`) and scheduler run
 over the scheduler and connector doubles of
@@ -27,7 +27,6 @@ from unittest.mock import Mock
 import pytest
 
 from atom.compass.kv import load_wait as clocked_mod
-from atom.compass.kv.load_wait import ClockedLoadWait
 from atom.compass.kv.mooncake_store import StoreShell
 from atom.kv_transfer import progress_doorbell
 from atom.kv_transfer.offload import load_wait
@@ -42,6 +41,7 @@ from tests.test_offload_load_event_wait import (  # noqa: F401
     engine_core,
 )
 
+ClockedLoadWait = clocked_mod._clocked_load_wait()
 WAITING_LOAD = SequenceStatus.WAITING_FOR_REMOTE_KVS
 FORWARD_S, OUT_S = 0.25, 0.01  # a priced forward, the loop after it
 DUMMY_S = 0.02  # a DP dummy's own return
@@ -315,16 +315,10 @@ def test_an_answer_asked_at_the_ring_s_instant_but_before_it_is_not_fresh(
 def test_the_clocked_hook_is_one_class_defined_at_its_first_use():
     """Importing the module defines no class: ATOM's hook and the run's clock
     import torch, which no module of `atom.compass.kv` may load
-    (`test_kv_driverless_import.py`). Its ``ClockedLoadWait`` is the one class
-    `_clocked_load_wait` defines, however it is reached; another name is
-    still an AttributeError."""
+    (`test_kv_driverless_import.py`). `_clocked_load_wait` defines one class."""
     assert "ClockedLoadWait" not in vars(clocked_mod)
-    assert clocked_mod.ClockedLoadWait is ClockedLoadWait
     assert clocked_mod._clocked_load_wait() is ClockedLoadWait
     assert issubclass(ClockedLoadWait, load_wait.OffloadLoadWait)
-    missing = "ClockedLoadWaits"
-    with pytest.raises(AttributeError, match=f"no attribute '{missing}'"):
-        getattr(clocked_mod, missing)
 
 
 def _shell(owner_model=False):
@@ -338,6 +332,7 @@ def _shell(owner_model=False):
 
 def _engine_on(connector):
     return SimpleNamespace(
+        label="engine-P.dp0",
         scheduler=SimpleNamespace(kv_connector=connector),
         _wake_event=threading.Event(),
         runner_mgr=SimpleNamespace(call_func=lambda *a, **k: None),
@@ -346,7 +341,7 @@ def _engine_on(connector):
 
 @pytest.fixture
 def envs_unset(monkeypatch):
-    """ATOM's defaults, the prefill delayer off (`DELAYER_REFUSAL`)."""
+    """ATOM's defaults, the prefill delayer off (`DELAYER_NOTE`)."""
     for name in (
         "ATOM_OFFLOAD_LOAD_EVENT_WAIT",
         "ATOM_OFFLOAD_LOAD_WAIT_HOLD",
@@ -389,38 +384,50 @@ def test_the_substituted_hook_is_clocked_only_on_a_simulated_store_engine(
     [
         ({"ATOM_OFFLOAD_MIDFORWARD_LOAD": "1"}, _shell(), "ATOM_OFFLOAD_MIDFORWARD"),
         ({}, SimpleNamespace(), "is not the simulated Mooncake Store"),
-        ({"ATOM_ENABLE_PREFILL_DELAYER": "1"}, _shell(), "PREFILL_DELAYER=0"),
         ({}, _shell(owner_model=True), "COMPASS_STORE_OWNER_MODEL"),
     ],
-    ids=[
-        "midforward",
-        "another-early-tier",
-        "dp-member-with-the-delayer",
-        "hold-under-the-owner-model",
-    ],
+    ids=["midforward", "another-early-tier", "hold-under-the-owner-model"],
 )
 def test_a_simulated_engine_never_runs_atom_s_own_hold(
     monkeypatch, rt, unwrapped, envs_unset, env, tier, refusal
 ):
-    """What ATOM's hook would run on the wall clock under a simulated one, or
-    what would wait on the clock for peers that wait outside it, is refused by
-    name: loads started while a forward runs, an early tier other than the
-    Store shell, a DP member's hook beside the prefill delayer, and the hold
-    under the Store owner model, whose loads land when LP fabric answers.
-    Without DP the delayer has no peers to hold, and the owner model without
-    the hold is clocked."""
+    """What ATOM's hook would run on the wall clock under a simulated one is
+    refused by name: loads started while a forward runs, an early tier other
+    than the Store shell, and the hold under the Store owner model, whose
+    loads land when LP fabric answers. The owner model without the hold is
+    clocked."""
     clocked_mod.substitute()
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=refusal):
         load_wait.load_wait_hook(_engine_on(tier), _hook_config(STORE))
-    if refusal == "PREFILL_DELAYER=0":
-        hook = load_wait.load_wait_hook(_engine_on(tier), _hook_config(STORE, 1))
-        assert type(hook) is ClockedLoadWait and hook.hold
     if refusal == "COMPASS_STORE_OWNER_MODEL":
         monkeypatch.setenv("ATOM_OFFLOAD_LOAD_WAIT_HOLD", "0")
         hook = load_wait.load_wait_hook(_engine_on(tier), _hook_config(STORE))
         assert type(hook) is ClockedLoadWait and not hook.hold
+
+
+@pytest.mark.parametrize("owner_model", [False, True], ids=["x", "owner-model"])
+def test_beside_the_prefill_delayer_a_dp_member_builds_no_hook_and_says_so(
+    monkeypatch, rt, unwrapped, envs_unset, owner_model
+):
+    """A DP member whose prefill delayer runs (ATOM's default at DP above 1)
+    builds no hook until #4672, so no doorbell is installed and its steps are
+    those of ``ATOM_OFFLOAD_LOAD_EVENT_WAIT=0``, the tip's before the Store
+    loaded early; its Store shell states the skipped hold for the run's
+    record. Under the owner model too (cell P's switches), where the hold
+    would refuse. Without DP the hold is clocked."""
+    clocked_mod.substitute()
+    monkeypatch.setenv("ATOM_ENABLE_PREFILL_DELAYER", "1")
+    shell = _shell(owner_model)
+
+    assert load_wait.load_wait_hook(_engine_on(shell), _hook_config(STORE, 2)) is None
+    assert not progress_doorbell.installed()
+    assert shell.load_wait == clocked_mod.DELAYER_NOTE
+    assert "#4672" in clocked_mod.DELAYER_NOTE
+    alone = _shell()
+    hook = load_wait.load_wait_hook(_engine_on(alone), _hook_config(STORE, 1))
+    assert type(hook) is ClockedLoadWait and hook.hold and alone.load_wait is None
 
 
 def test_a_simulated_engine_serves_no_doorbell_channel(monkeypatch, rt, unwrapped):

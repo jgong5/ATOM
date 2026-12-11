@@ -5416,10 +5416,12 @@ def _summary(
     return summary
 
 
-#: Counters of an ``offload`` hand-in that are levels, not counts: reported as
-#: they stand, never less an earlier client run's.
+#: Counters of an ``offload`` hand-in that are levels, not counts, and the
+#: Store shell's ``load_wait`` note: reported as they stand, never less an
+#: earlier client run's.
 OFFLOAD_LEVELS = frozenset(
     {
+        "load_wait",
         "held_chunks",
         "held_images",
         "loads_pending",

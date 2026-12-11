@@ -59,23 +59,27 @@ Installed by `substitute` (from `mooncake_store.substitute`, on a simulated
 engine that offloads to the Store): ATOM's `load_wait_hook` decides as before
 whether a hook runs (`progress_doorbell.enabled`: ``ATOM_OFFLOAD_LOAD_EVENT_WAIT``
 and the tier's `supports_early_load`) and whether it holds; a run with no hook
-installs no doorbell, so `StoreShell`'s ring does nothing. Refused by name on
-a simulated engine: ``ATOM_OFFLOAD_MIDFORWARD_LOAD`` (`MIDFORWARD_REFUSAL`),
-the hook on a DP member whose prefill delayer runs (`DELAYER_REFUSAL`), and
-the hold under the Store owner model (`OWNER_MODEL_REFUSAL`).
+installs no doorbell, so `StoreShell`'s ring does nothing. A DP member whose
+prefill delayer runs builds no hook until #4672, and runs as with
+``ATOM_OFFLOAD_LOAD_EVENT_WAIT=0``; its Store shell states that in the run's
+record (`DELAYER_NOTE`). Refused by name on a simulated engine:
+``ATOM_OFFLOAD_MIDFORWARD_LOAD`` (`MIDFORWARD_REFUSAL`) and the hold under the
+Store owner model (`OWNER_MODEL_REFUSAL`).
 
 Importing this module loads no device runtime, as every module of
 `atom.compass.kv` (`tests/compass/test_kv_driverless_import.py`): ATOM's hook,
 its doorbell and `atom.utils.clock` import torch, so `ClockedLoadWait` is
 defined at its first use (`_clocked_load_wait`, as
-`mooncake_store._clocked_lookup` defines its lookup), and the module's
-``ClockedLoadWait`` is that class.
+`mooncake_store._clocked_lookup` defines its lookup).
 """
 
 from __future__ import annotations
 
 import functools
+import logging
 import math
+
+logger = logging.getLogger(__name__)
 
 #: ``ATOM_OFFLOAD_MIDFORWARD_LOAD`` starts tier loads while the engine waits
 #: for a forward's reply and sends them on the workers' side channel
@@ -86,17 +90,13 @@ MIDFORWARD_REFUSAL = (
     "sends them on the workers' side channel; the simulated Mooncake Store "
     "prices only the loads its step loop hands out"
 )
-#: A stopgap until #4672: a DP member's hook asks for time alone before
-#: `schedule()` (the hold, or a Store renewal as it ships its loads), which
-#: completes only once its peers park before their forwards; a peer whose
-#: `schedule()` runs the prefill delayer's all_reduce waits there for this
-#: member, outside the clock, and never parks.
-DELAYER_REFUSAL = (
-    "the offload load wait on a simulated DP prefill waits for its peers on the "
-    "run's clock, while ATOM's prefill delayer has them wait in its all_reduce, "
-    "which no simulated clock call ends: set ATOM_ENABLE_PREFILL_DELAYER=0, or "
-    "ATOM_OFFLOAD_LOAD_EVENT_WAIT=0 to model no load wait"
-)
+#: A stopgap until #4672, stated in the run's record (`StoreShell.load_wait`):
+#: a DP member's hook asks for time alone before `schedule()` (the hold, or a
+#: Store renewal as it ships its loads), which completes only once its peers
+#: park before their forwards; a peer whose `schedule()` runs the prefill
+#: delayer's all_reduce waits there for this member, outside the clock, and
+#: never parks. So beside the delayer a DP member builds no hook.
+DELAYER_NOTE = "load-wait hold off: prefill delayer on, #4672"
 #: A stopgap until #4664: under the Store owner model a load lands when LP
 #: fabric's answer is read (`mooncake_store.DeferredLanes`), whose time the
 #: hold does not know.
@@ -126,8 +126,7 @@ def substitute() -> None:
             return made(engine, config)
         if envs.ATOM_OFFLOAD_MIDFORWARD_LOAD:
             raise ValueError(MIDFORWARD_REFUSAL)
-        hook = made(engine, config)
-        if hook is None:
+        if not progress_doorbell.enabled(config):
             return None
         store = store_shell(engine.scheduler.kv_connector)
         if store is None:
@@ -136,9 +135,16 @@ def substitute() -> None:
                 "simulated Mooncake Store: ATOM's offload load wait would hold "
                 "its steps on the wall clock"
             )
-        # ATOM's DP engine builds the delayer under this switch, after its hooks.
-        if hook.state.dp_size > 1 and envs.ATOM_ENABLE_PREFILL_DELAYER:
-            raise ValueError(DELAYER_REFUSAL)
+        # ATOM's DP engine builds the delayer under this switch, after its
+        # hooks. Before ATOM's hook is built, which installs the doorbell.
+        if (
+            config.parallel_config.data_parallel_size > 1
+            and envs.ATOM_ENABLE_PREFILL_DELAYER
+        ):
+            store.load_wait = DELAYER_NOTE
+            logger.warning("%s: compass: %s", engine.label, DELAYER_NOTE)
+            return None
+        hook = made(engine, config)
         if hook.hold and store._getfab is not None:
             raise ValueError(OWNER_MODEL_REFUSAL)
         return _clocked_load_wait()(engine, hook.state.dp_size, hold=hook.hold)
@@ -161,13 +167,6 @@ def store_shell(connector):
     tier = getattr(connector, "_prefetch_tier", None)
     tier = tier() if callable(tier) else connector
     return tier if isinstance(tier, StoreShell) else None
-
-
-def __getattr__(name: str):
-    """``ClockedLoadWait``, defined at its first use (module docstring)."""
-    if name == "ClockedLoadWait":
-        return _clocked_load_wait()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @functools.cache
