@@ -15,8 +15,10 @@ it. Each rank writes its readings and the key it read off its resolved config,
 and the ranks must agree on the key. The entry's key is that one with the
 platform the cards read: their device and PTL state, and this process's
 stack and torch; cards of two devices refuse before the start.
-`non_torch` refuses a spread across the ranks above `SPREAD_LIMIT`. One member per rank
-holds `memory.ENTRY_FIELDS`, its `record` the digest of the engine's log.
+`non_torch` refuses a spread above `SPREAD_LIMIT` across the ranks of one
+pipeline stage, whose layers are its own. One member per rank holds
+`memory.ENTRY_FIELDS`, its `record` the digest of the engine's log; a run's
+rank reads its own, its stage's.
 `--beside` names a command the start runs first in the engine's session, such
 as the lmcache server an offload connector reaches, so the GPU checks hold it
 to the engine's rule. SIGINT or SIGTERM to the command stops the engine's
@@ -251,10 +253,14 @@ def _publish(out: Path, ranks: dict, readable: str, platform, store, command) ->
         )
     first = ranks[min(ranks)]
     fields = first["key"]
-    reserve = [
-        r["readings"]["driver_and_collective_reserve_bytes"] for r in ranks.values()
-    ]
-    across_ranks("non_torch", reserve)
+    # A stage holds its own layers, so its ranks are one group, and its members
+    # differ from another stage's, whose runners read their own.
+    stages: dict[int, dict[str, int]] = {}
+    for name, held in sorted(ranks.items()):
+        reserve = held["readings"]["driver_and_collective_reserve_bytes"]
+        stages.setdefault(read_back(name)[1].pp, {})[name] = reserve
+    for stage in sorted(stages):
+        across_ranks("non_torch", stages[stage])
     key = Key.of(
         Kind.MEMORY_READINGS, **keyed_platform(Kind.MEMORY_READINGS, platform), **fields
     )

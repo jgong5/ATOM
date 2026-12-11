@@ -8,10 +8,12 @@ work, so the spread across them measures contamination: 0 MiB at widths 1 and
 of a neighbour holding 152 GB beside a rank's 2.9 GB. `SPREAD_LIMIT` sits well
 above the first and far below the second. The check is differential, so it
 cannot see contamination common to every rank; `measure memory` also checks the
-card quiet before and after its start.
+card quiet before and after its start. A pipeline's stages are not one group:
+each holds its own layers, the first the embedding too and the last the LM head,
+so `measure memory` checks each stage's ranks apart.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping
 
 from .fields import Field, Kind, check
 from .rules import Rule, SpecRefusal
@@ -20,17 +22,19 @@ from .rules import Rule, SpecRefusal
 SPREAD_LIMIT = 0.25
 
 
-def across_ranks(name: str, readings: Sequence[float]) -> None:
-    """Refuse readings no spec could hold, or a spread above `SPREAD_LIMIT`."""
-    for rank, reading in enumerate(readings):
-        check(Field(name, Kind.QUANTITY), reading, f"{name}[rank {rank}]")
-    low, high = min(readings), max(readings)
-    if (high - low) / low > SPREAD_LIMIT:
+def across_ranks(name: str, readings: Mapping[str, float]) -> None:
+    """Refuse readings no spec could hold, or a spread above `SPREAD_LIMIT`
+    across `readings`, one symmetric group's ranks each by its name."""
+    for rank, reading in readings.items():
+        check(Field(name, Kind.QUANTITY), reading, f"{name}[{rank}]")
+    low, high = (pick(readings, key=readings.get) for pick in (min, max))
+    spread = (readings[high] - readings[low]) / readings[low]
+    if spread > SPREAD_LIMIT:
         raise SpecRefusal(
             Rule.RANK_AGREEMENT,
-            f"`{name}` reads {low!r} on one of the {len(readings)} ranks and "
-            f"{high!r} on another, a spread of {(high - low) / low:.1%} where "
-            f"this accepts {SPREAD_LIMIT:.1%}",
+            f"`{name}` reads {readings[low]!r} on {low} and {readings[high]!r} "
+            f"on {high}, of one group's {len(readings)} ranks, a spread of "
+            f"{spread:.1%} where this accepts {SPREAD_LIMIT:.1%}",
             "ranks of one symmetric group do identical work, so a spread this "
             "wide is another process on the card rather than the engine; find "
             "what else holds memory there and measure again",
