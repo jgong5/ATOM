@@ -98,15 +98,49 @@ def _fp4_kv_refusal(config) -> str | None:
     return None
 
 
+def context_parallel_refusal(config) -> str | None:
+    """Why native ATOM cannot run MiniMax-M3 at this config's decode or prefill
+    context-parallel width, at any KV and index cache dtype, or None at width 1.
+
+    - DCP: M3 has no DCP-aware attention (no gather or merge over rank-local
+      keys, `indexer_cp_unsupported_reason`), yet the shared prefill builder
+      writes each rank's interleaved share of the keys alone
+      (`dcp_prefill_slot_mapping`) while M3's dense and sparse readers take every
+      key of the context as held: the output would be silently wrong.
+    - PCP: M3's model does not split a prefill over the group (DeepSeek-V2's
+      family and V4's do: `ForwardContext.pcp_split`), so every rank would run
+      the whole prefill; and where TBO stays on (TP 1, ``ATOM_PCP_MOE_MERGE``)
+      the runner stripes each request group's tokens (`cut_pcp_prefill_ubatches`)
+      under metadata built for the whole group, which M3's attention reads as its
+      own rows (`_metadata_rows`). Neither has been validated.
+    """
+    dcp = config.decode_context_parallel_size
+    if dcp > 1:
+        return (
+            f"--decode-context-parallel-size {dcp} (> 1): MiniMax-M3 has no "
+            "DCP-aware attention (each rank's prefill writes only its interleaved "
+            "share of the keys, and M3's readers take every key as held)"
+        )
+    pcp = config.prefill_context_parallel_size
+    if pcp > 1:
+        return (
+            f"--prefill-context-parallel-size {pcp} (> 1): MiniMax-M3 does not "
+            "split a prefill over the PCP group (no round-robin query split, no "
+            "key gather), and its PCP path has not been validated"
+        )
+    return None
+
+
 def validate_runtime_config(config):
-    """Refuse MiniMax-M3's FP4 caches (``--kv-cache-dtype fp4|nvfp4`` and
-    ``--index-cache-dtype fp4|nvfp4``) where they cannot run, at startup rather
-    than in the first forward. The rules, stated here and in the configuration guide
+    """Refuse MiniMax-M3 where it cannot run, at startup rather than in the first
+    forward: in native ATOM at a decode or prefill context-parallel width above 1,
+    at any cache dtype (`context_parallel_refusal`); and its FP4 caches
+    (``--kv-cache-dtype fp4|nvfp4`` and ``--index-cache-dtype fp4|nvfp4``) where they
+    cannot run. The rules, stated here and in the configuration guide
     and nowhere else; nothing falls back to FP8:
 
     - both caches: native ATOM (not the vLLM/SGLang bridges), ``--block-size 128``,
-      gfx950, no decode or prefill context parallelism (the writer stores a rank's own tokens
-      only and the sparse readers take global lengths: M3 has no DCP gather/merge);
+      gfx950, and so (above) no decode or prefill context parallelism;
     - an FP4 KV also: the same FP4 index cache (the default when omitted, an explicit other value is refused;
       MXFP4 and NVFP4 never pair),
       every attention layer an indexed sparse one (M3.1), a bf16 model, no sequence parallelism, no KV offload
@@ -116,25 +150,14 @@ def validate_runtime_config(config):
     from atom.config import is_plugin_mode
 
     kv, index = config.kv_cache_dtype, config.index_cache_dtype
+    if not is_plugin_mode() and (why := context_parallel_refusal(config)):
+        raise ValueError(why)
     if kv not in FP4_CACHE_DTYPES and index not in FP4_CACHE_DTYPES:
         return
     if is_plugin_mode():
         raise ValueError(
             "FP4 (MXFP4 / NVFP4) KV / index caches do not run under the "
             "vLLM/SGLang bridges"
-        )
-    if config.decode_context_parallel_size > 1:
-        raise ValueError(
-            "FP4 KV / index caches do not run with --decode-context-parallel-size "
-            f"{config.decode_context_parallel_size} (> 1): M3's sparse readers have "
-            "no DCP gather/merge over the rank-local keys"
-        )
-    if config.prefill_context_parallel_size > 1:
-        # a PCP rank's q rows are a shard of what the sparse metadata covers, which
-        # `_metadata_rows` asserts against (with or without TBO)
-        raise ValueError(
-            "FP4 KV / index caches do not run with --prefill-context-parallel-size "
-            f"{config.prefill_context_parallel_size} (> 1)"
         )
     if kv in FP4_CACHE_DTYPES and index != kv:
         # an FP4 KV runs with its own FP4 index only: no other pairing has been
