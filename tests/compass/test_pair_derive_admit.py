@@ -162,8 +162,9 @@ def test_cohort_and_segments_feed_fit_admit(tmp_path):
         (r["k"], r["app"] - r["cs"], r["bytes"], r["segtok"])
         for r in read_gz(seg)["rows"]
     ] == [(0, 60 * US, 10_000, 0), (3, 70 * US, 20_000, 1), (1, 80 * US, 30_000, 2)]
-    derive("seg", "s", st, coh, 0.0015, "--win", 0.001, "--out", tmp_path / "w.json.gz")
-    assert [r["k"] for r in read_gz(tmp_path / "w.json.gz")["rows"]] == [1]
+    # sent 0.5 ms to 1.5 ms after the first: arrival 1 alone
+    derive("seg", "s", st, coh, 0.0005, "--win", 0.001, "--out", tmp_path / "w.json.gz")
+    assert [r["k"] for r in read_gz(tmp_path / "w.json.gz")["rows"]] == [3]
     out = tmp_path / "head.json"
     p = run("fit_admit.py", out, f"a={seg}", f"b={seg}")
     assert p.returncode == 0, p.stderr
