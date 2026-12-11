@@ -492,8 +492,12 @@ def import_aiter_on(arch: str) -> None:
                 os.environ[name] = value
 
 
-def group(tp: int, dp: int) -> dict:
-    """A TP x DP process group in one process, its transport declined.
+def group(tp: int, dp: int, pp: int = 1, stage: int = 0, pcp: int = 1) -> dict:
+    """A TP x DP process group in one process, its transport declined, with
+    `pcp` prefill context-parallel ranks a stage, as a simulated rank builds
+    them; over `pp` pipeline stages, this process the first TP and PCP rank of
+    stage `stage`, as ATOM numbers a stage's ranks, so a model builds that
+    stage's layers.
 
     Every shard is the one a `tp`-way deployment holds and every collective ATOM
     issues is dispatched; aiter's `all_reduce_` and fused all-reduce norms
@@ -506,10 +510,12 @@ def group(tp: int, dp: int) -> dict:
     from torch.distributed import _functional_collectives as functional
     from torch.testing._internal.distributed.fake_pg import FakeStore
 
-    world = tp * dp
-    os.environ.update(RANK="0", LOCAL_RANK="0", WORLD_SIZE=str(world))
+    world, rank = tp * pcp * pp * dp, stage * tp * pcp
+    os.environ.update(RANK=str(rank), LOCAL_RANK="0", WORLD_SIZE=str(world))
     os.environ["HIP_VISIBLE_DEVICES"] = ",".join(map(str, range(world)))
-    dist.init_process_group(backend="fake", store=FakeStore(), rank=0, world_size=world)
+    dist.init_process_group(
+        backend="fake", store=FakeStore(), rank=rank, world_size=world
+    )
 
     from aiter.dist import parallel_state
 
@@ -531,10 +537,18 @@ def group(tp: int, dp: int) -> dict:
     )
     try:
         parallel_state.init_distributed_environment(
-            world_size=tp, rank=0, backend="fake", local_rank=0, data_parallel_size=dp
+            world_size=tp * pcp * pp,
+            rank=rank,
+            backend="fake",
+            local_rank=0,
+            data_parallel_size=dp,
         )
         parallel_state.initialize_model_parallel(
-            tensor_model_parallel_size=tp, data_parallel_size=dp, backend="fake"
+            tensor_model_parallel_size=tp,
+            pipeline_model_parallel_size=pp,
+            data_parallel_size=dp,
+            prefill_context_model_parallel_size=pcp,
+            backend="fake",
         )
     finally:
         parallel_state.init_model_parallel_group, dist.new_group = group, new_group

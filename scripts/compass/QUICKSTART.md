@@ -97,9 +97,9 @@ container, entered with `docker exec -it ${USER}_compass_gpu bash`.
   `atom/compass/devices/` (`mi308x` on node 18), their PTL state, which
   `cat /sys/bus/pci/devices/*/ptl/ptl_enable` prints, and their readings, a
   `platform_readings` entry in the store. Publish the readings once per node and
-  stack, on two or more idle cards, `<token>` the one the first command prints:
+  stack, on two or more idle cards:
   `compass measure device --gpu $G,<another card> $S --out $R/device`, then
-  `compass fit device <token> $S --out $R/readings`. `run` reads them at the
+  `compass fit device $R/device $S --out $R/readings`. `run` reads them at the
   stack its law and host laws state, and refuses a store with none.
 - **Inputs you supply:** a model directory; a cc-traces `traces.jsonl` (sha256
   `e39cd2ff3eba...`, 568,864,747 bytes); and two client Pythons (Variables). On
@@ -446,7 +446,7 @@ one trace run. The smoke cell checks the path, not the law's accuracy.
 | a GPU command refuses: `GPU N has PID P on it before the run` | the GPU is not idle | another GPU; never stop another user's work |
 | `run` refuses its law or host laws | records, fits and runs from two trees, two `$ATOM`s, two platforms or two environments | one tree, one `$ATOM`, one platform and one environment (Variables) for every step |
 | `... holds an earlier run's files`, or `client.sh` refuses its OUT | one server per `--out`, one client run per server | a fresh `--out` for every server |
-| `fit` refuses `... is not a record directory (no run.json)` | a log file matched `$R/cal/c*` | keep logs outside the record directories |
+| `fit` refuses `... is not a record directory (no run.json, or measurements.json beside it)` | a log file matched `$R/cal/c*` | keep logs outside the record directories |
 | `fit` refuses: `[Errno 2] No such file or directory: '<record>/artifacts/client_run.json'` | a stopped calibration record under `$R/cal/` | `rm -rf` it and take it again |
 | the law's `unfitted` names `prefill`, `no prefill step carries a trace run's busy time`, and step 5 refuses every prefill step | `fit steps` was given no trace run | step 2's trace runs, named before the first `--client-run`; a trace run refused at its stop, naming the rank and forward that lost device rows, has no `steps/dp0.busy.jsonl`: `rm -rf` it and take it again |
 | `kill: %%: no such job` | `serve` already stopped that server, when its client run failed or ended | nothing to stop; run `jobs` first |

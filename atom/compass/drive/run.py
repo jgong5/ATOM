@@ -3,7 +3,7 @@
 reach it until it is stopped, with run.json recording what grading reads.
 
     compass run <backend> --device DEV --ptl PTL [--stack STACK] --store S
-        [--host-laws KEY|LAW] [--coverage INPUT...] [--on-refusal mark|abort]
+        [--host-laws FILE] [--coverage INPUT...] [--on-refusal mark|abort]
         [--step-roofline] [--acceptance-record RECORD] --out D -- <ATOM args>
 
     compass run --join RUN_FILE --out D -- <ATOM args>
@@ -13,7 +13,7 @@ reach it until it is stopped, with run.json recording what grading reads.
 
     compass run --bundle B (--out D | --check) [per-run flags] -- --model DIR
 
-    compass run <backend> --device DEV --ptl PTL --store S [--host-laws KEY]
+    compass run <backend> --device DEV --ptl PTL --store S [--host-laws FILE]
         ... --check [prefill|decode] -- <ATOM args>
 
 `runfile` builds the run file from the flags, the platform composed from
