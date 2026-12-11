@@ -2389,8 +2389,12 @@ class NonAllocatingRunner(
         with FactoriesOnMeta(), simulated_arch(), ple_table_placed_on_device():
             model.tree = model_class(config)
             process_weights_after_loading(model.tree)
-        pp = int(_config_field(self, "pipeline_parallel_size") or 1)
-        model.exposes_language_model = exposes_language_model(pp, model.tree)
+        # The pipeline width is read under the switch alone: off, the build
+        # reads only the config fields it read before it (a stand-in config,
+        # such as test_key_quantization_remap's, may state no others).
+        if switch_on(EXPOSE_LANGUAGE_MODEL):
+            pp = int(_config_field(self, "pipeline_parallel_size") or 1)
+            model.exposes_language_model = exposes_language_model(pp, model.tree)
         from atom.compass import run
         from atom.compass.run.step_grid import pin_quantization
 
