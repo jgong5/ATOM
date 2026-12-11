@@ -472,7 +472,8 @@ choose them are
 [19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up).
 No search point is graded, so every point reads `ungraded` or `coverage report`.
 A P/D row also names its shape, its router's arguments and each side's share
-beside its covered load ([xPyD](#xpyd-x-prefill-and-y-decode-instances)).
+beside its covered load, and a row on a side pair's laws each side's verdict and
+its figures past 5% ([xPyD](#xpyd-x-prefill-and-y-decode-instances)).
 
 **The dashboard.** The same run writes `OUT/dashboard.html` and prints
 `the dashboard in OUT/dashboard.html`: one static page of the search, opened
@@ -560,14 +561,19 @@ its results, its calibration included.
   hold the widest point's ranks, one CPU a rank. Nothing estimates a point's
   wall time before it runs.
 - **The results.** A row's `shape`; its `router arguments`, the words its
-  router ran with; and its `share per instance, beside its covered load`: per
-  side, the concurrency over the side's instances, C/x and C/y, beside the
-  most requests the side's calibration held in flight, the widest segment of
-  the plan `cal_v1.sh` writes beside each designed record the side's host laws
-  name, or `covered unknown` where there is none. A share past its covered load
-  is reported, never refused: ATOM's scheduler runs at most `--max-num-seqs` a
-  rank, and the rest wait in its queue. Throughput per GPU counts every
-  instance's GPUs.
+  router ran with; its `share per instance, beside its covered load`: per side,
+  the concurrency over the side's instances, C/x and C/y, beside the `covered`
+  load the side pair entry naming its laws states, `pairs/<calibration>.json`
+  in their store
+  ([pair/README.md](pair/README.md#the-params-and-pairjson-from-a-config)): the
+  most requests a point of the pair's records held in flight, or `covered
+  unknown` where no entry names its laws or the entry states none. And its
+  `verdict on a side pair's laws, figures past 5%`: on a pair's laws, each
+  side's verdict and each held-out figure past 5% the reuse check reported
+  rather than refused, as it words them; `-` on any other laws. A share past
+  its covered load is reported, never refused: ATOM's scheduler runs at most
+  `--max-num-seqs` a rank, and the rest wait in its queue. Throughput per GPU
+  counts every instance's GPUs.
 
 xPyD leaves out:
 

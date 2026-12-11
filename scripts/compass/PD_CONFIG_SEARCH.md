@@ -223,10 +223,11 @@ How many points run at once: **The ranks** in ADVICE.md's
   counts every rank's steps a law priced past its support;
   `PYTHONPATH=$T python3 -m atom.compass.report.extrapolation OUT/runs/<point>`
   splits it by instance and gives each group step's critical rank. A row's
-  `share per instance, beside its covered load` reads as **The results** in
-  ADVICE.md's [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)
-  says; a side calibrated by hand, whose records hold no `cal_v1.sh` plan, reads
-  `covered unknown`.
+  `share per instance, beside its covered load` and its `verdict on a side
+  pair's laws, figures past 5%` read as **The results** in ADVICE.md's
+  [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) says; a side
+  whose laws no side pair entry names, as one calibrated by hand, reads
+  `covered unknown` and `-`.
 - **The basis candidate against its real run.** The recipe's own shape at its
   concurrency has a real run. Against one that `deploy.sh record` made,
   `scripts/compass/one_real.py` prints the point's errors. One the recipe's own
