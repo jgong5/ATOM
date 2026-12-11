@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""The PP carriers: fitted by the probe, stated by the MI308X spec, and
-pricing a stage's input in the recurrence gate."""
+"""The PP carriers: fitted by the probe, stated by the MI308X spec and the
+MI355X roofline machine, and pricing a stage's input in the recurrence gate."""
 
 import copy
 import json
@@ -8,11 +8,17 @@ import math
 from pathlib import Path
 
 import pytest
+from capabilities import ROOFLINE_MACHINE
 from test_pp_stage_input import MS, pp2_record, staged
 
 from atom.compass.drive import pp_probe as probe
 from atom.compass.parity import recurrence
-from atom.compass.runner.pp_send import CarrierModel, carrier_models
+from atom.compass.runner.pp_send import (
+    CarrierModel,
+    carrier_models,
+    gloo_wake,
+    lookaheads,
+)
 from atom.compass.spec import MachineSpec, SpecRefusal
 
 TREE = Path(__file__).resolve().parents[2]
@@ -139,6 +145,17 @@ def test_a_carrier_may_have_no_eager_size_and_no_fewer():
     gloo["eager_threshold_bytes"] = -1
     with pytest.raises(SpecRefusal, match="eager_threshold_bytes"):
         MachineSpec.from_mapping(document)
+
+
+def test_the_roofline_machine_states_both_carriers_and_gloos_wake():
+    """The MI355X spec a level-1 case is priced on states each carrier and
+    gloo's wake, so a pipelined case there is not refused for want of them,
+    and both channels' lookaheads are positive."""
+    spec = MachineSpec.from_mapping(ROOFLINE_MACHINE)
+    models = carrier_models(spec)
+    assert models["rccl"].eager_threshold_bytes > 0
+    assert all(t > 0 for t in lookaheads(models))
+    assert all(t > 0 for t in gloo_wake(spec))
 
 
 def _sample(c, n, late, eager, o, lat, g, fixed):

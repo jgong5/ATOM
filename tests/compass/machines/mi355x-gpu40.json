@@ -138,6 +138,66 @@
         "origin": "probed",
         "source_root": "commit:b71c071d3",
         "record": "sha256:020692760182d835943e2ac416f59df1abd2bb82cbe71870ce0c9f316cae436a"
+      },
+      "interconnect.intra_node.pp.rccl.eager_threshold_bytes": {
+        "origin": "probed",
+        "source_root": "commit:f6a31245c",
+        "record": "sha256:236a36b24f2fb4b5bcfd8a614a64c2a973f05e7cd64b91dd0f61bf6ef23923a7"
+      },
+      "interconnect.intra_node.pp.rccl.latency_s": {
+        "origin": "probed",
+        "source_root": "commit:f6a31245c",
+        "record": "sha256:236a36b24f2fb4b5bcfd8a614a64c2a973f05e7cd64b91dd0f61bf6ef23923a7"
+      },
+      "interconnect.intra_node.pp.rccl.overhead_s": {
+        "origin": "probed",
+        "source_root": "commit:f6a31245c",
+        "record": "sha256:236a36b24f2fb4b5bcfd8a614a64c2a973f05e7cd64b91dd0f61bf6ef23923a7"
+      },
+      "interconnect.intra_node.pp.rccl.per_byte_s": {
+        "origin": "probed",
+        "source_root": "commit:f6a31245c",
+        "record": "sha256:236a36b24f2fb4b5bcfd8a614a64c2a973f05e7cd64b91dd0f61bf6ef23923a7"
+      },
+      "interconnect.intra_node.pp.rccl.rendezvous_fixed_s": {
+        "origin": "probed",
+        "source_root": "commit:f6a31245c",
+        "record": "sha256:236a36b24f2fb4b5bcfd8a614a64c2a973f05e7cd64b91dd0f61bf6ef23923a7"
+      },
+      "interconnect.intra_node.pp.gloo.eager_threshold_bytes": {
+        "origin": "probed",
+        "source_root": "commit:f6a31245c",
+        "record": "sha256:236a36b24f2fb4b5bcfd8a614a64c2a973f05e7cd64b91dd0f61bf6ef23923a7"
+      },
+      "interconnect.intra_node.pp.gloo.latency_s": {
+        "origin": "probed",
+        "source_root": "commit:f6a31245c",
+        "record": "sha256:236a36b24f2fb4b5bcfd8a614a64c2a973f05e7cd64b91dd0f61bf6ef23923a7"
+      },
+      "interconnect.intra_node.pp.gloo.overhead_s": {
+        "origin": "probed",
+        "source_root": "commit:f6a31245c",
+        "record": "sha256:236a36b24f2fb4b5bcfd8a614a64c2a973f05e7cd64b91dd0f61bf6ef23923a7"
+      },
+      "interconnect.intra_node.pp.gloo.per_byte_s": {
+        "origin": "probed",
+        "source_root": "commit:f6a31245c",
+        "record": "sha256:236a36b24f2fb4b5bcfd8a614a64c2a973f05e7cd64b91dd0f61bf6ef23923a7"
+      },
+      "interconnect.intra_node.pp.gloo.rendezvous_fixed_s": {
+        "origin": "probed",
+        "source_root": "commit:f6a31245c",
+        "record": "sha256:236a36b24f2fb4b5bcfd8a614a64c2a973f05e7cd64b91dd0f61bf6ef23923a7"
+      },
+      "interconnect.intra_node.pp.gloo.wake_s": {
+        "origin": "probed",
+        "source_root": "commit:f6a31245c",
+        "record": "sha256:236a36b24f2fb4b5bcfd8a614a64c2a973f05e7cd64b91dd0f61bf6ef23923a7"
+      },
+      "interconnect.intra_node.pp.gloo.wake_rise_s": {
+        "origin": "probed",
+        "source_root": "commit:f6a31245c",
+        "record": "sha256:236a36b24f2fb4b5bcfd8a614a64c2a973f05e7cd64b91dd0f61bf6ef23923a7"
       }
     },
     "fragments": [
@@ -146,9 +206,10 @@
       "datasheet",
       "assumed",
       "ptl",
+      "pp",
       "peaks"
     ],
-    "notes": "one DeepSeek-V4-Pro -tp 8 --enable-dp-attention --enable-tbo start at b71c071d3 | run.json's stack, one TP4 start at d698ff75e after aiter_c90842add0.sh | MI355X datasheet | no probe fills these | no card has a ptl directory | probe_device.py: GEMM, read, write, copy, graph and link samples; its record ran aiter 41d4d8d7e, and every kernel it timed is byte-identical under 09d256420: aiter_c90842add0.sh rebuilds no module that holds one"
+    "notes": "one DeepSeek-V4-Pro -tp 8 --enable-dp-attention --enable-tbo start at b71c071d3 | run.json's stack, one TP4 start at d698ff75e after aiter_c90842add0.sh | MI355X datasheet | no probe fills these | no card has a ptl directory | compass measure device --pp at f6a31245c on two GPUs of mi355-gpu-43, a node of gpu-40's cluster, under rocm/atom-dev:nightly_202612080903 (rocm 7.2.4, rccl 2.27.7 and torch as stated, aiter a4be7a9bf, which no PP send runs), probe_record 025a49e38112, the record's readings unedited; one record, so no band | probe_device.py: GEMM, read, write, copy, graph and link samples; its record ran aiter 41d4d8d7e, and every kernel it timed is byte-identical under 09d256420: aiter_c90842add0.sh rebuilds no module that holds one"
   },
   "device": {
     "name": "MI355X",
@@ -270,7 +331,25 @@
       "domain_devices": 8,
       "link_bandwidth_bytes_per_s": 76800000000.0,
       "link_latency_s": 8.466782569885253e-07,
-      "derate": 0.7971262346938796
+      "derate": 0.7971262346938796,
+      "pp": {
+        "rccl": {
+          "eager_threshold_bytes": 33554432,
+          "latency_s": 1.1699739843606949e-06,
+          "overhead_s": 3.601853519370685e-05,
+          "per_byte_s": 1.7438987450219993e-11,
+          "rendezvous_fixed_s": 4.960251757975951e-05
+        },
+        "gloo": {
+          "eager_threshold_bytes": 0,
+          "latency_s": 2.99697567243129e-05,
+          "overhead_s": 1.5005573095954254e-05,
+          "per_byte_s": 6.36372361884508e-11,
+          "rendezvous_fixed_s": 3.8779885866226765e-05,
+          "wake_s": 0.00015264974712342254,
+          "wake_rise_s": 1.7009484203612564
+        }
+      }
     },
     "inter_node": {
       "link_bandwidth_bytes_per_s": 50000000000.0,
