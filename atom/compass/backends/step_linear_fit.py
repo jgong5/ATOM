@@ -2339,10 +2339,10 @@ def fit_hops(intakes, clients) -> tuple[dict, dict]:
 OFFLOAD_WORKER = re.compile(
     r"offload worker rank=(\d+):.*? chunk=(\d+) gpu_staging_chunk_bytes=(\d+)"
 )
-#: ATOM's per-copy line under `OFFLOAD_PROFILE`: the chunks it copied and the
-#: milliseconds the worker thread spent on it.
+#: ATOM's per-copy line under `OFFLOAD_PROFILE`: the rank that copied, the
+#: chunks it copied and the milliseconds the worker thread spent on it.
 OFFLOAD_COPY = re.compile(
-    r"\[OFFLOAD-(SAVE|LOAD)-PROF\] .*? chunks=(\d+) .*? total_ms=([\d.]+)"
+    r"\[OFFLOAD-(SAVE|LOAD)-PROF\] rank=(\d+) .*? chunks=(\d+) .*? total_ms=([\d.]+)"
 )
 OFFLOAD_PERF = "[OFFLOAD-PERF] "
 #: ATOM's Kimi-K3 offload worker line saying its state tier is up, naming its
@@ -2389,7 +2389,11 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
     and ``tensor_parallel_size`` how many workers logged; logs that differ in
     any refuse. ``store_s`` and ``load_s`` are fitted by the host-law solver on
     each copy that moved a chunk: the worker thread's seconds for it on
-    ``(1, chunks)``. ``lookup_s`` is fitted on the scheduler's counters, which
+    ``(1, chunks)``. A pipeline's ranks (every stage's, ``rank`` = ``pp_rank x
+    tp + tp_rank``) log their own stage's chunk bytes: where they differ, the
+    entry states ``chunk_bytes`` a rank, in rank order, and ``store_s`` and
+    ``load_s`` each rank's own, fitted on its copies' lines (``rank=``), and
+    logs that also keep a state tier refuse. ``lookup_s`` is fitted on the scheduler's counters, which
     it logs a minute apart: per minute with a lookup, the seconds its lookups
     took on ``(lookups, chunks)``, chunks counted as the prompt tokens they
     asked over the chunk size. The entry's ``fit`` holds the logs and the
@@ -2412,15 +2416,16 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
         return _fit_store(logs, master, capacity_bytes)
     if master is not None or capacity_bytes is not None:
         raise ValueError("lmcache_offload's logs state no Store master or owners")
-    workers, copies, lookups = {}, {"SAVE": [], "LOAD": []}, []
+    workers, copies, lookups = {}, {"SAVE": {}, "LOAD": {}}, []
     states, state_copies, waits = {}, {"SAVE": [], "LOAD": []}, []
     for log in logs:
         perf = []
         for line in Path(log).read_text(errors="replace").splitlines():
             if m := OFFLOAD_WORKER.search(line):
                 workers.setdefault(log, {})[int(m[1])] = (int(m[2]), int(m[3]))
-            elif (m := OFFLOAD_COPY.search(line)) and int(m[2]):
-                copies[m[1]].append((1, int(m[2]), float(m[3]) * 1e-3))
+            elif (m := OFFLOAD_COPY.search(line)) and int(m[3]):
+                row = (1, int(m[3]), float(m[4]) * 1e-3)
+                copies[m[1]].setdefault(int(m[2]), []).append(row)
             elif m := STATE_TIER_UP.search(line):
                 states.setdefault(log, [set(), set()])[0].add(int(m[1]))
             elif m := STATE_ENTRY.search(line):
@@ -2438,37 +2443,59 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
                 lookups.append(
                     (d["lookup_n"], d["lookup_prompt_tokens"], d["lookup_us"])
                 )
-    stated = {
-        (len(ranks), *geometry)
-        for ranks in workers.values()
-        for geometry in ranks.values()
-    }
-    if len(stated) != 1 or len(workers) != len(logs):
+    stated = {tuple(sorted(ranks.items())) for ranks in workers.values()}
+    ranks = dict(min(stated, default=()))  # rank -> (chunk, chunk bytes)
+    chunks = {chunk for chunk, _ in ranks.values()}
+    sizes = [size for _, size in ranks.values()]
+    apart = len(set(sizes)) > 1  # a pipeline's stages
+    if (
+        len(stated) != 1
+        or len(workers) != len(logs)
+        or len(chunks) != 1
+        or (apart and list(ranks) != list(range(len(ranks))))
+    ):
         raise ValueError(
-            f"the logs state (workers, chunk, chunk bytes) {sorted(stated)}, and "
-            f"{len(logs) - len(workers)} state none; an entry is fitted on one"
+            f"the logs state (rank, (chunk, chunk bytes)) {sorted(stated)}, and "
+            f"{len(logs) - len(workers)} state none; an entry is fitted on one "
+            "chunk, and on ranks 0 to N-1 where they differ"
         )
-    [(tp, chunk, chunk_bytes)] = sorted(stated)
+    [chunk] = sorted(chunks)
     entry = {
         "chunk_size": chunk,
-        "tensor_parallel_size": tp,
-        "chunk_bytes": chunk_bytes,
+        "tensor_parallel_size": len(ranks),
+        "chunk_bytes": sizes if apart else sizes[0],
     }
     report = {}
     for name, kind in (("store_s", "SAVE"), ("load_s", "LOAD")):
-        rows = np.array(copies[kind], dtype=np.float64).reshape(-1, 3)
-        entry[name], report[name] = _host_law(
-            rows[:, :2], rows[:, 2], ["fixed", "chunks"]
+        each = copies[kind]
+        entry[name], report[name] = _copy_law(
+            [r for rows in each.values() for r in rows]
         )
+        if apart:
+            fits = [_copy_law(each.get(r, [])) for r in ranks]
+            entry[name] = [term for term, _ in fits]
+            report[name]["ranks"] = [rep for _, rep in fits]
     rows = np.array(lookups, dtype=np.float64).reshape(-1, 3)
     x = np.column_stack([rows[:, 0], rows[:, 1] / chunk])
     entry["lookup_s"], report["lookup_s"] = _host_law(
         x, rows[:, 2] * 1e-6, ["lookups", "chunks"]
     )
     if states:
+        if apart:
+            raise ValueError(
+                "the logs' ranks state chunk bytes a rank, as a pipeline's "
+                "stages do, and a state tier is fitted at pipeline width 1"
+            )
         _fit_state(entry, report, logs, states, state_copies, waits)
     entry["fit"] = {"logs": [str(log) for log in logs], **report}
     return entry, report
+
+
+def _copy_law(rows) -> tuple[list, dict]:
+    """A copy law ``[fixed, per chunk]`` and its report, fitted by the host-law
+    solver on `rows`, each ``(1, chunks, seconds)``."""
+    rows = np.array(rows, dtype=np.float64).reshape(-1, 3)
+    return _host_law(rows[:, :2], rows[:, 2], ["fixed", "chunks"])
 
 
 def _fit_state(entry, report, logs, states, copies, waits) -> None:
