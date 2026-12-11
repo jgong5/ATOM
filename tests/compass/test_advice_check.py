@@ -652,3 +652,26 @@ def test_a_tree_that_is_not_the_head_refuses_every_candidate_verbatim(
         }
     }
     assert starts(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "prefill, gpus",
+    [
+        (["-tp", "2", "-pcp", "2"], 4),
+        (["-tp", "2", "-pp", "4"], 8),
+        (["-tp", "8", "--enable-dp-attention"], 8),
+    ],
+    ids=["tp2-pcp2", "tp2-pp4", "dpa8"],
+)
+def test_a_point_s_ranks_count_every_gpu_each_of_its_instances_runs(prefill, gpus):
+    """Two prefill instances at `prefill` beside three TP1 decode instances."""
+    model = ["--model", "M"]
+    point = {
+        "instances": {
+            "prefill": {"args": [*model, *prefill], "env": {}},
+            "decode": {"args": model, "env": {}},
+        },
+        "counts": {"prefill": 2, "decode": 3},
+    }
+
+    assert check.ranks(point) == 2 * gpus + 3

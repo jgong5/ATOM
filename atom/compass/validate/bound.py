@@ -57,9 +57,10 @@ point whose leaf the analytical price refuses is counted by its reason; one
 the plan refused to measure is counted apart.
 
 Refused: a record whose engine block (`dp<r>.engine.json`, else the `engine`
-of `dp<r>.key.json`) states another TP width or KV cache format than ATOM's
-arguments resolve; two-batch overlap of decode steps, whose split no step
-line states; a data-parallel step some rank's record lacks; a
+of `dp<r>.key.json`) states another TP width, KV cache format or
+context-parallel width, 1 where it states none, than ATOM's arguments
+resolve; two-batch overlap of decode steps, whose split no step line states;
+a data-parallel step some rank's record lacks; a
 step of an MTP record without `d_target_ns`, whose `d_busy_ns` holds the
 draft, which the gate does not compare. Refused too: a record, or an `--ops`
 run, whose engine block states another performance environment (`env`) than
@@ -385,12 +386,16 @@ def text(report: dict) -> str:
     return "\n".join(out)
 
 
-def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str):
+def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 0):
     """ATOM's config for its arguments, and the model it builds on the meta
-    device with no driver, `arch` declared, its quantization config's layer
+    device with no driver, `arch` declared (aiter's MLA planner's arch probe
+    too, which an MLA layer asks as it builds under decode context
+    parallelism or at few query heads), its quantization config's layer
     names remapped to the model's modules first, as `model_setup.get_model`
     remaps them (GLM-5.3-Flash's KDA in-projection fusion reads them), its
-    post-load hooks run as a simulated run's are."""
+    post-load hooks run as a simulated run's are, under its prefill
+    context-parallel group. Above one pipeline stage, stage `stage`'s config
+    and model, built as that stage's ranks build it."""
     import torch
 
     from atom.compass.capture import driverless
@@ -403,9 +408,15 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str):
     from atom.utils import resolve_obj_by_qualname
 
     driverless.install(tmpdir, arch)
+    driverless._mla_arch_as(arch)
     config = _config(model, tp, atom_args)
+    config.parallel_config.pipeline_parallel_rank = stage
     driverless.group(
-        config.tensor_parallel_size, config.parallel_config.data_parallel_size
+        config.tensor_parallel_size,
+        config.parallel_config.data_parallel_size,
+        config.pipeline_parallel_size,
+        stage,
+        config.prefill_context_parallel_size,
     )
     set_current_atom_config(config)
     from atom.models.registry import support_model_arch_dict
@@ -427,18 +438,19 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str):
     return config, tree
 
 
-def walked(atom_args, arch: str) -> list:
+def walked(atom_args, arch: str, stage: int = 0) -> list:
     """The modules `run.modules.walk` reads off the model a server's ATOM
     arguments `atom_args` build, `arch` declared, and off its block drafter
-    (`run.modules.drafter`), as a simulated run walks them. It declares a device
-    process-wide, so it runs in a process of its own."""
+    (`run.modules.drafter`), as a simulated run walks them; above one pipeline
+    stage, stage `stage`'s, built at its own stage rank (`_build`). It declares
+    a device process-wide, so it runs in a process of its own."""
     from atom.compass.drive import runfile
     from atom.compass.run.modules import drafter, walk
 
     engine, kept = runfile._engine_args(atom_args), runfile.engine_only(atom_args)
     with tempfile.TemporaryDirectory(prefix="compass-walk-") as tmpdir:
         config, tree = _build(
-            engine.model, engine.tensor_parallel_size, kept, arch, tmpdir
+            engine.model, engine.tensor_parallel_size, kept, arch, tmpdir, stage
         )
         drafted = drafter(config)
     return walk(tree, drafted)
@@ -452,7 +464,7 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
     `ops`, that ran under another engine or other performance variables than
     this process's; two-batch overlap of decode steps."""
     from atom.compass.backends.step_roofline import StepRooflineBackend
-    from atom.compass.run import ep_width, op_graph, step_grid
+    from atom.compass.run import CONTEXT_PARALLEL, ep_width, op_graph, step_grid
     from atom.compass.run.modules import drafter, walk
 
     arch = machine.value("device.arch")
@@ -477,12 +489,14 @@ def backends(model: str, tp: int, atom_args, machine, store: str, records, ops=N
         engines.append((ops, json.loads(Path(ops, "engine.json").read_text())))
     here = {"env": step_grid.keyed_env()}
     for where, ran in engines:
-        if differ := [k for k in PRICED if ran.get(k) != getattr(config, k)]:
+        # A context-parallel width is stated only above one.
+        held = {k: (ran.get(k), getattr(config, k)) for k in PRICED}
+        held |= {k: (ran.get(k, 1), getattr(config, k, 1)) for k in CONTEXT_PARALLEL}
+        if differ := [k for k, (a, b) in held.items() if a != b]:
             raise ValueError(
                 f"{where} ran under another engine than ATOM's arguments resolve: "
                 + "; ".join(
-                    f"{k} {ran.get(k)!r} there, {getattr(config, k)!r} here"
-                    for k in differ
+                    "{} {!r} there, {!r} here".format(k, *held[k]) for k in differ
                 )
             )
         stated = {"env": ran.get("env", here["env"])}

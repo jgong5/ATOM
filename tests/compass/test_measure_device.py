@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """`compass measure device` through `cli.main`, its probes and the cards' sysfs
-stood in for: one record per node, read back from the store; a second on the
-same node and platform, a busy card and cards on two PTL states refuse before
-any probe runs."""
+stood in for: one record per node, read back from the store, and its key and
+token copied into `--out`; a second on the same node and platform, a busy card
+and cards on two PTL states refuse before any probe runs."""
 
 import json
 import os
@@ -185,6 +185,18 @@ def test_one_record_per_node_holds_every_cards_samples_and_their_bands(node, tmp
     assert read["interconnect.host_link.bandwidth_bytes_per_s"][0] == 5.1e10
     assert read["interconnect.intra_node.pp"] == CARRIERS
     assert (tmp_path / "out0" / "record.json").read_text() == json.dumps(record)
+
+
+def test_out_holds_a_copy_stating_the_records_key_and_token_beside_the_record(
+    node, tmp_path
+):
+    measure(tmp_path)
+    key = Key.of(Kind.PROBE_RECORD, host="mi355-gpu-40", **PLATFORM)
+    copy = json.loads((tmp_path / "out0" / "probe_record.json").read_text())
+    assert copy == {"key": key.values, "token": key.token()}
+    store = ArtifactStore(tmp_path / "store")
+    assert store.key_from_token(Kind.PROBE_RECORD, copy["token"]) == key
+    assert (tmp_path / "out0" / "record.json").is_file()
 
 
 def test_a_second_record_on_the_same_node_and_platform_refuses_before_any_probe(

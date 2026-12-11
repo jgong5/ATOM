@@ -97,6 +97,9 @@ KV_BLOCKS = 64
 #: divided moves by less than the context and is refused. Each row holds a
 #: token before its new one: a request's first forward starts its state over.
 CONTEXTS = (2, 999)
+#: ATOM's switch that splits a MoE's experts over the PCP group too, on by
+#: default (`model_ops/moe.py`).
+MERGE = "ATOM_PCP_MOE_MERGE"
 #: Torch's own namespaces; an operator in any other hides its kernels.
 TORCH_NAMESPACES = ("aten", "prim", "prims", "_c10d_functional", "c10d")
 #: ATOM's H2D publication copies the runner's host-staged inputs to the device:
@@ -384,8 +387,9 @@ def structure(
     `device_arch()`, its engine config (`graph_engine`), which names every
     variable that picks a kernel and a drafter's method and width, its
     performance environment `env` when given, as an engine file states one,
-    else this process's, the TP width, the DP
-    width and the EP group's when they are set, the phase and the mode,
+    else this process's, the TP width, the prefill context-parallel width above
+    one with `MERGE` as set where ATOM reads it off, the DP width and the EP
+    group's when they are set, the phase and the mode,
     `config`'s unless `eager` names it, ``no output`` unless the step produces
     output (`output`), and ``draft`` for the drafter's part of the step
     (`draft`), ``draft kv`` for a block drafter's draft-KV pass on a step that
@@ -393,6 +397,7 @@ def structure(
     two-batch-overlap micro-batch (`micro_batch`), which ATOM runs otherwise
     than a whole step of its shape."""
     from atom.compass.run import _file_digest
+    from atom.utils import envs
 
     digest = _file_digest(config.model, "config.json")
     engine = graph_engine(config)
@@ -402,7 +407,12 @@ def structure(
     mode = "eager" if (config.enforce_eager if eager is None else eager) else "graph"
     arch, device = config.hf_config.architectures[0], device or device_arch()
     tp, dp = config.tensor_parallel_size, config.parallel_config.data_parallel_size
-    widths = f"tp={tp}" + (f" dp={dp}" if dp > 1 else "")
+    # A MoE splits its experts over the PCP group too, unless `MERGE` is off.
+    pcp = getattr(config, "prefill_context_parallel_size", 1)
+    widths = f"tp={tp}" + (f" pcp={pcp}" if pcp > 1 else "")
+    if pcp > 1 and not envs.ATOM_PCP_MOE_MERGE:
+        widths += f" {MERGE}={os.environ[MERGE]}"
+    widths += f" dp={dp}" if dp > 1 else ""
     widths += f" ep={tp * dp}" if config.enable_expert_parallel else ""
     key = f"{arch} {device} {digest} {engine} {widths} {phase} {mode}"
     key = f"{key} micro-batch" if micro_batch else key
@@ -2072,7 +2082,8 @@ class Tracer:
 
         config, stack = self.config, self.stack
         tp, dp = config.tensor_parallel_size, config.parallel_config.data_parallel_size
-        self.declared["group"] = driverless.group(tp, dp)
+        pcp = config.prefill_context_parallel_size
+        self.declared["group"] = driverless.group(tp, dp, pcp=pcp)
         set_current_atom_config(config)
         self.digest = _file_digest(config.model, "config.json")
         fake_mode = self.fake_mode = driverless.driverless_mode(ShapeEnv())
@@ -2213,6 +2224,14 @@ class Tracer:
             raise ValueError(f"{gathering[0]} gathers a DP group's rows on one rank")
         if symbolic and (dp == 1 or any(s.phase != "prefill" for s in shapes)):
             raise ValueError("only a DP prefill's graph holds the rows it gathers")
+        pcp = config.prefill_context_parallel_size
+        if pcp > 1 and (split := [s for s in shapes if s.phase == "prefill"]):
+            # A stopgap until the capture stands in for that gather (#4632).
+            raise ValueError(
+                f"{split[0]} at prefill context-parallel width {pcp}: ATOM gathers "
+                "a split prefill's keys on the PCP group's device communicator, "
+                "which a capture declines"
+            )
         fewer = [s for s in shapes if s.verifies is not None]
         if fewer and not kv_config_has_producer(config.kv_transfer_config):
             raise ValueError(

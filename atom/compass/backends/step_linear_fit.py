@@ -2444,7 +2444,7 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
                     (d["lookup_n"], d["lookup_prompt_tokens"], d["lookup_us"])
                 )
     stated = {tuple(sorted(ranks.items())) for ranks in workers.values()}
-    ranks = dict(next(iter(stated), ()))  # rank -> (chunk, chunk bytes)
+    ranks = dict(min(stated, default=()))  # rank -> (chunk, chunk bytes)
     chunks = {chunk for chunk, _ in ranks.values()}
     sizes = [size for _, size in ranks.values()]
     apart = len(set(sizes)) > 1  # a pipeline's stages
@@ -2459,7 +2459,7 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
             f"{len(logs) - len(workers)} state none; an entry is fitted on one "
             "chunk, and on ranks 0 to N-1 where they differ"
         )
-    [chunk] = chunks
+    [chunk] = sorted(chunks)
     entry = {
         "chunk_size": chunk,
         "tensor_parallel_size": len(ranks),

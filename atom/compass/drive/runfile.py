@@ -15,7 +15,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   source name, when ``--store`` holds one there. Or none of them and
   ``--step-roofline`` alone: the step roofline prices every step, its
   ``backend`` stated (`named_backend`).
-  A KEY is the token `Key.token` prints, resolved under ``--store``; for
+  A KEY is the token `Key.token` prints, resolved under ``--store``, or the
+  fit's ``--out`` directory, or the copy there, which states it, read as the
+  flag is parsed (`_copy_token`); for
   ``--step-linear`` and ``--host-laws`` a law file `step_linear_fit` writes
   may stand in: its law less ``host``, ``host_fit`` and ``memory_readings``,
   or its ``host``, each at the keys it states, and its ``backend`` stated as a
@@ -89,7 +91,7 @@ from atom.compass.artifacts import (
     machine_platform,
     member_name,
 )
-from atom.compass.backends.json_file import read_json
+from atom.compass.backends.json_file import copy_token, read_json
 from atom.compass.drive import shard_headers
 from atom.compass.fit.device import compose
 from atom.compass.fit.publish import RANK
@@ -107,6 +109,10 @@ NOT_STEP_LAW = ("host", "host_fit", memory.LAW_MEMBER)
 #: A host entry's fields a side's run file holds one of, from the entry its
 #: instances pick (`_picked`).
 PICKED = ("hops", run.INGRESS)
+#: What a flag naming a fitted entry takes, and what ``--step-linear`` and
+#: ``--host-laws`` take beside it.
+FIT_OUT = "a fit's --out directory, the copy in it, or its token"
+LAW_FILE = ", or a law file"
 
 
 def add_arguments(parser) -> None:
@@ -114,12 +120,19 @@ def add_arguments(parser) -> None:
     # None of them names the step roofline alone, which `named_backend` checks.
     backend = parser.add_mutually_exclusive_group()
     for key in (run.STEP_STUB, *KINDS):
-        flag, stub = "--" + key.replace("_", "-"), key == run.STEP_STUB
-        many = {"action": "append"} if key == run.STEP_LINEAR else {}
-        backend.add_argument(flag, dest=key, metavar="FILE" if stub else "KEY", **many)
+        flag, given = "--" + key.replace("_", "-"), {}
+        if key in KINDS:
+            given = {"type": _copy_token(KINDS[key], flag), "help": FIT_OUT}
+        if key == run.STEP_LINEAR:
+            given |= {"action": "append", "help": FIT_OUT + LAW_FILE}
+        backend.add_argument(flag, dest=key, metavar="FILE", **given)
     backend.add_argument("--op-graph", dest=run.OP_GRAPH, action="store_true")
     parser.add_argument(
-        "--host-laws", metavar="KEY", action="append", help="a token or law file"
+        "--host-laws",
+        metavar="FILE",
+        action="append",
+        type=_copy_token(Kind.HOST_LAWS, "--host-laws"),
+        help=FIT_OUT + LAW_FILE,
     )
     parser.add_argument("--lmcache", metavar="FILE", help="the lmcache entry")
     for entry in ("lmcache_offload", "mooncake_store"):
@@ -572,6 +585,18 @@ def _dp_width(atom_args) -> int:
     return engine.data_parallel_size * ranks
 
 
+def gpus(atom_args) -> int:
+    """The GPUs ATOM's arguments run: TP x DP x PP x PCP, a rank on each.
+    Under DP attention each TP rank is a DP rank on the same GPU."""
+    engine = _engine_args(atom_args)
+    return (
+        engine.tensor_parallel_size
+        * engine.data_parallel_size
+        * engine.pipeline_parallel_size
+        * engine.prefill_context_parallel_size
+    )
+
+
 def _stated(value) -> dict:
     """The ``backend`` of a backend the run file states whole as `value`."""
     stated = json.dumps(value, sort_keys=True).encode()
@@ -613,6 +638,22 @@ def _price_list_key(atom_args, machine) -> Key:
 def _member(entry, stem: str):
     """`entry`'s `stem` member, as `fit` publishes one, read as JSON."""
     return json.loads(entry.read_member(stem, RANK, "json"))
+
+
+def _copy_token(kind: Kind, flag: str):
+    """The argparse type of `flag`, which names a `kind` entry: the token the
+    copy of one states, given a fit's ``--out`` or the copy there
+    (`json_file.copy_token`), so every reader of the flag resolves the store
+    entry as for the token; a token or a law file as given."""
+
+    def token(value: str) -> str:
+        try:
+            copied = copy_token(value, kind, flag)
+        except ValueError as refused:
+            raise argparse.ArgumentTypeError(str(refused)) from refused
+        return value if copied is None else copied
+
+    return token
 
 
 def _law_file(value: str) -> dict | None:
