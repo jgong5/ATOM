@@ -687,3 +687,83 @@ def test_a_point_s_ranks_count_every_gpu_each_of_its_instances_runs(prefill, gpu
     }
 
     assert check.ranks(point) == 2 * gpus + 3
+
+
+def _serving(tmp_path, laws: dict) -> tuple[list, dict]:
+    """What `check.serving` runs cell X's one 4p3d point under, its sides' law
+    verdicts `laws`, each naming the step and host laws ``s`` and ``h``."""
+    given = {
+        "model": "/m",
+        "machine": {"device": "mi355x", "ptl": "disabled"},
+        "store": "/store",
+        "workload": {"traces": "/t.jsonl", "select": "agentx", "concurrency": [8]},
+        "slo": {},
+        "common": {"basis": "cell X", "deployment": "4p3d", **CELL_X},
+        "dimensions": {"one": {"a": {}}},
+    }
+    (tmp_path / "space.json").write_text(json.dumps(given))
+    expansion = space.expand(tmp_path / "space.json")
+    (candidate,), (point,) = expansion["candidates"], expansion["points"]
+    verdicts = {"law": {s: {"run": ["s", "h"]} | v for s, v in laws.items()}}
+    return check.serving(
+        expansion["machine"], candidate, point, verdicts, "/store", tmp_path / "d"
+    )
+
+
+@pytest.mark.parametrize(
+    "decode, held, named",
+    [
+        (
+            "b",
+            {"run_switches": {}},
+            "its prefill side's by {a}, its decode side's by {b}",
+        ),
+        (
+            None,
+            {"run_switches": {}},
+            "its prefill side's by {a}, its decode side's by none",
+        ),
+        ("a", {"run_switches": {"X": 1}}, "{a}'s run_switches are no map of each"),
+        ("a", {"run_switches": ["X=1"]}, "{a}'s run_switches are no map of each"),
+    ],
+    ids=["two entries", "an entry and none", "a number", "a list"],
+)
+def test_a_p_d_point_runs_under_one_side_pair_entry_s_switches_or_is_refused_by_name(
+    tmp_path, decode, held, named
+):
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    for entry in (a, b):
+        entry.write_text(json.dumps({"tokens": ["s", "h"], **held}))
+    decoding = {"pair": str(tmp_path / f"{decode}.json")} if decode else {}
+    laws = {"prefill": {"pair": str(a)}, "decode": decoding}
+
+    with pytest.raises(ValueError) as refused:
+        _serving(tmp_path, laws)
+
+    assert named.format(a=a, b=b) in str(refused.value)
+
+
+def test_a_p_d_point_on_an_entry_naming_its_tokens_alone_runs_under_no_switch(
+    tmp_path, monkeypatch
+):
+    """An entry listing tokens alone, as one written before calibrations
+    wrote switches, adds no variable and refuses nothing, though the caller
+    exports a switch and a topology, which reach deploy.sh as before."""
+    entry = tmp_path / "a.json"
+    entry.write_text(json.dumps({"tokens": ["s", "h"]}))
+    monkeypatch.setenv("COMPASS_NIC_MODEL", "1")
+    monkeypatch.setenv("COMPASS_TOPOLOGY", str(tmp_path / "4p3d.json"))
+    laws = {side: {"pair": str(entry)} for side in ("prefill", "decode")}
+
+    _, env = _serving(tmp_path, laws)
+
+    assert env == {}
+
+
+def test_one_server_on_a_side_pair_s_law_runs_under_no_switch_of_its_entry(tmp_path):
+    entry = tmp_path / "a.json"
+    entry.write_text(json.dumps({"tokens": [], "run_switches": {"X": "1"}}))
+    verdicts = {"law": {"server": {"pair": str(entry)}}}
+
+    assert check.switches({"deployment": "single"}, verdicts) == {}
+    assert check.switches({"deployment": "1p1d"}, verdicts) == {"X": "1"}

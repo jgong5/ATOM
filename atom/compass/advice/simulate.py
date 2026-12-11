@@ -7,11 +7,12 @@ check's start runs (`check.serving`), `compass run`, or `deploy.sh run` on
 xPyD, from the store and under the laws its verdicts name; once the server
 names itself in ``server.json``, `client.sh` runs once against it on SPACE's
 traces, selection and duration at the point's concurrency, under ``MODEL``
-and ``TRACES``, with ``--stop``, and the server is waited for. The point is
-finished once both exit 0 and its directory holds the run summary, the run
-file and the client export (`HELD`); then ``point.json`` there records what
-ran, the CPU seconds the two commands and the processes they waited for took,
-and the tries. A rerun skips a point whose ``point.json`` records what it
+and ``TRACES`` and those of its side pair's run switches the client reads
+(`check.CLIENT_SWITCHES`), with ``--stop``, and the server is waited for. The
+point is finished once both exit 0 and its directory holds the run summary,
+the run file and the client export (`HELD`); then ``point.json`` there records
+what ran, the CPU seconds the two commands and the processes they waited for
+took, and the tries. A rerun skips a point whose ``point.json`` records what it
 would run, on the tree that runs it, by the ``HEAD^{tree}`` `git_tree_root`
 reads, with no uncommitted file then or now; any other directory there is
 removed first. A point that fails is tried again from a fresh directory, then
@@ -138,12 +139,15 @@ def _plan(expansion: dict, judged: dict, candidate: dict, point: dict, tree, out
     select = ["--agentx"] if picked == "agentx" else ["--traces", picked]
     client = [CLIENT, at, *select, "--concurrency", point["concurrency"]]
     client += ["--duration", workload["duration_s"]] if "duration_s" in workload else []
+    client_env = {"MODEL": expansion["model"], "TRACES": workload["traces"]}
+    switched = check.switches(candidate, verdicts).items()
+    client_env |= {k: v for k, v in switched if k in check.CLIENT_SWITCHES}
     ran = {
         "tree": {"revision": tree.revision, "dirty": tree.dirty},
         "server": list(map(str, server)),
         "env": env,
         "client": list(map(str, [*client, "--stop"])),
-        "client_env": {"MODEL": expansion["model"], "TRACES": workload["traces"]},
+        "client_env": client_env,
     }
     return {"name": point["name"], "at": at, "ran": ran, "ranks": check.ranks(point)}
 

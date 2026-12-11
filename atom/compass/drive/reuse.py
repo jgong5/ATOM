@@ -61,7 +61,8 @@ the stack as ``software_stack``. The requirement a verdict names:
 
 A verdict on a law found names, as ``run``, the ``--step-linear`` and
 ``--host-laws`` values a run of it takes, and one on a store's own step linear
-law at the head's ATOM digest names that ``store``, whatever the verdict. A
+law at the head's ATOM digest names that ``store``, whatever the verdict, and,
+as ``pair``, the side pair entry there naming its laws, if any. A
 refusal the runner makes of the config under the law, as of context
 parallelism, propagates; so does one of the prefill token-graph buckets it
 records, on a law whose records ran at the head's ATOM digest.
@@ -250,8 +251,9 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
         hosts.sort(key=lambda k: (k.values["host_cpu"] != cpu, -_produced(store, k)))
         host = runfile._member(store.read(hosts[0]), "params")
         tokens = [key.token(), hosts[0].token()]
-        given = where, step[0], host, config, own, atom, prefill, _pair(store, tokens)
-        found.append(_judged(*given) | read)
+        pair = _pair(store, tokens)
+        given = where, step[0], host, config, own, atom, prefill, pair
+        found.append(_judged(*given) | read | ({"pair": pair} if pair else {}))
         found[-1]["run"] = tokens
     if not found:
         why = (
