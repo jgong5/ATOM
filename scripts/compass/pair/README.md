@@ -408,4 +408,4 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 | `derive_admit.py` | `intaketail/tools/cohort2.py`, `intaketail/tools/seg.py` | `3d120514a52cd8dc…`, `ab69c1bd448b6d55…` | one command a subcommand each, a 1P1D record's real side only: the original's simulated side, its `--split`, `--clock`, `--remote`, `--P` and `--off` (Cell C's 2P2D across two nodes) and `seg.py`'s printed bands are left out |
 | `design.py` | the package's `tools/recording/design/design_b.py` (run with `--ldl`), `tools/recording/addp/design_pbadd.py` | `bdcc8c792b59bf64…`, `c076821818dfd194…` | one command for both; each side's sizes read from its ATOM arguments, the rest from the config |
 
-Tests: `python -m pytest tests/compass/test_pair_*.py` (CPU, a few seconds; fixtures are synthetic).
+Tests: `python -m pytest tests/compass/test_pair_*.py` (CPU, about two minutes; fixtures are synthetic).
