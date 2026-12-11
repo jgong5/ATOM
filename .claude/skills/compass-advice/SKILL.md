@@ -1,6 +1,6 @@
 ---
 name: compass-advice
-description: Take a user through a Compass configuration search with `compass advice` on jgong5/ATOM's feature/atomcompass_new, step by step - a P/D ratio (xPyD shapes) or a parallel strategy (each instance's TP, DP and EP) - under step linear laws or the step roofline, from a recipe to a space file, the check, a calibration by Perry's method or memory readings started only on the user's yes, the search and the report. The `compass` entry skill routes a search here once the user has chosen the backend. Use when asked for a configuration search, compass advice, a space file, xPyD, a P/D ratio, a parallel strategy, or 配置寻优, PD 配比, 并行策略, 并行配置.
+description: Take a user through a Compass configuration search with `compass advice` on jgong5/ATOM's feature/atomcompass_new, step by step - a P/D ratio (xPyD shapes) or a parallel strategy (each instance's TP, DP and EP) - under step linear laws or the step roofline, from a recipe to a space file, the check, a side pair's calibration by IRSW4 (designed real 1P1D records of the pair, fitted by IRSW4's tools) or memory readings started only on the user's yes, the search and the report. The `compass` entry skill routes a search here once the user has chosen the backend. Use when asked for a configuration search, compass advice, a space file, xPyD, a P/D ratio, a parallel strategy, or 配置寻优, PD 配比, 并行策略, 并行配置.
 ---
 
 # compass-advice
@@ -48,8 +48,8 @@ On the head of `origin/feature/atomcompass_new`:
   the results, xPyD, the traps.
 - For a P/D ratio or a side's parallel shape,
   [`scripts/compass/PD_CONFIG_SEARCH.md`](../../../scripts/compass/PD_CONFIG_SEARCH.md), whole:
-  ADVICE.md's steps in a P/D search's order, a side pair's calibration by Perry's method by
-  hand, and the complete DeepSeek-V4.1-Flash latest-stack case.
+  ADVICE.md's steps in a P/D search's order, a side pair's IRSW4 calibration by hand, and
+  the complete DeepSeek-V4.1-Flash latest-stack case.
 - When the user deploys an ATOM tree whose digest is not the head's, PD_CONFIG_SEARCH.md's
   [Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree):
   `compass advice` refuses that tree, so its alignment and calibration run by hand. Show the
@@ -62,9 +62,9 @@ On the head of `origin/feature/atomcompass_new`:
 - `atom/compass/design/19_adoption.md`, D109 to D123: the command, the space file, the results,
   the reuse check and xPyD.
 - [`scripts/compass/fit/dsv41_irsw4/README.md`](../../../scripts/compass/fit/dsv41_irsw4/README.md):
-  the IRSW4 fit tools Perry's method fits with.
+  IRSW4's fit tools.
 - [`scripts/compass/calib/README.md`](../../../scripts/compass/calib/README.md): the designed
-  one-server calibration the decode side takes.
+  one-server calibration the complete case's decode side took.
 - The model's own guide, such as
   [`scripts/compass/DSV41_MI355.md`](../../../scripts/compass/DSV41_MI355.md) for
   DeepSeek-V4.1-Flash on MI355X, or [PIT2.md](PIT2.md) for MiniMax-M3.1-Flash's 1P1D search
@@ -98,7 +98,7 @@ and report each candidate's state as printed:
 The same command simulates each searchable point on CPU, which can take hours a point: say so
 before a run that has searchable points.
 
-## Step 3. Calibrate by Perry's method
+## Step 3. Calibrate by IRSW4
 
 Skipped under `"backend": "step_roofline"`: no candidate is missing a law. A point missing
 its readings prints its `compass measure memory` command: show it with its cards and time
@@ -106,37 +106,37 @@ its readings prints its `compass measure memory` command: show it with its cards
 only on the user's yes, then go to Step 4.
 
 The [Ruling on #4483](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129)
-calibrates a P/D side pair by Perry's method: designed Cell B 1P1D records of the pair, fitted
-by the IRSW4 tools, with the decode side's step law from a one-server
-[#739](https://github.com/wuhuikx/LLM-Booster/issues/739) design. Until
-[#4492](https://github.com/jgong5/ATOM/issues/4492) lands, `compass advice` prints a 1P1D
-`calibrate.sh` command for a P/D side, which is not that route: show it as printed, with its
-notes, and say so.
+calibrates a P/D side pair by IRSW4, PerryZhang01's calibration
+([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
+[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)):
+designed Cell B 1P1D records of the pair, fitted by the IRSW4 tools. Until
+[#4692](https://github.com/jgong5/ATOM/issues/4692) lands, `compass advice` prints a 1P1D
+`calibrate.sh` command for a P/D side, the older route: show it as printed, with its notes,
+and say so.
 
-Cell X's pair, which IRSW4 recorded flag for flag, waits on #4492: by
-[its Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711), #4492's
-reproduction re-keys IRSW4's laws to the head and checks them on one real record. That is a
-task #4492's design cuts, not yet on the branch, and its re-key is not a step of this skill.
-Until it lands, cell X takes the by-hand route below like any other pair; tell the user they
-may wait for that task instead.
+Cell X's pair, which IRSW4 recorded flag for flag, waits on
+[#4691](https://github.com/jgong5/ATOM/issues/4691), the reproduction
+[the Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)
+sets: IRSW4's laws re-keyed to the head and checked on one real record. Its re-key is not a
+step of this skill. Until it lands, cell X takes the by-hand route below like any other pair;
+tell the user they may wait for that task instead.
 
-Show the user the by-hand route, as the complete case ran it, each step with its cards and
-time:
+Show the user the by-hand route, each step with its cards and its time in the complete case:
 
-1. **The decode side's step law**: the steps of
-   [calib/README.md section 3](../../../scripts/compass/calib/README.md#3-the-steps-with-their-commands)
-   on one server under the decode side's arguments, `cal_v1.sh` recording; the
-   [`compass-calibration`](../compass-calibration/SKILL.md) skill takes an agent through them,
-   adapting the design to the side's TP, DP or EP included. The complete case: one D DEP8
-   server on 8 cards, about 1 hour with its smoke record.
-2. **The pair's records**: Perry's designed segments, generated for the pair's deployment and
+1. **The pair's records**: IRSW4's designed segments, generated for the pair's deployment and
    run through `deploy.sh record` of the pair, plus high-load 1P1D records at two
    concurrencies. One node when the pair fits on it, two when it is wider. The complete case:
    P DEP2 on 2 cards and D DEP8 on 8 cards, two nodes, about 2.5 hours for the Cell B records.
-3. **The fits**, on CPU: the IRSW4 tools in the order and with the flags its README gives, the
-   prefill side's host laws with the stated hops; the decode side's host laws by `compass fit
-   host` on a record of the pair.
-4. **Each side's memory readings**: the `compass measure memory` command the check prints.
+2. **The fits**, on CPU: the IRSW4 tools in the order and with the flags its README gives, the
+   prefill side's host laws with the stated hops; the decode side's step law by `compass fit
+   steps` on the records' `decode/`, as IRSW4's
+   [recipe](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7452110254)
+   fitted DeepSeek-V4.1's (`sD_A`, about 54 minutes), and its host laws by `compass fit host`
+   on a record of the pair. The complete case took its decode step law instead from a
+   designed one-server calibration,
+   [calib/README.md section 3](../../../scripts/compass/calib/README.md#3-the-steps-with-their-commands):
+   one D DEP8 server on 8 cards, about 1 hour with its smoke record.
+3. **Each side's memory readings**: the `compass measure memory` command the check prints.
 
 Run each GPU step alone on its node. Then run `compass advice SPACE OUT` again, later or in a
 new session, with the same SPACE and OUT.
@@ -168,8 +168,8 @@ search met.
 
 ## Limits
 
-- Per-side P/D calibration: `compass advice` prints no Perry route until
-  [#4492](https://github.com/jgong5/ATOM/issues/4492) lands; Step 3 runs it by hand.
+- Per-side P/D calibration: `compass advice` prints no IRSW4 command until
+  [#4692](https://github.com/jgong5/ATOM/issues/4692) lands; Step 3 runs it by hand.
 - Early handoff: xPyD leaves out a point under it until its simulation is on the branch
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
   [#4430](https://github.com/jgong5/ATOM/issues/4430)).
@@ -197,7 +197,8 @@ Under the step roofline, ROOFLINE.md's
 [worked case](../../../scripts/compass/ROOFLINE.md#the-worked-case-deepseek-v41-flashs-p-dep4-and-d-dep8)
 searches 1P1D and 2P1D of P DEP4 and D DEP8 in its step 6. Under laws:
 
-DeepSeek-V4.1-Flash's P/D ratio study by Perry's method, on the team NFS under
+DeepSeek-V4.1-Flash's P/D ratio study by IRSW4, its decode step law from one server
+instead, on the team NFS under
 `/share_nfs/xingjche/c512opt/`: P DEP2 and D DEP8 at c = 512, 768 and 1280, an 18-point xPyD
 grid. Read its scripts for parameters; do not run them. They are bound to its nodes and its
 experiment tree, and its laws do not load at the branch's ATOM digest.
@@ -205,10 +206,10 @@ experiment tree, and its laws do not load at the branch's ATOM digest.
 | What | Where |
 |---|---|
 | Cell B records | `runsL/cbcal1` (designed segments), `runsL/cbcal1c` (c64 to c8 points); recorded by `perry/ours/goCB.sh` and `recCB.sh` |
-| Designs | `perry/ours/design_b8.py`, `design_pbadd8.py`: Perry's, adapted to this pair |
+| Designs | `perry/ours/design_b8.py`, `design_pbadd8.py`: IRSW4's, adapted to this pair |
 | Fits | `perry/ours/fitCB.sh` into `perry/ours/fitout/cbfit3`: each concurrency's tokens in `laws_c<C>.env`, the run switches in `switches.env` |
-| Decode law | `calD/`: `calD_go.sh`, `calD_rec.sh` |
+| Decode step law, from one server in place of IRSW4's fit | `calD/`: `calD_go.sh`, `calD_rec.sh` |
 | Checks before the grid | `perry/ours/val/` |
 | Grid | `gridq8.sh` with `irsw4/simIR.sh` |
 | Results | `analysis/perryA_grid_metrics.jsonl`, `analysis/errA*.txt` |
-| Perry's method | `perry/README.md`, `perry/RECIPE_zh.md`, `perry/CAL_DESIGN_zh.md` |
+| IRSW4, as the case took it | `perry/README.md`, `perry/RECIPE_zh.md`, `perry/CAL_DESIGN_zh.md` |
