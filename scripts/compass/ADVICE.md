@@ -417,7 +417,7 @@ IRSW4, PerryZhang01's calibration of a side pair
 ([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
 [D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)):
 designed real 1P1D records of the pair, fitted by IRSW4's tools
-([fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md)).
+([pair/](pair/README.md)).
 [PD_CONFIG_SEARCH.md, step 3](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4)
 takes it by hand until [#4692](https://github.com/jgong5/ATOM/issues/4692) lands
 its command. Until then, `compass advice` prints the older route for a P/D side,

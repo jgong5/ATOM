@@ -61,7 +61,7 @@ On the head of `origin/feature/atomcompass_new`:
   (the GPU container, the variables, the platform readings).
 - `atom/compass/design/19_adoption.md`, D109 to D123: the command, the space file, the results,
   the reuse check and xPyD.
-- [`scripts/compass/fit/dsv41_irsw4/README.md`](../../../scripts/compass/fit/dsv41_irsw4/README.md):
+- [`scripts/compass/pair/README.md`](../../../scripts/compass/pair/README.md):
   IRSW4's fit tools.
 - [`scripts/compass/calib/README.md`](../../../scripts/compass/calib/README.md): the designed
   one-server calibration the decode side takes.
