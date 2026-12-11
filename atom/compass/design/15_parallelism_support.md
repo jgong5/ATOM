@@ -944,8 +944,9 @@ CPU-only path (`08` D43.1).
   keyed by both widths (`run/memory.py`); a step linear law states each width above one in
   its engine config, so a run at another refuses it (`run/step_grid.py::keyed`); a step
   grid bundle refuses both, and `measure ops` and the capture of a split prefill (#4632)
-  refuse PCP; the step roofline prices a split prefill only for a model whose PCP form
-  `run/modules.py::_pcp` names, and refuses any other by name.
+  refuse PCP; the step roofline prices a split prefill only for a model with a PCP form
+  (`run/modules.py::PCP_FORMS`, DeepSeek-V4's), and refuses any other by name, and a
+  context kind whose share it does not price (`CONTEXT_KINDS`) by its kind.
   `17` D100 describes DCP's correction as an optional recipe of the step fit backend.
 
 ---
