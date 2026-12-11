@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`scripts/compass/fit/dsv41_irsw4/`: the fit tools behind DeepSeek-V4.1 Cell B / Cell C's IRSW4 calibration (wuhuikx/LLM-Booster#752),
+"""`scripts/compass/pair/`: the fit tools behind DeepSeek-V4.1 Cell B / Cell C's IRSW4 calibration (wuhuikx/LLM-Booster#752),
 each run on a tiny synthetic fixture. The expected numbers were computed by the tools' original versions (the ones
 the shipped params record by sha256, README.md) on these same fixtures, so a reformat or a path change that moved any
 fitted value fails here. CPU only, stdlib fixtures, a few seconds."""
@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-TOOLS = ROOT / "scripts" / "compass" / "fit" / "dsv41_irsw4"
+TOOLS = ROOT / "scripts" / "compass" / "pair"
 REL = 1e-9  # Python's float sum differs in the last bits across versions (3.12's compensated sum)
 
 

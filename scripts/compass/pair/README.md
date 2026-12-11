@@ -42,20 +42,20 @@ for 7df2238af, so the keys and tokens do not move.
 ```bash
 # r3k -> r3kps: the P host law (tree cd5fd9683, the one r3kps was fitted on; MODE burst)
 RUNS=$PKG/inputs/runs STORE=$PKG/inputs/store \
-  scripts/compass/fit/dsv41_irsw4/fit_host.sh $W/fits/parksave_on $T burst \
+  scripts/compass/pair/fit_host.sh $W/fits/parksave_on $T burst \
   'COMPASS_FIT_HOST_QUEUE=8:prefill.E,prefill.W_pre,prefill.E_out;16:prefill.W_inputs,prefill.W_launch,prefill.W_post;4:dummy.E' \
   COMPASS_FIT_HOST_EQUAL_RUNS=prefill.E,prefill.W_pre,prefill.E_out,prefill.W_launch,prefill.W_post \
   COMPASS_FIT_DUMMY_LOOP=1 COMPASS_FIT_ADMIT_PARK=1 COMPASS_FIT_SAVE_POLL=1
-python3 scripts/compass/fit/dsv41_irsw4/graft_law.py $W/laws/v2gA_h0bsq_r3k $W/laws/v2gA_h0bsq_r3kps \
+python3 scripts/compass/pair/graft_law.py $W/laws/v2gA_h0bsq_r3k $W/laws/v2gA_h0bsq_r3kps \
   $W/fits/parksave_on --kind host_laws --token 78e61d86647c --same http_intake
 # r3kps -> r3kpsC: the P step law (tree 07db70f49)
 RUNS=$PKG/inputs/runs STORE=$PKG/inputs/store MODEL=/models/dsv41 \
-  scripts/compass/fit/dsv41_irsw4/fit_steps.sh $W/fits/c07 $T COMPASS_FIT_COPY_CONTENTION=load
-python3 scripts/compass/fit/dsv41_irsw4/graft_law.py $W/laws/v2gA_h0bsq_r3kps $W/laws/v2gA_h0bsq_r3kpsC \
+  scripts/compass/pair/fit_steps.sh $W/fits/c07 $T COMPASS_FIT_COPY_CONTENTION=load
+python3 scripts/compass/pair/graft_law.py $W/laws/v2gA_h0bsq_r3kps $W/laws/v2gA_h0bsq_r3kpsC \
   $W/fits/c07 --kind step_linear_law --token 1ef15307edea --fit-env append \
   --label 'P step law 1ef15307edea refit by c2fix_f2p fit_f2p.sh c07'
 # check
-python3 scripts/compass/fit/dsv41_irsw4/repro_compare.py law $PKG/laws/v2gA_h0bsq_r3kpsC $W/laws/v2gA_h0bsq_r3kpsC \
+python3 scripts/compass/pair/repro_compare.py law $PKG/laws/v2gA_h0bsq_r3kpsC $W/laws/v2gA_h0bsq_r3kpsC \
   --map /var/tmp/perzhang_cellb2/runs=$PKG/inputs/runs --map <the original fit dirs>=<yours>
 ```
 
@@ -82,7 +82,7 @@ python3 scripts/compass/fit/dsv41_irsw4/repro_compare.py law $PKG/laws/v2gA_h0bs
 ## 2. `COMPASS_HTTP_ADMIT=dsv41_cal2`
 
 ```bash
-D=scripts/compass/fit/dsv41_irsw4; I=$PKG/inputs/admit
+D=scripts/compass/pair; I=$PKG/inputs/admit
 python3 $D/fit_admit.py head.json hi_c307=$I/real307.json.gz hi_c256=$I/real256.json.gz \
   caladdps_c307=$I/real_addps.json.gz cal_c64=$I/real_c64.json.gz cal_c32=$I/real_c32.json.gz
 python3 $D/fit_loop.py loop.json 2 cal=$PKG/inputs/runs/cal/real/prefill/steps,$I/coh_real_c64.json.gz \
@@ -107,14 +107,14 @@ python3 $D/repro_compare.py json atom/compass/admit_params/dsv41_cal2.json dsv41
 
 ```bash
 cd $PKG/inputs/aiperfstart   # fitted_on names rec/... relative paths, as the shipped file does
-python3 $T/scripts/compass/fit/dsv41_irsw4/aps_fit.py $W/aps_fit.json \
+python3 $T/scripts/compass/pair/aps_fit.py $W/aps_fit.json \
   rec/hi_c307_900.json.gz:rec/conv_41aac45c6fc96bfbe81ae15a4461ddac.json.gz \
   rec/hi_c256_900.json.gz:rec/conv_0cbd76697baed777abb301c412108ebb.json.gz \
   rec/caladdps_c307_900.json.gz:rec/conv_b5d3fba4b19e55a0f7bee01ec39da9af.json.gz \
   rec/cal_b48.json.gz:rec/conv_dd6ddcb3d2146c443b10ef107f695ccb.json.gz \
   rec/cal_pb64.json.gz:rec/conv_2c99e3497523c4611e5be2f53c177f12.json.gz \
   --miss-feats mb,convmb --miss-yield --boot 100 --seed 752 --boot-sweeps 1 --jobs 8
-python3 $T/scripts/compass/fit/dsv41_irsw4/mk_aps_params.py $W/aps_fit.json dsv41_cal2 $W/dsv41_cal2.json
+python3 $T/scripts/compass/pair/mk_aps_params.py $W/aps_fit.json dsv41_cal2 $W/dsv41_cal2.json
 ```
 
 - `aps_fit.py OUT REC[:CONVMETA] ... [--miss-feats F] [--miss-yield] [--boot N] [--seed S] [--jobs J] [--boot-sweeps K]`:
@@ -127,7 +127,7 @@ python3 $T/scripts/compass/fit/dsv41_irsw4/mk_aps_params.py $W/aps_fit.json dsv4
 ## 4. `COMPASS_P_WAKE=dsv41_cal1`
 
 ```bash
-python3 scripts/compass/fit/dsv41_irsw4/pwfit.py $PKG/inputs/pwake/wakes_real.json.gz
+python3 scripts/compass/pair/pwfit.py $PKG/inputs/pwake/wakes_real.json.gz
 #   => probe_s = 0.000000, phase2_s = 0.000518323, phase2_per_token_s = 8.800349e-09
 ```
 
@@ -139,7 +139,7 @@ JSON file: compare that line with the dict). The lookup law constants `L0`, `LK`
 
 ```bash
 HOST_TERMS='{"idle_group_period_s": 0.00542, "dp_wake_s": 0.00134}' \
-PYTHONPATH=$HEAD python3 scripts/compass/fit/dsv41_irsw4/rekey.py OLD_STORE NEW_STORE \
+PYTHONPATH=$HEAD python3 scripts/compass/pair/rekey.py OLD_STORE NEW_STORE \
   $(cd / && PYTHONPATH=$HEAD python3 -c 'from atom.compass.run import atom_digest; print(atom_digest())') \
   'rocm 7.2.4 / aiter <the image aiter> / rccl 2.27.7' 1ef15307edea 9d1144915c99 -- 78e61d86647c 81218f891e9b
 ```
@@ -169,7 +169,7 @@ itself compares equal) or DIFFERENT, a verdict line, exit 1 on any DIFFERENT.
 
 The shipped params record their fit tools by sha256. The files here are those tools reformatted for this repository's
 `black` / `ruff` gate (dict literals, context-managed files, `itertools.pairwise`, the sort of imports) and with their
-fixed paths made arguments; no fitted value moves (`tests/compass/test_fit_dsv41_irsw4.py` holds them to the
+fixed paths made arguments; no fitted value moves (`tests/compass/test_pair_tools.py` holds them to the
 originals' outputs, and the reproduction in LLM-Booster#799 ran both versions on the real inputs). So a params file
 made here records the sha256 of the file here, not the original's; `repro_compare.py --ignore fit_tool_sha256`.
 
@@ -191,4 +191,4 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 Not here: the extractors that turned the records into the derived inputs (intake dumps, cohorts, aiperf exports, wake
 dumps). Their outputs are in the data package with sha256; the package's inventory names each one's producer.
 
-Tests: `python -m pytest tests/compass/test_fit_dsv41_irsw4.py` (CPU, a few seconds; fixtures are synthetic).
+Tests: `python -m pytest tests/compass/test_pair_tools.py` (CPU, a few seconds; fixtures are synthetic).

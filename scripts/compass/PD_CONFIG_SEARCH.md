@@ -131,7 +131,7 @@ goes to the [FAQ](#faq-refusals-and-hangs) and to the user.
 The [Ruling on #4483](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129)
 calibrates a P/D side pair by PerryZhang01's IRSW4
 ([#4479](https://github.com/jgong5/ATOM/issues/4479)): designed real 1P1D records
-of the pair, fitted by [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md). Until
+of the pair, fitted by [pair/](pair/README.md). Until
 [#4692](https://github.com/jgong5/ATOM/issues/4692) lands its command, `compass
 advice` prints none of them, and the runs below are made by hand. Each takes the
 target's GPUs under the team's allocation (on pit2, a `gpool` lease, released
@@ -170,7 +170,7 @@ in the complete case, and start one only on the user's yes.
    --stop`.
 3. **The prefill side's laws**, on CPUs: `compass fit host` and `compass fit
    steps` on the Cell B and load records with the flags of
-   [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md)'s `fit_host.sh` and
+   [pair/](pair/README.md)'s `fit_host.sh` and
    `fit_steps.sh`, `router_s` and `kv_write_req_s` as stated hops, then its admit,
    start and wake parameters. Behind an encoding ingress, as the recipe's
    tokenizing one in front of the router, the host law is fitted per concurrency
@@ -372,7 +372,7 @@ recipe's own tree this way. Its record is `ALIGNMENT.md` in the case's directory
 `/share_nfs/xingjche/c512opt/`, from which its files below are named.
 
 **When it applies**: the user's tree prints another digest than the head's.
-`scripts/compass/fit/dsv41_irsw4/digest.py` computes one without importing ATOM. It
+`scripts/compass/pair/digest.py` computes one without importing ATOM. It
 reads a commit's `atom/` as `git archive` ships it into an empty directory `$D`, as
 the check reads the head (`atom/compass/run/__init__.py::committed_atom_digest`),
 and the `run/__init__.py` whose `COMPASS_ONLY` it leaves out: the tree's own, or the
@@ -380,7 +380,7 @@ head's for a tree without Compass:
 
 ```bash
 mkdir -p $D && git -C $T archive <commit> atom | tar -x -C $D
-python3 $T/scripts/compass/fit/dsv41_irsw4/digest.py $D/atom $T/atom/compass/run/__init__.py
+python3 $T/scripts/compass/pair/digest.py $D/atom $T/atom/compass/run/__init__.py
 ```
 
 The case's, in a CPU container:

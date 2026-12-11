@@ -53,7 +53,7 @@ compass advice SPACE OUT
 
 ## 3. 用 IRSW4 校准每一对 P/D 两侧
 
-[#4483 的 Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129) 规定 P/D 两侧用 PerryZhang01 的 IRSW4（[#4479](https://github.com/jgong5/ATOM/issues/4479)）校准：这一对的设计过的真实 1P1D 录制，用 [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md) 拟合。在 [#4692](https://github.com/jgong5/ATOM/issues/4692) 落地它的命令之前，`compass advice` 一条也不打印，下面的录制都要手工做。每一项都占用目标机型的 GPU，按团队的分配规则（pit2 上是 `gpool` 租约，用完即释放）。把每一项连同卡数和完整案例里的耗时给用户看，用户同意后才启动。
+[#4483 的 Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129) 规定 P/D 两侧用 PerryZhang01 的 IRSW4（[#4479](https://github.com/jgong5/ATOM/issues/4479)）校准：这一对的设计过的真实 1P1D 录制，用 [pair/](pair/README.md) 拟合。在 [#4692](https://github.com/jgong5/ATOM/issues/4692) 落地它的命令之前，`compass advice` 一条也不打印，下面的录制都要手工做。每一项都占用目标机型的 GPU，按团队的分配规则（pit2 上是 `gpool` 租约，用完即释放）。把每一项连同卡数和完整案例里的耗时给用户看，用户同意后才启动。
 
 | 录制 | 卡 | 完整案例中 |
 |---|---|---|
@@ -77,7 +77,7 @@ compass advice SPACE OUT
 
    decode 侧只开一个 API server：`compass record` 拒绝更多（[#4411](https://github.com/jgong5/ATOM/pull/4411)）。
 2. **负载录制**：同样的部署，一个 agentx 客户端在该负载下跑 recipe 的 traces，`client.sh REC/real --agentx --concurrency C --duration 900 --stop`。
-3. **prefill 侧的 laws**，在 CPU 上：在 Cell B 和负载录制上跑 `compass fit host` 和 `compass fit steps`，用 [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md) 的 `fit_host.sh` 和 `fit_steps.sh` 的参数，`router_s` 和 `kv_write_req_s` 作为声明的 hop；然后拟合它的 admit、start 和 wake 参数。前面有编码 ingress 时，比如 recipe 放在路由前面的分词 ingress，host law 改为每个并发拟合一次（第 5 项）。
+3. **prefill 侧的 laws**，在 CPU 上：在 Cell B 和负载录制上跑 `compass fit host` 和 `compass fit steps`，用 [pair/](pair/README.md) 的 `fit_host.sh` 和 `fit_steps.sh` 的参数，`router_s` 和 `kv_write_req_s` 作为声明的 hop；然后拟合它的 admit、start 和 wake 参数。前面有编码 ingress 时，比如 recipe 放在路由前面的分词 ingress，host law 改为每个并发拟合一次（第 5 项）。
 4. **decode 侧的 step law**，在 CPU 上：在 Cell B 和负载录制的 `decode/` 上跑 `compass fit steps`，和 IRSW4 的 [recipe](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7452110254) 拟合 DeepSeek-V4.1 的一样（`sD_A`，环境 `COMPASS_FIT_MOE_FOLDS=covered COMPASS_PREFILL_LABEL=record COMPASS_FIT_GRADED_ONLY=1`，约 54 min）。完整案例则用单服务设计校准得到它：在 decode 侧参数下的单个服务上做 [calib/README.md](calib/README.md) 的第 1 到 8 步。
 5. **每个并发**，用该并发的录制：
    - 前面有编码 ingress 时，比如 recipe 的，拟合 ingress 项和 prefill 侧的 host law：在录制的 ingress 写下的 stamps 上跑 `compass fit ingress`，然后跑第 3 项的 `compass fit host` 加 `--ingress`，指向该项的文件。DSV41_MI355.md 的 [encoding ingress 一节](DSV41_MI355.md#the-encoding-ingress-in-front-of-the-router-the-c1228-recipe-3720) 给出 stamps、参数和这次拟合需要的东西：
@@ -170,11 +170,11 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 上面的步骤仿真的是集成分支头部所带的 ATOM。law 的键包含录制所跑的那棵树的 ATOM digest（`atom/compass/run/__init__.py::atom_digest`），所以 law 只服务于和它的录制相同的 ATOM。完整案例就是这样仿真 recipe 自己的树的。它的记录是案例目录 `/share_nfs/xingjche/c512opt/` 下的 `ALIGNMENT.md`，下面案例的文件路径都相对于这个目录。
 
-**什么时候需要**：用户的树打印出的 digest 和集成分支头部的不同。`scripts/compass/fit/dsv41_irsw4/digest.py` 不导入 ATOM 就能算出 digest。它读一个提交的 `atom/`（按 `git archive` 导出到空目录 `$D`，和检查读头部的方式一样，`atom/compass/run/__init__.py::committed_atom_digest`），以及一个 `run/__init__.py`，用其中的 `COMPASS_ONLY` 决定跳过什么：用这棵树自己的；树里没有 Compass 时用头部的：
+**什么时候需要**：用户的树打印出的 digest 和集成分支头部的不同。`scripts/compass/pair/digest.py` 不导入 ATOM 就能算出 digest。它读一个提交的 `atom/`（按 `git archive` 导出到空目录 `$D`，和检查读头部的方式一样，`atom/compass/run/__init__.py::committed_atom_digest`），以及一个 `run/__init__.py`，用其中的 `COMPASS_ONLY` 决定跳过什么：用这棵树自己的；树里没有 Compass 时用头部的：
 
 ```bash
 mkdir -p $D && git -C $T archive <commit> atom | tar -x -C $D
-python3 $T/scripts/compass/fit/dsv41_irsw4/digest.py $D/atom $T/atom/compass/run/__init__.py
+python3 $T/scripts/compass/pair/digest.py $D/atom $T/atom/compass/run/__init__.py
 ```
 
 案例的结果，在 CPU 容器里：

@@ -43,7 +43,7 @@
   时间、读数，以及作为一次寻优的案例。
 - `scripts/compass/USER_QUICKSTART.md`（CPU 容器）和 `scripts/compass/QUICKSTART.md`（GPU 容器、变量、平台读数）。
 - `atom/compass/design/19_adoption.md` 的 D109 到 D123：命令、空间文件、结果、复用检查和 xPyD。
-- [`scripts/compass/fit/dsv41_irsw4/README.md`](../../../scripts/compass/fit/dsv41_irsw4/README.md)：
+- [`scripts/compass/pair/README.md`](../../../scripts/compass/pair/README.md)：
   IRSW4 的拟合工具。
 - [`scripts/compass/calib/README.md`](../../../scripts/compass/calib/README.md)：完整案例的 D 侧用的单机设计校准。
 - 模型自己的指南，比如 DeepSeek-V4.1-Flash 在 MI355X 上的
