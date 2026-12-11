@@ -312,14 +312,35 @@ def _draft(config, spec) -> dict:
     return {DRAFT: draft} if draft != target else {}
 
 
+#: The quant config attribute `pin_quantization` holds its hash on.
+PINNED = "compass_quantization"
+
+
+def pin_quantization(config) -> None:
+    """Hold `quantization(config)` on `config`'s quant config, once, as its
+    runner's target build leaves it, under a speculative config: ATOM builds
+    the drafter next, and a serial MTP drafter (`DeepSeekMTP`, `MiMoV2MTP`)
+    appends excludes to the target's quant config in place where its checkpoint
+    ships no scale for them, which the unbuilt config, as `--check` and the
+    store key it, never holds. Without one no drafter builds."""
+    if getattr(config, "speculative_config", None) is None:
+        return
+    held = config.quant_config
+    if getattr(held, PINNED, None) is None:
+        setattr(held, PINNED, quantization(config))
+
+
 def quantization(config) -> str:
     """The hash of `config`'s quantization config as its runner holds it, its
     layer names remapped to the model's modules as `ModelRunner.__init__` remaps
     them before it builds: by `remapped` where the runner has not, and as it is
     where the packed modules the remap leaves on it say it has, since a second
     remap can rename a name again. A config naming no layer, or with no remap,
-    has none to apply. Both reach the remap pickled by `_ByName`."""
+    has none to apply. Both reach the remap pickled by `_ByName`. Once a
+    runner's build pinned it (`pin_quantization`), the pinned hash."""
     held = config.quant_config
+    if (pinned := getattr(held, PINNED, None)) is not None:
+        return pinned
     if (
         hasattr(held, "remap_layer_name")
         and not hasattr(held, "packed_modules_mapping")
