@@ -81,9 +81,10 @@ CPU 上仿真每个可搜索的点，一个点可能要几个小时：有可搜�
 
 [#4483 的裁决](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129) 规定用 IRSW4 校准一对
 P/D 两侧。IRSW4 是 PerryZhang01 的校准方法（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、
-[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）：这一对的 Cell B 设计 1P1D 录制，用 IRSW4 工具拟合。[#4692](https://github.com/jgong5/ATOM/issues/4692)
-合入之前，`compass advice` 给 P/D 一侧打印的是 1P1D `calibrate.sh` 命令，即旧路线：按打印的原样展示它和它的
-说明，并讲明这一点。
+[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）：这一对的 Cell B 设计 1P1D 录制，用 IRSW4 工具拟合。两侧的卡在
+一个节点内、space 给出 `calibration_config` 时，`compass advice` 打印这一对的一条 `pair/calibrate.sh` 命令：
+按打印的原样展示它、它要求设置的节点变量（`STORE_RESET`、`RAILS`、`HARNESS_PYTHON`）和它的 GPU 时间（IRSW4
+的案例约占一个节点 4.5 小时）。更宽的一对，它打印为什么没有命令，录制手工跑。
 
 cell X 这一对和 IRSW4 录的参数逐项相同，它等 [#4691](https://github.com/jgong5/ATOM/issues/4691)，即
 [#4492 的裁决](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711) 规定的复现：把 IRSW4 的 law
@@ -129,8 +130,6 @@ SPACE 和 OUT 不变。
 
 ## 限制
 
-- 分侧的 P/D 校准：[#4692](https://github.com/jgong5/ATOM/issues/4692) 合入之前，`compass advice` 不打印 IRSW4
-  的命令；第 3 步手工跑。
 - 提前交接（early handoff）：在它的仿真进分支之前，xPyD 不包含用它的点
   （[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）。
 - 一对两侧超过一台机器：不打印命令；录制手工在两台机器上跑。
@@ -142,7 +141,6 @@ SPACE 和 OUT 不变。
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | 模型目录里的文件是链接，指向容器没挂载的路径 | 把链接的目标也只读挂进容器 |
-| 打印的 1P1D 命令附注 `no trace run, which compass record refuses of the prefill side` | `compass record --trace` 拒绝跑 DP rank 的 P 侧，所以 `calibrate.sh` 拟合不出它的 prefill | 走第 3 步的路线 |
 | `readings ...: measure, requirement 1: ... ATOM src` | store 里的读数是在另一棵树上测的 | 用户同意后，跑打印的 `compass measure memory` 命令 |
 | `refused: ... DeepSeek-V4.1 runtime does not support EPLB` | 分支上的 DeepSeek-V4.1 拒绝 EPLB | 问用户：作为偏离去掉 EPLB，或者这个候选不参加 |
 | `compass record` 拒绝大于 1 的 `--api-server-count` | 它的前端 worker 不记录 response id、tokenizer 行和 intake 时间戳（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制 |

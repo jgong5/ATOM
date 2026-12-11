@@ -44,16 +44,16 @@ ADVICE.md 的 [第 1 步](ADVICE.md#1-fill-the-space-file) 给出字段，以及
 compass advice SPACE OUT
 ```
 
-什么都没校准时，没有点被仿真：每个候选停在 ADVICE.md [状态表](ADVICE.md#each-candidates-state) 中的某个状态，结果是 `No recommendation`。同一对两侧上的所有形状得到同样的判定。P/D 候选某一侧缺 law 时，它的 `made by:` 不是一对 P/D 两侧的默认校准 IRSW4：这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。在 [#4692](https://github.com/jgong5/ATOM/issues/4692) 落地之前，它打印的是：
+什么都没校准时，没有点被仿真：每个候选停在 ADVICE.md [状态表](ADVICE.md#each-candidates-state) 中的某个状态，结果是 `No recommendation`。同一对两侧上的所有形状得到同样的判定。P/D 候选某一侧缺 law 时，它的 `made by:` 是这一对 P/D 两侧的 IRSW4 校准：这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。它打印的是：
 
-- 两侧的卡在一个节点内时，是一条 `calibrate.sh` 命令，即旧路线，它录制这一对，但不是 IRSW4（ADVICE.md 的 xPyD 一节）；
+- 两侧的卡在一个节点内、space 给出 `calibration_config` 时，是一条 [`pair/calibrate.sh`](pair/README.md) 命令（ADVICE.md 第 3 步），它录制这一对并拟合两侧；
 - 这一对超过一个节点时，是 `no calibrate.sh command:`，附它要的卡数和一个节点的卡数。
 
-两种情况都由第 3 步校准这一对。按打印原样汇报每个状态；refused 查 [FAQ](#faq拒绝和卡住)，并告诉用户。
+超过一个节点的一对，例如本页的这一对，由第 3 步手工校准。按打印原样汇报每个状态；refused 查 [FAQ](#faq拒绝和卡住)，并告诉用户。
 
 ## 3. 用 IRSW4 校准每一对 P/D 两侧
 
-[#4483 的 Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129) 规定 P/D 两侧用 PerryZhang01 的 IRSW4（[#4479](https://github.com/jgong5/ATOM/issues/4479)）校准：这一对的设计过的真实 1P1D 录制，用 [pair/](pair/README.md) 拟合。在 [#4692](https://github.com/jgong5/ATOM/issues/4692) 落地它的命令之前，`compass advice` 一条也不打印，下面的录制都要手工做。每一项都占用目标机型的 GPU，按团队的分配规则（pit2 上是 `gpool` 租约，用完即释放）。把每一项连同卡数和完整案例里的耗时给用户看，用户同意后才启动。
+[#4483 的 Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129) 规定 P/D 两侧用 PerryZhang01 的 IRSW4（[#4479](https://github.com/jgong5/ATOM/issues/4479)）校准：这一对的设计过的真实 1P1D 录制，用 [pair/](pair/README.md) 拟合。两侧的卡在一个节点内时，`compass advice` 打印一条命令完成全部录制（第 2 步）；更宽的一对，例如本页的这一对，它打印为什么没有命令，下面的录制要手工做。每一项都占用目标机型的 GPU，按团队的分配规则（pit2 上是 `gpool` 租约，用完即释放）。把每一项连同卡数和完整案例里的耗时给用户看，用户同意后才启动。
 
 | 录制 | 卡 | 完整案例中 |
 |---|---|---|
@@ -87,7 +87,7 @@ compass advice SPACE OUT
        --metrics REC/atomesh_end.prom --out FIT/ingress.json
      compass fit host <item 3's records and flags> --ingress FIT/ingress.json --out FIT/prefill-host
      ```
-   - decode 侧的 host laws（`compass fit host`）；
+   - decode 侧的 host laws（`compass fit host`）；打印的命令像 [`fit.sh`](pair/README.md#both-sides-laws-from-a-config-fitsh) 一样，用它的录制只拟合一次（[#4685](https://github.com/jgong5/ATOM/issues/4685)）；
    - KV 链路和 Store 条目：完整案例用自己的工具拟合，它们不在代码树里（`/share_nfs/xingjche/c512opt/fitL.sh`）；`scripts/compass/rdma_link.py` 可以用两个节点间的 benchmark 拟合链路。
 
 law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录制和拟合。寻优中的点开哪些 IRSW4 开关由 [#4693](https://github.com/jgong5/ATOM/issues/4693) 规定；完整案例每个点都开它的拟合写下的开关。
@@ -232,7 +232,6 @@ ADVICE.md 的 [Traps](ADVICE.md#traps) 列出每次寻优都会遇到的拒绝�
 
 ## 限制
 
-- P/D 两侧的 IRSW4 校准在 [#4692](https://github.com/jgong5/ATOM/issues/4692) 落地命令之前只能手工做。
 - 每侧只建模一个 API server：`atom/compass/` 下没有代码建模一侧的多个 API server，`compass record` 拒绝大于 1 的 `--api-server-count`（[#4411](https://github.com/jgong5/ATOM/pull/4411)），检查却一声不吭地放过它。完整案例的树建模了 recipe 的四个。
 - 打印的校准只用一个节点；超过一个节点的一对会打印为什么没有命令（[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
 - 不支持 early handoff 下的点（[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)），不能单独设定一侧中的某个实例，Store 容量不随并发缩放，点运行之前不估计墙钟时间（ADVICE.md 的 [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)）。

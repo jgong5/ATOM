@@ -18,7 +18,9 @@ entry, which every one of its points runs with: each starts a Store of its
 own at a port it draws itself. A candidate's ``deployment`` is ``single`` or
 ``<x>p<y>d``, x prefill and y decode instances, each instance of a side taking
 its blocks; each point's ``counts`` holds each side's number of instances. The
-space's calibration config joins the expansion, None when unset, and its
+space's calibration config, a side pair's, by a config's name in
+``scripts/compass/pair/`` or an absolute path, joins the expansion as given,
+None when unset, and its
 ``backend``, what prices each point's steps: `BACKENDS`' first, step linear
 laws, when unset, or the step roofline alone, which needs no law.
 
@@ -289,8 +291,10 @@ def _check(space: dict, where: str) -> None:
         ok = isinstance(commit, str) and COMMIT.fullmatch(commit)
         _is(f"{where}: commit", ok, "a commit's hash, 7 to 40 hex digits")
     if "calibration_config" in space:
-        ok = _absolute(space["calibration_config"])
-        _is(f"{where}: calibration_config", ok, "an absolute path")
+        given = space["calibration_config"]
+        ok = _absolute(given) or isinstance(given, str) and NAME.fullmatch(given)
+        what = "a config's name in scripts/compass/pair/ or an absolute path"
+        _is(f"{where}: calibration_config", ok, what)
     if "backend" in space:
         _is(f"{where}: backend", space["backend"] in BACKENDS, " or ".join(BACKENDS))
     at = f"{where}: workload"

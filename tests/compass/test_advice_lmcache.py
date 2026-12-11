@@ -402,7 +402,8 @@ def test_points_not_alike_measure_each_at_its_own_port_and_a_side_offloading_to_
     tmp_path, stubbed, monkeypatch  # noqa: F811
 ):
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
-    law_file(tmp_path, law(stubbed))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    law_file(tmp_path, law(stubbed, relay=True))
     shutil.rmtree(tmp_path / "store" / Kind.MEMORY_READINGS.value)
     side = {"deployment": "1p1d", "prefill": {"env": OFFLOAD}}
     scaled = {"env": OFFLOAD, "per_concurrency": {"--max-model-len": 512}}
