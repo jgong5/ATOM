@@ -263,35 +263,35 @@ def test_reap_frees_the_completed_and_holds_to_idle_and_a_destroy_cost_each():
 
 
 def test_without_the_batch_field_or_a_pipeline_nothing_changes():
-    on, off = run([batch(), batch()], ipc_hold=True, ipc_sync=True), run([batch(), batch()], ipc_sync=True)
+    on, off = run([batch(), batch()], price_ipc_holds=True, ipc_sync=True), run([batch(), batch()], ipc_sync=True)
     assert [(o.window, o.target, o.charge) for o in on] == [(o.window, o.target, o.charge) for o in off]
     assert all(o.holds is None for o in on)
-    assert all(o.holds is None for o in run([batch()], stage=None, ipc_hold=True, ipc_sync=True))
+    assert all(o.holds is None for o in run([batch()], stage=None, price_ipc_holds=True, ipc_sync=True))
 
 
 def test_ev_s_launch_rule_is_replaced_by_the_holds_not_added():
     ev = run([batch(), batch(sync="launch")], ipc_sync=True)
     assert ev[1].window[1] == pytest.approx(ev[1].target)  # EV alone: the flagged launch ends at its device end
-    hm = run([batch(hold=hold([], [])), batch(sync="launch", hold=hold([], []))], ipc_sync=True, ipc_hold=True)
+    hm = run([batch(hold=hold([], [])), batch(sync="launch", hold=hold([], []))], ipc_sync=True, price_ipc_holds=True)
     assert hm[1].window[1] == pytest.approx(hm[1].window[0] + 0.020) and hm[1].window[1] < hm[1].target
     assert hm[1].holds == []
 
 
 def test_a_send_entry_hold_ends_the_launch_at_the_device_s_idle():
-    (o,) = run([batch(hold=hold(rx=[], tx=[0.0], copy_free=0.5))], ipc_sync=True, ipc_hold=True)
+    (o,) = run([batch(hold=hold(rx=[], tx=[0.0], copy_free=0.5))], ipc_sync=True, price_ipc_holds=True)
     assert o.holds[0][2] == "tx" and o.window[1] == pytest.approx(max(o.target, 0.5) + DESTROY_S) and o.lists == ([], [])
 
 
 def test_a_receive_entry_hold_delays_the_launch():
-    a, b = run([batch(hold=hold(rx=[], tx=None)), batch(hold=hold(rx=[0.0], tx=None))], (3, 4), ipc_sync=True, ipc_hold=True)
+    a, b = run([batch(hold=hold(rx=[], tx=None)), batch(hold=hold(rx=[0.0], tx=None))], (3, 4), ipc_sync=True, price_ipc_holds=True)
     assert b.holds[0][2] == "rx" and b.window[0] == pytest.approx(a.target + DESTROY_S)
     assert b.window[1] == pytest.approx(a.target + DESTROY_S + 0.020)
 
 
 def test_kend_is_the_launch_end_before_the_holds_and_off_it_is_none():
-    (o,) = run([batch(hold=hold(rx=[], tx=[0.0], copy_free=0.5))], ipc_sync=True, ipc_hold=True, ipc_kend=True)
+    (o,) = run([batch(hold=hold(rx=[], tx=[0.0], copy_free=0.5))], ipc_sync=True, price_ipc_holds=True, ipc_kend=True)
     assert o.holds and o.window[1] > o.kend == pytest.approx(o.window[0] + 0.020)
-    (off,) = run([batch(hold=hold(rx=[], tx=[0.0], copy_free=0.5))], ipc_sync=True, ipc_hold=True)
+    (off,) = run([batch(hold=hold(rx=[], tx=[0.0], copy_free=0.5))], ipc_sync=True, price_ipc_holds=True)
     assert off.kend is None and off.window == o.window
 
 

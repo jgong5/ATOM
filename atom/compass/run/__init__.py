@@ -3799,7 +3799,7 @@ def runner(model_runner, tree) -> None:
             idle_period=host.get(IDLE_GROUP_PERIOD),
             ipc_sync=event_sync_on(),
             launch_pool=launch_pool,
-            **({"ipc_hold": True} if hold_on() else {}),
+            **({"price_ipc_holds": True} if hold_on() else {}),
             **({"ipc_kend": True} if kend_on() else {}),
         )
         if replay is not None:

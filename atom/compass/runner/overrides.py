@@ -529,7 +529,7 @@ class HostDeviceRecurrence:
         idle_period=None,
         ipc_sync=False,
         launch_pool=None,
-        ipc_hold=False,
+        price_ipc_holds=False,
         ipc_kend=False,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
@@ -544,7 +544,7 @@ class HostDeviceRecurrence:
         # batch's ``compass_ipc_hold`` in place of `pp_send.EVENT_SYNC`'s launch
         # rule; `ipc_holds`, the last forward's holds ``(start, end, site)``,
         # and `ipc_hold_lists`, its lists after them; None where it priced none.
-        self.ipc_hold = bool(ipc_hold)
+        self.ipc_hold = bool(price_ipc_holds)
         self.ipc_holds = None
         self.ipc_hold_lists = None
         self._aux_hold = -math.inf
