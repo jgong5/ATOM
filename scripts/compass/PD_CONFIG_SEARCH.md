@@ -170,8 +170,8 @@ in the complete case, and start one only on the user's yes.
    --stop`.
 3. **The prefill side's laws**, on CPUs: `compass fit host` and `compass fit
    steps` on the Cell B and load records with the flags of
-   [pair/](pair/README.md)'s `fit_host.sh` and
-   `fit_steps.sh`, `router_s` and `kv_write_req_s` as stated hops, then its admit,
+   [pair/](pair/README.md)'s `dsv41.json` prefill fits, as `fit.sh` builds them,
+   `router_s` and `kv_write_req_s` as stated hops, then its admit,
    start and wake parameters. Behind an encoding ingress, as the recipe's
    tokenizing one in front of the router, the host law is fitted per concurrency
    instead (item 5).

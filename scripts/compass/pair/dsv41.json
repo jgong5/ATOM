@@ -1,0 +1,91 @@
+{
+  "records": {
+    "store_unit_bytes": 1376278201,
+    "points": {
+      "cal": [
+        {"point": "sd", "seed": 101, "store": 64},
+        {"point": "sp", "seed": 102, "store": 64},
+        {"point": "b40", "seed": 103, "store": 64},
+        {"point": "b48", "seed": 104, "store": 64},
+        {"point": "ldp", "seed": 111, "store": 64},
+        {"point": "ldl", "seed": 112, "store": 64, "keep_store": true},
+        {"point": "ldl2", "seed": 113, "store": 64, "keep_store": true},
+        {"point": "pb64", "seed": 114, "store": 64},
+        {"point": "c64:600", "seed": 105, "warmup": 2, "store": 64},
+        {"point": "c32:600", "seed": 106, "warmup": 2, "store": 32},
+        {"point": "c16:600", "seed": 107, "warmup": 2, "store": 16},
+        {"point": "c8:600", "seed": 108, "warmup": 2, "store": 8}
+      ],
+      "hi": [
+        {"point": "c307:900", "seed": 117, "warmup": 10, "store": 307},
+        {"point": "c256:900", "seed": 110, "warmup": 2, "store": 256}
+      ],
+      "caladdps": [
+        {"point": "c307:900", "seed": 120, "warmup": 10, "store": 307}
+      ],
+      "addp": [
+        {"point": "pbadd", "seed": 119, "store": 64}
+      ],
+      "check": [
+        {"point": "c307:900", "seed": 117, "warmup": 10, "store": 307}
+      ]
+    }
+  },
+  "fits": {
+    "prefill": {
+      "host": {
+        "env": {
+          "COMPASS_FIT_GRADED_ONLY": "1",
+          "COMPASS_FIT_HOST_QUEUE": "8:prefill.E,prefill.W_pre,prefill.E_out;16:prefill.W_inputs,prefill.W_launch,prefill.W_post;4:dummy.E",
+          "COMPASS_FIT_HOST_EQUAL_RUNS": "prefill.E,prefill.W_pre,prefill.E_out,prefill.W_launch,prefill.W_post",
+          "COMPASS_FIT_DUMMY_LOOP": "1",
+          "COMPASS_FIT_ADMIT_PARK": "1",
+          "COMPASS_FIT_SAVE_POLL": "1"
+        },
+        "client_runs": {
+          "cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"],
+          "hi": ["c256:900", "c307:900"]
+        },
+        "burst_runs": {"cal": ["sd", "b40", "b48", "pb64"]},
+        "stated_hops": {"router_s": 0.0015, "kv_write_req_s": 0.000106}
+      },
+      "steps": {
+        "env": {
+          "COMPASS_PREFILL_LABEL": "record",
+          "COMPASS_FIT_GRADED_ONLY": "1",
+          "COMPASS_FIT_MOE_FOLDS": "covered",
+          "COMPASS_FIT_PREFILL_SEQS_HINGE": "12",
+          "COMPASS_FIT_COPY_CONTENTION": "load"
+        },
+        "client_runs": {
+          "cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"],
+          "hi": ["c256:900", "c307:900"]
+        },
+        "ladder_runs": {"cal": {"ldl": [64], "ldl2": [64]}},
+        "contention_runs": {"caladdps": ["c307:900"]},
+        "flags": ["--peer-share", "--keep-peer-tail"]
+      }
+    },
+    "decode": {
+      "host": {
+        "env": {"COMPASS_FIT_GRADED_ONLY": "1"},
+        "client_runs": {
+          "cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"],
+          "hi": ["c256:900", "c307:900"]
+        }
+      },
+      "steps": {
+        "env": {
+          "COMPASS_FIT_MOE_FOLDS": "covered",
+          "COMPASS_PREFILL_LABEL": "record",
+          "COMPASS_FIT_GRADED_ONLY": "1"
+        },
+        "client_runs": {
+          "cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"],
+          "hi": ["c256:900", "c307:900"]
+        },
+        "ladder_runs": {"cal": {"ldl": [64], "ldl2": [64]}}
+      }
+    }
+  }
+}
