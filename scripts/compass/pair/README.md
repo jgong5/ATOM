@@ -263,9 +263,12 @@ python3 $T/scripts/compass/pair/derive_admit.py seg real_c64 cal/real/prefill/st
   of COHORT sent in the S seconds (1) from AT seconds after its first send, split at STEPS' intake stamps; `real_c64`,
   `real_c32` and `real_addps` in the package, each at AT 300. `real307` and `real256` came from an earlier version of
   the original that is not kept, so they are not derived here.
-- A sequence's id is its routes line's index, as the original joined them; two requests routed together can take
-  each other's ids, and such a row's route, hand-off and receipt are its neighbour's (`stats`' `handoff_tok_mismatch`
-  counts them). No row of the three shipped segments is one, and `fit_loop.py` reads none of those fields.
+- Routes line i is taken as sequence i's, as the original joined them. Two requests routed together can swap ids,
+  and each row then holds the other's line, hand-off and receipt, and its segment the other's intake stamps (`stats`
+  counts them under `bad_rank` and `handoff_tok_mismatch`). Shipped segments `fit_admit.py` reads hold such rows:
+  `real_c64` k 2886 and 2887, `real_addps` k 5698 to 5700, 5773, 5841 and 5842, and `real307` and `real256` five each;
+  `real_c32` none. Without them `fit_admit.py` still fits 6.0 ns/B. The join by the routed sequence's id is
+  jgong5/ATOM#4708.
 
 On the package's records, the four shipped cohorts and the three segments each equal the shipped file, decompressed
 (jgong5/ATOM#4688).
