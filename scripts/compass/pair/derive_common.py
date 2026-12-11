@@ -8,13 +8,23 @@ one node both sides and the client ran on, so they compare as they are."""
 
 import gzip
 import json
+import re
 from pathlib import Path
+
+RANK = re.compile(r"dp(\d+)\.jsonl")
 
 
 def dump(out, obj):
     """OBJ as one gzipped JSON document at OUT."""
     with gzip.open(out, "wt") as f:
         json.dump(obj, f)
+
+
+def dp_ranks(steps):
+    """The DP ranks a steps dir records, one step file dp<r>.jsonl each, in order."""
+    return sorted(
+        int(m[1]) for p in Path(steps).iterdir() if (m := RANK.fullmatch(p.name))
+    )
 
 
 def jl(path):

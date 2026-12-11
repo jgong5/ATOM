@@ -6,13 +6,15 @@ the records and writes OUT alone, one gzipped JSON document.
 
   derive_admit.py cohort NAME DEPLOY POINT --out OUT.json.gz
       The cohort `fit_loop.py` reads: every sequence the prefill side of DEPLOY, a `deploy.sh record` deployment dir
-      (prefill/, decode/), ran, with its DP rank, its routes.jsonl line (line i routes sequence i), the frontend's
+      (prefill/, decode/), ran, with its DP rank, its routes.jsonl line, the frontend's
       hand-off to the engine (that line's `send` in intake.stamps), the engine's receipt (line k of
       steps/dp<r>.handoff.jsonl is the k-th route to rank r), each chunk (entry, exit, tokens), the exit of the step
       naming it done, its computed, prompt and Store-loaded tokens, and the response id its KV transfer to the decode
       side names. A request POINT's client profiled adds its client send, TTFT, tokens, conversation and turn. `T0`
       is POINT's first profiled send; `stats` counts the routes, the sequences joined, those whose line's rank did
-      not run them and the receipts whose prompt tokens are not the sequence's.
+      not run them and the receipts whose prompt tokens are not the sequence's. Line i is taken as sequence i's, as
+      IRSW4's original joined them; two requests routed together can swap ids, and then each row holds the other's
+      line, hand-off and receipt (jgong5/ATOM#4708).
   derive_admit.py seg NAME STEPS COHORT AT --out OUT.json.gz [--win S]
       The intake segments `fit_admit.py` reads: each profiled request of COHORT sent in [T0 + AT, T0 + AT + S) s
       (S = 1), split by the intake stamps of STEPS, the same prefill side's steps dir, into the API server's passes:
@@ -26,13 +28,11 @@ import argparse
 import bisect
 import gzip
 import json
-import re
 from collections import defaultdict
 from pathlib import Path
 
-from derive_common import dump, is_sim, jl, profiling
+from derive_common import dp_ranks, dump, is_sim, jl, profiling
 
-RANK = re.compile(r"dp(\d+)\.jsonl")
 # the most a hand-off to the engine (send) may start after its tokenizer wait ends, for the join's check
 SEND_AFTER_WAIT_NS = 50 * 10**6
 
@@ -45,7 +45,7 @@ def cohort(name, deploy: Path, point: Path, out):
         )
     req = profiling(point)
     t0 = min(r["send_ns"] for r in req.values())
-    ranks = sorted(int(m[1]) for p in st.iterdir() if (m := RANK.fullmatch(p.name)))
+    ranks = dp_ranks(st)
     xfer = {
         (t["remote_dp_rank"], t["transfer_id"]): t["response_id"]
         for t in jl(deploy / "decode" / "steps" / "transfers.jsonl")
@@ -96,8 +96,8 @@ def cohort(name, deploy: Path, point: Path, out):
         j = count[r]
         count[r] += 1
         if (r, i) not in seqs:
-            # sequence i is line i's, but two requests routed together can take each other's ids, on one rank or
-            # on two; where line i's rank holds no sequence i, the line joins sequence i on the rank that has one
+            # line i is taken as sequence i's (two requests routed together can swap ids: #4708); where line i's
+            # rank holds no sequence i, the line joins sequence i on the rank that has one
             alt = [q for q in ranks if (q, i) in seqs]
             if not alt:
                 continue
