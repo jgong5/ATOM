@@ -7,6 +7,7 @@
 #
 # Usage: client.sh OUT --traces A-B --concurrency C [--duration S] [--after DIR]... [--stop]
 #        client.sh OUT --agentx --concurrency C [--duration S] [--after DIR]... [--stop]
+#        client.sh OUT --recipe --concurrency C [--duration S] [--after DIR]... [--stop]
 #        client.sh OUT --sweep --traces A-B --stop
 #   OUT              the server's --out, whose server.json names its URL and,
 #                    for a simulated server, its run file; a deploy.sh OUT's
@@ -30,6 +31,17 @@
 #                    the chat template applied, and against a real server
 #                    aiperf's scrape of its /metrics, which InferenceX takes
 #                    hit rates from
+#   --recipe         --agentx as the DeepSeek-V4.1-Flash P/D recipe's AgentX
+#                    client sends it (recipes/DeepSeek-V4.1-Flash-PD.md, every
+#                    point's aiperf command): the scenario's flags above less
+#                    --apply-chat-template, which the recipe does not pass
+#                    (aiperf's default is off), plus --num-dataset-entries,
+#                    every trace in TRACES (the recipe's 393, the whole
+#                    semianalysis_cc_traces_weka_062126 corpus, which TRACES
+#                    holds as its traces.jsonl), --failed-request-threshold
+#                    0.1, --slice-duration 1.0, --stats-interval 30,
+#                    --tokenizer-trust-remote-code, temperature 1 beside
+#                    ignore_eos, and no scrape of /metrics, real or simulated
 #   --after DIR      DIR is the OUT of an earlier client.sh run against the
 #                    same servers, ended and its export written; the export
 #                    names it, relative to OUT, so grading takes the steps of
@@ -96,12 +108,12 @@
 set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
-USAGE="usage: client.sh OUT --traces A-B --concurrency C [--duration S] [--after DIR]... [--stop] | OUT --agentx --concurrency C [--duration S] [--warmup-per-lane N] [--after DIR]... [--stop] | OUT --sweep --traces A-B --stop"
+USAGE="usage: client.sh OUT --traces A-B --concurrency C [--duration S] [--after DIR]... [--stop] | OUT --agentx|--recipe --concurrency C [--duration S] [--warmup-per-lane N] [--after DIR]... [--stop] | OUT --sweep --traces A-B --stop"
 bad() { echo "client: $1; $USAGE" >&2; exit 2; }
 fail() { echo "client: $1" >&2; exit 1; }
 ROOT=$(compass_tree_root) || exit $?
 (($#)) && [[ $1 != -* ]] || bad "no OUT"
-OUT=$1 stop=0 sweep=0 agentx=0 after=()
+OUT=$1 stop=0 sweep=0 agentx=0 recipe=0 after=()
 shift
 while (($#)); do
     case $1 in
@@ -114,7 +126,8 @@ while (($#)); do
     --duration) [[ ${2-} =~ ^[1-9][0-9]*$ ]] || bad "--duration takes whole seconds"; duration=$2; shift ;;
     --stop) stop=1 ;;
     --sweep) sweep=1 ;;
-    --agentx) agentx=1 ;;
+    --agentx) agentx=1 mode=--agentx ;;
+    --recipe) agentx=1 recipe=1 mode=--recipe ;;
     --warmup-per-lane) [[ ${2-} =~ ^(0|[1-9][0-9]*)$ ]] || bad "--warmup-per-lane takes a whole number"; warmup=$2; shift ;;
     --after)
         [[ -s ${2-}/artifacts/client_run.json ]] || bad "--after takes the OUT of an earlier client run that wrote its export"
@@ -126,7 +139,7 @@ while (($#)); do
 done
 [[ -z ${warmup-} ]] || ((agentx)) || bad "--warmup-per-lane is the agentx scenario's warmup, and takes --agentx"
 if ((agentx)); then
-    ((!sweep)) && [[ -z ${first-} ]] || bad "--agentx takes every trace, and neither --traces nor --sweep"
+    ((!sweep)) && [[ -z ${first-} ]] || bad "$mode takes every trace, and neither --traces nor --sweep"
     [[ -n ${c-} ]] || bad "--concurrency is required"
     need=(MODEL TRACES HARNESS_PYTHON)
 elif ((sweep)); then
@@ -146,7 +159,16 @@ if ((agentx)); then
     first=0 duration=${duration:-3600} random_seed=42
     agentx_args=(--trajectory-start-min-ratio 0.25 --trajectory-start-max-ratio 0.75
         --warmup-requests-per-lane "${warmup:-10}" --agentic-warmup-grace-period 1800
-        --trace-idle-gap-cap-seconds 300 --system-idle-gap-cap-seconds 10 --apply-chat-template)
+        --trace-idle-gap-cap-seconds 300 --system-idle-gap-cap-seconds 10)
+    if ((recipe)); then
+        # The recipe's aiperf command: no chat template, its dataset's every
+        # trace, its thresholds, temperature 1 and no scrape (below).
+        agentx_args+=(--num-dataset-entries $((last + 1)) --failed-request-threshold 0.1
+            --slice-duration 1.0 --stats-interval 30 --tokenizer-trust-remote-code
+            --extra-inputs temperature:1)
+    else
+        agentx_args+=(--apply-chat-template)
+    fi
 fi
 duration=${duration:-1800}
 
@@ -242,13 +264,13 @@ n=$(find "$OUT/client/traces" -type f | wc -l)
 read -rd '' -a extra <<<"${AIPERF_EXTRA_ARGS-}" || :
 [[ " ${extra[*]} " =~ \ --random-seed[\ =] ]] && seed=() || seed=(--random-seed "${random_seed:-20260707}")
 # aiperf's scrape of the server's /metrics changes what aiperf writes, not what
-# it sends. Base mode turns it off in the hashed arguments, as its graded runs
-# recorded them; --agentx leaves it out of them, as the export level, so a real
-# and a simulated run hash alike: on against a real server, as InferenceX's
-# agentx client runs it, off against a simulated one, whose compass-harness
-# refuses it.
+# it sends. Base mode and --recipe turn it off in the hashed arguments, as their
+# graded runs recorded them; --agentx leaves it out of them, as the export
+# level, so a real and a simulated run hash alike: on against a real server, as
+# InferenceX's agentx client runs it, off against a simulated one, whose
+# compass-harness refuses it.
 hashed_scrape=(--no-server-metrics) scrape=()
-if ((agentx)); then
+if ((agentx && !recipe)); then
     hashed_scrape=()
     [[ -z $run_file ]] || scrape=(--no-server-metrics)
 fi

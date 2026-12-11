@@ -36,7 +36,13 @@ write completes on its rank pair's `Link`, which moves the pair's writes one
 at a time, each its blocks and, as Mooncake moves a DeepSeek-V4 request's, its
 state slot and then its staging row, priced by the `TransferModel` bound at
 ``kv_transfer_config[TRANSFER_KEY]``, or returned, as the connector is built, by
-a callable bound there. Both ends feed it the same writes in the
+a callable bound there. A block is one entry of decode's block table,
+``block_size x dcp`` tokens under DCP. A TP1 producer's is priced at what it
+sends for it to every decode rank (`atom.compass.run._planned_transfer`): to a
+TP4 DCP4 decode four of its pages, one a rank, and to a TP4 MLA decode without
+DCP four copies of one. A producer rank above TP1 keeps one decode rank's
+block, though it may serve several (#4639).
+Both ends feed the model the same writes in the
 same order, so write-done is not a message: both already know its time. The write
 request travels over the zmq address at ``kv_transfer_config[WRITE_REQ_KEY]``,
 which prefill binds and decode connects to.

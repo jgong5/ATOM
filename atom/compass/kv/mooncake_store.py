@@ -2065,11 +2065,10 @@ class DeferredLanes:
         start = max(now, lanes[j][0])
         end = start + (fixed + per_chunk * chunks if chunks else 0.0)
         order = next(base._order)
-        if k == 0:
-            c = base._copied["load"]
-            c.update(copies=1, chunks=chunks)
-            c["seconds"] += end - start
-            c["waited"] += start - now
+        c = base._copied[k]["load"]
+        c.update(copies=1, chunks=chunks)
+        c["seconds"] += end - start
+        c["waited"] += start - now
         if not chunks:
             lanes[j] = [end, None]
             heapq.heappush(base._due, (end, order, k, "load", req, lease))
@@ -2094,6 +2093,5 @@ class DeferredLanes:
             self._lanes[k][j] = [done, None]
         base = self._base
         heapq.heappush(base._due, (done, order, k, "load", req, lease))
-        if k == 0:
-            base._copied["load"]["seconds"] += done - end
+        base._copied[k]["load"]["seconds"] += done - end
         return []

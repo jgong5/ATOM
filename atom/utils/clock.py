@@ -244,6 +244,8 @@ class LPRuntime:
         self.steps: list[tuple] = []  # (kind, t, G, n) taken since its last call
         self.asked = False  # a next-event request is out, its grant not taken
         self._idle_calls = 0  # `calls` when the step loop last passed its idle point
+        # The owner took a released inline message since its loop's idle point.
+        self.took_inline = False
         # Under a decode lead: each promise told the authority, channel ->
         # no send there before it, and those made since, which ride the next
         # request; a prefill engine's channel for its finishing outputs, where
@@ -312,9 +314,16 @@ class LPRuntime:
         )
 
     @property
-    def idle_calls(self) -> int:
+    def idle_calls(self) -> int | None:
         """`calls` when the step loop last passed its idle point
-        (`atom.utils.clock.idle`)."""
+        (`atom.utils.clock.idle`), or None while the pass since took a released
+        inline message and another still waits untaken. `idle` reads a pass
+        that made no clock call as one that ran nothing, and waits for the
+        LP's next event; a pass that took a message ran it, and the loop takes
+        the next one at once, so the LP is not idle (#4631). Here, not in
+        `idle`, which is in `atom_digest`."""
+        if self.took_inline and self.inline_pending():
+            return None
         return self._idle_calls
 
     @idle_calls.setter
@@ -335,6 +344,7 @@ class LPRuntime:
         ):
             value = self.calls
         self._idle_calls = value
+        self.took_inline = False
 
     def promise(self, ch: str, t: float, at_once: bool = False) -> bool:
         """Promise no send on `ch` before `t`. It rides the next request and
@@ -853,6 +863,7 @@ class LPRuntime:
             self.arrived[ch].add(seq)
             self.unread[ch].discard(seq)
             self.count_done_locked(ch, seq)
+            self.took_inline = True
 
     def inline_pending(self) -> bool:
         """Is there a released inline message not yet taken?"""
@@ -1038,6 +1049,7 @@ class WrappedSocket:
         if arrival is not None:
             with self.rt.lock:
                 self.rt.count_done_locked(ch, seq)
+                self.rt.took_inline = True
         return payload
 
     def poll(self, timeout_ms: int | None = None) -> bool:

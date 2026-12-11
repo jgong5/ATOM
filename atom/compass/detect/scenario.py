@@ -27,6 +27,10 @@ Each OUT_DIR holds one run of one run file, each under its own
   count and send parts: each stage's TAR rows and the pipeline's releases are
   `stage_timelines`'.
 
+Both pipeline checks skip the head's metadata sends that held no request,
+which its LP file lists (`pp_send.list_requestless`): no stage runs a forward
+for one.
+
 The CLI checks the runs and the records it is given; the traffic's view is a
 harness's, so `sent` is for callers that hold one.
 """
@@ -47,6 +51,7 @@ from atom.compass.clock import ARRIVAL, TAR
 from atom.compass.detect.determinism import CONFIGURATION_PREFIX, compare_step_tables
 from atom.compass.parity import read
 from atom.compass.run import (
+    LP_FILE,
     RAPIDSERVE,
     STEP_TABLE_FILE,
     SUMMARY_FILE,
@@ -54,6 +59,7 @@ from atom.compass.run import (
     entries,
 )
 from atom.compass.runner.pp_send import (
+    REQUESTLESS,
     carrier_models,
     gloo_wake,
     is_rendezvous,
@@ -210,13 +216,15 @@ def _first_diff(row: str, want, got, model="the pipeline") -> list[str]:
     return []
 
 
-def pipeline_timeline(table: str) -> list[str]:
+def pipeline_timeline(table: str, requestless=None) -> list[str]:
     """Each stage's forward n against the stage before's send n, one failure
     a line; none at pipeline width one. It checks order on the step table's
     rows and recomputes no time: a receive or a forward of the wrong length
     passes.
 
-    The head's forward n starts when it sends ``meta#pp1`` seq n. A stage's
+    `requestless` maps a pipeline head's LP to the seqs of its metadata sends
+    that held no request (`_forwards`). The head's forward n starts when it
+    sends ``meta#pp1`` seq n, counted past those. A stage's
     send n leaves no earlier than its forward n starts and its send n-1
     completes, read from the ``pp_ack`` the stage after returned. The stage
     after takes its batch n on ``meta#pp<k>`` and then receives its
@@ -235,8 +243,21 @@ def pipeline_timeline(table: str) -> list[str]:
     for head in (lp for lp in lps if lp.endswith("-pp0")):
         engine = head.removesuffix("-pp0")
         pp = sum(lp.startswith(f"{engine}-pp") for lp in lps)
+        _forwards(arrived, engine, pp, (requestless or {}).get(head, ()))
         failed += _pipeline_order(engine, pp, channels, tars, arrived)
     return failed
+
+
+def _forwards(arrived, engine: str, pp: int, requestless) -> None:
+    """Number each ``meta#pp<k>`` of the pipeline ``<engine>-pp<k>`` in
+    `arrived` by forward, past the seqs in `requestless`: the head's sends of
+    a batch with no request, a KV connector's work alone, for which no stage
+    runs a forward."""
+    skip = set(requestless)
+    for k in range(1, pp):
+        ch = f"{engine}-pp0->{engine}-pp{k}:meta#pp{k}"
+        kept = [a for n, a in sorted(arrived[ch].items()) if n not in skip]
+        arrived[ch] = dict(enumerate(kept))
 
 
 def _begun(tars, t: float) -> tuple[float, bool]:
@@ -276,11 +297,14 @@ def _pipeline_order(engine: str, pp: int, channels, tars, arrived) -> list[str]:
     return failed
 
 
-def stage_timelines(table: str, engine: str, stages, layers: int, parts) -> list[str]:
+def stage_timelines(
+    table: str, engine: str, stages, layers: int, parts, requestless=()
+) -> list[str]:
     """The pipeline ``<engine>-pp<k>``'s TAR rows and its ``meta``, ``pp_data``,
     ``pp_ack`` and ``tokens`` releases, computed under a constant step stub
     with no host laws, against the step table's: the first that differs, a
-    line per stage and channel.
+    line per stage and channel. The table's ``meta`` releases are counted
+    past `requestless`, the head's sends with no request (`_forwards`).
 
     `stages` holds each stage's steps on DP rank 0 (`atom.compass.parity.read`),
     `layers` the model's layer count, and `parts(tokens)` a stage's send of a
@@ -310,6 +334,7 @@ def stage_timelines(table: str, engine: str, stages, layers: int, parts) -> list
     run, got, arrived = _rows(table)
     stub, channels = Coefficients(**run.get("step_stub", {})), channel_table(run)
     pp, lp = len(stages), [f"{engine}-pp{k}" for k in range(len(stages))]
+    _forwards(arrived, engine, pp, requestless)
     if not stub.shape_blind or any(h.get("laws") for h in entries(run, "host")):
         return [
             f"{engine}: a timeline is computed for a constant step stub with no host laws"
@@ -506,17 +531,31 @@ def _timeline(table: str, lp: str, record, defer: bool = True) -> list[str]:
     return _first_diff(f"{lp}: TAR row", want, tars, "the constant stub")
 
 
+def _requestless(directory: Path) -> dict:
+    """Each pipeline head's LP to the metadata sends its LP file in
+    `directory` lists as holding no request."""
+    prefix, suffix = LP_FILE.split("{}")
+    listed = {}
+    for path in directory.glob(LP_FILE.format("*-pp0")):
+        said = json.loads(path.read_text())
+        if REQUESTLESS in said:
+            head = path.name.removeprefix(prefix).removesuffix(suffix)
+            listed[head] = said[REQUESTLESS]
+    return listed
+
+
 def check_run(out_dirs, sent=None, taken=(), records=None, pipeline=None) -> list[str]:
     """Every failed check over the runs in `out_dirs`, one line each. A record
     holding stages above 0 is a pipeline's: `pipeline` is `stage_timelines`'
     ``(layers, parts)``."""
     out_dirs = [Path(d) for d in out_dirs]
     tables = [(d / STEP_TABLE_FILE).read_text() for d in out_dirs]
+    listed = [_requestless(d) for d in out_dirs]
     failed = []
-    for d, table in zip(out_dirs, tables):
+    for d, table, requestless in zip(out_dirs, tables, listed):
         summary = json.loads((d / SUMMARY_FILE).read_text())
         failed += [f"{d}: {f}" for f in _run_properties(table, summary)]
-        failed += [f"{d}: {f}" for f in pipeline_timeline(table)]
+        failed += [f"{d}: {f}" for f in pipeline_timeline(table, requestless)]
     for d, table in zip(out_dirs[1:], tables[1:]):
         code, report = compare_step_tables(tables[0], table, str(out_dirs[0]), str(d))
         if code:
@@ -536,7 +575,8 @@ def check_run(out_dirs, sent=None, taken=(), records=None, pipeline=None) -> lis
             )
         else:
             stages = [s[0] for s in stages]
-            failed += stage_timelines(tables[0], lp, stages, *pipeline)
+            requestless = listed[0].get(f"{lp}-pp0", ())
+            failed += stage_timelines(tables[0], lp, stages, *pipeline, requestless)
     return failed
 
 

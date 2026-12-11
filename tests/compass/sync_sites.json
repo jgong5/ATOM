@@ -78,6 +78,18 @@
    "mechanism_why": "arithmetic inside the cost backend, which cannot park"
   },
   {
+   "id": "atom/compass/backends/step_roofline.py::_moe::reduce_scatter(width, rows * hidden * act)::collective#0",
+   "file": "atom/compass/backends/step_roofline.py",
+   "symbol": "_moe",
+   "call": "reduce_scatter",
+   "expr": "reduce_scatter(width, rows * hidden * act)",
+   "shape": "collective",
+   "peer": "none",
+   "why": "a work primitive that counts the bytes a MoE merged over a prefill context-parallel group reduce-scatters its output back with, so the step roofline can price it; nothing is sent",
+   "mechanism": "K9",
+   "mechanism_why": "arithmetic inside the cost backend, which cannot park"
+  },
+  {
    "id": "atom/compass/backends/step_roofline.py::_moe::all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[0]])::collective#0",
    "file": "atom/compass/backends/step_roofline.py",
    "symbol": "_moe",
@@ -569,6 +581,18 @@
    "why": "a non-last pipeline stage's send of its forward's output to the next stage, made by the stage loop after the forward",
    "mechanism": "K4",
    "mechanism_why": "the stage-to-stage pp_data channel: the stage loop, its LP's clock owner, stamps the send at the later of the forward's device end and its previous send's completion; the TP-rank-0 worker posts the frame on the PP CPU group and never waits on it"
+  },
+  {
+   "id": "atom/compass/runner/pp_send.py::list_requestless.send_metadata::send(batch)::p2p#0",
+   "file": "atom/compass/runner/pp_send.py",
+   "symbol": "list_requestless.send_metadata",
+   "call": "send",
+   "expr": "send(batch)",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "the pipeline head's batch to every later stage, counted on its way to PPStageTransport.send_metadata, the call it forwards to; a bare PUSH socket with the default thousand-message bound, which one batch per stage outstanding cannot reach",
+   "mechanism": "K4",
+   "mechanism_why": "a direct send between pipeline stages, made and logged on the head's step loop: PPStageTransport.send_metadata's meta#pp<k> channels, which stamp it"
   },
   {
    "id": "atom/compass/runner/projection.py::dummy_ranks::torch.distributed.all_reduce(flag, group=group)::collective#0",

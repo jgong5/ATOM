@@ -1228,9 +1228,9 @@ A simulated run prices by a checked-in law when the law file stands in for both 
 `scripts/compass/laws/` (or any law file `step_linear_fit` writes), and `$S` the store that
 holds the platform's readings at the stack the file states, and the configuration's
 `memory_readings` unless a law file named carries them. A law file carries a store
-entry's readings once
-`PYTHONPATH=$T python -m atom.compass.run.memory LAW --store S --token T --assumed NOTE`
-writes them in, each member stating NOTE, where and at which tree they were taken; a run
+entry's readings once `compass carry memory LAW READINGS $S --assumed NOTE` writes them
+in, READINGS the `compass measure memory --out` directory, its copy or the token it
+printed, each member stating NOTE, where and at which tree they were taken; a run
 whose store holds none at their key reads them, at the `atom` digest of the law's host
 key (`atom/compass/run/memory.py`). The run takes the step law at the platform
 and engine config the file states, and its `host` at the host key the file states, the
@@ -1844,7 +1844,8 @@ store. A record without a store touches no library.
    $R/trace/c* --client-run $R/cal/c<C> $R/cal/c<C>/artifacts/client_run.json ... $S
    --out $R/fit`, every record and trace run named before the first `--client-run`,
    `--model` naming the model directory, whose config gives a MoE model's routing, and
-   `compass fit host` on the calibration records alone; each prints its store token.
+   `compass fit host` on the calibration records alone, `--out $R/fit-host`; each prints
+   its store token, and its `--out` holds the entry's copy, which states it.
    Steps 1 to 3, after a warm record, are `calibrate.sh $R/cal 1 4 16 "trace 16" "trace 4"` with
    `MODEL`, `GPU`, `TRACES` and `AIPERF_PYTHON` set, its store the one `STORE`
    names, else `$R/cal/store`; it prints the tokens, the law's held-out errors per band and
@@ -1864,7 +1865,9 @@ store. A record without a store touches no library.
    --traces 0-255 --concurrency <C> --stop`, at most two GPUs at once.
 5. `compass run --step-linear LAW --host-laws HOST $M $S --out
    $R/cell/c<C>/step_linear -- $ATOM`, with `client.sh $R/cell/c<C>/step_linear
-   --traces 0-255 --concurrency <C> --stop`.
+   --traces 0-255 --concurrency <C> --stop`. LAW and HOST are each fit's `--out`
+   directory, `$R/fit` and `$R/fit-host` (calibrate.sh's `$R/cal/fit_steps` and
+   `$R/cal/fit_host`), or the token it printed.
 
 **The trace runs.** Only a trace run labels a prefill step: without one, `compass fit
 steps` names `prefill` under the law's `unfitted`, as `no prefill step carries a trace
@@ -1920,34 +1923,35 @@ powers of two and no margin:
 6. Per concurrency, `compass trace steps --step-linear LAW --host-laws HOST $M $S
    --out $R/pop/<traces>/c<C> -- $ATOM`, with `client.sh $R/pop/<traces>/c<C>
    --traces <traces> --concurrency <C> --stop`, `<traces>` 256-392 and 0-255; its
-   stop publishes a `shape_population`, `POP` below.
+   stop publishes a `shape_population`, and its `--out`, a record directory, is
+   `POP` below.
 7. `compass measure steps --grid POP... $R/cell/c*/real* --grid-definition $G
-   --client-run POP $R/pop/<traces>/c<C>/artifacts/client_run.json --client-run
-   <real run> <real run>/artifacts/client_run.json ... --sampling '{"ignore_eos":
-   true}' --gpu G $S --out $R/grid -- $ATOM`, naming every population and every
-   real run. The deep-context prefill corners take most of its hours. Several
-   GPUs each take a subset of the inputs into a store of its own, starts a minute
-   apart; copying each store's `step_measurement` entries into one, and this step
-   again over every input, measures what remains.
+   --client-run POP POP/artifacts/client_run.json --client-run <real run>
+   <real run>/artifacts/client_run.json ... --gpu G $S --out $R/grid -- $ATOM`,
+   naming every population and every real run. It measures under the request
+   parameters the inputs' requests were sent with, `{"ignore_eos": true}`, and
+   refuses inputs sent with two sets. The deep-context prefill corners take most
+   of its hours. Several GPUs each take a subset of the inputs into a store of its
+   own, starts a minute apart; copying each store's `step_measurement` entries
+   into one, and this step again over every input, measures what remains.
    Then `compass measure steps $R/cal/c* --sample 6 --seed N --ragged --grid POP...
    $R/cell/c*/real* --grid-definition $G --client-run $R/cal/c<C>
-   $R/cal/c<C>/artifacts/client_run.json ... --sampling '{"ignore_eos": true}'
-   --gpu G $S --out $R/ragged -- $ATOM`, naming every record, population and real
-   run: it draws six decode steps a rung and measures the ragged views composed
-   from each, and the cells the planner places for them, each view's longest
-   row's among them, which alpha reads; the grid's other points are held. Alpha
-   is fitted on these views alone. Each view measured prints `measured ragged
-   decode rung <R> <token>: ...`; keep every such token, since a rerun prints
-   only the views the store lacked.
+   $R/cal/c<C>/artifacts/client_run.json ... --gpu G $S --out $R/ragged -- $ATOM`,
+   naming every record, population and real run: it draws six decode steps a rung
+   and measures the ragged views composed from each, and the cells the planner
+   places for them, each view's longest row's among them, which alpha reads; the
+   grid's other points are held. Alpha is fitted on these views alone.
+   `$R/ragged/measurements.json` lists every view the store holds when it ends,
+   those a rerun finds held included.
 8. `compass fit steps --backend step-grid --grid POP... $R/cell/c*/real*
-    --grid-definition $G $R/cal/c* RAGGED... --client-run ...`, naming every
-    population, real run and record, and as `RAGGED` every view token step 7's
-    `--ragged` run printed, `$S --out $R/fit-grid`; it plans the views' cells
+    --grid-definition $G $R/cal/c* $R/ragged --client-run ...`, naming every
+    population, real run and record, and step 7's `--ragged` run's `--out` for
+    its views, `$S --out $R/fit-grid`; it plans the views' cells
     again and refuses naming any not measured. It prints the bundle's
     token, and its report's `alpha` states per rung whether alpha was kept. A
     second fit of one definition into one store is refused as an overwrite:
     refit into a fresh store.
-9. `compass run --step-grid BUNDLE --host-laws HOST --coverage $R/cell/c<C>/real*
+9. `compass run --step-grid $R/fit-grid --host-laws HOST --coverage $R/cell/c<C>/real*
     $M $S --out $R/cell-grid/c<C>/step_grid -- $ATOM`, serving the same client run as
     step 5. The check counts the real steps the bundle covers, extrapolates past
     the residual's hull or the KV pool, and leaves to the step roofline; grading

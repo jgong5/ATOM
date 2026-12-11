@@ -323,10 +323,12 @@ offloading to ``lmcache_mp`` does.
 
 A deployment that offloads KV through ATOM's in-process ``lmcache_offload``
 needs an ``lmcache_offload`` entry, which `atom.compass.kv.lmcache_offload`
-states, and a run file with one needs such a deployment, at DP and pipeline
-width 1. `engine(config)` then has the connector factory build it as Compass's,
-whose scheduler half keeps each TP rank's CPU tier and prices the tier's
-lookups and copies from the entry. Each such engine's hand-in holds
+states, and a run file with one needs such a deployment, at DP width 1, but
+for a decode side that offloads nothing: its prefill side may offload alone.
+`engine(config)` then has the connector factory build it as Compass's, whose
+scheduler half keeps each rank's CPU tier, under a pipeline every stage's on
+the head stage's half, and prices the tier's lookups and copies from the
+entry. Each such engine's hand-in holds
 ``offload``, and the summary carries it over the client run's steps, with the
 GPU and CPU hit rates: prefix-cache hits and tier loads over the prompt tokens
 the prefix cache counted.
@@ -1786,14 +1788,17 @@ def _published_plans(run: dict, names: list[str]) -> dict:
     return {n: json.loads(f.read_text()) for n, f in files.items()}
 
 
-def _head_cut(planned: dict, prefill: list[str]) -> dict:
-    """By decode deployment member whose KV heads Mooncake cuts out of a TP1
-    prefill's (`MooncakeConnectorWorker._unit_plan`), what its ``h`` heads-TP
-    ranks receive a block between them: each its own planned block, its heads
-    of each region split by head and the whole of every other. So its block
-    is at least the prefill's ``1/h`` (every region split) and short of all
-    of it (none split), and it moves no state slot or staging row, which no
-    head cut carries."""
+def _rank_writes(planned: dict, prefill: list[str]) -> dict:
+    """By decode deployment member that a TP1 prefill writes rank by rank,
+    what its ``h`` heads-TP ranks receive a block between them. Each decode
+    rank asks a stage's one rank for its own write
+    (`MooncakeConnector.start_load_kv`), and that rank serves all ``h``
+    (`_execute_transfer`), each its own planned block: its heads of each
+    region split by head and the whole of every other (`_unit_plan`), an MLA
+    latent's whole copy, or under DCP its slice of a block's tokens
+    (`build_dcp_shard_plan`). So its block is at least the prefill's ``1/h``
+    (every region split) and at most all of it (none split), and it moves no
+    state slot or staging row, which none of these writes carries."""
     sides = [s for u in prefill for s in planned[u].values()]
     whole = sum(s["block_bytes"] for s in planned[prefill[0]].values())
     if any(s.get("heads_tp", s["tp"]) != 1 for s in sides) or any(
@@ -1808,7 +1813,7 @@ def _head_cut(planned: dict, prefill: list[str]) -> dict:
         heads = s.get("heads_tp", s["tp"])
         block = s["block_bytes"]
         moves_state = s["slot_bytes"] or s["staging_bytes"]
-        if heads > 1 and whole <= heads * block < heads * whole and not moves_state:
+        if heads > 1 and whole <= heads * block <= heads * whole and not moves_state:
             out[u] = heads * block
     return out
 
@@ -1822,16 +1827,19 @@ def _planned_transfer(config) -> tuple:
     Refused unless every deployment plans one block, one slot and one row,
     each summed over its stages, and every prefill deployment splits them
     alike: both ends of a write price it, each from its own copy. The one
-    exception is Mooncake's head cut (`_head_cut`): a TP1 prefill writes each
-    decode TP rank its own KV heads and a whole copy of every region not split
-    by head, so a decode at heads TP ``h`` plans a block between the prefill's
-    ``1/h`` and all of it, and the ``h`` ranks receive ``h`` of its blocks,
-    which the stages' writes carry in proportion to their blocks. Where ATOM
-    lands a write (`staging_config.minimax_landing_admitted`: its MiniMax
-    landing switch ``ATOM_PD_MINIMAX_LANDING``, opt-in, on MiniMax-M3 without
-    decode context parallelism), a decode at a wider TP than the prefill's
-    lands it instead, its TP times its block per prefill block, each stage's
-    write rounded to the byte."""
+    exception is a TP1 prefill's writes rank by rank (`_rank_writes`): it
+    writes each decode TP rank its own KV heads and a whole copy of every
+    region not split by head, or its DCP slice, so a decode at heads TP ``h``
+    plans a block between the prefill's ``1/h`` and all of it, and the ``h``
+    ranks receive ``h`` of its blocks, which the stages' writes carry in
+    proportion to their blocks: under DCP ``h`` an ``N``-token prompt's write
+    carries ``N`` tokens of each stage's layers, under an MLA latent without
+    DCP ``h`` copies of them. Where ATOM lands a write
+    (`staging_config.minimax_landing_admitted`: its MiniMax landing switch
+    ``ATOM_PD_MINIMAX_LANDING``, opt-in, on MiniMax-M3 without decode context
+    parallelism), a decode at a wider TP than the prefill's lands it instead,
+    its TP times its block per prefill block, each stage's write rounded to
+    the byte."""
     import dataclasses
 
     from atom.compass.kv import Scope, TransferModel
@@ -1853,10 +1861,10 @@ def _planned_transfer(config) -> tuple:
         stages[int(stage or 0)] = published
     prefill = [u for u in planned if u.startswith(f"{ENGINE.name}-P")]
     # ATOM's own MiniMax P/D landing, where the engine's Mooncake connector
-    # admits it for this engine's config: it, not the head cut, prices a
-    # wider decode's block.
+    # admits it for this engine's config: it, not the rank-by-rank writes,
+    # prices a wider decode's block.
     landing, lands = 1.0, minimax_landing_admitted(config)
-    received = {} if lands else _head_cut(planned, prefill)
+    received = {} if lands else _rank_writes(planned, prefill)
     for key, what in (
         ("block_bytes", "KV block"),
         ("slot_bytes", "state slot"),
@@ -1914,10 +1922,10 @@ def _planned_transfer(config) -> tuple:
     models = tuple(
         TransferModel.from_spec(
             machine,
-            # Under a head cut each stage's write carries its block's share of
-            # what the decode ranks receive (`_head_cut`): a stage whose split
-            # and whole regions stand in another ratio than the others' is
-            # priced at the mean. Where ATOM lands, its block at the
+            # Written rank by rank, each stage's write carries its block's
+            # share of what the decode ranks receive (`_rank_writes`): a stage
+            # whose split and whole regions stand in another ratio than the
+            # others' is priced at the mean. Where ATOM lands, its block at the
             # landing's scale. Its whole block otherwise.
             round(s["block_bytes"] * landing)
             if lands
@@ -3111,13 +3119,15 @@ def _offload_tier(config, run: dict) -> None:
 
 def refuse_offload_tier(config, run: dict) -> None:
     """Refuse a deployment and a run file that disagree on whether it offloads
-    KV through ``lmcache_offload``, an entry the connector cannot read, and a
-    deployment above DP or pipeline width 1, whose ranks' tiers this does not
-    join."""
+    KV through ``lmcache_offload``, but for a decode side that offloads
+    nothing, as the run file of a prefill-decode run serves both sides; an
+    entry the connector cannot read; and a deployment above DP width 1, whose
+    replicas' tiers this does not join."""
     from atom.compass.kv import lmcache_offload
 
     offloads = _offloads(config.kv_transfer_config, "lmcache_offload")
-    if offloads != (lmcache_offload.ENTRY in run):
+    entry = lmcache_offload.ENTRY in run
+    if offloads != entry and (offloads or _pd_side(config) != "D"):
         raise ValueError(
             f"this deployment {'offloads' if offloads else 'offloads no'} KV "
             f"through lmcache_offload and the run file "
@@ -3125,14 +3135,10 @@ def refuse_offload_tier(config, run: dict) -> None:
         )
     if not offloads:
         return
-    widths = {
-        "data_parallel_size": config.parallel_config.data_parallel_size,
-        "pipeline_parallel_size": getattr(config, "pipeline_parallel_size", 1),
-    }
-    if wide := [f"{k} {v}" for k, v in widths.items() if v > 1]:
+    if (dp := config.parallel_config.data_parallel_size) > 1:
         raise ValueError(
-            f"lmcache_offload is simulated at DP and pipeline width 1; this "
-            f"deployment runs {', '.join(wide)}"
+            "lmcache_offload is simulated at DP width 1; this deployment runs "
+            f"data_parallel_size {dp}"
         )
     lmcache_offload.check_entry(run[lmcache_offload.ENTRY])
 
@@ -5144,9 +5150,9 @@ def _engine_hand_in(
     An engine whose ``lmcache_offload`` or ``mooncake_store`` is simulated
     hands in ``offload``: `OffloadShell.offload_statistics` or
     `StoreShell.offload_statistics`, and under ``cache`` its prefix cache's
-    counters (`EngineStats.cache_statistics`); a later pipeline stage's Store
-    shell states none, and its engine hands in no ``offload``. `said`, what
-    the workers said (`_workers_say`) if they were asked already."""
+    counters (`EngineStats.cache_statistics`); a later pipeline stage's shell
+    states none, and its engine hands in no ``offload``. `said`, what the
+    workers said (`_workers_say`) if they were asked already."""
     said = _workers_say(engine_core) if said is None else dict(said)
     rt = clock.installed()
     lp = rt.me.name if _member is None else f"{rt.me.name}.{_member}"
@@ -5167,8 +5173,8 @@ def _engine_hand_in(
         sections = sections | {"speculative": _acceptance(scheduler, run)}
     for half in getattr(kv, "_connectors", None) or [kv]:
         tier = getattr(half, "offload_statistics", None)
-        # A later pipeline stage's Store shell is inert and states nothing:
-        # the head's keeps the ranks and their counters.
+        # A later pipeline stage's shell states nothing: the head's keeps
+        # the ranks and their counters.
         if callable(tier) and (stated := tier()):
             cache = scheduler.engine_stats.cache_statistics()
             sections = sections | {"offload": stated | {"cache": cache}}
@@ -5330,11 +5336,13 @@ def engine_loop(engine_core):
     or the bundle's request, and however it leaves puts back the handler set
     aside at READY, or else the one it found.
 
-    A pipeline stage's runner calls go through `pp_send.install`'s sends. A
-    recorded real run's SIGTERM goes through `_stop_recording`, its input
-    queue stamps each request frame's handoff (`clock.stamp_input`), and
-    however it leaves the loop, the stamps its engine held are written
-    (`clock.write_stamps`), as its workers then write their step lines."""
+    A pipeline stage's runner calls go through `pp_send.install`'s sends, and
+    the head hands in its metadata sends that held no request
+    (`pp_send.list_requestless`). A recorded real run's SIGTERM goes through
+    `_stop_recording`, its input queue stamps each request frame's handoff
+    (`clock.stamp_input`), and however it leaves the loop, the stamps its
+    engine held are written (`clock.write_stamps`), as its workers then write
+    their step lines."""
     ignoring = bool(os.environ.get(ENV))  # a run, as `spec` would say, unread
     before = signal.signal(signal.SIGTERM, signal.SIG_IGN) if ignoring else None
     if _sigterm_at_ready:
@@ -5350,6 +5358,9 @@ def engine_loop(engine_core):
             from atom.compass.kv import stage_stream
 
             stage_stream.install(engine_core)  # COMPASS_STORE_STAGE_STREAM=1
+            if engine_core.pp_rank == 0:
+                listed = pp_send.list_requestless(engine_core.pp_transport)
+                sections[pp_send.REQUESTLESS] = listed
         if run is not None and os.environ.get(QUEUE_ENV) == "1":
             _stamp_arrivals(engine_core)
         if run is not None and STEP_GRID in run:
