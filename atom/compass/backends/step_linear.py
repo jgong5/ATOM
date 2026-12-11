@@ -13,6 +13,10 @@ A prefill vector may add `history`, Sum (N_KV - N_Q): the KV a chunk reads
 on its cached history, which a short chunk on a deep history pays apart from
 its attention arithmetic; then `cached_seqs`, its rows with cached context
 (N_KV above N_Q), each of which adds a cost whatever its history's length;
+then `short_hinge`, max(0, K - Sum N_Q), the tokens the chunk falls short of
+the vector's `short_knee` K: a MoE prefill reads every routed expert's weights
+until each expert's rows fill a tile, a floor a short chunk pays that the
+tokens term does not (`step_linear_fit.SHORT_HINGE_ENV`);
 and then `moe_rows`, the rows the data-parallel group's MoE gather carries
 (`BatchView.moe_rows`), which every rank's MoE runs on.
 After `moe_rows` it may add `serial_moe_rows`: `moe_rows` on a step the group did
@@ -309,6 +313,7 @@ another over the fit to it.
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Mapping
 
@@ -354,6 +359,7 @@ KDA_CHUNK = 32
 PREFILL_EXTRA = (
     "history",
     "cached_seqs",
+    "short_hinge",
     "moe_rows",
     "serial_moe_rows",
     "cold_peer_rows",
@@ -500,6 +506,14 @@ class _Vector:
                 raise ValueError(
                     f"the {name} vector carries short and states its short_tokens as "
                     f"{self.short!r}, not a positive token count"
+                )
+        self.knee = None
+        if "short_hinge" in features:
+            self.knee = spec.get("short_knee")
+            if not isinstance(self.knee, int) or self.knee < 1:
+                raise ValueError(
+                    f"the {name} vector carries short_hinge and states its "
+                    f"short_knee as {self.knee!r}, not a positive token count"
                 )
         self.buckets = None
         if "padding" in features:
@@ -915,6 +929,16 @@ class StepLinearLaw:
             extra = [f for f in PREFILL_EXTRA if f in prefill["coefficients"]]
             self.prefill = _Vector("prefill", PREFILL + tuple(extra), prefill)
             self.copy_contention = law_entry(prefill.get(CONTENTION_KEY))
+        # A pipelined prefill's later stages, each its own prefill vector fitted on
+        # its own record (`compass fit steps --stage-record`); `prefill` is stage 0's.
+        self.stage_prefill = {
+            int(stage): _Vector(
+                f"stage {stage} prefill",
+                PREFILL + tuple(f for f in PREFILL_EXTRA if f in spec["coefficients"]),
+                spec,
+            )
+            for stage, spec in (law.get("stage_prefill") or {}).items()
+        }
         self.decode = {
             None if rung == EAGER else int(rung): _Vector(
                 f"decode rung {rung}",
@@ -944,6 +968,17 @@ class StepLinearLaw:
             )
         self.idle_group = idle
         self.draft = StepLinearLaw(law["draft"]) if "draft" in law else None
+        # A pipelined producer's draft law prices its drafter's draft-K/V pass on the stage that runs it, the last
+        # (`draft_stage`, fit steps --stage-draft); any other stage runs no drafter (`no_drafter`, `at_stage`).
+        self.draft_stage = law.get("draft_stage")
+        if self.draft_stage is not None and (
+            type(self.draft_stage) is not int or self.draft_stage < 1 or self.draft is None
+        ):
+            raise ValueError(
+                f"the law states draft_stage {self.draft_stage!r}; a pipeline stage past 0 "
+                "whose drafter its draft law prices, beside a draft law"
+            )
+        self.no_drafter = False
         self.propose = law.get("propose") and _Vector(
             "propose", _propose_features(law["propose"]), law["propose"]
         )
@@ -985,6 +1020,25 @@ class StepLinearLaw:
                 f"draft too, over {list(PROPOSE)}; this one has "
                 f"{list(self.propose.features)}"
             )
+
+
+def _at_stage(self, stage: int) -> "StepLinearLaw":
+    """This law at pipeline stage `stage`: that stage's prefill vector where the
+    law states one (`stage_prefill`), else this law's; under a `draft_stage`,
+    any other stage with no draft law and `no_drafter` set: it runs no drafter."""
+    vector = self.stage_prefill.get(int(stage or 0))
+    elsewhere = self.draft_stage is not None and int(stage or 0) != self.draft_stage
+    if vector is None and not elsewhere:
+        return self
+    staged = copy.copy(self)
+    if vector is not None:
+        staged.prefill = vector
+    if elsewhere:
+        staged.draft, staged.no_drafter = None, True
+    return staged
+
+
+StepLinearLaw.at_stage = _at_stage
 
 
 class StepLinearBackend(CostBackend):
@@ -1083,6 +1137,8 @@ class StepLinearBackend(CostBackend):
                 counts += (sum_context(prefill) - sum_tokens(prefill),)
             if "cached_seqs" in vector.features:
                 counts += (cached_seqs(prefill),)
+            if "short_hinge" in vector.features:
+                counts += (max(0, vector.knee - sum_tokens(prefill)),)
             if "moe_rows" in vector.features:
                 if batch_view.moe_rows is None:
                     raise self._refuse(batch_view, "no MoE gather rows on this step")

@@ -113,6 +113,23 @@ def test_a_step_in_its_hull_prices_as_the_stub_with_one_estimated_term_per_featu
     assert not cost.fell_back
 
 
+def test_a_pipelined_prefill_stage_prices_by_its_own_stage_vector():
+    staged = law()
+    stage3 = dict(staged["prefill"], coefficients=dict(staged["prefill"]["coefficients"]))
+    stage3["coefficients"]["step"] = 2 * staged["prefill"]["coefficients"]["step"]
+    staged["stage_prefill"] = {"3": stage3}
+    read = StepLinearLaw(staged)
+    batch = view((40, 40, False))
+
+    first = StepLinearBackend(read.at_stage(0)).price(batch).seconds
+    third = StepLinearBackend(read.at_stage(3)).price(batch).seconds
+    # stage 3's vector moves its step term only; stages it states none of keep stage 0's
+    assert third - first == pytest.approx(STAGE1.prefill_step)
+    assert StepLinearBackend(read.at_stage(2)).price(batch).seconds == first
+    assert read.at_stage(3).decode is read.decode
+    assert StepLinearLaw(law()).at_stage(3).prefill is not None
+
+
 def test_a_term_is_its_count_times_its_coefficient():
     step, context, padding = backend().price(view((1, 400, True), rung=2)).terms
 
@@ -418,3 +435,34 @@ def test_a_run_file_step_linear_stating_no_engine_config_is_refused(monkeypatch)
     )
     with pytest.raises(ValueError, match="the step linear law states no engine_config"):
         run.runner(tp1, META_8B)
+
+
+def test_a_scaled_stage_is_stage_0s_vector_times_its_long_steps_median_ratio():
+    from types import SimpleNamespace
+
+    from atom.compass.fit.steps import _scaled_stage
+
+    def sample(step, seconds):
+        rows = (RequestShape(64, 64, False),)
+        return SimpleNamespace(step=step, device_s=seconds, view=BatchView(rows))
+
+    # stage 0's labels are 1..10 s; the stage runs its long steps 10% above and
+    # its short ones, which wait on the stage before, far above
+    first = [sample(n, float(n)) for n in range(1, 11)]
+    mine = [sample(n, n * (1.1 if n >= 5 else 3.0)) for n in range(1, 11)]
+    vector = law()["prefill"]
+    scaled, figures = _scaled_stage(3, first, mine, vector)
+    assert figures["scale"] == pytest.approx(1.1)
+    assert figures["steps"] == 5  # at or above the 5.5 s median
+    for k, v in vector["coefficients"].items():
+        assert scaled["coefficients"][k] == pytest.approx(1.1 * v)
+    assert StepLinearLaw(dict(law(), stage_prefill={"3": scaled})).at_stage(3).prefill
+
+
+def test_a_law_with_stage_vectors_prices_a_stage_and_one_without_does_not(monkeypatch, tmp_path):
+    staged = law()
+    staged["stage_prefill"] = {"1": staged["prefill"]}
+    for sub in ("a", "b"):
+        (tmp_path / sub).mkdir()
+    assert _installed(monkeypatch, tmp_path / "a", step_linear=staged).stage_share == (1.0, 1.0)
+    assert getattr(_installed(monkeypatch, tmp_path / "b", step_linear=law()), "stage_share", None) is None

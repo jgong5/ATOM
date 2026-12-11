@@ -195,10 +195,24 @@ class TestSseComment:
         with pytest.raises(ValueError, match="^malformed compass SSE comment"):
             sse_stamp(line)
 
+    def test_an_event_that_is_no_clock_message_reads_its_arrival_and_no_seq(self):
+        assert sse_stamp(": compass a=1.25 s=-") == (1.25, None)
+        assert sse_stamp(": compass a=1.25 s=3") == (1.25, 3)
+
 
 class TestTheStreamWriter:
     def test_compass_off_the_stream_is_unchanged(self):
         assert _client_text(_replay(FRAMES)) == FRAMES
+
+    def test_with_only_the_done_event_on_the_clock_the_rest_carry_their_time_and_no_seq(self, installed, monkeypatch):
+        from atom.compass import carriers
+
+        monkeypatch.setenv(carriers.STREAM_CLOCK_ENV, "done")  # opt-in, as the M3.1 kit runs; unset: "all"
+        rt = installed(_runtime(2.0))
+        text = "".join(_client_text(_replay(FRAMES)))
+        stamps = [sse_stamp(e.split("\n", 1)[0]) for e in text.split("\n\n")[:-1]]
+        assert rt.send_log == [(STREAM, 0, 2.0 + STREAM_S)]
+        assert stamps == [(2.0 + STREAM_S, None)] * (len(stamps) - 1) + [(2.0 + STREAM_S, 0)]
 
     def test_outside_the_run_the_stream_is_unchanged(self, installed):
         rt = installed(_runtime(1.0, in_run=False))
@@ -321,3 +335,21 @@ def test_a_new_connection_mark_rides_last_in_the_compass_entry():
         False,
         False,
     ]
+
+
+@pytest.mark.parametrize(
+    "value, done", [(None, False), ("", False), ("all", False), ("done", True)]
+)
+def test_the_stream_clock_reads_done_or_all_and_refuses_any_other_value(
+    monkeypatch, value, done
+):
+    from atom.compass import carriers
+
+    if value is None:
+        monkeypatch.delenv(carriers.STREAM_CLOCK_ENV, raising=False)
+    else:
+        monkeypatch.setenv(carriers.STREAM_CLOCK_ENV, value)
+    assert carriers.stream_clock_done() is done
+    monkeypatch.setenv(carriers.STREAM_CLOCK_ENV, "1")
+    with pytest.raises(ValueError, match=r"ATOM_COMPASS_STREAM_CLOCK='1' is refused"):
+        carriers.stream_clock_done()

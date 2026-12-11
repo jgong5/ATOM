@@ -305,7 +305,10 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
     predicts under the host key's graph sets, and the constants its launch
     path takes where the host laws state `paths`, a launch in a kind their
     `step_labels.WAITS` names starting no earlier than the device end of the
-    forward before it, graded against the same measured period. After each forward the engine
+    forward before it, and one whose MTP status wait the record stamps after
+    its launch's start waiting for no status before it
+    (`compass_status_deferred`),
+    graded against the same measured period. After each forward the engine
     runs its `E_out` before the next call. An idle forward's `E`, the first's
     too, stays measured from the last pull or exit, admissions and all: it
     holds the wait for an arrival, which no law or column prices. Steps in `warm` are charged and not graded,
@@ -376,6 +379,10 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
                 else rec.predicted(view)
             ),
             compass_path=rec.path(view),
+            # ATOM took its MTP status after its launch: its wait began after
+            # the launch's start, as its `L_mtp` label reads it (`step_labels`)
+            compass_status_deferred=s.get("t_mtp_ns", (-math.inf,))[0]
+            > s["t_launch_ns"][0],
         )
         clock[0] = exit_ + out_s
         shape = forward_shape(batch)
@@ -385,6 +392,7 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
             rec.admit_s(batch),
             batch.compass_launch,
             batch.compass_path,
+            batch.compass_status_deferred,
         )
         queued = rec.ends[1] - prepared[0]
         graded = s["step"] not in {*warm, *apart}
