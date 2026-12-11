@@ -315,6 +315,37 @@ def test_fit_sh_refuses_before_any_fit_runs(tmp_path):
     other = out / "caladdps/real/prefill"
     (other / "run.json").write_text(json.dumps({"host_key": {"atom": "0" * 64}}))
     refused(f"and {other} ran at {'0' * 64}", tree)
-    (out / "fit").mkdir()
+    (other / "run.json").write_text((out / "cal/real/prefill/run.json").read_text())
+    kept = out / "fit/prefill/host"
+    kept.mkdir(parents=True)
+    for name, text in (
+        ("DONE", "rc=0 1 s token=abc123\n"),
+        ("argv.txt", "fit\nhost\n"),
+        ("env.txt", ""),
+    ):
+        (kept / name).write_text(text)
     p = run(PAIR / "fit.sh", out, CONFIG, tree)
-    assert p.returncode == 1 and f"{out / 'fit'} exists" in p.stderr
+    assert (
+        p.returncode == 1
+        and f"{kept} fitted another command or environment" in p.stderr
+    )
+    assert sorted(f.name for f in (out / "fit").rglob("*")) == [
+        "DONE",
+        "argv.txt",
+        "env.txt",
+        "host",
+        "prefill",
+    ]
+
+
+def test_a_rerun_keeps_each_fit_that_finished_and_takes_the_others_again(tmp_path):
+    tree, out = recorded(tmp_path)
+    p = run(PAIR / "fit.sh", out, CONFIG, tree, env={"FAKE_FAIL": "steps"})
+    assert p.returncode == 3
+    p = run(PAIR / "fit.sh", out, CONFIG, tree)
+    assert p.returncode == 0, p.stderr
+    assert "prefill/host: kept, rc=0 " in p.stderr
+    assert [line.split(": ")[0] for line in p.stdout.splitlines()] == list(FITS[1:])
+    for name in FITS:
+        assert (out / "fit" / name / "DONE").read_text().startswith("rc=0 "), name
+        assert given(out, name)["argv"] == irsw4(name, out), name

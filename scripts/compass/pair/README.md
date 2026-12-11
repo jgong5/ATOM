@@ -31,6 +31,58 @@ file's sha256 and a step-by-step recipe, is described in LLM-Booster#799 (`compa
 - The law fits read the records at whatever path they are given and write that path into the entries' provenance;
   `repro_compare.py --map` reads a copy's path as the original's.
 
+## Recording a side pair: `calibrate.sh` and `record.sh`
+
+```bash
+MODEL=<checkpoint> TRACES=<agentx traces.jsonl> HARNESS_PYTHON=<the client's Python> PREFILL_GPU=<cards> \
+  DECODE_GPU=<cards> PREFILL_ARGS=<ATOM args> DECODE_ARGS=<ATOM args> PREFILL_ENV=<NAME=VALUE ...> \
+  DECODE_ENV=<NAME=VALUE ...> ROUTER_ARGS=<router args> STORE=<store> STORE_ENTRY=<the Store's run-file entry> \
+  STORE_RESET=<command> RAILS=<count> setsid nohup scripts/compass/pair/calibrate.sh OUT CONFIG &
+```
+
+`calibrate.sh OUT CONFIG` calibrates a side pair in one command, on one node holding both sides' cards, each step one
+line of `OUT/status` as it starts, ends or fails:
+
+| Step | What it runs | Writes |
+|---|---|---|
+| `memory_prefill`, `memory_decode` | `compass measure memory` of each side, on its cards, under its variables and Mooncake's connector | `OUT/memory_<side>/`, the readings into `STORE` |
+| `design` | `design.py OUT/design CONFIG --prefill PREFILL_ARGS --decode DECODE_ARGS` | `OUT/design/` |
+| `record_<r>` | `record.sh OUT CONFIG <r>`, for each record a fit or a params fit reads, in `records`' order | `OUT/<r>/` |
+| `fit` | `fit.sh OUT CONFIG` | `OUT/fit/`, the four laws into `STORE` (default `OUT/store`) |
+| `derive` | `derive_start.py` and `derive_admit.py` on each input `params` names (sections 7 and 8) | `OUT/derived/` |
+| `params` | the params fits, `fit_loop.py` on the prefill host laws `fit.sh` published, `pwfit.py` on `STORE_ENTRY` | `OUT/params/` |
+| `pair` | `write_pair.py`, the four tokens from `fit.sh`'s `DONE` files | `STORE/pairs/<OUT's name>.json` |
+
+A rerun skips each step whose last line in `OUT/status` is its end and takes each other again, its directory removed
+first, `fit.sh` keeping the fits it finished. It refuses inputs other than the first run's (`OUT/inputs`) and a second
+`calibrate.sh` into an `OUT` one still runs in. Only the records take the GPUs: once status ends the last record, the
+run may be stopped and rerun, with the same inputs, on a CPU node that sees `OUT`, `STORE`, `MODEL` and this tree at
+their paths.
+
+`record.sh OUT CONFIG RECORD` takes one record into `OUT/RECORD/`: the Store mounted at the first point's capacity;
+`deploy.sh record --kv-over-network` of the pair into `real/` (with `STORE` set, the servers' JIT cache library from
+it); a warm client run no fit reads, the agentx workload at concurrency 8, until the prefill side's logs hold `RAILS`
+`PD_RAIL_READY` lines, then drained; each point one `client.sh` run into `<point>/`; and the record's check. A point
+`c<C>:<S>` is the agentx workload at concurrency C for S graded seconds, its `warmup` requests a lane; any other is
+the designed segment `OUT/design/plan.json`'s `segments` names, every trace sent once at the plan's concurrency, each
+from its first turn, with the chat template. Each sends with `--random-seed`, its `seed`, after `CLIENT_ARGS`. Before
+a point the Store is emptied, or shrunk, at its capacity, unless the point keeps the Store; after it the deployment is
+drained, every instance's running and waiting requests at 0, and its JIT gate, `jit_<point>.txt`, lists each compile
+the servers' JIT roots took during it. The check, `check.txt`, holds each instance to this tree's source, clean, and
+ATOM digest, its engine key to the one its side's arguments resolve on CPU under its variables, each decode rank's
+mean acceptance length to within 0.05 of a forced one, and each point to no request without a response id.
+
+| Variable | What `record.sh` reads |
+|---|---|
+| `MODEL`, `TRACES`, `HARNESS_PYTHON` | the checkpoint, the agentx traces and the client's Python, as `client.sh` takes them |
+| `PREFILL_GPU`, `DECODE_GPU`, `PREFILL_ARGS`, `DECODE_ARGS`, `ROUTER_ARGS` | each side's cards and ATOM arguments after `--model`, and the router's, as `deploy.sh` takes them; `PREFILL_ENV`, `DECODE_ENV`, `KV_EXTRA`, `PREFILL_KV_EXTRA`, `DECODE_KV_EXTRA` and `WAIT_S` reach it as set |
+| `STORE_RESET` | a command that, given a capacity in bytes, leaves the node's Store empty at it, mounting it when down |
+| `RAILS` | the `PD_RAIL_READY` lines the prefill side logs once each of its ranks has every decode rail ready |
+| `CLIENT_ARGS`, `STORE` | aiperf arguments every client run takes; the store of the servers' JIT cache library |
+
+The node's own setup, its NICs, NUMA placement, page cache and Store service, stays the user's: `STORE_RESET` and
+`RAILS` state it. `record.sh OUT dsv41.json check` takes the reproduction's record alone.
+
 ## Both sides' laws from a config: `fit.sh`
 
 ```bash
@@ -51,8 +103,9 @@ the four that fitted `v2gA_h0bsq_r3kpsC`'s entries: the prefill side's, run by `
   (default `OUT/store`).
 - Each fit runs under its `env` and `COMPASS_ACCEPT_JIT_BUILDS=1`, every other `COMPASS_` variable unset, into
   `OUT/fit/<side>/<kind>/`: `argv.txt` and `env.txt`, what it ran; `log`; `DONE`, `rc=<rc> <s> s token=<token>`; `out/`.
-- Before any fit runs it refuses an existing `OUT/fit`, a missing record or client run, and a config key it does not
-  read; it stops at the first fit that fails.
+- A rerun keeps each fit whose `DONE` holds `rc=0`, as the store refuses a second publish at one key, and takes the
+  others again. Before any fit runs it refuses a kept fit that ran another command or environment, a missing record
+  or client run, and a config key it does not read; it stops at the first fit that fails.
 
 The config's `fits`, per side (`prefill`, `decode`) and kind (`host`, `steps`):
 
@@ -355,4 +408,4 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 | `derive_admit.py` | `intaketail/tools/cohort2.py`, `intaketail/tools/seg.py` | `3d120514a52cd8dc…`, `ab69c1bd448b6d55…` | one command a subcommand each, a 1P1D record's real side only: the original's simulated side, its `--split`, `--clock`, `--remote`, `--P` and `--off` (Cell C's 2P2D across two nodes) and `seg.py`'s printed bands are left out |
 | `design.py` | the package's `tools/recording/design/design_b.py` (run with `--ldl`), `tools/recording/addp/design_pbadd.py` | `bdcc8c792b59bf64…`, `c076821818dfd194…` | one command for both; each side's sizes read from its ATOM arguments, the rest from the config |
 
-Tests: `python -m pytest tests/compass/test_pair_*.py` (CPU, a few seconds; fixtures are synthetic).
+Tests: `python -m pytest tests/compass/test_pair_*.py` (CPU, about two minutes; fixtures are synthetic).
