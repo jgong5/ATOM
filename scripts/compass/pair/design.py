@@ -55,6 +55,7 @@ import json
 import math
 import sys
 from collections import Counter
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -357,19 +358,11 @@ def pbadd(t: Traces, cfg: dict, p):
         return t.trace(f"pbadd-n{n}-h{h // K}k-k{k}-r{r}", reqs)
 
     # Repetitions outermost: an early stop still holds every cell.
-    grid = [
-        (n, h, 1, r)
-        for r in range(cfg["reps"])
-        for h in cfg["history"]
-        for n in cfg["tokens"]
-    ]
-    grid += [
-        (n, h, k, r)
-        for r in range(cfg["fill_reps"])
-        for k in cfg["fill_k"]
-        for h in cfg["fill_history"]
-        for n in cfg["fill_tokens"]
-    ]
+    reps = product(range(cfg["reps"]), cfg["history"], cfg["tokens"])
+    fills = product(
+        range(cfg["fill_reps"]), cfg["fill_k"], cfg["fill_history"], cfg["fill_tokens"]
+    )
+    grid = [(n, h, 1, r) for r, h, n in reps] + [(n, h, k, r) for r, k, h, n in fills]
     cells = [cell(*at) for at in grid]
     prompts = [q["in"] for q in flat(cells)]
     entry = {
@@ -432,12 +425,9 @@ def main(argv=None) -> None:
     out, config, cut = Path(argv[0]), Path(argv[1]), argv.index("--decode")
     p, d = side(argv[3:cut]), side(argv[cut + 1 :])
     design = json.loads(config.read_text()).get("design")
-    if not isinstance(design, dict):
-        refuse(f"{config} holds no design")
     for name, keys in KEYS.items():
         part = design if name == "design" else design.get(name)
-        if not isinstance(part, dict) or set(part) != keys:
-            got = set(part) if isinstance(part, dict) else set()
+        if (got := set(part) if isinstance(part, dict) else set()) != keys:
             refuse(
                 f"{config}'s {name} lacks {sorted(keys - got)} and holds "
                 f"{sorted(got - keys)}, which design.py does not read"
