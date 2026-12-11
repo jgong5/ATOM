@@ -10,7 +10,7 @@ traffic LP (`compass_harness.traffic_lp`) prices it as `Ingress` does: a
 request reaches the ingress at its send plus the HTTP channel's lookahead,
 the time a client run's records start it at, waits there for the first of
 ``workers`` encode threads to come free, first come first served, holds that
-thread ``fixed_s + per_byte_s * bytes``, and reaches the router
+thread `thread_s` of the body's bytes, and reaches the router
 ``router_per_byte_s * bytes`` after it leaves the thread: the router's parse of
 the body the ingress forwards, before it places the request. ``bytes`` is the
 body the client sent, the one size a client knows before it sends: the ingress
