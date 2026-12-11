@@ -311,10 +311,13 @@ PINNED = "compass_quantization"
 
 def pin_quantization(config) -> None:
     """Hold `quantization(config)` on `config`'s quant config, once, as its
-    runner's target build leaves it: ATOM builds the drafter next, and a serial
-    MTP drafter (`DeepSeekMTP`, `MiMoV2MTP`) appends excludes to the target's
-    quant config in place where its checkpoint ships no scale for them, which
-    the unbuilt config, as `--check` and the store key it, never holds."""
+    runner's target build leaves it, under a speculative config: ATOM builds
+    the drafter next, and a serial MTP drafter (`DeepSeekMTP`, `MiMoV2MTP`)
+    appends excludes to the target's quant config in place where its checkpoint
+    ships no scale for them, which the unbuilt config, as `--check` and the
+    store key it, never holds. Without one no drafter builds."""
+    if getattr(config, "speculative_config", None) is None:
+        return
     held = config.quant_config
     if getattr(held, PINNED, None) is None:
         setattr(held, PINNED, quantization(config))

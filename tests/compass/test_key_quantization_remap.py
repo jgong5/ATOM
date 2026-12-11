@@ -284,9 +284,11 @@ def built_by(runner: str) -> tuple:
     """The quantization a config keys unbuilt, once `runner` built it over
     `Drafting` in place of ATOM's runner, and the hash its quant config holds
     then."""
-    from atom.compass.runner.overrides import NonAllocatingRunner
+    from atom.compass.runner import overrides
 
-    config = SimpleNamespace(speculative_config=None, quant_config=Quant())
+    overrides.drafts_on_meta = lambda: None  # the stand-in drafts itself
+    spec = SimpleNamespace(synthetic_acceptance_rates=[1.0])
+    config = SimpleNamespace(speculative_config=spec, quant_config=Quant())
     unbuilt = quantization(config)
     atom = types.ModuleType("atom.model_engine.model_runner")
     atom.ModelRunner = atom.RapidServeModelRunner = Drafting
@@ -302,7 +304,9 @@ def built_by(runner: str) -> tuple:
 
         memory_runner._allocated = lambda which: 0  # no device
         cls = {
-            "simulated": type("Simulated", (NonAllocatingRunner, Drafting), {}),
+            "simulated": type(
+                "Simulated", (overrides.NonAllocatingRunner, Drafting), {}
+            ),
             "recording": recording.RecordingModelRunner,
             "memory": memory_runner.MemoryReadingModelRunner,
         }[runner]
