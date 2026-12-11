@@ -231,13 +231,25 @@ DCP_KNOBS = (
     "enable_project_before_merge",
     "comm_backend",
 )
+#: The prefill context-parallel width, keyed only above one as `DCP` is: a law
+#: fitted on a PCP record states it, and a run at another width refuses it by
+#: name. Each of its prefill columns is the step's own batch, which ATOM splits
+#: round robin over the group, every rank a share of `ceil(tokens / width)`
+#: rows (`pcp_round_robin_split`); fitted at the width, the law's coefficients
+#: carry that share, so no column changes with it.
+PCP = "prefill_context_parallel_size"
+#: Beside it, whether the routed experts are sharded over the PCP group too
+#: (``ATOM_PCP_MOE_MERGE``, as `FusedMoEParallelConfig.pcp_merge` reads it),
+#: which moves each rank's experts and adds the group's gather and reduce-scatter.
+PCP_MERGE = "pcp_merge"
 
 
 def keyed(config, ladder: bool = True) -> dict:
     """The conditions a bundle is measured under, as the resolved config holds them,
     `OFF_DEFAULT` and `LEVEL` only off their default, `MORI` only where mori does
     not import, MiniMax-M3's indexer-only context parallelism only when on,
-    `DCP` with `DCP_CONFIG` only above one, the model config's overrides only
+    `DCP` with `DCP_CONFIG` and `PCP` with `PCP_MERGE` only above one, the model
+    config's overrides only
     when it states some, and the performance environment of this process less
     the client's and the device selection (`keyed_env`), and under speculation
     its method and draft width, and `DRAFT` (`_draft`); the ladder only with
@@ -275,6 +287,11 @@ def keyed(config, ladder: bool = True) -> dict:
         drafts[DCP] = dcp
         knobs = getattr(config, DCP_CONFIG, None) or DCPConfig()
         drafts[DCP_CONFIG] = {k: getattr(knobs, k) for k in DCP_KNOBS}
+    if (pcp := getattr(config, PCP, 1)) > 1:
+        from atom.utils import envs
+
+        drafts[PCP] = pcp
+        drafts[PCP_MERGE] = bool(envs.ATOM_PCP_MOE_MERGE)
     # ATOM applies them to the model config after it reads config.json.
     if overrides := getattr(config, "hf_overrides", None):
         drafts["hf_overrides"] = overrides

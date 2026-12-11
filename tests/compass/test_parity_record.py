@@ -21,9 +21,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from conftest import MockConfig
-from test_backend_step_linear_fit import platform_arg
 from test_dp_step_max import dp2  # noqa: F401  the dp2 fixture
-from test_memory_readings import DOCUMENT
 
 from atom.benchmarks.results.metadata import PERFORMANCE_KEYS
 from atom.compass import run
@@ -576,26 +574,19 @@ def test_a_real_record_states_the_engine_its_runner_resolved(tmp_path, monkeypat
     assert json.loads(path.read_text()) == _engine(300)
 
 
-def test_a_context_parallel_record_states_its_width_and_the_step_linear_fit_refuses_it(
+def test_a_context_parallel_record_states_its_width_and_the_fit_keys_its_law_by_it(
     tmp_path, monkeypatch
 ):
     monkeypatch.setenv(ENV, str(tmp_path / "steps"))
+    monkeypatch.setenv("ATOM_PCP_MOE_MERGE", "0")
     runner = SimpleNamespace(rank=0, config=_config(prefill_context_parallel_size=2))
     record = _record(runner).path
     engine = json.loads(record.with_suffix(".engine.json").read_text())
     assert engine["prefill_context_parallel_size"] == 2
+    assert engine["pcp_merge"] is False
     assert "decode_context_parallel_size" not in engine
-    with pytest.raises(ValueError) as refused:
-        step_linear_fit.main(
-            [str(record), "--out", str(tmp_path / "law.json")]
-            + [*platform_arg(DOCUMENT)]
-        )
-    assert str(refused.value) == (
-        "the records' engine config states prefill_context_parallel_size 2, and "
-        "a step linear law states no prefill context-parallel width, so a run at "
-        "width 1 would price with it"
-    )
-    assert not (tmp_path / "law.json").exists()
+    fitted = step_linear_fit.engine_config([record])
+    assert (fitted["prefill_context_parallel_size"], fitted["pcp_merge"]) == (2, False)
 
 
 @pytest.mark.parametrize("rows", [0, 128])

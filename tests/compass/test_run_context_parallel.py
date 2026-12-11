@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
 """A ``-pcp 2`` or ``-dcp 2`` engine in a run: it reads the memory readings of
-its own layout, and a step linear law or a step grid bundle, which states no
-context-parallel width, refuses it by name. A step linear law states a decode
-context-parallel width in its engine config (`step_grid.keyed`), so it runs at
-the width it was fitted at and refuses another by name. Under prefill context
+its own layout, and a step grid bundle, which states no context-parallel width,
+refuses it by name. A step linear law states each context-parallel width in its
+engine config above one (`step_grid.keyed`), the prefill width with whether the
+routed experts shard over its group, so it runs at the width it was fitted
+at and refuses another by name. Under prefill context
 parallelism the walk holds one unclassified module named for it, so the step
 roofline refuses each step by that name.
 
@@ -87,6 +88,18 @@ def test_keyed_states_the_decode_width_and_its_knobs_only_above_one(tmp_path):
     }
 
 
+@pytest.mark.parametrize("merge", ["1", "0"])
+def test_keyed_states_the_prefill_width_and_its_moe_merge_only_above_one(
+    tmp_path, monkeypatch, merge
+):
+    monkeypatch.setenv("ATOM_PCP_MOE_MERGE", merge)
+    one, two = _at(tmp_path / "one"), _at(tmp_path / "two", **PCP2)
+
+    assert not {"prefill_context_parallel_size", "pcp_merge"} & set(keyed(one.config))
+    assert keyed(two.config)["prefill_context_parallel_size"] == 2
+    assert keyed(two.config)["pcp_merge"] is (merge == "1")
+
+
 def _law_run(tmp_path, monkeypatch, fitted_at) -> None:
     """Point the run at a run file holding a step linear law fitted under
     `fitted_at`'s engine config."""
@@ -97,10 +110,11 @@ def _law_run(tmp_path, monkeypatch, fitted_at) -> None:
     monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
 
 
-def test_a_step_linear_law_runs_at_the_decode_width_it_was_fitted_at(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("width", [DCP2, PCP2], ids=["dcp2", "pcp2"])
+def test_a_step_linear_law_runs_at_the_context_parallel_width_it_was_fitted_at(
+    tmp_path, monkeypatch, width
 ):
-    r = deployment(tmp_path, **DCP2)
+    r = deployment(tmp_path, **width)
     _law_run(tmp_path, monkeypatch, r)
 
     compass_run.runner(r, META_8B)
@@ -108,8 +122,12 @@ def test_a_step_linear_law_runs_at_the_decode_width_it_was_fitted_at(
     assert r.compass_readings.non_torch.total == 970_000_000
 
 
-@pytest.mark.parametrize("fitted, here", [(DCP2, {}), ({}, DCP2)], ids=["2-1", "1-2"])
-def test_a_step_linear_law_refuses_another_decode_width_by_name(
+@pytest.mark.parametrize(
+    "fitted, here",
+    [(DCP2, {}), ({}, DCP2), (PCP2, {}), ({}, PCP2)],
+    ids=["dcp2-1", "dcp1-2", "pcp2-1", "pcp1-2"],
+)
+def test_a_step_linear_law_refuses_another_context_parallel_width_by_name(
     tmp_path, monkeypatch, fitted, here
 ):
     r = deployment(tmp_path, **here)
@@ -119,40 +137,27 @@ def test_a_step_linear_law_refuses_another_decode_width_by_name(
         compass_run.runner(r, META_8B)
     print(f"\n{refused.value}")
     assert "fitted under another engine config" in str(refused.value)
+    name = next(n for n in (fitted or here) if "context" in n)
     stated = (2, None) if fitted else (None, 2)
-    assert "decode_context_parallel_size {!r} in the law and {!r} here".format(
-        *stated
-    ) in str(refused.value)
+    assert "{} {!r} in the law and {!r} here".format(name, *stated) in str(
+        refused.value
+    )
 
 
-# A step linear law states a decode width (above); a bundle states neither.
-@pytest.mark.parametrize(
-    "backend, width",
-    [
-        (compass_run.STEP_LINEAR, PCP2),
-        (compass_run.STEP_GRID, PCP2),
-        (compass_run.STEP_GRID, DCP2),
-    ],
-    ids=["step_linear-pcp2", "step_grid-pcp2", "step_grid-dcp2"],
-)
-def test_a_measured_backend_refuses_a_context_parallel_engine_by_name(
-    tmp_path, monkeypatch, width, backend
+# A step linear law states each width (above); a bundle states neither.
+@pytest.mark.parametrize("width", [PCP2, DCP2], ids=["pcp2", "dcp2"])
+def test_a_step_grid_bundle_refuses_a_context_parallel_engine_by_name(
+    tmp_path, monkeypatch, width
 ):
     r = deployment(tmp_path, **width)
-    if backend == compass_run.STEP_GRID:
-        publish(tmp_path, r)
-        run_file(tmp_path, monkeypatch)
-    else:
-        run = json.loads(_run_file(tmp_path).read_text())
-        del run["step_stub"]
-        stated = law() | {"engine_config": keyed(r.config)}
-        (tmp_path / "run.json").write_text(json.dumps(run | {backend: stated}))
-        monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
+    publish(tmp_path, r)
+    run_file(tmp_path, monkeypatch)
 
     with pytest.raises(ValueError) as refused:
         compass_run.runner(r, META_8B)
     print(f"\n{refused.value}")
     name, value = next((n, v) for n, v in width.items() if "context" in n)
+    backend = compass_run.STEP_GRID
     assert f"run file's {backend} is measured at context-parallel width 1" in str(
         refused.value
     )
