@@ -9,16 +9,34 @@ import shutil
 from pathlib import Path
 
 import pytest
-from test_pair_tools import R3KPSC_INTAKE, entry, loop_record, pair_config, py
+from test_pair_tools import HEAD, R3KPSC_INTAKE, entry, loop_record, pair_config, py
 
 from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactStore
+from atom.compass.artifacts import ArtifactStore, Key, Kind
+from atom.compass.artifacts.keys import KEY_FIELDS, LAYOUT, SWITCHES
 from atom.compass.drive import reuse
 from atom.utils import compass_loop
 
 PAIR = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "pair"
 CONFIG = json.loads((PAIR / "dsv41.json").read_text())
-TOKENS = ["aaa111", "bbb222", "ccc333", "ddd444"]
+
+
+def law_key(kind: Kind, i: int) -> Key:
+    """A key of `kind` as the store keys one, its values made up, told apart by `i`."""
+    made = {
+        f: True if f in SWITCHES else 1 if f in LAYOUT else f"v{i}"
+        for f in KEY_FIELDS[kind]
+    }
+    return Key.of(kind, **made)
+
+
+#: The four laws, each side's step linear law then its host laws, prefill first, and another step law.
+LAWS = [
+    law_key(kind, i)
+    for i, kind in enumerate((Kind.STEP_LINEAR_LAW, Kind.HOST_LAWS) * 2)
+]
+OTHER = law_key(Kind.STEP_LINEAR_LAW, 9)
+TOKENS = [key.token() for key in LAWS]
 P_WAKE = {"probe_s": 0.0, "phase2_s": 0.0005, "phase2_per_token_s": 1e-8}
 
 
@@ -59,14 +77,21 @@ def calibrated(tmp_path: Path) -> tuple[Path, Path]:
     (out / "params/aiperf_start.json").write_text(json.dumps({"gap_s": 1e-4}))
     (out / "params/p_wake.json").write_text(json.dumps(P_WAKE | {"fit": {}}))
     store = tmp_path / "store"
-    for token, kind in zip(TOKENS, ("step_linear_law", "host_laws") * 2):
-        (store / kind / f"x-{token}").mkdir(parents=True)
-        (store / kind / f"x-{token}" / "entry.json").write_text("{}")
+    for key in (
+        *LAWS,
+        OTHER,
+    ):  # each entry restating its key, as key_from_token reads it
+        place = ArtifactStore(store).directory_for(key)
+        place.mkdir(parents=True)
+        (place / "entry.json").write_text(
+            json.dumps({"kind": key.kind.value, "key": key.values})
+        )
     return out, store
 
 
 def write_pair(out, store, *tokens, config=PAIR / "dsv41.json", check=True):
-    return py("write_pair.py", out, config, store, *(tokens or TOKENS), check=check)
+    words = (out, config, store, *(tokens or TOKENS))
+    return py("write_pair.py", *words, check=check, env=HEAD)
 
 
 def test_a_pair_json_from_synthetic_params(tmp_path, monkeypatch):
@@ -89,7 +114,7 @@ def test_a_pair_json_from_synthetic_params(tmp_path, monkeypatch):
     # the reuse check finds it by either side's step and host tokens, and no other pair
     held = ArtifactStore(store)
     assert reuse._pair(held, TOKENS[:2]) == reuse._pair(held, TOKENS[2:]) == str(path)
-    assert reuse._pair(held, [TOKENS[0], TOKENS[3], "eee555"]) is None
+    assert reuse._pair(held, [OTHER.token(), TOKENS[1]]) is None
     # a run under its switches as they stand reads each params file where it names it
     for k, v in got["run_switches"].items():
         monkeypatch.setenv(k, v)
@@ -115,10 +140,23 @@ def _lacks_p_wake(out, store, config):
 
 
 def _another_pair_there(out, store, config):
-    (store / "step_linear_law/x-eee555").mkdir()
-    (store / "step_linear_law/x-eee555/entry.json").write_text("{}")
     write_pair(out, store)
-    return ["eee555", *TOKENS[1:]], config
+    return [OTHER.token(), *TOKENS[1:]], config
+
+
+def _renamed(out, store, config):
+    """The decode host laws' directory renamed by hand: it ends in a token its key does not have."""
+    place = ArtifactStore(store).directory_for(LAWS[3])
+    token = TOKENS[3][:-1] + ("0" if TOKENS[3][-1] != "0" else "1")
+    place.rename(place.with_name(place.name[:-12] + token))
+    return [*TOKENS[:3], token], config
+
+
+def _misspelled_switch(out, store, config):
+    held = json.loads(config.read_text())
+    held["run_switches"]["COMPASS_NIC_MODLE"] = "1"
+    config.write_text(json.dumps(held))
+    return TOKENS, config
 
 
 def _no_concurrency(out, store, config):
@@ -129,7 +167,9 @@ def _no_concurrency(out, store, config):
 @pytest.mark.parametrize(
     "case, why",
     [
-        (_swapped, "no one step_linear_law entry ending in bbb222"),
+        (_swapped, f"{TOKENS[1]} names no step_linear_law entry"),
+        (_renamed, "names no host_laws entry"),
+        (_misspelled_switch, "['COMPASS_NIC_MODLE'] are no run switches"),
         (_sets_a_params_switch, "which name the pair's params"),
         (_lacks_p_wake, "p_wake.json"),
         (_another_pair_there, "holds another pair"),
