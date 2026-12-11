@@ -723,10 +723,10 @@ def _serving(tmp_path, laws: dict) -> tuple[list, dict]:
             {"run_switches": {}},
             "its prefill side's by {a}, its decode side's by none",
         ),
-        ("a", {}, "{a} states no run_switches, each variable to its string value"),
-        ("a", {"run_switches": {"X": 1}}, "{a} states no run_switches, each variable"),
+        ("a", {"run_switches": {"X": 1}}, "{a}'s run_switches are no map of each"),
+        ("a", {"run_switches": ["X=1"]}, "{a}'s run_switches are no map of each"),
     ],
-    ids=["two entries", "an entry and none", "no switches", "a number"],
+    ids=["two entries", "an entry and none", "a number", "a list"],
 )
 def test_a_p_d_point_runs_under_one_side_pair_entry_s_switches_or_is_refused_by_name(
     tmp_path, decode, held, named
@@ -741,6 +741,23 @@ def test_a_p_d_point_runs_under_one_side_pair_entry_s_switches_or_is_refused_by_
         _serving(tmp_path, laws)
 
     assert named.format(a=a, b=b) in str(refused.value)
+
+
+def test_a_p_d_point_on_an_entry_naming_its_tokens_alone_runs_under_no_switch(
+    tmp_path, monkeypatch
+):
+    """An entry listing tokens alone, as one written before calibrations
+    wrote switches, adds no variable and refuses nothing, though the caller
+    exports a switch and a topology, which reach deploy.sh as before."""
+    entry = tmp_path / "a.json"
+    entry.write_text(json.dumps({"tokens": ["s", "h"]}))
+    monkeypatch.setenv("COMPASS_NIC_MODEL", "1")
+    monkeypatch.setenv("COMPASS_TOPOLOGY", str(tmp_path / "4p3d.json"))
+    laws = {side: {"pair": str(entry)} for side in ("prefill", "decode")}
+
+    _, env = _serving(tmp_path, laws)
+
+    assert env == {}
 
 
 def test_one_server_on_a_side_pair_s_law_runs_under_no_switch_of_its_entry(tmp_path):
