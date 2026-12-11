@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: MIT
-"""mk_admit_params.py HEADFIT.json LOOPFIT.json OUT.json : admitorder (wuhuikx/LLM-Booster#752; originally mk_params2.py).
+"""mk_admit_params.py OUT : admitorder (wuhuikx/LLM-Booster#752; originally mk_params2.py).
 
-COMPASS_HTTP_ADMIT's shipped params set dsv41_cal2 (atom/compass/admit_params/dsv41_cal2.json) from fit_admit.py's
-and fit_loop.py's outputs, unedited (dsv41_cal1's head lag + the loop's response terms, PLAN AMENDMENT 6), with both
-fits' provenance: fit_tool_sha256 is the sha256 of the fit_admit.py and fit_loop.py beside this file. Stdlib only.
+COMPASS_HTTP_ADMIT's params, OUT/params/admit.json, from fit_admit.py's and fit_loop.py's outputs there, head.json and
+loop.json, unedited (the head lag + the loop's response terms, PLAN AMENDMENT 6), with both fits' provenance, named
+OUT's name, the calibration's, in the layout of the shipped params set dsv41_cal2
+(atom/compass/admit_params/dsv41_cal2.json): fit_tool_sha256 is the sha256 of the fit_admit.py and fit_loop.py beside
+this file. Stdlib only.
 """
 
 import hashlib
@@ -17,7 +19,8 @@ def load(path):
         return json.load(fh)
 
 
-h, loop = load(sys.argv[1]), load(sys.argv[2])
+params = Path(sys.argv[1]).resolve() / "params"
+h, loop = load(params / "head.json"), load(params / "loop.json")
 d = Path(__file__).parent
 
 
@@ -26,7 +29,7 @@ def sha(f):
 
 
 out = {
-    "name": "dsv41_cal2",
+    "name": params.parent.name,
     "model": "prefill frontend admit order + loop response work (compass_loop SharedLock, HttpChannel head lag, _stamping response charge, #752)",
     "cal_only": True,
     "units": "seconds; per request body byte; per response; per prompt token id carried",
@@ -38,7 +41,7 @@ out = {
     "gil": "shared (processor sharing; no parameter)",
     "fitted_by": {
         "head_s_per_byte": "fit_admit.py",
-        "loop": "fit_loop.py (W 2 s; PLAN_admit AMENDMENT 6)",
+        "loop": f"fit_loop.py (W {loop['fit']['window_s']:g} s; PLAN_admit AMENDMENT 6)",
     },
     "fit_tool_sha256": {
         "fit_admit.py": sha("fit_admit.py"),
@@ -47,6 +50,6 @@ out = {
     "fit": h["fit"],
     "loop_fit": loop["fit"],
 }
-with open(sys.argv[3], "w") as fh:
+with open(params / "admit.json", "w") as fh:
     json.dump(out, fh, indent=1)
 print(json.dumps({"head_s_per_byte": out["head_s_per_byte"], "loop": out["loop"]}))

@@ -4,10 +4,13 @@ pulls at its idle group's wake, the views before Phase 2 see a Store lookup in
 flight while its reply arrived later than the probe's offset past the wake (the
 member back from its idle point), and Phase 2's while it arrived later than its
 own; until the member's next pull.
-Unset by default; a params name that does not exist is refused; it needs the
-idle wake (the host laws' dp_wake_s) and the Store's lookups. No device."""
+Unset by default; a params name that does not exist is refused, and a params
+file is read from it; it needs the idle wake (the host laws' dp_wake_s) and the
+Store's lookups. No device."""
 
 import collections
+import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -101,6 +104,29 @@ def test_the_switch(monkeypatch, value, on):
         assert set(got) == {"probe_s", "phase2_s", "phase2_per_token_s"}
     for bad in ("1", "dsv41_cal9"):
         monkeypatch.setenv(compass_run.P_WAKE_ENV, bad)
+        with pytest.raises(ValueError, match=compass_run.P_WAKE_ENV):
+            compass_run.p_wake()
+
+
+def test_a_params_file_is_read_from_it(monkeypatch, tmp_path):
+    """A file holding dsv41_cal1's params, as pwfit.py writes one, gives what the name gives; a path that holds no
+    file, or a file without each param a non-negative number, is refused."""
+    cal1 = compass_run.P_WAKE_PARAMS["dsv41_cal1"]
+    path = tmp_path / "p_wake.json"
+    path.write_text(json.dumps(cal1 | {"fit": {"chunk_tokens": 256}}))
+    monkeypatch.setenv(compass_run.P_WAKE_ENV, str(path))
+    assert compass_run.p_wake() == cal1
+    monkeypatch.chdir(tmp_path)
+    for value in ("p_wake.json", f".{os.sep}p_wake.json"):
+        monkeypatch.setenv(compass_run.P_WAKE_ENV, value)
+        assert compass_run.p_wake() == cal1
+    bad = [cal1 | {"phase2_s": -1e-4}, cal1 | {"probe_s": "0"}, {"probe_s": 0.0}]
+    for i, held in enumerate(bad):
+        (tmp_path / f"bad{i}.json").write_text(json.dumps(held))
+    for value in [str(tmp_path / f"bad{i}.json") for i in range(len(bad))] + [
+        "no/such.json"
+    ]:
+        monkeypatch.setenv(compass_run.P_WAKE_ENV, value)
         with pytest.raises(ValueError, match=compass_run.P_WAKE_ENV):
             compass_run.p_wake()
 

@@ -89,6 +89,48 @@ pace. From `dsv41.json` and cell X's two sides, as `compass advice` resolves the
 `scripts/compass/spaces/deepseek-v4.1-cell-x-mi355x-pit2.json`, with OUT `traces_v5`, it writes IRSW4's nine segments
 and two plans byte for byte (`tests/compass/test_pair_design.py`).
 
+## The params and `pair.json` from a config
+
+```bash
+D=scripts/compass/pair
+python3 $D/fit_admit.py OUT CONFIG; python3 $D/fit_loop.py OUT CONFIG HOST_LAWS; python3 $D/mk_admit_params.py OUT
+python3 $D/aps_fit.py OUT CONFIG [--jobs J]; python3 $D/mk_aps_params.py OUT
+python3 $D/pwfit.py OUT STORE_ENTRY
+PYTHONPATH=$T python3 $D/write_pair.py OUT CONFIG STORE PREFILL_STEP PREFILL_HOST DECODE_STEP DECODE_HOST
+```
+
+A side pair's params, those of `COMPASS_HTTP_ADMIT`, `COMPASS_HARNESS_AIPERF_START` and `COMPASS_P_WAKE`, are fitted
+on inputs derived from its records (sections 7 and 8), each where the fits read it: a point's
+`OUT/derived/<record>/<point>/<name>.json.gz`, its `:` written `_` (`derive_common.py::derived`), and the wakes
+`OUT/derived/wakes.json.gz`. The config's `params` name each fit's inputs by point:
+
+| Key | What it names | Read by |
+|---|---|---|
+| `admit.runs` | `{record: [point, ...]}`: each point's intake segment `seg` (section 8's `seg` on its `cohort`), a burst named `<record>_<point up to its ':'>` | `fit_admit.py` |
+| `admit.at_s` | the seconds after a point's first send its segment starts | the derivation |
+| `loop.runs` | `{record: point}`: the record's prefill intake stamps and that point's `cohort` | `fit_loop.py` |
+| `loop.window_s` | the window W | `fit_loop.py` |
+| `aiperf_start.runs` | `{record: [point, ...]}`: each point's aiperf start export `aps` and conversation sizes `conv` (section 7) | `aps_fit.py` |
+| `aiperf_start.flags` | the fit's flags | `aps_fit.py` |
+| `p_wake.records` | the records the wakes are derived over (section 7's `wakes`) | the derivation |
+
+- `fit_loop.py` holds F10's intake term at the one HOST_LAWS holds, the prefill side's host laws entry `fit.sh`
+  published (`STORE/host_laws/<...>-<token>`); `pwfit.py` reads the Store's lookup law, `lookup_s` over keys of
+  `chunk_tokens`, from STORE_ENTRY, the Mooncake Store run-file entry the records' Store is priced by.
+- Each writes into `OUT/params/`: `head.json`, `loop.json` and `aps_fit.json`, then the params, `admit.json`,
+  `aiperf_start.json` (named OUT's name, the calibration's) and `p_wake.json`. `COMPASS_P_WAKE` takes that file's path
+  (`atom/compass/run/__init__.py::p_wake`), as the other two take theirs; a name still reads `P_WAKE_PARAMS`.
+- `write_pair.py` writes the pair's `pair.json` into STORE as `pairs/<OUT's name>.json`, which no kind of the store
+  reads and `atom/compass/drive/reuse.py` finds by its `tokens`, the four laws' tokens, each side's step law then its
+  host laws, prefill first, each resolved in STORE as `ArtifactStore.key_from_token` resolves it; `run_switches`, the
+  config's `run_switches`, each one `atom.compass.run.RUN_SWITCHES` names, and the three params switches naming
+  `OUT/params/` by absolute path; `covered`, each side's covered load, the most requests a point the config's `fits`
+  name held in flight, its client run export's `phases.profiling.concurrency`; `config`; and `records`. Its docstring
+  lists what it refuses.
+
+`dsv41.json`'s `params` name the inputs IRSW4's params were fitted on (sections 2 to 4), and its `run_switches` are
+IRSW4's 2P2D set.
+
 ## 1. The law set `v2gA_h0bsq_r3kpsC`
 
 Lineage: `v2gA_h0bsq_r3k` (Cell B, #4292) → `v2gA_h0bsq_r3kps` (P host law 78e61d86647c refitted with
@@ -134,59 +176,72 @@ python3 scripts/compass/pair/repro_compare.py law $PKG/laws/v2gA_h0bsq_r3kpsC $W
 
 ## 2. `COMPASS_HTTP_ADMIT=dsv41_cal2`
 
+The package laid out as a calibration OUT named `dsv41_cal2` (section "The params and `pair.json`"): `OUT/<record>`
+its `inputs/runs/<record>`, and each point's derived files linked from `$PKG/inputs/derived/admit/`:
+
+| `OUT/derived/` | `seg.json.gz` | `cohort.json.gz` |
+|---|---|---|
+| `hi/c307_900/` | `real307` | |
+| `hi/c256_900/` | `real256` | `coh_real_hi` |
+| `caladdps/c307_900/` | `real_addps` | `coh_real_addps` |
+| `cal/c64_600/` | `real_c64` | `coh_real_c64` |
+| `cal/c32_600/` | `real_c32` | |
+| `addp/pbadd/` | | `coh_real_pbadd` |
+
 ```bash
-D=scripts/compass/pair; I=$PKG/inputs/derived/admit
-python3 $D/fit_admit.py head.json hi_c307=$I/real307.json.gz hi_c256=$I/real256.json.gz \
-  caladdps_c307=$I/real_addps.json.gz cal_c64=$I/real_c64.json.gz cal_c32=$I/real_c32.json.gz
-python3 $D/fit_loop.py loop.json 2 cal=$PKG/inputs/runs/cal/real/prefill/steps,$I/coh_real_c64.json.gz \
-  hi=$PKG/inputs/runs/hi/real/prefill/steps,$I/coh_real_hi.json.gz \
-  caladdps=$PKG/inputs/runs/caladdps/real/prefill/steps,$I/coh_real_addps.json.gz \
-  addp=$PKG/inputs/runs/addp/real/prefill/steps,$I/coh_real_pbadd.json.gz
-python3 $D/mk_admit_params.py head.json loop.json dsv41_cal2.json
-python3 $D/repro_compare.py json atom/compass/admit_params/dsv41_cal2.json dsv41_cal2.json \
-  --map ORIGINAL_INPUT_DIR=COPY_DIR ... --ignore fit_tool_sha256   # one --map per input dir the shipped file names
+D=scripts/compass/pair; LAW=$PKG/laws/v2gA_h0bsq_r3kpsC/host_laws/<...>-78e61d86647c   # r3kpsC's prefill host laws
+python3 $D/fit_admit.py OUT $D/dsv41.json
+python3 $D/fit_loop.py OUT $D/dsv41.json $LAW
+python3 $D/mk_admit_params.py OUT
+python3 $D/repro_compare.py json atom/compass/admit_params/dsv41_cal2.json OUT/params/admit.json \
+  --map ORIGINAL_INPUT=COPY ... --ignore fit_tool_sha256 --ignore law   # one --map per input the shipped file names
 ```
 
-- `fit_admit.py OUT NAME=DUMP.json.gz ...`: `head_s_per_byte`, the alpha (ns/B, grid 0..40 step 0.25) maximising the
-  mean over bursts of Spearman(client send + alpha x body bytes, P app stamp); LOSO, 400 block bootstraps (seed 752).
-  The bursts' order is the shipped one (it is the order of the output's dicts). Seconds.
-- `fit_loop.py OUT W NAME=STEPS_DIR,COHORT.json.gz ...`: `loop.response_s` / `response_token_s`, NNLS of the P loop's
-  CPU beyond F10's intake price (r3kpsC's `http_intake`, constants in the file) per W s window on the responses and
-  their prompt tokens; W = 2. Reads `STEPS_DIR/intake.stamps`. A minute or two.
-- `mk_admit_params.py HEAD LOOP OUT`: the shipped file's layout; `fit_tool_sha256` = the sha256 of the `fit_admit.py`
-  and `fit_loop.py` beside it (see "Versions" for what that means for the shipped file).
+- `fit_admit.py OUT CONFIG`: `head_s_per_byte`, the alpha (ns/B, grid 0..40 step 0.25) maximising the mean over bursts
+  of Spearman(client send + alpha x body bytes, P app stamp); LOSO, 400 block bootstraps (seed 752). The bursts' order
+  is the shipped one (it is the order of the output's dicts). Seconds. `OUT/params/head.json`.
+- `fit_loop.py OUT CONFIG HOST_LAWS`: `loop.response_s` / `response_token_s`, NNLS of the P loop's CPU beyond F10's
+  intake price (HOST_LAWS' `http_intake`, which r3kpsC's file held as constants) per W s window on the responses and
+  their prompt tokens; W = 2. Reads each record's `real/prefill/steps/intake.stamps`. A minute or two.
+  `OUT/params/loop.json`, its `fit.law` the host laws read.
+- `mk_admit_params.py OUT`: `OUT/params/admit.json`, the shipped file's layout, named OUT's name; `fit_tool_sha256` =
+  the sha256 of the `fit_admit.py` and `fit_loop.py` beside it (see "Versions" for what that means for the shipped
+  file).
 
 ## 3. `COMPASS_HARNESS_AIPERF_START=dsv41_cal2`
 
+The same OUT, each point's aiperf start export `aps.json.gz` and conversation sizes `conv.json.gz` linked from
+`$PKG/inputs/derived/aiperfstart/rec/`: `hi/c307_900/` `hi_c307_900` and `conv_41aac45c…`, `hi/c256_900/`
+`hi_c256_900` and `conv_0cbd7669…`, `caladdps/c307_900/` `caladdps_c307_900` and `conv_b5d3fba4…`, `cal/b48/`
+`cal_b48` and `conv_dd6ddcb3…`, `cal/pb64/` `cal_pb64` and `conv_2c99e349…`.
+
 ```bash
-cd $PKG/inputs/derived/aiperfstart   # fitted_on names rec/... relative paths, as the shipped file does
-python3 $T/scripts/compass/pair/aps_fit.py $W/aps_fit.json \
-  rec/hi_c307_900.json.gz:rec/conv_41aac45c6fc96bfbe81ae15a4461ddac.json.gz \
-  rec/hi_c256_900.json.gz:rec/conv_0cbd76697baed777abb301c412108ebb.json.gz \
-  rec/caladdps_c307_900.json.gz:rec/conv_b5d3fba4b19e55a0f7bee01ec39da9af.json.gz \
-  rec/cal_b48.json.gz:rec/conv_dd6ddcb3d2146c443b10ef107f695ccb.json.gz \
-  rec/cal_pb64.json.gz:rec/conv_2c99e3497523c4611e5be2f53c177f12.json.gz \
-  --miss-feats mb,convmb --miss-yield --boot 100 --seed 752 --boot-sweeps 1 --jobs 8
-python3 $T/scripts/compass/pair/mk_aps_params.py $W/aps_fit.json dsv41_cal2 $W/dsv41_cal2.json
+python3 $D/aps_fit.py OUT $D/dsv41.json --jobs 8
+python3 $D/mk_aps_params.py OUT
+python3 $D/repro_compare.py json compass_harness/compass_harness/aiperf_start_params/dsv41_cal2.json \
+  OUT/params/aiperf_start.json --map rec/<file>=OUT/derived/<point>/<aps|conv>.json.gz ... --ignore fit_tool_sha256
 ```
 
-- `aps_fit.py OUT REC[:CONVMETA] ... [--miss-feats F] [--miss-yield] [--boot N] [--seed S] [--jobs J] [--boot-sweeps K]`:
-  the start model's per-class costs, `post_s_per_mb`, `gap_s`, `release_gap_s` and bursts, RMSE per record, and with
-  `--boot` the 90% CIs over (record, worker) block resamples. `--jobs` does not change the result. `--boot-sweeps 1`
-  is the bootstrap the shipped file's `ci90` came from (default 3, the point fit's own; see "Versions").
-- `mk_aps_params.py FIT NAME OUT`: the shipped file's layout, with `inputs_sha256` of every `fitted_on` file and
-  `fit_tool_sha256` of the `aps_fit.py` beside it.
+- `aps_fit.py OUT CONFIG [--jobs J]`: the start model's per-class costs, `post_s_per_mb`, `gap_s`, `release_gap_s` and
+  bursts, RMSE per record, and with `--boot` the 90% CIs over (record, worker) block resamples, under the config's
+  `flags` (`--miss-feats mb,convmb --miss-yield --boot 100 --seed 752 --boot-sweeps 1` in `dsv41.json`). `--jobs` does
+  not change the result. `--boot-sweeps 1` is the bootstrap the shipped file's `ci90` came from (default 3, the point
+  fit's own; see "Versions"). `OUT/params/aps_fit.json`.
+- `mk_aps_params.py OUT`: `OUT/params/aiperf_start.json`, the shipped file's layout, named OUT's name, with
+  `inputs_sha256` of every `fitted_on` file and `fit_tool_sha256` of the `aps_fit.py` beside it.
 
 ## 4. `COMPASS_P_WAKE=dsv41_cal1`
 
 ```bash
-python3 scripts/compass/pair/pwfit.py $PKG/inputs/derived/pwake/wakes_real.json.gz
+# OUT/derived/wakes.json.gz linked from $PKG/inputs/derived/pwake/wakes_real.json.gz
+python3 $D/pwfit.py OUT $PKG/tools/recording/kit/mooncake_store_entry.json
 #   => probe_s = 0.000000, phase2_s = 0.000518323, phase2_per_token_s = 8.800349e-09
 ```
 
-`pwfit.py WAKES.json.gz` prints the per-segment wake outcomes, the feasible region, the chosen values, LOSO and the
-residual; the `=> probe_s` line is `P_WAKE_PARAMS["dsv41_cal1"]` as the tree states it (the params are in code, not a
-JSON file: compare that line with the dict). The lookup law constants `L0`, `LK` are the CAL Store entry's.
+`pwfit.py OUT STORE_ENTRY` prints the per-segment wake outcomes, the feasible region, the chosen values, LOSO and the
+residual, with the lookup law of STORE_ENTRY, here the CAL Store entry. It writes the `=> probe_s` line's values to
+`OUT/params/p_wake.json`; `COMPASS_P_WAKE` naming that file gives `P_WAKE_PARAMS["dsv41_cal1"]` as the tree states it,
+which was transcribed from that line.
 
 ## 5. Re-keying the laws for a head
 
@@ -283,17 +338,18 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 
 | Here | Original (wuhuikx/LLM-Booster#752 scratch) | Original sha256 | Note |
 |---|---|---|---|
-| `fit_admit.py` | `admitorder/tools/fit_admit.py` | `29e91eac1de6f100…` (= shipped `fit_tool_sha256`) | reformatted |
-| `fit_loop.py` | `admitorder/tools/fit_loop.py` | `3a9cf731eca85e3a…` (= shipped) | reformatted |
-| `mk_admit_params.py` | `admitorder/tools/mk_params2.py` | `69ff1fcf27968745…` | reformatted |
-| `aps_fit.py` | `aiperfstart/tools/aps_fit.py` | `e96412ff64055526…` | shipped records `6538dd75652f0efd…`, the version one minute before `--boot-sweeps` was added; it is not kept. `e96412ff…` with `--boot-sweeps 1` is that bootstrap. Reformatted; `_boot` takes the sweeps with its task |
-| `mk_aps_params.py` | `aiperfstart/tools/mk_params.py` | `aab70c99554dc351…` | reformatted; tool path beside it |
-| `pwfit.py` | `pbaddpf/tools/pwfit.py` | `b6ff1430f0d478cf…` | reformatted |
+| `fit_admit.py` | `admitorder/tools/fit_admit.py` | `29e91eac1de6f100…` (= shipped `fit_tool_sha256`) | reformatted; its inputs from the config |
+| `fit_loop.py` | `admitorder/tools/fit_loop.py` | `3a9cf731eca85e3a…` (= shipped) | reformatted; its inputs from the config, its intake term from the host laws given, where it held r3kpsC's |
+| `mk_admit_params.py` | `admitorder/tools/mk_params2.py` | `69ff1fcf27968745…` | reformatted; named OUT's name, where it held `dsv41_cal2` |
+| `aps_fit.py` | `aiperfstart/tools/aps_fit.py` | `e96412ff64055526…` | shipped records `6538dd75652f0efd…`, the version one minute before `--boot-sweeps` was added; it is not kept. `e96412ff…` with `--boot-sweeps 1` is that bootstrap. Reformatted; `_boot` takes the sweeps with its task; its inputs and flags from the config |
+| `mk_aps_params.py` | `aiperfstart/tools/mk_params.py` | `aab70c99554dc351…` | reformatted; tool path beside it; named OUT's name |
+| `pwfit.py` | `pbaddpf/tools/pwfit.py` | `b6ff1430f0d478cf…` | reformatted; the lookup law from the Store's entry, where it held the CAL entry's; writes the params it prints |
 | `rekey.py` | `task-4291/rekey.py` | `29276f4782b6180f…` | header, an unused name; `HOST_TERMS` (jgong5/ATOM#4479) |
 | `digest.py` | `cellb/tools/digest.py` | `fb18cf9902fc0686…` | reformatted |
 | `fit.sh` and `dsv41.json` | `cellb/intake/fit_host_q.sh`, `c2fix_f2p/tools/fit_f2p.sh`, `cellb/fit/fit_v2g.sh` (`hD_h0`, `sD_A`) | `82c0c8f6729b4d32…`, `c0ded746da947287…`, `ece70391663ebbf9…` | the four fits' commands built from a config; LLM-Booster#799's package keeps the first two as `fit_host.sh` and `fit_steps.sh`, their paths as arguments |
 | `graft_law.py` | `cellb/intake/mk_h0bsq.py`, `c2fix_f2p/tools/mk_law.sh` | `9e833facc9522892…`, `06478b1246fb9f2f…` | one scripted graft for both, writes the same law dir plus a manifest |
 | `repro_compare.py` | — | — | new |
+| `write_pair.py` | — | — | new |
 | `derive_start.py` | `aiperfstart/tools/extract.py`, `aiperfstart/tools/convmeta.py`, `pbaddpf/tools/wakes.py` | `eb581010ddd0cd38…`, `b03d9d70d90594b7…`, `10647ca66a9b5a93…` | one command a subcommand each; `wakes` reads its DP ranks and chunk grid from the record, where the original held two ranks and a grid of 128 |
 | `derive_common.py` | `cellb/refix/tools/c2common.py` | `8f35ea41b93ecfe3…` | the readers `derive_start.py` and `derive_admit.py` import, `jl`, `plain_or_gz`, `metric`, `profiling` and `is_sim`, on one node's clock, and their writer, `dump` |
 | `derive_admit.py` | `intaketail/tools/cohort2.py`, `intaketail/tools/seg.py` | `3d120514a52cd8dc…`, `ab69c1bd448b6d55…` | one command a subcommand each, a 1P1D record's real side only: the original's simulated side, its `--split`, `--clock`, `--remote`, `--P` and `--off` (Cell C's 2P2D across two nodes) and `seg.py`'s printed bands are left out |

@@ -3121,9 +3121,12 @@ def _wake_before_pull(seconds: float) -> None:
 
 
 #: A prefill DP member's wake tick under a Mooncake Store's lookups
-#: (`_p_wake_tick`): the name of a params set in `P_WAKE_PARAMS`; unset, empty
-#: or ``0``, off.
+#: (`_p_wake_tick`): a params JSON's path, as `scripts/compass/pair/pwfit.py`
+#: writes one, or the name of a params set in `P_WAKE_PARAMS`; unset, empty or
+#: ``0``, off.
 P_WAKE_ENV = "COMPASS_P_WAKE"
+#: The params a set holds, each a non-negative number of seconds.
+P_WAKE_KEYS = ("probe_s", "phase2_s", "phase2_per_token_s")
 
 #: ``probe_s``: the prefillable probe's offset past the wake (a member back
 #: from its idle point, where a real one pulls the request);
@@ -3148,11 +3151,25 @@ P_WAKE_PARAMS = {
 
 
 def p_wake() -> dict | None:
-    """`P_WAKE_ENV`'s params, None when unset, empty or ``0``; a name with no
-    params set is refused."""
+    """`P_WAKE_ENV`'s params, None when unset, empty or ``0``: those of the JSON
+    at that path, a value ending in ``.json`` or holding a path separator, else
+    the params set of that name. A name with no params set, and a file without
+    `P_WAKE_KEYS` each a finite non-negative number, are refused."""
     value = os.environ.get(P_WAKE_ENV) or "0"
     if value == "0":
         return None
+    if value.endswith(".json") or os.sep in value:
+        path = Path(value)
+        if not path.is_file():
+            raise ValueError(f"{P_WAKE_ENV}={value!r}: no params at {path}")
+        held = json.loads(path.read_text())
+        params = {k: held.get(k) for k in P_WAKE_KEYS}
+        for k, v in params.items():
+            if not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+                raise ValueError(
+                    f"{P_WAKE_ENV}={value!r}: {k} {v!r} is not a non-negative number"
+                )
+        return params
     if value not in P_WAKE_PARAMS:
         raise ValueError(
             f"{P_WAKE_ENV}={value!r} is not 0 and names no params set "

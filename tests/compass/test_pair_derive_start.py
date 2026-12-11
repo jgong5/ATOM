@@ -7,6 +7,7 @@ consumes them. CPU only, stdlib fixtures."""
 import gzip
 import json
 import random
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -37,9 +38,9 @@ MX = (
 MX += ("http_req_connection_reused", "time_to_first_token")
 
 
-def run(tool, *args, cwd=None):
+def run(tool, *args):
     cmd = [sys.executable, TOOLS / tool, *map(str, args)]
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)
+    return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
 def derive(*args):
@@ -109,16 +110,17 @@ def test_aps_and_conv_rows_feed_aps_fit(tmp_path):
     derive("aps", tmp_path / "pt", tmp_path / "gz.json.gz")
     assert read_gz(tmp_path / "gz.json.gz") == aps
 
-    fit = tmp_path / "fit.json"
-    p = run(
-        "aps_fit.py",
-        fit,
-        "aps.json.gz:conv.json.gz",
-        "--miss-feats",
-        "mb,convmb",
-        cwd=tmp_path,
-    )
+    out = (
+        tmp_path / "cal"
+    )  # a calibration, its point r/pt derived where the fit reads it
+    (out / "derived/r/pt").mkdir(parents=True)
+    for name in ("aps", "conv"):
+        shutil.copy(tmp_path / f"{name}.json.gz", out / f"derived/r/pt/{name}.json.gz")
+    start = {"runs": {"r": ["pt"]}, "flags": ["--miss-feats", "mb,convmb"]}
+    (tmp_path / "pair.json").write_text(json.dumps({"params": {"aiperf_start": start}}))
+    p = run("aps_fit.py", out, tmp_path / "pair.json")
     assert p.returncode == 0, p.stderr
+    fit = out / "params/aps_fit.json"
     assert sum(json.loads(fit.read_text())["n_by_class"].values()) == 60
 
 

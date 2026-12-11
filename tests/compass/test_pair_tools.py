@@ -62,6 +62,23 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def pair_config(path: Path, **params) -> Path:
+    """A pair config holding `params` alone, as the params fits read it."""
+    path.write_text(json.dumps({"params": params}))
+    return path
+
+
+def derived_path(out: Path, record: str, point: str, name: str) -> Path:
+    """Where the params fits read a calibration OUT's derived input NAME of a record's point."""
+    d = out / "derived" / record / point.replace(":", "_")
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{name}.json.gz"
+
+
+def derived(out: Path, record: str, point: str, name: str, obj) -> Path:
+    return write_gz(derived_path(out, record, point, name), obj)
+
+
 # --- fit_admit.py / fit_loop.py / mk_admit_params.py (COMPASS_HTTP_ADMIT dsv41_cal2) ---------------------------------
 
 
@@ -79,27 +96,29 @@ def burst(seed, n=8, alpha=6.0):
 
 
 def test_fit_admit_head_lag(tmp_path):
-    a = write_gz(tmp_path / "a.json.gz", burst(1))
-    b = write_gz(tmp_path / "b.json.gz", burst(2, alpha=9.0))
-    out = tmp_path / "head.json"
-    py("fit_admit.py", out, f"a={a}", f"b={b}")
-    got = json.loads(out.read_text())
+    out = tmp_path / "cal"
+    a = derived(out, "r", "a:600", "seg", burst(1))
+    derived(out, "r", "b", "seg", burst(2, alpha=9.0))
+    config = pair_config(tmp_path / "pair.json", admit={"runs": {"r": ["a:600", "b"]}})
+    py("fit_admit.py", out, config)
+    got = json.loads((out / "params/head.json").read_text())
     fit = got["fit"]
     assert close(got["head_s_per_byte"], 7.25e-09)
-    assert fit["per_burst_ns_per_byte"] == {"a": 5.5, "b": 7.25}
-    assert fit["loso_ns_per_byte"] == {"a": 7.25, "b": 5.5}
+    assert fit["per_burst_ns_per_byte"] == {"r_a": 5.5, "r_b": 7.25}
+    assert fit["loso_ns_per_byte"] == {"r_a": 7.25, "r_b": 5.5}
     assert fit["mean_rho"] == 1.0 and fit["rho_at_0"] == 0.619
     assert fit["ci90_ns_per_byte"] == [4.5, 7.25]
-    assert fit["n"] == {"a": 8, "b": 8}
-    assert fit["inputs"]["a"] == {"path": str(a), "sha256": sha(a)}
+    assert fit["n"] == {"r_a": 8, "r_b": 8}
+    assert fit["inputs"]["r_a"] == {"path": str(a), "sha256": sha(a)}
 
 
-def loop_record(tmp_path: Path, name: str, seed: int):
-    """A P loop's intake.stamps (t, loop, kind, t2, size, cpu, cpu2) and its cohort: requests every 0.25 s for 12 s,
-    the loop's CPU charged for each intake (F10's idle price) and each response (0.5 ms + 70 ns a prompt token).
+def loop_record(out: Path, record: str, point: str, seed: int):
+    """A record's P loop intake.stamps (t, loop, kind, t2, size, cpu, cpu2) and its point's cohort, in a calibration
+    OUT: requests every 0.25 s for 12 s, the loop's CPU charged for each intake (F10's idle price) and each response
+    (0.5 ms + 70 ns a prompt token).
     """
     rnd = random.Random(seed)
-    steps = tmp_path / name / "steps"
+    steps = out / record / "real" / "prefill" / "steps"
     steps.mkdir(parents=True)
     lines, cohort, cpu, t = [], [], 0, 0
     for k in range(48):
@@ -120,15 +139,27 @@ def loop_record(tmp_path: Path, name: str, seed: int):
         cohort.append({"P": 0, "done": done, "prompt": tokens})
     cohort.append({"P": 1, "done": t, "prompt": 5})  # another instance: ignored
     (steps / "intake.stamps").write_text("\n".join(lines) + "\n")
-    return steps, write_gz(tmp_path / f"coh_{name}.json.gz", {"rows": cohort})
+    return steps, derived(out, record, point, "cohort", {"rows": cohort})
+
+
+#: The prefill host laws' F10 intake term of IRSW4's law set v2gA_h0bsq_r3kpsC, the constants fit_loop.py once held.
+R3KPSC_INTAKE = {
+    "fixed_s": 0.0007336938032950756,
+    "per_byte_s": 6.241795562943503e-09,
+    "idle_s": 0.001763226300934885,
+}
 
 
 def test_fit_loop_response_terms(tmp_path):
-    s1, c1 = loop_record(tmp_path, "cal", 3)
-    s2, c2 = loop_record(tmp_path, "hi", 4)
-    out = tmp_path / "loop.json"
-    py("fit_loop.py", out, "2", f"cal={s1},{c1}", f"hi={s2},{c2}")
-    got = json.loads(out.read_text())
+    """On a host laws entry holding r3kpsC's intake term, the values the original fitted on its constants."""
+    out = tmp_path / "cal"
+    s1, c1 = loop_record(out, "cal", "c64:600", 3)
+    loop_record(out, "hi", "c256:900", 4)
+    laws = tmp_path / "host_laws/CPU-aaa-tokH"
+    entry(laws, {"http_intake": R3KPSC_INTAKE}, "/rec/cal")
+    loop = {"runs": {"cal": "c64:600", "hi": "c256:900"}, "window_s": 2}
+    py("fit_loop.py", out, pair_config(tmp_path / "pair.json", loop=loop), laws)
+    got = json.loads((out / "params/loop.json").read_text())
     assert close(got["response_s"], 0.0005316048780768617)
     assert close(got["response_token_s"], 7.104279772231906e-08)
     assert got["baseline_s_per_s"] == 0.0 and got["fit"]["baseline_kept"] is False
@@ -145,19 +176,23 @@ def test_fit_loop_response_terms(tmp_path):
         str(s1): sha(s1 / "intake.stamps"),
         str(c1): sha(c1),
     }
+    law = laws / "params.dp0of1.pp0of1.pcp0of1.tp0of1.json"
+    assert got["fit"]["law"] == {"path": str(law), "sha256": sha(law)}
 
 
 def test_mk_admit_params_provenance(tmp_path):
     head = {"head_s_per_byte": 6e-9, "fit": {"x": 1}}
-    loop = {"response_s": 5e-4, "response_token_s": 6e-8, "fit": {"y": 2}}
-    (tmp_path / "h.json").write_text(json.dumps(head))
-    (tmp_path / "l.json").write_text(json.dumps(loop))
-    out = tmp_path / "p.json"
-    py("mk_admit_params.py", tmp_path / "h.json", tmp_path / "l.json", out)
-    got = json.loads(out.read_text())
+    loop = {"response_s": 5e-4, "response_token_s": 6e-8, "fit": {"window_s": 2.0}}
+    params = tmp_path / "dsv41_cal2" / "params"
+    params.mkdir(parents=True)
+    (params / "head.json").write_text(json.dumps(head))
+    (params / "loop.json").write_text(json.dumps(loop))
+    py("mk_admit_params.py", params.parent)
+    got = json.loads((params / "admit.json").read_text())
     assert got["name"] == "dsv41_cal2" and got["head_s_per_byte"] == 6e-9
     assert got["loop"] == {"response_s": 5e-4, "response_token_s": 6e-8}
-    assert got["fit"] == {"x": 1} and got["loop_fit"] == {"y": 2}
+    assert got["fit"] == {"x": 1} and got["loop_fit"] == {"window_s": 2.0}
+    assert got["fitted_by"]["loop"] == "fit_loop.py (W 2 s; PLAN_admit AMENDMENT 6)"
     assert got["fit_tool_sha256"] == {
         "fit_admit.py": sha(TOOLS / "fit_admit.py"),
         "fit_loop.py": sha(TOOLS / "fit_loop.py"),
@@ -229,11 +264,12 @@ def aiperf_export(tmp_path: Path):
     return rec, conv
 
 
-def test_aps_fit_and_params(tmp_path):
+def aps_inputs(tmp_path: Path, out: Path, sweeps: str) -> Path:
+    """`aiperf_export`'s rows and sizes as OUT's derived inputs of point r/p, and the config fitting them under
+    `sweeps` bootstrap sweeps."""
     rec, conv = aiperf_export(tmp_path)
-    shutil.copy(rec, tmp_path / "r.json.gz")
-    shutil.copy(conv, tmp_path / "c.json.gz")
-    out = tmp_path / "fit.json"
+    for name, src in (("aps", rec), ("conv", conv)):
+        shutil.copy(src, derived_path(out, "r", "p", name))
     flags = [
         "--miss-feats",
         "mb,convmb",
@@ -243,18 +279,14 @@ def test_aps_fit_and_params(tmp_path):
         "--seed",
         "752",
     ]
-    py(
-        "aps_fit.py",
-        out,
-        "r.json.gz:c.json.gz",
-        *flags,
-        "--jobs",
-        "1",
-        "--boot-sweeps",
-        "1",
-        cwd=tmp_path,
-    )
-    got = json.loads(out.read_text())
+    start = {"runs": {"r": ["p"]}, "flags": [*flags, "--boot-sweeps", sweeps]}
+    return pair_config(tmp_path / f"pair{sweeps}.json", aiperf_start=start)
+
+
+def test_aps_fit_and_params(tmp_path):
+    config = aps_inputs(tmp_path, tmp_path / "dsv41_test", "1")
+    py("aps_fit.py", "dsv41_test", config, "--jobs", "1", cwd=tmp_path)
+    got = json.loads((tmp_path / "dsv41_test/params/aps_fit.json").read_text())
     assert got["n"] == 141 and got["miss_yield"] is True
     assert got["n_by_class"] == {
         "root/hit": 59,
@@ -286,15 +318,16 @@ def test_aps_fit_and_params(tmp_path):
         "sweeps": 1,
     }
 
-    params = tmp_path / "p.json"
-    py("mk_aps_params.py", out, "dsv41_test", params, cwd=tmp_path)
-    p = json.loads(params.read_text())
+    py("mk_aps_params.py", "dsv41_test", cwd=tmp_path)
+    p = json.loads((tmp_path / "dsv41_test/params/aiperf_start.json").read_text())
+    assert p["name"] == "dsv41_test"
     assert (
         p["fitted_by"]
         == "aps_fit.py --miss-feats mb,convmb --miss-yield --boot 2 --seed 752"
     )
     assert p["fit_tool_sha256"] == sha(TOOLS / "aps_fit.py")
-    assert p["inputs_sha256"] == {"r.json.gz": sha(rec), "c.json.gz": sha(conv)}
+    inputs = [f"dsv41_test/derived/r/p/{f}.json.gz" for f in ("aps", "conv")]
+    assert p["inputs_sha256"] == {f: sha(tmp_path / f) for f in inputs}
     assert p["gap_s"] == got["gap_s"] and p["cost"] == got["cost"]
     shipped = (
         ROOT / "compass_harness/compass_harness/aiperf_start_params/dsv41_cal2.json"
@@ -305,25 +338,14 @@ def test_aps_fit_and_params(tmp_path):
 def test_aps_fit_boot_sweeps_reach_the_workers(tmp_path):
     """--boot-sweeps is the bootstrap's own (1 reproduces the shipped dsv41_cal2's ci90, README.md): the same seed
     with 1 and 3 sweeps a resample gives other intervals and the same point fit."""
-    rec, conv = aiperf_export(tmp_path)
     outs = {}
     for sweeps in ("1", "3"):
-        outs[sweeps] = tmp_path / f"f{sweeps}.json"
-        py(
-            "aps_fit.py",
-            outs[sweeps],
-            f"{rec}:{conv}",
-            "--miss-feats",
-            "mb,convmb",
-            "--miss-yield",
-            "--boot",
-            "2",
-            "--jobs",
-            "2",
-            "--boot-sweeps",
-            sweeps,
-        )
-    one, three = (json.loads(outs[s].read_text()) for s in ("1", "3"))
+        outs[sweeps] = tmp_path / f"o{sweeps}"
+        config = aps_inputs(tmp_path, outs[sweeps], sweeps)
+        py("aps_fit.py", outs[sweeps], config, "--jobs", "2")
+    one, three = (
+        json.loads((outs[s] / "params/aps_fit.json").read_text()) for s in ("1", "3")
+    )
     assert (
         one["cost"] == three["cost"] and one["post_s_per_mb"] == three["post_s_per_mb"]
     )
@@ -364,22 +386,36 @@ def wakes(tmp_path: Path):
                 "rank": k % 2,
             }
         )
-    return write_gz(tmp_path / "wakes.json.gz", rows)
+    (tmp_path / "derived").mkdir(parents=True, exist_ok=True)
+    return write_gz(tmp_path / "derived/wakes.json.gz", rows)
+
+
+#: The CAL Store entry's lookup law (LLM-Booster#799's mooncake_store_entry.json), the constants pwfit.py once held.
+CAL_STORE = {
+    "lookup_s": [0.00037154573629427667, 2.2528892989848617e-06],
+    "chunk_tokens": 256,
+}
 
 
 def test_pwfit_params_line(tmp_path):
-    out = py("pwfit.py", wakes(tmp_path)).stdout
+    """The params pwfit.py writes are the `=>` line's; on the CAL Store entry's lookup law its per-token term is the
+    tree's P_WAKE_PARAMS['dsv41_cal1']'s."""
+    wakes(tmp_path)
+    store = tmp_path / "mooncake_store_entry.json"
+    store.write_text(json.dumps(CAL_STORE))
+    out = py("pwfit.py", tmp_path, store).stdout
     line = next(x for x in out.splitlines() if x.strip().startswith("=> probe_s"))
     assert (
         line.strip()
         == "=> probe_s = 0.000000, phase2_s = 0.000629762, phase2_per_token_s = 8.800349e-09"
     )
     assert "LOSO" in out and "hold out c16" in out and "hold out pbadd" in out
-
-
-def test_pwfit_per_token_term_is_the_shipped_one():
-    """phase2_per_token_s is the CAL lookup law's per-key term over 256 tokens: pwfit's constant, printed as the tree's
-    P_WAKE_PARAMS['dsv41_cal1'] states it."""
+    got = json.loads((tmp_path / "params/p_wake.json").read_text())
+    assert {k: got[k] for k in ("probe_s", "phase2_s", "phase2_per_token_s")} == {
+        "probe_s": 0.0,
+        "phase2_s": 0.000629762,
+        "phase2_per_token_s": 8.800349e-09,
+    }
     src = (ROOT / "atom/compass/run/__init__.py").read_text()
     node = next(
         n
@@ -388,15 +424,12 @@ def test_pwfit_per_token_term_is_the_shipped_one():
         and getattr(n.targets[0], "id", "") == "P_WAKE_PARAMS"
     )
     shipped = ast.literal_eval(node.value)["dsv41_cal1"]
-    tool = ast.parse((TOOLS / "pwfit.py").read_text())
-    consts = next(
-        n
-        for n in tool.body
-        if isinstance(n, ast.Assign) and getattr(n.targets[0], "elts", None)
-    )
-    l0, lk = ast.literal_eval(consts.value)
-    assert f"{lk / 256:.6e}" == f"{shipped['phase2_per_token_s']:.6e}"
-    assert shipped["probe_s"] == 0.0 and shipped["phase2_s"] > l0
+    assert got["phase2_per_token_s"] == shipped["phase2_per_token_s"]
+    # keys of 512 tokens: the per-token term is half
+    store.write_text(json.dumps(CAL_STORE | {"chunk_tokens": 512}))
+    py("pwfit.py", tmp_path, store)
+    got = json.loads((tmp_path / "params/p_wake.json").read_text())
+    assert got["phase2_per_token_s"] == float(f"{CAL_STORE['lookup_s'][1] / 512:.6e}")
 
 
 # --- digest.py ----------------------------------------------------------------------------------------------------------
