@@ -771,6 +771,93 @@ def test_ranks_whose_reserves_spread_past_the_limit_publish_nothing(tmp_path):
     assert not (tmp_path / "store").exists()
 
 
+#: `non_torch` on each stage of MiniMax-M3.1-Flash's TP1 x PP4 prefill side on
+#: an otherwise idle MI355X node (AAC, 2026-12-11), 45% apart: each stage holds
+#: its own layers, the first the embedding, the last the LM head.
+PP4_RESERVES = (5_228_199_936, 6_102_712_320, 6_675_234_816, 7_577_010_176)
+#: A rank with a neighbour's 4.4 GB beside it.
+CROWDED = 12_000_000_000
+
+
+def pipeline(tmp_path, pp, tp=1, dp=1):
+    """A DP `dp` x PP `pp` x TP `tp` worker of the suite's deployment."""
+    (tmp_path / "deployment").mkdir()
+    r = deployment(
+        tmp_path / "deployment",
+        pipeline_parallel_size=pp,
+        tensor_parallel_size=tp,
+        tp_world_size=tp,
+    )
+    r.config.parallel_config.data_parallel_size = dp
+    return r
+
+
+def engines_started(out, config, engines):
+    """`started` for several engines: the ranks of DP rank `dp`'s stage `pp`
+    write ``engines[dp, pp]``'s reserves, each reading where it sits off its
+    config as the runner does."""
+    pc, record = config.parallel_config, None
+    for (dp, pp), engine in engines.items():
+        pc.data_parallel_rank, pc.pipeline_parallel_rank = dp, pp
+        readings = [
+            dict(READINGS[2], driver_and_collective_reserve_bytes=reserve)
+            for reserve in engine
+        ]
+        if record is None:
+            record = started(out, config, readings)
+        else:
+            ranks_wrote(out, config, readings)
+    pc.data_parallel_rank = pc.pipeline_parallel_rank = 0
+    return record
+
+
+def test_each_stage_of_a_pipeline_publishes_its_own_reserve_and_reads_it(tmp_path):
+    r = pipeline(tmp_path, pp=4)
+    engines = {(0, stage): [reserve] for stage, reserve in enumerate(PP4_RESERVES)}
+    record = engines_started(tmp_path / "out", r.config, engines)
+
+    measure_memory.publish(tmp_path / "out", PLATFORM, tmp_path / "store", "c")
+
+    for stage, reserve in enumerate(PP4_RESERVES):
+        r.config.parallel_config.pipeline_parallel_rank = stage
+        read = memory.load(tmp_path / "store", r.config, MACHINE, 0)
+        assert read.values == dict(
+            READINGS[2], driver_and_collective_reserve_bytes=reserve, record=record
+        )
+    copy_ = json.loads((tmp_path / "out" / "memory_readings.json").read_text())
+    assert copy_["key"]["pp"] == 4 and len(copy_["members"]) == 4
+
+
+@pytest.mark.parametrize(
+    "tp, dp, crowded, quiet",
+    [
+        (2, 1, "dp0of1.pp1of2.pcp0of1.tp1of2", "dp0of1.pp1of2.pcp0of1.tp0of2"),
+        (1, 2, "dp1of2.pp1of2.pcp0of1.tp0of1", "dp0of2.pp1of2.pcp0of1.tp0of1"),
+    ],
+    ids=["tp", "dp"],
+)
+def test_a_crowded_rank_inside_one_stage_publishes_nothing_naming_it(
+    tmp_path, tp, dp, crowded, quiet
+):
+    r = pipeline(tmp_path, pp=2, tp=tp, dp=dp)
+    # Stage 0's ranks read stage 0's reserve and stage 1's stage 3's, but one.
+    engines = {
+        (rank, stage): [PP4_RESERVES[3 * stage]] * tp
+        for rank in range(dp)
+        for stage in range(2)
+    }
+    engines[dp - 1, 1] = [*engines[dp - 1, 1][:-1], CROWDED]
+    engines_started(tmp_path / "out", r.config, engines)
+
+    with pytest.raises(SpecRefusal) as refused:
+        measure_memory.publish(tmp_path / "out", PLATFORM, tmp_path / "store", "c")
+    assert (
+        f"reads {PP4_RESERVES[3]} on readings.{quiet}.json and {CROWDED} on "
+        f"readings.{crowded}.json, of one group's {tp * dp} ranks"
+    ) in str(refused.value)
+    assert not (tmp_path / "store").exists()
+
+
 def test_ranks_that_read_two_configurations_publish_nothing(tmp_path):
     r = tp2(tmp_path)
     started(tmp_path / "out", r.config, [READINGS[2]] * 2)
