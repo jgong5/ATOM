@@ -213,12 +213,15 @@ class Traffic:
             raise RuntimeError(f"{len(self.requests) - self.done} requests never ended")
 
     def _read(self, body: dict, tracestate: str, first=None) -> None:
-        """Read the request to its end; `first`, an event, is set at its first frame."""
+        """Read the request to its end; `first`, an event, is set at its first frame.
+        An event whose stamp names no seq is no clock message (`carriers.UNSENT`,
+        under ``ATOM_COMPASS_STREAM_CLOCK=done``) and is read past."""
         try:
             stamp = None
             for line in post(self.port, body, {"tracestate": tracestate}):
                 if (read := sse_stamp(line)) is not None:
-                    stamp, ch = read, sse_channel(line) or self.stream
+                    stamp = read if read[1] is not None else None
+                    ch = sse_channel(line) or self.stream
                 if line.startswith("data:") and stamp is not None:
                     with self.cv:  # read and held as one, as `_take` sees them
                         self.rt.check_arrival(ch, *stamp)

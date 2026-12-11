@@ -308,7 +308,7 @@ def test_a_stop_s_mark_rides_both_frames_and_a_grant_without_it_frames_as_before
 
 def test_a_stage_states_the_floor_only_in_an_empty_bounded_poll_once_a_grant_carried_the_horizon():
     rt = type("Rt", (), {})()
-    rt.work, rt.horizon, rt.floor_fn, rt.quiet_ok, rt.calls = False, 5.0, None, False, 0
+    rt.work, rt.horizon, rt.floor_fn, rt.calls = False, 5.0, None, 0
     rt.holds_work = lambda: rt.work
     floors = []
 
@@ -318,7 +318,6 @@ def test_a_stage_states_the_floor_only_in_an_empty_bounded_poll_once_a_grant_car
         floors.append(rt.floor_fn())
 
     polled = pp_send._quiet_polls(rt, recv_metadata)
-    assert rt.quiet_ok is True
     polled(timeout_ms=1)
     rt.work = True
     polled(timeout_ms=1)  # holding work: an essential poll, no floor
@@ -353,7 +352,6 @@ def test_a_quiet_stage_answers_its_daemon_ner_below_the_wide_ceiling_and_the_hor
     horizon = 10.0 if quiet else None
     rt = LPRuntime(P1, _pipe(), _Conn(_grant(1.0, 1.048, 10.001, horizon), _grant(1.001, 1.049, 10.001, horizon)))
     rt.start_run()
-    rt.quiet_ok = quiet
     assert rt.next_event(INF, 1.0) == 1.0
     assert rt.next_event(INF, 1.001) == 1.001
     assert len(rt.conn.sent) == (1 if quiet else 2)
@@ -518,7 +516,6 @@ def test_a_long_idle_tail_reports_in_frames_the_stream_takes():
         conn = Wired(ca)
         rt = LPRuntime(P1, _pipe(), conn)
         rt.start_run()
-        rt.quiet_ok = quiet
         if quiet:
             rt.floor_fn = lambda: INF if rt.horizon is not None else None
         seen = []
@@ -547,7 +544,7 @@ def test_a_stage_loop_is_made_quiet_only_past_a_pipelines_head(monkeypatch, rank
     monkeypatch.setattr(pp_send, "carrier_models", lambda spec: {})
     monkeypatch.setattr(pp_send, "gloo_wake", lambda spec: (0.0, 1.0))
     rt = SimpleNamespace(
-        me=LpId(f"engine-P-pp{rank}"), holds_work=None, floor_fn=None, quiet_ok=False,
+        me=LpId(f"engine-P-pp{rank}"), holds_work=None, floor_fn=None,
         horizon=None, calls=0, in_run=False,
     )
     monkeypatch.setattr(clock, "_installed", rt)
@@ -558,7 +555,7 @@ def test_a_stage_loop_is_made_quiet_only_past_a_pipelines_head(monkeypatch, rank
         has_pending_kv_work=lambda: False,
     )
     pp_send.install(engine, spec=None)
-    assert rt.quiet_ok is quiet and (rt.floor_fn is not None) is quiet
+    assert (rt.floor_fn is not None) is quiet
     assert (engine.pp_transport.recv_metadata is recv) is (rank == 0)
 
 

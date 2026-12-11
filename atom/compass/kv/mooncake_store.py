@@ -153,9 +153,10 @@ DRAFT_KEYS = "COMPASS_STORE_DRAFT_KEYS"
 #: (ATOM's kv_store/worker.py ``_save_segments``, BatchExistKey, a read lease on each key found): its held runs are
 #: skipped, each run it does not hold is one pack kernel and its put (``_held_runs``), and the save puts only those
 #: keys. The head's shell keeps a SHADOW of LP mooncake_store's master (`_Shadow`): fed every event the
-#: master has from this engine -- its puts, its windows' leases, its lookups' leases off their replies -- at the
-#: master's own times, and evicting as the master does, it holds exactly the master's objects while this engine
-#: is the Store's only client (refused otherwise). Every lookup reply checks it (``presence_mismatch_keys``).
+#: master has from this shell -- its puts, its windows' leases, its lookups' leases off their replies -- at the
+#: master's own times, and evicting as the master does, it holds exactly the master's objects while this shell,
+#: one DP rank of one engine, is the Store's only client (refused otherwise). Every lookup reply checks it
+#: (``presence_mismatch_keys``).
 SAVE_PRESENCE = "COMPASS_STORE_SAVE_PRESENCE"
 #: ``COMPASS_STORE_SAVE_PERKERNEL=<law json>`` (opt-in, refused without `SAVE_PRESENCE`): a save step's Store-scope
 #: terms a rank, CAL means: ``lookup_win`` (a window's exists call, in place of the
@@ -375,11 +376,12 @@ ENDPOINT_WAIT_S, ENDPOINT_LOOK_S = 300.0, 0.05
 
 #: ``COMPASS_STORE_LP_CLOCK=1`` (opt-in; unset or 0, nothing changes): every
 #: clock read of ATOM's kv_store scheduler (`atom.kv_transfer.offload.kv_store.
-#: scheduler`: its lookup pins, its stats cadence, its save backoff and the
-#: dispatch stamp a load's or save's deadline counts from) takes the LP clock
+#: scheduler`: its lookup stats cadence, its save backoff and the dispatch
+#: stamp a load's or save's deadline counts from) takes the LP clock
 #: (`atom.utils.time_shim`), so they move with the simulated run, not with the
-#: wall time its process happens to take. Unset, they read the process's own
-#: clock, as on the tip.
+#: wall time its process happens to take. Unset, its stats cadence and dispatch
+#: stamp read the host's ``time.monotonic()``, and its save backoff the LP
+#: clock, through `atom.utils.clock.now`.
 LP_CLOCK = "COMPASS_STORE_LP_CLOCK"
 
 
@@ -627,6 +629,21 @@ def _clocked_lookup():
     return ClockedLookup
 
 
+def _one_pool(backend):
+    """ATOM's Store lookup `backend` left its first pool, asked inline, which is
+    returned. LP mooncake_store plays one master, or per-NIC pools as one Store
+    a rank a pool (`Pools`): a lookup asks it once for the keys each pool would
+    be asked, at once, for. The workers ATOM starts to ask several pools at once
+    are stopped, since nothing asks them."""
+    for each in backend._pools:
+        if each.executor is not None:
+            each.executor.shutdown()
+    pool = backend._pools[0]
+    backend._pools = [pool]
+    pool.executor = None
+    return pool
+
+
 #: Each query reply's arrival on the engine's clock by lookup id, kept only
 #: once `record_answers` ran (`run.P_WAKE_ENV`); None otherwise.
 _ANSWERED_AT: collections.OrderedDict | None = None
@@ -742,12 +759,7 @@ class StoreShell:
             scheduler.AsyncStoreLookup = made
         self._lookup = self._inner._lookup_client
         backend = self._lookup.backend
-        # One master, or per-NIC pools LP mooncake_store plays as one Store a
-        # rank a pool (`Pools`): a lookup asks it once for the keys each pool
-        # would be asked, at once, for.
-        pool = backend._pools[0]
-        backend._pools = [pool]
-        pool.executor = None
+        pool = _one_pool(backend)
         self._client = StandInClient(
             pool.pool.master, entry["chunk_bytes"], store.master_of(entry).size
         )
@@ -858,8 +870,9 @@ class StoreShell:
 
     def _init_save_presence(self, entry: dict, rt) -> None:
         """`SAVE_PRESENCE`: refused off the stage stream's launched queue, with a Store emptied between client runs
-        or with another engine on the Store (the shadow sees this engine's events only), or with a hop no shorter
-        than the steps' margin (a reply must be in before a window it may change is decided)."""
+        or with another client on the Store, another engine or another DP rank of this one (the shadow sees this
+        shell's events only), or with a hop no shorter than the steps' margin (a reply must be in before a window
+        it may change is decided)."""
         from atom.compass.kv import mooncake_store_server as store
 
         if self._stage is None or not stage_stream.launched_queue():
@@ -870,10 +883,11 @@ class StoreShell:
         if any(field in entry for field in store.CLIENT_RUN_FIELDS):
             raise ValueError(f"{SAVE_PRESENCE}=1 shadows a Store never emptied: the entry states {store.CLIENT_RUN_FIELDS}")
         target = rt.table.channel(self._xfer).target
-        others = sorted(c.name for c in rt.table.channels_into(target) if c.source != rt.me)
+        mine = (self._look, self._xfer)
+        others = sorted(c.name for c in rt.table.channels_into(target) if c.name not in mine)
         if others:
             raise ValueError(
-                f"{SAVE_PRESENCE}=1 shadows the Store from this engine's own calls, and other engines call it: "
+                f"{SAVE_PRESENCE}=1 shadows the Store from this shell's own calls, and other clients call it: "
                 f"{', '.join(others)}"
             )
         if not self._hop < stage_stream.NOTE_MARGIN_S:

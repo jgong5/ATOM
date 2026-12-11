@@ -709,8 +709,8 @@ class NicPS:
     end and counts in the share all along; its bytes move between. A call posted
     before `tl` (learned late: a write request taken after the fluid ran past its
     post) joins at `tl` with what it would have moved since its bytes started at
-    the rate there taken off (`late` counts them); the calls ended before are not
-    re-priced -- `settle_serial`'s 'decided once' carried to the fluid."""
+    the rate there taken off; the calls ended before are not re-priced --
+    `settle_serial`'s 'decided once' carried to the fluid."""
 
     def __init__(self, law: PSLaw) -> None:
         self.law = law
@@ -720,7 +720,6 @@ class NicPS:
         self.tl = -math.inf
         self.token = -math.inf
         self.gets, self.puts = Wire(), Wire()
-        self.late = 0
         # the calls asked but not yet posted when a pass stopped: (id(job), write) -> [kind ('ready' / 'post'), time, worker wait, job,
         # write]; posted by the pass that reaches their time
         self.pend: dict = {}
@@ -736,7 +735,7 @@ class NicPS:
         """A copy whose calls belong to the jobs ``remap[id(job)]`` (`first_done`'s
         clones); the windows are copied, the original left as it was."""
         c = NicPS(self.law)
-        c.seq, c.tl, c.token, c.late = self.seq, self.tl, self.token, self.late
+        c.seq, c.tl, c.token = self.seq, self.tl, self.token
         c.gets, c.puts = self.gets.copy(), self.puts.copy()
         for s, f in self.flows.items():
             job = remap[id(f[3])]
@@ -1116,7 +1115,6 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
             nic.advance(t)
             flow = [moved, t + ps.call_ps_c0_s, t, job, j, moved]
         else:  # learned late: joins at tl
-            nic.late += 1
             b0 = t + ps.call_ps_c0_s
             if b0 >= nic.tl:
                 flow = [moved, b0, t, job, j, moved]

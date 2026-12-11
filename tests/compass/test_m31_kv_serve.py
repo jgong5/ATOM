@@ -129,7 +129,7 @@ def stage(cap=16, *, serial=True, law=None, gap=True, ps=None, hh=None, serve=SE
                _transfer=[SimpleNamespace(bytes_moved=lambda b: b)] * pp, _rt=SimpleNamespace(now=now),
                _pool_waiting=collections.deque(), _pool_ends=[], _pool_floor=-INF, _pool_cap=cap,
                _serial=SendWorkers(cap) if serial and cap else None, _serial_tl=StageTimeline(), _serial_l0=-INF,
-               _serial_late=0, _call_law=law, _call_gap=gap, _wspans=Wire(), _call_said=False,
+               _call_law=law, _call_gap=gap, _wspans=Wire(), _call_said=False,
                _nic=NicPS(ps) if ps else None, _hh=hh, _take_arrival=take_arrival, _stop_at=None, _stop_of=None,
                _stops=[0, 0], _pending=list(msgs))
     for name in ("_serve_settle", "_serial_add", "_take_write_requests", "_serve_poll", "_serve_take", "_next_stop",
@@ -443,8 +443,8 @@ def test_the_pool_and_pd_tasks_count_each_write_until_its_own_end(clean):
 @pytest.mark.parametrize("stage_no,pp", [(0, 1), (1, 2), (3, 4)])
 def test_every_stage_waits_on_its_own_timeline_the_last_included(clean, stage_no, pp):
     cls, st = stage(16, stage_no=stage_no, pp=pp)
-    cls.served_forward(st, (-1.0, -0.99, -1.0, 10.0))  # not seen at its price: joins at its return, counted
-    assert st._serial_late == 1 and st._serial_tl.launched(0.5) == pytest.approx(10.0)
+    cls.served_forward(st, (-1.0, -0.99, -1.0, 10.0))  # not seen at its price: joins at its return
+    assert st._serial_tl.launched(0.5) == pytest.approx(10.0)
     cls._serve_take(st, "A", 1, 0.0, 16)
     cls._serve_settle(st, 0.5)
     assert done_at(st)[1] == pytest.approx(10.0 + 0.6 + 2.0 + 0.01)  # worker 0's slot waited the queue ahead
@@ -458,7 +458,7 @@ def test_the_notice_leaves_at_the_transfer_s_end_decided_at_the_forward_s_price(
     cls.serial_priced(st, reply)  # the forward's price at 1 s; it returns at 5 s, its device is done by 1.5 s
     assert st._done_socks["A"].msgs == [(1, pytest.approx(4.71))]  # at the end (4.7 s) + latency, not the return's
     cls.served_forward(st, reply.device_window)  # its return: already in, not added twice
-    assert st._serial_late == 0 and len(st._done_socks["A"].msgs) == 1
+    assert st._serial_tl._l0 == [1.0] and len(st._done_socks["A"].msgs) == 1
 
 
 def test_the_price_hook_reaches_the_serving_stages_on_each_reply(clean):

@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""The parity workload's request bodies."""
+"""The parity workload's request bodies, and how its traffic LP reads a stream."""
+
+import threading
+from types import SimpleNamespace
 
 from atom.compass.parity.traffic import WORDS, bodies
 
@@ -25,3 +28,24 @@ def test_no_default_prompt_repeats_a_run_of_eight_words():
         words = body["prompt"].split()
         runs = [tuple(words[i : i + 8]) for i in range(len(words) - 7)]
         assert len(set(runs)) == len(runs), f"request {k} repeats itself"
+
+
+def test_the_traffic_lp_takes_each_clock_message_and_reads_past_an_event_with_no_seq(
+    monkeypatch,
+):
+    """Under ``ATOM_COMPASS_STREAM_CLOCK=done`` a stream's events but its
+    ``[DONE]`` carry their arrival and no seq: no clock message to check or
+    hold for the run's release."""
+    from atom.compass.parity import traffic
+
+    stream = "router->traffic:out"
+    lines = [": compass a=1.5 s=-", 'data: {"text": "a"}', ""]
+    lines += [": compass a=2.0 s=0", traffic.DONE, ""]
+    monkeypatch.setattr(traffic, "post", lambda port, body, headers: iter(lines))
+    checked = []
+    lp = traffic.Traffic.__new__(traffic.Traffic)
+    lp.port, lp.stream, lp.cv, lp.frames, lp.errors = 0, stream, threading.Condition(), {}, []
+    lp.rt = SimpleNamespace(check_arrival=lambda *read: checked.append(read))
+    lp._read({}, "")
+    assert lp.errors == [] and checked == [(stream, 2.0, 0)]
+    assert lp.frames == {(stream, 0): traffic.DONE}
