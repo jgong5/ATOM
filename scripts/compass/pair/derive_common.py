@@ -27,6 +27,11 @@ def jl(path):
                 yield json.loads(line)
 
 
+def is_sim(deploy):
+    """Whether DEPLOY is a simulated deployment: `deploy.sh` writes its run file there for every command but record."""
+    return (Path(deploy) / "run_file.json").exists()
+
+
 def metric(record, name):
     """The value of an aiperf export record's metric NAME, None where it has none."""
     return ((record.get("metrics") or {}).get(name) or {}).get("value")

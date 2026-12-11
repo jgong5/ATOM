@@ -30,7 +30,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from derive_common import dump, jl, profiling
+from derive_common import dump, is_sim, jl, profiling
 
 RANK = re.compile(r"dp(\d+)\.jsonl")
 # the most a hand-off to the engine (send) may start after its tokenizer wait ends, for the join's check
@@ -39,7 +39,7 @@ SEND_AFTER_WAIT_NS = 50 * 10**6
 
 def cohort(name, deploy: Path, point: Path, out):
     st = deploy / "prefill" / "steps"
-    if not st.is_dir() or (deploy / "run_file.json").exists():
+    if not st.is_dir() or is_sim(deploy):
         raise SystemExit(
             f"refused: {deploy} is not a real 1P1D deployment: no prefill/steps, or a simulated run's run_file.json"
         )
