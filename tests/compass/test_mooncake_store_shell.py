@@ -495,10 +495,12 @@ def test_the_store_shell_loads_early_as_atom_s_store_half_does(monkeypatch):
 def test_the_shell_a_simulated_engine_builds_passes_the_early_load_gate(
     tmp_path, monkeypatch, factory
 ):
-    """Over the Store shell a simulated engine builds, alone and as a
-    `multi`'s offload tier beside a P/D connector, the instance answers True,
-    so `Scheduler._early_load_tier_prefixes` passes its gate: its early-load
-    tick advances."""
+    """Over the Store shell a simulated engine builds the instance answers
+    True, so `Scheduler._early_load_tier_prefixes` passes its gate: its
+    early-load tick advances. So it does over a `MultiShell` assembled here
+    with that shell as its offload tier beside a stand-in P/D connector:
+    ATOM's `MultiConnectorScheduler.supports_early_load` forwards to the
+    shell. The factory's own `multi` build is not exercised here."""
     engine = Engine(tmp_path, monkeypatch)
     multi = lmcache_mp.MultiShell.__new__(lmcache_mp.MultiShell)
     multi._connectors = [SimpleNamespace(is_offload=False), engine.shell]
