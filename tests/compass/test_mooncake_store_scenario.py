@@ -100,8 +100,11 @@ STORE_EXTRA = {
     "mooncake_store.load_pool_mib": POOL_MIB,
 }
 #: Each prefill server's own variables (PREFILL_ENV): the Store, one copy and
-#: one load worker, and a load from one chunk.
+#: one load worker, and a load from one chunk. No offload load wait: beside
+#: the recipe's DP prefill delayer a simulated Store refuses it
+#: (`atom.compass.kv.load_wait.DELAYER_REFUSAL`).
 PREFILL_ENV = {
+    "ATOM_OFFLOAD_LOAD_EVENT_WAIT": "0",
     "ATOM_KV_OFFLOAD": "mooncake_store",
     "ATOM_KV_OFFLOAD_EXTRA_CONFIG": json.dumps(STORE_EXTRA, separators=(",", ":")),
     "OFFLOAD_COPY_WORKERS": "1",

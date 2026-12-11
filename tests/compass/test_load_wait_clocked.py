@@ -346,12 +346,14 @@ def _engine_on(connector):
 
 @pytest.fixture
 def envs_unset(monkeypatch):
+    """ATOM's defaults, the prefill delayer off (`DELAYER_REFUSAL`)."""
     for name in (
         "ATOM_OFFLOAD_LOAD_EVENT_WAIT",
         "ATOM_OFFLOAD_LOAD_WAIT_HOLD",
         "ATOM_OFFLOAD_MIDFORWARD_LOAD",
     ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ATOM_ENABLE_PREFILL_DELAYER", "0")
 
 
 def test_the_substituted_hook_is_clocked_only_on_a_simulated_store_engine(
@@ -387,23 +389,34 @@ def test_the_substituted_hook_is_clocked_only_on_a_simulated_store_engine(
     [
         ({"ATOM_OFFLOAD_MIDFORWARD_LOAD": "1"}, _shell(), "ATOM_OFFLOAD_MIDFORWARD"),
         ({}, SimpleNamespace(), "is not the simulated Mooncake Store"),
+        ({"ATOM_ENABLE_PREFILL_DELAYER": "1"}, _shell(), "PREFILL_DELAYER=0"),
         ({}, _shell(owner_model=True), "COMPASS_STORE_OWNER_MODEL"),
     ],
-    ids=["midforward", "another-early-tier", "hold-under-the-owner-model"],
+    ids=[
+        "midforward",
+        "another-early-tier",
+        "dp-member-with-the-delayer",
+        "hold-under-the-owner-model",
+    ],
 )
 def test_a_simulated_engine_never_runs_atom_s_own_hold(
     monkeypatch, rt, unwrapped, envs_unset, env, tier, refusal
 ):
-    """What ATOM's hook would run on the wall clock under a simulated one is
-    refused by name: loads started while a forward runs, an early tier other
-    than the Store shell, and the hold under the Store owner model, whose
-    loads land when LP fabric answers. The owner model without the hold is
-    clocked."""
+    """What ATOM's hook would run on the wall clock under a simulated one, or
+    what would wait on the clock for peers that wait outside it, is refused by
+    name: loads started while a forward runs, an early tier other than the
+    Store shell, a DP member's hook beside the prefill delayer, and the hold
+    under the Store owner model, whose loads land when LP fabric answers.
+    Without DP the delayer has no peers to hold, and the owner model without
+    the hold is clocked."""
     clocked_mod.substitute()
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=refusal):
         load_wait.load_wait_hook(_engine_on(tier), _hook_config(STORE))
+    if refusal == "PREFILL_DELAYER=0":
+        hook = load_wait.load_wait_hook(_engine_on(tier), _hook_config(STORE, 1))
+        assert type(hook) is ClockedLoadWait and hook.hold
     if refusal == "COMPASS_STORE_OWNER_MODEL":
         monkeypatch.setenv("ATOM_OFFLOAD_LOAD_WAIT_HOLD", "0")
         hook = load_wait.load_wait_hook(_engine_on(tier), _hook_config(STORE))

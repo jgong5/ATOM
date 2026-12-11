@@ -61,7 +61,8 @@ whether a hook runs (`progress_doorbell.enabled`: ``ATOM_OFFLOAD_LOAD_EVENT_WAIT
 and the tier's `supports_early_load`) and whether it holds; a run with no hook
 installs no doorbell, so `StoreShell`'s ring does nothing. Refused by name on
 a simulated engine: ``ATOM_OFFLOAD_MIDFORWARD_LOAD`` (`MIDFORWARD_REFUSAL`),
-and the hold under the Store owner model (`OWNER_MODEL_REFUSAL`).
+the hook on a DP member whose prefill delayer runs (`DELAYER_REFUSAL`), and
+the hold under the Store owner model (`OWNER_MODEL_REFUSAL`).
 
 Importing this module loads no device runtime, as every module of
 `atom.compass.kv` (`tests/compass/test_kv_driverless_import.py`): ATOM's hook,
@@ -84,6 +85,17 @@ MIDFORWARD_REFUSAL = (
     "ATOM_OFFLOAD_MIDFORWARD_LOAD starts tier loads while a forward runs and "
     "sends them on the workers' side channel; the simulated Mooncake Store "
     "prices only the loads its step loop hands out"
+)
+#: A DP member's hook asks for time alone before `schedule()` (the hold, or a
+#: Store renewal as it ships its loads), which completes only once its peers
+#: park before their forwards; a peer whose `schedule()` runs the prefill
+#: delayer's all_reduce waits there for this member, outside the clock, and
+#: never parks.
+DELAYER_REFUSAL = (
+    "the offload load wait on a simulated DP prefill waits for its peers on the "
+    "run's clock, while ATOM's prefill delayer has them wait in its all_reduce, "
+    "which no simulated clock call ends: set ATOM_ENABLE_PREFILL_DELAYER=0, or "
+    "ATOM_OFFLOAD_LOAD_EVENT_WAIT=0 to model no load wait"
 )
 #: A stopgap until #4664: under the Store owner model a load lands when LP
 #: fabric's answer is read (`mooncake_store.DeferredLanes`), whose time the
@@ -124,6 +136,9 @@ def substitute() -> None:
                 "simulated Mooncake Store: ATOM's offload load wait would hold "
                 "its steps on the wall clock"
             )
+        # ATOM's DP engine builds the delayer under this switch, after its hooks.
+        if hook.state.dp_size > 1 and envs.ATOM_ENABLE_PREFILL_DELAYER:
+            raise ValueError(DELAYER_REFUSAL)
         if hook.hold and store._getfab is not None:
             raise ValueError(OWNER_MODEL_REFUSAL)
         return _clocked_load_wait()(engine, hook.state.dp_size, hold=hook.hold)
