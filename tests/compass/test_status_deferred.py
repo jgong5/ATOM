@@ -8,6 +8,7 @@ any other waits for the previous output forward's status before its launch
 (Ruling (a) on #4647)."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ from test_dp_step_max import BLOCK, decode, prefill, runner
 from test_parity_recurrence import MS, _labelled, _law, line
 
 import atom
+from atom.compass.backends.step_labels import PREFILL_WAIT_ENV
 from atom.compass.backends.step_stub import Coefficients, StepStubBackend
 from atom.compass.parity import recurrence
 from atom.compass.runner.overrides import (
@@ -98,6 +100,33 @@ def test_a_forward_that_takes_its_status_after_its_launch_waits_for_none_before_
         out.append(clock[0])
     assert out == pytest.approx(exits)
     assert asked == batches
+
+
+@pytest.mark.parametrize("switch, exits", [("1", [4, 14]), ("0", [4, 13])])
+def test_with_prefill_waits_previous_a_deferred_prefill_still_waits_for_the_device(
+    monkeypatch, switch, exits
+):
+    """A decode of 10 s of target, then an output prefill that takes its
+    status after its launch, `SEG` per forward. Under the switch, ATOM's own
+    prefill wait holds its launch until the decode's device end (12), not its
+    prepare end (6)."""
+    monkeypatch.setenv(PREFILL_WAIT_ENV, switch)
+    clock = [0.0]
+    host = HostDeviceRecurrence(
+        {"decode": SEG, "prefill": SEG}, (), lambda: clock[0], mtp=True
+    )
+    out = []
+    for prefills, deferred in ((0, False), (1, True)):
+        b = SimpleNamespace(
+            total_seqs_num_prefill=prefills,
+            total_tokens_num=8,
+            total_seqs_num=1,
+            produces_output=lambda: True,
+            compass_status_deferred=deferred,
+        )
+        clock[0] += host.charge(b, 10, 0)
+        out.append(clock[0])
+    assert out == pytest.approx(exits)
 
 
 def _late_status():

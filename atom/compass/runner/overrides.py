@@ -320,13 +320,13 @@ def forward_shape(batch: Any) -> tuple[str, tuple]:
     return kind, (1, batch.total_tokens_num, batch.total_seqs_num)
 
 
-def status_deferred(runner: Any, batch: Any, mode: Any) -> bool:
+def status_deferred(builder: Any, batch: Any, mode: Any) -> bool:
     """Whether ATOM takes `batch`'s MTP status after its launch, as
     `ModelRunner.prepare_model` sets `spec_status_deferred` from the step's
     `ForwardMode` `mode`: a prefill with no decode rows, or a step whose
-    attention builder advances from the previous verdict on the device
-    (`consumes_device_verdict`), asked first, as ATOM asks it every step."""
-    builder = runner.attn_metadata_builder
+    attention metadata `builder` advances from the previous verdict on the
+    device (`consumes_device_verdict`), asked first, as ATOM asks it every
+    step."""
     consumes = builder.consumes_device_verdict(batch, mode.max_seqlen_q)
     return (mode.is_prefill and not batch.is_mixed) or consumes
 
@@ -733,10 +733,11 @@ class HostDeviceRecurrence:
         # output_end stays -inf on a PP stage
         if self.mtp and kind != "middle" and not deferred:
             host = max(host, self.output_end + seg[MTP_COPY])
-            if waits and kind == "prefill":
-                # an MTP output prefill, past its MTP status wait, waits for
-                # it too; its W_inputs labels hold only the host part after that
-                host = max(host, self.ends[-1])
+        if waits and self.mtp and kind == "prefill":
+            # an MTP output prefill, past any MTP status wait before its
+            # launch, waits for it too, ATOM's own prefill wait; its W_inputs
+            # labels hold only the host part after that
+            host = max(host, self.ends[-1])
         return host + seg[MTP_SEGMENT], seg
 
     def idle_period_end(
@@ -3096,7 +3097,9 @@ def _group_step_seconds(
             batch.compass_path = host.path(view)
             batch.compass_dummy = bool(view.dp_dummy and view.prefill)
             if host.mtp:
-                batch.compass_status_deferred = status_deferred(runner, batch, mode)
+                batch.compass_status_deferred = status_deferred(
+                    runner.attn_metadata_builder, batch, mode
+                )
             if host.queued and host.mtp and view.decode and not view.prefill:
                 # `step_labels.DECODE_QUEUED`: the decode's device gap at its rung.
                 batch.compass_queued_s = host.queued.get(view.capture_rung, 0.0)
