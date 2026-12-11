@@ -11,11 +11,16 @@ and a step's view predicts what was observed. A host key stating a mono plan
 reads back the mono provider; one without reads as before.
 """
 
+import json
 import sys
+import time
 from types import SimpleNamespace
 
+import numpy as np
+import pytest
 import torch
 from test_mono_route import TP8, decode
+from test_parity_record import GRAPHABLE, LADDER, _config, _drive
 
 from atom.compass.backends import launch_features, mono
 from atom.compass.backends.launch_features import (
@@ -27,7 +32,10 @@ from atom.compass.backends.launch_features import (
     Mono,
     ShortLaunch,
 )
+from atom.compass.parity import ENV, StepRecording, read
 from atom.compass.parity import mono as parity_mono
+from atom.compass.runner import projection
+from atom.utils import forward_context
 
 V41 = "DeepseekV41ForCausalLM"
 DISPATCH = "atom.models.deepseek_v41.mono.dispatch"
@@ -157,3 +165,83 @@ def test_a_mono_record_key_states_the_mono_provider(monkeypatch):
     short, _ = launch_features.stated(key)
     assert isinstance(short, ShortLaunch) and isinstance(short.base, Mono)
     assert {SHORT, *mono.FEATURES} <= set(short.features)
+
+
+@pytest.mark.usefixtures("unpriced")
+def test_a_recording_runner_stamps_the_route_its_key_predicts(tmp_path, monkeypatch):
+    """ATOM's routing wrapper, stood in for on a recording runner: its verify
+    head asks it every step, and it serves a decode within its plan, never a
+    prefill. Each line's route is what the record's key predicts from the
+    step's view, and the key states the runner's plan."""
+    batches = _drive(tmp_path / "simulated", monkeypatch, {0: [0, 1]})[0][0]
+    plan = SimpleNamespace(
+        max_rows=48, experts_mega=lambda s: False, tok_par=lambda s: False
+    )
+    target = SimpleNamespace(
+        _plan=plan,
+        _mono=_Lazy(plan, held=range(1, 49)),
+        verify_head=SimpleNamespace(serves_step=None),
+    )
+
+    def serves_step(rows, embeds=False):
+        mode = forward_context.get_forward_context().context.forward_mode
+        return not mode.is_prefill and rows <= plan.max_rows
+
+    target.serves_step = serves_step
+    monkeypatch.setattr(parity_mono, "mono_models", lambda r: (target, None))
+    monkeypatch.setattr(forward_context._forward_context_local, "ctx", None, raising=False)
+
+    class _Base:
+        """ATOM's forward: settle the step's mode, then run the model under it,
+        its verify head asking the routing wrapper."""
+
+        def __init__(self, rank, config):
+            self.rank, self.config = rank, config
+            self.capture_sizes_np, self.enforce_eager = np.array(LADDER), False
+            self.running_tokens_per_dp_rank = np.zeros(1, dtype=np.int32)
+            self.tbo_decode_graphs = False
+            self.attn_metadata_builder = GRAPHABLE
+
+        def forward(self, batch):
+            mode = projection.forward_mode(batch, self)
+            context = SimpleNamespace(forward_mode=mode)
+            forward_context._forward_context_local.ctx = SimpleNamespace(
+                context=context
+            )
+            return self.run_model()
+
+        def run_model(self):
+            mode = forward_context.get_forward_context().context.forward_mode
+            target.verify_head.serves_step(mode.running_tokens)
+            return "ran"
+
+        def exit(self):
+            pass
+
+    class _Recorded(StepRecording, _Base):
+        step_clock_ns = staticmethod(time.monotonic_ns)
+
+        @staticmethod
+        def device_event(event=None):
+            return event or SimpleNamespace(
+                query=lambda: True, elapsed_time=lambda _: 1.0
+            )
+
+    monkeypatch.setenv(ENV, str(tmp_path / "real"))
+    runner = _Recorded(0, _config())
+    assert isinstance(runner._launch, parity_mono.Recording)
+    runner.host_key = {"engine": {"ladder": LADDER}}
+    for batch in batches:
+        runner.forward(batch)
+    runner.exit()
+
+    key = json.loads((tmp_path / "real" / "dp0.key.json").read_text())
+    launch, graphs = launch_features.stated(key)
+    assert graphs[mono.KEY]["target"]["held"] == list(range(1, 49))
+    lines = read(tmp_path / "real")[0]
+    routes = []
+    for line, batch in zip(lines, batches, strict=True):
+        view = projection.batch_view(batch, projection.forward_mode(batch, runner), runner)
+        assert line["launch"] == launch.predict(view, graphs)
+        routes.append(line["launch"]["mono_target"])
+    assert set(routes) == {0.0, 1.0}
