@@ -97,7 +97,10 @@ def runner(backend, dp_size=1, dp_rank=0):
     r.capture_sizes_np, r.enforce_eager = np.array([0], dtype=np.int32), True
     r.running_tokens_per_dp_rank = np.zeros(dp_size, dtype=np.int32)
     r.tbo_decode_graphs = False
-    r.attn_metadata_builder = SimpleNamespace(step_needs_eager=lambda batch: False)
+    r.attn_metadata_builder = SimpleNamespace(
+        step_needs_eager=lambda batch: False,
+        consumes_device_verdict=lambda batch, max_seqlen_q: False,
+    )
     r._token_stream = DeferredTokenStream([0])
     if backend is not None:
         install_cost_backend(r, backend)
