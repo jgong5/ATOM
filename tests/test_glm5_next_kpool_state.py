@@ -163,6 +163,8 @@ def test_dummy_custom_op_result_is_fresh_fp32_like_its_fake(monkeypatch):
         state_slot_idx=torch.zeros(2, dtype=torch.int32),
         positions=torch.arange(2),
         sparse_kv_indices_buffer=torch.empty(1),
+        dcp_sparse_kv_indptr_buffer=torch.empty(0, dtype=torch.int32),
+        dcp_owned_counts_buffer=torch.empty(0, dtype=torch.int32),
         topk_tokens=4,
         index_kpool=4,
         head_dim=4,
