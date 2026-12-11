@@ -17,7 +17,10 @@ set ``mooncake_store`` holds that path, the run file's ``mooncake_store``
 entry, which every one of its points runs with: each starts a Store of its
 own at a port it draws itself. A candidate's ``deployment`` is ``single`` or
 ``<x>p<y>d``, x prefill and y decode instances, each instance of a side taking
-its blocks; each point's ``counts`` holds each side's number of instances. The
+its blocks; each point's ``counts`` holds each side's number of instances. A
+P/D candidate whose blocks set ``topology`` holds that file's absolute path, a
+relative one joined to the space file's directory: the deployment's
+placement, which a fabric term prices. The
 space's calibration config, a side pair's, by a config's name in
 ``scripts/compass/pair/`` or an absolute path, joins the expansion as given,
 None when unset, and its
@@ -28,9 +31,10 @@ Every refusal is a ValueError naming the file and the field: an unknown field,
 a key given twice in one object, a value of the wrong kind, a backend not in
 `BACKENDS`, an lmcache server's ``--host`` or ``--port``; contradictory values,
 two blocks of one candidate that set an argument, a variable, an lmcache server
-flag, a departure's reason, its basis, its deployment or its Store's entry
-apart, or an argument both fixed and varying with the concurrency; a candidate
-that names no basis; ``per_concurrency`` on a shape with more than one
+flag, a departure's reason, its basis, its deployment, its Store's entry or
+its topology apart, or an argument both fixed and varying with the concurrency;
+a candidate that names no basis; a single-node candidate given a side or a
+topology; ``per_concurrency`` on a shape with more than one
 instance of a side; an empty expansion; and more offloading points than `LMCACHE_PORTS` holds. An
 excluded combination is never judged.
 """
@@ -65,6 +69,7 @@ BLOCK = (
     "departures",
     "lmcache_server",
     "mooncake_store",
+    "topology",
     *PD_SIDES,
 )
 #: The `lmcache server` flags `compass advice` sets itself: its address.
@@ -166,12 +171,14 @@ def _read(path: Path) -> dict:
 
 def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
     name = "-".join(chosen.values())
-    where = f"{where}: candidate {name}"
+    # A relative topology is read from the space file's directory.
+    here, where = Path(where).resolve().parent, f"{where}: candidate {name}"
     once, departures, server = {}, {}, {}
     for source, block in blocks:
-        for field in ("basis", "deployment", "mooncake_store"):
+        for field in ("basis", "deployment", "mooncake_store", "topology"):
             if field in block:
                 value = block[field]
+                value = str(here / value) if field == "topology" else value
                 _put(once, field, value, f"{field} {value}", source, where)
         for flag, value in block.get("lmcache_server", {}).items():
             # As lmcache's parser reads it: --no-x is the flag --x.
@@ -192,6 +199,10 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
         if side := next((s for s in PD_SIDES if s in block), None):
             raise ValueError(
                 f"{where} is single-node, and {source} gives it a {side} side"
+            )
+        if "topology" in block:
+            raise ValueError(
+                f"{where} is single-node, and {source} gives it a topology"
             )
     counts = _counts(deployment)
     instances = {side: _instance(side, blocks, model, where) for side in counts}
@@ -218,6 +229,8 @@ def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
         ]
     if "mooncake_store" in once:
         candidate["mooncake_store"] = once["mooncake_store"][0]
+    if "topology" in once:
+        candidate["topology"] = once["topology"][0]
     return candidate
 
 
@@ -369,6 +382,9 @@ def _block(where: str, block, sides: bool = True) -> None:
     if "mooncake_store" in block:
         ok = _absolute(block["mooncake_store"])
         _is(f"{where}.mooncake_store", ok, "its entry file's absolute path")
+    if "topology" in block:
+        what = "its topology file's path, absolute or relative to the space file"
+        _is(f"{where}.topology", _text(block["topology"]), what)
     if "deployment" in block:
         shape = block["deployment"]
         ok = shape == "single" or isinstance(shape, str) and SHAPE.fullmatch(shape)

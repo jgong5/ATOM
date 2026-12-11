@@ -100,7 +100,8 @@ whose readings a verdict sends to measure is ``missing readings``, with its
 command. Each other point starts with no traffic, as the search will run it,
 for what only a start shows, in the directory the check resolved its arguments
 in: `compass run`, or `deploy.sh run` on xPyD with `ROUTER`'s router arguments,
-each side's variables its instance's own (`serving`); a point offloading to an
+each side's variables its instance's own, under its side pair's run switches
+and its candidate's topology (`serving`); a point offloading to an
 lmcache server with the run file's ``lmcache`` entry, its server at the point's
 own port; a point of a candidate naming a Mooncake Store's entry with that file,
 every point the same.
@@ -137,6 +138,7 @@ from atom.compass.artifacts.store import ENTRY_FILE
 from atom.compass.drive import lacking, reuse, runfile, serve
 from atom.compass.drive import run as drive_run
 from atom.compass.fit.device import compose
+from atom.compass.kv import fabric
 from atom.compass.kv.lmcache_server import DECLARED_LAWS
 from atom.compass.run import memory
 from atom.compass.run.step_grid import keyed
@@ -242,6 +244,9 @@ CLASSIFIED = "the step roofline classifies every module of the model it builds"
 #: alone and merges into that side's instances' kv config, such as a prefill's
 #: chunked transfer: the variable of each side.
 KV_EXTRAS = {"prefill": "PREFILL_KV_EXTRA", "decode": "DECODE_KV_EXTRA"}
+#: The run switches of a side pair's entry its client reads, which go into the
+#: client's variables too.
+CLIENT_SWITCHES = ("COMPASS_HARNESS_AIPERF_START",)
 
 
 def check(expansion: dict, out: Path) -> dict:
@@ -474,7 +479,10 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     side's block once for each instance the point ``counts``, with
     its instance's ``--env`` words, as ``--env`` adds a
     variable and unsets none, and its KV priced on `machine`'s network with
-    both sides on this node (``--kv-over-network``) where it names one. A
+    both sides on this node (``--kv-over-network``) where it names one, under
+    its side pair's run switches (`switches`) and its candidate's topology as
+    `fabric.TOPOLOGY_ENV`, a ValueError refusing one a switch of which prices
+    its placement where the candidate names none. A
     point with an ``lmcache_port`` takes ``--lmcache``, its entry written
     beside `at` (`_lmcache`); a point of a candidate naming a
     ``mooncake_store`` entry takes ``--mooncake-store`` and that file, as each
@@ -510,7 +518,44 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
         block = [f"--{side}", *own, "--", *sides[side]["args"]]
         command += block * point["counts"][side]
     kv = {n: sides[s]["env"][n] for s, n in KV_EXTRAS.items() if n in sides[s]["env"]}
-    return command + ["--router", "--", *ROUTER], kv
+    switched = switches(candidate, verdicts)
+    placing = (fabric.NIC_ENV, fabric.STORE_ENV)
+    if "topology" in candidate:
+        switched[fabric.TOPOLOGY_ENV] = candidate["topology"]
+    elif on := [s for s in placing if fabric.switch_on(s, switched)]:
+        raise ValueError(
+            f"its side pair's run switches turn {' and '.join(on)} on, which "
+            "price the deployment's placement from its topology file, "
+            f"{fabric.TOPOLOGY_ENV}, and no block of the candidate names its topology"
+        )
+    return command + ["--router", "--", *ROUTER], kv | switched
+
+
+def switches(candidate: dict, verdicts: dict) -> dict:
+    """The run switches a point of `candidate` whose law `verdicts` these are
+    runs under: on xPyD, the ``run_switches`` of the side pair entry the reuse
+    check found naming its sides' laws (``pair``); none where it found none,
+    and on one server. A ValueError refuses sides whose laws two entries name,
+    or an entry and none, as a deployment runs under one set, and an entry
+    stating no variables' string values as ``run_switches``."""
+    if candidate["deployment"] == "single":
+        return {}
+    pairs = {side: law.get("pair") for side, law in verdicts["law"].items()}
+    if len(set(pairs.values())) > 1:
+        each = ", ".join(f"its {s} side's by {p or 'none'}" for s, p in pairs.items())
+        raise ValueError(
+            f"a deployment runs under one side pair's run switches, and side pair "
+            f"entries name its laws apart: {each}"
+        )
+    if not (pair := next(iter(pairs.values()), None)):
+        return {}
+    held = json.loads(Path(pair).read_text()).get("run_switches")
+    if not isinstance(held, dict) or not all(isinstance(v, str) for v in held.values()):
+        raise ValueError(
+            f"{pair} states no run_switches, each variable to its string value, "
+            "which a point on the laws it names runs under"
+        )
+    return held
 
 
 def ranks(point: dict) -> int:
