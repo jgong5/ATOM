@@ -15,7 +15,8 @@ GLM-5.3-Flash's config is its checkpoint's (`glm5_3_flash_config.json`), cut
 to two layers (a KDA one with the dense FFN, a DSA one with the MoE; its MTP
 layer then layer 2) and its quantization excludes to theirs. It is built at
 TP 4, fp8 KV, MTP3, on `tests/compass/machines/mi355x-gpu40.json`, in a
-process of its own, as `test_run_modules_mtp` builds its models.
+process of its own, as `test_run_modules_mtp` builds its models; and at TP 4
+DCP 4 without a drafter, its DSA layer then over the group.
 """
 
 import json
@@ -202,3 +203,63 @@ def test_a_prefill_past_the_top_k_and_a_verify_step_price_with_their_draft(built
     )
     assert drafts["draft roofline.kpool_index"] == target["roofline.kpool_index"]
     assert all(s > 0 for s in drafts.values())
+
+
+@pytest.fixture(scope="module")
+def built_dcp4(tmp_path_factory):
+    """GLM-5.3-Flash's walk at TP 4 DCP 4, fp8 KV, no drafter (ATOM serves no
+    speculative decode under DCP for it), in a process of its own."""
+    root = tmp_path_factory.mktemp("glm5-next-dcp4")
+    (root / "model").mkdir()
+    (root / "model" / "config.json").write_text(CONFIG.read_text())
+    args = ["--kv_cache_dtype", "fp8", "--decode-context-parallel-size", "4"]
+    build = BUILD.replace(
+        "    type(draft)(config)", "    draft and type(draft)(config)"
+    )
+    assert build != BUILD
+    env = {k: v for k, v in os.environ.items() if k != NOW_ENV}
+    done = subprocess.run(
+        [sys.executable, "-c", build, str(root), str(MI355X), str(HERE), str(TP)]
+        + args,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=900,
+        cwd=TREE,
+        env={**env, "PYTHONPATH": str(TREE)},
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    return pickle.loads((root / "built.pkl").read_bytes())
+
+
+def test_at_dcp4_the_dsa_layer_runs_over_the_group_its_query_gathered(built_dcp4):
+    """Its sparse MLA at 16 of the 64 heads a rank, the group's 64 on the
+    decode kernel and a "q" prefill, its decode all-gathering the query (its
+    wrapped q_b_proj is not QREP-widened), its up-projection absorbing at the
+    group's width; its k-pool indexer's pooled keys sharded over the group.
+    Every module is classified, and a decode and a long prefill price both."""
+    modules = built_dcp4["modules"]
+    by_name = {m.name: m for m in modules}
+    attn, up = by_name[f"{DSA}.mla_attn"], by_name[f"{DSA}.kv_b_proj"]
+    index = by_name[f"{DSA}.indexer"]
+
+    assert [m.name for m in modules if m.kind == UNCLASSIFIED] == []
+    assert (attn.kind, attn.dims, attn.ranks, attn.gathers) == (
+        "mla_attention",
+        (16, 16, 512, 64, 256, 256, 64, 64, 0),
+        4,
+        True,
+    )
+    assert (up.kind, up.dims, up.gathers) == ("mla_up", (16, 256, 256, 512, 4), True)
+    assert attn.sparse == up.sparse and attn.sparse[0] == 2048
+    assert (index.kind, index.dims, index.ranks) == (
+        "kpool_index",
+        (32, 128, 4, 2048),
+        4,
+    )
+    backend = StepRooflineBackend(MACHINE, modules)
+    decode = BatchView((RequestShape(1, 65536, True),) * 8, capture_rung=8)
+    prefill = BatchView((RequestShape(4096, 8192, False),))
+    for step in (decode, prefill):
+        names = {t.name for t in backend.price(step).terms}
+        assert {"roofline.mla_attention", "roofline.kpool_index"} <= names

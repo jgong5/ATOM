@@ -395,8 +395,15 @@ Three things about scoring this model that will otherwise waste a run:
    SwiGLU MoE) runs through the existing NextN runtime. TP8 MTP1 and MTP3 passed
    text requests, natural acceptance lengths 0 through 3, forced rejection,
    concurrent short/long requests, and an 8/8 quality smoke suite.
-3. **Parallel feature coverage.** PCP, DCP and TBO remain explicitly rejected
-   until their pooled-index metadata/state layouts have dedicated tests.
+3. **Parallel feature coverage.** DCP (`-dcp N`, `tp % N == 0`) serves plain
+   decode and prefill: the pooled index keys are sharded a pool per rank in
+   turn (`model_ops/glm5_next/dcp.py`), a decode row's local top-k candidates
+   are exchanged and merged, a sparse prefill gathers its pools' shards, and
+   sparse MLA gets only the KV slots its rank holds. CPU contracts in
+   `tests/model_ops/test_glm5_kpool_dcp.py`; GSM8K 16-shot (the pooled path)
+   at TP4 DCP4 in §9. Still rejected under DCP: speculative decode (MTP), a
+   block-level interleave (`dcp_config.interleave_size > 1`) and KV transfer
+   connectors (P/D, offload). PCP and TBO remain rejected.
 4. **Multimodal serving.** Land the image processor, input builder, tower and
    packed-weight tests together. `Glm5NextProcessor` only exists in transformers
    >= 5.16 while ATOM pins 5.12.1; video additionally needs frame sampling.
@@ -410,3 +417,40 @@ Upstream, for reference: sglang PR #36507 (16.6k lines, 144 files) and vLLM PR
 #53906 (12.5k lines, 85 files). Both are NVIDIA-first — sglang ships `.cuh` + TileLang
 k-pool kernels and its ROCm CI is red; vLLM puts the model under
 `vllm/models/glm5next/nvidia/`. Neither is a shortcut for AMD.
+
+## 9. Decode context parallelism
+
+```bash
+python -m atom.entrypoints.openai_server --model zai-org/GLM-5.3-Flash \
+    --kv_cache_dtype fp8 -tp 4 -dcp 4 --max-model-len 8192
+```
+
+The MLA latent KV is sharded a token per rank in turn, as for every DCP model.
+A pool of 4 tokens then lies on several ranks, so the pooled index keys are
+sharded a pool per rank in turn instead (pool g on rank g % W at local pool
+g // W): a scheduler block holds 16 of a rank's pools, the 16 index rows it
+already has. Every rank keeps the tail of the pool in progress and writes the
+pools it owns. A decode row scores its rank's pools, and one all-gather of each
+row's local top 512 (score and pool id) lets every rank merge the same global
+top 512, expand it with the tail, and keep the KV slots it holds. A sparse
+prefill gathers its pools' shards back into pool order and scores its share of
+the rows; then the "kv" or "q" DCP transport, as GLM-5.2's. The KDA state is
+untouched by DCP. Code in `model_ops/glm5_next/{dcp,indexer}.py`.
+
+Measured 2026-12-11 on 4x MI355X (AAC mi355-gpu-43), fp8 KV, the CI
+`GLM-5.3-Flash-kpool-16shot` server flags at TP4, GSM8K 16-shot chat over all
+1319 questions (every prompt past `index_topk`, so the pooled sparse path), and
+a 64-request 6000-in / 512-out smoke at concurrency 16:
+
+| | flexible / strict | out tok/s | mean TTFT | mean TPOT |
+| --- | --- | --- | --- | --- |
+| TP4 DCP1 | 0.9689 / 0.9697 | 955 | 1526 ms | 13.8 ms |
+| TP4 DCP4 ("kv" prefill) | 0.9682 / 0.9689 | 845 | 1568 ms | 15.9 ms |
+| TP4 DCP2 (`ATOM_DCP_SPARSE_PREFILL=q`) | 0.9674 / 0.9682 | 817 | 1782 ms | 16.1 ms |
+
+DCP4 holds 4x the tokens in the same KV budget (355,778 blocks of 64 local
+tokens a rank against 367,077 at DCP1); at 8K context it pays the query
+all-gather and the merge without needing the room. Not yet under DCP:
+speculative decode (the verify's pooled history and selection), a block-level
+interleave, and KV transfer connectors (P/D needs a pool-granular shard plan
+for the index pages); TP8 DCP8 is unmeasured.

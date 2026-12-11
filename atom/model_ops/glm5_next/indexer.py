@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2024-2026, Advanced Micro Devices, Inc. All rights reserved.
 
-"""Paged pooled sparse-indexer dispatch for GLM-5.3-Flash."""
+"""Paged pooled sparse-indexer dispatch for GLM-5.3-Flash.
+
+Under DCP the pooled keys are sharded a pool at a time (`dcp`): a rank writes
+the pools it owns, a decode exchanges each row's local top-k candidates, a
+prefill gathers the step's pooled keys, and either hands sparse MLA only the
+KV slots its own rank holds, as the DSA indexer's DCP paths do."""
 
 from __future__ import annotations
 
@@ -11,18 +16,23 @@ from aiter.ops.cache import (
 )
 
 from atom.config import get_current_atom_config
-from atom.distributed.dcp_utils import get_dcp_world_size
+from atom.distributed.dcp_utils import get_dcp_group, get_dcp_rank, get_dcp_world_size
 from atom.distributed.pcp_utils import pcp_is_enabled
 from atom.model_ops.attention_mla import (
     triton_convert_req_index_to_global_index,
     triton_convert_req_index_to_global_index_dsa_prefill,
 )
+from atom.model_ops.dcp_ops import (
+    dcp_all_gather,
+    triton_dcp_sparse_prefill_kv_index,
+    triton_filter_and_convert_dcp_index_prefill,
+)
 from atom.model_ops.indexer import IndexCache, score_topk
 from atom.utils import forward_context
 from atom.utils.custom_register import direct_register_custom_op
 
-from . import kpool
-from .geometry import speculative_verify_enabled
+from . import dcp, kpool
+from .geometry import pool_plane_width, speculative_verify_enabled
 
 
 def _kpool_request_index(cu_seqlens_q: torch.Tensor, n_tokens: int) -> torch.Tensor:
@@ -32,6 +42,127 @@ def _kpool_request_index(cu_seqlens_q: torch.Tensor, n_tokens: int) -> torch.Ten
         torch.arange(counts.shape[0], device=cu_seqlens_q.device, dtype=torch.int64),
         counts,
         output_size=n_tokens,
+    )
+
+
+def _owned_pool_slots(
+    pool_bt: torch.Tensor,
+    pool_ids: torch.Tensor,
+    req_idx: torch.Tensor,
+    pool_rows: int,
+    dcp_rank: int = 0,
+    dcp_world: int = 1,
+) -> torch.Tensor:
+    """The index-cache slot each closed pool's key goes to on this rank: its
+    `kpool.pool_slot_mapping` slot, over a DCP group of `dcp_world` that of
+    its local pool where rank `dcp_rank` owns it and ``-1`` (no write) where
+    another does (`dcp`)."""
+    if dcp_world > 1:
+        pool_ids = dcp.owned_local_pools(pool_ids, dcp_rank, dcp_world)
+    return kpool.pool_slot_mapping(pool_bt, pool_ids, req_idx, pool_rows)
+
+
+def _dcp_decode_pools(
+    attn_metadata,
+    rows: int,
+    q_fp8: torch.Tensor,
+    weights: torch.Tensor,
+    kv_cache: torch.Tensor,
+    pool_rows: int,
+    select_k: int,
+    index_kpool: int,
+    stable_topk: bool,
+) -> torch.Tensor:
+    """`[rows, select_k]` global pool ids each decode row attends, under DCP:
+    every rank scores its own pools (`dcp.local_pool_counts` of a row's closed
+    ones), keeps their top `select_k` with their scores, and the group
+    all-gathers and merges them (`dcp.merge_pool_candidates`) -- the same
+    selection on every rank. `rows` are the step's running rows, padding
+    included: every rank exchanges the same shape. A padding row's context is
+    0, so it has no pool to score."""
+    from aiter.ops.topk import top_k_per_row_decode
+
+    from atom.model_ops.indexer.score import _fp8_paged_mqa_logits
+
+    rank, world = get_dcp_rank(), get_dcp_world_size()
+    max_model_len = get_current_atom_config().max_model_len
+    width = dcp.local_pool_plane_width(
+        pool_plane_width(max_model_len, index_kpool), world
+    )
+    closed = attn_metadata.context_lens[:rows] // index_kpool
+    local_ends = dcp.local_pool_counts(closed, rank, world).to(torch.int32)
+    logits = torch.empty(rows, width, dtype=torch.float32, device=q_fp8.device)
+    _fp8_paged_mqa_logits(
+        q_fp8[:rows].unsqueeze(1),
+        kv_cache.unsqueeze(-2),
+        weights[:rows],
+        logits,
+        local_ends,
+        attn_metadata.block_tables[:rows],
+        width,
+        KVBlockSize=pool_rows,
+        Preshuffle=True,
+    )
+    local_ids = torch.empty(rows, select_k, dtype=torch.int32, device=logits.device)
+    scores = torch.empty(rows, select_k, dtype=torch.float32, device=logits.device)
+    top_k_per_row_decode(
+        logits,
+        1,
+        local_ends,
+        local_ids,
+        rows,
+        logits.stride(0),
+        logits.stride(1),
+        select_k,
+        stable=stable_topk,
+        values=scores,
+    )
+    gathered = dcp_all_gather(
+        get_dcp_group(), dcp.pack_pool_candidates(scores, local_ids, rank, world), -1
+    )
+    return dcp.merge_pool_candidates(gathered, world, select_k)
+
+
+def _dcp_owned_selection(
+    attn_metadata,
+    selected: torch.Tensor,
+    batch_ids: torch.Tensor,
+    block_size: int,
+    topk_out_width: int,
+    transport=None,
+) -> None:
+    """Hand sparse MLA a DCP step's selection, `[rows, topk_out_width]`
+    positions in each row's request (`batch_ids`), as the DSA indexer's DCP
+    paths do: the KV slots this rank holds, packed at
+    `dcp_sparse_kv_indptr`; or, a prefill on the "kv" transport (`transport`),
+    every selected position as a row of the gathered KV."""
+    rows = selected.shape[0]
+    interleave = get_current_atom_config().dcp_config.interleave_size
+    if transport is not None:
+        triton_dcp_sparse_prefill_kv_index(
+            attn_metadata.sparse_kv_indptr[: rows + 1],
+            batch_ids,
+            selected,
+            transport,
+            get_dcp_world_size(),
+            out=attn_metadata.sparse_kv_indices,
+            NUM_TOPK_TOKENS=topk_out_width,
+            cp_kv_cache_interleave_size=interleave,
+        )
+        return
+    triton_filter_and_convert_dcp_index_prefill(
+        attn_metadata.sparse_kv_indptr[: rows + 1],
+        batch_ids,
+        selected,
+        attn_metadata.block_tables,
+        get_dcp_rank(),
+        get_dcp_world_size(),
+        block_size,
+        out_kv_indptr=attn_metadata.dcp_sparse_kv_indptr,
+        owned_counts=attn_metadata.dcp_owned_counts,
+        NUM_TOPK_TOKENS=topk_out_width,
+        out=attn_metadata.sparse_kv_indices,
+        cp_kv_cache_interleave_size=interleave,
     )
 
 
@@ -51,8 +182,11 @@ def _kpool_write_completed_pools(
     tail_cache: torch.Tensor | None = None,
     state_slot_idx_in: torch.Tensor | None = None,
     state_slot_idx: torch.Tensor | None = None,
+    dcp_rank: int = 0,
+    dcp_world: int = 1,
 ) -> None:
-    """Compress and publish pools that close in this prefill batch."""
+    """Compress and publish pools that close in this prefill batch: over a
+    DCP group of `dcp_world`, the ones rank `dcp_rank` owns."""
     n = k.shape[0]
     if n == 0:
         return
@@ -88,7 +222,7 @@ def _kpool_write_completed_pools(
     closes = abs_pos % index_kpool == index_kpool - 1
     if state_slot_idx is not None:
         closes &= state_slot_idx[req_idx] >= 0
-    slots = kpool.pool_slot_mapping(
+    slots = _owned_pool_slots(
         pool_bt,
         torch.where(
             closes,
@@ -97,6 +231,8 @@ def _kpool_write_completed_pools(
         ),
         req_idx,
         pool_rows,
+        dcp_rank,
+        dcp_world,
     )
     indexer_k_quant_and_cache(
         pooled,
@@ -121,6 +257,8 @@ def _sparse_attn_indexer_kpool(
     state_slot_idx: torch.Tensor,
     positions: torch.Tensor,
     sparse_kv_indices_buffer: torch.Tensor,
+    dcp_sparse_kv_indptr_buffer: torch.Tensor,
+    dcp_owned_counts_buffer: torch.Tensor,
     topk_tokens: int,
     index_kpool: int,
     head_dim: int,
@@ -132,7 +270,9 @@ def _sparse_attn_indexer_kpool(
     """Run pooled sparse top-k and update its cache/index side buffers.
 
     `mtp`: an MTP layer, whose `positions` run one behind the step's, so its
-    prefill rows close their pools a token later (`mtp_index_rows`)."""
+    prefill rows close their pools a token later (`mtp_index_rows`). Under
+    DCP the selection goes out as this rank's KV slots, at
+    `dcp_sparse_kv_indptr_buffer` with `dcp_owned_counts_buffer` (`dcp`)."""
     fwd = forward_context.get_forward_context()
     attn_metadata = fwd.attn_metadata
     context = fwd.context
@@ -140,10 +280,9 @@ def _sparse_attn_indexer_kpool(
     if context.is_dummy_run:
         return result
 
-    if get_dcp_world_size() > 1 or pcp_is_enabled():
-        raise NotImplementedError(
-            "GLM-5.3 kpool does not support DCP/PCP; use dcp=pcp=1"
-        )
+    if pcp_is_enabled():
+        raise NotImplementedError("GLM-5.3 kpool does not support PCP; use pcp=1")
+    dcp_rank, dcp_world = get_dcp_rank(), get_dcp_world_size()
     # The explicit scheduler field lives on the nested GDN metadata today. The
     # ragged-query condition remains a fallback for other metadata builders.
     gdn_metadata = getattr(attn_metadata, "gdn_metadata", None)
@@ -152,6 +291,11 @@ def _sparse_attn_indexer_kpool(
         num_spec_decodes=getattr(gdn_metadata, "num_spec_decodes", 0),
         max_seqlen_q=attn_metadata.max_seqlen_q,
     )
+    if is_speculative_verify and dcp_world > 1:
+        # Config refuses speculative decode with DCP for GLM-5.3-Flash.
+        raise NotImplementedError(
+            "GLM-5.3 kpool does not support a speculative verify under DCP"
+        )
     if is_speculative_verify:
         from .speculative import run_speculative_kpool_indexer
 
@@ -219,6 +363,8 @@ def _sparse_attn_indexer_kpool(
             tail_cache=tail_cache,
             state_slot_idx_in=state_slot_idx_in,
             state_slot_idx=state_slot_idx,
+            dcp_rank=dcp_rank,
+            dcp_world=dcp_world,
         )
         kpool.kpool_seed_tail(
             tail_cache,
@@ -235,6 +381,10 @@ def _sparse_attn_indexer_kpool(
         rows = attn_metadata.mtp_index_rows if mtp else attn_metadata.index_rows
         if rows is None:
             return result
+        # Under DCP the rows carry every rank's shard of the keys
+        # (`ConcatKeys.dcp`) and this rank's share of the rows (`RowSplit`):
+        # each rank scores its share and the selections are all-gathered, so
+        # the output runs past `n_tokens` to whole slots.
         pool_topk = score_topk(
             q_fp8,
             weights,
@@ -244,11 +394,21 @@ def _sparse_attn_indexer_kpool(
             stable=stable_topk,
         )
         kpool.expand_pools_and_append_tail(
-            pool_topk,
+            pool_topk[:n_tokens],
             positions.to(torch.int32) + 1,
             index_kpool,
             out=topk_indices,
         )
+        if dcp_world > 1:
+            _dcp_owned_selection(
+                attn_metadata,
+                topk_indices,
+                attn_metadata.batch_id_per_q_token[:n_tokens],
+                block_size,
+                topk_out_width,
+                transport=attn_metadata.dcp_sparse_prefill_kv,
+            )
+            return result
         triton_convert_req_index_to_global_index_dsa_prefill(
             attn_metadata.sparse_cu_seqlens_q,
             attn_metadata.sparse_kv_indptr,
@@ -281,11 +441,13 @@ def _sparse_attn_indexer_kpool(
         pos // index_kpool,
         torch.full_like(pos, -1),
     )
-    slots = kpool.pool_slot_mapping(
+    slots = _owned_pool_slots(
         pool_bt,
         pool_ids,
         torch.arange(bs, device=device, dtype=torch.int64),
         pool_rows,
+        dcp_rank,
+        dcp_world,
     )
     indexer_k_quant_and_cache(
         pooled,
@@ -295,6 +457,35 @@ def _sparse_attn_indexer_kpool(
         scale_fmt,
         preshuffle=True,
     )
+
+    if dcp_world > 1:
+        # Every running row, padding included, as the attention reads them.
+        rows = context.running_tokens
+        pool_topk = _dcp_decode_pools(
+            attn_metadata,
+            rows,
+            q_fp8,
+            weights,
+            kv_cache,
+            pool_rows,
+            select_k,
+            index_kpool,
+            stable_topk,
+        )
+        kpool.expand_pools_and_append_tail(
+            pool_topk,
+            attn_metadata.context_lens[:rows].to(torch.int32),
+            index_kpool,
+            out=topk_indices[:rows],
+        )
+        _dcp_owned_selection(
+            attn_metadata,
+            topk_indices[:rows],
+            torch.arange(rows, device=device, dtype=torch.int32),
+            block_size,
+            topk_out_width,
+        )
+        return result
 
     pool_topk = score_topk(
         q_fp8[:bs],
@@ -336,6 +527,8 @@ def _sparse_attn_indexer_kpool_fake(
     state_slot_idx: torch.Tensor,
     positions: torch.Tensor,
     sparse_kv_indices_buffer: torch.Tensor,
+    dcp_sparse_kv_indptr_buffer: torch.Tensor,
+    dcp_owned_counts_buffer: torch.Tensor,
     topk_tokens: int,
     index_kpool: int,
     head_dim: int,
@@ -347,9 +540,18 @@ def _sparse_attn_indexer_kpool_fake(
     return torch.empty_like(weights, dtype=torch.float32)
 
 
+# The selection buffers are declared mutated so a compiled graph orders the
+# write before every sparse MLA layer's read; under DCP the compact offsets
+# and owned counts are written too, as `sparse_attn_indexer` declares them.
 direct_register_custom_op(
     op_name="sparse_attn_indexer_kpool",
     op_func=_sparse_attn_indexer_kpool,
-    mutates_args=["sparse_kv_indices_buffer", "tail_cache", "kv_cache"],
+    mutates_args=[
+        "sparse_kv_indices_buffer",
+        "dcp_sparse_kv_indptr_buffer",
+        "dcp_owned_counts_buffer",
+        "tail_cache",
+        "kv_cache",
+    ],
     fake_impl=_sparse_attn_indexer_kpool_fake,
 )

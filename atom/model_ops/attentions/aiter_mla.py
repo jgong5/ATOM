@@ -66,6 +66,7 @@ from atom.model_ops.attentions.sparse_mla_head_groups import (
     sparse_prefill_kv_granularity,
 )
 from atom.model_ops.fp4_mqa_ragged_metadata import Fp4MqaRaggedMetadata
+from atom.model_ops.glm5_next.dcp import pool_shard_gather
 from atom.model_ops.glm5_next.geometry import (
     effective_kpool_size,
     pool_plane_width,
@@ -277,14 +278,16 @@ def _global_index_cache_layer_ids(
 class StagedIndexRows:
     """A prefill's index rows as staged on the host, for the GPU build after
     the upload: `rows` query rows, the widest `width`; FP4 under PCP groups
-    them by its own `query_starts` entries; a pooled indexer's `pools`; FP8
-    the passes its keys are gathered and its rows packed in (`ConcatPass`)."""
+    them by its own `query_starts` entries; a pooled indexer's `pools`, under
+    DCP with their shards' gather (`dcp_pools`, on the host); FP8 the passes
+    its keys are gathered and its rows packed in (`ConcatPass`)."""
 
     rows: int
     width: int
     query_starts: int | None = None
     pools: int | None = None
     passes: tuple[ConcatPass, ...] | None = None
+    dcp_pools: DcpGather | None = None
 
 
 @dataclass(frozen=True)
@@ -2446,8 +2449,9 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
             setattr(attn_metadata, f"sparse_prefill_{name}", buffer)
 
     def _warm_dcp_sparse_prefill_kv(self):
-        """Compile the "kv" index kernel at init: dummy runs build no plan, so
-        the first live "kv" step would JIT it."""
+        """Compile the "kv" index kernel at init, at the selection width the
+        indexer writes (`index_topk_out`, a pooled one's past the top k): dummy
+        runs build no plan, so the first live "kv" step would JIT it."""
         if self._dcp_sparse_prefill_mode == "q":
             return
         from atom.model_ops.dcp_ops import warm_dcp_sparse_prefill_kv_index
@@ -2455,7 +2459,7 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
         warm_dcp_sparse_prefill_kv_index(
             self.dcp_world_size,
             self.cp_kv_cache_interleave_size,
-            self.index_topk,
+            self.index_topk_out,
             self.device,
         )
 
@@ -2561,7 +2565,9 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
             gathers, passes = None, staged.index_rows.passes
             if self.dcp_world_size > 1 and passes is not None:
                 gathers = self._dcp_pass_gathers(attn_metadata, bs, prefix, passes)
-            elif self.dcp_world_size > 1:
+            elif self.dcp_world_size > 1 and self.index_kpool == 1:
+                # A pooled indexer gathers its pools' shards instead
+                # (`pool_shard_gather`).
                 self._build_dcp_indexer_prefill_meta(attn_metadata, bs, prefix)
             if self._dcp_sparse_prefill_mode == "q":
                 self._sparse_prefill_work_plan(
@@ -3413,12 +3419,18 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
         host[1 : bs + 1] = np.cumsum(pools)
         total = int(host[bs])
         host[bs + 1 : running_bs + 1] = total
+        dcp_pools = None
         if total:
             host[starts] = np.repeat(host[:bs], counts)
             host[ends] = row_ends // self.index_kpool
             host[mtp_ends] = (row_ends - 1) // self.index_kpool
             group.set_counts({f"{prefix}index_pool_rows": mtp_ends.stop})
-        return StagedIndexRows(rows, 0, pools=total)
+            if self.dcp_world_size > 1:
+                # Pool g of a request on rank g % W (`glm5_next.dcp`).
+                dcp_pools = pool_shard_gather(
+                    host[: bs + 1], bs, running_bs, self.dcp_world_size
+                )
+        return StagedIndexRows(rows, 0, pools=total, dcp_pools=dcp_pools)
 
     def _finish_prefill_pool_rows(
         self,
@@ -3427,7 +3439,9 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
         prefix: str,
     ) -> None:
         """The pooled prefill's index rows over the uploaded bounds; None when
-        no request has closed a pool yet: nothing to score."""
+        no request has closed a pool yet: nothing to score. Under DCP every
+        rank's shard of the pools (`pool_shard_gather`), and this rank's share
+        of the rows."""
         total = staged_rows.pools
         if not total:
             attn_metadata.index_rows = attn_metadata.mtp_index_rows = None
@@ -3436,13 +3450,22 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
             attn_metadata.block_tables.shape[0], staged_rows.rows
         )
         staged = self.model_runner.forward_vars[f"{prefix}index_pool_rows"].gpu
+        dcp_pools = staged_rows.dcp_pools
+        if dcp_pools is not None:
+            dcp_pools = DcpGather(
+                dcp_pools.local_total,
+                upload_numpy(dcp_pools.local_cu.astype(np.int32), self.device),
+                upload_numpy(dcp_pools.gather_index.astype(np.int32), self.device),
+            )
         keys = ConcatKeys(
             block_tables=attn_metadata.block_tables,
             cu_committed=staged[cu],
             total=total,
             row_starts=staged[starts],
+            dcp=dcp_pools,
         )
-        attn_metadata.index_rows = concat_rows(staged[ends], keys)
+        split = RowSplit.of(staged_rows.rows, self.dcp_rank, self.dcp_world_size)
+        attn_metadata.index_rows = concat_rows(staged[ends], keys, split)
         attn_metadata.mtp_index_rows = attn_metadata.index_rows._replace(
             row_ends=staged[mtp_ends]
         )

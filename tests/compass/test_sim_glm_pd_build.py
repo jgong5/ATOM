@@ -66,6 +66,7 @@ from atom.model_ops.attentions.aiter_mla import AiterMLAMetadataBuilder
 builder = AiterMLAMetadataBuilder.__new__(AiterMLAMetadataBuilder)
 builder.is_sparse, builder.dcp_world_size, builder.block_size = True, 4, 1
 builder.num_attention_heads, builder.index_topk = 64, 2048
+builder.index_topk_out = 2048  # the selection width it warms at, unpooled
 builder.cp_kv_cache_interleave_size, builder.device = 1, torch.device("meta")
 builder._dcp_sparse_prefill_mode = builder._resolve_dcp_sparse_prefill_mode("fp8")
 print(builder._dcp_sparse_prefill_mode)

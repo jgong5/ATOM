@@ -19,7 +19,7 @@ from atom.model_ops.sparse_indexer_chunk import (
 )
 
 from .layout import MFMA, NATURAL, PRESHUFFLE
-from .workspace import ConcatKeyWorkspace, ConcatPass
+from .workspace import ConcatKeyWorkspace, ConcatPass, DcpGather
 
 # ATOM shares a TABLE schedule across V4 layers only for short decode groups.
 # Longer groups keep the config-selected mode; this is not a prefill detector.
@@ -45,13 +45,18 @@ class ConcatKeys(NamedTuple):
     """FP8 prefill: the step's requests' committed keys gathered end to end
     (`cu_committed` [requests + 1], `total` rows) and scored densely, row r
     over `[row_starts[r], row_starts[r] + row_ends[r])` of them. `workspace`:
-    where they are gathered (`ConcatKeyWorkspace`); None, allocated per step."""
+    where they are gathered (`ConcatKeyWorkspace`); None, allocated per step.
+    `dcp`: the keys are sharded over a DCP group, each rank gathering its
+    shard at `dcp.local_cu` (not `cu_committed`) and the shards all-gathered
+    back into key order (`DcpGather`); GLM-5.3's pooled keys under DCP.
+    `total` stays the whole run's, every rank's keys."""
 
     block_tables: torch.Tensor
     cu_committed: torch.Tensor
     total: int
     row_starts: torch.Tensor
     workspace: ConcatKeyWorkspace | None = None
+    dcp: DcpGather | None = None
 
 
 def _check_split_group(group: str) -> None:
