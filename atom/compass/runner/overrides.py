@@ -2112,7 +2112,9 @@ class NonAllocatingRunner(
         that declares none is refused.
 
         What stands in for the model is installed here instead, on a simulated
-        run: the cost backend and the device readings its run file declares.
+        run: the cost backend and the device readings its run file declares,
+        keyed with the quantization pinned as the target's build leaves it
+        (`pin_quantization`), which the drafter's build may amend.
         """
         model = UnbuiltModel(model_class)
         # Cleared on the way out, as ATOM's own `build_model` does: the caller
@@ -2135,7 +2137,9 @@ class NonAllocatingRunner(
             model.tree = model_class(config)
             process_weights_after_loading(model.tree)
         from atom.compass import run
+        from atom.compass.run.step_grid import pin_quantization
 
+        pin_quantization(config)
         run.runner(self, model.tree)
         logger.info(
             "%s built on meta and no checkpoint read; no weight bytes on a device.",
