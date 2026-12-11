@@ -35,7 +35,7 @@
 
 - `scripts/compass/ADVICE.md` 全文：空间文件、各个状态、校准命令、结果、xPyD、常见坑。
 - 寻优 P/D 配比或一侧的并行方式时，[`scripts/compass/PD_CONFIG_SEARCH.md`](../../../scripts/compass/PD_CONFIG_SEARCH.md) 全文（中文版 [`PD_CONFIG_SEARCH_zh.md`](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md)）：
-  按 P/D 寻优的顺序排好的 ADVICE.md 步骤、按 Perry 方法手工校准一对 P/D 两侧，以及最新栈上 DeepSeek-V4.1-Flash 的完整案例。
+  按 P/D 寻优的顺序排好的 ADVICE.md 步骤、用 IRSW4（这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合）手工校准一对 P/D 两侧，以及最新栈上 DeepSeek-V4.1-Flash 的完整案例。
 - 用户部署的 ATOM 树的 digest 和 head 的不同时，读 PD_CONFIG_SEARCH.md 的
   [在自己的 ATOM 版本上仿真](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#在自己的-atom-版本上仿真)：
   `compass advice` 拒绝这样的树，对齐和校准都手工做。给用户看对齐的预览和每一项校准（卡和时间）；用户同意前两样都不启动。
@@ -44,7 +44,7 @@
 - `scripts/compass/USER_QUICKSTART.md`（CPU 容器）和 `scripts/compass/QUICKSTART.md`（GPU 容器、变量、平台读数）。
 - `atom/compass/design/19_adoption.md` 的 D109 到 D123：命令、空间文件、结果、复用检查和 xPyD。
 - [`scripts/compass/fit/dsv41_irsw4/README.md`](../../../scripts/compass/fit/dsv41_irsw4/README.md)：
-  Perry 方法拟合用的 IRSW4 工具。
+  IRSW4 的拟合工具。
 - [`scripts/compass/calib/README.md`](../../../scripts/compass/calib/README.md)：D 侧用的单机设计校准。
 - 模型自己的指南，比如 DeepSeek-V4.1-Flash 在 MI355X 上的
   [`scripts/compass/DSV41_MI355.md`](../../../scripts/compass/DSV41_MI355.md)，或 MiniMax-M3.1-Flash
@@ -73,21 +73,21 @@ clone、不带 GPU 设备的容器、空间文件里的每个路径都挂进容�
 [Each candidate's state](../../../scripts/compass/ADVICE.md#each-candidates-state) 列出了所有状态。同一条命令会在
 CPU 上仿真每个可搜索的点，一个点可能要几个小时：有可搜索的点时，运行前先告诉用户。
 
-## 第 3 步：用 Perry 方法校准
+## 第 3 步：用 IRSW4 校准
 
 `"backend": "step_roofline"` 时跳过：没有候选缺 law。缺读数的点会打印它的 `compass measure memory` 命令：给出卡和
 时间（[ROOFLINE_zh.md 第 1 步](../../../scripts/compass/ROOFLINE_zh.md#1-显存读数)），用户同意后才启动，然后到
 第 4 步。
 
-[#4483 的裁决](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129) 规定用 Perry 方法校准一对
-P/D 两侧：这一对的 Cell B 设计 1P1D 录制，用 IRSW4 工具拟合；D 侧的 step law 来自单机
-[#739](https://github.com/wuhuikx/LLM-Booster/issues/739) 设计。[#4492](https://github.com/jgong5/ATOM/issues/4492)
-合入之前，`compass advice` 给 P/D 一侧打印的是 1P1D `calibrate.sh` 命令，不是这条路线：按打印的原样展示它和它的
+[#4483 的裁决](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129) 规定用 IRSW4 校准一对
+P/D 两侧。IRSW4 是 PerryZhang01 的校准方法（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、
+[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）：这一对的 Cell B 设计 1P1D 录制，用 IRSW4 工具拟合。[#4692](https://github.com/jgong5/ATOM/issues/4692)
+合入之前，`compass advice` 给 P/D 一侧打印的是 1P1D `calibrate.sh` 命令，即旧路线：按打印的原样展示它和它的
 说明，并讲明这一点。
 
-cell X 这一对和 IRSW4 录的参数逐项相同，它等 #4492：按
-[#4492 的裁决](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)，#4492 的复现把 IRSW4 的 law
-重新建 key 到 head，并用一次真跑检查。这是 #4492 的设计拆出的任务，还没进分支；其中的重新建 key 不是本 skill 的步骤。
+cell X 这一对和 IRSW4 录的参数逐项相同，它等 [#4691](https://github.com/jgong5/ATOM/issues/4691)，即
+[#4492 的裁决](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711) 规定的复现：把 IRSW4 的 law
+重新建 key 到 head，并用一次真跑检查。其中的重新建 key 不是本 skill 的步骤。
 它进分支之前，cell X 和其他对一样走下面的手工路线；也告诉用户可以选择等那个任务。
 
 按完整案例的做法向用户展示手工路线，每一步都给出卡和时间：
@@ -95,8 +95,9 @@ cell X 这一对和 IRSW4 录的参数逐项相同，它等 #4492：按
 1. **D 侧的 step law**：在一台服务上、用 D 侧的参数，走
    [calib/README.md 第 3 节](../../../scripts/compass/calib/README.md#3-the-steps-with-their-commands) 的步骤，
    由 `cal_v1.sh` 录制；[`compass-calibration`](../compass-calibration/SKILL.md) skill 带 agent 走这些步骤，
-   包括按这一侧的 TP、DP 或 EP 调整设计。完整案例：一台 D DEP8 服务，8 卡，连同冒烟录制约 1 小时。
-2. **这一对的录制**：Perry 的设计段，按这一对的部署生成，用这一对的 `deploy.sh record` 跑，另加两个并发下的高负载
+   包括按这一侧的 TP、DP 或 EP 调整设计。完整案例：一台 D DEP8 服务，8 卡，连同冒烟录制约 1 小时。IRSW4 拟合
+   DeepSeek-V4.1 的 D 侧 law 用的则是这一对的录制。
+2. **这一对的录制**：IRSW4 的设计段，按这一对的部署生成，用这一对的 `deploy.sh record` 跑，另加两个并发下的高负载
    1P1D 录制。这一对放得进一台机器就用一台，放不下就用两台。完整案例：P DEP2 用 2 卡，D DEP8 用 8 卡，两台机器，
    Cell B 录制约 2.5 小时。
 3. **拟合**，在 CPU 上：IRSW4 工具按它的 README 给的顺序和参数跑，P 侧的 host law 带上 stated hop；D 侧的 host law
@@ -128,8 +129,8 @@ SPACE 和 OUT 不变。
 
 ## 限制
 
-- 分侧的 P/D 校准：[#4492](https://github.com/jgong5/ATOM/issues/4492) 合入之前，`compass advice` 不打印 Perry
-  路线；第 3 步手工跑。
+- 分侧的 P/D 校准：[#4692](https://github.com/jgong5/ATOM/issues/4692) 合入之前，`compass advice` 不打印 IRSW4
+  的命令；第 3 步手工跑。
 - 提前交接（early handoff）：在它的仿真进分支之前，xPyD 不包含用它的点
   （[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）。
 - 一对两侧超过一台机器：不打印命令；录制手工在两台机器上跑。
@@ -156,17 +157,17 @@ SPACE 和 OUT 不变。
 [案例](../../../scripts/compass/ROOFLINE_zh.md#案例deepseek-v41-flash-的-p-dep4-和-d-dep8) 在第 6 步把 P DEP4 和
 D DEP8 的 1P1D 和 2P1D 作为一次寻优。用 law 时：
 
-DeepSeek-V4.1-Flash 用 Perry 方法做的 PD 配比研究，在团队 NFS 的 `/share_nfs/xingjche/c512opt/` 下：P DEP2 和
+DeepSeek-V4.1-Flash 用 IRSW4 做的 PD 配比研究，在团队 NFS 的 `/share_nfs/xingjche/c512opt/` 下：P DEP2 和
 D DEP8，c = 512、768 和 1280，共 18 个点的 xPyD 网格。读它的脚本取参数，不要运行。这些脚本绑定了它的机器和实验
 树，它的 law 在分支的 ATOM digest 下加载不了。
 
 | 内容 | 位置 |
 |---|---|
 | Cell B 录制 | `runsL/cbcal1`（设计段）、`runsL/cbcal1c`（c64 到 c8 的点）；由 `perry/ours/goCB.sh` 和 `recCB.sh` 录制 |
-| 设计 | `perry/ours/design_b8.py`、`design_pbadd8.py`：Perry 的设计，改成适配这一对 |
+| 设计 | `perry/ours/design_b8.py`、`design_pbadd8.py`：IRSW4 的设计，改成适配这一对 |
 | 拟合 | `perry/ours/fitCB.sh` 输出到 `perry/ours/fitout/cbfit3`：每个并发的 token 在 `laws_c<C>.env`，运行开关在 `switches.env` |
 | D 侧 law | `calD/`：`calD_go.sh`、`calD_rec.sh` |
 | 开网格前的检查 | `perry/ours/val/` |
 | 网格 | `gridq8.sh` 加 `irsw4/simIR.sh` |
 | 结果 | `analysis/perryA_grid_metrics.jsonl`、`analysis/errA*.txt` |
-| Perry 方法 | `perry/README.md`、`perry/RECIPE_zh.md`、`perry/CAL_DESIGN_zh.md` |
+| 案例所用的 IRSW4 | `perry/README.md`、`perry/RECIPE_zh.md`、`perry/CAL_DESIGN_zh.md` |

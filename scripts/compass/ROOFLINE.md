@@ -51,7 +51,7 @@ fitted on its real runs; [ADVICE.md](ADVICE.md) is the reference of `compass adv
 | the card's datasheet; the KV link across nodes | `--device` under `atom/compass/devices/`; `--network` under `atom/compass/networks/` | in the tree |
 | the card's platform readings | the store, else the copy committed under [laws/platform_readings/](laws/platform_readings/) | `compass measure device` and `compass fit device` on two cards, as QUICKSTART's [Environment](QUICKSTART.md#environment) takes them |
 | each instance configuration's memory readings | the store `--store` names | `compass measure memory` on its cards ([step 1](#1-memory-readings)) |
-| the Mooncake Store's entry, where a prefill offloads to one | `--mooncake-store` | fitted from a 1P1D record of the pair ([PD_CONFIG_SEARCH.md, step 3](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-perrys-method)) |
+| the Mooncake Store's entry, where a prefill offloads to one | `--mooncake-store` | fitted from a 1P1D record of the pair, as [PD_CONFIG_SEARCH.md, step 3](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4) does beside the pair's IRSW4 calibration (designed real 1P1D records of the pair, fitted by IRSW4's tools) |
 
 `compass run --step-roofline <flags> --check <side> -- <ATOM args>` lists each input
 its side lacks with the command that makes it, and exits 1 when one is. Apart from

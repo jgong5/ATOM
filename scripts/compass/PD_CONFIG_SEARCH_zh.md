@@ -34,7 +34,7 @@ ADVICE.md 的 [第 1 步](ADVICE.md#1-fill-the-space-file) 给出字段，以及
 
   得到 `dep2-1p1d`、`dep2-2p1d`、`dep4-1p1d` 和 `dep4-2p1d`。recipe 为每种形状单独调的值，比如 EPLB 冗余专家数或 aiter 的调优变量（P DEP2 的 `AITER_MEGA_EP2_LARGE_TUNE`），放进同一个取值。block 里没有 aiter 构建这一项：一个 space 文件只读一个平台，即它的 `machine.stack`（`atom/compass/advice/space.py::_check`）。所以 recipe 用另一个 aiter 构建跑的形状，比如它的 P DEP4，要单独写一个 space 文件，`machine.stack` 设为那个构建的。
 - **每个并发一个候选**，当 recipe 在不同并发下设不同的值时：一个 space 里的每个候选都跑 `workload` 列出的每个并发，而一侧多于一个实例时 `per_concurrency` 系数不能表达它，所以每个并发写一个 space 文件。
-- **KV 链路和 Store。** `machine.network` 指定 KV 在节点间走的链路，`mooncake_store` 指定 Store 的计价条目，两者都拟合自这一对的 1P1D 录制（[第 3 步](#3-按-perry-方法校准每一对-pd-两侧)）。
+- **KV 链路和 Store。** `machine.network` 指定 KV 在节点间走的链路，`mooncake_store` 指定 Store 的计价条目，两者都拟合自这一对的 1P1D 录制（[第 3 步](#3-用-irsw4-校准每一对-pd-两侧)）。
 - **实例从所在节点拿的值**作为 departure 写出，附原因，按 ADVICE.md 的 [What a space file leaves out](ADVICE.md#what-a-space-file-leaves-out)；多节点 recipe 还包括地址、端口、选卡、网卡和 Mooncake 传输变量，[模板](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) 逐条列出。
 - **由用户决定的**要问，不能替用户选：recipe 没给的值；集成分支头部拒绝的设置，比如 DeepSeek-V4.1 的 EPLB（[FAQ](#faq拒绝和卡住)）；以及它不建模、检查却一声不吭放过的设置，比如 decode 侧大于 1 的 `--api-server-count`（[限制](#限制)）。问用户是作为 departure 去掉它，让每个 decode 实例只开一个 API server，还是保留它，而本分支没有任何部分建模它。
 
@@ -44,16 +44,16 @@ ADVICE.md 的 [第 1 步](ADVICE.md#1-fill-the-space-file) 给出字段，以及
 compass advice SPACE OUT
 ```
 
-什么都没校准时，没有点被仿真：每个候选停在 ADVICE.md [状态表](ADVICE.md#each-candidates-state) 中的某个状态，结果是 `No recommendation`。同一对两侧上的所有形状得到同样的判定。P/D 候选某一侧缺 law 时，它的 `made by:` 不是 Perry 的方法：
+什么都没校准时，没有点被仿真：每个候选停在 ADVICE.md [状态表](ADVICE.md#each-candidates-state) 中的某个状态，结果是 `No recommendation`。同一对两侧上的所有形状得到同样的判定。P/D 候选某一侧缺 law 时，它的 `made by:` 不是一对 P/D 两侧的默认校准 IRSW4：这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。在 [#4692](https://github.com/jgong5/ATOM/issues/4692) 落地之前，它打印的是：
 
-- 两侧的卡在一个节点内时，是一条 `calibrate.sh` 命令，它录制这一对，但不是设计的路线（ADVICE.md 的 xPyD 一节）；
+- 两侧的卡在一个节点内时，是一条 `calibrate.sh` 命令，即旧路线，它录制这一对，但不是 IRSW4（ADVICE.md 的 xPyD 一节）；
 - 这一对超过一个节点时，是 `no calibrate.sh command:`，附它要的卡数和一个节点的卡数。
 
 两种情况都由第 3 步校准这一对。按打印原样汇报每个状态；refused 查 [FAQ](#faq拒绝和卡住)，并告诉用户。
 
-## 3. 按 Perry 方法校准每一对 P/D 两侧
+## 3. 用 IRSW4 校准每一对 P/D 两侧
 
-[#4483 的 Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129) 规定 P/D 两侧用 PerryZhang01 的 IRSW4（[#4479](https://github.com/jgong5/ATOM/issues/4479)）校准：这一对的设计过的真实 1P1D 录制，用 [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md) 拟合。在 [#4492](https://github.com/jgong5/ATOM/issues/4492) 落地这些命令之前，`compass advice` 一条也不打印，下面的录制都要手工做。每一项都占用目标机型的 GPU，按团队的分配规则（pit2 上是 `gpool` 租约，用完即释放）。把每一项连同卡数和完整案例里的耗时给用户看，用户同意后才启动。
+[#4483 的 Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129) 规定 P/D 两侧用 PerryZhang01 的 IRSW4（[#4479](https://github.com/jgong5/ATOM/issues/4479)）校准：这一对的设计过的真实 1P1D 录制，用 [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md) 拟合。在 [#4692](https://github.com/jgong5/ATOM/issues/4692) 落地它的命令之前，`compass advice` 一条也不打印，下面的录制都要手工做。每一项都占用目标机型的 GPU，按团队的分配规则（pit2 上是 `gpool` 租约，用完即释放）。把每一项连同卡数和完整案例里的耗时给用户看，用户同意后才启动。
 
 | 录制 | 卡 | 完整案例中 |
 |---|---|---|
@@ -64,7 +64,7 @@ compass advice SPACE OUT
 | 每个并发：这一对在该并发下，900 s | 同上 | 10 卡，每次 1.5 到 2.5 h |
 | 每一侧的显存读数 | 该侧的卡 | laws 齐了以后检查会打印命令 |
 
-1. **Cell B 录制。** 各段由 Perry 的生成器产生（LLM-Booster#799 数据包的 `tools/recording/design/design_b.py`），按这一对的部署定尺寸。这一对的一个真实部署依次跑完各段，每段的客户端在录制旁边自己的目录里，放一份它的 `server.json`；设计上从空 Store 开始的段，开始前清空 Store：
+1. **Cell B 录制。** 各段由 IRSW4 的生成器产生（LLM-Booster#799 数据包的 `tools/recording/design/design_b.py`），按这一对的部署定尺寸。这一对的一个真实部署依次跑完各段，每段的客户端在录制旁边自己的目录里，放一份它的 `server.json`；设计上从空 Store 开始的段，开始前清空 Store：
 
    ```bash
    ATOMESH=$ATOMESH $T/scripts/compass/deploy.sh REC/real record --store $STORE \
@@ -78,7 +78,7 @@ compass advice SPACE OUT
    decode 侧只开一个 API server：`compass record` 拒绝更多（[#4411](https://github.com/jgong5/ATOM/pull/4411)）。
 2. **负载录制**：同样的部署，一个 agentx 客户端在该负载下跑 recipe 的 traces，`client.sh REC/real --agentx --concurrency C --duration 900 --stop`。
 3. **prefill 侧的 laws**，在 CPU 上：在 Cell B 和负载录制上跑 `compass fit host` 和 `compass fit steps`，用 [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md) 的 `fit_host.sh` 和 `fit_steps.sh` 的参数，`router_s` 和 `kv_write_req_s` 作为声明的 hop；然后拟合它的 admit、start 和 wake 参数。前面有编码 ingress 时，比如 recipe 放在路由前面的分词 ingress，host law 改为每个并发拟合一次（第 5 项）。
-4. **decode 侧的 step law**：在 decode 侧参数下的单个服务上做 [calib/README.md](calib/README.md) 的第 1 到 8 步。
+4. **decode 侧的 step law**：在 decode 侧参数下的单个服务上做 [calib/README.md](calib/README.md) 的第 1 到 8 步，这是完整案例的做法。IRSW4 拟合 DeepSeek-V4.1 的 decode 侧 laws 用的是这一对的录制。
 5. **每个并发**，用该并发的录制：
    - 前面有编码 ingress 时，比如 recipe 的，拟合 ingress 项和 prefill 侧的 host law：在录制的 ingress 写下的 stamps 上跑 `compass fit ingress`，然后跑第 3 项的 `compass fit host` 加 `--ingress`，指向该项的文件。DSV41_MI355.md 的 [encoding ingress 一节](DSV41_MI355.md#the-encoding-ingress-in-front-of-the-router-the-c1228-recipe-3720) 给出 stamps、参数和这次拟合需要的东西：
 
@@ -90,7 +90,7 @@ compass advice SPACE OUT
    - decode 侧的 host laws（`compass fit host`）；
    - KV 链路和 Store 条目：完整案例用自己的工具拟合，它们不在代码树里（`/share_nfs/xingjche/c512opt/fitL.sh`）；`scripts/compass/rdma_link.py` 可以用两个节点间的 benchmark 拟合链路。
 
-law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录制和拟合。寻优中的点开哪些 IRSW4 开关由 #4492 规定；完整案例每个点都开它的拟合写下的开关。
+law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录制和拟合。寻优中的点开哪些 IRSW4 开关由 [#4693](https://github.com/jgong5/ATOM/issues/4693) 规定；完整案例每个点都开它的拟合写下的开关。
 
 ## 4. 寻优
 
@@ -203,7 +203,7 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 
 **在它上面校准和寻优。** `compass advice` 只在头部运行：space 文件的 `commit` 必须是集成分支上的提交，digest 不同的树每个候选都被拒绝，`... has ATOM digest <its>, and the head, ..., has <the head's>: only the head is supported`（`atom/compass/drive/reuse.py::refuse_another_tree`）。所以每一步用各自的命令跑，在对齐提交的 `snapshot.sh` 树上：
 
-1. **校准**按[第 3 步](#3-按-perry-方法校准每一对-pd-两侧)，卡数和耗时见它的表。每个实例的 `run.json` 记下树的 digest（`host_key.atom`），拟合按它给 laws 建键（`atom/compass/fit/samples.py`），运行按自己的 digest 查找（`atom/compass/drive/runfile.py::law_readings`）。
+1. **校准**按[第 3 步](#3-用-irsw4-校准每一对-pd-两侧)，卡数和耗时见它的表。每个实例的 `run.json` 记下树的 digest（`host_key.atom`），拟合按它给 laws 建键（`atom/compass/fit/samples.py`），运行按自己的 digest 查找（`atom/compass/drive/runfile.py::law_readings`）。
 2. **单独的 store**，每个 `--store` 都指向它，目标机的平台读数也放进去：案例的 `perry/ours/fitout/cbfit3/store`。用户树新增、而 `atom/compass/run/step_grid.py::keyed_env` 不建键的变量，比如案例的 `ATOM_MEGA_MOE_QUANT`，不改变键：一个 store 的所有录制里它要取同一个值。
 3. **每一侧的显存读数**：在该侧的卡上跑 `compass measure memory`，做法同案例的 `recL.sh`：这里没有检查会打印这条命令。
 4. **每个点**：每一侧跑 `compass run --check`，然后 `deploy.sh run` 和 `client.sh`，做法同 USER_QUICKSTART 的 [Predict](USER_QUICKSTART.md#predict)，每个实例一个 `--prefill` 或 `--decode`，laws 用 store 里的 token 指定（`irsw4/simIR.sh`）。没有排序：案例自己把网格的指标列成表。
@@ -223,7 +223,7 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 | `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB` | 本分支的 DeepSeek-V4.1 拒绝 EPLB；ROCm/ATOM PR 3186（`4dd0e47c7`）在上游加了支持，不在本分支 | 问用户：把 `--enable-eplb`、`--eplb-config` 和 `ATOM_EPLB_MAX_REBALANCES` 作为 departure 去掉，或不要这个候选 |
 | `refused: ... does not support pipeline parallel` 或 `context parallel` | 模型拒绝这种形状 | 是结果：这个形状不进入寻优 |
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/pull/4411)） | decode 侧用一个录制；本分支不建模多个 API server，案例的树建模了 |
-| `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | 打印的校准在一个节点上录制这一对 | [第 3 步](#3-按-perry-方法校准每一对-pd-两侧)，在两个节点上手工做 |
+| `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | 打印的校准在一个节点上录制这一对 | [第 3 步](#3-用-irsw4-校准每一对-pd-两侧)，在两个节点上手工做 |
 | 并发 768 及以上的仿真点没有进展；aiperf 因连接被重置结束预热，路由日志有 `router LP: released ... has not reached the router` | 路由的 HTTP 监听用 std 默认的 backlog 128（`atom/mesh/src/server.rs`），开头的请求把它打满 | 本分支没有修复；案例的树把它设为 65535 |
 | 运行拒绝，报 `... state 2 stacks, and one run reads one platform` | 两侧的 laws 跑在两个 aiter 构建上，而没有用 `--stack` 指定平台（`atom/compass/drive/runfile.py::spec`） | 指定 `--stack`：每一侧就按自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)） |
 | 真实运行的 prefill 日志在 Store 读取上出现 `error: -800` | Mooncake Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)） | 只比较故障之前的窗口（[第 5 步](#5-相信排序之前)） |
@@ -232,7 +232,7 @@ ADVICE.md 的 [Traps](ADVICE.md#traps) 列出每次寻优都会遇到的拒绝�
 
 ## 限制
 
-- P/D 两侧的校准在 [#4492](https://github.com/jgong5/ATOM/issues/4492) 落地命令之前只能手工做。
+- P/D 两侧的 IRSW4 校准在 [#4692](https://github.com/jgong5/ATOM/issues/4692) 落地命令之前只能手工做。
 - 每侧只建模一个 API server：`atom/compass/` 下没有代码建模一侧的多个 API server，`compass record` 拒绝大于 1 的 `--api-server-count`（[#4411](https://github.com/jgong5/ATOM/pull/4411)），检查却一声不吭地放过它。完整案例的树建模了 recipe 的四个。
 - 打印的校准只用一个节点；超过一个节点的一对会打印为什么没有命令（[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
 - 不支持 early handoff 下的点（[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)），不能单独设定一侧中的某个实例，Store 容量不随并发缩放，点运行之前不估计墙钟时间（ADVICE.md 的 [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)）。
