@@ -339,6 +339,15 @@ carries the calibration to a CPU machine
 prints the export command with what is left to name. Run it again to resume one that
 failed.
 
+A P/D side pair is calibrated by default by IRSW4, PerryZhang01's calibration of a
+side pair: designed real 1P1D records of the pair, fitted by IRSW4's tools
+([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
+[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
+[PD_CONFIG_SEARCH.md, step 3](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4)
+takes it by hand. `calibrate.sh`'s 1P1D form, which `compass advice` prints for a
+P/D side until [#4692](https://github.com/jgong5/ATOM/issues/4692) lands, is the
+older route.
+
 **5. Simulated runs** (CPU, 2 to 4 min per concurrency).
 
 ```bash

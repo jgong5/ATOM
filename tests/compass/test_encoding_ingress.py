@@ -19,6 +19,9 @@ Encoding equivalence, on the checkpoint named by ``INGRESS_MODEL`` (default
 
 Pass-through: a stamped cancel, a body that already carries
 ``prompt_token_ids`` and a body the server would refuse go on byte for byte.
+
+ATOM #3854's form: ids sent as ``prompt_token_ids_b64`` and spliced into the
+client's body read as ATOM reads them.
 """
 
 import json
@@ -117,6 +120,58 @@ def test_a_chat_body_goes_on_with_the_ids_and_everything_else_as_sent(encoder):
     ):
         out, kind, tokens = encode_body(encoder, body, {})
         assert out == body and kind in ("passthrough", "fallback") and tokens == 0
+
+
+def test_b64_ids_spliced_into_the_body_read_as_atom_reads_them(encoder, monkeypatch):
+    """ATOM #3854 behind the recipe's ingress (``ATOM_FRONT_IDS_B64=1
+    ATOM_FRONT_SPLICE_BODY=1``): the ids go as ``prompt_token_ids_b64``,
+    spliced ahead of the client's first key with every byte of its body kept,
+    and ATOM's chat request (``ATOM_PROMPT_IDS_B64=1``, its default) reads the
+    same ids and the same request as from the JSON list."""
+    import msgspec
+    from encoding_ingress import IDS_B64, encode_body, parser
+    from encoding_ingress import ids_b64 as read_b64
+
+    from atom.entrypoints.openai.protocol import ChatCompletionRequest
+
+    monkeypatch.delenv("ATOM_PROMPT_IDS_B64", raising=False)
+    _, request, golden = _golden_cases()[0]
+    ids = encoder.srv.tokenizer.encode(golden)
+    raw = json.dumps(request).encode()
+    stamps = {}
+    out, kind, tokens = encode_body(encoder, raw, stamps, b64=True, spliced=True)
+    assert kind == "encoded" and tokens == len(ids)
+    head = b'{"' + IDS_B64.encode() + b'":"'
+    assert out.startswith(head) and out.endswith(b'",' + raw[1:])
+    assert (stamps["ids"], stamps["spliced"]) == ("b64", True)
+    read = ChatCompletionRequest.model_validate_json(out)
+    assert read.prompt_ids_from_b64()
+    assert list(read.get_prompt_token_ids()) == ids
+    as_json = ChatCompletionRequest.model_validate_json(
+        encode_body(encoder, raw, {})[0]
+    )
+    assert read.model_dump() == as_json.model_dump(exclude={"prompt_token_ids"}) | {
+        "prompt_token_ids": None
+    }
+    # Serialized again rather than spliced: the same field, the rest as sent.
+    out, _, _ = encode_body(encoder, raw, {}, b64=True)
+    sent = msgspec.json.decode(out)
+    assert sent.pop(IDS_B64) == read_b64(ids) and sent == request
+    # A body that already carries b64 ids goes on byte for byte.
+    given = head + b'AQAAAA==",' + raw[1:]
+    assert encode_body(encoder, given, {}, b64=True, spliced=True) == (
+        given,
+        "passthrough",
+        0,
+    )
+    # The switches default from the recipe's environment.
+    argv = ["--model", "m", "--backend", "http://r", "--port", "1"]
+    assert not parser().parse_args(argv).ids_b64
+    monkeypatch.setenv("ATOM_FRONT_IDS_B64", "1")
+    monkeypatch.setenv("ATOM_FRONT_SPLICE_BODY", "1")
+    args = parser().parse_args(argv)
+    assert args.ids_b64 and args.splice_body
+    assert not parser().parse_args([*argv, "--no-ids-b64"]).ids_b64
 
 
 @pytest.mark.skipif(not BODIES, reason="INGRESS_BODIES names no captured bodies")

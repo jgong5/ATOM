@@ -21,7 +21,7 @@ skill，命令都由它们给出。本 skill 和指南或代码不一致时，�
 
 | 后端 | 每一步依据什么计价 | 第一次仿真之前要用的 GPU | 结果能说明什么 |
 |---|---|---|---|
-| **step linear law** | 用真实服务在目标 GPU 上录的记录拟合的 law，加上 host law；按实例配置建 key：模型、平台、head 的 ATOM digest、单个实例的 ATOM 参数和进 key 的环境变量 | key 上已有 law 时不用，比如 USER_QUICKSTART 里提交在树里的 DeepSeek-V4-Pro law；否则每种一侧配置都要校准，要几个小时：一对 P/D 两侧的录制占 P 的卡加 D 的卡，D 侧的 step law 占 D 的卡（[PD_CONFIG_SEARCH_zh.md 第 3 步](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#3-按-perry-方法校准每一对-pd-两侧) 给出每次运行的卡数和它在完整案例里的时间；完整案例是 P DEP2 和 D DEP8，占 10 张卡） | 预测：寻优复用一条 law 之前要先拿它和真跑对照（[D112](../../../atom/compass/design/19_adoption.md#d112-calibrated-data-is-reused-only-when-every-requirement-holds)），一个点可以和它的真跑对比打分（路线 4），每个点都给出外推 step 占比 |
+| **step linear law** | 用真实服务在目标 GPU 上录的记录拟合的 law，加上 host law；按实例配置建 key：模型、平台、head 的 ATOM digest、单个实例的 ATOM 参数和进 key 的环境变量 | key 上已有 law 时不用，比如 USER_QUICKSTART 里提交在树里的 DeepSeek-V4-Pro law；否则每种一侧配置都要校准，要几个小时：一对 P/D 两侧的录制占 P 的卡加 D 的卡，两侧的 laws 都在 CPU 上从这些录制拟合（[PD_CONFIG_SEARCH_zh.md 第 3 步](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#3-用-irsw4-校准每一对-pd-两侧) 给出每次运行的卡数和它在完整案例里的时间；完整案例是 P DEP2 和 D DEP8，占 10 张卡） | 预测：寻优复用一条 law 之前要先拿它和真跑对照（[D112](../../../atom/compass/design/19_adoption.md#d112-calibrated-data-is-reused-only-when-every-requirement-holds)），一个点可以和它的真跑对比打分（路线 4），每个点都给出外推 step 占比 |
 | **step roofline** | 卡的 datasheet 和探测到的峰值，以及 ATOM 构建的模型的各个模块；不计 host 时间，每一跳取下限 | 每种一侧配置的显存读数，几分钟：[ROOFLINE_zh.md 第 1 步](../../../scripts/compass/ROOFLINE_zh.md#1-显存读数) 给出卡数和时间 | 不打分：是设备时间的下界，不含 host 时间，所以吞吐和交互性偏高；只用来在形状之间排序，不和真跑比，也不用来确定部署规模（[ROOFLINE_zh.md](../../../scripts/compass/ROOFLINE_zh.md#依据什么不计哪些时间)） |
 
 某一侧换了 TP、DP 或 EP 就是另一个 key：用 law 要另做校准，用 roofline 要另取读数。路线 3 和 5 只能用 law：直接
@@ -50,7 +50,7 @@ skill，命令都由它们给出。本 skill 和指南或代码不一致时，�
 |---|---|---|
 | 一个配置在一个负载下的表现：单个服务、1P1D 或 xPyD，在某个并发下 | 1. 单个 case | law：[USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md)；roofline：[ROOFLINE_zh.md](../../../scripts/compass/ROOFLINE_zh.md) 第 0 到 5 步 |
 | 起几个 prefill、几个 decode 实例（P/D 配比，xPyD），或某一侧的 TP、DP 或 EP，比如 decode 侧用 DEP8 还是 TP8 | 2. 寻优 | [`compass-advice`](../compass-advice/SKILL_zh.md) skill，哪种后端都可以 |
-| 给一个配置拟合 law，或者部署变了要调整校准 | 3. 校准，只用 law | [`compass-calibration`](../compass-calibration/SKILL.md) skill；一对 P/D 两侧看 [PD_CONFIG_SEARCH_zh.md 第 3 步](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#3-按-perry-方法校准每一对-pd-两侧) |
+| 给一个配置拟合 law，或者部署变了要调整校准 | 3. 校准，只用 law | [`compass-calibration`](../compass-calibration/SKILL.md) skill；一对 P/D 两侧看 [PD_CONFIG_SEARCH_zh.md 第 3 步](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#3-用-irsw4-校准每一对-pd-两侧) |
 | 仿真和真跑差多少 | 4. 仿真对实测 | 一次真跑：`scripts/compass/one_real.py` 的 docstring 和 [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md)；两次以上：[README.md 的 `python -m atom.compass.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-atomcompassvalidate) 和 [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) 第 6 步 |
 | 用户自己的 ATOM 树，它的 ATOM digest 和 head 的不同 | 5. 自己的树，只用 law | [PD_CONFIG_SEARCH_zh.md 的在自己的 ATOM 版本上仿真](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#在自己的-atom-版本上仿真) |
 
@@ -72,8 +72,10 @@ store 缺的一次校准；用 roofline 时，是一次读数。
 
 ### 3. 校准
 
-要用几个小时 GPU，每次运行都要先给用户看，再启动。一对 P/D 两侧按 Perry 方法手工校准，因为 `compass advice`
-不打印其中任何一次运行；`compass-advice` 的第 3 步给出这些运行。roofline 不需要校准：在 roofline 下要校准，其实
+要用几个小时 GPU，每次运行都要先给用户看，再启动。一对 P/D 两侧用 IRSW4 校准：这一对的设计过的真实 1P1D 录制，
+用 IRSW4 的工具拟合（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
+[#4692](https://github.com/jgong5/ATOM/issues/4692) 落地之前，`compass advice` 不打印其中任何一次运行，所以手工做；
+`compass-advice` 的第 3 步给出这些运行。roofline 不需要校准：在 roofline 下要校准，其实
 是要取读数。
 
 ### 4. 仿真对实测
@@ -110,7 +112,7 @@ store 缺的一次校准；用 roofline 时，是一次读数。
 
 ## 完整案例
 
-- law：`compass-advice` 的 [完整案例](../compass-advice/SKILL_zh.md#完整案例)：DeepSeek-V4.1-Flash 用 Perry 方法做的
-  PD 配比研究，P DEP2 和 D DEP8。它的脚本绑定了它的机器和代码树：读它们取参数，一个都不要运行。
+- law：`compass-advice` 的 [完整案例](../compass-advice/SKILL_zh.md#完整案例)：DeepSeek-V4.1-Flash 用 IRSW4 做的
+  PD 配比研究（D 侧 step law 改用单服务校准），P DEP2 和 D DEP8。它的脚本绑定了它的机器和代码树：读它们取参数，一个都不要运行。
 - roofline：[ROOFLINE_zh.md 的案例](../../../scripts/compass/ROOFLINE_zh.md#案例deepseek-v41-flash-的-p-dep4-和-d-dep8)：
   1P1D 和 2P1D 各一个 case，再把同样的形状作为一次寻优，用的是占位读数。

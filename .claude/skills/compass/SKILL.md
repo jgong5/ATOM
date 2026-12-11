@@ -30,7 +30,7 @@ placeholders, with the cards it takes and its time (Rule 2).
 
 | Backend | Prices each step from | GPU before the first simulation | What its result may claim |
 |---|---|---|---|
-| **step linear laws** | laws fitted on records a real server wrote on the target's GPUs, and host laws; keyed per instance configuration: the model, the platform, the head's ATOM digest, one instance's ATOM arguments and keyed variables | none where a law at the key exists, as for USER_QUICKSTART's committed DeepSeek-V4-Pro laws; else a calibration of each side configuration, hours: a P/D side pair's records take P's cards plus D's, its decode step law D's ([PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-perrys-method) gives each run's cards and its time in the complete case, whose P DEP2 and D DEP8 take 10 cards) | a prediction: a law is held to real runs before a search reuses it ([D112](../../../atom/compass/design/19_adoption.md#d112-calibrated-data-is-reused-only-when-every-requirement-holds)), a point can be graded against real runs of it (route 4), and each point states its extrapolated share of steps |
+| **step linear laws** | laws fitted on records a real server wrote on the target's GPUs, and host laws; keyed per instance configuration: the model, the platform, the head's ATOM digest, one instance's ATOM arguments and keyed variables | none where a law at the key exists, as for USER_QUICKSTART's committed DeepSeek-V4-Pro laws; else a calibration of each side configuration, hours: a P/D side pair's records take P's cards plus D's, and both sides' laws are fitted from them on CPU ([PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4) gives each run's cards and its time in the complete case, whose P DEP2 and D DEP8 take 10 cards) | a prediction: a law is held to real runs before a search reuses it ([D112](../../../atom/compass/design/19_adoption.md#d112-calibrated-data-is-reused-only-when-every-requirement-holds)), a point can be graded against real runs of it (route 4), and each point states its extrapolated share of steps |
 | **step roofline** | the card's datasheet and probed peaks, and the modules of the model ATOM builds; no host time, each hop at its floor | each side configuration's memory readings, minutes: [ROOFLINE.md, step 1](../../../scripts/compass/ROOFLINE.md#1-memory-readings) gives the cards and the times | ungraded: a lower bound on device time with no host time, so throughput and interactivity read high; it ranks shapes against each other, never against a real run, and sizes no deployment ([ROOFLINE.md](../../../scripts/compass/ROOFLINE.md#what-it-rests-on-and-what-it-leaves-uncharged)) |
 
 A side's other TP, DP or EP is another key: under laws, another calibration; under the
@@ -67,7 +67,7 @@ skill.
 |---|---|---|
 | how one configuration serves one workload: a single server, 1P1D or xPyD at a concurrency | 1. one case | laws: [USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md); roofline: [ROOFLINE.md](../../../scripts/compass/ROOFLINE.md), steps 0 to 5 |
 | how many prefill and decode instances (a P/D ratio, xPyD), or a side's TP, DP or EP, such as a decode side's DEP8 against its TP8 | 2. a search | the [`compass-advice`](../compass-advice/SKILL.md) skill, under any backend |
-| fit laws for a configuration, or adapt a calibration to a changed deployment | 3. calibration, laws only | the [`compass-calibration`](../compass-calibration/SKILL.md) skill; a P/D side pair, [PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-perrys-method) |
+| fit laws for a configuration, or adapt a calibration to a changed deployment | 3. calibration, laws only | the [`compass-calibration`](../compass-calibration/SKILL.md) skill; a P/D side pair, [PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4) |
 | how far a simulation is from a real run | 4. sim vs real | one real run: `scripts/compass/one_real.py`'s docstring and [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md); two or more: [README.md, `python -m atom.compass.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-atomcompassvalidate) and [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) step 6 |
 | the user's own ATOM tree, whose ATOM digest is not the head's | 5. own tree, laws only | [PD_CONFIG_SEARCH.md, Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree) |
 
@@ -93,9 +93,13 @@ the roofline, readings.
 ### 3. Calibration
 
 GPU hours, always shown run by run before any starts. A P/D side pair is calibrated by
-Perry's method by hand, since `compass advice` prints none of its runs; `compass-advice`'s
-Step 3 shows them. The roofline takes no calibration: an ask for one under the roofline is
-an ask for readings.
+IRSW4: designed real 1P1D records of the pair, fitted by IRSW4's tools
+([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
+[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
+`compass advice` prints none of its runs until
+[#4692](https://github.com/jgong5/ATOM/issues/4692) lands, so it runs by hand;
+`compass-advice`'s Step 3 shows them. The roofline takes no calibration: an ask for one
+under the roofline is an ask for readings.
 
 ### 4. Sim vs real
 
@@ -136,7 +140,8 @@ Each guide's FAQ or Traps lists the refusals met after the first.
 ## Complete cases
 
 - Under laws, `compass-advice`'s [Complete case](../compass-advice/SKILL.md#complete-case):
-  DeepSeek-V4.1-Flash's P/D ratio study by Perry's method, P DEP2 and D DEP8. Its scripts
+  DeepSeek-V4.1-Flash's P/D ratio study by IRSW4, its decode step law from one server
+  instead, P DEP2 and D DEP8. Its scripts
   are bound to its nodes and its tree: read them for parameters, run none.
 - Under the roofline, [ROOFLINE.md's worked case](../../../scripts/compass/ROOFLINE.md#the-worked-case-deepseek-v41-flashs-p-dep4-and-d-dep8):
   one case at 1P1D and 2P1D, then the same shapes as a search, on placeholder readings.
