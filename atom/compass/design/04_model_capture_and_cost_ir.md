@@ -1194,11 +1194,15 @@ variables and the device selection; ATOM's Triton expert and GEMM switches
 `ATOM_USE_TRITON_GEMM`) are in it, and ATOM's prefill token buckets
 (`ATOM_TOKEN_GRAPH_SIZES`), vocabulary-embedding replication
 (`ATOM_REPLICATE_VOCAB_EMBED`), `ATOM_FUSE_SHARED_EXPERT`, `ATOM_DISABLE_MORI_EP`,
-`ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4` and `ATOM_V4_UNIFIED_MQA` only when ATOM reads
-them off their default. Three of them, with the all-to-all backend and `mori`, decide
+`ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4`, `ATOM_V4_UNIFIED_MQA`, and MiniMax-M3's
+sequence-parallel prefill `ATOM_M3_SP_PREFILL` with its knobs (`ATOM_M3_SP_MIN_TOKENS`,
+`ATOM_M3_SP_MIN_UBATCH_TOKENS`, `ATOM_M3_SP_FLYDSL_MOE`, `ATOM_M3_SP_MEGA_MOE_TBO`)
+only when ATOM reads them off their default. Three of them, with the all-to-all backend and `mori`, decide
 whether a MoE fuses its shared expert into aiter's top-k table, which changes its graph ([#3333](https://github.com/jgong5/ATOM/issues/3333));
 `ATOM_V4_UNIFIED_MQA` picks DeepSeek-V4's and V4.1's FP4 index scorer on gfx950, and with it
-the index cache's layout ATOM hashes (`Config.index_cache_layout`). One store holds V4-Pro graphs of one shape that
+the index cache's layout ATOM hashes (`Config.index_cache_layout`); the sequence-parallel
+prefill runs a long prefill's layers on each TP rank's share of its tokens, its two
+all-reduces an all-to-all and a reduce-scatter with all-gathers. One store holds V4-Pro graphs of one shape that
 differ only in `kv_cache_dtype`, only in `ATOM_USE_TRITON_MOE`, or only in the index
 cache dtype ATOM resolves for a P/D side and for a plain start at gfx950
 (`atom/config.py::Config.__post_init__`), and each run reads its own.

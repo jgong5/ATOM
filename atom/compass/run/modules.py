@@ -130,7 +130,9 @@ DeepSeek-V4's modules, each priced and then gone into:
   expert-parallel MoE over a data-parallel group whose exchange is not MoRI's
   (`--all2all-backend rccl` or `none`, `ATOM_DISABLE_MORI_EP`), one over such
   a group that fuses its shared experts, MegaMoE on one data-parallel rank,
-  and experts picked by phase, are unclassified.
+  and experts picked by phase, are unclassified. So is any expert-parallel
+  MoE under EPLB (`--eplb-enable`): its logical-to-physical remap and load
+  record each step and its expert migrations are priced nowhere.
 
 DeepSeek-V4.1's, each priced and then gone into, the KV and index caches at
 the formats ATOM's config states; its attention under a KV cache other than
@@ -308,6 +310,13 @@ or a listed one in a format or layout not priced here, is unclassified: the
 first of each class comes back as an `unclassified` module named by class
 and path, which the backend refuses. Each module carries the index of the
 decoder layer it sits in, read off its path.
+
+A MiniMax-M3 model built for its sequence-parallel prefill
+(`ATOM_M3_SP_PREFILL`, `MiniMaxM3Model.sp_state`) is unclassified, and not
+gone into: a prefill of `ATOM_M3_SP_MIN_TOKENS` tokens or more runs its
+layers on each TP rank's share of the tokens, its two all-reduces an
+all-to-all and a reduce-scatter with all-gathers, through each attention's
+unsharded `o_proj` copy (`_sp_prefill`).
 
 Under prefill context parallelism (`_pcp`), DeepSeek-V4's split prefill: each
 module carries the group's width (`Module.pcp`) but those that run on every
@@ -957,6 +966,28 @@ def _m3_reduces(module, name, parent) -> bool:
     return module is parent.post_attention_layernorm
 
 
+def _sp_prefill(model) -> str | None:
+    """Why a MiniMax-M3 model is refused where ATOM built it for its
+    sequence-parallel prefill (`sp_state.supported`, `ATOM_M3_SP_PREFILL` under
+    pure TP, `minimax_m3/sp_prefill.py`): a prefill of `ATOM_M3_SP_MIN_TOKENS`
+    tokens or more, each two-batch-overlap micro-batch of
+    `ATOM_M3_SP_MIN_UBATCH_TOKENS` or more, runs its layers on each TP rank's
+    share of the tokens, its two all-reduces an all-to-all and a reduce-scatter
+    with all-gathers, through each attention's unsharded `o_proj` copy, which
+    no roofline class prices. None where ATOM built it without."""
+    if not getattr(getattr(model, "sp_state", None), "supported", False):
+        return None
+    from atom.utils import envs
+
+    least = envs.ATOM_M3_SP_MIN_TOKENS
+    return (
+        f"each TP rank's share of a prefill of {least} tokens or more "
+        "(ATOM_M3_SP_PREFILL, ATOM_M3_SP_MIN_TOKENS), its all-reduces an "
+        "all-to-all, a reduce-scatter and all-gathers, which no roofline class "
+        "prices"
+    )
+
+
 def _tp_width() -> int:
     """The TP group's width."""
     from aiter.dist.parallel_state import get_tensor_model_parallel_world_size
@@ -1043,6 +1074,8 @@ def _classify(module, name, parent):
         return (*_v4_stage(module, name), DESCEND)
     if _is(module, M3_MLP):
         return Module(name, "act", (_in_width(module.down_proj),)), DESCEND
+    if _is(module, M3 + "MiniMaxM3Model") and (why := _sp_prefill(module)):
+        return why
     if _is(module, V4 + "DeepseekV4Attention"):
         ix = module.indexer
         dims = (module.n_local_heads, module.head_dim, module.window_size)
@@ -1705,6 +1738,13 @@ MEGA = OPS + "moe.MegaMxfp4MoEMethod"
 MEGA_HELD = ("_mega_w1", "_mega_w1_scale", "_mega_w2", "_mega_w2_scale")
 #: The activations a MegaMoE instance's products read, by its `mega_quant()`.
 MEGA_ACTS = {"a4w4": "fp4", "a8w4": "fp8"}
+#: Why an expert-parallel MoE under EPLB is refused: ATOM routes its every step
+#: through EPLB (`model_ops/eplb.py`), which the roofline does not price.
+EPLB = (
+    "EPLB (--eplb-enable): its logical-to-physical expert remap and load "
+    "record each step, and the experts it migrates between ranks every "
+    "rebalance_interval forwards, which no roofline class prices"
+)
 
 
 def _mega(module, name, parent):
@@ -1769,14 +1809,18 @@ def _moe(module, name, parent):
     parallelism in any other layout are unclassified. So is a merged MoE on
     MegaMoE, or whose method sends its routed rows in a wire of its own
     (`routed_rows_wire`), and Ulysses SP's fold of its group, whose every
-    pass splits. MegaMoE's other layers are `_mega`'s.
+    pass splits. MegaMoE's other layers are `_mega`'s. Under expert
+    parallelism with EPLB on it is refused (`EPLB`).
     """
+    from atom.config import get_current_atom_config
     from atom.distributed.pcp_utils import get_pcp_world_size, pcp_is_enabled
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
     from atom.utils import envs
 
     method, w13 = module.quant_method, module.w13_weight
     config = module.moe_parallel_config
+    if config.use_ep and getattr(get_current_atom_config(), "eplb_enable", False):
+        return EPLB
     merge = get_pcp_world_size() if getattr(config, "pcp_merge", False) else 1
     sends = getattr(method, "routed_rows_wire", None)
     if merge > 1 and (_is(method, MEGA) or sends or not pcp_is_enabled()):

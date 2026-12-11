@@ -87,6 +87,9 @@ SWITCHES = [
     ("ATOM_REPLICATE_VOCAB_EMBED", "1", "0"),
     ("ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4", "0", "1"),
     ("ATOM_V4_UNIFIED_MQA", "opus", "flydsl"),
+    ("ATOM_M3_SP_PREFILL", "0", "1"),
+    ("ATOM_M3_SP_MIN_TOKENS", "4096", "8192"),
+    ("ATOM_M3_SP_MEGA_MOE_TBO", "native", "exclusive"),
 ]
 #: A value no config holds.
 OTHER = object()
