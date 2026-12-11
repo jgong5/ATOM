@@ -314,6 +314,16 @@ def forward_shape(batch: Any) -> tuple[str, tuple]:
     return kind, (1, batch.total_tokens_num, batch.total_seqs_num)
 
 
+def status_deferred(runner: Any, batch: Any, mode: Any) -> bool:
+    """Whether ATOM takes `batch`'s MTP status after its launch, as
+    `ModelRunner.prepare_model` sets `spec_status_deferred` from the step's
+    `ForwardMode` `mode`: a prefill, or a decode whose attention builder
+    advances from the previous verdict on the device
+    (`consumes_device_verdict`), asked as ATOM asks it."""
+    builder = runner.attn_metadata_builder
+    return mode.is_prefill or builder.consumes_device_verdict(batch, mode.max_seqlen_q)
+
+
 def admitted(batch: Any, seen: set, tokens_per_entry: int) -> tuple[int, int, int]:
     """``(requests, uncached, cached)`` of the requests `batch` admits: those
     a prefill row schedules for the first time, not in `seen`, which takes
@@ -347,7 +357,9 @@ class HostDeviceRecurrence:
     for nothing. With `mtp`, a forward's device work is its target's and then
     its draft's, and an output forward on a single stage that defers waits before launch, for
     the previous output forward's target and then `MTP_COPY`; `MTP_SEGMENT`
-    runs after that wait, before the launch. A batch's `compass_queued_s`,
+    runs after that wait, before the launch. A batch whose
+    `compass_status_deferred` is true, whose MTP status ATOM takes after its
+    launch (`status_deferred`), waits for none before it. A batch's `compass_queued_s`,
     the device work its prepare queued ahead of its launch, runs after
     `ends[-1]`; a run sets none, so there a busy launch starts its device
     early by that work. With `sync`, every forward leaves no earlier than its
@@ -553,8 +565,9 @@ class HostDeviceRecurrence:
         admit_s = self.admit_s(batch)
         path = getattr(batch, "compass_path", None)
         if period is None:
+            deferred = getattr(batch, "compass_status_deferred", False)
             prepared, self.segments = self.prepare_end(
-                called, kind, x, admit_s, features, path
+                called, kind, x, admit_s, features, path, deferred
             )
             if kind in self.waits:
                 # `waits`: this kind's launch starts once the forward before it
@@ -652,9 +665,12 @@ class HostDeviceRecurrence:
         admit_s: float = 0.0,
         features=None,
         path=None,
+        deferred=False,
     ) -> tuple[float, dict]:
         """A forward's prepare end, with `MTP_SEGMENT`, and each segment's seconds,
-        `PP_RECV_SEGMENT`'s too; `admit_s` joins `E`, and each column a segment
+        `PP_RECV_SEGMENT`'s too; under `mtp` an output forward's launch waits
+        for the previous output forward's MTP status, unless `deferred`, one
+        whose status ATOM takes after its launch (`status_deferred`). `admit_s` joins `E`, and each column a segment
         adopts prices `features`' value of its feature, 0 where absent. A
         segment whose `paths` state a constant for the forward's launch `path`
         takes it in place of its law's own constant, ``law[0]``, which prices
@@ -707,12 +723,13 @@ class HostDeviceRecurrence:
             # host part after that (step_labels.take_prefill_wait)
             start = max(start, self.ends[-1])
         host = start + seg["W_pre"]
-        if self.mtp and kind != "middle":  # output_end stays -inf on a PP stage
+        # output_end stays -inf on a PP stage
+        if self.mtp and kind != "middle" and not deferred:
             host = max(host, self.output_end + seg[MTP_COPY])
-        if waits and self.mtp and kind == "prefill":
-            # an MTP output prefill, past its MTP status wait, waits for it
-            # too; its W_inputs labels hold only the host part after that
-            host = max(host, self.ends[-1])
+            if waits and kind == "prefill":
+                # an MTP output prefill, past its MTP status wait, waits for
+                # it too; its W_inputs labels hold only the host part after that
+                host = max(host, self.ends[-1])
         return host + seg[MTP_SEGMENT], seg
 
     def idle_period_end(
@@ -2857,7 +2874,8 @@ def _group_step_seconds(
     host time; a `HostDeviceRecurrence`, unless its `admit` is
     `ADMISSION_IN_E`, reads the batch's
     `compass_admitted`, set here first (`admitted`, over the requests this
-    runner has seen).
+    runner has seen), and one under MTP its `compass_status_deferred`
+    (`status_deferred`).
     Under DP, a `HostDeviceRecurrence`'s device end, and its output mark
     (the device end, or with MTP or a draft the target end), are replaced by
     the group's latest, an `all_reduce(MAX)` standing in
@@ -3036,6 +3054,8 @@ def _group_step_seconds(
                 }
             batch.compass_path = host.path(view)
             batch.compass_dummy = bool(view.dp_dummy and view.prefill)
+            if host.mtp:
+                batch.compass_status_deferred = status_deferred(runner, batch, mode)
             if host.queued and host.mtp and view.decode and not view.prefill:
                 # `step_labels.DECODE_QUEUED`: the decode's device gap at its rung.
                 batch.compass_queued_s = host.queued.get(view.capture_rung, 0.0)
