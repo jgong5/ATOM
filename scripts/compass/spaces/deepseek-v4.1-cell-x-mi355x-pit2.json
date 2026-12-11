@@ -63,7 +63,8 @@
         "OFFLOAD_MIN_LOAD_TOKENS": "512",
         "OFFLOAD_LOAD_WORKERS": "4",
         "OFFLOAD_COPY_WORKERS": "4",
-        "OFFLOAD_PROFILE": "1"
+        "OFFLOAD_PROFILE": "1",
+        "ATOM_OFFLOAD_LOAD_EVENT_WAIT": "0"
       }
     },
     "decode": {
@@ -96,7 +97,8 @@
       "MC_LOG_LEVEL": "unset: a Mooncake transport setting, which the simulated connector replaces",
       "MC_MAX_MR_SIZE": "unset: a Mooncake transport setting, which the simulated connector replaces",
       "MC_NUM_QP_PER_EP": "unset: a Mooncake transport setting, which the simulated connector replaces",
-      "ATOM_MOONCAKE_MATCHED_RAILS": "unset: a Mooncake transport setting, which the simulated connector replaces"
+      "ATOM_MOONCAKE_MATCHED_RAILS": "unset: a Mooncake transport setting, which the simulated connector replaces",
+      "ATOM_OFFLOAD_LOAD_EVENT_WAIT": "0, against ATOM's default 1: beside the prefill delayer the recipe's DP prefill runs, a simulated Store refuses the offload load wait (#4672)"
     }
   },
   "dimensions": {

@@ -86,11 +86,11 @@ MIDFORWARD_REFUSAL = (
     "sends them on the workers' side channel; the simulated Mooncake Store "
     "prices only the loads its step loop hands out"
 )
-#: A DP member's hook asks for time alone before `schedule()` (the hold, or a
-#: Store renewal as it ships its loads), which completes only once its peers
-#: park before their forwards; a peer whose `schedule()` runs the prefill
-#: delayer's all_reduce waits there for this member, outside the clock, and
-#: never parks.
+#: A stopgap until #4672: a DP member's hook asks for time alone before
+#: `schedule()` (the hold, or a Store renewal as it ships its loads), which
+#: completes only once its peers park before their forwards; a peer whose
+#: `schedule()` runs the prefill delayer's all_reduce waits there for this
+#: member, outside the clock, and never parks.
 DELAYER_REFUSAL = (
     "the offload load wait on a simulated DP prefill waits for its peers on the "
     "run's clock, while ATOM's prefill delayer has them wait in its all_reduce, "
