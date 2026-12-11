@@ -25,13 +25,12 @@ the records and writes OUT alone, one gzipped JSON document.
 
 import argparse
 import bisect
-import gzip
 import json
 import re
 from collections import defaultdict
 from pathlib import Path
 
-from derive_common import jl, metric, profiling
+from derive_common import dump, jl, metric, profiling
 
 SLEEP_MS = 20.0
 # a point's receipts: from its first client send less LEAD to its last plus TAIL
@@ -39,11 +38,6 @@ LEAD_NS, TAIL_NS = 5 * 10**9, 30 * 10**9
 # the floor atom/model_engine/dynamic_chunking.py::chunk_alignment puts under the KV block size
 MIN_CHUNK_ALIGNMENT = 64
 RANK = re.compile(r"dp(\d+)\.jsonl")
-
-
-def dump(out, obj):
-    with gzip.open(out, "wt") as f:
-        json.dump(obj, f)
 
 
 def aps(point: Path, out):

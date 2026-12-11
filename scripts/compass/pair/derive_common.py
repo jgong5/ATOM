@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The readers a side pair's derivations share over its real 1P1D records. Standard library only.
+"""The readers and the writer a side pair's derivations share over its real 1P1D records. Standard library only.
 
 A real record's stamps (step entry and exit, handoff, intake) and aiperf's `start_perf_ns` are CLOCK_MONOTONIC of the
 one node both sides and the client ran on, so they compare as they are."""
@@ -9,6 +9,12 @@ one node both sides and the client ran on, so they compare as they are."""
 import gzip
 import json
 from pathlib import Path
+
+
+def dump(out, obj):
+    """OBJ as one gzipped JSON document at OUT."""
+    with gzip.open(out, "wt") as f:
+        json.dump(obj, f)
 
 
 def jl(path):
