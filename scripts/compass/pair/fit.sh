@@ -3,8 +3,7 @@
 #
 # fit.sh OUT CONFIG [TREE]: a side pair's four laws, each side's step linear law
 # and host law, fitted into the store from the pair's records by the `compass
-# fit` commands CONFIG's `fits` gives, as IRSW4 fitted DeepSeek-V4.1's
-# (dsv41.json; README.md).
+# fit` commands CONFIG's `fits` gives (README.md).
 #   OUT     holds the records: OUT/<record>/real/ the `deploy.sh record`
 #           directory, its prefill/ and decode/; OUT/<record>/<point>/ each
 #           point's client run; OUT/<record>/jit_<point>.txt each point's JIT
@@ -47,6 +46,7 @@ RUNS = {  # a fit's runs, by config key, and the flag each takes
     "host": {"client_runs": "--client-run", "burst_runs": "--intake-burst-run"},
 }
 OTHER = {"steps": {"env", "flags"}, "host": {"env", "stated_hops"}}
+SWITCH = re.compile(r"COMPASS_[A-Z0-9_]+")
 
 
 def refuse(why):
@@ -95,8 +95,7 @@ for side, kinds in fits.items():
         if stray := set(fit) - set(RUNS[kind]) - OTHER[kind]:
             refuse(f"{config}'s {name} fit holds {sorted(stray)}, which no {kind} fit reads")
         env = {"COMPASS_ACCEPT_JIT_BUILDS": "1", **fit.get("env", {})}
-        switch = re.compile(r"COMPASS_[A-Z0-9_]+")
-        if bad := [k for k, v in env.items() if not (switch.fullmatch(k) and isinstance(v, str) and "\n" not in v)]:
+        if bad := [k for k, v in env.items() if not (SWITCH.fullmatch(k) and isinstance(v, str) and "\n" not in v)]:
             refuse(f"{config}'s {name} fit sets {bad}, which are not COMPASS_ switches")
         inputs = [str(out / record / "real" / side) for record in fit["client_runs"]]
         argv = runs(name, fit, side, kind, records)

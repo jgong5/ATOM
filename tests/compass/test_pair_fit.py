@@ -231,7 +231,7 @@ def recorded(tmp_path: Path) -> tuple[Path, Path]:
         cwd=tree,
     )
     run_json = json.dumps({"host_key": {"atom": got.stdout.strip()}})
-    out = tmp_path / "cal"
+    out = tmp_path / "out"
     for record, points in json.loads(CONFIG.read_text())["records"]["points"].items():
         for side in ("prefill", "decode"):
             (out / record / "real" / side).mkdir(parents=True)
