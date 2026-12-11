@@ -1614,7 +1614,7 @@ def eplb_runtime_unbuilt() -> None:
     counts and weights, builds their expert location tables on the weights'
     device, copies them to the host and goes on to the EP group. Here the
     weights are on meta, and no predicted step routes a token, so there is no
-    load to balance: `run_model` drops the forward monitor for the same
+    load to balance: `forward` leaves out the forward monitor for the same
     reason. A simulated DeepSeek-V4.1-Flash prefill with --enable-eplb refused
     to start there. The engine config still states EPLB, which keys the memory
     readings and laws the run reads. Any other runner still binds. ATOM's
