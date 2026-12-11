@@ -96,7 +96,7 @@ D=scripts/compass/pair
 python3 $D/fit_admit.py OUT CONFIG; python3 $D/fit_loop.py OUT CONFIG HOST_LAWS; python3 $D/mk_admit_params.py OUT
 python3 $D/aps_fit.py OUT CONFIG [--jobs J]; python3 $D/mk_aps_params.py OUT
 python3 $D/pwfit.py OUT STORE_ENTRY
-python3 $D/write_pair.py OUT CONFIG STORE PREFILL_STEP PREFILL_HOST DECODE_STEP DECODE_HOST
+PYTHONPATH=$T python3 $D/write_pair.py OUT CONFIG STORE PREFILL_STEP PREFILL_HOST DECODE_STEP DECODE_HOST
 ```
 
 A side pair's params, those of `COMPASS_HTTP_ADMIT`, `COMPASS_HARNESS_AIPERF_START` and `COMPASS_P_WAKE`, are fitted
@@ -122,10 +122,11 @@ on inputs derived from its records (sections 7 and 8), each where the fits read 
   (`atom/compass/run/__init__.py::p_wake`), as the other two take theirs; a name still reads `P_WAKE_PARAMS`.
 - `write_pair.py` writes the pair's `pair.json` into STORE as `pairs/<OUT's name>.json`, which no kind of the store
   reads and `atom/compass/drive/reuse.py` finds by its `tokens`, the four laws' tokens, each side's step law then its
-  host laws, prefill first; `run_switches`, the config's `run_switches` and the three params switches naming
-  `OUT/params/` by absolute path; `covered`, each side's covered load, the most requests a point its fits read held in
-  flight, its client run export's `phases.profiling.concurrency`; `config`; and `records`. Its docstring lists what it
-  refuses.
+  host laws, prefill first, each resolved in STORE as `ArtifactStore.key_from_token` resolves it; `run_switches`, the
+  config's `run_switches`, each one `atom.compass.run.RUN_SWITCHES` names, and the three params switches naming
+  `OUT/params/` by absolute path; `covered`, each side's covered load, the most requests a point the config's `fits`
+  name held in flight, its client run export's `phases.profiling.concurrency`; `config`; and `records`. Its docstring
+  lists what it refuses.
 
 `dsv41.json`'s `params` name the inputs IRSW4's params were fitted on (sections 2 to 4), and its `run_switches` are
 IRSW4's 2P2D set.

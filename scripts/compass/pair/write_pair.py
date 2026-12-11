@@ -1,26 +1,30 @@
 # SPDX-License-Identifier: MIT
-"""write_pair.py OUT CONFIG STORE PREFILL_STEP PREFILL_HOST DECODE_STEP DECODE_HOST
+"""PYTHONPATH=$T write_pair.py OUT CONFIG STORE PREFILL_STEP PREFILL_HOST DECODE_STEP DECODE_HOST
 
 A side pair's calibration OUT's pair.json, written into STORE as pairs/<OUT's name>.json, beside its kinds' entries and
 read by none of them (`atom/compass/drive/reuse.py` reads its `tokens`):
 
 - `tokens`: the four laws' tokens as given, each side's step linear law then its host laws, prefill first; each names
-  one entry of its kind in STORE.
+  one entry of its kind in STORE, keyed by that token (`ArtifactStore.key_from_token`).
 - `run_switches`: CONFIG's `run_switches`, then COMPASS_HTTP_ADMIT, COMPASS_HARNESS_AIPERF_START and COMPASS_P_WAKE
   naming the pair's params, OUT/params/admit.json, aiperf_start.json and p_wake.json, by absolute path.
-- `covered`: each side's covered load, the most requests a point its fits read (CONFIG's `fits`) held in flight, its
-  client's concurrency, as the point's client run export states it.
+- `covered`: each side's covered load, the most requests a point CONFIG's `fits` name for that side held in flight,
+  its client's concurrency, as the point's client run export states it.
 - `config`: CONFIG; `records`: OUT/<record> for each record a fit or a params fit of CONFIG reads; by absolute path.
 
-Refuses a token that names no one entry of its kind, a params file OUT lacks, a run switch that is no COMPASS_ variable
-set to a string or sets one of the params, a record OUT lacks, a client run that states no concurrency, and an entry
-already at that name holding another pair. Stdlib only.
+Refuses a token that names no entry of its kind keyed by it, a params file OUT lacks, a run switch that is no switch
+`atom.compass.run` reads (`RUN_SWITCHES`) set to a string or sets one of the params, a record OUT lacks, a client run
+that states no concurrency, and an entry already at that name holding another pair. $T is the tree whose store and
+switches it reads.
 """
 
 import json
-import re
 import sys
 from pathlib import Path
+
+from atom.compass.artifacts import ArtifactRefusal, Kind
+from atom.compass.artifacts.store import ArtifactStore
+from atom.compass.run import RUN_SWITCHES
 
 USAGE = "usage: write_pair.py OUT CONFIG STORE PREFILL_STEP PREFILL_HOST DECODE_STEP DECODE_HOST"
 #: Each switch naming a params file in OUT/params/, as the params fits write them.
@@ -30,7 +34,7 @@ PARAMS = {
     "COMPASS_P_WAKE": "p_wake.json",
 }
 #: Each token's kind of entry, in the order the tokens are given.
-KINDS = ("step_linear_law", "host_laws") * 2
+KINDS = (Kind.STEP_LINEAR_LAW, Kind.HOST_LAWS) * 2
 CONCURRENCY = "phases.profiling.concurrency"
 
 
@@ -39,7 +43,7 @@ def refuse(why):
 
 
 def points(fits):
-    """(record, point) of each run a side's fits read, its config `*_runs`."""
+    """(record, point) of each run a side's fits name, its config `*_runs`."""
     for fit in fits.values():
         for key, runs in fit.items():
             if key.endswith("_runs"):
@@ -61,16 +65,16 @@ if len(sys.argv) != 8:
 out, config, store = (Path(a).resolve() for a in sys.argv[1:4])
 tokens = sys.argv[4:]
 for token, kind in zip(tokens, KINDS):
-    if len(list((store / kind).glob(f"*{token}/entry.json"))) != 1:
-        refuse(f"{store} holds no one {kind} entry ending in {token}")
+    try:
+        ArtifactStore(store).key_from_token(kind, token)
+    except ArtifactRefusal as refused:
+        refuse(f"{token} names no {kind.value} entry of {store}: {refused}")
 pair = json.loads(config.read_text())
 switches = pair["run_switches"]
 if bad := [
-    k
-    for k, v in switches.items()
-    if not re.fullmatch(r"COMPASS_[A-Z0-9_]+", k) or not isinstance(v, str)
+    k for k, v in switches.items() if k not in RUN_SWITCHES or not isinstance(v, str)
 ]:
-    refuse(f"{config}'s run_switches {bad} are no COMPASS_ variables set to a string")
+    refuse(f"{config}'s run_switches {bad} are no run switches set to a string")
 if both := sorted(set(switches) & set(PARAMS)):
     refuse(f"{config}'s run_switches set {both}, which name the pair's params")
 for switch, name in PARAMS.items():
