@@ -517,29 +517,33 @@ compass_dynamo_header() {
 # takes to reach its end, past 1800 s at c=256, so a simulated launch sets
 # the bound to a year.
 COMPASS_SIM_REQUEST_TIMEOUT_S=31536000
-# Every wall-clock bound a simulated router gets, each at that year: the one
-# above, and the prepare pool's wait for a thread and its preparation of a
+# Every bound a simulated router gets. Each wall-clock bound is that year: the
+# one above, and the prepare pool's wait for a thread and its preparation of a
 # request (`--prepare-queue-timeout-ms`, `--prepare-timeout-ms`; atomesh's
 # defaults are 250 ms and 5 s). Those two start once the router LP releases a
 # request, so its hold runs neither out (atom/mesh/tests/compass_pd_router_test.rs),
 # but a loaded host stretches a preparation's wall time, which the run's clock
-# does not see.
+# does not see. The prepare pool's queue (`--prepare-queue-capacity`) holds
+# 2^20 jobs, past any run's requests in flight. atomesh's default, 10 jobs a
+# prepare thread and the threads half the host's CPUs, is 60 on 12 CPUs, which
+# a burst the traffic LP releases faster in wall time than requests arrive
+# overflows. A request the router then answers with 503 is one the traffic LP
+# has stamped on both frontends' channels, so frontend-P and frontend-D each
+# wait for the other and the run stops (MiniMax-M3.1 1P1D at c=256, #4541).
 COMPASS_SIM_ROUTER_BOUNDS=(--request-timeout-secs "$COMPASS_SIM_REQUEST_TIMEOUT_S"
     --prepare-queue-timeout-ms "${COMPASS_SIM_REQUEST_TIMEOUT_S}000"
-    --prepare-timeout-ms "${COMPASS_SIM_REQUEST_TIMEOUT_S}000")
-# The prepare pool flags a recorded router's log states (`compass_router_pool`).
-COMPASS_ROUTER_POOL_FLAGS=(--prepare-workers --prepare-queue-capacity --prepare-max-tokenize-bytes)
+    --prepare-timeout-ms "${COMPASS_SIM_REQUEST_TIMEOUT_S}000"
+    --prepare-queue-capacity 1048576)
 
 # compass_router_pool LOG: the `atomesh launch` flags of the request-preparation
 # pool a recorded router ran, from the last "Request preparation pool started"
-# line of its LOG (atom/mesh/src/server.rs: workers, queue_capacity,
-# max_tokenize_bytes; the line's ANSI colours stripped), one word a line;
-# nothing, and a note on stderr, for a LOG with no such line. A simulated router
-# otherwise sizes its own pool from its host's CPUs, half of them, 10 queued a
-# thread: on a CPU node 4 and 40, where the recorded router ran 64 and 640 and
-# answered none of a c=120 warmup's bursts with 503, which the simulated one
-# did, leaving its frontend waiting on requests the traffic LP had released
-# (MiniMax-M3.1 Cell B, #3720).
+# line of its LOG (atom/mesh/src/server.rs: workers, max_tokenize_bytes; the
+# line's ANSI colours stripped), one word a line; nothing, and a note on
+# stderr, for a LOG with no such line. Its queue_capacity is left out: a
+# simulated router's queue is the bound above, and atomesh refuses a flag
+# given twice. A simulated router otherwise runs half its host's CPUs as
+# workers: on a CPU node 4, where the recorded router ran 64 (MiniMax-M3.1
+# Cell B, #3720).
 compass_router_pool() {
     local line
     line=$(grep -a 'Request preparation pool started' "$1" 2>/dev/null | tail -1 | sed 's/\x1b\[[0-9;]*m//g')
@@ -548,8 +552,7 @@ compass_router_pool() {
         return 0
     fi
     local key flag value
-    for key in workers:--prepare-workers queue_capacity:--prepare-queue-capacity \
-        max_tokenize_bytes:--prepare-max-tokenize-bytes; do
+    for key in workers:--prepare-workers max_tokenize_bytes:--prepare-max-tokenize-bytes; do
         flag=${key#*:} key=${key%%:*}
         value=$(grep -oE "(^| )$key=[0-9]+" <<<"$line" | tail -1 | cut -d= -f2)
         [[ -n $value ]] && printf '%s\n%s\n' "$flag" "$value"
@@ -581,7 +584,10 @@ compass_sim_router_refusal() {
         --request-timeout-secs | --prepare-queue-timeout-ms | --prepare-timeout-ms)
             echo "the router's arguments carry ${word%%=*}, a wall-clock bound the script sets for a simulated router"
             return ;;
-        --prepare-workers | --prepare-queue-capacity | --prepare-max-tokenize-bytes)
+        --prepare-queue-capacity)
+            echo "the router's arguments carry ${word%%=*}, the prepare queue the script sizes for a simulated router"
+            return ;;
+        --prepare-workers | --prepare-max-tokenize-bytes)
             if [[ -n ${COMPASS_SIM_ROUTER_LOG:-} ]]; then
                 echo "the router's arguments carry ${word%%=*}, the recorded router's prepare pool COMPASS_SIM_ROUTER_LOG sets"
                 return
