@@ -5023,11 +5023,13 @@ def engine_loop(engine_core):
     or the bundle's request, and however it leaves puts back the handler set
     aside at READY, or else the one it found.
 
-    A pipeline stage's runner calls go through `pp_send.install`'s sends. A
-    recorded real run's SIGTERM goes through `_stop_recording`, its input
-    queue stamps each request frame's handoff (`clock.stamp_input`), and
-    however it leaves the loop, the stamps its engine held are written
-    (`clock.write_stamps`), as its workers then write their step lines."""
+    A pipeline stage's runner calls go through `pp_send.install`'s sends, and
+    the head hands in its metadata sends that held no request
+    (`pp_send.list_requestless`). A recorded real run's SIGTERM goes through
+    `_stop_recording`, its input queue stamps each request frame's handoff
+    (`clock.stamp_input`), and however it leaves the loop, the stamps its
+    engine held are written (`clock.write_stamps`), as its workers then write
+    their step lines."""
     ignoring = bool(os.environ.get(ENV))  # a run, as `spec` would say, unread
     before = signal.signal(signal.SIGTERM, signal.SIG_IGN) if ignoring else None
     if _sigterm_at_ready:
@@ -5040,6 +5042,9 @@ def engine_loop(engine_core):
             from atom.compass.runner import pp_send
 
             pp_send.install(engine_core, _machine(run))
+            if engine_core.pp_rank == 0:
+                listed = pp_send.list_requestless(engine_core.pp_transport)
+                sections[pp_send.REQUESTLESS] = listed
         if run is not None and os.environ.get(QUEUE_ENV) == "1":
             _stamp_arrivals(engine_core)
         if run is not None and STEP_GRID in run:
