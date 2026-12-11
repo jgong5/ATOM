@@ -1667,14 +1667,17 @@ def _published_plans(run: dict, names: list[str]) -> dict:
     return {n: json.loads(f.read_text()) for n, f in files.items()}
 
 
-def _head_cut(planned: dict, prefill: list[str]) -> dict:
-    """By decode deployment member whose KV heads Mooncake cuts out of a TP1
-    prefill's (`MooncakeConnectorWorker._unit_plan`), what its ``h`` heads-TP
-    ranks receive a block between them: each its own planned block, its heads
-    of each region split by head and the whole of every other. So its block
-    is at least the prefill's ``1/h`` (every region split) and short of all
-    of it (none split), and it moves no state slot or staging row, which no
-    head cut carries."""
+def _rank_writes(planned: dict, prefill: list[str]) -> dict:
+    """By decode deployment member that a TP1 prefill writes rank by rank,
+    what its ``h`` heads-TP ranks receive a block between them. Each decode
+    rank asks a stage's one rank for its own write
+    (`MooncakeConnector.start_load_kv`), and that rank serves all ``h``
+    (`_execute_transfer`), each its own planned block: its heads of each
+    region split by head and the whole of every other (`_unit_plan`), an MLA
+    latent's whole copy, or under DCP its slice of a block's tokens
+    (`build_dcp_shard_plan`). So its block is at least the prefill's ``1/h``
+    (every region split) and at most all of it (none split), and it moves no
+    state slot or staging row, which none of these writes carries."""
     sides = [s for u in prefill for s in planned[u].values()]
     whole = sum(s["block_bytes"] for s in planned[prefill[0]].values())
     if any(s.get("heads_tp", s["tp"]) != 1 for s in sides) or any(
@@ -1689,7 +1692,7 @@ def _head_cut(planned: dict, prefill: list[str]) -> dict:
         heads = s.get("heads_tp", s["tp"])
         block = s["block_bytes"]
         moves_state = s["slot_bytes"] or s["staging_bytes"]
-        if heads > 1 and whole <= heads * block < heads * whole and not moves_state:
+        if heads > 1 and whole <= heads * block <= heads * whole and not moves_state:
             out[u] = heads * block
     return out
 
@@ -1703,11 +1706,14 @@ def _planned_transfer() -> tuple:
     Refused unless every deployment plans one block, one slot and one row,
     each summed over its stages, and every prefill deployment splits them
     alike: both ends of a write price it, each from its own copy. The one
-    exception is Mooncake's head cut (`_head_cut`): a TP1 prefill writes each
-    decode TP rank its own KV heads and a whole copy of every region not split
-    by head, so a decode at heads TP ``h`` plans a block between the prefill's
-    ``1/h`` and all of it, and the ``h`` ranks receive ``h`` of its blocks,
-    which the stages' writes carry in proportion to their blocks."""
+    exception is a TP1 prefill's writes rank by rank (`_rank_writes`): it
+    writes each decode TP rank its own KV heads and a whole copy of every
+    region not split by head, or its DCP slice, so a decode at heads TP ``h``
+    plans a block between the prefill's ``1/h`` and all of it, and the ``h``
+    ranks receive ``h`` of its blocks, which the stages' writes carry in
+    proportion to their blocks: under DCP ``h`` an ``N``-token prompt's write
+    carries ``N`` tokens of each stage's layers, under an MLA latent without
+    DCP ``h`` copies of them."""
     from atom.compass.kv import Scope, TransferModel
 
     run = spec()
@@ -1723,7 +1729,7 @@ def _planned_transfer() -> tuple:
         stages = planned.setdefault(deployment + dot + member, {})
         stages[int(stage or 0)] = published
     prefill = [u for u in planned if u.startswith(f"{ENGINE.name}-P")]
-    received = _head_cut(planned, prefill)
+    received = _rank_writes(planned, prefill)
     for key, what in (
         ("block_bytes", "KV block"),
         ("slot_bytes", "state slot"),
@@ -1757,10 +1763,10 @@ def _planned_transfer() -> tuple:
     return tuple(
         TransferModel.from_spec(
             machine,
-            # Under a head cut each stage's write carries its block's share of
-            # what the decode ranks receive (`_head_cut`): a stage whose split
-            # and whole regions stand in another ratio than the others' is
-            # priced at the mean. Its whole block otherwise.
+            # Written rank by rank, each stage's write carries its block's
+            # share of what the decode ranks receive (`_rank_writes`): a stage
+            # whose split and whole regions stand in another ratio than the
+            # others' is priced at the mean. Its whole block otherwise.
             s["block_bytes"] * wire // whole,
             scope,
             s["slot_bytes"],
