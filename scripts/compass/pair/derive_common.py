@@ -1,14 +1,30 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The readers a side pair's derivations share over its real 1P1D records. Standard library only.
+"""The readers and the writer a side pair's derivations share over its real 1P1D records. Standard library only.
 
 A real record's stamps (step entry and exit, handoff, intake) and aiperf's `start_perf_ns` are CLOCK_MONOTONIC of the
 one node both sides and the client ran on, so they compare as they are."""
 
 import gzip
 import json
+import re
 from pathlib import Path
+
+RANK = re.compile(r"dp(\d+)\.jsonl")
+
+
+def dump(out, obj):
+    """OBJ as one gzipped JSON document at OUT."""
+    with gzip.open(out, "wt") as f:
+        json.dump(obj, f)
+
+
+def dp_ranks(steps):
+    """The DP ranks a steps dir records, one step file dp<r>.jsonl each, in order."""
+    return sorted(
+        int(m[1]) for p in Path(steps).iterdir() if (m := RANK.fullmatch(p.name))
+    )
 
 
 def jl(path):
@@ -19,6 +35,17 @@ def jl(path):
         for line in f:
             if line.strip():
                 yield json.loads(line)
+
+
+def plain_or_gz(path):
+    """PATH, or PATH.gz where PATH does not exist: an aiperf export, read either way."""
+    path = Path(path)
+    return path if path.exists() else path.with_name(path.name + ".gz")
+
+
+def is_sim(deploy):
+    """Whether DEPLOY is a simulated deployment: `deploy.sh` writes its run file there for every command but record."""
+    return (Path(deploy) / "run_file.json").exists()
 
 
 def metric(record, name):
@@ -32,7 +59,7 @@ def profiling(point):
     left out, and so is one whose raw export holds no response id."""
     art = Path(point) / "artifacts"
     rec = {}
-    for r in jl(art / "profile_export.jsonl"):
+    for r in jl(plain_or_gz(art / "profile_export.jsonl")):
         md = r.get("metadata", {})
         if (
             md.get("benchmark_phase") != "profiling"
@@ -51,11 +78,8 @@ def profiling(point):
             "conv": md.get("conversation_id"),
             "turn": md.get("turn_index"),
         }
-    raw = art / "profile_export_raw.jsonl"
-    if not raw.exists():
-        raw = raw.with_name(raw.name + ".gz")
     out = {}
-    for d in jl(raw):
+    for d in jl(plain_or_gz(art / "profile_export_raw.jsonl")):
         xid = d["metadata"]["x_request_id"]
         if xid not in rec:
             continue

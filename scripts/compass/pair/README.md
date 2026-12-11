@@ -239,9 +239,39 @@ python3 $T/scripts/compass/pair/derive_start.py wakes $PKG/inputs/runs/cal $PKG/
   (`RECORD/real/prefill/steps`), with the point whose client sends span it; `pwake/wakes_real.json.gz` over `cal` and
   `addp`. A first chunk's class reads the chunk grid from the prefill side's `run.json` (its KV block size, under ATOM's
   floor) and the DP ranks from its step files.
-- `derive_common.py`: the readers the derivations share, each record's stamps on its one node's monotonic clock.
+- `derive_common.py`: the readers and the writer the derivations share, each record's stamps on its one node's
+  monotonic clock.
 
 On the package's records, each output's decompressed bytes equal the shipped file's (jgong5/ATOM#4687).
+
+## 8. The admit inputs, derived from the records
+
+```bash
+cd $PKG/inputs/runs
+python3 $T/scripts/compass/pair/derive_admit.py cohort real_c64 cal/real cal/c64:600 --out $W/coh_real_c64.json.gz
+python3 $T/scripts/compass/pair/derive_admit.py seg real_c64 cal/real/prefill/steps $W/coh_real_c64.json.gz 300 \
+  --out $W/real_c64.json.gz
+```
+
+- `derive_admit.py cohort NAME DEPLOY POINT --out OUT`: section 2's cohort, every sequence the prefill side of DEPLOY
+  (a `deploy.sh record` deployment, `<record>/real`) ran, joined to its route, hand-off, receipt, chunks, KV transfer
+  and, for a request POINT profiled, its client send and TTFT. In the package, `coh_real_c64` (`cal`, `c64:600`),
+  `coh_real_hi` (`hi`, `c256:900`), `coh_real_addps` (`caladdps`, `c307:900`) and `coh_real_pbadd` (`addp`, `pbadd`);
+  `real_c32`'s segments read a cohort of `cal`'s `c32:600` the package does not ship. A simulated deployment, or one
+  without a single `prefill/`, is refused.
+- `derive_admit.py seg NAME STEPS COHORT AT --out OUT [--win S]`: section 2's intake segments, each profiled request
+  of COHORT sent in the S seconds (1) from AT seconds after its first send, split at STEPS' intake stamps; `real_c64`,
+  `real_c32` and `real_addps` in the package, each at AT 300. `real307` and `real256` came from an earlier version of
+  the original that is not kept, so they are not derived here.
+- Routes line i is taken as sequence i's, as the original joined them. Two requests routed together can swap ids,
+  and each row then holds the other's line, hand-off and receipt, and its segment the other's intake stamps (`stats`
+  counts them under `bad_rank` and `handoff_tok_mismatch`). Shipped segments `fit_admit.py` reads hold such rows:
+  `real_c64` k 2886 and 2887, `real_addps` k 5698 to 5700, 5773, 5841 and 5842, and `real307` and `real256` five each;
+  `real_c32` none. Without them `fit_admit.py` still fits 6.0 ns/B. The join by the routed sequence's id is
+  jgong5/ATOM#4708.
+
+On the package's records, the four shipped cohorts and the three segments each equal the shipped file, decompressed
+(jgong5/ATOM#4688).
 
 ## Versions
 
@@ -265,9 +295,8 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 | `graft_law.py` | `cellb/intake/mk_h0bsq.py`, `c2fix_f2p/tools/mk_law.sh` | `9e833facc9522892…`, `06478b1246fb9f2f…` | one scripted graft for both, writes the same law dir plus a manifest |
 | `repro_compare.py` | — | — | new |
 | `derive_start.py` | `aiperfstart/tools/extract.py`, `aiperfstart/tools/convmeta.py`, `pbaddpf/tools/wakes.py` | `eb581010ddd0cd38…`, `b03d9d70d90594b7…`, `10647ca66a9b5a93…` | one command a subcommand each; `wakes` reads its DP ranks and chunk grid from the record, where the original held two ranks and a grid of 128 |
-| `derive_common.py` | `cellb/refix/tools/c2common.py` | `8f35ea41b93ecfe3…` | the readers `derive_start.py` imports, `jl`, `metric` and `profiling`, on one node's clock |
+| `derive_common.py` | `cellb/refix/tools/c2common.py` | `8f35ea41b93ecfe3…` | the readers `derive_start.py` and `derive_admit.py` import, `jl`, `plain_or_gz`, `metric`, `profiling` and `is_sim`, on one node's clock, and their writer, `dump` |
+| `derive_admit.py` | `intaketail/tools/cohort2.py`, `intaketail/tools/seg.py` | `3d120514a52cd8dc…`, `ab69c1bd448b6d55…` | one command a subcommand each, a 1P1D record's real side only: the original's simulated side, its `--split`, `--clock`, `--remote`, `--P` and `--off` (Cell C's 2P2D across two nodes) and `seg.py`'s printed bands are left out |
 | `design.py` | the package's `tools/recording/design/design_b.py` (run with `--ldl`), `tools/recording/addp/design_pbadd.py` | `bdcc8c792b59bf64…`, `c076821818dfd194…` | one command for both; each side's sizes read from its ATOM arguments, the rest from the config |
-
-Not here: the extractors that turned the records into the admit inputs (intake dumps, cohorts). Their outputs are in the data package with sha256; the package's inventory names each one's producer.
 
 Tests: `python -m pytest tests/compass/test_pair_*.py` (CPU, a few seconds; fixtures are synthetic).

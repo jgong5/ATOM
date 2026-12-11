@@ -25,34 +25,22 @@ the records and writes OUT alone, one gzipped JSON document.
 
 import argparse
 import bisect
-import gzip
 import json
-import re
 from collections import defaultdict
 from pathlib import Path
 
-from derive_common import jl, metric, profiling
+from derive_common import dp_ranks, dump, jl, metric, plain_or_gz, profiling
 
 SLEEP_MS = 20.0
 # a point's receipts: from its first client send less LEAD to its last plus TAIL
 LEAD_NS, TAIL_NS = 5 * 10**9, 30 * 10**9
 # the floor atom/model_engine/dynamic_chunking.py::chunk_alignment puts under the KV block size
 MIN_CHUNK_ALIGNMENT = 64
-RANK = re.compile(r"dp(\d+)\.jsonl")
-
-
-def dump(out, obj):
-    with gzip.open(out, "wt") as f:
-        json.dump(obj, f)
 
 
 def aps(point: Path, out):
-    art = point / "artifacts"
-    export = art / "profile_export.jsonl"
-    if not export.exists():
-        export = art / "profile_export.jsonl.gz"
     rows = []
-    for d in jl(export):
+    for d in jl(plain_or_gz(point / "artifacts" / "profile_export.jsonl")):
         m = d["metadata"]
         rows.append(
             {
@@ -101,8 +89,7 @@ def point_windows(record: Path):
     """(first send - LEAD, last send + TAIL, point name) of each point dir holding a client export, in time order."""
     wins = []
     for pt in sorted(record.iterdir()):
-        raw = pt / "artifacts" / "profile_export_raw.jsonl"
-        if raw.exists() or raw.with_name(raw.name + ".gz").exists():
+        if plain_or_gz(pt / "artifacts" / "profile_export_raw.jsonl").exists():
             sends = [r["send_ns"] for r in profiling(pt).values()]
             if sends:
                 wins.append((min(sends) - LEAD_NS, max(sends) + TAIL_NS, pt.name))
@@ -120,7 +107,7 @@ def record_wakes(record: Path):
         json.loads((side / "run.json").read_text())["engine"]["kv_cache_block_size"],
         MIN_CHUNK_ALIGNMENT,
     )
-    ranks = sorted(int(m[1]) for p in st.iterdir() if (m := RANK.fullmatch(p.name)))
+    ranks = dp_ranks(st)
     wins = point_windows(record)
     hand = {
         r: [d for d in jl(st / f"dp{r}.handoff.jsonl") if "t_recv_ns" in d]
