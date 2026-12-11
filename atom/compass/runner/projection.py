@@ -38,7 +38,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from atom.compass.backends import mono
+from atom.compass.backends.mono import route
 from atom.compass.backends.shape import BatchView, RequestShape
 from atom.compass.runner import shm_collectives
 from atom.compass.runner.overrides import RunnerRefusal
@@ -312,7 +312,7 @@ def batch_view(
     plan = getattr(runner, "__dict__", {}).get("compass_mono")
     if plan is None:
         return view
-    return dataclasses.replace(view, mono=mono.route(plan, view))
+    return dataclasses.replace(view, mono=route(plan, view))
 
 
 def kda_counts(batch: Any, runner: Any) -> tuple[int, ...] | None:
