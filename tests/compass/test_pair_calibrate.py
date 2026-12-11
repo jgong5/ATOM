@@ -61,6 +61,7 @@ while True:
 CLIENT = """#!/bin/bash
 out=$1 name=${1##*/} real=${1%/*}/real
 shift
+mkdir "$out/client"
 n=$(cat "$real"/*/metrics | awk '{s += $NF} END {print s + 0}')
 echo "client $name $* [$AIPERF_EXTRA_ARGS] ${TRACES##*/} inflight=$n" >>"$LOG"
 rails() { cat "$real/prefill/server.log" 2>/dev/null | grep -c PD_RAIL_READY; }
@@ -297,8 +298,10 @@ def test_dsv41_s_records_point_by_point_then_the_fits_and_pair_json_resumed(tmp_
     cmd = ["bash", tmp_path / "ATOM/scripts/compass/pair/calibrate.sh", o, CONFIG]
     gate = {"GATE": f"c256:900={tmp_path / 'gate'}"}
     first = subprocess.Popen(cmd, cwd=tmp_path, env=env | gate)
-    _until(lambda: first.poll() is not None or "client c256:900" in log.read_text())
-    first.send_signal(signal.SIGTERM)
+    try:
+        _until(lambda: first.poll() is not None or "client c256:900" in log.read_text())
+    finally:
+        first.send_signal(signal.SIGTERM)
     assert first.wait(timeout=60) == 1
     store, hi = o / "store", _served("hi", f"{o}/store")
     words = ("compass", "design.py", "store", "deploy", "client", "warm", "stop")

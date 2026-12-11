@@ -165,7 +165,8 @@ log "deployed; warm until $RAILS PD_RAIL_READY lines"
 rails() { cat "$D"/real/prefill*/server.log 2>/dev/null | grep -c PD_RAIL_READY; }
 client "$D/warm" "$TRACES" "" --agentx --concurrency 8 --duration 1800
 warm=$!
-until (($(rails) >= RAILS)); do
+# A signal sent before client.sh starts would reach the fork that runs it, and be lost.
+until [[ -d $D/warm/client ]] && (($(rails) >= RAILS)); do
     kill -0 $warm 2>/dev/null || fail "the warm run ended at $(rails) of $RAILS PD_RAIL_READY lines; see $D/warm.client.log"
     sleep 1
 done
