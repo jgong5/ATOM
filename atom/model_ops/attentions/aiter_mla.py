@@ -2449,8 +2449,9 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
             setattr(attn_metadata, f"sparse_prefill_{name}", buffer)
 
     def _warm_dcp_sparse_prefill_kv(self):
-        """Compile the "kv" index kernel at init: dummy runs build no plan, so
-        the first live "kv" step would JIT it."""
+        """Compile the "kv" index kernel at init, at the selection width the
+        indexer writes (`index_topk_out`, a pooled one's past the top k): dummy
+        runs build no plan, so the first live "kv" step would JIT it."""
         if self._dcp_sparse_prefill_mode == "q":
             return
         from atom.model_ops.dcp_ops import warm_dcp_sparse_prefill_kv_index
@@ -2458,7 +2459,7 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
         warm_dcp_sparse_prefill_kv_index(
             self.dcp_world_size,
             self.cp_kv_cache_interleave_size,
-            self.index_topk,
+            self.index_topk_out,
             self.device,
         )
 
