@@ -2,7 +2,8 @@
 """JSON and JSON-lines files read whole, a malformed one refused naming its path.
 
 A file whose name ends in `XZ` holds its text xz-compressed, as `write_json`
-writes it; the checked-in law files are stored so."""
+writes it; the checked-in law files are stored so. `copy_token` reads the
+token a command's readable copy of a store entry states."""
 
 import json
 import lzma
@@ -15,6 +16,31 @@ XZ = ".xz"
 def read_json(path):
     """The JSON document in the file at `path`."""
     return _parsed(_text(path), path)
+
+
+def copy_token(value: str, kind, named: str) -> str | None:
+    """The token stated by the copy of a `kind` entry that `value` names: the
+    ``<kind>.json`` holding the entry's top-level ``key`` and ``token``, which
+    a command writes in its --out beside the entry it published, given that
+    directory or the file. None where `value` names neither: a token, or a
+    file holding no top-level ``key`` and ``token``, which the caller takes or
+    refuses. A directory holding no such copy, and a copy named for another
+    kind than the `kind` the argument `named` names, refuse naming the path."""
+    given = Path(value)
+    path = given / f"{kind}.json" if given.is_dir() else given
+    stated = read_json(path) if path.is_file() else {}
+    if not (isinstance(stated, dict) and {"key", "token"} <= stated.keys()):
+        if given.is_dir():
+            raise ValueError(
+                f"{given} holds no {path.name}, the copy of a {kind} entry its "
+                "command writes there"
+            )
+        return None
+    if path.name != f"{kind}.json":
+        raise ValueError(
+            f"{path} is a copy of a {path.stem} entry; {named} names a {kind} entry"
+        )
+    return stated["token"]
 
 
 def read_jsonl(path) -> list:

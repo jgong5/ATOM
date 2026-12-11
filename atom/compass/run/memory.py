@@ -19,7 +19,7 @@ the key its readings were measured at and their members, every one stating
 so a re-keyed law re-keys them. Readings at another key refuse, naming the
 fields they differ in, and readings at another ATOM digest name both.
 
-    python -m atom.compass.run.memory LAW --store S --token T --assumed NOTE
+    compass carry memory LAW READINGS --store S --assumed NOTE
 
 writes a store's entry into the law file LAW (`main`).
 """
@@ -203,28 +203,37 @@ def _carried(carried, key: Key, at, missed: ArtifactRefusal) -> MemoryReadings:
 
 def main(argv=None) -> None:
     """Write into the law file LAW the members of the `memory_readings` entry
-    the store S holds at token T, each stating `assumed` NOTE, with the
-    entry's key, as `LAW_MEMBER`: a run reads them where its store holds none,
-    at the ATOM digest of the law's host key. An entry measured under another
-    engine config than the law's refuses, naming the fields that differ."""
-    from atom.compass.backends.json_file import read_json, write_json
+    the store S holds that READINGS names, each stating `assumed` NOTE, with
+    the entry's key, as `LAW_MEMBER`: a run reads them where its store holds
+    none, at the ATOM digest of the law's host key. READINGS is a `compass
+    measure memory` --out, the entry's copy there, or its token. An entry
+    measured under another engine config than the law's refuses, naming the
+    fields that differ."""
+    from atom.compass.backends.json_file import copy_token, read_json, write_json
 
     parser = argparse.ArgumentParser(
-        prog="python -m atom.compass.run.memory",
+        prog="compass carry memory",
         description=main.__doc__.split("\n\n")[0],
     )
-    parser.add_argument("law", help="the law file written into")
+    parser.add_argument("law", metavar="LAW", help="the law file written into")
+    parser.add_argument(
+        "readings",
+        metavar="READINGS",
+        help="a measure memory --out, the memory_readings.json there, or its token",
+    )
     parser.add_argument("--store", required=True, help="the artifact store's root")
-    parser.add_argument("--token", required=True, help="the readings entry's token")
     parser.add_argument("--assumed", required=True, help="where they were taken")
     args = parser.parse_args(argv)
+    token = copy_token(args.readings, Kind.MEMORY_READINGS, "READINGS") or args.readings
     store = ArtifactStore(args.store)
-    entry = store.read(store.key_from_token(Kind.MEMORY_READINGS, args.token))
+    entry = store.read(store.key_from_token(Kind.MEMORY_READINGS, token))
     law = read_json(args.law)
     measured = json.loads(entry.key.values["engine_config"])
     engine = law["engine_config"]
     if differ := [n for n, v in engine.items() if measured.get(n) != v]:
-        parser.error(f"{args.token} was measured under another {differ} than the law")
+        parser.error(
+            f"{args.readings} was measured under another {differ} than the law"
+        )
     members = {
         member_name(STEM, at, EXTENSION): json.loads(
             entry.read_member(STEM, at, EXTENSION)
@@ -234,8 +243,4 @@ def main(argv=None) -> None:
     }
     law[LAW_MEMBER] = {"key": entry.key.values, "members": members}
     write_json(law, args.law)
-    print(f"{args.law}: {len(members)} members of {entry.key.kind} {args.token}")
-
-
-if __name__ == "__main__":
-    main()
+    print(f"{args.law}: {len(members)} members of {entry.key.kind} {token}")

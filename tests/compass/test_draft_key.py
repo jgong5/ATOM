@@ -140,7 +140,7 @@ def test_entries_taken_with_one_draft_hold_with_it_and_refuse_the_other(
 def test_a_step_grid_bundle_taken_with_one_draft_refuses_the_other(
     tmp_path, monkeypatch, capsys, drafts
 ):
-    monkeypatch.setattr(bound, "walked", lambda atom_args, arch: [])
+    monkeypatch.setattr(bound, "walked", lambda atom_args, arch, stage=0: [])
     monkeypatch.setattr(ops, "_child", lambda fn, *args: fn(*args))
     taken = deployment(tmp_path, speculative_config=drafter(drafts["eagle3"]))
     token = publish(tmp_path, taken).key.token()

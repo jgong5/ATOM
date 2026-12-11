@@ -54,12 +54,16 @@ module's own per-rank parameter shapes and attributes:
   (DeepSeek-V3.2's and GLM-5.3's `DeepseekV2MLAAttention`, GLM-5-Next's
   `Glm5NextMLAAttention`) carries the top k each query attends, its
   up-projection too, and under that group the bound on a prefill's "kv"
-  transport (`_sparse`). MLA under a decode context-parallel group in any
+  transport (`_sparse`). Dense MLA runs its prefill attention in fp8 where
+  `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` asks for FlyDSL's fp8 kernel and it
+  serves the layer (`_fp8_prefill`), bf16 where ATOM falls back; its chunked
+  context path's gather then writes K and V in fp8 where FlyDSL's gather
+  serves it (`_kv_out`). MLA under a decode context-parallel group in any
   other form; sparse MLA in any other attention (Kimi-K3.1's DSA layers'),
   under prefill context parallelism, over the Triton decode or the shuffled
-  cache, or with its prefill query replicated (`ATOM_DCP_PREFILL_QREP`); and
-  its fp8 forms switched on by `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` and
-  `ATOM_USE_TRITON_MXFP4_BMM`, are unclassified.
+  cache, with its prefill query replicated (`ATOM_DCP_PREFILL_QREP`), or with
+  that fp8 prefill asked for; and the fp4 form `ATOM_USE_TRITON_MXFP4_BMM`
+  switches on, are unclassified.
 - DeepSeek-V3.2's `Indexer` in its own attention (GLM-5.3's too), priced and
   then gone into: its scoring and top k, at its heads, head dim and top k,
   its index cache's format and the decode context-parallel group that cache
@@ -304,6 +308,21 @@ or a listed one in a format or layout not priced here, is unclassified: the
 first of each class comes back as an `unclassified` module named by class
 and path, which the backend refuses. Each module carries the index of the
 decoder layer it sits in, read off its path.
+
+Under prefill context parallelism (`_pcp`), DeepSeek-V4's split prefill: each
+module carries the group's width (`Module.pcp`) but those that run on every
+row, the compressors' pooling (their norms), and after the last gather the
+LM head and the modules `compute_logits` runs. The walk adds the gathers over
+the group (`pcp_gather`), each at the bytes a row it sends: each attention's
+extend K and the positions its window write addresses, an fp8 cache's packed
+NoPE and bf16 rope (`DeepseekV4Attention._sparse_attention`), a bf16 cache's
+KV; each layer's compressor projections, in bf16, where it compresses
+(`_pcp_gather_compressor_inputs`); and the residual copies before the LM head
+(`DeepseekV4ForCausalLM.forward`). The routed experts, where
+`ATOM_PCP_MOE_MERGE` shards them over the group too, gather the group's
+routed rows themselves (`_moe`). Any other model under it holds one
+unclassified module named for it (`PCP`), and V4 one for each setting its
+split prefill is not priced under: a drafter, two-batch overlap.
 """
 
 import dataclasses
@@ -312,6 +331,7 @@ import re
 import torch
 
 from atom.compass.backends.step_roofline import CONTEXT, UNCLASSIFIED, Module
+from atom.compass.backends.work import ELEMENT_BYTES
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -464,6 +484,16 @@ DSA_INDEXER = "atom.models.deepseek_v2.Indexer"
 #: The attentions whose sparse MLA is priced: DeepSeek-V3.2's and GLM-5-Next's.
 DSA = (DSA_ATTENTION, GLM_MLA)
 LAYER = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
+#: The module a walk under prefill context parallelism holds, unclassified,
+#: for a model whose split prefill is not priced.
+PCP = (
+    "prefill context parallelism (each rank's share of a split prefill and "
+    "the gathers over its group)"
+)
+#: The model whose split prefill is priced, and its compressor.
+V4_ROOT, V4_COMPRESSOR = V4 + "DeepseekV4ForCausalLM", V4 + "Compressor"
+#: The bytes of a position, which ATOM holds in int64.
+POSITION = 8
 
 
 def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
@@ -509,6 +539,10 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             )
 
     visit(tree, "", None, 0)
+    from atom.distributed.pcp_utils import pcp_is_enabled
+
+    if pcp_is_enabled():
+        found[:] = _pcp(tree, found)
     found[:] = [_dp_head(m) if m.kind == "lm_head" else m for m in found]
     if drafted is None:
         return found
@@ -589,6 +623,63 @@ def _dp_head(head: Module) -> Module:
         return head
     width = vocab // dp if mode == "all2all" else vocab
     return dataclasses.replace(head, dims=head.dims + (dp, width))
+
+
+def _pcp(tree, found: list[Module]) -> list[Module]:
+    """`found`, the modules of `tree` on a rank of a prefill context-parallel
+    group (module docstring): DeepSeek-V4's split prefill, or an unclassified
+    module for each reason it is not priced."""
+    from atom.config import get_current_atom_config
+    from atom.distributed.pcp_utils import get_pcp_world_size
+
+    if not _is(tree, V4_ROOT):
+        return found + [Module(PCP, UNCLASSIFIED)]
+    config = get_current_atom_config()
+    unpriced = {
+        "a drafter": config.speculative_config is not None,
+        "two-batch overlap": config.enable_tbo,
+    }
+    if why := [w for w, on in unpriced.items() if on]:
+        return found + [
+            Module(f"prefill context parallelism with {w}", UNCLASSIFIED) for w in why
+        ]
+    width = get_pcp_world_size()
+    pooled = {f"{n}.norm" for n, m in tree.named_modules() if _is(m, V4_COMPRESSOR)}
+
+    def split(m: Module) -> Module:
+        # On every row: the compressors' pooling, and after the last gather
+        # `compute_logits` and the LM head.
+        whole = m.logits or m.kind == "lm_head" or m.name in pooled
+        return m if whole else dataclasses.replace(m, pcp=width)
+
+    return [split(m) for m in found] + _pcp_gathers(tree, width)
+
+
+def _pcp_gathers(tree, width: int) -> list[Module]:
+    """The gathers of DeepSeek-V4's split prefill over its prefill
+    context-parallel group of `width` ranks, each at the bytes a row it sends
+    (module docstring)."""
+    bf16, found = ELEMENT_BYTES["bf16"], []
+    for name, module in tree.named_modules():
+        layer = LAYER.search(name)
+        at = {"ranks": width, "pcp": width, "layer": int(layer[1]) if layer else -1}
+        if _is(module, V4 + "DeepseekV4Model"):
+            row = module.hc_mult * module.norm.weight.shape[0] * bf16
+            found.append(Module(f"{name}.pcp_gather", "pcp_gather", (row,), **at))
+        if not _is(module, V4 + "DeepseekV4Attention"):
+            continue
+        k = module.head_dim * bf16
+        if module.kv_fp8:
+            from atom.model_ops.v4_kernels.v4_quant import V4_DIM_QK_PACKED, V4_DIM_ROPE
+
+            k = V4_DIM_QK_PACKED + V4_DIM_ROPE * bf16
+        row = k + POSITION
+        found.append(Module(f"{name}.pcp_gather", "pcp_gather", (row,), **at))
+        pairs = module._compressor_streams()
+        if row := sum(c.wkv_gate.weight.shape[0] for c, _ in pairs) * bf16:
+            where = f"{name}.compressors.pcp_gather"
+            found.append(Module(where, "pcp_gather", (row,), **at))
+    return found
 
 
 def drafter(config):
@@ -1009,7 +1100,15 @@ def _classify(module, name, parent):
             # A sparse form not priced leaves its attention unclassified.
             sparse = _sparse(mla) or ()
             return kv and Module(
-                name, "mla_up", dims, fmt, act=act, kv=kv, chunk=chunk, sparse=sparse
+                name,
+                "mla_up",
+                dims,
+                fmt,
+                act=act,
+                kv=kv,
+                chunk=chunk,
+                kv_out=_kv_out(mla),
+                sparse=sparse,
             )
         dims = (weight.shape[0], _in_width(module))
         if qrep := _qrep_of(module, parent):
@@ -1336,9 +1435,10 @@ def _dspark(module, name):
 
 def _mla(impl, name, kv, dsa=False):
     """MLA attention's `Module` from its `MLAAttention` impl, or None where it
-    runs its prefill attention in fp8; sparse outside a DSA attention priced
-    here (`dsa`: DeepSeek-V3.2's and GLM-5.3's, GLM-5-Next's) or in a form
-    `_sparse` does not price; or its KV sharded over a decode
+    runs sparse with FlyDSL's fp8 prefill attention asked for
+    (`ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`); sparse outside a DSA attention
+    priced here (`dsa`: DeepSeek-V3.2's and GLM-5.3's, GLM-5-Next's) or in a
+    form `_sparse` does not price; or its KV sharded over a decode
     context-parallel group in a form other than Kimi-K3's: the decode's query
     replicated (`_qrep_width`), the output projected before the merge
     (`pbm_enabled`) and the partials merged by one all-to-all
@@ -1346,9 +1446,12 @@ def _mla(impl, name, kv, dsa=False):
     and its dims go on with the heads its decode kernel runs
     (`dcp_kernel_num_heads`) and, sparse, those a "q" prefill gathers
     (`dcp_sparse_prefill_num_heads`) and the rows past which its merge goes
-    head-major (`_head_major_past`)."""
+    head-major (`_head_major_past`). Dense, where it runs its prefill
+    attention in fp8 (`_fp8_prefill`), its `act` is fp8, `chunk` the cached
+    tokens past which a prefill takes the chunked context path, and `kv_out`
+    the format that path's gather writes (`_kv_out`)."""
     sparse = _sparse(impl) if dsa or not impl.is_sparse_mla else None
-    if sparse is None or impl.use_flydsl_fp8_prefill_attn:
+    if sparse is None or (sparse and impl.use_flydsl_fp8_prefill_attn):
         return None
     dcp = _dcp(impl)
     if dcp > 1 and not (
@@ -1361,7 +1464,80 @@ def _mla(impl, name, kv, dsa=False):
         dims += (impl.dcp_kernel_num_heads,)
         if sparse:
             dims += (impl.dcp_sparse_prefill_num_heads, _head_major_past(impl))
-    return Module(name, "mla_attention", dims, kv, dcp, sparse=sparse)
+    fp8 = {}
+    if _fp8_prefill(impl):
+        from atom.config import get_current_atom_config
+
+        chunk = get_current_atom_config().attn_prefill_chunk_size
+        fp8 = {"act": "fp8", "chunk": chunk, "kv_out": _kv_out(impl)}
+    return Module(name, "mla_attention", dims, kv, dcp, sparse=sparse, **fp8)
+
+
+def _fp8_prefill(impl) -> bool:
+    """Whether an MLA impl runs its prefill attention in FlyDSL's fp8 kernel,
+    as `MLAAttention._check_flydsl_fp8_mha` decides it at its first prefill,
+    on the query `_prefill_q` projects at the rank's heads in the model's
+    dtype: asked for (`ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`), the kernel
+    importable, a bf16 query, no NoPE zero pad, and heads and widths the
+    kernel serves on the device (`flydsl_flash_attn_fp8_supported`)."""
+    asked = impl.use_flydsl_fp8_prefill_attn and impl.dtype == torch.bfloat16
+    if not asked or impl.rope_is_zero_pad:
+        return False
+    from atom.model_ops import attention_mla as mla
+
+    return mla._FLYDSL_FP8_MHA_AVAILABLE and mla.flydsl_flash_attn_fp8_supported(
+        torch.device("cuda"),
+        impl.num_heads,
+        impl.num_heads,
+        impl.qk_head_dim,
+        impl.v_head_dim,
+    )
+
+
+def _kv_out(impl) -> str:
+    """The format an MLA impl's chunked prefill context path writes the K and
+    V it gathers out of the cache in, as `MLAAttention._kv_b_proj_gather`
+    writes them: fp8 where its prefill attention runs in fp8 (`_fp8_prefill`)
+    and FlyDSL's gather, asked for (`ATOM_USE_FLYDSL_GATHER_KV_B_PROJ`) and
+    importable, serves the layer's cache rows, weight and fp8 outputs; else
+    bf16, the Triton gather's, which the shuffled cache takes outside a decode
+    context-parallel group. aiter's two probes are asked of meta stand-ins,
+    one cache entry a page as both the paged cache and a DCP group's gathered
+    block are laid out, that read as on the GPU (`_MetaOnDevice`); FlyDSL's
+    arch query (`get_rocm_arch`, which reads `FLYDSL_GPU_ARCH` before it asks
+    rocminfo) answers the arch `torch.cuda` states, the device's the walk
+    prices."""
+    if not _fp8_prefill(impl):
+        return "bf16"
+    from atom.model_ops import attention_mla as mla
+
+    asked = impl.use_flydsl_gather_kv_b_proj and mla._FLYDSL_GATHER_AVAILABLE
+    if not asked or (impl.kv_shuffled and _dcp(impl) == 1):
+        return "bf16"
+    from atom.compass.runner.overrides import _MetaOnDevice
+    from atom.config import get_current_atom_config, kv_cache_torch_dtype
+    from atom.process_env import scoped_env
+
+    proj = impl.kv_b_proj
+    weight = mla._maybe_view_mxfp4_weight_for_gather(proj, proj.weight)
+    scale = getattr(proj, "weight_scale", None)
+    cache = kv_cache_torch_dtype(get_current_atom_config().kv_cache_dtype)
+
+    def meta(*shape, dtype=torch.bfloat16):
+        return torch.empty(shape, dtype=dtype, device="meta")
+
+    rows = meta(1, 1, impl.kv_lora_rank + impl.qk_rope_head_dim, dtype=cache)
+    k, v = (meta(1, impl.num_heads, w) for w in (impl.qk_head_dim, impl.v_head_dim))
+    k8, v8 = (t.to(torch.float8_e4m3fn) for t in (k, v))
+    descale = meta(1, dtype=torch.float32)
+    arch = torch.cuda.get_device_properties(None).gcnArchName.split(":")[0]
+    with scoped_env(FLYDSL_GPU_ARCH=arch), _MetaOnDevice():
+        served = mla.gather_kv_b_proj_flydsl_supported(
+            rows, weight, scale, k, v
+        ) and mla.gather_kv_b_proj_flydsl_fp8_supported(
+            rows, weight, scale, k8, v8, k_out_scale=descale, v_out_scale=descale
+        )
+    return "fp8" if served else "bf16"
 
 
 def _head_major_past(impl) -> int:
@@ -1573,9 +1749,11 @@ def _moe(module, name, parent):
     count the routed ones only. The data-parallel
     width is the MoE group's over the attention's TP width: the parent MoE
     block's, or the TP group's where the block holds none (MiniMax-M3's,
-    Mixtral's). Under expert parallelism over that group, `wire` is what
+    Mixtral's), and over the prefill context-parallel width where
+    `ATOM_PCP_MOE_MERGE` folds that group into the MoE group's (`merged`).
+    Under expert parallelism over a data-parallel group, `wire` is what
     MoRI's dispatch sends, as ATOM resolves it, and what its combine sends
-    back.
+    back. A merged MoE's own all-reduce runs over the TP group alone.
 
     The products read activations at the format of the kernel the method runs.
     Its Triton experts under expert parallelism, and its fused SiLU ones
@@ -1588,13 +1766,21 @@ def _moe(module, name, parent):
     unclassified. Under expert parallelism with no all-to-all, on one
     data-parallel rank, aiter's top-k table deals each row's fused shared
     experts to rank `row mod ranks`; fused shared experts under expert
-    parallelism in any other layout are unclassified. MegaMoE's layers are
-    `_mega`'s.
+    parallelism in any other layout are unclassified. So is a merged MoE on
+    MegaMoE, or whose method sends its routed rows in a wire of its own
+    (`routed_rows_wire`), and Ulysses SP's fold of its group, whose every
+    pass splits. MegaMoE's other layers are `_mega`'s.
     """
+    from atom.distributed.pcp_utils import get_pcp_world_size, pcp_is_enabled
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
     from atom.utils import envs
 
     method, w13 = module.quant_method, module.w13_weight
+    config = module.moe_parallel_config
+    merge = get_pcp_world_size() if getattr(config, "pcp_merge", False) else 1
+    sends = getattr(method, "routed_rows_wire", None)
+    if merge > 1 and (_is(method, MEGA) or sends or not pcp_is_enabled()):
+        return None
     if _is(method, MEGA):
         return _mega(module, name, parent)
     act = getattr(getattr(method, "act_quant", None), "value", None)
@@ -1621,10 +1807,9 @@ def _moe(module, name, parent):
     held = sum(t.nbytes for p in HELD if (t := getattr(module, p, None)) is not None)
     if not (act and fmt and attention_tp):
         return None
-    config = module.moe_parallel_config
     shared = getattr(module, "num_fused_shared_experts", 0)
     ranks = config.ep_size if config.use_ep else config.tp_size
-    dp = ranks // attention_tp
+    dp = ranks // attention_tp // merge
     legacy = SharedExpertMode.LEGACY_AITER
     if shared and config.use_ep and (dp > 1 or module.expert_layout.mode != legacy):
         return None
@@ -1638,14 +1823,15 @@ def _moe(module, name, parent):
         # norm's fused all-reduce; MiniMax-M3's always does.
         leaves = _is(parent, M3 + "MiniMaxM3MoE")
         reduces = dims[6] > 1 or getattr(parent, "reduce_results", not leaves)
-        return Module(name, "moe", dims, fmt, ranks if reduces else 1, fused, act=act)
+        group = ranks // merge if reduces else 1
+        return Module(name, "moe", dims, fmt, group, fused, act=act, merged=merge > 1)
     from atom.model_ops.fused_moe.routed_rows import resolve_routed_rows_wire
 
     mori = config.requested_all2all_backend in ("auto", "mori") and not (
         envs.ATOM_DISABLE_MORI_EP or envs.ATOM_MORI_V2
     )
     # The method's routed-rows wire, as `_maybe_make_prepare_finalize` takes it.
-    sent = getattr(method, "routed_rows_wire", None) or resolve_routed_rows_wire(
+    sent = sends or resolve_routed_rows_wire(
         module.moe_config.in_dtype, module.hidden_size
     )
     wire = (FORMATS.get(sent.dtype), MORI_COMBINE.get(envs.ATOM_MORI_COMBINE_QUANT))

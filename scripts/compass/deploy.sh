@@ -404,8 +404,7 @@ router, prometheus = block(1), block(1)
 if not run_file:
     # Real: each prefill instance's Mooncake handshake block, one port a rank;
     # each decode's, the first prefill's plus its ranks, then one more each.
-    engine = runfile._engine_args(prefill)
-    ranks = engine.data_parallel_size * engine.tensor_parallel_size * engine.pipeline_parallel_size
+    ranks = runfile.gpus(prefill)
     bases = [block(ranks) for _ in range(np_)]
     hand(router, prometheus, "-", "-", *bases, *(bases[0] + ranks + k for k in range(nd)))
 def variables(name, on, words):

@@ -369,7 +369,7 @@ def test_modules_the_step_roofline_leaves_unclassified_print_apart(
 ):
     served(monkeypatch, deployment(tmp_path).config)
     walked = [Module("gemm at a", "gemm"), Module("Mystery at b", UNCLASSIFIED)]
-    monkeypatch.setattr(bound, "walked", lambda atom_args, arch: walked)
+    monkeypatch.setattr(bound, "walked", lambda atom_args, arch, stage=0: walked)
     monkeypatch.setattr(ops, "_child", lambda fn, *args: fn(*args))
 
     flags = ["--step-stub", stub(tmp_path), "--step-roofline"]
