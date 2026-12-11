@@ -37,6 +37,7 @@ simulated seconds in ns plus `EPOCH_NS`.
 """
 
 import math
+import os
 import re
 from typing import Any
 
@@ -49,6 +50,14 @@ RELAY_SERVICE = "compass_relay_s"
 _ENTRY = re.compile(rf"a:{_NUM};s:(\d+)")
 _TRACE_ENTRY = re.compile(rf"a:{_NUM};s:(\d+)(?:;j:{_NUM})?(?:;c:([^;,\s]+))?(;n:1)?")
 _COMMENT = re.compile(rf": compass a={_NUM} s=(\d+)(?: c=(\S+))?")
+#: The seq of a stream event that carries its stamp and is no clock message.
+UNSENT = "-"
+_UNSENT_COMMENT = re.compile(rf": compass a={_NUM} s=-")
+#: ``done`` stamps only the terminal ``[DONE]`` event of a decode stream as a
+#: clock message, its other events carrying their stamps unsent (`UNSENT`);
+#: unset or ``all``, every event is one (`stamp_split_events`). Opt-in.
+STREAM_CLOCK_ENV = "ATOM_COMPASS_STREAM_CLOCK"
+_DONE = "data: [DONE]"
 _MAX_ENTRIES = 32
 #: Added to every simulated ns stamp a client records. Simulated time starts at
 #: 0, and aiperf reads a 0 start stamp as missing.
@@ -142,6 +151,18 @@ def tracestate_with(
     return ",".join([entry, *others][:_MAX_ENTRIES])
 
 
+def stream_clock_done() -> bool:
+    """`STREAM_CLOCK_ENV` set to ``done``; unset, empty or ``all``, false; any
+    other value refused."""
+    value = os.environ.get(STREAM_CLOCK_ENV, "")
+    if value not in ("", "all", "done"):
+        raise ValueError(
+            f"{STREAM_CLOCK_ENV}={value!r} is refused: set it to done, or to all "
+            "or unset for every event"
+        )
+    return value == "done"
+
+
 def stamp_split_events(
     events: list[str], tail: str, rt, ch: str, final: str | None = None
 ) -> str:
@@ -159,14 +180,20 @@ def stamp_split_events(
     """
     if tail:
         raise ValueError(f"unterminated SSE frame {tail!r}: no blank line after it")
+    every = not stream_clock_done()
     out, named = [], "" if final is None else f" c={ch}"
     for event in events:
         if final is not None and event.endswith("data: [DONE]"):
             arrival, seq = rt.stamp_send(final)
             out.append(f": compass a={arrival!r} s={seq}\n{event}\n\n")
-        else:
+        # The router LP takes an event holding a [DONE] as the stream's end. A
+        # stream bypass's events go to traffic as clock messages, each named.
+        elif final is not None or every or _DONE in event:
             arrival, seq = rt.stamp_send(ch)
             out.append(f": compass a={arrival!r} s={seq}{named}\n{event}\n\n")
+        else:
+            arrival = rt.stamp_unsent(ch)
+            out.append(f": compass a={arrival!r} s={UNSENT}\n{event}\n\n")
     return "".join(out)
 
 
@@ -183,11 +210,14 @@ def stream_channels(rt) -> tuple[str, str | None]:
     return channel_of(rt, "stream"), final
 
 
-def sse_stamp(line: str) -> tuple[float, int] | None:
-    """The ``(arrival, seq)`` of a compass comment line; None for any other line."""
+def sse_stamp(line: str) -> tuple[float, int | None] | None:
+    """The ``(arrival, seq)`` of a compass comment line, seq None for an event
+    that is no clock message (`UNSENT`); None for any other line."""
     line = line.rstrip("\r\n")
     if not line.startswith(": compass "):
         return None
+    if (m := _UNSENT_COMMENT.fullmatch(line)) is not None:
+        return float(m[1]), None
     return _parse(_COMMENT, line, "SSE comment")
 
 

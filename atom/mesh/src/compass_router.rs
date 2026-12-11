@@ -584,6 +584,17 @@ fn cancel_seq(body: &[u8]) -> Option<u64> {
     seq.parse().ok()
 }
 
+/// The arrival of a stream event that carries its stamp and is no clock
+/// message, `a=<arrival> s=-`; None for any other stamp.
+fn unsent(text: &str) -> Option<f64> {
+    let arrival = text.strip_suffix(" s=-")?.strip_prefix("a=")?;
+    Some(
+        arrival
+            .parse()
+            .unwrap_or_else(|_| fail(format!("malformed compass stamp {text:?}"))),
+    )
+}
+
 /// The channel a stamp names after its seq, `a:<arrival>;s:<seq>;c:<channel>`:
 /// a decode lead's cancel's, which traffic sends on a channel of its own;
 /// None where it names none.
@@ -915,7 +926,21 @@ impl Lp {
         if memmem::find(text, b" c=").is_some() {
             return event;
         }
-        let seq = stamp(&String::from_utf8_lossy(text)).1;
+        let text = String::from_utf8_lossy(text);
+        if let Some(arrival) = unsent(&text) {
+            // No clock message: restamped at the arrival plus the lookahead, as
+            // a held one is, and not held.
+            if memmem::find(&event, b"data: [DONE]").is_some() {
+                fail(format!("a stream's [DONE] event from {from} is no clock message"));
+            }
+            let Some(lookahead) = self.lookaheads.get("router->traffic:stream") else {
+                fail("no outbound channel router->traffic:stream");
+            };
+            let mut out = format!(": compass a={:?} s=-", arrival + lookahead).into_bytes();
+            out.extend_from_slice(&event[line.len()..]);
+            return out;
+        }
+        let seq = stamp(&text).1;
         let mut turn = self.hold(from, seq).await;
         let (arrival, seq) =
             turn.send_after(&format!("router->traffic:{}", kind(from)), Some(Job::Event));
