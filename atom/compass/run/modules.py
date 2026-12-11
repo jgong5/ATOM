@@ -55,32 +55,30 @@ module's own per-rank parameter shapes and attributes:
   `Glm5NextMLAAttention`, Kimi-K3.1's DSA layers' `KimiFullAttention`)
   carries the top k each query attends, its up-projection too, and under
   that group the bound on a prefill's "kv" transport (`_sparse`), which a
-  bf16 cache, Kimi-K3.1's, never takes. Dense MLA runs its prefill attention in fp8 where
-  `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` asks for FlyDSL's fp8 kernel and it
-  serves the layer (`_fp8_prefill`), bf16 where ATOM falls back; its chunked
-  context path's gather then writes K and V in fp8 where FlyDSL's gather
-  serves it (`_kv_out`). MLA under a decode context-parallel group in any
-  other form; sparse MLA in any other attention,
-  under prefill context parallelism, over the Triton decode or the shuffled
-  cache, with its prefill query replicated (`ATOM_DCP_PREFILL_QREP`), or with
-  that fp8 prefill asked for; and the fp4 form `ATOM_USE_TRITON_MXFP4_BMM`
-  switches on, are unclassified.
+  bf16 cache, Kimi-K3.1's, never takes. Dense MLA runs its prefill
+  attention in fp8 where `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` asks for
+  FlyDSL's fp8 kernel and it serves the layer (`_fp8_prefill`), bf16 where
+  ATOM falls back; its chunked context path's gather then writes K and V
+  in fp8 where FlyDSL's gather serves it (`_kv_out`). MLA under a decode
+  context-parallel group in any other form; sparse MLA in any other
+  attention, under prefill context parallelism, over the Triton decode or
+  the shuffled cache, with its prefill query replicated
+  (`ATOM_DCP_PREFILL_QREP`), or with that fp8 prefill asked for; and the
+  fp4 form `ATOM_USE_TRITON_MXFP4_BMM` switches on, are unclassified.
 - DeepSeek-V3.2's `Indexer` in its own attention (GLM-5.3's too) and in
-  Kimi-K3.1's DSA layers, priced and
-  then gone into: its scoring and top k, at its heads, head dim and top k,
-  its index cache's format and the decode context-parallel group that cache
-  is sharded over. Its key norm and rotary run inside its key write where
-  that write is fused (`_inside`: GLM-5.3's default, and Kimi-K3.1's NoPE
-  write, which has no rotary), else as a norm and a
-  rotary; its cache prices nothing, as GLM-5-Next's below. Kimi-K3.1's
-  projects its key and head weights in its attention's fused q_a projection
-  (`external_k_weights`), priced as that linear, and runs on every DSA
-  layer. One whose layer reuses an earlier layer's
-  selection (`skip_topk`) runs nothing; one under prefill context
-  parallelism, or in any other attention, is
-  unclassified. An MTP drafter's runs in its first pass alone where the
-  later passes share its selection (`_mtp_shares_selection`), GLM-5-Next's
-  too.
+  Kimi-K3.1's DSA layers, priced and then gone into: its scoring and top
+  k, at its heads, head dim and top k, its index cache's format and the
+  decode context-parallel group that cache is sharded over. Its key norm
+  and rotary run inside its key write where that write is fused
+  (`_inside`: GLM-5.3's default, and Kimi-K3.1's NoPE write, which has no
+  rotary), else as a norm and a rotary; its cache prices nothing, as
+  GLM-5-Next's below. Kimi-K3.1's projects its key and head weights in its
+  attention's fused q_a projection (`external_k_weights`), priced as that
+  linear, and runs on every DSA layer. One whose layer reuses an earlier
+  layer's selection (`skip_topk`) runs nothing; one under prefill context
+  parallelism, or in any other attention, is unclassified. An MTP
+  drafter's runs in its first pass alone where the later passes share its
+  selection (`_mtp_shares_selection`), GLM-5-Next's too.
 - `SiluAndMul`, Kimi-K3's `SituAndMul`: the input width of the one
   row-parallel linear beside it.
 - Kimi-K3's `KimiKDAAttention` (GLM-5.3-Flash's too), priced and then gone
@@ -1448,11 +1446,10 @@ def _mla(impl, name, kv, dsa=False):
     runs sparse with FlyDSL's fp8 prefill attention asked for
     (`ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`); sparse outside a DSA attention
     priced here (`dsa`: DeepSeek-V3.2's and GLM-5.3's, GLM-5-Next's,
-    Kimi-K3.1's) or in a
-    form `_sparse` does not price; or its KV sharded over a decode
-    context-parallel group in a form other than Kimi-K3's: the decode's query
-    replicated (`_qrep_width`), the output projected before the merge
-    (`pbm_enabled`) and the partials merged by one all-to-all
+    Kimi-K3.1's) or in a form `_sparse` does not price; or its KV sharded
+    over a decode context-parallel group in a form other than Kimi-K3's: the
+    decode's query replicated (`_qrep_width`), the output projected before
+    the merge (`pbm_enabled`) and the partials merged by one all-to-all
     (`dcp_comm_backend` ``a2a``). Under that group its `ranks` are the group
     and its dims go on with the heads its decode kernel runs
     (`dcp_kernel_num_heads`) and, sparse, those a "q" prefill gathers

@@ -527,18 +527,18 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     rank's heads over the whole context as above.
 
     A sparse MLA's query (DeepSeek-V3.2's, GLM-5.3's, GLM-5-Next's and
-    Kimi-K3.1's) attends at most its top k (`sparse`). A prefill whose keys outnumber that
-    runs sparse (`_sparse_prefill`), the latent kernel at the padded heads,
-    each query a row of its own; else dense, as above. Under DCP a sparse
-    prefill takes the "kv" transport (`_kv_transport`): every request's
-    context gathered as above, the kernel at the rank's padded heads over it
-    (`_dcp_sparse_prefill_kv`); or the "q" transport: the rank's query heads
-    all-gathered at the cache's format, the kernel at the `dims[7]` heads it
-    pads them to over the rank's share of the selection, and the partials
-    merged as a decode's (`_dcp_sparse_prefill`), unpacked past `dims[8]`
-    rows (`_dcp_merge`). ponytail: GLM-5-Next's
-    trailing partial pool, up to `index_kpool - 1` tokens past the top k, is
-    left out of this lower bound.
+    Kimi-K3.1's) attends at most its top k (`sparse`). A prefill whose keys
+    outnumber that runs sparse (`_sparse_prefill`), the latent kernel at the
+    padded heads, each query a row of its own; else dense, as above. Under
+    DCP a sparse prefill takes the "kv" transport (`_kv_transport`): every
+    request's context gathered as above, the kernel at the rank's padded
+    heads over it (`_dcp_sparse_prefill_kv`); or the "q" transport: the
+    rank's query heads all-gathered at the cache's format, the kernel at the
+    `dims[7]` heads it pads them to over the rank's share of the selection,
+    and the partials merged as a decode's (`_dcp_sparse_prefill`), unpacked
+    past `dims[8]` rows (`_dcp_merge`). ponytail: GLM-5-Next's trailing
+    partial pool, up to `index_kpool - 1` tokens past the top k, is left out
+    of this lower bound.
     """
     heads, padded, latent, rope, nope, v = m.dims[:6]
     dcp, entry, work = m.ranks, (latent + rope) * ELEMENT_BYTES[m.fmt], Work()
