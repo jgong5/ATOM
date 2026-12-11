@@ -53,7 +53,11 @@ the stack as ``software_stack``. The requirement a verdict names:
    an entry in the ``pairs/`` of the store it is read from lists under
    ``tokens`` (`PAIRS`), is reuse instead, each figure past `GATE` reported
    and the entry named; a law no entry in its store names, and every law file,
-   which sits in no store, keeps those verdicts.
+   which sits in no store, keeps those verdicts;
+5. a P/D prefill side's relay: host laws with no ``relay`` term
+   (`run.RELAY_TERM`), which only a record of its side pair times, on a
+   prefill instance (`runfile.pd_side`), whose run would charge each relayed
+   request nothing (calibrate).
 
 A verdict on a law found names, as ``run``, the ``--step-linear`` and
 ``--host-laws`` values a run of it takes, and one on a store's own step linear
@@ -204,6 +208,7 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
     model = compass_run._file_digest(config.model, "config.json")
     engine, platform = keyed(config), machine_platform(machine)
     stated = keyed_platform(Kind.STEP_LINEAR_LAW, platform)
+    prefill = runfile.pd_side(atom_args) == "P"
     found, stacks = [], {}
     for path in sorted([*LAWS.glob("*.json"), *LAWS.glob(f"*.json{XZ}")]):
         held = read_json(path)
@@ -211,7 +216,7 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
         at = host and _on(held.get("platform"), stated) and host["key"].get("model")
         if at == model and _same(held.get("engine_config"), engine):
             own = runfile.at_own_aiter(machine, held["platform"])
-            found.append(_law_file(str(path), held, config, own, atom))
+            found.append(_law_file(str(path), held, config, own, atom, prefill))
             found[-1]["run"] = [str(path)] * 2
             stacks[str(path)] = held["platform"][STACK]
     laws = _keyed(store, Kind.STEP_LINEAR_LAW, engine, model=model)
@@ -245,8 +250,8 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
         hosts.sort(key=lambda k: (k.values["host_cpu"] != cpu, -_produced(store, k)))
         host = runfile._member(store.read(hosts[0]), "params")
         tokens = [key.token(), hosts[0].token()]
-        pair = _pair(store, tokens)
-        found.append(_judged(where, step[0], host, config, own, atom, pair) | read)
+        given = where, step[0], host, config, own, atom, prefill, _pair(store, tokens)
+        found.append(_judged(*given) | read)
         found[-1]["run"] = tokens
     if not found:
         why = (
@@ -292,12 +297,12 @@ def readings(store: ArtifactStore, config, machine, law: dict | None) -> dict:
     return _verdict("reuse", None, where)
 
 
-def _law_file(where: str, held: dict, config, machine, atom: str) -> dict:
+def _law_file(where: str, held: dict, config, machine, atom: str, prefill) -> dict:
     if (ran := held["host"]["key"].get("atom")) != atom:
         why = f"{where} states ATOM digest {ran}, and the head's is {atom}"
         return _verdict("calibrate", 1, why, law=where)
     step = {k: v for k, v in held.items() if k not in runfile.NOT_STEP_LAW}
-    return _judged(where, step, held["host"], config, machine, atom)
+    return _judged(where, step, held["host"], config, machine, atom, prefill)
 
 
 def _on(fields, stated: dict) -> bool:
@@ -326,13 +331,14 @@ def _pair(store: ArtifactStore, tokens: list[str]) -> str | None:
 
 
 def _judged(
-    where: str, law: dict, host: dict, config, machine, atom: str, pair=None
+    where: str, law: dict, host: dict, config, machine, atom: str, prefill, pair=None
 ) -> dict:
     """The verdict on the step linear law `law` and host laws `host` found at
     `where`, both at the head's key, on any host CPU, the one they timed being
     the one predicted: requirement 1's prefill token-graph buckets, then
     requirements 3 and 4, a side pair's law, one the entry `pair` names, reused
-    with each figure past `GATE` reported."""
+    with each figure past `GATE` reported, then, on a `prefill` instance of a
+    P/D deployment, requirement 5."""
     compass_run.refuse_unfitted_law(
         {STEP_LINEAR: law, "machine": machine.echo()}, config
     )
@@ -366,18 +372,28 @@ def _judged(
             for figure in GATED
             if (v := figures.get(figure)) is not None and abs(v) > GATE
         ]
+    if past and not pair:
+        worst = f"{where}: {max(past)[1]}, past {GATE:.0%}"
+        if (ran := law.get("records_atom")) == atom:
+            why = (
+                f"{worst}, on records run at the head, which a calibration refits alike"
+            )
+            return _verdict("refused", 4, why, law=where)
+        ran = f"from ATOM digest {ran}" if ran else "stating no ATOM digest"
+        why = f"{worst}, on records re-keyed {ran}"
+        return _verdict("calibrate", 4, why, law=where)
+    if prefill and compass_run.RELAY_TERM not in host:
+        why = (
+            f"{where}'s host laws hold no {compass_run.RELAY_TERM} term, which only "
+            "a record of its side pair times, so a run would charge each relayed "
+            "request nothing"
+        )
+        return _verdict("calibrate", 5, why, law=where)
     if not past:
         return _verdict("reuse", None, where, law=where)
-    if pair:
-        figures = "; ".join(figure for _, figure in past)
-        why = f"{where}, a side pair's law {pair} names: {figures}, past {GATE:.0%}"
-        return _verdict("reuse", None, f"{why}, reported", law=where)
-    worst = f"{where}: {max(past)[1]}, past {GATE:.0%}"
-    if (ran := law.get("records_atom")) == atom:
-        why = f"{worst}, on records run at the head, which a calibration refits alike"
-        return _verdict("refused", 4, why, law=where)
-    ran = f"from ATOM digest {ran}" if ran else "stating no ATOM digest"
-    return _verdict("calibrate", 4, f"{worst}, on records re-keyed {ran}", law=where)
+    figures = "; ".join(figure for _, figure in past)
+    why = f"{where}, a side pair's law {pair} names: {figures}, past {GATE:.0%}"
+    return _verdict("reuse", None, f"{why}, reported", law=where)
 
 
 def _folded(law: dict) -> list[tuple[str, dict]]:

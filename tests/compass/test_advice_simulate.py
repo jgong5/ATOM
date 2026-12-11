@@ -374,7 +374,8 @@ def test_a_1p1d_point_runs_its_deployment_and_one_client_through_it(
     # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
     publish_readings(tmp_path / "store", simulating.config)
-    law_file(tmp_path, law(simulating))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    law_file(tmp_path, law(simulating, relay=True))
     side = {"deployment": "1p1d", "env": {"STUB_BOTH": "1"}}
 
     found = searched(tmp_path, {"p": side}, network=NETWORK)
@@ -398,7 +399,8 @@ def test_an_xpyd_point_s_ranks_count_every_instance_printed_and_planned(
     # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
     publish_readings(tmp_path / "store", simulating.config)
-    law_file(tmp_path, law(simulating))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    law_file(tmp_path, law(simulating, relay=True))
     # 52 CPUs hold the widest point's 26 ranks twice.
     monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(52)))
     shapes = {s: CELL_X | {"deployment": s} for s in ("4p4d", "5p4d", "4p3d")}

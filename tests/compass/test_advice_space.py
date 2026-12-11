@@ -427,10 +427,15 @@ def shapes(**fields) -> dict:
     return small(**{"common": common, "dimensions": dimensions, **fields})
 
 
-def test_each_shape_is_a_candidate_and_each_point_counts_its_instances(tmp_path):
-    expansion = advise(tmp_path, shapes(calibration_config="/calib/cellX.json"))
+@pytest.mark.parametrize("config", ["/calib/cellX.json", "dsv41"])
+def test_each_shape_is_a_candidate_and_each_point_counts_its_instances(
+    tmp_path, config
+):
+    # The calibration config by an absolute path, or by its name in
+    # scripts/compass/pair/, as given.
+    expansion = advise(tmp_path, shapes(calibration_config=config))
 
-    assert expansion["calibration_config"] == "/calib/cellX.json"
+    assert expansion["calibration_config"] == config
     candidates, points = expansion["candidates"], expansion["points"]
     assert [(c["name"], c["deployment"]) for c in candidates] == [
         (shape, shape) for shape in SHAPES
@@ -483,7 +488,10 @@ def test_single_and_1p1d_points_read_as_before_with_their_counts(tmp_path):
         ),
         (
             lambda s: s.update(calibration_config="calib/cellX.json"),
-            "space.json: calibration_config takes an absolute path",
+            (
+                "space.json: calibration_config takes a config's name in "
+                "scripts/compass/pair/ or an absolute path"
+            ),
         ),
     ],
 )

@@ -96,9 +96,8 @@ GPU hours, always shown run by run before any starts. A P/D side pair is calibra
 IRSW4: designed real 1P1D records of the pair, fitted by IRSW4's tools
 ([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
 [D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
-`compass advice` prints none of its runs until
-[#4692](https://github.com/jgong5/ATOM/issues/4692) lands, so it runs by hand;
-`compass-advice`'s Step 3 shows them. The roofline takes no calibration: an ask for one
+For a pair on one node's cards `compass advice` prints its one `pair/calibrate.sh`
+command; a wider pair runs by hand, as `compass-advice`'s Step 3 shows. The roofline takes no calibration: an ask for one
 under the roofline is an ask for readings.
 
 ### 4. Sim vs real

@@ -170,10 +170,17 @@ def stubbed(tmp_path, monkeypatch):
     return r
 
 
-def advise(tmp_path, dimensions: dict, out: str | None = None, **machine) -> dict:
+def advise(
+    tmp_path,
+    dimensions: dict,
+    out: str | None = None,
+    calibration_config: str | None = None,
+    **machine,
+) -> dict:
     """`compass advice` on `dimensions`' candidates at concurrencies 1 and 4,
-    on the suite's platform, with each of `machine`'s fields given, into OUT
-    `out`, `tmp_path`'s ``out`` when None; the states it writes there."""
+    on the suite's platform, with each of `machine`'s fields given, and the
+    side pairs' `calibration_config` when given, into OUT `out`, `tmp_path`'s
+    ``out`` when None; the states it writes there."""
     flags = platforms.flags(tmp_path / "store", DOCUMENT, tmp_path)
     machine = {k: v for k, v in machine.items() if v}
     space = {
@@ -189,6 +196,8 @@ def advise(tmp_path, dimensions: dict, out: str | None = None, **machine) -> dic
         "common": {"basis": "a recipe"},
         "dimensions": {"config": dimensions},
     }
+    if calibration_config:
+        space["calibration_config"] = calibration_config
     (tmp_path / "space.json").write_text(json.dumps(space))
     out = out or str(tmp_path / "out")
     cli.main(["advice", str(tmp_path / "space.json"), out])
@@ -470,7 +479,8 @@ def test_a_1p1d_start_gives_each_side_its_own_variables_as_its_instance_s_env(
     # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets; these variables none.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
     publish_readings(tmp_path / "store", stubbed.config)
-    where = law_file(tmp_path, law(stubbed))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    where = law_file(tmp_path, law(stubbed, relay=True))
     out = tmp_path / "out"
     # Sides that differ, on one node too, and a value holding whitespace.
     side = {
@@ -509,7 +519,8 @@ def test_1p1d_and_4p3d_over_one_side_pair_take_its_verdicts_and_start_every_inst
     # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
     publish_readings(tmp_path / "store", stubbed.config)
-    where = law_file(tmp_path, law(stubbed))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    where = law_file(tmp_path, law(stubbed, relay=True))
     out, entry = tmp_path / "out", str(tmp_path / "store.json")
     sides = {
         "mooncake_store": entry,
@@ -615,7 +626,8 @@ def test_a_1p1d_side_missing_readings_is_measured_on_the_connector_a_real_start_
 ):
     # The law is keyed under the AITER_LOG_LEVEL a side runs under.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
-    law_file(tmp_path, law(stubbed))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    law_file(tmp_path, law(stubbed, relay=True))
     shutil.rmtree(tmp_path / "store" / Kind.MEMORY_READINGS.value)
 
     found = advise(tmp_path, {"p": {"deployment": "1p1d", "env": {"STUB_BOTH": "1"}}})
