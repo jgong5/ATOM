@@ -81,6 +81,9 @@ _SPANS: list = []  # the first SPANS_KEPT write tasks' serve spans, ms
 SPANS_KEPT = 8192
 _PROBE = [None]  # its path, once installed
 _LOCK = threading.Lock()
+#: Under ``COMPASS_PARITY_TCPU=1`` (s88t), `tcpustamps.WriteTask`: each write task's send-worker CPU beside its  # TCPU
+#: phase stamps (``tcpu_w``); None otherwise, and no CPU clock is read.  # TCPU
+_TW = [None]  # TCPU
 
 
 def wanted() -> bool:
@@ -161,6 +164,7 @@ def _make_staged(first, event, device_times, mono):
         """One gather/slot/RDMA/READY lifecycle for any supported transfer plan."""
         task_ = first("t_pro_b")  # STAMP
         ev_ready_ = ev_h2d_ = None  # STAMP
+        tw_ = None if task_ is None else task_.get("_tw")  # TCPU # STAMP
         landing = request.get("mla_landing")  # Legacy wire key, shared by layouts.
         slot_bytes = self._kv_staging.shape[1]
         if landing is not None:
@@ -170,6 +174,8 @@ def _make_staged(first, event, device_times, mono):
         slots = plan.pack(slot_bytes)
         if task_ is not None:  # STAMP
             task_["t_pro_b"] = mono()  # STAMP
+            if tw_ is not None:  # TCPU # STAMP
+                tw_.at("t_pro_ns")  # TCPU # STAMP
         stream = self._send_worker_stream()
         stream.wait_event(ready_event)
         if task_ is not None:  # STAMP
@@ -177,19 +183,27 @@ def _make_staged(first, event, device_times, mono):
         device = self._kv_staging.device
         host = torch.from_numpy(plan.source_units)
         if device.type == "cuda":
+            if tw_ is not None:  # TCPU # STAMP
+                tw_.at("t_pin_ns")  # TCPU # STAMP
             p0_ = mono()  # STAMP
             host = host.pin_memory()
             if task_ is not None:  # STAMP
                 task_["t_pin_ns"] = [p0_, mono()]  # STAMP
+                if tw_ is not None:  # TCPU # STAMP
+                    tw_.at("t_pin_ns")  # TCPU # STAMP
         try:
             # Keep both host and device indices alive until all queued gathers
             # finish, including upload and notification setup failures.
             with torch.cuda.stream(stream):
+                if tw_ is not None:  # TCPU # STAMP
+                    tw_.at("t_h2d_ns")  # TCPU # STAMP
                 h0_ = mono()  # STAMP
                 index = host.to(device, non_blocking=True)
                 if task_ is not None:  # STAMP
                     task_["t_h2d_ns"] = [h0_, mono()]  # STAMP
                     ev_h2d_ = event(stream)  # STAMP
+                    if tw_ is not None:  # TCPU # STAMP
+                        tw_.at("t_h2d_ns")  # TCPU # STAMP
             land = landing is not None and len(slots) >= LANDING_MIN_SLOTS
             if land:
                 epoch = int(landing["epoch"])
@@ -199,12 +213,16 @@ def _make_staged(first, event, device_times, mono):
             for items in slots:
                 credit = None
                 if land:
+                    if tw_ is not None and "t_credit0_ns" not in task_:  # TCPU # STAMP
+                        tw_.at("t_credit0_ns")  # TCPU # STAMP
                     c0_ = mono()  # STAMP
                     credit = self._landing_credits.acquire(
                         target, epoch, LANDING_CREDIT_WAIT_S
                     )
                     if task_ is not None and "t_credit0_ns" not in task_:  # STAMP
                         task_["t_credit0_ns"] = [c0_, mono()]  # STAMP
+                        if tw_ is not None:  # TCPU # STAMP
+                            tw_.at("t_credit0_ns")  # TCPU # STAMP
                     if credit is None:
                         land = False
                 label = "landed-kv" if credit is not None else "staged-kv"
@@ -231,6 +249,8 @@ def _make_staged(first, event, device_times, mono):
                         manifest = request.setdefault("_landed_slots", [])
                         seq = len(manifest)
                         manifest.append(credit)  # Must precede any failing READY send.
+                        if tw_ is not None and "t_ready0_ns" not in task_:  # TCPU # STAMP
+                            tw_.at("t_ready0_ns")  # TCPU # STAMP
                         r0_ = mono()  # STAMP
                         self._send_on_socket(
                             notify,
@@ -253,6 +273,8 @@ def _make_staged(first, event, device_times, mono):
                         )
                         if task_ is not None and "t_ready0_ns" not in task_:  # STAMP
                             task_["t_ready0_ns"] = [r0_, mono()]  # STAMP
+                            if tw_ is not None:  # TCPU # STAMP
+                                tw_.at("t_ready0_ns")  # TCPU # STAMP
                 finally:
                     # Never announced, so the consumer will not return it.
                     if credit is not None and written is None:
@@ -302,6 +324,7 @@ def _make_slot(first, event, mono):
         """
         task_ = first("t_gather0_ns")  # STAMP
         ga_ = gb_ = e0_ = e1_ = None  # STAMP
+        tw_ = None if task_ is None else task_.get("_tw")  # TCPU # STAMP
         if self._passed_deadline(deadline, label, req_id):
             return None
         pool_idx = self._kv_staging_slots.acquire()
@@ -313,6 +336,8 @@ def _make_slot(first, event, mono):
             try:
                 with torch.cuda.stream(stream):
                     if task_ is not None:  # STAMP
+                        if tw_ is not None:  # TCPU # STAMP
+                            tw_.at("t_gather0_ns")  # TCPU # STAMP
                         ga_, e0_ = mono(), event(stream)  # STAMP
                     for pos, start, stop, offset in items:
                         region = plan.regions[pos]
@@ -326,10 +351,14 @@ def _make_slot(first, event, mono):
                         used = max(used, end)
                     if task_ is not None:  # STAMP
                         gb_, e1_ = mono(), event(stream)  # STAMP
+                        if tw_ is not None:  # TCPU # STAMP
+                            tw_.at("t_gather0_ns")  # TCPU # STAMP
             finally:
                 stream.synchronize()
                 if task_ is not None and gb_ is not None:  # STAMP
                     task_["t_gather0_ns"] = [ga_, gb_, mono()]  # STAMP
+                    if tw_ is not None:  # TCPU # STAMP
+                        tw_.at("t_gather0_ns")  # TCPU # STAMP
                     task_["_g0"] = (e0_, e1_)  # STAMP
             if destination is None:
                 srcs, dsts, sizes = plan.direct_descriptors(
@@ -359,10 +388,14 @@ def _serve(call, request_data):
     if getattr(_T, "task", None) is not None:
         return call(request_data)
     task = {"sub": _SUBMITTED.pop(id(request_data), None)}
+    if _TW[0] is not None:  # TCPU
+        task["_tw"] = _TW[0]()  # TCPU
     _T.task = task
     try:
         return call(request_data)
     finally:
+        if "_tw" in task:  # TCPU
+            task["_tw"].close()  # TCPU
         _T.task = None
         _close(task)
 
@@ -379,6 +412,8 @@ def _close(task: dict) -> None:
     for key in ("t_pin_ns", "t_h2d_ns", "d_h2d_ms", "t_credit0_ns", "t_gather0_ns", "d_gather0_ms", "t_ready0_ns"):
         if key in task:
             got[key] = task[key]
+    if "_tw" in task:  # TCPU
+        got.update(task["_tw"].fields(got))  # TCPU
     serve = line.get("t_serve_ns")
     if serve:
         got["n_slots_head"] = sum(1 for r in line.get("rdma", ()) if r[1] <= serve[0] + HEAD_NS)
@@ -425,6 +460,8 @@ def _block(call, record, *args, **kwargs):
     """The transfer's entry: the task's prologue starts, and its writes line is taken."""
     task = getattr(_T, "task", None)
     if task is not None and "t_pro_a" not in task:
+        if "_tw" in task:  # TCPU
+            task["_tw"].at("t_pro_ns")  # TCPU
         task["t_pro_a"] = _mono()
         task["line"] = getattr(record.serving, "line", None)
     return call(*args, **kwargs)
@@ -574,6 +611,9 @@ def _after_allocate(runner) -> None:
     _MAIN[0] = threading.get_ident()
     ranks = (f"pp{c.pp_rank}." if c.pp_rank else "") + f"dp{c.dp_rank}.tp{c.tp_rank}"
     _PROBE[0] = os.path.join(os.path.dirname(record.file.name), f"headstamps.{ranks}.{os.getpid()}.probe.json")
+    if os.environ.get("COMPASS_PARITY_TCPU") == "1":  # TCPU
+        from atom.compass.parity import tcpustamps  # TCPU
+        _TW[0] = tcpustamps.worker()  # TCPU
     _install_connector(c, record)
     _install_syncs()
     _install_get_func()

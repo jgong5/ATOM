@@ -314,9 +314,14 @@ class StepRecord:
             line["kv"], self.kv = tuple(self.kv), []
         reply, window, mode = None, None, None
         if forward is not None:
+            tcpu = getattr(runner, "_tcpu", None)  # TCPU
+            if tcpu is not None:  # TCPU
+                tcpu.enter()  # TCPU
             line["t_enter_ns"] = runner.step_clock_ns()
             reply = forward(batch)
             line["t_exit_ns"] = runner.step_clock_ns()
+            if tcpu is not None:  # TCPU
+                line.update(tcpu.exit())  # TCPU
             stamps, window = runner.step_stamps()
             mode = stamps.pop("forward_mode", None)
             line.update(stamps)
@@ -615,6 +620,9 @@ class StepRecording:
     #: Under ``COMPASS_PP_IPC_REAP=1`` (item 60), `pp_ipc_reap.note_forward`: the destroy stamps' device probe
     #: gets each recorded forward's launch event while its model call runs; None otherwise.
     _ipc_probe = None
+    #: Under ``COMPASS_PARITY_TCPU=1`` (s88t), `tcpustamps.Main`, set by its `install`: the forward thread's CPU,  # TCPU
+    #: runqueue and sleep snapshots at the enter, launch and exit stamps (``tcpu``); None otherwise.  # TCPU
+    _tcpu = None  # TCPU
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -706,10 +714,15 @@ class StepRecording:
         if getattr(self, "_parity_record", None) is None:
             return call(*args, **kwargs)
         tool = self._blocked if key in BLOCKED_AT else None
+        tcpu = self._tcpu if key == "t_launch_ns" else None  # TCPU
+        if tcpu is not None:  # TCPU
+            tcpu.snap("l0")  # TCPU
         enter = self.step_clock_ns()
         before = None if tool is None else tool()
         reply = call(*args, **kwargs)
         self._stamps[key] = (enter, self.step_clock_ns())
+        if tcpu is not None:  # TCPU
+            tcpu.snap("l1")  # TCPU
         if tool is not None:
             self._stamps[(key, "blocked")] = (before, tool())
         return reply

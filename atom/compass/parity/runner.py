@@ -63,6 +63,13 @@ class _Recording(StepRecording):
             from atom.compass.parity import headstamps
 
             headstamps.install(self)
+        # Under `COMPASS_PARITY_TCPU=1` (s88t), the forward thread's CPU, runqueue wait and sleep at its launch  # TCPU
+        # window's stamps go on its step lines, and each KV send-worker task's CPU on its writes line  # TCPU
+        # (`tcpustamps`); off, it is not even imported. After the PP IPC stamps: its send wrapper is outermost.  # TCPU
+        if os.environ.get("COMPASS_PARITY_TCPU") == "1":  # TCPU
+            from atom.compass.parity import tcpustamps  # TCPU
+
+            tcpustamps.install(self)  # TCPU
         # Under `diag.GC_ENV` / `diag.ALLOC_ENV`, the worker logs its collections / its allocator counters' moves.
         diag.install(self, os.environ[ENV])
         # Under `stack_sample.ENV`, each forward call's Python stacks are sampled every 4 ms (item 23).
