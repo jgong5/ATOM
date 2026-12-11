@@ -64,7 +64,7 @@ On the head of `origin/feature/atomcompass_new`:
 - [`scripts/compass/fit/dsv41_irsw4/README.md`](../../../scripts/compass/fit/dsv41_irsw4/README.md):
   IRSW4's fit tools.
 - [`scripts/compass/calib/README.md`](../../../scripts/compass/calib/README.md): the designed
-  one-server calibration the decode side takes.
+  one-server calibration the complete case's decode side took.
 - The model's own guide, such as
   [`scripts/compass/DSV41_MI355.md`](../../../scripts/compass/DSV41_MI355.md) for
   DeepSeek-V4.1-Flash on MI355X, or [PIT2.md](PIT2.md) for MiniMax-M3.1-Flash's 1P1D search
@@ -121,24 +121,22 @@ sets: IRSW4's laws re-keyed to the head and checked on one real record. Its re-k
 step of this skill. Until it lands, cell X takes the by-hand route below like any other pair;
 tell the user they may wait for that task instead.
 
-Show the user the by-hand route, as the complete case ran it, each step with its cards and
-time:
+Show the user the by-hand route, each step with its cards and its time in the complete case:
 
-1. **The decode side's step law**: the steps of
-   [calib/README.md section 3](../../../scripts/compass/calib/README.md#3-the-steps-with-their-commands)
-   on one server under the decode side's arguments, `cal_v1.sh` recording; the
-   [`compass-calibration`](../compass-calibration/SKILL.md) skill takes an agent through them,
-   adapting the design to the side's TP, DP or EP included. The complete case: one D DEP8
-   server on 8 cards, about 1 hour with its smoke record. IRSW4 fitted DeepSeek-V4.1's
-   decode laws from the pair's records instead.
-2. **The pair's records**: IRSW4's designed segments, generated for the pair's deployment and
+1. **The pair's records**: IRSW4's designed segments, generated for the pair's deployment and
    run through `deploy.sh record` of the pair, plus high-load 1P1D records at two
    concurrencies. One node when the pair fits on it, two when it is wider. The complete case:
    P DEP2 on 2 cards and D DEP8 on 8 cards, two nodes, about 2.5 hours for the Cell B records.
-3. **The fits**, on CPU: the IRSW4 tools in the order and with the flags its README gives, the
-   prefill side's host laws with the stated hops; the decode side's host laws by `compass fit
-   host` on a record of the pair.
-4. **Each side's memory readings**: the `compass measure memory` command the check prints.
+2. **The fits**, on CPU: the IRSW4 tools in the order and with the flags its README gives, the
+   prefill side's host laws with the stated hops; the decode side's step law by `compass fit
+   steps` on the records' `decode/`, as IRSW4's
+   [recipe](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7452110254)
+   fitted DeepSeek-V4.1's (`sD_A`, about 54 minutes), and its host laws by `compass fit host`
+   on a record of the pair. The complete case took its decode step law instead from a
+   designed one-server calibration,
+   [calib/README.md section 3](../../../scripts/compass/calib/README.md#3-the-steps-with-their-commands):
+   one D DEP8 server on 8 cards, about 1 hour with its smoke record.
+3. **Each side's memory readings**: the `compass measure memory` command the check prints.
 
 Run each GPU step alone on its node. Then run `compass advice SPACE OUT` again, later or in a
 new session, with the same SPACE and OUT.
@@ -199,7 +197,8 @@ Under the step roofline, ROOFLINE.md's
 [worked case](../../../scripts/compass/ROOFLINE.md#the-worked-case-deepseek-v41-flashs-p-dep4-and-d-dep8)
 searches 1P1D and 2P1D of P DEP4 and D DEP8 in its step 6. Under laws:
 
-DeepSeek-V4.1-Flash's P/D ratio study by IRSW4, on the team NFS under
+DeepSeek-V4.1-Flash's P/D ratio study by IRSW4, its decode step law from one server
+instead, on the team NFS under
 `/share_nfs/xingjche/c512opt/`: P DEP2 and D DEP8 at c = 512, 768 and 1280, an 18-point xPyD
 grid. Read its scripts for parameters; do not run them. They are bound to its nodes and its
 experiment tree, and its laws do not load at the branch's ATOM digest.
@@ -209,7 +208,7 @@ experiment tree, and its laws do not load at the branch's ATOM digest.
 | Cell B records | `runsL/cbcal1` (designed segments), `runsL/cbcal1c` (c64 to c8 points); recorded by `perry/ours/goCB.sh` and `recCB.sh` |
 | Designs | `perry/ours/design_b8.py`, `design_pbadd8.py`: IRSW4's, adapted to this pair |
 | Fits | `perry/ours/fitCB.sh` into `perry/ours/fitout/cbfit3`: each concurrency's tokens in `laws_c<C>.env`, the run switches in `switches.env` |
-| Decode law | `calD/`: `calD_go.sh`, `calD_rec.sh` |
+| Decode step law, from one server in place of IRSW4's fit | `calD/`: `calD_go.sh`, `calD_rec.sh` |
 | Checks before the grid | `perry/ours/val/` |
 | Grid | `gridq8.sh` with `irsw4/simIR.sh` |
 | Results | `analysis/perryA_grid_metrics.jsonl`, `analysis/errA*.txt` |

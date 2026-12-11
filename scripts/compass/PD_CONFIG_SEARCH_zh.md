@@ -60,7 +60,7 @@ compass advice SPACE OUT
 | 目标栈的平台读数，按 QUICKSTART 的 [Environment](QUICKSTART.md#environment) | 两张空闲卡 | 2 卡，每个栈约 20 min |
 | Cell B 录制：这一对的一个部署上跑设计好的各段 | P 的卡在一个节点，D 的在另一个 | 10 卡；两次录制，1.0 h 和 1.5 h |
 | 负载录制：这一对在某个负载下，900 s | 同上 | 10 卡；两次，1.6 h 和 1.7 h |
-| decode 侧的 step law：单服务，按 wuhuikx/LLM-Booster#739 设计 | D 的卡 | 8 卡，1 h |
+| decode 侧的 step law：不另跑，从上面的录制拟合（第 4 项） | 不用卡 | 单独跑一个 D 单服务，按 wuhuikx/LLM-Booster#739 设计：8 卡，1 h |
 | 每个并发：这一对在该并发下，900 s | 同上 | 10 卡，每次 1.5 到 2.5 h |
 | 每一侧的显存读数 | 该侧的卡 | laws 齐了以后检查会打印命令 |
 
@@ -78,7 +78,7 @@ compass advice SPACE OUT
    decode 侧只开一个 API server：`compass record` 拒绝更多（[#4411](https://github.com/jgong5/ATOM/pull/4411)）。
 2. **负载录制**：同样的部署，一个 agentx 客户端在该负载下跑 recipe 的 traces，`client.sh REC/real --agentx --concurrency C --duration 900 --stop`。
 3. **prefill 侧的 laws**，在 CPU 上：在 Cell B 和负载录制上跑 `compass fit host` 和 `compass fit steps`，用 [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md) 的 `fit_host.sh` 和 `fit_steps.sh` 的参数，`router_s` 和 `kv_write_req_s` 作为声明的 hop；然后拟合它的 admit、start 和 wake 参数。前面有编码 ingress 时，比如 recipe 放在路由前面的分词 ingress，host law 改为每个并发拟合一次（第 5 项）。
-4. **decode 侧的 step law**：在 decode 侧参数下的单个服务上做 [calib/README.md](calib/README.md) 的第 1 到 8 步，这是完整案例的做法。IRSW4 拟合 DeepSeek-V4.1 的 decode 侧 laws 用的是这一对的录制。
+4. **decode 侧的 step law**，在 CPU 上：在 Cell B 和负载录制的 `decode/` 上跑 `compass fit steps`，和 IRSW4 的 [recipe](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7452110254) 拟合 DeepSeek-V4.1 的一样（`sD_A`，环境 `COMPASS_FIT_MOE_FOLDS=covered COMPASS_PREFILL_LABEL=record COMPASS_FIT_GRADED_ONLY=1`，约 54 min）。完整案例则用单服务设计校准得到它：在 decode 侧参数下的单个服务上做 [calib/README.md](calib/README.md) 的第 1 到 8 步。
 5. **每个并发**，用该并发的录制：
    - 前面有编码 ingress 时，比如 recipe 的，拟合 ingress 项和 prefill 侧的 host law：在录制的 ingress 写下的 stamps 上跑 `compass fit ingress`，然后跑第 3 项的 `compass fit host` 加 `--ingress`，指向该项的文件。DSV41_MI355.md 的 [encoding ingress 一节](DSV41_MI355.md#the-encoding-ingress-in-front-of-the-router-the-c1228-recipe-3720) 给出 stamps、参数和这次拟合需要的东西：
 
@@ -132,11 +132,11 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 读到的平台是入库的那份，它的 aiter 不是最新栈的，所以第一次校准前要把目标机的平台读数放进 store。recipe 的 P 和 D 用两个不同的 aiter 构建：用 `--stack` 指定平台时，运行按每一侧自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)），案例的树在头部之前就带了这项改动。
 
-**校准**，按第 3 步，在两个节点上：
+**校准**，按第 3 步，在两个节点上，decode 侧的 step law 除外（第 3 项）：
 
 1. **Cell B 录制**，P 在一个节点的两张卡上，D 在另一个节点的全部八张卡上（`gpool acquire -g 2,8`），D 一个 API server，Store 32 GiB。`perry/ours/goCB.sh` 申请租约并启动两侧和 Store；`perry/ours/recCB.sh` 跑录制和各段。`runsL/cbcal1` 有设计段 `sd`、`sp`、`b40`、`b48`、`ldp`、`ldl`、`ldl2` 和 `pb64`（`perry/ours/design_b8.py`）以及 `pbadd`（`design_pbadd8.py`）；`runsL/cbcal1c` 有 c64、c32、c16 和 c8 的 agentx 段，各 600 s，因为 cbcal1 在它们之前没能清空 Store 而重录。
 2. **prefill 侧的 laws**：`perry/ours/fitCB.sh` 在 Cell B 录制和两次负载录制 `runsL/recP2D8b_c256`、`recP2D8b_c427` 上拟合：`compass fit host` 每个并发拟合一次，`--ingress fitsL/recP2D8b_c<C>/ingress.json` 指向 recipe 放在路由前面的分词 ingress 在该并发下的项，它由 `fitL.sh` 在该录制的 stamps 上用 `compass fit ingress` 拟合（stamps 由 `recL.sh` 用 `bin/ingress_stamps.py` 从 ingress 的计时行写出）；`compass fit steps` 加 `COMPASS_FIT_COPY_CONTENTION=load`，不加 `--keep-peer-tail`（加了它，`perry/ours/fitout/cbfit2/` 在这些录制上把 `prefill.peer_small` 拟合成 2.37 s）；然后是 admit 参数。输出到 `perry/ours/fitout/cbfit3/`：step law `0dbfda21825c`，c512、c768、c1280 的 host laws `1c27c06439b7`、`6aed8a79fbd7`、`e7b022bef62f`，以及 `switches.env`。
-3. **decode 侧的 step law** `99ebcdbb7777`：一个 D DEP8 单服务（`calD/calD_go.sh`；录制和拟合在 `calD/calD_f1_080215/`）。每个并发的 decode host law、链路和 Store 条目取自该并发的 1P1D 录制（`fitsL/recP2D8b_c<C>/`）。
+3. **decode 侧的 step law** `99ebcdbb7777`：一个 D DEP8 单服务上的单服务设计校准，第 3 步则从这一对的录制拟合它（`calD/calD_go.sh`；录制和拟合在 `calD/calD_f1_080215/`）。每个并发的 decode host law、链路和 Store 条目取自该并发的 1P1D 录制（`fitsL/recP2D8b_c<C>/`）。
 4. **寻优前对照真实运行**，每个请求和它的真实请求配对（`perry/ours/val/`）：TTFT 均值在 c427 录制上 −9.2%，在 c512 录制上 −4.0%。
 
 **结果。** `gridq8.sh` 把每个点作为 3600 s 的 `deploy.sh run`，经 `irsw4/simIR.sh`、在 `switches.env` 下运行，D 用 recipe 的四个 API server，跑在能建模它们的树上（`analysis/perryA_grid_metrics.jsonl`）：

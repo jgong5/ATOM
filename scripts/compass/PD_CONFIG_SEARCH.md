@@ -143,7 +143,7 @@ in the complete case, and start one only on the user's yes.
 | The target stack's platform readings, as QUICKSTART's [Environment](QUICKSTART.md#environment) says | two idle cards | 2 cards, about 20 min a stack |
 | Cell B records: the designed segments on one deployment of the pair | P's on one node, D's on another | 10 cards; two records, 1.0 h and 1.5 h |
 | Load records: the pair at a load, 900 s | as above | 10 cards; two, 1.6 h and 1.7 h |
-| The decode side's step law, one server, designed by wuhuikx/LLM-Booster#739 | D's | 8 cards, 1 h |
+| The decode side's step law: no run, fitted from the records above (item 4) | none | a run of its own: one D server designed by wuhuikx/LLM-Booster#739, 8 cards, 1 h |
 | Per concurrency: the pair at it, 900 s | as above | 10 cards, 1.5 to 2.5 h each |
 | Each side's memory readings | the side's | the check prints the command once the laws exist |
 
@@ -175,9 +175,14 @@ in the complete case, and start one only on the user's yes.
    start and wake parameters. Behind an encoding ingress, as the recipe's
    tokenizing one in front of the router, the host law is fitted per concurrency
    instead (item 5).
-4. **The decode side's step law**: [calib/README.md](calib/README.md)'s steps 1
-   to 8 on one server under the decode side's arguments, as the complete case
-   took it. IRSW4 fitted DeepSeek-V4.1's decode laws from the pair's records.
+4. **The decode side's step law**, on CPUs: `compass fit steps` on the Cell B
+   and load records' `decode/`, as IRSW4's
+   [recipe](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7452110254)
+   fitted DeepSeek-V4.1's (`sD_A`, under `COMPASS_FIT_MOE_FOLDS=covered
+   COMPASS_PREFILL_LABEL=record COMPASS_FIT_GRADED_ONLY=1`, about 54 min). The
+   complete case took it instead from a designed one-server calibration,
+   [calib/README.md](calib/README.md)'s steps 1 to 8 under the decode side's
+   arguments.
 5. **Per concurrency**, from that concurrency's record:
    - behind an encoding ingress, as the recipe's, the ingress term and the
      prefill side's host law: `compass fit ingress` on the stamps the record's
@@ -290,7 +295,7 @@ run reads each side's laws at its own build
 ([#4507](https://github.com/jgong5/ATOM/issues/4507)), which the case's tree did
 before the head.
 
-**The calibration**, by step 3 on two nodes:
+**The calibration**, by step 3 on two nodes but for the decode side's step law (item 3):
 
 1. **Cell B records**, P on two cards of one node and D on all eight of another
    (`gpool acquire -g 2,8`), D with one API server, a 32 GiB Store.
@@ -313,8 +318,9 @@ before the head.
    Into `perry/ours/fitout/cbfit3/`: step law `0dbfda21825c`, host laws
    `1c27c06439b7`, `6aed8a79fbd7` and `e7b022bef62f` for c512, c768 and c1280, and
    `switches.env`.
-3. **The decode side's step law**, `99ebcdbb7777`: one D DEP8 server
-   (`calD/calD_go.sh`; record and fit in `calD/calD_f1_080215/`). Each
+3. **The decode side's step law**, `99ebcdbb7777`: a designed one-server
+   calibration of one D DEP8 server, where step 3 fits it from the pair's
+   records (`calD/calD_go.sh`; record and fit in `calD/calD_f1_080215/`). Each
    concurrency's decode host law, link and Store entry are its 1P1D record's
    (`fitsL/recP2D8b_c<C>/`).
 4. **A check against real runs** before the search, each request paired with its
