@@ -203,7 +203,7 @@ def test_a_server_that_decodes_on_pipeline_stages_prints_why_in_place_of_a_comma
         "no calibrate.sh command: it decodes on 2 pipeline stages, and the fit "
         "cuts each stage's decode steps, whose window holds the stream hold of "
         "the stage's last send and its wait for the stage before, which no label "
-        "parts from its own work"
+        "parts from its own work (07 T129)"
     )
     assert after == []
 
