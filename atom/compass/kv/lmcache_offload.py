@@ -804,6 +804,11 @@ class Lanes:
         while self._due and self._due[0][0] <= self._rt.read_clock():
             yield heapq.heappop(self._due)[2:]
 
+    def next_end(self, kind: str) -> float:
+        """The earliest priced end of a queued `kind` copy not yet handed
+        back, ``inf`` with none."""
+        return min((d[0] for d in self._due if d[3] == kind), default=math.inf)
+
     def copies(self, k: int = 0) -> dict:
         """Rank `k`'s copies of each kind: how many, their chunks, their priced
         seconds and the seconds they waited for a lane."""

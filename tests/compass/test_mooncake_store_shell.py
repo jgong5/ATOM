@@ -44,11 +44,15 @@ from atom.compass.kv.mooncake_store import (
     StoreShell,
 )
 from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
+from atom.kv_transfer import progress_doorbell
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import (
     KVConnectorOutput,
 )
+from atom.kv_transfer.offload import config as offload_config
+from atom.kv_transfer.offload import load_wait
 from atom.kv_transfer.offload.mooncake_store import async_lookup
+from atom.kv_transfer.offload.mooncake_store.config import store_scheduler_class
 from atom.kv_transfer.offload.mooncake_store.scheduler import (
     MooncakeStoreOffloadScheduler,
 )
@@ -56,7 +60,9 @@ from atom.kv_transfer.offload.mooncake_store.worker import (
     MooncakeStoreOffloadConnector,
 )
 from atom.model_engine.async_proc import AsyncIOProcManager
+from atom.model_engine.early_load import EarlyLoadState
 from atom.model_engine.engine_core import DPEngineCoreProc
+from atom.model_engine.scheduler import Scheduler
 from atom.model_engine.sequence import SequenceStatus
 from atom.utils import clock, forward_context
 from atom.utils.clock import LPRuntime
@@ -154,6 +160,14 @@ def _seq(req_id: int, tokens: int = TOKENS):
 def _at_step(t: float) -> float:
     """The first step at or after `t`."""
     return math.ceil(t / STEP - 1e-9) * STEP
+
+
+@pytest.fixture(autouse=True)
+def _load_wait_as_it_was(monkeypatch):
+    """ATOM's offload load wait hook and doorbell channel, as they were, after
+    each test: the Store's substitution wraps both (`atom.compass.kv.load_wait`)."""
+    monkeypatch.setattr(load_wait, "load_wait_hook", load_wait.load_wait_hook)
+    monkeypatch.setattr(progress_doorbell, "serve", progress_doorbell.serve)
 
 
 @pytest.fixture
@@ -409,6 +423,131 @@ def test_a_saved_prefix_is_put_on_its_lane_and_a_later_query_loads_it(
             "evicted": 0,
         },
     }
+
+
+def test_a_landed_load_rings_the_doorbell_at_its_lane_s_priced_end(
+    tmp_path, monkeypatch, factory
+):
+    """What ATOM #3772's load wait reads on a simulated run
+    (`atom.compass.kv.load_wait`): `next_load_end` is the priced end of the
+    load a lane holds; idled there, `land_due` runs it and rings the doorbell
+    once, as the worker's load pool rings at the job's end; and the polls
+    answer one behind, as the engine's pipelined aggregation does: the first
+    after the ring reports nothing, the second the load."""
+    engine = Engine(tmp_path, monkeypatch)
+    shell, rt = engine.shell, engine.rt
+    client = shell._inner._lookup_client
+    _save(shell, _seq(1))
+    stored = STORE_S[0] + CHUNKS * STORE_S[1]
+    while rt.now < stored + 3 * STEP:
+        engine.step()
+    b = _seq(2)
+    assert client.submit(b, "2")
+    _answered(engine, client, "2")
+    assert shell.get_num_new_matched_tokens(b) == (CHUNKS * CHUNK, True)
+    shell.update_state_after_alloc(b)
+    assert shell.next_load_end() == math.inf
+    rang = []
+    progress_doorbell.install(lambda: rang.append(rt.now), coalesce=False)
+    try:
+        sent = rt.now
+        shell.build_connector_meta()
+        loaded = sent + LOAD_S[0] + CHUNKS * LOAD_S[1]
+        assert shell.next_load_end() == pytest.approx(loaded)
+        shell.land_due()
+        assert rang == []  # not yet due
+        rt.next_event(shell.next_load_end())
+        assert rt.now == pytest.approx(loaded)
+        shell.land_due()
+        assert rang == [rt.now] and shell.next_load_end() == math.inf
+        assert not shell.process_completions(KVConnectorOutput()).finished_loading
+        out = shell.process_completions(KVConnectorOutput())
+        assert sorted(map(str, out.finished_loading)) == ["2"]
+        assert rang == [loaded]  # the polls ring nothing more
+    finally:
+        progress_doorbell.install(None)
+    assert engine.finish()["refusals"] == []
+
+
+def test_the_store_shell_loads_early_as_atom_s_store_half_does(monkeypatch):
+    """`KVConnectorFactory.loads_early` reads the Store shell as ATOM's own
+    Store half: its loads start ahead of `schedule()`, which is what builds
+    the engine's offload load wait (`progress_doorbell.enabled`); the
+    substitution has that hook clocked and serve no doorbell channel
+    (`atom.compass.kv.load_wait`)."""
+    registry = KVConnectorFactory._registry
+    for name in ("mooncake_store", "multi"):
+        monkeypatch.setitem(registry, name, registry[name])
+    monkeypatch.setattr(
+        KVConnectorFactory, "_classes_for", dict(KVConnectorFactory._classes_for)
+    )
+    shell_mod.substitute()
+    config = SimpleNamespace(kv_transfer_config=STORE)
+    assert KVConnectorFactory._scheduler_class("mooncake_store", config) is StoreShell
+    assert KVConnectorFactory.loads_early(config) is True
+    assert StoreShell.supports_early_load is (
+        MooncakeStoreOffloadScheduler.supports_early_load
+    )
+    assert load_wait.load_wait_hook.compass_clocked
+    assert getattr(progress_doorbell.serve, "__wrapped__", None) is not None
+
+
+def test_the_shell_a_simulated_engine_builds_passes_the_early_load_gate(
+    tmp_path, monkeypatch, factory
+):
+    """Over the Store shell a simulated engine builds the instance answers
+    True, so `Scheduler._early_load_tier_prefixes` passes its gate: its
+    early-load tick advances. So it does over a `MultiShell` assembled here
+    with that shell as its offload tier beside a stand-in P/D connector:
+    ATOM's `MultiConnectorScheduler.supports_early_load` forwards to the
+    shell. The factory's own `multi` build is not exercised here."""
+    engine = Engine(tmp_path, monkeypatch)
+    multi = lmcache_mp.MultiShell.__new__(lmcache_mp.MultiShell)
+    multi._connectors = [SimpleNamespace(is_offload=False), engine.shell]
+    multi.is_offload = True
+    for connector in (engine.shell, multi):
+        assert connector.supports_early_load is True
+        sched = SimpleNamespace(
+            kv_connector=connector,
+            _early_load=EarlyLoadState(),
+            block_manager=None,
+            waiting=[],
+            _connector_flag=lambda name, c=connector: bool(getattr(c, name, False)),
+        )
+        Scheduler._early_load_tier_prefixes(sched)
+        assert sched._early_load.tick == 1
+    assert engine.finish()["refusals"] == []
+
+
+@pytest.mark.parametrize(
+    "hf, layout",
+    [(None, "dense"), ({"architectures": ["DeepseekV41ForCausalLM"]}, "dsv41")],
+    ids=["dense", "dsv41-page"],
+)
+def test_the_shell_answers_as_atom_s_store_scheduler_for_the_config(hf, layout):
+    """The class value `KVConnectorFactory.loads_early` reads is ATOM's Store
+    scheduler's for a config whose state the Store does not keep."""
+    hf_config = hf and PretrainedConfig.from_dict(hf)
+    config = SimpleNamespace(kv_transfer_config=STORE, hf_config=hf_config)
+    assert offload_config.select_offload_layout(config) == layout
+    assert StoreShell.supports_early_load is (
+        store_scheduler_class(config).supports_early_load
+    )
+
+
+def test_a_layout_whose_state_the_store_keeps_is_refused_by_name(monkeypatch, factory):
+    """M3 with its draft window kept as state (as Kimi-K3's layout): ATOM's
+    Store scheduler there is the state tier's, which loads nothing early, over
+    a state leg the shell never runs, so the run refuses before it
+    substitutes."""
+    from atom.spec_decode import draft_window as dw
+
+    window = dw.DraftWindow(window=40, read_page=4, lookahead=4, block_size=4)
+    monkeypatch.setattr(dw, "draft_window", lambda _config: window)
+    config = _config()
+    assert not store_scheduler_class(config).supports_early_load
+    with pytest.raises(ValueError, match="layout 'm3' \\(store_state_tier\\)"):
+        compass_run._store_shell(config, {store.ENTRY: _entry()})
 
 
 def test_the_lp_outlives_its_server_group_s_sigterm_and_hands_in_at_the_finish(

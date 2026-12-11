@@ -566,12 +566,16 @@ def _declared(atom_args, arch: str):
     """`_config` of `atom_args` in a process that declares a device of `arch`
     before aiter loads: aiter resolves its fp8 dtype at import from the device
     it finds, ``uint8`` where it finds none, and ATOM's quantization config
-    holds that dtype, which its hash keys."""
+    holds that dtype, which its hash keys. The config states `arch`
+    (`mono_plan.RESOLVED_ARCH`), which the process it is handed to keys by."""
     from atom.compass.capture import driverless
+    from atom.compass.run.mono_plan import RESOLVED_ARCH
 
     with tempfile.TemporaryDirectory(prefix="compass-run-config-") as tmpdir:
         driverless.install(tmpdir, arch)
-        return _config(atom_args)
+        config = _config(atom_args)
+    setattr(config, RESOLVED_ARCH, arch)
+    return config
 
 
 def write_grading(out, report, side=None) -> None:

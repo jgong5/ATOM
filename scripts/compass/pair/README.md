@@ -68,7 +68,7 @@ the designed segment `OUT/design/plan.json`'s `segments` names, every trace sent
 from its first turn, with the chat template. Each sends with `--random-seed`, its `seed`, after `CLIENT_ARGS`. Before
 a point the Store is emptied, or shrunk, at its capacity, unless the point keeps the Store; after it the deployment is
 drained, every instance's running and waiting requests at 0, and its JIT gate, `jit_<point>.txt`, lists each compile
-the servers' JIT roots took during it. The check, `check.txt`, holds each instance to this tree's commit, clean, and
+the servers' JIT roots took during it. The check, `check.txt`, holds each instance to this tree's source, clean, and
 ATOM digest, its engine key to the one its side's arguments resolve on CPU under its variables, each decode rank's
 mean acceptance length to within 0.05 of a forced one, and each point to no request without a response id.
 

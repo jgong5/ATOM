@@ -29,6 +29,7 @@ from atom.compass.backends.op_graph import DRAFT, DRAFT_KV, KV, OpGraphBackend
 from atom.compass.backends.op_work import work
 from atom.compass.backends.work import price
 from atom.compass.capture import forward
+from atom.compass.run.mono_plan import RESOLVED_ARCH
 
 DSPARK = ARGS + EP4 + " --method dspark --num-speculative-tokens 5"
 SHAPES = "--width 16 --prefill 512 1"
@@ -133,11 +134,19 @@ def test_a_dp_middle_chunk_s_drafter_is_its_draft_kv_pass_and_its_propose(tmp_pa
     assert BLOCK not in _kinds(graphs["no output", PREFILL])
 
 
+def _resolved(config, graphs, shape):
+    """`config` at the quantization hash its built model keyed `graphs` by,
+    resolved for MI455X's arch, as a simulated engine on it declares it."""
+    config.quant_config = _engine(graphs["", shape])["quant_config"]
+    setattr(config, RESOLVED_ARCH, MI455.value("device.arch"))
+    return config
+
+
 def _run(root, graphs):
     """The op-level backend a run builds for the capture's engine arguments,
-    at the quantization hash its built model keyed the graphs by."""
+    resolved for the run's machine (`_resolved`)."""
     config = forward._config(str(root / "model"), TP, DSPARK.split()[1:])
-    config.quant_config = _engine(graphs["", DECODE])["quant_config"]
+    config = _resolved(config, graphs, DECODE)
     store = {"store": str(root / "store")}
     return compass_run.op_graph(store, config, MI455, ep=TP)
 
@@ -179,7 +188,7 @@ def test_a_run_prices_a_middle_chunk_s_draft_kv_pass_as_its_draft(captured):
 def test_a_dp_rank_s_drafter_samples_its_block_over_the_whole_vocabulary(tmp_path):
     graphs = _capture(tmp_path, "--width 4" + DP)
     config = forward._config(str(tmp_path / "model"), TP, DP.split()[1:])
-    config.quant_config = _engine(graphs["", "decode B=4"])["quant_config"]
+    config = _resolved(config, graphs, "decode B=4")
     store = {"store": str(tmp_path / "store")}
     cost = compass_run.op_graph(store, config, MI455, ep=TP).price(DP_VERIFY)
 

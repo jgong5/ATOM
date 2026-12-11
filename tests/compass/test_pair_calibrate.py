@@ -30,6 +30,7 @@ UNIT = RECORDS["store_unit_bytes"]
 DEPLOY = """#!/usr/bin/env python3
 import json, os, signal, sys, time
 from pathlib import Path
+from atom.compass.artifacts.provenance import git_tree_root, module_root
 argv, env = sys.argv[1:], os.environ
 out, drift = Path(argv[0]), env.get("DRIFT")
 open(env["LOG"], "a").write("deploy " + " ".join(argv[1:]) + "\\n")
@@ -41,12 +42,16 @@ for side, end in (("prefill", "--decode"), ("decode", "--router")):
     (out / side).mkdir(parents=True)
     (out / side / "metrics").write_text("atom:requests_running 0\\n")
     (out / side / "server.json").write_text(json.dumps({"url": f"file://{out / side}"}))
+if env.get("RAILS_AT_START"):
+    (out / "prefill" / "server.log").write_text("PD_RAIL_READY\\n" * int(env["RAILS"]))
 def stop(*_):
     for side, engine in sides.items():
         if drift == "engine" and side == "decode":
             engine = {**engine, "args": []}
         key = {"atom": "0" if drift == "digest" else env["DIGEST"], "engine": engine}
-        ran = {"source": {"revision": "cafe"}, "host_key": key, "device": [{"arch": "gfx950"}]}
+        source = git_tree_root("atom", module_root("atom")).as_json()
+        source |= {"dirty": 1} if drift == "dirty" else {}
+        ran = {"source": source, "host_key": key, "device": [{"arch": "gfx950"}]}
         (out / side / "run.json").write_text(json.dumps(ran))
     (out / "decode" / "steps").mkdir()
     dist = {"2": 1} if drift == "acceptance" else {"2": 1, "3": 1}
@@ -61,12 +66,14 @@ while True:
 CLIENT = """#!/bin/bash
 out=$1 name=${1##*/} real=${1%/*}/real
 shift
+rails() { cat "$real/prefill/server.log" 2>/dev/null | grep -c PD_RAIL_READY; }
+started() { [[ -d $out/client ]] && echo "at $(rails) rails" || echo "before it started"; }
+[[ $name != warm ]] || { trap 'echo "warm stopped $(started)" >>"$LOG"; exit 0' TERM; sleep 1; }
 mkdir "$out/client"
 n=$(cat "$real"/*/metrics | awk '{s += $NF} END {print s + 0}')
 echo "client $name $* [$AIPERF_EXTRA_ARGS] ${TRACES##*/} inflight=$n" >>"$LOG"
-rails() { cat "$real/prefill/server.log" 2>/dev/null | grep -c PD_RAIL_READY; }
-[[ $name != warm ]] || { trap 'echo "warm stopped at $(rails) rails" >>"$LOG"; exit 0' TERM; sleep 2
-    yes PD_RAIL_READY | head -"$RAILS" >"$real/prefill/server.log"; while :; do sleep 0.1; done; }
+[[ $name != warm ]] || { sleep 2; yes PD_RAIL_READY | head -"$RAILS" >>"$real/prefill/server.log"
+    while :; do sleep 0.1; done; }
 [[ $name != "${GATE%%=*}" ]] || until [[ -e ${GATE#*=} ]]; do sleep 0.1; done
 for f in "$real"/*/metrics; do echo "atom:requests_running 2" >"$f"; done
 (sleep 0.3; for f in "$real"/*/metrics; do echo "atom:requests_running 0" >"$f"; done) &
@@ -135,20 +142,20 @@ def builds_since(ns):
     return {COMPILES: [{"compiler": "aiter", "name": p.stem, "artifact": str(p)} for p in made]}
 """,
     "compass/artifacts/__init__.py": """import enum
-from .store import ArtifactRefusal, ArtifactStore
+from .rules import ArtifactRefusal
+from .store import ArtifactStore
 class Kind(enum.Enum):
     STEP_LINEAR_LAW, HOST_LAWS = "step_linear_law", "host_laws"
 """,
     "compass/artifacts/store.py": """from pathlib import Path
-class ArtifactRefusal(Exception):
-    pass
+from .rules import ArtifactRefusal, Rule
 class ArtifactStore:
     def __init__(self, root):
         self.root = Path(root)
     def key_from_token(self, kind, token):
         found = [*(self.root / kind.value).glob("*" + token)]
         if len(found) != 1:
-            raise ArtifactRefusal(token)
+            raise ArtifactRefusal(Rule.RESOLUTION, token, "name one entry")
         return found[0]
     def directory_for(self, key):
         return key
@@ -176,6 +183,10 @@ def _setup(tmp_path, **more) -> dict:
     for name, text in ATOM.items():
         (tree / "atom" / name).parent.mkdir(parents=True, exist_ok=True)
         (tree / "atom" / name).write_text(text)
+    for name in ("rules.py", "provenance.py"):
+        shutil.copy(
+            ROOT / "atom/compass/artifacts" / name, tree / "atom/compass/artifacts"
+        )
     (tree / ".compass-commit").write_text("cafe\n")
     for path, text in (
         (tree / "scripts/compass/deploy.sh", DEPLOY),
@@ -223,7 +234,7 @@ def _setup(tmp_path, **more) -> dict:
     }
 
 
-def _run(tmp_path, env, script, *args):
+def _run(tmp_path, env, script, *args, timeout=300):
     cmd = ["bash", tmp_path / "ATOM/scripts/compass/pair" / script, *args]
     return subprocess.run(
         cmd,
@@ -231,7 +242,7 @@ def _run(tmp_path, env, script, *args):
         env=env,
         capture_output=True,
         text=True,
-        timeout=300,
+        timeout=timeout,
         check=False,
     )
 
@@ -399,6 +410,7 @@ def test_record_sh_refuses_a_record_it_cannot_serve_before_it_starts(
             "decode's engine key is not {'args': ['--model', '/m', '-tp', '4', ",
         ),
         ("digest", "prefill ran at ATOM digest 0, not "),
+        ("dirty", "prefill ran at commit cafe, dirty 1, not at commit cafe"),
         ("acceptance", "dp0.acceptance.json: mean acceptance length 3.000, not 3.51"),
         ("unnamed", "c307:900: 1 requests got no response id"),
     ],
@@ -410,3 +422,30 @@ def test_the_record_s_check(tmp_path, drift, failed):
     assert r.returncode == (1 if failed else 0), r.stdout + r.stderr
     assert "prefill: commit cafe, ATOM digest " in check
     assert f"FAIL {failed}" in check if failed else check.endswith("check: passed\n")
+
+
+def test_the_record_s_check_on_a_git_checkout(tmp_path):
+    env, tree = _setup(tmp_path), tmp_path / "ATOM"
+    (tree / ".compass-commit").unlink()
+    (tree / ".gitignore").write_text("__pycache__/\n")
+    git = ["git", "-C", tree, "-c", "user.name=t", "-c", "user.email=t@t"]
+    for words in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "stub"]):
+        subprocess.run([*git, *words], check=True)
+    head = [*git, "rev-parse", "HEAD^{tree}"]
+    head = subprocess.run(head, capture_output=True, text=True, check=True).stdout
+    r = _run(tmp_path, env, "record.sh", tmp_path / "o", CONFIG, "check")
+    check = (tmp_path / "o" / "check" / "check.txt").read_text()
+    assert r.returncode == 0, check
+    assert f"prefill: tree {head.strip()}, ATOM digest " in check
+
+
+def test_record_sh_stops_the_warm_run_once_its_client_started(tmp_path):
+    env = _setup(tmp_path, RAILS_AT_START="1")
+    r = _run(tmp_path, env, "record.sh", tmp_path / "o", CONFIG, "check", timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    warm = [
+        line for line in _logged(tmp_path, "client", "warm") if " warm " in f" {line}"
+    ]
+    assert warm[0].startswith("client warm ") and warm[1:] == [
+        "warm stopped at 8 rails"
+    ]

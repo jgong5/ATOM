@@ -20,7 +20,8 @@
 #      (atom/compass/drive/aiter_jit.py::builds_since), whose point fit.sh
 #      leaves out of every fit when it names one;
 #   5. the deployment stopped, and the record's check, OUT/RECORD/check.txt:
-#      each instance at this tree's commit, clean, and ATOM digest; its engine
+#      each instance at this tree's source, clean, as run.json states it (a
+#      checkout's tree, a snapshot's commit), and ATOM digest; its engine
 #      key the one its side's arguments resolve on its cards' arch under its
 #      variables (atom/compass/drive/run.py::side_vars); each decode rank's
 #      mean acceptance length within 0.05 of a forced one; and no point's
@@ -195,23 +196,28 @@ log "stopping the deployment"
 kill -TERM $deploy
 wait $deploy || fail "deploy.sh exited $? as it stopped; see $D/deploy.log"
 digest=$(cd "$ROOT" && python3 "$HERE/digest.py" atom atom/compass/run/__init__.py) || fail "no ATOM digest of $ROOT"
-python3 - "$D" "$(compass_head_sha "$ROOT")" "$digest" "${pts[@]}" >"$D/check.txt" <<'EOF' || fail "the record's check; see $D/check.txt"
+python3 - "$D" "$digest" "${pts[@]}" >"$D/check.txt" <<'EOF' || fail "the record's check; see $D/check.txt"
 import json
 import os
 import sys
 from pathlib import Path
 
+from atom.compass.artifacts.provenance import git_tree_root, module_root
 from atom.compass.drive import run, runfile
 from atom.compass.run.step_grid import keyed
 
-d, commit, digest, *points = sys.argv[1:]
+d, digest, *points = sys.argv[1:]
 d, env, bad = Path(d), dict(os.environ), []
+# This tree's source as a record's run.json states it: a checkout's tree, a snapshot's commit.
+here = git_tree_root("atom", module_root("atom")).as_json()
+tree = [here["revision_kind"], here["revision"]]
 for side in ("prefill", "decode"):
     ran = json.loads((d / "real" / side / "run.json").read_text())
     source, key = ran["source"], ran["host_key"]
-    print(f"{side}: commit {source.get('revision')}, ATOM digest {key['atom']}, engine {key['engine']}")
-    if source.get("revision") != commit or source.get("dirty"):
-        bad.append(f"{side} ran at {source.get('revision')}, dirty {source.get('dirty')}, not at {commit}")
+    ran_at = [source.get("revision_kind"), source.get("revision")]
+    print(f"{side}: {' '.join(map(str, ran_at))}, ATOM digest {key['atom']}, engine {key['engine']}")
+    if ran_at != tree or source.get("dirty"):
+        bad.append(f"{side} ran at {' '.join(map(str, ran_at))}, dirty {source.get('dirty')}, not at {' '.join(tree)}")
     if key["atom"] != digest:
         bad.append(f"{side} ran at ATOM digest {key['atom']}, not {digest}")
     os.environ.clear()
