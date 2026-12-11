@@ -1819,12 +1819,12 @@ def _moe(module, name, parent):
 
     method, w13 = module.quant_method, module.w13_weight
     config = module.moe_parallel_config
-    if config.use_ep and getattr(get_current_atom_config(), "eplb_enable", False):
-        return EPLB
     merge = get_pcp_world_size() if getattr(config, "pcp_merge", False) else 1
     sends = getattr(method, "routed_rows_wire", None)
     if merge > 1 and (_is(method, MEGA) or sends or not pcp_is_enabled()):
         return None
+    if config.use_ep and getattr(get_current_atom_config(), "eplb_enable", False):
+        return EPLB
     if _is(method, MEGA):
         return _mega(module, name, parent)
     act = getattr(getattr(method, "act_quant", None), "value", None)
