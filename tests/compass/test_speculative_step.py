@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import torch
 from conftest import MockConfig
-from test_dp_step_max import dp2, prefill, runner  # noqa: F401
+from test_dp_step_max import decode, dp2, prefill, runner  # noqa: F401
 from test_parity_recurrence import MS, line
 
 from atom.compass.backends import step_labels
@@ -119,24 +119,25 @@ class _Drafting(StepStubBackend):
 
 
 def _exits(draft, tagged, inputs=1.0):
-    """Four output prefills through a runner's step: 1 s per host segment,
-    `inputs` after the MTP status wait, 10 s of target and `draft` of draft,
-    tagged or priced as target."""
+    """Four decodes through a runner's step: 1 s per host segment, `inputs`
+    after the MTP status wait, 10 s of target and `draft` of draft, tagged or
+    priced as target. (An output prefill takes its status after its launch,
+    #4647.)"""
     laws = {
-        "prefill": {
+        "decode": {
             **{s: [1, 0, 0] for s in HOST_SEGMENTS},
             MTP_SEGMENT: [inputs, 0, 0],
         }
     }
     if tagged:
-        backend = _Drafting(Coefficients.constant(10.0, 1.0), draft)
+        backend = _Drafting(Coefficients.constant(1.0, 10.0), draft)
     else:
-        backend = StepStubBackend(Coefficients.constant(10.0 + draft, 1.0))
+        backend = StepStubBackend(Coefficients.constant(1.0, 10.0 + draft))
     r, clock = runner(backend), [0.0]
     r.compass_host = HostDeviceRecurrence(laws, (), lambda: clock[0], mtp=True)
     out = []
     for _ in range(4):
-        clock[0] += r.forward(prefill(8)).predicted_s
+        clock[0] += r.forward(decode(8)).predicted_s
         out.append(clock[0])
     return out
 

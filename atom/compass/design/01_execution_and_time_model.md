@@ -2195,10 +2195,12 @@ stage and per DP rank, with a TP group modelled on its rank 0.
   A forward that schedules a request for the first time also runs its admission
   inside `schedule()`, priced apart by the host laws' `admit` (`09` D54).
 - `W_pre`: prepare (`ModelRunner.prepare_model`), which waits only at its two ends;
-  under MTP, an output forward's prepare up to R1's wait.
+  under MTP, an output forward's prepare up to R1's wait, or to the launch on one that
+  takes its status after it (below).
 - `W_inputs`: under MTP, an output forward's prepare after R1's wait: the input ids,
-  `prepare_inputs` and the drafter's staging. A run without MTP never runs it; an MTP
-  run whose law lacks it is refused by name.
+  `prepare_inputs` and the drafter's staging; 0 on one that takes its status after its
+  launch. A run without MTP never runs it; an MTP run whose law lacks it is refused by
+  name.
 - `W_launch`: the launch (`ModelRunner.run_model`), under MTP `compute_draft_kv`, then
   `ModelRunner.postprocess` up to the token read: the sampler, the TP broadcast of its tokens and the logprobs. A forward
   that reads no tokens ends it at `run_model`'s return.
@@ -2216,7 +2218,8 @@ forward is called (the previous forward's exit, or the grant that ended an idle 
 ```
 entry      = now + E
 h          = max(entry, R4) + W_pre
-h          = max(h, R1) + W_inputs             # MTP only: R1 waits before launch
+h          = max(h, R1) + W_inputs             # MTP only: R1 waits before launch,
+                                               # unless the status is taken after it
 launch_end = max(h, R7 - W_recv) + W_launch    # non-first PP stage: R7, the metadata,
                                                # holds the launch after W_recv
 start      = max(end[n-1], h, R7)
@@ -2275,7 +2278,7 @@ after the real put: the records' `t_put_ns` measure that gap.
 
 | rule | applies to | where | waits for | ATOM site |
 |---|---|---|---|---|
-| R1 | output forward, single stage, on a runner that defers output | after launch; before launch with MTP | the previous output forward's `target_end`; with MTP, then `L_mtp` | `tokenIDProcessor.recv_async_output`, from `prepare_sampled_ids`; with MTP, `tokenIDProcessor.recv_spec_status`, from `prepare_input_ids` in `ModelRunner.prepare_model` |
+| R1 | output forward, single stage, on a runner that defers output | after launch; with MTP also before launch, unless the forward takes its status after its launch | the previous output forward's `target_end`; with MTP before launch, then `L_mtp` | `tokenIDProcessor.recv_async_output`, from `prepare_sampled_ids`; with MTP, `tokenIDProcessor.recv_spec_status`, from `prepare_input_ids` in `ModelRunner.prepare_model`, or after the launch from `take_deferred_spec_status` in `ModelRunner.forward` |
 | R4 | every forward, single stage | forward entry | `end[n-2]` | `ModelRunner._gate_staging_reuse` |
 | R6 | every forward, PP | forward entry | this stage's `end[n-pp]` | `ModelRunner._advance_forward_vars`, the `forward_vars` ring |
 | R7 | non-first PP stage | device start, host launch | the upstream stage's `end`, and its host send | `GroupCoordinator.recv_tensor_dict`, from `recv_intermediate_tensors` (`atom/distributed/pp_comm.py`) in `ModelRunner.run_model`: the metadata on gloo holds the host, the tensors the device |
@@ -2289,6 +2292,20 @@ A host law prices it on the waiting forward's `(1, tokens, seqs)`, fitted beside
 others (`09` D54). The device's first-command dispatch on an idle queue, from the
 launch's host record to its device start, is not modelled; #2080's named result
 measures its share of a decode period.
+
+**A status taken after the launch** (owner Ruling (a) on
+[#4647](https://github.com/jgong5/ATOM/issues/4647#issuecomment-7611002264), 2026-12-11).
+`ModelRunner.prepare_model` builds a step without the previous verify's status and
+takes it after the target's launch (`spec_status_deferred`, then
+`take_deferred_spec_status`) when the step is a prefill with no decode rows, a DP
+dummy at a step its group prefills included, or when its attention builder advances it
+from the previous verdict on the device (`consumes_device_verdict`). Such a forward
+waits for no status before its launch: it launches at its own prepare end, and R1
+holds only its exit, as without MTP. Its `W_inputs` and `L_mtp` labels are 0 (`09`). A
+mixed step and any other decode wait before their launch. A run reads ATOM's condition
+(`runner.overrides.status_deferred`), asking the builder every step, as ATOM does; a
+law's priced check reads it off the record, a status wait begun after the launch's
+start.
 
 The DP barriers are not wait rules: the step-seconds `all_gather` carries each
 member's charge, and the CA's member join grants each member's step end in turn (D3, `15` D90). PD's
@@ -2313,7 +2330,8 @@ it waits for tokens, a later stage once `recv_metadata`'s 100 ms poll times out 
 gate names, per sending stage, the steps where the two disagree (#1532).
 A simulated run prices a speculative step with `D_target` and `D_draft` from the cost
 backend, its `draft_terms` making the latter, and R1 holds its launch with MTP
-([#1090](https://github.com/jgong5/ATOM/issues/1090)). Under DP, each forward's
+([#1090](https://github.com/jgong5/ATOM/issues/1090)), unless it takes its status after
+its launch (#4647). Under DP, each forward's
 `target_end` joins the device end's `all_reduce(MAX)` under MTP, and each rank writes the
 group's latest back as its output end. Its accepted drafts are `14` D83's draw.
 
