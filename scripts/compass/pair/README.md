@@ -299,7 +299,7 @@ which was transcribed from that line.
 ## 5. Re-keying the laws for a head
 
 ```bash
-HOST_TERMS='{"idle_group_period_s": 0.00542, "dp_wake_s": 0.00134}' \
+HOST_TERMS='{"idle_group_period_s": 0.00542, "dp_wake_s": 0.00134}' STEP_TERMS='{"1ef15307edea": {"idle_group_s": 0.0045}}' \
 PYTHONPATH=$HEAD python3 scripts/compass/pair/rekey.py OLD_STORE NEW_STORE \
   $(cd / && PYTHONPATH=$HEAD python3 -c 'from atom.compass.run import atom_digest; print(atom_digest())') \
   'rocm 7.2.4 / aiter <the image aiter> / rccl 2.27.7' 1ef15307edea 9d1144915c99 -- 78e61d86647c 81218f891e9b
@@ -318,6 +318,25 @@ refitted: `COMPASS_DP_WAKE_S=0.00134 COMPASS_IDLE_DP_GROUP_PERIOD_S=0.00542`, wh
 IRSW4 run set (c2int's `run_int4.sh`); IRSW4 neither fitted nor changed them. jgong5/ATOM#4479's named result ran on
 the store this command writes: step tokens `188dc34c0b3a 696b83187c31`, host tokens `57c5cd5bd3de 00fb71323687` at
 atom digest `ced8cfb678b0…` and aiter `82b6b4f19`.
+
+`STEP_TERMS`, a JSON object of terms by the old token of the step entry that takes them, adds them to that entry's
+params alone, as `HOST_TERMS` does to every host entry; a token that names no step entry refuses. A head since #4518
+prices an idle DP-attention group's dummy step from the step law's `idle_group_s` and refuses a law holding neither it
+nor a decode vector at the dummy's rung (`atom/compass/run/__init__.py::idle_group_s`), as the prefill law
+`1ef15307edea` was fitted. Its value is the one `compass fit steps` states, from the head's tree, on the records the
+law was fitted on, run with the arguments `fit.sh` builds for that law into a scratch store; only the term is taken.
+
+```bash
+PYTHONPATH=$HEAD python3 scripts/compass/pair/rekey.py --pair NEW_STORE scripts/compass/pair/dsv41.json $PKG/inputs/runs \
+  CHECK PREFILL_STEP PREFILL_HOST DECODE_STEP DECODE_HOST \
+  COMPASS_HTTP_ADMIT=dsv41_cal2 COMPASS_HARNESS_AIPERF_START=dsv41_cal2 COMPASS_P_WAKE=dsv41_cal1
+```
+
+Once the re-keyed laws are checked, `rekey.py --pair` writes NEW_STORE's `pairs/<NEW_STORE's name>.json` by
+`write_pair.py`'s writer, with the params the tree ships by name in place of a calibration's files, the covered load
+of the records the config names under RUNS, each law's re-key (its entry's `produced_by`) and CHECK, a JSON object
+holding `"passed": true`, which the reproduction's report writes. `dsv41_1p1d_topology.json` is the 1P1D layout the
+records ran, which a replay of one reads as `COMPASS_TOPOLOGY`.
 
 ## 6. Checking a reproduction
 

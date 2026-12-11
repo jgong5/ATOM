@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "name": "dsv41-1p1d-layout-a",
+  "source": "the 1P1D layout dsv41.json's records run on one pit2-p03 MI355X node: record.sh's PREFILL_GPU 4,5 and DECODE_GPU 0,1,2,3, each prefill rank's Store client on its GPU's own NIC (rdma4, rdma5), the Store's one owner on rdma6, ATOM_MOONCAKE_MATCHED_RAILS=auto (a write leaves by the destination's rail); GPU N and rdmaN share a PCIe switch, GPUs 0-3 on NUMA 0 and 4-7 on NUMA 1. The layout IRSW4's records ran (LLM-Booster#799's package, inputs/topologies/dsv41_cal_layoutA.json).",
+  "nodes": {"A": {"kind": "pit2-mi355x"}},
+  "instances": {
+    "P": {"node": "A", "gpus": [4, 5]},
+    "D": {"node": "A", "gpus": [0, 1, 2, 3]}
+  },
+  "write_nic": "matched_rail",
+  "store": {"model": "dsv41", "pools": [{"owners": [{"node": "A", "nic": "rdma6"}], "requesters": ["P"]}]}
+}
