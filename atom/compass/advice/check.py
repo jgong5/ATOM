@@ -481,8 +481,9 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     variable and unsets none, and its KV priced on `machine`'s network with
     both sides on this node (``--kv-over-network``) where it names one, under
     its side pair's run switches (`switches`) and its candidate's topology as
-    `fabric.TOPOLOGY_ENV`, a ValueError refusing one a switch of which prices
-    its placement where the candidate names none. A
+    `fabric.TOPOLOGY_ENV`; a ValueError refuses a point whose switches turn on
+    a term pricing its placement, `fabric.NIC_ENV` or `fabric.STORE_ENV`, where
+    its candidate names no topology. A
     point with an ``lmcache_port`` takes ``--lmcache``, its entry written
     beside `at` (`_lmcache`); a point of a candidate naming a
     ``mooncake_store`` entry takes ``--mooncake-store`` and that file, as each
@@ -544,7 +545,7 @@ def switches(candidate: dict, verdicts: dict) -> dict:
     if len(set(pairs.values())) > 1:
         each = ", ".join(f"its {s} side's by {p or 'none'}" for s, p in pairs.items())
         raise ValueError(
-            f"a deployment runs under one side pair's run switches, and side pair "
+            "a deployment runs under one side pair's run switches, and side pair "
             f"entries name its laws apart: {each}"
         )
     if not (pair := next(iter(pairs.values()), None)):

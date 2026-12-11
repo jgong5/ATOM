@@ -171,7 +171,7 @@ def _read(path: Path) -> dict:
 
 def _candidate(chosen: dict, blocks: list, model: str, where: str) -> dict:
     name = "-".join(chosen.values())
-    # A relative topology is read from the space file's directory.
+    # A relative topology is joined to the space file's directory.
     here, where = Path(where).resolve().parent, f"{where}: candidate {name}"
     once, departures, server = {}, {}, {}
     for source, block in blocks:
