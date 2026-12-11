@@ -148,7 +148,7 @@ SPACE 和 OUT 不变。
 | `compass record` 拒绝大于 1 的 `--api-server-count` | 它的前端 worker 不记录 response id、tokenizer 行和 intake 时间戳（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制 |
 | 提前交接下的仿真 1P1D 卡住 | 没有 `--dp-aware` 时不启动 router LP（[#4426](https://github.com/jgong5/ATOM/issues/4426)） | 不用提前交接（见限制） |
 | 运行拒绝，报 `0 < router_in_s < router_s` | P 侧 host law 没有 stated router hop | 带上 stated hop 重新拟合（第 3 步） |
-| 拟合出的 `prefill.peer_small` 达到秒级（完整案例里 2.37 s） | `fit_steps.sh` 的 `--keep-peer-tail` 保留了几个慢 step | 去掉它重新拟合，如完整案例的 `cbfit3` |
+| 拟合出的 `prefill.peer_small` 达到秒级（完整案例里 2.37 s） | `pair/dsv41.json` 的 prefill step 拟合的 `--keep-peer-tail` 保留了几个慢 step | 去掉它重新拟合，如完整案例的 `cbfit3` |
 | c768 和 c1280 下真跑 TTFT 是仿真的 2 到 4 倍 | 真跑 Store 的前缀读取失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)） | 只比较失败出现之前的时段 |
 
 ## 完整案例

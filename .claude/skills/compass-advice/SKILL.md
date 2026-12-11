@@ -188,7 +188,7 @@ The guide's [Traps](../../../scripts/compass/ADVICE.md#traps) first. Met beyond 
 | `compass record` refuses `--api-server-count` above 1 | its front-end workers record no response ids, tokenizer lines or intake stamps ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server |
 | a simulated 1P1D under early handoff hangs | no router LP starts without `--dp-aware` ([#4426](https://github.com/jgong5/ATOM/issues/4426)) | leave early handoff out (Limits) |
 | a run refuses with `0 < router_in_s < router_s` | prefill host laws with no stated router hop | refit them with the stated hops (Step 3) |
-| a fitted `prefill.peer_small` of seconds (2.37 s in the complete case) | `fit_steps.sh`'s `--keep-peer-tail` keeping a few slow steps | refit without it, as the complete case's `cbfit3` did |
+| a fitted `prefill.peer_small` of seconds (2.37 s in the complete case) | `--keep-peer-tail`, a flag of `pair/dsv41.json`'s prefill step fit, keeping a few slow steps | refit without it, as the complete case's `cbfit3` did |
 | real TTFT 2 to 4 times the simulated one at c768 and c1280 | the real Store's prefix reads failing ([#4505](https://github.com/jgong5/ATOM/issues/4505)) | compare the windows before the failures |
 
 ## Complete case

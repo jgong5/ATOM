@@ -77,7 +77,7 @@ compass advice SPACE OUT
 
    decode 侧只开一个 API server：`compass record` 拒绝更多（[#4411](https://github.com/jgong5/ATOM/pull/4411)）。
 2. **负载录制**：同样的部署，一个 agentx 客户端在该负载下跑 recipe 的 traces，`client.sh REC/real --agentx --concurrency C --duration 900 --stop`。
-3. **prefill 侧的 laws**，在 CPU 上：在 Cell B 和负载录制上跑 `compass fit host` 和 `compass fit steps`，用 [pair/](pair/README.md) 的 `fit_host.sh` 和 `fit_steps.sh` 的参数，`router_s` 和 `kv_write_req_s` 作为声明的 hop；然后拟合它的 admit、start 和 wake 参数。前面有编码 ingress 时，比如 recipe 放在路由前面的分词 ingress，host law 改为每个并发拟合一次（第 5 项）。
+3. **prefill 侧的 laws**，在 CPU 上：在 Cell B 和负载录制上跑 `compass fit host` 和 `compass fit steps`，用 [pair/](pair/README.md) 的 `fit.sh` 按 `dsv41.json` 的 prefill 拟合构造的参数，`router_s` 和 `kv_write_req_s` 作为声明的 hop；然后拟合它的 admit、start 和 wake 参数。前面有编码 ingress 时，比如 recipe 放在路由前面的分词 ingress，host law 改为每个并发拟合一次（第 5 项）。
 4. **decode 侧的 step law**，在 CPU 上：在 Cell B 和负载录制的 `decode/` 上跑 `compass fit steps`，和 IRSW4 的 [recipe](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7452110254) 拟合 DeepSeek-V4.1 的一样（`sD_A`，环境 `COMPASS_FIT_MOE_FOLDS=covered COMPASS_PREFILL_LABEL=record COMPASS_FIT_GRADED_ONLY=1`，约 54 min）。完整案例则用单服务设计校准得到它：在 decode 侧参数下的单个服务上做 [calib/README.md](calib/README.md) 的第 1 到 8 步。
 5. **每个并发**，用该并发的录制：
    - 前面有编码 ingress 时，比如 recipe 的，拟合 ingress 项和 prefill 侧的 host law：在录制的 ingress 写下的 stamps 上跑 `compass fit ingress`，然后跑第 3 项的 `compass fit host` 加 `--ingress`，指向该项的文件。DSV41_MI355.md 的 [encoding ingress 一节](DSV41_MI355.md#the-encoding-ingress-in-front-of-the-router-the-c1228-recipe-3720) 给出 stamps、参数和这次拟合需要的东西：
