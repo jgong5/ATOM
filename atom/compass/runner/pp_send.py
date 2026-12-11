@@ -65,15 +65,6 @@ REQUESTLESS = "requestless_meta"
 #: device for 36-72 KiB a token and its sender's stream for the rendezvous.
 PP_IPC = "COMPASS_PP_IPC"
 
-#: ``COMPASS_PP_BATCH_WORK=1`` (opt-in; unset or 0, nothing changes): a batch
-#: a pipeline stage past the head takes from the head counts as its loop
-#: pass's work, as a clock call does (`_looks_again`). `clock.idle` waits for
-#: the next event only after a pass that made no clock call, and a pass that
-#: takes an empty, connector-only batch makes none: its idle point then waits
-#: with the head's later batches already released and unread, while the head
-#: waits on this stage's ack. A MiniMax-M3.1 1P2D sim at concurrency 240
-#: stopped so, every LP waiting, its client run cut short.
-BATCH_WORK = "COMPASS_PP_BATCH_WORK"
 #: The ring's slots, `atom.distributed.pp_ipc.SLOTS`; held here so a stage loop
 #: imports no torch for it (tests/compass/test_m31_pp.py checks it).
 SLOTS = 3
@@ -699,8 +690,7 @@ class StageSends:
 def install(engine, spec) -> None:
     """Put `StageSends` in front of a pipeline stage's runner calls, and make
     the stage's bounded polls essential while it holds a send or KV work.
-    Under `BATCH_WORK` a batch a later stage takes counts as its pass's work
-    (`_looks_again`), and under `PP_QUIET` its empty bounded poll is quiet
+    Under `PP_QUIET` a later stage's empty bounded poll is quiet
     (`_quiet_polls`)."""
     from atom.compass.clock.authority import PP_QUIET
     from atom.utils import clock
@@ -720,8 +710,6 @@ def install(engine, spec) -> None:
     transport = getattr(engine, "pp_transport", None)
     if engine.pp_rank > 0 and transport is not None:
         recv = transport.recv_metadata
-        if switch_on(BATCH_WORK):
-            recv = _looks_again(rt, recv)
         # A stage past the head of a pipeline only: on any other engine the
         # switch is a no-op (no floor, no own NER past the ceiling).
         if switch_on(PP_QUIET) and engine.pp_size > 1:
@@ -769,19 +757,6 @@ def _quiet_polls(rt, recv_metadata):
     rt.holds_work = holds
     rt.floor_fn = floor
     return polled
-
-
-def _looks_again(rt, recv_metadata):
-    """Under `BATCH_WORK`, `recv_metadata` such that a batch it returns counts
-    as the loop pass's work, a clock call."""
-
-    def taken(*args, **kwargs):
-        batch = recv_metadata(*args, **kwargs)
-        if batch is not None:
-            rt.calls += 1
-        return batch
-
-    return taken
 
 
 def list_requestless(transport) -> list[int]:

@@ -76,7 +76,11 @@ leased cannot be evicted, so the reply is what its get would find.
 
 `process_completions` reports what the ranks' `get_finished`, aggregated over
 the TP group, gave at the previous call, as the engine's aggregation answers
-one poll behind.
+one poll behind. Each load a rank runs rings the KV progress doorbell, as the
+worker's load pool rings at each job's end; the engine's offload load wait
+(ATOM #3772, `atom.compass.kv.load_wait`) reads the rings, holds a step on
+the run's clock until the next load a lane holds (`next_load_end`) and lands
+it there (`land_due`).
 
 ``COMPASS_STORE_STAGE_STREAM=1`` prices each copy on its own stage's forward
 stream (`atom.compass.kv.stage_stream`): a copy's windows on the
@@ -397,12 +401,15 @@ def _clock_kv_store_scheduler() -> None:
 
 def substitute() -> None:
     """Build this module's halves for every `mooncake_store` connector from now
-    on, and `MultiShell` for a `multi`."""
+    on, and `MultiShell` for a `multi`; an engine's offload load wait on the
+    run's clock (`atom.compass.kv.load_wait`)."""
+    from atom.compass.kv import load_wait
     from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 
     if switch_on(LP_CLOCK):
         _clock_kv_store_scheduler()
 
+    load_wait.substitute()
     registry = KVConnectorFactory._registry
     registry["mooncake_store"] = registry["mooncake_store"] | {
         "worker_module": __name__,
@@ -692,9 +699,14 @@ class StoreShell:
     """ATOM's `mooncake_store` scheduler half, its Store calls on LP
     ``mooncake_store`` and its ranks' copies on the step loop."""
 
-    # Its loads start in `schedule()`, as before ATOM's Store loaded ahead of
-    # it (`KVConnectorFactory.loads_early` reads this off the class).
-    supports_early_load = False
+    # As ATOM's Store half: its loads start ahead of `schedule()`
+    # (`Scheduler._early_load_tier_prefixes`), and the engine's offload load
+    # wait holds for them on the run's clock (`atom.compass.kv.load_wait`).
+    # `KVConnectorFactory.loads_early` reads this off the class.
+    supports_early_load = True
+    # Why the engine's offload load wait does not hold, for the run's record
+    # (`load_wait.DELAYER_NOTE`); None where it holds or is off.
+    load_wait: str | None = None
 
     def __init__(self, config) -> None:
         if switch_on(DRAFT_KEYS):
@@ -1779,7 +1791,9 @@ class StoreShell:
 
     def _run_due(self) -> None:
         """Run each copy whose priced end the clock has reached, as its rank's
-        worker runs it, in end order: a load over its last reply's answer."""
+        worker runs it, in end order: a load over its last reply's answer,
+        then the KV progress doorbell rung for it."""
+        from atom.kv_transfer import progress_doorbell
         from atom.kv_transfer.offload.mooncake_store.keys import chunk_keys
 
         if self._stage is not None:
@@ -1811,6 +1825,21 @@ class StoreShell:
                 rank._guard(kind, rank._do_load_req, req)
             finally:
                 self._client.answer = {}
+            # As the worker's load pool (`LoadExecutor`) rings at each job's
+            # end, done or failed, once the job recorded it.
+            progress_doorbell.ring()
+
+    def next_load_end(self) -> float:
+        """The priced end of the next load a rank's lane holds, ``inf`` with
+        none: when the next doorbell rings, unless an answer queues another
+        (`atom.compass.kv.load_wait`)."""
+        return self._lanes.next_end("load")
+
+    def land_due(self) -> None:
+        """On the step loop: run the copies whose priced end the clock has
+        reached, each landed load ringing the doorbell."""
+        self._flush()
+        self._run_due()
 
     def _post_gets(self, started) -> None:
         """Post each load window a lane started to LP fabric: its chunks on
@@ -2009,14 +2038,15 @@ class StoreShell:
         return pending or self._inner.has_pending_work()
 
     def offload_statistics(self) -> dict:
-        """ATOM's counters, rank 0's priced copies, and the shell's counts."""
+        """ATOM's counters, rank 0's priced copies, the shell's counts, and
+        why the load wait does not hold, where it states why."""
         if self.__dict__.get("_inert"):
             return {}
         return {
             "connector": self._inner.get_statistics(),
             "copies": self._lanes.copies(),
             "store": dict(self.counts) | {"offers_late_max_s": self.offered_late_s},
-        }
+        } | ({"load_wait": self.load_wait} if self.load_wait else {})
 
     def close(self) -> None:
         if self.__dict__.get("_inert"):

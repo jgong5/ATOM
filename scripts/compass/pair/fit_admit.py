@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""fit_admit.py OUT.json NAME=REALDUMP.json.gz ... : admitorder (wuhuikx/LLM-Booster#752), CAL real records only. Fits the head lag of
+"""fit_admit.py OUT CONFIG : admitorder (wuhuikx/LLM-Booster#752), CAL real records only. Fits the head lag of
 COMPASS_HTTP_ADMIT: a request's head reaches the P frontend `head_s_per_byte` x its body bytes after its client send (beyond a
-constant), the router handing it on once it has read and parsed the whole body. Data: each CAL burst's requests (intaketail seg.py
-real dumps: client send `cs` on the client's monotonic clock, the P app stamp `app` mapped to it, body bytes). Estimator: the alpha
-on a grid (0..40 ns/B, step 0.25) maximising the mean over bursts of Spearman(cs + alpha x bytes, app); per-burst argmax; LOSO (each
-burst left out); 90% CI from a block bootstrap (requests resampled within each burst, 400 reps, seed 752). Stdlib only.
+constant), the router handing it on once it has read and parsed the whole body. Data: the requests of each burst CONFIG's
+`params.admit.runs` names, {record: [point, ...]}, in that order, each the intake segment OUT/derived/<record>/<point>/seg.json.gz
+(derive_admit.py seg: client send `cs` on the client's monotonic clock, the P app stamp `app` mapped to it, body bytes), named
+<record>_<point up to its ':'>. Estimator: the alpha on a grid (0..40 ns/B, step 0.25) maximising the mean over bursts of
+Spearman(cs + alpha x bytes, app); per-burst argmax; LOSO (each burst left out); 90% CI from a block bootstrap (requests resampled
+within each burst, 400 reps, seed 752). Writes OUT/params/head.json. Stdlib only.
 """
 
 import gzip
@@ -13,9 +15,20 @@ import json
 import random
 import statistics as st
 import sys
+from pathlib import Path
 
-out = sys.argv[1]
-srcs = [a.split("=", 1) for a in sys.argv[2:]]
+from derive_common import derived
+
+runs = json.loads(Path(sys.argv[2]).read_text())["params"]["admit"]["runs"]
+srcs = [
+    (f"{record}_{point.split(':')[0]}", str(derived(sys.argv[1], record, point, "seg")))
+    for record, points in runs.items()
+    for point in points
+]
+if len(dict(srcs)) < len(srcs):
+    sys.exit(f"refused: {sys.argv[2]}'s admit points {runs} name one burst twice")
+out = Path(sys.argv[1], "params", "head.json")
+out.parent.mkdir(exist_ok=True)
 
 
 def ranks(v):

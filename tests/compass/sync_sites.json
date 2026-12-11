@@ -5348,6 +5348,18 @@
    "mechanism_why": "the put of a relayed send on engine->lmcache:lookup#dpN: the clock owner stamps it here, as it stamps the engine's output queue"
   },
   {
+   "id": "atom/compass/kv/load_wait.py::_clocked_load_wait.ClockedLoadWait._wait_for_loads::while True::spin_loop#0",
+   "file": "atom/compass/kv/load_wait.py",
+   "symbol": "_clocked_load_wait.ClockedLoadWait._wait_for_loads",
+   "call": "while True",
+   "expr": "while True",
+   "shape": "spin_loop",
+   "peer": "none",
+   "why": "ATOM #3772's hold on a simulated engine on the Mooncake Store: each turn takes a rung doorbell's answer, or idles until the next load lands",
+   "mechanism": "K3",
+   "mechanism_why": "a turn with no unread ring is an idle point on the LP clock (ClockedLoadWait._idle, LPRuntime.next_event) to the hold's bound, the next load's priced end or an arrival, whichever is first; a turn that polls makes progress (a fresh answer reads the ring), and the loop ends once every load landed, at the bound, or when the run ends"
+  },
+  {
    "id": "atom/compass/kv/mooncake_store.py::StoreShell._flush::send()::p2p#0",
    "file": "atom/compass/kv/mooncake_store.py",
    "symbol": "StoreShell._flush",
@@ -9232,7 +9244,7 @@
    "peer": "thread",
    "why": "an offload worker's load pool takes a load job and rings the KV progress doorbell when it ends",
    "mechanism": "K9",
-   "mechanism_why": "in a simulated run no load pool takes a job: the CPU and NVMe backends are refused, lmcache_offload's and the Store's worker halves are compass's, and the Store shell runs ATOM's _do_load_req on the step loop at its load lane's priced end"
+   "mechanism_why": "in a simulated run no load pool takes a job: the CPU and NVMe backends are refused, lmcache_offload's and the Store's worker halves are compass's, and the Store shell runs ATOM's _do_load_req on the step loop at its load lane's priced end, and rings the KV progress doorbell there itself"
   },
   {
    "id": "atom/kv_transfer/offload/load_wait.py::OffloadLoadWait._fetch_fresh_answer::event.wait(remaining)::event_wait#0",
@@ -9244,7 +9256,7 @@
    "peer": "process",
    "why": "after a doorbell ring the offload load wait waits, up to one tick, for a completion answer requested after it, so this schedule sees the landed load",
    "mechanism": "K9",
-   "mechanism_why": "not built in a simulated run: the hook exists only where the configured offload tier loads early (`progress_doorbell.enabled`, `KVConnectorFactory.loads_early`), and the Store shell a simulated run builds declares no early load (`StoreShell.supports_early_load`)"
+   "mechanism_why": "reached only on a real run: a simulated engine on the Mooncake Store runs atom.compass.kv.load_wait.ClockedLoadWait instead, whose hold is an idle point on the LP clock and whose fresh answer takes no wall wait (the simulated worker answers at once); a simulated engine with any other early-loading tier is refused"
   },
   {
    "id": "atom/kv_transfer/offload/load_wait.py::OffloadLoadWait._wait_for_loads::event.wait(deadline - now)::event_wait#0",
@@ -9256,7 +9268,7 @@
    "peer": "process",
    "why": "the offload load wait holds the step, up to a budget of one tick, for the tier loads it started, woken by the KV progress doorbell or a completion answer",
    "mechanism": "K9",
-   "mechanism_why": "not built in a simulated run: the hook exists only where the configured offload tier loads early (`progress_doorbell.enabled`, `KVConnectorFactory.loads_early`), and the Store shell a simulated run builds declares no early load (`StoreShell.supports_early_load`)"
+   "mechanism_why": "reached only on a real run: a simulated engine on the Mooncake Store runs atom.compass.kv.load_wait.ClockedLoadWait instead, whose hold is an idle point on the LP clock and whose fresh answer takes no wall wait (the simulated worker answers at once); a simulated engine with any other early-loading tier is refused"
   },
   {
    "id": "atom/kv_transfer/offload/load_wait.py::OffloadLoadWait._wait_for_loads::event.wait(max(0.0, deadline - time.monotonic()))::event_wait#0",
@@ -9268,7 +9280,7 @@
    "peer": "process",
    "why": "the offload load wait, holding the step, waits for the completion answer it requested after a doorbell ring",
    "mechanism": "K9",
-   "mechanism_why": "not built in a simulated run: the hook exists only where the configured offload tier loads early (`progress_doorbell.enabled`, `KVConnectorFactory.loads_early`), and the Store shell a simulated run builds declares no early load (`StoreShell.supports_early_load`)"
+   "mechanism_why": "reached only on a real run: a simulated engine on the Mooncake Store runs atom.compass.kv.load_wait.ClockedLoadWait instead, whose hold is an idle point on the LP clock and whose fresh answer takes no wall wait (the simulated worker answers at once); a simulated engine with any other early-loading tier is refused"
   },
   {
    "id": "atom/kv_transfer/offload/mooncake_store/async_lookup.py::_RenewalExpiryAlarm.arm::threading.Thread( target=self._run, name=\"store-renew-alarm\", daemon=True )::thread_start#0",

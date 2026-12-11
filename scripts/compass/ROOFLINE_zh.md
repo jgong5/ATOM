@@ -21,7 +21,7 @@
 | 卡的 datasheet；跨节点的 KV 链路 | `--device`，在 `atom/compass/devices/` 下；`--network`，在 `atom/compass/networks/` 下 | 树里自带 |
 | 卡的平台读数 | store，没有则用 [laws/platform_readings/](laws/platform_readings/) 下提交的副本 | 在两张卡上跑 `compass measure device` 和 `compass fit device`，做法见 QUICKSTART 的 [Environment](QUICKSTART.md#environment) |
 | 每种实例配置的显存读数 | `--store` 指定的 store | 在它的卡上跑 `compass measure memory`（[第 1 步](#1-显存读数)） |
-| prefill 卸载到 Mooncake Store 时，Store 的计价条目 | `--mooncake-store` | 拟合自这一对的 1P1D 录制（[PD_CONFIG_SEARCH_zh.md 第 3 步](PD_CONFIG_SEARCH_zh.md#3-按-perry-方法校准每一对-pd-两侧)） |
+| prefill 卸载到 Mooncake Store 时，Store 的计价条目 | `--mooncake-store` | 拟合自这一对的 1P1D 录制，[PD_CONFIG_SEARCH_zh.md 第 3 步](PD_CONFIG_SEARCH_zh.md#3-用-irsw4-校准每一对-pd-两侧) 在这一对的 IRSW4 校准（这一对的设计过的真实 1P1D 录制，用 IRSW4 的工具拟合）之外拟合它 |
 
 `compass run --step-roofline <flags> --check <side> -- <ATOM args>` 列出该侧缺的每项输入以及生成它的命令，缺任何一项时退出码为 1。在这份清单和退出码之外，它还列出 roofline 在这些参数构建的模型上无法归类的每个模块（[FAQ](#faq)）。
 

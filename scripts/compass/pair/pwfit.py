@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: MIT
-"""pwfit.py WAKES_REAL.json.gz : pbaddpf step 2, COMPASS_P_WAKE fit (CAL only: runs/cal points + runs/addp pbadd; no Cell C).
+"""pwfit.py OUT STORE_ENTRY : pbaddpf step 2, COMPASS_P_WAKE fit (CAL only: runs/cal points + runs/addp pbadd; no Cell C).
+
+The wakes are OUT/derived/wakes.json.gz (derive_start.py wakes over the records a pair config's `params.p_wake.records`
+names); the lookup law is STORE_ENTRY's, the Mooncake Store run-file entry the records' Store is priced by. Writes the params the `=>` line
+prints, at its precision, to OUT/params/p_wake.json, the file COMPASS_P_WAKE takes.
 
 Model (one sleeping-group wake of a P DP member, the engine's input pull at `pull`): the request's Store lookup, offered by the
-engine's input thread, answers L(n) after its offer (the run's own CAL lookup law: lookup_s = [L0, per_key], keys = n // 256);
-the tick's prefillable probe runs `a` after the pull and its Phase 2 lookup check `b(n) = b0 + b1 * n` after the pull. With the
-offer at the pull (the engine's get waits for the input thread's offer: 'slow get', in_get - in_put >= 0.2 ms):
+engine's input thread, answers L(n) after its offer (the entry's lookup law: lookup_s = [L0, per_key], keys = n // its
+chunk_tokens); the tick's prefillable probe runs `a` after the pull and its Phase 2 lookup check `b(n) = b0 + b1 * n` after the
+pull. With the offer at the pull (the engine's get waits for the input thread's offer: 'slow get', in_get - in_put >= 0.2 ms):
   C  L <= a          the probe sees the answer: own cost exchanged at the first tick (an odd remainder <= 32768 is cut)
   A  a < L <= b(n)   the probe sees it in flight (no cost: vacuous FIRE), Phase 2 sees it answered: admitted whole
   B  L > b(n)        Phase 2 defers it: the group runs a dummy first
@@ -15,17 +19,18 @@ at 0) holding a lookup (n >= 513). Prints the per-segment outcome table, the fea
 the chosen values and LOSO over the segments with such wakes."""
 
 import gzip
+import hashlib
 import json
 import statistics as st
 import sys
 from collections import Counter, defaultdict
+from pathlib import Path
 
-L0, LK = (
-    0.00037154573629427667,
-    2.2528892989848617e-06,
-)  # lookup_s of the CAL Store entry (mooncake_store_entry.json)
-L = lambda n: L0 + LK * (n // 256)
-with gzip.open(sys.argv[1], "rt") as fh:
+wakes, entry = Path(sys.argv[1], "derived", "wakes.json.gz"), Path(sys.argv[2])
+store = json.loads(entry.read_text())
+(L0, LK), KEY = store["lookup_s"], store["chunk_tokens"]
+L = lambda n: L0 + LK * (n // KEY)
+with gzip.open(wakes, "rt") as fh:
     R = json.load(fh)
 R.sort(key=lambda r: (r["run"], r["recv"]))
 prev = {}
@@ -133,8 +138,15 @@ print(
     f"  feasible kappa = b(n) - L(n) in [0, {F['k_hi'] * 1e3:.3f} ms) (tightest fast-get B), median fast-get bound {F['k_hi_med'] * 1e3:.3f} ms; "
     f"chosen kappa = {k_hat * 1e3:.3f} ms (half the median bound)"
 )
+# the params as this line prints them, which is how dsv41_cal1 was written into the tree
+params = {
+    "probe_s": float(f"{a_hat:.6f}"),
+    "phase2_s": float(f"{L0 + k_hat:.9f}"),
+    "phase2_per_token_s": float(f"{LK / KEY:.6e}"),
+}
 print(
-    f"  => probe_s = {a_hat:.6f}, phase2_s = {L0 + k_hat:.9f}, phase2_per_token_s = {LK / 256:.6e}"
+    f"  => probe_s = {params['probe_s']:.6f}, phase2_s = {params['phase2_s']:.9f}, "
+    f"phase2_per_token_s = {params['phase2_per_token_s']:.6e}"
 )
 ok, n = predict(W, a_hat, k_hat)
 print(f"  in-sample slow-get outcome agreement {ok}/{n}")
@@ -155,3 +167,19 @@ c = Counter((w["rank"], w["out"]) for w in fast)
 print(
     f"\nresidual (fast get, outside the model): {len(fast)} of {len(W)} wakes; outcomes by rank {dict(sorted(c.items()))}"
 )
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+out = Path(sys.argv[1], "params", "p_wake.json")
+out.parent.mkdir(exist_ok=True)
+fitted = {
+    "lookup_s": [L0, LK],
+    "chunk_tokens": KEY,
+    "inputs": {str(f): sha256(f) for f in (wakes, entry)},
+}
+with open(out, "w") as fh:
+    json.dump(params | {"fit": fitted}, fh, indent=1)
+print(out, "written")

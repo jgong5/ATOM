@@ -89,7 +89,7 @@ P/D ones. For a P/D recipe:
   write a space file per concurrency.
 - **The KV link and the Store.** `machine.network` names the link the KV moves
   over between nodes, and `mooncake_store` the Store's entry, each fitted to a
-  1P1D record of the pair ([step 3](#3-calibrate-each-side-pair-by-perrys-method)).
+  1P1D record of the pair ([step 3](#3-calibrate-each-side-pair-by-irsw4)).
 - **What an instance takes from its node** departs, with its reason, as ADVICE.md's
   [What a space file leaves out](ADVICE.md#what-a-space-file-leaves-out) says; on
   a multi-node recipe also its addresses, ports, card selection and NIC and
@@ -111,24 +111,28 @@ compass advice SPACE OUT
 With nothing calibrated no point is simulated: each candidate keeps a state of
 ADVICE.md's [table](ADVICE.md#each-candidates-state), and the results read
 `No recommendation`. Every shape over one side pair takes the same verdicts.
-Where a P/D candidate's side lacks a law, its `made by:` line is not Perry's
-method:
+Where a P/D candidate's side lacks a law, its `made by:` line is not a side
+pair's default calibration, IRSW4: designed real 1P1D records of the pair,
+fitted by IRSW4's tools
+([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
+[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
+Until [#4692](https://github.com/jgong5/ATOM/issues/4692) lands, it prints:
 
-- with both sides on one node's cards, a `calibrate.sh` command, which records
-  the pair but is not the designed route (ADVICE.md's xPyD section);
+- with both sides on one node's cards, a `calibrate.sh` command, the older
+  route, which records the pair but is not IRSW4 (ADVICE.md's xPyD section);
 - with the pair wider than one node, `no calibrate.sh command:` and the cards it
   takes beside a node's.
 
 Either way, step 3 calibrates the pair. Report each state as printed; a refusal
 goes to the [FAQ](#faq-refusals-and-hangs) and to the user.
 
-## 3. Calibrate each side pair by Perry's method
+## 3. Calibrate each side pair by IRSW4
 
 The [Ruling on #4483](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129)
 calibrates a P/D side pair by PerryZhang01's IRSW4
 ([#4479](https://github.com/jgong5/ATOM/issues/4479)): designed real 1P1D records
-of the pair, fitted by [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md). Until
-[#4492](https://github.com/jgong5/ATOM/issues/4492) lands its commands, `compass
+of the pair, fitted by [pair/](pair/README.md). Until
+[#4692](https://github.com/jgong5/ATOM/issues/4692) lands its command, `compass
 advice` prints none of them, and the runs below are made by hand. Each takes the
 target's GPUs under the team's allocation (on pit2, a `gpool` lease, released
 when the run ends). Show the user each run with its cards and the time it took
@@ -139,11 +143,11 @@ in the complete case, and start one only on the user's yes.
 | The target stack's platform readings, as QUICKSTART's [Environment](QUICKSTART.md#environment) says | two idle cards | 2 cards, about 20 min a stack |
 | Cell B records: the designed segments on one deployment of the pair | P's on one node, D's on another | 10 cards; two records, 1.0 h and 1.5 h |
 | Load records: the pair at a load, 900 s | as above | 10 cards; two, 1.6 h and 1.7 h |
-| The decode side's step law, one server, designed by wuhuikx/LLM-Booster#739 | D's | 8 cards, 1 h |
+| The decode side's step law: no run, fitted from the records above (item 4) | none | a run of its own: one D server designed by wuhuikx/LLM-Booster#739, 8 cards, 1 h |
 | Per concurrency: the pair at it, 900 s | as above | 10 cards, 1.5 to 2.5 h each |
 | Each side's memory readings | the side's | the check prints the command once the laws exist |
 
-1. **Cell B records.** The segments come from Perry's generator
+1. **Cell B records.** The segments come from IRSW4's generator
    (LLM-Booster#799's package, `tools/recording/design/design_b.py`), sized to the
    pair's deployment. One real deployment of the pair serves them one after
    another, each segment's client in its own directory beside the record, holding
@@ -166,13 +170,19 @@ in the complete case, and start one only on the user's yes.
    --stop`.
 3. **The prefill side's laws**, on CPUs: `compass fit host` and `compass fit
    steps` on the Cell B and load records with the flags of
-   [fit/dsv41_irsw4/](fit/dsv41_irsw4/README.md)'s `fit_host.sh` and
-   `fit_steps.sh`, `router_s` and `kv_write_req_s` as stated hops, then its admit,
+   [pair/](pair/README.md)'s `dsv41.json` prefill fits, as `fit.sh` builds them,
+   `router_s` and `kv_write_req_s` as stated hops, then its admit,
    start and wake parameters. Behind an encoding ingress, as the recipe's
    tokenizing one in front of the router, the host law is fitted per concurrency
    instead (item 5).
-4. **The decode side's step law**: [calib/README.md](calib/README.md)'s steps 1
-   to 8 on one server under the decode side's arguments.
+4. **The decode side's step law**, on CPUs: `compass fit steps` on the Cell B
+   and load records' `decode/`, as IRSW4's
+   [recipe](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7452110254)
+   fitted DeepSeek-V4.1's (`sD_A`, under `COMPASS_FIT_MOE_FOLDS=covered
+   COMPASS_PREFILL_LABEL=record COMPASS_FIT_GRADED_ONLY=1`, about 54 min). The
+   complete case took it instead from a designed one-server calibration,
+   [calib/README.md](calib/README.md)'s steps 1 to 8 under the decode side's
+   arguments.
 5. **Per concurrency**, from that concurrency's record:
    - behind an encoding ingress, as the recipe's, the ingress term and the
      prefill side's host law: `compass fit ingress` on the stamps the record's
@@ -192,7 +202,8 @@ in the complete case, and start one only on the user's yes.
      `scripts/compass/rdma_link.py` fits a link from a benchmark of the two nodes.
 
 A law is keyed by the ATOM source its records ran, so record and fit at the head.
-Which IRSW4 switches a searched point runs under is #4492's to state; the
+Which IRSW4 switches a searched point runs under is
+[#4693](https://github.com/jgong5/ATOM/issues/4693)'s to state; the
 complete case ran each point under the switches its fits wrote.
 
 ## 4. Search
@@ -284,7 +295,7 @@ run reads each side's laws at its own build
 ([#4507](https://github.com/jgong5/ATOM/issues/4507)), which the case's tree did
 before the head.
 
-**The calibration**, by step 3 on two nodes:
+**The calibration**, by step 3 on two nodes but for the decode side's step law (item 3):
 
 1. **Cell B records**, P on two cards of one node and D on all eight of another
    (`gpool acquire -g 2,8`), D with one API server, a 32 GiB Store.
@@ -307,8 +318,9 @@ before the head.
    Into `perry/ours/fitout/cbfit3/`: step law `0dbfda21825c`, host laws
    `1c27c06439b7`, `6aed8a79fbd7` and `e7b022bef62f` for c512, c768 and c1280, and
    `switches.env`.
-3. **The decode side's step law**, `99ebcdbb7777`: one D DEP8 server
-   (`calD/calD_go.sh`; record and fit in `calD/calD_f1_080215/`). Each
+3. **The decode side's step law**, `99ebcdbb7777`: a designed one-server
+   calibration of one D DEP8 server, where step 3 fits it from the pair's
+   records (`calD/calD_go.sh`; record and fit in `calD/calD_f1_080215/`). Each
    concurrency's decode host law, link and Store entry are its 1P1D record's
    (`fitsL/recP2D8b_c<C>/`).
 4. **A check against real runs** before the search, each request paired with its
@@ -360,7 +372,7 @@ recipe's own tree this way. Its record is `ALIGNMENT.md` in the case's directory
 `/share_nfs/xingjche/c512opt/`, from which its files below are named.
 
 **When it applies**: the user's tree prints another digest than the head's.
-`scripts/compass/fit/dsv41_irsw4/digest.py` computes one without importing ATOM. It
+`scripts/compass/pair/digest.py` computes one without importing ATOM. It
 reads a commit's `atom/` as `git archive` ships it into an empty directory `$D`, as
 the check reads the head (`atom/compass/run/__init__.py::committed_atom_digest`),
 and the `run/__init__.py` whose `COMPASS_ONLY` it leaves out: the tree's own, or the
@@ -368,7 +380,7 @@ head's for a tree without Compass:
 
 ```bash
 mkdir -p $D && git -C $T archive <commit> atom | tar -x -C $D
-python3 $T/scripts/compass/fit/dsv41_irsw4/digest.py $D/atom $T/atom/compass/run/__init__.py
+python3 $T/scripts/compass/pair/digest.py $D/atom $T/atom/compass/run/__init__.py
 ```
 
 The case's, in a CPU container:
@@ -434,7 +446,7 @@ refuses every candidate, `... has ATOM digest <its>, and the head, ..., has
 <the head's>: only the head is supported` (`atom/compass/drive/reuse.py::refuse_another_tree`).
 So each step runs by its own command, from a `snapshot.sh` tree of the aligned commit:
 
-1. **The calibration** of [step 3](#3-calibrate-each-side-pair-by-perrys-method),
+1. **The calibration** of [step 3](#3-calibrate-each-side-pair-by-irsw4),
    with the cards and times of its table. Each instance's `run.json` states its
    tree's digest (`host_key.atom`), a fit keys its laws by it
    (`atom/compass/fit/samples.py`), and a run looks them up at its own
@@ -474,7 +486,7 @@ classification above; if the digest still moves, a new calibration.
 | `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support EPLB` | the branch's DeepSeek-V4.1 refuses EPLB; ROCm/ATOM PR 3186 (`4dd0e47c7`) brings it upstream and is not on the branch | ask the user: depart from `--enable-eplb`, `--eplb-config` and `ATOM_EPLB_MAX_REBALANCES`, or leave the candidate out |
 | `refused: ... does not support pipeline parallel` or `context parallel` | the model refuses the shape | a result: the shape stays out |
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/pull/4411)) | record the decode side with one; the branch models no several API servers, which the complete case's tree did |
-| `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | a printed calibration records the pair on one node | [step 3](#3-calibrate-each-side-pair-by-perrys-method), by hand on two nodes |
+| `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | a printed calibration records the pair on one node | [step 3](#3-calibrate-each-side-pair-by-irsw4), by hand on two nodes |
 | a simulated point at 768 clients or more makes no progress; aiperf ends its warmup on connection resets, and the router logs `router LP: released ... has not reached the router` | the router's HTTP listener takes std's backlog of 128 (`atom/mesh/src/server.rs`), which the first sends overrun | the branch has no fix; the complete case's tree asked for 65535 |
 | a run refuses `... state 2 stacks, and one run reads one platform` | the sides' laws ran two aiter builds and no `--stack` names the platform (`atom/compass/drive/runfile.py::spec`) | name `--stack`: each side then reads its laws at its own build ([#4507](https://github.com/jgong5/ATOM/issues/4507)) |
 | the real run's prefill logs `error: -800` on Store reads | Mooncake Store read failures ([#4505](https://github.com/jgong5/ATOM/issues/4505)) | grade the windows before them ([step 5](#5-before-trusting-the-ranking)) |
@@ -483,8 +495,8 @@ ADVICE.md's [Traps](ADVICE.md#traps) list the refusals every search meets.
 
 ## Limits
 
-- A P/D side pair's calibration is by hand until
-  [#4492](https://github.com/jgong5/ATOM/issues/4492) lands its commands.
+- A P/D side pair's IRSW4 calibration is by hand until
+  [#4692](https://github.com/jgong5/ATOM/issues/4692) lands its command.
 - One API server a side: nothing under `atom/compass/` models a side's several,
   `compass record` refuses an `--api-server-count` above 1
   ([#4411](https://github.com/jgong5/ATOM/pull/4411)), and the check passes one
