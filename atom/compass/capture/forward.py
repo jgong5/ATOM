@@ -1743,11 +1743,13 @@ def _build_runner(config, fake_mode):
 
     The group already exists at its width, warmup would run a forward of its
     own, the checkpoint is ATOM's empty dummy (built and post-processed, no
-    shard opened, under `_patches`), and the declared device's memory is all
-    free.
+    shard opened, under `_patches`), the declared device's memory is all
+    free, and the graphs' keys state the quantization pinned as the target's
+    build leaves it, before ATOM builds the drafter (`pin_quantization`).
     """
     from aiter.ops import attention
 
+    from atom.compass.run.step_grid import pin_quantization
     from atom.model_engine.model_runner import DeviceMemoryReadings, ModelRunner
     from atom.utils import h2d
 
@@ -1760,6 +1762,11 @@ def _build_runner(config, fake_mode):
     class _CapturedRunner(ModelRunner):
         def _setup_device_and_distributed(self, rank, config):
             self.device = torch.device("cuda:0")
+
+        def _build_and_load_model(self, config, model_class, device):
+            model = super()._build_and_load_model(config, model_class, device)
+            pin_quantization(config)
+            return model
 
         def _maybe_warmup(self):
             return
