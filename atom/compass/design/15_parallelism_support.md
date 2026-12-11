@@ -938,11 +938,16 @@ CPU-only path (`08` D43.1).
 - **The DP `max`-over-ranks rule is unmeasured.** `01`'s 0.06% figure is a TP result. What
   the spread across DP ranks actually is — and therefore how much the padding to
   `unified_bs` costs — has not been measured. **T67**.
-- Nothing here covers **PCP / DCP** (`pcp_size`, `dcp_world_size`), which appear in the
-  topology and in `03`'s note that `hash_block_size = block_size × dcp_world_size`. They
-  are out of scope for v1 (`16` D95 lists DCP after it), and recorded so they are not
-  discovered late. `17` D100 describes DCP's correction as an optional recipe of the step
-  fit backend, also after v1.
+- **PCP / DCP** (`pcp_size`, `dcp_world_size`), which appear in the topology and in
+  `03`'s note that `hash_block_size = block_size × dcp_world_size`, were out of scope for
+  v1 (`16` D95 lists DCP after it). Where the code stands since: the memory readings are
+  keyed by both widths (`run/memory.py`); a step linear law states each width above one in
+  its engine config, so a run at another refuses it (`run/step_grid.py::keyed`); a step
+  grid bundle refuses both, and `measure ops` and the capture of a split prefill (#4632)
+  refuse PCP; the step roofline prices a split prefill only for a model with a PCP form
+  (`run/modules.py::PCP_FORMS`, DeepSeek-V4's), and refuses any other by name, and a
+  context kind whose share it does not price (`CONTEXT_KINDS`) by its kind.
+  `17` D100 describes DCP's correction as an optional recipe of the step fit backend.
 
 ---
 

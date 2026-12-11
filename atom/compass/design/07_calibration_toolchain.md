@@ -2110,7 +2110,7 @@ The layouts and the step kinds no vector fits:
 | DP dummy forwards, and decodes beside a prefilling peer | no record fits either: a dummy rank gives no row, and a step whose ranks fall to different vectors is cut (`step_linear_fit.py::_groups`); T131 |
 | a pipeline stage | prefill from the record list's trace runs, each stage reduced on its own ([`09` D54.1](09_fitting_and_law_selection.md#d541-a-step-linear-law-of-a-pipeline-stage)); designed load at a stage and a stage's decode, T129 |
 | a 1P1D side | [`19` D123](19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration): IRSW4's designed real 1P1D records of the side pair and its fits, from `scripts/compass/pair/`, not designed load on one server (T121, settled) |
-| context parallel | decode: the law's engine config states the width and the DCP knobs (`atom/compass/run/step_grid.py::keyed`), so a run at another refuses it (`run/__init__.py::refuse_unfitted_law`); prefill: out, the fit refuses it (`step_linear_fit.py::refuse_context_parallel`) |
+| context parallel | the law's engine config states each width above one, decode with the DCP knobs and prefill with whether the routed experts shard over its group (`ATOM_PCP_MOE_MERGE`) (`atom/compass/run/step_grid.py::keyed`), so a run at another refuses it (`run/__init__.py::refuse_unfitted_law`). A split prefill is fitted on the step's own columns, its coefficients carrying each rank's round-robin share at that width. `calibrate.sh` makes no PCP law (`drive/lacking.py::calibrate_inputs`): the designed calibration does |
 
 ### Reason
 

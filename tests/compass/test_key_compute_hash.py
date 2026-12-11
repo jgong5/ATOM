@@ -60,10 +60,6 @@ LEFT_OUT = {
         "resolved from the KV cache's dtype, the speculative method and the "
         "draft's config.json, which `keyed` names"
     ),
-    "prefill_context_parallel_size": (
-        "a run priced by a step law or grid refuses a width other than 1, the one "
-        "both are measured at"
-    ),
     "compilation_config.use_cudagraph": (
         "picks no kernel: ATOM reads it only to refuse a compiled buffer write"
     ),

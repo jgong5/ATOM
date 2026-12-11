@@ -155,6 +155,37 @@ def test_fp4_kv_is_m3_and_v41_only():
         _check_fp4_kv("fp4", is_m3=False, is_v41=False)  # every other model
 
 
+#: The KV and index caches that are not FP4, at which M3 is held to its
+#: context-parallel refusal all the same.
+UNQUANTIZED = [
+    {"kv_cache_dtype": "bf16", "index_cache_dtype": "bf16"},
+    {"kv_cache_dtype": "fp8", "index_cache_dtype": "fp8"},
+]
+WIDTHS = [
+    ({"decode_context_parallel_size": 2}, "decode-context-parallel-size 2"),
+    ({"prefill_context_parallel_size": 2}, "prefill-context-parallel-size 2"),
+]
+
+
+@pytest.mark.parametrize("caches", UNQUANTIZED, ids=["bf16", "fp8"])
+@pytest.mark.parametrize(("width", "match"), WIDTHS, ids=["dcp2", "pcp2"])
+def test_context_parallelism_is_refused_at_every_cache_dtype(caches, width, match):
+    check(**caches)  # width 1 runs
+    with pytest.raises(ValueError, match=match):
+        check(**caches, **width)
+
+
+@pytest.mark.parametrize("caches", UNQUANTIZED, ids=["bf16", "fp8"])
+@pytest.mark.parametrize("width", [w for w, _ in WIDTHS], ids=["dcp2", "pcp2"])
+def test_the_bridges_keep_their_own_context_parallelism(caches, width):
+    check(plugin_mode=True, **caches, **width)
+
+
+def test_a_minimax_m3_config_at_pcp_2_refuses_at_startup(monkeypatch):
+    with pytest.raises(ValueError, match="prefill-context-parallel-size 2"):
+        _m3(monkeypatch, hf=sparse_hf(), prefill_context_parallel_size=2)
+
+
 @pytest.mark.parametrize(
     ("kv", "index", "want"),
     [

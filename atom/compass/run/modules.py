@@ -309,11 +309,16 @@ first of each class comes back as an `unclassified` module named by class
 and path, which the backend refuses. Each module carries the index of the
 decoder layer it sits in, read off its path.
 
-Under prefill context parallelism (`_pcp`), DeepSeek-V4's split prefill: each
-module carries the group's width (`Module.pcp`) but those that run on every
-row, the compressors' pooling (their norms), and after the last gather the
-LM head and the modules `compute_logits` runs. The walk adds the gathers over
-the group (`pcp_gather`), each at the bytes a row it sends: each attention's
+Under prefill context parallelism (`_pcp`), a model's split prefill where it
+has a PCP form (`PCP_FORMS`, by its root class): each module carries the
+group's width (`Module.pcp`) but those that run on every row, after the last
+gather the LM head and the modules `compute_logits` runs and those its form
+names, and the walk adds its form's gathers over the group (`pcp_gather`).
+A kind whose work reads a request's context or carries its state across tokens
+(`CONTEXT_KINDS`) is priced on a rank's share only where the roofline prices
+that share (`step_roofline.PCP_SHARED`); any other refuses the step by its kind.
+DeepSeek-V4's form (`_v4_pcp`): the compressors' pooling (their norms) on every
+row, and its gathers, each at the bytes a row it sends: each attention's
 extend K and the positions its window write addresses, an fp8 cache's packed
 NoPE and bf16 rope (`DeepseekV4Attention._sparse_attention`), a bf16 cache's
 KV; each layer's compressor projections, in bf16, where it compresses
@@ -321,8 +326,9 @@ KV; each layer's compressor projections, in bf16, where it compresses
 (`DeepseekV4ForCausalLM.forward`). The routed experts, where
 `ATOM_PCP_MOE_MERGE` shards them over the group too, gather the group's
 routed rows themselves (`_moe`). Any other model under it holds one
-unclassified module named for it (`PCP`), and V4 one for each setting its
-split prefill is not priced under: a drafter, two-batch overlap.
+unclassified module named for it (`PCP`), and a model with a form one for each
+setting its split prefill is not priced under (a drafter, two-batch overlap)
+and each context kind without a split form.
 """
 
 import dataclasses
@@ -490,8 +496,29 @@ PCP = (
     "prefill context parallelism (each rank's share of a split prefill and "
     "the gathers over its group)"
 )
-#: The model whose split prefill is priced, and its compressor.
+#: DeepSeek-V4's root, whose split prefill is priced (`PCP_FORMS`), and its
+#: compressor.
 V4_ROOT, V4_COMPRESSOR = V4 + "DeepseekV4ForCausalLM", V4 + "Compressor"
+#: The kinds whose work reads a request's context, or carries a state or a
+#: window across its tokens: on a rank of a split prefill each needs the share
+#: of it that rank runs (`step_roofline.PCP_SHARED`), and is refused by its kind
+#: where the roofline prices none (`_pcp`).
+CONTEXT_KINDS = (
+    "attention",
+    "block_attention",
+    "block_sparse_attention",
+    "conv",
+    "dsa_index",
+    "index_keys",
+    "kda",
+    "kpool_index",
+    "linear_attention",
+    "markov",
+    "mla_attention",
+    "mla_up",
+    "qsa_attention",
+    "sparse_attention",
+)
 #: The bytes of a position, which ATOM holds in int64.
 POSITION = 8
 
@@ -627,35 +654,55 @@ def _dp_head(head: Module) -> Module:
 
 def _pcp(tree, found: list[Module]) -> list[Module]:
     """`found`, the modules of `tree` on a rank of a prefill context-parallel
-    group (module docstring): DeepSeek-V4's split prefill, or an unclassified
-    module for each reason it is not priced."""
+    group (module docstring): its model's split prefill as its PCP form lays it
+    out (`PCP_FORMS`), or an unclassified module for each reason it is not
+    priced: a model with no form; with one, each setting no form is priced
+    under, and each context kind the roofline prices no share of
+    (`CONTEXT_KINDS`, `step_roofline.PCP_SHARED`)."""
+    from atom.compass.backends.step_roofline import PCP_SHARED
     from atom.config import get_current_atom_config
     from atom.distributed.pcp_utils import get_pcp_world_size
 
-    if not _is(tree, V4_ROOT):
+    form = next((f for root, f in PCP_FORMS.items() if _is(tree, root)), None)
+    if form is None:
         return found + [Module(PCP, UNCLASSIFIED)]
     config = get_current_atom_config()
     unpriced = {
         "a drafter": config.speculative_config is not None,
         "two-batch overlap": config.enable_tbo,
     }
-    if why := [w for w, on in unpriced.items() if on]:
+    why = [f"with {w}" for w, on in unpriced.items() if on]
+    unshared = (m.kind for m in found if m.kind in CONTEXT_KINDS)
+    why += [
+        f"over {kind}, whose share of a split prefill is not priced"
+        for kind in dict.fromkeys(unshared)
+        if kind not in PCP_SHARED
+    ]
+    if why:
         return found + [
-            Module(f"prefill context parallelism with {w}", UNCLASSIFIED) for w in why
+            Module(f"prefill context parallelism {w}", UNCLASSIFIED) for w in why
         ]
     width = get_pcp_world_size()
-    pooled = {f"{n}.norm" for n, m in tree.named_modules() if _is(m, V4_COMPRESSOR)}
+    whole, gathers = form(tree, width)
 
     def split(m: Module) -> Module:
-        # On every row: the compressors' pooling, and after the last gather
-        # `compute_logits` and the LM head.
-        whole = m.logits or m.kind == "lm_head" or m.name in pooled
-        return m if whole else dataclasses.replace(m, pcp=width)
+        # On every row: after the last gather `compute_logits` and the LM head,
+        # and those the form names.
+        on_every_row = m.logits or m.kind == "lm_head" or m.name in whole
+        return m if on_every_row else dataclasses.replace(m, pcp=width)
 
-    return [split(m) for m in found] + _pcp_gathers(tree, width)
+    return [split(m) for m in found] + gathers
 
 
-def _pcp_gathers(tree, width: int) -> list[Module]:
+def _v4_pcp(tree, width: int) -> tuple[set[str], list[Module]]:
+    """DeepSeek-V4's PCP form over a group of `width` ranks: the modules that
+    run on every row, its compressors' pooling (their norms), and its gathers
+    (`_v4_pcp_gathers`)."""
+    pooled = {f"{n}.norm" for n, m in tree.named_modules() if _is(m, V4_COMPRESSOR)}
+    return pooled, _v4_pcp_gathers(tree, width)
+
+
+def _v4_pcp_gathers(tree, width: int) -> list[Module]:
     """The gathers of DeepSeek-V4's split prefill over its prefill
     context-parallel group of `width` ranks, each at the bytes a row it sends
     (module docstring)."""
@@ -680,6 +727,14 @@ def _pcp_gathers(tree, width: int) -> list[Module]:
             where = f"{name}.compressors.pcp_gather"
             found.append(Module(where, "pcp_gather", (row,), **at))
     return found
+
+
+#: Each model whose split prefill the roofline prices under prefill context
+#: parallelism, by its root class: its PCP form, which given the tree and the
+#: group's width names the modules that run on every row beside the LM head and
+#: `compute_logits`, and lays out the gathers over the group (module docstring).
+#: A model's form joins it where ATOM splits its prefill (`ForwardContext.pcp_split`).
+PCP_FORMS = {V4_ROOT: _v4_pcp}
 
 
 def drafter(config):
