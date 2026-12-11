@@ -8,7 +8,7 @@ command that made the shipped artifact, its inputs and its outputs.
 
 | Artifact (shipped) | Switch | Made by |
 |---|---|---|
-| Law set `v2gA_h0bsq_r3kpsC` (not in the tree: a store dir + `.laws` token list) | the run's law file | `fit_host.sh` + `graft_law.py` (r3k → r3kps), `fit_steps.sh` + `graft_law.py` (r3kps → r3kpsC) |
+| Law set `v2gA_h0bsq_r3kpsC` (not in the tree: a store dir + `.laws` token list) | the run's law file | the four fits `fit.sh` builds from `dsv41.json`; the P host refit + `graft_law.py` (r3k → r3kps), the P step refit + `graft_law.py` (r3kps → r3kpsC) |
 | `atom/compass/admit_params/dsv41_cal2.json` | `COMPASS_HTTP_ADMIT=dsv41_cal2` | `fit_admit.py`, `fit_loop.py`, `mk_admit_params.py` |
 | `compass_harness/compass_harness/aiperf_start_params/dsv41_cal2.json` | `COMPASS_HARNESS_AIPERF_START=dsv41_cal2` | `aps_fit.py`, `mk_aps_params.py` |
 | `P_WAKE_PARAMS["dsv41_cal1"]` in `atom/compass/run/__init__.py` | `COMPASS_P_WAKE=dsv41_cal1` | `pwfit.py` |
@@ -31,6 +31,64 @@ file's sha256 and a step-by-step recipe, is described in LLM-Booster#799 (`compa
 - The law fits read the records at whatever path they are given and write that path into the entries' provenance;
   `repro_compare.py --map` reads a copy's path as the original's.
 
+## Both sides' laws from a config: `fit.sh`
+
+```bash
+MODEL=<the checkpoint> STORE=<the store> scripts/compass/pair/fit.sh OUT scripts/compass/pair/dsv41.json [TREE]
+```
+
+`fit.sh` fits a side pair's four laws, each side's step linear law and host law, into the store from the pair's
+records, by the `compass fit` commands it builds from the config's `fits`. From `dsv41.json` it builds, word for word,
+the four that fitted `v2gA_h0bsq_r3kpsC`'s entries: the prefill side's, run by `fit_host.sh` and `fit_steps.sh` (section
+1), and the decode side's, by `fit_v2g.sh`'s jobs `hD_h0` and `sD_A` (`tests/compass/test_pair_fit.py`).
+
+- **OUT** holds the records: `OUT/<record>/real/`, the `deploy.sh record` directory with its `prefill/` and `decode/`;
+  `OUT/<record>/<point>/artifacts/client_run.json`, each point's client run; `OUT/<record>/jit_<point>.txt`, each
+  point's JIT gate. A point whose gate names a file is left out of every fit.
+- **TREE** runs `compass fit`, by default the tree `fit.sh` is in. A TREE whose ATOM digest (`digest.py`) is not the one
+  the records ran at, each record's `run.json` `host_key.atom`, is refused.
+- **`MODEL`** is the checkpoint the records served (required); **`STORE`** the store the laws are published into
+  (default `OUT/store`).
+- Each fit runs under its `env` and `COMPASS_ACCEPT_JIT_BUILDS=1`, every other `COMPASS_` variable unset, into
+  `OUT/fit/<side>/<kind>/`: `argv.txt` and `env.txt`, what it ran; `log`; `DONE`, `rc=<rc> <s> s token=<token>`; `out/`.
+- Before any fit runs it refuses an existing `OUT/fit`, a missing record or client run, and a config key it does not
+  read; it stops at the first fit that fails.
+
+The config's `fits`, per side (`prefill`, `decode`) and kind (`host`, `steps`):
+
+| Key | Kind | What `fit.sh` passes |
+|---|---|---|
+| `env` | both | the `COMPASS_` switches the fit runs under |
+| `client_runs` | both | `{record: [point, ...]}`: its records, in order, as the fit's inputs, then `--client-run` for each point |
+| `burst_runs` | host | `{record: [point, ...]}`: `--intake-burst-run` |
+| `stated_hops` | host | `{name: seconds}`: `--stated-hop name=seconds` |
+| `ladder_runs` | steps | `{record: {point: [rung, ...]}}`: `--ladder-run` |
+| `contention_runs` | steps | `{record: [point, ...]}`: `--contention-run` |
+| `flags` | steps | words after the runs; a step fit opens with `--backend step-linear --form history --model MODEL --cold-peer-rows` |
+
+The config's `records` hold `points`: per record, its points in the order they are served, each with its `seed`, an
+agentx point's `warmup` (requests a lane), `store`, the Store's capacity in units of concurrency of
+`store_unit_bytes` each, and `keep_store` where the point keeps the objects the point before it left. `dsv41.json`'s
+are IRSW4's records
+([how they were designed and recorded](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7453753263)), and
+`check`, the reproduction's own record, `hi`'s c307:900 alone.
+
+## The designed segments: `design.py`
+
+```bash
+PYTHONPATH=$T python3 scripts/compass/pair/design.py OUT scripts/compass/pair/dsv41.json \
+  --prefill <the prefill side's ATOM args> --decode <the decode side's ATOM args>
+```
+
+`design.py` writes the designed segments a pair's records serve, each a traces file `client.sh --traces` sends whole
+at its plan's concurrency: `OUT/<segment>.jsonl`, `OUT/plan.json` and `OUT/pbadd.plan.json`. Each side's DP ranks,
+`--max-num-seqs` and capture sizes, the prefill side's step budget and the decode side's acceptance length come from
+its ATOM arguments as ATOM's parser reads them; the rest from the config's `design`, whose keys the script's docstring
+names, each segment with its own. It refuses a `design` key it does not read or lacks, and a pair its design cannot
+pace. From `dsv41.json` and cell X's two sides, as `compass advice` resolves them from
+`scripts/compass/spaces/deepseek-v4.1-cell-x-mi355x-pit2.json`, with OUT `traces_v5`, it writes IRSW4's nine segments
+and two plans byte for byte (`tests/compass/test_pair_design.py`).
+
 ## 1. The law set `v2gA_h0bsq_r3kpsC`
 
 Lineage: `v2gA_h0bsq_r3k` (Cell B, #4292) → `v2gA_h0bsq_r3kps` (P host law 78e61d86647c refitted with
@@ -40,9 +98,11 @@ the parent's byte for byte. The trees' atom digest is 7d7bd41e… for all three 
 for 7df2238af, so the keys and tokens do not move.
 
 ```bash
+# fit_host.sh and fit_steps.sh, each one refit into its own copy of STORE, as the package keeps them
+D=$PKG/tools/repo/scripts/compass/fit/dsv41_irsw4
 # r3k -> r3kps: the P host law (tree cd5fd9683, the one r3kps was fitted on; MODE burst)
 RUNS=$PKG/inputs/runs STORE=$PKG/inputs/store \
-  scripts/compass/pair/fit_host.sh $W/fits/parksave_on $T burst \
+  $D/fit_host.sh $W/fits/parksave_on $T burst \
   'COMPASS_FIT_HOST_QUEUE=8:prefill.E,prefill.W_pre,prefill.E_out;16:prefill.W_inputs,prefill.W_launch,prefill.W_post;4:dummy.E' \
   COMPASS_FIT_HOST_EQUAL_RUNS=prefill.E,prefill.W_pre,prefill.E_out,prefill.W_launch,prefill.W_post \
   COMPASS_FIT_DUMMY_LOOP=1 COMPASS_FIT_ADMIT_PARK=1 COMPASS_FIT_SAVE_POLL=1
@@ -50,7 +110,7 @@ python3 scripts/compass/pair/graft_law.py $W/laws/v2gA_h0bsq_r3k $W/laws/v2gA_h0
   $W/fits/parksave_on --kind host_laws --token 78e61d86647c --same http_intake
 # r3kps -> r3kpsC: the P step law (tree 07db70f49)
 RUNS=$PKG/inputs/runs STORE=$PKG/inputs/store MODEL=/models/dsv41 \
-  scripts/compass/pair/fit_steps.sh $W/fits/c07 $T COMPASS_FIT_COPY_CONTENTION=load
+  $D/fit_steps.sh $W/fits/c07 $T COMPASS_FIT_COPY_CONTENTION=load
 python3 scripts/compass/pair/graft_law.py $W/laws/v2gA_h0bsq_r3kps $W/laws/v2gA_h0bsq_r3kpsC \
   $W/fits/c07 --kind step_linear_law --token 1ef15307edea --fit-env append \
   --label 'P step law 1ef15307edea refit by c2fix_f2p fit_f2p.sh c07'
@@ -62,17 +122,10 @@ python3 scripts/compass/pair/repro_compare.py law $PKG/laws/v2gA_h0bsq_r3kpsC $W
 - Both fits also read each record's D side (`$RUNS/<record>/real/decode`, beside `prefill`): `compass fit host` takes a
   record's `../decode`, and without it the client runs match no request ("client runs [...] name no request this
   record's steps hold").
-- `fit_host.sh OUT TREE MODE [ENV=VAL...]`: `compass fit host` over `$RUNS/{cal,hi}/real/prefill`, the client runs of
-  cal's sd sp b40 b48 pb64 c64:600 c32:600 c16:600 c8:600 and hi's c256:900 c307:900, with burst mode cal's sd b40 b48
-  pb64 as `--intake-burst-run`, stated hops `router_s=0.0015 kv_write_req_s=0.000106`, `COMPASS_FIT_GRADED_ONLY=1`,
-  every other `COMPASS_FIT_*` unset but ENV. Refuses a tree whose atom digest (`digest.py`) is not
-  `EXPECT_ATOM_DIGEST` (default 7d7bd41e…; empty skips the check). Out: `OUT/{store,host,log,env.txt,DONE}`; about
-  150 s.
-- `fit_steps.sh OUT TREE [ENV=VAL...]`: `compass fit steps --backend step-linear --form history --cold-peer-rows
-  --peer-share --keep-peer-tail` over cal + hi, their client runs, cal's ladders ldl/ldl2 (`--ladder-run ... 64`) and,
-  with `COMPASS_FIT_COPY_CONTENTION` set, caladdps c307:900 as `--contention-run`; env `COMPASS_PREFILL_LABEL=record
-  COMPASS_FIT_GRADED_ONLY=1 COMPASS_FIT_MOE_FOLDS=covered COMPASS_FIT_PREFILL_SEQS_HINGE=12`. `MODEL` is the
-  checkpoint dir the law is keyed by. Out: `OUT/{store,steps,log,env.txt,DONE}`; a few minutes.
+- `fit_host.sh OUT TREE MODE [ENV=VAL...]` and `fit_steps.sh OUT TREE [ENV=VAL...]` (the package's README and recipe
+  name their arguments), with the arguments above, run the `compass fit` commands `fit.sh` builds from `dsv41.json`'s
+  prefill `host` and `steps` fits, each into `OUT/store`, a copy of `STORE`, writing the fit dir `graft_law.py` takes,
+  `OUT/{store,host|steps,log,env.txt,DONE}`.
 - `graft_law.py PARENT OUT FIT --kind host_laws|step_linear_law --token TOKEN [--fit-env copy|append] [--label L]
   [--same KEY]`: OUT = PARENT with that one entry replaced by the fit's; `OUT.laws` = `PARENT.laws`; `FIT_ENV.txt` as
   the originals wrote it; refuses a failed fit, a token or entry name that does not match, or any other difference;
@@ -235,12 +288,12 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 | `pwfit.py` | `pbaddpf/tools/pwfit.py` | `b6ff1430f0d478cf…` | reformatted |
 | `rekey.py` | `task-4291/rekey.py` | `29276f4782b6180f…` | header, an unused name; `HOST_TERMS` (jgong5/ATOM#4479) |
 | `digest.py` | `cellb/tools/digest.py` | `fb18cf9902fc0686…` | reformatted |
-| `fit_host.sh` | `cellb/intake/fit_host_q.sh` | `82c0c8f6729b4d32…` | paths as arguments / env |
-| `fit_steps.sh` | `c2fix_f2p/tools/fit_f2p.sh` | `c0ded746da947287…` | paths as arguments / env |
+| `fit.sh` and `dsv41.json` | `cellb/intake/fit_host_q.sh`, `c2fix_f2p/tools/fit_f2p.sh`, `cellb/fit/fit_v2g.sh` (`hD_h0`, `sD_A`) | `82c0c8f6729b4d32…`, `c0ded746da947287…`, `ece70391663ebbf9…` | the four fits' commands built from a config; LLM-Booster#799's package keeps the first two as `fit_host.sh` and `fit_steps.sh`, their paths as arguments |
 | `graft_law.py` | `cellb/intake/mk_h0bsq.py`, `c2fix_f2p/tools/mk_law.sh` | `9e833facc9522892…`, `06478b1246fb9f2f…` | one scripted graft for both, writes the same law dir plus a manifest |
 | `repro_compare.py` | — | — | new |
 | `derive_start.py` | `aiperfstart/tools/extract.py`, `aiperfstart/tools/convmeta.py`, `pbaddpf/tools/wakes.py` | `eb581010ddd0cd38…`, `b03d9d70d90594b7…`, `10647ca66a9b5a93…` | one command a subcommand each; `wakes` reads its DP ranks and chunk grid from the record, where the original held two ranks and a grid of 128 |
 | `derive_common.py` | `cellb/refix/tools/c2common.py` | `8f35ea41b93ecfe3…` | the readers `derive_start.py` and `derive_admit.py` import, `jl`, `plain_or_gz`, `metric`, `profiling` and `is_sim`, on one node's clock, and their writer, `dump` |
 | `derive_admit.py` | `intaketail/tools/cohort2.py`, `intaketail/tools/seg.py` | `3d120514a52cd8dc…`, `ab69c1bd448b6d55…` | one command a subcommand each, a 1P1D record's real side only: the original's simulated side, its `--split`, `--clock`, `--remote`, `--P` and `--off` (Cell C's 2P2D across two nodes) and `seg.py`'s printed bands are left out |
+| `design.py` | the package's `tools/recording/design/design_b.py` (run with `--ldl`), `tools/recording/addp/design_pbadd.py` | `bdcc8c792b59bf64…`, `c076821818dfd194…` | one command for both; each side's sizes read from its ATOM arguments, the rest from the config |
 
-Tests: `python -m pytest tests/compass/test_pair_tools.py tests/compass/test_pair_derive_start.py tests/compass/test_pair_derive_admit.py` (CPU, a few seconds; fixtures are synthetic).
+Tests: `python -m pytest tests/compass/test_pair_*.py` (CPU, a few seconds; fixtures are synthetic).

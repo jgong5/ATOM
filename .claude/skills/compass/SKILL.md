@@ -30,7 +30,7 @@ placeholders, with the cards it takes and its time (Rule 2).
 
 | Backend | Prices each step from | GPU before the first simulation | What its result may claim |
 |---|---|---|---|
-| **step linear laws** | laws fitted on records a real server wrote on the target's GPUs, and host laws; keyed per instance configuration: the model, the platform, the head's ATOM digest, one instance's ATOM arguments and keyed variables | none where a law at the key exists, as for USER_QUICKSTART's committed DeepSeek-V4-Pro laws; else a calibration of each side configuration, hours: a P/D side pair's records take P's cards plus D's, its decode step law D's ([PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4) gives each run's cards and its time in the complete case, whose P DEP2 and D DEP8 take 10 cards) | a prediction: a law is held to real runs before a search reuses it ([D112](../../../atom/compass/design/19_adoption.md#d112-calibrated-data-is-reused-only-when-every-requirement-holds)), a point can be graded against real runs of it (route 4), and each point states its extrapolated share of steps |
+| **step linear laws** | laws fitted on records a real server wrote on the target's GPUs, and host laws; keyed per instance configuration: the model, the platform, the head's ATOM digest, one instance's ATOM arguments and keyed variables | none where a law at the key exists, as for USER_QUICKSTART's committed DeepSeek-V4-Pro laws; else a calibration of each side configuration, hours: a P/D side pair's records take P's cards plus D's, and both sides' laws are fitted from them on CPU ([PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4) gives each run's cards and its time in the complete case, whose P DEP2 and D DEP8 take 10 cards) | a prediction: a law is held to real runs before a search reuses it ([D112](../../../atom/compass/design/19_adoption.md#d112-calibrated-data-is-reused-only-when-every-requirement-holds)), a point can be graded against real runs of it (route 4), and each point states its extrapolated share of steps |
 | **step roofline** | the card's datasheet and probed peaks, and the modules of the model ATOM builds; no host time, each hop at its floor | each side configuration's memory readings, minutes: [ROOFLINE.md, step 1](../../../scripts/compass/ROOFLINE.md#1-memory-readings) gives the cards and the times | ungraded: a lower bound on device time with no host time, so throughput and interactivity read high; it ranks shapes against each other, never against a real run, and sizes no deployment ([ROOFLINE.md](../../../scripts/compass/ROOFLINE.md#what-it-rests-on-and-what-it-leaves-uncharged)) |
 
 A side's other TP, DP or EP is another key: under laws, another calibration; under the
@@ -140,7 +140,8 @@ Each guide's FAQ or Traps lists the refusals met after the first.
 ## Complete cases
 
 - Under laws, `compass-advice`'s [Complete case](../compass-advice/SKILL.md#complete-case):
-  DeepSeek-V4.1-Flash's P/D ratio study by IRSW4, P DEP2 and D DEP8. Its scripts
+  DeepSeek-V4.1-Flash's P/D ratio study by IRSW4, its decode step law from one server
+  instead, P DEP2 and D DEP8. Its scripts
   are bound to its nodes and its tree: read them for parameters, run none.
 - Under the roofline, [ROOFLINE.md's worked case](../../../scripts/compass/ROOFLINE.md#the-worked-case-deepseek-v41-flashs-p-dep4-and-d-dep8):
   one case at 1P1D and 2P1D, then the same shapes as a search, on placeholder readings.

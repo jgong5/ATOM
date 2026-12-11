@@ -45,7 +45,7 @@
 - `atom/compass/design/19_adoption.md` 的 D109 到 D123：命令、空间文件、结果、复用检查和 xPyD。
 - [`scripts/compass/pair/README.md`](../../../scripts/compass/pair/README.md)：
   IRSW4 的拟合工具。
-- [`scripts/compass/calib/README.md`](../../../scripts/compass/calib/README.md)：D 侧用的单机设计校准。
+- [`scripts/compass/calib/README.md`](../../../scripts/compass/calib/README.md)：完整案例的 D 侧用的单机设计校准。
 - 模型自己的指南，比如 DeepSeek-V4.1-Flash 在 MI355X 上的
   [`scripts/compass/DSV41_MI355.md`](../../../scripts/compass/DSV41_MI355.md)，或 MiniMax-M3.1-Flash
   在 pit2 上用 `scripts/compass/pit2/` 的脚本做 1P1D 寻优的 [PIT2.md](PIT2.md)。
@@ -90,19 +90,19 @@ cell X 这一对和 IRSW4 录的参数逐项相同，它等 [#4691](https://gith
 重新建 key 到 head，并用一次真跑检查。其中的重新建 key 不是本 skill 的步骤。
 它进分支之前，cell X 和其他对一样走下面的手工路线；也告诉用户可以选择等那个任务。
 
-按完整案例的做法向用户展示手工路线，每一步都给出卡和时间：
+向用户展示手工路线，每一步都给出卡和它在完整案例里的时间：
 
-1. **D 侧的 step law**：在一台服务上、用 D 侧的参数，走
-   [calib/README.md 第 3 节](../../../scripts/compass/calib/README.md#3-the-steps-with-their-commands) 的步骤，
-   由 `cal_v1.sh` 录制；[`compass-calibration`](../compass-calibration/SKILL.md) skill 带 agent 走这些步骤，
-   包括按这一侧的 TP、DP 或 EP 调整设计。完整案例：一台 D DEP8 服务，8 卡，连同冒烟录制约 1 小时。IRSW4 拟合
-   DeepSeek-V4.1 的 D 侧 law 用的则是这一对的录制。
-2. **这一对的录制**：IRSW4 的设计段，按这一对的部署生成，用这一对的 `deploy.sh record` 跑，另加两个并发下的高负载
+1. **这一对的录制**：IRSW4 的设计段，按这一对的部署生成，用这一对的 `deploy.sh record` 跑，另加两个并发下的高负载
    1P1D 录制。这一对放得进一台机器就用一台，放不下就用两台。完整案例：P DEP2 用 2 卡，D DEP8 用 8 卡，两台机器，
    Cell B 录制约 2.5 小时。
-3. **拟合**，在 CPU 上：IRSW4 工具按它的 README 给的顺序和参数跑，P 侧的 host law 带上 stated hop；D 侧的 host law
-   用 `compass fit host` 在这一对的一次录制上拟合。
-4. **每一侧的内存读数**：用检查打印的 `compass measure memory` 命令。
+2. **拟合**，在 CPU 上：IRSW4 工具按它的 README 给的顺序和参数跑，P 侧的 host law 带上 stated hop；D 侧的 step law
+   用 `compass fit steps` 在这些录制的 `decode/` 上拟合，和 IRSW4 的
+   [recipe](https://github.com/wuhuikx/LLM-Booster/issues/799#issuecomment-7452110254) 拟合 DeepSeek-V4.1 的一样
+   （`sD_A`，约 54 分钟）；D 侧的 host law 用 `compass fit host` 在这一对的一次录制上拟合。完整案例的 D 侧 step law
+   则来自单服务设计校准，
+   [calib/README.md 第 3 节](../../../scripts/compass/calib/README.md#3-the-steps-with-their-commands)：一台 D DEP8
+   服务，8 卡，连同冒烟录制约 1 小时。
+3. **每一侧的内存读数**：用检查打印的 `compass measure memory` 命令。
 
 每个 GPU 步骤都要在它的机器上单独跑。之后再运行 `compass advice SPACE OUT`，可以过一阵再跑，也可以在新会话里跑，
 SPACE 和 OUT 不变。
@@ -148,7 +148,7 @@ SPACE 和 OUT 不变。
 | `compass record` 拒绝大于 1 的 `--api-server-count` | 它的前端 worker 不记录 response id、tokenizer 行和 intake 时间戳（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制 |
 | 提前交接下的仿真 1P1D 卡住 | 没有 `--dp-aware` 时不启动 router LP（[#4426](https://github.com/jgong5/ATOM/issues/4426)） | 不用提前交接（见限制） |
 | 运行拒绝，报 `0 < router_in_s < router_s` | P 侧 host law 没有 stated router hop | 带上 stated hop 重新拟合（第 3 步） |
-| 拟合出的 `prefill.peer_small` 达到秒级（完整案例里 2.37 s） | `fit_steps.sh` 的 `--keep-peer-tail` 保留了几个慢 step | 去掉它重新拟合，如完整案例的 `cbfit3` |
+| 拟合出的 `prefill.peer_small` 达到秒级（完整案例里 2.37 s） | `pair/dsv41.json` 的 prefill step 拟合的 `--keep-peer-tail` 保留了几个慢 step | 去掉它重新拟合，如完整案例的 `cbfit3` |
 | c768 和 c1280 下真跑 TTFT 是仿真的 2 到 4 倍 | 真跑 Store 的前缀读取失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)） | 只比较失败出现之前的时段 |
 
 ## 完整案例
@@ -157,7 +157,7 @@ SPACE 和 OUT 不变。
 [案例](../../../scripts/compass/ROOFLINE_zh.md#案例deepseek-v41-flash-的-p-dep4-和-d-dep8) 在第 6 步把 P DEP4 和
 D DEP8 的 1P1D 和 2P1D 作为一次寻优。用 law 时：
 
-DeepSeek-V4.1-Flash 用 IRSW4 做的 PD 配比研究，在团队 NFS 的 `/share_nfs/xingjche/c512opt/` 下：P DEP2 和
+DeepSeek-V4.1-Flash 用 IRSW4 做的 PD 配比研究（D 侧 step law 改用单服务校准），在团队 NFS 的 `/share_nfs/xingjche/c512opt/` 下：P DEP2 和
 D DEP8，c = 512、768 和 1280，共 18 个点的 xPyD 网格。读它的脚本取参数，不要运行。这些脚本绑定了它的机器和实验
 树，它的 law 在分支的 ATOM digest 下加载不了。
 
@@ -166,7 +166,7 @@ D DEP8，c = 512、768 和 1280，共 18 个点的 xPyD 网格。读它的脚本
 | Cell B 录制 | `runsL/cbcal1`（设计段）、`runsL/cbcal1c`（c64 到 c8 的点）；由 `perry/ours/goCB.sh` 和 `recCB.sh` 录制 |
 | 设计 | `perry/ours/design_b8.py`、`design_pbadd8.py`：IRSW4 的设计，改成适配这一对 |
 | 拟合 | `perry/ours/fitCB.sh` 输出到 `perry/ours/fitout/cbfit3`：每个并发的 token 在 `laws_c<C>.env`，运行开关在 `switches.env` |
-| D 侧 law | `calD/`：`calD_go.sh`、`calD_rec.sh` |
+| D 侧 step law：单服务校准，代替 IRSW4 的拟合 | `calD/`：`calD_go.sh`、`calD_rec.sh` |
 | 开网格前的检查 | `perry/ours/val/` |
 | 网格 | `gridq8.sh` 加 `irsw4/simIR.sh` |
 | 结果 | `analysis/perryA_grid_metrics.jsonl`、`analysis/errA*.txt` |

@@ -1,0 +1,138 @@
+{
+  "records": {
+    "store_unit_bytes": 1376278201,
+    "points": {
+      "cal": [
+        {"point": "sd", "seed": 101, "store": 64},
+        {"point": "sp", "seed": 102, "store": 64},
+        {"point": "b40", "seed": 103, "store": 64},
+        {"point": "b48", "seed": 104, "store": 64},
+        {"point": "ldp", "seed": 111, "store": 64},
+        {"point": "ldl", "seed": 112, "store": 64, "keep_store": true},
+        {"point": "ldl2", "seed": 113, "store": 64, "keep_store": true},
+        {"point": "pb64", "seed": 114, "store": 64},
+        {"point": "c64:600", "seed": 105, "warmup": 2, "store": 64},
+        {"point": "c32:600", "seed": 106, "warmup": 2, "store": 32},
+        {"point": "c16:600", "seed": 107, "warmup": 2, "store": 16},
+        {"point": "c8:600", "seed": 108, "warmup": 2, "store": 8}
+      ],
+      "hi": [
+        {"point": "c307:900", "seed": 117, "warmup": 10, "store": 307},
+        {"point": "c256:900", "seed": 110, "warmup": 2, "store": 256}
+      ],
+      "caladdps": [
+        {"point": "c307:900", "seed": 120, "warmup": 10, "store": 307}
+      ],
+      "addp": [
+        {"point": "pbadd", "seed": 119, "store": 64}
+      ],
+      "check": [
+        {"point": "c307:900", "seed": 117, "warmup": 10, "store": 307}
+      ]
+    }
+  },
+  "fits": {
+    "prefill": {
+      "host": {
+        "env": {
+          "COMPASS_FIT_GRADED_ONLY": "1",
+          "COMPASS_FIT_HOST_QUEUE": "8:prefill.E,prefill.W_pre,prefill.E_out;16:prefill.W_inputs,prefill.W_launch,prefill.W_post;4:dummy.E",
+          "COMPASS_FIT_HOST_EQUAL_RUNS": "prefill.E,prefill.W_pre,prefill.E_out,prefill.W_launch,prefill.W_post",
+          "COMPASS_FIT_DUMMY_LOOP": "1",
+          "COMPASS_FIT_ADMIT_PARK": "1",
+          "COMPASS_FIT_SAVE_POLL": "1"
+        },
+        "client_runs": {
+          "cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"],
+          "hi": ["c256:900", "c307:900"]
+        },
+        "burst_runs": {"cal": ["sd", "b40", "b48", "pb64"]},
+        "stated_hops": {"router_s": 0.0015, "kv_write_req_s": 0.000106}
+      },
+      "steps": {
+        "env": {
+          "COMPASS_PREFILL_LABEL": "record",
+          "COMPASS_FIT_GRADED_ONLY": "1",
+          "COMPASS_FIT_MOE_FOLDS": "covered",
+          "COMPASS_FIT_PREFILL_SEQS_HINGE": "12",
+          "COMPASS_FIT_COPY_CONTENTION": "load"
+        },
+        "client_runs": {
+          "cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"],
+          "hi": ["c256:900", "c307:900"]
+        },
+        "ladder_runs": {"cal": {"ldl": [64], "ldl2": [64]}},
+        "contention_runs": {"caladdps": ["c307:900"]},
+        "flags": ["--peer-share", "--keep-peer-tail"]
+      }
+    },
+    "decode": {
+      "host": {
+        "env": {"COMPASS_FIT_GRADED_ONLY": "1"},
+        "client_runs": {
+          "cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"],
+          "hi": ["c256:900", "c307:900"]
+        }
+      },
+      "steps": {
+        "env": {
+          "COMPASS_FIT_MOE_FOLDS": "covered",
+          "COMPASS_PREFILL_LABEL": "record",
+          "COMPASS_FIT_GRADED_ONLY": "1"
+        },
+        "client_runs": {
+          "cal": ["sd", "sp", "b40", "b48", "pb64", "c64:600", "c32:600", "c16:600", "c8:600"],
+          "hi": ["c256:900", "c307:900"]
+        },
+        "ladder_runs": {"cal": {"ldl": [64], "ldl2": [64]}}
+      }
+    }
+  },
+  "design": {
+    "trace_model": "claude-opus-4-8",
+    "trace_block": 64,
+    "id_prefix": "cb",
+    "lone_s": 10,
+    "sd": {
+      "prompt": [1024, 16384],
+      "spread": [0.55, 0.8, 1.2, 1.45],
+      "hold_s": 30.0,
+      "dwell_s": 40.0,
+      "dwell_s_at": {"128": 10, "96": 10, "64": 15},
+      "step_ms": {
+        "128": 46.0, "96": 38.0, "64": 30.0, "48": 26.0, "32": 22.0, "24": 20.0,
+        "16": 17.0, "8": 14.0, "4": 12.5, "2": 11.5, "1": 11.0
+      }
+    },
+    "sp": {"prompt": [192, 448], "delta": [128, 448], "out": 16, "gap_s": 1.0},
+    "bursts": [40, 48],
+    "ldl": {
+      "levels": [61440, 153600, 256000],
+      "groups": 18,
+      "children": 14,
+      "suffix": [512, 2048],
+      "hold_s": 60.0,
+      "dwell_s": 45.0,
+      "dwell_low_s": 15.0,
+      "dense_from": 16,
+      "kv_bytes_a_token": 1650.0,
+      "step_ms": {
+        "64": 45.0, "48": 38.0, "32": 30.0, "24": 26.0, "16": 22.0,
+        "8": 17.0, "4": 14.0, "2": 12.5, "1": 12.0
+      }
+    },
+    "pbadd": {
+      "tokens": [64, 128, 256, 512, 1024, 2048, 4096, 8192],
+      "history": [0, 8192, 16384],
+      "reps": 4,
+      "fill_k": [2, 4],
+      "fill_tokens": [64, 256, 512],
+      "fill_history": [0, 8192],
+      "fill_reps": 3,
+      "shield_margin": 256,
+      "shield_s": 0.5,
+      "target_s": 0.56,
+      "duration_ms": 1500
+    }
+  }
+}
