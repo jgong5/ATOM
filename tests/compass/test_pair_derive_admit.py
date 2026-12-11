@@ -12,12 +12,13 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "pair"
 US = 1000
-# per arrival: client send (us), body bytes, prep (us); arrival 1's long prep hands it to the engine last
+# per arrival: client send (us), body bytes, template and prep (us). Arrival 1's template ends after arrival 2's,
+# and its long prep hands it to the engine last
 ARRIVALS = [
-    (100, 10_000, 200),
-    (1100, 20_000, 3000),
-    (2100, 30_000, 200),
-    (3100, 40_000, 200),
+    (100, 10_000, 200, 200),
+    (1100, 20_000, 1500, 3000),
+    (2100, 30_000, 200, 200),
+    (3100, 40_000, 200, 200),
 ]
 LINE = [0, 2, 3, 1]  # the arrival on each routes line, in hand-off order
 # per routes line: the rank it names, the rank that ran it, its prompt tokens
@@ -55,17 +56,17 @@ def record(tmp_path):
     st = tmp_path / "dep/prefill/steps"
     st.mkdir(parents=True)
     stamps, tok, sends = [], [], {}
-    for a, (cs, size, prep) in enumerate(ARRIVALS):
+    for a, (cs, size, tmpl, prep) in enumerate(ARRIVALS):
         app = cs + 50 + size // 1000  # the head lag: 1 ns a body byte
         b0, th = app + 5, 32 if prep > 1000 else 31
         t0 = b0 + 110
-        w0 = t0 + 210
+        w0 = t0 + tmpl + 10
         w1 = w0 + 5 + prep + 5
         sends[a] = w1 + 10
         for kind, s, e, t, n in [
             ("app", app, app, 11, 0),
             ("body", b0, b0 + 100, 11, size),
-            ("tmpl", t0, t0 + 200, 21, size // 4),
+            ("tmpl", t0, t0 + tmpl, 22 if tmpl > 1000 else 21, size // 4),
             ("wait", w0, w1, 11, 0),
             ("prep", w0 + 5, w0 + 5 + prep, th, 0),
             ("send", w1 + 5, w1 + 10, 11, 0),
@@ -105,7 +106,7 @@ def record(tmp_path):
                 [[2, "k", "x"]],
                 kv=[[2, "save", 0, 0]],
             ),
-            step(4, 4600, 4700, [[3, 2000, 2000]], [[3, "k", "x"]]),
+            step(4, 5900, 6000, [[3, 2000, 2000]], [[3, "k", "x"]]),
         ],
     )
     jsonl(st / "dp1.jsonl", [step(0, 2800, 2900, [[1, 3000, 3000]], [[1, "k", "x"]])])
@@ -122,9 +123,7 @@ def record(tmp_path):
     # a gzipped export reads as the plain one
     with gzip.open(art / "profile_export.jsonl.gz", "wt") as f:
         f.writelines(json.dumps({"metadata": m, "metrics": metrics}) + "\n" for m in md)
-    raw = [
-        {"metadata": m, "start_perf_ns": c * US} for m, (c, _, _) in zip(md, ARRIVALS)
-    ]
+    raw = [{"metadata": m, "start_perf_ns": c * US} for m, (c, *_) in zip(md, ARRIVALS)]
     for a, r in enumerate(raw):
         r["responses"] = [{"text": json.dumps({"id": f"r{a}"})}]
     jsonl(art / "profile_export_raw.jsonl", raw)
@@ -146,7 +145,7 @@ def test_cohort_and_segments_feed_fit_admit(tmp_path):
     assert [tuple(r[k] for k in keys) for r in got["rows"]] == [
         (0, 0, 0, "r0", 1, 1000, 256, 1000 * US, 0),
         (2, 0, 2, "r3", 0, 4000, 0, 3900 * US, 0),
-        (3, 0, 3, "r1", 1, 2000, 0, 4700 * US, 0),  # its line names rank 1
+        (3, 0, 3, "r1", 1, 2000, 0, 6000 * US, 0),  # its line names rank 1
         (1, 1, 1, "r2", 1, 3000, 0, 2900 * US, 0),
     ]
     first = got["rows"][0]
