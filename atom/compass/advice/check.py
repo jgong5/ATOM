@@ -535,10 +535,10 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
 def switches(candidate: dict, verdicts: dict) -> dict:
     """The run switches a point of `candidate` whose law `verdicts` these are
     runs under: on xPyD, the ``run_switches`` of the side pair entry the reuse
-    check found naming its sides' laws (``pair``); none where it found none,
-    and on one server. A ValueError refuses sides whose laws two entries name,
-    or an entry and none, as a deployment runs under one set, and an entry
-    stating no variables' string values as ``run_switches``."""
+    check found naming its sides' laws (``pair``); none where it found none or
+    the entry states none, and on one server. A ValueError refuses sides whose
+    laws two entries name, or an entry and none, as a deployment runs under one
+    set, and ``run_switches`` that are no map of variables to strings."""
     if candidate["deployment"] == "single":
         return {}
     pairs = {side: law.get("pair") for side, law in verdicts["law"].items()}
@@ -550,11 +550,11 @@ def switches(candidate: dict, verdicts: dict) -> dict:
         )
     if not (pair := next(iter(pairs.values()), None)):
         return {}
-    held = json.loads(Path(pair).read_text()).get("run_switches")
+    held = json.loads(Path(pair).read_text()).get("run_switches", {})
     if not isinstance(held, dict) or not all(isinstance(v, str) for v in held.values()):
         raise ValueError(
-            f"{pair} states no run_switches, each variable to its string value, "
-            "which a point on the laws it names runs under"
+            f"{pair}'s run_switches are no map of each variable to its string "
+            "value, which a point on the laws it names runs under"
         )
     return held
 
