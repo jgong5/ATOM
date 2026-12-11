@@ -124,8 +124,8 @@ while (($#)); do
     --duration) [[ ${2-} =~ ^[1-9][0-9]*$ ]] || bad "--duration takes whole seconds"; duration=$2; shift ;;
     --stop) stop=1 ;;
     --sweep) sweep=1 ;;
-    --agentx) agentx=1 ;;
-    --recipe) agentx=1 recipe=1 ;;
+    --agentx) agentx=1 mode=--agentx ;;
+    --recipe) agentx=1 recipe=1 mode=--recipe ;;
     --warmup-per-lane) [[ ${2-} =~ ^(0|[1-9][0-9]*)$ ]] || bad "--warmup-per-lane takes a whole number"; warmup=$2; shift ;;
     --after)
         [[ -s ${2-}/artifacts/client_run.json ]] || bad "--after takes the OUT of an earlier client run that wrote its export"
@@ -137,7 +137,7 @@ while (($#)); do
 done
 [[ -z ${warmup-} ]] || ((agentx)) || bad "--warmup-per-lane is the agentx scenario's warmup, and takes --agentx"
 if ((agentx)); then
-    ((!sweep)) && [[ -z ${first-} ]] || bad "--agentx takes every trace, and neither --traces nor --sweep"
+    ((!sweep)) && [[ -z ${first-} ]] || bad "$mode takes every trace, and neither --traces nor --sweep"
     [[ -n ${c-} ]] || bad "--concurrency is required"
     need=(MODEL TRACES HARNESS_PYTHON)
 elif ((sweep)); then
@@ -256,11 +256,11 @@ n=$(find "$OUT/client/traces" -type f | wc -l)
 read -rd '' -a extra <<<"${AIPERF_EXTRA_ARGS-}" || :
 [[ " ${extra[*]} " =~ \ --random-seed[\ =] ]] && seed=() || seed=(--random-seed "${random_seed:-20260707}")
 # aiperf's scrape of the server's /metrics changes what aiperf writes, not what
-# it sends. Base mode turns it off in the hashed arguments, as its graded runs
-# recorded them; --agentx leaves it out of them, as the export level, so a real
-# and a simulated run hash alike: on against a real server, as InferenceX's
-# agentx client runs it, off against a simulated one, whose compass-harness
-# refuses it.
+# it sends. Base mode and --recipe turn it off in the hashed arguments, as their
+# graded runs recorded them; --agentx leaves it out of them, as the export
+# level, so a real and a simulated run hash alike: on against a real server, as
+# InferenceX's agentx client runs it, off against a simulated one, whose
+# compass-harness refuses it.
 hashed_scrape=(--no-server-metrics) scrape=()
 if ((agentx && !recipe)); then
     hashed_scrape=()

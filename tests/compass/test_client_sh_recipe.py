@@ -41,17 +41,17 @@ from aiperf.common.scenario import apply_scenario
 from aiperf.config.flags.resolver import resolve_config
 from aiperf.config.loader import build_benchmark_plan
 from aiperf.orchestrator.orchestrator import resolve_run_seed
-from test_client_sh import SIM, _client, _setup
+from test_client_sh import REAL, SIM, _client, _setup
 
 
-def _resolved(tmp_path, mode: str) -> SimpleNamespace:
-    """The aiperf argv and resolved run of ``client.sh MODE --concurrency 4``."""
-    out, env = _setup(tmp_path, SIM)
+def _resolved(tmp_path, mode: str, server=SIM) -> SimpleNamespace:
+    """The aiperf argv and resolved run of ``client.sh MODE --concurrency 4``
+    against SERVER."""
+    out, env = _setup(tmp_path, server)
     done = _client(out, mode, "--concurrency", "4", env=env)
     assert done.returncode == 0, done.stdout + done.stderr
     argv, _, _ = json.loads((tmp_path / "seen.json").read_text())
-    assert argv[:3] == ["-m", "aiperf", "profile"]
-    _, bound, _ = app.parse_args(argv[2:], exit_on_error=False)
+    _, bound, _ = app.parse_args(argv[argv.index("profile") :], exit_on_error=False)
     plan = build_benchmark_plan(resolve_config(bound.arguments["cli_config"], None))
     run = _make_benchmark_run(
         plan.configs[0], random_seed=resolve_run_seed(plan, plan.variations[0])
@@ -60,9 +60,9 @@ def _resolved(tmp_path, mode: str) -> SimpleNamespace:
     return SimpleNamespace(argv=argv, out=out, run=run)
 
 
-@pytest.fixture
-def recipe(tmp_path):
-    return _resolved(tmp_path, "--recipe")
+@pytest.fixture(params=[SIM, REAL], ids=["simulated", "real"])
+def recipe(tmp_path, request):
+    return _resolved(tmp_path, "--recipe", request.param)
 
 
 def test_recipe_sends_the_recipe_s_aiperf_flags(recipe):
@@ -88,6 +88,8 @@ def test_recipe_sends_the_recipe_s_aiperf_flags(recipe):
     assert (
         workload["aiperf_args"] == recipe.argv[recipe.argv.index("--endpoint-type") :]
     )
+    # The recipe's runs recorded the scrape off, real or simulated.
+    assert "--no-server-metrics" in workload["aiperf_args"]
 
 
 def test_aiperf_resolves_recipe_arguments_as_the_recipe_s_command(recipe):
@@ -104,6 +106,13 @@ def test_aiperf_resolves_recipe_arguments_as_the_recipe_s_command(recipe):
     assert cfg.artifacts.slice_duration == 1.0
     assert cfg.runtime.stats_interval == 30.0
     assert cfg.server_metrics.enabled is False
+
+
+def test_recipe_refuses_a_trace_range_naming_itself(tmp_path):
+    out, env = _setup(tmp_path, SIM)
+    done = _client(out, "--recipe", "--traces", "0-3", "--concurrency", "4", env=env)
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert done.stderr.startswith("client: --recipe takes every trace")
 
 
 def test_agentx_keeps_its_arguments(tmp_path):
