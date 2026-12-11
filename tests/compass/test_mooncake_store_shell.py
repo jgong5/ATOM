@@ -44,10 +44,12 @@ from atom.compass.kv.mooncake_store import (
     StoreShell,
 )
 from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
+from atom.kv_transfer import progress_doorbell
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import (
     KVConnectorOutput,
 )
+from atom.kv_transfer.offload import load_wait
 from atom.kv_transfer.offload.mooncake_store import async_lookup
 from atom.kv_transfer.offload.mooncake_store.scheduler import (
     MooncakeStoreOffloadScheduler,
@@ -154,6 +156,14 @@ def _seq(req_id: int, tokens: int = TOKENS):
 def _at_step(t: float) -> float:
     """The first step at or after `t`."""
     return math.ceil(t / STEP - 1e-9) * STEP
+
+
+@pytest.fixture(autouse=True)
+def _load_wait_as_it_was(monkeypatch):
+    """ATOM's offload load wait hook and doorbell channel, as they were, after
+    each test: the Store's substitution wraps both (`atom.compass.kv.load_wait`)."""
+    monkeypatch.setattr(load_wait, "load_wait_hook", load_wait.load_wait_hook)
+    monkeypatch.setattr(progress_doorbell, "serve", progress_doorbell.serve)
 
 
 @pytest.fixture
@@ -409,6 +419,69 @@ def test_a_saved_prefix_is_put_on_its_lane_and_a_later_query_loads_it(
             "evicted": 0,
         },
     }
+
+
+def test_a_landed_load_rings_the_doorbell_at_its_lane_s_priced_end(
+    tmp_path, monkeypatch, factory
+):
+    """What ATOM #3772's load wait reads on a simulated run
+    (`atom.compass.kv.load_wait`): `next_load_end` is the priced end of the
+    load a lane holds; idled there, `land_due` runs it and rings the doorbell
+    once, as the worker's load pool rings at the job's end; and the polls
+    answer one behind, as the engine's pipelined aggregation does: the first
+    after the ring reports nothing, the second the load."""
+    engine = Engine(tmp_path, monkeypatch)
+    shell, rt = engine.shell, engine.rt
+    client = shell._inner._lookup_client
+    _save(shell, _seq(1))
+    stored = STORE_S[0] + CHUNKS * STORE_S[1]
+    while rt.now < stored + 3 * STEP:
+        engine.step()
+    b = _seq(2)
+    assert client.submit(b, "2")
+    _answered(engine, client, "2")
+    assert shell.get_num_new_matched_tokens(b) == (CHUNKS * CHUNK, True)
+    shell.update_state_after_alloc(b)
+    assert shell.next_load_end() == math.inf
+    rang = []
+    progress_doorbell.install(lambda: rang.append(rt.now), coalesce=False)
+    try:
+        sent = rt.now
+        shell.build_connector_meta()
+        loaded = sent + LOAD_S[0] + CHUNKS * LOAD_S[1]
+        assert shell.next_load_end() == pytest.approx(loaded)
+        shell.land_due()
+        assert rang == []  # not yet due
+        rt.next_event(shell.next_load_end())
+        assert rt.now == pytest.approx(loaded)
+        shell.land_due()
+        assert rang == [rt.now] and shell.next_load_end() == math.inf
+        assert not shell.process_completions(KVConnectorOutput()).finished_loading
+        out = shell.process_completions(KVConnectorOutput())
+        assert sorted(map(str, out.finished_loading)) == ["2"]
+        assert rang == [loaded]  # the polls ring nothing more
+    finally:
+        progress_doorbell.install(None)
+    assert engine.finish()["refusals"] == []
+
+
+def test_the_store_shell_loads_early_as_atom_s_store_half_does(monkeypatch):
+    """`KVConnectorFactory.loads_early` reads the Store shell as ATOM's own
+    Store half: its loads start ahead of `schedule()`, which is what builds
+    the engine's offload load wait (`progress_doorbell.enabled`)."""
+    registry = KVConnectorFactory._registry
+    for name in ("mooncake_store", "multi"):
+        monkeypatch.setitem(registry, name, registry[name])
+    monkeypatch.setattr(
+        KVConnectorFactory, "_classes_for", dict(KVConnectorFactory._classes_for)
+    )
+    shell_mod.substitute()
+    config = SimpleNamespace(kv_transfer_config=STORE)
+    assert KVConnectorFactory._scheduler_class("mooncake_store", config) is StoreShell
+    assert KVConnectorFactory.loads_early(config) is True
+    assert StoreShell.supports_early_load is (
+        MooncakeStoreOffloadScheduler.supports_early_load
+    )
 
 
 def test_the_lp_outlives_its_server_group_s_sigterm_and_hands_in_at_the_finish(
