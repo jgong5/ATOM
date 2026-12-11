@@ -71,6 +71,8 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from atom.compass import switches
+
 logger = logging.getLogger(__name__)
 
 #: The run-file key of the entry; `deploy.sh run` writes it when a switch is on.
@@ -119,11 +121,12 @@ class FabricRefusal(ValueError):
 
 
 def switch_on(name: str, environ=None) -> bool:
-    """Whether the switch `name` is set to 1."""
-    value = (environ if environ is not None else os.environ).get(name, "")
-    if value not in ("", "0", "1"):
-        raise FabricRefusal(f"{name} is {value!r}: set it to 1, or 0 or unset for off")
-    return value == "1"
+    """Whether the switch `name` is set to 1, read as every compass switch is
+    (`atom.compass.switches`), its refusal a `FabricRefusal`."""
+    try:
+        return switches.switch_on(name, environ)
+    except ValueError as refused:
+        raise FabricRefusal(str(refused)) from None
 
 
 # --------------------------------------------------------------------------

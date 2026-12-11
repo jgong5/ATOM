@@ -122,6 +122,33 @@ write-request channel), whose blocks are freed then, as Mooncake's head frees
 the shared page table on the consumer's release. On a `Link`; a shared NIC is
 refused.
 
+Under a link that states a stage's serving (opt-in, `transfer.ServeModel`,
+the run file's ``kv_serve``), a pipelined prefill's writes are timed where
+they are served, as Mooncake's stage workers serve theirs: decode posts its
+write request to every stage, each stage times its own layers' writes on its
+own device's queue (`StageServe` on `DeviceQueue`, the windows its forwards
+return, `served_forward`) and sends decode a write-done notice on
+``kv_write_done`` (prefill to decode, the address at
+``kv_transfer_config[WRITE_DONE_KEY]``) once its last call is decided, and
+decode is ready once every stage's is in, then tells the head (a release on
+the write-request channel), whose blocks are freed then, as Mooncake's head
+frees the shared page table on the consumer's release. A later stage, which runs no step loop's poll, takes its write
+requests and decides its writes at its forwards and at each pass of its idle
+loop (`has_pending_work`), polling at the head's idle cadence.
+
+Under ``COMPASS_KV_NOTICE_AT_DONE=1`` (opt-in, `NOTICE_AT_DONE`), a serving
+stage takes its write requests and decides its writes' calls wherever its
+clock owner waits -- in a forward's charge, in its PP receive, idle -- so
+each write-done notice leaves at its transfer's end, as Mooncake's write
+listener thread and send workers, which run through the stage's own loop,
+take a request as it comes and notify as the last RDMA call ends: the
+stage's LP clock stops at its next transfer's end were nothing new to come
+(`transfer.first_done`, `LPRuntime.stop_fn`), and a TAR of it at most every
+``serve_gather_s + call_c0_s``, less than any write takes, so a write
+request that arrived inside a forward is taken before any of its writes can
+end (an NER already returns at each release). Its calls are still decided
+once, when asked, by what the stage knows then (`transfer.settle_serial`).
+
 The worker half reports nothing. The engine still builds and polls it.
 """
 
@@ -131,18 +158,40 @@ import collections
 import itertools
 import logging
 import math
+import os
 import pickle
 import weakref
 from typing import ClassVar
 
 from atom.compass.kv.handoff import SIMULATED_ENGINE_ID, transfer_params, whole_number
 from atom.compass.kv.transfer import (
+    CALL_GAP,
+    CALL_LAW,
+    CALL_NIC_PS,
+    GET_NIC,
+    CallLaw,
     ChunkedSend,
+    DeviceQueue,
     Link,
+    NicPS,
+    PSLaw,
+    SendWorkers,
+    SerialServe,
     SharedNic,
+    StageServe,
     TransferModel,
+    Wire,
+    call_gap_on,
+    call_nic_ps_on,
     chunk_writes,
+    first_done,
+    get_nic_on,
+    pool_starts,
+    project_ps,
+    settle_ps,
+    settle_serial,
 )
+from atom.compass.switches import switch_on
 from atom.kv_transfer.disaggregation.base import (
     KVConnectorBase,
     KVConnectorSchedulerBase,
@@ -158,8 +207,8 @@ TRANSFER_KEY = "compass_transfer"
 #: The zmq address the write requests travel over.
 WRITE_REQ_KEY = "compass_kv_write_req"
 
-#: The zmq address a chunked transfer's write-done notices travel over, from
-#: prefill to decode, which binds it.
+#: The zmq address the write-done notices travel over, from prefill to decode,
+#: which binds it: a chunked transfer's, or a serving stage's.
 WRITE_DONE_KEY = "compass_kv_write_done"
 
 #: Mooncake's default for ``chunked_admission_timeout_s``.
@@ -168,6 +217,10 @@ CHUNKED_ADMISSION_TIMEOUT_S = 300.0
 #: How many retired chunked transfer ids a producer remembers, as Mooncake's
 #: ``CHUNKED_RETIRED_TRANSFER_LIMIT`` bounds its own.
 RETIRED_LIMIT = 1 << 16
+
+#: How far back a serving stage keeps its forwards before its earliest
+#: undecided call: a write request is taken well within it of its arrival.
+SERVE_HORIZON_S = 5.0
 
 
 def engine_id(lp: str) -> str:
@@ -179,20 +232,442 @@ def engine_id(lp: str) -> str:
     return f"{SIMULATED_ENGINE_ID}-p{index}" if index else SIMULATED_ENGINE_ID
 
 
+def _later_stage(lp: str) -> bool:
+    """Whether engine LP `lp` is a pipeline stage after the head."""
+    stage = lp.partition("-pp")[2]
+    return bool(stage) and stage != "0"
+
+
 #: The consumers built in this process, each told of every forward its
 #: engine's workers return (`forward_returned`).
 _CONSUMERS: weakref.WeakSet[SimulatedKVConnectorScheduler] = weakref.WeakSet()
 #: The chunked producers built in this process, each told of every forward and
 #: the batch it ran.
 _CHUNKED: weakref.WeakSet[SimulatedKVConnectorScheduler] = weakref.WeakSet()
+#: The producer stages built in this process that serve their own writes (the
+#: link's `ServeModel`), each told of every forward's launch and device run.
+_SERVING: weakref.WeakSet[SimulatedKVConnectorScheduler] = weakref.WeakSet()
+
+
+#: ``COMPASS_HOST_LAUNCH_POOL=1`` (opt-in; the one switch of the host entry's
+#: `atom.compass.runner.overrides.LAUNCH_POOL` term too): the serving
+#: stages keep the spans of their transfers decided and not yet ended, and the
+#: engine hands each forward the P->D write tasks in service (`pd_tasks`), whose
+#: launch the host entry's ``launch_pool`` prices up to the send pool
+#: (`send_workers`).
+HOST_LAUNCH_POOL = "COMPASS_HOST_LAUNCH_POOL"
+
+
+def launch_pool_on() -> bool:
+    """`HOST_LAUNCH_POOL` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(HOST_LAUNCH_POOL)
+
+
+#: ``COMPASS_KV_SEND_POOL=1`` (opt-in; unset or 0, nothing changes; #3720):
+#: ATOM's P/D producer serves its write requests on a pool of
+#: `send_workers` threads (mooncake_connector: ThreadPoolExecutor(max_workers=
+#: send_worker_count), each decode peer's write request one task), so a request
+#: arriving at a full pool waits for a worker. Under the switch a serving stage
+#: holds its write requests in one FIFO, every pair's, and starts a transfer
+#: (`StageServe`) once its writes, one task a decode rank, fit under the pool
+#: beside the tasks of the transfers started before it and not yet ended
+#: (`transfer.pool_starts`); `pd_tasks` counts started ones only. The pool is the deployment's own (`send_pool_cap`); nothing is fitted.
+SEND_POOL = "COMPASS_KV_SEND_POOL"
+
+
+def send_pool_on() -> bool:
+    """`SEND_POOL` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(SEND_POOL)
+
+
+#: ``COMPASS_KV_TAKE_ARRIVAL=1`` (opt-in, with `SEND_POOL`; unset or 0, nothing
+#: changes; #3720): ATOM's producer receives every consumer's write
+#: requests on one zmq ROUTER socket and submits each to its send pool as it
+#: receives it (mooncake_connector ``_write_listener``), so the pool's FIFO
+#: runs in arrival order across decode instances. A stage here reads the write
+#: requests released so far pair by pair (`_write_requests`: one decode
+#: instance's, then the next's), which with two decode instances puts the
+#: first instance's ahead of the other's in the FIFO however they arrived.
+#: Under the switch a stage takes them merged across pairs by arrival
+#: (`arrival_merge`): each pair's order kept, ties to the earlier pair. With
+#: one pair (one decode instance) nothing changes. Nothing is fitted.
+TAKE_ARRIVAL = "COMPASS_KV_TAKE_ARRIVAL"
+
+
+def take_arrival_on() -> bool:
+    """`TAKE_ARRIVAL` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(TAKE_ARRIVAL)
+
+
+def take_arrival_check(pool_cap, serve, producer: bool) -> bool:
+    """`TAKE_ARRIVAL`: whether a stage takes its write requests in arrival
+    order -- a serving producer stage under the switch; refused there without
+    `SEND_POOL`, whose FIFO the order is for."""
+    if not (take_arrival_on() and producer and serve is not None):
+        return False
+    if pool_cap is None:
+        raise ValueError(f"{TAKE_ARRIVAL}=1 orders the send pool's FIFO: set {SEND_POOL}=1")
+    return True
+
+
+def arrival_merge(messages) -> list:
+    """`TAKE_ARRIVAL`: the write-request messages `messages` (``(pair,
+    said)``, pair by pair, each pair's in the order it sent them; ``said[2]``
+    the arrival) merged across pairs by arrival: each pair's order kept, the
+    pairs interleaved by their next message's arrival, ties to the earlier
+    pair. With one pair, `messages` as they are."""
+    import heapq
+
+    groups: dict = {}
+    for m in messages:
+        groups.setdefault(m[0], []).append(m)
+    return list(heapq.merge(*groups.values(), key=lambda m: m[1][2]))
+
+
+def send_pool_cap(kv_config: dict, serve, producer: bool) -> int | None:
+    """`SEND_POOL`: a serving producer stage's send pool (`send_workers`), None
+    with the switch unset, on decode, or without a stage's serving; refused
+    when one transfer's writes could never fit in it."""
+    if not (send_pool_on() and producer and serve is not None):
+        return None
+    cap = send_workers(kv_config)
+    if serve.writes > cap:
+        raise ValueError(
+            f"{SEND_POOL}=1: a transfer's {serve.writes} writes never fit a send "
+            f"pool of {cap} workers"
+        )
+    return cap
+
+
+#: ``COMPASS_KV_SERIAL_SLOTS=1`` (opt-in, with `SEND_POOL` and the Store's
+#: complete view ``COMPASS_STORE_LAUNCHED_QUEUE=1``; unset or 0, nothing
+#: changes; #3720): ATOM's send worker gathers each staging slot on its own
+#: stream and synchronizes it (mooncake_connector ``_write_staging_slot``:
+#: ``gather_units`` under ``torch.cuda.stream(stream)``, ``stream.synchronize()``).
+#: ROCm clr maps streams of one priority onto 4 hardware queues
+#: (GPU_MAX_HW_QUEUES), the least-referenced in allocation order once 4 exist,
+#: and PyTorch hands out its 32-stream pool round robin, each worker taking one
+#: at its first transfer: the workers whose stream lands on the compute
+#: stream's queue gather behind every kernel queued there. On #3720's CAL
+#: (a segment's stage 3) those were workers {0, 6, 10, 14} (`SERIAL_WORKERS`:
+#: mean slot sync 529-637 ms a write vs 5-9 ms on the other workers; a
+#: permutation test's p < 1e-4). Under the switch a serving stage runs its send pool's
+#: threads as CPython does (`transfer.SendWorkers`: created on demand, idle
+#: ones FIFO with the drain's tail rotation), `SEND_POOL`'s FIFO hands each write of a
+#: starting transfer to one, a staging slot of a worker in `SERIAL_WORKERS`
+#: waits the device work queued ahead of its ask on the stage's complete-view
+#: timeline (`stage_stream.StageTimeline.launched`, every stage, the last
+#: included) and any other's none (`transfer.SerialServe`, in place of the
+#: link's ``serve_device_wait`` share on `DeviceQueue`), the pool and
+#: `pd_tasks` count each write until its own end, and a stage decides its
+#: writes also at each forward's price, up to the forward's return (no forward
+#: of the stage launches before it), so a write-done notice leaves at its
+#: transfer's end, as ATOM's worker sends it (``_notify_transfer_result``)
+#: right after the last RDMA call. Nothing is fitted.
+SERIAL_SLOTS = "COMPASS_KV_SERIAL_SLOTS"
+#: `SERIAL_SLOTS`: the send workers (creation order) whose staging stream
+#: shares the compute stream's hardware queue (#3720, as that CAL segment measured them).
+SERIAL_WORKERS = frozenset({0, 6, 10, 14})
+
+
+def serial_slots_on() -> bool:
+    """`SERIAL_SLOTS` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(SERIAL_SLOTS)
+
+
+def serial_slots_check(pool_cap, serve, producer: bool) -> bool:
+    """`SERIAL_SLOTS`: whether a stage runs it -- a serving producer stage under
+    the switch; refused there without `SEND_POOL` or the Store's complete view
+    (``COMPASS_STORE_LAUNCHED_QUEUE=1``)."""
+    if not (serial_slots_on() and producer and serve is not None):
+        return False
+    from atom.compass.kv import stage_stream
+
+    if pool_cap is None:
+        raise ValueError(f"{SERIAL_SLOTS}=1 hands writes to the send pool's workers: set {SEND_POOL}=1")
+    if not stage_stream.launched_queue():
+        raise ValueError(
+            f"{SERIAL_SLOTS}=1 waits the complete view of a stage's queue: set "
+            f"{stage_stream.LAUNCHED_ENV}=1"
+        )
+    return True
+
+
+def call_law_check(serial: bool, serve, producer: bool):
+    """`transfer.CALL_GAP` (#3720): a serving producer stage's call law
+    (`transfer.CallLaw`, from the file `transfer.CALL_LAW` names), None unset,
+    on decode or without a stage's serving; refused without `SERIAL_SLOTS`
+    running on the stage (its send workers' writes are what it prices) or
+    without the law file."""
+    if not call_gap_on():
+        return None
+    if not (producer and serve is not None):
+        return None
+    if not serial:
+        raise ValueError(f"{CALL_GAP} prices the calls of the send workers of {SERIAL_SLOTS}=1: set it")
+    path = os.environ.get(CALL_LAW, "")
+    if not path:
+        raise ValueError(f"{CALL_GAP} reads its law from a file: set {CALL_LAW}")
+    return CallLaw.load(path)
+
+
+#: ``COMPASS_KV_CALL_NIC_STORE=1`` (opt-in, under `transfer.CALL_NIC_PS` and
+#: ``COMPASS_STORE_STAGE_STREAM=1``; unset or 0, nothing changes; #3720): each
+#: rank's Store get / put windows, as the Store's head decides them on its stage
+#: streams, join the fair-share fluid of the serving stage on the rank's NIC
+#: (`transfer.NicPS.gets` / ``puts``, weighed by the law's ``call_ps_get_weight`` /
+#: ``call_ps_put_weight``): the head's own stage at once, a later stage's with the
+#: next Store metadata (`stage_stream.windows_out`), at most a head step late, as
+#: the real stage worker learns at the hand-off. A window learned after the fluid
+#: ran past its start counts from then on.
+CALL_NIC_STORE = "COMPASS_KV_CALL_NIC_STORE"
+
+
+def call_nic_store_on() -> bool:
+    """`CALL_NIC_STORE` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(CALL_NIC_STORE)
+
+
+def add_store_windows(items) -> None:
+    """`CALL_NIC_STORE`: Store windows ``(kind, start, end)`` of the rank on this
+    process's serving stages' NIC, onto their fluids."""
+    for stage in list(_SERVING):
+        nic = getattr(stage, "_nic", None)
+        if nic is not None:
+            for kind, start, end in items:
+                (nic.gets if kind == "get" else nic.puts).add(start, end)
+
+
+def pd_state():
+    """`transfer.GET_NIC`: this process's serving stage's calls ended on the wire
+    (a `transfer.Wire`) and on it now, ``(post, end were nothing new to come)``;
+    None without one."""
+    for stage in list(_SERVING):
+        nic = getattr(stage, "_nic", None)
+        if nic is not None and nic.done is not None:
+            return nic.done, nic.live()
+    return None
+
+
+def pd_note(t: float):
+    """`transfer.GET_NIC`: what a later stage tells the head with each note at `t`
+    -- its calls ended since the last note, and those on the wire and those its
+    writes in service go on to post by ``t + PD_CALLS_AHEAD_S``, were nothing new to
+    come (`transfer.project_ps`; the head replaces them at the next note) -- or None."""
+    for stage in list(_SERVING):
+        nic = getattr(stage, "_nic", None)
+        if nic is not None and nic.done is not None:
+            new, nic.done_new[:] = list(nic.done_new), []
+            jobs = [job for job, *_ in stage._jobs if job.done is None]
+            ahead = (
+                project_ps(jobs, t + PD_CALLS_AHEAD_S, stage._call_law, stage._call_gap, stage._wspans, stage._pool_cap, nic)
+                if jobs
+                else nic.live()
+            )
+            return tuple(new), tuple(ahead)
+    return None
+
+
+def ps_law_check(law, serve, producer: bool):
+    """`transfer.CALL_NIC_PS` (#3720): a serving producer stage's fair-share NIC
+    law (`transfer.PSLaw`, from the file `transfer.CALL_LAW` names), None unset, on
+    decode or without a stage's serving; refused without the call gap
+    (`transfer.CALL_GAP`, under `SERIAL_SLOTS`: the law prices its send workers'
+    calls, the gap spaces them) and without `NOTICE_AT_DONE`, whose stops at a
+    transfer's end decide the ends the fluid leaves undecided past a forward."""
+    if not call_nic_ps_on():
+        if get_nic_on() and producer and serve is not None:
+            raise ValueError(f"{GET_NIC}=1 prices the gets on {CALL_NIC_PS}'s fluid: set it")
+        if call_nic_store_on() and producer and serve is not None:
+            raise ValueError(f"{CALL_NIC_STORE}=1 puts the Store's windows on {CALL_NIC_PS}'s fluid: set it")
+        return None
+    if not (producer and serve is not None):
+        return None
+    if law is None or not call_gap_on():
+        raise ValueError(f"{CALL_NIC_PS} prices the calls {CALL_GAP}=1 gaps: set it (with {SERIAL_SLOTS}=1)")
+    if not notice_at_done_on():
+        raise ValueError(
+            f"{CALL_NIC_PS} decides a call's end once its fluid reaches it: set {NOTICE_AT_DONE}=1, so the stage "
+            "stops there and the write-done leaves on time"
+        )
+    return PSLaw.load(os.environ.get(CALL_LAW, ""))
+
+
+#: ``COMPASS_KV_NOTICE_AT_DONE=1`` (opt-in, under `SERIAL_SLOTS` and the call
+#: law; unset or 0, nothing changes; #3720): a serving stage takes each
+#: write request at its arrival and decides its calls wherever its clock owner
+#: waits, so each write-done notice leaves at its transfer's end (the module's
+#: docstring). On MiniMax-M3.1's CAL c120 segments decode had
+#: the last write-done 0.3 ms (p50; p90 0.9) after the last RDMA call, where
+#: stages under the call law alone, taking and deciding only where their own
+#: loop stops, sent it 51 ms late at p90.
+NOTICE_AT_DONE = "COMPASS_KV_NOTICE_AT_DONE"
+
+
+def notice_at_done_on() -> bool:
+    """`NOTICE_AT_DONE` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(NOTICE_AT_DONE)
+
+
+def notice_at_done_check(serial: bool, law, serve, producer: bool) -> bool:
+    """`NOTICE_AT_DONE` on a serving producer stage; False unset, on decode or
+    with no stage serving. Refused without `SERIAL_SLOTS` and the call law
+    (`CALL_GAP`), whose calls it decides."""
+    if not notice_at_done_on() or not (producer and serve is not None):
+        return False
+    if not serial:
+        raise ValueError(f"{NOTICE_AT_DONE}=1 decides the calls of {SERIAL_SLOTS}=1's send workers: set it")
+    if law is None:
+        raise ValueError(f"{NOTICE_AT_DONE}=1 decides the calls of the call law: set {CALL_GAP}")
+    return True
+
+
+def notice_take_every(serve, law) -> float:
+    """`NOTICE_AT_DONE`: how often at most a serving stage's TAR stops to
+    take its write requests, ``serve_gather_s + call_c0_s``: a write's first
+    call waits the gather (and its share of ``serve_gather_one_s``) and its
+    bytes move after the call's fixed part, so no write ends that soon after
+    its request arrived, and one taken by then is decided before its end."""
+    return serve.gather_s + law.call_c0_s
+
+
+def _hook_stops(stage) -> None:
+    """`NOTICE_AT_DONE`: `stage`'s LP clock stops at its next transfer's end
+    and inside a TAR at most every `notice_take_every`, where it takes and
+    decides (`LPRuntime.stop_fn` / `on_stop` / `stop_every`); one serving
+    stage a process, on an LP of its own: a DP group's member asks its group
+    step's rounds in one call, which a stop would split. Refused where
+    `notice_take_every` is not positive: each TAR round would stop where the
+    clock stands."""
+    rt = stage._rt
+    if rt.stop_fn is not None:
+        raise ValueError(f"{NOTICE_AT_DONE}=1: a second serving stage in one process")
+    if rt.member is not None:
+        raise ValueError(
+            f"{NOTICE_AT_DONE}=1 is refused on a DP group's member LP ({rt.me}): it "
+            "asks its group step's rounds in one call, and the stops at a "
+            "transfer's end would split them"
+        )
+    every = notice_take_every(stage._serve, stage._call_law)
+    if not every > 0:
+        raise ValueError(
+            f"{NOTICE_AT_DONE}=1 stops a TAR round every serve_gather_s plus the "
+            f"call law's call_c0_s, here {every!r} s: each round would stop where "
+            "the clock stands; state them positive"
+        )
+    rt.stop_fn, rt.on_stop = stage._next_stop, stage._at_stop
+    rt.stop_every = every
+
+
+#: `SERIAL_SLOTS`: set once this process's forwards reach its serving stages
+#: at their price (`_hook_price`).
+_PRICE_HOOKED: list = []
+
+
+def _hook_price() -> None:
+    """`SERIAL_SLOTS`: tell each serving stage of this process of every forward
+    reply its engine charges, before the clock advances for it."""
+    if _PRICE_HOOKED:
+        return
+    from atom.compass.kv import stage_stream
+
+    def priced(reply) -> None:
+        if getattr(reply, "device_window", None) is not None and getattr(reply, "predicted_s", None) is not None:
+            for stage in list(_SERVING):
+                if getattr(stage, "_serial", None) is not None:
+                    stage.serial_priced(reply)
+
+    stage_stream.PRICE_HOOKS.insert(0, priced)  # `stage_stream.on_reply` runs it
+    _PRICE_HOOKED.append(priced)
+
+
+def pd_tasks(now: float) -> tuple:
+    """The P->D write tasks of this process's serving stages in service at
+    `now` or later, each ``(start, end, tasks)``: a transfer from its write
+    request's arrival to its last call's end (``inf`` while not decided), one
+    task a decode rank it writes (the serve model's ``writes``, decode's TP:
+    one write request a consumer worker, each one task of ATOM's send pool)
+    (`HOST_LAUNCH_POOL`)."""
+    return tuple(t for stage in list(_SERVING) for t in stage.pd_tasks(now))
+
+
+def send_workers(kv_config: dict) -> int:
+    """The P/D producer's send pool as ATOM sizes it: its connector entry's
+    ``num_worker_threads`` (`atom.kv_transfer.disaggregation.pd_producer.
+    send_worker_count`, default ``DEFAULT_SHARDED_STAGING_WORKERS``); under a
+    multi connector, its producer entry's."""
+    from atom.kv_transfer.disaggregation.pd_producer import send_worker_count
+
+    entry = kv_config or {}
+    for c in entry.get("connectors") or ():
+        if isinstance(c, dict) and c.get("kv_role") == "kv_producer":
+            entry = c
+            break
+    return send_worker_count(entry)
+
+
+def refuse_unserved_switches() -> None:
+    """Refuse, on a producer whose link states no serving (no ``serve_*`` field,
+    `transfer.ServeModel.from_spec`), every switch that prices a serving
+    stage's writes, which takes no effect there: the send pool (`SEND_POOL`),
+    its arrival order (`TAKE_ARRIVAL`), its workers (`SERIAL_SLOTS`), the call
+    law (`transfer.CALL_GAP`), the NIC's fluid (`transfer.CALL_NIC_PS`) and
+    what joins it (`CALL_NIC_STORE`, `transfer.GET_NIC`), the stops at a
+    transfer's end (`NOTICE_AT_DONE`) and the helper host
+    (`helper_host.HELPER_HOST`)."""
+    from atom.compass.kv.helper_host import HELPER_HOST
+
+    names = (SEND_POOL, TAKE_ARRIVAL, SERIAL_SLOTS, CALL_GAP, CALL_NIC_PS)
+    names += (CALL_NIC_STORE, GET_NIC, NOTICE_AT_DONE, HELPER_HOST)
+    if on := [name for name in names if switch_on(name)]:
+        raise ValueError(
+            f"{', '.join(f'{name}=1' for name in on)} is refused: it prices a "
+            "serving stage's writes, and this producer's link states no serving "
+            "(no serve_* field); state the link's serve_* fields or unset it"
+        )
+
+
+def helper_host_check(stage):
+    """`helper_host.HELPER_HOST`: a serving producer stage's helper-host law (`helper_host.HelperHost`, the ``helper_host``
+    object of the call law's file), None unset, on decode or without a stage's serving; refused without the send pool's
+    workers (`SEND_POOL`, `SERIAL_SLOTS`), the call gap (`transfer.CALL_GAP`, which it replaces) and the NIC's fluid
+    (`transfer.CALL_NIC_PS`, whose calls on the wire it reads)."""
+    from atom.compass.kv.helper_host import HELPER_HOST, HelperHost, helper_host_on
+
+    if not (helper_host_on() and stage.is_producer and stage._serve is not None):
+        return None
+    if stage._pool_cap is None or stage._serial is None:
+        raise ValueError(f"{HELPER_HOST}=1 prices the send workers' writes: set {SEND_POOL}=1 and {SERIAL_SLOTS}=1")
+    if stage._call_law is None or not stage._call_gap:
+        raise ValueError(f"{HELPER_HOST}=1 replaces the call law's per-call gap: set {CALL_GAP}=1")
+    if stage._nic is None:
+        raise ValueError(f"{HELPER_HOST}=1 reads the calls on the NIC's fluid: set {CALL_NIC_PS}=1")
+    hh = HelperHost.load(os.environ.get(CALL_LAW, ""))
+    logger.info("compass: KV helper host, stage %d: on, m_fixed %r", stage._stage, hh.m_fixed)
+    return hh
+
+
+#: How far past a note's time `pd_note` projects the calls on the wire and
+#: those its writes in service go on to post, were nothing new to come: past
+#: any launch start the forward's prepare can reach (its staging gate waits for
+#: the device work `pp` forwards back).
+PD_CALLS_AHEAD_S = 2.0
+
+
+#: Anything else built in this process told of every forward's launch and
+#: device run (``device_forward(window)``): the Mooncake Store's stage streams
+#: under ``COMPASS_STORE_STAGE_STREAM=1`` (`atom.compass.kv.stage_stream`).
+DEVICE_WATCHERS: weakref.WeakSet = weakref.WeakSet()
 
 
 def forward_returned(reply, batch=None) -> None:
     """Tell each consumer built in this process that its engine's workers
     returned the forward, or the DP group's dummy, whose reply is `reply`: its
     device work ends at the reply's ``device_end``, the runner's
-    `HostDeviceRecurrence` end, or with none at its return; and each chunked
-    producer which prompts the forward's `batch` computed, by then.
+    `HostDeviceRecurrence` end, or with none at its return; each chunked
+    producer which prompts the forward's `batch` computed, by then; and each
+    serving stage the forward's launch and device run, the reply's
+    ``device_window``.
     `atom.compass.run.engine` has the engine's `call_func` call this."""
     end = getattr(reply, "device_end", None)
     for consumer in list(_CONSUMERS):
@@ -200,6 +675,16 @@ def forward_returned(reply, batch=None) -> None:
     if batch is not None:
         for producer in list(_CHUNKED):
             producer.prefill_done(end, batch)
+    for stage in list(_SERVING):
+        stage.served_forward(getattr(reply, "device_window", None))
+    # COMPASS_STORE_LAUNCHED_QUEUE=1: with its target's device end, where the
+    # runner states one (`stage_stream.window_of`); else the window as it is.
+    window = getattr(reply, "device_window", None)
+    target = getattr(reply, "device_target", None)
+    if window is not None and target is not None:
+        window = (*tuple(window)[:4], target)
+    for watcher in list(DEVICE_WATCHERS):
+        watcher.device_forward(window)
 
 
 class UnboundSeam(RuntimeError):
@@ -253,6 +738,14 @@ class SimulatedKVConnector(KVConnectorBase):
         return set(), set()
 
 
+#: Set to N (opt-in; unset or 1: one poll behind), a decode connector reports a
+#: finished receive N polls after the first whose clock reached it
+#: (`SimulatedKVConnectorScheduler.process_completions`): MiniMax-M3.1's D ran a
+#: request about two of its steps after its KV arrived on CAL c24, the sim one
+#: (#3720).
+RECV_POLLS = "COMPASS_KV_RECV_POLLS"
+
+
 class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     """Scheduler side: Mooncake's write request, and both ends' completion times."""
 
@@ -265,6 +758,20 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _fabric_mode = None
     _awaiting: ClassVar[dict] = {}
     _board = None
+    _serve = None  # no stage serves its own writes
+    _jobs: ClassVar[tuple] = ()
+    _pool_waiting: ClassVar[tuple] = ()  # COMPASS_KV_SEND_POOL: write requests not started
+    _pool_cap = None  # COMPASS_KV_SEND_POOL unset: every transfer starts on arrival
+    _take_arrival = False  # COMPASS_KV_TAKE_ARRIVAL unset: write requests taken pair by pair
+    _serial = None  # COMPASS_KV_SERIAL_SLOTS unset: no worker, the link's device-wait share
+    _call_law = None  # COMPASS_KV_CALL_GAP unset: the serial slots' calls, write by write
+    _notice = False  # COMPASS_KV_NOTICE_AT_DONE unset: takes and decisions where the stage's loop stops
+    _nic = None  # COMPASS_KV_CALL_NIC_PS unset: no fair-share fluid, the call law's own price
+    _hh = None  # COMPASS_KV_HELPER_HOST unset: the call law's gap, the serve model's head, no tail
+    # What `has_pending_work` reads of the serving queues, empty on a connector
+    # built without `__init__` (main's fabric tests build one so); `__init__`
+    # makes each.
+    _held = _listening = _released = ()
 
     def __init__(self, config) -> None:
         import zmq
@@ -273,6 +780,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
 
         kv_config = _kv_config(config)
         self.is_producer = _is_producer(kv_config)
+        self._recv_polls = whole_number(RECV_POLLS, int(os.environ.get(RECV_POLLS, "1") or 1))
+        self._held: list = []
         # Checked here so a malformed width refuses the connector before any
         # request is served, not at the first request_finished.
         parallel = config.parallel_config
@@ -366,9 +875,62 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         # and the ones reported at the next poll.
         self._failed: dict = {}
         self._failed_snapshot: list = []
-        if self._stage:
+        # Opt-in (the link's `ServeModel`): each prefill stage serves its own
+        # layers' writes on its device's queue and tells decode when they are
+        # done; decode posts its write request to every stage and waits for
+        # each one's notice.
+        self._serve = self._transfer[self._stage if self.is_producer else 0].serve
+        if self.is_producer and self._serve is None:
+            refuse_unserved_switches()
+        self._queue = DeviceQueue()  # a serving stage's forwards
+        self._jobs: list = []  # a serving stage's (StageServe, pair, transfer id)
+        self._tasks_ended: list = []  # COMPASS_HOST_LAUNCH_POOL: decided, not yet ended
+        # COMPASS_KV_SEND_POOL: the write requests waiting for the send pool,
+        # (pair, transfer id, arrival, blocks) in arrival order; the (end,
+        # tasks) of the started transfers decided and not yet ended; the last
+        # start; the pool (None: unset).
+        self._pool_waiting = collections.deque()
+        self._pool_ends: list = []
+        self._pool_floor = -math.inf
+        self._pool_cap = send_pool_cap(kv_config, self._serve, self.is_producer)
+        # COMPASS_KV_TAKE_ARRIVAL: the write requests taken across pairs in arrival order (False: unset).
+        self._take_arrival = take_arrival_check(self._pool_cap, self._serve, self.is_producer)
+        # COMPASS_KV_SERIAL_SLOTS: the send pool's threads and the stage's
+        # complete-view timeline, its forwards at their price (None: unset).
+        if serial_slots_check(self._pool_cap, self._serve, self.is_producer):
+            from atom.compass.kv.stage_stream import StageTimeline
+
+            self._serial = SendWorkers(self._pool_cap)
+            self._serial_tl = StageTimeline()
+            self._serial_l0 = -math.inf
+        # COMPASS_KV_CALL_GAP: the call law and the stage's decided writes' spans (None: unset).
+        self._call_law = call_law_check(self._serial is not None, self._serve, self.is_producer)
+        if self._call_law is not None:
+            self._call_gap = call_gap_on()
+            self._wspans = Wire()
+            self._call_said = False
+        # COMPASS_KV_CALL_NIC_PS: the stage NIC's fair-share fluid and issue token (None: unset).
+        ps = ps_law_check(self._call_law, self._serve, self.is_producer)
+        if ps is not None:
+            self._nic = NicPS(ps)
+            if get_nic_on():  # COMPASS_STORE_GET_NIC: the ended calls, for the head's gets
+                self._nic.done, self._nic.done_new = Wire(), []
+        # COMPASS_KV_HELPER_HOST: the send workers' host time under contention (None: unset).
+        self._hh = helper_host_check(self)
+        if self._serve is not None and self.is_producer:
+            # A later stage then polls at the head's idle cadence, as a chunked
+            # producer's does (`PPEngineCoreProc._downstream_busy_loop`), so its
+            # writes' notices leave on time.
+            self.enable_chunked_transfer = True
+        if self._chunked and self._serve is not None and self.is_producer:
+            raise ValueError(
+                "the link states a stage's serving and the producer sets "
+                "enable_chunked_transfer: a stage's writes are timed one way"
+            )
+        if self._stage and not (self.is_producer and self._serve is not None):
             # Mooncake reports a send on the head stage only; under a chunked
-            # transfer a later stage writes its own layers (`relayed`).
+            # transfer a later stage writes its own layers (`relayed`), and a
+            # serving stage (`_serve`) its own writes, below.
             if self.is_producer and self._chunked:
                 table = self._rt.table
                 pairs = [
@@ -421,7 +983,11 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 f"channel; its table declares {pairs}"
             )
         self._wide = "#" in pairs[0]
-        self._peers = {engine_id(peer): peer for peer, _ in self._socks}
+        # Each producer deployment's head: a write request served by every
+        # stage (`_serve`) goes to each, a notice of none or a release to it.
+        self._peers = {
+            engine_id(peer): peer for peer, _ in self._socks if not _later_stage(peer)
+        }
         # The write request's latency, and the write-done notice's.
         self._latency_s = table.lookahead(pairs[0])
         if not self.is_producer:
@@ -434,6 +1000,27 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     "deployment's link states a shared NIC"
                 )
             _CHUNKED.add(self)
+        if self._serve is not None:
+            if self._shared:
+                raise ValueError(
+                    "the link states a stage's serving and a shared NIC; a "
+                    "serving stage times its writes on its device's queue"
+                )
+            if not self._done_socks:
+                raise UnboundSeam(
+                    f"the link states a stage's serving and {me} has no "
+                    "kv_write_done channel: the run file's kv_serve is unset"
+                )
+            if self.is_producer:
+                _SERVING.add(self)
+                if self._serial is not None:
+                    _hook_price()
+                if notice_at_done_check(self._serial is not None, self._call_law, self._serve, True):
+                    # COMPASS_KV_NOTICE_AT_DONE: the cached next stop and the state it was projected from; stops and
+                    # arrivals handled.
+                    self._notice, self._stop_at, self._stop_of, self._stops = True, None, None, [0, 0]
+                    _hook_stops(self)
+                    logger.info("compass: KV notice at done, stage %d: on", self._stage)
         self._fabric_setup()
 
     def _bind_write_done(self, kv_config: dict, table, me) -> None:
@@ -455,7 +1042,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         if not isinstance(address, str):
             raise UnboundSeam(
                 f"kv_transfer_config[{WRITE_DONE_KEY!r}] holds {address!r}, where "
-                "a chunked transfer's connector needs the zmq address of its "
+                "a chunked transfer's or a serving stage's connector needs the "
+                "zmq address of its "
                 "write-done notices"
             )
         for k, channel in enumerate(pairs):
@@ -494,6 +1082,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 "the link states nic_bandwidth_bytes_per_s and the fabric entry is on: "
                 "the NIC model prices every NIC a write meets, so take the "
                 "link's NIC bandwidth out"
+            )
+        if self._serve is not None:
+            # #3720's stage serving (the link's serve_* fields, `ServeModel`, and
+            # the KV_SEND_POOL / SERIAL_SLOTS / CALL_* / NIC_PS terms on it)
+            # prices the same writes on the wire.
+            raise fabric.FabricRefusal(
+                "the fabric entry is on and the link states a stage's serving "
+                "(serve_*): each prices the writes on the wire, so take one"
             )
         me = self._rt.me.name
         self._seq = itertools.count()
@@ -781,6 +1377,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 params.get("remote_pp_size", 1),
                 -math.inf,
             ]
+        elif self._serve is not None:
+            # Each stage serves its own writes and tells decode (`_heard`).
+            self._listening[params["transfer_id"]] = [seq, stages, -math.inf]
         self._queued.append((seq.id, params, blocks))
 
     def device_done(self, end: float | None) -> None:
@@ -800,9 +1399,19 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         a = max(t, self._rt.now) + self._latency_s
         for req_id, params, blocks in self._queued:
             key, _ = self._send(params, blocks, a)
-            if not params.get("chunked_transfer"):
+            if self._serve is not None:
+                # Every later stage serves its own layers' writes too, on the
+                # same request (Mooncake's consumer posts it to each stage).
+                for peer, rank in self._socks:
+                    if rank == key[1] and _later_stage(peer) and (
+                        engine_id(peer) == engine_id(key[0])
+                    ):
+                        said = (params["transfer_id"], blocks, a, key[1])
+                        self._socks[peer, rank].send(pickle.dumps(said), at=a)
+                # A served transfer's write-done comes from prefill (`_heard`).
+            elif not params.get("chunked_transfer"):
                 self._write(key, req_id, a, blocks, self._latency_s)
-            # A chunked transfer's write-done comes from prefill (`_heard`).
+            # A chunked transfer's write-done comes from prefill (`_heard`) too.
         self._queued.clear()
 
     def _send(self, params, blocks, a=None) -> tuple[tuple[str, int], float]:
@@ -1145,10 +1754,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
 
     def _take_write_requests(self) -> None:
         """Prefill: time each write request released so far on its link; a
-        chunked one opens its request's admission (`admission_ready`)."""
-        for other, (req_id, blocks, a, rank, *chunked) in self._write_requests():
+        chunked one opens its request's admission (`admission_ready`).
+        `TAKE_ARRIVAL`: across pairs in arrival order (`arrival_merge`)."""
+        taken = self._write_requests()
+        if getattr(self, "_take_arrival", False):
+            taken = arrival_merge(taken)
+        for other, (req_id, blocks, a, rank, *chunked) in taken:
             if blocks == "release":
-                # Decode received every stage's chunked write.
+                # Decode received every stage's chunked or served write.
                 if (done := self._released.pop(req_id, None)) is not None:
                     self._due[done] = a
                 continue
@@ -1173,10 +1786,19 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 # Decode finished the request before asking for its write.
                 self._drop_claim(req_id, a)
                 continue
+            if self._serve is not None and self._stage:
+                # A later stage serves its own layers' writes; the head holds
+                # the request's blocks.
+                self._serve_take(other, req_id, a, blocks)
+                continue
             if req_id in self._aborted:
                 # Mooncake refuses it. Decode, which cannot learn that, timed
-                # the write on its end of the link, and this end keeps in step.
-                self._write(other, None, a, blocks, 0.0)
+                # the write on its end of the link, and this end keeps in step;
+                # under a stage's serving it waits for this stage's notice.
+                if self._serve is not None:
+                    self._serve_take(other, req_id, a, blocks)
+                else:
+                    self._write(other, None, a, blocks, 0.0)
                 logger.info("compass: a write request for aborted %s", req_id)
                 continue
             r = self._ready.pop(req_id, None)
@@ -1186,6 +1808,12 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     f"its prefill finished (at {r}); the router sends a request "
                     "to decode only after prefill has returned"
                 )
+            if self._serve is not None:
+                # Its blocks go back on decode's release, once every stage's
+                # notice is in (`_heard`).
+                self._released[req_id] = req_id
+                self._serve_take(other, req_id, a, blocks)
+                continue
             # Above one stage, decode's write-done notice and its release back.
             release = 2 * self._latency_s if len(self._transfer) > 1 else 0.0
             self._write(other, req_id, a, blocks, release)
@@ -1206,6 +1834,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         dispatched no forward: at DP width one none follows, and the device
         has only the last forward's work to finish."""
         self._take_write_requests()
+        if self._jobs or getattr(self, "_pool_waiting", ()):
+            self._serve_settle(self._rt.now)
         if self._queued and not self._dummies:
             self._post(self._device_end)
         elif self._queued and self._polled_queued:
@@ -1224,11 +1854,17 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._settle(now)
         if self._fabric_mode in ("post", "local"):
             self._fabric_settle(now)
-        done, self._snapshot = self._snapshot, [
-            req_id for req_id, t in self._due.items() if t <= now
-        ]
-        for req_id in self._snapshot:
+        reached = [req_id for req_id, t in self._due.items() if t <= now]
+        for req_id in reached:
             del self._due[req_id]
+        if self.is_producer or self._recv_polls <= 1:
+            done, self._snapshot = self._snapshot, reached
+        else:
+            # `RECV_POLLS`: a receive reported that many polls after the first
+            # that reached it, the older snapshots held in `_held`.
+            done = self._snapshot
+            self._held.append(reached)
+            self._snapshot = self._held.pop(0) if len(self._held) > self._recv_polls - 1 else []
         if self.is_producer:
             output.finished_sending.update(done)
         else:
@@ -1247,10 +1883,17 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         stage's forwards, which wake it, and is settled to its end at its last
         one (`prefill_done`); a send whose request the head aborted midway gets
         no forward again, and polling for it kept the stage, and the run, from
-        ever going idle."""
+        ever going idle.
+
+        A later stage that serves its writes runs no step loop's poll: its
+        idle loop asks this at each pass, so it takes its write requests and
+        decides its writes here too (`_serve_poll`)."""
+        if self._serve is not None and self._stage and self.is_producer:
+            self._serve_poll()
         return bool(
             self._due
             or self._snapshot
+            or any(self._held)
             or self._queued
             or (self._sends and not self._stage)
             or self._notices
@@ -1263,4 +1906,318 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             or any(nic.busy() for nic in self._nics.values())
             or bool(self._awaiting)
             or (self._fabric_mode == "local" and self._own.busy())
+            or self._jobs
+            or bool(getattr(self, "_pool_waiting", ()))
         )
+
+    # -- a stage's serving of its own writes (the link's `ServeModel`) --------
+
+    def served_forward(self, window) -> None:
+        """A serving stage's forward returned: its launch and device run,
+        `window` (`HostDeviceRecurrence.window`), join the stage's queue, and
+        its writes are decided up to now. The last stage keeps no queue: on
+        MiniMax-M3.1's CAL record (#3720) its writes moved at the link's pace
+        however far its host had run ahead (49 GB in 0.67 s at c120, where
+        the middle stages' took 9.3 s), so its calls wait for no forward."""
+        if window is not None and self._stage < self._pp_size - 1:
+            self._queue.add(*window)
+        if getattr(self, "_serial", None) is not None and window is not None and window[0] > self._serial_l0:
+            # COMPASS_KV_SERIAL_SLOTS: a forward not seen at its price joins now (logged).
+            logger.warning("compass: KV serial slots, stage %d: a forward at %r not seen at its price", self._stage, window[0])
+            self._serial_add(tuple(window)[:4])
+        if self._stage:
+            self._serve_poll()
+        elif self._jobs or getattr(self, "_pool_waiting", ()):
+            self._serve_settle(self._rt.now)
+
+    def _serial_add(self, window) -> None:
+        """`SERIAL_SLOTS`: a forward joins the stage's complete-view timeline."""
+        self._serial_tl.add(*window)
+        self._serial_l0 = window[0]
+
+    def serial_priced(self, reply) -> None:
+        """`SERIAL_SLOTS`: this stage's forward is priced: it joins the stage's
+        timeline, and the stage takes its write requests (a later stage) and
+        decides its writes up to the forward's return, where no forward of the
+        stage launches before it, each notice leaving no earlier than now."""
+        from atom.compass.kv.stage_stream import window_of
+
+        window = window_of(reply)
+        if window is None or window[0] <= self._serial_l0:
+            return
+        self._serial_add(window)
+        now = self._rt.now
+        horizon = now + reply.predicted_s + (getattr(reply, "out_s", None) or 0.0)
+        if self._stage:
+            self._take_write_requests()
+        if getattr(self, "_nic", None) is not None:
+            # COMPASS_KV_CALL_NIC_PS: the fluid decides nothing ahead of what the stage knows -- run to the
+            # forward's horizon, a write request taken at a later stop would join it late; NOTICE_AT_DONE's
+            # stops (every serve_gather + c0 inside a TAR, and at the projected ends) decide the rest on time.
+            horizon = None
+        if self._jobs or self._pool_waiting:
+            SimulatedKVConnectorScheduler._serve_settle(self, now, horizon)
+
+    def _state(self) -> tuple:
+        """`NOTICE_AT_DONE`: what a projection depends on that a decision, a
+        take or a forward's price changes."""
+        state = (
+            len(self._jobs),
+            len(self._pool_waiting),
+            sum(c for job, *_ in self._jobs for c in job.calls),
+            self._serial_l0,
+        )
+        nic = getattr(self, "_nic", None)  # COMPASS_KV_CALL_NIC_PS: the fluid's run and posts too
+        return state if nic is None else state + (nic.tl, nic.seq, len(nic.gets), len(nic.puts), len(nic.pend))
+
+    def _next_stop(self) -> float:
+        """`NOTICE_AT_DONE` (`LPRuntime.stop_fn`): the earliest end past now of
+        a transfer this stage has started, were nothing new to come, or with
+        write requests waiting for the send pool, of a write (`transfer.
+        first_done`); ``inf`` with none. Projected again only once a decision,
+        a take or a price changed the stage's state, or the clock passed it."""
+        now, state = self._rt.now, SimulatedKVConnectorScheduler._state(self)
+        if self._stop_at is None or self._stop_at <= now or state != self._stop_of:
+            jobs = [job for job, *_ in self._jobs if job.done is None]
+            self._stop_at = (
+                first_done(jobs, now, self._call_law, self._call_gap, self._wspans, self._pool_cap,
+                           writes=bool(self._pool_waiting), ps=getattr(self, "_nic", None))
+                if jobs
+                else math.inf
+            )
+            self._stop_of = state
+        return self._stop_at
+
+    def _at_stop(self, now: float) -> None:
+        """`NOTICE_AT_DONE` (`LPRuntime.on_stop`): take the write requests
+        released so far, as Mooncake's listener thread does on each, and decide
+        the stage's writes up to `now`, each notice leaving no earlier."""
+        self._stops[0] += 1
+        self._take_write_requests()
+        if self._jobs or self._pool_waiting:
+            SimulatedKVConnectorScheduler._serve_settle(self, now)
+
+    def _serve_poll(self) -> None:
+        """A later stage: take its write requests, then decide its writes."""
+        self._take_write_requests()
+        if self._jobs or getattr(self, "_pool_waiting", ()):
+            self._serve_settle(self._rt.now)
+
+    def _serve_take(self, pair, transfer_id, a: float, blocks: int) -> None:
+        """This stage serves its layers' share of a write of `blocks` that
+        arrived at `a` from decode rank pair `pair`."""
+        if getattr(self, "_pool_cap", None) is not None:  # COMPASS_KV_SEND_POOL
+            self._pool_waiting.append((pair, transfer_id, a, blocks))
+            SimulatedKVConnectorScheduler._serve_settle(self, self._rt.now)
+            return
+        nbytes = self._transfer[self._stage].bytes_moved(blocks)
+        job = StageServe(self._serve, a, nbytes)
+        self._jobs.append((job, pair, transfer_id, blocks))
+        self._serve_settle(self._rt.now)
+
+    def pd_tasks(self, now: float) -> list:
+        """This serving stage's write tasks in service at `now` or later, each
+        ``(start, end, tasks)``: the transfers decided and not yet ended, the
+        ended ones forgotten, then the ones not yet decided, to ``inf``
+        (`HOST_LAUNCH_POOL`); nothing is decided by reading them."""
+        self._tasks_ended[:] = [t for t in self._tasks_ended if t[1] > now]
+        if getattr(self, "_serial", None) is not None:  # COMPASS_KV_SERIAL_SLOTS: each write until its own end
+            return list(self._tasks_ended) + [(job.a, math.inf, 1) for job, *_ in self._jobs for _ in job.open_asks()]
+        return list(self._tasks_ended) + [(job.a, math.inf, job.serve.writes) for job, *_ in self._jobs]
+
+    def _serve_settle(self, now: float, horizon: float | None = None) -> None:
+        """Decide this stage's writes up to `now` (`_serve_decide`); under
+        `SEND_POOL`, start the waiting write requests the pool now admits
+        (`_pool_start`) and decide those too, until none starts. `SERIAL_SLOTS`
+        at a forward's price: the calls asked before `horizon`."""
+        cls = SimulatedKVConnectorScheduler
+        cls._serve_decide(self, now, horizon)
+        while getattr(self, "_pool_cap", None) is not None and cls._pool_start(self, now):
+            cls._serve_decide(self, now, horizon)
+
+    def _pool_start(self, now: float) -> bool:
+        """`SEND_POOL`: start the waiting write requests in arrival order as
+        `transfer.pool_starts` admits them, each a `StageServe` from its start;
+        True if any started."""
+        serial = getattr(self, "_serial", None)
+        if serial is not None:  # COMPASS_KV_SERIAL_SLOTS: each write until its own end
+            asks = [e for job, *_ in self._jobs for e in job.open_asks()]
+            held, bound = len(asks), min(asks, default=math.inf)
+        else:
+            undecided = [job for job, *_ in self._jobs if job.done is None]
+            held = sum(job.serve.writes for job in undecided)
+            bound = min((job.next_ask() for job in undecided), default=math.inf)
+        starts, self._pool_floor = pool_starts(
+            [(w[2], w) for w in self._pool_waiting],
+            self._pool_cap,
+            self._serve.writes,
+            held,
+            bound,
+            self._pool_ends,
+            self._pool_floor,
+            strict=serial is not None,
+        )
+        for (pair, transfer_id, a, blocks), t, busy in starts:
+            self._pool_waiting.popleft()
+            if serial is not None:
+                workers, created = serial.take(t, self._serve.writes)
+                for i in created:
+                    logger.info("compass: KV send worker %d created, stage %d, at %r simulated s", i, self._stage, t)
+                job = SerialServe(
+                    self._serve,
+                    t,
+                    self._transfer[self._stage].bytes_moved(blocks),
+                    workers,
+                    SERIAL_WORKERS,
+                    self._serial_tl.launched,
+                )
+            else:
+                job = StageServe(self._serve, t, self._transfer[self._stage].bytes_moved(blocks))
+            if serial is not None and getattr(self, "_hh", None) is not None:  # COMPASS_KV_HELPER_HOST: the law, B per write
+                job.hh, job.hh_b = self._hh, [0.0] * len(job.writes)
+            self._jobs.append((job, pair, transfer_id, blocks))
+            logger.info(
+                "compass: KV send pool, stage %d: transfer %s arrived at %r, "
+                "started at %r simulated s, %d of %d tasks",
+                self._stage,
+                transfer_id,
+                a,
+                t,
+                busy,
+                self._pool_cap,
+            )
+        self._pool_ends = [e for e in self._pool_ends if e[0] > self._pool_floor]
+        return bool(starts)
+
+    def _serve_decide(self, now: float, horizon: float | None = None) -> None:
+        """Decide this stage's writes up to `now`; each whose last call is
+        decided is done then, and its notice leaves for decode, to arrive
+        the write-done latency after, no earlier than that after now.
+        `SERIAL_SLOTS`: each write's worker waits from the write's own end; at
+        a forward's price, the calls asked before `horizon`."""
+        left = []
+        serial = getattr(self, "_serial", None)
+        calls = getattr(self, "_call_law", None) if serial is not None else None
+        if calls is not None:
+            # COMPASS_KV_CALL_GAP: the stage's calls across its writes, in post order
+            # (`settle_serial`); each job's `advance` below then finds them decided.
+            nic = getattr(self, "_nic", None)
+            if not self._call_said:
+                self._call_said = True
+                logger.info(
+                    "compass: KV call law, stage %d: gap %s, %r",
+                    self._stage,
+                    self._call_gap,
+                    calls,
+                )
+                if nic is not None:
+                    logger.info("compass: KV call NIC fair share, stage %d: %r", self._stage, nic.law)
+            if nic is not None:  # COMPASS_KV_CALL_NIC_PS: the fluid decides, in time order
+                settle_ps(
+                    [job for job, *_ in self._jobs],
+                    now if horizon is None else horizon,
+                    horizon is not None,
+                    calls,
+                    self._call_gap,
+                    nic,
+                    self._wspans,
+                    self._pool_cap,
+                )
+            else:
+                settle_serial(
+                    [job for job, *_ in self._jobs],
+                    now if horizon is None else horizon,
+                    horizon is not None,
+                    calls,
+                    self._call_gap,
+                    self._wspans,
+                    self._pool_cap,
+                )
+        for job, pair, transfer_id, blocks in self._jobs:
+            if serial is not None:  # COMPASS_KV_SERIAL_SLOTS
+                c = job.advance(now if horizon is None else horizon, None, before=horizon is not None)
+                for j, end in job.ended():
+                    serial.free(job.workers[j], end)
+                    self._pool_ends.append((end, 1))
+                    if launch_pool_on():
+                        self._tasks_ended.append((job.a, end, 1))
+                    logger.info(
+                        "compass: KV serial slot, stage %d: transfer %s write %d on worker %d%s, from %r to %r "
+                        "simulated s, %d calls, %d long gaps, waited %r s",
+                        self._stage,
+                        transfer_id,
+                        j,
+                        job.workers[j],
+                        " (serialized)" if job.serial[j] else "",
+                        job.a,
+                        end,
+                        job.calls[j],
+                        job.long[j],
+                        job.waited[j],
+                    )
+                    if calls is not None:
+                        logger.info(
+                            "compass: KV call law, stage %d: transfer %s write %d, %d calls, gaps %r s, "
+                            "tasks at gaps %d, calls on the NIC %d",
+                            self._stage,
+                            transfer_id,
+                            j,
+                            job.calls[j],
+                            job.gapped[j],
+                            job.wsum[j],
+                            job.nsum[j],
+                        )
+            else:
+                c = job.advance(now, self._queue)
+            if c is None:
+                left.append((job, pair, transfer_id, blocks))
+                continue
+            if launch_pool_on() and serial is None:
+                self._tasks_ended.append((job.a, c, job.serve.writes))
+            if getattr(self, "_pool_cap", None) is not None and serial is None:  # COMPASS_KV_SEND_POOL
+                self._pool_ends.append((c, job.serve.writes))
+            sock = self._done_socks.get(pair)
+            if sock is None:
+                raise UnboundSeam(
+                    f"no kv_write_done channel to {pair}: a serving stage cannot "
+                    "tell decode its write is done"
+                )
+            if getattr(job, "hh", None) is not None:  # COMPASS_KV_HELPER_HOST: the write-done leaves before the tail's B
+                c_n = job.notice_at()
+            else:
+                c_n = c
+            at = max(c_n, now) + self._latency_s
+            sock.send(pickle.dumps((transfer_id, at)), at=at)
+            if serial is not None:
+                logger.info(
+                    "compass: KV write-done, stage %d: transfer %s done at %r, sent at %r, decided at %r simulated s",
+                    self._stage,
+                    transfer_id,
+                    c_n,
+                    max(c_n, now),
+                    now,
+                )
+            logger.info(
+                "compass: KV transfer %s served on stage %d, %d blocks, from %r "
+                "to %r simulated s",
+                transfer_id,
+                self._stage,
+                blocks,
+                job.a,
+                c,
+            )
+        self._jobs = left
+        # A write request is taken at a poll after its arrival, well within
+        # `SERVE_HORIZON_S`: its asks read no forward launched before that.
+        self._queue.forget_before(
+            min((job.next_ask() for job, *_ in left), default=now) - SERVE_HORIZON_S
+        )
+        if serial is not None:
+            self._serial_tl.forget_before(
+                min((job.next_ask() for job, *_ in left), default=now) - SERVE_HORIZON_S
+            )
+        if calls is not None:
+            floor = min(min((job.next_ask() for job, *_ in left), default=now), now) - SERVE_HORIZON_S
+            self._wspans.forget_before(floor)
+            if getattr(self, "_nic", None) is not None:
+                self._nic.forget_before(floor)
