@@ -468,7 +468,9 @@ def test_a_landed_load_rings_the_doorbell_at_its_lane_s_priced_end(
 def test_the_store_shell_loads_early_as_atom_s_store_half_does(monkeypatch):
     """`KVConnectorFactory.loads_early` reads the Store shell as ATOM's own
     Store half: its loads start ahead of `schedule()`, which is what builds
-    the engine's offload load wait (`progress_doorbell.enabled`)."""
+    the engine's offload load wait (`progress_doorbell.enabled`); the
+    substitution has that hook clocked and serve no doorbell channel
+    (`atom.compass.kv.load_wait`)."""
     registry = KVConnectorFactory._registry
     for name in ("mooncake_store", "multi"):
         monkeypatch.setitem(registry, name, registry[name])
@@ -482,6 +484,8 @@ def test_the_store_shell_loads_early_as_atom_s_store_half_does(monkeypatch):
     assert StoreShell.supports_early_load is (
         MooncakeStoreOffloadScheduler.supports_early_load
     )
+    assert load_wait.load_wait_hook.compass_clocked
+    assert getattr(progress_doorbell.serve, "__wrapped__", None) is not None
 
 
 def test_the_lp_outlives_its_server_group_s_sigterm_and_hands_in_at_the_finish(
