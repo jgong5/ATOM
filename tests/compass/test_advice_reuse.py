@@ -483,6 +483,7 @@ def test_a_store_law_its_store_s_pair_entry_names_is_reused_its_figures_past_5_p
     figures = f"run {run}, decode, median +5.12% of source refitted; {figure}"
     reported = f"{where}, a side pair's law {pairs} names: {figures}, past 5%, reported"
     assert found[0]["reason"] == reported
+    assert found[0]["figures"] == figures.split("; ")
     assert found[0]["run"] == [step, host]
 
 

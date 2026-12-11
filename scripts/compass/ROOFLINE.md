@@ -379,8 +379,8 @@ Then the results, the table's columns as ADVICE.md's
 [step 4](ADVICE.md#4-read-the-results) names them:
 
 ```
-1p1d | 64 | 37959.4 | 1555.5 | 530.06 | 308.49 | 0.423 | 3.274 | yes | yes | ungraded | analytical 59.4%, declared 40.6% | 0.0% | - | 1p1d | --backend atom --disable-health-check --disable-circuit-breaker --disable-retries | prefill 64, covered unknown; decode 64, covered unknown
-2p1d | 64 | 28797.7 | 1175.5 | 537.03 | 363.91 | 0.286 | 3.227 | yes | yes | ungraded | analytical 59.8%, declared 40.2% | 0.0% | - | 2p1d | --backend atom --disable-health-check --disable-circuit-breaker --disable-retries | prefill 32, covered unknown; decode 64, covered unknown
+1p1d | 64 | 37959.4 | 1555.5 | 530.06 | 308.49 | 0.423 | 3.274 | yes | yes | ungraded | analytical 59.4%, declared 40.6% | 0.0% | - | 1p1d | --backend atom --disable-health-check --disable-circuit-breaker --disable-retries | prefill 64, covered unknown; decode 64, covered unknown | -
+2p1d | 64 | 28797.7 | 1175.5 | 537.03 | 363.91 | 0.286 | 3.227 | yes | yes | ungraded | analytical 59.8%, declared 40.2% | 0.0% | - | 2p1d | --backend atom --disable-health-check --disable-circuit-breaker --disable-retries | prefill 32, covered unknown; decode 64, covered unknown | -
 Recommended: 1p1d at concurrency 64: 37959.4 tok/s/GPU, 1555.5 computed; p90 interactivity 530.06 tok/s/user, 308.49 E2E-normalized; p90 TTFT 0.423 s; p90 E2E latency 3.274 s.
 Shape: 1p1d; router arguments: --backend atom --disable-health-check --disable-circuit-breaker --disable-retries.
 Runner-up: 2p1d at concurrency 64: 28797.7 tok/s/GPU, 1175.5 computed; p90 interactivity 537.03 tok/s/user, 363.91 E2E-normalized; p90 TTFT 0.286 s; p90 E2E latency 3.227 s; the recommendation's 37959.4 tok/s/GPU against its 28797.7.
