@@ -131,8 +131,12 @@ BUCKETS = "ATOM_TOKEN_GRAPH_SIZES"
 #: decide, with the all-to-all backend and whether mori imports (`MORI`), whether
 #: a MoE fuses its shared expert into aiter's top-k table (`model_ops/topK.py`):
 #: two under MoRI expert parallelism, and one for an MXFP8 shared expert beside MXFP4
-#: routed ones; and DeepSeek-V4's and V4.1's FP4 index scorer on gfx950, from
-#: which ATOM resolves the index cache's layout (`Config.index_cache_layout`).
+#: routed ones; DeepSeek-V4's and V4.1's FP4 index scorer on gfx950, from
+#: which ATOM resolves the index cache's layout (`Config.index_cache_layout`);
+#: and MiniMax-M3's sequence-parallel prefill (`minimax_m3/sp_prefill.py`),
+#: which runs a long prefill's layers on each TP rank's share of its tokens, its
+#: two all-reduces an all-to-all and a reduce-scatter with all-gathers, with
+#: the knobs that pick the steps it runs and their MoE path.
 READ_OFF_DEFAULT = (
     BUCKETS,
     "ATOM_REPLICATE_VOCAB_EMBED",
@@ -140,6 +144,11 @@ READ_OFF_DEFAULT = (
     "ATOM_DISABLE_MORI_EP",
     "ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4",
     "ATOM_V4_UNIFIED_MQA",
+    "ATOM_M3_SP_PREFILL",
+    "ATOM_M3_SP_MIN_TOKENS",
+    "ATOM_M3_SP_MIN_UBATCH_TOKENS",
+    "ATOM_M3_SP_FLYDSL_MOE",
+    "ATOM_M3_SP_MEGA_MOE_TBO",
 )
 #: ATOM's default and parser of a switch ATOM reads as ``== "1"``.
 _FLAG = ("0", lambda value: value == "1")
