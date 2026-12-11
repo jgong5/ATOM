@@ -126,7 +126,7 @@ def for_runner(runner) -> LaunchFeatures:
 def mono_models(runner) -> tuple:
     """(the V4.1 mono routing wrapper `runner` serves through, its DSpark
     draft's or None): ATOM's `install_mono_decode` puts them on the model and
-    the drafter. (None, None) where the model is none."""
+    the drafter. (None, None) where it wrapped no model."""
     if (held := getattr(runner, "__dict__", {}).get("compass_mono_models")) is not None:
         return held
     # ATOM's installer imports its wrappers; where it never ran, none exists

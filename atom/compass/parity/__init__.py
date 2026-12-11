@@ -614,8 +614,9 @@ class StepRecording:
     records that connector's KV writes (`writes`), written at `exit`. A
     launch provider that declares features is installed once built (with
     DeepSeek-V4.1's mono route where ATOM wrapped the model for it,
-    `mono.for_runner`), and its `observe` is the line's `launch`. The class it is composed into may set
-    `_blocked` to the blocking-call tool (`blocked.loaded`) for `blocked_ns`.
+    `mono.for_runner`), and its `observe` is the line's `launch`. The class
+    it is composed into may set `_blocked` to the blocking-call tool
+    (`blocked.loaded`) for `blocked_ns`.
     """
 
     _recording = False

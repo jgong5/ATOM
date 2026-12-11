@@ -189,7 +189,9 @@ def test_a_recording_runner_stamps_the_route_its_key_predicts(tmp_path, monkeypa
 
     target.serves_step = serves_step
     monkeypatch.setattr(parity_mono, "mono_models", lambda r: (target, None))
-    monkeypatch.setattr(forward_context._forward_context_local, "ctx", None, raising=False)
+    monkeypatch.setattr(
+        forward_context._forward_context_local, "ctx", None, raising=False
+    )
 
     class _Base:
         """ATOM's forward: settle the step's mode, then run the model under it,
@@ -241,7 +243,9 @@ def test_a_recording_runner_stamps_the_route_its_key_predicts(tmp_path, monkeypa
     lines = read(tmp_path / "real")[0]
     routes = []
     for line, batch in zip(lines, batches, strict=True):
-        view = projection.batch_view(batch, projection.forward_mode(batch, runner), runner)
+        view = projection.batch_view(
+            batch, projection.forward_mode(batch, runner), runner
+        )
         assert line["launch"] == launch.predict(view, graphs)
         routes.append(line["launch"]["mono_target"])
     assert set(routes) == {0.0, 1.0}
