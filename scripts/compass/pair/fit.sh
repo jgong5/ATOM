@@ -17,8 +17,11 @@
 # Each fit runs under its config `env` and COMPASS_ACCEPT_JIT_BUILDS=1, every
 # other COMPASS_ variable unset. Out: OUT/fit/<side>/<kind>/{argv.txt,env.txt,
 # log,DONE,out/}; DONE is "rc=<rc> <s> s token=<the published entry's token>".
-# Refuses an existing OUT/fit, a missing record or client run and a config key
-# it does not read before any fit runs, and stops at the first fit that fails.
+# A rerun keeps each fit whose DONE holds rc=0, as the store refuses a second
+# publish at one key, and takes the others again. Refuses a kept fit that ran
+# another command or environment, a missing record or client run and a config
+# key it does not read before any fit runs, and stops at the first fit that
+# fails.
 set -u
 USAGE="usage: fit.sh OUT CONFIG [TREE]"
 O=${1:?$USAGE}; CONFIG=${2:?$USAGE}
@@ -32,6 +35,7 @@ fits=$(python3 - "$CONFIG" "$O" "$MODEL" "$STORE" "$TREE" "$digest" <<'EOF'
 import functools
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -86,8 +90,6 @@ fits = json.loads(Path(config).read_text())["fits"]
 both = {side: {"steps", "host"} for side in ("prefill", "decode")}
 if {side: set(kinds) for side, kinds in fits.items()} != both:
     refuse(f"{config}'s fits are not prefill's and decode's steps and host")
-if (out / "fit").exists():
-    refuse(f"{out / 'fit'} exists")
 plans, records = {}, set()
 for side, kinds in fits.items():
     for kind, fit in kinds.items():
@@ -107,18 +109,32 @@ for side, kinds in fits.items():
             for hop, seconds in fit.get("stated_hops", {}).items():
                 argv += ["--stated-hop", f"{hop}={seconds}"]
         argv = ["fit", kind, *argv, "--store", store, "--out", str(out / "fit" / name / "out")]
-        plans[name] = (argv, env)
+        plans[name] = {
+            "argv.txt": "".join(f"{w}\n" for w in argv),
+            "env.txt": "".join(f"{k}={v}\n" for k, v in sorted(env.items())),
+        }
 for rec in sorted(records):
     run = rec / "run.json"
     if not run.is_file():
         refuse(f"no {run}")
     if (ran := json.loads(run.read_text())["host_key"]["atom"]) != digest:
         refuse(f"{tree}'s ATOM digest is {digest}, and {rec} ran at {ran}")
-for name, (argv, env) in plans.items():
+kept = {}
+for name, files in plans.items():
     d = out / "fit" / name
+    if (d / "DONE").is_file() and (done := (d / "DONE").read_text()).startswith("rc=0 "):
+        if any((d / f).read_text() != text for f, text in files.items()):
+            refuse(f"{d} fitted another command or environment than this one")
+        kept[name] = done.strip()
+for name, files in plans.items():
+    d = out / "fit" / name
+    if name in kept:
+        print(f"{name}: kept, {kept[name]}", file=sys.stderr)
+        continue
+    shutil.rmtree(d, ignore_errors=True)
     d.mkdir(parents=True)
-    (d / "argv.txt").write_text("".join(f"{w}\n" for w in argv))
-    (d / "env.txt").write_text("".join(f"{k}={v}\n" for k, v in sorted(env.items())))
+    for f, text in files.items():
+        (d / f).write_text(text)
     print(name)
 EOF
 ) || exit 1
