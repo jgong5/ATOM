@@ -27,7 +27,8 @@ def test_a_status_wait_after_the_launch_leaves_w_pre_to_the_launch():
     # before the gate, and from the gate's end to the launch
     assert host["W_pre"] == 1 * MS + 1 * MS
     assert host["W_inputs"] == 0
-    assert host["W_launch"] == 42 * MS
+    # less the wait, which the run's exit waits for (#4682)
+    assert host["W_launch"] == 41 * MS
 
 
 def test_a_status_wait_before_the_launch_keeps_w_pre_and_w_inputs():

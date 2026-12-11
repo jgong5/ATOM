@@ -347,7 +347,12 @@ launch, as MiniMax-M3.1's and DeepSeek-V4.1's DSpark output prefills do, has its
 run to the launch and its `W_inputs` and `L_mtp` labelled 0; a segment whose every label
 is 0 fits a zero law, so a run prices it at no time rather than refusing the forward
 ([#4253](https://github.com/jgong5/ATOM/issues/4253),
-[#4615](https://github.com/jgong5/ATOM/issues/4615)). `L_mtp`, `01` D4's status copy
+[#4615](https://github.com/jgong5/ATOM/issues/4615)). On an output forward whose line
+states no `blocked_ns`, that wait also leaves its `W_launch` label: it waits for the
+previous output forward's `forward_done_event`, and a run's exit waits for that
+forward's target end after the launch (`01` D4's R1), so the label would charge it
+twice ([#4682](https://github.com/jgong5/ATOM/issues/4682)). The host work after it,
+about 1 ms on cell T's record, then runs before the release in a run. `L_mtp`, `01` D4's status copy
 latency, is fitted from the previous output forward's `forward_done_event`, placed on
 the host clock by the lead, to the wait's return, on each forward whose wait began
 before the event and before its launch. The lead places the event no later than it ran,

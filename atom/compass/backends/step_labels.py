@@ -202,7 +202,10 @@ less the draft copy wait, and a middle chunk has none. With an MTP status wait
 before the launch, `W_pre` ends at it and `W_inputs` runs from it to the launch;
 one stamped after the launch (MiniMax-M3.1's and DeepSeek-V4.1's DSpark prefill
 forward with output waits on it after its launch) is no part of the window
-before it: `W_pre` then runs to the launch, and `W_inputs` is 0. Under
+before it: `W_pre` then runs to the launch, and `W_inputs` is 0. On an output
+forward whose line states no `blocked_ns`, that wait also leaves its `W_launch`
+label (`status_wait_after_launch`): it waits for the previous output forward,
+as a run's exit does after the launch. Under
 `PREFILL_WAIT_ENV` a prefill forward's wait for the previous forward's device
 work leaves the label it sat in: a middle chunk's `W_pre`, an output prefill's
 `W_inputs` (`prefill_wait_ns`). On a later pipeline stage, `W_recv` runs from
@@ -1074,8 +1077,10 @@ def launch_waits(
     launch and no `blocked_ns`, and whose launch began before the device
     finished the forward before it, that forward's device end placed on the
     host clock by `_timed`'s lead, and ended after that end, ``(host kind, ns
-    from the launch's start to that end)``: the part of its `W_launch` window
-    its host spent waiting for earlier device work, which a line's
+    from the launch's start to that end)``, less the part of any MTP status
+    wait in it that its label leaves out (`status_wait_after_launch`): the
+    part of its `W_launch` window its host spent waiting for earlier device
+    work, which a line's
     `blocked_ns` states where the blocking-call tool ran. Also per host kind,
     the forwards whose launch began before that end, and those of them that
     outlasted it (`wait_kinds`). A CUDA-graph decode's launch of a millisecond
@@ -1106,7 +1111,11 @@ def launch_waits(
                 began[kind] += 1
                 if l1 > end:
                     outlasted[kind] += 1
-                    waits[s["step"]] = (kind, end - l0)
+                    span = end - l0
+                    if wait := status_wait_after_launch(s, s["produces_output"]):
+                        # its label left out that wait already (`_segments`)
+                        span -= max(0, min(wait[1], end) - wait[0])
+                    waits[s["step"]] = (kind, span)
         end = start + s["d_busy_ns"] + lead
     return waits, began, outlasted
 
@@ -1971,6 +1980,8 @@ def _segments(s: dict, output: bool) -> dict:
     blocked = s.get("blocked_ns")
     host = {"W_pre": g0 - enter + (l0 if late else m0) - g1}
     host["W_launch"] = r0 - l0 - sum((blocked or {}).values())
+    if wait := status_wait_after_launch(s, output):
+        host["W_launch"] -= wait[1] - wait[0]
     if "t_mtp_ns" in s:
         host["W_inputs"] = 0 if late else l0 - m1
     if "t_pp_recv_ns" in s:  # the receive waits for the stage before's send
@@ -1982,6 +1993,20 @@ def _segments(s: dict, output: bool) -> dict:
     if "t_pull_ns" in s:
         host["E_out"] = s["t_pull_ns"] - s["t_exit_ns"]
     return host
+
+
+def status_wait_after_launch(s: dict, output: bool) -> tuple[int, int] | None:
+    """Line `s`'s MTP status wait, its start and end in ns, where it began after
+    the launch's start on a forward with `output` whose line states no
+    `blocked_ns`; else None. ATOM waits there for the previous output forward
+    (`take_deferred_spec_status`), whose target end a run's exit waits for
+    after the launch, so the wait is no host work of its `W_launch`; on a
+    line with `blocked_ns` that tool already takes it out, and a middle chunk's
+    exit waits for no output."""
+    if not output or "blocked_ns" in s or "t_mtp_ns" not in s:
+        return None
+    m0, m1 = s["t_mtp_ns"]
+    return (m0, m1) if m0 > s["t_launch_ns"][0] else None
 
 
 #: The segments a dummy forward's `dummy_host` holds: those within its forward.
