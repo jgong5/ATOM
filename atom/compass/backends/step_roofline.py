@@ -54,6 +54,22 @@ and reduce-scatters the output back. On any other step each rank runs them on
 every row and all-reduces the output over the group
 (`FusedMoE._run_experts`). The TP all-reduce follows either way.
 
+Token sharding. A module with `shards` runs in a forward that shards its rows
+over the TP group (Qwen4-Exp's, `_SequenceParallel`) from its least rows on,
+on a step that replays no graph. There it runs on this rank's share of the
+rows: the forward's rows padded to a multiple of the width, then divided
+(`TpRowShard`). A sub-layer's exchange (`sublayer_reduce`), an
+all-reduce of its partial sums on any other forward, then all-gathers the
+sub-layer's input from every rank's share and reduce-scatters its output back
+to them; QSA's indexer scores this rank's share of the queries and gathers
+the groups every query selects; the forward ends gathering every rank's
+share (`shard_gather`), which gathers nothing on a forward that does not
+shard. A serial drafter's first pass runs eagerly whatever the step replays
+(`EagleProposer._propose`), so it shards from its least rows on any step;
+a later pass is priced alike. ponytail: a later pass that replays a draft
+graph does not shard; it would need a row a request past the least rows,
+1024 by default.
+
 A prefill that replays its decoder runs a module with a `replay` on each
 request that finishes its prompt, on its last `replay` rows, which attend
 only each other as their window; on none when the step samples nothing. A view
@@ -207,6 +223,8 @@ DRAFT_KV = "draft_kv "
 #: KDA's prefill chunk: aiter's FlashKDA chunk (`flash_kda.FLASH_KDA_CHUNK`),
 #: a lower bound on its default pipeline's 64.
 KDA_CHUNK = 32
+#: The bytes of a group QSA selects, which ATOM holds as an int32 id.
+GROUP_ID = 4
 
 
 @dataclasses.dataclass(frozen=True)
@@ -249,7 +267,8 @@ class Module:
     a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width),
     `qsa_attention` (heads, KV heads, head dim, the indexer's token budget,
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
-    token reads, elements a token writes), `pcp_gather` (bytes a row). `fmt`
+    token reads, elements a token writes), `pcp_gather` (bytes a row),
+    `sublayer_reduce` and `shard_gather` (elements a row). `fmt`
     is its weight, KV or state format, `act` the format its matrix products
     read activations in;
     `ranks` the group of the
@@ -282,7 +301,10 @@ class Module:
     `pcp` the width of the prefill context-parallel group over which it runs
     on this rank's share of a split prefill's rows, 1 for one that runs on
     every row; `merged` that a `moe`'s experts are sharded over that group
-    too. An unclassified module's `name` says what it is.
+    too; `shards` the TP width over which the forward it runs in shards its
+    rows, and the least rows it shards from (Token sharding, above), () for
+    one whose forward never shards. An unclassified module's `name` says what
+    it is.
     """
 
     name: str
@@ -308,6 +330,17 @@ class Module:
     sparse: tuple[int, ...] = ()
     pcp: int = 1
     merged: bool = False
+    shards: tuple[int, int] = ()
+
+
+def _token_share(m: Module, view: BatchView, tokens: int) -> int:
+    """The TP width over which the forward `m` runs in shards its `tokens`
+    rows (`shards`): from its least rows on, on a step that replays no graph;
+    1 where every rank runs every row."""
+    if not m.shards or view.capture_rung:
+        return 1
+    width, least = m.shards
+    return width if tokens >= least else 1
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -318,6 +351,21 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return None
     if m.head:
         tokens = sampled
+    share = _token_share(m, view, tokens)
+    # Every rank's share of a sharded forward's rows, padded alike.
+    padded = -(-tokens // share) * share
+    if m.kind == "sublayer_reduce":
+        # A sub-layer's partial sums over the TP group, all-reduced; where the
+        # forward shards, its input all-gathered from every rank's share and
+        # its output reduce-scattered back to them.
+        if share == 1:
+            return allreduce(m.ranks, tokens * d[0] * act)
+        moved = padded * d[0] * act
+        return allgather(m.ranks, moved) + reduce_scatter(m.ranks, moved)
+    if m.kind == "shard_gather":
+        # Every rank's share gathered where the forward shards; none else.
+        return allgather(m.ranks, padded * d[0] * act) if share > 1 else None
+    tokens = padded // share
     if m.kind == "gemm" and m.qrep:
         # MLA's query projection under query replication: a decode row's query
         # at the group's heads (`_q_proj_and_k_up_proj(group=True)`), a prefill
@@ -360,7 +408,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         # `d[0]` elements a token read and `d[1]` written, in bf16.
         return Work({}, tokens * (d[0] + d[1]) * act)
     if m.kind == "qsa_attention":
-        return _qsa_attention(m, view.requests)
+        return _qsa_attention(m, view.requests, share)
     if m.kind == "sparse_attention":
         return _sparse_attention(m, view.requests, m.pcp if view.prefill else 1)
     if m.kind == "pcp_gather":
@@ -938,7 +986,7 @@ def _sparse_attention(m: Module, rows, share: int = 1) -> Work:
     return Work(flops, work.bytes / share)
 
 
-def _qsa_attention(m: Module, rows) -> Work:
+def _qsa_attention(m: Module, rows, share: int = 1) -> Work:
     """Qwen4-Exp's query-sparse attention, as `Qwen4ExpAttention` runs it.
 
     The indexer scores each new query against every complete group of `ratio`
@@ -951,7 +999,13 @@ def _qsa_attention(m: Module, rows) -> Work:
     ponytail: the selection is scattered; each request's reads are counted
     as the span its first query's selection reaches, as unified windowed
     attention's are, and the top k and expansion between the two kernels, the
-    cache writes and the group pooling are left out of this lower bound."""
+    cache writes and the group pooling are left out of this lower bound.
+
+    Where the forward shards its rows over `share` ranks, each scores its own
+    share of the queries (`_select_tokens`), counted as the mean rank's share
+    of the scoring and of the keys it reads, a lower bound on the busiest's,
+    and the groups each query selects are all-gathered, an int32 id a group
+    (`_selected_groups`), every rank's share padded alike."""
     heads, kv_heads, dim, budget, ratio, index_heads, index_dim = m.dims
     width = budget + ratio - 1
     keys = _sparse_reads(rows, width, 0)[0]
@@ -960,7 +1014,21 @@ def _qsa_attention(m: Module, rows) -> Work:
     moved = sum_tokens(rows) * 2 * heads * dim * ELEMENT_BYTES[ACT]
     moved += read * 2 * kv_heads * (dim * ELEMENT_BYTES[m.fmt] + scale)
     work = Work({_wider(ACT, m.fmt): 4 * heads * dim * keys}, moved)
-    return work + _index_scores(rows, ratio, index_heads, index_dim, m.index)
+    index = _index_scores(rows, ratio, index_heads, index_dim, m.index)
+    if share == 1:
+        return work + index
+    flops = {f: n / share for f, n in index.flops_by_format.items()}
+    padded = -(-sum_tokens(rows) // share) * share
+    ids = padded * _selected_groups(rows, budget, ratio) * GROUP_ID
+    return work + Work(flops, index.bytes / share) + allgather(share, ids)
+
+
+def _selected_groups(rows, budget: int, ratio: int) -> int:
+    """The groups QSA selects a query (`qsa_selection_widths`): its budget's,
+    or where fewer, the power of two at or above the groups the step's longest
+    context holds."""
+    reachable = -(-max(r.context_tokens for r in rows) // ratio)
+    return max(1, min(budget // ratio, 1 << (max(reachable, 1) - 1).bit_length()))
 
 
 def _index_keys(m: Module, rows) -> Work:
