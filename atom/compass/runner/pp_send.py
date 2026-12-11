@@ -33,11 +33,14 @@ flush waits for the previous send the same way. The frames move between the
 stages' TP-rank-0 workers over the PP CPU group.
 """
 
+import itertools
 import math
 from dataclasses import dataclass, fields
 
 CARRIERS = ("rccl", "gloo")
 PREFIX = "interconnect.intra_node.pp"
+#: Under it, a pipeline head's LP file lists its metadata sends holding no request.
+REQUESTLESS = "requestless_meta"
 
 
 @dataclass(frozen=True)
@@ -271,3 +274,26 @@ def install(engine, spec) -> None:
     )
     mgr.call_func = sends
     rt.holds_work = lambda: sends.pending is not None or engine.has_pending_kv_work()
+
+
+def list_requestless(transport) -> list[int]:
+    """Put a count in front of a pipeline head's metadata sends, `transport`'s,
+    and return the list it fills as the head sends: the seq of each of the
+    run's sends that holds no request, as each ``meta#pp<k>`` numbers it.
+    ATOM's head sends such a batch for a KV connector's work alone
+    (`PPEngineCoreProc._dispatch_connector_only_batch`), and a later stage
+    runs no forward for it."""
+    from atom.utils import clock
+
+    rt = clock.installed()
+    send, sent, listed = transport.send_metadata, itertools.count(), []
+
+    def send_metadata(batch) -> None:
+        if rt.in_run:  # a send outside the run takes no seq
+            seq = next(sent)
+            if not batch.req_ids:
+                listed.append(seq)
+        send(batch)
+
+    transport.send_metadata = send_metadata
+    return listed

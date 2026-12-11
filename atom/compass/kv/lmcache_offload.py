@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """ATOM's `lmcache_offload` connector on a simulated run: its scheduler half as
-ATOM runs it, each TP rank's CPU tier an index of chunks without bytes, and the
+ATOM runs it, each rank's CPU tier an index of chunks without bytes, and the
 tier's lookups and copies priced on the engine's LP clock.
 
 `substitute` makes the connector factory build, for `lmcache_offload`, the
@@ -14,15 +14,25 @@ dense's `DenseOffloadScheduler`, MiniMax-M3's `M3OffloadScheduler` or
 Kimi-K3's `KimiK3OffloadScheduler` (`LAYOUTS`); any other layout is refused.
 It refuses to start when LMCache's lookup client factory raises, where ATOM's
 scheduler half would run with no lookup client and look nothing up. It keeps
-one ATOM worker connector of that layout per TP rank, with no device, whose
+one ATOM worker connector of that layout per rank, with no device, whose
 LMCache engine is the rank's `Engine` over the rank's `Tier`. Each load and
 save that `build_connector_meta` hands a rank waits on the rank's load or save
 queue, as wide as the worker's `load_workers` or `save_workers`, and the
 worker runs it at its priced end: the entry's ``load_s`` or ``store_s``,
 ``[fixed, per chunk]`` seconds, over the chunks it copies, and nothing for a
 copy of none. `process_completions` reports what the ranks' `get_finished`,
-aggregated over the TP group, gave at the previous call, since the engine's
+aggregated over the ranks, gave at the previous call, since the engine's
 aggregation answers one poll behind.
+
+Under a pipeline the ranks are every stage's (``world`` = stages x TP, ATOM's
+`pp_aware_rank_and_world`), each with its own LMCache engine and tier over its
+stage's layers, all kept by the head stage's shell, the one that schedules: a
+rank's pool is the configured size scaled to its stage's layers
+(`stage_pools`, ATOM's `scale_cpu_size_for_pp`), its chunk bytes and copy laws
+its own where the entry states them a rank (`PER_RANK`). A load or save
+completes once every rank reports it, failing whole on any, as ATOM's TP and
+PP aggregators join them. A later stage's shell keeps no rank: its scheduler
+half never runs, as ATOM's does not.
 
 Kimi-K3's worker (`KimiK3OffloadConnector`) keeps a state tier beside its
 chunks (`STATE_LAYOUTS`): one KDA state image per checkpoint, keyed by ATOM's
@@ -61,13 +71,15 @@ the first one's pins, until ATOM's worker unpins the id; LMCache's pin monitor
 unpins a chunk pinned longer than ``pin_timeout_sec``, checking every
 ``pin_check_interval_sec``.
 
-The run file's `ENTRY` holds ``chunk_size``, ``tensor_parallel_size`` and
-``chunk_bytes``, as the deployment it was fitted on logged them, and the
-priced terms `TERMS` names (`atom.compass.backends.step_linear_fit.fit_offload`);
+The run file's `ENTRY` holds ``chunk_size``, ``tensor_parallel_size`` (the
+replica's workers, stages x TP) and ``chunk_bytes``, as the deployment it was
+fitted on logged them, and the priced terms `TERMS` names
+(`atom.compass.backends.step_linear_fit.fit_offload`);
 an entry fitted with a state tier holds `STATE_FIELDS` too, and an entry and a
 deployment that disagree on whether a state tier is kept are refused, as is a
-deployment whose engine plans another state image than the entry's. A
-deployment of another chunk size or TP width is refused, and so is an LMCache
+deployment whose engine plans another state image than the entry's, or that
+runs a state tier above pipeline width 1. A deployment of another chunk size
+or replica width is refused, and so is an LMCache
 config with a tier or a lookup this does not model (`UNMODELLED`), by
 `tier_config`, which `compass run --check` calls too. Importing
 this module loads no third-party package; using it loads lmcache, numpy and
@@ -110,6 +122,11 @@ COUNTS = (
 )
 #: The entry's fields the deployment must match.
 MATCHED = ("chunk_size", "tensor_parallel_size")
+#: The entry's fields a pipeline's ranks may each state apart: a list of one
+#: value a rank, ``tensor_parallel_size`` of them in ATOM's rank order
+#: (``pp_rank x tp + tp_rank``). Each stage holds other layers, so its chunk
+#: takes other bytes and its copies other seconds. One value is every rank's.
+PER_RANK = ("chunk_bytes", "store_s", "load_s")
 #: Each kind of copy, and the entry's term that prices it.
 COPY_TERMS = {"load": "load_s", "save": "store_s"}
 #: The layouts simulated: dense's and MiniMax-M3's, whose worker stores chunks
@@ -177,8 +194,9 @@ def substitute() -> None:
 
 def check_entry(entry) -> None:
     """Refuse an `ENTRY` that is not the fields and terms `OffloadShell` reads:
-    `STATE_FIELDS` all or none, ``state_bytes`` a positive int and each state
-    term finite non-negative seconds."""
+    each field of `PER_RANK` one value or one a rank, `STATE_FIELDS` all or
+    none, ``state_bytes`` a positive int and each state term finite
+    non-negative seconds."""
     if not isinstance(entry, dict):
         raise TypeError(f"the run file's {ENTRY} entry is {entry!r}, not a mapping")
     need = {*MATCHED, "chunk_bytes", *TERMS}
@@ -208,23 +226,47 @@ def check_entry(entry) -> None:
                     f"{ENTRY}.{name} is {term!r}, not seconds per image, finite "
                     "and non-negative"
                 )
-    for name in (*MATCHED, "chunk_bytes"):
-        if not (isinstance(entry[name], int) and entry[name] > 0):
-            raise ValueError(f"{ENTRY}.{name} is {entry[name]!r}, not a positive int")
-    for name in TERMS:
-        term = entry[name]
-        if not (
+
+    def positive(value) -> bool:
+        return isinstance(value, int) and value > 0
+
+    def law(term) -> bool:
+        return (
             isinstance(term, list)
             and len(term) == 2
             and all(
                 isinstance(v, (int, float)) and math.isfinite(v) and v >= 0
                 for v in term
             )
-        ):
+        )
+
+    for name in MATCHED:
+        if not positive(entry[name]):
+            raise ValueError(f"{ENTRY}.{name} is {entry[name]!r}, not a positive int")
+    world = entry["tensor_parallel_size"]
+    seconds = "[fixed, per chunk] seconds, finite and non-negative"
+    kinds = {"chunk_bytes": (positive, "a positive int")}
+    kinds |= dict.fromkeys(TERMS, (law, seconds))
+    for name, (each, what) in kinds.items():
+        value = entry[name]
+        ranked = (
+            name in PER_RANK
+            and isinstance(value, list)
+            and len(value) == world
+            and all(map(each, value))
+        )
+        if not (each(value) or ranked):
             raise ValueError(
-                f"{ENTRY}.{name} is {term!r}, not [fixed, per chunk] seconds, "
-                "finite and non-negative"
+                f"{ENTRY}.{name} is {value!r}, not {what}"
+                + (f", or one such a rank of {world}" if name in PER_RANK else "")
             )
+
+
+def chunk_bytes(entry, k: int) -> int:
+    """Rank `k`'s chunk bytes in `entry`: its one value, or the rank's own
+    where it states one a rank."""
+    value = entry["chunk_bytes"]
+    return value[k] if isinstance(value, list) else value
 
 
 def offload_view(config):
@@ -256,14 +298,16 @@ def layout_of(config) -> str:
 
 
 def tier_config(entry, config):
-    """The LMCache config each TP rank's worker builds for ATOM's `config`, and
-    the ranks of its replica. Refused unless `entry` is an `ENTRY` this reads
+    """The LMCache config each rank's worker builds for ATOM's `config`, its
+    CPU size before ATOM splits it over the stages (`stage_pools`), and the
+    ranks of its replica. Refused unless `entry` is an `ENTRY` this reads
     (`check_entry`) and this simulates the deployment at its fit: a layout in
-    `LAYOUTS`, with a state tier exactly where the entry prices one and an
-    ``OFFLOAD_STATE_CPU_SIZE`` that holds an image of the entry's, a CPU tier,
-    no field of `UNMODELLED` set, and the chunk size and TP replica width the
-    entry was fitted at. Under a ``multi``, the ``lmcache_offload``
-    sub-connector's config is read (`offload_view`)."""
+    `LAYOUTS`, with a state tier exactly where the entry prices one, at
+    pipeline width 1 and with an ``OFFLOAD_STATE_CPU_SIZE`` that holds an image
+    of the entry's, a CPU tier, no field of `UNMODELLED` set, and the chunk
+    size and replica width (stages x TP) the entry was fitted at. Under a
+    ``multi``, the ``lmcache_offload`` sub-connector's config is read
+    (`offload_view`)."""
     from atom.kv_transfer.offload import config as offcfg
 
     check_entry(entry)
@@ -286,6 +330,12 @@ def tier_config(entry, config):
     if stated:
         from atom.model_engine.state_offload import state_tier_cpu_bytes
 
+        if (stages := getattr(config, "pipeline_parallel_size", 1)) > 1:
+            raise ValueError(
+                f"lmcache_offload's {layout!r} layout is simulated at pipeline "
+                f"width 1; this deployment runs pipeline_parallel_size {stages}, "
+                "whose stages each keep their own state image"
+            )
         if state_tier_cpu_bytes() < entry["state_bytes"]:
             raise ValueError(
                 f"OFFLOAD_STATE_CPU_SIZE gives the state tier "
@@ -295,7 +345,6 @@ def tier_config(entry, config):
             )
     # As each rank's worker builds its engine's config.
     cfg = offcfg.build_lmcache_config(config.kv_transfer_config)
-    offcfg.scale_cpu_size_for_pp(cfg, config)
     if not cfg.local_cpu:
         raise ValueError("lmcache_offload is simulated with its CPU tier on")
     if unmodelled := [f for f in UNMODELLED if getattr(cfg, f) not in (None, False)]:
@@ -311,6 +360,22 @@ def tier_config(entry, config):
                 f"and this deployment runs {value}"
             )
     return cfg, world
+
+
+def stage_pools(cfg, config) -> list[int]:
+    """Each pipeline stage's CPU pool in bytes, from `cfg` as `tier_config`
+    gives it: the configured size scaled to the stage's layers, as ATOM's
+    `scale_cpu_size_for_pp` scales it in that stage's workers."""
+    from atom.kv_transfer.offload import config as offcfg
+
+    pools = []
+    for stage in range(getattr(config, "pipeline_parallel_size", 1)):
+        view, scaled = copy.copy(config), copy.copy(cfg)
+        view.parallel_config = copy.copy(config.parallel_config)
+        view.parallel_config.pipeline_parallel_rank = stage
+        offcfg.scale_cpu_size_for_pp(scaled, view)
+        pools.append(int(scaled.max_local_cpu_size * 1024**3))
+    return pools
 
 
 def chunk_keys(tokens, chunk: int) -> list[bytes]:
@@ -669,9 +734,9 @@ class Lanes:
     of its kind are both there, and ends ``fixed + per_chunk x chunks`` later,
     the entry's ``load_s`` or ``store_s``; a copy of no chunk takes nothing.
     `due` hands back, in end order, each copy whose end the clock has reached,
-    for the caller to run as the rank's worker runs it. Rank 0's copies are
-    counted and logged. `more` maps each further kind of copy to its lanes'
-    width and its ``(fixed, per chunk)`` seconds, alike on every rank.
+    for the caller to run as the rank's worker runs it. Each rank's copies are
+    counted, and rank 0's logged. `more` maps each further kind of copy to its
+    lanes' width and its ``(fixed, per chunk)`` seconds, alike on every rank.
     `OffloadShell` and the Mooncake Store's shell
     (`atom.compass.kv.mooncake_store`) price their copies here."""
 
@@ -696,10 +761,13 @@ class Lanes:
         ]
         self._due: list = []  # (end, order, rank, kind, request, extra)
         self._order = itertools.count()
-        self._copied = {
-            kind: collections.Counter(copies=0, chunks=0, seconds=0.0, waited=0.0)
-            for kind in (*COPY_TERMS, *more)
-        }
+        self._copied = [
+            {
+                kind: collections.Counter(copies=0, chunks=0, seconds=0.0, waited=0.0)
+                for kind in (*COPY_TERMS, *more)
+            }
+            for _ in ranks
+        ]
 
     def __bool__(self) -> bool:
         return bool(self._due)
@@ -713,10 +781,11 @@ class Lanes:
         end = start + (fixed + per_chunk * chunks if chunks else 0.0)
         heapq.heappush(lanes, end)
         heapq.heappush(self._due, (end, next(self._order), k, kind, req, extra))
+        copied = self._copied[k][kind]
+        copied.update(copies=1, chunks=chunks)
+        copied["seconds"] += end - start
+        copied["waited"] += start - now
         if k == 0:
-            self._copied[kind].update(copies=1, chunks=chunks)
-            self._copied[kind]["seconds"] += end - start
-            self._copied[kind]["waited"] += start - now
             logger.info(
                 "compass: %s %s of %s, %d chunks: queued at %r, from %r to %r",
                 self._name,
@@ -740,10 +809,10 @@ class Lanes:
         back, ``inf`` with none."""
         return min((d[0] for d in self._due if d[3] == kind), default=math.inf)
 
-    def copies(self) -> dict:
-        """Rank 0's copies of each kind: how many, their chunks, their priced
+    def copies(self, k: int = 0) -> dict:
+        """Rank `k`'s copies of each kind: how many, their chunks, their priced
         seconds and the seconds they waited for a lane."""
-        return {kind: dict(c) for kind, c in self._copied.items()}
+        return {kind: dict(c) for kind, c in self._copied[k].items()}
 
 
 class Lookup:
@@ -773,8 +842,9 @@ class Lookup:
 
 class OffloadShell:
     """ATOM's `lmcache_offload` scheduler half, its ranks' tiers and copies
-    simulated on the step loop, and under a layout of `STATE_LAYOUTS` each
-    rank's state tier (`StateLeg`) beside its chunks."""
+    simulated on the step loop, every pipeline stage's ranks on the head's
+    shell, and under a layout of `STATE_LAYOUTS` each rank's state tier
+    (`StateLeg`) beside its chunks."""
 
     # ATOM's `lmcache_offload` scheduler loads in `schedule()` (its base's
     # `supports_early_load`); `KVConnectorFactory.loads_early` reads this off
@@ -802,23 +872,27 @@ class OffloadShell:
         self.chunk = cfg.chunk_size
         self._entry = entry
         align = AddressManager.ALIGN_BYTES
-        pool, chunk_slots = int(cfg.max_local_cpu_size * 1024**3), 1
-        slots = pool // (-(-entry["chunk_bytes"] // align) * align)
         state = layout_of(config) in STATE_LAYOUTS
-        if state:
-            # Chunks and images share the pool by their aligned bytes.
-            slots, chunk_slots = pool // align, -(-entry["chunk_bytes"] // align)
         self._terms = {name: tuple(entry[name]) for name in TERMS}
-        self._tiers = [
-            Tier(
-                slots,
-                get_cache_policy(cfg.cache_policy),
-                cfg.pin_timeout_sec,
-                cfg.pin_check_interval_sec,
-                chunk_slots,
+        # The head stage's shell, the one that schedules, keeps every stage's
+        # ranks; a later stage's keeps none.
+        head = not getattr(config.parallel_config, "pipeline_parallel_rank", 0)
+        pools = stage_pools(cfg, config) if head else []
+        self._tiers = []
+        for k in range(world if head else 0):
+            pool, size = pools[k * len(pools) // world], chunk_bytes(entry, k)
+            # Beside state images, chunks and images share the pool by their
+            # aligned bytes.
+            unit = align if state else -(-size // align) * align
+            self._tiers.append(
+                Tier(
+                    pool // unit,
+                    get_cache_policy(cfg.cache_policy),
+                    cfg.pin_timeout_sec,
+                    cfg.pin_check_interval_sec,
+                    -(-size // align) if state else 1,
+                )
             )
-            for _ in range(world)
-        ]
         factory = vars(LookupClientFactory)["create_lookup_client"]
         raised = []
 
@@ -988,24 +1062,33 @@ class OffloadShell:
 
     def offload_statistics(self) -> dict:
         """ATOM's counters, rank 0's priced copies, and the tiers' counts
-        summed over the ranks, with what rank 0's tier holds; with a state
-        tier, under ``state``, the ranks' images' counts summed, with the
-        images rank 0's tier holds."""
+        summed over the ranks, with what rank 0's tier holds; under ``ranks``,
+        by rank, its tier's counts with what it holds and its priced copies;
+        with a state tier, under ``state``, the ranks' images' counts summed,
+        with the images rank 0's tier holds. A shell keeping no rank, a later
+        pipeline stage's, states nothing."""
+        if not self._tiers:
+            return {}
+        images = {k: leg.images.held_count() for k, leg in enumerate(self._states)}
+        ranks = {}
+        for k, tier in enumerate(self._tiers):
+            held = len(tier.chunks) - images.get(k, 0)
+            ranks[str(k)] = {
+                "tier": dict(tier.counts) | {"held_chunks": held},
+                "copies": self._lanes.copies(k),
+            }
         tiers = collections.Counter()
         for tier in self._tiers:
             tiers.update(tier.counts)  # `+` would drop the zeros
-        held = len(self._tiers[0].chunks)
         out = {
             "connector": self._inner.get_statistics(),
             "copies": self._lanes.copies(),
+            "tier": dict(tiers) | {"held_chunks": ranks["0"]["tier"]["held_chunks"]},
+            "ranks": ranks,
         }
         if not self._states:
-            return out | {"tier": dict(tiers) | {"held_chunks": held}}
-        images = collections.Counter()
+            return out
+        counts = collections.Counter()
         for leg in self._states:
-            images.update(leg.images.counts)
-        held_images = self._states[0].images.held_count()
-        return out | {
-            "tier": dict(tiers) | {"held_chunks": held - held_images},
-            "state": dict(images) | {"held_images": held_images},
-        }
+            counts.update(leg.images.counts)
+        return out | {"state": dict(counts) | {"held_images": images[0]}}
