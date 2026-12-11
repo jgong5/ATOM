@@ -52,27 +52,32 @@ module's own per-rank parameter shapes and attributes:
   projection (`Module.qrep`) at the group's heads on a decode row and this
   rank's on a prefill one. Sparse MLA in its model's own attention
   (DeepSeek-V3.2's and GLM-5.3's `DeepseekV2MLAAttention`, GLM-5-Next's
-  `Glm5NextMLAAttention`) carries the top k each query attends, its
-  up-projection too, and under that group the bound on a prefill's "kv"
-  transport (`_sparse`). Dense MLA runs its prefill attention in fp8 where
+  `Glm5NextMLAAttention`, Kimi-K3.1's DSA layers' `KimiFullAttention`)
+  carries the top k each query attends, its up-projection too, and under
+  that group the bound on a prefill's "kv" transport (`_sparse`), which a
+  bf16 cache, Kimi-K3.1's, never takes. Dense MLA runs its prefill attention in fp8 where
   `ATOM_USE_FLYDSL_FP8_PREFILL_ATTN` asks for FlyDSL's fp8 kernel and it
   serves the layer (`_fp8_prefill`), bf16 where ATOM falls back; its chunked
   context path's gather then writes K and V in fp8 where FlyDSL's gather
   serves it (`_kv_out`). MLA under a decode context-parallel group in any
-  other form; sparse MLA in any other attention (Kimi-K3.1's DSA layers'),
+  other form; sparse MLA in any other attention,
   under prefill context parallelism, over the Triton decode or the shuffled
   cache, with its prefill query replicated (`ATOM_DCP_PREFILL_QREP`), or with
   that fp8 prefill asked for; and the fp4 form `ATOM_USE_TRITON_MXFP4_BMM`
   switches on, are unclassified.
-- DeepSeek-V3.2's `Indexer` in its own attention (GLM-5.3's too), priced and
+- DeepSeek-V3.2's `Indexer` in its own attention (GLM-5.3's too) and in
+  Kimi-K3.1's DSA layers, priced and
   then gone into: its scoring and top k, at its heads, head dim and top k,
   its index cache's format and the decode context-parallel group that cache
   is sharded over. Its key norm and rotary run inside its key write where
-  that write is fused (`_inside`, GLM-5.3's default), else as a norm and a
-  rotary; its cache prices nothing, as GLM-5-Next's below. One whose layer
-  reuses an earlier layer's
+  that write is fused (`_inside`: GLM-5.3's default, and Kimi-K3.1's NoPE
+  write, which has no rotary), else as a norm and a
+  rotary; its cache prices nothing, as GLM-5-Next's below. Kimi-K3.1's
+  projects its key and head weights in its attention's fused q_a projection
+  (`external_k_weights`), priced as that linear, and runs on every DSA
+  layer. One whose layer reuses an earlier layer's
   selection (`skip_topk`) runs nothing; one under prefill context
-  parallelism, or in another model's attention (Kimi-K3.1's DSA layers'), is
+  parallelism, or in any other attention, is
   unclassified. An MTP drafter's runs in its first pass alone where the
   later passes share its selection (`_mtp_shares_selection`), GLM-5-Next's
   too.
@@ -481,8 +486,12 @@ GLM_MLP = GLM + "Glm5NextMLP"
 #: indexer by its own class: GLM-5-Next's derives from it and pools keys.
 DSA_ATTENTION = "atom.models.deepseek_v2.DeepseekV2MLAAttention"
 DSA_INDEXER = "atom.models.deepseek_v2.Indexer"
-#: The attentions whose sparse MLA is priced: DeepSeek-V3.2's and GLM-5-Next's.
-DSA = (DSA_ATTENTION, GLM_MLA)
+#: Kimi-K3's MLA attention, whose DSA layers (Kimi-K3.1's) build that indexer
+#: and run their sparse MLA in it.
+K3_MLA = K3 + "model.KimiFullAttention"
+#: The attentions whose sparse MLA is priced: DeepSeek-V3.2's, GLM-5-Next's
+#: and Kimi-K3.1's.
+DSA = (DSA_ATTENTION, GLM_MLA, K3_MLA)
 LAYER = re.compile(r"(?:^|\.)layers\.(\d+)(?:\.|$)")
 #: The module a walk under prefill context parallelism holds, unclassified,
 #: for a model whose split prefill is not priced.
@@ -903,7 +912,7 @@ def _mtp_shares_selection(attention) -> bool:
     spec = get_current_atom_config().speculative_config
     draft = spec.draft_model_hf_config
     shares = getattr(draft, "index_share_for_mtp_iteration", False)
-    one = _dcp(attention.mla_attn.impl) == 1 and not pcp_is_enabled()
+    one = _dcp(_dsa_mla(attention).impl) == 1 and not pcp_is_enabled()
     return spec.method == "mtp" and shares and hasattr(draft, "index_topk") and one
 
 
@@ -1007,9 +1016,10 @@ def _classify(module, name, parent):
     if _is(module, GLM_MLP):
         return Module(name, "act", (_in_width(module.down_proj),)), DESCEND
     if _exactly(module, DSA_INDEXER):
-        if not _is(parent, DSA_ATTENTION):
-            return None  # another attention's (Kimi-K3.1's DSA layer's)
-        if parent.skip_topk:
+        if not _is(parent, DSA_ATTENTION, K3_MLA):
+            return None  # another attention's
+        # Kimi-K3.1's runs on every DSA layer (`KimiFullAttention._gated_core`).
+        if _is(parent, DSA_ATTENTION) and parent.skip_topk:
             return NOTHING
         found = _dsa_index(module, name, parent)
         return found and (found, DESCEND)
@@ -1437,7 +1447,8 @@ def _mla(impl, name, kv, dsa=False):
     """MLA attention's `Module` from its `MLAAttention` impl, or None where it
     runs sparse with FlyDSL's fp8 prefill attention asked for
     (`ATOM_USE_FLYDSL_FP8_PREFILL_ATTN`); sparse outside a DSA attention
-    priced here (`dsa`: DeepSeek-V3.2's and GLM-5.3's, GLM-5-Next's) or in a
+    priced here (`dsa`: DeepSeek-V3.2's and GLM-5.3's, GLM-5-Next's,
+    Kimi-K3.1's) or in a
     form `_sparse` does not price; or its KV sharded over a decode
     context-parallel group in a form other than Kimi-K3's: the decode's query
     replicated (`_qrep_width`), the output projected before the merge
@@ -1606,15 +1617,21 @@ def _kv_bound(impl) -> tuple[int, int, int]:
 def _dsa_index(indexer, name, attention):
     """A DSA indexer's `Module` (`sparse_attn_indexer`), at its heads, head dim
     and top k, its index cache's format and the decode context-parallel group
-    of its `attention`'s MLA; None under prefill context parallelism, whose
-    indexer gathers its keys in a form not priced here."""
+    of its `attention`'s MLA (`_dsa_mla`); None under prefill context
+    parallelism, whose indexer gathers its keys in a form not priced here."""
     from atom.distributed.pcp_utils import pcp_is_enabled
 
     if pcp_is_enabled():
         return None
     dims = (indexer.n_head, indexer.head_dim, indexer.topk_tokens)
     fmt = "fp4" if indexer._indexer_fp4 else "fp8"
-    return Module(name, "dsa_index", dims, fmt, _dcp(attention.mla_attn.impl))
+    return Module(name, "dsa_index", dims, fmt, _dcp(_dsa_mla(attention).impl))
+
+
+def _dsa_mla(attention):
+    """The MLA `Attention` a DSA attention runs its sparse MLA in:
+    DeepSeek-V3.2's and GLM-5's `mla_attn`, Kimi-K3.1's `attn`."""
+    return attention.attn if _is(attention, K3_MLA) else attention.mla_attn
 
 
 def _dcp(impl) -> int:
