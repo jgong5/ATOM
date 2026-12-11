@@ -164,8 +164,9 @@ class TestPerRequestSums:
         encoder fills of the step and whether it is a DP rank's dummy forward,
         not of any row; so is `kda`, a KDA model's state work, which the rows
         do not carry: the rows holding a state, the checkpoints saved, the
-        forks and the state moves; and `skips_attention`, a forward that runs
-        no attention.
+        forks and the state moves; `skips_attention`, a forward that runs
+        no attention; and `mono`, the DeepSeek-V4.1 mono route of the step
+        its plan gives, a property of the step's width, not of any row.
         """
         assert [f.name for f in fields(BatchView)] == [
             "requests",
@@ -191,6 +192,7 @@ class TestPerRequestSums:
             "prefill_duty",
             "kda",
             "skips_attention",
+            "mono",
         ]
         assert [f.name for f in fields(RequestShape)] == [
             "query_tokens",

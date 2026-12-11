@@ -8,12 +8,13 @@ A simulated runner never runs a forward, so it never binds a mono runner.
 `plan_of` states what ATOM's `install_mono_decode` and its runners would plan
 for the deployment (`config.config_refusal`, `hi_gate.refusal`,
 `config.atom_refusal`, `build_plan.of_target_config` / `of_draft_config`), or
-None where mono does not serve it, and `refusal` why. The device's arch is a
-parameter (gfx950 by default, the only one mono serves).
+None where mono does not serve it, and `refusal` why, on a device of the arch
+it is given.
 
 `keyed_entry` is what keys a law where mono serves (`step_grid.keyed`): the
 inputs ATOM's plans read beyond the keyed engine config, so a key imports none
-of ATOM's kernel modules.
+of ATOM's kernel modules. It is keyed on the arch the config was resolved for
+(`arch_of`).
 """
 
 from __future__ import annotations
@@ -25,11 +26,12 @@ from unittest.mock import patch
 
 #: The architecture whose model mono decodes here.
 ARCHITECTURE = "DeepseekV41ForCausalLM"
-#: The one device arch mono's kernels are built for.
-ARCH = "gfx950"
+#: Where a config resolved in a process that declared a device arch states
+#: that arch (`drive.run._declared`), for the process it is handed to.
+RESOLVED_ARCH = "compass_resolved_arch"
 
 
-def refusal(config, arch: str = ARCH) -> str | None:
+def refusal(config, arch: str) -> str | None:
     """Why mono does not serve `config`'s deployment on a device of `arch`, or
     None: ATOM's `install_mono_decode` refusals, in its order, which import
     none of its kernels. The premises its two paths share
@@ -69,7 +71,7 @@ def refusal(config, arch: str = ARCH) -> str | None:
         return mono_config.atom_refusal(folded)
 
 
-def plan_of(config, arch: str = ARCH) -> dict | None:
+def plan_of(config, arch: str) -> dict | None:
     """The plan summary (`backends.mono`) of `config`'s deployment on a device
     of `arch`, None where mono does not serve it, no build refused: ATOM's
     build plans of its HF text config, with `Deploy` filled as
@@ -165,9 +167,8 @@ def keyed_entry(config) -> dict | None:
     from these, the engine config and ATOM's source, which the key holds too,
     so a key states no width and imports no kernel. None where mono does not
     serve the deployment, or for a config that is not a whole V4.1 engine
-    config (a test's); on the arch this process's device has
-    (`_device_arch`)."""
-    if not _v41(config) or refusal(config, _device_arch()) is not None:
+    config (a test's); on the arch the config was resolved for (`arch_of`)."""
+    if not _v41(config) or refusal(config, arch_of(config)) is not None:
         return None
     from atom.utils import envs
 
@@ -191,23 +192,39 @@ def poll_sleep_units(config) -> int:
     return polling_env.units(os.environ.get(polling_env.ENV))
 
 
-def _device_arch() -> str:
-    """The arch aiter finds this process's device at (a run's declared one,
-    `driverless` or a simulated runner's), `ARCH` where it finds none."""
+def arch_of(config) -> str:
+    """The device arch `config` was resolved for: the one a process that
+    declared it states on the config (`RESOLVED_ARCH`), else the one aiter
+    finds in this process, a device's or one declared (`driverless`,
+    `drive.on_arch`). Refused where it finds none: a law keyed on a guessed
+    arch is another arch's."""
+    if (arch := getattr(config, RESOLVED_ARCH, None)) is not None:
+        return arch
     try:
         from aiter.jit.utils.chip_info import get_gfx
 
         return get_gfx()
-    except Exception:  # noqa: BLE001 - no device to ask: the arch mono serves
-        return ARCH
+    except Exception as error:  # noqa: BLE001 - aiter's probe raises its own
+        raise ValueError(
+            "DeepSeek-V4.1's mono decode keys a deployment by the device arch "
+            "its config was resolved for, and this process neither declares "
+            "one nor was handed a config resolved for one: resolve it on the "
+            f"machine's arch (drive.run._config with an arch); aiter: {error}"
+        ) from None
 
 
 def _v41(config) -> bool:
-    """Whether `config` is a whole engine config of DeepSeek-V4.1: its
-    architecture, and an HF text config holding its layers."""
+    """Whether `config` is a whole engine config of DeepSeek-V4.1: ATOM's
+    `Config` of its architecture, with an HF text config holding its layers."""
+    from atom.config import Config
+
     hf = getattr(config, "hf_config", None)
     archs = getattr(hf, "architectures", None) or [None]
-    return archs[0] == ARCHITECTURE and hasattr(hf, "num_hidden_layers")
+    return (
+        isinstance(config, Config)
+        and archs[0] == ARCHITECTURE
+        and hasattr(hf, "num_hidden_layers")
+    )
 
 
 def _dspark(config) -> bool:

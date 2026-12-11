@@ -10,7 +10,9 @@ serves: the c32 recipe's D (TP8, standard MoE) and the c64 recipe's (DEP8 over
 MegaMoE) on DeepSeek-V4.1-Flash's config, P/D's poll spacing (`COPY_SAFE`);
 the c64 P's DEP4 is refused and keys nothing. A simulated run's engine names
 its own runner, which answers `update_weights` with a refusal; it plans as the
-ATOM runner it stands for, which takes no weight update.
+ATOM runner it stands for, which takes no weight update. A config is keyed on
+the arch it was resolved for, in the process it is handed to as well; one
+resolved for none, in a process that declares none, is refused.
 """
 
 import json
@@ -42,10 +44,57 @@ for name, args in json.loads(sys.argv[1]).items():
     c = atom_config(args, server=True)
     for runner in (c.runner_qualname, COMPASS_RUNNER_QUALNAME):
         c.runner_qualname = runner
-        got = [mono_plan.refusal(c), mono_plan.plan_of(c), keyed(c, ladder=False).get("mono")]
+        got = [
+            mono_plan.refusal(c, "gfx950"),
+            mono_plan.plan_of(c, "gfx950"),
+            keyed(c, ladder=False).get("mono"),
+        ]
         out.setdefault(name, []).append(got)
 print("PLANS " + json.dumps(out))
 """
+
+#: In a process that declares no device: a config resolved for each arch in a
+#: child that declares it (`drive.run._config`), as `compass advice` and
+#: `compass run --coverage` key theirs, then one resolved here.
+RESOLVED = """
+import json, sys
+from atom.compass.bench.measure import atom_config
+from atom.compass.drive.run import _config
+from atom.compass.run.step_grid import keyed
+args = json.loads(sys.argv[1])
+out = {}
+for arch in ("gfx950", "gfx1250"):
+    out[arch] = keyed(_config(args, arch), ladder=False).get("mono")
+try:
+    keyed(atom_config(args, server=True), ladder=False)
+except ValueError as refused:
+    out["here"] = str(refused)
+print("RESOLVED " + json.dumps(out))
+"""
+
+
+def _model(tmp_path) -> str:
+    model = tmp_path / "dsv41"
+    model.mkdir()
+    shutil.copy(CONFIG, model / "config.json")
+    return str(model)
+
+
+def _run(head: str, script: str, args, env: dict) -> dict:
+    """The results `script` prints after `head`, run on `args` in a process of
+    its own, under this one's environment and `env` (None: unset)."""
+    env = {**os.environ, "AITER_LOG_LEVEL": "WARNING", **env}
+    done = subprocess.run(
+        [sys.executable, "-c", script, json.dumps(args)],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={k: v for k, v in env.items() if v is not None},
+        timeout=900,
+    )
+    line = [x for x in done.stdout.splitlines() if x.startswith(head + " ")]
+    assert line, done.stderr[-3000:]
+    return json.loads(line[0].removeprefix(head + " "))
 
 
 def _args(model, role, *more):
@@ -65,10 +114,8 @@ def test_the_recipes_d_engines_plan_as_atom_does(tmp_path):
     MegaMoE): ATOM's plans, P/D's poll spacing (`COPY_SAFE`), and keyed, under
     ATOM's runner and a simulated run's alike; the c64 P's DEP4 is refused,
     unkeyed."""
-    model = tmp_path / "dsv41"
-    model.mkdir()
-    shutil.copy(CONFIG, model / "config.json")
-    d, p = (str(model), "kv_consumer"), (str(model), "kv_producer")
+    model = _model(tmp_path)
+    d, p = (model, "kv_consumer"), (model, "kv_producer")
     shapes = {
         "TP8": _args(*d, "-tp", "8", "--moe-backend", "standard",
                      "--all2all-backend", "none"),
@@ -77,23 +124,8 @@ def test_the_recipes_d_engines_plan_as_atom_does(tmp_path):
         "DEP4": _args(*p, "-tp", "4", "--enable-dp-attention",
                       "--enable-expert-parallel", "--moe-backend", "mega"),
     }  # fmt: skip
-    env = {
-        **os.environ,
-        "AITER_LOG_LEVEL": "WARNING",
-        "ATOM_USE_CUSTOM_ALL_GATHER": "0",
-    }
-    env.pop("ATOM_MONO_POLL_SLEEP_UNITS", None)
-    done = subprocess.run(
-        [sys.executable, "-c", PLANS, json.dumps(shapes)],
-        check=False,
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=900,
-    )
-    line = [x for x in done.stdout.splitlines() if x.startswith("PLANS ")]
-    assert line, done.stderr[-3000:]
-    got = json.loads(line[0].removeprefix("PLANS "))
+    env = {"ATOM_USE_CUSTOM_ALL_GATHER": "0", "ATOM_MONO_POLL_SLEEP_UNITS": None}
+    got = _run("PLANS", PLANS, shapes, env)
     tp8 = [None, TP8, {"poll_sleep_units": 16, "custom_all_gather": False}]
     dep8 = [None, DEP8, {"poll_sleep_units": 16}]
     assert got["TP8"] == [tp8, tp8]
@@ -101,6 +133,29 @@ def test_the_recipes_d_engines_plan_as_atom_does(tmp_path):
     assert got["DEP4"] == [["DP attention 4 not in (2, 8)", None, None]] * 2
 
 
+def test_a_config_is_keyed_on_the_arch_it_was_resolved_for(tmp_path):
+    """The checked-in MI455X law's deployment (TP4, DSpark 5, a bf16 cache and
+    an FP8 index cache, level 0), resolved in a child for each arch and keyed
+    in a process that declares none: mono serves it on gfx950 only. Resolved
+    in that process, for no arch, its key is refused."""
+    args = [
+        "--model", _model(tmp_path), "--trust-remote-code", "-tp", "4",
+        "--kv_cache_dtype", "bf16", "--index-cache-dtype", "fp8",
+        "--method", "dspark", "--num-speculative-tokens", "5", "--level", "0",
+    ]  # fmt: skip
+    env = {"ATOM_USE_CUSTOM_ALL_GATHER": "0", "ATOM_MONO_POLL_SLEEP_UNITS": None}
+    got = _run("RESOLVED", RESOLVED, args, env)
+    assert got["gfx950"] == {"poll_sleep_units": 4, "custom_all_gather": False}
+    assert got["gfx1250"] is None
+    assert "neither declares one nor was handed a config" in got["here"]
+
+
 def test_a_whole_v41_config_is_needed_to_key_mono():
-    hf = SimpleNamespace(architectures=["DeepseekV41ForCausalLM"])
-    assert mono_plan.keyed_entry(SimpleNamespace(hf_config=hf)) is None
+    """A stand-in naming V4.1's architecture, with or without the HF config's
+    layers, is no engine config: it keys no mono."""
+    v41 = ["DeepseekV41ForCausalLM"]
+    for hf in (
+        SimpleNamespace(architectures=v41),
+        SimpleNamespace(architectures=v41, num_hidden_layers=43),
+    ):
+        assert mono_plan.keyed_entry(SimpleNamespace(hf_config=hf)) is None
