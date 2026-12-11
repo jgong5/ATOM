@@ -51,9 +51,9 @@ the stack as ``software_stack``. The requirement a verdict names:
    stage is judged on each stage's part under ``stages`` as a law is, the
    stage named. A side pair's store law, one whose step and host laws' tokens
    an entry in the ``pairs/`` of the store it is read from lists under
-   ``tokens`` (`PAIRS`), is reuse instead, each figure past `GATE` reported
-   and the entry named; a law no entry in its store names, and every law file,
-   which sits in no store, keeps those verdicts;
+   ``tokens`` (`PAIRS`), is reuse instead, each figure past `GATE` reported,
+   as ``figures`` too, and the entry named; a law no entry in its store names,
+   and every law file, which sits in no store, keeps those verdicts;
 5. a P/D prefill side's relay: host laws with no ``relay`` term
    (`run.RELAY_TERM`), which only a record of its side pair times, on a
    prefill instance (`runfile.pd_side`), whose run would charge each relayed
@@ -384,9 +384,10 @@ def _judged(
     if not past:
         return _verdict("reuse", None, where, law=where)
     if pair:
-        figures = "; ".join(figure for _, figure in past)
-        why = f"{where}, a side pair's law {pair} names: {figures}, past {GATE:.0%}"
-        return _verdict("reuse", None, f"{why}, reported", law=where)
+        figures = [figure for _, figure in past]
+        why = f"{where}, a side pair's law {pair} names: {'; '.join(figures)}"
+        why += f", past {GATE:.0%}, reported"
+        return _verdict("reuse", None, why, law=where, figures=figures)
     worst = f"{where}: {max(past)[1]}, past {GATE:.0%}"
     if (ran := law.get("records_atom")) == atom:
         why = f"{worst}, on records run at the head, which a calibration refits alike"
