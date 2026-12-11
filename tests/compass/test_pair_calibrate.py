@@ -2,13 +2,14 @@
 """`scripts/compass/pair/calibrate.sh` and `record.sh` in a stub tree: `deploy.sh` logs its words, writes each
 instance's server.json and metrics, and at its SIGTERM each instance's run.json and the decode side's acceptance;
 `client.sh` logs its words, aiperf arguments, traces and the requests in flight as it starts; a warm run writes RAILS
-PD_RAIL_READY lines and serves until its SIGTERM, any other leaves 2 in flight for 0.3 s, writes its export and its
+PD_RAIL_READY lines 0.5 s in and serves until its SIGTERM, logging the lines then, any other leaves 2 in flight for 0.3 s, writes its export and its
 dataset cache entry, and touches a JIT file at the point JIT_POINT names; STORE_RESET logs the capacity it is given;
 `compass` logs its words and publishes an entry a fit; design.py and the params tools log their words and write their
 outputs; the `atom` modules the scripts import stand in for the engine key, the JIT roots and the store. fit.sh,
 write_pair.py, digest.py, derive_common.py, `compass` and `_lib.sh` are the tree's. CPU only, stdlib fixtures.
 """
 
+import fcntl
 import json
 import os
 import re
@@ -62,7 +63,9 @@ out=$1 name=${1##*/} real=${1%/*}/real
 shift
 n=$(cat "$real"/*/metrics | awk '{s += $NF} END {print s + 0}')
 echo "client $name $* [$AIPERF_EXTRA_ARGS] ${TRACES##*/} inflight=$n" >>"$LOG"
-[[ $name != warm ]] || { trap 'exit 0' TERM; yes PD_RAIL_READY | head -"$RAILS" >"$real/prefill/server.log"; while :; do sleep 0.1; done; }
+rails() { cat "$real/prefill/server.log" 2>/dev/null | grep -c PD_RAIL_READY; }
+[[ $name != warm ]] || { trap 'echo "warm stopped at $(rails) rails" >>"$LOG"; exit 0' TERM; sleep 0.5
+    yes PD_RAIL_READY | head -"$RAILS" >"$real/prefill/server.log"; while :; do sleep 0.1; done; }
 [[ $name != "${GATE%%=*}" ]] || until [[ -e ${GATE#*=} ]]; do sleep 0.1; done
 for f in "$real"/*/metrics; do echo "atom:requests_running 2" >"$f"; done
 (sleep 0.3; for f in "$real"/*/metrics; do echo "atom:requests_running 0" >"$f"; done) &
@@ -250,6 +253,7 @@ def _served(record: str, store: str) -> list[str]:
     lines.append(f"deploy record --kv-over-network --store {store} {pair}")
     lines.append("client warm --agentx --concurrency 8 --duration 1800 [] ")
     lines[-1] += "traces.jsonl inflight=0"
+    lines.append("warm stopped at 8 rails")
     for p in points:
         name, seed = p["point"], f"--random-seed {p['seed']}"
         lines += [] if p.get("keep_store") else [f"store {p['store'] * UNIT}"]
@@ -272,6 +276,18 @@ def _status(o: Path) -> list[str]:
     return [re.sub(r" \d+ s\b", " N s", line.split(" ", 1)[1]) for line in lines]
 
 
+def _until(held) -> None:
+    """Polls `held` for 30 s, an exception or False as not yet."""
+    for _ in range(300):
+        try:
+            if held():
+                return
+        except OSError:
+            pass
+        time.sleep(0.1)
+    raise AssertionError("not in 30 s")
+
+
 def _took(*steps) -> list[str]:
     return [line for s in steps for line in (f"start {s}", f"end {s} N s")]
 
@@ -281,14 +297,11 @@ def test_dsv41_s_records_point_by_point_then_the_fits_and_pair_json_resumed(tmp_
     cmd = ["bash", tmp_path / "ATOM/scripts/compass/pair/calibrate.sh", o, CONFIG]
     gate = {"GATE": f"c256:900={tmp_path / 'gate'}"}
     first = subprocess.Popen(cmd, cwd=tmp_path, env=env | gate)
-    while first.poll() is None and "client c256:900" not in (
-        log.read_text() if log.exists() else ""
-    ):
-        time.sleep(0.1)
+    _until(lambda: first.poll() is not None or "client c256:900" in log.read_text())
     first.send_signal(signal.SIGTERM)
     assert first.wait(timeout=60) == 1
     store, hi = o / "store", _served("hi", f"{o}/store")
-    words = ("compass", "design.py", "store", "deploy", "client", "stop")
+    words = ("compass", "design.py", "store", "deploy", "client", "warm", "stop")
     cut = next(k for k, line in enumerate(hi) if "client c256:900" in line) + 1
     assert _logged(tmp_path, *words) == [
         f"compass measure memory --gpu 4,5 --store {store} --out {o}/memory_prefill",
@@ -299,6 +312,9 @@ def test_dsv41_s_records_point_by_point_then_the_fits_and_pair_json_resumed(tmp_
         "stop",
     ]
     log.unlink()
+    # The stub clients' sleeps, which hold OUT's lock as any step's child does, end.
+    with open(o / "inputs") as held:
+        _until(lambda: not fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB))
 
     r = _run(tmp_path, env, "calibrate.sh", o, CONFIG)
 
