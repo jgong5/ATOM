@@ -15,7 +15,7 @@ from atom.model_engine.dynamic_chunking import chunk_alignment
 
 TOOLS = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "pair"
 MS = 10**6
-# an aps row's keys, in order, and the aiperf export fields each comes from (metadata, then metrics)
+# an aps row's keys beside the aiperf export fields they come from: metadata, then metrics
 ROW = ("ph", "conv", "turn", "c", "s", "w", "canc", "depth", "corr")
 ROW += ("kb", "isl", "snd", "con", "reuse", "ttft")
 MD = (
