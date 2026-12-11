@@ -30,7 +30,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from derive_common import dump, jl, metric, profiling
+from derive_common import dump, jl, metric, plain_or_gz, profiling
 
 SLEEP_MS = 20.0
 # a point's receipts: from its first client send less LEAD to its last plus TAIL
@@ -41,12 +41,8 @@ RANK = re.compile(r"dp(\d+)\.jsonl")
 
 
 def aps(point: Path, out):
-    art = point / "artifacts"
-    export = art / "profile_export.jsonl"
-    if not export.exists():
-        export = art / "profile_export.jsonl.gz"
     rows = []
-    for d in jl(export):
+    for d in jl(plain_or_gz(point / "artifacts" / "profile_export.jsonl")):
         m = d["metadata"]
         rows.append(
             {
@@ -95,8 +91,7 @@ def point_windows(record: Path):
     """(first send - LEAD, last send + TAIL, point name) of each point dir holding a client export, in time order."""
     wins = []
     for pt in sorted(record.iterdir()):
-        raw = pt / "artifacts" / "profile_export_raw.jsonl"
-        if raw.exists() or raw.with_name(raw.name + ".gz").exists():
+        if plain_or_gz(pt / "artifacts" / "profile_export_raw.jsonl").exists():
             sends = [r["send_ns"] for r in profiling(pt).values()]
             if sends:
                 wins.append((min(sends) - LEAD_NS, max(sends) + TAIL_NS, pt.name))

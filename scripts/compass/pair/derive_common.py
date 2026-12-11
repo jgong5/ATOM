@@ -27,6 +27,12 @@ def jl(path):
                 yield json.loads(line)
 
 
+def plain_or_gz(path):
+    """PATH, or PATH.gz where PATH does not exist: an aiperf export, read either way."""
+    path = Path(path)
+    return path if path.exists() else path.with_name(path.name + ".gz")
+
+
 def is_sim(deploy):
     """Whether DEPLOY is a simulated deployment: `deploy.sh` writes its run file there for every command but record."""
     return (Path(deploy) / "run_file.json").exists()
@@ -43,7 +49,7 @@ def profiling(point):
     left out, and so is one whose raw export holds no response id."""
     art = Path(point) / "artifacts"
     rec = {}
-    for r in jl(art / "profile_export.jsonl"):
+    for r in jl(plain_or_gz(art / "profile_export.jsonl")):
         md = r.get("metadata", {})
         if (
             md.get("benchmark_phase") != "profiling"
@@ -62,11 +68,8 @@ def profiling(point):
             "conv": md.get("conversation_id"),
             "turn": md.get("turn_index"),
         }
-    raw = art / "profile_export_raw.jsonl"
-    if not raw.exists():
-        raw = raw.with_name(raw.name + ".gz")
     out = {}
-    for d in jl(raw):
+    for d in jl(plain_or_gz(art / "profile_export_raw.jsonl")):
         xid = d["metadata"]["x_request_id"]
         if xid not in rec:
             continue

@@ -118,9 +118,10 @@ def record(tmp_path):
     metrics = {k: {"value": 5} for k in ("time_to_first_token", "request_latency")}
     md = [{"benchmark_phase": "profiling", "x_request_id": a} for a in range(3)]
     md += [{"benchmark_phase": "warmup", "x_request_id": 3}]
-    jsonl(
-        art / "profile_export.jsonl", [{"metadata": m, "metrics": metrics} for m in md]
-    )
+    with gzip.open(art / "profile_export.jsonl.gz", "wt") as f:  # read as the plain one
+        f.write(
+            "".join(json.dumps({"metadata": m, "metrics": metrics}) + "\n" for m in md)
+        )
     raw = [
         {"metadata": m, "start_perf_ns": c * US} for m, (c, _, _) in zip(md, ARRIVALS)
     ]
