@@ -16,6 +16,7 @@ from atom.compass.parity import (
     record_step,
 )
 from atom.compass.run import host_key
+from atom.compass.run.step_grid import pin_quantization
 from atom.model_engine.model_runner import ModelRunner, RapidServeModelRunner
 
 key_memory_formats_by_name()
@@ -23,7 +24,14 @@ key_memory_formats_by_name()
 
 class _Recording(StepRecording):
     """`StepRecording` on this worker's clocks, with the host key read at
-    startup, and the blocking-call tool where HIP's initialization loaded it."""
+    startup, and the blocking-call tool where HIP's initialization loaded it;
+    its keys' quantization pinned as the target's build leaves it, before
+    ATOM builds the drafter (`pin_quantization`)."""
+
+    def _build_and_load_model(self, config, model_class, device):
+        model = super()._build_and_load_model(config, model_class, device)
+        pin_quantization(config)
+        return model
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
