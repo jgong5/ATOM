@@ -240,7 +240,7 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 | `graft_law.py` | `cellb/intake/mk_h0bsq.py`, `c2fix_f2p/tools/mk_law.sh` | `9e833facc9522892…`, `06478b1246fb9f2f…` | one scripted graft for both, writes the same law dir plus a manifest |
 | `repro_compare.py` | — | — | new |
 | `derive_start.py` | `aiperfstart/tools/extract.py`, `aiperfstart/tools/convmeta.py`, `pbaddpf/tools/wakes.py` | `eb581010ddd0cd38…`, `b03d9d70d90594b7…`, `10647ca66a9b5a93…` | one command a subcommand each; `wakes` reads its DP ranks and chunk grid from the record, where the original held two ranks and a grid of 128 |
-| `derive_common.py` | `cellb/refix/tools/c2common.py` | `8f35ea41b93ecfe3…` | the readers `derive_start.py` and `derive_admit.py` import, `jl`, `metric`, `profiling` and `is_sim`, on one node's clock, and their writer, `dump` |
+| `derive_common.py` | `cellb/refix/tools/c2common.py` | `8f35ea41b93ecfe3…` | the readers `derive_start.py` and `derive_admit.py` import, `jl`, `plain_or_gz`, `metric`, `profiling` and `is_sim`, on one node's clock, and their writer, `dump` |
 | `derive_admit.py` | `intaketail/tools/cohort2.py`, `intaketail/tools/seg.py` | `3d120514a52cd8dc…`, `ab69c1bd448b6d55…` | one command a subcommand each, a 1P1D record's real side only: the original's simulated side, its `--split`, `--clock`, `--remote`, `--P` and `--off` (Cell C's 2P2D across two nodes) and `seg.py`'s printed bands are left out |
 
 Tests: `python -m pytest tests/compass/test_pair_tools.py tests/compass/test_pair_derive_start.py tests/compass/test_pair_derive_admit.py` (CPU, a few seconds; fixtures are synthetic).
