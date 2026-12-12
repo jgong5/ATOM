@@ -60,12 +60,12 @@ the target's, `d_target_ns` with no gap, and the draft label is the rest of
 and its draft label does not. A P/D producer's DSpark drafter writes its
 context K/V after every forward and proposes nothing (`Drafter.context_kv_only`):
 a record whose forwards ran draft-KV passes and none a `propose` pass
-(`context_only`) has no draft past them, so each forward's device label is its
-whole `d_busy_ns`, the device's tail past the target's end (its
-`forward_done_event` to its exit, 0.1-0.5 ms on the c32 CAL P records) the
-target's own work, and a middle chunk's draft label its draft-KV pass alone,
-the label an output prefill's draft-KV pass takes; an output prefill has no
-draft label then. A device event runs no earlier than the host
+(`context_only`) has no draft past them: the device's tail past the target's
+end (its `forward_done_event` to its exit, 0.1-0.5 ms on the c32 CAL P
+records) is the target's own work. An output forward's device label is then
+its whole `d_busy_ns` and it has no draft label; a middle chunk's device label
+is `d_busy_ns` less its draft-KV pass, and its draft label that pass alone, the
+label an output prefill's draft-KV pass takes. A device event runs no earlier than the host
 records it, so the host clock read just before a launch's entry event is
 recorded (`t_launch_event_ns`) less the event's device start bounds the host
 clock's lead from below, and an MTP status wait's return less the

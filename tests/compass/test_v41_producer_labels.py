@@ -22,13 +22,16 @@ from atom.compass.backends.step_linear_fit import _draft_kv, _draft_samples, fit
 KV_NS, TAIL_NS = 150_000, 200_000
 
 
-def _producer(tmp_path, propose=False):
-    """Prefill steps (every fourth a middle chunk) stamped as a DSpark P/D
-    producer's: its target, its draft-KV pass, the tail past the target; with
-    `propose`, a drafter that proposes (an aggregated server's)."""
+def _producer(tmp_path, propose=False, middle=True):
+    """Prefill steps (every fourth a middle chunk; none without `middle`, as a
+    P server whose prompts each fit one chunk records them) stamped as a DSpark
+    P/D producer's: its target, its draft-KV pass, the tail past the target;
+    with `propose`, a drafter that proposes (an aggregated server's)."""
     steps = [s for s in _steps(3, n=80) if not s[0][0][2]]
     path = _timed_record(tmp_path / "dp0.jsonl", steps)[0]
     lines = [json.loads(x) for x in path.open()]
+    if not middle:
+        lines = [s for s in lines if s["produces_output"]]
     for s in lines:
         # A served record's, not a trace run's: no busy-time labels.
         for k in [k for k in s if k.startswith("b_")]:
@@ -77,14 +80,21 @@ def test_a_context_only_producer_labels_its_tail_as_the_target_s(
         assert all(_draft_kv(s) == pytest.approx(KV_NS * 1e-9) for s in samples)
 
 
-def test_a_producer_s_record_fits_its_target_and_draft_kv(tmp_path, monkeypatch):
+@pytest.mark.parametrize("middle", [True, False], ids=["chunked", "one_chunk"])
+def test_a_producer_s_record_fits_its_target_and_draft_kv(
+    tmp_path, monkeypatch, middle
+):
     """The fit takes a producer's output prefills, which state a draft-KV label
     and no draft label, in the same prefill vector as its middle chunks (the
     draft's columns both), and its draft law on every draft-KV pass: a pass of
-    a constant cost fits it, whatever the prompt."""
+    a constant cost fits it, whatever the prompt. With no middle chunk, no
+    sample states a draft label: its draft-KV labels give the prefill vector
+    the draft's columns alone."""
     monkeypatch.setenv(PREFILL_LABEL_ENV, "record")
-    path, _ = _producer(tmp_path)
+    path, lines = _producer(tmp_path, middle=middle)
+    assert any(not s["produces_output"] for s in lines) is middle
     samples = label(str(path))[0]
+    assert all(s.draft_s is None for s in samples) is not middle
     law, _ = fit(samples)
     assert {"seqs", "out"} <= set(law["prefill"]["coefficients"])
     drafted = law["draft"]["prefill"]["coefficients"]

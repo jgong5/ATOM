@@ -322,9 +322,10 @@ draft law's `output_prefill_kv` states; the output prefill's draft label, all af
 the event, fits the `propose` vector ([#2100](https://github.com/jgong5/ATOM/issues/2100)).
 A P/D producer's DSpark drafter writes its context K/V and proposes nothing
 (`Drafter.context_kv_only`), so on a record with draft-KV passes and no `propose` pass
-nothing past the event is draft: the target label runs to the window's end, an output
-prefill states no draft label, a middle chunk's draft label is its pass alone, and the
-draft law's prefill vector is fitted on every forward's pass
+nothing past the event is draft: an output prefill's target label is its whole window
+and it states no draft label, a middle chunk's target label is its window less its pass
+and its draft label that pass alone, and the draft law's prefill vector is fitted on
+every forward's pass
 ([#4666](https://github.com/jgong5/ATOM/issues/4666)).
 The pass replays one draft graph at any prefill length, yet on the DeepSeek-V4.1-Flash
 DSpark TP4 records its window ran about three times as long when the device reached it a
