@@ -3619,13 +3619,19 @@ def _stage_span(config) -> tuple[int, int, tuple[float, float] | None]:
     return start, end, ((end - start) / depth, paged_layers(text, start, end) / paged)
 
 
-def _mono_plan(config, machine) -> dict | None:
+def _mono_plan(run: dict, config, machine) -> dict | None:
     """The DeepSeek-V4.1 mono plan summary a simulated runner routes its steps
     by (`mono_plan.plan_of` on the machine's arch, `projection.batch_view`
-    stating each step's route); None where mono does not serve the deployment."""
+    stating each step's route), with the widths the run file's host entry
+    recorded refused; None where mono does not serve the deployment. A host
+    entry recorded under a plan this run would not route by is refused
+    (`backends.mono.with_recorded`)."""
+    from atom.compass.backends import launch_features, mono
     from atom.compass.run.mono_plan import plan_of
 
-    return plan_of(config, machine.value("device.arch"))
+    plan = plan_of(config, machine.value("device.arch"))
+    graphs = launch_features.stated((run.get("host") or {}).get("key"))[1]
+    return mono.with_recorded(plan, (graphs or {}).get(mono.KEY), "the host entry")
 
 
 def runner(model_runner, tree) -> None:
@@ -3730,7 +3736,7 @@ def runner(model_runner, tree) -> None:
         )
     machine = _machine(run)
     platform = machine_platform(machine)
-    model_runner.compass_mono = _mono_plan(config, machine)
+    model_runner.compass_mono = _mono_plan(run, config, machine)
     bundle = None
     if STEP_GRID in run:
         from atom.compass.run.step_grid import load
