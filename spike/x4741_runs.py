@@ -5,11 +5,10 @@
 """Spike #4741: one recorded P/D round against another, per request, per conversation and per minute.
 
 Stdlib only; reads a run's `real/` directory as deploy.sh + client.sh wrote it (request_split.json, prefill<i>/
-server.log, prefill<i>/steps/dp<j>.jsonl) and, optionally, its Store owner logs and P-node load samples.
+server.log, prefill<i>/steps/dp<j>.jsonl) and, optionally, its Store owner logs.
 
     python3 -I spike/x4741_runs.py --run r8=<r8>/real --run x=<x>/real \
-        --owners r8=<r8 store logs>:g48,g53 --owners x=<x store logs>:g20,g38 --load x=<evidence>/load_g20.txt \
-        --out <dir>
+        --owners r8=<r8 store logs>:g48,g53 --owners x=<x store logs>:g20,g38 --out <dir>
 """
 import argparse, collections, glob, json, os, re, statistics as st, sys
 from datetime import datetime, timezone
