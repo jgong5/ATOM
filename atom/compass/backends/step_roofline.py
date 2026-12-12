@@ -54,6 +54,16 @@ and reduce-scatters the output back. On any other step each rank runs them on
 every row and all-reduces the output over the group
 (`FusedMoE._run_experts`). The TP all-reduce follows either way.
 
+Token sharding. A module with `shards` runs in a forward that shards its rows
+over the TP group from its least rows on, on a step that replays no graph:
+Kimi-K3's row-sharded MoE tail (`KimiDecoderLayer.post_attention_forward`).
+There it runs on this rank's share of the rows: the forward's rows padded to
+a multiple of the width, then divided (`TpRowShard`). A `moe` with `shards`
+runs its experts on every row, its input gathered, and reduce-scatters their
+output to the shares in place of its all-reduce. ponytail: the tail's fp32
+sum of a share's residual and its two branches, and the zeros it hands the
+next layer for them, are left out of this lower bound.
+
 A prefill that replays its decoder runs a module with a `replay` on each
 request that finishes its prompt, on its last `replay` rows, which attend
 only each other as their window; on none when the step samples nothing. A view
@@ -282,7 +292,10 @@ class Module:
     `pcp` the width of the prefill context-parallel group over which it runs
     on this rank's share of a split prefill's rows, 1 for one that runs on
     every row; `merged` that a `moe`'s experts are sharded over that group
-    too. An unclassified module's `name` says what it is.
+    too; `shards` the TP width over which the forward it runs in shards its
+    rows, and the least rows it shards from (Token sharding, above), () for
+    one whose forward never shards. An unclassified module's `name` says what
+    it is.
     """
 
     name: str
@@ -308,6 +321,17 @@ class Module:
     sparse: tuple[int, ...] = ()
     pcp: int = 1
     merged: bool = False
+    shards: tuple[int, int] = ()
+
+
+def _token_share(m: Module, view: BatchView, tokens: int) -> int:
+    """The TP width over which the forward `m` runs in shards its `tokens`
+    rows (`shards`): from its least rows on, on a step that replays no graph;
+    1 where every rank runs every row."""
+    if not m.shards or view.capture_rung:
+        return 1
+    width, least = m.shards
+    return width if tokens >= least else 1
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -318,6 +342,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return None
     if m.head:
         tokens = sampled
+    # This rank's share of a sharded forward's rows, every rank's padded alike.
+    tokens = -(-tokens // _token_share(m, view, tokens))
     if m.kind == "gemm" and m.qrep:
         # MLA's query projection under query replication: a decode row's query
         # at the group's heads (`_q_proj_and_k_up_proj(group=True)`), a prefill
@@ -790,7 +816,9 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     of the rows' input, output, top-k ids and weights; the gate-up output
     never leaves it.
     On one data-parallel rank the output is all-reduced over the module's
-    `ranks`, 1 where its block leaves that to the next norm. Over a group, the
+    `ranks`, 1 where its block leaves that to the next norm, or where the
+    forward shards its rows (`shards`) reduce-scattered to their shares, every
+    rank's padded alike. Over a group, the
     hidden states and router logits are gathered and the output scattered
     back; under expert parallelism MoRI sends each of this rank's real tokens
     once to every rank holding one of its experts, and back: a pad row routes
@@ -805,6 +833,7 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     shared = m.dims[9] if len(m.dims) > 9 else 0
     width = m.pcp if m.merged and view.prefill else 1
     rows, act = view.moe_rows if dp > 1 else tokens * width, ELEMENT_BYTES[ACT]
+    share = _token_share(m, view, tokens)
     real, distinct = routing_rows(view, rows)
     routed, groups = real * k, activated_experts(experts, k, distinct)
     # A gather's pad rows still take the shared experts; one rank's run none.
@@ -823,6 +852,8 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     work = Work(flops.flops_by_format, groups * held + routed / k * row)
     if dp == 1:
         out = allreduce(m.ranks, tokens * hidden * act)
+        if share > 1:  # to each rank's share of a sharded forward's rows
+            out = reduce_scatter(m.ranks, -(-tokens // share) * share * hidden * act)
         if width > 1:
             gather = allgather(width, rows * (hidden * act + ids))
             return gather, work, reduce_scatter(width, rows * hidden * act) + out
