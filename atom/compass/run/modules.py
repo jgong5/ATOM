@@ -265,7 +265,9 @@ window, priced over it as the target's windowed layers are. GLM-5-Next's
 MTP layer, a plain residual block with no hyper-connection, runs its indexer
 in the first pass alone where its config shares the selection with the later
 passes (`index_share_for_mtp_iteration`, `EagleProposer.share_mtp_indices`),
-which attend that selection. Where a
+which attend that selection; under decode context parallelism, which shares
+none, in every pass, its pooled keys sharded over its MLA's group as the
+target's are. Where a
 data-parallel group shards a draft's argmax (`ATOM_DP_DRAFT_ARGMAX`, a head
 at TP 1, its vocabulary split evenly), its LM head carries the group's width
 and the most rows it shards (`ParallelLMHead._can_use_dp_sharded_argmax`).
