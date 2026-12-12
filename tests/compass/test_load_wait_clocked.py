@@ -18,6 +18,7 @@ clock.
 
 import hashlib
 import inspect
+import json
 import math
 import queue
 import threading
@@ -27,9 +28,10 @@ from unittest.mock import Mock
 import pytest
 
 from atom.compass.kv import load_wait as clocked_mod
-from atom.compass.kv.mooncake_store import StoreShell
+from atom.compass.kv.mooncake_store import DeferredLanes, StoreShell
 from atom.kv_transfer import progress_doorbell
 from atom.kv_transfer.offload import load_wait
+from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S
 from atom.model_engine.sequence import SequenceStatus
 from atom.utils import clock
 from tests.test_offload_load_event_wait import (  # noqa: F401
@@ -122,10 +124,55 @@ class _Sim:
         return held
 
 
-def _engine(module, sched, rt, *, hold=True, tick_s=None, delay=0.05, **kw):
+class _FabricSim(_Sim):
+    """`_Sim` under the Store owner model: each shipped load sits on a real
+    `DeferredLanes`, priced over `CHUNKS` chunks, and LP fabric's answer,
+    quiet, reaches the engine `answer_after` past the priced end, with
+    `extra`: taken at the first look at or after it (`land_due`), it moves
+    the load's end by `extra`."""
+
+    CHUNKS = 10
+
+    def __init__(self, rt, sched, answer_after, extra) -> None:
+        super().__init__(rt, sched, None)
+        ranks = [SimpleNamespace(load_workers=1, save_workers=1)]
+        terms = {"load_s": [0.003, 0.00035], "store_s": [0.0276, 0.0011]}
+        self.lanes = DeferredLanes(rt, ranks, terms, "mooncake_store")
+        self.answer_after, self.extra = answer_after, extra
+        self.answers = []  # (arrival, job)
+
+    def call_func(self, name, *args, **kwargs):
+        if name != "process_kvconnector_output":
+            return super().call_func(name, *args, **kwargs)
+        self.calls.append(name)
+        for seq in list(self.sched.waiting):
+            if seq.status == WAITING_LOAD and seq.id not in self.shipped:
+                self.shipped.add(seq.id)
+                req = SimpleNamespace(req_id=seq.id)
+                [(job, start, _, _)] = self.lanes.queue_load(
+                    0, req, self.CHUNKS, {}, ["k"] * self.CHUNKS
+                )
+                priced = start + 0.003 + 0.00035 * self.CHUNKS
+                self.answers.append((priced + self.answer_after, job))
+        return None
+
+    def land_due(self) -> None:
+        for at, job in [a for a in self.answers if a[0] <= self.rt.now]:
+            self.answers.remove((at, job))
+            self.lanes.resolve(job, self.extra)
+        for _, _, req, _ in self.lanes.due():
+            self.landed.add(req.req_id)
+            progress_doorbell.ring()
+
+    def next_load_end(self) -> float:
+        return self.lanes.next_end("load")
+
+
+def _engine(module, sched, rt, *, hold=True, tick_s=None, delay=0.05, sim=None, **kw):
     """An engine double running ATOM's step with `ClockedLoadWait` its only
-    step hook; `tick_s` set as if a forward that long ran."""
-    sim = _Sim(rt, sched, delay, **kw)
+    step hook; `tick_s` set as if a forward that long ran; `sim` the runner
+    manager and Store tier, by default a `_Sim`."""
+    sim = sim or _Sim(rt, sched, delay, **kw)
     build = sched.kv_connector.build_connector_meta
 
     def built():
@@ -218,6 +265,122 @@ def test_a_load_past_the_bound_holds_to_the_bound_and_rides_a_later_forward(
     _step(engine_core, engine)
     assert sim.forwards == [(0.2, [seq.id])]
     assert (hook.state.waits, hook.state.fresh) == (1, 1)
+
+
+def test_under_the_store_owner_model_the_hold_looks_until_lp_fabric_s_answer_lands_it(
+    engine_core, monkeypatch, seq_factory, rt  # noqa: F811
+):
+    """A real `DeferredLanes` (``COMPASS_STORE_OWNER_MODEL=1``): the load's
+    priced end, 0.0065, is a lower bound; LP fabric's answer, quiet, arrives
+    0.0025 later with 0.004 of extra. The hold idles to the priced end, then
+    looks again every engine KV poll, takes the answer at the first look past
+    it, idles to the answered end, 0.0105, and its forward carries the
+    request: it does not end while the answer is still due."""
+    sched, _, (seq,) = _fire(monkeypatch, seq_factory)
+    sim = _FabricSim(rt, sched, answer_after=0.0025, extra=0.004)
+    engine, sim, hook = _engine(engine_core, sched, rt, tick_s=0.3, sim=sim)
+
+    _step(engine_core, engine)
+
+    priced, answered = 0.0065, 0.0065 + 0.0025
+    looks = [t for _, t in rt.asked]
+    assert looks[0] == pytest.approx(priced)
+    assert looks[1:-1] == pytest.approx(
+        [priced + k * KV_IDLE_DRAIN_INTERVAL_S for k in range(1, len(looks) - 1)]
+    )
+    assert looks[-2] >= answered > looks[-3]  # taken at the first look past it
+    assert looks[-1] == pytest.approx(priced + 0.004)  # its answered end
+    [(at, ids)] = sim.forwards
+    assert at == pytest.approx(priced + 0.004) and ids == [seq.id]
+    stats = hook.state
+    assert (stats.waits, stats.landed, stats.timed_out, stats.wakes) == (1, 1, 0, 1)
+
+
+def test_under_the_store_owner_model_the_looks_stop_at_the_bound(
+    engine_core, monkeypatch, seq_factory, rt  # noqa: F811
+):
+    """An answer due past the hold's bound: the looks stop at the bound, the
+    load still pending, and the load rides a later forward."""
+    sched, _, (seq,) = _fire(monkeypatch, seq_factory)
+    sim = _FabricSim(rt, sched, answer_after=0.05, extra=0.0)
+    engine, sim, hook = _engine(engine_core, sched, rt, tick_s=0.01, sim=sim)
+
+    _step(engine_core, engine)
+
+    assert max(t for _, t in rt.asked) == pytest.approx(0.01) == rt.now
+    assert seq.status == WAITING_LOAD and not sim.forwards
+    assert (hook.state.waits, hook.state.timed_out) == (1, 1)
+
+
+def test_the_run_totals_outlive_the_log_windows(
+    engine_core, monkeypatch, seq_factory, rt  # noqa: F811
+):
+    """ATOM's ``[LOAD-WAIT]`` log resets its counters at each window; the
+    clocked hook's totals keep the run's sums, the open window's included."""
+    sched, _, _ = _fire(monkeypatch, seq_factory)
+    engine, _, hook = _engine(engine_core, sched, rt, tick_s=0.3, delay=0.05)
+    _step(engine_core, engine)
+    open_window = hook.load_wait_totals()
+    hook.state.LOG_INTERVAL_S = 0.0
+    hook.state.maybe_log("test")  # logs, and resets the window
+    assert hook.state.waits == 0
+    totals = hook.load_wait_totals()
+    assert totals == open_window and set(totals) == set(clocked_mod.TOTALS)
+    assert (totals["steps"], totals["loads"], totals["waits"]) == (1, 1, 1)
+    assert (totals["landed"], totals["timed_out"], totals["wakes"]) == (1, 0, 1)
+    assert totals["held_s"] == pytest.approx(0.05)
+    assert totals["bound_s"] == pytest.approx(0.3)
+
+
+def test_an_engine_hands_in_its_load_wait_and_the_summary_counts_a_client_run_s(
+    monkeypatch, tmp_path
+):
+    """The engine hand-in's ``load_wait``, and the run summary's per engine:
+    client run 1's is the engine's at its end less that at client run 0's."""
+    from test_dp_step_max import runner
+    from test_run_refusal_summary import STAGE1
+    from test_runner_control_refusals import Worker
+
+    from atom.compass import run as compass_run
+    from atom.compass.backends import StepStubBackend
+    from atom.model_engine.engine_stats import EngineStats
+
+    run = {
+        "admission_s": 0.54e-3,
+        "ipc_s": 0.001,
+        "stream_s": 0.002,
+        "bound_s": 10.0,
+        "clock_endpoint": "inproc:unused",
+        "out_dir": str(tmp_path),
+    }
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
+    a = compass_run._RecordingAuthority(run)
+    said = {"waits": 2, "landed": 1, "held_s": 0.25}
+    core = SimpleNamespace(
+        runner_mgr=Worker(runner(StepStubBackend(STAGE1))),
+        scheduler=SimpleNamespace(
+            kv_connector=None, engine_stats=EngineStats(enable_prefix_caching=True)
+        ),
+        step_hooks=(SimpleNamespace(load_wait_totals=lambda: dict(said)),),
+    )
+    monkeypatch.setattr(
+        clock,
+        "_installed",
+        clock.LPRuntime(compass_run.ENGINE, compass_run.channel_table(run), None),
+    )
+    compass_run._engine_hand_in(run, core, {}, client_run=0)
+    said.update(waits=7, landed=5, held_s=1.0)
+    compass_run._engine_hand_in(run, core, {}, client_run=1)
+
+    def counted(k):
+        return compass_run._read_hand_ins(
+            run, tmp_path / compass_run.CLIENT_DIR.format(k), False
+        )
+
+    assert counted(1)["engine"]["load_wait"] == said
+    out = compass_run._summary(run, a, a, 0.0, counted(1), counted(0))["load_wait"]
+    assert out == {"engine": {"waits": 5, "landed": 4, "held_s": pytest.approx(0.75)}}
 
 
 def test_hold_off_spends_no_time_and_a_landed_load_is_admitted_by_the_next_step(
@@ -355,16 +518,16 @@ def test_the_substituted_hook_is_clocked_only_on_a_simulated_store_engine(
     monkeypatch, rt, unwrapped, envs_unset
 ):
     """ATOM's `load_wait_hook` still decides whether a hook runs and whether
-    it holds; on a simulated engine whose tier is the Store shell (alone, or
-    a `multi`'s offload tier) the hook is clocked; on a real run it is
-    ATOM's."""
+    it holds; on a simulated engine whose tier is the Store shell (alone,
+    under the Store owner model, or a `multi`'s offload tier) the hook is
+    clocked; on a real run it is ATOM's."""
     clocked_mod.substitute()
     clocked_mod.substitute()  # once in a process
     assert load_wait.load_wait_hook.__wrapped__.__module__ == load_wait.__name__
     multi = SimpleNamespace(_prefetch_tier=lambda: _shell())
     config = _hook_config(STORE, dp_size=4)
 
-    for connector in (_shell(), multi):
+    for connector in (_shell(), _shell(owner_model=True), multi):
         hook = load_wait.load_wait_hook(_engine_on(connector), config)
         assert type(hook) is ClockedLoadWait and hook.hold
         assert hook.state.dp_size == 4
@@ -384,27 +547,20 @@ def test_the_substituted_hook_is_clocked_only_on_a_simulated_store_engine(
     [
         ({"ATOM_OFFLOAD_MIDFORWARD_LOAD": "1"}, _shell(), "ATOM_OFFLOAD_MIDFORWARD"),
         ({}, SimpleNamespace(), "is not the simulated Mooncake Store"),
-        ({}, _shell(owner_model=True), "COMPASS_STORE_OWNER_MODEL"),
     ],
-    ids=["midforward", "another-early-tier", "hold-under-the-owner-model"],
+    ids=["midforward", "another-early-tier"],
 )
 def test_a_simulated_engine_never_runs_atom_s_own_hold(
     monkeypatch, rt, unwrapped, envs_unset, env, tier, refusal
 ):
     """What ATOM's hook would run on the wall clock under a simulated one is
-    refused by name: loads started while a forward runs, an early tier other
-    than the Store shell, and the hold under the Store owner model, whose
-    loads land when LP fabric answers. The owner model without the hold is
-    clocked."""
+    refused by name: loads started while a forward runs, and an early tier
+    other than the Store shell."""
     clocked_mod.substitute()
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=refusal):
         load_wait.load_wait_hook(_engine_on(tier), _hook_config(STORE))
-    if refusal == "COMPASS_STORE_OWNER_MODEL":
-        monkeypatch.setenv("ATOM_OFFLOAD_LOAD_WAIT_HOLD", "0")
-        hook = load_wait.load_wait_hook(_engine_on(tier), _hook_config(STORE))
-        assert type(hook) is ClockedLoadWait and not hook.hold
 
 
 @pytest.mark.parametrize("owner_model", [False, True], ids=["x", "owner-model"])
@@ -415,8 +571,8 @@ def test_beside_the_prefill_delayer_a_dp_member_builds_no_hook_and_says_so(
     builds no hook until #4672, so no doorbell is installed and its steps are
     those of ``ATOM_OFFLOAD_LOAD_EVENT_WAIT=0``, the tip's before the Store
     loaded early; its Store shell states the skipped hold for the run's
-    record. Under the owner model too (cell P's switches), where the hold
-    would refuse. Without DP the hold is clocked."""
+    record. Under the owner model too (cell P's switches). Without DP the
+    hold is clocked."""
     clocked_mod.substitute()
     monkeypatch.setenv("ATOM_ENABLE_PREFILL_DELAYER", "1")
     shell = _shell(owner_model)

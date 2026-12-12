@@ -170,10 +170,17 @@ def stubbed(tmp_path, monkeypatch):
     return r
 
 
-def advise(tmp_path, dimensions: dict, out: str | None = None, **machine) -> dict:
+def advise(
+    tmp_path,
+    dimensions: dict,
+    out: str | None = None,
+    calibration_config: str | None = None,
+    **machine,
+) -> dict:
     """`compass advice` on `dimensions`' candidates at concurrencies 1 and 4,
-    on the suite's platform, with each of `machine`'s fields given, into OUT
-    `out`, `tmp_path`'s ``out`` when None; the states it writes there."""
+    on the suite's platform, with each of `machine`'s fields given, and the
+    side pairs' `calibration_config` when given, into OUT `out`, `tmp_path`'s
+    ``out`` when None; the states it writes there."""
     flags = platforms.flags(tmp_path / "store", DOCUMENT, tmp_path)
     machine = {k: v for k, v in machine.items() if v}
     space = {
@@ -189,6 +196,8 @@ def advise(tmp_path, dimensions: dict, out: str | None = None, **machine) -> dic
         "common": {"basis": "a recipe"},
         "dimensions": {"config": dimensions},
     }
+    if calibration_config:
+        space["calibration_config"] = calibration_config
     (tmp_path / "space.json").write_text(json.dumps(space))
     out = out or str(tmp_path / "out")
     cli.main(["advice", str(tmp_path / "space.json"), out])
@@ -470,7 +479,8 @@ def test_a_1p1d_start_gives_each_side_its_own_variables_as_its_instance_s_env(
     # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets; these variables none.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
     publish_readings(tmp_path / "store", stubbed.config)
-    where = law_file(tmp_path, law(stubbed))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    where = law_file(tmp_path, law(stubbed, relay=True))
     out = tmp_path / "out"
     # Sides that differ, on one node too, and a value holding whitespace.
     side = {
@@ -509,7 +519,8 @@ def test_1p1d_and_4p3d_over_one_side_pair_take_its_verdicts_and_start_every_inst
     # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
     publish_readings(tmp_path / "store", stubbed.config)
-    where = law_file(tmp_path, law(stubbed))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    where = law_file(tmp_path, law(stubbed, relay=True))
     out, entry = tmp_path / "out", str(tmp_path / "store.json")
     sides = {
         "mooncake_store": entry,
@@ -615,7 +626,8 @@ def test_a_1p1d_side_missing_readings_is_measured_on_the_connector_a_real_start_
 ):
     # The law is keyed under the AITER_LOG_LEVEL a side runs under.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
-    law_file(tmp_path, law(stubbed))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    law_file(tmp_path, law(stubbed, relay=True))
     shutil.rmtree(tmp_path / "store" / Kind.MEMORY_READINGS.value)
 
     found = advise(tmp_path, {"p": {"deployment": "1p1d", "env": {"STUB_BOTH": "1"}}})
@@ -675,3 +687,83 @@ def test_a_point_s_ranks_count_every_gpu_each_of_its_instances_runs(prefill, gpu
     }
 
     assert check.ranks(point) == 2 * gpus + 3
+
+
+def _serving(tmp_path, laws: dict) -> tuple[list, dict]:
+    """What `check.serving` runs cell X's one 4p3d point under, its sides' law
+    verdicts `laws`, each naming the step and host laws ``s`` and ``h``."""
+    given = {
+        "model": "/m",
+        "machine": {"device": "mi355x", "ptl": "disabled"},
+        "store": "/store",
+        "workload": {"traces": "/t.jsonl", "select": "agentx", "concurrency": [8]},
+        "slo": {},
+        "common": {"basis": "cell X", "deployment": "4p3d", **CELL_X},
+        "dimensions": {"one": {"a": {}}},
+    }
+    (tmp_path / "space.json").write_text(json.dumps(given))
+    expansion = space.expand(tmp_path / "space.json")
+    (candidate,), (point,) = expansion["candidates"], expansion["points"]
+    verdicts = {"law": {s: {"run": ["s", "h"]} | v for s, v in laws.items()}}
+    return check.serving(
+        expansion["machine"], candidate, point, verdicts, "/store", tmp_path / "d"
+    )
+
+
+@pytest.mark.parametrize(
+    "decode, held, named",
+    [
+        (
+            "b",
+            {"run_switches": {}},
+            "its prefill side's by {a}, its decode side's by {b}",
+        ),
+        (
+            None,
+            {"run_switches": {}},
+            "its prefill side's by {a}, its decode side's by none",
+        ),
+        ("a", {"run_switches": {"X": 1}}, "{a}'s run_switches are no map of each"),
+        ("a", {"run_switches": ["X=1"]}, "{a}'s run_switches are no map of each"),
+    ],
+    ids=["two entries", "an entry and none", "a number", "a list"],
+)
+def test_a_p_d_point_runs_under_one_side_pair_entry_s_switches_or_is_refused_by_name(
+    tmp_path, decode, held, named
+):
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    for entry in (a, b):
+        entry.write_text(json.dumps({"tokens": ["s", "h"], **held}))
+    decoding = {"pair": str(tmp_path / f"{decode}.json")} if decode else {}
+    laws = {"prefill": {"pair": str(a)}, "decode": decoding}
+
+    with pytest.raises(ValueError) as refused:
+        _serving(tmp_path, laws)
+
+    assert named.format(a=a, b=b) in str(refused.value)
+
+
+def test_a_p_d_point_on_an_entry_naming_its_tokens_alone_runs_under_no_switch(
+    tmp_path, monkeypatch
+):
+    """An entry listing tokens alone, as one written before calibrations
+    wrote switches, adds no variable and refuses nothing, though the caller
+    exports a switch and a topology, which reach deploy.sh as before."""
+    entry = tmp_path / "a.json"
+    entry.write_text(json.dumps({"tokens": ["s", "h"]}))
+    monkeypatch.setenv("COMPASS_NIC_MODEL", "1")
+    monkeypatch.setenv("COMPASS_TOPOLOGY", str(tmp_path / "4p3d.json"))
+    laws = {side: {"pair": str(entry)} for side in ("prefill", "decode")}
+
+    _, env = _serving(tmp_path, laws)
+
+    assert env == {}
+
+
+def test_one_server_on_a_side_pair_s_law_runs_under_no_switch_of_its_entry(tmp_path):
+    entry = tmp_path / "a.json"
+    entry.write_text(json.dumps({"tokens": [], "run_switches": {"X": "1"}}))
+    verdicts = {"law": {"server": {"pair": str(entry)}}}
+
+    assert check.switches({"deployment": "single"}, verdicts) == {}
+    assert check.switches({"deployment": "1p1d"}, verdicts) == {"X": "1"}

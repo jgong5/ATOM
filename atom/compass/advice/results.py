@@ -41,7 +41,9 @@ A P/D point's row also names its shape, the arguments its router ran with,
 the words after ``--router --`` in the server command its point's record
 (`simulate.RAN`) holds, and per side its share, the concurrency over the
 side's instances, beside the side's covered load (`_covered`). A share past
-its covered load refuses nothing.
+its covered load refuses nothing. A row whose laws a side pair entry names
+states, for each side they serve, its law verdict and each figure past the
+reuse check's gate, as the check words them, reported and not refused.
 
 The table has a row per point, in SPACE's order. The text states the
 recommendation's metrics, the runner-up's beside them, its confidence (its
@@ -56,12 +58,11 @@ from pathlib import Path
 
 from atom.compass import run as compass_run
 from atom.compass.advice import check, simulate
-from atom.compass.artifacts import ArtifactStore, Kind, machine_platform, member_name
+from atom.compass.artifacts import machine_platform
 from atom.compass.backends.cost import GROUPS
 from atom.compass.backends.json_file import read_json, read_jsonl
-from atom.compass.drive import lacking, runfile, serve
+from atom.compass.drive import lacking, reuse, serve
 from atom.compass.drive import run as drive_run
-from atom.compass.fit.publish import RANK
 from atom.compass.run.step_grid import keyed
 from atom.compass.validate import curves
 
@@ -99,8 +100,6 @@ BOUNDS = {
 #: The tokens a record served, and those of its prompt the prefix cache held.
 SERVED = ("input_sequence_length", "output_sequence_length")
 CACHED = "usage_prompt_cache_read_tokens"
-#: The plan `cal_v1.sh` copies beside the record it takes, OUT/real.
-PLAN = "plan.json"
 #: The table's columns, by their row fields, and their labels.
 COLUMNS = {
     "configuration": "configuration",
@@ -115,6 +114,7 @@ COLUMNS = {
     "shape": "shape",
     "router": "router arguments",
     "shares": "share per instance, beside its covered load",
+    "paired": f"verdict on a side pair's laws, figures past {reuse.GATE:.0%}",
 }
 
 
@@ -204,6 +204,7 @@ def _row(
         "shape": None,
         "router": None,
         "shares": None,
+        "paired": _paired(laws),
         "made_by": [],
         "laws": {side: v["run"] for side, v in laws.items() if "run" in v},
         "run": None,
@@ -234,6 +235,18 @@ def _row(
     return row | {"run": str(run)}
 
 
+def _paired(laws: dict) -> dict | None:
+    """Each side whose law verdict in `laws` names a side pair entry
+    (``pair``, `reuse.law`): its ``verdict`` and the ``figures`` past the
+    reuse check's gate that verdict reports; None where no side's names one."""
+    paired = {
+        side: {"verdict": v["verdict"], "figures": v.get("figures", [])}
+        for side, v in laws.items()
+        if "pair" in v
+    }
+    return paired or None
+
+
 def _shares(point: dict, laws: dict) -> dict:
     """Each side of the P/D `point`: its ``share``, the concurrency over the
     side's instances, and its ``covered`` load under its law verdict in
@@ -242,34 +255,21 @@ def _shares(point: dict, laws: dict) -> dict:
     return {
         side: {
             "share": point["concurrency"] / n,
-            "covered": _covered(laws[side]) if side in laws else None,
+            "covered": _covered(laws[side], side) if side in laws else None,
         }
         for side, n in point["counts"].items()
     }
 
 
-def _covered(law: dict) -> int | None:
-    """The covered load of the side the law verdict `law` reuses a store's
-    laws for: the most requests its calibration held in flight, the widest
-    segment, its lanes' concurrencies summed, of the plan `cal_v1.sh` copies
-    beside each of its records the host laws' report names (each tokenizer
-    kind's ``records``, a record's ``steps/tokenizer.jsonl``). None for any
-    other verdict, for host laws a law file holds or whose entry holds no
-    report, and for a report naming no such record."""
-    if law["verdict"] != "reuse" or "store" not in law:
+def _covered(law: dict, side: str) -> int | None:
+    """The covered load of `side` under its law verdict `law`: the
+    ``covered`` the side pair entry the verdict names (``pair``) states for
+    `side`, the most requests a point of the pair's records held in flight.
+    None where the verdict names no entry, and where the entry states none
+    for `side`."""
+    if "pair" not in law:
         return None
-    store = ArtifactStore(law["store"])
-    entry = store.read(store.key_from_token(Kind.HOST_LAWS, law["run"][1]))
-    if member_name("report", RANK, "json") not in entry.members:
-        return None
-    tokenizer = runfile._member(entry, "report").get("tokenizer", {})
-    loads = []
-    for path in sorted({p for fitted in tokenizer.values() for p in fitted["records"]}):
-        if (plan := Path(path).parent.parent.parent / PLAN).is_file():
-            segments = read_json(plan)["sequence"]
-            widest = max(sum(n["concurrency"] for n in s["lanes"]) for s in segments)
-            loads.append(widest)
-    return max(loads, default=None)
+    return read_json(law["pair"]).get("covered", {}).get(side)
 
 
 def _router(run: Path) -> str:
@@ -421,6 +421,12 @@ def _shown(row: dict, column: str) -> str:
             f"{side} {round(s['share'], 1):g}, covered "
             f"{'unknown' if s['covered'] is None else s['covered']}"
             for side, s in value.items()
+        )
+    if column == "paired":
+        return "; ".join(
+            f"{side} {v['verdict']}"
+            + (f" ({'; '.join(v['figures'])})" if v["figures"] else "")
+            for side, v in value.items()
         )
     if isinstance(value, bool):
         return "yes" if value else "no"

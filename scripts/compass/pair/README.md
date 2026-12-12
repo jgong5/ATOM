@@ -83,6 +83,10 @@ mean acceptance length to within 0.05 of a forced one, and each point to no requ
 The node's own setup, its NICs, NUMA placement, page cache and Store service, stays the user's: `STORE_RESET` and
 `RAILS` state it. `record.sh OUT dsv41.json check` takes the reproduction's record alone.
 
+`compass advice` prints this command for a P/D candidate lacking a law ([ADVICE.md, step 3](../ADVICE.md#3-calibrate-what-is-missing)), CONFIG
+its space's `calibration_config`: a config's name here, as `dsv41`, or an absolute path. A config's `architecture` is
+the model's, one its `config.json` `architectures` names, and a space serving another model gets why no command serves.
+
 ## Both sides' laws from a config: `fit.sh`
 
 ```bash

@@ -198,11 +198,18 @@ def verdicts(judged: dict, what: str, side: str = "server") -> list[dict]:
     return [point[what][side] for point in points.values()]
 
 
-def law(r, **changed) -> dict:
+#: A prefill side's host laws' relay term, as `fit host` fits it from a record
+#: of its side pair.
+RELAY = {"fixed_s": 0.0021, "per_byte_s": 1.4e-9}
+
+
+def law(r, relay=False, **changed) -> dict:
     """The DPA8 decode law re-keyed to `r`'s config and platform at this
-    tree's ATOM digest, each source's figures within the gate, with
-    `changed`."""
+    tree's ATOM digest, each source's figures within the gate, its host laws
+    holding `RELAY` with `relay`, with `changed`."""
     held = read_json(DPA8)
+    if relay:
+        held["host"][compass_run.RELAY_TERM] = RELAY
     held["engine_config"] = keyed(r.config)
     held["platform"] = keyed_platform(Kind.STEP_LINEAR_LAW, PLATFORM)
     held["host"]["key"] = compass_run.host_key(r.config)
@@ -242,11 +249,19 @@ def publish(tmp_path, r, kind, key, params, conditions=None, store="store"):
 
 
 def stored(
-    tmp_path, r, conditions=None, atom=None, host=True, store="store", held=None
+    tmp_path,
+    r,
+    conditions=None,
+    atom=None,
+    host=True,
+    store="store",
+    held=None,
+    relay=False,
 ):
     """`held`'s step law, else `law`'s, in the store at `tmp_path / store`, its
     records at `atom`, else at the head's digest, under `conditions`; with
-    `host`, its host laws beside it, keyed to the CPU `held` states."""
+    `host`, its host laws beside it, keyed to the CPU `held` states, holding
+    `RELAY` with `relay`."""
     held = held or law(r)
     step = {k: v for k, v in held.items() if k not in ("host", "host_fit")}
     key = {
@@ -260,6 +275,7 @@ def stored(
     entry = publish(tmp_path, r, Kind.STEP_LINEAR_LAW, key, step, conditions, store)
     if host:
         params = {"key": held["host"]["key"], "laws": HOST_LAWS}
+        params |= {compass_run.RELAY_TERM: RELAY} if relay else {}
         key = host_laws_key(r) | {"host_cpu": held["host"]["key"]["host_cpu"]}
         publish(tmp_path, r, Kind.HOST_LAWS, key, params, None, store)
     return f"{entry.key.kind} {entry.key.token()} in {tmp_path / store}"
@@ -467,6 +483,7 @@ def test_a_store_law_its_store_s_pair_entry_names_is_reused_its_figures_past_5_p
     figures = f"run {run}, decode, median +5.12% of source refitted; {figure}"
     reported = f"{where}, a side pair's law {pairs} names: {figures}, past 5%, reported"
     assert found[0]["reason"] == reported
+    assert found[0]["figures"] == figures.split("; ")
     assert found[0]["run"] == [step, host]
 
 
@@ -884,6 +901,31 @@ def test_a_1p1d_side_runs_under_the_aiter_log_level_deploy_sh_starts_it_with(
         ] * 2
         (reason,) = {v["reason"] for v in verdicts(judged, "readings", side)}
         assert f'"AITER_LOG_LEVEL": "{level}"' in reason
+
+
+@pytest.mark.parametrize("relayed", [False, True], ids=["no relay", "relay"])
+def test_a_p_d_prefill_side_s_host_laws_with_no_relay_name_requirement_5(
+    tmp_path, searched, monkeypatch, relayed
+):
+    # The law keyed under the AITER_LOG_LEVEL deploy.sh starts each side with.
+    monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
+    where = law_file(tmp_path, law(searched, relay=relayed))
+
+    judged = advise(tmp_path, common={"basis": "a recipe", "deployment": "1p1d"})
+
+    # The decode side relays nothing: its verdict stays.
+    assert {v["verdict"] for v in verdicts(judged, "law", "decode")} == {"reuse"}
+    found = verdicts(judged, "law", "prefill")
+    if relayed:
+        assert {(v["verdict"], v["requirement"]) for v in found} == {("reuse", None)}
+        return
+    why = (
+        f"{where}'s host laws hold no relay term, which only a record of its "
+        "side pair times, so a run would charge each relayed request nothing"
+    )
+    assert [(v["verdict"], v["requirement"], v["reason"]) for v in found] == [
+        ("calibrate", 5, why)
+    ] * 2
 
 
 def test_a_side_s_own_kv_transfer_config_is_refused_as_deploy_sh_refuses_it(

@@ -141,13 +141,16 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
     # query or renewal leaves through the Store shell's sends in place of
     # AsyncStoreLookup's workers, and the shell names each channel it stamps.
     # LP fabric's loop and its engine clients read and name each channel from
-    # the table and each frame's header.
+    # the table and each frame's header. The Store's stage stream sends its
+    # notes, and the head its metadata, on the pipeline transport's own
+    # kv_status and metadata sockets; it names no address of its own.
     own_files = (
         "atom/compass/kv/connector.py",
         "atom/compass/kv/fabric.py",
         "atom/compass/kv/lmcache_mp.py",
         "atom/compass/kv/lmcache_server.py",
         "atom/compass/kv/mooncake_store.py",
+        "atom/compass/kv/stage_stream.py",
         "atom/compass/runner/pp_send.py",
         "atom/kv_transfer/offload/chunked_scheduler.py",
         "atom/kv_transfer/offload/mooncake_store/async_lookup.py",

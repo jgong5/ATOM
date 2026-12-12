@@ -185,6 +185,38 @@ def test_a_put_the_capacity_left_cannot_hold_is_refused():
         m.put(*_keys(1), "engine-P0", 2.0)
 
 
+def test_per_nic_pools_hold_each_rank_s_keys_on_its_own_master_which_fills_and_evicts_alone():
+    """``capacity_bytes`` a rank: a key is held by the pool of the rank it
+    names, a lookup's exists asks every pool, and each pool's capacity, mark
+    and rounds are its own."""
+    pools = store.master_of(_entry(world=2, capacity_bytes=[2, 4]))
+    assert isinstance(pools, store.Pools)
+    first, second = pools.masters
+    assert (first.capacity, second.capacity) == (2, 4)
+    for chunk in range(2):  # each chunk's rank 0 key to the first pool, rank 1 key to the second
+        _publish(pools, chunk, 1.0)
+    assert (first.used, second.used) == (2, 2)
+    held = [key for chunk in range(2) for key in _keys(chunk)[0]]
+    assert pools.exists(held, 1.0) == dict.fromkeys(held, "engine-P0")  # leased to 11 s
+    (k0, k1), groups = _keys(2)
+    with pytest.raises(MooncakeStoreRefusal, match="with 2 of the Store's 2 B in use"):
+        pools.put([k0], groups[:1], "engine-P0", 2.0)  # rank 0's pool is full
+    assert pools.put([k1], groups[1:], "engine-P0", 2.0) == [k1] and second.used == 3
+    # The first pool is above its mark (2 of 2 B), the second is not (3 of 4 B).
+    assert second.next_tick(2.0) == math.inf
+    assert pools.next_tick(2.0) == first.next_tick(2.0) == 11.0
+    r = pools.evict(11.0)
+    assert r.evicted == [_group(0)] and r.objects == 1
+    assert (first.used, second.used) == (1, 3)
+    # Rank 1's key of chunk 0 is still held, on its own pool.
+    assert pools.exists(_keys(0)[0], 11.0) == {_keys(0)[0][1]: "engine-P0"}
+    with pytest.raises(MooncakeStoreRefusal, match="names no rank"):
+        pools.exists(["ns/chunk"], 11.0)
+    pools.reset(12)  # the entry's sizes, scaled to 12 B in all
+    assert [m.capacity for m in pools.masters] == [4, 8]
+    assert first.objects == second.objects == {}
+
+
 # --- the loop -------------------------------------------------------------------
 
 
@@ -542,6 +574,33 @@ def test_each_launch_refusal_is_by_name_and_starts_nothing(
     with pytest.raises(ValueError, match=refusal):
         compass_run._launch_mooncake_store(_config(kv, **overrides), run, side)
     assert started == []
+
+
+def test_the_entry_s_pools_are_the_deployment_s_masters_one_for_one(tmp_path, started):
+    """``capacity_bytes`` a rank sizes a pool a writer rank, each its own master
+    (`Pools`): pools that address another count of masters are refused by
+    name and start nothing, as many start the LP."""
+    pooled = {
+        **STORE,
+        "kv_connector_extra_config": {
+            "mooncake_store.pools": POOLS,
+            "mooncake_store.local_hostname": "10.0.0.2",
+        },
+    }
+    one = _entry(protocol="rdma", capacity_bytes=[100])
+    with pytest.raises(
+        ValueError,
+        match=r"capacity_bytes for 1 pools, and mooncake_store.pools addresses 2 ",
+    ):
+        compass_run._launch_mooncake_store(
+            _config(pooled), _run(tmp_path, **{store.ENTRY: one}), None
+        )
+    assert started == []
+    two = _entry(protocol="rdma", world=2, capacity_bytes=[100, 100])
+    config = _config(pooled, tensor_parallel_size=2, kv_cache_block_size=64)
+    compass_run._launch_mooncake_store(config, _run(tmp_path, **{store.ENTRY: two}), None)
+    [argv] = started
+    assert argv[-2:] == [compass_run.MOONCAKE_STORE_MAIN, "64"]
 
 
 # --- the channels ---------------------------------------------------------------

@@ -74,7 +74,7 @@ store 缺的一次校准；用 roofline 时，是一次读数。
 
 要用几个小时 GPU，每次运行都要先给用户看，再启动。一对 P/D 两侧用 IRSW4 校准：这一对的设计过的真实 1P1D 录制，
 用 IRSW4 的工具拟合（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
-[#4692](https://github.com/jgong5/ATOM/issues/4692) 落地之前，`compass advice` 不打印其中任何一次运行，所以手工做；
+两侧的卡在一个节点内时，`compass advice` 打印这一对的一条 `pair/calibrate.sh` 命令；更宽的一对手工做，
 `compass-advice` 的第 3 步给出这些运行。roofline 不需要校准：在 roofline 下要校准，其实
 是要取读数。
 

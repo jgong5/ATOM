@@ -47,29 +47,27 @@ as a publish there before would leave its directory holding files, which
 `calibrate.sh` refuses.
 A calibration that has ended records nothing more, so the next goes into a new
 directory; where it would take what the ended one took and each law it fitted,
-on 1P1D each side's, is at that configuration's key at the head's ATOM digest
+on P/D each side's, is at that configuration's key at the head's ATOM digest
 (`_refits`), it would refit those laws, and the verdict says so in place of a
 command, as does a later candidate's at such a key, with the command measuring
 its readings into the store that law was published into, unless they are at
 their key there. Where the store such a calibration publishes into, once it has
 started or ended, holds a stale entry at the later candidate's readings key,
 which it refuses, the later candidate takes its own command, into its own
-store, as one no calibration lends to: a run reads one store. A 1P1D point
-takes one `calibrate.sh` command, each
-record a `deploy.sh record` of both sides, fitting each side sent to calibrate
-but one it borrows so: its store is that of a side's lender, where that holds
-nothing the sides it fits would publish, and, when it is the lender's own,
-once the lender has started, each side it fits waiting until then; else, where
-it holds nothing the sides sent to calibrate would publish, the store the
-candidate is looked up in, when a lone server's calibration would take it or a
-side reuses a law there, as from a lender that has ended; else its own, into
-which it fits both sides, as that store holds neither. Once one has started,
-the command takes the store and the sides its `INPUTS` name, and a side they
-leave out that no earlier candidate's calibration makes gets why none fits it.
-A borrowed side whose readings key is its lender side's takes no readings
-command: the lender measures them. Where no command serves, as when the sides
-take more cards than one node holds, each side it would fit gets why, and the
-calibration lends no side.
+store, as one no calibration lends to: a run reads one store. A P/D point,
+judged one instance a side, takes its side pair's one
+`scripts/compass/pair/calibrate.sh` command (`lacking.pair_calibration`) by
+SPACE's calibration config, with the Store's entry its candidate names,
+fitting both sides: into the shared store where the candidate is looked up in
+it and it holds nothing either side would publish, nor will an earlier
+candidate's calibration publish there at either side's key; else into its own;
+once one has started, into the store its `INPUTS` name. A later candidate both
+of whose sides' laws an earlier candidate's calibration makes names that
+calibration, with the command measuring a side's readings where their key is
+not its lender side's and they are not at their key there. Where no command
+serves, as when SPACE names no calibration config or the sides take more cards
+than one node holds, each side sent to calibrate gets why, and the calibration
+lends no side.
 A readings verdict ``measure`` names the `compass measure memory` command,
 under the instance's variables, a 1P1D side's on the connector a real start of
 it takes; an offloading instance's with the candidate's lmcache server beside
@@ -102,7 +100,8 @@ whose readings a verdict sends to measure is ``missing readings``, with its
 command. Each other point starts with no traffic, as the search will run it,
 for what only a start shows, in the directory the check resolved its arguments
 in: `compass run`, or `deploy.sh run` on xPyD with `ROUTER`'s router arguments,
-each side's variables its instance's own (`serving`); a point offloading to an
+each side's variables its instance's own, under its side pair's run switches
+and its candidate's topology (`serving`); a point offloading to an
 lmcache server with the run file's ``lmcache`` entry, its server at the point's
 own port; a point of a candidate naming a Mooncake Store's entry with that file,
 every point the same.
@@ -115,6 +114,7 @@ measured.
 
 import contextlib
 import functools
+import hashlib
 import itertools
 import json
 import os
@@ -138,6 +138,7 @@ from atom.compass.artifacts.store import ENTRY_FILE
 from atom.compass.drive import lacking, reuse, runfile, serve
 from atom.compass.drive import run as drive_run
 from atom.compass.fit.device import compose
+from atom.compass.kv import fabric
 from atom.compass.kv.lmcache_server import DECLARED_LAWS
 from atom.compass.run import memory
 from atom.compass.run.step_grid import keyed
@@ -181,31 +182,32 @@ PENDING = (
     "its readings, into {}, once {}'s calibration in {} has started: compass "
     "advice then prints their command"
 )
-#: What stands for a 1P1D calibration's command into the store an earlier
-#: candidate's calibration publishes into, its own, until that one starts.
-WAITING = (
-    "its calibration, into {}, once {}'s calibration in {} has started: compass "
-    "advice then prints its command"
-)
-#: Why a 1P1D side sent to calibrate gets no command: the calibration started
-#: in its candidate's directory fits the other side alone, and no earlier
-#: candidate's calibration makes its law.
-UNFITTED = (
-    "no calibrate.sh command: the calibration started in {} fits {} alone, as "
-    "its inputs name, and no earlier candidate's calibration makes this side's "
-    "law; once it no longer runs, rename that directory in place, as compass "
-    "advice still reads its store, and run compass advice again"
-)
 #: The file a calibration writes its inputs to, in its directory: a line
-#: ``store <path>`` names the store it publishes into, when one was named, and
-#: on 1P1D a line ``fit <sides>`` the sides it fits.
+#: ``store <path>`` names the store it publishes into, when one was named; a
+#: side pair's, a line ``STORE=<path>``.
 INPUTS = "inputs"
 #: A candidate's calibration directory after its first, in OUT's `CAL`, by
 #: its count from 2: no candidate's name holds a ``+``.
 AGAIN = "{}+{}"
 #: The step linear law a calibration fits, in its directory, as `calibrate.sh`
-#: writes it; on 1P1D each side's in ``fit_steps_<side>``.
+#: writes it; a side pair's, each side's, as `scripts/compass/pair/fit.sh` does.
 FITTED = Path("fit_steps", "step_linear_law.json")
+PAIR_FITTED = "fit/{}/steps/out/step_linear_law.json"
+#: What a side pair's calibration took, of its `INPUTS`, that a new one taking
+#: the same would refit its laws on: its config, by its real path and sha256,
+#: then these variables, ``MODEL`` and ``TRACES`` by their real paths.
+PAIR_TAKEN = (
+    "MODEL",
+    "TRACES",
+    "PREFILL_ARGS",
+    "DECODE_ARGS",
+    "PREFILL_ENV",
+    "DECODE_ENV",
+    "KV_EXTRA",
+    "PREFILL_KV_EXTRA",
+    "DECODE_KV_EXTRA",
+    "ROUTER_ARGS",
+)
 #: What stands for the command of a candidate whose calibration has ended,
 #: when one in a new directory would refit its law (`_refits`).
 REFITS = (
@@ -242,6 +244,9 @@ CLASSIFIED = "the step roofline classifies every module of the model it builds"
 #: alone and merges into that side's instances' kv config, such as a prefill's
 #: chunked transfer: the variable of each side.
 KV_EXTRAS = {"prefill": "PREFILL_KV_EXTRA", "decode": "DECODE_KV_EXTRA"}
+#: The run switches of a side pair's entry its client reads, which go into the
+#: client's variables too.
+CLIENT_SWITCHES = ("COMPASS_HARNESS_AIPERF_START",)
 
 
 def check(expansion: dict, out: Path) -> dict:
@@ -309,9 +314,8 @@ def _judging(
         else:
             store, verdicts = holding_law or (store, verdicts)
         judged[candidate["name"]] = {"store": str(store.root), "points": verdicts}
-        _borrowing(
-            candidate, reached, judged[candidate["name"]], calibrations, made, moving
-        )
+        held = reached, judged[candidate["name"]], calibrations, made, moving
+        _borrowing(candidate, *held, expansion["calibration_config"])
         new = lacking.readings_store(out / CAL / READINGS, head["atom"])
         _measuring(judged[candidate["name"]], new)
     return judged, moving
@@ -475,7 +479,11 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
     side's block once for each instance the point ``counts``, with
     its instance's ``--env`` words, as ``--env`` adds a
     variable and unsets none, and its KV priced on `machine`'s network with
-    both sides on this node (``--kv-over-network``) where it names one. A
+    both sides on this node (``--kv-over-network``) where it names one, under
+    its side pair's run switches (`switches`) and its candidate's topology as
+    `fabric.TOPOLOGY_ENV`; a ValueError refuses a point whose switches turn on
+    a term pricing its placement, `fabric.NIC_ENV` or `fabric.STORE_ENV`, where
+    its candidate names no topology. A
     point with an ``lmcache_port`` takes ``--lmcache``, its entry written
     beside `at` (`_lmcache`); a point of a candidate naming a
     ``mooncake_store`` entry takes ``--mooncake-store`` and that file, as each
@@ -511,7 +519,44 @@ def serving(machine, candidate, point, verdicts, store, at: Path) -> tuple[list,
         block = [f"--{side}", *own, "--", *sides[side]["args"]]
         command += block * point["counts"][side]
     kv = {n: sides[s]["env"][n] for s, n in KV_EXTRAS.items() if n in sides[s]["env"]}
-    return command + ["--router", "--", *ROUTER], kv
+    switched = switches(candidate, verdicts)
+    placing = (fabric.NIC_ENV, fabric.STORE_ENV)
+    if "topology" in candidate:
+        switched[fabric.TOPOLOGY_ENV] = candidate["topology"]
+    elif on := [s for s in placing if fabric.switch_on(s, switched)]:
+        raise ValueError(
+            f"its side pair's run switches turn {' and '.join(on)} on, which "
+            "price the deployment's placement from its topology file, "
+            f"{fabric.TOPOLOGY_ENV}, and no block of the candidate names its topology"
+        )
+    return command + ["--router", "--", *ROUTER], kv | switched
+
+
+def switches(candidate: dict, verdicts: dict) -> dict:
+    """The run switches a point of `candidate` whose law `verdicts` these are
+    runs under: on xPyD, the ``run_switches`` of the side pair entry the reuse
+    check found naming its sides' laws (``pair``); none where it found none or
+    the entry states none, and on one server. A ValueError refuses sides whose
+    laws two entries name, or an entry and none, as a deployment runs under one
+    set, and ``run_switches`` that are no map of variables to strings."""
+    if candidate["deployment"] == "single":
+        return {}
+    pairs = {side: law.get("pair") for side, law in verdicts["law"].items()}
+    if len(set(pairs.values())) > 1:
+        each = ", ".join(f"its {s} side's by {p or 'none'}" for s, p in pairs.items())
+        raise ValueError(
+            "a deployment runs under one side pair's run switches, and side pair "
+            f"entries name its laws apart: {each}"
+        )
+    if not (pair := next(iter(pairs.values()), None)):
+        return {}
+    held = json.loads(Path(pair).read_text()).get("run_switches", {})
+    if not isinstance(held, dict) or not all(isinstance(v, str) for v in held.values()):
+        raise ValueError(
+            f"{pair}'s run_switches are no map of each variable to its string "
+            "value, which a point on the laws it names runs under"
+        )
+    return held
 
 
 def ranks(point: dict) -> int:
@@ -705,13 +750,14 @@ def _judged(
     the shared store a ``calibrate`` verdict's command may take, or None,
     which `seen` keeps a verdict apart for, and the directory
     of one that ended before it, or None, whose law a command refitting it
-    (`_refits`) gives way to `REFITS`; a ``calibrate`` verdict states, for
-    `_borrowing`, its ``calibration``: the ``key`` its law is published at, by
-    model, platform and engine config, and on one server its directory,
-    ``in``, and the store it publishes ``into``; one giving way to `REFITS`,
-    the ended one's directory and the store its law was published into, and
-    that it ``refits``. A 1P1D side's law verdict states what the one command
-    of its deployment takes of it, ``side``: its `lacking.calibrate_inputs`,
+    (`_refits`) gives way to `REFITS`; a ``calibrate`` verdict, and a P/D
+    side's whatever its verdict, states, for `_borrowing`, its
+    ``calibration``: the ``key`` its law is published at, by model, platform
+    and engine config, and on one server its directory, ``in``, and the store
+    it publishes ``into``; one giving way to `REFITS`, the ended one's
+    directory and the store its law was published into, and that it
+    ``refits``. A P/D side's law verdict states what its side pair's one
+    command takes of it, ``side``: its `lacking.calibrate_inputs`,
     where a calibration of it publishes (`_keys`), and the cards one node of
     `machine` holds, ``node``; `seen` keeps nothing of one candidate's there,
     as two candidates' deployments may run a side alike. An instance holding a
@@ -754,7 +800,7 @@ def _judged(
                     law["side"] = lacking.calibrate_inputs(*given)
                     law["side"] |= _keys(config, machine, atom)
                     law["side"]["node"] = machine.value("device.count_per_node")
-                if law["verdict"] == "calibrate":
+                if law["verdict"] == "calibrate" or "side" in law:
                     key = [config.model, machine_platform(machine), keyed(config)]
                     law["calibration"] = {"key": key}
                 if law["verdict"] == "calibrate" and side not in drive_run.ROLES:
@@ -837,7 +883,13 @@ def _holds(root, keys: dict) -> bool:
 
 
 def _borrowing(
-    candidate: dict, points: list, held: dict, calibrations: dict, made, alone: set
+    candidate: dict,
+    points: list,
+    held: dict,
+    calibrations: dict,
+    made,
+    alone: set,
+    config: str | None,
 ) -> None:
     """Take each ``calibration`` `_judged` states out of the law verdicts in
     `held`, `candidate`'s at its `points`, and name, in place of a verdict's own
@@ -848,8 +900,9 @@ def _borrowing(
     measures this candidate's readings into the store it publishes into
     (`_readings_by`), unless they are at their key there. Each other
     calibration joins `calibrations`, unless a verdict of the candidate is
-    refused, whose state prints no command. A 1P1D point's sides take one
-    command into `made`'s calibration directory (`_deploying`). Where this
+    refused, whose state prints no command. A P/D point's sides take their
+    side pair's one command by the calibration config `config` into `made`'s
+    calibration directory (`_pairing`). Where this
     candidate's readings, unless refused, meet a stale entry at their key in
     the store that calibration publishes into, which refuses them, one that has
     not started joins `alone`; one that has started or ended keeps that store,
@@ -860,7 +913,8 @@ def _borrowing(
     for point in points:
         verdicts = held["points"][point["name"]]
         if candidate["deployment"] != "single":
-            _deploying(point, held, refused, calibrations, made)
+            entry = candidate.get("mooncake_store")
+            _pairing(point, held, refused, calibrations, made, config, entry)
             continue
         for side, law in verdicts["law"].items():
             law = dict(law)
@@ -897,125 +951,91 @@ def _lent(lending: dict) -> str:
     return BORROWED.format(_candidate(lender), lender, into)
 
 
-def _deploying(point, held: dict, refused: bool, calibrations: dict, made) -> None:
+def _pairing(
+    point, held: dict, refused: bool, calibrations: dict, made, config, entry
+) -> None:
     """Take each ``calibration`` and ``side`` `_judged` states out of the law
-    verdicts of the 1P1D `point` in `held`, and, unless a verdict of its
-    candidate is `refused`, name its one `calibrate.sh` command
-    (`lacking.deployment_calibration`) on each side sent to calibrate: into
-    the calibration directory `made` names and the store `_deployed` gives it,
-    fitting the sides `_deployed` picks; or why none serves, `REFITS`, where
-    it would refit the laws the calibration that ended before it, as `made`
-    names it, fitted (`_refits`). Each other side sent to calibrate is
-    borrowed, made by the calibration an earlier candidate's in
-    `calibrations` makes at its key, which publishes into that store, or by
-    why none serves where a new one would refit its law (`_lent`), and by
-    the command measuring its readings there (`_readings_by`), unless its
-    readings key is that calibration's side's or they are at their key there;
-    one no such calibration makes and a started calibration's `INPUTS` leave
-    out is `UNFITTED`. Where no command serves, each side it fits names why,
-    waiting or not; else, while `_deployed` waits on that calibration, each is
-    `WAITING`, and otherwise each joins `calibrations`, made by that command
-    or, where it gives way to `REFITS`, by the ended calibration, as `_lent`
-    reads it."""
+    verdicts of the P/D `point` in `held`, and, unless a verdict of its
+    candidate is `refused`, name on each side sent to calibrate what makes its
+    law. Where an earlier candidate's calibration in `calibrations` makes this
+    side pair's laws, at both sides' keys, that calibration, or why none
+    serves where a new one would refit them (`_lent`), and the command
+    measuring the side's readings into the store it publishes into
+    (`_readings_by`), unless their key is that calibration's side's or they
+    are at their key there. Else the side pair's one
+    `lacking.pair_calibration` command by the calibration config `config`,
+    with the Store's entry `entry`, into the calibration directory `made`
+    names and the store `_paired` gives it, fitting both sides; or why none
+    serves, which lends no side; or, where it would refit the laws the
+    calibration that ended before it, as `made` names it, fitted (`_refits`),
+    `REFITS`. The side pair, and each side alone, as a lone server may borrow
+    its law, then join `calibrations`, made by that command or, where it gives
+    way to `REFITS`, by the ended calibration."""
     laws, mine, sides = held["points"][point["name"]]["law"], {}, {}
     for side, law in laws.items():
         laws[side] = law = dict(law)
         mine[side], sides[side] = law.pop("calibration", None), law.pop("side", None)
-    if refused or not any(mine.values()):
+    calibrate = [side for side, law in laws.items() if law["verdict"] == "calibrate"]
+    if refused or not calibrate:
         return
+    keys = {side: json.dumps(c["key"], sort_keys=True) for side, c in mine.items()}
+    pair = json.dumps([keys[side] for side in lacking.SIDES.values()])
     directory, traces, shared, ended = made
-    keys = {s: json.dumps(c["key"], sort_keys=True) for s, c in mine.items() if c}
-    lent = {
-        side: calibrations[key]
-        for side, key in keys.items()
+    if calibrations.get(pair, {}).get("in", str(directory)) != str(directory):
+        lending = calibrations[pair]
+        lender, there = Path(lending["in"]), lending["into"]
+        for side in calibrate:
+            laws[side]["made_by"] = [_lent(lending)]
+            read = sides[side]["readings"]
+            if read != lending["readings"][side] and not _holds_readings(there, read):
+                one = point["instances"][side]
+                args, env = _side(side, one, drive_run.REAL)
+                one = one | {"args": args, "env": env}
+                laws[side]["made_by"].append(_readings_by(lender, there, one))
+        return
+    lent = [
+        calibrations[key]
+        for key in keys.values()
         if calibrations.get(key, {}).get("in", str(directory)) != str(directory)
-    }
-    judged_in = held["store"]
-    reused = [laws[side].get("store") for side in laws if side not in keys]
-    shared_in = shared and Path(judged_in).resolve() == Path(shared).resolve()
-    lookup = judged_in if shared_in or judged_in in reused else None
-    into, fit, waiting = _deployed(directory, lookup, keys, lent, sides)
-    for side in (side for side in keys if side not in fit):
-        if side not in lent:
-            laws[side]["made_by"] = [UNFITTED.format(directory, " ".join(fit))]
-            continue
-        lender, there = Path(lent[side]["in"]), lent[side]["into"]
-        laws[side]["made_by"] = [_lent(lent[side])]
-        read = sides[side]["readings"]
-        if read != lent[side].get("readings") and not _holds_readings(there, read):
-            one = point["instances"][side]
-            args, env = _side(side, one, drive_run.REAL)
-            one = one | {"args": args, "env": env}
-            laws[side]["made_by"].append(_readings_by(lender, there, one))
-    fitted = [side for side in keys if side in fit]
+    ]
+    into = _paired(directory, held["store"], shared, lent, sides)
     try:
         with _env({"TRACES": traces}):
-            given = directory, sides, fit, ROUTER, sides["prefill"]["node"], into
-            command = lacking.deployment_calibration(*given)
+            given = directory, config, sides, ROUTER, sides["prefill"]["node"]
+            command = lacking.pair_calibration(*given, into, entry)
     except ValueError as why:
-        for side in fitted:
+        for side in calibrate:
             laws[side]["made_by"] = [f"no calibrate.sh command: {why}"]
-        return
-    if waiting:
-        lender = Path(waiting["in"])
-        wait = WAITING.format(waiting["into"], _candidate(lender), lender)
-        for side in fitted:
-            laws[side]["made_by"] = [wait]
         return
     made_here = {"in": str(directory), "into": str(into or directory / "store")}
     if ended and _refits(ended, command, sides):
-        published = started_store(ended) or str(ended / "store")
+        published = _started_input(ended, "STORE")
         command = REFITS.format(ended, published)
         made_here = {"in": str(ended), "into": published, "refits": True}
-    for side in fitted:
+    for side in calibrate:
         laws[side]["made_by"] = [command]
-        calibrations.setdefault(
-            keys[side], made_here | {"readings": sides[side]["readings"]}
-        )
+    readings = {side: one["readings"] for side, one in sides.items()}
+    calibrations.setdefault(pair, made_here | {"readings": readings})
+    for key in keys.values():
+        calibrations.setdefault(key, made_here)
 
 
-def _deployed(directory: Path, lookup: str | None, keys, lent, sides) -> tuple:
-    """The store a 1P1D calibration into `directory` publishes into, None its
-    own; the sides it fits; and the calibration it waits on, as `lent` holds
-    it, else None. `keys` holds each side sent to calibrate, `lent` each of
-    them an earlier candidate's calibration makes at its key, and `sides`
-    where each side's calibration publishes (`_keys`).
-    Once one has started in `directory`, the store and the sides its `INPUTS`
-    name, every side where they name none: a resume takes the inputs it
-    started with, though a side it has fitted now holds its key there. Before
-    then, the store a side's lender publishes into, where it holds nothing a
-    side the calibration fits there would publish (`_holds`); while that store
-    is the lender's own and the lender has not started, waiting on it, as a
-    publish there would leave the lender's directory holding files, which
-    `calibrate.sh` refuses. Else `lookup`, the store the candidate is looked
-    up in where it is the shared one, as one server's calibration takes it
-    (`_publishing`), or a side reuses a law there, as from a lender that has
-    ended, when it holds nothing a side sent to calibrate would publish; else
-    its own. Into a store of its own it fits both sides, as that holds
-    neither; into another, each side sent to calibrate but one whose lender
-    publishes there."""
-
-    def fitting(into) -> list:
-        lenders = {s: Path(lent[s]["into"]).resolve() for s in lent}
-        return [s for s in keys if lenders.get(s) != Path(into).resolve()]
-
+def _paired(directory: Path, looked_up: str, shared, lent: list, sides) -> str | None:
+    """The store a side pair's calibration into `directory` publishes into,
+    None its own. Once one has started there, the store its `INPUTS` name, as
+    a resume takes the inputs it started with. Before then, the shared store
+    `shared`, where the candidate is looked up in it (`looked_up`), it holds
+    nothing either side would publish (`_holds`, as `sides` gives where each
+    publishes), and no earlier candidate's calibration in `lent`, at a side's
+    key, publishes there, since a store refuses a second publish at a key;
+    else its own."""
     if (directory / INPUTS).is_file():
-        fit = _started_input(directory, "fit")
-        return started_store(directory), fit.split() if fit else list(sides), None
-    for lender in lent.values():
-        into, fits = lender["into"], fitting(lender["into"])
-        if any(_holds(into, sides[s]) for s in fits):
-            continue
-        own = Path(lender["in"]) / "store"
-        if (
-            Path(into).resolve() == own.resolve()
-            and not (own.parent / INPUTS).is_file()
-        ):
-            return into, fits, lender
-        return into, fits, None
-    if lookup and not any(_holds(lookup, sides[s]) for s in keys):
-        return lookup, list(keys), None
-    return None, list(sides), None
+        return _started_input(directory, "STORE")
+    there = shared and Path(looked_up).resolve() == Path(shared).resolve()
+    if not there or any(_holds(shared, s) for s in sides.values()):
+        return None
+    taken = {Path(c["into"]).resolve() for c in lent}
+    return None if Path(shared).resolve() in taken else shared
 
 
 def _measuring(held: dict, new: Path) -> None:
@@ -1082,57 +1102,63 @@ def started_store(directory: Path) -> str | None:
 
 def _started_input(directory: Path, field: str) -> str | None:
     """What the line of the `INPUTS` of the calibration started in `directory`
-    that `field` opens holds after it, None when they hold none or no
-    calibration started there."""
+    that `field` and a space, or a side pair's that `field` and ``=``, opens
+    holds after it, None when they hold none or no calibration started
+    there."""
     inputs = directory / INPUTS
     given = inputs.read_text().splitlines() if inputs.is_file() else []
-    return next((s[len(field) + 1 :] for s in given if s.startswith(f"{field} ")), None)
+    opens = (f"{field} ", f"{field}=")
+    return next((s[len(field) + 1 :] for s in given if s.startswith(opens)), None)
 
 
 def _refits(ended: Path, command: str, keys: dict) -> bool:
-    """Whether the `calibrate.sh` `command` refits the laws the calibration
-    that ended in `ended` fitted: it takes what that one took, as its `INPUTS`
-    state it (ATOM's arguments, on 1P1D each side's, the router's and the
-    sides it fits; the traces and the records), and each law it fits is at
-    the key where it publishes, which `keys` holds as `_keys` gives it, on one
-    server under None, on 1P1D under the side: as `reuse.law` matches a store
+    """Whether the `calibrate.sh` `command`, or a side pair's, refits the laws
+    the calibration that ended in `ended` fitted: it takes what that one took,
+    as its `INPUTS` state it (ATOM's arguments, the traces and the records; a
+    side pair's, its config and `PAIR_TAKEN`), and each law it fits is at the
+    key where it publishes, which `keys` holds as `_keys` gives it, on one
+    server under None, on P/D under the side: as `reuse.law` matches a store
     law, its model, the platform of the machine, the head's ATOM digest, and
     the engine config as `keyed` states it under the instance's environment,
     whose performance variables the command sets. No command, as
     `lacking.calibration` words why there is none, takes nothing; a directory
     holding no law refits none."""
-    if str(lacking.CALIBRATE) not in (line := command.split("\n")[0]):
+    scripts = (str(lacking.CALIBRATE), str(lacking.PAIR_CALIBRATE))
+    if not any(script in (line := command.split("\n")[0]) for script in scripts):
         return False
     words = shlex.split(line)
-    at = words.index(str(lacking.CALIBRATE))
+    at = next(i for i, word in enumerate(words) if word in scripts)
     env = dict(word.split("=", 1) for word in words[:at])
-    if "FIT" in env:
-        fits = env["FIT"].split()
-        taken = [
-            f"atom {side} --model {env['MODEL']} {env[f'{side.upper()}_ARGS']}"
-            for side in lacking.SIDES.values()
-        ]
-        taken += [f"router {env['ROUTER_ARGS']}", f"fit {env['FIT']}"]
-    else:
-        fits, taken = [None], [f"atom --model {env['MODEL']} {env['SERVER_ARGS']}"]
-    taken += [f"traces {env.get('TRACES')}"]
-    taken += [f"record {record}" for record in words[at + 2 :]]
     inputs = ended / INPUTS
     given = inputs.read_text().splitlines() if inputs.is_file() else []
-    # calibrate.sh writes `traces TRACES CAL_TRACES`.
-    took = [s.rsplit(" ", 1)[0] if s.startswith("traces ") else s for s in given]
-    taking = ("atom ", "router ", "fit ", "traces ", "record ")
-    took = [s for s in took if s.startswith(taking)]
+    if words[at] == str(lacking.PAIR_CALIBRATE):
+        config = Path(os.path.realpath(words[at + 2]))
+        taken = [f"config {config} {hashlib.sha256(config.read_bytes()).hexdigest()}"]
+        real = {k: os.path.realpath(env[k]) for k in ("MODEL", "TRACES") if k in env}
+        taken += [f"{k}={real.get(k, env.get(k, ''))}" for k in PAIR_TAKEN]
+        # calibrate.sh writes `config CONFIG <sha256sum's line>`.
+        took = [
+            " ".join(s.split()[:3]) if s.startswith("config ") else s for s in given
+        ]
+        took = [
+            s for s in took if s.startswith(("config ", *(f"{k}=" for k in PAIR_TAKEN)))
+        ]
+        fitted = {side: ended / PAIR_FITTED.format(side) for side in keys}
+    else:
+        taken = [f"atom --model {env['MODEL']} {env['SERVER_ARGS']}"]
+        taken += [f"traces {env.get('TRACES')}"]
+        taken += [f"record {record}" for record in words[at + 2 :]]
+        # calibrate.sh writes `traces TRACES CAL_TRACES`.
+        took = [s.rsplit(" ", 1)[0] if s.startswith("traces ") else s for s in given]
+        took = [s for s in took if s.startswith(("atom ", "traces ", "record "))]
+        fitted = {None: ended / FITTED}
     if took != taken:
         return False
-    for side in fits:
-        law = ended / (Path(f"{FITTED.parent}_{side}", FITTED.name) if side else FITTED)
+    for side, law in fitted.items():
         if not law.is_file():
             return False
-        fitted, held = json.loads(law.read_text())["key"], keys[side]
-        if not reuse.at_key(
-            Kind.STEP_LINEAR_LAW, fitted, held["engine"], **held["law"]
-        ):
+        key, held = json.loads(law.read_text())["key"], keys[side]
+        if not reuse.at_key(Kind.STEP_LINEAR_LAW, key, held["engine"], **held["law"]):
             return False
     return True
 

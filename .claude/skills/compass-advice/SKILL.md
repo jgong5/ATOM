@@ -109,10 +109,11 @@ The [Ruling on #4483](https://github.com/jgong5/ATOM/issues/4483#issuecomment-74
 calibrates a P/D side pair by IRSW4, PerryZhang01's calibration
 ([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
 [D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)):
-designed Cell B 1P1D records of the pair, fitted by the IRSW4 tools. Until
-[#4692](https://github.com/jgong5/ATOM/issues/4692) lands, `compass advice` prints a 1P1D
-`calibrate.sh` command for a P/D side, the older route: show it as printed, with its notes,
-and say so.
+designed Cell B 1P1D records of the pair, fitted by the IRSW4 tools. For a pair on one
+node's cards, in a space naming its `calibration_config`, `compass advice` prints its one
+`pair/calibrate.sh` command: show it as printed, with the node's variables it names
+(`STORE_RESET`, `RAILS`, `HARNESS_PYTHON`) and its GPU time, about 4.5 hours of one node in
+IRSW4's case. For a wider pair it prints why none serves, and the records run by hand.
 
 Cell X's pair, which IRSW4 recorded flag for flag, waits on
 [#4691](https://github.com/jgong5/ATOM/issues/4691), the reproduction
@@ -168,8 +169,6 @@ search met.
 
 ## Limits
 
-- Per-side P/D calibration: `compass advice` prints no IRSW4 command until
-  [#4692](https://github.com/jgong5/ATOM/issues/4692) lands; Step 3 runs it by hand.
 - Early handoff: xPyD leaves out a point under it until its simulation is on the branch
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
   [#4430](https://github.com/jgong5/ATOM/issues/4430)).
@@ -182,7 +181,6 @@ The guide's [Traps](../../../scripts/compass/ADVICE.md#traps) first. Met beyond 
 | Symptom | Cause | Fix |
 |---|---|---|
 | `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | the model directory's files are links to a path the container does not mount | mount the links' target too, read-only |
-| a printed 1P1D command notes `no trace run, which compass record refuses of the prefill side` | `compass record --trace` refuses a prefill side running DP ranks, so `calibrate.sh` leaves its prefill unfitted | Step 3's route |
 | `readings ...: measure, requirement 1: ... ATOM src` | the store's readings were measured on another tree | the printed `compass measure memory` command, on the user's yes |
 | `refused: ... DeepSeek-V4.1 runtime does not support EPLB` | the branch's DeepSeek-V4.1 refuses EPLB | ask the user: a departure without EPLB, or the candidate stays out |
 | `compass record` refuses `--api-server-count` above 1 | its front-end workers record no response ids, tokenizer lines or intake stamps ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server |

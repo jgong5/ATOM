@@ -90,8 +90,10 @@ from atom.compass.artifacts import Key, Kind, keyed_platform
 from atom.compass.backends import launch_features
 from atom.compass.backends.cost import IDLE_GROUP_PERIOD
 from atom.compass.backends.json_file import read_jsonl
+from atom.compass.backends import flydsl_signature
 from atom.compass.backends.step_labels import (
     DECODE_QUEUED,
+    FLYDSL_KEY,
     STALLS,
     WAITS,
     decode_queued,
@@ -105,7 +107,12 @@ from atom.compass.backends.step_labels import (
     launch_stall_on,
     launch_wait_on,
     queue_depths,
+    first_launch_key_name,
     record_ranks,
+    record_stages,
+    signature_entry,
+    signature_prices,
+    stage_signature_prices,
     stall_entry,
     stall_prices,
     wait_labels,
@@ -224,7 +231,14 @@ def host_laws(
     decode device gap (`step_labels.decode_queued`), which a run's MTP decode
     queues ahead of its launch. The kind-block fit, the launch waits and
     stalls, the queue column and the decode gap each fit one entry, so a
-    pipeline's samples, fitted per stage, refuse them."""
+    pipeline's samples, fitted per stage, refuse them.
+
+    Pooled (`_pooled`: ``COMPASS_FIRST_LAUNCH_KEY=flydsl_signature``, #3720's
+    M3.1 PP fits), a pipeline's host laws are one entry fitted on stage 0's
+    samples, as #3720 fitted them, and the entry's `STALLS` state what each new FlyDSL build of a family costs
+    (`step_labels.signature_prices`; for a pipeline's records, on every
+    stage's own device time, `step_labels.stage_signature_prices`), selected
+    as the records' P selected (`flydsl_signature.of_records`)."""
     from scipy.spatial import QhullError
 
     bare = sorted(
@@ -244,6 +258,10 @@ def host_laws(
                     f"its lines; steps/{name + LOCAL} names the file that holds "
                     f"them, {named.read_text().strip()}"
                 )
+    pooled = _pooled()
+    if pooled:
+        # #3720: a pipeline's laws are stage 0's, the later stages pooled in.
+        samples = [s for s in samples if not s.stage]
     if any(s.stage for s in samples) and (
         steady is not None
         or launch_wait_on()
@@ -263,7 +281,12 @@ def host_laws(
     if launch_wait_on():
         # `step_labels.WAIT_ENV`: launch labels less their wait on earlier work.
         samples, waited, waits = wait_labels(samples, records)
-    if host_queue_spec() is None:
+    if pooled:
+        extra = {}
+        if host_queue_spec() is not None:
+            extra["queue"] = record_queue_depths(records)
+        host, report = fit_host(samples, **extra)
+    elif host_queue_spec() is None:
         host, report = _staged(samples)
     else:
         host, report = fit_host(samples, queue=record_queue_depths(records))
@@ -273,7 +296,20 @@ def host_laws(
         report["dp_peer_cut"] = record_peer_cuts(records)
     if steady is not None:
         host_blocks.refit(samples, host, report)
-    if launch_stall_on():
+    if launch_stall_on() and first_launch_key_name() == FLYDSL_KEY:
+        # `step_labels.KEY_ENV` names FLYDSL_KEY: the records' FlyDSL first
+        # compiles, priced per family on the host laws' launch excess.
+        selector = flydsl_signature.of_records(records)
+        stages = [record_stages(r) for r in records]
+        if all(len(s) > 1 for s in stages):
+            # A pipeline: priced on what every stage pays.
+            report[STALLS] = stage_signature_prices(stages, selector, host["laws"])
+        else:
+            report[STALLS] = signature_prices(
+                map(record_ranks, records), selector, host["laws"]
+            )
+        host[STALLS] = signature_entry(report[STALLS], selector)
+    elif launch_stall_on():
         # `step_labels.STALL_ENV`: the records' launch stalls, per launch path.
         report[STALLS] = stall_prices(map(record_ranks, records))
         host[STALLS] = stall_entry(report[STALLS])
@@ -457,6 +493,13 @@ def dp_wake(records, samples) -> tuple[float, dict]:
                     ns.append(lines[k]["t_enter_ns"] - h["t_recv_ns"])
     why = "no request frame reached a rank's loop in an idle pass"
     return _median(ns, "wakes", why)
+
+
+def _pooled() -> bool:
+    """Whether `step_labels.KEY_ENV` names `FLYDSL_KEY`, which fits a
+    pipeline's host laws as one entry on stage 0's samples (`host_laws`, #3720).
+    Unset, a pipeline's stages are fitted apart (`_staged`)."""
+    return first_launch_key_name(None) == FLYDSL_KEY
 
 
 def _staged(samples) -> tuple[dict, dict]:

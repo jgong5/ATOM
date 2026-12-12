@@ -32,10 +32,10 @@ class CompassModelRunner(NonAllocatingRunner, ModelRunner):
     and the groups are on gloo. What stays resident is host memory, almost all
     of it the base's forward-vars ring from `allocate_forward_vars`, whose
     dominant term is a `max_num_batched_tokens` by `hidden_size` output
-    buffer; the rest is the ring's events, the attention metadata builder and
-    the expert-load-balancing runtime. That dominant term is allocated once
-    however deep the pipeline is: a ring slot clones the staging buffers and
-    shares the one output buffer.
+    buffer; the rest is the ring's events and the attention metadata builder
+    (no expert-load-balancing runtime: `eplb_runtime_unbuilt`). That dominant
+    term is allocated once however deep the pipeline is: a ring slot clones
+    the staging buffers and shares the one output buffer.
 
     Two named attributes on the runner hold that ring for the life of the
     process: `forward_vars`, the dict `allocate_forward_vars` builds, and

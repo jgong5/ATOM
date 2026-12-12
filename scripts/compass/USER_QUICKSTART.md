@@ -32,9 +32,10 @@ page's, takes by default IRSW4, PerryZhang01's calibration of a side pair: desig
 real 1P1D records of the pair, fitted by IRSW4's tools
 ([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
 [D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)),
-by hand as [PD_CONFIG_SEARCH.md, step 3](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4)
-says. The `calibrate.sh` command `compass advice` prints for a P/D side until
-[#4692](https://github.com/jgong5/ATOM/issues/4692) lands is the older route.
+by one [`pair/calibrate.sh`](pair/README.md) command, which `compass advice`
+prints for a pair on one node's cards (ADVICE.md, step 3), or by hand, for a
+wider pair, as [PD_CONFIG_SEARCH.md, step 3](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4)
+says.
 
 ## Environment
 

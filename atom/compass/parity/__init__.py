@@ -105,8 +105,9 @@ from itertools import pairwise, zip_longest
 import numpy as np
 
 from atom.compass.backends.json_file import read_json, read_jsonl
-from atom.compass.backends.launch_features import GRAPHS, architecture, provider
+from atom.compass.backends.launch_features import GRAPHS, architecture
 from atom.compass.backends.step_labels import DRAFT_PASSES, join_stamps
+from atom.compass.parity.mono import for_runner
 
 ENV = "ATOM_COMPASS_PARITY_RECORD"
 #: Set to 1, a real runner's record is written as its lines finish, not at `exit`.
@@ -611,9 +612,11 @@ class StepRecording:
 
     Once `allocate_kv_cache` has built a Mooncake connector, every worker
     records that connector's KV writes (`writes`), written at `exit`. A
-    launch provider that declares features is installed once built, and its
-    `observe` is the line's `launch`. The class it is composed into may set
-    `_blocked` to the blocking-call tool (`blocked.loaded`) for `blocked_ns`.
+    launch provider that declares features is installed once built (with
+    DeepSeek-V4.1's mono route where ATOM wrapped the model for it,
+    `mono.for_runner`), and its `observe` is the line's `launch`. The class
+    it is composed into may set `_blocked` to the blocking-call tool
+    (`blocked.loaded`) for `blocked_ns`.
     """
 
     _recording = False
@@ -621,7 +624,7 @@ class StepRecording:
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self._launch = provider(architecture(getattr(self, "config", None)))
+        self._launch = for_runner(self)
         if self._launch.features:
             self._launch.install(self)
         self._stamps: dict = {}
