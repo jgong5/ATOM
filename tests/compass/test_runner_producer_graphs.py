@@ -25,6 +25,8 @@ from test_dp_step_max import Recording, dp2  # noqa: F401 -- dp2 is a fixture
 from test_runner_non_allocating import ATOM_RUNNER, PACKAGE, _classes
 
 from atom.compass import parity
+from atom.compass import run as compass_run
+from atom.compass.backends.step_linear import EAGER
 from atom.compass.runner.overrides import NonAllocatingRunner, install_cost_backend
 from atom.compass.runner.step_output import DeferredTokenStream
 from atom.model_engine.scheduler import ScheduledBatch
@@ -37,6 +39,10 @@ ATOM = (
     "_producer_graph_shapes",
     "_dspark_capture_q_buckets",
     "_tr_hybrid_active",
+)
+#: The DSpark drafter of width 5 a `runner` keeps, as a speculative config states it.
+DSPARK = SimpleNamespace(
+    method="dspark", num_speculative_tokens=5, use_dspark=lambda: True
 )
 
 
@@ -75,7 +81,9 @@ def runner(dp_rank, producer=True, drafter=True, q_buckets="", tr_hybrid=False):
         compilation_config=SimpleNamespace(
             cudagraph_mode=SimpleNamespace(uses_tr_hybrid=lambda: tr_hybrid)
         ),
-        dspark=SimpleNamespace(ragged=False, q_buckets=q_buckets),
+        dspark=SimpleNamespace(
+            confidence_schedule=bool(q_buckets), ragged=False, q_buckets=q_buckets
+        ),
         disagg_is_decode=False,
         # The engine fields a step record states.
         enforce_eager=False,
@@ -93,7 +101,9 @@ def runner(dp_rank, producer=True, drafter=True, q_buckets="", tr_hybrid=False):
     r.tokenID_processor = SimpleNamespace(is_pd_producer=producer)
     if drafter:
         r.drafter = SimpleNamespace(
-            mtp_k=5, is_block_drafter=True, uses_confidence_schedule=bool(q_buckets)
+            mtp_k=DSPARK.num_speculative_tokens,
+            is_block_drafter=True,
+            uses_confidence_schedule=bool(q_buckets),
         )
     r._token_stream = DeferredTokenStream([0])
     install_cost_backend(r, Recording())
@@ -166,3 +176,36 @@ def test_capture_states_the_decode_buckets_atom_records(kwargs, q_lengths):
         assert r.req_graph == {
             request_bucket(bs, q) for q in q_lengths for bs in LADDER
         }
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"producer": False},
+        {"drafter": False},
+        {"q_buckets": "1"},
+        {"tr_hybrid": True},
+    ],
+    ids=["producer", "not-a-producer", "no-drafter", "q1-bucket-recorded", "tr-hybrid"],
+)
+def test_the_idle_dummy_rule_names_the_rung_the_dummy_runs_at(
+    dp2, tmp_path, monkeypatch, kwargs  # noqa: F811
+):
+    """`run.idle_group_s` reads the rung off the config, before any capture:
+    the config stating the runner's KV role and drafter, a law holding no
+    vector and no term is refused at the rung each rank's dummy line states."""
+    (rung,) = {
+        line["rung"] for line in dummy_lines(dp2, tmp_path, monkeypatch, **kwargs)
+    }
+    config = runner(0, **kwargs).config
+    vars(config).update(
+        enable_dp_attention=True,
+        kv_transfer_config=(
+            {"kv_role": "kv_producer"} if kwargs.get("producer", True) else {}
+        ),
+        speculative_config=DSPARK if kwargs.get("drafter", True) else None,
+    )
+
+    with pytest.raises(ValueError, match=f"at rung {rung or EAGER}, where"):
+        compass_run.idle_group_s({}, config)

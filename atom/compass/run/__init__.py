@@ -801,29 +801,53 @@ def refuse_unfitted_law(run: dict, config) -> None:
         )
 
 
+def _idle_dummy_rung(config) -> str:
+    """The rung an idle DP group's dummy step runs at under `config`: the
+    capture ladder's smallest size (`schedulable_ladder`), or `eager` on a
+    runner capturing none. A P/D producer keeping its drafter, off TR_HYBRID,
+    looks each decode up in the request buckets its capture records
+    (`ModelRunner._producer_graph_shapes`), each ladder size at each query
+    length of `_dspark_capture_q_buckets`: ``mtp_k + 1`` alone, or under a
+    DSpark confidence schedule its buckets too. Its dummy, like every decode
+    it runs, is q=1, so it runs eagerly unless they hold 1."""
+    from atom.compass.backends.step_linear import EAGER
+    from atom.compass.runner.overrides import schedulable_ladder
+    from atom.kv_transfer.disaggregation.types import kv_config_has_producer
+    from atom.spec_decode.dspark_scheduler import resolve_q_buckets
+
+    ladder = [] if config.enforce_eager else schedulable_ladder(config)
+    spec = getattr(config, "speculative_config", None)
+    if not (ladder and spec and kv_config_has_producer(config.kv_transfer_config)):
+        return str(ladder[0]) if ladder else EAGER
+    mode = getattr(config.compilation_config, "cudagraph_mode", None)
+    if mode is not None and mode.uses_tr_hybrid():
+        return str(ladder[0])  # its capture records no request buckets
+    q_lengths = [spec.num_speculative_tokens + 1]
+    if spec.use_dspark() and config.dspark.confidence_schedule:
+        dspark = config.dspark
+        sizes = dspark.ragged_graph_sizes if dspark.ragged else dspark.q_buckets
+        q_lengths = resolve_q_buckets(sizes, *q_lengths)
+    return str(ladder[0]) if 1 in q_lengths else EAGER
+
+
 def idle_group_s(law: dict, config) -> float | None:
     """The step linear law `law`'s ``idle_group_s`` (`cost.IDLE_GROUP`), the
     seconds an idle DP group's dummy step takes at a rung the law holds no
     vector for, or None. Refused at DP-attention width 2 or more where the law
-    holds neither it nor a decode vector at the rung such a dummy runs at: the
-    capture ladder's smallest size (`schedulable_ladder`), or `eager` on a
-    runner capturing none. Each would be refused and charged 0 s, and an idle
+    holds neither it nor a decode vector at the rung such a dummy runs at
+    (`_idle_dummy_rung`). Each would be refused and charged 0 s, and an idle
     group would step without the clock moving. A pipeline's law (``stages``)
     is not held to it."""
     from atom.compass.backends.cost import IDLE_GROUP
-    from atom.compass.backends.step_linear import EAGER
-    from atom.compass.runner.overrides import schedulable_ladder
 
     seconds = law.get(IDLE_GROUP)
     dp = config.parallel_config.data_parallel_size
-    ladder = [] if config.enforce_eager else schedulable_ladder(config)
-    rung = str(ladder[0]) if ladder else EAGER
     if (
         seconds is None
         and config.enable_dp_attention
         and dp > 1
         and "stages" not in law
-        and rung not in law.get("decode", {})
+        and (rung := _idle_dummy_rung(config)) not in law.get("decode", {})
     ):
         raise ValueError(
             f"the step linear law fitted on {law.get('provenance')} holds no "
