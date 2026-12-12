@@ -4300,11 +4300,12 @@ def tokenizer(tok, config) -> None:
     ends the run before the server serves (`_end_before_serving`). With no
     term, `tok` is charged 0 s; ``segment`` wraps the segment tokenizer,
     and its ``chars_per_s`` charges each comparison of its stored-prefix search.
-    Beneath those charges, a segment text any frontend of the deployment has
-    encoded is read back rather than encoded again (`token_ids`), charged the
-    same. In a run file that states an encoding ingress, the term's encode
-    kinds (`PROMPT_ENCODE_TERMS`) charge nothing: the ingress encoded the
-    prompt, priced on the traffic LP, and the server took its ids.
+    Beneath those charges, a segment text or a whole prompt any frontend of
+    the deployment has encoded is read back rather than encoded again
+    (`token_ids`), charged the same. In a run file that states an encoding
+    ingress, the term's encode kinds (`PROMPT_ENCODE_TERMS`) charge nothing:
+    the ingress encoded the prompt, priced on the traffic LP, and the server
+    took its ids.
 
     On a real run recording its steps (`parity.ENV`), it records instead
     (`_record_host`); with neither, `tok` is left as it is.
@@ -4346,6 +4347,7 @@ def tokenizer(tok, config) -> None:
     backend = getattr(tok, "_tokenizer", None)
     if isinstance(backend, Tokenizer) and (where := token_ids.directory(run)):
         token_ids.install(backend, where)
+        token_ids.install_encode(tok, where)
     if term is None:
         return
     if (loaded := _fingerprint(tok)) not in (None, term["fingerprint"]):
