@@ -86,6 +86,10 @@ module's own per-rank parameter shapes and attributes:
   Its in-projection is one GEMM, its beta and forget-gate projections folded
   into it after load; its q, k and v convolutions run as the one. Its
   `KimiRMSNormGated` normalizes each head of a token by its gate.
+- Kimi-K3's MoE layer at TP8: the modules its row-sharded tail runs on a TP
+  rank's share of a long forward's rows, and its routed experts, which
+  reduce-scatter their output there, carry the tail's width and least rows
+  (`_row_tail`, `Module.shards`).
 - a plain `torch.nn.Linear` with fp32 weights (GLM-5-Next's router gate): a
   GEMM of its weight, its input and output in fp32.
 - a torch or transformers activation module, the vision towers and the
@@ -508,7 +512,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     found: list[Module] = []
     seen: set[type] = set()
     replay = _replay(tree)
-    reduced = _reduced_after(tree)
+    reduced, tail = _reduced_after(tree), _row_tail(tree)
 
     def visit(module, name, parent, draft, passes=0):
         m = _eagle3(module, name, parent) or _classify(module, name, parent)
@@ -518,9 +522,13 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         layer = LAYER.search(name)
         layer = int(layer.group(1)) if layer else -1
         for p in priced:
-            ranks = reduced.get(id(module), p.ranks)
             p = dataclasses.replace(
-                p, layer=layer, draft=p.draft or draft, passes=passes, ranks=ranks
+                p,
+                layer=layer,
+                draft=p.draft or draft,
+                passes=passes,
+                ranks=reduced.get(id(module), p.ranks),
+                shards=tail.get(id(module), p.shards),
             )
             rows = 0 if p.draft or passes else _replayed(replay, layer, name, p.kind)
             if p.draft == CONTEXT and replay:
@@ -882,14 +890,10 @@ def _reduced_after(tree) -> dict[int, int]:
     a KDA layer's and an MLA layer's alike, DCP or not), and a latent MoE's
     shared experts' down projection (`KimiSparseMoeBlock.split_moe_forward`,
     the dual-stream form's on its side stream). A prefill the TP8 tail
-    row-shards (`takes_row_tail`, 4096 tokens or more) reduce-scatters each
-    and all-gathers what follows it, the attention's into the MoE input, the
-    shared experts' into the layer's output: the all-reduce's bytes in one
-    link hop more, which this lower bound leaves out. That tail also
-    reduce-scatters the routed experts' partial where `moe` prices an
-    all-reduce, and runs the routed norm and up projection and the residual
-    mix on a rank's eighth of the rows, which are priced on every row: an
-    over-count on those steps, not priced apart here."""
+    row-shards (`_row_tail`) reduce-scatters each and all-gathers what
+    follows it, the attention's into the MoE input, the shared experts' into
+    the layer's output: the all-reduce's bytes in one link hop more, which
+    this lower bound leaves out."""
     found = {}
     for module in tree.modules():
         if _is(module, K3_LAYER) and getattr(module, "post_attention_op", False):
@@ -900,6 +904,36 @@ def _reduced_after(tree) -> dict[int, int]:
             down = shared.down_proj
             if not down.reduce_results:
                 found[id(down)] = down.tp_size
+    return found
+
+
+def _row_tail(tree) -> dict[int, tuple[int, int]]:
+    """The modules of `tree` that Kimi-K3's row-sharded MoE tail runs on a
+    TP rank's share of the rows, by `id`, each to its `Module.shards`: the TP
+    width and the least rows from which an MoE layer of a TP8 latent MoE with
+    shared experts (`KimiDecoderLayer.post_attention_op`) takes the tail
+    (`KimiSparseMoeBlock.takes_row_tail`: past the dual-stream threshold and
+    4096 rows or more). There the layer reduce-scatters `o_proj`'s partial
+    and mixes its residual on the share (`mlp_attn_res`, its scoring
+    projection, norms and output norm, which the layer also holds as its
+    own), gathers the MoE input, runs the routed experts on every row and
+    reduce-scatters their output (`row_sharded_moe`), then norms and
+    up-projects the routed share; a `moe` with `shards` prices that
+    reduce-scatter."""
+    found = {}
+    for layer in tree.modules():
+        if not (_is(layer, K3_LAYER) and getattr(layer, "post_attention_op", False)):
+            continue
+        # Imported only beside the model that defines it, which a tree with
+        # no Kimi-K3 layer never loads.
+        from atom.models.kimi_k3.model import _MOE_ROW_SHARD_MIN_TOKENS
+
+        moe, mix = layer.block_sparse_moe, layer.mlp_attn_res
+        least = max(_MOE_ROW_SHARD_MIN_TOKENS, moe._dual_stream_token_threshold + 1)
+        shards = (moe.tp_size, least)
+        sharded = (mix.proj, mix.norm, mix.out_norm, moe.routed_expert_norm)
+        sharded += (moe.routed_expert_up_proj, moe.experts)
+        found |= {id(m): shards for m in sharded if m is not None}
     return found
 
 
