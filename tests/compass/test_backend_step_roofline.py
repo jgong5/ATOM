@@ -33,7 +33,7 @@ from atom.compass.backends.step_roofline import (
     StepFallbackBackend,
     StepRooflineBackend,
 )
-from atom.compass.backends.work import attention, bounds, elementwise, gemm
+from atom.compass.backends.work import Work, attention, bounds, elementwise, gemm
 from atom.compass.run.modules import walk
 from atom.compass.spec import MachineSpec
 
@@ -140,6 +140,41 @@ def test_a_decode_graphs_lm_head_runs_on_its_pad_rows_unless_padding_is_none(
     comm = 2e-6 + rows * 1000 * 2 * 2 / 2 / (1.0e12 * 0.80)
 
     assert term.seconds == _module(gemm(rows, 1000, 64)) + comm
+
+
+@pytest.mark.parametrize(
+    "step,picked",
+    [
+        (view((3, 40, True), (3, 90, True)), 6),
+        (view((3, 40, True), (3, 90, True), rung=4), 12),
+        (view((2, 40, True), (3, 90, True)), None),
+        (view((3, 40, True), (512, 512, False)), None),
+        (view((512, 512, False)), None),
+    ],
+    ids=["verify", "graph", "short-draft", "mixed", "prefill"],
+)
+def test_a_verify_heads_lm_head_gathers_each_ranks_pick_on_a_whole_verify(step, picked):
+    """`Module.picks`: on a decode every request of which verifies its whole
+    draft, 3 rows each, a graph's pad rows too, each rank's shard product
+    writes no logits and the 2 ranks gather one (value, id) pair a row in
+    fp32 (`ShardedPicks`); on any other step the head gathers the logits, as
+    one without a verify head does."""
+    head = Module("lm_head", "lm_head", (1000, 64), ranks=2, picks=3)
+
+    def priced(m):
+        terms = StepRooflineBackend(MACHINE, [m]).price(step).terms
+        return {t.name: t.seconds for t in terms}["roofline.lm_head"]
+
+    logits = priced(dataclasses.replace(head, picks=0))
+    if picked is None:
+        assert priced(head) == logits
+        return
+    work = gemm(picked, 1000, 64)
+    kernel = Work(work.flops_by_format, work.bytes - picked * 1000 * 2)
+    comm = 2e-6 + picked * 8 * 2 / 2 / (1.0e12 * 0.80)
+
+    assert priced(head) == pytest.approx(_module(kernel) + comm, rel=1e-12)
+    assert priced(head) < logits
 
 
 def _sharded(rows, exchanged=250):

@@ -333,6 +333,55 @@ def test_at_tp2_qwen3_5_gathers_its_fc_and_its_argmax_alone(built):
         assert cost.draft_seconds == pytest.approx(serial(hand), rel=1e-12)
 
 
+@pytest.mark.parametrize(
+    "name,picks", [("v3-mtp2", 3), ("v4-mtp2", 0), ("v4-dp8-mtp2", 0)]
+)
+def test_a_drafted_targets_lm_head_carries_its_verify_heads_rows(built, name, picks):
+    """`ModelRunner._bind_verify_head` binds the verify head over a drafted
+    target's `ParallelLMHead` whose logits are its own (DeepSeek-V3's), not
+    over V4's, whose `compute_logits` reduces the residual copies first; a
+    drafter's head takes none. (Qwen3.5-0.8B's target ties its head to its
+    embedding, no `ParallelLMHead`.)"""
+    heads = [m for m in built[name]["modules"] if m.kind == "lm_head"]
+
+    assert [m.picks for m in heads if not m.passes] == [picks]
+    assert {m.picks for m in heads if m.passes} == {0}
+
+
+def test_at_tp8_deepseek_v3s_verify_decode_gathers_each_ranks_pick_alone(built):
+    """A named result: DeepSeek-V3 MTP2 at TP 8 on MI308X, 64 requests
+    verifying their drafts: the target's LM head gathers each rank's (value,
+    id) pair a row in fp32, the shard's logits never written, where it
+    gathered the logits; a prefill's last row still gathers them."""
+    hf = json.loads((HERE / "deepseek_v3_config.json").read_text())
+    h, shard = hf["hidden_size"], hf["vocab_size"] // 8
+    modules = built["v3-mtp2"]["modules"]
+    (head,) = [m for m in modules if m.kind == "lm_head" and not m.passes]
+    assert (head.dims, head.ranks) == ((shard, h), 8)
+    step = verify(2, rows=64)
+    rows = sum_tokens(step.requests)
+    work = gemm(rows, shard, h, b=head.fmt)
+    hand = Work(work.flops_by_format, work.bytes - rows * shard * 2)
+    hand += allgather(8, rows * 2 * 4 * 8)
+    logits = gemm(rows, shard, h, b=head.fmt) + allgather(8, rows * shard * 8 * 2)
+
+    def priced(m, view):
+        cost = StepRooflineBackend(MACHINE, [m]).price(view)
+        return {t.name: t.seconds for t in cost.terms}["roofline.lm_head"]
+
+    now = priced(head, step)
+    was = priced(dataclasses.replace(head, picks=0), step)
+    assert now == pytest.approx(serial(hand), rel=1e-12)
+    assert was == pytest.approx(serial(logits), rel=1e-12)
+    prompt = BatchView((RequestShape(512, 512, False),), produces_output=True)
+    assert priced(head, prompt) == priced(dataclasses.replace(head, picks=0), prompt)
+    print(
+        f"\nDeepSeek-V3 TP8 MTP2 on MI308X, a 64-request verify's LM head: "
+        f"{was * 1e6:.2f} us gathering the logits, {now * 1e6:.2f} us gathering "
+        "each rank's pick"
+    )
+
+
 def test_v4s_mtp_block_norms_its_inputs_and_projects_each_residual_copy(built):
     """`MTPBlock.forward` norms the token's embedding (`enorm`) and each of
     the target's residual copies (`hnorm`), projecting each copy (`h_proj`);

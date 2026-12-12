@@ -15,7 +15,8 @@ module's own per-rank parameter shapes and attributes:
 - `VocabParallelEmbedding`, `ParallelLMHead`: a lookup and its all-reduce; a
   GEMM and its all-gather. A target's at TP 1 under a data-parallel group
   that shards its vocabulary on a decode (`_dp_head`) carries that group's
-  width and the logits a row its exchange holds.
+  width and the logits a row its exchange holds; one ATOM binds its verify
+  head over (`_verify_rows`) carries a verify request's rows (`Module.picks`).
 - `RMSNorm`, `GemmaRMSNorm`, `RMSNormGated`, `LayerNorm`: one pass over the
   weight's width; an `RMSNorm` built with `fused_allreduce` joins its all-reduce
   inside the norm, and so do the norms MiniMax-M3's decoder reduces the
@@ -544,6 +545,11 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     if pcp_is_enabled():
         found[:] = _pcp(tree, found)
     found[:] = [_dp_head(m) if m.kind == "lm_head" else m for m in found]
+    if picks := _verify_rows(tree):
+        found[:] = [
+            dataclasses.replace(m, picks=picks) if m.kind == "lm_head" else m
+            for m in found
+        ]
     if drafted is None:
         return found
     if not _is(drafted, *SERIAL, EAGLE3):
@@ -551,12 +557,18 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         visit(drafted, "drafter", None, width)
         if not _is(drafted, DSPARK):
             # Its block embeds through, and samples from, the target's own,
-            # the head unsharded: a draft pass never takes the group's
-            # sharded head (`ParallelLMHead._can_use_dp_sharded_head`).
+            # the head unsharded and gathering its logits: a draft pass
+            # never takes the group's sharded head
+            # (`ParallelLMHead._can_use_dp_sharded_head`) nor the verify head.
             shared = [m for m in found[:start] if m.kind in ("embedding", "lm_head")]
             found += [
                 dataclasses.replace(
-                    m, name=f"drafter.{m.name}", layer=-1, draft=width, dims=m.dims[:2]
+                    m,
+                    name=f"drafter.{m.name}",
+                    layer=-1,
+                    draft=width,
+                    dims=m.dims[:2],
+                    picks=0,
                 )
                 for m in shared
             ]
@@ -580,6 +592,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
                 name=f"drafter, the target's {m.name}",
                 passes=passes,
                 dims=m.dims[:2],
+                picks=0,
             )
             for m in shared
         ]
@@ -623,6 +636,34 @@ def _dp_head(head: Module) -> Module:
         return head
     width = vocab // dp if mode == "all2all" else vocab
     return dataclasses.replace(head, dims=head.dims + (dp, width))
+
+
+def _verify_rows(tree) -> int:
+    """A verify request's rows, its drafts and the bonus row, where ATOM binds
+    its verify head over `tree`'s LM head (`ModelRunner._bind_verify_head`):
+    under a drafter, on the stage that drafts, the model holding no verify
+    head of its own, its LM head a `ParallelLMHead` whose logits are the head
+    of the final rows (`logits_are_head`), but at TP 1 under a data-parallel
+    group or over prefill context or sequence parallelism
+    (`verify_head.argmax_lm_head`); 0 for none."""
+    model = tree
+    while not hasattr(model, "lm_head") and hasattr(model, "language_model"):
+        model = model.language_model
+    head = getattr(model, "lm_head", None)
+    if not _is(head, OPS + "embed_head.ParallelLMHead") or not head.logits_are_head:
+        return 0
+    from atom.config import get_current_atom_config
+    from atom.distributed.pcp_utils import get_pcp_world_size
+
+    config = get_current_atom_config()
+    spec = config.speculative_config
+    own = getattr(tree, "verify_head", None)
+    if spec is None or not _last_stage() or own is not None:
+        return 0
+    dp = config.parallel_config.data_parallel_size
+    if (head.tp_size == 1 and dp > 1) or get_pcp_world_size() > 1:
+        return 0
+    return spec.num_speculative_tokens + 1
 
 
 def _pcp(tree, found: list[Module]) -> list[Module]:

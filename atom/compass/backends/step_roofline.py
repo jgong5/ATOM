@@ -25,7 +25,18 @@ width) does so on a decode every rank of the group runs, none prefilling
 (`ParallelLMHead._can_use_dp_sharded_head`): it gathers every rank's rows,
 this rank's times the group's width, multiplies them by its vocabulary shard
 and exchanges the logits, all-to-all or all-gathered (`_dp_sharded_logits`);
-on a step some rank prefills it runs the whole vocabulary on its own rows. The
+on a step some rank prefills it runs the whole vocabulary on its own rows. A
+target LM head ATOM binds its verify head over (`picks`,
+`ModelRunner._bind_verify_head`: a drafted model whose logits are that head's)
+picks the ids itself on a decode every request of which verifies its whole
+draft, `picks` rows each: each rank reduces its shard's logits to one (value,
+id) pair a row, a sampled row's draw alike (`verify_ids.HeadDraw`), and the
+TP group gathers the pairs in fp32, not the logits (`ShardedPicks`); on any
+other step it gathers the logits. ponytail: a decode the head declines for
+what the view does not state (logprobs, structured output, a top-k, top-p
+past the mono LM head, lossless sampling) gathers the logits, and the mono
+head's top-p candidates and the Triton picks' write and read of the shard's
+logits, which the mono launch keeps, are left out of this lower bound. The
 modules the model's `compute_logits` runs before it (`Module.logits`: V4's
 `hc_head`, which reduces the residual copies, and V4's and V4.1's final
 norm) run on every row of a step whose LM head samples, on none of another.
@@ -282,7 +293,9 @@ class Module:
     `pcp` the width of the prefill context-parallel group over which it runs
     on this rank's share of a split prefill's rows, 1 for one that runs on
     every row; `merged` that a `moe`'s experts are sharded over that group
-    too. An unclassified module's `name` says what it is.
+    too; `picks`, for a target's `lm_head`, a verify request's rows (its
+    drafts and the bonus row) where ATOM's verify head picks the ids over it,
+    0 for none. An unclassified module's `name` says what it is.
     """
 
     name: str
@@ -308,6 +321,18 @@ class Module:
     sparse: tuple[int, ...] = ()
     pcp: int = 1
     merged: bool = False
+    picks: int = 0
+
+
+def _verifies(view: BatchView, rows: int) -> bool:
+    """Whether `view` is a decode every request of which verifies its whole
+    draft, `rows` rows each: the steps a verify head picks the ids of
+    (`VerifyHead.samples_step`, `ShardedPicks.picks`)."""
+    return bool(
+        view.decode
+        and not view.prefill
+        and all(r.query_tokens == rows for r in view.decode)
+    )
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -405,6 +430,14 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             hidden = allgather(dp, rows * d[1] * act)
             logits = all_to_all(dp, rows * d[3] * act)
             return gemm(rows, d[0] // dp, d[1], b=m.fmt) + hidden + logits
+        if m.picks and _verifies(view, m.picks):
+            # The verify head's picks: the shard's product, its logits never
+            # written (the mono launch's), and each rank's (value, id) pair a
+            # row gathered.
+            work = gemm(sampled, *d[:2], b=m.fmt)
+            kept = sampled * d[0] * act
+            work = Work(work.flops_by_format, work.bytes - kept)
+            return work + allgather(m.ranks, sampled * pair * m.ranks)
         gathered = sampled * d[0] * m.ranks * act
         if m.passes:  # a serial drafter's argmax: each rank's (value, id) pair
             gathered = sampled * pair * m.ranks
