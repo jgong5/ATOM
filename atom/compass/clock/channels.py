@@ -88,6 +88,8 @@ class ChannelTable:
         # Whether its LPs' declarations are a decode lead's (`mark_decode_lead`),
         # whose terms follow them in every state (`ClockAuthority`).
         self.decode_lead = False
+        # The LPs that answer calls in pairs (`mark_paired`), an ordered set.
+        self._paired: dict[LpId, None] = {}
 
     def declare(
         self,
@@ -203,6 +205,31 @@ class ChannelTable:
         """Whether `lp` declared its reactions."""
         return lp in self._reactions
 
+    def mark_paired(self, lp: LpId) -> None:
+        """Declare that `lp` answers calls in pairs. A message on a channel
+        ``X->lp:k`` provokes only ``lp->X:k``, its reverse, where the table
+        declares it, no sooner than its arrival, and a channel in with no
+        reverse provokes nothing; `lp` sends on a reverse only to answer a
+        call released to it there, one reply a call; and its daemon deadline
+        sends nothing. `ClockAuthority` counts each reverse's unanswered
+        calls, starts a reverse with none from the next call's arrival, and
+        refuses a reply with none (an orphan reply)."""
+        self.registry.require(lp)
+        self._paired[lp] = None
+        self._reactions[lp] = {}
+        self._reach.clear()
+
+    def paired(self, lp: LpId) -> bool:
+        """Whether `lp` answers calls in pairs (`mark_paired`)."""
+        return lp in self._paired
+
+    def reverse(self, name: str) -> str | None:
+        """``Y->X:k`` of channel ``X->Y:k``, where the table declares it,
+        else None."""
+        c = self.channel(name)
+        back = f"{c.target.name}->{c.source.name}:{name.rpartition(':')[2]}"
+        return back if back in self._channels else None
+
     def reacts(self, into: str, out: str) -> bool:
         """Whether a message on `into` can provoke its receiver's send on `out`."""
         return self.reaction_delay(into, out) < math.inf
@@ -211,7 +238,10 @@ class ChannelTable:
         """The least seconds from a message on `into` to the send on `out` it
         provokes at its receiver: 0 where the receiver declares none, and
         ``+inf`` where its declaration says it provokes none."""
-        declared = self._reactions.get(self.channel(into).target)
+        target = self.channel(into).target
+        if target in self._paired:  # a call provokes its reverse alone
+            return 0.0 if out == self.reverse(into) else math.inf
+        declared = self._reactions.get(target)
         if declared is None:
             return 0.0
         k_in = kind_of(into)
@@ -587,7 +617,11 @@ def add_lmcache(
 
 
 def add_mooncake_store(
-    table: ChannelTable, engines: list[str], store_rpc_s: float, dp: int = 1
+    table: ChannelTable,
+    engines: list[str],
+    store_rpc_s: float,
+    dp: int = 1,
+    paired: bool = False,
 ) -> None:
     """LP ``mooncake_store``, a shared Mooncake Store's master, and its channels
     to and from each engine LP of `engines`.
@@ -605,6 +639,12 @@ def add_mooncake_store(
     the run file alone, so the authority's process and each engine's agree.
     The Store's replies are taken by the step loop at its next poll, so they
     offer nothing.
+
+    With `paired`, the master answers calls in pairs (`ChannelTable.mark_paired`):
+    it answers each query or renewal on its channel's reverse at its job's end
+    and sends nothing else, a put getting no reply, and a put's start and
+    publication and the eviction rounds, its daemon deadlines, sending nothing
+    (`MooncakeStoreLP`).
     """
     if not store_rpc_s > 0.0:
         raise ValueError(
@@ -625,6 +665,8 @@ def add_mooncake_store(
         ends = tuple(f":request#dp{r}" for r in range(dp))
         into = table.channels_into(eng)
         table.mark_offering(*(c.name for c in into if c.name.endswith(ends)))
+    if paired:
+        table.mark_paired(store)
 
 
 def prefill_decode_table(
