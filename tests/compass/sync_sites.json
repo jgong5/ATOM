@@ -9818,6 +9818,18 @@
    "why": "the PushSender every worker output leaves by: a NOBLOCK multipart send on a socket with no send high-water mark, which raises rather than waits",
    "mechanism": "K9",
    "mechanism_why": "a NOBLOCK send, which cannot park"
+  },
+  {
+   "id": "atom/compass/parity/holds.py::install.stamped::wait(self, loading, deadline)::event_wait#0",
+   "file": "atom/compass/parity/holds.py",
+   "symbol": "install.stamped",
+   "call": "wait",
+   "expr": "wait(self, loading, deadline)",
+   "shape": "event_wait",
+   "peer": "process",
+   "why": "a recorded engine's offload load-wait hold (ATOM's OffloadLoadWait._wait_for_loads), stamped at its start and end",
+   "mechanism": "K9",
+   "mechanism_why": "installed only on a real recording (compass run.engine's real branch); a simulated engine on the Store runs atom.compass.kv.load_wait.ClockedLoadWait, whose hold is an idle point on the LP clock"
   }
  ],
  "anchors": [

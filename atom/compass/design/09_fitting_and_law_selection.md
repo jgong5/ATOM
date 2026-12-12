@@ -379,6 +379,10 @@ their stamps until the engine stops (`01` D4, *Measured, not hooked*;
 [#2726](https://github.com/jgong5/ATOM/issues/2726)).
 Under DP, `E` runs from the latest pull over the group before the same forward, as `01`
 D4 places it ([#1893](https://github.com/jgong5/ATOM/issues/1893)).
+On a record that stamps its engine's offload load-wait holds (`dp<r>.holds.jsonl`), each
+rank's `E` leaves out its own holds, which run ahead of `schedule()` and which a
+simulated run prices on its own clock; a peer's wait for the holding rank stays in its
+`W_pre` ([#4665](https://github.com/jgong5/ATOM/issues/4665)).
 The first time ATOM's scheduler schedules a request, a prefill row, it allocates the whole
 prompt inside `schedule()`: it walks the prefix-cache hit and takes a fresh block for
 each block past it. So a forward that admits requests carries their admission in its
