@@ -282,7 +282,8 @@ wait $DEPLOY; echo "deploy.sh exit $?"
 - **The replay** runs the manifest's command, its `{model}` your `--model`. Beside
   `--bundle` stay only yours: `D` or `--out`, `--check`, `-- --model DIR`, and the
   per-run flags `--local-grants`, `--wide-local-grants`, `--ids-by-ref`,
-  `--select-serve`, each or its `--no-` form, and `--rare-full-gc`. Those and
+  `--select-serve`, `--store-paired`, each or its `--no-` form, and
+  `--rare-full-gc`. Those and
   `ATOM_BASE_IMAGE`, the image's name for its base, stay yours.
 - **What the check does not hold**: Compass's own code, which the ATOM digest leaves
   out, and the tokenizer, which no key holds; a run only warns on a `tokenizer.json`

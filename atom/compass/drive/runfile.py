@@ -57,7 +57,10 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   ``--no-wide-local-grants``, which widens them; ``--stream-bypass``, off
   unless given, which takes a decode stream's events but its last past LP
   ``router``; ``--decode-lead``, off unless given, which declares the decode
-  lead's delays and promises (`run.DECODE_LEAD`); ``--ids-by-ref``, which
+  lead's delays and promises (`run.DECODE_LEAD`); ``--store-paired``, on
+  with the decode lead and ``--mooncake-store`` unless ``--no-store-paired``,
+  which declares the Store's calls answered in pairs (`run.STORE_PAIRED`);
+  ``--ids-by-ref``, which
   hands a prefill-decode run's prompt ids from prefill to decode by
   reference, on unless ``--no-ids-by-ref`` where `prefill_decode` is told
   every instance runs on this host, else off unless given, refused under a
@@ -157,6 +160,8 @@ def add_arguments(parser) -> None:
         parser.add_argument(flag, action=argparse.BooleanOptionalAction)
     parser.add_argument("--stream-bypass", action="store_true")
     parser.add_argument("--decode-lead", action="store_true")
+    # Unset: on with the decode lead and a Store entry.
+    parser.add_argument("--store-paired", action=argparse.BooleanOptionalAction)
     parser.add_argument(
         "--select-serve", action=argparse.BooleanOptionalAction, default=True
     )
@@ -308,6 +313,11 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
             args.local_grants
             if args.wide_local_grants is None
             else args.wide_local_grants
+        ),
+        run.STORE_PAIRED: (
+            args.decode_lead and bool(args.mooncake_store)
+            if args.store_paired is None
+            else args.store_paired
         ),
         run.IDS_BY_REF: args.ids_by_ref is True,
         run.SELECT_SERVE: args.select_serve,
