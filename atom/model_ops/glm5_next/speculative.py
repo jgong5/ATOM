@@ -16,7 +16,7 @@ from aiter.ops.cache import indexer_k_quant_and_cache
 
 from atom.model_ops.indexer import IndexCache, IndexRows, score_topk
 
-from . import kpool
+from . import dcp, kpool
 from .geometry import get_query_request_indices
 
 
@@ -203,6 +203,82 @@ def map_token_indices_to_slots(
     )
 
 
+def write_speculative_pools(
+    metadata,
+    kv_cache: torch.Tensor,
+    keys: torch.Tensor,
+    gates: torch.Tensor,
+    pool_bias: torch.Tensor,
+    history: torch.Tensor,
+    source_slots: torch.Tensor,
+    destination_slots: torch.Tensor,
+    positions: torch.Tensor,
+    pool_size: int,
+    block_size: int,
+    scale_fmt: str,
+    dcp_rank: int = 0,
+    dcp_world: int = 1,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """A speculative batch's writes: the pool each query row closes, formed
+    off the history ring before the ring is overwritten, written into the
+    index cache -- over a DCP group of `dcp_world`, by the rank that owns
+    the pool alone, at its local pool (`dcp.owned_local_pools`) -- then the
+    ring updated with the batch's fresh rows, alike on every rank. Returns
+    the index cache paged at its pool rows a block and each query row's
+    request."""
+    cu_seqlens_q = metadata.cu_seqlens_q
+    pooled_keys, request_indices = build_speculative_pool_candidates(
+        history,
+        keys,
+        gates,
+        positions,
+        cu_seqlens_q,
+        source_slots,
+        pool_bias,
+        pool_size,
+    )
+    closes_pool = (positions % pool_size == pool_size - 1) & (
+        destination_slots[request_indices] >= 0
+    )
+    pool_ids = torch.where(
+        closes_pool,
+        positions // pool_size,
+        -1,
+    ).to(torch.int64)
+    if dcp_world > 1:
+        pool_ids = dcp.owned_local_pools(pool_ids, dcp_rank, dcp_world)
+    pool_rows_per_block = block_size // pool_size
+    cache_slots = kpool.pool_slot_mapping(
+        metadata.block_tables,
+        pool_ids,
+        request_indices,
+        pool_rows_per_block,
+    )
+    pooled_kv_cache = kv_cache.view(
+        -1,
+        pool_rows_per_block,
+        kv_cache.shape[-1],
+    )
+    indexer_k_quant_and_cache(
+        pooled_keys,
+        pooled_kv_cache,
+        cache_slots,
+        keys.shape[-1],
+        scale_fmt,
+        preshuffle=True,
+    )
+    update_speculative_kpool_history(
+        history,
+        keys,
+        gates,
+        positions,
+        cu_seqlens_q,
+        source_slots,
+        destination_slots,
+    )
+    return pooled_kv_cache, request_indices
+
+
 def run_speculative_kpool_indexer(
     metadata,
     rows: IndexRows,
@@ -225,55 +301,22 @@ def run_speculative_kpool_indexer(
     stable_topk: bool,
 ) -> None:
     """Run the pooled indexer for a speculative verification batch."""
-    cu_seqlens_q = metadata.cu_seqlens_q
-    num_query_tokens, _, head_dim = queries.shape
-    pooled_keys, request_indices = build_speculative_pool_candidates(
-        history,
+    num_query_tokens = queries.shape[0]
+    pooled_kv_cache, request_indices = write_speculative_pools(
+        metadata,
+        kv_cache,
         keys,
         gates,
-        positions,
-        cu_seqlens_q,
-        source_slots,
         pool_bias,
-        pool_size,
-    )
-    closes_pool = (positions % pool_size == pool_size - 1) & (
-        destination_slots[request_indices] >= 0
-    )
-    pool_ids = torch.where(
-        closes_pool,
-        positions // pool_size,
-        -1,
-    ).to(torch.int64)
-    pool_rows_per_block = block_size // pool_size
-    cache_slots = kpool.pool_slot_mapping(
-        metadata.block_tables,
-        pool_ids,
-        request_indices,
-        pool_rows_per_block,
-    )
-    pooled_kv_cache = kv_cache.view(
-        -1,
-        pool_rows_per_block,
-        kv_cache.shape[-1],
-    )
-    indexer_k_quant_and_cache(
-        pooled_keys,
-        pooled_kv_cache,
-        cache_slots,
-        head_dim,
-        scale_fmt,
-        preshuffle=True,
-    )
-    update_speculative_kpool_history(
         history,
-        keys,
-        gates,
-        positions,
-        cu_seqlens_q,
         source_slots,
         destination_slots,
+        positions,
+        pool_size,
+        block_size,
+        scale_fmt,
     )
+    pool_rows_per_block = block_size // pool_size
     # Always select, even below index_topk: MLA verification reads
     # sparse_kv_indices whatever the length, so skipping the write leaves it the
     # previous batch's selection. Pooled top-k then selects every pool, as in

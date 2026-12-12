@@ -1059,16 +1059,18 @@ def _kpool_index(m: Module, view: BatchView) -> Work:
 
     Over a decode context-parallel group of `ranks` the pooled keys are
     sharded a pool per rank in turn (`atom/model_ops/glm5_next/dcp.py`), each
-    written by its own rank alone. A decode row scores the rank's share of
-    its pools, its whole query read, and the group all-gathers every row's
-    local top `top / pool` candidates, an fp32 score and an int32 id each. A
-    sparse prefill reads and copies each rank's shard of its pooled keys out
-    of the cache and all-gathers them over the group; each rank scores its
-    share of the rows against every key, and the group all-gathers the
-    selections, an int32 an entry. Its top-k over the pools, the candidates'
-    merge, the selection it writes and the rank's KV slots of it, the partial
-    pool each request keeps and the scores' weights are left out of this
-    lower bound."""
+    written by its own rank alone. A decode row -- a plain decode's, each
+    query row of a speculative verify, an MTP draft pass's -- scores the
+    rank's share of its pools, its whole query read, and the group
+    all-gathers every row's local top `top / pool` candidates, an fp32
+    score and an int32 id each. A sparse prefill reads and copies each
+    rank's shard of its pooled keys out of the cache and all-gathers them
+    over the group; each rank scores its share of the rows against every
+    key, and the group all-gathers the selections, an int32 an entry. Its
+    top-k over the pools, the candidates' merge, the selection it writes and
+    the rank's KV slots of it, the partial pool each request keeps, a
+    speculative step's history ring and the scores' weights are left out of
+    this lower bound."""
     heads, dim, pool, top = m.dims
     dcp, key = m.ranks, dim * ELEMENT_BYTES[m.fmt]
     query = heads * dim * ELEMENT_BYTES[m.fmt]

@@ -44,8 +44,9 @@ def owned_local_pools(pool_ids: torch.Tensor, rank: int, world: int) -> torch.Te
 
 
 def local_pool_counts(pools: torch.Tensor, rank: int, world: int) -> torch.Tensor:
-    """Of a row's closed pools ``[0, pools)``, how many this rank holds."""
-    return (pools + (world - 1 - rank)).div(world, rounding_mode="floor")
+    """Of a row's closed pools ``[0, pools)``, how many this rank holds; none
+    for a bound below 0 (an MTP layer's row a token behind a context of 0)."""
+    return (pools.clamp_min(0) + (world - 1 - rank)).div(world, rounding_mode="floor")
 
 
 def local_pool_plane_width(pool_plane_width: int, world: int) -> int:
