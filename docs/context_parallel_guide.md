@@ -269,9 +269,10 @@ existing TP ranks, so `world = tp` and `tp` must be divisible by `dcp`.
 > **GLM-5.3-Flash** (hybrid KDA + DSA-MLA whose indexer caches one pooled key
 > per 4 tokens) runs DCP on the ATOM server path too: the pooled keys are
 > sharded a pool per rank in turn, a decode row's local top-k candidates are
-> all-gathered and merged, and a sparse prefill gathers its pools' shards
-> (`atom/model_ops/glm5_next/dcp.py`). Under DCP it refuses speculative
-> decode, `interleave_size > 1` and KV transfer connectors
+> all-gathered and merged -- a speculative verify's query rows and an MTP
+> draft step's alike -- and a sparse prefill gathers its pools' shards
+> (`atom/model_ops/glm5_next/dcp.py`). Under DCP it refuses
+> `interleave_size > 1` and KV transfer connectors
 > (`recipes/GLM-5.3-Flash.md` §9).
 >
 > **DSA + DCP + MTP.** Speculative decode (MTP, `q > 1`) works with sparse
