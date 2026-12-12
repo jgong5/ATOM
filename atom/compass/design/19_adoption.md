@@ -1448,10 +1448,10 @@ grades reopen it.
   while one is set, naming it: a bundle carries no environment level (T139).
 
 **The r8 manifest.** The 8P16D calibration of the C1228 recipe, in the store
-`/share_nfs/xingjche/x8p16d/laws_r8` at the tokens `fits/x8_c1228_r8/laws.env` names, as
-`deploy.sh B export` writes it from the command its in-sample simulation ran (that run's
-`run.json`) under the environment its driver script set, once its stale entries are refit
-(below): each refit stands where the entry it replaces is shown. `made.at`, `made.host` and
+`/share_nfs/xingjche/x8p16d/laws_r8`, which holds every entry below, as `deploy.sh B export`
+writes it from the command its in-sample simulation ran (that run's `run.json`) under the
+environment its driver script set, at the four laws #4381 carried (below) in place of those
+`fits/x8_c1228_r8/laws.env` names. `made.at`, `made.host` and
 the tree's commit are the export's own; the stack is the image's, here its records'.
 
 ```json
@@ -1465,9 +1465,9 @@ the tree's commit are the export's own; the stack is the image's, here its recor
   },
   "command": "deploy.sh",
   "run": [
-    "--kv-over-network", "--network", "inputs/link.json", "--step-linear", "6ab163e889e0",
-    "--step-linear", "35b6ec8306d3", "--host-laws", "73d86163b51a", "--host-laws",
-    "468d72598857", "--device", "mi355x", "--ptl", "disabled", "--mooncake-store",
+    "--kv-over-network", "--network", "inputs/link.json", "--step-linear", "f6540b609698",
+    "--step-linear", "b180d9c6d1d2", "--host-laws", "3ce02af1a6da", "--host-laws",
+    "9ab0bf6b5f21", "--device", "mi355x", "--ptl", "disabled", "--mooncake-store",
     "inputs/mooncake_store_entry.json"
   ],
   "sides": {
@@ -1550,10 +1550,10 @@ the tree's commit are the export's own; the stack is the image's, here its recor
     "--disable-circuit-breaker", "--disable-health-check", "--disable-retries"
   ],
   "entries": [
-    {"kind": "step_linear_law", "token": "6ab163e889e0", "digest": "sha256:67e408bc3a1e8089a38764d63a9d831f59229681edfb1983e9059cb398918098"},
-    {"kind": "step_linear_law", "token": "35b6ec8306d3", "digest": "sha256:745579d736f4ce41af6ba6ccc9bfd75a4c2467c16b9cda59e6a94f23fd68436a"},
-    {"kind": "host_laws", "token": "73d86163b51a", "digest": "sha256:f9b3f9e56bf01a79cf2d002940a5932bde0482265c57a5acde57313cdde1c198"},
-    {"kind": "host_laws", "token": "468d72598857", "digest": "sha256:99ed4c90cab80b8ea0f03de83a76466769e9a134d42e8de5fad04eb8101ad7f8"},
+    {"kind": "step_linear_law", "token": "f6540b609698", "digest": "sha256:35516da721f8d356467e94517dae5d43eb20f7a35af6597297d70e39db6011ce"},
+    {"kind": "step_linear_law", "token": "b180d9c6d1d2", "digest": "sha256:370179822d0a2455d6e4bac988e404b49d1df05a5b1a266a45e443b34001c3b2"},
+    {"kind": "host_laws", "token": "3ce02af1a6da", "digest": "sha256:e94ff6586661822cdb2ae207834e9bf03239bbb37eeea5c72961ea3afcc6fe1b"},
+    {"kind": "host_laws", "token": "9ab0bf6b5f21", "digest": "sha256:c611e1870ee77487dae4415e9a0a588693af7637a904943eed64de07661961fa"},
     {"kind": "memory_readings", "token": "5d3932cd6451", "digest": "sha256:827fa912453247d3fb876a77de7e9521b63ff4716313b4b80e91bc152722c4e7"},
     {"kind": "memory_readings", "token": "6ec3bf6ad9e7", "digest": "sha256:866a10433578098f9dc88c53f9935b30a9a2de94bd720d9d1e6409861ca872df"},
     {"kind": "platform_readings", "token": "7cc5cb34d704", "digest": "sha256:a0d65f981c55f4bb5c41b5d8d614ac4c1e5c319b3618ebeca2613c6e1f821585"}
@@ -1588,21 +1588,27 @@ the tree's commit are the export's own; the stack is the image's, here its recor
 - The datasheet, `mi355x`, is named by name, so it is the tree's; the network file and the
   Store's entry are named by path, so they are `inputs/`. The prefill instances take the
   side's arguments and differ only in their own words, each its pair of NICs.
-- Two entries are stale under the idle and wake rules, so export at `laws_r8` today refuses,
-  naming them. The prefill law `6ab163e889e0` holds no decode vector and no idle term; the
-  simulation set the term by hand, 53.8 ms, the mean of the prefill ranks' median wall times
-  over the record's whole-group idle dummies (`fits/x8_c1228_r8/idle.txt`). The prefill host
-  laws `73d86163b51a` serve DP members offloading to the Store and hold no wake term. Each
-  refit on the same records publishes a new entry, whose token and digest then stand in
-  `run` and `entries` in its place; the other entries and both files are unchanged.
-- `configuration` is shown as the in-sample run file gives it, less `PER_RUN`; the refits
-  move `backend`, `host`, `step_linear` and the prefill side's hops, and this decision's
-  notes move `machine`.
-- The laws were fitted at `f67c4e4d2`, the memory readings measured at `a2b0c51c5` and the
-  platform readings at `9dc0ae90e`; the laws' keys hold the ATOM digest, `9b7c3613...`. Those
-  trees predate `--export` and `--bundle`, so both machines run this decision's Compass code
-  on an `atom/` at that digest, which the digest allows since it leaves Compass out
-  (`COMPASS_ONLY`); that tree's commit is the one `made.tree` names.
+- All four laws `fits/x8_c1228_r8/laws.env` names are stale at their keys, each stating no
+  `fit_src` (#4204, #4035), so export at them refuses, naming all four. The prefill law
+  `6ab163e889e0` also holds no decode vector and no idle term, and the prefill host laws
+  `73d86163b51a`, serving DP members offloading to the Store, no wake term. Their refits on
+  the same records add the terms, every other parameter equal: `f6540b609698` states
+  `idle_group_s` 0.0538 s, the mean of the prefill ranks' median wall times over the record's
+  whole-group idle dummies (`fits/x8_c1228_r8/idle.txt`), and `3ce02af1a6da` states
+  `dp_wake_s` 3.233 ms and `idle_group_period_s` 54.19 ms
+  ([#4381's results](https://github.com/jgong5/ATOM/issues/4381#issuecomment-7510420310)).
+  The decode laws `35b6ec8306d3` and `468d72598857` are re-keyed without a refit, as
+  `b180d9c6d1d2` and `9ab0bf6b5f21`, no value changed, as each entry's `notes` states (README
+  principle 10). The readings and both files are unchanged.
+- `configuration` is shown as the in-sample run file gives it, less `PER_RUN`; the laws above
+  move `backend`, `host` and `step_linear`, and this decision's notes move `machine`, as
+  #4381's export found.
+- The laws were fitted at `f67c4e4d2`, the prefill refits on its `atom/` under #4380's
+  Compass code, the memory readings measured at `a2b0c51c5` and the platform readings at
+  `9dc0ae90e`; the laws' keys hold the ATOM digest, `9b7c3613...`. Those trees predate
+  `--export` and `--bundle`, so both machines run this decision's Compass code on an `atom/`
+  at that digest, which the digest allows since it leaves Compass out (`COMPASS_ONLY`); that
+  tree's commit is the one `made.tree` names.
 
 **Reason.** A calibration costs GPU hours on one machine, and a search or a simulation runs
 on any CPU (D109), so the store's entries, the files beside them and the command they were
