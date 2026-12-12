@@ -57,7 +57,15 @@ own to carry it. On an MTP record, one with `d_target_ns`, the device label is
 the target's, `d_target_ns` with no gap, and the draft label is the rest of
 `d_busy_ns`. A decode's draft-KV pass, `d_draft_kv_ns`, runs before
 `forward_done_event`: its device label holds it, as its draft-KV label too,
-and its draft label does not. A device event runs no earlier than the host
+and its draft label does not. A P/D producer's DSpark drafter writes its
+context K/V after every forward and proposes nothing (`Drafter.context_kv_only`):
+a record whose forwards ran draft-KV passes and none a `propose` pass
+(`context_only`) has no draft past them, so each forward's device label is its
+whole `d_busy_ns`, the device's tail past the target's end (its
+`forward_done_event` to its exit, 0.1-0.5 ms on the c32 CAL P records) the
+target's own work, and a middle chunk's draft label its draft-KV pass alone,
+the label an output prefill's draft-KV pass takes; an output prefill has no
+draft label then. A device event runs no earlier than the host
 records it, so the host clock read just before a launch's entry event is
 recorded (`t_launch_event_ns`) less the event's device start bounds the host
 clock's lead from below, and an MTP status wait's return less the
@@ -1275,9 +1283,10 @@ class Sample:
 
     `device_s` is its device label, None when cut, and `cut` names why (`CUTS`,
     `PIPELINED`, or `JIT` for a step cut whole).
-    `draft_s` is its draft label, None when cut, on a step with no draft, or
-    on a decode whose device reached its `propose` pass before the host's
-    draft copy wait.
+    `draft_s` is its draft label, None when cut, on a step with no draft
+    (an output prefill of a record whose drafter proposes nothing,
+    `context_only`), or on a decode whose device reached its `propose` pass
+    before the host's draft copy wait.
     `propose_s` is its propose label, the part of `draft_s` that is the
     `propose` pass, on a prefill step that produces output; None elsewhere.
     `draft_kv_s` is its draft-KV label, the part of `device_s` that is the
@@ -1538,6 +1547,16 @@ def group_tails(ranks: Iterable[list[dict]]) -> frozenset[int]:
         for lines in ranks
         for s in lines
         if s.get("named") and not s["is_dummy_run"]
+    )
+
+
+def context_only(lines: list[dict]) -> bool:
+    """Whether one rank's record `lines` is a P/D producer's whose drafter
+    writes its context K/V and proposes nothing (`Drafter.context_kv_only`):
+    some forward ran a draft-KV pass (`d_draft_kv_ns`) and none a `propose`
+    pass (`d_propose_ns`), which every drafter that proposes times."""
+    return any("d_draft_kv_ns" in s for s in lines) and not any(
+        "d_propose_ns" in s for s in lines
     )
 
 
@@ -2114,6 +2133,7 @@ def _label(
     key = path.with_suffix(".key.json")
     config = read_json(key) if key.exists() else None
     tbo = (config or {}).get("engine", {}).get("enable_tbo")
+    only_kv = context_only(lines)
     run = run or digest(record)
     samples, table, prev, ranks = [], [], None, None
     busy, admits = busy_gaps(lines), admissions(lines)
@@ -2225,8 +2245,12 @@ def _label(
             if view.produces_output:  # the pass precedes forward_done_event
                 draft_kv = s.get("d_draft_kv_ns")
                 target += draft_kv or 0
-            device = None if cut else target * 1e-9
             draft = (s["d_busy_ns"] - target) * 1e-9
+            if only_kv:  # no draft past the draft-KV pass: the tail is the target's
+                kv = 0 if view.produces_output else s.get("d_draft_kv_ns", 0)
+                target = s["d_busy_ns"] - kv
+                draft = None if view.produces_output else kv * 1e-9
+            device = None if cut else target * 1e-9
         if windowed and not cut:  # its own window, as an MTP decode's above
             propose = s.get("d_propose_ns") if view.produces_output else None
         elif view.prefill and not cut:  # a trace run's busy time
