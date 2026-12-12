@@ -37,14 +37,16 @@ from test_advice_check import (  # noqa: F401  the fixture
     starts,
     stubbed,
 )
-from test_advice_reuse import law, law_file
+from test_advice_reuse import law, law_file, stored
 from test_memory_readings import publish_readings
-from test_run_step_grid import DOCUMENT
+from test_run_step_grid import DOCUMENT, host_laws_key
 
 from atom.compass import cli
 from atom.compass.advice import check, simulate
+from atom.compass.artifacts import Key, Kind
 from atom.compass.artifacts.provenance import SourceRoot
 from atom.compass.drive import reuse, serve
+from atom.compass.kv import fabric
 
 SERVER = """#!{python}
 import json, os, signal, sys, time
@@ -114,6 +116,11 @@ THREE = {"a": {}, "b": {"env": {"STUB_X": "1"}}, "c": {"env": {"STUB_X": "2"}}}
 SIX = [f"{c}-c{n}" for c in "abc" for n in (1, 4)]
 #: The tree each point runs on, and another.
 TREE, ANOTHER = "1e47fbd62" + "0" * 31, "54a68b588" + "0" * 31
+#: IRSW4's 2P2D run switches, as its side pair's calibration config states them.
+PAIR = serve.TREE / "scripts" / "compass" / "pair" / "dsv41.json"
+SWITCHES = json.loads(PAIR.read_text())["run_switches"]
+#: The switches naming a side pair's params.
+PARAMS = ("COMPASS_HTTP_ADMIT", "COMPASS_HARNESS_AIPERF_START", "COMPASS_P_WAKE")
 
 
 def tree(revision: str, dirty: int | None = 0):
@@ -374,7 +381,8 @@ def test_a_1p1d_point_runs_its_deployment_and_one_client_through_it(
     # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
     publish_readings(tmp_path / "store", simulating.config)
-    law_file(tmp_path, law(simulating))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    law_file(tmp_path, law(simulating, relay=True))
     side = {"deployment": "1p1d", "env": {"STUB_BOTH": "1"}}
 
     found = searched(tmp_path, {"p": side}, network=NETWORK)
@@ -398,7 +406,8 @@ def test_an_xpyd_point_s_ranks_count_every_instance_printed_and_planned(
     # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
     publish_readings(tmp_path / "store", simulating.config)
-    law_file(tmp_path, law(simulating))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    law_file(tmp_path, law(simulating, relay=True))
     # 52 CPUs hold the widest point's 26 ranks twice.
     monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(52)))
     shapes = {s: CELL_X | {"deployment": s} for s in ("4p4d", "5p4d", "4p3d")}
@@ -410,6 +419,61 @@ def test_an_xpyd_point_s_ranks_count_every_instance_printed_and_planned(
     printed = capsys.readouterr().out
     for shape, ranks in (("4p4d", 24), ("5p4d", 26), ("4p3d", 20)):
         assert f"  ranks: {shape}-c1 {ranks}, {shape}-c4 {ranks}\n" in printed
+
+
+@pytest.mark.parametrize("entry", [True, False], ids=["a pair entry", "none"])
+def test_an_xpyd_point_on_a_side_pair_s_laws_runs_under_its_switches_and_topology(
+    tmp_path, simulating, monkeypatch, entry
+):
+    """Both sides' laws are one store law, beside a side pair entry naming
+    them with IRSW4's switches and its params' paths: a 4p3d point naming its
+    topology records them and the topology in what it ran, its client the
+    start model's params, and one naming none is refused by name. With no
+    entry, each runs under no switch, the client as before."""
+    # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets.
+    monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
+    publish_readings(tmp_path / "store", simulating.config)
+    (tmp_path / "laws" / "law.json").unlink()
+    step = stored(tmp_path, simulating, relay=True).split()[1]
+    host = Key.of(Kind.HOST_LAWS, **host_laws_key(simulating)).token()
+    switches = SWITCHES | {k: str(tmp_path / "params" / f"{k}.json") for k in PARAMS}
+    if entry:
+        pairs = tmp_path / "store" / reuse.PAIRS
+        pairs.mkdir()
+        held = {"tokens": [step, host] * 2, "run_switches": switches}
+        (pairs / "cal.json").write_text(json.dumps(held))
+    bare = CELL_X | {"deployment": "4p3d"}
+
+    found = searched(
+        tmp_path, {"placed": bare | {"topology": "4p3d.json"}, "bare": bare}
+    )
+
+    runs = tmp_path / "out" / simulate.RUNS
+    ran = {
+        name: json.loads((runs / name / simulate.RAN).read_text())["ran"]
+        for name in found["points"]
+    }
+    topology = {fabric.TOPOLOGY_ENV: str(tmp_path.resolve() / "4p3d.json")}
+    client = {"MODEL": str(tmp_path), "TRACES": str(tmp_path / "traces.jsonl")}
+    if not entry:
+        assert [p["state"] for p in found["points"].values()] == ["finished"] * 4
+        assert ran["placed-c1"]["env"] == topology and ran["bare-c1"]["env"] == {}
+        assert all(r["client_env"] == client for r in ran.values())
+        return
+    assert list(found["points"]) == ["placed-c1", "placed-c4"]
+    for point in ran.values():
+        assert point["env"] == switches | topology
+        start = {k: switches[k] for k in check.CLIENT_SWITCHES}
+        assert point["client_env"] == client | start
+    states = json.loads((tmp_path / "out" / check.STATES).read_text())
+    assert states["bare"]["state"] == "refused"
+    (why,) = states["bare"]["why"]
+    assert why == (
+        "its side pair's run switches turn COMPASS_NIC_MODEL and "
+        "COMPASS_STORE_OWNER_MODEL on, which price the deployment's placement from "
+        "its topology file, COMPASS_TOPOLOGY, and no block of the candidate names "
+        "its topology"
+    )
 
 
 def test_with_harness_python_unset_no_point_runs_and_each_says_why(

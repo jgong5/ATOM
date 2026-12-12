@@ -1,4 +1,5 @@
 {
+  "architecture": "DeepseekV41ForCausalLM",
   "records": {
     "store_unit_bytes": 1376278201,
     "points": {

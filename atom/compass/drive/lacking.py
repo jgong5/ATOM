@@ -52,8 +52,8 @@ arguments a real start of it takes, where they are not the run's, and the
 environment the run's check set. Its step linear law and host laws are made
 by `deploy.sh record`, which records both sides together, and a fit of that
 side's records (`SIDE_LAW`): this check knows one side's arguments, and the
-`calibrate.sh` command that takes both sides' (`deployment_calibration`) is
-`compass advice`'s, which knows both.
+side pair's `scripts/compass/pair/calibrate.sh` command, which takes both
+sides' (`pair_calibration`), is `compass advice`'s, which knows both.
 
 Printed apart, outside the exit status: the gaps `--coverage`'s check counts;
 an op graph's absent price list, which prices every leaf by its analytical
@@ -140,6 +140,15 @@ CALIBRATION_OUT = "cal"
 #: states: its command states each this process's environment sets, and names
 #: each it does not.
 CLIENT_ENV = ("TRACES", "AIPERF_PYTHON")
+#: A side pair's calibration: its configs, ``<name>.json`` each, and the script
+#: that records the pair and fits both sides' laws.
+PAIR = CALIBRATE.parent / "pair"
+PAIR_CALIBRATE = PAIR / "calibrate.sh"
+#: The variables `PAIR_CALIBRATE` requires that no side states: the clients',
+#: the Mooncake Store's run-file entry, and the node's own setup, the command
+#: that empties its Store and the rail count its NICs give; stated or named as
+#: `CLIENT_ENV` is.
+PAIR_ENV = ("TRACES", "HARNESS_PYTHON", "STORE_ENTRY", "STORE_RESET", "RAILS")
 #: The command that makes a prefill or decode instance's law, `fit` its
 #: `compass fit` command: each `deploy.sh record` deployment writes the side's
 #: record in OUT/<side>.
@@ -583,8 +592,9 @@ def _ladder(config) -> list[int]:
 
 
 def calibrate_inputs(atom_args, config, env=None) -> dict:
-    """What a `calibrate.sh` command takes of the server, or the 1P1D side,
-    that ATOM's arguments `atom_args` start under its variables `env`, resolved
+    """What a `calibrate.sh` command takes of the server, or a side pair's of
+    the P/D side, that ATOM's arguments `atom_args` start under its variables
+    `env`, resolved
     as `config`, under this process's environment: its ``model``; its
     ``server`` arguments (`_server_args`); ``env``, `env` and the environment
     as a law's key states it (`keyed_env`); ``gpus``, those its arguments
@@ -661,26 +671,28 @@ def calibration(out, atom_args, config, store=None, env=None) -> str:
         "so the law's prefill stays unfitted"
     )
     planned = held["rungs"] + (list(TRACE_RUNS) if traced else [])
-    return _command(out, held["env"], env, planned, store, untraced)
+    words = [str(Path(out).resolve()), *planned]
+    return _command(CALIBRATE, words, held["env"], env, CLIENT_ENV, store, untraced)
 
 
-def deployment_calibration(out, sides: dict, fit, router, node: int, store=None) -> str:
-    """The `calibrate.sh` command that records a 1P1D configuration, each
-    record one `deploy.sh record` of both sides, its router on the arguments
-    `router`, and fits the laws of each side `fit` names, into `out`,
-    publishing into `store` when given, else into its own, then its expected
-    time, as `calibration`'s; `sides` holds each side's `calibrate_inputs`.
-    Its records are a first-turn record of each decode rung the decode side
-    schedules, whose prefill side the prefill side's laws are fitted on too,
-    and, when it fits the prefill side, the trace runs, where `compass record
-    --trace` takes the prefill side. Both sides take cards of one node, which
-    holds `node`: the prefill side the first, the decode side the next. The
-    variables both sides run under alike are the command's, and each side's
-    others its ``PREFILL_ENV`` or ``DECODE_ENV``. A ValueError says why no
-    command serves: `calibrate.sh` cannot take a side's arguments or
-    variables, or no law it fits prices a side's decode (`calibrate_inputs`),
-    or the sides serve two models or take more cards than one node holds, as a
-    deployment across two nodes does."""
+def pair_calibration(
+    out, config, sides: dict, router, node: int, store=None, entry=None
+) -> str:
+    """The `PAIR_CALIBRATE` command that records a P/D side pair by its
+    calibration config `config`, a config's name in `PAIR` or an absolute
+    path, and fits both sides' laws, into `out`, publishing into `store` when
+    given, else into its own, its router on the arguments `router`, then its
+    expected time, as `calibration`'s; `sides` holds each side's
+    `calibrate_inputs`. Both sides take cards of one node, which holds `node`:
+    the prefill side the first, the decode side the next. The variables both
+    sides run under alike are the command's, and each side's others its
+    ``PREFILL_ENV`` or ``DECODE_ENV``; ``STORE_ENTRY`` is `entry`, the
+    Mooncake Store's run-file entry, when given; each other of `PAIR_ENV` is
+    stated or named as `CLIENT_ENV` is. A ValueError says why no command
+    serves: `calibrate_inputs` refusing a side; sides serving two models, or
+    taking more cards than one node holds, as a deployment across two nodes
+    does; no `config`, or one that names another architecture than the
+    model's ``config.json`` does."""
     for side, held in sides.items():
         if "refused" in held:
             raise ValueError(f"the {side} side: {held['refused']}")
@@ -695,6 +707,26 @@ def deployment_calibration(out, sides: dict, fit, router, node: int, store=None)
             f"it records both sides on one node, and they take {cards} cards, "
             f"where a node holds {node}; a deployment across two nodes is not one "
             "command"
+        )
+    if config is None:
+        raise ValueError(
+            "the space names no calibration_config, the config of a side pair's "
+            f"calibration, a name in {PAIR} or an absolute path"
+        )
+    path = Path(config) if Path(config).is_absolute() else PAIR / f"{config}.json"
+    model = Path(prefill["model"]) / "config.json"
+    try:
+        stated = json.loads(path.read_text()).get("architecture")
+        served = json.loads(model.read_text()).get("architectures") or []
+    except (OSError, ValueError, AttributeError) as unread:
+        raise ValueError(
+            f"the architecture {path} calibrates and the ones {model} names "
+            f"cannot be read: {unread}"
+        ) from unread
+    if stated not in served:
+        raise ValueError(
+            f"{path} calibrates architecture {stated}, and {model} names "
+            f"{', '.join(served) or 'none'}"
         )
     both = {k: v for k, v in prefill["env"].items() if decode["env"].get(k) == v}
     env, first, own = {"MODEL": prefill["model"]}, 0, {}
@@ -711,17 +743,11 @@ def deployment_calibration(out, sides: dict, fit, router, node: int, store=None)
     for side in SIDES.values():
         env[f"{side.upper()}_ARGS"] = " ".join(sides[side]["server"])
     env |= {f"{s.upper()}_ENV": " ".join(words) for s, words in own.items() if words}
-    env["FIT"] = " ".join(side for side in SIDES.values() if side in fit)
     env["ROUTER_ARGS"] = " ".join(router)
-    traced = "prefill" in fit and prefill["untraced"] is None
-    untraced = (
-        f"\n  no trace run, which compass record refuses of the prefill side: "
-        f"{prefill['untraced']}; so its law's prefill stays unfitted"
-        if "prefill" in fit and not traced
-        else ""
-    )
-    planned = decode["rungs"] + (list(TRACE_RUNS) if traced else [])
-    return _command(out, both, env, planned, store, untraced)
+    if entry:
+        env["STORE_ENTRY"] = str(entry)
+    words = [str(Path(out).resolve()), str(path)]
+    return _command(PAIR_CALIBRATE, words, both, env, PAIR_ENV, store, "")
 
 
 def _cards(first: int, count: int) -> str:
@@ -729,25 +755,26 @@ def _cards(first: int, count: int) -> str:
     return ",".join(map(str, range(first, first + count)))
 
 
-def _command(out, keyed: dict, env: dict, planned: list, store, untraced: str) -> str:
-    """`calibrate.sh` into `out` of the records `planned`, under the keyed
-    variables `keyed`, then each of `CLIENT_ENV` this process sets, then `env`
-    and `store` as ``STORE`` when given; a line naming each of `CLIENT_ENV`
-    unset, `untraced`, and its expected time."""
-    # `calibrate.sh` refuses an empty value as it refuses an unset one.
-    clients = {k: os.environ[k] for k in CLIENT_ENV if os.environ.get(k)}
-    unset = [k for k in CLIENT_ENV if k not in clients]
+def _command(script, words, keyed: dict, env: dict, required, store, untraced) -> str:
+    """`script` on the arguments `words`, under the keyed variables `keyed`,
+    then each of `required` this process sets, then `env` and `store` as
+    ``STORE`` when given; a line naming each of `required` still unset,
+    `untraced`, and its expected time."""
+    # The scripts refuse an empty value as they refuse an unset one.
+    env = keyed | {k: os.environ[k] for k in required if os.environ.get(k)} | env
+    if store is not None:
+        env["STORE"] = str(store)
+    unset = [k for k in required if not env.get(k)]
     unheld = (
-        f"\n  before it runs, set {' and '.join(unset)}, which calibrate.sh "
+        f"\n  before it runs, set {' and '.join(unset)}, which {script.name} "
         "requires and this environment does not set"
         if unset
         else ""
     )
-    env = keyed | clients | env
-    if store is not None:
-        env["STORE"] = str(store)
-    words = [f"{k}={shlex.quote(v)}" for k, v in env.items()]
-    words += map(shlex.quote, [str(CALIBRATE), str(Path(out).resolve()), *planned])
+    words = [
+        *(f"{k}={shlex.quote(v)}" for k, v in env.items()),
+        *map(shlex.quote, [str(script), *words]),
+    ]
     return (
         " ".join(words)
         + unheld

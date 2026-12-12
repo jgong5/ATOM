@@ -11,7 +11,6 @@ at p90 interactivity `I` and p90 TTFT `TTFT`; their p90 end-to-end latency is
 `E2E`, worked by hand below.
 """
 
-import hashlib
 import json
 import os
 import re
@@ -24,7 +23,6 @@ import platforms
 import pytest
 from test_advice_check import resolved, starts
 from test_advice_simulate import simulating, stubbed  # noqa: F401  the fixtures
-from test_artifact_invalidation import BASE, STANZA, STATED
 from test_calibrate import _path, _tree
 from test_memory_readings import publish_readings
 from test_run_step_grid import DOCUMENT
@@ -33,18 +31,8 @@ from test_validate_curves import INFERENCEX, _deployment, _run
 from atom.compass import cli
 from atom.compass.advice import check, results, simulate
 from atom.compass.advice.space import expand
-from atom.compass.artifacts import (
-    ArtifactStore,
-    Axis,
-    GateState,
-    Key,
-    Kind,
-    keyed_platform,
-    member_name,
-)
 from atom.compass.backends.cost import GROUPS
 from atom.compass.drive import lacking
-from atom.compass.fit.publish import ranks
 from atom.compass.validate import curves
 
 TOKENS, CACHED = 127300 + 693, 1000
@@ -759,70 +747,34 @@ def instanced(d, sides=INSTANCES):
     return d
 
 
-def designed(d, *segments):
-    """A `cal_v1.sh` OUT at `d`: the plan it copies in, each of `segments` its
-    lanes' concurrencies, and its record `real/`, which it returns."""
-    sequence = [
-        {
-            "segment": f"s{k}",
-            "lanes": [{"name": f"l{i}", "concurrency": c} for i, c in enumerate(lanes)],
-        }
-        for k, lanes in enumerate(segments)
-    ]
-    (d / "real" / "steps").mkdir(parents=True)
-    (d / "plan.json").write_text(json.dumps({"sequence": sequence}))
-    return d / "real"
+#: The figures past 5% the reuse check reports on the prefill side's law, as
+#: it words them.
+FIGURES = [
+    "run cal, prefill, on_totals +15.90%",
+    "run hi, prefill, median -98.00% of source draft",
+]
+#: A side pair entry, as `write_pair.py` writes one less its config and
+#: records: each side's covered load, the prefill side's 256, the decode's 160.
+ENTRY = {
+    "tokens": ["5eed", "ab", "5eed", "cd"],
+    "run_switches": {"COMPASS_HOST_QUEUE": "1"},
+    "covered": {"prefill": 256, "decode": 160},
+}
 
 
-def host_laws(store, records) -> str:
-    """A host laws entry in `store`, params and report as `fit host` publishes
-    them, its report's tokenizer kinds naming the calls of each record
-    directory in `records`, one kind all of them, another the last; with no
-    report when `records` is empty, as a store's host laws may hold none: its
-    token."""
-    calls = [str(r / "steps" / "tokenizer.jsonl") for r in records]
-    residuals = [-0.1, 0.0, 0.1]
-    bodies = {"params": {}}
-    if calls:
-        encode = {"records": dict.fromkeys(calls, residuals)}
-        decode = {"records": {calls[-1]: residuals}}
-        bodies["report"] = {"tokenizer": {"encode": encode, "decode": decode}}
-    key = Key.of(
-        Kind.HOST_LAWS,
-        host_cpu=BASE.reading(Axis.HOST_CPU).value,
-        atom_src="0f1e2d3c",
-        model="sha256:191e0af2",
-        engine_config="{}",
-        fit_src=hashlib.sha256(json.dumps(calls).encode()).hexdigest(),
-        **keyed_platform(Kind.HOST_LAWS, STATED),
-    )
-    at = ranks(key)
-    ArtifactStore(store).publish(
-        key,
-        provenance=STANZA,
-        topology=at[0].topology,
-        conditions=BASE,
-        gates=GateState.of(),
-        members={
-            member_name(stem, rank, "json"): json.dumps(body).encode()
-            for stem, body in bodies.items()
-            for rank in at
-        },
-    )
-    return key.token()
-
-
-def xpyd(tmp_path, prefill: list, decode: list) -> dict:
+def xpyd(tmp_path, entry: dict | None) -> dict:
     """`results.results` at c = 512 over the 4p3d candidate x, its run at
     scale 0.5 laid out as `deploy.sh` lays out its instances, each side's laws
-    reused from a store whose host laws' report names the records `prefill`
-    or `decode`; and the one-node candidate s, at TP16 under a law file. Each
-    point's record holds the command `simulate` runs it with."""
-    store = str(tmp_path / "store")
+    reused from a store, as the reuse check gives a side pair's: both naming
+    `entry`, written into the store's ``pairs/``, the prefill law reporting
+    `FIGURES`; with no `entry`, neither. And the one-node candidate s, at TP16
+    under a law file. Each point's record holds the command `simulate` runs it
+    with."""
+    store = tmp_path / "store"
     space = {
         "model": "/model",
         "machine": {"device": "mi355x", "ptl": "disabled"},
-        "store": store,
+        "store": str(store),
         "workload": {"traces": "/traces.jsonl", "select": "agentx"},
         "slo": {},
         "common": {"basis": "a recipe"},
@@ -833,15 +785,19 @@ def xpyd(tmp_path, prefill: list, decode: list) -> dict:
     expansion, out = expand(tmp_path / "space.json"), tmp_path / "out"
     out.mkdir()
     reused = {"verdict": "reuse", "requirement": None, "reason": ""}
-    laws = {
-        side: reused | {"run": ["5eed", host_laws(store, records)], "store": store}
-        for side, records in (("prefill", prefill), ("decode", decode))
-    }
+    laws = {side: reused | {"run": ["5eed", "ab"]} for side in ("prefill", "decode")}
+    if entry is not None:
+        pair = store / "pairs" / "r.json"
+        pair.parent.mkdir(parents=True)
+        pair.write_text(json.dumps(entry))
+        for law in laws.values():
+            law["pair"] = str(pair)
+        laws["prefill"]["figures"] = FIGURES
     one = {"server": reused | {"run": [LAW] * 2}}
     judged = {
         "candidates": {
-            "x": {"store": store, "points": {"x-c512": {"law": laws}}},
-            "s": {"store": store, "points": {"s-c512": {"law": one}}},
+            "x": {"store": str(store), "points": {"x-c512": {"law": laws}}},
+            "s": {"store": str(store), "points": {"s-c512": {"law": one}}},
         }
     }
     searchable = {"state": "searchable"}
@@ -863,46 +819,51 @@ def xpyd(tmp_path, prefill: list, decode: list) -> dict:
     return results.results(expansion, judged, found, outcome, out)
 
 
-@pytest.mark.parametrize("decode", ["designed", "the pair's alone", "no report"])
-def test_a_4p3d_row_names_its_shape_router_and_each_side_s_share_and_covered_load(
-    tmp_path, decode
-):
-    # The prefill side's widest segment holds 256 in flight, the decode side's 160.
-    prefill = designed(tmp_path / "cal" / "prefill", [64, 64], [96, 96, 64])
-    designs = designed(tmp_path / "cal" / "decode", [128], [64, 64, 32])
-    pair = tmp_path / "pair"
-    named = {
-        "designed": [designs, pair / "decode"],
-        "the pair's alone": [pair / "decode"],
-        "no report": [],
-    }[decode]
+#: Each side's verdict on the pair's laws, as the table shows it.
+PAIRED = f"prefill reuse ({'; '.join(FIGURES)}); decode reuse"
+UNKNOWN = "prefill 128, covered unknown; decode 170.7, covered unknown"
 
-    held = xpyd(tmp_path, [prefill, pair / "prefill"], named)
+
+@pytest.mark.parametrize(
+    "entry, shares, paired",
+    [
+        (ENTRY, "prefill 128, covered 256; decode 170.7, covered 160", PAIRED),
+        ({k: v for k, v in ENTRY.items() if k != "covered"}, UNKNOWN, PAIRED),
+        (None, UNKNOWN, "-"),
+    ],
+    ids=["a pair entry", "an entry stating no covered load", "no entry"],
+)
+def test_a_4p3d_row_names_its_shape_router_each_side_s_share_covered_load_and_pair_verdict(
+    tmp_path, entry, shares, paired
+):
+    held = xpyd(tmp_path, entry)
 
     x, s = rows(held)["x-c512"], rows(held)["s-c512"]
-    covered = 160 if decode == "designed" else None
+    covered = (entry or {}).get("covered", {})
     assert x["shape"] == "4p3d"
     assert x["router"] == shlex.join(check.ROUTER)
     assert x["shares"] == {
-        "prefill": {"share": 128, "covered": 256},
-        "decode": {"share": pytest.approx(512 / 3), "covered": covered},
+        "prefill": {"share": 128, "covered": covered.get("prefill")},
+        "decode": {"share": pytest.approx(512 / 3), "covered": covered.get("decode")},
     }
+    verdicts = {
+        "prefill": {"verdict": "reuse", "figures": FIGURES},
+        "decode": {"verdict": "reuse", "figures": []},
+    }
+    assert x["paired"] == (verdicts if entry else None)
     # Every instance's GPUs: four at TP2 and three at TP4.
     assert x["throughput per GPU"] == pytest.approx(TOKENS / 11.65 / 0.5 / 20)
-    # The decode share past its covered load refuses nothing: x dominates s.
+    # Neither the decode share past its covered load nor the prefill law's
+    # figures past 5% refuse anything: x dominates s.
     assert (x["refusal"], x["frontier"], x["slo_met"]) == (None, True, True)
     assert (held["recommendation"], held["runner_up"]) == ("x-c512", "s-c512")
-    shown = f"prefill 128, covered 256; decode 170.7, covered {covered or 'unknown'}"
     printed = dict(zip([r["point"] for r in held["rows"]], results.lines(held)[2:]))
-    assert printed["x-c512"].split(" | ")[-3:] == [
-        "4p3d",
-        shlex.join(check.ROUTER),
-        shown,
-    ]
+    router = shlex.join(check.ROUTER)
+    assert printed["x-c512"].split(" | ")[-4:] == ["4p3d", router, shares, paired]
     text = held["text"].splitlines()
     assert text[0].startswith("Recommended: x at concurrency 512: ")
-    assert text[1] == f"Shape: 4p3d; router arguments: {shlex.join(check.ROUTER)}."
+    assert text[1] == f"Shape: 4p3d; router arguments: {router}."
     assert text[2].startswith("Runner-up: s at concurrency 512: ")
     # The one-node row names none of them.
-    assert (s["shape"], s["router"], s["shares"]) == (None, None, None)
-    assert printed["s-c512"].split(" | ")[-3:] == ["-", "-", "-"]
+    assert (s["shape"], s["router"], s["shares"], s["paired"]) == (None,) * 4
+    assert printed["s-c512"].split(" | ")[-4:] == ["-"] * 4

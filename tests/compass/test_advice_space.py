@@ -427,10 +427,15 @@ def shapes(**fields) -> dict:
     return small(**{"common": common, "dimensions": dimensions, **fields})
 
 
-def test_each_shape_is_a_candidate_and_each_point_counts_its_instances(tmp_path):
-    expansion = advise(tmp_path, shapes(calibration_config="/calib/cellX.json"))
+@pytest.mark.parametrize("config", ["/calib/cellX.json", "dsv41"])
+def test_each_shape_is_a_candidate_and_each_point_counts_its_instances(
+    tmp_path, config
+):
+    # The calibration config by an absolute path, or by its name in
+    # scripts/compass/pair/, as given.
+    expansion = advise(tmp_path, shapes(calibration_config=config))
 
-    assert expansion["calibration_config"] == "/calib/cellX.json"
+    assert expansion["calibration_config"] == config
     candidates, points = expansion["candidates"], expansion["points"]
     assert [(c["name"], c["deployment"]) for c in candidates] == [
         (shape, shape) for shape in SHAPES
@@ -483,7 +488,10 @@ def test_single_and_1p1d_points_read_as_before_with_their_counts(tmp_path):
         ),
         (
             lambda s: s.update(calibration_config="calib/cellX.json"),
-            "space.json: calibration_config takes an absolute path",
+            (
+                "space.json: calibration_config takes a config's name in "
+                "scripts/compass/pair/ or an absolute path"
+            ),
         ),
     ],
 )
@@ -515,3 +523,50 @@ def test_per_concurrency_is_refused_above_one_instance_a_side_and_kept_on_1p1d(
         ["--max-num-seqs", "2"],
         ["--max-num-seqs", "8"],
     ]
+
+
+def test_a_p_d_candidate_s_topology_is_its_file_a_relative_one_from_the_space_file(
+    tmp_path,
+):
+    space = shapes()
+    space["dimensions"]["shape"]["4p4d"]["topology"] = "topologies/4p4d.json"
+    space["dimensions"]["shape"]["5p4d"]["topology"] = "/t/5p4d.json"
+
+    expansion = advise(tmp_path, space)
+
+    held = {c["name"]: c.get("topology") for c in expansion["candidates"]}
+    here = tmp_path.resolve()
+    assert held == {
+        "4p4d": str(here / "topologies" / "4p4d.json"),
+        "5p4d": "/t/5p4d.json",
+        "4p3d": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "where, value, named",
+    [
+        ("common", "a.json", "topology {}/a.json in common, but topology /b.json in"),
+        (
+            "tp8",
+            "t.json",
+            "tp8 is single-node, and dimensions.tp.tp8 gives it a topology",
+        ),
+        ("tp8", 1, "dimensions.tp.tp8.topology takes its topology file's path"),
+        ("prefill", "t.json", "common.prefill: unknown field 'topology'"),
+    ],
+    ids=["set apart", "single-node", "not a path", "on a side"],
+)
+def test_a_topology_set_apart_on_one_server_or_on_a_side_is_refused_by_name(
+    tmp_path, where, value, named
+):
+    if where == "tp8":
+        space = small()
+        space["dimensions"]["tp"]["tp8"]["topology"] = value
+    else:
+        space = shapes()
+        space["dimensions"]["shape"]["4p4d"]["topology"] = "/b.json"
+        block = space["common"] if where == "common" else space["common"][where]
+        block["topology"] = value
+
+    assert named.format(tmp_path.resolve()) in refusal(tmp_path, space)

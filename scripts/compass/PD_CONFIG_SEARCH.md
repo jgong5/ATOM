@@ -111,19 +111,20 @@ compass advice SPACE OUT
 With nothing calibrated no point is simulated: each candidate keeps a state of
 ADVICE.md's [table](ADVICE.md#each-candidates-state), and the results read
 `No recommendation`. Every shape over one side pair takes the same verdicts.
-Where a P/D candidate's side lacks a law, its `made by:` line is not a side
-pair's default calibration, IRSW4: designed real 1P1D records of the pair,
-fitted by IRSW4's tools
+Where a P/D candidate's side lacks a law, its `made by:` line is its side
+pair's calibration by IRSW4: designed real 1P1D records of the pair, fitted by
+IRSW4's tools
 ([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
 [D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
-Until [#4692](https://github.com/jgong5/ATOM/issues/4692) lands, it prints:
+It prints:
 
-- with both sides on one node's cards, a `calibrate.sh` command, the older
-  route, which records the pair but is not IRSW4 (ADVICE.md's xPyD section);
+- with both sides on one node's cards and the space naming its
+  `calibration_config`, one [`pair/calibrate.sh`](pair/README.md) command
+  (ADVICE.md, step 3), which records the pair and fits both sides;
 - with the pair wider than one node, `no calibrate.sh command:` and the cards it
   takes beside a node's.
 
-Either way, step 3 calibrates the pair. Report each state as printed; a refusal
+A pair wider than one node, as this page's, is calibrated by hand in step 3. Report each state as printed; a refusal
 goes to the [FAQ](#faq-refusals-and-hangs) and to the user.
 
 ## 3. Calibrate each side pair by IRSW4
@@ -131,9 +132,10 @@ goes to the [FAQ](#faq-refusals-and-hangs) and to the user.
 The [Ruling on #4483](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129)
 calibrates a P/D side pair by PerryZhang01's IRSW4
 ([#4479](https://github.com/jgong5/ATOM/issues/4479)): designed real 1P1D records
-of the pair, fitted by [pair/](pair/README.md). Until
-[#4692](https://github.com/jgong5/ATOM/issues/4692) lands its command, `compass
-advice` prints none of them, and the runs below are made by hand. Each takes the
+of the pair, fitted by [pair/](pair/README.md). For a pair on one node's cards,
+`compass advice` prints one command that takes them all (step 2); for a wider
+pair, as this page's, it prints why none serves, and the runs below are made by
+hand. Each takes the
 target's GPUs under the team's allocation (on pit2, a `gpool` lease, released
 when the run ends). Show the user each run with its cards and the time it took
 in the complete case, and start one only on the user's yes.
@@ -196,7 +198,9 @@ in the complete case, and start one only on the user's yes.
        --metrics REC/atomesh_end.prom --out FIT/ingress.json
      compass fit host <item 3's records and flags> --ingress FIT/ingress.json --out FIT/prefill-host
      ```
-   - the decode side's host laws (`compass fit host`);
+   - the decode side's host laws (`compass fit host`); the printed command fits
+     them once, from its records, as [`fit.sh`](pair/README.md#both-sides-laws-from-a-config-fitsh)
+     does ([#4685](https://github.com/jgong5/ATOM/issues/4685));
    - the KV link and the Store's entry, which the complete case fitted with tools
      of its own, not in the tree (`/share_nfs/xingjche/c512opt/fitL.sh`);
      `scripts/compass/rdma_link.py` fits a link from a benchmark of the two nodes.
@@ -219,10 +223,11 @@ How many points run at once: **The ranks** in ADVICE.md's
   counts every rank's steps a law priced past its support;
   `PYTHONPATH=$T python3 -m atom.compass.report.extrapolation OUT/runs/<point>`
   splits it by instance and gives each group step's critical rank. A row's
-  `share per instance, beside its covered load` reads as **The results** in
-  ADVICE.md's [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)
-  says; a side calibrated by hand, whose records hold no `cal_v1.sh` plan, reads
-  `covered unknown`.
+  `share per instance, beside its covered load` and its `verdict on a side
+  pair's laws, figures past 5%` read as **The results** in ADVICE.md's
+  [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) says; a side
+  whose laws no side pair entry names, as one calibrated by hand, reads
+  `covered unknown` and `-`.
 - **The basis candidate against its real run.** The recipe's own shape at its
   concurrency has a real run. Against one that `deploy.sh record` made,
   `scripts/compass/one_real.py` prints the point's errors. One the recipe's own
@@ -495,8 +500,6 @@ ADVICE.md's [Traps](ADVICE.md#traps) list the refusals every search meets.
 
 ## Limits
 
-- A P/D side pair's IRSW4 calibration is by hand until
-  [#4692](https://github.com/jgong5/ATOM/issues/4692) lands its command.
 - One API server a side: nothing under `atom/compass/` models a side's several,
   `compass record` refuses an `--api-server-count` above 1
   ([#4411](https://github.com/jgong5/ATOM/pull/4411)), and the check passes one
