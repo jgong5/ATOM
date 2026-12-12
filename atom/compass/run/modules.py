@@ -66,9 +66,10 @@ module's own per-rank parameter shapes and attributes:
   (`ATOM_DCP_PREFILL_QREP`), or with that fp8 prefill asked for; and the
   fp4 form `ATOM_USE_TRITON_MXFP4_BMM` switches on, are unclassified.
 - DeepSeek-V3.2's `Indexer` in its own attention (GLM-5.3's too) and in
-  Kimi-K3.1's DSA layers, priced and then gone into: its scoring and top
-  k, at its heads, head dim and top k, its index cache's format and the
-  decode context-parallel group that cache is sharded over. Its key norm
+  Kimi-K3.1's DSA layers, priced and then gone into: its scoring, at its
+  heads, head dim and top k, its index cache's format and the decode
+  context-parallel group that cache is sharded over, and its top k, a
+  kernel of its own (`dsa_topk`). Its key norm
   and rotary run inside its key write where that write is fused
   (`_inside`: GLM-5.3's default, and Kimi-K3.1's NoPE write, which has no
   rotary), else as a norm and a rotary; its cache prices nothing, as
@@ -1020,7 +1021,7 @@ def _classify(module, name, parent):
         if _is(parent, DSA_ATTENTION) and parent.skip_topk:
             return NOTHING
         found = _dsa_index(module, name, parent)
-        return found and (found, DESCEND)
+        return found and (*found, DESCEND)
     weight = getattr(module, "weight", None)
     fmt = FORMATS.get(getattr(weight, "dtype", None))
     if (qwen := _qwen(module, name, parent, fmt)) is not None:
@@ -1612,17 +1613,20 @@ def _kv_bound(impl) -> tuple[int, int, int]:
 
 
 def _dsa_index(indexer, name, attention):
-    """A DSA indexer's `Module` (`sparse_attn_indexer`), at its heads, head dim
-    and top k, its index cache's format and the decode context-parallel group
-    of its `attention`'s MLA (`_dsa_mla`); None under prefill context
-    parallelism, whose indexer gathers its keys in a form not priced here."""
+    """A DSA indexer's `Module`s (`sparse_attn_indexer`): its scoring, at its
+    heads, head dim and top k, its index cache's format and the decode
+    context-parallel group of its `attention`'s MLA (`_dsa_mla`), and its top
+    k; None under prefill context parallelism, whose indexer gathers its keys
+    in a form not priced here."""
     from atom.distributed.pcp_utils import pcp_is_enabled
 
     if pcp_is_enabled():
         return None
     dims = (indexer.n_head, indexer.head_dim, indexer.topk_tokens)
-    fmt = "fp4" if indexer._indexer_fp4 else "fp8"
-    return Module(name, "dsa_index", dims, fmt, _dcp(_dsa_mla(attention).impl))
+    fmt, dcp = "fp4" if indexer._indexer_fp4 else "fp8", _dcp(_dsa_mla(attention).impl)
+    top = (indexer.topk_tokens, dcp)
+    scores = Module(name, "dsa_index", dims, fmt, dcp)
+    return scores, Module(f"{name}.topk", "dsa_topk", top)
 
 
 def _dsa_mla(attention):

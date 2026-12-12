@@ -3,8 +3,9 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """The step roofline over DSA sparse MLA and its indexer, as GLM-5.3 runs
 them, alone and over a decode context-parallel group: a decode, a prefill
-past the top k on the latent kernel, one within it dense, and under DCP a
-prefill's "kv" and "q" transports, the "q" merge packed or head-major; the
+past the top k on the latent kernel, its indexer's logits written and read
+by a top k of its own, one within it dense, and under DCP a prefill's "kv"
+and "q" transports, the "q" merge packed or head-major; the
 sparse forms left unclassified and the "kv" transport's bound as ATOM
 resolves it; GLM-5.3's meta build at TP4 DCP4, its "q" merge on the route
 each absorb binds, and at PP4 TP1, every module classified; and Kimi-K3.1's
@@ -53,8 +54,8 @@ def _modules(dcp=1, bound=(), past=0):
     """A sparse MLA layer of `mla.MLA`'s widths, top k `TOP`: its attention,
     under a DCP group the 8 heads its decode kernel runs, the 16 a "q"
     prefill pads them to and the rows `past` which its merge goes head-major;
-    its up-projection; and its indexer of 2 heads of 8, at fp8. `bound` is
-    the "kv" transport's."""
+    its up-projection; and its indexer of 2 heads of 8, at fp8, and its top
+    k. `bound` is the "kv" transport's."""
     sparse = (TOP, *bound)
     dims = mla.MLA + ((8, 16, past) if dcp > 1 else ())
     up = (2, 6, 5, 8) + ((dcp,) if dcp > 1 else ())
@@ -62,6 +63,7 @@ def _modules(dcp=1, bound=(), past=0):
         Module("attn", "mla_attention", dims, "fp8", dcp, sparse=sparse),
         Module("up", "mla_up", up, "fp8", act="fp8", sparse=sparse),
         Module("indexer", "dsa_index", (2, 8, TOP), "fp8", dcp),
+        Module("indexer.topk", "dsa_topk", (TOP, dcp)),
     ]
 
 
@@ -72,12 +74,16 @@ def _absorbed(rows, into, out):
     return work + grouped_gemm(rows * out, 5, 8, out, "fp8", "fp8")
 
 
-def _expect(spec, attn, up, index):
-    return {
+def _expect(spec, attn, up, index, topk=None):
+    """The layer's terms by hand, its top k's where a prefill scores."""
+    terms = {
         "roofline.mla_attention": pytest.approx(_module(attn, spec)),
         "roofline.mla_up": pytest.approx(_module(up, spec)),
         "roofline.dsa_index": pytest.approx(_module(index, spec)),
     }
+    if topk is not None:
+        terms["roofline.dsa_topk"] = pytest.approx(_module(topk, spec))
+    return terms
 
 
 @BOUND
@@ -103,11 +109,14 @@ def test_a_prefill_past_the_top_k_runs_the_latent_kernel_and_within_it_dense(spe
     # Its 4 queries attend 4 keys each, the request selecting 4 entries: the
     # latent kernel at the 4 padded heads, as a decode's, absorbed alike.
     attn = Work({"fp8": 16 * 4 * 40}, 4 * 4 * 12 + 4 * 12 + 4 * 4 * 16)
-    # The indexer scores all 34 pairs, reading the 10 keys.
+    # The indexer scores all 34 pairs, reading the 10 keys and writing each
+    # pair's logit in fp32; its top k reads them and writes the 4 rows' 4
+    # selections, an int32 each.
     index = Work({"fp8": 2 * 2 * 8 * 34}, 4 * 16 * 3 + 4 * (16 + 8))
-    index += Work({}, 4 * 16 + 10 * 8)
+    index += Work({}, 4 * 16 + 10 * 8 + 34 * 4)
+    topk = Work({}, (34 + 4 * 4) * 4)
     assert _price(_modules(), view(*PREFILL), spec) == _expect(
-        spec, attn, _absorbed(4, 2, 2), index
+        spec, attn, _absorbed(4, 2, 2), index, topk
     )
     # Within the top k it runs as dense MLA, and the indexer writes alone.
     within = view((3, 4, False))
@@ -175,14 +184,16 @@ def test_a_sparse_dcp4_prefill_takes_the_kv_or_the_q_transport_by_hand(
             attn += Work({}, 2 * sent)
         out = 8
     # The indexer scores its quarter of the 34 pairs against all 10 keys, its
-    # own 2.5 read, copied out and gathered, and the 4 rows' selections of 4
-    # int32 all-gathered.
+    # own 2.5 read, copied out and gathered, writing their logits in fp32,
+    # and the 4 rows' selections of 4 int32 all-gathered; its top k reads its
+    # quarter's logits and writes its quarter of the selections.
     index = Work({"fp8": 2 * 2 * 8 * 34 / 4}, 4 * 16 * 3 + 4 / 4 * (16 + 8))
-    index += Work({}, 4 / 4 * 16 + 10 * 8 + 2 * 10 / 4 * 8)
+    index += Work({}, 4 / 4 * 16 + 10 * 8 + 2 * 10 / 4 * 8 + 34 / 4 * 4)
     index += allgather(4, 10 * 8) + allgather(4, 4 * 4 * 4)
+    topk = Work({}, (34 + 4 * 4) / 4 * 4)
     priced = _price(_modules(4, bound, past), view(*PREFILL), spec)
 
-    assert priced == _expect(spec, attn, _absorbed(4, 2, out), index)
+    assert priced == _expect(spec, attn, _absorbed(4, 2, out), index, topk)
 
 
 #: GLM-5.3's MLA impl at TP4 DCP4 as its meta build reads it: 16 of the 64
@@ -425,9 +436,9 @@ def test_glm_5_3_at_tp4_dcp4_classifies_every_module_its_dsa_over_the_group():
     # Its fused key write (`use_qk_rope_cache_fusion`, on by default) norms and
     # rotates the indexer's keys: of its submodules, its linears alone price,
     # `wk_weights_proj` the MTP layer's, the target's folded into its
-    # attention's projection.
+    # attention's projection; its top k runs a kernel of its own.
     held = {m.name.rsplit(".", 1)[-1] for m in walked if ".indexer." in m.name}
-    assert held == {"wq_b", "wk_weights_proj"}
+    assert held == {"wq_b", "wk_weights_proj", "topk"}
     # Each of the 78 layers' sparse MLA at 16 of the 64 heads a rank, the
     # group's 64 on the decode kernel and a "q" prefill; the 21 layers that
     # select their own top k run the indexer's 32 heads of 128 over the
@@ -607,6 +618,7 @@ def test_kimi_k3_1_at_tp8_prices_its_dsa_layer(drafted):
         (".q_b_proj", "gemm", (12 * 192, 1536), "bf16", 1, 0, ()),
         (".kv_b_proj", "mla_up", (12, 128, 128, 512), "bf16", 1, 0, (2048,)),
         (".indexer", "dsa_index", (32, 128, 2048), "fp8", 1, 0, ()),
+        (".indexer.topk", "dsa_topk", (2048, 1), "bf16", 1, 0, ()),
         (".attn", "mla_attention", (12, 16, 512, 64, 128, 128), "bf16", 1, 0)
         + ((2048,),),
     }
@@ -631,6 +643,7 @@ def test_kimi_k3_1_at_tp8_dcp8_prices_its_dsa_layer_over_the_group(drafted):
         (".q_b_proj", "gemm", (96 * 192, 1536), "bf16", 1, 8, ()),
         (".kv_b_proj", "mla_up", (12, 128, 128, 512, 8), "bf16", 1, 0, sparse),
         (".indexer", "dsa_index", (32, 128, 2048), "fp8", 8, 0, ()),
+        (".indexer.topk", "dsa_topk", (2048, 8), "bf16", 1, 0, ()),
         (".attn", "mla_attention", (12, 16, 512, 64, 128, 128, 96, 128, 0))
         + ("bf16", 8, 0, sparse),
     }
@@ -653,6 +666,7 @@ def test_kimi_k3_1_at_pp2_tp4_prices_its_dsa_layer_on_its_stage():
         (".q_b_proj", "gemm", (24 * 192, 1536), "bf16", 1, 0, ()),
         (".kv_b_proj", "mla_up", (24, 128, 128, 512), "bf16", 1, 0, (2048,)),
         (".indexer", "dsa_index", (32, 128, 2048), "fp8", 1, 0, ()),
+        (".indexer.topk", "dsa_topk", (2048, 1), "bf16", 1, 0, ()),
         (".attn", "mla_attention", (24, 32, 512, 64, 128, 128), "bf16", 1, 0)
         + ((2048,),),
     }
