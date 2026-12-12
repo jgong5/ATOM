@@ -28,6 +28,15 @@ entry of the kinds in REKEYED moves:
     neither the term nor a decode vector at the dummy's rung; a token that
     names no step entry, or an entry that already holds a term at another
     value, refuses.
+  - with ENGINE_TERMS set to a JSON object of engine-config fields by the old
+    token of each entry that takes them, e.g. '{"1ef15307edea": {"mono":
+    {"poll_sleep_units": 16}}}', that entry's engine config takes them: its
+    key's engine_config and fingerprint cell, a step law's own engine_config
+    and a host law's key engine, before its fit_src is computed. A head that keys a field its old
+    fits did not state (#4674: `mono`, mono decode's plan, where it serves)
+    refuses their laws and readings without it; a token that names no entry
+    with an engine config, or an engine config holding a field at another
+    value, refuses.
 Members are written back unchanged but a step entry's params, whose
 platform's stack moves, and a host entry's, whose key moves as above. Any other kind's directory is copied as it is. Prints each
 named token's new one, then "TOKENS" and the new step and host tokens.
@@ -81,7 +90,13 @@ def add_terms(d: Path, params: dict, terms: dict, moved: list, what: str) -> Non
 
 
 def rekey(
-    d: Path, new: ArtifactStore, kind: Kind, atom: str, stack: str, terms: dict
+    d: Path,
+    new: ArtifactStore,
+    kind: Kind,
+    atom: str,
+    stack: str,
+    terms: dict,
+    engine: dict,
 ) -> str:
     entry = json.loads((d / "entry.json").read_text())
     members = {p.name: p.read_bytes() for p in d.iterdir() if p.name != "entry.json"}
@@ -103,6 +118,27 @@ def rekey(
         cells["atom_src"] = Reading(cells["atom_src"].kind, atom)
     if "atom_src" in key:
         key["atom_src"] = atom
+    if engine:
+        config = json.loads(key["engine_config"])
+        add_terms(d, config, engine, moved, "engine terms")
+        key["engine_config"] = json.dumps(config, sort_keys=True)
+        if "engine_config" in cells:
+            cell = json.loads(cells["engine_config"].value) | engine
+            cells["engine_config"] = Reading(
+                cells["engine_config"].kind, json.dumps(cell, sort_keys=True)
+            )
+    # The engine config a law states of itself, besides its key's.
+    stated = {
+        Kind.STEP_LINEAR_LAW: ("engine_config",),
+        Kind.HOST_LAWS: ("key", "engine"),
+    }
+    if engine and kind in stated:
+        law = json.loads(members[PARAMS])
+        held = law
+        for name in stated[kind]:
+            held = held[name]
+        add_terms(d, held, engine, [], "")
+        members[PARAMS] = json.dumps(law).encode()
     if kind is Kind.STEP_LINEAR_LAW:
         source, _ = key["source_root"].split("-", 1)
         key["source_root"] = f"{source}-{atom}"
@@ -179,10 +215,20 @@ def main(argv) -> None:
         Kind.STEP_LINEAR_LAW: json.loads(os.environ.get("STEP_TERMS") or "{}"),
         Kind.HOST_LAWS: json.loads(os.environ.get("HOST_TERMS") or "{}"),
     }
-    steps = old / Kind.STEP_LINEAR_LAW.value
-    held = {e.parent.name.rsplit("-", 1)[1] for e in steps.glob("*/entry.json")}
-    if stray := sorted(set(terms[Kind.STEP_LINEAR_LAW]) - held):
+    engine = json.loads(os.environ.get("ENGINE_TERMS") or "{}")
+    held = {}
+    for e in old.glob("*/*/entry.json"):
+        token = e.parent.name.rsplit("-", 1)[1]
+        held.setdefault(e.parent.parent.name, set()).add(token)
+        if "engine_config" in json.loads(e.read_text())["key"]:
+            held.setdefault("engine", set()).add(token)
+    steps = held.get(Kind.STEP_LINEAR_LAW.value, set())
+    if stray := sorted(set(terms[Kind.STEP_LINEAR_LAW]) - steps):
         raise SystemExit(f"STEP_TERMS names {stray}, no step entry of {old}")
+    if stray := sorted(set(engine) - held.get("engine", set())):
+        raise SystemExit(
+            f"ENGINE_TERMS names {stray}, no entry of {old} with an engine config"
+        )
     root.mkdir(parents=True)
     new = ArtifactStore(root)
     tokens = {}
@@ -200,7 +246,9 @@ def main(argv) -> None:
                 these = terms.get(kind, {})
                 if kind is Kind.STEP_LINEAR_LAW:
                     these = these.get(token, {})
-                tokens[kind, token] = rekey(d, new, kind, atom, stack, these)
+                tokens[kind, token] = rekey(
+                    d, new, kind, atom, stack, these, engine.get(token, {})
+                )
     out = []
     for kind, olds in named.items():
         for t in olds:

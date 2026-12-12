@@ -952,9 +952,29 @@ def step_law_entries(old: Path) -> None:
         law = {
             "platform": {"device": "MI355X gfx950", "software_stack": STACK_OLD},
             "form": "history",
+            "engine_config": {"data_parallel_size": dp},
             "decode": {"1": [0.01 * dp]},
         }
         old_entry(old, "step_linear_law", f"sha256-{dp}-{token}", key, law)
+
+
+def host_law_entries(old: Path) -> None:
+    """IRSW4's two host entries, the prefill's at DP 2 and the decode's at DP 4, each stating its engine config."""
+    for dp, token in ((2, "78e61d86647c"), (4, "81218f891e9b")):
+        key = {
+            "device": "MI355X gfx950",
+            "engine_config": json.dumps({"data_parallel_size": dp}),
+            "model": "sha256:" + "8" * 64,
+            "software_stack": STACK_OLD,
+            "torch": "2.10.0+rocm7.2.4.git3d3aa833",
+            "atom_src": ATOM_OLD,
+            "host_cpu": "AMD EPYC 9575F 64-Core Processor",
+        }
+        host = {
+            "key": {"atom": ATOM_OLD, "engine": {"data_parallel_size": dp}},
+            "laws": {"prefill": {"E": [0.001 * dp]}},
+        }
+        old_entry(old, "host_laws", f"AMD-EPYC-{dp}-{token}", key, host)
 
 
 def test_rekey_step_terms_give_the_named_step_law_its_idle_dummy(tmp_path):
@@ -1039,18 +1059,7 @@ def test_rekey_pair_writes_a_checked_store_s_pair_entry(tmp_path):
 
     old, new, runs = tmp_path / "old", tmp_path / "irsw4_r", tmp_path / "runs"
     step_law_entries(old)
-    for dp, token in ((2, "78e61d86647c"), (4, "81218f891e9b")):
-        key = {
-            "device": "MI355X gfx950",
-            "engine_config": json.dumps({"data_parallel_size": dp}),
-            "model": "sha256:" + "8" * 64,
-            "software_stack": STACK_OLD,
-            "torch": "2.10.0+rocm7.2.4.git3d3aa833",
-            "atom_src": ATOM_OLD,
-            "host_cpu": "AMD EPYC 9575F 64-Core Processor",
-        }
-        host = {"key": {"atom": ATOM_OLD}, "laws": {"prefill": {"E": [0.001 * dp]}}}
-        old_entry(old, "host_laws", f"AMD-EPYC-{dp}-{token}", key, host)
+    host_law_entries(old)
     p = py(
         "rekey.py",
         old,
@@ -1164,3 +1173,89 @@ def test_the_1p1d_topology_places_dsv41_s_record_layout():
         {"node": "A", "nic": "rdma6"}
     ]
     assert top.nic_numa("A", "rdma6") == 1
+
+
+def test_rekey_engine_terms_give_the_named_entries_the_head_s_key_field(tmp_path):
+    """With ENGINE_TERMS, rekey.py adds engine-config fields to each entry its old token names, before its fit_src:
+    the key's engine_config and fingerprint cell, a step law's own engine_config and a host law's key engine. The head
+    keys mono decode's plan where it serves (`mono`) and picks no host entry whose engine config lacks it, as IRSW4's
+    prefill laws were fitted; given it, the head picks the re-keyed prefill entry, and the decode's stay as they were.
+    A token naming no entry with an engine config, or a field held at another value, refuses.
+    """
+    from atom.compass.backends.step_linear_fit import fit_src
+    from atom.compass.run import _fitted_here
+
+    mono = {"mono": {"poll_sleep_units": 16}}
+    old = tmp_path / "old"
+    step_law_entries(old)
+    host_law_entries(old)
+
+    def rekeyed(name, engine, check=True):
+        p = py(
+            "rekey.py",
+            old,
+            tmp_path / name,
+            "a" * 64,
+            "rocm 7.2.4 / aiter a4be7a9bf / rccl 2.27.7",
+            "1ef15307edea",
+            "9d1144915c99",
+            "--",
+            "78e61d86647c",
+            "81218f891e9b",
+            env={**HEAD, "ENGINE_TERMS": json.dumps(engine)},
+            check=check,
+        )
+        if not check:
+            return p
+        out = []
+        for kind, token in zip(
+            ("step_linear_law",) * 2 + ("host_laws",) * 2, p.stdout.split()[-4:]
+        ):
+            (d,) = (tmp_path / name / kind).glob(f"*-{token}")
+            out.append(
+                (
+                    json.loads((d / "entry.json").read_text()),
+                    json.loads((d / PARAMS).read_text()),
+                )
+            )
+        return out
+
+    def host_of(entries, here):
+        return _fitted_here(
+            [params for _, params in entries[2:]],
+            here,
+            lambda e: e["key"]["engine"],
+            "host",
+        )
+
+    head = {"data_parallel_size": 2, **mono}
+    bare = rekeyed("bare", {})
+    with pytest.raises(ValueError, match=r"entry 0 in \['mono.poll_sleep_units'\]"):
+        host_of(bare, head)
+    termed = rekeyed("terms", {"1ef15307edea": mono, "78e61d86647c": mono})
+    assert host_of(termed, head) == termed[2][1]
+    (step, law), (_, decode), (host, params), _ = termed
+    assert (
+        json.loads(step["key"]["engine_config"])
+        == head
+        == json.loads(host["key"]["engine_config"])
+    )
+    assert step["fingerprints"]["step_linear_law"]["cells"]["engine_config"][
+        "value"
+    ] == json.dumps(head)
+    assert law["engine_config"] == head and params["key"]["engine"] == head
+    assert step["key"]["fit_src"] == fit_src(law) != bare[0][0]["key"]["fit_src"]
+    assert decode == bare[1][1] and termed[3][0]["key"] == bare[3][0]["key"]
+    assert (
+        "engine terms {'mono': {'poll_sleep_units': 16}}"
+        in step["provenance"]["produced_by"]
+    )
+
+    p = rekeyed("stray", {"0123456789ab": mono}, check=False)
+    assert (
+        p.returncode
+        and "names ['0123456789ab']" in p.stderr
+        and not (tmp_path / "stray").exists()
+    )
+    p = rekeyed("held", {"1ef15307edea": {"data_parallel_size": 4}}, check=False)
+    assert p.returncode and "data_parallel_size is 2, not 4" in p.stderr
