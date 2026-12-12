@@ -304,6 +304,8 @@ which was transcribed from that line.
 
 ```bash
 HOST_TERMS='{"idle_group_period_s": 0.00542, "dp_wake_s": 0.00134}' STEP_TERMS='{"1ef15307edea": {"idle_group_s": 0.0045}}' \
+ENGINE_TERMS='{"1ef15307edea": {"mono": {"poll_sleep_units": 16}}, "78e61d86647c": {"mono": {"poll_sleep_units": 16}},
+  "6281b2dfba98": {"mono": {"poll_sleep_units": 16}}}' \
 PYTHONPATH=$HEAD python3 scripts/compass/pair/rekey.py OLD_STORE NEW_STORE \
   $(cd / && PYTHONPATH=$HEAD python3 -c 'from atom.compass.run import atom_digest; print(atom_digest())') \
   'rocm 7.2.4 / aiter <the image aiter> / rccl 2.27.7' 1ef15307edea 9d1144915c99 -- 78e61d86647c 81218f891e9b
@@ -329,6 +331,13 @@ prices an idle DP-attention group's dummy step from the step law's `idle_group_s
 nor a decode vector at the dummy's rung (`atom/compass/run/__init__.py::idle_group_s`), as the prefill law
 `1ef15307edea` was fitted. Its value is the one `compass fit steps` states, from the head's tree, on the records the
 law was fitted on, run with the arguments `fit.sh` builds for that law into a scratch store; only the term is taken.
+
+`ENGINE_TERMS`, a JSON object of engine-config fields by the old token of each entry that takes them, adds them to that
+entry's engine config: its key's and fingerprint cell's, a step law's own and a host law's key engine. A head since
+#4674 keys mono decode's plan where it serves, `mono`, and refuses laws and readings whose engine config lacks it. Cell
+X's prefill keys `{"poll_sleep_units": 16}` beside its KV connector, the spacing IRSW4's records ran at (their tree's
+default, `ATOM_MONO_POLL_SLEEP_UNITS` unset), so its step law, host laws and memory readings take it; the decode side
+keys none.
 
 ```bash
 PYTHONPATH=$HEAD python3 scripts/compass/pair/rekey.py --pair NEW_STORE scripts/compass/pair/dsv41.json $PKG/inputs/runs \
