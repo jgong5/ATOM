@@ -5204,8 +5204,10 @@ def _engine_hand_in(
     hands in ``offload``: `OffloadShell.offload_statistics` or
     `StoreShell.offload_statistics`, and under ``cache`` its prefix cache's
     counters (`EngineStats.cache_statistics`); a later pipeline stage's shell
-    states none, and its engine hands in no ``offload``. `said`, what the
-    workers said (`_workers_say`) if they were asked already."""
+    states none, and its engine hands in no ``offload``. One whose offload
+    load wait runs on the run's clock hands in ``load_wait``, its run totals
+    (`atom.compass.kv.load_wait.TOTALS`). `said`, what the workers said
+    (`_workers_say`) if they were asked already."""
     said = _workers_say(engine_core) if said is None else dict(said)
     rt = clock.installed()
     lp = rt.me.name if _member is None else f"{rt.me.name}.{_member}"
@@ -5231,6 +5233,9 @@ def _engine_hand_in(
         if callable(tier) and (stated := tier()):
             cache = scheduler.engine_stats.cache_statistics()
             sections = sections | {"offload": stated | {"cache": cache}}
+    for hook in getattr(engine_core, "step_hooks", None) or ():
+        if callable(totals := getattr(hook, "load_wait_totals", None)):
+            sections = sections | {"load_wait": totals()}
     _hand_in(run, lp, reasons, client_run, **said, **sections)
 
 
@@ -5786,6 +5791,14 @@ def _summary(
             }
     if offload:
         summary["offload"] = offload
+    # Each engine's offload load wait (ROCm/ATOM #3772) over these steps.
+    load_wait = {
+        n: _counted_since(h["load_wait"], since.get(n, {}).get("load_wait", {}))
+        for n, h in hand_ins.items()
+        if "load_wait" in h
+    }
+    if load_wait:
+        summary["load_wait"] = load_wait
     # The intakes priced past their hull under `INTAKE_EXTRAP_ENV`, beyond those
     # in `since`: flagged, not refusals, so they leave coverage_report alone.
     intakes = [

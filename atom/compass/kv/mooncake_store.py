@@ -1832,7 +1832,10 @@ class StoreShell:
     def next_load_end(self) -> float:
         """The priced end of the next load a rank's lane holds, ``inf`` with
         none: when the next doorbell rings, unless an answer queues another
-        (`atom.compass.kv.load_wait`)."""
+        (`atom.compass.kv.load_wait`). Under the Store owner model
+        (`DeferredLanes`) a load LP fabric has not answered counts at its
+        priced end, a lower bound the clock may have passed: its answer,
+        quiet, is read at a later look (`land_due`)."""
         return self._lanes.next_end("load")
 
     def land_due(self) -> None:
@@ -2094,6 +2097,16 @@ class DeferredLanes:
 
     def due(self):
         return self._base.due()
+
+    def next_end(self, kind: str) -> float:
+        """The earliest end of a queued `kind` copy not yet handed back, its
+        priced end for a load LP fabric has not answered yet: a lower bound,
+        which the answer moves later by its extra, and which the clock may
+        already have passed while the answer is still due."""
+        end = self._base.next_end(kind)
+        if kind == "load" and self._open:
+            end = min(end, min(job[4] for job in self._open.values()))
+        return end
 
     def copies(self) -> dict:
         return self._base.copies()

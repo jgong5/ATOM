@@ -33,7 +33,12 @@ decisions, ATOM's own `prestart_tier_loads`, `load_wait_tradeoff` and
 - **The hold** is an idle point of the step loop, `LPRuntime.next_event`, to
   the earliest of its bound, the next load a lane holds
   (`StoreShell.next_load_end`) and an arrival; there the loads due land and
-  ring. Under DP the holding member asks for time alone between its state
+  ring. Under the Store owner model a load lands when LP fabric's answer,
+  quiet, is read (`mooncake_store.DeferredLanes`): past its priced end with
+  the answer still due, the hold looks again every engine KV poll
+  (`engine_core.KV_IDLE_DRAIN_INTERVAL_S`), so it never ends before its bound
+  while an answer can still land a load. Under DP the holding member asks
+  for time alone between its state
   sync and its park, as a Store renewal's wait does, and its peers' parks
   stand in for them (`run._park_before_dispatch`): the group's forward starts
   at the latest member's clock, as the real peers wait for it at the
@@ -55,6 +60,11 @@ decisions, ATOM's own `prestart_tier_loads`, `load_wait_tradeoff` and
   answers a simulated query at once, so the round trip a fresh answer waits
   for costs no time.
 
+The hook keeps `TOTALS`, the run's sums of ATOM's log counters, which the
+engine hands in under ``load_wait`` and the run summary states per engine
+(`atom.compass.run`): ATOM's ``[LOAD-WAIT]`` windows reset the counters on the
+wall clock, and the last window is never logged.
+
 Installed by `substitute` (from `mooncake_store.substitute`, on a simulated
 engine that offloads to the Store): ATOM's `load_wait_hook` decides as before
 whether a hook runs (`progress_doorbell.enabled`: ``ATOM_OFFLOAD_LOAD_EVENT_WAIT``
@@ -63,8 +73,7 @@ installs no doorbell, so `StoreShell`'s ring does nothing. A DP member whose
 prefill delayer runs builds no hook until #4672, and runs as with
 ``ATOM_OFFLOAD_LOAD_EVENT_WAIT=0``; its Store shell states that in the run's
 record (`DELAYER_NOTE`). Refused by name on a simulated engine:
-``ATOM_OFFLOAD_MIDFORWARD_LOAD`` (`MIDFORWARD_REFUSAL`) and the hold under the
-Store owner model (`OWNER_MODEL_REFUSAL`).
+``ATOM_OFFLOAD_MIDFORWARD_LOAD`` (`MIDFORWARD_REFUSAL`).
 
 Importing this module loads no device runtime, as every module of
 `atom.compass.kv` (`tests/compass/test_kv_driverless_import.py`): ATOM's hook,
@@ -97,15 +106,25 @@ MIDFORWARD_REFUSAL = (
 #: delayer's all_reduce waits there for this member, outside the clock, and
 #: never parks. So beside the delayer a DP member builds no hook.
 DELAYER_NOTE = "load-wait hold off: prefill delayer on, #4672"
-#: A stopgap until #4664: under the Store owner model a load lands when LP
-#: fabric's answer is read (`mooncake_store.DeferredLanes`), whose time the
-#: hold does not know.
-OWNER_MODEL_REFUSAL = (
-    "ATOM_OFFLOAD_LOAD_WAIT_HOLD holds a step until its Store loads land, and "
-    "under the Store owner model (COMPASS_STORE_OWNER_MODEL=1) a load lands "
-    "when LP fabric answers, which the simulated hold does not wait for yet: "
-    "set ATOM_OFFLOAD_LOAD_WAIT_HOLD=0"
-)
+#: The totals a clocked hook hands in (`ClockedLoadWait.load_wait_totals`),
+#: each `LoadWaitState`'s counter of the named field, summed over the run,
+#: whatever its ``[LOAD-WAIT]`` log windows reset: steps that started loads
+#: ahead of `schedule()` and those loads, fresh answers fetched, steps with
+#: nothing worth holding, holds, the held-for loads that landed in time and
+#: those still in flight at the bound, doorbells taken while holding, and the
+#: seconds held and the bounds' seconds, on the run's clock.
+TOTALS = {
+    "steps": "steps",
+    "loads": "loads",
+    "fresh": "fresh",
+    "skipped": "skipped",
+    "waits": "waits",
+    "landed": "landed",
+    "timed_out": "timed_out",
+    "wakes": "wakes",
+    "held_s": "wait_s",
+    "bound_s": "budget_total_s",
+}
 
 
 def substitute() -> None:
@@ -145,8 +164,6 @@ def substitute() -> None:
             logger.warning("%s: compass: %s", engine.label, DELAYER_NOTE)
             return None
         hook = made(engine, config)
-        if hook.hold and store._getfab is not None:
-            raise ValueError(OWNER_MODEL_REFUSAL)
         return _clocked_load_wait()(engine, hook.state.dp_size, hold=hook.hold)
 
     @functools.wraps(serve)
@@ -175,6 +192,7 @@ def _clocked_load_wait():
     clock may be imported; one class in a process."""
     from atom.kv_transfer import progress_doorbell
     from atom.kv_transfer.offload import load_wait
+    from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S
     from atom.utils import clock
 
     class ClockedLoadWait(load_wait.OffloadLoadWait):
@@ -196,6 +214,20 @@ def _clocked_load_wait():
                 )
             self._forward_s = 0.0  # the last forward's span on the run's clock
             self._time_forwards(engine.runner_mgr)
+            # Each log window's counters, added in as `maybe_log` resets them.
+            self._totals = dict.fromkeys(TOTALS, 0)
+            reset = self.state._reset
+
+            def counted():
+                self._totals = self.load_wait_totals()
+                reset()
+
+            self.state._reset = counted
+
+        def load_wait_totals(self) -> dict:
+            """`TOTALS` over the run so far, the open log window's included."""
+            state = self.state
+            return {k: self._totals[k] + getattr(state, f) for k, f in TOTALS.items()}
 
         def _time_forwards(self, mgr) -> None:
             """Have `mgr` time each forward call, real or the DP dummy, on the
@@ -323,13 +355,19 @@ def _clocked_load_wait():
         def _idle(self, deadline: float) -> bool:
             """The hold's wait: land what is due; with no ring, idle to `deadline`,
             the next load a lane holds or an arrival, whichever is first, and land
-            what is due there. False once nothing more can come before `deadline`
-            or the run ended."""
+            what is due there. A load whose end is known only as a lower bound the
+            clock has reached (LP fabric's answer still due, `DeferredLanes`) is
+            looked at again one engine KV poll on: the answer is quiet, so its
+            arrival ends no idle point. False once nothing more can come before
+            `deadline` or the run ended."""
             rt, store = self._rt, self._store
             store.land_due()
             if self._unread_doorbell():
                 return True
-            until = min(deadline, store.next_load_end())
+            until = store.next_load_end()
+            if until <= rt.now:
+                until = rt.now + KV_IDLE_DRAIN_INTERVAL_S
+            until = min(deadline, until)
             if not rt.in_run or until <= rt.now:
                 return False
             rt.next_event(until)
