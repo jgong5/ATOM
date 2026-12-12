@@ -243,7 +243,8 @@ class Module:
     no-rope and value widths, latent width, then that group's width where
     there is one), `moe`
     as `run.modules` reads it, `index_keys` (index dim, head dim, compression
-    ratio), `dsa_index` (heads, head dim, top k), `kpool_index` (heads, head
+    ratio), `dsa_index` (heads, head dim, top k), `dsa_topk` (top k, its
+    indexer's decode context-parallel width), `kpool_index` (heads, head
     dim, pool width, the top k its attention runs sparse past),
     `block_attention` (heads, head dim, window, 0 for the whole context, then
     a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width),
@@ -375,6 +376,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return _index_keys(m, view.requests)
     if m.kind == "dsa_index":
         return _dsa_index(m, view)
+    if m.kind == "dsa_topk":
+        return _dsa_topk(m, view)
     if m.kind == "kpool_index":
         return _kpool_index(m, view)
     if m.kind == "block_attention":
@@ -650,12 +653,13 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
     rank its own share of them, then the group all-gathers each row's top-k
     scores in fp32 (`dcp_decode_candidate_exchange_fused`). A prefill scores
     only where it runs sparse (`_sparse_prefill`): each row against every key
-    before it, each request's keys read once; under DCP each rank its share
-    of the rows, against every key, its own read and copied out of the cache
-    and all-gathered over the group, and the group all-gathers the
-    selections, an int32 an entry. The logits, the top-k's reads of them, the
-    selection it writes and the head weights are left out of this lower
-    bound.
+    before it, each request's keys read once, and each row's logits over its
+    keys written in fp32 (`fp8_mqa_logits`), which its top k then reads
+    (`_dsa_topk`); under DCP each rank its share of the rows, against every
+    key, its own read and copied out of the cache and all-gathered over the
+    group, and the group all-gathers the selections, an int32 an entry. A
+    decode's logits and top k and the head weights are left out of this
+    lower bound.
 
     Kimi-K3 Mono (`ATOM_MONO_ENABLE=1`, its default) runs a Kimi-K3.1 decode
     of at most 64 rows at TP8 as one launch a DSA layer
@@ -675,13 +679,29 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
         work += Work({m.fmt: 2 * heads * dim * _pairs(rows) / dcp}, moved)
         work += allgather(dcp, dcp * n * top * ELEMENT_BYTES["fp32"])
     if _sparse_prefill(rows := view.prefill, top):
-        n, held = sum_tokens(rows), sum_context(rows)
-        moved = n / dcp * query + held * key
-        work += Work({m.fmt: 2 * heads * dim * _pairs(rows) / dcp}, moved)
+        n, held, pairs = sum_tokens(rows), sum_context(rows), _pairs(rows) / dcp
+        moved = n / dcp * query + held * key + pairs * ELEMENT_BYTES["fp32"]
+        work += Work({m.fmt: 2 * heads * dim * pairs}, moved)
         if dcp > 1:
             work += Work({}, 2 * held / dcp * key) + allgather(dcp, held * key)
             work += allgather(dcp, n * top * ELEMENT_BYTES["fp32"])
     return work
+
+
+def _dsa_topk(m: Module, view: BatchView) -> Work | None:
+    """A DSA indexer's top k on a prefill that scores (`_dsa_index`), its own
+    kernel after the scoring (`top_k_per_row_prefill`, or on a DCP prefill's
+    packed passes `top_k_per_row_decode`): each scored row's logits read once
+    in fp32, and its `top` selections written, an int32 each; under DCP over
+    this rank's share of the rows. None on a step with no such prefill: a
+    decode's top k is left out of this lower bound, Kimi-K3 Mono's running
+    inside its launch."""
+    top, dcp = m.dims
+    if not _sparse_prefill(rows := view.prefill, top):
+        return None
+    # A logit and a selection are each four bytes.
+    moved = _pairs(rows) + sum_tokens(rows) * top
+    return Work({}, moved / dcp * ELEMENT_BYTES["fp32"])
 
 
 def _dcp_merge(q: int, heads: int, dcp: int, v: int, packed: bool = True) -> Work:
