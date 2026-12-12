@@ -1861,6 +1861,38 @@ def dcp_sparse_prefill_unwarmed() -> None:
     mla.AiterMLAMetadataBuilder._warm_dcp_sparse_prefill_kv = warm_unless_simulated
 
 
+def eplb_runtime_unbuilt() -> None:
+    """Make ATOM's runner bind no EPLB runtime to a `NonAllocatingRunner`, for
+    the life of the worker process.
+
+    `ModelRunner.__init__` binds the configured EPLB manager once the model is
+    built (`initialize_eplb_runtime`): it reads the EP MoE layers' expert
+    counts and weights, builds their expert location tables on the weights'
+    device, copies them to the host and goes on to the EP group. Here the
+    weights are on meta, and no predicted step routes a token, so there is no
+    load to balance: `forward` leaves out the forward monitor for the same
+    reason. A simulated DeepSeek-V4.1-Flash prefill with --enable-eplb refused
+    to start there. The engine config still states EPLB, which keys the memory
+    readings and laws the run reads. Any other runner still binds. ATOM's
+    runner module is loaded before the runner it defines builds the model;
+    where it is not loaded, or holds no bind, nothing is patched: no runner
+    there calls one. Installed again, it wraps the bind once.
+    """
+    runner = sys.modules.get("atom.model_engine.model_runner")
+    bind = getattr(runner, "initialize_eplb_runtime", None)
+    if bind is None or getattr(bind, "skips_simulated", False):
+        return
+
+    @wraps(bind)
+    def bind_unless_simulated(owner):
+        if isinstance(owner, NonAllocatingRunner):
+            return None
+        return bind(owner)
+
+    bind_unless_simulated.skips_simulated = True
+    runner.initialize_eplb_runtime = bind_unless_simulated
+
+
 class UnbuiltModel(torch.nn.Module):
     """Stands in for the model a non-allocating runner never loads.
 
@@ -2377,7 +2409,8 @@ class NonAllocatingRunner(
         refuses a drafter whose taps its PP relay cannot carry
         (`_refuse_unrelayed_pp_taps`); `drafts_on_meta` makes that build meta
         and skips the load. The attention builder the base builds next warms
-        no DCP sparse prefill kernel (`dcp_sparse_prefill_unwarmed`). A
+        no DCP sparse prefill kernel (`dcp_sparse_prefill_unwarmed`), and the
+        base binds no EPLB runtime to this runner (`eplb_runtime_unbuilt`). A
         predicted step's accepted drafts are drawn from
         the config's forced acceptance (`DeferredTokenStream`), so a config
         that declares none is refused.
@@ -2404,6 +2437,7 @@ class NonAllocatingRunner(
         engram_tables_unread()
         stacked_experts_unloaded_on_meta()
         dcp_sparse_prefill_unwarmed()
+        eplb_runtime_unbuilt()
         with FactoriesOnMeta(), simulated_arch(), ple_table_placed_on_device():
             model.tree = model_class(config)
             process_weights_after_loading(model.tree)
