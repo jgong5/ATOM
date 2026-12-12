@@ -716,6 +716,14 @@ attention) reaches the same result by a different route and never selects
 `cprr`: MTP verify is flattened to a per-token `q_len = 1` layout over the
 sharded index cache, so there is no intra-block mask to place.
 
+Each draft step after the first writes its token's KV on the rank that owns
+the token's own position, at that position's slot
+(`atom/spec_decode/dcp_draft_slots.py`); `EagleProposer` first backs the
+step's `context_lens` up past the drafts the verify rejected. Before
+2026-12-12 it wrote after the verify window's end, onto a recent token's KV,
+and GLM-5.3-Flash MTP3 at TP4 DCP4 accepted 42-50% of drafts on random
+prompts against 82-85% at DCP1, on its unpooled DSA path too.
+
 **Support matrix:**
 
 | | Supported |

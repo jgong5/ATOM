@@ -395,15 +395,16 @@ Three things about scoring this model that will otherwise waste a run:
    SwiGLU MoE) runs through the existing NextN runtime. TP8 MTP1 and MTP3 passed
    text requests, natural acceptance lengths 0 through 3, forced rejection,
    concurrent short/long requests, and an 8/8 quality smoke suite.
-3. **Parallel feature coverage.** DCP (`-dcp N`, `tp % N == 0`) serves plain
-   decode and prefill: the pooled index keys are sharded a pool per rank in
-   turn (`model_ops/glm5_next/dcp.py`), a decode row's local top-k candidates
+3. **Parallel feature coverage.** DCP (`-dcp N`, `tp % N == 0`) serves
+   decode, prefill and MTP: the pooled index keys are sharded a pool per rank
+   in turn (`model_ops/glm5_next/dcp.py`), a decode row's local top-k
+   candidates (a plain decode's, a verify's query rows, an MTP draft step's)
    are exchanged and merged, a sparse prefill gathers its pools' shards, and
    sparse MLA gets only the KV slots its rank holds. CPU contracts in
    `tests/model_ops/test_glm5_kpool_dcp.py`; GSM8K 16-shot (the pooled path)
-   at TP4 DCP4 in §9. Still rejected under DCP: speculative decode (MTP), a
-   block-level interleave (`dcp_config.interleave_size > 1`) and KV transfer
-   connectors (P/D, offload). PCP and TBO remain rejected.
+   and MTP3 acceptance at TP4 DCP4 and TP8 DCP8 in §9. Still rejected under
+   DCP: a block-level interleave (`dcp_config.interleave_size > 1`) and KV
+   transfer connectors (P/D, offload). PCP and TBO remain rejected.
 4. **Multimodal serving.** Land the image processor, input builder, tower and
    packed-weight tests together. `Glm5NextProcessor` only exists in transformers
    >= 5.16 while ATOM pins 5.12.1; video additionally needs frame sampling.
@@ -450,7 +451,29 @@ a 64-request 6000-in / 512-out smoke at concurrency 16:
 
 DCP4 holds 4x the tokens in the same KV budget (355,778 blocks of 64 local
 tokens a rank against 367,077 at DCP1); at 8K context it pays the query
-all-gather and the merge without needing the room. Not yet under DCP:
-speculative decode (the verify's pooled history and selection), a block-level
-interleave, and KV transfer connectors (P/D needs a pool-granular shard plan
-for the index pages); TP8 DCP8 is unmeasured.
+all-gather and the merge without needing the room.
+
+**MTP under DCP.** Add `--method mtp --num-speculative-tokens 3`. A verify's
+query rows and an MTP draft step's rows take the decode exchange, each to the
+bound the builder publishes without DCP (the MTP layer's a token behind) and
+off its own table row; a speculative step writes the pools it closes on their
+owners and keeps the history ring alike on every rank. `EagleProposer` shares
+no draft selection under DCP, so the draft runs its indexer every step. A
+draft step writes its token's KV on the owner of the token's own position,
+after the drafts the verify rejected (`spec_decode/dcp_draft_slots.py`);
+before that, DCP4 accepted 42-50% of drafts on random prompts against 82-85%
+at DCP1, on the unpooled DSA path too.
+
+Measured 2026-12-12 on AAC mi355-gpu-43, the same flags and workloads;
+acceptance is tokens a forward over the GSM8K run:
+
+| | flexible / strict | toks/fwd | out tok/s | mean TTFT | mean TPOT |
+| --- | --- | --- | --- | --- | --- |
+| TP4 DCP1 MTP3 | 0.9697 / 0.9704 | 3.50 | 1252 | 733 ms | 10.2 ms |
+| TP4 DCP4 MTP3 | 0.9689 / 0.9697 | 3.49 | 1115 | 725 ms | 11.2 ms |
+| TP8 DCP8 MTP3 | 0.9697 / 0.9704 | 3.48 | 1383 | 516 ms | 8.7 ms |
+| TP8 DCP8 | 0.9674 / 0.9682 | - | 1053 | 1111 ms | 13.0 ms |
+
+Every run answered the 6620-token retrieval prompt. Not yet under DCP: a
+block-level interleave and KV transfer connectors (P/D needs a pool-granular
+shard plan for the index pages).
