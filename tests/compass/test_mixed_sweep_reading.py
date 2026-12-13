@@ -18,6 +18,7 @@ import pytest
 import torch
 from aiter_stub import atom_under_stubs
 from test_drive_run import stub
+from test_key_compute_hash import fitted_on, refusal
 from test_memory_readings import DOCUMENT, READINGS, meta_tree, publish_readings
 from test_run_lacking import checked, lacked, served
 from test_run_step_grid import deployment
@@ -206,6 +207,17 @@ def test_the_readings_key_states_the_flag_and_moves_no_other_key(tmp_path):
 
     assert engine.pop("enable_mixed_prefill_decode") is True
     assert engine == json.loads(unset["engine_config"])
+
+
+def test_a_mixed_run_refuses_a_step_law_fitted_without_the_flag_naming_it(
+    tmp_path, monkeypatch
+):
+    run = fitted_on(tmp_path, deployment(tmp_path))
+    mixed = deployment(tmp_path, enable_mixed_prefill_decode=True)
+
+    named = refusal(tmp_path, monkeypatch, run, mixed)
+
+    assert "enable_mixed_prefill_decode None in the law and True here" in named
 
 
 @pytest.mark.parametrize(

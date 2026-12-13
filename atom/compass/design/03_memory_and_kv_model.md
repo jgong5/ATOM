@@ -298,6 +298,12 @@ num_kvcache_blocks  = plan.paged_entries
 # under PP: all_reduce MIN across stages
 ```
 
+Under `--enable-mixed-prefill-decode`, `get_num_blocks` also runs an eager mixed
+prefill/decode sweep and reads the driver after it, in
+`model_runner.py::ModelRunner._read_mixed_memory`, before the budget: two more
+readings, the sweep's torch peak and non-torch reading, and it takes the larger of each
+and the first `peak_torch` and `non_torch`.
+
 `_read_device_memory` is `model_runner.py::ModelRunner._read_device_memory`.
 
 Consumed at `engine_core.py::EngineCore.__init__`, which sets `config.num_kvcache_blocks` before the
@@ -341,6 +347,7 @@ Where each reading comes from:
 | `non_torch` | the run's `memory_readings` entry (D15) |
 | `cudagraph_overhead` | mirror ATOM's own `_estimate_cudagraph_overhead`, because that is the number that actually reserves |
 | `free` | derived as a **clean box**: `total - peak_torch - non_torch` |
+| the mixed sweep's torch peak and non-torch reading | the run's `memory_readings` entry (D15), its `mixed_sweep_*` fields (`07` D38); a run under the flag on an entry without them refuses ([#4761](https://github.com/jgong5/ATOM/issues/4761)) |
 
 ### Two things the device model fixes structurally
 

@@ -17,11 +17,13 @@ unpacks, `forward` reports what a step produced without running one, and
 `get_num_blocks` runs ATOM's own budget arithmetic against readings taken off a
 machine spec instead of off a card.
 
-That last one replaces no arithmetic, and the two methods beside it are the
+That last one replaces no arithmetic, and the three methods beside it are the
 reason it does not have to. `ModelRunner.get_num_blocks` touches the device in
-exactly two calls -- `_read_device_memory` and `_estimate_cudagraph_overhead`
--- and both are override points, so replacing them leaves every line of the
-budget formula, the clamp and `plan_pools` to run unchanged. A second copy of
+exactly three calls -- `_read_device_memory`, `_estimate_cudagraph_overhead`
+and, under `--enable-mixed-prefill-decode`, `_read_mixed_memory`, the eager
+mixed sweep and the driver read after it -- and all are override points, so
+replacing them leaves every line of the budget formula, the clamp and
+`plan_pools` to run unchanged. A second copy of
 that formula would drift from it with no test failing; a substituted reading
 cannot.
 
@@ -2524,9 +2526,9 @@ class NonAllocatingRunner(
         """The graph-pool bytes the budget holds back, off the machine spec.
 
         ATOM's own derives this from the gap between the allocator's warmup
-        peak and its steady state, which is two more device reads, so it is the
-        second of the two places `get_num_blocks` touches the device and the
-        second thing replaced here.
+        peak and its steady state, which is two more device reads, so it is
+        another of the places `get_num_blocks` touches the device and another
+        thing replaced here.
 
         The reading installed for it is the one `memory.graph_pool.reserves()`
         produces -- the mirror of ATOM's estimator rather than the measured
