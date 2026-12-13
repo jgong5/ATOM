@@ -871,6 +871,13 @@ class _KimiMLAGDNCommon(PageUnitGeometryMixin, GDNStateMixin):
         group.set_count(buf, rows)
 
     def build_for_cudagraph_capture(self, bs: int, *, decode_ubatch_slices=None):
+        if decode_ubatch_slices is not None:
+            # Its prefill splits (`GDNStateMixin.finish_ubatch_prefill`); a
+            # recorded decode micro-batch would get no KDA state metadata.
+            raise ValueError(
+                "a KDA hybrid builds no decode micro-batch state metadata; decode "
+                "TBO is refused for its models (`Config._check_tbo_support`)"
+            )
         attn_metadata, context = super().build_for_cudagraph_capture(
             bs, decode_ubatch_slices=decode_ubatch_slices
         )

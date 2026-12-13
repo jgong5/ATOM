@@ -395,8 +395,19 @@ Three things about scoring this model that will otherwise waste a run:
    SwiGLU MoE) runs through the existing NextN runtime. TP8 MTP1 and MTP3 passed
    text requests, natural acceptance lengths 0 through 3, forced rejection,
    concurrent short/long requests, and an 8/8 quality smoke suite.
-3. **Parallel feature coverage.** PCP, DCP and TBO remain explicitly rejected
+3. **Parallel feature coverage.** PCP and DCP remain explicitly rejected
    until their pooled-index metadata/state layouts have dedicated tests.
+   Prefill TBO (`--enable-tbo`) splits a prefill into two micro-batches, each
+   with its requests' share of the KDA state metadata
+   (`GDNStateMixin.finish_ubatch_prefill`); a request the cut halves resumes
+   its first part's KDA state and k-pool tail. Decode TBO (`--enable-tbo all`)
+   is refused. Under DP attention + EP the FP8 experts need
+   `ATOM_FUSE_SHARED_EXPERT=0` (MoRI fuses a shared expert only into MXFP4 /
+   NVFP4 experts). Measured at DEP4 on 4x MI355X (fp8 KV, the §7 16-shot
+   client): GSM8K 0.9644 / 0.9651 with and without prefill TBO, 8 questions
+   flipping each way. On one node TBO is slower: mean TTFT 2.18 s -> 3.10 s
+   for 16 prompts of 16k tokens at concurrency 8, and 779 -> 722 output tok/s
+   at 6000 in / 512 out, concurrency 16. Keep it off there.
 4. **Multimodal serving.** Land the image processor, input builder, tower and
    packed-weight tests together. `Glm5NextProcessor` only exists in transformers
    >= 5.16 while ATOM pins 5.12.1; video additionally needs frame sampling.

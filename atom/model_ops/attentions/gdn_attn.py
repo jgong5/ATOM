@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2024-2025, Advanced Micro Devices, Inc. All rights reserved.
 
+import dataclasses
 import functools
 import logging
 import math
@@ -217,6 +218,76 @@ def fork_read_table(write: torch.Tensor, read: torch.Tensor) -> torch.Tensor:
     from column `num_accepted - 1`; other rows read what they write."""
     forked = (read != write[:, 0]).unsqueeze(1)
     return torch.where(forked, read.unsqueeze(1), write)
+
+
+def ubatch_prefill_gdn_metadata(
+    step: GDNAttentionMetadata,
+    requests: slice,
+    ubatch: AttentionMetaData,
+    scheduled_tokens: int,
+    running_tokens: int,
+    resumes: bool,
+) -> GDNAttentionMetadata:
+    """A TBO prefill micro-batch's linear-attention metadata, cut from the
+    step's `step`: its `requests` (`UBatchSlice.request_slice`), whose state
+    slots are the step's rows of them, over the query layout and cached
+    lengths its attention metadata `ubatch` was staged with
+    (`stage_ubatch_prefill`); `scheduled_tokens` of its `running_tokens` are
+    its requests'.
+
+    A request the cut halves (`PrefillBatch.cut`) runs in both micro-batches
+    on one state slot. The first runs its first part from the state the step
+    found and leaves its conv, recurrent and k-pool tail state in the slot;
+    the second (`resumes`) runs the rest from there: its first request has an
+    initial state (`ubatch`'s cached length counts the first part) and reads
+    the slot it writes, not a fork's source, which the first part has read
+    already. The second micro-batch enters a layer only after the first has
+    yielded past it (`TBOContext`), both on the compute stream, so the state
+    it reads is written.
+
+    Midstep checkpoints are not cut: `Config._check_tbo_support` refuses the
+    model whose forward writes them, and a step carrying them raises.
+    """
+    if step.ssm_checkpoints is not None:
+        raise RuntimeError(
+            "a TBO-split prefill carries midstep state checkpoints, which no "
+            "micro-batch is handed (`Config._check_tbo_support`)"
+        )
+    num_reqs = requests.stop - requests.start
+    write = step.non_spec_state_indices_tensor[requests]
+    read = step.non_spec_state_indices_in_tensor[requests]
+    if resumes and step.has_state_fork:
+        read = read.clone()
+        read[:1] = write[:1]
+    query_start_loc = ubatch.cu_seqlens_q[: num_reqs + 1]
+    cached = ubatch.num_cached_tokens
+    has_initial_state = (
+        cached[:num_reqs] > 0
+        if cached is not None
+        else torch.zeros(num_reqs, dtype=torch.bool, device=write.device)
+    )
+    nums_dict, batch_ptr, token_chunk_offset_ptr = compute_causal_conv1d_metadata(
+        query_start_loc, max(scheduled_tokens, running_tokens)
+    )
+    return dataclasses.replace(
+        step,
+        num_prefills=num_reqs,
+        num_prefill_tokens=scheduled_tokens,
+        num_actual_tokens=scheduled_tokens,
+        has_initial_state=has_initial_state,
+        non_spec_query_start_loc=query_start_loc,
+        non_spec_state_indices_tensor=write,
+        non_spec_state_indices_in_tensor=read,
+        no_initial_state=~has_initial_state,
+        non_spec_state_indices_i64=write.long(),
+        non_spec_state_indices_in_i64=read.long(),
+        # Qwen4Exp's step schedule, a backend that refuses TBO.
+        flydsl_prefill_metadata=None,
+        slot_idx=write if step.replayssm else None,
+        nums_dict=nums_dict,
+        batch_ptr=batch_ptr,
+        token_chunk_offset_ptr=token_chunk_offset_ptr,
+    )
 
 
 class GDNStateMixin(PoolRowsMixin):
@@ -476,6 +547,31 @@ class GDNStateMixin(PoolRowsMixin):
                 )
 
         attn_metadata.gdn_metadata = gdn_metadata
+
+    def finish_ubatch_prefill(self, batch, attn_metadata, ubatches, pcp_groups):
+        """Each TBO micro-batch's attention metadata, then its linear-attention
+        metadata cut from the step's (`ubatch_prefill_gdn_metadata`), which
+        `finish_prefill` built; none where the step has none. A micro-batch's
+        first request resumes the one before it ends on when the cut halves
+        it."""
+        super().finish_ubatch_prefill(batch, attn_metadata, ubatches, pcp_groups)
+        step = attn_metadata.gdn_metadata
+        stop = 0
+        for (ub, ub_batch), ub_attn in zip(ubatches, attn_metadata.ubatches):
+            requests = ub.request_slice
+            ub_attn.gdn_metadata = (
+                None
+                if step is None
+                else ubatch_prefill_gdn_metadata(
+                    step,
+                    requests,
+                    ub_attn,
+                    ub_batch.scheduled_tokens,
+                    ub.running_tokens,
+                    resumes=requests.start < stop,
+                )
+            )
+            stop = requests.stop
 
     def finish_decode(
         self, batch, attn_metadata, running_bs, running_tokens, max_seqlen_q
