@@ -411,8 +411,9 @@ def _deployed(args, sides: dict, router, refuser: str) -> dict:
     too, those alike once, and printed as ``--check`` prints it; refused as
     `refuser` where one lacks what `_lacking` refuses. Chunked where the
     prefill side's KV setting turns the chunked transfer on (`_chunked`), its
-    ids inline unless ``--ids-by-ref`` asks, as `deploy.sh`'s run file is, so
-    a replay whose variables lose the setting compares unlike its export."""
+    ids inline unless ``--ids-by-ref`` asks, and answering early where its
+    prefill does (`runfile.answers_early`), as `deploy.sh`'s run file is, so
+    a replay whose variables lose either setting compares unlike its export."""
     from atom.compass.drive import run as drive_run
 
     checked = argparse.Namespace(**vars(args), out=None, coverage=None)
@@ -443,6 +444,8 @@ def _deployed(args, sides: dict, router, refuser: str) -> dict:
         run[compass_run.KV_CHUNKED] = True
         if args.ids_by_ref is None:
             run[compass_run.IDS_BY_REF] = False
+    if runfile.answers_early(instances, _chunked(os.environ)):
+        run[compass_run.KV_EARLY_HANDOFF] = True
     return run
 
 
