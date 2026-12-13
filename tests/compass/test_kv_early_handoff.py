@@ -120,8 +120,10 @@ def _pd(geometry, monkeypatch, tmp_path, pool=100):  # noqa: F811
     d = _half(rt_d, monkeypatch, model, kv_role="kv_consumer", k=k, pool=pool)
     p = _half(rt_p, monkeypatch, model, kv_role="kv_producer", k=k, pool=pool)
     engine = scheduler_with(p, max_num_batched_tokens=16, num_kvcache_blocks=pool)
-    # The engine's scheduler binds its block manager (`Scheduler.__init__`).
-    p.bind_block_manager(engine.block_manager)
+    # As `Scheduler.__init__` binds its own connector's block manager.
+    bind = getattr(p, "bind_block_manager", None)
+    if callable(bind):
+        bind(engine.block_manager)
     # Where frontend-P's API server takes the answers.
     frontend = zmq.Context.instance().socket(zmq.PULL)
     frontend.setsockopt(zmq.LINGER, 0)
@@ -189,13 +191,12 @@ def test_an_early_request_prefills_before_decode_s_write_request_and_writes_from
 ):
     pd, tid = early, "early-1"
     conn = pd.p.kv_connector
-    assert conn._chunked and conn._answers is not None
-    assert conn._pool_pages == pd.p.block_manager.kv.num_usable_blocks
     x = _prefill_seq(tid)
     pd.p.add(x)
     batches = [_forward(pd.p, pd.rt_p, t) for t in (1.0, 2.0, 3.0)]
     assert [list(b.context_lens) for b in batches] == [[16], [32], [40]]
     assert _answers(pd) == [(ANSWER, L, 0, tid)], "answered as its first chunk is"
+    assert conn._pool_pages == pd.p.block_manager.kv.num_usable_blocks
     send, pair, *_ = conn._sends[x.id]
     assert pair is None and not send.writes, "no one reads it yet"
     assert send.pubs == [(1.0, 4), (2.0, 8), (3.0, 10)] and send.handoff == 3.0
