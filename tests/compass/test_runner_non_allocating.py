@@ -70,6 +70,7 @@ OVERRIDDEN = {
     "_build_and_load_model",
     "_maybe_warmup",
     "_read_device_memory",
+    "_read_mixed_memory",
     "_estimate_cudagraph_overhead",
     "get_num_blocks",
     "allocate_kv_cache",
