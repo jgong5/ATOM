@@ -139,7 +139,7 @@ def test_a_calibration_publishes_into_the_shared_store_unless_it_holds_its_readi
         # Readings at the head's digest that a start of the config finds
         # stale, as an fp4 DeepSeek-V4.1 start finds readings with no PAGE bound.
         publish_readings(store, config)
-        monkeypatch.setattr(reuse, "stale_page_bound", lambda read, _: "no PAGE")
+        monkeypatch.setattr(reuse, "stale_readings", lambda read, _: "no PAGE")
 
     found = advise(tmp_path, {"a": READ, "b": UNREAD})
 

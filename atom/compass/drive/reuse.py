@@ -72,8 +72,9 @@ assumed ones carried by the law files it names as ``run``, as a run of it
 reads them, the store's alone under no law, `reuse`, or `measure` where none is
 at their key or the one there was measured at another ATOM digest
 (requirement 1), or where it lacks the PAGE
-bound a start of the config reads, which `compass run --check` finds stale
-(`lacking.stale_page_bound`, requirement 2), ``held`` saying whether readings
+bound or the mixed sweep's readings a start of the config reads, which
+`compass run --check` finds stale (`lacking.stale_readings`, requirement 2),
+``held`` saying whether readings
 are at their key, since the store refuses a second publish there. `stores`
 orders the stores a candidate is looked up in.
 """
@@ -102,7 +103,7 @@ from atom.compass.backends.json_file import XZ, read_json
 from atom.compass.backends.launch_features import GRAPHS
 from atom.compass.backends.step_grid_plan import at_ladder
 from atom.compass.drive import lacking, runfile
-from atom.compass.drive.lacking import AXIS, stale_page_bound, uncovered_rungs
+from atom.compass.drive.lacking import AXIS, stale_readings, uncovered_rungs
 from atom.compass.run import STEP_LINEAR, memory
 from atom.compass.run.step_grid import differ, keyed
 
@@ -293,7 +294,7 @@ def readings(store: ArtifactStore, config, machine, law: dict | None) -> dict:
             raise
         return _verdict("measure", 1, str(refused), held=stale)
     held = (store.directory_for(memory.key_of(config, machine)) / ENTRY_FILE).is_file()
-    if why := stale_page_bound(read, config):
+    if why := stale_readings(read, config):
         return _verdict("measure", 2, why, held=held)
     where = f"at their key in {store.root}" if held else f"in {read.source}"
     return _verdict("reuse", None, where)

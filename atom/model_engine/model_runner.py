@@ -2370,12 +2370,13 @@ class ModelRunner:
         """The four device figures the KV budget is computed from.
 
         Override point, and the only place `get_num_blocks` touches the device
-        allocator, apart from the eager mixed prefill-decode sweep that
-        `enable_mixed_prefill_decode` adds after it: everything else below this
-        call in that method is arithmetic over these four numbers,
-        `_estimate_cudagraph_overhead` and `_kv_budget_extra_reserve`, which are
-        override points already. A runner that sizes a pool for a card it is not
-        running on replaces this and leaves the budget formula where it is.
+        allocator, apart from `_read_mixed_memory`, the eager mixed
+        prefill-decode sweep that `enable_mixed_prefill_decode` adds after it:
+        everything else below this call in that method is arithmetic over these
+        four numbers, `_estimate_cudagraph_overhead` and
+        `_kv_budget_extra_reserve`, which are override points already. A runner
+        that sizes a pool for a card it is not running on replaces both and
+        leaves the budget formula where it is.
         """
         free, total = torch.cuda.mem_get_info()
         peak = torch.cuda.memory_stats()["allocated_bytes.all.peak"]
@@ -2390,6 +2391,35 @@ class ModelRunner:
         non_torch = max(non_torch - daemon_load_extra(), 0)
         return DeviceMemoryReadings(free, total, peak_torch, non_torch)
 
+    def _read_mixed_memory(self, specs, total: int) -> DeviceMemoryReadings:
+        """The device figures again, after the eager mixed prefill/decode sweep.
+
+        Override point, as `_read_device_memory` is: `get_num_blocks` calls it
+        under `enable_mixed_prefill_decode`, with the sub-pool specs and the
+        card's total, and takes the larger of each peak here and the one read
+        before it. `peak_torch` is the sweep's torch peak outside its scratch
+        KV, `non_torch` the larger of its non-torch peak and the driver's after
+        it, and `free` and `total` the driver's after it.
+        """
+        torch.set_default_device(None)
+        old_plan = self.pool_plan
+        old_state = self.state_runtime
+        try:
+            # Geometry only; the profiler backs a bounded scratch pool.
+            self.pool_plan = plan_pools(specs, total, self.config.max_num_seqs)
+            self.state_runtime = self._state_runtime_for_plan(self.pool_plan)
+            peak_torch, non_torch = profile_mixed_memory(self)
+        finally:
+            self.pool_plan = old_plan
+            self.state_runtime = old_state
+        free, total = torch.cuda.mem_get_info()
+        non_torch = max(non_torch, (total - free) - torch.cuda.memory_reserved())
+        # The weight cache daemon's weights leave the sweep's readings as they
+        # left `_read_device_memory`'s.
+        return DeviceMemoryReadings(
+            free, total, peak_torch, non_torch - daemon_load_extra()
+        )
+
     def get_num_blocks(self) -> dict[str, object]:
         torch.set_default_device(self.device)
         config = self.config
@@ -2403,30 +2433,10 @@ class ModelRunner:
         cudagraph_overhead = self._estimate_cudagraph_overhead()
         specs = self._sub_pool_specs()
         if config.enable_mixed_prefill_decode:
-            torch.set_default_device(None)
-            old_plan = self.pool_plan
-            old_state = self.state_runtime
-            try:
-                # Geometry only; the profiler backs a bounded scratch pool.
-                self.pool_plan = plan_pools(specs, total, config.max_num_seqs)
-                self.state_runtime = self._state_runtime_for_plan(self.pool_plan)
-                mixed_peak, mixed_non_torch = profile_mixed_memory(self)
-            finally:
-                self.pool_plan = old_plan
-                self.state_runtime = old_state
-            peak_torch = max(peak_torch, mixed_peak)
-            free, total = torch.cuda.mem_get_info()
-            # The weight cache daemon's weights leave the sweep's readings as
-            # they left `_read_device_memory`'s.
-            non_torch = max(
-                non_torch,
-                max(
-                    mixed_non_torch,
-                    (total - free) - torch.cuda.memory_reserved(),
-                )
-                - daemon_load_extra(),
-                0,
-            )
+            mixed = self._read_mixed_memory(specs, total)
+            free, total = mixed.free, mixed.total
+            peak_torch = max(peak_torch, mixed.peak_torch)
+            non_torch = max(non_torch, mixed.non_torch, 0)
         safety_margin = int(total * 0.02)
 
         budget = int(total * config.gpu_memory_utilization)

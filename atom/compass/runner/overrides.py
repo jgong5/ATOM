@@ -116,7 +116,7 @@ from torch.utils._device import _device_constructors
 
 from atom.compass.backends.base import CostBackend
 from atom.compass.memory import EAGER_SOURCE, DeviceReadings, SizedKVPool
-from atom.compass.memory.readings import PAGE_BOUND
+from atom.compass.memory.readings import MIXED_SWEEP, PAGE_BOUND
 from atom.compass.runner import shm_collectives
 from atom.compass.runner.step_output import DeferredTokenStream, filler_token_ids
 
@@ -2485,20 +2485,39 @@ class NonAllocatingRunner(
         """
         from atom.model_engine.model_runner import DeviceMemoryReadings
 
-        if _config_field(self, "enable_mixed_prefill_decode"):
-            # `get_num_blocks` then runs an eager mixed prefill/decode sweep
-            # (`profile_mixed_memory`) and reads the driver again after it.
-            raise RunnerRefusal(
-                "--enable-mixed-prefill-decode sizes the KV pool off an eager "
-                "mixed prefill/decode sweep run and measured on the device; the "
-                "device model states no reading for that sweep"
-            )
         readings = _installed_readings(self)
         return DeviceMemoryReadings(
             free=readings.free.total,
             total=readings.total.total,
             peak_torch=readings.peak_torch.total,
             non_torch=readings.non_torch.total,
+        )
+
+    def _read_mixed_memory(self, specs: Any, total: int) -> Any:
+        """Answer the figures after the eager mixed prefill/decode sweep off
+        the run's memory readings, or refuse where they state none.
+
+        ATOM's own plans a scratch pool, runs the sweep on the device and reads
+        the driver after it. Here nothing runs: the sweep's torch peak and
+        non-torch reading are the ones a real start of this configuration read
+        (`MIXED_SWEEP`), and `free` and `total` are `_read_device_memory`'s, so
+        the budget takes the larger of each peak as it does on a card.
+        """
+        from atom.model_engine.model_runner import DeviceMemoryReadings
+
+        readings = _installed_readings(self)
+        if (sweep := readings.mixed_sweep) is None:
+            raise RunnerRefusal(
+                "--enable-mixed-prefill-decode sizes the KV pool off an eager "
+                "mixed prefill/decode sweep's peaks, and the run's memory "
+                f"readings state no {' or '.join(MIXED_SWEEP)}; take them again "
+                "with compass measure memory"
+            )
+        return DeviceMemoryReadings(
+            free=readings.free.total,
+            total=readings.total.total,
+            peak_torch=sweep.peak_torch.total,
+            non_torch=sweep.non_torch.total,
         )
 
     def _estimate_cudagraph_overhead(self) -> int:
@@ -2550,7 +2569,7 @@ class NonAllocatingRunner(
         budget, the 2% safety margin, `_kv_budget_extra_reserve`, the
         `min(budget, free)` clamp, `plan_pools`, and under pipeline parallelism
         a minimum across stages. None of that is replaced, and none of it is
-        written down anywhere in this package. The two methods above are, and
+        written down anywhere in this package. The three methods above are, and
         `super()` does the rest.
 
         The reply is the base's, forwarded unaltered, and `EngineCore.__init__`
