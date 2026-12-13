@@ -498,7 +498,10 @@ class ClockAuthority:
         for j in declaring:
             kinds = {}
             for c in channels.channels_into(j):
-                kinds.setdefault(kind_of(c.name), []).append(c.name)
+                # Into an LP that answers calls in pairs, each channel is a
+                # class of its own (`ChannelTable.mark_paired`).
+                key = c.name if channels.paired(j) else kind_of(c.name)
+                kinds.setdefault(key, []).append(c.name)
             self._classes[j] = tuple(tuple(names) for _, names in sorted(kinds.items()))
             for k, names in enumerate(self._classes[j]):
                 self._class_of.update(dict.fromkeys(names, (j, k)))
@@ -540,6 +543,28 @@ class ClockAuthority:
             self._groups[j] = self._grouped(j)
             self._live[j], self._woke[j], self._timer[j] = {}, True, -math.inf
             self._busy[j] = False
+        # Per LP that answers calls in pairs (`ChannelTable.mark_paired`), its
+        # groups' channels, in `_groups` order; per channel into it with a
+        # reverse, that reverse; and per channel out of it, the calls released
+        # on its reverse and not yet answered.
+        self._paired_groups, self._reply_of, self._unanswered = {}, {}, {}
+        for j in self._ids:
+            if not channels.paired(j):
+                continue
+            if not (lead and wide_ceilings):
+                raise ValueError(
+                    f"{j} answers calls in pairs, whose terms are a decode "
+                    "lead's under wide ceilings, and this table declares no lead"
+                )
+            self._paired_groups[j] = [
+                tuple(c.name for c in group)
+                for group in self._grouped(j, channels=True)
+            ]
+            for c in channels.channels_into(j):
+                if (back := channels.reverse(c.name)) is not None:
+                    self._reply_of[c.name] = back
+            for c in channels.channels_from(j):
+                self._unanswered[c.name] = 0
         for i in self._ids if lead else ():
             self._from_lead[i] = tuple(
                 (
@@ -967,7 +992,10 @@ class ClockAuthority:
                 self._woke[lp] = True
             else:
                 self._live[lp], self._woke[lp] = {}, False
-                self._timer[lp] = min(t, daemon)
+                # The daemon deadline of an LP that answers calls in pairs
+                # sends nothing.
+                paired = lp in self._paired_groups
+                self._timer[lp] = t if paired else min(t, daemon)
 
     def _join_queued(self, lp: LpId) -> None:
         """After a round of `lp` is granted, each member's next queued round
@@ -1126,7 +1154,16 @@ class ClockAuthority:
                 f"plus the lookahead {channel.lookahead_s}",
                 self.lp_table(),
             )
+        elif lp in self._paired_groups and self._unanswered[name] <= 0:
+            refusal = (
+                f"{lp} answers calls in pairs and sent {name} seq {seq} with no "
+                "call released to it on that channel's reverse unanswered: an "
+                "orphan reply"
+            )
         else:
+            if lp in self._paired_groups:  # one call answered
+                self._unanswered[name] -= 1
+                self._starts.pop(lp, None)
             self._undelivered[name][seq] = a
             declared = self._class_of.get(name)
             if declared is not None:
@@ -1240,17 +1277,26 @@ class ClockAuthority:
         channels out (`_grouped`): the later of the group's promise and its
         earliest send, kept in `_starts` until a call changes what they read
         of `j`: its state, target, daemon deadline, N, classes' earliest
-        arrivals, wakes, timer or promises. Each such call drops them."""
+        arrivals, wakes, timer, promises or, answering calls in pairs, its
+        unanswered calls. Each such call drops them."""
         starts = self._starts.get(j)
         if starts is not None:
             return starts
         cfirst, promise, starts = self._cfirst[j], self._promise, []
+        # Of an LP that answers calls in pairs, whether each group has a call
+        # unanswered: its own events send on no other.
+        paired = self._paired_groups.get(j)
+        if paired is not None:
+            out = self._unanswered
+            answering = [any(out[c] > 0 for c in names) for names in paired]
         if self._state[j] == NER and not self._busy[j]:
             # Idle: its own deadlines, and each provoking class's earliest
             # unreleased arrival plus its delay.
             own = min(self._target[j], self._daemon[j])
-            for name, provoked in self._groups[j]:
-                s = own
+            if paired is not None:  # its daemon deadline sends nothing
+                own = self._target[j]
+            for g, (name, provoked) in enumerate(self._groups[j]):
+                s = own if paired is None or answering[g] else math.inf
                 for k, delay in provoked:
                     if cfirst[k] + delay < s:  # noqa: PLR1730 - as in `_lbts`
                         s = cfirst[k] + delay
@@ -1265,8 +1311,8 @@ class ClockAuthority:
             # past its clock; in TAR, its grant releases it.
             n, live = self._nv[j], self._live[j]
             held = n if self._woke[j] else max(n, self._timer[j])
-            for name, provoked in self._groups[j]:
-                s = held
+            for g, (name, provoked) in enumerate(self._groups[j]):
+                s = held if paired is None or answering[g] else math.inf
                 for k, delay in provoked:
                     if k in live and n < s:
                         s = n
@@ -1634,6 +1680,11 @@ class ClockAuthority:
             msgs for name, msgs in released.items() if name in self._triggers[i]
         ):
             del self._floor[i]  # a trigger it is given voids its floor
+        if i in self._paired_groups:  # the calls it is to answer
+            reply_of, out = self._reply_of, self._unanswered
+            for name, msgs in released.items():
+                if msgs and (back := reply_of.get(name)) is not None:
+                    out[back] += len(msgs)
         target = self._target[i]
         short = self._state[i] == TAR and g < target
         if self.timeline is not None:

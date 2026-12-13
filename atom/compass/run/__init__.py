@@ -147,6 +147,11 @@ intake, `least_intake`, which LBTS and the local-grant cycle follow; a decode
 frontend takes a relayed cancel after its least intake, which ATOM does not,
 `prefill_decode_table`; the channel table differs, so the key is part of the
 configuration),
+``store_paired`` (optional, ``false``, the default, or ``true``, which needs
+the decode lead and a ``mooncake_store`` entry: LP mooncake_store answers calls
+in pairs, `channels.ChannelTable.mark_paired`, so LBTS holds an LP on the Store
+only while a call of its own engine is on its way or unanswered; the schedule
+and the sends are the same),
 ``ids_by_ref`` (optional, ``false``, the default, or ``true`` in a
 prefill-decode run not under a chunked transfer, ``kv_chunked``, whose router
 drains prefill's reply: its prefill frontends hand a prompt's ids to its
@@ -455,6 +460,9 @@ WIDE_LOCAL_GRANTS = "wide_local_grants"
 STREAM_BYPASS = "stream_bypass"
 #: The run-file key of the decode lead's declarations and promises.
 DECODE_LEAD = "decode_lead"
+#: The run-file key that declares LP mooncake_store's calls answered in pairs
+#: (`channels.ChannelTable.mark_paired`); it rides the decode lead.
+STORE_PAIRED = "store_paired"
 #: The run-file key that hands a prompt's ids from prefill to decode by reference.
 IDS_BY_REF = "ids_by_ref"
 #: The run-file key that makes CPython's full collections rare in every
@@ -485,6 +493,7 @@ PER_RUN = (
     IDS_BY_REF,
     SELECT_SERVE,
     RARE_FULL_GC,
+    STORE_PAIRED,
 )
 #: The variables a simulated run's code reads a switch from, which no artifact
 #: records, so a bundle carries none.
@@ -1407,6 +1416,7 @@ def channel_table(run: dict):
             _dp(run, "P" if pd else None),
             envs.OFFLOAD_MP_LOOKUP_THREAD,
         )
+    paired = _store_paired(run)
     if store.ENTRY in run:
         # Every engine LP of the prefill side, or the run's one engine; of a
         # pipeline, its head stage, the one that schedules.
@@ -1414,7 +1424,12 @@ def channel_table(run: dict):
         engines = [n for n in names if re.fullmatch(r"engine(-P\d*)?(-pp0)?", n)]
         store.check_entry(run[store.ENTRY])
         rpc_s = store.store_rpc_s(run[store.ENTRY])
-        add_mooncake_store(table, engines, rpc_s, _dp(run, "P" if pd else None))
+        add_mooncake_store(table, engines, rpc_s, _dp(run, "P" if pd else None), paired)
+    elif paired:
+        raise ValueError(
+            f"the run file's {STORE_PAIRED} declares LP mooncake_store's calls, "
+            "and the run file holds no mooncake_store entry"
+        )
     _add_fabric(run, table)
     for lp in table.registry.ids():
         for c in table.channels_from(lp):
@@ -1501,6 +1516,21 @@ def _engines_table(run: dict):
         pp_links=links,
         rapidserve=run.get(RAPIDSERVE, False),
     )
+
+
+def _store_paired(run: dict) -> bool:
+    """Whether the run file's `STORE_PAIRED` declares LP mooncake_store's
+    calls answered in pairs; it needs the decode lead."""
+    paired = run.get(STORE_PAIRED, False)
+    if not isinstance(paired, bool):
+        raise TypeError(
+            f"the run file's {STORE_PAIRED} is {paired!r}; it is true or false"
+        )
+    if paired and _decode_lead(run) is None:
+        raise ValueError(
+            f"the run file's {STORE_PAIRED} rides its {DECODE_LEAD}, which is off"
+        )
+    return paired
 
 
 def _decode_lead(run: dict):
@@ -1927,9 +1957,11 @@ def _planned_transfer(config) -> tuple:
             # whose split and whole regions stand in another ratio than the
             # others' is priced at the mean. Where ATOM lands, its block at the
             # landing's scale. Its whole block otherwise.
-            round(s["block_bytes"] * landing)
-            if lands
-            else s["block_bytes"] * wire // whole,
+            (
+                round(s["block_bytes"] * landing)
+                if lands
+                else s["block_bytes"] * wire // whole
+            ),
             scope,
             s["slot_bytes"],
             s["staging_bytes"],
@@ -3844,6 +3876,7 @@ def runner(model_runner, tree) -> None:
         processor = getattr(model_runner, "tokenID_processor", None)
         launch_pool = host_launch_pool(host, config)
         from atom.compass.runner.pp_send import event_sync_on, hold_on, kend_on
+
         model_runner.compass_host = replay or HostDeviceRecurrence(
             host.get("laws", {}),
             host.get("skip", ()),
@@ -5900,4 +5933,3 @@ def _owning_ids_dir(run: dict):
         yield
     finally:
         shutil.rmtree(path, ignore_errors=True)
-
