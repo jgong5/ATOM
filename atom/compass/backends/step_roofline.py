@@ -98,7 +98,9 @@ and a dummy run writes no draft KV.
 
 Two-batch overlap. A step the data-parallel group split (`tbo_tokens`) runs
 this rank's tokens as two micro-batches, cut at the first one's token count,
-a cut request's second part attending the first as history. Each layer's
+a cut request's second part attending the first as history, and on a KDA
+layer (`_kda`) resuming the state the first left, a row with history; a
+k-pool indexer's second part scores the pools the first closed. Each layer's
 modules are priced per micro-batch and laid on one compute and one comm
 stream in ATOM's order (`overlap`); the finish time is the `roofline.tbo`
 term. Modules outside the layers run once over the whole step.

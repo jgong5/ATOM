@@ -15,9 +15,11 @@ GLM-5.3-Flash's config is its checkpoint's (`glm5_3_flash_config.json`), cut
 to two layers (a KDA one with the dense FFN, a DSA one with the MoE; its MTP
 layer then layer 2) and its quantization excludes to theirs. It is built at
 TP 4, fp8 KV, MTP3, on `tests/compass/machines/mi355x-gpu40.json`, in a
-process of its own, as `test_run_modules_mtp` builds its models.
+process of its own, as `test_run_modules_mtp` builds its models; and again at
+DEP4 with prefill two-batch overlap, whose split prefill prices part by part.
 """
 
+import dataclasses
 import json
 import os
 import pickle
@@ -28,8 +30,13 @@ import pytest
 from test_run_modules_mtp import BUILD, HERE, MI355X, TREE, verify
 
 from atom.compass.backends.shape import BatchView, RequestShape
-from atom.compass.backends.step_roofline import UNCLASSIFIED, StepRooflineBackend
-from atom.compass.backends.work import Work, price
+from atom.compass.backends.step_roofline import (
+    UNCLASSIFIED,
+    StepRooflineBackend,
+    _work,
+    micro_batches,
+)
+from atom.compass.backends.work import ELEMENT_BYTES, Work, price
 from atom.compass.run import NOW_ENV
 from atom.compass.spec import MachineSpec
 
@@ -40,17 +47,35 @@ DSA = "model.layers.1.self_attn"
 DRAFT_INDEXER = "drafter.model.layers.2.mtp_block.self_attn.indexer"
 
 
+#: DEP4: DP attention over the 4 ranks, the experts over the 4, and prefill
+#: two-batch overlap (`Config._check_tbo_support`: a KDA hybrid splits a prefill).
+#: Its FP8 experts keep the shared expert a separate MLP: MoRI's dispatch fuses
+#: one only into MXFP4 / NVFP4 experts (`ATOM_FUSE_SHARED_EXPERT`).
+DEP_TBO = ["--enable-dp-attention", "--enable-expert-parallel", "--enable-tbo"]
+DEP_ENV = {"ATOM_FUSE_SHARED_EXPERT": "0"}
+
+
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
     """The drafter's class name, whether ATOM's forward context kept its
     names, the walk's modules and the installed backend."""
+    return _built(tmp_path_factory)
+
+
+@pytest.fixture(scope="module")
+def built_dep_tbo(tmp_path_factory):
+    """`built`, at DEP4 with prefill two-batch overlap."""
+    return _built(tmp_path_factory, *DEP_TBO, env=DEP_ENV)
+
+
+def _built(tmp_path_factory, *extra, env=None):
     root = tmp_path_factory.mktemp("glm5-next")
     (root / "model").mkdir()
     (root / "model" / "config.json").write_text(CONFIG.read_text())
-    args = ["--kv_cache_dtype", "fp8", "--method", "mtp"]
+    args = ["--kv_cache_dtype", "fp8", "--method", "mtp", *extra]
     args += ["--num-speculative-tokens", str(DRAFTS)]
     argv = [str(root), str(MI355X), str(HERE), str(TP), *args]
-    env = {k: v for k, v in os.environ.items() if k != NOW_ENV}
+    inherited = {k: v for k, v in os.environ.items() if k != NOW_ENV}
     done = subprocess.run(
         [sys.executable, "-c", BUILD, *argv],
         capture_output=True,
@@ -58,7 +83,7 @@ def built(tmp_path_factory):
         check=False,
         timeout=900,
         cwd=TREE,
-        env={**env, "PYTHONPATH": str(TREE)},
+        env={**inherited, **(env or {}), "PYTHONPATH": str(TREE)},
     )
     assert done.returncode == 0, done.stderr[-4000:]
     return pickle.loads((root / "built.pkl").read_bytes())
@@ -202,3 +227,47 @@ def test_a_prefill_past_the_top_k_and_a_verify_step_price_with_their_draft(built
     )
     assert drafts["draft roofline.kpool_index"] == target["roofline.kpool_index"]
     assert all(s > 0 for s in drafts.values())
+
+
+def test_dep4_with_prefill_tbo_prices_a_split_prefill_part_by_part(built_dep_tbo):
+    """GLM-5.3-Flash at DEP4 with `--enable-tbo` builds, every module
+    classified, the experts over the 4 data-parallel ranks; a prefill every
+    rank cuts at its midpoint prices its layers as two micro-batches on the
+    compute and comm streams (`roofline.tbo`): the KDA and k-pool indexer of
+    each part over its own rows, the cut request's second part resuming the
+    state and pools its first part left. The rest of the step runs once."""
+    modules = built_dep_tbo["modules"]
+    experts = [m for m in modules if m.kind == "moe" and not (m.draft or m.passes)]
+    assert [m.name for m in modules if m.kind == UNCLASSIFIED] == []
+    # 288 experts, 72 a rank, over a data-parallel group of 4.
+    assert [(m.dims[:2], m.dims[6]) for m in experts] == [((288, 72), 4)]
+
+    ranks, tokens = 4, 8192
+    split = BatchView(
+        (RequestShape(tokens, tokens, False),),
+        moe_rows=ranks * tokens,
+        draft_moe_rows=ranks * tokens,
+        tbo_tokens=((tokens // 2,) * ranks,) * 2,
+        dp_rank=0,
+        produces_output=False,
+    )
+    whole = dataclasses.replace(split, tbo_tokens=None)
+    priced = {t.name: t.seconds for t in built_dep_tbo["installed"].price(split).terms}
+    unsplit = {t.name: t.seconds for t in built_dep_tbo["installed"].price(whole).terms}
+
+    layered = {"roofline.kda", "roofline.kpool_index", "roofline.moe"}
+    assert layered <= set(unsplit) and layered.isdisjoint(priced)
+    assert priced["roofline.tbo"] > 0
+    # Outside the layers, the step's own price.
+    assert priced["roofline.embedding"] == unsplit["roofline.embedding"]
+
+    # Each layer's KDA, part by part: the second part's row reads the state.
+    kda = next(m for m in modules if m.kind == "kda" and m.layer == 0)
+    first, second = micro_batches(split)
+    assert [r.cached_tokens for r in first.requests + second.requests] == [
+        0,
+        tokens // 2,
+    ]
+    assert first.moe_rows == second.moe_rows == ranks * tokens // 2
+    state = kda.dims[0] * kda.dims[1] ** 2 * ELEMENT_BYTES[kda.fmt]
+    assert (_work(kda, second, 0, 0).bytes - _work(kda, first, 0, 0).bytes) == state

@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 """The step roofline over Kimi-K3's KDA layer: the recurrence, chunked on a
 step with a prefill row and recurrent on a decode one, a snapshot a verified
-position or, under ReplaySSM, a record a token; its gated output norm; and
-what the walk reads off a KDA layer for them.
+position or, under ReplaySSM, a record a token; a prefill split for two-batch
+overlap, each micro-batch's rows; its gated output norm; and what the walk
+reads off a KDA layer for them.
 
 Each price is checked against a count by hand, on a machine with no kernel
 floor, once memory-bound and once compute-bound.
@@ -16,6 +17,7 @@ from test_backend_step_linear import view
 from test_backend_step_roofline import ROOFLINE
 
 import atom.config
+from atom.compass.backends import BatchView, RequestShape
 from atom.compass.backends.step_roofline import Module, StepRooflineBackend
 from atom.compass.run import modules
 from atom.compass.spec import MachineSpec
@@ -61,6 +63,28 @@ def test_a_step_with_a_prefill_row_runs_the_chunked_kernel_by_hand(bf16):
     assert (moved, flops) == (4376, 96288)
     assert by_name["roofline.kda"] == pytest.approx(
         max(moved / 1e12, flops / (bf16 * 0.70))
+    )
+
+
+@BOUND
+def test_a_split_prefill_resumes_its_cut_row_from_its_first_part_s_state(bf16):
+    """Two-batch overlap on a KDA hybrid (GLM-5.3-Flash's prefill split,
+    `GDNStateMixin.finish_ubatch_prefill`): each micro-batch runs the chunked
+    kernel over its own rows, the cut request's second part reading the state
+    its first part wrote. With no exchange in the layer the two run one after
+    the other on the compute stream."""
+    recurrence = Module("layers.0.kda", "kda", KDA + (0,), "fp32", layer=0)
+    # A fresh 40-token prefill, cut at 20.
+    step = BatchView((RequestShape(40, 40, False),), tbo_tokens=((20,), (20,)))
+    by_name = _priced(bf16, [recurrence], step)
+    # Each part: 20 tokens in one chunk of 20, its last state written; the
+    # second also reads the state the first left.
+    flops = 20 * PRODUCTS + 2 * 2 * 20 * 20 * (3 * 4 + 2 * 4)
+    first, second = (20 * TOKEN + ONCE + n * STATE for n in (1, 2))
+
+    assert set(by_name) == {"roofline.tbo"}
+    assert by_name["roofline.tbo"] == pytest.approx(
+        sum(max(moved / 1e12, flops / (bf16 * 0.70)) for moved in (first, second))
     )
 
 
