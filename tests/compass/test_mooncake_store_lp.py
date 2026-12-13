@@ -408,6 +408,21 @@ def test_the_master_s_flags_read_as_mooncake_reads_them():
     assert defaults.eviction_high_watermark_ratio == 0.9
 
 
+def test_the_v41_flash_pd_recipe_s_master_is_taken_once_it_states_its_width():
+    # recipes/DeepSeek-V4.1-Flash-PD.md's master.py, which binds the master's
+    # RPC server to the owner's address and states no --rpc_thread_num.
+    recipe = [
+        "--rpc_address=10.0.0.1",
+        "--rpc_port=26051",
+        "--enable_http_metadata_server=true",
+        "--http_metadata_server_host=10.0.0.1",
+        "--http_metadata_server_port=26080",
+        "--metrics_port=26090",
+    ]
+    flags = store.check_entry(_entry(master=[*recipe, "--rpc_thread_num=16"]))
+    assert flags.rpc_thread_num == 16
+
+
 @pytest.mark.parametrize(
     "changed, refusal",
     [
