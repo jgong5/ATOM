@@ -1730,9 +1730,10 @@ def _refuse_fp4_indexer_regions(runner: Any) -> None:
 def _transferred_slot(runner: Any) -> tuple[int, bool]:
     """The state slot a transfer moves and whether Mooncake writes it after the
     blocks, read off the plan as the builder's regions carry it: DeepSeek-V4's
-    planned slot entry, with the blocks; one unit of each of Kimi's KDA state
-    regions (`state_slot_regions`), after them, its GDN state entry without the
-    kpool tail plus ReplaySSM's int32 cursor, less ReplaySSM's flush arrival
+    planned slot entry, with the blocks; one unit of each of Kimi's state
+    regions (`state_slot_regions`), after them, its GDN state entry and, where
+    its indexer pools keys (GLM-5.3-Flash), the kpool tail (`_kpool_tail_bytes`)
+    plus ReplaySSM's int32 cursor, less ReplaySSM's flush arrival
     counters, one int32 a value head and layer, which are scratch zero between
     launches that no region carries (`slot_indexed_caches`); none for any
     other builder. A
@@ -1757,6 +1758,7 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
         return runner.pool_plan.entry_bytes[STATE_SLOT_CLASS], False
     if isinstance(builder, _KimiMLAGDNCommon):
         entry = GDNStateMixin.state_spec(builder).entry_bytes
+        entry += builder._kpool_tail_bytes()
         if not builder.replayssm:
             return entry, True
         heads = builder._replayssm_buffer_shapes()[0][0]
