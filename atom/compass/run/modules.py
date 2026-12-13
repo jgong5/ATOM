@@ -175,6 +175,31 @@ The model's widening of the embedding into its residual copies and its mean of
 them before the final norm, tensor operations in its forward and no module's,
 are left out of this lower bound.
 
+Muse Spark Open's (`atom.models.muse_spark`), its residual stream in fp32:
+
+- `MuseRMSNorm`: one pass over its width, the fp32 stream a layer's input
+  and feed-forward norms read at bf16's bytes, a lower bound. The MoE
+  block's `post_expert_norm`, which `post_expert_combine` runs on each
+  token's `top_k` expert outputs before their weighted sum: one pass over
+  them, which their copy writes and the combine reads, the token's row the
+  copy reads and the sum writes left out; where the experts are TP-sharded,
+  after their all-reduce over the TP group.
+- `MuseResidualGate`: the fp32 stream read and written, the sub-layer's
+  bf16 output read (`residual_gate`).
+- `MuseSparkAttention`, priced and then gone into: its weightless Q and K
+  norms, one pass over both, and its output's norm times the sigmoid of its
+  gate (`act`).
+- `MuseRouter`: an fp32 GEMM, as GLM-5-Next's router gate.
+- the routed experts, a top-1 `FusedMoE` that `MuseSparkMoE` runs over each
+  token's `top_k` copies: a top-`top_k` MoE over the tokens; where they are
+  expert-parallel, the all-reduce of the combined rows over the TP group.
+- `MuseSparkLMHead`: an LM head as its base class's, its fp32 logits
+  written and gathered at bf16's bytes, a lower bound.
+
+The weightless norms of the embedding and of each attention output, the
+routing's sigmoid and top k, and the logits' softcap, tensor operations in
+forwards and no module's, are left out of this lower bound.
+
 On a prefill that replays its decoder (`replay`), its layers after the first
 decoder layer run on each finishing request's last window of rows, the last
 layer on its last row, and the first decoder layer on that window but for its
@@ -494,6 +519,10 @@ PCP = (
 V4_ROOT, V4_COMPRESSOR = V4 + "DeepseekV4ForCausalLM", V4 + "Compressor"
 #: The bytes of a position, which ATOM holds in int64.
 POSITION = 8
+MUSE = "atom.models.muse_spark."
+#: Muse Spark's MoE block, which runs its top-1 experts over each token's
+#: `top_k` copies (`MuseSparkMoE.forward`), and its fp32 router.
+MUSE_MOE, MUSE_ROUTER = MUSE + "MuseSparkMoE", MUSE + "MuseRouter"
 
 
 def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
@@ -1017,6 +1046,8 @@ def _classify(module, name, parent):
     fmt = FORMATS.get(getattr(weight, "dtype", None))
     if (qwen := _qwen(module, name, parent, fmt)) is not None:
         return qwen
+    if (muse := _muse(module, name, parent)) is not None:
+        return muse
     if _is(module, V4 + "Block"):
         mix = Module(name, "mhc", (module.hc_mult, module.attn_norm.weight.shape[0]))
         if not _is(module, V4_MTP_BLOCK):
@@ -1057,7 +1088,10 @@ def _classify(module, name, parent):
     if _is(module, V4 + "Expert"):
         return Module(name, "act", (_in_width(module.w2),)), DESCEND
     if _is(module, OPS + "moe.FusedMoE"):
-        return _moe(module, name, parent)
+        found = _moe(module, name, parent)
+        if found and _is(parent, MUSE_MOE):
+            found = _muse_experts(found, parent)
+        return found
     if _is(module, OPS + "embed_head.ParallelLMHead"):
         return fmt and Module(name, "lm_head", tuple(weight.shape), fmt, module.tp_size)
     if _is(module, OPS + "embed_head.ReplicatedEmbedding"):
@@ -1066,8 +1100,10 @@ def _classify(module, name, parent):
         if not _first_stage():
             return NOTHING
         return Module(name, "embedding", (weight.shape[1],), ranks=module.tp_size)
-    if _is(module, "torch.nn.modules.linear.Linear") and weight.dtype == torch.float32:
-        # Its input cast to fp32, its output fp32 (GLM-5-Next's router gate).
+    fp32 = _is(module, "torch.nn.modules.linear.Linear", MUSE_ROUTER)
+    if fp32 and weight.dtype == torch.float32:
+        # Its input cast to fp32, its output fp32 (GLM-5-Next's router gate,
+        # Muse Spark's router).
         dims = (weight.shape[0], weight.shape[1])
         return Module(name, "gemm", dims, "fp32", act="fp32")
     if _is(module, OPS + "linear.LinearBase", "torch.nn.modules.linear.Linear"):
@@ -1206,6 +1242,38 @@ def _eagle3(module, name, parent):
 def _widths(norms) -> int:
     """The widths of `norms` together."""
     return sum(n.weight.shape[0] for n in norms)
+
+
+def _muse(module, name, parent):
+    """A Muse Spark module's classification, as `_classify` returns one, or
+    None for a module of any other model (the module docstring's list): its
+    attention, its residual gate and its norms."""
+    if _is(module, MUSE + "MuseSparkAttention"):
+        q, kv = module.q_size, module.kv_size
+        gate = Module(f"{name}.gate", "act", (q,))
+        return Module(f"{name}.qk_norm", "norm", (q + kv,)), gate, DESCEND
+    if _is(module, MUSE + "MuseResidualGate"):
+        return Module(name, "residual_gate", (module.gate.shape[0],))
+    if not _is(module, MUSE + "MuseRMSNorm"):
+        return None
+    width = module.weight.shape[0]
+    if _is(parent, MUSE_MOE) and module is parent.post_expert_norm:
+        # A TP-sharded expert's slot is a partial sum, all-reduced before it.
+        tp = parent.experts.tp_size
+        return Module(name, "norm", (parent.top_k * width,), ranks=tp)
+    return Module(name, "norm", (width,))
+
+
+def _muse_experts(moe: Module, block) -> Module:
+    """Muse Spark's routed experts, `moe` as `_moe` reads its top-1
+    `FusedMoE`, which `block` runs over each token's `top_k` copies: a
+    top-`top_k` MoE over the tokens. Where the experts are TP-sharded, their
+    all-reduce runs on the slots before the combine (`post_expert_norm`);
+    where they are expert-parallel, on the combined rows after it, at
+    `moe`'s group."""
+    dims = moe.dims[:2] + (block.top_k,) + moe.dims[3:]
+    ranks = 1 if block.experts.tp_size > 1 else moe.ranks
+    return dataclasses.replace(moe, dims=dims, ranks=ranks)
 
 
 def _qwen(module, name, parent, fmt):
