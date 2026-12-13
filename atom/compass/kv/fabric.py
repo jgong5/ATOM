@@ -1094,12 +1094,13 @@ def check_entry(run: dict) -> Entry | None:
     engaged, why = top.store_engaged() if store else (False, "off")
     if store and entry.get("store_force"):
         engaged, why = True, f"forced ({STORE_FORCE_ENV}); the topology alone: {why}"
-    from atom.compass.run import KV_CHUNKED
+    from atom.compass.run import KV_CHUNKED, KV_EARLY_HANDOFF
 
-    if run.get(KV_CHUNKED, False) and (nic or (store and engaged)):
+    chunked = next((k for k in (KV_CHUNKED, KV_EARLY_HANDOFF) if run.get(k)), None)
+    if chunked and (nic or (store and engaged)):
         raise FabricRefusal(
             f"{NIC_ENV if nic else STORE_ENV} prices the P->D writes decode posts "
-            f"to LP {LP_NAME}, and under a chunked transfer ({KV_CHUNKED}) decode "
+            f"to LP {LP_NAME}, and under a chunked transfer ({chunked}) decode "
             "posts none: prefill moves each write on its rank pair's link, so the "
             "term would price nothing. A chunked run takes neither the NIC model "
             "nor the Store model's egress"

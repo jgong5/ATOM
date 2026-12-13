@@ -85,6 +85,9 @@ class _Socket:
 class _ChannelSocket(_Socket, clock.WrappedSocket):
     """A `WrappedSocket` that is still the `_Socket` ATOM made."""
 
+    def recv_string(self, encoding: str = "utf-8") -> str:
+        return self.recv().decode(encoding)
+
 
 class _Context(_zmq.Context):
     _instance = None  # `instance()` keeps its own, not pyzmq's

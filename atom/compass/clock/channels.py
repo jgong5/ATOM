@@ -357,6 +357,9 @@ ROUTER_REACTIONS = {
 #: their own to LP router, and of a prefill engine's outputs that finish a
 #: request, on a channel of their own to its frontend.
 CANCEL, FINISH = "cancel", "finish"
+#: The kind of a prefill engine's channel to its frontend under early handoff:
+#: when its scheduler first schedules a request, the frontend answers the router.
+EARLY_ANSWER = "early_answer"
 #: Under a decode lead, the router's reactions: a cancel comes on ``cancel``.
 LEAD_ROUTER_REACTIONS = {
     "http": ("http",),
@@ -688,6 +691,7 @@ def prefill_decode_table(
     stream_bypass: bool = False,
     decode_lead: DecodeLead | None = None,
     serve: bool = False,
+    early_handoff: bool = False,
 ) -> ChannelTable:
     """`prefill` prefill and `decode` decode deployments behind the router,
     each with the channels of its data-parallel ranks: `dp` of them on each
@@ -748,6 +752,15 @@ def prefill_decode_table(
     engine, a channel per rank pair as ``kv_write_req``,
     ``#dp<prefill rank>.dp<decode rank>``, at the write request's lookahead).
 
+    With `early_handoff`, prefill's early answer (``ATOM_PD_EARLY_HANDOFF``):
+    the paths are as without it, prefill relaying its answer once its
+    scheduler first schedules the request and a second message at its
+    prefill's end on the same relay. Each prefill engine's scheduler tells its
+    frontend when to answer on ``early_answer#dp<r>``, at its output's
+    lookahead, and prefill tells decode its write is done on ``kv_write_done``
+    as under `chunked`. Not beside `chunked`, whose router never asks prefill
+    to answer early, nor above one prefill stage.
+
     A prefill deployment's ZMQ messages each take `ipc_s`, but an engine's
     output to its frontend, which takes `ipc_out_s` (`ipc_s` when None); a
     decode deployment's take `decode_ipc`, decode's ``(ipc_s, ipc_out_s)``,
@@ -776,6 +789,18 @@ def prefill_decode_table(
             "a decode lead takes traffic's cancels to the router LP on a channel "
             "of their own, and with no router_in_s there is none"
         )
+    if early_handoff and chunked:
+        raise ValueError(
+            "an early handoff beside a chunked transfer: a prefill with "
+            "enable_chunked_transfer offers the router no early handoff"
+        )
+    if early_handoff and prefill_pp > 1:
+        raise ValueError(
+            f"an early handoff from a prefill of {prefill_pp} pipeline stages is "
+            "not simulated: each stage would start its reads from the head's "
+            "relay of a write request that comes after its allocation. Run it "
+            "with ATOM_PD_EARLY_HANDOFF=0"
+        )
     ps = [f"P{k}" if prefill > 1 else "P" for k in range(prefill)]
     ds = [f"D{k}" if decode > 1 else "D" for k in range(decode)]
     paths = [("traffic", f"frontend-{p}", "http", admission_s + router_s) for p in ps]
@@ -801,6 +826,17 @@ def prefill_decode_table(
             width = dp_p if s in ps else dp_d
             engines[s] = (f"engine-{s}",)
             more = _frontend_engine(f"frontend-{s}", f"engine-{s}", *ipc[s[0]], width)
+        if early_handoff and s in ps:
+            more += [
+                (
+                    f"engine-{s}",
+                    f"frontend-{s}",
+                    f"{EARLY_ANSWER}#dp{r}",
+                    out_s,
+                    "thread",
+                )
+                for r in range(dp_p)
+            ]
         if decode_lead is not None and s in ps:
             # Beside each output, its finishing outputs' channel.
             more += [
@@ -867,7 +903,7 @@ def prefill_decode_table(
             for p in ps
             for stage in engines[p]
             for d in ds
-            for pair in (done if chunked or serve else ())
+            for pair in (done if chunked or serve or early_handoff else ())
         ]
         + rows,
     )
