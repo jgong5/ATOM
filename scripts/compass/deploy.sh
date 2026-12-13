@@ -169,9 +169,10 @@
 # `kv_serve`, a write-request and a write-done port a stage, the write-done
 # notice address (`compass_kv_write_done`) from a port block of its own. A
 # prefill that answers early, as ATOM reads ATOM_PD_EARLY_HANDOFF (on unless
-# 0) in each prefill instance's variables, with no chunked transfer, makes it
-# the run file's `kv_early_handoff`, with those notice addresses; every
-# prefill instance answers early or none does (runfile.answers_early).
+# 0) in this script's environment, then PREFILL_ENV, then the instance's own
+# --env, with no chunked transfer, makes it the run file's
+# `kv_early_handoff`, with those notice addresses; every prefill instance
+# answers early or none does (runfile.answers_early).
 # Each instance runs its
 # command, OUT/<name>.sh, which first writes its process id to OUT/<name>.pid;
 # one given --on as `PREFIX bash OUT/<name>.sh`, stopped as `PREFIX kill -TERM
@@ -429,9 +430,14 @@ def variables(name, on, words):
         env |= side_env(env)
     return env | dict(word.split("=", 1) for word in words)
 instances = {"prefill": [], "decode": []}
+# Each instance's variables as this script states them, its --on prefix's
+# environment aside: what `runfile.answers_early` reads ATOM_PD_EARLY_HANDOFF from.
+stated = {"prefill": [], "decode": []}
 while words:
     side, name, on, *words = words
-    instances[side].append((name, functools.partial(variables, name, on, counted())))
+    own = counted()
+    instances[side].append((name, functools.partial(variables, name, on, own)))
+    stated[side].append((name, functools.partial(variables, name, "", own)))
 args = runfile.deployment_parser().parse_args(flags)
 try:
     run = runfile.deployment(args, prefill, decode, kv_link, instances, router_args, across == "0")
@@ -442,7 +448,7 @@ try:
         # ids by reference (run.spec): inline unless --ids-by-ref asks.
         if args.ids_by_ref is None:
             run[compass_run.IDS_BY_REF] = False
-    early = runfile.answers_early(instances, chunked)
+    early = runfile.answers_early(stated, chunked)
     if early:
         run[compass_run.KV_EARLY_HANDOFF] = True
         # Its table refuses what the run cannot serve, before any instance starts.
