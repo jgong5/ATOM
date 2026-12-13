@@ -180,10 +180,11 @@ Muse Spark Open's (`atom.models.muse_spark`), its residual stream in fp32:
 - `MuseRMSNorm`: one pass over its width, the fp32 stream a layer's input
   and feed-forward norms read at bf16's bytes, a lower bound. The MoE
   block's `post_expert_norm`, which `post_expert_combine` runs on each
-  token's `top_k` expert outputs before their weighted sum: one pass over
-  them, which their copy writes and the combine reads, the token's row the
-  copy reads and the sum writes left out; where the experts are TP-sharded,
-  after their all-reduce over the TP group.
+  token's `top_k` expert outputs before their weighted sum: one pass over a
+  token's `top_k` slots, the combine's read of the experts' outputs and the
+  write of the copies the experts read, the token's row the copy reads and
+  the sum writes left out; where the experts are TP-sharded, after the
+  all-reduce of their outputs over the TP group.
 - `MuseResidualGate`: the fp32 stream read and written, the sub-layer's
   bf16 output read (`residual_gate`).
 - `MuseSparkAttention`, priced and then gone into: its weightless Q and K
@@ -196,9 +197,10 @@ Muse Spark Open's (`atom.models.muse_spark`), its residual stream in fp32:
 - `MuseSparkLMHead`: an LM head as its base class's, its fp32 logits
   written and gathered at bf16's bytes, a lower bound.
 
-The weightless norms of the embedding and of each attention output, the
-routing's sigmoid and top k, and the logits' softcap, tensor operations in
-forwards and no module's, are left out of this lower bound.
+The weightless norms of the embedding and of each attention sub-layer's
+output, the casts between the fp32 stream and bf16, the routing's sigmoid
+and top k, and the logits' softcap, tensor operations in forwards and no
+module's, are left out of this lower bound.
 
 On a prefill that replays its decoder (`replay`), its layers after the first
 decoder layer run on each finishing request's last window of rows, the last
@@ -1100,8 +1102,10 @@ def _classify(module, name, parent):
         if not _first_stage():
             return NOTHING
         return Module(name, "embedding", (weight.shape[1],), ranks=module.tp_size)
-    fp32 = _is(module, "torch.nn.modules.linear.Linear", MUSE_ROUTER)
-    if fp32 and weight.dtype == torch.float32:
+    if (
+        _is(module, "torch.nn.modules.linear.Linear", MUSE_ROUTER)
+        and weight.dtype == torch.float32
+    ):
         # Its input cast to fp32, its output fp32 (GLM-5-Next's router gate,
         # Muse Spark's router).
         dims = (weight.shape[0], weight.shape[1])
