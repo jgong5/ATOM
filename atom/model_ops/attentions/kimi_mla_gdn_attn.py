@@ -918,8 +918,7 @@ class _KimiMLAGDNCommon(PageUnitGeometryMixin, GDNStateMixin):
 
 
 class KimiAiterMLAGDNMetadataBuilder(_KimiMLAGDNCommon, AiterMLAMetadataBuilder):
-    def _supports_dcp_index_staging(self) -> bool:
-        return False
+    pass
 
 
 class KimiTritonMLAGDNMetadataBuilder(_KimiMLAGDNCommon, TritonMLAMetadataBuilder):

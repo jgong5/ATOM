@@ -1798,6 +1798,10 @@ class MooncakeConnector(KVConnectorBase):
     # paths; register_kv_caches sets the instance values.
     _kv_staging: torch.Tensor | None = None
     _landing: LandingReceiver | None = None
+    # Rows of one index page the index staging plan counts in
+    # (`KVTransferTensors.index_staging_page_rows`), 0 for one a token: the
+    # block size (`_index_page_rows`).
+    _index_staging_page_rows: int = 0
 
     def _rdma_chunk_units(self, unit_bytes: int) -> int:
         """Units per MR chunk of a region registered by ``_rdma_chunk_sizes``.
@@ -1912,6 +1916,7 @@ class MooncakeConnector(KVConnectorBase):
         if tt.index_staging_region is not None:
             self._index_staging_pool_size = tt.index_staging_pool_size
             self._index_staging_chunk_pages = tt.index_staging_chunk_pages
+            self._index_staging_page_rows = tt.index_staging_page_rows
             self._index_staging_slots = SlotPool(
                 tt.index_staging_pool_size,
                 "Index staging pool exhausted (size=%d), waiting for a slot",
@@ -3976,24 +3981,7 @@ class MooncakeConnector(KVConnectorBase):
             stages_token_units = (
                 self._kv_staging is not None and kv_cache_ready_event is not None
             )
-            stages_sharded_index = (
-                interleave < self.block_size
-                and INDEX_CACHE_ROLE in self._block_region_roles
-            )
-            if stages_sharded_index and (
-                interleave != 1
-                or self.block_size % 16
-                or self._prepare_sharded_index is None
-                or self._gather_sharded_index is None
-                or self._index_staging_chunk_pages <= 0
-            ):
-                raise RuntimeError(
-                    "Sharded preshuffled DSA index transfer requires "
-                    "interleave=1, a block size divisible by 16, and producer "
-                    "index staging; got "
-                    f"{interleave=}, block_size={self.block_size}, "
-                    f"has_staging={self._gather_sharded_index is not None and self._prepare_sharded_index is not None}."
-                )
+            stages_sharded_index = self._stages_sharded_index(interleave)
 
         staged_regions: list[tuple[int, int, int]] = []
         staged_token_regions: list[int] = []
@@ -4093,41 +4081,120 @@ class MooncakeConnector(KVConnectorBase):
             ):
                 return False
         if staged_regions:
-            if kv_cache_ready_event is None:
-                raise RuntimeError(
-                    "Missing prefill KV-cache ready event for staged DSA index transfer"
-                )
-            # Wait only for this request's prefill writes; unrelated GPU work
-            # can continue on other streams while the staging stream is blocked.
-            stream = self._send_worker_stream()
-            stream.wait_event(kv_cache_ready_event)
-            for dst_start in range(
-                0, len(dst_block_ids), self._index_staging_chunk_pages
-            ):
-                dst_chunk = dst_block_ids[
-                    dst_start : dst_start + self._index_staging_chunk_pages
-                ]
-                chunk_plan = sharded_plan.slice_pages(
-                    dst_start, dst_start + len(dst_chunk)
-                )
-                # On the gathers' stream: the uploads wait for this request's ready
-                # event, not the forward, and the gathers run after the index kernels.
-                with torch.cuda.stream(stream):
-                    gather_indices = self._prepare_sharded_index(chunk_plan)
+            return self._execute_staged_index_regions(
+                request_data,
+                target,
+                src_block_ids,
+                dst_block_ids,
+                staged_regions,
+                req_id,
+                kv_cache_ready_event,
+                engine=engine,
+                deadline=deadline,
+            )
+        return True
 
-                for region_idx, dst_base, bpb in staged_regions:
-                    if not self._execute_staged_index_layer_chunk(
-                        target,
-                        region_idx,
-                        dst_base,
-                        bpb,
-                        dst_chunk,
-                        req_id,
-                        gather_indices,
-                        engine=engine,
-                        deadline=deadline,
-                    ):
-                        return False
+    def _stages_sharded_index(self, interleave: int) -> bool:
+        """Whether this unsharded producer stages its index pages for a DCP
+        consumer at `interleave`: where it publishes index regions and the
+        consumer holds less than a block a rank; refused where it cannot
+        (an interleave above one row, a page not of whole 16-row tiles, no
+        producer staging)."""
+        if (
+            interleave >= self.block_size
+            or INDEX_CACHE_ROLE not in self._block_region_roles
+        ):
+            return False
+        if (
+            interleave != 1
+            or self._index_page_rows() % 16
+            or self._prepare_sharded_index is None
+            or self._gather_sharded_index is None
+            or self._index_staging_chunk_pages <= 0
+        ):
+            raise RuntimeError(
+                "Sharded preshuffled DSA index transfer requires "
+                "interleave=1, index pages of whole 16-row tiles, and producer "
+                "index staging; got "
+                f"{interleave=}, page_rows={self._index_page_rows()}, "
+                f"has_staging={self._gather_sharded_index is not None and self._prepare_sharded_index is not None}."
+            )
+        return True
+
+    def _index_page_rows(self) -> int:
+        """Rows of one index page: `_index_staging_page_rows`, or the block
+        size where that is 0 (a row a token)."""
+        return self._index_staging_page_rows or self.block_size
+
+    def _consumer_dcp_index_plan(
+        self, request_data: dict, src_block_ids: list[int], dst_block_ids: list[int]
+    ) -> DCPShardPlan:
+        """The index-row plan an unsharded producer stages for a DCP consumer:
+        `_consumer_dcp_plan` over the rows of an index page
+        (`index_staging_page_rows`) in place of a block's tokens. A row a
+        token is the token plan; GLM-5.3-Flash's row a pool puts pool ``g`` on
+        rank ``g % W`` at local pool ``g // W``, as its DCP decode holds them
+        (`atom.model_ops.glm5_next.dcp`)."""
+        return build_dcp_shard_plan(
+            src_block_ids,
+            block_size=self._index_page_rows(),
+            dcp_size=request_data["consumer_dcp_size"],
+            dcp_rank=request_data["consumer_dcp_rank"],
+            interleave_size=request_data.get("consumer_dcp_interleave", 1),
+            dst_pages=len(dst_block_ids),
+        )
+
+    def _execute_staged_index_regions(
+        self,
+        request_data: dict,
+        target: str,
+        src_block_ids: list[int],
+        dst_block_ids: list[int],
+        staged_regions: list[tuple[int, int, int]],
+        req_id: str,
+        kv_cache_ready_event: torch.cuda.Event | None,
+        *,
+        engine=None,
+        deadline: float | None = None,
+    ) -> bool:
+        """Write each index region of `staged_regions` (region, consumer base,
+        bytes a page) into the DCP consumer's pages, staged a chunk of
+        destination pages at a time on the index-row plan
+        (`_consumer_dcp_index_plan`)."""
+        if kv_cache_ready_event is None:
+            raise RuntimeError(
+                "Missing prefill KV-cache ready event for staged DSA index transfer"
+            )
+        index_plan = self._consumer_dcp_index_plan(
+            request_data, src_block_ids, dst_block_ids
+        )
+        # Wait only for this request's prefill writes; unrelated GPU work
+        # can continue on other streams while the staging stream is blocked.
+        stream = self._send_worker_stream()
+        stream.wait_event(kv_cache_ready_event)
+        for dst_start in range(0, len(dst_block_ids), self._index_staging_chunk_pages):
+            dst_chunk = dst_block_ids[
+                dst_start : dst_start + self._index_staging_chunk_pages
+            ]
+            chunk_plan = index_plan.slice_pages(dst_start, dst_start + len(dst_chunk))
+            # On the gathers' stream: the uploads wait for this request's ready
+            # event, not the forward, and the gathers run after the index kernels.
+            with torch.cuda.stream(stream):
+                gather_indices = self._prepare_sharded_index(chunk_plan)
+
+            for region_idx, dst_base, bpb in staged_regions:
+                if not self._execute_staged_index_layer_chunk(
+                    target,
+                    region_idx,
+                    dst_base,
+                    bpb,
+                    dst_chunk,
+                    req_id,
+                    gather_indices,
+                    engine=engine,
+                    deadline=deadline,
+                ):
+                    return False
         return True
 
     def _make_page_plan(
@@ -4644,10 +4711,18 @@ class MooncakeConnector(KVConnectorBase):
         # the block-only path does.
         consumer_dcp_size = max(1, request_data.get("consumer_dcp_size", 1))
         sharded_runs = None
+        # Index pages a DCP consumer holds a row at a time per rank are staged
+        # after the blocks (`_execute_staged_index_regions`), as the block-only
+        # path stages them.
+        stages_sharded_index = False
+        staged_index_regions: list[tuple[int, int, int]] = []
         if consumer_dcp_size > 1 and self.dcp_size == 1:
             sharded_runs = self._consumer_dcp_plan(
                 request_data, src_block_ids, dst_block_ids
             ).token_runs(dst_block_ids)
+            stages_sharded_index = self._stages_sharded_index(
+                request_data.get("consumer_dcp_interleave", 1)
+            )
         deadline = request_data.get("_deadline")
         batch = _RdmaBatch(
             lambda srcs, dsts, lens: self._rdma_write(
@@ -4670,6 +4745,12 @@ class MooncakeConnector(KVConnectorBase):
         for region_idx, (src_base, bpb) in enumerate(regions):
             cidx = block_cmap[region_idx]
             dst_base = consumer_block_addrs[cidx]
+            if (
+                stages_sharded_index
+                and self._block_region_roles[region_idx] == INDEX_CACHE_ROLE
+            ):
+                staged_index_regions.append((region_idx, dst_base, bpb))
+                continue
             if sharded_runs is None:
                 dst_bpb = consumer_block_bpb[cidx]
                 if dst_bpb == bpb:
@@ -4693,8 +4774,21 @@ class MooncakeConnector(KVConnectorBase):
                 logger.error("[PRODUCER] block transfer failed for req %s", req_id)
                 return False
 
+        def write_staged_index() -> bool:
+            return not staged_index_regions or self._execute_staged_index_regions(
+                request_data,
+                target,
+                src_block_ids,
+                dst_block_ids,
+                staged_index_regions,
+                req_id,
+                kv_cache_ready_event,
+                engine=engine,
+                deadline=deadline,
+            )
+
         if blocks_only:
-            return batch.flush()
+            return batch.flush() and write_staged_index()
 
         # SWA ring transfer: every row of a live slot crosses the wire.
         # Catch the case where regions exist but no slot was sent.
@@ -4733,6 +4827,8 @@ class MooncakeConnector(KVConnectorBase):
 
         if not batch.flush():
             logger.error("[PRODUCER] block transfer failed for req %s", req_id)
+            return False
+        if not write_staged_index():
             return False
 
         # ---- Phase 2: Slot transfer ----

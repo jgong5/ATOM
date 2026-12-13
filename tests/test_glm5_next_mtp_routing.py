@@ -57,8 +57,9 @@ def test_glm5_next_allows_mtp_but_rejects_unimplemented_parallel_modes():
 
 def test_glm5_next_serves_dcp_with_mtp_and_names_what_it_does_not_combine_with():
     """DCP runs the pooled indexer sharded a pool per rank, a speculative
-    verify and an MTP draft's too; a block-level interleave and a KV transfer
-    connector under it are refused by name, PCP and TBO as before."""
+    verify and an MTP draft's too, on a Mooncake decode as well; a block-level
+    interleave and any other KV transfer connector under it are refused by
+    name, PCP and TBO as before."""
     config = SimpleNamespace(
         speculative_config=None,
         prefill_context_parallel_size=1,
@@ -73,11 +74,27 @@ def test_glm5_next_serves_dcp_with_mtp_and_names_what_it_does_not_combine_with()
     config.speculative_config = object()
     assert _glm5_next_unsupported_features(config) == []
 
+    # A Mooncake decode, or Compass's simulated one, receives the pools laid
+    # out a pool per rank; a prefill, MoRIIO and an offload tier do not.
+    for name in ("mooncake", "Compass"):
+        config.kv_transfer_config = {"kv_connector": name, "kv_role": "kv_consumer"}
+        assert _glm5_next_unsupported_features(config) == []
+    refused = "DCP with a KV transfer connector other than a Mooncake decode's"
+    for other in (
+        {"kv_connector": "mooncake"},
+        {"kv_connector": "mooncake", "kv_role": "kv_producer"},
+        {"kv_connector": "moriio", "kv_role": "kv_consumer"},
+        {"kv_connector": "lmcache_offload", "kv_role": "kv_consumer"},
+        {"kv_connector": "multi", "connectors": [{"kv_connector": "mooncake"}]},
+    ):
+        config.kv_transfer_config = other
+        assert _glm5_next_unsupported_features(config) == [refused]
+
     config.dcp_config.interleave_size = 4
     config.kv_transfer_config = {"kv_connector": "mooncake"}
     assert _glm5_next_unsupported_features(config) == [
         "DCP with dcp_config.interleave_size > 1",
-        "DCP with a KV transfer connector",
+        refused,
     ]
 
     # Those two are DCP's alone: without it they pass.

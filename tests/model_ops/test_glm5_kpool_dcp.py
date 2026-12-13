@@ -12,7 +12,10 @@ glue hands the kernels each rank's own pools, a plain decode's request, a
 speculative verify's query token and an MTP layer's row alike. A speculative
 step (a verify, an MTP draft step) writes each pool it closes on its owner
 alone, and the ranks' owned positions are together the single-rank verify's
-selection. The production functions that sit in GPU-importing modules
+selection. A P/D decode under DCP receives from a prefill without DCP its
+tokens, its pools at the slots it reads them from, and the KDA state and the
+kpool tail whole (Mooncake's two-phase write, the index pages staged on the
+plan over a page's pool rows). The production functions that sit in GPU-importing modules
 (`kpool.pool_slot_mapping`, `indexer._dcp_decode_pools`,
 `indexer._dcp_speculative_kpool_indexer`,
 `speculative.write_speculative_pools`, the builder's decode-row decisions)
@@ -22,6 +25,7 @@ kernels stood in by torch; the GPU run checks the kernels.
 
 import ast
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -567,3 +571,247 @@ def test_a_pooled_indexer_publishes_its_dcp_decode_rows_at_the_running_width():
     assert decide(1, 4) == (True, True, 5)
     assert decide(1, 1) == (True, True, 5)
     assert decide(1, 1, sparse=False)[:2] == (False, False)
+
+
+# ---------------------------------------------------------------------------
+# P/D: a prefill without DCP pushes a request into a DCP decode (Mooncake's
+# `_execute_block_slot_transfer`, the hybrid's two-phase write). The stub NIC
+# copies bytes within one address space and the index staging gather runs on
+# the CPU, so each case checks what lands where the decode reads it.
+# ---------------------------------------------------------------------------
+
+TOKEN_BYTES = 8  # one MLA row here; GLM-5.3's is 576
+HEAD, ALIGNED = 32, 48  # an index key's dims, and its row with the fp32 scale
+PAGE = ROWS * ALIGNED  # a block's index page: ROWS pools
+MLA_BPB = BLOCK * TOKEN_BYTES
+STATE_BPS, TAIL_BPS = 16, 32  # a KDA state unit and a kpool tail unit
+SRC_SLOT, DST_SLOT, SLOTS = 5, 3, 8
+NB_SRC, NB_DST, CHUNK = 24, 6, 256
+SRC_MLA = 0
+SRC_INDEX = SRC_MLA + NB_SRC * MLA_BPB
+SRC_STATE = SRC_INDEX + NB_SRC * PAGE
+SRC_TAIL = SRC_STATE + SLOTS * STATE_BPS
+STAGING = SRC_TAIL + SLOTS * TAIL_BPS
+DST_MLA = STAGING + CHUNK * PAGE
+DST_INDEX = DST_MLA + NB_DST * MLA_BPB
+DST_STATE = DST_INDEX + NB_DST * PAGE
+DST_TAIL = DST_STATE + SLOTS * STATE_BPS
+MEM = DST_TAIL + SLOTS * TAIL_BPS
+
+
+def _key(block, row, col):
+    """Byte `col` of the pooled key in row `row` of producer block `block`."""
+    return (block * 37 + row * 11 + col) % 251
+
+
+def _key_offset(row, col):
+    """Where a page keeps a key byte: MFMA preshuffled 16 x 16 tiles."""
+    return (col // 16) * 256 + row * 16 + col % 16
+
+
+class _ByteNic:
+    def __init__(self):
+        self.mem = np.zeros(MEM, dtype=np.uint8)
+
+    def write(self, _target, src, dst, sizes, *_args, **_kwargs):
+        for s, d, n in zip(src, dst, sizes):
+            self.mem[d : d + n] = self.mem[s : s + n].copy()
+        return True
+
+
+def _fill_producer(mem):
+    """Every MLA token row, index key, scale and state byte distinct."""
+    for block in range(NB_SRC):
+        for token in range(BLOCK):
+            at = SRC_MLA + block * MLA_BPB + token * TOKEN_BYTES
+            mem[at : at + TOKEN_BYTES] = (block * BLOCK + token) % 251 + 1
+        page = mem[SRC_INDEX + block * PAGE : SRC_INDEX + (block + 1) * PAGE]
+        for row in range(ROWS):
+            for col in range(HEAD):
+                page[_key_offset(row, col)] = _key(block, row, col)
+        scales = page[ROWS * HEAD : ROWS * (HEAD + 4)].view(np.float32)
+        scales[:] = block * 1000 + np.arange(ROWS)
+    mem[SRC_STATE:STAGING] = np.arange(STAGING - SRC_STATE) % 249 + 3
+
+
+def _producer(world, rank, nic):
+    """Producer TP rank `rank` of `world` without DCP: an MLA layer, its
+    index layer, a KDA state region and the kpool tail, replicated."""
+    from atom.kv_transfer.disaggregation.index_staging import (
+        gather_dcp_preshuffled_index_pages,
+        prepare_dcp_index_gather_indices,
+    )
+    from atom.kv_transfer.disaggregation.types import INDEX_CACHE_ROLE, MLA_KV_ROLE
+
+    mc = pytest.importorskip(
+        "atom.kv_transfer.disaggregation.mooncake.mooncake_connector"
+    )
+    index = nic.mem[SRC_INDEX:SRC_STATE]
+    source = torch.from_numpy(index).view(NB_SRC, ROWS, ALIGNED)
+    staging = torch.from_numpy(nic.mem[STAGING:DST_MLA]).view(1, CHUNK, PAGE)
+
+    def gather(region_idx, indices, pool_idx):
+        assert region_idx == 1
+        pages = gather_dcp_preshuffled_index_pages(
+            source, staging[pool_idx], indices, HEAD, ROWS, 1
+        )
+        return STAGING + pool_idx * CHUNK * PAGE, pages
+
+    c = object.__new__(mc.MooncakeConnector)
+    c.dcp_size, c.block_size, c.pp_size = 1, BLOCK, 1
+    c.tp_size, c.tp_rank = world, rank
+    c._num_local_layers, c._start_layer = 1, 0
+    c._fp4_index_layout, c._block_unit_specs = False, None
+    c._block_regions = [(SRC_MLA, MLA_BPB), (SRC_INDEX, PAGE)]
+    c._per_block_bytes_list = [MLA_BPB, PAGE]
+    c._block_region_roles = [MLA_KV_ROLE, INDEX_CACHE_ROLE]
+    c._block_head_major_runs = [None, None]
+    c._block_region_consumer_indices = None
+    c._swa_block_regions = []
+    c._slot_regions = [(SRC_STATE, STATE_BPS), (SRC_TAIL, TAIL_BPS)]
+    c._slot_region_consumer_indices = None
+    c._slot_region_tp_segments = [(STATE_BPS,), None]
+    c._slot_region_tp_replicated = [False, True]
+    c._gather_slot = None
+    c._rdma_write = nic.write
+    c._index_staging_page_rows = ROWS
+    c._index_staging_chunk_pages = CHUNK
+    c._index_staging_slots = mc.SlotPool(1)
+    c._prepare_sharded_index = lambda plan: prepare_dcp_index_gather_indices(
+        plan, torch.device("cpu")
+    )
+    c._gather_sharded_index = gather
+    stream = SimpleNamespace(wait_event=lambda _event: None, synchronize=lambda: None)
+    c._send_worker_stream = lambda: stream
+    return mc, c
+
+
+def _dcp_decode_request(world, rank):
+    from atom.kv_transfer.disaggregation.types import INDEX_CACHE_ROLE, MLA_KV_ROLE
+
+    return {
+        "consumer_block_base_addrs": [DST_MLA, DST_INDEX],
+        "consumer_block_bpb": [MLA_BPB, PAGE],
+        "consumer_region_roles": [MLA_KV_ROLE, INDEX_CACHE_ROLE],
+        "consumer_slot_base_addrs": [DST_STATE, DST_TAIL],
+        "consumer_slot_bps": [STATE_BPS, TAIL_BPS],
+        "dst_slot_index": DST_SLOT,
+        "consumer_dcp_size": world,
+        "consumer_dcp_rank": rank,
+        "consumer_dcp_interleave": 1,
+        "consumer_tp_size": world,
+        "consumer_tp_rank": rank,
+    }
+
+
+def _pd_transfer(world, rank, length, monkeypatch):
+    """Move a `length`-token prompt to DCP rank `rank` of `world`: the NIC's
+    memory before and after, and the producer's and decode's block tables."""
+    nic = _ByteNic()
+    _fill_producer(nic.mem)
+    mc, producer = _producer(world, rank, nic)
+    monkeypatch.setattr(mc.torch.cuda, "stream", lambda _stream: nullcontext())
+    blocks = -(-length // BLOCK)
+    rng = np.random.default_rng(100 * world + rank)
+    src = [int(b) for b in rng.permutation(NB_SRC)[:blocks]]
+    dst = [int(b) for b in rng.permutation(NB_DST)[: -(-blocks // world)]]
+    before = nic.mem.copy()
+    assert mc.MooncakeConnector._execute_block_slot_transfer(
+        producer,
+        _dcp_decode_request(world, rank),
+        "consumer:1234",
+        src,
+        dst,
+        {"slot_index": SRC_SLOT},
+        "req-1",
+        kv_cache_ready_event=object(),
+    )
+    return before, nic.mem, src, dst
+
+
+@pytest.mark.parametrize("world", WORLDS)
+@pytest.mark.parametrize("last_rank", [False, True])
+def test_a_dcp_decode_receives_its_tokens_its_pools_and_the_whole_state(
+    world, last_rank, monkeypatch
+):
+    """A prompt of 2W blocks and 38 tokens, its last pool open: DCP rank r
+    holds token t where t % W == r, at its local position t // W; pool g where
+    g % W == r, at the slot its decode reads local pool g // W from
+    (`owned_local_pools`, `kpool.pool_slot_mapping`), keys and scale as the
+    producer pooled them; the KDA state and the kpool tail whole. Nothing
+    else of the decode's memory is written."""
+    pool_slot_mapping = _production("kpool", "pool_slot_mapping", {"torch": torch})
+    rank = world - 1 if last_rank else 0
+    length = 2 * world * BLOCK + 38
+    before, after, src, dst = _pd_transfer(world, rank, length, monkeypatch)
+
+    written = np.zeros(MEM, dtype=bool)
+    written[STAGING:DST_MLA] = True  # the producer's scratch
+    for t in range(rank, length, world):
+        local = t // world
+        at = DST_MLA + dst[local // BLOCK] * MLA_BPB + local % BLOCK * TOKEN_BYTES
+        was = SRC_MLA + src[t // BLOCK] * MLA_BPB + t % BLOCK * TOKEN_BYTES
+        assert (after[at : at + TOKEN_BYTES] == before[was : was + TOKEN_BYTES]).all()
+    for page in dst:  # every token row of a destination page, past the prompt too
+        written[DST_MLA + page * MLA_BPB : DST_MLA + (page + 1) * MLA_BPB] = True
+
+    closed = torch.arange(length // POOL)
+    local = dcp.owned_local_pools(closed, rank, world)
+    table = torch.tensor([dst], dtype=torch.int32)
+    slots = pool_slot_mapping(table, local, torch.zeros_like(closed), ROWS)
+    held = dcp.local_pool_counts(torch.tensor([len(closed)]), rank, world)
+    assert int((slots >= 0).sum()) == int(held)
+    for pool, slot in zip(closed.tolist(), slots.tolist()):
+        if slot < 0:
+            continue
+        at = DST_INDEX + slot // ROWS * PAGE
+        page, row, block = after[at : at + PAGE], slot % ROWS, src[pool // ROWS]
+        keys = [int(page[_key_offset(row, col)]) for col in range(HEAD)]
+        assert keys == [_key(block, pool % ROWS, col) for col in range(HEAD)]
+        scale = page[ROWS * HEAD : ROWS * (HEAD + 4)].view(np.float32)[row]
+        assert scale == block * 1000 + pool % ROWS
+    for page in dst:
+        written[DST_INDEX + page * PAGE : DST_INDEX + (page + 1) * PAGE] = True
+
+    for src_at, dst_at, unit in (
+        (SRC_STATE, DST_STATE, STATE_BPS),
+        (SRC_TAIL, DST_TAIL, TAIL_BPS),
+    ):
+        landed = slice(dst_at + DST_SLOT * unit, dst_at + (DST_SLOT + 1) * unit)
+        sent = slice(src_at + SRC_SLOT * unit, src_at + (SRC_SLOT + 1) * unit)
+        assert (after[landed] == before[sent]).all()
+        written[landed] = True
+    assert (after[~written] == before[~written]).all()
+
+
+def test_the_index_plan_counts_in_the_rows_of_a_page():
+    """A page of a row a pool is staged on the plan over its rows, pool g on
+    rank g % W; a page of a row a token (DSA, GLM-5.3 unpooled) on the token
+    plan; a page that is not of whole 16-row tiles is refused."""
+    from atom.kv_transfer.disaggregation.sharded_transfer import build_dcp_shard_plan
+
+    _, producer = _producer(4, 1, _ByteNic())
+    request = _dcp_decode_request(4, 1)
+    src, dst = [3, 0, 7, 5, 2], [4, 1]
+
+    pools = producer._consumer_dcp_index_plan(request, src, dst)
+    assert pools.block_size == ROWS
+    global_pool = np.arange(2 * ROWS) * 4 + 1
+    valid = global_pool // ROWS < len(src)
+    assert (pools.valid == valid).all()
+    from_block = np.take(src, global_pool[valid] // ROWS)
+    assert (pools.src_block_id_per_run[valid] == from_block).all()
+    assert (pools.src_token[valid] == global_pool[valid] % ROWS).all()
+
+    producer._index_staging_page_rows = 0  # a row a token
+    tokens = producer._consumer_dcp_index_plan(request, src, dst)
+    expect = build_dcp_shard_plan(
+        src, block_size=BLOCK, dcp_size=4, dcp_rank=1, dst_pages=2
+    )
+    assert (tokens.src_token == expect.src_token).all()
+    assert (tokens.valid == expect.valid).all()
+
+    assert producer._stages_sharded_index(1)
+    producer._index_staging_page_rows = 8
+    with pytest.raises(RuntimeError, match="16-row tiles"):
+        producer._stages_sharded_index(1)

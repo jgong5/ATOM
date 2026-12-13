@@ -1593,15 +1593,6 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
             **indexer,
         )
 
-    def _supports_dcp_index_staging(self) -> bool:
-        """Whether producer index pages can be gathered into DCP consumer pages.
-
-        The gather reconstructs scheduler-block MFMA tiles from token-granular
-        physical pages. Hybrid KDA builders whose index cache is already
-        scheduler-block indexed (and may compress tokens) override this.
-        """
-        return True
-
     def allocate_kv_cache_tensors(self, *, blocks: int, buf) -> dict:
         """Allocate this model's MLA pool inside the runner's paged region.
 
@@ -1923,22 +1914,23 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
         index_staging_chunk_pages = 0
         prepare_sharded_index = None
         gather_sharded_index = None
+        # A block's index page holds a row a token, or a row a pool where the
+        # indexer pools keys (GLM-5.3-Flash): a DCP consumer holds either a
+        # row at a time per rank in turn, so the staging plan counts in rows.
+        index_page_rows = self._index_rows_per_block() if index_tensors else 0
         if (
             index_tensors
             and getattr(self, "dcp_world_size", None) == 1
             and mooncake_pd_producer_configured(runner.config)
-            and self._supports_dcp_index_staging()
         ):
             # A Mooncake P/D producer can receive requests from a DCP
             # consumer whose index cache is sharded below one MFMA tile. Keep a
             # small per-send-thread pool that repacks one index layer at a time;
             # latent MLA pages continue to transfer directly.
-            scheduler_block_size = runner.config.kv_cache_block_size
-            if scheduler_block_size % 16:
+            if index_page_rows % 16:
                 raise RuntimeError(
-                    "Preshuffled DSA index P/D staging requires "
-                    "kv_cache_block_size divisible by 16, got "
-                    f"{scheduler_block_size}"
+                    "Preshuffled DSA index P/D staging requires index pages of "
+                    f"a multiple of 16 rows, got {index_page_rows}"
                 )
             index_staging_pool_size = _index_staging_pool_size(runner.config)
             index_staging_chunk_pages = 256
@@ -1981,7 +1973,7 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
                     slot,
                     indices,
                     index_head_dim,
-                    runner.config.kv_cache_block_size,
+                    index_page_rows,
                     1,
                 )
                 return slot.data_ptr(), pages
@@ -1994,6 +1986,7 @@ class AiterMLAMetadataBuilder(CommonAttentionBuilder):
             index_staging_chunk_pages=index_staging_chunk_pages,
             prepare_sharded_index=prepare_sharded_index,
             gather_sharded_index=gather_sharded_index,
+            index_staging_page_rows=index_page_rows,
             # MLA's latent projection is replicated across TP. Sparse MLA's
             # index-key projection/cache is replicated as well; only the query
             # heads and absorbed KV-B/output projections are TP-sharded.
