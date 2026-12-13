@@ -1726,11 +1726,14 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     blocks, read off the plan as the builder's regions carry it: DeepSeek-V4's
     planned slot entry, with the blocks; one unit of each of Kimi's KDA state
     regions (`state_slot_regions`), after them, its GDN state entry without the
-    kpool tail plus ReplaySSM's int32 cursor; none for any other builder. A
-    Qwen GDN hybrid plans a slot its regions do not carry. DeepSeek-V4.1's
-    builder is not V4's, but publishes the request's whole STATE slot as one
-    slot-indexed region beside its PAGE units (`get_kv_transfer_tensors`'s
-    ``slot_regions``), so it moves the planned slot entry as V4's does."""
+    kpool tail plus ReplaySSM's int32 cursor; one unit of each of
+    Qwen3.8-Flash-Next's GDN and PLE state regions, after them, its planned
+    slot entry (GDN's and PLE's, one class) plus the cursor; none for any other
+    builder. A Qwen3.5 or Qwen3-Next GDN hybrid plans a slot its regions do not
+    carry. DeepSeek-V4.1's builder is not V4's, but publishes the request's
+    whole STATE slot as one slot-indexed region beside its PAGE units
+    (`get_kv_transfer_tensors`'s ``slot_regions``), so it moves the planned
+    slot entry as V4's does."""
     from atom.model_engine.kv_block import STATE_SLOT_CLASS
     from atom.model_ops.attentions.deepseek_v4_attn import (
         DeepseekV4AttentionMetadataBuilder,
@@ -1749,6 +1752,12 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     if isinstance(builder, _KimiMLAGDNCommon):
         cursor = torch.int32.itemsize if builder.replayssm else 0
         return GDNStateMixin.state_spec(builder).entry_bytes + cursor, True
+    # Loaded with Qwen3.8's backend, which ATOM resolves before the model is
+    # built; its module imports Triton and AITER, which no other model needs.
+    qwen = sys.modules.get("atom.model_ops.attentions.qwen4_exp_attn")
+    if qwen is not None and isinstance(builder, qwen.Qwen4ExpMetadataBuilder):
+        cursor = torch.int32.itemsize if builder.replayssm else 0
+        return runner.pool_plan.entry_bytes[STATE_SLOT_CLASS] + cursor, True
     return 0, False
 
 
