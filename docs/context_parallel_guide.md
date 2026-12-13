@@ -272,9 +272,10 @@ existing TP ranks, so `world = tp` and `tp` must be divisible by `dcp`.
 > all-gathered and merged -- a speculative verify's query rows and an MTP
 > draft step's alike -- and a sparse prefill gathers its pools' shards
 > (`atom/model_ops/glm5_next/dcp.py`). A Mooncake P/D decode under DCP takes
-> a prefill without DCP: the prefill stages its pooled index pages a pool per
-> rank in turn (`MooncakeConnector._consumer_dcp_index_plan`). Under DCP it
-> refuses `interleave_size > 1` and every other KV transfer connector
+> a prefill without DCP, a TP1 PP4 one included: the prefill stages its pooled
+> index pages a pool per rank in turn
+> (`MooncakeConnector._consumer_dcp_index_plan`). Under DCP it refuses
+> `interleave_size > 1` and every other KV transfer connector
 > (`recipes/GLM-5.3-Flash.md` §9, §10).
 >
 > **DSA + DCP + MTP.** Speculative decode (MTP, `q > 1`) works with sparse

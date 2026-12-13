@@ -481,8 +481,8 @@ block-level interleave, and KV transfer but a Mooncake decode's (§10).
 
 ## 10. Prefill / decode disaggregation
 
-One TP4 prefill and one TP4 decode, both with MTP3, over Mooncake; the decode
-may run DCP (`-dcp 4`). Both sides run the same model and spec config: the
+One prefill (TP4, or TP1 PP4) and one TP4 decode, both with MTP3, over
+Mooncake; the decode may run DCP (`-dcp 4`). Both sides run the same model and spec config: the
 state slot (KDA state and the kpool tail, below) and the draft's KV rows are
 the same width on both.
 
@@ -506,8 +506,10 @@ the pooled index keys a pool per rank in turn, 16 of a rank's pools a block,
 so the prefill stages its index pages on the plan over a page's pool rows
 (`MooncakeConnector._consumer_dcp_index_plan`): pool g lands on rank g % 4 at
 local pool g // 4, the slot the decode reads it from. The MLA latent moves a
-token per rank in turn, as for every DCP decode. A prefill under DCP, MoRIIO
-and chunked transfer into a DCP decode are refused.
+token per rank in turn, as for every DCP decode. A TP1 PP4 prefill (InferenceX's
+shape, `-tp 1 -pp 4`) feeds the same decode: each stage writes its own layers'
+pages, index pages and kpool tails, placed by layer. A prefill under DCP,
+MoRIIO and chunked transfer into a DCP decode are refused.
 
 Measured 2026-12-13 on one AAC MI355X node (mi355-gpu-44), the prefill on GPUs
 0-3 and the decode on 4-7, Mooncake RDMA over matched rails
@@ -516,13 +518,14 @@ flags, the prefill eager, through atomesh; GSM8K 16-shot chat over all 1319
 questions, toks/fwd over that run, then 64 requests of 6000 in / 512 out at
 concurrency 16:
 
-| decode | flexible / strict | toks/fwd | out tok/s | mean TTFT | mean TPOT |
-| --- | --- | --- | --- | --- | --- |
-| TP4 MTP3 | 0.9659 / 0.9659 | 3.46 | 288 | 23.3 s | 3.24 ms |
-| TP4 DCP4 MTP3 | 0.9712 / 0.9719 | 3.45 | 182 | 38.6 s | 4.17 ms |
+| prefill | decode | flexible / strict | toks/fwd | out tok/s | mean TTFT | mean TPOT |
+| --- | --- | --- | --- | --- | --- | --- |
+| TP4 MTP3 | TP4 MTP3 | 0.9659 / 0.9659 | 3.46 | 288 | 23.3 s | 3.24 ms |
+| TP4 MTP3 | TP4 DCP4 MTP3 | 0.9712 / 0.9719 | 3.45 | 182 | 38.6 s | 4.17 ms |
+| TP1 PP4 MTP3 | TP4 DCP4 MTP3 | 0.9674 / 0.9682 | 3.40 | 177 | 39.1 s | 4.58 ms |
 
-Both answered the 6620-token retrieval prompt. The perf rows are bound by how
+Each answered the 6620-token retrieval prompt. The perf rows are bound by how
 the decode admits received requests, not by its kernels: every decode forward
 carried one request, a received request starting once the running one
-finished, at either width (a TP4 DCP4 MTP3 decode served alone runs 1115 out
-tok/s on this workload, §9).
+finished, at every shape (TP4 DCP4 MTP3 serving prefill and decode on the same
+four GPUs runs 1115 out tok/s on this workload, §9).
