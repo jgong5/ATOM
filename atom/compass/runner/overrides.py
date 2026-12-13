@@ -1651,16 +1651,12 @@ def publish_planned_transfer(runner: Any) -> None:
     `run.runner` gives TP rank 0 of a prefill-decode deployment and of one that
     offloads to an lmcache server: its connector prices a transfer at them, and
     LP lmcache sizes a chunk and an image. A prefill-decode deployment is
-    refused for a pipeline stage of Kimi's hybrid with a sparse MLA indexer,
-    whose regions ATOM's builder refuses to publish there
-    (`_refuse_kda_regions_across_stages`), and for an MLA builder whose sparse
-    indexer scores in FP4, whose regions no P/D backend parses
-    (`_refuse_fp4_indexer_regions`)."""
+    refused for an MLA builder whose sparse indexer scores in FP4, whose
+    regions no P/D backend parses (`_refuse_fp4_indexer_regions`)."""
     if path := getattr(runner, "compass_block_file", None):
         from atom.compass import run
 
         if run._pd_side(runner.config) is not None:
-            _refuse_kda_regions_across_stages(runner)
             _refuse_fp4_indexer_regions(runner)
         plan = runner.pool_plan
         tp = runner.config.tensor_parallel_size
@@ -1685,25 +1681,6 @@ def _saved_image_bytes(runner: Any) -> int:
     if spec is None or not stores_state_images(runner.config.state_replay_tokens):
         return 0
     return int(spec.image_bytes)
-
-
-def _refuse_kda_regions_across_stages(runner: Any) -> None:
-    """Refuse a transfer from a pipeline stage of Kimi's hybrid with a sparse
-    MLA indexer with the reason ATOM's builder gives as it refuses to publish
-    the regions there: this runner allocates no cache, so the builder is never
-    asked. A stage of one without an indexer places its MLA rows and KDA slots
-    by layer (`_pp_consumer_region_indices`) and is not refused. DeepSeek-V4's
-    builder refuses a stage too, which ATOM's pool plan has refused already."""
-    from atom.model_ops.attentions.kimi_mla_gdn_attn import _KimiMLAGDNCommon
-
-    pp = runner.config.pipeline_parallel_size
-    builder = runner.attn_metadata_builder
-    if pp > 1 and isinstance(builder, _KimiMLAGDNCommon) and runner.has_mla_indexer:
-        raise RunnerRefusal(
-            "ATOM's `_KimiMLAGDNCommon._with_kda_disagg_regions` refuses a "
-            f"prefill-decode transfer at pipeline_parallel_size {pp}: a sparse "
-            "MLA indexer's regions have no placement across stages"
-        )
 
 
 def _refuse_fp4_indexer_regions(runner: Any) -> None:
