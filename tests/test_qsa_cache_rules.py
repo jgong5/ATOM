@@ -55,7 +55,6 @@ _NO_IMAGE = "kv_connector={!r} does not read"
 @pytest.mark.parametrize(
     "kv_transfer_config, backend, error",
     [
-        ({"kv_connector": "mooncake", "kv_role": "kv_producer"}, "mooncake", _PD),
         ({"kv_connector": "moriio", "kv_role": "kv_consumer"}, "moriio", _PD),
         # No connector named: the factory defaults to moriio.
         ({"kv_role": "kv_producer"}, "moriio", _PD),
@@ -82,7 +81,6 @@ _NO_IMAGE = "kv_connector={!r} does not read"
             _PD,
         ),
         # Checked by the canonical name the connector is built from.
-        ({"kv_connector": "Mooncake", "kv_role": "kv_producer"}, "mooncake", _PD),
         ({"kv_connector": " moriio", "kv_role": "kv_consumer"}, "moriio", _PD),
         ({"kv_connector": "MoRIIO", "kv_role": "kv_consumer"}, "moriio", _PD),
         (
@@ -95,7 +93,8 @@ _NO_IMAGE = "kv_connector={!r} does not read"
 def test_kv_transfers_that_drop_the_state_are_refused(
     kv_transfer_config, backend, error
 ):
-    """A P/D peer or page-only tier would move QSA pages without GDN/PLE state."""
+    """MoRIIO, a P/D peer beside an offload tier, or a page-only tier would
+    move QSA pages without the GDN/PLE state they need."""
     with pytest.raises(ValueError, match=error.format(backend)):
         _check(kv_transfer_config)
 
@@ -131,6 +130,20 @@ _MP = {"kv_connector": "lmcache_mp", "kv_role": "offload"}
     ids=["no_transfer", "in_process", "lmcache_mp", "multi"],
 )
 def test_qwen38_runs_without_transfer_and_on_every_page_image_tier(kv_transfer_config):
+    _check(kv_transfer_config)
+
+
+@pytest.mark.parametrize(
+    "kv_transfer_config",
+    [
+        {"kv_connector": "mooncake", "kv_role": "kv_producer"},
+        {"kv_connector": "Mooncake", "kv_role": "kv_consumer"},
+    ],
+    ids=["producer", "consumer"],
+)
+def test_qwen38_runs_alone_on_mooncake_which_moves_the_state_slots(
+    kv_transfer_config,
+):
     _check(kv_transfer_config)
 
 
