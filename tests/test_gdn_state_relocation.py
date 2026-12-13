@@ -573,6 +573,80 @@ def test_kda_slot_regions_publish_their_tp_shards():
             assert sum(segments) == region.unit_bytes
 
 
+# ---- GLM-5.3-Flash's kpool tail ----------------------------------------------
+# A pooled indexer keeps the raw keys and gates of each request's pool in
+# progress in the state slot (`kpool_tail_cache`, `relocate_state_slots`). A
+# P/D decode resumes that pool from them: without them its first pool would be
+# pooled over zeros where the prompt's last keys were.
+
+TAIL_LAYERS = 2
+
+
+def with_kpool_tail(builder):
+    """A `(index layer, slot, K|gate, ring row, dim)` tail, every plane distinct."""
+    tail = torch.zeros((TAIL_LAYERS, SLOTS, 2, 4, 3))
+    for layer in range(TAIL_LAYERS):
+        for slot in range(SLOTS):
+            tail[layer, slot] = 1000 + layer * 100 + slot
+    builder.model_runner.kpool_tail_cache = tail
+    return tail
+
+
+@pytest.mark.parametrize("replayssm", [False, True])
+def test_a_pd_peer_gets_the_kpool_tail_beside_the_kda_state(replayssm):
+    """One region an indexer layer, after the KDA state and before the
+    cursor, each slot its own tail; the same on every TP rank, as the
+    replicated indexer writes it, so marked replicated with the cursor."""
+    builder = kimi_builder({"kv_connector": "mooncake"}, replayssm=replayssm)
+    tail = with_kpool_tail(builder)
+
+    tensors = builder.get_kv_transfer_tensors()
+
+    kda = (5 if replayssm else 2) * LAYERS
+    cursor = int(replayssm)
+    assert len(tensors.slot_regions) == kda + TAIL_LAYERS + cursor
+    for layer, region in enumerate(tensors.slot_regions[kda : kda + TAIL_LAYERS]):
+        assert region.unit_bytes == tail[layer, 0].numel() * tail.element_size()
+        for slot in range(SLOTS):
+            assert region.unit_addr(slot) == tail[layer, slot].data_ptr()
+    if replayssm:
+        write_pos = builder.model_runner.replayssm_write_pos
+        assert tensors.slot_regions[-1].unit_addr(2) == write_pos[2].data_ptr()
+    assert tensors.slot_region_tp_replicated == [False] * kda + [True] * (
+        TAIL_LAYERS + cursor
+    )
+    assert tensors.slot_region_tp_segments[kda:] == [None] * (TAIL_LAYERS + cursor)
+
+
+@pytest.mark.parametrize("replayssm", [False, True])
+def test_the_regions_describe_every_byte_the_hybrid_relocation_moves(replayssm):
+    """The drift guard of the hybrid's override: the KDA caches, the tail and
+    the cursor, each whole."""
+    builder = kimi_builder({"kv_connector": "mooncake"}, replayssm=replayssm)
+    tail = with_kpool_tail(builder)
+
+    regions, _ = builder.state_slot_regions()
+
+    runner = builder.model_runner
+    expected = sum(
+        c.numel() * c.element_size() for c in slot_indexed_caches(runner, replayssm)
+    )
+    expected += tail.numel() * tail.element_size()
+    if replayssm:
+        expected += runner.replayssm_write_pos.numel() * 4
+    assert sum(r.total_bytes for r in regions) == expected
+
+
+def test_moriio_refuses_a_state_slot_that_holds_a_kpool_tail():
+    """MoRIIO moves the state from the KDA caches it registers, which hold no
+    tail, so a pooled indexer's decode would start from zeros."""
+    builder = kimi_builder({"kv_connector": "moriio"})
+    with_kpool_tail(builder)
+
+    with pytest.raises(NotImplementedError, match="pooled indexer's tail"):
+        builder.get_kv_transfer_tensors()
+
+
 # ---- the producer's guard on a transfer that carries no slot ----------------
 # Registering the regions is only half of it: the transfer also has to be
 # handed a slot index. These two cases pin the boundary between "nothing

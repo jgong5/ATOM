@@ -116,6 +116,32 @@ def slot_indexed_caches(runner, replayssm: bool) -> list[torch.Tensor]:
     return caches
 
 
+def layer_slot_regions(cache: torch.Tensor, num_slots: int) -> list:
+    """One RDMA region a layer of a `(layer, slot, ...)` state cache, its unit
+    one slot: `state_slot_regions`' layout, for any cache addressed by the
+    state slot."""
+    from atom.kv_transfer.disaggregation.types import KVTransferRegion
+
+    assert cache.is_contiguous(), (
+        "slot-indexed state cache must be contiguous: a transfer "
+        "region addresses a slot as base + slot * unit_bytes"
+    )
+    assert cache.shape[1] == num_slots, (
+        f"state caches disagree on slot count: {cache.shape[1]} != "
+        f"{num_slots}; one slot index has to address all of them"
+    )
+    slot_bytes = math.prod(cache.shape[2:]) * cache.element_size()
+    layer_bytes = num_slots * slot_bytes
+    return [
+        KVTransferRegion(
+            base_addr=cache.data_ptr() + layer * layer_bytes,
+            total_bytes=layer_bytes,
+            unit_bytes=slot_bytes,
+        )
+        for layer in range(cache.shape[0])
+    ]
+
+
 class GDNAttentionBackend(AiterBackend):
     @staticmethod
     def get_name() -> str:
@@ -1296,24 +1322,7 @@ class GDNStateMixin(PoolRowsMixin):
         num_slots = caches[0].shape[1]
         regions: list[KVTransferRegion] = []
         for cache in caches:
-            assert cache.is_contiguous(), (
-                "slot-indexed state cache must be contiguous: a transfer "
-                "region addresses a slot as base + slot * unit_bytes"
-            )
-            assert cache.shape[1] == num_slots, (
-                f"state caches disagree on slot count: {cache.shape[1]} != "
-                f"{num_slots}; one slot index has to address all of them"
-            )
-            slot_bytes = math.prod(cache.shape[2:]) * cache.element_size()
-            layer_bytes = num_slots * slot_bytes
-            for layer in range(cache.shape[0]):
-                regions.append(
-                    KVTransferRegion(
-                        base_addr=cache.data_ptr() + layer * layer_bytes,
-                        total_bytes=layer_bytes,
-                        unit_bytes=slot_bytes,
-                    )
-                )
+            regions += layer_slot_regions(cache, num_slots)
 
         if self.replayssm:
             # The cursor has no layer axis -- one int32 per slot, shared by

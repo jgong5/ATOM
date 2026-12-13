@@ -26,7 +26,12 @@ from .aiter_mla import (
     aligned_index_cache_dim,
 )
 from .backends import AttentionBackend
-from .gdn_attn import LINEAR_STATE_ROWS, GDNStateMixin, slot_indexed_caches
+from .gdn_attn import (
+    LINEAR_STATE_ROWS,
+    GDNStateMixin,
+    layer_slot_regions,
+    slot_indexed_caches,
+)
 from .pool_layout.page_unit_geometry import PageUnitGeometryMixin
 from .pool_layout.sub_pool_spec import SubPoolSpec, page_pool, state_pool
 from .token_layout.slots import slot_mapping
@@ -181,6 +186,15 @@ class _KimiMLAGDNCommon(PageUnitGeometryMixin, GDNStateMixin):
             )
 
         if connector == "moriio":
+            if self._kpool_tail_layers():
+                # MoRIIO registers the state it moves from the KDA caches'
+                # `per_request_state` tensors, which do not hold the tail.
+                raise NotImplementedError(
+                    f"{model_type} disaggregated serving over moriio does not "
+                    "move the pooled indexer's tail (the raw keys of each "
+                    "request's pool in progress), so the decode would pool "
+                    "its first pool over zeros. Use the mooncake connector."
+                )
             # MoRIIO reads none of the placement the Mooncake path below
             # publishes for a PP stage's MLA rows and KDA slots.
             if config.pipeline_parallel_size > 1:
@@ -207,7 +221,13 @@ class _KimiMLAGDNCommon(PageUnitGeometryMixin, GDNStateMixin):
         tensors.slot_region_tp_segments = self._kda_slot_tp_segments(
             len(tensors.slot_regions)
         )
+        # The kpool tail (`state_slot_regions`) is the same on every TP rank,
+        # as the indexer that writes it is replicated; so is ReplaySSM's cursor.
         tensors.slot_region_tp_replicated = [False] * len(tensors.slot_regions)
+        tail = self._kpool_tail_layers()
+        first_tail = len(tensors.slot_regions) - tail - int(bool(self.replayssm))
+        for idx in range(first_tail, first_tail + tail):
+            tensors.slot_region_tp_replicated[idx] = True
         if self.replayssm and tensors.slot_regions:
             tensors.slot_region_tp_replicated[-1] = True
         # Only a decode at a larger TP reads the split, but the layout is the
@@ -655,6 +675,25 @@ class _KimiMLAGDNCommon(PageUnitGeometryMixin, GDNStateMixin):
             dsts.append(tail[:, dst])
             srcs.append(tail[:, src])
         torch._foreach_copy_(dsts, srcs)
+
+    def _kpool_tail_layers(self) -> int:
+        """Indexer layers the allocated kpool tail holds, 0 without one."""
+        tail = getattr(self.model_runner, "kpool_tail_cache", None)
+        return 0 if tail is None else int(tail.shape[0])
+
+    def state_slot_regions(self):
+        """The KDA state's regions, then the kpool tail's, one an indexer
+        layer, before ReplaySSM's cursor: the bytes `relocate_state_slots`
+        moves here, which a P/D decode resumes from. Without the tail the
+        first pool the decode closes would be pooled over zeros where the
+        prompt's last ``len % index_kpool`` keys and gates were."""
+        regions, num_slots = super().state_slot_regions()
+        tail = getattr(self.model_runner, "kpool_tail_cache", None)
+        if tail is None:
+            return regions, num_slots
+        cursor = regions[len(regions) - 1 :] if self.replayssm else []
+        state = regions[: len(regions) - len(cursor)]
+        return state + layer_slot_regions(tail, num_slots) + cursor, num_slots
 
     def allocate_kv_cache_tensors(self, *, blocks: int, buf) -> dict:
         self.num_blocks = blocks * self.block_ratio
