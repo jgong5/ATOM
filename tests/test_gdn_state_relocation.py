@@ -492,12 +492,50 @@ def test_moriio_keeps_refusing_pp():
         builder.get_kv_transfer_tensors()
 
 
-def test_a_sparse_mla_model_keeps_refusing_pp():
-    builder = kimi_builder({"kv_connector": "mooncake"}, pp_size=2)
-    builder.model_runner.has_mla_indexer = True
+class _SparseMLABase(_MLABase):
+    """The MLA base of a sparse model's second PP stage: its one MLA row,
+    then its one index layer, placed after the peer's two MLA rows by the
+    layer's place among the model's two index layers (3 and 7)."""
 
-    with pytest.raises(NotImplementedError, match="sparse MLA indexer"):
-        builder.get_kv_transfer_tensors()
+    def get_kv_transfer_tensors(self):
+        tensors = KVTransferTensors(
+            pages=[
+                PageRegion(KVTransferRegion(0x1000, 64 * self.BLOCKS, 64)),
+                PageRegion(KVTransferRegion(0x9000, 16 * self.BLOCKS, 16)),
+            ],
+            block_region_consumer_indices=[1, 3],
+        )
+        tensors.set_block_count(self.BLOCKS)
+        return tensors
+
+
+def test_a_sparse_mla_pp_stage_places_its_index_rows_and_kpool_tails():
+    """GLM-5.3-Flash's second stage: its MLA row is the peer's second, its
+    index layer the peer's second index region, after both MLA rows; its
+    KDA state as a dense model's, then its index layer's kpool tail at the
+    second of the peer's two tails."""
+    builder = kimi_builder({"kv_connector": "mooncake"}, pp_size=2)
+
+    class _Builder(K3._KimiMLAGDNCommon, _SparseMLABase):
+        def __init__(self):
+            pass
+
+    sparse = _Builder()
+    sparse.__dict__.update(builder.__dict__)
+    runner = sparse.model_runner
+    runner.has_mla_indexer = True
+    runner.config.hf_config.index_kpool = 4
+    sparse._indexer_fp4 = False
+    sparse._index_cache_layout = lambda: ((7,), (3, 7))
+    tail = torch.zeros((1, SLOTS, 2, 4, 3))
+    runner.kpool_tail_cache = tail
+
+    tensors = sparse.get_kv_transfer_tensors()
+
+    assert tensors.block_region_consumer_indices == [1, 3]
+    assert tensors.slot_region_consumer_indices == [3, 4, 5, 9, 10, 11, 13]
+    assert tensors.slot_regions[-1].unit_addr(2) == tail[0, 2].data_ptr()
+    assert tensors.slot_region_tp_replicated == [False] * 6 + [True]
 
 
 def test_a_pp_stage_places_its_rows_by_layer_number():

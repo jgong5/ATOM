@@ -207,16 +207,6 @@ class _KimiMLAGDNCommon(PageUnitGeometryMixin, GDNStateMixin):
             tensors.slot_regions, tensors.num_slots = self.state_slot_regions()
             return tensors
 
-        if config.pipeline_parallel_size > 1 and self.model_runner.has_mla_indexer:
-            # A PP stage places its MLA rows and KDA slots by layer; a sparse
-            # MLA model's indexer regions have no such placement.
-            raise NotImplementedError(
-                f"{model_type} disaggregated serving does not support pipeline "
-                "parallelism with a sparse MLA indexer (pipeline_parallel_size="
-                f"{config.pipeline_parallel_size}). Run the P and D instances "
-                "with PP=1."
-            )
-
         tensors.slot_regions, tensors.num_slots = self.state_slot_regions()
         tensors.slot_region_tp_segments = self._kda_slot_tp_segments(
             len(tensors.slot_regions)
@@ -253,12 +243,36 @@ class _KimiMLAGDNCommon(PageUnitGeometryMixin, GDNStateMixin):
             # g * (peer regions / groups) + start_layer + l. The MLA rows and
             # KDA slots are each numbered over their own kind only, so that
             # placement would write one layer's KV or state over another's.
-            mla, slots = self._pp_consumer_region_indices(
-                len(tensors.block_regions), len(tensors.slot_regions)
+            # A sparse model's index regions follow every MLA row, placed by
+            # their global index layer as the MLA base numbers them.
+            index_rows = self._pp_index_region_indices(
+                tensors.block_region_consumer_indices
             )
-            tensors.block_region_consumer_indices = mla
+            mla, slots = self._pp_consumer_region_indices(
+                len(tensors.block_regions) - len(index_rows),
+                len(tensors.slot_regions),
+            )
+            tensors.block_region_consumer_indices = mla + index_rows
             tensors.slot_region_consumer_indices = slots
         return tensors
+
+    def _pp_index_region_indices(self, base_indices: list[int] | None) -> list[int]:
+        """This stage's index regions, placed in a PP=1 peer's PAGE list: the
+        trailing entries of the MLA base's placement (`get_kv_transfer_tensors`),
+        one a local index layer, after every MLA row of the model and by the
+        layer's place among the model's index layers; none without an indexer."""
+        if not self.model_runner.has_mla_indexer:
+            return []
+        local, _ = self._index_cache_layout()
+        if not local:
+            return []
+        if self._indexer_fp4 or base_indices is None or len(base_indices) < len(local):
+            raise RuntimeError(
+                "PP disaggregation places one fp8 index region a local index "
+                f"layer ({len(local)}) after the MLA rows; the base published "
+                f"{None if base_indices is None else len(base_indices)} placements"
+            )
+        return list(base_indices[len(base_indices) - len(local) :])
 
     def _kda_slot_tp_segments(self, num_regions: int) -> list[tuple[int, ...] | None]:
         """How each KDA slot region's unit splits over TP ranks.
@@ -304,16 +318,16 @@ class _KimiMLAGDNCommon(PageUnitGeometryMixin, GDNStateMixin):
     def _pp_consumer_region_indices(
         self, num_block_regions: int, num_slot_regions: int
     ) -> tuple[list[int], list[int]]:
-        """This stage's MLA and KDA regions, placed in a PP=1 peer's lists.
+        """This stage's MLA rows and state regions, placed in a PP=1 peer's lists.
 
         Each row is placed by its module's own layer number: the peer numbers
         its MLA rows over the full-attention layers and its slots over the KDA
-        layers, group by group (conv, SSM, then ReplaySSM's records and its
-        one cursor), the same order `state_slot_regions` publishes here.
-
-        Only dense MLA rows are placed, as Kimi-K3 has: `get_kv_transfer_tensors`
-        refuses a sparse MLA model (`has_mla_indexer`, e.g. `glm5_next_text`)
-        under PP before this.
+        layers, group by group (conv, SSM, then ReplaySSM's records), then the
+        kpool tail of each index layer by its place among the model's index
+        layers (GLM-5.3-Flash's), then ReplaySSM's one cursor: the order
+        `state_slot_regions` publishes here. `num_block_regions` counts the
+        MLA rows alone; a sparse model's index regions are placed apart
+        (`_pp_index_region_indices`).
         """
         runner = self.model_runner
         num_hidden_layers = runner.config.hf_config.num_hidden_layers
@@ -361,15 +375,27 @@ class _KimiMLAGDNCommon(PageUnitGeometryMixin, GDNStateMixin):
         # KDA layer publishes no per-layer group, only ReplaySSM's cursor.
         groups = len(slot_indexed_caches(runner, self.replayssm))
         cursor = int(bool(self.replayssm))
-        if num_slot_regions != groups * len(kda) + cursor:
+        # The peer holds every index layer's tail; this stage its own layers'.
+        tails, model_tails = (), ()
+        if self._kpool_size() > 1 and runner.has_mla_indexer:
+            tails, model_tails = self._index_cache_layout()
+        if self._kpool_tail_layers() != len(tails):
+            raise RuntimeError(
+                f"{self._kpool_tail_layers()} kpool tail layers allocated for "
+                f"{len(tails)} local index layers"
+            )
+        if num_slot_regions != groups * len(kda) + len(tails) + cursor:
             raise RuntimeError(
                 f"{num_slot_regions} slot regions over {len(kda)} KDA rows "
                 f"(replayssm={self.replayssm}) are not {groups} per-layer "
-                f"groups of {len(kda)} plus {cursor} cursor"
+                f"groups of {len(kda)} plus {len(tails)} kpool tails plus "
+                f"{cursor} cursor"
             )
         slots = [g * len(kda_pos) + pos for g in range(groups) for pos in kda]
+        tail_pos = {layer: i for i, layer in enumerate(model_tails)}
+        slots += [groups * len(kda_pos) + tail_pos[layer] for layer in tails]
         if cursor:
-            slots.append(groups * len(kda_pos))
+            slots.append(groups * len(kda_pos) + len(model_tails))
         return mla, slots
 
     # Every PP stage scatters its own layers' state into the unit ids the head
