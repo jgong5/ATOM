@@ -147,7 +147,8 @@ def test_a_simulated_start_sizes_the_pool_its_measured_start_sized(
 ):
     """The real start runs through `compass measure memory`'s runner, which
     writes its member; the simulated start, its readings off that member and
-    the card unread, sizes the same pool."""
+    the card unread, sizes the same pool, and its record subtracts what ATOM
+    did."""
     config = _config(tmp_path, mixed)
     _device(monkeypatch, engine, card=True)
     real = _runner(engine.reading.MemoryReadingModelRunner, config)
@@ -160,10 +161,13 @@ def test_a_simulated_start_sizes_the_pool_its_measured_start_sized(
     member["record"] = "sha256:" + "e" * 64
 
     _device(monkeypatch, engine, card=None)
-    simulated = _simulated(engine, config, member).get_num_blocks()
+    simulated = _simulated(engine, config, member)
+    blocks = simulated.get_num_blocks()["num_kvcache_blocks"]
 
     assert (MIXED_ACTIVATION in member, MIXED_NON_TORCH in member) == (mixed, mixed)
-    assert measured == simulated["num_kvcache_blocks"] == BLOCKS[mixed]
+    assert measured == blocks == BLOCKS[mixed]
+    peaks = (SWEEP_PEAK, SWEEP_NON_TORCH) if mixed else (PEAK, NON_TORCH)
+    assert simulated.kv_pool_sizing.subtracted_bytes == sum(peaks)
 
 
 def test_a_simulated_mixed_start_on_readings_without_the_sweep_refuses_naming_them(
