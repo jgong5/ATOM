@@ -222,6 +222,12 @@ a declared vector filled from the fitted rungs beside it, under a hull holding
 no point (`step_linear_fit.fill_rungs`), named under the law's `filled` and, by
 law, its `filled_rungs`.
 
+A law fitted on records of a DeepSeek-V4.1 mono decode (`backends.mono`) states
+their plan under `mono.KEY` and keys each decode vector by rung and the route
+its steps took (`decode_key`), a draft law's by the draft's: a step is priced
+by the vector of its rung and its `BatchView.mono` route, and refused where
+that pair has none or the step states no route.
+
 A law fitted on an MTP record holds a draft law of its own form under `draft`.
 Its terms, named `draft.<kind>.<feature>`, are the step's `draft_terms`, priced from the
 same features, on a step that produces no output too: there the draft is the
@@ -317,6 +323,7 @@ import copy
 import math
 from collections.abc import Mapping
 
+from atom.compass.backends import mono
 from atom.compass.backends.base import CostBackend, Granularity
 from atom.compass.backends.copy_contention import LAW_KEY as CONTENTION_KEY
 from atom.compass.backends.copy_contention import law_entry
@@ -417,6 +424,28 @@ EXTRAPOLATED = "step-linear-extrapolated"
 UNIFORM_ROUTING = "uniform routing"
 #: The entries a vector keeps of what earlier steps priced (`_Vector.kept`).
 KEPT = 1024
+
+
+def decode_key(rung: int | None, route: str | None = None) -> str:
+    """A law's decode vector key: the rung, `EAGER` for an eager step; under a
+    mono plan, then ``/`` and the route (`backends.mono.ROUTES`)."""
+    key = EAGER if rung is None else str(rung)
+    return key if route is None else f"{key}/{route}"
+
+
+def key_parts(key: str) -> tuple[int | None, str | None]:
+    """The rung (None: eager) and the route, None without one, `key` names
+    (`decode_key`)."""
+    rung, _, route = key.partition("/")
+    return (None if rung == EAGER else int(rung)), route or None
+
+
+def rung_key(law: Mapping, rung: int, part: int = 0) -> str:
+    """The key of `law`'s decode vector that prices a step replaying `rung`'s
+    graph: under a mono plan with the route such a step takes
+    (`mono.rung_route`), the target's at `part` 0, the draft's at 1."""
+    plan = law.get(mono.KEY)
+    return decode_key(rung, plan and mono.rung_route(plan, rung)[part])
 
 
 class _Kept(dict):
@@ -939,14 +968,25 @@ class StepLinearLaw:
             )
             for stage, spec in (law.get("stage_prefill") or {}).items()
         }
-        self.decode = {
-            None if rung == EAGER else int(rung): _Vector(
-                f"decode rung {rung}",
+        # Under a mono plan each decode vector is keyed (rung, route), else by rung.
+        self.mono = law.get(mono.KEY)
+        self.decode = {}
+        for key, spec in law["decode"].items():
+            rung, route = key_parts(key)
+            if (route is None) != (self.mono is None) or route not in (
+                None,
+                *mono.ROUTES,
+            ):
+                raise ValueError(
+                    f"decode vector {key}: a law keys a decode vector by rung and "
+                    "one of the routes "
+                    f"{', '.join(mono.ROUTES)} exactly where it states a mono plan"
+                )
+            self.decode[rung if route is None else (rung, route)] = _Vector(
+                f"decode rung {key}",
                 DECODE + tuple(f for f in DECODE_EXTRA if f in spec["coefficients"]),
                 spec,
             )
-            for rung, spec in law["decode"].items()
-        }
         routing = law.get("moe_routing")
         self.moe_routing = routing and (int(routing["experts"]), int(routing["top_k"]))
         if not self.moe_routing and any(
@@ -972,7 +1012,9 @@ class StepLinearLaw:
         # (`draft_stage`, fit steps --stage-draft); any other stage runs no drafter (`no_drafter`, `at_stage`).
         self.draft_stage = law.get("draft_stage")
         if self.draft_stage is not None and (
-            type(self.draft_stage) is not int or self.draft_stage < 1 or self.draft is None
+            type(self.draft_stage) is not int
+            or self.draft_stage < 1
+            or self.draft is None
         ):
             raise ValueError(
                 f"the law states draft_stage {self.draft_stage!r}; a pipeline stage past 0 "
@@ -1020,6 +1062,14 @@ class StepLinearLaw:
                 f"draft too, over {list(PROPOSE)}; this one has "
                 f"{list(self.propose.features)}"
             )
+
+    def key(self, view: BatchView, part: int = 0):
+        """The `decode` key of the vector pricing `view`'s decode: its rung,
+        under a mono plan with its route, the target's at `part` 0, the
+        draft's at 1; None there on a view stating no route."""
+        if self.mono is None:
+            return view.capture_rung
+        return view.mono and (view.capture_rung, view.mono[part])
 
 
 def _at_stage(self, stage: int) -> "StepLinearLaw":
@@ -1089,12 +1139,12 @@ class StepLinearBackend(CostBackend):
         idle = idle_group_dummy(
             batch_view, self.dp, self.law.idle_group, self.law.fitted_on, SOURCE
         )
-        if idle is not None and batch_view.capture_rung not in self.law.decode:
+        if idle is not None and self.law.key(batch_view) not in self.law.decode:
             return idle
         beside = eager_beside_peer(batch_view, SOURCE)
         if (
             beside is not None
-            and None not in self.law.decode
+            and self.law.key(batch_view) not in self.law.decode
             and not idle_group(batch_view, self.dp)
         ):
             return beside
@@ -1225,11 +1275,16 @@ class StepLinearBackend(CostBackend):
                 counts += (max(0, vector.short - sum_tokens(prefill)),)
         else:
             rung, kind = batch_view.capture_rung, "decode"
-            vector = law.decode.get(rung)
+            key = law.key(batch_view, int(bool(what)))
+            vector = law.decode.get(key)
             if vector is None:
+                on = ""
+                if law.mono is not None:
+                    on = f" on the {key[1]} route" if key else ", stating no mono route"
                 raise self._refuse(
                     batch_view,
-                    f"no {what}decode vector for rung {EAGER if rung is None else rung}",
+                    f"no {what}decode vector for rung "
+                    f"{EAGER if rung is None else rung}{on}",
                 )
             counts = (1, sum_context(decode), batch_view.graph_padding)
             if "row_padding" in vector.features:

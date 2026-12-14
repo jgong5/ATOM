@@ -815,18 +815,19 @@ def idle_group_s(law: dict, config) -> float | None:
     seconds an idle DP group's dummy step takes at a rung the law holds no
     vector for, or None. Refused at DP-attention width 2 or more where the law
     holds neither it nor a decode vector at the rung such a dummy runs at: the
-    capture ladder's smallest size (`schedulable_ladder`), or `eager` on a
+    capture ladder's smallest size (`schedulable_ladder`), under a mono plan
+    on the route it takes there (`step_linear.rung_key`), or `eager` on a
     runner capturing none. Each would be refused and charged 0 s, and an idle
     group would step without the clock moving. A pipeline's law (``stages``)
     is not held to it."""
     from atom.compass.backends.cost import IDLE_GROUP
-    from atom.compass.backends.step_linear import EAGER
+    from atom.compass.backends.step_linear import EAGER, rung_key
     from atom.compass.runner.overrides import schedulable_ladder
 
     seconds = law.get(IDLE_GROUP)
     dp = config.parallel_config.data_parallel_size
     ladder = [] if config.enforce_eager else schedulable_ladder(config)
-    rung = str(ladder[0]) if ladder else EAGER
+    rung = rung_key(law, ladder[0]) if ladder else EAGER
     if (
         seconds is None
         and config.enable_dp_attention
