@@ -30,24 +30,13 @@ from test_bench_ops import _Runner
 from test_bench_ops_v41_rehearsal import HARNESS, HOST_COPY
 from test_capture_mi455_cells import TREE
 from test_capture_packed_window import _geometry, _same
-from test_capture_v41_flash import traced
+from test_capture_v41_flash import RATIOS, traced
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
 from atom.compass.bench import ops
 from atom.compass.capture import driverless
 
 ARCHES = ["gfx950", "gfx1250"]
-#: Upstream PR 2903 fuses V4.1's fp8 path through aiter, and Compass has no
-#: trace or op-work rule for it yet (#4603). Strict, so its fix turns these
-#: XPASS, red, and takes the mark off.
-PR_2903 = pytest.mark.xfail(
-    strict=True,
-    reason="#4603: Compass has no trace or op-work rule for upstream PR 2903's "
-    "fused fp8 path",
-)
-#: Both archs: `rehearsed` traces them in one go, and each decode trace
-#: refuses PR 2903's fused fp8-KV decode, so every arch's case errors.
-ARCHES_2903 = [pytest.param(arch, marks=PR_2903) for arch in ARCHES]
 ATOM = "--kv_cache_dtype fp8"
 #: The shapes rehearsed, each with the point `measure ops` takes it at.
 SHAPES = {"prefill": "--prefill 512 1", "decode": "--width 16 --context 2048"}
@@ -59,6 +48,10 @@ ENV = {"gfx950": {"ATOM_MONO_ENABLE": "0"}, "gfx1250": {}}
 PLANES = "atom.model_ops.attentions.deepseek_v41.planes"
 STAGE, WRITE = f"{PLANES}:_launch_stage_window", f"{PLANES}:_launch_write_planes"
 ROPE = "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window"
+#: gfx950's decode RoPE since upstream PR 2903: in its query's RMSNorm's
+#: launch, beside its fused attention.
+NORM_ROPE = "atom.model_ops.deepseek_v41.rope_window:_launch_norm_rope_window"
+ROPES = {"gfx950": NORM_ROPE, "gfx1250": ROPE}
 FUSED = "atom.model_ops.v4_kernels.fused_compress:_launch_fused_compress"
 RING = "attn_metadata_builder.cache.ring_view"
 ROWS = "attn_metadata_builder.cache.compressed_rows"
@@ -68,8 +61,18 @@ RAW = {
     STAGE: (("data", "scale"), RING),
     WRITE: (("data", "scale"), RING),
     ROPE: (("pool.0", "pool.1"), RING),
+    NORM_ROPE: (("pool.0", "pool.1"), RING),
     FUSED: (("kv_cache", "cache_scale"), ROWS + ".{ratio}"),
 }
+#: Each arch's FP8 attention: gfx950's fused with its query's RoPE and quant
+#: and its output's cast (upstream PR 2903), gfx1250's not.
+ATTENTIONS = {
+    "gfx950": "aiter._fused_norm_rope_attn_rope_cast_fwd.default",
+    "gfx1250": "aiter.mla_sparse_prefill_v41.default",
+}
+#: The cache's planes and the tables it fills each ratio's row pointers into.
+PLANES_OF = "attn_metadata_builder.cache.planes"
+TABLES = "attn_metadata_builder.cache.indptr_buffers"
 
 
 #: The test again in a process that declares gfx950 before aiter loads, as
@@ -148,6 +151,7 @@ def test_the_fp8_cache_s_raw_planes_are_held_and_bind_the_launches_by_name(
         STAGE: planes | {"ring": geometry.ring_slots},
         WRITE: planes,
         ROPE: {"pool": [*planes.values()]},
+        NORM_ROPE: {"pool": [*planes.values()]},
         FUSED: {s: _spec(p, 2) for s, p in zip(("kv_cache", "cache_scale"), paged)},
     }
     launches[FUSED]["ratio"] = ratio
@@ -252,13 +256,15 @@ def rehearsed(tmp_path_factory, model_dir):  # noqa: F811
 
 
 @pytest.mark.parametrize("shape", SHAPES)
-@pytest.mark.parametrize("arch", ARCHES_2903)
+@pytest.mark.parametrize("arch", ARCHES)
 def test_every_leaf_on_a_raw_plane_reaches_its_launch(arch, shape, rehearsed):
     """Before, 16 of a prefill's 17 refused leaves and 15 of a decode's 16
     refused on a raw plane: the staging, the window write, the decode's RoPE,
     the compressor and the views that type the planes. Now only the cursors'
     copy to the host refuses, and each launch's raw slots bind the ring, or
-    the ratio's pool paged, by name."""
+    the ratio's pool paged, by name: gfx950's decode RoPE too, in its query's
+    RMSNorm's launch, which held the step and refused every arch's trace
+    before it passed its launcher the step's fields."""
     records = rehearsed[arch, shape]
     refused = [r for r in records if r["verdict"] != "reaches launch"]
     assert refused and {r["op"] for r in refused} == {HOST_COPY}, refused
@@ -276,4 +282,32 @@ def test_every_leaf_on_a_raw_plane_reaches_its_launch(arch, shape, rehearsed):
         at = at.format(ratio=args.get("ratio"))
         assert [r["bound"][s] for s in slots] == [f"{at}.0", f"{at}.1"], r
         checked.add(r["op"])
-    assert checked == ({FUSED, ROPE} if shape == "decode" else {FUSED, STAGE, WRITE})
+    decode = {FUSED, ROPES[arch]}
+    assert checked == (decode if shape == "decode" else {FUSED, STAGE, WRITE})
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("arch", ARCHES)
+def test_each_layer_s_fp8_attention_binds_its_ratio_s_pool_and_row_pointers(
+    arch, shape, rehearsed
+):
+    """Each layer's FP8 attention, gfx950's fused one included, states its
+    layer's geometry and binds its ratio's pool planes and the two row
+    pointer tables its index build fills by name. Before, gfx950's fused one
+    stated none and bound by layout alone: every layer's pool ratio 0's
+    planes, and both its row pointers ratio 0's first table."""
+    ratios, attention = set(), ATTENTIONS[arch]
+    for r in rehearsed[arch, shape]:
+        if r["op"] != attention:
+            continue
+        ratio = json.loads(r["leaf"])["stated"]["compress_ratio"]
+        names = {
+            "unified_kv": f"{PLANES_OF}.{ratio}.0",
+            "unified_kv_scale": f"{PLANES_OF}.{ratio}.1",
+            "kv_indptr_prefix": f"{TABLES}.{ratio}.0",
+            "kv_indptr_extend": f"{TABLES}.{ratio}.1",
+        }
+        assert r["verdict"] == "reaches launch", r["why"]
+        assert {s: r["bound"][s] for s in names} == names, r
+        ratios.add(ratio)
+    assert ratios == set(RATIOS)

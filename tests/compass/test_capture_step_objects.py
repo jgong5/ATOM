@@ -1,21 +1,26 @@
 # SPDX-License-Identifier: MIT
 """DeepSeek-V4.1's index, window and compress launches hold no per-step object.
 
-`fill_step_indptrs`, `build_window_rows`, `build_indices` and
-`rope_quant_window` take a `BatchStep`, and `fused_compress_attn` a
-`CompressPlan`, whose host state moves with the context: the requests and
-their positions, numpy arrays, a plan's live boundary count. Each passes the
-fields its kernel reads to a launcher, which is the leaf. A decode of 16
-requests runs here through the five at both `CONTEXTS`, as capture traces a
-decode shape, on steps and plans ATOM's own producers build at each context.
+`fill_step_indptrs`, `build_window_rows`, `build_indices`,
+`rope_quant_window` and `norm_rope_quant_window` take a `BatchStep`, and
+`fused_compress_attn` a `CompressPlan`, whose host state moves with the
+context: the requests and their positions, numpy arrays, a plan's live
+boundary count. Each passes the fields its kernel reads to a launcher, which
+is the leaf. A decode of 16 requests runs here through the six at both
+`CONTEXTS`, as capture traces a decode shape, on steps and plans ATOM's own
+producers build at each context. Compass off, `norm_rope_quant_window`'s
+kernel launches with the grid and arguments it launched with before.
 """
 
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import numpy
+import pytest
 import torch
+from test_capture_packed_window import _same
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 
 from atom.compass import ir
@@ -23,13 +28,13 @@ from atom.compass.capture import driverless, forward
 from atom.compass.ir.nodes import Reduced
 
 INDICES = "atom.model_ops.attentions.deepseek_v41.indices"
+ROPE_WINDOW = "atom.model_ops.deepseek_v41.rope_window"
 #: Each launcher, in the order the forward below reaches it, and the kernels
 #: its replay launches.
 LAUNCHERS = {
     f"{INDICES}:_launch_indptr_scan": ["triton._indptr_scan_all"],
-    "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window": [
-        "triton._rope_window_kernel"
-    ],
+    f"{ROPE_WINDOW}:_launch_rope_window": ["triton._rope_window_kernel"],
+    f"{ROPE_WINDOW}:_launch_norm_rope_window": ["triton._norm_rope_window_kernel"],
     "atom.model_ops.v4_kernels.fused_compress:_launch_fused_compress": [
         "triton._fused_compress_attn_kernel"
     ],
@@ -39,6 +44,8 @@ LAUNCHERS = {
 WINDOW_PARAMS = "atom.model_ops.attentions.pool_layout.v4_pool_geometry:WindowParams"
 REQUESTS, COLUMNS, PAGES = 16, 8, 64
 HEADS, HEAD_DIM, ROPE_DIM, RATIO = 16, 512, 64, 2
+#: V4.1-Flash's query latent, which `norm_rope_quant_window` normalizes.
+Q_DIM = 1280
 
 
 def _geometry():
@@ -131,6 +138,24 @@ def _on_device(step):
     return step
 
 
+def _norms(empty):
+    """Q's RMSNorm and the KV row's as `norm_rope_quant_window` reads them, a
+    weight built by `empty` and an eps each."""
+    return (
+        SimpleNamespace(weight=empty(Q_DIM), eps=1e-6),
+        SimpleNamespace(weight=empty(HEAD_DIM), eps=1e-5),
+    )
+
+
+def _planes(empty):
+    """An FP8 ring's data and scale planes, built by `empty`, as
+    `PagedAttentionCache.ring_view` splits them."""
+    return tuple(
+        empty(PAGES * 1024, width, dtype=torch.uint8)
+        for width in (HEAD_DIM, HEAD_DIM // 32)
+    )
+
+
 def _forward(geometry, step):
     """A layer's index, window and compress work on `step`, in a decode's
     order: the indptrs, the ring write, the boundary compress, then the
@@ -140,7 +165,10 @@ def _forward(geometry, step):
         build_window_rows,
         fill_step_indptrs,
     )
-    from atom.model_ops.deepseek_v41.rope_window import rope_quant_window
+    from atom.model_ops.deepseek_v41.rope_window import (
+        norm_rope_quant_window,
+        rope_quant_window,
+    )
     from atom.model_ops.v4_kernels.fused_compress import fused_compress_attn
 
     def empty(*shape, dtype=torch.int32):
@@ -161,6 +189,17 @@ def _forward(geometry, step):
         step.positions,
         rope_dim=ROPE_DIM,
         ring=(empty(PAGES * 1024, HEAD_DIM, dtype=bf16), step, window),
+    )
+    # gfx950's, beside its fused attention: both norms, the row to an FP8 ring
+    norm_rope_quant_window(
+        empty(REQUESTS, Q_DIM, dtype=bf16),
+        empty(REQUESTS, HEAD_DIM, dtype=bf16),
+        *_norms(lambda *shape: empty(*shape, dtype=bf16)),
+        rope,
+        rope,
+        step.positions,
+        rope_dim=ROPE_DIM,
+        ring=(_planes(empty), step, window),
     )
     plan = step.plans[RATIO]
     rows = plan.compress_plan_gpu.shape[0]
@@ -205,23 +244,109 @@ def _held(value):
     return value is None or isinstance(value, (ir.Tensor, bool, int, float, str))
 
 
+def _own_process(request):
+    """Run the calling test again in a process of its own: the patches and
+    the launches import aiter, which needs an arch declared, once per
+    process. True in the parent, which then has nothing left to do."""
+    if "COMPASS_ARCH_DECLARED" in os.environ:
+        return False
+    env = {**os.environ, "COMPASS_ARCH_DECLARED": "1"}
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        + [f"{__file__}::{request.node.name}"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=900,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout[-4000:]
+    return True
+
+
+@pytest.mark.parametrize("sink", ["ring", "planes"])
+def test_compass_off_the_norm_window_launches_with_the_grid_and_arguments_it_had(
+    request, tmp_path, monkeypatch, sink
+):
+    """A decode's row to its FP8 ring at the step's fields the kernel reads,
+    or a prefill's to the attention's planes, long enough that Q splits into
+    a tile and a tail."""
+    if _own_process(request):
+        return
+    driverless.install(str(tmp_path), "gfx950")
+    from triton.runtime.jit import JITFunction
+
+    from atom.model_ops.deepseek_v41 import rope_window
+
+    launched = []
+
+    def run(kernel, *args, grid, warmup, **kwargs):
+        launched.append((kernel, grid, args, kwargs))
+
+    monkeypatch.setattr(JITFunction, "run", run)
+    bf16, geometry, ring = torch.bfloat16, _geometry(), sink == "ring"
+    window = geometry.window(1, PAGES)
+    q_norm, kv_norm = _norms(lambda *shape: torch.randn(*shape, dtype=bf16))
+    cos, sin = (torch.randn(4096, ROPE_DIM // 2, dtype=bf16) for _ in range(2))
+    values = scales = None
+    if ring:
+        step, planes = _host_step(geometry, forward.CONTEXTS[0]), _planes(torch.empty)
+        tokens, sinks = REQUESTS, {"ring": (planes, step, window)}
+    else:
+        tokens = rope_window._NORM_PREFILL_MIN_TOKENS
+        rows = torch.empty(tokens, HEAD_DIM + HEAD_DIM // 32, dtype=torch.uint8)
+        values = rows[:, :HEAD_DIM].view(torch.float8_e4m3fn)
+        scales = rows[:, HEAD_DIM:].view(torch.float8_e8m0fnu)
+        sinks = {"values": values, "scales": scales}
+    q = torch.randn(tokens, Q_DIM, dtype=bf16)
+    kv = torch.randn(tokens, HEAD_DIM, dtype=bf16)
+    positions = torch.arange(tokens, dtype=torch.int32)
+
+    got = rope_window.norm_rope_quant_window(
+        q, kv, q_norm, kv_norm, cos, sin, positions, rope_dim=ROPE_DIM,
+        q_amax_floor=0.5, **sinks,
+    )  # fmt: skip
+
+    # Each argument as the kernel took it before its launcher, in its order.
+    fields = (step.batch_ids, step.cu_seqlens_q, step.slots) if ring else (None,) * 3
+    expected = (
+        q, kv, q_norm.weight, kv_norm.weight, got[0], got[1].view(torch.uint8),
+        cos, sin, positions,
+        values, None if ring else scales.view(torch.uint8),
+        0 if ring else values.stride(-2), 0 if ring else scales.stride(-2),
+        *(planes if ring else (None, None)), *fields,
+        window.ring_start if ring else 0,
+        q.stride(0), kv.stride(0), q_norm.eps, kv_norm.eps,
+    )  # fmt: skip
+    # Q's 1280 columns split into 1024 and a 256-wide tail on a long prefill.
+    constants = {
+        "KQ": Q_DIM,
+        "BLOCK_KQ": 2048 if ring else 1024,
+        "SPLIT_Q": not ring,
+        "Q_AMAX_FLOOR": 0.5,
+        "D": HEAD_DIM,
+        "ROPE": ROPE_DIM,
+        "RING_SLOTS": window.ring_slots if ring else 1,
+        "SLOT_ROWS": window.slot_rows if ring else 0,
+        "RING_STRIDE": window.ring_stride if ring else 1,
+        "RUN_ROWS": window.run_rows if ring else 0,
+        "EMIT_PACKED": not ring,
+        "WRITE_RING": ring,
+        "PLANAR_RING": ring,
+        "num_warps": 4 if ring else 1,
+    }
+    [(kernel, grid, args, kwargs)] = launched
+    assert kernel is rope_window._norm_rope_window_kernel
+    assert grid == (tokens,) and kwargs == constants
+    assert len(args) == len(expected)
+    for slot, (arg, want) in enumerate(zip(args, expected)):
+        assert _same(arg, want), (slot, arg, want)
+
+
 def test_v41_s_step_objects_stay_out_of_the_leaves_that_launch_its_kernels(
     request, tmp_path
 ):
-    if "COMPASS_ARCH_DECLARED" not in os.environ:
-        # The patches import aiter, which needs an arch declared: once per
-        # process, so in a process of its own.
-        env = {**os.environ, "COMPASS_ARCH_DECLARED": "1"}
-        done = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
-            + [f"{__file__}::{request.node.name}"],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=900,
-            check=False,
-        )
-        assert done.returncode == 0, done.stdout[-4000:]
+    if _own_process(request):
         return
     driverless.install(str(tmp_path), "gfx950")
     geometry = _geometry()
