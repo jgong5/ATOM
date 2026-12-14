@@ -32,9 +32,12 @@ to it, and `routing_of` is what of it routes a step.
 
 from __future__ import annotations
 
+from atom.compass.backends.shape import BatchView, RequestShape
+
 #: A step's routes: the mono kernels; the mono kernels with the original
 #: MegaMoE as their MoE (`experts_mega`, a target's only); the original path.
 MONO, MEGA, STD = "mono", "mega", "std"
+ROUTES = (MONO, MEGA, STD)
 #: The key of what keys a law where mono serves, in `run.step_grid.keyed`, and
 #: of a recording runner's plan summary in its host key's graph sets.
 KEY = "mono"
@@ -126,6 +129,22 @@ def features(routed: tuple[str, str | None] | None) -> dict[str, float]:
         "mono_mega": float(target == MEGA),
         "mono_draft": float(draft == MONO),
     }
+
+
+def of_features(launch: dict) -> tuple[str, str] | None:
+    """The route a recorded step's launch features (`FEATURES`) state, the
+    draft's `STD` where its block ran none mono; None where they state none."""
+    if "mono_target" not in launch:
+        return None
+    target = MEGA if launch["mono_mega"] else MONO if launch["mono_target"] else STD
+    return target, MONO if launch["mono_draft"] else STD
+
+
+def rung_route(plan: dict, rung: int) -> tuple[str, str | None]:
+    """The route under `plan` of a decode step replaying the graph of `rung`,
+    no rank of its group prefilling."""
+    rows = plan["target"]["verify_rows"]
+    return route(plan, BatchView((RequestShape(rows, rows, True),), capture_rung=rung))
 
 
 def route(plan: dict | None, view) -> tuple[str, str | None] | None:

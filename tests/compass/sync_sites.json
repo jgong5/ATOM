@@ -282,6 +282,18 @@
    "mechanism_why": "the prefill end of the kv_write_done channel: the wrapped socket stamps the send with the arrival it is given, and the stage's clock owner makes it -- at a forward's return or price, at its idle loop's poll, or, under COMPASS_KV_NOTICE_AT_DONE, at the LP runtime's stop inside its own wait"
   },
   {
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler.note_scheduled_tokens::self._answers.send(seq.kv_transfer_params[\"transfer_id\"].encode())::p2p#0",
+   "file": "atom/compass/kv/connector.py",
+   "symbol": "SimulatedKVConnectorScheduler.note_scheduled_tokens",
+   "call": "self._answers.send",
+   "expr": "self._answers.send(seq.kv_transfer_params[\"transfer_id\"].encode())",
+   "shape": "p2p",
+   "peer": "process",
+   "why": "under early handoff the simulated producer tells its frontend to answer the router for a request its scheduler first commits prefill work to, as Mooncake's producer does at schedule",
+   "mechanism": "K4",
+   "mechanism_why": "the prefill engine's end of its early_answer#dp<r> channel: the wrapped socket stamps the send with the LP's time plus the channel's lookahead, on the scheduler, the clock owner"
+  },
+  {
    "id": "atom/compass/run/__init__.py::_workers_say::workers.call_func(\"refused_commands\", wait_out=True)::worker_rpc#0",
    "file": "atom/compass/run/__init__.py",
    "symbol": "_workers_say",
@@ -5357,7 +5369,7 @@
    "peer": "none",
    "why": "ATOM #3772's hold on a simulated engine on the Mooncake Store: each turn takes a rung doorbell's answer, or idles until the next load lands",
    "mechanism": "K3",
-   "mechanism_why": "a turn with no unread ring is an idle point on the LP clock (ClockedLoadWait._idle, LPRuntime.next_event) to the hold's bound, the next load's priced end or an arrival, whichever is first; under the Store owner model, past that priced end with LP fabric's quiet answer still due, one engine KV poll on; a turn that polls makes progress (a fresh answer reads the ring), and the loop ends once every load landed, at the bound, or when the run ends"
+   "mechanism_why": "a turn with no unread ring is an idle point on the LP clock (ClockedLoadWait._idle, LPRuntime.next_event) to the hold's bound, the next load's priced end or an arrival, whichever is first; under the Store owner model, past that priced end with LP fabric's quiet answer still due, one ANSWER_LOOK_S on; a turn that polls makes progress (a fresh answer reads the ring), and the loop ends once every load landed, at the bound, or when the run ends"
   },
   {
    "id": "atom/compass/kv/mooncake_store.py::StoreShell._flush::send()::p2p#0",
@@ -8805,8 +8817,8 @@
    "shape": "queue_get",
    "peer": "process",
    "why": "an early-handoff prefill holds its HTTP answer until P's scheduler schedules it, or the request ends",
-   "mechanism": "K9",
-   "mechanism_why": "P/D early handoff (ATOM_PD_EARLY_HANDOFF) needs a Mooncake producer connector (_early_handoff_endpoint); a simulated P/D run's connector is compass, so no request takes the early path"
+   "mechanism": "K6",
+   "mechanism_why": "a frontend coroutine waiting for data that its own LP delivers: its engine's outputs on the output thread, and its scheduler's early answer on the early-answer listener's thread (kv_early_handoff)"
   },
   {
    "id": "atom/entrypoints/openai/api_server.py::_EarlyPrefill._drain::token_queue.get()::queue_get#0",
@@ -8817,8 +8829,8 @@
    "shape": "queue_get",
    "peer": "process",
    "why": "an early-handoff prefill whose answer has left drains its outputs until the engine ends it, for the answer's second line",
-   "mechanism": "K9",
-   "mechanism_why": "P/D early handoff (ATOM_PD_EARLY_HANDOFF) needs a Mooncake producer connector (_early_handoff_endpoint); a simulated P/D run's connector is compass, so no request takes the early path"
+   "mechanism": "K6",
+   "mechanism_why": "a frontend coroutine waiting for data that its own LP's output thread delivers"
   },
   {
    "id": "atom/entrypoints/openai/api_server.py::lifespan::asyncio.to_thread(_stop_grpc_server)::executor_handoff#0",
@@ -8913,9 +8925,9 @@
    "shape": "thread_start",
    "peer": "none",
    "lp": "frontend",
-   "why": "a Mooncake P's API server starts the listener that takes its schedulers' early answers (ATOM_PD_EARLY_HANDOFF)",
+   "why": "a P's API server starts the listener that takes its schedulers' early answers (ATOM_PD_EARLY_HANDOFF): Mooncake's, or in a simulated run marked kv_early_handoff the compass connector's",
    "mechanism": "K9",
-   "mechanism_why": "inside a transfer backend the simulator replaces; a simulated run refuses any kv_connector but compass"
+   "mechanism_why": "starting a thread cannot park; under kv_early_handoff the thread is the frontend LP's transport for its engine's early_answer channels"
   },
   {
    "id": "atom/kv_transfer/disaggregation/mooncake/early_answer.py::EarlyAnswerListener._run::self._socket.recv_string()::socket_recv#0",
@@ -8926,8 +8938,8 @@
    "shape": "socket_recv",
    "peer": "process",
    "why": "the early-answer listener waits for a P scheduler connector to say an early request was scheduled",
-   "mechanism": "K9",
-   "mechanism_why": "inside a transfer backend the simulator replaces with a priced one"
+   "mechanism": "K5",
+   "mechanism_why": "under kv_early_handoff the frontend's end of the early_answer channels: recv_string takes a released frame at the thread's wait point (zmq_shim._ChannelSocket.recv_string)"
   },
   {
    "id": "atom/kv_transfer/disaggregation/mooncake/mooncake_connector.py::MooncakeConnectorScheduler._answer::self._early_answer.send(transfer_id)::p2p#0",
@@ -9818,6 +9830,18 @@
    "why": "the PushSender every worker output leaves by: a NOBLOCK multipart send on a socket with no send high-water mark, which raises rather than waits",
    "mechanism": "K9",
    "mechanism_why": "a NOBLOCK send, which cannot park"
+  },
+  {
+   "id": "atom/utils/zmq_shim.py::_ChannelSocket.recv_string::self.recv()::socket_recv#0",
+   "file": "atom/utils/zmq_shim.py",
+   "symbol": "_ChannelSocket.recv_string",
+   "call": "self.recv",
+   "expr": "self.recv()",
+   "shape": "socket_recv",
+   "peer": "process",
+   "why": "a channel socket ATOM reads strings from, the early-answer listener's, takes its next frame",
+   "mechanism": "K5",
+   "mechanism_why": "WrappedSocket.recv: the receiving thread's wait point, delivering each frame once the LP's clock passes its arrival"
   },
   {
    "id": "atom/compass/parity/holds.py::install.stamped::wait(self, loading, deadline)::event_wait#0",

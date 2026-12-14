@@ -141,13 +141,13 @@ from atom.compass.backends.shape import (
     sum_tokens,
 )
 from atom.compass.backends.step_grid import _refused, coordinates
+from atom.compass.backends.step_linear import decode_key
 from atom.compass.backends.step_linear_fit import (
     MAD_FLOOR,
     MAD_K,
     MAD_PASSES,
     _band,
     _hull,
-    _rung_key,
 )
 
 #: The share of each kind's triples `fit` holds out to select its member.
@@ -275,7 +275,7 @@ def band(view: BatchView) -> str:
     """A decode batch's rung, or any other batch's token band."""
     if view.prefill:
         return _band("prefill", (1, sum_tokens(view.requests)))
-    return _band(_rung_key(view.capture_rung), ())
+    return _band(decode_key(view.capture_rung), ())
 
 
 def _spelled(key) -> str:

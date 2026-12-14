@@ -156,7 +156,16 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
         "atom/kv_transfer/offload/mooncake_store/async_lookup.py",
     )
     own = [r for r in rows if r["file"] in own_files]
-    rows = [r for r in rows if r not in acks + own]
+    # Under kv_early_handoff the early-answer listener ATOM's API server
+    # starts receives on the address Compass names for the frontend
+    # (`compass_run.early_answer_address`), through the shim's
+    # `recv_string`; no ATOM wiring names it.
+    answers = [
+        r
+        for r in rows
+        if r["symbol"] in ("EarlyAnswerListener._run", "_ChannelSocket.recv_string")
+    ]
+    rows = [r for r in rows if r not in acks + own + answers]
     root = sync_scan.repo_root_from_here()
     trees = {f: ast.parse((root / f).read_text()) for f in {r["file"] for r in rows}}
     naming = _Naming()
@@ -166,7 +175,7 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
     full = _kinds_named(monkeypatch, _config(["a:m"], "a:t", "a:k", "a:p", "a:d"))
     for r in rows:
         print(r["mechanism"], r["id"], "->", *SITES.get(r["symbol"], ("?",))[0])
-    assert rows and acks and own
+    assert rows and acks and own and answers
     assert sorted({r["symbol"] for r in rows}) == sorted(SITES), "unmapped or stale"
     passed = {
         fn: {k.arg: ast.unparse(k.value) for k in c.keywords}

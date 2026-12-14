@@ -526,6 +526,29 @@ def deployment(
     return out
 
 
+#: ATOM's switch for a prefill's early answer, on unless set off.
+EARLY_HANDOFF_ENV = "ATOM_PD_EARLY_HANDOFF"
+
+
+def answers_early(instances, chunked: bool) -> bool:
+    """Whether a `deployment`'s prefill answers the router early, as ATOM
+    decides it: `EARLY_HANDOFF_ENV` on in each prefill instance's variables,
+    read as `atom.utils.envs` reads a flag, on unless 0, false, no, off or
+    empty, and no chunked transfer (`chunked`), whose producer offers no early
+    handoff (api_server.py ``kv_transfer_info_body``). Prefill instances that
+    differ refuse by name."""
+    said = set()
+    for _, env in instances["prefill"]:
+        raw = env().get(EARLY_HANDOFF_ENV, "1").strip().lower()
+        said.add(bool(raw) and raw not in ("0", "false", "no", "off"))
+    if len(said) > 1:
+        raise ValueError(
+            f"the prefill instances differ in {EARLY_HANDOFF_ENV}: every one "
+            "answers early or none does"
+        )
+    return said == {True} and not chunked
+
+
 def law_readings(key: Key, machine, atom_args):
     """The readings a run on `machine` from this ATOM source, serving the model
     ATOM's arguments `atom_args` name, loads the `step_linear_law` at `key`

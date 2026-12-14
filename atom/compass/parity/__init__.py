@@ -439,7 +439,6 @@ def _record(runner):
                 REPLAYS_STATE,
                 UNKEYED,
             )
-            from atom.compass.backends.step_linear_fit import CONTEXT_PARALLEL
             from atom.compass.run.step_grid import keyed
             from atom.utils.region_graph import TokenGraph
 
@@ -452,9 +451,6 @@ def _record(runner):
             engine = keyed(runner.config) | {
                 name: getattr(runner.config, name) for name in UNKEYED
             }
-            for name in CONTEXT_PARALLEL:
-                if (width := getattr(runner.config, name, 1)) > 1:
-                    engine[name] = width
             if (rows := getattr(runner.config, MIN_FINAL_ROWS, 0)) > 0:
                 engine[MIN_FINAL_ROWS] = rows
             # The transfer the runner hands `BlockManager`, which keeps a

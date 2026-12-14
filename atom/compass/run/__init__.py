@@ -409,7 +409,7 @@ from atom.compass.clock.authority import (
     TAR_CUT,
     Released,
 )
-from atom.compass.clock.channels import add_lmcache, add_mooncake_store
+from atom.compass.clock.channels import EARLY_ANSWER, add_lmcache, add_mooncake_store
 from atom.compass.clock_transport import connect, connect_here, serve
 from atom.compass.detect.determinism import StepTable
 from atom.compass.ingress import KEY as INGRESS
@@ -447,6 +447,11 @@ KV_CHUNKED = "kv_chunked"
 #: `kv.transfer.ServeModel`; `deploy.sh run` sets it from the network file):
 #: `prefill_decode_table`'s `serve`.
 KV_SERVE = "kv_serve"
+#: The run-file key that a prefill-decode run's prefill answers early, as ATOM
+#: reads ``ATOM_PD_EARLY_HANDOFF`` on the prefill side (`deploy.sh run` sets
+#: it): `prefill_decode_table`'s `early_handoff`. A run file without it runs
+#: no early handoff, whatever the variable says (`answers_early`).
+KV_EARLY_HANDOFF = "kv_early_handoff"
 #: The kv_transfer_config key a deployment names its index among them by.
 INSTANCE_KEY = "compass_instance"
 #: The run-file key of each side's worker order in the router, a per-run outcome.
@@ -763,10 +768,9 @@ def stage_host(host: dict, law: dict, config) -> dict:
 def refuse_unfitted_law(run: dict, config) -> None:
     """Refuse the run file's step linear law where `config` is not what it was
     fitted under: its engine config, at its ladder where this run's is a prefix
-    of it (`at_ladder`), which states its tensor-parallel and decode
-    context-parallel widths (`keyed`), prefill context-parallel width 1, a
-    data-parallel group on one node, and its platform, which the run file's
-    machine spec must state."""
+    of it (`at_ladder`), which states its tensor-parallel and context-parallel
+    widths (`keyed`), a data-parallel group on one node, and its platform, which
+    the run file's machine spec must state."""
     from atom.compass.artifacts import Kind, keyed_platform, machine_platform
     from atom.compass.backends.step_grid_plan import at_ladder
     from atom.compass.run.step_grid import differ, keyed
@@ -783,7 +787,6 @@ def refuse_unfitted_law(run: dict, config) -> None:
             "the step linear law was fitted under another engine config: "
             + "; ".join(named)
         )
-    refuse_context_parallel(STEP_LINEAR, config, PREFILL_CONTEXT_PARALLEL)
     # A node running fewer ranks than the group holds is one of several, and
     # ATOM hands MoRI its ranks times the TP width as the GPUs per node
     # (`moe.py::FusedMoEParallelConfig.make`).
@@ -844,23 +847,24 @@ def idle_group_s(law: dict, config) -> float | None:
     seconds an idle DP group's dummy step takes at a rung the law holds no
     vector for, or None. Refused at DP-attention width 2 or more where the law
     holds neither it nor a decode vector at the rung such a dummy runs at
-    (`_idle_dummy_rung`). Each would be refused and charged 0 s, and an idle
-    group would step without the clock moving. A pipeline's law (``stages``)
-    is not held to it."""
+    (`_idle_dummy_rung`), under a mono plan on the route it takes there
+    (`step_linear.rung_key`). Each would be refused and charged 0 s, and an
+    idle group would step without the clock moving. A pipeline's law
+    (``stages``) is not held to it."""
     from atom.compass.backends.cost import IDLE_GROUP
+    from atom.compass.backends.step_linear import EAGER, rung_key
 
     seconds = law.get(IDLE_GROUP)
     dp = config.parallel_config.data_parallel_size
-    if (
-        seconds is None
-        and config.enable_dp_attention
-        and dp > 1
-        and "stages" not in law
-        and (rung := _idle_dummy_rung(config)) not in law.get("decode", {})
-    ):
+    held = seconds is None and config.enable_dp_attention and dp > 1
+    if not held or "stages" in law:
+        return seconds
+    rung = _idle_dummy_rung(config)
+    key = rung if rung == EAGER else rung_key(law, int(rung))
+    if key not in law.get("decode", {}):
         raise ValueError(
             f"the step linear law fitted on {law.get('provenance')} holds no "
-            f"decode vector at rung {rung}, where an idle DP group's dummy step "
+            f"decode vector at rung {key}, where an idle DP group's dummy step "
             f"runs, and no {IDLE_GROUP}, the seconds that step takes; "
             "refit it on its own records with compass fit steps"
         )
@@ -927,17 +931,15 @@ def refuse_other_buckets(config, buckets: tuple[int, ...], run=None) -> None:
 
 #: The context-parallel widths, each a config field.
 CONTEXT_PARALLEL = ("prefill_context_parallel_size", "decode_context_parallel_size")
-#: Those a step linear law's engine config cannot state: the decode width it
-#: keys (`step_grid.keyed`), so `refuse_unfitted_law` holds it to this run's.
-PREFILL_CONTEXT_PARALLEL = CONTEXT_PARALLEL[:1]
 
 
-def refuse_context_parallel(name: str, config, widths=CONTEXT_PARALLEL) -> None:
-    """Refuse a `config` above width 1 in any of the context-parallel `widths`
-    for the run file's `name`, a law or a bundle, whose engine config states
-    none of them: a bundle states neither, a law no prefill width."""
+def refuse_context_parallel(name: str, config) -> None:
+    """Refuse a `config` above width 1 in either context-parallel width for the
+    run file's `name`, a step grid bundle, whose engine config states neither."""
     cp = {
-        width: getattr(config, width) for width in widths if getattr(config, width) != 1
+        width: getattr(config, width)
+        for width in CONTEXT_PARALLEL
+        if getattr(config, width) != 1
     }
     if cp:
         raise ValueError(
@@ -1526,6 +1528,7 @@ def _engines_table(run: dict):
             stream_bypass=bypass,
             decode_lead=lead,
             serve=run.get(KV_SERVE, False),
+            early_handoff=run.get(KV_EARLY_HANDOFF, False),
         )
     if bypass:
         raise ValueError(
@@ -1777,6 +1780,43 @@ def _frontend_lp(config, run: dict) -> LpId:
     `_pd_name`'s name, else ``frontend``."""
     name = _pd_name(config, run)
     return FRONTEND if name is None else LpId(f"{FRONTEND.name}-{name}")
+
+
+def answers_early() -> bool:
+    """Whether this process serves a run whose prefill answers early
+    (`KV_EARLY_HANDOFF`): there the `compass` connector stands in for
+    Mooncake's in ATOM's early-handoff negotiation (api_server.py
+    ``_early_handoff_connector``). False on a real run."""
+    return bool((spec() or {}).get(KV_EARLY_HANDOFF, False))
+
+
+def producer_engine_id() -> str:
+    """The engine id this frontend's deployment's simulated producer gives
+    (`kv.connector.engine_id`): frontend ``frontend-P1`` serves engine
+    ``engine-P1``."""
+    from atom.compass.kv.connector import engine_id
+
+    rt = clock.installed()
+    if rt is None:
+        raise RuntimeError("no frontend LP is installed in this process")
+    return engine_id(ENGINE.name + rt.me.name.removeprefix(FRONTEND.name))
+
+
+def early_answer_address(frontend: str | None = None) -> str:
+    """Where frontend LP `frontend` (this process's own when None) takes its
+    engines' early answers (`EARLY_ANSWER`), one address a run and frontend:
+    ATOM names its own after a Mooncake handshake port, which a simulated
+    producer has none of. In the frontend's process the address carries the
+    channels of every DP rank of its engine (`clock.socket_channels`)."""
+    run = hashlib.sha256(os.path.realpath(os.environ[ENV]).encode()).hexdigest()
+    if frontend is not None:
+        return f"ipc://{tempfile.gettempdir()}/compass-early-{run[:12]}-{frontend}"
+    rt = clock.installed()
+    if rt is None:
+        raise RuntimeError("no frontend LP is installed in this process")
+    address = early_answer_address(rt.me.name)
+    rt.endpoints[address] = EARLY_ANSWER
+    return address
 
 
 def _engine_name(config, run: dict) -> str | None:
@@ -3080,11 +3120,13 @@ def engine(config):
         and (
             (_pd_kv(config) or {}).get("enable_chunked_transfer")
             or run.get(KV_SERVE, False)
+            or run.get(KV_EARLY_HANDOFF, False)
         )
     ):
         # Decode posts its write requests at a forward's device end; a chunked
-        # producer publishes its prompts' blocks at each forward's, and a stage
-        # that serves its writes (`KV_SERVE`) queues each forward on its device.
+        # producer, early handoff's too, publishes its prompts' blocks at each
+        # forward's, and a stage that serves its writes (`KV_SERVE`) queues each
+        # forward on its device.
         _watch_forwards()
     if "lmcache" in run:
         from atom.compass.kv.lmcache_mp import substitute
