@@ -132,6 +132,7 @@ def test_a_1p1d_that_answers_early_refuses_a_router_that_retries(
     instance starts."""
     env, flags = planted
     env.pop("ATOM_PD_EARLY_HANDOFF")
+    env["PLANTED_BUILD"] = f"{_tree_commit()} clean"
     done = subprocess.run(
         argv(tmp_path, flags), env=env, cwd=tmp_path, capture_output=True,
         text=True, check=False, timeout=60,
