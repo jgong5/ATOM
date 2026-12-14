@@ -2,7 +2,7 @@
 
 **Status: reviewed and approved, 2026-09-20. Design only — no code has been written
 against it yet.** Every document carries a matching header.
-**Decisions D0–D120, D122 and D123, and their sub-decisions** are indexed at the end of this
+**Decisions D0–D120 and D122–D137, and their sub-decisions** are indexed at the end of this
 file; D121 is held for the open design PR
 [#3955](https://github.com/jgong5/ATOM/pull/3955). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
 and the cross-cutting issues. Implementation follows the execution plan in `16`.
@@ -39,7 +39,7 @@ Where a decision looks odd, it is usually principle 1 or 2 being applied literal
 
 | # | Principle | Where it bites |
 |---|---|---|
-| **1** | **Reuse ATOM's API server and scheduling modules.** Replace only the model layer and the modules it depends on (KV cache management, communication). Modify or refactor the reused parts where discrete time requires it — but do not reimplement them. | `01` D1 keeps ATOM's whole multi-process topology rather than collapsing it. `03` D13 refuses to simulate the KV pool. `07` Phase 0 forbids re-deriving admission to get shapes. |
+| **1** | **Reuse the engine's API server and scheduling modules.** For the engine under simulation (ATOM, and since `20` D133 vLLM and SGLang), replace only the model layer and the modules it depends on (KV cache management, communication). Modify or refactor the reused parts where discrete time requires it — but do not reimplement them. | `01` D1 keeps ATOM's whole multi-process topology rather than collapsing it. `03` D13 refuses to simulate the KV pool. `07` Phase 0 forbids re-deriving admission to get shapes. |
 | **2** | **Simulated execution touches no GPU.** No compute, no device allocation. Compute capability, memory size, bandwidth and interconnect are **configured**, never read from a device runtime. | `05` exists at all. `03` D14 substitutes the five device readings. `04` D18 captures under `FakeTensorMode`. |
 | **3** | **Prioritise simplicity.** Add only what is necessary, and nothing more. | `02` D11: the runner has no modes. `01` D4: the K9 synchronization sites are deliberately left outside the model, measured. |
 | **4** | **Prefer clean abstractions and refactoring over ad-hoc changes.** | `02`'s `CostBackend` boundary, which forbids ATOM imports. `05` D24 pushes thread-pool width into ATOM's config rather than Compass's. |
@@ -52,7 +52,7 @@ Added later, from the evidence and the owner's rulings, and not in the original 
 |---|---|---|
 | **7** | **Never report an aggregate without its decomposition.** | Aggregates have hidden compensating errors here at least six times. See finding 2. |
 | **8** | **Every claim carries its measurement.** A number without a source is a defect. | Several "known" constants turned out to be one data point. |
-| **9** | **Model ATOM as it is meant to run.** An ATOM functional or performance bug gets no price term, probe field, host segment or planner rule. It is filed against ATOM under the [`atom-issue`](https://github.com/jgong5/ATOM/issues?q=label%3Aatom-issue) label for ATOM's side to fix, and the residual it leaves is stated in the named result of the task that found it. | Measured gaps that were ATOM's own: PP's gloo round trip before the RCCL receive and its serial RCCL parts ([#1559 Ruling](https://github.com/jgong5/ATOM/issues/1559#issuecomment-6266312440)), and gluon `pa_decode` running a 128- or 256-token split faster than its neighbours ([#1752 Ruling](https://github.com/jgong5/ATOM/issues/1752#issuecomment-6306960229)). |
+| **9** | **Model the engine as it is meant to run.** A functional or performance bug of the engine under simulation gets no price term, probe field, host segment or planner rule. It is filed in this repository under that engine's label, [`atom-issue`](https://github.com/jgong5/ATOM/issues?q=label%3Aatom-issue) for ATOM, for the engine's side to fix, and the residual it leaves is stated in the named result of the task that found it. | Measured gaps that were ATOM's own: PP's gloo round trip before the RCCL receive and its serial RCCL parts ([#1559 Ruling](https://github.com/jgong5/ATOM/issues/1559#issuecomment-6266312440)), and gluon `pa_decode` running a 128- or 256-token split faster than its neighbours ([#1752 Ruling](https://github.com/jgong5/ATOM/issues/1752#issuecomment-6306960229)). |
 | **10** | **No algorithm that serves one refit, machine move or task enters the code.** A rule the code applies holds for every fit, machine and task it can meet. The one expedient is reusing costly measurements, such as a law re-keyed without a refit, the memory readings it carries, or a vector fitted on another subject, and it is stated where used: in the law's provenance, the readings' `assumed` note or the vector's `declared` note. | `step_linear_fit --reference` let the gpu-45 decode law's held-out band veto the crs005 decode law's MoE column, a bar borrowed from another machine for one refit; it left the code by the [#2727 Ruling](https://github.com/jgong5/ATOM/issues/2727#issuecomment-6602866038) ([#2735](https://github.com/jgong5/ATOM/issues/2735)). |
 | **11** | **Compass does not model CPU cache state, in any host term.** A host term that costs more after an idle gap, or after other work evicts its data, keeps those samples in its fit, and the task that finds it states the residual. | Host terms that moved with it: the decode right after an output prefill runs its `W_inputs` longer ([#2218](https://github.com/jgong5/ATOM/issues/2218)), and a tokenizer decode 1 ms or more after its thread's previous call takes 2.8 to 9 times the pooled law's price ([#2919](https://github.com/jgong5/ATOM/issues/2919), [its Ruling](https://github.com/jgong5/ATOM/issues/2919#issuecomment-6768687256)). |
 | **12** | **Compass does not model a card's own hardware speed.** One law prices the card mix of its records, and a card faster or slower than that mix leaves a residual, which `validate.cost` states per DP rank with its cards' PCI buses, as `run.json` records them. No key or fit reads a bus. | crsuse2-m2m-v3-005's cards run one DeepSeek-V4-Pro prefill chunk 0.6% under to 1.1% over the shared crs005 law, and rank 0's offset moved about 10 ms between 10-29 and 11-02, when no record named the card a rank ran on ([#2992](https://github.com/jgong5/ATOM/issues/2992), [#3048 Ruling](https://github.com/jgong5/ATOM/issues/3048#issuecomment-6851366020)). |
@@ -253,6 +253,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L1/L3 | Parallelism: TP, DP, PP, EP | [`15_parallelism_support.md`](15_parallelism_support.md) | D88–D94 (+ D90.1, D92.1) |
 | — | Open items, assumptions, gaps | [`12_open_items.md`](12_open_items.md) | — |
 | — | How it gets built: tasks, waves, gates, GPU queue | [`16_execution_plan.md`](16_execution_plan.md) | — |
+| all | The engine-neutral package: its layers and contracts, the move from `atom/compass`, the backend registry, feature providers, lifecycle observers, clock hooks, the engine adapter interface, the vendor-neutral device schema, the vLLM/SGLang MVP and the upstream RFC | [`20_engine_neutral_refactor.md`](20_engine_neutral_refactor.md) | D124–D137 |
 
 ### B. A simulated step, end to end
 
@@ -608,6 +609,12 @@ The documents use these precisely; a reader will bounce off without them.
 |---|---|---|
 | [`19`](19_adoption.md) | Adoption | One `compass advice` command checks a space the user provides, simulates every candidate whose law exists and recommends a configuration; calibration stays apart, reached through the store, and calibrated data is reused only under the reuse requirements. Every run writes its per-request split and a report. Developed on MiniMax-M3.1-Flash's 1P1D recipe on pit2's MI355X, shown on MiniMax-M3. An xPyD deployment, x prefill and y decode instances, is one more shape, priced by its sides' laws, each side pair calibrated by IRSW4's designed real 1P1D records and run under IRSW4's switches. |
 
+### Part IX — Engine-neutral Compass and its upstream path
+
+| Doc | Title | What it settles |
+|---|---|---|
+| [`20`](20_engine_neutral_refactor.md) | An Engine-Neutral Core, its Engine Adapters and the Upstream RFC | Compass moves to a top-level `compass/` package of five layers (core, cost, pricing, engines, tools) and its own distribution, checked by import-linter; `atom.compass` stays an alias. One registry builds every backend; step features come from per-engine providers; LP lifecycle observers replace direct metrics calls. Each engine supplies one adapter: LP topology, clock hooks installed at run time from a declared module list and checked by a scan, runner replacement, `BatchView` projection, a model walker by layer type. Devices name their vendor. vLLM and SGLang prove the adapter at TP1, TP2 and DP2; the RFC takes stage 1 upstream. |
+
 ---
 
 ## Decision map
@@ -632,6 +639,7 @@ The documents use these precisely; a reader will bounce off without them.
 | D96 – D105 | `17` Step Grid Backend |
 | D107 | `18` One Pass Record and One Rule for Host-Paced Device Time |
 | D108 – D117, D122, D123 | `19` Adoption |
+| D124 – D137 | `20` An Engine-Neutral Core, its Engine Adapters and the Upstream RFC |
 
 ### Headline decisions
 
