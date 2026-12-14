@@ -7,6 +7,7 @@
 # not name.
 tests/compass/test_cctraces_sim_smoke.py
 tests/compass/test_client_runs_slice.py
+tests/compass/test_deepseek_scenario.py
 tests/compass/test_dp_slice.py
 tests/compass/test_drive_trace_steps.py
 tests/compass/test_eagle3_m3.py
@@ -14,6 +15,7 @@ tests/compass/test_image_scenario.py
 tests/compass/test_lmcache_mp_engine.py
 tests/compass/test_lmcache_mp_scenario.py
 tests/compass/test_meta_build_device.py
+tests/compass/test_moe_scenario.py
 tests/compass/test_mooncake_store_scenario.py
 tests/compass/test_multinode_dp.py
 tests/compass/test_pd_dp.py
@@ -25,6 +27,7 @@ tests/compass/test_pp_send_allgather.py
 tests/compass/test_pp_stages.py
 tests/compass/test_rapidserve_lps.py
 tests/compass/test_spec_scenario.py
+tests/compass/test_step_linear_scenario.py
 tests/compass/test_tp_slice.py
 tests/compass/test_vertical_slice.py
 tests/compass/test_windowed_scenario.py

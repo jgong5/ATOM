@@ -37,33 +37,36 @@ from atom.compass.capture import driverless
 
 ARGS = "--prefill 512 1 -- --kv_cache_dtype fp8"
 ARCHES = ["gfx950", "gfx1250"]
-#: Upstream PR 2903 fuses V4.1's fp8 path through aiter, and Compass has no
-#: trace or op-work rule for it yet (#4603). Strict, so its fix turns these
-#: XPASS, red, and takes the mark off.
-PR_2903 = pytest.mark.xfail(
-    strict=True,
-    reason="#4603: Compass has no trace or op-work rule for upstream PR 2903's "
-    "fused fp8 path",
-)
-#: gfx950's prefill staging is the path PR 2903 fused.
-ARCHES_2903 = [pytest.param("gfx950", marks=PR_2903), "gfx1250"]
 PLANES = "atom.model_ops.attentions.deepseek_v41.planes"
 #: The function that took the step, and its launcher.
 PREFILL_WINDOW, STAGE = f"{PLANES}:prefill_window", f"{PLANES}:_launch_stage_window"
-FP8 = "aiter.mla_sparse_prefill_v41.default"
-#: Each leaf that takes the staging's data and scale planes, by those slots
-#: and the part of the staging they are: the planes whole, raw as the staging
-#: launch writes them or typed as the attention reads them, or the step's own
-#: rows past the rings, which RoPE and the window write fill.
-STAGED = {
-    STAGE: (("output", "output_scale"), "planes"),
-    FP8: (("kv", "kv_scale"), "kv"),
-    "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window": (
-        ("values", "scales"),
-        "tail",
-    ),
-    f"{PLANES}:_launch_write_planes": (("values", "scales"), "tail"),
+ROPE_WINDOW = "atom.model_ops.deepseek_v41.rope_window"
+#: Each arch's FP8 attention and the launch that writes its KV rows' RoPE:
+#: gfx950's attention fused with its query's RoPE and quant and its output's
+#: cast and its RoPE in its query's RMSNorm's launch (upstream PR 2903),
+#: gfx1250's neither.
+FP8 = {
+    "gfx950": "aiter._fused_norm_rope_attn_rope_cast_fwd.default",
+    "gfx1250": "aiter.mla_sparse_prefill_v41.default",
 }
+ROPE = {
+    "gfx950": f"{ROPE_WINDOW}:_launch_norm_rope_window",
+    "gfx1250": f"{ROPE_WINDOW}:_launch_rope_window",
+}
+
+
+def _staged(arch) -> dict:
+    """Each leaf at `arch` that takes the staging's data and scale planes, by
+    those slots and the part of the staging they are: the planes whole, raw
+    as the staging launch writes them or typed as the attention reads them,
+    or the step's own rows past the rings, which RoPE and the window write
+    fill."""
+    return {
+        STAGE: (("output", "output_scale"), "planes"),
+        FP8[arch]: (("kv", "kv_scale"), "kv"),
+        ROPE[arch]: (("values", "scales"), "tail"),
+        f"{PLANES}:_launch_write_planes": (("values", "scales"), "tail"),
+    }
 
 
 #: The test again in a process that declares gfx950 before aiter loads, as
@@ -170,7 +173,7 @@ def _graphs(done, root) -> list:
     ]
 
 
-@pytest.mark.parametrize("arch", ARCHES_2903)
+@pytest.mark.parametrize("arch", ARCHES)
 def test_each_layer_s_window_staging_is_a_leaf_holding_no_step(arch, traces):
     """Before the launcher, the trace exited 1: `prefill_window` has no
     contract a graph can hold, an ndarray in it."""
@@ -184,7 +187,7 @@ def test_each_layer_s_window_staging_is_a_leaf_holding_no_step(arch, traces):
         leaves = _ops(graph["region"])
         assert PREFILL_WINDOW not in {op["op"] for op in leaves}
         stages = [op for op in leaves if op["op"] == STAGE]
-        attention = [op for op in leaves if op["op"] == FP8]
+        attention = [op for op in leaves if op["op"] == FP8[arch]]
         assert stages and len(stages) == len(attention)
         for stage, attend in zip(stages, attention):
             args = stage["args"]
@@ -218,7 +221,7 @@ def rehearsed(traces, model_dir):  # noqa: F811
         return dict(zip(jobs, pool.map(lambda job: _run(*job), jobs.values())))
 
 
-@pytest.mark.parametrize("arch", ARCHES_2903)
+@pytest.mark.parametrize("arch", ARCHES)
 def test_measure_ops_binds_the_staging_planes_where_prefill_window_splits_them(
     arch, rehearsed
 ):
@@ -227,8 +230,9 @@ def test_measure_ops_binds_the_staging_planes_where_prefill_window_splits_them(
     and the step's own rows past its one request's ring. Before, the staging
     launch's scales bound the staging's start and the attention refused."""
     ring, dim, checked = TEXT["sliding_window"], TEXT["head_dim"], set()
+    staged = _staged(arch)
     for r in rehearsed[arch]:
-        slots, part = STAGED.get(r["op"], ((), None))
+        slots, part = staged.get(r["op"], ((), None))
         specs = dict(ops._specs(json.loads(r["leaf"])["args"]))
         if not slots or specs.get(slots[0], {}).get("role") != "metadata":
             continue  # a decode's ring, or a RoPE of queries alone
@@ -241,8 +245,8 @@ def test_measure_ops_binds_the_staging_planes_where_prefill_window_splits_them(
             assert r["bound"][slot] == f"step.prefill_window_staging.{part}.{i}", why
             name, _, at = r["identity"][slot].rpartition("+")
             assert name.endswith(".prefill_window_staging") and int(at) == offset, why
-        if r["op"] == FP8:
+        if r["op"] == FP8[arch]:
             assert r["verdict"] == "reaches launch", r["why"]
         checked.add(r["op"])
 
-    assert checked == set(STAGED)
+    assert checked == set(staged)
