@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+#
+# The inputs the scenario cases read in the CPU gate: a model's config and its
+# tokenizer, never a weight. One line an input:
+#
+#   <variable> <Hugging Face repository> <revision, a full commit sha> <file>...
+#
+# The variable is the one a scenario file reads it from and gate_gpu.sh sets.
+# The files are those a server start of the model reads, as the GPU gate's
+# input of it holds them: the config and the remote code that loads it, the
+# generation config, the tokenizer and its chat template, processor configs,
+# and the shard index, where the checkpoint has one. ATOM's quantization
+# config reads the header of each shard that index names, so the build writes
+# each shard as its header alone (atom/compass/drive/shard_headers.py).
+#
+# `gate_inputs.sh build DIR` writes each input under DIR/<repository>, and the
+# gates take DIR as COMPASS_GATE_INPUTS (scripts/compass/README.md).
+ATOM_COMPASS_SLICE_MODEL Qwen/Qwen3-0.6B c1899de289a04d12100db370d81485cdf75e47ca config.json generation_config.json merges.txt tokenizer.json tokenizer_config.json vocab.json
+ATOM_COMPASS_MTP_MODEL Qwen/Qwen3.5-0.8B 2fc06364715b967f1860aea9cf38778875588b17 chat_template.jinja config.json merges.txt model.safetensors.index.json preprocessor_config.json tokenizer.json tokenizer_config.json video_preprocessor_config.json vocab.json
+ATOM_COMPASS_DSPARK_MODEL deepseek-ai/DeepSeek-V4.1-Flash 314113f8a7dadb388215396ba5fbee2c610a04d6 config.json model.safetensors.index.json tokenizer.json tokenizer_config.json
+ATOM_COMPASS_M3_MODEL amd/MiniMax-M3-MXFP4 b83d14e3d64bf373a207f3c2a7e9f0b0f1e7fc3a added_tokens.json chat_template.jinja config.json configuration_minimax_m3_vl.py generation_config.json image_processor.py merges.txt model.safetensors.index.json preprocessor_config.json processing_minimax.py special_tokens_map.json tokenizer.json tokenizer_config.json video_processor.py vocab.json
+ATOM_COMPASS_M3_EAGLE3 Inferact/MiniMax-M3-EAGLE3 44cafa5ace418d8b22e2958df0c6aa1f2476842c config.json
+ATOM_COMPASS_MOE_MODEL Qwen/Qwen3-30B-A3B-Instruct-2507 0d7cf23991f47feeb3a57ecb4c9cee8ea4a17bfe config.json generation_config.json merges.txt model.safetensors.index.json tokenizer.json tokenizer_config.json vocab.json
+ATOM_COMPASS_V4_FLASH_MODEL deepseek-ai/DeepSeek-V4-Flash 60d8d70770c6776ff598c94bb586a859a38244f1 config.json generation_config.json model.safetensors.index.json tokenizer.json tokenizer_config.json
+ATOM_COMPASS_R1_MODEL amd/DeepSeek-R1-0528-MXFP4-MTP-MoEFP4 a1b11449f6467175ad6851e13590ac3424edfb22 config.json configuration_deepseek.py generation_config.json model.safetensors.index.json special_tokens_map.json tokenizer.json tokenizer_config.json

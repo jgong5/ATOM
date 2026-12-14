@@ -9,17 +9,19 @@
 #   the change         gate_cpu.sh's sources (_lib.sh, compass_changed):
 #                      COMPASS_CHANGED_FILES, the diff since
 #                      COMPASS_INTEGRATION_REF's merge-base, or .compass-changed
-#   the container      ATOM_COMPASS_SLICE_MODEL, set: the GPU container; unset:
-#                      the CPU container. Only the mode reads it; the caller
-#                      sets every other driver-run input gate_gpu.sh names,
-#                      since not every driver-run test reads this one
-#   the GPU target     torch's, of the first card in HIP_VISIBLE_DEVICES (GPU)
+#   the container      the GPU container where torch reads a GPU target for
+#                      the first card in HIP_VISIBLE_DEVICES, which takes a
+#                      driver; else the CPU container. In the GPU container the
+#                      caller sets the driver-run inputs gate_gpu.sh names
+#   the inputs         COMPASS_GATE_INPUTS and ATOMESH, as in gate_cpu.sh
 #   the smoke's model  ATOM_COMPASS_CCTRACES_MODEL (GPU)
 #   the harness wheel  COMPASS_AGENTX_HARNESS, as in gate_cpu.sh
 #
 # In the CPU container a selected file runs unless it is under tests/plugin/, in
 # cpu_gate_exclude.txt, or has a test that skipped for want of gate_gpu.sh's
-# driver-run inputs; any of those makes the run exit 98, naming the file. In the
+# driver-run inputs; any of those makes the run exit 98, naming the file. With
+# COMPASS_GATE_INPUTS set, a skip whose reason names only inputs the run set
+# fails it with 92 instead: that test had them and still did not run. In the
 # GPU container every selected file runs but those under tests/plugin/ and those
 # gpu_gate_skip.txt leaves out on the target (98 again), the cc-traces smoke
 # apart, with its own model as its slice model, as in gate_gpu.sh; a driver-run
@@ -62,6 +64,7 @@ cd "$ROOT" || finish 90 "cannot cd into the tree; nothing was run"
 compass_env "$ROOT"
 compass_require_tree "$ROOT" || finish $? "atom does not import from this tree; nothing was run"
 compass_describe "$ROOT"
+compass_gate_inputs "$ROOT" || finish $? "$WHY; nothing was run"
 
 compass_changed "$ROOT" "${COMPASS_INTEGRATION_REF:-feature/atomcompass_new}" || finish $? "$WHY; nothing was run"
 [ -z "$CHANGED_UNKNOWN" ] || finish 98 "unknown which files this change touches: $CHANGED_UNKNOWN; nothing was run"
@@ -74,18 +77,18 @@ while IFS= read -r f; do
 done <<<"$CHANGED"
 [ "${#SEL[@]}" -gt 0 ] || { printf 'select: none (%s)\n' "$CHANGED_SRC"; finish 0; }
 
-GPU=${ATOM_COMPASS_SLICE_MODEL:+1}
+CARD=${HIP_VISIBLE_DEVICES:-0}
+ARCH=$(compass_gpu_arch "${CARD%%,*}")
+GPU=${ARCH:+1}
 NO_DRIVER_RUN=
 ALONE_FILES=()
 if [ -n "$GPU" ]; then
+    printf 'gpu:    %s, card %s\n' "$ARCH" "${CARD%%,*}"
     IGN=(--ignore=tests/plugin)
     # gpu_gate_skip.txt, read for the first card's target as gate_gpu.sh reads it.
-    CARD=${HIP_VISIBLE_DEVICES:-0}
-    ARCH=$(compass_gpu_arch "${CARD%%,*}")
-    [ -n "$ARCH" ] || printf 'gpu:    torch reads no GPU target for card %s, so gpu_gate_skip.txt leaves nothing out\n' "${CARD%%,*}"
     while IFS= read -r f; do
         [ "$f" = driver-run ] && NO_DRIVER_RUN=1 || IGN+=(--ignore="$f")
-    done < <([ -z "$ARCH" ] || compass_gpu_skip_lines "$ARCH")
+    done < <(compass_gpu_skip_lines "$ARCH")
     LEFT="gpu_gate_skip.txt leaves it out on $ARCH"
 else
     compass_cpu_ignores "$ROOT" || finish $? "$WHY; nothing was run"
@@ -156,14 +159,14 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     [ -z "$ALONE" ] ||
         PYTHONPATH=$ROOT/compass_harness:$PYTHONPATH ATOM_COMPASS_SLICE_MODEL=${ATOM_COMPASS_CCTRACES_MODEL:-} \
             run_tests "$SMOKE"
-    # skipped PATTERN: the files the SKIPPED lines matching PATTERN name. A skip
-    # line names the file and line that raised it. One outside any function in
-    # a test file the change did not select is that file's module-level skip,
-    # taken because it was collected only to be deselected, and is dropped. One
-    # inside a function is a helper a selected test called, and is kept
-    # wherever it lives; a fixture's skip names the test that asked for it.
+    # skipped: the files the SKIPPED lines on stdin name. A skip line names the
+    # file and line that raised it. One outside any function in a test file the
+    # change did not select is that file's module-level skip, taken because it
+    # was collected only to be deselected, and is dropped. One inside a function
+    # is a helper a selected test called, and is kept wherever it lives; a
+    # fixture's skip names the test that asked for it.
     skipped() {
-        grep -E "$1" "$LOG" | python -c '
+        python -c '
 import ast, re, sys
 run = set(sys.argv[1:])
 for line in sys.stdin:
@@ -178,14 +181,23 @@ for line in sys.stdin:
 ' "${RUN[@]}" | sort -u
     }
     [ "$RC" -eq 0 ] || finish "$RC" "pytest failed; the FAILED and ERROR lines above name the tests"
-    CARGO=$(skipped "$COMPASS_CARGO_SKIP")
+    CARGO=$(grep -E "$COMPASS_CARGO_SKIP" "$LOG" | skipped)
     [ -z "$CARGO" ] || finish 96 "$(tr '\n' ' ' <<<"$CARGO")skipped, cargo cannot resolve atomesh's crates here; see scripts/compass/README.md"
     if [ -n "$NO_DRIVER_RUN" ]; then
         printf 'driver-run: skips accepted on %s, whose nodes hold no inputs\n' "$ARCH"
     else
+        # CUT matches each input this run set: in the CPU container, a skip
+        # whose reason names none but those had its inputs and fails the run.
+        CUT=
+        if [ -z "$GPU" ] && [ "${#GATE_INPUTS[@]}" -gt 0 ]; then
+            CUT="$(IFS='|'; printf '%s' "${GATE_INPUTS[*]}")|needs atomesh|atomesh on PATH"
+        fi
         while IFS= read -r f; do
             NEED+=("$f: a test skipped for want of gate_gpu.sh's driver-run inputs")
-        done < <(skipped "$COMPASS_DRIVER_RUN_SKIP")
+        done < <(sed -E "${CUT:+s/$CUT/<set>/g}" "$LOG" | grep -E "$COMPASS_DRIVER_RUN_SKIP" | skipped)
+        HAD=$(sed -E "${CUT:+s/$CUT/<set>/g}" "$LOG" | grep -E '^SKIPPED .*<set>' |
+            grep -vE "$COMPASS_DRIVER_RUN_SKIP" | skipped)
+        [ -z "$HAD" ] || finish 92 "$(tr '\n' ' ' <<<"$HAD")skipped with the inputs COMPASS_GATE_INPUTS sets; see the SKIPPED lines above"
     fi
 fi
 
@@ -193,7 +205,7 @@ if [ "${#NEED[@]}" -gt 0 ]; then
     printf 'not run here:\n' >&2
     printf '  %s\n' "${NEED[@]}" >&2
     if [ -n "$GPU" ] && printf '%s\n' "${NEED[@]}" | grep -q "driver-run inputs$"; then
-        finish 92 "a driver-run test skipped with ATOM_COMPASS_SLICE_MODEL set: ${NEED[*]%%: *}; set every driver-run input gate_gpu.sh names"
+        finish 92 "a driver-run test skipped in the GPU container: ${NEED[*]%%: *}; set every driver-run input gate_gpu.sh names"
     fi
     finish 98 "${#NEED[@]} selected file(s) not run here: ${NEED[*]%%: *}; see 'not run here' above"
 fi
