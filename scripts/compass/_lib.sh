@@ -569,7 +569,8 @@ fi
 
 # compass_sim_router_refusal LP WORD...: why a simulated router refuses its
 # `atomesh launch` arguments WORD..., or nothing. LP is 1 where the router runs
-# as LP `router`, whose retry resends a request under its first seq.
+# as LP `router`, whose retry resends a request under its first seq, `early`
+# where it runs as one for a prefill that answers early, else 0.
 compass_sim_router_refusal() {
     local lp=$1 word why
     shift
@@ -594,9 +595,10 @@ compass_sim_router_refusal() {
             fi ;;
         esac
     done
-    if ((lp)) && [[ " $* " != *" --disable-retries "* ]]; then
+    if [[ $lp != 0 ]] && [[ " $* " != *" --disable-retries "* ]]; then
         why="carry --dp-aware"
         [[ " $* " == *" --dp-aware "* ]] || why="choose among a side's instances as LP router"
+        [[ $lp != early ]] || why="release the load of a prefill that answers early as LP router"
         echo "the router's arguments $why but not --disable-retries: a router LP's retry resends a request under its first seq, which the frontend refuses as arrived twice"
     fi
 }

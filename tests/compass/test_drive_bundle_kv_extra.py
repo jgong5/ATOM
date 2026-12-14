@@ -74,7 +74,9 @@ def _deployment(tmp_path, monkeypatch) -> tuple:
     """`bundle._deployed`'s run flags and sides for a 1P1D deployment of one
     instance a side, each side's resolution and the run file's build stubbed."""
     monkeypatch.setattr(bundle, "_lacking", lambda *_: "nothing lacking")
-    monkeypatch.setattr(bundle.runfile, "deployment", lambda *_: {"kv_link": "-"})
+    monkeypatch.setattr(
+        bundle.runfile, "deployment", lambda *_, **__: {"kv_link": "-"}
+    )
     store, stub = tmp_path / "store", tmp_path / "stub.json"
     flags = [*platforms.flags(store, DOCUMENT, tmp_path), "--store", str(store)]
     flags += ["--step-stub", str(stub)]

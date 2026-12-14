@@ -502,15 +502,24 @@ def deployment_parser() -> argparse.ArgumentParser:
 
 
 def deployment(
-    args, prefill_args, decode_args, kv_link, instances, router, one_host=False
+    args,
+    prefill_args,
+    decode_args,
+    kv_link,
+    instances,
+    router,
+    one_host=False,
+    early=False,
 ) -> dict:
     """The run file of a `deploy.sh run` deployment: `prefill_decode`'s, its
     sides' `instances` each a list of ``(name, env)`` (`_picked`), every
     instance on this host when `one_host`, with each side's count of
     instances above one as ``prefill_instances`` or ``decode_instances``,
     and ``router_in_s`` where the router, given the arguments `router`, runs
-    as LP ``router``: with ``--dp-aware``, or choosing among a side's
-    instances. It is ``ipc_s``'s hop where the run file states ``router_s``,
+    as LP ``router``: with ``--dp-aware``, choosing among a side's
+    instances, or where the prefill answers `early` (`answers_early`), whose
+    load the router LP releases at the prefill's end on the run's clock. It
+    is ``ipc_s``'s hop where the run file states ``router_s``,
     else half the floor (`run.HOP_FLOOR_S`): ``router_s`` is then the floor,
     as ``ipc_s`` is with no host laws, and a hop into LP ``router`` must lie
     below it, the router's whole hop still the floor."""
@@ -519,7 +528,7 @@ def deployment(
     for side, count in zip(("prefill_instances", "decode_instances"), counts):
         if count > 1:
             out[side] = count
-    if "--dp-aware" in router or max(counts) > 1:
+    if "--dp-aware" in router or max(counts) > 1 or early:
         stated = out["router_s"] is not None
         hop_in = run.hop(out, "ipc_s") if stated else run.HOP_FLOOR_S / 2
         out.setdefault("router_in_s", hop_in)
