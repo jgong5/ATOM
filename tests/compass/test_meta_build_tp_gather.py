@@ -41,7 +41,9 @@ def _group(monkeypatch):
         ran.append(tuple(input.shape))
         if input.is_meta:
             raise NotImplementedError("c10d::_allgather_base_ with Meta tensors")
-        output.copy_(input.expand(output.shape))
+        # aiter's buffer: the ranks' inputs one after another along dim 0
+        # (ROCm/aiter#8095), each here this rank's
+        output.view(-1, *input.shape).copy_(input)
 
     monkeypatch.setattr(dist, "all_gather_into_tensor", all_gather_into_tensor)
     return group, ran

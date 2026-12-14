@@ -826,7 +826,8 @@ def test_a_decode_side_prefix_hit_is_written_only_when_the_pages_line_up(
 ):
     """Mooncake's rule: the blocks decode already caches are not written when
     prefill's pages line up with decode's, as an unsharded producer's do with
-    a DCP consumer's at one block size; otherwise all are."""
+    a DCP consumer's at one block size; otherwise all are, and admission keeps
+    no hit for them (`pd_receive_block_offset`)."""
     half = connector(
         pd.rt_d,
         monkeypatch,
@@ -844,12 +845,22 @@ def test_a_decode_side_prefix_hit_is_written_only_when_the_pages_line_up(
     pd.d.block_manager.hash_blocks(warm, warm.num_tokens)
     pd.d.block_manager.deallocate(warm)
 
-    blob = {"do_remote_prefill": True, "transfer_id": 0, **blob_fields}
+    # Prefills pages of the prompt at this sides block size, as it sends them.
+    sources = list(range(-(-len(PROMPT) // HBS)))
+    blob = {
+        "do_remote_prefill": True,
+        "transfer_id": 0,
+        "remote_block_ids": sources,
+        **blob_fields,
+    }
     (y,) = admitted(
         pd, [SimpleNamespace(kv_transfer_params_output=blob)], seq_factory, SEND
     )
     assert y.status is SequenceStatus.WAITING_FOR_REMOTE_KVS
-    assert y.num_cached_tokens == len(PROMPT) - HBS * dcp, "no decode-side hit"
+    # Admission keeps the prefix the receive keeps (#4114): none where the
+    # pages do not line up, the whole receive then written.
+    kept = len(PROMPT) - HBS * dcp if reused else 0
+    assert y.num_cached_tokens == kept, "decode-side hit"
 
     priced = 1 if reused else len(y.block_table)
 

@@ -53,6 +53,9 @@ SLICES = {
 @pytest.fixture(scope="module")
 def printed():
     """What the script prints as JSON over this tree's tests/compass."""
+    # The caller's path stays behind the tree's: a gate puts compass_harness and
+    # aiperf there, which the harness tests import as they are collected.
+    path = os.pathsep.join(filter(None, [str(TREE), os.environ.get("PYTHONPATH")]))
     done = subprocess.run(
         [sys.executable, str(SCRIPT), "--json"],
         capture_output=True,
@@ -60,7 +63,7 @@ def printed():
         check=False,
         timeout=900,
         cwd=TREE,
-        env={**os.environ, "PYTHONPATH": str(TREE)},
+        env={**os.environ, "PYTHONPATH": path},
     )
     assert done.stdout, done.stderr[-4000:]
     return done.returncode, json.loads(done.stdout.splitlines()[-1])

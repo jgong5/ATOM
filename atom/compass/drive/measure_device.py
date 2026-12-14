@@ -27,6 +27,8 @@ card's samples and, under ``readings``, the node's raw values: each scalar as
 [median, p10, p90] over every card's samples, a compute format's at each
 card's best shape and library; the bandwidth curve as the median over cards
 at each size; and under `--pp` the carriers as `pp_probe.fit` gives them.
+``probe_record.json`` in `--out` states the entry's key and token, so
+`compass fit device` takes `--out` in place of the token.
 """
 
 import argparse
@@ -143,6 +145,8 @@ def main(argv: list[str]) -> None:
         gates=GateState.of(),
         members={member_name("record", Topology().ranks()[0], "json"): body},
     )
+    copy = {"key": key.values, "token": key.token()}
+    (out / f"{key.kind}.json").write_text(json.dumps(copy, indent=1))
     print(f"published {key} as {key.token()}")
 
 

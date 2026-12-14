@@ -24,6 +24,7 @@ What the groups below defend:
 
 import ast
 import math
+import re
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,7 @@ from atom.compass.clock import (
     single_engine_table,
 )
 from atom.compass.clock import authority as authority_module
+from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.clock.channels import kind_of
 
 A, B = LpId("a"), LpId("b")
@@ -657,7 +659,8 @@ def test_steps_below_the_ceiling_replay_as_the_grants_their_calls_would_have_had
     log = [(AB, 0, 0.5), (AB, 1, 0.9)]
     on = _ceilinged(ceilings=True)
     ((_, _, released),) = _first_grant(on, 1.0, log, ahead=True)
-    assert released == {AB: [(0, 0.5), (1, 0.9)]} and released.ceiling == 1.25
+    assert released == {AB: [(0, 0.5), (1, 0.9)]}
+    assert released.ceiling == 1.25 - PATH_SLACK_S  # b's cycle, two hops
     steps = [(NER, INF, 0.9, 0), (TAR, 1.0, 1.0, 0)]
     replies = on.on_request(B, TAR, 2.0, [(BA, 0, 1.25)], steps=steps)
     assert _grants(replies) == [("a", 1.0)]
@@ -675,11 +678,12 @@ def test_steps_below_the_ceiling_replay_as_the_grants_their_calls_would_have_had
 def test_a_step_out_of_bounds_or_past_a_registered_message_aborts():
     def ceilinged():
         ca = _ceilinged(ceilings=True)
-        _first_grant(ca, 1.0, [(AB, 0, 0.5)])  # b's ceiling: 1.25
+        _first_grant(ca, 1.0, [(AB, 0, 0.5)])  # b's ceiling: its cycle, 1.25
         return ca
 
+    ceiling = re.escape(f"below its ceiling {1.25 - PATH_SLACK_S}")
     for steps, needle in [
-        ([(TAR, 1.25, 1.25, 0)], "below its ceiling 1.25"),
+        ([(TAR, 1.25, 1.25, 0)], ceiling),
         ([(NER, 0.75, 0.8, 0)], "answered 0.8"),
         ([(TAR, 0.75, 0.75, 1)], "over a log of 0"),
     ]:

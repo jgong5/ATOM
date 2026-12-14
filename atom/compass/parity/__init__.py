@@ -105,8 +105,9 @@ from itertools import pairwise, zip_longest
 import numpy as np
 
 from atom.compass.backends.json_file import read_json, read_jsonl
-from atom.compass.backends.launch_features import GRAPHS, architecture, provider
+from atom.compass.backends.launch_features import GRAPHS, architecture
 from atom.compass.backends.step_labels import DRAFT_PASSES, join_stamps
+from atom.compass.parity.mono import for_runner
 
 ENV = "ATOM_COMPASS_PARITY_RECORD"
 #: Set to 1, a real runner's record is written as its lines finish, not at `exit`.
@@ -233,8 +234,10 @@ class StepRecord:
         (query tokens, context tokens, decode), `rung`, the graph width the
         step replays or None, and `moe_rows`, the rows the DP group's MoE
         gather carries, absent at DP width 1, and `draft_moe_rows`, `draft_bs`, `draft_rows`, `target_bs`, `moe_tokens` and `tbo_tokens`, each where the
-        view has it, `group_needs_eager` where it is true, and `kda`, a KDA
-        model's state counts (`projection.kda_counts`). The view's mode is the one `forward` settled, stamped by
+        view has it, `group_needs_eager` where it is true, `kda`, a KDA
+        model's state counts (`projection.kda_counts`), and `mono`, the
+        DeepSeek-V4.1 mono route a simulated runner states on the view
+        (`backends.mono.route`). The view's mode is the one `forward` settled, stamped by
         `run_model` under `forward_mode`; without one it is `forward_mode`'s,
         which runs the DP collective itself. Each prefill window is added to its request's
         digest; the line holding a request's final chunk names it under
@@ -356,6 +359,8 @@ class StepRecord:
             line["group_needs_eager"] = True
         if view.kda is not None:
             line["kda"] = view.kda
+        if view.mono is not None:  # a simulated runner's DeepSeek-V4.1 mono route
+            line["mono"] = list(view.mono)
         self.pending.append((line, window))
         # A simulated step is priced, not timed, and nothing grades a
         # write-through record's time: their finished lines are written now.
@@ -607,9 +612,11 @@ class StepRecording:
 
     Once `allocate_kv_cache` has built a Mooncake connector, every worker
     records that connector's KV writes (`writes`), written at `exit`. A
-    launch provider that declares features is installed once built, and its
-    `observe` is the line's `launch`. The class it is composed into may set
-    `_blocked` to the blocking-call tool (`blocked.loaded`) for `blocked_ns`.
+    launch provider that declares features is installed once built (with
+    DeepSeek-V4.1's mono route where ATOM wrapped the model for it,
+    `mono.for_runner`), and its `observe` is the line's `launch`. The class
+    it is composed into may set `_blocked` to the blocking-call tool
+    (`blocked.loaded`) for `blocked_ns`.
     """
 
     _recording = False
@@ -617,7 +624,7 @@ class StepRecording:
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self._launch = provider(architecture(getattr(self, "config", None)))
+        self._launch = for_runner(self)
         if self._launch.features:
             self._launch.install(self)
         self._stamps: dict = {}

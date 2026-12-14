@@ -10,7 +10,7 @@ traffic LP (`compass_harness.traffic_lp`) prices it as `Ingress` does: a
 request reaches the ingress at its send plus the HTTP channel's lookahead,
 the time a client run's records start it at, waits there for the first of
 ``workers`` encode threads to come free, first come first served, holds that
-thread ``fixed_s + per_byte_s * bytes``, and reaches the router
+thread `thread_s` of the body's bytes, and reaches the router
 ``router_per_byte_s * bytes`` after it leaves the thread: the router's parse of
 the body the ingress forwards, before it places the request. ``bytes`` is the
 body the client sent, the one size a client knows before it sends: the ingress
@@ -21,10 +21,21 @@ it sent it, takes no thread and reaches the router at its arrival at the
 ingress.
 
 The entry's terms: ``fixed_s`` and ``per_byte_s``, each a non-negative number
-of seconds; ``workers``, the encode threads of all the ingress's processes
+of seconds; ``per_byte2_s``, optional, 0 when absent, non-negative seconds a
+byte squared: the DeepSeek-V4.1 tokenizer's encode grows faster than its body
+past about 100 kB (`compass fit ingress --form solo-quadratic` fits it);
+``workers``, the encode threads of all the ingress's processes
 (the recipe's 4 x 16), taken as one pool, since the kernel spreads the client's
-connections over the processes; ``router_per_byte_s``, optional, 0 when absent; and
-``bytes``, optional, the client bodies it was fitted over, ``[lo, hi]``.
+connections over the processes; ``router_per_byte_s``, optional, 0 when absent;
+``bytes``, optional, the client bodies it was fitted over, ``[lo, hi]``; and
+``ids``, optional, the form the ingress sent the prompt's ids in, ``json`` (a
+JSON list, ``prompt_token_ids``, what a term that states none was fitted
+behind) or ``b64`` (ROCm/ATOM #3854's ``prompt_token_ids_b64``, spliced into
+the client's body, as the DeepSeek-V4.1-Flash P/D recipe's ingress sends
+them). The form moves the forwarded body's bytes a token and how the router
+and the servers parse them, so a run file whose ingress sends the other form
+is refused (`refuse_other_ids`): a run sends b64 under ``ATOM_FRONT_IDS_B64=1``,
+the variable the ingress reads (`scripts/compass/encoding_ingress.py`).
 `compass fit ingress` fits one from an ingress's stamps (`atom.compass.fit.ingress`).
 The ingress's own refusals (``--queued`` beyond the busy threads answers 503)
 are not priced: a simulated ingress takes every request.
@@ -49,14 +60,18 @@ KEY = "ingress"
 RUN_ENV = "ATOM_COMPASS_RUN"
 #: The terms an ``ingress`` entry requires, and those it may state.
 REQUIRED = ("fixed_s", "per_byte_s", "workers")
-OPTIONAL = ("router_per_byte_s", "bytes")
+OPTIONAL = ("per_byte2_s", "router_per_byte_s", "bytes", "ids")
+#: The forms the prompt's ids go on in, ``json`` where a term states none.
+IDS = ("json", "b64")
+#: The ingress's switch for b64 ids, which a run's environment states.
+IDS_B64_ENV = "ATOM_FRONT_IDS_B64"
 
 
 def check(entry, where: str = "ingress") -> dict:
     """`entry`, refused unless it is an ``ingress`` entry: `REQUIRED` and any of
     `OPTIONAL`, each seconds a finite non-negative number, ``workers`` a
     positive int, ``bytes`` two non-negative numbers, the lower first."""
-    seconds = ("fixed_s", "per_byte_s", "router_per_byte_s")
+    seconds = ("fixed_s", "per_byte_s", "per_byte2_s", "router_per_byte_s")
     hull = entry.get("bytes", [0, 0]) if isinstance(entry, dict) else None
     if not (
         isinstance(entry, dict)
@@ -68,14 +83,41 @@ def check(entry, where: str = "ingress") -> dict:
         and len(hull) == 2
         and all(map(_number, hull))
         and hull[0] <= hull[1]
+        and entry.get("ids", "json") in IDS
     ):
         raise ValueError(
             f"{where} is {entry!r}; it takes fixed_s and per_byte_s, each a "
             "non-negative number of seconds, workers, a positive count of encode "
-            "threads, and, optional, router_per_byte_s, non-negative seconds, and "
-            "bytes, the client bodies it was fitted over, [lo, hi]"
+            "threads, and, optional, per_byte2_s, non-negative seconds a byte "
+            "squared, router_per_byte_s, non-negative seconds, "
+            "bytes, the client bodies it was fitted over, [lo, hi], and ids, the "
+            f"form of the prompt ids it was fitted behind, one of {IDS}"
         )
     return entry
+
+
+def ids_of(entry: dict) -> str:
+    """The form of prompt ids the term `entry` was fitted behind."""
+    return entry.get("ids", "json")
+
+
+def ids_here() -> str:
+    """The form this run's ingress sends prompt ids in: ``b64`` under
+    ``ATOM_FRONT_IDS_B64=1``, else ``json``."""
+    return "b64" if os.environ.get(IDS_B64_ENV) == "1" else "json"
+
+
+def refuse_other_ids(entry: dict, where: str = "the ingress term") -> None:
+    """Refuse a term fitted behind an ingress that sent the prompt's ids in
+    another form than this run's (`ids_here`)."""
+    if (fitted := ids_of(entry)) != (here := ids_here()):
+        raise ValueError(
+            f"{where} was fitted behind an ingress that sent {fitted} prompt ids, "
+            f"and this run's sends {here} ({IDS_B64_ENV}="
+            f"{os.environ.get(IDS_B64_ENV)!r}): its per-byte seconds price "
+            "another body; fit the term behind this run's ingress "
+            "(compass fit ingress on its stamps)"
+        )
 
 
 def _number(v) -> bool:
@@ -99,6 +141,18 @@ def stated_here() -> dict | None:
         return stated(json.load(f))
 
 
+def thread_s(entry, body_bytes: int) -> float:
+    """The seconds an encode thread holds a body of `body_bytes`: `entry`'s
+    ``fixed_s + per_byte_s * bytes + per_byte2_s * bytes**2``, an entry a dict
+    or an `Ingress` (whose `admit` adds the same terms to its start)."""
+    terms = entry if isinstance(entry, dict) else vars(entry)
+    return (
+        terms["fixed_s"]
+        + terms["per_byte_s"] * body_bytes
+        + terms.get("per_byte2_s", 0) * body_bytes * body_bytes
+    )
+
+
 class Ingress:
     """The ingress's encode threads on the traffic LP's clock.
 
@@ -110,6 +164,7 @@ class Ingress:
         # lookahead_s: the HTTP channel's, the client's send to the ingress.
         check(entry)
         self.fixed_s, self.per_byte_s = entry["fixed_s"], entry["per_byte_s"]
+        self.per_byte2_s = entry.get("per_byte2_s", 0)
         self.router_per_byte_s = entry.get("router_per_byte_s", 0)
         self.lookahead_s = lookahead_s
         self._free = [-math.inf] * entry["workers"]  # each thread's next free time
@@ -122,6 +177,9 @@ class Ingress:
         if body_bytes is None:
             return at, at
         start = max(at, heapq.heappop(self._free))
+        # A linear term adds as it always did, so its runs repeat to the bit.
         done = start + self.fixed_s + self.per_byte_s * body_bytes
+        if self.per_byte2_s:
+            done += self.per_byte2_s * body_bytes * body_bytes
         heapq.heappush(self._free, done)
         return at, done + self.router_per_byte_s * body_bytes

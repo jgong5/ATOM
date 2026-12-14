@@ -163,6 +163,11 @@ RPC_SURFACE: dict[str, bool] = {
     # PPEngineCoreProc waits; ATOM's own answers at once, as a simulated runner
     # holds no real send and the stage loop has already waited for its own.
     "flush_pp_send": True,
+    # PPEngineCoreProc's last stage over IPC waits for both. ATOM's own: the
+    # first sets a flag; the second is asked only for an output a forward
+    # deferred, and this runner's forward (replaced here) defers none.
+    "set_pp_async_out": True,
+    "pp_collect_output": True,
     "poll_forward_metrics": False,  # EngineUtilityHandler does not wait
     # EngineCore.__init__ hands the reply to its Scheduler; ATOM's own reads the
     # prefill token graphs recorded, which this runner states without recording
@@ -173,12 +178,22 @@ RPC_SURFACE: dict[str, bool] = {
     "profile_dynamic_chunking": True,  # EngineCore.__init__ reads the reply
     # ATOM's own, fitted to the prefills `_time_target` prices.
     "take_dynamic_chunking_fit": True,  # EngineCore reads the reply
-    "release_multimodal_requests": False,  # EngineCore does not wait
+    # EngineCore._release_request_resources does not wait.
+    "release_requests": False,
     "release_constraints": False,  # EngineCore does not wait
     # Refused by `RefusedControlCommands`: ATOM's own starts a real profiler.
     "start_profiler": True,  # EngineUtilityHandler forwards the reply unread
     "stop_profiler": True,  # EngineUtilityHandler forwards the reply unread
 }
+
+
+def switch_on(name: str) -> bool:
+    """`atom.compass.switches.switch_on`, imported at the call, as this package
+    imports the compass modules outside it: importing a runner module reads no
+    more of `atom` than `test_runner_non_allocating` allows."""
+    from atom.compass.switches import switch_on as read
+
+    return read(name)
 
 
 def unanswered_rpc_names(runner: Any) -> tuple[str, ...]:
@@ -300,8 +315,101 @@ ADMISSION_IN_E = (0.0, 0.0, 0.0)
 #: How many results of earlier forwards a cache here keeps, by the inputs they
 #: came from, before it empties and starts again.
 KEPT = 1024
+#: The width of an `admit` that prices the DP group's parked offload-tier
+#: loads beside the admissions (`step_linear_fit.ADMIT_PARK_FEATURES`).
+ADMIT_PARK_WIDTH = 4
 #: The format of a simulated run's `dp<r>.cost.jsonl`, its first line.
 COST_TABLE_VERSION = 1
+#: ``COMPASS_COST_WINDOW=1``: each cost line also states its forward's
+#: ``window``, `HostDeviceRecurrence.window` as the forward left it: its launch
+#: start and end and its device run's start and end, on the engine's clock,
+#: where the runner has a host recurrence. A diagnostic: it changes no price,
+#: and unset every line is as before.
+COST_WINDOW_ENV = "COMPASS_COST_WINDOW"
+#: ``COMPASS_EXPOSE_LANGUAGE_MODEL=1`` (opt-in; unset or 0, nothing changes):
+#: the stand-in model of a pipeline stage, or of a tree with a mono decode
+#: (``_mono``, MiniMax-M3's), answers `UnbuiltModel.language_model` with the
+#: tree's language model. ATOM's readers that walk a model's
+#: ``language_model`` then reach the tree's: `verify_head.argmax_lm_head` its LM
+#: head, so a verify step takes the argmax verify head where the loaded model's
+#: would, and the drafter's target resolution (`atom.spec_decode.drafter`) its
+#: base model. Unset, the stand-in has no such attribute and they fall back.
+EXPOSE_LANGUAGE_MODEL = "COMPASS_EXPOSE_LANGUAGE_MODEL"
+
+
+def exposes_language_model(pp_size: int, tree: Any) -> bool:
+    """Whether the stand-in over `tree` answers `language_model`
+    (`EXPOSE_LANGUAGE_MODEL`): a pipeline stage's, or a mono tree's."""
+    inner = getattr(tree, "language_model", tree)
+    return switch_on(EXPOSE_LANGUAGE_MODEL) and (pp_size > 1 or hasattr(inner, "_mono"))
+
+
+#: Host-entry fields that earlier MiniMax-M3.1 fits wrote beside `LAUNCH_POOL`
+#: (#3720) and that a run file may still carry: this tree
+#: prices neither, and reads neither past accepting it.
+RETIRED_HOST_TERMS = ("launch_pd", "launch_pa")
+#: ``COMPASS_HOST_LAUNCH_POOL=1`` (opt-in; unset or 0, every launch as the laws
+#: price it): a forward's `W_launch` is the host entry's `LAUNCH_POOL` field's,
+#: which only a fit under ``COMPASS_FIT_HOST_LAUNCH_POOL`` writes
+#: (`atom.compass.fit.launch_pool`): its
+#: kind's constant plus ``c1_s x w + c2_s x w^2``, ``w`` the P->D write tasks in
+#: service in its stage's process at its launch's start (a later stage's: once
+#: the stage before's metadata is in), at most the producer's send pool. In
+#: ATOM each P stage process's Mooncake producer serves every write request (the
+#: consumer posts one a worker, i.e. one a decode TP rank: ``mooncake_connector``
+#: ``_write_listener``) as one task of its send executor (``ThreadPoolExecutor``
+#: of ``num_worker_threads``; ``pd_producer.send_worker_count``,
+#: default ``types.DEFAULT_SHARDED_STAGING_WORKERS`` = 16): numpy descriptors,
+#: staging gathers and RDMA batches in Python, beside the main thread's kernel
+#: launch, under the process's one GIL. On MiniMax-M3.1's CAL (#3720, its
+#: segments from c24 to the highest concurrency) a free launch took ~24 ms
+#: with up to two tasks in service, 65-95 ms with 6-9 and 180-240 ms with 14-16
+#: (never more than 16), one segment's main thread running 0.95 -> 0.33 of its
+#: launch; leave one segment out (mean-centred) the term's RMSE was 31.5 ms
+#: against 36.8 and 37.5 for terms on the share of the launch P->D calls cover
+#: and on their count. A batch's ``compass_pd_tasks`` are ``(start, end,
+#: tasks)`` spans its serving connector states (`atom.compass.kv.connector.
+#: pd_tasks`); the cap is the run's own pool (`connector.send_workers`), never
+#: the field's.
+#: The host entry's field that switch (`atom.compass.kv.connector.HOST_LAUNCH_POOL`)
+#: prices launches by.
+LAUNCH_POOL = "launch_pool"
+
+
+def launch_pool_entry(entry: Any, cap: Any = None) -> dict:
+    """`LAUNCH_POOL`'s field as a recurrence prices it: ``W_launch`` (a constant
+    in seconds by kind), ``c1_s`` (seconds a task in service) and ``c2_s``
+    (seconds a task squared), none negative; with `cap`, the send pool's size,
+    a positive whole number a run reads from its own deployment
+    (`atom.compass.kv.connector.send_workers`), not from the field. Its
+    ``centring`` and anything else it states are the fit's record, not read."""
+    if not isinstance(entry, dict):
+        raise ValueError(f"the host laws' {LAUNCH_POOL} is {entry!r}, not a mapping")
+    base = entry.get("W_launch")
+    if not isinstance(base, dict) or not base or not set(base) <= set(HOST_LAW_KINDS):
+        raise ValueError(
+            f"the host laws' {LAUNCH_POOL} states W_launch {base!r}, not a constant "
+            f"by kind of {HOST_LAW_KINDS}"
+        )
+    c1, c2 = entry.get("c1_s"), entry.get("c2_s")
+    seconds = [c1, c2, *base.values()]
+    if any(not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0 for v in seconds):
+        raise ValueError(
+            f"the host laws' {LAUNCH_POOL} states c1_s {c1!r}, c2_s {c2!r} and "
+            f"W_launch {base!r}; each is seconds, not negative"
+        )
+    out = {"W_launch": {k: float(v) for k, v in base.items()}, "c1_s": float(c1), "c2_s": float(c2)}
+    if cap is not None:
+        if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
+            raise ValueError(f"the send pool caps the tasks at {cap!r}, not a positive whole number")
+        out["cap"] = cap
+    return out
+
+
+def tasks_at(spans, t: float, cap: int) -> int:
+    """The tasks of `spans`, each ``(start, end, tasks)``, in service at `t`
+    (``start <= t < end``), at most `cap`."""
+    return min(sum(int(n) for s, e, n in spans if s <= t < e), int(cap))
 
 
 def forward_shape(batch: Any) -> tuple[str, tuple]:
@@ -309,6 +417,17 @@ def forward_shape(batch: Any) -> tuple[str, tuple]:
     kind = "decode" if batch.total_seqs_num_prefill == 0 else "prefill"
     kind = kind if batch.produces_output() else "middle"
     return kind, (1, batch.total_tokens_num, batch.total_seqs_num)
+
+
+def status_deferred(builder: Any, batch: Any, mode: Any) -> bool:
+    """Whether ATOM takes `batch`'s MTP status after its launch, as
+    `ModelRunner.prepare_model` sets `spec_status_deferred` from the step's
+    `ForwardMode` `mode`: a prefill with no decode rows, or a step whose
+    attention metadata `builder` advances from the previous verdict on the
+    device (`consumes_device_verdict`), asked first, as ATOM asks it every
+    step."""
+    consumes = builder.consumes_device_verdict(batch, mode.max_seqlen_q)
+    return (mode.is_prefill and not batch.is_mixed) or consumes
 
 
 def admitted(batch: Any, seen: set, tokens_per_entry: int) -> tuple[int, int, int]:
@@ -344,7 +463,9 @@ class HostDeviceRecurrence:
     for nothing. With `mtp`, a forward's device work is its target's and then
     its draft's, and an output forward on a single stage that defers waits before launch, for
     the previous output forward's target and then `MTP_COPY`; `MTP_SEGMENT`
-    runs after that wait, before the launch. A batch's `compass_queued_s`,
+    runs after that wait, before the launch. A batch whose
+    `compass_status_deferred` is true, whose MTP status ATOM takes after its
+    launch (`status_deferred`), waits for none before it. A batch's `compass_queued_s`,
     the device work its prepare queued ahead of its launch, runs after
     `ends[-1]`; a run sets none, so there a busy launch starts its device
     early by that work. With `sync`, every forward leaves no earlier than its
@@ -356,6 +477,10 @@ class HostDeviceRecurrence:
     `compass_admitted`, adds what its admissions cost to its `E`, except on a
     pipeline stage that receives its input; None, a fit that priced them apart
     and fitted no law for them, and `device_end` refuses a forward that admits.
+    Four coefficients (`step_linear_fit.ADMIT_PARK_FEATURES`) take
+    `admit_park_x` of it and the batch's `compass_parked`, the tokens of the
+    offload-tier loads its DP group parked at the step (`group_parked`); a
+    forward that admits without one is refused, naming ``admit.parked``.
     `columns[kind][segment]` prices launch features, a batch's `compass_launch`,
     which its caller sets from `predicted`; `launch`, the provider and graph
     sets predicting them, refuses a column naming a feature it lacks; a
@@ -415,10 +540,45 @@ class HostDeviceRecurrence:
         waits=(),
         queued=None,
         idle_period=None,
+        ipc_sync=False,
+        launch_pool=None,
+        price_ipc_holds=False,
+        ipc_kend=False,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
         self.queued = {int(k): float(v) for k, v in (queued or {}).items()}
         self.idle_period = idle_period
+        # `pp_send.EVENT_SYNC`: price a forward's interprocess-event synchronize
+        # (`compass_ipc_sync`); `ipc_synced`, where the last forward made one and
+        # was priced so, None where it made none.
+        self.ipc_sync = bool(ipc_sync)
+        self.ipc_synced = None
+        # `pp_send.HOLD`: price a forward's PP IPC event-destroy holds from its
+        # batch's ``compass_ipc_hold`` in place of `pp_send.EVENT_SYNC`'s launch
+        # rule; `ipc_holds`, the last forward's holds ``(start, end, site)``,
+        # and `ipc_hold_lists`, its lists after them; None where it priced none.
+        self.ipc_hold = bool(price_ipc_holds)
+        self.ipc_holds = None
+        self.ipc_hold_lists = None
+        self._aux_hold = -math.inf
+        # `pp_send.HOLD_KEND`: `kernels_end`, the last forward's kernel-launch
+        # end (its launch end before its finish_aux / send holds); None off.
+        self.ipc_kend = bool(ipc_kend)
+        self.kernels_end = None
+        # `connector.HOST_LAUNCH_POOL`: the send-pool term, None as before;
+        # `pool_tasks`, the write tasks in service the last forward's launch
+        # priced, None where it priced none.
+        if launch_pool is not None and not isinstance(launch_pool, dict):
+            raise ValueError(f"the host laws' {LAUNCH_POOL} is {launch_pool!r}, not a mapping")
+        if launch_pool is not None and launch_pool.get("cap") is None:
+            raise ValueError(
+                f"{LAUNCH_POOL} prices a launch by the write tasks in service up to "
+                "the run's send pool, and none was handed with it"
+            )
+        self.launch_pool = (
+            None if launch_pool is None else launch_pool_entry(launch_pool, launch_pool["cap"])
+        )
+        self.pool_tasks = None
         self.admit, self.columns, self.launch = admit, columns or {}, launch
         self.paths, self.stalls = paths or {}, stalls or {}
         self.waits = frozenset(waits or ())
@@ -428,22 +588,56 @@ class HostDeviceRecurrence:
                 "posts its receive at a prepare end `pp_recv_posted` prices "
                 "without its forward's path"
             )
+        # A queue column (`step_labels.QUEUE_COLUMN`, fitted under
+        # `HOST_QUEUE_ENV`) is no launch feature: a run's batch states it
+        # (`compass_arrived`). The head prices it; a later stage, which posts
+        # its receive at a prepare end `pp_recv_posted` prices without columns
+        # and whose host cost on the CAL does not follow the queue, takes none.
+        from atom.compass.backends.step_labels import queue_columns
+
+        queue_stated = bool(
+            queue_columns({f for v in self.columns.values() for c in v.values() for f in c})
+        )
+        if queue_stated and stage is not None and stage[0] > 0:
+            kept = {
+                k: {
+                    s: {f: c for f, c in cols.items() if f not in queue_columns(cols)}
+                    for s, cols in v.items()
+                }
+                for k, v in self.columns.items()
+            }
+            self.columns = {
+                k: {s: cols for s, cols in v.items() if cols}
+                for k, v in kept.items()
+                if any(v.values())
+            }
         named = {f for v in self.columns.values() for c in v.values() for f in c}
         # A queue column (`step_labels.QUEUE_COLUMN`, fitted under
         # `step_linear_fit.HOST_QUEUE_ENV`) is no launch feature: a run's batch
         # states it (`_group_step_seconds`, from `compass_arrived`).
-        from atom.compass.backends.step_labels import queue_columns
+        from atom.compass.backends.step_labels import SAVE_POLL_COLUMN, queue_columns
 
         self._queue = queue_columns(named)
         named -= set(self._queue)
-        # Without a queue column, as before it: any column predicts the launch features.
-        self._launch_columns = bool(named) if self._queue else bool(self.columns)
+        # Nor is the save column (`step_labels.SAVE_POLL_ENV`): a run's batch
+        # states it (`_save_poll_q`).
+        self._save_poll = SAVE_POLL_COLUMN in named
+        named.discard(SAVE_POLL_COLUMN)
+        # Without a queue or save column, as before them: any column predicts
+        # the launch features.
+        stated = self._queue or self._save_poll
+        self._launch_columns = bool(named) if stated else bool(self.columns)
         if lacks := sorted(named - set(getattr(launch[0], "features", ()))):
             raise ValueError(
                 f"the host laws adopt launch features {lacks}, which this model's "
                 f"launch provider, {type(launch[0]).__name__}, does not declare"
             )
-        if self.columns and stage is not None:
+        # A pipeline stage posts its receive at a prepare end `pp_recv_posted`
+        # prices without launch columns. A queue column is none (the head prices
+        # it; a later stage was handed none above), so under one only the launch
+        # features and the save column refuse a stage, as on main without one.
+        refused = named | ({SAVE_POLL_COLUMN} if self._save_poll else set())
+        if (refused if queue_stated else self.columns) and stage is not None:
             raise ValueError(
                 "the host laws adopt launch columns, and a pipeline stage posts "
                 "its receive at a prepare end `pp_recv_posted` prices without them"
@@ -460,6 +654,8 @@ class HostDeviceRecurrence:
         # the laws, columns, skip and launch-path constants they were priced
         # under.
         self._kept, self._kept_for = {}, (None, None, None, None)
+        # The last forward's (launch start, launch end, device start, device end).
+        self.window = None
 
     def charge(
         self, batch: Any, device_s: float, draft_s: float, refuse: bool = True
@@ -519,6 +715,15 @@ class HostDeviceRecurrence:
         a = getattr(batch, "compass_admitted", None)
         if self.admit is None and a and a[0] and not self.recv and "E" not in self.skip:
             missing.append("admit")
+        if (
+            self.admit is not None
+            and len(self.admit) == ADMIT_PARK_WIDTH
+            and a
+            and a[0]
+            and not self.recv
+            and getattr(batch, "compass_parked", None) is None
+        ):
+            missing.append("admit.parked")
         if period is not None:
             missing = []  # its period prices every segment it runs
         if refuse and self.laws and missing:
@@ -531,13 +736,17 @@ class HostDeviceRecurrence:
         admit_s = self.admit_s(batch)
         path = getattr(batch, "compass_path", None)
         if period is None:
+            deferred = getattr(batch, "compass_status_deferred", False)
             prepared, self.segments = self.prepare_end(
-                called, kind, x, admit_s, features, path
+                called, kind, x, admit_s, features, path, deferred
             )
             if kind in self.waits:
                 # `waits`: this kind's launch starts once the forward before it
                 # has left the device.
                 prepared = max(prepared, self.ends[-1])
+            if self.launch_pool is not None:
+                start = max(prepared, meta - self.segments[PP_RECV_SEGMENT])
+                self.pool_tasks = self._launch_pool(batch, kind, start)
         else:
             prepared, self.segments = self.idle_period_end(
                 called, kind, period, device_s, out
@@ -549,14 +758,81 @@ class HostDeviceRecurrence:
         # for no output (`_exit`).
         output = batch.produces_output() and not (dummy and self.last)
         launch_end = max(prepared, meta - self.segments[PP_RECV_SEGMENT]) + launch
+        start = launch_end - launch  # the launch's start, as the window states it
         release = getattr(batch, "compass_pp_release", -math.inf)
         queued_end = self.ends[-1] + getattr(batch, "compass_queued_s", 0.0)
+        # `pp_send.HOLD`: the receive's entry reap, and the opened ``ready``'s
+        # add after it, hold the launch's start (its kernels queue after them).
+        hold = getattr(batch, "compass_ipc_hold", None) if self.ipc_hold else None
+        self.ipc_holds = self.ipc_hold_lists = None
+        self._aux_hold = -math.inf
+        if hold is not None:
+            from atom.compass.runner.pp_send import reap
+
+            holds, rx, tx = [], hold.get("rx"), hold.get("tx")
+            copy_free, retire = hold.get("copy_free", -math.inf), hold.get("retire", {})
+            if rx is not None:
+                before = max(queued_end, copy_free)  # this frame's kernels not queued yet
+                rx, held = reap(rx, prepared, before, holds, "rx")
+                start = max(start, held)
+                if retire.get("rx"):
+                    rx, start = reap(rx, start, before, holds, "add_rx")
+                    rx += [queued_end] * retire["rx"]
+                launch_end = start + launch
+                host = max(host, start)
+        # `pp_send.HOLD_KEND`: the kernels are launched by here (the launch-pool
+        # tail included); the holds below and EV's extension come after them.
+        self.kernels_end = launch_end if (self.ipc_kend and hold is not None) else None
         self.target_end = max(queued_end, host, release) + device_s
+        if hold is not None:
+            # ``finish_aux``'s add at the kernels' end (after run_model on the
+            # last stage: it holds the exit), then the send's entry reap.
+            this = max(self.target_end, copy_free)
+            if rx is not None and retire.get("aux"):
+                rx, held = reap(rx, launch_end, this, holds, "add_aux")
+                rx += [self.target_end] * retire["aux"]
+                if self.last:
+                    self._aux_hold = held
+                else:
+                    launch_end = max(launch_end, held)
+            if tx is not None:
+                tx, held = reap(tx, launch_end, this, holds, "tx")
+                launch_end = max(launch_end, held)
+            self.ipc_holds, self.ipc_hold_lists = holds, (rx, tx)
+        # `pp_send.EVENT_SYNC`: a launch in which the stage makes an interprocess
+        # event ends no earlier than its target's device end (ATOM's host waits
+        # there for the device to run all it queued, its own forward included);
+        # one that makes it after its launch leaves no earlier than it (`_exit`).
+        # Under `pp_send.HOLD` the holds above price it instead.
+        self.ipc_synced = getattr(batch, "compass_ipc_sync", None) if self.ipc_sync else None
+        if self.ipc_synced == "launch" and not self.ipc_hold:
+            launch_end = max(launch_end, self.target_end)
         self._held = now, launch_end, output, post
         if not draft_s:
-            return max(self.target_end, launch_end)
-        queued = launch_end if self.sync else self._exit(self.target_end)
-        return max(self.target_end, queued) + draft_s
+            end = max(self.target_end, launch_end)
+        else:
+            queued = launch_end if self.sync else self._exit(self.target_end)
+            end = max(self.target_end, queued) + draft_s
+        # Its launch, over which the host enqueues its work, and its device's
+        # run: what a stage serving its KV writes queues their gathers behind
+        # (`kv.transfer.DeviceQueue`).
+        self.window = (start, launch_end, self.target_end - device_s, end)
+        return end
+
+    def _launch_pool(self, batch: Any, kind: str, start: float) -> int | None:
+        """`connector.HOST_LAUNCH_POOL`: set `segments`' `W_launch` to the
+        send-pool term's constant for `kind` plus ``c1_s x w + c2_s x w^2``,
+        ``w`` the batch's ``compass_pd_tasks`` in service at `start`, its
+        launch's start, at most the pool's ``cap``, and return ``w``; None, and
+        the law's, for a kind the term states no constant for."""
+        term = self.launch_pool
+        if kind not in term["W_launch"]:
+            return None
+        w = tasks_at(getattr(batch, "compass_pd_tasks", None) or (), start, term["cap"])
+        price = term["W_launch"][kind] + term["c1_s"] * w + term["c2_s"] * w * w
+        if "W_launch" not in self.skip:
+            self.segments["W_launch"] = price
+        return w
 
     def _law(self, kind: str) -> dict:
         """`kind`'s laws by segment, `DUMMY_KIND`'s over `decode`'s."""
@@ -575,6 +851,10 @@ class HostDeviceRecurrence:
         if kind == DUMMY_KIND:
             return {**self.paths.get("decode", {}), **self.paths.get(kind, {})}
         return self.paths.get(kind, {})
+
+    def prices_save_poll(self) -> bool:
+        """Whether a law prices `step_labels.SAVE_POLL_COLUMN` (`_save_poll_q`)."""
+        return self._save_poll
 
     def queue_columns(self) -> dict[str, int]:
         """The queue columns (`step_labels.queue_columns`) any law names, each to
@@ -601,13 +881,22 @@ class HostDeviceRecurrence:
         return path(view, features)
 
     def admit_s(self, batch: Any) -> float:
-        """What `batch`'s admissions add to its `E`."""
-        from atom.compass.backends.step_labels import admit_x
+        """What `batch`'s admissions add to its `E`; with four `admit`
+        coefficients, its group's parks too (`compass_parked`, 0 where unset,
+        which `device_end` refuses on a forward that admits)."""
+        from atom.compass.backends.step_labels import admit_park_x, admit_x
 
         a = getattr(batch, "compass_admitted", None)
         if not (self.admit and a) or self.recv:
             return 0.0
+        if len(self.admit) == ADMIT_PARK_WIDTH:
+            x = admit_park_x(a, getattr(batch, "compass_parked", None) or 0)
+            return float(np.dot(self.admit, x))
         return float(np.dot(self.admit, admit_x(a)))
+
+    def prices_parks(self) -> bool:
+        """Whether `admit` prices the group's parks (four coefficients)."""
+        return self.admit is not None and len(self.admit) == ADMIT_PARK_WIDTH
 
     def prepare_end(
         self,
@@ -617,9 +906,12 @@ class HostDeviceRecurrence:
         admit_s: float = 0.0,
         features=None,
         path=None,
+        deferred=False,
     ) -> tuple[float, dict]:
         """A forward's prepare end, with `MTP_SEGMENT`, and each segment's seconds,
-        `PP_RECV_SEGMENT`'s too; `admit_s` joins `E`, and each column a segment
+        `PP_RECV_SEGMENT`'s too; under `mtp` an output forward's launch waits
+        for the previous output forward's MTP status, unless `deferred`, one
+        whose status ATOM takes after its launch (`status_deferred`). `admit_s` joins `E`, and each column a segment
         adopts prices `features`' value of its feature, 0 where absent. A
         segment whose `paths` state a constant for the forward's launch `path`
         takes it in place of its law's own constant, ``law[0]``, which prices
@@ -672,12 +964,13 @@ class HostDeviceRecurrence:
             # host part after that (step_labels.take_prefill_wait)
             start = max(start, self.ends[-1])
         host = start + seg["W_pre"]
-        if self.mtp and kind != "middle":  # output_end stays -inf on a PP stage
+        # output_end stays -inf on a PP stage
+        if self.mtp and kind != "middle" and not deferred:
             host = max(host, self.output_end + seg[MTP_COPY])
-        if waits and self.mtp and kind == "prefill":
-            # an MTP output prefill, past its MTP status wait, waits for it
-            # too; its W_inputs labels hold only the host part after that
-            host = max(host, self.ends[-1])
+            if waits and kind == "prefill":
+                # an MTP output prefill, past its MTP status wait, waits for
+                # it too; its W_inputs labels hold only the host part after that
+                host = max(host, self.ends[-1])
         return host + seg[MTP_SEGMENT], seg
 
     def idle_period_end(
@@ -720,6 +1013,10 @@ class HostDeviceRecurrence:
         """
         _, launch_end, output, post = self._held
         released = launch_end
+        if self.ipc_synced == "exit" and not self.ipc_hold:
+            released = max(released, target_end)
+        if self.ipc_hold:  # `pp_send.HOLD`: the last stage's finish_aux add, after run_model
+            released = max(released, self._aux_hold)
         if self.sync:
             released = max(launch_end, end)
         elif output and self.last is None:
@@ -1564,6 +1861,38 @@ def dcp_sparse_prefill_unwarmed() -> None:
     mla.AiterMLAMetadataBuilder._warm_dcp_sparse_prefill_kv = warm_unless_simulated
 
 
+def eplb_runtime_unbuilt() -> None:
+    """Make ATOM's runner bind no EPLB runtime to a `NonAllocatingRunner`, for
+    the life of the worker process.
+
+    `ModelRunner.__init__` binds the configured EPLB manager once the model is
+    built (`initialize_eplb_runtime`): it reads the EP MoE layers' expert
+    counts and weights, builds their expert location tables on the weights'
+    device, copies them to the host and goes on to the EP group. Here the
+    weights are on meta, and no predicted step routes a token, so there is no
+    load to balance: `forward` leaves out the forward monitor for the same
+    reason. A simulated DeepSeek-V4.1-Flash prefill with --enable-eplb refused
+    to start there. The engine config still states EPLB, which keys the memory
+    readings and laws the run reads. Any other runner still binds. ATOM's
+    runner module is loaded before the runner it defines builds the model;
+    where it is not loaded, or holds no bind, nothing is patched: no runner
+    there calls one. Installed again, it wraps the bind once.
+    """
+    runner = sys.modules.get("atom.model_engine.model_runner")
+    bind = getattr(runner, "initialize_eplb_runtime", None)
+    if bind is None or getattr(bind, "skips_simulated", False):
+        return
+
+    @wraps(bind)
+    def bind_unless_simulated(owner):
+        if isinstance(owner, NonAllocatingRunner):
+            return None
+        return bind(owner)
+
+    bind_unless_simulated.skips_simulated = True
+    runner.initialize_eplb_runtime = bind_unless_simulated
+
+
 class UnbuiltModel(torch.nn.Module):
     """Stands in for the model a non-allocating runner never loads.
 
@@ -1577,12 +1906,24 @@ class UnbuiltModel(torch.nn.Module):
         super().__init__()
         self.model_class_name = getattr(model_class, "__name__", repr(model_class))
 
+    #: Whether `language_model` answers (`NonAllocatingRunner`'s build sets it
+    #: under `EXPOSE_LANGUAGE_MODEL`); off, there is no such attribute.
+    exposes_language_model = False
+
     @property
     def model(self) -> Any:
         """The tree's language model where it holds one, as Kimi-K3's does,
         else the tree: where ATOM finds a model's decoder layers through its
         `.model` wrappers, as a pipeline stage's drafter relay (`PPAuxRelay`)
         reads which taps it holds there."""
+        return getattr(self.tree, "language_model", self.tree)
+
+    @property
+    def language_model(self) -> Any:
+        """Under `exposes_language_model`, the tree's language model, else the
+        tree, held as an attribute, not a submodule (`EXPOSE_LANGUAGE_MODEL`)."""
+        if not self.exposes_language_model:
+            raise AttributeError("language_model")
         return getattr(self.tree, "language_model", self.tree)
 
     def forward(self, *args: Any, **kwargs: Any) -> Any:
@@ -1604,8 +1945,9 @@ def publish_planned_transfer(runner: Any) -> None:
     """Publish one entry of the paged class `get_num_blocks` planned, the state
     slot a transfer moves beside a request's blocks (`_transferred_slot`),
     the staging row a second write moves after them (`_staging_row_bytes`),
-    the state image an lmcache save carries (`_saved_image_bytes`) and the
-    runner's TP width, at the file `compass_block_file` names, which
+    the state image an lmcache save carries (`_saved_image_bytes`), the
+    runner's TP width and the width its attention splits KV heads over, at
+    the file `compass_block_file` names, which
     `run.runner` gives TP rank 0 of a prefill-decode deployment and of one that
     offloads to an lmcache server: its connector prices a transfer at them, and
     LP lmcache sizes a chunk and an image. A prefill-decode deployment is
@@ -1626,7 +1968,10 @@ def publish_planned_transfer(runner: Any) -> None:
         staging = _staging_row_bytes(runner)
         block = plan.entry_bytes[plan.paged_class]
         image = _saved_image_bytes(runner)
-        run.publish_transfer(path, block, tp, slot, staging, after_blocks, image)
+        heads = 1 if runner.config.enable_dp_attention else tp
+        run.publish_transfer(
+            path, block, tp, slot, staging, after_blocks, image, heads_tp=heads
+        )
 
 
 def _saved_image_bytes(runner: Any) -> int:
@@ -1687,7 +2032,10 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     blocks, read off the plan as the builder's regions carry it: DeepSeek-V4's
     planned slot entry, with the blocks; one unit of each of Kimi's KDA state
     regions (`state_slot_regions`), after them, its GDN state entry without the
-    kpool tail plus ReplaySSM's int32 cursor; none for any other builder. A
+    kpool tail plus ReplaySSM's int32 cursor, less ReplaySSM's flush arrival
+    counters, one int32 a value head and layer, which are scratch zero between
+    launches that no region carries (`slot_indexed_caches`); none for any
+    other builder. A
     Qwen GDN hybrid plans a slot its regions do not carry. DeepSeek-V4.1's
     builder is not V4's, but publishes the request's whole STATE slot as one
     slot-indexed region beside its PAGE units (`get_kv_transfer_tensors`'s
@@ -1696,20 +2044,27 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     from atom.model_ops.attentions.deepseek_v4_attn import (
         DeepseekV4AttentionMetadataBuilder,
     )
-    from atom.model_ops.attentions.deepseek_v41.backend import (
-        DeepseekV41MetadataBuilder,
-    )
     from atom.model_ops.attentions.gdn_attn import GDNStateMixin
     from atom.model_ops.attentions.kimi_mla_gdn_attn import _KimiMLAGDNCommon
 
     builder = runner.attn_metadata_builder
-    if isinstance(
-        builder, (DeepseekV4AttentionMetadataBuilder, DeepseekV41MetadataBuilder)
-    ):
+    # V4.1's builder, read where its module is loaded: a runner whose builder is
+    # V4.1's loaded it, and one that did not needs no import of it (on the tree
+    # the 1P2D recipe runs, its Engram device runtime imports a host-memory
+    # helper the merged Engram lacks).
+    v41 = sys.modules.get("atom.model_ops.attentions.deepseek_v41.backend")
+    builders = (DeepseekV4AttentionMetadataBuilder,) + (
+        (v41.DeepseekV41MetadataBuilder,) if v41 is not None else ()
+    )
+    if isinstance(builder, builders):
         return runner.pool_plan.entry_bytes[STATE_SLOT_CLASS], False
     if isinstance(builder, _KimiMLAGDNCommon):
-        cursor = torch.int32.itemsize if builder.replayssm else 0
-        return GDNStateMixin.state_spec(builder).entry_bytes + cursor, True
+        entry = GDNStateMixin.state_spec(builder).entry_bytes
+        if not builder.replayssm:
+            return entry, True
+        heads = builder._replayssm_buffer_shapes()[0][0]
+        arrivals = builder.num_state_layers() * heads * torch.int32.itemsize
+        return entry - arrivals + torch.int32.itemsize, True
     return 0, False
 
 
@@ -1774,6 +2129,13 @@ class RefusedControlCommands:
     resume_memory = _refused("resume_memory")
     clear_kv_cache = _refused("clear_kv_cache")
     configure_hidden_states = _refused("configure_hidden_states")
+    # A weight cache daemon's stop, load and restore (`weights_stopped`,
+    # `weights_in_use`): ATOM's own synchronize a device, read the weights'
+    # keepers and move EPLB's placement.
+    await_forwards = _refused("await_forwards")
+    other_weights_refusal = _refused("other_weights_refusal")
+    weights_changed = _refused("weights_changed")
+    undo_weight_changes = _refused("undo_weight_changes")
 
     def refused_commands(self) -> tuple[str, ...]:
         """Every refusal this runner answered, in order, for the run summary:
@@ -1986,12 +2348,37 @@ class PipelineFrames:
 
 class OffloadDecisions:
     """The offload decisions each dispatch hands the worker, kept for the
-    parity record before ATOM's own dispatch runs."""
+    parity record before ATOM's own dispatch runs; under a `compass_host` whose
+    `admit` prices parks, the tokens of the loads among them
+    (`step_labels.parked_tokens` of what the record keeps) summed into
+    ``_compass_parked`` until the next priced step takes them
+    (`_group_parked`);
+    under a `compass_host` that prices `step_labels.SAVE_POLL_COLUMN`, its Store saves
+    too (`_save_poll_q`)."""
 
     def process_kvconnector_output(self, meta: Any) -> None:
         from atom.compass.parity import record_kv
 
         record_kv(self, meta)
+        host = getattr(self, "compass_host", None)
+        if isinstance(host, HostDeviceRecurrence) and host.prices_parks():
+            parked = sum(
+                max(0, int(ls.lmcache_cached_tokens) - int(ls.hbm_cached_tokens))
+                for req in getattr(meta, "requests", ())
+                if (ls := getattr(req, "load_spec", None)) is not None
+            )
+            held = vars(self).get("_compass_parked", 0)
+            vars(self)["_compass_parked"] = held + parked
+        poll = isinstance(host, HostDeviceRecurrence) and host.prices_save_poll()
+        if poll and self.rank == 0:
+            # The Store saves handed out with this step's forward, for
+            # `_save_poll_q` (TP rank 0 prices the step): (request, tokens
+            # already saved).
+            vars(self).setdefault("_compass_saves", []).extend(
+                (req.req_id, int(ss.skip_leading_tokens))
+                for req in getattr(meta, "requests", ())
+                if (ss := getattr(req, "save_spec", None)) is not None
+            )
         return super().process_kvconnector_output(meta)
 
 
@@ -2022,13 +2409,16 @@ class NonAllocatingRunner(
         refuses a drafter whose taps its PP relay cannot carry
         (`_refuse_unrelayed_pp_taps`); `drafts_on_meta` makes that build meta
         and skips the load. The attention builder the base builds next warms
-        no DCP sparse prefill kernel (`dcp_sparse_prefill_unwarmed`). A
+        no DCP sparse prefill kernel (`dcp_sparse_prefill_unwarmed`), and the
+        base binds no EPLB runtime to this runner (`eplb_runtime_unbuilt`). A
         predicted step's accepted drafts are drawn from
         the config's forced acceptance (`DeferredTokenStream`), so a config
         that declares none is refused.
 
         What stands in for the model is installed here instead, on a simulated
-        run: the cost backend and the device readings its run file declares.
+        run: the cost backend and the device readings its run file declares,
+        keyed with the quantization pinned as the target's build leaves it
+        (`pin_quantization`), which the drafter's build may amend.
         """
         model = UnbuiltModel(model_class)
         # Cleared on the way out, as ATOM's own `build_model` does: the caller
@@ -2047,11 +2437,20 @@ class NonAllocatingRunner(
         engram_tables_unread()
         stacked_experts_unloaded_on_meta()
         dcp_sparse_prefill_unwarmed()
+        eplb_runtime_unbuilt()
         with FactoriesOnMeta(), simulated_arch(), ple_table_placed_on_device():
             model.tree = model_class(config)
             process_weights_after_loading(model.tree)
+        # The pipeline width is read under the switch alone: off, the build
+        # reads only the config fields it read before it (a stand-in config,
+        # such as test_key_quantization_remap's, may state no others).
+        if switch_on(EXPOSE_LANGUAGE_MODEL):
+            pp = int(_config_field(self, "pipeline_parallel_size") or 1)
+            model.exposes_language_model = exposes_language_model(pp, model.tree)
         from atom.compass import run
+        from atom.compass.run.step_grid import pin_quantization
 
+        pin_quantization(config)
         run.runner(self, model.tree)
         logger.info(
             "%s built on meta and no checkpoint read; no weight bytes on a device.",
@@ -2086,6 +2485,14 @@ class NonAllocatingRunner(
         """
         from atom.model_engine.model_runner import DeviceMemoryReadings
 
+        if _config_field(self, "enable_mixed_prefill_decode"):
+            # `get_num_blocks` then runs an eager mixed prefill/decode sweep
+            # (`profile_mixed_memory`) and reads the driver again after it.
+            raise RunnerRefusal(
+                "--enable-mixed-prefill-decode sizes the KV pool off an eager "
+                "mixed prefill/decode sweep run and measured on the device; the "
+                "device model states no reading for that sweep"
+            )
         readings = _installed_readings(self)
         return DeviceMemoryReadings(
             free=readings.free.total,
@@ -2191,6 +2598,16 @@ class NonAllocatingRunner(
             )
         readings = _installed_readings(self)
         reply = super().get_num_blocks()
+        if pinned := int(os.environ.get(KV_BLOCKS, "0") or 0):
+            sized = int(reply["num_kvcache_blocks"])
+            if not 0 < pinned <= sized:
+                raise RunnerRefusal(
+                    f"{KV_BLOCKS}={pinned}: the readings size the pool at {sized} "
+                    "blocks; a pin may only lower it to the real record's count"
+                )
+            logger.info("%s=%d: the KV pool at %d blocks, not the %d sized", KV_BLOCKS, pinned, pinned, sized)
+            entries = {k: pinned if int(v) == sized else v for k, v in dict(reply.get("pool_entries") or {}).items()}
+            reply = {**reply, "num_kvcache_blocks": pinned, "pool_entries": entries}
         self.kv_pool_sizing = SizedKVPool(
             num_kvcache_blocks=int(reply["num_kvcache_blocks"]),
             entries=dict(reply["pool_entries"]),
@@ -2276,6 +2693,13 @@ class NonAllocatingRunner(
         token-graph buckets the base's capture would record are stated
         (`state_prefill_buckets`), so the scheduler and `decide` see them, and
         the run file's laws are held to them (`run.refuse_other_buckets`).
+        On a runner keeping a drafter, off TR_HYBRID, the decode request
+        buckets the base records are stated as `req_graph`, a set nothing
+        replays: `request_bucket` of each ladder size at each query length of
+        `_dspark_capture_q_buckets`. A P/D producer's `decide` looks a decode
+        up in them (`_producer_graph_shapes`), so its q=1 decodes, its DP
+        dummy among them, run eagerly where a real one's do. Without a drafter
+        nothing reads them, and `req_graph` stays None.
 
         `EngineCore.__init__` reaches this method only when `not enforce_eager
         and not disagg_is_decode`, so on an eager deployment the override never
@@ -2294,6 +2718,13 @@ class NonAllocatingRunner(
         self.tbo_decode_graphs = (
             self.config.enable_tbo_decode and not self._tr_hybrid_active()
         )
+        if hasattr(self, "drafter") and not self._tr_hybrid_active():
+            from atom.utils.forward_context import request_bucket
+
+            q_lengths = self._dspark_capture_q_buckets(self.drafter.mtp_k + 1)
+            self.req_graph = {
+                request_bucket(bs, q) for q in q_lengths for bs in self.capture_sizes
+            }
         buckets = state_prefill_buckets(self)
         from atom.compass import run
 
@@ -2476,6 +2907,14 @@ class NonAllocatingRunner(
         out.out_s = getattr(self, "_out_s", None)
         out.group_out = getattr(self, "_group_out", None)
         out.device_end = getattr(self, "_device_end", None)
+        out.device_window = getattr(self, "_device_window", None)
+        # Each set by `_group_step_seconds` only under its switch, else absent.
+        if (target := getattr(self, "_device_target", None)) is not None:
+            out.device_target = target  # COMPASS_STORE_LAUNCHED_QUEUE=1
+        if (hold := getattr(self, "_ipc_hold", None)) is not None:
+            out.device_holds, out.ipc_hold_lists = hold  # COMPASS_PP_IPC_HOLD=1
+        if (kend := getattr(self, "_device_kend", None)) is not None:
+            out.device_kend = kend  # COMPASS_PP_IPC_HOLD_KEND=1
         # A sweep forward's reply reaches no stage loop (`PricedDynamicChunking`).
         sweeping = getattr(self, "_sweeping", False)
         out.pp_send = None if sweeping else self._pp_send(batch, seconds)
@@ -2526,6 +2965,13 @@ def _time_target(runner: Any, batch: Any, sample: Any = None) -> None:
     if sample is not None:
         end = PredictedEvent(runner)
         runner._dynamic_chunking.finish_sample(sample._replace(start=start, end=end))
+
+
+#: Set to N (opt-in; unset or 0: off), the engine's KV pool is N blocks, the real
+#: record's, in place of the count its readings size, which may only be lower
+#: (`CompassModelRunner.get_num_blocks`): MiniMax-M3.1's P sized 122,863 against
+#: the record's 113,530 (#3720).
+KV_BLOCKS = "COMPASS_KV_BLOCKS"
 
 
 #: A file of a real record's stalled forwards and whole-group pauses a simulated
@@ -2582,8 +3028,10 @@ def launch_stall(runner: Any, view: Any, host: Any) -> float:
     Added to the step's device time where `replayed_stall` adds a replayed
     one, it holds the DP group's `all_reduce(MAX)`, as a real group's MoE
     collectives wait on a rank whose host was late issuing its kernels. It
-    draws nothing at random: a run's charges follow from its own forwards."""
-    from atom.compass.backends.step_labels import first_launch_key
+    draws nothing at random: a run's charges follow from its own forwards.
+    Stalls counted on `step_labels.FLYDSL_KEY` charge each new FlyDSL build
+    instead (`first_compiles`)."""
+    from atom.compass.backends.step_labels import FLYDSL_KEY, first_launch_key
 
     stalls = getattr(host, "stalls", None)
     if not stalls or view is None or view.dp_dummy or not view.prefill:
@@ -2592,6 +3040,8 @@ def launch_stall(runner: Any, view: Any, host: Any) -> float:
     got = stalls.get(path)
     if got is None:
         return 0.0
+    if got["key"] == FLYDSL_KEY:
+        return first_compiles(runner, view, got)
     seen = vars(runner).setdefault("_launched_shapes", set())
     key = (path, first_launch_key(view.requests))
     if key in seen:
@@ -2669,6 +3119,118 @@ def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
     return None if unstamped else own
 
 
+def _group_parked(runner: Any, mode: Any, host: Any) -> int | None:
+    """The tokens of the offload-tier loads this step's DP group parked, which a
+    `HostDeviceRecurrence` whose `admit` prices them adds to the `E` of a
+    forward that admits (`step_labels.group_parked`): this rank's, handed to
+    its worker since its last priced step (`OffloadDecisions`), taken here;
+    under DP the group's largest, every rank in one all_reduce, since every
+    rank waits at the prefill delayer's all_reduce for the slowest rank's
+    parks. None when the host prices no parks."""
+    if not isinstance(host, HostDeviceRecurrence) or not host.prices_parks():
+        return None
+    own = int(vars(runner).pop("_compass_parked", 0))
+    if mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1:
+        from atom.compass.runner.projection import dp_group
+
+        t = torch.tensor([own], dtype=torch.float64)
+        torch.distributed.all_reduce(t, torch.distributed.ReduceOp.MAX, dp_group())
+        own = round(t.item())
+    return own
+
+
+def _save_poll_q(runner: Any, batch: Any, host: Any) -> float | None:
+    """`step_labels.SAVE_POLL_COLUMN`'s value for this step, as
+    `step_labels.save_poll_q` reads a record: the squares of the tokens of the
+    Store saves this rank handed out with its two previous forwards (dummies
+    too), summed, in 1e9 tokens^2. A save's tokens are its request's context
+    through the forward it went out with (this runner's batches' context
+    lengths) less those already saved (`OffloadDecisions`). None when the host
+    prices no such column."""
+    if not isinstance(host, HostDeviceRecurrence) or not host.prices_save_poll():
+        return None
+    from atom.compass.runner.projection import is_dummy
+
+    context = vars(runner).setdefault("_save_context", {})
+    if not is_dummy(batch):
+        for r, c in zip(batch.req_ids, batch.context_lens):
+            context[r] = int(c)
+    saves = vars(runner).pop("_compass_saves", [])
+    q = sum(max(0, context.get(r, 0) - saved) ** 2 for r, saved in saves) / 1e9
+    previous = vars(runner).setdefault("_save_q", collections.deque(maxlen=2))
+    value = float(sum(previous))
+    previous.append(q)
+    return value
+
+
+def _copy_contention(
+    runner: Any, backend: Any, batch: Any, view: Any, cost: Any, entered
+) -> tuple[float, dict | None]:
+    """The seconds this rank's forward pays for the copies its GPU moves while
+    it runs, and their bytes per kind, under a step law whose prefill vector
+    states ``copy_contention`` (`copy_contention`); ``(0.0, None)`` under one
+    that does not. Its window runs from the forward's entry, `entered`, for
+    the step law's own price of it (its prefill vector's terms,
+    `copy_contention.PREFILL_TERMS`), over the copies the engine handed it
+    (the batch's ``compass_copies``, none when it handed none); a DP dummy and
+    a decode step pay none. A law pricing a kind `copy_contention.RUN_ENV`
+    does not track, so its engine hands no such copy, is refused, as is a
+    forward with no clock."""
+    from atom.compass.backends import copy_contention
+
+    rates = getattr(getattr(backend, "law", None), "copy_contention", None)
+    if not rates:
+        return 0.0, None
+    if untracked := sorted(set(rates) - set(copy_contention.run_kinds())):
+        raise RunnerRefusal(
+            f"the step law prices the copy contention of {', '.join(untracked)}, "
+            f"which this run's engines do not track: set {copy_contention.RUN_ENV}"
+            f"={','.join(rates)}"
+        )
+    from atom.compass.runner.projection import is_dummy
+
+    if is_dummy(batch) or view is None or not view.prefill or view.dp_dummy:
+        return 0.0, {}
+    if entered is None:
+        raise RunnerRefusal(
+            "copy contention prices a forward's copies over its window from its "
+            "entry, and this runner has no clock (a compass_host's now)"
+        )
+    window = sum(
+        t.seconds
+        for t in cost.terms
+        if t.name.startswith(copy_contention.PREFILL_TERMS)
+    )
+    tp = int(_config_field(runner, "tensor_parallel_size") or 1)
+    copies = getattr(batch, "compass_copies", None) or ()
+    return copy_contention.rank_seconds(rates, copies, entered, window, tp)
+
+
+def first_compiles(runner: Any, view: Any, got: dict) -> float:
+    """What this rank's prefill forward `view` charges under a host entry's
+    `step_labels.FLYDSL_KEY` stalls `got`: each FlyDSL ``(family,
+    signature)`` it builds that this runner, one process, has not built yet
+    (`flydsl_signature.signatures` under the entry's ``selector``; the set
+    starts at what ATOM's start-up warmup builds, `flydsl_signature.warmed`,
+    with a seed file's builds, `flydsl_signature.SEED_ENV`, at each
+    deployment) costs its family's ``first_s``, and joins the set.
+    Each pipeline stage is its own runner, so each builds, and is charged,
+    its own. Nothing is drawn: aiter's choice decides which forwards build."""
+    from atom.compass.backends import flydsl_signature
+
+    selector = flydsl_signature.Selector.of_entry(got["selector"])
+    seen = vars(runner).get("_built_signatures")
+    if seen is None:
+        seen = set(flydsl_signature.warmed(selector))
+        if path := os.environ.get(flydsl_signature.SEED_ENV):
+            # The record's earlier points' builds (`flydsl_signature.seed`).
+            seen |= flydsl_signature.read_seed(path, selector)
+        vars(runner)["_built_signatures"] = seen
+    new = [x for x in flydsl_signature.signatures(selector, view.requests) if x not in seen]
+    seen.update(new)
+    return sum(got["first_s"][f] for f, _ in new)
+
+
 def _group_step_seconds(
     runner: Any,
     batch: Any,
@@ -2696,7 +3258,8 @@ def _group_step_seconds(
     host time; a `HostDeviceRecurrence`, unless its `admit` is
     `ADMISSION_IN_E`, reads the batch's
     `compass_admitted`, set here first (`admitted`, over the requests this
-    runner has seen).
+    runner has seen), and one under MTP its `compass_status_deferred`
+    (`status_deferred`).
     Under DP, a `HostDeviceRecurrence`'s device end, and its output mark
     (the device end, or with MTP or a draft the target end), are replaced by
     the group's latest, an `all_reduce(MAX)` standing in
@@ -2720,8 +3283,9 @@ def _group_step_seconds(
     two is largest.
 
     A pipeline stage runs only its own layers, so it is refused unless its
-    backend states the `stage_share` it prices; any other backend prices the
-    whole step, and every stage would charge the whole model. A forward of
+    backend states the `stage_share` it prices, or the `stage` it prices,
+    ``(rank, stages)``, as this runner's; any other backend prices the whole
+    step, and every stage would charge the whole model. A forward of
     ATOM's dynamic-chunking sweep (`_sweeping`) runs no attention, so its view
     `skips_attention`, and it is refused unless its backend
     `reads_skips_attention`. It runs at startup, before the engine's window,
@@ -2756,13 +3320,15 @@ def _group_step_seconds(
     target and draft price, the target's with any `replayed_stall`, which
     ``replayed_stall_s`` then states, and any `history_phase_wait`, which
     ``phase_wait_s`` states, and with any `launch_stall`, which
-    ``launch_stall_s`` states; `charge_s`, those composed with host
-    time (their sum with no host);
+    ``launch_stall_s`` states, and with any copy contention
+    (`_copy_contention`), which ``copy_contention_s`` states beside
+    ``copy_bytes``, its bytes per kind, wherever the law prices it;
+    `charge_s`, those composed with host time (their sum with no host);
     `group_s`, its DP group target; `terms`, each one's `name`, `seconds`
     and its provenance's `method`, `validated` and `source`, the target's
     then the draft's; `target_terms`, how many of them are the target's;
-    and `refused`,
-    the ``cost:`` reason or None. Above them, `forward` starts the file with
+    `refused`, the ``cost:`` reason or None; and under ``COST_WINDOW_ENV=1``,
+    `window`, the forward's launch and device run where it has one. Above them, `forward` starts the file with
     `{"version": COST_TABLE_VERSION}` as the record starts, replacing an
     earlier run's file, and keeps it open in `_cost_table` for the run.
     """
@@ -2778,13 +3344,20 @@ def _group_step_seconds(
         # collectives are inside the step that rank prices.
         return 0.0
     pp = int(_config_field(runner, "pipeline_parallel_size") or 1)
-    if pp > 1 and getattr(backend, "stage_share", None) is None:
+    stage = getattr(backend, "stage", None)
+    if pp > 1 and getattr(backend, "stage_share", None) is None and stage is None:
         # A fallback states the share of the backend it asks first.
         whole = getattr(backend, "first", backend)
         raise RunnerRefusal(
             "this runner is one stage of a pipeline and runs only its own "
             f"layers, but {type(whole).__name__} prices a whole step; charging "
             "each stage the whole model would count it once per stage"
+        )
+    here = stage and (runner.config.parallel_config.pipeline_parallel_rank, pp)
+    if stage != here:
+        raise RunnerRefusal(
+            f"this runner is pipeline stage {here[0]} of {pp}, and "
+            f"{type(backend).__name__} prices stage {stage[0]} of {stage[1]}"
         )
     sweeping = vars(runner).get("_sweeping", False)
     if sweeping and not getattr(backend, "reads_skips_attention", False):
@@ -2830,6 +3403,10 @@ def _group_step_seconds(
         batch.compass_admitted = admitted(batch, seen, entry)
     dummies = dummy_ranks(batch, mode)
     queue = _engine_queue(runner, batch, mode, host)
+    parked = _group_parked(runner, mode, host)
+    if parked is not None:
+        batch.compass_parked = parked
+    save_q = _save_poll_q(runner, batch, host)
     clock = getattr(host, "now", None)
     entered = None if clock is None else clock()
     duty = vars(runner).get("_prefill_duty") or vars(runner).setdefault(
@@ -2860,8 +3437,19 @@ def _group_step_seconds(
                     **batch.compass_launch,
                     **{c: min(queue, n) for c, n in host.queue_columns().items()},
                 }
+            if save_q is not None:
+                from atom.compass.backends.step_labels import SAVE_POLL_COLUMN
+
+                batch.compass_launch = {
+                    **batch.compass_launch,
+                    SAVE_POLL_COLUMN: save_q,
+                }
             batch.compass_path = host.path(view)
             batch.compass_dummy = bool(view.dp_dummy and view.prefill)
+            if host.mtp:
+                batch.compass_status_deferred = status_deferred(
+                    runner.attn_metadata_builder, batch, mode
+                )
             if host.queued and host.mtp and view.decode and not view.prefill:
                 # `step_labels.DECODE_QUEUED`: the decode's device gap at its rung.
                 batch.compass_queued_s = host.queued.get(view.capture_rung, 0.0)
@@ -2878,7 +3466,10 @@ def _group_step_seconds(
         # with output_prefill_kv, step_linear's module text) is priced among the target's terms, as `draft.` terms,
         # and states no draft_terms: that is a priced draft, not a missing one.
         in_kv = any(t.name.startswith("draft.") for t in cost.terms)
-        if spec and drafts and not cost.draft_terms and not in_kv and not dummy:
+        # A pipeline stage that runs no drafter (`StepLinearLaw.no_drafter`, under the law's draft_stage) prices
+        # no draft, and none is missing.
+        bare = getattr(getattr(backend, "law", None), "no_drafter", False)
+        if spec and drafts and not cost.draft_terms and not in_kv and not dummy and not bare:
             name = type(backend).__name__
             raise CostRefused(batch, [Refusal(name, "prices no draft")])
     except CostRefused as refusal:
@@ -2905,6 +3496,12 @@ def _group_step_seconds(
     prefilling = many and not mode.running_tokens_are_unified
     phase_s = history_phase_wait(terms[:target_terms], group if prefilling else None)
     device_s += phase_s
+    copy_s, copy_bytes = 0.0, None
+    if not refused:
+        copy_s, copy_bytes = _copy_contention(
+            runner, backend, batch, view, cost, entered
+        )
+    device_s += copy_s
     charge = getattr(host, "charge", None)
     if group is not None and isinstance(host, HostDeviceRecurrence):
 
@@ -2939,6 +3536,28 @@ def _group_step_seconds(
     # under DP; None with no recurrence, whose forward returns at its end.
     device_end = host.ends[-1] if isinstance(host, HostDeviceRecurrence) else None
     vars(runner)["_device_end"] = device_end
+    # Its launch and device run (`HostDeviceRecurrence.window`), None with no
+    # recurrence: a stage serving its KV writes queues them on it.
+    vars(runner)["_device_window"] = (
+        host.window if isinstance(host, HostDeviceRecurrence) else None
+    )
+    from atom.compass.kv import stage_stream
+
+    if isinstance(host, HostDeviceRecurrence) and stage_stream.launched_queue():
+        # COMPASS_STORE_LAUNCHED_QUEUE=1 (`stage_stream.LAUNCHED_ENV`): its
+        # target's device end, which bounds what its launch queues (a drafter's
+        # passes are queued after it).
+        vars(runner)["_device_target"] = host.target_end
+    if isinstance(host, HostDeviceRecurrence) and getattr(host, "ipc_holds", None) is not None:
+        # COMPASS_PP_IPC_HOLD=1: its holds and its stage's lists after them.
+        vars(runner)["_ipc_hold"] = (tuple(host.ipc_holds), host.ipc_hold_lists)
+    elif "_ipc_hold" in vars(runner):
+        del vars(runner)["_ipc_hold"]
+    if isinstance(host, HostDeviceRecurrence) and getattr(host, "kernels_end", None) is not None:
+        # COMPASS_PP_IPC_HOLD_KEND=1: its kernel-launch end.
+        vars(runner)["_device_kend"] = host.kernels_end
+    elif "_device_kend" in vars(runner):
+        del vars(runner)["_device_kend"]
     group_s, targets, pulls = charge_s, None, None
     out_s = getattr(host, "out_s", None)
     waited = lookup_s, pricing_s
@@ -2995,12 +3614,28 @@ def _group_step_seconds(
         **({"replayed_stall_s": stall_s} if stall_s else {}),
         **({"phase_wait_s": phase_s} if phase_s else {}),
         **({"launch_stall_s": first_s} if first_s else {}),
+        # Under a law pricing copy contention (`_copy_contention`).
+        **(
+            {"copy_contention_s": copy_s, "copy_bytes": copy_bytes}
+            if copy_bytes is not None
+            else {}
+        ),
         # The engine queue a law's queue column priced it at (`_engine_queue`).
         **({"queue": queue} if queue is not None else {}),
+        # Where it made an interprocess event, priced (`pp_send.EVENT_SYNC`).
+        **({"ipc_sync": host.ipc_synced} if getattr(host, "ipc_synced", None) else {}),
+        # Its PP IPC event-destroy holds, (start, end, site) (`pp_send.HOLD`).
+        **({"ipc_holds": [list(h) for h in host.ipc_holds]} if getattr(host, "ipc_holds", None) else {}),
+        # The P->D write tasks in service its launch priced
+        # (`connector.HOST_LAUNCH_POOL`).
+        **({"pool_tasks": host.pool_tasks} if getattr(host, "pool_tasks", None) is not None else {}),
         "charge_s": charge_s,
         "group_s": group_s,
     }
     tail = {"target_terms": target_terms, "refused": refused}
+    window = vars(runner).get("_device_window")
+    if window is not None and switch_on(COST_WINDOW_ENV):
+        tail["window"] = list(window)  # COMPASS_COST_WINDOW=1
     # One JSON object, `head`, then `terms`, then `tail`, as `json.dumps` writes
     # it; each term's text is the one an earlier line held for it.
     listed = ", ".join(_term_text(runner, t) for t in terms)
@@ -3090,7 +3725,14 @@ class RapidServeRpcs:
         out = super().forward(batch)
         ids = self._token_stream.token_ids
         sampled = SampledIds(ids[int(r) % len(ids)] for r in batch.req_ids)
-        names = ("predicted_s", "out_s", "group_targets", "group_out", "device_end")
+        names = (
+            "predicted_s",
+            "out_s",
+            "group_targets",
+            "group_out",
+            "device_end",
+            "device_window",
+        )
         for name in names:
             setattr(sampled, name, getattr(out, name, None))
         return sampled

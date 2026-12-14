@@ -8,8 +8,8 @@ check took (`check.REUSE`), and, for each point that ran, its GPUs as
 `curves.gpus` counts them and each side's ``run.json`` for the ATOM tree it ran.
 Top to bottom:
 
-- the search: its model, machine, store, workload and SLO, and the head, its
-  commit and ATOM digest, or why the check refused the tree;
+- the search: its model, machine, backend, store, workload and SLO, and the
+  head, its commit and ATOM digest, or why the check refused the tree;
 - the chart of throughput per GPU against interactivity, two switches choosing
   each one's definition (`AXES`): InferenceX's, of the tokens served, or of
   the tokens computed; p90 interactivity or the E2E-normalized one. Its four
@@ -19,8 +19,10 @@ Top to bottom:
   under `GROUPS`' names; a point with a refusal is grey and off its line. The
   frontier the results hold is joined by p90 interactivity, and the
   recommendation and the runner-up are ringed. A point's hover text holds its
-  metrics, total throughput, GPUs, ATOM tree, laws and refusal, and a click
-  opens its run's `REPORT`;
+  metrics, total throughput, GPUs, ATOM tree, laws and refusal, on a P/D
+  point its shape, router arguments and each side's share beside its covered
+  load, and on a side pair's laws each side's verdict and figures past the
+  reuse check's gate; a click opens its run's `REPORT`;
 - the reference layer, when one is given (`reference`): each of its curves
   dotted, under its source's name;
 - the recommendation's text, its trust included;
@@ -231,7 +233,8 @@ def _shown(row: dict, column: str) -> str:
 
 
 def _search(expansion: dict, reuse: dict, slo: dict) -> str:
-    """The search's table: what it searched, at which head, under which SLO."""
+    """The search's table: what it searched, priced by which backend, at which
+    head, under which SLO."""
     head, refused = reuse["head"], reuse["refused"]
     if head:
         at = f"{head['commit']} ({head['ref']}), ATOM digest {head['atom']}"
@@ -253,6 +256,7 @@ def _search(expansion: dict, reuse: dict, slo: dict) -> str:
         ("space", expansion["space"]),
         ("model", expansion["model"]),
         ("machine", machine),
+        ("backend", expansion["backend"]),
         ("store", expansion["store"]),
         ("frozen commit", expansion["commit"] or "none: the integration head"),
         ("head", at),

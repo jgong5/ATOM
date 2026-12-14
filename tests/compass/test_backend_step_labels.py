@@ -38,6 +38,7 @@ from atom.compass.backends import (
     StepLinearBackend,
     StepLinearLaw,
 )
+from atom.compass.backends.cost import EAGER_DECODE_BESIDE_PREFILL, eager_beside_peer
 from atom.compass.backends.step_labels import (
     PREFILL_LABEL_ENV,
     TABLE_VERSION,
@@ -412,7 +413,8 @@ def _dp_view(rows, rank, **group):
 
 
 #: Each rank's views of a DP2 group's steps: a decode graph at rung 4 whose
-#: gather pads the group's 4 real rows to 8, then a prefill step split in two.
+#: gather pads the group's 4 real rows to 8, then a prefill step split in two,
+#: which the group prefills (`group_prefills`).
 GROUP = [
     [
         _dp_view(
@@ -425,6 +427,7 @@ GROUP = [
             moe_tokens=900,
             tbo_tokens=((300, 200), (200, 200)),
             group_max_tokens=500,
+            group_prefills=True,
         ),
     ]
     for rank, decode, prefill in (
@@ -434,11 +437,11 @@ GROUP = [
 ]
 
 
-def _dp2_record(directory, monkeypatch):
-    """`GROUP`, recorded on each rank by `StepRecord`."""
+def _dp2_record(directory, monkeypatch, group=GROUP):
+    """`group`, `GROUP` by default, recorded on each rank by `StepRecord`."""
     monkeypatch.setattr(projection, "batch_view", lambda batch, mode, run: batch.view)
     clock = itertools.count()
-    for rank, views in enumerate(GROUP):
+    for rank, views in enumerate(group):
         record = StepRecord(directory, rank)
         for view in views:
             t = [next(clock)] * 2
@@ -497,6 +500,38 @@ def test_a_dp2_record_rebuilds_each_step_s_group_counts(tmp_path, monkeypatch):
     path = tmp_path / "dp1.jsonl"
     path.write_text(path.read_text().splitlines(keepends=True)[0])
     assert [s.view.moe_tokens for s in label(tmp_path / "dp0.jsonl")[0]] == [4, None]
+
+
+#: A DP2 group's steps as the projection states them: rank 0 decodes eagerly
+#: while rank 1 prefills, then both decode in a rung-4 graph.
+BESIDE = [
+    [
+        _dp_view([(1, 9, True)], 0, moe_rows=301, moe_tokens=301, group_prefills=True),
+        _dp_view([(1, 10, True)], 0, capture_rung=4, moe_rows=8, moe_tokens=2),
+    ],
+    [
+        _dp_view(
+            [(300, 300, False)], 1, moe_rows=301, moe_tokens=301, group_prefills=True
+        ),
+        _dp_view([(1, 7, True)], 1, capture_rung=4, moe_rows=8, moe_tokens=2),
+    ],
+]
+
+
+def test_a_dp_view_states_whether_a_rank_of_its_group_prefills(tmp_path, monkeypatch):
+    """A labelled view states `group_prefills` as the projection does: some
+    rank's line at its step, not a dummy run, holds a prefill row. An eager
+    decode beside a prefilling peer then takes its 0 s treatment
+    (`eager_beside_peer`)."""
+    _dp2_record(tmp_path, monkeypatch, BESIDE)
+    got = [label(tmp_path / f"dp{rank}.jsonl")[0] for rank in range(2)]
+    together = label_run([tmp_path / f"dp{rank}.jsonl" for rank in range(2)])
+
+    for rank in range(2):
+        assert [s.view.group_prefills for s in got[rank]] == [True, False]
+        assert [s.view.group_prefills for s in together[rank][0]] == [True, False]
+    beside = eager_beside_peer(got[0][0].view, "test")
+    assert beside.treatments == (EAGER_DECODE_BESIDE_PREFILL,)
 
 
 def test_a_dp_view_counts_its_step_s_dummy_forwards_from_every_rank_s_line(tmp_path):
@@ -672,3 +707,67 @@ def test_a_pipeline_whose_stages_ran_other_forwards_refuses(tmp_path):
     named = f"{path}'s pipeline stages hold [{len(head)}, {len(head) - 1}] lines"
     with pytest.raises(ValueError, match=re.escape(named)):
         label_run([path], stage=1)
+
+
+def _producer(out) -> list[dict]:
+    """`pp2`'s record as a stopped producer server's directory `out`: stage
+    0's `dp0.jsonl`, every forward a prefill and none reading a token, with its
+    engine file, and an empty run.json. Returns stage 0's lines."""
+    from test_drive_record import ENGINE
+
+    (out / "steps").mkdir()
+    head, _ = pp2(out / "steps", 19)
+    (out / "steps/dp0.engine.json").write_text(json.dumps(ENGINE))
+    (out / "run.json").write_text("{}")
+    return head
+
+
+def _rewrite(path, lines) -> None:
+    path.write_text("".join(json.dumps(s) + "\n" for s in lines))
+
+
+@pytest.mark.parametrize("dummy", [False, True])
+def test_a_pipeline_producer_s_head_gets_its_cost_lines_and_engine_entry(
+    tmp_path, dummy
+):
+    """The named result: a pipeline producer's stage 0 reads no token, and with
+    no decode step its labels need no token read exit, so its record gets its
+    cost lines and run.json its `engine` entry. A dummy forward holding a decode
+    row is no decode step: it gives no sample."""
+    from test_drive_record import ENGINE
+
+    from atom.compass.drive.record import write_engine_and_costs
+
+    head = _producer(tmp_path)
+    assert not any("t_recv_ns" in s or "t_read_ns" in s for s in head)
+    if dummy:
+        head[5] |= {"is_dummy_run": True, "rows": [[1, 1, True]], "batch": []}
+        _rewrite(tmp_path / "steps/dp0.jsonl", head)
+    write_engine_and_costs(tmp_path)
+
+    assert json.loads((tmp_path / "run.json").read_text()) == {"engine": ENGINE}
+    version, *table = map(json.loads, (tmp_path / "steps/dp0.cost.jsonl").open())
+    assert version == {"version": TABLE_VERSION}
+    steps = [s["step"] for s in head if not s["is_dummy_run"]]
+    assert [row["step"] for row in table] == steps
+    assert {(row["cut"], row["launch_exposed"]) for row in table} == {
+        ("untraced", False)
+    }
+    assert all(row["W_launch"] > 0 for row in table)
+
+
+def test_a_head_with_a_decode_step_and_no_token_read_exit_refuses(tmp_path):
+    """A decode step is cut by where its device started on the host clock, which
+    only a token read exit places: `pp2`'s head with one refuses, writing no
+    cost lines and no `engine` entry."""
+    from atom.compass.drive.record import write_engine_and_costs
+
+    head = _producer(tmp_path)
+    head[5] |= {"rows": [[1, 4096, True]], "batch": [[0, 1, 4096]]}
+    _rewrite(tmp_path / "steps/dp0.jsonl", head)
+
+    refusal = "no token read exit (`t_recv_ns` or `t_read_ns`) ties the record's"
+    with pytest.raises(ValueError, match=re.escape(refusal)):
+        write_engine_and_costs(tmp_path)
+    assert not (tmp_path / "steps/dp0.cost.jsonl").exists()
+    assert json.loads((tmp_path / "run.json").read_text()) == {}

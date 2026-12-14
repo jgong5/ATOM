@@ -17,6 +17,7 @@ import re
 import shlex
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import platforms
 import pytest
@@ -726,3 +727,143 @@ def test_a_coverage_report_s_command_runs_under_the_candidate_s_own_variables(
     (command,) = held["b-c1"]["made_by"]
     assert f" {lacking.CALIBRATE} " in command
     assert "STUB_OWN=1" in shlex.split(command.split("\n")[0])
+
+
+#: A 4p3d deployment's instances, (count, tensor parallel) a side: 20 GPUs.
+INSTANCES = {"prefill": (4, 2), "decode": (3, 4)}
+
+
+def instanced(d, sides=INSTANCES):
+    """`d`, a run `made` wrote, laid out as `deploy.sh` lays out an xPyD
+    deployment: per side in `sides`, (count, tensor parallel), its instances
+    `<side><k>/`, each with its own engine record, and none beside them."""
+    (d / curves.ENGINE_RECORD).unlink()
+    (d / "steps").rmdir()
+    for side, (count, tp) in sides.items():
+        for k in range(count):
+            (d / f"{side}{k}" / "steps").mkdir(parents=True)
+            engine = {"tensor_parallel_size": tp, "data_parallel_size": 1}
+            (d / f"{side}{k}" / curves.ENGINE_RECORD).write_text(json.dumps(engine))
+    return d
+
+
+#: The figures past 5% the reuse check reports on the prefill side's law, as
+#: it words them.
+FIGURES = [
+    "run cal, prefill, on_totals +15.90%",
+    "run hi, prefill, median -98.00% of source draft",
+]
+#: A side pair entry, as `write_pair.py` writes one less its config and
+#: records: each side's covered load, the prefill side's 256, the decode's 160.
+ENTRY = {
+    "tokens": ["5eed", "ab", "5eed", "cd"],
+    "run_switches": {"COMPASS_HOST_QUEUE": "1"},
+    "covered": {"prefill": 256, "decode": 160},
+}
+
+
+def xpyd(tmp_path, entry: dict | None) -> dict:
+    """`results.results` at c = 512 over the 4p3d candidate x, its run at
+    scale 0.5 laid out as `deploy.sh` lays out its instances, each side's laws
+    reused from a store, as the reuse check gives a side pair's: both naming
+    `entry`, written into the store's ``pairs/``, the prefill law reporting
+    `FIGURES`; with no `entry`, neither. And the one-node candidate s, at TP16
+    under a law file. Each point's record holds the command `simulate` runs it
+    with."""
+    store = tmp_path / "store"
+    space = {
+        "model": "/model",
+        "machine": {"device": "mi355x", "ptl": "disabled"},
+        "store": str(store),
+        "workload": {"traces": "/traces.jsonl", "select": "agentx"},
+        "slo": {},
+        "common": {"basis": "a recipe"},
+        "dimensions": {"config": {"x": {"deployment": "4p3d"}, "s": {}}},
+    }
+    space["workload"]["concurrency"] = [512]
+    (tmp_path / "space.json").write_text(json.dumps(space))
+    expansion, out = expand(tmp_path / "space.json"), tmp_path / "out"
+    out.mkdir()
+    reused = {"verdict": "reuse", "requirement": None, "reason": ""}
+    laws = {side: reused | {"run": ["5eed", "ab"]} for side in ("prefill", "decode")}
+    if entry is not None:
+        pair = store / "pairs" / "r.json"
+        pair.parent.mkdir(parents=True)
+        pair.write_text(json.dumps(entry))
+        for law in laws.values():
+            law["pair"] = str(pair)
+        laws["prefill"]["figures"] = FIGURES
+    one = {"server": reused | {"run": [LAW] * 2}}
+    judged = {
+        "candidates": {
+            "x": {"store": str(store), "points": {"x-c512": {"law": laws}}},
+            "s": {"store": str(store), "points": {"s-c512": {"law": one}}},
+        }
+    }
+    searchable = {"state": "searchable"}
+    found = {c: searchable | {"points": {f"{c}-c512": searchable}} for c in "xs"}
+    runs = {
+        "x-c512": instanced(made(out / "runs" / "x-c512", 512, scale=0.5)),
+        "s-c512": made(out / "runs" / "s-c512", 512, tp=16),
+    }
+    candidates = {c["name"]: c for c in expansion["candidates"]}
+    tree = SimpleNamespace(revision="0" * 40, dirty=0)
+    for point in expansion["points"]:
+        candidate = candidates[point["candidate"]]
+        plan = simulate._plan(expansion, judged, candidate, point, tree, out)
+        ran = {"ran": plan["ran"], "state": "finished"}
+        (plan["at"] / simulate.RAN).write_text(json.dumps(ran))
+    outcome = {"points": {}}
+    for name, run in runs.items():
+        outcome["points"][name] = {"state": "finished", "run": str(run), "tries": 1}
+    return results.results(expansion, judged, found, outcome, out)
+
+
+#: Each side's verdict on the pair's laws, as the table shows it.
+PAIRED = f"prefill reuse ({'; '.join(FIGURES)}); decode reuse"
+UNKNOWN = "prefill 128, covered unknown; decode 170.7, covered unknown"
+
+
+@pytest.mark.parametrize(
+    "entry, shares, paired",
+    [
+        (ENTRY, "prefill 128, covered 256; decode 170.7, covered 160", PAIRED),
+        ({k: v for k, v in ENTRY.items() if k != "covered"}, UNKNOWN, PAIRED),
+        (None, UNKNOWN, "-"),
+    ],
+    ids=["a pair entry", "an entry stating no covered load", "no entry"],
+)
+def test_a_4p3d_row_names_its_shape_router_each_side_s_share_covered_load_and_pair_verdict(
+    tmp_path, entry, shares, paired
+):
+    held = xpyd(tmp_path, entry)
+
+    x, s = rows(held)["x-c512"], rows(held)["s-c512"]
+    covered = (entry or {}).get("covered", {})
+    assert x["shape"] == "4p3d"
+    assert x["router"] == shlex.join(check.ROUTER)
+    assert x["shares"] == {
+        "prefill": {"share": 128, "covered": covered.get("prefill")},
+        "decode": {"share": pytest.approx(512 / 3), "covered": covered.get("decode")},
+    }
+    verdicts = {
+        "prefill": {"verdict": "reuse", "figures": FIGURES},
+        "decode": {"verdict": "reuse", "figures": []},
+    }
+    assert x["paired"] == (verdicts if entry else None)
+    # Every instance's GPUs: four at TP2 and three at TP4.
+    assert x["throughput per GPU"] == pytest.approx(TOKENS / 11.65 / 0.5 / 20)
+    # Neither the decode share past its covered load nor the prefill law's
+    # figures past 5% refuse anything: x dominates s.
+    assert (x["refusal"], x["frontier"], x["slo_met"]) == (None, True, True)
+    assert (held["recommendation"], held["runner_up"]) == ("x-c512", "s-c512")
+    printed = dict(zip([r["point"] for r in held["rows"]], results.lines(held)[2:]))
+    router = shlex.join(check.ROUTER)
+    assert printed["x-c512"].split(" | ")[-4:] == ["4p3d", router, shares, paired]
+    text = held["text"].splitlines()
+    assert text[0].startswith("Recommended: x at concurrency 512: ")
+    assert text[1] == f"Shape: 4p3d; router arguments: {router}."
+    assert text[2].startswith("Runner-up: s at concurrency 512: ")
+    # The one-node row names none of them.
+    assert (s["shape"], s["router"], s["shares"], s["paired"]) == (None,) * 4
+    assert printed["s-c512"].split(" | ")[-4:] == ["-"] * 4

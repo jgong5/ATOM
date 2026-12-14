@@ -12,11 +12,15 @@ other performance variables than the grading process's is refused, each named.
 
 import json
 import math
+import os
+import pathlib
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import platforms
 import pytest
-from test_backend_step_roofline import MACHINE, ROOFLINE, STACK
+from test_backend_step_roofline import MACHINE, ROOFLINE, STACK, _module
 from test_op_graph import g
 from test_op_work import leaf, t
 from test_op_work_v4_attention import decode as v4_decode
@@ -28,7 +32,8 @@ from atom.compass.backends.cost import CostTerm, StepCost
 from atom.compass.backends.op_graph import DRAFT_KV, OpGraphBackend
 from atom.compass.backends.provenance import Method, Provenance, Refusal
 from atom.compass.backends.step_roofline import CONTEXT, Module, StepRooflineBackend
-from atom.compass.backends.work import Work, price
+from atom.compass.backends.work import Work, allgather, gemm, price
+from atom.compass.bench import ops
 from atom.compass.bench.ops import signature
 from atom.compass.run.step_grid import BUCKETS
 from atom.compass.validate import bound
@@ -192,6 +197,36 @@ def test_a_dp_step_joins_every_ranks_line_by_atoms_rules(tmp_path):
     # A step one rank's record lacks.
     assert views["dp0 step 4"] == Refusal(bound.SOURCE, bound.PARTIAL)
     assert next(bound.steps(tmp_path))[1].tbo_tokens is None
+
+
+def test_a_dp_step_states_whether_a_rank_of_its_group_prefills(tmp_path):
+    """`group_prefills`, as `step_labels.group_prefills` reads it: some
+    rank's line at the step, not a dummy run, holds a prefill row. Beside a
+    prefilling peer a decode runs a TP-1 LM head its group of 2 shards on
+    the whole vocabulary, its own 2 rows; else on the group's 4 rows."""
+    decode = _line([[1, 50, True]] * 2)
+    dummy = _line([[1, 1, True]], is_dummy_run=True)
+    record(tmp_path, [decode] * 3, rank=0)
+    record(tmp_path, [_line([[2048, 2048, False]]), decode, dummy], rank=1)
+
+    views = {name.split(" ", 1)[1]: v for name, v, _ in bound.steps(tmp_path)}
+    beside, alike, idle = (views[f"dp0 step {i}"] for i in range(3))
+    head = StepRooflineBackend(
+        MACHINE, [Module("lm_head", "lm_head", (1000, 64, 2, 500))]
+    )
+    priced = [head.price(v).seconds for v in (beside, alike)]
+
+    assert (beside.group_prefills, alike.group_prefills, idle.group_prefills) == (
+        True,
+        False,
+        False,
+    )
+    assert views["dp1 step 0"].group_prefills
+    assert priced[0] == pytest.approx(price(gemm(2, 1000, 64), MACHINE), rel=1e-12)
+    # The 4 rows of 64 gathered, half the vocabulary over them, each rank's
+    # 4 x 500 logits spread over the group, in bf16.
+    sharded = gemm(4, 500, 64) + allgather(2, 4 * 64 * 2) + allgather(2, 4 * 500 * 2)
+    assert priced[1] == pytest.approx(_module(sharded), rel=1e-12)
 
 
 def test_an_mtp_record_is_measured_by_its_target(tmp_path):
@@ -608,3 +643,78 @@ def test_one_rank_under_tbo_prices_a_split_prefill_as_two_micro_batches(
     assert view.tbo_tokens == ((4500,), (4500,))
     assert set(asked) == {(4500, True)}
     assert [report[k]["steps_refused"] for k in ("step", "op")] == [0, 0]
+
+
+TREE = pathlib.Path(__file__).resolve().parents[2]
+V4_PRO = pathlib.Path(__file__).with_name("deepseek_v4_pro_config.json")
+#: The TP, PCP, PP, DP and EP groups a meta build's process joins after
+#: `driverless.group` at the widths the second argument lists, each by its
+#: ranks, and whether ATOM reads prefill context parallelism as on; in a
+#: process of its own, as the driverless declarations are process-wide.
+GROUPS = """
+import json, sys
+from types import SimpleNamespace
+from atom.compass.capture import driverless
+driverless.install(sys.argv[1], "gfx950")
+driverless.group(*json.loads(sys.argv[2]))
+from aiter.dist import parallel_state
+from atom.config import set_current_atom_config
+from atom.distributed.pcp_utils import pcp_is_enabled
+set_current_atom_config(SimpleNamespace(sequence_parallel_size=1))
+names = ("tp", "pcp", "pp", "dp", "ep")
+ranks = [getattr(parallel_state, f"get_{n}_group")().ranks for n in names]
+print(json.dumps([ranks, pcp_is_enabled()]))
+"""
+
+
+@pytest.mark.parametrize(
+    "widths, ranks, enabled",
+    [
+        # TP 1 under PCP 2: one rank of a two-rank PCP group, the experts' too.
+        ((1, 1, 1, 0, 2), ([0], [0, 1], [0], [0], [0, 1]), True),
+        # Stage 1 of TP 2 x PCP 2 x PP 2: its first rank is the world's rank 4.
+        ((2, 1, 2, 1, 2), ([4, 5], [4, 6], [0, 4], [4], [4, 5, 6, 7]), True),
+        # At PCP width 1, TP 2 x DP 2 as before.
+        ((2, 2, 1, 0, 1), ([0, 1], [0], [0], [0, 2], [0, 1, 2, 3]), False),
+    ],
+    ids=["tp1-pcp2", "tp2-pcp2-pp2-stage1", "tp2-dp2"],
+)
+def test_a_meta_build_joins_the_groups_a_simulated_rank_of_its_widths_joins(
+    tmp_path, widths, ranks, enabled
+):
+    done = subprocess.run(
+        [sys.executable, "-c", GROUPS, str(tmp_path), json.dumps(widths)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+        cwd=TREE,
+        env={**os.environ, "PYTHONPATH": str(TREE)},
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+
+    assert json.loads(done.stdout.splitlines()[-1]) == [list(ranks), enabled]
+
+
+@pytest.mark.parametrize(
+    "merge, experts",
+    [
+        # ATOM's default folds the PCP group into the experts' TP width: each
+        # of the two ranks holds half of every expert's intermediate.
+        ("1", (1536, 2)),
+        # Unmerged, each rank holds every expert whole.
+        ("0", (3072, 1)),
+    ],
+    ids=["merged", "unmerged"],
+)
+def test_walked_at_pcp_2_shards_the_experts_as_atoms_merge_does(
+    tmp_path, monkeypatch, merge, experts
+):
+    (tmp_path / "config.json").write_bytes(V4_PRO.read_bytes())
+    monkeypatch.setenv("ATOM_PCP_MOE_MERGE", merge)
+    args = ["--model", str(tmp_path), "--kv-cache-dtype", "fp8", "-pcp", "2"]
+
+    modules = ops._child(bound.walked, args, "gfx950")
+
+    # The intermediate a rank holds, and the ranks the experts span.
+    assert {(m.dims[3], m.dims[5]) for m in modules if m.kind == "moe"} == {experts}

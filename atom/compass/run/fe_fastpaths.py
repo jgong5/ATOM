@@ -33,7 +33,10 @@ from importlib import metadata
 logger = logging.getLogger("atom")
 
 #: The library versions the fast paths are written against.
-CHECKED = {"anyio": "4.16.0", "h11": "0.16.0", "uvicorn": "0.54.0"}
+#: uvicorn 0.56.0's ``RequestResponseCycle.send`` differs from 0.54.0's only
+#: where it starts a response (``Connection: close`` once a connection outlives
+#: ``limit_connection_max_age``); a body message takes the same path.
+CHECKED = {"anyio": "4.16.0", "h11": "0.16.0", "uvicorn": "0.56.0"}
 #: The attribute marking a method this module installed; its ``__wrapped__``
 #: is the method it replaced.
 _INSTALLED = "compass_fe_fastpath"
