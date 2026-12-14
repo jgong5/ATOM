@@ -85,6 +85,21 @@ def test_a_put_past_the_capacity_counts_each_rank_s_bytes():
         m.put([_key(r, 0) for r in range(4)], ["g0"] * 4, "engine-P-pp0", 1.0)
 
 
+def test_a_put_naming_its_call_fails_each_object_its_rank_s_bytes_leave_no_room_for():
+    """Key by key, each new object takes its rank's bytes while they fit: one
+    byte short, rank 3's five-byte object fails and the put asks for an
+    eviction round; a smaller object after a larger one that failed fits."""
+    m = Master(_pp_entry(capacity_bytes=sum(BYTES) - 1))
+    keys = [_key(r, 0) for r in range(4)]
+    failed = []
+    assert m.put(keys, ["g0"] * 4, "engine-P-pp0", 1.0, failed) == keys[:3]
+    assert failed == keys[3:] and m.used == sum(BYTES[:3]) and m.need_eviction
+    m = Master(_pp_entry(capacity_bytes=4))
+    big_first, failed = [_key(3, 1), _key(0, 1)], []
+    assert m.put(big_first, ["g1"] * 2, "engine-P-pp0", 1.0, failed) == big_first[1:]
+    assert failed == big_first[:1] and m.used == BYTES[0]
+
+
 def test_each_stage_plans_the_chunk_its_ranks_state():
     blocks = ENTRY["chunk_tokens"] // 128
     e = _pp_entry(chunk_bytes=[b * blocks for b in BYTES])

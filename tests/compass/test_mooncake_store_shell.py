@@ -38,7 +38,6 @@ from atom.compass.kv import lmcache_mp
 from atom.compass.kv import mooncake_store as shell_mod
 from atom.compass.kv import mooncake_store_server as store
 from atom.compass.kv.mooncake_store import (
-    PAST_LEASE,
     SimulatedStoreWorker,
     StandInClient,
     StoreShell,
@@ -257,9 +256,13 @@ class Engine:
         self.sent = []
         send = self.shell._send
 
-        def recording(ch, payload):
-            send(ch, payload)
+        def recording(ch, payload, at=None):
+            arrival = send(ch, payload, at)
             self.sent.append((self.rt.now, ch, payload))
+            self.arrivals.append(arrival)
+            return arrival
+
+        self.arrivals = []  # each send's arrival, as `sent`
 
         self.shell._send = recording
         # Each idle point the step loop asked for: (clock, t, daemon deadline).
@@ -387,8 +390,8 @@ def test_a_saved_prefix_is_put_on_its_lane_and_a_later_query_loads_it(
     stored = STORE_S[0] + CHUNKS * STORE_S[1]
     [(at, ch, put)] = engine.sent
     assert (at, ch) == (0.0, "engine->mooncake_store:transfer#dp0")
-    kind, keys, groups, start, end = put
-    assert (kind, start, end) == ("put", 0.0, stored)
+    kind, keys, groups, start, end, job = put
+    assert (kind, start, end, job) == ("put", 0.0, stored, 0)
     assert len(keys) == len(set(groups)) == CHUNKS
     assert all(k.startswith(f"{shell._namespace}/w0of1/") for k in keys)
     while rt.now < stored + 3 * STEP:
@@ -436,6 +439,8 @@ def test_a_saved_prefix_is_put_on_its_lane_and_a_later_query_loads_it(
         "foreign_loads": 0,
         "saves": 1,
         "past_lease_loads": 0,
+        "missed_loads": 0,
+        "failed_saves": 0,
         "offers": 0,
         "offers_late": 0,
         "offers_late_max_s": 0,
@@ -446,11 +451,10 @@ def test_a_saved_prefix_is_put_on_its_lane_and_a_later_query_loads_it(
     assert handed == {
         "refusals": [],
         "store": {
+            **dict.fromkeys(store.COUNTS, 0),
             "lookups": 1,
             "hit_keys": CHUNKS,
-            "foreign_hit_keys": 0,
-            "renewals": 0,
-            "evicted": 0,
+            "gets": 1,  # the load's, which found every chunk
         },
     }
 
@@ -642,7 +646,12 @@ def test_a_stale_hit_renewed_in_a_dp_group_waits_alone_while_its_peer_parks(
     [load] = shell.build_connector_meta().requests
     keys = shell._keys(b, 0, CHUNKS)
     send = (renewed, "engine->mooncake_store:lookup#dp0", ("renew", 1, keys))
-    assert engine.sent[-1] == send
+    assert engine.sent[-2] == send
+    # The load it dispatched: its get, on the rank's own channel.
+    assert engine.sent[-1][1:] == (
+        "engine->mooncake_store:transfer#dp0",
+        ("get", keys, 1),
+    )
     # The wait: an idle point, its bound a daemon deadline 1 s on.
     assert engine.asked[asked] == (renewed, math.inf, renewed + 1.0)
     reply = renewed + HOP + CHUNKS * PER_KEY + HOP
@@ -692,7 +701,7 @@ def test_a_renewal_the_master_answers_late_returns_at_its_bound(
     shell.update_state_after_alloc(b)
     renewed = rt.now
     [load] = shell.build_connector_meta().requests
-    assert engine.sent[-1][2][0] == "renew"
+    assert [p[0] for _, _, p in engine.sent[-2:]] == ["renew", "get"]
     assert rt.now == pytest.approx(renewed + 1.0)
     assert "did not finish in 1.0s" in caplog.text
     assert load.load_spec.lmcache_cached_tokens == CHUNKS * CHUNK
@@ -705,14 +714,20 @@ def test_a_renewal_the_master_answers_late_returns_at_its_bound(
     engine.finish()
 
 
-def test_a_load_whose_lane_starts_past_its_lease_is_refused_by_name(
+def test_a_load_whose_lane_starts_past_its_lease_reads_what_its_get_finds(
     tmp_path, monkeypatch, factory
 ):
     """A lease of 1 ms, shorter than a hop: the reply's lease has run out
-    before the step loop takes it, so the load it arms starts past it."""
+    before the step loop takes it, so the load it arms starts past it. Its get
+    reaches the master at the lane's start, as the worker's does, finds every
+    object (nothing was evicted) and leases it: the load lands, and no refusal.
+    A load priced shorter than a hop lands no earlier than the hop after its
+    get, when the master's answer comes."""
     hop = 2.0**-9
     entry = _entry(
-        lookup_s=[2 * hop, PER_KEY], master=[*MASTER, "--default_kv_lease_ttl=1"]
+        lookup_s=[2 * hop, PER_KEY],
+        load_s=[2.0**-20, 0.0],
+        master=[*MASTER, "--default_kv_lease_ttl=1"],
     )
     engine = Engine(tmp_path, monkeypatch, **{store.ENTRY: entry})
     shell, rt = engine.shell, engine.rt
@@ -725,20 +740,49 @@ def test_a_load_whose_lane_starts_past_its_lease_is_refused_by_name(
     _answered(engine, client, "2")
     assert shell.get_num_new_matched_tokens(b) == (CHUNKS * CHUNK, True)
     shell.update_state_after_alloc(b)
+    queued = rt.now
     [load] = shell.build_connector_meta().requests
-    while not engine.reported or engine.reported[-1][1] != [str(load.req_id)]:
-        engine.step()
+    [got] = [i for i, (_, _, p) in enumerate(engine.sent) if p[0] == "get"]
+    told_by = engine.arrivals[got] + hop
+    assert told_by == pytest.approx(queued + 2 * hop)  # its get a hop on
+    # Past the load's priced end, before the get's answer comes: due,
+    # it waits for that, and a held step waits with it.
+    rt.next_event(queued + hop)
+    shell.land_due()
+    assert [w[2].req_id for w in shell._waiting] == [load.req_id]
+    assert shell.next_load_end() == pytest.approx(told_by)
+    assert shell.has_pending_work()
+    finished = set()
+    while str(load.req_id) not in map(str, finished):
+        out = engine.step()
+        finished |= out.finished_loading
+        assert not out.failed_loading
+    assert engine.reported[-1][0] >= told_by
     assert shell.counts["past_lease_loads"] == 1
-    assert rt.refusals == [PAST_LEASE]
-    engine.finish()
+    assert shell.counts["missed_loads"] == 0
+    assert rt.refusals == []
+    handed = engine.finish()
+    assert (handed["store"]["gets"], handed["store"]["get_missing_keys"]) == (1, 0)
+    assert handed["refusals"] == []
 
 
-def test_an_abort_run_stops_at_a_load_past_its_lease(tmp_path, monkeypatch, factory):
+def test_a_get_of_an_evicted_object_fails_its_load_and_a_put_past_the_room_its_save(
+    tmp_path, monkeypatch, factory
+):
+    """A Store of five chunks holds request 1's four. A lookup of the same
+    prompt finds them (a 1 ms lease); then another prompt's save puts four
+    more, only one of which fits: Mooncake fails the other three, the master
+    tells the writer, ATOM's save takes its failed path, and the failure asks
+    for an eviction round, which evicts one of request 1's objects. The load
+    the lookup armed then gets a chunk the Store lost: the master tells the
+    reader, the all-or-nothing get fails and ATOM prefills the request."""
     hop = 2.0**-9
     entry = _entry(
-        lookup_s=[2 * hop, PER_KEY], master=[*MASTER, "--default_kv_lease_ttl=1"]
+        lookup_s=[2 * hop, PER_KEY],
+        master=[*MASTER, "--default_kv_lease_ttl=1"],
+        capacity_bytes=5 * CHUNK_BYTES,
     )
-    engine = Engine(tmp_path, monkeypatch, on_refusal="abort", **{store.ENTRY: entry})
+    engine = Engine(tmp_path, monkeypatch, **{store.ENTRY: entry})
     shell, rt = engine.shell, engine.rt
     client = shell._inner._lookup_client
     _save(shell, _seq(1))
@@ -747,13 +791,56 @@ def test_an_abort_run_stops_at_a_load_past_its_lease(tmp_path, monkeypatch, fact
     b = _seq(2)
     assert client.submit(b, "2")
     _answered(engine, client, "2")
-    shell.get_num_new_matched_tokens(b)
+    other = _seq(3)
+    other.token_ids = array.array("i", range(1000, 1000 + TOKENS))
+    _save(shell, other)
+    for _ in range(5):  # the failed put, its answer and the round after it
+        engine.step()
+    assert shell.counts["failed_saves"] == 1
+    assert shell.get_num_new_matched_tokens(b) == (CHUNKS * CHUNK, True)
     shell.update_state_after_alloc(b)
-    shell.build_connector_meta()
-    with pytest.raises(store.MooncakeStoreRefusal, match=PAST_LEASE):
-        for _ in range(100):
-            engine.step()
-    engine.finish()
+    [load] = shell.build_connector_meta().requests
+    failed = set()
+    for _ in range(50):
+        failed |= engine.step().failed_loading
+        if failed:
+            break
+    assert {str(r) for r in failed} == {str(load.req_id)}
+    assert shell.counts["missed_loads"] == 1
+    assert rt.refusals == []
+    handed = engine.finish()
+    store_counts = handed["store"]
+    assert store_counts["put_failures"] == 3 and store_counts["evicted"] >= 1
+    assert store_counts["gets"] == 1 and store_counts["get_missing_keys"] >= 1
+    assert handed["refusals"] == []
+
+
+def test_a_put_reaches_the_master_as_its_lane_starts_the_save(
+    tmp_path, monkeypatch, factory
+):
+    """One save lane: a second save, queued behind the first, starts at the
+    first's priced end, and its put reaches the master then, where the master
+    takes its bytes and answers it at once (the answer a call provokes, as
+    a Store answering calls in pairs must give it), not a hop after it was
+    queued. Each save lands at its priced end, past its answer."""
+    engine = Engine(tmp_path, monkeypatch)
+    shell, rt = engine.shell, engine.rt
+    first = _save(shell, _seq(1))
+    other = _seq(3)
+    other.token_ids = array.array("i", range(1000, 1000 + TOKENS))
+    second = _save(shell, other)
+    stored = STORE_S[0] + CHUNKS * STORE_S[1]
+    assert [p[3:5] for _, _, p in engine.sent] == [(0.0, stored), (stored, 2 * stored)]
+    assert engine.arrivals == [HOP, stored]
+    while rt.now < 2 * stored + 3 * STEP:
+        engine.step()
+    assert engine.reported == [
+        (pytest.approx(_at_step(stored) + STEP), [str(first.req_id)]),
+        (pytest.approx(_at_step(2 * stored) + STEP), [str(second.req_id)]),
+    ]
+    assert shell._told == {} and shell._waiting == []
+    handed = engine.finish()
+    assert handed["store"]["put_failures"] == 0 and handed["refusals"] == []
 
 
 def test_an_offer_off_the_step_loop_is_sent_by_the_owner_at_its_next_call(

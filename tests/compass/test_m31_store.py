@@ -27,7 +27,7 @@ import pickle
 from types import SimpleNamespace
 
 import pytest
-from test_mooncake_store_lp import LOOK, XFER, _keys, _loop, _publish, _serve
+from test_mooncake_store_lp import LOOK, XFER, _keys, _looked, _loop, _publish, _serve
 from test_mooncake_store_lp import HOP as LP_HOP
 from test_mooncake_store_lp import PER_KEY as LP_PER_KEY
 from test_mooncake_store_lp import TTL as LP_TTL
@@ -502,7 +502,7 @@ def test_the_shadow_holds_the_master_s_objects_through_puts_saves_leases_and_rou
     sh.saved(k1, g1, 1.0, 1.004, [], 1.0, kind="put")
     sh.saved(k2, g2, 2.0, 2.01, [(2.0, k0)], 2.5)
     sh.saved(k3, g3, 12.6, 12.61, [], 12.6, kind="put")
-    for _, _, (_, _, deadline, present) in _serve(lp, rt, frames, until=30.0):
+    for _, _, (_, _, deadline, present) in _looked(_serve(lp, rt, frames, until=30.0)):
         got = sh.replied(k1 + k2, deadline)
         sh.advance(deadline - 10.0)
         assert got == present
@@ -779,6 +779,8 @@ def test_a_load_past_its_lease_is_served_from_what_the_master_holds(tmp_path, mo
     engine, shell, rt = _past_lease_load(tmp_path, monkeypatch, evict)
     stats = shell._inner.get_statistics()
     assert rt.refusals == [] and shell.counts["past_lease_gets"] == 1
+    # The Store's answers to the stream's puts, which name no call, are taken.
+    assert rt.unhandled[shell._told_back] == 0 and shell._told == {}
     [note] = getattr(rt, PAST_LEASE_GETS)
     gets = [p for _, ch, p in engine.sent if ch.endswith(":lookup#dp0") and p[0] == "get"]
     assert len(gets) == 1 and len(gets[0][2]) == CHUNKS

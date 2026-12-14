@@ -74,6 +74,11 @@ key `store_paired`, D3.7's decision 12 has LP `mooncake_store` answer calls in p
 prefill frontend's LBTS holds on the Store only while a call of its own engine is on its
 way or unanswered.
 
+**Revised 2026-12-14 by the owner's [ruling on #4668](https://github.com/jgong5/ATOM/issues/4668#issuecomment-7610960393):**
+D6.2's ranks send each put and each load's get to the master, which answers each with the
+keys it lost, so a load past its lease and a put into a full Store take ATOM's own failure
+paths; D3.7's decision 12 answers those calls in pairs too.
+
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
 system must honour. It does **not** cover the cost model, the memory model, model
@@ -1890,8 +1895,9 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
 12. **The Store answers calls in pairs** ([#4748](https://github.com/jgong5/ATOM/issues/4748)),
     under the key `store_paired`, which needs `decode_lead` and a `mooncake_store` entry.
     `mooncake_store` declares (`ChannelTable.mark_paired`) that into it each channel is a
-    class of its own, that a call on `lookup#dpN` (a query, a renewal or a get) provokes only
-    its reverse, at 0, and that a put on `transfer#dpN` provokes nothing; so each reply
+    class of its own, and that a call provokes only its reverse, at 0: one on `lookup#dpN`
+    (a query, a renewal or a get) and, since #4668, a writer's put or get on
+    `transfer#dpN`, which D6.2's master answers with the keys it lost; so each reply
     channel is a group of its own. The authority counts, per reply channel, the calls
     released on its reverse and not yet answered. A group with none starts only from its
     call class's earliest unreleased arrival, its own events giving it `+inf`, and the
@@ -1900,7 +1906,9 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
     second reply to one call, is refused at registration (`ClockAuthority._register`).
     Basis: code, `MooncakeStoreLP` sends only from `StationLP._at`, one reply per call it
     takes, on that call's reverse, at its job's end, no sooner than the call's arrival or
-    its NER's target; a put schedules index events only, and its daemon work sends nothing.
+    its NER's target, or a put's or get's answer as it runs it, at the call's arrival (the
+    shell sends each to arrive as its lane starts the copy); a put's publication and the
+    eviction rounds send nothing.
     Without it every prefill frontend waits on the Store's clock, though the Store replies
     only to the engine whose call it took. It changes how many calls a run makes, not its
     schedule or its sends, so the key is per-run, and the run commands write it on with
@@ -3561,19 +3569,19 @@ which keeps v0.3.14's rules below):
   ATOM puts data with one replica and no soft pin (`client.py::_new_replicate_config`),
   so the round's second pass, over soft-pinned objects, never runs.
 - **Ticks** are daemon deadlines (`t_daemon`, #533): they change later hits but keep no
-  run alive. While used bytes are above the mark, the next tick is the first 10 ms
-  boundary of the LP clock at or after the earliest deadline among filed groups; a tick
-  that would evict nothing is not run.
+  run alive. While used bytes are above the mark, or a put failed for want of room since
+  the last round, the next tick is the first 10 ms boundary of the LP clock at or after
+  the earliest deadline among filed groups; a tick that would evict nothing is not run.
 - **Service.** One station `--rpc_thread_num` wide, the master's handler threads
   ([`master.cpp`](https://github.com/kvcache-ai/Mooncake/blob/206d6340a8b578f44519ccef90bdbfe8483d0231/mooncake-store/src/master.cpp):
   as many as `--rpc_thread_num` unless `--handler_worker_thread_num` sets them;
   `pd_server_atom.sh` starts the master with 32; an entry without it is refused, below):
-  a lookup or renewal is busy on it for `lookup_s`'s per-key term. A put takes
-  no station time; its master calls are inside `store_s`. The loop is LP `lmcache`'s,
-  factored out of `kv/lmcache_server.py::LMCacheLP` (settling, release in (arrival,
-  channel, seq) order, jobs on stations of stated widths, NER with `t` the next job end
-  and `t_daemon` the next tick), a server class supplying decoding, pricing, routing and
-  ticks; LP `lmcache` serves on it unchanged.
+  a lookup or renewal is busy on it for `lookup_s`'s per-key term. A put or a load's
+  get takes no station time; its master calls are inside `store_s` or `load_s`. The
+  loop is LP `lmcache`'s, factored out of `kv/lmcache_server.py::LMCacheLP` (settling,
+  release in (arrival, channel, seq) order, jobs on stations of stated widths, NER with
+  `t` the next job end and `t_daemon` the next tick), a server class supplying decoding,
+  pricing, routing and ticks; LP `lmcache` serves on it unchanged.
 
 **Channels.** Mooncake's master is reached over coro_rpc from C++, so the frames are
 Compass's, on a socket the shell opens per channel, as D6.1's transfer DEALERs are.
@@ -3584,7 +3592,8 @@ Compass's, on a socket the shell opens per channel, as D6.1's transfer DEALERs a
 |---|---|---|---|
 | `engine-P<i>->mooncake_store:lookup#dpN` | step loop, at a query's submit or a renewal (K4); an offer from the input thread is stamped by the owner (below) | LP loop (inline, K5) | `store_rpc_s` |
 | `mooncake_store->engine-P<i>:lookup#dpN` | LP loop, at the job's end (K4) | step loop (inline, K5), at its next poll of the query or in the renewal's wait | `store_rpc_s` |
-| `engine-P<i>->mooncake_store:transfer#dpN` | step loop, as the shell queues a save; every rank of DP rank `N` in rank order, one channel per DP rank as #3687 set for LP `lmcache` (K4) | LP loop (inline, K5) | `store_rpc_s` |
+| `engine-P<i>->mooncake_store:transfer#dpN` | step loop, as the shell queues a save or a load, arriving as the copy's lane starts it; every rank of DP rank `N` in rank order, one channel per DP rank as #3687 set for LP `lmcache` (K4) | LP loop (inline, K5) | `store_rpc_s` |
+| `mooncake_store->engine-P<i>:transfer#dpN` | LP loop, as it runs a put or get, at the call's arrival (K4) | step loop (inline, quiet, K5), where a copy lands | `store_rpc_s` |
 
 `store_rpc_s` is half of `lookup_s`'s fixed term, so a lookup's cycle, two hops and the
 station's per-key time, is the fitted `lookup_s`; the entry refuses a fixed term that is
@@ -3622,25 +3631,36 @@ forward: D6.1's park, `run/__init__.py::engine` arming it for `mooncake_store` a
 **Saves.** Each rank's save waits on that rank's save lanes, `OFFLOAD_COPY_WORKERS` wide,
 priced `store_s` as `[fixed, per chunk]` seconds: `kv/lmcache_offload.py::OffloadShell`'s
 lanes, shared (`03` D13.1). When the shell queues a rank's save it sends the put,
-carrying the rank's keys, each chunk's group and the lane's priced start and end. The LP
-takes the bytes at the start and publishes the objects at the end, each no earlier than
-the put's arrival, as Mooncake counts used bytes from `PutStart` and makes an object visible at
-`PutEnd`; a save puts its windows tail first, so the prefix from chunk 0 is usable only
-when the last window lands (offload `README.md`, *Data path*). The put gets no reply. At
+carrying the rank's keys, each chunk's group and the lane's priced start and end, to
+arrive at that start. The LP takes the bytes at the start and publishes the objects at
+the end, each no earlier than the put's arrival, as Mooncake counts used bytes from
+`PutStart` and makes an object visible at `PutEnd`; a save puts its windows tail first,
+so the prefix from chunk 0 is usable only when the last window lands (offload
+`README.md`, *Data path*). The master takes each new object that fits and fails the rest
+as `PutStart` does (`NO_AVAILABLE_HANDLE`, which asks the eviction thread for a round,
+`need_mem_eviction_`), and answers the put, a hop after its start, on the rank's
+`transfer#dp<r>` back (a quiet channel), with the keys it could not take, none when it
+went through. The save lands no earlier than that hop, and the stand-in client fails
+those keys' puts, so ATOM's failed-save path runs (the save's paced retry). At
 the end ATOM's `_do_save_req` runs over stand-ins for the slot pool, the GPU copy and the
 client (`OffloadShell._run_due`), so its windows, source-safe groups and terminal are
 ATOM's. #3505's rule for a copy's overlap with forwards applies to these lanes once
 ruled.
 
-**Loads.** On the rank's load lanes, `OFFLOAD_LOAD_WORKERS` wide, priced `load_s`. At the
-end ATOM's `_do_load_req` runs over stand-ins, all or nothing
+**Loads.** On the rank's load lanes, `OFFLOAD_LOAD_WORKERS` wide, priced `load_s`. As
+its lane starts it, the load's get reaches the master on the rank's `transfer#dp<r>`, as
+the worker's `batch_get_into` asks for each object's replicas: the master leases each
+object it finds (`GetReplicaList` grants a read lease) and answers the rank, a hop later,
+with any it did not find (evicted since the reply the load read, which a load whose lane
+starts past that reply's lease can find). At the end, and no earlier than that hop, ATOM's
+`_do_load_req` runs over stand-ins, all or nothing
 (`MooncakeStoreOffloadConnector._do_load_req` fails a load on any key short of a chunk),
-its client answering each key as the request's last lookup or renewal reply did. A load
-whose lane starts after that reply's lease deadline is refused by name: whether the
-master still held the objects then is what the get would have asked it. As a load lands
-the shell rings the KV progress doorbell, as the worker's load pool rings at a job's end,
-for ROCm/ATOM #3772's offload load wait, which the engine runs on the LP clock
-(*Interception sites*).
+its client answering each key as the request's last lookup or renewal reply did, less
+the keys the master said it lost: such a load fails and ATOM prefills the request, as on
+a real Store. A copy priced shorter than the hop waits for it at its landing
+(`StoreShell._waiting`). As a load lands the shell rings the KV progress doorbell, as the
+worker's load pool rings at a job's end, for ROCm/ATOM #3772's offload load wait, which
+the engine runs on the LP clock (*Interception sites*).
 
 **Interception sites**, classed as D4 names them:
 
@@ -3717,10 +3737,7 @@ estimated here.
   (`master.cpp::LoadConfigFromCmdline`), a width Compass cannot know;
 - a deployment whose `mooncake_store.protocol`, `chunk_tokens`, pool sizes, copy and load
   workers, world or chunk bytes differ from the entry's: the laws are fitted there, the
-  requester pools and windows not modelled apart;
-- a put the capacity left cannot hold, which Mooncake fails at once
-  (`AllocateReplicas`: `NO_AVAILABLE_HANDLE`) and ATOM answers with its failed-save path;
-- a load whose lane starts after its lease (*Loads*).
+  requester pools and windows not modelled apart.
 
 ATOM refuses by itself DCP above 1, other layouts and a chunk off the block
 (`mooncake_store/config.py::check_engine_compatibility`).
@@ -3737,8 +3754,9 @@ engine-P0.dp1 (step loop)        LP mooncake_store               engine-P2.dp0 (
 build_connector_meta: save of
 chunks 0-3 on a save lane,
 start s, end e
-put{keys, groups, s, e} -------> transfer#dp1, at t+r
-                                 at s: take 4 objects' bytes
+put{keys, groups, s, e} -------> transfer#dp1, at max(s, t+r)
+                                 then: take 4 objects' bytes
+answer{no key lost} <----------- answered then, on its reverse
                                  at e: publish; leases to e
                                                                  prefetch_lookups:
                                                                  AsyncStoreLookup.submit
@@ -3750,7 +3768,10 @@ put{keys, groups, s, e} -------> transfer#dp1, at t+r
                                                                  reply: hit 1024 tokens
                                                                  schedule: load on a load lane,
                                                                  start l < v+ttl, end m
-                                                                 at m: _do_load_req, all keys
+                                 at l <------------------------- get{chunks 0-3}
+                                 all found; leases to l+ttl
+                                 answer{no key lost} -----------> read at m >= l+r:
+                                                                 _do_load_req, all keys
                                                                  present: finished_loading
 ```
 
@@ -3958,10 +3979,13 @@ validation's table.
   the master serves on `--rpc_thread_num` threads.
 - *A tick every 10 ms while above the mark*: the same evictions, and a hundred CA rounds
   per simulated second with nothing to evict.
-- *A put reply and ATOM's failed-save path*: one more channel for a full Store, refused
-  instead.
-- *A get request to the LP at each load*: a round trip per load to cover only a lane
-  queued past its lease.
+- *A put reply and ATOM's failed-save path*, and *a get request to the LP at each load*:
+  first refused (a full Store, a lane queued past its lease), then adopted (c512 stream
+  V): a refusal stops the model where a real Store goes on, a full Store at small
+  capacities and a load past its lease at c512 (4 of 7,604 loads). Each is one
+  message to the master and one answer back, a hop after the copy's start, read where
+  the copy lands, not a round trip; every call is answered, failed or not, so D3.7's
+  decision 12 pairs it as it pairs a lookup.
 - *One set of records for the step law and the offload laws*: the DEBUG lookup lines
   would sit in the step law's host terms, unmeasured.
 
@@ -4413,13 +4437,13 @@ Ordered by how much they could cost.
 | D3.4 | Wall-clock interleaving may vary between runs; the `(LP, virtual time, event)` sequence may not. Thread scheduling inside an LP is irrelevant only under in-transit counting and TSO delivery; ties break by **(time, LP id, channel, sequence number), never arrival order**; the cost backend is a pure function of its batch view; **no `set` iteration on the simulated path** - string ids are hashed under `PYTHONHASHSEED` randomisation, so a set of request ids iterates differently in every process. Test is a byte-diff of two step tables, CPU-only, in CI. | 2026-09-20; revised 2026-09-28 |
 | D3.5 | The CA owns three outputs: an opt-in timeline log, a stall diagnostic (a stall the CA can see is resolved by deadlock detection and recovery; one it cannot see gets a diagnostic, never an abort), and a run summary written always, an early end included, carrying grants, speed ratio, lazy-trace cost, detector state, the refusals with their reasons, the predicted seconds by method, and `coverage_report` (`08` D50.1). Each quantity is counted in one place, which the summary, the step table and the timeline read; the simulated system's latency and throughput (TTFT, ITL, request counts) stay in the benchmark's output and ATOM's metrics, not the summary. | 2026-09-20; revised 2026-09-28, 2026-10-11 and 2026-10-14 (#952) |
 | D3.6 | On #3968's flag, an LP may declare which outbound channel kinds a message on each inbound kind can provoke; LBTS and the local-grant cycle follow the declarations, and the router declares its own kind, and a cancel's relay; an LP with members takes no ceiling past its rounds, and no round passes without LBTS | 2026-11-25 (#4135) |
-| D3.7 | Under the key `decode_lead`, an LP may declare a least delay per inbound and outbound kind, and promise per channel out no send before a time, with `traffic->router:cancel` and `finish#dpN` added where a declaration needs one; one term per declaring or promising LP generalises the router's, a running LP's at its clock on the channels what woke it can provoke, the second departure from `now[j]`, and at the promise on a promised one; a prefill engine promises past its pull, or from its idle clock, by its cost backend's least output step; a decode frontend takes a relayed cancel after its intake, a stated fidelity exception; the declarations come from the run's laws | 2026-11-27 (#4161); revised 2026-11-28 twice (the second departure; no message classes, step and idle promises, the cancel's intake) and 2026-12-01 (#4338: the start's floor, the roofline's bound); revised 2026-12-12 (#4748: `store_paired`, the Store's calls in pairs) |
+| D3.7 | Under the key `decode_lead`, an LP may declare a least delay per inbound and outbound kind, and promise per channel out no send before a time, with `traffic->router:cancel` and `finish#dpN` added where a declaration needs one; one term per declaring or promising LP generalises the router's, a running LP's at its clock on the channels what woke it can provoke, the second departure from `now[j]`, and at the promise on a promised one; a prefill engine promises past its pull, or from its idle clock, by its cost backend's least output step; a decode frontend takes a relayed cancel after its intake, a stated fidelity exception; the declarations come from the run's laws | 2026-11-27 (#4161); revised 2026-11-28 twice (the second departure; no message classes, step and idle promises, the cancel's intake) and 2026-12-01 (#4338: the start's floor, the roofline's bound); revised 2026-12-12 (#4748: `store_paired`, the Store's calls in pairs) and 2026-12-14 (#4668: a writer's put and get among them) |
 | D4 | Every synchronization site maps to one of the PDES mechanisms K1-K9, none undecided; the boundary is the LP, not the process; a DP member's step is one TAR at its own release from the group's device end, the `max` over ranks by an `all_reduce(MAX)` (with no host time, an output rank's at the `max` of the step seconds), exchanged inside the forward by K6 waits with no cost, and the lockstep `all_reduce` is K1 for its own cost; handler threads stay and TSO delivery runs them at their message's timestamp. A forward's K1 charge is one recurrence per runner over the backend's device busy time and host segments (`E`, `W_pre`, `W_launch`, `W_post`, and under MTP `W_inputs` after R1), with wait rules R1, R4 and R6 to R8; after the return the engine LP advances the host's `out_s` (`E_out`) to its input pull, a DP member's pull joining the group rounds; `host.skip` makes a what-if; ATOM's bugs, its sync stalls included, are fixed in ATOM and listed under the `atom-issue` label | 2026-09-18; revised 2026-09-28, 2026-10-01, 2026-10-11 (#815), 2026-10-16 (#829, #1267), 2026-10-18 (#1345), 2026-10-19 (#1409) and 2026-10-21 (#1859) |
 | D5 | Every timer and clock read the CA can reach runs on the LP clock, except the out-of-band control-command reply deadline; only what it cannot reach is configured or left real; metric cadence is virtual time (revising `11` D72); the profiler and RL control commands are refused by the simulated runner with a reply, counted, and make the run a coverage report; a synchronous command from the frontend's clock owner is refused by the frontend | 2026-09-18; revised 2026-09-28, 2026-10-09, 2026-10-14, 2026-10-15 |
 | D5.1 | The simulated run uses stdlib asyncio, not uvloop: only a Python event loop can host virtual time | 2026-09-28 |
 | D6 | KV transfer is simulated through a connector registered in the existing factory, reproducing Mooncake (what ATOM's PD CI deploys) through scheduler-side hooks only; a rank pair's writes queue on its link, or, where the link states the NIC's rate, the writes into one decode rank share its NIC, decode timing every write into it and prefill its own | 2026-09-18; revised 2026-09-28; link sharing 2026-10-16 (#1157); first-write setup 2026-10-16 (#1172); per-pair links kept under RDMA 2026-11-09 (#1179); fan-in on a decode rank's NIC 2026-11-30 (#4307) |
 | D6.1 | The lmcache MP server is LP `lmcache`, a Compass stand-in on the real ZMQ channels with a content index and two stations; a store or load completes as a stamped reply that the step loop takes in timestamp order; a blocking lookup is a request and reply whose wait is an idle point; inside a DP group each member parks before its forward, amending member join rules 1, 2 and 5, and the last park releases every member at the group's time; it sizes a chunk and the state image from its deployment's published plan before its first job, and its transfer channels are one per DP rank | 2026-10-16 (#1087, #1162); revised 2026-11-17 (#3687) |
-| D6.2 | A shared Mooncake Store's master is LP `mooncake_store`, a Compass stand-in holding objects, leases and Mooncake's eviction, its loop LP `lmcache`'s factored; each rank's lookups and renewals are requests and replies on its lookup channel, a renewal's wait an idle point with D6.1's park in a DP group; each rank's saves and loads are priced on its own lanes (`03` D13.1), a put sent as the save is queued carrying its priced start and end; ATOM's scheduler half runs as real code; the code is `dsv41/dev`'s | 2026-11-19 (#3762); revised 2026-11-24 (#3799) |
+| D6.2 | A shared Mooncake Store's master is LP `mooncake_store`, a Compass stand-in holding objects, leases and Mooncake's eviction, its loop LP `lmcache`'s factored; each rank's lookups and renewals are requests and replies on its lookup channel, a renewal's wait an idle point with D6.1's park in a DP group; each rank's saves and loads are priced on its own lanes (`03` D13.1), a save's put and a load's get each sent as the copy is queued, arriving at its lane's start, and answered with the keys the master lost, so a failed put or get takes ATOM's own failure path; ATOM's scheduler half runs as real code; the code is `dsv41/dev`'s | 2026-11-19 (#3762); revised 2026-11-24 (#3799) and 2026-12-14 (#4668: a load past its lease and a put into a full Store go on) |
 | D7 | Atomesh gets no virtual clock: mesh-only mode; in 1P1D the router is one segment of a channel, not an LP, and its relay latency is that channel's lookahead; its bounds are configured (health check and circuit breaker off, `--worker-request-timeout-secs` set large); timestamps ride carriers it already relays; under `--dp-aware`, or with several instances per role, the router is LP `router`, handling requests, prefill responses and stream events in timestamp order (#449, #1085), and under a stream bypass of a stream's events only its last (#4228); under a chunked transfer a request goes to prefill and decode in one turn and prefill's reply is drained (#4383) | 2026-09-18; revised 2026-09-30, 2026-10-15, 2026-10-16, 2026-11-26, 2026-12-02 |
 | D8 | Arrivals are messages in transit, covered by the send and receive counts for closed and open workloads alike; the arrival timestamp rides the `tracestate` header | 2026-09-18; revised 2026-09-28 |
 | D9 | The ATOM diff is enumerated (~1,980 lines with tests) and completeness enforced by test rather than by review; ATOM's own suite is the gate (`08` D43.1) | 2026-09-18; revised 2026-09-28 |

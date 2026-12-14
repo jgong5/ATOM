@@ -3,6 +3,7 @@
 deferred load lanes and the KV connector's fabric modes, each driven on
 doubles of the clock, so each test reads one rule."""
 
+import itertools
 import math
 from types import SimpleNamespace
 
@@ -76,7 +77,7 @@ def test_the_next_load_end_is_its_priced_end_until_its_answer_moves_it():
     assert ln.next_end("load") == math.inf
     # The Store shell asks its lanes, deferred or not.
     shell = StoreShell.__new__(StoreShell)
-    shell._lanes = ln
+    shell._lanes, shell._waiting = ln, []
     ln.queue_load(0, req(2), 3, {}, ["k"])
     assert shell.next_load_end() == pytest.approx(rt.now + 0.003 + 0.00035 * 3)
 
@@ -286,6 +287,9 @@ def _store_shell(monkeypatch, board):
     sh._lanes = DeferredLanes(rt, sh._ranks, TERMS, "mooncake_store")
     sh._getfab, sh._board = FakeClient(), board
     sh._chunks = lambda kind, req: (0, req.n)
+    # Each load's get to the master (`StoreShell._ask`), arriving `at`.
+    sh._jobs, sh._hop, sh._xfer = itertools.count(), 1e-4, "xfer"
+    sh._send = lambda ch, payload, at: at
     return rt, sh
 
 
