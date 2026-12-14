@@ -6,11 +6,10 @@
 # The inputs gate_inputs.txt lists: each a model's config and tokenizer, no weight.
 #
 #   gate_inputs.sh build DIR   writes each input under DIR/<repository>: each
-#                              file its line lists, fetched at its revision from
-#                              HF_ENDPOINT (default https://huggingface.co) with
-#                              the token huggingface_hub finds, and, where those
-#                              files hold the shard index, each shard it names as
-#                              its header alone (atom/compass/drive/shard_headers.py).
+#                              file its line lists, at its revision (hf download),
+#                              and, where those files hold the shard index, each
+#                              shard it names as its header alone
+#                              (atom/compass/drive/shard_headers.py).
 #                              An input already built from its line is kept, so a
 #                              rerun resumes; one built from another is rebuilt.
 #   gate_inputs.sh check DIR   prints <variable>=DIR/<repository> for each input,
@@ -58,36 +57,20 @@ done < <(tr -d '\r' <"$HERE/gate_inputs.txt")
 # fetch REPO REVISION DEST FILE...: each FILE of REPO at REVISION into DEST,
 # then each shard header its index names, where DEST holds one.
 fetch() {
-    py - "$@" <<'EOF'
-import os
-import shutil
-import sys
-import urllib.request
-
-from huggingface_hub import get_token
-
-from atom.compass.drive import shard_headers
-
-repo, revision, dest, *files = sys.argv[1:]
-endpoint = os.environ.get("HF_ENDPOINT", "https://huggingface.co")
-token = get_token()
-try:
-    for name in files:
-        url = f"{endpoint}/{repo}/resolve/{revision}/{name}"
-        request = urllib.request.Request(url)
-        if token:
-            # The CDN a resolve URL redirects to never gets it.
-            request.add_unredirected_header("Authorization", f"Bearer {token}")
-        path = os.path.join(dest, name)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with urllib.request.urlopen(request, timeout=60) as answer:
-            with open(path, "wb") as f:
-                shutil.copyfileobj(answer, f)
-    if os.path.isfile(os.path.join(dest, shard_headers.INDEX)):
-        shard_headers.main([dest, "--repo", repo, "--revision", revision])
-except (OSError, ValueError) as refused:
-    sys.exit(f"gate_inputs: {repo}@{revision}: {refused}")
-EOF
+    local repo=$1 revision=$2 dest=$3 f
+    shift 3
+    HF_HUB_DISABLE_PROGRESS_BARS=1 hf download "$repo" "$@" --revision "$revision" \
+        --local-dir "$dest" >/dev/null || return 1
+    # hf download's own record of the download, which nothing here reads.
+    rm -rf "$dest/.cache"
+    for f; do
+        [ -f "$dest/$f" ] || {
+            printf 'gate_inputs: %s at %s has no %s\n' "$repo" "$revision" "$f" >&2
+            return 1
+        }
+    done
+    [ ! -f "$dest/model.safetensors.index.json" ] ||
+        py -m atom.compass.drive.shard_headers "$dest" --repo "$repo" --revision "$revision"
 }
 
 if [ "$VERB" = build ]; then

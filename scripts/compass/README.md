@@ -808,8 +808,7 @@ hangs; a run that passes `--ignore` for it reads that file's passes short of
 
 The scenario cases read the same inputs in the CPU gates, from a directory
 `gate_inputs.sh build` writes: for each line of `gate_inputs.txt`, the files it
-lists, fetched at its revision from `HF_ENDPOINT` (default the Hugging Face Hub,
-with the token `huggingface_hub` finds), and each shard the checkpoint's index
+lists, at its revision (`hf download`), and each shard the checkpoint's index
 names, as its header alone (`atom/compass/drive/shard_headers.py`). No weight is
 read. Build it once where the Hub answers, in the CPU gate container:
 

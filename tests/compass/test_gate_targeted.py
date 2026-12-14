@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_gate_gpu_driver_run import ROUTER
 from test_gate_gpu_verdict_through_pipe import _torch
 
 REPO = Path(__file__).resolve().parents[2]
@@ -368,7 +369,7 @@ def _inputs(tree):
         "atom/compass/__init__.py": "",
         "atom/compass/drive/__init__.py": "",
         "atom/compass/drive/shard_headers.py": "def missing(model):\n    return []\n",
-        "atom/compass/run.py": "def router_binary(path):\n    return {'commit': 'c0'}\n",
+        "atom/compass/run.py": ROUTER,
         "atom/mesh/target/release/atomesh": "#!/bin/sh\n",
         "tests/test_inputs.py": "import os\nimport shutil\n\n\ndef test_inputs():\n"
         "    assert os.environ['ATOM_COMPASS_SLICE_MODEL'].endswith('/org/tiny')\n"
@@ -408,6 +409,4 @@ def test_the_cpu_container_exports_the_inputs_and_fails_a_skip_for_them(
     assert out.returncode == rc, out.stdout + out.stderr
     assert verdict in out.stdout.splitlines()[-1]
     assert f"input:  ATOM_COMPASS_SLICE_MODEL={inputs}/org/tiny\n" in out.stdout
-    assert f"input:  ATOMESH={tree}/atom/mesh/target/release/atomesh, built at c0\n" in (
-        out.stdout
-    )
+    assert f"input:  ATOMESH={tree}/atom/mesh/target/release/atomesh\n" in out.stdout

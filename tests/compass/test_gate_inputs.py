@@ -11,7 +11,9 @@ reading its shard headers; and both CPU gates refuse, before pytest, an input
 
 Each case runs the real scripts in a throwaway tree whose `atom` is this tree's,
 against a stand-in for the Hugging Face Hub on this host, which answers a range
-request as the Hub does. Nothing needs a driver or the network.
+request as the Hub does, and an `hf` that copies a listed file from it as `hf
+download` writes it, leaving out one the revision lacks. Nothing needs a driver
+or the network.
 """
 
 import functools
@@ -95,11 +97,25 @@ def hub(tmp_path):
         (files / shard).write_bytes(_shard(name, dtype))
     weight_map = {name: shard for shard, (name, _) in SHARDS.items()}
     (files / INDEX).write_text(json.dumps({"weight_map": weight_map}))
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "hf").write_text(HF.format(sys.executable, tmp_path / "hub"))
+    (tmp_path / "bin" / "hf").chmod(0o755)
     handler = functools.partial(_Hub, directory=str(tmp_path / "hub"))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
+
+
+#: `hf download REPO FILE... --revision REV --local-dir DEST`, from the hub.
+HF = """#!{}
+import shutil, sys
+from pathlib import Path
+_, repo, *files, _, rev, _, dest = sys.argv[1:]
+for name in files:
+    if (src := Path("{}", repo, "resolve", rev, name)).is_file():
+        shutil.copy(src, Path(dest, name))
+"""
 
 
 def _tree(tmp_path, line=LINE):
@@ -121,7 +137,8 @@ def _run(root, *argv, **env):
         for k, v in os.environ.items()
         if not k.startswith(("COMPASS_", "ATOM_COMPASS_", "HF_")) and k != "ATOMESH"
     }
-    clean["PATH"] = os.path.dirname(sys.executable) + os.pathsep + clean["PATH"]
+    bins = [str(root.parent / "bin"), os.path.dirname(sys.executable)]
+    clean["PATH"] = os.pathsep.join([*bins, clean["PATH"]])
     clean["GIT_CEILING_DIRECTORIES"] = str(root.parent)
     clean["HF_HOME"] = str(root.parent / "hf")
     clean["NO_PROXY"] = clean["no_proxy"] = "127.0.0.1"
@@ -162,6 +179,13 @@ def test_a_build_writes_each_listed_file_and_each_shard_as_its_header_alone(
     assert check.stdout == f"ATOM_COMPASS_SLICE_MODEL={model}\n"
     again = _build(root, tmp_path / "inputs", hub)
     assert f"kept:  {model}" in again.stdout
+
+
+def test_a_build_refuses_a_listed_file_the_revision_lacks(tmp_path, hub):
+    root = _tree(tmp_path, LINE + " absent.json")
+    built = _run(root, GATE_INPUTS, "build", str(tmp_path / "in"), HF_ENDPOINT=hub)
+    assert built.returncode == 1, built.stdout + built.stderr
+    assert f"gate_inputs: org/tiny at {REV} has no absent.json" in built.stderr
 
 
 SPOILED = {
@@ -239,7 +263,7 @@ def test_a_cpu_gate_refuses_a_refused_input_or_atomesh_before_pytest(
     print(verdict)
     assert out.returncode == 92, out.stdout + out.stderr
     assert "input:  ATOM_COMPASS_SLICE_MODEL=" in out.stdout
-    assert "ATOMESH is refused: router binary" in verdict
+    assert "-- ATOMESH, ValueError: router binary" in verdict
     assert verdict.endswith("was built from an uncommitted tree; rebuild it; nothing was run")
     (tmp_path / "inputs/org/tiny/config.json").unlink()
     out = _run(root, f"scripts/compass/{gate}", **env)
