@@ -652,12 +652,15 @@ run = json.load(open(sys.argv[1]))
 "machine" in run and print(*ON_ARCH, _machine(run).value("device.arch"))' "$1"
 }
 
-# compass_wait_up WHAT PID URL: return once URL answers; exit 1 if PID exits
-# first or WAIT_S seconds pass.
+# compass_wait_up WHAT PID URL [CHECK...]: return once URL answers; exit 1 if
+# PID exits first, WAIT_S seconds pass, or CHECK, run before each try, prints
+# why the wait is over, which the exit says.
 compass_wait_up() {
-    local deadline=$((SECONDS + WAIT_S)) me
+    local deadline=$((SECONDS + WAIT_S)) me why
     me=$(basename -- "$0" .sh)
     until curl -sf --max-time 10 "$3" >/dev/null; do
+        why=$("${@:4}")
+        [ -z "$why" ] || { echo "$me: $why" >&2; exit 1; }
         kill -0 "$2" 2>/dev/null || { echo "$me: $1 exited before it answered" >&2; exit 1; }
         ((SECONDS < deadline)) || { echo "$me: no $1 after $WAIT_S s" >&2; exit 1; }
         sleep 1
