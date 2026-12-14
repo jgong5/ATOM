@@ -53,11 +53,12 @@
 #                  choose, and --max-concurrent-requests and
 #                  --rate-limit-tokens-per-second, a limiter on the wall
 #                  clock; it sets --request-timeout-secs,
-#                  --prepare-queue-timeout-ms and --prepare-timeout-ms
+#                  --prepare-queue-timeout-ms, --prepare-timeout-ms and
+#                  --prepare-queue-capacity
 #                  (`_lib.sh`: COMPASS_SIM_ROUTER_BOUNDS; with
 #                  COMPASS_SIM_ROUTER_LOG, a recorded router.log, also that
 #                  router's prepare pool: --prepare-workers,
-#                  --prepare-queue-capacity, --prepare-max-tokenize-bytes)
+#                  --prepare-max-tokenize-bytes)
 #                  and refuses the
 #                  caller's (compass_sim_router_refusal, which pd_sim.sh's
 #                  ROUTER_ARGS meets too); the caller switches the router's
@@ -167,7 +168,12 @@
 # file whose KV link states a stage's serving (`serve_*`, opt-in) makes each
 # stage of a pipelined prefill serve its own writes: the run file's
 # `kv_serve`, a write-request and a write-done port a stage, the write-done
-# notice address (`compass_kv_write_done`) from a port block of its own.
+# notice address (`compass_kv_write_done`) from a port block of its own. A
+# prefill that answers early, as ATOM reads ATOM_PD_EARLY_HANDOFF (on unless
+# 0) in this script's environment, then PREFILL_ENV, then the instance's own
+# --env, with no chunked transfer, makes it the run file's
+# `kv_early_handoff`, with those notice addresses; every prefill instance
+# answers early or none does (runfile.answers_early).
 # Each instance runs its
 # command, OUT/<name>.sh, which first writes its process id to OUT/<name>.pid;
 # one given --on as `PREFIX bash OUT/<name>.sh`, stopped as `PREFIX kill -TERM
@@ -425,9 +431,14 @@ def variables(name, on, words):
         env |= side_env(env)
     return env | dict(word.split("=", 1) for word in words)
 instances = {"prefill": [], "decode": []}
+# Each instance's variables as this script states them, its --on prefix's
+# environment aside: what `runfile.answers_early` reads ATOM_PD_EARLY_HANDOFF from.
+stated = {"prefill": [], "decode": []}
 while words:
     side, name, on, *words = words
-    instances[side].append((name, functools.partial(variables, name, on, counted())))
+    own = counted()
+    instances[side].append((name, functools.partial(variables, name, on, own)))
+    stated[side].append((name, functools.partial(variables, name, "", own)))
 args = runfile.deployment_parser().parse_args(flags)
 try:
     run = runfile.deployment(args, prefill, decode, kv_link, instances, router_args, across == "0")
@@ -438,6 +449,11 @@ try:
         # ids by reference (run.spec): inline unless --ids-by-ref asks.
         if args.ids_by_ref is None:
             run[compass_run.IDS_BY_REF] = False
+    early = runfile.answers_early(stated, chunked)
+    if early:
+        run[compass_run.KV_EARLY_HANDOFF] = True
+        # Its table refuses what the run cannot serve, before any instance starts.
+        compass_run.channel_table(run)
     # COMPASS_NIC_MODEL / COMPASS_STORE_OWNER_MODEL, frozen with the
     # deployment's topology and the bench parameters (kv/fabric.py).
     if (fab := compass_fabric.build_entry()) is not None:
@@ -465,9 +481,10 @@ pairs = np_ * nd * run["prefill_data_parallel_size"] * run["decode_data_parallel
 # Serving stages: one a pair and prefill stage, for both blocks.
 stages = run.get(compass_run.PREFILL_PP, 1) if serving else 1
 base = block(pairs * stages)
-# Chunked: one write-done port a pair, which decode binds and prefill connects
-# to; serving: one a pair and stage, which each prefill stage connects to.
-done = [block(pairs * stages)] * (np_ + nd) if chunked or serving else []
+# Chunked or early: one write-done port a pair, which decode binds and prefill
+# connects to; serving: one a pair and stage, which each prefill stage
+# connects to.
+done = [block(pairs * stages)] * (np_ + nd) if chunked or serving or early else []
 run |= {"out_dir": str(Path(run_file).parent), "clock_endpoint": f"tcp://127.0.0.1:{clock}"}
 Path(run_file).write_text(json.dumps(run))
 hand(router, prometheus, clock, lookaheads, *[base] * (np_ + nd), *done)

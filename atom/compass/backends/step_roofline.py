@@ -222,7 +222,9 @@ class Module:
     logits a row its exchange holds),
     `hc_head` (residual copies, width), a pass (elements a token; a `norm`'s
     second, those of them it writes in fp8), `act` (output
-    elements a token), `gated_norm` (elements a token), `attention` (heads,
+    elements a token), `gated_norm` (elements a token), `residual_gate`
+    (elements a token of the fp32 residual stream it mixes the sub-layer's
+    bf16 output into), `attention` (heads,
     KV heads, head dim, then where it attends a sliding window, the window and
     1 where a prefill row reads its whole context, 0 where every row reads only
     the keys its queries attend, under unified attention), `linear_attention`
@@ -422,6 +424,9 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "gated_norm":
         # Its input and its gate in, the output at `fmt`.
         return Work({}, tokens * d[0] * (2 * act + ELEMENT_BYTES[m.fmt]))
+    if m.kind == "residual_gate":
+        # The fp32 stream read and written, the sub-layer's output read.
+        return Work({}, tokens * d[0] * (2 * ELEMENT_BYTES["fp32"] + act))
     rows = view.requests
     if m.kind == "kda":
         return _kda(m, view)

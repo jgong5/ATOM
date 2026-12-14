@@ -37,10 +37,15 @@ The law states the records' `engine_config`, read from the `.engine.json`
 beside each (`engine_config`) or from `--engine FILE` in their place, a record's
 over the compilation level its run.json names (`recorded_level`), and a run
 under another engine config refuses it, records whose ladders are prefixes of
-the longest read at it (`step_grid_plan.pooled`). Records at a decode
-context-parallel width state it there (`run.step_grid.keyed`), so their law is
-keyed by it and a run at another width refuses it; records stating a prefill
-context-parallel width refuse. At its `data_parallel_size` N above 1
+the longest read at it (`step_grid_plan.pooled`). Records at a decode or
+prefill context-parallel width state it there (`run.step_grid.keyed`), so their
+law is keyed by it and a run at another width refuses it. Records of a
+DeepSeek-V4.1 mono decode state their runners' plan (`backends.mono`), which
+the law states under `mono.KEY` (`mono.routing_of`; records under two plans,
+or some under none, refuse): it keys each decode vector by rung and the route
+its steps' lines recorded (`step_linear.decode_key`), the draft law's by the
+draft's, so no vector mixes two routes, and the shared decode solves, whose
+slopes span the rungs, refuse. At its `data_parallel_size` N above 1
 (EP off) the records come in runs of
 N, each run's `dp0.jsonl` to `dp<N-1>.jsonl`. A step is its ranks' lines
 joined on step index, labelled with the smallest rank label (the others wait
@@ -341,7 +346,7 @@ from pathlib import Path
 
 import numpy as np
 
-from atom.compass.backends import json_file, launch_features, step_labels
+from atom.compass.backends import json_file, launch_features, mono, step_labels
 from atom.compass.backends.cost import fold_seconds
 from atom.compass.backends.json_file import read_jsonl
 from atom.compass.backends.shape import (
@@ -355,7 +360,7 @@ from atom.compass.backends.step_grid_plan import PREFILL_BUCKETS, keyed_of, pool
 from atom.compass.backends.step_labels import CUTS, HOST_SEGMENTS, host_kind
 from atom.compass.backends.step_linear import (
     DECODE,
-    EAGER,
+    EAGER,  # noqa: F401  # read as step_linear_fit.EAGER, the eager rung's key
     EAGER_DUMMY,
     GATHER_COLUMNS,
     GRAPH_COLUMNS,
@@ -370,12 +375,14 @@ from atom.compass.backends.step_linear import (
     SPREAD_COLUMNS,
     cached_seqs,
     cold_peer_rows,
+    decode_key,
     dummy_view,
     eager_dummy,
     gather_column,
     graph_columns,
     hull_axes,
     kda_columns,
+    key_parts,
     moe_column,
     moe_tokens,
     padded,
@@ -383,16 +390,12 @@ from atom.compass.backends.step_linear import (
     peer_tokens,
     row_padding,
     rowmod,
+    rung_key,
     serial_passes,
     token_padding,
 )
 
 FORMS = ("base", "history", "shared", "cached_seqs")
-#: The context-parallel widths a record's engine file states above one (`parity`).
-CONTEXT_PARALLEL = ("prefill_context_parallel_size", "decode_context_parallel_size")
-#: Those a law cannot price at: the decode width is keyed in the law's engine
-#: config (`run.step_grid.keyed`), so a run at another width refuses it there.
-UNKEYED_CONTEXT_PARALLEL = ("prefill_context_parallel_size",)
 #: Scaled MADs past which a step's relative residual drops it (`_solve`).
 #: ``COMPASS_FIT_MAD_K`` sets it, 3.5 by default. Kimi-K3's prefill (12-02):
 #: whole 8192-token chunks dominate a record and fit within a 1.3% MAD, so at
@@ -711,8 +714,38 @@ OPT_IN = (
 )
 
 
-def _rung_key(rung: int | None) -> str:
-    return EAGER if rung is None else str(rung)
+def _key_rung(key: str) -> int | None:
+    """The rung of a fit's vector `key`, None for prefill or an eager step."""
+    return None if key == "prefill" else key_parts(key)[0]
+
+
+def _mono_plan(samples) -> dict | None:
+    """The DeepSeek-V4.1 mono routing (`mono.routing_of`) the host keys of
+    `samples`' records state in their graph sets, None where none does;
+    records under two plans, or some under none, refuse, as does an uncut
+    decode under a plan whose line states no route."""
+    recorded = {}  # each record's plan summary, by its object
+    for s in samples:
+        graphs = ((s.provenance.get("config") or {}).get("engine") or {}).get(
+            launch_features.GRAPHS
+        ) or {}
+        plan = recorded.setdefault(id(graphs.get(mono.KEY)), graphs.get(mono.KEY))
+        if plan and not s.cut and not s.view.prefill and s.view.mono is None:
+            raise ValueError(
+                f"{s.provenance['run']} step {s.step} states no DeepSeek-V4.1 "
+                "mono route, and its record's plan routes every step"
+            )
+    plans = {}
+    for plan in recorded.values():
+        routing = plan and mono.routing_of(plan)
+        plans[json.dumps(routing, sort_keys=True)] = routing
+    if len(plans) > 1:
+        raise ValueError(
+            f"the records are routed under {len(plans)} DeepSeek-V4.1 mono plans, "
+            f"null for none ({' / '.join(plans)}); a law is fitted on records "
+            "routed alike"
+        )
+    return next(iter(plans.values()), None)
 
 
 def _prefill_counts(
@@ -1167,11 +1200,14 @@ def _features(
     share: bool = False,
     kda: bool = False,
     cols=None,
+    routed: bool = False,
 ) -> tuple[list[tuple], dict]:
     """One rank's fittable samples as (vector, features, seconds, step, context,
     tokens, dummies, peers, dummy), and how many were cut, per reason.
 
-    `vector` is `prefill` or a decode rung's key; features are in `StepLinearLaw`'s
+    `vector` is `prefill` or a decode rung's key, with `routed` and the
+    `BatchView.mono` route its view states, the draft's under `draft`
+    (`decode_key`); features are in `StepLinearLaw`'s
     order, plus `history` or `cached_seqs` in its form, above `dp` 1 `moe_rows` on prefill and
     under `serial` `serial_moe_rows`, under `cold` `cold_peer_rows`, and under `draft` or on a step with a draft
     label `seqs` and `out` on prefill, under `share` its `PEER_SHARE`, under `kda` its `KDA` columns, with
@@ -1203,7 +1239,8 @@ def _features(
                 if dp > 1 and not draft:
                     dummy = _prefill_counts(dummy_view(view), where, *shape, *flags)
             else:
-                key = _rung_key(view.capture_rung)
+                route = view.mono[int(draft)] if routed and view.mono else None
+                key = decode_key(view.capture_rung, route)
                 counts = (1, sum_context(view.decode), view.graph_padding)
                 if cols and cols["row_padding"]:
                     counts += (row_padding(view.decode),)
@@ -1343,7 +1380,7 @@ def ladder_cut(samples) -> tuple[list, dict]:
         rung, kind = s.view.capture_rung, host_kind(s.view)
         if s.ladder is not None and (kind != "decode" or rung not in s.ladder):
             at = cut.setdefault(s.provenance["run"], {})
-            key = _rung_key(rung) if kind == "decode" else kind
+            key = decode_key(rung) if kind == "decode" else kind
             at[key] = at.get(key, 0) + 1
             continue
         kept.append(s)
@@ -3641,6 +3678,7 @@ def _groups(
     share: bool = False,
     kda: bool = False,
     cols=None,
+    routed: bool = False,
 ) -> tuple[list[dict[int, tuple]], dict, list[float]]:
     """One run's steps, each {rank: its `_features` row} labelled with the
     smallest rank label; what was cut; and each step's rank label spread. A
@@ -3649,7 +3687,7 @@ def _groups(
     it as a rank of the group and the step waits for it; one that ran a decode
     step or, under `draft`, any step so holds none. With `steps`, only the
     steps numbered in it; `serial`, `routing`, `buckets`, `eager`, `cold`,
-    `share`, `kda` and `cols` as `_features` reads them;
+    `share`, `kda`, `cols` and `routed` as `_features` reads them;
     `dummies`, each rank's steps run as dummy forwards, read from its samples
     when None: a rank that gave no sample needs them given."""
     if dummies is None:
@@ -3669,6 +3707,7 @@ def _groups(
             share,
             kda,
             cols,
+            routed,
         )
         for rank in run
     ]
@@ -3831,6 +3870,12 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             "decode_rows counts a rung's rows as its moe_tokens, which records "
             "state under moe_routing only"
         )
+    plan = _mono_plan(samples)
+    if plan is not None and (form == "shared" or decode_shared or shared_context):
+        raise ValueError(
+            "the shared decode solves share slopes across rungs, and records of a "
+            "DeepSeek-V4.1 mono decode fit each route apart"
+        )
     propose_tokens = not draft and bool((options or {}).get("propose_tokens"))
     if propose_tokens and (dp > 1 or any(s.passes_s for s in samples)):
         raise ValueError(
@@ -3884,6 +3929,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             share=share,
             kda=kda,
             cols=cols,
+            routed=plan is not None,
         )
         groups += [[(i, *r) for r in g.values()] for g in got]
         spread += s
@@ -3922,9 +3968,11 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         law["moe_routing"] = {"experts": routing[0], "top_k": routing[1]}
     if spread:
         law["spread"] = np.percentile(spread, (50, 90)).tolist()
+    if plan is not None:
+        law[mono.KEY] = plan
     keys = sorted(
         {g[0][1] for g in groups},
-        key=lambda k: (k != "prefill", k != EAGER, k.isdigit() and int(k)),
+        key=lambda k: (k != "prefill", _key_rung(k) is not None, _key_rung(k) or 0, k),
     )
     rungs = [k for k in keys if k != "prefill"]
     # Each solve: its column names, its rows, and their design matrix.
@@ -3984,7 +4032,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             solved = _fit_steps(steps, names, lambda r: r[2])
         rowmod_k = figures = folds = None
         rowmod_vif = {} if gated else None
-        if key and key.isdigit():
+        if key and _key_rung(key) is not None:
             vector = {"coefficients": names}
             if routing:
                 chosen, figures, folds = _moe_column(
@@ -3992,11 +4040,18 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 )
                 if chosen:
                     vector, solved = chosen, _fit_vector(steps, chosen, routing)
-            if _peer_rung(steps, int(key), vector, routing, peers):
+            if _peer_rung(steps, _key_rung(key), vector, routing, peers):
                 vector = {"coefficients": [*vector["coefficients"], "peer_tokens"]}
                 solved, folds = _fit_vector(steps, vector, routing), None
             chosen = _rowmod(
-                steps, int(key), vector, solved, seed, routing, folds, vifs=rowmod_vif
+                steps,
+                _key_rung(key),
+                vector,
+                solved,
+                seed,
+                routing,
+                folds,
+                vifs=rowmod_vif,
             )
             if chosen:
                 rowmod_k, solved, evidence = chosen
@@ -4502,6 +4557,7 @@ def _held_out(samples, options, seed, warm=None, draft: bool = False, folds=None
             share=not draft and options["peer_share"],
             kda=not draft and options["kda"],
             cols=_columns(options, draft),
+            routed=mono.KEY in law,
         )[0]:
             key, _, seconds, step, *_ = next(iter(group.values()))
             if step in warm[i]:
@@ -4581,9 +4637,12 @@ def _bands(rows) -> dict:
     return bands
 
 
-def _vector_of(view) -> str:
-    """The name a law's `sources` gives the vector that prices `view`'s step."""
-    return "prefill" if view.prefill else f"decode {_rung_key(view.capture_rung)}"
+def _vector_of(view, law: dict) -> str:
+    """The name `law`'s `sources` gives the vector that prices `view`'s step."""
+    if view.prefill:
+        return "prefill"
+    route = view.mono[0] if mono.KEY in law and view.mono else None
+    return f"decode {decode_key(view.capture_rung, route)}"
 
 
 def _figures(ranks, law: dict, vectors=None) -> dict:
@@ -4597,7 +4656,7 @@ def _figures(ranks, law: dict, vectors=None) -> dict:
 
     steps = None
     if vectors is not None:
-        steps = {s.step for r in ranks for s in r if _vector_of(s.view) in vectors}
+        steps = {s.step for r in ranks for s in r if _vector_of(s.view, law) in vectors}
     report = run_accuracy(ranks, law, steps)
     figures = {k: {f: g[f] for f in FIGURES} for k, g in report["graded"].items()}
     refused = dict.fromkeys(("prefill", "decode"), 0)
@@ -4641,27 +4700,46 @@ def fill_rungs(law: dict, ladder) -> dict:
     Two vectors under different `rowmod` moduli combine to no vector: the
     nearer one's is taken, ties to the wider. The law names the rungs filled
     under `filled`, each to its rule, and under `FILLED_RUNGS` by law
-    (`filled_rungs`)."""
+    (`filled_rungs`).
+
+    Under a mono plan (`mono.KEY`) a rung's vector is the one of the route a
+    step replaying its graph takes (`step_linear.rung_key`), the draft law's
+    the draft's, filled from that route's fitted rungs alone: one taking
+    another route costs another path's work. With none of its route, the
+    rung stays without one, named under that law's `unfitted`."""
     filled = {}
-    for of in (law, law.get("draft")):
+    for part, of in enumerate((law, law.get("draft"))):
         if not of or "decode" not in of:
             continue
         decode = of["decode"]
-        fitted = sorted(int(k) for k in decode if k.isdigit())
+        # The fitted rungs' keys, by route and rung.
+        fitted: dict = {}
+        for k in decode:
+            if (parts := key_parts(k))[0] is not None:
+                fitted.setdefault(parts[1], {})[parts[0]] = k
         for rung in sorted(int(r) for r in ladder or ()):
-            if str(rung) in decode or not fitted:
+            key = rung_key(of, rung, part)
+            route = key_parts(key)[1]
+            pool = fitted.get(route, {})
+            if key in decode or not fitted:
                 continue
-            below = [r for r in fitted if r < rung]
-            above = [r for r in fitted if r > rung]
+            if not pool:
+                of.setdefault("unfitted", {})[key] = (
+                    f"no fitted rung takes its route ({route}), and no rung is "
+                    "filled from another route's"
+                )
+                continue
+            below = sorted(r for r in pool if r < rung)
+            above = sorted(r for r in pool if r > rung)
             if below and above:
                 pair = (below[-1], above[0])
             else:
                 pair = ((below[-1:] or above[:1])[0],) * 2
-            a, b = (decode[str(r)] for r in pair)
+            a, b = (decode[pool[r]] for r in pair)
             w = 0.0 if pair[0] == pair[1] else (rung - pair[0]) / (pair[1] - pair[0])
             if a.get("rowmod") != b.get("rowmod"):
                 near = min(pair, key=lambda r: (abs(r - rung), -r))
-                a = b = decode[str(near)]
+                a = b = decode[pool[near]]
                 pair, w = (near, near), 0.0
             names = [*a["coefficients"]]
             names += [f for f in b["coefficients"] if f not in names]
@@ -4683,7 +4761,8 @@ def fill_rungs(law: dict, ladder) -> dict:
                 how = f"rung {lo}'s vector, the {side} fitted rung"
             else:
                 how = f"rung {lo}'s vector"
-            rule = f"rung {rung} filled, no record reached it: {how}"
+            on = f" on the {route} route" if route else ""
+            rule = f"rung {rung}{on} filled, no record reached it: {how}"
             vector = {
                 "coefficients": coefficients,
                 "hull": {"facets": [[x, *[0.0] * (free - 1), c] for x, c in NO_POINT]},
@@ -4692,8 +4771,8 @@ def fill_rungs(law: dict, ladder) -> dict:
             }
             if a.get("rowmod"):
                 vector["rowmod"] = a["rowmod"]
-            decode[str(rung)] = vector
-            filled[("draft " if of is not law else "") + str(rung)] = rule
+            decode[key] = vector
+            filled[("draft " if part else "") + key] = rule
     if filled:
         law["filled"] = {k: v for k, v in sorted(filled.items(), key=lambda kv: kv[0])}
         law[FILLED_RUNGS] = filled_rungs(law)
@@ -4712,8 +4791,8 @@ def filled_rungs(law: dict) -> dict[str, list[int]]:
     steps ran at (`filled_share`)."""
     out: dict[str, list[int]] = {"decode": [], "draft": []}
     for name in law.get("filled") or {}:
-        of, _, rung = name.rpartition(" ")
-        out["draft" if of == "draft" else "decode"].append(int(rung))
+        of, _, key = name.rpartition(" ")
+        out["draft" if of == "draft" else "decode"].append(key_parts(key)[0])
     return {k: sorted(v) for k, v in out.items()}
 
 
@@ -4993,23 +5072,8 @@ def refuse_contradicting(own, held: dict, stated, engine: dict) -> None:
         raise ValueError(f"{own} contradicts {stated} in {differ}")
 
 
-def refuse_context_parallel(engine: dict, where: str) -> None:
-    """Refuse an engine config that states a prefill context-parallel width: a
-    step linear law states none, so a run at width 1 would price with it. A
-    decode context-parallel width is the law's engine config's, which a run
-    holds to its own (`run.refuse_unfitted_law`)."""
-    if widths := [f"{k} {engine[k]}" for k in UNKEYED_CONTEXT_PARALLEL if k in engine]:
-        raise ValueError(
-            f"{where} states {' and '.join(widths)}, and a step linear law states "
-            "no prefill context-parallel width, so a run at width 1 would price "
-            "with it"
-        )
-
-
 def join_width(engine: dict) -> int:
-    """The ranks a run's records join at: `engine`'s `data_parallel_size`.
-    An engine config stating a prefill context-parallel width refuses."""
-    refuse_context_parallel(engine, "the records' engine config")
+    """The ranks a run's records join at: `engine`'s `data_parallel_size`."""
     if "data_parallel_size" not in engine:
         raise ValueError(
             "the records' engine config states no data_parallel_size, the ranks "
@@ -5127,7 +5191,6 @@ def _labelled(args) -> tuple[list, dict, dict, dict]:
         raw = {own: json.loads(own.read_text()) if own.exists() else {} for own in owns}
         ran = {o: recorded_level(r) | keyed_of(raw[o]) for o, r in owns.items()}
         for own, held in pooled(ran).items():
-            refuse_context_parallel(held, str(own))
             refuse_contradicting(own, held, args.engine, engine)
         given = json.loads(Path(args.engine).read_text()).get(PREFILL_BUCKETS)
         stated = {args.engine: given} | {
@@ -5232,7 +5295,7 @@ def figures_main(argv) -> None:
                 f"{' with ' + args.engine if args.engine else ''} state "
                 f"{list(stated) or 'none'}: its folds are fitted under its own"
             )
-    cuts = [s.cut for s in samples if vectors and _vector_of(s.view) in vectors]
+    cuts = [s.cut for s in samples if vectors and _vector_of(s.view, law) in vectors]
     if vectors is not None and all(cuts):
         why = {c: cuts.count(c) for c in sorted(set(cuts))}
         raise ValueError(

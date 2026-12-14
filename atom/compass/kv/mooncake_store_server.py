@@ -151,6 +151,7 @@ MATCHED = (
 #: can fail below the summed capacity and start an eviction round below the
 #: mark.
 ACCEPTED = (
+    "--rpc_address",
     "--rpc_port",
     "--enable_http_metadata_server",
     "--http_metadata_server_host",

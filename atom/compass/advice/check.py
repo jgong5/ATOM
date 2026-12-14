@@ -66,8 +66,9 @@ of whose sides' laws an earlier candidate's calibration makes names that
 calibration, with the command measuring a side's readings where their key is
 not its lender side's and they are not at their key there. Where no command
 serves, as when SPACE names no calibration config or the sides take more cards
-than one node holds, each side sent to calibrate gets why, and the calibration
-lends no side.
+than one node holds, each side sent to calibrate gets why, or, where the
+command refuses that side's own arguments, that side's refusal, as on one
+server, and the calibration lends no side.
 A readings verdict ``measure`` names the `compass measure memory` command,
 under the instance's variables, a 1P1D side's on the connector a real start of
 it takes; an offloading instance's with the candidate's lmcache server beside
@@ -966,11 +967,12 @@ def _pairing(
     `lacking.pair_calibration` command by the calibration config `config`,
     with the Store's entry `entry`, into the calibration directory `made`
     names and the store `_paired` gives it, fitting both sides; or why none
-    serves, which lends no side; or, where it would refit the laws the
-    calibration that ended before it, as `made` names it, fitted (`_refits`),
-    `REFITS`. The side pair, and each side alone, as a lone server may borrow
-    its law, then join `calibrations`, made by that command or, where it gives
-    way to `REFITS`, by the ended calibration."""
+    serves, or, on a side `lacking.calibrate_inputs` refuses, that side's
+    refusal, as on one server, either lending no side; or, where it would
+    refit the laws the calibration that ended before it, as `made` names it,
+    fitted (`_refits`), `REFITS`. The side pair, and each side alone, as a
+    lone server may borrow its law, then join `calibrations`, made by that
+    command or, where it gives way to `REFITS`, by the ended calibration."""
     laws, mine, sides = held["points"][point["name"]]["law"], {}, {}
     for side, law in laws.items():
         laws[side] = law = dict(law)
@@ -1005,7 +1007,8 @@ def _pairing(
             command = lacking.pair_calibration(*given, into, entry)
     except ValueError as why:
         for side in calibrate:
-            laws[side]["made_by"] = [f"no calibrate.sh command: {why}"]
+            own = sides[side].get("refused", why)
+            laws[side]["made_by"] = [f"no calibrate.sh command: {own}"]
         return
     made_here = {"in": str(directory), "into": str(into or directory / "store")}
     if ended and _refits(ended, command, sides):
