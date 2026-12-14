@@ -1116,6 +1116,11 @@ EXTRACTORS |= {
         "input", "output", "positions"
     ),
     f"{V41}rope_window:_launch_rope_window": _only("query", "kv", "positions"),
+    # The dual RMSNorm's work beside the fused attention, its KV row rotated
+    # on the way to its window ring or the attention's planes.
+    f"{V41}rope_window:_launch_norm_rope_window": _mx(
+        "q", "kv", read=("q_weight", "kv_weight", "positions")
+    ),
     f"{V4}fused_compress:_launch_fused_compress": _only(
         "kv_in", "score_in", "ape", "rms_weight", "state_slot_mapping", "latent_out"
     ),
