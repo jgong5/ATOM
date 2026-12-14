@@ -3,7 +3,7 @@
 overlap, and DP without DP-attention, each served twice under two
 `PYTHONHASHSEED` by `test_dp_slice`'s four requests and held to every scenario
 check: at level 0 under its constant step stub, at level 1 under the step
-roofline alone on `ROOFLINE_MACHINE` (`08` D120).
+roofline alone on `ROOFLINE_MACHINE`.
 
 The expert forms serve Qwen3-30B-A3B's config, 128 experts, 8 a token:
 ``-tp 2 --enable-expert-parallel``, each TP rank holding half the experts and
