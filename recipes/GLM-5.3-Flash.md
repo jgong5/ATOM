@@ -511,21 +511,38 @@ shape, `-tp 1 -pp 4`) feeds the same decode: each stage writes its own layers'
 pages, index pages and kpool tails, placed by layer. A prefill under DCP,
 MoRIIO and chunked transfer into a DCP decode are refused.
 
-Measured 2026-12-13 on one AAC MI355X node (mi355-gpu-44), the prefill on GPUs
-0-3 and the decode on 4-7, Mooncake RDMA over matched rails
+**RDMA needs the host's ionic verbs provider in the container.** The image's
+`libionic` (1.0.54) does not match the AAC hosts' driver (1.1.50: "Driver
+ionic does not support the kernel ABI"), so libibverbs opens no HCA, and
+Mooncake then moves every `protocol: rdma` transfer over its intra-node HIP
+copies, which land only once the decode GPU idles. Mount the host's provider
+read-only, as `docker run` / `podman run` arguments:
+
+```bash
+-v "$(readlink -f /usr/lib/x86_64-linux-gnu/libionic.so.1):/usr/lib/x86_64-linux-gnu/libionic.so.1:ro"
+-v /usr/lib/x86_64-linux-gnu/libibverbs/libionic-rdmav34.so:/usr/lib/x86_64-linux-gnu/libibverbs/libionic-rdmav34.so:ro
+-v /etc/libibverbs.d/ionic.driver:/etc/libibverbs.d/ionic.driver:ro
+```
+
+`ibv_devices` in the container then lists `ionic_0` to `ionic_7`, and each
+Mooncake engine logs `Topology discovery complete. Found N HCAs` with N above
+0. jgong5/ATOM#4811 makes an RDMA engine that opened no HCA refuse to start
+instead of falling back to HIP; without it, check that line.
+
+Measured on one AAC MI355X node (mi355-gpu-44), the prefill on GPUs 0-3 and
+the decode on 4-7, Mooncake RDMA over matched rails
 (`ATOM_MOONCAKE_MATCHED_RAILS=auto` on the prefill), fp8 KV, the §9 server
-flags, the prefill eager, through atomesh; GSM8K 16-shot chat over all 1319
-questions, toks/fwd over that run, then 64 requests of 6000 in / 512 out at
+flags, the prefill eager, through atomesh. GSM8K 16-shot chat over all 1319
+questions and toks/fwd over that run (2026-12-13); then, with the host provider
+mounted and #4811 applied (2026-12-14), 64 requests of 6000 in / 512 out at
 concurrency 16:
 
 | prefill | decode | flexible / strict | toks/fwd | out tok/s | mean TTFT | mean TPOT |
 | --- | --- | --- | --- | --- | --- | --- |
-| TP4 MTP3 | TP4 MTP3 | 0.9659 / 0.9659 | 3.46 | 288 | 23.3 s | 3.24 ms |
-| TP4 MTP3 | TP4 DCP4 MTP3 | 0.9712 / 0.9719 | 3.45 | 182 | 38.6 s | 4.17 ms |
-| TP1 PP4 MTP3 | TP4 DCP4 MTP3 | 0.9674 / 0.9682 | 3.40 | 177 | 39.1 s | 4.58 ms |
+| TP4 MTP3 | TP4 MTP3 | 0.9659 / 0.9659 | 3.46 | 1733 | 1.28 s | 5.88 ms |
+| TP4 MTP3 | TP4 DCP4 MTP3 | 0.9712 / 0.9719 | 3.45 | 1601 | 0.75 s | 7.03 ms |
+| TP1 PP4 MTP3 | TP4 DCP4 MTP3 | 0.9674 / 0.9682 | 3.40 | 1351 | 1.61 s | 7.20 ms |
 
-Each answered the 6620-token retrieval prompt. The perf rows are bound by how
-the decode admits received requests, not by its kernels: every decode forward
-carried one request, a received request starting once the running one
-finished, at every shape (TP4 DCP4 MTP3 serving prefill and decode on the same
-four GPUs runs 1115 out tok/s on this workload, §9).
+Each answered the 6620-token retrieval prompt, and every engine found its HCAs.
+Over the HIP fallback the same smoke ran 288, 182 and 177 out tok/s, the
+decode taking one request at a time.
