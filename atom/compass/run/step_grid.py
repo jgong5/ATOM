@@ -35,7 +35,8 @@ Ulysses SP width and the compilation level when off ATOM's default, the index
 cache's dtype where ATOM resolved it apart from the KV cache's, whether mori
 imports where it does not,
 MiniMax-M3's indexer-only context parallelism when on, the decode
-context-parallel width above one with its sub-config's knobs, the model config's
+context-parallel width above one with its sub-config's knobs, the prefill
+context-parallel width above one, the model config's
 ``--hf-overrides`` when it states any, the performance environment, each
 variable of `READ_OFF_DEFAULT` in it when ATOM reads it off its default too,
 each of MiniMax-M3.1's amd-kernels switches (`KERNEL_SWITCHES`) set off ATOM's
@@ -134,7 +135,10 @@ BUCKETS = "ATOM_TOKEN_GRAPH_SIZES"
 #: a MoE fuses its shared expert into aiter's top-k table (`model_ops/topK.py`):
 #: two under MoRI expert parallelism, and one for an MXFP8 shared expert beside MXFP4
 #: routed ones; and DeepSeek-V4's and V4.1's FP4 index scorer on gfx950, from
-#: which ATOM resolves the index cache's layout (`Config.index_cache_layout`).
+#: which ATOM resolves the index cache's layout (`Config.index_cache_layout`);
+#: and the switch that splits a MoE's experts over the prefill context-parallel
+#: group too, on by default, off running each rank's MoE whole on its share of
+#: the tokens (`moe.py::FusedMoEParallelConfig.make`).
 READ_OFF_DEFAULT = (
     BUCKETS,
     "ATOM_REPLICATE_VOCAB_EMBED",
@@ -142,6 +146,7 @@ READ_OFF_DEFAULT = (
     "ATOM_DISABLE_MORI_EP",
     "ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4",
     "ATOM_V4_UNIFIED_MQA",
+    "ATOM_PCP_MOE_MERGE",
 )
 #: ATOM's default and parser of a switch ATOM reads as ``== "1"``.
 _FLAG = ("0", lambda value: value == "1")
@@ -223,6 +228,10 @@ PP_LAYERS = "pp_layers"
 #: width one do not move: a step linear law fitted on a DCP record states it in
 #: its engine config, and a run at another width refuses that law by name.
 DCP = "decode_context_parallel_size"
+#: The prefill context-parallel width, keyed only above one, so keys written at
+#: width one do not move: a step linear law fitted on a PCP record states it in
+#: its engine config, and a run at another width refuses that law by name.
+PCP = "prefill_context_parallel_size"
 #: Beside it, the DCP sub-config's knobs that change its kernels and collectives
 #: at one width, as ATOM resolved them (`DCPConfig`, its defaults for a config
 #: holding none; query replication is turned off where it cannot run).
@@ -239,11 +248,11 @@ def keyed(config, ladder: bool = True) -> dict:
     """The conditions a bundle is measured under, as the resolved config holds them,
     `OFF_DEFAULT` and `LEVEL` only off their default, `MORI` only where mori does
     not import, MiniMax-M3's indexer-only context parallelism only when on,
-    `DCP` with `DCP_CONFIG` only above one, the model config's overrides only
-    when it states some, and the performance environment of this process less
-    the client's and the device selection (`keyed_env`), and under speculation
-    its method and draft width, and `DRAFT` (`_draft`); the ladder only with
-    `ladder`. Above one pipeline stage it states the stages and `PP_LAYERS`,
+    `DCP` with `DCP_CONFIG` and `PCP` only above one, the model config's
+    overrides only when it states some, and the performance environment of this
+    process less the client's and the device selection (`keyed_env`), and under
+    speculation its method and draft width, and `DRAFT` (`_draft`); the ladder
+    only with `ladder`. Above one pipeline stage it states the stages and `PP_LAYERS`,
     each stage's layer span as ATOM's `get_pp_indices` gives it; at one stage,
     neither. Where DeepSeek-V4.1's mono decode serves the deployment, `MONO`
     states what its plans read beyond this key, its poll spacing among them
@@ -279,6 +288,8 @@ def keyed(config, ladder: bool = True) -> dict:
         drafts[DCP] = dcp
         knobs = getattr(config, DCP_CONFIG, None) or DCPConfig()
         drafts[DCP_CONFIG] = {k: getattr(knobs, k) for k in DCP_KNOBS}
+    if (pcp := getattr(config, PCP, 1)) > 1:
+        drafts[PCP] = pcp
     # ATOM applies them to the model config after it reads config.json.
     if overrides := getattr(config, "hf_overrides", None):
         drafts["hf_overrides"] = overrides
