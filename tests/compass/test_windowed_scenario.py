@@ -80,8 +80,10 @@ def _runs(root: Path, *pricing) -> list[dict]:
     model = _windowed(root)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(vertical, "MODEL", str(model))
-        mp.setattr(vertical, "publish_entry", _publish)
-        return [run_slice(root / f"seed{s}", s, *pricing) for s in ("1", "2")]
+        return [
+            run_slice(root / f"seed{s}", s, *pricing, publish=_publish)
+            for s in ("1", "2")
+        ]
 
 
 @pytest.fixture(scope="module")

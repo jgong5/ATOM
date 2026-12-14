@@ -13,9 +13,10 @@ The run tests skip as the vertical slice's do, and without `atomesh` on PATH.
 With `ATOM_COMPASS_PD_DECODE_EXEC` set, such as ``docker exec <container>``,
 the decode server runs through it, in a second container on this node.
 
-Without a driver: a frontend answers a request from outside the run while its
-grant is out, both ends of the relay stamp, the standalone authority, and an
-idle decode engine that a finished transfer leaves with a request to run.
+Without a run: a frontend answers a request from outside the run while its
+grant is out, both ends of the relay stamp, the standalone authority, an idle
+decode engine that a finished transfer leaves with a request to run, and each
+side's readings entry published on its machine's arch.
 """
 
 import asyncio
@@ -32,7 +33,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import torch
 import uvicorn
 from aiter_stub import stubbed_aiter
 from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability, cost_overrides
@@ -47,11 +47,13 @@ from test_vertical_slice import (
     WALL_S,
     Traffic,
     _run_file,
-    publish_entry,
+    publish_entry_on_arch,
 )
 
 from atom.compass import clock_transport
 from atom.compass import run as compass_run
+from atom.compass.artifacts import Kind
+from atom.compass.artifacts.store import ENTRY_FILE
 from atom.compass.clock import (
     NER,
     ClockAuthority,
@@ -60,15 +62,16 @@ from atom.compass.clock import (
     single_engine_table,
 )
 from atom.compass.detect.scenario import check_run
+from atom.compass.run import mono_plan
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import HttpChannel
 from tests.compass.held_ports import held_ports
 
 NEEDS_A_PD_RUN = pytest.mark.skipif(
-    not (torch.cuda.is_available() and MODEL and shutil.which("atomesh")),
-    reason="a run needs a driver and ATOM_COMPASS_SLICE_MODEL, as the vertical "
-    "slice does, and atomesh on PATH",
+    not (MODEL and shutil.which("atomesh")),
+    reason="a run needs ATOM_COMPASS_SLICE_MODEL, as the vertical slice does, and "
+    "atomesh on PATH",
 )
 
 LPS = ["engine-D", "engine-P", "frontend-D", "frontend-P", "traffic"]
@@ -97,10 +100,10 @@ class PdTraffic(Traffic):
     http, stream = "traffic->frontend-P:http", STREAM
 
 
-def publish_pd_entries(store, machine, env, publish=publish_entry) -> None:
-    """`publish`, `publish_entry` by default, for each side `pd_sim.sh` starts
-    under `env`, on its ``MODEL``, its server flags composed as the script
-    composes them."""
+def publish_pd_entries(store, machine, env, publish=publish_entry_on_arch) -> None:
+    """`publish`, by default on `machine`'s arch as `pd_sim.sh` starts each side,
+    for each side the script starts under `env`, on its ``MODEL``, its server
+    flags composed as the script composes them."""
     flags = env.get("SERVER_ARGS", "--enforce-eager --max-model-len 2048").split()
     for side, role in (("PREFILL", "kv_producer"), ("DECODE", "kv_consumer")):
         kv = json.dumps({"kv_role": role, "kv_connector": "compass"})
@@ -247,7 +250,7 @@ def test_one_request_meets_every_scenario_check_under_the_step_roofline(
     assert 0 < run["summary"]["cost"]["wall_seconds"]
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 TABLE = single_engine_table(admission_s=0.54e-3, ipc_s=0.001, stream_s=0.002)
 
@@ -524,3 +527,34 @@ def test_behind_the_router_lp_the_summary_waits_for_no_hand_in_from_it(
     for lp in LPS[:-1]:
         (tmp_path / compass_run.LP_FILE.format(lp)).write_text('{"refusals": []}')
     assert sorted(compass_run._read_hand_ins(run, tmp_path, True)) == LPS[:-1]
+
+
+#: DeepSeek-V4.1-Flash's config.json, whose key reads the device arch its config
+#: was resolved for (`mono_plan.arch_of`).
+V41_CONFIG = TREE / "tests/models/deepseek_v41/fixtures/config.json"
+
+
+def test_each_side_of_a_v41_deployment_publishes_its_entry_on_the_machine_s_arch(
+    tmp_path, monkeypatch
+):
+    """`publish_pd_entries` resolves each side's key in a process declaring the
+    arch of its machine, as `pd_sim.sh` starts the side, so a V4.1 deployment
+    publishes from a process declaring none, as a CPU gate's pytest is."""
+
+    def undeclared(config):
+        raise ValueError("this process declares no device arch")
+
+    monkeypatch.setattr(mono_plan, "arch_of", undeclared)
+    model = tmp_path / "dsv41"
+    model.mkdir()
+    shutil.copy(V41_CONFIG, model / "config.json")
+    env = dict(
+        os.environ,
+        MODEL=str(model),
+        SERVER_ARGS="--trust-remote-code --enforce-eager --max-model-len 2048",
+        PREFILL_ARGS="-tp 2",
+        DECODE_ARGS="-tp 4",
+    )
+    publish_pd_entries(tmp_path / "store", DOCUMENT, env)
+    entries = (tmp_path / "store" / Kind.MEMORY_READINGS.value).glob(f"*/{ENTRY_FILE}")
+    assert sorted(json.loads(e.read_text())["key"]["tp"] for e in entries) == [2, 4]
