@@ -2110,7 +2110,7 @@ The layouts and the step kinds no vector fits:
 | DP dummy forwards, and decodes beside a prefilling peer | no record fits either: a dummy rank gives no row, and a step whose ranks fall to different vectors is cut (`step_linear_fit.py::_groups`); T131 |
 | a pipeline stage | prefill from the record list's trace runs, each stage reduced on its own ([`09` D54.1](09_fitting_and_law_selection.md#d541-a-step-linear-law-of-a-pipeline-stage)); designed load at a stage and a stage's decode, T129 |
 | a 1P1D side | [`19` D123](19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration): IRSW4's designed real 1P1D records of the side pair and its fits, from `scripts/compass/pair/`, not designed load on one server (T121, settled) |
-| context parallel | decode: the law's engine config states the width and the DCP knobs (`atom/compass/run/step_grid.py::keyed`), so a run at another refuses it (`run/__init__.py::refuse_unfitted_law`); prefill: out, the fit refuses it (`step_linear_fit.py::refuse_context_parallel`) |
+| context parallel | decode: the law's engine config states the width and the DCP knobs (`atom/compass/run/step_grid.py::keyed`), so a run at another refuses it (`run/__init__.py::refuse_unfitted_law`). Prefill: keyed the same way, by the width and by `ATOM_PCP_MOE_MERGE` where off ATOM's default (`step_grid.py::READ_OFF_DEFAULT`), the width a key as `15` D89 makes every width; every row above as under TP, fitted by this calibration ([#4627](https://github.com/jgong5/ATOM/issues/4627)), the prefill vector's form unchanged because DeepSeek-V4 splits every prefill it runs over the group (`atom/models/deepseek_v4/__init__.py::_pcp_active`); graded only once a real cell runs, a law fitted on a simulated record proving the key, not the price ([Ruling on #4626](https://github.com/jgong5/ATOM/issues/4626#issuecomment-7583343818)). A model that splits only some prefills, as the deepseek_v2 DSA path splits only those it sends to sparse attention (`atom/models/deepseek_v2.py::_pcp_active`), would need a column for the prefills it runs whole |
 
 ### Reason
 
@@ -2380,7 +2380,7 @@ a configuration the GPU plan runs (T125, T133).
 
 **Deliverable.** Laws from designed load beside D113's list, every feature the law fits
 moved apart in each scenario above. **Not in scope:** the printed list (T120); prefill under
-DP (T128); a pipeline stage (T129); a 1P1D side (`19` D123); context parallel; `short_propose`
+DP (T128); a pipeline stage (T129); a 1P1D side (`19` D123); decode context parallel; `short_propose`
 (T130); the validation of decode TBO and of the scenarios cell A does not run (T125, T133).
 
 **Estimate**, derived and unmeasured. On cell A a law takes about 1.4 to 2 h of its four

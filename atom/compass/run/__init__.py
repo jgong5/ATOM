@@ -768,10 +768,9 @@ def stage_host(host: dict, law: dict, config) -> dict:
 def refuse_unfitted_law(run: dict, config) -> None:
     """Refuse the run file's step linear law where `config` is not what it was
     fitted under: its engine config, at its ladder where this run's is a prefix
-    of it (`at_ladder`), which states its tensor-parallel and decode
-    context-parallel widths (`keyed`), prefill context-parallel width 1, a
-    data-parallel group on one node, and its platform, which the run file's
-    machine spec must state."""
+    of it (`at_ladder`), which states its tensor-parallel and context-parallel
+    widths (`keyed`), a data-parallel group on one node, and its platform, which
+    the run file's machine spec must state."""
     from atom.compass.artifacts import Kind, keyed_platform, machine_platform
     from atom.compass.backends.step_grid_plan import at_ladder
     from atom.compass.run.step_grid import differ, keyed
@@ -788,7 +787,6 @@ def refuse_unfitted_law(run: dict, config) -> None:
             "the step linear law was fitted under another engine config: "
             + "; ".join(named)
         )
-    refuse_context_parallel(STEP_LINEAR, config, PREFILL_CONTEXT_PARALLEL)
     # A node running fewer ranks than the group holds is one of several, and
     # ATOM hands MoRI its ranks times the TP width as the GPUs per node
     # (`moe.py::FusedMoEParallelConfig.make`).
@@ -849,23 +847,24 @@ def idle_group_s(law: dict, config) -> float | None:
     seconds an idle DP group's dummy step takes at a rung the law holds no
     vector for, or None. Refused at DP-attention width 2 or more where the law
     holds neither it nor a decode vector at the rung such a dummy runs at
-    (`_idle_dummy_rung`). Each would be refused and charged 0 s, and an idle
-    group would step without the clock moving. A pipeline's law (``stages``)
-    is not held to it."""
+    (`_idle_dummy_rung`), under a mono plan on the route it takes there
+    (`step_linear.rung_key`). Each would be refused and charged 0 s, and an
+    idle group would step without the clock moving. A pipeline's law
+    (``stages``) is not held to it."""
     from atom.compass.backends.cost import IDLE_GROUP
+    from atom.compass.backends.step_linear import EAGER, rung_key
 
     seconds = law.get(IDLE_GROUP)
     dp = config.parallel_config.data_parallel_size
-    if (
-        seconds is None
-        and config.enable_dp_attention
-        and dp > 1
-        and "stages" not in law
-        and (rung := _idle_dummy_rung(config)) not in law.get("decode", {})
-    ):
+    held = seconds is None and config.enable_dp_attention and dp > 1
+    if not held or "stages" in law:
+        return seconds
+    rung = _idle_dummy_rung(config)
+    key = rung if rung == EAGER else rung_key(law, int(rung))
+    if key not in law.get("decode", {}):
         raise ValueError(
             f"the step linear law fitted on {law.get('provenance')} holds no "
-            f"decode vector at rung {rung}, where an idle DP group's dummy step "
+            f"decode vector at rung {key}, where an idle DP group's dummy step "
             f"runs, and no {IDLE_GROUP}, the seconds that step takes; "
             "refit it on its own records with compass fit steps"
         )
@@ -932,17 +931,15 @@ def refuse_other_buckets(config, buckets: tuple[int, ...], run=None) -> None:
 
 #: The context-parallel widths, each a config field.
 CONTEXT_PARALLEL = ("prefill_context_parallel_size", "decode_context_parallel_size")
-#: Those a step linear law's engine config cannot state: the decode width it
-#: keys (`step_grid.keyed`), so `refuse_unfitted_law` holds it to this run's.
-PREFILL_CONTEXT_PARALLEL = CONTEXT_PARALLEL[:1]
 
 
-def refuse_context_parallel(name: str, config, widths=CONTEXT_PARALLEL) -> None:
-    """Refuse a `config` above width 1 in any of the context-parallel `widths`
-    for the run file's `name`, a law or a bundle, whose engine config states
-    none of them: a bundle states neither, a law no prefill width."""
+def refuse_context_parallel(name: str, config) -> None:
+    """Refuse a `config` above width 1 in either context-parallel width for the
+    run file's `name`, a step grid bundle, whose engine config states neither."""
     cp = {
-        width: getattr(config, width) for width in widths if getattr(config, width) != 1
+        width: getattr(config, width)
+        for width in CONTEXT_PARALLEL
+        if getattr(config, width) != 1
     }
     if cp:
         raise ValueError(

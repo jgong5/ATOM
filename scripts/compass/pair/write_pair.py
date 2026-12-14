@@ -15,7 +15,7 @@ read by none of them (`atom/compass/drive/reuse.py` reads its `tokens`):
 Refuses a token that names no entry of its kind keyed by it, a params file OUT lacks, a run switch that is no switch
 `atom.compass.run` reads (`RUN_SWITCHES`) set to a string or sets one of the params, a record OUT lacks, a client run
 that states no concurrency, and an entry already at that name holding another pair. $T is the tree whose store and
-switches it reads.
+switches it reads. `pair` and `write` are this writer for `rekey.py --pair` too, whose params are the tree's named ones.
 """
 
 import json
@@ -60,52 +60,67 @@ def concurrency(out, record, point):
     return load
 
 
-if len(sys.argv) != 8:
-    sys.exit(USAGE)
-out, config, store = (Path(a).resolve() for a in sys.argv[1:4])
-tokens = sys.argv[4:]
-for token, kind in zip(tokens, KINDS):
-    try:
-        ArtifactStore(store).key_from_token(kind, token)
-    except ArtifactRefusal as refused:
-        refuse(f"{token} names no {kind.value} entry of {store}: {refused}")
-pair = json.loads(config.read_text())
-switches = pair["run_switches"]
-if bad := [
-    k for k, v in switches.items() if k not in RUN_SWITCHES or not isinstance(v, str)
-]:
-    refuse(f"{config}'s run_switches {bad} are no run switches set to a string")
-if both := sorted(set(switches) & set(PARAMS)):
-    refuse(f"{config}'s run_switches set {both}, which name the pair's params")
-for switch, name in PARAMS.items():
-    if not (path := out / "params" / name).is_file():
-        refuse(f"no {path}")
-    switches = switches | {switch: str(path)}
-fits, params = pair["fits"], pair["params"]
-read = {record for kinds in fits.values() for record, _ in points(kinds)}
-read |= {
-    *params["admit"]["runs"],
-    *params["loop"]["runs"],
-    *params["aiperf_start"]["runs"],
-    *params["p_wake"]["records"],
-}
-if missing := sorted(r for r in read if not (out / r / "real").is_dir()):
-    refuse(f"{out} holds no record {missing}")
-covered = {
-    side: max(concurrency(out, *p) for p in points(kinds))
-    for side, kinds in fits.items()
-}
-entry = {
-    "tokens": tokens,
-    "run_switches": switches,
-    "covered": covered,
-    "config": str(config),
-    "records": {r: str(out / r) for r in sorted(read)},
-}
-path, text = store / "pairs" / f"{out.name}.json", json.dumps(entry, indent=1) + "\n"
-if path.exists() and path.read_text() != text:
-    refuse(f"{path} exists and holds another pair")
-path.parent.mkdir(exist_ok=True)
-(tmp := path.with_suffix(".tmp")).write_text(text)
-tmp.replace(path)
-print(path, "written")
+def pair(out, config, store, tokens, params=None) -> dict:
+    """The pair entry of OUT's records, CONFIG and STORE's four `tokens`; `params`, each of PARAMS' switches to its
+    value, in place of OUT/params/'s files."""
+    for token, kind in zip(tokens, KINDS):
+        try:
+            ArtifactStore(store).key_from_token(kind, token)
+        except ArtifactRefusal as refused:
+            refuse(f"{token} names no {kind.value} entry of {store}: {refused}")
+    cfg = json.loads(config.read_text())
+    switches = cfg["run_switches"]
+    if bad := [
+        k
+        for k, v in switches.items()
+        if k not in RUN_SWITCHES or not isinstance(v, str)
+    ]:
+        refuse(f"{config}'s run_switches {bad} are no run switches set to a string")
+    if both := sorted(set(switches) & set(PARAMS)):
+        refuse(f"{config}'s run_switches set {both}, which name the pair's params")
+    if params is None:
+        params = {}
+        for switch, name in PARAMS.items():
+            if not (path := out / "params" / name).is_file():
+                refuse(f"no {path}")
+            params[switch] = str(path)
+    switches = switches | params
+    fits, given = cfg["fits"], cfg["params"]
+    read = {record for kinds in fits.values() for record, _ in points(kinds)}
+    read |= {
+        *given["admit"]["runs"],
+        *given["loop"]["runs"],
+        *given["aiperf_start"]["runs"],
+        *given["p_wake"]["records"],
+    }
+    if missing := sorted(r for r in read if not (out / r / "real").is_dir()):
+        refuse(f"{out} holds no record {missing}")
+    covered = {
+        side: max(concurrency(out, *p) for p in points(kinds))
+        for side, kinds in fits.items()
+    }
+    return {
+        "tokens": tokens,
+        "run_switches": switches,
+        "covered": covered,
+        "config": str(config),
+        "records": {r: str(out / r) for r in sorted(read)},
+    }
+
+
+def write(store, name, entry) -> Path:
+    """`entry` as STORE's pairs/<name>.json; refused where another pair is there."""
+    path, text = store / "pairs" / f"{name}.json", json.dumps(entry, indent=1) + "\n"
+    if path.exists() and path.read_text() != text:
+        refuse(f"{path} exists and holds another pair")
+    path.parent.mkdir(exist_ok=True)
+    (tmp := path.with_suffix(".tmp")).write_text(text)
+    tmp.replace(path)
+    return path
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 8:
+        sys.exit(USAGE)
+    out, config, store = (Path(a).resolve() for a in sys.argv[1:4])
+    print(write(store, out.name, pair(out, config, store, sys.argv[4:])), "written")

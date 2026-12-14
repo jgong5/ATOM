@@ -35,9 +35,10 @@ decisions, ATOM's own `prestart_tier_loads`, `load_wait_tradeoff` and
   (`StoreShell.next_load_end`) and an arrival; there the loads due land and
   ring. Under the Store owner model a load lands when LP fabric's answer,
   quiet, is read (`mooncake_store.DeferredLanes`): past its priced end with
-  the answer still due, the hold looks again every engine KV poll
-  (`engine_core.KV_IDLE_DRAIN_INTERVAL_S`), so it never ends before its bound
-  while an answer can still land a load. Under DP the holding member asks
+  the answer still due, the hold looks again every `ANSWER_LOOK_S`, so it
+  never ends before its bound while an answer can still land a load, and
+  ends at most one look after the answer, where ATOM's doorbell wakes the
+  hold at the load's end. Under DP the holding member asks
   for time alone between its state
   sync and its park, as a Store renewal's wait does, and its peers' parks
   stand in for them (`run._park_before_dispatch`): the group's forward starts
@@ -106,6 +107,13 @@ MIDFORWARD_REFUSAL = (
 #: delayer's all_reduce waits there for this member, outside the clock, and
 #: never parks. So beside the delayer a DP member builds no hook.
 DELAYER_NOTE = "load-wait hold off: prefill delayer on, #4672"
+#: Under the Store owner model, how often a hold past a load's priced end
+#: looks for LP fabric's answer (`ClockedLoadWait._idle`): the answer is quiet,
+#: so it wakes no idle point, and the hold ends up to one look after it, where
+#: ATOM's hold wakes on the doorbell at the load's end. Each look is one idle
+#: point on the run's clock, one per interval of the answer's lag past the
+#: priced end; #4740 weighed the two.
+ANSWER_LOOK_S = 2.0**-14
 #: The totals a clocked hook hands in (`ClockedLoadWait.load_wait_totals`),
 #: each `LoadWaitState`'s counter of the named field, summed over the run,
 #: whatever its ``[LOAD-WAIT]`` log windows reset: steps that started loads
@@ -192,7 +200,6 @@ def _clocked_load_wait():
     clock may be imported; one class in a process."""
     from atom.kv_transfer import progress_doorbell
     from atom.kv_transfer.offload import load_wait
-    from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S
     from atom.utils import clock
 
     class ClockedLoadWait(load_wait.OffloadLoadWait):
@@ -357,7 +364,7 @@ def _clocked_load_wait():
             the next load a lane holds or an arrival, whichever is first, and land
             what is due there. A load whose end is known only as a lower bound the
             clock has reached (LP fabric's answer still due, `DeferredLanes`) is
-            looked at again one engine KV poll on: the answer is quiet, so its
+            looked at again `ANSWER_LOOK_S` on: the answer is quiet, so its
             arrival ends no idle point. False once nothing more can come before
             `deadline` or the run ended."""
             rt, store = self._rt, self._store
@@ -366,7 +373,7 @@ def _clocked_load_wait():
                 return True
             until = store.next_load_end()
             if until <= rt.now:
-                until = rt.now + KV_IDLE_DRAIN_INTERVAL_S
+                until = rt.now + ANSWER_LOOK_S
             until = min(deadline, until)
             if not rt.in_run or until <= rt.now:
                 return False

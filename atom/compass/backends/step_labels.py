@@ -283,6 +283,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from atom.compass.backends import mono
 from atom.compass.backends.json_file import read_json, read_jsonl
 from atom.compass.backends.launch_features import with_short
 from atom.compass.backends.shape import BatchView, PrefillDuty, RequestShape
@@ -2200,6 +2201,7 @@ def _label(
             group_prefills=dp and s["step"] in prefills,
             prefill_duty=duties[i],
             kda=tuple(s["kda"]) if "kda" in s else None,
+            mono=mono.of_features(s.get("launch", {})),
         )
         cut = None
         # An untraced prefill labelled from its own window (`PREFILL_LABEL_ENV`):
