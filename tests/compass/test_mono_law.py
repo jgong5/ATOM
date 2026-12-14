@@ -146,6 +146,19 @@ def test_records_under_two_plans_or_one_and_none_refuse(tmp_path):
             fit(label_records(records)[0], {"form": "base", "dp": 1})
 
 
+def test_a_plan_refuses_the_shared_solves_and_a_decode_stating_no_route(tmp_path):
+    record = _mono_record(tmp_path / "dp0.jsonl", _steps(0, 40))
+    with pytest.raises(ValueError, match="shared decode solves share slopes"):
+        fit(label_records([record])[0], {"form": "shared", "dp": 1})
+    # The host key states the plan, and no line states the route it took.
+    lines = [json.loads(line) for line in record.read_text().splitlines()]
+    record.write_text(
+        "".join(json.dumps(line | {"launch": {}}) + "\n" for line in lines)
+    )
+    with pytest.raises(ValueError, match="states no DeepSeek-V4.1 mono route"):
+        fit(label_records([record])[0], {"form": "base", "dp": 1})
+
+
 def test_a_rung_is_filled_from_its_own_routes_fitted_rungs_alone():
     law = _law(
         {"6/mono": _vector(1.0), "8/mega": _vector(3.0), "9/std": _vector(5.0)},
