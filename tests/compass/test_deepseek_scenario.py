@@ -2,8 +2,7 @@
 """DeepSeek-V4's sparse attention and DeepSeek-R1's MLA, each served twice
 under two `PYTHONHASHSEED` by `test_dp_slice`'s four requests and held to every
 scenario check: at level 0 under the constant step stub, at level 1 under the
-step roofline alone on `ROOFLINE_MACHINE`, an MI355X's spec document (`08`
-D120).
+step roofline alone on `ROOFLINE_MACHINE`, an MI355X's spec document.
 
 Both serve at ``-tp 4 --kv-cache-dtype fp8``: DeepSeek-V4-Flash's config
 (`deepseek_v4_flash_config.json`), ATOM's `DeepseekV4ForCausalLM`, its
