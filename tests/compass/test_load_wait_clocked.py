@@ -31,7 +31,6 @@ from atom.compass.kv import load_wait as clocked_mod
 from atom.compass.kv.mooncake_store import DeferredLanes, StoreShell
 from atom.kv_transfer import progress_doorbell
 from atom.kv_transfer.offload import load_wait
-from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S
 from atom.model_engine.sequence import SequenceStatus
 from atom.utils import clock
 from tests.test_offload_load_event_wait import (  # noqa: F401
@@ -44,6 +43,7 @@ from tests.test_offload_load_event_wait import (  # noqa: F401
 )
 
 ClockedLoadWait = clocked_mod._clocked_load_wait()
+LOOK_S = clocked_mod.ANSWER_LOOK_S
 WAITING_LOAD = SequenceStatus.WAITING_FOR_REMOTE_KVS
 FORWARD_S, OUT_S = 0.25, 0.01  # a priced forward, the loop after it
 DUMMY_S = 0.02  # a DP dummy's own return
@@ -273,7 +273,7 @@ def test_under_the_store_owner_model_the_hold_looks_until_lp_fabric_s_answer_lan
     """A real `DeferredLanes` (``COMPASS_STORE_OWNER_MODEL=1``): the load's
     priced end, 0.0065, is a lower bound; LP fabric's answer, quiet, arrives
     0.0025 later with 0.004 of extra. The hold idles to the priced end, then
-    looks again every engine KV poll, takes the answer at the first look past
+    looks again every `ANSWER_LOOK_S`, takes the answer at the first look past
     it, idles to the answered end, 0.0105, and its forward carries the
     request: it does not end while the answer is still due."""
     sched, _, (seq,) = _fire(monkeypatch, seq_factory)
@@ -286,12 +286,34 @@ def test_under_the_store_owner_model_the_hold_looks_until_lp_fabric_s_answer_lan
     looks = [t for _, t in rt.asked]
     assert looks[0] == pytest.approx(priced)
     assert looks[1:-1] == pytest.approx(
-        [priced + k * KV_IDLE_DRAIN_INTERVAL_S for k in range(1, len(looks) - 1)]
+        [priced + k * LOOK_S for k in range(1, len(looks) - 1)]
     )
     assert looks[-2] >= answered > looks[-3]  # taken at the first look past it
     assert looks[-1] == pytest.approx(priced + 0.004)  # its answered end
     [(at, ids)] = sim.forwards
     assert at == pytest.approx(priced + 0.004) and ids == [seq.id]
+    stats = hook.state
+    assert (stats.waits, stats.landed, stats.timed_out, stats.wakes) == (1, 1, 0, 1)
+
+
+def test_under_the_store_owner_model_an_answer_inside_the_bound_lands_in_the_hold(
+    engine_core, monkeypatch, seq_factory, rt  # noqa: F811
+):
+    """#4664's 1P1D stand-in at a 2**-9 s prefill step: LP fabric's answer
+    reaches the engine 0.128 ms past the load's priced end, 0.0065, and the
+    hold's bound is 0.5 ms past it, under the engine's 1 ms KV poll. The hold
+    takes the answer at its first look past it, inside the bound, and its
+    forward carries the request there, as ATOM's doorbell wakes the hold at
+    the load's end."""
+    sched, _, (seq,) = _fire(monkeypatch, seq_factory)
+    sim = _FabricSim(rt, sched, answer_after=0.000128, extra=0.0)
+    engine, sim, hook = _engine(engine_core, sched, rt, tick_s=0.007, sim=sim)
+
+    _step(engine_core, engine)
+
+    answered = 0.0065 + 0.000128
+    [(at, ids)] = sim.forwards
+    assert ids == [seq.id] and answered <= at < min(answered + LOOK_S, 0.007)
     stats = hook.state
     assert (stats.waits, stats.landed, stats.timed_out, stats.wakes) == (1, 1, 0, 1)
 
