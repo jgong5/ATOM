@@ -33,9 +33,11 @@ client's connection is no longer bound, and its end ends nothing.
 
 Frames and closes reach the serve side as bytes: a carrier hands it encoded
 frames and it decodes them, so the in-process carrier here moves the same bytes
-a socket would; a socket's end reaches it as a ``None`` request. An LP waits for
-its reply on its own slot and under no lock shared with another connection, so
-one parked LP holds up no other.
+a socket would; a socket's end reaches it as a ``None`` request. An address
+bound with a binary frame (`wire.pack`), as every connection here binds, gets
+its grants in them; atomesh's router binds with JSON and gets JSON. An LP waits
+for its reply on its own slot and under no lock shared with another connection,
+so one parked LP holds up no other.
 
 Once every LP has sent a request, a wait of `diag_s` wall seconds with none
 arriving is a stall the authority cannot see: a watch thread logs the LP table
@@ -65,6 +67,7 @@ from .wire import (
     MalformedMessage,
     decode,
     encode,
+    pack,
 )
 
 logger = logging.getLogger("atom")
@@ -88,6 +91,7 @@ class _Server:
         self._diag_s = diag_s
         self._lps = [row.lp for row in authority.lp_table()]
         self._slots = {}
+        self._framing = {}  # address -> how its grants are framed, as it bound
         # Reentrant: a socket carrier binds and sends the bind's reply under it.
         self._lock = threading.RLock()
         self._ended = None  # the refusal frame that ended the run, once one has
@@ -130,6 +134,7 @@ class _Server:
                     f"{self.endpoint}; {why}participants: "
                     + ", ".join(map(str, self._lps))
                 )
+            self._framing[address] = encode if frame[:1] == b"{" else pack
             return address, slot, self._authority.on_bind(lp)
 
     def submit(self, address, frame: bytes) -> None:
@@ -186,7 +191,10 @@ class _Server:
                     else:
                         # Outside the refusing branch: a grant that cannot be
                         # framed ends the run, and no other grant goes out.
-                        replies = [(i, encode((GRANT, *reply))) for i, *reply in grants]
+                        replies = [
+                            (i, self._framing.get(i, encode)((GRANT, *reply)))
+                            for i, *reply in grants
+                        ]
                         # A client run ended: its client, granted +inf, resigned.
                         if any(len(reply) > 3 for reply in grants):
                             resigned = [i for i, g, *_ in grants if g == math.inf]
@@ -274,11 +282,11 @@ class _Connection:
         self._server = server
         # `joined`: the clock and next sequence numbers the LP starts from;
         # `member`: the member of `lp` it is bound as, or None.
-        self._lp, self._slot, self.joined = server.bind(encode((BIND, lp, member)))
+        self._lp, self._slot, self.joined = server.bind(pack((BIND, lp, member)))
         self.member = member
 
     def send(self, request: tuple) -> None:
-        self._server.submit(self._lp, encode(request))
+        self._server.submit(self._lp, pack(request))
 
     def recv(self) -> tuple:
         """Block until this LP's reply exists, ``(G, released)`` with the client
@@ -318,7 +326,7 @@ class _HereConnection(_Connection):
     def __init__(self, server: _Server, lp: LpId, member: str | None = None) -> None:
         self._server = server
         self._lp, self._slot, self.joined = server.bind(
-            encode((BIND, lp, member)), _ReadableSlot()
+            pack((BIND, lp, member)), _ReadableSlot()
         )
         self.member = member
 

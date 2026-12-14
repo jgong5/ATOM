@@ -198,8 +198,9 @@ def test_mooncake_store_m3_reads_regions_dense_does_not():
 
 
 def test_nvfp4_pages_move_only_where_every_transport_declares_it():
-    """`moves_nvfp4_pages` on the registration: LMCache offload, Mooncake P/D and
-    the Store, alone or in a `multi`; one other transport beside them says no."""
+    """`moves_nvfp4_pages` on the registration: LMCache offload, Mooncake P/D,
+    the Store and Compass's simulated connector, which stands in for Mooncake,
+    alone or in a `multi`; one other transport beside them says no."""
     pd, store = {"kv_connector": "mooncake"}, {"kv_connector": "mooncake_store"}
     lmcache = {"kv_connector": "lmcache_offload"}
 
@@ -212,6 +213,7 @@ def test_nvfp4_pages_move_only_where_every_transport_declares_it():
         return {"kv_connector": "multi", "connectors": list(subs)}
 
     assert KVConnectorFactory.nvfp4_page_connectors() == (
+        "compass",
         "lmcache_offload",
         "mooncake",
         "mooncake_store",

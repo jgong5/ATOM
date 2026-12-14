@@ -4,14 +4,15 @@ searchable: a fresh server per point, driven by one `client.sh` run.
 
 Each point runs into OUT's ``runs/<point>``: its server is the command the
 check's start runs (`check.serving`), `compass run`, or `deploy.sh run` on
-1P1D, from the store and under the laws its verdicts name; once the server
+xPyD, from the store and under the laws its verdicts name; once the server
 names itself in ``server.json``, `client.sh` runs once against it on SPACE's
 traces, selection and duration at the point's concurrency, under ``MODEL``
-and ``TRACES``, with ``--stop``, and the server is waited for. The point is
-finished once both exit 0 and its directory holds the run summary, the run
-file and the client export (`HELD`); then ``point.json`` there records what
-ran, the CPU seconds the two commands and the processes they waited for took,
-and the tries. A rerun skips a point whose ``point.json`` records what it
+and ``TRACES`` and those of its side pair's run switches the client reads
+(`check.CLIENT_SWITCHES`), with ``--stop``, and the server is waited for. The
+point is finished once both exit 0 and its directory holds the run summary,
+the run file and the client export (`HELD`); then ``point.json`` there records
+what ran, the CPU seconds the two commands and the processes they waited for
+took, and the tries. A rerun skips a point whose ``point.json`` records what it
 would run, on the tree that runs it, by the ``HEAD^{tree}`` `git_tree_root`
 reads, with no uncommitted file then or now; any other directory there is
 removed first. A point that fails is tried again from a fresh directory, then
@@ -129,7 +130,7 @@ def _plan(expansion: dict, judged: dict, candidate: dict, point: dict, tree, out
     """What `point` of `candidate` runs into `out`'s `RUNS`: its ``at``; as
     ``ran``, the revision of `tree`, the tree that runs it, and its count of
     uncommitted files, and its server's and its client's commands and
-    variables; and its ``ranks``, TP times DP over its instances."""
+    variables; and its ``ranks`` (`check.ranks`)."""
     held = judged["candidates"][candidate["name"]]
     at, verdicts = out / RUNS / point["name"], held["points"][point["name"]]
     machine, store = expansion["machine"], held["store"]
@@ -138,18 +139,17 @@ def _plan(expansion: dict, judged: dict, candidate: dict, point: dict, tree, out
     select = ["--agentx"] if picked == "agentx" else ["--traces", picked]
     client = [CLIENT, at, *select, "--concurrency", point["concurrency"]]
     client += ["--duration", workload["duration_s"]] if "duration_s" in workload else []
+    client_env = {"MODEL": expansion["model"], "TRACES": workload["traces"]}
+    switched = check.switches(candidate, verdicts).items()
+    client_env |= {k: v for k, v in switched if k in check.CLIENT_SWITCHES}
     ran = {
         "tree": {"revision": tree.revision, "dirty": tree.dirty},
         "server": list(map(str, server)),
         "env": env,
         "client": list(map(str, [*client, "--stop"])),
-        "client_env": {"MODEL": expansion["model"], "TRACES": workload["traces"]},
+        "client_env": client_env,
     }
-    ranks = 0
-    for one in point["instances"].values():
-        stated = serve.widths(one["args"])
-        ranks += stated.tensor_parallel_size * stated.data_parallel_size
-    return {"name": point["name"], "at": at, "ran": ran, "ranks": ranks}
+    return {"name": point["name"], "at": at, "ran": ran, "ranks": check.ranks(point)}
 
 
 def _record(plan: dict) -> dict | None:

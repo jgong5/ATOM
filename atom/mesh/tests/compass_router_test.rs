@@ -86,7 +86,8 @@ async fn releases_are_handled_one_at_a_time_in_order_and_restamped() {
                 let wait = placed.lock().await.take().unwrap();
                 wait.await.unwrap();
                 let state = headers["tracestate"].to_str().unwrap();
-                format!("{} at {clock}", compass_router::header("tracestate", state))
+                let stamped = compass_router::header_to("http://p", "tracestate", state);
+                format!("{stamped} at {clock}")
             }),
         )
         .layer(axum::middleware::from_fn(compass_router::ingress));

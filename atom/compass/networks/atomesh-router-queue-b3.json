@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "atomesh-router-queue-b3",
+  "provenance": {
+    "authored_by": "compass agent for perzhang (LLM-Booster #752, c6 xpyd_impl)",
+    "date": "2026-11-30",
+    "origin": "probed",
+    "bench": "bench 3 (E4): atomesh 0510b4492 with 2-32 mock P and 4-32 mock D candidates, rate, size, relay and burst phases; ~/agent_scratch/752/benches/b3/results/e4_g1_fit.txt, e4_p32_fit.txt, g1_summary.json, p32_summary.json",
+    "notes": "CPU a request = 0.362 ms + 19.224 ns a body byte (size phases, resid sd 1.1 ms) + ~40 us a relayed stream event (39.2/43.7/38.4/36.4 us at t1/t2/t4/t8); no candidate-count term (11.384 + 0.0006 ms a P candidate); the tokio workers take ~87% of it, the prepare pool ~7% (g1_t1 warm: tokio 1.12 s, prepare 0.09 s of 1.289 s). The per-byte CPU is split between the request and its relay by bench 3's wall slopes (ingress 7.719 us/kB less prepare's 2.984 = 4.735; p2d 14.303): request 4.78 ns/B, relay 14.42 ns/B; the fixed 0.36 ms half each. Prepare pool: 0.241 ms + 2.984 ns/B (json_parse wall), 32 servers (half of the bench host's CPUs is the router's default; 32 in the p32 runs), 10 queue slots a thread = 320 (atomesh's PREPARE_QUEUE_SLOTS_PER_WORKER, read by RouterConfig::resolved_prepare_pool into the pool config's queue_capacity)."
+  },
+  "workers": 32,
+  "request_s": [0.18e-3, 4.78e-9],
+  "relay_s": [0.18e-3, 14.42e-9],
+  "chunk_s": 40e-6,
+  "prepare": {"servers": 32, "queue": 320, "s": [0.241e-3, 2.984e-9]},
+  "mode": "wait"
+}

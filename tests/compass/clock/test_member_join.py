@@ -45,6 +45,7 @@ from atom.compass.clock import (
     TimelineLog,
     single_engine_table,
 )
+from atom.compass.clock.authority import PATH_SLACK_S
 
 INF = math.inf
 ENGINE, FRONTEND = LpId("engine"), LpId("frontend")
@@ -400,7 +401,7 @@ def test_a_returned_members_rounds_below_the_ceiling_are_granted_at_its_return()
         # dp1's reply carries what rounds 2.5 and 3.0 release to it, ahead.
         ("dp1", 2.0, {REQ1: [(0, 1.5), (1, 2.4)]}),
     ]
-    assert [r[2].ceiling for r in replies] == [None, 4.0]
+    assert [r[2].ceiling for r in replies] == [None, 4.0 - PATH_SLACK_S]
     # Each round is still its own grant, as when dp1 asks them itself.
     _, asked = _granted_ahead(3.0, ceilings=False)
     asked.on_request(ENGINE, TAR, 2.5, [], member="dp1", rounds=[3.0])
@@ -426,7 +427,7 @@ def test_the_lp_promises_no_later_than_its_member_until_the_member_reports():
 def test_a_member_reports_its_steps_with_its_call_for_the_rounds_left():
     replies, ca = _granted_ahead(5.0)
     assert replies[-1][1:] == (2.0, {REQ1: [(0, 1.5), (1, 2.4)]})
-    assert replies[-1][2].ceiling == 4.0  # 5.0 is not granted ahead
+    assert replies[-1][2].ceiling == 4.0 - PATH_SLACK_S  # 5.0 is not granted ahead
     steps = [(TAR, 2.5, 2.5, 0)]
     got = ca.on_request(ENGINE, TAR, 5.0, [], member="dp1", steps=steps)
     assert [(to, g) for to, g, _ in got] == [(FRONTEND, 3.5)]

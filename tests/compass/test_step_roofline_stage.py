@@ -254,3 +254,16 @@ def test_a_fallback_over_a_stage_backend_states_its_share_and_all_gather(
     # A first backend that prices no all-gather leaves it to the roofline.
     linear = StepFallbackBackend(StepLinearBackend(StepLinearLaw(law())), roofline)
     assert linear.all_gather_s(8) == roofline.all_gather_s(8)
+
+
+def test_a_fallback_over_a_stage_s_law_prices_that_stage_and_refuses_another(
+    installed,
+):
+    def fallback(stage):
+        first = StepLinearBackend(StepLinearLaw(law()), stage=stage)
+        return StepFallbackBackend(first, installed[2, 1, 1])
+
+    assert fallback((1, 2)).stage == (1, 2)
+    assert last_stage(fallback((1, 2))).forward(prefill(8)).predicted_s > 0
+    with pytest.raises(RunnerRefusal, match="stage 1 of 2, and .* prices stage 0"):
+        last_stage(fallback((0, 2))).forward(prefill(8))

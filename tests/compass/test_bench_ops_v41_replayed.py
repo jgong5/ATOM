@@ -14,7 +14,7 @@ from atom.utils import forward_context as fctx
 
 ROPE = "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window"
 INVERSE = "aiter._inverse_rope_group_quant_kernel.default"
-TAIL = "atom.model_ops.deepseek_v41.dspark:fused_draft_kv_tail"
+TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
 
 
 @pytest.mark.parametrize("published", [True, False], ids=["replayed", "no_plan"])

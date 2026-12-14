@@ -27,6 +27,7 @@ from atom.compass import clock_transport
 from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients, StepStubBackend
 from atom.compass.clock import NER, ClockAuthority, LpId, single_engine_table
+from atom.compass.clock.authority import PATH_SLACK_S
 from atom.compass.runner.overrides import HostDeviceRecurrence
 from atom.utils import clock
 from atom.utils.clock import LPRuntime, WrappedSocket
@@ -383,7 +384,7 @@ def test_a_member_steps_through_rounds_granted_ahead_at_its_collective(
     clock.charge(reply)
 
     assert (rt.now, rt.owed) == (pulls[0], [targets[1], pulls[1]])
-    assert rt.owed_ceiling == pulls[0] + 2.0**-13
+    assert rt.owed_ceiling == pulls[0] + 2.0**-13 - PATH_SLACK_S  # a cycle
     assert intake.get(timeout=10) == b"0.05"
     dist.all_reduce(None)
     # Stepped through on its own and reported, with no reply to wait for.
