@@ -6,12 +6,13 @@ mooncake_store under the run file's ``store_paired``.
 
 What each group defends:
 
-* **The table.** A call provokes only its reverse, at once; a channel in
-  with no reverse, a put, provokes nothing; so a put reaches no LP, and a call
+* **The table.** A call provokes only its reverse, at once, a writer's put or
+  get on ``transfer#dpN`` as a lookup on ``lookup#dpN``; so a call reaches
   only its own caller.
 * **The terms.** In a prefill frontend's LBTS the Store holds it only while a
-  call of its own engine is on its way or unanswered: another engine's call,
-  a put and the Store's daemon deadline leave it alone, idle or running.
+  call of its own engine is on its way or unanswered: another engine's call
+  and the Store's daemon deadline leave it alone, idle or running; its own
+  engine's put holds it until the Store answers it.
 * **The guard.** A reply with no call unanswered on its channel's reverse
   aborts (an orphan reply), a second reply to one call too.
 * **Nothing else changes, on generated runs.** A paired server that answers
@@ -47,6 +48,7 @@ CALL = "engine-P0->mooncake_store:lookup#dp0"
 REPLY = "mooncake_store->engine-P0:lookup#dp0"
 CALL1 = "engine-P1->mooncake_store:lookup#dp1"
 PUT = "engine-P0->mooncake_store:transfer#dp0"
+ANSWER = "mooncake_store->engine-P0:transfer#dp0"
 OUTPUT = "engine-P0->frontend-P0:output#dp0"
 
 
@@ -66,19 +68,20 @@ def _authority(paired=True):
 # --- the table ----------------------------------------------------------------
 
 
-def test_a_call_provokes_its_reverse_alone_and_a_put_nothing():
+def test_a_call_provokes_its_reverse_alone_a_put_among_them():
     table = _table()
     assert table.paired(STORE) and table.declares(STORE)
-    assert table.reverse(CALL) == REPLY and table.reverse(PUT) is None
+    assert table.reverse(CALL) == REPLY and table.reverse(PUT) == ANSWER
     assert table.reaction_delay(CALL, REPLY) == 0.0
     assert table.reaction_delay(CALL, "mooncake_store->engine-P0:lookup#dp1") == INF
+    assert table.reaction_delay(PUT, ANSWER) == 0.0
     assert table.reaction_delay(PUT, REPLY) == INF
-    # a put reaches nothing; a call its caller over its reply, and through it
-    # its frontend
-    assert table.reach(PUT, EP) == INF and table.reach(PUT, FP) == INF
-    assert table.reach(CALL, EP) == pytest.approx(STORE_S)
+    # a call, a put among them, reaches its caller over its reply, and through
+    # it its frontend
     out = table.lookahead(OUTPUT)
-    assert table.reach(CALL, FP) == pytest.approx(STORE_S + out)
+    for call in (CALL, PUT):
+        assert table.reach(call, EP) == pytest.approx(STORE_S)
+        assert table.reach(call, FP) == pytest.approx(STORE_S + out)
     plain = _table(False)
     assert not plain.paired(STORE)
     assert plain.reach(PUT, FP) == pytest.approx(STORE_S + out)
@@ -87,7 +90,7 @@ def test_a_call_provokes_its_reverse_alone_and_a_put_nothing():
 def test_each_reply_channel_is_a_group_of_its_own():
     ca = _authority()
     groups = ca._paired_groups[STORE]
-    assert len(groups) == 8 and all(len(g) == 1 for g in groups)
+    assert len(groups) == 16 and all(len(g) == 1 for g in groups)
     assert sorted(g[0] for g in groups) == sorted(
         c.name for c in ca._channels.channels_from(STORE)
     )
@@ -130,12 +133,27 @@ def test_another_engine_s_call_leaves_frontend_p0_alone(paired):
 
 
 @pytest.mark.parametrize("paired", [False, True], ids=["plain", "paired"])
-def test_a_put_leaves_its_own_frontend_alone(paired):
+def test_a_put_on_its_way_holds_its_own_frontend_as_a_call_does(paired):
     ca = _authority(paired)
     dl._idle(ca, EP)
     _send(ca, EP, PUT, 0.01)
-    term = dl._term(ca, STORE, FP)
-    assert term == (INF if paired else pytest.approx(_plain_term(0.01 + STORE_S)))
+    assert dl._term(ca, STORE, FP) == pytest.approx(_plain_term(0.01 + STORE_S))
+
+
+def test_an_answered_put_leaves_its_frontend_alone_again():
+    """The put is released to the Store, which answers it at its arrival, as
+    it runs a put the shell sends to arrive at its lane's start; once the
+    answer is sent, the Store holds nothing."""
+    ca = _authority()
+    dl._idle(ca, EP, STORE)
+    arrival = 0.01 + STORE_S
+    _send(ca, EP, PUT, 0.01)
+    replies = ca.on_request(STORE, NER, INF, [])
+    assert [(lp, g) for lp, g, _ in replies] == [(STORE, arrival)]
+    assert dl._term(ca, STORE, FP) == pytest.approx(_plain_term(arrival))
+    ca.on_request(STORE, NER, INF, [(ANSWER, 0, arrival + STORE_S)])
+    assert ca._unanswered[ANSWER] == 0
+    assert dl._term(ca, STORE, FP) == INF
 
 
 @pytest.mark.parametrize("paired", [False, True], ids=["plain", "paired"])

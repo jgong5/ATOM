@@ -39,12 +39,28 @@ Each writer rank (``world`` of them, ATOM's replica world) keeps an ATOM
 load that `build_connector_meta` hands a rank waits on that rank's save or
 load lanes (`lmcache_offload.Lanes`), priced ``store_s`` or ``load_s`` over
 its chunks, and ATOM's ``_do_save_req`` or ``_do_load_req`` runs at its priced
-end. As a save is queued its put goes to LP ``mooncake_store`` on
-``transfer#dp<N>`` with the rank's keys, each chunk's group and the lane's
-start and end, and gets no reply. A load reads what the request's last lookup
-or renewal reply found, all or nothing; one whose lane starts past that
-reply's lease is refused by name (`PAST_LEASE`) and counted, and stops only a
-run whose ``on_refusal`` is ``abort``.
+end. A rank's own Store calls, its worker's client's, go to LP
+``mooncake_store`` on ``transfer#dp<N>`` as each copy is queued, each
+arriving as its lane starts the copy:
+
+- a save's put, with the rank's keys, each chunk's group and the lane's start
+  and end: the master takes each new object that fits at the start and
+  publishes it at the end;
+- a load's get, as the worker's ``batch_get_into`` asks the master for each
+  object's replicas, which leases each object it finds (Mooncake's
+  ``GetReplicaList``).
+
+The master answers each, a hop after the call's start on ``transfer#dp<N>``
+back, with the keys it lost: those a put could not take (the Store full), or
+a get did not find (evicted since the reply the load read; a load whose lane
+starts past that reply's lease can find this), none when it went through. A
+copy lands no earlier than that hop (`_decided_by`; its priced end is later in
+practice), and then ATOM's worker meets a failure as it would: the stand-in
+client fails those keys' puts with ``NO_AVAILABLE_HANDLE`` and those keys'
+gets with ``OBJECT_NOT_FOUND``, so the save takes ATOM's failed-save path (the
+save's retry, paced) and the load ATOM's failed load (the request prefills).
+Otherwise a load reads what the request's last lookup or renewal reply found,
+all or nothing.
 
 Under a run file whose ``fabric`` entry runs the Store owner model and whose
 topology lets it move a window (`atom.compass.kv.fabric`,
@@ -59,13 +75,14 @@ times the entry's ``chunk_bytes`` over its lane's start and end, joins the
 engine's `copy_contention.Board`, which its forwards pay for.
 
 ``COMPASS_STORE_PAST_LEASE_GET=1`` (`mooncake_store_server.PAST_LEASE_GET`,
-opt-in) asks the master instead, as Mooncake's ``batch_get_into`` does with its
-own ``BatchQuery`` (the master's read path checks no lease; only eviction
-removes an object, and never one whose lease runs): a load whose copy starts
-past its reply's lease sends a ``get`` of its rank's keys on the lookup channel
-as its worker takes it (`StreamCopies.on_start`, under
-``COMPASS_STORE_STAGE_STREAM=1``; at its priced end on the lanes), waits for the
-reply at its end if it has not come, and runs ATOM's ``_do_load_req`` over that
+opt-in) has a load priced on its stage's stream (``COMPASS_STORE_STAGE_STREAM=1``,
+below), which sends no get on ``transfer#dp<N>``, ask the master instead of
+being refused, as Mooncake's ``batch_get_into`` does with its own
+``BatchQuery`` (the master's read path checks no lease; only eviction removes
+an object, and never one whose lease runs): a load whose copy starts past its
+reply's lease sends a ``get`` of its rank's keys on the lookup channel as its
+worker takes it (`StreamCopies.on_start`), waits for the reply at its end if
+it has not come, and runs ATOM's ``_do_load_req`` over that
 reply: what the master still holds is served, a key it evicted fails the
 all-or-nothing get (OBJECT_NOT_FOUND) and ATOM prefills the request from its HBM
 hit. No refusal: each such load is counted (``past_lease_loads``,
@@ -90,7 +107,10 @@ every kernel after the copies queued before it on the rank's stream; a load
 fails at the window its reply did not find. Rank `k` of a later stage takes
 its copies at that stage's hand-off of the metadata, on that stage's forwards,
 as the stage reports both on its ``kv_status`` channel; a save's put is sent
-at its end.
+at its end, naming no call: the Store refuses one it cannot hold, and a load
+whose copy starts past its reply's lease is refused by name (`PAST_LEASE`)
+and counted, stopping only a run whose ``on_refusal`` is ``abort``, unless
+``COMPASS_STORE_PAST_LEASE_GET=1``.
 
 ``COMPASS_STORE_PP_REPORT=1`` (opt-in, with ``COMPASS_STORE_STAGE_STREAM=1``
 on a pipelined prefill; `stage_stream.ReportPath`): a later stage's rank's
@@ -350,8 +370,10 @@ class _Shadow:
 ENTRY = "mooncake_store"
 #: What the shell counts: queries and renewals sent, rank 0's loads, those that
 #: read another instance's saves, its saves of one chunk or more, loads (of any
-#: rank) whose lane starts past their lease, and arrival-time offers, with the
-#: offers the owner stamped later than their message's arrival. Under
+#: rank) whose lane starts past their reply's lease, loads (of any rank) whose
+#: get the master said missed a key, saves (of any rank) a put of which the
+#: master could not take, and arrival-time offers, with the offers the owner
+#: stamped later than their message's arrival. Under
 #: COMPASS_STORE_PAST_LEASE_GET=1, once a load past its lease has asked the
 #: master, also ``past_lease_gets`` and ``past_lease_gets_failed`` (those whose
 #: answer missed a key), added then, so a run without them counts as before.
@@ -362,10 +384,13 @@ COUNTS = (
     "foreign_loads",
     "saves",
     "past_lease_loads",
+    "missed_loads",
+    "failed_saves",
     "offers",
     "offers_late",
 )
-#: The refusal a load whose lane starts past its lease hands in.
+#: The refusal a load priced on its stage's stream hands in when its copy
+#: starts past its reply's lease, without COMPASS_STORE_PAST_LEASE_GET=1.
 PAST_LEASE = "mooncake_store:a load starts past its lease"
 #: Under COMPASS_STORE_PAST_LEASE_GET=1, the runtime attribute and hand-in
 #: section (`atom.compass.run.PAST_LEASE_GETS`) that note each load whose copy
@@ -443,8 +468,9 @@ class SimulatedStoreWorker(SimulatedKVConnector):
 class StandInClient:
     """Each pool's Store client, the lookups' and every rank's: it answers as
     the master's reply the shell is taking said (`answer`, key -> the engine
-    LP that published it). A put stores, a get reads all of what the answer
-    holds, and the taint key is never present."""
+    LP that published it). A put stores but the keys the master could not take
+    (`full`), a get reads all of what the answer holds, and the taint key is
+    never present."""
 
     def __init__(self, master: str, chunk_bytes: int, size=None) -> None:
         from atom.kv_transfer.offload.mooncake_store import client
@@ -452,14 +478,15 @@ class StandInClient:
         self.master_server_addr, self.chunk_bytes = master, chunk_bytes
         # A key's bytes, where they differ by rank (`Master.size`).
         self.size = size or (lambda key: chunk_bytes)
-        self.missing = client.OBJECT_NOT_FOUND
+        self.missing, self.no_room = client.OBJECT_NOT_FOUND, client.NO_AVAILABLE_HANDLE
         self.answer: dict[str, str] = {}
+        self.full: frozenset = frozenset()
 
     def exists(self, keys):
         return [int(k in self.answer) for k in keys]
 
     def put(self, keys, ptrs, sizes, group_ids=None):
-        return [0] * len(keys)
+        return [self.no_room if k in self.full else 0 for k in keys]
 
     def get(self, keys, ptrs, sizes):
         return [self.size(k) if k in self.answer else self.missing for k in keys]
@@ -750,8 +777,11 @@ class StoreShell:
         self._look = f"{me}->{ENTRY}:lookup#dp{dp}"
         self._xfer = f"{me}->{ENTRY}:transfer#dp{dp}"
         self._back = reply_channel(self._look)
-        sent = {c.name for c in rt.table.channels_from(rt.me)}
-        if missing := sorted({self._look, self._xfer} - sent):
+        self._told_back = reply_channel(self._xfer)
+        declared = {c.name for c in rt.table.channels_from(rt.me)}
+        declared |= {c.name for c in rt.table.channels_into(rt.me)}
+        wanted = {self._look, self._xfer, self._back, self._told_back}
+        if missing := sorted(wanted - declared):
             raise ValueError(
                 f"{me} offloads KV to a Mooncake Store and the run's channel table "
                 f"has no {', '.join(missing)}: LP mooncake_store serves the "
@@ -851,6 +881,13 @@ class StoreShell:
         self._read: dict = {}  # reply seq -> (arrival, payload), untaken
         self._calls: dict = {}  # call id -> (kind, fn, args, future, keys)
         self._ids = itertools.count()
+        # A rank's own puts and gets: their ids, the master's answers (job ->
+        # (kind, keys lost)), read and not yet taken, and the copies due whose
+        # answer is still on its way (`_decided_by`).
+        self._jobs = itertools.count()
+        self._told: dict = {}
+        self._told_read: dict = {}  # answer seq -> (arrival, payload)
+        self._waiting: list = []
         # Per lookup id, its last reply's lease deadline and present keys.
         self._leases: collections.OrderedDict = collections.OrderedDict()
         # #3767's owner-stamped send, when the runtime has it; else the
@@ -1072,10 +1109,11 @@ class StoreShell:
             self._socks[ch] = sock
         return self._socks[ch]
 
-    def _send(self, ch: str, payload) -> float:
-        """Send `payload` on `ch` now; return its arrival."""
+    def _send(self, ch: str, payload, at: float | None = None) -> float:
+        """Send `payload` on `ch`, arriving `at` or a hop from now; return its
+        arrival."""
         rt = self._rt
-        stamp = rt.stamp_send(ch)
+        stamp = rt.stamp_send(ch, at)
         header = pickle.dumps((ch, *stamp))
         self._socket(ch).send_multipart([header, pickle.dumps(payload)])
         return stamp[0]
@@ -1084,15 +1122,27 @@ class StoreShell:
         """On the step loop in a run: flush the queued offers, then take every
         lookup reply released so far, in arrival order, first waiting for any
         released one still on the wire."""
-        import zmq
-
         rt = self._rt
         if not rt.in_run or threading.current_thread() is not rt.owner:
             return
         self._flush()
-        sock, back = self._socks.get(self._look), self._back
+        sock = self._socks.get(self._look)
         if sock is None:
             return
+        for arrival, payload in self._released(sock, self._back, self._read):
+            reply = pickle.loads(payload)
+            if _ANSWERED_AT is not None:
+                self._note_answer(reply, arrival)
+            self._answer(reply)
+
+    def _released(self, sock, back: str, read: dict) -> list:
+        """Read every frame already at `sock` without blocking into `read`
+        (seq -> (arrival, payload)), first waiting for any released on `back`
+        still on the wire; return those released, ``(arrival, payload)`` in
+        arrival order, each counted taken and dropped from `read`."""
+        import zmq
+
+        rt = self._rt
         while True:
             while True:
                 try:
@@ -1101,22 +1151,16 @@ class StoreShell:
                     break
                 ch, arrival, seq = pickle.loads(header)
                 rt.check_arrival(ch, arrival, seq)
-                self._read[seq] = (arrival, payload)
+                read[seq] = (arrival, payload)
             with rt.lock:
                 if not rt.unread[back]:
                     break
             sock.poll()
         with rt.lock:
-            due = sorted(
-                (a, s) for s, (a, _) in self._read.items() if s in rt.released[back]
-            )
+            due = sorted((a, s) for s, (a, _) in read.items() if s in rt.released[back])
             for _, seq in due:
                 rt.count_done_locked(back, seq)
-        for arrival, seq in due:
-            reply = pickle.loads(self._read.pop(seq)[1])
-            if _ANSWERED_AT is not None:
-                self._note_answer(reply, arrival)
-            self._answer(reply)
+        return [(a, read.pop(seq)[1]) for a, seq in due]
 
     def _note_answer(self, reply, arrival: float) -> None:
         """Keep a query reply's arrival by its lookup id (`answered_at`)."""
@@ -1745,25 +1789,25 @@ class StoreShell:
         return hbm // self.chunk, end // self.chunk
 
     def _queue(self, k: int, kind: str, req) -> None:
-        """Queue rank `k`'s copy of `req` on its lanes; send a save's put."""
+        """Queue rank `k`'s copy of `req` on its lanes, and send its put or get
+        (`_ask`)."""
         from atom.kv_transfer.offload.mooncake_store.keys import (
             chunk_group_ids,
             chunk_keys,
         )
 
         first, end = self._chunks(kind, req)
-        lease = None
+        hashes = req.chunk_hashes
+        keys = (
+            chunk_keys(self._namespace, k, self._world, hashes, first, end)
+            if end > first
+            else []
+        )
         if kind == "load":
             # The request's last reply, as the load's get reads it.
             deadline, present = self._leases.get(str(req.req_id), (-math.inf, {}))
             lease = {"deadline": deadline, "present": present}
             if self._getfab is not None:
-                hashes = req.chunk_hashes
-                keys = (
-                    chunk_keys(self._namespace, k, self._world, hashes, first, end)
-                    if end > first
-                    else []
-                )
                 started = self._lanes.queue_load(k, req, end - first, lease, keys)
                 if self._board is not None:
                     # F2': the load's bytes over its lane's start and priced
@@ -1775,19 +1819,40 @@ class StoreShell:
                         if job is not None:
                             self._copying[job] = ("load", start, stop, nbytes, k)
                 self._post_gets(started)
-                return
-        start, stop = self._lanes.queue(k, kind, req, end - first, lease)
-        if lease is not None:
-            lease["start"] = start
-        if kind == "load" and self._board is not None:
-            nbytes = (end - first) * self._ranks[k]._chunk_bytes
-            self._board.add("load", start, stop, nbytes, rank=k)
-        if kind == "save" and end > first:
-            hashes = req.chunk_hashes
-            keys = chunk_keys(self._namespace, k, self._world, hashes, first, end)
+            else:
+                start, stop = self._lanes.queue(k, kind, req, end - first, lease)
+                lease["start"] = start
+                if self._board is not None:
+                    nbytes = (end - first) * self._ranks[k]._chunk_bytes
+                    self._board.add("load", start, stop, nbytes, rank=k)
+            if keys:
+                # The worker's get, as its lane starts the load.
+                lease |= self._ask(("get", keys), lease["start"])
+            return
+        sent: dict = {}
+        start, stop = self._lanes.queue(k, kind, req, end - first, sent)
+        if keys:
             groups = chunk_group_ids(self._namespace, hashes, first, end)
-            self._send(self._xfer, ("put", keys, groups, start, stop))
+            sent |= self._ask(("put", keys, groups, start, stop), start)
             self.counts["saves"] += k == 0
+
+    def _ask(self, call: tuple, start: float) -> dict:
+        """Send a rank's own `call`, a put or get, with a job id on
+        ``transfer#dp<N>``, arriving as its lane starts the copy at `start`, a
+        hop from now at the earliest: the master runs it and answers it at its
+        arrival, so the answer is one its call provokes, as
+        `ChannelTable.mark_paired` asks. Returns the job and when its answer
+        arrives (`_decided_by`), which the copy's landing waits for."""
+        job = next(self._jobs)
+        at = self._send(self._xfer, (*call, job), max(start, self._rt.now + self._hop))
+        return {"job": job, "decided_by": self._decided_by(at)}
+
+    def _decided_by(self, at: float) -> float:
+        """When the master's answer to a put or get it runs at `at` arrives: a
+        hop later. A copy lands no earlier, and at its landing the answer has
+        been read (`_take_told`): the master runs a call at its time, so an
+        answer is stamped no later."""
+        return at + self._hop
 
     def _run_due(self) -> None:
         """Run each copy whose priced end the clock has reached, as its rank's
@@ -1796,22 +1861,35 @@ class StoreShell:
         from atom.kv_transfer import progress_doorbell
         from atom.kv_transfer.offload.mooncake_store.keys import chunk_keys
 
+        self._take_told()
         if self._stage is not None:
             self._stage_run_due()
             return
         self._take_fabric()
-        for k, kind, req, lease in self._lanes.due():
+        now, due, self._waiting = self._rt.read_clock(), self._waiting, []
+        for k, kind, req, sent in [*due, *self._lanes.due()]:
+            if sent and sent.get("decided_by", -math.inf) > now:
+                # Its answer is on its way: it lands at the next look.
+                self._waiting.append((k, kind, req, sent))
+                continue
+            failed = self._told.pop(sent.get("job"), (None, ()))[1] if sent else ()
             rank = self._ranks[k]
             if kind == "save":
-                rank._guard(kind, rank._do_save_req, req)
+                self.counts["failed_saves"] += bool(failed)
+                self._client.full = frozenset(failed)
+                try:
+                    rank._guard(kind, rank._do_save_req, req)
+                finally:
+                    self._client.full = frozenset()
                 continue
-            present = answer = lease["present"]
+            present = sent["present"]
+            if failed:
+                self.counts["missed_loads"] += 1
+                gone = frozenset(failed)
+                present = {key: p for key, p in present.items() if key not in gone}
             first, end = self._chunks(kind, req)
-            if lease["start"] > lease["deadline"]:
-                if self.__dict__.get("_past_get"):
-                    answer = self._past_lease_get(req, k, lease["start"], lease)
-                else:
-                    self._past_lease(req, k, lease["start"], lease["deadline"])
+            if sent["start"] > sent["deadline"]:
+                self.counts["past_lease_loads"] += 1
             if k == 0 and end > first:
                 keys = chunk_keys(
                     self._namespace, k, self._world, req.chunk_hashes, first, end
@@ -1820,7 +1898,7 @@ class StoreShell:
                 self.counts["foreign_loads"] += any(
                     present.get(key, self._me) != self._me for key in keys
                 )
-            self._client.answer = answer
+            self._client.answer = present
             try:
                 rank._guard(kind, rank._do_load_req, req)
             finally:
@@ -1829,14 +1907,29 @@ class StoreShell:
             # end, done or failed, once the job recorded it.
             progress_doorbell.ring()
 
+    def _take_told(self) -> None:
+        """On the step loop in a run: take the master's answers released so
+        far on ``transfer#dp<N>`` back, first waiting for any released one
+        still on the wire."""
+        rt = self._rt
+        sock = self._socks.get(self._xfer)
+        if sock is None or not rt.in_run or threading.current_thread() is not rt.owner:
+            return
+        for _, payload in self._released(sock, self._told_back, self._told_read):
+            job, kind, keys = pickle.loads(payload)
+            if job is not None:  # a put naming no call, on its stage's stream
+                self._told[job] = (kind, keys)
+
     def next_load_end(self) -> float:
         """The priced end of the next load a rank's lane holds, ``inf`` with
         none: when the next doorbell rings, unless an answer queues another
         (`atom.compass.kv.load_wait`). Under the Store owner model
         (`DeferredLanes`) a load LP fabric has not answered counts at its
         priced end, a lower bound the clock may have passed: its answer,
-        quiet, is read at a later look (`land_due`)."""
-        return self._lanes.next_end("load")
+        quiet, is read at a later look (`land_due`). A load due whose get's
+        answer is on its way counts at the answer's arrival (`_decided_by`)."""
+        waiting = (s["decided_by"] for _, kind, _, s in self._waiting if kind == "load")
+        return min(self._lanes.next_end("load"), *waiting, math.inf)
 
     def land_due(self) -> None:
         """On the step loop: run the copies whose priced end the clock has
@@ -1960,8 +2053,9 @@ class StoreShell:
         return present
 
     def _past_lease(self, req, k: int, start: float, deadline: float) -> None:
-        """Refuse, by name, a load whose lane starts after its lease ran out:
-        whether the master still held the objects is what its get would ask."""
+        """Refuse, by name, a load whose copy, on its stage's stream, starts
+        after its lease ran out: whether the master still held the objects is
+        what its get would ask, which that copy does not send."""
         from atom.compass.kv.mooncake_store_server import MooncakeStoreRefusal
 
         self.counts["past_lease_loads"] += 1
@@ -2031,7 +2125,9 @@ class StoreShell:
         self._flush()
         self._take_fabric()
         held = self._held is not None and not self._held.is_empty()
-        pending = bool(self._lanes) or held or bool(self._offered)
+        pending = (
+            bool(self._lanes) or held or bool(self._offered) or bool(self._waiting)
+        )
         if self._stage is not None:
             pending = pending or bool(self._stage) or bool(self._stage_pending)
         if getattr(self, "_pp_path", None) is not None:

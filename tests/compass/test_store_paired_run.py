@@ -42,8 +42,9 @@ def test_the_key_marks_the_store_as_answering_in_pairs():
     assert table.paired(STORE)
     call = "engine-P->mooncake_store:lookup#dp1"
     assert table.reaction_delay(call, table.reverse(call)) == 0.0
-    put = "engine-P->mooncake_store:transfer#dp1"
-    assert table.reach(put, LpId("frontend-P")) == float("inf")
+    put = "engine-P->mooncake_store:transfer#dp1"  # a call too, answered
+    assert table.reverse(put) == "mooncake_store->engine-P:transfer#dp1"
+    assert table.reaction_delay(put, table.reverse(put)) == 0.0
 
 
 @pytest.mark.parametrize(
