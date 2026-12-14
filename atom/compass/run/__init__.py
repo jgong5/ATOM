@@ -847,23 +847,24 @@ def idle_group_s(law: dict, config) -> float | None:
     seconds an idle DP group's dummy step takes at a rung the law holds no
     vector for, or None. Refused at DP-attention width 2 or more where the law
     holds neither it nor a decode vector at the rung such a dummy runs at
-    (`_idle_dummy_rung`). Each would be refused and charged 0 s, and an idle
-    group would step without the clock moving. A pipeline's law (``stages``)
-    is not held to it."""
+    (`_idle_dummy_rung`), under a mono plan on the route it takes there
+    (`step_linear.rung_key`). Each would be refused and charged 0 s, and an
+    idle group would step without the clock moving. A pipeline's law
+    (``stages``) is not held to it."""
     from atom.compass.backends.cost import IDLE_GROUP
+    from atom.compass.backends.step_linear import EAGER, rung_key
 
     seconds = law.get(IDLE_GROUP)
     dp = config.parallel_config.data_parallel_size
-    if (
-        seconds is None
-        and config.enable_dp_attention
-        and dp > 1
-        and "stages" not in law
-        and (rung := _idle_dummy_rung(config)) not in law.get("decode", {})
-    ):
+    held = seconds is None and config.enable_dp_attention and dp > 1
+    if not held or "stages" in law:
+        return seconds
+    rung = _idle_dummy_rung(config)
+    key = rung if rung == EAGER else rung_key(law, int(rung))
+    if key not in law.get("decode", {}):
         raise ValueError(
             f"the step linear law fitted on {law.get('provenance')} holds no "
-            f"decode vector at rung {rung}, where an idle DP group's dummy step "
+            f"decode vector at rung {key}, where an idle DP group's dummy step "
             f"runs, and no {IDLE_GROUP}, the seconds that step takes; "
             "refit it on its own records with compass fit steps"
         )
