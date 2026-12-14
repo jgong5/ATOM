@@ -1132,11 +1132,13 @@ def _patches(recorder):
       device generator seeded by its sampler's count of steps: the generator
       is a host one, the declared device having none, and the count stays at
       zero, so a decode's two contexts seed alike.
-    * A data-parallel DSpark block keeps its replicated LM head: ATOM shards
-      it over the group only at a row pad it measures on the device to keep
-      the GEMM bit-identical (`dp_vocab_shard_pad.shard_gemm_pad`, #3939),
-      and a capture has no device; ATOM answers the same inside a stream
-      capture. No pad is exact, by the host alone, with no collective.
+    * A data-parallel DSpark block shards its LM head over the group wherever
+      ATOM's own gate takes the sharded head: ATOM shards it only at a row pad
+      it measures on the device to keep the GEMM bit-identical
+      (`dp_vocab_shard_pad.shard_gemm_pad`, ROCm/ATOM#3939), and a capture has
+      no device. Pad 0 is exact, by the host alone, with no collective. That
+      is a lower bound: on the card a shape may take zero rows on the GEMM's
+      M, or, where no pad is exact, keep the replicated head.
     """
     import flydsl
     import triton
@@ -1343,7 +1345,7 @@ def _patches(recorder):
         (
             dp_vocab_shard_pad,
             "_exact_pads",
-            lambda *a: [False] * len(dp_vocab_shard_pad.PAD_CANDIDATES),
+            lambda *a: [pad == 0 for pad in dp_vocab_shard_pad.PAD_CANDIDATES],
         ),
         (dp_vocab_shard_pad, "group_min_each", lambda values, group: values),
         *peers.comm_fused(recorder),
