@@ -840,11 +840,13 @@ BLOCK = {
 #: DeepSeek-V4.1's leaves whose positions a replayed prefill gathers on the
 #: device from the step's, by operator and slot, a leaf of the draft block
 #: taking `BLOCK`'s: layer 39's query rotation and its output's inverse at its
-#: queries' (`ReplayPlan.queries`), and its DSpark drafter's draft-KV tail at
-#: its tail's rows (`DeepseekV41DSpark.write_context_kv`, `_replayed`).
+#: queries' (`ReplayPlan.queries`), gfx950's fused attention doing both, and
+#: its DSpark drafter's draft-KV tail at its tail's rows
+#: (`DeepseekV41DSpark.write_context_kv`, `_replayed`).
 REPLAYED = {
     (f"{_V41}.rope_window:_launch_rope_window", "positions"): "queries",
     **{(inverse, "positions"): "queries" for inverse in INVERSE},
+    (_FP8_ATTENTIONS[1], "positions"): "queries",
     (_DRAFT_TAIL, "positions"): "tail",
 }
 #: DeepSeek-V4.1's DSpark draft-KV tail's slot of each stage's layer among its
