@@ -578,7 +578,7 @@ _ROPES = (
     "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window",
     "atom.model_ops.deepseek_v41.rope_window:_launch_norm_rope_window",
 )
-_WRITE = "atom.model_ops.attentions.deepseek_v41.planes:_launch_write_planes"
+_WRITE_PLANES = "atom.model_ops.attentions.deepseek_v41.planes:_launch_write_planes"
 # the DSpark drafter's draft-KV tail, which writes its stages' FP8 windows
 # itself where `PagedAttentionCache.window_target` gives it their rings
 _DRAFT_TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
@@ -600,14 +600,14 @@ V41_NAMES = {
     },
     **{
         (f, slot): f"{_STAGING}.tail.{i}"
-        for f in (*_ROPES, _WRITE)
+        for f in (*_ROPES, _WRITE_PLANES)
         for i, slot in enumerate(("values", "scales"))
     },
     # its ring raw: what a prefill's staging copies and its window write
     # stores to, and a decode's RoPE stores to (`pool`)
     **{
         (f, slot): f"{_RING}.{i}"
-        for f in (_STAGE, _WRITE)
+        for f in (_STAGE, _WRITE_PLANES)
         for i, slot in enumerate(("data", "scale"))
     },
     **{(f, "pool"): (f"{_RING}.0", f"{_RING}.1") for f in _ROPES},

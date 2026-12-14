@@ -6,7 +6,7 @@
 `fused_compress_attn` a `CompressPlan`, whose host state moves with the
 context: the requests and their positions, numpy arrays, a plan's live
 boundary count. Each passes the fields its kernel reads to a launcher, which
-is the leaf. A decode of 16 requests runs here through the six at both
+is the leaf. A decode of 16 requests runs here through them at both
 `CONTEXTS`, as capture traces a decode shape, on steps and plans ATOM's own
 producers build at each context. Compass off, `norm_rope_quant_window`'s
 kernel launches with the grid and arguments it launched with before.
