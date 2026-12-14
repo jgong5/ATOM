@@ -1040,9 +1040,7 @@ def env_options(environ=None) -> dict:
         out["decode_shared"] = True
     if (knee := env.get(SHORT_HINGE_ENV) or "0") != "0":
         if not knee.isdigit():
-            raise ValueError(
-                f"{SHORT_HINGE_ENV}={knee} is not a whole number of tokens"
-            )
+            raise ValueError(f"{SHORT_HINGE_ENV}={knee} is not a whole number of tokens")
         out["short_hinge"] = int(knee)
     if (gather := env.get(GATHER_ROWS_ENV)) == "pad":
         out["gather_rows"] = "pad"

@@ -1012,9 +1012,7 @@ class StepLinearLaw:
         # (`draft_stage`, fit steps --stage-draft); any other stage runs no drafter (`no_drafter`, `at_stage`).
         self.draft_stage = law.get("draft_stage")
         if self.draft_stage is not None and (
-            type(self.draft_stage) is not int
-            or self.draft_stage < 1
-            or self.draft is None
+            type(self.draft_stage) is not int or self.draft_stage < 1 or self.draft is None
         ):
             raise ValueError(
                 f"the law states draft_stage {self.draft_stage!r}; a pipeline stage past 0 "

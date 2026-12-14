@@ -831,17 +831,11 @@ def signature_prices(
             seen = set(warm)
             for s in lines:
                 rows = s.get("rows") or ()
-                if (
-                    s["is_dummy_run"]
-                    or "t_launch_ns" not in s
-                    or all(r[2] for r in rows)
-                ):
+                if s["is_dummy_run"] or "t_launch_ns" not in s or all(r[2] for r in rows):
                     continue
                 shapes = tuple(RequestShape(q, c, bool(d)) for q, c, d in rows)
                 view = BatchView(
-                    shapes,
-                    capture_rung=s.get("rung"),
-                    produces_output=s["produces_output"],
+                    shapes, capture_rung=s.get("rung"), produces_output=s["produces_output"]
                 )
                 path = launch_path(view, s.get("launch", {}))
                 p = got[path]
@@ -867,7 +861,11 @@ def signature_prices(
         if not p["rows"]:
             continue
         single = {
-            f: [r["excess_s"] for r in p["rows"] if r["new"] == {f: 1}]
+            f: [
+                r["excess_s"]
+                for r in p["rows"]
+                if r["new"] == {f: 1}
+            ]
             for f in flydsl_signature.FAMILIES
         }
         pooled = [v for vs in single.values() for v in vs] or [
@@ -904,10 +902,7 @@ def _first_family_s(rows: list[dict], key: str) -> tuple[dict, dict, bool]:
     the median over all for each (shared)."""
     from atom.compass.backends import flydsl_signature
 
-    single = {
-        f: [r[key] for r in rows if r["new"] == {f: 1}]
-        for f in flydsl_signature.FAMILIES
-    }
+    single = {f: [r[key] for r in rows if r["new"] == {f: 1}] for f in flydsl_signature.FAMILIES}
     pooled = [v for vs in single.values() for v in vs] or [
         r[key] / sum(r["new"].values()) for r in rows
     ]
@@ -947,9 +942,7 @@ def stage_signature_prices(
         lambda: {"forwards": 0, "rows": [], "full_compiles": [], "unbaselined": []}
     )
     for stages in runs:
-        by = [
-            {s["step"]: s for s in lines if not s["is_dummy_run"]} for lines in stages
-        ]
+        by = [{s["step"]: s for s in lines if not s["is_dummy_run"]} for lines in stages]
         own, info, seen = {}, [], set(warm)
         for s in stages[0]:
             rows = s.get("rows") or ()
@@ -965,11 +958,7 @@ def stage_signature_prices(
             view = BatchView(
                 shapes, capture_rung=s.get("rung"), produces_output=s["produces_output"]
             )
-            new = [
-                x
-                for x in flydsl_signature.signatures(selector, shapes)
-                if x not in seen
-            ]
+            new = [x for x in flydsl_signature.signatures(selector, shapes) if x not in seen]
             seen.update(new)
             tokens = sum(r.query_tokens for r in shapes)
             band = min(max(r.context_tokens for r in shapes).bit_length(), 19)
@@ -982,39 +971,23 @@ def stage_signature_prices(
                 continue
             start, end = s["t_launch_ns"][:2]
             law = laws[host_kind(view)]["W_launch"]
-            launch = (end - start) / 1e9 - sum(
-                c * v for c, v in zip(law, (1, tokens, nr))
-            )
-            row = {
-                "step": s["step"],
-                "new": dict(Counter(f for f, _ in new)),
-                "launch_s": launch,
-            }
+            launch = (end - start) / 1e9 - sum(c * v for c, v in zip(law, (1, tokens, nr)))
+            row = {"step": s["step"], "new": dict(Counter(f for f, _ in new)), "launch_s": launch}
             if launch > FULL_COMPILE_S:
                 got[path]["full_compiles"].append(row)
                 continue
             mine = [
                 o
                 for (n2, t2, b2), o in peers
-                if n2 == nr
-                and tokens / PEER_TOKENS <= t2 <= tokens * PEER_TOKENS
-                and abs(b2 - band) <= 1
+                if n2 == nr and tokens / PEER_TOKENS <= t2 <= tokens * PEER_TOKENS and abs(b2 - band) <= 1
             ]
             if len(mine) < MIN_PEERS:
                 got[path]["unbaselined"].append(row)
                 continue
-            base = [
-                statistics.median(o[k] for o in mine)
-                for k in range(len(own[s["step"]]))
-            ]
+            base = [statistics.median(o[k] for o in mine) for k in range(len(own[s["step"]]))]
             stage = [a - b for a, b in zip(own[s["step"]], base)]
             got[path]["rows"].append(
-                {
-                    **row,
-                    "stage_excess_s": stage,
-                    "excess_s": statistics.mean(stage),
-                    "peers": len(mine),
-                }
+                {**row, "stage_excess_s": stage, "excess_s": statistics.mean(stage), "peers": len(mine)}
             )
     out = {}
     for path, p in sorted(got.items()):
@@ -1047,11 +1020,7 @@ def signature_entry(prices: dict[str, dict], selector) -> dict[str, dict]:
     family's ``first_s``, the key `FLYDSL_KEY`, and the ``selector`` the
     builds were selected under, which a run selects under too."""
     return {
-        p: {
-            "first_s": dict(v["first_s"]),
-            "key": FLYDSL_KEY,
-            "selector": selector.as_entry(),
-        }
+        p: {"first_s": dict(v["first_s"]), "key": FLYDSL_KEY, "selector": selector.as_entry()}
         for p, v in prices.items()
     }
 
@@ -1083,10 +1052,8 @@ def stall_entry_ok(stalls: dict) -> bool:
             and all(number(s) for s in first.values())
         )
 
-    return (
-        isinstance(stalls, dict)
-        and all(one(v) for v in stalls.values())
-        and (len({v["key"] for v in stalls.values()}) <= 1)
+    return isinstance(stalls, dict) and all(one(v) for v in stalls.values()) and (
+        len({v["key"] for v in stalls.values()}) <= 1
     )
 
 
