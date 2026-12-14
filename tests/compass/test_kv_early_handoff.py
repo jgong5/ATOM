@@ -15,6 +15,7 @@ in `test_kv_chunked`.
 import itertools
 import math
 import pickle
+import queue
 import time
 import weakref
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ from conftest import atom_config_double
 from test_kv_chunked import DONE, REQ, TEMPLATE, UNIT, _at, _forward, _free_ports
 from test_kv_chunked import _half as _chunked_half
 from test_kv_remote_prefill import (
+    FIRST_TOKEN_ID,
     PROMPT,
     L,
     Script,
@@ -39,8 +41,10 @@ from atom.compass.kv import TRANSFER_KEY, WRITE_REQ_KEY
 from atom.compass.kv import connector as connector_module
 from atom.compass.kv.connector import WRITE_DONE_KEY, engine_id
 from atom.compass.kv.transfer import ChunkedSend, Link, chunk_writes
+from atom.entrypoints.openai.serving_chat import build_chat_response
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
+from atom.model_engine.scheduler import ScheduledBatchOutput
 from atom.model_engine.sequence import Sequence, SequenceStatus
 from atom.sampling_params import SamplingParams
 from atom.utils import clock
@@ -103,7 +107,8 @@ def _half(rt, monkeypatch, model, *, kv_role, k, pool):
     return half
 
 
-def _pd(geometry, monkeypatch, tmp_path, pool=100):  # noqa: F811
+def _pd(geometry, monkeypatch, tmp_path, pool=100, **config):  # noqa: F811
+    """A prefill and a decode engine, each a real `Scheduler` with `config`."""
     monkeypatch.setenv("ATOM_PD_EARLY_HANDOFF", "1")
     # The run whose frontend's address the answers go to.
     run = tmp_path / "run.json"
@@ -119,7 +124,9 @@ def _pd(geometry, monkeypatch, tmp_path, pool=100):  # noqa: F811
     # Decode binds the notices, so it is built first.
     d = _half(rt_d, monkeypatch, model, kv_role="kv_consumer", k=k, pool=pool)
     p = _half(rt_p, monkeypatch, model, kv_role="kv_producer", k=k, pool=pool)
-    engine = scheduler_with(p, max_num_batched_tokens=16, num_kvcache_blocks=pool)
+    engine = scheduler_with(
+        p, max_num_batched_tokens=16, num_kvcache_blocks=pool, **config
+    )
     # As `Scheduler.__init__` binds its own connector's block manager.
     bind = getattr(p, "bind_block_manager", None)
     if callable(bind):
@@ -133,7 +140,7 @@ def _pd(geometry, monkeypatch, tmp_path, pool=100):  # noqa: F811
         rt_p=rt_p,
         rt_d=rt_d,
         p=engine,
-        d=scheduler_with(d),
+        d=scheduler_with(d, **config),
         frontend=frontend,
         answers=[],
     )
@@ -223,6 +230,62 @@ def test_an_early_request_prefills_before_decode_s_write_request_and_writes_from
     pd.d.schedule()
     assert y.status is SequenceStatus.RUNNING
     assert len(_answers(pd)) == 1
+
+
+def _cached(engine, seq_factory, n):
+    """`engine`'s prefix cache holds the prompt's first `n` tokens."""
+    seed = seq_factory(PROMPT[:n] + [99])
+    assert engine.block_manager.allocate(seed)
+    engine.block_manager.hash_blocks(seed, n)
+    engine.block_manager.deallocate(seed)
+
+
+@pytest.mark.parametrize("d_hit", [0, 8])
+def test_decode_s_usage_reports_prefill_s_prefix_hit_from_the_handoff(
+    geometry, monkeypatch, tmp_path, seq_factory, d_hit  # noqa: F811
+):
+    """Prefill's cache holds the prompt's first 16 tokens, decode's its first
+    `d_hit`. An early answer carries no hit, so decode learns prefill's from
+    the handoff and reports it in place of its own, as Mooncake's consumer
+    does (`received_handoffs`)."""
+    pd, tid = _pd(geometry, monkeypatch, tmp_path, enable_prefix_caching=True), "hit"
+    _cached(pd.p, seq_factory, 16)
+    if d_hit:
+        _cached(pd.d, seq_factory, d_hit)
+    x = _prefill_seq(tid)
+    pd.p.add(x)
+    for t in (1.0, 2.0):
+        _forward(pd.p, pd.rt_p, t)
+    assert x.status is SequenceStatus.FINISHED and x.prefix_cache_hit_tokens == 16
+    y, a = _decode_asks(pd, seq_factory, tid, 3.0)
+    assert y.prefix_cache_hit_tokens == d_hit, "its own, until the handoff"
+    _at(pd.rt_p, a, **{REQ: [(0, a)]})
+    t = a
+    while pd.p.kv_connector._sends or pd.p.kv_connector._notices:
+        t += 0.25
+        _forward(pd.p, pd.rt_p, t)
+    [(_, _, arrival)] = [e for e in pd.rt_p.send_log if e[0] == DONE]
+    _at(pd.rt_d, arrival, **{DONE: [(0, arrival)]})
+    pd.d._update_from_kv_xfer_finished(KVConnectorOutput())
+    _at(pd.rt_d, arrival + 1.0)
+    pd.d._update_from_kv_xfer_finished(KVConnectorOutput())
+    batch, seqs = pd.d.schedule()
+    outputs = queue.Queue()
+    pd.d.postprocess(
+        list(seqs.values()),
+        ScheduledBatchOutput([y.id], [(FIRST_TOKEN_ID,)], None, None, None),
+        stream_output_queue=outputs,
+        batch=batch,
+    )
+    [(_, output)] = outputs.get_nowait()
+    final = {
+        "finish_reason": output.finish_reason,
+        "num_tokens_input": len(PROMPT),
+        "num_tokens_output": len(output.output_tokens),
+        "num_cached_tokens": output.num_cached_tokens,
+    }
+    usage = build_chat_response(str(y.id), "m", "", final).model_dump()["usage"]
+    assert usage["prompt_tokens_details"]["cached_tokens"] == 16
 
 
 def test_an_early_request_past_the_rule_waits_unanswered_until_pins_drain(
