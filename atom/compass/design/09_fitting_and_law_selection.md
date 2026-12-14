@@ -320,6 +320,13 @@ before it too: its target label holds it, and the draft law's prefill vector, wh
 prices a middle chunk's pass as draft, prices it among the target's terms, as the
 draft law's `output_prefill_kv` states; the output prefill's draft label, all after
 the event, fits the `propose` vector ([#2100](https://github.com/jgong5/ATOM/issues/2100)).
+A P/D producer's DSpark drafter writes its context K/V and proposes nothing
+(`Drafter.context_kv_only`), so on a record with draft-KV passes and no `propose` pass
+nothing past the event is draft: an output prefill's target label is its whole window
+and it states no draft label, a middle chunk's target label is its window less its pass
+and its draft label that pass alone, and the draft law's prefill vector is fitted on
+every forward's pass
+([#4666](https://github.com/jgong5/ATOM/issues/4666)).
 The pass replays one draft graph at any prefill length, yet on the DeepSeek-V4.1-Flash
 DSpark TP4 records its window ran about three times as long when the device reached it a
 few milliseconds behind the host's return from the R1 wait, where the host queues it, as
@@ -344,13 +351,20 @@ that stamps the MTP status wait, an output forward's `W_pre` ends at that wait a
 further law, `W_inputs`, is fitted from it to the launch
 ([#829](https://github.com/jgong5/ATOM/issues/829)). A forward that waits after its
 launch, as MiniMax-M3.1's and DeepSeek-V4.1's DSpark output prefills do, has its `W_pre`
-run to the launch and its `W_inputs` labelled 0; a segment whose every label is 0 fits a
-zero law, so a run prices it at no time rather than refusing the forward
-([#4253](https://github.com/jgong5/ATOM/issues/4253)). `L_mtp`, `01` D4's status copy
+run to the launch and its `W_inputs` and `L_mtp` labelled 0; a segment whose every label
+is 0 fits a zero law, so a run prices it at no time rather than refusing the forward
+([#4253](https://github.com/jgong5/ATOM/issues/4253),
+[#4615](https://github.com/jgong5/ATOM/issues/4615)). On an output forward whose line
+states no `blocked_ns`, that wait also leaves its `W_launch` label: it waits for the
+previous output forward's `forward_done_event`, and a run's exit waits for that
+forward's target end after the launch (`01` D4's R1), so the label would charge it
+twice ([#4682](https://github.com/jgong5/ATOM/issues/4682)). The host work after it,
+about 1 ms on cell T's record, then runs before the release in a run. `L_mtp`, `01` D4's status copy
 latency, is fitted from the previous output forward's `forward_done_event`, placed on
 the host clock by the lead, to the wait's return, on each forward whose wait began
-before the event. The lead places the event no later than it ran, so the label bounds
-the latency from above ([#2080](https://github.com/jgong5/ATOM/issues/2080)). The clocks
+before the event and before its launch. The lead places the event no later than it ran,
+so the label bounds the latency from above
+([#2080](https://github.com/jgong5/ATOM/issues/2080)). The clocks
 drift apart, about 1 ms in 30 minutes on the MI455 records, so a forward's lead is the
 largest launch bound moved along the tightest recent status-wait returns, leaving out any
 launch bound above them, which only a stalled entry stamp or drift faster than the recent
@@ -372,6 +386,10 @@ their stamps until the engine stops (`01` D4, *Measured, not hooked*;
 [#2726](https://github.com/jgong5/ATOM/issues/2726)).
 Under DP, `E` runs from the latest pull over the group before the same forward, as `01`
 D4 places it ([#1893](https://github.com/jgong5/ATOM/issues/1893)).
+On a record that stamps its engine's offload load-wait holds (`dp<r>.holds.jsonl`), each
+rank's `E` leaves out its own holds, which run ahead of `schedule()` and which a
+simulated run prices on its own clock; a peer's wait for the holding rank stays in its
+`W_pre` ([#4665](https://github.com/jgong5/ATOM/issues/4665)).
 The first time ATOM's scheduler schedules a request, a prefill row, it allocates the whole
 prompt inside `schedule()`: it walks the prefix-cache hit and takes a fresh block for
 each block past it. So a forward that admits requests carries their admission in its
@@ -1145,7 +1163,9 @@ uniform's (received rows 10 against 10, 42 against 43) but fewer experts within 
 Drawn uniformly (`bench/routing.py::uniform_ids` through `bench/ops.py::Stub._route`), an
 EP8 16-row `fused_moe_` point runs its two expert GEMMs in 50.0 and 24.4 us against live's
 27.5 and 15.4 ([#3930](https://github.com/jgong5/ATOM/pull/3930#issuecomment-7106718924)).
-#4429 builds this decision, after #4428; until it lands every point draws uniformly.
+Counted past each run's start ([#4428](https://github.com/jgong5/ATOM/issues/4428)), 46 to 90
+rows read 0.71 and a steady 12 to 22 rows 0.85; `scripts/compass/reach/` holds the table of
+both spikes' bins, and `bench/ops.py` draws at it (#4429).
 
 **Decision.**
 
@@ -1169,10 +1189,10 @@ EP8 16-row `fused_moe_` point runs its two expert GEMMs in 50.0 and 24.4 us agai
    `Stub._route` draws for, which re-keys every EP8 MORI point and re-measures it on eight
    cards for received rows that do not move.
 4. **The draw.** Each copy draws its ids uniformly and distinct within a seeded pool of `m`
-   of each rank's experts. `m` is the pool whose reach `m·(1 − (1 − 1/m)^d)`, at
-   `d = R·k/W` routes per rank, is nearest the bin's ratio times uniform's over all the
-   rank's experts; `R` is the point's real rows, or every row its ids route where it states
-   none. Equal pools leave the ranks a row reaches nearly as uniform's. Basis: it reuses
+   of each rank's experts. `m` is the pool, at least `k/W` so a row finds `k` experts, whose
+   reach `m·(1 − (1 − 1/m)^d)`, at `d = R·k/W` routes per rank, is nearest the bin's ratio
+   times uniform's over all the rank's experts; `R` is the point's real rows, or every row
+   its ids route where it states none. Equal pools leave the ranks a row reaches nearly as uniform's. Basis: it reuses
    `uniform_ids` over the pooled experts. Rejected: a popularity-weighted draw (Zipf, or
    each expert's measured frequency) fitted to reach and the busiest expert: a fitted
    artifact per layer for a figure the Ruling does not name, and its reach at #4346's rows
@@ -1206,8 +1226,8 @@ measure ops, a point of a leaf with routed ids
          +- R in no bin of T ... the point refuses -> fit ops: none -> run: analytical, counted
          +- R in bin b ......... pool m from b's ratio at d = R*k/W, ids within the pools,
                                  key holding T's digest
-                                 V4-Pro EP8 at 64 rows: m = 24, about 21 of 48 reached, not 31;
-                                 at 16 rows, at the ratio #4428's steady run reads
+                                 V4-Pro EP8 at 64 rows: m = 26, about 22 of 48 reached, not 31;
+                                 at 16 rows m = 19, about 9 of 48, not 11
 ```
 
 **Simpler alternative.** Keep the uniform draw and scale the point's price by live over

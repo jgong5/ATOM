@@ -32,11 +32,13 @@ the direction the type cannot refuse.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import numpy as np
 import torch
 
+from atom.compass.backends.mono import route
 from atom.compass.backends.shape import BatchView, RequestShape
 from atom.compass.runner import shm_collectives
 from atom.compass.runner.overrides import RunnerRefusal
@@ -127,8 +129,12 @@ def forward_mode(batch: Any, runner: Any) -> ForwardMode:
     settles a query length as well, and that is what `is_block_drafter` feeds.
     The width and the replay decision come from `capture_sizes`,
     `enforce_eager`, the attention builder's `step_needs_eager`,
-    `tbo_decode_graphs`, the batch and the collective alone; the group's running tokens land in the runner's own
-    `running_tokens_per_dp_rank`, as the real forward's do.
+    `tbo_decode_graphs`, the request buckets a P/D producer keeping its
+    drafter looks its decodes up in (`graph_shapes`, ATOM's
+    `_producer_graph_shapes`, over the buckets `capture_cudagraph` states),
+    the batch and the collective alone; the group's running tokens land in the runner's own
+    `running_tokens_per_dp_rank`, as the real forward's do. A runner holding
+    no stated buckets passes none, as `_producer_graph_shapes` would.
     """
     dp_size = _data_parallel_size(runner)
     tbo_on = runner.config.enable_tbo
@@ -155,6 +161,11 @@ def forward_mode(batch: Any, runner: Any) -> ForwardMode:
         ),
         max_seqlen_q=batch.num_spec_step + 1,
         running_tokens_per_dp_rank=runner.running_tokens_per_dp_rank,
+        graph_shapes=(
+            None
+            if getattr(runner, "req_graph", None) is None
+            else runner._producer_graph_shapes()
+        ),
         tbo_decode=bool(runner.config.enable_tbo_decode),
         tbo_decode_graphs=runner.tbo_decode_graphs,
     )
@@ -197,7 +208,9 @@ def batch_view(
     `is_dummy_run` batch is its `dp_dummy`, a step some rank prefills its
     `group_prefills`, and `dummies`, the group's dummy forwards as
     `dummy_ranks` sums them, its `group_dummies`: a caller that does not run
-    that collective, as a recording real run does not, passes none. The most
+    that collective, as a recording real run does not, passes none. ATOM's
+    dummy is an empty batch (`is_dummy`), so a data-parallel view's
+    `empty_dummies` holds. The most
     tokens any rank scheduled is its `group_max_tokens`. A single
     rank reads none of the collective's other counts, though `decide` returns
     them for a group of one. Every rank, a lone one too, reads the
@@ -211,22 +224,25 @@ def batch_view(
     variable-length gather carries each rank's own count. An MTP drafter's
     first pass runs each rank's target token stream unpadded, so its gather is
     always the variable-length one (`EagleProposer.propose`); a block drafter
-    pads its passes to the group and is left out. Its later passes run at
-    `running_bs`, on any step, when it declares a draft graph, else at the
-    rows (`draft_bs`), where the gather carries each rank's rows (`draft_rows`):
-    every rank decoding, its tokens over a row's query, every row's alike; else
-    at least the widest rank's rows and one each peer, an idle one's dummy. A
-    drafter of one draft (`mtp_k`) has no later passes.
+    pads its passes to the group's `running_bs` (`draft_group_bs`), its
+    gather that batch's blocks from each rank. An MTP drafter's later passes
+    run at `running_bs` (`draft_bs`), on any step, whether a draft graph
+    replays them or they run eagerly, each stating that height for every
+    rank; a drafter of one draft (`mtp_k`) has none.
 
     A target that replays no graph pads to it too (`target_bs`): an eager
     decode every rank decodes in, its inputs; a sampling prefill, its LM head.
 
-    A model with KDA layers states its step's state work (`kda`, `kda_counts`).
+    A model with KDA layers states its step's state work (`kda`, `kda_counts`),
+    and a runner routing DeepSeek-V4.1's mono decode (`compass_mono`) its route
+    (`mono`, `backends.mono.route`).
     """
-    draft_moe_rows = moe_tokens = dp_rank = draft_bs = target_bs = draft_rows = None
+    draft_moe_rows = moe_tokens = dp_rank = draft_bs = target_bs = None
+    draft_group_bs = None
     group_max_tokens = None
     drafter = getattr(runner, "drafter", None)
-    if getattr(drafter, "step", None) is not None:  # `EagleProposer`'s pass
+    # `EagleProposer`, whose mid-step pass `step` is None without a draft graph.
+    if hasattr(drafter, "step") and drafter.mtp_k > 1:
         draft_bs = int(mode.running_bs)
     prefill = batch.total_seqs_num_prefill
     if not mode.use_cudagraph and (
@@ -246,19 +262,12 @@ def batch_view(
             moe_rows = _data_parallel_size(runner) * mode.running_tokens
         else:
             moe_rows = gathered
+        if drafter is not None and drafter.is_block_drafter:
+            # DSpark's `_propose`: the block pass runs at the group's agreed
+            # `running_bs` on every rank, its gather unified at that height.
+            draft_group_bs = int(mode.running_bs)
         if drafter is not None and not drafter.is_block_drafter:
             draft_moe_rows = gathered
-            if draft_bs is None and drafter.mtp_k > 1:
-                draft_rows = (
-                    gathered
-                    // (
-                        int(batch.num_scheduled_tokens[0])
-                        if len(batch.num_scheduled_tokens)
-                        else _dummy_row(batch, mode).query_tokens
-                    )
-                    if mode.running_tokens_are_unified
-                    else mode.sync.max_bs_across_dp + _data_parallel_size(runner) - 1
-                )
     else:
         raise RunnerRefusal(
             "this rank is one of a data-parallel group and its forward mode "
@@ -273,11 +282,12 @@ def batch_view(
         # An empty dummy reports no token to the DP sync, where the fabricated
         # one counted its row: the group's peak holds that row, as it did.
         group_max_tokens = max(group_max_tokens, _dummy_row(batch, mode).query_tokens)
-    return BatchView(
+    view = BatchView(
         shapes or (_dummy_row(batch, mode),),
         capture_rung=_rung(mode),
         moe_rows=moe_rows,
         draft_moe_rows=draft_moe_rows,
+        draft_group_bs=draft_group_bs,
         draft_bs=draft_bs,
         target_bs=target_bs,
         produces_output=batch.produces_output(),
@@ -287,7 +297,7 @@ def batch_view(
         dp_rank=dp_rank,
         dp_dummy=dp_rank is not None and is_dummy(batch),
         group_dummies=dummies if dp_rank is not None else 0,
-        draft_rows=draft_rows,
+        empty_dummies=dp_rank is not None,
         group_prefills=dp_rank is not None and not mode.running_tokens_are_unified,
         group_max_tokens=group_max_tokens,
         group_needs_eager=mode.sync is not None and mode.sync.any_rank_needs_eager,
@@ -298,6 +308,11 @@ def batch_view(
         ),
         kda=kda_counts(batch, runner),
     )
+    # A simulated runner's DeepSeek-V4.1 mono plan (`run._mono_plan`) routes it.
+    plan = getattr(runner, "__dict__", {}).get("compass_mono")
+    if plan is None:
+        return view
+    return dataclasses.replace(view, mono=route(plan, view))
 
 
 def kda_counts(batch: Any, runner: Any) -> tuple[int, ...] | None:

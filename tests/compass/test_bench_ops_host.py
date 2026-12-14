@@ -29,6 +29,12 @@ QWEN3 = pathlib.Path(__file__).with_name("qwen3_0_6b_config.json")
 COPY = "aten.copy_.default"
 
 
+#: The test again in a process that declares gfx942 before aiter loads, as
+#: Compass's runs declare theirs (`on_arch`): upstream's blockscale
+#: quantization reads aiter's fp8 dtype at import, uint8 with no device.
+ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx942", "-m", "pytest")
+
+
 def test_a_copy_s_host_source_states_its_device_and_its_destination_none(recorder):
     with recorder.fake_mode, recorder:
         out = torch.empty(1, 4, dtype=torch.int64, device="cuda")
@@ -67,7 +73,7 @@ def test_a_host_tensor_atom_did_not_pin_states_it(request, tmp_path):
         # The patches import aiter, which needs an arch declared: once per
         # process, so in a process of its own.
         done = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+            [sys.executable, *ON_ARCH, "-q", "-p", "no:cacheprovider"]
             + [f"{__file__}::{request.node.name}"],
             env={**os.environ, "COMPASS_ARCH_DECLARED": "1"},
             capture_output=True,
@@ -151,7 +157,7 @@ def test_a_tensor_pinned_as_the_runner_is_built_states_no_pageable(request, tmp_
     where a captured step copies it."""
     if "COMPASS_ARCH_DECLARED" not in os.environ:
         done = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+            [sys.executable, *ON_ARCH, "-q", "-p", "no:cacheprovider"]
             + ["--show-capture=no", f"{__file__}::{request.node.name}"],
             env={**os.environ, "COMPASS_ARCH_DECLARED": "1"},
             capture_output=True,
@@ -199,7 +205,7 @@ def _apart(request) -> bool:
     if "COMPASS_ARCH_DECLARED" in os.environ:
         return True
     done = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        [sys.executable, *ON_ARCH, "-q", "-p", "no:cacheprovider"]
         + ["--show-capture=no", f"{__file__}::{request.node.name}"],
         env={**os.environ, "COMPASS_ARCH_DECLARED": "1"},
         capture_output=True,

@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """MiniMax-M3.1's NVFP4 KV pool and index pages, and their startup refusals.
 
 An NVFP4 KV page is one buffer [K side | V side] of ``2 * Hkv * 9216`` B (e2m1 data and
@@ -12,6 +14,7 @@ import types
 
 import pytest
 import torch
+from conftest import gpu_stack_import
 
 from atom.config import DCPConfig, _check_fp4_kv, resolve_draft_kv_dtype
 from atom.kv_transfer.disaggregation.sharded_transfer import consumer_head_slices
@@ -159,7 +162,7 @@ def test_the_shared_refusals_hold_for_nvfp4():
 
 def test_nvfp4_kv_is_for_minimax_m3_only():
     _check_fp4_kv("nvfp4", is_m3=True, is_v41=False)
-    with pytest.raises(ValueError, match="MiniMax-M3 only"):
+    with pytest.raises(ValueError, match="nvfp4 is supported by MiniMax-M3"):
         _check_fp4_kv("nvfp4", is_m3=False, is_v41=True)
 
 
@@ -201,7 +204,7 @@ def test_the_own_pool_draft_of_an_nvfp4_target_is_bf16_a_shared_one_keeps_nvfp4(
 
 
 def test_nvfp4_index_cache_is_one_9216_byte_uint8_page():
-    mod = pytest.importorskip("atom.model_ops.attentions.aiter_attention")
+    mod = gpu_stack_import("atom.model_ops.attentions.aiter_attention")
 
     b = object.__new__(mod.AiterAttentionMetadataBuilder)
     b.block_size = 128
@@ -307,8 +310,10 @@ def test_nvfp4_pages_run_under_mooncake_pd_and_store(kvt):
     ],
 )
 def test_one_transport_that_moves_no_nvfp4_pages_refuses_nvfp4(kvt):
+    # `compass`, Compass's simulated connector, declares NVFP4 pages too (factory.py)
     with pytest.raises(
-        ValueError, match="only under lmcache_offload, mooncake, mooncake_store$"
+        ValueError,
+        match="only under compass, lmcache_offload, mooncake, mooncake_store$",
     ):
         check(kv_transfer_config=kvt, **NV)
 
@@ -395,7 +400,10 @@ def test_moving_nvfp4_pages_does_not_imply_moving_a_draft_dtype(monkeypatch):
         spec.kv_cache_dtype = "fp8"
         with pytest.raises(
             ValueError,
-            match="draft KV dtype fp8 differs.*under lmcache_offload, mooncake_store",
+            match=(
+                "draft KV dtype fp8 differs.*"
+                "under compass, lmcache_offload, mooncake_store"
+            ),
         ):
             _m3(monkeypatch, kv_transfer_config=kvt, speculative_config=spec, **nvfp4)
 
@@ -442,7 +450,10 @@ def test_one_transport_that_moves_no_own_dtype_draft_refuses_it(monkeypatch, kvt
     spec.kv_cache_dtype = "fp8"
     with pytest.raises(
         ValueError,
-        match="draft KV dtype fp8 differs.*under lmcache_offload, mooncake, mooncake_store",
+        match=(
+            "draft KV dtype fp8 differs.*"
+            "under compass, lmcache_offload, mooncake, mooncake_store"
+        ),
     ):
         _m3(
             monkeypatch,

@@ -64,15 +64,18 @@ def _meta(*shape, dtype=torch.uint8):
 
 @pytest.fixture
 def moe(monkeypatch):
-    """ATOM's MoE module, as a start on `--moe-backend mega` with no sequence
-    parallelism sees its config. aiter's Triton probe answers the declared
-    arch: there is no device to probe at import."""
+    """ATOM's MoE module, as a start on `--moe-backend mega` with expert
+    parallelism, which MegaMoE runs under, and no sequence parallelism sees
+    its config. aiter's Triton probe answers the declared arch: there is no
+    device to probe at import."""
     from aiter.ops.triton.utils._triton import arch_info
 
     monkeypatch.setattr(arch_info, "_CACHED_ARCH", arch_info._CACHED_ARCH or "gfx950")
     moe = importlib.import_module("atom.model_ops.moe")
     monkeypatch.setattr(
-        moe, "get_current_atom_config", lambda: SimpleNamespace(moe_backend="mega")
+        moe,
+        "get_current_atom_config",
+        lambda: SimpleNamespace(moe_backend="mega", enable_expert_parallel=True),
     )
     monkeypatch.setattr(moe, "sp_is_enabled", lambda: False)
     return moe

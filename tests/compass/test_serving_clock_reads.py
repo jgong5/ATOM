@@ -25,6 +25,7 @@ from atom.entrypoints.openai.serving_responses import (
     build_responses_response,
 )
 from atom.entrypoints.openai.streaming_dispatch import StreamDeliveryTiming
+from atom.kv_transfer.offload.chunked_scheduler import ChunkedOffloadSchedulerBase
 from atom.metrics.exporter import AtomMetricsExporter
 from atom.metrics.scheduler import SchedulerMetrics
 from atom.model_engine.engine_stats import EngineStats
@@ -214,7 +215,11 @@ class TestASubstitutedReadTakesTheLpClock:
         metrics.finish_kv_wait(1, succeeded=True)
         lp_clock.t = 9.0
         batch = SimpleNamespace(
-            is_dummy_run=False, req_ids=[1], total_seqs_num_decode=1, context_lens=[5]
+            is_dummy_run=False,
+            req_ids=[1],
+            total_seqs_num_prefill=0,
+            total_seqs_num_decode=1,
+            context_lens=[5],
         )
         metrics.record_forward(batch, {1: seq})
         labels = {"dp_rank": "0", "engine_role": "default"}
@@ -243,6 +248,20 @@ class TestASubstitutedReadTakesTheLpClock:
         assert counted == [17.25]
         assert "Avg prompt throughput: 10.0 tokens/s" in caplog.text
 
+    def test_the_offload_save_progress_stamps(self, lp_clock):
+        """A save's progress stamps, and the abandon window read off them."""
+        sched = object.__new__(ChunkedOffloadSchedulerBase)
+        sched.save_abandon_timeout_s = lambda: 5.0
+        seq = SimpleNamespace(id=7)
+        sched._note_save_dispatch("7", seq, 16)
+        lp_clock.t = 12.0
+        assert not sched._save_retries_expired("7", seq)
+        sched._save_stored("7", seq)
+        lp_clock.t = 16.75
+        assert not sched._save_retries_expired("7", seq)
+        lp_clock.t = 17.0
+        assert sched._save_retries_expired("7", seq)
+
     def test_the_real_clock_is_never_called(self, lp_clock):
         assert clock.now(_no_real_read) == lp_clock.t
 
@@ -254,6 +273,8 @@ class TestASubstitutedReadTakesTheLpClock:
 #: takes the LP clock.
 ON_THE_TIME_SHIM = (
     "atom.distributed.kv_events",
+    "atom.entrypoints.grpc.server",
+    "atom.entrypoints.grpc.session",
     "atom.entrypoints.openai.api_server",
     "atom.entrypoints.openai.protocol",
     "atom.entrypoints.openai.request_timing",
@@ -276,6 +297,7 @@ ON_THE_TIME_SHIM = (
 #: shim's `read_monotonic`.
 ON_READ_MONOTONIC = (
     "atom.model_engine.block_manager",
+    "atom.model_engine.block_pool",
     "atom.model_engine.page_unit_checkpoint",
 )
 

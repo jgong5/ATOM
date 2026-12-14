@@ -122,6 +122,11 @@ def _restored(pending) -> bool:
 class LMCacheMPShell:
     """ATOM's `lmcache_mp` scheduler half, its workers' transfers on the step loop."""
 
+    # ATOM's `lmcache_mp` scheduler loads in `schedule()` (its base's
+    # `supports_early_load`). `KVConnectorFactory.loads_early` reads this off
+    # the class, where `__getattr__` does not answer.
+    supports_early_load = False
+
     def __init__(self, config) -> None:
         from atom.kv_transfer.offload.mp import connector, deployment
         from atom.kv_transfer.offload.mp.token_shipping import WorkerTokens
