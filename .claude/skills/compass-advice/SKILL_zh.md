@@ -131,7 +131,7 @@ SPACE 和 OUT 不变。
 ## 限制
 
 - 提前交接（early handoff）：在它的仿真进分支之前，xPyD 不包含用它的点
-  （[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）。
+  （[#4430](https://github.com/jgong5/ATOM/issues/4430)）。
 - 一对两侧超过一台机器：不打印命令；录制手工在两台机器上跑。
 
 ## 常见问题

@@ -507,8 +507,7 @@ ADVICE.md's [Traps](ADVICE.md#traps) list the refusals every search meets.
 - A printed calibration takes one node; a wider pair prints why none serves
   ([D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
 - No point under early handoff
-  ([#4426](https://github.com/jgong5/ATOM/issues/4426),
-  [#4430](https://github.com/jgong5/ATOM/issues/4430)), no setting for one
+  ([#4430](https://github.com/jgong5/ATOM/issues/4430)), no setting for one
   instance apart from its side, no Store capacity that scales with the
   concurrency, and no wall-time estimate before a point runs (ADVICE.md's
   [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)).

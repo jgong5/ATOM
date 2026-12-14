@@ -234,5 +234,5 @@ ADVICE.md 的 [Traps](ADVICE.md#traps) 列出每次寻优都会遇到的拒绝�
 
 - 每侧只建模一个 API server：`atom/compass/` 下没有代码建模一侧的多个 API server，`compass record` 拒绝大于 1 的 `--api-server-count`（[#4411](https://github.com/jgong5/ATOM/pull/4411)），检查却一声不吭地放过它。完整案例的树建模了 recipe 的四个。
 - 打印的校准只用一个节点；超过一个节点的一对会打印为什么没有命令（[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
-- 不支持 early handoff 下的点（[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)），不能单独设定一侧中的某个实例，Store 容量不随并发缩放，点运行之前不估计墙钟时间（ADVICE.md 的 [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)）。
+- 不支持 early handoff 下的点（[#4430](https://github.com/jgong5/ATOM/issues/4430)），不能单独设定一侧中的某个实例，Store 容量不随并发缩放，点运行之前不估计墙钟时间（ADVICE.md 的 [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)）。
 - [FAQ](#faq拒绝和卡住) 里的拒绝和卡住，有 issue 的附 issue。

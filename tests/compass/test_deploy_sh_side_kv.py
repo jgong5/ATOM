@@ -129,7 +129,7 @@ def test_a_1p1d_that_answers_early_refuses_a_router_that_retries(
 ):
     """Its router runs as LP `router`, whose retry resends a request under its
     first seq: without --disable-retries the script exits 2 before any
-    instance starts."""
+    instance starts, and leaves OUT empty for a corrected rerun."""
     env, flags = planted
     env.pop("ATOM_PD_EARLY_HANDOFF")
     env["PLANTED_BUILD"] = f"{_tree_commit()} clean"
@@ -140,7 +140,7 @@ def test_a_1p1d_that_answers_early_refuses_a_router_that_retries(
     assert done.returncode == 2, done.stderr
     early = "release the load of a prefill that answers early as LP router"
     assert f"{early} but not --disable-retries" in done.stderr
-    assert not (tmp_path / "d" / "authority.argv.json").exists()
+    assert not any((tmp_path / "d").iterdir())
 
 
 def test_prefill_instances_that_differ_in_answering_early_are_refused():

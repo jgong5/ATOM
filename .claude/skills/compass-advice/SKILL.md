@@ -170,8 +170,7 @@ search met.
 ## Limits
 
 - Early handoff: xPyD leaves out a point under it until its simulation is on the branch
-  ([#4426](https://github.com/jgong5/ATOM/issues/4426),
-  [#4430](https://github.com/jgong5/ATOM/issues/4430)).
+  ([#4430](https://github.com/jgong5/ATOM/issues/4430)).
 - A side pair wider than one node: no command is printed; the records run on two nodes by hand.
 
 ## FAQ

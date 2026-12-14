@@ -496,15 +496,16 @@ EOF
 read -ra drawn <<<"${ports##*$'\n'}"
 ROUTER_PORT=${drawn[0]} PROMETHEUS_PORT=${drawn[1]} CLOCK_PORT=${drawn[2]} LOOKAHEADS=${drawn[3]}
 KV_PORTS=("${drawn[@]:4:$((NP + ND))}") DONE_PORTS=("${drawn[@]:$((4 + NP + ND))}")
-# A 1P1D whose prefill answers early has a router LP too, the run file's.
+# A 1P1D whose prefill answers early has a router LP too, the run file's. A
+# refusal here takes the run file back out, so a corrected rerun finds OUT empty.
 if [[ -z $ROUTER_LP && $LOOKAHEADS != - ]]; then
     ROUTER_LP=$ATOMESH
     why=$(compass_sim_router_refusal early "${router[@]}")
-    [[ -z $why ]] || bad "$why"
+    [[ -z $why ]] || { rm -f "$RUN_FILE"; bad "$why"; }
 fi
 ROUTER_SEED=${SEED:-20260707}
 if [[ -n $ROUTER_LP ]]; then
-    ROUTER_SEED=$(cd / && python3 -m atom.compass.drive.router_seed "$ROUTER_SEED") || bad "SEED=${SEED:-} is no router seed"
+    ROUTER_SEED=$(cd / && python3 -m atom.compass.drive.router_seed "$ROUTER_SEED") || { rm -f "$RUN_FILE"; bad "SEED=${SEED:-} is no router seed"; }
 fi
 
 pids=()
