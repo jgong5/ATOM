@@ -5,14 +5,12 @@ Record a run by setting `ATOM_COMPASS_PARITY_RECORD` to a directory before
 starting it, real or simulated; `__init__.py` says what each line holds.
 Beside each `dp<r>.jsonl`, the rank's first step writes `dp<r>.engine.json`,
 the engine its runner resolved: `keyed` (`atom/compass/run/step_grid.py`),
-which holds the ladder the runner replays; the scheduler's bounds
+which holds the ladder the runner replays and each context-parallel width
+above 1; the scheduler's bounds
 `max_num_seqs`, `max_num_batched_tokens` and `max_model_len`;
 `num_kvcache_blocks`, the KV block count the runner's `allocate_kv_cache` set;
 `enable_prefix_caching`, which a JIT sweep's plan reads
-(`atom/compass/drive/sweep_plan.py`);
-`prefill_context_parallel_size` and `decode_context_parallel_size`, each
-only above 1, so a width-1 engine file is unchanged and a step linear fit
-refuses a context-parallel record by name; `min_final_prefill_rows`, only
+(`atom/compass/drive/sweep_plan.py`); `min_final_prefill_rows`, only
 above 0 and in no key, the fewest rows the forward finishing a prompt runs,
 and `replays_state`, only when true and in no key, whether a prefix hit
 rebuilds the per-request state a hash block below it, both of which a JIT
