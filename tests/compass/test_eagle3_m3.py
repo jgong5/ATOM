@@ -8,10 +8,11 @@ draft forward per pass at its rows (`forward`), the rest of the propose
 (`propose`) and, on a middle chunk, the draft-KV pass (the draft law's
 prefill vector), each held out by run.
 
-The scenario run needs a driver and two model directories, each holding a
-config and the target's a tokenizer: `ATOM_COMPASS_M3_MODEL`, MiniMax-M3, and
-`ATOM_COMPASS_M3_EAGLE3`, its EAGLE3 drafter; no weight is read. `gate_gpu.sh`
-sets both, as `scripts/compass/README.md` names them. The rest run anywhere.
+The scenario run starts the server as `test_vertical_slice`'s do, on two
+model directories, each holding a config and the target's a tokenizer:
+`ATOM_COMPASS_M3_MODEL`, MiniMax-M3, and `ATOM_COMPASS_M3_EAGLE3`, its EAGLE3
+drafter; no weight is read. The gates set both, as `scripts/compass/README.md`
+names them. The rest run anywhere.
 """
 
 import copy
@@ -21,7 +22,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import torch
 from capabilities import capability
 from test_backend_step_linear_fit import _price, _record, _steps, traced
 from test_parity_device_window import KV, PROPOSE, _recorded
@@ -246,7 +246,7 @@ def test_a_serial_mtp_record_times_its_propose_whole(tmp_path, monkeypatch):
     assert not any(DRAFT_PASSES in line for line in lines)
 
 
-# --- with a driver -----------------------------------------------------------
+# --- a run -------------------------------------------------------------------
 
 M3 = os.environ.get("ATOM_COMPASS_M3_MODEL")
 EAGLE3 = os.environ.get("ATOM_COMPASS_M3_EAGLE3")
@@ -280,10 +280,8 @@ def _publish_remapped(store, machine, argv, env) -> None:
 def runs(tmp_path_factory):
     """MiniMax-M3 at TP4 with its EAGLE3 drafter, the stage's draft width and
     forced acceptance, served twice under `test_spec_scenario`'s stub."""
-    if not (torch.cuda.is_available() and M3 and EAGLE3):
-        pytest.skip(
-            "a run needs a driver, ATOM_COMPASS_M3_MODEL and ATOM_COMPASS_M3_EAGLE3"
-        )
+    if not (M3 and EAGLE3):
+        pytest.skip("a run needs ATOM_COMPASS_M3_MODEL and ATOM_COMPASS_M3_EAGLE3")
     import test_dp_slice
     from test_spec_scenario import MACHINE, STUB
 
