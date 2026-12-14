@@ -41,11 +41,16 @@ def _waits(call):
 
 
 def _worker_method(cmd):
-    """The name a command's handler broadcasts to the worker and waits on, or
-    None."""
+    """The name a command's handler first broadcasts to the worker and waits
+    on, or None. A handler that sends several (`weights_stopped`: the runners'
+    `await_forwards`, then on request `other_weights_refusal`) sends the later
+    ones only on an answer the first's refusal does not give."""
     handler = getattr(EngineUtilityHandler, EngineUtilityHandler._UTILITY_HANDLERS[cmd])
     tree = ast.parse(textwrap.dedent(inspect.getsource(handler)))
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    calls = sorted(
+        (n for n in ast.walk(tree) if isinstance(n, ast.Call)),
+        key=lambda n: (n.lineno, n.col_offset),
+    )
     # A name is a literal, or a module constant (`RECEIVE_WEIGHTS_RDMA_CMD`).
     names = [
         getattr(arg, "value", None) or handler.__globals__[arg.id]
@@ -59,7 +64,6 @@ def _worker_method(cmd):
         for n in calls
         if getattr(n.func, "attr", None) == "_discard_failed_update_on_every_rank"
     ]
-    assert len(names) <= 1, f"{cmd} broadcasts {names}"
     return names[0] if names else None
 
 
@@ -149,6 +153,11 @@ def test_which_commands_reach_a_worker_is_read_off_atoms_handler():
         # The engine's own: it schedules nothing, or again.
         "pause_generation",
         "resume_generation",
+        # Again, unless the weights changed (`changed`: the runners'
+        # `weights_changed`, every rank together).
+        "weights_in_use",
+        # The scheduler's offload tier's own switch.
+        "set_offload_lookups",
     }
     assert {REFUSED["update_weights_shm"], REFUSED["update_weights_ipc"]} == {
         "update_weights_from_shm",
@@ -209,6 +218,7 @@ def test_the_commands_that_reach_no_worker_run_as_in_atom():
                 "whole": True,
             },
         },
+        {"cmd": "set_offload_lookups", "error": "enabled must be a bool, got None"},
         {"cmd": "get_mtp_statistics", "result": {"enabled": False}},
         {"cmd": "get_cache_statistics", "result": {"enabled": False}},
         {
@@ -219,6 +229,7 @@ def test_the_commands_that_reach_no_worker_run_as_in_atom():
         },
         {"cmd": "pause_generation"},
         {"cmd": "resume_generation"},
+        {"cmd": "weights_in_use"},
     ]
     # Nothing refused is still an answer, so the reader is never parked.
     assert Worker(runner).call_func("refused_commands", wait_out=True) == ()

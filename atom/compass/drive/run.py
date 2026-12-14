@@ -3,7 +3,7 @@
 reach it until it is stopped, with run.json recording what grading reads.
 
     compass run <backend> --device DEV --ptl PTL [--stack STACK] --store S
-        [--host-laws KEY|LAW] [--coverage INPUT...] [--on-refusal mark|abort]
+        [--host-laws FILE] [--coverage INPUT...] [--on-refusal mark|abort]
         [--step-roofline] [--acceptance-record RECORD] --out D -- <ATOM args>
 
     compass run --join RUN_FILE --out D -- <ATOM args>
@@ -13,7 +13,7 @@ reach it until it is stopped, with run.json recording what grading reads.
 
     compass run --bundle B (--out D | --check) [per-run flags] -- --model DIR
 
-    compass run <backend> --device DEV --ptl PTL --store S [--host-laws KEY]
+    compass run <backend> --device DEV --ptl PTL --store S [--host-laws FILE]
         ... --check [prefill|decode] -- <ATOM args>
 
 `runfile` builds the run file from the flags, the platform composed from
@@ -70,7 +70,9 @@ bundle that carries this command's calibration to a machine with no GPU
 (`bundle`), refusing beside it `--join` and what `bundle` refuses. `--bundle B`
 checks B and replays its command in place of every flag and ATOM argument but
 `--out`, `--check`, the per-run flags and `--model` (`bundle.replay`), refusing
-beside it `--join` and `--export`; under `--check` it stops after the check.
+beside it `--join` and `--export`; under `--check` it stops after the check. A
+`deploy.sh` bundle replays through `deploy.sh D run --bundle B`; `--check`
+checks it as that does, each instance under its own variables, and stops.
 
 `--acceptance-record` names a speculative `compass record` directory: its
 histograms' rates (`measured`) go to ATOM as ``--spec-decode-acceptance-rates``,
@@ -152,9 +154,8 @@ def main(argv: list[str]) -> None:
         join(_joining_parser().parse_args(argv[:cut]), atom_args, side)
         return
     if known.bundle:
-        args, atom_args, run = bundle.replay(_parser, argv[:cut], atom_args)
-        if not args.check:
-            _serve(args, atom_args, run)
+        if replayed := bundle.replay(_parser, argv[:cut], atom_args):
+            _serve(*replayed)
         return
     parser = _parser()
     args = parser.parse_args(argv[:cut])
@@ -565,12 +566,16 @@ def _declared(atom_args, arch: str):
     """`_config` of `atom_args` in a process that declares a device of `arch`
     before aiter loads: aiter resolves its fp8 dtype at import from the device
     it finds, ``uint8`` where it finds none, and ATOM's quantization config
-    holds that dtype, which its hash keys."""
+    holds that dtype, which its hash keys. The config states `arch`
+    (`mono_plan.RESOLVED_ARCH`), which the process it is handed to keys by."""
     from atom.compass.capture import driverless
+    from atom.compass.run.mono_plan import RESOLVED_ARCH
 
     with tempfile.TemporaryDirectory(prefix="compass-run-config-") as tmpdir:
         driverless.install(tmpdir, arch)
-        return _config(atom_args)
+        config = _config(atom_args)
+    setattr(config, RESOLVED_ARCH, arch)
+    return config
 
 
 def write_grading(out, report, side=None) -> None:

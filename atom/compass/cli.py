@@ -58,6 +58,10 @@ COMMANDS = {
         "atom.compass.fit.device",
         "a platform's readings, from probe records or another device's",
     ),
+    "carry memory": (
+        "atom.compass.run.memory",
+        "a measure memory entry's readings, written into a law file",
+    ),
     "run": ("atom.compass.drive.run", "a simulated serve"),
     "project": (
         "atom.compass.validate.project",

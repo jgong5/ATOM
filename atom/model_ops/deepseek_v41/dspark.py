@@ -10,6 +10,7 @@ the *context* KV write: the target rows the drafter absorbs after every target
 forward.
 """
 
+import os
 from functools import cache
 
 import torch
@@ -19,7 +20,11 @@ from aiter.jit.utils.chip_info import get_gfx_runtime
 
 from atom.model_ops.blockscale_kernels.quantization import FP8_DTYPE, fp8_groups
 from atom.model_ops.deepseek_v41.draft_block import DraftSrcIndices
-from atom.model_ops.deepseek_v41.mhc import write_stream_state
+from atom.model_ops.deepseek_v41.mhc import (
+    write_peer_stream_state,
+    write_stream_state,
+)
+from atom.model_ops.sparse_attn_two_buffers import sparse_attn_two_buffers
 from atom.model_ops.sparse_attn_v4 import sparse_attn
 from atom.model_ops.v4_kernels import sparse_attn_v4_paged_2src
 
@@ -30,11 +35,24 @@ def draft_attention(query, context_kv, draft_kv, sink, step, scale):
     With `step.src_indices` (`draft_src_indices`), the window and the block
     are the two sources of `sparse_attn_v4_paged_2src`, the sparse kernel the
     target's BF16 path uses: it reads both where they lie, so there is no
-    concatenated copy. Without `step.src_indices`, joins the two by
-    concatenating. Neither touches `context_kv`.
+    concatenated copy. Without `step.src_indices`, the index list addresses
+    the concatenation of the two (`draft_step`: the ring slots, their own
+    index or -1, then the block rows); the Triton path reads that virtual
+    concatenation where it lies (`sparse_attn_two_buffers`), any other joins
+    the two by concatenating. None touches `context_kv`.
     """
     src = step.src_indices
     if src is None:
+        if _two_buffer_ok(query, context_kv, draft_kv):
+            return sparse_attn_two_buffers(
+                query,
+                context_kv,
+                draft_kv,
+                sink,
+                step.indices,
+                scale,
+                first_only=context_kv.shape[1],
+            )
         keys = torch.cat((context_kv, draft_kv), dim=1)
         return sparse_attn(query, keys, sink, step.indices, scale)
     # `DraftAttention.forward` hands over a GEMM output, the gathered window
@@ -58,6 +76,18 @@ def draft_attention(query, context_kv, draft_kv, sink, step, scale):
         scale,
     )
     return output.view(batch, width, heads, dim)
+
+
+def _two_buffer_ok(query, context_kv, draft_kv) -> bool:
+    """Whether `sparse_attn` on the concatenation would be the Triton kernel
+    (`ATOM_USE_TRITON_ATTN`, its default), which `sparse_attn_two_buffers`
+    reproduces without the copy."""
+    return (
+        query.is_cuda
+        and query.dtype in (torch.bfloat16, torch.float16)
+        and context_kv.dtype == draft_kv.dtype == query.dtype
+        and os.environ.get("ATOM_USE_TRITON_ATTN", "1") == "1"
+    )
 
 
 @cache
@@ -478,6 +508,35 @@ def build_block_state(anchor_embed, noise_embed, width, hc_mult):
     return residual, pre_mix
 
 
+def build_peer_block_state(peer, anchor_ids, noise_embed, width, hc_mult):
+    """`build_block_state` with the anchors read from ``peer``'s vocab shards
+    (`PeerEmbedding`) in the same launch: the anchors' lookup and its TP
+    all-reduce are gone."""
+    batch, hidden = anchor_ids.numel(), noise_embed.numel()
+    residual = torch.empty(
+        batch,
+        width,
+        hc_mult,
+        hidden,
+        device=noise_embed.device,
+        dtype=noise_embed.dtype,
+    )
+    pre_mix = torch.empty(
+        batch, width, hc_mult, device=noise_embed.device, dtype=torch.float32
+    )
+    rows = batch * width
+    write_peer_stream_state(
+        residual.view(rows, hc_mult, hidden),
+        pre_mix.view(rows, hc_mult),
+        peer,
+        anchor_ids,
+        noise_embed,
+        width=width,
+        block_h=1024,
+    )
+    return residual, pre_mix
+
+
 _GROUP = 32  # quantize_fp8's group, fixed by the V4.1 QAT the cache stores
 
 
@@ -680,14 +739,14 @@ def fused_draft_kv_tail(
             )
     ptrs, layers, ring, cached = window or (None, None, 1, None)
     if tokens:
-        _fused_draft_kv_tail_kernel[(stages * tokens,)](
+        _launch_draft_kv_tail(
             kv,
             norm_weight,
             positions,
             cos_cache,
             sin_cache,
             values,
-            None if scales is None else scales.view(torch.uint8),
+            scales,
             ptrs,
             layers,
             None if window is None else step.positions,
@@ -695,24 +754,71 @@ def fused_draft_kv_tail(
             None if window is None else step.cu_seqlens_q,
             None if window is None else step.slots,
             cached,
-            tokens,
-            cos_cache.shape[0],
-            kv.stride(0),
-            kv.stride(1),
-            cos_cache.stride(0),
-            eps,
-            D=dim,
-            PE_DIM=pe_dim,
-            GROUPS=dim // _GROUP,
-            DEQUANT=not packed,
-            WINDOW=window is not None,
-            CACHED=cached is not None,
-            RING=ring,
-            # 4 waves over a 512-wide row leave each lane a handful of elements,
-            # which is where the fp32 reduction stops dominating.
-            num_warps=4,
-            num_stages=2,
+            eps=eps,
+            packed=packed,
+            ring=ring,
         )
     if window is not None:
         return None
     return (values, scales) if packed else values
+
+
+def _launch_draft_kv_tail(
+    kv,
+    norm_weight,
+    positions,
+    cos_cache,
+    sin_cache,
+    values,
+    scales,
+    window_ptrs,
+    window_layers,
+    step_positions,
+    batch_ids,
+    cu_seqlens_q,
+    slots,
+    cached_until,
+    *,
+    eps,
+    packed,
+    ring,
+):
+    """`fused_draft_kv_tail`'s launch over `kv`'s ``[W, L, D]`` rows, from the
+    step's fields it reads: no `BatchStep`, whose per-request host state the
+    kernel does not read. `window_ptrs` None writes `values` (and `scales`),
+    else each row to its stage's ring at `window_layers`."""
+    stages, dim = norm_weight.shape
+    tokens = kv.shape[0]
+    _fused_draft_kv_tail_kernel[(stages * tokens,)](
+        kv,
+        norm_weight,
+        positions,
+        cos_cache,
+        sin_cache,
+        values,
+        None if scales is None else scales.view(torch.uint8),
+        window_ptrs,
+        window_layers,
+        step_positions,
+        batch_ids,
+        cu_seqlens_q,
+        slots,
+        cached_until,
+        tokens,
+        cos_cache.shape[0],
+        kv.stride(0),
+        kv.stride(1),
+        cos_cache.stride(0),
+        eps,
+        D=dim,
+        PE_DIM=cos_cache.shape[-1] * 2,
+        GROUPS=dim // _GROUP,
+        DEQUANT=not packed,
+        WINDOW=window_ptrs is not None,
+        CACHED=cached_until is not None,
+        RING=ring,
+        # 4 waves over a 512-wide row leave each lane a handful of elements,
+        # which is where the fp32 reduction stops dominating.
+        num_warps=4,
+        num_stages=2,
+    )

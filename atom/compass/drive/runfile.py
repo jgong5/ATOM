@@ -15,7 +15,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   source name, when ``--store`` holds one there. Or none of them and
   ``--step-roofline`` alone: the step roofline prices every step, its
   ``backend`` stated (`named_backend`).
-  A KEY is the token `Key.token` prints, resolved under ``--store``; for
+  A KEY is the token `Key.token` prints, resolved under ``--store``, or the
+  fit's ``--out`` directory, or the copy there, which states it, read as the
+  flag is parsed (`_copy_token`); for
   ``--step-linear`` and ``--host-laws`` a law file `step_linear_fit` writes
   may stand in: its law less ``host``, ``host_fit`` and ``memory_readings``,
   or its ``host``, each at the keys it states, and its ``backend`` stated as a
@@ -30,7 +32,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   prefill-decode run's; without it the run charges no host time and each hop
   its floor (`run.HOP_FLOOR_S`). The entry's ``ingress`` term, the encoding
   ingress in front of the deployment (`atom.compass.ingress`), goes to the run
-  file's ``ingress``, a prefill-decode run's from its prefill side's entry.
+  file's ``ingress``, a prefill-decode run's from its prefill side's entry,
+  refused where it was fitted behind another form of prompt ids than this
+  run's ingress sends (``ATOM_FRONT_IDS_B64``, `ingress.refuse_other_ids`).
 - ``--step-linear`` and ``--host-laws`` repeat, one entry per engine config:
   the key then holds a list, each process installing its own config's entry,
   and where their hops differ, the hops are those of the entry fitted under the
@@ -43,25 +47,34 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   `compass advice` writes it, at that key; and ``--mooncake-store FILE``, a
   shared Mooncake Store's ``mooncake_store`` entry, at that key.
 - ``--device``, ``--ptl``, ``--stack`` and ``--network``, the platform
-  flags, whose spec `spec` composes, as ``machine``; ``--store``'s root as
+  flags, whose spec `spec` composes, as ``machine``, with
+  ``aiter_by_side`` where the run's sides read their laws at two aiter
+  builds (`aiter_by_side`); ``--store``'s root as
   ``store``; ``--on-refusal``;
   ``--step-roofline``; ``--padding none``, which prices a replayed graph's
   real rows; ``--local-grants``, on unless ``--no-local-grants``, which gives
-  grants their ceilings; ``--wide-local-grants``, off unless given, which
-  widens them; ``--stream-bypass``, off unless given, which takes a decode
-  stream's events but its last past LP ``router``; ``--decode-lead``, off
-  unless given, which declares the decode lead's delays and promises
-  (`run.DECODE_LEAD`); ``--ids-by-ref``, off
-  unless given, which hands a prefill-decode run's prompt ids from prefill
-  to decode by reference; ``--select-serve``, off unless given, which
-  serves the authority's connections on one selector thread;
-  ``--rare-full-gc``, off unless given, which raises every simulated
-  process's generation-2 collection threshold (`run.rare_full_gc`).
+  grants their ceilings; ``--wide-local-grants``, on with local grants unless
+  ``--no-wide-local-grants``, which widens them; ``--stream-bypass``, off
+  unless given, which takes a decode stream's events but its last past LP
+  ``router``; ``--decode-lead``, off unless given, which declares the decode
+  lead's delays and promises (`run.DECODE_LEAD`); ``--store-paired``, on
+  with the decode lead and ``--mooncake-store`` unless ``--no-store-paired``,
+  which declares the Store's calls answered in pairs (`run.STORE_PAIRED`);
+  ``--ids-by-ref``, which
+  hands a prefill-decode run's prompt ids from prefill to decode by
+  reference, on unless ``--no-ids-by-ref`` where `prefill_decode` is told
+  every instance runs on this host, else off unless given, refused under a
+  chunked transfer (`run.spec`); ``--select-serve``, on unless
+  ``--no-select-serve``, which serves the authority's connections on one
+  selector thread; ``--rare-full-gc``, off unless given, which raises every
+  simulated process's generation-2 collection threshold (`run.rare_full_gc`).
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
 `prefill_decode` builds the one run file of a prefill and a decode instance,
-which `scripts/compass/deploy.sh` hands its clock authority and both instances.
+and `deployment` that of a `scripts/compass/deploy.sh run` deployment, which
+the script hands its clock authority and every instance, its bundle's export
+records and its bundle's check compares (`drive.bundle`).
 """
 
 import argparse
@@ -83,7 +96,8 @@ from atom.compass.artifacts import (
     machine_platform,
     member_name,
 )
-from atom.compass.backends.json_file import read_json
+from atom.compass.backends.json_file import copy_token, read_json
+from atom.compass.drive import shard_headers
 from atom.compass.fit.device import compose
 from atom.compass.fit.publish import RANK
 from atom.compass.run import memory
@@ -100,6 +114,10 @@ NOT_STEP_LAW = ("host", "host_fit", memory.LAW_MEMBER)
 #: A host entry's fields a side's run file holds one of, from the entry its
 #: instances pick (`_picked`).
 PICKED = ("hops", run.INGRESS)
+#: What a flag naming a fitted entry takes, and what ``--step-linear`` and
+#: ``--host-laws`` take beside it.
+FIT_OUT = "a fit's --out directory, the copy in it, or its token"
+LAW_FILE = ", or a law file"
 
 
 def add_arguments(parser) -> None:
@@ -107,12 +125,19 @@ def add_arguments(parser) -> None:
     # None of them names the step roofline alone, which `named_backend` checks.
     backend = parser.add_mutually_exclusive_group()
     for key in (run.STEP_STUB, *KINDS):
-        flag, stub = "--" + key.replace("_", "-"), key == run.STEP_STUB
-        many = {"action": "append"} if key == run.STEP_LINEAR else {}
-        backend.add_argument(flag, dest=key, metavar="FILE" if stub else "KEY", **many)
+        flag, given = "--" + key.replace("_", "-"), {}
+        if key in KINDS:
+            given = {"type": _copy_token(KINDS[key], flag), "help": FIT_OUT}
+        if key == run.STEP_LINEAR:
+            given |= {"action": "append", "help": FIT_OUT + LAW_FILE}
+        backend.add_argument(flag, dest=key, metavar="FILE", **given)
     backend.add_argument("--op-graph", dest=run.OP_GRAPH, action="store_true")
     parser.add_argument(
-        "--host-laws", metavar="KEY", action="append", help="a token or law file"
+        "--host-laws",
+        metavar="FILE",
+        action="append",
+        type=_copy_token(Kind.HOST_LAWS, "--host-laws"),
+        help=FIT_OUT + LAW_FILE,
     )
     parser.add_argument("--lmcache", metavar="FILE", help="the lmcache entry")
     for entry in ("lmcache_offload", "mooncake_store"):
@@ -129,27 +154,37 @@ def add_arguments(parser) -> None:
     parser.add_argument(
         "--local-grants", action=argparse.BooleanOptionalAction, default=True
     )
-    parser.add_argument("--wide-local-grants", action="store_true")
+    # Unset: wide grants follow --local-grants; ids go by reference where
+    # `prefill_decode` finds every frontend on the authority's host.
+    for flag in ("--wide-local-grants", "--ids-by-ref"):
+        parser.add_argument(flag, action=argparse.BooleanOptionalAction)
     parser.add_argument("--stream-bypass", action="store_true")
     parser.add_argument("--decode-lead", action="store_true")
-    parser.add_argument("--ids-by-ref", action="store_true")
-    parser.add_argument("--select-serve", action="store_true")
+    # Unset: on with the decode lead and a Store entry.
+    parser.add_argument("--store-paired", action=argparse.BooleanOptionalAction)
+    parser.add_argument(
+        "--select-serve", action=argparse.BooleanOptionalAction, default=True
+    )
     parser.add_argument("--rare-full-gc", action="store_true")
 
 
 def spec(args, store: ArtifactStore, across: bool = False):
     """The machine spec `args`' platform flags compose (`fit.device.compose`), at
     the stack and torch the entries the run prices with state, else at
-    `--stack`; entries and `--stack` that state two refuse, naming each.
-    `--network` is for a run across nodes (`across`), which refuses without
-    one."""
+    `--stack`; entries and `--stack` that state two refuse, naming each,
+    unless they differ in their aiter build alone in a run its sides read so
+    (`aiter_by_side`), whose platform is read at `--stack`. `--network` is for
+    a run across nodes (`across`), which refuses without one."""
     if bool(args.network) != across:
         raise ValueError(
             "a run across nodes reads a network file and names none"
             if across
             else f"--network {args.network}: a run on one node reads no network"
         )
-    stacks = _stacks(args, store) | ({"--stack": args.stack} if args.stack else {})
+    stated = _stacks(args, store)
+    if _by_side(args, stated):
+        return compose(args.device, store, args.ptl, args.stack, args.network)
+    stacks = stated | ({"--stack": args.stack} if args.stack else {})
     if len(set(stacks.values())) > 1:
         each = "; ".join(f"{name}: {stack}" for name, stack in stacks.items())
         raise ValueError(
@@ -158,6 +193,57 @@ def spec(args, store: ArtifactStore, across: bool = False):
         )
     stack = next(iter(stacks.values()), None)
     return compose(args.device, store, args.ptl, stack, args.network)
+
+
+def apart_by_aiter_alone(stacks) -> bool:
+    """Whether the stacks `stacks` (as `stack_of` writes them, ``rocm X /
+    aiter Y / rccl Z / torch T``) are alike once their aiter part is left out.
+    Their platform readings can still differ: a readings entry's FP4 GEMM rate
+    is the best of hipBLASLt, Triton and aiter's (`device_probe.probe`). A run
+    priced by step linear laws alone reads no field an aiter build sets: from
+    the platform it reads only the card's memory capacity and its links, whose
+    probes run no aiter kernel, and no compute rate, bandwidth curve or kernel
+    floor, while each side's step law carries the kernels it ran."""
+    rest = {
+        " / ".join(p for p in s.split(" / ") if not p.startswith("aiter "))
+        for s in stacks
+    }
+    return len(rest) == 1
+
+
+def aiter_by_side(args, store) -> bool:
+    """Whether the run `args` names reads each side's laws at its own aiter
+    build (`run.AITER_BY_SIDE`), its platform at `--stack`: a prefill and a
+    decode that ran two aiter builds, as DeepSeek-V4.1-Flash's c512 PD recipe
+    mounts one aiter overlay on each."""
+    return _by_side(args, _stacks(args, store))
+
+
+def _by_side(args, stated: dict) -> bool:
+    """`aiter_by_side` of the stacks `stated` (`_stacks`): the run is priced by
+    step linear laws, whose own stack each engine reads its laws at, with no
+    step roofline, which reads the card's compute rates; `--stack` is named,
+    and it and the entries state stacks apart by aiter alone.
+
+    A stopgap until #4515, under which each side reads the platform at its own
+    stack: it holds only while a step linear run reads no field a readings
+    entry sets on the card (`apart_by_aiter_alone`)."""
+    stacks = {*stated.values(), args.stack}
+    priced = getattr(args, run.STEP_LINEAR, None) and not args.step_roofline
+    return (
+        bool(args.stack and priced) and len(stacks) > 1 and apart_by_aiter_alone(stacks)
+    )
+
+
+def at_own_aiter(machine, values: dict):
+    """`machine` pinned to the aiter build an entry keyed by `values` states,
+    where its stack is apart from `machine`'s by aiter alone, else `machine`:
+    `spec` admits entries on two stacks only so (`aiter_by_side`)."""
+    stack = values.get("software_stack")
+    here = machine_platform(machine)["software_stack"]
+    if not stack or stack == here or not apart_by_aiter_alone({stack, here}):
+        return machine
+    return run.with_aiter(machine, run.aiter_of(stack))
 
 
 def _stacks(args, store) -> dict:
@@ -201,13 +287,16 @@ def named_backend(args) -> str:
 
 def build(args, atom_args, across: bool = False) -> dict:
     """The run file of `args`, parsed with `add_arguments`, for a server
-    started with ATOM's arguments `atom_args`, across nodes when `across`."""
+    started with ATOM's arguments `atom_args`, across nodes when `across`. A
+    model lacking a shard's header, which ATOM's config reads, refuses
+    (`shard_headers.refuse`)."""
     return _built(args, atom_args, across)[0]
 
 
 def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
     """`build`'s run file, its hops and ingress those of the host entry its
     `instances` pick (`_picked`), and that entry, {} without host laws."""
+    shard_headers.refuse(_engine_args(atom_args).model)
     named = named_backend(args)
     store = ArtifactStore(Path(args.store).resolve())
     picked = {}
@@ -220,8 +309,17 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
         "on_refusal": args.on_refusal,
         "step_roofline": args.step_roofline,
         run.LOCAL_GRANTS: args.local_grants,
-        run.WIDE_LOCAL_GRANTS: args.wide_local_grants,
-        run.IDS_BY_REF: args.ids_by_ref,
+        run.WIDE_LOCAL_GRANTS: (
+            args.local_grants
+            if args.wide_local_grants is None
+            else args.wide_local_grants
+        ),
+        run.STORE_PAIRED: (
+            args.decode_lead and bool(args.mooncake_store)
+            if args.store_paired is None
+            else args.store_paired
+        ),
+        run.IDS_BY_REF: args.ids_by_ref is True,
         run.SELECT_SERVE: args.select_serve,
         run.RARE_FULL_GC: args.rare_full_gc,
     }
@@ -229,6 +327,8 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
         out[run.STREAM_BYPASS] = True
     if args.decode_lead:  # so is this
         out[run.DECODE_LEAD] = True
+    if aiter_by_side(args, store):  # and this
+        out[run.AITER_BY_SIDE] = True
     # Read back as the runner reads it, so a spec it would refuse refuses
     # before a server starts.
     machine = run._machine(out)
@@ -275,6 +375,9 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
         # A run file's router_s makes it prefill-decode: `prefill_decode` writes it.
         out |= {k: v for k, v in picked.get("hops", {}).items() if k != "router_s"}
         if run.INGRESS in picked:
+            from atom.compass.ingress import refuse_other_ids
+
+            refuse_other_ids(picked[run.INGRESS], f"the host laws' {run.INGRESS}")
             out[run.INGRESS] = picked[run.INGRESS]
     if held := carried(priced_by(args)):
         out[memory.CARRIED] = held
@@ -283,6 +386,9 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
     for name in ("lmcache", "lmcache_offload", "mooncake_store"):
         if entry := getattr(args, name, None):
             out[name] = json.loads(Path(entry).read_text())
+    # A pipeline above one stage: its width, which each stage's LP names.
+    if (pp := _engine_args(atom_args).pipeline_parallel_size) > 1:
+        out["pipeline_parallel_size"] = pp
     return out, picked
 
 
@@ -313,14 +419,16 @@ def resolve(store, name: str, token: str, machine, atom_args) -> tuple:
     key = store.key_from_token(KINDS[name], token)
     if name == run.STEP_GRID:
         return {"store": str(store.root), **key.values}, _backend(store.read(key))
-    conditions = law_readings(key, machine, atom_args)
+    conditions = law_readings(key, at_own_aiter(machine, key.values), atom_args)
     entry = store.load(key, conditions=conditions, gates=GateState.of())
     engine_config = json.loads(key.values["engine_config"])
     law = {**_member(entry, "params"), "engine_config": engine_config}
     return law, _backend(entry)
 
 
-def prefill_decode(args, prefill_args, decode_args, kv_link, instances=None) -> dict:
+def prefill_decode(
+    args, prefill_args, decode_args, kv_link, instances=None, one_host=False
+) -> dict:
     """The run file `build` builds from `args` for one prefill and one decode
     instance, started with ATOM's arguments `prefill_args` and `decode_args`:
     each side's DP width read from its own, the prefill side's pipeline width
@@ -338,16 +446,23 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, instances=None) -> 
     starts in: `instances`' ``prefill`` and ``decode``, as `_picked` takes
     them, each by default one instance in this process's environment.
     A price list the prefill side names that is not the decode side's
-    refuses. With ``args.acceptance_record``, a decode record, it names the
-    record as ``compass run`` does, refusing what either instance would refuse
-    as it joins (`drive.run.joined_atom_args`)."""
+    refuses, as does either side's model lacking a shard's header (`build`).
+    With ``args.acceptance_record``, a decode record, it names the record as
+    ``compass run`` does, refusing what either instance would refuse
+    as it joins (`drive.run.joined_atom_args`). Without ``--ids-by-ref`` or
+    ``--no-ids-by-ref``, ids go by reference when `one_host`: every instance
+    starts on this host, whose tmpfs holds the authority's ids directory
+    (`run.ids_dir`), as `deploy.sh` starts them without ``--on``."""
     from atom.compass.drive.run import SIMULATED, joined_atom_args, side_args
 
     instances = instances or {}
     prefill_args = side_args("prefill", prefill_args, SIMULATED)
     decode_args = side_args("decode", decode_args, SIMULATED)
+    shard_headers.refuse(_engine_args(decode_args).model)
     across = kv_link == "inter_node"
     out, picked = _built(args, prefill_args, across, instances.get("prefill"))
+    if args.ids_by_ref is None:
+        out[run.IDS_BY_REF] = one_host
     if run.PRICE_LIST in out:
         decode = _price_list_key(decode_args, run._machine(out)).values
         if decode != out[run.PRICE_LIST]:
@@ -356,6 +471,9 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, instances=None) -> 
                 f"and the decode side's {decode}; one run file names one"
             )
     del out["data_parallel_size"]
+    # A pipelined prefill's width; the decode side runs one stage.
+    if (pp := out.pop("pipeline_parallel_size", 1)) > 1:
+        out[run.PREFILL_PP] = pp
     out[run.DP_WIDTHS["P"]] = _dp_width(prefill_args)
     out[run.DP_WIDTHS["D"]] = _dp_width(decode_args)
     if (stages := _engine_args(prefill_args).pipeline_parallel_size) > 1:
@@ -372,6 +490,63 @@ def prefill_decode(args, prefill_args, decode_args, kv_link, instances=None) -> 
         "router_s": picked.get("hops", {}).get("router_s"),
         "kv_link": kv_link,
     }
+
+
+def deployment_parser() -> argparse.ArgumentParser:
+    """`deploy.sh run`'s parser of its run flags: the run file's, and
+    ``--acceptance-record``, a decode record."""
+    parser = argparse.ArgumentParser(prog="deploy.sh run")
+    add_arguments(parser)
+    parser.add_argument("--acceptance-record", metavar="RECORD")
+    return parser
+
+
+def deployment(
+    args, prefill_args, decode_args, kv_link, instances, router, one_host=False
+) -> dict:
+    """The run file of a `deploy.sh run` deployment: `prefill_decode`'s, its
+    sides' `instances` each a list of ``(name, env)`` (`_picked`), every
+    instance on this host when `one_host`, with each side's count of
+    instances above one as ``prefill_instances`` or ``decode_instances``,
+    and ``router_in_s`` where the router, given the arguments `router`, runs
+    as LP ``router``: with ``--dp-aware``, or choosing among a side's
+    instances. It is ``ipc_s``'s hop where the run file states ``router_s``,
+    else half the floor (`run.HOP_FLOOR_S`): ``router_s`` is then the floor,
+    as ``ipc_s`` is with no host laws, and a hop into LP ``router`` must lie
+    below it, the router's whole hop still the floor."""
+    out = prefill_decode(args, prefill_args, decode_args, kv_link, instances, one_host)
+    counts = [len(instances[side]) for side in ("prefill", "decode")]
+    for side, count in zip(("prefill_instances", "decode_instances"), counts):
+        if count > 1:
+            out[side] = count
+    if "--dp-aware" in router or max(counts) > 1:
+        stated = out["router_s"] is not None
+        hop_in = run.hop(out, "ipc_s") if stated else run.HOP_FLOOR_S / 2
+        out.setdefault("router_in_s", hop_in)
+    return out
+
+
+#: ATOM's switch for a prefill's early answer, on unless set off.
+EARLY_HANDOFF_ENV = "ATOM_PD_EARLY_HANDOFF"
+
+
+def answers_early(instances, chunked: bool) -> bool:
+    """Whether a `deployment`'s prefill answers the router early, as ATOM
+    decides it: `EARLY_HANDOFF_ENV` on in each prefill instance's variables,
+    read as `atom.utils.envs` reads a flag, on unless 0, false, no, off or
+    empty, and no chunked transfer (`chunked`), whose producer offers no early
+    handoff (api_server.py ``kv_transfer_info_body``). Prefill instances that
+    differ refuse by name."""
+    said = set()
+    for _, env in instances["prefill"]:
+        raw = env().get(EARLY_HANDOFF_ENV, "1").strip().lower()
+        said.add(bool(raw) and raw not in ("0", "false", "no", "off"))
+    if len(said) > 1:
+        raise ValueError(
+            f"the prefill instances differ in {EARLY_HANDOFF_ENV}: every one "
+            "answers early or none does"
+        )
+    return said == {True} and not chunked
 
 
 def law_readings(key: Key, machine, atom_args):
@@ -448,6 +623,18 @@ def _dp_width(atom_args) -> int:
     return engine.data_parallel_size * ranks
 
 
+def gpus(atom_args) -> int:
+    """The GPUs ATOM's arguments run: TP x DP x PP x PCP, a rank on each.
+    Under DP attention each TP rank is a DP rank on the same GPU."""
+    engine = _engine_args(atom_args)
+    return (
+        engine.tensor_parallel_size
+        * engine.data_parallel_size
+        * engine.pipeline_parallel_size
+        * engine.prefill_context_parallel_size
+    )
+
+
 def _stated(value) -> dict:
     """The ``backend`` of a backend the run file states whole as `value`."""
     stated = json.dumps(value, sort_keys=True).encode()
@@ -489,6 +676,22 @@ def _price_list_key(atom_args, machine) -> Key:
 def _member(entry, stem: str):
     """`entry`'s `stem` member, as `fit` publishes one, read as JSON."""
     return json.loads(entry.read_member(stem, RANK, "json"))
+
+
+def _copy_token(kind: Kind, flag: str):
+    """The argparse type of `flag`, which names a `kind` entry: the token the
+    copy of one states, given a fit's ``--out`` or the copy there
+    (`json_file.copy_token`), so every reader of the flag resolves the store
+    entry as for the token; a token or a law file as given."""
+
+    def token(value: str) -> str:
+        try:
+            copied = copy_token(value, kind, flag)
+        except ValueError as refused:
+            raise argparse.ArgumentTypeError(str(refused)) from refused
+        return value if copied is None else copied
+
+    return token
 
 
 def _law_file(value: str) -> dict | None:

@@ -38,7 +38,7 @@ from atom.compass import clock_transport
 from atom.compass import run as compass_run
 from atom.compass.clock import ClockAuthority
 from atom.compass.run import handoff
-from atom.entrypoints.openai import protocol
+from atom.entrypoints.openai import api_server, protocol
 from atom.entrypoints.openai.protocol import (
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -54,21 +54,24 @@ def pristine(monkeypatch):
     test's bootstrap installed; each restored afterwards."""
     monkeypatch.setattr(Request, "json", inspect.unwrap(Request.json))
     monkeypatch.setattr(JSONResponse, "render", inspect.unwrap(JSONResponse.render))
+    for name in ("generate_async", "_submit_engine_requests"):
+        monkeypatch.setattr(api_server, name, inspect.unwrap(getattr(api_server, name)))
     adapter = TypeAdapter(protocol.PromptTokenIds)
     monkeypatch.setattr(protocol, "_PROMPT_TOKEN_IDS_ADAPTER", adapter)
 
 
 def _client() -> TestClient:
     """Decode's taking of a hand-off: the body read into ATOM's request
-    model, then its ids resolved."""
+    model, then its ids resolved, and answered as a list."""
     app = FastAPI()
 
     @app.post("/v1/chat/completions")
     async def chat(request: ChatCompletionRequest):
         try:
-            return {"ids": request.get_prompt_token_ids()}
+            ids = request.get_prompt_token_ids()
         except ValueError as e:
             return JSONResponse({"refused": str(e)}, status_code=400)
+        return {"ids": None if ids is None else list(ids)}
 
     return TestClient(app)
 
@@ -252,7 +255,8 @@ def test_a_prefill_or_decode_frontends_bootstrap_installs_its_own_side(
         authority.close()
     installed = {
         "D": isinstance(protocol._PROMPT_TOKEN_IDS_ADAPTER, handoff.CheckedIds),
-        "P": hasattr(JSONResponse.render, "__wrapped__"),
+        "P": hasattr(JSONResponse.render, "__wrapped__")
+        and hasattr(api_server.generate_async, "__wrapped__"),
     }
     assert installed == {"P": side == "P", "D": side == "D"}
     # Each side reads its request bodies (`test_prefill_body_read`).

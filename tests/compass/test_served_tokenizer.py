@@ -107,6 +107,54 @@ def test_on_a_run_encode_and_decode_advance_the_lp_clock(run_file, rt):
     )
 
 
+INGRESS = {"fixed_s": 1.0e-3, "per_byte_s": 9.0e-9, "workers": 16}
+
+
+def test_behind_an_ingress_the_prompt_encode_is_free_and_the_decode_is_charged(
+    monkeypatch, tmp_path, rt
+):
+    """A server behind an encoding ingress took each prompt's ids: the run
+    prices the encode on the traffic LP, so the server's own encode of the
+    client's body charges nothing, in ``encode``, ``encode_batch``, the segment
+    tokenizer's own work and its search alike; its decode still charges its
+    term."""
+    from tokenizers import AddedToken, Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import PreTrainedTokenizerFast
+
+    from atom.model_engine import segment_tokenizer
+
+    cls = segment_tokenizer.SegmentTokenizer
+    monkeypatch.setattr(cls, "_encode_cached", vars(cls)["_encode_cached"])
+    monkeypatch.setattr(
+        segment_tokenizer, "_shared_chars", segment_tokenizer._shared_chars
+    )
+    monkeypatch.setattr(segment_tokenizer, "_MIN_CACHED_CHARS", 0)
+    monkeypatch.setattr(segment_tokenizer, "_VERIFY_FIRST", 0)
+    _run_file(
+        monkeypatch, tmp_path, {"host": {"tokenizer": SEARCHED}, "ingress": INGRESS}
+    )
+    backend = Tokenizer(WordLevel({"a": 0, "b": 1, "c": 2}, unk_token="a"))
+    backend.pre_tokenizer = Whitespace()
+    backend.add_special_tokens([AddedToken("<sep>", special=True)])
+    tok = PreTrainedTokenizerFast(tokenizer_object=backend)
+    seg = cls.maybe_create(tok, 1 << 20)  # the engine is built before the wrap
+    compass_run.tokenizer(tok, None)
+
+    tok.encode("a b c")
+    tok._tokenizer.encode_batch(["a a", "b b b"])
+    # A two-segment prompt, then one sharing its first segment.
+    seg.encode("a a a<sep>b b")
+    seg.encode("a a a<sep>b b<sep>c")
+    assert rt.now == 0.0
+    tok.decode([0] * OUTPUT_TOKENS)
+    decode = SEARCHED["decode"]
+    assert rt.now == pytest.approx(
+        decode["fixed_s"] + OUTPUT_TOKENS / decode["tokens_per_s"]
+    )
+
+
 def test_with_no_run_file_the_tokenizer_is_left_as_it_is(monkeypatch):
     monkeypatch.delenv(compass_run.ENV, raising=False)
     tok = _Tokenizer()

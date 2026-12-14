@@ -13,6 +13,10 @@ A prefill vector may add `history`, Sum (N_KV - N_Q): the KV a chunk reads
 on its cached history, which a short chunk on a deep history pays apart from
 its attention arithmetic; then `cached_seqs`, its rows with cached context
 (N_KV above N_Q), each of which adds a cost whatever its history's length;
+then `short_hinge`, max(0, K - Sum N_Q), the tokens the chunk falls short of
+the vector's `short_knee` K: a MoE prefill reads every routed expert's weights
+until each expert's rows fill a tile, a floor a short chunk pays that the
+tokens term does not (`step_linear_fit.SHORT_HINGE_ENV`);
 and then `moe_rows`, the rows the data-parallel group's MoE gather carries
 (`BatchView.moe_rows`), which every rank's MoE runs on.
 After `moe_rows` it may add `serial_moe_rows`: `moe_rows` on a step the group did
@@ -150,6 +154,10 @@ segment is priced as if routing spread tokens evenly over the experts, which
 no feature carries. A run refuses a law whose `platform` differs from the one
 its spec states in any field, naming each and both values.
 
+A pipeline's law is one part per stage, each a law of its own, which prices
+that stage's work alone (`run.stage_part`): a backend built from a part states
+its `stage`, ``(rank, stages)``, which the runner holds to its own.
+
 A decode vector may add one MoE column over `n`, the real tokens the step's
 MoE runs on: a data-parallel group's gathered tokens (`BatchView.moe_tokens`),
 or on one rank, which has no `moe_rows`, the step's own; a data-parallel step
@@ -189,11 +197,14 @@ take at a different cost; `rowmod(1)` is Sum N_KV.
 
 A decode step that replays no graph (an eager runner, or a batch wider than
 the widest captured size) is the rung named `eager`, whose padding is zero.
-At that rung, under a law with no `eager` vector, a DP dummy forward and a decode
-while a peer prefills (`BatchView.dp_dummy`, `group_prefills`) cost 0 s, each
-under its treatment (`eager_beside_peer`), not refused. So does, at any rung
-the law holds no vector for, a decode-phase dummy every rank of its group runs
-(`idle_group_dummy`): a P/D producer's, whose decodes are all such steps.
+At any rung the law holds no vector for, `eager` included, a decode-phase dummy
+every rank of its group runs (`cost.idle_group`), a P/D producer's, whose
+decodes are all such steps, costs the law's `idle_group_s` under its treatment
+(`idle_group_dummy`), estimated and unvalidated; a law stating none refuses it
+there. At rung `eager`, under a law with no `eager` vector, any other DP dummy
+forward, beside a peer holding a request, and a decode while a peer prefills
+(`BatchView.dp_dummy`, `group_prefills`) cost 0 s, each under its treatment
+(`eager_beside_peer`), not refused.
 
 Every term is `estimated`, but a vector's stating `declared`, the origin of one
 fitted on another subject: those are `declared`, with that note, never validated.
@@ -257,6 +268,12 @@ over `[1, seqs]`; there neither its decode vectors nor its prefill vector
 price the draft, which on a middle chunk is the draft-KV pass its prefill
 vector prices.
 
+A prefill vector may state `copy_contention`, seconds per byte for each kind
+of copy (`copy_contention.KINDS`) its rank's GPU moves while a forward runs:
+no term of this backend's, which prices a view; the runner adds it to a
+prefill forward's device seconds over the copies its engine hands it
+(`copy_contention`, `runner.overrides`).
+
 The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
 
     {"provenance": "<what it was fitted on>",
@@ -264,6 +281,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
      "prefill": VECTOR,   # with a padding column, its "buckets"
      "decode": {"eager": VECTOR, "1": VECTOR, "2": VECTOR, ...},
      "moe_routing": {"experts": E, "top_k": K},   # with a moe_experts column
+     "idle_group_s": s,   # optional, seconds > 0: an idle DP group's dummy step
      "draft": {"provenance": ..., "prefill": VECTOR, "decode": {...},
                "propose": VECTOR, "draft_kv": VECTOR,   # propose: optional "tokens"
                "short_propose": VECTOR,     # with "below": tokens
@@ -278,6 +296,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
               "short_tokens": k,  # a prefill vector with a `short` coefficient only
               "ranks": n,     # a prefill vector with a `GATHER_COLUMNS` column only
               "min_spread": f,  # a prefill vector with `moe_imbalance` or `uneven_rows` only
+              "copy_contention": {"seconds_per_byte": {kind: s}, ...},  # prefill only, optional
               "declared": "<where it was fitted>",  # optional
               "held_out": {"hull": HULL, "bands": {<band>: ERRORS, ...}}}  # optional
 
@@ -294,16 +313,21 @@ another over the fit to it.
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Mapping
 
 from atom.compass.backends.base import CostBackend, Granularity
+from atom.compass.backends.copy_contention import LAW_KEY as CONTENTION_KEY
+from atom.compass.backends.copy_contention import law_entry
 from atom.compass.backends.cost import (
     DP_DUMMY_NO_DRAFT,
+    IDLE_GROUP,
     CostTerm,
     StepCost,
     dp_dummy_no_draft,
     eager_beside_peer,
+    idle_group,
     idle_group_dummy,
 )
 from atom.compass.backends.hull import Hull
@@ -335,6 +359,7 @@ KDA_CHUNK = 32
 PREFILL_EXTRA = (
     "history",
     "cached_seqs",
+    "short_hinge",
     "moe_rows",
     "serial_moe_rows",
     "cold_peer_rows",
@@ -481,6 +506,14 @@ class _Vector:
                 raise ValueError(
                     f"the {name} vector carries short and states its short_tokens as "
                     f"{self.short!r}, not a positive token count"
+                )
+        self.knee = None
+        if "short_hinge" in features:
+            self.knee = spec.get("short_knee")
+            if not isinstance(self.knee, int) or self.knee < 1:
+                raise ValueError(
+                    f"the {name} vector carries short_hinge and states its "
+                    f"short_knee as {self.knee!r}, not a positive token count"
                 )
         self.buckets = None
         if "padding" in features:
@@ -858,7 +891,7 @@ def serial_passes(view: BatchView, passes: int) -> list[tuple]:
     """The `PREFILL` features of each of a serial drafter's `passes` draft
     forwards over `view`'s step: the first runs the step's own rows; each
     later one a row a request, at its context, run at `view.draft_bs` rows
-    where the drafter pads them to a draft graph's batch."""
+    where the view states the step's batch the drafter pads them to."""
     first = view.requests
     later = tuple(RequestShape(1, r.context_tokens, True) for r in first)
     rows = len(later) if view.draft_bs is None else view.draft_bs
@@ -888,10 +921,24 @@ class StepLinearLaw:
                 "parallel layout it was fitted at"
             )
         self.prefill = None
+        # The prefill vector's copy contention, {kind: seconds per byte}, or
+        # None (`copy_contention`): what the runner adds to a prefill forward.
+        self.copy_contention = None
         if "prefill" in law:
             prefill = law["prefill"]
             extra = [f for f in PREFILL_EXTRA if f in prefill["coefficients"]]
             self.prefill = _Vector("prefill", PREFILL + tuple(extra), prefill)
+            self.copy_contention = law_entry(prefill.get(CONTENTION_KEY))
+        # A pipelined prefill's later stages, each its own prefill vector fitted on
+        # its own record (`compass fit steps --stage-record`); `prefill` is stage 0's.
+        self.stage_prefill = {
+            int(stage): _Vector(
+                f"stage {stage} prefill",
+                PREFILL + tuple(f for f in PREFILL_EXTRA if f in spec["coefficients"]),
+                spec,
+            )
+            for stage, spec in (law.get("stage_prefill") or {}).items()
+        }
         self.decode = {
             None if rung == EAGER else int(rung): _Vector(
                 f"decode rung {rung}",
@@ -909,7 +956,29 @@ class StepLinearLaw:
                 "a decode vector carries moe_experts and the law states no "
                 "moe_routing, the experts and top-k it is counted over"
             )
+        idle = law.get(IDLE_GROUP)
+        if idle is not None and (
+            isinstance(idle, bool)
+            or not isinstance(idle, (int, float))
+            or not 0.0 < idle < math.inf
+        ):
+            raise ValueError(
+                f"the law's {IDLE_GROUP} is {idle!r}; it is an idle DP group's "
+                "dummy step, a positive number of seconds"
+            )
+        self.idle_group = idle
         self.draft = StepLinearLaw(law["draft"]) if "draft" in law else None
+        # A pipelined producer's draft law prices its drafter's draft-K/V pass on the stage that runs it, the last
+        # (`draft_stage`, fit steps --stage-draft); any other stage runs no drafter (`no_drafter`, `at_stage`).
+        self.draft_stage = law.get("draft_stage")
+        if self.draft_stage is not None and (
+            type(self.draft_stage) is not int or self.draft_stage < 1 or self.draft is None
+        ):
+            raise ValueError(
+                f"the law states draft_stage {self.draft_stage!r}; a pipeline stage past 0 "
+                "whose drafter its draft law prices, beside a draft law"
+            )
+        self.no_drafter = False
         self.propose = law.get("propose") and _Vector(
             "propose", _propose_features(law["propose"]), law["propose"]
         )
@@ -953,12 +1022,34 @@ class StepLinearLaw:
             )
 
 
+def _at_stage(self, stage: int) -> "StepLinearLaw":
+    """This law at pipeline stage `stage`: that stage's prefill vector where the
+    law states one (`stage_prefill`), else this law's; under a `draft_stage`,
+    any other stage with no draft law and `no_drafter` set: it runs no drafter."""
+    vector = self.stage_prefill.get(int(stage or 0))
+    elsewhere = self.draft_stage is not None and int(stage or 0) != self.draft_stage
+    if vector is None and not elsewhere:
+        return self
+    staged = copy.copy(self)
+    if vector is not None:
+        staged.prefill = vector
+    if elsewhere:
+        staged.draft, staged.no_drafter = None, True
+    return staged
+
+
+StepLinearLaw.at_stage = _at_stage
+
+
 class StepLinearBackend(CostBackend):
     """Prices a step as its features times the law's coefficients, one term each."""
 
-    def __init__(self, law: StepLinearLaw, dp: int = 1) -> None:
+    def __init__(
+        self, law: StepLinearLaw, dp: int = 1, stage: tuple[int, int] | None = None
+    ) -> None:
         self.law = law
         self.dp = dp
+        self.stage = stage
         self.treatments = (UNIFORM_ROUTING,) if dp > 1 else ()
 
     @property
@@ -995,12 +1086,18 @@ class StepLinearBackend(CostBackend):
                 "a step mixing prefill and decode rows; "
                 "the law prices a step of one kind",
             )
-        beside = eager_beside_peer(batch_view, SOURCE)
-        if beside is not None and None not in self.law.decode:
-            return beside
-        idle = idle_group_dummy(batch_view, self.dp, SOURCE)
+        idle = idle_group_dummy(
+            batch_view, self.dp, self.law.idle_group, self.law.fitted_on, SOURCE
+        )
         if idle is not None and batch_view.capture_rung not in self.law.decode:
             return idle
+        beside = eager_beside_peer(batch_view, SOURCE)
+        if (
+            beside is not None
+            and None not in self.law.decode
+            and not idle_group(batch_view, self.dp)
+        ):
+            return beside
         terms, kv = self._terms(self.law, batch_view, "")
         drafts, treatments = [], self.treatments
         if self.law.draft is not None:
@@ -1040,6 +1137,8 @@ class StepLinearBackend(CostBackend):
                 counts += (sum_context(prefill) - sum_tokens(prefill),)
             if "cached_seqs" in vector.features:
                 counts += (cached_seqs(prefill),)
+            if "short_hinge" in vector.features:
+                counts += (max(0, vector.knee - sum_tokens(prefill)),)
             if "moe_rows" in vector.features:
                 if batch_view.moe_rows is None:
                     raise self._refuse(batch_view, "no MoE gather rows on this step")

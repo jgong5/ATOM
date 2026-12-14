@@ -9,7 +9,9 @@ law file; ATOM's arguments resolve it in this process, changed by each of
 `compass run` and `deploy.sh` are one stub that records each start and
 answers, or, under `--fake-eplb`, raises the simulated runner's own refusal
 of a `-tp 8` that starts fewer workers into its server log, logs its stop after
-it and leaves as `compass run` does, or, under ``STUB_STALL``, never answers.
+it and leaves as `compass run` does, or, under ``STUB_STALL``, never answers;
+but where a test runs the real `deploy.sh` under `test_deploy_sh`'s planted
+instances and router.
 """
 
 import itertools
@@ -17,6 +19,8 @@ import json
 import os
 import shlex
 import shutil
+import signal
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,13 +29,20 @@ import platforms
 import pytest
 from test_advice_reuse import COVERED, law, law_file, past, resolved_here
 from test_capture_v4_pro import CONFIG as V4_PRO
+from test_deploy_sh import (  # noqa: F401  (planted is a fixture)
+    _tree_commit,
+    _until,
+    planted,
+    router_hop,
+)
 from test_memory_readings import publish_readings
+from test_mooncake_store_lp import ENTRY, STORE
 from test_run_lacking import served
 from test_run_step_grid import DOCUMENT, deployment
 
 from atom.compass import cli
 from atom.compass import run as compass_run
-from atom.compass.advice import check
+from atom.compass.advice import check, space
 from atom.compass.artifacts import Kind
 from atom.compass.bench import ops
 from atom.compass.drive import reuse
@@ -83,6 +94,11 @@ REFUSED = (
 )
 #: The network the 1P1D candidates read.
 NETWORK = "crs005-013-ionic"
+#: Cell X's sides: prefill TP2 and decode TP4, each with DP attention.
+CELL_X = {
+    "prefill": {"args": {"--tensor-parallel-size": 2, "--enable-dp-attention": True}},
+    "decode": {"args": {"--tensor-parallel-size": 4, "--enable-dp-attention": True}},
+}
 #: The check's child and the resolution it runs, which the fixture keeps here.
 CHILD, DECLARED = ops._child, drive_run._declared
 #: Why Compass refuses `compass_refusing`'s side.
@@ -154,10 +170,17 @@ def stubbed(tmp_path, monkeypatch):
     return r
 
 
-def advise(tmp_path, dimensions: dict, out: str | None = None, **machine) -> dict:
+def advise(
+    tmp_path,
+    dimensions: dict,
+    out: str | None = None,
+    calibration_config: str | None = None,
+    **machine,
+) -> dict:
     """`compass advice` on `dimensions`' candidates at concurrencies 1 and 4,
-    on the suite's platform, with each of `machine`'s fields given, into OUT
-    `out`, `tmp_path`'s ``out`` when None; the states it writes there."""
+    on the suite's platform, with each of `machine`'s fields given, and the
+    side pairs' `calibration_config` when given, into OUT `out`, `tmp_path`'s
+    ``out`` when None; the states it writes there."""
     flags = platforms.flags(tmp_path / "store", DOCUMENT, tmp_path)
     machine = {k: v for k, v in machine.items() if v}
     space = {
@@ -173,6 +196,8 @@ def advise(tmp_path, dimensions: dict, out: str | None = None, **machine) -> dic
         "common": {"basis": "a recipe"},
         "dimensions": {"config": dimensions},
     }
+    if calibration_config:
+        space["calibration_config"] = calibration_config
     (tmp_path / "space.json").write_text(json.dumps(space))
     out = out or str(tmp_path / "out")
     cli.main(["advice", str(tmp_path / "space.json"), out])
@@ -454,7 +479,8 @@ def test_a_1p1d_start_gives_each_side_its_own_variables_as_its_instance_s_env(
     # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets; these variables none.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
     publish_readings(tmp_path / "store", stubbed.config)
-    where = law_file(tmp_path, law(stubbed))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    where = law_file(tmp_path, law(stubbed, relay=True))
     out = tmp_path / "out"
     # Sides that differ, on one node too, and a value holding whitespace.
     side = {
@@ -487,12 +513,121 @@ def test_a_1p1d_start_gives_each_side_its_own_variables_as_its_instance_s_env(
     assert [call["env"].get(k) for k in held] == [None, None, None]
 
 
+def test_1p1d_and_4p3d_over_one_side_pair_take_its_verdicts_and_start_every_instance(
+    tmp_path, stubbed, monkeypatch
+):
+    # A side's keys hold the AITER_LOG_LEVEL deploy.sh sets.
+    monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
+    publish_readings(tmp_path / "store", stubbed.config)
+    # The prefill side's host laws hold the relay a side pair's record times.
+    where = law_file(tmp_path, law(stubbed, relay=True))
+    out, entry = tmp_path / "out", str(tmp_path / "store.json")
+    sides = {
+        "mooncake_store": entry,
+        "prefill": {"args": {"--enable-tbo": True}, "env": {"STUB_PREFILL": "1"}},
+        "decode": {"env": {"STUB_SIDE": "the decode"}},
+    }
+    shapes = {shape: sides | {"deployment": shape} for shape in ("1p1d", "4p3d")}
+
+    found = advise(tmp_path, shapes)
+
+    assert [found[shape]["state"] for shape in shapes] == ["searchable"] * 2
+    # One instance a side judged: the same verdicts at every shape.
+    judged = json.loads((out / check.REUSE).read_text())["candidates"]
+    for n in (1, 4):
+        one, more = (judged[s]["points"][f"{s}-c{n}"] for s in shapes)
+        assert one == more
+    machine = json.loads((out / "candidates.json").read_text())["machine"]
+    model = ["--model", str(tmp_path)]
+    prefill = ["--prefill", "--env", "STUB_PREFILL=1", "--", *model, "--enable-tbo"]
+    decode = ["--decode", "--env", "STUB_SIDE=the decode", "--", *model]
+    # Each candidate's points run alike, so each starts once; one Store a point.
+    assert [call["argv"] for call in starts(tmp_path)] == [
+        [
+            *(str(out / f"starts/{shape}-c1"), "run"),
+            *("--device", machine["device"], "--ptl", machine["ptl"]),
+            *("--store", str(tmp_path / "store")),
+            *("--step-linear", where, "--host-laws", where),
+            *("--mooncake-store", entry, *prefill * x, *decode * y),
+            *("--router", "--", *check.ROUTER),
+        ]
+        for shape, x, y in (("1p1d", 1, 1), ("4p3d", 4, 3))
+    ]
+
+
+def test_a_4p3d_point_s_command_answers_through_deploy_sh_behind_the_router_lp(
+    tmp_path, planted  # noqa: F811
+):
+    env, _ = planted
+    env["PLANTED_BUILD"] = f"{_tree_commit()} clean"
+    entry = tmp_path / "store.json"
+    entry.write_text(json.dumps(ENTRY))
+    flags = platforms.flags(tmp_path / "store", DOCUMENT, tmp_path)
+    extra = json.dumps(STORE["kv_connector_extra_config"])
+    offload = {"ATOM_KV_OFFLOAD": "mooncake_store", check.EXTRA: extra}
+    common = {"basis": "cell X", "mooncake_store": str(entry), **CELL_X}
+    common["prefill"] = common["prefill"] | {"env": offload}
+    given = {
+        "model": str(tmp_path),
+        "machine": {"device": flags[1], "ptl": flags[3]},
+        "store": str(tmp_path / "store"),
+        "workload": {"traces": "/t.jsonl", "select": "agentx", "concurrency": [512]},
+        "slo": {},
+        "common": common,
+        "dimensions": {"shape": {"4p3d": {"deployment": "4p3d"}}},
+    }
+    (tmp_path / "space.json").write_text(json.dumps(given))
+    expansion = space.expand(tmp_path / "space.json")
+    (candidate,), (point,) = expansion["candidates"], expansion["points"]
+    d = tmp_path / "d"
+    command, _ = check.serving(
+        expansion["machine"], candidate, point, {"law": {}}, given["store"], d
+    )
+    # Its laws the step stub, with a host entry stating the router's hop.
+    stub = ["--step-stub", str(tmp_path / "stub.json"), *router_hop(tmp_path)]
+    words = ["bash", *map(str, command[:3]), *stub, *map(str, command[3:])]
+
+    script = subprocess.Popen(
+        words, env=env, cwd=tmp_path, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        _until(d / "server.json", script)
+        run = json.loads((d / "run_file.json").read_text())
+        router = json.loads((tmp_path / "router.json").read_text())["argv"]
+    finally:
+        script.send_signal(signal.SIGTERM)
+        said, _ = script.communicate(timeout=60)
+
+    assert script.returncode == 0, said
+    assert (run["prefill_instances"], run["decode_instances"]) == (4, 3)
+    assert run["mooncake_store"] == ENTRY
+    assert compass_run.ROUTER in compass_run.channel_table(run).registry.ids()
+    names, workers = [], []
+    for side, n in point["counts"].items():
+        for name in (f"{side}{k}" for k in range(n)):
+            # Each instance its side's ATOM arguments and variables.
+            seen = json.loads((d / f"{name}.argv.json").read_text())
+            assert seen[seen.index("--") + 1 : -2] == point["instances"][side]["args"]
+            ran = json.loads((d / f"{name}.env.json").read_text())
+            held = {k: ran.get(k) for k in offload}
+            assert held == (offload if side == "prefill" else dict.fromkeys(offload))
+            url = json.loads((d / name / "server.json").read_text())["url"]
+            names.append(name)
+            workers += [f"--{side}", url]
+    at = router.index("--pd-disaggregation")
+    assert router[at:] == ["--pd-disaggregation", *workers, *check.ROUTER]
+    written = json.loads((d / "run.json").read_text())
+    assert [i["name"] for i in written["instances"]] == names
+    print(shlex.join(words), "\nanswered:", *names, "behind the router LP")
+
+
 def test_a_1p1d_side_missing_readings_is_measured_on_the_connector_a_real_start_takes(
     tmp_path, stubbed, monkeypatch
 ):
     # The law is keyed under the AITER_LOG_LEVEL a side runs under.
     monkeypatch.setenv("AITER_LOG_LEVEL", "WARNING")
-    law_file(tmp_path, law(stubbed))
+    # The prefill side's host laws hold the relay a side pair's record times.
+    law_file(tmp_path, law(stubbed, relay=True))
     shutil.rmtree(tmp_path / "store" / Kind.MEMORY_READINGS.value)
 
     found = advise(tmp_path, {"p": {"deployment": "1p1d", "env": {"STUB_BOTH": "1"}}})
@@ -529,3 +664,106 @@ def test_a_tree_that_is_not_the_head_refuses_every_candidate_verbatim(
         }
     }
     assert starts(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "prefill, gpus",
+    [
+        (["-tp", "2", "-pcp", "2"], 4),
+        (["-tp", "2", "-pp", "4"], 8),
+        (["-tp", "8", "--enable-dp-attention"], 8),
+    ],
+    ids=["tp2-pcp2", "tp2-pp4", "dpa8"],
+)
+def test_a_point_s_ranks_count_every_gpu_each_of_its_instances_runs(prefill, gpus):
+    """Two prefill instances at `prefill` beside three TP1 decode instances."""
+    model = ["--model", "M"]
+    point = {
+        "instances": {
+            "prefill": {"args": [*model, *prefill], "env": {}},
+            "decode": {"args": model, "env": {}},
+        },
+        "counts": {"prefill": 2, "decode": 3},
+    }
+
+    assert check.ranks(point) == 2 * gpus + 3
+
+
+def _serving(tmp_path, laws: dict) -> tuple[list, dict]:
+    """What `check.serving` runs cell X's one 4p3d point under, its sides' law
+    verdicts `laws`, each naming the step and host laws ``s`` and ``h``."""
+    given = {
+        "model": "/m",
+        "machine": {"device": "mi355x", "ptl": "disabled"},
+        "store": "/store",
+        "workload": {"traces": "/t.jsonl", "select": "agentx", "concurrency": [8]},
+        "slo": {},
+        "common": {"basis": "cell X", "deployment": "4p3d", **CELL_X},
+        "dimensions": {"one": {"a": {}}},
+    }
+    (tmp_path / "space.json").write_text(json.dumps(given))
+    expansion = space.expand(tmp_path / "space.json")
+    (candidate,), (point,) = expansion["candidates"], expansion["points"]
+    verdicts = {"law": {s: {"run": ["s", "h"]} | v for s, v in laws.items()}}
+    return check.serving(
+        expansion["machine"], candidate, point, verdicts, "/store", tmp_path / "d"
+    )
+
+
+@pytest.mark.parametrize(
+    "decode, held, named",
+    [
+        (
+            "b",
+            {"run_switches": {}},
+            "its prefill side's by {a}, its decode side's by {b}",
+        ),
+        (
+            None,
+            {"run_switches": {}},
+            "its prefill side's by {a}, its decode side's by none",
+        ),
+        ("a", {"run_switches": {"X": 1}}, "{a}'s run_switches are no map of each"),
+        ("a", {"run_switches": ["X=1"]}, "{a}'s run_switches are no map of each"),
+    ],
+    ids=["two entries", "an entry and none", "a number", "a list"],
+)
+def test_a_p_d_point_runs_under_one_side_pair_entry_s_switches_or_is_refused_by_name(
+    tmp_path, decode, held, named
+):
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    for entry in (a, b):
+        entry.write_text(json.dumps({"tokens": ["s", "h"], **held}))
+    decoding = {"pair": str(tmp_path / f"{decode}.json")} if decode else {}
+    laws = {"prefill": {"pair": str(a)}, "decode": decoding}
+
+    with pytest.raises(ValueError) as refused:
+        _serving(tmp_path, laws)
+
+    assert named.format(a=a, b=b) in str(refused.value)
+
+
+def test_a_p_d_point_on_an_entry_naming_its_tokens_alone_runs_under_no_switch(
+    tmp_path, monkeypatch
+):
+    """An entry listing tokens alone, as one written before calibrations
+    wrote switches, adds no variable and refuses nothing, though the caller
+    exports a switch and a topology, which reach deploy.sh as before."""
+    entry = tmp_path / "a.json"
+    entry.write_text(json.dumps({"tokens": ["s", "h"]}))
+    monkeypatch.setenv("COMPASS_NIC_MODEL", "1")
+    monkeypatch.setenv("COMPASS_TOPOLOGY", str(tmp_path / "4p3d.json"))
+    laws = {side: {"pair": str(entry)} for side in ("prefill", "decode")}
+
+    _, env = _serving(tmp_path, laws)
+
+    assert env == {}
+
+
+def test_one_server_on_a_side_pair_s_law_runs_under_no_switch_of_its_entry(tmp_path):
+    entry = tmp_path / "a.json"
+    entry.write_text(json.dumps({"tokens": [], "run_switches": {"X": "1"}}))
+    verdicts = {"law": {"server": {"pair": str(entry)}}}
+
+    assert check.switches({"deployment": "single"}, verdicts) == {}
+    assert check.switches({"deployment": "1p1d"}, verdicts) == {"X": "1"}

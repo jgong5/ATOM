@@ -149,7 +149,7 @@ def test_a_verify_step_is_cut_at_forward_done_event_into_target_and_drafter(
     # embedding and LM head.
     names = [op["op"] for op in theirs]
     assert names.count(ATTENTION) == names.count(ARGMAX) == drafts
-    tables = [op for op in theirs if op["op"] == "aten.embedding.default"]
+    tables = [op for op in theirs if op["op"] == "aiter.replicated_embedding.default"]
     assert [op["args"]["weight"]["shape"][0] for op in tables] == [vocab] * drafts
 
 

@@ -195,9 +195,11 @@ def test_entries_that_state_two_stacks_refuse_naming_each(tmp_path):
         f"platform: {step}: rocm 7.2.4 / aiter f4e7c7509 / rccl 2.22.3 / torch "
         f"2.10.0; {host}: {B}"
     )
-    with pytest.raises(ValueError, match=f"--stack: {B}"):
+    # A --stack apart from the entries in more than their aiter build.
+    other = B.replace("rccl 2.22.3", "rccl 2.27.7")
+    with pytest.raises(ValueError, match=f"--stack: {other}"):
         runfile.spec(
-            parsed(tmp_path, "--step-linear", step, "--stack", B, *flags),
+            parsed(tmp_path, "--step-linear", step, "--stack", other, *flags),
             ArtifactStore(tmp_path / "store"),
         )
 

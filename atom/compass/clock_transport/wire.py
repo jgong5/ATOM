@@ -23,22 +23,39 @@ A message is a tuple, one of these shapes:
   above that also promises, `promises` being ``[(channel, t)]``; a
   ``("PROMISE", t, log, t_daemon, steps, ahead, rounds, promises)`` only
   promises, with its send log, and gets no reply (a decode lead's);
+* ``(kind, t, log, t_daemon, steps, ahead, rounds, promises, floor)`` -- a
+  request that also states a send floor (`ClockAuthority.on_request`'s
+  `floor`), its `promises` ``[]`` when it promises none;
 * ``("GRANT", G, released)`` -- the reply, `released` being
-  ``{channel: [(seq, arrival)]}`` and, when it has one, its ``ceiling``
+  ``{channel: [(seq, arrival)]}`` and, when it has them, its ``ceiling``,
+  ``wide`` and ``horizon``, and ``stopped`` for a stop's ``+inf`` grant
   (`Released`); ``("GRANT", G, released, k)`` also marks the end of client
   run `k`;
 * ``("REFUSED", error, reason, table)`` -- the request was refused; `error` names
   the exception the requester raises, and `table` is the LP table a `ClockAbort`
   carries, or ``None``.
 
-A frame is JSON with sorted keys and no spacing, so one message is one byte
-string in every process. ``+inf`` and ``-inf`` travel as those two strings: an
-idle LP asks for ``NER(+inf)``, and the bare ``Infinity`` Python would write is
-not JSON any other reader accepts. A NaN has no spelling and is refused where it
-would be written.
+A frame is JSON with sorted keys and no spacing, so one message is one JSON
+byte string in every process. ``+inf`` and ``-inf`` travel as those two
+strings: an idle LP asks for ``NER(+inf)``, and the bare ``Infinity`` Python
+would write is not JSON any other reader accepts. A NaN has no spelling and is
+refused where it would be written.
+
+Between Python peers a bind, a request or a grant may instead travel as a
+binary frame (`pack`): the message tuple in `marshal`'s form, a grant's
+releases as a plain dict beside its ceiling and an LP as its name, which never
+starts with the ``{`` every JSON frame starts with, so `decode` reads either. A
+peer that binds with a binary frame is answered in them (`service`); a refusal
+and a bind's answer stay JSON. `decode` checks a binary frame's shape and
+fields but for a request's steps, which the authority checks as it replays
+them, and a grant's releases, which only the authority writes; `pack` checks a
+grant's time and ceiling, and leaves a request's to the authority's checks.
+Equal messages need not be equal binary frames: marshal writes a
+back-reference where one object appears twice in a message.
 """
 
 import json
+import marshal
 import math
 
 from atom.compass.clock import (
@@ -79,17 +96,27 @@ def encode(message: tuple) -> bytes:
         raise MalformedMessage(f"{message!r} is not a message: {fault}") from fault
 
 
+def pack(message: tuple) -> bytes:
+    """The binary frame for `message`, a bind, a request or a grant."""
+    try:
+        return _PACK[message[0]](message)
+    except (AttributeError, LookupError, TypeError, ValueError) as fault:
+        raise MalformedMessage(f"{message!r} is not a message: {fault}") from fault
+
+
 def decode(frame: bytes) -> tuple:
-    """The message `frame` carries. Refuses anything that is not one."""
+    """The message `frame` carries, JSON or binary. Refuses anything that is not one."""
     if not isinstance(frame, (bytes, bytearray)):
         raise MalformedMessage(
             f"a frame is bytes, got {type(frame).__name__}; a carrier moves "
             "encoded frames, never message objects"
         )
     try:
+        if frame[:1] != b"{":
+            return _unpacked(marshal.loads(frame))
         body = json.loads(frame, parse_constant=_refuse_bare_constant)
         return _DECODE[body["kind"]](body)
-    except (LookupError, TypeError, ValueError) as fault:
+    except (EOFError, LookupError, TypeError, ValueError) as fault:
         raise MalformedMessage(f"{bytes(frame)!r} is not a message: {fault}") from fault
 
 
@@ -140,7 +167,7 @@ def _row_in(fields: list) -> LpRow:
 
 
 def _request_out(
-    kind, t, log, t_daemon, steps=(), ahead=False, rounds=(), promises=()
+    kind, t, log, t_daemon, steps=(), ahead=False, rounds=(), promises=(), floor=None
 ) -> dict:
     body = {
         "kind": kind,
@@ -156,6 +183,8 @@ def _request_out(
         body["rounds"] = [_out(r) for r in rounds]
     if promises:
         body["promises"] = [[_channel(c), _out(p)] for c, p in promises]
+    if floor is not None:
+        body["floor"] = _out(floor)
     return body
 
 
@@ -166,16 +195,20 @@ def _request_in(body) -> tuple:
         [_entry(*e) for e in body["log"]],
         _in(body["t_daemon"]),
     )
-    if not {"steps", "ahead", "rounds", "promises"} & body.keys():
+    if not {"steps", "ahead", "rounds", "promises", "floor"} & body.keys():
         return request
     steps = [_step(*s) for s in body.get("steps", ())]
     request += (steps, body.get("ahead") is True)
-    if not {"rounds", "promises"} & body.keys():
+    if not {"rounds", "promises", "floor"} & body.keys():
         return request
     request += ([_in(r) for r in body.get("rounds", ())],)
-    if "promises" not in body:
+    if not {"promises", "floor"} & body.keys():
         return request
-    return (*request, [(_channel(c), _in(p)) for c, p in body["promises"]])
+    # A send floor rides after the promises slot, empty when it promises none.
+    request += ([(_channel(c), _in(p)) for c, p in body.get("promises", ())],)
+    if "floor" not in body:
+        return request
+    return (*request, _in(body["floor"]))
 
 
 def _channel(name) -> str:
@@ -245,6 +278,12 @@ def _grant_out(_, g, released, *ended) -> dict:
         (body["ended"],) = ended
     if getattr(released, "ceiling", None) is not None:
         body["ceiling"] = _out(released.ceiling)
+    if getattr(released, "wide", None) is not None:
+        body["wide"] = _out(released.wide)
+    if getattr(released, "horizon", None) is not None:
+        body["horizon"] = _out(released.horizon)
+    if getattr(released, "stopped", False):
+        body["stopped"] = True
     return body
 
 
@@ -255,6 +294,12 @@ def _grant_in(body) -> tuple:
     )
     if "ceiling" in body:
         released.ceiling = _in(body["ceiling"])
+    if "wide" in body:
+        released.wide = _in(body["wide"])
+    if "horizon" in body:
+        released.horizon = _in(body["horizon"])
+    if body.get("stopped") is True:
+        released.stopped = True
     ended = (body["ended"],) if "ended" in body else ()
     return (GRANT, _in(body["G"]), released, *ended)
 
@@ -273,4 +318,108 @@ _DECODE = {
     GRANT: _grant_in,
     REFUSED: _refused_in,
     **dict.fromkeys(REQUESTS, _request_in),
+}
+
+_NUMBERS = (float, int)
+
+
+def _number(value) -> float:
+    if type(value) not in _NUMBERS:
+        raise TypeError(f"{value!r} is not a number of seconds")
+    return float(value)
+
+
+def _bind_packed(_, lp, member=None) -> tuple:
+    return (BIND, lp.name) if member is None else (BIND, lp.name, _member(member))
+
+
+#: A grant's fields past its ceiling that a binary frame carries in a trailing
+#: dict, present only when the grant has one (`Released`'s ``wide`` and
+#: ``horizon``, and ``stopped`` only when true); a grant with none is the frame
+#: it was without them.
+_GRANT_EXTRAS = ("wide", "horizon")
+
+
+def _grant_packed(_, g, released, *ended) -> tuple:
+    ceiling = getattr(released, "ceiling", None)
+    if math.isnan(g) or ceiling is not None and math.isnan(ceiling):
+        raise ValueError(f"a grant's time and ceiling are never NaN: {g}, {ceiling}")
+    extras = {
+        k: v for k in _GRANT_EXTRAS if (v := getattr(released, k, None)) is not None
+    }
+    if getattr(released, "stopped", False):
+        extras["stopped"] = True
+    return (GRANT, g, dict(released), ceiling, *ended, *((extras,) if extras else ()))
+
+
+def _unpacked(message) -> tuple:
+    if type(message) is not tuple:
+        raise TypeError(f"a binary frame holds a tuple, not {type(message).__name__}")
+    return _UNPACK[message[0]](*message)
+
+
+def _bind_unpacked(_, lp, *member) -> tuple:
+    if len(member) > 1:
+        raise TypeError(f"a bind names an LP and at most one member, got {member!r}")
+    return (BIND, LpId(lp), *map(_member, member))
+
+
+def _grant_unpacked(_, g, released, ceiling, *ended) -> tuple:
+    extras = ended[-1] if ended and type(ended[-1]) is dict else {}
+    ended = ended[:-1] if extras else ended
+    if (
+        type(released) is not dict
+        or len(ended) > 1
+        or extras.keys() - {*_GRANT_EXTRAS, "stopped"}
+        or extras.get("stopped", True) is not True
+    ):
+        raise TypeError(
+            "a grant is (GRANT, G, {channel: releases}, ceiling[, run]"
+            "[, {wide, horizon, stopped}])"
+        )
+    out = Released(released)
+    out.ceiling = None if ceiling is None else _number(ceiling)
+    for k, v in extras.items():
+        setattr(out, k, v if k == "stopped" else _number(v))
+    return (GRANT, _number(g), out, *ended)
+
+
+def _request_unpacked(kind, t, log, t_daemon, *more) -> tuple:
+    """A request as `_request_in` reads one; its steps are the authority's to
+    check (`ClockAuthority._catch_up`)."""
+    if type(log) is not list or len(more) not in (0, 2, 3, 4, 5):
+        raise TypeError("a request is (kind, t, log, t_daemon[, steps, ahead, ...])")
+    for channel, seq, arrival in log:
+        if type(channel) is not str or type(seq) is not int:
+            raise TypeError(
+                f"{[channel, seq, arrival]!r} is not (channel, seq, arrival)"
+            )
+        _number(arrival)
+    if more:
+        steps, ahead, *later = more
+        later, floor = later[:2], later[2:]  # a send floor rides after promises
+        if type(ahead) is not bool or any(type(x) is not list for x in (steps, *later)):
+            raise TypeError(
+                f"{more!r} is not ([steps], ahead[, [rounds], [promises][, floor]])"
+            )
+        for r in later[0] if later else ():
+            _number(r)
+        for channel, at in later[1] if len(later) > 1 else ():
+            _channel(channel)
+            _number(at)
+        for f in floor:
+            _number(f)
+    return (kind, _number(t), log, _number(t_daemon), *more)
+
+
+_PACK = {
+    BIND: lambda message: marshal.dumps(_bind_packed(*message)),
+    GRANT: lambda message: marshal.dumps(_grant_packed(*message)),
+    **dict.fromkeys(REQUESTS, marshal.dumps),
+}
+
+_UNPACK = {
+    BIND: _bind_unpacked,
+    GRANT: _grant_unpacked,
+    **dict.fromkeys(REQUESTS, _request_unpacked),
 }

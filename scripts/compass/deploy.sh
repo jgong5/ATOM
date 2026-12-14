@@ -7,6 +7,8 @@
 # Atomesh router between them, beside the first prefill instance.
 #
 # Usage: deploy.sh OUT run|record <flags> --prefill [<own>] -- <ATOM args> [--prefill ...] --decode [<own>] -- <ATOM args> [--decode ...] --router -- <router args>
+#        deploy.sh B export <flags> --prefill ... --decode ... --router -- <router args>
+#        deploy.sh OUT run --bundle B [<per-run flags>] -- --model DIR
 #   OUT            the deployment's directory, absent or empty
 #   <flags>        run: `compass run`'s run-file flags: the backend, --device,
 #                  --ptl, --network across nodes,
@@ -45,15 +47,18 @@
 #                  `router`, refusing an ATOMESH not built from this tree,
 #                  and the run file gains `router_in_s`, each hop into it,
 #                  at `ipc_s`, borrowed: Atomesh logs no receipt to measure
-#                  its own from. run refuses --prefill and --decode, a worker more to
+#                  its own from; with no `router_s` stated, the router's hop
+#                  is the floor and `router_in_s` half of it
+#                  (`runfile.deployment`). run refuses --prefill and --decode, a worker more to
 #                  choose, and --max-concurrent-requests and
 #                  --rate-limit-tokens-per-second, a limiter on the wall
 #                  clock; it sets --request-timeout-secs,
-#                  --prepare-queue-timeout-ms and --prepare-timeout-ms
+#                  --prepare-queue-timeout-ms, --prepare-timeout-ms and
+#                  --prepare-queue-capacity
 #                  (`_lib.sh`: COMPASS_SIM_ROUTER_BOUNDS; with
 #                  COMPASS_SIM_ROUTER_LOG, a recorded router.log, also that
 #                  router's prepare pool: --prepare-workers,
-#                  --prepare-queue-capacity, --prepare-max-tokenize-bytes)
+#                  --prepare-max-tokenize-bytes)
 #                  and refuses the
 #                  caller's (compass_sim_router_refusal, which pd_sim.sh's
 #                  ROUTER_ARGS meets too); the caller switches the router's
@@ -65,6 +70,26 @@
 #                  and the frontend refuses it as arrived twice
 #   ATOMESH        the router binary (default atomesh)
 #   SEED           the router LP's seed (default 20260707, client.sh's)
+#   COMPASS_ROUTER_SEED_FROM_ORDER
+#                  1: with COMPASS_HARNESS_SEND_ORDER_SEED set, the router
+#                  LP's seed is atom.compass.drive.router_seed's draw of SEED
+#                  and that seed, so each send order seed also draws the
+#                  router's tie-breaks; unset or 0, or with no send order
+#                  seed, the router LP's seed is SEED (any other value exits 2)
+#   COMPASS_NIC_MODEL, COMPASS_STORE_OWNER_MODEL
+#                  run only: 1 turns the term on (atom/compass/kv/fabric.py),
+#                  frozen into the run file's `fabric` entry with the
+#                  topology file COMPASS_TOPOLOGY names (refused if unset)
+#                  and the parameter file COMPASS_FABRIC_PARAMS names (default
+#                  networks/pit2-mi355x-fabric-b12.json);
+#                  COMPASS_STORE_OWNER_MODEL_FORCE=1 runs the Store term's LP
+#                  path even where the topology lets it move nothing (an
+#                  identity check on the CAL layout)
+#   COMPASS_ROUTER_QUEUE
+#                  run only, with a router LP: 1 makes the router a queue
+#                  (atom/compass/drive/router_queue.py), frozen into the run
+#                  file's `router_queue` entry (COMPASS_ROUTER_QUEUE_PARAMS,
+#                  COMPASS_ROUTER_QUEUE_MODE wait|replace)
 #   WAIT_S         seconds each instance and the router have to answer, and
 #                  the deployment to leave once stopped: real, the prefill
 #                  instances to leave, then, from the decode instances' stop,
@@ -130,11 +155,32 @@
 # `across_nodes`, apart from `kv_link`. KV_EXTRA, a JSON object, is merged into
 # each real instance's Mooncake kv config, such as '{"protocol": "tcp"}' on a
 # node with no RDMA HCA; a simulated instance's connector takes none.
+# PREFILL_KV_EXTRA and DECODE_KV_EXTRA, JSON objects, are merged into that
+# side's kv config after KV_EXTRA, such as a decode's `pd_admission` (the M3.1
+# 1P1D recipe's) or a prefill's chunked-transfer settings, which a real
+# instance takes whole; a simulated one takes `SIM_KV_KEYS` among them, the
+# settings its connector honours as Mooncake's does (`pd_admission`, and the
+# chunked transfer's), and the script names on stderr each key it leaves out.
+# A prefill's `enable_chunked_transfer` true makes a simulated run's KV
+# transfer chunked: the run file's `kv_chunked`, its ids inline unless
+# --ids-by-ref (which the run refuses), and each instance's write-done notice
+# address (`compass_kv_write_done`), from a port block of its own. A --network
+# file whose KV link states a stage's serving (`serve_*`, opt-in) makes each
+# stage of a pipelined prefill serve its own writes: the run file's
+# `kv_serve`, a write-request and a write-done port a stage, the write-done
+# notice address (`compass_kv_write_done`) from a port block of its own. A
+# prefill that answers early, as ATOM reads ATOM_PD_EARLY_HANDOFF (on unless
+# 0) in this script's environment, then PREFILL_ENV, then the instance's own
+# --env, with no chunked transfer, makes it the run file's
+# `kv_early_handoff`, with those notice addresses; every prefill instance
+# answers early or none does (runfile.answers_early).
 # Each instance runs its
 # command, OUT/<name>.sh, which first writes its process id to OUT/<name>.pid;
 # one given --on as `PREFIX bash OUT/<name>.sh`, stopped as `PREFIX kill -TERM
 # <pid>`, a second command under the first, so srun inside an allocation takes
-# --overlap. --on on any instance makes the KV link inter_node. Each node
+# --overlap. --on on any instance makes the KV link inter_node, and, unless
+# --ids-by-ref, hands prompt ids from prefill to decode inline, not through a
+# file on this host (runfile.prefill_decode). Each node
 # other than this one that an --on prefix starts an instance on, named by the
 # address that instance's server.json URL gives (none for a loopback or
 # unspecified one, which the split takes as this node), has its CLOCK_MONOTONIC
@@ -157,10 +203,21 @@
 # DECODE_ENV), then its own (--env). A side's instances whose picks state other
 # hops or ingress exit 1 before any process starts, naming both: the run file
 # holds one of each a side (`runfile._picked`).
+#
+# export writes into B, absent or empty, the bundle that carries the run's
+# deployment to a machine with no GPU (atom/compass/drive/bundle.py): it starts
+# nothing, resolves each instance as `compass run --check prefill|decode`
+# resolves its side, under its own variables too, and refuses what the run
+# lacks, --on, whose uses are --kv-over-network and a side's variables, and a
+# run switch set. run --bundle B checks B, refusing --prefill, --decode,
+# --router and any other run flag but the per-run ones beside it, then runs the
+# deployment B holds as run, its files from B, the model directory DIR, under
+# the variables B records. `compass run --bundle B --check -- --model DIR`
+# checks B and stops.
 set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
-USAGE="usage: deploy.sh OUT run|record <flags> --prefill [<own>] -- <ATOM args> [--prefill ...] --decode [<own>] -- <ATOM args> [--decode ...] --router -- <router args>"
+USAGE="usage: deploy.sh OUT run|record|export <flags> --prefill [<own>] -- <ATOM args> [--prefill ...] --decode [<own>] -- <ATOM args> [--decode ...] --router -- <router args>, or deploy.sh OUT run --bundle B [<per-run flags>] -- --model DIR"
 bad() { echo "deploy: $1; $USAGE" >&2; exit 2; }
 fail() { echo "deploy: $1" >&2; exit 1; }
 push() { local -n into=$1; into+=("$2"); } # ARRAY WORD
@@ -168,9 +225,20 @@ quoted() { local -n words=$1; printf '%q ' "${words[@]}"; } # ARRAY: its words, 
 ROOT=$(compass_tree_root) || exit $?
 ARGV=("$0" "$@")
 (($# >= 2)) && [[ $1 != -* ]] || bad "no OUT"
-[[ $2 == run || $2 == record ]] || bad "the command after OUT is run or record"
+[[ $2 == run || $2 == record || $2 == export ]] || bad "the command after OUT is run or record, or export to write a bundle"
 OUT=$1 cmd=$2 state=flags seen= head=0 KV_OVER_NETWORK=0
 shift 2
+BUNDLE=(python3 -c 'import sys; from atom.compass.drive.bundle import deploy; deploy(sys.argv[1:])')
+# run --bundle B: the bundle's check, which then runs this script with the words
+# and variables it replays in place of its own.
+if [[ $cmd == run ]]; then
+    for word; do
+        case $word in
+        --bundle | --bundle=*) compass_env "$ROOT" && exec "${BUNDLE[@]}" replay "$OUT" "$@" ;;
+        -- | --prefill | --decode | --router) break ;;
+        esac
+    done
+fi
 # Instance i: its side, sides[i], prefill or decode; its ATOM arguments atom_i,
 # its own flags own_i and its --on prefix on_i.
 flags=() router=() sides=()
@@ -224,9 +292,25 @@ ATOMESH=${ATOMESH:-atomesh} ROUTER_LP=
 # A simulated router chooses among a side's instances as LP `router`, as a
 # --dp-aware one chooses among DP ranks.
 [[ $cmd == record ]] || { [[ " ${router[*]} " != *" --dp-aware "* ]] && ((NP == 1 && ND == 1)); } || ROUTER_LP=$ATOMESH
-if [[ $cmd == run ]]; then
+if [[ $cmd != record ]]; then
     why=$(compass_sim_router_refusal "$([[ -n $ROUTER_LP ]] && echo 1 || echo 0)" "${router[@]}")
     [[ -z $why ]] || bad "$why"
+fi
+[[ ${COMPASS_ROUTER_SEED_FROM_ORDER:-0} =~ ^[01]$ ]] || bad "COMPASS_ROUTER_SEED_FROM_ORDER=$COMPASS_ROUTER_SEED_FROM_ORDER is not 0 or 1"
+if [[ $cmd == export ]]; then
+    ((!any_on)) || fail "export refuses --on: --kv-over-network prices the KV on --network's link on one node, and a variable one side alone runs under goes in that side's variables, PREFILL_ENV or DECODE_ENV, or its instances' --env"
+    compass_env "$ROOT"
+    compass_require_tree "$ROOT" || exit $?
+    # Each instance's side and its own words, counted, its --env pairs among them.
+    handed=()
+    for i in "${!sides[@]}"; do
+        declare -n own=own_$i envs=env_$i
+        words=("${own[@]}")
+        for word in "${envs[@]}"; do words+=(--env "$word"); done
+        handed+=("${sides[i]}" ${#words[@]} "${words[@]}")
+        unset -n own envs
+    done
+    exec "${BUNDLE[@]}" export "$OUT" "$KV_OVER_NETWORK" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${#router[@]}" "${router[@]}" "${handed[@]}"
 fi
 for path in "$(realpath -m "$OUT")" "$ROOT" "$PWD"; do
     ((!any_on)) || [[ $(printf %q "$path") == "$path" ]] || bad "--on's prefix may parse $path again, which a shell would split or expand"
@@ -240,9 +324,17 @@ KV_LINK=intra_node ACROSS_NODES=0
 ((!any_on)) || KV_LINK=inter_node ACROSS_NODES=1
 ((!KV_OVER_NETWORK)) || KV_LINK=inter_node
 ((!ACROSS_NODES || !KV_OVER_NETWORK)) || bad "--kv-over-network keeps the decode on this node, and --on starts it on another"
-if [[ -n ${KV_EXTRA:-} ]]; then
-    python3 -c 'import json, sys; assert isinstance(json.loads(sys.argv[1]), dict)' "$KV_EXTRA" 2>/dev/null ||
-        bad "KV_EXTRA is no JSON object: $KV_EXTRA"
+for extra in KV_EXTRA PREFILL_KV_EXTRA DECODE_KV_EXTRA; do
+    [[ -z ${!extra:-} ]] ||
+        python3 -c 'import json, sys; assert isinstance(json.loads(sys.argv[1]), dict)' "${!extra}" 2>/dev/null ||
+        bad "$extra is no JSON object: ${!extra}"
+done
+# The side kv settings a simulated instance's connector honours.
+SIM_KV_KEYS="pd_admission enable_chunked_transfer chunked_admission_timeout_s"
+KV_CHUNKED=0
+if [[ -n ${PREFILL_KV_EXTRA:-} ]] && python3 -c 'import json, sys
+sys.exit(json.loads(sys.argv[1]).get("enable_chunked_transfer") is not True)' "$PREFILL_KV_EXTRA"; then
+    KV_CHUNKED=1
 fi
 read -ra prefill_env <<<"${PREFILL_ENV:-}"
 read -ra decode_env <<<"${DECODE_ENV:-}"
@@ -264,6 +356,10 @@ compass_env "$ROOT"
 compass_require_tree "$ROOT" || exit $?
 RUN_FILE= CLOCK=
 [[ $cmd == record ]] || RUN_FILE=$OUT/run_file.json
+ROUTER_SEED=${SEED:-20260707}
+if [[ -n $ROUTER_LP ]]; then
+    ROUTER_SEED=$(cd / && python3 -m atom.compass.drive.router_seed "$ROUTER_SEED") || bad "SEED=${SEED:-} is no router seed"
+fi
 # The ports, all held together so no two are the same: the router's and its
 # metrics', and each side's KV block. Simulated, both sides share one block of
 # write requests, one per prefill and decode rank pair, and the authority
@@ -271,19 +367,20 @@ RUN_FILE= CLOCK=
 # listeners take one per rank from its handshake port. The decode's handshake
 # port, the prefill's plus its ranks as the nightly's 1P1D launch gives it, is
 # not held: its listeners bind ports the kernel hands out.
-ports=$(python3 - $$ "$RUN_FILE" "$KV_LINK" "$ROUTER_LP" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${picks[@]}" <<'EOF'
-import argparse, functools, json, os, random, socket, subprocess, sys
+ports=$(DEPLOY_KV_CHUNKED=$KV_CHUNKED python3 - $$ "$RUN_FILE" "$KV_LINK" "$ACROSS_NODES" "$ROUTER_LP" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${#router[@]}" "${router[@]}" "${picks[@]}" <<'EOF'
+import functools, json, os, random, socket, subprocess, sys
 from pathlib import Path
 from atom.compass import run as compass_run
 from atom.compass.artifacts import ArtifactRefusal
-from atom.compass.drive import runfile, serve
+from atom.compass.drive import router_queue, runfile, serve
 from atom.compass.drive.run import side_env
+from atom.compass.kv import fabric as compass_fabric
 from atom.compass.spec import SpecRefusal
 
 # Python names a program read from stdin <stdin>, a file that a process this
 # one spawns to resolve a side's config would run as its main, and not find.
 globals().pop("__file__", None)
-script, run_file, kv_link, router_lp, prefix_s, np_, nd, *words = sys.argv[1:]
+script, run_file, kv_link, across, router_lp, prefix_s, np_, nd, *words = sys.argv[1:]
 np_, nd = int(np_), int(nd)
 def counted():
     """The next words, as many as the word before them says."""
@@ -291,7 +388,7 @@ def counted():
     n, *words = words
     taken, words = words[: int(n)], words[int(n) :]
     return taken
-flags, prefill, decode = counted(), counted(), counted()
+flags, prefill, decode, router_args = counted(), counted(), counted(), counted()
 held, room = [], serve.below_ephemeral(serve.DEPLOY_PORTS)
 def block(n):
     bases = range(room.start, room.stop - n + 1)
@@ -317,8 +414,7 @@ router, prometheus = block(1), block(1)
 if not run_file:
     # Real: each prefill instance's Mooncake handshake block, one port a rank;
     # each decode's, the first prefill's plus its ranks, then one more each.
-    engine = runfile._engine_args(prefill)
-    ranks = engine.data_parallel_size * engine.tensor_parallel_size * engine.pipeline_parallel_size
+    ranks = runfile.gpus(prefill)
     bases = [block(ranks) for _ in range(np_)]
     hand(router, prometheus, "-", "-", *bases, *(bases[0] + ranks + k for k in range(nd)))
 def variables(name, on, words):
@@ -335,22 +431,45 @@ def variables(name, on, words):
         env |= side_env(env)
     return env | dict(word.split("=", 1) for word in words)
 instances = {"prefill": [], "decode": []}
+# Each instance's variables as this script states them, its --on prefix's
+# environment aside: what `runfile.answers_early` reads ATOM_PD_EARLY_HANDOFF from.
+stated = {"prefill": [], "decode": []}
 while words:
     side, name, on, *words = words
-    instances[side].append((name, functools.partial(variables, name, on, counted())))
-parser = argparse.ArgumentParser(prog="deploy.sh run")
-runfile.add_arguments(parser)
-parser.add_argument("--acceptance-record", metavar="RECORD")
-args = parser.parse_args(flags)
+    own = counted()
+    instances[side].append((name, functools.partial(variables, name, on, own)))
+    stated[side].append((name, functools.partial(variables, name, "", own)))
+args = runfile.deployment_parser().parse_args(flags)
 try:
-    run = runfile.prefill_decode(args, prefill, decode, kv_link, instances)
-    for side, count in (("prefill_instances", np_), ("decode_instances", nd)):
-        if count > 1:
-            run[side] = count
+    run = runfile.deployment(args, prefill, decode, kv_link, instances, router_args, across == "0")
+    chunked = os.environ.get("DEPLOY_KV_CHUNKED") == "1"
+    if chunked:
+        run[compass_run.KV_CHUNKED] = True
+        # Its router drains prefill's reply, so no decode frontend would take
+        # ids by reference (run.spec): inline unless --ids-by-ref asks.
+        if args.ids_by_ref is None:
+            run[compass_run.IDS_BY_REF] = False
+    early = runfile.answers_early(stated, chunked)
+    if early:
+        run[compass_run.KV_EARLY_HANDOFF] = True
+        # Its table refuses what the run cannot serve, before any instance starts.
+        compass_run.channel_table(run)
+    # COMPASS_NIC_MODEL / COMPASS_STORE_OWNER_MODEL, frozen with the
+    # deployment's topology and the bench parameters (kv/fabric.py).
+    if (fab := compass_fabric.build_entry()) is not None:
+        run[compass_fabric.ENTRY] = fab
+    # A KV link that states a stage's serving (kv/transfer.py ServeModel): each
+    # prefill stage serves its own writes, a write-request and a write-done
+    # channel each (`kv_serve`).
+    serving = compass_run.kv_serves(run)
+    if serving:
+        run[compass_run.KV_SERVE] = True
     lookaheads = "-"
     if router_lp:
         run["router"] = compass_run.router_binary(router_lp)
-        run.setdefault("router_in_s", compass_run.hop(run, "ipc_s"))
+        # COMPASS_ROUTER_QUEUE (drive/router_queue.py).
+        if (rq := router_queue.build_entry(run)) is not None:
+            run[router_queue.ENTRY] = rq
         table = compass_run.channel_table(run)
         lookaheads = json.dumps({c.name: table.lookahead(c.name) for c in table.channels_from(compass_run.ROUTER)}, separators=(",", ":"))
 except (ValueError, OSError, subprocess.TimeoutExpired, ArtifactRefusal, SpecRefusal) as refused:
@@ -358,17 +477,24 @@ except (ValueError, OSError, subprocess.TimeoutExpired, ArtifactRefusal, SpecRef
 clock = block(1)
 # One write-request port a (prefill instance, decode instance, prefill rank,
 # decode rank), from one base every instance is given (`kv.connector`).
-base = block(np_ * nd * run["prefill_data_parallel_size"] * run["decode_data_parallel_size"])
+pairs = np_ * nd * run["prefill_data_parallel_size"] * run["decode_data_parallel_size"]
+# Serving stages: one a pair and prefill stage, for both blocks.
+stages = run.get(compass_run.PREFILL_PP, 1) if serving else 1
+base = block(pairs * stages)
+# Chunked or early: one write-done port a pair, which decode binds and prefill
+# connects to; serving: one a pair and stage, which each prefill stage
+# connects to.
+done = [block(pairs * stages)] * (np_ + nd) if chunked or serving or early else []
 run |= {"out_dir": str(Path(run_file).parent), "clock_endpoint": f"tcp://127.0.0.1:{clock}"}
 Path(run_file).write_text(json.dumps(run))
-hand(router, prometheus, clock, lookaheads, *[base] * (np_ + nd))
+hand(router, prometheus, clock, lookaheads, *[base] * (np_ + nd), *done)
 EOF
 )
 # Its last line; an import may print before it.
 # Then each instance's KV port, in instance order.
 read -ra drawn <<<"${ports##*$'\n'}"
 ROUTER_PORT=${drawn[0]} PROMETHEUS_PORT=${drawn[1]} CLOCK_PORT=${drawn[2]} LOOKAHEADS=${drawn[3]}
-KV_PORTS=("${drawn[@]:4}")
+KV_PORTS=("${drawn[@]:4:$((NP + ND))}") DONE_PORTS=("${drawn[@]:$((4 + NP + ND))}")
 
 pids=()
 instance_pid() { # I: instance I's command's process id, waiting up to PREFIX_S while its prefix runs
@@ -417,6 +543,7 @@ instance() { # I: write instance I's command, OUT/<name>.sh, and run it
     [[ ${sides[i]} == decode ]] || role=kv_producer several=$NP
     local kv="{\"kv_role\":\"$role\",\"kv_connector\":\"compass\",\"compass_kv_write_req\":\"tcp://127.0.0.1:${KV_PORTS[i]}\""
     ((several == 1)) || kv+=",\"compass_instance\":${index[i]}"
+    [[ $cmd != run || -z ${DONE_PORTS[i]:-} ]] || kv+=",\"compass_kv_write_done\":\"tcp://127.0.0.1:${DONE_PORTS[i]}\""
     kv+="}"
     if [[ $cmd == record ]]; then
         command=("$cmd" "${flags[@]}")
@@ -424,6 +551,16 @@ instance() { # I: write instance I's command, OUT/<name>.sh, and run it
         [[ -z ${KV_EXTRA:-} ]] || kv=$(python3 -c 'import json, sys
 print(json.dumps({**json.loads(sys.argv[2]), **json.loads(sys.argv[1])}))' "$kv" "$KV_EXTRA")
     fi
+    local side_extra=PREFILL_KV_EXTRA
+    [[ ${sides[i]} == prefill ]] || side_extra=DECODE_KV_EXTRA
+    [[ -z ${!side_extra:-} ]] || kv=$(python3 -c 'import json, sys
+kv, extra, keep = json.loads(sys.argv[1]), json.loads(sys.argv[2]), sys.argv[3].split()
+if sys.argv[4] == "run":
+    left = sorted(k for k in extra if k not in keep)
+    if left:
+        print(f"deploy.sh: {sys.argv[5]} leaves {left} out of a simulated instance", file=sys.stderr)
+    extra = {k: v for k, v in extra.items() if k in keep}
+print(json.dumps({**extra, **kv}))' "$kv" "${!side_extra}" "$SIM_KV_KEYS" "$cmd" "$side_extra")
     command+=("${own[@]}" --out "$OUT/$name" -- "${atom[@]}" --kv-transfer-config "$kv")
     # Its process id, which exec keeps; then this tree, checked, and the caller's directory.
     printf 'echo $$ >%q\n. %q && compass_env %q && compass_require_tree %q && cd %q &&\n    exec' \
@@ -478,7 +615,14 @@ ROUTER+=(--pd-disaggregation)
 for i in "${!sides[@]}"; do ROUTER+=("--${sides[i]}" "${urls[i]}"); done
 ROUTER+=("${router[@]}")
 router_env=()
-[[ -z $ROUTER_LP ]] || router_env=(ATOM_COMPASS_CLOCK_ENDPOINT="$CLOCK" ATOM_COMPASS_SEED="${SEED:-20260707}" ATOM_COMPASS_ROUTER_LOOKAHEADS="$LOOKAHEADS")
+[[ -z $ROUTER_LP ]] || router_env=(ATOM_COMPASS_CLOCK_ENDPOINT="$CLOCK" ATOM_COMPASS_SEED="$ROUTER_SEED" ATOM_COMPASS_ROUTER_LOOKAHEADS="$LOOKAHEADS")
+# The run file's router_queue entry, if any (COMPASS_ROUTER_QUEUE, drive/router_queue.py).
+if [[ -n $ROUTER_LP ]]; then
+    queue=$(python3 -c 'import json, sys
+q = json.load(open(sys.argv[1])).get("router_queue")
+print(json.dumps(q, separators=(",", ":")) if q else "")' "$RUN_FILE")
+    [[ -z $queue ]] || router_env+=(ATOM_COMPASS_ROUTER_QUEUE="$queue")
+fi
 if [[ -n $ROUTER_LP ]] && ((NP > 1 || ND > 1)); then
     # As pd_sim.sh gives them: the router LP's workers in `worker_order`'s
     # order as (URL, DP rank) pairs, and above one instance of a side each
