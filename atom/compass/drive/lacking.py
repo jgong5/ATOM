@@ -51,7 +51,9 @@ A prefill or decode instance's run reads a network file across nodes, as
 arguments a real start of it takes, where they are not the run's, and the
 environment the run's check set. Its step linear law and host laws are made
 by `deploy.sh record`, which records both sides together, and a fit of that
-side's records (`SIDE_LAW`): this check knows one side's arguments, and the
+side's records (`SIDE_LAW`), but the step linear law of a side above one
+prefill context-parallel rank, which is left to the designed calibration
+(`DESIGNED`): this check knows one side's arguments, and the
 side pair's `scripts/compass/pair/calibrate.sh` command, which takes both
 sides' (`pair_calibration`), is `compass advice`'s, which knows both.
 
@@ -133,7 +135,7 @@ AXIS = re.compile(r"` x `([^`]+)`")
 #: The script that takes a step linear law's records and fits it.
 CALIBRATE = Path(__file__).resolve().parents[3] / "scripts/compass/calibrate.sh"
 #: The designed calibration's guide, which a law at prefill context parallelism
-#: is left to: `calibrate.sh` makes none.
+#: is left to: `calibrate.sh` makes none, nor a fit of a side's records.
 DESIGNED = CALIBRATE.parent / "calib" / "README.md"
 #: Its directory when `--out` names none, in the current one.
 CALIBRATION_OUT = "cal"
@@ -234,6 +236,8 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
         made_by |= {
             k: SIDE_LAW.format(fit=f, side=SIDES[side]) for k, f in FITS.items()
         }
+        if designed := _designed(engine):
+            made_by[STEP_LINEAR] = f"no fit of this side's records: {designed}"
     elif STEP_LINEAR in flags:
         made_by[STEP_LINEAR] = calibration(out, atom_args, config)
     if stub := getattr(args, STEP_STUB):
@@ -633,12 +637,8 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
             "parts from its own work"
         }
     engine = runfile._engine_args(atom_args)
-    if (pcp := engine.prefill_context_parallel_size) > 1:
-        return {
-            "refused": f"it splits each prefill over {pcp} prefill context-parallel "
-            "ranks, whose step linear law is left to the designed calibration: "
-            f"{DESIGNED}"
-        }
+    if designed := _designed(engine):
+        return {"refused": designed}
     try:
         refuse_trace(atom_args)
         untraced = None
@@ -653,6 +653,18 @@ def calibrate_inputs(atom_args, config, env=None) -> dict:
         "rungs": records(_ladder(config), bound, width, False),
         "untraced": untraced,
     }
+
+
+def _designed(engine) -> str | None:
+    """Why the step linear law of a server on ATOM's parsed arguments `engine`
+    is left to the designed calibration (`DESIGNED`): it splits each prefill
+    over more than one prefill context-parallel rank; else None."""
+    if (pcp := engine.prefill_context_parallel_size) > 1:
+        return (
+            f"it splits each prefill over {pcp} prefill context-parallel ranks, "
+            f"whose step linear law is left to the designed calibration: {DESIGNED}"
+        )
+    return None
 
 
 def calibration(out, atom_args, config, store=None, env=None) -> str:
@@ -700,13 +712,17 @@ def pair_calibration(
     ``PREFILL_ENV`` or ``DECODE_ENV``; ``STORE_ENTRY`` is `entry`, the
     Mooncake Store's run-file entry, when given; each other of `PAIR_ENV` is
     stated or named as `CLIENT_ENV` is. A ValueError says why no command
-    serves: `calibrate_inputs` refusing a side; sides serving two models, or
-    taking more cards than one node holds, as a deployment across two nodes
-    does; no `config`, or one that names another architecture than the
-    model's ``config.json`` does."""
+    serves: `calibrate_inputs` refusing a side, which the other side is
+    recorded with and fitted beside; sides serving two models, or taking more
+    cards than one node holds, as a deployment across two nodes does; no
+    `config`, or one that names another architecture than the model's
+    ``config.json`` does."""
     for side, held in sides.items():
         if "refused" in held:
-            raise ValueError(f"the {side} side: {held['refused']}")
+            raise ValueError(
+                "it records both sides together and fits both sides' laws from "
+                f"those records, and the {side} side: {held['refused']}"
+            )
     prefill, decode = sides["prefill"], sides["decode"]
     if prefill["model"] != decode["model"]:
         raise ValueError(
