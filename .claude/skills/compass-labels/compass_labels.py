@@ -9,7 +9,7 @@ paths, and which labels an issue inherits -- stay prose in `SKILL.md`; they need
 a reader, not a rule.
 
 The module set is never hard-coded: `discover_modules` reads the current
-`atom/compass/` tree, so a module added or removed there is picked up with no
+`compass/` tree, so a module added or removed there is picked up with no
 edit here.
 """
 
@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-COMPASS_ROOT = REPO_ROOT / "atom" / "compass"
+COMPASS_ROOT = REPO_ROOT / "compass"
 
 DEV_PROCESS = "dev-process"
 MODULE_COLOR = "0E8A16"
@@ -40,7 +40,7 @@ def module_label(name):
 
 
 def discover_modules(compass_root=COMPASS_ROOT):
-    """Module directory names under `atom/compass/`: a subdirectory carrying a
+    """Module directory names under `compass/`: a subdirectory carrying a
     file other than `__init__.py`. Excludes dotfiles and `__pycache__`."""
     if not compass_root.is_dir():
         return []
@@ -66,7 +66,7 @@ def _flat_test_module(filename, modules):
 
 def _path_labels(path, modules):
     parts = path.split("/")
-    if path.startswith("atom/compass/") and len(parts) > 3 and parts[2] in modules:
+    if path.startswith("compass/") and len(parts) > 3 and parts[2] in modules:
         return {module_label(parts[2])}
     if path.startswith("tests/compass/"):
         if len(parts) > 3 and parts[2] in modules:
@@ -127,7 +127,7 @@ def _pr_files_and_title(repo, number):
 
 
 def _all_labels(modules):
-    labels = {module_label(m): "atom/compass/%s/ and its tests" % m for m in modules}
+    labels = {module_label(m): "compass/%s/ and its tests" % m for m in modules}
     labels.update(FIXED_MODULE_LABELS)
     labels[DEV_PROCESS] = DEV_PROCESS_DESCRIPTION
     return labels

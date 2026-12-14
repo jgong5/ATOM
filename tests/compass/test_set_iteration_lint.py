@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The set-iteration check, run over Compass and over a module written to break it.
 
-Over `atom/compass` the check has to be clean: that is the gate, and it reads
+Over `compass` the check has to be clean: that is the gate, and it reads
 code this file did not write. Over the seeded module it has to fire, and the
 whole of its report is pinned -- the text a future reader meets is the thing
 being delivered, not the exit code.
@@ -478,7 +478,7 @@ class TestTheSetIterationLint:
         assert report == f"set-iteration lint: clean over {len(scanned)} module(s)"
 
     def test_the_lp_runtime_is_clean_today(self):
-        """The LP runtime sits outside `atom/compass` and is on the simulated path."""
+        """The LP runtime sits outside `compass` and is on the simulated path."""
         assert SetIterationLint().check(atom.utils.clock.__file__) == (
             0,
             "set-iteration lint: clean over 1 module(s)",

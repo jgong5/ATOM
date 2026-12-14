@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """The `compass-labels` skill's path and title rules, against the head's real
-`atom/compass/` tree -- not a fixture, per the skill's own rule that the
+`compass/` tree -- not a fixture, per the skill's own rule that the
 module set is read from the tree, never hard-coded. The init-only exclusion
 alone uses a scratch tree: which real directories are init-only changes as
 modules ship.
@@ -37,7 +37,7 @@ def test_the_tree_s_modules_exclude_init_only_and_pycache_dirs(tmp_path):
 
 
 def test_an_atom_compass_path_gets_its_module_label():
-    assert compass_labels.labels_for(["atom/compass/clock/authority.py"], "") == {
+    assert compass_labels.labels_for(["compass/core/clock/authority.py"], "") == {
         "module: compass-clock"
     }
 
@@ -98,5 +98,5 @@ def test_a_path_outside_every_rule_gets_no_label():
 
 def test_several_paths_union_their_labels():
     assert compass_labels.labels_for(
-        ["atom/compass/clock/authority.py", "atom/compass/kv/connector.py"], ""
+        ["compass/core/clock/authority.py", "compass/engines/atom/kv/connector.py"], ""
     ) == {"module: compass-clock", "module: compass-kv"}

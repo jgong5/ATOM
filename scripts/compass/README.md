@@ -36,19 +36,19 @@ its header.
 | `compass` | either | The `compass` console script, run from this tree, for an image whose ATOM install has none. The stage-2 cell below runs it. |
 | `pd_sim.sh` | GPU container | A simulated 1P1D run: the standalone clock authority (`python -m atom.compass.run`), a prefill and a decode API server on the simulated KV connector, and `atomesh` in PD mode between them. `tests/compass/test_pd_slice.py` drives one request through it. Its variables are in its header. |
 | `deploy.sh` | GPU container; with `--on`, one per node | A prefill-decode deployment with `atomesh` between its instances: simulated, one `compass run` per instance, joined to the clock authority the script starts, or real, one `compass record` per instance. `--prefill` and `--decode` repeat for more instances of a side (xPyD), every instance of a side on the same ATOM arguments, named by index (`prefill0/`, `prefill1/`); simulated, the router then chooses among them as the run's router LP, and the split tells each transfer's prefill instance apart. `--on` starts an instance on another node through a command prefix (`ssh <host>`, `srun -w <host> ...`, or `spur exec <job> docker exec ...` as [the 005/013 pair](#a-1p1d-deployment-across-crsuse2-m2m-v3-005-and--013) runs it). Simulated with `--dp-aware` among the router's arguments, the router is the run's router LP, and `ATOMESH` must name an `atomesh` built from the tree being run (`cargo build --release` in `atom/mesh`); one built from other router source, as the containers' `/usr/local/bin/atomesh` is, is refused. `PREFILL_ENV` and `DECODE_ENV` set variables in one side's instances alone, written into each instance's command so `--on` carries them. A client drives it through `OUT/server.json` as it drives one server. Its usage is in its header. |
-| `encoding_ingress.py` | CPU, beside the router | The C1228 recipe's encoding ingress in front of atomesh (its argv `--processes 4 --workers 16 --queued 1280 --max-connections 2048 ...`): each chat request rendered and tokenized as ATOM's server does and sent on with `prompt_token_ids`, or with `--ids-b64 --splice-body` (the defaults under the DeepSeek-V4.1-Flash P/D recipe's `ATOM_FRONT_IDS_B64=1 ATOM_FRONT_SPLICE_BODY=1`) as ATOM #3854's `prompt_token_ids_b64` spliced into the client's body as it came, the stream relayed byte for byte, a client hang-up closing the upstream request. `--stamps STAMPS` writes each request's stages to `STAMPS.<pid>`, from which `compass fit ingress STAMPS [--skip N] [--form linear|solo-quadratic] [--metrics PROM] --out FILE` fits a simulated run's `ingress` term (`atom/compass/ingress.py`): an encode thread held `fixed_s + per_byte_s` a client body byte (`--form solo-quadratic`: `+ per_byte2_s` a byte squared, fitted on the encodes no other of their process overlapped), `workers` of them first come first served, and atomesh's parse of the forwarded body, `router_per_byte_s`, from its `/metrics` scraped after the last request; the term states the form of ids its stamps say the ingress sent (`ids`), and a run file whose ingress sends the other is refused. `compass fit host --ingress FILE` states the term in a host entry; a run whose host laws carry it has the traffic LP price the hop on the HTTP channel (DSV41_MI355.md, "The encoding ingress"). |
-| `parity_one_node.sh` | GPU container, two devices (eight for `CONFIG=dsv4-dpa8`) | The scheduling-parity test: one workload (`python -m atom.compass.parity.traffic`) on a real `-tp 2 --enable-dp-attention` server (`CONFIG=tp2-plain`: `-tp 2` alone; `CONFIG=dsv4-dpa8`: DeepSeek-V4-Pro's nightly `-tp 8 --enable-dp-attention --enable-tbo` server; `CONFIG=pp2`: `-tp 1 -pp 2`, each stage replayed from and compared on its own record) with the step record on, then on a simulated one whose steps each end when the real one's did (`atom/compass/parity/replay.py`; `step_stub` prices their device time into the cost record only), and `python -m atom.compass.parity` over the two records. With `STORE` unset it first runs `compass measure memory` on the real run's GPUs, flags and environment into `OUT_DIR/store`, under `LMCACHE=1` with an lmcache server of its own beside it, and the simulated run reads that store. The last lines are the real run's admission (send to response headers: minimum, median, maximum) and, per DP rank, the steps compared, the steps identical and the first divergence. Its variables are in its header. |
+| `encoding_ingress.py` | CPU, beside the router | The C1228 recipe's encoding ingress in front of atomesh (its argv `--processes 4 --workers 16 --queued 1280 --max-connections 2048 ...`): each chat request rendered and tokenized as ATOM's server does and sent on with `prompt_token_ids`, or with `--ids-b64 --splice-body` (the defaults under the DeepSeek-V4.1-Flash P/D recipe's `ATOM_FRONT_IDS_B64=1 ATOM_FRONT_SPLICE_BODY=1`) as ATOM #3854's `prompt_token_ids_b64` spliced into the client's body as it came, the stream relayed byte for byte, a client hang-up closing the upstream request. `--stamps STAMPS` writes each request's stages to `STAMPS.<pid>`, from which `compass fit ingress STAMPS [--skip N] [--form linear|solo-quadratic] [--metrics PROM] --out FILE` fits a simulated run's `ingress` term (`compass/pricing/step/ingress.py`): an encode thread held `fixed_s + per_byte_s` a client body byte (`--form solo-quadratic`: `+ per_byte2_s` a byte squared, fitted on the encodes no other of their process overlapped), `workers` of them first come first served, and atomesh's parse of the forwarded body, `router_per_byte_s`, from its `/metrics` scraped after the last request; the term states the form of ids its stamps say the ingress sent (`ids`), and a run file whose ingress sends the other is refused. `compass fit host --ingress FILE` states the term in a host entry; a run whose host laws carry it has the traffic LP price the hop on the HTTP channel (DSV41_MI355.md, "The encoding ingress"). |
+| `parity_one_node.sh` | GPU container, two devices (eight for `CONFIG=dsv4-dpa8`) | The scheduling-parity test: one workload (`python -m atom.compass.parity.traffic`) on a real `-tp 2 --enable-dp-attention` server (`CONFIG=tp2-plain`: `-tp 2` alone; `CONFIG=dsv4-dpa8`: DeepSeek-V4-Pro's nightly `-tp 8 --enable-dp-attention --enable-tbo` server; `CONFIG=pp2`: `-tp 1 -pp 2`, each stage replayed from and compared on its own record) with the step record on, then on a simulated one whose steps each end when the real one's did (`compass/engines/atom/parity/replay.py`; `step_stub` prices their device time into the cost record only), and `python -m atom.compass.parity` over the two records. With `STORE` unset it first runs `compass measure memory` on the real run's GPUs, flags and environment into `OUT_DIR/store`, under `LMCACHE=1` with an lmcache server of its own beside it, and the simulated run reads that store. The last lines are the real run's admission (send to response headers: minimum, median, maximum) and, per DP rank, the steps compared, the steps identical and the first divergence. Its variables are in its header. |
 | `PYTHONPATH=$T python -m atom.compass.detect.scenario` | either | The acceptance checks every simulated deployment's runs are held to, over the out_dirs of one run file run under different `PYTHONHASHSEED`: each run reached its finish with no refusal, the step tables are byte-identical, and each channel's messages were released to their receiver once each and none behind its clock. With `--record LP=DIR`, an engine LP's TAR rows must equal the timeline a constant step stub implies, computed from the parity record in `DIR` (`pd_sim.sh` writes one per side when `ATOM_COMPASS_PARITY_RECORD` is set). Prints each failure and exits 1. The vertical, DP, PD and PD-DP slices in `tests/compass/` hold their runs to it, with the traffic's outputs too. |
 | `http_intake.py` | GPU container, one real server | `HTTP_INTAKE=STAMPS REAL=1 CONCURRENCY=256 SESSIONS=256 AIPERF_EXTRA_ARGS="--trajectory-start-min-ratio 0 --trajectory-start-max-ratio 0" scripts/compass/cctraces_sim.sh RUN_FILE OUT`, aiperf stopped once the first turns are in, then `python3 scripts/compass/http_intake.py fit STAMPS`: the real server runs under the probe, which stamps each request body its event loop reads and each chat template it renders, and the fit prints the burst's `fixed_s` and `per_byte_s`, a `host` law entry's `http_intake` terms. While the server runs, the stamps are in a file in its temp directory, which `STAMPS.<pid>.local` names; its stop, its exit or a SIGTERM, appends them to STAMPS, the verbs refuse STAMPS until then, and a temp directory on NFS or CIFS refuses. A server that died first leaves the `.local` file, naming a path inside its container: while that container runs, `podman cp` the file out, append it to STAMPS and delete the `.local` file. A tmpfs `/tmp`, as QUICKSTART's container mounts, goes with the container's stop, and the run is taken again. A first-turn burst's bodies, short on messages, understate the per-byte rate, so gpu-40's law files stated the one `python3 scripts/compass/http_intake.py lone STAMPS PASSES` read over a lone run of a served DeepSeek-V4.1-Flash cell's own bodies to a server under the probe ([#2681](https://github.com/jgong5/ATOM/issues/2681)): the bodies sent one at a time, each once the one before has been read to its end, in PASSES passes of as many bodies each, the stamps cut to that phase; it prints the per-byte rate, the median over passes of each pass's Theil-Sen slope, with p10, p90 and the sha256, and `python3 scripts/compass/http_intake.py fit STAMPS 256 PER_BYTE_S` prints a burst's `fixed_s` at that rate, its span kept; those laws' `fixed_s` and `idle_s` were taken at that rate; they now state `compass fit host`'s, fitted on their own records' lone requests ([#3024](https://github.com/jgong5/ATOM/issues/3024), [#2846](https://github.com/jgong5/ATOM/issues/2846)). Check the GPUs are idle before and after. The law files' `host.hops.admission_s` is the transport floor, 0.54 ms on node 18: on one idle GPU, `python3 scripts/compass/http_intake.py serve STAMPS --model /root/models/Qwen3.8-27B --host 127.0.0.1 --server-port PORT -tp 1 --enforce-eager --max-model-len 8192`; once it logs `Uvicorn running`, `python3 -m atom.compass.parity.traffic PORT MODEL RECORD 64 8 0 0 1` (64 requests, one in flight: request 0 read to its end alone, the rest 8 s apart); stop the server, then `python3 scripts/compass/http_intake.py floor STAMPS RECORD/arrivals.json` prints the median it states, with p10, p90 and both inputs' sha256. On the same stamps, `python3 scripts/compass/http_intake.py idle STAMPS PER_BYTE_S`, with the burst's `per_byte_s`, prints the idle intake, the entry's `idle_s`, with p10, p90 and the sha256. With the server started under `ATOM_COMPASS_PARITY_RECORD=RECORD` too, `python3 scripts/compass/http_intake.py hops STAMPS RECORD/dp0.handoff.jsonl RECORD/arrivals.json` prints the ZMQ request hop (from request 1 on) and output hop and the SSE stream hop, each with p10, p90, N and the inputs' sha256; the law files' `host.hops` state the stream median as `stream_s`, and the ZMQ medians as `ipc_s` and `ipc_out_s` from a server started the same way but without `--enforce-eager` and with `--max-model-len 262144`, under `python3 -m atom.compass.parity.traffic PORT MODEL RECORD 64 4 0 0 0 20000`: request 0 asks for 20000 tokens and keeps the engine decoding while the rest are sent 4 s apart. A fresh container's first run spends its first minutes compiling kernels, so its probes find no engine decoding: measure on a later run. `kv_write_req_s` there is the p10 of `by_state.forward` from `python3 scripts/compass/http_intake.py pd STAMPS STEPS`, the KV write request from decode's send call to prefill's receipt for the receipts that found prefill inside a forward, off real 1P1D runs on two idle GPUs: `HTTP_INTAKE=STAMPS MODEL=/root/models/Qwen3.8-27B PREFILL_DP=1 DECODE_DP=1 PREFILL_GPUS=A DECODE_GPUS=B REQUESTS=64 GAP_S=0.3 LONG=20000 SERVER_ARGS="--max-model-len 32768 --no-enable_prefix_caching" scripts/compass/parity_pd.sh OUT`, STEPS being `OUT/real/record/prefill/dp0.jsonl`, where request 0 keeps decode stepping and the rest arrive while prefill steps on the one before; it pooled that run with one at `GAP_S=0.05` (`LONG` unset, `--max-model-len 8192`) and one at `GAP_S=4`. A receipt waits on prefill's worker freeing the GIL, mostly inside its kernel launches, so the median reads that wait, not the hop. |
 | `handoff.py` | any container with `atom` | `PYTHONPATH=$T python3 scripts/compass/handoff.py RECORD [LAW]`: over a real run's step record (`compass record`'s `steps/`), the engine IO threads' queue handoffs it stamped, input receipt to queue put, put to the busy loop's get, and output put to send, as p50 and p99 per prompt-token or step-batch bucket against the median step, and the input p10, beside the law file `LAW`'s `ipc_s` hop when given. |
 | `one_real.py` | any container with `atom` | `PYTHONPATH=$T python3 scripts/compass/one_real.py [--loose-arguments] REAL SIM [SIM...]`: one real run against its simulated runs, metric by metric, each with its relative error, grading nothing; its docstring lists the metrics and the variables that add rows. Each SIM's client must have been given REAL's client arguments, or the script refuses; with `--loose-arguments`, for a REAL whose client another launcher started over the same traces (a recipe harness's run, CI's flags), it names each argument the two were given differently and compares them anyway. |
-| `serve_fit.py` | any container with `atom` | `PYTHONPATH=$T python3 scripts/compass/serve_fit.py RECORD_DIR --network NETWORK [--points c24:600,...] [--writes TP] [--sim POINT=DIR ...] [--out NETWORK_OUT]`: from a `deploy.sh record` run of a pipelined Mooncake prefill, the link's `serve_*` fields that price a prefill stage's serving of its KV writes (`atom/compass/kv/transfer.py` `ServeModel`), with the record's transfers replayed on them beside the link's lone-write law; with `--out`, NETWORK with the fitted fields added. Its docstring states what each field is fitted from and how the replay is scored. |
+| `serve_fit.py` | any container with `atom` | `PYTHONPATH=$T python3 scripts/compass/serve_fit.py RECORD_DIR --network NETWORK [--points c24:600,...] [--writes TP] [--sim POINT=DIR ...] [--out NETWORK_OUT]`: from a `deploy.sh record` run of a pipelined Mooncake prefill, the link's `serve_*` fields that price a prefill stage's serving of its KV writes (`compass/engines/atom/kv/transfer.py` `ServeModel`), with the record's transfers replayed on them beside the link's lone-write law; with `--out`, NETWORK with the fitted fields added. Its docstring states what each field is fitted from and how the replay is scored. |
 | `fit_launch_pool.py` | any container with `atom` | `COMPASS_FIT_HOST_LAUNCH_POOL=mean PYTHONPATH=$T python3 scripts/compass/fit_launch_pool.py SRC_STORE DST_STORE HOST_TOKEN SPEC.json` (`median` in place of `mean` for a least-absolute-deviations fit; `COMPASS_FIT_HOST_LAUNCH_POOL_CLEAN=1` beside it takes each segment's PP IPC holds and ring-ack waits out of its labels): a copy of the law store SRC_STORE at DST_STORE whose host-laws entry HOST_TOKEN, a pipelined prefill's, also states the send-pool launch term `COMPASS_HOST_LAUNCH_POOL=1` prices, fitted on the record segments SPEC names (`atom.compass.fit.launch_pool`, whose docstring states the labels and the fit). Every other byte of the store is SRC_STORE's; the script's docstring gives SPEC's fields. |
 | `PYTHONPATH=$T python -m atom.compass.backends.flydsl_signature seed` | any container with `atom` and the record's aiter | `... seed RUN_DIR POINT --out FILE`: the seed file `COMPASS_FIRST_COMPILE_SEED` names for a simulated point of a recorded run (RUN_DIR holds `real/prefill` and each point's client export): the FlyDSL kernels the record's prefill forwards built before POINT's first send, which a simulated prefill's processes then start with as built. The module's docstring states which kernels it names and how it asks aiter for them. |
 | `compare_dashboard.py` | either; with `--one-real-tree`, any container with `atom` | `python3 scripts/compass/compare_dashboard.py [MANIFEST] [--scan ROOT ...] --out DASH.html [--title TITLE] [--window SECONDS] [--one-real-tree $T]`: one HTML page of real against simulated Prometheus series over many cells, switchable by model, deployment, parallel configuration and concurrency, with each simulated run's error against the real run, panel by panel and, from `one_real.py`'s output, request by request. Its cells come from a manifest, from a scan of `ROOT/<model>/<pd|aggregated>/<parallel>/c<C>/`, or both; the script's docstring gives the manifest fields and the scan layout. A directory that is not a complete cell is listed under "Not shown". With `--one-real-tree`, each cell's real run is checked as `$T`'s `one_real.py` checks it, `one_real` file or none, and a cell whose real run that refuses is listed under "Not shown" with the refusal; a cell with no `one_real` file has `$T`'s `one_real.py` run over its runs. The [Compass real-vs-sim dashboard](https://wuhuikx.github.io/LLM-Booster/compass/dashboard.html) is its page. |
 | `ca_grant_cost.py` | any container with `atom`; for the cross-node figure, one on each of two hosts | `python3 scripts/compass/ca_grant_cost.py serve N tcp://0.0.0.0:PORT` on the clock's host, then `python3 scripts/compass/ca_grant_cost.py lps N tcp://HOST:PORT` on the LPs' host: a clock authority over N synthetic LPs, each one channel of `--lookahead` seconds (default 1) from every other, served over the `tcp` carrier, and N LP processes that each ask `TAR` one second past their clock `--rounds` times (default 1000), then `NER(+inf)`. `lps` prints a `TAR`'s round trip, send to grant (p10, p50, p90); `serve` prints the endpoint it bound, then its CPU seconds per request served. At the default lookahead each round is a barrier, every LP granted once the last has asked; at 2 an LP may run one round ahead. `python3 scripts/compass/ca_grant_cost.py direct N` serves the same requests on the authority alone, in one thread with no carrier, and prints its CPU seconds per request and the sha256 of the replies, the same in every process. The clock authority's sizing in `atom/compass/design/01_execution_and_time_model.md` (D3.1) states its figures. |
 | `aiter_c90842add0.sh` | every GPU container on mi355-gpu-40, before its first server | `podman exec CONTAINER bash scripts/compass/aiter_c90842add0.sh`: commit upstream aiter `c90842add0`'s csrc (`aiter_c90842add0.patch`) on the image's aiter `41d4d8d7e` as `09d256420`, the aiter commit gpu-40's laws state, rebuild `module_quant` and `module_moe_sorting_opus` for gfx950, and check that a fresh process loads the files it built, by path and sha256. Without it a MoE pass whose `num_local_tokens` is one short of its rows zeroes the row past its stage-2 activations ([#2538](https://github.com/jgong5/ATOM/issues/2538)), and a run on gpu-40's laws reads a stack other than theirs and refuses. Run again, it rebuilds nothing. |
-| `rdma_link.py` | a GPU container on each of two nodes; `fit` in any container with `atom` | Times Mooncake KV writes between two nodes and fits the inter-node link of crsuse2-m2m-v3-005 and -013 that `atom/compass/networks/crs005-013-ionic.json` holds: `target` on the decode node, `bench` on the prefill node, `fit BENCH [RECORD]` anywhere; its docstring lists the experiments, and [the 1P1D section](#the-inter-node-link--rdma_linkpy) the commands. |
+| `rdma_link.py` | a GPU container on each of two nodes; `fit` in any container with `atom` | Times Mooncake KV writes between two nodes and fits the inter-node link of crsuse2-m2m-v3-005 and -013 that `compass/cost/networks/crs005-013-ionic.json` holds: `target` on the decode node, `bench` on the prefill node, `fit BENCH [RECORD]` anywhere; its docstring lists the experiments, and [the 1P1D section](#the-inter-node-link--rdma_linkpy) the commands. |
 | `move_compass.py` | any container with `git`, ruff 0.16.7 and black 26.5.1 on `PATH`, at the move's base | `python3 scripts/compass/move_compass.py`, from the root of a clean tree that still has the old package: the one move of Compass into the layered top-level `compass/` package. It derives the move table from the tree, moves every file but the design documents with `git mv`, rewrites the moved package's imports and every repository path naming a moved file, writes the table the `atom.compass` alias reads, and prints the tool modules it sent to the ATOM adapter. Rerun on the move's base with those ruff and black versions, it reproduces the move's diff; another version can sort or format differently. |
 | `cpu_gate_exclude.txt` | — | Excluded test files in two marked sections: **GENERATED** (`# BEGIN GENERATED`, driver-dependent at *collection* time; never hand-edit — `regen_cpu_gate_exclude.sh` rewrites it wholesale) and **MANUAL** (`# BEGIN MANUAL`, collects cleanly then fails on a driver call or for want of a `.git`, so the regenerator cannot see it). The MANUAL section **is** hand-edited; every entry must carry its observed failure above it. |
 | `cpu_gate_alone.txt` | — | Hand-written: the test files the CPU gates run each in a pytest process that collects it alone, because a process that has collected all of `tests/` holds what another file's collection left there, and the file fails on it. Every entry carries that state, the file that leaves it and where it was measured above it. |
@@ -788,7 +788,7 @@ file instead, for the daily run.
 | `ATOMESH` | `atom/mesh/target/release/atomesh` in the tree; its directory goes first on `PATH` |
 | cards | four in `HIP_VISIBLE_DEVICES` (the multi-node DP test runs two trees of TP2) |
 
-The router has to pass `router_binary` (`atom/compass/run`): built clean, at a
+The router has to pass `router_binary` (`compass/engines/atom/run`): built clean, at a
 commit, from this tree's `atom/mesh`. A snapshot has no history, so on a
 `snapshot.sh` tree that means a router built (`cargo build --release --bin
 atomesh` in `atom/mesh`) in a git checkout of the snapshot's commit; a cargo build
@@ -810,7 +810,7 @@ hangs; a run that passes `--ignore` for it reads that file's passes short of
 The scenario cases read the same inputs in the CPU gates, from a directory
 `gate_inputs.sh build` writes: for each line of `gate_inputs.txt`, the files it
 lists, at its revision (`hf download`), and each shard the checkpoint's index
-names, as its header alone (`atom/compass/drive/shard_headers.py`). No weight is
+names, as its header alone (`compass/engines/atom/drive/shard_headers.py`). No weight is
 read. Build it once where the Hub answers, in the CPU gate container:
 
 ```
@@ -887,7 +887,7 @@ has passed on the simulated clock; nothing is computed or allocated on the devic
 The header of the script lists its environment; `MODEL`, `TRACES` and
 `HARNESS_PYTHON` are required.
 
-- `RUN_FILE` is a run file as `atom/compass/run/__init__.py` describes it. The
+- `RUN_FILE` is a run file as `compass/engines/atom/run/__init__.py` describes it. The
   script replaces its `out_dir` and `clock_endpoint`, sets `client_runs` to 1, so
   the server leaves at the end of aiperf's run, and adds a `workload` entry:
   the sha256 of `TRACES` and of each replayed trace, the aiperf arguments and the
@@ -933,7 +933,7 @@ compass-harness does (`_lib.sh`'s `COMPASS_REAL_AIPERF`), so both send one
 session id, which ATOM's DP router breaks a tie by. The result line reads aiperf's export
 alone and adds `contaminated`, true when `rocm-smi` lists any process on one of the
 cell's GPUs before or after it, with each one's pid and VRAM bytes. Both modes
-write the TP1 step record to `steps/dp0.jsonl` (`atom/compass/parity`);
+write the TP1 step record to `steps/dp0.jsonl` (`compass/engines/atom/parity`);
 `RECORD=0` turns it off. `FIRST_SESSION` skips that many traces, so calibration
 and graded cells can replay disjoint ones.
 
@@ -961,7 +961,7 @@ and `buffers` terms of `peak_torch` with the storage bytes the start loaded.
 ## The step linear law from real cells — `step_linear_fit`
 
 `PYTHONPATH=$T python -m atom.compass.backends.step_linear_fit RECORD... --out LAW --platform JSON [--form FORM] [--moe-routing E,K] [--engine FILE]`
-fits the law a run file's `step_linear` key holds (`atom/compass/backends/step_linear.py`) from
+fits the law a run file's `step_linear` key holds (`compass/pricing/step/step_linear.py`) from
 the step records of real cells, `OUT_DIR/steps/dp0.jsonl` of `REAL=1
 cctraces_sim.sh` runs, each with the `dp0.engine.json` the run wrote beside it,
 whose engine config the law states and whose `data_parallel_size` its ranks
@@ -969,12 +969,12 @@ join at. Records that ran before a run wrote that file, or wrote it without
 `data_parallel_size`, take an engine file stated from their `server.log` as
 `--engine FILE`; `compass fit steps` and `compass fit host` take it too, the
 host laws then keyed by it with the records' launch graph sets
-(`atom/compass/fit/samples.py`). Engine and host key files name the compilation level only
+(`compass/pricing/step/fit/samples.py`). Engine and host key files name the compilation level only
 since [#3696](https://github.com/jgong5/ATOM/pull/3696), so these fits and `measure steps`
 read an older record's `--level` from the ATOM arguments after `--` in its `run.json`
 (`step_linear_fit.recorded_level`): a refit on cell A's, cell B's or gpu-40's records keys
 level 0. An older record whose `run.json` names none, as `calib_capture.sh` writes it, keys
-the default, and takes `--engine FILE` naming any other. `atom/compass/backends/step_labels.py` states the label
+the default, and takes `--engine FILE` naming any other. `compass/pricing/step/step_labels.py` states the label
 and what is cut, and the command writes each record's labels beside it for
 reading, `dp0.cost.jsonl`; the module's docstring states how outliers are
 dropped. A prefill step's label is a trace run's busy time, which `calib_capture.sh`
@@ -983,7 +983,7 @@ The written law also carries, per vector, its samples, warm and dropped
 counts and condition number, and names any vector it could not fit under
 `unfitted`. `--moe-routing E,K`, the model's routed experts and top-k, lets each
 decode rung adopt one column over its steps' real MoE tokens, the tokens or the
-experts they reach (`atom/compass/backends/step_linear.py`), by the rule the
+experts they reach (`compass/pricing/step/step_linear.py`), by the rule the
 module's docstring states, and records under the vector's `fit.moe_column` what
 the rule read; a law refitted without it adopts none.
 
@@ -1160,7 +1160,7 @@ DPA-TP8 cell with `--method mtp --num-speculative-tokens 1` on both sides, for a
 costs come from another backend, each side taking its own entry. Each is `compass fit host` on its
 side of three 1P1D `deploy.sh record` cells at c=1, 4 and 16 over traces 256 to 392, 1800 s each,
 every server started with `ROCP_TOOL_LIBRARIES` naming the blocking-call tool
-(`atom/compass/parity/README.md`), and states the `platform` its records ran on. The host key
+(`compass/engines/atom/parity/README.md`), and states the `platform` its records ran on. The host key
 states the drafter (`speculative`), so a side started without it, or at another draft width,
 refuses the law. A term a side's records give none of, or that `compass fit host` does not fit,
 is the crs005 DPA8 law's of that side, copied without a refit; `provenance` names each, with why.
@@ -1239,7 +1239,7 @@ on cards 0-3, was taken again.
 
 The law files in `scripts/compass/laws/` are stored xz-compressed, as `NAME.json.xz`, so
 that none nears GitHub's file size limits. Every command that takes a law file reads a
-name ending in `.xz` decompressed (`atom/compass/backends/json_file.py`), and
+name ending in `.xz` decompressed (`compass/cost/json_file.py`), and
 `step_linear_fit` writes one so when `--out` or `--law` names one. A law changed outside
 a fit, re-keyed or merged, or a refit written as `NAME.json`, is stored again by
 `PYTHONPATH=$T python -m atom.compass.backends.step_linear_fit pack scripts/compass/laws`,
@@ -1263,7 +1263,7 @@ entry's readings once `compass carry memory LAW READINGS $S --assumed NOTE` writ
 in, READINGS the `compass measure memory --out` directory, its copy or the token it
 printed, each member stating NOTE, where and at which tree they were taken; a run
 whose store holds none at their key reads them, at the `atom` digest of the law's host
-key (`atom/compass/run/memory.py`). The run takes the step law at the platform
+key (`compass/engines/atom/run/memory.py`). The run takes the step law at the platform
 and engine config the file states, and its `host` at the host key the file states, the
 `atom` digest it was last re-keyed at, so a law re-keyed to this tree runs here though its
 records ran at another; each refuses where a store entry's would, but host laws serve a run
@@ -1278,7 +1278,7 @@ The unified calibration procedure v1.1
 ([LLM-Booster#739](https://github.com/wuhuikx/LLM-Booster/issues/739) sections 2-4): one
 step-law calibration record whose workload is derived from the deployment's configuration
 and the law's columns, never from a target workload or a concurrency, the same for every
-model. A config (`scripts/compass/calib/*.json`, `atom/compass/calib/deploy.py`) states the
+model. A config (`scripts/compass/calib/*.json`, `compass/pricing/step/calib/deploy.py`) states the
 deployment (DP ranks, capture rungs, scheduler bounds, a rank's KV pool, drafts and forced
 acceptance, the prefix-cache unit), the column set per vector (an input: a column this
 tree's backend prices is counted by it, an opt-in one plugs in by name), the hardware noise,
@@ -1296,18 +1296,18 @@ MODEL=... HARNESS_PYTHON=$REAL_PY $T/scripts/compass/cal_v1.sh DESIGN OUT record
 COMPASS_PREFILL_LABEL=record PYTHONPATH=$T python3 $T/scripts/compass/check_v1.py DESIGN OUT --law LAW --host HOST
 ```
 
-- `gen_v1.py` writes each segment's lanes as weka traces (`atom/compass/calib/design.py`):
+- `gen_v1.py` writes each segment's lanes as weka traces (`compass/pricing/step/calib/design.py`):
   decode drains whose rows leave on one departure schedule shared by every drain (each rung
   a drain passes holds `rung_steps` steps, 60 by default), a lane pinned to a DP rank by
   `data_parallel_rank` or placed by the router, and prefill quads, backlogs, trickles and
   many-row bursts.
 - `plan_v1.py` writes plan.json: the segments in order, each started by an event (every
   lane of the one before has exited and the server holds no request), never by a predicted
-  time. With a law it rehearses the design (`atom/compass/calib/engine.py`: a simplified DP
+  time. With a law it rehearses the design (`compass/pricing/step/calib/engine.py`: a simplified DP
   scheduler, deterministic, seconds of CPU; no prefill cost balancing, no KV eviction),
   prices each step on the step and host laws, keeps the GPU-bound ones (a decode whose
   device outlasts the host's step, a prefill whose device outlasts its launch by
-  `PACED_S`: what a fit keeps), and judges each vector (`atom/compass/calib/ident.py`):
+  `PACED_S`: what a fit keeps), and judges each vector (`compass/pricing/step/calib/ident.py`):
   full rank, VIF at most 10, G, the worst relative prediction error over the reachable
   range (`g_z` standard errors of a fitted law's price at the range's vertices under the
   stated noise), at most 1% decode and 2% prefill, and three levels a column. With one DP
@@ -1330,7 +1330,7 @@ COMPASS_PREFILL_LABEL=record PYTHONPATH=$T python3 $T/scripts/compass/check_v1.p
   gated. G and I are variance under the stated form; form bias shows only in the record's
   residuals per segment and in held-out grading.
 - A design follows its deployment: `gen_v1.py --record RECORD` (`RECORD=` for `dry_v1.sh`)
-  takes the deployment a record ran (`atom/compass/calib/deploy.py` `from_record`: the
+  takes the deployment a record ran (`compass/pricing/step/calib/deploy.py` `from_record`: the
   ladder, the scheduler's bounds, the KV pool, the widths, the drafts and acceptance, the
   MoE routing), a deployment block may hold `from_record` with fields that override it, and
   a segment's sizes are relative to the deployment (`deploy.count`, `deploy.tokens`); a
@@ -1416,16 +1416,16 @@ through the same prefix, `kill -TERM <pid>` in the container, whose process ids
 `OUT/decode.pid` holds. A file the decode writes, such as its `server.json`,
 reaches 005 through `/shared_nfs` seconds late, so set `PREFIX_S=300`. The
 one use of the prefix the gaps defeat is the pairing of 013's clock with 005's
-(`OUT/clock_pairs.jsonl`, `atom/compass/drive/clock_pair.py`), hundreds of
+(`OUT/clock_pairs.jsonl`, `compass/engines/atom/drive/clock_pair.py`), hundreds of
 lines each way over its stdin and stdout, as `ssh` and `srun` carry them: each
 pair fails, `clock_pair: 10.245.149.94: ...` on `deploy.sh`'s stderr, after
 `PREFIX_S` at most, and the split joins the decode's events to 005's clock by
-the bounds its requests set (`atom/compass/report/split.py`). A prefix that
+the bounds its requests set (`compass/engines/atom/report/split.py`). A prefix that
 carries both, set as `CLOCK_PAIR_PREFIX_<node>` in `deploy.sh`'s environment,
 pairs that node in place of `--on`'s: `<node>` is the address the decode's
 `server.json` URL names, each character other than a letter, a digit or `_`
 an `_`, so `CLOCK_PAIR_PREFIX_10_245_149_94='ssh -o BatchMode=yes <013>'`
-here. It runs `python3 -I -u <this tree>/atom/compass/drive/clock_pair.py
+here. It runs `python3 -I -u <this tree>/compass/engines/atom/drive/clock_pair.py
 serve` there, so it must reach a host or container that sees this tree at its
 path; a container reads its host's CLOCK_MONOTONIC, so either serves.
 
@@ -1516,7 +1516,7 @@ MORI's dispatch and combine. Like every collective, only a `measure ops` run on 
 eight GPUs measures them, and a one-GPU run refuses them. Each rank calls them at
 MORI's entry point on the handle ATOM builds for the model's first MoE layer, and a
 point records each graph it was timed by under `parts_ns` (`_Mori` in
-`atom/compass/bench/ops.py`). Trace and measure under the EP8 cell's decode
+`compass/engines/atom/bench/ops.py`). Trace and measure under the EP8 cell's decode
 arguments and environment above, `MORI_SHMEM_HEAP_SIZE=16G` among them, with its
 Mooncake role, here `D` and `KV`:
 
@@ -1534,7 +1534,7 @@ compass measure ops --width 1 --width 8 --width 32 --context 8192 --llc-mib 256 
 rows, the experts live rows reach on a rank against uniform routing's. A decode point of
 aiter's fused MoE draws its expert ids within each rank's pool sized to its bin, keyed
 apart from a uniform point; rows no bin holds refuse the point, and prefill points and
-MORI's leaves draw uniformly (`atom/compass/bench/routing.py::Reach`). A table of another
+MORI's leaves draw uniformly (`compass/engines/atom/bench/routing.py::Reach`). A table of another
 model, EP width or drafts refuses the run.
 
 `measure ops` skips a point its store holds, so each repeat measures into a copy of
@@ -1546,9 +1546,9 @@ as any collective. The EP8 cells' grade is
 
 `rdma_link.py` times Mooncake writes from 005's GPUs into 013's over the
 rails, as the cell's KV moves under matched rails, and `fit` publishes the
-link of the network file `atom/compass/networks/crs005-013-ionic.json`, which
+link of the network file `compass/cost/networks/crs005-013-ionic.json`, which
 holds the pair's: the port rate and latency from the bench, and the derate a recorded deployment's own KV writes
-attained (`atom/compass/parity/writes.py`). Both ends run in a node's GPU
+attained (`compass/engines/atom/parity/writes.py`). Both ends run in a node's GPU
 container, created as above, with both nodes' locks and both page caches
 checked before and after, as the Rulings on #2794 have every 1P1D run's:
 
@@ -1682,11 +1682,11 @@ simulated run follows its base cell's steps, with these differences:
 
 - **The drafter apart.** Under the drafter flags `trace ops` publishes each step's drafter graph
   beside its target's, `measure ops --plan` plans the drafter's leaves at the shapes its passes
-  run (`atom/compass/bench/ops.py`), and the op-level backend prices the drafter's graph into
-  terms of its own, `draft op.<kind>` (`atom/compass/backends/op_graph.py`). A step that
+  run (`compass/engines/atom/bench/ops.py`), and the op-level backend prices the drafter's graph into
+  terms of its own, `draft op.<kind>` (`compass/pricing/op/op_graph.py`). A step that
   `--enable-tbo` splits runs its drafter after both micro-batches, at the whole step
   ([#4209](https://github.com/jgong5/ATOM/issues/4209)): `trace ops --population` traces that
-  shape too (`atom/compass/capture/__init__.py::population_shapes`), and `measure ops --drafter`
+  shape too (`compass/pricing/op/capture/__init__.py::population_shapes`), and `measure ops --drafter`
   times a drafter's leaves alone. A prefill instance's one-token decode steps verify no draft
   (`V=0`, [#4210](https://github.com/jgong5/ATOM/issues/4210)): trace their graphs under the
   side's Mooncake producer config and measure their points over the calibration records' own.
@@ -1745,7 +1745,7 @@ The EP8 cell runs simulated under the op-level backend as the DPA-TP8 cell above
 each side under the EP8 cell's arguments and environment, with these differences.
 
 - **Points.** A point's key holds the parallel layout only for a leaf on a process group
-  (`point_key` in `atom/compass/bench/ops.py`), so the DPA-TP8 cell's points serve EP8 at
+  (`point_key` in `compass/engines/atom/bench/ops.py`), so the DPA-TP8 cell's points serve EP8 at
   the leaves both cells run. A store measured before that key changed is republished at
   today's keys by `python3 scripts/compass/migrate_keys.py --machines tests/compass/machines
   --store OLD NEW`. Over `NEW`, `measure ops --plan` measures only what EP8 adds: on one
@@ -1836,11 +1836,11 @@ So sweep a fresh container before its first record, on a server whose record
 nothing reads: `compass record --sweep --gpu G $S --out $R/sweep1 -- $ATOM` with
 `client.sh $R/sweep1 --sweep --traces A-B --stop`, A to B every trace the cell's
 records serve. `--sweep` adds the pacing variables the sweep's steps need
-(`sweep.pacing` in `atom/compass/drive/sweep.py`): ATOM's PrefillDelayer
+(`sweep.pacing` in `compass/engines/atom/drive/sweep.py`): ATOM's PrefillDelayer
 coalesces each step, and DP prefill balancing cuts no row; `client.sh --sweep`
 refuses a server started without them. The sweep sends every prefill token count
 up to the budget once, one count to each DP rank a round, then lockstep steps of
-designed rows queued behind parked decodes (`atom/compass/drive/sweep_plan.py`),
+designed rows queued behind parked decodes (`compass/engines/atom/drive/sweep_plan.py`),
 and after the stop keeps the points the step record covers in the store's JIT
 cache library, per stack and cell. Each round sends only the steps still
 missing; take rounds with a fresh `--out` until its last line reads `swept`. A
@@ -1855,7 +1855,7 @@ again any record refused for a build.
 What a container compiled need not be compiled again in the next one on the same
 stack: `compass record` with `$S`, and a `REAL=1 cctraces_sim.sh` run with `STORE`
 set, keep a JIT cache library per stack under the store's `jit` directory
-(`atom/compass/drive/jit_cache.py`). The server's start merges it into the
+(`compass/engines/atom/drive/jit_cache.py`). The server's start merges it into the
 container's caches, replacing no file there, and its stop writes back each artifact
 the server finished compiling; `compass measure memory` does the same with its
 store. A record without a store touches no library.
@@ -1866,7 +1866,7 @@ store. A record without a store touches no library.
    --traces 256-392 --concurrency <C> --stop`, each server started with
    `ROCP_TOOL_LIBRARIES` naming the tool `python -m atom.compass.parity.blocked
    $R/tool` prints, so its launches' `W_launch` labels leave out their time in
-   HIP's blocking calls (`atom/compass/parity/README.md`); `compass fit host`
+   HIP's blocking calls (`compass/engines/atom/parity/README.md`); `compass fit host`
    names a record taken without it. Then the trace runs (below), which take no
    tool: per concurrency 16 and 4, `compass record --trace --gpu G --out
    $R/trace/c<C> -- $ATOM` and `client.sh $R/trace/c<C> --traces 256-392

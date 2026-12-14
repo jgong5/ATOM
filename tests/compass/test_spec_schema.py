@@ -52,7 +52,7 @@ from atom.compass.spec.fields import FIELDS, SCHEMA, SCHEMA_VERSION, Kind
 from atom.compass.spec.rules import DEPLOYMENT_OWNED, Rule
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-PACKAGE = REPO / "atom" / "compass" / "spec"
+PACKAGE = REPO / "compass" / "cost" / "spec"
 ENGINE_ARGS = REPO / "atom" / "model_engine" / "arg_utils.py"
 
 #: The stack the constants below were measured against.
@@ -567,8 +567,8 @@ def test_every_rule_is_named_by_at_least_one_site():
     }
     assert named
     # MEASURED is the rule a probe is held to, and the one probe left is the
-    # device probe, `atom/compass/drive/device_probe.py`, outside the spec package.
-    probe = ast.parse((REPO / "atom/compass/drive/device_probe.py").read_text())
+    # device probe, `compass/tools/drive/device_probe.py`, outside the spec package.
+    probe = ast.parse((REPO / "compass/tools/drive/device_probe.py").read_text())
     named |= {
         node.attr
         for node in ast.walk(probe)

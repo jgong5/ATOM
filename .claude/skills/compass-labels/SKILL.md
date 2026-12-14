@@ -2,7 +2,7 @@
 name: compass-labels
 description: Apply the `module: compass-*` and `dev-process` GitHub labels to an ATOM PR or issue, and keep the label set in sync with the tree. Use when opening or updating a PR or issue in the Compass area, or when asked what labels a PR should carry.
 version: 1.0.0
-scope: jgong5/ATOM, atom/compass/, tests/compass/, scripts/compass/, tools/compass/
+scope: jgong5/ATOM, compass/, tests/compass/, scripts/compass/, tools/compass/
 last_updated: 2026-10-10
 ---
 
@@ -14,14 +14,14 @@ changed-file set and a title decide on their own.
 
 ## Labels
 
-- `module: compass-<dir>` per module directory under `atom/compass/`
+- `module: compass-<dir>` per module directory under `compass/`
   (underscores become hyphens), colour `0E8A16`, description
-  `atom/compass/<dir>/ and its tests`.
+  `compass/<dir>/ and its tests`.
 - `module: compass-script` for `scripts/compass/`, `module: compass-tools`
   for `tools/compass/`, same colour.
 - `dev-process`, colour `BFD4F2`, for the development workflow itself.
 
-A module is a subdirectory of `atom/compass/` carrying a file other than
+A module is a subdirectory of `compass/` carrying a file other than
 `__init__.py` -- never a hard-coded list, so a directory with only an
 `__init__.py` (nothing shipped there yet) carries no label, and a new module
 is picked up with no edit here. `compass_labels.py discover_modules` reads
@@ -31,7 +31,7 @@ this from the tree at run time.
 
 A PR gets `module: compass-<dir>` when it changes any of:
 
-- `atom/compass/<dir>/**`
+- `compass/<dir>/**`
 - `tests/compass/<dir>/**` (the file's own directory, not its name)
 - `tests/compass/test_<dir>.py` or `tests/compass/test_<dir>_*.py` -- a flat
   file directly under `tests/compass/`. When a filename's prefix matches more
@@ -56,7 +56,7 @@ development workflow: the path rule above does not test for it.
 These stay prose because they need a reader, not a rule:
 
 - **Purpose label.** A compass PR that also changes ATOM code outside
-  `atom/compass/`, `tests/compass/`, `scripts/compass/` and `tools/compass/`
+  `compass/`, `tests/compass/`, `scripts/compass/` and `tools/compass/`
   also gets the label of the module that change enables -- for example
   `module: compass-clock` for an engine clock read added to wire the Clock
   Authority in. Apply it only when the purpose is clear; when it is not,

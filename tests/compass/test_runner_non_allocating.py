@@ -47,7 +47,7 @@ from atom.compass.runner.overrides import (
 from atom.model_ops.attentions.pool_layout.pool_rows import PoolRowsMixin
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-PACKAGE = REPO / "atom" / "compass" / "runner"
+PACKAGE = REPO / "compass" / "engines" / "atom" / "runner"
 ENGINE = REPO / "atom" / "model_engine"
 ATOM_RUNNER = ENGINE / "model_runner.py"
 
