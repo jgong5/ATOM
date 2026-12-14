@@ -14,15 +14,17 @@ changed-file set and a title decide on their own.
 
 ## Labels
 
-- `module: compass-<dir>` per module directory under `compass/`
-  (underscores become hyphens), colour `0E8A16`, description
-  `compass/<dir>/ and its tests`.
+- `module: compass-<dir>` per module directory name under `compass/` or
+  `atom/compass/` (underscores become hyphens), colour `0E8A16`,
+  description `compass/**/<dir>/ and its tests`.
 - `module: compass-script` for `scripts/compass/`, `module: compass-tools`
   for `tools/compass/`, same colour.
 - `dev-process`, colour `BFD4F2`, for the development workflow itself.
 
-A module is a subdirectory of `compass/` carrying a file other than
-`__init__.py` -- never a hard-coded list, so a directory with only an
+A module is a subdirectory of `compass/` or `atom/compass/`, at any depth,
+carrying a file other than `__init__.py`, named by its last path part
+(`compass/engines/atom/drive/` and `compass/tools/drive/` are both `drive`)
+-- never a hard-coded list, so a directory with only an
 `__init__.py` (nothing shipped there yet) carries no label, and a new module
 is picked up with no edit here. `compass_labels.py discover_modules` reads
 this from the tree at run time.
@@ -31,7 +33,8 @@ this from the tree at run time.
 
 A PR gets `module: compass-<dir>` when it changes any of:
 
-- `compass/<dir>/**`
+- a file under `compass/` or `atom/compass/` whose deepest module
+  directory is `<dir>`
 - `tests/compass/<dir>/**` (the file's own directory, not its name)
 - `tests/compass/test_<dir>.py` or `tests/compass/test_<dir>_*.py` -- a flat
   file directly under `tests/compass/`. When a filename's prefix matches more

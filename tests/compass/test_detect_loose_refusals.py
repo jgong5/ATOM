@@ -206,7 +206,7 @@ def _fixture_tree(root, parts=("atom", "tests")):
     for part, sources in (("atom", PRODUCTION_SOURCES), ("tests", NEEDLE_SOURCES)):
         if part not in parts:
             continue
-        package = root / part / "compass"
+        package = root / ("compass" if part == "atom" else "tests/compass")
         package.mkdir(parents=True)
         for name, source in sources.items():
             (package / name).write_text(source)
@@ -276,7 +276,9 @@ def test_modules_in_nested_packages_are_read(tmp_path, capsys):
         ("atom", "rows.py", NESTED_ROWS),
         ("tests", "test_rows.py", RENDERED_NEEDLE),
     ):
-        package = root / part / "compass" / "sub" / "pkg"
+        package = (
+            root / ("compass" if part == "atom" else "tests/compass") / "sub" / "pkg"
+        )
         package.mkdir(parents=True)
         (package / name).write_text(source)
     assert detector.main(root) == 0

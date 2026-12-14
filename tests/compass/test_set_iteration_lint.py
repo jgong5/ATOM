@@ -471,8 +471,11 @@ class TestTheSetIterationLint:
         """
         lint = SetIterationLint()
         scanned = lint.modules(SIMULATED_PATH)
-        assert os.path.join(SIMULATED_PATH, "kv", "connector.py") in scanned
-        assert os.path.join(SIMULATED_PATH, "memory", "graph_pool.py") in scanned
+        kv = os.path.join(SIMULATED_PATH, "engines", "atom", "kv", "connector.py")
+        assert kv in scanned
+        assert (
+            os.path.join(SIMULATED_PATH, "cost", "memory", "graph_pool.py") in scanned
+        )
         code, report = lint.check(SIMULATED_PATH)
         assert code == 0
         assert report == f"set-iteration lint: clean over {len(scanned)} module(s)"

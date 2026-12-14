@@ -24,6 +24,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from atom.compass.artifacts import ArtifactRefusal, ArtifactStore, Kind, Rule, Topology
+from atom.compass.backends.op_graph import KV
+from atom.compass.bench import ops
+from atom.compass.capture.forward import decode, prefill
+from atom.compass.fit import ops as fit_ops
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_bench_ops import TREE, _graph, _leaf, _Runner, _t
 from test_bench_ops_plan import (
@@ -37,11 +42,6 @@ from test_capture_ir import MAIN
 from test_capture_v41_flash import CONFIG as V41
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
 
-from atom.compass.artifacts import ArtifactRefusal, ArtifactStore, Kind, Rule, Topology
-from atom.compass.backends.op_graph import KV
-from atom.compass.bench import ops
-from atom.compass.capture.forward import decode, prefill
-from atom.compass.fit import ops as fit_ops
 from atom.utils import forward_context as fctx
 
 #: A block drafter of one draft: a decode row verifies two tokens.
@@ -513,8 +513,11 @@ def test_the_peer_embedding_binds_over_rows_filled_on_the_device(monkeypatch):
     `write_peer_stream_state` faults on the card (291 of 293 points measured,
     its two refused as "the measuring process died", before the fill). The
     modules that reach a GPU driver as they import stand in here."""
+    from atom.compass.capture import forward
+
     from atom import model_loader, model_ops
-    from atom.compass import capture
+
+    capture = sys.modules[forward.__package__]  # driverless sits beside forward
 
     bound, filled = [], []
     driverless = SimpleNamespace(PeerView="every address this rank's")

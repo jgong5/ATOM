@@ -8,13 +8,14 @@ the sources rather than trusted: a package that imports the engine is testable
 only where the engine imports, which on this project means a machine with a
 driver, which is where a cheap test stops being run.
 
-The scan walks this package recursively, so a module added under it is covered
-the day it is added. It reads nothing outside it, which is the limit worth
+The scan reads every module the package held before it moved into the
+layered `compass/` package, each at its new place, as the `atom.compass`
+alias's table names them. It reads nothing else, which is the limit worth
 stating: the property is a property of a *package*, not something a type
 inherits by being passed across the seam. Whoever defines the projection type
 somewhere else owns the same assertion over the package that defines it.
 
-Walking a root that does not resolve yields nothing, and a parametrisation of
+Reading under a root that does not resolve yields nothing, and a parametrisation of
 nothing is a pass. So the non-empty case is asserted on its own: without it a
 renamed or moved package collects zero cases and this file reports green, which
 is the one outcome a test whose job is to pin something must not have.
@@ -36,7 +37,15 @@ from atom.compass.backends import (
     StepCost,
 )
 
-PACKAGE = pathlib.Path(__file__).resolve().parents[2] / "compass" / "pricing"
+from atom.compass.moved import MOVED
+
+PACKAGE = pathlib.Path(__file__).resolve().parents[2]
+#: The backend package's modules, by their names under `compass`.
+BACKENDS = sorted(
+    new
+    for old, new in MOVED.items()
+    if old == "atom.compass.backends" or old.startswith("atom.compass.backends.")
+)
 
 
 class TwoTermBackend(CostBackend):
@@ -98,8 +107,16 @@ def _imported_modules(path):
 
 
 def _backend_modules():
-    # rglob, so a module added under the package is covered the day it lands.
-    return sorted(PACKAGE.rglob("*.py"))
+    paths = (PACKAGE.joinpath(*name.split(".")) for name in BACKENDS)
+    files = (p / "__init__.py" if p.is_dir() else p.with_suffix(".py") for p in paths)
+    return sorted(f for f in files if f.is_file())
+
+
+def _a_backend(module, node):
+    """Whether the import of `module` at `node` reads only backend modules."""
+    if module in BACKENDS or isinstance(node, ast.Import):
+        return module in BACKENDS
+    return all(f"{module}.{alias.name}" in BACKENDS for alias in node.names)
 
 
 def test_the_package_was_found():
@@ -120,21 +137,6 @@ def test_the_guard_finds_nothing_when_the_root_moves(monkeypatch, tmp_path):
     assert not _backend_modules()
 
 
-def test_the_walk_returns_every_module_under_the_root(monkeypatch, tmp_path):
-    """Non-empty says the walk found something; this, every module of a tree built here.
-
-    The tree is built here, so the expected set does not move when the package
-    gains a module. A walk that is not recursive misses `sub/b.py`, and any
-    narrowing or slice that drops a module of the built tree fails the same way.
-    """
-    for rel in ("__init__.py", "a.py", "sub/b.py"):
-        (tmp_path / rel).parent.mkdir(exist_ok=True)
-        (tmp_path / rel).write_text("")
-    monkeypatch.setitem(globals(), "PACKAGE", tmp_path)
-    modules = {str(p.relative_to(tmp_path)) for p in _backend_modules()}
-    assert modules == {"__init__.py", "a.py", "sub/b.py"}
-
-
 @pytest.mark.parametrize(
     "path",
     _backend_modules(),
@@ -143,9 +145,9 @@ def test_the_walk_returns_every_module_under_the_root(monkeypatch, tmp_path):
 def test_the_package_imports_nothing_from_the_engine(path):
     """Only its own modules, so it runs anywhere Python does."""
     for node, module in _imported_modules(path):
-        if module.startswith(".") or module.split(".")[0] == "atom":
-            assert module.startswith(
-                "atom.compass.backends"
+        if module.startswith(".") or module.split(".")[0] in ("atom", "compass"):
+            assert _a_backend(
+                module, node
             ), f"{path.name}:{node.lineno} imports {module}"
 
 
@@ -157,7 +159,7 @@ def test_the_type_that_crosses_the_seam_is_where_the_scan_can_reach_it(crossing)
     """Every type this package hands out or takes in is defined in a file the
     scan above reads.
 
-    The engine-free property is a property of files: the scan walks this
+    The engine-free property is a property of files: the scan reads this
     package and reads nothing outside it. So a type that leaves the package
     takes its imports out of the scan's reach, and the types listed here are
     the ones whose leaving would matter -- everything this package hands out
@@ -178,8 +180,7 @@ def test_the_type_that_crosses_the_seam_is_where_the_scan_can_reach_it(crossing)
     instrument that reads what is passed rather than what is imported.
     """
     defined_in = pathlib.Path(inspect.getfile(crossing)).resolve()
-    assert defined_in.parent == PACKAGE
-    assert defined_in in set(PACKAGE.rglob("*.py"))
+    assert defined_in in _backend_modules()
 
 
 def test_every_module_the_walk_returns_is_a_case():

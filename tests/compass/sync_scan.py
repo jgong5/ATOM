@@ -19,8 +19,9 @@ missed.
 Two detectors:
 
 ``scan_calls``
-    Parses every file under ``atom/`` outside :data:`UNSCANNED_ROOTS` and
-    reports calls whose shape can park a thread -- sleeps, socket receives,
+    Parses every file under ``atom/`` and ``compass/`` outside
+    :data:`UNSCANNED_ROOTS` and reports calls whose shape can park a thread --
+    sleeps, socket receives,
     pollers, queue operations, joins, lock and event waits, collectives,
     device synchronization, sends, device-event polling loops, a child
     process run to its exit -- and calls that start a thread or process.
@@ -603,12 +604,17 @@ def _excluded(rel: str) -> bool:
 
 
 def iter_scanned_files(tree_root: str | os.PathLike) -> list[str]:
-    """Every file under ``atom/`` the scanner reads, relative to ``tree_root``.
+    """Every file under ``atom/`` and ``compass/`` the scanner reads, relative
+    to ``tree_root``.
 
     Read off the tree, minus :data:`UNSCANNED_ROOTS`, and sorted.
     """
     root = Path(tree_root)
-    found = (str(p.relative_to(root)) for p in (root / "atom").rglob("*.py"))
+    found = (
+        str(p.relative_to(root))
+        for top in ("atom", "compass")
+        for p in (root / top).rglob("*.py")
+    )
     return sorted(f for f in found if not _excluded(f))
 
 
