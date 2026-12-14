@@ -74,7 +74,7 @@ def _run(tmp_path, pp: int, **more) -> dict:
     return run | ({compass_run.PREFILL_PP: pp} if pp > 1 else {})
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 
 def test_the_pp_head_hands_the_scheduler_every_poll_empty_included():
@@ -236,7 +236,7 @@ def test_a_request_prefilled_at_another_pipeline_width_is_refused_by_name(
         admitted(pd, [x], seq_factory, SEND)
 
 
-# --- with a driver ------------------------------------------------------------
+# --- the runs -----------------------------------------------------------------
 
 
 def run_pd_pp(out: Path, seed: str, pp: int, roofline: bool = False) -> dict:
