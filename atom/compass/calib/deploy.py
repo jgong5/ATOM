@@ -9,7 +9,7 @@ A config is a JSON document:
         "from_record": RECORD,           # optional: every field below a
                                          # record states (`from_record`)
         "dp": 4,                         # data-parallel ranks (DP attention)
-        "tp": 1, "dcp": 1,               # a rank's TP and DCP widths
+        "tp": 1, "dcp": 1, "pcp": 1,     # a rank's TP, DCP and PCP widths
         "rungs": [1, 2, ..., 64],        # decode capture sizes a rank
         "max_num_seqs": 64,              # a rank's running requests
         "max_num_batched_tokens": 32768, # a rank's prefill tokens a step
@@ -116,6 +116,10 @@ class Deployment:
     trace_block: int = 64
     tp: int = 1
     dcp: int = 1
+    #: The prefill context-parallel width: each of the `pcp` GPUs of a rank
+    #: prefills its share of a step's tokens and keeps the whole KV, so it moves
+    #: neither the pool (`pool_tokens`) nor a design's sizes; the law prices it.
+    pcp: int = 1
     #: A model with KDA layers: each row of a step holds a recurrent state, and a
     #: view states the step's state work as `BatchView.kda` (`kda`), which the
     #: law's KDA prefill columns read. Off: views state none, as before.
@@ -270,7 +274,8 @@ def pool_tokens(blocks: int, block_size: int, dcp: int) -> int:
     tokens are spread over them), so the pool holds `dcp` times one GPU's
     share. KDA state checkpoints, stored in the same pool, are evictable and
     take no running capacity (`page_unit_checkpoint.PageUnitCheckpointStore`):
-    they are not taken off."""
+    they are not taken off. Prefill context parallelism does not multiply it:
+    every one of its GPUs keeps a sequence's whole KV."""
     return blocks * block_size * dcp
 
 
@@ -296,8 +301,8 @@ def from_record(record) -> dict:
     times the DCP width: `pool_tokens`) and the token-graph buckets, the DP and
     TP widths and the drafter's width; its serve command line
     (run.json ``argv`` after ``--``), read by ATOM's own parser, so an option
-    the line omits takes ATOM's default, for the prefill chunk, the DCP width
-    and the forced acceptance (else one plus the mean accepted drafts of
+    the line omits takes ATOM's default, for the prefill chunk, the DCP and PCP
+    widths and the forced acceptance (else one plus the mean accepted drafts of
     ``dp0.acceptance.json``); and the model's config.json, where it can be
     read, for the routed experts and top-k, and for a model with KDA layers
     (``linear_attn_config``) the unit its prefix hits land on, refused at a
@@ -339,6 +344,7 @@ def from_record(record) -> dict:
         out["prefill_buckets"] = [int(b) for b in engine["prefill_buckets"] or ()]
     out["chunk"] = int(args.attn_prefill_chunk_size)
     out["dcp"] = int(args.decode_context_parallel_size)
+    out["pcp"] = int(args.prefill_context_parallel_size)
     spec = engine.get("speculative")
     out["drafts"] = int(spec[1]) if spec else 0
     if spec and args.spec_decode_acceptance_length is not None:
@@ -434,6 +440,7 @@ def parse(raw: dict, record=None) -> Config:
         trace_block=int(d.get("trace_block", 64)),
         tp=int(d.get("tp", 1)),
         dcp=int(d.get("dcp", 1)),
+        pcp=int(d.get("pcp", 1)),
         kda_state=bool(d.get("kda_state", False)),
     )
     columns = raw["columns"]
