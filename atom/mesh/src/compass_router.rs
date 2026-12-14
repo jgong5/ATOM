@@ -608,7 +608,7 @@ fn stamp_channel(text: &str) -> Option<&str> {
 /// The (arrival, seq) of a stamp written `a:<arrival>;s:<seq>` or
 /// `a=<arrival> s=<seq>`. A request a send-order seed jitters carries its
 /// intake jitter after the seq, `a:<arrival>;s:<seq>;j:<bytes>`
-/// (`atom/compass/carriers.py`); the router forwards the header unchanged and
+/// (`compass/core/carriers.py`); the router forwards the header unchanged and
 /// takes no jitter of its own, so the seq ends at the next `;`.
 fn stamp(text: &str) -> (f64, u64) {
     let parsed = text

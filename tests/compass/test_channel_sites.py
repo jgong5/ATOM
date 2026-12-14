@@ -20,8 +20,8 @@ from types import SimpleNamespace
 import pytest
 import zmq
 from aiter_stub import stubbed_aiter
-
 from atom.compass.clock import LpId, single_engine_table
+
 from atom.distributed.pp_transport import PPStageTransport
 from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.sequence import get_exit_sequence
@@ -145,13 +145,13 @@ def test_every_channel_row_maps_to_an_address_its_wiring_names(monkeypatch):
     # notes, and the head its metadata, on the pipeline transport's own
     # kv_status and metadata sockets; it names no address of its own.
     own_files = (
-        "atom/compass/kv/connector.py",
-        "atom/compass/kv/fabric.py",
-        "atom/compass/kv/lmcache_mp.py",
-        "atom/compass/kv/lmcache_server.py",
-        "atom/compass/kv/mooncake_store.py",
-        "atom/compass/kv/stage_stream.py",
-        "atom/compass/runner/pp_send.py",
+        "compass/engines/atom/kv/connector.py",
+        "compass/engines/atom/kv/fabric.py",
+        "compass/engines/atom/kv/lmcache_mp.py",
+        "compass/engines/atom/kv/lmcache_server.py",
+        "compass/engines/atom/kv/mooncake_store.py",
+        "compass/engines/atom/kv/stage_stream.py",
+        "compass/engines/atom/runner/pp_send.py",
         "atom/kv_transfer/offload/chunked_scheduler.py",
         "atom/kv_transfer/offload/mooncake_store/async_lookup.py",
     )

@@ -33,7 +33,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-PACKAGE = REPO / "atom" / "compass" / "kv"
+PACKAGE = REPO / "compass" / "engines" / "atom" / "kv"
 
 ALLOWED = set()
 

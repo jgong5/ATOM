@@ -15,14 +15,14 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from test_step_labels_launch_stall import _line
-
-from atom.compass import run as compass_run
 from atom.compass.backends import flydsl_signature as fs
 from atom.compass.backends import step_labels
 from atom.compass.backends.shape import BatchView, RequestShape
 from atom.compass.runner import overrides
 from atom.compass.runner.overrides import HostDeviceRecurrence
+from test_step_labels_launch_stall import _line
+
+from atom.compass import run as compass_run
 
 STALLS, FLY = step_labels.STALLS, step_labels.FLYDSL_KEY
 SEL = fs.Selector("gfx950", 256, "v0.1.30-101-gc2f06e016", (128, 6144), 4, 128, 8192)
@@ -31,7 +31,9 @@ SEL = fs.Selector("gfx950", 256, "v0.1.30-101-gc2f06e016", (128, 6144), 4, 128, 
 def _aiter():
     try:
         import aiter.tuned_gemm  # noqa: F401
-        from aiter.ops.flydsl.kernels import minimax_m3_index_score_prefill  # noqa: F401
+        from aiter.ops.flydsl.kernels import (
+            minimax_m3_index_score_prefill,  # noqa: F401
+        )
     except Exception as e:  # noqa: BLE001
         pytest.skip(f"aiter does not import here: {e}")
 

@@ -140,13 +140,13 @@ def ops_placements(
 
     here = pathlib.Path(__file__).parent
     sys.path[:0] = [str(here), str(here.parent)]  # its flat imports and conftest
+    from atom.compass.bench import ops, replay
+    from atom.compass.capture.forward import decode
+    from atom.compass.ir.nodes import Reduced
     from test_bench_ops import KEY, _graph, _leaf, _state, _t
     from test_bench_ops import _Runner as OpsRunner
 
     from atom.compass import ir
-    from atom.compass.bench import ops, replay
-    from atom.compass.capture.forward import decode
-    from atom.compass.ir.nodes import Reduced
     from atom.model_ops.attentions.deepseek_v41.fp8_attention import _split
     from atom.utils import forward_context as fctx
 
@@ -263,8 +263,8 @@ def kv_bound(slots):
     passes, as `ops._kv` binds it on `cache_of`'s as `ops._runner` holds it:
     the name it binds and how far its first byte lies from that view there."""
     import torch
-
     from atom.compass.bench import ops
+
     from atom.model_ops.attentions.deepseek_v41.cache import PagedAttentionCache
 
     bench = cache_of()
@@ -293,8 +293,8 @@ def main(root: pathlib.Path) -> None:
     driverless.install(tempfile.mkdtemp(), "gfx950")
 
     import torch
-
     from atom.compass.bench import replay
+
     from atom.model_ops.attentions.deepseek_v41.metadata import RequestSpan
 
     batches = pickle.loads((root / "batches.pkl").read_bytes())
@@ -389,7 +389,8 @@ def main(root: pathlib.Path) -> None:
 
     seen["ops"] = ops_placements(plain, replay.seat_states)
     seen["ops_unseated"] = ops_placements(plain, lambda *_: None)
-    from atom.compass.capture.forward import decode as width, prefill
+    from atom.compass.capture.forward import decode as width
+    from atom.compass.capture.forward import prefill
 
     # DSpark5's verify rows, tentative; a chunk past a cached prefix, scaled
     # down from cell A's 2048 on 8192 to the cache's 64 PAGEs

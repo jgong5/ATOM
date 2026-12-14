@@ -20,9 +20,6 @@ from functools import partial
 from types import SimpleNamespace
 
 import pytest
-from test_host_device_recurrence import cost_lines, streak  # noqa: F401
-
-from atom.compass import run as compass_run
 from atom.compass.clock import LpId, single_engine_table
 from atom.compass.kv import connector
 from atom.compass.kv.stage_stream import Copy, StageTimeline, StreamCopies, window_of
@@ -37,7 +34,16 @@ from atom.compass.runner.overrides import (
     launch_pool_entry,
     tasks_at,
 )
-from atom.compass.runner.pp_send import DESTROY_S, CarrierModel, EventCadence, StageSends, reap
+from atom.compass.runner.pp_send import (
+    DESTROY_S,
+    CarrierModel,
+    EventCadence,
+    StageSends,
+    reap,
+)
+from test_host_device_recurrence import cost_lines, streak  # noqa: F401
+
+from atom.compass import run as compass_run
 from atom.utils.clock import LPRuntime
 from tests.compass.clock.test_lp_runtime import FakeConn, _owner
 

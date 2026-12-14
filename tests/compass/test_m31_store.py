@@ -27,11 +27,26 @@ import pickle
 from types import SimpleNamespace
 
 import pytest
-from test_mooncake_store_lp import LOOK, XFER, _keys, _loop, _publish, _serve
+from atom.compass.clock import LpId, single_engine_table
+from atom.compass.clock.channels import add_mooncake_store
+from atom.compass.kv import connector, stage_stream
+from atom.compass.kv import mooncake_store as ms
+from atom.compass.kv import mooncake_store_server as store
+from atom.compass.kv.lmcache_server import reply_channel
+from atom.compass.kv.mooncake_store import PAST_LEASE_GETS, StoreShell, _Shadow
+from atom.compass.kv.mooncake_store_server import MooncakeStoreRefusal, check_entry
+from atom.compass.kv.stage_stream import (
+    Copy,
+    StageNote,
+    StageTimeline,
+    StreamCopies,
+    load_steps,
+    save_steps,
+)
 from test_mooncake_store_lp import HOP as LP_HOP
+from test_mooncake_store_lp import LOOK, XFER, _entry, _keys, _loop, _publish, _serve
 from test_mooncake_store_lp import PER_KEY as LP_PER_KEY
 from test_mooncake_store_lp import TTL as LP_TTL
-from test_mooncake_store_lp import _entry
 from test_mooncake_store_shell import (  # noqa: F401  (factory is a fixture)
     CHUNK,
     CHUNK_BYTES,
@@ -48,15 +63,6 @@ from test_mooncake_store_shell import (  # noqa: F401  (factory is a fixture)
 from test_mooncake_store_shell import _entry as _shell_entry
 
 from atom.compass import run as compass_run
-from atom.compass.clock import LpId, single_engine_table
-from atom.compass.clock.channels import add_mooncake_store
-from atom.compass.kv import connector, stage_stream
-from atom.compass.kv import mooncake_store as ms
-from atom.compass.kv import mooncake_store_server as store
-from atom.compass.kv.lmcache_server import reply_channel
-from atom.compass.kv.mooncake_store import PAST_LEASE_GETS, StoreShell, _Shadow
-from atom.compass.kv.mooncake_store_server import MooncakeStoreRefusal, check_entry
-from atom.compass.kv.stage_stream import Copy, StageNote, StageTimeline, StreamCopies, load_steps, save_steps
 from atom.kv_transfer.offload.mooncake_store.keys import chunk_group_ids, chunk_keys
 
 SAVE_LAW = [0.0001, 0.0001, 0.0003, 0.00015]  # fixed, a window's lookup, a pack kernel, a chunk's put

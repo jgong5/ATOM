@@ -12,17 +12,21 @@ import lzma
 from pathlib import Path
 
 import pytest
-from test_advice_reuse import advise, law, verdicts
-from test_advice_reuse import at_head, searched  # noqa: F401  fixtures
+from atom.compass.backends.json_file import read_json, write_json
+from atom.compass.backends.step_linear_fit import main
+from test_advice_reuse import (  # noqa: F401  fixtures
+    advise,
+    at_head,
+    law,
+    searched,
+    verdicts,
+)
 from test_advice_reuse import law_file as checked_in
 from test_backend_step_linear_fit import SPEC
 from test_drive_runfile import build
 from test_drive_runfile_law_file import law_file
 from test_run_step_grid import deployment
 from test_step_linear_figures import _fits, _plain
-
-from atom.compass.backends.json_file import read_json, write_json
-from atom.compass.backends.step_linear_fit import main
 
 #: The directory of the checked-in law files.
 LAWS = Path(__file__).resolve().parents[2] / "scripts/compass/laws"

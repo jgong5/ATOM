@@ -603,7 +603,7 @@ compass_sim_router_refusal() {
 
 # compass_on_arch RUN_FILE: the words ahead of `-m MODULE` that start a simulated
 # server under on_arch on RUN_FILE's machine's arch, as `compass run` starts its
-# own (atom/compass/drive/serve.py); none when RUN_FILE names no machine.
+# own (compass/engines/atom/drive/serve.py); none when RUN_FILE names no machine.
 compass_on_arch() {
     python3 -c 'import json, sys
 from atom.compass.drive.serve import ON_ARCH
@@ -626,7 +626,7 @@ compass_wait_up() {
 
 # compass_gpus hip|smi LIST: the comma-separated GPUs LIST names, as HIP's
 # ordinals (`hip`, LIST in rocm-smi's indexes) or as rocm-smi's indexes (`smi`,
-# LIST in HIP's ordinals), mapped by `atom/compass/drive/gpu.py`'s
+# LIST in HIP's ordinals), mapped by `compass/engines/atom/drive/gpu.py`'s
 # `hip_visible` and `smi_gpus`, which read ROCR_VISIBLE_DEVICES. A GPU they
 # cannot map, or one the mask hides from HIP, fails, naming why. Runs this
 # tree's atom from /, so neither the caller's directory nor its PYTHONPATH

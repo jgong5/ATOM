@@ -17,13 +17,6 @@ import subprocess
 import tarfile
 
 import pytest
-from test_artifact_invalidation import STANZA
-from test_memory_readings import DOCUMENT
-from test_router_binary import commit, git
-from test_run_step_grid import KEY, deployment, publish, readings
-
-import atom
-from atom.compass import run as compass_run
 from atom.compass.artifacts import (
     ArtifactRefusal,
     ArtifactStore,
@@ -37,12 +30,19 @@ from atom.compass.artifacts import (
 )
 from atom.compass.run import memory, step_grid
 from atom.compass.spec import MachineSpec
+from test_artifact_invalidation import STANZA
+from test_memory_readings import DOCUMENT
+from test_router_binary import commit, git
+from test_run_step_grid import KEY, deployment, publish, readings
+
+import atom
+from atom.compass import run as compass_run
 
 #: What the checkout holds at its first commit.
 FILES = {
     "atom/__init__.py": "",
     "atom/model_engine/scheduler.py": "BUDGET = 1\n",
-    "atom/compass/bench.py": "REPEATS = 3\n",
+    "compass/bench.py": "REPEATS = 3\n",
     "atom/compass/design/07.md": "# Design\n",
     "tests/test_scheduler.py": "def test_budget():\n    pass\n",
 }
@@ -94,7 +94,7 @@ def load_bundle(tmp_path, r):
     [
         {"atom/compass/design/07.md": "# Design, revised\n"},
         {"tests/test_scheduler.py": "def test_budget():\n    assert True\n"},
-        {"atom/compass/bench.py": "REPEATS = 5\n"},
+        {"compass/bench.py": "REPEATS = 5\n"},
     ],
     ids=["design doc", "test", "compass code"],
 )

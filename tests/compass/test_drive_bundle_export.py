@@ -19,6 +19,10 @@ from types import SimpleNamespace
 
 import platforms
 import pytest
+from atom.compass.artifacts import ArtifactStore, Kind
+from atom.compass.drive import bundle, identity, lacking, runfile, serve
+from atom.compass.drive import run as drive_run
+from atom.compass.run.step_grid import TABLES as TABLES_PREFIX
 from test_drive_runfile import host_laws, step_linear
 from test_memory_readings import DOCUMENT, publish_readings
 from test_run_lacking import COVERED, checked, served
@@ -26,10 +30,6 @@ from test_run_measured_acceptance import mtp
 from test_run_step_grid import deployment
 
 from atom.compass import run as compass_run
-from atom.compass.artifacts import ArtifactStore, Kind
-from atom.compass.drive import bundle, identity, lacking, runfile, serve
-from atom.compass.drive import run as drive_run
-from atom.compass.run.step_grid import TABLES as TABLES_PREFIX
 
 #: The stack the export records, as `identity._stack` reads one.
 STACK = {"rocm": "7.2.4", "aiter": "183a6ce66", "rccl": "2.27.7", "torch": "2.10.0"}
@@ -169,7 +169,7 @@ def test_the_manifest_writes_each_path_into_b_or_the_tree_and_no_per_run_flag(
     )
     assert process["AITER_CONFIG_EXPORT_A"] == "inputs/table.csv"
     assert process["AITER_CONFIG_EXPORT_B"] == "inputs/table-1.csv"
-    tree = f"{bundle.IN_TREE}atom/compass/drive/bundle.py"
+    tree = f"{bundle.IN_TREE}compass/engines/atom/drive/bundle.py"
     assert process["AITER_CONFIG_EXPORT_C"] == tree
     assert process["OFFLOAD_LOAD_WORKERS"] == "4"
     assert not {"ATOM_HOST_IP", "ATOM_BASE_IMAGE"} & process.keys()

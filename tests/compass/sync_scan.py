@@ -151,14 +151,14 @@ UNSCANNED_ROOTS: tuple[tuple[str, str], ...] = (
         ),
     ),
     (
-        "atom/compass/clock/",
+        "compass/core/clock/",
         (
             "the clock authority: its waits are the grant protocol itself, not "
             "sites a mechanism applies to"
         ),
     ),
     (
-        "atom/compass/clock_transport/",
+        "compass/core/clock_transport/",
         (
             "the wire between an LP and the clock authority: the grant "
             "protocol's transport, not a site a mechanism applies to"

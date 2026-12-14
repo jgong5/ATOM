@@ -13,14 +13,29 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from test_deploy_sh import _until, argv, planted  # noqa: F401  a fixture
-from test_dp_slice import DP_MACHINE
-from test_kv_remote_prefill import PROMPT, SEND, R, admit, at, geometry, pd, prefilled  # noqa: F401  fixtures
-from test_pd_planned_block import CUT_STAGES, CUT_WRITES, _connector, publish, served  # noqa: F401  a fixture
-
-from atom.compass import run as compass_run
 from atom.compass.kv import connector
 from atom.compass.runner import overrides
+from test_deploy_sh import _until, argv, planted  # noqa: F401  a fixture
+from test_dp_slice import DP_MACHINE
+from test_kv_remote_prefill import (  # noqa: F401  fixtures
+    PROMPT,
+    SEND,
+    R,
+    admit,
+    at,
+    geometry,
+    pd,
+    prefilled,
+)
+from test_pd_planned_block import (  # noqa: F401  a fixture
+    CUT_STAGES,
+    CUT_WRITES,
+    _connector,
+    publish,
+    served,
+)
+
+from atom.compass import run as compass_run
 from atom.kv_transfer.disaggregation.pd_admission import PdAdmissionController
 from atom.model_engine.sequence import SequenceStatus
 

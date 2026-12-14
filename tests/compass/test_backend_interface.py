@@ -25,7 +25,6 @@ import inspect
 import pathlib
 
 import pytest
-
 from atom.compass.backends import (
     BatchView,
     CostBackend,
@@ -37,7 +36,7 @@ from atom.compass.backends import (
     StepCost,
 )
 
-PACKAGE = pathlib.Path(__file__).resolve().parents[2] / "atom" / "compass" / "backends"
+PACKAGE = pathlib.Path(__file__).resolve().parents[2] / "compass" / "pricing"
 
 
 class TwoTermBackend(CostBackend):

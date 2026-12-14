@@ -24,13 +24,13 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
+from atom.compass.bench import ops
 from test_bench_ops import _Runner
 from test_capture_mi455_cells import A0, TREE, _trace
-from v41_ops_rehearsal import ATEN_INDEX
 from test_capture_v41_flash import ARGS, EP4
 from test_filler_tokens import model_dir  # noqa: F401  the model_dir fixture
+from v41_ops_rehearsal import ATEN_INDEX
 
-from atom.compass.bench import ops
 from atom.utils import forward_context as fctx
 
 HARNESS = pathlib.Path(__file__).with_name("v41_ops_rehearsal.py")

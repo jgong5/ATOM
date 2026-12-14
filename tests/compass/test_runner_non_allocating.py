@@ -35,19 +35,19 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from test_runner_rpc_surface import _methods
-from torch.utils._python_dispatch import TorchDispatchMode
-
 from atom.compass.runner import COMPASS_RUNNER_QUALNAME
 from atom.compass.runner.overrides import (
     NonAllocatingRunner,
     RunnerRefusal,
     UnbuiltModel,
 )
+from test_runner_rpc_surface import _methods
+from torch.utils._python_dispatch import TorchDispatchMode
+
 from atom.model_ops.attentions.pool_layout.pool_rows import PoolRowsMixin
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-PACKAGE = REPO / "atom" / "compass" / "runner"
+PACKAGE = REPO / "compass" / "engines" / "atom" / "runner"
 ENGINE = REPO / "atom" / "model_engine"
 ATOM_RUNNER = ENGINE / "model_runner.py"
 
