@@ -46,7 +46,7 @@ STAND_INS = {
     f"tests/compass/{name}.py"
     for name in (
         *("test_calib_capture", "test_calibrate", "test_calibrate_bundle"),
-        "test_gate_gpu_driver_run",
+        *("test_gate_gpu_driver_run", "test_gate_targeted"),
         *("test_pair_calibrate", "test_pair_fit", "test_regen_gpu_gate_baseline"),
         "test_smoke_cell",
     )
@@ -426,37 +426,25 @@ def rewrite_anchors(text, was, here, moved, dirs):
     return ANCHOR.sub(anchor, text)
 
 
-def lint(files):
-    """The Python files of `files` whose imports ruff would sort, and those
-    black would reformat."""
+def unformatted(files):
+    """The Python files of `files` black would reformat."""
     py = [f for f in files if f.endswith(".py")]
-    ruff = ["ruff", "check", "--select", "I", "--output-format", "concise", *py]
-    sort = subprocess.run(ruff, capture_output=True, text=True, check=False)
     form = subprocess.run(
         ["black", "--check", *py], capture_output=True, text=True, check=False
     )
-    return (
-        {line.split(":")[0] for line in sort.stdout.splitlines() if " I001 " in line},
-        set(re.findall(r"^would reformat (.+)$", form.stderr, re.MULTILINE)),
-    )
+    return set(re.findall(r"^would reformat (.+)$", form.stderr, re.MULTILINE))
 
 
-def tidy(tracked, changed, moved, unclean):
-    """Sort the imports (ruff) of each rewritten Python file, of each one whose
-    imports were sorted before the move, and of each one naming `atom.compass`
-    (an old name no longer on disk sorts elsewhere); format (black) each
-    rewritten one black left alone before. The move then adds no lint finding."""
-    unsorted, unformatted = unclean
+def tidy(changed, moved, unformatted):
+    """Sort the imports (ruff) of each rewritten Python file; format (black)
+    each one black left alone before. ruff's `known-first-party` names
+    `atom.compass` and `compass`, so a file the move left unchanged keeps its
+    import order."""
     back = {n: o for o, n in moved.items()}
     py = [f for f in changed if f.endswith(".py")]
-    news = (moved.get(f, f) for f in tracked if f.endswith(".py"))
-    were = [
-        f for f in news if back.get(f, f) not in unsorted or "atom.compass" in read(f)
-    ]
-    sort = sorted({*py, *were})
-    subprocess.run(
-        ["ruff", "check", "--select", "I", "--fix", "--quiet", *sort], check=True
-    )
+    # Uncached, so the result depends on the tree alone.
+    ruff = ["ruff", "check", "--no-cache", "--select", "I", "--fix", "--quiet"]
+    subprocess.run([*ruff, *py], check=True)
     if black := [f for f in py if back.get(f, f) not in unformatted]:
         subprocess.run(["black", "--quiet", *black], check=True)
 
@@ -471,13 +459,6 @@ def main():
     ]
     if f"{OLD}/__init__.py" not in files:
         sys.exit(f"move_compass: no {OLD}/__init__.py; has the move already run?")
-    # ruff sorts an import by whether its module is on disk, so the tree it
-    # sorts against must be the one a checkout of the result gives.
-    held = {f for f in git("ls-files", OLD).splitlines()}
-    for at, _, names in os.walk(OLD):
-        stray = [f"{at}/{n}" for n in names if f"{at}/{n}" not in held]
-        if stray and not at.startswith(f"{OLD}/design"):
-            sys.exit(f"move_compass: {stray[0]} is not tracked; move it out first")
     moved, adapter = table(files)
     names = dotted(moved)
     modules = {module_of(f) for f in files if f.endswith(".py")}
@@ -496,7 +477,7 @@ def main():
         and not os.path.islink(f)
     ]
 
-    unclean = lint(tracked)
+    before = unformatted(tracked)
 
     for old, new in sorted(moved.items()):
         os.makedirs(os.path.dirname(new), exist_ok=True)
@@ -528,7 +509,7 @@ def main():
         if out != text:
             with open(f, "w", encoding="utf-8") as fh:
                 fh.write(out)
-    tidy(tracked, git("diff", "--name-only").splitlines(), moved, unclean)
+    tidy(git("diff", "--name-only").splitlines(), moved, before)
 
     with open(f"{OLD}/moved.py", "w", encoding="utf-8") as f:
         f.write(HEADER)

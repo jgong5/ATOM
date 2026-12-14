@@ -80,6 +80,11 @@ atom_model_registry = "atom.plugin.vllm.register:register_model"
 [project.entry-points."sglang.srt.plugins"]
 atom_sglang = "atom.plugin.sglang.register:register_plugin"
 
+[tool.ruff.lint.isort]
+# By name, not by what is on disk: `atom.compass.<name>` resolves through the
+# alias to a module under `compass/`, with no directory of its own.
+known-first-party = ["atom.compass", "compass"]
+
 [tool.ruff.lint.per-file-ignores]
 # FlyDSL consumes these nested functions with its AST rewriter; closure and
 # framework-default lint rewrites change kernel semantics. The exemption
