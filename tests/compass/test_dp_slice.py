@@ -75,10 +75,6 @@ DP_MACHINE["interconnect"]["intra_node"]["pp"]["gloo"] |= {
 DONE = "data: [DONE]"
 #: The slice's parallelism: two DP ranks at TP 1, with expert parallelism.
 DP_WIDTH = ["-tp", "2", "--enable-dp-attention", "--enable-expert-parallel"]
-#: How `run_dp_slice` publishes a run's readings entry: on the arch of the run's
-#: machine, where its server starts. A test whose runner keys the entry
-#: otherwise sets its own here (`test_eagle3_m3`).
-publish_entry = publish_entry_on_arch
 
 
 @pytest.fixture(autouse=True)
@@ -131,8 +127,8 @@ def run_dp_slice(
 
     `width` is the server's parallelism flags, `dp` the DP ranks and `pp` the
     pipeline stages they start, priced by `backend` on `machine`
-    (`cost_overrides`), its readings entry published by `publish_entry`; the
-    parity record holds every stage's."""
+    (`cost_overrides`), its readings entry published on the machine's arch
+    (`publish_entry_on_arch`); the parity record holds every stage's."""
     out.mkdir()
     with held_ports(2) as (clock_port, port):
         run_file = _run_file(
@@ -152,7 +148,7 @@ def run_dp_slice(
         args = ["--model", MODEL, "--host", "127.0.0.1", "--server-port", str(port)]
         args += width
         args += ["--enforce-eager", "--max-model-len", "2048"]
-        publish_entry(out / "store", machine, args, env)
+        publish_entry_on_arch(out / "store", machine, args, env)
         with open(out / "server.log", "w") as log:
             server = subprocess.Popen(
                 server_command(args, run_file),
