@@ -109,9 +109,10 @@ MIDFORWARD_REFUSAL = (
 DELAYER_NOTE = "load-wait hold off: prefill delayer on, #4672"
 #: Under the Store owner model, how often a hold past a load's priced end
 #: looks for LP fabric's answer (`ClockedLoadWait._idle`): the answer is quiet,
-#: so it wakes no idle point, and the hold ends up to one look after it. ATOM's
-#: hold wakes on the doorbell at the load's end; each look is one idle point on
-#: the run's clock.
+#: so it wakes no idle point, and the hold ends up to one look after it, where
+#: ATOM's hold wakes on the doorbell at the load's end. Each look is one idle
+#: point on the run's clock, one per interval of the answer's lag past the
+#: priced end; #4740 weighed the two.
 ANSWER_LOOK_S = 2.0**-14
 #: The totals a clocked hook hands in (`ClockedLoadWait.load_wait_totals`),
 #: each `LoadWaitState`'s counter of the named field, summed over the run,
