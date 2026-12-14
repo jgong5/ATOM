@@ -61,6 +61,7 @@ SINGLE=(
     $C/test_vertical_slice.py::test_one_request_meets_every_scenario_check
     $C/test_tp_slice.py::test_a_tp2_engine_meets_every_scenario_check
     "spike/cases_4809.py::test_form[cell_t]"
+    "spike/cases_4809.py::test_form[cell_t_v41]"
     "spike/cases_4809.py::test_form[ep_dp]"
     "spike/cases_4809.py::test_form[tp4]"
     $C/test_dp_slice.py::test_four_requests_meet_every_scenario_check_on_both_ranks
@@ -73,7 +74,9 @@ SINGLE=(
 )
 PD=(
     $C/test_pd_slice.py::test_one_request_meets_every_scenario_check
-    spike/cases_4809.py::test_cell_p
+    "spike/cases_4809.py::test_cell_p[v41]"
+    $C/test_pd_xpyd.py::test_2p2d_at_dp2_behind_the_recipe_s_router_meets_every_scenario_check
+    "spike/cases_4809.py::test_cell_p[slice]"
     $C/test_pd_xpyd.py::test_2p2d_meets_every_scenario_check_with_requests_on_every_deployment
     $C/test_mooncake_store_scenario.py::test_both_seeds_meet_every_scenario_check
 )
