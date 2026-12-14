@@ -938,11 +938,16 @@ CPU-only path (`08` D43.1).
 - **The DP `max`-over-ranks rule is unmeasured.** `01`'s 0.06% figure is a TP result. What
   the spread across DP ranks actually is — and therefore how much the padding to
   `unified_bs` costs — has not been measured. **T67**.
-- Nothing here covers **PCP / DCP** (`pcp_size`, `dcp_world_size`), which appear in the
-  topology and in `03`'s note that `hash_block_size = block_size × dcp_world_size`. They
-  are out of scope for v1 (`16` D95 lists DCP after it), and recorded so they are not
-  discovered late. `17` D100 describes DCP's correction as an optional recipe of the step
-  fit backend, also after v1.
+- **PCP / DCP** (`pcp_size`, `dcp_world_size`) follow D89: each width is a key. A step
+  linear law's engine config states the decode width with the DCP knobs, and the prefill
+  width with `ATOM_PCP_MOE_MERGE` where off ATOM's default
+  (`run/step_grid.py::keyed`, `READ_OFF_DEFAULT`), so a run at another width or merge
+  refuses the law by name ([#3720](https://github.com/jgong5/ATOM/issues/3720),
+  [Ruling on #4626](https://github.com/jgong5/ATOM/issues/4626#issuecomment-7583343818));
+  `07` D119's coverage table says how each is fitted. A step grid bundle states neither and
+  refuses both. The step roofline prices PCP's split rows and gathers (`10` D64, D66).
+  `03`'s note that `hash_block_size = block_size × dcp_world_size` stands. `17` D100
+  describes DCP's correction as an optional recipe of the step fit backend, after v1.
 
 ---
 

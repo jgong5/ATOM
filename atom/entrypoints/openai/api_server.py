@@ -1106,10 +1106,21 @@ def _mooncake_producer_endpoint(
     )
 
 
+def _early_handoff_connector(cfg, role: str) -> dict[str, Any] | None:
+    """The connector config of `role` that takes part in early handoff:
+    Mooncake's, or in a simulated run whose prefill answers early, Compass's,
+    which stands in for it (`compass_run.answers_early`)."""
+    sub = _mooncake_connector(cfg, role)
+    if sub is None and compass_run.answers_early():
+        sub = _mooncake_connector(cfg, role, connector="compass")
+    return sub
+
+
 def _early_handoff_endpoint() -> dict[str, Any] | None:
     """This P's chunked-transfer endpoint when it can answer early, else None:
-    flag off, no Mooncake producer, multi-node DP, or a core manager that does
-    not learn the DP rank at dispatch (front-end workers, DisaggCoreManager)."""
+    flag off, no Mooncake producer (or Compass's standing in for it), multi-node
+    DP, or a core manager that does not learn the DP rank at dispatch
+    (front-end workers, DisaggCoreManager)."""
     if _early_handoff_endpoint_cache:
         return _early_handoff_endpoint_cache[0]
     endpoint = None
@@ -1119,9 +1130,17 @@ def _early_handoff_endpoint() -> dict[str, Any] | None:
         and engine.core_mgr.reports_dp_rank
         and not cfg.parallel_config.is_multinode_dp
     ):
-        sub = _mooncake_connector(cfg, "kv_producer")
-        if sub is not None:
+        sub = _early_handoff_connector(cfg, "kv_producer")
+        if sub is not None and sub.get("kv_connector") == "compass":
+            # Compass's simulated producer names no host (`atom.compass.kv.handoff`)
+            # and the deployment decode writes to.
+            endpoint = _mooncake_producer_endpoint(
+                cfg, sub, host="compass-simulated.invalid"
+            )
+            endpoint["remote_engine_id"] = compass_run.producer_engine_id()
+        elif sub is not None:
             endpoint = _mooncake_producer_endpoint(cfg, sub)
+        if endpoint is not None:
             endpoint["tp_size"] = cfg.tensor_parallel_size
     _early_handoff_endpoint_cache.append(endpoint)
     return endpoint
@@ -1134,7 +1153,11 @@ def _early_answers() -> EarlyAnswerListener:
         sub = _mooncake_connector(engine.config, "kv_producer")
         _early_answer_listener.append(
             EarlyAnswerListener(
-                early_answer_address(sub.get("handshake_port", DEFAULT_HANDSHAKE_PORT))
+                compass_run.early_answer_address()
+                if sub is None
+                else early_answer_address(
+                    sub.get("handshake_port", DEFAULT_HANDSHAKE_PORT)
+                )
             )
         )
     return _early_answer_listener[0]
@@ -1152,7 +1175,7 @@ def chunked_receive_capability(cfg) -> dict[str, Any]:
     hand.
     """
     reason = None
-    if _mooncake_connector(cfg, "kv_consumer") is None:
+    if _early_handoff_connector(cfg, "kv_consumer") is None:
         reason = "no Mooncake consumer connector"
     elif cfg.pipeline_parallel_size != 1:
         reason = "chunked P/D requires D PP=1"

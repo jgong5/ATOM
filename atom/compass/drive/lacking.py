@@ -82,6 +82,7 @@ from atom.compass.artifacts import (
     machine_platform,
 )
 from atom.compass.artifacts.store import ENTRY_FILE
+from atom.compass.backends.step_linear import rung_key
 from atom.compass.backends.step_linear_plan import (
     TRACE_RUNS,
     records,
@@ -247,7 +248,9 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
         if path:
             entry[OFFLOAD] = json.loads(Path(path).read_text())
         compass_run.refuse_offload_tier(config, entry)
-        if OFFLOAD in entry:
+        # Past the refusal a side that offloads holds an entry, and a decode
+        # side that offloads nothing reads past its prefill side's.
+        if compass_run._offloads(config.kv_transfer_config, OFFLOAD):
             tier_config(entry[OFFLOAD], config)
     except (OSError, TypeError, ValueError) as refused:
         name = f"{OFFLOAD} entry" + (f" {path}" if path else "")
@@ -551,7 +554,9 @@ def uncovered_rungs(law: dict, config) -> list:
     ladder, `schedulable_ladder`, and the scheduler's bound) that the step
     linear `law` has no vector for, or its draft law, whose decode vectors
     price a decode's draft unless it states a `forward` vector. A step outside
-    a vector's hull is priced, not refused, so no context counts.
+    a vector's hull is priced, not refused, so no context counts. Under a mono
+    plan a vector is the one of the route a step at the rung takes
+    (`step_linear.rung_key`).
 
     A prefill-decode producer (`_producer`) schedules none: its requests leave
     after their prefill, and the one decode-phase step it takes, the dummy a
@@ -563,8 +568,14 @@ def uncovered_rungs(law: dict, config) -> list:
     rungs = scheduled_rungs(_ladder(config), schedulable_bound(config))
     draft = law.get("draft")
     laws = [law] + ([draft] if draft and "forward" not in draft else [])
-    vectors = [{str(rung) for rung in each.get("decode", {})} for each in laws]
-    return [r for r in rungs if any(str(r) not in v for v in vectors)]
+    return [
+        r
+        for r in rungs
+        if any(
+            rung_key(each, r, part) not in each.get("decode", {})
+            for part, each in enumerate(laws)
+        )
+    ]
 
 
 def _producer(config) -> bool:
