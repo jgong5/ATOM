@@ -68,6 +68,7 @@ import os
 import pathlib
 import re
 import sys
+import types
 from typing import NamedTuple
 from unittest.mock import patch
 
@@ -134,10 +135,12 @@ V41_OPENED = (
     "v41_end_forward",
     "v41_record_tbo_expert_output",
 )
-#: DeepSeek-V4.1's sparse attention, over its FP8 pool the second, and its
-#: indexer's scorers, gfx1250's and gfx950's.
+#: DeepSeek-V4.1's sparse attention, over its FP8 pool the second, gfx950's
+#: fused with its query's RoPE and quant and its output's cast the third, and
+#: its indexer's scorers, gfx1250's and gfx950's.
 V41_ATTENTION = "aiter.pa_sparse_prefill_opus.default"
 V41_FP8_ATTENTION = "aiter.mla_sparse_prefill_v41.default"
+V41_FUSED_ATTENTION = "aiter._fused_norm_rope_attn_rope_cast_fwd.default"
 V41_SCORERS = (
     (
         "aiter.ops.flydsl.kernels.mqa_logits.fp8_paged_mqa_logits_gfx1250:"
@@ -383,8 +386,8 @@ def structure(
     `device_arch()`, its engine config (`graph_engine`), which names every
     variable that picks a kernel and a drafter's method and width, its
     performance environment `env` when given, as an engine file states one,
-    else this process's, the TP width, the DP
-    width and the EP group's when they are set, the phase and the mode,
+    else this process's, the TP width, the prefill context-parallel width above
+    one, the DP width and the EP group's when they are set, the phase and the mode,
     `config`'s unless `eager` names it, ``no output`` unless the step produces
     output (`output`), and ``draft`` for the drafter's part of the step
     (`draft`), ``draft kv`` for a block drafter's draft-KV pass on a step that
@@ -401,7 +404,9 @@ def structure(
     mode = "eager" if (config.enforce_eager if eager is None else eager) else "graph"
     arch, device = config.hf_config.architectures[0], device or device_arch()
     tp, dp = config.tensor_parallel_size, config.parallel_config.data_parallel_size
-    widths = f"tp={tp}" + (f" dp={dp}" if dp > 1 else "")
+    pcp = getattr(config, "prefill_context_parallel_size", 1)
+    widths = f"tp={tp}" + (f" pcp={pcp}" if pcp > 1 else "")
+    widths += f" dp={dp}" if dp > 1 else ""
     widths += f" ep={tp * dp}" if config.enable_expert_parallel else ""
     key = f"{arch} {device} {digest} {engine} {widths} {phase} {mode}"
     key = f"{key} micro-batch" if micro_batch else key
@@ -575,14 +580,18 @@ def rebuild_object(cls: str, state):
 
 def referenced(runner, key: str):
     """What a `ModuleRef` key names on `runner`: an attribute of the runner
-    itself, `runner.<attr>`, or of one, `runner.<attr>.<name>`, or a module of
-    its model by path."""
+    itself, `runner.<attr>`, or of one, `runner.<attr>.<name>`, a module of
+    its model by path, or an attribute of one, `<module path>.<name>`."""
     if key.startswith("runner."):
         held = runner
         for attr in key.split(".")[1:]:
             held = getattr(held, attr)
         return held
-    return runner.model.get_submodule(key)
+    try:
+        return runner.model.get_submodule(key)
+    except AttributeError:  # not a module: an attribute of one
+        path, _, name = key.rpartition(".")
+        return getattr(runner.model.get_submodule(path), name)
 
 
 def _addressable(frame) -> bool:
@@ -659,6 +668,7 @@ class _Recorder(TorchDispatchMode):
     def start(self):
         self.layer, self.items, self.left_out = None, [], []
         self.leaf = None  # the frame of the leaf call in progress
+        self.forked = {}  # each side stream's earliest fork no join answered, its tick
 
     def __exit__(self, *exc):
         super().__exit__(*exc)
@@ -878,16 +888,25 @@ class _Recorder(TorchDispatchMode):
             return value.key
         return referenced(self.runner, value.key)
 
-    def wait(self, waiter, waited):
-        """A side stream waiting on the main one forks; the reverse joins."""
+    def wait(self, waiter, waited, at=None, now=None):
+        """A side stream waiting on the main one forks; the reverse joins,
+        unless it waits on an event recorded (at tick `at`) before the side
+        stream's earliest fork no join answered: that orders none of the fork's
+        work, as ATOM's wait for the last step's draft ids' copy orders none of
+        this step's sampled ids' copy on the same stream."""
         if not self.on:
             return
+        now = next(driverless.ticks) if now is None else now
         if self.leaf is not None:
-            self.inner.append(lambda: self.wait(waiter, waited))
+            self.inner.append(lambda: self.wait(waiter, waited, at, now))
             return
         if waited is driverless.main_stream and waiter is not waited:
+            self.forked.setdefault(waiter.stream_id, now)
             item = Fork(waiter.stream_id)
         elif waiter is driverless.main_stream and waited not in (None, waiter):
+            if at is not None and at < self.forked.get(waited.stream_id, at):
+                return
+            self.forked.pop(waited.stream_id, None)
             item = Join(waited.stream_id)
         else:
             return
@@ -945,20 +964,43 @@ class _Recorder(TorchDispatchMode):
             return self._reduced(value)
         except TypeError:
             if path := self._held(value):
-                return ir.ModuleRef(path)
+                return ir.ModuleRef(self._layered(path))
             raise
 
     def _held(self, value) -> str | None:
         """`runner.<attr>.<name>` where an attribute of the runner holds
         `value`: DSpark's `_stage_anchors` takes the drafter's `DraftGraph`
-        pass, which holds its forward, a method. None where none does."""
+        pass, which holds its forward, a method. Else `<module path>.<name>`
+        where an attribute of a module of the model does: V4.1's MoE launches
+        its routing through its experts' `fused_route`, a callable `FusedRoute`
+        (#3938). Else `runner.drafter.model.<module path>.<name>` where one of
+        the drafter's model does: V4.1's DSpark draft reads its anchors through
+        the `PeerEmbedding` it holds (`write_peer_stream_state`). None where
+        none does."""
         held = vars(self.runner).items() if self.runner is not None else ()
         for attr, owner in held:
             if not hasattr(owner, "__dict__"):
                 continue
             if name := next((n for n, v in vars(owner).items() if v is value), None):
                 return f"runner.{attr}.{name}"
-        return None
+        # Each value with its path, by its id: held here, no other takes the id.
+        paths = vars(self).setdefault("_attribute_paths", {})
+        if id(value) not in paths:
+            model = getattr(self.runner, "model", None)
+            drafter = getattr(getattr(self.runner, "drafter", None), "model", None)
+            trees = (("", model), ("runner.drafter.model.", drafter))
+            paths[id(value)] = value, next(
+                (
+                    prefix + (f"{path}.{name}" if path else name)
+                    for prefix, tree in trees
+                    if tree is not None
+                    for path, module in tree.named_modules()
+                    for name, v in vars(module).items()
+                    if v is value and not isinstance(v, torch.nn.Module)
+                ),
+                None,
+            )
+        return paths[id(value)][1]
 
     def _reduced(self, value):
         """An object as pickle reduces it, its state a dict of attributes each
@@ -1024,7 +1066,8 @@ def _patches(recorder):
     * A raw Triton or FlyDSL launch goes to the driver below the dispatcher: it
       is told to the recorder and not launched. Triton's is taken at
       `JITFunction.run`, a warmup aside, and so is a direct `CompiledKernel`
-      launch; FlyDSL's at `JitFunction.__call__` and at a
+      launch, and aiter's fast launcher takes Triton's ordinary path to it
+      (`_ordinary_triton_launches`); FlyDSL's at `JitFunction.__call__` and at a
       `CompiledFunction`'s call, which `flyc.compile` maps to its jit function.
     * Each call of a launching function, its entry and its return, is told to
       the recorder through `sys.monitoring`, on those functions alone; a raise
@@ -1083,6 +1126,13 @@ def _patches(recorder):
       device generator seeded by its sampler's count of steps: the generator
       is a host one, the declared device having none, and the count stays at
       zero, so a decode's two contexts seed alike.
+    * A data-parallel DSpark block shards its LM head over the group wherever
+      ATOM's own gate takes the sharded head: ATOM shards it only at a row pad
+      it measures on the device to keep the GEMM bit-identical
+      (`dp_vocab_shard_pad.shard_gemm_pad`, ROCm/ATOM#3939), and a capture has
+      no device. Pad 0 is exact, by the host alone, with no collective. That
+      is a lower bound: on the card a shape may take zero rows on the GEMM's
+      M, or, where no pad is exact, keep the replicated head.
     """
     import flydsl
     import triton
@@ -1096,7 +1146,12 @@ def _patches(recorder):
     from triton.runtime.jit import JITFunction
 
     from atom.model_loader import loader
-    from atom.model_ops import module_dispatch_ops, moe, rejection_sampler
+    from atom.model_ops import (
+        dp_vocab_shard_pad,
+        module_dispatch_ops,
+        moe,
+        rejection_sampler,
+    )
     from atom.model_ops.attentions import gdn_attn
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
     from atom.utils import CpuGpuBuffer, forward_context
@@ -1269,6 +1324,7 @@ def _patches(recorder):
         (topk, "topk_mb_workspace_size", lambda *a: 0),
         (mxfp4, "_instances", driverless.mqa_logits_instances),
         *_in_no_graph_capture(),
+        *_ordinary_triton_launches(),
         # Where FusedMoE.forward calls it: the op's eager caller, which holds
         # the op itself, so replacing `torch.ops.aiter.moe_forward` reaches no
         # call and breaks the op's own dispatch.
@@ -1280,6 +1336,12 @@ def _patches(recorder):
         ),
         (module_dispatch_ops, "_dual_stream_is_active", one_stream_in_micro_batch),
         (rejection_sampler, "_synthetic_generator", lambda device: torch.Generator()),
+        (
+            dp_vocab_shard_pad,
+            "_exact_pads",
+            lambda *a: [pad == 0 for pad in dp_vocab_shard_pad.PAD_CANDIDATES],
+        ),
+        (dp_vocab_shard_pad, "group_min_each", lambda values, group: values),
         *peers.comm_fused(recorder),
         *_mono(recorder, unpatched),
     ):
@@ -1301,45 +1363,82 @@ def _in_no_graph_capture():
     return ((graph_alloc, "_capture_id", lambda stream: None),)
 
 
+def _ordinary_triton_launches():
+    """aiter's fast launcher (ROCm/aiter#8061), which ATOM's deferred decode
+    ids and KV-index kernels launch through (#3851), sent the ordinary way, to
+    `JITFunction.run`, as `(owner, name, value)` patches: its own path binds
+    the compiled kernel past `run` and asks the Triton driver for the current
+    device, which a device-free capture has none of. None where aiter has no
+    fast launcher."""
+    if importlib.util.find_spec("aiter.ops.triton.utils.fast_launch") is None:
+        return ()
+    from aiter.ops.triton.utils import fast_launch
+
+    return ((fast_launch, "_BYPASS", True),)
+
+
 def _mono(recorder, unpatched):
-    """What a mono runner's bind and width builds run under the capture, as
-    `(owner, name, value)` patches; `unpatched` are FlyDSL's entries before
+    """What a mono runner's bind and step kernel builds run under the capture,
+    as `(owner, name, value)` patches; `unpatched` are FlyDSL's entries before
     `_patches` replaced them.
 
-    Every rank of a capture is this one: the TP consensus runs on the host,
-    outside the fake mode and the recorder, and agrees with this rank, and the
-    peer buffer is one of the sizes the runner asks for on the declared device
+    Every rank of a capture is this one: the TP votes run on the host, outside
+    the fake mode and the recorder, and agree with this rank, and the peer
+    buffer is one of the sizes the runner asks for on the declared device
     (`driverless.PeerBuffer`), as is each uncached scratch a bind or a build
     takes (`driverless.uncached_bytes`); a peer embedding's every shard address
     is this rank's (`driverless.PeerView`), and a dual area's copy word is
-    declared (`driverless.scratch_word`). A width's kernels compile for real,
-    compile-only at the declared arch through `unpatched`, so their scratch is
-    read off their binaries. A refusal the deployment makes too, a bind check's
-    `MonoUnsupported` or a kernel that needs scratch, leaves the original path
-    to trace and is told to `recorder.declined` by every step it turns away;
-    any other bind or build failure is refused by name.
+    declared (`driverless.scratch_word`); a step begin's clear is checked but
+    for where its every-step ranges lie (`clear_checked`), and V4.1's K2a
+    arguments are not checked for a KV plane at address 0, where a fake
+    tensor's address always is (`check_kv_planes`). A step's kernels
+    (`StepKernels`) compile for real, compile-only at the declared arch
+    through `unpatched`, and the build gate reads their binaries as the
+    deployment's does. A refusal the deployment makes too, a bind check's
+    `MonoUnsupported` or a build the gate refuses (a kernel that addresses
+    scratch), leaves the original path to trace and is told to
+    `recorder.declined` by every step it turns away; any other bind or build
+    failure is refused by name.
     """
     from torch.utils._python_dispatch import _disable_current_modes
 
     from atom.distributed import group_agreement
     from atom.model_ops import peer_embedding
-    from atom.mono.runtime import consensus, lifecycle, numa, route, uncached, widths
-    from atom.mono.runtime.compile import compile_kernels, scratch_bytes
+    from atom.models.deepseek_v41.mono.kernels import attn_post as k2a
+    from atom.mono.runtime import (
+        code_objects,
+        consensus,
+        lifecycle,
+        numa,
+        route,
+        step_kernels,
+        uncached,
+    )
+    from atom.mono.runtime import kernels as mono_kernels
+    from atom.mono.runtime import step_begin as begin
+    from atom.mono.runtime.compile import compile_kernels
 
-    agree, init = group_agreement.group_agree, route.LazyRunner.__init__
-    ready, prepare = route.LazyRunner.ready, widths.WidthBuilds.prepare
-    spilled_anywhere = widths.WidthBuilds._spilled_anywhere
-    refused = {}  # each refusal, by its runner and width (None for a bind)
+    agree, most = group_agreement.group_agree, group_agreement.group_max
+    init, ready = route.LazyRunner.__init__, route.LazyRunner.ready
+    prepare = step_kernels.StepKernels.prepare
+    check_clear = begin.check_clear
+    refused = {}  # each refusal, by its runner and step (None for a bind)
+
+    def clear_checked(peer_at, peer_bytes, peer_n, ranges, epoch_off, every):
+        """`check_clear` but for where the every-step ranges lie against the
+        peer data and each other: a fake tensor's address is 0, so only the
+        deployment can say. Their count and sizes are checked here."""
+        assert len(every) <= begin.EVERY_STEP, every
+        assert all(n % begin.ZERO_ALIGN == 0 for _, n in every), every
+        check_clear(peer_at, peer_bytes, peer_n, ranges, epoch_off, [])
 
     def host_agree(ok, group):
         with _disable_current_modes():
             return agree(ok, group)
 
-    def spilled_here(self, scratch):
-        """Where any rank's build spilled: where this rank's did, since every
-        rank of a capture is this one and its fake group gathers nothing."""
-        with patch.object(self, "_group", None):
-            return spilled_anywhere(self, scratch)
+    def host_max(value, group):
+        with _disable_current_modes():
+            return most(value, group)
 
     def driverless_scratch():
         """Each loaded module's `uncached_bytes`, ATOM's ctypes HIP allocation,
@@ -1380,15 +1479,15 @@ def _mono(recorder, unpatched):
             recorder.declined.append(refused[self, None])
         return held
 
-    def built(self, width):
-        new = width not in self._built and width not in self._refused
-        held = building(self, width) if new else prepare(self, width)
+    def built(self, step):
+        new = step not in self._held and step not in self._refused
+        held = building(self, step) if new else prepare(self, step)
         if not held:  # the step takes the original path
-            recorder.declined.append(refused[self, width])
+            recorder.declined.append(refused[self, step])
         return held
 
-    def building(self, width):
-        failed, scratch = [], []
+    def building(self, step):
+        failed, scratch, gated = [], [], []
 
         def noted(fn):
             def call(*args):
@@ -1400,53 +1499,91 @@ def _mono(recorder, unpatched):
 
             return call
 
+        def real():
+            """FlyDSL's own entries at the declared arch, outside the fake
+            mode: the deployment's binaries, compiled without a launch."""
+            stack = contextlib.ExitStack()
+            for owner, name, value in unpatched:
+                stack.enter_context(patch.object(owner, name, value))
+            stack.enter_context(patch.dict(os.environ, ARCH=device_arch()))
+            stack.enter_context(_disable_current_modes())
+            return stack
+
         def compiled(kernels):
-            arch = device_arch()
-            with contextlib.ExitStack() as real:
-                for owner, name, value in unpatched:
-                    real.enter_context(patch.object(owner, name, value))
-                real.enter_context(patch.dict(os.environ, ARCH=arch))
-                real.enter_context(_disable_current_modes())
+            with real():
                 launchers = compile_kernels(kernels)
-            scratch.extend(map(scratch_bytes, launchers))
+                scratch.extend(map(code_objects.used_scratch_bytes, launchers))
             logger.info(
-                "%s: %d width-%d kernels compiled at %s, scratch %s B a lane",
-                *(self._what, len(launchers), width, arch, scratch),
+                "%s: %d width-%s kernels compiled at %s, scratch %s B a lane",
+                *(self._what, len(launchers), step, device_arch(), scratch),
             )
             return launchers
 
+        code = self._compiled_code
+
+        def gate_refusal(key):
+            with real():
+                why = code.gate_refusal(key)
+            if why:
+                gated.append(why)
+            return why
+
+        def kernel_names(launcher):
+            with real():
+                return code.kernel_names(launcher)
+
+        # The build gate and the kernel names, read off the real binaries.
+        gate = types.SimpleNamespace(
+            gate_refusal=noted(gate_refusal), kernel_names=noted(kernel_names)
+        )
         with contextlib.ExitStack() as noting:
-            for name in ("_build", "_kernels", "_scratch_free"):
+            noting.enter_context(
+                patch.object(self, "_kernels_of", noted(self._kernels_of))
+            )
+            noting.enter_context(patch.object(self, "_compiled_code", gate))
+            for name in ("launcher", "abi"):
                 noting.enter_context(
-                    patch.object(self, name, noted(getattr(self, name)))
+                    patch.object(mono_kernels, name, noted(getattr(mono_kernels, name)))
                 )
             noting.enter_context(
-                patch.object(widths, "compile_kernels", noted(compiled))
+                patch.object(step_kernels, "compile_kernels", noted(compiled))
             )
             noting.enter_context(driverless_scratch())
-            held = prepare(self, width)
-        if failed or not (held or any(scratch)):
-            why = repr(failed[0]) if failed else "no kernel needs scratch"
+            try:
+                held = prepare(self, step)
+            except Exception as error:  # a fault naming the step's kernels
+                raise ValueError(
+                    f"{self._what} declined its width-{step} kernels: {error!r}"
+                ) from error
+        if failed or not (held or gated):
+            why = repr(failed[0]) if failed else "the build gate refused no kernel"
             raise ValueError(
-                f"{self._what} declined its width-{width} kernels: {why}"
+                f"{self._what} declined its width-{step} kernels: {why}"
             ) from (failed[0] if failed else None)
-        if not held:  # a kernel needs scratch, which the deployment refuses too
-            why = f"a kernel needs {max(scratch)} B of scratch a lane"
-            refused[self, width] = {"runner": self._what, "width": width, "why": why}
+        if not held:  # the build gate refuses, as the deployment's does
+            why = (
+                f"a kernel needs {max(scratch)} B of scratch a lane"
+                if any(scratch)
+                else gated[0]
+            )
+            refused[self, step] = {"runner": self._what, "width": step, "why": why}
         return held
 
     return (
-        # Upstream's `group_agree` (was `consensus.tp_agree`), where the mono
-        # runtime binds it and where a caller imports it at its call.
+        # Upstream's `group_agree` and `group_max`, where the mono runtime
+        # binds them and where a caller imports them at its call.
         (consensus, "group_agree", host_agree),
-        (widths, "group_agree", host_agree),
+        (step_kernels, "group_agree", host_agree),
+        (step_kernels, "group_max", host_max),
         (group_agreement, "group_agree", host_agree),
+        (group_agreement, "group_max", host_max),
         (lifecycle, "PeerBuffer", driverless.PeerBuffer),
         (peer_embedding, "PeerView", driverless.PeerView),
         (route.LazyRunner, "__init__", lazy),
         (route.LazyRunner, "ready", turned_away),
-        (widths.WidthBuilds, "prepare", built),
-        (widths.WidthBuilds, "_spilled_anywhere", spilled_here),
+        (step_kernels.StepKernels, "prepare", built),
+        (begin, "check_clear", clear_checked),
+        (k2a, "check_kv_planes", lambda args, selects, kv_fp8: None),
     )
 
 
@@ -1525,8 +1662,8 @@ def _v41(recorder, hf):
     each request's state is where the scheduler put it has no values to
     judge.
 
-    Its sparse attention (`V41_ATTENTION`, `V41_FP8_ATTENTION`) states the
-    layer's `window_size`,
+    Its sparse attention (`V41_ATTENTION`, `V41_FP8_ATTENTION`,
+    `V41_FUSED_ATTENTION`) states the layer's `window_size`,
     `compress_ratio` and `index_topk` (None where it compresses nothing), and
     its indexer's scorers (`V41_SCORERS`) the `compress_ratio` and
     `index_candidates`, the most entries it scores where an earlier layer
@@ -1553,8 +1690,10 @@ def _v41(recorder, hf):
         geometry = ("window_size", hf.sliding_window), ("compress_ratio", ratio)
         scored = ("compress_ratio", ratio), ("index_candidates", candidates)
         stated = {
-            V41_ATTENTION: (*geometry, ("index_topk", top)),
-            V41_FP8_ATTENTION: (*geometry, ("index_topk", top)),
+            **dict.fromkeys(
+                (V41_ATTENTION, V41_FP8_ATTENTION, V41_FUSED_ATTENTION),
+                (*geometry, ("index_topk", top)),
+            ),
             **dict.fromkeys(V41_SCORERS, scored),
             **dict.fromkeys(V41_TOPKS, scored[:1]),
         }
@@ -1602,11 +1741,13 @@ def _build_runner(config, fake_mode):
 
     The group already exists at its width, warmup would run a forward of its
     own, the checkpoint is ATOM's empty dummy (built and post-processed, no
-    shard opened, under `_patches`), and the declared device's memory is all
-    free.
+    shard opened, under `_patches`), the declared device's memory is all
+    free, and the graphs' keys state the quantization pinned as the target's
+    build leaves it, before ATOM builds the drafter (`pin_quantization`).
     """
     from aiter.ops import attention
 
+    from atom.compass.run.step_grid import pin_quantization
     from atom.model_engine.model_runner import DeviceMemoryReadings, ModelRunner
     from atom.utils import h2d
 
@@ -1619,6 +1760,11 @@ def _build_runner(config, fake_mode):
     class _CapturedRunner(ModelRunner):
         def _setup_device_and_distributed(self, rank, config):
             self.device = torch.device("cuda:0")
+
+        def _build_and_load_model(self, config, model_class, device):
+            model = super()._build_and_load_model(config, model_class, device)
+            pin_quantization(config)
+            return model
 
         def _maybe_warmup(self):
             return
@@ -1937,11 +2083,12 @@ class Tracer:
 
         from atom.compass.run import _file_digest
         from atom.config import set_current_atom_config
-        from atom.model_engine.llm_engine import InputOutputProcessor
+        from atom.model_engine.per_request_state import holds_per_request_state
 
         config, stack = self.config, self.stack
         tp, dp = config.tensor_parallel_size, config.parallel_config.data_parallel_size
-        self.declared["group"] = driverless.group(tp, dp)
+        pcp = config.prefill_context_parallel_size
+        self.declared["group"] = driverless.group(tp, dp, pcp=pcp)
         set_current_atom_config(config)
         self.digest = _file_digest(config.model, "config.json")
         fake_mode = self.fake_mode = driverless.driverless_mode(ShapeEnv())
@@ -1989,8 +2136,7 @@ class Tracer:
         models = [runner.model, *drafted]
         weights = map(_storage, (w for m in models for w in _weights(m)))
         recorder.roles = dict.fromkeys(weights, ir.Role.WEIGHT)
-        per_req = InputOutputProcessor._per_req_cache_model_types()
-        self.stateful = config.hf_config.model_type in per_req
+        self.stateful = holds_per_request_state(config)
         with fake_mode, pinned, torch.inference_mode():
             runner.get_num_blocks()  # sizes the pools, as `EngineCore` does
         # A warmup copy whose bytes nobody reads, like `_maybe_warmup`.
@@ -2083,6 +2229,14 @@ class Tracer:
             raise ValueError(f"{gathering[0]} gathers a DP group's rows on one rank")
         if symbolic and (dp == 1 or any(s.phase != "prefill" for s in shapes)):
             raise ValueError("only a DP prefill's graph holds the rows it gathers")
+        pcp = config.prefill_context_parallel_size
+        if pcp > 1 and (split := [s for s in shapes if s.phase == "prefill"]):
+            # A stopgap until the capture stands in for that gather (#4632).
+            raise ValueError(
+                f"{split[0]} at prefill context-parallel width {pcp}: ATOM gathers "
+                "a split prefill's keys on the PCP group's device communicator, "
+                "which a capture declines"
+            )
         fewer = [s for s in shapes if s.verifies is not None]
         if fewer and not kv_config_has_producer(config.kv_transfer_config):
             raise ValueError(

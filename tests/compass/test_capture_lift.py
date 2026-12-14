@@ -392,9 +392,9 @@ def test_an_argument_neither_a_value_nor_reducible_is_refused_by_its_type(
 # --- through `compass trace ops` ------------------------------------------------
 
 #: Qwen3.8-27B's decode leaves that are functions, each by the function that
-#: launches its kernels.
+#: launches its kernels. Its rows sample at temperature 1, none greedily, so
+#: the sampler runs no greedy-row argmax (#3839).
 QWEN_LEAVES = {
-    "aiter.ops.flydsl.topk.topk_per_row_argmax:topk_per_row_argmax",
     "atom.model_ops.decode_input_ids:fill_deferred_decode_ids",
     "atom.model_ops.layernorm:fused_qk_norm",
     "atom.model_ops.triton_mrope:try_mrope_qk_fused",
@@ -411,10 +411,6 @@ def test_qwen_s_decode_leaves_are_the_functions_that_launch_their_kernels(
     # The deferred ids are first filled on the runner's second step, so only
     # two untraced steps before the traced one find their function.
     assert {op["op"] for op in ops if ":" in op["op"]} == QWEN_LEAVES
-    # The greedy pick's selection around the FlyDSL argmax is the graph's.
-    [argmax] = [op for op in ops if op["op"].endswith(":topk_per_row_argmax")]
-    assert set(argmax["args"]) == {"scores", "row_lens", "indices"}
-    assert {"aten.le.Scalar", "aten.where.self"} <= {op["op"] for op in ops}
 
 
 def test_v4_pro_s_triton_experts_capture_at_the_functions_that_launch_them(

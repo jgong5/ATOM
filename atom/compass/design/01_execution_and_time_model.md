@@ -65,6 +65,15 @@ write into its rank, prefill its own, and no message is added.
 D3.7 floors a running or TAR start at `N[j]`, and its roofline states the one-token output
 batch's price, which no output batch prices below.
 
+**Revised 2026-12-04 by the owner's [ruling on #4448](https://github.com/jgong5/ATOM/issues/4448#issuecomment-7400312106):**
+D6's fan-in subsection states `rdma_link.py nic` as #4449 and #4447 landed it, a replayed
+DeepSeek-V4.1 write paying the link latency once, so X's NIC rate is 9.40 GB/s.
+
+**Revised 2026-12-12 by [#4748](https://github.com/jgong5/ATOM/issues/4748):** under the
+key `store_paired`, D3.7's decision 12 has LP `mooncake_store` answer calls in pairs, so a
+prefill frontend's LBTS holds on the Store only while a call of its own engine is on its
+way or unanswered.
+
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
 system must honour. It does **not** cover the cost model, the memory model, model
@@ -599,7 +608,8 @@ Per LP *i*: `now[i]`; a state in `{running, TAR, NER}`; and the target it asked 
 or `t` and `t_daemon`). Per channel: every registered message as `seq -> arrival`, and
 which of them a grant has already released. Static: the channel table (lookahead sources, below), from
 which the CA computes once, by Floyd–Warshall, `D(j->i)` — the least total lookahead
-over any channel path from *j* to *i*.
+over any channel path from *j* to *i*. Each `LBTS(i)` term and each ceiling's cycle leaves
+off the path slack once (Grant rule).
 
 #### Grant rule
 
@@ -658,6 +668,25 @@ PDES term: Ayani's distance-between-objects LBTS (Fujimoto, ch. 3). Each part ma
   `LBTS(frontend-D) = min(9.0 + 0.6, inf, inf, inf) = 9.6`: correct.
 - **Strict.** A message not yet reported to the CA has arrival `>=` its sender's
   `now + L`, so a strict grant never reaches it.
+- **Every term leaves off a slack.** Each LP stamps a send on the clock it holds, and
+  one that sends on what it took, as the router forwards a `[DONE]` under a stream
+  bypass (D7), holds the arrival: a message two hops out lands at `(t + L1) + L2`, which
+  floats round below `t + (L1 + L2)`, the sum a term adds to a start, by up to half an
+  ulp of the time at each addition. A ceiling adds its cycle's term to its grant `g`, not
+  to the sender's start, so even one hop rounds: through an LP *j* waiting in TAR it is
+  `g + ((N[j] - g) + L)`, against *j*'s send at `N[j] + L`. So every precomputed term,
+  here and in D3.6 and D3.7, one hop included, leaves off `PATH_SLACK_S`, 2^-26 s, once.
+  `D` stays the whole least lookahead: an `LBTS(i)` term is `N[j] + D(j->i)` less the
+  slack, a ceiling's cycle `D(i->j) + D(j->i)`, or under wide local grants
+  `L(c) + D(j->i)`, less it once, and a class's reach, a decode-lead group's least
+  `L(c) + reach(c, i)` and a TAR hop are each their least total lookahead less it. The
+  slack covers 16 roundings at times below 2^24 s. A run file refuses a `bound_s` above
+  2^24 s and a lookahead under twice the slack, so every term stays above zero. Without
+  the slack, DeepSeek-V4.1 grid runs g1280_3P1D, g512_4P2D and g1280_5P2D ended with
+  `BackdatedEvent`: traffic stepped on its own, below a ceiling resting on the sum, to
+  the arrival of a `[DONE]` the router had forwarded one ulp below it
+  ([#4508](https://github.com/jgong5/ATOM/issues/4508),
+  [#4510](https://github.com/jgong5/ATOM/issues/4510)).
 - **With wide local grants, `D` follows the declared channel reactions**, and an LP that
   declares them has a term of its own (*Wide local grants*, below; D3.6).
 
@@ -724,8 +753,9 @@ owner's ruling (c) on
 [#2542](https://github.com/jgong5/ATOM/issues/2542#issuecomment-6539617449) and the
 [#3086 ruling](https://github.com/jgong5/ATOM/pull/3086#issuecomment-6739389313)). A grant to an
 LP without members, other than a recovery's, also carries a ceiling: the least of
-`LBTS(i)`, `G` plus the LP's shortest cycle `min over j of D(i->j) + D(j->i)`, its
-earliest unreleased arrival, and the bound on simulated time. Nothing reaches the LP below
+`LBTS(i)`, `G` plus the LP's shortest cycle `min over j of D(i->j) + D(j->i)` less the
+path slack (Grant rule), its earliest unreleased arrival, and the bound on simulated
+time. Nothing reaches the LP below
 it: a message not yet sent arrives at or past `LBTS(i)`, and one its own sends provoke at
 or past the cycle; a time past the bound is asked for, and aborts as any grant past it
 does. Its owner answers its own TAR and NER below the ceiling as the CA would and reports
@@ -762,9 +792,9 @@ its sends are stamped there and not yet logged. No step is replayed, since each 
 granted, and a request from such a member that does not report exactly those rounds
 aborts the run.
 
-**Wide local grants** (off by default, `compass run --wide-local-grants` turns them on,
-with local grants;
-[#3968](https://github.com/jgong5/ATOM/issues/3968)). Three changes raise a ceiling:
+**Wide local grants** (on with local grants by default, the owner's decision on
+[#4432](https://github.com/jgong5/ATOM/issues/4432), `compass run --no-wide-local-grants` turns
+them off; [#3968](https://github.com/jgong5/ATOM/issues/3968)). Three changes raise a ceiling:
 
 - **The cycle term counts only the LPs that can react.** It is the least, over each
   channel `c` out of `i` to an LP `j` that is running, waits in NER, or is reached on an
@@ -1176,7 +1206,8 @@ option `select_serve` turns on, takes most of it. In a later window at load 152 
 runs each, medians: this probe's `serve` with `clock_transport.serve`'s `select` on, set by a
 wrapper since the probe has no option for it, took 187 us a request, with reader threads
 289 us, and `direct` 142 us, a carrier of about 45 us against 147 us.
-[#4249](https://github.com/jgong5/ATOM/issues/4249) makes the selector the default. Behind it
+The run commands turn the option on unless `--no-select-serve`
+([#4432](https://github.com/jgong5/ATOM/issues/4432)). Behind it
 the authority alone still exceeds 52 us, its LBTS scan first.
 
 ### Options
@@ -1524,9 +1555,9 @@ LBTS, which a ceiling never passes.
    message arriving at `i`, over the declared reactions; `D(j->i)` is the least
    `L(c) + reach(c, i)` over `j`'s outbound channels `c`. Basis: code,
    `atom/mesh/src/compass_router.rs` (module doc, `Lp::restamp`): each released message
-   sends exactly one on, of its own kind, and a cancel on `http` goes on as `http` or
-   `relay`. Rejected: counting the router unable to react while it waits in NER: it
-   answers a relay or a cancel at once.
+   sends on its own kind alone, one message but under a chunked transfer, and a cancel
+   on `http` goes on as `http` or `relay`. Rejected: counting the router unable to react
+   while it waits in NER: it answers a relay or a cancel at once.
 3. **Only the router declares**: `http` to `http` and `relay`, `relay` to `relay`, `stream`
    to `stream`, and `final`, a stream's last event under the stream bypass
    ([#4228](https://github.com/jgong5/ATOM/issues/4228)), to `final`. Basis: code. Traffic receives only `stream` and sends only `http`, so its
@@ -1831,9 +1862,10 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
    Rulings.
 9. **The declarations**, computed in `channels.py::prefill_decode_table` under the key from
    the laws its caller reads in the run file, alike in every process (D3.6 decision 4),
-   never from the environment (the first Ruling's item 4). Decode engines and
-   `mooncake_store` declare nothing. The least intake is the lesser of the decode host
-   entry's `http_intake` `fixed_s` and `idle_s` (`atom.compass.run.http_intake`).
+   never from the environment (the first Ruling's item 4). Decode engines declare nothing,
+   and `mooncake_store` nothing but decision 12's pairs. The least intake is the lesser of
+   the decode host entry's `http_intake` `fixed_s` and `idle_s`
+   (`atom.compass.run.http_intake`).
 
    | LP | provokes, at delay 0 unless named | promise | basis |
    |---|---|---|---|
@@ -1855,6 +1887,29 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
     follow the project's conventions: `13`'s run switches are flat keys, and "needs" is how
     one hangs under another. Rejected: a key per concept, none gaining alone; sub-keys inside
     `wide_local_grants`, giving that switch two shapes.
+12. **The Store answers calls in pairs** ([#4748](https://github.com/jgong5/ATOM/issues/4748)),
+    under the key `store_paired`, which needs `decode_lead` and a `mooncake_store` entry.
+    `mooncake_store` declares (`ChannelTable.mark_paired`) that into it each channel is a
+    class of its own, that a call on `lookup#dpN` (a query, a renewal or a get) provokes only
+    its reverse, at 0, and that a put on `transfer#dpN` provokes nothing; so each reply
+    channel is a group of its own. The authority counts, per reply channel, the calls
+    released on its reverse and not yet answered. A group with none starts only from its
+    call class's earliest unreleased arrival, its own events giving it `+inf`, and the
+    Store's daemon deadline, its put starts and publications and eviction rounds, starts no
+    group, idle or running. A reply with no call unanswered on its channel, an orphan or a
+    second reply to one call, is refused at registration (`ClockAuthority._register`).
+    Basis: code, `MooncakeStoreLP` sends only from `StationLP._at`, one reply per call it
+    takes, on that call's reverse, at its job's end, no sooner than the call's arrival or
+    its NER's target; a put schedules index events only, and its daemon work sends nothing.
+    Without it every prefill frontend waits on the Store's clock, though the Store replies
+    only to the engine whose call it took. It changes how many calls a run makes, not its
+    schedule or its sends, so the key is per-run, and the run commands write it on with
+    the decode lead and a Store entry unless `--no-store-paired`, as the owner's rule for
+    such switches asks ([#4432](https://github.com/jgong5/ATOM/issues/4432)). Measured on
+    paired full windows, client records identical and grants equal: profiling wall per
+    simulated second 7.6% lower on 8P16D C1228 and 7.3% lower on DeepSeek-V4.1 k768 3P2D
+    (#4748). Rejected: pairing every LP that serves calls, as LP `lmcache`'s station
+    allows a job with no reply.
 
 The soundness argument is D3.6's, with two more bounds on a link. A message not yet
 registered into `i` ends a chain of sends that starts at an LP's own event or a registered
@@ -2169,10 +2224,12 @@ stage and per DP rank, with a TP group modelled on its rank 0.
   A forward that schedules a request for the first time also runs its admission
   inside `schedule()`, priced apart by the host laws' `admit` (`09` D54).
 - `W_pre`: prepare (`ModelRunner.prepare_model`), which waits only at its two ends;
-  under MTP, an output forward's prepare up to R1's wait.
+  under MTP, an output forward's prepare up to R1's wait, or to the launch on one that
+  takes its status after it (below).
 - `W_inputs`: under MTP, an output forward's prepare after R1's wait: the input ids,
-  `prepare_inputs` and the drafter's staging. A run without MTP never runs it; an MTP
-  run whose law lacks it is refused by name.
+  `prepare_inputs` and the drafter's staging; 0 on one that takes its status after its
+  launch. A run without MTP never runs it; an MTP run whose law lacks it is refused by
+  name.
 - `W_launch`: the launch (`ModelRunner.run_model`), under MTP `compute_draft_kv`, then
   `ModelRunner.postprocess` up to the token read: the sampler, the TP broadcast of its tokens and the logprobs. A forward
   that reads no tokens ends it at `run_model`'s return.
@@ -2190,7 +2247,8 @@ forward is called (the previous forward's exit, or the grant that ended an idle 
 ```
 entry      = now + E
 h          = max(entry, R4) + W_pre
-h          = max(h, R1) + W_inputs             # MTP only: R1 waits before launch
+h          = max(h, R1) + W_inputs             # MTP only: R1 waits before launch,
+                                               # unless the status is taken after it
 launch_end = max(h, R7 - W_recv) + W_launch    # non-first PP stage: R7, the metadata,
                                                # holds the launch after W_recv
 start      = max(end[n-1], h, R7)
@@ -2249,7 +2307,7 @@ after the real put: the records' `t_put_ns` measure that gap.
 
 | rule | applies to | where | waits for | ATOM site |
 |---|---|---|---|---|
-| R1 | output forward, single stage, on a runner that defers output | after launch; before launch with MTP | the previous output forward's `target_end`; with MTP, then `L_mtp` | `tokenIDProcessor.recv_async_output`, from `prepare_sampled_ids`; with MTP, `tokenIDProcessor.recv_spec_status`, from `prepare_input_ids` in `ModelRunner.prepare_model` |
+| R1 | output forward, single stage, on a runner that defers output | after launch; with MTP also before launch, unless the forward takes its status after its launch | the previous output forward's `target_end`; with MTP before launch, then `L_mtp` | `tokenIDProcessor.recv_async_output`, from `prepare_sampled_ids`; with MTP, `tokenIDProcessor.recv_spec_status`, from `prepare_input_ids` in `ModelRunner.prepare_model`, or after the launch from `take_deferred_spec_status` in `ModelRunner.forward` |
 | R4 | every forward, single stage | forward entry | `end[n-2]` | `ModelRunner._gate_staging_reuse` |
 | R6 | every forward, PP | forward entry | this stage's `end[n-pp]` | `ModelRunner._advance_forward_vars`, the `forward_vars` ring |
 | R7 | non-first PP stage | device start, host launch | the upstream stage's `end`, and its host send | `GroupCoordinator.recv_tensor_dict`, from `recv_intermediate_tensors` (`atom/distributed/pp_comm.py`) in `ModelRunner.run_model`: the metadata on gloo holds the host, the tensors the device |
@@ -2263,6 +2321,20 @@ A host law prices it on the waiting forward's `(1, tokens, seqs)`, fitted beside
 others (`09` D54). The device's first-command dispatch on an idle queue, from the
 launch's host record to its device start, is not modelled; #2080's named result
 measures its share of a decode period.
+
+**A status taken after the launch** (owner Ruling (a) on
+[#4647](https://github.com/jgong5/ATOM/issues/4647#issuecomment-7611002264), 2026-12-11).
+`ModelRunner.prepare_model` builds a step without the previous verify's status and
+takes it after the target's launch (`spec_status_deferred`, then
+`take_deferred_spec_status`) when the step is a prefill with no decode rows, a DP
+dummy at a step its group prefills included, or when its attention builder advances it
+from the previous verdict on the device (`consumes_device_verdict`). Such a forward
+waits for no status before its launch: it launches at its own prepare end, and R1
+holds only its exit, as without MTP. Its `W_inputs` and `L_mtp` labels are 0 (`09`). A
+mixed step and any other decode wait before their launch. A run reads ATOM's condition
+(`runner.overrides.status_deferred`), asking the builder every step, as ATOM does; a
+law's priced check reads it off the record, a status wait begun after the launch's
+start.
 
 The DP barriers are not wait rules: the step-seconds `all_gather` carries each
 member's charge, and the CA's member join grants each member's step end in turn (D3, `15` D90). PD's
@@ -2287,7 +2359,8 @@ it waits for tokens, a later stage once `recv_metadata`'s 100 ms poll times out 
 gate names, per sending stage, the steps where the two disagree (#1532).
 A simulated run prices a speculative step with `D_target` and `D_draft` from the cost
 backend, its `draft_terms` making the latter, and R1 holds its launch with MTP
-([#1090](https://github.com/jgong5/ATOM/issues/1090)). Under DP, each forward's
+([#1090](https://github.com/jgong5/ATOM/issues/1090)), unless it takes its status after
+its launch (#4647). Under DP, each forward's
 `target_end` joins the device end's `all_reduce(MAX)` under MTP, and each rank writes the
 group's latest back as its output end. Its accepted drafts are `14` D83's draw.
 
@@ -2427,6 +2500,7 @@ the right behaviour. Disabling it was a second mechanism for no gain.
 | Atomesh health check + circuit breaker | `--disable-health-check --disable-circuit-breaker` | switched off; the flags are already used in ATOM's own CI launcher |
 | Atomesh fan-out request bound, default 5 s (`request_timeout` in `atom/mesh/src/core/worker_manager.rs`) | `--worker-request-timeout-secs` (#478) | set large |
 | Atomesh request bound, default 1800 s: reqwest's total timeout on each request to a worker, its streamed response included (`AppContextBuilder::with_client` in `atom/mesh/src/app_context.rs`) | `--request-timeout-secs` | set to a year by `deploy.sh` and `pd_sim.sh`; a simulated stream outlasted 1800 wall s at c=256 (#2450) |
+| Atomesh prepare queue, default 10 jobs a prepare thread, the threads half the host's CPUs (`PREPARE_QUEUE_SLOTS_PER_WORKER` in `atom/mesh/src/config/types.rs`); a full queue answers `503 prepare_queue_full` | `--prepare-queue-capacity` | set past any run's requests in flight by `deploy.sh` and `pd_sim.sh` (`COMPASS_SIM_ROUTER_BOUNDS` in `scripts/compass/_lib.sh`), under a recorded router's pool too; in 1P1D the traffic LP's bursts, released faster in wall time than requests arrive, overflowed 60 jobs at c=256, and a refused request, already stamped on both frontends' channels, left frontend-P and frontend-D each waiting on the other (#4541) |
 
 The 30 s `DEFAULT_WORKER_HTTP_TIMEOUT_SECS`
 (`atom/mesh/src/core/worker.rs`) is never reached: it is the default of a client whose
@@ -2853,8 +2927,9 @@ Where the link states the NIC's attained rate (`interconnect.<scope>.nic_bandwid
 `spec/fields.py::FIELDS`), the writes into one decode rank share its NIC instead of
 queueing on their pairs' links. `kv/transfer.py::SharedNic` builds it, opt-in (d1fb5ce17,
 #3720's cell B). Cell X of M3 (#4302) needs it: four prefill instances at DP 2 write into
-each of four decode instances at DP 4, under matched rails. On X's real round r8, pair links read its writes 17% short at
-p50, and the decode rank's NIC within 1.2% ([replays](https://github.com/jgong5/ATOM/issues/4307#issuecomment-7272281043)).
+each of four decode instances at DP 4, under matched rails. On X's real round r8, at its own
+link, pair links read its writes 20% short at p50, and the decode rank's NIC at its fitted
+rate within 0.8% ([#4467](https://github.com/jgong5/ATOM/pull/4467)'s Evidence).
 
 #### Scenarios
 
@@ -2892,14 +2967,16 @@ g48's rdma0 carries both decode ranks' writes: not priced
 ```text
 X's calibration record (1P1D, c = 307, one decode node: an HCA per decode rank)
   rdma_link.py nic RECORD --network LINK --out NET  -> NET: the link and the NIC rate,
-    as it stands, each write keyed by its HCA          probed, the record's sha256
+    each write keyed by its decode rank,               probed, the record's sha256
+    paying the link latency once
   #4311 registers NET on #4309 with X's switches
 X's simulated run on NET's inter_node link          -> writes into each decode rank share it
-each graded real round of X, read once the check's code task lands (X does not wait)
+each graded real round of X
   rdma_link.py nic ROUND --network NET --check      -> overall and per decode rank: replayed
-    each write keyed by its decode rank,               and real write-done p50/p90/p99, median
-    replayed at NET's rate, no fit                     and mean |rel err|, beside pair links;
-                                                       reported, not gated (#4302 decision 2)
+    each write keyed by its decode rank,               and real write-done p50/p90/p99,
+    replayed at NET's rate, no fit                     signed median and mean |rel err|,
+                                                       beside pair links; reported, not
+                                                       gated (#4302 decision 2)
 ```
 
 #### Decisions
@@ -2907,7 +2984,7 @@ each graded real round of X, read once the check's code task lands (X does not w
 - **Priced unit: the decode rank's NIC**, its rail's ingress. Decode posts every write
   into its rank (`connector.py::SimulatedKVConnectorScheduler._post`), so its LP holds
   each arrival on that NIC before it happens. Rejected: the prefill node's NIC, the rail's
-  egress, which on r8 reads mean |rel err| 0.187 against 0.226, p50 and p90 alike; no LP
+  egress, which on r8 reads mean |rel err| 0.218 against 0.228, p50 and p90 alike; no LP
   sees its writes, so it needs #1179's one transfer LP per run, five tasks.
 - **Unpriced, with r8's reading:** the prefill node's NIC (above); a prefill rank's
   `num_worker_threads` executor (`pd_producer.py::send_worker_count`, 16 by default),
@@ -2933,45 +3010,47 @@ each graded real round of X, read once the check's code task lands (X does not w
   first write that moves bytes, as a pair link does (`05`'s `link_setup_s` row, #1172), so
   both ends add the same setup to the same write and prefill's bound holds under every
   file. A real start-up is the prefill rank's: `rail_engine_pool.py::RailEnginePool`
-  starts a prefill rank's engine on a rail at its first request. `SharedNic` pays it once
-  per NIC today, on decode's first write from any prefill rank; its code task corrects
-  that, and no file states a setup yet, so no run moves. Rejected: once per NIC, under
-  which a second prefill rank's first write pays it on prefill only and can end after
-  decode learns of it.
+  starts a prefill rank's engine on a rail at its first request. `SharedNic.add` takes the
+  write's rank pair (#4447); no network file states a setup, so no run moved. Rejected:
+  once per NIC, as `SharedNic` paid it before #4447, under which a second prefill rank's
+  first write pays it on prefill only and can end after decode learns of it.
 - **Opt-in by the network file.** A link without the NIC rate keeps the pair `Link`,
   unchanged (`TransferModel.from_spec` reads 0); X's network file states it. Rejected:
   sharing every inter-node link, which needs a NIC rate no other network file states.
 - **The check keys a write by its decode rank**, read from the consumer's write-done line
-  it joins on `write_nonce` (`parity/writes.py`), and refuses a record whose writes do
-  not all join. `rdma_link.py::nic_writes` keys by `hca`, the decode rank only with one
-  decode node: so it fits X's rate from the c = 307 record as it stands, where both keys
-  replay alike, but on X's rounds one HCA carries two decode ranks, on g53 and g52, and on
-  r8 the fitted rate per HCA, 12.2 GB/s, is not the decode rank's 10.5. Rejected: checking
-  X's rounds by `hca`.
+  it joins on `request_id` and `write_nonce` (`rdma_link.py::nic_writes`, #4449), and
+  refuses a write that joins none, or lines of several decode ranks. Keyed by `hca`, as
+  `nic` was before #4449, a write's key is its decode rank only with one decode node: on
+  the c = 307 record both keys fit 9.40 GB/s, but on X's rounds one HCA carries two decode
+  ranks, on g53 and g52, and on r8 the fitted rate per HCA, 11.35 GB/s, is not the decode
+  rank's 10.54. Rejected: checking X's rounds by `hca`.
 
 X's NIC rate comes from its calibration record, as its link does: #4302 decisions 1 and
 10, and #4309's rule for a value measured from calibration records. `nic --out` fits it
-there as it stands, so X waits for no code task (#4302's task list). That record runs on
-one node, its rail a loopback. Replayed at its link and rate, r8's writes read signed p50
-+8.4% against -11.8% for pair links; write-done p90 98.7 ms against 83.3 real, +18%,
-where pair links read 75.1, -10%; p99 229 against 206, +11%, pair links 156, -24%. So
-at X's calibration rate the shared NIC is closer at p50 and p99 and further at p90. A
-shared NIC prices one prefill stage, and refuses more.
+there at 9.40 GB/s, each write paying the link latency once, as the run prices a
+DeepSeek-V4.1 transfer ([#4448 Ruling](https://github.com/jgong5/ATOM/issues/4448#issuecomment-7400312106)).
+That record runs on one node, its rail a loopback. At its link, 0.286 ms + bytes / 7.52
+GB/s, and that rate, r8's writes read write-done p50/p90/p99 31.9/100.6/238.1 ms against
+28.3/83.3/206.1 real, signed median +8.5% against -14.1% on pair links, which read
+22.4/74.7/155.6 ([#4449](https://github.com/jgong5/ATOM/pull/4449)'s Evidence): p90 +21%,
+where pair links read -10%; p99 +15.5%, pair links -24.5%. So at X's calibration rate the
+shared NIC is closer at p50 and p99 and further at p90. A shared NIC prices one prefill
+stage, and refuses more.
 
 **What it moves.** On r8 at the c = 307 link and rate, sharing the decode rank's NIC
-lengthens the write's p50 by about 9 ms and its p90 by 24 ms. Decode's KV receive wait
+lengthens the write's p50 by about 9.5 ms and its p90 by 26 ms. Decode's KV receive wait
 panel reads p90 566 ms real against 159 simulated (LLM-Booster #745), but its window holds
 the write, whose real p90 is 97 ms; most of the gap comes after the write lands (#4323).
 
 #### Simpler alternative
 
-The shared NIC as landed, with `rdma_link.py nic` as it stands and no code task. It fits
-X's rate, but it checks X's rounds by HCA, and there an HCA carries two decode ranks: the
-check would replay writes on a NIC the run does not price and report its error as the
-run's (README principle 6). Its setup once per NIC breaks prefill's bound under any file
-that states a setup. Simpler still, pair links kept, as the #1179 Ruling had them through
-v1: they price fan-in at a lone writer's rate, which #4302 prices for cell X (EX.7, PF2),
-and r8 reads them 12 to 17% short at p50.
+The shared NIC as d1fb5ce17 landed it, with `rdma_link.py nic` keyed by HCA and no code
+task. It fits X's rate, but it checks X's rounds by HCA, and there an HCA carries two
+decode ranks: the check would replay writes on a NIC the run does not price and report its
+error as the run's (README principle 6). Its setup once per NIC breaks prefill's bound
+under any file that states a setup. Simpler still, pair links kept, as the #1179 Ruling
+had them through v1: they price fan-in at a lone writer's rate, which #4302 prices for
+cell X (EX.7, PF2), and r8 reads them 14 to 20% short at p50.
 
 #### Low confidence
 
@@ -2987,28 +3066,28 @@ The mechanism landed as d1fb5ce17.
 The deliverable is fan-in priced on a decode rank's NIC for cell X, its rate fitted from
 X's calibration record and checked on each graded round. Non-goals: the prefill node's
 NIC, the send executor, a prefill GPU's cap, fabrics without matched rails, prefill PP,
-and #4323's post-write tail. Code tasks, filed under #4302 once this text lands:
+and #4323's post-write tail. Code tasks under #4302, both landed:
 
-1. **`rdma_link.py nic` by decode rank** (`scripts/compass/rdma_link.py`): `nic_writes`
-   joins each producer write to its consumer's write-done line on `write_nonce` and keys
-   it by that decode rank, refusing an unjoined write by name; `--check` replays at the
+1. **`rdma_link.py nic` by decode rank** (`scripts/compass/rdma_link.py`, #4449,
+   647be38f0): `nic_writes` joins each producer write to its consumer's write-done line on
+   `request_id` and `write_nonce` and keys it by that decode rank, refusing a write that
+   joins none, or lines of several decode ranks, by name; `--check` replays at the
    network file's stated rate, refusing one that states none; output overall and per
    decode rank. CPU tests in `tests/compass/test_rdma_link.py`: two decode ranks behind
    one HCA fitted apart; an unjoined write refused; `--check` on the stated rate. Named
    result: r8 replayed by decode rank at the c = 307 link and rate, beside pair links.
 2. **Setup per rank pair on a shared NIC** (`atom/compass/kv/transfer.py`,
-   `atom/compass/kv/connector.py`): `SharedNic.add` takes the write's rank pair and pays
-   `setup_s` on that pair's first write that moves bytes; decode's NIC passes the pair it
-   posts on. CPU tests in `tests/compass/test_kv_simulated_connector.py` and
-   `test_kv_remote_prefill.py`: two prefill ranks' first writes into one decode rank's NIC
-   each pay the setup; under a stated setup, no prefill write is done after decode's.
-   Named result: those tests, red at the base and green at the head.
+   `atom/compass/kv/connector.py`, #4447, 76880deb9): `SharedNic.add` takes the write's
+   rank pair and pays `setup_s` on that pair's first write that moves bytes; decode's NIC
+   passes the pair it posts on. CPU tests in `tests/compass/test_kv_remote_prefill.py`:
+   two prefill ranks' first writes into one decode rank's NIC each pay the setup; under a
+   stated setup, no prefill write is done after decode's. Named result: those tests, red
+   at the base and green at the head.
 
-X's recalibration (#4311) fits the NIC rate with `nic --out` as it stands on its c = 307
-record, and its registration on #4309 names the network file. Once task 1 lands,
-`nic --check` reads X's graded rounds, whose records stay. Neither task holds cell X or
-#4309. Acceptance: design review, @jgong5 asked as #1179's ruler; both tasks filed under
-#4302 with full briefs once this text lands.
+X's recalibration (#4311) fits the NIC rate with `nic --out` on its c = 307 record, and
+its registration on #4309 names the network file. `nic --check` reads X's graded rounds,
+whose records stay, once #4311 records them (#4441). Neither task held cell X or #4309.
+Acceptance: design review, @jgong5 asked as #1179's ruler.
 
 ---
 
@@ -3559,7 +3638,10 @@ end ATOM's `_do_load_req` runs over stand-ins, all or nothing
 (`MooncakeStoreOffloadConnector._do_load_req` fails a load on any key short of a chunk),
 its client answering each key as the request's last lookup or renewal reply did. A load
 whose lane starts after that reply's lease deadline is refused by name: whether the
-master still held the objects then is what the get would have asked it.
+master still held the objects then is what the get would have asked it. As a load lands
+the shell rings the KV progress doorbell, as the worker's load pool rings at a job's end,
+for ROCm/ATOM #3772's offload load wait, which the engine runs on the LP clock
+(*Interception sites*).
 
 **Interception sites**, classed as D4 names them:
 
@@ -3573,6 +3655,8 @@ master still held the objects then is what the get would have asked it.
 | `_may_emit_save`, `_retry_or_retire_failed_save` (the save pause, set only by a failed save) | K2 | `clock.now(time.monotonic)` |
 | `ChunkedOffloadSchedulerBase.activate_block_leases`, `reclaim_stale_leases` (a save source's age, which `_refresh_save_reclaim_clock` already stamps on `clock.now`), shared with `lmcache_mp` and `lmcache_offload` | K2 | `clock.now(time.monotonic)`; `lookup_would_defer` reads it since #3759 |
 | `_StoreLookup`'s pool pauses and reconnects, `_build_save_request`'s `dispatched_at`, perf counters, stats and warnings, and everything in `worker.py`, `client.py`, `pool.py`, `taint.py` | K9 | the worker is replaced; no simulated call fails |
+| `load_wait.py::OffloadLoadWait` (#3772), the engine step hook `load_wait_hook` builds where the tier loads early: its hold before `schedule()` for the loads it started, on a `threading.Event` to a bound of one forward's wall time, and its fresh answer after a doorbell ring | K3 (the hold), K5 (the answer) | `kv/load_wait.py::ClockedLoadWait`, ATOM's decisions on the engine LP's clock: the hold is an idle point to its bound, the next load's priced end (`StoreShell.next_load_end`) or an arrival, the doorbell rung as each load lands, the tick the forward's span on the clock. Under the Store owner model a load lands when LP fabric's quiet answer is read, so past its priced end, the answer still due, the hold looks again every `ANSWER_LOOK_S`, never past its bound: it ends at most one look after the answer, where ATOM's hold wakes on the doorbell at the load's end. At DP width above 1 beside the prefill delayer, whose all_reduce in `schedule()` holds the peers outside the clock while a holding member waits for them to park, no hook is built, as with `ATOM_OFFLOAD_LOAD_EVENT_WAIT=0`, and the run states `load-wait hold off: prefill delayer on, #4672`. The run summary states each engine's hold totals over the run (`load_wait`), which ATOM's wall-clock log windows reset. Refused by name: `ATOM_OFFLOAD_MIDFORWARD_LOAD` |
+| `progress_doorbell.serve`, the engine's doorbell channel and its listener | K9 | not opened: a simulated engine's rings are its shell's, on the step loop |
 
 **Calibration.** No new probe, command or store kind. One run-file entry,
 `mooncake_store`, beside `lmcache_offload`'s, by `compass run --mooncake-store FILE`
@@ -3617,7 +3701,7 @@ estimated here.
   masters;
 - a master flag other than those the entry models (`--default_kv_lease_ttl`,
   `--eviction_high_watermark_ratio`, `--eviction_ratio`, `--rpc_thread_num`) or accepts.
-  It accepts as changing nothing a requester is told `--rpc_port`,
+  It accepts as changing nothing a requester is told `--rpc_address`, `--rpc_port`,
   `--enable_http_metadata_server`, `--http_metadata_server_host`,
   `--http_metadata_server_port`, `--metrics_port` and `--client_ttl` (no simulated
   client dies). It accepts `--allocation_strategy` and `--memory_allocator` as not
@@ -3982,7 +4066,9 @@ own process with the policy code untouched. It is (owner ruling on
   time in (arrival, channel, seq) order. Each sends exactly one message on, stamped at
   its arrival plus the hop out's lookahead, which keeps every path's total, except a
   prefill response read after its request's cancel and a cancel whose request is
-  nowhere (below), which send nothing. A request is
+  nowhere (below), which send nothing; and, under a chunked transfer (below), a request
+  or a cancel while its request is at both sides, which sends two, and a drained
+  prefill reply, which sends none. A request is
   handled once its pair holds load, a prefill response once prefill's load is dropped,
   and a stream's last event once decode's load is dropped. The router prices no work and
   waits with NER only.
@@ -4030,6 +4116,20 @@ own process with the policy code untouched. It is (owner ruling on
   which the authority refuses as backdated. The channel table differs, so the key is part
   of the configuration the step table names. A run file with the key and no `router_in_s`
   refuses.
+- **Chunked transfer** ([#4383](https://github.com/jgong5/ATOM/issues/4383); run-file key
+  `kv_chunked`, set from a prefill's `enable_chunked_transfer`). Atomesh sends a request to
+  prefill and decode at once and drains prefill's reply
+  (`PDRouter::dispatch_atom_chunked_internal`). Under LP `router` the turn that places the
+  request sends both: on `router->frontend-P<k>:http` and on `router->frontend-D<j>:http`,
+  each with its own stamp, and the decode request's `kv_transfer_params` names the prefill
+  frontend as `compass_prefill`, since a chunked request reaches decode before prefill has
+  named itself and carries no `remote_engine_id`; decode's KV connector writes to that
+  frontend's engine (`connector.py::SimulatedKVConnectorScheduler._send`). Each prefill
+  frontend has a hop into the router, `frontend-P<k>->router:relay`, on which the reply is
+  held and drained: its turn drops prefill's load and sends nothing on
+  (`channels.py::prefill_decode_table`). A cancel goes to both while the request is at both,
+  to decode alone once the reply is drained. Decode's stream is held from its response's
+  start, so an event that reaches the router before prefill's reply is handled in its turn.
 - **Unchanged.** A clock error ends the router process.
 - **Periodic tasks.** Under the LP, `PeriodicTask` (cache_aware's tree eviction) starts
   no thread: the task's next deadline is the daemon deadline of each NER, and it runs
@@ -4307,21 +4407,21 @@ Ordered by how much they could cost.
 | D0 | Fresh design; prior branches referenced at the design level only, not as a code-port plan | 2026-09-17 |
 | D1 | Keep ATOM's multi-process / multi-thread topology; additive changes only | 2026-09-17 |
 | D2 | "Two nodes" means true PD disaggregation, realised as two containers on one physical node | 2026-09-17 |
-| D3 | Central Clock Authority acting as the HLA RTI (`advance_to` = TAR, idle point = NER, grant = TAG); an LP is a process group with one clock owner per process, and zero-lookahead couplings collapse into one LP; the CA grants a DP group's LP a round only after every rank has asked it or, under local grants below a ceiling, owes it; a grant is strictly below the lookahead-distance LBTS and waits for the messages already in transit (Fujimoto counters); a TAR holding an arrival on an offering channel is granted that arrival first, so the clock owner makes the send a handler offered at its message's arrival; a run finishes when no essential work is left; on a server open to clients that test ends a client run, as HLA's join, resign and synchronization point frame it, and the finish comes after the client runs the run file declares; under wide local grants a ceiling's cycle counts only the LPs that can react, and a TAR's grant sends its messages below the ceiling ahead | 2026-09-18; revised 2026-09-28, 2026-10-02, 2026-10-14 (#966), 2026-11-08 (#2820), 2026-11-09 (#2993), 2026-11-20 (#3767) and 2026-11-25 (#3968) |
+| D3 | Central Clock Authority acting as the HLA RTI (`advance_to` = TAR, idle point = NER, grant = TAG); an LP is a process group with one clock owner per process, and zero-lookahead couplings collapse into one LP; the CA grants a DP group's LP a round only after every rank has asked it or, under local grants below a ceiling, owes it; a grant is strictly below the lookahead-distance LBTS and waits for the messages already in transit (Fujimoto counters); a TAR holding an arrival on an offering channel is granted that arrival first, so the clock owner makes the send a handler offered at its message's arrival; a run finishes when no essential work is left; on a server open to clients that test ends a client run, as HLA's join, resign and synchronization point frame it, and the finish comes after the client runs the run file declares; under wide local grants a ceiling's cycle counts only the LPs that can react, and a TAR's grant sends its messages below the ceiling ahead; every LBTS and cycle term leaves off a path slack, 2^-26 s, as a forwarded message's arrival rounds below its sender's start plus the path's sum, and a run file bounds simulated time at 2^24 s | 2026-09-18; revised 2026-09-28, 2026-10-02, 2026-10-14 (#966), 2026-11-08 (#2820), 2026-11-09 (#2993), 2026-11-20 (#3767), 2026-11-25 (#3968) and 2026-12-07 (#4508) |
 | D3.1 | Single CA with a hierarchy-ready interface; LP count scales with replicas and PP stages, not with GPUs | 2026-09-18 |
 | D3.2 | Always-on causality detectors: a straggler check against the receiver's last drain (fails the run); a stall the CA cannot see prints one diagnostic after 30 wall seconds and keeps waiting, never aborting; clock-source CI lint | 2026-09-19; revised 2026-09-28 |
 | D3.3 | CA deploys two ways from one implementation: co-hosted in the API-server process by default, standalone server via `--compass-clock-endpoint` for multi-container runs (1P+1D in M1 and M2) | 2026-09-19 |
 | D3.4 | Wall-clock interleaving may vary between runs; the `(LP, virtual time, event)` sequence may not. Thread scheduling inside an LP is irrelevant only under in-transit counting and TSO delivery; ties break by **(time, LP id, channel, sequence number), never arrival order**; the cost backend is a pure function of its batch view; **no `set` iteration on the simulated path** - string ids are hashed under `PYTHONHASHSEED` randomisation, so a set of request ids iterates differently in every process. Test is a byte-diff of two step tables, CPU-only, in CI. | 2026-09-20; revised 2026-09-28 |
 | D3.5 | The CA owns three outputs: an opt-in timeline log, a stall diagnostic (a stall the CA can see is resolved by deadlock detection and recovery; one it cannot see gets a diagnostic, never an abort), and a run summary written always, an early end included, carrying grants, speed ratio, lazy-trace cost, detector state, the refusals with their reasons, the predicted seconds by method, and `coverage_report` (`08` D50.1). Each quantity is counted in one place, which the summary, the step table and the timeline read; the simulated system's latency and throughput (TTFT, ITL, request counts) stay in the benchmark's output and ATOM's metrics, not the summary. | 2026-09-20; revised 2026-09-28, 2026-10-11 and 2026-10-14 (#952) |
 | D3.6 | On #3968's flag, an LP may declare which outbound channel kinds a message on each inbound kind can provoke; LBTS and the local-grant cycle follow the declarations, and the router declares its own kind, and a cancel's relay; an LP with members takes no ceiling past its rounds, and no round passes without LBTS | 2026-11-25 (#4135) |
-| D3.7 | Under the key `decode_lead`, an LP may declare a least delay per inbound and outbound kind, and promise per channel out no send before a time, with `traffic->router:cancel` and `finish#dpN` added where a declaration needs one; one term per declaring or promising LP generalises the router's, a running LP's at its clock on the channels what woke it can provoke, the second departure from `now[j]`, and at the promise on a promised one; a prefill engine promises past its pull, or from its idle clock, by its cost backend's least output step; a decode frontend takes a relayed cancel after its intake, a stated fidelity exception; the declarations come from the run's laws | 2026-11-27 (#4161); revised 2026-11-28 twice (the second departure; no message classes, step and idle promises, the cancel's intake) and 2026-12-01 (#4338: the start's floor, the roofline's bound) |
+| D3.7 | Under the key `decode_lead`, an LP may declare a least delay per inbound and outbound kind, and promise per channel out no send before a time, with `traffic->router:cancel` and `finish#dpN` added where a declaration needs one; one term per declaring or promising LP generalises the router's, a running LP's at its clock on the channels what woke it can provoke, the second departure from `now[j]`, and at the promise on a promised one; a prefill engine promises past its pull, or from its idle clock, by its cost backend's least output step; a decode frontend takes a relayed cancel after its intake, a stated fidelity exception; the declarations come from the run's laws | 2026-11-27 (#4161); revised 2026-11-28 twice (the second departure; no message classes, step and idle promises, the cancel's intake) and 2026-12-01 (#4338: the start's floor, the roofline's bound); revised 2026-12-12 (#4748: `store_paired`, the Store's calls in pairs) |
 | D4 | Every synchronization site maps to one of the PDES mechanisms K1-K9, none undecided; the boundary is the LP, not the process; a DP member's step is one TAR at its own release from the group's device end, the `max` over ranks by an `all_reduce(MAX)` (with no host time, an output rank's at the `max` of the step seconds), exchanged inside the forward by K6 waits with no cost, and the lockstep `all_reduce` is K1 for its own cost; handler threads stay and TSO delivery runs them at their message's timestamp. A forward's K1 charge is one recurrence per runner over the backend's device busy time and host segments (`E`, `W_pre`, `W_launch`, `W_post`, and under MTP `W_inputs` after R1), with wait rules R1, R4 and R6 to R8; after the return the engine LP advances the host's `out_s` (`E_out`) to its input pull, a DP member's pull joining the group rounds; `host.skip` makes a what-if; ATOM's bugs, its sync stalls included, are fixed in ATOM and listed under the `atom-issue` label | 2026-09-18; revised 2026-09-28, 2026-10-01, 2026-10-11 (#815), 2026-10-16 (#829, #1267), 2026-10-18 (#1345), 2026-10-19 (#1409) and 2026-10-21 (#1859) |
 | D5 | Every timer and clock read the CA can reach runs on the LP clock, except the out-of-band control-command reply deadline; only what it cannot reach is configured or left real; metric cadence is virtual time (revising `11` D72); the profiler and RL control commands are refused by the simulated runner with a reply, counted, and make the run a coverage report; a synchronous command from the frontend's clock owner is refused by the frontend | 2026-09-18; revised 2026-09-28, 2026-10-09, 2026-10-14, 2026-10-15 |
 | D5.1 | The simulated run uses stdlib asyncio, not uvloop: only a Python event loop can host virtual time | 2026-09-28 |
 | D6 | KV transfer is simulated through a connector registered in the existing factory, reproducing Mooncake (what ATOM's PD CI deploys) through scheduler-side hooks only; a rank pair's writes queue on its link, or, where the link states the NIC's rate, the writes into one decode rank share its NIC, decode timing every write into it and prefill its own | 2026-09-18; revised 2026-09-28; link sharing 2026-10-16 (#1157); first-write setup 2026-10-16 (#1172); per-pair links kept under RDMA 2026-11-09 (#1179); fan-in on a decode rank's NIC 2026-11-30 (#4307) |
 | D6.1 | The lmcache MP server is LP `lmcache`, a Compass stand-in on the real ZMQ channels with a content index and two stations; a store or load completes as a stamped reply that the step loop takes in timestamp order; a blocking lookup is a request and reply whose wait is an idle point; inside a DP group each member parks before its forward, amending member join rules 1, 2 and 5, and the last park releases every member at the group's time; it sizes a chunk and the state image from its deployment's published plan before its first job, and its transfer channels are one per DP rank | 2026-10-16 (#1087, #1162); revised 2026-11-17 (#3687) |
 | D6.2 | A shared Mooncake Store's master is LP `mooncake_store`, a Compass stand-in holding objects, leases and Mooncake's eviction, its loop LP `lmcache`'s factored; each rank's lookups and renewals are requests and replies on its lookup channel, a renewal's wait an idle point with D6.1's park in a DP group; each rank's saves and loads are priced on its own lanes (`03` D13.1), a put sent as the save is queued carrying its priced start and end; ATOM's scheduler half runs as real code; the code is `dsv41/dev`'s | 2026-11-19 (#3762); revised 2026-11-24 (#3799) |
-| D7 | Atomesh gets no virtual clock: mesh-only mode; in 1P1D the router is one segment of a channel, not an LP, and its relay latency is that channel's lookahead; its bounds are configured (health check and circuit breaker off, `--worker-request-timeout-secs` set large); timestamps ride carriers it already relays; under `--dp-aware`, or with several instances per role, the router is LP `router`, handling requests, prefill responses and stream events in timestamp order (#449, #1085), and under a stream bypass of a stream's events only its last (#4228) | 2026-09-18; revised 2026-09-30, 2026-10-15, 2026-10-16, 2026-11-26 |
+| D7 | Atomesh gets no virtual clock: mesh-only mode; in 1P1D the router is one segment of a channel, not an LP, and its relay latency is that channel's lookahead; its bounds are configured (health check and circuit breaker off, `--worker-request-timeout-secs` set large); timestamps ride carriers it already relays; under `--dp-aware`, or with several instances per role, the router is LP `router`, handling requests, prefill responses and stream events in timestamp order (#449, #1085), and under a stream bypass of a stream's events only its last (#4228); under a chunked transfer a request goes to prefill and decode in one turn and prefill's reply is drained (#4383) | 2026-09-18; revised 2026-09-30, 2026-10-15, 2026-10-16, 2026-11-26, 2026-12-02 |
 | D8 | Arrivals are messages in transit, covered by the send and receive counts for closed and open workloads alike; the arrival timestamp rides the `tracestate` header | 2026-09-18; revised 2026-09-28 |
 | D9 | The ATOM diff is enumerated (~1,980 lines with tests) and completeness enforced by test rather than by review; ATOM's own suite is the gate (`08` D43.1) | 2026-09-18; revised 2026-09-28 |
 

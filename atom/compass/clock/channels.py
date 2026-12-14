@@ -21,6 +21,13 @@ handler wakes, offers a send that the clock owner makes at the message's
 arrival (`atom.utils.clock.LPRuntime.offer`), so the authority grants an LP
 waiting in TAR such a message's arrival first (`ClockAuthority`, #3767).
 
+A channel may instead be marked *quiet*: its messages are read at the
+receiver's own next look, never acted on at their arrival, so an LP idling in
+NER is not granted a quiet message's arrival: the message is released with the
+grant that reaches past it (an LP with nothing else to wait for is still woken
+by it). LP fabric's answers are quiet (`atom.compass.kv.fabric`): an engine
+polls them where it polls the completions it would have priced itself.
+
 An LP may declare its reactions (`ChannelTable.mark_reactions`): per kind of
 channel into it, the kinds of channel out of it a message there can provoke,
 each with its least delay from the message's arrival to the send; ``*``
@@ -67,8 +74,9 @@ class ChannelTable:
         # Each LP's channels out and in, by name; a declare empties both.
         self._from: dict[LpId, tuple[Channel, ...]] = {}
         self._into: dict[LpId, tuple[Channel, ...]] = {}
-        # The offering channels' names, an ordered set.
+        # The offering channels' names, an ordered set; the quiet ones too.
         self._offering: dict[str, None] = {}
+        self._quiet: dict[str, None] = {}
         # LP -> inbound channel kind, or ANY -> outbound kind, or ANY -> the
         # least delay from a message there to a send it provokes there; an LP
         # not here reacts on every outbound channel at once.
@@ -80,6 +88,8 @@ class ChannelTable:
         # Whether its LPs' declarations are a decode lead's (`mark_decode_lead`),
         # whose terms follow them in every state (`ClockAuthority`).
         self.decode_lead = False
+        # The LPs that answer calls in pairs (`mark_paired`), an ordered set.
+        self._paired: dict[LpId, None] = {}
 
     def declare(
         self,
@@ -153,6 +163,22 @@ class ChannelTable:
         """Whether the handler of a message on `name` may offer a send."""
         return name in self._offering
 
+    def mark_quiet(self, *names: str) -> None:
+        """Mark each channel named as quiet: its messages are read at the
+        receiver's next look, so none ends an idle receiver's grant. A channel
+        is offering or quiet, not both."""
+        for name in names:
+            self.channel(name)
+            if name in self._offering:
+                raise ValueError(
+                    f"{name!r} is offering; a quiet channel offers nothing"
+                )
+        self._quiet.update(dict.fromkeys(names))
+
+    def quiet(self, name: str) -> bool:
+        """Whether a message on `name` is read at its receiver's next look."""
+        return name in self._quiet
+
     def mark_reactions(self, lp: LpId, reactions: dict) -> None:
         """Declare, for each kind of channel into `lp`, the kinds of channel out
         of it that a message there can provoke: a sequence of kinds, each at
@@ -179,6 +205,31 @@ class ChannelTable:
         """Whether `lp` declared its reactions."""
         return lp in self._reactions
 
+    def mark_paired(self, lp: LpId) -> None:
+        """Declare that `lp` answers calls in pairs. A message on a channel
+        ``X->lp:k`` provokes only ``lp->X:k``, its reverse, where the table
+        declares it, no sooner than its arrival, and a channel in with no
+        reverse provokes nothing; `lp` sends on a reverse only to answer a
+        call released to it there, one reply a call; and its daemon deadline
+        sends nothing. `ClockAuthority` counts each reverse's unanswered
+        calls, starts a reverse with none from the next call's arrival, and
+        refuses a reply with none (an orphan reply)."""
+        self.registry.require(lp)
+        self._paired[lp] = None
+        self._reactions[lp] = {}
+        self._reach.clear()
+
+    def paired(self, lp: LpId) -> bool:
+        """Whether `lp` answers calls in pairs (`mark_paired`)."""
+        return lp in self._paired
+
+    def reverse(self, name: str) -> str | None:
+        """``Y->X:k`` of channel ``X->Y:k``, where the table declares it,
+        else None."""
+        c = self.channel(name)
+        back = f"{c.target.name}->{c.source.name}:{name.rpartition(':')[2]}"
+        return back if back in self._channels else None
+
     def reacts(self, into: str, out: str) -> bool:
         """Whether a message on `into` can provoke its receiver's send on `out`."""
         return self.reaction_delay(into, out) < math.inf
@@ -187,7 +238,10 @@ class ChannelTable:
         """The least seconds from a message on `into` to the send on `out` it
         provokes at its receiver: 0 where the receiver declares none, and
         ``+inf`` where its declaration says it provokes none."""
-        declared = self._reactions.get(self.channel(into).target)
+        target = self.channel(into).target
+        if target in self._paired:  # a call provokes its reverse alone
+            return 0.0 if out == self.reverse(into) else math.inf
+        declared = self._reactions.get(target)
         if declared is None:
             return 0.0
         k_in = kind_of(into)
@@ -303,6 +357,9 @@ ROUTER_REACTIONS = {
 #: their own to LP router, and of a prefill engine's outputs that finish a
 #: request, on a channel of their own to its frontend.
 CANCEL, FINISH = "cancel", "finish"
+#: The kind of a prefill engine's channel to its frontend under early handoff:
+#: when its scheduler first schedules a request, the frontend answers the router.
+EARLY_ANSWER = "early_answer"
 #: Under a decode lead, the router's reactions: a cancel comes on ``cancel``.
 LEAD_ROUTER_REACTIONS = {
     "http": ("http",),
@@ -563,7 +620,11 @@ def add_lmcache(
 
 
 def add_mooncake_store(
-    table: ChannelTable, engines: list[str], store_rpc_s: float, dp: int = 1
+    table: ChannelTable,
+    engines: list[str],
+    store_rpc_s: float,
+    dp: int = 1,
+    paired: bool = False,
 ) -> None:
     """LP ``mooncake_store``, a shared Mooncake Store's master, and its channels
     to and from each engine LP of `engines`.
@@ -581,6 +642,12 @@ def add_mooncake_store(
     the run file alone, so the authority's process and each engine's agree.
     The Store's replies are taken by the step loop at its next poll, so they
     offer nothing.
+
+    With `paired`, the master answers calls in pairs (`ChannelTable.mark_paired`):
+    it answers each query or renewal on its channel's reverse at its job's end
+    and sends nothing else, a put getting no reply, and a put's start and
+    publication and the eviction rounds, its daemon deadlines, sending nothing
+    (`MooncakeStoreLP`).
     """
     if not store_rpc_s > 0.0:
         raise ValueError(
@@ -601,6 +668,8 @@ def add_mooncake_store(
         ends = tuple(f":request#dp{r}" for r in range(dp))
         into = table.channels_into(eng)
         table.mark_offering(*(c.name for c in into if c.name.endswith(ends)))
+    if paired:
+        table.mark_paired(store)
 
 
 def prefill_decode_table(
@@ -618,8 +687,11 @@ def prefill_decode_table(
     decode: int = 1,
     prefill_pp: int = 1,
     pp_links=(),
+    chunked: bool = False,
     stream_bypass: bool = False,
     decode_lead: DecodeLead | None = None,
+    serve: bool = False,
+    early_handoff: bool = False,
 ) -> ChannelTable:
     """`prefill` prefill and `decode` decode deployments behind the router,
     each with the channels of its data-parallel ranks: `dp` of them on each
@@ -660,6 +732,35 @@ def prefill_decode_table(
     ``engine-P-pp<k>`` (`_pipeline`, with `pp_links`), and decode writes to its
     head, ``engine-P-pp0``. A pipeline runs at DP width one.
 
+    With `chunked`, Mooncake's chunked transfer: the router sends each request
+    to prefill and to decode at once (atomesh's `dispatch_atom_chunked_internal`),
+    so traffic has a request path into each frontend and prefill relays
+    nothing, its reply drained by the router; and prefill tells decode its write
+    is done on ``kv_write_done`` (prefill engine to decode engine, a channel per
+    rank pair as ``kv_write_req``, ``#dp<prefill rank>.dp<decode rank>``, at the
+    write request's lookahead), from each stage of a pipelined prefill. With
+    LP ``router`` the two request paths share their hop in, and the router
+    sends on both hops out in the turn that places the request; each prefill
+    frontend has a hop into the router, ``relay``, on which the router takes
+    its reply and drains it, sending nothing on.
+
+    With `serve` (opt-in: the KV link states a stage's serving,
+    `kv.transfer.ServeModel`), each stage of a pipelined prefill serves its
+    own layers' writes, as Mooncake's stage workers do: decode posts its write
+    request to every stage, on a ``kv_write_req`` channel each, and each stage
+    tells decode its writes are done on ``kv_write_done`` (stage to decode
+    engine, a channel per rank pair as ``kv_write_req``,
+    ``#dp<prefill rank>.dp<decode rank>``, at the write request's lookahead).
+
+    With `early_handoff`, prefill's early answer (``ATOM_PD_EARLY_HANDOFF``):
+    the paths are as without it, prefill relaying its answer once its
+    scheduler first schedules the request and a second message at its
+    prefill's end on the same relay. Each prefill engine's scheduler tells its
+    frontend when to answer on ``early_answer#dp<r>``, at its output's
+    lookahead, and prefill tells decode its write is done on ``kv_write_done``
+    as under `chunked`. Not beside `chunked`, whose router never asks prefill
+    to answer early, nor above one prefill stage.
+
     A prefill deployment's ZMQ messages each take `ipc_s`, but an engine's
     output to its frontend, which takes `ipc_out_s` (`ipc_s` when None); a
     decode deployment's take `decode_ipc`, decode's ``(ipc_s, ipc_out_s)``,
@@ -688,13 +789,32 @@ def prefill_decode_table(
             "a decode lead takes traffic's cancels to the router LP on a channel "
             "of their own, and with no router_in_s there is none"
         )
+    if early_handoff and chunked:
+        raise ValueError(
+            "an early handoff beside a chunked transfer: a prefill with "
+            "enable_chunked_transfer offers the router no early handoff"
+        )
+    if early_handoff and prefill_pp > 1:
+        raise ValueError(
+            f"an early handoff from a prefill of {prefill_pp} pipeline stages is "
+            "not simulated: each stage would start its reads from the head's "
+            "relay of a write request that comes after its allocation. Run it "
+            "with ATOM_PD_EARLY_HANDOFF=0"
+        )
     ps = [f"P{k}" if prefill > 1 else "P" for k in range(prefill)]
     ds = [f"D{k}" if decode > 1 else "D" for k in range(decode)]
     paths = [("traffic", f"frontend-{p}", "http", admission_s + router_s) for p in ps]
     paths += [(f"frontend-{d}", "traffic", "stream", stream_s + router_s) for d in ds]
-    paths += [
-        (f"frontend-{p}", f"frontend-{d}", "relay", router_s) for p in ps for d in ds
-    ]
+    if chunked:
+        paths += [
+            ("traffic", f"frontend-{d}", "http", admission_s + router_s) for d in ds
+        ]
+    else:
+        paths += [
+            (f"frontend-{p}", f"frontend-{d}", "relay", router_s)
+            for p in ps
+            for d in ds
+        ]
     # Each deployment's engine LPs and their channels to its frontend.
     engines, rows = {}, []
     for s in ps + ds:
@@ -706,6 +826,17 @@ def prefill_decode_table(
             width = dp_p if s in ps else dp_d
             engines[s] = (f"engine-{s}",)
             more = _frontend_engine(f"frontend-{s}", f"engine-{s}", *ipc[s[0]], width)
+        if early_handoff and s in ps:
+            more += [
+                (
+                    f"engine-{s}",
+                    f"frontend-{s}",
+                    f"{EARLY_ANSWER}#dp{r}",
+                    out_s,
+                    "thread",
+                )
+                for r in range(dp_p)
+            ]
         if decode_lead is not None and s in ps:
             # Beside each output, its finishing outputs' channel.
             more += [
@@ -734,6 +865,13 @@ def prefill_decode_table(
         hops.update(dict.fromkeys((*path, "inline") for path in straight))
         if decode_lead is not None:
             hops[("traffic", "router", CANCEL, router_in_s, "thread")] = None
+        if chunked:
+            hops.update(
+                dict.fromkeys(
+                    (f"frontend-{p}", "router", "relay", router_in_s, "thread")
+                    for p in ps
+                )
+            )
     else:
         raise ValueError(
             f"router_in_s is {router_in_s!r} and router_s {router_s!r}; each hop "
@@ -742,20 +880,30 @@ def prefill_decode_table(
         )
     pairs = [f"#dp{d}.dp{p}" for d in range(dp_d) for p in range(dp_p)]
     pairs = [""] if pairs == ["#dp0.dp0"] else pairs
+    done = [f"#dp{p}.dp{d}" for p in range(dp_p) for d in range(dp_d)]
+    done = [""] if done == ["#dp0.dp0"] else done
     table = _table(
         lps,
         [*hops]
         + [
             (
                 f"engine-{d}",
-                engines[p][0],
+                stage,
                 "kv_write_req" + pair,
                 kv_write_req_s,
                 "inline",
             )
             for d in ds
             for p in ps
+            for stage in (engines[p] if serve else engines[p][:1])
             for pair in pairs
+        ]
+        + [
+            (stage, f"engine-{d}", "kv_write_done" + pair, kv_write_req_s, "inline")
+            for p in ps
+            for stage in engines[p]
+            for d in ds
+            for pair in (done if chunked or serve or early_handoff else ())
         ]
         + rows,
     )

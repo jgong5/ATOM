@@ -49,10 +49,11 @@ from atom.compass.backends.resolver import CostRefused
 from atom.compass.backends.shape import BatchView, PrefillDuty, RequestShape
 from atom.compass.backends.step_labels import PACED_S
 from atom.compass.backends.step_linear import (
-    EAGER,
     StepLinearBackend,
     StepLinearLaw,
     dummy_view,
+    key_parts,
+    rung_key,
 )
 from atom.compass.calib.deploy import Config
 from atom.compass.calib.design import Lane, Segment, Session
@@ -68,19 +69,30 @@ def proxied(params: dict, rungs) -> tuple[dict, dict]:
     {rung: the rung it copies}. A deployment that captures a rung the law was
     never fitted at is rehearsed on its neighbour's prices: the column counts
     identifiability reads are the step's own, and only the prices, and with
-    them the GPU minutes and the GPU-bound cut, are its neighbour's."""
-    have = sorted(int(k) for k in params.get("decode") or {} if k != EAGER)
-    missing = [r for r in rungs or () if r not in have]
-    if not have or not missing:
+    them the GPU minutes and the GPU-bound cut, are its neighbour's. Under a
+    mono plan the neighbour is one of the same route (`step_linear.rung_key`),
+    target's and draft's alike; a rung with none keeps no vector."""
+    decode = params.get("decode") or {}
+    have = [key_parts(k) for k in decode]
+    missing = [r for r in rungs or () if rung_key(params, r) not in decode]
+    if not missing:
         return params, {}
     params = copy.deepcopy(params)
     proxy = {}
     for rung in missing:
-        near = min(have, key=lambda h: (abs(h - rung), -h))
+        route = key_parts(rung_key(params, rung))[1]
+        pool = [h for h, t in have if h is not None and t == route]
+        if not pool:
+            continue
+        near = min(pool, key=lambda h: (abs(h - rung), -h))
         proxy[rung] = near
-        for law in (params, params.get("draft")):
-            if law and str(near) in (law.get("decode") or {}):
-                law["decode"][str(rung)] = law["decode"][str(near)]
+        for part, law in enumerate((params, params.get("draft"))):
+            if not law:
+                continue
+            src, to = rung_key(law, near, part), rung_key(law, rung, part)
+            alike = key_parts(src)[1] == key_parts(to)[1]
+            if alike and src in (law.get("decode") or {}):
+                law["decode"][to] = law["decode"][src]
     return params, proxy
 
 

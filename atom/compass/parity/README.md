@@ -5,14 +5,12 @@ Record a run by setting `ATOM_COMPASS_PARITY_RECORD` to a directory before
 starting it, real or simulated; `__init__.py` says what each line holds.
 Beside each `dp<r>.jsonl`, the rank's first step writes `dp<r>.engine.json`,
 the engine its runner resolved: `keyed` (`atom/compass/run/step_grid.py`),
-which holds the ladder the runner replays; the scheduler's bounds
+which holds the ladder the runner replays and each context-parallel width
+above 1; the scheduler's bounds
 `max_num_seqs`, `max_num_batched_tokens` and `max_model_len`;
 `num_kvcache_blocks`, the KV block count the runner's `allocate_kv_cache` set;
 `enable_prefix_caching`, which a JIT sweep's plan reads
-(`atom/compass/drive/sweep_plan.py`);
-`prefill_context_parallel_size` and `decode_context_parallel_size`, each
-only above 1, so a width-1 engine file is unchanged and a step linear fit
-refuses a context-parallel record by name; `min_final_prefill_rows`, only
+(`atom/compass/drive/sweep_plan.py`); `min_final_prefill_rows`, only
 above 0 and in no key, the fewest rows the forward finishing a prompt runs,
 and `replays_state`, only when true and in no key, whether a prefix hit
 rebuilds the per-request state a hash block below it, both of which a JIT
@@ -26,7 +24,11 @@ A 1P1D decode instance also writes `transfers.jsonl` (`transfers` in
 `__init__.py` says what it joins). On a real Mooncake P/D side, every worker writes
 `dp<r>.tp<t>.writes.jsonl` too, a line per KV write it served or write-done it
 received, a write-done's line saying when its write request was sent, and a
-line per write request none answered (`writes.py` says what each line holds).
+line per write request none answered (`writes.py` says what each line holds),
+and a consumer's worker `dp<r>.tp<t>.receives.jsonl`, a line per receive it
+completed. `python -m atom.compass.report.kv_receive OUT` splits each receive
+of a deployment's decode side from its write-done to the first forward holding
+it (`kv_receive.py` says how).
 
 A real run's lines also state the time each launch blocked in HIP, `blocked_ns`,
 which `W_launch` leaves out (`atom/compass/backends/step_labels.py`), when the

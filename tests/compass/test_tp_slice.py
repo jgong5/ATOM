@@ -7,16 +7,23 @@ rank 0 prices a step and replies, and the engine LP is the engine core's step
 loop, as at TP 1. ``-pcp 2`` and ``-tp 2 -dcp 2`` start the same way.
 
 The run tests need a driver and `ATOM_COMPASS_SLICE_MODEL`, as in
-`test_vertical_slice`, and the prefill-decode one atomesh, as in
-`test_pd_slice`; the rest run anywhere.
+`test_vertical_slice`, the prefill-decode one atomesh, as in `test_pd_slice`,
+and the PCP one under the step roofline `ATOM_COMPASS_DSPARK_MODEL`, for
+DeepSeek-V4-Flash's tokenizer; the rest run anywhere.
 """
 
+import json
+import os
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import test_dp_slice
 import torch
 from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability
+from test_backend_step_roofline_pcp import V4_FLASH
+from test_backend_step_roofline_v4 import CONFIG
 from test_dp_slice import (  # noqa: F401
     MAX_TOKENS,
     device_classes_put_back,
@@ -95,6 +102,22 @@ def test_a_tp2_engine_meets_every_scenario_check_under_the_step_roofline(
     assert not failed, "\n".join(failed)
 
 
+#: The DSpark run's model directory (`test_spec_scenario`), which holds
+#: DeepSeek-V4-Flash's tokenizer.
+V4_TOKENIZER = os.environ.get("ATOM_COMPASS_DSPARK_MODEL")
+
+
+def v4_flash(directory: Path) -> str:
+    """A DeepSeek-V4-Flash model directory made in `directory`: its config
+    beside its tokenizer; no weight."""
+    directory.mkdir()
+    config = json.loads(CONFIG.read_text()) | V4_FLASH
+    (directory / "config.json").write_text(json.dumps(config))
+    for name in ("tokenizer.json", "tokenizer_config.json"):
+        (directory / name).symlink_to(Path(V4_TOKENIZER, name))
+    return str(directory)
+
+
 @NEEDS_A_RUN
 @pytest.mark.parametrize(
     "width",
@@ -104,9 +127,20 @@ def test_a_tp2_engine_meets_every_scenario_check_under_the_step_roofline(
     ],
 )
 def test_a_context_parallel_engine_meets_the_run_properties_under_the_step_roofline(
-    tmp_path, width
+    tmp_path, monkeypatch, width
 ):
-    """The level-0 case's checks, none of them on step timing."""
+    """The level-0 case's checks, none of them on step timing. At PCP the
+    engine serves DeepSeek-V4-Flash with an fp8 cache, as ATOM's PCP guide
+    launches it: the step roofline prices that model's split prefill, and
+    refuses the slice model's by name."""
+    if width == CONTEXT_PARALLEL["pcp"]:
+        if not V4_TOKENIZER:
+            pytest.skip(
+                "a PCP run needs ATOM_COMPASS_DSPARK_MODEL, for DeepSeek-V4-Flash's "
+                "tokenizer"
+            )
+        monkeypatch.setattr(test_dp_slice, "MODEL", v4_flash(tmp_path / "model"))
+        width = [*width, "--kv_cache_dtype", "fp8"]
     runs = [
         run_dp_slice(
             tmp_path / s, s, width, dp=1, machine=ROOFLINE_MACHINE, backend=ROOFLINE

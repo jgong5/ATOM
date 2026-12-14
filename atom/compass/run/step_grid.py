@@ -35,7 +35,8 @@ Ulysses SP width and the compilation level when off ATOM's default, the index
 cache's dtype where ATOM resolved it apart from the KV cache's, whether mori
 imports where it does not,
 MiniMax-M3's indexer-only context parallelism when on, the decode
-context-parallel width above one with its sub-config's knobs, the model config's
+context-parallel width above one with its sub-config's knobs, the prefill
+context-parallel width above one, the model config's
 ``--hf-overrides`` when it states any, the performance environment, each
 variable of `READ_OFF_DEFAULT` in it when ATOM reads it off its default too,
 each of MiniMax-M3.1's amd-kernels switches (`KERNEL_SWITCHES`) set off ATOM's
@@ -93,6 +94,7 @@ from atom.compass.artifacts import (
     Topology,
     machine_platform,
 )
+from atom.compass.backends.mono import KEY as MONO
 from atom.compass.backends.step_grid import StepGrid, StepGridBackend
 from atom.compass.backends.step_grid_fit import VALUE
 from atom.compass.backends.step_grid_plan import (  # noqa: F401
@@ -103,6 +105,7 @@ from atom.compass.backends.step_grid_plan import (  # noqa: F401
 )
 from atom.compass.backends.step_grid_residual import Residual
 from atom.compass.backends.step_linear import UNIFORM_ROUTING
+from atom.compass.run.mono_plan import keyed_entry
 from atom.compass.runner.overrides import schedulable_ladder
 
 #: The bundle's member a run reads: a group's step has a single writer.
@@ -130,9 +133,12 @@ BUCKETS = "ATOM_TOKEN_GRAPH_SIZES"
 #: draft's whole embedding, with no all-reduce after it), and the three that
 #: decide, with the all-to-all backend and whether mori imports (`MORI`), whether
 #: a MoE fuses its shared expert into aiter's top-k table (`model_ops/topK.py`):
-#: two under DP attention, and one for an MXFP8 shared expert beside MXFP4
+#: two under MoRI expert parallelism, and one for an MXFP8 shared expert beside MXFP4
 #: routed ones; and DeepSeek-V4's and V4.1's FP4 index scorer on gfx950, from
-#: which ATOM resolves the index cache's layout (`Config.index_cache_layout`).
+#: which ATOM resolves the index cache's layout (`Config.index_cache_layout`);
+#: and the switch that splits a MoE's experts over the prefill context-parallel
+#: group too, on by default, off running each rank's MoE whole on its share of
+#: the tokens (`moe.py::FusedMoEParallelConfig.make`).
 READ_OFF_DEFAULT = (
     BUCKETS,
     "ATOM_REPLICATE_VOCAB_EMBED",
@@ -140,6 +146,7 @@ READ_OFF_DEFAULT = (
     "ATOM_DISABLE_MORI_EP",
     "ATOM_FUSE_MXFP8_SHARED_INTO_MXFP4",
     "ATOM_V4_UNIFIED_MQA",
+    "ATOM_PCP_MOE_MERGE",
 )
 #: ATOM's default and parser of a switch ATOM reads as ``== "1"``.
 _FLAG = ("0", lambda value: value == "1")
@@ -221,6 +228,10 @@ PP_LAYERS = "pp_layers"
 #: width one do not move: a step linear law fitted on a DCP record states it in
 #: its engine config, and a run at another width refuses that law by name.
 DCP = "decode_context_parallel_size"
+#: The prefill context-parallel width, keyed only above one, so keys written at
+#: width one do not move: a step linear law fitted on a PCP record states it in
+#: its engine config, and a run at another width refuses that law by name.
+PCP = "prefill_context_parallel_size"
 #: Beside it, the DCP sub-config's knobs that change its kernels and collectives
 #: at one width, as ATOM resolved them (`DCPConfig`, its defaults for a config
 #: holding none; query replication is turned off where it cannot run).
@@ -237,13 +248,15 @@ def keyed(config, ladder: bool = True) -> dict:
     """The conditions a bundle is measured under, as the resolved config holds them,
     `OFF_DEFAULT` and `LEVEL` only off their default, `MORI` only where mori does
     not import, MiniMax-M3's indexer-only context parallelism only when on,
-    `DCP` with `DCP_CONFIG` only above one, the model config's overrides only
-    when it states some, and the performance environment of this process less
-    the client's and the device selection (`keyed_env`), and under speculation
-    its method and draft width, and `DRAFT` (`_draft`); the ladder only with
-    `ladder`. Above one pipeline stage it states the stages and `PP_LAYERS`,
+    `DCP` with `DCP_CONFIG` and `PCP` only above one, the model config's
+    overrides only when it states some, and the performance environment of this
+    process less the client's and the device selection (`keyed_env`), and under
+    speculation its method and draft width, and `DRAFT` (`_draft`); the ladder
+    only with `ladder`. Above one pipeline stage it states the stages and `PP_LAYERS`,
     each stage's layer span as ATOM's `get_pp_indices` gives it; at one stage,
-    neither."""
+    neither. Where DeepSeek-V4.1's mono decode serves the deployment, `MONO`
+    states what its plans read beyond this key, its poll spacing among them
+    (`mono_plan.keyed_entry`); else nothing."""
     from atom.config import Config, DCPConfig
     from atom.model_engine.arg_utils import EngineArgs
 
@@ -275,9 +288,14 @@ def keyed(config, ladder: bool = True) -> dict:
         drafts[DCP] = dcp
         knobs = getattr(config, DCP_CONFIG, None) or DCPConfig()
         drafts[DCP_CONFIG] = {k: getattr(knobs, k) for k in DCP_KNOBS}
+    if (pcp := getattr(config, PCP, 1)) > 1:
+        drafts[PCP] = pcp
     # ATOM applies them to the model config after it reads config.json.
     if overrides := getattr(config, "hf_overrides", None):
         drafts["hf_overrides"] = overrides
+    # DeepSeek-V4.1's mono decode where it serves: what its plans read.
+    if (mono := keyed_entry(config)) is not None:
+        drafts[MONO] = mono
     return drafts | {
         "kv_cache_block_size": config.kv_cache_block_size,
         "kv_cache_dtype": config.kv_cache_dtype,
@@ -305,14 +323,35 @@ def _draft(config, spec) -> dict:
     return {DRAFT: draft} if draft != target else {}
 
 
+#: The quant config attribute `pin_quantization` holds its hash on.
+PINNED = "compass_quantization"
+
+
+def pin_quantization(config) -> None:
+    """Hold `quantization(config)` on `config`'s quant config, once, as its
+    runner's target build leaves it, under a speculative config: ATOM builds
+    the drafter next, and a serial MTP drafter (`DeepSeekMTP`, `MiMoV2MTP`)
+    appends excludes to the target's quant config in place where its checkpoint
+    ships no scale for them, which the unbuilt config, as `--check` and the
+    store key it, never holds. Without one no drafter builds."""
+    if getattr(config, "speculative_config", None) is None:
+        return
+    held = config.quant_config
+    if getattr(held, PINNED, None) is None:
+        setattr(held, PINNED, quantization(config))
+
+
 def quantization(config) -> str:
     """The hash of `config`'s quantization config as its runner holds it, its
     layer names remapped to the model's modules as `ModelRunner.__init__` remaps
     them before it builds: by `remapped` where the runner has not, and as it is
     where the packed modules the remap leaves on it say it has, since a second
     remap can rename a name again. A config naming no layer, or with no remap,
-    has none to apply. Both reach the remap pickled by `_ByName`."""
+    has none to apply. Both reach the remap pickled by `_ByName`. Once a
+    runner's build pinned it (`pin_quantization`), the pinned hash."""
     held = config.quant_config
+    if (pinned := getattr(held, PINNED, None)) is not None:
+        return pinned
     if (
         hasattr(held, "remap_layer_name")
         and not hasattr(held, "packed_modules_mapping")

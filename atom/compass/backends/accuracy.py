@@ -29,7 +29,7 @@ from atom.compass.backends import (
 )
 from atom.compass.backends.cost import GROUPS
 from atom.compass.backends.cost import group as method_group
-from atom.compass.backends.step_linear import dummy_view
+from atom.compass.backends.step_linear import dummy_view, key_parts
 from atom.compass.backends.step_linear_fit import PAUSE_S, WARM_FACTOR, _band
 from atom.compass.backends.step_roofline import StepFallbackBackend
 
@@ -140,12 +140,16 @@ def run_accuracy(run, backend, steps=None, dummies=None, cards=None) -> dict:
     with none named when None."""
     cards = cards or dict.fromkeys(range(len(run)))
     number = list(cards)
-    joined, cut, _ = step_linear_fit._groups(run, "base", steps=steps, dummies=dummies)
-    views = [{s.step: s.view for s in rank} for rank in run]
-    drafts = [{s.step: s.draft_s for s in rank} for rank in run]
     law = backend if isinstance(backend, Mapping) else None
     if law is not None:
         backend = StepLinearBackend(StepLinearLaw(law))
+    # A law fitted under a mono plan bands and looks up its steps by route too.
+    routed = isinstance(backend, StepLinearBackend) and backend.law.mono is not None
+    joined, cut, _ = step_linear_fit._groups(
+        run, "base", steps=steps, dummies=dummies, routed=routed
+    )
+    views = [{s.step: s.view for s in rank} for rank in run]
+    drafts = [{s.step: s.draft_s for s in rank} for rank in run]
     grid = _is_grid(backend)
     groups = {g: {} for g in ("graded", PRICED, "validated", "unvalidated", "declared")}
     declined: dict[str, dict] = {}
@@ -177,8 +181,16 @@ def run_accuracy(run, backend, steps=None, dummies=None, cards=None) -> dict:
             _count(fell, band, seconds, dict.fromkeys(costs[top].refusals))
         labels = [drafts[i][step] for i in group if step in drafts[i]]
         draft = None
-        if None not in labels:
-            mine = costs[real].draft_terms
+        # A draft priced among the target's terms (`draft.` ones, no draft
+        # terms) is graded with the target: an output prefill's draft-KV pass
+        # under `output_prefill_kv`, whose draft label holds only the drafter's
+        # rest, which no vector prices (step_linear's module text). A law that
+        # prices no draft at all grades its label against 0 s.
+        mine = costs[real].draft_terms
+        in_target = not mine and any(
+            t.name.startswith("draft.") for t in costs[real].terms
+        )
+        if None not in labels and not in_target:
             draft = (min(labels), costs[real].draft_seconds, _group(mine))
         target = _group(costs[top].terms)
         priced.append((key, band, step, seconds, price, target, draft, costs[top], top))
@@ -279,9 +291,10 @@ def _filled(priced: dict, law: dict | None) -> dict:
 
 
 def _rung(band: str) -> int | None:
-    """The rung a ``decode rung <n>`` band names, else None."""
-    head, _, rung = band.rpartition(" ")
-    return int(rung) if head == "decode rung" and rung.isdigit() else None
+    """The rung a ``decode rung <key>`` band names (`step_linear.decode_key`),
+    else None."""
+    head, _, key = band.rpartition(" ")
+    return key_parts(key)[0] if head == "decode rung" else None
 
 
 def _count(into: dict, band: str, seconds: float, refusals) -> None:

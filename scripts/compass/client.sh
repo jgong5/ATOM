@@ -7,10 +7,13 @@
 #
 # Usage: client.sh OUT --traces A-B --concurrency C [--duration S] [--after DIR]... [--stop]
 #        client.sh OUT --agentx --concurrency C [--duration S] [--after DIR]... [--stop]
+#        client.sh OUT --recipe --concurrency C [--duration S] [--after DIR]... [--stop]
 #        client.sh OUT --sweep --traces A-B --stop
 #   OUT              the server's --out, whose server.json names its URL and,
 #                    for a simulated server, its run file; a deploy.sh OUT's
-#                    prefill/server.json names its prefill instance's URL
+#                    prefill/server.json names its prefill instance's URL, as
+#                    does the one beside the run file for an OUT that holds a
+#                    copy of a deploy.sh OUT's server.json
 #   --traces A-B     TRACES' traces A to B, each counted from 0
 #   --concurrency C  aiperf --concurrency
 #   --duration S     aiperf --benchmark-duration, seconds on the server's clock
@@ -28,6 +31,17 @@
 #                    the chat template applied, and against a real server
 #                    aiperf's scrape of its /metrics, which InferenceX takes
 #                    hit rates from
+#   --recipe         --agentx as the DeepSeek-V4.1-Flash P/D recipe's AgentX
+#                    client sends it (recipes/DeepSeek-V4.1-Flash-PD.md, every
+#                    point's aiperf command): the scenario's flags above less
+#                    --apply-chat-template, which the recipe does not pass
+#                    (aiperf's default is off), plus --num-dataset-entries,
+#                    every trace in TRACES (the recipe's 393, the whole
+#                    semianalysis_cc_traces_weka_062126 corpus, which TRACES
+#                    holds as its traces.jsonl), --failed-request-threshold
+#                    0.1, --slice-duration 1.0, --stats-interval 30,
+#                    --tokenizer-trust-remote-code, temperature 1 beside
+#                    ignore_eos, and no scrape of /metrics, real or simulated
 #   --after DIR      DIR is the OUT of an earlier client.sh run against the
 #                    same servers, ended and its export written; the export
 #                    names it, relative to OUT, so grading takes the steps of
@@ -61,7 +75,8 @@
 #                    there replaces client.sh's; aiperf appends a --url, --model
 #                    or --extra-inputs there to client.sh's, and refuses any
 #                    other option given twice. aiperf reads its AIPERF_* settings,
-#                    its timeouts among them, from client.sh's environment
+#                    its timeouts among them, from client.sh's environment, and
+#                    runs with HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE unset
 #   COMPASS_HARNESS_SEND_ORDER_SEED  against a simulated server, the order its
 #                    traffic LP numbers the requests aiperf sends at one
 #                    instant in, which its router places them in: unset, by
@@ -93,12 +108,12 @@
 set -euo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
-USAGE="usage: client.sh OUT --traces A-B --concurrency C [--duration S] [--after DIR]... [--stop] | OUT --agentx --concurrency C [--duration S] [--warmup-per-lane N] [--after DIR]... [--stop] | OUT --sweep --traces A-B --stop"
+USAGE="usage: client.sh OUT --traces A-B --concurrency C [--duration S] [--after DIR]... [--stop] | OUT --agentx|--recipe --concurrency C [--duration S] [--warmup-per-lane N] [--after DIR]... [--stop] | OUT --sweep --traces A-B --stop"
 bad() { echo "client: $1; $USAGE" >&2; exit 2; }
 fail() { echo "client: $1" >&2; exit 1; }
 ROOT=$(compass_tree_root) || exit $?
 (($#)) && [[ $1 != -* ]] || bad "no OUT"
-OUT=$1 stop=0 sweep=0 agentx=0 after=()
+OUT=$1 stop=0 sweep=0 agentx=0 recipe=0 after=()
 shift
 while (($#)); do
     case $1 in
@@ -111,7 +126,8 @@ while (($#)); do
     --duration) [[ ${2-} =~ ^[1-9][0-9]*$ ]] || bad "--duration takes whole seconds"; duration=$2; shift ;;
     --stop) stop=1 ;;
     --sweep) sweep=1 ;;
-    --agentx) agentx=1 ;;
+    --agentx) agentx=1 mode=--agentx ;;
+    --recipe) agentx=1 recipe=1 mode=--recipe ;;
     --warmup-per-lane) [[ ${2-} =~ ^(0|[1-9][0-9]*)$ ]] || bad "--warmup-per-lane takes a whole number"; warmup=$2; shift ;;
     --after)
         [[ -s ${2-}/artifacts/client_run.json ]] || bad "--after takes the OUT of an earlier client run that wrote its export"
@@ -123,7 +139,7 @@ while (($#)); do
 done
 [[ -z ${warmup-} ]] || ((agentx)) || bad "--warmup-per-lane is the agentx scenario's warmup, and takes --agentx"
 if ((agentx)); then
-    ((!sweep)) && [[ -z ${first-} ]] || bad "--agentx takes every trace, and neither --traces nor --sweep"
+    ((!sweep)) && [[ -z ${first-} ]] || bad "$mode takes every trace, and neither --traces nor --sweep"
     [[ -n ${c-} ]] || bad "--concurrency is required"
     need=(MODEL TRACES HARNESS_PYTHON)
 elif ((sweep)); then
@@ -143,7 +159,16 @@ if ((agentx)); then
     first=0 duration=${duration:-3600} random_seed=42
     agentx_args=(--trajectory-start-min-ratio 0.25 --trajectory-start-max-ratio 0.75
         --warmup-requests-per-lane "${warmup:-10}" --agentic-warmup-grace-period 1800
-        --trace-idle-gap-cap-seconds 300 --system-idle-gap-cap-seconds 10 --apply-chat-template)
+        --trace-idle-gap-cap-seconds 300 --system-idle-gap-cap-seconds 10)
+    if ((recipe)); then
+        # The recipe's aiperf command: no chat template, its dataset's every
+        # trace, its thresholds, temperature 1 and no scrape (below).
+        agentx_args+=(--num-dataset-entries $((last + 1)) --failed-request-threshold 0.1
+            --slice-duration 1.0 --stats-interval 30 --tokenizer-trust-remote-code
+            --extra-inputs temperature:1)
+    else
+        agentx_args+=(--apply-chat-template)
+    fi
 fi
 duration=${duration:-1800}
 
@@ -210,13 +235,19 @@ if [[ -n $run_file ]]; then
     [[ $plugins == *compass_harness* ]] || fail "harness: the server is simulated, and $HARNESS_PYTHON has no compass-harness installed"
     export ATOM_COMPASS_RUN=$run_file
     # deploy.sh's prefill instance: behind a router that is no LP, the traffic
-    # LP posts each cancel there (compass_harness/traffic_lp.py).
-    if [[ -s $OUT/prefill/server.json ]]; then
+    # LP posts each cancel there (compass_harness/traffic_lp.py). Its
+    # server.json is in OUT when OUT is deploy.sh's, or else beside the run
+    # file, which deploy.sh writes in its OUT, for an OUT given a copy of the
+    # deployment's server.json alone: a cancel posted to the router is answered
+    # 400 and never reaches frontend-P, which then waits for it for ever.
+    for prefill in "$OUT/prefill/server.json" "$(dirname -- "$run_file")/prefill/server.json"; do
+        [[ -s $prefill ]] || continue
         COMPASS_HARNESS_PREFILL_URL=$(python3 -c 'import json, sys
-print(json.load(open(sys.argv[1]))["url"])' "$OUT/prefill/server.json") ||
-            fail "server: $OUT/prefill/server.json names no url"
+print(json.load(open(sys.argv[1]))["url"])' "$prefill") ||
+            fail "server: $prefill names no url"
         export COMPASS_HARNESS_PREFILL_URL
-    fi
+        break
+    done
     aiperf=(-m aiperf)
 else
     [[ $plugins != *compass_harness* ]] || fail "harness: the server is real, and $HARNESS_PYTHON has compass-harness installed"
@@ -233,13 +264,13 @@ n=$(find "$OUT/client/traces" -type f | wc -l)
 read -rd '' -a extra <<<"${AIPERF_EXTRA_ARGS-}" || :
 [[ " ${extra[*]} " =~ \ --random-seed[\ =] ]] && seed=() || seed=(--random-seed "${random_seed:-20260707}")
 # aiperf's scrape of the server's /metrics changes what aiperf writes, not what
-# it sends. Base mode turns it off in the hashed arguments, as its graded runs
-# recorded them; --agentx leaves it out of them, as the export level, so a real
-# and a simulated run hash alike: on against a real server, as InferenceX's
-# agentx client runs it, off against a simulated one, whose compass-harness
-# refuses it.
+# it sends. Base mode and --recipe turn it off in the hashed arguments, as their
+# graded runs recorded them; --agentx leaves it out of them, as the export
+# level, so a real and a simulated run hash alike: on against a real server, as
+# InferenceX's agentx client runs it, off against a simulated one, whose
+# compass-harness refuses it.
 hashed_scrape=(--no-server-metrics) scrape=()
-if ((agentx)); then
+if ((agentx && !recipe)); then
     hashed_scrape=()
     [[ -z $run_file ]] || scrape=(--no-server-metrics)
 fi
@@ -258,12 +289,16 @@ args=(--endpoint-type chat --custom-dataset-type weka_trace
 # export is written. aiperf runs as a job, so that any exit of this script,
 # a SIGTERM's included, stops it. Its graceful stop is SIGINT, which a
 # client.sh started as a shell's background job inherits ignored and would
-# pass on ignored, so aiperf starts with SIGINT at its default.
+# pass on ignored, so aiperf starts with SIGINT at its default. Its tokenizer
+# is MODEL's directory, read with no network; offline, aiperf looks the name up
+# in the Hugging Face cache alone and refuses a directory, so it runs with the
+# offline switches unset.
 dynamo=$(compass_dynamo_header) session=true
 [[ -z $dynamo ]] || session=false
 default_int='import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])'
 trap 'set +e; kill -TERM $(jobs -p) 2>/dev/null; wait' EXIT
-(cd "$OUT/client" && AIPERF_DATASET_MMAP_BASE_PATH=$OUT/client AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID=$session \
+(cd "$OUT/client" && unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE &&
+    AIPERF_DATASET_MMAP_BASE_PATH=$OUT/client AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID=$session \
     AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true exec python3 -c "$default_int" "$HARNESS_PYTHON" "${aiperf[@]}" \
     profile --url "${url#http://}" --model "$MODEL" --tokenizer "$MODEL" \
     --input-file "$OUT/client/traces" --artifact-dir "$OUT/artifacts" "${scrape[@]}" \

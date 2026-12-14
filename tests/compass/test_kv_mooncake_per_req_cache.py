@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: MIT
-"""Mooncake's consumer takes the full transfer for a request with per-request
-cache state, even when the producer's `hash_block_size` matches its own.
-
-A block-only delta does not carry per-request state such as the SWA ring slot,
-so `has_per_req_cache` alone turns the incremental offset off. Compass's
-simulated decode side must find the same remote page geometry, and price the
-blocks Mooncake's worker slices.
+"""Mooncake's consumer keeps its cached prefix for a request with per-request
+cache state as for any other (#3901): the producer writes the state whole into
+the decode's slot, so a block-only delta transfers no less than the request
+needs. Compass's simulated decode side must find the same remote page
+geometry, price the blocks Mooncake's worker slices, and say, as Mooncake's
+consumer does, that it supplies the state.
 """
 
 from __future__ import annotations
@@ -21,18 +20,27 @@ import pytest
 
 from atom.compass.kv.connector import SimulatedKVConnectorScheduler
 
+CONNECTOR = "atom.kv_transfer.disaggregation.mooncake.mooncake_connector"
 
-@pytest.mark.parametrize("has_per_req_cache, expected", [(False, 4), (True, 0)])
-def test_per_request_cache_forces_the_full_transfer(
-    has_per_req_cache, expected, monkeypatch
-):
+
+@pytest.fixture
+def mc(monkeypatch):
+    """Mooncake's connector module, imported with `aiter.dist.parallel_state`
+    a mock; one this test imported first is dropped again after it, bound as
+    it is to that stand-in."""
     monkeypatch.setitem(sys.modules, "aiter.dist.parallel_state", MagicMock())
-    mc = importlib.import_module(
-        "atom.kv_transfer.disaggregation.mooncake.mooncake_connector"
-    )
+    fresh = CONNECTOR not in sys.modules
+    yield importlib.import_module(CONNECTOR)
+    if fresh:
+        sys.modules.pop(CONNECTOR, None)
+
+
+@pytest.mark.parametrize("has_per_req_cache", [False, True])
+def test_a_per_request_cache_keeps_the_cached_prefix(has_per_req_cache, mc):
     own = 16
     scheduler = object.__new__(mc.MooncakeConnectorScheduler)
     scheduler.is_producer = False
+    scheduler._speculative = False  # a consumer hands nothing off early (#3976)
     scheduler.block_size, scheduler.dcp_size, scheduler.hash_block_size = own, 1, own
     scheduler._reqs_need_recv = {}
     scheduler._chunked_waiting, scheduler._chunked_ready = {}, set()
@@ -47,18 +55,14 @@ def test_per_request_cache_forces_the_full_transfer(
         num_cached_tokens=4 * own,
     )
     scheduler.update_state_after_alloc(seq)
-    assert seq.kv_transfer_params["num_computed_blocks"] == expected
+    assert seq.kv_transfer_params["num_computed_blocks"] == 4
 
 
 @pytest.mark.parametrize("consumer_dcp", [1, 2])
-def test_simulated_pages_line_up_matches_mooncake(consumer_dcp, monkeypatch):
+def test_simulated_pages_line_up_matches_mooncake(consumer_dcp, mc):
     """The simulated decode side skips its cached prefix exactly when
     Mooncake's consumer finds a remote page geometry; both then apply the same
-    per-request-cache and hash-block-size guards."""
-    monkeypatch.setitem(sys.modules, "aiter.dist.parallel_state", MagicMock())
-    mc = importlib.import_module(
-        "atom.kv_transfer.disaggregation.mooncake.mooncake_connector"
-    )
+    hash-block-size guard."""
     own = 16
     ref = object.__new__(mc.MooncakeConnectorScheduler)
     ref.block_size, ref.dcp_size = own, consumer_dcp
@@ -84,15 +88,16 @@ def test_simulated_pages_line_up_matches_mooncake(consumer_dcp, monkeypatch):
         ), blob
 
 
-def test_an_unsharded_producer_into_dcp2_is_priced_on_mooncakes_slices(monkeypatch):
+@pytest.mark.parametrize("has_per_req_cache", [False, True])
+def test_an_unsharded_producer_into_dcp2_is_priced_on_mooncakes_slices(
+    has_per_req_cache, mc, monkeypatch
+):
     """With a cached prefix, a DCP-1 producer feeding a DCP-2 consumer skips
     `src_block_skip_factor` source blocks per cached consumer block. The
     simulated decode side prices as many consumer blocks as Mooncake's worker
-    slices, and those carry the tokens of the source blocks it slices."""
-    monkeypatch.setitem(sys.modules, "aiter.dist.parallel_state", MagicMock())
-    mc = importlib.import_module(
-        "atom.kv_transfer.disaggregation.mooncake.mooncake_connector"
-    )
+    slices, and those carry the tokens of the source blocks it slices; it
+    admits the same prefix (`pd_receive_block_offset`) and supplies a
+    per-request state as Mooncake's consumer does."""
     own, dcp, cached = 16, 2, 5
     blob = {
         "do_remote_prefill": True,
@@ -111,12 +116,13 @@ def test_an_unsharded_producer_into_dcp2_is_priced_on_mooncakes_slices(monkeypat
             kv_transfer_params=dict(blob),
             block_table=list(range(8)),
             state_slot=-1,
-            has_per_req_cache=False,
+            has_per_req_cache=has_per_req_cache,
             num_cached_tokens=cached * own * dcp,
         )
 
     ref = object.__new__(mc.MooncakeConnectorScheduler)
     ref.is_producer = False
+    ref._speculative = False  # a consumer hands nothing off early (#3976)
     ref.block_size, ref.dcp_size, ref.hash_block_size = own, dcp, own * dcp
     ref._reqs_need_recv, ref._reqs_need_save = {}, {}
     ref._chunked_waiting, ref._chunked_ready = {}, set()
@@ -126,7 +132,7 @@ def test_an_unsharded_producer_into_dcp2_is_priced_on_mooncakes_slices(monkeypat
     sent = []
     worker = MagicMock(is_producer=False, tp_size=1, tp_rank=0, _mla_landing=None)
     worker._has_slot_regions = False
-    worker._enqueue_write_requests = lambda requests: sent.extend(
+    worker._enqueue_write_requests = lambda requests, fence=None: sent.extend(
         frames[1] for _, frames in requests
     )
     monkeypatch.setattr(mc, "msgpack", SimpleNamespace(dumps=lambda body: body))
@@ -151,3 +157,7 @@ def test_an_unsharded_producer_into_dcp2_is_priced_on_mooncakes_slices(monkeypat
     assert body["num_computed_blocks"] == cached
     assert priced == len(body["dst_block_ids"]) == 3
     assert len(body["src_block_ids"]) * blob["block_size"] == priced * own * dcp
+    probe = seq()
+    assert sim.pd_receive_block_offset(probe, 8, cached) == cached
+    assert ref.pd_receive_block_offset(probe, 8, cached) == cached
+    assert sim.supplies_state(probe) == ref.supplies_state(probe) == has_per_req_cache

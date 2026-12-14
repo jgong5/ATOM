@@ -158,6 +158,25 @@ def test_the_per_group_quant_reads_its_rows_and_writes_fp8_with_a_scale_per_grou
     assert work(op, rows((2, 2)), TP, "bf16") == Work({}, 256 + 128 + 4)
 
 
+@pytest.mark.parametrize("stated, each", [(E8M0, 1), (None, 4)], ids=["e8m0", "fp32"])
+def test_the_routed_group_quant_writes_a_scale_a_group_in_its_scale_type(stated, each):
+    # 2 rows of 64 bf16 read once and written in fp8, with a scale for each
+    # group of 32 in the type the leaf states, its schema's fp32 where the
+    # leaf leaves it out.
+    scale_type = {"scale_type": stated} if stated else {}
+    op = leaf(
+        "aiter_routed.per_group_quant.default",
+        [[2, 64], [2, 2]],
+        x=t([2, 64]),
+        scale=None,
+        quant_dtype=FP8,
+        group_size=32,
+        **scale_type,
+    )
+
+    assert work(op, rows((2, 2)), TP, "bf16") == Work({}, 256 + 128 + 4 * each)
+
+
 def test_the_dual_norm_quant_writes_both_sides_in_mxfp8():
     op = leaf(
         "aiter.ops.triton.quant.fused_mxfp8_quant:fused_dual_rmsnorm_mxfp8_quant",
@@ -170,6 +189,33 @@ def test_the_dual_norm_quant_writes_both_sides_in_mxfp8():
 
     read = 256 + 128 + 128 + 64
     assert work(op, rows((2, 2)), TP, "bf16") == Work({}, read + 192 * 33 / 32)
+
+
+def test_the_norm_rope_window_writes_both_sides_in_mxfp8_as_the_dual_norm_does():
+    # gfx950's launch beside its fused attention: 2 tokens' Q (64 wide) and KV
+    # rows (32 wide) read once in bf16 with both norm weights and the
+    # positions, each side written as FP8 values and an E8M0 scale per 32, the
+    # KV row to a decode's ring.
+    op = leaf(
+        "atom.model_ops.deepseek_v41.rope_window:_launch_norm_rope_window",
+        q=t([2, 64]),
+        kv=t([2, 32]),
+        q_weight=t([64], role="weight"),
+        kv_weight=t([32], role="weight"),
+        q_values=t([2, 64], FP8),
+        q_scales=t([2, 2], E8M0),
+        positions=t([2], I64, role="metadata"),
+        values=None,
+        scales=None,
+        pool=[
+            t([256, 32], "torch.uint8", role="kv"),
+            t([256, 1], "torch.uint8", role="kv"),
+        ],
+    )
+
+    read = 256 + 128 + 128 + 64 + 16
+    got = work(op, rows((1, 5), (1, 9)), TP, "bf16")
+    assert got == Work({}, read + 192 * 33 / 32)
 
 
 def test_a_block_scaled_fp8_gemm_reads_its_scales_once():

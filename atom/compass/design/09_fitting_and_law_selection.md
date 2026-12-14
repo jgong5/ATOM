@@ -320,6 +320,13 @@ before it too: its target label holds it, and the draft law's prefill vector, wh
 prices a middle chunk's pass as draft, prices it among the target's terms, as the
 draft law's `output_prefill_kv` states; the output prefill's draft label, all after
 the event, fits the `propose` vector ([#2100](https://github.com/jgong5/ATOM/issues/2100)).
+A P/D producer's DSpark drafter writes its context K/V and proposes nothing
+(`Drafter.context_kv_only`), so on a record with draft-KV passes and no `propose` pass
+nothing past the event is draft: an output prefill's target label is its whole window
+and it states no draft label, a middle chunk's target label is its window less its pass
+and its draft label that pass alone, and the draft law's prefill vector is fitted on
+every forward's pass
+([#4666](https://github.com/jgong5/ATOM/issues/4666)).
 The pass replays one draft graph at any prefill length, yet on the DeepSeek-V4.1-Flash
 DSpark TP4 records its window ran about three times as long when the device reached it a
 few milliseconds behind the host's return from the R1 wait, where the host queues it, as
@@ -344,13 +351,20 @@ that stamps the MTP status wait, an output forward's `W_pre` ends at that wait a
 further law, `W_inputs`, is fitted from it to the launch
 ([#829](https://github.com/jgong5/ATOM/issues/829)). A forward that waits after its
 launch, as MiniMax-M3.1's and DeepSeek-V4.1's DSpark output prefills do, has its `W_pre`
-run to the launch and its `W_inputs` labelled 0; a segment whose every label is 0 fits a
-zero law, so a run prices it at no time rather than refusing the forward
-([#4253](https://github.com/jgong5/ATOM/issues/4253)). `L_mtp`, `01` D4's status copy
+run to the launch and its `W_inputs` and `L_mtp` labelled 0; a segment whose every label
+is 0 fits a zero law, so a run prices it at no time rather than refusing the forward
+([#4253](https://github.com/jgong5/ATOM/issues/4253),
+[#4615](https://github.com/jgong5/ATOM/issues/4615)). On an output forward whose line
+states no `blocked_ns`, that wait also leaves its `W_launch` label: it waits for the
+previous output forward's `forward_done_event`, and a run's exit waits for that
+forward's target end after the launch (`01` D4's R1), so the label would charge it
+twice ([#4682](https://github.com/jgong5/ATOM/issues/4682)). The host work after it,
+about 1 ms on cell T's record, then runs before the release in a run. `L_mtp`, `01` D4's status copy
 latency, is fitted from the previous output forward's `forward_done_event`, placed on
 the host clock by the lead, to the wait's return, on each forward whose wait began
-before the event. The lead places the event no later than it ran, so the label bounds
-the latency from above ([#2080](https://github.com/jgong5/ATOM/issues/2080)). The clocks
+before the event and before its launch. The lead places the event no later than it ran,
+so the label bounds the latency from above
+([#2080](https://github.com/jgong5/ATOM/issues/2080)). The clocks
 drift apart, about 1 ms in 30 minutes on the MI455 records, so a forward's lead is the
 largest launch bound moved along the tightest recent status-wait returns, leaving out any
 launch bound above them, which only a stalled entry stamp or drift faster than the recent
@@ -372,6 +386,10 @@ their stamps until the engine stops (`01` D4, *Measured, not hooked*;
 [#2726](https://github.com/jgong5/ATOM/issues/2726)).
 Under DP, `E` runs from the latest pull over the group before the same forward, as `01`
 D4 places it ([#1893](https://github.com/jgong5/ATOM/issues/1893)).
+On a record that stamps its engine's offload load-wait holds (`dp<r>.holds.jsonl`), each
+rank's `E` leaves out its own holds, which run ahead of `schedule()` and which a
+simulated run prices on its own clock; a peer's wait for the holding rank stays in its
+`W_pre` ([#4665](https://github.com/jgong5/ATOM/issues/4665)).
 The first time ATOM's scheduler schedules a request, a prefill row, it allocates the whole
 prompt inside `schedule()`: it walks the prefix-cache hit and takes a fresh block for
 each block past it. So a forward that admits requests carries their admission in its
@@ -841,7 +859,19 @@ ends ruling 3's exemption from the 5% gate).
 **The step linear law's support domain** (#952, `backends/step_linear.py`). A discrete
 value it has no vector for refuses: a prefill step when the law has no prefill vector, a
 decode rung with none. Outside the continuous domain, the fitted hull, it extrapolates as
-above. A term is `validated` only inside a second hull, the steps `step_linear_fit`
+above.
+
+**A law fitted on DeepSeek-V4.1 mono records keys each decode vector by rung and route**
+([#4667 Ruling](https://github.com/jgong5/ATOM/issues/4667#issuecomment-7614150487),
+option (d)). Mono routes a decode by its rows and its group: the mono kernels (`mono`),
+their MoE on MegaMoE past the plan's width (`mega`), or the original path (`std`), as a
+DP decode beside a prefilling peer takes at a mono rung. Each route runs other kernels,
+so a route is a discrete value like a rung. Such a law states the records' plan
+(`backends.mono`) and keys each decode vector by (rung, route), a draft law's by the
+draft's route: the fit groups steps by the route their lines recorded, no vector mixes
+two routes, a step whose (rung, route) has no vector refuses, and records under two
+plans refuse. The shared decode solves, whose slopes span the rungs, refuse such records.
+A law fitted on no such record keys by rung alone, as before. A term is `validated` only inside a second hull, the steps `step_linear_fit`
 priced with a law fitted on the other records, whose errors per band it writes into the
 law beside that hull; a law without one prices every term unvalidated.
 
@@ -865,14 +895,20 @@ one step a run, by the crs005 decode law's rung-2 vector: a median 8% high on th
 **A captured rung no record reached is filled, declared** (#3720, #3737,
 `step_linear_fit.fill_rungs`). `compass fit steps` gives each rung of the law's capture
 ladder that holds no vector one, in the law and its draft law: coefficient by
-coefficient, linear in the rung between the fitted rungs on either side, past them
-extrapolated from the two nearest on one side and clipped at 0, from one fitted rung its
-vector. It is `declared`, its rule its note, so never validated, and its hull holds no
-point, so every step it prices is also extrapolated; the law and the fit report list
-each under `filled`. A rung's graph pads its batch to the rung, so its step costs
+coefficient, linear in the rung between the fitted rungs on either side and clipped at
+0; past them, the nearest fitted rung's vector as it is (#3796: a line through the two
+nearest on one side multiplied their slopes' noise by the distance, and priced the steps
+it filled +56%). Two vectors under different `rowmod` moduli combine to none: the nearer
+rung's is taken, a tie to the wider. Under a mono plan the rung's vector is the route a
+step replaying its graph takes (`mono.rung_route`), filled from that route's fitted
+rungs alone; with none, the rung stays without one, named under the law's `unfitted`,
+and a step there refuses. A filled vector is `declared`, its rule its note, so never
+validated, and its hull holds no point, so every step it prices is also extrapolated;
+the law and the fit report list each under `filled`. A rung's graph pads its batch to the rung, so its step costs
 between its neighbours'. On cell A's per-record laws, rung 40 interpolated from
 c=256's rungs 32 and 64 read +2% against c=128's fitted rung 40, and rung 64
-extrapolated from c=128's rungs 32 and 40 read -8% against c=256's fitted rung 64. No
+extrapolated (the rule before #3796) from c=128's rungs 32 and 40 read -8% against
+c=256's fitted rung 64. No
 record of the six reached rung 48 (a rank at c=256 decodes 64 rows or at most 32), so
 the pooled law's rung 48 is filled between 40 and 64. A step kind with no samples at all,
 a law with no prefill vector or no fitted decode rung, still refuses.
@@ -1145,7 +1181,9 @@ uniform's (received rows 10 against 10, 42 against 43) but fewer experts within 
 Drawn uniformly (`bench/routing.py::uniform_ids` through `bench/ops.py::Stub._route`), an
 EP8 16-row `fused_moe_` point runs its two expert GEMMs in 50.0 and 24.4 us against live's
 27.5 and 15.4 ([#3930](https://github.com/jgong5/ATOM/pull/3930#issuecomment-7106718924)).
-#4429 builds this decision, after #4428; until it lands every point draws uniformly.
+Counted past each run's start ([#4428](https://github.com/jgong5/ATOM/issues/4428)), 46 to 90
+rows read 0.71 and a steady 12 to 22 rows 0.85; `scripts/compass/reach/` holds the table of
+both spikes' bins, and `bench/ops.py` draws at it (#4429).
 
 **Decision.**
 
@@ -1169,10 +1207,10 @@ EP8 16-row `fused_moe_` point runs its two expert GEMMs in 50.0 and 24.4 us agai
    `Stub._route` draws for, which re-keys every EP8 MORI point and re-measures it on eight
    cards for received rows that do not move.
 4. **The draw.** Each copy draws its ids uniformly and distinct within a seeded pool of `m`
-   of each rank's experts. `m` is the pool whose reach `m·(1 − (1 − 1/m)^d)`, at
-   `d = R·k/W` routes per rank, is nearest the bin's ratio times uniform's over all the
-   rank's experts; `R` is the point's real rows, or every row its ids route where it states
-   none. Equal pools leave the ranks a row reaches nearly as uniform's. Basis: it reuses
+   of each rank's experts. `m` is the pool, at least `k/W` so a row finds `k` experts, whose
+   reach `m·(1 − (1 − 1/m)^d)`, at `d = R·k/W` routes per rank, is nearest the bin's ratio
+   times uniform's over all the rank's experts; `R` is the point's real rows, or every row
+   its ids route where it states none. Equal pools leave the ranks a row reaches nearly as uniform's. Basis: it reuses
    `uniform_ids` over the pooled experts. Rejected: a popularity-weighted draw (Zipf, or
    each expert's measured frequency) fitted to reach and the busiest expert: a fitted
    artifact per layer for a figure the Ruling does not name, and its reach at #4346's rows
@@ -1206,8 +1244,8 @@ measure ops, a point of a leaf with routed ids
          +- R in no bin of T ... the point refuses -> fit ops: none -> run: analytical, counted
          +- R in bin b ......... pool m from b's ratio at d = R*k/W, ids within the pools,
                                  key holding T's digest
-                                 V4-Pro EP8 at 64 rows: m = 24, about 21 of 48 reached, not 31;
-                                 at 16 rows, at the ratio #4428's steady run reads
+                                 V4-Pro EP8 at 64 rows: m = 26, about 22 of 48 reached, not 31;
+                                 at 16 rows m = 19, about 9 of 48, not 11
 ```
 
 **Simpler alternative.** Keep the uniform draw and scale the point's price by live over
@@ -1283,7 +1321,7 @@ choice that must be visible.
 | D55 | Attention terms summed per request; the padding term is the rung's rectangle, not the batch's. A decode rung may add `rowmod(k)` (D61), and, given the model's routing, one MoE column, the step's real MoE tokens `n` or the experts `X` they reach, the step's DP dummy forwards counted in `X` as one token: the form of smallest step-weighted held-out error, no column among them, adopted with no bar. | 2026-09-18; revised 2026-10-14 (#941), 2026-11-01 (MoE column, #2493), 2026-11-03 (no bar, #2735; dummies in `X`, #2536) and 2026-11-06 (each form fitted on its own rows, #2904) |
 | D56 | Distinguish rank deficiency from coverage gap: drop zero-variance features explicitly, report the condition number, and treat "widening the evidence does not move the error" as evidence the feature is wrong. | 2026-09-18 |
 | D57 | Every fit reports provenance, sample count, dropped count, condition number and validity hull. Report an interval or report nothing. MAD rejection drops no host-law sample; the JIT cut keeps it. | 2026-09-18; revised 2026-11-15 (#3383) |
-| D58 | Refuse rather than fall back on a step kind with no samples. The extrapolation guard is a convex hull or k-NN distance, never a per-feature bounding box; an out-of-hull step is priced `estimated` and unvalidated, its source naming the extrapolation, not refused, and graded by cost accuracy as well as reported apart. The step linear law refuses a discrete value it has no vector for, extrapolates outside its fitted hull, and is validated only inside the hull of its held-out steps; a vector it states `declared`, fitted on another subject, prices declared terms; a captured rung no record reached is filled from the fitted rungs beside it, declared and outside its hull. | 2026-09-18; revised 2026-10-11 (#765), 2026-10-14 (#952), 2026-10-23 (#2011), 2026-11-02 (#2660) and 2026-11-19 (#3737) |
+| D58 | Refuse rather than fall back on a step kind with no samples. The extrapolation guard is a convex hull or k-NN distance, never a per-feature bounding box; an out-of-hull step is priced `estimated` and unvalidated, its source naming the extrapolation, not refused, and graded by cost accuracy as well as reported apart. The step linear law refuses a discrete value it has no vector for, extrapolates outside its fitted hull, and is validated only inside the hull of its held-out steps; a vector it states `declared`, fitted on another subject, prices declared terms; a captured rung no record reached is filled from the fitted rungs beside it, declared and outside its hull. A law fitted on DeepSeek-V4.1 mono records keys each decode vector by rung and route, and fills a rung from its own route's fitted rungs only. | 2026-09-18; revised 2026-10-11 (#765), 2026-10-14 (#952), 2026-10-23 (#2011), 2026-11-02 (#2660), 2026-11-19 (#3737) and 2026-12-11 (#4667) |
 | D59 | A family is validated on independently gathered data, never by LOO. Rank at least three candidates and report all held-out errors. A law that fits one axis is tested on a second before it ships. | 2026-09-18 |
 | D60 | Laws are piecewise over dispatch bands read from recorded kernel identity. A query with no same-band bracket refuses. At the op level `measure ops` records each point's kernels and `fit ops` interpolates only between same-kernel neighbours, and across neither gap beside a hidden band or a point with a held-out error over 5%, holding out no point whose neighbours are one coordinate away on each side, one row's bytes for a collective whose ranks move the same rows (one byte for `all_gatherv`, `reduce_scatterv` and MORI); MORI at a shape stating G is a family of its own over EP times its largest rank's rows, undensified; a declined leaf falls to its analytical law, counted. An interpolated leaf is validated inside a held-out bracket on each line it interpolates along. | 2026-09-18; op level 2026-10-18 (#1489); declined lines 2026-10-19 (#1493), per gap 2026-10-25 (#2107); adjacent neighbours 2026-10-20 (#1746), a collective's 2026-10-22 (#1908); validated brackets 2026-10-23 (#2011); MORI at G 2026-11-18 (#3688) |
 | D61 | Treatments are stated and the calibration population matched; an assumed treatment is a property of the query, recorded in the run summary. Decode row order, worth 1.77× at a fixed multiset, is a decode feature, `rowmod(k)` in scheduled order, adopted per rung by a four-condition rule. Uniform routing of the MoE segment under DP and EP is an assumed treatment, at every granularity but an EP decode op point's expert leaf (D61.1); a decode rung's MoE column counts experts under it, and the skew it cannot see is counted in the error budget, each record's held-out p50 per rung reported, not gated. An eager DP dummy, and a decode that replays no graph while a peer prefills, are priced 0 s under assumed treatments of their own. | 2026-09-18; revised 2026-10-01, 2026-10-14 (#941, #952), 2026-10-22 (#1959), 2026-11-01 (#2493), 2026-11-02 (#2660), 2026-11-03 (#2735), 2026-11-06 (`rowmod` fitted on its own rows, #2904) and 2026-12-03 (EP op points, #3945) |

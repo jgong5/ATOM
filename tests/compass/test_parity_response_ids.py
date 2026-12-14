@@ -44,7 +44,11 @@ def engine(monkeypatch):
         seq = Sequence(list(tokens), BLOCK, sampling_params, kv_transfer_params=params)
         stream_callback(
             SimpleNamespace(
-                output_tokens=[5], finished=True, finish_reason="length", logprobs=None
+                output_tokens=[5],
+                finished=True,
+                finish_reason="length",
+                logprobs=None,
+                kv_transfer_params_output=None,
             )
         )
         return seq
@@ -194,6 +198,63 @@ def test_a_record_written_before_response_ids_reads_as_it_did(tmp_path):
     assert compare(tmp_path / "old", tmp_path / "new")["first_divergence"] == {0: None}
     steps = [json.loads(x) for x in (tmp_path / "new" / "dp0.jsonl").open()]
     assert _requests(steps) == {(8, 0): 8}
+
+
+@pytest.mark.parametrize("taken_twice", [False, True])
+def test_a_prefill_side_s_requests_are_named_by_the_decode_ids_their_client_saw(
+    tmp_path, taken_twice
+):
+    """A deployment's prefill names each request by its own response id, which
+    its transfer id joins to the decode's, the one the client exported."""
+    prefill, decode = tmp_path / "prefill" / "steps", tmp_path / "decode" / "steps"
+    prefill.mkdir(parents=True)
+    decode.mkdir(parents=True)
+    step = {"step": 0, "batch": [[1, 8, 8]], "rows": [[8, 0, False]]}
+    named = [[1, "k1", "chatcmpl-P1"]]
+    (prefill / "dp0.jsonl").write_text(json.dumps(step | {"named": named}) + "\n")
+    lines = {
+        prefill: [("chatcmpl-P1", "xfer-1")],
+        decode: [("chatcmpl-D1", "xfer-1")] + [("chatcmpl-D2", "xfer-1")] * taken_twice,
+    }
+    for side, said in lines.items():
+        text = "".join(
+            json.dumps({"response_id": r, "remote_dp_rank": 0, "transfer_id": t}) + "\n"
+            for r, t in said
+        )
+        (side / TRANSFERS).write_text(text)
+    export = {"chatcmpl-D1": {"trace": "t0", "sampling": SAMPLING}}
+
+    if taken_twice:
+        with pytest.raises(ValueError, match=r"client runs \[0\] name no request"):
+            served(prefill, [export])
+        return
+    (split,) = served(prefill, [export])[0]
+
+    assert split["client_run"] == 0 and split["traces"] == ["t0"]
+
+
+def test_a_prefill_side_s_export_renamed_to_its_own_ids_is_matched_once(tmp_path):
+    """The fits and grading rename a prefill side's export to the prefill's own
+    response ids first (`named_by_prefill`); where the prefill also writes its
+    transfers, as a record at the head does, `served` must not map those names
+    to the decode's again: the renamed export holds the record's steps."""
+    from atom.compass.validate.runs import named_by_prefill
+
+    prefill, decode = tmp_path / "prefill", tmp_path / "decode"
+    for side, said in ((prefill, "chatcmpl-P1"), (decode, "chatcmpl-D1")):
+        (side / "steps").mkdir(parents=True)
+        line = {"response_id": said, "remote_dp_rank": 0, "transfer_id": "xfer-1"}
+        (side / "steps" / TRANSFERS).write_text(json.dumps(line) + "\n")
+    step = {"step": 0, "batch": [[1, 8, 8]], "rows": [[8, 0, False]]}
+    named = {"named": [[1, "xfer-1", "chatcmpl-P1"]]}
+    (prefill / "steps" / "dp0.jsonl").write_text(json.dumps(step | named) + "\n")
+    export = {"requests": {"chatcmpl-D1": {"trace": "t0", "sampling": SAMPLING}}}
+
+    renamed = named_by_prefill(export, prefill, decode)["requests"]
+    (split,) = served(prefill / "steps", [renamed])[0]
+
+    assert list(renamed) == ["chatcmpl-P1"]
+    assert split["client_run"] == 0 and split["traces"] == ["t0"]
 
 
 def _complete_decode(tokens, transfer_id, remote_dp_rank) -> str:

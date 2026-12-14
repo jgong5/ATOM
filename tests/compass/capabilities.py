@@ -66,18 +66,19 @@ FORMS = {
     "mooncake_store": Form("KV offload to a Mooncake Store"),
     "rapidserve": Form("RapidServe's prefill and decode engines (#2598)"),
     "router_lp": Form("atomesh as the router LP: dp_sticky, random, round_robin"),
-    "ep": Form("EP on a MoE model, no DP", issue="#2668"),
-    "ep_dp": Form("DP-attention with EP on a MoE model", issue="#2668"),
-    "tbo": Form("two-batch overlap", issue="#2668"),
-    "pure_dp": Form("DP without DP-attention", issue="#2668"),
+    "ep": Form("EP on a MoE model, no DP"),
+    "ep_dp": Form("DP-attention with EP on a MoE model"),
+    "tbo": Form("two-batch overlap"),
+    "pure_dp": Form("DP without DP-attention"),
     "cuda_graph": Form("CUDA graph mode"),
     "hbm_prefix_hit": Form("a prefix hit in HBM"),
-    "deepseek_v4": Form("DeepSeek-V4 sparse attention", issue="#2671"),
-    "mla": Form("MLA (DeepSeek-R1)", issue="#2671"),
+    "deepseek_v4": Form("DeepSeek-V4 sparse attention"),
+    "mla": Form("MLA (DeepSeek-R1)"),
+    "minimax_m3": Form("MiniMax-M3 sparse attention"),
     "router_cache_aware": Form(
-        "the router LP's cache_aware, with and without timed eviction", issue="#2673"
+        "the router LP's cache_aware, with and without timed eviction"
     ),
-    "router_prefix_hash": Form("the router LP's prefix_hash", issue="#2673"),
+    "router_prefix_hash": Form("the router LP's prefix_hash"),
     "images": refused(
         "a step with image tokens: no real backend prices a vision encoder",
         HERE + "test_image_preprocess.py::"
@@ -99,8 +100,8 @@ FORMS = {
         "--fake-eplb above DP width 1",
         HERE + "test_dp_slice.py::test_fake_eplb_is_refused_at_dp_width_above_one",
     ),
-    "kimi_k3": refused("Kimi-K3", issue="#2672"),
-    "windowed_attention": refused("a model with windowed attention", issue="#2672"),
+    "kimi_k3": Form("Kimi-K3", issue="#4181"),
+    "windowed_attention": Form("a model with windowed attention"),
 }
 
 

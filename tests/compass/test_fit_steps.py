@@ -49,6 +49,7 @@ from atom.compass.artifacts import (
 )
 from atom.compass.artifacts.store import ENTRY_FILE
 from atom.compass.backends import StepLinearLaw, step_linear_fit
+from atom.compass.backends.cost import IDLE_GROUP
 from atom.compass.backends.step_labels import digest
 from atom.compass.drive.aiter_jit import BUILDS
 from atom.compass.fit import publish
@@ -207,6 +208,9 @@ def test_a_routed_law_is_the_one_step_linear_fits_command_writes_with_the_routin
         + ["--form", "history", *routing, *platform_arg(DOCUMENT), "--out", law_file]
     )
     written = json.loads((tmp_path / "law.json").read_text())
+    # A DP record's idle group term reads the record's window, which its rank
+    # files alone do not give; these records hold no step it reads.
+    assert law["unfitted"].pop(IDLE_GROUP).startswith("no step in the records'")
     assert law == {k: v for k, v in written.items() if k not in ("host", "host_fit")}
     assert law["moe_routing"] == {"experts": ROUTING[0], "top_k": ROUTING[1]}
     assert list(law["decode"][str(RUNG)]["coefficients"]) == list(EXPERTS)
@@ -570,12 +574,13 @@ def test_records_predating_the_data_parallel_width_refuse_naming_it(tmp_path):
         fit(tmp_path, "fit steps", *LINEAR, a, *clients(a))
 
 
-def test_a_prefill_context_parallel_record_refuses_naming_its_width(tmp_path):
+def test_a_prefill_context_parallel_record_fits_a_law_keyed_by_its_width(tmp_path):
     engine = {**ENGINE, "prefill_context_parallel_size": 2}
     a = record(tmp_path / "a", 19, key={**HOST, "engine": engine})
-    with pytest.raises(SystemExit, match="states prefill_context_parallel_size 2"):
-        fit(tmp_path, "fit steps", *LINEAR, a, *clients(a))
-    assert not (tmp_path / "store").exists()
+
+    fit(tmp_path, "fit steps", *LINEAR, a, *clients(a))
+
+    assert law_key(tmp_path / "store", engine=engine)
 
 
 def test_a_record_whose_server_built_an_aiter_module_refuses_naming_it(tmp_path):
