@@ -286,6 +286,18 @@ def test_a_point_whose_jit_gate_names_a_file_is_left_out_of_every_fit(tmp_path):
         assert argv.count("--client-run") == 10, name
 
 
+def test_a_record_whose_every_client_run_is_gated_is_named_by_no_fit(tmp_path):
+    tree, out = recorded(tmp_path)
+    for p in json.loads(CONFIG.read_text())["records"]["points"]["hi"]:
+        (out / f"hi/jit_{p['point']}.txt").write_text("a.so\n")
+    p = run(PAIR / "fit.sh", out, CONFIG, tree)
+    assert p.returncode == 0, p.stderr
+    for name in FITS:
+        argv = given(out, name)["argv"]
+        assert not [w for w in argv if w.startswith(str(out / "hi"))], name
+        assert str(out / "cal/real" / name.split("/")[0]) in argv, name
+
+
 def test_fit_sh_stops_at_the_first_fit_that_fails(tmp_path):
     tree, out = recorded(tmp_path)
     p = run(PAIR / "fit.sh", out, CONFIG, tree, env={"FAKE_FAIL": "steps"})
