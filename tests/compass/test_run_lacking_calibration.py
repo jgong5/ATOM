@@ -12,10 +12,13 @@ in the stub tree `test_calibrate` runs `calibrate.sh` in. A side of a
 `deploy.sh` deployment, checked as `test_run_check_side` checks it, prints
 `deploy.sh record` and a fit of that side's records for its step linear law
 and host laws instead. A server that decodes on pipeline stages prints why no
-command serves, as the fit cuts a stage's decode steps; a 1P1D producer on
-pipeline stages keeps its trace runs.
+command serves, as the fit cuts a stage's decode steps; so does a side pair's
+command for a decoder on pipeline stages, where a producer on them takes its
+command. A server over prefill context-parallel ranks prints the designed
+calibration in place of a command.
 """
 
+import json
 import os
 import re
 import shlex
@@ -207,6 +210,27 @@ def test_a_server_that_decodes_on_pipeline_stages_prints_why_in_place_of_a_comma
     assert after == []
 
 
+@pytest.mark.parametrize("pcp", [1, 2])
+def test_a_server_over_prefill_context_parallel_ranks_names_the_designed_calibration(
+    tmp_path, monkeypatch, capsys, pcp
+):
+    atom_args = ["-tp", "2", "-pcp", str(pcp)]
+    _, command, after = printed(
+        tmp_path, monkeypatch, capsys, atom_args, prefill_context_parallel_size=pcp
+    )
+
+    if pcp == 1:
+        env, script, *_ = parts(command)
+        assert (script, env["GPU"]) == (str(lacking.CALIBRATE), "0,1")
+        return
+    assert command == (
+        "no calibrate.sh command: it splits each prefill over 2 prefill "
+        "context-parallel ranks, whose step linear law is left to the designed "
+        f"calibration: {lacking.CALIBRATE.parent / 'calib' / 'README.md'}"
+    )
+    assert after == []
+
+
 #: Each 1P1D side's transfer config, by its role.
 ROLES = {
     side: {"kv_role": role, "kv_connector": "compass"}
@@ -215,8 +239,8 @@ ROLES = {
 
 
 @pytest.mark.parametrize("staged", ["prefill", "decode"])
-def test_on_pipeline_stages_a_1p1d_producer_keeps_its_trace_runs_and_a_decoder_none(
-    tmp_path, staged
+def test_on_pipeline_stages_a_side_pair_s_producer_takes_its_command_and_a_decoder_none(
+    tmp_path, monkeypatch, staged
 ):
     # The development template's prefill side runs PP4 x TP1, eager.
     config = deployment(tmp_path, max_num_seqs=8, capture_sizes=[1, 2, 4, 8]).config
@@ -228,17 +252,34 @@ def test_on_pipeline_stages_a_1p1d_producer_keeps_its_trace_runs_and_a_decoder_n
             args += ["-pp", "4", "--enforce-eager"]
             vars(resolved).update(pipeline_parallel_size=4, enforce_eager=True)
         sides[side] = lacking.calibrate_inputs(args, resolved)
-    given = "o", sides, ["prefill", "decode"], [], 8
+    # Its calibration config by name, among the configs, of the model's
+    # architecture; the node's own variables unset.
+    monkeypatch.setattr(lacking, "PAIR", tmp_path)
+    model = json.loads((tmp_path / "config.json").read_text())["architectures"]
+    (tmp_path / "cell.json").write_text(json.dumps({"architecture": model[0]}))
+    for name in lacking.PAIR_ENV[1:]:
+        monkeypatch.delenv(name, raising=False)
+    given = "o", "cell", sides, [], 8
 
     if staged == "decode":
         with pytest.raises(ValueError, match="^the decode side: it decodes on 4 pipe"):
-            lacking.deployment_calibration(*given)
+            lacking.pair_calibration(*given)
         return
-    command, *after = lacking.deployment_calibration(*given).split("\n  ")
-    env, _, _, records = parts(command)
-    assert records == [f"{rung} {FIRST_TURN}" for rung in (1, 2, 4, 8)] + TRACES
+    command, *after = lacking.pair_calibration(*given).split("\n  ")
+    env, script, out, config = parts(command)
+    assert (script, out, config) == (
+        str(lacking.PAIR_CALIBRATE),
+        os.path.realpath("o"),
+        [str(tmp_path / "cell.json")],
+    )
     assert (env["PREFILL_GPU"], env["DECODE_GPU"]) == ("0,1,2,3", "4")
-    assert after == [UNKNOWN]
+    assert after == [
+        (
+            "before it runs, set HARNESS_PYTHON and STORE_ENTRY and STORE_RESET and "
+            "RAILS, which calibrate.sh requires and this environment does not set"
+        ),
+        UNKNOWN,
+    ]
 
 
 def test_the_printed_command_runs_as_printed(tmp_path, monkeypatch, capsys):

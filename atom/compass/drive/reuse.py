@@ -4,9 +4,9 @@ judged requirement by requirement, the first that fails named.
 
 Only the head is supported. `head` takes it from the git repository of the tree
 `atom` resolves under (`TREE`): the commit a space file freezes, which must be
-one of the integration branch's (`INTEGRATION`), else that branch's tip at its
-remote-tracking ref, as last fetched; and the ATOM digest of the ``atom/`` it
-holds (`run.committed_atom_digest`). A tree that is not its repository's root,
+one of the integration branch's (`INTEGRATION`, or the line `INTEGRATION_REF`
+names), else that branch's tip at its remote-tracking ref, as last fetched;
+and the ATOM digest of the ``atom/`` it holds (`run.committed_atom_digest`). A tree that is not its repository's root,
 a repository with no such ref, or with two remotes' refs at two commits,
 refuses by name. `refuse_another_tree` refuses a tree whose ATOM digest
 (`run.atom_digest`) is not the head's, naming both and the commit taken as the
@@ -21,8 +21,12 @@ ladder the config's is a prefix of, and of those at one key but their law's
 digest (``fit_src``), the newest (``produced_at``): a refit whose law differs
 is another entry; of several, reuse comes
 first, then refused, then calibrate. A store entry whose key lacks a field its
-kind is keyed by, published before the kind gained it, is passed by. The
-requirement a verdict names:
+kind is keyed by, published before the kind gained it, is passed by. A law's
+software stack may be apart from the machine's by the aiter build alone
+(`runfile.apart_by_aiter_alone`), as `compass run --stack` reads each side's
+laws at its own aiter: the law is then judged, and its host laws found, on the
+machine pinned to that aiter (`runfile.at_own_aiter`), and its verdict states
+the stack as ``software_stack``. The requirement a verdict names:
 
 1. the same key: none there, a store law, or host laws beside it, at another
    ATOM digest than the head's, or a law file whose host key states another,
@@ -32,6 +36,8 @@ requirement a verdict names:
    fitted on another host CPU serve, predicting the host they timed, and of
    several beside a law, those of this host CPU are taken first, then the
    newest (``produced_at``): a refit whose laws differ is another entry;
+   laws of the config that would be reused at two aiter builds, each named,
+   since a configuration runs one (refused);
 2. not invalidated: a store law the store refuses to load under the head's
    readings (calibrate);
 3. coverage: a decode rung the config schedules with no vector
@@ -43,19 +49,29 @@ requirement a verdict names:
    law's records ran at the head's ATOM digest (`records_atom`), since a
    calibration refits the same miss, else calibrate. A law above one pipeline
    stage is judged on each stage's part under ``stages`` as a law is, the
-   stage named.
+   stage named. A side pair's store law, one whose step and host laws' tokens
+   an entry in the ``pairs/`` of the store it is read from lists under
+   ``tokens`` (`PAIRS`), is reuse instead, each figure past `GATE` reported,
+   as ``figures`` too, and the entry named; a law no entry in its store names,
+   and every law file, which sits in no store, keeps those verdicts;
+5. a P/D prefill side's relay: host laws with no ``relay`` term
+   (`run.RELAY_TERM`), which only a record of its side pair times, on a
+   prefill instance (`runfile.pd_side`), whose run would charge each relayed
+   request nothing (calibrate).
 
 A verdict on a law found names, as ``run``, the ``--step-linear`` and
 ``--host-laws`` values a run of it takes, and one on a store's own step linear
-law at the head's ATOM digest names that ``store``, whatever the verdict. A
+law at the head's ATOM digest names that ``store``, whatever the verdict, and,
+as ``pair``, the side pair entry there naming its laws, if any. A
 refusal the runner makes of the config under the law, as of context
 parallelism, propagates; so does one of the prefill token-graph buckets it
 records, on a law whose records ran at the head's ATOM digest.
 `readings` gives the config's memory readings in a
 store, or where it holds none and the config's law verdict is ``reuse`` the
 assumed ones carried by the law files it names as ``run``, as a run of it
-reads them, `reuse`, or `measure` where none is at their key or the one there
-was measured at another ATOM digest (requirement 1), or where it lacks the PAGE
+reads them, the store's alone under no law, `reuse`, or `measure` where none is
+at their key or the one there was measured at another ATOM digest
+(requirement 1), or where it lacks the PAGE
 bound a start of the config reads, which `compass run --check` finds stale
 (`lacking.stale_page_bound`, requirement 2), ``held`` saying whether readings
 are at their key, since the store refuses a second publish there. `stores`
@@ -64,6 +80,7 @@ orders the stores a candidate is looked up in.
 
 import datetime
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -95,10 +112,20 @@ TREE = Path(atom.__file__).resolve().parents[1]
 LAWS = TREE / "scripts" / "compass" / "laws"
 #: The integration branch, whose tip at its remote-tracking ref is the head.
 INTEGRATION = "feature/atomcompass_new"
+#: The variable naming another line's branch as the integration branch, as the
+#: gate scripts read it (`scripts/compass/_lib.sh`): a branch name, which each
+#: remote's same-named ref resolves, or one remote's ref, ``<remote>/<name>``.
+INTEGRATION_REF = "COMPASS_INTEGRATION_REF"
 #: The cost-accuracy gate, and the figures of a held-out run's kind it holds.
 GATE, GATED = 0.05, ("on_totals", "held_out", "median")
 #: A configuration's verdicts on its laws, the first preferred.
 PREFERRED = ("reuse", "refused", "calibrate")
+#: A store's directory of side pair entries, ``<name>.json`` each, beside its
+#: kinds' and read by none of them.
+PAIRS = "pairs"
+#: The platform field stating ROCm's, aiter's and RCCL's versions, a law's
+#: matching the machine's but for the aiter build.
+STACK = "software_stack"
 
 
 def head(commit: str | None = None) -> dict:
@@ -121,16 +148,19 @@ def head(commit: str | None = None) -> dict:
             f"the tree atom resolves under, {TREE}, is not a git repository's "
             f"root, so the head's ATOM digest cannot be read: {top.strip()}"
         )
+    line = os.environ.get(INTEGRATION_REF) or INTEGRATION
+    remotes = git("remote")[1].split()
+    # One remote's ref, named whole, is taken alone; a branch name, each remote's.
+    named = [line] if line.split("/", 1)[0] in remotes else []
     tips = {}
-    for remote in git("remote")[1].split():
-        ref = f"{remote}/{INTEGRATION}"
+    for ref in named or [f"{remote}/{line}" for remote in remotes]:
         code, tip = git("rev-parse", "--verify", f"refs/remotes/{ref}^{{commit}}")
         if not code:
             tips[ref] = tip.strip()
     if len(set(tips.values())) != 1:
         raise ValueError(
             f"{TREE}'s repository has {len(set(tips.values()))} commits at a "
-            f"remote-tracking ref of {INTEGRATION}, and the head is one: "
+            f"remote-tracking ref of {line}, and the head is one: "
             + ("; ".join(f"{r} at {t}" for r, t in tips.items()) or "fetch it")
         )
     ref, tip = next(iter(tips.items()))
@@ -175,21 +205,25 @@ def stores(shared: str, out: Path) -> list[ArtifactStore]:
 def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
     """The verdict on the laws `config`, ATOM's arguments `atom_args` resolved,
     runs under on `machine`, from `LAWS` and `store`, at the head's ATOM digest
-    `atom`."""
+    `atom`, a law at another aiter build judged on `machine` pinned to it."""
     model = compass_run._file_digest(config.model, "config.json")
     engine, platform = keyed(config), machine_platform(machine)
     stated = keyed_platform(Kind.STEP_LINEAR_LAW, platform)
-    found = []
+    prefill = runfile.pd_side(atom_args) == "P"
+    found, stacks = [], {}
     for path in sorted([*LAWS.glob("*.json"), *LAWS.glob(f"*.json{XZ}")]):
         held = read_json(path)
         host = held.get("host")
-        at = host and (held.get("platform"), host["key"].get("model"))
-        if at == (stated, model) and _same(held.get("engine_config"), engine):
-            found.append(_law_file(str(path), held, config, machine, atom))
+        at = host and _on(held.get("platform"), stated) and host["key"].get("model")
+        if at == model and _same(held.get("engine_config"), engine):
+            own = runfile.at_own_aiter(machine, held["platform"])
+            found.append(_law_file(str(path), held, config, own, atom, prefill))
             found[-1]["run"] = [str(path)] * 2
-    laws = _keyed(store, Kind.STEP_LINEAR_LAW, engine, model=model, **stated)
-    for key in _newest(store, laws):
+            stacks[str(path)] = held["platform"][STACK]
+    laws = _keyed(store, Kind.STEP_LINEAR_LAW, engine, model=model)
+    for key in _newest(store, [k for k in laws if _on(k.values, stated)]):
         where = f"{key.kind} {key.token()} in {store.root}"
+        stacks[where] = key.values[STACK]
         if (ran := key.values["source_root"]) != compass_run.source_root(atom):
             why = f"ran at {ran}, and a store entry is never re-keyed"
             found.append(_verdict("calibrate", 1, f"{where} {why}", law=where))
@@ -202,8 +236,9 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
                 raise
             found.append(_verdict("calibrate", 2, f"{where}: {refused}", **read))
             continue
+        own = runfile.at_own_aiter(machine, key.values)
         here = {"model": model, "atom_src": atom}
-        here |= keyed_platform(Kind.HOST_LAWS, platform)
+        here |= keyed_platform(Kind.HOST_LAWS, machine_platform(own))
         hosts = _keyed(store, Kind.HOST_LAWS, engine, **here)
         if not hosts:
             why = (
@@ -215,24 +250,39 @@ def law(store: ArtifactStore, config, machine, atom_args, atom: str) -> dict:
         cpu = compass_run.host_cpu()
         hosts.sort(key=lambda k: (k.values["host_cpu"] != cpu, -_produced(store, k)))
         host = runfile._member(store.read(hosts[0]), "params")
-        found.append(_judged(where, step[0], host, config, machine, atom) | read)
-        found[-1]["run"] = [key.token(), hosts[0].token()]
+        tokens = [key.token(), hosts[0].token()]
+        pair = _pair(store, tokens)
+        given = where, step[0], host, config, own, atom, prefill, pair
+        found.append(_judged(*given) | read | ({"pair": pair} if pair else {}))
+        found[-1]["run"] = tokens
     if not found:
         why = (
             f"no step linear law at its key, model {model}, this engine config and "
-            f"platform {stated}, in {store.root}, keyed by fit_src, its law's own "
-            f"digest, or in {LAWS}"
+            f"platform {stated} at any aiter build, in {store.root}, keyed by "
+            f"fit_src, its law's own digest, or in {LAWS}"
         )
         return _verdict("calibrate", 1, why)
-    return min(found, key=lambda v: PREFERRED.index(v["verdict"]))
+    reused = {v["law"]: stacks[v["law"]] for v in found if v["verdict"] == "reuse"}
+    if len(builds := set(reused.values())) > 1:
+        each = "; ".join(f"{where} at {stack}" for where, stack in reused.items())
+        why = (
+            f"step linear laws of this engine config reused at {len(builds)} aiter "
+            f"builds, and a configuration runs one: {each}"
+        )
+        return _verdict("refused", 1, why)
+    taken = min(found, key=lambda v: PREFERRED.index(v["verdict"]))
+    stack = stacks[taken["law"]]
+    return taken if stack == stated[STACK] else taken | {STACK: stack}
 
 
-def readings(store: ArtifactStore, config, machine, law: dict) -> dict:
+def readings(store: ArtifactStore, config, machine, law: dict | None) -> dict:
     """The verdict on `config`'s memory readings in `store` on `machine`, else,
     when `config`'s verdict `law` is ``reuse``, in the law files it names to run
     with, as `compass run` reads them: a calibration runs with the store law it
-    publishes, which carries none."""
-    carried = runfile.carried(law["run"]) if law["verdict"] == "reuse" else ()
+    publishes, which carries none; with no law, as under the step roofline
+    alone, in `store` only."""
+    reused = law is not None and law["verdict"] == "reuse"
+    carried = runfile.carried(law["run"]) if reused else ()
     try:
         read = memory.load(str(store.root), config, machine, 0, carried)
     except ArtifactRefusal as refused:
@@ -249,19 +299,48 @@ def readings(store: ArtifactStore, config, machine, law: dict) -> dict:
     return _verdict("reuse", None, where)
 
 
-def _law_file(where: str, held: dict, config, machine, atom: str) -> dict:
+def _law_file(where: str, held: dict, config, machine, atom: str, prefill) -> dict:
     if (ran := held["host"]["key"].get("atom")) != atom:
         why = f"{where} states ATOM digest {ran}, and the head's is {atom}"
         return _verdict("calibrate", 1, why, law=where)
     step = {k: v for k, v in held.items() if k not in runfile.NOT_STEP_LAW}
-    return _judged(where, step, held["host"], config, machine, atom)
+    return _judged(where, step, held["host"], config, machine, atom, prefill)
 
 
-def _judged(where: str, law: dict, host: dict, config, machine, atom: str) -> dict:
+def _on(fields, stated: dict) -> bool:
+    """Whether `fields`, a law file's platform or a store law's key, state the
+    platform `stated`, their software stack apart from its by the aiter build
+    alone (`runfile.apart_by_aiter_alone`)."""
+    if not isinstance(fields, dict) or not isinstance(fields.get(STACK), str):
+        return False
+    same = all(fields.get(f) == v for f, v in stated.items() if f != STACK)
+    return same and runfile.apart_by_aiter_alone({fields[STACK], stated[STACK]})
+
+
+def _pair(store: ArtifactStore, tokens: list[str]) -> str | None:
+    """The first of `store`'s side pair entries whose ``tokens`` list each of
+    `tokens`, by path; None where none does. An entry that is no JSON object
+    listing ``tokens`` is refused by name."""
+    for path in sorted((store.root / PAIRS).glob("*.json")):
+        held = json.loads(path.read_text())
+        if not isinstance(held, dict) or not isinstance(held.get("tokens"), list):
+            raise ValueError(  # noqa: TRY004 - a refusal, not a wrong argument type
+                f"{path} is no side pair entry: it lists no tokens"
+            )
+        if set(tokens) <= set(held["tokens"]):
+            return str(path)
+    return None
+
+
+def _judged(
+    where: str, law: dict, host: dict, config, machine, atom: str, prefill, pair=None
+) -> dict:
     """The verdict on the step linear law `law` and host laws `host` found at
     `where`, both at the head's key, on any host CPU, the one they timed being
     the one predicted: requirement 1's prefill token-graph buckets, then
-    requirements 3 and 4."""
+    requirements 3 and 4, a side pair's law, one the entry `pair` names, reused
+    with each figure past `GATE` reported, then, on a `prefill` instance of a
+    P/D deployment, requirement 5."""
     compass_run.refuse_unfitted_law(
         {STEP_LINEAR: law, "machine": machine.echo()}, config
     )
@@ -295,8 +374,20 @@ def _judged(where: str, law: dict, host: dict, config, machine, atom: str) -> di
             for figure in GATED
             if (v := figures.get(figure)) is not None and abs(v) > GATE
         ]
+    if (not past or pair) and prefill and compass_run.RELAY_TERM not in host:
+        why = (
+            f"{where}'s host laws hold no {compass_run.RELAY_TERM} term, which only "
+            "a record of its side pair times, so a run would charge each relayed "
+            "request nothing"
+        )
+        return _verdict("calibrate", 5, why, law=where)
     if not past:
         return _verdict("reuse", None, where, law=where)
+    if pair:
+        figures = [figure for _, figure in past]
+        why = f"{where}, a side pair's law {pair} names: {'; '.join(figures)}"
+        why += f", past {GATE:.0%}, reported"
+        return _verdict("reuse", None, why, law=where, figures=figures)
     worst = f"{where}: {max(past)[1]}, past {GATE:.0%}"
     if (ran := law.get("records_atom")) == atom:
         why = f"{worst}, on records run at the head, which a calibration refits alike"

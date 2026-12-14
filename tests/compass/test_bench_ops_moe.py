@@ -2,17 +2,26 @@
 """`compass measure ops` on an MoE leaf: the router's top-k expert ids it reads
 are drawn independently and uniformly per copy, and their loads recorded; under
 expert parallelism it takes its layer's expert mask, and under MORI every row it
-holds as received."""
+holds as received. Under a reach table, a decode point of that leaf draws them
+within each rank's pool, at a key of its own."""
 
+import hashlib
+import json
 import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 import torch
-from test_bench_ops import _Runner
+from test_artifact_store import clean_checkout  # noqa: F401  autouse
+from test_bench_ops import TREE, _Runner
 
+from atom.compass.artifacts import ArtifactStore
 from atom.compass.bench import ops
+from atom.compass.bench.routing import Reach
+from atom.compass.capture.forward import decode, prefill
+from atom.compass.spec import MachineSpec
+from atom.compass.spec.fields import PINNED
 from atom.model_ops.fused_moe.expert_layout import determine_expert_map
 from atom.utils import forward_context as fctx
 
@@ -356,3 +365,154 @@ def test_mori_s_received_row_count_is_every_row_the_leaf_holds():
     _, copies = _timed(_stub((16, 2)), moe, 3)
 
     assert [c["num_local_tokens"].tolist() for c in copies] == [[4]] * 3
+
+
+# A reach table of 16 experts over 4 ranks, top-2: at 4 to 8 routed rows live
+# reaches half of uniform's experts per rank. At 8 rows, 4 routes a rank,
+# uniform reaches 2.73 of a rank's 4 and a pool of one expert 1, nearest 1.37.
+TABLE = {
+    "experts": 16,
+    "top_k": 2,
+    "ep": 4,
+    "drafts": 0,
+    "measured": {"command": "", "sha": "", "prompts": ""},
+    "bins": [{"rows": [4, 8], "live": 1.0, "uniform": 2.0, "steps": 100}],
+}
+
+
+class _RankExperts(_EpExperts):
+    """`_EpExperts` as `_reach` reads ATOM's layer: its EP width."""
+
+    def __init__(self, experts, top_k, ep, rank):
+        super().__init__(experts, top_k, ep, rank)
+        self.use_ep, self.ep_size = True, ep
+
+
+def _reaching(monkeypatch, tmp_path, **stated):
+    """A stub of rank 1 of 4 under `TABLE`, its model's config.json digest
+    among what the table states, over `stated`; and the table."""
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "config.json").write_text("{}")
+    digest = "sha256:" + hashlib.sha256(b"{}").hexdigest()
+    text = json.dumps(TABLE | {"model": digest} | stated)
+    (tmp_path / "reach.json").write_text(text)
+    monkeypatch.setenv(ops.REACH, str(tmp_path / "reach.json"))
+    monkeypatch.setattr(fctx._forward_kv_cache_context, "kv_cache_data", {})
+    runner = _Runner()
+    runner.config.model, runner.config.speculative_config = str(model), None
+    runner.model.append(_RankExperts(16, 2, 4, 1))
+    return ops.Stub(runner, 10_000), Reach(text)
+
+
+def _expert_leaf(rows):
+    """aiter's fused MoE over `rows` routed rows, its layer's expert mask in it."""
+    leaf = _masked(17) | {"out": []}
+    return leaf | {"args": leaf["args"] | {"topk_ids": _spec([rows, 2])}}
+
+
+def _pointed(stub, shape, op):
+    """`stub`'s record of `op` at `shape`, its leaf `op`'s signature, and the
+    copies its cold graph cycled over."""
+    graphs = []
+
+    def replay(fn, calls, flush=None):
+        graphs.append(calls)
+        return [1.0] * ops.REPEATS
+
+    placed = SimpleNamespace(
+        block_size=16, batch=lambda view, block, slot: (block, slot)
+    )
+    with (
+        patch.object(ops, "_function", return_value=lambda **kwargs: None),
+        patch.object(ops, "_kernels", return_value=(["k"], [None], 1.0)),
+        patch.object(ops, "_replay", side_effect=replay),
+    ):
+        [record] = stub.point(placed, shape, 20, {ops.signature(op): (op, [{}])})
+    copies = [kwargs for kwargs, _ in graphs[0][: record["copies"]]] if graphs else []
+    return record, copies
+
+
+def _published(tmp_path, monkeypatch, record):
+    """`record` as `measure ops` publishes it, and the store and `keys` it
+    published at, on a MI308X run of one layout."""
+    machine = TREE / "tests/compass/machines/mi308x-hjbog39.json"
+    spec = MachineSpec.from_mapping(json.loads(machine.read_text()))
+    run = {
+        "device": [{"index": 0, "name": spec.value("device.name")}],
+        "stack": {c: spec.value(f"device.software_pinned_to.{c}") for c in PINNED},
+        "ptl": spec.values.get("device.ptl", "disabled"),
+        "host_key": {"model": "sha256:" + "0" * 64, "host_cpu": "cpu", "atom": "a"},
+        "source": {"revision_kind": "tree", "revision": "a" * 40},
+    }
+    run["device"][0]["arch"] = spec.value("device.arch")
+    layout = {"dp": 1, "pp": 1, "pcp": 1, "tp": 4, "decode_context_parallel_size": 1}
+    layout |= {"enable_expert_parallel": True, "enable_dp_attention": False}
+    monkeypatch.setattr("atom.compass.run.memory.key_fields", lambda c: layout)
+    monkeypatch.setattr("atom.compass.run.step_grid.keyed", lambda c: {"level": 0})
+    store, key = ArtifactStore(str(tmp_path / "store")), ops.keys(None, run)
+    ops.publish(store, key, None, run, "compass measure ops", [record], tmp_path)
+    return store, key
+
+
+def test_an_ep_decode_point_s_expert_leaf_draws_within_each_rank_s_pool(
+    monkeypatch, tmp_path
+):
+    stub, reach = _reaching(monkeypatch, tmp_path)
+    leaf = _expert_leaf(8)
+
+    record, copies = _pointed(stub, decode(2), leaf)
+
+    assert record["reach"] == reach.digest == ops.at_reach(reach, decode(2), leaf)
+    drawn = record["routing"]["reach"]
+    assert (drawn["bin"], drawn["pool"], drawn["ep"]) == ([4, 8], 1, 4)
+    assert 0 < drawn["reached"] <= 1
+    for copy in copies:
+        ids = copy["topk_ids"]
+        assert all(len(set(row)) == 2 for row in ids.tolist())
+        # each rank's routes all land on the one expert of its pool
+        assert all(len(ids[ids // 4 == r].unique()) <= 1 for r in range(4))
+    assert len({tuple(c["topk_ids"].flatten().tolist()) for c in copies}) > 1
+    # published at a key holding the table's digest, not the uniform point's
+    store, key = _published(tmp_path, monkeypatch, record)
+    point = "decode B=2", 20, ops.signature(leaf)
+    assert store.directory_for(key(*point, False, reach.digest)).exists()
+    assert not store.directory_for(key(*point)).exists()
+
+
+def test_prefill_mori_and_untabled_points_keep_their_uniform_ids_and_keys(
+    monkeypatch, tmp_path
+):
+    stub, reach = _reaching(monkeypatch, tmp_path)
+    expert = _expert_leaf(8)
+    mori = {"op": "mori.ops.dispatch_combine:dispatch", "args": MOE["args"]}
+
+    record, copies = _pointed(stub, prefill(8, 2), expert)
+
+    assert "reach" not in record and "reach" not in record["routing"]
+    assert [c["topk_ids"].tolist() for c in copies] == [
+        ops.uniform_ids(8, 16, 2, ops.SEED * ops.CALLS + c, "cpu").tolist()
+        for c in range(len(copies))
+    ]
+    assert ops.at_reach(reach, prefill(8, 2), expert) is None
+    assert ops.at_reach(reach, decode(2), mori) is None
+    assert ops.at_reach(reach, decode(2), expert | {"drafted": True}) is None
+    assert ops.at_reach(None, decode(2), expert) is None
+
+
+def test_rows_no_bin_holds_refuse_the_point_naming_them(monkeypatch, tmp_path):
+    stub, _ = _reaching(monkeypatch, tmp_path)
+
+    record, _ = _pointed(stub, decode(2), _expert_leaf(12))
+
+    assert "no bin of the reach table holds 12 rows" in record["refused"]
+
+
+def test_a_table_of_another_model_ep_width_or_drafts_refuses_the_run(
+    monkeypatch, tmp_path
+):
+    with pytest.raises(ValueError) as refused:
+        _reaching(monkeypatch, tmp_path, model="sha256:0", ep=8, drafts=1)
+
+    for told in ("model sha256:0, the run sha256:", "ep 8, the run 4", "drafts 1"):
+        assert told in str(refused.value)

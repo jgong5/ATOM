@@ -1,0 +1,186 @@
+{
+ "name": "dsv41_cal2",
+ "model": "prefill frontend admit order + loop response work (compass_loop SharedLock, HttpChannel head lag, _stamping response charge, #752)",
+ "cal_only": true,
+ "units": "seconds; per request body byte; per response; per prompt token id carried",
+ "head_s_per_byte": 6.000000000000001e-09,
+ "loop": {
+  "response_s": 0.0005626108495818152,
+  "response_token_s": 6.59548036550324e-08
+ },
+ "gil": "shared (processor sharing; no parameter)",
+ "fitted_by": {
+  "head_s_per_byte": "fit_admit.py",
+  "loop": "fit_loop.py (W 2 s; PLAN_admit AMENDMENT 6)"
+ },
+ "fit_tool_sha256": {
+  "fit_admit.py": "29e91eac1de6f100516b3a225285eea85b3d85b9fbbd5d0ac51df2254c89036a",
+  "fit_loop.py": "3a9cf731eca85e3a3f4ec202fc59513b57408f0f42d713ae2f7e4537201bd7b3"
+ },
+ "fit": {
+  "estimator": "argmax mean Spearman(cs + alpha*bytes, app) over bursts",
+  "grid_ns_per_byte": [
+   0,
+   40,
+   0.25
+  ],
+  "mean_rho": 0.9514,
+  "rho_at_0": 0.8807,
+  "per_burst_ns_per_byte": {
+   "hi_c307": 4.0,
+   "hi_c256": 3.5,
+   "caladdps_c307": 6.0,
+   "cal_c64": 6.25,
+   "cal_c32": 6.0
+  },
+  "per_burst_rho_at_fit": {
+   "hi_c307": 0.9451,
+   "hi_c256": 0.9395,
+   "caladdps_c307": 0.9195,
+   "cal_c64": 0.9741,
+   "cal_c32": 0.9789
+  },
+  "per_burst_rho_at_0": {
+   "hi_c307": 0.9348,
+   "hi_c256": 0.9203,
+   "caladdps_c307": 0.9015,
+   "cal_c64": 0.8437,
+   "cal_c32": 0.803
+  },
+  "loso_ns_per_byte": {
+   "hi_c307": 6.25,
+   "hi_c256": 6.25,
+   "caladdps_c307": 6.0,
+   "cal_c64": 6.0,
+   "cal_c32": 4.0
+  },
+  "ci90_ns_per_byte": [
+   3.5,
+   7.75
+  ],
+  "boot": 400,
+  "seed": 752,
+  "n": {
+   "hi_c307": 205,
+   "hi_c256": 157,
+   "caladdps_c307": 205,
+   "cal_c64": 39,
+   "cal_c32": 20
+  },
+  "inputs": {
+   "hi_c307": {
+    "path": "/var/tmp/perzhang_cellb2/intaketail/real307.json.gz",
+    "sha256": "0ce22ca1cd59613176e77ba458ddeb8c99fd18a4ebd5228423059e79c36af0ad"
+   },
+   "hi_c256": {
+    "path": "/var/tmp/perzhang_cellb2/intaketail/real256.json.gz",
+    "sha256": "b9c0c4b978a88ef1ad3a1f54b2b4929a8654f96e74d4f485c47d63a32f683950"
+   },
+   "caladdps_c307": {
+    "path": "/var/tmp/perzhang_cellb2/aiperfstart/acc/real_addps.json.gz",
+    "sha256": "00932d24ed77f8afc54f4115fc9770a93c3255c2214bc9cc4e00e3652ddc20e8"
+   },
+   "cal_c64": {
+    "path": "/var/tmp/perzhang_cellb2/admitorder/real/real_c64.json.gz",
+    "sha256": "4a20cd180c87f8bf00507778aec9e6350b0399e391a347c0e85beccee977c488"
+   },
+   "cal_c32": {
+    "path": "/var/tmp/perzhang_cellb2/admitorder/real/real_c32.json.gz",
+    "sha256": "7e2ec965a4b8ba68722f692d4708793d83f676783ebc44666ba218ad5466dcd4"
+   }
+  }
+ },
+ "loop_fit": {
+  "window_s": 2.0,
+  "records": {
+   "cal": {
+    "windows": 1111,
+    "loop_cpu_s": 52.49,
+    "f10_price_s": 20.39,
+    "excess_s": 32.1,
+    "responses": 5616,
+    "response_tokens": 536974485
+   },
+   "hi": {
+    "windows": 1580,
+    "loop_cpu_s": 324.7,
+    "f10_price_s": 110.18,
+    "excess_s": 214.52,
+    "responses": 23220,
+    "response_tokens": 3085156096
+   },
+   "caladdps": {
+    "windows": 885,
+    "loop_cpu_s": 203.63,
+    "f10_price_s": 64.52,
+    "excess_s": 139.11,
+    "responses": 13685,
+    "response_tokens": 1836354373
+   },
+   "addp": {
+    "windows": 115,
+    "loop_cpu_s": 2.59,
+    "f10_price_s": 1.46,
+    "excess_s": 1.13,
+    "responses": 829,
+    "response_tokens": 16955458
+   }
+  },
+  "baseline_share": 0.0023,
+  "baseline_kept": false,
+  "with_baseline": [
+   0.0005528476756519334,
+   6.595064738741918e-08,
+   0.00012178064560630254
+  ],
+  "loso": {
+   "cal": {
+    "response_s": 0.0008865022408209033,
+    "response_token_s": 6.488984684411306e-08
+   },
+   "hi": {
+    "response_s": 0.00045497781912774146,
+    "response_token_s": 6.759819923549411e-08
+   },
+   "caladdps": {
+    "response_s": 0.000397702239184809,
+    "response_token_s": 6.376004661513483e-08
+   },
+   "addp": {
+    "response_s": 0.0006679920439966797,
+    "response_token_s": 6.532305302800097e-08
+   }
+  },
+  "ci90": {
+   "response_s": [
+    0.00036959179057707365,
+    0.0008350626510979873
+   ],
+   "response_token_s": [
+    6.305891069490602e-08,
+    6.817865183163046e-08
+   ]
+  },
+  "boot": 400,
+  "seed": 752,
+  "law": "v2gA_h0bsq_r3kpsC prefill http_intake fixed/idle/per_byte (F10), held fixed",
+  "inputs": {
+   "cal": {
+    "/var/tmp/perzhang_cellb2/runs/cal/real/prefill/steps": "9793685cb1966bdf961bf940afa21fade29082529366bf585f2c5d911f7a838c",
+    "/var/tmp/perzhang_cellb2/admitorder/real/coh_real_c64.json.gz": "245503059c6fe38ffab3a1db8ce9f230670e5feda68e2008139e6b985e15c11d"
+   },
+   "hi": {
+    "/var/tmp/perzhang_cellb2/runs/hi/real/prefill/steps": "07f348a7f0864412ef805e37b15705d3b8457fec128cf3ab780bd2695db2d9b1",
+    "/var/tmp/perzhang_cellb2/admitorder/real/coh_real_hi.json.gz": "34960b05ee6c09f0de8fbe7dbe51ff79462f54e0dd55bd99b578a008718bce2e"
+   },
+   "caladdps": {
+    "/var/tmp/perzhang_cellb2/runs/caladdps/real/prefill/steps": "a8fd49bc77b34f2771de97531e3d03afa3c18d71b1d57bf074ba922e5c981712",
+    "/var/tmp/perzhang_cellb2/aiperfstart/acc/coh_real_addps.json.gz": "f4f8049f077b325edbfa62a77630e356f4e036ad0bcd4bdf4f1ef33b2d286b05"
+   },
+   "addp": {
+    "/var/tmp/perzhang_cellb2/runs/addp/real/prefill/steps": "e848283132959456275e944dc7241a44dcddf04446dec0148a195252e049cd95",
+    "/var/tmp/perzhang_cellb2/aiperfstart/acc/coh_real_pbadd.json.gz": "4081cf65613ef79b0a0a0283b9768f6eb97fb98cc1e95ce79464af625e16be7e"
+   }
+  }
+ }
+}

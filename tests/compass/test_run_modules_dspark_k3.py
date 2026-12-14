@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""Kimi-K3's MLA DSpark draft under the step roofline.
+
+Kimi-K3, cut to a KDA layer and a full attention one, builds at TP8 on the
+meta device under its published MLA draft, cut to two layers, at a draft of
+7, every module classified: the draft's pass over the target's rows writes
+each layer's latent from its whole A projection, its latent norm and
+rotation, and its block attends through each layer's MLA attention. A verify
+step prices that pass in the target's time, checked against a count by hand,
+and the block apart. The build owns its process because the driverless
+declarations are process-global.
+"""
+
+import collections
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+import pytest
+from test_backend_step_roofline_v4 import _module
+from test_run_modules_kimi_k3 import CONFIG
+
+from atom.compass.backends import BatchView, RequestShape
+from atom.compass.backends.step_roofline import CONTEXT, Module, StepRooflineBackend
+from atom.compass.backends.work import Work, elementwise, gemm
+from atom.compass.spec import MachineSpec
+
+TREE = pathlib.Path(__file__).resolve().parents[2]
+MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-gpu40.json"
+#: Kimi-K3-DSpark's published config (Inferact/Kimi-K3-DSpark), cut to two
+#: layers tapping the cut target's two.
+DRAFT = {
+    "architectures": ["K3DSparkModel"],
+    "model_type": "k3_dspark",
+    "hidden_size": 7168,
+    "intermediate_size": 14336,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 64,
+    "num_key_value_heads": 64,
+    "q_lora_rank": 1536,
+    "kv_lora_rank": 512,
+    "qk_nope_head_dim": 128,
+    "qk_rope_head_dim": 64,
+    "v_head_dim": 128,
+    "mla_use_nope": False,
+    "mla_use_output_gate": False,
+    "vocab_size": 163840,
+    "rms_norm_eps": 1e-05,
+    "max_position_embeddings": 1048576,
+    "rope_theta": 50000.0,
+    "num_target_layers": 2,
+    "target_hidden_size": 7168,
+    "target_num_hidden_layers": 2,
+    "target_layer_ids": [0, 1],
+    "mask_token_id": 163837,
+    "markov_rank": 256,
+    "enable_confidence_head": True,
+    "tie_word_embeddings": False,
+    "torch_dtype": "bfloat16",
+    "rope_parameters": {
+        "rope_type": "yarn",
+        "factor": 32.0,
+        "original_max_position_embeddings": 32768,
+        "rope_theta": 50000.0,
+        "beta_fast": 32,
+        "beta_slow": 1,
+        "mscale": 1.0,
+        "mscale_all_dim": 1.0,
+    },
+}
+
+#: Builds the target and its draft as `validate.bound._build` does, with
+#: the vision tower's config, as `test_run_modules_kimi_k3` builds it, and
+#: the MLA planner's arch probe answered: Kimi-K3's 12 heads a rank at TP8
+#: under a draft of 7 ask it as they build.
+BUILD = """
+import dataclasses, json, pathlib, sys
+from types import SimpleNamespace
+root = pathlib.Path(sys.argv[1])
+from atom.compass.capture import driverless
+driverless.install(str(root), "gfx950")
+driverless.answer_as("gfx950")
+from atom.compass.capture.forward import _config
+args = ["--kv_cache_dtype", "fp8", "--method", "dspark", "--draft-model",
+        str(root / "draft"), "--num-speculative-tokens", "7"]
+config = _config(str(root / "model"), 8, args)
+raw = json.loads((root / "model" / "config.json").read_text())
+config.multimodal_config = SimpleNamespace(
+    vision_config=SimpleNamespace(**raw["vision_config"])
+)
+driverless.group(config.tensor_parallel_size, config.parallel_config.data_parallel_size)
+from atom.config import set_current_atom_config
+set_current_atom_config(config)
+import torch
+from atom.compass.runner.overrides import FactoriesOnMeta, process_weights_after_loading
+from atom.models.registry import support_model_arch_dict
+from atom.utils import resolve_obj_by_qualname
+torch.set_default_dtype(config.torch_dtype)
+with FactoriesOnMeta():
+    model = support_model_arch_dict[config.hf_config.architectures[0]]
+    tree = resolve_obj_by_qualname(model)(config)
+    process_weights_after_loading(tree)
+from atom.compass.run import modules as walker
+walked = walker.walk(tree, walker.drafter(config))
+print(json.dumps([dataclasses.asdict(m) for m in walked]))
+"""
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    """The walk's modules, rebuilt from the build's process."""
+    root = tmp_path_factory.mktemp("k3_dspark")
+    text = CONFIG["text_config"]
+    kda = {**text["linear_attn_config"], "kda_layers": [1], "full_attn_layers": [2]}
+    text = {**text, "num_hidden_layers": 2, "linear_attn_config": kda}
+    target = {**CONFIG, "text_config": text}
+    for name, config in ("model", target), ("draft", DRAFT):
+        (root / name).mkdir()
+        (root / name / "config.json").write_text(json.dumps(config))
+    done = subprocess.run(
+        [sys.executable, "-c", BUILD, str(root)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=900,
+        cwd=TREE,
+        env={**os.environ, "PYTHONPATH": str(TREE), "ATOM_MONO_ENABLE": "0"},
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    rows = json.loads(done.stdout.splitlines()[-1])
+    return [
+        Module(**{k: tuple(v) if isinstance(v, list) else v for k, v in m.items()})
+        for m in rows
+    ]
+
+
+def _counted(modules, draft):
+    return collections.Counter(
+        (m.kind, m.dims, m.fmt, m.ranks) for m in modules if m.draft == draft
+    )
+
+
+def test_the_k3_mla_draft_at_tp8_classifies_every_module(built):
+    assert not [m.name for m in built if m.kind == "unclassified"]
+    # The pass over the target's rows: context_proj over the two joined taps
+    # and its norm, then each layer's whole A projection, latent norm and
+    # rotation of its rope dims.
+    assert _counted(built, CONTEXT) == {
+        ("gemm", (7168, 14336), "bf16", 1): 1,
+        ("norm", (7168,), "bf16", 1): 1,
+        ("gemm", (2112, 7168), "bf16", 1): 2,
+        ("norm", (512,), "bf16", 1): 2,
+        ("rotary", (64,), "bf16", 1): 2,
+    }
+    # The block of 7: each layer as the target's MLA layer runs, 8 heads a
+    # rank padded to the decode kernel's 16, over the fp8 cache; its output
+    # and down projections all-reduced over TP8; the final norm; the
+    # target's embedding and LM head, an eighth of the vocabulary a rank;
+    # the sampler over all of it. The checkpoint's confidence head is not
+    # loaded.
+    assert _counted(built, 7) == {
+        ("mla_attention", (8, 16, 512, 64, 128, 128), "fp8", 1): 2,
+        ("mla_up", (8, 128, 128, 512), "bf16", 1): 2,
+        ("gemm", (2112, 7168), "bf16", 1): 2,
+        ("gemm", (1536, 1536), "bf16", 1): 2,
+        ("gemm", (7168, 1024), "bf16", 8): 2,
+        ("gemm", (3584, 7168), "bf16", 1): 2,
+        ("gemm", (7168, 1792), "bf16", 8): 2,
+        ("act", (1792,), "bf16", 1): 2,
+        ("norm", (7168,), "bf16", 1): 5,
+        ("norm", (1536,), "bf16", 1): 2,
+        ("norm", (512,), "bf16", 1): 2,
+        ("rotary", (64,), "bf16", 1): 2,
+        ("embedding", (7168,), "bf16", 8): 1,
+        ("lm_head", (20480, 7168), "bf16", 8): 1,
+        ("markov", (163840, 256, 7), "bf16", 1): 1,
+    }
+
+
+def test_a_k3_verify_step_prices_the_kv_pass_by_hand_and_the_block_apart(built):
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    verify = BatchView((RequestShape(8, 4096, True),), produces_output=True)
+    cost = StepRooflineBackend(spec, built).price(verify)
+    target = {t.name: t.seconds for t in cost.terms}
+    draft = {t.name: t.seconds for t in cost.draft_terms}
+
+    def passes(*widths):
+        return sum(_module(Work({}, elementwise(8 * w).bytes), spec) for w in widths)
+
+    assert {n: s for n, s in target.items() if n.startswith("draft_kv ")} == (
+        pytest.approx(
+            {
+                "draft_kv roofline.gemm": _module(gemm(8, 7168, 14336), spec)
+                + 2 * _module(gemm(8, 2112, 7168), spec),
+                "draft_kv roofline.norm": passes(7168, 512, 512),
+                "draft_kv roofline.rotary": passes(64, 64),
+            }
+        )
+    )
+    assert all(n.startswith("draft roofline.") for n in draft)
+    assert min(draft.values()) > 0
+    print(
+        "\nKimi-K3 TP8 MLA DSpark 7, one 8-row verify at 4096: draft "
+        + "; ".join(f"{n} {s * 1e6:.2f} us" for n, s in draft.items())
+    )

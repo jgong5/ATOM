@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: MIT
 """`compass fit device` through `cli.main`, on probe records `compass measure
 device` published with its probes stood in for: two nodes' records fold into
-one `platform_readings` entry, rates kept as rates; records of two stacks and
-a second fit to one key refuse; `fold` takes each field's median over the
+one `platform_readings` entry, rates kept as rates, named by token or by each
+node's `--out`; records of two stacks, a second fit to one key and a RECORD
+naming no probe record's copy refuse; `fold` takes each field's median over the
 records stating it; `--assume-from` states a measured entry's ratios for a
 device never run, takes the entry at the PTL state named, and at the stack
 `--stack` names, and refuses several entries to take from."""
 
 import json
+import shutil
 
 import pytest
 from test_artifact_invalidation import STANZA
@@ -130,6 +132,38 @@ def test_a_second_fit_to_a_published_key_refuses_and_the_entry_stands(nodes, tmp
         .read_member("readings", device.RANK, "json")
     )
     assert json.loads(member)[BF16] == first[BF16]
+
+
+def test_two_nodes_out_directories_publish_the_entry_their_tokens_publish(
+    nodes, tmp_path
+):
+    gpu40, _ = nodes("mi355-gpu-40", "0,1,3", "--pp")
+    crs005, _ = nodes("crs005", "0,1,2")
+    shutil.copytree(tmp_path / "store", tmp_path / "by_token")
+    # gpu-40's --out, and the copy in crs005's.
+    copy = tmp_path / "out1" / "probe_record.json"
+    by_out = fit(tmp_path, str(tmp_path / "out0"), str(copy))
+    by_token = tmp_path / "by_token_out"
+    argv = ["--store", str(tmp_path / "by_token"), "--out", str(by_token)]
+    cli.main(["fit", "device", gpu40, crs005, *argv])
+    assert by_out == json.loads((by_token / "platform_readings.json").read_text())
+    assert by_out["provenance"]["origins"][BF16]["record"] == f"{gpu40}, {crs005}"
+
+
+def test_a_record_naming_no_probe_record_copy_refuses_naming_the_path(nodes, tmp_path):
+    gpu40, _ = nodes("mi355-gpu-40", "0,1")
+    fit(tmp_path, gpu40)
+    readings = tmp_path / "fit0" / "platform_readings.json"
+    record = tmp_path / "out0" / "record.json"
+    kinds = "a copy of a platform_readings entry; RECORD names a probe_record entry"
+    for named, said in (
+        (readings, f"{readings} is {kinds}"),
+        (readings.parent, f"{readings.parent} holds no probe_record.json"),
+        (record, f"{record} is no copy of an entry: it states no key and token"),
+    ):
+        with pytest.raises(SystemExit) as refused:
+            fit(tmp_path, str(named))
+        assert said in str(refused.value)
 
 
 def test_assume_from_states_the_sources_ratios_on_its_datasheet_every_field_assumed(

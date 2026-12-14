@@ -3,7 +3,10 @@
 ``step_linear``, ``step_grid`` and ``op_graph`` installs the step roofline as
 the run's only backend, every step priced by it; beside one of the four it
 stays the fallback below it; with none of the five a run refuses, naming all
-five. `compass run --step-roofline` alone builds that run file.
+five. `compass run --step-roofline` alone builds that run file. Alone on a P/D
+producer under DP attention, it marks an idle group's dummy step
+`IDLE_DP_GROUP`; beside a backend, at a DP width of 1, on a decode instance
+or off P/D, it does not.
 
 The run file is installed by `run.runner`: on Qwen3-0.6B's meta build at TP1
 (`qwen3_0_6b_config.json`) under `tests/compass/machines/mi308x-hjbog18.json`,
@@ -25,6 +28,9 @@ from test_backend_step_linear import _installed
 from test_drive_runfile import PLATFORM_AND_STORE, build, install
 from test_run_step_grid import deployment
 
+from atom.compass import run as compass_run
+from atom.compass.backends import BatchView, RequestShape
+from atom.compass.backends.cost import IDLE_DP_GROUP
 from atom.compass.backends.step_roofline import (
     StepFallbackBackend,
     StepRooflineBackend,
@@ -130,6 +136,41 @@ def test_a_run_file_naming_a_backend_beside_it_keeps_the_fallback(
 
     assert isinstance(installed, StepFallbackBackend)
     assert isinstance(installed.first, StepStubBackend)
+
+
+@pytest.mark.parametrize(
+    "side,beside,dp,dpa,marks",
+    [
+        ("P", False, 2, True, True),
+        ("P", False, 2, False, False),
+        ("P", False, 1, False, False),
+        ("P", True, 2, True, False),
+        ("D", False, 2, True, False),
+        (None, False, 2, True, False),
+    ],
+    ids=["producer", "no-dpa", "dp1", "beside-stub", "decode", "no-pd"],
+)
+def test_alone_on_a_producer_under_dp_attention_it_marks_an_idle_group_s_dummy(
+    monkeypatch, tmp_path, side, beside, dp, dpa, marks
+):
+    from test_backend_step_roofline_v41 import TARGET
+
+    from atom.compass.run import modules
+
+    monkeypatch.setattr(compass_run, "_pd_side", lambda config: side)
+    # One module the roofline prices, in place of the 8B's bare meta build, on
+    # a machine that states its roofline.
+    monkeypatch.setattr(modules, "walk", lambda tree, drafter: [TARGET])
+    keys = {"step_stub": dataclasses.asdict(Coefficients())} if beside else {}
+    keys["machine"] = json.loads(MI308X.read_text())
+    installed = _installed(
+        monkeypatch, tmp_path, step_roofline=True, dp=dp, dpa=dpa, **keys
+    )
+    roofline = installed.roofline if beside else installed
+    # Both ranks of a group of 2 on a dummy decode row.
+    idle = BatchView((RequestShape(1, 1, True),), dp_dummy=True, group_dummies=2)
+
+    assert roofline.price(idle).treatments == ((IDLE_DP_GROUP,) if marks else ())
 
 
 @pytest.mark.parametrize("keys", [{}, {"step_roofline": False}], ids=["none", "off"])

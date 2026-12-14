@@ -30,7 +30,7 @@ from atom.compass.bench import ops
 from atom.compass.drive import run as drive_run
 from atom.compass.drive import runfile, serve
 from atom.compass.fit import device
-from atom.compass.kv.lmcache_offload import OffloadShell
+from atom.compass.kv.lmcache_offload import OffloadShell, tier_config
 from atom.compass.validate import bound
 from atom.model_engine import llm_engine
 from atom.utils import clock
@@ -47,6 +47,12 @@ OFFLOAD_ENTRY = {
 }
 #: A deployment offloading KV through ATOM's ``lmcache_offload``.
 OFFLOADS = {"kv_connector": "lmcache_offload", "kv_role": "offload"}
+
+
+def pd_kv(role):
+    """The KV transfer config of a prefill-decode deployment's side on the
+    simulated connector at `role`, offloading nothing."""
+    return {"kv_connector": "compass", "kv_role": role}
 
 
 def checked(tmp_path, *flags, platform=None):
@@ -255,10 +261,11 @@ def test_an_lmcache_offload_file_the_run_cannot_read_is_listed_missing(
     "kv, entry, state",
     [
         ({}, OFFLOAD_ENTRY, "stale"),
+        (pd_kv("kv_producer"), OFFLOAD_ENTRY, "stale"),
         (OFFLOADS, None, "missing"),
         (OFFLOADS, [], "stale"),
     ],
-    ids=["offloads none", "no entry", "not a mapping"],
+    ids=["offloads none", "prefill side offloads none", "no entry", "not a mapping"],
 )
 def test_check_meets_the_engine_s_refusal_of_an_lmcache_offload_entry_or_none(
     tmp_path, monkeypatch, capsys, kv, entry, state
@@ -280,6 +287,27 @@ def test_check_meets_the_engine_s_refusal_of_an_lmcache_offload_entry_or_none(
     out = capsys.readouterr().out
     assert lacked(out) == [f"{name}: {state}"]
     assert f"  refused: {refused.value}\n" in out
+
+
+def test_a_decode_side_that_offloads_nothing_reads_past_its_prefill_side_s_entry(
+    tmp_path, monkeypatch, capsys
+):
+    """A prefill-decode run's file holds its prefill side's entry, here fitted
+    at a chunk size the decode side's LMCache config does not run."""
+    text = json.loads(CONFIG_JSON.read_text())["text_config"]
+    hf = PretrainedConfig.from_dict(text | {"model_type": "qwen3"})  # dense layout
+    r = deployment(tmp_path, kv_transfer_config=pd_kv("kv_consumer"), hf_config=hf)
+    entry, path = OFFLOAD_ENTRY | {"chunk_size": 1024}, tmp_path / "offload.json"
+    path.write_text(json.dumps(entry))
+    compass_run.refuse_offload_tier(r.config, {"lmcache_offload": entry})
+    with pytest.raises(ValueError, match="fitted at chunk_size 1024"):
+        tier_config(entry, r.config)
+    served(monkeypatch, r.config)
+
+    flags = ["--step-stub", stub(tmp_path), "--lmcache-offload", str(path)]
+    code = checked(tmp_path, *flags)
+
+    assert (code, lacked(capsys.readouterr().out)) == (0, [])
 
 
 @pytest.mark.parametrize(
@@ -369,7 +397,7 @@ def test_modules_the_step_roofline_leaves_unclassified_print_apart(
 ):
     served(monkeypatch, deployment(tmp_path).config)
     walked = [Module("gemm at a", "gemm"), Module("Mystery at b", UNCLASSIFIED)]
-    monkeypatch.setattr(bound, "walked", lambda atom_args, arch: walked)
+    monkeypatch.setattr(bound, "walked", lambda atom_args, arch, stage=0: walked)
     monkeypatch.setattr(ops, "_child", lambda fn, *args: fn(*args))
 
     flags = ["--step-stub", stub(tmp_path), "--step-roofline"]

@@ -259,7 +259,8 @@ class StepCost:
         return tuple((t.name, t.seconds, str(t.provenance)) for t in _every(self))
 
 
-#: The treatment of a DP dummy forward that replays no graph, priced 0 s.
+#: The treatment of a DP dummy forward that replays no graph beside a peer
+#: holding a request, priced 0 s.
 EAGER_DP_DUMMY = "eager DP dummy"
 #: The treatment of a decode that replays no graph while a DP peer prefills, 0 s.
 EAGER_DECODE_BESIDE_PREFILL = "eager decode beside prefill"
@@ -268,7 +269,8 @@ EAGER_DECODE_BESIDE_PREFILL = "eager decode beside prefill"
 def eager_beside_peer(view: BatchView, source: str) -> StepCost | None:
     """0 s, under its treatment, for a DP dummy forward or a decode while a peer
     prefills that replays no graph; None for any other step. The group's
-    device-end max already carries the peer it waits on."""
+    device-end max already carries the peer it waits on, which a dummy of a
+    group every rank of which is idle (`idle_group`) does not have."""
     if view.prefill or view.capture_rung is not None:
         return None
     if view.dp_dummy:
@@ -284,39 +286,43 @@ def eager_beside_peer(view: BatchView, source: str) -> StepCost | None:
 
 
 #: The treatment of a decode-phase DP dummy whose whole group is idle, priced
-#: 0 s where the law holds no vector for its rung.
+#: at the law's `IDLE_GROUP` where the law holds no vector for its rung.
 IDLE_DP_GROUP = "idle DP group dummy"
 
 
-#: The environment variable that states these steps' seconds, 0 where unset: at 0 s a producer's idle group steps
-#: without the clock moving, while its sends wait on the clock for their own time, and the run never advances. A P/D run
-#: states the median of its record's all-idle dummy steps (cell B2 r1_c128: 7.5 ms, p10 7.4, p90 8.2, p99 10.7 ms, 3999 a rank).
-IDLE_DP_GROUP_S = "COMPASS_IDLE_DP_GROUP_S"
+#: The step linear law's term (`fit.host.idle_group`) for the device seconds an `IDLE_DP_GROUP` step takes: the mean
+#: over its records' DP ranks of each rank's median of such steps' forward entry to exit, at the law's top beside
+#: ``decode``. Unpriced, a producer's idle group steps without the clock moving, while its sends wait on the clock for
+#: their own time, and the run never advances.
+IDLE_GROUP = "idle_group_s"
 
 
-def idle_group_dummy(view: BatchView, dp: int, source: str) -> StepCost | None:
-    """0 s, under its treatment, for a decode-phase DP dummy forward that every
-    rank of its group of `dp` runs (`group_dummies`), no rank holding a
-    request: a P/D producer's group stepping while its sends finish, whose
-    decodes are all such steps once its requests leave at their first token.
-    A record's dummies give no fit sample, so no law fitted on that side holds
-    a vector for their rung; None for any other step."""
-    if view.prefill or not view.dp_dummy or dp < 2 or view.group_dummies < dp:
+def idle_group(view: BatchView, dp: int) -> bool:
+    """Whether `view` is a decode-phase DP dummy forward that every rank of its
+    group of `dp` runs (`group_dummies`), no rank holding a request: a P/D
+    producer's group stepping while its sends finish, whose decodes are all
+    such steps once its requests leave at their first token."""
+    return not view.prefill and view.dp_dummy and dp >= 2 and view.group_dummies >= dp
+
+
+def idle_group_dummy(
+    view: BatchView, dp: int, seconds: float | None, detail: str, source: str
+) -> StepCost | None:
+    """`seconds`, a law's `IDLE_GROUP` fitted on the records `detail` names,
+    estimated and unvalidated, as no held-out hull bounds it, under its
+    treatment, for a dummy of an idle group of `dp` (`idle_group`), whether it
+    replays a graph or runs eagerly. A record's dummies give no rung vector a
+    sample, so no law fitted on that side holds one for their rung; None for
+    any other step, or without a term."""
+    if seconds is None or not idle_group(view, dp):
         return None
-    seconds = float(os.environ.get(IDLE_DP_GROUP_S, "0") or 0)
-    note = (
-        "no rank of the group holds a request; real records time these steps, "
-        "but a fit takes no sample from a dummy, so no rung vector prices them"
-    )
-    if seconds:
-        note += f"; {IDLE_DP_GROUP_S} states the record's measured time"
-    said = Provenance(Method.DECLARED, f"{seconds:g} s", source, note=note)
+    said = Provenance(Method.ESTIMATED, detail, source)
     return StepCost([CostTerm("idle_dp_group", seconds, said)], (IDLE_DP_GROUP,))
 
 
 #: The host laws' term (`fit.host.idle_period`) for the seconds an idle-group dummy step (`IDLE_DP_GROUP`) takes in all,
 #: from its forward's entry to the engine loop's next input pull, as its records time it: its device time stays
-#: `IDLE_DP_GROUP_S`'s, and the rest is its engine loop after the forward (`HostDeviceRecurrence`: its ``E_out``, or its
+#: `IDLE_GROUP`'s, and the rest is its engine loop after the forward (`HostDeviceRecurrence`: its ``E_out``, or its
 #: ``W_post`` where the host laws run no ``E_out``). Such a step then asks the host laws for no segment, so a producer's
 #: host entry, which holds no decode law (its decodes are all these steps), no longer refuses it and charges its loop 0.
 #: Host laws without it refuse the step's segments. #734's cell B P (DP2): the real loop takes 5.42 ms a step on the

@@ -220,6 +220,23 @@ def test_a_deploy_sh_out_names_its_prefill_instance_to_aiperf(tmp_path, deployed
     assert named == ("http://10.0.0.5:8010" if deployed else None)
 
 
+def test_an_out_holding_a_copy_of_a_deployments_server_json_names_its_prefill(tmp_path):
+    """A caller that runs each client in an OUT of its own, a copy of deploy.sh's
+    server.json there alone, still has each cancel posted to the prefill
+    instance, whose server.json deploy.sh wrote beside the run file: posted to a
+    router that is no LP, a cancel is answered 400 and never reaches frontend-P,
+    which waits for it for ever."""
+    deploy = tmp_path / "deploy"
+    (deploy / "prefill").mkdir(parents=True)
+    (deploy / "prefill/server.json").write_text(json.dumps({"url": "http://p:9", "pid": 1}))
+    out, env = _setup(tmp_path, SIM | {"run_file": str(deploy / "run_file.json")})
+    done = _client(out, *GOOD, env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    _, aiperf_env, _ = json.loads((tmp_path / "seen.json").read_text())
+    assert aiperf_env.get("COMPASS_HARNESS_PREFILL_URL") == "http://p:9"
+
+
 @pytest.mark.parametrize("simulated", [True, False])
 def test_a_simulated_run_s_export_names_its_send_order_seed_and_its_workload_not(
     tmp_path, simulated

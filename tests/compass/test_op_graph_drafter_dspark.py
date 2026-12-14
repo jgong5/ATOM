@@ -29,6 +29,7 @@ from atom.compass.backends.op_graph import DRAFT, DRAFT_KV, KV, OpGraphBackend
 from atom.compass.backends.op_work import work
 from atom.compass.backends.work import price
 from atom.compass.capture import forward
+from atom.compass.run.mono_plan import RESOLVED_ARCH
 
 DSPARK = ARGS + EP4 + " --method dspark --num-speculative-tokens 5"
 SHAPES = "--width 16 --prefill 512 1"
@@ -38,19 +39,25 @@ DECODE, PREFILL = "decode B=16", "prefill T=512 B=1"
 #: the target's sparse attention kernel (`dspark.two_source_draft`, since
 #: upstream b7b5ec3f2): of the attention, only the build of those sources is
 #: the drafter's alone.
-TAIL = "atom.model_ops.deepseek_v41.dspark:fused_draft_kv_tail"
+TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
 BLOCK = "atom.model_ops.deepseek_v41.dspark:draft_src_indices"
 ATTENTION = forward.V41_ATTENTION
 MARKOV = "atom.model_ops.dspark_markov_argmax:_launch"
 DRAFTER = {TAIL, BLOCK, MARKOV}
-#: The target's sampler, which runs after the pass.
-SAMPLER = "aiter.mixed_sample_outer_exponential.default"
+#: The target's sampler, which runs after the pass, by shape: a decode's rows
+#: verify, each on its own noise, their picks in one aiter call
+#: (`Sampler.verify_picks`, #3863); a prefill's rows share one noise row.
+SAMPLER = {
+    DECODE: "aiter_routed.spec_verify_pick.default",
+    PREFILL: "aiter.mixed_sample_outer_exponential.default",
+}
 #: A decode row verifies its 5 drafts and one over 1024 tokens of context.
 VERIFY = BatchView((RequestShape(6, 1024, True),) * 16, produces_output=True)
 #: Under DP attention a rank's LM head is whole: its drafter samples each
-#: drafted position over the whole vocabulary.
+#: drafted position over the whole vocabulary, launching the Markov kernel
+#: from its eager draft head (`dspark_markov_argmax_into`, #4104) at vocab
+#: offset 0 rather than through aiter's op.
 DP = DSPARK + " --enable-dp-attention"
-WHOLE = "aiter.dspark_markov_argmax.default"
 #: A DP4 decode of 4 rows a rank, every rank alike: the MoE gathers 96 rows.
 DP_VERIFY = BatchView(
     (RequestShape(6, 1024, True),) * 4,
@@ -102,7 +109,7 @@ def test_a_sampling_step_is_its_target_its_draft_kv_pass_and_its_propose(
     # The target runs none of the drafter's kernels, and keeps the sampling
     # that follows the pass.
     assert not _kinds(target) & DRAFTER
-    assert SAMPLER in _kinds(target) - _kinds(kv)
+    assert SAMPLER[shape] in _kinds(target) - _kinds(kv)
     # The propose drafts the block and samples it, and writes no context.
     assert _kinds(propose) & DRAFTER == {BLOCK, MARKOV}
     assert ATTENTION in _kinds(propose)
@@ -127,11 +134,19 @@ def test_a_dp_middle_chunk_s_drafter_is_its_draft_kv_pass_and_its_propose(tmp_pa
     assert BLOCK not in _kinds(graphs["no output", PREFILL])
 
 
+def _resolved(config, graphs, shape):
+    """`config` at the quantization hash its built model keyed `graphs` by,
+    resolved for MI455X's arch, as a simulated engine on it declares it."""
+    config.quant_config = _engine(graphs["", shape])["quant_config"]
+    setattr(config, RESOLVED_ARCH, MI455.value("device.arch"))
+    return config
+
+
 def _run(root, graphs):
     """The op-level backend a run builds for the capture's engine arguments,
-    at the quantization hash its built model keyed the graphs by."""
+    resolved for the run's machine (`_resolved`)."""
     config = forward._config(str(root / "model"), TP, DSPARK.split()[1:])
-    config.quant_config = _engine(graphs["", DECODE])["quant_config"]
+    config = _resolved(config, graphs, DECODE)
     store = {"store": str(root / "store")}
     return compass_run.op_graph(store, config, MI455, ep=TP)
 
@@ -173,17 +188,22 @@ def test_a_run_prices_a_middle_chunk_s_draft_kv_pass_as_its_draft(captured):
 def test_a_dp_rank_s_drafter_samples_its_block_over_the_whole_vocabulary(tmp_path):
     graphs = _capture(tmp_path, "--width 4" + DP)
     config = forward._config(str(tmp_path / "model"), TP, DP.split()[1:])
-    config.quant_config = _engine(graphs["", "decode B=4"])["quant_config"]
+    config = _resolved(config, graphs, "decode B=4")
     store = {"store": str(tmp_path / "store")}
     cost = compass_run.op_graph(store, config, MI455, ep=TP).price(DP_VERIFY)
 
     propose = graphs["draft", "decode B=4"]
-    sampled = [op for op in _ops(propose["region"]) if op["op"] == WHOLE]
+    sampled = [op for op in _ops(propose["region"]) if op["op"] == MARKOV]
     # One sampling of the block per drafted token, none off a vocabulary shard.
-    assert len(sampled) == 5 and MARKOV not in _kinds(propose)
+    assert len(sampled) == 5
+    for op in sampled:
+        args = op["args"]
+        vocab = args["markov_w1"]["shape"][0]
+        assert (args["vocab_offset"], args["packed"]) == (0, None)
+        assert args["base_logits"]["shape"][-1] == vocab
     drafted = {t.name: t.seconds for t in cost.draft_terms}
     each = [price(work(op, DP_VERIFY, 1, "bf16", TP), MI455) for op in sampled]
-    assert drafted[f"{DRAFT}op.{WHOLE}"] == fold_seconds(each) > 0
+    assert drafted[f"{DRAFT}op.{MARKOV}"] == fold_seconds(each) > 0
     assert 0 < cost.draft_seconds < cost.target_seconds
 
 
