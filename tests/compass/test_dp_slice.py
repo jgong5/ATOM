@@ -6,8 +6,8 @@ runs two DP ranks at TP 1, each its own engine-core process. Each process
 joins the one engine LP as the member of its rank and owns its rank's
 channels; each rank's worker starts on the host with its groups on gloo.
 
-The run tests need a driver and `ATOM_COMPASS_SLICE_MODEL`, as in
-`test_vertical_slice`; the rest run anywhere.
+The run tests start the server and skip as `test_vertical_slice`'s do; the
+rest run anywhere.
 """
 
 import copy
@@ -35,7 +35,8 @@ from test_vertical_slice import (
     Traffic,
     UnansweredRequests,
     _run_file,
-    publish_entry,
+    publish_entry_on_arch,
+    server_command,
 )
 
 from atom.compass import run as compass_run
@@ -74,6 +75,10 @@ DP_MACHINE["interconnect"]["intra_node"]["pp"]["gloo"] |= {
 DONE = "data: [DONE]"
 #: The slice's parallelism: two DP ranks at TP 1, with expert parallelism.
 DP_WIDTH = ["-tp", "2", "--enable-dp-attention", "--enable-expert-parallel"]
+#: How `run_dp_slice` publishes a run's readings entry: on the arch of the run's
+#: machine, where its server starts. A test whose runner keys the entry
+#: otherwise sets its own here (`test_eagle3_m3`).
+publish_entry = publish_entry_on_arch
 
 
 @pytest.fixture(autouse=True)
@@ -126,7 +131,8 @@ def run_dp_slice(
 
     `width` is the server's parallelism flags, `dp` the DP ranks and `pp` the
     pipeline stages they start, priced by `backend` on `machine`
-    (`cost_overrides`); the parity record holds every stage's."""
+    (`cost_overrides`), its readings entry published by `publish_entry`; the
+    parity record holds every stage's."""
     out.mkdir()
     with held_ports(2) as (clock_port, port):
         run_file = _run_file(
@@ -149,8 +155,7 @@ def run_dp_slice(
         publish_entry(out / "store", machine, args, env)
         with open(out / "server.log", "w") as log:
             server = subprocess.Popen(
-                [sys.executable, "-m", "atom.entrypoints.openai.api_server", *args]
-                + ["--compass-run", str(run_file)],
+                server_command(args, run_file),
                 cwd=TREE,
                 env=env,
                 stdout=log,
@@ -236,7 +241,7 @@ def test_four_requests_meet_every_scenario_check_under_the_step_roofline(
     assert not failed, "\n".join(failed)
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 
 def _deployment(tp=1, dp=1, dp_attention=False, rank=0):

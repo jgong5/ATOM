@@ -3,15 +3,17 @@
 
 A run is ATOM's API server started with ``--compass-run``: its engine core and
 TP1 worker processes, the Compass runner priced by `StepStubBackend`, and
-the Clock Authority co-hosted in the API server. The traffic LP is `Traffic`
-below, in this process. The run is made twice, in two process trees with
-different `PYTHONHASHSEED`, under a constant stub with the step record on, and
-`atom.compass.detect.scenario.check_run` holds the two to the scenario checks.
+the Clock Authority co-hosted in the API server. The server starts under
+`atom.compass.drive.on_arch` at the arch of its run file's machine, as
+`atom.compass.drive.serve` starts a simulated server, so it and the processes
+it spawns start as on that machine's device, on a host with no device too. The
+traffic LP is `Traffic` below, in this process. The run is made twice, in two
+process trees with different `PYTHONHASHSEED`, under a constant stub with the
+step record on, and `atom.compass.detect.scenario.check_run` holds the two to
+the scenario checks.
 
-The engine core and the worker import aiter, and the worker's construction
-still touches the device, so those tests skip where there is no driver. They
-also skip without `ATOM_COMPASS_SLICE_MODEL`, a model directory holding a
-config and a tokenizer; no weight is read.
+The run tests skip without `ATOM_COMPASS_SLICE_MODEL`, a model directory
+holding a config and a tokenizer; no weight is read.
 """
 
 import dataclasses
@@ -29,7 +31,6 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
-import torch
 from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability, cost_overrides
 from test_memory_readings import DOCUMENT, META_8B, publish_readings
 
@@ -41,15 +42,14 @@ from atom.compass.clock_transport import connect
 from atom.compass.detect.determinism import CONFIGURATION_PREFIX
 from atom.compass.detect.scenario import check_run
 from atom.compass.drive import run as drive_run
+from atom.compass.drive.serve import ON_ARCH, SERVER
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from tests.compass.held_ports import held_ports
 
 MODEL = os.environ.get("ATOM_COMPASS_SLICE_MODEL")
 NEEDS_A_RUN = pytest.mark.skipif(
-    not (torch.cuda.is_available() and MODEL),
-    reason="a run needs a driver, since the engine core and the TP1 worker import "
-    "aiter, and ATOM_COMPASS_SLICE_MODEL naming a model directory",
+    not MODEL, reason="a run needs ATOM_COMPASS_SLICE_MODEL naming a model directory"
 )
 
 TREE = Path(__file__).resolve().parents[2]
@@ -263,9 +263,26 @@ def publish_entry_on_arch(store, machine, argv, env) -> None:
     )
 
 
-def run_slice(out: Path, seed: str, backend=CONSTANT, machine=DOCUMENT) -> dict:
+def server_command(args, run_file: Path) -> list[str]:
+    """ATOM's API server on its arguments `args` and the run file `run_file`,
+    under `on_arch` at the arch of the run file's machine, as `serve` starts a
+    simulated server."""
+    arch = compass_run._machine(json.loads(run_file.read_text())).value("device.arch")
+    argv = [*SERVER, *args, "--compass-run", str(run_file)]
+    argv[1:1] = [*ON_ARCH, arch]
+    return argv
+
+
+def run_slice(
+    out: Path,
+    seed: str,
+    backend=CONSTANT,
+    machine=DOCUMENT,
+    publish=publish_entry_on_arch,
+) -> dict:
     """One run in its own process tree, priced by `backend` on `machine`
-    (`cost_overrides`); its step table, summary and request times."""
+    (`cost_overrides`), its readings entry published by `publish`; its step
+    table, summary and request times."""
     out.mkdir()
     with held_ports(2) as (clock_port, port):
         endpoint = f"tcp://127.0.0.1:{clock_port}"
@@ -284,11 +301,10 @@ def run_slice(out: Path, seed: str, backend=CONSTANT, machine=DOCUMENT) -> dict:
         )
         args = ["--model", MODEL, "--host", "127.0.0.1", "--server-port", str(port)]
         args += ["--enforce-eager", "--max-model-len", "2048"]
-        publish_entry(out / "store", machine, args, env)
+        publish(out / "store", machine, args, env)
         with open(out / "server.log", "w") as log:
             server = subprocess.Popen(
-                [sys.executable, "-m", "atom.entrypoints.openai.api_server", *args]
-                + ["--compass-run", str(run_file)],
+                server_command(args, run_file),
                 cwd=TREE,
                 env=env,
                 stdout=log,
@@ -399,7 +415,7 @@ def test_the_served_tokenizer_charges_the_request_its_encode_and_decode(runs):
     assert decode >= TOKENIZER["decode"]["fixed_s"]
 
 
-# --- without a driver: the bootstrap off, and its refusals -------------------
+# --- without a run: the bootstrap off, and its refusals ----------------------
 
 
 def _config(dp=1, pp=1, runner=compass_run.ATOM_RUNNER):
