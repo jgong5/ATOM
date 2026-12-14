@@ -7,8 +7,7 @@ part after a sharded one is posted once its all-gather ends.
 The run test runs PP2 at TP 2 under a constant step stub, and again priced by
 the step roofline alone on `test_pp_stages.ROOFLINE_PP_MACHINE`, which prices
 each all-gather by the spec's link (`test_step_roofline_stage`). The run tests
-need a driver and `ATOM_COMPASS_SLICE_MODEL`, as in `test_vertical_slice`; the
-rest run anywhere.
+start the server and skip as `test_vertical_slice`'s do; the rest run anywhere.
 """
 
 import json
