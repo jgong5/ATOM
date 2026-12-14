@@ -135,10 +135,12 @@ V41_OPENED = (
     "v41_end_forward",
     "v41_record_tbo_expert_output",
 )
-#: DeepSeek-V4.1's sparse attention, over its FP8 pool the second, and its
-#: indexer's scorers, gfx1250's and gfx950's.
+#: DeepSeek-V4.1's sparse attention, over its FP8 pool the second, gfx950's
+#: fused with its query's RoPE and quant and its output's cast the third, and
+#: its indexer's scorers, gfx1250's and gfx950's.
 V41_ATTENTION = "aiter.pa_sparse_prefill_opus.default"
 V41_FP8_ATTENTION = "aiter.mla_sparse_prefill_v41.default"
+V41_FUSED_ATTENTION = "aiter._fused_norm_rope_attn_rope_cast_fwd.default"
 V41_SCORERS = (
     (
         "aiter.ops.flydsl.kernels.mqa_logits.fp8_paged_mqa_logits_gfx1250:"
@@ -1124,11 +1126,13 @@ def _patches(recorder):
       device generator seeded by its sampler's count of steps: the generator
       is a host one, the declared device having none, and the count stays at
       zero, so a decode's two contexts seed alike.
-    * A data-parallel DSpark block keeps its replicated LM head: ATOM shards
-      it over the group only at a row pad it measures on the device to keep
-      the GEMM bit-identical (`dp_vocab_shard_pad.shard_gemm_pad`, #3939),
-      and a capture has no device; ATOM answers the same inside a stream
-      capture. No pad is exact, by the host alone, with no collective.
+    * A data-parallel DSpark block shards its LM head over the group wherever
+      ATOM's own gate takes the sharded head: ATOM shards it only at a row pad
+      it measures on the device to keep the GEMM bit-identical
+      (`dp_vocab_shard_pad.shard_gemm_pad`, ROCm/ATOM#3939), and a capture has
+      no device. Pad 0 is exact, by the host alone, with no collective. That
+      is a lower bound: on the card a shape may take zero rows on the GEMM's
+      M, or, where no pad is exact, keep the replicated head.
     """
     import flydsl
     import triton
@@ -1335,7 +1339,7 @@ def _patches(recorder):
         (
             dp_vocab_shard_pad,
             "_exact_pads",
-            lambda *a: [False] * len(dp_vocab_shard_pad.PAD_CANDIDATES),
+            lambda *a: [pad == 0 for pad in dp_vocab_shard_pad.PAD_CANDIDATES],
         ),
         (dp_vocab_shard_pad, "group_min_each", lambda values, group: values),
         *peers.comm_fused(recorder),
@@ -1658,8 +1662,8 @@ def _v41(recorder, hf):
     each request's state is where the scheduler put it has no values to
     judge.
 
-    Its sparse attention (`V41_ATTENTION`, `V41_FP8_ATTENTION`) states the
-    layer's `window_size`,
+    Its sparse attention (`V41_ATTENTION`, `V41_FP8_ATTENTION`,
+    `V41_FUSED_ATTENTION`) states the layer's `window_size`,
     `compress_ratio` and `index_topk` (None where it compresses nothing), and
     its indexer's scorers (`V41_SCORERS`) the `compress_ratio` and
     `index_candidates`, the most entries it scores where an earlier layer
@@ -1686,8 +1690,10 @@ def _v41(recorder, hf):
         geometry = ("window_size", hf.sliding_window), ("compress_ratio", ratio)
         scored = ("compress_ratio", ratio), ("index_candidates", candidates)
         stated = {
-            V41_ATTENTION: (*geometry, ("index_topk", top)),
-            V41_FP8_ATTENTION: (*geometry, ("index_topk", top)),
+            **dict.fromkeys(
+                (V41_ATTENTION, V41_FP8_ATTENTION, V41_FUSED_ATTENTION),
+                (*geometry, ("index_topk", top)),
+            ),
             **dict.fromkeys(V41_SCORERS, scored),
             **dict.fromkeys(V41_TOPKS, scored[:1]),
         }
