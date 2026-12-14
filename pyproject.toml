@@ -57,7 +57,7 @@ git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--mat
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["atom", "atom.*"]
+include = ["atom", "atom.*", "compass", "compass.*"]
 
 [tool.setuptools]
 include-package-data = true
