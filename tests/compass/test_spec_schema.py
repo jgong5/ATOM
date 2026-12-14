@@ -360,8 +360,9 @@ def _spec_modules():
     # The one walk over the package: every check below that reads its source
     # takes its modules from here, so no two of them can disagree about which
     # modules exist. Recursive, so a module added under a subpackage is read
-    # the day it lands.
-    return sorted(PACKAGE.rglob("*.py"))
+    # the day it lands. `fit_device.py`, the device fit that publishes to the
+    # store, sits beside the schema it reads and is not part of it.
+    return sorted(p for p in PACKAGE.rglob("*.py") if p.name != "fit_device.py")
 
 
 def _named(path):

@@ -9,8 +9,8 @@ paths, and which labels an issue inherits -- stay prose in `SKILL.md`; they need
 a reader, not a rule.
 
 The module set is never hard-coded: `discover_modules` reads the current
-`compass/` tree, so a module added or removed there is picked up with no
-edit here.
+`compass/` and `atom/compass/` trees, so a module added or removed there is
+picked up with no edit here.
 """
 
 import argparse
@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-COMPASS_ROOT = REPO_ROOT / "compass"
+COMPASS_ROOTS = (REPO_ROOT / "compass", REPO_ROOT / "atom" / "compass")
 
 DEV_PROCESS = "dev-process"
 MODULE_COLOR = "0E8A16"
@@ -39,18 +39,19 @@ def module_label(name):
     return "module: compass-" + name.replace("_", "-")
 
 
-def discover_modules(compass_root=COMPASS_ROOT):
-    """Module directory names under `compass/`: a subdirectory carrying a
-    file other than `__init__.py`. Excludes dotfiles and `__pycache__`."""
-    if not compass_root.is_dir():
-        return []
-    modules = []
-    for entry in sorted(compass_root.iterdir()):
-        if not entry.is_dir() or entry.name.startswith((".", "_")):
-            continue
-        if any(f.is_file() and f.name != "__init__.py" for f in entry.iterdir()):
-            modules.append(entry.name)
-    return modules
+def discover_modules(compass_roots=COMPASS_ROOTS):
+    """Module directory names under the Compass roots: a subdirectory, at any
+    depth, carrying a file other than `__init__.py`. Excludes dotfiles and
+    `__pycache__`."""
+    modules = set()
+    for root in compass_roots:
+        for entry in root.rglob("*") if root.is_dir() else ():
+            parts = entry.relative_to(root).parts
+            if not entry.is_dir() or any(p.startswith((".", "_")) for p in parts):
+                continue
+            if any(f.is_file() and f.name != "__init__.py" for f in entry.iterdir()):
+                modules.add(entry.name)
+    return sorted(modules)
 
 
 def _flat_test_module(filename, modules):
@@ -66,8 +67,10 @@ def _flat_test_module(filename, modules):
 
 def _path_labels(path, modules):
     parts = path.split("/")
-    if path.startswith("compass/") and len(parts) > 3 and parts[2] in modules:
-        return {module_label(parts[2])}
+    if path.startswith(("compass/", "atom/compass/")):
+        # The deepest module directory holding the file.
+        held = [p for p in parts[1:-1] if p in modules]
+        return {module_label(held[-1])} if held else set()
     if path.startswith("tests/compass/"):
         if len(parts) > 3 and parts[2] in modules:
             return {module_label(parts[2])}
@@ -95,11 +98,11 @@ def _title_is_dev_process(title):
     return title.startswith("Process:") or title.startswith("agent-team")
 
 
-def labels_for(paths, title, compass_root=COMPASS_ROOT):
+def labels_for(paths, title, compass_roots=COMPASS_ROOTS):
     """The labels the path and title rules give for a changed-file set and a
     PR/issue title. Gate-script changes (`scripts/compass/**`) only ever reach
     `module: compass-script` here, never `dev-process`."""
-    modules = discover_modules(compass_root)
+    modules = discover_modules(compass_roots)
     labels = set()
     for path in paths:
         labels |= _path_labels(path, modules)
@@ -127,7 +130,7 @@ def _pr_files_and_title(repo, number):
 
 
 def _all_labels(modules):
-    labels = {module_label(m): "compass/%s/ and its tests" % m for m in modules}
+    labels = {module_label(m): "compass/**/%s/ and its tests" % m for m in modules}
     labels.update(FIXED_MODULE_LABELS)
     labels[DEV_PROCESS] = DEV_PROCESS_DESCRIPTION
     return labels

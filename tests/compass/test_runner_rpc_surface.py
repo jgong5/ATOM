@@ -189,7 +189,9 @@ def _call_sites():
     sites: dict[str, list[Site]] = {}
     non_literal: list[str] = []
     from_compass: list[str] = []
-    for path in sorted((REPO / "atom").rglob("*.py")):
+    for path in sorted(
+        [*(REPO / "atom").rglob("*.py"), *(REPO / "compass").rglob("*.py")]
+    ):
         tree = ast.parse(path.read_text())
         parent = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
         for node in ast.walk(tree):
@@ -1155,7 +1157,9 @@ def test_the_unanswered_helper_returns_one_list_its_one_caller_partitions():
     # mention -- an `import ... as`, a `partial`, a callback -- is a caller
     # this cannot follow, so it is refused rather than left out of the count.
     callers, unread = set(), []
-    for f in sorted((REPO / "atom").rglob("*.py")):
+    for f in sorted(
+        [*(REPO / "atom").rglob("*.py"), *(REPO / "compass").rglob("*.py")]
+    ):
         tree = ast.parse(f.read_text())
         called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
         for n in ast.walk(tree):

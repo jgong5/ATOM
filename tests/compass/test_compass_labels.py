@@ -26,11 +26,11 @@ def test_the_tree_s_modules_exclude_init_only_and_pycache_dirs(tmp_path):
     for d, f in (("shipped", "x.py"), ("init_only", "__init__.py")):
         (tmp_path / d).mkdir()
         (tmp_path / d / f).touch()
-    assert compass_labels.discover_modules(tmp_path) == ["shipped"]
+    assert compass_labels.discover_modules([tmp_path]) == ["shipped"]
     modules = compass_labels.discover_modules()
     assert "__pycache__" not in modules
     for expected in (
-        "artifacts", "backends", "clock", "clock_transport",
+        "artifacts", "clock", "clock_transport",
         "design", "detect", "ir", "kv", "memory", "parity", "runner", "spec",
     ):
         assert expected in modules
