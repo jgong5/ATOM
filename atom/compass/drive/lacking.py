@@ -247,7 +247,9 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
         if path:
             entry[OFFLOAD] = json.loads(Path(path).read_text())
         compass_run.refuse_offload_tier(config, entry)
-        if OFFLOAD in entry:
+        # Past the refusal a side that offloads holds an entry, and a decode
+        # side that offloads nothing reads past its prefill side's.
+        if compass_run._offloads(config.kv_transfer_config, OFFLOAD):
             tier_config(entry[OFFLOAD], config)
     except (OSError, TypeError, ValueError) as refused:
         name = f"{OFFLOAD} entry" + (f" {path}" if path else "")
