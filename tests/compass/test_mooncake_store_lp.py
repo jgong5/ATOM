@@ -436,6 +436,24 @@ def test_a_get_leases_what_it_finds_and_the_reader_is_told_what_it_did_not():
     assert (lp.counts["gets"], lp.counts["get_missing_keys"]) == (2, 2)
 
 
+def test_a_notice_stamped_past_the_lp_s_decision_instant_is_refused_by_name():
+    """The loop runs a call at its time; one it runs later, its clock already
+    past the call's lane start, still answers it, and names the late notice
+    among the run's refusals."""
+    lp, rt = _loop()
+    rt.refusals = []
+    keys, groups = _keys(0)
+    put = ("put", keys, groups, 1.0, 1.5, 3)
+    lp.inbox[XFER, 0] = (1.0, [XFER.encode(), pickle.dumps(put)])
+    rt.released[XFER].add(0)
+    rt.now = 1.25
+    lp._at(rt.now)
+    assert rt.refusals == ["mooncake_store:a put notice decided at 1.0 leaves at 1.25"]
+    [(_, header, payload)] = lp.sock.sent
+    assert pickle.loads(header)[:2] == (reply_channel(XFER), 1.25 + HOP)
+    assert pickle.loads(payload) == (3, "put", [])
+
+
 def test_a_put_of_a_key_in_flight_takes_no_bytes_grants_no_lease_publishes_nothing():
     """Engine P0 puts the keys engine P1's put holds in flight: P0's put ends
     first and publishes nothing, the keys appear at P1's end as P1's, and
