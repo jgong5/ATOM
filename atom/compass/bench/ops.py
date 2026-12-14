@@ -562,26 +562,35 @@ _PLANES = "attn_metadata_builder.cache.planes"
 _RING = "attn_metadata_builder.cache.ring_view"
 _ROWS = "attn_metadata_builder.cache.compressed_rows"
 _FP8_SLOTS = ("unified_kv", "unified_kv_scale"), ("kv", "kv_scale")
+# its FP8 attention, and gfx950's fused with its query's RoPE and quant and its
+# output's cast, which takes the same slots
+_FP8_ATTENTIONS = (
+    "aiter.mla_sparse_prefill_v41.default",
+    "aiter._fused_norm_rope_attn_rope_cast_fwd.default",
+)
 # an FP8 prefill's window staging, as `planes.prefill_window` splits it
 # (`_staging`): the launch that stages each request's ring into it, and the
-# launches that write the step's own rows past the rings
+# launches that write the step's own rows past the rings: its KV row's RoPE,
+# beside the fused attention its RMSNorm and RoPE in one, and its window write
 _STAGING = "step.prefill_window_staging"
 _STAGE = "atom.model_ops.attentions.deepseek_v41.planes:_launch_stage_window"
-_TAIL = (
+_ROPES = (
     "atom.model_ops.deepseek_v41.rope_window:_launch_rope_window",
-    "atom.model_ops.attentions.deepseek_v41.planes:_launch_write_planes",
+    "atom.model_ops.deepseek_v41.rope_window:_launch_norm_rope_window",
 )
+_WRITE_PLANES = "atom.model_ops.attentions.deepseek_v41.planes:_launch_write_planes"
 # the DSpark drafter's draft-KV tail, which writes its stages' FP8 windows
 # itself where `PagedAttentionCache.window_target` gives it their rings
 _DRAFT_TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
 V41_NAMES = {
     # its ring at a decode; at a prefill, its staging of the rings and its rows
     **{
-        ("aiter.mla_sparse_prefill_v41.default", slot): (
+        (f, slot): (
             (f"{_PLANES}.{at}.{i}", f"{_STAGING}.kv.{i}")
             if at == "ring"
             else f"{_PLANES}.{at}.{i}"
         )
+        for f in _FP8_ATTENTIONS
         for at, slots in zip(("{ratio}", "ring"), _FP8_SLOTS)
         for i, slot in enumerate(slots)
     },
@@ -591,17 +600,17 @@ V41_NAMES = {
     },
     **{
         (f, slot): f"{_STAGING}.tail.{i}"
-        for f in _TAIL
+        for f in (*_ROPES, _WRITE_PLANES)
         for i, slot in enumerate(("values", "scales"))
     },
     # its ring raw: what a prefill's staging copies and its window write
     # stores to, and a decode's RoPE stores to (`pool`)
     **{
         (f, slot): f"{_RING}.{i}"
-        for f in (_STAGE, _TAIL[1])
+        for f in (_STAGE, _WRITE_PLANES)
         for i, slot in enumerate(("data", "scale"))
     },
-    (_TAIL[0], "pool"): (f"{_RING}.0", f"{_RING}.1"),
+    **{(f, "pool"): (f"{_RING}.0", f"{_RING}.1") for f in _ROPES},
     # its pool raw, paged, where its compressor writes the ratio's rows
     **{
         (_FUSED, slot): f"{_ROWS}.{{ratio}}.{i}"
@@ -609,8 +618,8 @@ V41_NAMES = {
     },
     ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_prefix"): f"{_CACHE}.0",
     ("aiter.pa_sparse_prefill_opus.default", "kv_indptr_extend"): f"{_CACHE}.1",
-    ("aiter.mla_sparse_prefill_v41.default", "kv_indptr_prefix"): f"{_CACHE}.0",
-    ("aiter.mla_sparse_prefill_v41.default", "kv_indptr_extend"): f"{_CACHE}.1",
+    **{(f, "kv_indptr_prefix"): f"{_CACHE}.0" for f in _FP8_ATTENTIONS},
+    **{(f, "kv_indptr_extend"): f"{_CACHE}.1" for f in _FP8_ATTENTIONS},
     (_SCAN, "pptrs"): f"{_CACHE}.0",
     (_SCAN, "eptrs"): f"{_CACHE}.1",
     **{(f, "out_logits"): "workspace._logits" for f in _SCORERS},
@@ -784,7 +793,7 @@ _WRITTEN = {
     },
 }
 #: DeepSeek-V4.1's sparse attention over its BF16 pool, and over its FP8 one,
-#: by slot: the item of
+#: unfused or fused, by slot: the item of
 #: what its forward's index build returns (`PagedAttentionCache.
 #: attention_indices`, `(prefix, pptr, second, sptr)`) an activation slot
 #: takes, a list or, at a bounded replay's queries, a pointer table.
@@ -795,7 +804,7 @@ LISTS = {
     (_ATTEND, "kv_indices_extend"): 2,
     (_ATTEND, "kv_indptr_extend"): 3,
 }
-LISTS |= {("aiter.mla_sparse_prefill_v41.default", s): i for (_, s), i in LISTS.items()}
+LISTS |= {(f, s): i for f in _FP8_ATTENTIONS for (_, s), i in LISTS.items()}
 #: DeepSeek-V4.1's DSpark window read over its FP8 pool, by the slots that take
 #: the ring rows' tagged byte addresses and their pointers, which ATOM builds
 #: on the device each step (`PagedAttentionCache.read_windows`, `Stub._windows`).
@@ -831,11 +840,13 @@ BLOCK = {
 #: DeepSeek-V4.1's leaves whose positions a replayed prefill gathers on the
 #: device from the step's, by operator and slot, a leaf of the draft block
 #: taking `BLOCK`'s: layer 39's query rotation and its output's inverse at its
-#: queries' (`ReplayPlan.queries`), and its DSpark drafter's draft-KV tail at
-#: its tail's rows (`DeepseekV41DSpark.write_context_kv`, `_replayed`).
+#: queries' (`ReplayPlan.queries`), gfx950's fused attention doing both, and
+#: its DSpark drafter's draft-KV tail at its tail's rows
+#: (`DeepseekV41DSpark.write_context_kv`, `_replayed`).
 REPLAYED = {
     (f"{_V41}.rope_window:_launch_rope_window", "positions"): "queries",
     **{(inverse, "positions"): "queries" for inverse in INVERSE},
+    (_FP8_ATTENTIONS[1], "positions"): "queries",
     (_DRAFT_TAIL, "positions"): "tail",
 }
 #: DeepSeek-V4.1's DSpark draft-KV tail's slot of each stage's layer among its

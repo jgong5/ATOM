@@ -6,10 +6,9 @@ clock: under the step stub (level 0) and under the step roofline alone
 The model is the slice model, `ATOM_COMPASS_SLICE_MODEL`, built as a Llama of
 its own widths whose odd layers attend a sliding window (`llama.py` reads it
 off `layer_types`) narrower than the request's prompt; its tokenizer is the
-slice model's, and no weight is read. The runs need a driver, as the slice's do.
-The model's walk does not: built on the meta device from the slice model's
-config as checked in (`qwen3_0_6b_config.json`), its odd layers carry the
-window, so neither run can pass priced as a dense model.
+slice model's, and no weight is read. The model's walk, built on the meta device
+from the slice model's config as checked in (`qwen3_0_6b_config.json`), carries
+the window on its odd layers, so neither run can pass priced as a dense model.
 """
 
 import json
