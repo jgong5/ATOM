@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """A DP gather moves a rank's routed rows -- hidden states, top-k weights,
 top-k ids -- in one `all_gatherv`, eager or uniform, not one gather per
 tensor. CPU only: the group is a stand-in for two ranks, rank 1 holding
 `peer_rows` rows of zeros."""
 
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
 import torch
-from aiter_stub import stubbed_aiter
+from aiter_stub import atom_under_stubs, stubbed_aiter
 
 from atom.model_ops.fused_moe.shared_expert_dispatch import _remap_torch
 from atom.utils import forward_context as fc
@@ -34,6 +37,10 @@ with (
     # infer schemas from the fake AITER enum defaults and retain stub kernels
     # in torch's process-wide registry after stubbed_aiter removes its modules.
     patch("atom.utils.custom_register.direct_register_custom_op"),
+    # Each module first imported here binds that patch's mock, and keeps it
+    # where the AITER modules above were already imported for real (no stub
+    # handed it anything): these leave `sys.modules` again either way.
+    atom_under_stubs(),
 ):
     from atom.model_ops import eplb, moe, topK
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
@@ -228,9 +235,15 @@ def test_gathered_shared_reassignment_bypasses_other_layouts(monkeypatch, mode):
 @pytest.mark.parametrize("num_shared", [1, 3])
 @pytest.mark.parametrize("rows", ["mixed", "all-dummy", "empty"])
 @pytest.mark.parametrize("compiled", [False, True], ids=["eager", "compiled"])
-def test_shared_placement_preserves_padding(placement, num_shared, rows, compiled):
+def test_shared_placement_preserves_padding(
+    monkeypatch, placement, num_shared, rows, compiled
+):
     """Shared placement agrees across the two torch fallback layouts, including
     a partially masked real row, an idle rank, and multiple shared columns."""
+    # Dynamo reads an inlined function's globals by importing its module by
+    # name, and `eplb` left `sys.modules` with the stand-ins it was imported
+    # under: publish the module this file holds, for this test only.
+    monkeypatch.setitem(sys.modules, eplb.__name__, eplb)
     ids = torch.tensor([[0, 4], [3, -1], [-1, -1]], dtype=torch.int32)
     weights = torch.tensor([[0.7, 0.3], [0.6, 0.0], [0.0, 0.0]])
     if rows == "all-dummy":

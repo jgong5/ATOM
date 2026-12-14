@@ -4,7 +4,7 @@ measured on the bench once and published as one `step_measurement`.
 
     compass measure steps [INPUT...] [--grid INPUT... --grid-definition FILE]
         [--sample N --seed S | --sample all] [--ragged] [--sessions A:B]
-        [--client-run INPUT EXPORT]... --sampling JSON --gpu G --store ROOT
+        [--client-run INPUT EXPORT]... [--sampling JSON] --gpu G --store ROOT
         --out DIR -- <ATOM args>
 
 An input is a record directory, `record`'s output, or a `shape_population`
@@ -17,7 +17,9 @@ a trace whose session, as its client run's export states it, lies outside A to
 B, inclusive; a trace no export gives a session, or its exports give two, refuses.
 An input refuses unless a `--client-run` names it, its kept lines served
 requests under `--sampling` alone, and it states the engine ATOM's arguments
-resolve, `keyed`'s fields, at data-parallel width 1, the bench's.
+resolve, `keyed`'s fields, at data-parallel width 1, the bench's. With no
+`--sampling`, the request parameters are the one set the inputs' kept lines
+state; two refuse, naming each and the inputs stating it.
 
 A prefill or decode context-parallel width above 1 refuses: a bundle states
 no such width. So does a Ulysses sequence-parallel width above 1, whose ranks
@@ -42,7 +44,7 @@ point that is also a replayed view is measured once, as that replay alone: its
 origin, sources and traces are the replay's, and it names no plan.
 
 A measurement's key is the configuration (model, platform,
-`keyed` engine, source root, `--sampling`), the step kind and the view's
+`keyed` engine, source root, request parameters), the step kind and the view's
 digest, so a view the store holds is not measured again and a stopped
 invocation resumes; a held entry taken under other readings than this run's
 refuses, naming it; one held under an earlier protocol is kept, not measured
@@ -56,7 +58,10 @@ ran the batch eagerly because an attention backend refused it a graph, as a
 step-record line states it. A batch the rule or the bench refuses is not
 published; the command measures the rest, then fails naming each. `<out>`
 also holds run.json, with the warm-up's and the measuring's boundaries, the
-engine file and the GPU checks.
+engine file and the GPU checks, and `MEASUREMENTS`, the token of every view
+it replayed or composed that the store holds when the command ends as a
+replayed or ragged view, measured by this run or held before it, which `fit
+steps` reads for those tokens.
 
 A point's repeats come in bursts (`window.py`): one pass gives every point its
 first, the next its second, and a point whose two disagree runs on to
@@ -104,7 +109,7 @@ from atom.compass.backends.step_linear_fit import recorded_level, token_band
 from atom.compass.bench import ragged
 from atom.compass.drive.gpu import add_gpu_flag, hip_visible, kfd_pid, quiet
 from atom.compass.drive.identity import identity, phase
-from atom.compass.fit.publish import conditions, platform
+from atom.compass.fit.publish import MEASUREMENTS, conditions, platform
 from atom.compass.fit.samples import MEMBER, run_fields
 from atom.compass.parity.served import served
 from atom.compass.run import _write_whole
@@ -124,7 +129,7 @@ def main(argv: list[str]) -> None:
     cut = argv.index("--") if "--" in argv else len(argv)
     args = _parser().parse_args(argv[:cut])
     _check(args)
-    sampling = _sampling(args.sampling)
+    given = None if args.sampling is None else _sampling(args.sampling)
     os.environ["HIP_VISIBLE_DEVICES"] = hip_visible(args.gpu)
     kfd_pid()  # before atom_config opens a GPU, so quiet leaves this process out
     config = atom_config(argv[cut + 1 :])
@@ -143,7 +148,7 @@ def main(argv: list[str]) -> None:
     engine = keyed(config)
     store, out = ArtifactStore(args.store), Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    points, num_blocks = _points(args, store, engine, sampling, out)
+    points, num_blocks, sampling = _points(args, store, engine, given, out)
     if not points:
         raise ValueError("the inputs hold no batch to measure once filtered")
     engine_file = out / "engine.json"
@@ -155,7 +160,11 @@ def main(argv: list[str]) -> None:
     stated = configuration | {k: run[k] for k in ("stack", "host_key", "ptl")}
     readings = conditions({**stated, "engine_config": engine})
     configuration |= keyed_platform(Kind.STEP_MEASUREMENT, platform(stated))
-    todo = _todo(points, configuration, engine, sampling, store, readings)
+    by_key = [
+        (measurement_key(configuration, engine, sampling, point["view"]), point)
+        for point in points.values()
+    ]
+    todo = _todo(by_key, store, readings)
     past = _past(store, configuration, engine, sampling) if todo else {}
     print(_statement(points, todo, past), flush=True)
     refused = []
@@ -181,18 +190,18 @@ def main(argv: list[str]) -> None:
                     bench.exit()
     finally:
         _write_whole(out / "run.json", json.dumps({**run, "phases": phases}))
+        _write_whole(out / MEASUREMENTS, json.dumps(_targets(store, by_key), indent=1))
     if refused:
         raise ValueError(
             f"{len(refused)} of {len(todo)} batches refused:\n" + "\n".join(refused)
         )
 
 
-def _todo(points, configuration, engine, sampling, store, readings) -> list:
-    """Each point's key and the point, for the points the store does not hold;
-    a held entry measured under other readings than this run's refuses."""
+def _todo(by_key: list, store, readings) -> list:
+    """Each (key, point) of `by_key` the store does not hold; a held entry
+    measured under other readings than this run's refuses."""
     todo, stale = [], []
-    for point in points.values():
-        key = measurement_key(configuration, engine, sampling, point["view"])
+    for key, point in by_key:
         if not store.directory_for(key).exists():
             todo.append((key, point))
             continue
@@ -208,6 +217,19 @@ def _todo(points, configuration, engine, sampling, store, readings) -> list:
             "entries named"
         )
     return todo
+
+
+def _targets(store, by_key: list) -> list[str]:
+    """The tokens of the views of `by_key` this run replayed or composed whose
+    measurements `store` holds as such, not as planned points a plan measured
+    first, which a fit refuses as targets."""
+    tokens = []
+    for key, point in by_key:
+        if point["origin"] == "plan" or not store.directory_for(key).exists():
+            continue
+        if json.loads(store.read(key).read_member(*MEMBER))["origin"] != "plan":
+            tokens.append(key.token())
+    return tokens
 
 
 def _past(store, configuration: dict, engine: dict, sampling: dict) -> dict:
@@ -318,10 +340,15 @@ def _parser() -> argparse.ArgumentParser:
         metavar=("INPUT", "EXPORT"),
         help="a client run an input's server served, by its export",
     )
-    p.add_argument("--sampling", required=True, help="the request parameters, JSON")
+    p.add_argument(
+        "--sampling",
+        help="the request parameters, JSON; by default the one set the inputs state",
+    )
     add_gpu_flag(p)
     p.add_argument("--store", required=True, help="the artifact store's root")
-    p.add_argument("--out", required=True, help="where run.json and the plan go")
+    p.add_argument(
+        "--out", required=True, help=f"where run.json, the plan and {MEASUREMENTS} go"
+    )
     return p
 
 
@@ -367,7 +394,7 @@ def _check(args) -> None:
         )
 
 
-def _sampling(text: str) -> dict:
+def _sampling(text: str, named: str = "--sampling") -> dict:
     from atom.sampling_params import SamplingParams
 
     try:
@@ -375,10 +402,29 @@ def _sampling(text: str) -> dict:
         SamplingParams(**sampling)
     except (ValueError, TypeError) as error:
         raise ValueError(
-            f"--sampling {text!r} is not a JSON object of SamplingParams fields: "
+            f"{named} {text!r} is not a JSON object of SamplingParams fields: "
             f"{error}"
         ) from error
     return sampling
+
+
+def _sent(read: dict) -> dict:
+    """The one set of request parameters the kept lines of the inputs `read`
+    holds state, which a kept line serving a client run's request does; two
+    refuse, naming each and the inputs stating it."""
+    sent = {}
+    for name, (_, lines, _) in read.items():
+        for text in sorted({p for line in lines for p in line["sampling"]}):
+            sent.setdefault(text, []).append(name)
+    if len(sent) > 1:
+        raise ValueError(
+            "the inputs' kept lines state "
+            + " and ".join(f"{p} ({', '.join(n)})" for p, n in sent.items())
+            + "; a measurement is taken under one set of request parameters, so "
+            "measure each set's inputs apart"
+        )
+    (text,) = sent
+    return _sampling(text, "the request parameters the inputs state,")
 
 
 def atom_config(atom_args, server: bool = False):
@@ -434,11 +480,13 @@ def start_bench(config, num_blocks: int):
     return Bench(config, num_blocks)
 
 
-def _points(args, store, engine: dict, sampling: dict, out: Path) -> tuple[dict, int]:
+def _points(args, store, engine: dict, given, out: Path) -> tuple[dict, int, dict]:
     """Each distinct view to measure, by its digest: replayed views drawn as
     `--sample` says, or the ragged views composed from them, then planned
-    points; and the largest KV pool an input's engine states."""
-    read = read_inputs(args, [*args.inputs, *args.grid], store, engine, sampling)
+    points; the largest KV pool an input's engine states; and the request
+    parameters, `given`, or with none and a point the one set the inputs state
+    (`_sent`)."""
+    read = read_inputs(args, [*args.inputs, *args.grid], store, engine, given)
     points = {}
     for name in args.inputs:
         source, lines, _ = read[name]
@@ -470,7 +518,8 @@ def _points(args, store, engine: dict, sampling: dict, out: Path) -> tuple[dict,
         made = grid["provenance"]
         for line in grid["plan"]["lines"]:
             _add(points, line, "plan", made["inputs"], made["traces"], made["run"])
-    return points, max(r[2]["num_kvcache_blocks"] for r in read.values())
+    sampling = _sent(read) if given is None and points else given
+    return points, max(r[2]["num_kvcache_blocks"] for r in read.values()), sampling
 
 
 def _ragged(points: dict, read: list, seed) -> dict:
@@ -535,7 +584,8 @@ def _read(name: str, store, client_runs, sessions, engine, sampling, against=AGA
     """The input `name`: what names it as a source, its kept lines, and the
     engine its rank states. One whose engine, a record's over its level
     (`recorded_level`), or sampling is not `engine` or `sampling` refuses,
-    naming what states those as `against` does."""
+    naming what states those as `against` does; a `sampling` of None is
+    checked by the caller."""
     path = Path(name)
     with tempfile.TemporaryDirectory() as unpacked:
         if (path / "run.json").is_file():
@@ -599,7 +649,8 @@ def _read(name: str, store, client_runs, sessions, engine, sampling, against=AGA
         and (not sessions or line["traces"] and set(line["traces"]) <= chosen)
     ]
     wanted = json.dumps(sampling, sort_keys=True)
-    if sent := sorted({p for line in lines for p in line["sampling"]} - {wanted}):
+    sent = sorted({p for line in lines for p in line["sampling"]} - {wanted})
+    if sampling is not None and sent:
         raise ValueError(
             f"{name} served requests under {' and '.join(sent)}, and {against[1]} "
             f"{wanted}"

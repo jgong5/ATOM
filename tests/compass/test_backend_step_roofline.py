@@ -12,6 +12,7 @@ keys.
 """
 
 import copy
+import dataclasses
 
 import pytest
 import torch
@@ -124,6 +125,91 @@ def test_the_lm_head_runs_on_each_prefill_rows_last_token_and_each_decode_token(
     assert [t.seconds for t in terms if t.name == "roofline.lm_head"] == priced
 
 
+@pytest.mark.parametrize("padded,rows", [(True, 8), (False, 4)])
+def test_a_decode_graphs_lm_head_runs_on_its_pad_rows_unless_padding_is_none(
+    padded, rows
+):
+    """The runner hands the LM head a graph's `running_tokens`, its pad rows
+    included; `ParallelLMHead.forward` cuts a prefill alone."""
+    head = [Module("lm_head", "lm_head", (1000, 64), ranks=2)]
+    # Two decode rows of 2 tokens in a rung-4 graph: 2 pad rows of 2.
+    step = view((2, 40, True), (2, 90, True), rung=4)
+    backend = StepRooflineBackend(MACHINE, head, padded=padded)
+    (term,) = backend.price(step).terms
+    # Each rank's logits shard of 1000 bf16 a row, gathered over the 2 ranks.
+    comm = 2e-6 + rows * 1000 * 2 * 2 / 2 / (1.0e12 * 0.80)
+
+    assert term.seconds == _module(gemm(rows, 1000, 64)) + comm
+
+
+def _sharded(rows, exchanged=250):
+    """A data-parallel group of 4's sharded LM head by hand on `rows`
+    gathered rows: a quarter of the 1000-row vocabulary over them, then the
+    rows of 64 gathered and the logits exchanged at `exchanged` a row, in
+    bf16, each collective one hop and 3/4 of its bytes over 3 links."""
+    sent = 3 / 4 * rows * (64 + exchanged) * 2
+    return _module(gemm(rows, 250, 64)) + 2 * 2e-6 + sent / (3 * 1.0e12 * 0.80)
+
+
+DECODE = ((1, 40, True), (1, 90, True))
+
+
+@pytest.mark.parametrize(
+    "dims,padded,step,price",
+    [
+        ((250,), True, view(*DECODE, rung=4), lambda: _sharded(16)),
+        (
+            (250,),
+            True,
+            view((3, 40, True), (3, 90, True), rung=4),
+            lambda: _sharded(48),
+        ),
+        ((250,), False, view(*DECODE, rung=4), lambda: _sharded(8)),
+        ((1000,), True, view(*DECODE, rung=4), lambda: _sharded(16, 1000)),
+        (
+            (250,),
+            True,
+            BatchView(tuple(RequestShape(*r) for r in DECODE), group_prefills=True),
+            lambda: _module(gemm(2, 1000, 64)),
+        ),
+        ((250,), True, view((512, 512, False)), lambda: _module(gemm(1, 1000, 64))),
+        (
+            (250,),
+            True,
+            BatchView((RequestShape(512, 512, False),), produces_output=False),
+            lambda: None,
+        ),
+    ],
+    ids=[
+        "decode",
+        "verify",
+        "padding-none",
+        "allgather",
+        "beside-a-prefilling-peer",
+        "prefill",
+        "middle-chunk",
+    ],
+)
+def test_a_tp1_lm_head_its_data_parallel_group_shards_runs_sharded_on_its_decodes(
+    dims, padded, step, price
+):
+    """`ParallelLMHead._can_use_dp_sharded_head`: on a decode every rank of
+    the group runs, a verify's too, the group's rows gathered (4 ranks of a
+    rung-4 graph's rows, or of the real rows under ``padding: none``), a
+    quarter of the vocabulary over them and the logits exchanged all-to-all,
+    or all-gathered under `ATOM_DP_LM_HEAD_MODE` allgather; beside a
+    prefilling peer, and on a prefill, the whole vocabulary on this rank's
+    rows; on a middle chunk none."""
+    head = Module("lm_head", "lm_head", (1000, 64, 4, *dims))
+    backend = StepRooflineBackend(MACHINE, STACK[:1] + [head], padded=padded)
+    terms = {t.name: t.seconds for t in backend.price(step).terms}
+    expected = price()
+
+    assert terms.get("roofline.lm_head") == (
+        expected and pytest.approx(expected, rel=1e-12)
+    )
+
+
 @pytest.mark.parametrize("bf16", [2.5e15, 1e9], ids=["memory-bound", "compute-bound"])
 def test_linear_attention_and_act_on_a_padded_two_token_decode_step_by_hand(bf16):
     document = copy.deepcopy(ROOFLINE)
@@ -152,6 +238,48 @@ def test_linear_attention_and_act_on_a_padded_two_token_decode_step_by_hand(bf16
     assert by_name["roofline.act"] == pytest.approx(act / 1e12)
 
 
+#: 4 heads over 2 KV heads of 8, a window of 16: a fresh 40-token prefill, an
+#: 8-token chunk at context 100, a 2-token verify at context 50 and a decode
+#: at context 10.
+WINDOW_ROWS = [(40, 40, False), (8, 100, False), (2, 50, True), (1, 10, True)]
+
+
+@pytest.mark.parametrize("bf16", [2.5e15, 1e9], ids=["memory-bound", "compute-bound"])
+@pytest.mark.parametrize(
+    "whole,keys", [(1, 40 + 100 + 16 + 10), (0, 40 + 23 + 17 + 10)]
+)
+def test_a_windowed_attention_layer_prices_its_window_by_hand(bf16, whole, keys):
+    document = copy.deepcopy(ROOFLINE)
+    document["device"]["kernel_floor_s"] = 1e-12
+    document["device"]["memory"]["bandwidth_curve"] = [[1, 1e12], [2**40, 1e12]]
+    document["device"]["compute"]["bf16_flops"] = bf16
+    machine = MachineSpec.from_mapping(document)
+    windowed = Module("swa", "attention", (4, 2, 8, 16, whole))
+    terms = StepRooflineBackend(machine, [windowed]).price(view(*WINDOW_ROWS)).terms
+    # Each query scores min(position, 16) keys: 1 + .. + 16 and 24 more 16s,
+    # 8 queries past 16, the verify's two 16s and the decode's 10.
+    pairs = (16 * 17 // 2 + 24 * 16) + 8 * 16 + 2 * 16 + 10
+    flops = 4 * 4 * 8 * pairs
+    # 51 queries read and written at 4 heads of 8; the keys and values each
+    # request reads: a prefill's whole context and a decode's last 16, or,
+    # under unified attention, the span its first query's window opens: the
+    # chunk's 8 + 16 - 1 and the verify's 2 + 16 - 1.
+    moved = 51 * 2 * 4 * 8 * 2 + keys * 2 * 2 * 8 * 2
+
+    assert pairs == 690
+    assert [t.seconds for t in terms] == [
+        pytest.approx(max(moved / 1e12, flops / (bf16 * 0.70)))
+    ]
+    # A window no context outgrows prices as the layer without one.
+    wide = dataclasses.replace(windowed, dims=(4, 2, 8, 100, whole))
+    dense = Module("full", "attention", (4, 2, 8))
+    priced = [
+        StepRooflineBackend(machine, [m]).price(view(*WINDOW_ROWS)).seconds
+        for m in (wide, dense)
+    ]
+    assert priced[0] == pytest.approx(priced[1], rel=1e-12)
+
+
 def test_an_unclassified_module_refuses_every_step_by_name():
     tree = torch.nn.Sequential(
         torch.nn.Linear(16, 32, dtype=torch.bfloat16, device="meta"),
@@ -176,8 +304,16 @@ def test_a_spec_field_a_module_reads_and_the_spec_lacks_refuses_naming_it():
         lacking.price(view((1, 9, True)))
 
 
-def test_a_collective_wider_than_the_scale_up_domain_refuses_naming_it():
-    wide = StepRooflineBackend(MACHINE, [Module("o_proj", "gemm", (64, 8), ranks=16)])
+@pytest.mark.parametrize(
+    "module",
+    [
+        Module("o_proj", "gemm", (64, 8), ranks=16),
+        Module("lm_head", "lm_head", (1024, 64, 16, 64)),
+    ],
+    ids=["tp", "data-parallel-head"],
+)
+def test_a_collective_wider_than_the_scale_up_domain_refuses_naming_it(module):
+    wide = StepRooflineBackend(MACHINE, [module])
 
     with pytest.raises(CostRefused, match="over 16 ranks leaves the scale-up domain"):
         wide.price(view((1, 9, True)))

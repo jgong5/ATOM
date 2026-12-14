@@ -74,6 +74,7 @@ FORMS = {
     "hbm_prefix_hit": Form("a prefix hit in HBM", issue="#2669"),
     "deepseek_v4": Form("DeepSeek-V4 sparse attention", issue="#2671"),
     "mla": Form("MLA (DeepSeek-R1)", issue="#2671"),
+    "minimax_m3": Form("MiniMax-M3 sparse attention"),
     "router_cache_aware": Form(
         "the router LP's cache_aware, with and without timed eviction"
     ),
@@ -99,8 +100,8 @@ FORMS = {
         "--fake-eplb above DP width 1",
         HERE + "test_dp_slice.py::test_fake_eplb_is_refused_at_dp_width_above_one",
     ),
-    "kimi_k3": refused("Kimi-K3", issue="#2672"),
-    "windowed_attention": refused("a model with windowed attention", issue="#2672"),
+    "kimi_k3": Form("Kimi-K3", issue="#4181"),
+    "windowed_attention": Form("a model with windowed attention"),
 }
 
 

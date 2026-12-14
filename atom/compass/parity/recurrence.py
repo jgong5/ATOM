@@ -305,7 +305,10 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
     predicts under the host key's graph sets, and the constants its launch
     path takes where the host laws state `paths`, a launch in a kind their
     `step_labels.WAITS` names starting no earlier than the device end of the
-    forward before it, graded against the same measured period. After each forward the engine
+    forward before it, and one whose MTP status wait the record stamps after
+    its launch's start waiting for no status before it
+    (`compass_status_deferred`),
+    graded against the same measured period. After each forward the engine
     runs its `E_out` before the next call. An idle forward's `E`, the first's
     too, stays measured from the last pull or exit, admissions and all: it
     holds the wait for an arrival, which no law or column prices. Steps in `warm` are charged and not graded,
@@ -342,7 +345,13 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
     rec.own_draft = any("t_draft_read_ns" in s for s in steps)
     kinds = [_kind(s, b) for s, b in zip(steps, step_labels.busy_gaps(steps))]
     admits = step_labels.admissions(steps)
-    for s, kind, admitted in zip(steps, kinds, admits):
+    # A law with the save column (`step_labels.SAVE_POLL_ENV`) prices it from
+    # the steps' own saves.
+    saving = any(
+        step_labels.SAVE_POLL_COLUMN in c for v in columns.values() for c in v.values()
+    )
+    save_q = step_labels.save_poll_q(steps) if saving else [0.0] * len(steps)
+    for s, kind, admitted, sq in zip(steps, kinds, admits, save_q):
         if (view := views.get(s["step"])) is None:
             raise ValueError(f"step {s['step']} has no labelled sample to price")
         rec.laws, rec.columns = hosts, columns
@@ -361,8 +370,19 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
             total_seqs_num_prefill=len(view.prefill),
             produces_output=lambda out=s["produces_output"]: out,
             compass_admitted=None if kind == "idle" else admitted,
-            compass_launch=rec.predicted(view),
+            # One rank's record: its own parks (`step_labels.parked_tokens`),
+            # where a run takes its group's largest.
+            compass_parked=step_labels.parked_tokens(s),
+            compass_launch=(
+                {**rec.predicted(view), step_labels.SAVE_POLL_COLUMN: sq}
+                if saving
+                else rec.predicted(view)
+            ),
             compass_path=rec.path(view),
+            # ATOM took its MTP status after its launch: its wait began after
+            # the launch's start, as its `L_mtp` label reads it (`step_labels`)
+            compass_status_deferred=s.get("t_mtp_ns", (-math.inf,))[0]
+            > s["t_launch_ns"][0],
         )
         clock[0] = exit_ + out_s
         shape = forward_shape(batch)
@@ -372,6 +392,7 @@ def priced(steps: list[dict], samples, law: dict, warm=(), jit=()) -> dict:
             rec.admit_s(batch),
             batch.compass_launch,
             batch.compass_path,
+            batch.compass_status_deferred,
         )
         queued = rec.ends[1] - prepared[0]
         graded = s["step"] not in {*warm, *apart}

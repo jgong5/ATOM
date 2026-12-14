@@ -122,7 +122,14 @@ on `step_labels.admit_x`, prices what the forwards of every kind that admit spen
 beyond it, fitted on their `E` with their kind's law as a fixed part. Records
 on too few such forwards give `admit` null, so a run refuses a forward that
 admits a request rather than charge it nothing, and the report says why under
-`unfitted`.
+`unfitted`. Under `step_labels.ADMIT_PARK_ENV` `admit` takes a fourth feature,
+the tokens of the offload-tier loads the forward's DP group parked at its step
+(`ADMIT_PARK_FEATURES`, `step_labels.group_parked`), which a run reads off the
+loads it hands its workers.
+Under `step_labels.SAVE_POLL_ENV` the `prefill.E_out` law, fitted as
+always, gains `step_labels.SAVE_POLL_COLUMN` fitted on what it leaves of its labels
+(`_fit_save_poll`): the Store saves the forward's two previous forwards handed out,
+whose chunks' source-safe reports the engine loop applies in this poll.
 
 Under a launch provider that declares features (`launch_features`), a step it
 predicts otherwise than its line observed refuses, naming it; each host law
@@ -268,7 +275,9 @@ column `gather_pad_rows` in its place, the gather's pad rows alone, and
 `MOE_IMBALANCE_ENV`, `UNEVEN_ROWS_ENV`, `MOE_MIN_SPREAD_ENV`); `graph_tokens` and
 `graph_query_cached` add those prefill columns (`GRAPH_COLUMNS`) after
 `padding`, at any `dp`, to records stating their prefill buckets
-(`GRAPH_TOKENS_ENV`, `GRAPH_QUERY_CACHED_ENV`); `moe_select` ``insample`` makes each
+(`GRAPH_TOKENS_ENV`, `GRAPH_QUERY_CACHED_ENV`); `short_hinge` at a knee K adds
+the prefill column of that name, max(0, K - Sum N_Q), after the form's columns,
+the vector stating K as `short_knee` (`SHORT_HINGE_ENV`); `moe_select` ``insample`` makes each
 target decode rung adopt the MoE column its fit on all its steps prices nearest
 (`_moe_column`, `MOE_SELECT_ENV`), and ``fallback`` only each rung its records
 cannot hold out, which adopts none under the default rule; `moe_both` adds to
@@ -384,7 +393,18 @@ CONTEXT_PARALLEL = ("prefill_context_parallel_size", "decode_context_parallel_si
 #: Those a law cannot price at: the decode width is keyed in the law's engine
 #: config (`run.step_grid.keyed`), so a run at another width refuses it there.
 UNKEYED_CONTEXT_PARALLEL = ("prefill_context_parallel_size",)
-MAD_K = 3.5
+#: Scaled MADs past which a step's relative residual drops it (`_solve`).
+#: ``COMPASS_FIT_MAD_K`` sets it, 3.5 by default. Kimi-K3's prefill (12-02):
+#: whole 8192-token chunks dominate a record and fit within a 1.3% MAD, so at
+#: 3.5 every short prefill, whose device time the line through the chunks
+#: overstates by 30% or more, is dropped as an outlier and the intercept stays
+#: the chunks' (272 ms); at 8 they stay and the intercept falls to 146 ms.
+MAD_K_ENV = "COMPASS_FIT_MAD_K"
+MAD_K = float(os.environ.get(MAD_K_ENV) or 3.5)
+if not math.isfinite(MAD_K) or MAD_K <= 0:
+    raise ValueError(
+        f"{MAD_K_ENV}={os.environ.get(MAD_K_ENV)!r}: a positive number of MADs"
+    )
 #: A relative residual this small is never an outlier, however tight the rest.
 MAD_FLOOR = 0.01
 MAD_PASSES = 20
@@ -443,6 +463,10 @@ TOKENIZER_FEATURES = ("fixed", "tokens", "chars")
 #: What a forward that admits requests spends once, per prompt token past the
 #: prefix-cache hit and per token within it (`step_labels.admit_x`).
 ADMIT_FEATURES = ("admits", "uncached", "cached")
+#: `ADMIT_FEATURES` and the tokens of the offload-tier loads the forward's DP
+#: group parked at its step (`step_labels.admit_park_x`), under
+#: `step_labels.ADMIT_PARK_ENV`.
+ADMIT_PARK_FEATURES = (*ADMIT_FEATURES, "parked")
 #: The host segments that take a queue column (opt-in; unset: none),
 #: ``Q0:kind.segment,...`` (e.g. ``16:prefill.E,prefill.W_pre``), groups with
 #: their own Q0 joined by ``;`` (``16:prefill.E;64:prefill.E_out``): each
@@ -571,6 +595,10 @@ PHASE_COLUMNS = ("query_cached", "history", "query_square")
 #: prefill token graph.
 GRAPH_TOKENS_ENV = "COMPASS_FIT_GRAPH_TOKENS"
 GRAPH_QUERY_CACHED_ENV = "COMPASS_FIT_GRAPH_QUERY_CACHED"
+#: The prefill column `short_hinge` at this knee, in tokens (a positive whole
+#: number; unset or 0, none): a MoE prefill's floor below the chunk whose
+#: experts' rows fill a tile, its knee set from that roofline, not fitted.
+SHORT_HINGE_ENV = "COMPASS_FIT_SHORT_HINGE"
 #: `moe_imbalance`'s and `uneven_rows`' `min_spread`, `MOE_MIN_SPREAD` when unset.
 MOE_MIN_SPREAD_ENV = "COMPASS_FIT_MOE_MIN_SPREAD"
 MOE_MIN_SPREAD = 0.2
@@ -662,6 +690,11 @@ PROPOSE_QUERY_CACHED_ENV = "COMPASS_FIT_PROPOSE_QUERY_CACHED"
 #: 0.1%; at K = 2048 the 15-segment LOSO prefill MAE fell from 1.87% to 0.67%
 #: (wuhuikx/LLM-Booster#739, pre-registered).
 PREFILL_SHORT_ENV = "COMPASS_FIT_PREFILL_SHORT"
+#: The KDA prefill columns to leave out of a KDA model's prefill vector, comma
+#: separated (`_kda`): ``kda_pad_blocks`` folds the chunk padding, about a
+#: constant share of a chunk on each finishing row of whole-block prompts, into
+#: the per-row `kda_seqs` (#752's Kimi K-merge; Kimi-K3's laws, #4550).
+KDA_DROP_ENV = "COMPASS_FIT_KDA_DROP"
 #: The share of the routed experts past which a rung's median step's
 #: `moe_experts` count is saturated: past it the column barely moves with the
 #: group's tokens.
@@ -674,6 +707,7 @@ OPT_IN = (
     *GATHER_COLUMNS,
     *GRAPH_COLUMNS,
     "short",
+    "short_hinge",
 )
 
 
@@ -707,6 +741,8 @@ def _prefill_counts(
         counts += (sum_context(r) - sum_tokens(r),)
     if form == "cached_seqs":
         counts += (cached_seqs(r),)
+    if cols and cols.get("short_hinge"):
+        counts += (max(0, cols["short_hinge"] - sum_tokens(r)),)
     if dp > 1:
         if view.moe_rows is None:
             raise ValueError(
@@ -746,7 +782,8 @@ def _prefill_counts(
                 f"{where} states no kda counts, which a KDA model's law prices "
                 "prefill from; its record predates them"
             )
-        counts += columns
+        kept = _kda_kept(kda)
+        counts += tuple(c for f, c in zip(KDA, columns) if f in kept)
     if buckets:
         if (padding := token_padding(view, buckets)) is None:
             raise ValueError(
@@ -813,12 +850,22 @@ def _keep_peer_tail(options) -> bool:
     return True
 
 
-def _kda(options) -> bool:
-    """Whether the prefill vector adds `KDA`'s columns: as `options`' `kda`
-    states, False by default; `compass fit steps --model` sets it for a model
-    with KDA layers (`step_linear.kda_layers`). A fitted prefill step whose
-    view states no `kda` counts refuses (`_prefill_counts`)."""
-    return bool((options or {}).get("kda"))
+def _kda(options):
+    """The `KDA` columns the prefill vector adds, False for none: as `options`'
+    `kda` states, False by default (`compass fit steps --model` sets it for a
+    model with KDA layers, `step_linear.kda_layers`), True for all of them or
+    the columns themselves, less `kda_drop`'s (`KDA_DROP_ENV`). A fitted
+    prefill step whose view states no `kda` counts refuses (`_prefill_counts`)."""
+    kda = (options or {}).get("kda")
+    if not kda:
+        return False
+    drop = set((options or {}).get("kda_drop") or ())
+    return tuple(f for f in _kda_kept(kda) if f not in drop) or False
+
+
+def _kda_kept(kda) -> tuple:
+    """The `KDA` columns `kda`, `_kda`'s answer or True, keeps."""
+    return KDA if kda is True else tuple(f for f in KDA if f in kda)
 
 
 def _min_spread(cols) -> float | None:
@@ -856,12 +903,16 @@ def _columns(options, draft: bool = False) -> dict:
         "seqs_hinge": options.get("seqs_hinge") or None,
         **{f: bool(options.get(f)) for f in GRAPH_COLUMNS},
         "short": options.get("prefill_short") or None,
+        "short_hinge": options.get("short_hinge"),
     }
     short = cols["short"]
     if short is not None and (
         not isinstance(short, int) or isinstance(short, bool) or short < 1
     ):
         raise ValueError(f"prefill_short is {short!r}, not a positive token count")
+    knee = cols["short_hinge"]
+    if knee is not None and (type(knee) is not int or knee < 1):
+        raise ValueError(f"short_hinge's knee is {knee!r}, not a positive token count")
     if draft:
         return {f: None for f in cols} | {
             "row_padding": False,
@@ -948,6 +999,10 @@ def env_options(environ=None) -> dict:
         raise ValueError(f"{DECODE_SHARED_ENV}={shared} is not 0 or 1 (or moe_tokens)")
     elif _switch(env, DECODE_SHARED_ENV):
         out["decode_shared"] = True
+    if (knee := env.get(SHORT_HINGE_ENV) or "0") != "0":
+        if not knee.isdigit():
+            raise ValueError(f"{SHORT_HINGE_ENV}={knee} is not a whole number of tokens")
+        out["short_hinge"] = int(knee)
     if (gather := env.get(GATHER_ROWS_ENV)) == "pad":
         out["gather_rows"] = "pad"
     elif gather not in (None, "", "0", "1"):
@@ -1024,6 +1079,11 @@ def env_options(environ=None) -> dict:
                 f"{PREFILL_SHORT_ENV}={short} is not 0 or a positive token count"
             )
         out["prefill_short"] = int(short)
+    if drop := env.get(KDA_DROP_ENV):
+        names = tuple(d for d in drop.split(",") if d)
+        if unknown := [d for d in names if d not in KDA]:
+            raise ValueError(f"{KDA_DROP_ENV}: {unknown} are not KDA columns {KDA}")
+        out["kda_drop"] = names
     return out
 
 
@@ -1137,7 +1197,7 @@ def _features(
             if view.prefill:
                 key = "prefill"
                 where = f"{s.provenance['run']} step {s.step}"
-                shape = (form, dp, serial, draft or s.draft_s is not None, buckets)
+                shape = (form, dp, serial, draft or _drafted(s), buckets)
                 flags = (eager, cold, share, kda, cols)
                 counts = _prefill_counts(view, where, *shape, *flags)
                 if dp > 1 and not draft:
@@ -1205,6 +1265,43 @@ def _host_rows(samples, blocks: int = 0, launch_of=None) -> list[tuple]:
     return rows
 
 
+#: The host law `step_labels.SAVE_POLL_ENV` gives `step_labels.SAVE_POLL_COLUMN`:
+#: a producer's output prefill's `E_out`, the engine loop's poll after the
+#: forward.
+SAVE_POLL_SEGMENT = ("prefill", "E_out")
+
+
+def _with_save_poll(launch_of=None):
+    """`launch_of` (default: a sample's `launch`) with each sample's `save_q12`
+    under `step_labels.SAVE_POLL_COLUMN`."""
+    of = launch_of or (lambda s: s.launch)
+    return lambda s: {**of(s), step_labels.SAVE_POLL_COLUMN: s.save_q12}
+
+
+def _fit_save_poll(members, coef, adopted, weight, host) -> dict:
+    """`step_labels.SAVE_POLL_COLUMN`'s coefficient on `SAVE_POLL_SEGMENT`'s
+    labels `members` (`_host_rows`' rows) less the law just fitted on them
+    (`coef` on `HOST_FEATURES` and the `adopted` columns), by weighted least
+    squares with `weight` (None: each the same), at least 0; the law and its
+    other columns are kept as fitted, so the column takes only what they leave.
+    Added to `host`'s columns; returns the report's figures."""
+    n, k = len(members), len(HOST_FEATURES)
+    x = np.array([r[2] for r in members], dtype=float)
+    cols = np.array([[r[5][f] for f in adopted] for r in members], dtype=float)
+    price = x @ np.array(coef[:k]) + cols.reshape(n, len(adopted)) @ np.array(coef[k:])
+    q = np.array([r[5][step_labels.SAVE_POLL_COLUMN] for r in members], dtype=float)
+    w = np.ones(n) if weight is None else np.asarray(weight, dtype=float)
+    left = np.array([r[3] for r in members]) - price
+    den = float((w * q * q).sum())
+    c = max(0.0, float((w * q * left).sum()) / den) if den > 0 else 0.0
+    kind, segment = SAVE_POLL_SEGMENT
+    host.setdefault("columns", {}).setdefault(kind, {}).setdefault(segment, {})[
+        step_labels.SAVE_POLL_COLUMN
+    ] = c
+    column = step_labels.SAVE_POLL_COLUMN
+    return {"column": column, "coef": c, "samples": int((q > 0).sum())}
+
+
 def _host_price(host, kind, segment, x, launch) -> float | None:
     """What the host entry `host` prices a `kind` forward's `segment` at `x`
     that launched `launch`, its columns included; None with no law."""
@@ -1214,13 +1311,19 @@ def _host_price(host, kind, segment, x, launch) -> float | None:
     return None if c is None else float(np.dot(c, x)) + priced
 
 
-def _admit_rows(samples, host, launch_of=None) -> list[tuple]:
+def _admit_rows(samples, host, launch_of=None, park=False) -> list[tuple]:
     """(`admit_x` of admitted, `E` its kind's law prices, `E`) per sample
     that admits requests, has a positive `E` and a kind with an `E` law;
-    `launch_of` as `_host_rows` takes it."""
+    `launch_of` as `_host_rows` takes it. With `park`, `admit_park_x` of
+    admitted and the sample's `parked` in place of `admit_x`."""
     of = launch_of or (lambda s: s.launch)
+    x = (
+        (lambda s: step_labels.admit_park_x(s.admitted, s.parked))
+        if park
+        else (lambda s: step_labels.admit_x(s.admitted))
+    )
     return [
-        (step_labels.admit_x(s.admitted), base, s.host["E"])
+        (x(s), base, s.host["E"])
         for s in samples
         if s.admitted[0]
         and s.host.get("E", 0) > 0
@@ -1351,6 +1454,9 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
                 },
             }
 
+    save_poll = step_labels.save_poll_on()
+    if save_poll:
+        launch_of = _with_save_poll(launch_of)
     # One run holds out spans of its own steps to choose its launch columns.
     one = len({s.provenance["run"] for s in kept}) == 1
     rows = _host_rows(kept, RUN_BLOCKS if one else 0, launch_of)
@@ -1404,11 +1510,19 @@ def fit_host(samples, queue=None) -> tuple[dict, dict]:
             if adopted:
                 c = dict(zip(adopted, coef[len(HOST_FEATURES) :]))
                 host.setdefault("columns", {}).setdefault(kind, {})[segment] = c
+            if save_poll and (kind, segment) == SAVE_POLL_SEGMENT:
+                weight = weighed.get("weight")
+                poll = _fit_save_poll(members, coef, adopted, weight, host)
+                figures = figures | {"save_poll": poll}
             report[f"{kind}.{segment}"] = fitted | figures
     _fit_dummy(samples, launch, graphs, host, report, queue)
-    a, base, labels = list(zip(*_admit_rows(kept, host, launch_of))) or [(), (), ()]
+    park = step_labels.admit_park_on()
+    rows = _admit_rows(kept, host, launch_of, park)
+    a, base, labels = list(zip(*rows)) or [(), (), ()]
     try:
-        host["admit"], report["admit"] = _host_law(a, labels, ADMIT_FEATURES, base)
+        host["admit"], report["admit"] = _host_law(
+            a, labels, ADMIT_PARK_FEATURES if park else ADMIT_FEATURES, base
+        )
     except (ValueError, QhullError) as e:
         host["admit"] = None  # a run refuses a forward that admits a request
         report["unfitted"]["admit"] = str(e).splitlines()[0]
@@ -2242,16 +2356,27 @@ def fit_hops(intakes, clients) -> tuple[dict, dict]:
 OFFLOAD_WORKER = re.compile(
     r"offload worker rank=(\d+):.*? chunk=(\d+) gpu_staging_chunk_bytes=(\d+)"
 )
-#: ATOM's per-copy line under `OFFLOAD_PROFILE`: the chunks it copied and the
-#: milliseconds the worker thread spent on it.
+#: ATOM's per-copy line under `OFFLOAD_PROFILE`: the rank that copied, the
+#: chunks it copied and the milliseconds the worker thread spent on it.
 OFFLOAD_COPY = re.compile(
-    r"\[OFFLOAD-(SAVE|LOAD)-PROF\] .*? chunks=(\d+) .*? total_ms=([\d.]+)"
+    r"\[OFFLOAD-(SAVE|LOAD)-PROF\] rank=(\d+) .*? chunks=(\d+) .*? total_ms=([\d.]+)"
 )
 OFFLOAD_PERF = "[OFFLOAD-PERF] "
+#: ATOM's Kimi-K3 offload worker line saying its state tier is up, naming its
+#: rank, and its state codec's line stating a rank's image bytes.
+STATE_TIER_UP = re.compile(r"kimi_k3 offload: state tier up, .*? rank=(\d+),")
+STATE_ENTRY = re.compile(r"state offload: entry_bytes=(\d+) ")
+#: The state tier's per-copy line under `OFFLOAD_PROFILE`: whether the copy
+#: stored or hit, and the milliseconds the tier's thread spent on it.
+STATE_COPY = re.compile(
+    r"\[OFFLOAD-STATE-(SAVE|LOAD)-PROF\] .*? (?:stored|hit)=(\d) .*? total_ms=([\d.]+)"
+)
+#: The state tier's line for a load that waited for its lane.
+STATE_LANE_WAIT = re.compile(r"state offload: a state load waited (\d+)ms for its lane")
 #: The Mooncake Store worker's start line, with the fields its entry matches
 #: against a deployment; ``nic`` names the protocol, or under rdma the NIC.
 STORE_WORKER = re.compile(
-    r"Mooncake Store offload worker rank=\d+ world=(?P<world>\d+): .*? "
+    r"Mooncake Store offload worker rank=(?P<rank>\d+) world=(?P<world>\d+): .*? "
     r"nic=(?P<nic>\S+) .*? chunk=(?P<chunk_tokens>\d+) chunk_bytes=(?P<chunk_bytes>\d+) "
     r".*? save_slots=(?P<save_slots>\d+) load_slots=(?P<load_slots>\d+) "
     r".*? save_workers=(?P<save_workers>\d+) load_workers=(?P<load_workers>\d+)"
@@ -2266,6 +2391,10 @@ STORE_LAWS = {
     "LOAD-PROF": ("load_s", "chunks", "total_ms", ("get_ms", "unpack_ms")),
     "LOOKUP": ("lookup_s", "keys", "elapsed_ms", ()),
 }
+#: The entry's fields a pipelined prefill's ranks may each state apart, the
+#: server's `atom.compass.kv.mooncake_store_server.PER_RANK`; stated here, as
+#: this package imports nothing from the engine.
+STORE_PER_RANK = ("chunk_bytes", "save_slots", "load_slots", "store_s", "load_s")
 
 
 def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
@@ -2277,11 +2406,25 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
     and ``tensor_parallel_size`` how many workers logged; logs that differ in
     any refuse. ``store_s`` and ``load_s`` are fitted by the host-law solver on
     each copy that moved a chunk: the worker thread's seconds for it on
-    ``(1, chunks)``. ``lookup_s`` is fitted on the scheduler's counters, which
+    ``(1, chunks)``. A pipeline's ranks (every stage's, ``rank`` = ``pp_rank x
+    tp + tp_rank``) log their own stage's chunk bytes: where they differ, the
+    entry states ``chunk_bytes`` a rank, in rank order, and ``store_s`` and
+    ``load_s`` each rank's own, fitted on its copies' lines (``rank=``), and
+    logs that also keep a state tier refuse. ``lookup_s`` is fitted on the scheduler's counters, which
     it logs a minute apart: per minute with a lookup, the seconds its lookups
     took on ``(lookups, chunks)``, chunks counted as the prompt tokens they
     asked over the chunk size. The entry's ``fit`` holds the logs and the
     report.
+
+    Logs whose workers keep Kimi-K3's state tier give the entry's state fields
+    (`atom.compass.kv.lmcache_offload.STATE_FIELDS`) too, and logs that differ
+    in whether they keep one, or in a rank's image bytes, refuse:
+    ``state_bytes`` is the image each state codec logs, and ``state_store_s``
+    and ``state_load_s`` the p50 seconds of the state tier's copies that stored
+    or hit, by its profile lines. Logs that time no state copy of a kind price
+    it on the KV law of that kind at the image's bytes in chunks, which the
+    report names as its source, with the state loads' lane waits the logs
+    state for comparison.
 
     Logs of the Mooncake Store's workers give its ``mooncake_store`` entry
     instead (`_fit_store`), with the master's flags `master`, as argv, and the
@@ -2290,14 +2433,24 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
         return _fit_store(logs, master, capacity_bytes)
     if master is not None or capacity_bytes is not None:
         raise ValueError("lmcache_offload's logs state no Store master or owners")
-    workers, copies, lookups = {}, {"SAVE": [], "LOAD": []}, []
+    workers, copies, lookups = {}, {"SAVE": {}, "LOAD": {}}, []
+    states, state_copies, waits = {}, {"SAVE": [], "LOAD": []}, []
     for log in logs:
         perf = []
         for line in Path(log).read_text(errors="replace").splitlines():
             if m := OFFLOAD_WORKER.search(line):
                 workers.setdefault(log, {})[int(m[1])] = (int(m[2]), int(m[3]))
-            elif (m := OFFLOAD_COPY.search(line)) and int(m[2]):
-                copies[m[1]].append((1, int(m[2]), float(m[3]) * 1e-3))
+            elif (m := OFFLOAD_COPY.search(line)) and int(m[3]):
+                row = (1, int(m[3]), float(m[4]) * 1e-3)
+                copies[m[1]].setdefault(int(m[2]), []).append(row)
+            elif m := STATE_TIER_UP.search(line):
+                states.setdefault(log, [set(), set()])[0].add(int(m[1]))
+            elif m := STATE_ENTRY.search(line):
+                states.setdefault(log, [set(), set()])[1].add(int(m[1]))
+            elif (m := STATE_COPY.search(line)) and int(m[2]):
+                state_copies[m[1]].append(float(m[3]) * 1e-3)
+            elif m := STATE_LANE_WAIT.search(line):
+                waits.append(float(m[1]))
             elif OFFLOAD_PERF in line:
                 said = line.partition(OFFLOAD_PERF)[2].partition(" | ")[0]
                 perf.append(json.loads(said))
@@ -2307,35 +2460,106 @@ def fit_offload(logs, master=None, capacity_bytes=None) -> tuple[dict, dict]:
                 lookups.append(
                     (d["lookup_n"], d["lookup_prompt_tokens"], d["lookup_us"])
                 )
-    stated = {
-        (len(ranks), *geometry)
-        for ranks in workers.values()
-        for geometry in ranks.values()
-    }
-    if len(stated) != 1 or len(workers) != len(logs):
+    stated = {tuple(sorted(ranks.items())) for ranks in workers.values()}
+    ranks = dict(min(stated, default=()))  # rank -> (chunk, chunk bytes)
+    chunks = {chunk for chunk, _ in ranks.values()}
+    sizes = [size for _, size in ranks.values()]
+    apart = len(set(sizes)) > 1  # a pipeline's stages
+    if (
+        len(stated) != 1
+        or len(workers) != len(logs)
+        or len(chunks) != 1
+        or (apart and list(ranks) != list(range(len(ranks))))
+    ):
         raise ValueError(
-            f"the logs state (workers, chunk, chunk bytes) {sorted(stated)}, and "
-            f"{len(logs) - len(workers)} state none; an entry is fitted on one"
+            f"the logs state (rank, (chunk, chunk bytes)) {sorted(stated)}, and "
+            f"{len(logs) - len(workers)} state none; an entry is fitted on one "
+            "chunk, and on ranks 0 to N-1 where they differ"
         )
-    [(tp, chunk, chunk_bytes)] = sorted(stated)
+    [chunk] = sorted(chunks)
     entry = {
         "chunk_size": chunk,
-        "tensor_parallel_size": tp,
-        "chunk_bytes": chunk_bytes,
+        "tensor_parallel_size": len(ranks),
+        "chunk_bytes": sizes if apart else sizes[0],
     }
     report = {}
     for name, kind in (("store_s", "SAVE"), ("load_s", "LOAD")):
-        rows = np.array(copies[kind], dtype=np.float64).reshape(-1, 3)
-        entry[name], report[name] = _host_law(
-            rows[:, :2], rows[:, 2], ["fixed", "chunks"]
+        each = copies[kind]
+        entry[name], report[name] = _copy_law(
+            [r for rows in each.values() for r in rows]
         )
+        if apart:
+            fits = [_copy_law(each.get(r, [])) for r in ranks]
+            entry[name] = [term for term, _ in fits]
+            report[name]["ranks"] = [rep for _, rep in fits]
     rows = np.array(lookups, dtype=np.float64).reshape(-1, 3)
     x = np.column_stack([rows[:, 0], rows[:, 1] / chunk])
     entry["lookup_s"], report["lookup_s"] = _host_law(
         x, rows[:, 2] * 1e-6, ["lookups", "chunks"]
     )
+    if states:
+        if apart:
+            raise ValueError(
+                "the logs' ranks state chunk bytes a rank, as a pipeline's "
+                "stages do, and a state tier is fitted at pipeline width 1"
+            )
+        _fit_state(entry, report, logs, states, state_copies, waits)
     entry["fit"] = {"logs": [str(log) for log in logs], **report}
     return entry, report
+
+
+def _copy_law(rows) -> tuple[list, dict]:
+    """A copy law ``[fixed, per chunk]`` and its report, fitted by the host-law
+    solver on `rows`, each ``(1, chunks, seconds)``."""
+    rows = np.array(rows, dtype=np.float64).reshape(-1, 3)
+    return _host_law(rows[:, :2], rows[:, 2], ["fixed", "chunks"])
+
+
+def _fit_state(entry, report, logs, states, copies, waits) -> None:
+    """`fit_offload`'s state fields, into `entry` and `report`, from the logs'
+    `states` (per log, the ranks whose state tier came up and the image bytes
+    its codecs logged), the state copies' seconds by kind, `copies`, and the
+    state loads' lane waits in milliseconds, `waits`."""
+    stated = {(len(ranks), tuple(sorted(images))) for ranks, images in states.values()}
+    if len(states) != len(logs) or len(stated) != 1:
+        raise ValueError(
+            f"the logs state (state tiers, image bytes) {sorted(stated)}, and "
+            f"{len(logs) - len(states)} keep no state tier; an entry is fitted "
+            "on one"
+        )
+    [(ranks, images)] = sorted(stated)
+    if ranks != entry["tensor_parallel_size"] or len(images) != 1:
+        raise ValueError(
+            f"{ranks} of the {entry['tensor_parallel_size']} workers keep a state "
+            f"tier, of image bytes {list(images)}: an entry is fitted on every "
+            "rank's one image"
+        )
+    [entry["state_bytes"]] = images
+    chunks = entry["state_bytes"] / entry["chunk_bytes"]
+    for name, kind, law in (
+        ("state_store_s", "SAVE", "store_s"),
+        ("state_load_s", "LOAD", "load_s"),
+    ):
+        if seconds := copies[kind]:
+            p10, p50, p90 = np.percentile(seconds, [10, 50, 90]).tolist()
+            entry[name] = p50
+            report[name] = {
+                "source": f"OFFLOAD-STATE-{kind}-PROF",
+                "samples": len(seconds),
+                "p10": p10,
+                "p90": p90,
+            }
+        else:
+            fixed, per_chunk = entry[law]
+            entry[name] = fixed + per_chunk * chunks
+            report[name] = {"source": law, "chunks": chunks}
+    if waits:
+        p50, p90 = np.percentile(waits, [50, 90]).tolist()
+        report["state_load_s"]["lane_waits_ms"] = {
+            "lines": len(waits),
+            "p50": p50,
+            "p90": p90,
+        }
 
 
 def _fit_store(logs, master, capacity_bytes) -> tuple[dict, dict]:
@@ -2346,14 +2570,23 @@ def _fit_store(logs, master, capacity_bytes) -> tuple[dict, dict]:
     ``protocol`` ``rdma`` where it names a NIC; logs that differ in any refuse.
     Each law of `STORE_LAWS` is fitted by the host-law solver on its lines'
     seconds over ``(1, count)``: ``store_s`` and ``load_s`` on each copy with
-    ``status=ok``, ``lookup_s`` on each lookup's call, per key it asked. The
-    report keeps each copy's parts apart, their p50 and p90 milliseconds."""
+    ``status=ok``, ``lookup_s`` on each lookup's call, per key it asked; a law
+    no line times is left out and named under the report's ``unfitted``: the
+    scheduler's lookup lines are DEBUG-only, so a calibration record at INFO
+    times no ``lookup_s``, and a run refuses the law until it is stated. The
+    report keeps each copy's parts apart, their p50 and p90 milliseconds.
+
+    A pipelined prefill's ranks (``world`` of them, every stage's) differ in
+    the fields `STORE_PER_RANK` names, as each stage holds other layers: where
+    they do, the entry states each such field a rank, in rank order, and
+    ``store_s`` and ``load_s`` each rank's own, fitted on its copies' lines
+    (``rank=``). Ranks that agree give the entry as before."""
     if master is None or capacity_bytes is None:
         raise ValueError(
             "no log states the Store master's flags or its owners' bytes: give "
             "--master-flags and --capacity-bytes"
         )
-    stated, rows, parts = {}, {}, {}
+    stated, rows, parts, ranked = {}, {}, {}, {}
     for log in logs:
         for line in Path(log).read_text(errors="replace").splitlines():
             if m := STORE_WORKER.search(line):
@@ -2366,20 +2599,65 @@ def _fit_store(logs, master, capacity_bytes) -> tuple[dict, dict]:
                 # A failed copy is not priced; other lookup lines time no call.
                 if said.get("status", "ok") == "ok" and took in said:
                     seconds = float(said[took]) * 1e-3
-                    rows.setdefault(law, []).append((1, int(said[count]), seconds))
+                    row = (1, int(said[count]), seconds)
+                    rows.setdefault(law, []).append(row)
+                    if "rank" in said:
+                        ranked.setdefault((law, int(said["rank"])), []).append(row)
                     for part in kept:
                         parts.setdefault(part, []).append(float(said[part]))
-    matched = sorted(set().union(*stated.values()))
-    if len(matched) != 1 or len(stated) != len(logs):
+    # Each rank's fields, which every log must state alike.
+    by_rank = {}
+    for log, lines in stated.items():
+        for line in lines:
+            fields = dict(line)
+            by_rank.setdefault(fields.pop("rank"), set()).add(
+                tuple(sorted(fields.items()))
+            )
+    shared = sorted({f for fs in by_rank.values() for line in fs for f, _ in line})
+    common = {
+        f: {dict(line)[f] for fs in by_rank.values() for line in fs} for f in shared
+    }
+    apart = sorted(f for f, values in common.items() if len(values) > 1)
+    world = common.get("world", set())
+    ranks = sorted(by_rank)
+    if (
+        len(stated) != len(logs)
+        or any(len(fs) != 1 for fs in by_rank.values())
+        or len(world) != 1
+        or set(apart) - set(STORE_PER_RANK)
+        or (apart and ranks != list(range(next(iter(world)))))
+    ):
+        matched = sorted({line for fs in by_rank.values() for line in fs})
         raise ValueError(
             f"the logs' Store workers state {[dict(s) for s in matched]}, "
             f"and {len(logs) - len(stated)} state none; an entry is fitted on one"
         )
-    [fields] = matched
-    entry, report = dict(fields), {}
-    for law, count, _, kept in STORE_LAWS.values():
+    entry = {f: next(iter(v)) for f, v in common.items() if f not in apart}
+    for f in apart:  # a pipelined prefill's: one a rank
+        entry[f] = [dict(next(iter(by_rank[r])))[f] for r in ranks]
+    report = {}
+    for line, (law, count, _, kept) in STORE_LAWS.items():
         x = np.array(rows.get(law, []), dtype=np.float64).reshape(-1, 3)
+        if not len(x):
+            why = f"no [OFFLOAD-{line}] line in the logs"
+            report.setdefault("unfitted", {})[law] = why
+            continue
         entry[law], report[law] = _host_law(x[:, :2], x[:, 2], ["fixed", count])
+        if apart and law in STORE_PER_RANK:
+            each = [
+                _host_law(
+                    np.array(ranked.get((law, r), []), dtype=np.float64).reshape(-1, 3)[
+                        :, :2
+                    ],
+                    np.array(ranked.get((law, r), []), dtype=np.float64).reshape(-1, 3)[
+                        :, 2
+                    ],
+                    ["fixed", count],
+                )
+                for r in ranks
+            ]
+            entry[law] = [term for term, _ in each]
+            report[law]["ranks"] = [rep for _, rep in each]
         for part in kept:
             p50, p90 = np.percentile(parts[part], [50, 90]).tolist()
             report[law][part] = {"p50": p50, "p90": p90}
@@ -3612,14 +3890,15 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         for k, v in c.items():
             cut[k] = cut.get(k, 0) + v
     prefill = list(HISTORY if form == "history" else PREFILL)
-    prefill += ["cached_seqs"] * (form == "cached_seqs") + ["moe_rows"] * (dp > 1)
+    prefill += ["cached_seqs"] * (form == "cached_seqs")
+    prefill += ["short_hinge"] * bool(cols["short_hinge"]) + ["moe_rows"] * (dp > 1)
     prefill += ["serial_moe_rows"] * serial + ["cold_peer_rows"] * cold
     gathered = _gathered(cols)
     prefill += gathered
-    if draft or any(s.draft_s is not None for s in samples):
+    if draft or any(_drafted(s) for s in samples):
         prefill += ["seqs", *["seqs_over"] * bool(cols.get("seqs_hinge")), "out"]
     prefill += list(PEER_SHARE) * share
-    prefill += list(KDA) * kda
+    prefill += list(_kda_kept(kda)) if kda else []
     prefill += ["padding"] * bool(buckets)
     prefill += [f for f in GRAPH_COLUMNS if cols[f]]
     prefill += list(EAGER_DUMMY) * eager
@@ -3819,6 +4098,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                     vector["kda_chunk"] = KDA_CHUNK
                 if cols["short"]:
                     vector["short_tokens"] = cols["short"]
+                if cols["short_hinge"]:
+                    vector["short_knee"] = cols["short_hinge"]
                 if gathered:
                     vector["ranks"] = dp
                 if (spread := _min_spread(cols)) is not None:
@@ -3871,6 +4152,86 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     return law, report
 
 
+def fit_copy_contention(
+    samples, extra, options, law: dict, tracked, directories
+) -> tuple[dict, dict]:
+    """The prefill vector's ``copy_contention`` (`copy_contention.LAW_KEY`) for
+    the copy kinds `tracked`, with `law`, fitted on `samples`, held fixed, and
+    its report: `copy_contention.fit` over every prefill step of `samples` and
+    of `extra`, records only this fit prices (``--contention-run``), each
+    step's label (less its draft-KV pass, as `fit` labels it) against each
+    rank's row priced by the law's prefill vector, plus its contention over
+    the copies its record states on that rank (`copy_contention.record_copies`,
+    from the record directory `directories` names by run). The rows are
+    `fit`'s, under the same `options`, the eager and serial columns as
+    `samples` give them."""
+    from atom.compass.backends import copy_contention
+
+    if not law.get("prefill"):
+        raise ValueError(
+            "copy contention prices the prefill vector, and none was fitted"
+        )
+    form, dp = _options(options)
+    grouping = {
+        "serial": _serial(samples, options),
+        "routing": _routing(options),
+        "buckets": _buckets(options),
+        "eager": _eager_dummies(samples, options),
+        "cold": _cold(options),
+        "share": _share(options),
+        "kda": _kda(options),
+        "cols": _columns(options),
+    }
+    names = list(law["prefill"]["coefficients"])
+    coef = np.array(
+        [law["prefill"]["coefficients"][n] for n in names], dtype=np.float64
+    )
+    every = [
+        (
+            s
+            if s.draft_kv_s is None
+            else dataclasses.replace(s, device_s=s.device_s - s.draft_kv_s)
+        )
+        for s in [*samples, *extra]
+    ]
+    steps, per_run = [], {}
+    for run, ranks in _runs(every, dp).items():
+        copies = copy_contention.record_copies(directories[run], tracked)
+        got, _, _ = _groups(ranks, form, **grouping)
+        n = 0
+        for group in got:
+            first = next(iter(group.values()))
+            if first[0] != "prefill":
+                continue
+            priced = []
+            for rank, row in group.items():
+                x = np.asarray(row[1], dtype=np.float64)
+                if len(x) != len(coef):
+                    raise ValueError(
+                        f"{run} step {first[3]}: a prefill row of {len(x)} features "
+                        f"against the law's {len(coef)} ({', '.join(names)})"
+                    )
+                price = float(x @ coef)
+                bytes_ = copy_contention.record_columns(copies, rank, first[3], price)
+                priced.append((price, bytes_ or {}))
+            steps.append((first[2], priced))
+            n += 1
+        per_run[str(directories[run])] = n
+    if not steps:
+        raise ValueError("no prefill step to fit copy contention on")
+    rates, how = copy_contention.fit(steps, tuple(tracked))
+    entry = {
+        "seconds_per_byte": dict(zip(tracked, rates)),
+        "fit": {"steps": len(steps), "records": per_run, **how},
+    }
+    report = {
+        "kinds": list(tracked),
+        "ms_per_gb": {k: v * 1e12 for k, v in zip(tracked, rates)},
+        **entry["fit"],
+    }
+    return entry, report
+
+
 def _draft_options(options, serial: bool) -> dict:
     """`options` for the draft law, which adds no padding, and adopts no MoE
     column at `dp` 1; above it, over `draft_moe_routing`, the drafter's own
@@ -3885,9 +4246,18 @@ def _draft_options(options, serial: bool) -> dict:
     return {**drafted, "form": "base"} if serial else drafted
 
 
+def _drafted(s) -> bool:
+    """Whether the step of `s` ran a draft: it has a draft label, or a draft-KV
+    label alone (an output prefill of a drafter that proposes nothing,
+    `step_labels.context_only`)."""
+    return s.draft_s is not None or s.draft_kv_s is not None
+
+
 def _draft_samples(samples, middle: bool = False) -> list:
     """The samples the draft law's prefill and decode vectors are fitted on,
-    each labelled with its draft label (`_draft_kv`). Under an EAGLE3 drafter
+    each labelled with its draft label (`_draft_kv`): those with a draft
+    label, and an output prefill with a draft-KV label but none, a drafter's
+    that proposes nothing (`step_labels.context_only`). Under an EAGLE3 drafter
     whose records time its passes, only the middle chunks: its decodes' and
     output prefills' drafts are its passes and the rest of their draft. With
     `middle` (`DRAFT_MIDDLE_ENV`) no output prefill holding a draft-KV label
@@ -3903,7 +4273,7 @@ def _draft_samples(samples, middle: bool = False) -> list:
             passes_s=None,
         )
         for s in samples
-        if s.draft_s is not None
+        if (s.draft_s is not None or s.view.prefill and s.draft_kv_s is not None)
         and _draft_kv(s) > 0
         and not (serial and (s.passes_s or s.view.produces_output))
         and not (
@@ -4520,13 +4890,15 @@ def host_held_out(samples) -> dict:
         host = fit_host(others)[0]
         admit = host.get("admit")
         mine = [s for s in samples if s.provenance["run"] == run]
+        of = _with_save_poll() if step_labels.save_poll_on() else None
         rows = [
             (f"{kind} {segment}", _host_price(host, kind, segment, x, launch), seconds)
-            for kind, segment, x, seconds, _, launch in _host_rows(mine)
+            for kind, segment, x, seconds, _, launch in _host_rows(mine, launch_of=of)
         ]
+        park = bool(admit) and len(admit) == len(ADMIT_PARK_FEATURES)
         rows += [
             ("admit E", admit and base + float(np.dot(admit, a)), e)
-            for a, base, e in _admit_rows(mine, host)
+            for a, base, e in _admit_rows(mine, host, park=park)
         ]
         for band, price, seconds in rows:
             if seconds > 0:
@@ -4705,7 +5077,10 @@ def offload_main(argv) -> None:
     entry, report = fit_offload(args.logs, args.master_flags, args.capacity_bytes)
     Path(args.out).write_text(json.dumps(entry) + "\n")
     for name, fit in report.items():
-        print(f"{name}: {json.dumps(entry[name])} {json.dumps(fit)}")
+        if name == "unfitted":  # the laws no log line times, each with why
+            print(f"unfitted: {json.dumps(fit)}")
+        else:
+            print(f"{name}: {json.dumps(entry.get(name))} {json.dumps(fit)}")
 
 
 def _records_parser(prog: str, description: str) -> argparse.ArgumentParser:
@@ -4840,7 +5215,7 @@ def figures_main(argv) -> None:
     samples, _, options, _ = _labelled(args)
     options["draft_moe_routing"] = _law_routing(law.get("draft", {}))
     fitted_with = (law.get("prefill") or {}).get("coefficients", {})
-    options["kda"] = any(f in fitted_with for f in KDA)
+    options["kda"] = tuple(f for f in KDA if f in fitted_with) or False
     given = {s.provenance["run"] for s in samples}
     if differ := sorted(given ^ set(runs)):
         raise ValueError(

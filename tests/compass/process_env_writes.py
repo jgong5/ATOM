@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+"""Compass's process-environment writes outside ``atom/process_env.py``, by
+``<path>::<function>``, each with why it is not ``process_env``'s.
+
+``tests/test_process_env_rule.py`` (ROCm/ATOM#4049) passes a write made in a
+function named here; one anywhere else in ``atom/`` still fails it. A write
+is either set once where a Compass process starts, before its work (as a
+``setup_*`` function is), or set for one call and put back after it (as
+``scoped_env`` is), or made in a device-free capture's own child process."""
+
+_ENTRY = "set once where this Compass process starts, before its work"
+_SCOPED = "set for one call and put back after it"
+_CAPTURE = (
+    "a device-free capture's own child process: the declared device, arch and "
+    "rank, for libraries that read them from the environment as they import "
+    "(aiter, Triton, torch.distributed), set before any of them loads"
+)
+
+COMPASS_WRITES = {
+    "atom/compass/advice/check.py::_env": (
+        f"{_SCOPED}: a check side's variables, the saved environment restored"
+    ),
+    "atom/compass/bench/measure.py::main": f"{_ENTRY}: the GPU it measures on",
+    "atom/compass/bench/ops.py::main": (
+        f"{_ENTRY}: the GPU it measures on; its named variables {_SCOPED}"
+    ),
+    "atom/compass/bench/ops.py::plan.measure_round": _SCOPED,
+    "atom/compass/bench/ops.py::_capture": _SCOPED,
+    "atom/compass/bench/ops.py::_measured": _SCOPED,
+    "atom/compass/capture/driverless.py::install": _CAPTURE,
+    "atom/compass/capture/driverless.py::_declare_arch": _CAPTURE,
+    "atom/compass/capture/driverless.py::import_aiter_on": _CAPTURE,
+    "atom/compass/capture/driverless.py::group": _CAPTURE,
+    "atom/compass/capture/forward.py::_mono.building.real": _SCOPED,
+    "atom/compass/drive/bundle.py::_deployed": _SCOPED,
+    "atom/compass/drive/bundle.py::_environment": (
+        f"{_ENTRY}: the recorded environment a bundle's replay runs under"
+    ),
+    "atom/compass/drive/run.py::main": f"{_ENTRY}: a check side's variables",
+    "atom/compass/drive/runfile.py::_picked": _SCOPED,
+    "atom/compass/drive/sweep.py::send": (
+        f"{_ENTRY}: the TBO variables its plan reads off this process"
+    ),
+    "atom/compass/run/__init__.py::engine": (
+        "the simulated engine's clock file while its runtime is built, deleted "
+        "when the build ends (`_named`)"
+    ),
+    "atom/compass/run/__init__.py::_named": "that clock file's deletion",
+    "atom/compass/run/__init__.py::tokenizer": (
+        f"{_ENTRY}: a simulated server's tokenizer parallelism, which the "
+        "tokenizers library reads at each call"
+    ),
+    "atom/compass/run/__main__.py::<module>": f"{_ENTRY}: its run file",
+    "atom/compass/runner/overrides.py::start_on_host": (
+        "a simulated rank on the host: the rendezvous address "
+        "torch.distributed's init reads from the environment"
+    ),
+    "atom/entrypoints/openai/api_server.py::main": (
+        "the server's --compass-run and --compass-clock-endpoint, set at its "
+        "entrypoint for the engine processes it starts"
+    ),
+}

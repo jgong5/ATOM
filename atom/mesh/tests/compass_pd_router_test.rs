@@ -105,6 +105,7 @@ async fn a_pd_request_is_held_and_restamped_at_ingress_relay_and_stream() {
             decode_urls: vec![],
             prefill_policy: None,
             decode_policy: None,
+            encode: Default::default(),
         },
         prepare_pool: PreparePoolConfig {
             queue_timeout_ms: DEADLINE_MS,

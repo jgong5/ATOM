@@ -104,7 +104,8 @@ def test_a_scripted_run_gives_each_lp_the_same_reply_bytes_through_both_sides(
         for select in SIDES.values()
     ]
     assert sides[0] == sides[1]
-    assert all(f[-1].startswith(b'{"G":"+inf"') for f in sides[1][1].values())
+    # Every LP read the finish, in the binary frame its bind chose.
+    assert all(decode(f[-1])[1] == float("inf") for f in sides[1][1].values())
 
 
 def _a_connection_ends_inside_a_frame(served, select):

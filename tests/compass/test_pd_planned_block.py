@@ -82,12 +82,14 @@ print(json.dumps({"entry_bytes": plan.entry_bytes[plan.paged_class],
 """
 
 
-def publish(out_dir, name: str, block: int, tp: int = 1, image: int = 0) -> None:
+def publish(
+    out_dir, name: str, block: int, tp: int = 1, image: int = 0, **more
+) -> None:
     """Publish engine `name`'s planned block, and the state image its lmcache
     saves carry, as its runner does."""
     now = pathlib.Path(out_dir) / compass_run.NOW_FILE.format(name)
     path = compass_run._block_file(now)
-    compass_run.publish_transfer(path, block, tp, image_bytes=image)
+    compass_run.publish_transfer(path, block, tp, image_bytes=image, **more)
 
 
 @pytest.fixture
@@ -198,7 +200,7 @@ def test_a_transferred_block_is_the_paged_entry_atom_planned(
 def test_sides_that_plan_different_blocks_refuse_naming_both(served, tmp_path, role):
     served()
     publish(tmp_path, "engine-P", 1835008, tp=1)
-    publish(tmp_path, "engine-D", 917504, tp=2)
+    publish(tmp_path, "engine-D", 917504, tp=2, heads_tp=1)
     with pytest.raises(
         ValueError,
         match="engine-D at TP 2 plans a KV block of 917504 B and engine-P at TP 1 "
@@ -207,20 +209,114 @@ def test_sides_that_plan_different_blocks_refuse_naming_both(served, tmp_path, r
         _connector(role)
 
 
-@pytest.mark.parametrize("decode, refused", [(1000, None), (900, "900 B and ")])
-def test_decode_prices_each_prefill_stage_at_the_block_that_stage_planned(
-    served, tmp_path, decode, refused
+#: A TP1 prefill's four stages, 600 + 600 + 600 + 1200 B a block, of which a
+#: decode at heads TP 4 holds its heads of the 2400 B split by head and all
+#: 600 B of the rest: 1200 B a rank, 4800 B over its four, which the stages'
+#: writes carry in proportion to their blocks.
+CUT_STAGES = [600, 600, 600, 1200]
+CUT_WRITES = [960, 960, 960, 1920]
+
+
+@pytest.mark.parametrize(
+    "decode, outcome",
+    [
+        ({"block": 1200}, CUT_WRITES),
+        # Under DP attention every rank holds every head: no cut.
+        ({"block": 1200, "heads_tp": 1}, "1200 B and "),
+        # Below a quarter of the prefill's block, or above all of it.
+        ({"block": 749}, "749 B and "),
+        ({"block": 3001}, "3001 B and "),
+        # All of it on each rank, no region split by head (an MLA latent, a
+        # DCP slice): the four ranks receive four of it.
+        ({"block": 3000}, [4 * b for b in CUT_STAGES]),
+    ],
+    ids=["cut", "dp-attention", "below-a-quarter", "above-the-whole", "whole"],
+)
+def test_a_decode_that_cuts_kv_heads_out_of_a_tp1_prefill_receives_its_ranks_blocks(
+    served, tmp_path, decode, outcome
 ):
-    served(machine=DP_MACHINE, **{compass_run.PREFILL_PP: 2})
-    publish(tmp_path, "engine-P-pp0", 600)
-    publish(tmp_path, "engine-P-pp1", 400)
-    publish(tmp_path, "engine-D", decode)
-    if refused:
-        with pytest.raises(ValueError, match=f"engine-D at TP 1 .* {refused}engine-P"):
+    """Mooncake writes each decode rank its heads of a TP1 prefill's regions
+    split by head, and the whole of each other region
+    (`MooncakeConnector._unit_plan`)."""
+    served(machine=DP_MACHINE, **{compass_run.PREFILL_PP: 4})
+    for k, block in enumerate(CUT_STAGES):
+        publish(tmp_path, f"engine-P-pp{k}", block)
+    publish(tmp_path, "engine-D", tp=4, **decode)
+    if isinstance(outcome, str):
+        with pytest.raises(ValueError, match=f"engine-D at TP 4 .* {outcome}engine-P"):
             _connector("kv_consumer")
         return
-    stages = _connector("kv_consumer")._transfer
-    assert [m.bytes_per_block for m in stages] == [600, 400]
+    assert [m.bytes_per_block for m in _connector("kv_consumer")._transfer] == outcome
+
+
+def test_a_head_cut_refuses_decodes_that_receive_different_blocks(served, tmp_path):
+    """One prefill write prices every decode deployment's transfer."""
+    served(decode_instances=2, router_in_s=2.0**-14)
+    publish(tmp_path, "engine-P", 3000)
+    publish(tmp_path, "engine-D0", 1200, tp=4)
+    publish(tmp_path, "engine-D1", 3000, tp=4)
+    with pytest.raises(ValueError, match="receive 4800 and 12000 B a block"):
+        _connector("kv_producer")
+
+
+#: The tokens of one page, a stage's paged entry.
+PAGE = 16
+
+
+@pytest.mark.parametrize("dcp, copies", [(4, 1), (1, 4)], ids=["dcp4", "mla"])
+def test_a_tp1_prefill_writes_a_tp4_decode_s_prompt_to_every_rank(
+    served, tmp_path, dcp, copies
+):
+    """A TP4 DCP4 decode's block is ``4 x PAGE`` tokens, a page on each rank,
+    and the TP1 stage writes all four (`build_dcp_shard_plan`): an N-token
+    prompt moves N tokens of each stage's layers. Without DCP each rank holds
+    the MLA latent whole, and the stage writes it four times."""
+    served(machine=DP_MACHINE, **{compass_run.PREFILL_PP: 4})
+    for k, block in enumerate(CUT_STAGES):
+        publish(tmp_path, f"engine-P-pp{k}", block)
+    publish(tmp_path, "engine-D", sum(CUT_STAGES), tp=4)
+    half = _connector(
+        "kv_consumer",
+        tensor_parallel_size=4,
+        decode_context_parallel_size=dcp,
+        kv_cache_block_size=PAGE,
+    )
+    prompt = 1024
+    params = {"do_remote_prefill": True, "remote_pp_size": 4}
+    half.update_state_after_alloc(
+        SimpleNamespace(
+            id=0,
+            kv_transfer_params=params,
+            block_table=list(range(prompt // (PAGE * dcp))),
+            num_cached_tokens=0,
+            num_prompt_tokens=prompt,
+        )
+    )
+    ((_, _, blocks),) = half._queued
+    assert [m.bytes_moved(blocks) for m in half._transfer] == [
+        copies * prompt // PAGE * b for b in CUT_STAGES
+    ]
+
+
+@pytest.mark.parametrize(
+    "prefill, decode",
+    [
+        # TP4 into TP4 DCP4, DCP8 into DCP8: each prefill rank holds its own
+        # decode rank's share.
+        ({"tp": 4}, {"tp": 4}),
+        ({"tp": 8}, {"tp": 8}),
+        # A TP1 prefill into a DP-attention decode: each rank its own requests.
+        ({"tp": 1}, {"tp": 4, "heads_tp": 1}),
+    ],
+    ids=["tp4-dcp4", "dcp8-dcp8", "dp-attention"],
+)
+def test_a_decode_a_prefill_rank_writes_once_prices_the_prefill_s_page(
+    served, tmp_path, prefill, decode
+):
+    served()
+    publish(tmp_path, "engine-P", 3000, **prefill)
+    publish(tmp_path, "engine-D", 3000, **decode)
+    assert [m.bytes_per_block for m in _connector("kv_consumer")._transfer] == [3000]
 
 
 def test_an_engine_waits_a_bounded_time_for_the_others_blocks(
