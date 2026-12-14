@@ -293,21 +293,31 @@ def test_each_layer_s_fp8_attention_binds_its_ratio_s_pool_and_row_pointers(
 ):
     """Each layer's FP8 attention, gfx950's fused one included, states its
     layer's geometry and binds its ratio's pool planes and the two row
-    pointer tables its index build fills by name. Before, gfx950's fused one
-    stated none and bound by layout alone: every layer's pool ratio 0's
-    planes, and both its row pointers ratio 0's first table."""
-    ratios, attention = set(), ATTENTIONS[arch]
+    pointer tables its index build fills by name, or, a replayed prefill's
+    last layer's queries, the tables its index build gathers at them. Before,
+    gfx950's fused one stated none and bound by layout alone: every layer's
+    pool ratio 0's planes, and both its row pointers ratio 0's first table."""
+    ratios, kinds, attention = set(), set(), ATTENTIONS[arch]
     for r in rehearsed[arch, shape]:
         if r["op"] != attention:
             continue
-        ratio = json.loads(r["leaf"])["stated"]["compress_ratio"]
+        leaf = json.loads(r["leaf"])
+        ratio = leaf["stated"]["compress_ratio"]
+        role = dict(ops._specs(leaf["args"]))["kv_indptr_prefix"]["role"]
+        gathered = role == "activation"
+        tables = (
+            [f"attention_indices.{ratio}.{i}" for i in (1, 3)]
+            if gathered
+            else [f"{TABLES}.{ratio}.{i}" for i in (0, 1)]
+        )
         names = {
             "unified_kv": f"{PLANES_OF}.{ratio}.0",
             "unified_kv_scale": f"{PLANES_OF}.{ratio}.1",
-            "kv_indptr_prefix": f"{TABLES}.{ratio}.0",
-            "kv_indptr_extend": f"{TABLES}.{ratio}.1",
+            **dict(zip(("kv_indptr_prefix", "kv_indptr_extend"), tables)),
         }
         assert r["verdict"] == "reaches launch", r["why"]
         assert {s: r["bound"][s] for s in names} == names, r
         ratios.add(ratio)
+        kinds.add(gathered)
     assert ratios == set(RATIOS)
+    assert kinds == ({False, True} if shape == "prefill" else {False})
