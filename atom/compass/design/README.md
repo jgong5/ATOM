@@ -2,7 +2,7 @@
 
 **Status: reviewed and approved, 2026-09-20. Design only — no code has been written
 against it yet.** Every document carries a matching header.
-**Decisions D0–D120 and D122–D137, and their sub-decisions** are indexed at the end of this
+**Decisions D0–D120 and D122–D138, and their sub-decisions** are indexed at the end of this
 file; D121 is held for the open design PR
 [#3955](https://github.com/jgong5/ATOM/pull/3955). The TODOs are registered in **`12_open_items.md`**, with the load-bearing assumptions
 and the cross-cutting issues. Implementation follows the execution plan in `16`.
@@ -253,7 +253,7 @@ document that owns it. Nothing in `01`–`11` is outside this diagram.
 | L1/L3 | Parallelism: TP, DP, PP, EP | [`15_parallelism_support.md`](15_parallelism_support.md) | D88–D94 (+ D90.1, D92.1) |
 | — | Open items, assumptions, gaps | [`12_open_items.md`](12_open_items.md) | — |
 | — | How it gets built: tasks, waves, gates, GPU queue | [`16_execution_plan.md`](16_execution_plan.md) | — |
-| all | The engine-neutral package: its layers and contracts, the move from `atom/compass`, the backend registry, feature providers, lifecycle observers, clock hooks, the engine adapter interface, the vendor-neutral device schema, the vLLM/SGLang MVP and the upstream RFC | [`20_engine_neutral_refactor.md`](20_engine_neutral_refactor.md) | D124–D137 |
+| all | The engine-neutral package: its layers and contracts, the move from `atom/compass`, the backend registry, feature providers, lifecycle observers, clock hooks, the engine adapter interface, the vendor-neutral device schema, the split of the tool modules that run ATOM, the vLLM/SGLang MVP and the upstream RFC | [`20_engine_neutral_refactor.md`](20_engine_neutral_refactor.md) | D124–D138 |
 
 ### B. A simulated step, end to end
 
@@ -613,7 +613,7 @@ The documents use these precisely; a reader will bounce off without them.
 
 | Doc | Title | What it settles |
 |---|---|---|
-| [`20`](20_engine_neutral_refactor.md) | An Engine-Neutral Core, its Engine Adapters and the Upstream RFC | Compass moves to a top-level `compass/` package of five layers (core, cost, pricing, engines, tools) and its own distribution, checked by import-linter; `atom.compass` stays an alias. One registry builds every backend; step features come from per-engine providers; LP lifecycle observers replace direct metrics calls. Each engine supplies one adapter: LP topology, clock hooks installed at run time from a declared module list and checked by a scan, runner replacement, `BatchView` projection, a model walker by layer type. Devices name their vendor. vLLM and SGLang prove the adapter at TP1, TP2 and DP2; the RFC takes stage 1 upstream. |
+| [`20`](20_engine_neutral_refactor.md) | An Engine-Neutral Core, its Engine Adapters and the Upstream RFC | Compass moves to a top-level `compass/` package of five layers (core, cost, pricing, engines, tools) and its own distribution, checked by import-linter; `atom.compass` stays an alias. One registry builds every backend; step features come from per-engine providers; LP lifecycle observers replace direct metrics calls. The tool modules that run ATOM go to its adapter and split there: what is ATOM's stays, the rest leaves for the tools or the cost layer. Each engine supplies one adapter: LP topology, clock hooks installed at run time from a declared module list and checked by a scan, runner replacement, `BatchView` projection, a model walker by layer type. Devices name their vendor. vLLM and SGLang prove the adapter at TP1, TP2 and DP2; the RFC takes stage 1 upstream. |
 
 ---
 
@@ -639,7 +639,7 @@ The documents use these precisely; a reader will bounce off without them.
 | D96 – D105 | `17` Step Grid Backend |
 | D107 | `18` One Pass Record and One Rule for Host-Paced Device Time |
 | D108 – D117, D122, D123 | `19` Adoption |
-| D124 – D137 | `20` An Engine-Neutral Core, its Engine Adapters and the Upstream RFC |
+| D124 – D138 | `20` An Engine-Neutral Core, its Engine Adapters and the Upstream RFC |
 
 ### Headline decisions
 
