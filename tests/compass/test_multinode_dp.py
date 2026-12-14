@@ -117,10 +117,9 @@ def run_two_trees(out: Path, seed: str, backend=CONSTANT, machine=MACHINE) -> di
                 )
             return procs[-1]
 
+        compass = ["--compass-run", str(run_file), *clock_flag]
         authority = start(
-            "authority",
-            [sys.executable, "-m", "atom.compass.run", "--compass-run", str(run_file)]
-            + clock_flag,
+            "authority", [sys.executable, "-m", "atom.compass.run", *compass]
         )
         watchdog = threading.Timer(WALL_S, lambda: [p.kill() for p in procs])
         watchdog.start()
