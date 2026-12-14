@@ -235,10 +235,14 @@ def test_a_dp_rank_s_drafter_samples_its_block_off_its_vocabulary_shard(dp_captu
         assert op["args"]["packed"]["shape"] == [16, 2]
     assert sum(op["op"] == PICK for op in ops) == 5
     # The run prices each of them, the head reading a quarter of its table.
-    assert work(head, DP_VERIFY, 1, "bf16", TP) == gemm(80, vocab // 4, dim)
+    # The routers' GEMMs price inside their MoE's resource-bound regions, so
+    # the bf16 GEMM term is the head's alone.
+    sliced = gemm(80, vocab // 4, dim)
+    assert work(head, DP_VERIFY, 1, "bf16", TP) == sliced
     drafted = {t.name: t.seconds for t in cost.draft_terms}
+    assert drafted[f"{DRAFT}op.{GEMM}"] == price(sliced, MI455)
     priced = _terms(propose, DRAFT, DP_VERIFY, tp=1)
-    for kind in (GATHER, GEMM, MARKOV, PICK):
+    for kind in (GATHER, MARKOV, PICK):
         assert drafted[f"{DRAFT}op.{kind}"] == priced[f"{DRAFT}op.{kind}"] > 0
     assert 0 < cost.draft_seconds < cost.target_seconds
 
