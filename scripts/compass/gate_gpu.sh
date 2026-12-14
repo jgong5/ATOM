@@ -262,6 +262,8 @@ if [ -z "$NO_DRIVER_RUN" ] && grep -rqs ATOM_COMPASS_SLICE_MODEL "$ROOT/tests/co
     # and the target's tokenizer.
     export ATOM_COMPASS_M3_MODEL=${ATOM_COMPASS_M3_MODEL:-/root/cells/minimax-m3-mxfp4}
     export ATOM_COMPASS_M3_EAGLE3=${ATOM_COMPASS_M3_EAGLE3:-/root/cells/minimax-m3-eagle3}
+    # The expert forms read Qwen3-30B-A3B's config and tokenizer, no weights.
+    export ATOM_COMPASS_MOE_MODEL=${ATOM_COMPASS_MOE_MODEL:-/root/cells/qwen3-30b-a3b}
     # The cc-traces smoke replays turns longer than the slice model's context, so
     # it runs alone, with this model as its slice model.
     SMOKE=tests/compass/test_cctraces_sim_smoke.py
@@ -282,6 +284,7 @@ if [ -z "$NO_DRIVER_RUN" ] && grep -rqs ATOM_COMPASS_SLICE_MODEL "$ROOT/tests/co
     [ -d "$ATOM_COMPASS_DSPARK_MODEL" ] || MISSING+="ATOM_COMPASS_DSPARK_MODEL $ATOM_COMPASS_DSPARK_MODEL; "
     [ -d "$ATOM_COMPASS_M3_MODEL" ] || MISSING+="ATOM_COMPASS_M3_MODEL $ATOM_COMPASS_M3_MODEL; "
     [ -d "$ATOM_COMPASS_M3_EAGLE3" ] || MISSING+="ATOM_COMPASS_M3_EAGLE3 $ATOM_COMPASS_M3_EAGLE3; "
+    [ -d "$ATOM_COMPASS_MOE_MODEL" ] || MISSING+="ATOM_COMPASS_MOE_MODEL $ATOM_COMPASS_MOE_MODEL; "
     [ -d "$ATOM_COMPASS_CCTRACES_MODEL" ] || MISSING+="ATOM_COMPASS_CCTRACES_MODEL, a Qwen3.8-27B directory; "
     [ -r "$ATOM_COMPASS_CCTRACES" ] || MISSING+="ATOM_COMPASS_CCTRACES $ATOM_COMPASS_CCTRACES; "
     [ -x "$COMPASS_HARNESS_PYTHON" ] || MISSING+="COMPASS_HARNESS_PYTHON $COMPASS_HARNESS_PYTHON; "
@@ -295,6 +298,7 @@ if [ -z "$NO_DRIVER_RUN" ] && grep -rqs ATOM_COMPASS_SLICE_MODEL "$ROOT/tests/co
         "$ATOM_COMPASS_SLICE_MODEL" "$ATOM_COMPASS_IMAGE_MODEL" "$ATOMESH"
     printf 'spec:       mtp %s\n            dspark %s\n            m3 %s\n            eagle3 %s\n' \
         "$ATOM_COMPASS_MTP_MODEL" "$ATOM_COMPASS_DSPARK_MODEL" "$ATOM_COMPASS_M3_MODEL" "$ATOM_COMPASS_M3_EAGLE3"
+    printf 'moe:        %s\n' "$ATOM_COMPASS_MOE_MODEL"
     printf 'cc-traces:  model %s\n            traces %s\n            harness %s\n            aiperf %s\n' \
         "$ATOM_COMPASS_CCTRACES_MODEL" "$ATOM_COMPASS_CCTRACES" "$COMPASS_HARNESS_PYTHON" "$COMPASS_AIPERF_PYTHON"
 fi
