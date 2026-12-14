@@ -1122,15 +1122,27 @@ class StoreShell:
         """On the step loop in a run: flush the queued offers, then take every
         lookup reply released so far, in arrival order, first waiting for any
         released one still on the wire."""
-        import zmq
-
         rt = self._rt
         if not rt.in_run or threading.current_thread() is not rt.owner:
             return
         self._flush()
-        sock, back = self._socks.get(self._look), self._back
+        sock = self._socks.get(self._look)
         if sock is None:
             return
+        for arrival, payload in self._released(sock, self._back, self._read):
+            reply = pickle.loads(payload)
+            if _ANSWERED_AT is not None:
+                self._note_answer(reply, arrival)
+            self._answer(reply)
+
+    def _released(self, sock, back: str, read: dict) -> list:
+        """Read every frame already at `sock` without blocking into `read`
+        (seq -> (arrival, payload)), first waiting for any released on `back`
+        still on the wire; return those released, ``(arrival, payload)`` in
+        arrival order, each counted taken and dropped from `read`."""
+        import zmq
+
+        rt = self._rt
         while True:
             while True:
                 try:
@@ -1139,22 +1151,16 @@ class StoreShell:
                     break
                 ch, arrival, seq = pickle.loads(header)
                 rt.check_arrival(ch, arrival, seq)
-                self._read[seq] = (arrival, payload)
+                read[seq] = (arrival, payload)
             with rt.lock:
                 if not rt.unread[back]:
                     break
             sock.poll()
         with rt.lock:
-            due = sorted(
-                (a, s) for s, (a, _) in self._read.items() if s in rt.released[back]
-            )
+            due = sorted((a, s) for s, (a, _) in read.items() if s in rt.released[back])
             for _, seq in due:
                 rt.count_done_locked(back, seq)
-        for arrival, seq in due:
-            reply = pickle.loads(self._read.pop(seq)[1])
-            if _ANSWERED_AT is not None:
-                self._note_answer(reply, arrival)
-            self._answer(reply)
+        return [(a, read.pop(seq)[1]) for a, seq in due]
 
     def _note_answer(self, reply, arrival: float) -> None:
         """Keep a query reply's arrival by its lookup id (`answered_at`)."""
@@ -1905,35 +1911,12 @@ class StoreShell:
         """On the step loop in a run: take the master's answers released so
         far on ``transfer#dp<N>`` back, first waiting for any released one
         still on the wire."""
-        import zmq
-
         rt = self._rt
-        sock, back = self._socks.get(self._xfer), self._told_back
+        sock = self._socks.get(self._xfer)
         if sock is None or not rt.in_run or threading.current_thread() is not rt.owner:
             return
-        while True:
-            while True:
-                try:
-                    header, payload = sock.recv_multipart(zmq.NOBLOCK)
-                except zmq.Again:
-                    break
-                ch, arrival, seq = pickle.loads(header)
-                rt.check_arrival(ch, arrival, seq)
-                self._told_read[seq] = (arrival, payload)
-            with rt.lock:
-                if not rt.unread[back]:
-                    break
-            sock.poll()
-        with rt.lock:
-            due = sorted(
-                (a, s)
-                for s, (a, _) in self._told_read.items()
-                if s in rt.released[back]
-            )
-            for _, seq in due:
-                rt.count_done_locked(back, seq)
-        for _, seq in due:
-            job, kind, keys = pickle.loads(self._told_read.pop(seq)[1])
+        for _, payload in self._released(sock, self._told_back, self._told_read):
+            job, kind, keys = pickle.loads(payload)
             if job is not None:  # a put naming no call, on its stage's stream
                 self._told[job] = (kind, keys)
 

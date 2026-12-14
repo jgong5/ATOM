@@ -77,7 +77,8 @@ way or unanswered.
 **Revised 2026-12-14 by the owner's [ruling on #4668](https://github.com/jgong5/ATOM/issues/4668#issuecomment-7610960393):**
 D6.2's ranks send each put and each load's get to the master, which answers each with the
 keys it lost, so a load past its lease and a put into a full Store take ATOM's own failure
-paths; D3.7's decision 12 answers those calls in pairs too.
+paths. D3.7's decision 12 answers those calls in pairs too, pending its own
+[ruling on #4668](https://github.com/jgong5/ATOM/issues/4668#issuecomment-7687478788).
 
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
@@ -3737,7 +3738,9 @@ estimated here.
   (`master.cpp::LoadConfigFromCmdline`), a width Compass cannot know;
 - a deployment whose `mooncake_store.protocol`, `chunk_tokens`, pool sizes, copy and load
   workers, world or chunk bytes differ from the entry's: the laws are fitted there, the
-  requester pools and windows not modelled apart.
+  requester pools and windows not modelled apart;
+- a put that arrives before its lane's start, which no shell sends: the master would run
+  and answer it at its daemon deadline, which D3.7's decision 12 lets send nothing.
 
 ATOM refuses by itself DCP above 1, other layouts and a chunk off the block
 (`mooncake_store/config.py::check_engine_compatibility`).

@@ -393,7 +393,7 @@ def test_a_writer_is_told_a_hop_after_its_put_of_the_keys_it_could_not_take():
             (1.0, XFER, ("put", first, firsts, 1.0, 1.5, 7)),
             # Leased to about 11.75 s: the round the failure asks for waits.
             (1.75, LOOK, ("query", "q", first)),
-            (2.0, XFER, ("put", second, seconds, 2.25, 3.0, 8)),
+            (2.25, XFER, ("put", second, seconds, 2.25, 3.0, 8)),
         ],
         until=2.9,
     )
@@ -436,10 +436,22 @@ def test_a_get_leases_what_it_finds_and_the_reader_is_told_what_it_did_not():
     assert (lp.counts["gets"], lp.counts["get_missing_keys"]) == (2, 2)
 
 
+def test_a_put_arriving_before_its_lane_s_start_is_refused_by_name():
+    """The master runs a put, and answers it, as it arrives; one arriving
+    before its lane's start would run at a daemon deadline, which a Store
+    answering calls in pairs may not send at. No shell sends one."""
+    lp, rt = _loop()
+    keys, groups = _keys(0)
+    early = (1.0, XFER, ("put", keys, groups, 1.25, 1.5, 3))
+    with pytest.raises(MooncakeStoreRefusal, match="arrives at 1.0, before its lane's"):
+        _serve(lp, rt, [early])
+    assert not lp.master.objects and not lp.sock.sent
+
+
 def test_a_notice_stamped_past_the_lp_s_decision_instant_is_refused_by_name():
-    """The loop runs a call at its time; one it runs later, its clock already
-    past the call's lane start, still answers it, and names the late notice
-    among the run's refusals."""
+    """The loop runs a call as it arrives; one it runs later, its clock
+    already past the call's arrival, still answers it, and names the late
+    notice among the run's refusals."""
     lp, rt = _loop()
     rt.refusals = []
     keys, groups = _keys(0)

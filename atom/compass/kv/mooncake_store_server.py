@@ -63,8 +63,9 @@ socket carries; each payload is pickled:
 - on ``transfer#dp<r>``, a writer rank's own calls (its worker's client, not
   the scheduler's lookup client), each sent to arrive as its lane starts the
   copy: ``("put", keys, groups, start, end, job)``, a save's keys, each one's
-  group and the save lane's start and end, its bytes taken at the start and
-  its objects published at the end, neither before its arrival; and
+  group and the save lane's start and end, its bytes taken at its arrival and
+  its objects published at the end, no earlier (one arriving before its start
+  is refused); and
   ``("get", keys, job)``, a load's read at its arrival. Neither queues on the
   handler threads. Each is answered on ``transfer#dp<r>`` back, a hop after
   its start: ``(job, kind, keys)``, the keys a put could not take or a get
@@ -735,10 +736,10 @@ class Pools:
 
 class MooncakeStoreLP(StationLP):
     """LP ``mooncake_store``'s loop over `master`: its lookups and renewals on
-    the master's handler threads, a writer's gets, its puts' starts and ends
-    and the eviction thread's rounds as daemon deadlines. `check_plans()` runs
-    at the first stamped request, when every engine it serves has planned its
-    pool."""
+    the master's handler threads, a writer's gets and puts as they arrive, the
+    puts' publications and the eviction thread's rounds as daemon deadlines.
+    `check_plans()` runs at the first stamped request, when every engine it
+    serves has planned its pool."""
 
     def __init__(self, rt, sock, master, *, lookup_s, check_plans):
         super().__init__(rt, sock, {"master": master.threads})
@@ -773,10 +774,12 @@ class MooncakeStoreLP(StationLP):
             raise MooncakeStoreRefusal(f"LP mooncake_store takes no {kind!r} on {ch}")
 
     def _transfer(self, identity, ch: str, arrival: float, kind: str, body) -> None:
-        """A writer rank's own call on `ch`, released at `arrival`: a load's get,
-        run then, or a save's put, its bytes taken at its lane's start and its
-        objects published at its end, neither before `arrival`. Each is
-        answered (`_tell`) as it runs."""
+        """A writer rank's own call on `ch`, released at `arrival`: a load's get
+        or a save's put, run then, a put's objects published at its lane's end,
+        no earlier than `arrival`. Each is answered (`_tell`) as it runs. A put
+        arriving before its lane's start is refused by name: it would run, and
+        be answered, at a daemon deadline, which a Store answering calls in
+        pairs may not send at; a writer sends each to arrive at that start."""
         engine = ch.partition("->")[0]
         if kind == "get":
             keys, job = body
@@ -807,6 +810,11 @@ class MooncakeStoreLP(StationLP):
                 self._at_time(max(t_window, arrival), lambda t, f=found: self.master.exists(f, t))
         else:
             raise MooncakeStoreRefusal(f"LP mooncake_store takes no {kind!r} on {ch}")
+        if start > arrival:
+            raise MooncakeStoreRefusal(
+                f"a {kind} on {ch} arrives at {arrival!r}, before its lane's start "
+                f"{start!r}: the master would answer it at a daemon deadline"
+            )
 
         def take(now: float) -> None:
             # A put naming no call is refused where it does not fit whole.
@@ -816,7 +824,7 @@ class MooncakeStoreLP(StationLP):
             self.counts["put_failures"] += len(failed or ())
             self._tell(identity, ch, now, job, kind, failed or [])
 
-        self._at_time(max(start, arrival), take)
+        self._at_time(arrival, take)
 
     def clear(self, capacity: int) -> None:
         """Empty the Store and mount it again at `capacity` bytes, at the end
@@ -835,10 +843,9 @@ class MooncakeStoreLP(StationLP):
         names none), run at `at`, on `ch` back, arriving a hop after `at`, with
         the `keys` it lost, none when it went through: the writer reads it when
         its copy lands (`StoreShell._decided_by`). Each call is answered once,
-        as `ChannelTable.mark_paired` asks. The loop runs a call at its time,
-        its arrival or its lane's start, so `at` is the clock; a later clock is
-        a notice the writer may already have missed, named among the run's
-        refusals."""
+        as `ChannelTable.mark_paired` asks. The loop runs a call at its
+        arrival, so `at` is the clock; a later clock is a notice the writer may
+        already have missed, named among the run's refusals."""
         from atom.compass.kv.lmcache_server import reply_channel
 
         rt, back = self.rt, reply_channel(ch)
