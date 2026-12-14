@@ -3700,7 +3700,7 @@ estimated here.
   masters;
 - a master flag other than those the entry models (`--default_kv_lease_ttl`,
   `--eviction_high_watermark_ratio`, `--eviction_ratio`, `--rpc_thread_num`) or accepts.
-  It accepts as changing nothing a requester is told `--rpc_port`,
+  It accepts as changing nothing a requester is told `--rpc_address`, `--rpc_port`,
   `--enable_http_metadata_server`, `--http_metadata_server_host`,
   `--http_metadata_server_port`, `--metrics_port` and `--client_ttl` (no simulated
   client dies). It accepts `--allocation_strategy` and `--memory_allocator` as not
