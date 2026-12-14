@@ -156,9 +156,18 @@ def pytest_collection_modifyitems(session, config, items):
     keep = [k for k in os.environ.get("SPIKE_KEEP", "").split(",") if k]
     order = {k: i for i, k in enumerate(keep)}
     kept = sorted((i for i in items if i.nodeid in order), key=lambda i: order[i.nodeid])
-    missing = set(keep) - {i.nodeid for i in kept}
-    if missing:
-        raise pytest.UsageError(f"SPIKE_KEEP names no collected item: {sorted(missing)}")
+    for nodeid in sorted(set(keep) - {i.nodeid for i in kept}):
+        _record(
+            {
+                "nodeid": nodeid,
+                "outcome": "not collected",
+                "wall_s": 0,
+                "peak_procs": 0,
+                "peak_rss_mib": 0,
+                "crash": "",
+                "tail": "",
+            }
+        )
     config.hook.pytest_deselected(items=[i for i in items if i.nodeid not in order])
     items[:] = kept
     for item in kept:
@@ -214,5 +223,9 @@ def pytest_runtest_protocol(item, nextitem):
         "crash": crash[:1500],
         "tail": tail,
     }
+    _record(record)
+
+
+def _record(record: dict) -> None:
     with open(os.environ["SPIKE_RECORD"], "a") as f:
         f.write(json.dumps(record) + "\n")

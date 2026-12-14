@@ -16,6 +16,8 @@
 #                 snapshot's own commit (atom.compass.run.router_binary)
 #   SPIKE_TARGET  its cargo target directory
 #   SPIKE_OUT     where the records, logs and pytest's temp dirs go
+#   COMPASS_AGENTX_HARNESS
+#                 the aiperf wheel, as gate_cpu.sh takes it
 #
 # Two passes. Each runs two pytest processes at once, single-server cases and
 # P/D cases, each collecting tests/ as the CPU gate does and keeping its cases
@@ -29,6 +31,9 @@ compass_env "$ROOT"
 compass_require_tree "$ROOT" || exit 91
 compass_cpu_ignores "$ROOT" || exit 94
 compass_cpu_alone "$ROOT" || exit 94
+# As gate_cpu.sh: compass_harness and the aiperf wheel COMPASS_AGENTX_HARNESS
+# names, or two compass files fail to collect.
+compass_harness "$ROOT" || { echo "$WHY"; exit 96; }
 mkdir -p "$OUT/bin"
 echo "commit: $(cat .compass-commit)  torch.cuda.is_available: $(python -c 'import torch; print(torch.cuda.is_available())')  /dev/kfd: $(ls /dev/kfd 2>&1)"
 
@@ -49,7 +54,7 @@ export PATH=$OUT/bin:$PATH
 
 export ATOM_COMPASS_SLICE_MODEL=$SPIKE_IN/slice ATOM_COMPASS_MOE_MODEL=$SPIKE_IN/moe
 export ATOM_COMPASS_MTP_MODEL=$SPIKE_IN/mtp ATOM_COMPASS_DSPARK_MODEL=$SPIKE_IN/dsv41
-export PYTHONPATH=$ROOT:$ROOT/spike
+export PYTHONPATH=$PYTHONPATH:$ROOT/spike
 
 C=tests/compass
 SINGLE=(
