@@ -53,11 +53,12 @@
 #                  choose, and --max-concurrent-requests and
 #                  --rate-limit-tokens-per-second, a limiter on the wall
 #                  clock; it sets --request-timeout-secs,
-#                  --prepare-queue-timeout-ms and --prepare-timeout-ms
+#                  --prepare-queue-timeout-ms, --prepare-timeout-ms and
+#                  --prepare-queue-capacity
 #                  (`_lib.sh`: COMPASS_SIM_ROUTER_BOUNDS; with
 #                  COMPASS_SIM_ROUTER_LOG, a recorded router.log, also that
 #                  router's prepare pool: --prepare-workers,
-#                  --prepare-queue-capacity, --prepare-max-tokenize-bytes)
+#                  --prepare-max-tokenize-bytes)
 #                  and refuses the
 #                  caller's (compass_sim_router_refusal, which pd_sim.sh's
 #                  ROUTER_ARGS meets too); the caller switches the router's
