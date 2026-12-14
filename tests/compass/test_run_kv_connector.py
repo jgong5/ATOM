@@ -104,7 +104,9 @@ def test_a_bootstrapped_engine_builds_its_connector_priced_from_the_run_file(
 
 
 @pytest.mark.parametrize(
-    "run_file", [{}, {compass_run.KV_EARLY_HANDOFF: True}], indirect=True
+    "run_file",
+    [{}, {compass_run.KV_EARLY_HANDOFF: True, "router_in_s": 2.0**-13}],
+    indirect=True,
 )
 def test_a_prefill_answers_early_only_in_a_run_that_marks_it(run_file, hf, monkeypatch):
     """ATOM_PD_EARLY_HANDOFF on, as by default: a prefill in a run file that

@@ -48,7 +48,7 @@ from atom.utils.clock import LPRuntime
 
 EARLY = prefill_decode_table(
     admission_s=0.54e-3, ipc_s=L, stream_s=L, router_s=L, kv_write_req_s=L,
-    early_handoff=True,
+    router_in_s=L / 2, early_handoff=True,
 )  # fmt: skip
 ANSWER = "engine-P->frontend-P:early_answer#dp0"
 _PAIRS = itertools.count()
@@ -382,7 +382,7 @@ def test_prefill_s_frontend_takes_each_rank_s_answer_once_released(
 
     table = prefill_decode_table(
         admission_s=0.54e-3, ipc_s=L, stream_s=L, router_s=L, kv_write_req_s=L,
-        dp=(2, 1), early_handoff=True,
+        router_in_s=L / 2, dp=(2, 1), early_handoff=True,
     )  # fmt: skip
     run = tmp_path / "run.json"
     run.write_text('{"bound_s": 60.0}')
