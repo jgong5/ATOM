@@ -237,6 +237,23 @@ def test_a_router_in_s_leaving_a_hop_no_lookahead_is_refused(bad):
         _pd_at(router_in_s=bad)
 
 
+def test_an_early_handoff_without_the_router_lp_is_refused():
+    """An early answer's two lines reach the run's clock only through LP
+    `router`: a 1P1D table with no router_in_s refuses it, and one with
+    router_in_s has the router LP."""
+    early = {
+        "admission_s": ADMIT,
+        "ipc_s": IPC,
+        "stream_s": STREAM,
+        "router_s": ROUTER,
+        "kv_write_req_s": KV,
+        "early_handoff": True,
+    }
+    with pytest.raises(ValueError, match="early handoff.*no router_in_s"):
+        prefill_decode_table(**early)
+    assert R in prefill_decode_table(**early, router_in_s=R_IN).registry.ids()
+
+
 @pytest.mark.parametrize("prefill, decode", [(2, 1), (1, 3)])
 def test_a_chunked_transfer_behind_the_router_lp_sends_to_both_and_drains_each_reply(
     prefill, decode

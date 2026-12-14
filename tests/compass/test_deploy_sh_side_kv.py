@@ -4,15 +4,23 @@ reach their side's kv config, whole in a record, and in a simulated run only
 those the simulated connector honours (`SIM_KV_KEYS`: `pd_admission`), the
 rest named on stderr. The M3.1 1P1D recipe's decode runs `pd_admission` and
 its prefill chunked transfer. The authority and instances are
-`test_deploy_sh`'s planted ones."""
+`test_deploy_sh`'s planted ones. A prefill that answers early runs the
+1P1D's router as LP `router`."""
 
 import json
 import signal
 import subprocess
 
 import pytest
-from test_deploy_sh import _until, argv, planted  # noqa: F401  a fixture
+from test_deploy_sh import (  # noqa: F401  planted is a fixture
+    ROUTER_ARGS,
+    _tree_commit,
+    _until,
+    argv,
+    planted,
+)
 
+from atom.compass import run as compass_run
 from atom.compass.drive import runfile
 
 ADMISSION = {
@@ -85,14 +93,16 @@ def test_a_prefill_answers_early_as_atom_reads_its_switch(
     """ATOM_PD_EARLY_HANDOFF is on unless set off, in the script's own
     environment or PREFILL_ENV, as ATOM reads it, and a chunked transfer's
     prefill offers no early handoff. One that answers early marks the run
-    file, and both ends name one write-done notice address; any other writes
-    the run file as before."""
+    file, both ends name one write-done notice address, and the 1P1D's
+    router, given no --dp-aware, runs as LP `router` on the run's clock; any
+    other writes the run file and starts the router as before."""
     env, flags = planted
     env.pop("ATOM_PD_EARLY_HANDOFF", None)
-    env |= given
+    env |= given | {"PLANTED_BUILD": f"{_tree_commit()} clean"}
     d = tmp_path / "d"
+    words = argv(tmp_path, flags, router=[*ROUTER_ARGS, "--disable-retries"])
     script = subprocess.Popen(
-        argv(tmp_path, flags), env=env, cwd=tmp_path, stdout=subprocess.PIPE,
+        words, env=env, cwd=tmp_path, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True,
     )  # fmt: skip
     try:
@@ -107,6 +117,30 @@ def test_a_prefill_answers_early_as_atom_reads_its_switch(
         assert p["compass_kv_write_done"] == dk["compass_kv_write_done"]
     else:
         assert "compass_kv_write_done" not in p and "compass_kv_write_done" not in dk
+    lps = compass_run.channel_table(run).registry.ids()
+    assert (compass_run.ROUTER in lps) is early
+    router = json.loads((tmp_path / "router.json").read_text())["env"]
+    clock = run["clock_endpoint"] if early else None
+    assert router.get("ATOM_COMPASS_CLOCK_ENDPOINT") == clock
+
+
+def test_a_1p1d_that_answers_early_refuses_a_router_that_retries(
+    tmp_path, planted  # noqa: F811
+):
+    """Its router runs as LP `router`, whose retry resends a request under its
+    first seq: without --disable-retries the script exits 2 before any
+    instance starts, and leaves OUT empty for a corrected rerun."""
+    env, flags = planted
+    env.pop("ATOM_PD_EARLY_HANDOFF")
+    env["PLANTED_BUILD"] = f"{_tree_commit()} clean"
+    done = subprocess.run(
+        argv(tmp_path, flags), env=env, cwd=tmp_path, capture_output=True,
+        text=True, check=False, timeout=60,
+    )  # fmt: skip
+    assert done.returncode == 2, done.stderr
+    early = "release the load of a prefill that answers early as LP router"
+    assert f"{early} but not --disable-retries" in done.stderr
+    assert not any((tmp_path / "d").iterdir())
 
 
 def test_prefill_instances_that_differ_in_answering_early_are_refused():

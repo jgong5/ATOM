@@ -578,8 +578,7 @@ its results, its calibration included.
 xPyD leaves out:
 
 - a point under early handoff, until its simulation is on the integration
-  branch ([#4426](https://github.com/jgong5/ATOM/issues/4426),
-  [#4430](https://github.com/jgong5/ATOM/issues/4430));
+  branch ([#4430](https://github.com/jgong5/ATOM/issues/4430));
 - a setting for one instance apart from the rest of its side;
 - a Store whose capacity scales with the concurrency, which 1P1D lacks too.
 

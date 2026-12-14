@@ -452,7 +452,7 @@ one LP:
 | API server | 1 process: uvicorn, `CoreManager` and its threads | **1** (frontend) | Its asyncio event loop is a clock owner of its own: it tokenizes and streams while the engine runs a forward, so it overlaps the step loop in simulated time and cannot be folded into it. Offline, the owner is the loop that calls `get_output`. |
 | PD container (prefill or decode) | one full ATOM deployment | **2** | its frontend LP and its engine LP |
 | Traffic source | — | **1** | |
-| Atomesh router | 1 Rust process | **0** in 1P1D, or **1** under `--dp-aware` or with several P or D instances | Part of the channels that cross it: with one P and one D it has no choice to make, so it contributes only a fixed per-request forward cost, stated in those channels' lookahead (D7). Under `--dp-aware` (DP attention) it chooses among DP ranks on load that responses move, and with several P or D instances among those instances, and is then LP `router` (D7, `channels.py::prefill_decode_table`). |
+| Atomesh router | 1 Rust process | **0** in 1P1D whose prefill does not answer early, or **1** under `--dp-aware`, with several P or D instances, or with a prefill that answers early | Part of the channels that cross it: with one P and one D it has no choice to make, so it contributes only a fixed per-request forward cost, stated in those channels' lookahead (D7). Under `--dp-aware` (DP attention) it chooses among DP ranks on load that responses move, and with several P or D instances among those instances, and is then LP `router` (D7, `channels.py::prefill_decode_table`). One prefill and one decode leave it no choice for load to decide, but an early answer's two lines reach the run's clock only through LP `router` (#4764). So under ATOM's default (`ATOM_PD_EARLY_HANDOFF` on, no chunked transfer) a simulated 1P1D has LP `router`: its router is built from the tree and given `--disable-retries` (D7, #4426). |
 | lmcache MP server (`ATOM_KV_OFFLOAD=lmcache_mp`) | 1 process | **1** (`lmcache`) | Its cached chunks decide later hits for every engine that reaches it, so it is a Compass stand-in on the real channels (D6.1). |
 | Mooncake Store master (`mooncake_store`, on `dsv41/dev`) | 1 process, and its owners | **1** (`mooncake_store`) | Its objects, leases and eviction decide what every prefill rank sharing the Store is told, so it is a Compass stand-in; each rank's copies are priced in its own engine (D6.2). |
 | RapidServe (`--enable-rapidserve`) | 2 EngineCores on the same devices | **2** (`engine-P`, `engine-D`) | Each runs its own scheduler and step loop, and no collective joins them: they exchange only `prefill_done` and `block_assignment` over ZMQ, each taken by a handler thread (`channels.py::_rapidserve`). Sharing the devices is a cost question, not a time domain. This holds only without `--disagg-constrained`: with it, decode writes its decode-token count to shared memory and prefill reads it on wall time, off every channel, to pick its CU split, so `run/__init__.py::frontend` refuses the combination. |
@@ -1099,8 +1099,8 @@ run (D3). Beyond that, only these create an LP:
    deploys *xP* prefill servers and *yD* decode servers, each an independent deployment
    with its own `Scheduler`, none synchronizing with the others. With more than one
    replica per role the router chooses among them and is LP `router`, as under
-   `--dp-aware`; in 1P1D without `--dp-aware` it is transport (D7,
-   `channels.py::prefill_decode_table`).
+   `--dp-aware`; in 1P1D without `--dp-aware` it is transport, unless the prefill answers
+   early, which makes it LP `router` too (D7, `channels.py::prefill_decode_table`).
 4. **RapidServe** (`--enable-rapidserve`, never with `--disagg-constrained`), which
    replaces the engine LP with two, `engine-P` and `engine-D`
    (`channels.py::_rapidserve`); the RapidServe row of D3's LP table says why.
@@ -4041,7 +4041,7 @@ get disabled — not virtualized.
 
    A single deployment (M1's stage 1 and M2's first gate, no router) uses the same carriers.
 
-**Under `--dp-aware`, or with several instances per role, the router is an LP.** With several
+**Under `--dp-aware`, with several instances per role, or with a prefill that answers early, the router is an LP.** With several
 instances per role, or `--dp-aware`, every policy this router ships
 (`atom/mesh/src/policies/`) reads state that changes over time:
 `power_of_two`, `cache_aware` and `prefix_hash` compare `load()`, which moves as
@@ -4050,7 +4050,11 @@ counts requests in the order they reach the router, which is wall-clock order un
 concurrency; `dp_sticky` reads `Instant::now()`. A component whose time-varying state
 decides its output is an LP, so the router would have to become one, instrumented in its
 own process with the policy code untouched. It is (owner ruling on
-#449, 2026-10-15; several instances per role, #1085).
+#449, 2026-10-15; several instances per role, #1085). A 1P1D whose prefill answers early has
+LP `router` too, whatever its arguments, for another reason: one prefill and one decode leave
+the router no choice for load to decide, but the early answer's two lines, the second of
+which drops the prefill's load, reach the run's clock only through LP `router` (#4764,
+#4426). `channels.py::prefill_decode_table` refuses an early handoff without `router_in_s`.
 
 - **Channels.** A run file with `router_in_s` declares LP `router`
   (`channels.py::prefill_decode_table`): each path through the router is a hop in,
@@ -4421,7 +4425,7 @@ Ordered by how much they could cost.
 | D6 | KV transfer is simulated through a connector registered in the existing factory, reproducing Mooncake (what ATOM's PD CI deploys) through scheduler-side hooks only; a rank pair's writes queue on its link, or, where the link states the NIC's rate, the writes into one decode rank share its NIC, decode timing every write into it and prefill its own | 2026-09-18; revised 2026-09-28; link sharing 2026-10-16 (#1157); first-write setup 2026-10-16 (#1172); per-pair links kept under RDMA 2026-11-09 (#1179); fan-in on a decode rank's NIC 2026-11-30 (#4307) |
 | D6.1 | The lmcache MP server is LP `lmcache`, a Compass stand-in on the real ZMQ channels with a content index and two stations; a store or load completes as a stamped reply that the step loop takes in timestamp order; a blocking lookup is a request and reply whose wait is an idle point; inside a DP group each member parks before its forward, amending member join rules 1, 2 and 5, and the last park releases every member at the group's time; it sizes a chunk and the state image from its deployment's published plan before its first job, and its transfer channels are one per DP rank | 2026-10-16 (#1087, #1162); revised 2026-11-17 (#3687) |
 | D6.2 | A shared Mooncake Store's master is LP `mooncake_store`, a Compass stand-in holding objects, leases and Mooncake's eviction, its loop LP `lmcache`'s factored; each rank's lookups and renewals are requests and replies on its lookup channel, a renewal's wait an idle point with D6.1's park in a DP group; each rank's saves and loads are priced on its own lanes (`03` D13.1), a put sent as the save is queued carrying its priced start and end; ATOM's scheduler half runs as real code; the code is `dsv41/dev`'s | 2026-11-19 (#3762); revised 2026-11-24 (#3799) |
-| D7 | Atomesh gets no virtual clock: mesh-only mode; in 1P1D the router is one segment of a channel, not an LP, and its relay latency is that channel's lookahead; its bounds are configured (health check and circuit breaker off, `--worker-request-timeout-secs` set large); timestamps ride carriers it already relays; under `--dp-aware`, or with several instances per role, the router is LP `router`, handling requests, prefill responses and stream events in timestamp order (#449, #1085), and under a stream bypass of a stream's events only its last (#4228); under a chunked transfer a request goes to prefill and decode in one turn and prefill's reply is drained (#4383) | 2026-09-18; revised 2026-09-30, 2026-10-15, 2026-10-16, 2026-11-26, 2026-12-02 |
+| D7 | Atomesh gets no virtual clock: mesh-only mode; in 1P1D whose prefill does not answer early the router is one segment of a channel, not an LP, and its relay latency is that channel's lookahead; its bounds are configured (health check and circuit breaker off, `--worker-request-timeout-secs` set large); timestamps ride carriers it already relays; under `--dp-aware`, with several instances per role, or with a prefill that answers early (one prefill and one decode leave it no choice for load to decide, but the early answer's two lines reach the run's clock only through LP `router`, #4764, #4426), the router is LP `router`, handling requests, prefill responses and stream events in timestamp order (#449, #1085), and under a stream bypass of a stream's events only its last (#4228); under a chunked transfer a request goes to prefill and decode in one turn and prefill's reply is drained (#4383) | 2026-09-18; revised 2026-09-30, 2026-10-15, 2026-10-16, 2026-11-26, 2026-12-02, 2026-12-14 |
 | D8 | Arrivals are messages in transit, covered by the send and receive counts for closed and open workloads alike; the arrival timestamp rides the `tracestate` header | 2026-09-18; revised 2026-09-28 |
 | D9 | The ATOM diff is enumerated (~1,980 lines with tests) and completeness enforced by test rather than by review; ATOM's own suite is the gate (`08` D43.1) | 2026-09-18; revised 2026-09-28 |
 

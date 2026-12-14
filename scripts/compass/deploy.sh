@@ -43,7 +43,8 @@
 #                  `decode_instances`)
 #   <router args>  `atomesh launch` arguments, as given; the script adds the
 #                  router's host and ports, --pd-disaggregation and each
-#                  instance's URL; run with --dp-aware runs the router as LP
+#                  instance's URL; run with --dp-aware, or a prefill that
+#                  answers early (below), runs the router as LP
 #                  `router`, refusing an ATOMESH not built from this tree,
 #                  and the run file gains `router_in_s`, each hop into it,
 #                  at `ipc_s`, borrowed: Atomesh logs no receipt to measure
@@ -172,8 +173,10 @@
 # prefill that answers early, as ATOM reads ATOM_PD_EARLY_HANDOFF (on unless
 # 0) in this script's environment, then PREFILL_ENV, then the instance's own
 # --env, with no chunked transfer, makes it the run file's
-# `kv_early_handoff`, with those notice addresses; every prefill instance
-# answers early or none does (runfile.answers_early).
+# `kv_early_handoff`, with those notice addresses, and runs the router as LP
+# `router`, as --dp-aware does, which releases the prefill's load at its
+# prefill's end on the run's clock; every prefill instance answers early or
+# none does (runfile.answers_early).
 # Each instance runs its
 # command, OUT/<name>.sh, which first writes its process id to OUT/<name>.pid;
 # one given --on as `PREFIX bash OUT/<name>.sh`, stopped as `PREFIX kill -TERM
@@ -290,7 +293,8 @@ done
 declare -n prefill=atom_0 decode=atom_$NP
 ATOMESH=${ATOMESH:-atomesh} ROUTER_LP=
 # A simulated router chooses among a side's instances as LP `router`, as a
-# --dp-aware one chooses among DP ranks.
+# --dp-aware one chooses among DP ranks; a 1P1D's prefill that answers early
+# makes it one too, once its run file is built.
 [[ $cmd == record ]] || { [[ " ${router[*]} " != *" --dp-aware "* ]] && ((NP == 1 && ND == 1)); } || ROUTER_LP=$ATOMESH
 if [[ $cmd != record ]]; then
     why=$(compass_sim_router_refusal "$([[ -n $ROUTER_LP ]] && echo 1 || echo 0)" "${router[@]}")
@@ -356,10 +360,6 @@ compass_env "$ROOT"
 compass_require_tree "$ROOT" || exit $?
 RUN_FILE= CLOCK=
 [[ $cmd == record ]] || RUN_FILE=$OUT/run_file.json
-ROUTER_SEED=${SEED:-20260707}
-if [[ -n $ROUTER_LP ]]; then
-    ROUTER_SEED=$(cd / && python3 -m atom.compass.drive.router_seed "$ROUTER_SEED") || bad "SEED=${SEED:-} is no router seed"
-fi
 # The ports, all held together so no two are the same: the router's and its
 # metrics', and each side's KV block. Simulated, both sides share one block of
 # write requests, one per prefill and decode rank pair, and the authority
@@ -367,7 +367,7 @@ fi
 # listeners take one per rank from its handshake port. The decode's handshake
 # port, the prefill's plus its ranks as the nightly's 1P1D launch gives it, is
 # not held: its listeners bind ports the kernel hands out.
-ports=$(DEPLOY_KV_CHUNKED=$KV_CHUNKED python3 - $$ "$RUN_FILE" "$KV_LINK" "$ACROSS_NODES" "$ROUTER_LP" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${#router[@]}" "${router[@]}" "${picks[@]}" <<'EOF'
+ports=$(DEPLOY_KV_CHUNKED=$KV_CHUNKED python3 - $$ "$RUN_FILE" "$KV_LINK" "$ACROSS_NODES" "$ATOMESH" "$PREFIX_S" "$NP" "$ND" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${#router[@]}" "${router[@]}" "${picks[@]}" <<'EOF'
 import functools, json, os, random, socket, subprocess, sys
 from pathlib import Path
 from atom.compass import run as compass_run
@@ -380,7 +380,7 @@ from atom.compass.spec import SpecRefusal
 # Python names a program read from stdin <stdin>, a file that a process this
 # one spawns to resolve a side's config would run as its main, and not find.
 globals().pop("__file__", None)
-script, run_file, kv_link, across, router_lp, prefix_s, np_, nd, *words = sys.argv[1:]
+script, run_file, kv_link, across, atomesh, prefix_s, np_, nd, *words = sys.argv[1:]
 np_, nd = int(np_), int(nd)
 def counted():
     """The next words, as many as the word before them says."""
@@ -441,19 +441,17 @@ while words:
     stated[side].append((name, functools.partial(variables, name, "", own)))
 args = runfile.deployment_parser().parse_args(flags)
 try:
-    run = runfile.deployment(args, prefill, decode, kv_link, instances, router_args, across == "0")
     chunked = os.environ.get("DEPLOY_KV_CHUNKED") == "1"
+    early = runfile.answers_early(stated, chunked)
+    run = runfile.deployment(args, prefill, decode, kv_link, instances, router_args, across == "0", early=early)
     if chunked:
         run[compass_run.KV_CHUNKED] = True
         # Its router drains prefill's reply, so no decode frontend would take
         # ids by reference (run.spec): inline unless --ids-by-ref asks.
         if args.ids_by_ref is None:
             run[compass_run.IDS_BY_REF] = False
-    early = runfile.answers_early(stated, chunked)
     if early:
         run[compass_run.KV_EARLY_HANDOFF] = True
-        # Its table refuses what the run cannot serve, before any instance starts.
-        compass_run.channel_table(run)
     # COMPASS_NIC_MODEL / COMPASS_STORE_OWNER_MODEL, frozen with the
     # deployment's topology and the bench parameters (kv/fabric.py).
     if (fab := compass_fabric.build_entry()) is not None:
@@ -465,8 +463,11 @@ try:
     if serving:
         run[compass_run.KV_SERVE] = True
     lookaheads = "-"
-    if router_lp:
-        run["router"] = compass_run.router_binary(router_lp)
+    # The router runs as LP `router` where the run file has it hop in
+    # (runfile.deployment); its table refuses what the run cannot serve,
+    # before any instance starts.
+    if "router_in_s" in run:
+        run["router"] = compass_run.router_binary(atomesh)
         # COMPASS_ROUTER_QUEUE (drive/router_queue.py).
         if (rq := router_queue.build_entry(run)) is not None:
             run[router_queue.ENTRY] = rq
@@ -495,6 +496,17 @@ EOF
 read -ra drawn <<<"${ports##*$'\n'}"
 ROUTER_PORT=${drawn[0]} PROMETHEUS_PORT=${drawn[1]} CLOCK_PORT=${drawn[2]} LOOKAHEADS=${drawn[3]}
 KV_PORTS=("${drawn[@]:4:$((NP + ND))}") DONE_PORTS=("${drawn[@]:$((4 + NP + ND))}")
+# A 1P1D whose prefill answers early has a router LP too, the run file's. A
+# refusal here takes the run file back out, so a corrected rerun finds OUT empty.
+if [[ -z $ROUTER_LP && $LOOKAHEADS != - ]]; then
+    ROUTER_LP=$ATOMESH
+    why=$(compass_sim_router_refusal early "${router[@]}")
+    [[ -z $why ]] || { rm -f "$RUN_FILE"; bad "$why"; }
+fi
+ROUTER_SEED=${SEED:-20260707}
+if [[ -n $ROUTER_LP ]]; then
+    ROUTER_SEED=$(cd / && python3 -m atom.compass.drive.router_seed "$ROUTER_SEED") || { rm -f "$RUN_FILE"; bad "SEED=${SEED:-} is no router seed"; }
+fi
 
 pids=()
 instance_pid() { # I: instance I's command's process id, waiting up to PREFIX_S while its prefix runs

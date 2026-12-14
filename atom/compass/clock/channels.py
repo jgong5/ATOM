@@ -758,8 +758,9 @@ def prefill_decode_table(
     prefill's end on the same relay. Each prefill engine's scheduler tells its
     frontend when to answer on ``early_answer#dp<r>``, at its output's
     lookahead, and prefill tells decode its write is done on ``kv_write_done``
-    as under `chunked`. Not beside `chunked`, whose router never asks prefill
-    to answer early, nor above one prefill stage.
+    as under `chunked`. Only with LP ``router``, through which alone the
+    answer's two lines reach the run's clock; not beside `chunked`, whose
+    router never asks prefill to answer early, nor above one prefill stage.
 
     A prefill deployment's ZMQ messages each take `ipc_s`, but an engine's
     output to its frontend, which takes `ipc_out_s` (`ipc_s` when None); a
@@ -800,6 +801,11 @@ def prefill_decode_table(
             "not simulated: each stage would start its reads from the head's "
             "relay of a write request that comes after its allocation. Run it "
             "with ATOM_PD_EARLY_HANDOFF=0"
+        )
+    if early_handoff and router_in_s is None:
+        raise ValueError(
+            "an early handoff's two answer lines reach the run's clock only "
+            "through the router LP, and with no router_in_s there is none"
         )
     ps = [f"P{k}" if prefill > 1 else "P" for k in range(prefill)]
     ds = [f"D{k}" if decode > 1 else "D" for k in range(decode)]

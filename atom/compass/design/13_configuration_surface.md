@@ -447,7 +447,8 @@ MEASURED    measure ops --out directories, whose points fit ops reads from --sto
     `server.json`. Simulated, the script refuses `--prefill` or `--decode` among them, a
     worker more to choose, and the limiter `01` D7 leaves out; the caller switches the
     router's detectors off (`01` D5). Whether the router is an LP follows from those
-    arguments (`01` D7): under `--dp-aware` it is the run's router LP.
+    arguments and the deployment (`01` D7): under `--dp-aware`, above one instance of a
+    side, or with a prefill that answers early, it is the run's router LP.
   - *One Clock Authority, the script's.* A simulated deployment shares one standalone
     authority (`01` D3.3). The script builds the deployment's one run file from `run`'s
     flags, as `run` builds its own (`atom/compass/drive/runfile.py::prefill_decode`),

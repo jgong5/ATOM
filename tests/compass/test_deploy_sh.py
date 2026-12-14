@@ -185,6 +185,10 @@ def planted(tmp_path):
         "PLANTED_ROUTER": str(tmp_path / "router.json"),
         "PLANTED_SUMMARY": str(tmp_path / "d" / "summary.json"),
         "WAIT_S": "60",
+        # A prefill that answers early, ATOM's default, makes the router an LP
+        # (test_deploy_sh_side_kv.py); here only its arguments and the
+        # instances do.
+        "ATOM_PD_EARLY_HANDOFF": "0",
     }
     flags = ["--step-stub", str(tmp_path / "stub.json")]
     flags += platforms.flags(tmp_path / "store", DOCUMENT, tmp_path)

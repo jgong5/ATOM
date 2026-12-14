@@ -439,12 +439,15 @@ def _deployed(args, sides: dict, router, refuser: str) -> dict:
         ]
     over = "inter_node" if args.kv_over_network else "intra_node"
     prefill, decode = sides["prefill"][0], sides["decode"][0]
-    run = runfile.deployment(args, prefill, decode, over, instances, router)
+    early = runfile.answers_early(instances, _chunked(os.environ))
+    run = runfile.deployment(
+        args, prefill, decode, over, instances, router, early=early
+    )
     if _chunked(os.environ):
         run[compass_run.KV_CHUNKED] = True
         if args.ids_by_ref is None:
             run[compass_run.IDS_BY_REF] = False
-    if runfile.answers_early(instances, _chunked(os.environ)):
+    if early:
         run[compass_run.KV_EARLY_HANDOFF] = True
     return run
 
