@@ -20,7 +20,9 @@ another shape over A's side pair names A's calibration, and B's goes into a
 store of its own, as A's publishes a law at B's prefill key into the shared
 one. A's command runs as printed in `test_pair_calibrate`'s stub tree. A
 started one reads its status and keeps the store its inputs name; where no
-command serves, A says why and lends nothing. Once one store holds A's two
+command serves, A says why and lends nothing, and a prefill side over
+context-parallel ranks names the designed calibration, its decode side why
+its records need that side. Once one store holds A's two
 sides and B's decode, both are searchable on it, unless the prefill side's
 host laws hold no relay. Where A's next calibration would take what its ended
 one took and refit both its sides' laws, A, and A4 over the same side pair,
@@ -479,6 +481,32 @@ def test_a_p_d_candidate_no_pair_command_serves_gets_why_and_lends_no_side(
     env, _ = _calibrate(found, "B")
     assert (env["PREFILL_GPU"], env["DECODE_GPU"]) == ("0,1,2,3", "4,5,6,7")
     assert env["STORE"] == str(tmp_path / "store")
+
+
+def test_a_p_d_candidate_s_prefill_context_parallel_side_names_the_designed_calibration(
+    tmp_path, sides
+):
+    """A's prefill side splits each prefill over two prefill context-parallel
+    ranks: its law names the designed calibration, as one server's does, and
+    no command fits it; its decode side gets why no command serves, as its
+    side pair's command records it with that prefill side and fits both."""
+    pcp = {"args": PREFILL["args"] | {"--prefill-context-parallel-size": 2}}
+    pair = {"A": PAIR["A"] | {"prefill": PREFILL | pcp}}
+
+    advise(tmp_path, pair, network=NETWORK, calibration_config=_config(tmp_path))
+
+    judged = json.loads((tmp_path / "out" / check.REUSE).read_text())
+    designed = (
+        "it splits each prefill over 2 prefill context-parallel ranks, whose step "
+        f"linear law is left to the designed calibration: {lacking.DESIGNED}"
+    )
+    together = "it records both sides together and fits both sides' laws from "
+    together += f"those records, and the prefill side: {designed}"
+    for point in judged["candidates"]["A"]["points"].values():
+        assert {side: law["made_by"] for side, law in point["law"].items()} == {
+            "prefill": [f"no calibrate.sh command: {designed}"],
+            "decode": [f"no calibrate.sh command: {together}"],
+        }
 
 
 @pytest.mark.parametrize("relay", [True, False], ids=["relay", "no relay"])
