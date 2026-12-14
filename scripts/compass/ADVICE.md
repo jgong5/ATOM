@@ -29,7 +29,7 @@ and parallel-shape search, and walks a complete case.
   [Environment](QUICKSTART.md#environment).
 - **The integration head.** The tree runs at the tip of
   `origin/feature/atomcompass_new` as last fetched, or at the commit the space file
-  freezes. A tree whose ATOM digest (`compass/engines/atom/run/__init__.py::atom_digest`)
+  freezes. A tree whose ATOM digest (`atom/compass/run/__init__.py::atom_digest`)
   differs from that commit's is refused, both digests named. A change outside
   ATOM's Python, such as a Compass task's own, leaves the digest alone and passes.
   PD_CONFIG_SEARCH.md's
@@ -99,7 +99,7 @@ Take each field from what the user asks for:
 | Field | From |
 |---|---|
 | `model` | the model directory the user serves; the recipe's `--model` names one too |
-| `machine` | `device`, the target's datasheet under `compass/cost/devices/` (`mi355x`); `ptl`, what `cat /sys/bus/pci/devices/*/ptl/ptl_enable` prints on the target, `disabled` where it finds no file; `network`, the link a P/D candidate's KV moves over, when its sides are on two nodes or it is xPyD: a file under `compass/cost/networks/` named without `.json`, or a network file's absolute path, such as the link a record's own KV writes were fitted to; `stack`, left out until a search refuses, listing the store's several readings, then the one the user runs |
+| `machine` | `device`, the target's datasheet under `atom/compass/devices/` (`mi355x`); `ptl`, what `cat /sys/bus/pci/devices/*/ptl/ptl_enable` prints on the target, `disabled` where it finds no file; `network`, the link a P/D candidate's KV moves over, when its sides are on two nodes or it is xPyD: a file under `atom/compass/networks/` named without `.json`, or a network file's absolute path, such as the link a record's own KV writes were fitted to; `stack`, left out until a search refuses, listing the store's several readings, then the one the user runs |
 | `store` | the shared store, an absolute path |
 | `commit` | only when the user freezes the search at one commit |
 | `backend` | left out, for step linear laws; `step_roofline` only when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)) |
@@ -490,7 +490,7 @@ compass advice SPACE OUT --reference REFERENCE
 ```
 
 REFERENCE is one JSON object, its fields as `dashboard.reference` in
-`compass/tools/advice/dashboard.py` reads them: `source`, which labels the
+`atom/compass/advice/dashboard.py` reads them: `source`, which labels the
 curves on the page, and `curves`, each name to its points. A file of any other
 shape is refused by name, and nothing is written. The page drawn without
 `--reference` has no such curves, an SLO-only rerun's included.
@@ -536,7 +536,7 @@ its results, its calibration included.
   moves over; cell X's names the link its 1P1D record's own writes were fitted
   to. Without one, every transfer is priced on the intra-node link.
 - **The router** starts with `compass advice`'s own flags
-  (`compass/engines/atom/advice/check.py::ROUTER`), and atomesh's default policy,
+  (`atom/compass/advice/check.py::ROUTER`), and atomesh's default policy,
   `cache_aware`, chooses among the instances; the recipe's router command is
   left out (What a space file leaves out). Above one instance a side,
   `deploy.sh` runs the router as LP `router`, from the binary `ATOMESH` names,

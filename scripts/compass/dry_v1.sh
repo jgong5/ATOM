@@ -18,10 +18,10 @@
 #             steps the report gives each vector's error at (plan_v1.py --target)
 #
 # A rung the law holds no vector for (a deployment that captures more) is
-# rehearsed on its nearest rung's prices (compass/pricing/step/calib/engine.py proxied),
+# rehearsed on its nearest rung's prices (atom/compass/calib/engine.py proxied),
 # and plan.md names it.
 #
-# The rehearsal (compass/pricing/step/calib/engine.py) forms the steps a DP engine
+# The rehearsal (atom/compass/calib/engine.py) forms the steps a DP engine
 # would from the design, prices them on the law, keeps the GPU-bound ones,
 # and reports per vector full rank, VIF, the worst prediction error G over the
 # reachable range and the levels each column takes, with the predicted GPU

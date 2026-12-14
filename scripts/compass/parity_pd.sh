@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 #
-# The router's parity at xPyD: one workload (compass/engines/atom/parity/traffic.py)
+# The router's parity at xPyD: one workload (atom/compass/parity/traffic.py)
 # through `atomesh launch --pd-disaggregation --dp-aware --policy dp_sticky`,
 # the agentic cell's router, first to real prefill and decode servers, each at
 # `-tp <its DP width> --enable-dp-attention` with its KV over Mooncake's TCP

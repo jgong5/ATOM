@@ -45,14 +45,14 @@ import pathlib
 import sys
 
 import pytest
+
+from atom.compass import spec as spec_package
 from atom.compass.spec import MachineSpec, SpecRefusal
 from atom.compass.spec.fields import FIELDS, SCHEMA, SCHEMA_VERSION, Kind
 from atom.compass.spec.rules import DEPLOYMENT_OWNED, Rule
 
-from atom.compass import spec as spec_package
-
 REPO = pathlib.Path(__file__).resolve().parents[2]
-PACKAGE = REPO / "compass" / "cost" / "spec"
+PACKAGE = REPO / "atom" / "compass" / "spec"
 ENGINE_ARGS = REPO / "atom" / "model_engine" / "arg_utils.py"
 
 #: The stack the constants below were measured against.
@@ -360,9 +360,8 @@ def _spec_modules():
     # The one walk over the package: every check below that reads its source
     # takes its modules from here, so no two of them can disagree about which
     # modules exist. Recursive, so a module added under a subpackage is read
-    # the day it lands. `fit_device.py`, the device fit that publishes to the
-    # store, sits beside the schema it reads and is not part of it.
-    return sorted(p for p in PACKAGE.rglob("*.py") if p.name != "fit_device.py")
+    # the day it lands.
+    return sorted(PACKAGE.rglob("*.py"))
 
 
 def _named(path):
@@ -568,8 +567,8 @@ def test_every_rule_is_named_by_at_least_one_site():
     }
     assert named
     # MEASURED is the rule a probe is held to, and the one probe left is the
-    # device probe, `compass/tools/drive/device_probe.py`, outside the spec package.
-    probe = ast.parse((REPO / "compass/tools/drive/device_probe.py").read_text())
+    # device probe, `atom/compass/drive/device_probe.py`, outside the spec package.
+    probe = ast.parse((REPO / "atom/compass/drive/device_probe.py").read_text())
     named |= {
         node.attr
         for node in ast.walk(probe)

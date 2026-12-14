@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Fit a pipelined prefill stage's serving of its KV writes (the link's
-``serve_*`` fields, `compass/engines/atom/kv/transfer.py` `ServeModel`) on a recorded
+``serve_*`` fields, `atom/compass/kv/transfer.py` `ServeModel`) on a recorded
 Mooncake P/D run, and replay the record's transfers on it.
 
     serve_fit.py RECORD_DIR --network NETWORK [--points c24:600,...] [--out NETWORK_OUT]

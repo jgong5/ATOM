@@ -22,7 +22,7 @@ writers into one rail from GPUs `i % 8`, started together each round;
 relative error per round, as the p50, p10 and p90 of its fits; the start-ups;
 each concurrency's finishing spread (the slowest write's time over the
 fastest's) and aggregate rate. Given the record directory of a Mooncake P/D
-run (`compass/engines/atom/parity/writes.py`), it publishes the link the run's KV
+run (`atom/compass/parity/writes.py`), it publishes the link the run's KV
 writes attained: the port rate and the latency of every rail case, with the
 derate of the writes none of whose calls was in flight beside another of its
 prefill rank or rail, and the sha256 of the run's writes files it read. Then
@@ -614,7 +614,7 @@ def nic(args) -> None:
         if not path.exists():
             path = (
                 Path(__file__).resolve().parents[2]
-                / "compass/cost/networks"
+                / "atom/compass/networks"
                 / f"{args.network}.json"
             )
         doc = json.loads(path.read_text())

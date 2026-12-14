@@ -30,6 +30,9 @@ import types
 
 import numpy as np
 import pytest
+from conftest import MockConfig
+from test_runner_rpc_surface import SITES
+
 from atom.compass.backends.step_stub import StepStubBackend
 from atom.compass.runner import overrides
 from atom.compass.runner.overrides import (
@@ -38,17 +41,14 @@ from atom.compass.runner.overrides import (
     install_cost_backend,
 )
 from atom.compass.runner.step_output import DeferredTokenStream
-from conftest import MockConfig
-from test_runner_rpc_surface import SITES
-
 from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
 from atom.model_engine.sequence import Sequence
 from atom.sampling_params import SamplingParams
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 ATOM_RUNNER = REPO / "atom" / "model_engine" / "model_runner.py"
-OVERRIDES = REPO / "compass" / "engines" / "atom" / "runner" / "overrides.py"
-COMPASS_RUNNER = REPO / "compass" / "engines" / "atom" / "runner" / "model_runner.py"
+OVERRIDES = REPO / "atom" / "compass" / "runner" / "overrides.py"
+COMPASS_RUNNER = REPO / "atom" / "compass" / "runner" / "model_runner.py"
 SCHEDULER = (REPO / "atom" / "model_engine" / "scheduler.py").read_text()
 
 # One request's prompt is three full token budgets plus a remainder, so each

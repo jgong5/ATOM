@@ -2,7 +2,7 @@
 name: compass-calibration
 description: Design, rehearse, record, check or adjust a Compass step-law calibration (the #739 v1.1 procedure). Use when an agent writes or edits a calibration config, generates its traces, dry-runs it on a law, records it on GPUs, checks a calibration record against its plan, or adapts a calibration to a changed deployment (capture sizes, max-num-seqs, TP/DP/EP, DCP, batched tokens, KV capacity, block size, speculative decoding, MoE routing, a new layer kind).
 version: 1.0.0
-scope: jgong5/ATOM, compass/pricing/step/calib/, scripts/compass/calib/, scripts/compass/{gen,plan,check,dry,cal}_v1.*
+scope: jgong5/ATOM, atom/compass/calib/, scripts/compass/calib/, scripts/compass/{gen,plan,check,dry,cal}_v1.*
 last_updated: 2026-11-24
 ---
 
@@ -14,7 +14,7 @@ commands, what each dry-run failure asks for, and what never changes.
 
 ## The pieces
 
-- Configs: `scripts/compass/calib/*.json`, read by `compass/pricing/step/calib/deploy.py`
+- Configs: `scripts/compass/calib/*.json`, read by `atom/compass/calib/deploy.py`
   (`load`, `from_record`; a config may `extend` another one).
 - Generate the traces: `scripts/compass/gen_v1.py CONFIG DESIGN [--record RECORD]`.
 - Plan and rehearse on a law: `scripts/compass/plan_v1.py DESIGN --law LAW --host HOST [--target RECORD]`.

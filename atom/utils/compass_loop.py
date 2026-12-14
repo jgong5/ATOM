@@ -255,13 +255,7 @@ GIL_PRUNE_EVERY = 4096
 #: (`HttpChannel`); unset, empty or ``0``: neither, as before.
 ADMIT_ENV = "COMPASS_HTTP_ADMIT"
 #: Where a shipped name's parameters are, ``<name>.json``.
-ADMIT_PARAMS_DIR = (
-    Path(__file__).resolve().parents[2]
-    / "compass"
-    / "engines"
-    / "atom"
-    / "admit_params"
-)
+ADMIT_PARAMS_DIR = Path(__file__).resolve().parents[1] / "compass" / "admit_params"
 
 #: ``1``: the tokenizer station's placements and the output threads' frame
 #: posts take effect only at deterministic points of the loop (module

@@ -30,7 +30,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "${3:-$HERE/../../..}" && pwd) || exit 1
 : "${MODEL:?MODEL: the checkpoint the records served}"
 O=$(realpath -m "$O"); STORE=$(realpath -m "${STORE:-$O/store}"); MODEL=$(realpath -m "$MODEL")
-digest=$(cd "$TREE" && python3 "$HERE/digest.py" atom compass/engines/atom/run/__init__.py) ||
+digest=$(cd "$TREE" && python3 "$HERE/digest.py" atom atom/compass/run/__init__.py) ||
     { echo "refused: no ATOM digest for $TREE" >&2; exit 1; }
 fits=$(python3 - "$CONFIG" "$O" "$MODEL" "$STORE" "$TREE" "$digest" <<'EOF'
 import functools

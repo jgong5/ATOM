@@ -3,7 +3,7 @@
 
 `tools/compass/detect_loose_refusals.py` counts, for a test's `match=` needle,
 how many production raise templates it matches. These tests exercise that rule
-against short source strings written here -- never against `compass/`.
+against short source strings written here -- never against `atom/compass/`.
 
 Asserting a count for the live tree would freeze an aggregate: the number would
 be re-blessed on every change, and it would stay green while the tree grew the
@@ -206,7 +206,7 @@ def _fixture_tree(root, parts=("atom", "tests")):
     for part, sources in (("atom", PRODUCTION_SOURCES), ("tests", NEEDLE_SOURCES)):
         if part not in parts:
             continue
-        package = root / ("compass" if part == "atom" else "tests/compass")
+        package = root / part / "compass"
         package.mkdir(parents=True)
         for name, source in sources.items():
             (package / name).write_text(source)
@@ -239,7 +239,7 @@ def test_a_root_carrying_both_populations_is_read(tmp_path, capsys):
     assert detector.main(_fixture_tree(tmp_path)) == 0
     out = capsys.readouterr().out
     assert "production refusals stating no text:  1" in out
-    assert "  ! compass/opaque.py:3  no text in any argument (Name)" in out
+    assert "  ! atom/compass/opaque.py:3  no text in any argument (Name)" in out
 
 
 def test_a_broad_flag_is_printed_with_every_site_it_matched(tmp_path, capsys):
@@ -248,7 +248,7 @@ def test_a_broad_flag_is_printed_with_every_site_it_matched(tmp_path, capsys):
     assert "BROAD  (needle matches >= 2 production raise sites): 1" in out
     assert (
         "  tests/compass/sample.py:6  'do not divide across' -> "
-        "compass/sample.py:4, compass/sample.py:5\n"
+        "atom/compass/sample.py:4, atom/compass/sample.py:5\n"
     ) in out
 
 
@@ -257,7 +257,7 @@ def test_a_sharp_flag_is_printed_with_its_function_and_lines(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "SHARP  (>= 2 matching raise sites in ONE function): 1" in out
     assert "  tests/compass/sample.py:6  'do not divide across'\n" in out
-    assert "      compass/sample.py::kv_heads_per_rank at 4, 5\n" in out
+    assert "      atom/compass/sample.py::kv_heads_per_rank at 4, 5\n" in out
 
 
 # A refusal sharing the fixture needle's words, for a package two levels down.
@@ -269,24 +269,22 @@ def block_rows(rows, ranks):
 
 def test_modules_in_nested_packages_are_read(tmp_path, capsys):
     """Both walks recurse: a raise site and a needle two directories below
-    `compass/` and `tests/compass/` are counted and printed like the rest.
+    `atom/compass/` and `tests/compass/` are counted and printed like the rest.
     A walk that stops at the top directory drops them without a word."""
     root = _fixture_tree(tmp_path)
     for part, name, source in (
         ("atom", "rows.py", NESTED_ROWS),
         ("tests", "test_rows.py", RENDERED_NEEDLE),
     ):
-        package = (
-            root / ("compass" if part == "atom" else "tests/compass") / "sub" / "pkg"
-        )
+        package = root / part / "compass" / "sub" / "pkg"
         package.mkdir(parents=True)
         (package / name).write_text(source)
     assert detector.main(root) == 0
     out = capsys.readouterr().out
     assert (
         "  tests/compass/sample.py:6  'do not divide across' -> "
-        "compass/sample.py:4, compass/sample.py:5, "
-        "compass/sub/pkg/rows.py:3\n"
+        "atom/compass/sample.py:4, atom/compass/sample.py:5, "
+        "atom/compass/sub/pkg/rows.py:3\n"
     ) in out
     assert (
         "  ! tests/compass/sub/pkg/test_rows.py:7  not a string constant (JoinedStr)\n"

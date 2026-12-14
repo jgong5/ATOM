@@ -23,7 +23,7 @@ ADVICE.md's [With an agent](ADVICE.md#with-an-agent) rules.
   [ROOFLINE.md](ROOFLINE.md) walks one on DeepSeek-V4.1-Flash's P DEP4 and D DEP8,
   with what it leaves uncharged.
 - **A law is keyed per instance configuration**: the model, the platform, ATOM's
-  source and the instance's engine config (`compass/engines/atom/run/step_grid.py::keyed`:
+  source and the instance's engine config (`atom/compass/run/step_grid.py::keyed`:
   TP and DP widths, expert parallel, MoE backend, capture sizes, speculative
   method, the performance variables). No key holds an instance count or a
   concurrency, so every xPyD over one prefill and one decode configuration takes
@@ -79,7 +79,7 @@ P/D ones. For a P/D recipe:
   tunes for each shape, such as its EPLB redundancy or an aiter tuning variable
   (`AITER_MEGA_EP2_LARGE_TUNE` at P DEP2), goes into the same value. A block
   holds no aiter build: a space file reads one platform, at its `machine.stack`
-  (`compass/tools/advice/space.py::_check`), and the check finds a side's laws at
+  (`atom/compass/advice/space.py::_check`), and the check finds a side's laws at
   another aiter build, apart from that stack by it alone, as a run reads them
   ([#4516](https://github.com/jgong5/ATOM/issues/4516)). So a shape the recipe
   runs on another aiter build, as it runs P DEP4, stays in the same space file.
@@ -268,7 +268,7 @@ follows the case at c768 and c1280 takes a space file per concurrency, each with
 its own store and its record's entry with `capacity_bytes` at 2 TiB and, as
 `simIR.sh` writes it, no `capacity_by_client_run` or `clear_between_client_runs`:
 a run refuses an entry whose `capacity_by_client_run` starts at another size
-(`compass/engines/atom/kv/mooncake_store_server.py::check_entry`).
+(`atom/compass/kv/mooncake_store_server.py::check_entry`).
 
 **The check**, at the integration head `23bb3eb94` (2026-12-08), in a CPU
 container. Each candidate prints its departures, then:
@@ -371,7 +371,7 @@ raise their TTFT and which no simulation models.
 ## Simulating your own ATOM tree
 
 The steps above simulate the ATOM the integration head carries. A law's key holds
-the ATOM digest of the tree its records ran (`compass/engines/atom/run/__init__.py::atom_digest`),
+the ATOM digest of the tree its records ran (`atom/compass/run/__init__.py::atom_digest`),
 so no law serves another ATOM than its records'. The complete case simulated the
 recipe's own tree this way. Its record is `ALIGNMENT.md` in the case's directory,
 `/share_nfs/xingjche/c512opt/`, from which its files below are named.
@@ -379,13 +379,13 @@ recipe's own tree this way. Its record is `ALIGNMENT.md` in the case's directory
 **When it applies**: the user's tree prints another digest than the head's.
 `scripts/compass/pair/digest.py` computes one without importing ATOM. It
 reads a commit's `atom/` as `git archive` ships it into an empty directory `$D`, as
-the check reads the head (`compass/engines/atom/run/__init__.py::committed_atom_digest`),
+the check reads the head (`atom/compass/run/__init__.py::committed_atom_digest`),
 and the `run/__init__.py` whose `COMPASS_ONLY` it leaves out: the tree's own, or the
 head's for a tree without Compass:
 
 ```bash
 mkdir -p $D && git -C $T archive <commit> atom | tar -x -C $D
-python3 $T/scripts/compass/pair/digest.py $D/atom $T/compass/engines/atom/run/__init__.py
+python3 $T/scripts/compass/pair/digest.py $D/atom $T/atom/compass/run/__init__.py
 ```
 
 The case's, in a CPU container:
@@ -448,17 +448,17 @@ no GPU; the case's commits span 3.5 hours, `a118d04b8` to `d235a70fb`.
 **Calibrating and searching on it.** `compass advice` runs at the head alone: a
 space file's `commit` must be one of the branch's, and a tree at another digest
 refuses every candidate, `... has ATOM digest <its>, and the head, ..., has
-<the head's>: only the head is supported` (`compass/engines/atom/drive/reuse.py::refuse_another_tree`).
+<the head's>: only the head is supported` (`atom/compass/drive/reuse.py::refuse_another_tree`).
 So each step runs by its own command, from a `snapshot.sh` tree of the aligned commit:
 
 1. **The calibration** of [step 3](#3-calibrate-each-side-pair-by-irsw4),
    with the cards and times of its table. Each instance's `run.json` states its
    tree's digest (`host_key.atom`), a fit keys its laws by it
-   (`compass/pricing/step/fit/samples.py`), and a run looks them up at its own
-   (`compass/engines/atom/drive/runfile.py::law_readings`).
+   (`atom/compass/fit/samples.py`), and a run looks them up at its own
+   (`atom/compass/drive/runfile.py::law_readings`).
 2. **A store of its own**, every `--store`, the target's platform readings included:
    the case's `perry/ours/fitout/cbfit3/store`. A variable the user's tree adds and
-   `compass/engines/atom/run/step_grid.py::keyed_env` does not key, such as the case's
+   `atom/compass/run/step_grid.py::keyed_env` does not key, such as the case's
    `ATOM_MEGA_MOE_QUANT`, moves no key: hold it at one value across a store's records.
 3. **Each side's memory readings**, `compass measure memory` on its cards, as the
    case's `recL.sh` ran them: no check prints it here.
@@ -493,14 +493,14 @@ classification above; if the digest still moves, a new calibration.
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/pull/4411)) | record the decode side with one; the branch models no several API servers, which the complete case's tree did |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | a printed calibration records the pair on one node | [step 3](#3-calibrate-each-side-pair-by-irsw4), by hand on two nodes |
 | a simulated point at 768 clients or more makes no progress; aiperf ends its warmup on connection resets, and the router logs `router LP: released ... has not reached the router` | the router's HTTP listener takes std's backlog of 128 (`atom/mesh/src/server.rs`), which the first sends overrun | the branch has no fix; the complete case's tree asked for 65535 |
-| a run refuses `... state 2 stacks, and one run reads one platform` | the sides' laws ran two aiter builds and no `--stack` names the platform (`compass/engines/atom/drive/runfile.py::spec`) | name `--stack`: each side then reads its laws at its own build ([#4507](https://github.com/jgong5/ATOM/issues/4507)) |
+| a run refuses `... state 2 stacks, and one run reads one platform` | the sides' laws ran two aiter builds and no `--stack` names the platform (`atom/compass/drive/runfile.py::spec`) | name `--stack`: each side then reads its laws at its own build ([#4507](https://github.com/jgong5/ATOM/issues/4507)) |
 | the real run's prefill logs `error: -800` on Store reads | Mooncake Store read failures ([#4505](https://github.com/jgong5/ATOM/issues/4505)) | grade the windows before them ([step 5](#5-before-trusting-the-ranking)) |
 
 ADVICE.md's [Traps](ADVICE.md#traps) list the refusals every search meets.
 
 ## Limits
 
-- One API server a side: nothing under `compass/` models a side's several,
+- One API server a side: nothing under `atom/compass/` models a side's several,
   `compass record` refuses an `--api-server-count` above 1
   ([#4411](https://github.com/jgong5/ATOM/pull/4411)), and the check passes one
   without a word. The complete case's tree modeled the recipe's four.

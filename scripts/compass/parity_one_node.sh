@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 #
-# The scheduling-parity test on one node: one workload (compass/engines/atom/parity/
+# The scheduling-parity test on one node: one workload (atom/compass/parity/
 # traffic.py) at one configuration on the real engine, recording
 # each step, then on the simulated runner replaying the real steps' times
-# (compass/engines/atom/parity/replay.py), and the two records compared per DP rank.
+# (atom/compass/parity/replay.py), and the two records compared per DP rank.
 #
 # Usage: parity_one_node.sh OUT_DIR
 #   CONFIG           tp2: -tp 2 --enable-dp-attention (default). tp2-plain: tp2
@@ -58,7 +58,7 @@
 #                    tokens; the real run to a real `lmcache server` started
 #                    beside it with LMCACHE_FLAGS, the simulated one to LP lmcache
 #                    with the same flags, its request loop on the declared laws
-#                    of compass/engines/atom/kv/lmcache_server.py (DECLARED_LAWS) and its
+#                    of atom/compass/kv/lmcache_server.py (DECLARED_LAWS) and its
 #                    copies on the readings' interconnect.host_link,
 #                    which they then hold. Every request starts with PREFIX_WORDS
 #                    shared words (default 600). Default 0.

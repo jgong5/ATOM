@@ -2,7 +2,7 @@
 """PYTHONPATH=$T write_pair.py OUT CONFIG STORE PREFILL_STEP PREFILL_HOST DECODE_STEP DECODE_HOST
 
 A side pair's calibration OUT's pair.json, written into STORE as pairs/<OUT's name>.json, beside its kinds' entries and
-read by none of them (`compass/engines/atom/drive/reuse.py` reads its `tokens`):
+read by none of them (`atom/compass/drive/reuse.py` reads its `tokens`):
 
 - `tokens`: the four laws' tokens as given, each side's step linear law then its host laws, prefill first; each names
   one entry of its kind in STORE, keyed by that token (`ArtifactStore.key_from_token`).

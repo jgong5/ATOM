@@ -193,12 +193,11 @@ def fake_tree(tmp_path: Path) -> Path:
     """A tree whose `compass` CLI (the script and atom.compass.cli) records its argv and COMPASS_ environment and
     publishes token abc123, or fails a fit of the kind FAKE_FAIL names."""
     t = tmp_path / "tree" / "ATOM"
-    (t / "atom/compass").mkdir(parents=True)
-    (t / "compass/engines/atom/run").mkdir(parents=True)
+    (t / "atom/compass/run").mkdir(parents=True)
     (t / "scripts/compass").mkdir(parents=True)
     (t / "atom/__init__.py").write_text("")
     (t / "atom/compass/__init__.py").write_text("")
-    (t / "compass/engines/atom/run/__init__.py").write_text("COMPASS_ONLY = {}\n")
+    (t / "atom/compass/run/__init__.py").write_text("COMPASS_ONLY = {}\n")
     cli = (
         "import json, os, sys\n"
         "def main(argv):\n"
@@ -228,7 +227,7 @@ def recorded(tmp_path: Path) -> tuple[Path, Path]:
         sys.executable,
         PAIR / "digest.py",
         "atom",
-        "compass/engines/atom/run/__init__.py",
+        "atom/compass/run/__init__.py",
         cwd=tree,
     )
     run_json = json.dumps({"host_key": {"atom": got.stdout.strip()}})

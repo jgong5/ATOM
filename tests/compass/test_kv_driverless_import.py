@@ -33,7 +33,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-PACKAGE = REPO / "compass" / "engines" / "atom" / "kv"
+PACKAGE = REPO / "atom" / "compass" / "kv"
 
 ALLOWED = set()
 
@@ -41,9 +41,9 @@ ALLOWED = set()
 # were loaded is what stops the checks below passing on an import that did
 # nothing.
 BOUNDARY = {
-    "compass.engines.atom.kv.connector",
-    "compass.engines.atom.kv.handoff",
-    "compass.engines.atom.kv.transfer",
+    "atom.compass.kv.connector",
+    "atom.compass.kv.handoff",
+    "atom.compass.kv.transfer",
     "atom.kv_transfer.disaggregation.base",
     "atom.kv_transfer.disaggregation.factory",
     "atom.kv_transfer.disaggregation.types",
@@ -104,7 +104,7 @@ def _third_party(added):
     tops = {
         name.partition(".")[0] for name, f in added.items() if not _in_the_stdlib(f)
     }
-    return tops - {"atom", "compass"}
+    return tops - {"atom"}
 
 
 def test_the_child_sees_a_package_reached_through_another(tmp_path):
@@ -150,9 +150,9 @@ def test_the_guard_finds_nothing_when_the_root_moves(monkeypatch, tmp_path):
 
 def test_a_module_in_a_subpackage_keeps_its_subpackage():
     sub = PACKAGE / "sub"
-    assert _module_name(sub / "x.py") == "compass.engines.atom.kv.sub.x"
-    assert _module_name(sub / "__init__.py") == "compass.engines.atom.kv.sub"
-    assert _module_name(PACKAGE / "__init__.py") == "compass.engines.atom.kv"
+    assert _module_name(sub / "x.py") == "atom.compass.kv.sub.x"
+    assert _module_name(sub / "__init__.py") == "atom.compass.kv.sub"
+    assert _module_name(PACKAGE / "__init__.py") == "atom.compass.kv"
 
 
 @pytest.mark.parametrize(

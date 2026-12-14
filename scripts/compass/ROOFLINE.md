@@ -28,7 +28,7 @@ fitted on its real runs; [ADVICE.md](ADVICE.md) is the reference of `compass adv
   Nothing is fitted, and a module it has no form for is refused by name.
 - **No host time.** A run with no host laws charges 0 s to the scheduler, input
   preparation, launches, the tokenizer, HTTP intake and the relay, and each hop between
-  two processes takes its floor, 2^-14 s (`compass/engines/atom/run/__init__.py::HOP_FLOOR_S`).
+  two processes takes its floor, 2^-14 s (`atom/compass/run/__init__.py::HOP_FLOOR_S`).
   The run summary names them under `uncharged_host_terms` and `unmeasured_hops`.
 - **A bound, not a prediction.** The roofline is smooth through GEMM tile cliffs and
   attention plateaus
@@ -48,7 +48,7 @@ fitted on its real runs; [ADVICE.md](ADVICE.md) is the reference of `compass adv
 | Input | Where the run reads it | Made by |
 |---|---|---|
 | the model's configuration, tokenizer, index and each shard's safetensors header | `--model` | `hf download` and `shard_headers` ([step 0](#0-set-up)) |
-| the card's datasheet; the KV link across nodes | `--device` under `compass/cost/devices/`; `--network` under `compass/cost/networks/` | in the tree |
+| the card's datasheet; the KV link across nodes | `--device` under `atom/compass/devices/`; `--network` under `atom/compass/networks/` | in the tree |
 | the card's platform readings | the store, else the copy committed under [laws/platform_readings/](laws/platform_readings/) | `compass measure device` and `compass fit device` on two cards, as QUICKSTART's [Environment](QUICKSTART.md#environment) takes them |
 | each instance configuration's memory readings | the store `--store` names | `compass measure memory` on its cards ([step 1](#1-memory-readings)) |
 | the Mooncake Store's entry, where a prefill offloads to one | `--mooncake-store` | fitted from a 1P1D record of the pair, as [PD_CONFIG_SEARCH.md, step 3](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4) does beside the pair's IRSW4 calibration (designed real 1P1D records of the pair, fitted by IRSW4's tools) |
@@ -318,7 +318,7 @@ unmeasured hops: ['admission_s', 'decode_hops.ipc_out_s', 'decode_hops.ipc_s', '
   points with each other, not with a real run.
 - **`seconds by method`**: `analytical` from the datasheet and probed peaks; `declared`
   is the MoE's and the LM head's terms, whose collectives read the intra-node topology
-  the datasheet assumes (`compass/cost/devices/mi355x.json`). No step was refused, so
+  the datasheet assumes (`atom/compass/devices/mi355x.json`). No step was refused, so
   neither run is a coverage report.
 - **`treatments`**: the steps an idle prefill group ran as its dummy forward
   ([#4501](https://github.com/jgong5/ATOM/issues/4501)).
@@ -426,7 +426,7 @@ was. Their figures differ by what differs between the runs:
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| a check prints `the step roofline refuses each step it is asked for, leaving these modules unclassified: <class> at <module> (<why>)` | the roofline has no form for that module (`compass/engines/atom/run/modules.py`), so a run refuses every step and is a coverage report | look its issue up by the class name, `gh issue list --repo jgong5/ATOM --state all --search '<class> unclassified'`, or in titles scoped `compass(run.modules)`: a closed one names the commit that prices it, so run a tree that holds it; an open one is the work in flight; with none, open one quoting the line, the model and its arguments |
+| a check prints `the step roofline refuses each step it is asked for, leaving these modules unclassified: <class> at <module> (<why>)` | the roofline has no form for that module (`atom/compass/run/modules.py`), so a run refuses every step and is a coverage report | look its issue up by the class name, `gh issue list --repo jgong5/ATOM --state all --search '<class> unclassified'`, or in titles scoped `compass(run.modules)`: a closed one names the commit that prices it, so run a tree that holds it; an open one is the work in flight; with none, open one quoting the line, the model and its arguments |
 | a check prints `lacking memory readings: stale (ATOM src)`, `recorded '<digest>', this run reads '<digest>'` | the store's readings were taken by a start of another ATOM tree, which can reserve memory otherwise | take them again at this tree, into the new store its `made by:` line names, `cal@<digest>/store` in the current directory, and name that store in `RUN` |
 | a 2P1D or 1P2D start refuses `router_in_s is 6.103515625e-05 and router_s 6.103515625e-05; each hop through the router LP needs a positive lookahead, so 0 < router_in_s < router_s` | a tree before [#4540](https://github.com/jgong5/ATOM/issues/4540): with no host laws, the hop into LP `router` took the router's whole floor | a tree that holds #4540 |
 | `deploy: the prefill instance exited before it answered`, its `server.log` ending `this deployment offloads no KV to a Mooncake Store and the run file has a mooncake_store entry` | `PREFILL_ENV` written over several lines, of which `deploy.sh` reads the first alone ([#4587](https://github.com/jgong5/ATOM/issues/4587)), so `ATOM_KV_OFFLOAD` never reached the prefill | `PREFILL_ENV` on one line, as step 0 writes it |

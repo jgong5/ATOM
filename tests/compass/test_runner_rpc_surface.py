@@ -30,6 +30,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 import pytest
+
 from atom.compass.runner.overrides import (
     RPC_SURFACE,
     NonAllocatingRunner,
@@ -41,8 +42,8 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 ENGINE = REPO / "atom" / "model_engine"
 ATOM_RUNNER = ENGINE / "model_runner.py"
 ASYNC_PROC = (ENGINE / "async_proc.py").read_text()
-PACKAGE = REPO / "compass" / "engines" / "atom" / "runner"
-COMPOSED = (REPO / "compass/engines/atom/runner/model_runner.py").read_text()
+PACKAGE = REPO / "atom" / "compass" / "runner"
+COMPOSED = (REPO / "atom/compass/runner/model_runner.py").read_text()
 BROADCAST = ("call_func", "call_func_with_aggregation")
 # Every class in the tree that answers a dispatched name and is not in
 # `model_runner.py`. The leftover names have to land on one of these; a name
@@ -57,7 +58,7 @@ ROLLOUT = (
 # The `trace_dir` claim below is about these and nothing else -- reading the
 # whole `atom/` tree would let any package's passing mention of the string
 # fail a test about this one reply.
-REPLY_SURFACE = (ENGINE, REPO / "compass" / "engines" / "atom" / "runner")
+REPLY_SURFACE = (ENGINE, REPO / "atom" / "compass" / "runner")
 
 
 class Site(NamedTuple):
@@ -179,7 +180,7 @@ def _call_sites():
     recovered from the calls that put a name on the ring.
 
     Two filters can silently shrink that recovery, so both report what they
-    dropped instead of dropping it quietly: broadcasts from `compass`
+    dropped instead of dropping it quietly: broadcasts from `atom/compass`
     itself, and broadcasts whose first argument is not a literal and so names
     no one method. `test_both_filters_in_the_derivation_drop_nothing` asserts
     each is empty, which is what keeps the enumeration a derivation rather than
@@ -188,9 +189,7 @@ def _call_sites():
     sites: dict[str, list[Site]] = {}
     non_literal: list[str] = []
     from_compass: list[str] = []
-    for path in sorted(
-        [*(REPO / "atom").rglob("*.py"), *(REPO / "compass").rglob("*.py")]
-    ):
+    for path in sorted((REPO / "atom").rglob("*.py")):
         tree = ast.parse(path.read_text())
         parent = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
         for node in ast.walk(tree):
@@ -278,7 +277,7 @@ def test_the_surface_is_every_dispatched_name_a_model_runner_answers():
 def test_both_filters_in_the_derivation_drop_nothing():
     """The enumeration is a derivation only while both of these are empty.
 
-    `_call_sites` skips broadcasts from `compass` and broadcasts whose
+    `_call_sites` skips broadcasts from `atom/compass` and broadcasts whose
     first argument is not a literal. Either would remove a name from `SITES`
     with nothing going red: the intersection would simply be smaller, and the
     table above would be edited to match it and still pass. Asserting the
@@ -298,8 +297,8 @@ def test_both_filters_in_the_derivation_drop_nothing():
     """
     assert NON_LITERAL == []
     assert [where.rsplit(":", 1)[0] for where in FROM_COMPASS] == 7 * [
-        "compass/engines/atom/bench/engine.py"
-    ] + 4 * ["compass/engines/atom/run/__init__.py"]
+        "atom/compass/bench/engine.py"
+    ] + 4 * ["atom/compass/run/__init__.py"]
     compass = {
         "route_uniformly",
         "bench_step",
@@ -875,7 +874,7 @@ def test_the_profiler_replies_are_forwarded_whole_and_never_unpacked():
 
     The scan reads the engine and the Compass runner package -- the code this
     reply crosses -- and not every package that will ever sit under
-    `compass`. The three tests below hold it to both halves of that: it
+    `atom/compass`. The three tests below hold it to both halves of that: it
     still catches a mention inside the runner package, and it stays quiet
     about one outside it.
     """
@@ -893,8 +892,8 @@ def test_the_profiler_replies_are_forwarded_whole_and_never_unpacked():
 
 FAKE_TREE = (
     "atom/model_engine/model_runner.py",
-    "compass/engines/atom/runner/overrides.py",
-    "compass/cost/spec/reader.py",
+    "atom/compass/runner/overrides.py",
+    "atom/compass/spec/reader.py",
 )
 PRODUCER = FAKE_TREE[0]
 
@@ -928,7 +927,7 @@ def test_the_scan_looks_at_both_sides_of_the_reply():
     lower bound. The second assertion is the upper one, and it is exact: the
     roots are the engine and the runner package, each holding a
     `model_runner.py` -- ATOM's, which produces the reply, and the Compass one
-    that stands in for it. A sibling added to the constant, `compass/core/clock`
+    that stands in for it. A sibling added to the constant, `atom/compass/clock`
     say, fails here instead of passing quietly.
     """
     scanned = {
@@ -938,32 +937,32 @@ def test_the_scan_looks_at_both_sides_of_the_reply():
     }
     assert {
         "atom/model_engine/model_runner.py",
-        "compass/engines/atom/runner/overrides.py",
-        "compass/engines/atom/runner/model_runner.py",
+        "atom/compass/runner/overrides.py",
+        "atom/compass/runner/model_runner.py",
     } <= scanned
     assert set(REPLY_SURFACE) == {ENGINE, PACKAGE}
 
 
 def test_the_scan_still_catches_the_string_inside_the_runner_package(tmp_path):
     """Where the contract does reach, the assertion is the old assertion."""
-    roots = _fake_repo(tmp_path, {PRODUCER, "compass/engines/atom/runner/overrides.py"})
+    roots = _fake_repo(tmp_path, {PRODUCER, "atom/compass/runner/overrides.py"})
     assert _mentions(roots, "trace_dir", tmp_path) == {
         PRODUCER,
-        "compass/engines/atom/runner/overrides.py",
+        "atom/compass/runner/overrides.py",
     }
 
 
 def test_the_scan_ignores_a_compass_package_the_reply_never_reaches(tmp_path):
     """The half a read of the whole tree gets wrong.
 
-    A module under `compass` that the reply never touches may mention
+    A module under `atom/compass` that the reply never touches may mention
     `trace_dir` -- in a comment, in a docstring, in a field name of its own --
     without failing a test about the profiler reply. Nor may the scan read a
     root of its own when handed none: every file contains the empty string,
     and handed no roots it finds nothing. A root added only when roots are
     handed in, or only for a non-empty needle, passes every test in this file.
     """
-    roots = _fake_repo(tmp_path, {PRODUCER, "compass/cost/spec/reader.py"})
+    roots = _fake_repo(tmp_path, {PRODUCER, "atom/compass/spec/reader.py"})
     assert _mentions(roots, "trace_dir", tmp_path) == {PRODUCER}
     assert _mentions((), "") == set()
 
@@ -980,7 +979,7 @@ def test_the_reply_assertion_scans_the_roots_the_constant_names(monkeypatch, sur
     first two; a fallback for an empty constant fails the empty one; a root
     that appears only when the constant is set, or one derived from every root
     -- each root's parent, say -- fails the last two; one derived from the
-    Compass root alone -- its parent, all of `compass` -- fails the last.
+    Compass root alone -- its parent, all of `atom/compass` -- fails the last.
     A scan that bypasses `_mentions` reaches the spy not at all. What passes is
     any expression that is the identity at these three surfaces, the last of
     which is the one the assertion runs at.
@@ -1156,9 +1155,7 @@ def test_the_unanswered_helper_returns_one_list_its_one_caller_partitions():
     # mention -- an `import ... as`, a `partial`, a callback -- is a caller
     # this cannot follow, so it is refused rather than left out of the count.
     callers, unread = set(), []
-    for f in sorted(
-        [*(REPO / "atom").rglob("*.py"), *(REPO / "compass").rglob("*.py")]
-    ):
+    for f in sorted((REPO / "atom").rglob("*.py")):
         tree = ast.parse(f.read_text())
         called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
         for n in ast.walk(tree):
@@ -1176,7 +1173,7 @@ def test_the_unanswered_helper_returns_one_list_its_one_caller_partitions():
             else:
                 unread.append(f"{f.relative_to(REPO)}:{n.lineno}: {ast.unparse(n)}")
     assert not unread, f"the helper is reached other than by calling it: {unread}"
-    assert callers == {"compass/engines/atom/runner/model_runner.py"}
+    assert callers == {"atom/compass/runner/model_runner.py"}
     tree = ast.parse(COMPOSED)
     bound = next(
         n.targets[0].id

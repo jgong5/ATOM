@@ -11,7 +11,7 @@ def test_every_runtime_atom_subpackage_is_discovered_by_setuptools() -> None:
     packages = set(find_namespace_packages(include=["atom", "atom.*"]))
 
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'include = ["atom", "atom.*", "compass", "compass.*"]' in pyproject
+    assert 'include = ["atom", "atom.*"]' in pyproject
 
     expected = {"atom"}
     for source_file in (REPO_ROOT / "atom").rglob("*.py"):

@@ -3,7 +3,7 @@
 #
 # QUICKSTART.md's path end to end at concurrency 1 on one GPU: `compass measure
 # memory`; a calibration `compass record` serving cc-traces 353 on, its server
-# with the blocking-call tool (compass/engines/atom/parity/README.md), and a trace run of
+# with the blocking-call tool (atom/compass/parity/README.md), and a trace run of
 # the same recipe, `compass record --trace`; `compass fit steps` (step linear,
 # history form, MODEL's MoE routing) on both and `compass fit host` on the
 # calibration record, since the prefill vector fits from a trace run alone and a

@@ -13,12 +13,13 @@ import statistics
 from types import SimpleNamespace
 
 import pytest
+from test_parity_device_window import _Processor, _atom_processor_calls, _recorded
+from test_parity_record import _config, _drive
+from test_parity_recurrence import MS, _labelled, _law, line
+
 from atom.compass.backends.step_labels import HOST_SEGMENTS, label
 from atom.compass.parity import ENV, StepRecording, read, recurrence
 from atom.compass.runner.overrides import MTP_SEGMENT, HostDeviceRecurrence
-from test_parity_device_window import _atom_processor_calls, _Processor, _recorded
-from test_parity_record import _config, _drive
-from test_parity_recurrence import MS, _labelled, _law, line
 
 OUTPUT = SimpleNamespace(
     total_seqs_num_prefill=0,

@@ -26,11 +26,11 @@ from types import SimpleNamespace
 import platforms
 import psutil
 import pytest
-from atom.compass.backends.step_stub import Coefficients
 from test_launcher_held_ports import HELD, SQUAT
 from test_memory_readings import DOCUMENT
 
 from atom.compass import run as compass_run
+from atom.compass.backends.step_stub import Coefficients
 from atom.kv_transfer.offload.mooncake_store.config import parse_mooncake_store_config
 from atom.model_engine.arg_utils import (
     compose_kv_offload_config,
@@ -485,7 +485,7 @@ def test_a_record_pairs_the_clock_of_each_other_node_it_starts_an_instance_on(
     assert (d / "run.json").exists()
     ran = (tmp_path / "on.log").read_text().splitlines()
     assert ran[0] == f"bash {d}/prefill1.sh"
-    serve = f"python3 -I -u {TREE}/compass/engines/atom/drive/clock_pair.py serve"
+    serve = f"python3 -I -u {TREE}/atom/compass/drive/clock_pair.py serve"
     paired = d / "clock_pairs.jsonl"
     if node is None:
         assert not paired.exists() and serve not in ran
@@ -554,7 +554,7 @@ def test_a_node_whose_prefix_carries_no_stdin_is_paired_through_its_override(
 
     assert script.returncode == 0, err
     assert (d / "run.json").exists()
-    serve = f"python3 -I -u {TREE}/compass/engines/atom/drive/clock_pair.py serve"
+    serve = f"python3 -I -u {TREE}/atom/compass/drive/clock_pair.py serve"
     relayed = (tmp_path / "on.log").read_text().splitlines()
     assert relayed[0] == f"bash {d}/prefill1.sh"
     paired = d / "clock_pairs.jsonl"

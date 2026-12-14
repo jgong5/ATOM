@@ -35,8 +35,17 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
-import atom.compass.memory as memory_package
 import pytest
+from test_memory_readings import (  # one spec document and one model, not two
+    CONFIG_JSON,
+    DOCUMENT,
+    EXPECTED,
+    readings_at,
+    spec_of,
+)
+from transformers import PretrainedConfig
+
+import atom.compass.memory as memory_package
 from atom.compass.backends.geometry import KvGeometry, Parallelism
 from atom.compass.backends.provenance import Method
 from atom.compass.memory import MemoryRefusal, SizedKVPool, reserves
@@ -47,15 +56,6 @@ from atom.compass.runner.overrides import (
     install_device_readings,
 )
 from atom.compass.spec import MachineSpec
-from test_memory_readings import (  # one spec document and one model, not two
-    CONFIG_JSON,
-    DOCUMENT,
-    EXPECTED,
-    readings_at,
-    spec_of,
-)
-from transformers import PretrainedConfig
-
 from atom.model_ops.attentions.pool_layout.sub_pool_spec import page_pool, plan_pools
 from atom.models.utils import get_pp_indices
 
@@ -63,9 +63,8 @@ from atom.models.utils import get_pp_indices
 # from this file: if `atom` resolves from another root -- an installed copy, a
 # PYTHONPATH ahead of the tree, a staged snapshot -- a path-derived root would
 # be read here while every other test imports the other one, and pass.
-COMPASS = pathlib.Path(memory_package.__file__).parents[2]
-REPO = COMPASS.parent
-OVERRIDES = COMPASS / "engines" / "atom" / "runner" / "overrides.py"
+COMPASS = pathlib.Path(memory_package.__file__).parent.parent
+REPO = COMPASS.parent.parent
 ATOM_RUNNER = REPO / "atom" / "model_engine" / "model_runner.py"
 BLOCK_SIZE = 64
 
@@ -133,7 +132,7 @@ def test_the_budget_method_names_no_device_read_of_its_own():
 
 def test_a_simulated_runner_refuses_the_mixed_sweep_before_any_reading():
     """Read off the source: importing the runner module needs a driver."""
-    overrides = _classes(OVERRIDES)["NonAllocatingRunner"]
+    overrides = _classes(COMPASS / "runner" / "overrides.py")["NonAllocatingRunner"]
     body = _method(overrides, "_read_device_memory").body
     [at] = [
         i
@@ -182,7 +181,7 @@ def test_the_four_figures_are_handed_back_under_the_names_they_were_taken_by():
     ]
     assert fields == ["free", "total", "peak_torch", "non_torch"]
 
-    overrides = _classes(OVERRIDES)["NonAllocatingRunner"]
+    overrides = _classes(COMPASS / "runner" / "overrides.py")["NonAllocatingRunner"]
     calls = [
         node
         for node in ast.walk(_method(overrides, "_read_device_memory"))
@@ -258,8 +257,7 @@ def test_no_budget_arithmetic_is_written_anywhere_in_this_package():
             for n in ast.walk(tree)
             if isinstance(n, ast.Dict)
             for k in n.keys
-            if isinstance(k, ast.Constant)
-            and module == COMPASS / "cost" / "spec" / "rules.py"
+            if isinstance(k, ast.Constant) and module == COMPASS / "spec" / "rules.py"
         } | {
             id(a)
             for n in ast.walk(tree)
@@ -417,7 +415,7 @@ def test_that_refusal_comes_before_the_readings_are_even_looked_for():
 
 def _fields_read_with_no_default():
     """Every name the overrides read through `_config_field`, off the source."""
-    tree = ast.parse((OVERRIDES).read_text())
+    tree = ast.parse((COMPASS / "runner" / "overrides.py").read_text())
     return sorted(
         {
             node.args[1].value
@@ -626,7 +624,7 @@ def test_the_runner_override_still_imports_no_engine_at_module_scope():
     """It imports the memory package at module scope, which is new, and the
     engine only inside the method that needs it -- so a worker on a machine
     with no driver still gets as far as a refusal it can read."""
-    tree = ast.parse((OVERRIDES).read_text())
+    tree = ast.parse((COMPASS / "runner" / "overrides.py").read_text())
     top = {
         alias.name
         for node in tree.body
@@ -638,4 +636,4 @@ def test_the_runner_override_still_imports_no_engine_at_module_scope():
         if isinstance(node, ast.ImportFrom) and node.module
     }
     assert not any(name.startswith("atom.model_engine") for name in top), top
-    assert "compass.cost.memory" in top
+    assert "atom.compass.memory" in top

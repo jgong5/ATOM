@@ -19,12 +19,12 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from atom.compass.drive import runfile
-from atom.compass.drive.shard_headers import INDEX, TREE, main, missing
 from safetensors.torch import save_file
 from test_memory_readings import CONFIG_JSON
 from test_run_lacking import _parsed, checked, lacked
 
+from atom.compass.drive import runfile
+from atom.compass.drive.shard_headers import INDEX, TREE, main, missing
 from atom.config import QuantizationConfig
 from atom.model_loader.weight_utils import unquantized_layer_keys
 
@@ -216,4 +216,4 @@ def test_a_simulated_start_lacking_a_header_names_it_and_the_command(tmp_path, c
             args, ["--model", str(tmp_path / "none")], atom_args, "intra_node"
         )
     assert str(paired.value) == str(built.value)
-    assert (TREE / "compass/engines/atom/drive/shard_headers.py").is_file()
+    assert (TREE / "atom/compass/drive/shard_headers.py").is_file()

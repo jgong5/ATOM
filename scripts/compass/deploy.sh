@@ -12,7 +12,7 @@
 #   OUT            the deployment's directory, absent or empty
 #   <flags>        run: `compass run`'s run-file flags: the backend, --device,
 #                  --ptl, --network across nodes,
-#                  --store, ... (compass/engines/atom/drive/runfile.py), and
+#                  --store, ... (atom/compass/drive/runfile.py), and
 #                  --acceptance-record, a speculative decode record such as a
 #                  real deployment's OUT/decode, whose rates the decode
 #                  instance, and a drafting prefill, are given as `compass run`
@@ -77,7 +77,7 @@
 #                  router's tie-breaks; unset or 0, or with no send order
 #                  seed, the router LP's seed is SEED (any other value exits 2)
 #   COMPASS_NIC_MODEL, COMPASS_STORE_OWNER_MODEL
-#                  run only: 1 turns the term on (compass/engines/atom/kv/fabric.py),
+#                  run only: 1 turns the term on (atom/compass/kv/fabric.py),
 #                  frozen into the run file's `fabric` entry with the
 #                  topology file COMPASS_TOPOLOGY names (refused if unset)
 #                  and the parameter file COMPASS_FABRIC_PARAMS names (default
@@ -87,7 +87,7 @@
 #                  identity check on the CAL layout)
 #   COMPASS_ROUTER_QUEUE
 #                  run only, with a router LP: 1 makes the router a queue
-#                  (compass/tools/drive/router_queue.py), frozen into the run
+#                  (atom/compass/drive/router_queue.py), frozen into the run
 #                  file's `router_queue` entry (COMPASS_ROUTER_QUEUE_PARAMS,
 #                  COMPASS_ROUTER_QUEUE_MODE wait|replace)
 #   WAIT_S         seconds each instance and the router have to answer, and
@@ -125,7 +125,7 @@
 # answers, server.json as `compass run` writes one: the router's URL, the
 # process id of a child of this script, the run file and the clock endpoint.
 # Simulated, a --dp-aware router must also have counted every DP rank of the
-# instances (compass/tools/drive/router_workers.py), or the script exits 1,
+# instances (atom/compass/drive/router_workers.py), or the script exits 1,
 # naming its count, before server.json.
 # The authority writes the step table, the run summaries and the hand-ins in
 # OUT. A client drives the deployment through server.json as it drives one
@@ -134,11 +134,11 @@
 # the command line, the KV link, whether the decode ran on another node
 # (`across_nodes`), the run file and the router's command, and,
 # once a client's export is complete (OUT/artifacts/client_run.json), each
-# request's split, OUT/request_split.json (compass/engines/atom/report/split.py), CI's
+# request's split, OUT/request_split.json (atom/compass/report/split.py), CI's
 # Prometheus report of a simulated run's series, OUT/prometheus.html, or why
-# there is none, OUT/prometheus.txt (compass/tools/report/prometheus.py), which
+# there is none, OUT/prometheus.txt (atom/compass/report/prometheus.py), which
 # fails no stop, then the run's report, OUT/report.html
-# (compass/tools/report/html.py), and exits 0, or 1 when something left on its
+# (atom/compass/report/html.py), and exits 0, or 1 when something left on its
 # own, a router LP as the traffic closes aside, failed to stop, or the split or
 # the run's report failed. Exits 2 on bad arguments.
 #
@@ -185,7 +185,7 @@
 # address that instance's server.json URL gives (none for a loopback or
 # unspecified one, which the split takes as this node), has its CLOCK_MONOTONIC
 # paired with this one's over that prefix, or CLOCK_PAIR_PREFIX_<node>'s
-# (compass/engines/atom/drive/clock_pair.py):
+# (atom/compass/drive/clock_pair.py):
 # as the router answers and every CLOCK_PAIR_S while the deployment serves and
 # stops, apart from it, and once it has stopped, each pair a line of
 # OUT/clock_pairs.jsonl, by which the split joins that node's instances to the
@@ -193,7 +193,7 @@
 # PREFIX_S, writes no line, why on stderr, and fails nothing. run.json's
 # `instances` names each instance, its side and index and, real, its Mooncake
 # handshake port, by which the split tells a decode's transfers apart by the
-# prefill instance they came from (compass/engines/atom/report/split.py). A shell may
+# prefill instance they came from (atom/compass/report/split.py). A shell may
 # parse those words again, so OUT, this tree and the caller's directory must be
 # paths `printf %q` leaves as they are. That node sees them at their paths, and,
 # simulated, this node's 127.0.0.1. Simulated, where the host entries' hops
@@ -205,7 +205,7 @@
 # holds one of each a side (`runfile._picked`).
 #
 # export writes into B, absent or empty, the bundle that carries the run's
-# deployment to a machine with no GPU (compass/engines/atom/drive/bundle.py): it starts
+# deployment to a machine with no GPU (atom/compass/drive/bundle.py): it starts
 # nothing, resolves each instance as `compass run --check prefill|decode`
 # resolves its side, under its own variables too, and refuses what the run
 # lacks, --on, whose uses are --kv-over-network and a side's variables, and a

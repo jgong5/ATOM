@@ -12,14 +12,15 @@ from types import SimpleNamespace
 import pytest
 import test_measure_memory
 import torch
-from atom.compass.artifacts import ArtifactRefusal
-from atom.compass.drive import measure_memory
-from atom.compass.run import memory
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_measure_memory import MACHINE, PLATFORM, a_start, started
 from test_memory_readings import READINGS, STACK, publish_readings
 from test_rapidserve_runner_config import _config
 from test_run_step_grid import deployment
+
+from atom.compass.artifacts import ArtifactRefusal
+from atom.compass.drive import measure_memory
+from atom.compass.run import memory
 
 DRIVE = Path(measure_memory.__file__).parent
 
@@ -96,9 +97,7 @@ def _rapidserve_runner(monkeypatch, warmups):
     engine.RapidServeModelRunner = RapidServeModelRunner
     monkeypatch.setitem(sys.modules, engine.__name__, engine)
     reading = _load("memory_runner.py", "reading_runner")
-    monkeypatch.setitem(
-        sys.modules, "compass.engines.atom.drive.memory_runner", reading
-    )
+    monkeypatch.setitem(sys.modules, "atom.compass.drive.memory_runner", reading)
     module = _load("rapidserve_memory_runner.py", "rapidserve_reading_runner")
     return module.MemoryReadingRapidServeModelRunner()
 
@@ -138,7 +137,7 @@ def test_decode_reads_the_device_once_it_holds_prefills_weights(monkeypatch):
     # warms up nothing, so its peak is where it stands. The device-wide
     # reading holds the storage it imported, which its weights count.
     runner = _rapidserve_runner(monkeypatch, [])
-    reading = sys.modules["compass.engines.atom.drive.memory_runner"]
+    reading = sys.modules["atom.compass.drive.memory_runner"]
     stats = {"current": 5, "peak": 9}
     monkeypatch.setattr(reading, "_allocated", stats.get)
     monkeypatch.setattr(

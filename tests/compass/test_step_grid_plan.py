@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""`compass/pricing/step/step_grid_plan.py`: the step grid's points planned
+"""`atom/compass/backends/step_grid_plan.py`: the step grid's points planned
 from batch shapes, and steps checked for coverage against a loaded backend.
 
 Steps are ATOM's `Scheduler`'s, recorded through the parity step record by
@@ -21,6 +21,12 @@ from types import SimpleNamespace
 
 import pytest
 import test_parity_record
+from test_backend_step_grid import fitted, linear, point
+from test_memory_readings import DOCUMENT
+from test_parity_record import _drive
+from test_run_step_grid import KEY, deployment, publish
+
+from atom.compass import parity
 from atom.compass.backends import (
     BatchView,
     RequestShape,
@@ -33,12 +39,6 @@ from atom.compass.backends.step_grid_fit import VALUE
 from atom.compass.run.step_grid import load
 from atom.compass.runner import overrides
 from atom.compass.spec import MachineSpec
-from test_backend_step_grid import fitted, linear, point
-from test_memory_readings import DOCUMENT
-from test_parity_record import _drive
-from test_run_step_grid import KEY, deployment, publish
-
-from atom.compass import parity
 
 DEFINITION = {
     "prefill": {"B": [1, 2], "T": [8, 16, 32, 64], "c": [0, 32, 64, 128, 192]},

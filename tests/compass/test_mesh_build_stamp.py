@@ -2,7 +2,7 @@
 """atomesh's build stamp follows the git state at every incremental build.
 
 `atom/mesh/build.rs` embeds the git commit and status in the binary, and
-`compass/engines/atom/run` refuses a router whose stamp is not clean or not the tree's.
+`atom/compass/run` refuses a router whose stamp is not clean or not the tree's.
 The test builds a small crate with that build script, at `atom/mesh` in a git
 repository of its own that also holds the ATOM protos the script compiles
 (upstream's protox step, at their repository paths), and reads the stamp back

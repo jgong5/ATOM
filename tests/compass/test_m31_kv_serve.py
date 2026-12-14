@@ -36,15 +36,13 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from conftest import atom_config_double
+from test_kv_remote_prefill import L, Script, runtime
+from test_kv_remote_prefill import connector as built_half
+from test_spec_schema import DOCUMENT
+
 from atom.compass.clock import LpId, prefill_decode_table, single_engine_table
-from atom.compass.kv import (
-    TRANSFER_KEY,
-    WRITE_REQ_KEY,
-    connector,
-    mooncake_store,
-    stage_stream,
-    transfer,
-)
+from atom.compass.kv import TRANSFER_KEY, WRITE_REQ_KEY, connector, mooncake_store, stage_stream, transfer
 from atom.compass.kv.connector import WRITE_DONE_KEY
 from atom.compass.kv.helper_host import HELPER_HOST, HelperHost, helper_host_on
 from atom.compass.kv.stage_stream import Copy, StageTimeline, StreamCopies
@@ -66,11 +64,6 @@ from atom.compass.kv.transfer import (
     settle_serial,
 )
 from atom.compass.spec import MachineSpec
-from conftest import atom_config_double
-from test_kv_remote_prefill import L, Script, runtime
-from test_kv_remote_prefill import connector as built_half
-from test_spec_schema import DOCUMENT
-
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 

@@ -94,7 +94,7 @@ container, entered with `docker exec -it ${USER}_compass_gpu bash`.
   trees, clear ATOM's compile cache in the container (`rm -rf /root/.cache/atom/*`)
   while no server runs.
 - **The platform** of your node's GPUs: their datasheet, by SKU from
-  `compass/cost/devices/` (`mi308x` on node 18), their PTL state, which
+  `atom/compass/devices/` (`mi308x` on node 18), their PTL state, which
   `cat /sys/bus/pci/devices/*/ptl/ptl_enable` prints, and their readings, a
   `platform_readings` entry in the store. Publish the readings once per node and
   stack, on two or more idle cards:

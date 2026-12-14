@@ -6,6 +6,7 @@ import json
 import pathlib
 
 import pytest
+
 from atom.compass.spec import MachineSpec, SpecRefusal
 from atom.compass.spec.layers import DATASHEET, NETWORK, datasheet, network
 from atom.compass.spec.rules import Rule
@@ -105,7 +106,7 @@ def test_a_network_file_refuses_another_layers_field_by_name(tmp_path, path, val
     ],
 )
 def test_a_datasheet_refuses_another_layers_field_by_name(tmp_path, path, value):
-    document = json.loads((ROOT / "compass/cost/devices/mi355x.json").read_text())
+    document = json.loads((ROOT / "atom/compass/devices/mi355x.json").read_text())
     _set(document, path, value)
     with pytest.raises(SpecRefusal) as refused:
         datasheet(_written(tmp_path, document))

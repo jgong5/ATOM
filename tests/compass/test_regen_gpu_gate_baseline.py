@@ -98,7 +98,7 @@ def _setup(tmp_path):
     shutil.copytree(
         REPO / COMPASS, root / COMPASS, ignore=shutil.ignore_patterns("__pycache__")
     )
-    artifacts = REPO / "compass" / "cost" / "artifacts"
+    artifacts = REPO / "atom" / "compass" / "artifacts"
     _write(
         root,
         {

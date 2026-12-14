@@ -4,7 +4,7 @@
 COMPASS_HTTP_ADMIT's params, OUT/params/admit.json, from fit_admit.py's and fit_loop.py's outputs there, head.json and
 loop.json, unedited (the head lag + the loop's response terms, PLAN AMENDMENT 6), with both fits' provenance, named
 OUT's name, the calibration's, in the layout of the shipped params set dsv41_cal2
-(compass/engines/atom/admit_params/dsv41_cal2.json): fit_tool_sha256 is the sha256 of the fit_admit.py and fit_loop.py beside
+(atom/compass/admit_params/dsv41_cal2.json): fit_tool_sha256 is the sha256 of the fit_admit.py and fit_loop.py beside
 this file. Stdlib only.
 """
 

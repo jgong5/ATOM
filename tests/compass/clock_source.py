@@ -102,74 +102,74 @@ CLOCK_READS = (
 #: the check is run from and a directory that merely ends in the same letters
 #: does not collect the exemption.
 DEFAULT_ALLOW_LIST: dict[str, str] = {
-    "compass/engines/atom/run/__init__.py": (
+    "atom/compass/run/__init__.py": (
         "the run summary's wall seconds, each client run's from its client's "
         "first request to its end, and each lazy trace's: the speed result, "
         "which no simulated time reads; and a recorded real run's tokenizer-call "
         "and HTTP intake stamps, which a simulated run never installs"
     ),
-    "compass/engines/atom/parity/runner.py": (
+    "atom/compass/parity/runner.py": (
         "a real runner's step timestamps; a simulated run runs its own runner "
         "and never imports this module"
     ),
-    "compass/engines/atom/parity/holds.py": (
+    "atom/compass/parity/holds.py": (
         "a recorded real engine's load-wait holds, on the clock its runner's "
         "step timestamps read; installed only on a real recording, and a "
-        "simulated run's hold is the clocked hook's (compass/engines/atom/kv/load_wait.py)"
+        "simulated run's hold is the clocked hook's (atom/compass/kv/load_wait.py)"
     ),
-    "compass/engines/atom/parity/traffic.py": (
+    "atom/compass/parity/traffic.py": (
         "a real run's send times, on the clock its runner's step timestamps "
         "read; a simulated run's traffic LP sends on the run's clock"
     ),
-    "compass/tools/drive/trace_steps.py": (
+    "atom/compass/drive/trace_steps.py": (
         "when trace steps published its population, for the entry's provenance; "
         "the command reads it after its simulated server has stopped"
     ),
-    "compass/pricing/step/fit/publish.py": (
+    "atom/compass/fit/publish.py": (
         "when a fit published its entry, for the entry's provenance; a fit runs "
         "offline on recorded steps and never inside a simulated run"
     ),
-    "compass/cost/spec/fit_device.py": (
+    "atom/compass/fit/device.py": (
         "when fit device published its entry, for the entry's provenance and "
         "date; it runs offline on probe records and never inside a simulated run"
     ),
-    "compass/engines/atom/drive/identity.py": (
+    "atom/compass/drive/identity.py": (
         "a command's phase boundaries in run.json, and the clock pair that places "
         "its server's JIT compiles among its steps, which are wall and monotonic "
         "time by definition; the tool process reads them, and no simulated time"
     ),
-    "compass/engines/atom/bench/measure.py": (
+    "atom/compass/bench/measure.py": (
         "when measure steps published an entry, for the entry's provenance; the "
         "bench runs on a GPU and never inside a simulated run"
     ),
-    "compass/engines/atom/bench/ops.py": (
+    "atom/compass/bench/ops.py": (
         "when measure ops published each point, for the entry's provenance; the "
         "op bench runs on a GPU and never inside a simulated run"
     ),
-    "compass/pricing/op/capture/__init__.py": (
+    "atom/compass/capture/__init__.py": (
         "when trace ops published each graph, for the entry's provenance, and how "
         "long each shape took; a capture runs no device, and in a simulated run "
         "only in a process of its own, whose clock no simulated time reads"
     ),
-    "compass/engines/atom/drive/measure_memory.py": (
+    "atom/compass/drive/measure_memory.py": (
         "when measure memory published its entry, for the entry's provenance; it "
         "starts a real engine and never runs inside a simulated run"
     ),
-    "compass/tools/drive/measure_device.py": (
+    "atom/compass/drive/measure_device.py": (
         "when measure device published its record, for the entry's provenance; "
         "it probes real devices and never runs inside a simulated run"
     ),
-    "compass/tools/drive/pp_probe.py": (
+    "atom/compass/drive/pp_probe.py": (
         "the PP carrier probe's send and receive stamps, on the monotonic clock "
         "both its ranks share; it times two real devices and never runs inside "
         "a simulated run"
     ),
-    "compass/tools/validate/project.py": (
+    "atom/compass/validate/project.py": (
         "when compass project published its projection, for the entry's "
         "provenance; it prices recorded steps offline and never runs inside a "
         "simulated run"
     ),
-    "compass/engines/atom/drive/clock_pair.py": (
+    "atom/compass/drive/clock_pair.py": (
         "another node's CLOCK_MONOTONIC paired with this one's for a real "
         "record's split, which deploy.sh pairs beside a real deployment alone; "
         "a simulated run's instances share the run's clock and pair nothing"

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The clock-source lint: clean over `compass`, and fired by a seeded read."""
+"""The clock-source lint: clean over `atom/compass`, and fired by a seeded read."""
 
 import os
 
@@ -151,7 +151,7 @@ class TestTheClockSourceLint:
         )
 
     def test_the_lp_runtime_is_clean_today(self):
-        """The LP runtime sits outside `compass` and is on the simulated path."""
+        """The LP runtime sits outside `atom/compass` and is on the simulated path."""
         assert ClockSourceLint().check(atom.utils.clock.__file__) == (
             0,
             "clock-source lint: clean over 1 module(s), 0 file(s) allow-listed",
@@ -228,14 +228,14 @@ class TestHowFarOneAllowListEntryReaches:
     def test_two_files_sharing_a_whole_tail_are_both_excused(self, tmp_path):
         """The gap the guard above looks for: multiplicity, not anchoring."""
         lint = ClockSourceLint(allow_list={"detect/sampler.py": "the sampler"})
-        assert lint.allowed("/one/compass/tools/detect/sampler.py")
+        assert lint.allowed("/one/atom/compass/detect/sampler.py")
         assert lint.allowed("/another/vendored/detect/sampler.py")
 
     def test_a_directory_merely_ending_in_the_entry_is_not_excused(self):
         """Counting how many modules an entry stands for needs a segment boundary."""
         lint = ClockSourceLint(allow_list={"detect/sampler.py": "the sampler"})
         assert lint.allowed("detect/sampler.py")
-        assert lint.allowed("/one/compass/NOTdetect/sampler.py") is None
+        assert lint.allowed("/one/atom/compass/NOTdetect/sampler.py") is None
 
 
 class TestWhatCountsAsAClockRead:

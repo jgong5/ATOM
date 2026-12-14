@@ -27,12 +27,6 @@ from types import SimpleNamespace
 
 import platforms
 import pytest
-from atom.compass.advice import check, space
-from atom.compass.artifacts import Kind
-from atom.compass.bench import ops
-from atom.compass.drive import reuse
-from atom.compass.drive import run as drive_run
-from atom.compass.spec.layers import stack_of
 from test_advice_reuse import COVERED, law, law_file, past, resolved_here
 from test_capture_v4_pro import CONFIG as V4_PRO
 from test_deploy_sh import (  # noqa: F401  (planted is a fixture)
@@ -48,6 +42,12 @@ from test_run_step_grid import DOCUMENT, deployment
 
 from atom.compass import cli
 from atom.compass import run as compass_run
+from atom.compass.advice import check, space
+from atom.compass.artifacts import Kind
+from atom.compass.bench import ops
+from atom.compass.drive import reuse
+from atom.compass.drive import run as drive_run
+from atom.compass.spec.layers import stack_of
 
 #: The ATOM arguments the stubbed resolution reads, by the config field each sets.
 CHANGED = {
@@ -88,8 +88,7 @@ while True:
     time.sleep(0.1)
 """
 REFUSED = (
-    "compass.engines.atom.runner.overrides.RunnerRefusal: -tp 8 starts 1 workers "
-    "under "
+    "atom.compass.runner.overrides.RunnerRefusal: -tp 8 starts 1 workers under "
     "--fake-eplb, and a runner on the host builds its TP group from the ranks "
     "that start."
 )
