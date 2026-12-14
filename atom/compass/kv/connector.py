@@ -104,7 +104,9 @@ publishes the prompt's blocks at each forward's device end
 write and the handoff, ``c``, and it sends decode a write-done notice on
 ``kv_write_done`` (prefill to decode, the address at
 ``kv_transfer_config[WRITE_DONE_KEY]``), arriving at ``c + notify``, when
-decode is ready. Decode takes the handoff's first token as the prompt's last.
+decode is ready. Decode takes the handoff's first token as the prompt's last,
+and reports the request's prefix-cache hit at prefill, which the notice
+carries, in place of its own, as Mooncake's consumer does.
 A request prefill drops before allocating, at its admission timeout or
 aborted, retires its transfer: decode's write request for it, in or still to
 come, fails, prefill sending a failure notice in place of the write-done, as it
@@ -901,7 +903,11 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._undo: dict = {}
         # prefill: request -> (ChunkedSend, pair, transfer id, prompt tokens)
         self._sends: dict = {}
-        self._notices: list = []  # prefill: (c, pair, transfer id) to send
+        # Prefill: request -> its prefix-cache hit at the handoff, which its
+        # write-done notice carries to decode (Mooncake's `PrefillHandoff`).
+        self._hits: dict = {}
+        # prefill: (c, pair, transfer id, the request's hit or None) to send
+        self._notices: list = []
         self._done_socks: dict = {}  # each pair's write-done notice socket
         self._listening: dict = (
             {}
@@ -1722,6 +1728,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         if held is not None and not aborted:
             # An early send's pages stay pinned until its write request is in.
             held[0].finish(self._rt.read_clock())
+            self._hits[seq.id] = getattr(seq, "prefix_cache_hit_tokens", 0)
         elif held is not None and held[1] is None:
             # An early send no write request reached: its source goes, and
             # decode's write request, when it comes, fails.
@@ -1799,7 +1806,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 self._relay.pop(req_id, None)
             else:
                 self._due[req_id] = send.done
-            self._notices.append((send.done, pair, transfer_id))
+            self._notices.append(
+                (send.done, pair, transfer_id, self._hits.pop(req_id, None))
+            )
             logger.info(
                 "compass: chunked KV transfer %s, %d writes, %d blocks, from %r "
                 "to %r simulated s%s",
@@ -1814,7 +1823,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     else ""
                 ),
             )
-        for c, pair, transfer_id in self._notices:
+        for c, pair, transfer_id, hit in self._notices:
             sock = self._done_socks.get(pair)
             if sock is None:
                 raise UnboundSeam(
@@ -1822,20 +1831,23 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     "so a chunked transfer cannot tell decode its write is done"
                 )
             at = max(c, self._rt.now) + self._latency_s
-            sock.send(pickle.dumps((transfer_id, at)), at=at)
+            # A later stage, which hands nothing off, sends no hit.
+            said = (transfer_id, at) if hit is None else (transfer_id, at, True, hit)
+            sock.send(pickle.dumps(said), at=at)
         self._notices.clear()
 
     def _heard(self) -> None:
         """Decode: each write-done notice released so far: its request is
-        ready at the notice's arrival, its first token the prompt's last."""
+        ready at the notice's arrival, its first token the prompt's last, and
+        its prefix-cache hit the one prefill's handoff carries."""
         for sock in self._done_socks.values() if not self.is_producer else ():
             while sock.poll(0):
-                transfer_id, at, *ok = pickle.loads(sock.recv())
+                transfer_id, at, *said = pickle.loads(sock.recv())
                 held = self._listening.get(transfer_id)
                 if held is None:
                     continue
                 seq, left, latest = held
-                if ok and not ok[0]:
+                if said and not said[0]:
                     # Not at the top: `atom.utils` loads torch, and importing
                     # this package loads no device runtime.
                     from atom.utils import envs
@@ -1847,6 +1859,11 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     del self._listening[transfer_id]
                     self._failed[seq.id] = at + envs.ATOM_PD_FAILED_WRITE_HOLD_S
                     continue
+                if said[1:]:
+                    # Decode reports prefill's hit in place of its own, as
+                    # Mooncake's consumer takes it (`received_handoffs`).
+                    seq.prefix_cache_hit_tokens = said[1]
+                    seq.kv_transfer_params["prefix_cache_hit_tokens"] = said[1]
                 latest = max(latest, at)
                 if left > 1:
                     self._listening[transfer_id] = [seq, left - 1, latest]

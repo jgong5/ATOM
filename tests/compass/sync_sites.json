@@ -186,11 +186,11 @@
    "mechanism_why": "the inline receive of the kv_write_req channel on the prefill step loop, where the frame is counted as handled"
   },
   {
-   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._settle_chunked::sock.send(pickle.dumps((transfer_id, at)), at=at)::p2p#0",
+   "id": "atom/compass/kv/connector.py::SimulatedKVConnectorScheduler._settle_chunked::sock.send(pickle.dumps(said), at=at)::p2p#0",
    "file": "atom/compass/kv/connector.py",
    "symbol": "SimulatedKVConnectorScheduler._settle_chunked",
    "call": "sock.send",
-   "expr": "sock.send(pickle.dumps((transfer_id, at)), at=at)",
+   "expr": "sock.send(pickle.dumps(said), at=at)",
    "shape": "p2p",
    "peer": "deployment",
    "why": "under a chunked transfer each prefill stage's write-done notice to the decode engine of another deployment, sent on the step loop as its chunked send is decided done, arriving at the send's end plus the channel's lookahead",
