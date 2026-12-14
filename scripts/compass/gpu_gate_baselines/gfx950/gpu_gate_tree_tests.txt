@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+# The tests this tree has outside tests/compass/ and tests/plugin/ that
+# gpu_gate_baseline.env's BASE_COMMIT lacks, by node-id, one line per collected
+# test (each parametrized case its own line). gate_gpu.sh adds their count to the
+# passes it expects and holds the total to EQUALITY: a listed test that does not
+# pass leaves the count short or is a failure the baseline does not name, and an
+# unlisted one leaves it over. A test that skips on this target is not listed. A
+# test in a file gpu_gate_skip.txt leaves out on this target is listed: that
+# file's collected count, which holds it, comes off the expectation.
+#
+# Hand-kept and reviewed, as gpu_gate_known_failures.txt is: every change that
+# adds a test outside tests/compass/ adds its node-ids here, and a re-measured
+# baseline whose BASE_COMMIT holds a listed test drops it. Blank lines and #
+# comments are ignored.
+#
+# At 798e0a571 these 14 are the tests the integration tree adds to upstream's
+# suite (no test or case of upstream's is removed); gate_gpu.sh at 49d97626 on
+# gfx950 passed each, 27914 passed against 27900 expected without this list.
+tests/model_ops/test_prewarm_native_a8.py::test_each_shape_once_at_each_tuned_m_up_to_the_budget
+tests/model_ops/test_prewarm_native_a8.py::test_an_unshuffled_weight_takes_the_ladder
+tests/model_ops/test_v41_router_compiled.py::test_router_logits_goes_through_run_compiled
+tests/model_ops/test_v41_router_compiled.py::test_warm_compiles_each_width_once_and_nothing_off_a_gpu
+tests/test_pd_source_claim.py::test_mooncake_reports_an_abort_before_any_write_request_at_once
+tests/test_pd_source_claim.py::test_mooncake_reports_an_abort_mid_write_once_the_write_ends[written]
+tests/test_pd_source_claim.py::test_mooncake_reports_an_abort_mid_write_once_the_write_ends[failed]
+tests/test_pd_source_claim.py::test_a_backend_that_cannot_see_every_transfer_keeps_an_aborted_claim[mooncake-pp]
+tests/test_pd_source_claim.py::test_a_backend_that_cannot_see_every_transfer_keeps_an_aborted_claim[moriio]
+tests/test_pd_source_claim.py::test_multi_hands_an_abort_to_its_producer_sub_as_work
+tests/test_process_env_rule.py::test_each_listed_compass_write_is_still_made
+tests/test_scheduler.py::TestPostprocess::test_an_abort_after_finish_hands_the_parked_send_to_the_connector
+tests/test_scheduler.py::TestPostprocess::test_an_idle_scheduler_builds_one_empty_batch_to_carry_an_abort
+tests/test_scheduler.py::TestPostprocess::test_an_abort_before_finish_asks_no_connector_to_drop_a_send

@@ -40,8 +40,9 @@ file's `host` entry as its params.
 
 `--stated-hop NAME=SECONDS` writes a hop no record times into the entry's
 ``hops``, as a committed law file states it: ``router_s``, the router's
-per-request forward, which a `deploy.sh run` with a `--dp-aware` router needs
-above the IPC hop it borrows for ``router_in_s``, and ``kv_write_req_s``,
+per-request forward, which a `deploy.sh run` with a `--dp-aware` router splits
+around ``router_in_s``, the IPC hop it borrows (with none stated, the router's
+hop is the floor and its hop in half of it), and ``kv_write_req_s``,
 Mooncake's write request (`STATED_HOPS`). The report's ``stated_hops`` names
 each, so the entry says which hops were stated rather than fitted.
 
@@ -89,8 +90,10 @@ from atom.compass.artifacts import Key, Kind, keyed_platform
 from atom.compass.backends import launch_features
 from atom.compass.backends.cost import IDLE_GROUP_PERIOD
 from atom.compass.backends.json_file import read_jsonl
+from atom.compass.backends import flydsl_signature
 from atom.compass.backends.step_labels import (
     DECODE_QUEUED,
+    FLYDSL_KEY,
     STALLS,
     WAITS,
     decode_queued,
@@ -104,7 +107,12 @@ from atom.compass.backends.step_labels import (
     launch_stall_on,
     launch_wait_on,
     queue_depths,
+    first_launch_key_name,
     record_ranks,
+    record_stages,
+    signature_entry,
+    signature_prices,
+    stage_signature_prices,
     stall_entry,
     stall_prices,
     wait_labels,
@@ -223,7 +231,14 @@ def host_laws(
     decode device gap (`step_labels.decode_queued`), which a run's MTP decode
     queues ahead of its launch. The kind-block fit, the launch waits and
     stalls, the queue column and the decode gap each fit one entry, so a
-    pipeline's samples, fitted per stage, refuse them."""
+    pipeline's samples, fitted per stage, refuse them.
+
+    Pooled (`_pooled`: ``COMPASS_FIRST_LAUNCH_KEY=flydsl_signature``, #3720's
+    M3.1 PP fits), a pipeline's host laws are one entry fitted on stage 0's
+    samples, as #3720 fitted them, and the entry's `STALLS` state what each new FlyDSL build of a family costs
+    (`step_labels.signature_prices`; for a pipeline's records, on every
+    stage's own device time, `step_labels.stage_signature_prices`), selected
+    as the records' P selected (`flydsl_signature.of_records`)."""
     from scipy.spatial import QhullError
 
     bare = sorted(
@@ -243,6 +258,10 @@ def host_laws(
                     f"its lines; steps/{name + LOCAL} names the file that holds "
                     f"them, {named.read_text().strip()}"
                 )
+    pooled = _pooled()
+    if pooled:
+        # #3720: a pipeline's laws are stage 0's, the later stages pooled in.
+        samples = [s for s in samples if not s.stage]
     if any(s.stage for s in samples) and (
         steady is not None
         or launch_wait_on()
@@ -262,7 +281,12 @@ def host_laws(
     if launch_wait_on():
         # `step_labels.WAIT_ENV`: launch labels less their wait on earlier work.
         samples, waited, waits = wait_labels(samples, records)
-    if host_queue_spec() is None:
+    if pooled:
+        extra = {}
+        if host_queue_spec() is not None:
+            extra["queue"] = record_queue_depths(records)
+        host, report = fit_host(samples, **extra)
+    elif host_queue_spec() is None:
         host, report = _staged(samples)
     else:
         host, report = fit_host(samples, queue=record_queue_depths(records))
@@ -272,7 +296,20 @@ def host_laws(
         report["dp_peer_cut"] = record_peer_cuts(records)
     if steady is not None:
         host_blocks.refit(samples, host, report)
-    if launch_stall_on():
+    if launch_stall_on() and first_launch_key_name() == FLYDSL_KEY:
+        # `step_labels.KEY_ENV` names FLYDSL_KEY: the records' FlyDSL first
+        # compiles, priced per family on the host laws' launch excess.
+        selector = flydsl_signature.of_records(records)
+        stages = [record_stages(r) for r in records]
+        if all(len(s) > 1 for s in stages):
+            # A pipeline: priced on what every stage pays.
+            report[STALLS] = stage_signature_prices(stages, selector, host["laws"])
+        else:
+            report[STALLS] = signature_prices(
+                map(record_ranks, records), selector, host["laws"]
+            )
+        host[STALLS] = signature_entry(report[STALLS], selector)
+    elif launch_stall_on():
         # `step_labels.STALL_ENV`: the records' launch stalls, per launch path.
         report[STALLS] = stall_prices(map(record_ranks, records))
         host[STALLS] = stall_entry(report[STALLS])
@@ -322,7 +359,7 @@ def host_laws(
             host[term], report[term] = fit()
         except (ValueError, QhullError) as e:
             report["unfitted"][term] = str(e).splitlines()[0]
-    if dp := [r for r in records if len(_rank_files(r)) > 1]:
+    if dp := dp_records(records):
         for term, fit in ((IDLE_GROUP_PERIOD, idle_period), (DP_WAKE, dp_wake)):
             try:
                 host[term], report[term] = fit(dp, samples)
@@ -365,24 +402,66 @@ def _median(ns: list, count: str, why: str) -> tuple[float, dict]:
     return p50, {"p10_s": p10, "p50_s": p50, "p90_s": p90, count: len(ns)}
 
 
+def dp_records(records) -> list:
+    """The record directories of `records` holding more than one DP rank's
+    record."""
+    return [r for r in records if len(_rank_files(r)) > 1]
+
+
+def _idle_steps(records, samples):
+    """Each of the DP record directories `records` whose run gives `samples`:
+    its rank records' paths, the steps `_windowed` keeps, and per rank its
+    lines of those every rank ran as a dummy (`group_dummies`)."""
+    for files, ranks, window in _windowed(records, samples):
+        whole = group_dummies(ranks)
+        yield files, window, [
+            [s for s in lines if s["step"] in window and whole[s["step"]] == len(ranks)]
+            for lines in ranks
+        ]
+
+
 def idle_period(records, samples) -> tuple[float, dict]:
     """The ``IDLE_GROUP_PERIOD`` term of the DP record directories `records`
     and its report: the median, over each rank's line of a step every rank ran
-    as a dummy within the steps `_windowed` keeps, of its forward's entry to the
-    rank's next input pull."""
-    ns = []
-    for _, ranks, window in _windowed(records, samples):
-        whole = group_dummies(ranks)
-        ns += [
-            s["t_pull_ns"] - s["t_enter_ns"]
-            for lines in ranks
-            for s in lines
-            if s["step"] in window
-            and whole[s["step"]] == len(ranks)
-            and "t_pull_ns" in s
-        ]
+    as a dummy within the steps `_windowed` keeps (`_idle_steps`), of its
+    forward's entry to the rank's next input pull."""
+    ns = [
+        s["t_pull_ns"] - s["t_enter_ns"]
+        for _, _, idle in _idle_steps(records, samples)
+        for lines in idle
+        for s in lines
+        if "t_pull_ns" in s
+    ]
     why = "no step a whole DP group ran as a dummy has its next pull stamped"
     return _median(ns, "steps", why)
+
+
+def idle_group(records, samples) -> tuple[float, dict]:
+    """The ``IDLE_GROUP`` term of the DP record directories `records`, the
+    seconds a step linear law prices an idle DP group's dummy at, and its
+    report: per rank, the median of its forward's entry to exit over the steps
+    `idle_period` reads (`_idle_steps`), then the mean of those medians over
+    every rank of every record, rounded to 0.1 ms; refused when no record holds
+    such a step. The report states each record's window, each rank's count and
+    median, and the mean unrounded."""
+    medians, read = [], []
+    for files, window, idle in _idle_steps(records, samples):
+        ranks = []
+        for lines in filter(None, idle):
+            ns = [s["t_exit_ns"] - s["t_enter_ns"] for s in lines]
+            ranks.append({"steps": len(ns), "median_s": float(np.median(ns)) * 1e-9})
+            medians.append(ranks[-1]["median_s"])
+        record = str(files[0].parents[1])
+        read.append(
+            {"record": record, "window": [window[0], window[-1]], "ranks": ranks}
+        )
+    if not medians:
+        raise ValueError(
+            "no step in the records' windows that every rank of a DP group ran as "
+            "a dummy"
+        )
+    mean = float(np.mean(medians))
+    return round(mean, 4), {"records": read, "mean_s": mean}
 
 
 def dp_wake(records, samples) -> tuple[float, dict]:
@@ -414,6 +493,13 @@ def dp_wake(records, samples) -> tuple[float, dict]:
                     ns.append(lines[k]["t_enter_ns"] - h["t_recv_ns"])
     why = "no request frame reached a rank's loop in an idle pass"
     return _median(ns, "wakes", why)
+
+
+def _pooled() -> bool:
+    """Whether `step_labels.KEY_ENV` names `FLYDSL_KEY`, which fits a
+    pipeline's host laws as one entry on stage 0's samples (`host_laws`, #3720).
+    Unset, a pipeline's stages are fitted apart (`_staged`)."""
+    return first_launch_key_name(None) == FLYDSL_KEY
 
 
 def _staged(samples) -> tuple[dict, dict]:

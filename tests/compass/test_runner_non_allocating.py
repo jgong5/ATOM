@@ -59,6 +59,7 @@ ENGINE_READS = {
     "model_runner.py": {"atom.model_engine.model_runner"},
     "overrides.py": {"atom.compass.backends.base"},
     "projection.py": {
+        "atom.compass.backends.mono",
         "atom.compass.backends.shape",
         "atom.utils.forward_context",
     },
@@ -207,6 +208,40 @@ def test_the_model_that_replaces_the_weights_owns_nothing():
 def test_calling_that_model_refuses_and_names_the_class_it_stands_for():
     with pytest.raises(RunnerRefusal, match="SomeModel"):
         UnbuiltModel(SomeModel)(torch.zeros(1))
+
+
+class MonoRouted(torch.nn.Module):
+    """A model whose mono decode takes the drafter, as MiniMax-M3's does."""
+
+    def __init__(self, config):
+        super().__init__()
+        self.bound = None
+
+    def bind_mono_drafter(self, drafter):
+        self.bound = drafter
+
+
+def _m3_mono_installer():
+    """ATOM's MiniMax-M3 `install_mono_decode`, compiled from its source:
+    importing its module probes aiter's arch, which needs a GPU."""
+    path = REPO / "atom" / "models" / "minimax_m3" / "mono" / "dispatch.py"
+    tree = ast.parse(path.read_text())
+    (fn,) = [n for n in tree.body if getattr(n, "name", "") == "install_mono_decode"]
+    scope = {"torch": torch}
+    code = compile(ast.Module([fn], []), str(path), "exec")
+    exec(code, scope)  # noqa: S102 - this repository's own source, read above
+    return scope["install_mono_decode"]
+
+
+def test_m3s_mono_installer_binds_its_drafter_through_that_model_to_the_tree():
+    """The runner hands a mono installer the model in place of ATOM's;
+    MiniMax-M3's binds the drafter to it whenever there is one."""
+    runner = Runner()
+    runner.model = runner._build_and_load_model(runner.config, MonoRouted, None)
+    drafter = object()
+    installed = _m3_mono_installer()(runner.model, runner.config, drafter)
+    assert installed is runner.model
+    assert runner.model.tree.bound is drafter
 
 
 class AttentionModel(torch.nn.Module):
@@ -375,7 +410,8 @@ def test_the_overrides_bind_no_attribute_that_could_hold_a_tensor():
     free of any tensor library. `capture_sizes` and `capture_sizes_np` are the
     base's own ladder, rebound to a list of ints and a host int32 array as
     ATOM's capture rebinds them, and `tbo_decode_graphs` the bool its capture
-    sets. `_least_output_s` is the float the backend states as its least
+    sets. `req_graph` is a set of the int pairs ATOM's capture keys its decode
+    recordings by. `_least_output_s` is the float the backend states as its least
     output step, cached at the first step with no output. Anything else
     appearing here is a tensor this class put on a device, which is the thing
     it exists not to do.
@@ -388,6 +424,7 @@ def test_the_overrides_bind_no_attribute_that_could_hold_a_tensor():
         "capture_sizes",
         "capture_sizes_np",
         "tbo_decode_graphs",
+        "req_graph",
         "_least_output_s",
     }
 
@@ -596,8 +633,9 @@ def test_only_the_binding_module_reaches_the_engine(path):
     The modules that read named modules outside the exemption are listed in
     `ENGINE_READS` by the exact set. `model_runner` binds ATOM's runner.
     `overrides` reads the cost backend's base class, from a package whose own
-    test keeps it free of the engine. `projection` reads a scheduled batch and
-    the dispatch rule. `doorbell` subclasses ATOM's worker, whose module the
+    test keeps it free of the engine. `projection` reads a scheduled batch, the
+    dispatch rule and a step's mono route, the route from that package too.
+    `doorbell` subclasses ATOM's worker, whose module the
     engine's manager builds its ring and workers from. None of them reaches
     `atom.model_engine.model_runner`, and
     `test_every_other_module_imports_here` runs the import to measure it.

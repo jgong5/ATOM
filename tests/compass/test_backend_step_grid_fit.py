@@ -718,6 +718,22 @@ def test_a_flag_step_grid_does_not_read_or_lacks_refuses(tmp_path, run, args, na
     assert not (tmp_path / "store" / "step_grid_bundle").exists()
 
 
+def test_a_measure_steps_out_listing_no_view_refuses_naming_its_list(tmp_path, run):
+    """It holds run.json, as a record does, and stands for the views it lists."""
+    a = record(tmp_path, run, nodes())
+    for line in nodes():
+        measured(tmp_path, run, line)
+    out = tmp_path / "measured"
+    out.mkdir()
+    (out / "run.json").write_text("{}")
+    (out / publish.MEASUREMENTS).write_text("[]")
+
+    listed = f"{out / publish.MEASUREMENTS} lists no replayed or ragged view"
+    with pytest.raises(SystemExit, match=re.escape(listed)):
+        fitted(tmp_path, a, out, *clients(a))
+    assert not (tmp_path / "store" / "step_grid_bundle").exists()
+
+
 def ragged_lines(seed, n, rows=(2, 9), low=400):
     """`n` decode batches at rung 8, of 2 to 8 rows on contexts `low` to 1024,
     so the longest row is at most 2.6 times the mean."""

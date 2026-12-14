@@ -51,8 +51,9 @@ async fn picks(seed: u64, order: [usize; 3], path: &str, body: Value) -> Vec<(us
             decode_urls: vec![],
             prefill_policy: None,
             decode_policy: None,
+            encode: Default::default(),
         },
-        policy: PolicyConfig::DpSticky,
+        policy: PolicyConfig::dp_sticky(),
         ..Default::default()
     };
     let prepare_runtime =

@@ -342,7 +342,7 @@ M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D9
   ATOM is run again. Later commits are guarded, not regraded: the CPU gate runs a
   scenario case of each graded cell's configuration on every landing
   ([#4370](https://github.com/jgong5/ATOM/issues/4370)), and system tests rerun each
-  graded cell at the integration tip (ST1,
+  graded cell at the integration tip (ST1, `08` D50.4,
   [#4369](https://github.com/jgong5/ATOM/issues/4369)).
 - **Cells**, the M3 set of `08` D50 and adoption's set. N is three spaced real rounds a
   point (`08` D45), for X, P and T and for decodes A and B at #4145's held-out points.
@@ -363,10 +363,14 @@ M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D9
   `COMPASS_DP_DUMMY_NO_DRAFT=1` (P at c = 32: refused share 20.8% without it, 0.3% with
   it); a host refit with `COMPASS_FIT_DUMMY_LOOP=1` for `dummy.E` and `E_out`; real
   records that carry an earlier client run, the rail warmup, which grading takes once
-  #4306 lands and recording leaves with no request unnamed once #4325 does; and, for X,
+  #4306 lands, and steps of requests no export names, as the P-to-D smoke the recording
+  keeps, which grading passes when they end before the graded run's warmup once #4325
+  does, so a record whose rail warmup has no export, as r8's, grades the same steps as
+  with one; and, for X,
   #4258's router fix (#4261, `236c98168`), landed by #4301 as `250fdaa3e`. Pricing a KV
-  write's fan-in on its decode rank's NIC (#4307) moves X's simulated write by about 9 ms
-  at p50 and 24 ms at p90, under 1% of its TTFT p90, so X does not wait for that code.
+  write's fan-in on its decode rank's NIC (#4307) moves X's simulated write by about 9.5
+  ms at p50 and 26 ms at p90, under 1% of its TTFT p90, so X did not wait for that code,
+  which #4447 and #4449 landed.
   Each per-cell value is measured from that cell's calibration records only, and its
   registration states every switch it runs with; making them defaults comes after M3.
 
@@ -400,7 +404,7 @@ M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D9
 | L1 | Each bound commit holds its graded runs' code | `git merge-base --is-ancestor` of each landed head under its cell's bound commit, and of each bound commit under the integration tip when M3 closes; each registration names its commit and ATOM digest | X and P: the rail warmup's grading and recording (#4306, #4325); X: the router fix (#4301); A and B: `pit2/m31pd` landed by PerryZhang01 as a merge (#4305); no graded run on another tree |
 | U1 | Each ATOM defect the graded cells meet is handed off | the `atom-issue` list on [#2848](https://github.com/jgong5/ATOM/issues/2848) | each one filed with its upstream state, not merged upstream, and its residual stated in the cell's named result (principle 9) |
 | **Guarding later commits** | | | |
-| ST1 | System tests rerun each graded cell at the integration tip | each graded cell's full simulated run, calibration and comparison of simulated with real rounds, built by PerryZhang01 as #4369 designs them, triggered by hand, daily or weekly by duration and hardware; beside them, the CPU gate's scenario case of each cell's configuration on every landing (#4370) | built; each graded cell's tests run at the tip at least once, results reported, each red filed; a red leaves the bound grade standing |
+| ST1 | System tests rerun each graded cell at the integration tip | each graded cell's full simulated run, calibration and comparison of simulated with real rounds, built by PerryZhang01 as `08` D50.4 designs them (#4369), triggered by hand, daily or weekly by duration and hardware; beside them, the CPU gate's scenario case of each cell's configuration on every landing (#4370) | built; each graded cell's tests run at the tip at least once, results reported, each red filed; a red leaves the bound grade standing |
 
 - **MI455.** "Focused on MI455" cannot mean measured MI455 cells for this exit: MI455
   hardware is the constraint. The team's pool holds MI355X only; stage 4's two A0 sample
@@ -1126,7 +1130,12 @@ issue carries `M3`; work is ordered by `Depends on` alone.
 | **EX.13** | Q2's two-run check at each cell's bound commit, and the page of PF3 holding every graded cell with its commit and digest ([#4316](https://github.com/jgong5/ATOM/issues/4316)) | none, results on the issue | 0 | EX.8–EX.11 |
 | **EX.14** | MI1: cells X and P projected on `mi455-b0.json` by the step roofline, every assumed input listed, reported ([#4317](https://github.com/jgong5/ATOM/issues/4317)) | none expected, results on the issue | 0–50 | EX.8, EX.9, #2665, #3943 |
 | **EX.15** | The CPU gate green or its reds admitted, so each bound commit of X, P and T passes it ([#4308](https://github.com/jgong5/ATOM/issues/4308); the fixes are [#4022](https://github.com/jgong5/ATOM/issues/4022)'s) | none, results on the issue | 0 | — |
-| **ST1** | The system tests' design and build, by PerryZhang01 ([#4369](https://github.com/jgong5/ATOM/issues/4369)); a CPU-gate scenario case of each graded cell's configuration ([#4370](https://github.com/jgong5/ATOM/issues/4370)) | design; `tests/compass/` | per #4369, #4370 | #4370: #4321, EX.4 |
+| **ST1** | The system tests' design, `08` D50.4, by PerryZhang01 ([#4369](https://github.com/jgong5/ATOM/issues/4369)), built by ST.1 to ST.5; a CPU-gate scenario case of each graded cell's configuration ([#4370](https://github.com/jgong5/ATOM/issues/4370)) | design; `tests/compass/` | about 200 design text; per #4370 | #4370: #4321, EX.4 |
+| **ST.1** | `08` D50.4's runner and sim job: `scripts/compass/system_test.sh CELL JOB` over a cell file per graded cell, the ATOM digest check, each job's commit, the re-key, each run's drift reference and the red rules; cut under #4302 once D50.4 is approved, as are ST.2 to ST.5 | `scripts/compass/`, `tests/compass/` | 200–350, tests 150–250 | ST1 |
+| **ST.2** | D50.4's cal job: each cell's registered calibration as commands, the CPU refit on its newest records, new records under a lease when the ATOM digest or image moved, #2311's re-validation once it lands, the resume, the pre-run and the closing sim run | `scripts/compass/` | 100–200, tests 50–100 | ST.1 |
+| **ST.3** | D50.4's real job: one round a point, two more at a point that misses, judged by `08` D45.1 | `scripts/compass/` | 80–150, tests 50–100 | ST.2 |
+| **ST.4** | D50.4's results: the standing issue's table and a comment per run, each cell's latest run on PF3's page | `scripts/compass/` | 50–100 | ST.1, EX.13 |
+| **ST.5** | Each graded cell's file from its registration and graded result, and its three system tests run at the tip once, results posted, each red filed: ST1's named result | none, results on the standing issue | 0; GPU as D50.4's table | ST.1–ST.4, EX.8–EX.11 |
 
 A cell whose code lands later binds a later commit; no other cell waits for it, and none
 is regraded.

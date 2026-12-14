@@ -296,7 +296,11 @@ def test_a_step_of_another_width_than_the_engines_drafter_refuses_the_plan(
 #: stage 4's MI455 cells serve it, at `test_backend_step_grid_fit`'s bounds.
 BOUNDS = grid_fit.BOUNDS
 SPEC = SimpleNamespace(
-    method="dspark", num_speculative_tokens=K, use_dspark=lambda: True
+    method="dspark",
+    num_speculative_tokens=K,
+    use_dspark=lambda: True,
+    # V4.1's DSpark draft keeps no window of its own (`draft_window`).
+    draft_model_hf_config=None,
 )
 
 

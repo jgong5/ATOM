@@ -118,6 +118,16 @@ GRADED_ONLY_ENV = "COMPASS_FIT_GRADED_ONLY"
 #: The variable that, with `GRADED_ONLY_ENV`, keeps only that many seconds of
 #: a record's graded window, from its first step's entry (module docstring).
 GRADED_SECONDS_ENV = "COMPASS_FIT_GRADED_SECONDS"
+#: The variable naming, comma separated, the client runs whose steps no fit
+#: takes: a client run is left out when one of its path's directory names is
+#: named, so a calibration record's segment (`cal_v1.sh` puts each lane's
+#: client run under OUT/<segment>/<lane>) is left out by its segment's name.
+#: A step is its client run's as `parity.served` splits the record, and a step
+#: no client run holds stays. Kimi-K3 (12-02): a calibration that also holds a
+#: skewed long-context drain (D-v3skew) leaves out the uniform one (D-v3), whose
+#: rows of like context the decode vectors' summed-context column prices apart
+#: from the agentic decodes it is fitted for.
+DROP_ENV = "COMPASS_FIT_DROP_SEGMENTS"
 #: A step measurement's one member: the bench replies for the whole TP group.
 MEMBER = ("measurement", Topology().ranks()[0], "json")
 #: What names a GPU's model in run.json's `device`.
@@ -210,6 +220,7 @@ def _record(
     if built := aiter_jit.cut_refusal(run, record.values()):
         raise ValueError(f"{directory} is not fitted: {built}")
     spans = client_spans(record)
+    dropped = _dropped(record, client_runs)
     # Each step within a calibration ladder's span, to the rungs it calibrates.
     laddered = {
         n: tuple(sorted(rungs))
@@ -259,7 +270,8 @@ def _record(
                         f"stage 0's {heads.get((s.rank, s.step))}: a pipeline's "
                         "stages run each batch in turn"
                     )
-            samples += _graded(got, graded, graded_to)
+            kept = [s for s in got if (s.rank, s.step) not in dropped]
+            samples += _graded(kept, graded, graded_to)
     for i, s in enumerate(samples):
         traced = {**s.provenance, "traces": traces[s.rank, s.step]}
         traced["profiled"] = run["profiled"]
@@ -356,6 +368,24 @@ def _sampled(params: str) -> str:
     them, less `PLACEMENT`'s."""
     kept = {k: v for k, v in json.loads(params).items() if k not in PLACEMENT}
     return json.dumps(kept, sort_keys=True)
+
+
+def _dropped(record: dict, client_runs) -> frozenset:
+    """The (DP rank, step) pairs of `record` whose client run `DROP_ENV` names
+    (by a directory name of its path), as `parity.served` splits the record;
+    a name no client run of any record holds is not an error here, as a
+    record of another design may hold none of them."""
+    names = {n for n in os.environ.get(DROP_ENV, "").split(",") if n}
+    if not names:
+        return frozenset()
+    runs = {
+        k
+        for k, path in enumerate(client_runs)
+        if names & {p.name for p in Path(path).parents}
+    }
+    return frozenset(
+        (s["dp_rank"], s["step"]) for s in _steps(record) if s["client_run"] in runs
+    )
 
 
 def _steps(record: dict) -> list[dict]:

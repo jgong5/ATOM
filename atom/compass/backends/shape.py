@@ -252,13 +252,18 @@ class BatchView:
     gather carries, which the MoE segment is priced from. It is None on one
     rank. `draft_moe_rows` is the rows the same gather carries on an MTP
     draft's first pass, which runs each rank's own token count; None on one
-    rank or with no such drafter. `draft_bs` is the batch an MTP drafter's
+    rank or with no such drafter. `draft_group_bs` is the batch a block
+    drafter's pass runs at on every rank of a data-parallel group, the
+    group's `running_bs` (`ForwardMode.decide`), which it pads its block to,
+    so its MoE gather carries that many blocks from each rank; None on one
+    rank or with no block drafter. `draft_bs` is the batch an MTP drafter's
     later passes run at, a row a sequence, padded past the rows: the step's
-    `running_bs`, for a drafter that declares a draft graph; None for one
-    that runs them at the rows, or with none. `draft_rows` is the rows the
-    gather carries on the later passes of an MTP drafter that runs them at
-    the rows: every rank's, or, where a rank prefills, a floor on them, the
-    widest rank's and one a peer; None on one rank or with no such drafter.
+    `running_bs`, a draft graph replaying them or not; None for a block
+    drafter or one of one draft, or with none. `draft_rows` is the rows the
+    gather carried on the later passes of an MTP drafter that ran them at
+    the rows, as a record's line from before ATOM padded them states: every
+    rank's, or, where a rank prefilled, a floor on them, the widest rank's and
+    one a peer; None in any other view.
     `target_bs` is the step's
     `running_bs` where a target that replays no graph pads past its rows: an
     eager decode every DP rank decodes in, its model; a sampling prefill, its
@@ -275,9 +280,13 @@ class BatchView:
     dummy forward, run because a peer has work and this rank has none; False
     on one rank. `group_dummies` counts the ranks of the data-parallel group
     that run a dummy forward at this step, this one among them when
-    `dp_dummy`; 0 on one rank. Unlike a pad row, a dummy's row is scheduled
-    and reaches the MoE gate, and every dummy runs the same rows, from token 0
-    at position 0, so the group's dummies route alike.
+    `dp_dummy`; 0 on one rank. `empty_dummies` says those dummies are empty
+    batches, as ATOM's `dummy_execution` builds them: every row they run is a
+    pad row, which `moe_tokens` does not count and which routes to no expert.
+    Without it, as a record from before ATOM's dummy was empty states them,
+    a dummy's row is scheduled, counted in `moe_tokens` and reaches the MoE
+    gate, and every dummy runs the same rows, from token 0 at position 0, so
+    the group's dummies route alike.
     `group_prefills` says some rank of the data-parallel group
     prefills at this step; False on one rank. `group_tail` says some rank of
     the group finishes a prompt's prefill at this step, which runs the decoder
@@ -305,7 +314,9 @@ class BatchView:
     no attention: a dummy prefill of ATOM's startup sweep for dynamic chunking,
     whose attention returns before it starts (a DP dummy keeps `dp_dummy`).
     A backend that reads it counts the attention features zero and notes the
-    price `NO_ATTENTION`; `_group_step_seconds` refuses any other.
+    price `NO_ATTENTION`; `_group_step_seconds` refuses any other. `mono` is
+    the step's DeepSeek-V4.1 mono decode route (`backends.mono.route`),
+    ``(target, draft)``, where its runner routes by one; None elsewhere.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -316,6 +327,7 @@ class BatchView:
     capture_rung: int | None = None
     moe_rows: int | None = None
     draft_moe_rows: int | None = None
+    draft_group_bs: int | None = None
     draft_bs: int | None = None
     target_bs: int | None = None
     produces_output: bool | None = None
@@ -327,12 +339,14 @@ class BatchView:
     group_prefills: bool = False
     draft_rows: int | None = None
     group_dummies: int = 0
+    empty_dummies: bool = False
     group_max_tokens: int | None = None
     group_needs_eager: bool = False
     group_tail: bool = False
     prefill_duty: float | None = None
     kda: tuple[int, int, int, int] | None = None
     skips_attention: bool = False
+    mono: tuple[str, str | None] | None = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)

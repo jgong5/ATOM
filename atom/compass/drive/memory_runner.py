@@ -19,7 +19,7 @@ from atom.compass.memory.check import STORAGE
 from atom.compass.memory.readings import PAGE_BOUND
 from atom.compass.parity import key_memory_formats_by_name
 from atom.compass.run import memory
-from atom.compass.run.step_grid import BOUNDS, keyed
+from atom.compass.run.step_grid import BOUNDS, keyed, pin_quantization
 from atom.model_engine.model_runner import ModelRunner
 
 key_memory_formats_by_name()
@@ -52,10 +52,13 @@ class MemoryReadingModelRunner(ModelRunner):
     kernels inductor autotuned and the graphs it missed, which
     `compass measure memory` starts again for; and beside the readings, as
     `check.STORAGE`, the bytes of the parameter storages and of the buffer
-    storages no parameter holds."""
+    storages no parameter holds. The readings' key states the quantization
+    pinned as the target's build leaves it (`pin_quantization`), before ATOM
+    builds the drafter."""
 
     def _build_and_load_model(self, config, model_class, device):
         model = super()._build_and_load_model(config, model_class, device)
+        pin_quantization(config)
         self._read = {
             "loaded": _allocated("current"),
             "weights": _storage_bytes([*model.parameters(), *model.buffers()]),

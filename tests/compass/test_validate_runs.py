@@ -28,12 +28,14 @@ from atom.compass import run as compass_run
 from atom.compass.drive import aiter_jit, serve
 from atom.compass.drive import run as drive_run
 from atom.compass.parity import ARRIVALS, TRANSFERS
+from atom.compass.validate.__main__ import _warmup
 from atom.compass.validate.runs import (
     ASSUMED,
     CLIENT_RUN,
     SIDES,
     _requests,
     grade,
+    graded,
     main,
     named_by_prefill,
     sides,
@@ -749,9 +751,12 @@ CROSSING = (
     "client run, 1 from step {}, so that run had not ended when it started"
 )
 UNSENT = (
-    "steps of requests it did not send precede its own, {} from step {}, and no "
-    "earlier client run's export names them"
+    "steps of requests it did not send precede its own from its warmup's start "
+    "on, {} from step {}, and no earlier client run's export names them"
 )
+#: Request `kx`, which no export names, prefills alone and decodes on into
+#: the warmup's first step.
+STRADDLING = [[(9, 20, 20, False)], [(9, 1, 21, True), *WARMED[0]], *WARMED[1:]]
 
 
 @pytest.mark.parametrize(
@@ -759,14 +764,11 @@ UNSENT = (
     [
         (CROSSED, True, [CROSSING.format(2)]),
         (SHARED_WITH_EARLIER, True, [CROSSING.format(3)]),
-        ([[(9, 20, 20, False)], *EARLIER], True, [UNSENT.format(1, 0)]),
+        (STRADDLING, True, [UNSENT.format(1, 1)]),
         (
             EARLIER,
             False,
-            [
-                f"its earlier client run ../r0-earlier holds no {CLIENT_RUN}",
-                UNSENT.format(2, 0),
-            ],
+            [f"its earlier client run ../r0-earlier holds no {CLIENT_RUN}"],
         ),
     ],
     ids=["crossing", "sharing", "unsent", "unwritten"],
@@ -823,6 +825,75 @@ def test_a_run_graded_whole_leaves_out_the_steps_of_an_earlier_client_run(tmp_pa
     real[2] = _cell(tmp_path / "r2", WARMED, EARLIER_KEYS)
 
     assert grade(real, simulated) == report
+
+
+#: Request `kx`, which no export names, prefills and decodes before `WARMED`,
+#: as a recording's smoke request does before its first client run.
+SMOKED = [[(9, 20, 20, False)], [(9, 1, 21, True)], *WARMED]
+#: The keys of `SMOKED`'s requests.
+SMOKED_KEYS = {6: "kw", 7: "ka", 8: "kb", 9: "kx"}
+
+
+def _timed(cell):
+    """`cell` with its steps timed as a real runner times them: step k entered
+    at k s and exited half a second later."""
+    path = cell / "steps" / "dp0.jsonl"
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    for line in lines:
+        line["t_enter_ns"] = line["step"] * 10**9
+        line["t_exit_ns"] = line["t_enter_ns"] + 5 * 10**8
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    return cell
+
+
+def test_steps_no_export_names_ending_before_the_warmup_starts_are_not_graded(
+    tmp_path,
+):
+    *real, simulated = _warmed(tmp_path / "one", WARMED, SMOKED_KEYS)
+    report = grade(real, simulated)
+    *real, simulated = _warmed(tmp_path / "smoked", SMOKED, SMOKED_KEYS)
+    _timed(real[0])
+
+    assert grade(real, simulated) == report
+    # The warmup starts at step 2, 0.5 s after `kx`'s last step ends at 1.5 s.
+    before = "before it, of requests no export names: requests 1, steps 2, the last"
+    rows = {cell.name: list(_warmup(cell.name, graded(cell)[2])) for cell in real[:2]}
+    assert rows == {
+        name: [
+            (
+                f"warmup {name}",
+                "warmup",
+                f"requests 1, steps 2; {before} ending {ended} before it starts",
+                "not graded",
+            )
+        ]
+        for name, ended in (("r0", "0.5 s"), ("r1", "1 steps"))
+    }
+
+
+def test_a_run_graded_whole_leaves_out_steps_no_export_names_before_its_warmup(
+    tmp_path,
+):
+    *real, simulated = _four(tmp_path / "one", WARMED, SMOKED_KEYS)
+    # r2 stays as `cctraces_sim.sh` wrote it, so every run is graded whole.
+    report = grade(real, simulated)
+    *real, simulated = _warmed(tmp_path / "smoked", SMOKED, SMOKED_KEYS)
+    real[2] = _cell(tmp_path / "r2", WARMED, SMOKED_KEYS)
+
+    assert grade(real, simulated) == report
+
+
+def test_a_step_no_export_names_on_a_lower_rank_in_the_warmup_s_first_step_refuses(
+    tmp_path,
+):
+    """Its warmup starts at a step number, every rank's: rank 0's step of a
+    request no export names sorts before rank 1's of the warmup, the same
+    forward."""
+    cells = _warmed(tmp_path, WARMED, EARLIER_KEYS, _earlier_on_rank_0)
+
+    unsent = re.escape(UNSENT.format(1, 0))
+    with pytest.raises(ValueError, match=f"r0 is not graded: {unsent}$"):
+        grade(cells[:3], cells[3])
 
 
 @pytest.mark.parametrize("warmup", [None, ()])

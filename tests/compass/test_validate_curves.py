@@ -349,16 +349,49 @@ TOKENS_PER_S = (127300 + 693) / 11.65
 def _deployment(d, concurrency, scale=1.0, server=True, prefill=(1, 8), decode=(1, 8)):
     """`_run` laid out as `deploy.sh` writes a deployment: the client's
     `artifacts/` beside `prefill/` and `decode/`, each side's engine record at
-    its (tensor parallel, data parallel) in its own `steps/`, and none beside
-    them."""
+    its (tensor parallel, data parallel[, pipeline parallel]) in its own
+    `steps/`, and none beside them."""
     _run(d, concurrency, scale, server)
     (d / curves.ENGINE_RECORD).unlink()
     (d / "steps").rmdir()
-    for side, (tp, dp) in (("prefill", prefill), ("decode", decode)):
+    for side, (tp, dp, *pp) in (("prefill", prefill), ("decode", decode)):
         (d / side / "steps").mkdir(parents=True)
         engine = {"tensor_parallel_size": tp, "data_parallel_size": dp}
+        if pp:
+            engine["pipeline_parallel_size"] = pp[0]
         (d / side / curves.ENGINE_RECORD).write_text(json.dumps(engine))
     return d
+
+
+def test_a_pipelined_side_counts_each_stage_s_gpus(tmp_path):
+    # M3.1's 1P1D: P PP4 x TP1 (stage records pp1..pp3 beside the head's) and
+    # D TP4: 4 + 4 GPUs, not 1 + 4.
+    d = _deployment(tmp_path / "pd", 64, prefill=(1, 1), decode=(4, 1))
+    steps = d / "prefill" / "steps"
+    for k in (1, 2, 3):
+        (steps / f"pp{k}.dp0.engine.json").write_text(
+            json.dumps({"tensor_parallel_size": 1, "data_parallel_size": 1})
+        )
+    assert curves.gpus(d) == 8
+
+
+@pytest.mark.parametrize("stages", ["stated", "records"])
+def test_a_pipelined_context_parallel_side_counts_each_stage_s_context_ranks(
+    tmp_path, stages
+):
+    # P PP4 x TP1 x PCP2, its stages stated by the head's record or by the
+    # stage records beside it, and D TP4: 4 x 2 + 4 GPUs.
+    prefill = (1, 1, 4) if stages == "stated" else (1, 1)
+    d = _deployment(tmp_path / "pd", 64, prefill=prefill, decode=(4, 1))
+    record = d / "prefill" / curves.ENGINE_RECORD
+    engine = json.loads(record.read_text()) | {"prefill_context_parallel_size": 2}
+    record.write_text(json.dumps(engine))
+    if stages == "records":
+        for k in (1, 2, 3):
+            (record.parent / f"pp{k}.{record.name}").write_text(
+                json.dumps({"tensor_parallel_size": 1, "data_parallel_size": 1})
+            )
+    assert curves.gpus(d) == 12
 
 
 def test_a_deployment_counts_its_prefill_side_s_gpus_plus_its_decode_side_s(
@@ -383,6 +416,39 @@ def test_a_deployment_differs_from_a_single_node_run_only_by_its_gpus(tmp_path):
     got = curves.metrics(_deployment(tmp_path / "real1", 256, prefill=(8, 1)))
     assert got["throughput per GPU"] == pytest.approx(TOKENS_PER_S / 16, rel=1e-12)
     assert got == curves.metrics(_run(tmp_path / "tp16", 256, tp=16))
+
+
+def test_a_pipelined_side_counts_every_stage_s_gpus(tmp_path):
+    """MiniMax-M3.1's PP4 x TP1 prefill beside a TP4 decode runs on 4 + 4
+    GPUs: its engine record states TP 1 and PP 4."""
+    got = curves.metrics(
+        _deployment(tmp_path / "real1", 256, prefill=(1, 1, 4), decode=(4, 1))
+    )
+    assert got["throughput per GPU"] == pytest.approx(TOKENS_PER_S / 8, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "engine, gpus",
+    [
+        # -tp 1 -pcp 2 and -tp 2 -pcp 2: each context rank on GPUs of its own.
+        ({"tensor_parallel_size": 1, "prefill_context_parallel_size": 2}, 2),
+        ({"tensor_parallel_size": 2, "prefill_context_parallel_size": 2}, 4),
+        ({"tensor_parallel_size": 2, "pipeline_parallel_size": 4}, 8),
+        # -tp 8 --enable-dp-attention, whose engines run TP 1 at DP 8.
+        ({"tensor_parallel_size": 1, "data_parallel_size": 8}, 8),
+    ],
+    ids=["tp1-pcp2", "tp2-pcp2", "tp2-pp4", "dpa8"],
+)
+def test_a_run_counts_a_gpu_for_every_rank_its_engine_record_states(
+    tmp_path, engine, gpus
+):
+    run = _run(tmp_path / "real1", 256)
+    stated = {"data_parallel_size": 1} | engine
+    (run / curves.ENGINE_RECORD).write_text(json.dumps(stated))
+
+    assert curves.gpus(run) == gpus
+    got = curves.metrics(run)["throughput per GPU"]
+    assert got == pytest.approx(TOKENS_PER_S / gpus, rel=1e-12)
 
 
 def _sent() -> float:
