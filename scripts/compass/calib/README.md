@@ -15,6 +15,10 @@ smoke record and a regenerated design, with no edit to the config. What follows 
 change also needs a new calibration record, which variables move which parts of a design,
 the steps with their commands, what each dry-run failure asks for, and what never changes.
 
+How each model's final laws were actually calibrated, and how far each can be reproduced today, is
+written up per model in [`recipes/`](recipes/README.md) (in Chinese): DeepSeek-V4.1-Flash, MiniMax-M3.1-Flash,
+GLM-5.3-Flash, Qwen3.8-Flash-Next and Kimi-K3.1.
+
 ## 1. Which variables re-key the laws and the readings
 
 Three artifacts depend on the deployment, each through its key
