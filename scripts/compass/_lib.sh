@@ -326,6 +326,46 @@ import compass_harness, aiperf; print(aiperf.__file__, compass_harness.__file__)
 # alternation is tests/compass/driver_run_skips.py's DRIVER_RUN.
 COMPASS_DRIVER_RUN_SKIP='^SKIPPED .*(ATOM_COMPASS_(SLICE|IMAGE|MTP|DSPARK|M3|MOE|V4_FLASH|R1|CCTRACES)|COMPASS_(HARNESS|AIPERF)_PYTHON|ATOMESH|needs atomesh|atomesh on PATH)'
 
+# compass_atomesh ROOT: exports ATOMESH, by default ROOT's release build, and
+# puts its directory first on PATH. The router-LP forms refuse a router not
+# built at this tree's commit, so a snapshot needs one built (cargo build
+# --release in atom/mesh) in a git checkout of it. Returns 92 with WHY set to
+# router_binary's refusal when it refuses ATOMESH.
+compass_atomesh() {
+    local out
+    export ATOMESH=${ATOMESH:-$1/atom/mesh/target/release/atomesh}
+    export PATH=$(dirname -- "$ATOMESH"):$PATH
+    out=$(python -c 'import sys; from atom.compass.run import router_binary; router_binary(sys.argv[1])' \
+        "$ATOMESH" 2>&1) || { WHY="ATOMESH, ${out##*$'\n'}"; return 92; }
+}
+
+# compass_gate_inputs ROOT: with COMPASS_GATE_INPUTS set, exports each input
+# ROOT's gate_inputs.txt lists from that directory, as `gate_inputs.sh check`
+# prints them, and ATOMESH (compass_atomesh); sets GATE_INPUTS to the names
+# exported. Returns 92 with WHY set when the check refuses the directory or
+# router_binary refuses ATOMESH. Unset, exports nothing.
+compass_gate_inputs() {
+    local root=$1 err out line
+    GATE_INPUTS=()
+    [ -n "${COMPASS_GATE_INPUTS:-}" ] || return 0
+    err=$(mktemp) || { WHY="mktemp failed"; return 96; }
+    out=$(bash "$root/scripts/compass/gate_inputs.sh" check "$COMPASS_GATE_INPUTS" 2>"$err") || {
+        cat "$err" >&2
+        WHY="COMPASS_GATE_INPUTS=$COMPASS_GATE_INPUTS is refused: $(sed -n 's/^gate_inputs: //p' "$err" | paste -sd '|' - | sed 's/|/; /g')"
+        rm -f "$err"
+        return 92
+    }
+    rm -f "$err"
+    while IFS= read -r line; do
+        export "$line"
+        GATE_INPUTS+=("${line%%=*}")
+        printf 'input:  %s\n' "$line"
+    done <<<"$out"
+    compass_atomesh "$root" || return 92
+    GATE_INPUTS+=(ATOMESH)
+    printf 'input:  ATOMESH=%s\n' "$ATOMESH"
+}
+
 # A SKIPPED line from a test that cargo-builds atomesh, taken where `cargo
 # metadata` cannot resolve atomesh's crates: no driver-run input would run it,
 # so a gate that runs such a test refuses with 96, as gate_cpu.sh's probe does.

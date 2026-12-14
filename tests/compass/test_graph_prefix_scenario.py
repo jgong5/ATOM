@@ -18,7 +18,7 @@ context), and its context less its scheduled tokens is the prefix it found.
 Each scenario runs twice, with different `PYTHONHASHSEED`, under the constant
 step stub (level 0, with the hand-computed timeline) and under the step roofline
 alone (level 1), and `check_run` holds the two to the scenario checks. The runs
-need a driver and `ATOM_COMPASS_SLICE_MODEL`, as `test_vertical_slice`'s do.
+start the server and skip as `test_vertical_slice`'s do.
 """
 
 import json
@@ -40,13 +40,13 @@ from test_vertical_slice import (
     Traffic,
     UnansweredRequests,
     _run_file,
-    publish_entry,
+    publish_entry_on_arch,
+    server_command,
 )
 
 from atom.compass import run as compass_run
 from atom.compass.carriers import tracestate_with
 from atom.compass.detect.scenario import check_run
-from atom.compass.drive.serve import SERVER
 from atom.compass.parity import read
 from atom.compass.parity.traffic import DONE, bodies
 from tests.compass.held_ports import held_ports
@@ -119,10 +119,10 @@ def run_scenario(
         )
         argv = ["--model", MODEL, "--host", "127.0.0.1", "--server-port", str(port)]
         argv += [*args, "--max-model-len", "2048"]
-        publish_entry(out / "store", machine, argv, env)
+        publish_entry_on_arch(out / "store", machine, argv, env)
         with open(out / "server.log", "w") as log:
             server = subprocess.Popen(
-                [*SERVER, *argv, "--compass-run", str(run_file)],
+                server_command(argv, run_file),
                 cwd=TREE,
                 env=env,
                 stdout=log,
