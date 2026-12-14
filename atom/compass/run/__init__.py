@@ -409,7 +409,7 @@ from atom.compass.clock.authority import (
     TAR_CUT,
     Released,
 )
-from atom.compass.clock.channels import add_lmcache, add_mooncake_store
+from atom.compass.clock.channels import EARLY_ANSWER, add_lmcache, add_mooncake_store
 from atom.compass.clock_transport import connect, connect_here, serve
 from atom.compass.detect.determinism import StepTable
 from atom.compass.ingress import KEY as INGRESS
@@ -447,6 +447,11 @@ KV_CHUNKED = "kv_chunked"
 #: `kv.transfer.ServeModel`; `deploy.sh run` sets it from the network file):
 #: `prefill_decode_table`'s `serve`.
 KV_SERVE = "kv_serve"
+#: The run-file key that a prefill-decode run's prefill answers early, as ATOM
+#: reads ``ATOM_PD_EARLY_HANDOFF`` on the prefill side (`deploy.sh run` sets
+#: it): `prefill_decode_table`'s `early_handoff`. A run file without it runs
+#: no early handoff, whatever the variable says (`answers_early`).
+KV_EARLY_HANDOFF = "kv_early_handoff"
 #: The kv_transfer_config key a deployment names its index among them by.
 INSTANCE_KEY = "compass_instance"
 #: The run-file key of each side's worker order in the router, a per-run outcome.
@@ -1526,6 +1531,7 @@ def _engines_table(run: dict):
             stream_bypass=bypass,
             decode_lead=lead,
             serve=run.get(KV_SERVE, False),
+            early_handoff=run.get(KV_EARLY_HANDOFF, False),
         )
     if bypass:
         raise ValueError(
@@ -1777,6 +1783,43 @@ def _frontend_lp(config, run: dict) -> LpId:
     `_pd_name`'s name, else ``frontend``."""
     name = _pd_name(config, run)
     return FRONTEND if name is None else LpId(f"{FRONTEND.name}-{name}")
+
+
+def answers_early() -> bool:
+    """Whether this process serves a run whose prefill answers early
+    (`KV_EARLY_HANDOFF`): there the `compass` connector stands in for
+    Mooncake's in ATOM's early-handoff negotiation (api_server.py
+    ``_early_handoff_connector``). False on a real run."""
+    return bool((spec() or {}).get(KV_EARLY_HANDOFF, False))
+
+
+def producer_engine_id() -> str:
+    """The engine id this frontend's deployment's simulated producer gives
+    (`kv.connector.engine_id`): frontend ``frontend-P1`` serves engine
+    ``engine-P1``."""
+    from atom.compass.kv.connector import engine_id
+
+    rt = clock.installed()
+    if rt is None:
+        raise RuntimeError("no frontend LP is installed in this process")
+    return engine_id(ENGINE.name + rt.me.name.removeprefix(FRONTEND.name))
+
+
+def early_answer_address(frontend: str | None = None) -> str:
+    """Where frontend LP `frontend` (this process's own when None) takes its
+    engines' early answers (`EARLY_ANSWER`), one address a run and frontend:
+    ATOM names its own after a Mooncake handshake port, which a simulated
+    producer has none of. In the frontend's process the address carries the
+    channels of every DP rank of its engine (`clock.socket_channels`)."""
+    run = hashlib.sha256(os.path.realpath(os.environ[ENV]).encode()).hexdigest()
+    if frontend is not None:
+        return f"ipc://{tempfile.gettempdir()}/compass-early-{run[:12]}-{frontend}"
+    rt = clock.installed()
+    if rt is None:
+        raise RuntimeError("no frontend LP is installed in this process")
+    address = early_answer_address(rt.me.name)
+    rt.endpoints[address] = EARLY_ANSWER
+    return address
 
 
 def _engine_name(config, run: dict) -> str | None:
@@ -3080,11 +3123,13 @@ def engine(config):
         and (
             (_pd_kv(config) or {}).get("enable_chunked_transfer")
             or run.get(KV_SERVE, False)
+            or run.get(KV_EARLY_HANDOFF, False)
         )
     ):
         # Decode posts its write requests at a forward's device end; a chunked
-        # producer publishes its prompts' blocks at each forward's, and a stage
-        # that serves its writes (`KV_SERVE`) queues each forward on its device.
+        # producer, early handoff's too, publishes its prompts' blocks at each
+        # forward's, and a stage that serves its writes (`KV_SERVE`) queues each
+        # forward on its device.
         _watch_forwards()
     if "lmcache" in run:
         from atom.compass.kv.lmcache_mp import substitute

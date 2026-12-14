@@ -1516,9 +1516,16 @@ class ChunkedSend:
     and `total` the prompt's blocks. Decisions need every publication up to
     their time, so the caller publishes forwards as they end and asks
     `chunk_writes` to decide only up to a time it has seen.
+
+    Under early handoff the prefill may allocate before the write request is
+    in (`early`): it publishes from its first forward, and the reads start
+    once the write request names their link, arrival and cursor (`read`);
+    the first write then takes every block published by its arrival.
     """
 
-    def __init__(self, link: Link, start: float, cursor: int, total: int) -> None:
+    def __init__(
+        self, link: Link | None, start: float, cursor: int, total: int
+    ) -> None:
         if not 0 <= cursor <= total:
             raise ValueError(f"cursor {cursor} outside a prompt of {total} blocks")
         self.link, self.at, self.cursor, self.total = link, start, cursor, total
@@ -1527,6 +1534,22 @@ class ChunkedSend:
         self.writes: list = []  # (start, end, blocks)
         self.done: float | None = None
         self.clamped = 0.0  # seconds its writes queued behind ones decided earlier
+
+    @classmethod
+    def early(cls, total: int) -> ChunkedSend:
+        """A send of a prompt of `total` blocks that no write request has
+        reached yet: it takes publications and its handoff, and decides
+        nothing until `read`."""
+        return cls(None, math.inf, 0, total)
+
+    def read(self, link: Link, start: float, cursor: int) -> None:
+        """The write request of an `early` send arrived at `start`, its reads
+        on `link` past the consumer's `cursor`."""
+        if self.link is not None:
+            raise ValueError("a chunked send read twice: one write request a send")
+        if not 0 <= cursor <= self.total:
+            raise ValueError(f"cursor {cursor} outside a prompt of {self.total} blocks")
+        self.link, self.at, self.cursor = link, start, cursor
 
     def publish(self, t: float, tokens: int, prompt_tokens: int, block_size: int):
         """A forward ending at `t` computed the prompt through `tokens`: its
@@ -1561,8 +1584,9 @@ class ChunkedSend:
 
     def next_at(self) -> float | None:
         """When its next decision is, or None while it waits for what it has
-        not been told: a later publication, or the handoff."""
-        if self.done is not None:
+        not been told: its write request, a later publication, or the
+        handoff."""
+        if self.done is not None or self.link is None:
             return None
         if self._ready(self.at) > self.cursor:
             return self.at

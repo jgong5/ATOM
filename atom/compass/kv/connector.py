@@ -52,10 +52,11 @@ prefill rank pair has its own channel and address, the configured port plus
 the pair's index among the run's write-request channels. Decode sends to the
 prefill deployment the relayed ``remote_engine_id`` names (`engine_id`), at
 the rank its ``dp_rank`` names, and a prefill rank refuses a write request
-for another rank. A chunked request reaches decode before prefill has named
-itself, so it carries no ``remote_engine_id``: above one prefill deployment,
-decode writes to the engine of the prefill frontend the router LP names,
-``compass_prefill``.
+for another rank. A chunked request the router sends both sides at once reaches decode
+before prefill has named itself, so it carries no ``remote_engine_id``: above
+one prefill deployment, decode writes to the engine of the prefill frontend
+the router LP names, ``compass_prefill``. An early handoff's is relayed from
+prefill's answer, which names it.
 
 Above prefill pipeline width one, the transfer model bound is a tuple, one
 per prefill stage, each pricing that stage's layers on a `Link` of its own
@@ -109,6 +110,20 @@ aborted, retires its transfer: decode's write request for it, in or still to
 come, fails, prefill sending a failure notice in place of the write-done, as it
 does for a send aborted midway. Decode reports the failed receive
 ``ATOM_PD_FAILED_WRITE_HOLD_S`` after the notice, and the scheduler aborts it.
+
+In a run whose prefill answers early (``ATOM_PD_EARLY_HANDOFF``, the run
+file's ``kv_early_handoff``, which declares each prefill rank's
+``early_answer`` channel to its frontend) the same chunked transfer runs from
+prefill's own early answer, as on Mooncake's producer. A request the router
+asked to answer early (``pd_early_handoff``) allocates once Mooncake's rule
+leaves room (`_may_allocate_before_d`), with no admission clock: decode knows
+nothing of it yet. Its send (`ChunkedSend.early`) takes the prefill's
+publications from its first forward, its pages pinned. When the scheduler
+first commits prefill work to it (`note_scheduled_tokens`) its frontend is
+told to answer, on that channel; the router relays the answer to decode, and
+the reads start once decode's write request is in, the first write taking
+every block published by its arrival. A source that leaves before that write
+request fails it. One prefill stage only.
 
 Above one prefill stage each stage writes its own layers, as each of
 Mooncake's stage workers serves its own reads: the head relays each admitted
@@ -844,13 +859,46 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         # by the group's dummy forward.
         self._dummies = getattr(parallel, "data_parallel_size", 1) > 1
         self._socks: dict[tuple[str, int], clock.WrappedSocket] = {}
-        # Mooncake's chunked transfer, on the producer's switch.
-        self._chunked = bool(kv_config.get("enable_chunked_transfer", False))
+        # Prefill, in a run whose prefill answers early: what tells its
+        # frontend to answer (`note_scheduled_tokens`); None in any other.
+        self._answers = self._early_sender() if self.is_producer else None
+        # Mooncake's chunked transfer, on the producer's switch or under early
+        # handoff, which drives it from prefill's own early answer.
+        self._chunked = bool(kv_config.get("enable_chunked_transfer", False)) or (
+            self._answers is not None
+        )
         self._admission_timeout_s = float(
             kv_config.get("chunked_admission_timeout_s", CHUNKED_ADMISSION_TIMEOUT_S)
         )
         self._reads: dict = {}  # prefill: transfer id -> (pair, blocks, a)
         self._waiting: dict = {}  # prefill: request -> its admission deadline
+        # Prefill under early handoff: an early request allocates before
+        # decode's write request where Mooncake's rule leaves room
+        # (`_may_allocate_before_d`), its pages, and its state slot, pinned
+        # until that write request is in. The pool and the slots are the
+        # allocator's (`bind_block_manager`), the pool sized at first as the
+        # engine sized it.
+        self._pool_pages = 0
+        if self._answers is not None:
+            self._pool_pages = int(config.num_kvcache_blocks)
+            if self._pool_pages <= 0:
+                raise ValueError(
+                    "ATOM_PD_EARLY_HANDOFF needs a sized KV pool "
+                    f"(num_kvcache_blocks={self._pool_pages})"
+                )
+        self._state_slots, self._state_slots_per_req = 0, 1
+        self._pins: dict = {}  # prefill: request -> pages allocated before D's
+        self._pinned = 0
+        self._state_pins: set = set()  # those of them holding a state slot
+        # Prefill: transfer id -> request, of an early send no write request
+        # has reached yet (`ChunkedSend.early`).
+        self._early: dict = {}
+        # Prefill: request -> its early source, allocated and not yet answered.
+        self._unanswered: dict = {}
+        # Prefill: request -> the consumer's read its chunked allocation took,
+        # None for an early one, until the allocation is dispatched
+        # (`cancel_preadmission`).
+        self._undo: dict = {}
         # prefill: request -> (ChunkedSend, pair, transfer id, prompt tokens)
         self._sends: dict = {}
         self._notices: list = []  # prefill: (c, pair, transfer id) to send
@@ -1022,6 +1070,37 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     _hook_stops(self)
                     logger.info("compass: KV notice at done, stage %d: on", self._stage)
         self._fabric_setup()
+
+    def _early_sender(self):
+        """Prefill, in a run whose prefill answers early (its table declares
+        this rank's ``early_answer`` channel to its frontend): the socket on
+        which it tells its frontend to answer, as Mooncake's producer does over
+        `early_answer.EarlyAnswerSender`'s; else None."""
+        import zmq
+
+        from atom.compass import run as compass_run
+        from atom.compass.clock.channels import EARLY_ANSWER
+        from atom.utils import clock
+
+        rt, kind = self._rt, f"{EARLY_ANSWER}#dp{self._dp_rank}"
+        ours = [c for c in rt.table.channels_from(rt.me) if c.name.endswith(":" + kind)]
+        if not ours:
+            return None
+        raw = zmq.Context.instance().socket(zmq.PUSH)
+        raw.setsockopt(zmq.SNDHWM, 0)  # never drop or block an answer
+        raw.setsockopt(zmq.LINGER, 0)
+        raw.connect(compass_run.early_answer_address(ours[0].target.name))
+        return clock.WrappedSocket(rt, raw, ours[0].name)
+
+    def bind_block_manager(self, block_manager) -> None:
+        """Prefill under early handoff: Mooncake's rule is bounded by what the
+        allocator can hand out, its usable pages and its live state slots, as
+        Mooncake's producer bounds it (`bind_block_manager`)."""
+        if self._answers is None:
+            return
+        self._pool_pages = int(block_manager.kv.num_usable_blocks)
+        self._state_slots = int(block_manager.num_state_slots)
+        self._state_slots_per_req = int(block_manager.state_slots_per_req)
 
     def _bind_write_done(self, kv_config: dict, table, me) -> None:
         """Each rank pair's write-done notice socket, where the run declares
@@ -1261,6 +1340,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             # their `relayed`, and the batch of the request's first forward
             # does.
             meta.compass_chunked = dict(self._relay)
+        # Those allocations are dispatched now: none is taken back after.
+        self._undo.clear()
         return meta
 
     def _pages_line_up(self, params) -> bool:
@@ -1423,11 +1504,12 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         chunked = bool(params.get("chunked_transfer"))
         if len(peers) == 1:
             peer = next(iter(peers.values()))
-        elif chunked:
+        elif "remote_engine_id" in params:
+            # Relayed from prefill's answer, an early handoff's too.
+            peer = peers[params["remote_engine_id"]]
+        else:
             front = params["compass_prefill"].removeprefix("frontend-")
             peer = peers[engine_id(f"engine-{front}")]
-        else:
-            peer = peers[params["remote_engine_id"]]
         # A chunked request was sent here by the router, which names prefill's
         # DP rank as remote_dp_rank, never prefill's own dp_rank.
         rank = params.get("remote_dp_rank", 0) if chunked else params.get("dp_rank")
@@ -1475,7 +1557,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         """Prefill: whether a chunked request may allocate, which it may once
         its consumer's write request is in (Mooncake's ``pd_admission_ready``);
         past ``chunked_admission_timeout_s`` waiting it is aborted, as
-        Mooncake's scheduler aborts it. Any other request may at once."""
+        Mooncake's scheduler aborts it. An early handoff's may once Mooncake's
+        rule leaves room (`_may_allocate_before_d`), with no deadline: it is
+        not answered yet, so decode knows nothing of it. Any other request may
+        at once."""
         from atom.model_engine.sequence import SequenceStatus
 
         params = seq.kv_transfer_params or {}
@@ -1489,6 +1574,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             return True
         if seq.status == SequenceStatus.ABORTED:
             return False
+        if params.get("pd_early_handoff"):
+            return self._may_allocate_before_d(seq)
         self._take_write_requests()
         if params["transfer_id"] in self._reads:
             self._waiting.pop(seq.id, None)
@@ -1506,15 +1593,69 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self.request_finished(seq)
         return False
 
+    def _pages(self, seq) -> int:
+        return -(-seq.num_prompt_tokens // (self._block_size * self._dcp_size))
+
+    def _may_allocate_before_d(self, seq) -> bool:
+        """Mooncake's rule (`MooncakeConnectorScheduler._may_allocate_before_d`):
+        the pages pinned before decode's write requests and this request's fit
+        the pool, and a request with per-request state finds a state slot. It
+        also keeps room for the largest router-chunked request waiting to
+        allocate; a simulated producer that answers early serves none
+        (`prefill_decode_table` refuses both), so that room is nothing here."""
+        if seq.has_per_req_cache and (
+            (len(self._state_pins) + 1) * self._state_slots_per_req > self._state_slots
+        ):
+            return False
+        return self._pinned + self._pages(seq) <= self._pool_pages
+
+    def _unpin(self, req_id) -> None:
+        self._pinned -= self._pins.pop(req_id, 0)
+        self._state_pins.discard(req_id)
+
+    def note_scheduled_tokens(self, scheduled_seqs, num_scheduled_tokens) -> None:
+        """Prefill under early handoff: tell the frontend to answer for each
+        early source this batch commits prefill work to, as Mooncake's
+        producer does (`MooncakeConnectorScheduler.note_scheduled_tokens`). A
+        source allocated on a tick that schedules none of its prompt waits."""
+        from atom.model_engine.sequence import SequenceStatus
+
+        if not self._unanswered:
+            return
+        for seq, count in zip(scheduled_seqs.values(), num_scheduled_tokens):
+            if (
+                self._unanswered.get(seq.id) is seq
+                and count > 0
+                and seq.status != SequenceStatus.ABORTED
+            ):
+                del self._unanswered[seq.id]
+                self._answers.send(seq.kv_transfer_params["transfer_id"].encode())
+
     def _chunked_alloc(self, seq, params) -> None:
         """Prefill: a chunked request allocated its prompt; its consumer's
-        reads start from the write request's arrival, its blocks pinned."""
-        pair, blocks, a = self._reads.pop(params["transfer_id"])
-        total = -(-seq.num_prompt_tokens // (self._block_size * self._dcp_size))
-        send = ChunkedSend(self._links[pair][0], a, max(0, total - blocks), total)
-        self._sends[seq.id] = (send, pair, params["transfer_id"], seq.num_prompt_tokens)
+        reads start from the write request's arrival, its blocks pinned. An
+        early handoff's, allocated before decode's write request, publishes
+        into a send no one reads yet, its pages pinned until that write
+        request is in (`_take_write_requests`), which follows its answer."""
+        tid = params["transfer_id"]
+        read = self._reads.pop(tid, None)
+        if params.get("pd_early_handoff"):
+            send, pair = ChunkedSend.early(self._pages(seq)), None
+            self._early[tid] = seq.id
+            self._pins[seq.id] = len(seq.block_table)
+            self._pinned += self._pins[seq.id]
+            if seq.has_per_req_cache:
+                self._state_pins.add(seq.id)
+            self._unanswered[seq.id] = seq
+        else:
+            pair, blocks, a = read
+            total = self._pages(seq)
+            send = ChunkedSend(self._links[pair][0], a, max(0, total - blocks), total)
+        self._sends[seq.id] = (send, pair, tid, seq.num_prompt_tokens)
+        self._undo[seq.id] = read
         self._awaiting_send.add(str(seq.id))
         if self._pp_size > 1:
+            pair, blocks, a = read
             self._relay[seq.id] = (
                 params["transfer_id"],
                 pair,
@@ -1579,7 +1720,17 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         held = self._sends.get(seq.id)
         aborted = getattr(seq, "leave_reason", None) == "aborted"
         if held is not None and not aborted:
+            # An early send's pages stay pinned until its write request is in.
             held[0].finish(self._rt.read_clock())
+        elif held is not None and held[1] is None:
+            # An early send no write request reached: its source goes, and
+            # decode's write request, when it comes, fails.
+            del self._sends[seq.id]
+            del self._early[held[2]]
+            self._unpin(seq.id)
+            self._unanswered.pop(seq.id, None)
+            self._due[seq.id] = self._rt.read_clock()
+            self._retire(held[2])
         elif held is not None:
             # Its reads stop at once; what is written stays written, and
             # decode hears that its writer failed.
@@ -1724,6 +1875,25 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     def send_finished(self, req_id) -> None:
         self._awaiting_send.discard(str(req_id))
 
+    def cancel_preadmission(self, seq) -> None:
+        """The scheduler took back an allocation it never dispatched: a chunked
+        source it armed is undone, its consumer's read back among the reads,
+        or, an early one's, never answered, its pins dropped, as Mooncake's
+        producer undoes its own (`cancel_preadmission`); it waits to allocate
+        again."""
+        if seq.id in self._undo:
+            read = self._undo.pop(seq.id)
+            _, _, tid, _ = self._sends.pop(seq.id)
+            self._awaiting_send.discard(str(seq.id))
+            self._relay.pop(seq.id, None)
+            if read is None:
+                del self._early[tid]
+                self._unpin(seq.id)
+                self._unanswered.pop(seq.id, None)
+            else:
+                self._reads[tid] = read
+        super().cancel_preadmission(seq)
+
     def abort_parked_send(self, req_id) -> None:
         """Mooncake's abort of a claimed request: a write request taken by now,
         as Mooncake's listener takes one on arrival, reports when it would
@@ -1765,7 +1935,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 if (done := self._released.pop(req_id, None)) is not None:
                     self._due[done] = a
                 continue
-            if chunked and blocks is not None:
+            if chunked and (blocks is not None or req_id in self._early):
                 if not self._chunked:
                     raise ValueError(
                         f"a chunked write request for {req_id!r} reached a "
@@ -1774,6 +1944,15 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 if req_id in self._retired:
                     # Its request left before allocating (`_retire`).
                     self._fail(other, req_id, a)
+                    continue
+                if (source := self._early.pop(req_id, None)) is not None:
+                    # An early send's reads start now; with no blocks decode
+                    # finished the request first, and none are read.
+                    send, _, tid, prompt = self._sends[source]
+                    cursor = send.total if blocks is None else send.total - blocks
+                    send.read(self._links[other][0], a, max(0, cursor))
+                    self._sends[source] = (send, other, tid, prompt)
+                    self._unpin(source)
                     continue
                 self._reads[req_id] = (other, blocks, a)
                 continue

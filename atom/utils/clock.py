@@ -1203,9 +1203,17 @@ def socket_channels(rt: LPRuntime, kind: str) -> tuple[str, ...]:
     or every one of that kind into the LP, when several LPs send to one socket
     it binds, as each downstream pipeline stage sends the head its KV status.
     A frontend's output socket also takes its engine's ``finish#dp<r>``, a
-    decode lead's (`RelayQueue`)."""
+    decode lead's (`RelayQueue`), and its early-answer socket every DP rank's
+    ``early_answer#dp<r>``, one socket ATOM's API server binds for them all."""
+    from atom.compass.clock.channels import EARLY_ANSWER
+
     names = _of_kind(rt, kind)
     into = [c.name for c in rt.table.channels_into(rt.me)]
+    if kind == EARLY_ANSWER:
+        ranks = tuple(n for n in into if n.rpartition(":")[2].startswith(kind + "#"))
+        if not ranks:
+            raise KeyError(f"{rt.me} has no {kind} channel into it")
+        return ranks
     if kind.startswith("output#") and len(names) == 1 and names[0] in into:
         finish = names[0].replace(":output#", ":finish#")
         names += [finish] if finish in into else []
