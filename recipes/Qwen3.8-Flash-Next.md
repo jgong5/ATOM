@@ -92,7 +92,7 @@ state. Start the prefill and decode servers, then route through `atomesh`:
 
 ```bash
 # Prefill
-python -m atom.entrypoints.openai_server \
+ATOM_MOONCAKE_MATCHED_RAILS=auto python -m atom.entrypoints.openai_server \
   --model Qwen/Qwen3.8-Flash-Next-FP8 --trust-remote-code -tp 1 \
   --server-port 8010 \
   --kv-transfer-config '{"kv_role":"kv_producer","kv_connector":"mooncake","handshake_port":6301}'
@@ -114,6 +114,27 @@ their state slots match; DP-attention sides (`-tp N --enable-dp-attention
 MTP, MoRIIO and Mooncake combined with an offload tier are rejected for P/D.
 When `ROCR_VISIBLE_DEVICES` lists GPU UUIDs rather than indices, name each
 side's RDMA device in the transfer config (`"ib_device":"ionic_0"`).
+
+`ATOM_MOONCAKE_MATCHED_RAILS=auto` has the prefill write each decode rank
+through the HCA of the same name as the decode's; without it, a prefill on
+`ionic_0` writing to a decode on `ionic_1` fails with retry-exceeded errors.
+
+Mooncake moves the bytes over RDMA only when the container's ibverbs provider
+matches the host's NIC driver. On AMD Pollara (`ionic`) hosts whose image
+ships another `libionic` than the host, mount the host's provider read-only
+into both containers:
+
+```bash
+host_ionic=$(readlink -f /usr/lib/x86_64-linux-gnu/libionic.so.1)
+podman run ... \
+  -v "$host_ionic:/usr/lib/x86_64-linux-gnu/libionic.so.1:ro" \
+  -v /usr/lib/x86_64-linux-gnu/libibverbs/libionic-rdmav34.so:/usr/lib/x86_64-linux-gnu/libibverbs/libionic-rdmav34.so:ro \
+  -v /etc/libibverbs.d/ionic.driver:/etc/libibverbs.d/ionic.driver:ro \
+  ...
+```
+
+Without a matching provider Mooncake finds no HCA. ATOM then refuses to start
+the RDMA engine (#4811) rather than move the KV through intra-node copies.
 
 ## Usage notes and limitations
 
