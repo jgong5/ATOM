@@ -480,8 +480,8 @@ The values are the requirement's rules on the prototype's inputs for this pair: 
 admission values, at the 5.8 GB/s m31_V41_c256 measured, are 1.41, 1.22 and 0.41:
 there 4P1D binds on admission and N* is 24 GPUs, 4P2D (*Low confidence*). The Store
 counts at no P count: half its entry's 9.85M usable tokens is far below the working set
-of the 256 sessions it would serve, about 38M tokens. The inputs task prices mu_P and the ITL from the step roofline
-and states them beside these.
+of the 256 sessions it would serve, about 38M tokens. The inputs task prices mu_P and the
+ITL from the step roofline and states them beside these.
 
 ### 16. The backtest: the estimate against the 182 grid points
 
@@ -520,7 +520,7 @@ and states them beside these.
 Each other input refuses the same way, naming the side, its arguments and the input:
 no traces with `hash_ids`, a start that wrote no pool record, a designed step a law
 refuses, speculative decoding with no stated acceptance length, `pd_admission` with
-no network, a tier with no capacity.
+no network, a tier with no capacity, a router policy the replay does not model.
 
 ### 18. A space that lists its counts
 
@@ -2238,11 +2238,12 @@ the default SLO; this decision fixes how Compass builds them.
   Sessions reach the P caches by the prefill policy as
   `atom/mesh/src/policies/cache_aware.rs` routes: `cache_aware` with a `cache_threshold`
   below 1 keeps a session on the instance holding its prefix, C/x lanes a cache, each
-  cache an even share of a Store that counts; any other
-  policy, or a threshold of 1, which no AgentX next turn passes since its prompt extends the
-  cached one, sends each request to one of x caches at random; a spread P side whose Store
-  counts as cache is one cache, every instance's KV and the Store. The decode caches follow
-  the decode policy and DP ranks alike. Z is the mean idle between a lane's response and its
+  cache an even share of a Store that counts; `round_robin`, `random`, or `cache_aware` at a
+  threshold of 1, which no AgentX next turn passes since its prompt extends the cached one,
+  send each request to one of x caches at random; a spread P side whose Store counts as
+  cache is one cache, every instance's KV and the Store. Any other policy (`dp_sticky`,
+  `prefix_hash`, `agentic`) is refused by name: the replay holds no model of where it sends
+  a session. The decode caches follow the decode policy and DP ranks alike. Z is the mean idle between a lane's response and its
   next request. The four lane values sit beside a test that runs `client.sh --agentx` on
   the stub harness of `tests/compass/test_client_sh.py` and fails when its flags part from
   them.
