@@ -43,6 +43,8 @@ search the step up; at most `POINTS` in all. It reads nothing of ATOM.
 import heapq
 from typing import Any, NamedTuple
 
+import numpy as np
+
 from compass.tools.advice import replay
 
 #: Each check's bound, the requirement's (#4881): the prefill load's fitted
@@ -157,17 +159,6 @@ def probe(*lanes):
         str(one.concurrency): {"prompt": one.prompt, "context": one.isl + one.osl / 2}
         for one in lanes
     }
-
-
-def _itl(table, rows):
-    """ITL at `rows`, linear between the table's row counts: its first below
-    one row, its last past its rows, which a rank never runs more than."""
-    if rows <= 1:
-        return table[0]
-    if rows >= len(table):
-        return table[-1]
-    k = int(rows)
-    return table[k - 1] + (rows - k) * (table[k] - table[k - 1])
 
 
 class Search:
@@ -421,13 +412,14 @@ class Search:
     def _fixed_point(self, ttft0, y):
         """The request rate and the requests decoding a decode instance:
         from none decoding, each iteration prices ITL at the rows the last
-        gave a rank. With ITL not falling as rows grow, the rows rise to the
-        fixed point."""
+        gave a rank, linear between the table's row counts, its first below
+        one row and its last past them, which a rank never runs more than.
+        With ITL not falling as rows grow, the rows rise to the fixed point."""
         i = self.inputs
         lanes, table, dp = i.lanes.value, i.itl.value, i.decode.dp.value
         decoding = 0.0
         for _ in range(ITERATIONS):
-            itl = _itl(table, decoding / dp)
+            itl = float(np.interp(decoding / dp, range(1, len(table) + 1), table))
             rate = lanes.concurrency / (lanes.idle + ttft0 + lanes.osl * itl)
             last, decoding = decoding, rate * lanes.osl * itl / y
             if abs(decoding - last) <= TOLERANCE * decoding:

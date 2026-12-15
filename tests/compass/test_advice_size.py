@@ -60,10 +60,10 @@ def asked(monkeypatch):
     return seen
 
 
-# Scenario 15, MiniMax-M3.1-Flash at c256, prefill PP4, decode TP4, through
-# estimator v6.2's rules (#4882's computation): its inputs, and the replay's
-# values each deployment read there, by prefill count the hit and mean ISL,
-# by decode count the decode hit at the admission's cache.
+# MiniMax-M3.1-Flash at c256, prefill PP4, decode TP4, through estimator
+# v6.2's rules (#4882's computation): its inputs, and the replay's values each
+# deployment read there, by prefill count the hit and mean ISL, by decode
+# count the decode hit at the admission's cache.
 P_KV, D_KV = 11.46e6, 12.33e6
 HITS = {1: (0.13653, 153323), 2: (0.61231, 156770), 3: (0.78162, 148187)}
 HITS |= {4: (0.84718, 140594), 5: (0.87200, 134420), 6: (0.91409, 130429)}
@@ -92,20 +92,26 @@ TABLE = {
 }
 
 
-def _given(lanes, capacities, policy, threshold):
-    """The computation's caches: x prefill caches of the instance's KV alone,
-    or y decode caches of the KV admission leaves, C/x lanes each."""
-    assert (policy, threshold) == ("cache_aware", 0.3)
-    x, c = len(capacities), lanes.concurrency
-    hit, isl = HITS[x] if capacities == [P_KV] * x else (HELD[x], 1)
-    assert capacities == pytest.approx([P_KV] * x if isl > 1 else [0.75 * D_KV] * x)
-    sessions = [sum(replay.placed(n, c, x) == k for n in range(c)) for k in range(x)]
-    return [replay.Cache(s, 100, 100 * isl, 100 * isl * hit) for s in sessions]
+def _given(kv, hits, held):
+    """Caches given in place of the replay's: x prefill caches of `kv`, the
+    instance's KV alone, each with `hits`' hit and mean ISL at x; any other y
+    caches, the decode side's, each with `held`'s hit at y; C/x lanes each."""
+
+    def caches(lanes, capacities, policy, threshold):
+        assert (policy, threshold) == ("cache_aware", 0.3)
+        x, c = len(capacities), lanes.concurrency
+        hit, isl = hits[x] if capacities == [kv] * x else (held[x], 1)
+        sessions = [
+            sum(replay.placed(n, c, x) == k for n in range(c)) for k in range(x)
+        ]
+        return [replay.Cache(s, 100, 100 * isl, 100 * isl * hit) for s in sessions]
+
+    return caches
 
 
 @pytest.fixture
-def scenario(monkeypatch):
-    monkeypatch.setattr(replay, "caches", _given)
+def m31(monkeypatch):
+    monkeypatch.setattr(replay, "caches", _given(P_KV, HITS, HELD))
     lanes = replay.Lanes(42, 256, (), 17.7177, HITS[1][1], 1050.0, 0.0)
     return size.Search(
         _inputs(
@@ -125,26 +131,26 @@ def _names(points):
     return ["{}P{}D".format(*p.deployment) for p in points]
 
 
-def test_scenario_15_judges_each_deployment_as_its_computation(scenario):
-    assert scenario.nstar() == 20
+def test_minimax_m31_c256_judges_each_deployment_as_its_computation(m31):
+    assert m31.nstar() == 20
     for (x, y), want in TABLE.items():
-        row = scenario.row(x, y)
+        row = m31.row(x, y)
         assert list(row.ratios.values()) == pytest.approx(want, rel=0.05), (x, y)
         assert row.binds == list(size.BOUNDS)[want.index(max(want))]
         assert row.stable == (max(want) <= 1)
-    assert _names(scenario.plan()) == ["4P1D", "3P1D", "5P1D", "4P2D"]
+    assert _names(m31.plan()) == ["4P1D", "3P1D", "5P1D", "4P2D"]
 
 
-def test_stated_outcomes_bracket_the_answer_and_step_up_once(scenario):
-    scenario.plan()
+def test_stated_outcomes_bracket_the_answer_and_step_up_once(m31):
+    m31.plan()
     met = {(4, 1): False, (3, 1): False, (5, 1): False, (4, 2): True}
-    assert _names(scenario.plan(met, (4, 2))) == ["3P2D", "5P2D", "4P3D"]
+    assert _names(m31.plan(met, (4, 2))) == ["3P2D", "5P2D", "4P3D"]
     met |= {(3, 2): True, (5, 2): True, (4, 3): False}
-    assert _names(scenario.plan(met, (3, 2))) == ["2P2D"]
+    assert _names(m31.plan(met, (3, 2))) == ["2P2D"]
     met[(2, 2)] = False
-    assert scenario.plan(met, (3, 2)) == ()
-    assert (scenario.bracket(met, (3, 2)), scenario.edge(met, (3, 2))) == ([], False)
-    record = json.loads(json.dumps(scenario.record(met | {(2, 2): True}, (2, 2))))
+    assert m31.plan(met, (3, 2)) == ()
+    assert (m31.bracket(met, (3, 2)), m31.edge(met, (3, 2))) == ([], False)
+    record = json.loads(json.dumps(m31.record(met | {(2, 2): True}, (2, 2))))
     shown = size.lines(record)
     assert "  mu: 185,000 (test)" in shown
     assert shown[-5:] == [
@@ -159,18 +165,41 @@ def test_stated_outcomes_bracket_the_answer_and_step_up_once(scenario):
     ]
 
 
-def test_with_no_point_met_the_step_up_starts_from_the_largest_once(scenario):
-    scenario.plan()
+def test_with_no_point_met_the_step_up_starts_from_the_largest_once(m31):
+    m31.plan()
     met = dict.fromkeys([(4, 1), (3, 1), (5, 1), (4, 2)], False)
-    assert _names(scenario.plan(met, None)) == ["6P1D", "5P2D", "4P3D"]
+    assert _names(m31.plan(met, None)) == ["6P1D", "5P2D", "4P3D"]
     met |= {(6, 1): False, (5, 2): True, (4, 3): False}
-    assert scenario.plan(met, (5, 2)) == ()
-    assert scenario.edge(met, (5, 2))
+    assert m31.plan(met, (5, 2)) == ()
+    assert m31.edge(met, (5, 2))
 
 
-def test_no_plan_passes_eight_points_or_repeats_one(scenario):
+def test_the_first_round_takes_the_stable_at_nstar_furthest_below_first(monkeypatch):
+    # Each prefill count's hit shortens TTFT0 and with it the admission hold:
+    # 2P2D, 3P1D and 1P3D are stable at four GPUs, and none below.
+    hits = {1: (0, 1000), 2: (0.5, 1000), 3: (0.7, 1000), 4: (0.75, 1000)}
+    held = dict.fromkeys(range(1, 5), 0)
+    monkeypatch.setattr(replay, "caches", _given(1e9, hits, held))
+    search = size.Search(
+        _inputs(
+            replay.Lanes(42, 10, (), 10.0, 1000.0, 1.0, 0.0),
+            prefill=_side(kv=1e9),
+            decode=_side(kv=1000),
+            mu=5000,
+            admission=(0.1, 0),
+        )
+    )
+    assert search.nstar() == 4
+    first = ["2P2D", "3P1D", "1P3D", "1P2D", "2P1D", "3P2D", "2P3D", "4P1D"]
+    assert _names(search.plan()) == first
+    met = {p.deployment: p.deployment == (4, 1) for p in search.rounds[0]}
+    assert search.plan(met, (4, 1)) == ()
+    assert search.edge(met, (4, 1))
+
+
+def test_no_plan_passes_eight_points_or_repeats_one(m31):
     for seed in range(200):
-        rng, search = random.Random(seed), size.Search(scenario.inputs)
+        rng, search = random.Random(seed), size.Search(m31.inputs)
         met, answer = {}, None
         while planned := search.plan(met, answer):
             met |= {p.deployment: rng.random() < 0.5 for p in planned}
@@ -221,6 +250,11 @@ def test_a_store_counts_as_an_even_share_or_one_cache_with_the_side_s_kv(
     row = size.Search(_inputs(lanes, prefill_policy=policy, store=store)).row(2, 1)
     assert asked[-1] == pytest.approx(capacities(store))
     assert ("prefill working set" in row.ratios) == kept
+    # A shared cache's computed tokens are both instances' work.
+    caches = replay.caches(lanes, capacities(store), policy, 0.3)
+    each = 2 / len(caches) * 1e5 * size.BOUNDS["prefill load"]
+    load = max(c.tokens - c.hits for c in caches) / sum(c.requests for c in caches)
+    assert row.ratios["prefill load"] == pytest.approx(row.rate * load / each)
 
 
 @pytest.mark.parametrize(
