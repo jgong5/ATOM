@@ -7,10 +7,11 @@ term. Under the roofline MTP's tokenizer is charged by `QWEN3_8_TOKENIZER`,
 assumed.
 
 The acceptance is declared, so the drafts a step accepts are drawn from the
-runner's seeded stream. The runs need a driver, as in `test_vertical_slice`,
-and a model directory holding a config and a tokenizer, whose config declares
-the drafter: `ATOM_COMPASS_MTP_MODEL` for MTP, `ATOM_COMPASS_DSPARK_MODEL` for
-DSpark; no weight is read. The rest run anywhere.
+runner's seeded stream. The runs start the server as `test_vertical_slice`'s
+do, on a model directory holding a config and a tokenizer, whose config
+declares the drafter: `ATOM_COMPASS_MTP_MODEL` for MTP,
+`ATOM_COMPASS_DSPARK_MODEL` for DSpark; no weight is read. The rest run
+anywhere.
 """
 
 import copy
@@ -21,7 +22,6 @@ from types import SimpleNamespace
 
 import pytest
 import test_dp_slice
-import torch
 from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability, cost_overrides
 from test_dp_slice import (  # noqa: F401
     DP_MACHINE,
@@ -81,8 +81,8 @@ ROOFLINE_KEYS = {"mtp": {"host": {"tokenizer": QWEN3_8_TOKENIZER}}, "dspark": {}
 def runs(request, tmp_path_factory):
     name, flags, drafts = METHODS[request.param]
     model = os.environ.get(name)
-    if not (torch.cuda.is_available() and model):
-        pytest.skip(f"a run needs a driver and {name} naming a model directory")
+    if not model:
+        pytest.skip(f"a run needs {name} naming a model directory")
     flags = [*flags, "--num-speculative-tokens", drafts, *ACCEPTANCE]
     root = tmp_path_factory.mktemp(request.param)
     with pytest.MonkeyPatch.context() as mp:
@@ -115,8 +115,8 @@ def roofline(request, tmp_path_factory):
     on `ROOFLINE_MACHINE`, its run file holding `ROOFLINE_KEYS`' keys too."""
     name, flags, drafts = METHODS[request.param]
     model = os.environ.get(name)
-    if not (torch.cuda.is_available() and model):
-        pytest.skip(f"a run needs a driver and {name} naming a model directory")
+    if not model:
+        pytest.skip(f"a run needs {name} naming a model directory")
     flags = [*flags, "--num-speculative-tokens", drafts, *ACCEPTANCE]
     more = ROOFLINE_KEYS[request.param]
     root = tmp_path_factory.mktemp(f"{request.param}_roofline")
@@ -198,7 +198,7 @@ def test_a_speculative_run_meets_every_scenario_check_under_the_step_roofline(
             ), warned
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 
 def test_the_mtp_run_files_tokenizer_term_warns_on_another_tokenizer_json(

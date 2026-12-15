@@ -21,6 +21,8 @@ from tests.compass.process_env_writes import COMPASS_WRITES
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "atom"
+#: The files the rule reads: ATOM's package and Compass's.
+SOURCES = sorted([*PACKAGE.rglob("*.py"), *(ROOT / "compass").rglob("*.py")])
 ALLOWED = PACKAGE / "process_env.py"
 PLUGIN = PACKAGE / "plugin"  # runs in a host engine's process (module docstring)
 
@@ -165,7 +167,7 @@ def _unlisted(path: Path) -> list[tuple[int, str]]:
 
 
 def test_no_environment_write_outside_process_env():
-    paths = [p for p in sorted(PACKAGE.rglob("*.py")) if PLUGIN not in p.parents]
+    paths = [p for p in SOURCES if PLUGIN not in p.parents]
     assert ALLOWED in paths
     bad = [
         f"{path.relative_to(ROOT)}:{line}: {what}"
@@ -180,7 +182,7 @@ def test_each_listed_compass_write_is_still_made():
     """A `COMPASS_WRITES` entry names a function that writes, so the list
     holds no stale permission."""
     made = set()
-    for path in sorted(PACKAGE.rglob("*.py")):
+    for path in SOURCES:
         source = path.read_text(encoding="utf-8")
         tree, here = ast.parse(source), path.relative_to(ROOT)
         made |= {f"{here}::{_owner(tree, line)}" for line, _ in env_writes(source)}

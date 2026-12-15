@@ -9,9 +9,9 @@ command that made the shipped artifact, its inputs and its outputs.
 | Artifact (shipped) | Switch | Made by |
 |---|---|---|
 | Law set `v2gA_h0bsq_r3kpsC` (not in the tree: a store dir + `.laws` token list) | the run's law file | the four fits `fit.sh` builds from `dsv41.json`; the P host refit + `graft_law.py` (r3k → r3kps), the P step refit + `graft_law.py` (r3kps → r3kpsC) |
-| `atom/compass/admit_params/dsv41_cal2.json` | `COMPASS_HTTP_ADMIT=dsv41_cal2` | `fit_admit.py`, `fit_loop.py`, `mk_admit_params.py` |
+| `compass/engines/atom/admit_params/dsv41_cal2.json` | `COMPASS_HTTP_ADMIT=dsv41_cal2` | `fit_admit.py`, `fit_loop.py`, `mk_admit_params.py` |
 | `compass_harness/compass_harness/aiperf_start_params/dsv41_cal2.json` | `COMPASS_HARNESS_AIPERF_START=dsv41_cal2` | `aps_fit.py`, `mk_aps_params.py` |
-| `P_WAKE_PARAMS["dsv41_cal1"]` in `atom/compass/run/__init__.py` | `COMPASS_P_WAKE=dsv41_cal1` | `pwfit.py` |
+| `P_WAKE_PARAMS["dsv41_cal1"]` in `compass/engines/atom/run/__init__.py` | `COMPASS_P_WAKE=dsv41_cal1` | `pwfit.py` |
 | the law set re-keyed for a head that keys laws with `fit_src` (main since #4291) and reads its DP wake from them (#4437) | — | `rekey.py` |
 | checking a reproduction against the shipped artifact | — | `repro_compare.py` |
 
@@ -176,9 +176,9 @@ on inputs derived from its records (sections 7 and 8), each where the fits read 
   `chunk_tokens`, from STORE_ENTRY, the Mooncake Store run-file entry the records' Store is priced by.
 - Each writes into `OUT/params/`: `head.json`, `loop.json` and `aps_fit.json`, then the params, `admit.json`,
   `aiperf_start.json` (named OUT's name, the calibration's) and `p_wake.json`. `COMPASS_P_WAKE` takes that file's path
-  (`atom/compass/run/__init__.py::p_wake`), as the other two take theirs; a name still reads `P_WAKE_PARAMS`.
+  (`compass/engines/atom/run/__init__.py::p_wake`), as the other two take theirs; a name still reads `P_WAKE_PARAMS`.
 - `write_pair.py` writes the pair's `pair.json` into STORE as `pairs/<OUT's name>.json`, which no kind of the store
-  reads and `atom/compass/drive/reuse.py` finds by its `tokens`, the four laws' tokens, each side's step law then its
+  reads and `compass/engines/atom/drive/reuse.py` finds by its `tokens`, the four laws' tokens, each side's step law then its
   host laws, prefill first, each resolved in STORE as `ArtifactStore.key_from_token` resolves it; `run_switches`, the
   config's `run_switches`, each one `atom.compass.run.RUN_SWITCHES` names, and the three params switches naming
   `OUT/params/` by absolute path; `covered`, each side's covered load, the most requests a point the config's `fits`
@@ -250,7 +250,7 @@ D=scripts/compass/pair; LAW=$PKG/laws/v2gA_h0bsq_r3kpsC/host_laws/<...>-78e61d86
 python3 $D/fit_admit.py OUT $D/dsv41.json
 python3 $D/fit_loop.py OUT $D/dsv41.json $LAW
 python3 $D/mk_admit_params.py OUT
-python3 $D/repro_compare.py json atom/compass/admit_params/dsv41_cal2.json OUT/params/admit.json \
+python3 $D/repro_compare.py json compass/engines/atom/admit_params/dsv41_cal2.json OUT/params/admit.json \
   --map ORIGINAL_INPUT=COPY ... --ignore fit_tool_sha256 --ignore law   # one --map per input the shipped file names
 ```
 
@@ -328,7 +328,7 @@ atom digest `ced8cfb678b0…` and aiter `82b6b4f19`.
 `STEP_TERMS`, a JSON object of terms by the old token of the step entry that takes them, adds them to that entry's
 params alone, as `HOST_TERMS` does to every host entry; a token that names no step entry refuses. A head since #4518
 prices an idle DP-attention group's dummy step from the step law's `idle_group_s` and refuses a law holding neither it
-nor a decode vector at the dummy's rung (`atom/compass/run/__init__.py::idle_group_s`), as the prefill law
+nor a decode vector at the dummy's rung (`compass/engines/atom/run/__init__.py::idle_group_s`), as the prefill law
 `1ef15307edea` was fitted. Its value is the one `compass fit steps` states, from the head's tree, on the records the
 law was fitted on, run with the arguments `fit.sh` builds for that law into a scratch store; only the term is taken.
 

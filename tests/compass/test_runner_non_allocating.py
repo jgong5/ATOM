@@ -28,7 +28,7 @@ not a statement about this scan.
 
 import ast
 import dataclasses
-import importlib
+import importlib.util
 import pathlib
 import sys
 from types import SimpleNamespace
@@ -47,7 +47,7 @@ from atom.compass.runner.overrides import (
 from atom.model_ops.attentions.pool_layout.pool_rows import PoolRowsMixin
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-PACKAGE = REPO / "atom" / "compass" / "runner"
+PACKAGE = REPO / "compass" / "engines" / "atom" / "runner"
 ENGINE = REPO / "atom" / "model_engine"
 ATOM_RUNNER = ENGINE / "model_runner.py"
 
@@ -57,10 +57,10 @@ ATOM_RUNNER = ENGINE / "model_runner.py"
 ENGINE_READS = {
     "doorbell.py": {"atom.model_engine"},
     "model_runner.py": {"atom.model_engine.model_runner"},
-    "overrides.py": {"atom.compass.backends.base"},
+    "overrides.py": {"compass.cost.base"},
     "projection.py": {
-        "atom.compass.backends.mono",
-        "atom.compass.backends.shape",
+        "compass.engines.atom.mono",
+        "compass.cost.shape",
         "atom.utils.forward_context",
     },
 }
@@ -476,7 +476,7 @@ def test_allocating_the_kv_cache_records_the_count_and_no_bytes():
 
 def test_the_qualname_names_a_class_this_package_defines():
     module, _, name = COMPASS_RUNNER_QUALNAME.rpartition(".")
-    path = REPO.joinpath(*module.split(".")).with_suffix(".py")
+    path = pathlib.Path(importlib.util.find_spec(module).origin)
     assert name in _classes(path)
 
 
@@ -653,10 +653,10 @@ def test_only_the_binding_module_reaches_the_engine(path):
         )
         for name in _import_time_imports(path.read_text())
     }
-    engine = {m for m in imported if m.split(".")[0] == "atom"} - {
+    engine = {m for m in imported if m.split(".")[0] in ("atom", "compass")} - {
         m
         for m in imported
-        if m.startswith(("atom.compass.runner", "atom.compass.memory"))
+        if m.startswith(("compass.engines.atom.runner", "compass.cost.memory"))
     }
     assert engine == ENGINE_READS.get(str(path.relative_to(PACKAGE)), set())
 

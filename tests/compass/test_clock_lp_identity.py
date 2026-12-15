@@ -28,7 +28,7 @@ import pytest
 from atom.compass import clock
 from atom.compass.clock import Channel, LpId, LpRegistry
 
-CLOCK_PACKAGE = Path(__file__).resolve().parents[2] / "atom" / "compass" / "clock"
+CLOCK_PACKAGE = Path(__file__).resolve().parents[2] / "compass" / "core" / "clock"
 
 TRAFFIC = LpId("traffic-source")
 PREFILL = LpId("prefill")
