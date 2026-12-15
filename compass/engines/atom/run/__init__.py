@@ -1855,23 +1855,36 @@ def publish_transfer(
     slot_after_blocks: bool = False,
     image_bytes: int = 0,
     heads_tp: int | None = None,
+    slot_shared_bytes: int = 0,
 ) -> None:
     """Write one paged KV block's bytes, the state slot a transfer moves beside
     a request's blocks, or after them, the staging row it moves in a second
     write, and the state image an lmcache save carries, as a runner at TP `tp`
     planned them, where `_planned_transfer` and `_lmcache_plan` read them.
     `heads_tp`, `tp` when None, is the width its attention splits KV heads
-    over: 1 under DP attention."""
+    over: 1 under DP attention. `slot_shared_bytes` is the part of the slot
+    that every pipeline stage writes onto the same bytes of the decode's slot
+    (ReplaySSM's record cursor), which the slot counts on every stage."""
     planned = {
         "block_bytes": int(block_bytes),
         "tp": tp,
         "heads_tp": tp if heads_tp is None else int(heads_tp),
         "slot_bytes": int(slot_bytes),
+        "slot_shared_bytes": int(slot_shared_bytes),
         "staging_bytes": int(staging_bytes),
         "slot_after_blocks": bool(slot_after_blocks),
         "image_bytes": int(image_bytes),
     }
     _write_whole(path, json.dumps(planned))
+
+
+def _landed_slot(stages: dict) -> int:
+    """The state slot a deployment's stages, published as `publish_transfer`
+    writes them, land on a whole-model peer: every stage's slot, less the
+    shared part each stage writes again onto the same bytes
+    (``slot_shared_bytes``), which lands once."""
+    shared = [s.get("slot_shared_bytes", 0) for s in stages.values()]
+    return sum(s["slot_bytes"] for s in stages.values()) - sum(shared) + max(shared)
 
 
 def _published_plans(run: dict, names: list[str]) -> dict:
@@ -1929,7 +1942,11 @@ def _planned_transfer(config) -> tuple:
 
     Refused unless every deployment plans one block, one slot and one row,
     each summed over its stages, and every prefill deployment splits them
-    alike: both ends of a write price it, each from its own copy. The one
+    alike: both ends of a write price it, each from its own copy. A slot's
+    shared part (``slot_shared_bytes``: ReplaySSM's record cursor), which
+    every stage of a pipelined prefill holds and writes onto the decode's one
+    copy, is summed once (`_landed_slot`); each stage's write still carries
+    its own. The one
     exception is a TP1 prefill's writes rank by rank (`_rank_writes`): it
     writes each decode TP rank its own KV heads and a whole copy of every
     region not split by head, or its DCP slice, so a decode at heads TP ``h``
@@ -2002,14 +2019,32 @@ def _planned_transfer(config) -> tuple:
                     )
                 landing = scale
                 continue
-            if b != first if u in prefill else sum(b) != sum(first):
+            if u in prefill:
+                differs = b != first
+            elif key == "slot_bytes":
+                # A pipelined prefill's stages each write the shared part
+                # (ReplaySSM's cursor) onto the decode's one copy of it.
+                differs = _landed_slot(planned[u]) != _landed_slot(planned[prefill[0]])
+            else:
+                differs = sum(b) != sum(first)
+            if differs:
                 (a, x), (c, y) = (
                     (f"{v} at TP {planned[v][0]['tp']}", " + ".join(map(str, sizes[v])))
                     for v in (u, prefill[0])
                 )
+                shared = {
+                    s.get("slot_shared_bytes", 0)
+                    for v in (u, prefill[0])
+                    for s in planned[v].values()
+                }
+                landing = (
+                    f", each stage's {max(shared)} B shared part landing once"
+                    if key == "slot_bytes" and max(shared)
+                    else ""
+                )
                 raise ValueError(
                     f"{a} plans a {what} of {x} B and {c} one of {y} B: both ends "
-                    f"of a transfer price one {what.split()[-1]}, so every "
+                    f"of a transfer price one {what.split()[-1]}{landing}, so every "
                     "deployment must plan it"
                 )
     machine, scope = _machine(run), Scope(run["kv_link"])

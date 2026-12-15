@@ -1946,7 +1946,9 @@ class UnbuiltModel(torch.nn.Module):
 
 def publish_planned_transfer(runner: Any) -> None:
     """Publish one entry of the paged class `get_num_blocks` planned, the state
-    slot a transfer moves beside a request's blocks (`_transferred_slot`),
+    slot a transfer moves beside a request's blocks (`_transferred_slot`) and
+    the part of it each pipeline stage writes onto the same decode bytes
+    (`_slot_shared_bytes`),
     the staging row a second write moves after them (`_staging_row_bytes`),
     the state image an lmcache save carries (`_saved_image_bytes`), the
     runner's TP width and the width its attention splits KV heads over, at
@@ -1973,7 +1975,15 @@ def publish_planned_transfer(runner: Any) -> None:
         image = _saved_image_bytes(runner)
         heads = 1 if runner.config.enable_dp_attention else tp
         run.publish_transfer(
-            path, block, tp, slot, staging, after_blocks, image, heads_tp=heads
+            path,
+            block,
+            tp,
+            slot,
+            staging,
+            after_blocks,
+            image,
+            heads_tp=heads,
+            slot_shared_bytes=_slot_shared_bytes(runner),
         )
 
 
@@ -2069,6 +2079,26 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
         arrivals = builder.num_state_layers() * heads * torch.int32.itemsize
         return entry - arrivals + torch.int32.itemsize, True
     return 0, False
+
+
+def _slot_shared_bytes(runner: Any) -> int:
+    """The part of `_transferred_slot`'s slot that every pipeline stage writes
+    onto the same bytes of the decode's slot: ReplaySSM's int32 record cursor,
+    one entry a slot with no layer axis, under Kimi's builder; 0 otherwise.
+
+    Each stage holds its own cursor and writes it with its slot. On Mooncake
+    each stage publishes it as its last slot region and places it at the
+    whole-model peer's one cursor (`_KimiMLAGDNCommon._pp_consumer_region_indices`);
+    on MoRIIO each stage registers it once beside its layers' state tensors
+    (ROCm/ATOM `k3-455-dev`, `MoRIIOConnector._register_state`) and writes
+    every registered tensor (`_state_writes`). So the wire carries a cursor a
+    stage, and the decode's slot holds one."""
+    from atom.model_ops.attentions.kimi_mla_gdn_attn import _KimiMLAGDNCommon
+
+    builder = runner.attn_metadata_builder
+    if isinstance(builder, _KimiMLAGDNCommon) and builder.replayssm:
+        return torch.int32.itemsize
+    return 0
 
 
 def _staging_row_bytes(runner: Any) -> int:
