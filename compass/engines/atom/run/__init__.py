@@ -110,7 +110,11 @@ or none of them and ``step_roofline`` alone;
 `StepFallbackBackend`, as it always does under ``step_grid``, or, with none of
 the four, every step, as the run's only backend; from the
 modules `run.modules.walk` reads off the meta build and its block drafter's,
-`run.modules.drafter`), ``padding`` (optional:
+`run.modules.drafter`), ``external_curves`` (optional, a prototype for
+LLM-Booster #953 item 2: a document of published step curves, each declared,
+which beside ``step_roofline`` alone price the steps inside their hulls on the
+process each states it is for, the roofline the rest; absent, nothing changes;
+see `run.external_curves`), ``padding`` (optional:
 ``none`` prices a replayed graph's real rows in place of the rows it pads to,
 which ``executed``, the default, prices),
 ``on_refusal`` (optional: ``mark``, the default, charges a step the cost
@@ -625,6 +629,9 @@ INSTALL_WRITTEN = Path("_version.py")
 STEP_STUB, STEP_LINEAR, STEP_GRID = "step_stub", "step_linear", "step_grid"
 STEP_ROOFLINE = "step_roofline"
 OP_GRAPH, PRICE_LIST = "op_graph", "price_list"
+#: The run-file key of published step curves over the step roofline
+#: (`compass.pricing.step.external_curve.KEY`, a prototype for #953 item 2).
+EXTERNAL_CURVES = "external_curves"
 #: The run-file key of ATOM's arguments an op graph run's server was started with.
 ATOM_ARGS = "atom_args"
 #: The run-file key of the frontend's seconds to prepare one image of a chat request.
@@ -3914,6 +3921,12 @@ def runner(model_runner, tree) -> None:
             idle_group=idle,
         )
         backend = StepFallbackBackend(backend, roofline) if keys else roofline
+    if EXTERNAL_CURVES in run:
+        # Published curves, declared, over the roofline alone; the backend as
+        # it stands where none is this process's (`run.external_curves`).
+        from compass.engines.atom.run.external_curves import install as curves
+
+        backend = curves(run, config, machine, backend, alone=fallback and not keys)
     if pp > 1 and tp > 1 and not hasattr(backend, "all_gather_s"):
         from atom.utils import envs
 

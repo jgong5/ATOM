@@ -41,6 +41,10 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   config ATOM's arguments resolve, as `drive.run.check` resolves one,
   and ``backend``'s digest is over every law's in any order, their provenance
   ``entries``; so is the ``ingress`` term.
+- ``--external-curves FILE``, a document of published step curves
+  (`pricing.step.external_curve`), read and checked here, at
+  `run.EXTERNAL_CURVES`; only beside ``--step-roofline`` alone. A prototype
+  for LLM-Booster #953 item 2; without it the run file holds no such key.
 - ``--lmcache-offload FILE``, the ``lmcache_offload`` entry
   `step_linear_fit`'s offload form writes, at that key; ``--lmcache FILE``,
   the ``lmcache`` entry of a deployment offloading to an lmcache server, as
@@ -150,6 +154,11 @@ def add_arguments(parser) -> None:
     parser.add_argument("--store", required=True, help="the artifact store's root")
     parser.add_argument("--on-refusal", choices=("mark", "abort"), default="mark")
     parser.add_argument("--step-roofline", action="store_true")
+    parser.add_argument(
+        "--external-curves",
+        metavar="FILE",
+        help="published step curves, declared, over --step-roofline alone",
+    )
     parser.add_argument("--padding", choices=("none",))
     parser.add_argument(
         "--local-grants", action=argparse.BooleanOptionalAction, default=True
@@ -383,6 +392,8 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
         out[memory.CARRIED] = held
     if args.padding:
         out["padding"] = args.padding
+    if curves := getattr(args, "external_curves", None):
+        out[run.EXTERNAL_CURVES] = external_curves(curves, named)
     for name in ("lmcache", "lmcache_offload", "mooncake_store"):
         if entry := getattr(args, name, None):
             out[name] = json.loads(Path(entry).read_text())
@@ -390,6 +401,23 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
     if (pp := _engine_args(atom_args).pipeline_parallel_size) > 1:
         out["pipeline_parallel_size"] = pp
     return out, picked
+
+
+def external_curves(path: str, named: str) -> dict:
+    """The run file's `run.EXTERNAL_CURVES`: the document at `path`, read as
+    `external_curve.read` reads it, so one it would refuse refuses before a
+    server starts; refused beside any backend but the step roofline alone,
+    `named`, whose own measurements would answer first."""
+    from compass.pricing.step.external_curve import read
+
+    if named != run.STEP_ROOFLINE:
+        raise ValueError(
+            f"--external-curves {path}: published curves price over "
+            "--step-roofline alone, and this run names another backend"
+        )
+    document = json.loads(Path(path).read_text())
+    read(document)
+    return document
 
 
 def priced_by(args) -> list[str]:
