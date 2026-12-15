@@ -42,7 +42,7 @@ from atom.compass.spec import MachineSpec
 FILES = {
     "atom/__init__.py": "",
     "atom/model_engine/scheduler.py": "BUDGET = 1\n",
-    "atom/compass/bench.py": "REPEATS = 3\n",
+    "compass/bench.py": "REPEATS = 3\n",
     "atom/compass/design/07.md": "# Design\n",
     "tests/test_scheduler.py": "def test_budget():\n    pass\n",
 }
@@ -94,7 +94,7 @@ def load_bundle(tmp_path, r):
     [
         {"atom/compass/design/07.md": "# Design, revised\n"},
         {"tests/test_scheduler.py": "def test_budget():\n    assert True\n"},
-        {"atom/compass/bench.py": "REPEATS = 5\n"},
+        {"compass/bench.py": "REPEATS = 5\n"},
     ],
     ids=["design doc", "test", "compass code"],
 )

@@ -35,7 +35,7 @@
 #   ATOMESH             the router binary (default: atomesh)
 #   ATOM_COMPASS_PARITY_RECORD
 #                       when set, each server records its steps
-#                       (atom/compass/parity) under it, in prefill/ and decode/,
+#                       (compass/engines/atom/parity) under it, in prefill/ and decode/,
 #                       or prefill<k>/ and decode<k>/ above one server of a side
 #   BENCHMARK_KIND ROUTER_POLICY ATOM_PD_RANK_MAPPING_POLICY
 #                       as `start_router` in .github/scripts/atomesh/pd_server_atom.sh
@@ -56,15 +56,15 @@
 # move, which makes it LP `router` of the run, and RUN_FILE gains `router_in_s`
 # unless it has one already, at `ipc_s`, borrowed: Atomesh logs no receipt to
 # measure its own from; and `router`, the binary that runs it, refused unless built from this tree's
-# atom/mesh (`router_binary` in atom/compass/run). Several servers of a side
+# atom/mesh (`router_binary` in compass/engines/atom/run). Several servers of a side
 # make it LP `router` too, as it chooses among them. As LP `router` it lists
 # each side's workers in RUN_FILE's `worker_order`, else by server, then DP
-# rank (`worker_order` in atom/compass/run). Otherwise
+# rank (`worker_order` in compass/engines/atom/run). Otherwise
 # the router has one worker per side, and ATOM's own DP dispatch picks the rank.
 #
 # It runs its own tree, as the gates do. Logs go beside RUN_FILE. It prints
 # `pd_sim: ready` once the router answers, and, --dp-aware, once it has counted
-# every DP rank of RUN_FILE's servers (atom/compass/drive/router_workers.py);
+# every DP rank of RUN_FILE's servers (compass/tools/drive/router_workers.py);
 # start the traffic LP then. Short of that count it exits 1, naming the
 # router's. A server that fails before it answers ends the run at once, exit 1,
 # naming it (`failed`). It exits once every server has, 0 when each exited 0.

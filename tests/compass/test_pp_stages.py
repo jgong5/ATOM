@@ -10,8 +10,8 @@ and the next returns a rendezvous send's completion on ``pp_ack``.
 
 The run test runs under a constant step stub, and PP2 again priced by the
 step roofline alone on `ROOFLINE_PP_MACHINE`, beside a PP1 run: each stage
-prices only its own layers. The run tests need a driver and
-`ATOM_COMPASS_SLICE_MODEL`, as in `test_vertical_slice`; the rest run anywhere.
+prices only its own layers. The run tests start the server and skip as
+`test_vertical_slice`'s do; the rest run anywhere.
 """
 
 import copy
@@ -195,7 +195,7 @@ def test_each_stage_prices_its_own_layers_not_the_whole_stacks(roofline):
     assert max(stages) < 0.75 * mean
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 
 def _record(directory: Path, name: str, steps, costs) -> None:

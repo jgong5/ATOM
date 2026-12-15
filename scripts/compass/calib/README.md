@@ -4,7 +4,7 @@ A calibration design is a config in this directory, generated into traces by
 `scripts/compass/gen_v1.py`, rehearsed and judged on a law by `scripts/compass/plan_v1.py`
 (both through `scripts/compass/dry_v1.sh`), recorded by `scripts/compass/cal_v1.sh` and
 checked against its plan by `scripts/compass/check_v1.py`. The library is
-`atom/compass/calib/`: `deploy` (the config and the deployment), `design` (the segment
+`compass/pricing/step/calib/`: `deploy` (the config and the deployment), `design` (the segment
 generators), `engine` (the rehearsal), `ident` (identifiability), `columns` (a step's column
 values), `check` and `report`. The method is wuhuikx/LLM-Booster#739 sections 2 to 4.
 
@@ -18,12 +18,12 @@ the steps with their commands, what each dry-run failure asks for, and what neve
 ## 1. Which variables re-key the laws and the readings
 
 Three artifacts depend on the deployment, each through its key
-(`atom/compass/artifacts/keys.py`, `OWN_FIELDS`):
+(`compass/cost/artifacts/keys.py`, `OWN_FIELDS`):
 
 - **The step law** (`Kind.STEP_LINEAR_LAW`) is keyed by the model, an engine config, the ATOM
-  source and the form. The engine config is `atom/compass/run/step_grid.py` `keyed`: the
+  source and the form. The engine config is `compass/engines/atom/run/step_grid.py` `keyed`: the
   speculative method and its draft width (and `DRAFT`, a drafter checkpoint of its own), the
-  capture ladder (`atom/compass/runner/overrides.py` `schedulable_ladder`), each of
+  capture ladder (`compass/engines/atom/runner/overrides.py` `schedulable_ladder`), each of
   `OFF_DEFAULT` off its default (MoE backend, all-to-all backend, EPLB, bounded SWA replay,
   index cache dtype), `LEVEL`, indexer-only context parallelism, the decode and prefill
   context-parallel widths above one, `hf_overrides`, the KV block size and dtype, the
@@ -31,12 +31,12 @@ Three artifacts depend on the deployment, each through its key
   the performance environment (`keyed_env`), which states each variable of `READ_OFF_DEFAULT`
   set off ATOM's default, the PCP MoE merge (`ATOM_PCP_MOE_MERGE`) among them.
 - **The host laws** (`Kind.HOST_LAWS`) are keyed by the host CPU, the ATOM source, the model
-  and the same engine config (`atom/compass/run/__init__.py` `host_key_of`).
+  and the same engine config (`compass/engines/atom/run/__init__.py` `host_key_of`).
 - **The memory readings** (`Kind.MEMORY_READINGS`) are keyed by the model, the layout
   (`LAYOUT`: the rank widths, `SWITCHES` and `decode_context_parallel_size`) and an engine
-  config that adds to `keyed` the scheduler's bounds (`atom/compass/backends/step_grid_plan.py`
+  config that adds to `keyed` the scheduler's bounds (`compass/pricing/step/step_grid_plan.py`
   `BOUNDS`: max-num-seqs, max-num-batched-tokens, max-model-len) and the KV offload
-  (`atom/compass/run/memory.py` `key_fields`).
+  (`compass/engines/atom/run/memory.py` `key_fields`).
 
 So:
 

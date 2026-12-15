@@ -447,6 +447,9 @@ imports with nothing checking them.
 | L2 → ATOM's drivers and `atom` | `fit/ops` → `bench/ops`; `fit/steps` → `bench/measure`, `atom.config`; `fit/launch_pool` → `runner/pp_send`; `calib/deploy` → `drive/runfile`; `capture/__init__` → `capture/{driverless,forward}`, `run`; `capture/peers` → `atom.model_ops`, `atom.utils` | W16 (D136) |
 | L3 → L4 | `drive/record` (`OPS`), `validate/bound` (`refusing`) → `cli` | W16 (D136) |
 
+The event-loop row has no ignore line: `atom/utils/compass_loop.py` is outside every
+contract until W5 moves its engine-neutral part into `compass.core`, so no list can hold
+those imports, and W5's split, not a deleted line, removes them.
 L4 importing `compass.engines.atom` is allowed and has no row. `compass_harness` is
 outside the contracts; W4 removes its `atom` imports (D127).
 
