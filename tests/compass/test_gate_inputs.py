@@ -274,3 +274,21 @@ def test_a_cpu_gate_refuses_a_refused_input_or_atomesh_before_pytest(
     assert out.returncode == 92, out.stdout + out.stderr
     assert "is refused: ATOM_COMPASS_SLICE_MODEL: " in verdict
     assert "lacks config.json; nothing was run" in verdict
+
+
+def test_the_cpu_gate_on_a_scenario_tree_refuses_without_the_inputs_naming_each(
+    tmp_path,
+):
+    root = _tree(tmp_path)
+    (root / "tests/compass").mkdir(parents=True)
+    (root / "tests/compass/test_scenario.py").write_text(
+        "# reads ATOM_COMPASS_SLICE_MODEL\n"
+    )
+    out = _run(root, "scripts/compass/gate_cpu.sh", ATOMESH=_atomesh(tmp_path, "dirty"))
+    verdict = out.stdout.splitlines()[-1]
+    print(verdict)
+    assert out.returncode == 92, out.stdout + out.stderr
+    assert "-- ATOMESH, ValueError: router binary" in verdict
+    assert "rebuild it; COMPASS_GATE_INPUTS is unset;" in verdict
+    assert verdict.endswith("; nothing was run")
+    assert "input:" not in out.stdout and "pytest:" not in out.stdout

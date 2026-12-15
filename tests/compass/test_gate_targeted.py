@@ -410,3 +410,38 @@ def test_the_cpu_container_exports_the_inputs_and_fails_a_skip_for_them(
     assert verdict in out.stdout.splitlines()[-1]
     assert f"input:  ATOM_COMPASS_SLICE_MODEL={inputs}/org/tiny\n" in out.stdout
     assert f"input:  ATOMESH={tree}/atom/mesh/target/release/atomesh\n" in out.stdout
+
+
+# A tree with the scenario tests requires the inputs in the CPU container,
+# naming each one missing; the GPU container takes them only where they are set.
+@pytest.mark.parametrize(
+    "gpu, atomesh, rc, verdict",
+    [
+        (False, None, 92, "-- COMPASS_GATE_INPUTS is unset;"),
+        (
+            False,
+            "/x/atomesh-old",
+            92,
+            "-- ATOMESH, ValueError: router binary /x/atomesh-old names no commit; "
+            "COMPASS_GATE_INPUTS is unset;",
+        ),
+        (True, None, 0, "GATE_TARGETED_RC=0 PASSED"),
+    ],
+    ids=["cpu", "cpu-atomesh", "gpu"],
+)
+def test_a_scenario_tree_needs_the_inputs_in_the_cpu_container(
+    tree, gpu, atomesh, rc, verdict
+):
+    _inputs(tree)
+    (tree / "tests" / "compass").mkdir()
+    (tree / "tests" / "compass" / "test_scenario.py").write_text(
+        "# reads ATOM_COMPASS_SLICE_MODEL\n"
+    )
+    if gpu:
+        _gpu(tree)
+    env = {"ATOMESH": atomesh} if atomesh else {}
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, "tests/test_ok.py"), **env)
+    print(out.stdout.splitlines()[-1])
+    assert out.returncode == rc, out.stdout + out.stderr
+    assert verdict in out.stdout.splitlines()[-1]
+    assert ("1 passed" in out.stdout) == gpu

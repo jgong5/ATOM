@@ -339,31 +339,47 @@ compass_atomesh() {
         "$ATOMESH" 2>&1) || { WHY="ATOMESH, ${out##*$'\n'}"; return 92; }
 }
 
-# compass_gate_inputs ROOT: with COMPASS_GATE_INPUTS set, exports each input
-# ROOT's gate_inputs.txt lists from that directory, as `gate_inputs.sh check`
-# prints them, and ATOMESH (compass_atomesh); sets GATE_INPUTS to the names
-# exported. Returns 92 with WHY set when the check refuses the directory or
-# router_binary refuses ATOMESH. Unset, exports nothing.
+# compass_scenario_tree ROOT: whether ROOT's tests/compass reads the slice
+# model, as a tree with the scenario tests does; each gate sets their inputs
+# on such a tree.
+compass_scenario_tree() {
+    grep -rqs ATOM_COMPASS_SLICE_MODEL "$1/tests/compass"
+}
+
+# compass_gate_inputs ROOT: exports each input ROOT's gate_inputs.txt lists from
+# the directory COMPASS_GATE_INPUTS names, as `gate_inputs.sh check` prints
+# them, and ATOMESH (compass_atomesh); sets GATE_INPUTS to the names exported.
+# A scenario tree (compass_scenario_tree) needs both: returns 92 with WHY naming
+# each one missing or refused, ATOMESH when router_binary refuses it and
+# COMPASS_GATE_INPUTS when it is unset or the check refuses the directory.
+# Another tree with COMPASS_GATE_INPUTS unset exports nothing.
 compass_gate_inputs() {
-    local root=$1 err out line
+    local root=$1 err out line miss=()
     GATE_INPUTS=()
-    [ -n "${COMPASS_GATE_INPUTS:-}" ] || return 0
-    err=$(mktemp) || { WHY="mktemp failed"; return 96; }
-    out=$(bash "$root/scripts/compass/gate_inputs.sh" check "$COMPASS_GATE_INPUTS" 2>"$err") || {
-        cat "$err" >&2
-        WHY="COMPASS_GATE_INPUTS=$COMPASS_GATE_INPUTS is refused: $(sed -n 's/^gate_inputs: //p' "$err" | paste -sd '|' - | sed 's/|/; /g')"
+    if [ -z "${COMPASS_GATE_INPUTS:-}" ]; then
+        compass_scenario_tree "$root" || return 0
+        miss+=("COMPASS_GATE_INPUTS is unset; this tree's scenario cases read the inputs gate_inputs.sh builds")
+    else
+        err=$(mktemp) || { WHY="mktemp failed"; return 96; }
+        if out=$(bash "$root/scripts/compass/gate_inputs.sh" check "$COMPASS_GATE_INPUTS" 2>"$err"); then
+            while IFS= read -r line; do
+                export "$line"
+                GATE_INPUTS+=("${line%%=*}")
+                printf 'input:  %s\n' "$line"
+            done <<<"$out"
+        else
+            cat "$err" >&2
+            miss+=("COMPASS_GATE_INPUTS=$COMPASS_GATE_INPUTS is refused: $(sed -n 's/^gate_inputs: //p' "$err" | paste -sd '|' - | sed 's/|/; /g')")
+        fi
         rm -f "$err"
-        return 92
-    }
-    rm -f "$err"
-    while IFS= read -r line; do
-        export "$line"
-        GATE_INPUTS+=("${line%%=*}")
-        printf 'input:  %s\n' "$line"
-    done <<<"$out"
-    compass_atomesh "$root" || return 92
-    GATE_INPUTS+=(ATOMESH)
-    printf 'input:  ATOMESH=%s\n' "$ATOMESH"
+    fi
+    if compass_atomesh "$root"; then
+        GATE_INPUTS+=(ATOMESH)
+        printf 'input:  ATOMESH=%s\n' "$ATOMESH"
+    else
+        miss=("$WHY" "${miss[@]}")
+    fi
+    [ "${#miss[@]}" -eq 0 ] || { WHY=$(printf '%s; ' "${miss[@]}"); WHY=${WHY%; }; return 92; }
 }
 
 # A SKIPPED line from a test that cargo-builds atomesh, taken where `cargo

@@ -14,15 +14,17 @@
 #                      the first card in HIP_VISIBLE_DEVICES, which takes a
 #                      driver; else the CPU container. In the GPU container the
 #                      caller sets the driver-run inputs gate_gpu.sh names
-#   the inputs         COMPASS_GATE_INPUTS and ATOMESH, as in gate_cpu.sh
+#   the inputs         COMPASS_GATE_INPUTS and ATOMESH, as in gate_cpu.sh;
+#                      in the GPU container only where COMPASS_GATE_INPUTS is set
 #   the smoke's model  ATOM_COMPASS_CCTRACES_MODEL (GPU)
 #   the harness wheel  COMPASS_AGENTX_HARNESS, as in gate_cpu.sh
 #
 # In the CPU container a selected file runs unless it is under tests/plugin/, in
 # cpu_gate_exclude.txt, or has a test that skipped for want of gate_gpu.sh's
-# driver-run inputs; any of those makes the run exit 98, naming the file. With
-# COMPASS_GATE_INPUTS set, a skip whose reason names only inputs the run set
-# fails it with 92 instead: that test had them and still did not run. In the
+# driver-run inputs; any of those makes the run exit 98, naming the file. A
+# tree with the scenario tests refuses to run there without COMPASS_GATE_INPUTS
+# and ATOMESH, as gate_cpu.sh does, and a skip whose reason names only inputs
+# the run set fails it with 92: that test had them and still did not run. In the
 # GPU container every selected file runs but those under tests/plugin/ and those
 # gpu_gate_skip.txt leaves out on the target (98 again), the cc-traces smoke
 # apart, with its own model as its slice model, as in gate_gpu.sh; a driver-run
@@ -65,7 +67,14 @@ cd "$ROOT" || finish 90 "cannot cd into the tree; nothing was run"
 compass_env "$ROOT"
 compass_require_tree "$ROOT" || finish $? "atom does not import from this tree; nothing was run"
 compass_describe "$ROOT"
-compass_gate_inputs "$ROOT" || finish $? "$WHY; nothing was run"
+CARD=${HIP_VISIBLE_DEVICES:-0}
+ARCH=$(compass_gpu_arch "${CARD%%,*}")
+GPU=${ARCH:+1}
+# The CPU container requires the scenario cases' inputs, as gate_cpu.sh does;
+# the GPU container takes the driver-run inputs gate_gpu.sh names instead.
+if [ -z "$GPU" ] || [ -n "${COMPASS_GATE_INPUTS:-}" ]; then
+    compass_gate_inputs "$ROOT" || finish $? "$WHY; nothing was run"
+fi
 
 compass_changed "$ROOT" "${COMPASS_INTEGRATION_REF:-feature/atomcompass_new}" || finish $? "$WHY; nothing was run"
 [ -z "$CHANGED_UNKNOWN" ] || finish 98 "unknown which files this change touches: $CHANGED_UNKNOWN; nothing was run"
@@ -84,9 +93,6 @@ if grep -qE '^(compass/|pyproject\.toml$)' <<<"$CHANGED" && ! grep -qxF "$LAYERS
 fi
 [ "${#SEL[@]}" -gt 0 ] || { printf 'select: none (%s)\n' "$CHANGED_SRC"; finish 0; }
 
-CARD=${HIP_VISIBLE_DEVICES:-0}
-ARCH=$(compass_gpu_arch "${CARD%%,*}")
-GPU=${ARCH:+1}
 NO_DRIVER_RUN=
 ALONE_FILES=()
 if [ -n "$GPU" ]; then
