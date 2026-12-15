@@ -18,14 +18,44 @@ file charges host time, which the period already holds.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 
-from compass.pricing.step.external_curve import (
-    KEY,
-    CurveFallback,
-    ExternalCurveBackend,
-    read,
-)
+from compass.cost.cost import CostTerm, StepCost
+from compass.cost.resolver import CostRefused
+from compass.cost.shape import BatchView
+from compass.pricing.roofline.step_roofline import StepFallbackBackend
+from compass.pricing.step.external_curve import KEY, ExternalCurveBackend, read
+
+
+class CurveFallback(StepFallbackBackend):
+    """`StepFallbackBackend` with external curves first: a step they decline is
+    the roofline's, with its treatments, the declines stated on each of its
+    terms that carries seconds. The roofline prices some parts at 0 s
+    (MiniMax-M3.1's DSpark markov head on gfx1250), and a decline stated on a
+    0-second term reads as a refusal priced at nothing (`CostTerm`), which
+    `StepFallbackBackend` raises on; a step whose every term is 0 s still
+    raises so."""
+
+    def price(self, batch_view: BatchView) -> StepCost:
+        try:
+            return self.first.price(batch_view)
+        except CostRefused as refused:
+            declined, cost = refused.declined, self.roofline.price(batch_view)
+        carries = any(t.seconds > 0 for t in (*cost.terms, *cost.draft_terms))
+
+        def stated(term: CostTerm) -> CostTerm:
+            if carries and term.seconds <= 0:
+                return term
+            provenance = dataclasses.replace(term.provenance, refusals=declined)
+            return dataclasses.replace(term, provenance=provenance)
+
+        return StepCost(
+            [stated(t) for t in cost.terms],
+            treatments=cost.treatments,
+            draft_terms=[stated(t) for t in cost.draft_terms],
+        )
+
 
 #: The facts `applies_to` may state, each as `facts` reads it.
 FACTS = (

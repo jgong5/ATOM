@@ -28,6 +28,7 @@ from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, RequestShape
 from compass.cost.spec import MachineSpec
 from compass.engines.atom.run import external_curves
+from compass.engines.atom.run.external_curves import CurveFallback
 from compass.pricing.roofline.step_roofline import (
     StepFallbackBackend,
     StepRooflineBackend,
@@ -36,7 +37,6 @@ from compass.pricing.step.external_curve import (
     KEY,
     NAME,
     SPLIT,
-    CurveFallback,
     CurveRefusal,
     ExternalCurveBackend,
     kind_of,

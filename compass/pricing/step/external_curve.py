@@ -58,7 +58,6 @@ step owes (`14` D83).
 from __future__ import annotations
 
 import bisect
-import dataclasses
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -68,7 +67,6 @@ from compass.cost.cost import CostTerm, StepCost
 from compass.cost.provenance import Method, Provenance, Refusal
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView
-from compass.pricing.roofline.step_roofline import StepFallbackBackend
 
 #: The run file's key, and `compass run`'s flag, of a document of curves.
 KEY = "external_curves"
@@ -363,7 +361,7 @@ def kind_of(view: BatchView) -> str | None:
 class ExternalCurveBackend(CostBackend):
     """The curves `curves` of this process's deployment inside their hulls,
     over `roofline`, which splits an answer between target and draft
-    (`SPLIT`). Placed first in a `CurveFallback` over the same
+    (`SPLIT`). Placed first in `run.external_curves.CurveFallback` over the same
     roofline, which prices every step this declines."""
 
     def __init__(self, curves: Sequence[Curve], roofline: CostBackend) -> None:
@@ -434,32 +432,3 @@ class ExternalCurveBackend(CostBackend):
     def least_output_step_s(self) -> float:
         """The roofline's: a curve states no floor below its hull."""
         return self.roofline.least_output_step_s()
-
-
-class CurveFallback(StepFallbackBackend):
-    """`StepFallbackBackend` with external curves first: a step they decline is
-    the roofline's, with its treatments, the declines stated on each of its
-    terms that carries seconds. The roofline prices some parts at 0 s
-    (MiniMax-M3.1's DSpark markov head on gfx1250), and a decline stated on a
-    0-second term reads as a refusal priced at nothing (`CostTerm`), which
-    `StepFallbackBackend` raises on; a step whose every term is 0 s still
-    raises so."""
-
-    def price(self, batch_view: BatchView) -> StepCost:
-        try:
-            return self.first.price(batch_view)
-        except CostRefused as refused:
-            declined, cost = refused.declined, self.roofline.price(batch_view)
-        carries = any(t.seconds > 0 for t in (*cost.terms, *cost.draft_terms))
-
-        def stated(term: CostTerm) -> CostTerm:
-            if carries and term.seconds <= 0:
-                return term
-            provenance = dataclasses.replace(term.provenance, refusals=declined)
-            return dataclasses.replace(term, provenance=provenance)
-
-        return StepCost(
-            [stated(t) for t in cost.terms],
-            treatments=cost.treatments,
-            draft_terms=[stated(t) for t in cost.draft_terms],
-        )
