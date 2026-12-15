@@ -24,13 +24,15 @@ nothing cached.
 `caches` runs the lanes against prefix caches at the capacities the caller
 gives, each an LRU of `BLOCK`-token blocks that evicts a chain's tail first: a
 request's hit is the prefix it shares with its chain's cached part, counted
-after the warm-up. A cache is a prefill or decode instance, or a DP rank, which
-the router's policy places sessions on as it does an instance; a side the
-caller names one shared cache is one capacity. The policies place them as
+after the warm-up. A cache is a prefill or decode instance, or a DP rank, whose
+placement the caller passes from atomesh's ``--dp-aware`` (off by default) or
+else ATOM's ``--dp-load-balance`` (``least_requests`` by default); a side the
+caller names one shared cache is one capacity. The policies place sessions as
 `atom/mesh/src/policies/cache_aware.rs` routes: `STICKY` below a
-``cache_threshold`` of 1 keeps a session on one cache, C/x lanes a cache;
-`SPREAD` and `STICKY` at 1 send each request to one of the x caches at random.
-Any other policy is refused by name.
+``cache_threshold`` of 1 keeps a session on one cache, the lanes split in
+order into x runs, each within one lane of C/x; `SPREAD` and `STICKY` at 1
+send each request to one of the x caches at random. Any other policy is
+refused by name.
 """
 
 import heapq
@@ -245,8 +247,8 @@ def caches(replay, capacities, policy, threshold):
             f"router policy {policy}: the replay places sessions by"
             f" {', '.join((STICKY, *SPREAD))} alone"
         )
-    x, rng = len(capacities), random.Random(replay.seed)
-    per = max(replay.concurrency // x, 1)
+    x, concurrency = len(capacities), replay.concurrency
+    rng = random.Random(replay.seed)
     limit = [int(c // BLOCK) for c in capacities]
     held = [{} for _ in capacities]  # chain -> [cached blocks, last touch]
     lru = [[] for _ in capacities]
@@ -254,7 +256,11 @@ def caches(replay, capacities, policy, threshold):
     reached = [set() for _ in capacities]
     counts = [[0, 0, 0] for _ in capacities]
     for touch, (lane, trajectory, r, counted) in enumerate(replay.events):
-        i = rng.randrange(x) if spread else min(lane // per, x - 1)
+        i = (
+            rng.randrange(x)
+            if spread
+            else x - 1 - (concurrency - 1 - lane) * x // concurrency
+        )
         store, heap = held[i], lru[i]
         reached[i].add(lane)
         key = (lane, trajectory, r.chain)

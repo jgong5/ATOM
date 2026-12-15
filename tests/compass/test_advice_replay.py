@@ -108,19 +108,24 @@ def test_z_is_the_mean_idle_each_cut_to_the_cap(tmp_path, idle, z):
 
 
 @pytest.mark.parametrize(
-    "policy, threshold, sessions",
-    [("cache_aware", 0.3, [2, 2]), ("cache_aware", 1, [4, 4]), ("random", 0, [4, 4])],
+    "policy, threshold, concurrency, sessions",
+    [
+        ("cache_aware", 0.3, 4, [2, 2]),
+        ("cache_aware", 0.3, 7, [1, 2, 2, 2]),
+        ("cache_aware", 1, 4, [4, 4]),
+        ("random", 0, 4, [4, 4]),
+    ],
 )
 def test_the_policy_keeps_a_session_on_one_cache_or_spreads_it(
-    tmp_path, policy, threshold, sessions
+    tmp_path, policy, threshold, concurrency, sessions
 ):
-    lanes = replay.lanes(_traces(tmp_path, _one_chain(50)), 4)
-    caches = replay.caches(lanes, [1e9, 1e9], policy, threshold)
+    lanes = replay.lanes(_traces(tmp_path, _one_chain(50)), concurrency)
+    caches = replay.caches(lanes, [1e9] * len(sessions), policy, threshold)
     assert [c.sessions for c in caches] == sessions
     assert sum(c.requests for c in caches) == sum(e.counted for e in lanes.events)
     # A session kept on one cache finds its whole chain but the newest block.
     kept = all(c.hits == c.tokens - BLOCK * c.requests for c in caches)
-    assert kept == (sessions == [2, 2])
+    assert kept == (policy == "cache_aware" and threshold < 1)
 
 
 def test_an_lru_evicts_a_chain_s_tail_and_hits_the_prefix_it_keeps(tmp_path):
