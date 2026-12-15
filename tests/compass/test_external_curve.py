@@ -18,20 +18,21 @@ import json
 import re
 
 import pytest
-from test_backend_step_roofline import roofline
+from test_backend_step_roofline import MACHINE, roofline
 from test_drive_runfile import build, install
 from test_memory_readings import DOCUMENT
 from test_run_step_grid import deployment
 
 from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import CostTerm, StepCost
-from compass.cost.provenance import Method, Provenance
+from compass.cost.provenance import Method, Provenance, Refusal
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, RequestShape
 from compass.cost.spec import MachineSpec
 from compass.engines.atom.run import external_curves
 from compass.engines.atom.run.external_curves import CurveFallback
 from compass.pricing.roofline.step_roofline import (
+    Module,
     StepFallbackBackend,
     StepRooflineBackend,
 )
@@ -144,6 +145,36 @@ def test_a_step_outside_the_hull_or_of_another_kind_falls_to_the_roofline_named(
 
     assert cost.seconds == roofline().price(view).seconds
     assert cost.fell_back and cost.refusals[0].source == NAME
+
+
+class Declines(Split):
+    """A first backend that declines every step."""
+
+    def price(self, batch_view):
+        raise CostRefused(batch_view, (Refusal("first", "declines every step"),))
+
+
+def test_f1_step_fallback_raises_where_the_step_roofline_prices_a_drafter_part_at_0_s():
+    """F1, a repro for ruling R12 (`StepFallbackBackend` is unchanged here):
+    the step roofline prices a drafter's kind at 0 s on a step it runs
+    nothing on, a middle prefill chunk, which samples nothing; a declined step
+    there makes `StepFallbackBackend` state the decline on that 0-second term,
+    and `CostTerm` raises, which ends a run's engine (a DSpark M3.1 run on
+    MI455X B0 met it). `CurveFallback` prices the same step."""
+    drafted = [
+        Module("layers.0.proj", "gemm", (4096, 4096)),
+        Module("draft.markov", "markov", (1024, 64, 8), draft=8),
+    ]
+    floor = StepRooflineBackend(MACHINE, drafted)
+    middle = BatchView((RequestShape(512, 512, False),), produces_output=False)
+    cost = floor.price(middle)
+    assert [t.seconds for t in cost.draft_terms] == [0.0]
+
+    with pytest.raises(ValueError, match="a refusal was priced at 0.0 s"):
+        StepFallbackBackend(Declines(), floor).price(middle)
+
+    priced = CurveFallback(Declines(), floor).price(middle)
+    assert priced.seconds == cost.seconds and priced.fell_back
 
 
 class ZeroDraftPart(Split):
