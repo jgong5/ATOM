@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "name": "mi455x-b0, the 455 line's B0 measurements",
+  "provenance": {
+    "authored_by": "compass agent for jgong5",
+    "date": "2026-12-15",
+    "notes": "values the 455 line measured on MI455X B0 trays, stated over MI355X's carried readings by `compass fit device --device mi455x-b0 --assume-from MI355X --assume-values mi455x-b0`; each is assumed, since no Compass probe ran on B0; the in-tray link derate and the compute derates stay carried: nothing comparable was measured"
+  },
+  "values": {
+    "device.kernel_floor_s": {
+      "value": 1.23e-6,
+      "source": "crusoe armory card price-the-boundary-first.md (2026-12-15): an empty launch in a graph on a B0 tray, 1.23 us"
+    },
+    "interconnect.intra_node.link_latency_s": {
+      "value": 2.0e-6,
+      "source": "crusoe armory card price-the-boundary-first.md (2026-12-15): one-way line latency inside a B0 tray, 2.0 us"
+    },
+    "interconnect.intra_domain.link_latency_s": {
+      "value": 7.05e-6,
+      "source": "crusoe armory card price-the-boundary-first.md (2026-12-15): one-way line latency across B0 trays, 6.2 to 7.9 us; the midpoint, so the 0.8x and 1.2x latency band (5.64 to 8.46 us) spans the measured range"
+    },
+    "interconnect.intra_domain.derate": {
+      "value": 0.58833,
+      "source": "wuhuikx/LLM-Booster 716#issuecomment-7538473544: the UALoE fabric moves 1,059 GB/s per GPU pair across trays at 256 MB, over the 1.8 TB/s datasheet rate (890#issuecomment-7371895357 reads ~1.07 TB/s at 256 MB)"
+    },
+    "device.memory.bandwidth_derate_curve": {
+      "cap": 0.75536,
+      "source": "wuhuikx/LLM-Booster 838#issuecomment-7370665162: an HBM read ceiling of 17.6 TB/s on B0 node e15-09, over the 23.3 TB/s datasheet"
+    }
+  }
+}

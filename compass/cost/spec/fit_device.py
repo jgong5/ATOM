@@ -4,7 +4,7 @@ records, or assumed from another device's for a device never run.
 
     compass fit device RECORD... --store S --out D
     compass fit device --device DATASHEET --assume-from DEVICE --ptl P
-        [--stack STACK] --store S --out D
+        [--stack STACK] [--assume-values FILE] --store S --out D
 
 Each RECORD is a `probe_record` in S, named by the token its key prints, or
 by `measure device`'s `--out`, or the copy `COPY` there, which states it. The
@@ -22,7 +22,11 @@ With `--assume-from`, DEVICE is a device name a datasheet under
 holds for it at `--ptl`, and at `--stack` when given (`stack_of`), is taken by
 `assumed`, and published for the device `--device` names, a datasheet by SKU
 or path, keyed by the source's stack and torch, every field assumed. None, or
-several, refuse, listing them.
+several, refuse, listing them. `--assume-values FILE`, a file of values a
+person states for that device with each one's source, a stem under
+`compass/cost/assumed/` or a path, states each in place of the carried one or
+beside it, still assumed, and the entry's notes name each with its source
+(`overlaid`).
 
 `--out` gets a readable copy of the entry, ``platform_readings.json``, with
 its key and token.
@@ -54,13 +58,17 @@ from compass.cost.artifacts import (
 )
 from compass.cost.json_file import copy_token
 from compass.cost.spec import MachineSpec
+from compass.cost.spec.fields import BY_PATH, check
 from compass.cost.spec.layers import (
     BANDWIDTH,
     CURVE,
+    DATASHEET,
+    NETWORK,
     RATES,
     RATIO_CURVE,
     READINGS_HEADER,
     ROOT,
+    _locate,
     composed,
     datasheet,
     network,
@@ -258,6 +266,68 @@ def assumed_entry(
     return found, header | values | {"provenance": provenance}, source, where
 
 
+#: Where a file of assumed values `--assume-values` names by stem lives.
+ASSUMED = ROOT / "assumed"
+#: Fields an assumed readings entry never states: the datasheet's, the
+#: network's, what the composition derives or the key states, and the measured
+#: curve, which it holds as ratios.
+_LAID = {*DATASHEET, *NETWORK, CURVE, "device.memory.derate", "device.ptl"}
+
+
+def _assumable(path: str) -> bool:
+    """Whether an assumed readings entry may state `path`: a derate or reading
+    of the device or its links, or the bandwidth curve's ratios; no peak."""
+    if path == RATIO_CURVE:
+        return True
+    field = BY_PATH.get(path)
+    return (
+        field is not None
+        and path.split(".")[0] in ("device", "interconnect")
+        and not path.startswith("device.software_pinned_to.")
+        and path not in _LAID
+        and not field.peak
+    )
+
+
+def overlaid(values: dict, name_or_path: str | Path) -> tuple[dict, str]:
+    """`values`, an assumed entry's readings, with each value the file
+    `name_or_path` names, a stem under `ASSUMED` or a path, stated in place of
+    the carried one, or beside it; and the note naming each with its source.
+
+    The file holds `name` and `values`, each a field's path to its `value`
+    and the `source` it was taken from; the bandwidth curve's ratios take
+    `cap`, the most any point attains, in place of `value`. A field no
+    assumed entry states, a value the field table refuses, a cap with no
+    carried curve, and a value with no source refuse, naming the field."""
+    path = _locate(ASSUMED, name_or_path)
+    document = json.loads(Path(path).read_text())
+    stated = document.get("values")
+    if not isinstance(stated, Mapping) or not stated:
+        raise ValueError(f"{path} states no `values`: each field's value and source")
+    out, said = dict(values), []
+    for field, entry in stated.items():
+        where = f"{path} `{field}`"
+        if not _assumable(field):
+            raise ValueError(
+                f"{where} is no field an assumed readings entry states: a "
+                "derate, a reading of the device or a link, or "
+                f"`{RATIO_CURVE}`'s cap"
+            )
+        source = entry.get("source") if isinstance(entry, Mapping) else None
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError(f"{where} states no `source`: say where it was taken")
+        if field == RATIO_CURVE:
+            if field not in out:
+                raise ValueError(f"{where}: the carried entry states no curve to cap")
+            cap = check(BY_PATH["device.memory.derate"], entry.get("cap"), field)
+            out[field] = [[size, min(r, cap)] for size, r in out[field]]
+            said.append(f"{field} capped at {cap!r} from {source}")
+            continue
+        out[field] = check(BY_PATH[field], entry.get("value"), field)
+        said.append(f"{field} {out[field]!r} from {source}")
+    return out, f"{document.get('name', path)}: " + "; ".join(said)
+
+
 def _named(device: str):
     """The datasheet under `compass/cost/devices/` stating device name `device`."""
     sheets = [datasheet(p) for p in sorted((ROOT / "devices").glob("*.json"))]
@@ -292,7 +362,13 @@ def main(argv: list[str]) -> None:
             f"no {platform['device']} card ran: {found} as {found.token()} over "
             f"the {source.name} datasheet; the stack and torch are that entry's"
         )
+        if args.assume_values:
+            values, stated = overlaid(values, args.assume_values)
+            origins = {p: {"origin": "assumed"} for p in values}
+            notes += f" | in place of the carried values, {stated}"
     else:
+        if args.assume_values:
+            raise ValueError("--assume-values states values over --assume-from's")
         if not args.records or args.device or args.ptl or args.stack:
             raise ValueError("name the probe records, or --assume-from a device")
         records, platform = _records(store, args.records)
@@ -352,6 +428,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--ptl", help="with --assume-from: the PTL state to take")
     p.add_argument(
         "--stack", help="with --assume-from: the stack and torch to take, of several"
+    )
+    p.add_argument(
+        "--assume-values",
+        help=f"with --assume-from: a file of values, each with its source, to "
+        f"state in place of the carried ones, a stem under {ASSUMED} or a path",
     )
     p.add_argument("--store", required=True, help="the artifact store's root")
     p.add_argument("--out", required=True, help="a directory for the readable copy")
