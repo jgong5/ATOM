@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 #
 # The task gate: the test files under tests/ this tree's change adds or edits,
-# run as gate_cpu.sh runs them. gate_cpu.sh, the whole CPU suite, is the batch
-# gate.
+# and tests/compass/test_layers.py for a change under compass/ or to the root
+# pyproject.toml, run as gate_cpu.sh runs them. gate_cpu.sh, the whole CPU
+# suite, is the batch gate.
 #
 # What it keys on:
 #   the change         gate_cpu.sh's sources (_lib.sh, compass_changed):
@@ -75,6 +76,12 @@ SEL=()
 while IFS= read -r f; do
     [[ $f =~ ^tests/(.*/)?(test_[^/]*|[^/]*_test)\.py$ ]] && [ -f "$f" ] && SEL+=("$f")
 done <<<"$CHANGED"
+# A change to the compass package or to the root pyproject.toml, which holds
+# its import contracts, also runs the contracts' test.
+LAYERS=tests/compass/test_layers.py
+if grep -qE '^(compass/|pyproject\.toml$)' <<<"$CHANGED" && ! grep -qxF "$LAYERS" <<<"$CHANGED"; then
+    SEL+=("$LAYERS")
+fi
 [ "${#SEL[@]}" -gt 0 ] || { printf 'select: none (%s)\n' "$CHANGED_SRC"; finish 0; }
 
 CARD=${HIP_VISIBLE_DEVICES:-0}
