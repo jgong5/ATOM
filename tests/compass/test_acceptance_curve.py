@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """An acceptance curve: the forced acceptance of a simulated run by each verify
 row's context (`runner.acceptance_curve`), drawn by `DeferredTokenStream`,
 read back off the steps it drew, put in the run file by `--acceptance-curve`
@@ -16,17 +18,16 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from atom.model_engine.engine_stats import EngineStats
+from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
+from atom.model_engine.sequence import Sequence, SequenceType
+from atom.sampling_params import SamplingParams
 from conftest import MockConfig
 from test_drive_run import unstarted
 from test_run_measured_acceptance import mtp, recorded, started
 from test_run_speculative_summary import _stated
 
-from atom.model_engine.engine_stats import EngineStats
-from atom.model_engine.scheduler import ScheduledBatchOutput, Scheduler
-from atom.model_engine.sequence import Sequence, SequenceType
-from atom.sampling_params import SamplingParams
 from compass.engines.atom import run as compass_run
-from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.drive import serve
 from compass.engines.atom.runner import acceptance_curve as ac
 from compass.engines.atom.runner.step_output import DeferredTokenStream
@@ -135,11 +136,14 @@ def test_a_curve_file_is_refused_by_what_it_gets_wrong(change, refusal):
     [
         ([{"below": 10, "rates": [0.5, 0.2]}], None, "the last null"),
         (
-            [{"below": 20, "rates": [1, 1]}, {"below": 10, "rates": [1, 1]},
-             {"below": None, "rates": [1, 1]}],
+            [
+                {"below": 20, "rates": [1, 1]},
+                {"below": 10, "rates": [1, 1]},
+                {"below": None, "rates": [1, 1]},
+            ],
             None,
             "not rising",
-        ),  # fmt: skip
+        ),
         ([{"below": None, "rates": [0.2, 0.5]}], None, "rise"),
         ([{"below": None, "rates": [0.5]}], None, "are not 2 values"),
         ([{"below": None, "length": 2.0}], None, "the curve no expand"),
@@ -209,7 +213,9 @@ def test_each_row_draws_from_its_context_s_bin_and_the_steps_read_it_back(tmp_pa
     both; the histogram ATOM's scheduler counts holds those two alone, and
     the drafts read back off the steps fall in the bins they were drawn in."""
     curve = ac.resolved(
-        doc([{"below": 150, "rates": [0.0, 0.0]}, {"below": None, "rates": [1.0, 1.0]}]),
+        doc(
+            [{"below": 150, "rates": [0.0, 0.0]}, {"below": None, "rates": [1.0, 1.0]}]
+        ),
         2,
     )
     distribution, _ = serve_curve([0.5, 0.5], curve, steps_dir=tmp_path / "steps")
@@ -307,7 +313,10 @@ def test_a_run_with_no_curve_names_its_flag_as_before(monkeypatch, tmp_path):
     "atom, refusal",
     [
         (mtp(1), "they state none; pass"),
-        ([*mtp(2), "--spec-decode-acceptance-length", "2"], r"holds draft widths \[1\]"),
+        (
+            [*mtp(2), "--spec-decode-acceptance-length", "2"],
+            r"holds draft widths \[1\]",
+        ),
     ],
 )
 def test_a_curve_the_atom_arguments_cannot_take_refuses_before_a_server(

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """An acceptance curve: the forced acceptance of a simulated run, by the
 context length of each verify row (`compass run --acceptance-curve FILE`).
 
@@ -301,16 +302,19 @@ def fitted(steps_dirs, width: int, edges: list[int]) -> dict:
     for i, row in enumerate(counts):
         n = int(row.sum())
         rates = [float(row[j + 1 :].sum() / n) if n else None for j in range(width)]
-        bins.append({"below": edges[i] if i < len(edges) else None, "rows": n} | (
-            {"rates": rates} if n else {}
-        ))
+        bins.append(
+            {"below": edges[i] if i < len(edges) else None, "rows": n}
+            | ({"rates": rates} if n else {})
+        )
     pooled = counts.sum(axis=0)
     n = int(pooled.sum())
     return {
         "bins": bins,
         "pooled": {
             "rows": n,
-            "rates": [float(pooled[j + 1 :].sum() / n) for j in range(width)] if n else None,
+            "rates": (
+                [float(pooled[j + 1 :].sum() / n) for j in range(width)] if n else None
+            ),
         },
         "left_out": dict(left),
     }
@@ -400,16 +404,22 @@ def main(argv: list[str]) -> None:
         low = b["below"]
     pooled = fit["pooled"]
     if pooled["rows"]:
-        print(f"pooled: rows {pooled['rows']}  AL {1 + sum(pooled['rates']):.4f}  "
-              f"rates {[round(r, 4) for r in pooled['rates']]}")
+        print(
+            f"pooled: rows {pooled['rows']}  AL {1 + sum(pooled['rates']):.4f}  "
+            f"rates {[round(r, 4) for r in pooled['rates']]}"
+        )
     for steps_dir in args.steps:
         if (held := _recorded(steps_dir)) is not None:
-            print(f"{steps_dir}: its histograms' rates {[round(r, 4) for r in held]}, "
-                  f"AL {1 + sum(held):.4f}")
+            print(
+                f"{steps_dir}: its histograms' rates {[round(r, 4) for r in held]}, "
+                f"AL {1 + sum(held):.4f}"
+            )
     print(f"left out: {fit['left_out'] or 'none'}")
     if args.out:
         record = ",".join(str(Path(s).resolve()) for s in args.steps)
-        doc = _measured_doc(fit, args.draft_tokens, args.name or Path(args.out).stem, record)
+        doc = _measured_doc(
+            fit, args.draft_tokens, args.name or Path(args.out).stem, record
+        )
         Path(args.out).write_text(json.dumps(doc, indent=1) + "\n")
         print(f"wrote {args.out} ({digest(doc)})")
 
