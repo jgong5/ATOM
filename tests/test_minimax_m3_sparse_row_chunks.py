@@ -30,6 +30,8 @@ def m():
         yield SimpleNamespace(
             base_attention=load("atom.model_ops.base_attention"),
             sparse_attn=load("atom.model_ops.minimax_m3.sparse_attn"),
+            model=load("atom.models.minimax_m3.model"),
+            ulysses_sp=load("atom.distributed.ulysses_sp"),
         )
 
 
@@ -89,9 +91,9 @@ def test_fp8_rows_chunk_only_where_flydsl_is_the_paged_decode(
     monkeypatch.setattr(sa, "_sparse_pa_ran_on_asm", lambda *_: False)
     bounds = []
     fake = ModuleType("aiter.ops.triton.gluon.pa_decode_gluon")
-    fake.get_recommended_splits = lambda *_a, **kw: bounds.append(
-        kw.get("max_context_length")
-    ) or 1
+    fake.get_recommended_splits = (
+        lambda *_a, **kw: bounds.append(kw.get("max_context_length")) or 1
+    )
     monkeypatch.setitem(sys.modules, fake.__name__, fake)
     calls = []
     monkeypatch.setattr(ba, "run_pa_decode", lambda **kw: calls.append(kw))
@@ -120,3 +122,43 @@ def test_fp8_rows_chunk_only_where_flydsl_is_the_paged_decode(
         assert kw["output"].data_ptr() == out.data_ptr() + start * kv * seq_bytes
         assert torch.equal(kw["context_lens"], ctx[start * kv : end * kv])
         assert torch.equal(kw["block_tables"], bt[start * kv : end * kv])
+
+
+@pytest.mark.parametrize(
+    "max_tokens, shards, kv, error",
+    [
+        (20448, 1, "fp8", None),  # PP x TP1 within one plan, as before
+        (32768, 1, "fp8", None),  # PP x TP1 at 32K: chunked, no longer refused
+        (131072, 1, "fp8", None),
+        (32768, 4, "fp8", None),  # TP4: one KV head a rank
+        (81792, 4, "fp8", None),
+        # One KV head over an FP8 KV: its per-token FP8 output does not chunk.
+        (81793, 4, "fp8", "lower --max-num-batched-tokens to at most 81792"),
+        (131072, 4, "bf16", None),
+    ],
+)
+def test_gfx1250_startup_bounds_only_what_does_not_chunk(
+    monkeypatch, m, max_tokens, shards, kv, error
+):
+    """M3.1 (4 KV heads) on gfx1250 (FlyDSL, no gluon) at PP x TP1 (every KV
+    head a rank) and at TP4 (one)."""
+    mm = m.model
+    monkeypatch.setattr(mm, "pa_decode_gluon_supports_arch", lambda: False)
+    monkeypatch.setattr(mm.envs, "ATOM_PA_FLYDSL", True)
+    monkeypatch.setattr(mm, "_flydsl_arch_supported", lambda: True)
+    monkeypatch.setattr(mm, "_flydsl_plan_max_batch", lambda: GFX1250_PLAN)
+    monkeypatch.setattr(m.ulysses_sp, "attn_head_shard_size", lambda: shards)
+    atom_config = SimpleNamespace(max_num_batched_tokens=max_tokens, kv_cache_dtype=kv)
+    model_config = SimpleNamespace(
+        num_key_value_heads=4,
+        sparse_attention_config={"sparse_attention_freq": [1]},
+    )
+
+    def call():
+        mm._validate_sparse_flydsl_config(atom_config, model_config)
+
+    if error is None:
+        call()
+    else:
+        with pytest.raises(ValueError, match=error):
+            call()
