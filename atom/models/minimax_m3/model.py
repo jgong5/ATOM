@@ -113,7 +113,13 @@ def _sparse_attention_layer_ordinals(config: PretrainedConfig) -> dict[int, int]
 def _validate_sparse_flydsl_config(
     atom_config: Config, config: PretrainedConfig
 ) -> None:
-    """Reject gfx1250 M3 sparse PA configurations that cannot be served."""
+    """Reject gfx1250 M3 sparse PA configurations that cannot be served.
+
+    Past one FlyDSL plan's sequences (tokens x local KV heads, e.g. PP x TP1)
+    ``sparse_pa_per_row`` runs the rows in chunks (``flydsl_row_chunks``). The
+    per-token FP8 output (``sparse_pa_fp8_per_row``: an FP8 KV and one local KV
+    head) does not chunk, so there ``max_num_batched_tokens`` stays bounded by
+    one plan."""
     if not _sparse_attention_layer_ids(config) or pa_decode_gluon_supports_arch():
         return
     if not envs.ATOM_PA_FLYDSL:
@@ -127,16 +133,16 @@ def _validate_sparse_flydsl_config(
             "aiter's FlyDSL paged decode because there is no gluon fallback"
         )
     local_kv_heads = local_num_kv_heads(int(config.num_key_value_heads))
+    if local_kv_heads != 1 or atom_config.kv_cache_dtype != "fp8":
+        return
     max_tokens = int(atom_config.max_num_batched_tokens)
-    max_rows = max_tokens * local_kv_heads
     plan_limit = _flydsl_plan_max_batch()
-    if max_rows > plan_limit:
+    if max_tokens > plan_limit:
         raise ValueError(
-            "MiniMax-M3 sparse paged attention can schedule at most "
-            f"{plan_limit} FlyDSL rows, but max_num_batched_tokens "
-            f"({max_tokens}) * local num_kv_heads ({local_kv_heads}) "
-            f"= {max_rows}; lower --max-num-batched-tokens to at most "
-            f"{plan_limit // local_kv_heads}"
+            "MiniMax-M3 sparse paged attention with its per-token FP8 output "
+            f"(an FP8 KV, one local KV head) can schedule at most {plan_limit} "
+            f"FlyDSL rows, but max_num_batched_tokens is {max_tokens}; lower "
+            f"--max-num-batched-tokens to at most {plan_limit}"
         )
 
 
