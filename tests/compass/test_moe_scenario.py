@@ -14,11 +14,11 @@ prefill of `ATOM_TBO_PREFILL_MIN_TOKENS` tokens or more, 8192 by default, so
 the TBO runs set it to 0: the four prompts are a few tokens each. Pure DP
 serves the slice model at ``-dp 2``.
 
-The runs need a driver, as in `test_vertical_slice`, and a model directory
-holding a config and a tokenizer: `ATOM_COMPASS_MOE_MODEL`, Qwen3-30B-A3B's
-(`qwen3_30b_a3b_config.json`, Qwen3-30B-A3B-Instruct-2507's, beside its
-tokenizer), and `ATOM_COMPASS_SLICE_MODEL`; no weight is read. The rest run
-anywhere: Qwen3-30B-A3B's meta build at each expert form, walked as
+The runs start the server as `test_vertical_slice`'s do, on a model
+directory holding a config and a tokenizer: `ATOM_COMPASS_MOE_MODEL`,
+Qwen3-30B-A3B's (`qwen3_30b_a3b_config.json`, Qwen3-30B-A3B-Instruct-2507's,
+beside its tokenizer), and `ATOM_COMPASS_SLICE_MODEL`; no weight is read. The
+rest run anywhere: Qwen3-30B-A3B's meta build at each expert form, walked as
 `run.runner` walks it, every module classified and its steps priced by the
 step roofline on `ROOFLINE_MACHINE`.
 """
@@ -31,7 +31,6 @@ import sys
 
 import pytest
 import test_dp_slice
-import torch
 from capabilities import ROOFLINE, ROOFLINE_MACHINE, capability
 from test_dp_slice import (  # noqa: F401
     DP_MACHINE,
@@ -71,8 +70,8 @@ def runs(request, tmp_path_factory):
     form, level = request.param
     name, flags, dp, env = FORMS[form]
     model = os.environ.get(name)
-    if not (torch.cuda.is_available() and model):
-        pytest.skip(f"a run needs a driver and {name} naming a model directory")
+    if not model:
+        pytest.skip(f"a run needs {name} naming a model directory")
     backend, machine = LEVELS[level]
     root = tmp_path_factory.mktemp(f"{form}-{level}")
     with pytest.MonkeyPatch.context() as mp:
@@ -139,7 +138,7 @@ def test_each_form_runs_as_its_flags_say(runs):
     assert ("roofline.tbo" in terms) == (form == "tbo"), sorted(terms)
 
 
-# --- without a driver ---------------------------------------------------------
+# --- without a run ------------------------------------------------------------
 
 CONFIG = pathlib.Path(__file__).with_name("qwen3_30b_a3b_config.json")
 
