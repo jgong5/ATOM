@@ -1254,7 +1254,7 @@ disabled as the law's records did, under the stack the law is keyed to.
    of the host key. It is a
    reading kind of its own, `atom_py`, and a record's value is its `run.json`
    `host_key.atom`. A commit that edits no Python file under `atom/` outside Compass's
-   code, a doc or a test, moves no reading and no key; in the week to `671e2ac9d`, 250 integration commits moved
+   code and none of the runtime's real-run code, a doc or a test, moves no reading and no key; in the week to `671e2ac9d`, 250 integration commits moved
    the tree and 8 moved this digest. Compass's measuring code stays outside it, as it has
    for host laws since [#935](https://github.com/jgong5/ATOM/issues/935): a change to
    what a measurement yields republishes its entries by hand. Provenance keeps the tree,
