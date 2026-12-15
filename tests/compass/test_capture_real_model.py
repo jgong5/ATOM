@@ -212,7 +212,7 @@ ROW_PARALLEL = (
 )
 VOCAB_EMBEDDING = "atom/model_ops/embed_head.py:179 in forward"
 VOCAB_LM_HEAD = "atom/model_ops/embed_head.py:387 in gather_logits"
-SAMPLER = "atom/model_engine/model_runner.py:4217 in postprocess"
+SAMPLER = "atom/model_engine/model_runner.py:4227 in postprocess"
 
 # Where a free symbol stops being free, each as the value it takes and the
 # innermost ATOM frames it takes it through. Three, and in an order: a symbol
@@ -545,7 +545,7 @@ EXPECTED_HOST_RESOLUTIONS = {
     "atom/model_engine/model_runner.py:691 in _stage_input_ids": 2,
     # whether any row samples greedily, read on the host (#3839)
     "atom/model_engine/model_runner.py:902 in _any_greedy": 1,
-    "atom/model_engine/model_runner.py:3207 in prepare_sample": 1,
+    "atom/model_engine/model_runner.py:3217 in prepare_sample": 1,
     "atom/utils/forward_context.py:372 in decide": 1,
     H2D_COUNT_CHECK: WIDTH_COUNTED_COPIES,
 }

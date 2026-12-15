@@ -79,6 +79,13 @@ ASSUMED = "assumed"
 #: What a member also states where its start's attention builder bounds its
 #: PAGEs by what is allocated (DeepSeek-V4.1's): those bytes less after load.
 PAGE_BOUND = "persistent_at_page_bound_bytes"
+#: What a member also states, both or neither, where its start ran the eager
+#: mixed prefill/decode sweep (`--enable-mixed-prefill-decode`): the sweep's
+#: torch peak above what is allocated where the KV budget reads the device,
+#: and its non-torch reading.
+MIXED_ACTIVATION = "mixed_sweep_activation_bytes"
+MIXED_NON_TORCH = "mixed_sweep_non_torch_bytes"
+MIXED_SWEEP = (MIXED_ACTIVATION, MIXED_NON_TORCH)
 
 
 class MemoryRefusal(Exception):
@@ -169,12 +176,17 @@ class MemoryReadings:
     def from_member(cls, member: object, source: str) -> MemoryReadings:
         """The readings of a member, or a refusal naming what it holds instead."""
         fields = set(member) if isinstance(member, Mapping) else set()
-        if fields - {ASSUMED, PAGE_BOUND} != set(ENTRY_FIELDS):
+        optional = {PAGE_BOUND, *MIXED_SWEEP}
+        sweep = fields & set(MIXED_SWEEP)
+        if fields - {ASSUMED, *optional} != set(ENTRY_FIELDS) or sweep not in (
+            set(),
+            set(MIXED_SWEEP),
+        ):
             raise MemoryRefusal(
                 f"{source} holds {sorted(fields)}, not one rank's readings",
                 f"a member states exactly {', '.join(ENTRY_FIELDS)}, and "
-                f"{ASSUMED} or {PAGE_BOUND} where they are; take the entry again "
-                "with compass measure memory",
+                f"{ASSUMED}, {PAGE_BOUND} or both of {' and '.join(MIXED_SWEEP)} "
+                "where they are; take the entry again with compass measure memory",
             )
         assumed = member.get(ASSUMED)
         if ASSUMED in fields and not (isinstance(assumed, str) and assumed.strip()):
@@ -182,7 +194,7 @@ class MemoryReadings:
                 f"{source} holds {ASSUMED} {assumed!r}, which names no assumption",
                 "state where its readings were copied from and why",
             )
-        for name in (*ENTRY_FIELDS, *sorted(fields & {PAGE_BOUND})):
+        for name in (*ENTRY_FIELDS, *sorted(fields & optional)):
             value = member[name]
             whole = isinstance(value, int) and not isinstance(value, bool)
             if name == "record":
@@ -235,9 +247,19 @@ class MemoryReadings:
 
 
 @dataclass(frozen=True, slots=True)
+class MixedSweep:
+    """The eager mixed prefill/decode sweep's torch peak and non-torch
+    reading, each as its terms, which ATOM's budget sets beside the first
+    `peak_torch` and `non_torch`."""
+
+    peak_torch: Reading
+    non_torch: Reading
+
+
+@dataclass(frozen=True, slots=True)
 class DeviceReadings:
     """The five readings, each as its terms, for one width of one spec, and
-    the member's `PAGE_BOUND` where it states one."""
+    the member's `PAGE_BOUND` and `MIXED_SWEEP` where it states them."""
 
     total: Reading
     peak_torch: Reading
@@ -247,6 +269,7 @@ class DeviceReadings:
     tp_width: int | str
     spec_digest: str
     page_bound: Term | None = None
+    mixed_sweep: MixedSweep | None = None
 
     def as_dict(self) -> dict[str, Reading]:
         """The five by the name `get_num_blocks` knows each of them by."""
@@ -268,9 +291,13 @@ class DeviceReadings:
         )
 
     def table(self) -> str:
-        """Every reading as its terms. There is no rendering that is five totals."""
+        """Every reading as its terms, the mixed sweep's after the five. There
+        is no rendering that is five totals."""
         head = [f"device readings at TP{self.tp_width}, spec {self.spec_digest}"]
-        return "\n".join(head + [r.table() for r in self.as_dict().values()])
+        readings = list(self.as_dict().values())
+        if (sweep := self.mixed_sweep) is not None:
+            readings += [sweep.peak_torch, sweep.non_torch]
+        return "\n".join(head + [r.table() for r in readings])
 
     def __str__(self) -> str:
         return self.table()
@@ -285,7 +312,9 @@ def device_readings(
     cudagraph_overhead: Reading,
 ) -> DeviceReadings:
     """The five readings: the capacity off `spec`, the reserve, residue and
-    persistent buffers off `memory`, the run's `memory_readings` member.
+    persistent buffers off `memory`, the run's `memory_readings` member; and
+    where the member states the mixed sweep's readings, the sweep's torch peak,
+    the same resident terms with its activations, and its non-torch reading.
 
     `cudagraph_overhead` is the reading `graph_pool.reserves()` returns, and a
     reading from `graph_pool.predicts()` is refused here by name. The two
@@ -320,16 +349,25 @@ def device_readings(
             ),
         ),
     )
-    peak_torch = Reading(
-        "peak_torch",
-        (
-            model.weights,
-            model.buffers,
-            memory.term("load residue", "allocator_retained_after_load_bytes"),
-            memory.term("persistent", "persistent_forward_buffer_bytes"),
-            model.activations,
-        ),
+    resident = (
+        model.weights,
+        model.buffers,
+        memory.term("load residue", "allocator_retained_after_load_bytes"),
+        memory.term("persistent", "persistent_forward_buffer_bytes"),
     )
+    peak_torch = Reading("peak_torch", (*resident, model.activations))
+    mixed_sweep = None
+    if MIXED_ACTIVATION in memory.values:
+        mixed_sweep = MixedSweep(
+            peak_torch=Reading(
+                "mixed sweep peak_torch",
+                (*resident, memory.term("sweep activations", MIXED_ACTIVATION)),
+            ),
+            non_torch=Reading(
+                "mixed sweep non_torch",
+                (memory.term("sweep non-torch", MIXED_NON_TORCH),),
+            ),
+        )
     box = total.total - peak_torch.total - non_torch.total
     if box < 0:
         # A refusal carries its decomposition as an answer does: the reader
@@ -375,4 +413,5 @@ def device_readings(
             if PAGE_BOUND in memory.values
             else None
         ),
+        mixed_sweep=mixed_sweep,
     )

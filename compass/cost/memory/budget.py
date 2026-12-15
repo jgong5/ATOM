@@ -65,8 +65,14 @@ class SizedKVPool:
 
     @property
     def subtracted(self) -> tuple[Reading, ...]:
-        """The readings that were taken off the budget, in the order they are."""
+        """The readings that were taken off the budget, in the order they are:
+        after an eager mixed sweep, the larger of each peak and the sweep's."""
         readings = self.readings.as_dict()
+        if (sweep := self.readings.mixed_sweep) is not None:
+            for name in ("peak_torch", "non_torch"):
+                readings[name] = max(
+                    readings[name], getattr(sweep, name), key=lambda r: r.total
+                )
         return tuple(readings[name] for name in SUBTRACTED)
 
     @property

@@ -83,7 +83,7 @@ from compass.cost.artifacts import (
     machine_platform,
 )
 from compass.cost.artifacts.store import ENTRY_FILE
-from compass.cost.memory.readings import PAGE_BOUND
+from compass.cost.memory.readings import MIXED_ACTIVATION, MIXED_SWEEP, PAGE_BOUND
 from compass.cost.spec import SpecRefusal
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import runfile, serve, shard_headers
@@ -330,7 +330,7 @@ def lacking(args, atom_args, real=None, env=None) -> tuple[list, list]:
     carried = runfile.carried(runfile.priced_by(args))
     given = run["store"], config, compass_run._machine(run), 0, carried
     read = met("memory readings", made, memory.load, *given)
-    if read and (why := stale_page_bound(read, config)):
+    if read and (why := stale_readings(read, config)):
         lacks.append(("memory readings", "stale", why, made()))
 
     if getattr(args, OP_GRAPH):
@@ -414,13 +414,20 @@ def holds(store, key) -> bool:
     return (ArtifactStore(store).directory_for(key) / ENTRY_FILE).is_file()
 
 
-def stale_page_bound(read, config) -> str | None:
+def stale_readings(read, config) -> str | None:
     """Why the memory readings `read` are stale for a start of `config`: it
-    reads the PAGE bound (`_reads_page_bound`), and they state none; else
-    None."""
-    if PAGE_BOUND in read.values or not _reads_page_bound(config):
-        return None
-    return f"{read.source} states no {PAGE_BOUND}, which an fp4 V4.1 start reads"
+    reads the PAGE bound (`_reads_page_bound`), or runs the eager mixed
+    prefill/decode sweep, and they state none; else None."""
+    if PAGE_BOUND not in read.values and _reads_page_bound(config):
+        return f"{read.source} states no {PAGE_BOUND}, which an fp4 V4.1 start reads"
+    if MIXED_ACTIVATION not in read.values and getattr(
+        config, "enable_mixed_prefill_decode", False
+    ):
+        return (
+            f"{read.source} states no {' or '.join(MIXED_SWEEP)}, which a start "
+            "under --enable-mixed-prefill-decode reads"
+        )
+    return None
 
 
 def _reads_page_bound(config) -> bool:

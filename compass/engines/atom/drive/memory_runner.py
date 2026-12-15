@@ -16,7 +16,7 @@ from torch._dynamo.utils import compilation_time_metrics, counters
 from atom.model_engine.model_runner import ModelRunner
 from compass.cost.artifacts import member_name
 from compass.cost.memory.check import STORAGE
-from compass.cost.memory.readings import PAGE_BOUND
+from compass.cost.memory.readings import MIXED_ACTIVATION, MIXED_NON_TORCH, PAGE_BOUND
 from compass.engines.atom.drive.measure_memory import OUT_ENV
 from compass.engines.atom.parity import key_memory_formats_by_name
 from compass.engines.atom.run import memory
@@ -47,7 +47,9 @@ class MemoryReadingModelRunner(ModelRunner):
     into ``readings.<rank>.json`` in the directory `OUT_ENV` names: allocated
     bytes once the weights load, less their storages; allocated bytes where
     the KV budget reads the device and the builder bounds its PAGEs, less
-    those; the warmup's peak above them over its tokens; the budget's
+    those; the warmup's peak above them over its tokens, and under
+    `--enable-mixed-prefill-decode` the eager mixed sweep's peak above them
+    and its `non_torch`; the budget's
     `non_torch` and total; the reserved bytes graph capture adds; the
     kernels inductor autotuned and the graphs it missed, which
     `compass measure memory` starts again for; and beside the readings, as
@@ -108,6 +110,14 @@ class MemoryReadingModelRunner(ModelRunner):
         }
         return readings
 
+    def _read_mixed_memory(self, specs, total):
+        readings = super()._read_mixed_memory(specs, total)
+        self._read |= {
+            "mixed_peak": readings.peak_torch,
+            "mixed_non_torch": readings.non_torch,
+        }
+        return readings
+
     def get_num_blocks(self):
         reply = super().get_num_blocks()
         self._read["num_kvcache_blocks"] = reply["num_kvcache_blocks"]
@@ -138,6 +148,9 @@ class MemoryReadingModelRunner(ModelRunner):
         }
         if "page_bound" in read:
             readings[PAGE_BOUND] = read["page_bound"] - read["loaded"]
+        if "mixed_peak" in read:
+            readings[MIXED_ACTIVATION] = read["mixed_peak"] - read["current"]
+            readings[MIXED_NON_TORCH] = read["mixed_non_torch"]
         name = member_name(
             memory.STEM, memory.coords(config, self.rank), memory.EXTENSION
         )

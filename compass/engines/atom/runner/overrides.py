@@ -17,11 +17,13 @@ unpacks, `forward` reports what a step produced without running one, and
 `get_num_blocks` runs ATOM's own budget arithmetic against readings taken off a
 machine spec instead of off a card.
 
-That last one replaces no arithmetic, and the two methods beside it are the
+That last one replaces no arithmetic, and the three methods beside it are the
 reason it does not have to. `ModelRunner.get_num_blocks` touches the device in
-exactly two calls -- `_read_device_memory` and `_estimate_cudagraph_overhead`
--- and both are override points, so replacing them leaves every line of the
-budget formula, the clamp and `plan_pools` to run unchanged. A second copy of
+exactly three calls -- `_read_device_memory`, `_estimate_cudagraph_overhead`
+and, under `--enable-mixed-prefill-decode`, `_read_mixed_memory`, the eager
+mixed sweep and the driver read after it -- and all are override points, so
+replacing them leaves every line of the budget formula, the clamp and
+`plan_pools` to run unchanged. A second copy of
 that formula would drift from it with no test failing; a substituted reading
 cannot.
 
@@ -116,7 +118,7 @@ from torch.utils._device import _device_constructors
 
 from compass.cost.base import CostBackend
 from compass.cost.memory import EAGER_SOURCE, DeviceReadings, SizedKVPool
-from compass.cost.memory.readings import PAGE_BOUND
+from compass.cost.memory.readings import MIXED_SWEEP, PAGE_BOUND
 from compass.engines.atom.runner import shm_collectives
 from compass.engines.atom.runner.step_output import (
     DeferredTokenStream,
@@ -2488,14 +2490,6 @@ class NonAllocatingRunner(
         """
         from atom.model_engine.model_runner import DeviceMemoryReadings
 
-        if _config_field(self, "enable_mixed_prefill_decode"):
-            # `get_num_blocks` then runs an eager mixed prefill/decode sweep
-            # (`profile_mixed_memory`) and reads the driver again after it.
-            raise RunnerRefusal(
-                "--enable-mixed-prefill-decode sizes the KV pool off an eager "
-                "mixed prefill/decode sweep run and measured on the device; the "
-                "device model states no reading for that sweep"
-            )
         readings = _installed_readings(self)
         return DeviceMemoryReadings(
             free=readings.free.total,
@@ -2504,13 +2498,40 @@ class NonAllocatingRunner(
             non_torch=readings.non_torch.total,
         )
 
+    def _read_mixed_memory(self, specs: Any, total: int) -> Any:
+        """Answer the figures after the eager mixed prefill/decode sweep off
+        the run's memory readings, or refuse where they state none.
+
+        ATOM's own plans a scratch pool, runs the sweep on the device and reads
+        the driver after it. Here nothing runs: the sweep's torch peak and
+        non-torch reading are the ones a real start of this configuration read
+        (`MIXED_SWEEP`), and `free` and `total` are `_read_device_memory`'s, so
+        the budget takes the larger of each peak as it does on a card.
+        """
+        from atom.model_engine.model_runner import DeviceMemoryReadings
+
+        readings = _installed_readings(self)
+        if (sweep := readings.mixed_sweep) is None:
+            raise RunnerRefusal(
+                "--enable-mixed-prefill-decode sizes the KV pool off an eager "
+                "mixed prefill/decode sweep's peaks, and the run's memory "
+                f"readings state no {' or '.join(MIXED_SWEEP)}; take them again "
+                "with compass measure memory"
+            )
+        return DeviceMemoryReadings(
+            free=readings.free.total,
+            total=readings.total.total,
+            peak_torch=sweep.peak_torch.total,
+            non_torch=sweep.non_torch.total,
+        )
+
     def _estimate_cudagraph_overhead(self) -> int:
         """The graph-pool bytes the budget holds back, off the machine spec.
 
         ATOM's own derives this from the gap between the allocator's warmup
-        peak and its steady state, which is two more device reads, so it is the
-        second of the two places `get_num_blocks` touches the device and the
-        second thing replaced here.
+        peak and its steady state, which is two more device reads, so it is
+        another of the places `get_num_blocks` touches the device and another
+        thing replaced here.
 
         The reading installed for it is the one `memory.graph_pool.reserves()`
         produces -- the mirror of ATOM's estimator rather than the measured
@@ -2553,7 +2574,7 @@ class NonAllocatingRunner(
         budget, the 2% safety margin, `_kv_budget_extra_reserve`, the
         `min(budget, free)` clamp, `plan_pools`, and under pipeline parallelism
         a minimum across stages. None of that is replaced, and none of it is
-        written down anywhere in this package. The two methods above are, and
+        written down anywhere in this package. The three methods above are, and
         `super()` does the rest.
 
         The reply is the base's, forwarded unaltered, and `EngineCore.__init__`
