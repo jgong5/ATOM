@@ -30,7 +30,11 @@
 #                    per-trace idle cap of 300 s, a system idle cap of 10 s,
 #                    the chat template applied, and against a real server
 #                    aiperf's scrape of its /metrics, which InferenceX takes
-#                    hit rates from
+#                    hit rates from; for a MODEL whose tokenizer runs its
+#                    repository's code (its tokenizer_config.json's auto_map
+#                    names an AutoTokenizer, as Kimi's does),
+#                    --tokenizer-trust-remote-code, unless AIPERF_EXTRA_ARGS
+#                    holds it
 #   --recipe         --agentx as the DeepSeek-V4.1-Flash P/D recipe's AgentX
 #                    client sends it (recipes/DeepSeek-V4.1-Flash-PD.md, every
 #                    point's aiperf command): the scenario's flags above less
@@ -262,6 +266,18 @@ awk -v d="$OUT/client/traces" -v first="$first" -v last="$last" '
 n=$(find "$OUT/client/traces" -type f | wc -l)
 ((n == last - first + 1)) || fail "traces: $TRACES holds $n of traces $first to $last"
 read -rd '' -a extra <<<"${AIPERF_EXTRA_ARGS-}" || :
+# A tokenizer that runs its repository's code, as Kimi's does, loads only under
+# aiperf's --tokenizer-trust-remote-code, which --recipe always passes: --agentx
+# passes it for a MODEL whose tokenizer_config.json's auto_map names an
+# AutoTokenizer, unless AIPERF_EXTRA_ARGS does. Base mode sends what
+# cctraces_sim.sh sends.
+trust=()
+if ((agentx && !recipe)) && [[ " ${extra[*]} " != *" --tokenizer-trust-remote-code "* ]] &&
+    python3 -c 'import json, sys
+sys.exit("AutoTokenizer" not in (json.load(open(sys.argv[1])).get("auto_map") or {}))' \
+        "$MODEL/tokenizer_config.json" 2>/dev/null; then
+    trust=(--tokenizer-trust-remote-code)
+fi
 [[ " ${extra[*]} " =~ \ --random-seed[\ =] ]] && seed=() || seed=(--random-seed "${random_seed:-20260707}")
 # aiperf's scrape of the server's /metrics changes what aiperf writes, not what
 # it sends. Base mode and --recipe turn it off in the hashed arguments, as their
@@ -280,7 +296,7 @@ args=(--endpoint-type chat --custom-dataset-type weka_trace
     --concurrency "$c" --benchmark-duration "$duration"
     "${seed[@]}" --scenario inferencex-agentx-mvp --unsafe-override
     --streaming --use-server-token-count --extra-inputs ignore_eos:true
-    "${hashed_scrape[@]}" --no-gpu-telemetry --ui none "${agentx_args[@]}" "${extra[@]}")
+    "${hashed_scrape[@]}" --no-gpu-telemetry --ui none "${agentx_args[@]}" "${trust[@]}" "${extra[@]}")
 
 # Each request carries X-Session-ID, as the nightly's agentic cell sends it, or
 # in its place the Dynamo session header where the arm sets it, as ATOM's DP
