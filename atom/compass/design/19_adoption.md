@@ -2251,10 +2251,12 @@ the default SLO; this decision fixes how Compass builds them.
     override writes into the start's directory from the reply it already keeps as
     `kv_pool_sizing` (`compass/engines/atom/runner/overrides.py`): blocks, block size,
     block bytes, the plan's entries (`pool_entries`, `pool_entry_bytes`,
-    `pool_entries_per_req`), DP and DCP widths and `max_num_seqs`. A side's KV tokens are
-    its blocks times block size times DP ranks times DCP width, less what the plan's other
-    paged classes take from the pool per cached chunk (GLM-5.3-Flash's state checkpoints);
-    its slots `max_num_seqs` times DP ranks.
+    `pool_entries_per_req`), the paged blocks a PAGE-backed state checkpoint takes, DP and
+    DCP widths and `max_num_seqs`. A side's KV tokens are its blocks times block size times
+    DP ranks times DCP width, on the prefill side less the blocks a state checkpoint takes
+    every checkpoint interval (GLM-5.3-Flash's), which ATOM keeps in the paged pool and a
+    decode, taking a received request's state whole, does not write; its slots
+    `max_num_seqs` times DP ranks.
   - *The step prices*: at the same `get_num_blocks`, each rank prices the probe's
     designed `BatchView`s of its side through the backend `run.runner` installed for the
     run (`install_cost_backend`), the one its simulation would price with, and writes them
