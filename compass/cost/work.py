@@ -13,7 +13,10 @@ add, so a unit's work is the sum of its primitives'. The price is
 at the machine spec's attainable peaks: a format's rate is its `*_flops` times
 its own derate, `BW(M)` reads the bandwidth curve, `t0` is the kernel floor,
 and each collective costs one hop of link latency plus the least bytes a rank
-must send under any algorithm, over its link bandwidth. A matrix product takes
+must send under any algorithm, over its link bandwidth: the node's own
+(`interconnect.intra_node`), or, for a group spanning nodes on a spec that
+states it, the hop between a scale-up domain's nodes
+(`interconnect.intra_domain`). A matrix product takes
 the rate of its wider operand format. A format the spec states no rate for is
 refused by the spec, naming the field. A collective wider than the scale-up
 domain is refused.
@@ -184,9 +187,47 @@ def _memory_seconds(nbytes: float, machine) -> float:
     return lo + (nbytes - sizes[i - 1]) * (hi - lo) / (sizes[i] - sizes[i - 1])
 
 
+NODE_HOP = "interconnect.intra_node"
+DOMAIN_HOP = "interconnect.intra_domain"
+
+
+def spans_nodes(ranks: int, machine) -> bool:
+    """Whether a group of `ranks` crosses a node boundary of a spec that states
+    the hop between its domain's nodes: ATOM numbers ranks with TP innermost,
+    so a TP, DCP or EP group, and a data-parallel group at TP 1, is a block of
+    consecutive ranks starting at a multiple of its width, and every such
+    block sits in one node exactly when the width divides the node's
+    `device.count_per_node`. False on a spec with no such hop, which reads
+    nothing more."""
+    if f"{DOMAIN_HOP}.link_latency_s" not in machine.values:
+        return False
+    return machine.value("device.count_per_node") % ranks != 0
+
+
+def _hop(c: Collective, machine) -> str:
+    """The link `c` rides: the hop between nodes where its group spans them
+    (`spans_nodes`), else the node's own."""
+    return DOMAIN_HOP if spans_nodes(c.ranks, machine) else NODE_HOP
+
+
+def comm_fields(c: Collective, machine) -> list[str]:
+    """The spec fields `_comm_seconds` reads to price `c`."""
+    reads = [f"{NODE_HOP}.domain_devices"]
+    if _hop(c, machine) == DOMAIN_HOP:
+        reads.append("device.count_per_node")
+        return reads + [
+            f"{DOMAIN_HOP}.{f}"
+            for f in ("link_bandwidth_bytes_per_s", "derate", "link_latency_s")
+        ]
+    leaves = ("topology", "link_bandwidth_bytes_per_s", "derate", "link_latency_s")
+    return reads + [f"{NODE_HOP}.{f}" for f in leaves]
+
+
 def _comm_seconds(c: Collective, machine) -> tuple[float, float]:
     """One hop, and the bytes over the rank's scale-up links: a fully connected
-    group spreads them over its `N-1` links."""
+    group spreads them over its `N-1` links. A group spanning nodes pays the
+    hop between them and sends its bytes through its one port at that hop's
+    rate (`_hop`)."""
     domain = machine.value("interconnect.intra_node.domain_devices")
     if c.ranks > domain:
         raise ValueError(
@@ -194,9 +235,9 @@ def _comm_seconds(c: Collective, machine) -> tuple[float, float]:
             f"{domain} devices (`interconnect.intra_node.domain_devices`); "
             "only a collective inside it is priced"
         )
-    link = "interconnect.intra_node"
+    link = _hop(c, machine)
     lanes = 1
-    if machine.value(f"{link}.topology") == "fully_connected":
+    if link == NODE_HOP and machine.value(f"{link}.topology") == "fully_connected":
         lanes = c.ranks - 1
     rate = machine.value(f"{link}.link_bandwidth_bytes_per_s")
     rate *= machine.value(f"{link}.derate") * lanes

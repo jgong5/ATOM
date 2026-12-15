@@ -58,8 +58,16 @@ def check_subject(values: Mapping[str, Any], holder: str) -> None:
         )
 
 
+#: The hop between two nodes of one scale-up domain: stated whole or not at all.
+DOMAIN_HOP = tuple(
+    f"interconnect.intra_domain.{leaf}"
+    for leaf in ("link_latency_s", "link_bandwidth_bytes_per_s", "derate")
+)
+
+
 def _check_domain(values: Mapping[str, Any]) -> None:
-    """Refuse a scale-up fabric that joins fewer devices than one node holds."""
+    """Refuse a scale-up fabric that joins fewer devices than one node holds,
+    and a hop between its nodes where it joins no more than one node."""
     joined = values["interconnect.intra_node.domain_devices"]
     per_node = values["device.count_per_node"]
     if joined < per_node:
@@ -69,6 +77,30 @@ def _check_domain(values: Mapping[str, Any]) -> None:
             f"`device.count_per_node` {per_node}",
             "write the number of devices the intra-node fabric joins, every "
             "device of the node and any it reaches beyond it",
+        )
+    stated = [path for path in DOMAIN_HOP if path in values]
+    if stated and joined == per_node:
+        raise SpecRefusal(
+            Rule.SHAPE,
+            f"`{stated[0]}` is stated and the scale-up domain of "
+            f"`interconnect.intra_node.domain_devices` {joined} is one node of "
+            f"`device.count_per_node` {per_node}",
+            "state a hop between nodes only for a fabric that joins several; "
+            "inside one node every collective rides `interconnect.intra_node`",
+        )
+
+
+def _check_domain_hop(values: Mapping[str, Any]) -> None:
+    """Refuse a hop between a domain's nodes stated in part."""
+    missing = [path for path in DOMAIN_HOP if path not in values]
+    if 0 < len(missing) < len(DOMAIN_HOP):
+        raise SpecRefusal(
+            Rule.SHAPE,
+            f"`{missing[0]}` is missing, and the spec states the hop between "
+            "a scale-up domain's nodes in part, "
+            + ", ".join(f"`{p}`" for p in DOMAIN_HOP if p not in missing),
+            "state its latency, its peak bandwidth and its derate, or none of "
+            "them: a collective spanning nodes is priced from all three",
         )
 
 
@@ -177,6 +209,7 @@ class MachineSpec:
             if _stated(field, found):
                 values[field.path] = check(field, found[field.path], field.path)
         check_subject(values, "this spec")
+        _check_domain_hop(values)
         _check_domain(values)
         return cls(values)
 

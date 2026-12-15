@@ -8,6 +8,7 @@ import pathlib
 import pytest
 
 from atom.compass.spec import MachineSpec, SpecRefusal
+from atom.compass.spec.fields import BY_PATH
 from atom.compass.spec.layers import DATASHEET, NETWORK, datasheet, network
 from atom.compass.spec.rules import Rule
 
@@ -35,7 +36,10 @@ def test_a_spec_states_its_layers_values_and_origins(stem):
     sheet, net = LAYERS[stem]
     for layer, paths in ((datasheet(sheet), DATASHEET), (network(net), NETWORK)):
         for path in paths:
-            assert layer.values.get(path) == spec.values.get(path), path
+            # Composition leaves out a peak its readings give no derate for.
+            dropped = BY_PATH[path].peak and BY_PATH[path].derate not in spec.values
+            stated = None if dropped else layer.values.get(path)
+            assert stated == spec.values.get(path), path
             if path in spec.values:
                 # A layer file states no subject where the nodes' starts differ.
                 assert layer.origins[path].items() <= spec.origin(path).items(), path

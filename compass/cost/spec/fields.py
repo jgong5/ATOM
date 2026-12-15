@@ -22,6 +22,8 @@ Every field is required except the optional provenance fields,
 floors, the pipeline send terms, a link's `link_setup_s` (zero when absent) and
 `nic_bandwidth_bytes_per_s` (no NIC shared when absent) and
 `slot_bandwidth_bytes_per_s` (the slot at the link's rate when absent), the
+`intra_domain` link, the hop between two nodes of a scale-up domain wider than
+one (all three of its fields or none), the
 `inter_node` link, which only a run across nodes reads, the
 `host_link` pair and `device.ptl`, the cards' PTL state (`disabled` when
 absent). An engine start's memory readings are no field here: `compass measure
@@ -182,6 +184,17 @@ FIELDS = (
     # How late a host blocked on a gloo part goes on after it completes.
     Field("interconnect.intra_node.pp.gloo.wake_s", Kind.QUANTITY, required=False),
     Field("interconnect.intra_node.pp.gloo.wake_rise_s", Kind.QUANTITY, required=False),
+    # The scale-up fabric's hop between two nodes of its domain (MI455X's
+    # trays on UALoE), where `intra_node` is the hop inside one: stated whole
+    # or not at all (`machine._check_domain`); a collective whose group spans
+    # nodes rides it (`work._hop`).
+    Field(
+        "interconnect.intra_domain.link_bandwidth_bytes_per_s",
+        Kind.QUANTITY,
+        peak=True,
+        required=False,
+    ),
+    Field("interconnect.intra_domain.link_latency_s", Kind.QUANTITY, required=False),
     Field(
         "interconnect.inter_node.link_bandwidth_bytes_per_s",
         Kind.QUANTITY,

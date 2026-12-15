@@ -53,10 +53,13 @@ RATES = {
         )
         for f in FORMATS
     },
-    "interconnect.intra_node.attainable_bandwidth_bytes_per_s": (
-        "interconnect.intra_node.link_bandwidth_bytes_per_s",
-        "interconnect.intra_node.derate",
-    ),
+    **{
+        f"interconnect.{link}.attainable_bandwidth_bytes_per_s": (
+            f"interconnect.{link}.link_bandwidth_bytes_per_s",
+            f"interconnect.{link}.derate",
+        )
+        for link in ("intra_node", "intra_domain")
+    },
 }
 #: An assumed entry's bandwidth curve, over its source's datasheet bandwidth.
 RATIO_CURVE = "device.memory.bandwidth_derate_curve"
@@ -86,6 +89,7 @@ DATASHEET = (
     "interconnect.intra_node.topology",
     "interconnect.intra_node.domain_devices",
     "interconnect.intra_node.link_bandwidth_bytes_per_s",
+    "interconnect.intra_domain.link_bandwidth_bytes_per_s",
 )
 #: What varies with the scale-out network alone.
 NETWORK = (

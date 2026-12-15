@@ -1082,7 +1082,7 @@ class OpGraphBackend(CostBackend):
         """One pricing unit's seconds, the stated spec fields its largest
         bound read and its seconds by that bound (`work.binding`); None, with
         its refusal, when it cannot be priced."""
-        reads = _reads(w)
+        reads = _reads(w, self.machine)
         values = self.machine.values
         missing = [p for ps in reads.values() for p in ps if p not in values]
         if missing:

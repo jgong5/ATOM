@@ -186,6 +186,7 @@ from compass.cost.work import (
     attention,
     binding,
     bounds,
+    comm_fields,
     elementwise,
     gemm,
     grouped_gemm,
@@ -1174,20 +1175,20 @@ def micro_batches(view: BatchView) -> tuple[BatchView, BatchView]:
     return a, b
 
 
-def _reads(work: Work) -> dict[str, list[str]]:
-    """The spec fields each bound of `work`'s price reads, as `work.bounds` does."""
+def _reads(work: Work, machine) -> dict[str, list[str]]:
+    """The spec fields each bound of `work`'s price reads on `machine`, as
+    `work.bounds` does: its collectives' those of the hop each rides."""
     compute = [
         f"device.compute.{f}"
         for fmt in work.flops_by_format
         for f in (f"{fmt}_flops", f"derate.{fmt}")
     ]
-    link = "interconnect.intra_node."
-    comm = ["domain_devices", "topology", "link_bandwidth_bytes_per_s", "derate"]
+    comm = [f for c in work.comm for f in comm_fields(c, machine)]
     return {
         "floor": ["device.kernel_floor_s"],
         "compute": compute,
         "memory": ["device.memory.bandwidth_curve"],
-        "comm": [link + f for f in comm + ["link_latency_s"]] if work.comm else [],
+        "comm": list(dict.fromkeys(comm)),
     }
 
 
@@ -1262,7 +1263,7 @@ class StepRooflineBackend(CostBackend):
             if pieces[1] is None:
                 return None
         work = sum(pieces, Work())
-        reads = _reads(work)
+        reads = _reads(work, self.machine)
         missing = [
             p for ps in reads.values() for p in ps if p not in self.machine.values
         ]

@@ -340,6 +340,13 @@ BREAKAGES = {
     "a fabric joining fewer devices than the node holds": lambda: written(
         "interconnect.intra_node.domain_devices", 4
     ),
+    "a hop between a domain's nodes stated in part": lambda: written(
+        "interconnect.intra_domain", {"link_latency_s": 7.0e-6}
+    ),
+    "a hop between nodes on a fabric of one node": lambda: written(
+        "interconnect.intra_domain",
+        {"link_latency_s": 7.0e-6, "link_bandwidth_bytes_per_s": 1e12, "derate": 0.6},
+    ),
     "a bandwidth curve that falls as transfers grow": lambda: written(
         "device.memory.bandwidth_curve", [[4096, 2.0e11], [8192, 1.0e11]]
     ),
@@ -771,7 +778,7 @@ def test_no_derate_is_declared_by_hand():
     assert not [f for f in FIELDS if f.kind is Kind.DERATE]
     derated = {f.path for f in SCHEMA if f.kind is Kind.DERATE}
     assert derated == {f.derate for f in SCHEMA if f.peak}
-    assert len(derated) == 6
+    assert len(derated) == 7
 
 
 @pytest.mark.parametrize("block", ["memory", "compute"])
