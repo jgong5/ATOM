@@ -5,8 +5,8 @@
 # rocm/atom-dev:vllm-v0.31.0-nightly_20261026 held beside its aiperf 0.12.0
 # install, at its versions, and those nightly 20261103 still shipped, at that
 # image's; and import-linter with grimp, which tests/compass/test_layers.py
-# runs (the image's click and rich serve them). Install them into its /opt/venv
-# with `pip install --no-deps -r`, so
+# runs (the image's click and rich serve them). Both gate containers, CPU and
+# GPU, install them into their /opt/venv with `pip install --no-deps -r`, so
 # no package the image ships changes version (scripts/compass/README.md, "The
 # CPU gate container").
 alembic==1.20.1

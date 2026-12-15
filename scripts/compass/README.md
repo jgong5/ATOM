@@ -58,7 +58,7 @@ its header.
 | `gpu_gate_baselines/<target>/gpu_gate_baseline.env` | — | The GPU gate's baseline for one GPU target (`gfx942`, `gfx950`, `gfx1250`), as the `BASE_*` lines `gate_gpu.sh` reads when torch names that target for the first card: the commit measured, its pass and fail counts, how many tests `gpu_gate_skip.txt` left out of the run (`BASE_LEFT_OUT`), and the torch, HIP and AITER versions it ran under. A target with no pair is refused with 93, naming it. Written by `regen_gpu_gate_baseline.sh`; a change is a reviewed edit. |
 | `gpu_gate_baselines/<target>/gpu_gate_known_failures.txt` | — | The known-failing GPU node-ids at the `BASE_COMMIT` of the `gpu_gate_baseline.env` beside it, verbatim, written by `regen_gpu_gate_baseline.sh`. Its line count and `BASE_FAILED` are two statements of one fact; `gate_gpu.sh` refuses to run if they disagree. |
 | `gpu_gate_baselines/<target>/gpu_gate_tree_tests.txt` | — | Hand-written: the node-ids of this tree's tests outside `tests/compass` and `tests/plugin` that the `BASE_COMMIT` beside it lacks, one line per collected test. `gate_gpu.sh` adds their count to the passes it expects and holds the sum to equality, so an unlisted test there leaves the count over and a listed one that does not pass is caught. Every change that adds a test outside `tests/compass` adds its node-ids here, reviewed, as the known failures are kept; a re-measured baseline drops those its `BASE_COMMIT` holds. A pair without the file lists none. |
-| `cpu_gate_aiperf_deps.txt` | — | The packages the CPU gate container installs, without their dependencies, for the `aiperf` wheel `COMPASS_AGENTX_HARNESS` names, and import-linter with grimp for `tests/compass/test_layers.py`; "The CPU gate container" below. |
+| `cpu_gate_aiperf_deps.txt` | — | The packages both gate containers, CPU and GPU, install without their dependencies: for the `aiperf` wheel `COMPASS_AGENTX_HARNESS` names, and import-linter with grimp for `tests/compass/test_layers.py`; "The CPU gate container" below. |
 | `gpu_gate_skip.txt` | — | Hand-written `<target> <test file>` lines, read when torch names that GPU target for the first card: files whose result there the target's pair cannot record, the kinds listed in its header. `gate_gpu.sh` leaves each out, a suite file's collected tests coming off the expected passes and a `tests/compass` file only leaving its run; `regen_gpu_gate_baseline.sh` leaves a suite file out the same way and records the count as `BASE_LEFT_OUT`, which goes back on. A `<target> driver-run` line says that target's nodes hold no driver-run inputs (below). Each line goes when the issue or Ruling above it closes. |
 | `gpu_gate_driver_run.txt` | — | Hand-written: the `tests/compass` files that skip in the CPU gate for want of a driver-run input (below), which `gate_gpu.sh` runs of `tests/compass` by default. `tests/compass/driver_run_skips.py`, which `tests/conftest.py` loads, fails such a skip in a file it does not list, so the CPU gate holds the list complete. |
 | `gate_inputs.sh` | CPU container; `build` where the Hugging Face Hub answers | `scripts/compass/gate_inputs.sh build DIR` writes each input `gate_inputs.txt` lists under `DIR/<repository>`; `check DIR` prints each input's variable and directory, or refuses. See "The scenario inputs in the CPU gates" below. |
@@ -268,14 +268,17 @@ available` (`tests/test_vllm_kda_state_offload.py`). Measured on mi355-gpu-40,
 where `torch.cuda.device_count()` reads 8 without the mount and 0 with it.
 
 The GPU container for `gate_gpu.sh` and `regen_gpu_gate_baseline.sh` runs on the
-same image, with `/dev/kfd` and `/dev/dri`, and needs two repairs before either
-collects `tests/`, or the run stops at collection (pytest rc=2):
+same image, with `/dev/kfd` and `/dev/dri`. It needs the first two repairs below
+before either collects `tests/`, or the run stops at collection (pytest rc=2), and
+the third, the CPU gate container's last line, before a run selects
+`tests/compass/test_layers.py`:
 
 ```
 docker exec <user>_gpu python3 -m pip install llguidance==1.9.1 'google-re2>=1.1'
 docker exec <user>_gpu bash -c 'cd /app/aiter-test &&
   git update-index --skip-worktree tests/conftest.py && mv tests/conftest.py /root/ &&
   echo aiter/jit/flydsl_cache/ >> .git/info/exclude'
+docker exec <user>_gpu python3 -m pip install --no-deps -r <tree>/scripts/compass/cpu_gate_aiperf_deps.txt
 ```
 
 The first installs ATOM's `structured-output` extra, which the image lacks, so
@@ -288,13 +291,17 @@ import. Moved that way and with FlyDSL's cache, which a GPU run writes inside
 aiter's tree, excluded, aiter's tree stays clean: the gates read aiter by `git
 describe --dirty`, and `compass measure memory`, which the driver-run tests run,
 refuses a source root with uncommitted files. The CPU gate leaves these files
-out instead (`cpu_gate_exclude.txt`).
+out instead (`cpu_gate_exclude.txt`). The third installs import-linter, whose
+`lint-imports` `tests/compass/test_layers.py` runs: `gate_gpu.sh` with
+`COMPASS_GPU_GATE_SCOPE=all` runs that file, and so does `gate_targeted.sh` here
+for a change under `compass/` or to the root `pyproject.toml`; without it the
+test fails.
 This image's `/opt/venv` holds no `aiperf`, so a gate there sets
 `COMPASS_AIPERF_PYTHON=/opt/agentx-venv/bin/python`, the image's own
 agentx-harness. Its `COMPASS_HARNESS_PYTHON`, a venv holding the agentx-harness
 wheel and compass-harness, takes every other package from `/opt/agentx-venv`,
 then from `/opt/venv`, through a `.pth` file naming both `site-packages` in that
-order. `/opt/venv` holds no `cyclopts`, which `aiperf` imports, and versions of
+order. `/opt/venv` holds versions of
 `aiohttp`, `pyzmq`, `pandas` and others outside `aiperf`'s pins, which
 `/opt/agentx-venv` meets; compass-harness imports `atom`, whose `torch` only
 `/opt/venv` holds. Without either, each `test_cctraces_sim_smoke.py` cell waits
