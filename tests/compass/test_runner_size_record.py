@@ -19,10 +19,10 @@ from test_dp_step_max import Recording, dp2  # noqa: F401 - dp2 is a fixture
 from test_memory_readings import CONFIG_JSON, DOCUMENT, readings_at
 from transformers import PretrainedConfig
 
-from atom.compass.spec import MachineSpec
 from atom.model_ops.attentions.pool_layout.sub_pool_spec import PoolPlan
 from compass.cost.resolver import CostRefused, Refusal
 from compass.cost.shape import RequestShape
+from compass.cost.spec import MachineSpec
 from compass.engines.atom import run
 from compass.engines.atom.runner.overrides import (
     SIZE_PROBE,
