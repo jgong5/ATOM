@@ -38,8 +38,9 @@ def text(path, rel):
 
 
 d = hashlib.sha256()
-for p in sorted(root.rglob("*.py")):
-    r = p.relative_to(root)
-    if (b := text(p, r)) is not None:
+inside = [p.relative_to(root) for p in sorted(root.rglob("*.py"))]
+for r in [*inside, *(Path(k) for k in CO if k.startswith("../"))]:
+    p = root / r
+    if p.is_file() and (b := text(p, r)) is not None:
         d.update(f"{r}\0".encode() + b)
 print(d.hexdigest())

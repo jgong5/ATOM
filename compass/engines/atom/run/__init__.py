@@ -592,13 +592,25 @@ DECODE_HOPS = "decode_hops"
 HOP_FLOOR_S = 2.0**-14
 #: Compass source the host-law key leaves out, by path under the package: all
 #: of it (None), or the top-level names (def, class or assigned) only a simulated
-#: run reaches, with the comments above each and the module docstring.
+#: run reaches, with the comments above each and the module docstring. A path
+#: outside the package, from its directory, names a file a real run executes,
+#: which the key takes in too, less the names given.
 COMPASS_ONLY = {
     "compass": None,
     "utils/compass_loop.py": None,
     "utils/clock.py": None,
     "utils/zmq_shim.py": {"_Socket", "_ChannelSocket", "_Context"},
+    "../compass/core/runtime.py": {
+        *("DIAG_S", "job", "current_job_time", "install", "Straggler", "_Wakeup"),
+        *("LPRuntime", "UnsentRelayItem", "WrappedSocket", "WrappedPoller"),
+        *("RelayQueue", "channel_of", "_of_kind", "socket_channels"),
+        *("REPLY_WAIT_S", "_WaitingReplyQueue"),
+        *("COLLECTIVES", "_on_host", "settle_before_collectives"),
+        *("START", "STEP", "HAND_IN"),
+    },
 }
+#: The `COMPASS_ONLY` paths outside the package.
+OUTSIDE = tuple(k for k in COMPASS_ONLY if k.startswith("../"))
 #: A simulated server's tokenizer environment. The segment tokenizer encodes a
 #: long prompt's uncached segments in one ``encode_batch`` call, and while its
 #: station job is open the frontend's clock stands still, so every other LP
@@ -5165,12 +5177,14 @@ def source_root(digest: str | None = None) -> str:
 
 def atom_digest(root: Path | None = None) -> str:
     """The sha256 of ATOM's Python modules here, or in the package directory
-    `root`, less `COMPASS_ONLY` and `INSTALL_WRITTEN`."""
+    `root`, less `COMPASS_ONLY` and `INSTALL_WRITTEN`, then of each file
+    `OUTSIDE` names that is there."""
     root = Path(atom.__file__).parent if root is None else root
     digest = hashlib.sha256()
-    for path in sorted(root.rglob("*.py")):
-        relative = path.relative_to(root)
-        if (text := atom_text(path, relative)) is not None:
+    inside = [p.relative_to(root) for p in sorted(root.rglob("*.py"))]
+    for relative in [*inside, *map(Path, OUTSIDE)]:
+        path = root / relative
+        if path.is_file() and (text := atom_text(path, relative)) is not None:
             digest.update(f"{relative}\0".encode() + text)
     return digest.hexdigest()
 
@@ -5198,9 +5212,17 @@ def atom_text(path: Path, relative: Path) -> bytes | None:
 
 def committed_atom_digest(repo: Path, commit: str) -> str:
     """`atom_digest` of the ``atom/`` that `commit` holds in the git repository
-    at `repo`, as `git archive` ships it."""
+    at `repo`, and of the `OUTSIDE` files it holds, as `git archive` ships
+    them."""
+    outside = [os.path.normpath(f"atom/{k}") for k in OUTSIDE]
+    held = subprocess.run(
+        ["git", "-C", str(repo), "ls-tree", "--name-only", commit, "--", *outside],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.split()
     archive = subprocess.run(
-        ["git", "-C", str(repo), "archive", commit, "atom"],
+        ["git", "-C", str(repo), "archive", commit, "atom", *held],
         capture_output=True,
         check=False,
     )
@@ -5257,7 +5279,7 @@ def _hand_in(
         try:
             rt.notify(clock.HAND_IN)
         except Exception as e:  # noqa: BLE001 - the run fails, named among its reasons
-            reasons = [*reasons, str(e)]
+            reasons = [*reasons, str(e) or repr(e)]
     if diagnostics := getattr(clock.installed(), "diagnostics", 0):
         sections = {"diagnostics": diagnostics, **sections}
     # COMPASS_STORE_PAST_LEASE_GET=1: the loads past their lease that asked the

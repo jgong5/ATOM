@@ -93,7 +93,9 @@ DIAG_S = 30.0
 #: The lifecycle events an LP's observers watch (`LPRuntime.observe`): the LP
 #: entering its run, its step loop's idle point before each step it takes,
 #: and its last hand-in.
-START, STEP, HAND_IN = "start", "step", "hand_in"
+START = "start"
+STEP = "step"
+HAND_IN = "hand_in"
 
 #: The runtime of the LP this process belongs to, or None on a real run.
 _installed: "LPRuntime | None" = None
@@ -168,6 +170,7 @@ class _Wakeup(threading.Event):
 
 
 class LPRuntime:
+    # Here, not at the top: an import there would move `atom_digest`.
     from heapq import heappop as _heappop
     from heapq import heappush as _heappush
 
@@ -324,7 +327,8 @@ class LPRuntime:
         inline message and another still waits untaken. `idle` reads a pass
         that made no clock call as one that ran nothing, and waits for the
         LP's next event; a pass that took a message ran it, and the loop takes
-        the next one at once, so the LP is not idle (#4631)."""
+        the next one at once, so the LP is not idle (#4631). Here, not in
+        `idle`, which is in `atom_digest`."""
         if self.took_inline and self.inline_pending():
             return None
         return self._idle_calls
@@ -334,7 +338,9 @@ class LPRuntime:
         # A prefill engine's idle point after a pass that made clock calls, its
         # last step promising past its pull: the next finishing output comes
         # from a step scheduled from here on, charged at least the least
-        # output step that step's reply stated.
+        # output step that step's reply stated. Promised here, not in `idle`:
+        # `idle` is in `atom_digest`, so editing it strands every fitted law
+        # (#4339 moves its simulated branch into this class).
         if (
             self.finish_ch is not None
             and self.in_run
@@ -546,7 +552,9 @@ class LPRuntime:
         if self.finish_ch is not None and self.in_run:
             import sys
 
-            # `charge`'s own frame holds the reply, which it passes no further.
+            # `charge`'s own frame holds the reply, which it passes no further:
+            # `charge` is in `atom_digest`, so editing it strands every fitted
+            # law (#4339 moves its simulated branch into this class).
             caller = sys._getframe(1)
             mine_too = caller.f_globals.get("__name__") == __name__
             charged = mine_too and caller.f_code.co_name == "charge"

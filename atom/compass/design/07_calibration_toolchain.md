@@ -1249,7 +1249,9 @@ disabled as the law's records did, under the stack the law is keyed to.
    2026-10-29). Every row's ATOM src cell (D43) and every key's `source_root` field read
    `atom/compass/run/__init__.py::atom_digest`: the sha256 of every `atom/**/*.py` file,
    less the Compass code `COMPASS_ONLY` names and the `atom/_version.py` that
-   `pip install -e .` writes, the `atom` value of the host key. It is a
+   `pip install -e .` writes, then of the LP runtime's real-run code outside `atom/`
+   (`compass/core/runtime.py`, less the names `COMPASS_ONLY` gives it), the `atom` value
+   of the host key. It is a
    reading kind of its own, `atom_py`, and a record's value is its `run.json`
    `host_key.atom`. A commit that edits no Python file under `atom/` outside Compass's
    code, a doc or a test, moves no reading and no key; in the week to `671e2ac9d`, 250 integration commits moved

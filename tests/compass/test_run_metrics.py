@@ -578,6 +578,25 @@ def test_a_final_sample_that_raises_is_skipped_and_named(
     assert said["refusals"] == [f"metrics:engine final sample at 2.25 raised {raised}"]
 
 
+def test_a_hand_in_observer_error_with_no_message_is_named_by_its_repr(
+    files, started, tmp_path
+):
+    """A ``hand_in`` observer whose exception has no message hands in its
+    repr among the LP's reasons, not an empty one."""
+
+    def bare(rt):
+        raise AssertionError
+
+    def loop(push, steps):
+        steps()
+        clock.installed().observe(clock.HAND_IN, bare)
+        _finish(clock.installed())
+
+    _engine(files, started, None, loop)
+    said = json.loads((tmp_path / "lp-engine.json").read_text())
+    assert said["refusals"] == ["AssertionError()"]
+
+
 def test_an_lp_keeps_the_clock_it_reached_before_the_end(started):
     """The ``+inf`` grant that ends a frontend's run at 2.5 s and releases a
     request arriving at 2.75 s leaves it the clock 2.75 s it walked to."""
