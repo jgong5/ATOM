@@ -106,7 +106,9 @@ def expected_timeline(
     With `draft_s`, a speculative engine's: each forward's device work runs
     `draft_s` of draft after its target, and an output forward enters no
     earlier than the previous output forward's target ends, the group's
-    latest above DP width one.
+    latest above DP width one. Without `defer`, an output forward returns at
+    the group's device end, its draft's included, as it reads its own draft
+    ids (the runner's `own_draft`).
 
     Raises ValueError when the ranks hold different step counts, or a step
     starts after the TAR rows end.
@@ -142,7 +144,7 @@ def expected_timeline(
         end = max(ends.values())
         mark = max(targets.values()) if draft_s else end
         if reads:
-            returns.add(mark - now)
+            returns.add(end - now)
         if sync:
             returns = {end - now}
         for r in ranks:
