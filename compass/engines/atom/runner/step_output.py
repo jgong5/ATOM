@@ -108,7 +108,9 @@ class DeferredTokenStream:
     batch that verifies drafts accepts `a` of them, drawn from a stream seeded
     by `seed`: `a >= i + 1` with probability `rates[i]`, the distribution
     ATOM's synthetic rejection kernel draws. Every row reports one draft id per
-    rate.
+    rate. With `curve`, a run file's acceptance curve (`acceptance_curve`),
+    each row compares its draw with the rates of its context's bin instead,
+    one draw a row as before, so a run without one draws what it drew.
     """
 
     def __init__(
@@ -117,11 +119,13 @@ class DeferredTokenStream:
         deferred: bool = True,
         rates: list[float] | None = None,
         seed: int = 0,
+        curve: Any = None,
     ) -> None:
         self.token_ids = token_ids
         self.deferred = deferred
         self.prev_batch: Any = None
         self.rates = rates
+        self.curve = curve
         self.rng = np.random.default_rng(seed)
 
     @staticmethod
@@ -165,7 +169,10 @@ class DeferredTokenStream:
         k = 0 if self.rates is None or source is None else source.num_spec_step
         if k and not source.total_tokens_num_prefill:  # ATOM verifies no prefill
             u = self.rng.random((width, 1))
-            accepted[:] = (u < np.asarray(self.rates[:k])).sum(axis=1)
+            rates = np.asarray(self.rates[:k])
+            if self.curve is not None:  # by each row's context, as recorded
+                rates = self.curve.rates_at(source.context_lens[:width])[:, :k]
+            accepted[:] = (u < rates).sum(axis=1)
             rejected[:] = k - accepted
         # Picked by request id: requests fewer than len(ids) apart never share one.
         ids = [self.token_ids[int(r) % len(self.token_ids)] for r in req_ids]

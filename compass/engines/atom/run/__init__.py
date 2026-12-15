@@ -546,6 +546,9 @@ CLIENT_DIR = "client-{}"
 ACCEPTANCE_FILE = "dp{}.acceptance.json"
 #: The run-file key naming the record that gave the acceptance rates.
 ACCEPTANCE_RECORD = "acceptance_record"
+#: The run-file key of an acceptance curve, the forced acceptance by each verify
+#: row's context (`runner.acceptance_curve`), held whole with its digest.
+ACCEPTANCE_CURVE = "acceptance_curve"
 #: The endpoint a standalone authority serves at, written to its out_dir.
 AUTHORITY_FILE = "authority_endpoint.txt"
 #: Wall seconds the summary's writer waits for the server LPs' refusals.
@@ -5367,7 +5370,10 @@ def _acceptance(scheduler, run: dict) -> dict:
     """A speculative engine's drafter, its draft width, the acceptance input
     ATOM's flag stated with its method, the per-position rates it resolved to,
     and the scheduler's accepted-draft histogram (`EngineStats.distribution`).
-    The input is ``measured`` from a run file's `ACCEPTANCE_RECORD`."""
+    The input is ``measured`` from a run file's `ACCEPTANCE_RECORD`. A run
+    file's `ACCEPTANCE_CURVE` is the input in the flag's place, with its own
+    method and what `acceptance_curve.stated` names of it, the flag it
+    replaced under ``replaces``."""
     spec = scheduler.config.speculative_config
     # A stated rate also resolves a length, so it is read first.
     stated = (
@@ -5379,6 +5385,10 @@ def _acceptance(scheduler, run: dict) -> dict:
     said = {"flag": flag, "value": value, "method": "declared"}
     if record := run.get(ACCEPTANCE_RECORD):
         said |= {"method": "measured", "record": record}
+    if curve := run.get(ACCEPTANCE_CURVE):
+        from compass.engines.atom.runner.acceptance_curve import stated as named
+
+        said = named(curve) | {"flag": "--acceptance-curve", "replaces": said}
     return {
         "drafter": spec.method,
         "draft_tokens": spec.num_speculative_tokens,

@@ -28,7 +28,8 @@ GPU and starts no server. B, absent or empty, then holds:
   under a name unique in B: the files of ``--step-stub``, ``--lmcache``,
   ``--lmcache-offload`` and ``--mooncake-store``, a law file ``--step-linear``
   or ``--host-laws`` names, ``--device`` or ``--network`` given as a path, the
-  acceptance files of ``--acceptance-record`` under ``<name>/steps/``, and the
+  acceptance files of ``--acceptance-record`` under ``<name>/steps/``, the
+  file of ``--acceptance-curve``, and the
   table of each ``AITER_CONFIG_*`` variable;
 - ``manifest.json``: ``made``, the export's time, host, tree commit, ATOM
   digest and stack (`identity._stack`); ``command``; ``run``, the run flags
@@ -119,7 +120,13 @@ PREFIXES, NAMES = ("ATOM_", "OFFLOAD_", "LMCACHE_"), ("VLLM_PP_LAYER_PARTITION",
 UNCARRIED = ("ATOM_HOST_IP", "ATOM_BASE_IMAGE")
 #: The run flags, by dest, that name a file; a law file or a token; and a
 #: datasheet or network file, by path or by name.
-FILES = (compass_run.STEP_STUB, "lmcache", "lmcache_offload", "mooncake_store")
+FILES = (
+    compass_run.STEP_STUB,
+    "lmcache",
+    "lmcache_offload",
+    "mooncake_store",
+    compass_run.ACCEPTANCE_CURVE,
+)
 LAWS, NAMED = (compass_run.STEP_LINEAR, "host_laws"), ("device", "network")
 #: The flags export refuses, by dest: each flag and why.
 REFUSED = {

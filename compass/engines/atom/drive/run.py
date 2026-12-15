@@ -80,6 +80,12 @@ and the run file names the record, so the summary states the input ``measured``.
 A deployment's run file that names one, a decode record, gives its rates to
 each instance that joins it as `joined_atom_args` says.
 
+`--acceptance-curve FILE` (a run-file flag, `deploy.sh run` takes it too) puts
+the curve file whole in the run file (`runfile.acceptance_curve`): each verify
+row then draws from the rates of its context's bin in place of the forced
+acceptance ATOM's arguments state, which they still state, and the summary
+names the curve as the input, with its own method (`runner.acceptance_curve`).
+
 Once the server stops, run.json gains, beside `serve`'s identity: `run_file`,
 the run file the server was handed; `step_roofline`, the run file's key,
 whether `--step-roofline` was on; `skip`, the host segments the run file's

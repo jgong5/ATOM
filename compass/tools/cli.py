@@ -54,6 +54,10 @@ COMMANDS = {
         "atom.compass.fit.ingress",
         "an encoding ingress's hop, fitted on its stamps",
     ),
+    "fit acceptance": (
+        "compass.engines.atom.runner.acceptance_curve",
+        "an acceptance curve by verify-row context, read off speculative steps",
+    ),
     "fit device": (
         "atom.compass.fit.device",
         "a platform's readings, from probe records or another device's",

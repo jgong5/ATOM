@@ -308,6 +308,32 @@ Compass can answer. It is **not** legitimate in an acceptance run whose real sid
 without it, and `08`'s hygiene refusals gain a row saying so; D87 gives the row and when a
 stated AL is evidence.
 
+### D84.1 (proposed, pending a ruling): stated rates by context
+
+**Status: built on `i953/455-acceptance` for exploration; not ruled.** MI455X's MLPerf
+Endpoints scenarios run real verification, and there acceptance moves with the context a
+verify row attends: Kimi-K3's Inferact draft accepts 0.43 a draft at 96-104K and 0.05 past
+176K (wuhuikx/LLM-Booster#878), so one stated curve misprices the long-context steps.
+
+`compass run --acceptance-curve FILE` (and `deploy.sh run`) puts a curve file in the run
+file: per-position unconditional rates, ATOM's unit, bin by bin of the row's context
+(`ScheduledBatch.context_lens`), per draft width, with a method, `assumed` (sourced) or
+`measured` (read off a record's steps by `compass fit acceptance`), and its sources.
+`DeferredTokenStream` compares each row's one draw with its bin's rates in place of the
+flag's; the ATOM arguments still state the forced acceptance, so ATOM's run is forced as
+before, and the summary names the curve as the input with the flag it `replaces`. Without
+a curve the draws are unchanged.
+
+What it is and is not, against this topic:
+
+- It is contracts 1 and 2 with a context axis, not contract 3: no per-request list, no
+  carrier, no hook. A request's acceptance level follows its context only; the rest of
+  #2574's per-request spread is still lost.
+- It is **not acceptance evidence** (D87): no real run states it, since ATOM has no flag for
+  it. A paired graded cell would need the curve as an ATOM flag (`13` D78's test applies as
+  it did to T63) and a per-row rate in the synthetic kernel.
+- Compass still predicts no acceptance (D82): the curve is stated or read off a record.
+
 ---
 
 ## D85. Cost: no new form is needed
@@ -619,6 +645,7 @@ DSv41-DPEP stage (`16` D95.2), whose arms serve DeepSeek-V4.1-Flash with `--meth
 | D82 | Spec decode changes four things; three are routine and acceptance is different in kind, because it is a behaviour Compass cannot compute. | 2026-09-19 |
 | D83 | Acceptance is a **stated input**, carrying a method, supplied through ATOM's existing `--spec-decode-acceptance-*` flags. The sampler splits: its **cost** is traced and priced like any op, its **value** (`num_bonus_tokens`) needs a ~15-line device-free host draw, because the synthetic sampler is a Triton kernel and no kernel runs. Compass builds no acceptance *model*. | 2026-09-19 |
 | D84 | Feed the **measured per-position distribution**, not the mean - the minimum-variance schedule matches an aggregate and not a schedule. Contracts 1 and 2 (stated or measured statistical rates) are the design; contract 3 (per-request per-token lists) is recorded and not built. Transport for a list needed an ATOM flag (T63), built by #1523 (`e49d9c42c`). Three acceptance inputs, measured, estimated and declared; the summary reports the method, which propagates into no cost term; input 3 is not acceptance evidence unless the real run states the same AL. Contract 3 stays unbuilt after #2574 measured the per-request gap; stage 4's exit cells state AL 3 on both runs instead. #1499's MTP cells, fed measured rates against unforced real runs, met the same gap; graded speculative cells now state their acceptance on both runs (D87). | 2026-09-19; revised 2026-10-14 (#952), 2026-11-02 (#2683), 2026-11-29 (#4296) |
+| D84.1 | **Proposed, pending a ruling:** a stated or record-read acceptance curve by verify-row context (`--acceptance-curve`), drawn per row in the simulated verify in place of the forced flag's rates, which the ATOM arguments still state; method `assumed` or `measured`; exploration, not acceptance evidence. | proposed 2026-12-16 (wuhuikx/LLM-Booster#953 item 2) |
 | D85 | No new cost form. Drop the separate decode form and price every step with the general one; non-speculative decode is the `N_Q = 1` case. | 2026-09-19 |
 | D86 | Draft weights are Class A; draft KV comes from ATOM's own pool declarations (`ModelRunner._sub_pool_specs`), and its layer count is never re-derived. | 2026-09-19; revised 2026-10-29 (#2437) |
 | D87 | A speculative throughput result is **conditional on its acceptance input**, and the run summary names its method. Mean AL and the accepted-count histogram are checked by tests of the plumbing, not graded per cell; per-step realisation and within-sequence correlation are **not reproduced and not claimed**. Schedule agreement is graded more loosely for speculative cells. Predicting acceptance itself is explicitly not attempted. A cell whose two runs state the same acceptance is acceptance evidence, and every graded speculative cell fixes its acceptance on both runs, the same length or rates on each side; per-request acceptance then needs no model. #1499's MTP cells, which ran unforced, keep the per-request acceptance gap as their TPOT residual and are superseded by #4296's forced reruns in M3: DPA MTP1 at `0.75`, TP MTP3 at `0.73,0.42,0.17`. | 2026-09-19; revised 2026-11-02 (#2683), 2026-11-13 (#3345), 2026-11-29 (#4296) |

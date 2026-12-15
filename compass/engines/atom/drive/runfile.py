@@ -166,6 +166,44 @@ def add_arguments(parser) -> None:
         "--select-serve", action=argparse.BooleanOptionalAction, default=True
     )
     parser.add_argument("--rare-full-gc", action="store_true")
+    parser.add_argument(
+        "--acceptance-curve",
+        dest=run.ACCEPTANCE_CURVE,
+        metavar="FILE",
+        help="the forced acceptance by verify-row context (runner.acceptance_curve)",
+    )
+
+
+def acceptance_curve(args, *atom_args) -> dict | None:
+    """The curve file ``--acceptance-curve`` names, checked, with its digest,
+    for the run file; None without one. It replaces, in the simulated verify,
+    the forced acceptance ATOM's arguments state, so each of `atom_args` that
+    drafts must state one and draft a width the curve holds; and it refuses
+    beside ``--acceptance-record``, another input for the same draws."""
+    from compass.engines.atom.runner.acceptance_curve import load, resolved
+
+    path = getattr(args, run.ACCEPTANCE_CURVE, None)
+    if path is None:
+        return None
+    if getattr(args, "acceptance_record", None):
+        raise ValueError(
+            "--acceptance-curve and --acceptance-record each give the draws their "
+            "acceptance; name one"
+        )
+    doc = load(path)
+    for words in atom_args:
+        engine = _engine_args(words)
+        if not engine.method:
+            continue
+        knobs = ("rate", "length", "rates")
+        if all(getattr(engine, f"spec_decode_acceptance_{k}") is None for k in knobs):
+            raise ValueError(
+                f"--acceptance-curve {path} replaces the forced acceptance ATOM's "
+                "arguments state, and they state none; pass "
+                "--spec-decode-acceptance-length, -rate or -rates as well"
+            )
+        resolved(doc, engine.num_speculative_tokens)
+    return doc
 
 
 def spec(args, store: ArtifactStore, across: bool = False):
@@ -386,6 +424,8 @@ def _built(args, atom_args, across: bool, instances=None) -> tuple[dict, dict]:
     for name in ("lmcache", "lmcache_offload", "mooncake_store"):
         if entry := getattr(args, name, None):
             out[name] = json.loads(Path(entry).read_text())
+    if (curve := acceptance_curve(args, atom_args)) is not None:
+        out[run.ACCEPTANCE_CURVE] = curve
     # A pipeline above one stage: its width, which each stage's LP names.
     if (pp := _engine_args(atom_args).pipeline_parallel_size) > 1:
         out["pipeline_parallel_size"] = pp
@@ -461,6 +501,8 @@ def prefill_decode(
     shard_headers.refuse(_engine_args(decode_args).model)
     across = kv_link == "inter_node"
     out, picked = _built(args, prefill_args, across, instances.get("prefill"))
+    if run.ACCEPTANCE_CURVE in out:  # the decode side verifies too
+        acceptance_curve(args, decode_args)
     if args.ids_by_ref is None:
         out[run.IDS_BY_REF] = one_host
     if run.PRICE_LIST in out:

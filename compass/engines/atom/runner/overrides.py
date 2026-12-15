@@ -2436,6 +2436,13 @@ class NonAllocatingRunner(
                     "acceptance, and this speculative config declares none; pass "
                     "--spec-decode-acceptance-length, -rate or -rates"
                 )
+            from compass.engines.atom.run import spec as run_file
+            from compass.engines.atom.runner.acceptance_curve import for_run
+
+            try:  # a run file's acceptance curve holds this draft width
+                for_run(run_file(), spec.num_speculative_tokens)
+            except ValueError as refused:
+                raise RunnerRefusal(str(refused)) from None
             drafts_on_meta()
         engram_tables_unread()
         stacked_experts_unloaded_on_meta()
@@ -2872,10 +2879,17 @@ class NonAllocatingRunner(
                 )
             spec, draws = _config_field(self, "speculative_config"), {}
             if spec is not None:  # one seeded stream per DP rank
+                from compass.engines.atom.run import spec as run_file
+                from compass.engines.atom.runner.acceptance_curve import for_run
+
                 draws = {
                     "rates": spec.synthetic_acceptance_rates,
                     "seed": self.config.parallel_config.data_parallel_rank,
                 }
+                # The run file's acceptance curve, if it holds one, by context.
+                curve = for_run(run_file(), spec.num_speculative_tokens)
+                if curve is not None:
+                    draws["curve"] = curve
             # Whether replies lag a step is ATOM's own processor's answer, read
             # rather than re-derived: off under PP, and off on a P/D producer
             # whose model keeps recurrent state.
