@@ -534,6 +534,7 @@ RUN_SWITCHES = (
     "COMPASS_NIC_MODEL",
     "COMPASS_STORE_OWNER_MODEL",
     "COMPASS_STORE_OWNER_MODEL_FORCE",
+    "COMPASS_RANK_SLOWDOWN",
 )
 LP_FILE, STEP_TABLE_FILE, SUMMARY_FILE = (
     "lp-{}.json",  # by LP name, or <lp>.<member> for a member

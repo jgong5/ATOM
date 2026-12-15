@@ -1396,6 +1396,34 @@ def start_on_host(runner: Any, rank: int, config: Any) -> None:
         shm_collectives.attach(get_dp_group().cpu_group)
 
 
+def rank_slowdown(runner: Any) -> float | None:
+    """This DP rank's factor from the rank-speed file `rank_speed.SLOWDOWN_ENV`
+    names, read at its first priced step; None where the switch is unset. A
+    file that states another number of ranks, a factor with no source, and a
+    pipeline instance, whose stages share a DP rank, are refused by name."""
+    from compass.cost import rank_speed
+
+    if "_rank_slowdown" not in vars(runner):
+        path = os.environ.get(rank_speed.SLOWDOWN_ENV)
+        got = None
+        if path:
+            if int(_config_field(runner, "pipeline_parallel_size") or 1) > 1:
+                raise RunnerRefusal(
+                    f"{rank_speed.SLOWDOWN_ENV} states a factor a DP rank, and "
+                    "a pipeline's stages share one: no factor a stage is defined"
+                )
+            pc = runner.config.parallel_config
+            try:
+                factors = rank_speed.load(path)
+                got = rank_speed.factor(
+                    factors, pc.data_parallel_rank, pc.data_parallel_size
+                )
+            except (OSError, ValueError) as refused:
+                raise RunnerRefusal(f"{rank_speed.SLOWDOWN_ENV}: {refused}") from None
+        vars(runner)["_rank_slowdown"] = got
+    return vars(runner)["_rank_slowdown"]
+
+
 def _config_field(runner: Any, name: str) -> Any:
     """A config field read with no default; a missing one is refused by name."""
     try:
@@ -3377,6 +3405,7 @@ def _group_step_seconds(
         StepCost,
         fold_seconds,
     )
+    from compass.cost.rank_speed import slowed
     from compass.cost.resolver import CostRefused, Refusal
     from compass.cost.shape import PrefillDuty
 
@@ -3459,6 +3488,9 @@ def _group_step_seconds(
         cost = backend.price(view)
         if not drafts:
             cost = StepCost(cost.terms, cost.treatments)
+        slowdown = rank_slowdown(runner)
+        if slowdown is not None:
+            cost = slowed(cost, slowdown)
         if period is not None and IDLE_DP_GROUP in cost.treatments:
             # `cost.IDLE_GROUP_PERIOD`: the step's whole period, its loop
             # after the device time, asking the host laws for nothing.
