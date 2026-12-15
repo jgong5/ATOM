@@ -15,8 +15,16 @@ so `(N-L)/(N-1)` of them cross. On a switched node both shares leave by the
 rank's one port in turn; on a fully connected node the in-node share moves
 beside it. A group that straddles a node boundary unevenly, and a collective
 of no kind, send every byte across, as before.
+
+The hop's assumed rate is the slope of the 455 line's raw transfer curve
+across B0 trays, so its price stays at or below every raw point, and a TP8
+all-reduce across two trays at or below the 455 line's measured times, from
+5 rows to 28 MiB.
 """
 
+import json
+
+import numpy as np
 import pytest
 from test_spec_domain_hop import (
     B0,
@@ -41,6 +49,7 @@ from atom.compass.backends.work import (
     parts,
     reduce_scatter,
 )
+from atom.compass.fit import device
 from atom.compass.spec import MachineSpec
 
 DERATE = 0.58833
@@ -142,3 +151,66 @@ def test_a_tp8_step_term_carries_the_split():
     latency, seconds = comm(allreduce(8, 64 * 7168 * 2), spec)
     assert term.by_bound["comm.latency"] == pytest.approx(latency)
     assert term.by_bound["comm.transfer"] == pytest.approx(seconds)
+
+
+#: One GPU pair's raw write across B0 trays, one segment, one in flight:
+#: GB/s by MB (wuhuikx/LLM-Booster 716#issuecomment-7538473544). The 1 MB
+#: point, 60 GB/s, is the fit's 12 us fixed cost and is left out of the fit.
+RAW = {4: 271, 16: 624, 64: 929, 128: 1013, 256: 1059}
+VALUES = json.loads((device.ASSUMED / "mi455x-b0.json").read_text())["values"]
+
+
+def test_the_assumed_hop_rate_is_the_raw_curve_s_slope():
+    n = np.array([mb * 1e6 for mb in RAW])
+    t = n / np.array([gb * 1e9 for gb in RAW.values()])
+    (fixed, per_byte), *_ = np.linalg.lstsq(
+        np.vstack([np.ones_like(n), n]).T, t, rcond=None
+    )
+    fit = fixed + n * per_byte
+    assert np.abs(fit / t - 1).max() < 0.003
+    assert fixed == pytest.approx(11.2e-6, rel=0.01)
+    assert VALUES[f"{DOMAIN}.derate"]["value"] == pytest.approx(
+        1 / per_byte / PEAK, abs=1e-5
+    )
+
+
+def test_the_assumed_hop_prices_every_raw_point_at_or_below_its_time():
+    latency = VALUES[f"{DOMAIN}.link_latency_s"]["value"]
+    rate = PEAK * VALUES[f"{DOMAIN}.derate"]["value"]
+    for mb, gb in {1: 60, **RAW}.items():
+        n = mb * 1e6
+        assert latency + n / rate <= n / (gb * 1e9)
+    # Within 5% of the large writes, which the latency does not set.
+    for mb in (128, 256):
+        n = mb * 1e6
+        assert latency + n / rate > 0.95 * n / (RAW[mb] * 1e9)
+
+
+#: The 455 line's TP8 all-reduce across two B0 trays, in us, by buffer bytes
+#: (crusoe agent_taskforce plan/k31_t1/OPT_REGISTRY.md, 2026-12-15): the
+#: o_proj and its all-reduce in one launch at 5 / 8 / 20 / 40 rows of 7168
+#: bf16, and aiter's custom all-reduce over symm_mem at 14 / 21 / 28 MiB.
+ROWS_US = ((5, 7.4), (8, 7.7), (20, 9.1), (40, 11.4))
+MIB_US = ((14, 43.0), (21, 58.0), (28, 66.0))
+MEASURED_TP8 = {
+    **{rows * 7168 * 2: us for rows, us in ROWS_US},
+    **{mib << 20: us for mib, us in MIB_US},
+}
+
+
+def test_the_tp8_all_reduce_across_trays_prices_at_or_below_every_measured_time():
+    document = with_hop(
+        link_latency_s=VALUES[f"{DOMAIN}.link_latency_s"]["value"],
+        link_bandwidth_bytes_per_s=PEAK,
+        derate=VALUES[f"{DOMAIN}.derate"]["value"],
+    )
+    spec = MachineSpec.from_mapping(document)
+    for nbytes, us in MEASURED_TP8.items():
+        assert sum(comm(allreduce(8, nbytes), spec)) <= us * 1e-6
+    # Every byte across, at the 256 MB point's rate, would grow faster than
+    # the measured all-reduce does from 14 to 28 MiB and pass it near 150 MB;
+    # the split grows slower.
+    lo, hi = 14 << 20, 28 << 20
+    slope = (MEASURED_TP8[hi] - MEASURED_TP8[lo]) * 1e-6 / (hi - lo)
+    split = sum(comm(allreduce(8, hi), spec)) - sum(comm(allreduce(8, lo), spec))
+    assert 1.75 / (PEAK * DERATE) > slope > split / (hi - lo)

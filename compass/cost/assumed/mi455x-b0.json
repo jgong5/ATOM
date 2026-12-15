@@ -20,8 +20,8 @@
       "source": "crusoe armory card price-the-boundary-first.md (2026-12-15): one-way line latency across B0 trays, 6.2 to 7.9 us; the midpoint, so the 0.8x and 1.2x latency band (5.64 to 8.46 us) spans the measured range"
     },
     "interconnect.intra_domain.derate": {
-      "value": 0.58833,
-      "source": "wuhuikx/LLM-Booster 716#issuecomment-7538473544: the UALoE fabric moves 1,059 GB/s per GPU pair across trays at 256 MB, over the 1.8 TB/s datasheet rate (890#issuecomment-7371895357 reads ~1.07 TB/s at 256 MB)"
+      "value": 0.61698,
+      "source": "wuhuikx/LLM-Booster 716#issuecomment-7538473544: one GPU pair's raw write across B0 trays, one segment, reads 271, 624, 929, 1,013 and 1,059 GB/s at 4, 16, 64, 128 and 256 MB; a fixed cost plus bytes over a rate fits all five within 0.3%, at 11.2 us and 1.1106 TB/s, over the 1.8 TB/s datasheet rate. The rate, not the 256 MB point's 1,059 GB/s, which holds the fixed cost: with the 7.05 us hop latency the point would price the 256 MB write 2.9% above its time. Four pairs at once read 4,408 GB/s, 1.10 TB/s a pair (same comment); 890#issuecomment-7371895357 reads ~1.07 TB/s at 256 MB"
     },
     "device.memory.bandwidth_derate_curve": {
       "cap": 0.75536,
