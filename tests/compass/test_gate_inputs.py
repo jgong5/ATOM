@@ -119,7 +119,8 @@ for name in files:
 
 
 def _tree(tmp_path, line=LINE):
-    """A tree of this tree's scripts and `atom`, its list holding `line`."""
+    """A tree of this tree's scripts, `atom` and `compass`, its list holding
+    `line`."""
     root = tmp_path / "ATOM"
     shutil.copytree(
         REPO / "scripts" / "compass",
@@ -127,6 +128,7 @@ def _tree(tmp_path, line=LINE):
         ignore=shutil.ignore_patterns("__pycache__"),
     )
     (root / "atom").symlink_to(REPO / "atom")
+    (root / "compass").symlink_to(REPO / "compass")
     (root / "scripts" / "compass" / "gate_inputs.txt").write_text(line + "\n")
     return root
 

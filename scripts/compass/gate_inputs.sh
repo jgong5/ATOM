@@ -9,7 +9,7 @@
 #                              file its line lists, at its revision (hf download),
 #                              and, where those files hold the shard index, each
 #                              shard it names as its header alone
-#                              (atom/compass/drive/shard_headers.py).
+#                              (compass/engines/atom/drive/shard_headers.py).
 #                              An input already built from its line is kept, so a
 #                              rerun resumes; one built from another is rebuilt.
 #   gate_inputs.sh check DIR   prints <variable>=DIR/<repository> for each input,

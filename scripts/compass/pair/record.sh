@@ -17,13 +17,13 @@
 #      drained, every instance's atom:requests_running and
 #      atom:requests_waiting at 0, and its JIT gate, OUT/RECORD/jit_<point>.txt,
 #      each compile the servers' JIT roots took since the point began
-#      (atom/compass/drive/aiter_jit.py::builds_since), whose point fit.sh
+#      (compass/engines/atom/drive/aiter_jit.py::builds_since), whose point fit.sh
 #      leaves out of every fit when it names one;
 #   5. the deployment stopped, and the record's check, OUT/RECORD/check.txt:
 #      each instance at this tree's source, clean, as run.json states it (a
 #      checkout's tree, a snapshot's commit), and ATOM digest; its engine
 #      key the one its side's arguments resolve on its cards' arch under its
-#      variables (atom/compass/drive/run.py::side_vars); each decode rank's
+#      variables (compass/engines/atom/drive/run.py::side_vars); each decode rank's
 #      mean acceptance length within 0.05 of a forced one; and no point's
 #      request without a response id.
 # A point `c<C>:<S>` is the agentx workload at concurrency C for S graded
@@ -195,7 +195,7 @@ done
 log "stopping the deployment"
 kill -TERM $deploy
 wait $deploy || fail "deploy.sh exited $? as it stopped; see $D/deploy.log"
-digest=$(cd "$ROOT" && python3 "$HERE/digest.py" atom atom/compass/run/__init__.py) || fail "no ATOM digest of $ROOT"
+digest=$(cd "$ROOT" && python3 "$HERE/digest.py" atom compass/engines/atom/run/__init__.py) || fail "no ATOM digest of $ROOT"
 python3 - "$D" "$digest" "${pts[@]}" >"$D/check.txt" <<'EOF' || fail "the record's check; see $D/check.txt"
 import json
 import os

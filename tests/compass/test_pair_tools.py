@@ -198,7 +198,7 @@ def test_mk_admit_params_provenance(tmp_path):
         "fit_loop.py": sha(TOOLS / "fit_loop.py"),
     }
     shipped = json.loads(
-        (ROOT / "atom/compass/admit_params/dsv41_cal2.json").read_text()
+        (ROOT / "compass/engines/atom/admit_params/dsv41_cal2.json").read_text()
     )
     assert list(got) == list(shipped)  # the shipped file's layout, key for key
 
@@ -416,7 +416,7 @@ def test_pwfit_params_line(tmp_path):
         "phase2_s": 0.000629762,
         "phase2_per_token_s": 8.800349e-09,
     }
-    src = (ROOT / "atom/compass/run/__init__.py").read_text()
+    src = (ROOT / "compass/engines/atom/run/__init__.py").read_text()
     node = next(
         n
         for n in ast.parse(src).body
@@ -442,7 +442,7 @@ def test_digest_is_the_trees_atom_digest():
         sys.executable,
         TOOLS / "digest.py",
         "atom",
-        "atom/compass/run/__init__.py",
+        "compass/engines/atom/run/__init__.py",
         cwd=ROOT,
     ).stdout.strip()
     assert got == atom_digest()

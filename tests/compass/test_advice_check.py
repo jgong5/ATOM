@@ -88,7 +88,8 @@ while True:
     time.sleep(0.1)
 """
 REFUSED = (
-    "atom.compass.runner.overrides.RunnerRefusal: -tp 8 starts 1 workers under "
+    "compass.engines.atom.runner.overrides.RunnerRefusal: -tp 8 starts 1 workers "
+    "under "
     "--fake-eplb, and a runner on the host builds its TP group from the ranks "
     "that start."
 )
