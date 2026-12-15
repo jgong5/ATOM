@@ -38,9 +38,8 @@ flag, a departure's reason, its basis, its deployment, its Store's entry or
 its topology apart, or an argument both fixed and varying with the concurrency;
 a candidate that names no basis; a single-node candidate given a side or a
 topology; a ``pd`` candidate given a topology or on a workload whose ``select``
-is not ``agentx``; ``per_concurrency`` on a shape with, or under ``pd`` able to
-size, more than one instance of a side; a space with no ``slo`` and no ``pd``
-candidate; an empty expansion; and more offloading points than `LMCACHE_PORTS` holds. An
+is not ``agentx``; ``per_concurrency`` on a shape with more than one instance
+of a side, or on ``pd``; a space with no ``slo`` and no ``pd`` candidate; an empty expansion; and more offloading points than `LMCACHE_PORTS` holds. An
 excluded combination is never judged.
 """
 
