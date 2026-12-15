@@ -138,7 +138,7 @@ UNSCANNED_ROOTS: tuple[tuple[str, str], ...] = (
         "quantized layers inside the forward pass the simulated runner replaces",
     ),
     (
-        "atom/utils/clock.py",
+        "compass/core/runtime.py",
         (
             "the simulated clock's client: its waits are how a grant reaches "
             "an LP, the mechanisms the inventory assigns, not sites they apply to"

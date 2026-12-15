@@ -2,8 +2,9 @@
 """A simulated run's Prometheus series, each LP's on its own clock.
 
 Each engine LP, or DP member, and each frontend LP samples the instruments its
-own processes hold at ATOM's metrics timer: an engine just before its loop
-calls ``utility_handler.push_metrics``, from its own process's and its
+own processes hold at ATOM's metrics timer, from the start of its run
+(`observe`, an observer of its runtime's lifecycle): an engine just before its
+loop calls ``utility_handler.push_metrics``, from its own process's and its
 workers' multiprocess files (`sample_engine`); a frontend just after its
 refresh calls `AtomMetricsExporter.update`, from the families the exporter's
 snapshot collector renders and its own process's files (`sample_frontend`).
@@ -23,6 +24,7 @@ which replaces a point at that instant (`Sampler.final`).
 import functools
 import glob
 import gzip
+import math
 import os
 from array import array
 from pathlib import Path
@@ -33,7 +35,7 @@ from prometheus_client.multiprocess import MultiProcessCollector
 from prometheus_client.openmetrics.exposition import ALLOWUTF8, generate_latest
 from prometheus_client.samples import Sample
 
-from atom.utils import clock
+from compass.core import runtime
 
 #: Each family a sampler writes, by the kind of LP whose sampler writes it, with
 #: the class of its value: ``S`` state read when sampled, ``E`` a tally of
@@ -114,7 +116,7 @@ class Sampler:
         the timer's read. Refused, as a reason of the LP's hand-in, when
         collecting moved the clock or called it."""
         rt = self.rt
-        if not rt.in_run or clock.installed() is not rt:
+        if not rt.in_run or runtime.installed() is not rt:
             return
         self.read = collect
         self._take(collect, rt.now)
@@ -206,20 +208,21 @@ def _merged(pids) -> list:
     return list(MultiProcessCollector.merge(files))
 
 
-def sample_engine(sampler: Sampler, engine_core) -> None:
-    """Have `engine_core` sample its own process's and its workers' files just
-    before each ``push_metrics`` its loop calls, which sets off its workers'
-    polls without waiting for them."""
-    handler = engine_core.utility_handler
-    push = handler.push_metrics
-    pids = [os.getpid(), *(p.pid for p in engine_core.runner_mgr.procs)]
+def sample_engine(sampler: Sampler) -> None:
+    """Have this process's engine sample its own process's and its workers'
+    files just before each ``push_metrics`` its loop calls, which sets off its
+    workers' polls without waiting for them."""
+    from atom.model_engine.engine_utility import EngineUtilityHandler
+
+    push = EngineUtilityHandler.push_metrics
 
     @functools.wraps(push)
-    def pushed(*args, **kwargs):
+    def pushed(self, *args, **kwargs):
+        pids = [os.getpid(), *(p.pid for p in self.runner_mgr.procs)]
         sampler.sample(lambda: _merged(pids))
-        return push(*args, **kwargs)
+        return push(self, *args, **kwargs)
 
-    handler.push_metrics = pushed
+    EngineUtilityHandler.push_metrics = pushed
 
 
 def sample_frontend(sampler: Sampler) -> None:
@@ -238,3 +241,27 @@ def sample_frontend(sampler: Sampler) -> None:
         sampler.sample(lambda: [*snapshot_families.collect(), *_merged([pid])])
 
     AtomMetricsExporter.update = updated
+
+
+def observe(rt, kind: str, role: str, instance: str, lp: str, out: Path) -> None:
+    """Observe LP runtime `rt`'s lifecycle for the series of its `kind` LP,
+    ``frontend`` or ``engine``, labelled for `role` and `instance` (`Sampler`):
+    at the start of its run, sample at ATOM's metrics timer from then on
+    (`sample_frontend`, `sample_engine`); before its last hand-in, sample once
+    more at its last finite clock, or the clock it held before its ``+inf``
+    grant, and write the series to `FILE` for hand-in name `lp` in `out`. A
+    final sample that raises fails the run, the series written first."""
+    sampler = Sampler(rt, kind, role, instance)
+    hook = {"frontend": sample_frontend, "engine": sample_engine}[kind]
+    rt.observe(runtime.START, lambda rt: hook(sampler))
+
+    def hand_in(rt) -> None:
+        t = rt.now if rt.now < math.inf else rt.before_inf
+        try:
+            sampler.final(t)
+        except Exception as e:
+            raise RuntimeError(f"metrics:{lp} final sample at {t} raised {e!r}") from e
+        finally:
+            sampler.write(out, lp)
+
+    rt.observe(runtime.HAND_IN, hand_in)

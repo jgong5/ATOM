@@ -475,7 +475,7 @@ installed, which A2 forbids. The environment variables keep their names (`ATOM_C
 `ATOM_COMPASS_CLOCK_ENDPOINT`): the CLI stays compatible.
 
 **LP lifecycle observers.** `LPRuntime.observe(event, fn)` registers `fn(runtime)` for
-one of three events: `start` (the LP's first grant), `step` (before each step the owner
+one of three events: `start` (as the LP enters its run), `step` (before each step the owner
 takes) and `hand_in` (before the final hand-in of a client run's summary). Observers run
 in registration order; an observer's exception fails the run (fail fast). The four direct
 calls in `atom/compass/run/__init__.py` (`metrics.Sampler` with
