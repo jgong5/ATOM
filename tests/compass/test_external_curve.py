@@ -13,6 +13,7 @@ file's key, `run.runner` installs exactly what it did: the roofline, alone.
 
 import copy
 import json
+import re
 
 import pytest
 from test_backend_step_roofline import roofline
@@ -206,7 +207,7 @@ def test_kinds():
     ],
 )
 def test_a_document_that_does_not_read_refuses_naming_the_field(broken, named):
-    with pytest.raises(CurveRefusal, match=named.replace("(", r"\(").replace("[", r"\[")):
+    with pytest.raises(CurveRefusal, match=re.escape(named)):
         read(broken)
 
 
@@ -276,7 +277,7 @@ def test_a_curve_of_this_side_that_does_not_fit_the_process_refuses(
     held, applies, run, alone, named
 ):
     run = {**run, KEY: document(curve(applies_to={**APPLIES, **applies}))}
-    with pytest.raises(ValueError, match=named.replace("(", r"\(").replace("[", r"\[")):
+    with pytest.raises(ValueError, match=re.escape(named)):
         external_curves.install(run, Config(), Machine(), roofline(), alone)
 
 
