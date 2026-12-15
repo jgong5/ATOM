@@ -438,7 +438,12 @@ def prefill_decode(
     `kv_link`, ``intra_node`` for two instances on one node whose KV moves
     over the GPUs' own links and ``inter_node`` across two, or on one node
     whose KV crosses the network (`deploy.sh --kv-over-network`: Mooncake's
-    RDMA through the NICs, or TCP), which alone reads ``--network``. Its hops are
+    RDMA through the NICs, or TCP), which alone reads ``--network``; or
+    ``intra_domain`` for two instances on two nodes of one scale-up domain
+    whose KV crosses the fabric's hop between them (`deploy.sh
+    --kv-over-fabric`: MoRIIO's ``fabric`` write mode on MI455X's trays),
+    which reads no network and refuses a spec that does not state that hop,
+    naming its field (`kv.transfer.TransferModel.from_spec`). Its hops are
     the prefill side's host entry's, its ``decode_hops`` the decode side's,
     each side's config resolved from its arguments as deploy.sh starts its
     instance, with its KV role on the simulated connector
@@ -461,6 +466,12 @@ def prefill_decode(
     shard_headers.refuse(_engine_args(decode_args).model)
     across = kv_link == "inter_node"
     out, picked = _built(args, prefill_args, across, instances.get("prefill"))
+    if kv_link == "intra_domain":
+        from compass.engines.atom.kv.transfer import Scope, TransferModel
+
+        # Read as each engine's connector reads it, so a spec without the
+        # hop refuses before a server starts.
+        TransferModel.from_spec(run._machine(out), 1, Scope.INTRA_DOMAIN)
     if args.ids_by_ref is None:
         out[run.IDS_BY_REF] = one_host
     if run.PRICE_LIST in out:
@@ -524,6 +535,43 @@ def deployment(
         hop_in = run.hop(out, "ipc_s") if stated else run.HOP_FLOOR_S / 2
         out.setdefault("router_in_s", hop_in)
     return out
+
+
+def kv_link(over_network: bool, over_fabric: bool) -> str:
+    """The `kv_link` of a `deploy.sh run` on this node: ``inter_node`` under
+    ``--kv-over-network``, ``intra_domain`` under ``--kv-over-fabric``,
+    ``intra_node`` under neither; both refuse."""
+    if over_network and over_fabric:
+        raise ValueError(
+            "--kv-over-network prices the KV on the NICs and --kv-over-fabric on "
+            "the scale-up fabric's hop between two nodes: name one"
+        )
+    if over_network:
+        return "inter_node"
+    return "intra_domain" if over_fabric else "intra_node"
+
+
+def refuse_beside_fabric(kv_link: str, chunked: bool, early: bool) -> None:
+    """Refuse, on a KV link over the scale-up fabric (``intra_domain``), what
+    Mooncake's producer alone offers: a chunked transfer (`chunked`) and a
+    prefill's early answer (`early`). The fabric's connector, MoRIIO in its
+    ``fabric`` write mode, offers neither: ATOM offers early handoff from a
+    Mooncake producer only (api_server.py ``_early_handoff_endpoint``, here
+    and on ROCm/ATOM's ``k3-455-dev``)."""
+    if kv_link != "intra_domain":
+        return
+    if chunked:
+        raise ValueError(
+            "--kv-over-fabric prices MoRIIO's fabric write, and the prefill's "
+            "enable_chunked_transfer is Mooncake's chunked transfer, which "
+            "MoRIIO does not run: drop it from PREFILL_KV_EXTRA"
+        )
+    if early:
+        raise ValueError(
+            f"--kv-over-fabric prices MoRIIO's fabric write, and a prefill that "
+            f"answers early is Mooncake's: ATOM offers early handoff from a "
+            f"Mooncake producer only. Run it with {EARLY_HANDOFF_ENV}=0"
+        )
 
 
 #: ATOM's switch for a prefill's early answer, on unless set off.

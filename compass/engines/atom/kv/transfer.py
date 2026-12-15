@@ -27,7 +27,12 @@ The numbers are as good as the document they came from. A spec's provenance
 says per value whether it came from a datasheet, was assumed or was probed. A
 probed RDMA link is
 `compass/cost/networks/crs005-013-ionic.json`, measured on the rails between
-two MI355X nodes; its provenance names the bench and the run.
+two MI355X nodes; its provenance names the bench and the run. MI455X B0's
+hop between trays is assumed from the 455 line's measurements
+(`compass/cost/assumed/mi455x-b0.json`). A MoRIIO fabric write also pays
+about 5 us a segment, a contiguous block run of one region or one state
+tensor (716#issuecomment-7538473544), which no link field states: a write
+here pays the link's latency once.
 
 It charges the same duration to both ends of the same wire. A push and a pull
 of the same blocks cost the same here, which is a claim about the fabric being
@@ -37,7 +42,9 @@ Writes on one `Link` move one at a time, in arrival order. A link's first
 write that moves bytes also pays the link's one-off setup, when the spec
 declares one; a write that moves no block and no slot makes no transfer call
 and pays none. Writes on different links do not contend, even where real ones
-share a rail or a NIC, so writes that fan in on one are each priced at a lone
+share a rail or a NIC (on MI455X's UALoE fabric four tray pairs writing at
+once moved 4,408 GB/s, four times one pair's 1,059 GB/s at 256 MB,
+wuhuikx/LLM-Booster 716#issuecomment-7538473544), so writes that fan in on one are each priced at a lone
 writer's rate -- unless the link states a NIC's bandwidth
 (`nic_bandwidth_bytes_per_s`, opt-in): then the writes into one NIC share it
 (`SharedNic`), each rank pair's first write still paying the setup. On a recorded 1P1D run at c=256 (#3720), a write alone on its
@@ -85,11 +92,18 @@ class Scope(enum.Enum):
     """Which side of the node boundary a transfer crosses.
 
     The spec carries a latency and a bandwidth for each, and they differ by
-    enough that picking the wrong one is not a small error.
+    enough that picking the wrong one is not a small error. `INTRA_DOMAIN` is
+    a transfer between two nodes of one scale-up domain, over the fabric's hop
+    between them (``interconnect.intra_domain``): MI455X's trays on UALoE,
+    where MoRIIO's ``fabric`` write mode moves the KV and no NIC is crossed.
+    Its block states a latency, a peak and a derate and nothing else, so its
+    transfers pay no setup, share no NIC and move a state slot at the link's
+    rate.
     """
 
     INTRA_NODE = "intra_node"
     INTER_NODE = "inter_node"
+    INTRA_DOMAIN = "intra_domain"
 
 
 #: The link fields of `ServeModel`, every one stated or none (opt-in).

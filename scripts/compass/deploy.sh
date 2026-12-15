@@ -152,7 +152,15 @@
 # GPUs' intra-node links, so an 8-GPU node holding both instances (an MI355X's,
 # 1P1D at DPA4 a side) prices its KV on --network's link, as a measured or
 # assumed network file states it. run.json names where the decode ran,
-# `across_nodes`, apart from `kv_link`. KV_EXTRA, a JSON object, is merged into
+# `across_nodes`, apart from `kv_link`. --kv-over-fabric, among <flags>, keeps
+# both instances on this node and makes the KV link intra_domain: two nodes of
+# one scale-up domain whose KV crosses the fabric's hop between them
+# (MoRIIO's fabric write mode on MI455X's trays), priced on the spec's
+# interconnect.intra_domain, which a spec without it refuses naming the field;
+# it reads no --network, and refuses beside --kv-over-network, --on and
+# record, which deploys Mooncake, and with a chunked transfer or a prefill
+# that answers early, which Mooncake's producer alone offers
+# (runfile.refuse_beside_fabric). KV_EXTRA, a JSON object, is merged into
 # each real instance's Mooncake kv config, such as '{"protocol": "tcp"}' on a
 # node with no RDMA HCA; a simulated instance's connector takes none.
 # PREFILL_KV_EXTRA and DECODE_KV_EXTRA, JSON objects, are merged into that
@@ -226,7 +234,7 @@ ROOT=$(compass_tree_root) || exit $?
 ARGV=("$0" "$@")
 (($# >= 2)) && [[ $1 != -* ]] || bad "no OUT"
 [[ $2 == run || $2 == record || $2 == export ]] || bad "the command after OUT is run or record, or export to write a bundle"
-OUT=$1 cmd=$2 state=flags seen= head=0 KV_OVER_NETWORK=0
+OUT=$1 cmd=$2 state=flags seen= head=0 KV_OVER_NETWORK=0 KV_OVER_FABRIC=0
 shift 2
 BUNDLE=(python3 -c 'import sys; from atom.compass.drive.bundle import deploy; deploy(sys.argv[1:])')
 # run --bundle B: the bundle's check, which then runs this script with the words
@@ -264,7 +272,7 @@ while (($#)); do
         shift
     else
         case $state$head in
-        flags0) [[ $1 == --kv-over-network ]] && KV_OVER_NETWORK=1 || flags+=("$1") ;;
+        flags0) case $1 in --kv-over-network) KV_OVER_NETWORK=1 ;; --kv-over-fabric) KV_OVER_FABRIC=1 ;; *) flags+=("$1") ;; esac ;;
         prefill0 | decode0) push "atom_$i" "$1" ;;
         prefill1 | decode1) push "own_$i" "$1" ;;
         router0) router+=("$1") ;;
@@ -297,6 +305,8 @@ if [[ $cmd != record ]]; then
     [[ -z $why ]] || bad "$why"
 fi
 [[ ${COMPASS_ROUTER_SEED_FROM_ORDER:-0} =~ ^[01]$ ]] || bad "COMPASS_ROUTER_SEED_FROM_ORDER=$COMPASS_ROUTER_SEED_FROM_ORDER is not 0 or 1"
+((!KV_OVER_NETWORK || !KV_OVER_FABRIC)) || bad "--kv-over-network prices the KV on the NICs and --kv-over-fabric on the scale-up fabric's hop between two nodes: name one"
+[[ $cmd != record ]] || ((!KV_OVER_FABRIC)) || bad "--kv-over-fabric prices a simulated KV on the scale-up fabric, and record starts each instance on Mooncake, which moves the KV through the NICs: this script deploys no connector that writes over the fabric"
 if [[ $cmd == export ]]; then
     ((!any_on)) || fail "export refuses --on: --kv-over-network prices the KV on --network's link on one node, and a variable one side alone runs under goes in that side's variables, PREFILL_ENV or DECODE_ENV, or its instances' --env"
     compass_env "$ROOT"
@@ -310,7 +320,7 @@ if [[ $cmd == export ]]; then
         handed+=("${sides[i]}" ${#words[@]} "${words[@]}")
         unset -n own envs
     done
-    exec "${BUNDLE[@]}" export "$OUT" "$KV_OVER_NETWORK" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${#router[@]}" "${router[@]}" "${handed[@]}"
+    exec "${BUNDLE[@]}" export "$OUT" "$( ((KV_OVER_FABRIC)) && echo fabric || echo "$KV_OVER_NETWORK")" "${#flags[@]}" "${flags[@]}" "${#prefill[@]}" "${prefill[@]}" "${#decode[@]}" "${decode[@]}" "${#router[@]}" "${router[@]}" "${handed[@]}"
 fi
 for path in "$(realpath -m "$OUT")" "$ROOT" "$PWD"; do
     ((!any_on)) || [[ $(printf %q "$path") == "$path" ]] || bad "--on's prefix may parse $path again, which a shell would split or expand"
@@ -323,7 +333,9 @@ PREFIX_S=${PREFIX_S:-60}
 KV_LINK=intra_node ACROSS_NODES=0
 ((!any_on)) || KV_LINK=inter_node ACROSS_NODES=1
 ((!KV_OVER_NETWORK)) || KV_LINK=inter_node
+((!KV_OVER_FABRIC)) || KV_LINK=intra_domain
 ((!ACROSS_NODES || !KV_OVER_NETWORK)) || bad "--kv-over-network keeps the decode on this node, and --on starts it on another"
+((!ACROSS_NODES || !KV_OVER_FABRIC)) || bad "--kv-over-fabric prices the KV on the fabric's hop with every instance started on this node, and --on starts one on another"
 for extra in KV_EXTRA PREFILL_KV_EXTRA DECODE_KV_EXTRA; do
     [[ -z ${!extra:-} ]] ||
         python3 -c 'import json, sys; assert isinstance(json.loads(sys.argv[1]), dict)' "${!extra}" 2>/dev/null ||
@@ -450,6 +462,8 @@ try:
         if args.ids_by_ref is None:
             run[compass_run.IDS_BY_REF] = False
     early = runfile.answers_early(stated, chunked)
+    # A KV over the fabric is MoRIIO's, which runs neither of Mooncake's.
+    runfile.refuse_beside_fabric(kv_link, chunked, early)
     if early:
         run[compass_run.KV_EARLY_HANDOFF] = True
         # Its table refuses what the run cannot serve, before any instance starts.

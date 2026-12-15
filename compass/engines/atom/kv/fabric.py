@@ -1107,6 +1107,13 @@ def check_entry(run: dict) -> Entry | None:
             "term would price nothing. A chunked run takes neither the NIC model "
             "nor the Store model's egress"
         )
+    if run.get("kv_link") == "intra_domain" and (nic or (store and engaged)):
+        raise FabricRefusal(
+            f"{NIC_ENV if nic else STORE_ENV} puts the P->D writes on the NICs, "
+            "and a KV over the scale-up fabric (kv_link intra_domain, deploy.sh "
+            "--kv-over-fabric) crosses none: a fabric run takes neither the NIC "
+            "model nor the Store model's egress"
+        )
     if store and engaged:
         Model(
             top,

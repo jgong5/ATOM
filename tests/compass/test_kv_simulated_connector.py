@@ -46,6 +46,10 @@ TICK = 1.0e-9
 #: Two link speeds, as spec peaks. The document's own derate turns each into
 #: what a transfer actually reaches.
 PEAKS = (64.0e9, 400.0e9)
+#: The links that may state a setup and a shared NIC: the node's and the
+#: network's. The scale-up domain's hop between nodes states neither
+#: (test_kv_over_fabric.py).
+NIC_LINKS = [Scope.INTRA_NODE, Scope.INTER_NODE]
 
 
 @pytest.fixture(scope="module")
@@ -246,7 +250,7 @@ def test_a_zero_block_write_leaves_the_setup_to_the_first_write_with_blocks():
     assert with_setup.start(1.0, 1) == without.start(1.0, 1) + 4.0
 
 
-@pytest.mark.parametrize("scope", list(Scope))
+@pytest.mark.parametrize("scope", NIC_LINKS)
 def test_the_setup_is_the_named_links_and_zero_when_absent(geometry, scope):
     document = copy.deepcopy(DOCUMENT)
     assert (
@@ -260,7 +264,7 @@ def test_the_setup_is_the_named_links_and_zero_when_absent(geometry, scope):
     assert (
         TransferModel.from_spec(spec, geometry.bytes_per_block, scope).setup_s == 0.01
     )
-    other = next(s for s in Scope if s is not scope)
+    other = next(s for s in NIC_LINKS if s is not scope)
     assert TransferModel.from_spec(spec, geometry.bytes_per_block, other).setup_s == 0
 
 
@@ -280,7 +284,7 @@ def test_a_link_that_states_no_nic_shares_none(geometry):
         SharedNic(model)
 
 
-@pytest.mark.parametrize("scope", list(Scope))
+@pytest.mark.parametrize("scope", NIC_LINKS)
 def test_the_nic_rate_is_the_named_links_and_attained_not_a_peak(geometry, scope):
     """The spec's number is used as stated: it is what writes reached together."""
     document = copy.deepcopy(DOCUMENT)
@@ -288,7 +292,7 @@ def test_the_nic_rate_is_the_named_links_and_attained_not_a_peak(geometry, scope
     spec = MachineSpec.from_mapping(document)
     model = TransferModel.from_spec(spec, geometry.bytes_per_block, scope)
     assert model.nic_bandwidth_bytes_per_s == 12e9
-    other = next(s for s in Scope if s is not scope)
+    other = next(s for s in NIC_LINKS if s is not scope)
     assert (
         TransferModel.from_spec(
             spec, geometry.bytes_per_block, other

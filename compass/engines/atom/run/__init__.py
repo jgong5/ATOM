@@ -256,8 +256,9 @@ A run file that also has ``router_s``, the router's per-request forward or
 null where no entry states it, describes a prefill-decode run over
 `prefill_decode_table`: its hops are prefill's, ``router_s`` among them, its
 ``decode_hops`` decode's ``ipc_s``, ``ipc_out_s`` and ``stream_s``, and
-``kv_link`` (``intra_node``
-or ``inter_node``) names the link its KV transfers are priced on. An optional
+``kv_link`` (``intra_node``, ``inter_node``, or ``intra_domain``, the
+scale-up fabric's hop between two nodes of one domain) names the link its KV
+transfers are priced on. An optional
 ``router_in_s`` makes the router the ``router`` LP, with that lookahead on each
 hop into it; it prices no work, so it is no server LP and hands nothing in.
 Its ``router`` entry, `router_binary`'s record of the binary that ran it, is

@@ -155,6 +155,8 @@ DEPLOYED = (
 )
 #: The words that start a deployment's instance or its router.
 MARKERS = ("--prefill", "--decode", "--router")
+#: `deploy.sh export`'s KV word, to the run flag it stands for.
+KV_OVER = {"0": [], "1": ["--kv-over-network"], "fabric": ["--kv-over-fabric"]}
 #: Why a replay's ``machine`` moves where its entries all resolve.
 MOVED = (
     "; machine moves with a datasheet, network file or committed platform "
@@ -184,7 +186,8 @@ def export(parser, args, atom_args) -> None:
 
 def export_deployment(b: Path, flags, sides: dict, router) -> None:
     """Write into `b` the bundle of the `deploy.sh run` deployment of the run
-    flags `flags`, ``--kv-over-network`` among them when given; its `sides`,
+    flags `flags`, ``--kv-over-network`` or ``--kv-over-fabric`` among them
+    when given; its `sides`,
     ``prefill`` and ``decode``, each its ATOM arguments and its instances' own
     words; and its router's arguments `router`."""
     refuser = f"deploy.sh {b} export"
@@ -324,7 +327,8 @@ def replay(parser_of, words, atom_args) -> tuple | None:
 def deploy(argv) -> None:
     """`deploy.sh`'s bundle commands, from the words the script hands them:
     ``export B KV`` and its words, counted, as `_handed` takes them, KV 1 for
-    ``--kv-over-network``; or ``replay D`` and the words after its ``run``,
+    ``--kv-over-network``, ``fabric`` for ``--kv-over-fabric``, 0 for
+    neither; or ``replay D`` and the words after its ``run``,
     which, once the bundle passes its check (`_deployment`), runs ``deploy.sh
     D run`` with the words and variables it replays, in place of this process.
     A refusal exits 1, naming it."""
@@ -333,7 +337,7 @@ def deploy(argv) -> None:
         if command == "export":
             over, *words = words
             flags, sides, router = _handed(words)
-            flags += ["--kv-over-network"] * int(over)
+            flags += KV_OVER[over]
             return export_deployment(Path(out), flags, sides, router)
         cut = words.index("--") if "--" in words else len(words)
         flags, atom_args = words[:cut], words[cut + 1 :]
@@ -437,14 +441,17 @@ def _deployed(args, sides: dict, router, refuser: str) -> dict:
             (name, lambda env=env: {**os.environ, **env})
             for name, env in zip(named, envs)
         ]
-    over = "inter_node" if args.kv_over_network else "intra_node"
+    over = runfile.kv_link(args.kv_over_network, args.kv_over_fabric)
     prefill, decode = sides["prefill"][0], sides["decode"][0]
     run = runfile.deployment(args, prefill, decode, over, instances, router)
-    if _chunked(os.environ):
+    chunked = _chunked(os.environ)
+    early = runfile.answers_early(instances, chunked)
+    runfile.refuse_beside_fabric(over, chunked, early)
+    if chunked:
         run[compass_run.KV_CHUNKED] = True
         if args.ids_by_ref is None:
             run[compass_run.IDS_BY_REF] = False
-    if runfile.answers_early(instances, _chunked(os.environ)):
+    if early:
         run[compass_run.KV_EARLY_HANDOFF] = True
     return run
 
@@ -463,10 +470,11 @@ def _own_env(words) -> dict:
 
 def _deploy_parser() -> argparse.ArgumentParser:
     """`deploy.sh run`'s parser of its run flags (`runfile.deployment_parser`),
-    with ``--kv-over-network``, which the script takes itself, and
-    ``--bundle``."""
+    with ``--kv-over-network`` and ``--kv-over-fabric``, which the script
+    takes itself, and ``--bundle``."""
     parser = runfile.deployment_parser()
     parser.add_argument("--kv-over-network", action="store_true")
+    parser.add_argument("--kv-over-fabric", action="store_true")
     parser.add_argument("--bundle", metavar="B")
     return parser
 
