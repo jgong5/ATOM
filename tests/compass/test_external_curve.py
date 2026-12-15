@@ -36,6 +36,7 @@ from compass.pricing.step.external_curve import (
     KEY,
     NAME,
     SPLIT,
+    CurveFallback,
     CurveRefusal,
     ExternalCurveBackend,
     kind_of,
@@ -141,6 +142,40 @@ def test_a_step_outside_the_hull_or_of_another_kind_falls_to_the_roofline_named(
 
     assert cost.seconds == roofline().price(view).seconds
     assert cost.fell_back and cost.refusals[0].source == NAME
+
+
+class ZeroDraftPart(Split):
+    """A roofline stand-in pricing one of its draft parts at 0 s, as the
+    roofline prices MiniMax-M3.1's DSpark markov head on gfx1250."""
+
+    def price(self, batch_view):
+        p = Provenance(Method.ANALYTICAL, "stand-in")
+        return StepCost(
+            (CostTerm("roofline.t", 1e-3, p),),
+            treatments=("uniform routing",),
+            draft_terms=(
+                CostTerm("roofline.d", 0.25e-3, p),
+                CostTerm("roofline.markov", 0.0, p),
+            ),
+        )
+
+
+def test_a_declined_step_keeps_a_zero_second_roofline_part_and_its_treatments():
+    floor = ZeroDraftPart()
+    with pytest.raises(ValueError, match="a refusal was priced at 0.0 s"):
+        StepFallbackBackend(ExternalCurveBackend(read(document()), floor), floor).price(
+            decode(2)
+        )
+
+    cost = CurveFallback(ExternalCurveBackend(read(document()), floor), floor).price(
+        decode(2)
+    )
+
+    assert cost.seconds == floor.price(decode(2)).seconds and cost.fell_back
+    markov = cost.draft_terms[1]
+    assert markov.seconds == 0.0 and not markov.provenance.refusals
+    assert cost.terms[0].refusals[0].source == NAME
+    assert cost.treatments == ("uniform routing",)
 
 
 def test_a_points_form_interpolates_between_its_points_and_two_hulls_split_a_kind():
@@ -258,7 +293,7 @@ def test_a_curve_of_this_side_installs_over_the_roofline(held):
 
     installed = external_curves.install(run, Config(), Machine(), floor, True)
 
-    assert isinstance(installed, StepFallbackBackend)
+    assert isinstance(installed, CurveFallback)
     assert isinstance(installed.first, ExternalCurveBackend)
     assert installed.roofline is floor and installed.first.roofline is floor
 
@@ -311,7 +346,7 @@ def test_run_runner_installs_this_process_s_curves_from_the_flag(monkeypatch, tm
     install(tmp_path, monkeypatch, run, r)
 
     assert run[KEY] == document(mine, other)
-    assert isinstance(r.compass_backend, StepFallbackBackend)
+    assert isinstance(r.compass_backend, CurveFallback)
     assert isinstance(r.compass_backend.first, ExternalCurveBackend)
     assert [c.name for c in r.compass_backend.first.curves] == ["d"]
 

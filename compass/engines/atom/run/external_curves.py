@@ -20,7 +20,12 @@ from __future__ import annotations
 
 import json
 
-from compass.pricing.step.external_curve import KEY, ExternalCurveBackend, read
+from compass.pricing.step.external_curve import (
+    KEY,
+    CurveFallback,
+    ExternalCurveBackend,
+    read,
+)
 
 #: The facts `applies_to` may state, each as `facts` reads it.
 FACTS = (
@@ -98,12 +103,10 @@ def mine(curves, held: dict) -> list:
 def install(run: dict, config, machine, roofline, alone: bool):
     """The backend a run prices with: `roofline` itself without `KEY` or with
     no curve for this process; else this process's curves over it, inside a
-    `StepFallbackBackend` over it. `alone` says the run file names no backend
+    `CurveFallback` over it. `alone` says the run file names no backend
     but the roofline. Refuses as the module says."""
     if KEY not in run:
         return roofline
-    from compass.pricing.roofline.step_roofline import StepFallbackBackend
-
     curves = mine(read(run[KEY]), facts(config, machine))
     if not curves:
         return roofline
@@ -123,4 +126,4 @@ def install(run: dict, config, machine, roofline, alone: bool):
             f"external curves {named} state a step period, host time included, "
             "and this run file's host laws charge host time beside it"
         )
-    return StepFallbackBackend(ExternalCurveBackend(curves, roofline), roofline)
+    return CurveFallback(ExternalCurveBackend(curves, roofline), roofline)
