@@ -361,15 +361,22 @@ def stubbed_external_kernel_modules():
         sys.modules.update(saved)
 
 
+def _atom_or_compass(name):
+    """A module of ATOM's or of Compass's top-level `compass` package, which
+    `atom.compass` also names."""
+    return name.split(".", 1)[0] in ("atom", "compass")
+
+
 @contextmanager
 def atom_under_stubs():
-    """`importlib.import_module` against the stand-ins. ATOM modules first
-    imported here are dropped again afterwards, and `atom.quant_spec`'s lazy
-    AITER names put back, so no later test sees them."""
+    """`importlib.import_module` against the stand-ins. ATOM's and Compass's
+    modules first imported here are dropped again afterwards, the packages
+    imported before get their namespaces back, and `atom.quant_spec`'s lazy
+    AITER names are put back, so no later test sees them."""
     existing_atom_modules = {
         name: module
         for name, module in sys.modules.items()
-        if name == "atom" or name.startswith("atom.")
+        if _atom_or_compass(name)
     }
     # A package imported before keeps what it picks up meanwhile (a lazily
     # cached export, a submodule attribute) unless its namespace is put back.
@@ -379,9 +386,7 @@ def atom_under_stubs():
             yield importlib.import_module
         finally:
             for name in list(sys.modules):
-                if (name == "atom" or name.startswith("atom.")) and (
-                    name not in existing_atom_modules
-                ):
+                if _atom_or_compass(name) and name not in existing_atom_modules:
                     sys.modules.pop(name, None)
             sys.modules.update(existing_atom_modules)
             for name, namespace in namespaces.items():
