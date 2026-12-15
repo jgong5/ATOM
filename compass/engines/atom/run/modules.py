@@ -1811,6 +1811,42 @@ def _mega(module, name, parent):
     return Module(name, "moe", dims, fmt, ranks, True, act=act, wire=(act, "bf16"))
 
 
+def _mega_v2(name, dims, fmt, ranks):
+    """MegaMoEGfx1250 over MoRI v2 (``ATOM_MORI_V2=1``), which runs every MoE
+    layer of an expert-parallel, data-parallel group whose all-to-all is
+    MoRI's (`FusedMoEMethodBase.maybe_make_prepare_finalize`), as the MI455X
+    lanes' Kimi-K3 decode and DeepSeek-V4.1 prefill and decode turn it on by
+    environment; or None if unclassified.
+
+    `dims` are `_moe`'s. Its settings are those `mori_v2_prepare_finalize`
+    read at import, as every rank agrees on them (`_launch_settings`): the
+    dispatch sends `MEGA_DISPATCH_WIRE`, which must be the expert products'
+    activation format (fp8 or fp4: a bf16 wire is unclassified); the combine
+    sends `ATOM_MEGA_COMBINE_WIRE` on a step some rank of the group
+    prefills, and bf16 on any other unless `ATOM_MEGA_DECODE_COMBINE_QUANT`
+    (`MoriV2PrepareAndFinalize.combine_wire_for_step`). The exchange runs in
+    the kernel (`fused`) when stage 1 is fused, which needs stage 2 fused and
+    a quantizing wire (`_MEGA_STAGE1_FUSED`); otherwise dispatch runs on
+    MoRI apart from the experts."""
+    from atom.model_ops.fused_moe import mori_v2_prepare_finalize as v2
+
+    dispatch, combine = v2._MEGA_DISPATCH_WIRE, v2._MEGA_COMBINE_WIRE
+    if dispatch not in ("fp8", "fp4") or combine not in ELEMENT_BYTES or not fmt:
+        return None
+    decode = combine if v2._MEGA_DECODE_COMBINE_QUANT else "bf16"
+    return Module(
+        name,
+        "moe",
+        dims,
+        fmt,
+        ranks,
+        bool(v2._MEGA_STAGE1_FUSED),
+        act=dispatch,
+        wire=(dispatch, decode),
+        prefill_wire=(dispatch, combine),
+    )
+
+
 def _moe(module, name, parent):
     """The routed experts and their exchange, or None if unclassified.
 
@@ -1841,7 +1877,8 @@ def _moe(module, name, parent):
     parallelism in any other layout are unclassified. So is a merged MoE on
     MegaMoE, or whose method sends its routed rows in a wire of its own
     (`routed_rows_wire`), and Ulysses SP's fold of its group, whose every
-    pass splits. MegaMoE's other layers are `_mega`'s.
+    pass splits. MegaMoE's other layers are `_mega`'s, and those MegaMoE runs
+    over MoRI v2 (``ATOM_MORI_V2``) `_mega_v2`'s.
     """
     from atom.distributed.pcp_utils import get_pcp_world_size, pcp_is_enabled
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
@@ -1899,9 +1936,10 @@ def _moe(module, name, parent):
         return Module(name, "moe", dims, fmt, group, fused, act=act, merged=merge > 1)
     from atom.model_ops.fused_moe.routed_rows import resolve_routed_rows_wire
 
-    mori = config.requested_all2all_backend in ("auto", "mori") and not (
-        envs.ATOM_DISABLE_MORI_EP or envs.ATOM_MORI_V2
-    )
+    on_mori = config.requested_all2all_backend in ("auto", "mori")
+    if on_mori and envs.ATOM_MORI_V2 and not envs.ATOM_DISABLE_MORI_EP:
+        return _mega_v2(name, dims, fmt, ranks)
+    mori = on_mori and not (envs.ATOM_DISABLE_MORI_EP or envs.ATOM_MORI_V2)
     # The method's routed-rows wire, as `_maybe_make_prepare_finalize` takes it.
     sent = sends or resolve_routed_rows_wire(
         module.moe_config.in_dtype, module.hidden_size

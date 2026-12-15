@@ -258,6 +258,10 @@ class Module:
     collective it joins, 1 for none; `fused` that the collective runs in the
     module's kernel; `layer` the decoder layer it sits in, -1 outside them;
     `wire` the formats a `moe`'s all-to-all dispatch and combine send;
+    `prefill_wire` the formats they send on a step some rank of its
+    data-parallel group prefills, where those differ from `wire` (MegaMoE
+    over MoRI v2 quantizes its combine on prefill steps alone), () for
+    `wire` on every step;
     `index` the format a `sparse_attention`'s or `block_sparse_attention`'s
     indexer scores at; `replay`
     the rows of each finishing request a replayed prefill runs it on, 0 for
@@ -296,6 +300,7 @@ class Module:
     act: str = ACT
     layer: int = -1
     wire: tuple[str, str] = (ACT, ACT)
+    prefill_wire: tuple[str, ...] = ()
     index: str = "fp8"
     replay: int = 0
     draft: int = 0
@@ -839,8 +844,11 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
         return gather, work, reduce_scatter(dp, rows * hidden * act)
     own = sum_tokens(view.requests)
     sent = own * hidden * ranks * (1 - comb(experts - local, k) / comb(experts, k))
-    dispatch = all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[0]])
-    return dispatch, work, all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[1]])
+    wire = m.wire
+    if m.prefill_wire and (view.prefill or view.group_prefills):
+        wire = m.prefill_wire
+    dispatch = all_to_all(ranks, sent * ELEMENT_BYTES[wire[0]])
+    return dispatch, work, all_to_all(ranks, sent * ELEMENT_BYTES[wire[1]])
 
 
 def _prefix(n: np.ndarray, ratio: int = 1, cap: int | None = None) -> np.ndarray:
