@@ -118,7 +118,7 @@ def checked(doc: dict, where: str = "the acceptance curve") -> dict:
         refuse(f"its method is {doc.get('method')!r}, not one of {METHODS}")
     for key in ("name", {"assumed": "assumed", "measured": "record"}[doc["method"]]):
         if not isinstance(doc.get(key), str) or not doc[key]:
-            refuse(f"a {doc['method']} curve states its {key}")
+            refuse(f"its method is {doc['method']!r}, and it states no {key}")
     sources = doc.get("sources")
     if not sources or not all(isinstance(s, str) and s for s in sources):
         refuse("it names no sources")

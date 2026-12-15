@@ -1,0 +1,231 @@
+{
+ "format": "compass.acceptance_curve/1",
+ "name": "kimi-k3-dspark-inferact-mi455",
+ "method": "assumed",
+ "assumed": "Inferact/Kimi-K3-DSpark @ cf6b8244 (MLA draft, no window) on MI455X B0 as the 455 line measured it at c192 (k=7). Lengths at k<7 are not measured by context: each bin's conditional rate is solved from its k=7 length and raised over k positions (geometric), which LLM-Booster#866 and #888 (k=7 -> 6 -> 5: -1.5..-4% tokens per forward) support. Contexts past 224K take the 208-224K bin. Lossless sampling on, as the S4/S5 recipe runs D (#874: +13% tokens per forward over greedy at c1024). Per position, one conditional acceptance rate (expand geometric): LLM-Booster#866 measured the K3 Inferact draft's survival P(N>=j) on a c192 D (lossless, k=7) at 0.743, 0.523, 0.363, 0.254, 0.174, 0.118, 0.076, i.e. 0.74, 0.70, 0.69, 0.70, 0.69, 0.68, 0.64 conditional; LLM-Booster#578 states ~0.67-0.70 conditional at k=4.",
+ "sources": [
+  "LLM-Booster#878 (12-02): acceptance by context, R11b, k=7, lossless + block verify; the Inferact draft collapses past ~120K (trained at <= 32K, TorchSpec max_seq_length 32768)",
+  "LLM-Booster#888 comment 7430902227 (12-05): tokens per forward by context at k=7, R11b (Inferact, no window) and R13 (RadixArk, no window), full 2x613 windows",
+  "LLM-Booster#866 comment 7401948223: per-position survival at k=7, c192 D, lossless",
+  "Cross-checks at k=4: LLM-Booster#893 comment 7438589477, PD1204C c1024 Inferact lossless 2.92-3.23 tokens per forward by 5-minute bucket (contexts ~26-46K); LLM-Booster#578 R1b c192 RadixArk 3.00 tokens per forward (12-11)"
+ ],
+ "axis": "context_tokens",
+ "curves": [
+  {
+   "draft_tokens": 4,
+   "expand": "geometric",
+   "bins": [
+    {
+     "below": 16384,
+     "length": 3.3663
+    },
+    {
+     "below": 49152,
+     "length": 2.8351
+    },
+    {
+     "below": 81920,
+     "length": 3.2807
+    },
+    {
+     "below": 98304,
+     "length": 3.2915
+    },
+    {
+     "below": 114688,
+     "length": 3.1199
+    },
+    {
+     "below": 131072,
+     "length": 2.9087
+    },
+    {
+     "below": 147456,
+     "length": 2.1782
+    },
+    {
+     "below": 163840,
+     "length": 1.9188
+    },
+    {
+     "below": 180224,
+     "length": 1.5511
+    },
+    {
+     "below": 196608,
+     "length": 1.4749
+    },
+    {
+     "below": 212992,
+     "length": 1.4556
+    },
+    {
+     "below": null,
+     "length": 1.2992
+    }
+   ]
+  },
+  {
+   "draft_tokens": 5,
+   "expand": "geometric",
+   "bins": [
+    {
+     "below": 16384,
+     "length": 3.6954
+    },
+    {
+     "below": 49152,
+     "length": 3.0176
+    },
+    {
+     "below": 81920,
+     "length": 3.5836
+    },
+    {
+     "below": 98304,
+     "length": 3.5977
+    },
+    {
+     "below": 114688,
+     "length": 3.3762
+    },
+    {
+     "below": 131072,
+     "length": 3.1092
+    },
+    {
+     "below": 147456,
+     "length": 2.2373
+    },
+    {
+     "below": 163840,
+     "length": 1.9482
+    },
+    {
+     "below": 180224,
+     "length": 1.5571
+    },
+    {
+     "below": 196608,
+     "length": 1.4785
+    },
+    {
+     "below": 212992,
+     "length": 1.4587
+    },
+    {
+     "below": null,
+     "length": 1.2998
+    }
+   ]
+  },
+  {
+   "draft_tokens": 6,
+   "expand": "geometric",
+   "bins": [
+    {
+     "below": 16384,
+     "length": 3.959
+    },
+    {
+     "below": 49152,
+     "length": 3.1475
+    },
+    {
+     "below": 81920,
+     "length": 3.8221
+    },
+    {
+     "below": 98304,
+     "length": 3.8393
+    },
+    {
+     "below": 114688,
+     "length": 3.5714
+    },
+    {
+     "below": 131072,
+     "length": 3.2546
+    },
+    {
+     "below": 147456,
+     "length": 2.2709
+    },
+    {
+     "below": 163840,
+     "length": 1.9628
+    },
+    {
+     "below": 180224,
+     "length": 1.5592
+    },
+    {
+     "below": 196608,
+     "length": 1.4796
+    },
+    {
+     "below": 212992,
+     "length": 1.4597
+    },
+    {
+     "below": null,
+     "length": 1.3
+    }
+   ]
+  },
+  {
+   "draft_tokens": 7,
+   "expand": "geometric",
+   "bins": [
+    {
+     "below": 16384,
+     "length": 4.17
+    },
+    {
+     "below": 49152,
+     "length": 3.24
+    },
+    {
+     "below": 81920,
+     "length": 4.01
+    },
+    {
+     "below": 98304,
+     "length": 4.03
+    },
+    {
+     "below": 114688,
+     "length": 3.72
+    },
+    {
+     "below": 131072,
+     "length": 3.36
+    },
+    {
+     "below": 147456,
+     "length": 2.29
+    },
+    {
+     "below": 163840,
+     "length": 1.97
+    },
+    {
+     "below": 180224,
+     "length": 1.56
+    },
+    {
+     "below": 196608,
+     "length": 1.48
+    },
+    {
+     "below": 212992,
+     "length": 1.46
+    },
+    {
+     "below": null,
+     "length": 1.3
+    }
+   ]
+  }
+ ]
+}

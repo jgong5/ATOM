@@ -11,6 +11,7 @@ scheduler, each step's batch also written as a record's step line.
 import itertools
 import json
 import queue
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -118,7 +119,7 @@ def serve_curve(rates, curve=None, seed=0, steps_dir=None):
     [
         ({"format": "x"}, "its format is not"),
         ({"method": "guessed"}, "its method is 'guessed'"),
-        ({"assumed": ""}, "an assumed curve states its assumed"),
+        ({"assumed": ""}, "and it states no assumed"),
         ({"sources": []}, "it names no sources"),
         ({"axis": "turn"}, "its axis is 'turn'"),
         ({"curves": []}, "it holds no curve"),
@@ -174,9 +175,8 @@ def test_a_context_takes_the_bin_it_lies_below_the_end_of():
         2,
     )
     got = curve.rates_at([0, 99, 100, 199, 200, 10**7])
-    assert got.tolist() == pytest.approx(
-        [[1, 1], [1, 1], [0.5, 0.25], [0.5, 0.25], [0, 0], [0, 0]], abs=1e-9
-    )
+    want = [[1, 1], [1, 1], [0.5, 0.25], [0.5, 0.25], [0, 0], [0, 0]]
+    np.testing.assert_allclose(got, want, atol=1e-9)
     assert curve.lengths() == pytest.approx([3.0, 1.75, 1.0], abs=1e-9)
 
 
@@ -221,8 +221,9 @@ def test_each_row_draws_from_its_context_s_bin_and_the_steps_read_it_back(tmp_pa
     assert fit["bins"][0]["rates"] == [0.0, 0.0]
     assert fit["bins"][1]["rates"] == [1.0, 1.0]
     assert fit["left_out"] == {"preempted": 0}
-    # Every verify row but each request's last two.
-    assert fit["pooled"]["rows"] == sum(distribution.values()) - 2 * REQUESTS
+    # A request's record holds one verify row more than the histogram counts,
+    # scheduled before its end was read; its last two rows have no growth after.
+    assert fit["pooled"]["rows"] == sum(distribution.values()) - REQUESTS
 
 
 def test_rates_read_back_off_the_steps_match_the_rates_drawn(tmp_path):
@@ -347,3 +348,24 @@ def test_the_resolved_rates_are_a_matrix_of_bins_by_positions():
     )  # fmt: skip
     assert isinstance(curve.rates, np.ndarray) and curve.rates.shape == (2, 2)
     assert curve.rates[1].tolist() == pytest.approx([1.0, 0.0])
+
+
+# --- the committed curves -----------------------------------------------------
+
+COMMITTED = sorted(
+    (Path(__file__).resolve().parents[2] / "scripts/compass/acceptance").glob("*.json")
+)
+
+
+@pytest.mark.parametrize("path", COMMITTED, ids=lambda p: p.stem)
+def test_each_committed_curve_is_assumed_sourced_and_resolves_at_its_widths(path):
+    held = ac.load(path)
+    assert held["method"] == "assumed" and held["sources"] and held["assumed"]
+    for curve in held["curves"]:
+        lengths = ac.resolved(held, curve["draft_tokens"]).lengths()
+        print(path.stem, curve["draft_tokens"], [round(n, 3) for n in lengths])
+        assert all(1.0 <= n <= curve["draft_tokens"] + 1 for n in lengths)
+
+
+def test_the_committed_curves_are_there():
+    assert len(COMMITTED) == 5

@@ -1,0 +1,71 @@
+{
+ "format": "compass.acceptance_curve/1",
+ "name": "dsv41-dspark5-collapse-whatif-mi455",
+ "method": "assumed",
+ "assumed": "DeepSeek-V4.1-Flash DSpark5 on MI455X B0. A what-if bound, not a forecast: AL 3.51 below 96K; past it, the accepted drafts fall as the K3 Inferact draft's did without a window relative to its 48-96K plateau (LLM-Booster#878 / #888 R11b), x0.90 at 96-112K down to x0.10 past 208K. V4.1's draft attends a window, so this collapse is not expected of it; the curve shows what #878's mechanism would cost on this workload. Geometric over positions.",
+ "sources": [
+  "Recipe / InferenceX golden AL 3.51 for DSpark5, thinking on (design 14 D87.2; PHASE_A1 scenario 8)",
+  "LLM-Booster#890 comment 7371895357: aggregated DEP4 MLPerf archive, tau 3.64 (c128) -> 3.54 (c512)",
+  "jgong5/ATOM#2574 / #2683: MI455 A0 TP4 cc-traces c=16, natural acceptance 3.10-3.13 pooled per verify row, 2.72-2.74 per-request mean; 2.32 (outputs < 100 tokens) to 3.56 (> 5000 tokens)",
+  "LLM-Booster#866: per-position shape (K3, lossless), transferred",
+  "LLM-Booster#878 (12-02): acceptance by context, R11b, k=7, lossless + block verify; the Inferact draft collapses past ~120K (trained at <= 32K, TorchSpec max_seq_length 32768)",
+  "LLM-Booster#888 comment 7430902227 (12-05): tokens per forward by context at k=7, R11b (Inferact, no window) and R13 (RadixArk, no window), full 2x613 windows"
+ ],
+ "axis": "context_tokens",
+ "curves": [
+  {
+   "draft_tokens": 5,
+   "expand": "geometric",
+   "bins": [
+    {
+     "below": 16384,
+     "length": 3.51
+    },
+    {
+     "below": 49152,
+     "length": 3.51
+    },
+    {
+     "below": 81920,
+     "length": 3.51
+    },
+    {
+     "below": 98304,
+     "length": 3.51
+    },
+    {
+     "below": 114688,
+     "length": 3.2607
+    },
+    {
+     "below": 131072,
+     "length": 2.9615
+    },
+    {
+     "below": 147456,
+     "length": 2.0722
+    },
+    {
+     "below": 163840,
+     "length": 1.8062
+    },
+    {
+     "below": 180224,
+     "length": 1.4654
+    },
+    {
+     "below": 196608,
+     "length": 1.3989
+    },
+    {
+     "below": 212992,
+     "length": 1.3823
+    },
+    {
+     "below": null,
+     "length": 1.2493
+    }
+   ]
+  }
+ ]
+}
