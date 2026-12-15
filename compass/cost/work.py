@@ -16,7 +16,9 @@ and each collective costs one hop of link latency plus the least bytes a rank
 must send under any algorithm, over its link bandwidth: the node's own
 (`interconnect.intra_node`), or, for a group spanning nodes on a spec that
 states it, the hop between a scale-up domain's nodes
-(`interconnect.intra_domain`). A matrix product takes
+(`interconnect.intra_domain`). A group of whole nodes there sends only the
+least of its bytes that must leave a node over that hop, and the rest over
+the node's own (`_spanning_seconds`). A matrix product takes
 the rate of its wider operand format. A format the spec states no rate for is
 refused by the spec, naming the field. A collective wider than the scale-up
 domain is refused.
@@ -54,11 +56,14 @@ def _wider(a: str, b: str) -> str:
 
 @dataclasses.dataclass(frozen=True)
 class Collective:
-    """One collective: the ranks in its group, and the least bytes one rank
-    sends under any algorithm."""
+    """One collective: the ranks in its group, the least bytes one rank sends
+    under any algorithm, and its kind, which says how many of those bytes
+    must leave a node when the group spans several (`node_share`); empty for
+    a kind that says nothing of that, whose bytes all cross."""
 
     ranks: int
     bytes: float
+    kind: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -122,25 +127,38 @@ def elementwise(elements: int, reads=1, writes=1, fmt="bf16") -> Work:
     return Work({}, elements * (reads + writes) * _size(fmt))
 
 
-def _collective(ranks: int, sent: float) -> Work:
-    return Work(comm=(Collective(ranks, sent),)) if ranks > 1 else Work()
+def _collective(ranks: int, sent: float, kind: str) -> Work:
+    return Work(comm=(Collective(ranks, sent, kind),)) if ranks > 1 else Work()
+
+
+#: Kinds whose group can combine or share a node's data inside it before
+#: any byte leaves the node, and the kind whose every byte has its own
+#: destination rank.
+GATHERING, EXCHANGE = ("allreduce", "allgather", "reduce_scatter"), "all_to_all"
 
 
 def allreduce(ranks: int, nbytes: float) -> Work:
     """Each rank's `nbytes` buffer reduced into every rank: a rank sends at
     least `2 (N-1)/N` of it."""
-    return _collective(ranks, 2 * (ranks - 1) / ranks * nbytes)
+    return _collective(ranks, 2 * (ranks - 1) / ranks * nbytes, "allreduce")
 
 
 def allgather(ranks: int, nbytes: float) -> Work:
-    """A rank sends `(N-1)/N` of `nbytes`: a gathered output of `nbytes` on
-    every rank, `1/N` of it from each (all-gather); each rank's `nbytes`
-    reduced into `1/N` of it per rank (reduce-scatter); each rank's `nbytes`
-    spread evenly over the group (all-to-all)."""
-    return _collective(ranks, (ranks - 1) / ranks * nbytes)
+    """A gathered output of `nbytes` on every rank, `1/N` of it from each: a
+    rank sends `(N-1)/N` of `nbytes`."""
+    return _collective(ranks, (ranks - 1) / ranks * nbytes, "allgather")
 
 
-reduce_scatter = all_to_all = allgather
+def reduce_scatter(ranks: int, nbytes: float) -> Work:
+    """Each rank's `nbytes` reduced into `1/N` of it per rank: a rank sends
+    `(N-1)/N` of `nbytes`."""
+    return _collective(ranks, (ranks - 1) / ranks * nbytes, "reduce_scatter")
+
+
+def all_to_all(ranks: int, nbytes: float) -> Work:
+    """Each rank's `nbytes` spread evenly over the group: a rank sends
+    `(N-1)/N` of `nbytes`."""
+    return _collective(ranks, (ranks - 1) / ranks * nbytes, EXCHANGE)
 
 
 def activated_experts(experts: int, top_k: int, rows: float) -> float:
@@ -210,24 +228,84 @@ def _hop(c: Collective, machine) -> str:
     return DOMAIN_HOP if spans_nodes(c.ranks, machine) else NODE_HOP
 
 
+def node_share(c: Collective, nodes: int) -> float | None:
+    """The share of `c`'s least bytes that must leave a node under any
+    algorithm, its group `nodes` whole nodes of `N/G` ranks each; None for a
+    kind that says nothing of it (`Collective.kind`).
+
+    A gathering kind's node can first combine (all-reduce, reduce-scatter) or
+    share (all-gather) its ranks' data inside it, so it sends out `(G-1)/G` of
+    the buffer once, spread over its ranks: per rank `(G-1)/(N-1)` of the
+    least bytes. A hierarchical algorithm does exactly that (in-node
+    reduce-scatter, the shard all-reduced across nodes, in-node all-gather)
+    and sends the flat least in all, so no algorithm sends fewer bytes across
+    or in total. An exchange's bytes each have their rank: `(N-N/G)/(N-1)` of
+    them are bound for other nodes."""
+    if c.kind in GATHERING:
+        return (nodes - 1) / (c.ranks - 1)
+    if c.kind == EXCHANGE:
+        return (c.ranks - c.ranks // nodes) / (c.ranks - 1)
+    return None
+
+
+def _nodes(c: Collective, machine) -> int | None:
+    """The whole nodes a group spanning them fills (`spans_nodes`), whose
+    bytes `node_share` splits; None for a group that straddles a node
+    boundary unevenly, or a kind with no share."""
+    per = machine.value("device.count_per_node")
+    if c.ranks % per or node_share(c, c.ranks // per) is None:
+        return None
+    return c.ranks // per
+
+
+#: A hop's leaves that set its rate, and the one that sets its latency.
+RATE, LATENCY = ("link_bandwidth_bytes_per_s", "derate"), "link_latency_s"
+
+
 def comm_fields(c: Collective, machine) -> list[str]:
     """The spec fields `_comm_seconds` reads to price `c`."""
     reads = [f"{NODE_HOP}.domain_devices"]
     if _hop(c, machine) == DOMAIN_HOP:
         reads.append("device.count_per_node")
-        return reads + [
-            f"{DOMAIN_HOP}.{f}"
-            for f in ("link_bandwidth_bytes_per_s", "derate", "link_latency_s")
-        ]
-    leaves = ("topology", "link_bandwidth_bytes_per_s", "derate", "link_latency_s")
+        reads += [f"{DOMAIN_HOP}.{f}" for f in (*RATE, LATENCY)]
+        if _nodes(c, machine) is not None:
+            reads += [f"{NODE_HOP}.{f}" for f in ("topology", *RATE)]
+        return reads
+    leaves = ("topology", *RATE, LATENCY)
     return reads + [f"{NODE_HOP}.{f}" for f in leaves]
+
+
+def _rate(link: str, machine, lanes: int = 1) -> float:
+    """`link`'s attainable rate over `lanes` of its links."""
+    rate = machine.value(f"{link}.link_bandwidth_bytes_per_s")
+    return rate * (machine.value(f"{link}.derate") * lanes)
+
+
+def _spanning_seconds(c: Collective, machine) -> float:
+    """The seconds `c`'s bytes take where its group spans nodes.
+
+    A group of whole nodes (`_nodes`) sends the share that must leave a node
+    (`node_share`) over the hop between nodes, through its one port, and the
+    rest over the node's own hop: through that same port in turn on a
+    switched node, whose every send leaves by it, or beside it on a fully
+    connected one, over its links to the node's other ranks. Any other group
+    sends all its bytes over the hop between nodes."""
+    nodes = _nodes(c, machine)
+    if nodes is None:
+        return c.bytes / _rate(DOMAIN_HOP, machine)
+    share = node_share(c, nodes)
+    across = c.bytes * share / _rate(DOMAIN_HOP, machine)
+    if machine.value(f"{NODE_HOP}.topology") == "fully_connected":
+        inside = c.bytes * (1 - share) / _rate(NODE_HOP, machine, c.ranks // nodes - 1)
+        return max(across, inside)
+    return across + c.bytes * (1 - share) / _rate(NODE_HOP, machine)
 
 
 def _comm_seconds(c: Collective, machine) -> tuple[float, float]:
     """One hop, and the bytes over the rank's scale-up links: a fully connected
     group spreads them over its `N-1` links. A group spanning nodes pays the
-    hop between them and sends its bytes through its one port at that hop's
-    rate (`_hop`)."""
+    hop between them once, the farthest any of its bytes goes, and sends its
+    bytes as `_spanning_seconds` says (`_hop`)."""
     domain = machine.value("interconnect.intra_node.domain_devices")
     if c.ranks > domain:
         raise ValueError(
@@ -236,12 +314,14 @@ def _comm_seconds(c: Collective, machine) -> tuple[float, float]:
             "only a collective inside it is priced"
         )
     link = _hop(c, machine)
-    lanes = 1
-    if link == NODE_HOP and machine.value(f"{link}.topology") == "fully_connected":
-        lanes = c.ranks - 1
-    rate = machine.value(f"{link}.link_bandwidth_bytes_per_s")
-    rate *= machine.value(f"{link}.derate") * lanes
-    return machine.value(f"{link}.link_latency_s"), c.bytes / rate
+    if link == DOMAIN_HOP:
+        seconds = _spanning_seconds(c, machine)
+    else:
+        lanes = 1
+        if machine.value(f"{link}.topology") == "fully_connected":
+            lanes = c.ranks - 1
+        seconds = c.bytes / _rate(link, machine, lanes)
+    return machine.value(f"{link}.{LATENCY}"), seconds
 
 
 #: A price's parts: the kernel's bounds, then its collectives' hops and bytes.

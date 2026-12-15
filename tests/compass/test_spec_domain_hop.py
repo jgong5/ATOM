@@ -117,16 +117,14 @@ def collectives(domain: int) -> list[Work]:
 
 def test_a_tp8_group_over_two_trays_rides_the_domain_hop():
     spec = spec_with_hop()
-    got = parts(allreduce(8, NBYTES), spec)
-    assert got["comm.latency"] == LATENCY
-    assert got["comm.transfer"] == pytest.approx(2 * 7 / 8 * NBYTES / (PEAK * DERATE))
-    # So do EP16 over four trays, and a width that splits a tray.
-    for work, ranks in ((all_to_all(16, NBYTES), 16), (allgather(3, NBYTES), 3)):
-        sent = (ranks - 1) / ranks * NBYTES
-        assert parts(work, spec)["comm.transfer"] == pytest.approx(
-            sent / (PEAK * DERATE)
-        )
+    # So do EP16 over four trays, and a width that splits a tray; how their
+    # bytes split between the hops is `test_spec_domain_collectives`'.
+    for work in (allreduce(8, NBYTES), all_to_all(16, NBYTES)):
         assert parts(work, spec)["comm.latency"] == LATENCY
+    sent = 2 / 3 * NBYTES
+    got = parts(allgather(3, NBYTES), spec)
+    assert got["comm.latency"] == LATENCY
+    assert got["comm.transfer"] == pytest.approx(sent / (PEAK * DERATE))
 
 
 @pytest.mark.parametrize("ranks", [2, 4])

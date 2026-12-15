@@ -340,10 +340,12 @@ def test_a_collective_spans_its_group():
     buffer = 64 * 5120 * 2
 
     assert work(reduce, ONE, 2, "bf16") == Work(
-        {}, 2 * buffer, (Collective(2, buffer),)
+        {}, 2 * buffer, (Collective(2, buffer, "allreduce"),)
     )
     assert work(reduce, ONE, 1, "bf16").comm == ()
-    assert work(gather, ONE, 1, "bf16").comm == (Collective(2, 4 * 124160 * 2),)
+    assert work(gather, ONE, 1, "bf16").comm == (
+        Collective(2, 4 * 124160 * 2, "allgather"),
+    )
     assert work(cast, ONE, 2, "bf16").comm == (Collective(2, 64 * 4),)
 
 
@@ -363,7 +365,7 @@ def test_a_fused_all_reduce_norm_reduces_its_input_and_moves_each_tensor_once():
     buffer = 64 * 5120 * 2
 
     assert work(op, ONE, 2, "bf16") == Work(
-        {}, 4 * buffer + 5120 * 2, (Collective(2, buffer),)
+        {}, 4 * buffer + 5120 * 2, (Collective(2, buffer, "allreduce"),)
     )
     assert work(op, ONE, 1, "bf16").comm == ()
 
@@ -378,7 +380,7 @@ def test_the_tbo_all_reduce_is_priced_as_aiter_s_all_reduce_over_its_x():
 
     assert work(tbo, ONE, 8, "bf16") == work(reduce, ONE, 8, "bf16")
     assert work(tbo, ONE, 8, "bf16") == Work(
-        {}, 2 * buffer, (Collective(8, 2 * 7 / 8 * buffer),)
+        {}, 2 * buffer, (Collective(8, 2 * 7 / 8 * buffer, "allreduce"),)
     )
     assert work(tbo, ONE, 1, "bf16").comm == ()
 

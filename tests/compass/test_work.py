@@ -72,15 +72,16 @@ def test_each_primitive_matches_a_hand_count():
 
 
 def test_each_collective_sends_the_least_any_algorithm_sends():
-    assert allreduce(4, 1000).comm == (Collective(4, 1500),)
+    assert allreduce(4, 1000).comm == (Collective(4, 1500, "allreduce"),)
     for collective in (allgather, reduce_scatter, all_to_all):
-        assert collective(4, 1000).comm == (Collective(4, 750),)
+        name = collective.__name__
+        assert collective(4, 1000).comm == (Collective(4, 750, name),)
     assert allreduce(1, 1000) == Work()
 
 
 def test_works_add_by_format():
     total = gemm(1, 1, 1) + gemm(1, 1, 1, "fp8", "fp8") + allreduce(2, 8)
-    assert total == Work({"bf16": 2, "fp8": 2}, 6 + 4, (Collective(2, 8),))
+    assert total == Work({"bf16": 2, "fp8": 2}, 6 + 4, (Collective(2, 8, "allreduce"),))
 
 
 def test_moe_routing_in_expectation():

@@ -261,8 +261,9 @@ def test_a_dp_exchange_spans_the_group_its_shapes_state(
     args = {"x": t([rows_in, 64])} | ({"sizes": sizes} if sizes else {})
     op = leaf(f"atom.model_ops.moe:{name}", [[rows_out, 64]], **args)
 
+    kind = "allgather" if rows_out > rows_in else "reduce_scatter"
     assert work(op, ONE, 1, "bf16") == Work(
-        {}, (rows_in + rows_out) * 64 * 2, (Collective(8, 7 / 8 * sent * 64 * 2),)
+        {}, (rows_in + rows_out) * 64 * 2, (Collective(8, 7 / 8 * sent * 64 * 2, kind),)
     )
 
 
