@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """Published step curves of a deployment, stated assumed: a declared answer
 inside each curve's measured hull, the step roofline everywhere else.
 
@@ -61,6 +63,7 @@ import bisect
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 
 from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import CostTerm, StepCost
@@ -205,7 +208,7 @@ class Curve:
 
 def _form(raw, where: str):
     _need(isinstance(raw, Mapping) and len(raw) == 1, where, "one of points, linear")
-    (name, body), = raw.items()
+    ((name, body),) = raw.items()
     _need(name in ("points", "linear"), where, f"{name!r} is not points or linear")
     _need(isinstance(body, Mapping), where, f"{name} is not a mapping")
     if name == "points":
@@ -221,7 +224,7 @@ def _form(raw, where: str):
             _need(s > 0, where, f"a point's seconds {s} are not positive")
             points.append((x, s))
         xs = [x for x, _ in points]
-        _need(all(a < b for a, b in zip(xs, xs[1:])), where, "x strictly increases")
+        _need(all(a < b for a, b in pairwise(xs)), where, "x strictly increases")
         return axis, tuple(points), 0.0, {}
     _need("intercept_s" in body, where, "linear states intercept_s")
     slopes = {k: _number(v, f"{where}.{k}") for k, v in body.items()}
@@ -239,7 +242,9 @@ def _curve(raw, where: str) -> Curve:
     where = f"curve {name!r}"
     _need(isinstance(name, str) and name.strip(), where, "name is empty")
     _need(raw["kind"] in KINDS, where, f"kind {raw['kind']!r} is not one of {KINDS}")
-    _need(raw["value"] in VALUES, where, f"value {raw['value']!r} is not one of {VALUES}")
+    _need(
+        raw["value"] in VALUES, where, f"value {raw['value']!r} is not one of {VALUES}"
+    )
     applies = raw["applies_to"]
     _need(
         isinstance(applies, Mapping) and "pd_side" in applies,
@@ -252,7 +257,11 @@ def _curve(raw, where: str) -> Curve:
     _need(isinstance(raw["hull"], Mapping), where, "hull is a mapping")
     for a, span in raw["hull"].items():
         _need(a in COORDINATES, where, f"hull axis {a!r} is not a coordinate")
-        _need(isinstance(span, Sequence) and len(span) == 2, where, f"hull {a} is [lo, hi]")
+        _need(
+            isinstance(span, Sequence) and len(span) == 2,
+            where,
+            f"hull {a} is [lo, hi]",
+        )
         lo, hi = (_number(v, f"{where} hull {a}") for v in span)
         _need(lo <= hi, where, f"hull {a} has lo {lo} above hi {hi}")
         hull[a] = (lo, hi)
@@ -276,7 +285,11 @@ def _curve(raw, where: str) -> Curve:
     for a, said in origin.items():
         _need(
             said == "measured"
-            or (isinstance(said, str) and said.startswith("assumed: ") and said[9:].strip()),
+            or (
+                isinstance(said, str)
+                and said.startswith("assumed: ")
+                and said[9:].strip()
+            ),
             where,
             f"hull_origin {a} is measured or 'assumed: <why>'",
         )
@@ -327,7 +340,9 @@ def read(document) -> tuple[Curve, ...]:
         "the document",
         f"states {field} {document.get(field)!r}, and this reads {version}",
     )
-    _need(set(document) == {field, "curves"}, "the document", f"states {field} and curves")
+    _need(
+        set(document) == {field, "curves"}, "the document", f"states {field} and curves"
+    )
     raw = document["curves"]
     _need(isinstance(raw, Sequence) and raw, "the document", "holds no curve")
     curves = tuple(_curve(c, f"curve {i}") for i, c in enumerate(raw))

@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """Published step curves over the step roofline, a prototype for
 wuhuikx/LLM-Booster#953 item 2 (`compass.pricing.step.external_curve`,
 `compass.engines.atom.run.external_curves`).
@@ -192,13 +194,23 @@ def test_a_points_form_interpolates_between_its_points_and_two_hulls_split_a_kin
 
 
 def test_the_coordinates_read_a_rank_s_rows_and_context():
-    linear = {"linear": {"intercept_s": 7.77e-3, "requests": 0.289e-3, "context_mtokens": 0.30e-3}}
+    linear = {
+        "linear": {
+            "intercept_s": 7.77e-3,
+            "requests": 0.289e-3,
+            "context_mtokens": 0.30e-3,
+        }
+    }
     hull = {"requests": [4, 32], "context_mtokens": [0, 2]}
-    backend = ExternalCurveBackend(read(document(curve(form=linear, hull=hull))), roofline())
+    backend = ExternalCurveBackend(
+        read(document(curve(form=linear, hull=hull))), roofline()
+    )
 
     seconds = backend.price(decode(16, context=32_000)).seconds
 
-    assert seconds == pytest.approx(7.77e-3 + 16 * 0.289e-3 + 0.512 * 0.30e-3, rel=1e-12)
+    assert seconds == pytest.approx(
+        7.77e-3 + 16 * 0.289e-3 + 0.512 * 0.30e-3, rel=1e-12
+    )
 
 
 def test_kinds():
@@ -238,7 +250,10 @@ def test_kinds():
         ),
         (document(curve(), curve("e", hull={"requests": [14, 20]})), "hulls meet"),
         (document(curve(), curve("d")), "names a curve twice"),
-        (document(curve(form={"linear": {"intercept_s": 1e-3, "rows": 1e-4}})), "'rows'"),
+        (
+            document(curve(form={"linear": {"intercept_s": 1e-3, "rows": 1e-4}})),
+            "'rows'",
+        ),
     ],
 )
 def test_a_document_that_does_not_read_refuses_naming_the_field(broken, named):
@@ -301,7 +316,12 @@ def test_a_curve_of_this_side_installs_over_the_roofline(held):
 @pytest.mark.parametrize(
     "applies,run,alone,named",
     [
-        ({"tensor_parallel_size": 4}, {}, True, "tensor_parallel_size 4 (this process: 1)"),
+        (
+            {"tensor_parallel_size": 4},
+            {},
+            True,
+            "tensor_parallel_size 4 (this process: 1)",
+        ),
         ({"speculative": ["dspark", 5]}, {}, True, "speculative ['dspark', 5]"),
         ({"gpus": 4}, {}, True, "states gpus"),
         ({}, {}, False, "names another backend"),

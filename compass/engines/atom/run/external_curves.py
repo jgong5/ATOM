@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """External step curves in a run: which of a document's curves are this
 process's, checked against its resolved ATOM config, and the backend they
 make over the step roofline (`compass.pricing.step.external_curve`).
