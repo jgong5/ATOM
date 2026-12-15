@@ -60,7 +60,9 @@ variables the script starts the side in (`side_vars`): this process's,
 `AITER_LOG_LEVEL` WARNING when unset or empty, then the side's `PREFILL_ENV`
 or `DECODE_ENV` words, so it resolves the config the side's instances run; an
 instance's own `--env` it does not see. A `--kv-transfer-config` among them
-refuses, as the script refuses one. The readings command it prints takes
+refuses, as the script refuses one. Either check refuses an
+`--api-server-count` above 1, as a simulated server does
+(`serve.refuse_frontend_workers`). The readings command it prints takes
 Mooncake's connector in the simulated one's place, as `deploy.sh record`
 starts the side: a real start has no clock to build the simulated one on. It
 names each variable the check set, since the readings key may hold it.
@@ -172,6 +174,7 @@ def main(argv: list[str]) -> None:
         )
     if args.check in ROLES:
         serve._refuse(atom_args)
+        serve.refuse_frontend_workers(atom_args)
         env = side_vars(args.check, os.environ)
         os.environ.update(env)
         sides = [side_args(args.check, atom_args, c) for c in (SIMULATED, REAL)]
@@ -184,6 +187,7 @@ def main(argv: list[str]) -> None:
                 f"{name}, without its {KV_FLAG}, which the check adds as deploy.sh does"
             )
         serve._refuse(atom_args)
+        serve.refuse_frontend_workers(atom_args)
         raise SystemExit(lacking.report(args, atom_args))
     runfile.pd_side(atom_args, refuse=True)
     if not args.out:

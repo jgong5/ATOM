@@ -11,7 +11,8 @@ what it finished compiling (`jit_cache`), and at DP and TP both above 1 it
 runs under `LOG_MORE`. ATOM's arguments pass verbatim; the
 driver assigns the host, 127.0.0.1 unless the command names another, its ports
 and the run file, and
-refuses them, and the clock endpoint flag, among ATOM's arguments; an op graph
+refuses them, and the clock endpoint flag, among ATOM's arguments, and a
+simulated server's front-end workers (`refuse_frontend_workers`); an op graph
 run's file also holds ATOM's arguments, from which its engines trace a shape
 the store lacks (`run.ATOM_ARGS`). A simulated server whose run file names
 a machine starts under `on_arch`, which imports aiter as on that machine's
@@ -183,6 +184,8 @@ def serve(
     no step wrote one.
     """
     _refuse(atom_args)
+    if run is not None:
+        refuse_frontend_workers(atom_args)
     model = _model(atom_args)
     if (run is None) == (not gpus):
         raise ServeError(
@@ -340,6 +343,35 @@ def log_more(atom_args) -> dict:
     if stated.tensor_parallel_size > 1 and stated.data_parallel_size > 1:
         return LOG_MORE
     return {}
+
+
+#: ATOM's count of front-end processes on the HTTP port (`frontend_workers`).
+API_SERVERS = "--api-server-count"
+
+
+def refuse_frontend_workers(atom_args) -> None:
+    """Refuse a simulated server of more than one front-end process, ATOM's
+    ``--api-server-count`` above 1, parsed as ATOM's server parses it.
+
+    Its front-end workers (`atom.entrypoints.openai.frontend_workers`) take
+    the HTTP port from the process that owns the engine, and run off the
+    clock: no LP is theirs, and none holds the simulated relay's hand-off of
+    prompt ids (`run.handoff`). A relayed request then reaches a worker,
+    which refuses its ids by reference (400), while the frontend LP waits
+    for the relay it was released on. A simulated frontend is one LP with one
+    API loop. Under the step roofline, which charges a frontend no host time,
+    one server prices what several would; under host laws, one loop pays
+    every request's intake, tokenizer and stream, which several would share."""
+    count = FlexibleArgumentParser(add_help=False)
+    count.add_argument(API_SERVERS, type=int, default=1)
+    if (n := count.parse_known_args(list(atom_args))[0].api_server_count) > 1:
+        raise ServeError(
+            f"{API_SERVERS} {n} is among ATOM's arguments: its front-end workers "
+            "serve the port off the simulated clock, where a relayed request finds "
+            "no clock and no id hand-off and the frontend waits for it; a simulated "
+            f"frontend is one API server, so run it with {API_SERVERS} 1, a stated "
+            "departure (the step roofline charges no host time either way)"
+        )
 
 
 def _refuse(atom_args) -> None:
