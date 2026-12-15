@@ -4,7 +4,7 @@
   "provenance": {
     "authored_by": "compass agent for jgong5",
     "date": "2026-12-15",
-    "notes": "values the 455 line measured on MI455X B0 trays, stated over MI355X's carried readings by `compass fit device --device mi455x-b0 --assume-from MI355X --assume-values mi455x-b0`; each is assumed, since no Compass probe ran on B0; the in-tray link derate and the compute derates stay carried: nothing comparable was measured"
+    "notes": "values the 455 line measured on MI455X B0 trays, stated over MI355X's carried readings by `compass fit device --device mi455x-b0 --assume-from MI355X --assume-values mi455x-b0`; each is assumed, since no Compass probe ran on B0; the in-tray link derate, the compute derates and the in-tray pipeline carriers (MI355X's rccl and gloo) stay carried: nothing comparable was measured"
   },
   "values": {
     "device.kernel_floor_s": {
@@ -26,6 +26,26 @@
     "device.memory.bandwidth_derate_curve": {
       "cap": 0.75536,
       "source": "wuhuikx/LLM-Booster 838#issuecomment-7370665162: an HBM read ceiling of 17.6 TB/s on B0 node e15-09, over the 23.3 TB/s datasheet"
+    },
+    "interconnect.intra_domain.pp.rccl.eager_threshold_bytes": {
+      "value": 0,
+      "source": "ROCm/ATOM k3-455-dev recipes/455-k3-recipe.md (P_MAILBOX=fabric, the default): the Kimi-K3 prefill's PP hop between its two trays is ROCm/ATOM#3948's fabric mailbox in pull mode (ATOM_PP_MAILBOX_FABRIC_MODE=pull), the receiver reading the sender's ring once both are ready, so no byte moves before the receive"
+    },
+    "interconnect.intra_domain.pp.rccl.latency_s": {
+      "value": 7.05e-6,
+      "source": "crusoe armory card price-the-boundary-first.md (2026-12-15): one-way line latency across B0 trays, 6.2 to 7.9 us, the midpoint, as interconnect.intra_domain.link_latency_s"
+    },
+    "interconnect.intra_domain.pp.rccl.overhead_s": {
+      "value": 5.1e-6,
+      "source": "wuhuikx/LLM-Booster 716#issuecomment-7538473544: a MoRI fabric write costs 5.1 us a segment across B0 trays (3,639 segments in 18.7 ms, 1.5 us of each the host post); a tensor part is one segment"
+    },
+    "interconnect.intra_domain.pp.rccl.per_byte_s": {
+      "value": 9.0044e-13,
+      "source": "wuhuikx/LLM-Booster 716#issuecomment-7538473544: the raw one-segment fabric write between B0 trays e17-05 and e17-07 at 4, 16, 64, 128 and 256 MiB (271, 624, 929, 1013, 1059 GB/s), least squares of its time on its bytes: 11.74 us + 0.9004 ps a byte (1,110.6 GB/s), within 0.3% of each; 1 MiB reads 27% slower than the fit"
+    },
+    "interconnect.intra_domain.pp.rccl.rendezvous_fixed_s": {
+      "value": 1.174e-5,
+      "source": "wuhuikx/LLM-Booster 716#issuecomment-7538473544: that fit's fixed part, 11.74 us, a pulled part's cost before its bytes"
     }
   }
 }

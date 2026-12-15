@@ -1006,6 +1006,9 @@ _authority: "_RecordingAuthority | None" = None
 _early_end: threading.Thread | None = None
 #: This engine process's member name in the engine LP, None at DP width one.
 _member: str | None = None
+#: A pipeline stage's ranks, its TP width, which places its boundaries on the
+#: machine's nodes (`pp_send.boundary_models`); 1 outside a pipeline.
+_stage_ranks: int = 1
 #: The SIGTERM handler this engine process set aside as it said READY.
 _sigterm_at_ready: list = []
 #: The files a recorded real run's frontend writes beside its step record:
@@ -1518,9 +1521,9 @@ def _engines_table(run: dict):
     common = {k: hop(run, k) for k in HOPS[:3]}
     pp, links = _pp(run, "P"), ()
     if pp > 1:
-        from compass.engines.atom.runner.pp_send import carrier_models, lookaheads
+        from compass.engines.atom.runner.pp_send import lookaheads, pipeline_models
 
-        links = lookaheads(carrier_models(_machine(run)))
+        links = lookaheads(pipeline_models(_machine(run)))
     if "router_s" in run:
         return prefill_decode_table(
             **common,
@@ -3086,7 +3089,7 @@ def engine(config):
     (`clock.stamp_pulls`), and its offload load-wait holds into
     ``dp<rank>.holds.jsonl`` (`parity.holds`).
     """
-    global _member
+    global _member, _stage_ranks
     run = spec()
     if run is None:
         from compass.engines.atom import parity
@@ -3123,6 +3126,7 @@ def engine(config):
         lp = LpId(f"{ENGINE.name}-{name}")
     if getattr(config, "pipeline_parallel_size", 1) > 1:
         lp = LpId(f"{lp.name}-pp{pc.pipeline_parallel_rank}")
+        _stage_ranks = config.tensor_parallel_size
     if side is not None:
         _bind_transfer(config, run)
     if side == "D" or (
@@ -5535,7 +5539,7 @@ def engine_loop(engine_core):
         if run is not None and getattr(engine_core, "pp_size", 1) > 1:
             from compass.engines.atom.runner import pp_send
 
-            pp_send.install(engine_core, _machine(run))
+            pp_send.install(engine_core, _machine(run), _stage_ranks)
             from compass.engines.atom.kv import stage_stream
 
             stage_stream.install(engine_core)  # COMPASS_STORE_STAGE_STREAM=1

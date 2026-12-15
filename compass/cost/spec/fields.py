@@ -195,6 +195,19 @@ FIELDS = (
         required=False,
     ),
     Field("interconnect.intra_domain.link_latency_s", Kind.QUANTITY, required=False),
+    # A pipeline stage's tensor send to a stage on another node of the domain,
+    # rccl's terms as `intra_node.pp.rccl` states them (all or none,
+    # `pp_send.domain_carrier`); a boundary between nodes sends on it.
+    *(
+        Field(f"interconnect.intra_domain.pp.rccl.{name}", kind, required=False)
+        for name, kind in (
+            ("eager_threshold_bytes", Kind.BYTES),
+            ("latency_s", Kind.QUANTITY),
+            ("overhead_s", Kind.QUANTITY),
+            ("per_byte_s", Kind.QUANTITY),
+            ("rendezvous_fixed_s", Kind.QUANTITY),
+        )
+    ),
     Field(
         "interconnect.inter_node.link_bandwidth_bytes_per_s",
         Kind.QUANTITY,

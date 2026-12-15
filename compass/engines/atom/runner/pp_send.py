@@ -15,7 +15,12 @@ parts leave at ``t_send``, the sender's host send; the ``rccl`` parts at
 ``rccl`` parts are done, whichever is later; their receive waits for the receiver's device end.
 At TP above 1 a tensor sent as its shard is a part ``(carrier, bytes, True)``:
 the receiver all-gathers it over its TP group before it posts the next
-part's receive.
+part's receive. A boundary whose two stages sit on two nodes of a scale-up
+domain sends its ``rccl`` parts on the domain hop's carrier where the spec
+states one (`boundary_models`, ``interconnect.intra_domain.pp.rccl``; under
+`PP_IPC` its copies too): MI455X's Kimi-K3 prefill, PP8 on two trays, moves
+the hop between stages 3 and 4 over the UALoE fabric (ROCm/ATOM#3948's
+mailbox). Its ``gloo`` parts stay on the node's carrier.
 
 `StageSends` is the stage loop's side. Before a downstream stage's forward it
 receives that forward's input on ``pp_data``, the call and the metadata's arrival
@@ -328,6 +333,67 @@ def carrier_models(spec) -> dict[str, CarrierModel]:
     }
 
 
+#: The carrier of a stage boundary between two nodes of a scale-up domain:
+#: ``rccl``'s terms under it (opt-in, all or none). The ``gloo`` parts stay on
+#: `PREFIX`'s: they cross the hosts' own network, not the fabric.
+DOMAIN_PREFIX = "interconnect.intra_domain.pp"
+
+
+def domain_carrier(spec) -> CarrierModel | None:
+    """The ``rccl`` carrier of a boundary between two nodes of the domain, as
+    `DOMAIN_PREFIX` states it; None where the spec states none of its terms,
+    refused where it states some and not all. It reads no field of a spec
+    that states none, by `MachineSpec.value` or otherwise recorded; a spec
+    that holds no `values` mapping, a stand-in pricing `value` alone, states
+    none."""
+    paths = [f"{DOMAIN_PREFIX}.rccl.{f.name}" for f in fields(CarrierModel)]
+    stated = getattr(spec, "values", None) or {}
+    got = [stated.get(p) for p in paths]
+    if all(v is None for v in got):
+        return None
+    if missing := [p for p, v in zip(paths, got) if v is None]:
+        raise ValueError(
+            f"the spec states the domain hop's pipeline carrier in part and not "
+            f"`{missing[0]}`: a boundary between nodes is priced from all its terms"
+        )
+    return CarrierModel(*(spec.value(p) for p in paths))
+
+
+def crosses(stage: int, ranks: int, per_node: int) -> bool:
+    """Whether the boundary from pipeline stage `stage` to the next joins two
+    nodes: stage ``k`` holds ranks ``[k ranks, (k+1) ranks)``, its TP group,
+    the pipeline from a node's first device, as ATOM numbers a pipeline's
+    ranks (PP outermost) and `work.spans_nodes` places a group. A PP8 x TP1
+    prefill on 4-GPU trays crosses between stages 3 and 4 alone."""
+    first = (stage + 1) * ranks
+    return (first - 1) // per_node != first // per_node
+
+
+def boundary_models(spec, stage: int, ranks: int) -> dict[str, CarrierModel]:
+    """The carriers of the boundary from `stage` to `stage + 1` of a pipeline
+    of `ranks` a stage: `carrier_models`'s, its ``rccl`` the domain hop's
+    (`domain_carrier`) where the spec states one and the boundary joins two
+    nodes (`crosses`). A spec that states none prices every boundary as
+    before and reads ``device.count_per_node`` no more than before."""
+    models = carrier_models(spec)
+    domain = domain_carrier(spec)
+    if domain is not None and crosses(
+        stage, ranks, spec.value("device.count_per_node")
+    ):
+        models = {**models, "rccl": domain}
+    return models
+
+
+def pipeline_models(spec) -> dict[str, CarrierModel]:
+    """Every carrier a boundary of a pipeline on `spec` may send on, by name:
+    `carrier_models`'s, and the domain hop's ``rccl`` as ``rccl@domain``
+    where the spec states it; what a pipeline's channel lookaheads are the
+    least of (`lookaheads`)."""
+    models = carrier_models(spec)
+    domain = domain_carrier(spec)
+    return models if domain is None else {**models, "rccl@domain": domain}
+
+
 def lookaheads(models: dict[str, CarrierModel]) -> tuple[float, float]:
     """``(L_data, L_ack)``: the least carrier latency, and the least rendezvous
     fixed part, which a rendezvous outlasts after its receive is posted, less
@@ -401,10 +467,17 @@ class StageSends:
 
     `call` is the runner manager's own `call_func`; `__call__` stands in for
     it, and acts only on ``forward`` and ``flush_pp_send`` inside the run.
+    `models` are the carriers of the boundary into this stage, which its
+    receives price, and `out_models`, `models` when None, those of the
+    boundary out of it, which its sends price (`boundary_models`): both ends
+    of a boundary price it alike.
     """
 
-    def __init__(self, rt, call, rank: int, pp: int, models, wake=(0.0, 1.0)) -> None:
+    def __init__(
+        self, rt, call, rank: int, pp: int, models, wake=(0.0, 1.0), out_models=None
+    ) -> None:
         self.rt, self.call, self.models, self.wake = rt, call, models, wake
+        self.out_models = models if out_models is None else out_models
         # The pipeline's LPs are this one's name with its stage's index swapped.
         engine = rt.me.name.rpartition("-pp")[0]
 
@@ -521,13 +594,15 @@ class StageSends:
             self.data_out, t_send + self.rt.table.lookahead(self.data_out)
         )
         gloo, tensors = split(parts)
-        if is_rendezvous(self.models, gloo):
+        if is_rendezvous(self.out_models, gloo):
             self.pending = ("ack", seq, None)
         else:
             done = None  # a rendezvous rccl part ends at the receiver's post
-            if self.held is not None and not is_rendezvous(self.models, tensors):
-                done = recv_done(self.models, max(ready, self.held), ready, tensors)[0]
-            self.pending = ("eager", arrivals(self.models, frame, t_send)[0], done)
+            if self.held is not None and not is_rendezvous(self.out_models, tensors):
+                done = recv_done(
+                    self.out_models, max(ready, self.held), ready, tensors
+                )[0]
+            self.pending = ("eager", arrivals(self.out_models, frame, t_send)[0], done)
 
     def settle(self) -> None:
         """Wait for the previous send's ``gloo`` parts: their ack if
@@ -642,7 +717,7 @@ class StageSends:
         tensors = split(parts)[1]
         before = self.copy_free
         start = max(ready, self.copy_free, self.slot_free[seq % SLOTS])
-        lead, self.copy_free = ipc_copies(self.models["rccl"], start, tensors)
+        lead, self.copy_free = ipc_copies(self.out_models["rccl"], start, tensors)
         if self.hold is not None:
             self._hold_send(seq, before, lead, self.copy_free, len(tensors) > IPC_LEAD)
         t_send = self.rt.now
@@ -687,23 +762,26 @@ class StageSends:
             self.slot_free[seq % SLOTS] = ack["freed"]
 
 
-def install(engine, spec) -> None:
+def install(engine, spec, ranks: int = 1) -> None:
     """Put `StageSends` in front of a pipeline stage's runner calls, and make
     the stage's bounded polls essential while it holds a send or KV work.
-    Under `PP_QUIET` a later stage's empty bounded poll is quiet
-    (`_quiet_polls`)."""
+    Each boundary, into the stage and out of it, sends on `boundary_models`'s
+    carriers, the stages `ranks` wide. Under `PP_QUIET` a later stage's empty
+    bounded poll is quiet (`_quiet_polls`)."""
     from atom.utils import clock
     from compass.core.clock.authority import PP_QUIET
 
     rt = clock.installed()
     mgr = engine.runner_mgr
+    rank = engine.pp_rank
     sends = StageSends(
         rt,
         mgr.call_func,
-        engine.pp_rank,
+        rank,
         engine.pp_size,
-        carrier_models(spec),
+        boundary_models(spec, rank - 1, ranks) if rank else carrier_models(spec),
         gloo_wake(spec),
+        boundary_models(spec, rank, ranks),
     )
     mgr.call_func = sends
     rt.holds_work = lambda: sends.pending is not None or engine.has_pending_kv_work()
