@@ -1289,16 +1289,22 @@ def test_rekey_states_memory_readings_assumed(tmp_path):
         (old / path / PARAMS).rename(old / path / member)
     py("rekey.py", old, new, "a" * 64, STACK_OLD, "--", env=HEAD)
 
-    stated = f"measured at ATOM digest {ATOM_OLD} and software stack {STACK_OLD}"
+    at = f"ATOM digest {ATOM_OLD} and software stack {STACK_OLD}"
+    to = f"to ATOM digest {'a' * 64} without a re-measure"
     notes = []
     for d in sorted((new / "memory_readings").iterdir()):
         held = json.loads((d / member).read_text())
         assert {k: v for k, v in held.items() if k != ASSUMED} == reading
         read = MemoryReadings.from_member(held, d.name)
         terms = read.term("capacity", "capacity_bytes"), read.activations()
-        assert all(t.method is Method.DECLARED and stated in t.note for t in terms)
-        notes.append(held[ASSUMED].split(stated)[0])
-    assert sorted(notes) == ["", f"{copied}; "]
+        assert all(
+            t.method is Method.DECLARED and read.assumed in t.note for t in terms
+        )
+        notes.append(held[ASSUMED])
+    assert sorted(notes) == [
+        f"{copied}; re-keyed from {at} {to}",
+        f"measured at {at}, re-keyed {to}",
+    ]
     (d,) = (new / "platform_readings").iterdir()
     platform_member = old / "platform_readings/MI355X-78e61d86647c" / member
     assert (d / member).read_bytes() == platform_member.read_bytes()

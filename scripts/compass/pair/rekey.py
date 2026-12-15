@@ -40,8 +40,8 @@ entry of the kinds in REKEYED moves:
 Members are written back unchanged but a step entry's params, whose
 platform's stack moves, a host entry's, whose key moves as above, and each
 member of a memory_readings entry, which states `assumed`: the ATOM digest and
-stack it was measured at, after any note it states already, as readings
-re-keyed without a re-measure serve as declared. Any other kind's directory is copied as it is. Prints each
+stack it was measured at, or, after a note it states already, those it is
+re-keyed from, as readings re-keyed without a re-measure serve as declared. Any other kind's directory is copied as it is. Prints each
 named token's new one, then "TOKENS" and the new step and host tokens.
 
 With --pair, once the re-keyed laws are checked, writes NEW_STORE's pair
@@ -161,14 +161,18 @@ def rekey(
         params["key"]["fit_src"] = key["fit_src"] = fit_src(params)
         members[PARAMS] = json.dumps(params).encode()
     if kind is Kind.MEMORY_READINGS:
-        stated = (
-            f"measured at ATOM digest {was_atom} and software stack {was_stack}, "
-            f"re-keyed to ATOM digest {atom} without a re-measure"
-        )
+        # A member stating `assumed` was not measured at its key: it names
+        # where its readings were taken, and the re-key only follows it.
+        at = f"ATOM digest {was_atom} and software stack {was_stack}"
+        to = f"to ATOM digest {atom} without a re-measure"
         for name, body in members.items():
             member = json.loads(body)
             held = member.get(ASSUMED)
-            member[ASSUMED] = f"{held}; {stated}" if held else stated
+            member[ASSUMED] = (
+                f"{held}; re-keyed from {at} {to}"
+                if held
+                else f"measured at {at}, re-keyed {to}"
+            )
             members[name] = json.dumps(member).encode()
     if was_atom is not None and was_atom != atom:
         moved.append(f"atom {was_atom[:12]} -> {atom[:12]}")
