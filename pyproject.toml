@@ -230,8 +230,6 @@ source_modules = ["compass.core", "compass.cost", "compass.pricing", "compass.to
 forbidden_modules = ["atom"]
 allow_indirect_imports = true
 ignore_imports = [
-    "compass.core.carriers -> atom.utils.clock",
-    "compass.core.clock_transport.service -> atom.utils.clock",
     "compass.pricing.op.capture.peers -> atom.model_ops.moe",
     "compass.pricing.op.capture.peers -> atom.utils.forward_context",
     "compass.pricing.op.capture.peers -> atom.utils.tbo.ubatching",

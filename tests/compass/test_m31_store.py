@@ -796,7 +796,7 @@ def test_a_load_past_its_lease_is_served_from_what_the_master_holds(tmp_path, mo
 def test_the_engine_hands_in_its_past_lease_gets_only_when_it_has_any(tmp_path, monkeypatch):
     from atom.utils import clock
 
-    rt = SimpleNamespace()
+    rt = SimpleNamespace(notify=lambda event: None)
     monkeypatch.setattr(clock, "_installed", rt)
     run = {"out_dir": str(tmp_path)}
     compass_run._hand_in(run, "engine-P-pp0", ["x"], priced={})

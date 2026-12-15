@@ -6,12 +6,13 @@ Only the head is supported. `head` takes it from the git repository of the tree
 `atom` resolves under (`TREE`): the commit a space file freezes, which must be
 one of the integration branch's (`INTEGRATION`, or the line `INTEGRATION_REF`
 names), else that branch's tip at its remote-tracking ref, as last fetched;
-and the ATOM digest of the ``atom/`` it holds (`run.committed_atom_digest`). A tree that is not its repository's root,
+and the ATOM digest of the ``atom/`` and LP runtime file it holds
+(`run.committed_atom_digest`). A tree that is not its repository's root,
 a repository with no such ref, or with two remotes' refs at two commits,
 refuses by name. `refuse_another_tree` refuses a tree whose ATOM digest
 (`run.atom_digest`) is not the head's, naming both and the commit taken as the
 head: every key reads that digest, so a tree that differs from the head only
-outside ATOM's Python passes.
+outside ATOM's Python and the LP runtime's real-run code passes.
 
 `law` gives the step linear law and host laws a resolved config runs under one
 verdict, `reuse`, `calibrate` or `refused`, from each law file under `LAWS` and
@@ -132,7 +133,8 @@ STACK = "software_stack"
 def head(commit: str | None = None) -> dict:
     """The head: ``commit``, the commit taken as it, `commit` when a space file
     freezes one, else the tip of ``ref``, `INTEGRATION`'s remote-tracking ref;
-    and ``atom``, the ATOM digest of the ``atom/`` it holds."""
+    and ``atom``, the ATOM digest of the ``atom/`` and LP runtime file it
+    holds."""
 
     def git(*args) -> tuple[int, str]:
         done = subprocess.run(

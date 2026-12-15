@@ -31,7 +31,8 @@ and parallel-shape search, and walks a complete case.
   `origin/feature/atomcompass_new` as last fetched, or at the commit the space file
   freezes. A tree whose ATOM digest (`compass/engines/atom/run/__init__.py::atom_digest`)
   differs from that commit's is refused, both digests named. A change outside
-  ATOM's Python, such as a Compass task's own, leaves the digest alone and passes.
+  ATOM's Python and the LP runtime's real-run code in `compass/core/runtime.py`, such
+  as most Compass tasks' own, leaves the digest alone and passes.
   PD_CONFIG_SEARCH.md's
   [Simulating your own ATOM tree](PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree)
   simulates another tree without this command.
