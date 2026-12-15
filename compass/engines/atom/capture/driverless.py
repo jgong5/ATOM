@@ -337,7 +337,9 @@ def _prebuilt_kept(arch: str) -> None:
     functions, which take the arch as an argument, and a HIP host object is
     one for every offload arch. Each module kept without `arch` code is logged
     once. A module bound by name is swapped too; an aiter without the check
-    is left as it is."""
+    is left as it is. `answer_as` runs it; so do a capture
+    (`forward.Tracer`) and the bound walk (`validate.bound`), once aiter has
+    loaded after `install`, which imports none."""
     from aiter.jit import core
 
     rebuild = getattr(core, "_needs_arch_rebuild", None)
