@@ -4,10 +4,10 @@
 """Cell T's configuration (#4313): DeepSeek-V4.1-Flash served by one engine at
 TP 4 with expert parallelism, data parallel 1, an fp8 KV cache and DSpark, on
 the server flags and switches its registration on #4309 states. It is served
-twice under two `PYTHONHASHSEED` by `test_dp_slice`'s four requests and held
-to every scenario check: at level 0 under `test_spec_scenario`'s constant stub,
-which prices a draft on every forward, and at level 1 under the step roofline
-alone on `ROOFLINE_MACHINE`.
+twice under two `PYTHONHASHSEED` by `test_dp_slice`'s requests (`MAX_TOKENS`)
+and held to every scenario check: at level 0 under `test_spec_scenario`'s
+constant stub, which prices a draft on every forward, and at level 1 under the
+step roofline alone on `ROOFLINE_MACHINE`.
 
 With one data-parallel rank no token crosses ranks: each TP rank holds a
 quarter of the routed experts, 96 of the 384, runs them on every row, and its
@@ -22,7 +22,6 @@ case. The runs need `ATOM_COMPASS_DSPARK_MODEL`, DeepSeek-V4.1-Flash's model
 directory, as `test_spec_scenario`'s DSpark runs do; no weight is read.
 """
 
-import json
 import os
 
 import pytest
@@ -35,6 +34,7 @@ from test_dp_slice import (  # noqa: F401
 )
 from test_spec_scenario import MACHINE, STUB
 
+from atom.compass.backends.json_file import read_jsonl
 from atom.compass.backends.work import (
     Work,
     activated_experts,
@@ -129,10 +129,6 @@ def _moe_by_hand(tokens: int) -> float:
     return max(b["floor"], b["compute"], b["memory"]) + b["comm"]
 
 
-def _lines(path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text().splitlines()]
-
-
 def test_cell_t_meets_every_scenario_check(runs):
     """At level 1, the level-0 case's checks but the engine's hand-computed
     timeline, which `check_run` computes only for a constant step stub; and
@@ -151,10 +147,10 @@ def test_cell_t_meets_every_scenario_check(runs):
     assert not failed, "\n".join(failed)
     if level == 1:
         parity = run["out"] / "parity"
-        steps = _lines(parity / "dp0.jsonl")
+        steps = read_jsonl(parity / "dp0.jsonl")
         step = next(s for s in steps if s["rows"] and all(r[2] for r in s["rows"]))
         tokens = sum(r[0] for r in step["rows"])
-        _, *costs = _lines(parity / "dp0.cost.jsonl")
+        _, *costs = read_jsonl(parity / "dp0.cost.jsonl")
         terms = next(c["terms"] for c in costs if c["step"] == step["step"])
         moe = next(t["seconds"] for t in terms if t["name"] == "roofline.moe")
         assert moe == pytest.approx(LAYERS * _moe_by_hand(tokens)), step
