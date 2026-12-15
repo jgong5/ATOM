@@ -3,16 +3,18 @@
 
 Every credit leaves through ``send_credit`` (``CreditIssuer._issue_credit_internal``
 is its one call site), so the traffic LP takes it there, with its rank among
-the requests sent at its instant (`send_rank`) and the worker upstream gives
-it, whose connections it takes one from (`TrafficLP.route`); every return
+the requests sent at its instant (`send_rank`) and what it reads of the credit
+(`aiperf_start.sent_of`); every return
 reaches the strategy only through the return callback, so the hold wraps it. aiperf's
 cancel of the requests in flight goes through the traffic LP first. The
 controller hears when the traffic LP is done, or the error that failed it.
 
-Under ``COMPASS_HARNESS_AIPERF_START`` the traffic LP's start model reads each
-credit as it is sent (`aiperf_start.sent_of`), the conversation sizes from
-aiperf's own memory-map index for this benchmark, and mirrors the sticky
-entries aiperf's branch orchestrator moves (`aiperf_start.StickyMirror`).
+Under ``COMPASS_HARNESS_AIPERF_START`` the traffic LP's start model reads the
+conversation sizes from aiperf's own memory-map index for this benchmark.
+The start model, or with ``COMPASS_HARNESS_CONN_POOL`` the connection pool,
+routes each credit on a copy of this router's choice of worker
+(`aiperf_start.StickyMirror`), which mirrors the sticky entries aiperf's
+branch orchestrator moves.
 """
 
 import asyncio
@@ -74,7 +76,6 @@ class CompassCreditRouter(StickyCreditRouter):
             self.traffic.conn_pool = ConnPool(
                 Environment.HTTP.KEEPALIVE_TIMEOUT, Environment.HTTP.FORCE_CLOSE
             )
-        self._routing = None  # the key send_credit is routing, for the pool
         if (model := self.traffic.start_model) is not None:
             model.sizes = aiperf_start.ConversationSizes.for_benchmark(
                 self.run.benchmark_id
@@ -84,38 +85,36 @@ class CompassCreditRouter(StickyCreditRouter):
 
     async def send_credit(self, credit) -> None:
         key = credit_key(credit.phase, credit.phase_index, credit.id)
-        if self.traffic.start_model is None:
-            self.traffic.send(key, send_rank(credit), FIRE_ORDER.get())
-        else:
-            self.traffic.send(
-                key,
-                send_rank(credit),
-                sent=aiperf_start.sent_of(credit, len(self._workers)),
-            )
-        # Upstream picks the worker and tracks it before its first await.
-        self._routing = key
+        sent = None  # read only for a copy of this router's choice of worker
+        if self._mirror is not None:
+            sent = aiperf_start.sent_of(credit, len(self._workers))
+        self.traffic.send(key, send_rank(credit), FIRE_ORDER.get(), sent)
         await super().send_credit(credit)
 
-    def _track_credit_sent(self, worker_id: str, credit_id: int) -> None:
-        if self._routing is not None:
-            self.traffic.route(self._routing, worker_id)
-            self._routing = None
-        super()._track_credit_sent(worker_id, credit_id)
+    @property
+    def _mirror(self) -> aiperf_start.StickyMirror | None:
+        """The traffic LP's copy of this router's choice of worker: the start
+        model's or the connection pool's, refused together; None with neither."""
+        if (model := self.traffic.start_model) is not None:
+            return model.router
+        if (pool := self.traffic.conn_pool) is not None:
+            return pool.router
+        return None
 
     def register_child_routing(self, parent_correlation_id: str) -> None:
         super().register_child_routing(parent_correlation_id)
-        if (model := self.traffic.start_model) is not None:
-            model.router.register_child(parent_correlation_id)
+        if (mirror := self._mirror) is not None:
+            mirror.register_child(parent_correlation_id)
 
     def release_child_routing(self, parent_correlation_id: str) -> None:
         super().release_child_routing(parent_correlation_id)
-        if (model := self.traffic.start_model) is not None:
-            model.router.release_child(parent_correlation_id)
+        if (mirror := self._mirror) is not None:
+            mirror.release_child(parent_correlation_id)
 
     def evict_unclaimed_sticky(self, parent_correlation_id: str) -> None:
         super().evict_unclaimed_sticky(parent_correlation_id)
-        if (model := self.traffic.start_model) is not None:
-            model.router.evict_unclaimed(parent_correlation_id)
+        if (mirror := self._mirror) is not None:
+            mirror.evict_unclaimed(parent_correlation_id)
 
     def set_return_callback(self, callback) -> None:
         super().set_return_callback(self.traffic.hold(callback, send_rank))
