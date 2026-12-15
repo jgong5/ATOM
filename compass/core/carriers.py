@@ -43,7 +43,7 @@ from typing import Any
 
 import msgspec
 
-from compass.core.runtime import channel_of
+from compass.core import runtime
 
 _NUM = r"(inf|\d[\d.e+-]*)"
 #: The ``kv_transfer_params`` field of a relayed response holding the seconds
@@ -205,7 +205,7 @@ def stream_channels(rt) -> tuple[str, str | None]:
     one."""
     out = rt.table.channels_from(rt.me)
     (final,) = [c.name for c in out if c.name.endswith(":final")] or [None]
-    return channel_of(rt, "stream"), final
+    return runtime.channel_of(rt, "stream"), final
 
 
 def sse_stamp(line: str) -> tuple[float, int | None] | None:
