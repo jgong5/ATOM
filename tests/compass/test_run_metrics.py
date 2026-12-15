@@ -33,6 +33,7 @@ from atom.metrics.exporter import AtomMetricsExporter
 from atom.metrics.gpu import GPUForwardMetrics
 from atom.metrics.request import RequestMetrics, StreamMetrics
 from atom.metrics.scheduler import SchedulerMetrics
+from atom.model_engine.engine_utility import EngineUtilityHandler
 from atom.utils import clock
 from atom.utils.distributed import utils
 
@@ -128,6 +129,7 @@ def started(monkeypatch, tmp_path):
         monkeypatch.setattr(torch.distributed, name, getattr(torch.distributed, name))
     for cls, name in [
         (AtomMetricsExporter, "update"),
+        (EngineUtilityHandler, "push_metrics"),
         (CoreManager, "broadcast_utility_command_sync"),
         (MediaLoader, "load_image"),
     ]:
@@ -275,14 +277,14 @@ def _engine(files, started, side, loop):
     RequestMetrics(None), StreamMetrics(None)
     rt = started("engine", side)
     pushed, held = [], {}
+    workers = SimpleNamespace(
+        procs=[SimpleNamespace(pid=WORKER)],
+        call_func=lambda name, wait_out: SAID[name],
+    )
+    # ATOM's push puts the engine's snapshot on its output queue.
+    out = SimpleNamespace(put_nowait=lambda item: (pushed.append(rt.now), gpu.poll()))
     core = SimpleNamespace(
-        utility_handler=SimpleNamespace(
-            push_metrics=lambda: (pushed.append(rt.now), gpu.poll())
-        ),
-        runner_mgr=SimpleNamespace(
-            procs=[SimpleNamespace(pid=WORKER)],
-            call_func=lambda name, wait_out: SAID[name],
-        ),
+        utility_handler=EngineUtilityHandler(workers, out), runner_mgr=workers
     )
     registry = CollectorRegistry()
     MultiProcessCollector(registry, path=str(files))
@@ -589,11 +591,9 @@ def test_a_sample_that_moves_its_lp_s_clock_is_refused(monkeypatch, files, start
     """A sample whose collection moved the LP's clock raises and leaves the
     LP's hand-in a reason."""
     rt = started("engine")
-    core = SimpleNamespace(
-        utility_handler=SimpleNamespace(push_metrics=lambda: None),
-        runner_mgr=SimpleNamespace(procs=[]),
+    handler = EngineUtilityHandler(
+        SimpleNamespace(procs=[]), SimpleNamespace(put_nowait=lambda item: None)
     )
-    metrics.sample_engine(rt.sampler, core)
 
     def moving(pids):
         rt.now += 0.5
@@ -601,7 +601,7 @@ def test_a_sample_that_moves_its_lp_s_clock_is_refused(monkeypatch, files, start
 
     monkeypatch.setattr(metrics, "_merged", moving)
     with pytest.raises(RuntimeError, match="moved or called its clock"):
-        core.utility_handler.push_metrics()
+        handler.push_metrics()
     assert rt.refusals == [
         "clock:sampling its Prometheus series moved or called its clock at 0.0"
     ]

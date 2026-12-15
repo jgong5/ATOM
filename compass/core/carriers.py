@@ -43,6 +43,8 @@ from typing import Any
 
 import msgspec
 
+from compass.core.runtime import channel_of
+
 _NUM = r"(inf|\d[\d.e+-]*)"
 #: The ``kv_transfer_params`` field of a relayed response holding the seconds
 #: its relay serves it on decode's API server loop.
@@ -201,10 +203,6 @@ def stream_channels(rt) -> tuple[str, str | None]:
     """The stream channel of `rt`'s LP, and the channel a stream bypass takes
     its streams' last events on through the router, ``final``; None without
     one."""
-    # Imported here: `atom.utils` loads torch, which a client of this module
-    # need not have.
-    from atom.utils.clock import channel_of
-
     out = rt.table.channels_from(rt.me)
     (final,) = [c.name for c in out if c.name.endswith(":final")] or [None]
     return channel_of(rt, "stream"), final

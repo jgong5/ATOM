@@ -28,7 +28,7 @@ member, the frontend's included, connects to.
   an image named by a remote URL is refused. A prefill or decode frontend
   writes or reads the prompt token ids it hands off with msgspec, the same
   bytes and the same ids (`handoff`). After each metrics refresh
-  the frontend samples its Prometheus series (`metrics.sample_frontend`).
+  the frontend samples its Prometheus series (`metrics.observe`).
   On a worker node of a multi-node DP group it only selects the simulated
   runner.
 - `engine(config)` wraps the engine's construction in its own process the
@@ -71,11 +71,11 @@ member, the frontend's included, connects to.
   hand-in before the finish is an early end: the authority's host writes the
   step table and the run summary at once, each LP's clock as it stands, from
   what has been handed in. Before each metrics push the engine samples its
-  Prometheus series (`metrics.sample_engine`).
-- An engine or frontend LP's last hand-in first samples its Prometheus
-  series once more at its last finite clock (`metrics.Sampler.final`), then
-  writes the series it sampled, `metrics.FILE` beside its hand-in, whole or
-  not at all.
+  Prometheus series (`metrics.observe`).
+- An LP's last hand-in first runs its runtime's ``hand_in`` observers: an
+  engine or frontend LP's samples its Prometheus series once more at its last
+  finite clock, then writes the series it sampled, `metrics.FILE` beside its
+  hand-in, whole or not at all (`metrics.observe`).
 
 Run file keys: ``clock_endpoint``, ``bound_s`` (finite, at most 2**24 s), the
 hops `HOPS` (each optional, the lookahead of the channels it names, at least
@@ -596,13 +596,7 @@ HOP_FLOOR_S = 2.0**-14
 COMPASS_ONLY = {
     "compass": None,
     "utils/compass_loop.py": None,
-    "utils/clock.py": {
-        *("DIAG_S", "job", "current_job_time", "install", "Straggler", "_Wakeup"),
-        *("LPRuntime", "UnsentRelayItem", "WrappedSocket", "WrappedPoller"),
-        *("RelayQueue", "channel_of", "_of_kind", "socket_channels"),
-        *("REPLY_WAIT_S", "_WaitingReplyQueue"),
-        *("COLLECTIVES", "_on_host", "settle_before_collectives"),
-    },
+    "utils/clock.py": None,
     "utils/zmq_shim.py": {"_Socket", "_ChannelSocket", "_Context"},
 }
 #: A simulated server's tokenizer environment. The segment tokenizer encodes a
@@ -2886,8 +2880,8 @@ def frontend(config):
     rt.client_run_ended = lambda k: _frontend_hand_in(run, rt, k)
     from compass.engines.atom.run import metrics
 
-    rt.sampler = metrics.Sampler(rt, "frontend", metrics.ROLES[side], lp.name)
-    metrics.sample_frontend(rt.sampler)
+    out = Path(run["out_dir"])
+    metrics.observe(rt, "frontend", metrics.ROLES[side], lp.name, lp.name, out)
     return _start_on_leaving(rt)
 
 
@@ -3165,9 +3159,8 @@ def engine(config):
     except BaseException:
         del os.environ[NOW_ENV]
         raise
-    rt.sampler = metrics.Sampler(
-        rt, "engine", metrics.ROLES[side], _frontend_lp(config, run).name
-    )
+    frontend_lp, out = _frontend_lp(config, run).name, Path(run["out_dir"])
+    metrics.observe(rt, "engine", metrics.ROLES[side], frontend_lp, name, out)
     inner = _ignoring_sigterm_from_ready(_named(_start_on_leaving(rt)))
     if _member is not None:
         inner = shm_collectives.attaching_engine_group(inner)
@@ -5253,22 +5246,18 @@ def _hand_in(
     """Write `lp`'s refusals, and its other sections, for the summary's writer:
     at the end of client run `client_run`, or None for the finish. When its
     runtime printed stall diagnostics, ``diagnostics`` counts them. At the
-    finish, first the Prometheus series its runtime sampled, if it did, with a
-    final sample at the LP's clock, or at the clock it held before its
-    ``+inf`` grant; a final sample that raises is skipped and named among
-    `reasons`. At the finish, the frames a stop cut off under `CUT_OFF`."""
+    finish, first its runtime's ``hand_in`` observers; one that raises fails
+    the run, its error named among `reasons`. At the finish, the frames a stop
+    cut off under `CUT_OFF`."""
     out = Path(run["out_dir"])
     if client_run is not None:
         out = out / CLIENT_DIR.format(client_run)
         out.mkdir(exist_ok=True)
-    elif (sampler := getattr(clock.installed(), "sampler", None)) is not None:
-        rt = sampler.rt
-        t = rt.now if rt.now < math.inf else rt.before_inf
+    elif (rt := clock.installed()) is not None:
         try:
-            sampler.final(t)
-        except Exception as e:  # noqa: BLE001 - skipped, named among its reasons
-            reasons = [*reasons, f"metrics:{lp} final sample at {t} raised {e!r}"]
-        sampler.write(out, lp)
+            rt.notify(clock.HAND_IN)
+        except Exception as e:  # noqa: BLE001 - the run fails, named among its reasons
+            reasons = [*reasons, str(e)]
     if diagnostics := getattr(clock.installed(), "diagnostics", 0):
         sections = {"diagnostics": diagnostics, **sections}
     # COMPASS_STORE_PAST_LEASE_GET=1: the loads past their lease that asked the
@@ -5488,9 +5477,7 @@ def engine_loop(engine_core):
     `SystemExit`, so its ``ended:`` reason carries what each worker rank wrote
     it raised. Under ``step_grid`` the workers are asked for the bundle
     before the loop, so a run that ends early still hands it in. In a run the
-    engine hands in ``hit_counters`` too (`_sample_hit_counters`), and with a
-    utility handler samples its Prometheus series before each metrics push
-    (`metrics.sample_engine`).
+    engine hands in ``hit_counters`` too (`_sample_hit_counters`).
 
     In a run the engine ignores SIGTERM until it has handed in: ATOM's handler
     would stop the workers inside a clock call, before they say what their
@@ -5540,11 +5527,6 @@ def engine_loop(engine_core):
         if run is not None:
             if (series := _sample_hit_counters(engine_core)) is not None:
                 sections["hit_counters"] = series
-            sampler = getattr(clock.installed(), "sampler", None)
-            if sampler is not None and hasattr(engine_core, "utility_handler"):
-                from compass.engines.atom.run import metrics
-
-                metrics.sample_engine(sampler, engine_core)
             clock.installed().client_run_ended = lambda k: _engine_hand_in(
                 run, engine_core, sections, k
             )
