@@ -170,10 +170,11 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 上面的步骤仿真的是集成分支头部所带的 ATOM。law 的键包含录制所跑的那棵树的 ATOM digest（`compass/engines/atom/run/__init__.py::atom_digest`），所以 law 只服务于和它的录制相同的 ATOM。完整案例就是这样仿真 recipe 自己的树的。它的记录是案例目录 `/share_nfs/xingjche/c512opt/` 下的 `ALIGNMENT.md`，下面案例的文件路径都相对于这个目录。
 
-**什么时候需要**：用户的树打印出的 digest 和集成分支头部的不同。`scripts/compass/pair/digest.py` 不导入 ATOM 就能算出 digest。它读一个提交的 `atom/`（按 `git archive` 导出到空目录 `$D`，和检查读头部的方式一样，`compass/engines/atom/run/__init__.py::committed_atom_digest`），以及一个 `run/__init__.py`，用其中的 `COMPASS_ONLY` 决定跳过什么：用这棵树自己的；树里没有 Compass 时用头部的：
+**什么时候需要**：用户的树打印出的 digest 和集成分支头部的不同。`scripts/compass/pair/digest.py` 不导入 ATOM 就能算出 digest。它读一个提交的 `atom/`，以及该提交里有的 LP 运行时 `compass/core/runtime.py`（按 `git archive` 导出到空目录 `$D`，和检查读头部的方式一样，`compass/engines/atom/run/__init__.py::committed_atom_digest`），以及一个 `run/__init__.py`，用其中的 `COMPASS_ONLY` 决定跳过什么：用这棵树自己的；树里没有 Compass 时用头部的：
 
 ```bash
-mkdir -p $D && git -C $T archive <commit> atom | tar -x -C $D
+mkdir -p $D && git -C $T archive <commit> atom \
+  $(git -C $T ls-tree --name-only <commit> -- compass/core/runtime.py) | tar -x -C $D
 python3 $T/scripts/compass/pair/digest.py $D/atom $T/compass/engines/atom/run/__init__.py
 ```
 
@@ -197,7 +198,7 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 
 - **冲突**保留用户的行为和 Compass 的钩子，两边各加各的就都保留。案例里：`protocol.py` 改用 Compass 的 time shim，Mooncake 连接器两边的常量都保留，MoE 和 kernel 文件取用户的。
 - **Compass 路径以外的文件**，按集成分支上改过它的提交分：只有 Compass 的提交，保留；只有其他提交，取用户的版本（`git checkout <commit> -- <file>`，用户树里没有的就删掉）；两类都有，保留 Compass 的部分，其余取用户的。后两类里，Compass 依赖的部分都保留。案例的依赖列在 ALIGNMENT.md 第 2 节：CAP-2（[#150](https://github.com/jgong5/ATOM/pull/150)）、路由的 fan-out 超时（[#478](https://github.com/jgong5/ATOM/pull/478)）、`--spec-decode-acceptance-rates`（[#1523](https://github.com/jgong5/ATOM/pull/1523)）、atomesh 构建戳（[#1153](https://github.com/jgong5/ATOM/pull/1153)）、offload 的 `lookup_would_defer` 时钟（[#3759](https://github.com/jgong5/ATOM/issues/3759)）、连接器工厂的延迟导入、V4.1 连接器拒绝的措辞、路由的 load guard 类型、agent-team 文档和测试。第三条命令什么都没列出的文件，是在某次合并的冲突解决里改的：案例的 `kv_store/scheduler.py` 只有 Compass 的时钟读取，保留。
-- **然后要能跑起来。** 在对齐树上跑用户形状的 CPU 冒烟和 CPU 门禁。按设计会失败的测试只有两种：测集成分支上退回用户版本、又不是 Compass 依赖的功能的测试，以及测头部 digest 下入库 laws 的测试。测 Compass 依赖部分的测试失败，说明对齐丢了这部分：把它加回来。用户的 ATOM 在 Compass 底下变了的地方，在 Compass 自己的路径里修，digest 不变：案例的 `e24b6af82`、`33e0d1fdb` 和 `7c940caa2` 不在头部上，所以带同样功能的树需要类似的修改。用户引擎里按墙钟的等待（门禁的时钟 lint `tests/compass/test_clock_source_lint.py` 会指出）不占仿真时间：把它改到 `atom.utils.clock` 上会改变 digest，所以录制和仿真都用那个提交（`3ba91c202`）。
+- **然后要能跑起来。** 在对齐树上跑用户形状的 CPU 冒烟和 CPU 门禁。按设计会失败的测试只有两种：测集成分支上退回用户版本、又不是 Compass 依赖的功能的测试，以及测头部 digest 下入库 laws 的测试。测 Compass 依赖部分的测试失败，说明对齐丢了这部分：把它加回来。用户的 ATOM 在 Compass 底下变了的地方，在 Compass 自己的路径里、LP 运行时实跑代码之外修，digest 不变：案例的 `e24b6af82`、`33e0d1fdb` 和 `7c940caa2` 不在头部上，所以带同样功能的树需要类似的修改。用户引擎里按墙钟的等待（门禁的时钟 lint `tests/compass/test_clock_source_lint.py` 会指出）不占仿真时间：把它改到 `atom.utils.clock` 上会改变 digest，所以录制和仿真都用那个提交（`3ba91c202`）。
 
 案例的每个判断都在 ALIGNMENT.md 第 2、4、5 节。对齐不用 GPU；案例的提交从 `a118d04b8` 到 `d235a70fb`，跨 3.5 小时。
 
@@ -208,7 +209,7 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 3. **每一侧的显存读数**：在该侧的卡上跑 `compass measure memory`，做法同案例的 `recL.sh`：这里没有检查会打印这条命令。
 4. **每个点**：每一侧跑 `compass run --check`，然后 `deploy.sh run` 和 `client.sh`，做法同 USER_QUICKSTART 的 [Predict](USER_QUICKSTART.md#predict)，每个实例一个 `--prefill` 或 `--decode`，laws 用 store 里的 token 指定（`irsw4/simIR.sh`）。没有排序：案例自己把网格的指标列成表。
 
-**保持更新。** 合并只改了 `COMPASS_ONLY` 跳过的内容，或没有改 `atom/` 下的 Python 时，digest 不变，它下面的 laws 都还能用：合并前后各跑一次 `digest.py`。案例的 `a925f8687` 合入 `647be38f0`，只改 Compass 路径，前后都是 `65213876eabd…`；`209a8fcc1`（decode law 的树，`calD/calD_go.sh`）和 `4eb110eb5`（网格的树，`gridq8.sh`）是 `3ba91c202` 之上的 Compass 工作，都打印 `8b5d3fa5abfa…`。合并带进其他 ATOM 文件时，按上面的分类处理；digest 仍然变了，就要重新校准。
+**保持更新。** 合并只改了 `COMPASS_ONLY` 跳过的内容，或既没有改 `atom/` 下的 Python、也没有改 `compass/core/runtime.py` 里 LP 运行时的实跑代码时，digest 不变，它下面的 laws 都还能用：合并前后各跑一次 `digest.py`。案例的 `a925f8687` 合入 `647be38f0`，只改 Compass 路径，前后都是 `65213876eabd…`；`209a8fcc1`（decode law 的树，`calD/calD_go.sh`）和 `4eb110eb5`（网格的树，`gridq8.sh`）是 `3ba91c202` 之上的 Compass 工作，都打印 `8b5d3fa5abfa…`。合并带进其他 ATOM 文件时，按上面的分类处理；digest 仍然变了，就要重新校准。
 
 **案例遇到的限制。**
 

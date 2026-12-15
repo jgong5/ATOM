@@ -1432,8 +1432,9 @@ Consequences worth noting:
   libraries.
 - The ATOM src column reads the host key's `atom` digest, not the git tree (D41 rule 2,
   2026-10-29 on [#2310](https://github.com/jgong5/ATOM/issues/2310#issuecomment-6497009949)):
-  a doc, a test or Compass's own code moves no cell, and any other Python file under
-  `atom/` does.
+  a doc, a test or the Compass code `COMPASS_ONLY` leaves out moves no cell, and any
+  other Python file under `atom/` does, as does the LP runtime's real-run code in
+  `compass/core/runtime.py`.
 - An `op_graph`'s ATOM src cell reads **its files**, not the whole source (#3156): each
   file under ATOM's and aiter's roots its trace's process had imported, whose body ran,
   or opened to read by the time it traced the graph, each with its own digest, ATOM's

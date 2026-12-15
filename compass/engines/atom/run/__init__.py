@@ -5144,7 +5144,8 @@ def host_cpu() -> str:
 
 def host_key(config) -> dict:
     """What host laws are keyed by: this host's CPU, ATOM's source less
-    `COMPASS_ONLY`, the served config.json and the engine config a step grid
+    `COMPASS_ONLY` with the LP runtime's real-run code (`atom_digest`), the
+    served config.json and the engine config a step grid
     bundle is keyed by."""
     from compass.engines.atom.run.step_grid import keyed
 

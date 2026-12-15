@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""atom_digest of an atom/ package dir, replicating atom.compass.run.atom_digest without importing atom.
+"""atom_digest of an atom/ package dir and the COMPASS_ONLY files beside it (../compass/core/runtime.py),
+replicating compass.engines.atom.run.atom_digest without importing atom.
 Usage: python3 digest.py ATOM_PKG_DIR RUN_INIT_PY   (RUN_INIT_PY: the compass run/__init__.py whose COMPASS_ONLY to use)
 """
 
