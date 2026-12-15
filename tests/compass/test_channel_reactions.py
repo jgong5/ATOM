@@ -36,7 +36,8 @@ from atom.compass.clock import (
     LpRegistry,
 )
 from atom.compass.clock.authority import PATH_SLACK_S
-from atom.compass.clock.channels import kind_of, prefill_decode_table
+from atom.compass.clock.channels import kind_of
+from compass.engines.atom.topology import prefill_decode_table
 from tests.compass.clock import test_grant_rule as generated
 
 INF = math.inf

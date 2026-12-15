@@ -34,7 +34,6 @@ from test_kv_remote_prefill import (
 from test_kv_simulated_connector import PEAKS, model_for
 
 from atom.compass import run as compass_run
-from atom.compass.clock import prefill_decode_table
 from atom.compass.kv import TRANSFER_KEY, WRITE_REQ_KEY
 from atom.compass.kv import connector as connector_module
 from atom.compass.kv.connector import WRITE_DONE_KEY, engine_id
@@ -45,6 +44,7 @@ from atom.model_engine.sequence import Sequence, SequenceStatus
 from atom.sampling_params import SamplingParams
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import prefill_decode_table
 
 EARLY = prefill_decode_table(
     admission_s=0.54e-3, ipc_s=L, stream_s=L, router_s=L, kv_write_req_s=L,

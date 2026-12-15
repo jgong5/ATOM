@@ -19,10 +19,11 @@ from test_intake_hull_extrap import _served
 
 from atom.compass import run as compass_run
 from atom.compass.backends.json_file import read_json
-from atom.compass.clock import LpId, single_engine_table
+from atom.compass.clock import LpId
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
 from atom.utils.compass_loop import wrap_decode
+from compass.engines.atom.topology import single_engine_table
 
 LAWS = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "laws"
 LAW = "deepseek-v4-pro-dpa8-mi355x-crs005-{}.json.xz"

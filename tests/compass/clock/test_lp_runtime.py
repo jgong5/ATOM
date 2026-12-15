@@ -17,8 +17,9 @@ import time
 
 import pytest
 
-from atom.compass.clock import LpId, Released, single_engine_table
+from atom.compass.clock import LpId, Released
 from atom.utils.clock import LPRuntime, Straggler
+from compass.engines.atom.topology import single_engine_table
 
 ENGINE, FRONTEND = LpId("engine"), LpId("frontend")
 REQ = "frontend->engine:request#dp0"

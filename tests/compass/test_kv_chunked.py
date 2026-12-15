@@ -28,7 +28,6 @@ from test_kv_remote_prefill import (
 )
 from test_kv_simulated_connector import PEAKS, model_for
 
-from atom.compass.clock import prefill_decode_table
 from atom.compass.kv import TRANSFER_KEY, WRITE_REQ_KEY
 from atom.compass.kv import connector as connector_module
 from atom.compass.kv.connector import WRITE_DONE_KEY
@@ -39,6 +38,7 @@ from atom.model_engine.sequence import Sequence, SequenceStatus
 from atom.sampling_params import SamplingParams
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import prefill_decode_table
 
 #: One block a second, half a second of latency a write.
 UNIT = TransferModel(latency_s=0.5, bandwidth_bytes_per_s=1.0, bytes_per_block=1)

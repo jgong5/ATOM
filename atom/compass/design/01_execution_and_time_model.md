@@ -1022,7 +1022,7 @@ side's from its own instance's entry, the one fitted under that instance's engin
 the top-level keys are prefill's, `decode_hops` holds decode's `ipc_s`, `ipc_out_s` and
 `stream_s`, and the write request, received by prefill, and the router's forward are
 prefill's. A hop no entry
-states takes one floor, 2^-14 s (`run.HOP_FLOOR_S`), and the run summary lists it under
+states takes one floor, 2^-14 s (`compass.engines.atom.topology.HOP_FLOOR_S`), and the run summary lists it under
 `unmeasured_hops`. Not 0 s: a zero lookahead puts every serving run on the
 deadlock-recovery path (Invariants). Each hop is one value, the delay it charges.
 
@@ -3163,7 +3163,7 @@ each request carries and reads the client only to route the reply, and the write
 requests of one step leave in rank order at one instant, so the stations still serve
 them in rank order. One channel per DP rank keeps the writer count out of the channel table,
 which every LP and a standalone authority build from the run file before any engine
-exists (`run/__init__.py::channel_table`; amended by #3687).
+exists (`compass/engines/atom/topology.py::channel_table`; amended by #3687).
 
 **A completion is a stamped message.** On the step loop, the Compass shell around the
 scheduler half (below) sends, from `build_connector_meta`, the STORE or RETRIEVE each

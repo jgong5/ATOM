@@ -2269,7 +2269,7 @@ class HttpChannel:
     decode lead a relayed cancel, which its turn takes only after the request
     it names, first charges the loop the least intake the LP declares from
     its ``relay`` to the ``control`` it then sends its engine
-    (`atom.compass.clock.channels.mark_decode_lead`), every cancel there
+    (`compass.engines.atom.topology.mark_decode_lead`), every cancel there
     being one traffic promised: a stated departure from ATOM's decode
     frontend, which aborts at once.
 

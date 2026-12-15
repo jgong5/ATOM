@@ -28,6 +28,7 @@ from atom.compass import run as compass_run
 from atom.compass.backends.step_stub import Coefficients
 from atom.compass.clock import ClockAuthority, LpId
 from atom.compass.kv import mooncake_store_server as store
+from compass.engines.atom import topology
 
 STORE = LpId("mooncake_store")
 
@@ -51,7 +52,7 @@ def test_the_key_marks_the_store_as_answering_in_pairs():
     [
         ({compass_run.STORE_PAIRED: 1}, TypeError, "store_paired is 1"),
         (
-            {compass_run.STORE_PAIRED: True, compass_run.DECODE_LEAD: False},
+            {compass_run.STORE_PAIRED: True, topology.DECODE_LEAD: False},
             ValueError,
             "rides its decode_lead",
         ),

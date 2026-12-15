@@ -21,7 +21,7 @@ from transformers import PretrainedConfig
 
 import atom.compass.kv as compass_kv
 from atom.compass.backends import KvGeometry
-from atom.compass.clock import LpId, prefill_decode_table
+from atom.compass.clock import LpId
 from atom.compass.kv import (
     TRANSFER_KEY,
     WRITE_REQ_KEY,
@@ -36,6 +36,7 @@ from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import ConnectorMetadata
 from atom.utils import clock
 from atom.utils.clock import LPRuntime
+from compass.engines.atom.topology import prefill_decode_table
 
 CONFIG_JSON = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")
 BLOCK_SIZE = 64
