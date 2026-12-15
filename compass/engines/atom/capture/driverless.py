@@ -10,6 +10,7 @@ import contextlib
 import ctypes
 import itertools
 import json
+import logging
 import os
 import pathlib
 import re
@@ -21,6 +22,8 @@ import types
 import torch
 
 from atom.mono.runtime import peer_memory
+
+logger = logging.getLogger("atom.compass.capture.driverless")
 
 #: The devices a capture can declare, by arch: compute units, capability and
 #: memory. ATOM and aiter branch on the arch and size grids by the CU count.
@@ -309,13 +312,58 @@ def answer_as(arch: str) -> None:
     """`install`'s `torch.cuda` answers for a device of `arch`, and `torch._C`'s
     device query, for the life of this process. `is_available` keeps this
     host's answer, and nothing else `install` declares is declared. aiter's
-    MLA planner's arch probe answers `arch` too (`_mla_arch_as`)."""
+    MLA planner's arch probe answers `arch` too (`_mla_arch_as`), and aiter
+    loads the JIT modules its image prebuilt (`_prebuilt_kept`)."""
     cuda = _cuda(_props(arch))
     del cuda["is_available"]
     for name, value in cuda.items():
         setattr(torch.cuda, name, value)
     torch._C._cuda_getDevice = lambda: 0
     _mla_arch_as(arch)
+    _prebuilt_kept(arch)
+
+
+def _prebuilt_kept(arch: str) -> None:
+    """aiter's JIT loader loads each module its image prebuilt, as where it
+    reads no running GPU, and as aiter's own GPU-free dry run has it
+    (`aiter.aot.flydsl.dry_run`). The loader rebuilds a prebuilt module that
+    holds no device code for the running GPU (`jit.core._needs_arch_rebuild`),
+    and keeps it where no GPU's arch can be read; the declared `arch` answers
+    that read here. On an image with no `arch` code each module the start
+    loads was rebuilt, and on gfx1250 the image's compiler could not build
+    aiter's code for it: a simulated Kimi-K3 lost every rank at its MLA
+    builder's first sizing (`get_mla_metadata_info_v1`, `module_mla_metadata`).
+    No driver, so none of a module's kernels runs; a start reads only its host
+    functions, which take the arch as an argument, and a HIP host object is
+    one for every offload arch. Each module kept without `arch` code is logged
+    once. A module bound by name is swapped too; an aiter without the check
+    is left as it is."""
+    from aiter.jit import core
+
+    rebuild = getattr(core, "_needs_arch_rebuild", None)
+    if rebuild is None or getattr(rebuild, "keeps_prebuilt", False):
+        return
+    logged = set()
+
+    def keep_prebuilt(md_name: str) -> bool:
+        if md_name not in logged:
+            logged.add(md_name)
+            so = os.path.join(core.get_user_jit_dir(), md_name + core.JIT_LIB_EXT)
+            built = core._so_offload_archs(so)
+            if built and arch not in built:
+                logger.info(
+                    "aiter keeps its prebuilt %s (device code for %s, none for "
+                    "%s): no driver here, so none of its kernels runs",
+                    md_name,
+                    ", ".join(sorted(built)),
+                    arch,
+                )
+        return False
+
+    keep_prebuilt.keeps_prebuilt = True
+    for module in list(sys.modules.values()):
+        if getattr(module, "__dict__", {}).get("_needs_arch_rebuild") is rebuild:
+            module._needs_arch_rebuild = keep_prebuilt
 
 
 def _mla_arch_as(arch: str) -> None:
