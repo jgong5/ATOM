@@ -12,6 +12,7 @@ stand-ins: their import needs a driver otherwise.
 
 import json
 import shutil
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -56,13 +57,21 @@ SWEEP = {MIXED_ACTIVATION: 2 * GIB, MIXED_NON_TORCH: 3 * GIB}
 @pytest.fixture
 def engine():
     """ATOM's runner module, `compass measure memory`'s runner over it, and the
-    simulated runner's, loaded against the stand-ins."""
-    with atom_under_stubs() as load:
-        yield SimpleNamespace(
-            atom=load("atom.model_engine.model_runner"),
-            reading=load("atom.compass.drive.memory_runner"),
-            compass=load("atom.compass.runner.model_runner"),
-        )
+    simulated runner's, loaded against the stand-ins. The two runners live in
+    the `compass` package, which `atom_under_stubs` keeps: they are dropped
+    here, or the next case's would subclass this case's `ModelRunner`."""
+    held = {name for name in sys.modules if name.startswith("compass.")}
+    try:
+        with atom_under_stubs() as load:
+            yield SimpleNamespace(
+                atom=load("atom.model_engine.model_runner"),
+                reading=load("atom.compass.drive.memory_runner"),
+                compass=load("atom.compass.runner.model_runner"),
+            )
+    finally:
+        for name in [n for n in sys.modules if n.startswith("compass.")]:
+            if name not in held:
+                sys.modules.pop(name)
 
 
 def _config(tmp_path, mixed):
