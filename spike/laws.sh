@@ -33,5 +33,10 @@ for set in "$@"; do case $set in
     rekey X8 "$IN/x8/laws_c1" 'rocm 7.2.4 / aiter 183a6ce66 / rccl 2.27.7' d54e0aa12bf1 3d2794c2e165 -- 0fd0df787d2b e2293fab1387
     read -r _ a b c d < <(grep '^TOKENS' "$IN/laws/X8.rekey.log")
     echo "STORE=$IN/laws/X8 STEP_P=$a STEP_D=$b HOST_P=$c HOST_D=$d" > "$IN/laws/X8.env" ;;
+  GLM)  # GLM-5.3_TP4: Perry's calv2a12345_dmM0tqS2k (step dd1b1cb6c138, host 1e5329554a01) as this script's rekey.py
+        # re-keyed it for the 2026-12-11 tip run (step 395cd2754d0f, host cb465e90afd5), its JIT library left out
+    rekey GLM "$IN/src/GLM" 'rocm 7.2.4 / aiter 95d211284 / rccl 2.27.7' 395cd2754d0f -- cb465e90afd5
+    read -r _ a b < <(grep '^TOKENS' "$IN/laws/GLM.rekey.log")
+    echo "STORE=$IN/laws/GLM STEP=$a HOST=$b" > "$IN/laws/GLM.env" ;;
   *) echo "laws.sh: no set $set"; exit 2 ;;
 esac; cat "$IN/laws/$set.env"; done
