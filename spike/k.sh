@@ -1,9 +1,9 @@
 #!/bin/bash
-# k.sh K KTAG [CELL POINT]: K simulated runs of CELL's POINT (default P p_c32) at once in the timing container, sampled
+# k.sh K KTAG [CELL POINT]: K simulated runs of CELL's POINT (default P c32) at once in the timing container, sampled
 # once around all of them (RUNS/KTAG/sample.json: run-queue share, per-instance peak RSS by SPIKE_TAG); each instance
 # is spike/timed.sh's run RUNS/KTAG/i<n>. Prints each instance's wall and K x 3600 / the slowest wall.
 set -uo pipefail
-K=${1:?K} KTAG=${2:?tag} CELL=${3:-P} POINT=${4:-p_c32}
+K=${1:?K} KTAG=${2:?tag} CELL=${3:-P} POINT=${4:-c32}
 HERE=$(cd "$(dirname "$0")" && pwd); RUNS=${RUNS:-/tmp/xingjche_spk/4921/runs}
 [ -e "$RUNS/$KTAG" ] && { echo "refused: $RUNS/$KTAG exists"; exit 1; }
 mkdir -p "$RUNS/$KTAG"
