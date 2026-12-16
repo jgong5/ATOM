@@ -2,7 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """Two distributed modes the step roofline has no class for, refused by name
-rather than priced as the plain layout they replace (#953).
+rather than priced as the plain layout they replace (#4717).
 
 MiniMax-M3's sequence-parallel prefill (`ATOM_M3_SP_PREFILL`): where ATOM
 builds the model for it (`sp_state.supported`), a long prefill runs its layers
