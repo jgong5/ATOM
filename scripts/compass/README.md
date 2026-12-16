@@ -266,14 +266,16 @@ The last line installs the MLPerf Endpoints client, whose own code
 `client.sh --mlperf-endpoints` runs (`compass/engines/atom/mlperf/upstream.py`),
 into a directory of its own: the wheel `pip wheel --no-deps` builds from
 `inference-endpoint @ git+https://github.com/mlcommons/endpoints@4b385eb53cac362e47d3fb14a78a566ebf181e7d`
-(`inference_endpoint-0.1.0-py3-none-any.whl`, sha256 `3cfc1c5c...`; build it
-where `pip` can fetch `uv_build`), and `cpu_gate_mlperf_deps.txt`. The client
+(`inference_endpoint-0.1.0-py3-none-any.whl`; build it where `pip` can fetch
+`uv_build`), and `cpu_gate_mlperf_deps.txt`. The client
 pins msgspec 0.20.0, and its event record does not build on the image's
 0.23.0, so the directory leads `PYTHONPATH` in the client's processes alone
 (`client.sh`, the tests' `in_site`); nothing in `/opt/venv` changes. Another
 directory is named by `COMPASS_MLPERF_SITE`. The gates refuse a run, 96, whose
 MLPerf tests would skip for want of it (`_lib.sh`, `compass_mlperf`), and the
-plugin refuses a client whose modules differ from its pin.
+plugin refuses a client whose package holds a file its `RECORD` does not list,
+or lists with another sha256, or whose `RECORD` is not the pinned one
+(`upstream.check`).
 
 On a host with GPUs, also mount an empty directory over `/sys/class/kfd`
 (`-v <empty dir>:/sys/class/kfd:ro`). Without `/dev/kfd` the container has no

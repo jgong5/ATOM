@@ -14,15 +14,19 @@ where the image ships 0.23.0, on which the client's event record type does
 not build. So that directory leads ``sys.path`` in the client's process
 alone (`site_path`); nothing in the image changes version.
 
-`check` reads the installed client's source and refuses any module in
-`PINNED` whose sha256 differs: the plugin was checked against these files.
-To bump the pin: build the new commit's wheel (``pip wheel --no-deps
+`check` refuses a client that is not the pinned wheel's, whatever module of
+it a run reaches: every file the installed ``RECORD`` lists in the package
+must hold the sha256 it lists, every other file of the package must be under
+``__pycache__``, and those rows, which pip copies from the wheel's own
+``RECORD``, must digest to `RECORD_SHA256`. To bump the pin: build the new
+commit's wheel (``pip wheel --no-deps
 "inference-endpoint @ git+https://github.com/mlcommons/endpoints@<commit>"``),
 install it into a site with the deps file, run ``python -m
-compass.engines.atom.mlperf pin`` there for the new digests, read the diff of
-every changed file against what `clock`, `traffic` and `records` assume, set
-`COMMIT` and `PINNED`, and re-run the golden test
-(``tests/compass/test_mlperf_endpoints.py``).
+compass.engines.atom.mlperf pin`` there for the new digest, read the diff of
+every file of the package between the two commits (``git diff <old> <new> --
+src/inference_endpoint``) against what `clock`, `traffic` and `records`
+assume, set `COMMIT`, `DIST_INFO` and `RECORD_SHA256`, and re-run the golden
+tests (``tests/compass/test_mlperf_endpoints.py``).
 
 `install` rebinds ``time`` to `SimTime` in each module of `SIM_TIME`, the
 modules that read the clock, once each has executed: an import hook for the
@@ -36,6 +40,8 @@ so a record that took the default is refused.
 
 from __future__ import annotations
 
+import base64
+import csv
 import hashlib
 import importlib
 import importlib.util
@@ -48,79 +54,16 @@ from compass.core.carriers import EPOCH_NS
 PACKAGE = "inference_endpoint"
 COMMIT = "4b385eb53cac362e47d3fb14a78a566ebf181e7d"
 REFERENCE = f"mlcommons/endpoints@{COMMIT}"
-#: The wheel ``pip wheel --no-deps`` builds at `COMMIT`, and its sha256.
+#: The wheel ``pip wheel --no-deps`` builds at `COMMIT`, and the
+#: ``.dist-info`` it installs beside the package, whose ``RECORD`` lists each
+#: file of the wheel with its sha256.
 WHEEL = "inference_endpoint-0.1.0-py3-none-any.whl"
-WHEEL_SHA256 = "3cfc1c5c290923873e95fce9854609ae345bdc49f12bb45882a567db23583ccf"
+DIST_INFO = "inference_endpoint-0.1.0.dist-info"
+#: The pin: the sha256 of that ``RECORD``'s rows for the package (`rows`).
+RECORD_SHA256 = "6f6525f9119da0545af59b66f5b7d83e0687ff66c87582ecd3e1999eaba9038d"
 #: The directory holding the pinned client and the deps file's packages.
 SITE_ENV = "COMPASS_MLPERF_SITE"
 SITE = "/opt/mlperf-endpoints"
-#: The sha256 of each module of the client whose code the plugin runs, or
-#: whose interface it supplies, relative to the package.
-PINNED = {
-    "load_generator/session.py": (
-        "f43307f828602b5bbde4a2195259774972c437362e9ec9bcc436c6c1d3f07aa8"
-    ),
-    "load_generator/agentic_inference_strategy.py": (
-        "ce80cbb41c5bd848e1a45e5e361d8cb067ae96dc527ed202f8ee11cf2a187a79"
-    ),
-    "load_generator/conversation_manager.py": (
-        "6bd242f2d607ce9d54142409a1ae40acf29f9ff1a81591dce1accaee51ebe4ff"
-    ),
-    "load_generator/sample_order.py": (
-        "52f60c32c90d7d336968e75338728d5bccff02a3e472de3db68f3a2388f2949b"
-    ),
-    "dataset_manager/agentic_inference_dataset.py": (
-        "1eeabceef91e74698293ed5fca8681dfbb07d60dec796fbb0db5cdb758cc3992"
-    ),
-    "dataset_manager/dataset.py": (
-        "6b01e5334343841d3b36b7165d7841de07321df7201fc150bf94e782e867fb3f"
-    ),
-    "config/runtime_settings.py": (
-        "d7c71964cc98f21e3a68c90b8e519132ee9d9431aa10f2114988245b570337b7"
-    ),
-    "core/types.py": (
-        "f6394d374ddf102ca02d11fc8789f826f8897a0c3d69ce1782bff2f056105dee"
-    ),
-    "core/record.py": (
-        "1a6950d2dc5e0f5b40a7851349542bd3881f06d75bbff3265779f8c4f643e6b4"
-    ),
-    "async_utils/services/metrics_aggregator/aggregator.py": (
-        "7dfe4f1c12cf418538af74285b2f5a16609279f95ad70358d1699cfe1b05da56"
-    ),
-    "async_utils/services/metrics_aggregator/metrics_table.py": (
-        "15b458fb70a15ef3c6a35226b646301f347574fca04927f8a8405a24b1e5acbf"
-    ),
-    "async_utils/services/metrics_aggregator/registry.py": (
-        "b03e93340ea5d61a3beb0a428a7d9aa3b810f37130d004a2839adaf5093d17a2"
-    ),
-    "async_utils/services/metrics_aggregator/snapshot.py": (
-        "28963c2623da29e04b3f6a014b2b7418e725841c3c608a28d7537188d553de6a"
-    ),
-    "async_utils/services/metrics_aggregator/token_metrics.py": (
-        "aec8d00e6875fa3a5bffe3567831c833a14dc9426f428d6b173f7a550c2f5fdd"
-    ),
-    "async_utils/services/metrics_aggregator/tokenization.py": (
-        "de2bdbc5ed34ed08310de49b98ac067a9a20347ee08c6e453a871309339ac006"
-    ),
-    "async_utils/services/metrics_aggregator/publisher.py": (
-        "7d304bbacd74b14818cec1e62b4f5ed6ff95eedf23c929e0ccd55dffe55db6fa"
-    ),
-    "async_utils/transport/zmq/pubsub.py": (
-        "7d93e6de1d384a20cfe077192be498bc6facda285f718cbdceffbc206c4d0f25"
-    ),
-    "async_utils/transport/protocol.py": (
-        "08a53f8ba4ade938ae4f32ed39b80f31068ab39d3c73f0c2f2627fbaacd8716f"
-    ),
-    "async_utils/services/event_logger/file_writer.py": (
-        "7e68c6ab1a822d56c8e862d8d2a7527dadc17e49542f91dd1bae64b030175997"
-    ),
-    "metrics/report.py": (
-        "ea0fff9dd1e6b5832e6b4cacb8645183f8867bc72581b9f18c1389333dad28e8"
-    ),
-    "commands/benchmark/full_run_osl.py": (
-        "3b30b071dfb23a4fdcef0da8c86f564ff71c8679badae28a64221954a0f99ee6"
-    ),
-}
 #: The modules that read ``time``, each rebound to `SimTime`: the session
 #: (12 reads: each record's stamp, the phase start, the issue cap), the
 #: agentic strategy (2: its synthetic failures' records), the core types
@@ -177,25 +120,73 @@ def root() -> Path:
     return Path(spec.origin).parent
 
 
-def digests(base: Path | None = None) -> dict[str, str | None]:
-    base = root() if base is None else base
-    return {
-        name: (
-            hashlib.sha256((base / name).read_bytes()).hexdigest()
-            if (base / name).is_file()
-            else None
+def rows(base: Path) -> list[list[str]]:
+    """The rows of the ``RECORD`` beside the package `base` that list a file
+    of it, sorted: the wheel's own, without the ``__pycache__`` rows pip adds
+    as it compiles."""
+    with open(base.parent / DIST_INFO / "RECORD", newline="") as f:
+        return sorted(
+            row
+            for row in csv.reader(f)
+            if row
+            and row[0].startswith(f"{PACKAGE}/")
+            and "__pycache__" not in row[0].split("/")
         )
-        for name in PINNED
-    }
+
+
+def _sha256(data: bytes) -> tuple[str, str]:
+    """`data`'s sha256 as a ``RECORD`` row may state it: urlsafe base64, as
+    the wheel format has it, or hex, as uv_build 0.7.6 writes it."""
+    sha = hashlib.sha256(data).digest()
+    b64 = base64.urlsafe_b64encode(sha).rstrip(b"=").decode()
+    return f"sha256={b64}", f"sha256={sha.hex()}"
+
+
+def record_sha256(base: Path | None = None) -> str:
+    """The sha256 of the installed client's `rows`, once every file they list
+    holds its row's sha256 and every other file of the package is under
+    ``__pycache__``; raises naming each file that does not."""
+    base = root() if base is None else base
+    listed = rows(base)
+    changed = [
+        name
+        for name, digest, _ in listed
+        if not (base.parent / name).is_file()
+        or digest not in _sha256((base.parent / name).read_bytes())
+    ]
+    names = {name for name, _, _ in listed}
+    unlisted = sorted(
+        name
+        for path in base.rglob("*")
+        if path.is_file()
+        and "__pycache__" not in path.relative_to(base).parts
+        and (name := path.relative_to(base.parent).as_posix()) not in names
+    )
+    if changed or unlisted:
+        raise RuntimeError(
+            f"the installed {PACKAGE} is not {REFERENCE}'s wheel; "
+            + "; ".join(
+                f"{what}: {', '.join(found)}"
+                for what, found in (
+                    (f"these files differ from its {DIST_INFO}/RECORD", changed),
+                    ("its RECORD does not list these files", unlisted),
+                )
+                if found
+            )
+        )
+    return hashlib.sha256(
+        "".join(",".join(row) + "\n" for row in listed).encode()
+    ).hexdigest()
 
 
 def check(base: Path | None = None) -> None:
-    """Raise naming every pinned module whose source differs from `PINNED`."""
-    found = digests(base)
-    if changed := [name for name, sha in PINNED.items() if found[name] != sha]:
+    """Raise unless the installed client is the pinned wheel's: every file of
+    the package as its ``RECORD`` lists it, and those rows `RECORD_SHA256`."""
+    if (found := record_sha256(base)) != RECORD_SHA256:
         raise RuntimeError(
-            f"the installed {PACKAGE} is not {REFERENCE}; these modules differ: "
-            + ", ".join(changed)
+            f"the installed {PACKAGE} is not {REFERENCE}'s wheel: its "
+            f"{DIST_INFO}/RECORD lists other files (sha256 {found}, pinned "
+            f"{RECORD_SHA256})"
         )
 
 

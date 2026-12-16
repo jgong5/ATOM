@@ -23,6 +23,7 @@ import itertools
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -30,8 +31,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from compass.engines.atom.mlperf import REFERENCE, export, synth, upstream
 from compass.engines.atom.mlperf import dataset as ds
+from compass.engines.atom.mlperf import export, synth, upstream
 from compass.engines.atom.mlperf.clock import DAEMON, ESSENTIAL, ClockLoop, timer_kind
 from compass.engines.atom.mlperf.export import Request
 from compass.engines.atom.mlperf.traffic import DONE, channels
@@ -206,16 +207,59 @@ def test_an_unknown_timer_is_refused_and_the_client_s_are_classified():
 # ---- the pin and the simulated time ----
 
 
-def test_the_pin_names_every_module_that_differs(tmp_path):
-    base = tmp_path / "inference_endpoint"
-    for name in upstream.PINNED:
+def _package(site, files):
+    """A package in `site` holding `files`, and the RECORD pip writes for it."""
+    base = site / upstream.PACKAGE
+    rows = [f"{upstream.DIST_INFO}/RECORD,,"]
+    for name, text in files.items():
         (base / name).parent.mkdir(parents=True, exist_ok=True)
-        (base / name).write_text("x")
+        (base / name).write_text(text)
+        sha = hashlib.sha256(text.encode()).hexdigest()
+        rows.append(f"{upstream.PACKAGE}/{name},sha256={sha},{len(text)}")
+        cache = Path(name).parent / "__pycache__" / f"{Path(name).stem}.cpython-312.pyc"
+        (base / cache).parent.mkdir(exist_ok=True)
+        (base / cache).write_bytes(b"pyc")
+        rows.append(f"{upstream.PACKAGE}/{cache.as_posix()},,")
+    (site / upstream.DIST_INFO).mkdir()
+    (site / upstream.DIST_INFO / "RECORD").write_text("\n".join(rows) + "\n")
+    return base
+
+
+def test_the_pin_names_each_file_off_the_record_and_refuses_an_unpinned_record(
+    tmp_path,
+):
+    base = _package(tmp_path, {"__init__.py": "", "load_generator/strategy.py": "a"})
+    with pytest.raises(RuntimeError, match="lists other files"):
+        upstream.check(base)
+    (base / "load_generator/strategy.py").write_text("b")
+    (base / "load_generator/strategy.cpython-312-x86_64-linux-gnu.so").write_text("")
     with pytest.raises(
-        RuntimeError, match="these modules differ: load_generator/session.py"
+        RuntimeError,
+        match="differ from its .*RECORD: inference_endpoint/load_generator/strategy.py;"
+        " its RECORD does not list these files: inference_endpoint/load_generator/"
+        "strategy.cpython-312-x86_64-linux-gnu.so$",
     ):
         upstream.check(base)
-    assert REFERENCE == upstream.REFERENCE and upstream.COMMIT.startswith("4b385eb")
+
+
+def test_the_pin_refuses_the_client_with_an_edited_strategy_or_schema(tmp_path):
+    site = Path(upstream.site())
+    if not (site / upstream.PACKAGE).is_dir():
+        pytest.skip(f"no MLPerf Endpoints client in {site} ({upstream.SITE_ENV})")
+    for path in (
+        site / upstream.PACKAGE,
+        *site.glob(f"{upstream.PACKAGE}-*.dist-info"),
+    ):
+        shutil.copytree(path, tmp_path / path.name)
+    base = tmp_path / upstream.PACKAGE
+    upstream.check(base)
+    for name in ("load_generator/strategy.py", "config/schema.py"):
+        source = (base / name).read_text()
+        (base / name).write_text(source + "\n")
+        with pytest.raises(RuntimeError, match=f"inference_endpoint/{name}$"):
+            upstream.check(base)
+        (base / name).write_text(source)
+    upstream.check(base)
 
 
 def test_the_client_reads_no_time_before_the_clock_is_bound():
@@ -267,9 +311,7 @@ def test_recorded_output_lengths_scale_to_a_mean_and_cap_a_fraction(tmp_path):
 
 
 def test_each_turn_keeps_the_recorded_reply_that_follows_it(tmp_path):
-    (a, turns_a), (b, _) = ds.replies(
-        _groups(_write(tmp_path / "d.jsonl", _rows()))
-    )
+    (a, turns_a), (b, _) = ds.replies(_groups(_write(tmp_path / "d.jsonl", _rows())))
     assert (a, [t for t, _ in turns_a], b) == ("a", [1, 3, 5], "b")
     assert turns_a[0][1]["turn"] == 2 and turns_a[2][1] is None
     assert (

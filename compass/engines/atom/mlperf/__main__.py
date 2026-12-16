@@ -30,8 +30,9 @@ and ``artifacts/result_summary.json``, and the point's metrics,
 ``artifacts/mlperf.json``. ``--osl`` takes `dataset.OslPolicy.parse`'s specs;
 the default is ``recorded`` scaled to the preset's gate mean, the model's
 per-turn OSL in the client's accuracy table. ``report`` computes the metrics
-again from the records, per GPU with ``--gpus``. ``pin`` prints the sha256
-of each pinned module of the installed client (`upstream.PINNED`).
+again from the records, per GPU with ``--gpus``. ``pin`` prints the
+installed client's digest, `upstream.RECORD_SHA256` at a new pin, once each
+file of its package is as its ``RECORD`` lists it (`upstream.record_sha256`).
 """
 
 from __future__ import annotations
@@ -336,7 +337,7 @@ def synthesize(a) -> int:
 
 def pin(a) -> int:
     upstream.site_path()
-    print(json.dumps(upstream.digests(), indent=1))
+    print(upstream.record_sha256())
     return 0
 
 

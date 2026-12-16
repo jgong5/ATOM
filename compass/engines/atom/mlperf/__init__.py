@@ -53,8 +53,6 @@ OFFICIAL_URL = (
     "https://endpoints.mlcommons-storage.org/mlperf_agentic_inference_dataset/"
     "mlperf_agentic_inference_dataset.jsonl"
 )
-#: The client whose code runs (`upstream.COMMIT`).
-REFERENCE = "mlcommons/endpoints@4b385eb53cac362e47d3fb14a78a566ebf181e7d"
 #: Each official model's sampling and template flags, as the example configs
 #: of ``examples/10_Agentic_Inference`` state them, the per-turn OSL mean of
 #: the accuracy gate (README, "OSL per-turn mean") and its output cap.
