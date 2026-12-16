@@ -3,7 +3,8 @@
 and tok/s per GPU against the mean of its point's graded real runs, as the LLM-Booster dashboard scores (one run's
 value / the mean of the reals' values - 1). Values are scripts/compass/one_real.py's `run_metrics` at this tree.
 
-REALS holds spike/reals.sh's copies; RUNS holds spike/run.sh's runs, RUNS/<cell>_<point>_<arm><n>/sim. Per point it
+REALS holds spike/reals.sh's copies; RUNS holds spike/run.sh's runs, RUNS/<cell>_<point>_<arm><n>/sim; one is scored once its run.log says
+it ended with both return codes 0. Per point it
 first checks the scoring: the reals' means against the graded real values (spike/points.tsv) and, where the graded
 simulated run is still there, its errors against the graded ones. An arm (a) row gives its distance from the graded
 draw's errors in points; over 0.5 the row is marked "!". With --summary, each scored run's client summary (every
@@ -60,7 +61,8 @@ def main(argv):
             print(f"{cell}\t{point}\tgraded {draw}\t" + "\t".join(pct(x) for x in e) + f"\t{g}\t"
                   + "/".join(pct(a - b) for a, b in zip(e, graded)))
         for run in sorted(runs.glob(f"{cell}_{point}_[abc]*")):
-            if not (run / "sim" / one_real.RECORDS).is_file():
+            log = run / "run.log"  # spike/run.sh's: a run is scored once it ended whole
+            if not (log.is_file() and "client rc=0 deploy rc=0" in log.read_text()):
                 continue
             e = [err(s, m) for s, m in zip(values(run / "sim", True, summaries), mean)]
             arm = run.name[len(f"{cell}_{point}_")]
