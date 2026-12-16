@@ -132,6 +132,7 @@ from compass.engines.atom.report.split import _instances
 from compass.engines.atom.run import (
     CLIENT_DIR,
     ENGINE,
+    HOST_ADDITIVE,
     LP_FILE,
     STEP_GRID,
     SUMMARY_FILE,
@@ -457,6 +458,8 @@ def _run_file_not_graded(run_file, roofline) -> list[str]:
         why.append("its run file has no host laws, so it prices no host time")
     if roofline and STEP_GRID not in run_file:
         why.append("the step roofline was on")
+    if run_file.get(HOST_ADDITIVE):
+        why.append("it adds host and device time, a what-if run")
     return why
 
 

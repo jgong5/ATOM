@@ -166,6 +166,11 @@ the sends are the same),
 ``rare_full_gc`` (optional, ``false``, the default, or ``true``: every
 process of the run, aiperf's in ``compass_harness`` included, raises CPython's
 generation-2 threshold to `RARE_FULL_GC_GEN2`, `rare_full_gc`),
+``host_additive`` (optional, ``false``, the default, or ``true``, which a
+pipeline stage refuses: each forward's device starts no earlier than its
+launch's end and its exit waits for its device end, so it charges its host
+segments plus its device time, a what-if the graders refuse,
+`HostDeviceRecurrence`'s ``additive``),
 ``image_preprocess_s`` (optional: seconds the frontend takes to prepare one
 image of a chat request; without it a request with an image is refused),
 ``host`` (optional: ``laws``, per forward kind and host segment, coefficients
@@ -481,6 +486,8 @@ RARE_FULL_GC, RARE_FULL_GC_GEN2 = "rare_full_gc", 1_000_000
 IDS_ROOT = "/dev/shm"
 #: The run-file key that serves the authority's connections on one thread.
 SELECT_SERVE = "select_serve"
+#: The run-file key that charges each forward its host segments plus its device time.
+HOST_ADDITIVE = "host_additive"
 ATOM_RUNNER = "atom.model_engine.model_runner.ModelRunner"
 RAPIDSERVE_RUNNER = "atom.model_engine.model_runner.RapidServeModelRunner"
 #: The run-file key that says the deployment runs RapidServe.
@@ -1088,6 +1095,8 @@ def spec() -> dict | None:
         )
     if type(rare := run.get(RARE_FULL_GC, False)) is not bool:
         raise ValueError(f"{path}: {RARE_FULL_GC} is {rare!r}; it is true or false")
+    if type(add := run.get(HOST_ADDITIVE, False)) is not bool:
+        raise ValueError(f"{path}: {HOST_ADDITIVE} is {add!r}; it is true or false")
     for host in entries(run, "host"):
         _check_host(path, host)
     stated_ingress(run)
@@ -3958,6 +3967,7 @@ def runner(model_runner, tree) -> None:
             stage,
             mtp=mtp,
             sync=rapid and not config.disagg_is_decode,
+            additive=run.get(HOST_ADDITIVE, False),
             admit=host.get("admit", ADMISSION_IN_E),
             columns=host.get("columns"),
             launch=launch,
