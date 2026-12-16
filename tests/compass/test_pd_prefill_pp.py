@@ -58,7 +58,7 @@ from atom.compass.backends import KvGeometry
 from atom.compass.clock import LpId
 from atom.compass.detect.determinism import StepTable
 from atom.compass.detect.scenario import check_run, pipeline_timeline
-from atom.compass.kv import Scope, TransferModel
+from atom.compass.kv.transfer import Scope, TransferModel
 from atom.compass.runner.pp_send import StageSends
 from atom.compass.spec import MachineSpec
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput

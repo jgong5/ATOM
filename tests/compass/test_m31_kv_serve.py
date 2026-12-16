@@ -42,15 +42,8 @@ from test_kv_remote_prefill import connector as built_half
 from test_spec_schema import DOCUMENT
 
 from atom.compass.clock import LpId
-from atom.compass.kv import (
-    TRANSFER_KEY,
-    WRITE_REQ_KEY,
-    connector,
-    mooncake_store,
-    stage_stream,
-    transfer,
-)
-from atom.compass.kv.connector import WRITE_DONE_KEY
+from atom.compass.kv import connector, mooncake_store, stage_stream, transfer
+from atom.compass.kv.connector import TRANSFER_KEY, WRITE_DONE_KEY, WRITE_REQ_KEY
 from atom.compass.kv.helper_host import HELPER_HOST, HelperHost, helper_host_on
 from atom.compass.kv.stage_stream import Copy, StageTimeline, StreamCopies
 from atom.compass.kv.transfer import (

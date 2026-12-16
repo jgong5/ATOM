@@ -39,15 +39,15 @@ from transformers import PretrainedConfig
 
 from atom.compass.backends import KvGeometry
 from atom.compass.clock import LpId
-from atom.compass.kv import TRANSFER_KEY, WRITE_REQ_KEY, Scope, TransferModel
 from atom.compass.kv import connector as connector_module
-from atom.compass.kv.connector import SimulatedKVConnector
+from atom.compass.kv.connector import TRANSFER_KEY, WRITE_REQ_KEY, SimulatedKVConnector
 from atom.compass.kv.handoff import (
     SIMULATED_ENGINE_ID,
     SIMULATED_HOST,
     SIMULATED_PORT,
     transfer_params,
 )
+from atom.compass.kv.transfer import Scope, TransferModel
 from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
 from atom.compass.spec import MachineSpec
 from atom.kv_transfer import disaggregation

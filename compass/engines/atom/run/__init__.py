@@ -295,7 +295,10 @@ file with one needs such a deployment. `frontend(config)` then starts LP
 process of its own, given the deployment's KV block tokens, of which the
 server's chunk must be a whole number. The entry holds ``server``, the
 ``lmcache server`` flags; the request loop's laws, ``lookup_s`` (``[fixed, per
-prompt chunk]``) and ``request_s``; and optional ``copy_width``, 1 when absent.
+prompt chunk]``) and ``request_s``; optional ``copy_width``, 1 when absent; and
+optional ``lookup_thread``, false when absent, whether ATOM's lookup driver
+thread runs, which `spec` refuses where ``OFFLOAD_MP_LOOKUP_THREAD`` says
+otherwise.
 It states no ``writers`` or ``state_bytes``, which the launch refuses: every
 writer rank of a DP rank shares that rank's one transfer channel, and at its
 first stamped request LP ``lmcache`` sizes a chunk and a rank's state image
@@ -303,8 +306,8 @@ from what each member of the engine it serves planned (`_lmcache_plan`), as a
 prefill-decode connector prices its transfer. The copy engine
 prices on the machine's ``interconnect.host_link``. Its channels' lookahead is
 ``lmcache_ipc_s``, the run's ``ipc_s`` when absent (`topology.add_lmcache`); with
-``OFFLOAD_MP_LOOKUP_THREAD`` set, in the authority's process as in each
-engine's, the channels whose handlers offer a lookup are offering. `engine(config)`
+``lookup_thread``, in every LP's table alike, the channels whose handlers offer
+a lookup are offering. `engine(config)`
 has the connector factory build ``lmcache_mp`` as Compass's
 (`atom.compass.kv.lmcache_mp`), whose scheduler half sends each transfer to LP
 ``lmcache`` from the step loop.
@@ -426,6 +429,7 @@ from compass.engines.atom.topology import (
     KV_EARLY_HANDOFF,
     KV_SERVE,
     LOCAL_GRANTS,
+    LOOKUP_THREAD,
     PREFILL_PP,
     RAPIDSERVE,
     STEP_GRID,
@@ -439,6 +443,7 @@ from compass.engines.atom.topology import (
     channel_table,
     hop,
     hops,
+    lookup_thread,
 )
 from compass.pricing.step.ingress import KEY as INGRESS
 from compass.pricing.step.ingress import check as check_ingress
@@ -1041,6 +1046,17 @@ def spec() -> dict | None:
         )
     if type(rare := run.get(RARE_FULL_GC, False)) is not bool:
         raise ValueError(f"{path}: {RARE_FULL_GC} is {rare!r}; it is true or false")
+    if "lmcache" in run:
+        from atom.utils import envs
+
+        if lookup_thread(run) != envs.OFFLOAD_MP_LOOKUP_THREAD:
+            raise ValueError(
+                f"{path}: the lmcache entry's {LOOKUP_THREAD} is "
+                f"{lookup_thread(run)!r} and OFFLOAD_MP_LOOKUP_THREAD is "
+                f"{'on' if envs.OFFLOAD_MP_LOOKUP_THREAD else 'off'}; every LP's "
+                "channel table reads the lookup thread from the run file, so the "
+                "engine runs it exactly when the run file says"
+            )
     for host in entries(run, "host"):
         _check_host(path, host)
     stated_ingress(run)
@@ -1502,7 +1518,7 @@ def _bind_transfer(config, run: dict) -> None:
     and the paged KV blocks and state slots the run's engines planned, read as
     it is built (`_planned_transfer`): after this engine's runner has planned
     its pool."""
-    from compass.engines.atom.kv import TRANSFER_KEY
+    from compass.engines.atom.kv.connector import TRANSFER_KEY
 
     _pd_kv(config)[TRANSFER_KEY] = functools.partial(_planned_transfer, config)
 
@@ -1609,7 +1625,7 @@ def _planned_transfer(config) -> tuple:
     from atom.kv_transfer.disaggregation.staging_config import (
         minimax_landing_admitted,
     )
-    from compass.engines.atom.kv import Scope, TransferModel
+    from compass.engines.atom.kv.transfer import Scope, TransferModel
 
     run = spec()
     if not _block_file(Path(os.environ[NOW_ENV])).exists():
@@ -1837,8 +1853,8 @@ def lmcache(block_tokens: int) -> None:
     engine's model with them."""
     import zmq
 
-    from compass.engines.atom.kv import TransferModel
     from compass.engines.atom.kv.lmcache_server import LMCacheLP, LMCacheServer
+    from compass.engines.atom.kv.transfer import TransferModel
 
     _outlive_the_group_stop()
     run = spec()

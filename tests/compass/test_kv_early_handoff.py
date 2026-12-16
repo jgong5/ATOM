@@ -34,9 +34,13 @@ from test_kv_remote_prefill import (
 from test_kv_simulated_connector import PEAKS, model_for
 
 from atom.compass import run as compass_run
-from atom.compass.kv import TRANSFER_KEY, WRITE_REQ_KEY
 from atom.compass.kv import connector as connector_module
-from atom.compass.kv.connector import WRITE_DONE_KEY, engine_id
+from atom.compass.kv.connector import (
+    TRANSFER_KEY,
+    WRITE_DONE_KEY,
+    WRITE_REQ_KEY,
+    engine_id,
+)
 from atom.compass.kv.transfer import ChunkedSend, Link, chunk_writes
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput

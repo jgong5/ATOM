@@ -5,7 +5,9 @@
 
 `topology(run)` is the channel table every LP of an ATOM run builds and the
 members of its engine LPs, which `compass.engines.topology` reads for a run
-file naming no other engine. The table builders name ATOM's processes:
+file naming no other engine. It reads the run file alone and loads no
+`atom` module, so the traffic LP needs no engine installed. The table
+builders name ATOM's processes:
 traffic, a frontend per deployment, its engine LPs, LP ``router`` between
 prefill-decode deployments, LP ``lmcache`` and LP ``mooncake_store``; the
 channel vocabulary they declare over is `compass.core.clock.channels`.
@@ -59,6 +61,10 @@ DECODE_LEAD = "decode_lead"
 STORE_PAIRED = "store_paired"
 #: The run-file key that says the deployment runs RapidServe.
 RAPIDSERVE = "rapidserve"
+#: The ``lmcache`` entry's key that ATOM's lookup driver thread runs
+#: (``OFFLOAD_MP_LOOKUP_THREAD``, which `run.spec` refuses where it disagrees):
+#: `add_lmcache`'s `driven`. False when absent.
+LOOKUP_THREAD = "lookup_thread"
 #: A ``host`` entry's ``hops``, each optional and the run-file key of its name:
 #: the lookaheads of the traffic's request, an engine's ZMQ message in, its
 #: output, the stream back, and a prefill-decode run's write request and router
@@ -301,7 +307,7 @@ def add_lmcache(
     request itself. Each is one ZMQ hop of `lmcache_ipc_s`, which must be
     positive: engine to server and back is a cycle.
 
-    `driven`, when a lookup driver runs (``OFFLOAD_MP_LOOKUP_THREAD``): each
+    `driven`, when a lookup driver runs (`LOOKUP_THREAD`): each
     rank's ``request#dp<r>`` into `engine` and its lookup replies are offering,
     as the input thread offers an arrival's lookup and a reply wakes the
     driver's next pass.
@@ -664,14 +670,12 @@ def channel_table(run: dict) -> ChannelTable:
         )
     table = _engines_table(run)
     if "lmcache" in run:
-        from atom.utils import envs
-
         add_lmcache(
             table,
             _lmcache_engine(run),
             run.get("lmcache_ipc_s", hop(run, "ipc_s")),
             _dp(run, "P" if pd else None),
-            envs.OFFLOAD_MP_LOOKUP_THREAD,
+            lookup_thread(run),
         )
     paired = _store_paired(run)
     if store.ENTRY in run:
@@ -721,6 +725,18 @@ def _add_fabric(run: dict, table) -> None:
         hop(run, "kv_write_req_s"),
         _pp(run, "P"),
     )
+
+
+def lookup_thread(run: dict) -> bool:
+    """Whether the run file's ``lmcache`` entry runs ATOM's lookup driver
+    thread (`LOOKUP_THREAD`)."""
+    driven = run["lmcache"].get(LOOKUP_THREAD, False)
+    if not isinstance(driven, bool):
+        raise TypeError(
+            f"the run file's lmcache entry's {LOOKUP_THREAD} is {driven!r}; it is "
+            "true or false"
+        )
+    return driven
 
 
 def _lmcache_engine(run: dict) -> str:
