@@ -18,6 +18,9 @@
 #
 # Run in the CPU container. Regenerate the exclusion list with
 # regen_cpu_gate_exclude.sh; never hand-edit the GENERATED section.
+#
+# COMPASS_GATE_INPUTS, a directory gate_inputs.sh built, and ATOMESH give the
+# scenario cases their inputs; each is checked and exported before pytest.
 set -uo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/_lib.sh"
 
@@ -91,6 +94,8 @@ cd "$ROOT" || finish 90 "cannot cd into the tree; nothing was run"
 compass_env "$ROOT"
 compass_require_tree "$ROOT" || finish $? "atom does not import from this tree; nothing was run"
 compass_describe "$ROOT"
+# The scenario cases' inputs, where COMPASS_GATE_INPUTS names them.
+compass_gate_inputs "$ROOT" || finish $? "$WHY; nothing was run"
 
 compass_cpu_ignores "$ROOT" || finish $? "$WHY; nothing was run"
 compass_cpu_alone "$ROOT" || finish $? "$WHY; nothing was run"

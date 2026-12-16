@@ -43,7 +43,7 @@
   时间、读数，以及作为一次寻优的案例。
 - `scripts/compass/USER_QUICKSTART.md`（CPU 容器）和 `scripts/compass/QUICKSTART.md`（GPU 容器、变量、平台读数）。
 - `atom/compass/design/19_adoption.md` 的 D109 到 D123：命令、空间文件、结果、复用检查和 xPyD。
-- [`scripts/compass/fit/dsv41_irsw4/README.md`](../../../scripts/compass/fit/dsv41_irsw4/README.md)：
+- [`scripts/compass/pair/README.md`](../../../scripts/compass/pair/README.md)：
   IRSW4 的拟合工具。
 - [`scripts/compass/calib/README.md`](../../../scripts/compass/calib/README.md)：完整案例的 D 侧用的单机设计校准。
 - 模型自己的指南，比如 DeepSeek-V4.1-Flash 在 MI355X 上的
@@ -81,9 +81,10 @@ CPU 上仿真每个可搜索的点，一个点可能要几个小时：有可搜�
 
 [#4483 的裁决](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129) 规定用 IRSW4 校准一对
 P/D 两侧。IRSW4 是 PerryZhang01 的校准方法（[LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799)、
-[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）：这一对的 Cell B 设计 1P1D 录制，用 IRSW4 工具拟合。[#4692](https://github.com/jgong5/ATOM/issues/4692)
-合入之前，`compass advice` 给 P/D 一侧打印的是 1P1D `calibrate.sh` 命令，即旧路线：按打印的原样展示它和它的
-说明，并讲明这一点。
+[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）：这一对的 Cell B 设计 1P1D 录制，用 IRSW4 工具拟合。两侧的卡在
+一个节点内、space 给出 `calibration_config` 时，`compass advice` 打印这一对的一条 `pair/calibrate.sh` 命令：
+按打印的原样展示它、它要求设置的节点变量（`STORE_RESET`、`RAILS`、`HARNESS_PYTHON`）和它的 GPU 时间（IRSW4
+的案例约占一个节点 4.5 小时）。更宽的一对，它打印为什么没有命令，录制手工跑。
 
 cell X 这一对和 IRSW4 录的参数逐项相同，它等 [#4691](https://github.com/jgong5/ATOM/issues/4691)，即
 [#4492 的裁决](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711) 规定的复现：把 IRSW4 的 law
@@ -129,8 +130,6 @@ SPACE 和 OUT 不变。
 
 ## 限制
 
-- 分侧的 P/D 校准：[#4692](https://github.com/jgong5/ATOM/issues/4692) 合入之前，`compass advice` 不打印 IRSW4
-  的命令；第 3 步手工跑。
 - 提前交接（early handoff）：在它的仿真进分支之前，xPyD 不包含用它的点
   （[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）。
 - 一对两侧超过一台机器：不打印命令；录制手工在两台机器上跑。
@@ -142,13 +141,12 @@ SPACE 和 OUT 不变。
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | 模型目录里的文件是链接，指向容器没挂载的路径 | 把链接的目标也只读挂进容器 |
-| 打印的 1P1D 命令附注 `no trace run, which compass record refuses of the prefill side` | `compass record --trace` 拒绝跑 DP rank 的 P 侧，所以 `calibrate.sh` 拟合不出它的 prefill | 走第 3 步的路线 |
 | `readings ...: measure, requirement 1: ... ATOM src` | store 里的读数是在另一棵树上测的 | 用户同意后，跑打印的 `compass measure memory` 命令 |
 | `refused: ... DeepSeek-V4.1 runtime does not support EPLB` | 分支上的 DeepSeek-V4.1 拒绝 EPLB | 问用户：作为偏离去掉 EPLB，或者这个候选不参加 |
 | `compass record` 拒绝大于 1 的 `--api-server-count` | 它的前端 worker 不记录 response id、tokenizer 行和 intake 时间戳（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制 |
 | 提前交接下的仿真 1P1D 卡住 | 没有 `--dp-aware` 时不启动 router LP（[#4426](https://github.com/jgong5/ATOM/issues/4426)） | 不用提前交接（见限制） |
 | 运行拒绝，报 `0 < router_in_s < router_s` | P 侧 host law 没有 stated router hop | 带上 stated hop 重新拟合（第 3 步） |
-| 拟合出的 `prefill.peer_small` 达到秒级（完整案例里 2.37 s） | `fit_steps.sh` 的 `--keep-peer-tail` 保留了几个慢 step | 去掉它重新拟合，如完整案例的 `cbfit3` |
+| 拟合出的 `prefill.peer_small` 达到秒级（完整案例里 2.37 s） | `pair/dsv41.json` 的 prefill step 拟合的 `--keep-peer-tail` 保留了几个慢 step | 去掉它重新拟合，如完整案例的 `cbfit3` |
 | c768 和 c1280 下真跑 TTFT 是仿真的 2 到 4 倍 | 真跑 Store 的前缀读取失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)） | 只比较失败出现之前的时段 |
 
 ## 完整案例

@@ -86,7 +86,7 @@ class TestTheCoreGate:
 
     def test_the_roots_are_every_package_but_the_excluded_ones(self):
         assert "atom/kv_transfer" in CORE_ROOTS and "atom/config.py" in CORE_ROOTS
-        assert not {"atom/compass", "atom/diffusion", "atom/plugin"} & set(CORE_ROOTS)
+        assert not {"compass", "atom/diffusion", "atom/plugin"} & set(CORE_ROOTS)
 
     @pytest.mark.parametrize(
         "module",

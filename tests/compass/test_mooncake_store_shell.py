@@ -346,6 +346,36 @@ def test_the_factory_builds_atom_s_store_scheduler_over_stand_ins(
     assert engine.finish()["refusals"] == []
 
 
+def test_the_shell_asks_one_pool_inline_and_stops_the_workers_of_the_others():
+    """Per-NIC pools start a worker a pool in ATOM's lookup backend, to ask them
+    at once; the shell asks LP mooncake_store once, inline, for every pool, and
+    stops each worker, which nothing asks again."""
+    from atom.kv_transfer.offload.mooncake_store.config import (
+        parse_mooncake_store_config,
+    )
+    from atom.kv_transfer.offload.mooncake_store.scheduler import _StoreLookup
+
+    pools = {
+        f"rdma{k}": {"master": f"10.0.0.{k}:1", "metadata": f"http://10.0.0.{k}:2/m"}
+        for k in (1, 2)
+    }
+    kv = {
+        "kv_connector_extra_config": {
+            "mooncake_store.pools": pools,
+            "mooncake_store.local_hostname": "10.0.0.3",
+        }
+    }
+    cfg = parse_mooncake_store_config(kv)
+    backend = _StoreLookup(cfg, namespace="ns", world=2, chunk_tokens=CHUNK)
+    first, _ = backend._pools
+    workers = [pool.executor for pool in backend._pools]
+    assert all(isinstance(w, async_lookup.DaemonExecutor) for w in workers)
+    assert shell_mod._one_pool(backend) is first
+    assert backend._pools == [first] and first.executor is None
+    # A stopped worker cancels what it is handed.
+    assert [w.submit(int).cancelled() for w in workers] == [True, True]
+
+
 def test_a_saved_prefix_is_put_on_its_lane_and_a_later_query_loads_it(
     tmp_path, monkeypatch, factory
 ):

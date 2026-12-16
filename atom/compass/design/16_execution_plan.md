@@ -63,11 +63,15 @@ M3-Agentic does (D95.2).
 *Stage M3-Agentic* is closed as not planned and *Stage DSv41-DPEP* paused, as their
 rulings of 2026-11-24 made them (D95.1, D95.2).
 
-**Revised 2026-11-28, 2026-11-30 and 2026-12-02 by the owner's decisions:** M3 is v1 plus
-one month. Its exit is DeepSeek-V4.1-Flash's on pit2's MI355X, its scale, simulation
-speed and profiling, and adoption's on MiniMax-M3.1-Flash's one-node 1P1D recipe, as
-[#4145](https://github.com/jgong5/ATOM/issues/4145) accepts it, amended (D95.3). Each
-graded cell binds its own commit, and system tests guard later commits (D95.3).
+**Revised 2026-11-28, 2026-11-30, 2026-12-02 and 2026-12-14 by the owner's decisions:** M3
+is v1 plus one month. Its exit is DeepSeek-V4.1-Flash's on pit2's MI355X, its scale,
+simulation speed and profiling. Adoption on MiniMax-M3.1-Flash's one-node 1P1D recipe,
+[#4145](https://github.com/jgong5/ATOM/issues/4145)'s acceptance as amended, is outside
+M3's exit, in the backlog
+([Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7686359921)). Each
+graded cell binds its own commit, and the CPU gate's scenario cases guard later commits;
+the system tests that rerun each cell at the tip are built outside M3's exit
+([Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7688814672), D95.3).
 
 **Scope.** How the work is organised, allocated and gated; what happens first; and what
 each stage must produce. It is **detailed through M2**, and through M3's exit (D95.3).
@@ -271,18 +275,25 @@ when it resumes ([ruling on #3954](https://github.com/jgong5/ATOM/pull/3954#issu
 ## D95.3. M3: v1 plus one month, its exit on DeepSeek-V4.1-Flash
 
 The owner's decisions of 2026-11-28: M3's exit is defined on DeepSeek-V4.1-Flash, and
-adoption's part of it stays on MiniMax-M3.1-Flash, met by #4145's acceptance on the
-integration branch once `pit2/m31pd` lands there. Of 2026-11-30: the graded set is cells
-X, P and T below, each point on three spaced real rounds, as are adoption's held-out
-points; X is graded out of sample; `08` D45.1 is the bar; MI455 is a projection, reported
-and not graded; the speed bar is Q1's; the 1P2D recipe stays out of M3. Of 2026-12-02
+adoption stays on MiniMax-M3.1-Flash, met by #4145's acceptance on the integration branch
+once `pit2/m31pd` lands there. Of 2026-11-30: the graded set is cells X, P and T below,
+each point on three spaced real rounds, as are adoption's held-out points; X is graded
+out of sample; `08` D45.1 is the bar; MI455 is a projection, reported and not graded; the
+speed bar is Q1's; the 1P2D recipe stays out of M3. Of 2026-12-02
 ([Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7329786533),
 [sequencing](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7333271243)): no
 shared freeze; each graded cell binds its own commit and is not regraded after an
 upgrade, decodes A and B binding theirs on the integration branch after `pit2/m31pd`
-lands there; system tests guard later commits (ST1). M3 is the milestone the `M3` label
-names, "v1 + one month, adoption and scale, focused on MI455". It reuses the name of the
-M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D95.1).
+lands there. Of 2026-12-14
+([Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7686359921),
+[Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7688814672)): adoption,
+item AD1, is outside M3's exit, with #4145, #4310 and #4314 open in the backlog, so M3
+closes on the DeepSeek-V4.1-Flash items; ST1 holds only the CPU gate's scenario case of
+each graded cell's configuration (#4370, after #4321), which guards later commits, and
+the system tests `08` D50.4 designs, build tasks ST.1 to ST.5, are outside M3's exit. M3
+is the milestone the `M3` label names, "v1 + one month, adoption and scale, focused on
+MI455". It reuses the name of the M3 that D95 retired, which stays retired, and it is not
+the M3-Agentic stage (D95.1).
 
 ### Context
 
@@ -340,12 +351,17 @@ M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D9
   branch shows a cell can be graded; it is not exit evidence. The real side is the bound
   commit's ATOM, as D95.1 rules for M3-Agentic, so a real run taken at another tree's
   ATOM is run again. Later commits are guarded, not regraded: the CPU gate runs a
-  scenario case of each graded cell's configuration on every landing
-  ([#4370](https://github.com/jgong5/ATOM/issues/4370)), and system tests rerun each
-  graded cell at the integration tip (ST1, `08` D50.4,
-  [#4369](https://github.com/jgong5/ATOM/issues/4369)).
-- **Cells**, the M3 set of `08` D50 and adoption's set. N is three spaced real rounds a
-  point (`08` D45), for X, P and T and for decodes A and B at #4145's held-out points.
+  scenario case of each graded cell's configuration on every landing (ST1,
+  [#4370](https://github.com/jgong5/ATOM/issues/4370), after #4321). The system tests that
+  rerun each graded cell at the integration tip (`08` D50.4,
+  [#4369](https://github.com/jgong5/ATOM/issues/4369)) join that guard once built,
+  outside M3's exit (owner, 2026-12-14,
+  [Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7688814672)).
+- **Cells**, the M3 set of `08` D50 and adoption's set, decodes A and B, which is outside
+  M3's exit since the owner's decision of 2026-12-14
+  ([Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7686359921)) and is
+  graded by #4145 in the backlog. N is three spaced real rounds a point (`08` D45), for X,
+  P and T and for decodes A and B at #4145's held-out points.
   `one_real.py`'s 95% interval, resampled from 60 s send blocks inside one run
   (`3e77ba2d2`), shows within-run spread, not run-to-run, so it is reported beside each
   point as a diagnostic, never as the bar:
@@ -355,7 +371,7 @@ M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D9
 | X | its own | 8P16D C1228: four prefill and four decode instances at the recipe's flags, the Store at 1574 GiB, no encoding ingress | 24, three nodes | 1228 | one 1P1D record at c = 307, one instance's share of the load: out of sample | N rounds |
 | P | its own | 1P1D on one node: one prefill on two GPUs and one decode on four, the Store at c × 1.2818 GiB | 6 | 1, 8, 32, 64, 128, 256, each over the recipe's 900 s | calibration records, none a graded run | N rounds a point |
 | T | its own | Aggregated TP and EP: `-tp 4 --enable-expert-parallel`, data parallel 1, fp8 KV, DSpark | 4 | 64 | a calibration record of this configuration | N rounds |
-| A, B | one, after `pit2/m31pd` lands | MiniMax-M3.1-Flash's one-node 1P1D at ROCm/ATOM `0368ec741`, decode A TP4 with indexer CP, decode B DEP4 (`19` D116) | 8 | #4145's search; held out at 16, 32, 64, 140, and at advice's pick if it lies elsewhere | `compass advice`'s own calibration | N rounds a held-out point |
+| A, B, outside M3's exit | one, after `pit2/m31pd` lands | MiniMax-M3.1-Flash's one-node 1P1D at ROCm/ATOM `0368ec741`, decode A TP4 with indexer CP, decode B DEP4 (`19` D116) | 8 | #4145's search; held out at 16, 32, 64, 140, and at advice's pick if it lies elsewhere | `compass advice`'s own calibration | N rounds a held-out point |
 
 - **What X and P need before they bind**, from the re-probe: recalibration with
   `fit_src`; `75d98a6d5`'s opt-in `COMPASS_IDLE_DP_GROUP_PERIOD_S`, measured per cell
@@ -389,11 +405,11 @@ M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D9
 | S2 | Cell P graded, one prefill and one decode on one node | as S1, a cell per concurrency | `08` D45.1 at every point |
 | S3 | Cell T graded, tensor and expert parallelism with no DP attention | N real rounds by `compass record` under `client.sh`'s `agentx` client, after a JIT sweep; one simulated run by `compass run`; `--curves` over the cell | `08` D45.1 at the point, on rounds that compiled nothing while serving (`08` D52) |
 | **Profiling** | | | |
-| PF1 | Each graded run, real and simulated, writes its per-request split (`19` D114), `report.html`, and, simulated, `prometheus.html` (`19` D115) | the three files in each run directory of S1 to S3 and AD1 | the split's segments sum to each request's end-to-end latency within the clock's resolution; a request the split cannot join names why |
+| PF1 | Each graded run, real and simulated, writes its per-request split (`19` D114), `report.html`, and, simulated, `prometheus.html` (`19` D115) | the three files in each run directory of S1 to S3 | the split's segments sum to each request's end-to-end latency within the clock's resolution; a request the split cannot join names why |
 | PF2 | Where cell X's time goes, real against simulated | the split's queue, prefill, KV transfer and decode segments at p50 and p90 for X's real rounds and its simulated run, on the page of PF3 | reported, not gated, decode's KV receive wait included; each segment off by more than its real spread is filed with its cause or stated as the cell's residual |
-| PF3 | One page holds every graded cell, each with its bound commit and ATOM digest | `scripts/compass/compare_dashboard.py --scan` over S1 to S3's and AD1's cells | every graded cell shown, none under "Not shown" |
-| **Adoption** | | | |
-| AD1 | #4145's A1 to A6 met at the commit decodes A and B bind, with laws keyed to its digest | #4145's checks A1 to A6 at that commit, every law fitted there, re-validated by #2311, or #4256's where its digest matches; started only after `pit2/m31pd` lands on the integration branch | each held-out point by `08` D45.1 on three spaced real rounds, `one_real.py`'s interval beside it as a diagnostic; A5 gates on both: no point refused for `http_intake` (`COMPASS_INTAKE_HULL_EXTRAP`, `5a8e62333`, prices such a body as extrapolated, its share reported), and advice's recommended point is the real best by throughput per GPU among the graded points, or its gap to the real best lies inside the three rounds' band; real rounds also run at advice's recommended concurrency when it is not 16, 32, 64 or 140 |
+| PF3 | One page holds every graded cell, each with its bound commit and ATOM digest | `scripts/compass/compare_dashboard.py --scan` over S1 to S3's cells | every graded cell shown, none under "Not shown" |
+| **Adoption, outside M3's exit** | | | |
+| AD1 | Outside M3's exit, #4145 open in the backlog (owner, 2026-12-14, [Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7686359921)): #4145's A1 to A6 met at the commit decodes A and B bind, with laws keyed to its digest | #4145's checks A1 to A6 at that commit, every law fitted there, re-validated by #2311, or #4256's where its digest matches; started only after `pit2/m31pd` lands on the integration branch | each held-out point by `08` D45.1 on three spaced real rounds, `one_real.py`'s interval beside it as a diagnostic; A5 gates on both: no point refused for `http_intake` (`COMPASS_INTAKE_HULL_EXTRAP`, `5a8e62333`, prices such a body as extrapolated, its share reported), and advice's recommended point is the real best by throughput per GPU among the graded points, or its gap to the real best lies inside the three rounds' band; real rounds also run at advice's recommended concurrency when it is not 16, 32, 64 or 140 |
 | **Quality** | | | |
 | Q1 | Simulation speed, on X, P and T | each graded cell's simulated whole client run, warmup and profiling window as LLM-Booster #596 measures it, timed on a node running nothing else, its CPUs stated, in exact mode; a run timed at a commit other than its cell's bound one states that its client records equal that commit's simulated run | at most 1.2 times the wall time of the real client run; bounded slack reported, not counted, unless @jgong5 rules otherwise on LLM-Booster #596; #4148's profiling window at 1x stays the goal after M3 |
 | Q2 | Reproducibility, at each cell's bound commit | two simulated runs of X, and of one point of P, each at its cell's bound commit with no send-order seed | identical step tables and client records (`01` D3.4); three seeded runs' spread reported (#3742) |
@@ -401,10 +417,10 @@ M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D9
 | **MI455** | | | |
 | MI1 | What MI455 says about cells X and P | a projection, reported, not graded: see *MI455* below | `08` D50.2's items 1 and 2 |
 | **Landing and hand-off** | | | |
-| L1 | Each bound commit holds its graded runs' code | `git merge-base --is-ancestor` of each landed head under its cell's bound commit, and of each bound commit under the integration tip when M3 closes; each registration names its commit and ATOM digest | X and P: the rail warmup's grading and recording (#4306, #4325); X: the router fix (#4301); A and B: `pit2/m31pd` landed by PerryZhang01 as a merge (#4305); no graded run on another tree |
+| L1 | Each bound commit holds its graded runs' code | `git merge-base --is-ancestor` of each landed head under its cell's bound commit, and of each bound commit under the integration tip when M3 closes; each registration names its commit and ATOM digest | X and P: the rail warmup's grading and recording (#4306, #4325); X: the router fix (#4301); no graded run on another tree |
 | U1 | Each ATOM defect the graded cells meet is handed off | the `atom-issue` list on [#2848](https://github.com/jgong5/ATOM/issues/2848) | each one filed with its upstream state, not merged upstream, and its residual stated in the cell's named result (principle 9) |
 | **Guarding later commits** | | | |
-| ST1 | System tests rerun each graded cell at the integration tip | each graded cell's full simulated run, calibration and comparison of simulated with real rounds, built by PerryZhang01 as `08` D50.4 designs them (#4369), triggered by hand, daily or weekly by duration and hardware; beside them, the CPU gate's scenario case of each cell's configuration on every landing (#4370) | built; each graded cell's tests run at the tip at least once, results reported, each red filed; a red leaves the bound grade standing |
+| ST1 | The CPU gate guards each graded cell's configuration on every landing | a scenario case of each graded cell's configuration in `scripts/compass/gate_cpu.sh`, with no driver (#4370, after #4321); the system tests that rerun each graded cell at the integration tip, built by PerryZhang01 as `08` D50.4 designs them (#4369), are outside M3's exit (owner, 2026-12-14, [Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7688814672)) | each graded cell's case named and passing in the CPU gate, as #4370's exit criteria state |
 
 - **MI455.** "Focused on MI455" cannot mean measured MI455 cells for this exit: MI455
   hardware is the constraint. The team's pool holds MI355X only; stage 4's two A0 sample
@@ -431,12 +447,14 @@ M3 that D95 retired, which stays retired, and it is not the M3-Agentic stage (D9
 comes from one recipe, one platform and one tree; the C1228 recipe is the deployment the
 team searches (#3720, #3809), and its 1P1D record already predicts its 8P16D run about as
 well as the run's own records do (LLM-Booster #745). Adoption stays where `compass
-advice` already answers (#4145), now held to the same three rounds and the same bar. A
-bound commit keeps a law's version the commit it was fitted at (`19` D117); binding per
-cell keeps each cell's grading off every other cell's code, and the scenario cases and
-system tests catch a later commit that breaks a graded configuration.
-**Basis.** The owner's decisions of 2026-11-28, 2026-11-30 and 2026-12-02; `08` D44, D45,
-D45.1, D47, D50, D50.2; `19` D112, D114, D115; #4145; #4148; LLM-Booster #745 and #592.
+advice` already answers (#4145), held to the same three rounds and the same bar, in the
+backlog: M3 closes on DeepSeek-V4.1-Flash. A bound commit keeps a law's version the
+commit it was fitted at (`19` D117); binding per cell keeps each cell's grading off every
+other cell's code, and the scenario cases catch, on every landing and at CPU cost, a
+later commit that breaks a graded configuration.
+**Basis.** The owner's decisions of 2026-11-28, 2026-11-30, 2026-12-02 and 2026-12-14;
+`08` D44, D45, D45.1, D47, D50, D50.2, D50.4; `19` D112, D114, D115; #4145; #4148;
+LLM-Booster #745 and #592.
 
 **Rejected.** The 8P16D cell graded in sample: a law fitted on the run it grades shows
 the simulator, not the prediction a user acts on. One shared freeze: every cell would
@@ -444,12 +462,18 @@ wait for the slowest one's code, V4.1's for `pit2/m31pd`'s landing, and laws and
 rounds taken before it, about 32 node-hours, would be redone at the new digest. Two
 frozen commits, V4.1's and adoption's, as this entry first stated: every V4.1 cell waits
 for X's fixes, and adoption's waited on `pit2/m31pd`'s landing and then about 31
-node-hours (#4314). Regrading a cell after an upgrade: the scenario cases and system
-tests guard later commits instead. Decodes A and B bound on `pit2/m31pd` itself: the
-owner ruled on 2026-12-02 that they bind on the integration branch after it lands.
-Measured MI455 cells in the exit: no MI455 hardware can hold X or P. `one_real.py`'s
-interval as adoption's bar: it shows within-run spread only. MiniMax-M3's showcase as
-adoption's exit: the owner keeps #4145.
+node-hours (#4314). Regrading a cell after an upgrade: the scenario cases guard later
+commits instead, and the system tests once built. Decodes A and B bound on `pit2/m31pd`
+itself: the owner ruled on 2026-12-02 that they bind on the integration branch after it
+lands. Measured MI455 cells in the exit: no MI455 hardware can hold X or P.
+`one_real.py`'s interval as adoption's bar: it shows within-run spread only. MiniMax-M3's
+showcase as adoption's acceptance: the owner keeps #4145's. AD1 in M3's exit: #4256
+graded #4145's search on `pit2/m31pd`, eight held-out points on one real run each within
+2.3% of throughput per GPU and 3.8% of TPOT, and regrading it at a bound commit needs a
+fresh calibration, the tip's ATOM digest keeping none of #4256's laws, and about 20
+node-hours. The system tests' first run in M3's exit: none of ST.1 to ST.5 is cut, and
+their runner, three jobs, a recalibration and a real round per point on GPU at the tip
+(cell X alone takes 12 GPUs) would make them M3's last item.
 
 ---
 
@@ -1107,7 +1131,7 @@ that it waits on.
 **Exit:** DPEP.10 and DPEP.11 closed, each with a chart that meets `08` D45.1 at every
 point on both backends.
 
-### Stage M3 exit — DeepSeek-V4.1-Flash on pit2's MI355X, adoption on MiniMax-M3.1-Flash
+### Stage M3 exit — DeepSeek-V4.1-Flash on pit2's MI355X
 
 Tracked on [#4302](https://github.com/jgong5/ATOM/issues/4302) and ruled by D95.3. Every
 issue carries `M3`; work is ordered by `Depends on` alone.
@@ -1119,31 +1143,34 @@ issue carries `M3`; work is ordered by `Depends on` alone.
 | ~~**EX.3**~~ | ~~#4258's router fix and #4268's traffic report order landed from `sim-speed-8p16d`~~, **done 2026-11-30**: #4301 merged them as `250fdaa3e` ([#4304](https://github.com/jgong5/ATOM/issues/4304)) | the merge | — | — |
 | **EX.4** | `pit2/m31pd` landed, `agent-team/land-as-merge`, by PerryZhang01, outside the M3 run ([#4305](https://github.com/jgong5/ATOM/issues/4305)). Context, not criteria: 126 commits ahead on 2026-11-28 and 63 on 2026-11-30; a trial merge on 2026-11-28 conflicted in 9 compass files | the merge | a merge | — |
 | **EX.5a** | X, P and T each registered at its own bound commit by its cell's task, before that cell's first real round, the registrations collected on [#4309](https://github.com/jgong5/ATOM/issues/4309) | none, results on the issue | 0 | EX.8, EX.9, EX.10 |
-| **EX.5b** | Decodes A and B registered at their bound commit of the integration branch after EX.4 lands, with its CPU gate green or its reds admitted ([#4310](https://github.com/jgong5/ATOM/issues/4310)) | none, results on the issue | 0 | EX.1, EX.4 |
+| **EX.5b** | Outside M3's exit, open in the backlog with AD1 (owner, 2026-12-14): decodes A and B registered at their bound commit of the integration branch after EX.4 lands, with its CPU gate green or its reds admitted ([#4310](https://github.com/jgong5/ATOM/issues/4310)) | none, results on the issue | 0 | EX.1, EX.4 |
 | **EX.6** | Recording and `python -m atom.compass.validate` take a real record with an earlier client run, the rail warmup, and a several-instance deployment whose decode served requests before the graded client run (the r8 refusal, [#4106](https://github.com/jgong5/ATOM/issues/4106) handoff; the re-probe) ([#4306](https://github.com/jgong5/ATOM/issues/4306)) | `validate/`, `parity/`, `scripts/compass/` | 50–150 | — |
 | **EX.7** | A design first: the P→D KV transfer priced under several writers to one decode's NICs and rails, in `01` D6 ([#4307](https://github.com/jgong5/ATOM/issues/4307), design PR #4324); X does not wait for its code task; #4323 holds the rest of decode's KV receive wait | design | 80–200 design text | — |
 | **EX.8** | Cell X at its own bound commit: registered, recalibrated with `fit_src` at c = 307, its idle DP group period from its calibration records, `COMPASS_DP_DUMMY_NO_DRAFT=1`, a host refit with `COMPASS_FIT_DUMMY_LOOP=1`; N real rounds, simulated, graded (S1, PF2) ([#4311](https://github.com/jgong5/ATOM/issues/4311)) | none, results on the issue | 0 | EX.1, EX.6, EX.15, #4325, GPU queue |
 | **EX.9** | Cell P at its own bound commit: registered, recalibrated as EX.8 sets out, N real rounds a point, graded (S2) ([#4312](https://github.com/jgong5/ATOM/issues/4312)) | none, results on the issue | 0 | EX.1, EX.6, EX.15, #4325, GPU queue |
 | **EX.10** | Cell T at its own bound commit: registered, calibrated, a JIT sweep, N real rounds, graded (S3) ([#4313](https://github.com/jgong5/ATOM/issues/4313)) | none, results on the issue | 0 | EX.1, EX.15, GPU queue |
-| **EX.11** | #4145's A1 to A6 at the commit A and B bind, laws keyed to its digest or #4256's where it matches (AD1): the advice rerun, three real rounds at each held-out point and at advice's pick, A3 and A4 ([#4314](https://github.com/jgong5/ATOM/issues/4314)) | none, results on #4145 | 0 | EX.4, EX.5b |
+| **EX.11** | Outside M3's exit, open in the backlog with AD1 (owner, 2026-12-14): #4145's A1 to A6 at the commit A and B bind, laws keyed to its digest or #4256's where it matches (AD1): the advice rerun, three real rounds at each held-out point and at advice's pick, A3 and A4 ([#4314](https://github.com/jgong5/ATOM/issues/4314)) | none, results on #4145 | 0 | EX.4, EX.5b |
 | **EX.12** | Q1 timed on X, each point of P and T, with the decode lead #4331 built on `sim-speed-8p16d` ([#4315](https://github.com/jgong5/ATOM/issues/4315)) | none, results on the issue | 0 | EX.8, EX.9, EX.10, #4331 |
-| **EX.13** | Q2's two-run check at each cell's bound commit, and the page of PF3 holding every graded cell with its commit and digest ([#4316](https://github.com/jgong5/ATOM/issues/4316)) | none, results on the issue | 0 | EX.8–EX.11 |
+| **EX.13** | Q2's two-run check at each cell's bound commit, and the page of PF3 holding every graded cell with its commit and digest ([#4316](https://github.com/jgong5/ATOM/issues/4316)) | none, results on the issue | 0 | EX.8–EX.10 |
 | **EX.14** | MI1: cells X and P projected on `mi455-b0.json` by the step roofline, every assumed input listed, reported ([#4317](https://github.com/jgong5/ATOM/issues/4317)) | none expected, results on the issue | 0–50 | EX.8, EX.9, #2665, #3943 |
 | **EX.15** | The CPU gate green or its reds admitted, so each bound commit of X, P and T passes it ([#4308](https://github.com/jgong5/ATOM/issues/4308); the fixes are [#4022](https://github.com/jgong5/ATOM/issues/4022)'s) | none, results on the issue | 0 | — |
-| **ST1** | The system tests' design, `08` D50.4, by PerryZhang01 ([#4369](https://github.com/jgong5/ATOM/issues/4369)), built by ST.1 to ST.5; a CPU-gate scenario case of each graded cell's configuration ([#4370](https://github.com/jgong5/ATOM/issues/4370)) | design; `tests/compass/` | about 200 design text; per #4370 | #4370: #4321, EX.4 |
-| **ST.1** | `08` D50.4's runner and sim job: `scripts/compass/system_test.sh CELL JOB` over a cell file per graded cell, the ATOM digest check, each job's commit, the re-key, each run's drift reference and the red rules; cut under #4302 once D50.4 is approved, as are ST.2 to ST.5 | `scripts/compass/`, `tests/compass/` | 200–350, tests 150–250 | ST1 |
+| **ST1** | A CPU-gate scenario case of each graded cell's configuration ([#4370](https://github.com/jgong5/ATOM/issues/4370)), after #4321 (owner, 2026-12-14, [Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7688814672)) | `tests/compass/` | per #4370 | #4321, EX.4 |
+| **ST.1** | `08` D50.4's runner and sim job: `scripts/compass/system_test.sh CELL JOB` over a cell file per graded cell, the ATOM digest check, each job's commit, the re-key, each run's drift reference and the red rules; cut under #4302 by PerryZhang01 once D50.4 is approved, as are ST.2 to ST.5, all outside M3's exit, which does not wait on them (owner, 2026-12-14) | `scripts/compass/`, `tests/compass/` | 200–350, tests 150–250 | `08` D50.4 ([#4369](https://github.com/jgong5/ATOM/issues/4369)) |
 | **ST.2** | D50.4's cal job: each cell's registered calibration as commands, the CPU refit on its newest records, new records under a lease when the ATOM digest or image moved, #2311's re-validation once it lands, the resume, the pre-run and the closing sim run | `scripts/compass/` | 100–200, tests 50–100 | ST.1 |
 | **ST.3** | D50.4's real job: one round a point, two more at a point that misses, judged by `08` D45.1 | `scripts/compass/` | 80–150, tests 50–100 | ST.2 |
 | **ST.4** | D50.4's results: the standing issue's table and a comment per run, each cell's latest run on PF3's page | `scripts/compass/` | 50–100 | ST.1, EX.13 |
-| **ST.5** | Each graded cell's file from its registration and graded result, and its three system tests run at the tip once, results posted, each red filed: ST1's named result | none, results on the standing issue | 0; GPU as D50.4's table | ST.1–ST.4, EX.8–EX.11 |
+| **ST.5** | Each graded cell's file from its registration and graded result, and its three system tests run at the tip once, results posted, each red filed: the system tests' named result | none, results on the standing issue | 0; GPU as D50.4's table | ST.1–ST.4, EX.8–EX.11 |
 
 A cell whose code lands later binds a later commit; no other cell waits for it, and none
 is regraded.
 
-**Exit:** S1 to S3, AD1, Q1, Q2 and MI1 met, each at its cell's bound commit; PF1 to PF3,
-Q3, L1 and U1 for every graded cell; ST1 built and each graded cell's system tests run at
-the tip at least once; each with its named result on the umbrella, and M3's report naming
-each bound commit and its ATOM digest.
+**Exit:** S1 to S3, Q1, Q2 and MI1 met, each at its cell's bound commit; PF1 to PF3, Q3,
+L1 and U1 for every graded cell; ST1, each graded cell's scenario case passing in the CPU
+gate; each with its named result on the umbrella, and M3's report naming each bound
+commit and its ATOM digest. AD1 with EX.5b and EX.11, and the system tests' ST.1 to ST.5,
+are outside it (owner, 2026-12-14:
+[Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7686359921),
+[Ruling](https://github.com/jgong5/ATOM/issues/4302#issuecomment-7688814672)).
 
 ---
 
@@ -1165,7 +1192,8 @@ Listed so it is not mistaken for an omission; each is re-planned when v1 lands.
   draft; then on GPUs, `calibrate.sh`'s store and status, the development calibration and
   the guide walked through; last, the op-family split once #1498 closes. MiniMax-M3's
   showcase (`19` D117) comes after M3, re-planned when M3 lands, its steps in D117's order;
-  M3's adoption exit is #4145's (D95.3).
+  #4145's acceptance on MiniMax-M3.1-Flash waits in the backlog, outside M3's exit
+  (D95.3).
 - MiniMax-M3.1's 1P2D (`recipes/mesh/MiniMax-M3.1-PD-1P2D-AgentX.md`, ROCm/ATOM
   `Jasen/m31-pd-pp4-store-recipes`) joins the search once its Store load pipeline, PP-stage
   send process and NIC-from-PCI changes (ROCm/ATOM#3864 to ROCm/ATOM#3866, ROCm/ATOM#3884)
@@ -1184,7 +1212,7 @@ windows (#2138). Until dedicated nodes exist, the shared pools below serve, with
 pre-flight gate as written.
 
 **M3's hardware, by D95.3:** pit2's MI355X pool, three RDMA-linked nodes for cell X, one
-node for P, T, A and B.
+node for P and T.
 
 GPU is the scarce resource; almost everything else is CPU-only by design principle 2.
 Only calibration Phases 1b/1c/2, `--measure` runs, the real side of pairings, and the

@@ -48,7 +48,7 @@ def test_a_simulated_runner_routes_by_its_configs_plan_on_its_machines_arch(
 
     monkeypatch.setattr(mono_plan, "plan_of", plan_of)
     machine = SimpleNamespace(value=lambda name: {"device.arch": "gfx950"}[name])
-    assert compass_run._mono_plan(object(), machine) == DEP8
+    assert compass_run._mono_plan({}, object(), machine) == DEP8
     assert asked == ["gfx950"]
 
 

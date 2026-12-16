@@ -61,7 +61,7 @@ On the head of `origin/feature/atomcompass_new`:
   (the GPU container, the variables, the platform readings).
 - `atom/compass/design/19_adoption.md`, D109 to D123: the command, the space file, the results,
   the reuse check and xPyD.
-- [`scripts/compass/fit/dsv41_irsw4/README.md`](../../../scripts/compass/fit/dsv41_irsw4/README.md):
+- [`scripts/compass/pair/README.md`](../../../scripts/compass/pair/README.md):
   IRSW4's fit tools.
 - [`scripts/compass/calib/README.md`](../../../scripts/compass/calib/README.md): the designed
   one-server calibration the complete case's decode side took.
@@ -109,10 +109,11 @@ The [Ruling on #4483](https://github.com/jgong5/ATOM/issues/4483#issuecomment-74
 calibrates a P/D side pair by IRSW4, PerryZhang01's calibration
 ([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
 [D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)):
-designed Cell B 1P1D records of the pair, fitted by the IRSW4 tools. Until
-[#4692](https://github.com/jgong5/ATOM/issues/4692) lands, `compass advice` prints a 1P1D
-`calibrate.sh` command for a P/D side, the older route: show it as printed, with its notes,
-and say so.
+designed Cell B 1P1D records of the pair, fitted by the IRSW4 tools. For a pair on one
+node's cards, in a space naming its `calibration_config`, `compass advice` prints its one
+`pair/calibrate.sh` command: show it as printed, with the node's variables it names
+(`STORE_RESET`, `RAILS`, `HARNESS_PYTHON`) and its GPU time, about 4.5 hours of one node in
+IRSW4's case. For a wider pair it prints why none serves, and the records run by hand.
 
 Cell X's pair, which IRSW4 recorded flag for flag, waits on
 [#4691](https://github.com/jgong5/ATOM/issues/4691), the reproduction
@@ -168,8 +169,6 @@ search met.
 
 ## Limits
 
-- Per-side P/D calibration: `compass advice` prints no IRSW4 command until
-  [#4692](https://github.com/jgong5/ATOM/issues/4692) lands; Step 3 runs it by hand.
 - Early handoff: xPyD leaves out a point under it until its simulation is on the branch
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
   [#4430](https://github.com/jgong5/ATOM/issues/4430)).
@@ -182,13 +181,12 @@ The guide's [Traps](../../../scripts/compass/ADVICE.md#traps) first. Met beyond 
 | Symptom | Cause | Fix |
 |---|---|---|
 | `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | the model directory's files are links to a path the container does not mount | mount the links' target too, read-only |
-| a printed 1P1D command notes `no trace run, which compass record refuses of the prefill side` | `compass record --trace` refuses a prefill side running DP ranks, so `calibrate.sh` leaves its prefill unfitted | Step 3's route |
 | `readings ...: measure, requirement 1: ... ATOM src` | the store's readings were measured on another tree | the printed `compass measure memory` command, on the user's yes |
 | `refused: ... DeepSeek-V4.1 runtime does not support EPLB` | the branch's DeepSeek-V4.1 refuses EPLB | ask the user: a departure without EPLB, or the candidate stays out |
 | `compass record` refuses `--api-server-count` above 1 | its front-end workers record no response ids, tokenizer lines or intake stamps ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server |
 | a simulated 1P1D under early handoff hangs | no router LP starts without `--dp-aware` ([#4426](https://github.com/jgong5/ATOM/issues/4426)) | leave early handoff out (Limits) |
 | a run refuses with `0 < router_in_s < router_s` | prefill host laws with no stated router hop | refit them with the stated hops (Step 3) |
-| a fitted `prefill.peer_small` of seconds (2.37 s in the complete case) | `fit_steps.sh`'s `--keep-peer-tail` keeping a few slow steps | refit without it, as the complete case's `cbfit3` did |
+| a fitted `prefill.peer_small` of seconds (2.37 s in the complete case) | `--keep-peer-tail`, a flag of `pair/dsv41.json`'s prefill step fit, keeping a few slow steps | refit without it, as the complete case's `cbfit3` did |
 | real TTFT 2 to 4 times the simulated one at c768 and c1280 | the real Store's prefix reads failing ([#4505](https://github.com/jgong5/ATOM/issues/4505)) | compare the windows before the failures |
 
 ## Complete case

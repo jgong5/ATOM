@@ -203,7 +203,9 @@ def test_a_pp4_prefill_s_store_logs_give_its_per_rank_fields_and_laws(
 
 def test_the_fitter_states_the_per_rank_fields_the_server_takes():
     """`step_linear_fit` states the fields a rank may hold apart itself, as its
-    package imports nothing outside it, so the fitter's list is the server's."""
+    package imports nothing outside it, so the fitter's list is the server's,
+    less ``capacity_bytes``: per-NIC pools' sizes are stated, never fitted (the
+    fit takes one ``--capacity-bytes``)."""
     from atom.compass.backends.step_linear_fit import STORE_PER_RANK
 
-    assert STORE_PER_RANK == store.PER_RANK
+    assert STORE_PER_RANK + ("capacity_bytes",) == store.PER_RANK

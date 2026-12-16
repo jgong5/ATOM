@@ -19,8 +19,9 @@ missed.
 Two detectors:
 
 ``scan_calls``
-    Parses every file under ``atom/`` outside :data:`UNSCANNED_ROOTS` and
-    reports calls whose shape can park a thread -- sleeps, socket receives,
+    Parses every file under ``atom/`` and ``compass/`` outside
+    :data:`UNSCANNED_ROOTS` and reports calls whose shape can park a thread --
+    sleeps, socket receives,
     pollers, queue operations, joins, lock and event waits, collectives,
     device synchronization, sends, device-event polling loops, a child
     process run to its exit -- and calls that start a thread or process.
@@ -137,7 +138,7 @@ UNSCANNED_ROOTS: tuple[tuple[str, str], ...] = (
         "quantized layers inside the forward pass the simulated runner replaces",
     ),
     (
-        "atom/utils/clock.py",
+        "compass/core/runtime.py",
         (
             "the simulated clock's client: its waits are how a grant reaches "
             "an LP, the mechanisms the inventory assigns, not sites they apply to"
@@ -151,14 +152,14 @@ UNSCANNED_ROOTS: tuple[tuple[str, str], ...] = (
         ),
     ),
     (
-        "atom/compass/clock/",
+        "compass/core/clock/",
         (
             "the clock authority: its waits are the grant protocol itself, not "
             "sites a mechanism applies to"
         ),
     ),
     (
-        "atom/compass/clock_transport/",
+        "compass/core/clock_transport/",
         (
             "the wire between an LP and the clock authority: the grant "
             "protocol's transport, not a site a mechanism applies to"
@@ -603,12 +604,17 @@ def _excluded(rel: str) -> bool:
 
 
 def iter_scanned_files(tree_root: str | os.PathLike) -> list[str]:
-    """Every file under ``atom/`` the scanner reads, relative to ``tree_root``.
+    """Every file under ``atom/`` and ``compass/`` the scanner reads, relative
+    to ``tree_root``.
 
     Read off the tree, minus :data:`UNSCANNED_ROOTS`, and sorted.
     """
     root = Path(tree_root)
-    found = (str(p.relative_to(root)) for p in (root / "atom").rglob("*.py"))
+    found = (
+        str(p.relative_to(root))
+        for top in ("atom", "compass")
+        for p in (root / top).rglob("*.py")
+    )
     return sorted(f for f in found if not _excluded(f))
 
 

@@ -786,7 +786,6 @@ def norm_rope_quant_window(
     (`(pool, step, window)`, a decode's store), and is not returned.
     """
     tokens, q_dim = q.shape
-    dim = kv.shape[-1]
     if q_out is None:
         q_values = torch.empty_like(q, dtype=torch.float8_e4m3fn)
         q_scales = torch.empty(
@@ -797,6 +796,60 @@ def norm_rope_quant_window(
     if not tokens:
         return q_values, q_scales
     pool, step, window = ring or (None, None, None)
+    _launch_norm_rope_window(
+        q,
+        kv,
+        q_norm.weight,
+        kv_norm.weight,
+        q_values,
+        q_scales,
+        cos,
+        sin,
+        positions,
+        q_eps=q_norm.eps,
+        kv_eps=kv_norm.eps,
+        rope_dim=rope_dim,
+        q_amax_floor=q_amax_floor,
+        values=values,
+        scales=scales,
+        pool=pool,
+        batch_ids=None if step is None else step.batch_ids,
+        cu_seqlens_q=None if step is None else step.cu_seqlens_q,
+        slots=None if step is None else step.slots,
+        window=window,
+    )
+    return q_values, q_scales
+
+
+def _launch_norm_rope_window(
+    q,
+    kv,
+    q_weight,
+    kv_weight,
+    q_values,
+    q_scales,
+    cos,
+    sin,
+    positions,
+    *,
+    q_eps,
+    kv_eps,
+    rope_dim,
+    q_amax_floor,
+    values,
+    scales,
+    pool,
+    batch_ids,
+    cu_seqlens_q,
+    slots,
+    window,
+):
+    """`norm_rope_quant_window`'s launch, its `ring` as the pool, the step's
+    fields it reads and the window: no `BatchStep`. `pool` None writes no
+    ring."""
+    tokens, q_dim = q.shape
+    dim = kv.shape[-1]
+    write_ring = pool is not None
     planar_ring = isinstance(pool, tuple)
     pool, pool_scale = pool if planar_ring else (pool, None)
     # A long prefill is bound by the padded lanes of a 2048-wide tile for a
@@ -817,8 +870,8 @@ def norm_rope_quant_window(
     _norm_rope_window_kernel[(tokens,)](
         q,
         kv,
-        q_norm.weight,
-        kv_norm.weight,
+        q_weight,
+        kv_weight,
         q_values,
         q_scales.view(torch.uint8),
         cos,
@@ -830,14 +883,14 @@ def norm_rope_quant_window(
         0 if scales is None else scales.stride(-2),
         pool,
         pool_scale,
-        None if step is None else step.batch_ids,
-        None if step is None else step.cu_seqlens_q,
-        None if step is None else step.slots,
+        batch_ids,
+        cu_seqlens_q,
+        slots,
         0 if window is None else window.ring_start,
         q.stride(0),
         kv.stride(0),
-        q_norm.eps,
-        kv_norm.eps,
+        q_eps,
+        kv_eps,
         KQ=q_dim,
         BLOCK_KQ=block_kq,
         SPLIT_Q=split_q,
@@ -849,10 +902,9 @@ def norm_rope_quant_window(
         RING_STRIDE=1 if window is None else window.ring_stride,
         RUN_ROWS=0 if window is None else window.run_rows,
         EMIT_PACKED=values is not None,
-        WRITE_RING=ring is not None,
+        WRITE_RING=write_ring,
         PLANAR_RING=planar_ring,
         # Use more warps for short grids. Large prefills combine one warp
         # with group-aligned Q splitting; the measured gain includes both.
         num_warps=4 if tokens < _NORM_PREFILL_MIN_TOKENS else 1,
     )
-    return q_values, q_scales
