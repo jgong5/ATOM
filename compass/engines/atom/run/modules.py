@@ -1819,6 +1819,19 @@ EPLB = (
 )
 
 
+def _eplb_on():
+    """The run's `--eplb-enable`, read off as when ATOM built the MoE; a walk
+    with no ATOM config set, a module built and walked outside a run, reads
+    it as off rather than asserting on every expert-parallel MoE."""
+    from atom.config import get_current_atom_config
+
+    try:
+        config = get_current_atom_config()
+    except AssertionError:
+        return False
+    return bool(getattr(config, "eplb_enable", False))
+
+
 def _mega(module, name, parent):
     """aiter's MegaMoE, the routed experts and their expert-parallel exchange
     in one kernel, or None if unclassified.
@@ -1884,7 +1897,6 @@ def _moe(module, name, parent):
     pass splits. MegaMoE's other layers are `_mega`'s. Under expert
     parallelism with EPLB on it is refused (`EPLB`).
     """
-    from atom.config import get_current_atom_config
     from atom.distributed.pcp_utils import get_pcp_world_size, pcp_is_enabled
     from atom.model_ops.fused_moe.expert_layout import SharedExpertMode
     from atom.utils import envs
@@ -1895,7 +1907,7 @@ def _moe(module, name, parent):
     sends = getattr(method, "routed_rows_wire", None)
     if merge > 1 and (_is(method, MEGA) or sends or not pcp_is_enabled()):
         return None
-    if config.use_ep and getattr(get_current_atom_config(), "eplb_enable", False):
+    if config.use_ep and _eplb_on():
         return EPLB
     if _is(method, MEGA):
         return _mega(module, name, parent)
