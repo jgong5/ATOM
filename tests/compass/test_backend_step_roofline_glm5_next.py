@@ -30,8 +30,9 @@ def absorbed(rows: int) -> Work:
 
 
 def _modules(top=TOP):
-    attn = Module("attn", "mla_attention", MLA + (top,) * bool(top), "fp8")
-    up = Module("up", "mla_up", (2, 6, 5, 8) + (top,) * bool(top), "fp8", act="fp8")
+    sparse = (top,) if top else ()
+    attn = Module("attn", "mla_attention", MLA, "fp8", sparse=sparse)
+    up = Module("up", "mla_up", (2, 6, 5, 8), "fp8", act="fp8", sparse=sparse)
     return [attn, up]
 
 

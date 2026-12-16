@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MIT
 #
 # The packages the aiperf wheel COMPASS_AGENTX_HARNESS names needs in the CPU
-# gate container that rocm/atom-dev:nightly_202611240650 lacks: those
+# gate container that rocm/atom-dev:nightly_202612080903 lacks: those
 # rocm/atom-dev:vllm-v0.31.0-nightly_20261026 held beside its aiperf 0.12.0
 # install, at its versions, and those nightly 20261103 still shipped, at that
-# image's. Install them into its /opt/venv with `pip install --no-deps -r`, so
+# image's; and import-linter with grimp, which tests/compass/test_layers.py
+# runs (the image's click and rich serve them). Both gate containers, CPU and
+# GPU, install them into their /opt/venv with `pip install --no-deps -r`, so
 # no package the image ships changes version (scripts/compass/README.md, "The
 # CPU gate container").
 alembic==1.20.1
@@ -18,6 +20,8 @@ dash-bootstrap-components==2.0.4
 docstring-parser==0.18.0
 ffmpeg-python==0.2.0
 future==1.0.0
+grimp==3.21
+import-linter==2.17
 jmespath==1.1.0
 kaleido==1.2.0
 linkify-it-py==2.2.0

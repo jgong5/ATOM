@@ -52,6 +52,7 @@ from atom.compass.backends.step_grid_plan import plan
 from atom.compass.bench import measure, replay, window
 from atom.compass.drive import gpu, serve
 from atom.compass.drive import run as drive_run
+from atom.compass.fit import publish
 from atom.compass.fit.samples import load
 from atom.compass.parity import read
 from atom.compass.parity.served import served
@@ -701,8 +702,8 @@ def test_a_batch_the_bench_refuses_is_not_published_and_is_named_after_the_rest(
 
 
 def test_every_point_has_its_first_burst_before_any_point_has_its_second(run):
-    """`17` D98: a point's two bursts are a pass of the bench apart, the passes
-    in one order. The fake bench's bursts agree, so each point keeps ten."""
+    """A point's two bursts are a pass of the bench apart, the passes in one
+    order. The fake bench's bursts agree, so each point keeps ten."""
     rec = str(run.record)
     store = run(rec, "--sample", "all", *run.named(rec))
 
@@ -959,6 +960,117 @@ def test_ragged_without_a_replayed_input_refuses(run):
     with pytest.raises(SystemExit, match="--ragged composes from no replayed input"):
         run(*args, *run.named(rec))
     assert Bench.started == []
+
+
+def planned(run, grid=None) -> list:
+    """`--grid` over `grid`, the record by default, on `DEFINITION`, and the
+    record's client runs."""
+    definition = run.tmp / "definition.json"
+    definition.write_text(json.dumps(DEFINITION))
+    plan_over = ["--grid", grid or str(run.record), "--grid-definition", definition]
+    return [*map(str, plan_over), *run.named(run.record)]
+
+
+def unsampled(run, *args) -> ArtifactStore:
+    """`run(*args)` with no --sampling."""
+    tail = ["--store", str(run.tmp / "store"), "--out", str(run.tmp / "out")]
+    cli.main(["measure", "steps", *args, "--gpu", "7", *tail, "--", "--model", "m"])
+    return ArtifactStore(run.tmp / "store")
+
+
+RAGGED = ("--sample", "2", "--seed", "3", "--ragged")
+
+
+@pytest.mark.parametrize(
+    "drawn, origin", [(("--sample", "all"), "replay"), (RAGGED, "ragged")]
+)
+def test_out_lists_each_replayed_or_ragged_view_the_store_holds_and_a_rerun_alike(
+    run, drawn, origin
+):
+    """A first run plans over the record alone, so a view the next replays may
+    be held as a planned point, which a fit refuses as a target: it is left
+    out."""
+    run(*planned(run), out="grid")
+    args = [str(run.record), *drawn, *planned(run)]
+    store = run(*args)
+    listed = (run.tmp / "out" / publish.MEASUREMENTS).read_text()
+    held = entries(store)
+    assert {m["origin"] for _, m in held} == {origin, "plan"}
+    tokens = [key.token() for key, m in held if m["origin"] == origin]
+    assert sorted(json.loads(listed)) == sorted(tokens) != []
+
+    Bench.started.clear()
+    run(*args, out="again")
+    assert Bench.started == []
+    assert (run.tmp / "again" / publish.MEASUREMENTS).read_text() == listed
+
+
+def test_with_no_sampling_the_keys_are_those_under_the_sampling_the_exports_state(run):
+    rec, sampling = str(run.record), {**SAMPLING, "temperature": 0.7}
+    named = run.named(rec, sampling)
+    given = run(rec, "--sample", "all", "--sampling", json.dumps(sampling), *named)
+    tokens = sorted(key.token() for key, _ in entries(given))
+    shutil.rmtree(run.tmp / "store")
+    Bench.measured.clear()
+
+    stated = unsampled(run, rec, "--sample", "all", *named)
+
+    assert sorted(key.token() for key, _ in entries(stated)) == tokens
+    temperatures = [t for b in Bench.measured for t in b.temperatures.tolist()]
+    assert temperatures == pytest.approx([0.7] * len(temperatures))
+
+
+@pytest.mark.parametrize("stated", ["two", "none"])
+def test_with_no_sampling_inputs_stating_two_sets_or_keeping_no_line_refuse(
+    run, stated
+):
+    population, rec = published_population(run).token(), str(run.record)
+    other = {**SAMPLING, "temperature": 0.5}
+    if stated == "two":
+        args = [rec, "--sample", "all", *planned(run, population)]
+        args += run.named(population, other)
+        sets = [json.dumps(s, sort_keys=True) for s in (SAMPLING, other)]
+        refusal = f"state {sets[0]} ({rec}) and {sets[1]} ({population}); a measure"
+    else:
+        args = [rec, "--sample", "all", "--sessions", "4:9", *run.named(rec)]
+        refusal = "the inputs hold no batch to measure once filtered"
+    with pytest.raises(SystemExit, match=re.escape(refusal)):
+        unsampled(run, *args)
+    assert Bench.started == []
+
+
+def test_the_bundle_fitted_from_ragged_s_out_is_the_one_its_tokens_fit(
+    run, monkeypatch
+):
+    """The grid is planned over the record's decode lines, its prefill lines
+    marked as a dummy run's, so it holds decode points alone; the record's
+    steps are the residual's targets. A rerun's --out lists the same views,
+    each read once."""
+    monkeypatch.setattr(publish, "roots_for", lambda _: (ATOM_ROOT, AITER_ROOT))
+    rec, decode = str(run.record), run.tmp / "decode"
+    shutil.copytree(run.record, decode)
+    steps = (decode / "steps/dp0.jsonl").read_text().splitlines()
+    lines = [json.loads(x) for x in steps]
+    for line in lines:
+        line["is_dummy_run"] = not line["rows"][0][2]
+    (decode / "steps/dp0.jsonl").write_text(
+        "".join(json.dumps(x) + "\n" for x in lines)
+    )
+    grid = [*planned(run, str(decode)), *run.named(decode)]
+    store = run(rec, *RAGGED, *grid)
+    run(rec, *RAGGED, *grid, out="again")
+    ragged = [key.token() for key, m in entries(store) if m["origin"] == "ragged"]
+    copies, outs = [], [run.tmp / "out", run.tmp / "again"]
+    for name, targets in (("outs", outs), ("tokens", ragged)):
+        shutil.copytree(store.root, run.tmp / name / "store")
+        tail = ["--store", run.tmp / name / "store", "--out", run.tmp / name / "fit"]
+        fit = ["--backend", "step-grid", rec, *targets, *grid, *tail]
+        cli.main(["fit", "steps", *map(str, fit)])
+        copy = run.tmp / name / "fit" / "step_grid_bundle.json"
+        copies.append(json.loads(copy.read_text()))
+    assert copies[0] == copies[1]
+    views = [rung["views"] for rung in copies[0]["report"]["alpha"].values()]
+    assert sum(views) == len(ragged) > 0
 
 
 #: A bench worker's child, up once it prints a line. SIGTERM, standing in for

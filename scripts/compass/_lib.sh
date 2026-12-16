@@ -324,7 +324,47 @@ import compass_harness, aiperf; print(aiperf.__file__, compass_harness.__file__)
 # A SKIPPED line naming one of gate_gpu.sh's driver-run inputs, or the router it
 # puts on PATH: a driver-run test that did not run for want of it. The
 # alternation is tests/compass/driver_run_skips.py's DRIVER_RUN.
-COMPASS_DRIVER_RUN_SKIP='^SKIPPED .*(ATOM_COMPASS_(SLICE|IMAGE|MTP|DSPARK|M3|CCTRACES)|COMPASS_(HARNESS|AIPERF)_PYTHON|ATOMESH|needs atomesh|atomesh on PATH)'
+COMPASS_DRIVER_RUN_SKIP='^SKIPPED .*(ATOM_COMPASS_(SLICE|IMAGE|MTP|DSPARK|M3|MOE|V4_FLASH|R1|CCTRACES)|COMPASS_(HARNESS|AIPERF)_PYTHON|ATOMESH|needs atomesh|atomesh on PATH)'
+
+# compass_atomesh ROOT: exports ATOMESH, by default ROOT's release build, and
+# puts its directory first on PATH. The router-LP forms refuse a router not
+# built at this tree's commit, so a snapshot needs one built (cargo build
+# --release in atom/mesh) in a git checkout of it. Returns 92 with WHY set to
+# router_binary's refusal when it refuses ATOMESH.
+compass_atomesh() {
+    local out
+    export ATOMESH=${ATOMESH:-$1/atom/mesh/target/release/atomesh}
+    export PATH=$(dirname -- "$ATOMESH"):$PATH
+    out=$(python -c 'import sys; from atom.compass.run import router_binary; router_binary(sys.argv[1])' \
+        "$ATOMESH" 2>&1) || { WHY="ATOMESH, ${out##*$'\n'}"; return 92; }
+}
+
+# compass_gate_inputs ROOT: with COMPASS_GATE_INPUTS set, exports each input
+# ROOT's gate_inputs.txt lists from that directory, as `gate_inputs.sh check`
+# prints them, and ATOMESH (compass_atomesh); sets GATE_INPUTS to the names
+# exported. Returns 92 with WHY set when the check refuses the directory or
+# router_binary refuses ATOMESH. Unset, exports nothing.
+compass_gate_inputs() {
+    local root=$1 err out line
+    GATE_INPUTS=()
+    [ -n "${COMPASS_GATE_INPUTS:-}" ] || return 0
+    err=$(mktemp) || { WHY="mktemp failed"; return 96; }
+    out=$(bash "$root/scripts/compass/gate_inputs.sh" check "$COMPASS_GATE_INPUTS" 2>"$err") || {
+        cat "$err" >&2
+        WHY="COMPASS_GATE_INPUTS=$COMPASS_GATE_INPUTS is refused: $(sed -n 's/^gate_inputs: //p' "$err" | paste -sd '|' - | sed 's/|/; /g')"
+        rm -f "$err"
+        return 92
+    }
+    rm -f "$err"
+    while IFS= read -r line; do
+        export "$line"
+        GATE_INPUTS+=("${line%%=*}")
+        printf 'input:  %s\n' "$line"
+    done <<<"$out"
+    compass_atomesh "$root" || return 92
+    GATE_INPUTS+=(ATOMESH)
+    printf 'input:  ATOMESH=%s\n' "$ATOMESH"
+}
 
 # A SKIPPED line from a test that cargo-builds atomesh, taken where `cargo
 # metadata` cannot resolve atomesh's crates: no driver-run input would run it,
@@ -401,11 +441,17 @@ compass_describe() {
         "$([ "$dirty" -gt 0 ] && echo " +${dirty} uncommitted")"
 }
 
+# A line of the leak report nanobind prints as a process that loaded Triton's
+# bindings (Triton 3.9 on) exits: some 30 lines after pytest's summary line.
+# The alternation is tests/compass/child_stderr.py's LEAK_REPORT.
+COMPASS_NANOBIND_REPORT='^(nanobind: |[[:space:]]*- (leaked |\.\.\. skipped remainder)|See https://nanobind\.readthedocs\.io/)'
+
 # Sets SUMMARY, PASSED, FAILED and ERRORS from the pytest summary line ending a
-# log. gate_gpu.sh reads its runs with it and regen_gpu_gate_baseline.sh the
-# baseline's, so the two counts are one reading.
+# log, nanobind's exit report left out. gate_gpu.sh reads its runs with it and
+# regen_gpu_gate_baseline.sh the baseline's, so the two counts are one reading.
 compass_pytest_counts() {
-    SUMMARY=$(tail -20 "$1" | grep -E '[0-9]+ (passed|failed|error)' | tail -1)
+    SUMMARY=$(grep -avE "$COMPASS_NANOBIND_REPORT" "$1" | tail -20 |
+        grep -E '[0-9]+ (passed|failed|error)' | tail -1)
     PASSED=$(grep -oE '[0-9]+ passed' <<<"$SUMMARY" | grep -oE '[0-9]+' || echo 0)
     FAILED=$(grep -oE '[0-9]+ failed' <<<"$SUMMARY" | grep -oE '[0-9]+' || echo 0)
     ERRORS=$(grep -oE '[0-9]+ errors?' <<<"$SUMMARY" | grep -oE '[0-9]+' || echo 0)
@@ -511,29 +557,33 @@ compass_dynamo_header() {
 # takes to reach its end, past 1800 s at c=256, so a simulated launch sets
 # the bound to a year.
 COMPASS_SIM_REQUEST_TIMEOUT_S=31536000
-# Every wall-clock bound a simulated router gets, each at that year: the one
-# above, and the prepare pool's wait for a thread and its preparation of a
+# Every bound a simulated router gets. Each wall-clock bound is that year: the
+# one above, and the prepare pool's wait for a thread and its preparation of a
 # request (`--prepare-queue-timeout-ms`, `--prepare-timeout-ms`; atomesh's
 # defaults are 250 ms and 5 s). Those two start once the router LP releases a
 # request, so its hold runs neither out (atom/mesh/tests/compass_pd_router_test.rs),
 # but a loaded host stretches a preparation's wall time, which the run's clock
-# does not see.
+# does not see. The prepare pool's queue (`--prepare-queue-capacity`) holds
+# 2^20 jobs, past any run's requests in flight. atomesh's default, 10 jobs a
+# prepare thread and the threads half the host's CPUs, is 60 on 12 CPUs, which
+# a burst the traffic LP releases faster in wall time than requests arrive
+# overflows. A request the router then answers with 503 is one the traffic LP
+# has stamped on both frontends' channels, so frontend-P and frontend-D each
+# wait for the other and the run stops (MiniMax-M3.1 1P1D at c=256, #4541).
 COMPASS_SIM_ROUTER_BOUNDS=(--request-timeout-secs "$COMPASS_SIM_REQUEST_TIMEOUT_S"
     --prepare-queue-timeout-ms "${COMPASS_SIM_REQUEST_TIMEOUT_S}000"
-    --prepare-timeout-ms "${COMPASS_SIM_REQUEST_TIMEOUT_S}000")
-# The prepare pool flags a recorded router's log states (`compass_router_pool`).
-COMPASS_ROUTER_POOL_FLAGS=(--prepare-workers --prepare-queue-capacity --prepare-max-tokenize-bytes)
+    --prepare-timeout-ms "${COMPASS_SIM_REQUEST_TIMEOUT_S}000"
+    --prepare-queue-capacity 1048576)
 
 # compass_router_pool LOG: the `atomesh launch` flags of the request-preparation
 # pool a recorded router ran, from the last "Request preparation pool started"
-# line of its LOG (atom/mesh/src/server.rs: workers, queue_capacity,
-# max_tokenize_bytes; the line's ANSI colours stripped), one word a line;
-# nothing, and a note on stderr, for a LOG with no such line. A simulated router
-# otherwise sizes its own pool from its host's CPUs, half of them, 10 queued a
-# thread: on a CPU node 4 and 40, where the recorded router ran 64 and 640 and
-# answered none of a c=120 warmup's bursts with 503, which the simulated one
-# did, leaving its frontend waiting on requests the traffic LP had released
-# (MiniMax-M3.1 Cell B, #3720).
+# line of its LOG (atom/mesh/src/server.rs: workers, max_tokenize_bytes; the
+# line's ANSI colours stripped), one word a line; nothing, and a note on
+# stderr, for a LOG with no such line. Its queue_capacity is left out: a
+# simulated router's queue is the bound above, and atomesh refuses a flag
+# given twice. A simulated router otherwise runs half its host's CPUs as
+# workers: on a CPU node 4, where the recorded router ran 64 (MiniMax-M3.1
+# Cell B, #3720).
 compass_router_pool() {
     local line
     line=$(grep -a 'Request preparation pool started' "$1" 2>/dev/null | tail -1 | sed 's/\x1b\[[0-9;]*m//g')
@@ -542,8 +592,7 @@ compass_router_pool() {
         return 0
     fi
     local key flag value
-    for key in workers:--prepare-workers queue_capacity:--prepare-queue-capacity \
-        max_tokenize_bytes:--prepare-max-tokenize-bytes; do
+    for key in workers:--prepare-workers max_tokenize_bytes:--prepare-max-tokenize-bytes; do
         flag=${key#*:} key=${key%%:*}
         value=$(grep -oE "(^| )$key=[0-9]+" <<<"$line" | tail -1 | cut -d= -f2)
         [[ -n $value ]] && printf '%s\n%s\n' "$flag" "$value"
@@ -575,7 +624,10 @@ compass_sim_router_refusal() {
         --request-timeout-secs | --prepare-queue-timeout-ms | --prepare-timeout-ms)
             echo "the router's arguments carry ${word%%=*}, a wall-clock bound the script sets for a simulated router"
             return ;;
-        --prepare-workers | --prepare-queue-capacity | --prepare-max-tokenize-bytes)
+        --prepare-queue-capacity)
+            echo "the router's arguments carry ${word%%=*}, the prepare queue the script sizes for a simulated router"
+            return ;;
+        --prepare-workers | --prepare-max-tokenize-bytes)
             if [[ -n ${COMPASS_SIM_ROUTER_LOG:-} ]]; then
                 echo "the router's arguments carry ${word%%=*}, the recorded router's prepare pool COMPASS_SIM_ROUTER_LOG sets"
                 return
@@ -591,7 +643,7 @@ compass_sim_router_refusal() {
 
 # compass_on_arch RUN_FILE: the words ahead of `-m MODULE` that start a simulated
 # server under on_arch on RUN_FILE's machine's arch, as `compass run` starts its
-# own (atom/compass/drive/serve.py); none when RUN_FILE names no machine.
+# own (compass/engines/atom/drive/serve.py); none when RUN_FILE names no machine.
 compass_on_arch() {
     python3 -c 'import json, sys
 from atom.compass.drive.serve import ON_ARCH
@@ -600,12 +652,15 @@ run = json.load(open(sys.argv[1]))
 "machine" in run and print(*ON_ARCH, _machine(run).value("device.arch"))' "$1"
 }
 
-# compass_wait_up WHAT PID URL: return once URL answers; exit 1 if PID exits
-# first or WAIT_S seconds pass.
+# compass_wait_up WHAT PID URL [CHECK...]: return once URL answers; exit 1 if
+# PID exits first, WAIT_S seconds pass, or CHECK, run before each try, prints
+# why the wait is over, which the exit says.
 compass_wait_up() {
-    local deadline=$((SECONDS + WAIT_S)) me
+    local deadline=$((SECONDS + WAIT_S)) me why
     me=$(basename -- "$0" .sh)
     until curl -sf --max-time 10 "$3" >/dev/null; do
+        why=$("${@:4}")
+        [ -z "$why" ] || { echo "$me: $why" >&2; exit 1; }
         kill -0 "$2" 2>/dev/null || { echo "$me: $1 exited before it answered" >&2; exit 1; }
         ((SECONDS < deadline)) || { echo "$me: no $1 after $WAIT_S s" >&2; exit 1; }
         sleep 1
@@ -614,7 +669,7 @@ compass_wait_up() {
 
 # compass_gpus hip|smi LIST: the comma-separated GPUs LIST names, as HIP's
 # ordinals (`hip`, LIST in rocm-smi's indexes) or as rocm-smi's indexes (`smi`,
-# LIST in HIP's ordinals), mapped by `atom/compass/drive/gpu.py`'s
+# LIST in HIP's ordinals), mapped by `compass/engines/atom/drive/gpu.py`'s
 # `hip_visible` and `smi_gpus`, which read ROCR_VISIBLE_DEVICES. A GPU they
 # cannot map, or one the mask hides from HIP, fails, naming why. Runs this
 # tree's atom from /, so neither the caller's directory nor its PYTHONPATH

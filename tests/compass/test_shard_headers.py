@@ -216,4 +216,4 @@ def test_a_simulated_start_lacking_a_header_names_it_and_the_command(tmp_path, c
             args, ["--model", str(tmp_path / "none")], atom_args, "intra_node"
         )
     assert str(paired.value) == str(built.value)
-    assert (TREE / "atom/compass/drive/shard_headers.py").is_file()
+    assert (TREE / "compass/engines/atom/drive/shard_headers.py").is_file()

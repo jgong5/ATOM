@@ -7,8 +7,11 @@
   stage reads every owner, a requester listing several NICs, or owners on the
   requesters' NICs, stalled concurrent reads for 30-60 s and then failed them;
   one NIC per stage, disjoint from the owners', ran 4 x 33 GB/s with no error.
-  The NIC is the RDMA device closest to the GPU in the PCI tree
-  (``atom.kv_transfer.rdma_nic``), the one the P/D connector registers on too.
+  The NIC is the ACTIVE RDMA device behind the GPU's own PCIe switch: the one
+  closest to the GPU in the PCI tree, sharing its root port and the switch's
+  upstream port, and no closer to another GPU. A GPU whose own NIC is down or
+  missing gets none, not a neighbour's. HIP numbers the GPUs in KFD order, not
+  PCI order, so neither ``rdma<gpu>`` nor a BDF-sorted list names it reliably.
 * **Per-NIC pools.** Where the owners must share the stages' NICs (two nodes
   whose only NICs are their GPUs'), one master per NIC keeps each NIC to one
   stage and its own pool's owners: 4 x 37 GB/s with no retransmission across
@@ -21,10 +24,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from atom.kv_transfer.rdma_nic import IB_SYSFS_ROOT as _IB_SYSFS_ROOT
-from atom.kv_transfer.rdma_nic import gpu_pci_bdf, rail_rdma_device
+# The GPU's PCIe-local NIC; re-exported for the Store's callers and tests.
+from atom.utils.pci_topology import IB_SYSFS_ROOT, gpu_pci_bdf, rail_rdma_device
 
 logger = logging.getLogger("atom")
+
+_IB_SYSFS_ROOT = IB_SYSFS_ROOT
 
 
 def parse_device_list(value: str) -> list[str]:
@@ -60,7 +65,7 @@ def requester_rdma_device(device_index: int, cfg: Any) -> str:
         try:
             device = rail_rdma_device(bdf)
         except ValueError as exc:
-            raise ValueError(f"{exc}; set mooncake_store.rdma_devices") from exc
+            raise ValueError(f"{exc}; set mooncake_store.rdma_devices") from None
         origin = f"the PCI topology of GPU {device_index} ({bdf})"
     if not (_IB_SYSFS_ROOT / device).exists():
         raise ValueError(f"RDMA device {device!r} from {origin} does not exist")

@@ -6,7 +6,7 @@ Run as ``python tools/compass/detect_loose_refusals.py <tree root>``.
 
 For every ``pytest.raises``/``pytest.warns`` ``match=`` needle under
 ``tests/compass/``, count the production raise templates under
-``atom/compass/`` that the needle matches.  Two readings are printed:
+``compass/`` that the needle matches.  Two readings are printed:
 
   broad  -- the needle matches raise sites in >= 2 distinct places anywhere in
             production.  Over-counts: two refusals in unrelated modules are not
@@ -47,9 +47,9 @@ What this tool cannot see -- five, and a clean run means nothing without them
    ``SpecRefusal(Rule.X, what, remedy)`` states nothing in its first argument, so
    an earlier reading of ``args[0]`` alone dropped the whole site before any
    needle was tried.  Measured at 92f1fdafe28817f864261f632d98cf5b052016dd: of
-   the 121 ``raise <Exc>(...)`` sites with arguments under ``atom/compass/``, 19
+   the 121 ``raise <Exc>(...)`` sites with arguments under ``compass/``, 19
    carry no text in the first -- 15% -- and 18 of those state their fault in a
-   later argument, every one of them in ``atom/compass/spec/``.  A needle
+   later argument, every one of them in ``compass/cost/spec/``.  A needle
    ambiguous only among those refusals read clean.  Runs are now collected from
    every positional and keyword argument of the raised call, each argument's runs
    kept separate, so a needle still cannot span an argument boundary.
@@ -194,7 +194,7 @@ def score(sites: list[dict], needles: list[dict]) -> tuple[list, list]:
 def main(root: Path) -> int:
     sites: list[dict] = []
     opaque: list[dict] = []
-    for path in sorted((root / "atom" / "compass").rglob("*.py")):
+    for path in sorted((root / "compass").rglob("*.py")):
         found, blank = raise_sites(path.read_text(), str(path.relative_to(root)))
         sites += found
         opaque += blank
@@ -212,7 +212,7 @@ def main(root: Path) -> int:
         print(
             f"REFUSED: {root} gave {len(sites)} production raise sites and "
             f"{len(needles)} needles. A tree this tool can read has both, under "
-            f"atom/compass/ and tests/compass/; zero of either is a wrong root, "
+            f"compass/ and tests/compass/; zero of either is a wrong root, "
             f"not a clean result.",
             file=sys.stderr,
         )

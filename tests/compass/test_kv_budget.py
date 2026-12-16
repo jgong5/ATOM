@@ -63,8 +63,9 @@ from atom.models.utils import get_pp_indices
 # from this file: if `atom` resolves from another root -- an installed copy, a
 # PYTHONPATH ahead of the tree, a staged snapshot -- a path-derived root would
 # be read here while every other test imports the other one, and pass.
-COMPASS = pathlib.Path(memory_package.__file__).parent.parent
-REPO = COMPASS.parent.parent
+COMPASS = pathlib.Path(memory_package.__file__).parents[2]
+REPO = COMPASS.parent
+OVERRIDES = COMPASS / "engines" / "atom" / "runner" / "overrides.py"
 ATOM_RUNNER = REPO / "atom" / "model_engine" / "model_runner.py"
 BLOCK_SIZE = 64
 
@@ -113,10 +114,38 @@ def test_the_budget_method_names_no_device_read_of_its_own():
     """What makes "substitute the readings, reuse the arithmetic" possible.
 
     A fifth read added to that method upstream lands here as a failure rather
-    than as a block count that quietly came off the host's own card.
+    than as a block count that quietly came off the host's own card. The one
+    branch that reads the device itself, the re-read after the eager mixed
+    sweep, runs under a config a simulated runner refuses (below).
     """
     runner = _classes(ATOM_RUNNER)["ModelRunner"]
-    assert _device_reads(_method(runner, "get_num_blocks")) == set()
+    method = _method(runner, "get_num_blocks")
+    [mixed] = [
+        node
+        for node in method.body
+        if isinstance(node, ast.If)
+        and ast.unparse(node.test) == "config.enable_mixed_prefill_decode"
+    ]
+    assert _device_reads(mixed) == {"mem_get_info", "memory_reserved"}
+    rest = [node for node in method.body if node is not mixed]
+    assert set().union(*map(_device_reads, rest)) == set()
+
+
+def test_a_simulated_runner_refuses_the_mixed_sweep_before_any_reading():
+    """Read off the source: importing the runner module needs a driver."""
+    overrides = _classes(OVERRIDES)["NonAllocatingRunner"]
+    body = _method(overrides, "_read_device_memory").body
+    [at] = [
+        i
+        for i, node in enumerate(body)
+        if isinstance(node, ast.If)
+        and ast.unparse(node.test)
+        == "_config_field(self, 'enable_mixed_prefill_decode')"
+    ]
+    [refusal] = body[at].body
+    assert isinstance(refusal, ast.Raise)
+    assert ast.unparse(refusal.exc.func) == "RunnerRefusal"
+    assert "_installed_readings" not in "".join(map(ast.unparse, body[:at]))
 
 
 def test_the_extracted_seam_holds_the_reads_it_took_over():
@@ -153,7 +182,7 @@ def test_the_four_figures_are_handed_back_under_the_names_they_were_taken_by():
     ]
     assert fields == ["free", "total", "peak_torch", "non_torch"]
 
-    overrides = _classes(COMPASS / "runner" / "overrides.py")["NonAllocatingRunner"]
+    overrides = _classes(OVERRIDES)["NonAllocatingRunner"]
     calls = [
         node
         for node in ast.walk(_method(overrides, "_read_device_memory"))
@@ -229,7 +258,8 @@ def test_no_budget_arithmetic_is_written_anywhere_in_this_package():
             for n in ast.walk(tree)
             if isinstance(n, ast.Dict)
             for k in n.keys
-            if isinstance(k, ast.Constant) and module == COMPASS / "spec" / "rules.py"
+            if isinstance(k, ast.Constant)
+            and module == COMPASS / "cost" / "spec" / "rules.py"
         } | {
             id(a)
             for n in ast.walk(tree)
@@ -387,7 +417,7 @@ def test_that_refusal_comes_before_the_readings_are_even_looked_for():
 
 def _fields_read_with_no_default():
     """Every name the overrides read through `_config_field`, off the source."""
-    tree = ast.parse((COMPASS / "runner" / "overrides.py").read_text())
+    tree = ast.parse((OVERRIDES).read_text())
     return sorted(
         {
             node.args[1].value
@@ -407,6 +437,7 @@ def test_exactly_these_config_fields_are_read_with_no_default():
     assert _fields_read_with_no_default() == [
         "decode_context_parallel_size",
         "disagg_is_decode",
+        "enable_mixed_prefill_decode",
         "enforce_eager",
         "eos_token_id",
         "kv_cache_block_size",
@@ -595,7 +626,7 @@ def test_the_runner_override_still_imports_no_engine_at_module_scope():
     """It imports the memory package at module scope, which is new, and the
     engine only inside the method that needs it -- so a worker on a machine
     with no driver still gets as far as a refusal it can read."""
-    tree = ast.parse((COMPASS / "runner" / "overrides.py").read_text())
+    tree = ast.parse((OVERRIDES).read_text())
     top = {
         alias.name
         for node in tree.body
@@ -607,4 +638,4 @@ def test_the_runner_override_still_imports_no_engine_at_module_scope():
         if isinstance(node, ast.ImportFrom) and node.module
     }
     assert not any(name.startswith("atom.model_engine") for name in top), top
-    assert "atom.compass.memory" in top
+    assert "compass.cost.memory" in top

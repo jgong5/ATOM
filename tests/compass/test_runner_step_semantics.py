@@ -47,8 +47,8 @@ from atom.sampling_params import SamplingParams
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 ATOM_RUNNER = REPO / "atom" / "model_engine" / "model_runner.py"
-OVERRIDES = REPO / "atom" / "compass" / "runner" / "overrides.py"
-COMPASS_RUNNER = REPO / "atom" / "compass" / "runner" / "model_runner.py"
+OVERRIDES = REPO / "compass" / "engines" / "atom" / "runner" / "overrides.py"
+COMPASS_RUNNER = REPO / "compass" / "engines" / "atom" / "runner" / "model_runner.py"
 SCHEDULER = (REPO / "atom" / "model_engine" / "scheduler.py").read_text()
 
 # One request's prompt is three full token budgets plus a remainder, so each
@@ -487,6 +487,12 @@ def _decorators(path, class_name, name):
 # other method is refused: it would read the reply under a name this walk does
 # not follow.
 HANDED_TO = ("postprocess", "_postprocess", "send_completion")
+# The forms that read no attribute and hand the reply to no other name. The
+# pipeline's last stage over IPC (`PPEngineCoreProc`) tests whether a forward
+# deferred its output (a str marker; the simulated forward defers none), and
+# queues the reply with its batch: `_report_last_stage` unpacks it back into
+# `fwd_out`, whose uses this walk reads.
+UNREAD_FORMS = ("isinstance({}, str)", "(batch, {})")
 
 
 def _reply_attribute_reads():
@@ -514,6 +520,7 @@ def _reply_attribute_reads():
             handed_on = (
                 isinstance(up, ast.Return)
                 or ast.unparse(up) in (f"{node.id} is None", f"{node.id} is not None")
+                or ast.unparse(up) in [form.format(node.id) for form in UNREAD_FORMS]
                 or (
                     getattr(up, "func", None) is not None
                     and getattr(up.func, "attr", None) in HANDED_TO

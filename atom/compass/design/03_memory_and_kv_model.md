@@ -224,6 +224,15 @@ are simulated.**
   beside its step law. Each rank runs its saves and its loads on queues as wide as
   `OFFLOAD_COPY_WORKERS` and `OFFLOAD_LOAD_WORKERS`, and a copy completes at its priced
   end.
+- **Under a pipeline** each stage's ranks keep their own tier over the stage's layers
+  (world = stages x TP, ATOM's `pp_aware_rank_and_world`), as each stage's worker runs its
+  own LMCache engine: a rank's pool is the configured CPU size scaled to its stage's
+  layers (ATOM's `scale_cpu_size_for_pp`), and its chunk bytes and copy laws are its own
+  where the entry states them a rank. Only the head stage schedules, so its shell keeps
+  every stage's ranks and a later stage's keeps none. The lookup takes the minimum over
+  the ranks `lookup_server_worker_ids` names, every stage's when unset, and a load or save
+  completes once every rank reports it, failing whole on any, as ATOM's TP and PP
+  aggregators join them.
 - **A shared Mooncake Store** (`mooncake_store`, `01` D6.2, on `dsv41/dev`) prices its
   saves and loads on these lanes and per-chunk laws, its `store_s` and `load_s` fitted on
   the Store worker's own lines. Each DP rank's engine process holds its own lanes, so they
@@ -257,7 +266,8 @@ are simulated.**
   records with the tier on and off, so it carries that contention only on average.
 - A tier below the CPU's, LMCache's local disk, is refused by name.
 - The other state-owning layouts (DeepSeek-V4's `hybrid` SLOT sidecar, GDN's `qwen`)
-  are refused by name, and so is a pipeline width above 1; the CPU pool's fragmentation,
+  are refused by name, and so are a DP width above 1 and Kimi-K3's state tier above
+  pipeline width 1; the CPU pool's fragmentation,
   and a copy's contention with the KV copies and the forward it overlaps, are not
   modelled.
 
@@ -636,7 +646,7 @@ for the model — which is the per-term rule above, not the aggregate.
 | # | Decision | Date |
 |---|---|---|
 | D13 | Do not simulate the KV pool. Stub `allocate_kv_cache`; ATOM's real `BlockManager`, `BlockPool`, prefix index and `plan_pools` run unmodified. | 2026-09-18 |
-| D13.1 | `lmcache_offload`, ruled by the owner: a capacity-bounded CPU tier per rank keyed by 256-token chunks, evicting by ATOM's SLRU policy with its protected share; lookup over every rank takes the minimum hit, synchronous and priced; store and load priced per chunk from measured device-to-host and host-to-device rates; ATOM's scheduler half and HBM's SLRU prefix cache run as real code. Extended: the lanes and per-chunk laws also price a shared Mooncake Store's copies, at any DP width (`01` D6.2). | 2026-11-12 (#3257); extended 2026-11-19 (#3762) |
+| D13.1 | `lmcache_offload`, ruled by the owner: a capacity-bounded CPU tier per rank keyed by 256-token chunks, evicting by ATOM's SLRU policy with its protected share; lookup over every rank takes the minimum hit, synchronous and priced; store and load priced per chunk from measured device-to-host and host-to-device rates; ATOM's scheduler half and HBM's SLRU prefix cache run as real code. Extended: the lanes and per-chunk laws also price a shared Mooncake Store's copies, at any DP width (`01` D6.2); under a pipeline, each stage's ranks keep their own tier on the head stage's shell. | 2026-11-12 (#3257); extended 2026-11-19 (#3762) and 2026-12-10 (#4342) |
 | D14 | Substitute the five device readings, reuse ATOM's budget arithmetic and `plan_pools`. Compass models a dedicated device; that is a stated scope boundary. | 2026-09-18 |
 | D15 | The device specification is an input artifact authored outside Compass, carrying capacity, compute, bandwidth, interconnect and derate factors. It is echoed into every run artifact. The runtime memory constants, activations included, are `measure memory`'s `memory_readings` entries, per configuration, or a law file's (`07` D41), which a run refuses without; an assumed entry's terms are declared and `run.json` lists its assumption. | 2026-09-18; revised 2026-10-14 (#851); 2026-10-16 (#1226); a law file's readings 2026-11-10 ([#2899](https://github.com/jgong5/ATOM/issues/2899)) |
 | D16 | Validate every non-KV memory term individually, never as a sum. Keep ATOM's graph-pool estimator and the measured one as two separate functions. Revised: one source per term. Weights come from a meta build in the simulated runner at the deployment's group widths. Activations come from a coefficient keyed by architecture, `config.json` sha256 and tensor-parallel width, with the scratch inside it and a geometry form as fallback, until the liveness walk lands. The graph pool reserves for the deployment's own capture mode, and the per-term check is wired. Activations from the `memory_readings` entry, with no geometry form. | 2026-09-18; revised 2026-10-10 and 2026-10-16 (#965) |

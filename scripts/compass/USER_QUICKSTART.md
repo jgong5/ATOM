@@ -11,7 +11,9 @@ Nothing is recorded, fitted or graded. The configuration is DeepSeek-V4-Pro serv
 
 [QUICKSTART.md](QUICKSTART.md) is the developer's path, which fits such laws on a GPU
 and grades a simulation against real runs; [ADVICE.md](ADVICE.md) searches several
-configurations for the one to deploy.
+configurations for the one to deploy. [ROOFLINE.md](ROOFLINE.md) predicts a
+configuration that has no law, every step priced by the step roofline from its memory
+readings alone.
 
 ## What the prediction rests on
 
@@ -20,12 +22,20 @@ configurations for the one to deploy.
 | step and host laws | `laws/deepseek-v4-pro-dpa8-mi355x-crs005-{prefill,decode}.json.xz` | each side's forward-step cost and the host CPU time around each step, fitted on real runs of that side ([README](README.md#the-step-linear-law-from-real-cells--step_linear_fit)) |
 | memory readings | the same files, as `memory_readings` | what each side's engine start read off its cards, which sizes its KV pool |
 | platform readings | `laws/platform_readings/` | the cards' measured peaks at the laws' software stack |
-| datasheet and link | `atom/compass/devices/mi355x.json`, `atom/compass/networks/crs005-013-ionic.json` | the card, and the inter-node link the KV moves over |
+| datasheet and link | `compass/cost/devices/mi355x.json`, `compass/cost/networks/crs005-013-ionic.json` | the card, and the inter-node link the KV moves over |
 
 You choose the traces, the concurrency and the duration. The model, ATOM's arguments
 and environment, the device and the tree are fixed: the laws and readings are keyed
 by them, and a run under another value is refused, naming it. Another configuration
-needs its own laws, which take its GPUs (ADVICE.md, step 3).
+needs its own laws, which take its GPUs (ADVICE.md, step 3). A P/D side pair, as this
+page's, takes by default IRSW4, PerryZhang01's calibration of a side pair: designed
+real 1P1D records of the pair, fitted by IRSW4's tools
+([LLM-Booster#799](https://github.com/wuhuikx/LLM-Booster/issues/799),
+[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)),
+by one [`pair/calibrate.sh`](pair/README.md) command, which `compass advice`
+prints for a pair on one node's cards (ADVICE.md, step 3), or by hand, for a
+wider pair, as [PD_CONFIG_SEARCH.md, step 3](PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4)
+says.
 
 ## Environment
 
@@ -198,7 +208,7 @@ A `declared` term is stated, not fitted on this configuration's records.
 |---|---|---|
 | `decode_beside_prefill`, treatment `eager decode beside prefill` | the prefill side's steps that prefill nothing, 0 s | a decode that replays no graph while a DP peer prefills ends before that peer; unchecked |
 | `load residue`, `persistent`, `activations`, `driver and collective reserve`, the graph `pool` | each engine's `memory`, in `$OUT/lp-engine-<P or D>.dp<rank>.json` | the readings the law file carries, stating `assumed`: `compass measure memory` on crsuse2-m2m-v3-005 for [#3498](https://github.com/jgong5/ATOM/issues/3498), at an earlier ATOM digest; a host with no GPU cannot start the engine to take its own. `prefill/run.json` and `decode/run.json` state that note at `.provenance.memory_readings_assumed` |
-| `0.2 x peak activations` | each engine's `memory`, as `cudagraph_overhead` | ATOM's coefficient for the CUDA graph overhead it reserves (`ModelRunner._estimate_cudagraph_overhead`), times the `activations` reading above, whose method it takes (`atom/compass/memory/graph_pool.py`: `reserves`); the law carries that reading `assumed` |
+| `0.2 x peak activations` | each engine's `memory`, as `cudagraph_overhead` | ATOM's coefficient for the CUDA graph overhead it reserves (`ModelRunner._estimate_cudagraph_overhead`), times the `activations` reading above, whose method it takes (`compass/cost/memory/graph_pool.py`: `reserves`); the law carries that reading `assumed` |
 
 A prefill side that decodes at rung 2 also prices it by the decode law's rung-2
 vector, `declared`, since the prefill side's records held too few such steps
@@ -210,7 +220,7 @@ A calibration takes the device machine's GPUs; a prediction runs on any CPU. A b
 carries one command's calibration between them: a directory B holding `store/`, a copy
 of each store entry the run reads; `inputs/`, each file the command names outside the
 tree; and `manifest.json`, the command whole, its environment and each digest
-([bundle.py](../../atom/compass/drive/bundle.py)).
+([bundle.py](../../compass/engines/atom/drive/bundle.py)).
 
 **Export B on the device machine.** Export resolves the command the run would take
 as `--check` does, and writes B in place of serving: it needs no GPU and starts no
@@ -272,10 +282,11 @@ wait $DEPLOY; echo "deploy.sh exit $?"
 - **The replay** runs the manifest's command, its `{model}` your `--model`. Beside
   `--bundle` stay only yours: `D` or `--out`, `--check`, `-- --model DIR`, and the
   per-run flags `--local-grants`, `--wide-local-grants`, `--ids-by-ref`,
-  `--select-serve`, each or its `--no-` form, and `--rare-full-gc`. Those and
+  `--select-serve`, `--store-paired`, each or its `--no-` form, and
+  `--rare-full-gc`. Those and
   `ATOM_BASE_IMAGE`, the image's name for its base, stay yours.
 - **What the check does not hold**: Compass's own code, which the ATOM digest leaves
-  out, and the tokenizer, which no key holds; a run only warns on a `tokenizer.json`
+  out but for the LP runtime's real-run code in `compass/core/runtime.py`, and the tokenizer, which no key holds; a run only warns on a `tokenizer.json`
   other than the host laws'. A replay equals its source on a tree at the export's
   commit with that tokenizer, and a deployment of several instances a side once each
   instance is renamed to the one that served the same requests: each draws its port
@@ -292,7 +303,7 @@ wait $DEPLOY; echo "deploy.sh exit $?"
 | `$OUT.log`: `deploy: OUT holds an earlier deployment's files` | `$OUT` holds a finished or stopped run | a fresh `OUT` |
 | `--bundle B was exported at ATOM digest X, commit C, and this tree is at Y` | the tree's ATOM source is not the export's | the tree at C, or at X |
 | `--bundle B is not as its export wrote it`, each entry or file `changed`, `missing` or `unlisted` | a partial or altered copy | copy B whole again |
-| `--bundle B refuses the run switch NAME set`, or export's | a variable of `RUN_SWITCHES` (`atom/compass/run/__init__.py`) set | unset it |
+| `--bundle B refuses the run switch NAME set`, or export's | a variable of `RUN_SWITCHES` (`compass/engines/atom/run/__init__.py`) set | unset it |
 | `--bundle B refuses what prefill lacks`, or `decode`, then lacking lines | the entries do not resolve here, as under another image, model or engine config | the image, model directory and tree the export ran on |
 | `--bundle B: the replay's configuration differs from its export's at KEY`, such as `machine` | the tree holds a datasheet, network file or platform readings copy apart from the export's | the tree at the export's commit |
 | `--bundle B replays its flags: ... here, ... in the bundle`, `give -- --model DIR alone`, or `run --bundle replays its bundle's instances and router` | a flag, argument or instance the bundle replays given beside it | `--bundle` with yours alone, as above |
