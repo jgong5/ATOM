@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # spike/clock_flags/batch.sh RUNS PLAN: on node2's host, each line "CELL SETTING NAME" of PLAN in order, skipping a NAME
-# whose RUNS/NAME/result.json exists: run.sh in the timing container TIMING (default xingjche_s4922_node2) at nice 0,
+# whose RUNS/NAME/result.json exists: run.sh in the timing container TIMING (default xingjche_s4922_node2) at nice 0
+# for at most 10 h (an X run on node2 may take 5),
 # holding the timing set's lock (flock /tmp/xingjche_spk/cpus0-15.lock) for that run alone; then measure.py result in
 # the work container WORK (default xingjche_t4922_node2) at nice 19. A run whose outside load on the set over the aiperf
 # window exceeds 2 busy cores is void and runs again, at most twice; a run that leaves no such figure is not retried.
@@ -21,7 +22,7 @@ grep -vE '^\s*(#|$)' "$PLAN" | while read -r cell setting name; do
         [[ ! -e $RUNS/$name ]] || mv "$RUNS/$name" "$RUNS/$name.v$k"
         [[ ! -e $RUNS/$name.logs ]] || mv "$RUNS/$name.logs" "$RUNS/$name.v$k.logs"
         log "start $name: $cell $setting, try $try"
-        flock "$LOCK" docker exec -w "$TREE" -e DURATION "$TIMING" nice -n 0 timeout 5h \
+        flock "$LOCK" docker exec -w "$TREE" -e DURATION "$TIMING" nice -n 0 timeout 10h \
             spike/clock_flags/run.sh "$cell" "$setting" "$RUNS/$name" </dev/null
         rc=$?
         log "ran $name: rc $rc"
