@@ -156,7 +156,10 @@ its spec states in any field, naming each and both values.
 
 A pipeline's law is one part per stage, each a law of its own, which prices
 that stage's work alone (`run.stage_part`): a backend built from a part states
-its `stage`, ``(rank, stages)``, which the runner holds to its own.
+its `stage`, ``(rank, stages)``, which the runner holds to its own. The fit
+cuts every stage's decode steps (`step_labels.PIPELINED`), so a part holds no
+decode vector, and such a backend refuses a decode step naming its stage and
+`07` T129, the open item a stage's decode law waits on.
 
 A decode vector may add one MoE column over `n`, the real tokens the step's
 MoE runs on: a data-parallel group's gathered tokens (`BatchView.moe_tokens`),
@@ -1279,11 +1282,15 @@ class StepLinearBackend(CostBackend):
                 on = ""
                 if law.mono is not None:
                     on = f" on the {key[1]} route" if key else ", stating no mono route"
-                raise self._refuse(
-                    batch_view,
-                    f"no {what}decode vector for rung "
-                    f"{EAGER if rung is None else rung}{on}",
-                )
+                named = EAGER if rung is None else rung
+                reason = f"no {what}decode vector for rung {named}{on}"
+                if self.stage is not None and not law.decode:
+                    rank, stages = self.stage
+                    reason += (
+                        f": pipeline stage {rank} of {stages}'s part holds none, "
+                        "as the fit cuts a stage's decode steps (07 T129)"
+                    )
+                raise self._refuse(batch_view, reason)
             counts = (1, sum_context(decode), batch_view.graph_padding)
             if "row_padding" in vector.features:
                 counts += (row_padding(decode),)
