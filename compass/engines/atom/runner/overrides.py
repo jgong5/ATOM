@@ -2037,12 +2037,14 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     regions (`state_slot_regions`), after them, its GDN state entry without the
     kpool tail plus ReplaySSM's int32 cursor, less ReplaySSM's flush arrival
     counters, one int32 a value head and layer, which are scratch zero between
-    launches that no region carries (`slot_indexed_caches`); none for any
-    other builder. A
-    Qwen GDN hybrid plans a slot its regions do not carry. DeepSeek-V4.1's
-    builder is not V4's, but publishes the request's whole STATE slot as one
-    slot-indexed region beside its PAGE units (`get_kv_transfer_tensors`'s
-    ``slot_regions``), so it moves the planned slot entry as V4's does."""
+    launches that no region carries (`slot_indexed_caches`); one unit of each
+    of Qwen3.8-Flash-Next's GDN and PLE state regions, after them, its planned
+    slot entry (GDN's and PLE's, one class) with the same cursor and counters;
+    none for any other builder. A Qwen3.5 or Qwen3-Next GDN hybrid plans a slot
+    its regions do not carry. DeepSeek-V4.1's builder is not V4's, but
+    publishes the request's whole STATE slot as one slot-indexed region beside
+    its PAGE units (`get_kv_transfer_tensors`'s ``slot_regions``), so it moves
+    the planned slot entry as V4's does."""
     from atom.model_engine.kv_block import STATE_SLOT_CLASS
     from atom.model_ops.attentions.deepseek_v4_attn import (
         DeepseekV4AttentionMetadataBuilder,
@@ -2061,14 +2063,20 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
     )
     if isinstance(builder, builders):
         return runner.pool_plan.entry_bytes[STATE_SLOT_CLASS], False
+    # Loaded with Qwen3.8's backend, which ATOM resolves before the model is
+    # built; its module imports Triton and AITER, which no other model needs.
+    qwen = sys.modules.get("atom.model_ops.attentions.qwen4_exp_attn")
     if isinstance(builder, _KimiMLAGDNCommon):
         entry = GDNStateMixin.state_spec(builder).entry_bytes
-        if not builder.replayssm:
-            return entry, True
-        heads = builder._replayssm_buffer_shapes()[0][0]
-        arrivals = builder.num_state_layers() * heads * torch.int32.itemsize
-        return entry - arrivals + torch.int32.itemsize, True
-    return 0, False
+    elif qwen is not None and isinstance(builder, qwen.Qwen4ExpMetadataBuilder):
+        entry = runner.pool_plan.entry_bytes[STATE_SLOT_CLASS]
+    else:
+        return 0, False
+    if not builder.replayssm:
+        return entry, True
+    heads = builder._replayssm_buffer_shapes()[0][0]
+    arrivals = builder.num_state_layers() * heads * torch.int32.itemsize
+    return entry - arrivals + torch.int32.itemsize, True
 
 
 def _staging_row_bytes(runner: Any) -> int:

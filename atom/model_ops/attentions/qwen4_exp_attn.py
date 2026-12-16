@@ -32,7 +32,10 @@ import numpy as np
 import torch
 
 from atom.kv_transfer.disaggregation.page_region import page_region
-from atom.kv_transfer.disaggregation.types import KVTransferTensors
+from atom.kv_transfer.disaggregation.types import (
+    KVTransferRegion,
+    KVTransferTensors,
+)
 from atom.model_engine.kv_block import STATE_SLOT_CLASS
 from atom.model_engine.state_runtime import StateTransfer
 from atom.model_ops.fla_ops.gdn_flydsl import select_policy
@@ -51,7 +54,8 @@ from atom.model_ops.qwen4_exp.qsa_cache_rules import (
 )
 from atom.model_ops.qwen4_exp.qsa_kv_transfer import (
     check_kv_transfer,
-    kv_transfer_leaves,
+    offload_tier_configured,
+    pd_state_connector,
 )
 from atom.utils import CpuGpuBuffer, envs
 
@@ -475,8 +479,11 @@ class Qwen4ExpMetadataBuilder(GDNAttentionMetadataBuilder):
 
     def _wants_paged_checkpoints(self, config) -> bool:
         # No model-type test: only `Qwen4ExpBackend` builds this class, and
-        # its `validate_config` admits only tiers that read PAGE images.
-        return bool(kv_transfer_leaves(config))
+        # its `validate_config` admits only offload tiers that read PAGE
+        # images. A P/D connector moves the state slots themselves
+        # (`get_kv_transfer_tensors`), so the engine keeps fork slots, as with
+        # no transfer at all.
+        return offload_tier_configured(config)
 
     def _midstep_min_offset(self) -> int:
         """The GDN conv window, or the PLE windows when they reach further.
@@ -572,7 +579,8 @@ class Qwen4ExpMetadataBuilder(GDNAttentionMetadataBuilder):
         super().release_kv_pools()
 
     def get_kv_transfer_tensors(self):
-        """QSA PAGE regions; GDN and PLE ride the checkpoint image."""
+        """QSA PAGE regions. GDN and PLE ride an offload tier's checkpoint
+        image; a P/D connector moves their state slots beside the pages."""
         arena = getattr(self, "qsa_arena", None)
         if arena is None:
             return None
@@ -582,7 +590,32 @@ class Qwen4ExpMetadataBuilder(GDNAttentionMetadataBuilder):
                 for role, tensor in arena.region_tensors()
             ],
         )
+        if pd_state_connector(self.model_runner.config) is not None:
+            # Mooncake writes a request's slot, region by region, after its
+            # pages, from the producer's final slot to the consumer's.
+            transfer.slot_regions, transfer.num_slots = self.state_slot_regions()
         return self._with_paged_state_contract(transfer)
+
+    def state_slot_regions(self):
+        """GDN's state regions, then one per PLE window: every byte
+        `relocate_state_slots` moves, one slot index addressing them all."""
+        regions, num_slots = super().state_slot_regions()
+        for state in self._ple_tensors():
+            if not state.is_contiguous() or state.shape[0] != num_slots:
+                raise RuntimeError(
+                    f"PLE state {tuple(state.shape)} is not {num_slots} "
+                    "contiguous slots: a transfer region addresses a slot as "
+                    "base + slot * unit_bytes"
+                )
+            unit = math.prod(state.shape[1:]) * state.element_size()
+            regions.append(
+                KVTransferRegion(
+                    base_addr=state.data_ptr(),
+                    total_bytes=num_slots * unit,
+                    unit_bytes=unit,
+                )
+            )
+        return regions, num_slots
 
     def allocate_per_req_cache(self, entries: dict[str, int]) -> dict[str, object]:
         caches = super().allocate_per_req_cache(entries)
