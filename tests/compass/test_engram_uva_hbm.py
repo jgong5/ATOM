@@ -291,7 +291,10 @@ def test_under_dp_attention_the_option_holds_each_rank_s_own_copy(engram, monkey
 
 
 def test_an_hbm_shard_is_read_at_its_own_device_address(engram):
-    shard = SimpleNamespace(device=torch.device("cuda", 0), data_ptr=lambda: 0x7F0000)
+    # `is_cuda`, which upstream's device-tensor test reads (merge of cb55b491b).
+    shard = SimpleNamespace(
+        device=torch.device("cuda", 0), is_cuda=True, data_ptr=lambda: 0x7F0000
+    )
     assert engram.host_memory.shard_device_address(shard) == 0x7F0000
 
 

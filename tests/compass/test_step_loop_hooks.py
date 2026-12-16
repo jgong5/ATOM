@@ -177,7 +177,8 @@ class Engine(EngineCore):
 
     def _sync_dp_state(self, unfinished, shutdown, held, hidden=False):
         self._dp_group_hidden_work = hidden
-        return unfinished, shutdown, held
+        # The fourth: whether a held dp_sync command is due (upstream PR 4000).
+        return unfinished, shutdown, held, False
 
 
 @pytest.fixture

@@ -308,7 +308,7 @@ def test_a_covered_run_starts_and_records_its_check_over_a_record_and_a_populati
     written = json.loads((out / serve.RUN_JSON).read_text())
     coverage = written["coverage"]
     assert coverage["inputs"] == inputs
-    assert coverage["covered"] == coverage["steps"] == 15
+    assert coverage["covered"] == coverage["steps"] == 13
     assert coverage["declined"] == [] and written["step_roofline"] is False
     handed = json.loads((out / serve.RUN_FILE).read_text())
     provenance = handed["backend"] | {"memory_readings_assumed": []}

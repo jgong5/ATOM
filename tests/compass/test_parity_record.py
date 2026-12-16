@@ -125,13 +125,14 @@ def _drive(
     blocks=4096,
     delayer=False,
     per_req_cache=False,
+    max_tokens=3,
     **extra,
 ):
     """Run each DP rank's requests to completion; return its batches and sequences.
 
     `delayer` installs ATOM's `PrefillDelayer` at its defaults, as its DP engine does;
     `per_req_cache` gives each sequence per-request state, as V4.1's attention does,
-    and `extra` sets the scheduler's config.
+    each request samples `max_tokens`, and `extra` sets the scheduler's config.
     """
     monkeypatch.setenv(ENV, str(directory))
     built = {}
@@ -144,7 +145,7 @@ def _drive(
             Sequence(
                 prompt(i),
                 BLOCK,
-                sampling_params=SamplingParams(max_tokens=3, ignore_eos=True),
+                sampling_params=SamplingParams(max_tokens=max_tokens, ignore_eos=True),
                 has_per_req_cache=per_req_cache,
             )
             for i in requests

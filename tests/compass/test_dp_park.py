@@ -92,6 +92,8 @@ class _IdleRank(DPEngineCoreProc):
 
     def __init__(self, schedule, reply):
         self._shutting_down, self.dp_group = False, None
+        # No held dp_sync command (upstream PR 4000): the sync reads the slot.
+        self._dp_slot, self._dp_expired_ids = None, []
         self.kv_transfer_enabled, self._next_idle_kv_drain = True, 0.0
         self._wake_event = threading.Event()
         self.polled = []
@@ -100,6 +102,8 @@ class _IdleRank(DPEngineCoreProc):
             dummy_prefill=False,
             running=[],
             has_running_decode=lambda: False,
+            # No request held for its in-flight tokens (upstream PR 4289).
+            owes_output=lambda: False,
             take_rejected=list,
             publish_kv_events=lambda: None,
             _publish_state_loads=lambda: None,

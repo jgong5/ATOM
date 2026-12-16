@@ -56,7 +56,7 @@ ENGINE = {
     "ladder": LADDER,
 }
 #: Prompt lengths. Their decode steps replay rung 4: MIXED's at B = 3 on
-#: cached context 90 to 92, SHORT's at B = 4 on 42.5 to 44.5.
+#: cached context 90 to 91, SHORT's at B = 4 on 42.5 to 43.5.
 MIXED, SHORT = (200, 20, 50), (40, 30, 90, 10)
 
 
@@ -212,8 +212,8 @@ def test_planned_points_measured_and_published_cover_every_step_and_name_a_dropp
     out = coverage(tmp_path, measured(planned, points), *records)
 
     assert out == {
-        "steps": 15,
-        "covered": 15,
+        "steps": 13,
+        "covered": 13,
         "share": 1.0,
         "extrapolated": 0,
         "fallback": 0,
@@ -235,7 +235,7 @@ def test_planned_points_measured_and_published_cover_every_step_and_name_a_dropp
         declined = [d["step"] for d in out["declined"]]
         assert declined == refusing(backend, named) != []
         assert out["fallback"] == len(declined)
-        assert out["covered"] == 15 - len(declined)
+        assert out["covered"] == 13 - len(declined)
 
 
 def test_a_step_outside_the_residuals_hull_is_extrapolated_and_counted(
@@ -532,7 +532,7 @@ def test_a_step_off_the_targets_ladder_is_listed_unplaced(tmp_path, monkeypatch)
 
     assert planned["unplaced"] == [
         {"step": f"{directory} dp0 step {n}", "reason": "no decode rung 4"}
-        for n in (5, 6, 7)
+        for n in (5, 6)
     ]
     assert "decode" not in located(tmp_path, planned)
 
