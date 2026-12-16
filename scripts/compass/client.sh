@@ -46,24 +46,24 @@
 #                    same servers, ended and its export written; the export
 #                    names it, relative to OUT, so grading takes the steps of
 #                    its requests, each before this run's first, as its, not
-#                    this run's (atom/compass/validate/runs.py)
+#                    this run's (compass/tools/validate/runs.py)
 #   --stop           then SIGTERM the command that started the server, wait
 #                    WAIT_S (default 600) for it to write OUT/run.json and leave
 #                    (as a client run that fails once aiperf has run does too),
 #                    a trace run's (OUT/trace) serve.TRACE_STOP_S more, set
 #                    the export's server_stopped and, for an instance, write
 #                    each request's split, OUT/request_split.json
-#                    (atom/compass/report/split.py), then CI's Prometheus
+#                    (compass/engines/atom/report/split.py), then CI's Prometheus
 #                    report of a simulated run's series, OUT/prometheus.html,
 #                    or why there is none, OUT/prometheus.txt
-#                    (atom/compass/report/prometheus.py), a failure of which
+#                    (compass/tools/report/prometheus.py), a failure of which
 #                    fails no stop, then the run's report, OUT/report.html
-#                    (atom/compass/report/html.py), all of which deploy.sh
+#                    (compass/tools/report/html.py), all of which deploy.sh
 #                    writes for a deployment as it stops
 #   --sweep          in place of aiperf, send the JIT sweep of the cell the
 #                    server's engine and traces A to B make, then after the
 #                    stop keep the points its record covers in the server's
-#                    JIT cache library (atom/compass/drive/sweep.py); only
+#                    JIT cache library (compass/engines/atom/drive/sweep.py); only
 #                    points not yet covered are sent, and the last line says
 #                    whether the cell is swept. Refuses a server that
 #                    `compass record --sweep` did not start. Needs TRACES alone
@@ -94,7 +94,7 @@
 # aiperf's artifacts at --export-level raw, its raw records with no payload
 # and gzipped (profile_export_raw.jsonl.gz), that scrape's export
 # (server_metrics_export.json) where it ran, and the client run's export,
-# client_run.json (atom/compass/parity/client_run.py), and its workload,
+# client_run.json (compass/engines/atom/parity/client_run.py), and its workload,
 # workload.json, as cctraces_sim.sh writes it into run.json, so
 # `python -m atom.compass.validate` grades the two in one cell. One client run per OUT:
 # an OUT/client/ there refuses. The server keeps serving unless --stop. Exits 2

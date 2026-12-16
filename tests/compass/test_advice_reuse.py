@@ -1041,6 +1041,21 @@ def test_the_head_is_the_frozen_commit_of_the_integration_branch_with_its_atom(
         reuse.head(off)
 
 
+def test_a_commit_s_atom_digest_takes_the_runtime_it_holds_outside_atom(tmp_path):
+    tree = tmp_path / "tree"
+    (before,) = repository(tree, "X = 1\n")
+    (tree / "compass/core").mkdir(parents=True)
+    (tree / "compass/core/runtime.py").write_text("def now():\n    return 0\n")
+    git(tree, "add", "compass")
+    git(tree, "commit", "-q", "-m", "runtime")
+    after = git(tree, "rev-parse", "HEAD")
+
+    digest = compass_run.committed_atom_digest(tree, after)
+
+    assert digest == compass_run.atom_digest(tree / "atom")
+    assert digest != compass_run.committed_atom_digest(tree, before)
+
+
 @pytest.mark.parametrize("named", ["pit2/line", "origin/pit2/line"])
 def test_the_integration_ref_names_another_line_s_branch_as_the_head(
     tmp_path, monkeypatch, named

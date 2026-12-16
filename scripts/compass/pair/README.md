@@ -9,9 +9,9 @@ command that made the shipped artifact, its inputs and its outputs.
 | Artifact (shipped) | Switch | Made by |
 |---|---|---|
 | Law set `v2gA_h0bsq_r3kpsC` (not in the tree: a store dir + `.laws` token list) | the run's law file | the four fits `fit.sh` builds from `dsv41.json`; the P host refit + `graft_law.py` (r3k → r3kps), the P step refit + `graft_law.py` (r3kps → r3kpsC) |
-| `atom/compass/admit_params/dsv41_cal2.json` | `COMPASS_HTTP_ADMIT=dsv41_cal2` | `fit_admit.py`, `fit_loop.py`, `mk_admit_params.py` |
+| `compass/engines/atom/admit_params/dsv41_cal2.json` | `COMPASS_HTTP_ADMIT=dsv41_cal2` | `fit_admit.py`, `fit_loop.py`, `mk_admit_params.py` |
 | `compass_harness/compass_harness/aiperf_start_params/dsv41_cal2.json` | `COMPASS_HARNESS_AIPERF_START=dsv41_cal2` | `aps_fit.py`, `mk_aps_params.py` |
-| `P_WAKE_PARAMS["dsv41_cal1"]` in `atom/compass/run/__init__.py` | `COMPASS_P_WAKE=dsv41_cal1` | `pwfit.py` |
+| `P_WAKE_PARAMS["dsv41_cal1"]` in `compass/engines/atom/run/__init__.py` | `COMPASS_P_WAKE=dsv41_cal1` | `pwfit.py` |
 | the law set re-keyed for a head that keys laws with `fit_src` (main since #4291) and reads its DP wake from them (#4437) | — | `rekey.py` |
 | checking a reproduction against the shipped artifact | — | `repro_compare.py` |
 
@@ -176,9 +176,9 @@ on inputs derived from its records (sections 7 and 8), each where the fits read 
   `chunk_tokens`, from STORE_ENTRY, the Mooncake Store run-file entry the records' Store is priced by.
 - Each writes into `OUT/params/`: `head.json`, `loop.json` and `aps_fit.json`, then the params, `admit.json`,
   `aiperf_start.json` (named OUT's name, the calibration's) and `p_wake.json`. `COMPASS_P_WAKE` takes that file's path
-  (`atom/compass/run/__init__.py::p_wake`), as the other two take theirs; a name still reads `P_WAKE_PARAMS`.
+  (`compass/engines/atom/run/__init__.py::p_wake`), as the other two take theirs; a name still reads `P_WAKE_PARAMS`.
 - `write_pair.py` writes the pair's `pair.json` into STORE as `pairs/<OUT's name>.json`, which no kind of the store
-  reads and `atom/compass/drive/reuse.py` finds by its `tokens`, the four laws' tokens, each side's step law then its
+  reads and `compass/engines/atom/drive/reuse.py` finds by its `tokens`, the four laws' tokens, each side's step law then its
   host laws, prefill first, each resolved in STORE as `ArtifactStore.key_from_token` resolves it; `run_switches`, the
   config's `run_switches`, each one `atom.compass.run.RUN_SWITCHES` names, and the three params switches naming
   `OUT/params/` by absolute path; `covered`, each side's covered load, the most requests a point the config's `fits`
@@ -250,7 +250,7 @@ D=scripts/compass/pair; LAW=$PKG/laws/v2gA_h0bsq_r3kpsC/host_laws/<...>-78e61d86
 python3 $D/fit_admit.py OUT $D/dsv41.json
 python3 $D/fit_loop.py OUT $D/dsv41.json $LAW
 python3 $D/mk_admit_params.py OUT
-python3 $D/repro_compare.py json atom/compass/admit_params/dsv41_cal2.json OUT/params/admit.json \
+python3 $D/repro_compare.py json compass/engines/atom/admit_params/dsv41_cal2.json OUT/params/admit.json \
   --map ORIGINAL_INPUT=COPY ... --ignore fit_tool_sha256 --ignore law   # one --map per input the shipped file names
 ```
 
@@ -303,7 +303,9 @@ which was transcribed from that line.
 ## 5. Re-keying the laws for a head
 
 ```bash
-HOST_TERMS='{"idle_group_period_s": 0.00542, "dp_wake_s": 0.00134}' \
+HOST_TERMS='{"idle_group_period_s": 0.00542, "dp_wake_s": 0.00134}' STEP_TERMS='{"1ef15307edea": {"idle_group_s": 0.0045}}' \
+ENGINE_TERMS='{"1ef15307edea": {"mono": {"poll_sleep_units": 16}}, "78e61d86647c": {"mono": {"poll_sleep_units": 16}},
+  "6281b2dfba98": {"mono": {"poll_sleep_units": 16}}}' \
 PYTHONPATH=$HEAD python3 scripts/compass/pair/rekey.py OLD_STORE NEW_STORE \
   $(cd / && PYTHONPATH=$HEAD python3 -c 'from atom.compass.run import atom_digest; print(atom_digest())') \
   'rocm 7.2.4 / aiter <the image aiter> / rccl 2.27.7' 1ef15307edea 9d1144915c99 -- 78e61d86647c 81218f891e9b
@@ -322,6 +324,32 @@ refitted: `COMPASS_DP_WAKE_S=0.00134 COMPASS_IDLE_DP_GROUP_PERIOD_S=0.00542`, wh
 IRSW4 run set (c2int's `run_int4.sh`); IRSW4 neither fitted nor changed them. jgong5/ATOM#4479's named result ran on
 the store this command writes: step tokens `188dc34c0b3a 696b83187c31`, host tokens `57c5cd5bd3de 00fb71323687` at
 atom digest `ced8cfb678b0…` and aiter `82b6b4f19`.
+
+`STEP_TERMS`, a JSON object of terms by the old token of the step entry that takes them, adds them to that entry's
+params alone, as `HOST_TERMS` does to every host entry; a token that names no step entry refuses. A head since #4518
+prices an idle DP-attention group's dummy step from the step law's `idle_group_s` and refuses a law holding neither it
+nor a decode vector at the dummy's rung (`compass/engines/atom/run/__init__.py::idle_group_s`), as the prefill law
+`1ef15307edea` was fitted. Its value is the one `compass fit steps` states, from the head's tree, on the records the
+law was fitted on, run with the arguments `fit.sh` builds for that law into a scratch store; only the term is taken.
+
+`ENGINE_TERMS`, a JSON object of engine-config fields by the old token of each entry that takes them, adds them to that
+entry's engine config: its key's and fingerprint cell's, a step law's own and a host law's key engine. A head since
+#4674 keys mono decode's plan where it serves, `mono`, and refuses laws and readings whose engine config lacks it. Cell
+X's prefill keys `{"poll_sleep_units": 16}` beside its KV connector, the spacing IRSW4's records ran at (their tree's
+default, `ATOM_MONO_POLL_SLEEP_UNITS` unset), so its step law, host laws and memory readings take it; the decode side
+keys none.
+
+```bash
+PYTHONPATH=$HEAD python3 scripts/compass/pair/rekey.py --pair NEW_STORE scripts/compass/pair/dsv41.json $PKG/inputs/runs \
+  CHECK PREFILL_STEP PREFILL_HOST DECODE_STEP DECODE_HOST \
+  COMPASS_HTTP_ADMIT=dsv41_cal2 COMPASS_HARNESS_AIPERF_START=dsv41_cal2 COMPASS_P_WAKE=dsv41_cal1
+```
+
+Once the re-keyed laws are checked, `rekey.py --pair` writes NEW_STORE's `pairs/<NEW_STORE's name>.json` by
+`write_pair.py`'s writer, with the params the tree ships by name in place of a calibration's files, the covered load
+of the records the config names under RUNS, each law's re-key (its entry's `produced_by`) and CHECK, a JSON object
+holding `"passed": true`, which the reproduction's report writes. `dsv41_1p1d_topology.json` is the 1P1D layout the
+records ran, which a replay of one reads as `COMPASS_TOPOLOGY`.
 
 ## 6. Checking a reproduction
 
@@ -402,7 +430,7 @@ made here records the sha256 of the file here, not the original's; `repro_compar
 | `mk_aps_params.py` | `aiperfstart/tools/mk_params.py` | `aab70c99554dc351…` | reformatted; tool path beside it; named OUT's name |
 | `pwfit.py` | `pbaddpf/tools/pwfit.py` | `b6ff1430f0d478cf…` | reformatted; the lookup law from the Store's entry, where it held the CAL entry's; writes the params it prints |
 | `rekey.py` | `task-4291/rekey.py` | `29276f4782b6180f…` | header, an unused name; `HOST_TERMS` (jgong5/ATOM#4479) |
-| `digest.py` | `cellb/tools/digest.py` | `fb18cf9902fc0686…` | reformatted |
+| `digest.py` | `cellb/tools/digest.py` | `fb18cf9902fc0686…` | reformatted; hashes the `COMPASS_ONLY` files outside the package too, as `atom_digest` does |
 | `fit.sh` and `dsv41.json` | `cellb/intake/fit_host_q.sh`, `c2fix_f2p/tools/fit_f2p.sh`, `cellb/fit/fit_v2g.sh` (`hD_h0`, `sD_A`) | `82c0c8f6729b4d32…`, `c0ded746da947287…`, `ece70391663ebbf9…` | the four fits' commands built from a config; LLM-Booster#799's package keeps the first two as `fit_host.sh` and `fit_steps.sh`, their paths as arguments |
 | `graft_law.py` | `cellb/intake/mk_h0bsq.py`, `c2fix_f2p/tools/mk_law.sh` | `9e833facc9522892…`, `06478b1246fb9f2f…` | one scripted graft for both, writes the same law dir plus a manifest |
 | `repro_compare.py` | — | — | new |

@@ -7,7 +7,8 @@
 #   OUT     holds the records: OUT/<record>/real/ the `deploy.sh record`
 #           directory, its prefill/ and decode/; OUT/<record>/<point>/ each
 #           point's client run; OUT/<record>/jit_<point>.txt each point's JIT
-#           gate, and a point whose gate names a file is left out of every fit
+#           gate, and a point whose gate names a file is left out of every fit,
+#           a record all of whose client and ladder runs are left out with it
 #   CONFIG  the pair's config, whose `fits` this reads
 #   TREE    the tree `compass fit` runs from (default the tree this script
 #           lives in), refused unless its ATOM digest is the one every record
@@ -29,7 +30,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "${3:-$HERE/../../..}" && pwd) || exit 1
 : "${MODEL:?MODEL: the checkpoint the records served}"
 O=$(realpath -m "$O"); STORE=$(realpath -m "${STORE:-$O/store}"); MODEL=$(realpath -m "$MODEL")
-digest=$(cd "$TREE" && python3 "$HERE/digest.py" atom atom/compass/run/__init__.py) ||
+digest=$(cd "$TREE" && python3 "$HERE/digest.py" atom compass/engines/atom/run/__init__.py) ||
     { echo "refused: no ATOM digest for $TREE" >&2; exit 1; }
 fits=$(python3 - "$CONFIG" "$O" "$MODEL" "$STORE" "$TREE" "$digest" <<'EOF'
 import functools
@@ -99,7 +100,11 @@ for side, kinds in fits.items():
         env = {"COMPASS_ACCEPT_JIT_BUILDS": "1", **fit.get("env", {})}
         if bad := [k for k, v in env.items() if not (SWITCH.fullmatch(k) and isinstance(v, str) and "\n" not in v)]:
             refuse(f"{config}'s {name} fit sets {bad}, which are not COMPASS_ switches")
-        inputs = [str(out / record / "real" / side) for record in fit["client_runs"]]
+        inputs = [  # a server the gates leave no client or ladder run of is not one
+            str(out / record / "real" / side)
+            for record, points in fit["client_runs"].items()
+            if not all(gated(record, p) for p in [*points, *fit.get("ladder_runs", {}).get(record, ())])
+        ]
         argv = runs(name, fit, side, kind, records)
         if kind == "steps":
             head = ["--backend", "step-linear", "--form", "history", "--model", model, "--cold-peer-rows"]

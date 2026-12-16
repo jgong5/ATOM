@@ -10,7 +10,10 @@
 //! channel of its kind (`http`, `relay` or `stream`) to the frontend it goes
 //! to, stamped at its arrival plus that channel's lookahead, from
 //! `ATOM_COMPASS_ROUTER_LOOKAHEADS`
-//! (`{"<channel>": seconds}`); a request is sent on once it is placed. Under a
+//! (`{"<channel>": seconds}`); a request is sent on once it is placed. An
+//! early-handoff prefill's second line, its prefill's end, is held on the
+//! relay hop too, and sends nothing on: its turn drops the prefill's load
+//! ([`PrefillEndAt`]). Under a
 //! stream bypass, which those name as `router->traffic:final`, a decode
 //! stream's events but its last go straight to traffic, each naming its
 //! channel in its stamp (`c=`), and pass as they are; its last is held and
@@ -605,7 +608,7 @@ fn stamp_channel(text: &str) -> Option<&str> {
 /// The (arrival, seq) of a stamp written `a:<arrival>;s:<seq>` or
 /// `a=<arrival> s=<seq>`. A request a send-order seed jitters carries its
 /// intake jitter after the seq, `a:<arrival>;s:<seq>;j:<bytes>`
-/// (`atom/compass/carriers.py`); the router forwards the header unchanged and
+/// (`compass/core/carriers.py`); the router forwards the header unchanged and
 /// takes no jitter of its own, so the seq ends at the next `;`.
 fn stamp(text: &str) -> (f64, u64) {
     let parsed = text
@@ -837,6 +840,36 @@ pub async fn drained(body: &[u8]) -> Option<Turn> {
         }
     }
     Some(turn)
+}
+
+/// Where an early handoff's prefill end is held: the relay hop into the router
+/// from the prefill that the request being handled went to.
+pub struct PrefillEndAt(String);
+
+/// The request being handled's [`PrefillEndAt`]; None without the clock.
+pub fn prefill_end_at() -> Option<PrefillEndAt> {
+    let lp = LP.get()?;
+    let pair = REQUEST.try_with(|h| h.borrow().pair.clone()).ok().flatten();
+    let p = pair.map_or_else(|| lp.frontend(None, "frontend-P"), |(p, _)| p);
+    Some(PrefillEndAt(format!("{p}->router:relay")))
+}
+
+impl PrefillEndAt {
+    /// Hold an early handoff's prefill end, its line 2 `line`, until it is
+    /// released, and drop `load`, the prefill's, in that turn, which sends
+    /// nothing on.
+    pub async fn hold<G>(&self, line: &Value, load: G) {
+        let lp = LP.get().expect("a prefill end is held under the clock");
+        let entry = (line.get("kv_transfer_params"))
+            .and_then(|params| params.get("compass"))
+            .and_then(Value::as_str);
+        let Some(entry) = entry else {
+            fail(format!("an early handoff's prefill end on {} carries no stamp", self.0));
+        };
+        let turn = lp.hold(&self.0, stamp(entry).1).await;
+        drop(load);
+        drop(turn);
+    }
 }
 
 /// The decode stream, each event held until it is released and restamped for

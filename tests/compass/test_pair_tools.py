@@ -198,7 +198,7 @@ def test_mk_admit_params_provenance(tmp_path):
         "fit_loop.py": sha(TOOLS / "fit_loop.py"),
     }
     shipped = json.loads(
-        (ROOT / "atom/compass/admit_params/dsv41_cal2.json").read_text()
+        (ROOT / "compass/engines/atom/admit_params/dsv41_cal2.json").read_text()
     )
     assert list(got) == list(shipped)  # the shipped file's layout, key for key
 
@@ -416,7 +416,7 @@ def test_pwfit_params_line(tmp_path):
         "phase2_s": 0.000629762,
         "phase2_per_token_s": 8.800349e-09,
     }
-    src = (ROOT / "atom/compass/run/__init__.py").read_text()
+    src = (ROOT / "compass/engines/atom/run/__init__.py").read_text()
     node = next(
         n
         for n in ast.parse(src).body
@@ -442,7 +442,7 @@ def test_digest_is_the_trees_atom_digest():
         sys.executable,
         TOOLS / "digest.py",
         "atom",
-        "atom/compass/run/__init__.py",
+        "compass/engines/atom/run/__init__.py",
         cwd=ROOT,
     ).stdout.strip()
     assert got == atom_digest()
@@ -711,7 +711,7 @@ def old_entry(store: Path, kind: str, name: str, key: dict, params: dict):
     cells = {
         f: {"kind": "stated", "value": v}
         for f, v in key.items()
-        if f not in ("atom_src", "source_root", "form")
+        if f not in ("atom_src", "source_root", "form") and isinstance(v, str)
     }
     cells["atom_src"] = {"kind": "atom_py", "value": ATOM_OLD}
     root = {
@@ -933,3 +933,378 @@ def test_rekey_host_terms_give_a_store_dp_member_its_wake(tmp_path):
         tmp_path / "held", "refused", {"HOST_TERMS": json.dumps(terms)}, check=False
     )
     assert p.returncode and "dp_wake_s is 0.002, not 0.00134" in p.stderr
+
+
+def step_law_entries(old: Path) -> None:
+    """IRSW4's two step entries as their fits wrote them: the prefill law at DP attention 2, with no decode vector at
+    the eager rung an idle group's dummy step runs at, and the decode law at DP 4."""
+    for dp, token in ((2, "1ef15307edea"), (4, "9d1144915c99")):
+        key = {
+            "device": "MI355X gfx950",
+            "engine_config": json.dumps({"data_parallel_size": dp}),
+            "model": "sha256:" + "8" * 64,
+            "software_stack": STACK_OLD,
+            "torch": "2.10.0+rocm7.2.4.git3d3aa833",
+            "form": "history",
+            "ptl": "disabled",
+            "source_root": f"atom_py-{ATOM_OLD}",
+        }
+        law = {
+            "platform": {"device": "MI355X gfx950", "software_stack": STACK_OLD},
+            "form": "history",
+            "engine_config": {"data_parallel_size": dp},
+            "decode": {"1": [0.01 * dp]},
+        }
+        old_entry(old, "step_linear_law", f"sha256-{dp}-{token}", key, law)
+
+
+def host_law_entries(old: Path) -> None:
+    """IRSW4's two host entries, the prefill's at DP 2 and the decode's at DP 4, each stating its engine config."""
+    for dp, token in ((2, "78e61d86647c"), (4, "81218f891e9b")):
+        key = {
+            "device": "MI355X gfx950",
+            "engine_config": json.dumps({"data_parallel_size": dp}),
+            "model": "sha256:" + "8" * 64,
+            "software_stack": STACK_OLD,
+            "torch": "2.10.0+rocm7.2.4.git3d3aa833",
+            "atom_src": ATOM_OLD,
+            "host_cpu": "AMD EPYC 9575F 64-Core Processor",
+        }
+        host = {
+            "key": {"atom": ATOM_OLD, "engine": {"data_parallel_size": dp}},
+            "laws": {"prefill": {"E": [0.001 * dp]}},
+        }
+        old_entry(old, "host_laws", f"AMD-EPYC-{dp}-{token}", key, host)
+
+
+def test_rekey_step_terms_give_the_named_step_law_its_idle_dummy(tmp_path):
+    """With STEP_TERMS, rekey.py writes a step-law term into the step entry its old token names, before its fit_src,
+    and into no other: the head prices an idle DP-attention group's dummy step from the law's idle_group_s and refuses
+    a law re-keyed without it, as IRSW4's prefill law was fitted before the head read the term. A token that names no
+    step entry, or an entry holding the term at another value, refuses before NEW_STORE is made.
+    """
+    from types import SimpleNamespace
+
+    from atom.compass.backends.step_linear_fit import fit_src
+    from atom.compass.run import idle_group_s
+
+    step_law_entries(tmp_path / "old")
+    stack, term = "rocm 7.2.4 / aiter a4be7a9bf / rccl 2.27.7", {"idle_group_s": 0.0045}
+    group = SimpleNamespace(
+        parallel_config=SimpleNamespace(data_parallel_size=2),
+        enforce_eager=True,
+        enable_dp_attention=True,
+    )
+
+    def rekeyed(old, name, terms, check=True):
+        p = py(
+            "rekey.py",
+            old,
+            tmp_path / name,
+            "a" * 64,
+            stack,
+            "1ef15307edea",
+            "9d1144915c99",
+            "--",
+            env={**HEAD, "STEP_TERMS": json.dumps(terms)},
+            check=check,
+        )
+        if not check:
+            return p
+        out = []
+        for token in p.stdout.split()[-2:]:
+            (d,) = (tmp_path / name / "step_linear_law").glob(f"*-{token}")
+            out.append(
+                (
+                    json.loads((d / "entry.json").read_text()),
+                    json.loads((d / PARAMS).read_text()),
+                )
+            )
+        return out
+
+    (bare_p, bare), (bare_d, _) = rekeyed(tmp_path / "old", "bare", {})
+    with pytest.raises(ValueError, match="no decode vector at rung eager"):
+        idle_group_s(bare, group)
+    (entry, law), (decode_entry, decode) = rekeyed(
+        tmp_path / "old", "terms", {"1ef15307edea": term}
+    )
+    assert idle_group_s(law, group) == 0.0045 and law == bare | term
+    assert entry["key"]["fit_src"] == fit_src(bare | term) != bare_p["key"]["fit_src"]
+    assert "idle_group_s" not in decode and decode_entry["key"] == bare_d["key"]
+    assert "step terms" in entry["provenance"]["produced_by"]
+
+    p = rekeyed(tmp_path / "old", "stray", {"0123456789ab": term}, check=False)
+    assert (
+        p.returncode
+        and "names ['0123456789ab']" in p.stderr
+        and not (tmp_path / "stray").exists()
+    )
+    step_law_entries(tmp_path / "held")
+    (held,) = (tmp_path / "held/step_linear_law").glob("*-1ef15307edea")
+    (held / PARAMS).write_text(
+        json.dumps({**json.loads((held / PARAMS).read_text()), "idle_group_s": 0.005})
+    )
+    p = rekeyed(tmp_path / "held", "refused", {"1ef15307edea": term}, check=False)
+    assert p.returncode and "idle_group_s is 0.005, not 0.0045" in p.stderr
+
+
+def test_rekey_pair_writes_a_checked_store_s_pair_entry(tmp_path):
+    """rekey.py --pair writes a re-keyed store's pairs/ entry, once its check passed, by write_pair.py's writer: the
+    four tokens, the config's run switches with the tree's named params, each side's covered load from the records,
+    each law's re-key and the check; the reuse check finds the laws' pair by it. A check that did not pass, or params
+    that are not the pair's three switches, write nothing.
+    """
+    from atom.compass.artifacts.store import ArtifactStore
+    from atom.compass.drive.reuse import _pair
+
+    old, new, runs = tmp_path / "old", tmp_path / "irsw4_r", tmp_path / "runs"
+    step_law_entries(old)
+    host_law_entries(old)
+    p = py(
+        "rekey.py",
+        old,
+        new,
+        "a" * 64,
+        "rocm 7.2.4 / aiter a4be7a9bf / rccl 2.27.7",
+        "1ef15307edea",
+        "9d1144915c99",
+        "--",
+        "78e61d86647c",
+        "81218f891e9b",
+        env={
+            **HEAD,
+            "STEP_TERMS": json.dumps({"1ef15307edea": {"idle_group_s": 0.0045}}),
+        },
+    )
+    p_step, d_step, p_host, d_host = p.stdout.split()[-4:]
+    for point, c in (("c8:60", 8), ("c16:60", 16)):
+        (runs / "r" / point / "artifacts").mkdir(parents=True)
+        export = {"arguments": {"phases.profiling.concurrency": c}}
+        (runs / "r" / point / "artifacts/client_run.json").write_text(
+            json.dumps(export)
+        )
+    (runs / "r/real").mkdir()
+    config = tmp_path / "pair.json"
+    config.write_text(
+        json.dumps(
+            {
+                "run_switches": {"COMPASS_HOST_QUEUE": "1"},
+                "fits": {
+                    "prefill": {"steps": {"client_runs": {"r": ["c8:60"]}}},
+                    "decode": {"steps": {"client_runs": {"r": ["c16:60"]}}},
+                },
+                "params": {
+                    "admit": {"runs": {"r": ["c8:60"]}},
+                    "loop": {"runs": {"r": "c8:60"}},
+                    "aiperf_start": {"runs": {"r": ["c8:60"]}},
+                    "p_wake": {"records": ["r"]},
+                },
+            }
+        )
+    )
+    named = {
+        "COMPASS_HTTP_ADMIT": "dsv41_cal2",
+        "COMPASS_HARNESS_AIPERF_START": "dsv41_cal2",
+        "COMPASS_P_WAKE": "dsv41_cal1",
+    }
+    words = [f"{k}={v}" for k, v in named.items()]
+    check = tmp_path / "check.json"
+
+    def pair(checked, *params):
+        check.write_text(json.dumps(checked))
+        tokens = (p_step, p_host, d_step, d_host)
+        return py(
+            "rekey.py",
+            "--pair",
+            new,
+            config,
+            runs,
+            check,
+            *tokens,
+            *params,
+            env=HEAD,
+            check=False,
+        )
+
+    failed = pair({"passed": False}, *words)
+    assert failed.returncode and "does not hold a passed check" in failed.stderr
+    assert (
+        pair({"passed": True}, *words[:2]).returncode and not (new / "pairs").exists()
+    )
+    checked = {"passed": True, "ttft_p90": {"record_s": 5.7, "replay_s": 5.5}}
+    assert pair(checked, *words).returncode == 0
+    entry = json.loads((new / "pairs/irsw4_r.json").read_text())
+    assert entry["tokens"] == [p_step, p_host, d_step, d_host]
+    assert entry["run_switches"] == {"COMPASS_HOST_QUEUE": "1", **named}
+    assert entry["covered"] == {"prefill": 8, "decode": 16}
+    assert (
+        entry["records"] == {"r": str(runs.resolve() / "r")}
+        and entry["check"] == checked
+    )
+    assert sorted(entry["rekey"]) == sorted(entry["tokens"])
+    assert (
+        "step terms" in entry["rekey"][p_step]
+        and "step terms" not in entry["rekey"][d_step]
+    )
+    found = _pair(ArtifactStore(new), [p_step, p_host])
+    assert Path(found).resolve() == (new / "pairs/irsw4_r.json").resolve()
+
+
+def test_the_1p1d_topology_places_dsv41_s_record_layout():
+    """dsv41_1p1d_topology.json, as a run's fabric entry takes it, places the 1P1D layout the pair's records run on one
+    pit2 node: the prefill's two ranks on GPUs 4 and 5, their Store clients on rdma4 and rdma5, the decode's four ranks
+    on GPUs 0 to 3, a write leaving by the decode rank's rail, and the Store's one owner on rdma6, on NUMA 1.
+    """
+    from atom.compass.kv import fabric
+
+    switches = {"COMPASS_NIC_MODEL": "1", "COMPASS_STORE_OWNER_MODEL": "1"}
+    path = TOOLS / "dsv41_1p1d_topology.json"
+    entry = fabric.build_entry({**switches, "COMPASS_TOPOLOGY": str(path)})
+    top = fabric.Topology.from_mapping(entry["topology"])
+    top.check_run(["P"], ["D"], {"P": 2, "D": 4})
+    assert [top.requester("P", r) for r in (0, 1)] == [("A", "rdma4"), ("A", "rdma5")]
+    assert [top.gpu("D", r) for r in range(4)] == [("A", str(g)) for g in range(4)]
+    assert top.write_path("P", 0, "D", 2)[1:] == (
+        ("A", "rdma2"),
+        ("A", "rdma2"),
+        "cross_numa",
+    )
+    assert top.pool_of("P") == 0 and top.store["pools"][0]["owners"] == [
+        {"node": "A", "nic": "rdma6"}
+    ]
+    assert top.nic_numa("A", "rdma6") == 1
+
+
+def test_rekey_engine_terms_give_the_named_entries_the_head_s_key_field(tmp_path):
+    """With ENGINE_TERMS, rekey.py adds engine-config fields to each entry its old token names, before its fit_src:
+    the key's engine_config and fingerprint cell, a step law's own engine_config and a host law's key engine. The head
+    keys mono decode's plan where it serves (`mono`) and picks no host entry whose engine config lacks it, as IRSW4's
+    prefill laws were fitted; given it, the head picks the re-keyed prefill entry, and the decode's stay as they were.
+    A token naming no entry with an engine config, or a field held at another value, refuses.
+    """
+    from atom.compass.backends.step_linear_fit import fit_src
+    from atom.compass.run import _fitted_here
+
+    mono = {"mono": {"poll_sleep_units": 16}}
+    old = tmp_path / "old"
+    step_law_entries(old)
+    host_law_entries(old)
+
+    def rekeyed(name, engine, check=True):
+        p = py(
+            "rekey.py",
+            old,
+            tmp_path / name,
+            "a" * 64,
+            "rocm 7.2.4 / aiter a4be7a9bf / rccl 2.27.7",
+            "1ef15307edea",
+            "9d1144915c99",
+            "--",
+            "78e61d86647c",
+            "81218f891e9b",
+            env={**HEAD, "ENGINE_TERMS": json.dumps(engine)},
+            check=check,
+        )
+        if not check:
+            return p
+        out = []
+        for kind, token in zip(
+            ("step_linear_law",) * 2 + ("host_laws",) * 2, p.stdout.split()[-4:]
+        ):
+            (d,) = (tmp_path / name / kind).glob(f"*-{token}")
+            out.append(
+                (
+                    json.loads((d / "entry.json").read_text()),
+                    json.loads((d / PARAMS).read_text()),
+                )
+            )
+        return out
+
+    def host_of(entries, here):
+        return _fitted_here(
+            [params for _, params in entries[2:]],
+            here,
+            lambda e: e["key"]["engine"],
+            "host",
+        )
+
+    head = {"data_parallel_size": 2, **mono}
+    bare = rekeyed("bare", {})
+    with pytest.raises(ValueError, match=r"entry 0 in \['mono.poll_sleep_units'\]"):
+        host_of(bare, head)
+    termed = rekeyed("terms", {"1ef15307edea": mono, "78e61d86647c": mono})
+    assert host_of(termed, head) == termed[2][1]
+    (step, law), (_, decode), (host, params), _ = termed
+    assert (
+        json.loads(step["key"]["engine_config"])
+        == head
+        == json.loads(host["key"]["engine_config"])
+    )
+    assert step["fingerprints"]["step_linear_law"]["cells"]["engine_config"][
+        "value"
+    ] == json.dumps(head)
+    assert law["engine_config"] == head and params["key"]["engine"] == head
+    assert step["key"]["fit_src"] == fit_src(law) != bare[0][0]["key"]["fit_src"]
+    assert decode == bare[1][1] and termed[3][0]["key"] == bare[3][0]["key"]
+    assert (
+        "engine terms {'mono': {'poll_sleep_units': 16}}"
+        in step["provenance"]["produced_by"]
+    )
+
+    p = rekeyed("stray", {"0123456789ab": mono}, check=False)
+    assert (
+        p.returncode
+        and "names ['0123456789ab']" in p.stderr
+        and not (tmp_path / "stray").exists()
+    )
+    p = rekeyed("held", {"1ef15307edea": {"data_parallel_size": 4}}, check=False)
+    assert p.returncode and "data_parallel_size is 2, not 4" in p.stderr
+
+
+def test_rekey_states_memory_readings_assumed(tmp_path):
+    """rekey.py writes `assumed` into each member of a memory_readings entry, naming the ATOM digest and stack it was
+    measured at, after any note the member states already, so each term read off it is declared: readings re-keyed
+    without a re-measure serve as declared, never as measured. A platform_readings member is written unchanged.
+    """
+    from atom.compass.artifacts.keys import LAYOUT, SWITCHES
+    from atom.compass.backends.provenance import Method
+    from atom.compass.memory.readings import ASSUMED, ENTRY_FIELDS, MemoryReadings
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    member = "readings.dp0of1.pp0of1.pcp0of1.tp0of1.json"
+    reading = {f: 1 << 30 for f in ENTRY_FIELDS} | {"record": "sha256:" + "1" * 64}
+    platform = {"device": "MI355X gfx950", "ptl": "disabled", "torch": "2.10.0"}
+    platform["software_stack"] = STACK_OLD
+    layout = {f: 1 for f in LAYOUT} | dict.fromkeys(SWITCHES, False)
+    copied = "copied from another platform's entry"
+    entries = {
+        "memory_readings/sha256-8-11ef15307edea": reading,
+        "memory_readings/sha256-8-29d1144915c99": reading | {ASSUMED: copied},
+        "platform_readings/MI355X-78e61d86647c": {"hbm_bytes_s": 8.0e12},
+    }
+    for path, body in entries.items():
+        kind, name = path.split("/")
+        key = platform | layout | {"model": "sha256:" + "8" * 64, "engine_config": name}
+        old_entry(old, kind, name, key if kind == "memory_readings" else platform, body)
+        (old / path / PARAMS).rename(old / path / member)
+    py("rekey.py", old, new, "a" * 64, STACK_OLD, "--", env=HEAD)
+
+    at = f"ATOM digest {ATOM_OLD} and software stack {STACK_OLD}"
+    to = f"to ATOM digest {'a' * 64} without a re-measure"
+    notes = []
+    for d in sorted((new / "memory_readings").iterdir()):
+        held = json.loads((d / member).read_text())
+        assert {k: v for k, v in held.items() if k != ASSUMED} == reading
+        read = MemoryReadings.from_member(held, d.name)
+        terms = read.term("capacity", "capacity_bytes"), read.activations()
+        assert all(
+            t.method is Method.DECLARED and read.assumed in t.note for t in terms
+        )
+        notes.append(held[ASSUMED])
+    assert sorted(notes) == [
+        f"{copied}; re-keyed from {at} {to}",
+        f"measured at {at}, re-keyed {to}",
+    ]
+    (d,) = (new / "platform_readings").iterdir()
+    platform_member = old / "platform_readings/MI355X-78e61d86647c" / member
+    assert (d / member).read_bytes() == platform_member.read_bytes()
