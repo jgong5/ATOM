@@ -271,7 +271,8 @@ def test_the_summary_counts_every_stall_diagnostic_and_says_how_the_run_ended(
         authority.on_request(row.lp, "NER", math.inf, [])
     authority.diagnostics = 1  # what its serve side counted
     for lp, printed in (("engine", 2), ("frontend", 0)):
-        monkeypatch.setattr(clock, "_installed", SimpleNamespace(diagnostics=printed))
+        installed = SimpleNamespace(diagnostics=printed, notify=lambda event: None)
+        monkeypatch.setattr(clock, "_installed", installed)
         compass_run._hand_in(run, lp, [])
     hand_ins = compass_run._read_hand_ins(run, tmp_path, wait=False)
     out = compass_run._summary(run, authority, authority, 1.0, hand_ins, {})

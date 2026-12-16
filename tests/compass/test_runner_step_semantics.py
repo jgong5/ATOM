@@ -47,8 +47,8 @@ from atom.sampling_params import SamplingParams
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 ATOM_RUNNER = REPO / "atom" / "model_engine" / "model_runner.py"
-OVERRIDES = REPO / "atom" / "compass" / "runner" / "overrides.py"
-COMPASS_RUNNER = REPO / "atom" / "compass" / "runner" / "model_runner.py"
+OVERRIDES = REPO / "compass" / "engines" / "atom" / "runner" / "overrides.py"
+COMPASS_RUNNER = REPO / "compass" / "engines" / "atom" / "runner" / "model_runner.py"
 SCHEDULER = (REPO / "atom" / "model_engine" / "scheduler.py").read_text()
 
 # One request's prompt is three full token budgets plus a remainder, so each
