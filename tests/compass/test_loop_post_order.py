@@ -29,7 +29,12 @@ from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.request import RequestOutput
 from atom.utils import clock, get_open_zmq_ipc_path, make_zmq_socket, zmq_shim
 from atom.utils.clock import LPRuntime, WrappedSocket
-from atom.utils.compass_loop import LP_PLACE_ENV, PLACE_ON_LOOP_ENV, CompassEventLoop, wrap_decode
+from atom.utils.compass_loop import (
+    LP_PLACE_ENV,
+    PLACE_ON_LOOP_ENV,
+    CompassEventLoop,
+    wrap_decode,
+)
 
 with stubbed_aiter():
     from atom.model_engine.engine_core_mgr import CoreManager
