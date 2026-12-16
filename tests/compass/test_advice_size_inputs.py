@@ -109,8 +109,6 @@ def test_a_start_serves_its_point_on_the_roofline_under_the_probe_till_each_rank
     seen = {}
 
     class Started:
-        cpu_s = 12.5
-
         def end(self):
             seen["ended"] = True
 
@@ -126,7 +124,7 @@ def test_a_start_serves_its_point_on_the_roofline_under_the_probe_till_each_rank
     monkeypatch.setattr(check, "launched", launched)
     at, probe = tmp_path / "start", tmp_path / "probe.json"
     candidate = {"name": "pd", "deployment": "pd"}
-    assert start(MACHINE, candidate, point(), "/store", probe, at) == 12.5
+    start(MACHINE, candidate, point(), "/store", probe, at)
     command = seen["command"]
     assert command[:3] == [check.DEPLOY, at, "run"]
     assert "--step-roofline" in command and "--step-linear" not in command
@@ -230,7 +228,8 @@ def test_each_missing_input_is_refused_naming_its_side_arguments_and_input(
     if case == "no record":
         at.mkdir()
     else:
-        started(at, "cost:x" if case == "refused" else None, 2 if case == "affinity" else 1)
+        refused = "cost:x" if case == "refused" else None
+        started(at, refused, dp=2 if case == "affinity" else 1)
     if case == "no acceptance":
         pd = point(decode=DECODE)
     if case == "no network":

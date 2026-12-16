@@ -90,17 +90,18 @@ class Input(NamedTuple):
     source: str
 
 
-def start(machine: dict, candidate: dict, point: dict, store: str, probe, at: Path):
+def start(
+    machine: dict, candidate: dict, point: dict, store: str, probe, at: Path
+) -> None:
     """Start `point`, `candidate`'s 1P1D, on `machine` from `store` on the step
     roofline, into `at`, under the probe file `probe`, until every rank of
-    both sides has written its size record; then stop it. The CPU seconds it
-    took. A ValueError is `check.serving`'s refusal of the point."""
+    both sides has written its size record; then stop it. A ValueError is
+    `check.serving`'s refusal of the point."""
     command, env = check.serving(machine, candidate, point, ROOFLINE, store, at)
     ranks = sum(runfile.gpus(one["args"]) for one in point["instances"].values())
     env |= {SIZE_PROBE: str(probe)}
     server = check.launched(command, env, at, lambda: len(_records(at)) >= ranks)
     server.end()
-    return server.cpu_s
 
 
 def inputs(
