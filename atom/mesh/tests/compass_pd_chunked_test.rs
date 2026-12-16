@@ -147,6 +147,7 @@ async fn a_chunked_request_goes_to_both_its_reply_is_drained_and_a_cancel_follow
             decode_urls: vec![],
             prefill_policy: None,
             decode_policy: None,
+            encode: Default::default(),
         },
         ..Default::default()
     };

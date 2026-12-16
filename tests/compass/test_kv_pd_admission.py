@@ -34,6 +34,7 @@ def _config(engine, **options):
         sequence_parallel_size=1,
         parallel_config=SimpleNamespace(),
         pool_entry_bytes={"kv": 1000},
+        pool_entries_per_req={},
         num_kvcache_blocks=engine.block_manager.kv.num_blocks,
     )
 

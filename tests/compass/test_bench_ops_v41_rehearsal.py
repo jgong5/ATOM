@@ -76,9 +76,11 @@ HOST_COPY = "aten.to.dtype_layout"
 HOSTED = {("aten.copy_.default", "src")}
 #: aten's leaves of V4.1 whose table, not an index, is bound by name: the
 #: sampler's search of each request's draft counts, and the gather of a
-#: replay's queries' pointers.
+#: replay's queries' pointers. A sampled verify's one pick takes those counts
+#: (`VERIFY`, #3863) where the search was.
 SEARCH = "aten.searchsorted.Tensor", "sorted_sequence"
 GATHER = "aten.index.Tensor", "self"
+VERIFY = "aiter_routed.spec_verify_pick.default", "cu_draft"
 
 
 def _run(script, *argv, cwd=TREE):
@@ -240,7 +242,7 @@ def test_each_leaf_takes_the_buffers_atom_s_capture_passes_it(rehearsed):
 
 
 def test_a_searched_or_gathered_table_is_one_atom_s_capture_passes(rehearsed):
-    """The sampler's search takes its drafts' counts at a decode, and the
+    """The sampled verify's pick takes its drafts' counts at a decode, and the
     queries' pointer gather, passed the prefix table and then the extend table
     at the last layer's ratio, one of them at a prefill, cached or not."""
     got, truth = rehearsed
@@ -248,11 +250,12 @@ def test_a_searched_or_gathered_table_is_one_atom_s_capture_passes(rehearsed):
         (r["shape"], (r["op"], slot), name, truth[r["leaf"]][slot])
         for r in [*got["cached"], *got["fresh"]]
         for slot, name in r["identity"].items()
-        if (r["op"], slot) in (SEARCH, GATHER) and r["shape"] != "prefill T=128 B=1"
+        if (r["op"], slot) in (SEARCH, VERIFY, GATHER)
+        and r["shape"] != "prefill T=128 B=1"
     ]
     assert all(name in want for *_, name, want in taken), taken
     shapes = {(s, leaf) for s, leaf, *_ in taken}
-    assert {("decode B=16", SEARCH), ("prefill T=2048 B=1", GATHER)} <= shapes
+    assert {("decode B=16", VERIFY), ("prefill T=2048 B=1", GATHER)} <= shapes
 
 
 def test_a_leaf_s_later_occurrences_take_what_atom_passes_them():

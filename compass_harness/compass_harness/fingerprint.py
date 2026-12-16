@@ -41,10 +41,8 @@ PINNED = {
     "aiperf.credit.sticky_router:StickyCreditRouter._handle_router_message": "0fbe77fb29177ae21af763546c60f08383d02adc2a4c95056f7d4780866497f3",
     "aiperf.credit.sticky_router:StickyCreditRouter.wait_for_workers": "c4caa24397e021c49299899cef718e6038f2dc838c1217d68198a8cb2d0665ed",
     "aiperf.credit.sticky_router:StickyCreditRouter.mark_credits_complete": "65c1844f45499a4d94207e446f5fc58919c9ff8341295d9f0fe46134f913b119",
-    # The connection pool (traffic_lp.ConnPool): the worker send_credit tracks
-    # before its first await, and the keepalive and force-close settings each
-    # worker's connector takes.
-    "aiperf.credit.sticky_router:StickyCreditRouter._track_credit_sent": "d6949f97f03c9e173c9c88615ac675775f5ac810886ef77c62c2f926c0a2f137",
+    # The connection pool (traffic_lp.ConnPool): the keepalive and force-close
+    # settings each worker's connector takes.
     "aiperf.common.environment:_HTTPSettings": "d3ee293ebbc01a9567039f947145f352f81589e1c498038af9357ca5d341492e",
     "aiperf.credit.issuer:CreditIssuer._issue_credit_internal": "11e0184be4fc3af1ef5b4e5d71035f97623c05f0c8d1e9047e67967efdd13964",
     "aiperf.timing.phase_orchestrator:PhaseOrchestrator._start_orchestrator": "2f84c93d885c6e68b77d0de540043dc84e62ff996e5b587f39c8722b350b8b30",
@@ -104,9 +102,11 @@ PINNED = {
     # the one start-method setting aiperf makes, and the service start.
     "aiperf.cli_runner._process_setup:_configure_multiprocessing_start_method": "09f9ae3d4d97fec66f7c3559af51b638d51a8330cb9c6f2f2da9e18b9a3c5ceb",
     "aiperf.controller.multiprocess_service_manager:MultiProcessServiceManager.run_service": "555fbe13a7a51fd7797df905382a8f678752dbb4971bed8092c682d6a1c667ce",
-    # The start model (COMPASS_HARNESS_AIPERF_START, aiperf_start): the sticky
-    # entries the router's overrides mirror, the load its StickyMirror copies,
-    # the memory-map index it reads, and the worker's session path it prices.
+    # The start model (COMPASS_HARNESS_AIPERF_START, aiperf_start) and the
+    # connection pool: the sticky entries the router's overrides mirror and
+    # the load their StickyMirror copies, each send's included; the start
+    # model's memory-map index, and the worker's session path it prices.
+    "aiperf.credit.sticky_router:StickyCreditRouter._track_credit_sent": "d6949f97f03c9e173c9c88615ac675775f5ac810886ef77c62c2f926c0a2f137",
     "aiperf.credit.sticky_router:StickyCreditRouter.register_child_routing": "23a2d9664868496a46d6c756dfd87bc18b99b1fc734d4c307c1182e4de5ad339",
     "aiperf.credit.sticky_router:StickyCreditRouter.release_child_routing": "45ba53df50128b67f42a562c3e9b55ffc52a225a49055e1176f5062227a8aaca",
     "aiperf.credit.sticky_router:StickyCreditRouter.evict_unclaimed_sticky": "5b942b68fa228b3dd79d011a57d0c2652a70437880a7274575d96e91dcbf84db",

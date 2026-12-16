@@ -10,19 +10,35 @@ readme = "README.md"
 description = "a lightweight vLLM implementation built from scratch"
 requires-python = ">=3.10"
 dynamic = ["version"]
-dependencies = ["pybind11", "transformers==5.16.1", "zmq", "msgspec", "xxhash", "fastapi>=0.115,<0.137", "psutil", "prometheus_client>=0.25,<0.26", "protobuf", "uvicorn", "uvloop", "aiohttp", "datasets", "einops>=0.7", "openpyxl", "tqdm", "setproctitle", "jsonschema>=4.25,<5"]
+dependencies = ["pybind11", "transformers==5.16.1", "zmq", "msgspec", "xxhash", "fastapi>=0.115,<0.137", "psutil", "prometheus_client>=0.25,<0.26", "protobuf", "uvicorn", "uvloop", "aiohttp", "datasets", "einops>=0.7", "openpyxl", "tqdm", "setproctitle", "jsonschema>=4.25,<5", "llguidance==1.9.1", "google-re2>=1.1"]
 
 [project.scripts]
 compass = "atom.compass.cli:main"
 
 [project.optional-dependencies]
-structured-output = ["llguidance==1.9.1", "google-re2>=1.1"]
+# --grpc-port only (atom.grpc.v1): the committed protoc modules check these
+# floors at import, which atom/utils/generate_protos.py's protoc sets.
+grpc = ["grpcio>=1.78.0", "protobuf>=6.31.1,<7"]
 tracing = ["opentelemetry-api>=1.40,<2", "opentelemetry-sdk>=1.40,<2", "opentelemetry-exporter-otlp-proto-http>=1.40,<2"]
 # atom/diffusion only. Kept out of the base install because none of it is
 # reachable from the LLM engine: PyAV muxes the H.264 + AAC MP4, Pillow does
 # canvas preparation for image conditioning, and torchaudio resamples reference
 # audio to the audio VAE's 32 kHz.
 diffusion = ["av", "pillow", "torchaudio"]
+# Qwen3.8-Flash-Next TP serving with ATOM_QWEN4_EXP_SP_SDMA only (SGLang
+# plugin, gfx942): mori CCO SDMA with the MI308X engine balancing
+# (ROCm/mori#921, #944). Not needed otherwise; the ATOM images ship it.
+qwen38-tp-sdma = ["amd-mori-nightly>=1.2.6.dev20261116"]
+# The non-GPU unit tests (.github/scripts/run_unit_tests.sh, which runs them on
+# pytest-xdist workers). requests is imported by tests/ only: datasets>=5.1
+# stopped pulling it in, and one failed import at collection aborts the whole
+# run. av, pillow and httpx are the atom/diffusion tests' (without them those
+# tests self-skip via importorskip and the subsystem gets no coverage); not
+# `diffusion` itself, whose torchaudio would pull a torch of its own. einops is
+# a base dependency already. grpcio-tools is the protoc that wrote the
+# committed *_pb2 modules: test_grpc_proto.py regenerates them and fails on any
+# difference from the protos (it also needs the `grpc` extra).
+test = ["pytest", "pytest-xdist", "msgpack", "quart", "requests", "av", "pillow", "httpx", "grpcio-tools==1.78.0"]
 
 [project.urls]
 Homepage = "https://github.com/ROCm/ATOM"
@@ -33,10 +49,15 @@ Issues = "https://github.com/ROCm/ATOM/issues"
 write_to = "atom/_version.py"
 write_to_template = "__version__ = '{version}'\n"
 fallback_version = "0.1.0"
+# ATOM's releases are the `v*` tags. The repository also carries atomesh's,
+# `atomesh-v*` (.github/workflows/atomesh-release.yaml), which the default
+# `--match "*[0-9]*"` would read as ATOM versions: a commit after
+# atomesh-v0.2.0 would be ATOM 0.2.1.devN.
+git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--match", "v[0-9]*"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["atom*"]
+include = ["atom", "atom.*", "compass", "compass.*"]
 
 [tool.setuptools]
 include-package-data = true
@@ -58,6 +79,11 @@ atom_model_registry = "atom.plugin.vllm.register:register_model"
 
 [project.entry-points."sglang.srt.plugins"]
 atom_sglang = "atom.plugin.sglang.register:register_plugin"
+
+[tool.ruff.lint.isort]
+# By name, not by what is on disk: `atom.compass.<name>` resolves through the
+# alias to a module under `compass/`, with no directory of its own.
+known-first-party = ["atom.compass", "compass"]
 
 [tool.ruff.lint.per-file-ignores]
 # FlyDSL consumes these nested functions with its AST rewriter; closure and
@@ -95,6 +121,11 @@ atom_sglang = "atom.plugin.sglang.register:register_plugin"
 ".claude/skills/review-pr/lost_review_test.py" = ["ALL"]
 ".claude/skills/review-pr/check_prompts.py" = ["ALL"]
 ".claude/skills/review-pr/scan_index_width.py" = ["ALL"]
+# protoc's modules, committed exactly as atom/utils/generate_protos.py
+# writes them: no lint fix may rewrite them.
+"atom/entrypoints/grpc/atom_grpc_pb2.py" = ["ALL"]
+"atom/entrypoints/grpc/atom_grpc_pb2_grpc.py" = ["ALL"]
+"atom/model_engine/zmq_protocol/engine_v1_pb2.py" = ["ALL"]
 
 [tool.black]
 # The same exemption, for the same reason: the ruff ignores above do not bind
@@ -118,6 +149,9 @@ atom_sglang = "atom.plugin.sglang.register:register_plugin"
 # (its owner-resolution was substantially rewritten for ATOM, not just
 # renamed, so it is linted normally). Drop this once review-pr re-vendors
 # against a newer aiter commit and the delta is re-audited.
+#
+# protoc's modules are excluded as the ruff ignores above say:
+# generate_protos.py writes them, and black would rewrite them.
 force-exclude = '''
 /(
     atom/models/glm52/mono/kernels
@@ -139,4 +173,112 @@ force-exclude = '''
   | check_prompts
   | scan_index_width
 )\.py$
+| atom/entrypoints/grpc/atom_grpc_pb2(_grpc)?\.py$
+| atom/model_engine/zmq_protocol/engine_v1_pb2\.py$
 '''
+
+[tool.importlinter]
+root_packages = ["compass", "atom"]
+
+[[tool.importlinter.contracts]]
+name = "compass-layers"
+type = "layers"
+layers = ["compass.tools", "compass.engines", "compass.pricing", "compass.cost", "compass.core"]
+ignore_imports = [
+    "compass.engines.atom.drive.record -> compass.tools.cli",
+    "compass.engines.atom.validate.bound -> compass.tools.cli",
+    "compass.pricing.op.capture -> compass.engines.atom.capture.driverless",
+    "compass.pricing.op.capture -> compass.engines.atom.capture.forward",
+    "compass.pricing.op.capture -> compass.engines.atom.run",
+    "compass.pricing.op.capture -> compass.engines.atom.validate.bound",
+    "compass.pricing.op.fit.ops -> compass.engines.atom.bench.ops",
+    "compass.pricing.step.calib.check -> compass.engines.atom.parity.served",
+    "compass.pricing.step.calib.deploy -> compass.engines.atom.drive.runfile",
+    "compass.pricing.step.fit.host -> compass.engines.atom.launch_features",
+    "compass.pricing.step.fit.host -> compass.engines.atom.parity.client_run",
+    "compass.pricing.step.fit.host -> compass.engines.atom.parity.served",
+    "compass.pricing.step.fit.host -> compass.engines.atom.run",
+    "compass.pricing.step.fit.host -> compass.tools.validate.runs",
+    "compass.pricing.step.fit.host_blocks -> compass.engines.atom.launch_features",
+    "compass.pricing.step.fit.host_blocks -> compass.engines.atom.parity.served",
+    "compass.pricing.step.fit.host_blocks -> compass.tools.validate.runs",
+    "compass.pricing.step.fit.launch_pool -> compass.engines.atom.runner.pp_send",
+    "compass.pricing.step.fit.publish -> compass.engines.atom.parity.busy",
+    "compass.pricing.step.fit.publish -> compass.engines.atom.run.step_grid",
+    "compass.pricing.step.fit.publish -> compass.tools.validate.runs",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.drive.aiter_jit",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.drive.identity",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.launch_features",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.parity",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.parity.served",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.run",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.run.step_grid",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.validate.bound",
+    "compass.pricing.step.fit.steps -> compass.engines.atom.bench.measure",
+    "compass.pricing.step.fit.steps -> compass.engines.atom.run",
+    "compass.pricing.step.step_labels -> compass.engines.atom.launch_features",
+    "compass.pricing.step.step_labels -> compass.engines.atom.mono",
+    "compass.pricing.step.step_linear -> compass.engines.atom.mono",
+    "compass.pricing.step.step_linear_fit -> compass.engines.atom.launch_features",
+    "compass.pricing.step.step_linear_fit -> compass.engines.atom.mono",
+]
+
+[[tool.importlinter.contracts]]
+name = "compass-no-atom"
+type = "forbidden"
+source_modules = ["compass.core", "compass.cost", "compass.pricing", "compass.tools"]
+forbidden_modules = ["atom"]
+allow_indirect_imports = true
+ignore_imports = [
+    "compass.pricing.op.capture.peers -> atom.model_ops.moe",
+    "compass.pricing.op.capture.peers -> atom.utils.forward_context",
+    "compass.pricing.op.capture.peers -> atom.utils.tbo.ubatching",
+    "compass.pricing.step.fit.steps -> atom.config",
+]
+
+[[tool.importlinter.contracts]]
+name = "compass-pricing-independent"
+type = "independence"
+modules = ["compass.pricing.roofline", "compass.pricing.step", "compass.pricing.op"]
+ignore_imports = [
+    "compass.pricing.op.capture -> compass.engines.atom.capture.forward",
+    "compass.pricing.op.capture -> compass.engines.atom.run",
+    "compass.pricing.op.capture -> compass.engines.atom.validate.bound",
+    "compass.pricing.op.capture -> compass.pricing",
+    "compass.pricing.op.capture -> compass.pricing.roofline.step_roofline",
+    "compass.pricing.op.capture -> compass.pricing.step.step_labels",
+    "compass.pricing.op.fit.ops -> compass.engines.atom.bench.ops",
+    "compass.pricing.op.fit.ops -> compass.pricing.step.fit.publish",
+    "compass.pricing.op.fit.ops -> compass.pricing.step.fit.samples",
+    "compass.pricing.op.op_graph -> compass.pricing.roofline.step_roofline",
+    "compass.pricing.op.op_work -> compass.pricing.roofline.step_roofline",
+    "compass.pricing.step.accuracy -> compass.pricing.roofline.step_roofline",
+    "compass.pricing.step.calib.check -> compass.engines.atom.parity.served",
+    "compass.pricing.step.calib.deploy -> compass.engines.atom.drive.runfile",
+    "compass.pricing.step.fit.host -> compass.engines.atom.parity.served",
+    "compass.pricing.step.fit.host -> compass.engines.atom.run",
+    "compass.pricing.step.fit.host -> compass.pricing.op.flydsl_signature",
+    "compass.pricing.step.fit.host -> compass.tools.validate.runs",
+    "compass.pricing.step.fit.host_blocks -> compass.engines.atom.parity.served",
+    "compass.pricing.step.fit.host_blocks -> compass.tools.validate.runs",
+    "compass.pricing.step.fit.launch_pool -> compass.engines.atom.runner.pp_send",
+    "compass.pricing.step.fit.publish -> compass.engines.atom.parity.busy",
+    "compass.pricing.step.fit.publish -> compass.engines.atom.run.step_grid",
+    "compass.pricing.step.fit.publish -> compass.pricing.op.fit.ops",
+    "compass.pricing.step.fit.publish -> compass.tools.validate.runs",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.drive.aiter_jit",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.drive.identity",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.parity",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.parity.served",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.run",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.run.step_grid",
+    "compass.pricing.step.fit.samples -> compass.engines.atom.validate.bound",
+    "compass.pricing.step.fit.steps -> compass.engines.atom.bench.measure",
+    "compass.pricing.step.fit.steps -> compass.engines.atom.run",
+    "compass.pricing.step.step_labels -> compass.pricing.op.flydsl_signature",
+]
+
+[[tool.importlinter.contracts]]
+name = "compass-engines-independent"
+type = "independence"
+modules = ["compass.engines.*"]

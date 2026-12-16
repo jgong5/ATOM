@@ -44,7 +44,11 @@ def engine(monkeypatch):
         seq = Sequence(list(tokens), BLOCK, sampling_params, kv_transfer_params=params)
         stream_callback(
             SimpleNamespace(
-                output_tokens=[5], finished=True, finish_reason="length", logprobs=None
+                output_tokens=[5],
+                finished=True,
+                finish_reason="length",
+                logprobs=None,
+                kv_transfer_params_output=None,
             )
         )
         return seq
@@ -226,6 +230,30 @@ def test_a_prefill_side_s_requests_are_named_by_the_decode_ids_their_client_saw(
         return
     (split,) = served(prefill, [export])[0]
 
+    assert split["client_run"] == 0 and split["traces"] == ["t0"]
+
+
+def test_a_prefill_side_s_export_renamed_to_its_own_ids_is_matched_once(tmp_path):
+    """The fits and grading rename a prefill side's export to the prefill's own
+    response ids first (`named_by_prefill`); where the prefill also writes its
+    transfers, as a record at the head does, `served` must not map those names
+    to the decode's again: the renamed export holds the record's steps."""
+    from atom.compass.validate.runs import named_by_prefill
+
+    prefill, decode = tmp_path / "prefill", tmp_path / "decode"
+    for side, said in ((prefill, "chatcmpl-P1"), (decode, "chatcmpl-D1")):
+        (side / "steps").mkdir(parents=True)
+        line = {"response_id": said, "remote_dp_rank": 0, "transfer_id": "xfer-1"}
+        (side / "steps" / TRANSFERS).write_text(json.dumps(line) + "\n")
+    step = {"step": 0, "batch": [[1, 8, 8]], "rows": [[8, 0, False]]}
+    named = {"named": [[1, "xfer-1", "chatcmpl-P1"]]}
+    (prefill / "steps" / "dp0.jsonl").write_text(json.dumps(step | named) + "\n")
+    export = {"requests": {"chatcmpl-D1": {"trace": "t0", "sampling": SAMPLING}}}
+
+    renamed = named_by_prefill(export, prefill, decode)["requests"]
+    (split,) = served(prefill / "steps", [renamed])[0]
+
+    assert list(renamed) == ["chatcmpl-P1"]
     assert split["client_run"] == 0 and split["traces"] == ["t0"]
 
 

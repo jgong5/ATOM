@@ -42,8 +42,8 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 ENGINE = REPO / "atom" / "model_engine"
 ATOM_RUNNER = ENGINE / "model_runner.py"
 ASYNC_PROC = (ENGINE / "async_proc.py").read_text()
-PACKAGE = REPO / "atom" / "compass" / "runner"
-COMPOSED = (REPO / "atom/compass/runner/model_runner.py").read_text()
+PACKAGE = REPO / "compass" / "engines" / "atom" / "runner"
+COMPOSED = (REPO / "compass/engines/atom/runner/model_runner.py").read_text()
 BROADCAST = ("call_func", "call_func_with_aggregation")
 # Every class in the tree that answers a dispatched name and is not in
 # `model_runner.py`. The leftover names have to land on one of these; a name
@@ -58,7 +58,7 @@ ROLLOUT = (
 # The `trace_dir` claim below is about these and nothing else -- reading the
 # whole `atom/` tree would let any package's passing mention of the string
 # fail a test about this one reply.
-REPLY_SURFACE = (ENGINE, REPO / "atom" / "compass" / "runner")
+REPLY_SURFACE = (ENGINE, REPO / "compass" / "engines" / "atom" / "runner")
 
 
 class Site(NamedTuple):
@@ -180,7 +180,7 @@ def _call_sites():
     recovered from the calls that put a name on the ring.
 
     Two filters can silently shrink that recovery, so both report what they
-    dropped instead of dropping it quietly: broadcasts from `atom/compass`
+    dropped instead of dropping it quietly: broadcasts from `compass`
     itself, and broadcasts whose first argument is not a literal and so names
     no one method. `test_both_filters_in_the_derivation_drop_nothing` asserts
     each is empty, which is what keeps the enumeration a derivation rather than
@@ -189,7 +189,9 @@ def _call_sites():
     sites: dict[str, list[Site]] = {}
     non_literal: list[str] = []
     from_compass: list[str] = []
-    for path in sorted((REPO / "atom").rglob("*.py")):
+    for path in sorted(
+        [*(REPO / "atom").rglob("*.py"), *(REPO / "compass").rglob("*.py")]
+    ):
         tree = ast.parse(path.read_text())
         parent = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
         for node in ast.walk(tree):
@@ -271,13 +273,13 @@ def test_the_surface_is_every_dispatched_name_a_model_runner_answers():
     `ModelRunner` are exactly this intersection -- no list, no judgement.
     """
     assert set(RPC_SURFACE) == set(SITES) & BASE
-    assert len(RPC_SURFACE) == 18
+    assert len(RPC_SURFACE) == 20
 
 
 def test_both_filters_in_the_derivation_drop_nothing():
     """The enumeration is a derivation only while both of these are empty.
 
-    `_call_sites` skips broadcasts from `atom/compass` and broadcasts whose
+    `_call_sites` skips broadcasts from `compass` and broadcasts whose
     first argument is not a literal. Either would remove a name from `SITES`
     with nothing going red: the intersection would simply be smaller, and the
     table above would be edited to match it and still pass. Asserting the
@@ -297,8 +299,8 @@ def test_both_filters_in_the_derivation_drop_nothing():
     """
     assert NON_LITERAL == []
     assert [where.rsplit(":", 1)[0] for where in FROM_COMPASS] == 7 * [
-        "atom/compass/bench/engine.py"
-    ] + 4 * ["atom/compass/run/__init__.py"]
+        "compass/engines/atom/bench/engine.py"
+    ] + 4 * ["compass/engines/atom/run/__init__.py"]
     compass = {
         "route_uniformly",
         "bench_step",
@@ -373,15 +375,20 @@ def test_a_name_the_runner_lacks_is_skipped_and_not_raised():
     assert any(isinstance(n, ast.Continue) for n in ast.walk(busy))
 
 
+#: How `busy_loop` hands a reply on: a socket send from the thread that
+#: computed it (`PushSender`), the all-rank RPC's as a multipart message.
+SENDS = ("send", "send_multipart")
+
+
 def test_a_reply_is_forwarded_only_when_it_is_not_none():
     """A present method answering None parks its caller like an absent one.
 
     Asserted as the structure rather than as a string, because the claim is
     that *every* way a reply leaves the loop is behind that guard. `busy_loop`
-    puts on two queues -- the primary output queue and the KV queue -- and if
-    either one were ever moved outside the `if`, a None would start reaching a
-    caller on that path and this file's whole account of the surface would be
-    wrong for it.
+    sends on two sockets -- the primary output and the KV output -- and if
+    either send were ever moved outside the `if`, a None would start reaching
+    a caller on that path and this file's whole account of the surface would
+    be wrong for it.
 
     The one exception is the all-rank RPC's branch, `if payload is not None:`,
     whose reply is the `RpcResult` `_run_generic_rpc` or `_failure` built and
@@ -401,12 +408,12 @@ def test_a_reply_is_forwarded_only_when_it_is_not_none():
     puts = [
         n.lineno
         for n in ast.walk(busy)
-        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "put_nowait"
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) in SENDS
     ]
     guarded = [
         n.lineno
         for n in ast.walk(guards[0])
-        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "put_nowait"
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) in SENDS
     ]
     generic = next(
         n
@@ -425,7 +432,7 @@ def test_a_reply_is_forwarded_only_when_it_is_not_none():
         n.lineno
         for stmt in generic.body
         for n in ast.walk(stmt)
-        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "put_nowait"
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) in SENDS
     ]
     assert guarded and in_generic
     assert sorted(puts) == sorted(guarded + in_generic)
@@ -447,11 +454,12 @@ def test_the_caller_that_waits_has_no_timeout_to_rescue_it():
 
 
 def test_the_worker_cannot_break_on_an_unpack_and_the_wait_is_unbounded():
-    """`busy_loop` binds the resolved method's return to a single name, so
-    there is no unpacking in the worker for a `None` reply to fail at; the sole
-    unpack is in the module that constructs the manager, which is the parent.
-    And `call_func` reads the output queue with no timeout, which is what makes
-    a reply that never arrives a park rather than an error.
+    """`busy_loop` binds the resolved method's return to a single name (one
+    call under the KV metadata lock, one without), so there is no unpacking in
+    the worker for a `None` reply to fail at; the sole unpack is in the module
+    that constructs the manager, which is the parent. And `call_func` reads
+    the output queue with no timeout (again after each queued wake), which is
+    what makes a reply that never arrives a park rather than an error.
     """
     module = ast.parse(ASYNC_PROC)
     defs = {n.name: n for n in ast.walk(module) if isinstance(n, ast.FunctionDef)}
@@ -462,9 +470,9 @@ def test_the_worker_cannot_break_on_an_unpack_and_the_wait_is_unbounded():
         and isinstance(node.value, ast.Call)
         and getattr(node.value.func, "id", None) == "func"
     ]
-    assert len(dispatched) == 1 and isinstance(
-        dispatched[0].targets[0], ast.Name
-    ), "busy_loop no longer binds the resolved method's reply to a single name"
+    assert dispatched and {ast.unparse(d.targets[0]) for d in dispatched} == {
+        "out"
+    }, "busy_loop no longer binds the resolved method's reply to a single name"
     reads = [
         node
         for node in ast.walk(defs["call_func"])
@@ -472,9 +480,9 @@ def test_the_worker_cannot_break_on_an_unpack_and_the_wait_is_unbounded():
         and getattr(node.func, "attr", None) == "get"
         and getattr(getattr(node.func, "value", None), "attr", None) == "outputs_queue"
     ]
-    assert (
-        len(reads) == 1 and not reads[0].args and not reads[0].keywords
-    ), "call_func's read of the output queue is no longer a single untimed get"
+    assert reads and not any(
+        r.args or r.keywords for r in reads
+    ), "call_func's reads of the output queue are no longer untimed gets"
     assert any(
         isinstance(node, ast.Call)
         and getattr(node.func, "id", None) == "AsyncIOProcManager"
@@ -638,7 +646,13 @@ def test_get_num_blocks_refuses_and_the_keys_its_caller_reads_are_named():
         and getattr(n.func.value, "id", None) == "block_info"
     }
     assert required == {"num_kvcache_blocks", "state_runtime"}
-    assert optional == {"pool_entries", "pool_entry_bytes", "pool_entries_per_req"}
+    assert optional == {
+        "pool_entries",
+        "pool_entry_bytes",
+        "pool_entries_per_req",
+        "state_transfer_slots",
+        "keeps_request_state",
+    }
     answered = next(
         n
         for n in ast.walk(_classes(ATOM_RUNNER)["ModelRunner"])
@@ -862,7 +876,7 @@ def test_the_profiler_replies_are_forwarded_whole_and_never_unpacked():
 
     The scan reads the engine and the Compass runner package -- the code this
     reply crosses -- and not every package that will ever sit under
-    `atom/compass`. The three tests below hold it to both halves of that: it
+    `compass`. The three tests below hold it to both halves of that: it
     still catches a mention inside the runner package, and it stays quiet
     about one outside it.
     """
@@ -880,8 +894,8 @@ def test_the_profiler_replies_are_forwarded_whole_and_never_unpacked():
 
 FAKE_TREE = (
     "atom/model_engine/model_runner.py",
-    "atom/compass/runner/overrides.py",
-    "atom/compass/spec/reader.py",
+    "compass/engines/atom/runner/overrides.py",
+    "compass/cost/spec/reader.py",
 )
 PRODUCER = FAKE_TREE[0]
 
@@ -915,7 +929,7 @@ def test_the_scan_looks_at_both_sides_of_the_reply():
     lower bound. The second assertion is the upper one, and it is exact: the
     roots are the engine and the runner package, each holding a
     `model_runner.py` -- ATOM's, which produces the reply, and the Compass one
-    that stands in for it. A sibling added to the constant, `atom/compass/clock`
+    that stands in for it. A sibling added to the constant, `compass/core/clock`
     say, fails here instead of passing quietly.
     """
     scanned = {
@@ -925,32 +939,32 @@ def test_the_scan_looks_at_both_sides_of_the_reply():
     }
     assert {
         "atom/model_engine/model_runner.py",
-        "atom/compass/runner/overrides.py",
-        "atom/compass/runner/model_runner.py",
+        "compass/engines/atom/runner/overrides.py",
+        "compass/engines/atom/runner/model_runner.py",
     } <= scanned
     assert set(REPLY_SURFACE) == {ENGINE, PACKAGE}
 
 
 def test_the_scan_still_catches_the_string_inside_the_runner_package(tmp_path):
     """Where the contract does reach, the assertion is the old assertion."""
-    roots = _fake_repo(tmp_path, {PRODUCER, "atom/compass/runner/overrides.py"})
+    roots = _fake_repo(tmp_path, {PRODUCER, "compass/engines/atom/runner/overrides.py"})
     assert _mentions(roots, "trace_dir", tmp_path) == {
         PRODUCER,
-        "atom/compass/runner/overrides.py",
+        "compass/engines/atom/runner/overrides.py",
     }
 
 
 def test_the_scan_ignores_a_compass_package_the_reply_never_reaches(tmp_path):
     """The half a read of the whole tree gets wrong.
 
-    A module under `atom/compass` that the reply never touches may mention
+    A module under `compass` that the reply never touches may mention
     `trace_dir` -- in a comment, in a docstring, in a field name of its own --
     without failing a test about the profiler reply. Nor may the scan read a
     root of its own when handed none: every file contains the empty string,
     and handed no roots it finds nothing. A root added only when roots are
     handed in, or only for a non-empty needle, passes every test in this file.
     """
-    roots = _fake_repo(tmp_path, {PRODUCER, "atom/compass/spec/reader.py"})
+    roots = _fake_repo(tmp_path, {PRODUCER, "compass/cost/spec/reader.py"})
     assert _mentions(roots, "trace_dir", tmp_path) == {PRODUCER}
     assert _mentions((), "") == set()
 
@@ -967,7 +981,7 @@ def test_the_reply_assertion_scans_the_roots_the_constant_names(monkeypatch, sur
     first two; a fallback for an empty constant fails the empty one; a root
     that appears only when the constant is set, or one derived from every root
     -- each root's parent, say -- fails the last two; one derived from the
-    Compass root alone -- its parent, all of `atom/compass` -- fails the last.
+    Compass root alone -- its parent, all of `compass` -- fails the last.
     A scan that bypasses `_mentions` reaches the spy not at all. What passes is
     any expression that is the identity at these three surfaces, the last of
     which is the one the assertion runs at.
@@ -1000,7 +1014,7 @@ def test_the_names_no_caller_waits_for_and_what_replying_costs():
         "exit",
         "poll_forward_metrics",
         "process_kvconnector_output",
-        "release_multimodal_requests",
+        "release_requests",
         "release_constraints",
     }
     bodies = {
@@ -1011,7 +1025,7 @@ def test_the_names_no_caller_waits_for_and_what_replying_costs():
     for name in (
         "poll_forward_metrics",
         "process_kvconnector_output",
-        "release_multimodal_requests",
+        "release_requests",
         "release_constraints",
     ):
         returns = [n for n in ast.walk(bodies[name]) if isinstance(n, ast.Return)]
@@ -1109,7 +1123,12 @@ def test_what_a_hole_at_exit_loses_is_what_exit_does():
     literal_loops = [
         n
         for n in ast.walk(body)
-        if isinstance(n, ast.For) and isinstance(n.iter, (ast.Tuple, ast.List))
+        if isinstance(n, ast.For)
+        and isinstance(n.iter, (ast.Tuple, ast.List))
+        and any(
+            getattr(getattr(c, "func", None), "id", None) == "delattr"
+            for c in ast.walk(n)
+        )
     ]
     assert len(literal_loops) == 1
     kv = literal_loops[0]
@@ -1138,7 +1157,9 @@ def test_the_unanswered_helper_returns_one_list_its_one_caller_partitions():
     # mention -- an `import ... as`, a `partial`, a callback -- is a caller
     # this cannot follow, so it is refused rather than left out of the count.
     callers, unread = set(), []
-    for f in sorted((REPO / "atom").rglob("*.py")):
+    for f in sorted(
+        [*(REPO / "atom").rglob("*.py"), *(REPO / "compass").rglob("*.py")]
+    ):
         tree = ast.parse(f.read_text())
         called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
         for n in ast.walk(tree):
@@ -1156,7 +1177,7 @@ def test_the_unanswered_helper_returns_one_list_its_one_caller_partitions():
             else:
                 unread.append(f"{f.relative_to(REPO)}:{n.lineno}: {ast.unparse(n)}")
     assert not unread, f"the helper is reached other than by calling it: {unread}"
-    assert callers == {"atom/compass/runner/model_runner.py"}
+    assert callers == {"compass/engines/atom/runner/model_runner.py"}
     tree = ast.parse(COMPOSED)
     bound = next(
         n.targets[0].id
