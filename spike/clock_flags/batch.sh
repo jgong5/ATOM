@@ -1,0 +1,41 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# spike/clock_flags/batch.sh RUNS PLAN: on node2's host, each line "CELL SETTING NAME" of PLAN in order, skipping a NAME
+# whose RUNS/NAME/result.json exists: run.sh in the timing container TIMING (default xingjche_s4922_node2) at nice 0,
+# holding the timing set's lock (flock /tmp/xingjche_spk/cpus0-15.lock) for that run alone; then measure.py result in
+# the work container WORK (default xingjche_t4922_node2) at nice 19. A run whose run-queue wait exceeds 5% of its CPU
+# time is void and runs again, at most twice. An earlier try of NAME is kept as RUNS/NAME.v<k>. A run that fails
+# restarts TIMING, which ends whatever it left there. TREE is this tree, at one path in both containers; DURATION
+# passes through (a smoke). Log: RUNS/batch.log.
+set -u
+RUNS=${1:?runs} PLAN=${2:?plan}
+TREE=$(cd "$(dirname -- "$0")/../.." && pwd) TIMING=${TIMING:-xingjche_s4922_node2} WORK=${WORK:-xingjche_t4922_node2}
+LOCK=/tmp/xingjche_spk/cpus0-15.lock
+log() { echo "$(date -u +%FT%TZ) $*" >>"$RUNS/batch.log"; }
+mkdir -p "$RUNS" /tmp/xingjche_spk
+grep -vE '^\s*(#|$)' "$PLAN" | while read -r cell setting name; do
+    [[ ! -s $RUNS/$name/result.json ]] || continue
+    for try in 0 1 2; do
+        k=1
+        while [[ -e $RUNS/$name.v$k ]]; do k=$((k + 1)); done
+        [[ ! -e $RUNS/$name ]] || mv "$RUNS/$name" "$RUNS/$name.v$k"
+        [[ ! -e $RUNS/$name.logs ]] || mv "$RUNS/$name.logs" "$RUNS/$name.v$k.logs"
+        log "start $name: $cell $setting, try $try"
+        flock "$LOCK" docker exec -w "$TREE" -e DURATION "$TIMING" nice -n 0 timeout 5h \
+            spike/clock_flags/run.sh "$cell" "$setting" "$RUNS/$name" </dev/null
+        rc=$?
+        log "ran $name: rc $rc"
+        if ((rc)); then
+            docker restart -t 10 "$TIMING" >/dev/null
+            log "failed $name; $TIMING restarted"
+        fi
+        [[ -s $RUNS/$name/timing.json ]] || break
+        docker exec -w / "$WORK" nice -n 19 timeout 1h python3 "$TREE/spike/clock_flags/measure.py" result "$RUNS/$name" \
+            </dev/null
+        log "result $name: rc $?, $(tr -d ' \n' <"$RUNS/$name/result.json" 2>/dev/null | cut -c1-400)"
+        python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["wait_share"] > 0.05)' \
+            "$RUNS/$name/timing.json" && break
+        log "void $name: run-queue wait over 5% of CPU time"
+    done
+done
+log "done"

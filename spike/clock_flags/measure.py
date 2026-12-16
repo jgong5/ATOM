@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: MIT
+"""The clock-flag spike's measurements (stdlib only).
+
+measure.py sample OUT STOP: in the timing container, every 2 s until the file STOP exists, each thread's on-CPU and
+    run-queue wait (/proc/*/task/*/schedstat) of every process this PID namespace shows but its own; then OUT, those
+    summed over every thread seen, each at its last reading ("cpu_s", "wait_s", "wait_share"), and the load on the
+    container's CPUs and on their sibling threads over the same span, in busy cores (/proc/stat): "own_cores" the
+    container's (its cpuacct cgroup), "outside_cores" the rest on its CPUs, "sibling_cores" all on the siblings.
+measure.py result RUN: RUN/result.json from a finished run.sh RUN, then removes RUN's bulky files:
+    window_s   the graded client run's aiperf window, its first "Phase warmup (warmup) started" to its last "Phase
+               profiling (profiling) complete" (RUN/artifacts/logs/aiperf.log, wall stamps), as the speed spike
+               #4315 times a run; warmup_s and profiling_s its two parts;
+    sim_s, client_wall_s, calls, grants: from the graded client run's summary (RUN/client-<last>/summary.json): its
+               simulated span, the authority's wall over it, its clock-authority calls (cost.requests_total) and
+               grants (schedule.grants_total);
+    step_table the authority's step_table.txt, sha256 and lines; steps: every engine's step records (steps/*.jsonl),
+               ATOM's per-run request ids renumbered by first appearance, sha256;
+    summary    aiperf's profile_export_aiperf.csv, sha256; errors: clock errors and tracebacks in the logs.
+measure.py table RUN...: per run, its raw counters; then per cell and setting, each figure against the cell's default
+    runs. A run whose run-queue wait exceeds 5% of its CPU time is void and left out of the second table.
+"""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import statistics
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+ID = re.compile(rb"chatcmpl-[0-9a-f]{32}")
+ERROR = re.compile(r"BackdatedEvent|Straggler|ClockAbort|ServeError|Traceback")
+STAMP = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+) - ")
+VOID = 0.05
+
+
+def cpus(text):
+    out = []
+    for part in text.strip().split(","):
+        a, _, b = part.partition("-")
+        out += range(int(a), int(b or a) + 1)
+    return out
+
+
+def busy():
+    """Each CPU's busy time so far, in clock ticks: all but idle and iowait."""
+    out = {}
+    for line in open("/proc/stat"):
+        f = line.split()
+        if f[0][:3] == "cpu" and f[0][3:].isdigit():
+            n = list(map(int, f[1:9]))
+            out[int(f[0][3:])] = sum(n) - n[3] - n[4]
+    return out
+
+
+def sample(out, stop):
+    mine = cpus(text := open("/sys/fs/cgroup/cpuset/cpuset.cpus").read())
+    sib = sorted({s for c in mine for s in cpus(open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list")
+                                                .read())} - set(mine))
+    usage = lambda: int(open("/sys/fs/cgroup/cpuacct/cpuacct.usage").read()) / 1e9
+    seen, me = {}, str(os.getpid())
+    t0, b0, u0 = time.time(), busy(), usage()
+    while True:
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            if pid == me:
+                continue
+            try:
+                for tid in os.listdir(f"/proc/{pid}/task"):
+                    cpu, wait = open(f"/proc/{pid}/task/{tid}/schedstat").read().split()[:2]
+                    seen[tid] = (int(cpu), int(wait))
+            except OSError:
+                pass
+        if os.path.exists(stop):
+            break
+        time.sleep(2)
+    t1, b1, u1 = time.time(), busy(), usage()
+    wall, own, tick = t1 - t0, u1 - u0, os.sysconf("SC_CLK_TCK")
+    load = lambda cs: sum(b1[c] - b0[c] for c in cs) / tick / wall
+    cpu, wait = (sum(v[i] for v in seen.values()) / 1e9 for i in (0, 1))
+    json.dump({"cpu_s": cpu, "wait_s": wait, "wait_share": wait / cpu if cpu else None, "sampled_s": wall,
+               "cpus": text.strip(), "siblings": ",".join(map(str, sib)),
+               "own_cores": own / wall, "outside_cores": load(mine) - own / wall, "sibling_cores": load(sib)},
+              open(out, "w"))
+
+
+def sha(path, lines=False):
+    h, n = hashlib.sha256(), 0
+    with open(path, "rb") as f:
+        for line in f:
+            h.update(line)
+            n += 1
+    return [h.hexdigest(), n] if lines else h.hexdigest()
+
+
+def window(log):
+    marks = {}
+    for line in open(log, errors="replace"):
+        m = STAMP.match(line)
+        for key, text in (("w", "Phase warmup (warmup) started"), ("p", "Phase profiling (profiling) started"),
+                          ("e", "Phase profiling (profiling) complete")):
+            if m and text in line and (key == "e" or key not in marks):
+                marks[key] = datetime.strptime(m[1], "%Y-%m-%d %H:%M:%S.%f").timestamp()
+    return {"window_s": marks["e"] - marks["w"], "warmup_s": marks["p"] - marks["w"],
+            "profiling_s": marks["e"] - marks["p"]}
+
+
+def steps(run):
+    ids, h = {}, hashlib.sha256()
+    for f in sorted(run.glob("**/steps/*.jsonl")):
+        h.update(str(f.relative_to(run)).encode() + b"\0")
+        with open(f, "rb") as lines:
+            for line in lines:
+                h.update(ID.sub(lambda m: b"R%d" % ids.setdefault(m[0], len(ids)), line))
+    return h.hexdigest()
+
+
+def result(run):
+    run = Path(run)
+    last = max(run.glob("client-*/summary.json"), key=lambda p: int(p.parent.name.split("-")[1]))
+    s = json.load(open(last))
+    art = run / "artifacts"
+    logs = [p for p in [*run.glob("*.log"), *run.glob("*/*.log"), *Path(f"{run}.logs").glob("*.log")] if p.is_file()]
+    out = {**window(art / "logs" / "aiperf.log"),
+           "sim_s": s["client_run"]["end"] - s["client_run"]["start"], "client_wall_s": s["cost"]["wall_seconds"],
+           "calls": s["cost"]["requests_total"], "grants": s["schedule"]["grants_total"],
+           "step_table": sha(run / "step_table.txt", lines=True), "steps": steps(run),
+           "summary": sha(art / "profile_export_aiperf.csv"),
+           "errors": sum(1 for p in logs for line in open(p, errors="replace") if ERROR.search(line))}
+    json.dump(out, open(run / "result.json", "w"), indent=1)
+    for p in [run / "step_table.txt", *run.glob("**/steps"), *run.glob("**/client/traces"),
+              *run.glob("**/aiperf_mmap_*"), *run.glob("**/profile_export_raw.jsonl*"), *run.glob("**/metrics-*")]:
+        shutil.rmtree(p) if p.is_dir() else p.unlink()
+
+
+def table(runs):
+    rows = []
+    for r in map(Path, runs):
+        if (r / "result.json").is_file():
+            rows.append({**json.load(open(r / "timing.json")), **json.load(open(r / "result.json")), "run": r.name})
+    print("| Run | Cell | Setting | Head | Window s | Warmup s | Profiling s | Sim span s | Authority wall s | Calls "
+          "| Grants | Step table sha256, rows | Steps sha256 | Summary sha256 | Errors | Run-queue wait / CPU "
+          "| Own, outside, sibling cores |")
+    print("|" + "---|" * 17)
+    for x in rows:
+        print(f"| {x['run']} | {x['cell']} | {x['setting']} | {x['head'][:10]} | {x['window_s']:,.1f} | "
+              f"{x['warmup_s']:,.1f} | {x['profiling_s']:,.1f} | {x['sim_s']:,.1f} | {x['client_wall_s']:,.1f} | "
+              f"{x['calls']:,} | {x['grants']:,} | {x['step_table'][0][:12]}, {x['step_table'][1]:,} | "
+              f"{x['steps'][:12]} | {x['summary'][:12]} | {x['errors']} | {x['wait_share']:.2%} | "
+              f"{x['own_cores']:.2f}, {x['outside_cores']:.2f}, {x['sibling_cores']:.2f} |")
+    print()
+    print("| Cell | Setting | Runs (void) | Sim wall s, median [min, max] | Change from default | Authority calls "
+          "| Grants | Step table identical | Engine steps identical | Client summary identical |")
+    print("|" + "---|" * 10)
+    by = {}
+    for x in rows:
+        by.setdefault(x["cell"], {}).setdefault(x["setting"], []).append(x)
+    for cell, settings in by.items():
+        ok = lambda xs: [x for x in xs if x["wait_share"] <= VOID and x["client_rc"] == 0 and x["server_rc"] == 0]
+        base = ok(settings.get("default", []))
+        ref = statistics.median(x["window_s"] for x in base) if base else None
+        for setting, xs in settings.items():
+            good = ok(xs)
+            if not good:
+                print(f"| {cell} | {setting} | 0 ({len(xs)}) | | | | | | | |")
+                continue
+            walls = [x["window_s"] for x in good]
+            med = statistics.median(walls)
+            same = lambda k: "yes" if base and all(x[k] == base[0][k] for x in good) else "no"
+            span = lambda k: f"{min(x[k] for x in good):,}" + (
+                f" to {max(x[k] for x in good):,}" if len({x[k] for x in good}) > 1 else "")
+            change = f"{(med / ref - 1) * 100:+.1f}%" if ref else ""
+            print(f"| {cell} | {setting} | {len(good)} ({len(xs) - len(good)}) | {med:,.0f} [{min(walls):,.0f}, "
+                  f"{max(walls):,.0f}] | {change} | {span('calls')} | {span('grants')} | {same('step_table')} | "
+                  f"{same('steps')} | {same('summary')} |")
+
+
+if __name__ == "__main__":
+    {"sample": sample, "result": result, "table": lambda *r: table(r)}[sys.argv[1]](*sys.argv[2:])
