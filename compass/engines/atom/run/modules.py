@@ -944,13 +944,14 @@ def _row_tail(tree) -> dict[int, tuple[int, int]]:
     width and the least rows from which an MoE layer of a TP8 latent MoE with
     shared experts (`KimiDecoderLayer.post_attention_op`) takes the tail
     (`KimiSparseMoeBlock.takes_row_tail`: past the dual-stream threshold and
-    4096 rows or more). There the layer reduce-scatters `o_proj`'s partial
-    and mixes its residual on the share (`mlp_attn_res`, its scoring
-    projection, norms and output norm, which the layer also holds as its
-    own), gathers the MoE input, runs the routed experts on every row and
-    reduce-scatters their output (`row_sharded_moe`), then norms and
-    up-projects the routed share; a `moe` with `shards` prices that
-    reduce-scatter."""
+    4096 rows or more, on a step that replays no graph, which the step
+    roofline tells by the `capture_rung` and its `buckets`). There the layer
+    reduce-scatters `o_proj`'s partial and mixes its residual on the share
+    (`mlp_attn_res`, its scoring projection, norms and output norm, which the
+    layer also holds as its own), gathers the MoE input, runs the routed
+    experts on every row and reduce-scatters their output (`row_sharded_moe`),
+    then norms and up-projects the routed share; a `moe` with `shards` prices
+    that reduce-scatter."""
     found = {}
     for layer in tree.modules():
         if not (_is(layer, K3_LAYER) and getattr(layer, "post_attention_op", False)):

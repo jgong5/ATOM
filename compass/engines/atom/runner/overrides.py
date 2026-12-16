@@ -2708,8 +2708,10 @@ class NonAllocatingRunner(
         on it, so that deployment never starts. The reply still sends `[]` for the batch sizes, since no
         graph exists; the caller only formats it into a log line. The prefill
         token-graph buckets the base's capture would record are stated
-        (`state_prefill_buckets`), so the scheduler and `decide` see them, and
-        the run file's laws are held to them (`run.refuse_other_buckets`).
+        (`state_prefill_buckets`), so the scheduler and `decide` see them, the
+        run file's laws are held to them (`run.refuse_other_buckets`), and the
+        step roofline holds them, pricing a prefill one holds as its recording
+        runs (`StepRooflineBackend.buckets`).
         On a runner keeping a drafter, off TR_HYBRID, the decode request
         buckets the base records are stated as `req_graph`, a set nothing
         replays: `request_bucket` of each ladder size at each query length of
@@ -2744,8 +2746,14 @@ class NonAllocatingRunner(
             }
         buckets = state_prefill_buckets(self)
         from compass.engines.atom import run
+        from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
         run.refuse_other_buckets(self.config, buckets)
+        # The step roofline, alone or below another backend.
+        backend = getattr(self, "compass_backend", None)
+        roofline = getattr(backend, "roofline", backend)
+        if isinstance(roofline, StepRooflineBackend):
+            roofline.buckets = buckets
         logger.info(
             "no cudagraph captured: there are no weights to trace; steps "
             "dispatch on the ladder %s and prefill token-graph buckets %s.",

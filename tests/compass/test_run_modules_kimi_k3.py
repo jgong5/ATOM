@@ -4,8 +4,9 @@ ATOM runs it, and a step priced by the step roofline alone, the KDA
 recurrence by hand; at TP8 and TP4 each layer's attention and shared
 experts' partial sums all-reduced wherever the layer reduces them, the
 reduce an MoE layer's attention hands its decoder at TP8 by hand; and at
-TP8 a long forward's row-sharded MoE tail on a rank's share of the rows, the
-routed experts' output reduce-scattered to it, by hand.
+TP8 the row-sharded MoE tail of a long forward that replays no graph on a
+rank's share of the rows, the routed experts' output reduce-scattered to it,
+by hand.
 
 The build owns its process because the driverless declarations are
 process-global.
@@ -223,21 +224,39 @@ def test_an_moe_layers_row_sharded_tail_runs_on_a_ranks_share_at_tp8(tp):
     assert sharded == (tail if tp == 8 else {})
 
 
+#: ATOM's default `ATOM_TOKEN_GRAPH_SIZES`: the prefill token-graph buckets a
+#: Kimi-K3 run at DP 1 records, up to a batch budget of 8192.
+BUCKETS = (256, 512, 1024, 2048, 3072, 4096, 5120, 6144, 7168)
+
+
 @pytest.mark.parametrize(
-    "rows,step",
+    "rows,step,buckets",
     [
-        (1024, BatchView((RequestShape(8192, 8192, False),))),
-        (1024, BatchView((RequestShape(8190, 8190, False),))),
-        (0, BatchView((RequestShape(4095, 4095, False),))),
-        (0, BatchView((RequestShape(8, 4096, True),) * 512, capture_rung=512)),
+        (1024, BatchView((RequestShape(8192, 8192, False),)), BUCKETS),
+        (1024, BatchView((RequestShape(8190, 8190, False),)), BUCKETS),
+        (512, BatchView((RequestShape(4096, 4096, False),)), ()),
+        (0, BatchView((RequestShape(4096, 4096, False),)), BUCKETS),
+        (0, BatchView((RequestShape(7168, 7168, False),)), BUCKETS),
+        (0, BatchView((RequestShape(4095, 4095, False),)), ()),
+        (0, BatchView((RequestShape(8, 4096, True),) * 512, capture_rung=512), ()),
     ],
-    ids=["8192", "8190-padded", "below-4096", "decode-graph"],
+    ids=[
+        "8192",
+        "8190-padded",
+        "4096-eager",
+        "4096-token-graph",
+        "7168-token-graph",
+        "below-4096",
+        "decode-graph",
+    ],
 )
-def test_a_long_prefill_prices_the_row_sharded_tail_by_hand(rows, step):
-    """On a forward of 4096 rows or more that replays no graph, the routed up
-    projection runs on a rank's eighth of the rows, every rank's padded alike,
-    and the routed experts reduce-scatter their 3584-wide output in place of
-    the all-reduce; on any other step every row and the all-reduce."""
+def test_a_long_prefill_prices_the_row_sharded_tail_by_hand(rows, step, buckets):
+    """On a forward of 4096 rows or more that replays no graph, past the
+    largest of the run's prefill token-graph buckets, the routed up
+    projection runs on a rank's eighth of the rows, every rank's padded
+    alike, and the routed experts reduce-scatter their 3584-wide output in
+    place of the all-reduce; on any other step, a token graph's or a decode
+    rung's recording among them, every row and the all-reduce."""
     machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
     walked = _k3_tail("tp8")
     tokens = sum(r.query_tokens for r in step.requests)
@@ -245,8 +264,8 @@ def test_a_long_prefill_prices_the_row_sharded_tail_by_hand(rows, step):
     def price(name, shards=None):
         (m,) = [m for m in walked if m.name.endswith(f"layers.1.{name}")]
         m = m if shards is None else dataclasses.replace(m, shards=shards)
-        terms = StepRooflineBackend(machine, [m]).price(step).terms
-        return m, sum(t.seconds for t in terms)
+        backend = StepRooflineBackend(machine, [m], buckets=buckets)
+        return m, sum(t.seconds for t in backend.price(step).terms)
 
     up, priced = price("block_sparse_moe.routed_expert_up_proj")
     work = gemm(rows or tokens, *up.dims[:2], up.act, up.fmt)

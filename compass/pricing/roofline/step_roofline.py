@@ -56,7 +56,10 @@ every row and all-reduces the output over the group
 
 Token sharding. A module with `shards` runs in a forward that shards its rows
 over the TP group from its least rows on, on a step that replays no graph:
-Kimi-K3's row-sharded MoE tail (`KimiDecoderLayer.post_attention_forward`).
+Kimi-K3's row-sharded MoE tail (`KimiDecoderLayer.post_attention_forward`),
+which no recording takes (`takes_row_tail`). A decode with a `capture_rung`
+replays one, and so does a prefill of at most the largest of `buckets`, the
+prefill token-graph buckets the run records (`ForwardMode._pad_to_token_graph`).
 There it runs on this rank's share of the rows: the forward's rows padded to
 a multiple of the width, then divided (`TpRowShard`). A `moe` with `shards`
 runs its experts on every row, its input gathered, and reduce-scatters their
@@ -326,26 +329,31 @@ class Module:
     shards: tuple[int, int] = ()
 
 
-def _token_share(m: Module, view: BatchView, tokens: int) -> int:
+def _token_share(m: Module, view: BatchView, tokens: int, buckets=()) -> int:
     """The TP width over which the forward `m` runs in shards its `tokens`
-    rows (`shards`): from its least rows on, on a step that replays no graph;
-    1 where every rank runs every row."""
-    if not m.shards or view.capture_rung:
+    rows (`shards`): from its least rows on, on a step that replays no graph,
+    neither a decode's rung nor the token graph a prefill of at most the
+    largest of `buckets` replays; 1 where every rank runs every row."""
+    graphed = bool(view.prefill) and tokens <= max(buckets, default=0)
+    if not m.shards or view.capture_rung or graphed:
         return 1
     width, least = m.shards
     return width if tokens >= least else 1
 
 
-def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
+def _work(
+    m: Module, view: BatchView, tokens: int, sampled: int, share: int = 1
+) -> Work | None:
     """`m`'s work on a step of `tokens` executed tokens whose LM head runs on
-    `sampled` rows; None if it runs none."""
+    `sampled` rows, sharded over `share` ranks (`_token_share`); None if it
+    runs none."""
     d, act = m.dims, ELEMENT_BYTES[ACT]
     if (m.head or m.logits) and not sampled:
         return None
     if m.head:
         tokens = sampled
     # This rank's share of a sharded forward's rows, every rank's padded alike.
-    tokens = -(-tokens // _token_share(m, view, tokens))
+    tokens = -(-tokens // share)
     if m.kind == "gemm" and m.qrep:
         # MLA's query projection under query replication: a decode row's query
         # at the group's heads (`_q_proj_and_k_up_proj(group=True)`), a prefill
@@ -811,7 +819,9 @@ def routing_rows(view: BatchView, rows: int) -> tuple[int, int]:
     return min(rows, view.moe_tokens), min(rows, view.moe_tokens - dummies)
 
 
-def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
+def _moe(
+    m: Module, view: BatchView, tokens: int, share: int = 1
+) -> tuple[Work, Work, Work]:
     """The exchange before the routed experts, the experts, and the exchange
     after, routing uniform and independent.
 
@@ -822,8 +832,9 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     never leaves it.
     On one data-parallel rank the output is all-reduced over the module's
     `ranks`, 1 where its block leaves that to the next norm, or where the
-    forward shards its rows (`shards`) reduce-scattered to their shares, every
-    rank's padded alike. Over a group, the
+    forward shards its rows over `share` ranks (`_token_share`)
+    reduce-scattered to their shares, every rank's padded alike. Over a
+    group, the
     hidden states and router logits are gathered and the output scattered
     back; under expert parallelism MoRI sends each of this rank's real tokens
     once to every rank holding one of its experts, and back: a pad row routes
@@ -838,7 +849,6 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     shared = m.dims[9] if len(m.dims) > 9 else 0
     width = m.pcp if m.merged and view.prefill else 1
     rows, act = view.moe_rows if dp > 1 else tokens * width, ELEMENT_BYTES[ACT]
-    share = _token_share(m, view, tokens)
     real, distinct = routing_rows(view, rows)
     routed, groups = real * k, activated_experts(experts, k, distinct)
     # A gather's pad rows still take the shared experts; one rank's run none.
@@ -1228,7 +1238,10 @@ class StepRooflineBackend(CostBackend):
     `stage_share` is a pipeline stage's (layer, paged layer) share of the
     stack, None for the whole stack; `tp` and `hidden` the TP group a stage
     all-gathers each sharded tensor it receives over, and that tensor's
-    elements a row (`all_gather_s`)."""
+    elements a row (`all_gather_s`); `buckets` the prefill token-graph
+    buckets the run records (Token sharding), which a simulated runner states
+    at capture (`NonAllocatingRunner.capture_cudagraph`), none where it runs
+    every prefill eagerly."""
 
     def __init__(
         self,
@@ -1240,11 +1253,13 @@ class StepRooflineBackend(CostBackend):
         tp: int = 1,
         hidden: int = 0,
         idle_group: int | None = None,
+        buckets: tuple[int, ...] = (),
     ) -> None:
         self.machine = machine
         self.padded = padded
         self.stage_share = stage_share
         self.tp, self.hidden = tp, hidden
+        self.buckets = tuple(buckets)
         #: Alone on a P/D producer of a data-parallel group this wide: its
         #: idle group's dummies carry `IDLE_DP_GROUP` (`_idle`).
         self.idle_group = idle_group
@@ -1286,10 +1301,11 @@ class StepRooflineBackend(CostBackend):
         a refusal's text, or None if `m` runs nothing on this step."""
         if m.kind == "moe" and m.dims[6] > 1 and view.moe_rows is None:
             return f"a MoE over {m.dims[6]} data-parallel ranks, and no moe_rows"
+        share = _token_share(m, view, tokens, self.buckets)
         if m.kind == "moe":
-            pieces = _moe(m, view, tokens)
+            pieces = _moe(m, view, tokens, share)
         else:
-            pieces = (Work(), _work(m, view, tokens, sampled), Work())
+            pieces = (Work(), _work(m, view, tokens, sampled, share), Work())
             if pieces[1] is None:
                 return None
         work = sum(pieces, Work())
