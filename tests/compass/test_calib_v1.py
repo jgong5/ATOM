@@ -351,6 +351,7 @@ def test_a_record_states_its_deployment(tmp_path):
         "prefill_buckets": [256, 512],
         "chunk": 8192,
         "dcp": 2,
+        "pcp": 1,
         "drafts": 3,
         "acceptance": 2.5,
         "moe_routing": [64, 4],
@@ -385,6 +386,73 @@ def test_a_dcp_record_s_kv_pool_holds_its_width_times_one_gpu_s_tokens(
     assert (got["dcp"], got["kv_tokens"]) == (1, 1000 * 64)
     monkeypatch.setenv("CALIB_RUN", str(one))
     assert deploy.kv_tokens({"run_json": "$CALIB_RUN/run.json"}, 128) == 64000
+
+
+#: The engine of a DeepSeek-V4-Flash record at ``-tp 1 -pcp 2``: one DP rank, no
+#: drafter and no prefill token-graph buckets (its stub run's, #4627).
+PCP_ENGINE = {
+    "ladder": [1, 2, 3, 4, 5, 6, 7, 8, 16, 32, 48, 64, 128, 256, 512],
+    "data_parallel_size": 1,
+    "tensor_parallel_size": 1,
+    "max_num_seqs": 512,
+    "max_num_batched_tokens": 16384,
+    "max_model_len": 1048576,
+    "kv_cache_block_size": 256,
+    "num_kvcache_blocks": 168969,
+    "prefill_buckets": [],
+}
+
+
+def _pcp_record(path: Path) -> Path:
+    """`_record_dir`'s record served at ``-tp 1 -pcp 2``, its engine `PCP_ENGINE`
+    on its one DP rank."""
+    rec = _record_dir(path, forced=False, serve=["-tp", "1", "-pcp", "2"])
+    (rec / "steps" / "dp1.engine.json").unlink()
+    (rec / "steps" / "dp0.engine.json").write_text(json.dumps(PCP_ENGINE))
+    run = json.loads((rec / "run.json").read_text())
+    run["engine"] = {k: PCP_ENGINE[k] for k in TARGET}
+    (rec / "run.json").write_text(json.dumps(run))
+    return rec
+
+
+def test_a_pcp_record_states_its_width_and_one_gpu_s_kv_pool(tmp_path):
+    """At prefill context parallelism each of the `pcp` GPUs prefills its share
+    of a step's tokens and keeps the whole KV: a ``-tp 1 -pcp 2`` record states
+    its width, and its pool as one GPU's blocks x block, not twice that. A
+    serve line without the option runs ATOM's default width."""
+    from atom.model_engine.arg_utils import EngineArgs
+
+    rec = _pcp_record(tmp_path / "pcp2")
+    got = deploy.from_record(rec)
+    assert (got["pcp"], got["dcp"], got["dp"], got["tp"]) == (2, 1, 1, 1)
+    assert got["kv_tokens"] == 168969 * 256
+    assert got["drafts"] == 0 and got["prefill_buckets"] == []
+    raw = _config()
+    raw["deployment"] = {"from_record": str(rec), "trace_model": "v"}
+    assert deploy.parse(raw).deployment.pcp == 2
+    one = deploy.from_record(_record_dir(tmp_path / "pcp1", serve=["-tp", "4"]))
+    assert one["pcp"] == EngineArgs.prefill_context_parallel_size == 1
+
+
+def test_the_pcp_config_generates_against_a_pcp_record(tmp_path):
+    """`cellP_v4flash.json` takes the deployment of a ``-tp 1 -pcp 2`` record in
+    place of its own fields (`gen_v1.py --record`) and generates its segments on
+    the record's one DP rank."""
+    rec = _pcp_record(tmp_path / "rec")
+    run = json.loads((rec / "run.json").read_text())
+    run["engine"] |= {"max_num_seqs": 64, "ladder": [1, 2, 4, 8, 16, 32, 64]}
+    (rec / "run.json").write_text(json.dumps(run))
+    path = ROOT / "scripts" / "compass" / "calib" / "cellP_v4flash.json"
+    cfg = deploy.load(path, record=rec)
+    dep = cfg.deployment
+    assert (dep.pcp, dep.dp, dep.max_num_seqs) == (2, 1, 64)
+    assert dep.kv_tokens == 168969 * 256
+    segments = design.generate(cfg)
+    assert all(lane.pin in (0, None) for s in segments for lane in s.lanes)
+    made = {s.name: s for s in segments}
+    assert len(made["D-v1"].lanes[0].sessions) == 64  # a drain holds a rank's rows
+    doc = design.write(segments, cfg, tmp_path / "design")
+    assert doc["config"]["deployment"]["pcp"] == 2
 
 
 def test_a_kda_model_hits_at_its_state_checkpoint_and_acceptance_falls_back(tmp_path):

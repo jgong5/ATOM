@@ -786,7 +786,7 @@ def test_atoms_root_is_the_tree_git_archive_ships():
         calls.append(argv)
         if "rev-parse" in argv:
             return 0, "9091c1dc8" * 4, ""
-        return 0, " M atom/compass/artifacts/store.py", ""
+        return 0, " M compass/cost/artifacts/store.py", ""
 
     root = git_tree_root("atom", "/workspace/ATOM/atom", run)
     assert calls[0][-1] == "HEAD^{tree}"
@@ -798,7 +798,7 @@ def test_atoms_root_is_the_tree_git_archive_ships():
 def test_a_snapshot_with_no_git_falls_back_to_the_stamp(tmp_path):
     """The stamp answers with a commit, and cannot know whether it was dirty."""
     (tmp_path / ".compass-commit").write_text("92f1fdafe\n")
-    nested = tmp_path / "atom" / "compass"
+    nested = tmp_path / "compass"
     nested.mkdir(parents=True)
     root = git_tree_root(
         "atom", str(nested), lambda argv: (128, "", "not a repository")
@@ -882,7 +882,7 @@ def test_roots_for_gives_every_module_that_can_answer_its_own_row():
     """
     trees = {
         "/workspace/ATOM/atom": "aaaaaaaa",
-        "/stale/atom/compass": "bbbbbbbb",
+        "/stale/compass": "bbbbbbbb",
         "/app/aiter-test/aiter": "v0.1.21.dev0-49-gf4e7c7509",
     }
     seen = []
@@ -905,7 +905,7 @@ def test_roots_for_gives_every_module_that_can_answer_its_own_row():
         run,
         locate={
             "atom": "/workspace/ATOM/atom",
-            "atom.compass.regions": "/stale/atom/compass",
+            "atom.compass.regions": "/stale/compass",
             "aiter": "/app/aiter-test/aiter",
         }.__getitem__,
     )

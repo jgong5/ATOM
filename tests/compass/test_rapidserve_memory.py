@@ -97,7 +97,9 @@ def _rapidserve_runner(monkeypatch, warmups):
     engine.RapidServeModelRunner = RapidServeModelRunner
     monkeypatch.setitem(sys.modules, engine.__name__, engine)
     reading = _load("memory_runner.py", "reading_runner")
-    monkeypatch.setitem(sys.modules, "atom.compass.drive.memory_runner", reading)
+    monkeypatch.setitem(
+        sys.modules, "compass.engines.atom.drive.memory_runner", reading
+    )
     module = _load("rapidserve_memory_runner.py", "rapidserve_reading_runner")
     return module.MemoryReadingRapidServeModelRunner()
 
@@ -137,7 +139,7 @@ def test_decode_reads_the_device_once_it_holds_prefills_weights(monkeypatch):
     # warms up nothing, so its peak is where it stands. The device-wide
     # reading holds the storage it imported, which its weights count.
     runner = _rapidserve_runner(monkeypatch, [])
-    reading = sys.modules["atom.compass.drive.memory_runner"]
+    reading = sys.modules["compass.engines.atom.drive.memory_runner"]
     stats = {"current": 5, "peak": 9}
     monkeypatch.setattr(reading, "_allocated", stats.get)
     monkeypatch.setattr(
