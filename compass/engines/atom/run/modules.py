@@ -692,7 +692,6 @@ def _pcp(tree, found: list[Module]) -> list[Module]:
     (`CONTEXT_KINDS`, `step_roofline.PCP_SHARED`)."""
     from atom.config import get_current_atom_config
     from atom.distributed.pcp_utils import get_pcp_world_size
-
     from compass.pricing.roofline.step_roofline import PCP_SHARED
 
     form = next((f for root, f in PCP_FORMS.items() if _is(tree, root)), None)
