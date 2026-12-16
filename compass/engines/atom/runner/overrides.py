@@ -2233,6 +2233,11 @@ class StepGridBundle:
         return vars(self).get("compass_step_grid", {})
 
 
+#: The stage-loop frames a stage's TP rank 0 keeps posted before it waits for
+#: the oldest (`PipelineFrames.send_pp_frame`).
+PP_FRAMES_KEPT = 64
+
+
 class PipelineFrames:
     """A pipeline stage's send to the next, and the frames its stage loop
     moves between the stages' TP-rank-0 workers."""
@@ -2337,19 +2342,38 @@ class PipelineFrames:
 
     def send_pp_frame(self, kind: str, frame: dict) -> bool:
         """Post one stage-loop frame to the next stage (``pp_data``) or the one
-        before (``pp_ack``), from TP rank 0, without waiting for it."""
+        before (``pp_ack``), from TP rank 0, without waiting for it; past
+        `PP_FRAMES_KEPT` frames posted, it waits for the oldest."""
         if self.rank == 0:
             from aiter.dist.parallel_state import get_pp_group
 
-            from atom.distributed.pp_comm import _async_send_object
+            from atom.distributed.pp_comm import _async_send_object, commit_pp_send_work
 
             pp = get_pp_group()
             dst = pp.ranks[pp.rank_in_group + (1 if kind == "pp_data" else -1)]
-            # Each in-flight send's work and payload stay alive until it completes.
-            live = [
-                w for w in getattr(self, "_pp_frames", []) if not w.work.is_completed()
-            ]
-            self._pp_frames = live + _async_send_object(frame, dst, pp.cpu_group)
+            # Each frame's sends and payload stay alive until the frame is
+            # retired, in send order, as ATOM's `pp_ipc._send_obj` retires its
+            # own: a head whose sends report done is waited for and dropped,
+            # and past `PP_FRAMES_KEPT` frames the oldest is waited for. A gloo
+            # isend reports done only once waited for, so that bound is what
+            # retires them.
+            #
+            # The wait finds the frame received. With rendezvous gloo parts a
+            # stage sends `pp_data` frame n only once `settle` has read the
+            # `pp_ack` of frame n-1, which the next stage sends as it receives
+            # that frame; it sends `pp_ack` n only after receiving frame n,
+            # which the stage before sent after reading ack n-1. With eager
+            # gloo parts a frame leaves unacked, but never more frames ahead of
+            # the receiver than the head's batches in flight
+            # (`pp_engine_core.pp_max_inflight`); under PP_IPC a sender reads
+            # the slot acks `SLOTS` frames back. A wait holds this worker's
+            # wall time, never a simulated clock.
+            frames = vars(self).setdefault("_pp_frames", collections.deque())
+            while frames and all(p.work.is_completed() for p in frames[0]):
+                commit_pp_send_work(frames.popleft())
+            frames.append(_async_send_object(frame, dst, pp.cpu_group))
+            if len(frames) > PP_FRAMES_KEPT:
+                commit_pp_send_work(frames.popleft())
         return True
 
     def recv_pp_frame(self, kind: str) -> Any:
