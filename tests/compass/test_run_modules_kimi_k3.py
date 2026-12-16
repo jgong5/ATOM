@@ -6,7 +6,8 @@ experts' partial sums all-reduced wherever the layer reduces them, the
 reduce an MoE layer's attention hands its decoder at TP8 by hand; and at
 TP8 the row-sharded MoE tail of a long forward that replays no graph on a
 rank's share of the rows, the routed experts' output reduce-scattered to it,
-by hand.
+by hand; and the prefill token-graph buckets a server records, as the
+validate walk reads them.
 
 The build owns its process because the driverless declarations are
 process-global.
@@ -176,6 +177,17 @@ TAIL = (
     "block_sparse_moe.routed_expert_up_proj",
     "block_sparse_moe.experts",
 )
+_TEXT = CONFIG["text_config"]
+_CUT = {"kda_layers": [1, 2], "full_attn_layers": [3]}
+#: Kimi-K3 cut to two KDA layers then a full attention one.
+TAIL_CONFIG = {
+    **CONFIG,
+    "text_config": {
+        **_TEXT,
+        "num_hidden_layers": 3,
+        "linear_attn_config": {**_TEXT["linear_attn_config"], **_CUT},
+    },
+}
 
 
 @functools.cache
@@ -184,13 +196,10 @@ def _k3_tail(mode: str) -> tuple:
     builds it at `mode`, each module's `shards` kept: a KDA layer with the
     dense MLP, then two MoE layers."""
     assert TAIL_BUILD.count("m.shards]") == 1
-    text = CONFIG["text_config"]
-    cut = {**text["linear_attn_config"], "kda_layers": [1, 2], "full_attn_layers": [3]}
-    text = {**text, "num_hidden_layers": 3, "linear_attn_config": cut}
     with tempfile.TemporaryDirectory() as root:
         model = pathlib.Path(root) / "model"
         model.mkdir()
-        (model / "config.json").write_text(json.dumps({**CONFIG, "text_config": text}))
+        (model / "config.json").write_text(json.dumps(TAIL_CONFIG))
         done = subprocess.run(
             [sys.executable, "-c", TAIL_BUILD, mode, root],
             capture_output=True,
@@ -225,7 +234,7 @@ def test_an_moe_layers_row_sharded_tail_runs_on_a_ranks_share_at_tp8(tp):
 
 
 #: ATOM's default `ATOM_TOKEN_GRAPH_SIZES`: the prefill token-graph buckets a
-#: Kimi-K3 run at DP 1 records, up to a batch budget of 8192.
+#: Kimi-K3 run at DP 1 records under a batch budget of 7168 or more.
 BUCKETS = (256, 512, 1024, 2048, 3072, 4096, 5120, 6144, 7168)
 
 
@@ -235,6 +244,11 @@ BUCKETS = (256, 512, 1024, 2048, 3072, 4096, 5120, 6144, 7168)
         (1024, BatchView((RequestShape(8192, 8192, False),)), BUCKETS),
         (1024, BatchView((RequestShape(8190, 8190, False),)), BUCKETS),
         (512, BatchView((RequestShape(4096, 4096, False),)), ()),
+        (
+            512,
+            BatchView((RequestShape(4096, 4096, False),), group_needs_eager=True),
+            BUCKETS,
+        ),
         (0, BatchView((RequestShape(4096, 4096, False),)), BUCKETS),
         (0, BatchView((RequestShape(7168, 7168, False),)), BUCKETS),
         (0, BatchView((RequestShape(4095, 4095, False),)), ()),
@@ -244,6 +258,7 @@ BUCKETS = (256, 512, 1024, 2048, 3072, 4096, 5120, 6144, 7168)
         "8192",
         "8190-padded",
         "4096-eager",
+        "4096-refused-a-graph",
         "4096-token-graph",
         "7168-token-graph",
         "below-4096",
@@ -252,11 +267,12 @@ BUCKETS = (256, 512, 1024, 2048, 3072, 4096, 5120, 6144, 7168)
 )
 def test_a_long_prefill_prices_the_row_sharded_tail_by_hand(rows, step, buckets):
     """On a forward of 4096 rows or more that replays no graph, past the
-    largest of the run's prefill token-graph buckets, the routed up
-    projection runs on a rank's eighth of the rows, every rank's padded
-    alike, and the routed experts reduce-scatter their 3584-wide output in
-    place of the all-reduce; on any other step, a token graph's or a decode
-    rung's recording among them, every row and the all-reduce."""
+    largest of the run's prefill token-graph buckets or refused a graph by
+    its attention backend, the routed up projection runs on a rank's eighth
+    of the rows, every rank's padded alike, and the routed experts
+    reduce-scatter their 3584-wide output in place of the all-reduce; on any
+    other step, a token graph's or a decode rung's recording among them,
+    every row and the all-reduce."""
     machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
     walked = _k3_tail("tp8")
     tokens = sum(r.query_tokens for r in step.requests)
@@ -280,3 +296,60 @@ def test_a_long_prefill_prices_the_row_sharded_tail_by_hand(rows, step, buckets)
         scattered = reduce_scatter(8, rows * 8 * 3584 * 2)
         whole += comm(scattered) - comm(allreduce(8, tokens * 3584 * 2))
     assert moe == pytest.approx(whole, rel=1e-12)
+
+
+#: `validate.bound.walked` of a server's arguments, the vision tower's config
+#: given as `VISION` gives it: the buckets, then the first MoE layer's routed
+#: up projection.
+WALKED = """
+import dataclasses, json, pathlib, sys
+from types import SimpleNamespace
+from compass.engines.atom.capture import forward
+from compass.engines.atom.validate import bound
+root = pathlib.Path(sys.argv[1])
+raw = json.loads((root / "config.json").read_text())
+made = forward._config
+def _config(*args, **kwargs):
+    config = made(*args, **kwargs)
+    vision = SimpleNamespace(**raw["vision_config"])
+    config.multimodal_config = SimpleNamespace(vision_config=vision)
+    return config
+forward._config = _config
+modules, buckets = bound.walked(["--model", str(root), *sys.argv[2:]], "gfx950", 0, True)
+(up,) = [m for m in modules if m.name.endswith("layers.1.block_sparse_moe.routed_expert_up_proj")]
+print(json.dumps([buckets, dataclasses.asdict(up)]))
+"""
+
+
+@pytest.mark.parametrize("eager", [False, True], ids=["graphs", "eager"])
+def test_the_validate_walk_gives_the_roofline_the_buckets_a_server_records(eager):
+    """`validate.bound.walked`, whose modules `validate.bound` and `compass
+    validate` price a server's steps on, reads the prefill token-graph
+    buckets a Kimi-K3 server at TP8 and DP 1 records off its built model:
+    ATOM's default, none where it runs eagerly. A 4096-row prefill's routed
+    up projection then runs every row under the token graph, a rank's eighth
+    eagerly."""
+    machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
+    with tempfile.TemporaryDirectory() as root:
+        (pathlib.Path(root) / "config.json").write_text(json.dumps(TAIL_CONFIG))
+        args = ["-tp", "8", "--kv-cache-dtype", "fp8"] + ["--enforce-eager"] * eager
+        done = subprocess.run(
+            [sys.executable, "-c", WALKED, root, *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=900,
+            cwd=mla.TREE,
+            env={**os.environ, "PYTHONPATH": str(mla.TREE)},
+        )
+    assert done.returncode == 0, done.stderr[-4000:]
+    buckets, fields = json.loads(done.stdout.splitlines()[-1])
+    up = Module(**{k: tuple(v) if type(v) is list else v for k, v in fields.items()})
+    step = BatchView((RequestShape(4096, 4096, False),))
+    priced = StepRooflineBackend(machine, [up], buckets=buckets).price(step)
+    work = gemm(512 if eager else 4096, *up.dims[:2], up.act, up.fmt)
+
+    assert tuple(buckets) == (() if eager else BUCKETS)
+    assert sum(t.seconds for t in priced.terms) == pytest.approx(
+        _module(work, machine), rel=1e-12
+    )

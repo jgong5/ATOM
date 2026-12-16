@@ -255,6 +255,7 @@ def _main(monkeypatch, tmp_path, records, tp=1, more=(), ep=1, document=ROOFLINE
     moe = SimpleNamespace(moe_parallel_config=SimpleNamespace(ep_size=ep))
     tree = SimpleNamespace(modules=lambda: [SimpleNamespace(), moe])
     monkeypatch.setattr(bound, "_build", lambda *a: (config, tree))
+    monkeypatch.setattr(bound, "_buckets", lambda *a: ())
     monkeypatch.setattr("atom.compass.run.modules.walk", lambda tree, d=None: STACK)
     monkeypatch.setattr("atom.compass.run._op_graphs", lambda *a, **kw: graph)
     store = tmp_path / "store"
@@ -512,12 +513,13 @@ DRAFTER = [
 
 
 def _backends(monkeypatch, tmp_path, config, modules=STACK, lookup=graph, ep=1):
-    """`bound.backends` for `config` at EP width `ep`, its build, walk and
-    store stubbed, a block drafter's modules `DRAFTER`."""
+    """`bound.backends` for `config` at EP width `ep`, its build, buckets,
+    walk and store stubbed, a block drafter's modules `DRAFTER`."""
     moe = SimpleNamespace(moe_parallel_config=SimpleNamespace(ep_size=ep))
     tree = SimpleNamespace(modules=lambda: [moe])
     spec = config.speculative_config
     monkeypatch.setattr(bound, "_build", lambda *a: (config, tree))
+    monkeypatch.setattr(bound, "_buckets", lambda *a: ())
     monkeypatch.setattr("atom.compass.run.modules.drafter", lambda c: spec)
     monkeypatch.setattr(
         "atom.compass.run.modules.walk",

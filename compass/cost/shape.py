@@ -412,3 +412,19 @@ class BatchView:
             return 0
         widest = max(row.context_tokens for row in rows)
         return self.capture_rung * widest - sum_context(rows)
+
+
+def token_bucket(view: BatchView, buckets: tuple[int, ...]) -> int | None:
+    """The prefill token-graph bucket `view`'s step replays: the smallest of
+    `buckets`, ascending, that holds its group's `group_max_tokens` (on one
+    rank its own tokens); 0 past the largest, on a step the group split for
+    two-batch overlap and on one an attention backend refuses a graph for
+    (`group_needs_eager`), all of which ATOM runs eagerly
+    (`ForwardMode._pad_to_token_graph`). None for a data-parallel view
+    stating no `group_max_tokens`."""
+    if view.tbo_tokens or view.group_needs_eager:
+        return 0
+    peak = sum_tokens(view.requests) if view.moe_rows is None else view.group_max_tokens
+    if peak is None:
+        return None
+    return next((b for b in buckets if b >= peak), 0)

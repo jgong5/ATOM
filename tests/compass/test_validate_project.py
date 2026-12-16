@@ -101,6 +101,7 @@ def _priced_here(monkeypatch, drafter=None):
     )
     tree = SimpleNamespace(modules=list)
     monkeypatch.setattr(bound, "_build", lambda *a: (config, tree))
+    monkeypatch.setattr(bound, "_buckets", lambda *a: ())
     monkeypatch.setattr("atom.compass.run.modules.walk", lambda tree, d=None: STACK)
     monkeypatch.setattr("atom.compass.run.modules.drafter", lambda config: None)
     monkeypatch.setattr("atom.compass.run._op_graphs", lambda *a, **kw: graph)

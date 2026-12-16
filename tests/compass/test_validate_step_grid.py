@@ -83,13 +83,14 @@ def _spec(assumed=()):
 
 
 def _planted(monkeypatch) -> list:
-    """Plant `STACK` as the modules of every meta build grading asks for, and
-    return the ATOM arguments each build is asked for."""
+    """Plant `STACK` as the modules of every meta build grading asks for, with
+    no prefill token-graph bucket, and return the ATOM arguments each build
+    is asked for."""
     asked = []
 
     def planted(args, machine):
         asked.append(args)
-        return STACK
+        return STACK, ()
 
     monkeypatch.setattr(validate_main, "_modules", planted, raising=False)
     return asked

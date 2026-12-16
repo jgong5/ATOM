@@ -58,8 +58,9 @@ Token sharding. A module with `shards` runs in a forward that shards its rows
 over the TP group from its least rows on, on a step that replays no graph:
 Kimi-K3's row-sharded MoE tail (`KimiDecoderLayer.post_attention_forward`),
 which no recording takes (`takes_row_tail`). A decode with a `capture_rung`
-replays one, and so does a prefill of at most the largest of `buckets`, the
-prefill token-graph buckets the run records (`ForwardMode._pad_to_token_graph`).
+replays one, and so does a step some rank prefills that one of `buckets`, the
+prefill token-graph buckets the run records, holds (`token_bucket`), unless
+the group runs it eagerly.
 There it runs on this rank's share of the rows: the forward's rows padded to
 a multiple of the width, then divided (`TpRowShard`). A `moe` with `shards`
 runs its experts on every row, its input gathered, and reduce-scatters their
@@ -185,6 +186,7 @@ from compass.cost.shape import (
     RequestShape,
     sum_context,
     sum_tokens,
+    token_bucket,
 )
 from compass.cost.work import (
     COMM,
@@ -332,9 +334,10 @@ class Module:
 def _token_share(m: Module, view: BatchView, tokens: int, buckets=()) -> int:
     """The TP width over which the forward `m` runs in shards its `tokens`
     rows (`shards`): from its least rows on, on a step that replays no graph,
-    neither a decode's rung nor the token graph a prefill of at most the
-    largest of `buckets` replays; 1 where every rank runs every row."""
-    graphed = bool(view.prefill) and tokens <= max(buckets, default=0)
+    neither a decode's rung nor the prefill token graph of `buckets` a step
+    some rank prefills replays (`token_bucket`); 1 where every rank runs
+    every row."""
+    graphed = (view.prefill or view.group_prefills) and token_bucket(view, buckets)
     if not m.shards or view.capture_rung or graphed:
         return 1
     width, least = m.shards
