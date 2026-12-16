@@ -2512,11 +2512,12 @@ def test_any_other_conn_pool_value_is_refused(monkeypatch, value):
 
 
 def test_a_send_with_no_kept_alive_connection_on_its_worker_is_stamped_new(tmp_path):
-    """Credit 0, session a's first turn, goes to worker 0 at 0 s and ends at
-    1.0 s (stream seq 0); at 2 s credits 2, 1 and 3 are sent: 1, a's last
-    turn and first in seq order, goes to a's worker and takes 0's connection;
-    2 and 3, sessions of one turn, go to the least loaded worker, 1, and open
-    new ones, as 0 did. Without a pool no stamp names a connection."""
+    """Credits 0 (session a) and 1 (session b, open throughout) go to workers
+    0 and 1 at 0 s; 0 ends at 1.0 s (stream seq 0), and worker 0 holds the
+    only idle connection. At 2 s credits 3 and 2, new sessions, are sent in
+    that order, and are routed in seq order: 2 goes to the least loaded
+    worker, 0, and takes 0's connection; 3 goes to worker 1 and opens a new
+    one, as 0 and 1 did. Without a pool no stamp names a connection."""
 
     async def main(pooled):
         prefix = str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}")
@@ -2537,15 +2538,16 @@ def test_a_send_with_no_kept_alive_connection_on_its_worker_is_stamped_new(tmp_p
         push = zmq.Context.instance().socket(zmq.PUSH)
         push.connect(addresses(prefix)[1])
         await traffic.subscribed(1)
-        traffic.send(_key(0), sent=_sent("a", final=False))
-        stamps = [await sub.recv_pyobj()]
+        traffic.send(_key(0), sent=_sent("a"))
+        traffic.send(_key(1), sent=_sent("b"))
+        stamps = [await sub.recv_pyobj() for _ in range(2)]
         push.send_pyobj((_key(0), 0, 1.0, True))
         await held("worker_0", SimpleNamespace(credit=_credit(0), error=None))
         while traffic.now() < 2.0:
             await traffic.wait(2.0)
-        for num, session in ((2, "b"), (1, "a"), (3, "c")):
-            traffic.send(_key(num), sent=_sent(session))
-        stamps += [await sub.recv_pyobj() for _ in range(3)]
+        traffic.send(_key(3), sent=_sent("d"))
+        traffic.send(_key(2), sent=_sent("c"))
+        stamps += [await sub.recv_pyobj() for _ in range(2)]
         traffic.done.cancel()
         sub.close(linger=0)
         push.close(linger=0)
@@ -2553,8 +2555,8 @@ def test_a_send_with_no_kept_alive_connection_on_its_worker_is_stamped_new(tmp_p
         return stamped, {key[2]: w for key, w in traffic._workers.items()}
 
     assert _run(main(True)) == (
-        {0: (0, "new", True), 1: (1,), 2: (2, "new", True), 3: (3, "new", True)},
-        {1: 0, 2: 1, 3: 1},
+        {0: (0, "new", True), 1: (1, "new", True), 2: (2,), 3: (3, "new", True)},
+        {1: 1, 2: 0, 3: 1},
     )
     assert _run(main(False)) == ({0: (0,), 1: (1,), 2: (2,), 3: (3,)}, {})
 

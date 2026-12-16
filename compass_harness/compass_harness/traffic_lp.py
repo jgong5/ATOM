@@ -100,10 +100,12 @@ new one, and its stamp ends ``"new", True``, which its worker writes into its
 ``tracestate`` (`atom.compass.carriers`): the frontend takes new connections
 in one at a time, in their seqs' order, and only kept-alive ones' bodies at
 once (`atom.utils.compass_loop.HttpChannel`). #752 DeepSeek-V4.1 Cell A v2:
-replayed on the records' own client timelines, this pool gives aiperf's own
-reuse of every request in 99.6-100% of the 16 target records' requests, at
-c1-c512 in both configs; DEPA2 c512's 300 s burst comes 91-93% on new
-connections, DPA4 c512's 7-13%.
+replayed on the records' own client timelines, each request on the aiperf
+worker its record names, this pool gives aiperf's own reuse of every request
+in 99.6-100% of the 16 target records' requests, at c1-c512 in both configs;
+DEPA2 c512's 300 s burst comes 91-93% on new connections, DPA4 c512's 7-13%.
+The figures hold on the records' own workers; that replay did not route
+through the copy of aiperf's router above.
 
 When aiperf cancels the requests in flight at its grace deadline, the traffic
 LP closes them at that time (`cancel`): each one's cancel is a stamped request
