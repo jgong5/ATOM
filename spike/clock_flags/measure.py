@@ -20,8 +20,8 @@ measure.py result RUN: RUN/result.json from a finished run.sh RUN, then removes 
                first appearance over all of them;
     summary    aiperf's profile_export_aiperf.csv, sha256; errors: clock errors and tracebacks in the logs.
 measure.py table RUN...: per run, its raw counters; then per cell and setting, each figure against the cell's default
-    runs. A run whose run-queue wait over the aiperf window exceeds 5% of its CPU time in that window is void and left
-    out of the second table; the load on the sibling threads is logged, not a void rule.
+    runs. A run whose outside load on its CPUs over the aiperf window exceeds 2 busy cores is void and left out of the
+    second table; its run-queue wait and the load on the sibling threads are logged, not void rules.
 """
 
 import bisect
@@ -39,7 +39,7 @@ from pathlib import Path
 ID = re.compile(rb"(?:chatcmpl|early)-[0-9a-f]{32}")
 ERROR = re.compile(r"BackdatedEvent|Straggler|ClockAbort|ServeError|Traceback")
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+) - ")
-VOID = 0.05
+VOID = 2.0  # busy cores of outside load
 
 
 def cpus(text):
@@ -186,7 +186,7 @@ def table(runs):
     for x in rows:
         by.setdefault(x["cell"], {}).setdefault(x["setting"], []).append(x)
     for cell, settings in by.items():
-        ok = lambda xs: [x for x in xs if x["window_load"]["wait_share"] <= VOID and x["client_rc"] == 0
+        ok = lambda xs: [x for x in xs if x["window_load"]["outside_cores"] <= VOID and x["client_rc"] == 0
                          and x["server_rc"] == 0]
         base = ok(settings.get("default", []))
         ref = statistics.median(x["window_s"] for x in base) if base else None
