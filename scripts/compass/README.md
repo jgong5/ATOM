@@ -298,7 +298,9 @@ for a change under `compass/` or to the root `pyproject.toml`; without it the
 test fails.
 This image's `/opt/venv` holds no `aiperf`, so a gate there sets
 `COMPASS_AIPERF_PYTHON=/opt/agentx-venv/bin/python`, the image's own
-agentx-harness. Its `COMPASS_HARNESS_PYTHON`, a venv holding the agentx-harness
+agentx-harness. With `COMPASS_GPU_GATE_SCOPE=all`, `gate_gpu.sh` installs the
+tree's compass_harness for `tests/compass` as `gate_cpu.sh` does, so it takes
+`COMPASS_AGENTX_HARNESS` too (next section). Its `COMPASS_HARNESS_PYTHON`, a venv holding the agentx-harness
 wheel and compass-harness, takes every other package from `/opt/agentx-venv`,
 then from `/opt/venv`, through a `.pth` file naming both `site-packages` in that
 order. `/opt/venv` holds versions of
