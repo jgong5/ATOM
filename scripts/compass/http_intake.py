@@ -17,7 +17,8 @@ each request body first read (`Request.body`), chat template rendered
 `prep` is a tokenizer pool job (`InputOutputProcessor.preprocess_fanout`) and `send`
 a request handed to the engine (`CoreManager.add_request`), `out` an engine
 output its output thread took in (`CoreManager._mark_seq_prefill_complete` per
-streamed output, `_deliver_terminal_output` per finished sequence) and `head` an
+streamed output, `_deliver_terminal_output` per finished sequence, not the
+former's call from `_release_terminal_seq` for the same row) and `head` an
 SSE response's head sent to the client, all size 0. Every process the server
 spawns stamps into STAMPS too: `kvsend`, a Mooncake KV write request sent
 (`MooncakeConnector._send_on_socket`), and `kvrecv`, one the prefill's listener
@@ -190,6 +191,37 @@ def install(stamps: str, local: str | None = None) -> None:
 
         return patch
 
+    def outputs(module) -> None:
+        cls, releasing = module.CoreManager, threading.local()
+        mark = cls._mark_seq_prefill_complete
+        release = getattr(cls, "_release_terminal_seq", None)
+        stamped(
+            "CoreManager",
+            add_request="send",
+            _mark_seq_prefill_complete="out",
+            _deliver_terminal_output="out",
+        )(module)
+        if release is None:
+            return
+        marked = cls._mark_seq_prefill_complete
+
+        # A finished sequence's release calls `_mark_seq_prefill_complete`
+        # again, for the row `_deliver_terminal_output` stamped: that call
+        # stamps nothing, or each finished row would count twice in `hops`.
+        def _mark_seq_prefill_complete(self, seq_id):
+            on = getattr(releasing, "on", False)
+            return (mark if on else marked)(self, seq_id)
+
+        def _release_terminal_seq(self, seq):
+            releasing.on = True
+            try:
+                return release(self, seq)
+            finally:
+                releasing.on = False
+
+        cls._mark_seq_prefill_complete = _mark_seq_prefill_complete
+        cls._release_terminal_seq = _release_terminal_seq
+
     def mooncake(module) -> None:
         cls, kind = module.MooncakeConnector, module.MSG_WRITE_REQUEST
         send, open_socket = cls._send_on_socket, module.zmq_socket_ctx
@@ -228,12 +260,7 @@ def install(stamps: str, local: str | None = None) -> None:
         "atom.model_engine.llm_engine": stamped(
             "InputOutputProcessor", preprocess_fanout="prep"
         ),
-        "atom.model_engine.engine_core_mgr": stamped(
-            "CoreManager",
-            add_request="send",
-            _mark_seq_prefill_complete="out",
-            _deliver_terminal_output="out",
-        ),
+        "atom.model_engine.engine_core_mgr": outputs,
         "atom.kv_transfer.disaggregation.mooncake.mooncake_connector": mooncake,
     }
 

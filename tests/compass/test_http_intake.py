@@ -723,6 +723,46 @@ if __name__ == "__main__":
     assert [r[2] for r in rows] == ["app", "head", "app", "out", "out"]
 
 
+def test_serve_stamps_a_finished_sequence_s_row_once(tmp_path):
+    # The output thread's finished-sequence path, as ATOM's: the terminal
+    # output, then the release, which marks the prefill complete again.
+    server = SERVER | {
+        "model_engine/__init__.py": "",
+        "model_engine/engine_core_mgr.py": (
+            "class CoreManager:\n"
+            "    def add_request(self, seqs): pass\n"
+            "    def _mark_seq_prefill_complete(self, seq_id): pass\n"
+            "    def _deliver_terminal_output(self, seq): return False\n"
+            "    def _release_terminal_seq(self, seq):\n"
+            "        self._mark_seq_prefill_complete(seq)\n"
+        ),
+        "entrypoints/openai/api_server.py": (
+            "from atom.model_engine.engine_core_mgr import CoreManager\n"
+            "if __name__ == '__main__':\n"
+            "    m = CoreManager()\n"
+            "    m._mark_seq_prefill_complete(1)\n"
+            "    for seq in (1, 2):\n"
+            "        m._deliver_terminal_output(seq)\n"
+            "        m._release_terminal_seq(seq)\n"
+            "    m._mark_seq_prefill_complete(3)\n"
+        ),
+    }
+    for name, text in server.items():
+        (tmp_path / "atom" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "atom" / name).write_text(text)
+    stamps = tmp_path / "stamps"
+    subprocess.run(
+        [sys.executable, PROBE, "serve", stamps],
+        cwd=tmp_path,
+        env=dict(os.environ, PYTHONPATH=str(tmp_path)),
+        check=True,
+    )
+    rows = [line.split() for line in stamps.read_text().splitlines()]
+    # One row streamed, two finished sequences, one more streamed: four rows,
+    # as the engine's handoff counts them, the release's mark no row.
+    assert [r[2] for r in rows] == ["out"] * 4
+
+
 def test_hops_pair_each_send_with_its_arrival_one_request_in_flight(tmp_path):
     sent = [10**12 + k * 10**9 for k in range(10)]
     hop = [10_000 * k for k in range(10)]
