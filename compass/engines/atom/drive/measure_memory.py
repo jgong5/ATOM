@@ -15,8 +15,10 @@ it. Each rank writes its readings and the key it read off its resolved config,
 and the ranks must agree on the key. The entry's key is that one with the
 platform the cards read: their device and PTL state, and this process's
 stack and torch; cards of two devices refuse before the start.
-`non_torch` refuses a spread across the ranks above `SPREAD_LIMIT`. One member per rank
-holds `memory.ENTRY_FIELDS`, its `record` the digest of the engine's log.
+`non_torch` refuses a spread above `SPREAD_LIMIT` across the ranks of one
+pipeline stage, whose layers are its own. One member per rank holds
+`memory.ENTRY_FIELDS`, its `record` the digest of the engine's log; a run's
+rank reads its own, its stage's.
 `--beside` names a command the start runs first in the engine's session, such
 as the lmcache server an offload connector reaches, so the GPU checks hold it
 to the engine's rule. SIGINT or SIGTERM to the command stops the engine's
@@ -240,16 +242,17 @@ def publish(out: Path, platform: dict, store: str, command: str) -> None:
             published |= keys
 
 
-def _stage_reserves(ranks: dict) -> dict[int, list]:
-    """Each pipeline stage's ranks' non-torch reserves, by stage: the ranks that
-    do identical work. A pipeline's stages differ (the first holds the
-    embedding, the last the head and a drafter, each its own neighbours'
-    communicators), so the spread that measures a crowded card is judged within
-    a stage; at one stage, across every rank, as it always was."""
-    stages = {}
+def _stage_reserves(ranks: dict) -> dict[int, dict[str, int]]:
+    """Each pipeline stage's ranks' non-torch reserves, by stage, each by its
+    rank's file, which a refusal names: the ranks that do identical work. A
+    pipeline's stages differ (the first holds the embedding, the last the head
+    and a drafter, each its own neighbours' communicators), so the spread that
+    measures a crowded card is judged within a stage; at one stage, across
+    every rank, as it always was."""
+    stages: dict[int, dict[str, int]] = {}
     for name, held in sorted(ranks.items()):
         reserve = held["readings"]["driver_and_collective_reserve_bytes"]
-        stages.setdefault(read_back(name)[1].pp, []).append(reserve)
+        stages.setdefault(read_back(name)[1].pp, {})[name] = reserve
     return stages
 
 
