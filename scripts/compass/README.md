@@ -303,8 +303,9 @@ wheel and compass-harness, takes every other package from `/opt/agentx-venv`,
 then from `/opt/venv`, through a `.pth` file naming both `site-packages` in that
 order. `/opt/venv` holds versions of
 `aiohttp`, `pyzmq`, `pandas` and others outside `aiperf`'s pins, which
-`/opt/agentx-venv` meets; compass-harness imports `compass`, which only
-`/opt/venv` holds, in ATOM's editable install. Without either, each `test_cctraces_sim_smoke.py` cell waits
+`/opt/agentx-venv` meets. compass-harness imports `compass`, from the tree on
+`PYTHONPATH`, and no `atom`: importing its modules loads nothing from
+`/opt/venv`. Without `/opt/agentx-venv`, each `test_cctraces_sim_smoke.py` cell waits
 out its deployment for an `aiperf` service that died at import. `test_dp_slice.py`'s DP servers draw no master port of their
 own and take ATOM's default, 29500, so a gate needs that port free; another
 job's DP group on the host fails them. Setting `ATOM_DP_MASTER_PORT` does not
