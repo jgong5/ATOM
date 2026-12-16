@@ -4,7 +4,7 @@
 window: "Phase warmup (warmup) started" to "Phase profiling (profiling) complete" in the run's aiperf.log (the profiling
 start when the run has no warmup phase), as #4315 measured it; aiperf stamps wall time in real and simulated runs alike.
 startup: deploy.sh's "deployment up ... after N s" in the record's logs/driver.log when there is one; else spike/timed.sh's
-own startup_s (a timed run); else the first "[atom HH:MM:SS]" stamp of server.log (or prefill*/decode*.log) to
+own startup_s (a timed run: timed.json in the run dir or beside it); else the first "[atom HH:MM:SS]" stamp of server.log (or prefill*/decode*.log) to
 server.json's mtime, as `compass record` and `compass run` leave them.
 """
 import datetime as dt
@@ -59,8 +59,8 @@ def startup(run):
             m = re.search(r"deployment up at \S+ after (\d+) s", open(drv, errors="replace").read())
             if m:
                 return float(m[1]), "driver.log"
-    t = os.path.join(run, "timed.json")
-    if os.path.isfile(t):
+    t = next((p for p in (os.path.join(run, "timed.json"), os.path.join(run, "..", "timed.json")) if os.path.isfile(p)), "")
+    if t:
         return json.load(open(t))["startup_s"], "timed.json"
     sj = os.path.join(run, "server.json")
     logs = [os.path.join(run, "server.log")] + sorted(glob.glob(os.path.join(run, "prefill*.log")))

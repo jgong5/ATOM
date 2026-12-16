@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""table.py HOST RESULTS.tsv REALS_WINDOW.tsv [K_DIR...]: the spike's two tables, in markdown.
+
+RESULTS.tsv: spike/timed.sh's rows (tag, cell, point, head, client rc, deploy rc, window, warmup, startup, wall,
+run-queue share, outside share, sibling share, peak RSS GiB). REALS_WINDOW.tsv: spike/window.py over spike/reals.tsv's
+real runs (cell, point, run, window=, warmup=, startup=, ...). K_DIR: spike/k.sh's run dirs (k.json).
+Per cell and point: real s, the mean aiperf window of its graded reals; sim s, the median window of its counted runs
+(rc 0, run-queue share at most 0.05), each listed; real / sim; startup on each side (real mean, sim median); heads;
+the largest run-queue share; the host. Then per K: each instance's wall, sims per hour (K x 3600 / slowest wall),
+peak RSS per instance, run-queue share.
+"""
+import json
+import os
+import re
+import statistics as st
+import sys
+
+
+def num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def main():
+    host, res, reals, kdirs = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+    real = {}
+    for line in open(reals):
+        f = line.rstrip("\n").split("\t")
+        if line.startswith("#") or len(f) < 4:
+            continue
+        kv = dict(x.split("=", 1) for x in f[3:] if "=" in x)
+        if num(kv.get("window")) is not None:
+            real.setdefault((f[0], f[1]), []).append((num(kv["window"]), num(kv.get("startup"))))
+    sim, void = {}, {}
+    for line in open(res):
+        f = line.rstrip("\n").split("\t")
+        if len(f) < 14:
+            continue
+        tag, cell, point, head, crc, drc, win, warm, start, wall, rq = f[:11]
+        ok = crc == drc == "0" and num(win) is not None and (num(rq) is None or num(rq) <= 0.05)
+        (sim if ok else void).setdefault((cell, point), []).append(
+            {"tag": tag, "head": head, "win": num(win), "start": num(start), "rq": num(rq)})
+    print("| cell | point | real s (n) | sim s, median (runs) | real / sim | startup real s | startup sim s | head | run-queue share, max | host |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
+    for key in sorted(set(sim) | set(real), key=lambda k: (k[0], int((re.search(r"c(\d+)$", k[1]) or [0, 0])[1]), k[1])):
+        r, s = real.get(key, []), sim.get(key, [])
+        rw = st.mean(w for w, _ in r) if r else None
+        rs = [x for _, x in r if x is not None]
+        sw = st.median(x["win"] for x in s) if s else None
+        ss = [x["start"] for x in s if x["start"] is not None]
+        rqs = [x["rq"] for x in s if x["rq"] is not None]
+        cells = [
+            key[0], key[1], f"{rw:.1f} ({len(r)})" if r else "-",
+            f"{sw:.1f} ({', '.join('%.1f' % x['win'] for x in s)})" if s else "-",
+            f"{rw / sw:.3f}" if r and s else "-", f"{st.mean(rs):.0f}" if rs else "-",
+            f"{st.median(ss):.0f}" if ss else "-", ", ".join(sorted({x["head"][:9] for x in s})) or "-",
+            f"{max(rqs):.4f}" if rqs else "-", host if s else "-",
+        ]
+        print("| " + " | ".join(cells) + " |")
+    if void:
+        print("\nNot counted (rc non-zero, no window, or run-queue share above 0.05): "
+              + "; ".join(f"{c} {p}: " + ", ".join("%s rq %s" % (x["tag"], x["rq"]) for x in v) for (c, p), v in sorted(void.items())))
+    if kdirs:
+        print("\n| K | per-instance wall s | slowest s | sims per hour | peak RSS GiB per instance | run-queue share | host |")
+        print("|---|---|---|---|---|---|---|")
+        for d in kdirs:
+            k = json.load(open(os.path.join(d, "k.json")))
+            walls = ", ".join("%.0f" % w for w in k["walls_s"])
+            rss = ", ".join("%.2f" % v for _, v in sorted(k["rss_peak_gib"].items()))
+            print(f"| {k['k']} | {walls} | {k['slowest_s']:.0f} | {k['sims_per_hour']:.2f} | {rss} | {k['rq_share']} | {host} |")
+
+
+if __name__ == "__main__":
+    main()

@@ -13,50 +13,50 @@ DEPA2	c64	/var/tmp/perzhang_compass/p752/depa2/a_c64/real1,/var/tmp/perzhang_com
 DEPA2	c128	/var/tmp/perzhang_compass/p752/depa2/a_c128/real1,/var/tmp/perzhang_compass/p752/depa2/a_c128/real2
 DEPA2	c256	/var/tmp/perzhang_compass/p752/depa2/a_c256/real1
 DEPA2	c512	/var/tmp/perzhang_compass/p752/depa2/a_c512/real1,/var/tmp/perzhang_compass/p752/depa2/a_c512/real2,/var/tmp/perzhang_compass/p752/depa2/a_c512/real3
-DSv4.1 1P1D	hi c307	/var/tmp/perzhang_cellb2/runs/hi/c307:900
-DSv4.1 1P1D	hi c256	/var/tmp/perzhang_cellb2/runs/hi/c256:900
-DSv4.1 1P1D	r240 c240	/var/tmp/perzhang_cellb2/runs/r240/c240:900
-DSv4.1 1P1D	w1 c64	/var/tmp/perzhang_cellb2/runs/w1/c64:600
-DSv4.1 1P1D	w1 c16	/var/tmp/perzhang_cellb2/runs/w1/c16:600,/var/tmp/perzhang_cellb2/runs/w1r2/c16:600
-DSv4.1 2P1D	c128	/var/tmp/perzhang_cellb2/runs/r2p1d2/c128:900
-M3.1 TP4	c1	/var/tmp/perzhang_compass/p752/m31v2/a_c1/real1
-M3.1 TP4	c8	/var/tmp/perzhang_compass/p752/m31v2/a_c8/real1
-M3.1 TP4	c32	/var/tmp/perzhang_compass/p752/m31v2/a_c32/real1
-M3.1 TP4	c64	/var/tmp/perzhang_compass/p752/m31v2/a_c64/real1
-M3.1 TP4	c128	/var/tmp/perzhang_compass/p752/m31v2/a_c128/real1,/var/tmp/perzhang_compass/p752/m31v2/a_c128/real2.jit1
-M3.1 TP4	c256	/var/tmp/perzhang_compass/p752/m31v2/a_c256/real1,/var/tmp/perzhang_compass/p752/m31v2/a_c256/real2
-M3.1 1P1D	c1	/var/tmp/perzhang_m31agx/from_g40/g/runs/cellb2w/c1:900
-M3.1 1P1D	c120	/var/tmp/perzhang_m31agx/from_g40/g/runs/cellb3/c120:900
-M3.1 1P1D	c140	/var/tmp/perzhang_m31agx/from_g40/g/runs/cellb3/c140:900
-M3.1 1P1D	c160	/var/tmp/perzhang_m31agx/from_g40/g/runs/cellb3/c160:900
-M3.1 1P1D	c128	/var/tmp/perzhang_m31agx/from_g27/g/runs/cellb2/c128:900
-M3.1 1P1D	c256	/var/tmp/perzhang_m31agx/from_g27/g/runs/cellb2/c256:900
-GLM-5.3 TP4	c1	/var/tmp/perzhang_compass/p752/glm/a_c1/real1,/var/tmp/perzhang_compass/p752/glm/a_c1/real2,/var/tmp/perzhang_compass/p752/glm/a_c1/real3
-GLM-5.3 TP4	c8	/var/tmp/perzhang_compass/p752/glm/a_c8/real1,/var/tmp/perzhang_compass/p752/glm/a_c8/real2
-GLM-5.3 TP4	c32	/var/tmp/perzhang_compass/p752/glm/a_c32/real1,/var/tmp/perzhang_compass/p752/glm/a_c32/real2,/var/tmp/perzhang_compass/p752/glm/a_c32/real3
-GLM-5.3 TP4	c64	/var/tmp/perzhang_compass/p752/glm/a_c64/real1,/var/tmp/perzhang_compass/p752/glm/a_c64/real2,/var/tmp/perzhang_compass/p752/glm/a_c64/real3,/var/tmp/perzhang_compass/p752/glm/a_c64/real4,/var/tmp/perzhang_compass/p752/glm/a_c64/real5,/var/tmp/perzhang_compass/p752/glm/a_c64/real6,/var/tmp/perzhang_compass/p752/glm/a_c64/real7,/var/tmp/perzhang_compass/p752/glm/a_c64/real8,/var/tmp/perzhang_compass/p752/glm/a_c64/real9
-GLM-5.3 TP4	c128	/var/tmp/perzhang_compass/p752/glm/a_c128/real1,/var/tmp/perzhang_compass/p752/glm/a_c128/real2
-GLM-5.3 TP4	c256	/var/tmp/perzhang_compass/p752/glm/a_c256/real1,/var/tmp/perzhang_compass/p752/glm/a_c256/real2
-GLM-5.3 TP4	c512	/var/tmp/perzhang_compass/p752/glm/a_c512/real1,/var/tmp/perzhang_compass/p752/glm/a_c512/real2
-GLM-5.3 1P1D	c1	/var/tmp/perzhang_compass/p752/glmB/records/a_c1/real1
-GLM-5.3 1P1D	c8	/var/tmp/perzhang_compass/p752/glmB/records/a_c8/real1
-GLM-5.3 1P1D	c32	/var/tmp/perzhang_compass/p752/glmB/records/a_c32/real1
-GLM-5.3 1P1D	c64	/var/tmp/perzhang_compass/p752/glmB/records/a_c64/real2
-GLM-5.3 1P1D	c128	/var/tmp/perzhang_compass/p752/glmB/records/a_c128w5/real1
-GLM-5.3 1P1D	c256	/var/tmp/perzhang_compass/p752/glmB/records/a_c256/real1,/var/tmp/perzhang_compass/p752/glmB/records/a_c256/real2,/var/tmp/perzhang_compass/p752/glmB/records/a_c256/real3,/var/tmp/perzhang_compass/p752/glmB/records/a_c256/real4
-GLM-5.3 1P1D	c512	/var/tmp/perzhang_compass/p752/glmB/records/a_c512/real1
-Qwen3.8 TP1	c1	/var/tmp/perzhang_compass/q38/a_c1/real1,/var/tmp/perzhang_compass/q38/a_c1/real2
-Qwen3.8 TP1	c8	/var/tmp/perzhang_compass/q38/a_c8/real1,/var/tmp/perzhang_compass/q38/a_c8/real2
-Qwen3.8 TP1	c32	/var/tmp/perzhang_compass/q38/a_c32/real1,/var/tmp/perzhang_compass/q38/a_c32/real2
-Qwen3.8 TP1	c64	/var/tmp/perzhang_compass/q38/a_c64/real1,/var/tmp/perzhang_compass/q38/a_c64/real2
-Qwen3.8 TP1	c128	/var/tmp/perzhang_compass/q38/a_c128/real1,/var/tmp/perzhang_compass/q38/a_c128/real2
-Qwen3.8 TP1	c256	/var/tmp/perzhang_compass/q38/a_c256/real1
-Qwen3.8 TP1	c512	/var/tmp/perzhang_compass/q38/a_c512/real1
+DSv4.1_1P1D	hi_c307	/var/tmp/perzhang_cellb2/runs/hi/c307:900
+DSv4.1_1P1D	hi_c256	/var/tmp/perzhang_cellb2/runs/hi/c256:900
+DSv4.1_1P1D	r240_c240	/var/tmp/perzhang_cellb2/runs/r240/c240:900
+DSv4.1_1P1D	w1_c64	/var/tmp/perzhang_cellb2/runs/w1/c64:600
+DSv4.1_1P1D	w1_c16	/var/tmp/perzhang_cellb2/runs/w1/c16:600,/var/tmp/perzhang_cellb2/runs/w1r2/c16:600
+DSv4.1_2P1D	c128	/var/tmp/perzhang_cellb2/runs/r2p1d2/c128:900
+M3.1_TP4	c1	/var/tmp/perzhang_compass/p752/m31v2/a_c1/real1
+M3.1_TP4	c8	/var/tmp/perzhang_compass/p752/m31v2/a_c8/real1
+M3.1_TP4	c32	/var/tmp/perzhang_compass/p752/m31v2/a_c32/real1
+M3.1_TP4	c64	/var/tmp/perzhang_compass/p752/m31v2/a_c64/real1
+M3.1_TP4	c128	/var/tmp/perzhang_compass/p752/m31v2/a_c128/real1,/var/tmp/perzhang_compass/p752/m31v2/a_c128/real2.jit1
+M3.1_TP4	c256	/var/tmp/perzhang_compass/p752/m31v2/a_c256/real1,/var/tmp/perzhang_compass/p752/m31v2/a_c256/real2
+M3.1_1P1D	c1	/var/tmp/perzhang_m31agx/from_g40/g/runs/cellb2w/c1:900
+M3.1_1P1D	c120	/var/tmp/perzhang_m31agx/from_g40/g/runs/cellb3/c120:900
+M3.1_1P1D	c140	/var/tmp/perzhang_m31agx/from_g40/g/runs/cellb3/c140:900
+M3.1_1P1D	c160	/var/tmp/perzhang_m31agx/from_g40/g/runs/cellb3/c160:900
+M3.1_1P1D	c128	/var/tmp/perzhang_m31agx/from_g27/g/runs/cellb2/c128:900
+M3.1_1P1D	c256	/var/tmp/perzhang_m31agx/from_g27/g/runs/cellb2/c256:900
+GLM-5.3_TP4	c1	/var/tmp/perzhang_compass/p752/glm/a_c1/real1,/var/tmp/perzhang_compass/p752/glm/a_c1/real2,/var/tmp/perzhang_compass/p752/glm/a_c1/real3
+GLM-5.3_TP4	c8	/var/tmp/perzhang_compass/p752/glm/a_c8/real1,/var/tmp/perzhang_compass/p752/glm/a_c8/real2
+GLM-5.3_TP4	c32	/var/tmp/perzhang_compass/p752/glm/a_c32/real1,/var/tmp/perzhang_compass/p752/glm/a_c32/real2,/var/tmp/perzhang_compass/p752/glm/a_c32/real3
+GLM-5.3_TP4	c64	/var/tmp/perzhang_compass/p752/glm/a_c64/real1,/var/tmp/perzhang_compass/p752/glm/a_c64/real2,/var/tmp/perzhang_compass/p752/glm/a_c64/real3,/var/tmp/perzhang_compass/p752/glm/a_c64/real4,/var/tmp/perzhang_compass/p752/glm/a_c64/real5,/var/tmp/perzhang_compass/p752/glm/a_c64/real6,/var/tmp/perzhang_compass/p752/glm/a_c64/real7,/var/tmp/perzhang_compass/p752/glm/a_c64/real8,/var/tmp/perzhang_compass/p752/glm/a_c64/real9
+GLM-5.3_TP4	c128	/var/tmp/perzhang_compass/p752/glm/a_c128/real1,/var/tmp/perzhang_compass/p752/glm/a_c128/real2
+GLM-5.3_TP4	c256	/var/tmp/perzhang_compass/p752/glm/a_c256/real1,/var/tmp/perzhang_compass/p752/glm/a_c256/real2
+GLM-5.3_TP4	c512	/var/tmp/perzhang_compass/p752/glm/a_c512/real1,/var/tmp/perzhang_compass/p752/glm/a_c512/real2
+GLM-5.3_1P1D	c1	/var/tmp/perzhang_compass/p752/glmB/records/a_c1/real1
+GLM-5.3_1P1D	c8	/var/tmp/perzhang_compass/p752/glmB/records/a_c8/real1
+GLM-5.3_1P1D	c32	/var/tmp/perzhang_compass/p752/glmB/records/a_c32/real1
+GLM-5.3_1P1D	c64	/var/tmp/perzhang_compass/p752/glmB/records/a_c64/real2
+GLM-5.3_1P1D	c128	/var/tmp/perzhang_compass/p752/glmB/records/a_c128w5/real1
+GLM-5.3_1P1D	c256	/var/tmp/perzhang_compass/p752/glmB/records/a_c256/real1,/var/tmp/perzhang_compass/p752/glmB/records/a_c256/real2,/var/tmp/perzhang_compass/p752/glmB/records/a_c256/real3,/var/tmp/perzhang_compass/p752/glmB/records/a_c256/real4
+GLM-5.3_1P1D	c512	/var/tmp/perzhang_compass/p752/glmB/records/a_c512/real1
+Qwen3.8_TP1	c1	/var/tmp/perzhang_compass/q38/a_c1/real1,/var/tmp/perzhang_compass/q38/a_c1/real2
+Qwen3.8_TP1	c8	/var/tmp/perzhang_compass/q38/a_c8/real1,/var/tmp/perzhang_compass/q38/a_c8/real2
+Qwen3.8_TP1	c32	/var/tmp/perzhang_compass/q38/a_c32/real1,/var/tmp/perzhang_compass/q38/a_c32/real2
+Qwen3.8_TP1	c64	/var/tmp/perzhang_compass/q38/a_c64/real1,/var/tmp/perzhang_compass/q38/a_c64/real2
+Qwen3.8_TP1	c128	/var/tmp/perzhang_compass/q38/a_c128/real1,/var/tmp/perzhang_compass/q38/a_c128/real2
+Qwen3.8_TP1	c256	/var/tmp/perzhang_compass/q38/a_c256/real1
+Qwen3.8_TP1	c512	/var/tmp/perzhang_compass/q38/a_c512/real1
 Kimi-K3	c64	/var/tmp/perzhang_rl791/kimi/reals/c64
-X	4P8D c614	/share_nfs/xingjche/agent_team/m3cells/runs/x/x4_c614/real
+X	c614	/share_nfs/xingjche/agent_team/m3cells/runs/x/x4_c614/real
 P	c256	/share_nfs/xingjche/agent_team/m3cells/runs/p/p_c256_r2/real
 P	c128	/share_nfs/xingjche/agent_team/m3cells/runs/p/p_c128/real
 P	c32	/share_nfs/xingjche/agent_team/m3cells/runs/p/p_c32/real
 P	c1	/share_nfs/xingjche/agent_team/m3cells/runs/p/p_c1_r2/real
 T	c64	/share_nfs/xingjche/agent_team/4313/r1_r2
-8P16D	C1228	/share_nfs/xingjche/x8p16d/runs/x8_c1228_r8/real
+8P16D	c1228	/share_nfs/xingjche/x8p16d/runs/x8_c1228_r8/real

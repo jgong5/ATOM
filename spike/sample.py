@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""sample.py OUT.json CPUS [INTERVAL_S]: run beside a timed run inside its container, until SIGTERM, then write OUT.json.
+"""sample.py OUT.json CPUS SIBLINGS [INTERVAL_S]: run beside a timed run inside its container, until SIGTERM, then
+write OUT.json.
 
 Every INTERVAL_S (default 2) it reads, for every task of every process the container sees but itself:
   - /proc/<pid>/task/<tid>/schedstat: CPU time and run-queue wait, kept per task at its last reading less its
     first reading when the task was already there at start, so a task that exits loses at most one interval;
   - /proc/<pid>/stat: resident set, summed per instance (the SPIKE_TAG its environment holds, else its session);
-and, at start and end, the busy time of CPUS (e.g. 48-63) from /proc/stat and the container's own CPU time from
-/sys/fs/cgroup/cpu.stat, so what ran on the set outside the container is their difference.
+and, at start and end, the busy time of CPUS (e.g. 64-71,104-111) and of SIBLINGS, their hyperthread siblings, from
+/proc/stat, and the container's own CPU time from its cgroup (v2 cpu.stat, else v1 cpuacct.usage), so what ran on the
+set outside the container is their difference; the siblings run nothing of the container's.
 rq_share = run-queue wait / CPU time over the container's tasks: the brief voids a run above 0.05.
 """
 import json
@@ -38,10 +40,13 @@ def set_busy(want):
 
 
 def own_cpu():
-    for line in open("/sys/fs/cgroup/cpu.stat"):
-        k, v = line.split()
-        if k == "usage_usec":
-            return int(v) / 1e6
+    try:
+        for line in open("/sys/fs/cgroup/cpu.stat"):
+            k, v = line.split()
+            if k == "usage_usec":
+                return int(v) / 1e6
+    except OSError:
+        return int(open("/sys/fs/cgroup/cpuacct/cpuacct.usage").read()) / 1e9
     return 0.0
 
 
@@ -56,11 +61,11 @@ def tag_of(pid, sid):
 
 
 def main():
-    out, want = sys.argv[1], cpus(sys.argv[2])
-    dt = float(sys.argv[3]) if len(sys.argv) > 3 else 2.0
+    out, want, sib = sys.argv[1], cpus(sys.argv[2]), cpus(sys.argv[3])
+    dt = float(sys.argv[4]) if len(sys.argv) > 4 else 2.0
     me = os.getpid()
     tasks, base, rss_peak, total_peak, first = {}, {}, {}, 0, True
-    t0, busy0, own0 = time.time(), set_busy(want), own_cpu()
+    t0, busy0, sib0, own0 = time.time(), set_busy(want), set_busy(sib), own_cpu()
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     while True:
@@ -94,10 +99,13 @@ def main():
     wait = sum(w - base.get(k, (0, 0))[1] for k, (_, w) in tasks.items()) / 1e9
     own = own_cpu() - own0
     outside = set_busy(want) - busy0 - own
+    sib_busy = set_busy(sib) - sib0
     json.dump({"wall_s": round(wall, 1), "cpu_s": round(cpu, 1), "wait_s": round(wait, 1),
                "rq_share": round(wait / cpu, 4) if cpu else None, "tasks": len(tasks),
                "container_cpu_s": round(own, 1), "outside_cpu_s": round(outside, 1),
                "outside_share": round(outside / (wall * len(want)), 4) if wall else None,
+               "sibling_cpu_s": round(sib_busy, 1),
+               "sibling_share": round(sib_busy / (wall * len(sib)), 4) if wall else None,
                "rss_peak_bytes": rss_peak, "rss_peak_total_bytes": total_peak}, open(out, "w"), indent=1)
 
 
