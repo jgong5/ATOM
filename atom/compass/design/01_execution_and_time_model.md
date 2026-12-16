@@ -2364,7 +2364,11 @@ its launch (#4647). Under DP, each forward's
 `target_end` joins the device end's `all_reduce(MAX)` under MTP, and each rank writes the
 group's latest back as its output end. Its accepted drafts are `14` D83's draw.
 
-**What-ifs.** The run-file key `host.skip` zeroes the named segments. Such a run is a
+**What-ifs.** The run-file key `host.skip` zeroes the named segments, and
+`host_additive` (`13`'s `--host-additive`, refused on a pipeline stage) starts each
+forward's device no earlier than its `launch_end` and holds its exit until its `end`,
+so it charges its host segments plus its device time, where the recurrence above
+overlaps them ([#4920](https://github.com/jgong5/ATOM/issues/4920)). Such a run is a
 what-if: never graded, and refused by the graders.
 
 **Measured, not hooked.** The parity recorder, `RecordingModelRunner`
