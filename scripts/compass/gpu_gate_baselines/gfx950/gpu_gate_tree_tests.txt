@@ -16,6 +16,9 @@
 # At 798e0a571 these 14 are the tests the integration tree adds to upstream's
 # suite (no test or case of upstream's is removed); gate_gpu.sh at 49d97626 on
 # gfx950 passed each, 27914 passed against 27900 expected without this list.
+# At cb55b491b they are the same 14: the tree's collection of its GPU-gated
+# files, less tests/compass/ and tests/plugin/, holds exactly these over
+# upstream's.
 tests/model_ops/test_prewarm_native_a8.py::test_each_shape_once_at_each_tuned_m_up_to_the_budget
 tests/model_ops/test_prewarm_native_a8.py::test_an_unshuffled_weight_takes_the_ladder
 tests/model_ops/test_v41_router_compiled.py::test_router_logits_goes_through_run_compiled
