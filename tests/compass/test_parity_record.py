@@ -156,6 +156,11 @@ def _drive(
             assert len(batches) < 100, "the driven sequence does not terminate"
             scheduled = scheduler.schedule()
             if scheduled is None or scheduled[0] is None or not scheduled[0].req_ids:
+                # ATOM's `flush_owed_output` (upstream PR 4289)
+                if scheduler.owes_output():
+                    scheduler.postprocess(
+                        (), runner.flush_deferred_output(), batch=None
+                    )
                 continue
             batch, seqs = scheduled
             batches.append(batch)
@@ -239,6 +244,23 @@ def test_the_record_is_the_batches_the_scheduler_built(
         "rows": [[1, 1, True]],
         "rung": 1,
     }
+
+
+def test_a_request_held_for_its_last_token_ends_without_another_decode(
+    tmp_path, monkeypatch
+):
+    """Once a request's in-flight tokens reach its budget, ATOM's scheduler
+    holds it (upstream PR 4289): the step after its last decode forwards
+    nothing, and the runner hands over the tokens it holds back there
+    (`flush_deferred_output`). A request of 3 tokens takes the first at its
+    prefill's last chunk and the other two in two decodes, under the simulated
+    runner as under ATOM's; a runner that handed over nothing would decode it
+    once more."""
+    batches, sequences, runner = _drive(tmp_path, monkeypatch, {0: [0]})[0]
+    assert sum(bool(b.total_seqs_num_decode) for b in batches) == 2
+    assert [s.num_completion_tokens for s in sequences.values()] == [3]
+    assert runner._token_stream.prev_batch is None
+    assert len(read(tmp_path)[0]) == len(batches)
 
 
 def test_two_records_of_one_sequence_compare_equal(tmp_path, monkeypatch):

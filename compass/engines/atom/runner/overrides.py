@@ -2925,6 +2925,22 @@ class NonAllocatingRunner(
             out.predicted_s -= out.pp_send[1]
         return out
 
+    def flush_deferred_output(self) -> Any:
+        """At a step that forwards nothing while a request is held for its
+        in-flight tokens, the tokens this runner's stream holds back
+        (`DeferredTokenStream.flush`), so the held requests finish now, as
+        ATOM's do (`flush_owed_output`, upstream PR 4289). ATOM's own reads
+        the copy its token processor queued, which this runner never queues:
+        it would hand back nothing, and the scheduler would drop the holds and
+        decode those requests one step more than a real run does. Nothing is
+        priced: the step launches nothing."""
+        from atom.model_engine.scheduler import ScheduledBatchOutput
+
+        stream = getattr(self, "_token_stream", None)
+        if stream is None:  # no step reported yet, so none held back
+            stream = DeferredTokenStream([], self.tokenID_processor.is_deferred_out)
+        return ScheduledBatchOutput(**stream.flush())
+
 
 def _start_cost_table(runner: Any, record: Any) -> None:
     """Open `record`'s `dp<r>.cost.jsonl`, replacing an earlier run's, and
