@@ -682,6 +682,10 @@ V41_NAMES = {
     ("aten.index_put_.default", "indices", "kv"): "step.slots.long",
     ("aten.index_put_.default", "values", "kv"): (_STAGED, f"{_STAGED}.0"),
     (_GATHER, "rows"): ("plan.tail_rows", "plan.last"),
+    # since upstream PR 4309 the same pointers in one launch, `gather_rows` of
+    # both tables at the queries' pointer rows (`QueryRows.indices`)
+    (_GATHER, "rows", "pointers"): "plan.query_ptrs",
+    **{(_GATHER, f"tensors.{i}", "pointers"): f"{_CACHE}.{i}" for i in (0, 1)},
     **{
         (fn, f"{field}_state"): f"attn_metadata_builder.cache.state.compress_{field}"
         for fn in (_FUSED, _STATE)
@@ -2935,7 +2939,18 @@ def _ratio(op, path, known=None):
         ratio = known.get(("compressed", args[path]["shape"][-1]))
     if ratio is None and known and (op["op"], path) == ("aten.index.Tensor", "self"):
         ratio = known.get(("queries", None))
+    if ratio is None and known and op["op"] == _GATHER and _pointers(op):
+        ratio = known.get(("queries", None))
     return ratio
+
+
+def _pointers(op) -> bool:
+    """Whether `op`, a `gather_rows`, gathers a replay's queries' row pointer
+    tables (upstream PR 4309): every table it takes is a KV one."""
+    tables = op["args"].get("tensors") or ()
+    return bool(tables) and all(
+        isinstance(t, dict) and t.get("role") == "kv" for t in tables
+    )
 
 
 def _named(op, path, spec, pool, known=None) -> dict | None:
@@ -2947,6 +2962,8 @@ def _named(op, path, spec, pool, known=None) -> dict | None:
         role = "key" if op["args"]["input"]["shape"][-2] == 1 else "query"
     if _packed(op):  # a top-k whose rows start apart
         role = "packed"
+    if op["op"] == _GATHER and _pointers(op):  # each table by its own slot
+        key, role = (op["op"], path), "pointers"
     wanted = V41_NAMES.get((*key, role), V41_NAMES.get(key, ()))
     wanted = wanted if isinstance(wanted, tuple) else (wanted,)
     ratio = _ratio(op, path, known)
