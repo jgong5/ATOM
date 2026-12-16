@@ -7,7 +7,9 @@
 # OUT.logs, with sample's rows in OUT.logs/load.jsonl.
 #   CELL     x  8P16D C1228, as the sim-speed c1 canonical (x8p16d/b5/tiptree2, its runner b5/tiptree/bin/sim_tip.sh):
 #               4 prefill `-tp 2` DP2 EP and 4 decode `-tp 4` DP4 instances, router LP, Mooncake Store; a rail warmup
-#               client run (c 64, 194 s, OUT/railwarm), then the graded one (c 1228, 900 s)
+#               client run (c 64, 194 s, OUT/railwarm), then the graded one (c 1228, 900 s). Its clients keep idle
+#               connections 3600 s, not aiperf's 300 s: on node2 the graded warmup outlasts 300 s, and its 1,100 lanes
+#               reconnecting at once flood the router's port
 #            p  DeepSeek-V4.1-Flash 1P1D c 256, cell P's graded point p_c256_r2, as agent_team/m3exit/kit/sim_p.sh
 #            q  Qwen3.8-Flash-Next TP1 MTP 2 c 64, its Cell A (law q38a1r_sldsrpt), by `compass run` as its graded run
 #   SETTING  default, no-local-grants, no-wide-local-grants, no-select-serve or decode-lead
@@ -45,7 +47,8 @@ x)  # sim_tip.sh's deployment, environment (x8p16d/x8.env) and clients
     export $COMMON PREFILL_ENV=$COMMON DECODE_ENV=$COMMON ATOM_HOST_IP=127.0.0.1
     export AIPERF_DATASET_WEKA_LIVE_ASSISTANT_RESPONSES=0 AIPERF_HTTP_X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID=1 \
         AIPERF_DATASET_CONFIGURATION_TIMEOUT=1800 AIPERF_SERVICE_PROFILE_CONFIGURE_TIMEOUT=1800 \
-        AIPERF_TIMING_CANCEL_DRAIN_TIMEOUT=300 AIPERF_HTTP_TCP_USER_TIMEOUT=900000 TOKENIZERS_PARALLELISM=false
+        AIPERF_TIMING_CANCEL_DRAIN_TIMEOUT=300 AIPERF_HTTP_TCP_USER_TIMEOUT=900000 AIPERF_HTTP_KEEPALIVE_TIMEOUT=3600 \
+        TOKENIZERS_PARALLELISM=false
     args() {  # P | D: x8.env's args
         local w=4 hbm=0.75 seqs=128 batch=1024 chunk=16384 capture='[1,2,4,8,16,24,32,48,64,96,128]' ep= lb="--dp-load-balance least_requests"
         [[ $1 == D ]] || { w=2 hbm=0.85 seqs=64 batch=32768 chunk=65536 capture='[1,2,4,8,16,24,32,40,48,64]' ep=--enable-expert-parallel lb="--dp-load-balance share_cache"; }
