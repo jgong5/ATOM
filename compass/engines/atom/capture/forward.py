@@ -1169,15 +1169,26 @@ def _patches(recorder):
     # aiter launches a FlyDSL kernel through generic launchers of its own:
     # `_run_compiled`, then, where its AOT cache is on, `aot_launch`'s binding
     # and `FlyDSLAotCache.launch`, which hold the kernel in their entries.
-    # Their frames are the launch's, as FlyDSL's own are.
+    # Their frames are the launch's, as FlyDSL's own are. aiter v0.1.32-44
+    # keeps the last two in `aiter.aot.flydsl`; earlier ones, in `aiter.ops`.
     launchers = (
         "aiter.ops.flydsl.kernels.tensor_shim",
         "aiter.ops.flydsl.aot_launch",
         "aiter.ops.flydsl.aot_cache",
+        "aiter.aot.flydsl.aot_launch",
+        "aiter.aot.flydsl.aot_cache",
     )
+
+    def origin(name):
+        try:
+            spec = importlib.util.find_spec(name)
+        except ModuleNotFoundError:  # its package is not in this aiter
+            return None
+        return spec and spec.origin
+
     recorder.languages = (
         *(f"{pathlib.Path(m.__file__).parent}/" for m in (triton, flydsl)),
-        *(spec.origin for spec in map(importlib.util.find_spec, launchers) if spec),
+        *filter(None, map(origin, launchers)),
     )
 
     def run(kernel, *args, grid=None, warmup=False, **kwargs):
