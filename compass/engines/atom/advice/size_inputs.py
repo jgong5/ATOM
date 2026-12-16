@@ -28,7 +28,8 @@ with the point's instances, its candidate and the router's words:
 - the recipe: the router's prefill and decode policies, ``cache_threshold``
   and ``--dp-aware`` from the words the caller passes (`check.ROUTER` for
   `compass advice`, a point's recorded words for the backtest), atomesh's
-  defaults where they are unset; the decode side's ``--dp-load-balance``;
+  defaults where they are unset; the decode side's ``--dp-load-balance``,
+  refused under ``ATOM_DP_SESSION_AFFINITY`` above one DP rank;
   the tokens of the prefill instance's CPU tier, its lmcache server's L1
   under ``ATOM_KV_OFFLOAD=lmcache_mp``, and of the Store the prefill side
   shares, the candidate's Mooncake Store entry's ``capacity_bytes`` at the
@@ -124,10 +125,7 @@ def inputs(
     got["mu"] = _mu(p_args, _priced("prefill", p_args, records))
     got["itl"] = _itl(d_args, _priced("decode", d_args, records))
     got |= _router(router)
-    engine = runfile._engine_args(d_args)
-    got["dp_load_balance"] = Input(
-        engine.dp_load_balance, "the decode's --dp-load-balance, ATOM's default unset"
-    )
+    got["dp_load_balance"] = _balance(point["instances"]["decode"], got["decode.dp"])
     prefill = {p: r for p, r in records.items() if r["side"] == "P"}
     got["tier"] = _tier(point, candidate, prefill)
     got["store"] = _store(p_args, candidate)
@@ -264,6 +262,25 @@ def _router(words) -> dict[str, Input]:
     )
     got["dp_aware"] = Input(given.dp_aware, "router --dp-aware")
     return got
+
+
+def _balance(decode: dict, dp: Input) -> Input:
+    """The decode side's ``--dp-load-balance``, ATOM's default where unset;
+    refused where ``ATOM_DP_SESSION_AFFINITY``, as ATOM reads it under the
+    instance's variables, keeps each session on one of its DP ranks, since
+    every balance the estimate takes spreads a session's requests over them."""
+    from atom.utils import envs
+
+    with check._env(decode["env"]):
+        affinity = envs.ATOM_DP_SESSION_AFFINITY
+    if affinity and dp.value > 1:
+        why = (
+            "ATOM_DP_SESSION_AFFINITY keeps each session on one of its "
+            f"{dp.value} DP ranks, where the estimate spreads its requests"
+        )
+        raise _refusal("decode", decode["args"], "DP load balance", why)
+    balance = runfile._engine_args(decode["args"]).dp_load_balance
+    return Input(balance, "the decode's --dp-load-balance, ATOM's default unset")
 
 
 def _bytes_a_token(prefill: dict) -> float:

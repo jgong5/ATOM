@@ -59,7 +59,7 @@ def step(rows, query, seconds):
     return {"rows": rows, "query": query, "context": 30, "seconds": seconds}
 
 
-def started(at: Path, refused=None) -> Path:
+def started(at: Path, refused=None, dp=1) -> Path:
     """A 1P1D start's directory, each side TP2, 1000 blocks of 16 tokens a
     rank and a 2-block state checkpoint, as its ranks write it."""
     at.mkdir()
@@ -77,7 +77,7 @@ def started(at: Path, refused=None) -> Path:
                 "pool_entry_bytes": {"kv": 4096, "state": 512},
                 "pool_entries_per_req": {"state": 1},
                 "checkpoint_units": 2,
-                "dp": 1,
+                "dp": dp if side == "D" else 1,
                 "dcp": 1,
                 "max_num_seqs": 8,
             }
@@ -220,6 +220,7 @@ def test_with_no_pd_admission_the_decode_admits_freely_and_needs_no_network(tmp_
         ("no acceptance", "decode", "ITL: --method mtp states no --spec-decode"),
         ("no network", "decode", "transfer price: pd_admission holds a credit"),
         ("no capacity", "prefill", "CPU tier: lmcache server flags: the following"),
+        ("affinity", "decode", "DP load balance: ATOM_DP_SESSION_AFFINITY keeps"),
     ],
 )
 def test_each_missing_input_is_refused_naming_its_side_arguments_and_input(
@@ -229,7 +230,7 @@ def test_each_missing_input_is_refused_naming_its_side_arguments_and_input(
     if case == "no record":
         at.mkdir()
     else:
-        started(at, refused="cost:x" if case == "refused" else None)
+        started(at, "cost:x" if case == "refused" else None, 2 if case == "affinity" else 1)
     if case == "no acceptance":
         pd = point(decode=DECODE)
     if case == "no network":
@@ -237,6 +238,8 @@ def test_each_missing_input_is_refused_naming_its_side_arguments_and_input(
     if case == "no capacity":
         pd = point({"ATOM_KV_OFFLOAD": "lmcache_mp"})
         candidate = {"lmcache_server": ["--eviction-policy", "LRU"]}
+    if case == "affinity":
+        pd = point(decode_env=ADMITS | {"ATOM_DP_SESSION_AFFINITY": "true"})
     args = " ".join(pd["instances"][side]["args"])
     with pytest.raises(SizeRefusal, match=f"^{side} side {args}: {said}"):
         inputs(at, machine, candidate, pd, [])
