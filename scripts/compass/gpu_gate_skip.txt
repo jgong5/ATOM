@@ -15,6 +15,20 @@
 gfx942 tests/attentions/deepseek_v41/test_tbo.py
 # #2631: the V4 paged-decode kernel returns a different output on each call at head dim 96.
 gfx942 tests/model_ops/test_v4_fused_decode.py
+# #4929: on nightly_202612080903 these compile a gfx950-only kernel and abort the process.
+gfx942 tests/models/deepseek_v41/test_index_fp4.py
+gfx942 tests/models/glm52/kernels/test_glm5_tp4_index_fp8.py
+gfx942 tests/test_deepseek_v41_mono_build_key.py
+gfx942 tests/test_deepseek_v41_mono_contract.py
+gfx942 tests/test_mono_head_sums4_gpu.py
+gfx942 tests/test_mono_lane_max_gpu.py
+gfx942 tests/test_qwen38_mono.py
+# #4599: under nightly_202612080903 each test that patches get_gfx errors at teardown.
+gfx942 tests/model_ops/test_replayssm_launch_config.py
+# #4941: its weight-cache server logs into the rest of the run, so two runs' FAILED lines differ.
+gfx942 tests/test_weight_cache.py
+# #4942: on nightly_202612080903 this passes and fails at random between two runs.
+gfx942 tests/test_aiter_flydsl_gdn.py
 # #3940: on nightly_202611151511 these pass and fail at random between two runs.
 gfx950 tests/model_ops/test_indexer_opus.py
 gfx950 tests/test_atomesh_spur_dispatch.py
