@@ -1,0 +1,29 @@
+#!/bin/bash
+# laws.sh SET...: (from task-4921's spike/laws.sh) in the untimed container, each named law set's graded store re-keyed, without a refit, by the measured
+# tree's own scripts/compass/pair/rekey.py to its ATOM digest (each store's software stack kept), into IN/laws/SET/,
+# and IN/laws/SET.env naming STORE and the new tokens. The sources are read only (a copy is re-keyed). Terms rekey.py
+# adds where the tree keys a field the old laws lack are named per set below, as the refusals that asked for them did.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd); T=${T:-$(cd "$HERE/.." && pwd)}; IN=${IN:?inputs}
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$T
+D=$(cd / && python3 -c 'from atom.compass.run import atom_digest; print(atom_digest())')
+echo "tree $T ($(git -C "$T" rev-parse HEAD)), ATOM digest $D"
+MONO='{"mono": {"poll_sleep_units": 16}}'
+rekey() {  # SET SRC STACK STEP... -- HOST...: SRC re-keyed into IN/laws/SET; ENGINE_TERMS etc. from the caller's env
+  local set=$1 src=$2 stack=$3; shift 3
+  rm -rf "$IN/laws/$set" "/tmp/rekey_$set"; mkdir -p "$IN/laws"; cp -a "$src" "/tmp/rekey_$set"
+  # a link the copy cannot follow here (#4682's store links its JIT library, real servers' kernel cache, off the node)
+  find "/tmp/rekey_$set" -xtype l -print -delete | sed 's/^/dropped dangling link: /'
+  (cd / && python3 "$T/scripts/compass/pair/rekey.py" "/tmp/rekey_$set" "$IN/laws/$set" "$D" "$stack" "$@") | tee "$IN/laws/$set.rekey.log"
+  rm -rf "/tmp/rekey_$set"
+}
+for set in "$@"; do case $set in
+  R)  # DSv4.1_1P1D (and #4315's P and X): store R (IRSW4 laws v2gA_h0bsq_r3kpsC as #4571 re-keyed them), prefill DP2 EP + Store: mono 16
+    rm -rf /tmp/storeR && mkdir /tmp/storeR && tar -xzf "$IN/m3/storeR.tgz" -C /tmp/storeR
+    ENGINE_TERMS="{\"bdac7a7b2224\": $MONO, \"4f21f709f5f7\": $MONO, \"dfe54062f24b\": $MONO}" \
+      rekey R /tmp/storeR/R 'rocm 7.2.4 / aiter 82b6b4f19 / rccl 2.27.7' bdac7a7b2224 625d28a96c4d -- 4f21f709f5f7 edd307f548bb
+    rm -rf /tmp/storeR
+    read -r _ a b c d < <(grep '^TOKENS' "$IN/laws/R.rekey.log")
+    echo "STORE=$IN/laws/R STEP_P=$a STEP_D=$b HOST_P=$c HOST_D=$d" > "$IN/laws/R.env" ;;
+  *) echo "laws.sh: no set $set"; exit 2 ;;
+esac; cat "$IN/laws/$set.env"; done
