@@ -563,6 +563,7 @@ _PLANES = "attn_metadata_builder.cache.planes"
 # (`ring_view`) and each ratio's pool, paged as its compressor writes it
 # (`compressed_rows`) and whole (`main_view`), which the typed planes view
 _RING = "attn_metadata_builder.cache.ring_view"
+_MAIN = "attn_metadata_builder.cache.main_view"
 _ROWS = "attn_metadata_builder.cache.compressed_rows"
 _FP8_SLOTS = ("unified_kv", "unified_kv_scale"), ("kv", "kv_scale")
 # its FP8 attention, and gfx950's fused with its query's RoPE and quant and its
@@ -586,12 +587,15 @@ _WRITE_PLANES = "atom.model_ops.attentions.deepseek_v41.planes:_launch_write_pla
 # itself where `PagedAttentionCache.window_target` gives it their rings
 _DRAFT_TAIL = "atom.model_ops.deepseek_v41.dspark:_launch_draft_kv_tail"
 V41_NAMES = {
-    # its ring at a decode; at a prefill, its staging of the rings and its rows
+    # its ring at a decode; at a prefill, its staging of the rings and its rows;
+    # a scale plane raw too, uint8, as gfx950's fused attention takes its scales
+    # from ROCm/aiter PR 9115 on
     **{
         (f, slot): (
             (f"{_PLANES}.{at}.{i}", f"{_STAGING}.kv.{i}")
+            + ((f"{_RING}.1", f"{_STAGING}.planes.1") if i else ())
             if at == "ring"
-            else f"{_PLANES}.{at}.{i}"
+            else (f"{_PLANES}.{at}.{i}",) + ((f"{_MAIN}.{at}.1",) if i else ())
         )
         for f in _FP8_ATTENTIONS
         for at, slots in zip(("{ratio}", "ring"), _FP8_SLOTS)
