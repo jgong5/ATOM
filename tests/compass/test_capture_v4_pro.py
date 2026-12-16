@@ -42,7 +42,9 @@ DP = 8
 MOE = "atom.model_ops.moe"
 MORI = "mori.ops.dispatch_combine:EpDispatchCombineOp"
 V4 = "atom.model_ops.v4_kernels."
-DECODE = "aiter.mla:mla_decode_fwd_v4_nm"
+#: The fp8 KV cache's decode attention: aiter's routed operator, which its
+#: `mla_decode_fwd_v4_nm` calls from ROCm/aiter PR 9206 on.
+DECODE = "aiter_routed.mla_decode_fwd_v4_nm.default"
 PS_DECODE = "aiter.mla_decode_v4_ps_asm.default"
 INDEXER = "aiter.indexer_score_topk.default"
 QKN = "aiter._fused_qk_norm_rope_group_quant_kernel.default"
@@ -459,7 +461,8 @@ def test_the_attention_body_runs_as_a_real_step_then_the_batch_is_dummy_again(
     def stated(ratio, top):
         geometry = {"window_size": 64, "compress_ratio": ratio, "index_topk": top}
         ratio = {"compress_ratio": ratio}
-        decodes = (DECODE, "aiter.mla_decode_v4_asm.default", BF16_DECODE, PS_DECODE)
+        nm, asm = "aiter.mla:mla_decode_fwd_v4_nm", "aiter.mla_decode_v4_asm.default"
+        decodes = (nm, DECODE, asm, BF16_DECODE, PS_DECODE)
         prefills = CORE["prefill"], BF16_PREFILL
         ratios = dict.fromkeys((INDEXER, QKN, QKN_BF16, *prefills), ratio)
         return {**dict.fromkeys(decodes, geometry), **ratios}

@@ -69,7 +69,7 @@ within each rank's pool sized to its bin of real rows, refused at rows no
 bin holds; the count
 of rows MORI's dispatch hands aiter's fused MoE, every row the leaf holds
 (`RECEIVED`), the
-`NM_OUTPUT` slot at
+`NM_OUTPUTS` slots at
 one KV split, a view at the start of twice its span, and aiter's top-k
 scratch (`TOPK_WORKSPACE`), one byte in the graph, built as aiter builds it
 on the device for the call's rows, row stride, k and path
@@ -431,6 +431,9 @@ HCA_DECODE = "aiter.mla_decode_v4_ps_asm.default"
 #: each row's cached tokens, which ATOM uploads apart each step and holds
 #: nowhere: `num_cached_tokens` is the batch's (`Stub._prepare`).
 _NM = "aiter.mla:mla_decode_fwd_v4_nm"
+#: The same decode as aiter's routed operator, which `mla_decode_fwd_v4_nm` calls
+#: from ROCm/aiter PR 9206 on, and which a capture then records.
+_NM_ROUTED = "aiter_routed.mla_decode_fwd_v4_nm.default"
 _INDICES = "atom.model_ops.v4_kernels.paged_decode_indices"
 _WRITE = f"{_INDICES}:write_v4_paged_decode_indices"
 _CSA = "aiter.ops.flydsl.kernels.fused_compress_attn:flydsl_fused_compress_attn"
@@ -443,8 +446,8 @@ _FILL = "atom.model_ops.v4_kernels.paged_prefill_indices:write_v4_paged_prefill_
 _PREFILL = "aiter.pa_sparse_prefill_fp8_opus.default"
 _DESTS = {0: "dense", 4: "csa", 128: "hca"}
 V4_METADATA = {
-    (_NM, "kv_indptr"): "kv_indptr_{kind}",
-    (_NM, "split_indptr"): "split_plan_{kind}.1",
+    **{(nm, "kv_indptr"): "kv_indptr_{kind}" for nm in (_NM, _NM_ROUTED)},
+    **{(nm, "split_indptr"): "split_plan_{kind}.1" for nm in (_NM, _NM_ROUTED)},
     (_WRITE, "state_slot_per_seq"): "v4_meta_state_slot_out",
     **{
         (_WRITE, f"dest_rows.{ratio}"): f"v4_swa_dest_{dest}"
@@ -857,10 +860,11 @@ STAGE_LAYERS = _DRAFT_TAIL, "window_layers"
 #: read from the target's vocab shards (`write_peer_stream_state`), as a
 #: capture names it (`_Recorder._held`); `_bind_peer_embedding` binds it.
 DSPARK_PEER = "runner.drafter.model._embed_peer"
-#: The one leaf and slot built past its span: aiter's `mla_decode_fwd_v4_nm`
-#: at one KV split writes its BF16 `output` at the FP32 split stride, twice
-#: the span, and past an exact buffer kills the process (aiter defect, #1977).
-NM_OUTPUT = (_NM, "output")
+#: The one leaf and slot built past its span, under either name: aiter's
+#: `mla_decode_fwd_v4_nm` at one KV split writes its BF16 `output` at the FP32
+#: split stride, twice the span, and past an exact buffer kills the process
+#: (aiter defect, #1977).
+NM_OUTPUTS = {(_NM, "output"), (_NM_ROUTED, "output")}
 #: aiter's top-k leaves, each with whether it is the decode one, whose
 #: `workspace` aiter sizes by host queries into a module built for the
 #: device, which the capture answers 0 (`capture.forward._patches`), so a
@@ -2459,7 +2463,7 @@ class Stub:
                 return (_module_copy(held) if fresh else held) if module else key
             if isinstance(value, dict) and "affine" in value:
                 return ir.Affine(*value["affine"]).at(self.context)
-            if (op["op"], path) == NM_OUTPUT and op["args"].get("num_kv_splits") == 1:
+            if (op["op"], path) in NM_OUTPUTS and op["args"].get("num_kv_splits") == 1:
                 # the captured view at the start of the kernel's write extent
                 n = _span(value["shape"], value["stride"])
                 device = self.runner.device
