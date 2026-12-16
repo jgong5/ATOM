@@ -87,6 +87,7 @@ NOT_RUN = (
     "compass_harness/**",  # Compass's traffic harness: its own package, its own gate
     ".claude/**",  # agent instructions
     "CLAUDE.md",
+    "REVIEW.md",  # review rules, read by the review-pr skill
     ".github/CODEOWNERS",  # review rules, read from the base branch
     "LICENSE",
     ".readthedocs.yaml",
