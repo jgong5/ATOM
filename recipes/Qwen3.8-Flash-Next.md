@@ -70,6 +70,21 @@ Draft depths 1, 2, and 3 are supported. The checkpoint contains one draft
 layer, reused at each step; no separate draft model is needed. The target
 and draft share the embedding and output head.
 
+## DP attention with expert parallelism
+
+```bash
+python -m atom.entrypoints.openai_server \
+  --model Qwen/Qwen3.8-Flash-Next-FP8 \
+  --trust-remote-code \
+  -tp 4 --enable-dp-attention --enable-expert-parallel
+```
+
+Each GPU serves its own requests at attention TP1 (QSA, GDN and PLE run as
+on one GPU), and the routed experts are split over the GPUs. DP attention
+requires `--enable-expert-parallel`; native MTP flags apply as on one GPU.
+Each GPU's process pins its own copy of the PLE n-gram table in host memory
+(about 48 GiB for the FP8 checkpoint).
+
 ## Usage notes and limitations
 
 - For image requests, use `--no-enable_prefix_caching` and sufficient cache
@@ -86,7 +101,7 @@ and draft share the embedding and output head.
 - Chunked text prefill and full decode CUDA graphs are supported. Piecewise
   compilation/CUDA graphs are not supported.
 - Only native MTP speculation is supported. Pipeline parallelism, context
-  parallelism, DP attention, and TBO are not supported.
+  parallelism, and TBO are not supported.
 - LMCache offload (`lmcache_offload`, `lmcache_mp`) stores the QSA pages plus
   a checkpoint of the GDN and PLE state.
   With MTP, a decode-step checkpoint is stored as the image of its verify

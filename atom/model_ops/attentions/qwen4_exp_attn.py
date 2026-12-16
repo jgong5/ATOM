@@ -171,13 +171,21 @@ class Qwen4ExpBackend(GDNAttentionBackend):
         ):
             raise ValueError("Qwen3.8-Flash-Next supports native MTP speculation only")
         if (
-            config.enable_dp_attention
-            or config.prefill_context_parallel_size > 1
+            config.prefill_context_parallel_size > 1
             or config.decode_context_parallel_size > 1
         ):
             raise ValueError(
                 "Qwen QSA requires unsplit request/page metadata; "
-                "DP attention, PCP and DCP are not implemented"
+                "PCP and DCP are not implemented"
+            )
+        if config.enable_dp_attention and not config.enable_expert_parallel:
+            # Each DP rank runs its own requests at attention TP 1, so QSA,
+            # GDN and PLE read whole metadata; only the MoE spans the group.
+            raise ValueError(
+                "Qwen3.8 DP attention runs its experts expert-parallel "
+                "(--enable-expert-parallel): tensor-parallel over the DP group "
+                "they would split the 640-wide block-FP8 intermediate, as TP >= 2 "
+                "without expert parallelism would"
             )
         if config.enable_tbo or config.enable_tbo_decode:
             # QSA/PLE metadata are not sliced by the shared ubatch dispatcher.
