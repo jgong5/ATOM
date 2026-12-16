@@ -52,10 +52,14 @@ def gather_dcp_preshuffled_index_pages(
     staging: torch.Tensor,
     indices: DCPIndexGatherIndices,
     index_head_dim: int,
-    scheduler_block_size: int,
+    page_rows: int,
     block_ratio: int,
 ) -> int:
     """Convert producer index rows into compact consumer preshuffled pages.
+
+    A page is one scheduler block's ``page_rows`` index rows: one a token, or
+    one a pool where the indexer pools keys (GLM-5.3-Flash's 16 a block); the
+    plan behind ``indices`` counts in the same rows.
 
     Prefill commonly allocates one-token physical pages, but the indexer views
     each ``block_ratio``-sized group as one scheduler block and writes MFMA
@@ -68,16 +72,16 @@ def gather_dcp_preshuffled_index_pages(
     """
 
     source_page_size = source.shape[1]
-    if scheduler_block_size % 16 or index_head_dim % 16:
+    if page_rows % 16 or index_head_dim % 16:
         raise ValueError(
-            "Preshuffled index staging requires scheduler block size and "
-            f"head_dim multiples of 16, got {scheduler_block_size=} and "
+            "Preshuffled index staging requires page rows and "
+            f"head_dim multiples of 16, got {page_rows=} and "
             f"{index_head_dim=}"
         )
-    if source_page_size * block_ratio != scheduler_block_size:
+    if source_page_size * block_ratio != page_rows:
         raise ValueError(
             f"Source physical page {source_page_size} × ratio {block_ratio} "
-            f"does not match scheduler block {scheduler_block_size}"
+            f"does not match a page of {page_rows} rows"
         )
     if indices.dst_pages == 0:
         return 0
@@ -92,7 +96,7 @@ def gather_dcp_preshuffled_index_pages(
         )
 
     aligned_index_dim = source.shape[2]
-    page_bytes = scheduler_block_size * aligned_index_dim * source.element_size()
+    page_bytes = page_rows * aligned_index_dim * source.element_size()
     if page_bytes > staging.shape[1]:
         raise ValueError(
             f"Index staging slot is {staging.shape[1]} bytes wide, needs {page_bytes}"
@@ -108,9 +112,9 @@ def gather_dcp_preshuffled_index_pages(
     output = staging[:dst_pages, :page_bytes]
     output.zero_()
 
-    token_tiles = scheduler_block_size // 16
+    token_tiles = page_rows // 16
     column_tiles = index_head_dim // 16
-    source_keys = source_bytes[:, : scheduler_block_size * index_head_dim].reshape(
+    source_keys = source_bytes[:, : page_rows * index_head_dim].reshape(
         source_bytes.shape[0], token_tiles, column_tiles, 16, 16
     )
     selected_keys = source_keys[
@@ -121,7 +125,7 @@ def gather_dcp_preshuffled_index_pages(
         :,
     ]
     selected_keys.masked_fill_(~indices.valid[:, None, None], 0)
-    output[:, : scheduler_block_size * index_head_dim].reshape(
+    output[:, : page_rows * index_head_dim].reshape(
         dst_pages, token_tiles, column_tiles, 16, 16
     ).copy_(
         selected_keys.reshape(dst_pages, token_tiles, 16, column_tiles, 16).permute(
@@ -130,17 +134,17 @@ def gather_dcp_preshuffled_index_pages(
     )
 
     # One fp32 scale per token, matching the aligned index-cache layout.
-    key_bytes = scheduler_block_size * index_head_dim
-    scale_bytes = scheduler_block_size * torch.float32.itemsize
+    key_bytes = page_rows * index_head_dim
+    scale_bytes = page_rows * torch.float32.itemsize
     source_scales = source_bytes[:, key_bytes : key_bytes + scale_bytes].view(
         torch.float32
     )
-    selected_scales = source_scales.reshape(
-        source_bytes.shape[0], scheduler_block_size
-    )[indices.src_block_id_per_token, indices.src_token]
+    selected_scales = source_scales.reshape(source_bytes.shape[0], page_rows)[
+        indices.src_block_id_per_token, indices.src_token
+    ]
     selected_scales.masked_fill_(~indices.valid, 0)
     output[:, key_bytes : key_bytes + scale_bytes].view(torch.float32).reshape(
-        dst_pages, scheduler_block_size
-    ).copy_(selected_scales.reshape(dst_pages, scheduler_block_size))
+        dst_pages, page_rows
+    ).copy_(selected_scales.reshape(dst_pages, page_rows))
 
     return dst_pages

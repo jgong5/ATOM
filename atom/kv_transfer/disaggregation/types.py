@@ -452,6 +452,12 @@ class KVTransferTensors:
     # Per slot region, whether every TP rank holds the same unit (ReplaySSM's
     # cursor), so a peer at any TP size takes it whole instead of a shard.
     slot_region_tp_replicated: list[bool] | None = None
+    # Index rows one PAGE of a `dsa.index_cache` region holds: a scheduler
+    # block's tokens, or, where the indexer pools keys (GLM-5.3-Flash's
+    # `index_kpool`), its pools. A DCP consumer holds the rows a rank at a time
+    # in turn either way, so the producer's staging plan (`build_dcp_shard_plan`)
+    # counts in them. 0: one a token, the block size.
+    index_staging_page_rows: int = 0
     # Scheduler blocks the PAGE regions are addressed in. `init=False` because
     # a backend cannot answer it: `req.block_ids` is the scheduler's id space,
     # and a backend counts in its own page -- a different unit even where it is

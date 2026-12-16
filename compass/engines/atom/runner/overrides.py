@@ -1968,16 +1968,12 @@ def publish_planned_transfer(runner: Any) -> None:
     `run.runner` gives TP rank 0 of a prefill-decode deployment and of one that
     offloads to an lmcache server: its connector prices a transfer at them, and
     LP lmcache sizes a chunk and an image. A prefill-decode deployment is
-    refused for a pipeline stage of Kimi's hybrid with a sparse MLA indexer,
-    whose regions ATOM's builder refuses to publish there
-    (`_refuse_kda_regions_across_stages`), and for an MLA builder whose sparse
-    indexer scores in FP4, whose regions no P/D backend parses
-    (`_refuse_fp4_indexer_regions`)."""
+    refused for an MLA builder whose sparse indexer scores in FP4, whose
+    regions no P/D backend parses (`_refuse_fp4_indexer_regions`)."""
     if path := getattr(runner, "compass_block_file", None):
         from compass.engines.atom import run
 
         if run._pd_side(runner.config) is not None:
-            _refuse_kda_regions_across_stages(runner)
             _refuse_fp4_indexer_regions(runner)
         plan = runner.pool_plan
         tp = runner.config.tensor_parallel_size
@@ -2004,25 +2000,6 @@ def _saved_image_bytes(runner: Any) -> int:
     return int(spec.image_bytes)
 
 
-def _refuse_kda_regions_across_stages(runner: Any) -> None:
-    """Refuse a transfer from a pipeline stage of Kimi's hybrid with a sparse
-    MLA indexer with the reason ATOM's builder gives as it refuses to publish
-    the regions there: this runner allocates no cache, so the builder is never
-    asked. A stage of one without an indexer places its MLA rows and KDA slots
-    by layer (`_pp_consumer_region_indices`) and is not refused. DeepSeek-V4's
-    builder refuses a stage too, which ATOM's pool plan has refused already."""
-    from atom.model_ops.attentions.kimi_mla_gdn_attn import _KimiMLAGDNCommon
-
-    pp = runner.config.pipeline_parallel_size
-    builder = runner.attn_metadata_builder
-    if pp > 1 and isinstance(builder, _KimiMLAGDNCommon) and runner.has_mla_indexer:
-        raise RunnerRefusal(
-            "ATOM's `_KimiMLAGDNCommon._with_kda_disagg_regions` refuses a "
-            f"prefill-decode transfer at pipeline_parallel_size {pp}: a sparse "
-            "MLA indexer's regions have no placement across stages"
-        )
-
-
 def _refuse_fp4_indexer_regions(runner: Any) -> None:
     """Refuse a transfer from an MLA builder whose sparse indexer scores in FP4,
     with the reason ATOM's builder gives as it refuses to publish its regions to
@@ -2047,9 +2024,10 @@ def _refuse_fp4_indexer_regions(runner: Any) -> None:
 def _transferred_slot(runner: Any) -> tuple[int, bool]:
     """The state slot a transfer moves and whether Mooncake writes it after the
     blocks, read off the plan as the builder's regions carry it: DeepSeek-V4's
-    planned slot entry, with the blocks; one unit of each of Kimi's KDA state
-    regions (`state_slot_regions`), after them, its GDN state entry without the
-    kpool tail plus ReplaySSM's int32 cursor, less ReplaySSM's flush arrival
+    planned slot entry, with the blocks; one unit of each of Kimi's state
+    regions (`state_slot_regions`), after them, its GDN state entry and, where
+    its indexer pools keys (GLM-5.3-Flash), the kpool tail (`_kpool_tail_bytes`)
+    plus ReplaySSM's int32 cursor, less ReplaySSM's flush arrival
     counters, one int32 a value head and layer, which are scratch zero between
     launches that no region carries (`slot_indexed_caches`); none for any
     other builder. A
@@ -2077,6 +2055,7 @@ def _transferred_slot(runner: Any) -> tuple[int, bool]:
         return runner.pool_plan.entry_bytes[STATE_SLOT_CLASS], False
     if isinstance(builder, _KimiMLAGDNCommon):
         entry = GDNStateMixin.state_spec(builder).entry_bytes
+        entry += builder._kpool_tail_bytes()
         if not builder.replayssm:
             return entry, True
         heads = builder._replayssm_buffer_shapes()[0][0]

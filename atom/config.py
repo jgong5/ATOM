@@ -760,21 +760,38 @@ def _glm5_next_unsupported_features(config: "Config") -> list[str]:
 
     DCP shards the pooled index keys a pool at a time over the group
     (`atom/model_ops/glm5_next/dcp.py`) on a prefill, a plain decode, a
-    speculative verify and an MTP draft step, at token-level interleave. Not
-    yet under DCP: a block-level interleave (`dcp_config.interleave_size`),
-    and KV transfer (no P/D or offload connector lays pooled index pages out
-    a pool per rank in turn)."""
+    speculative verify and an MTP draft step, at token-level interleave. A
+    Mooncake P/D decode under DCP receives them so laid out from a producer
+    without DCP (`MooncakeConnector._consumer_dcp_index_plan`). Not yet under
+    DCP: a block-level interleave (`dcp_config.interleave_size`), and any other
+    KV transfer -- a prefill under DCP, or a connector that does not lay pooled
+    index pages out a pool per rank in turn."""
     unsupported = []
     if config.prefill_context_parallel_size > 1:
         unsupported.append("PCP")
     if config.decode_context_parallel_size > 1:
         if config.dcp_config.interleave_size > 1:
             unsupported.append("DCP with dcp_config.interleave_size > 1")
-        if config.kv_transfer_config:
-            unsupported.append("DCP with a KV transfer connector")
+        if config.kv_transfer_config and not _is_mooncake_decode(
+            config.kv_transfer_config
+        ):
+            unsupported.append(
+                "DCP with a KV transfer connector other than a Mooncake decode's"
+            )
     if config.enable_tbo or config.enable_tbo_decode:
         unsupported.append("TBO")
     return unsupported
+
+
+def _is_mooncake_decode(kv_transfer_config: dict) -> bool:
+    """Whether `kv_transfer_config` is one Mooncake P/D consumer and nothing
+    beside it; Compass's simulated `compass` connector stands in for one."""
+    name = kv_transfer_config.get("kv_connector")
+    return (
+        isinstance(name, str)
+        and name.strip().casefold() in ("mooncake", "compass")
+        and kv_transfer_config.get("kv_role") == "kv_consumer"
+    )
 
 
 _CONFIG_REGISTRY: dict[str, str] = {

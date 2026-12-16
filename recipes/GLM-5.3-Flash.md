@@ -402,9 +402,11 @@ Three things about scoring this model that will otherwise waste a run:
    are exchanged and merged, a sparse prefill gathers its pools' shards, and
    sparse MLA gets only the KV slots its rank holds. CPU contracts in
    `tests/model_ops/test_glm5_kpool_dcp.py`; GSM8K 16-shot (the pooled path)
-   and MTP3 acceptance at TP4 DCP4 and TP8 DCP8 in §9. Still rejected under
-   DCP: a block-level interleave (`dcp_config.interleave_size > 1`) and KV
-   transfer connectors (P/D, offload). PCP and TBO remain rejected.
+   and MTP3 acceptance at TP4 DCP4 and TP8 DCP8 in §9. A Mooncake P/D decode
+   under DCP takes a prefill without DCP (§10). Still rejected under DCP: a
+   block-level interleave (`dcp_config.interleave_size > 1`) and every other
+   KV transfer (a prefill under DCP, MoRIIO, offload). PCP and TBO remain
+   rejected.
 4. **Multimodal serving.** Land the image processor, input builder, tower and
    packed-weight tests together. `Glm5NextProcessor` only exists in transformers
    >= 5.16 while ATOM pins 5.12.1; video additionally needs frame sampling.
@@ -475,5 +477,72 @@ acceptance is tokens a forward over the GSM8K run:
 | TP8 DCP8 | 0.9674 / 0.9682 | - | 1053 | 1111 ms | 13.0 ms |
 
 Every run answered the 6620-token retrieval prompt. Not yet under DCP: a
-block-level interleave and KV transfer connectors (P/D needs a pool-granular
-shard plan for the index pages).
+block-level interleave, and KV transfer but a Mooncake decode's (§10).
+
+## 10. Prefill / decode disaggregation
+
+One prefill (TP4, or TP1 PP4) and one TP4 decode, both with MTP3, over
+Mooncake; the decode may run DCP (`-dcp 4`). Both sides run the same model and spec config: the
+state slot (KDA state and the kpool tail, below) and the draft's KV rows are
+the same width on both.
+
+```bash
+COMMON="--model zai-org/GLM-5.3-Flash --kv_cache_dtype fp8 -tp 4 --max-model-len 8192 \
+  --method mtp --num-speculative-tokens 3"
+# prefill
+python -m atom.entrypoints.openai_server $COMMON --server-port 8010 \
+  --kv-transfer-config '{"kv_role":"kv_producer","kv_connector":"mooncake","handshake_port":6301}'
+# decode, at DCP4; leave out -dcp 4 for a decode without DCP
+python -m atom.entrypoints.openai_server $COMMON -dcp 4 --server-port 8020 \
+  --kv-transfer-config '{"kv_role":"kv_consumer","kv_connector":"mooncake","handshake_port":7301}'
+atomesh launch --port 8000 --pd-disaggregation --prefill http://<P>:8010 \
+  --decode http://<D>:8020 --policy random --backend atom
+```
+
+Each request's state slot carries, beside the KDA state, the kpool tail of
+every index layer: the raw keys and gates of the pool still open at the end of
+the prompt, from which the decode closes that pool. A decode under DCP holds
+the pooled index keys a pool per rank in turn, 16 of a rank's pools a block,
+so the prefill stages its index pages on the plan over a page's pool rows
+(`MooncakeConnector._consumer_dcp_index_plan`): pool g lands on rank g % 4 at
+local pool g // 4, the slot the decode reads it from. The MLA latent moves a
+token per rank in turn, as for every DCP decode. A TP1 PP4 prefill (InferenceX's
+shape, `-tp 1 -pp 4`) feeds the same decode: each stage writes its own layers'
+pages, index pages and kpool tails, placed by layer. A prefill under DCP,
+MoRIIO and chunked transfer into a DCP decode are refused.
+
+**RDMA needs the host's ionic verbs provider in the container.** The image's
+`libionic` (1.0.54) does not match the AAC hosts' driver (1.1.50: "Driver
+ionic does not support the kernel ABI"), so libibverbs opens no HCA, and
+Mooncake then moves every `protocol: rdma` transfer over its intra-node HIP
+copies, which land only once the decode GPU idles. Mount the host's provider
+read-only, as `docker run` / `podman run` arguments:
+
+```bash
+-v "$(readlink -f /usr/lib/x86_64-linux-gnu/libionic.so.1):/usr/lib/x86_64-linux-gnu/libionic.so.1:ro"
+-v /usr/lib/x86_64-linux-gnu/libibverbs/libionic-rdmav34.so:/usr/lib/x86_64-linux-gnu/libibverbs/libionic-rdmav34.so:ro
+-v /etc/libibverbs.d/ionic.driver:/etc/libibverbs.d/ionic.driver:ro
+```
+
+`ibv_devices` in the container then lists `ionic_0` to `ionic_7`, and each
+Mooncake engine logs `Topology discovery complete. Found N HCAs` with N above
+0. jgong5/ATOM#4811 makes an RDMA engine that opened no HCA refuse to start
+instead of falling back to HIP; without it, check that line.
+
+Measured on one AAC MI355X node (mi355-gpu-44), the prefill on GPUs 0-3 and
+the decode on 4-7, Mooncake RDMA over matched rails
+(`ATOM_MOONCAKE_MATCHED_RAILS=auto` on the prefill), fp8 KV, the §9 server
+flags, the prefill eager, through atomesh. GSM8K 16-shot chat over all 1319
+questions and toks/fwd over that run (2026-12-13); then, with the host provider
+mounted and #4811 applied (2026-12-14), 64 requests of 6000 in / 512 out at
+concurrency 16:
+
+| prefill | decode | flexible / strict | toks/fwd | out tok/s | mean TTFT | mean TPOT |
+| --- | --- | --- | --- | --- | --- | --- |
+| TP4 MTP3 | TP4 MTP3 | 0.9659 / 0.9659 | 3.46 | 1733 | 1.28 s | 5.88 ms |
+| TP4 MTP3 | TP4 DCP4 MTP3 | 0.9712 / 0.9719 | 3.45 | 1601 | 0.75 s | 7.03 ms |
+| TP1 PP4 MTP3 | TP4 DCP4 MTP3 | 0.9674 / 0.9682 | 3.40 | 1351 | 1.61 s | 7.20 ms |
+
+Each answered the 6620-token retrieval prompt, and every engine found its HCAs.
+Over the HIP fallback the same smoke ran 288, 182 and 177 out tok/s, the
+decode taking one request at a time.

@@ -2864,10 +2864,7 @@ two differ the code is right.
   maps its regions onto a consumer holding every layer, `consumer_region_indices`, and a
   decode head reports `finished_recving` from its own stage only); `lmcache_mp` under PP
   (ATOM's `mp/deployment.py::_validate_mp_config`); any other connector (`allocate_kv_cache`,
-  above); PP with DP (ATOM's `CoreManager`, and the channel table); Kimi-K3's KDA state
-  regions above PP 1 (ATOM's `_KimiMLAGDNCommon._with_kda_disagg_regions`, restated by
-  `overrides.py::_refuse_kda_regions_across_stages` as a runner publishes its planned
-  transfer, since no simulated runner builds the regions); DeepSeek-V4 above PP 1 (ATOM's
+  above); PP with DP (ATOM's `CoreManager`, and the channel table); DeepSeek-V4 above PP 1 (ATOM's
   `ModelRunner.get_num_blocks`, which refuses its copied state checkpoints there and which
   the simulated runner runs).
 
@@ -3312,8 +3309,8 @@ request until every DP rank is ready (`CoreManager._wait_for_all_ready_signals`)
 then the stand-in answers the unstamped startup frames, which need no bytes, over an
 empty index. It reads every member's file under `_planned_transfer`'s wait and refuses,
 by name, a member that published none within `PLANNED_BLOCK_WAIT_S` and members that plan
-different blocks or images. The publication's P/D refusals
-(`_refuse_kda_regions_across_stages`, `_refuse_fp4_indexer_regions`) stay with a P/D side.
+different blocks or images. The publication's P/D refusal
+(`_refuse_fp4_indexer_regions`) stays with a P/D side.
 
 No run file states either value or a writer count (*Channels*). `_launch_lmcache` still
 refuses before the start what needs no plan: a deployment and a run file that disagree on
