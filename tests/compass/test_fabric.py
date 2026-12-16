@@ -666,6 +666,18 @@ def test_a_chunked_run_takes_no_term_that_prices_decodes_posts():
     assert not fabric.check_entry(run).lp
 
 
+def test_an_early_handoff_run_takes_no_term_that_prices_decodes_posts():
+    """An early handoff's writes are chunked sends too (`kv_early_handoff`):
+    the NIC model and the Store model's egress are refused as under
+    ``kv_chunked``."""
+    from atom.compass import run as compass_run
+
+    for doc, nic, store in ((CAL, True, False), (C2R2, False, True)):
+        run = {**run_file(doc, nic, store), compass_run.KV_EARLY_HANDOFF: True}
+        with pytest.raises(FabricRefusal, match=r"transfer \(kv_early_handoff\)"):
+            fabric.check_entry(run)
+
+
 def test_a_store_entry_stated_a_writer_rank_is_refused_by_name():
     """A pipelined prefill's Store entry states a chunk a writer rank (the
     M3.1 recipe's four stage ranks); the Store owner model was benched at one

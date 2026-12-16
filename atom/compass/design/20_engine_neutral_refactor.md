@@ -1,0 +1,1133 @@
+# ATOM Compass — Design Topic 20: An Engine-Neutral Core, its Engine Adapters and the Upstream RFC
+
+**Status:** drafted 2026-12-14 by an AI assistant for the design issue
+[#4815](https://github.com/jgong5/ATOM/issues/4815), under the umbrella
+[#4814](https://github.com/jgong5/ATOM/issues/4814), whose requirement document this
+topic implements. The refactor plan in [#4810](https://github.com/jgong5/ATOM/issues/4810)
+(its Decision record and its two Rulings,
+[first](https://github.com/jgong5/ATOM/issues/4810#issuecomment-7693705509) and
+[second](https://github.com/jgong5/ATOM/issues/4810#issuecomment-7693706160), both
+2026-12-14) binds it: every decision here either builds one of #4810's or settles what
+#4810 left open, and the two
+[Rulings on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7699275180)
+([second](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7703218751)) bind it too.
+Code is cited at `fork/feature/atomcompass_new` @ `68b7adb8f`, D138's census at
+`e9e71dc48`, which changes no import the move table reads. Its code tasks are cut from
+*Summary*.
+
+Compass today lives in `atom/compass` (about 98k lines) and in four `atom/utils` modules,
+and every part of it assumes ATOM is the engine under simulation and an AMD device is the
+target. This topic moves it into a top-level `compass/` package of five layers, gives the
+engine and the device each one seam, proves the engine seam with vLLM and SGLang, and
+writes the RFC that takes stage 1 upstream.
+
+Principles in force: agent-team's default list and this design's own (`README.md`,
+*Design principles*), principles 1 and 9 now naming the engine under simulation rather
+than ATOM. Principle 4 (clean abstractions over ad-hoc changes) overrides the default
+"an abstraction waits until a second user needs it" where the alternative is an ad-hoc
+change: vLLM and SGLang are the second and third users of every seam below.
+
+---
+
+## Scenarios
+
+### 1. Stage 1 with no GPU: ATOM, Qwen3-8B, TP1, step roofline (A4)
+
+`scripts/compass/acceptance/roofline_nogpu.sh` writes a run file naming the engine
+`atom`, the device `mi308x`, `step_roofline: true`, no `store`, and the Qwen3-8B TP1
+readings checked in beside it, marked `assumed` (D129). It runs the simulated serve twice
+in the CPU gate container and compares the two runs' step tables (D135), each recorded by
+the authority ATOM's frontend co-hosts (D126).
+
+```mermaid
+sequenceDiagram
+    participant S as "roofline_nogpu.sh"
+    participant H as "compass_harness (traffic LP)"
+    participant F as "ATOM api_server (frontend LP)"
+    participant E as "ATOM EngineCore (engine LP)"
+    participant C as "compass.core runtime"
+    participant P as "compass.pricing roofline"
+    S->>F: "compass run, run file engine=atom"
+    F->>C: "adapter atom: install hooks, topology(run)"
+    E->>C: "install hooks, LP runtime, observers"
+    E->>P: "build_backend(run, deployment)"
+    H->>F: "requests stamped on the virtual clock"
+    E->>P: "price(BatchView) per step"
+    P-->>E: "StepCost"
+    E->>C: "advance_to(now + dt)"
+    S->>S: "second run, step table digests compared"
+    S-->>S: "ROOFLINE_NOGPU_RC=0 DIGESTS_EQUAL=1"
+```
+
+### 2. The MVP: vLLM at TP2 in its own container (A5)
+
+The pinned vLLM image (D134) runs with no GPU device, `compass` and `compass_harness`
+installed editable. vLLM loads the compass plugins through its own entry points; each is a
+no-op unless the run file's environment variable is set. Before vLLM starts, `mvp.sh`
+starts the run's authority process, `python -m compass.tools.authority`, which records
+the step table (D126).
+
+```mermaid
+flowchart TD
+    A["mvp.sh vllm tp2"] --> R["python -m compass.tools.authority: L0's recording authority over topology(run)"]
+    A --> B["vllm serve, run env set"]
+    B --> C["general plugin: hooks.install(vLLM clock modules)"]
+    B --> D["platform plugin: device declared from the run's device file"]
+    B --> E["worker class: compass worker, model on meta"]
+    C --> F["frontend LP and engine LP from topology(run)"]
+    E --> G["scheduler output to BatchView, walker to Modules"]
+    G --> H["build_backend: step roofline"]
+    H --> I["each step charged on the engine LP"]
+    F --> J["harness drives the workload on the virtual clock"]
+    F -->|"grants over the clock transport"| R
+    I --> R
+    J --> R
+    R --> K["step table written at the finish, two runs, digests compared"]
+    K --> L["clock_scan over vLLM sources"]
+    L --> M["MVP_RC=0 DIGESTS_EQUAL=1 UNHOOKED_TIME_READS=0"]
+```
+
+The TP2 workers sit behind the engine core's barrier and join its LP, as ATOM's do
+(`01` D3); the step roofline prices the all-reduce from the device file.
+
+### 3. The MVP: SGLang at DP2 x TP1 (A5)
+
+SGLang's data-parallel controller and its two schedulers are declared in
+`compass/engines/sglang/topology.py` over constructs L0 already has (D127, D134): no L0
+change. Each scheduler's step is priced as scenario 2's, the same authority process
+records the step table, and the scan runs over SGLang's sources.
+
+```mermaid
+flowchart TD
+    A["mvp.sh sglang dp2"] --> R["python -m compass.tools.authority: L0's recording authority over topology(run)"]
+    A --> B["sglang serve, run env set"]
+    B --> C["sglang.srt.plugins entry: hooks installed, runner replaced"]
+    B --> D["engines/sglang/topology.py: the controller LP and two scheduler LPs"]
+    D --> E["L0's DP-group and independent-LP constructs, unchanged"]
+    C --> F["each scheduler's step priced by the step roofline"]
+    E --> F
+    F -->|"grants over the clock transport"| R
+    R --> G["step table written at the finish, two runs, digests compared"]
+    G --> H["clock_scan over SGLang sources"]
+    H --> I["MVP_RC=0 DIGESTS_EQUAL=1 UNHOOKED_TIME_READS=0"]
+```
+
+### 4. The core alone (A2)
+
+`scripts/compass/acceptance/standalone.sh` makes a fresh virtualenv, installs torch (CPU
+wheel), then `pip install ./compass`, imports every module under `compass.core`,
+`compass.cost` and `compass.pricing`, and checks no `atom` module was loaded:
+`STANDALONE_RC=0`.
+
+```mermaid
+flowchart LR
+    A["standalone.sh"] --> B["fresh virtualenv, torch CPU wheel"]
+    B --> C["pip install ./compass"]
+    C --> D["walk_packages over compass.core, compass.cost, compass.pricing"]
+    D --> E["no atom module in sys.modules"]
+    E --> F["STANDALONE_RC=0"]
+```
+
+### 5. A layer violation (A1)
+
+A change makes `compass.cost.registry` import `compass.engines.atom`. `lint-imports`
+reports `compass-layers` broken; `tests/compass/test_layers.py`, which runs it, fails in
+the task gate, which selects it for every change under `compass/`, and in the CPU gate
+(D125). While the refactor runs, each contract carries an `ignore_imports` list of the
+violations left; a task may delete lines from it, never add one, and the last task
+deletes the lists.
+
+```mermaid
+flowchart LR
+    A["compass.cost.registry imports compass.engines.atom"] --> B["the change touches compass/"]
+    B --> C["gate_targeted.sh selects tests/compass/test_layers.py"]
+    C --> D["lint-imports: compass-layers broken"]
+    D --> E["GATE_TARGETED_RC is not 0, the task cannot pass"]
+```
+
+### 6. An NVIDIA device (A8)
+
+`roofline_nogpu.sh --device h100` writes the same run file with the device `h100` and
+`build_arch: gfx942`: ATOM builds its meta model at an AMD arch, and the roofline prices
+that model's work on H100's datasheet. The device file states no ROCm, aiter or RCCL
+field; `software_pinned_to` is a map (D132).
+
+```mermaid
+flowchart LR
+    A["roofline_nogpu.sh --device h100"] --> B["run file: device h100, build_arch gfx942"]
+    B --> C["ATOM builds its meta model at gfx942"]
+    B --> D["h100.json: vendor nvidia, software_pinned_to a map"]
+    C --> E["Qwen3-8B's Modules priced on H100's datasheet"]
+    D --> E
+    E --> F["ROOFLINE_NOGPU_RC=0"]
+```
+
+### 7. A framework change (A6)
+
+The SGLang adapter finds a process its plugin entry point does not reach. The fix is a
+one-line import in `jgong5/sglang` branch `compass`, cut from `v1.0.0`, landed by the
+owner. `compass/engines/sglang/HOOKS.md` gets a row: file, line range, reason. A6 reads
+`git diff --stat v1.0.0..compass` against that table.
+
+```mermaid
+flowchart LR
+    A["a process the entry point misses"] --> B["one-line import, jgong5/sglang branch compass"]
+    B --> C["landed by the owner"]
+    B --> D["HOOKS.md row: file, line range, reason"]
+    C --> E["git diff --stat v1.0.0..compass"]
+    D --> F["each changed range has its row: A6 met"]
+    E --> F
+```
+
+### 8. Simulated against real (A7)
+
+`mvp_compare.sh vllm tp1` on an MI308X node serves Qwen3-8B for real with the same
+workload, then simulates it as scenario 2 with the MI308X device file, and prints TTFT,
+TPOT and throughput side by side. No threshold.
+
+```mermaid
+flowchart LR
+    A["mvp_compare.sh vllm tp1, MI308X node"] --> B["real vllm serve, the workload"]
+    A --> C["simulated serve as scenario 2, mi308x.json"]
+    B --> D["TTFT, TPOT, throughput side by side, exit 0"]
+    C --> D
+```
+
+### 9. Nothing stops working (A3)
+
+The move lands with `atom.compass` an alias: `import atom.compass.backends.step_linear`
+returns the module object `compass.pricing.step.step_linear`, so every test and
+`mock.patch("atom.compass....")` target still resolves (D124). The CPU gate runs on every
+landing batch; the last task runs it on the tip against `68b7adb8f`.
+
+```mermaid
+flowchart LR
+    A["import atom.compass.backends.step_linear"] --> B["the alias's finder, the move table"]
+    B --> C["compass.pricing.step.step_linear, the same module object"]
+    C --> D["mock.patch on the old name patches the moved module"]
+    E["the last task: gate_cpu.sh on the tip and on 68b7adb8f"] --> F["GATE_CPU_RC=0, or only the expected failures"]
+    D --> F
+```
+
+### 10. Extending Compass after the refactor
+
+A new pricing plugin registers a builder in `compass/pricing/__init__.py` (D129); a new
+execution path of one engine's model is a feature of that engine's provider (D130); a new
+per-step observation registers an LP lifecycle observer (D126). None edits L0 or L1.
+
+```mermaid
+flowchart LR
+    A["a new pricing plugin"] --> B["a builder in compass/pricing/__init__.py"]
+    C["a new execution path of one engine"] --> D["a feature of that engine's provider"]
+    E["a new per-step observation"] --> F["an LP lifecycle observer"]
+    B --> G["L0 and L1 unchanged, contracts kept"]
+    D --> G
+    F --> G
+```
+
+### 11. The RFC (A9)
+
+`compass/RFC.md` states the layers, the three extension points, the engine adapter
+interface, stages 1 to 4 and the Metrics stage, stage 1 cut into PRs with line estimates,
+and links A5's and A7's results (D137).
+
+```mermaid
+flowchart LR
+    A["A5: mvp.sh results"] --> C["compass/RFC.md"]
+    B["A7: mvp_compare.sh results"] --> C
+    C --> D["layers, extension points, adapter interface"]
+    C --> E["stages 1 to 4 and the Metrics stage"]
+    C --> F["stage 1 in 3 to 6 PRs, each with its estimate"]
+```
+
+### 12. A tool module that runs ATOM, split (#4832)
+
+After the move, `drive/serve.py` (it starts ATOM) and `drive/gpu.py` (it reads
+rocm-smi, imports no `atom`, and `serve` imports it) both sit in
+`compass/engines/atom/drive/`. The split (D138) keeps what only ATOM's commands read
+there: `serve` and `gpu`'s preflight, `quiet`. The GPU checks that `serve` and the
+engine-neutral `measure device` probe both read go to `compass/cost/node.py`, and
+`gpu`'s `smi_gpus`, which nothing in the ATOM part reads, to `compass/tools/drive/gpu.py`.
+
+```mermaid
+flowchart TD
+    CLI["tools/cli.py: compass run, compass measure device"] --> SERVE["engines/atom/drive/serve.py: serve"]
+    CLI --> PROBE["tools/drive/measure_device.py"]
+    SERVE --> GPUA["engines/atom/drive/gpu.py: quiet, the preflight"]
+    SERVE --> NODE["cost/node.py: smi, hip_visible, kfd_pid, GpuRefusal"]
+    GPUA --> NODE
+    PROBE --> NODE
+    TOOL["tools/drive/gpu.py: smi_gpus"] --> NODE
+    NODE --> OK["no neutral part imports engines/atom, no adapter module imports tools: contracts kept"]
+```
+
+The neutral parts never call the ATOM part: a definition that did would be ATOM-bound
+and stay. The CLI reaches both, downward.
+
+---
+
+## D124. The package, its distribution and the move-only PR
+
+**The package.** Compass becomes the top-level package `compass/` of this repository:
+
+```
+compass/
+  pyproject.toml          the compass distribution
+  core/                   L0
+  cost/                   L1
+  pricing/                L2  roofline/  step/  op/
+  engines/                L3  atom/  vllm/  sglang/
+  tools/                  L4
+  RFC.md
+atom/compass/__init__.py  the alias, nothing else beside design/
+compass_harness/          its own distribution, unchanged in place
+```
+
+**The distribution.** `compass/pyproject.toml` maps the package to its own directory
+(`[tool.setuptools] package-dir = {"compass" = "."}`), declares the third-party imports of
+L0 to L2 (torch, numpy, scipy, pyzmq, msgspec) and owns no console script. A toy of that
+layout installed as a wheel and as an editable install into a fresh virtualenv
+(container, 2026-12-14). ATOM's root `pyproject.toml` adds `compass` and `compass.*` to
+its `packages.find`, so `pip install -e .` and the `compass` console script
+(`atom.compass.cli:main`, resolved through the alias) are unchanged.
+*Rejected:* `atom` depending on a `compass` distribution: no index holds it, so the
+repository's own `pip install -e .` would fail to resolve.
+
+**The move.** One mechanical PR, held after approval until the owner names its landing
+time (#4810's second Ruling). It moves every file of `atom/compass` but `design/` to its
+layered path at once, by the table below, so in-flight branches meet one rename. Moving
+flat first and per layer later was rejected: every moved file would be renamed twice,
+and every in-flight M3 branch would conflict twice.
+
+| From `atom/compass/` | To `compass/` | Layer |
+|---|---|---|
+| `clock/`, `clock_transport/`, `carriers.py`, `switches.py` | `core/` (same names) | L0 |
+| `backends/{base,cost,shape,provenance,resolver,geometry,work,hull,json_file}.py` | `cost/` | L1 |
+| `spec/`, `memory/`, `artifacts/`, `devices/`, `networks/` | `cost/` (same names) | L1 |
+| `fit/device.py` | `cost/spec/fit_device.py` | L1 |
+| `backends/step_roofline.py` | `pricing/roofline/step_roofline.py` | L2 |
+| `backends/{step_stub,step_linear,step_linear_fit,step_linear_plan,step_grid,step_grid_fit,step_grid_plan,step_grid_residual,step_labels,accuracy,copy_contention}.py`, `fit/` but `device.py` and `ops.py`, `calib/`, `ingress.py` | `pricing/step/` (`fit/`, `calib/` as subpackages) | L2 |
+| `backends/{op_graph,op_work,flydsl_signature}.py`, `fit/ops.py`, `ir/`, `capture/{__init__,graph,peers}.py` | `pricing/op/` (`ir/`, `capture/` as subpackages) | L2 |
+| `backends/__init__.py` | `pricing/__init__.py` | L2 |
+| `backends/{launch_features,mono}.py`, `run/`, `runner/`, `kv/`, `admit_params/` | `engines/atom/` (same names) | L3 |
+| a module of `bench/`, `drive/`, `parity/`, `detect/`, `report/`, `validate/`, `advice/` that imports `atom` anywhere (at module level or in a function), or that a module going to `engines/atom/` imports anywhere, `cli.py` excepted | `engines/atom/<its subpackage>/`; `capture/{driverless,forward}.py` the same | L3 |
+| `cli.py` and every other module of those subpackages | `tools/` (same subpackage) | L4 |
+
+The rule is a fixpoint the script computes. Its import test excludes `atom.utils.clock`,
+`atom.utils.compass_loop`, `atom.utils.time_shim` and `atom.utils.zmq_shim`, which become
+L0 (D126, D128). At `68b7adb8f` (and at `07482fdc77`, which changes no file under
+`atom/compass`, `atom/utils` or `compass_harness`) it sends to `engines/atom/`:
+`advice/check.py`; `bench/{engine,measure,ops,ragged,ranks,replay,routing,window}.py`;
+`capture/{driverless,forward}.py`; `detect/{determinism,scenario}.py`;
+`drive/{aiter_jit,bundle,clock_pair,gpu,identity,jit_cache,lacking,measure_memory,memory_runner,on_arch,rapidserve_memory_runner,record,reuse,run,runfile,serve,shard_headers,sweep,sweep_plan}.py`;
+`parity/{__init__,blocked,busy,client_run,holds,mono,replay,runner,served,traffic,writes}.py`
+with `parity/blocked.cpp` and `parity/README.md`; `report/{extrapolation,split}.py`;
+`validate/bound.py`. A subpackage split between the two layers gets an `__init__.py` on
+the `engines/atom/` side. These 44 then split, each into the ATOM part that stays and
+the engine-neutral parts that leave for `compass/tools/` or L1 (D138,
+[Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7703218751)).
+
+The rule follows the layering itself: imports only go down, so a module an L3 module
+imports cannot stay in L4, and moving it in this PR renames it once, the reason per-layer
+moves were rejected above. Moving only the modules that import `atom` at module level
+leaves 64 imports from L3 to L4 and 35 `atom` imports in L4 at `68b7adb8f`, each a
+second move later; this rule leaves two, both into `cli.py` (D136). `cli.py` stays in L4
+because it dispatches every command. `artifacts/` sits in L1, not L4 as #4810's list has
+it: a run reads the store from L2 and L3, and imports only go down
+([Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7699275180), Q2).
+
+`scripts/compass/move_compass.py` derives the table from these rules and the tree,
+performs the move with `git mv`, and rewrites:
+
+- every import of a moved module inside the moved package to its new name, the only
+  import rewrite #4810's second Ruling allows;
+- every repository path naming a moved file in a file outside `atom/compass/` (scanners,
+  gate selection, gate trigger lists, tests reading data files, scripts and skills), by
+  the same table. A path has no alias, and without this the gate goes red at the move.
+  The [Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7699275180)
+  (Q1) settles it: these rewrites are script-generated like the import rewrites, so they
+  count no code line, and the reviewer reruns the script for them too.
+
+The reviewer reruns the script on the PR's base and compares the result with the PR byte
+for byte.
+
+**The alias.** `atom/compass/__init__.py` sets `sys.modules["atom.compass"]` to `compass`
+and installs a meta path finder holding the move's table: asked for an old dotted name,
+it imports the new module and returns that same object, so `import`, `importlib` and
+`mock.patch` on an old name reach the moved module, and `python -m atom.compass.<old>`
+runs the new file. A test holds all three. `atom/utils/clock.py`,
+`compass_loop.py`, `time_shim.py` and `zmq_shim.py` keep their names the same way when
+their tasks move them. Tests, scripts and the ATOM runtime keep `atom.compass` names
+until the task that touches them (#4810's second Ruling).
+
+**What does not move.** `atom/compass/design/` stays, so the overlay's `design_entry`
+and every brief citing a design document keep their paths; no acceptance item needs it
+moved.
+
+## D125. The layers and their contracts
+
+| Layer | Package | Holds | May import |
+|---|---|---|---|
+| L0 core | `compass.core` | the clock authority and its recorder with the step table, its transport, the LP runtime, the event loop, the clock hooks, carriers, run-file reading | stdlib, torch, pyzmq, msgspec |
+| L1 cost | `compass.cost` | `CostBackend`, `BatchView`, `StepCost`, `Provenance`, `Resolver`, `work` with the `Module` schema, `StepFallbackBackend`, the backend registry, the feature-provider interface, the spec and device data, the memory model, the artifact store, the record format (`records`), the measured node's readers (`node`), the extrapolation tally, the refusal base | L0 |
+| L2 pricing | `compass.pricing.{roofline,step,op}` | one plugin each; none imports another | L0, L1 |
+| L3 adapters | `compass.engines.{atom,vllm,sglang}` | each engine's adapter (D133), ATOM's with the ATOM parts of the tool modules that run ATOM (D124, D138); only `engines.atom` imports `atom`; no adapter imports another | L0 to L2 |
+| L4 tools | `compass.tools` | the CLI, the tool modules that do not run ATOM, the neutral parts of those that do (D138), the clock scan | L0 to L3 |
+
+`compass_harness`, the client adapter, is L3 by role and stays its own distribution,
+depending on `compass` (D127).
+
+The contracts, in the root `pyproject.toml` under `[tool.importlinter]`,
+`root_packages = ["compass", "atom"]`. The first three are A1's:
+
+- `compass-layers`, a `layers` contract: `compass.tools`, `compass.engines`,
+  `compass.pricing`, `compass.cost`, `compass.core`, top to bottom;
+- `compass-no-atom`, a `forbidden` contract: `compass.core`, `compass.cost`,
+  `compass.pricing` and `compass.tools` may not import `atom`, with
+  `allow_indirect_imports = true`. Each MVP adapter's first task adds its package
+  (`compass.engines.vllm` in W20, `compass.engines.sglang` in W22): import-linter 2.17
+  refuses a contract naming a module that does not exist (toy, container, 2026-12-14);
+- `compass-pricing-independent`, an `independence` contract over
+  `compass.pricing.roofline`, `compass.pricing.step` and `compass.pricing.op`;
+- `compass-engines-independent`, an `independence` contract over `compass.engines.*`
+  ([Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7703218751)).
+  The wildcard names the adapters present: it lands in W2 over `engines.atom` alone, kept,
+  and holds each MVP adapter as its package lands (toy, container, 2026-12-14);
+- `compass-tools-acyclic`, an `acyclic_siblings` contract, ancestor `compass.tools`,
+  `depth = 0`: no import cycle among the subpackages and modules directly under it (D136);
+- `compass-drive-not-validate`, a `forbidden` contract: `compass.engines.atom.drive` may
+  not import `compass.engines.atom.validate`, chains included (D136).
+
+**Direct imports only in `compass-no-atom`.** import-linter 2.17's `forbidden` contract
+counts indirect chains unless `allow_indirect_imports` is set, and L4 importing
+`compass.engines.atom`, which imports `atom`, is such a chain: the CLI and the tools that
+run ATOM take it on purpose (`advice/simulate.py` imports `drive/serve.py`, which moves
+to `engines/atom/`). A1 reads "no compass layer but the ATOM adapter imports `atom`", a
+direct import. L0 to L2 lose nothing: an indirect chain from them to `atom` passes either
+through a module of theirs that imports `atom` directly, which this contract breaks, or
+through L3 or L4, which `compass-layers` (chains included) breaks. What direct imports
+leave, an MVP adapter reaching `atom` through `compass.engines.atom`, is a chain between
+two adapters, which `compass-engines-independent` breaks, chains counted by default:
+`compass/engines/__init__.py` reaches the adapters only through `importlib` (D133), and an
+adapter's other paths run through L0 to L2, which cannot import L3. *Rejected:*
+indirect chains forbidden, with L4 reaching ATOM only through
+`importlib` in `adapter("atom")`: import-linter does not see a dynamic import, so the
+edges the contracts exist to check would leave the graph.
+
+**The task gate reaches the contracts.** `tests/compass/test_layers.py` runs
+`lint-imports` from the repository root and passes when it exits 0; the CPU gate runs it
+with the suite. `gate_targeted.sh` runs only the test files a change adds or edits, so
+the contracts' task adds a rule there: a change touching `compass/` or the root
+`pyproject.toml` also selects `tests/compass/test_layers.py`.
+`scripts/compass/cpu_gate_aiperf_deps.txt` pins `import-linter==2.17`. *Rejected:*
+naming the test in each brief's targeted command, which a brief can forget, and which
+runs nothing when the change edits no test file (`gate_targeted.sh` stops at `select:
+none`); and a step in `gate_cpu.sh`, which the task gate does not run.
+
+The first four contracts land in the task after the move, each with `ignore_imports`
+listing every violation at that head, written by `scripts/compass/layer_ignores.py`. Every
+later task deletes the lines it resolves and adds none; the last task deletes the lists
+(A1). The two cycle contracts land with W31, which breaks both cycles, with no list.
+Adding the contracts only at the end was rejected: the tasks between would reshape
+imports with nothing checking them.
+
+**What the lists hold at the move, and which task empties each class.** Read off
+`68b7adb8f` under the move table; *Summary*'s tasks own the rows.
+
+| Class | Imports (importer → imported) | Removed by |
+|---|---|---|
+| L0 → `atom`: the runtime's present module | `carriers.py` (`channel_of`, in a function), `clock_transport/service.py` (`DIAG_S`) → `atom.utils.clock` | W3 (D126) |
+| L0 → L3: the event loop's ATOM parts | `atom/utils/compass_loop.py` → `parity`, `run` (`fe_fastpaths`, the intake and relay terms `http_intake*`, `http_stream`, `relay*`, `stamp_router_conn`, `handoff`), `atom.model_engine` | W5 (D126) |
+| L2 → the roofline's shared code | `op_graph`, `op_work`, `capture/__init__` (`micro_batches`) and `accuracy` (`StepFallbackBackend`) → `step_roofline` | W9 (D129) |
+| L2 → the pricing root | `accuracy`, `capture/__init__` → `backends/__init__`'s re-exports | W10 (D129) |
+| L2 → ATOM's backend builders | `fit/{publish,samples}` → `run.step_grid` | W10 (D129) |
+| L2 → ATOM's step features | `step_labels`, `step_linear`, `step_linear_fit`, `fit/{host,host_blocks,samples}` → `launch_features`, `mono`; `fit/samples`, `capture/__init__` → `validate/bound._split` (ATOM's two-batch-overlap split) | W11 (D130) |
+| L2 → the record format | `fit/{host,host_blocks,samples,publish,steps}`, `calib/check` → `parity` (`served`, `client_run.RAW`, `busy`, `ARRIVALS`), `run` (`DP_WAKE`, `INTAKE_RECORD`, `LOCAL`, `TOKENIZER_RECORD`, `source_root`, `_file_digest`), `drive/identity.PTL_CHANGES`, `drive/aiter_jit`, `validate/runs` | W15 (D136) |
+| step and op plugins → each other | `step_labels`, `fit/host` → `flydsl_signature`; `fit/ops` ↔ `fit/{publish,samples}`; `capture/__init__` → `step_labels` | W15 (D136) |
+| L2 → ATOM's drivers and `atom` | `fit/ops` → `bench/ops`; `fit/steps` → `bench/measure`, `atom.config`; `fit/launch_pool` → `runner/pp_send`; `calib/deploy` → `drive/runfile`; `capture/__init__` → `capture/{driverless,forward}`, `run`; `capture/peers` → `atom.model_ops`, `atom.utils` | W16 (D136) |
+| L3 → L4 | `drive/record` (`OPS`), `validate/bound` (`refusing`) → `cli` | W16 (D136) |
+
+The event-loop row has no ignore line: `atom/utils/compass_loop.py` is outside every
+contract until W5 moves its engine-neutral part into `compass.core`, so no list can hold
+those imports, and W5's split, not a deleted line, removes them.
+L4 importing `compass.engines.atom` is allowed and has no row. `compass_harness` is
+outside the contracts; W4 removes its `atom` imports (D127).
+
+## D126. L0: the LP runtime, the event loop, the run file and lifecycle observers
+
+**What moves into L0.**
+
+| From | To |
+|---|---|
+| `atom/utils/clock.py` (`LPRuntime`, the wrapped sockets and queues) | `compass/core/runtime.py` |
+| the engine-neutral part of `atom/utils/compass_loop.py` (`CompassEventLoop`, `HttpChannel`) | `compass/core/loop.py` |
+| its ATOM parts (front-end fast paths, the intake and relay terms it reads from `run`, `stamp_router_conn`, the handoff references, `engine_core_mgr`, parity) | `compass/engines/atom/loop.py`, registered with the loop |
+| `atom/utils/time_shim.py`, `atom/utils/zmq_shim.py` | `compass/core/time_shim.py`, `compass/core/zmq_shim.py` (D128) |
+| `run.spec`, `run.ENV`, `run.CLOCK_ENV` (`atom/compass/run/__init__.py`) | `compass/core/runfile.py` |
+
+`atom/utils/clock.py` imports only `atom.compass.clock` today, and `compass_harness`
+needs exactly the runtime, the transport, the carriers and the run file (its
+`traffic_lp.py` and `transport.py`), so these are the core an engine-free process needs.
+`carriers.py` (`channel_of`) and `clock_transport/service.py` (`DIAG_S`), already L0,
+read the runtime at its present path and import it from `compass/core/runtime.py` in the
+same task. Leaving the runtime in `atom/utils` was rejected: the core would need ATOM
+installed, which A2 forbids. The environment variables keep their names (`ATOM_COMPASS_RUN`,
+`ATOM_COMPASS_CLOCK_ENDPOINT`): the CLI stays compatible.
+
+**LP lifecycle observers.** `LPRuntime.observe(event, fn)` registers `fn(runtime)` for
+one of three events: `start` (as the LP enters its run), `step` (before each step the owner
+takes) and `hand_in` (before the final hand-in of a client run's summary). Observers run
+in registration order; an observer's exception fails the run (fail fast). The four direct
+calls in `atom/compass/run/__init__.py` (`metrics.Sampler` with
+`metrics.sample_frontend` in `frontend`, `metrics.Sampler` in `engine`,
+`metrics.sample_engine` in `engine_loop`, `Sampler.final`) become one observer ATOM's
+adapter registers, and L0 no longer names Prometheus. *Rejected:* observers passed to
+`LPRuntime`'s constructor, which every constructing site would then have to know.
+
+**The recording authority.** Every run's step table, the one A4's and A5's digests read
+(D135), is recorded by the clock authority, so the recorder is L0's, beside
+`ClockAuthority`, for every engine. Today it is ATOM's: `run/__init__.py`'s
+`_RecordingAuthority`, over `detect/determinism.py`'s `StepTable`, hosted by ATOM's
+`frontend` or by `authority()` (`python -m atom.compass.run`), and
+`compass-engines-independent` keeps the MVP adapters off all three. The step table
+module becomes `compass/core/step_table.py` whole (D138), and the recorder splits:
+
+| Part | Holds | Goes to |
+|---|---|---|
+| engine-neutral | a row per grant and per release, a `frontend` LP's stop, the client runs' wall time, the finish, the step table written at each client run's end and at the finish | `compass/core/recording.py`: `RecordingAuthority(ClockAuthority)`, built from the run file, the channel table and members (D127) and the configuration header |
+| ATOM's | the source root it reads from `atom`, the hand-ins, the run and client-run summaries, and the header's input digests (a step grid's store, carried laws, an acceptance record) | a subclass in `compass/engines/atom/run/`, called at each client run's end and at the finish |
+
+`FRONTEND` and `TRAFFIC` join L0's channel vocabulary, and every adapter's topology names
+the LP of its HTTP server `frontend`, so a stop reads alike on every engine. The header's
+engine-neutral part, the run file less its per-run keys (`PER_RUN`), goes to
+`runfile.py`.
+
+ATOM's hosts are unchanged: its frontend co-hosts the authority in a single-instance run,
+and `python -m atom.compass.run` hosts it beside the engines otherwise. An MVP run's
+authority is its own process, `python -m compass.tools.authority --compass-run <run>
+--compass-clock-endpoint <endpoint>`, which `mvp.sh` starts before the engine as
+`deploy.sh` starts ATOM's: it builds L0's recorder over `compass.engines.topology(run)`,
+serves it, writes the out_dir's `authority_endpoint.txt`, and writes the step table at
+the finish. It sits in L4 because it reads the adapter's topology; the MVP processes
+reach it over the clock transport and import none of it. *Rejected:* each MVP adapter
+co-hosting the authority in its engine's API server as ATOM's frontend does, a hook in a
+process a separate one serves with none, which A6's hook maps would carry for nothing.
+
+## D127. LP topology comes from the adapter
+
+`compass/core/clock/channels.py` keeps the channel vocabulary (`Channel`,
+`ChannelTable`, `ReceiveMode`, `kind_of`, `DecodeLead`); the table builders that name
+ATOM's processes (`single_engine_table`, `prefill_decode_table`, `add_lmcache`,
+`add_mooncake_store` and their helpers) move to `compass/engines/atom/topology.py`.
+
+`compass.engines.topology(run)` reads the run file's `engine` (absent: `atom`, so every
+existing run file keeps working) and calls that adapter's `topology` module, which
+imports no engine. It gives the channel table and its members, the DP ranks the table's
+`#dp<r>` tags name (`run/__init__.py`'s `_members`, which moves with the builders), which
+the recording authority reads (D126). Every LP builds its table this way, the traffic LP
+in `compass_harness` included (today `compass_run.channel_table(run)`). The harness then
+imports only `compass` and `aiperf`, and its `pyproject.toml` depends on `compass`; the
+encoding ingress it prices (`ingress.py`) is a fitted law and sits in
+`compass/pricing/step/`.
+*Rejected:* the clock authority sending each LP its table when the LP binds, a protocol
+change to every LP for no gain.
+
+## D128. Clock hooks: runtime patching from a declared list, and a scan
+
+**The installer.** `compass.core.hooks.install(modules)` takes an adapter's declared
+mapping from module name to the names it hooks and, in each listed module's namespace,
+rebinds:
+
+- `time` to `compass.core.time_shim`, and every global bound to `time.time`,
+  `time.monotonic` or `time.perf_counter` (as `from time import monotonic` binds it) to
+  the shim's reader;
+- `zmq` to `compass.core.zmq_shim`, whose sockets and pollers are the runtime's wrapped
+  ones;
+- the asyncio loop factory the module starts its server with to
+  `compass.core.loop.CompassEventLoop`.
+
+A module already imported is patched at once; one not yet imported is patched right after
+its import, by a post-import hook. Without a run (`ATOM_COMPASS_RUN` unset) `install`
+returns at once, so a real run's modules are untouched. The shims behave as today's
+`atom/utils` ones: on a real clock read, the LP clock while a runtime is installed.
+*Rejected:* replacing `sys.modules["time"]` for the process, which reaches every library
+loaded in it and the reads that must stay real (the `DIAG_S` stall diagnostic).
+
+**The scan.** `compass/tools/clock_scan.py`, grown from `tests/compass/clock_source.py`,
+parses an engine's source tree and reports each real clock read that is outside the
+adapter's listed modules, or in a form the installer cannot reach (a default argument, a
+class attribute, `functools.partial`: the blind spots `clock_source.py` names), and not
+on the adapter's allow-list with its reason. It prints `UNHOOKED_TIME_READS=<n>`;
+`tests/compass/test_clock_source_lint.py` keeps its checks over ATOM by calling it.
+*Rejected:* a runtime trap on real clock reads, which sees only the paths a run executes.
+
+**ATOM moves to the same mechanism.** The ATOM lines that use `time_shim`, `zmq_shim`
+or a `clock` function (73 at `68b7adb8f`, about 30 files) go back to the standard library,
+and their modules join `compass/engines/atom/clock_modules.py`. What stays a source hook
+is what carries Compass semantics beyond a clock read: the run's context managers
+(`compass_run.frontend`, `engine`, `engine_loop`, `tokenizer`, `frontend_done`), the relay
+and reply queues, `charge`, `finish`, `idle`, `name_endpoints`, the `--compass-run` flags,
+the connector factory entry and the two runner qualnames in `atom/config.py`.
+`compass/engines/atom/HOOKS.md` lists them. Patching those too was rejected: a patch into
+ATOM's own functions breaks silently when the function changes, while a patched standard
+library name cannot.
+
+**What this revises in `01`.** D1's change 2 and D9's item 2, clock-read substitution at
+each business-logic site, become a rebinding at run time from the declared module list;
+D9's note that no ATOM class is monkeypatched at import holds for classes, while the
+installer now rebinds module globals; D1's detector (3), the clock-source audit, becomes
+the scan, its allow-list per adapter. #4810's Decision record settles all three ("Python
+components are patched at runtime from a declared module list, with a static scan"), and
+its first Ruling makes that record binding.
+
+**Native components.** A clock read in Rust or C++ is out of the installer's and the
+scan's reach, and gets a source change, as #4810 rules: in the engine's fork, listed in
+its `HOOKS.md` (A6), for vLLM and SGLang; in this repository for ATOM, whose native
+components keep their present treatment (atomesh off the virtual clock by `01` D7's flags,
+`parity/blocked.cpp` timing real HIP calls on a real run only).
+
+## D129. The backend registry and `build_backend`
+
+`compass/cost/registry.py` holds `BUILDERS: dict[str, Builder]` and
+`build_backend(run, deployment) -> CostBackend`. A builder is
+`(entry, deployment) -> CostBackend`; `entry` is the run file's value under the builder's
+key. `compass/pricing/__init__.py` registers `step_roofline`, `step_stub`, `step_linear`,
+`step_grid` and `op_graph`, each importing its plugin only when built. `build_backend`
+applies today's rules from `atom/compass/run/__init__.py`'s `runner`: one priced key, or
+`step_roofline: true` alone; `step_roofline: true` beside a key, and `step_grid` always,
+wrap it in `StepFallbackBackend` with the roofline.
+
+`compass/cost/deployment.py`'s `Deployment` is what a builder may read of the engine, as
+plain fields the adapter fills: TP, PP and the stage, DP and whether attention is
+data-parallel, the EP width, the walked `Module` list, the hidden size, the drafter, the
+P/D side, the machine spec and the feature provider (D130). A builder never sees an
+engine config.
+
+Today's two builders outside `backends/` become registered ones: `run/step_grid.py`
+`load` the `step_grid` builder in `compass/pricing/step/`, with the grid keys its callers
+read (`keyed`, `keyed_of`), and `run/__init__.py` `op_graph` the `op_graph` builder in
+`compass/pricing/op/`; what each reads of ATOM (the driverless arch install, the config)
+reaches it through `Deployment`. Every construction site then calls `build_backend`:
+`run/__init__.py` `runner` and `least_output_step`; `drive/run.py` `check`;
+`drive/lacking.py` `lacking`; `validate/__main__.py` `_op_graph` and `_grid`;
+`validate/bound.py` `backends`; `calib/columns.py`; `calib/engine.py`;
+`parity/recurrence.py` `priced`; `backends/accuracy.py` `run_accuracy`. A plugin imports
+what it needs from the defining module, never through `compass/pricing/__init__.py`,
+whose builders import every plugin: through it, one plugin would reach another.
+*Rejected:* entry-point discovery, which #4810 defers until an out-of-tree plugin exists.
+
+**L1 receives what L2 shared.** `step_roofline.Module` and the helpers `op_work` and
+`op_graph` import from `step_roofline` (`_reads`, `micro_batches`, `overlap`,
+`_index_scores`, `_sparse_products`, `_work`, `routing_rows`) move into
+`compass/cost/work.py`; `StepFallbackBackend` moves to `compass/cost/fallback.py`. Then
+no plugin imports another.
+
+**Readings without a store.** A run file may carry its `memory_readings` member, a path
+that exists today (`run/memory.py`, `carried_by`); `store` becomes optional when it does.
+Stage 1's Qwen3-8B TP1 member is taken once with `compass measure memory` on an MI308X
+node, checked in beside `roofline_nogpu.sh`, and marked `assumed` with that origin for
+every device it is used on. An analytical reading was rejected: nothing derives the
+driver and collective reserve.
+
+## D130. Step feature providers
+
+`compass/cost/features.py` holds the interface #4810 names, generalised from
+`backends/launch_features.py`'s `LaunchFeatures`:
+
+```python
+class FeatureProvider:
+    features: tuple[str, ...]          # what it declares; empty for the default
+    def install(self, runner) -> None  # before a recorded run's first step: watch its path
+    def recorded(self, runner) -> dict # the graphs the record names for the run
+    def observe(self, runner) -> dict  # on a real step: the path it took
+    def predict(self, view, graphs) -> dict  # on a simulated step, from its BatchView
+```
+
+`install` and `recorded` keep `LaunchFeatures`' contract: `parity/__init__.py`'s
+`StepRecording` calls both on a recorded run, and `parity/mono.py`'s `Recording` wraps a
+base provider's two with the mono plan. The registry is keyed by `(engine,
+architecture)`, and its default declares nothing. ATOM's providers (`DeepseekV41`,
+`DeepseekV4`, `Mono`, `LongContext`, `ShortLaunch`'s ATOM part), `backends/mono.py` and
+`parity/mono.py`'s `Recording` move to `compass/engines/atom/features.py`, and so does the
+two-batch-overlap split (`validate/bound.py` `_split`), ATOM's micro-batch feature, which
+`fit/samples.py` and `capture/__init__.py` then ask the provider for. The two features
+read off a view alone (`SHORT`, `LONG_CONTEXT`) stay with the step plugin.
+`BatchView.mono` goes: the step backends ask the deployment's provider for the mono route
+instead of the view carrying it. *Rejected:* a feature mapping on `BatchView`, the
+free-form extras field #4810 rules out.
+
+## D131. `BatchView`'s engine-neutral fields
+
+A checked-in script, `scripts/compass/rename_batchview.py`, renames the fields across
+`compass/` and `tests/` at once; its output is generated (#1196). The renames:
+
+| Today | Neutral name |
+|---|---|
+| `capture_rung` | `graph_rows` |
+| `moe_rows`, `draft_moe_rows` | `moe_routed_rows`, `draft_moe_routed_rows` |
+| `tbo_tokens` | `micro_batch_tokens` |
+| `kda` | `recurrent_state` |
+| `mono` | removed (D130) |
+
+The other fields already name what they count (`draft_*`, `group_*`, `dp_*`,
+`image_tokens`, `prefill_duty`, `skips_attention`) and stay. Keeping the old names as
+aliases was rejected: every field would answer to two names.
+
+## D132. The device schema, vendor-neutral, and an NVIDIA device
+
+In `compass/cost/spec/fields.py`:
+
+- `device.vendor` is required (`amd`, `nvidia`), and the existing device files gain it;
+- `device.software_pinned_to` becomes one field of kind map, `{name: version}`, at least
+  one entry, in place of the four required `rocm`, `aiter`, `rccl`, `torch` fields;
+  `artifacts/keys.py` keys on the whole map;
+- `interconnect.intra_node.pp.<carrier>.*` takes any carrier name a device file states,
+  in place of the fixed `rccl` and `gloo`; the engine names the carrier it sends on;
+- the arch tables in `capture/driverless.py` (`DEVICES`, `NAMES`, `PROPERTIES`,
+  `REVISIONS`) become optional device fields (`device.compute_units`,
+  `device.capability`, `device.product_name`, `device.properties.*`,
+  `device.revision`), and `capture` and `validate/project.py` read them from the spec.
+
+**The readers of the fixed pins and carriers**, each changed in the same task:
+
+| Reader | Reads | Change |
+|---|---|---|
+| `spec/fields.py` | `PINNED`, the four pin fields, the carrier loop over `rccl` and `gloo` | the map field and named carriers above |
+| `spec/layers.py` | writes each pin from an artifact key's `software_stack` and `torch` | writes the map's entries |
+| `artifacts/keys.py` `platform_of` and the machine key | the pins by `PINNED`, `torch` apart | the map, sorted by name; `torch` an axis only where stated |
+| `run/__init__.py` `with_aiter` | sets `software_pinned_to["aiter"]` | unchanged on a map; refuses a device without an `aiter` entry by name |
+| `drive/identity.py` `_stack` | rocm, aiter, rccl and torch from the process | unchanged: ATOM's stack on an AMD card, written as the map's entries |
+| `report/html.py` `_stack` | the pins as a mapping | none |
+| `runner/pp_send.py`, `runner/overrides.py`, `parity/recurrence.py` | `rccl` and `gloo` as the carriers ATOM sends on | read `interconnect.intra_node.pp.<carrier>` for the carrier named; a device file without it refuses the PP run by name |
+| `drive/pp_probe.py` | probes `rccl` and `gloo` | unchanged: it measures ATOM's two carriers on an AMD node |
+
+**The roofline keeps its terms.** The per-format derates (`device.compute.derate.<format>`,
+`device.memory.derate`), the bandwidth curve (`device.memory.bandwidth_curve`) and the
+kernel floor (`device.kernel_floor_s`) stay as they are and are stated in `h100.json` too,
+each `datasheet` or `assumed`; no per-op-class constant is added (#4810).
+
+`compass/cost/devices/h100.json` states H100 SXM's datasheet values, each `datasheet`
+with its source. *Rejected:* an NVIDIA schema beside the AMD one, two schemas for one
+question.
+
+**An engine on a device it does not build for.** ATOM's meta build asks aiter's arch
+probes, which the simulated runner answers with the device's arch
+(`runner/overrides.py`, `simulated_arch`). On a device whose vendor ATOM does not build
+for, the run file states `build_arch`, the arch ATOM builds at; without it the run
+refuses by name, and the run's summary reports it. A8 then prices ATOM's Qwen3-8B
+module list on H100. *Rejected:* refusing a non-AMD device in ATOM, which A8 could not
+pass (*Low confidence*).
+
+**Stage 1's probes.** `compass measure device` and `compass measure memory` ship in stage 1
+as optional probes (#4810): a stage-1 run takes `assumed` readings and derates from its
+data files without them (D129), and a probe's reading replaces an `assumed` one where a
+user runs it.
+
+## D133. The engine adapter interface
+
+`compass/engines/__init__.py`:
+
+```python
+@dataclass(frozen=True)
+class EngineAdapter:
+    name: str
+    topology: Callable[[dict], tuple[ChannelTable, dict | None]]  # run file -> LP channels, members (D127)
+    clock_modules: Mapping[str, tuple[str, ...]]       # module -> hooked names (D128)
+    install: Callable[[str], None]                     # process role -> runner replaced
+    project: Callable[..., BatchView]                  # scheduled batch -> BatchView
+    walk: Callable[..., list[Module]]                  # meta model -> Modules
+    features: Mapping[str, FeatureProvider]            # architecture -> provider (D130)
+    metrics: Callable | None = None                    # the Metrics stage's sampler
+    kv_connector: str | None = None                    # stage 2's connector module
+
+def adapter(name: str) -> EngineAdapter: ...           # imports compass.engines.<name>
+```
+
+Every part #4810 lists has a field; the frozen dataclass refuses an adapter missing one.
+The optional two stay `None` in the MVP adapters (the Metrics stage and stage 2 are out
+of scope). *Rejected:* an abstract base class each adapter subclasses, which checks
+nothing until a method is called.
+
+The contract each part keeps, so an adapter is held to it rather than to ATOM's code:
+
+- **install** replaces the engine's model runner for the process role it is called in:
+  the model is built on the meta device, no weight byte is read, no device is touched
+  (principle 2); the readings the engine's own KV sizing takes are substituted from the
+  run's `memory_readings`, its arithmetic run unchanged (`03` D14); each forward returns
+  a correctly shaped output and charges the backend's seconds on the LP clock.
+- **project** reads the integers off the engine's scheduled batch into a `BatchView`
+  (D131), one row a request.
+- **walk** matches the engine's layer types (linear, fused MoE, attention, embedding,
+  norm), never its model classes, to L1 `Module`s; a layer with parameters it does not
+  match refuses the run by its class name.
+- **topology** declares the engine's processes as LPs over L0's constructs; DP2 needing
+  an L0 change means the seam is wrong, and is escalated (#4810).
+
+`compass/engines/atom/__init__.py` builds ATOM's `ADAPTER` from what exists:
+`topology.py`, `clock_modules.py`, the runner seam (`runner/model_runner.py`,
+`run.runner`), `runner/projection.py` `batch_view`, `run/modules.py` `walk`, and
+`features.py`.
+
+## D134. The vLLM and SGLang MVP
+
+**Scope** (#4810): Qwen3-8B; TP1, TP2, DP2 x TP1; one instance serving online, driven by
+`compass_harness`; each engine's defaults; the step roofline; no speculative decoding,
+PD, EP or quantization.
+
+**Images and branches**, read 2026-12-14:
+
+| Engine | Release | Image, pinned by digest | Fork branch `compass` cut from |
+|---|---|---|---|
+| vLLM | v0.35.0 (2026-12-08) | `vllm/vllm-openai-rocm:v0.35.0@sha256:6735b43d690efc66934ccd55485913b68350de626b832b07cd27f53763256ea7` | `v0.35.0` |
+| SGLang | v1.0.0 (2026-12-04) | `lmsysorg/sglang:v1.0.0-rocm724-mi30x@sha256:b1284dbf87da3bbdc38937d84d19e4dbe8d2da1247496ccc9ee3d7401b17ed9b` | `v1.0.0` |
+
+`rocm/vllm` was rejected: its newest image carries vLLM 0.32.0. Both images exist, which
+settles #4810's first open fact; its second, Qwen3-8B serving on both ROCm builds, is
+settled by the first real run (`mvp_compare.sh`), and a failure is escalated. A branch
+`compass` is cut only when the first change is needed.
+
+**Loading.** vLLM: a `vllm.general_plugins` entry point installs the hooks, a
+`vllm.platform_plugins` entry point declares the run's device without a driver, and
+`--worker-cls` names the compass worker. SGLang: a `sglang.srt.plugins` entry point
+installs the hooks and replaces the runner; where it does not reach a process SGLang
+starts, a one-line import in the fork does, listed in `HOOKS.md`. Every entry point
+returns at once without a run, and ATOM's own entry points in those groups are absent
+from the engine images. *Rejected:* fork edits first, which would grow the hook map A6
+audits.
+
+**Packages.** `compass/engines/{vllm,sglang}/`: `__init__.py` (`ADAPTER`),
+`plugin.py`, `topology.py`, `clock_modules.py`, `runner.py`, `project.py`, `walk.py`,
+`HOOKS.md`. The entry points are in `compass/pyproject.toml`.
+
+**DP2.** vLLM's data-parallel engines with their coordinator, and SGLang's controller
+with its schedulers, are declared in each `topology.py` over L0's DP-group and
+independent-LP constructs. An adapter needing an L0 change stops and escalates.
+
+**Containers.** `scripts/compass/acceptance/mvp_env.sh <engine>` starts the pinned
+image with no GPU device, installs `compass` and `compass_harness` editable from the tree
+and aiperf at the harness's pinned commit.
+
+## D135. The acceptance scripts
+
+All under `scripts/compass/acceptance/`, each exiting with the code it prints:
+
+| Script | Item | Prints |
+|---|---|---|
+| `standalone.sh` | A2 | `STANDALONE_RC=<rc>` |
+| `roofline_nogpu.sh [--device D]` | A4, A8 | `ROOFLINE_NOGPU_RC=<rc> DIGESTS_EQUAL=<0/1>` |
+| `mvp.sh <engine> <tp1/tp2/dp2>` | A5 | `MVP_RC=<rc> DIGESTS_EQUAL=<0/1> UNHOOKED_TIME_READS=<n>` |
+| `mvp_compare.sh <engine> <config>` | A7 | simulated and real TTFT, TPOT, throughput side by side |
+
+A digest is the sha256 of the step table `compass/core/step_table.py` builds from a run
+and the recording authority writes for every engine (D126). It holds virtual time and no
+wall time; two runs of one run file are equal
+when their digests are. Hashing a run's output files was rejected: they carry wall
+stamps. `mvp.sh` takes `UNHOOKED_TIME_READS` from `compass.tools.clock_scan` over the
+engine's installed sources. `standalone.sh` imports every module under `compass.core`,
+`compass.cost` and `compass.pricing` with `pkgutil.walk_packages` and checks
+`sys.modules` for `atom`.
+
+## D136. The five cycles, and every upward edge out of L2
+
+#4810 names five module-level cycles: fit with bench, drive and validate; drive with
+validate; validate with report. Under D124's placement the three of `fit` cross from L2
+upward, beside `calib` and `capture`: D125's rows for W15 and W16, below. The other two
+cross no layer, so `compass-layers` does not see them: drive/validate stays inside
+`engines/atom`, validate/report inside `tools`. W31 breaks both (*The two cycles inside
+a layer*, below).
+
+**Every upward edge out of L2.** Each shared helper moves to the lowest layer that holds
+its inputs, with a name that says what it does; what an L2 module reads of ATOM itself
+becomes an argument.
+
+| D125 class | Helpers | To | Task |
+|---|---|---|---|
+| the record format | `parity`: `served.served`, `client_run.RAW`, `busy`, `ARRIVALS`; `run`: `DP_WAKE`, `INTAKE_RECORD`, `LOCAL`, `TOKENIZER_RECORD`, `source_root`, `_file_digest`; `drive.identity.PTL_CHANGES`, `drive.aiter_jit`; `validate.runs`: `SIDES`, `deployment_side`, `named_by_prefill`, `prefill_join` | `compass/cost/records.py`, the names and readers of what a recorded run writes; the L3 writers and the L4 readers import it | W15 |
+| step and op | `flydsl_signature`; `step_labels.group_dummies`, `group_peaks`; `fit.samples.run_fields`, `fit.publish.conditions`, `ranks` | `compass/cost/flydsl_signature.py`; the grouping to `cost/records.py`; the publishing both plugins share to `cost/artifacts` | W15 |
+| ATOM's drivers | `bench.ops`: `_split`, `exchange`, `exchange_at`, `routed_rows`, `signature`, `DP_GROUP`, `_dependent`, `_launched`; `bench.measure`: `read_inputs`, `grid_plan`, `measurement_key`, `view_of`, `_span` | the op plugin (`pricing/op/exchange.py`); `cost/records.py`, since they read a measurement's files | W16 |
+| ATOM's drivers and `atom` | `fit/steps.py`'s `get_hf_config`; `capture/peers.py`'s MoE backend and two-batch-overlap reads; `capture/__init__.py`'s `run.atom_source`, `atom_text`, `host_cpu` and its `capture.{driverless,forward}` calls; `fit/launch_pool.py`'s `runner.pp_send.ipc_constants`; `calib/deploy.py`'s `drive.runfile._engine_args` | an argument the caller passes: the ATOM adapter, or the CLI entry through it, reads ATOM and hands the value down | W16 |
+| L3 → L4 | `cli.OPS`; `cli.refusing` | `OPS` to `engines/atom/drive/record.py`; `refusing` to `compass/cost/refusal.py`, catching a `Refusal` base that `ArtifactRefusal`, `SpecRefusal` and `GpuRefusal` subclass | W16 |
+
+*Rejected:* leaving a helper where it is and importing it upward inside a function, as
+several do today: import-linter counts a function-level import like a module-level one,
+so the edge stays in the ignore list and A1 is never met.
+
+**The two cycles inside a layer** (W31,
+[Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7703218751)).
+
+- drive/validate, in `engines/atom`: `drive/run.py` imports `validate.bound`'s `_split` and
+  `_build`, `drive/lacking.py` its `walked`, `drive/sweep_plan.py` its `_split`, and
+  `validate/bound.py` imports `drive.runfile`. `_split` goes to ATOM's feature provider
+  (W11, D130). `_build` and `walked`, ATOM's meta build and the walk over it, go to
+  `compass/engines/atom/run/modules.py` beside `walk`, the adapter's walker (D133). Then
+  `drive` imports nothing of `validate`, and `compass-drive-not-validate` keeps it so.
+  *Rejected:* `validate/bound.py` moved into `drive/`, which hides the cycle inside one
+  subpackage and files the bound check under a name that does not say what it is.
+- validate/report, in `tools`: `validate/__main__.py` imports `report.html`, and report's
+  `html`, `ops`, `prometheus` and `kv_receive` import `validate.runs` (`sides`,
+  `CLIENT_RUN`, `EXPORT`) and `validate.curves`. Those three names name a run's files and
+  go to `compass/cost/records.py` with W15's other `validate.runs` names;
+  `validate/curves.py`, the curves a report draws, becomes `compass/tools/report/curves.py`,
+  which `validate` and `advice` import there. Then `report` imports nothing of `validate`,
+  and `compass-tools-acyclic` keeps every sibling under `compass.tools` acyclic, the only
+  sibling cycle there at `e9e71dc48` being this one. *Rejected:* `report/html.py` moved
+  into `validate`, which files the report a run writes (`python -m
+  atom.compass.report.html`) under validation, and `advice/dashboard.py` would read it
+  there.
+
+**What stays cyclic.** Inside `engines/atom`, `run`, `runner`, `kv`, `parity` and `bench`
+still import each other after W31 and D138's split: `run` builds the runner and the KV
+connectors, and `runner/overrides.py`, `kv`, `parity/runner.py` and `bench/ops.py` call
+back into `run`. No task of #4814 owns it: #4810 names five cycles, the Ruling above gives
+a task to drive/validate alone, and the cycle is one adapter's own structure, which no
+contract of A1 reads. [#4834](https://github.com/jgong5/ATOM/issues/4834) tracks it, in
+the backlog.
+
+## D137. The RFC
+
+`compass/RFC.md`, written for ATOM's upstream maintainers, after A5 and A7 have results.
+Its outline: the problem and what Compass answers; the five layers and their contracts;
+the three extension points; the engine adapter interface with the ATOM, vLLM and SGLang
+adapters as its evidence; stages 1 to 4 and the Metrics stage; stage 1 cut into 3 to 6
+PRs, each with its file set and line estimate at the commit it cites; A5's and A7's
+results linked. Stage 1's cut ships `compass measure device` and `compass measure memory`
+as optional probes beside the `assumed` data files (#4810, D132). A design topic was
+rejected as its home: its readers are upstream's, not this design set's.
+
+## D138. The split of the tool modules that run ATOM
+
+The move sends 44 tool modules to `engines/atom/` whole (D124); the
+[Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7703218751) has
+each split into an ATOM part that stays and engine-neutral parts in `compass/tools/` or
+lower (#4832). The rule decides per top-level definition, so a script computes it:
+`scripts/compass/split_census.py`, which W28 adds, prints each module's definitions by
+part and destination, the named result of #4832's tasks.
+
+**What is ATOM's.** #4832's census rule, made exact. A top-level definition (a function,
+a class, or a name assignment) is ATOM-bound when it imports `atom` outside the four L0
+shims, reads a name bound from `atom` or from a fixed-L3 module (`run`, `runner`, `kv`,
+`admit_params`, `launch_features`, `mono`, `capture.{driverless,forward}`), or reads an
+ATOM-bound definition, in its module or another. A read is a bare name, or an attribute
+chain off an imported module.
+
+**What reads a definition.** The package's code that reads it: a definition, or
+module-level code, which stays with its module's ATOM part where there is one. Two
+readers show no import, and the script counts both. The CLI's `importlib` dispatch reads
+the `main` of each module `cli.COMMANDS` names. `python -m` runs a module's
+`if __name__ == "__main__":` block, which reads what it calls and goes with the part it
+calls into: the ATOM part when it reads anything ATOM-bound, else the tools part. A reader
+one of #4814's tasks adds counts as one the tree has: D126's recorder reads
+`detect/determinism.py`, the only such reader in this design. Tests and scripts are not
+readers; they follow the code they name (*Old names*, below).
+
+**Cohesion settles the definitions free of ATOM** (agent-team `principles.md`, *High
+cohesion, low coupling*: what changes together lives together). One the ATOM part reads
+and nothing else does (each reader an ATOM-bound definition, a fixed-L3 module, or another
+definition staying by this rule) changes only with the ATOM part, so it stays with it.
+That keeps what #4832 names as free of `atom` yet not engine-neutral: `parity/busy.py`'s
+walk over ATOM's kineto trace and `bench/window.py`, a mixin of ATOM's runner, are read
+only by ATOM's parts. `drive/gpu.py`'s rocm-smi reads are AMD's, not ATOM's:
+engine-neutral and vendor-bound, like `drive/pp_probe.py`'s carriers (D132). Every other
+definition free of ATOM leaves `engines/atom`, one no reader reaches included, since
+nothing ties it to ATOM. #4810's deletion test is not this rule's basis: it asks whether
+a module earns its keep, not which part a definition belongs to. *Rejected:* every
+definition free of ATOM leaving, as #4832's census counts it: a helper only the ATOM part
+calls would sit below it with no other reader, a seam with one side.
+
+**Where a leaving definition goes.** Imports only go down, so:
+
+1. One an L0 to L2 module reads goes where D136 sends it, in W15 or W16, or, for the step
+   table, where D126 does, in W32.
+2. One the ATOM part also reads, or one such a definition reads, goes below L3:
+   `compass/cost/records.py` (D136's) for the names and readers of the files a run
+   writes; `compass/cost/node.py` for the node a real run measures on (its GPUs and KFD
+   holders, its software stack and JIT library, a measured process's stop);
+   `compass/cost/extrapolation.py` for the tally of what a run's cost sources priced past
+   their support, which a run's summary prints. `bench/ops.py`'s
+   collective names go with D136's exchange to `compass/pricing/op/exchange.py`, and
+   `drive/reuse.py`'s cost-accuracy `GATE` to `compass/pricing/step/accuracy.py`.
+3. Any other goes to `compass/tools/<subpackage>/<module>.py`, beside that subpackage's
+   L4 modules.
+
+An ATOM part that would hold name assignments alone sends them with its module's L1 part.
+L1 imports a third-party module beyond torch inside the function that reads it (`triton`
+in the JIT library), since A2 imports every `compass.cost` module with torch alone.
+
+**How the parts reach each other** (scenario 12). A neutral part reads nothing of the ATOM
+part: a definition that did would be ATOM-bound. The ATOM part imports its L1 part, the
+CLI and the L4 tools that run ATOM import the ATOM part, and no L3 module imports an L4
+part, which `compass-layers` checks.
+
+**Old names.** Each split task adds alias entries (D124): an old module name resolves to
+the part holding the module's entry point, its `__main__` block or the `main` the CLI
+dispatches to, so `python -m` and the CLI still run it by that name; a module with
+neither resolves to its ATOM part where there is one, else its tools part, else its L1
+part. Where that part imports the L1 definitions it reads at module level, an old
+`from atom.compass.<module> import <name>` of those still works. Any other moved
+definition, and a patch target on one, has no alias: the task rewrites those test and
+script lines to the new module, import lines and patch targets only, as #4810's second
+Ruling has tests and scripts change names in the task that touches their layer.
+
+**The parts at `e9e71dc48`**, in definition lines. These modules keep every definition:
+`bench/{engine,ragged,ranks,replay,routing,window}`, `detect/scenario`,
+`drive/{lacking,measure_memory,memory_runner,on_arch,rapidserve_memory_runner,record,run,runfile,shard_headers,sweep,sweep_plan}`,
+`parity/{busy,holds,mono,replay,runner,traffic,writes}` and `validate/bound` (less what
+W11 and W31 move). `parity/traffic` is whole because its `__main__` block calls `Traffic`,
+which is ATOM-bound, and only that block, `Traffic` and `drive/sweep.py`'s ATOM part read
+the rest. The others:
+
+| Module | Stays | Leaves, to |
+|---|---|---|
+| `advice/check` | 962 | `REUSE`, `STATES`: `records` |
+| `bench/measure` | 551 | `_digest`, `_kind`, with W16's `measurement_key`, `_span`, `grid_plan`, `view_of`, `VIEW`: `records` |
+| `bench/ops` | 4565 | `_specs`, `_values`, `_mori_counts`, `_dtype`, `COLLECTIVES`, `GATHERV`, with W16's `exchange` helpers: `pricing/op/exchange.py` |
+| `detect/determinism` | none | all: `core/step_table.py` (D126) |
+| `drive/aiter_jit` | 57 | `_roots`: `node` |
+| `drive/bundle` | 577 | `recorded_platform`: `tools/drive/bundle.py` |
+| `drive/clock_pair` | none | `FILE`, `node`, `Offsets`, `read`: `records`; the `pair` command, `main` and the rest: `tools/drive/clock_pair.py` |
+| `drive/gpu` | 61: `quiet`, its preflight | `smi`, `hip_visible`, `kfd_pid`, `add_gpu_flag`, `GpuRefusal`, `KFD` and their helpers: `node`; `smi_gpus`: `tools/drive/gpu.py` |
+| `drive/identity` | 73: `identity`, `ptl_changes`, `phase`, `clock_ns` | `_stack`, `_device`, `_ptl`, `_model`, `_commit`, `PCI`, `BRAND`, `MODELS`, `AITER_ABBREV`: `node`; W15's `PTL_CHANGES`: `records` |
+| `drive/jit_cache` | none | `library`, `restore`, `save`, `stack_key`, `RULES` and their helpers: `node`; `main`: `tools/drive/jit_cache.py` |
+| `drive/reuse` | 316 | `GATE`: `pricing/step/accuracy.py` |
+| `drive/serve` | 273 | `RUN_JSON`: `records`; `POLL_S`, `STOP_GRACE_S`, `_stop_signals`, `_stop`, `_kfd`, `_live`: `node`; `DEPLOY_PORTS`: `tools/drive/serve.py` |
+| `parity/__init__` | 683 | `TRANSFERS`, `ROUTES`, `read`, `prefill_transfer_ids`, with W15's `ARRIVALS`: `records`; `compare`, `compare_routes`, `transfers`, `TIMESTAMPS`, `_request_ranks`: `tools/parity/__init__.py` |
+| `parity/blocked` | 33: `Blocked`, `loaded` | `LIBRARY`: `node`; `build`, `SOURCE`, with `blocked.cpp`: `tools/parity/blocked.py` |
+| `parity/client_run` | none | `response_id`, with W15's `RAW`: `records`; the export writer (`write`, `records`, `arguments`, `given` and their names): `tools/parity/client_run.py` |
+| `parity/served` | none | all, W15's `served` and what it reads: `records` |
+| `report/extrapolation` | none | `of_run` and its tally, `FIELD`, `REFUSED`: `cost/extrapolation.py`; `main`, `USAGE`: `tools/report/extrapolation.py` |
+| `report/split` | 331 | `FILE`, `STEPS`, `_side`: `records` |
+
+The task's script recomputes the table at its own base: W15 and W16 change what L2 reads,
+so a definition such as `parity/busy.py`'s `floored`, ATOM-bound today only through
+`capture`'s ATOM reads, leaves with W15. `bench/runner.py`, which the move leaves in L4
+since nothing imports it by name, is ATOM's: a subclass of ATOM's recording runner that
+`bench/engine.py` names by qualname, the runner part of the adapter (D133). W30 moves it to
+`engines/atom/bench/`.
+
+**The tasks** cut #4832 under `split_loc` by subpackage: W28 drive (with the script and
+`node`), W29 parity, W30 bench, report and advice; W31 takes the two cycles
+(D136); W32 takes `detect/determinism` with the recorder (D126). Each moves definitions
+without changing them, so its tests are the existing ones, their import lines rewritten,
+plus W28's test of the script.
+
+---
+
+## Simpler alternative
+
+**Keep `atom.compass`, add vLLM and SGLang adapters beside ATOM's, and move nothing.**
+It is far less churn: no move, no alias, no contracts. It fails A1 and A2: the core
+cannot be installed or imported without ATOM, because `import atom` loads
+`atom.plugin.sglang` (#4810), and nothing machine-checks a layer. It also fails #4810's
+Decision record, which rules the top-level package.
+
+**Move flat, without layers.** One `git mv` and a prefix alias. It fails A1 until a
+second rename of most files, the double conflict D124 avoids.
+
+**Leave the 44 tool modules whole in the ATOM adapter.** No W28 to W30. It fails the
+[Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7703218751), which
+has each split.
+
+## Low confidence
+
+- **D132: `build_arch` for ATOM on H100.** A8 checks `roofline_nogpu.sh --device h100`,
+  and A4 defines that script as ATOM's. Pricing ATOM's module list on a device ATOM does
+  not run on reads A8 as a test of the device schema, which is what A8's text checks.
+
+## Dependencies
+
+No spike or sync issue. #4810's open facts: the ROCm images exist (D134, read
+2026-12-14); Qwen3-8B on both engines is settled by the first real run, inside
+`mvp_compare.sh`'s task.
+
+---
+
+## Summary
+
+**Deliverable.** A top-level `compass/` package in five layers, its own distribution,
+machine-checked by the import-linter contracts D125 lists; ATOM running on it through
+an adapter, with stage 1 running without a GPU; vLLM and SGLang MVP adapters on the same
+interface; a vendor-neutral device schema with H100; the RFC.
+
+**Scope.** #4814's Scope: the move of all of `atom/compass`, the registry, feature
+providers and observers, ATOM's clock migration, the two MVP adapters with their scans
+and hook maps, the device schema and H100, the RFC, and the split of the tool modules that
+run ATOM into ATOM and engine-neutral parts (#4832, D138), with #4810's five cycles
+removed (D136).
+
+**Non-goals.** #4814's Non-goals; and in this design: moving the design documents;
+splitting `kv/` into stage 2's layers; renaming the `ATOM_COMPASS_*` variables; the
+import cycle inside the ATOM adapter ([#4834](https://github.com/jgong5/ATOM/issues/4834),
+backlog, D136).
+
+**Acceptance.** A1 to A9 of #4814, each delivered by the task the table names. A1's
+`lint-imports` lists A1's contracts and the others D125 adds, every one kept, so the
+briefs of W2, W20, W22, W27 and W31 name every contract D125 lists; #4832's exit criteria
+name A1's.
+
+### Work breakdown
+
+Estimates are `line_count.py` code lines; moved lines weigh a quarter; a script's
+generated output counts as generated data (#1196, #4810's second Ruling).
+
+| # | Task | Layer | File set | Code / test | Items | Depends on |
+|---|---|---|---|---|---|---|
+| W1 | Move-only PR and the alias | all | `scripts/compass/move_compass.py`, `compass/**` (moved), `atom/compass/__init__.py`, `pyproject.toml`, the rewritten paths, `tests/compass/test_compass_alias.py` | 350 / 80 | A3 | this design |
+| W2 | Layer contracts with their ignore lists, and the task gate's rule | all | `pyproject.toml` `[tool.importlinter]` (`compass-layers`, `compass-no-atom`, `compass-pricing-independent`, `compass-engines-independent`), `scripts/compass/layer_ignores.py`, `scripts/compass/cpu_gate_aiperf_deps.txt`, `scripts/compass/gate_targeted.sh`, `tests/compass/test_layers.py`, `tests/compass/test_gate_targeted_layers.py` | 150 / 80 | A1 | W1 |
+| W3 | L0 runtime and lifecycle observers | L0 | `compass/core/runtime.py` (from `atom/utils/clock.py`), `atom/utils/clock.py` (alias), `compass/core/carriers.py`, `compass/core/clock_transport/service.py`, `compass/engines/atom/run/{__init__,metrics}.py`, `tests/compass/core/test_observers.py` | 500 / 120 | A2 | W2 |
+| W4 | Run file and topology from the adapter | L0, L3 | `compass/core/runfile.py`, `compass/core/clock/channels.py`, `compass/engines/atom/topology.py`, `compass/engines/atom/run/__init__.py` (`channel_table`, `_members`), `compass/engines/__init__.py` (`topology`), `compass_harness/**`, `tests/compass/core/test_topology.py` | 300 / 80 | A2 | W2 |
+| W5 | L0 event loop | L0, L3 | `compass/core/loop.py` (from `atom/utils/compass_loop.py`), `compass/engines/atom/loop.py`, `atom/utils/compass_loop.py` (alias), `tests/compass/core/test_loop_split.py` | 1000 / 60 | A2 | W3 |
+| W6 | Clock hook installer and shims | L0 | `compass/core/{hooks,time_shim,zmq_shim}.py`, `atom/utils/{time_shim,zmq_shim}.py` (aliases), `tests/compass/core/test_hooks.py` | 350 / 200 | A5 | W3 |
+| W7 | Clock scan tool | L4 | `compass/tools/clock_scan.py` (from `tests/compass/clock_source.py`), `tests/compass/clock_source.py`, `tests/compass/test_clock_scan.py` | 350 / 120 | A5 | W6 |
+| W8 | ATOM on the hook mechanism | L3 | the ATOM files importing `time_shim`/`zmq_shim` or calling `clock.now`, `compass/engines/atom/{clock_modules.py,HOOKS.md}`, `tests/compass/test_atom_clock_modules.py` | 450 / 100 | A3 | W7 |
+| W9 | L1 work, `Module` and the fallback | L1, L2 | `compass/cost/{work,fallback}.py`, `compass/pricing/roofline/step_roofline.py`, `compass/pricing/op/{op_graph,op_work}.py`, `compass/pricing/op/capture/__init__.py`, `compass/pricing/step/accuracy.py` | 250 / 40 | A1 | W2 |
+| W10 | Backend registry, `Deployment`, readings without a store | L1, L2, L3, L4 | `compass/cost/{registry,deployment}.py`, `compass/pricing/__init__.py`, `compass/pricing/step/step_grid_load.py` (from `run/step_grid.py`), `compass/pricing/op/op_graph.py` (the builder from `run.op_graph`), `compass/engines/atom/run/{__init__,memory,step_grid}.py`, `compass/engines/atom/drive/{run,lacking}.py`, `compass/engines/atom/validate/bound.py`, `compass/tools/validate/__main__.py`, `compass/pricing/step/calib/{columns,engine}.py`, `compass/tools/parity/recurrence.py`, `compass/pricing/step/accuracy.py`, `compass/pricing/step/fit/{publish,samples}.py`, `compass/pricing/op/capture/__init__.py`, `tests/compass/test_registry.py` | 750 / 150 | A4 | W9 |
+| W11 | Step feature providers | L1, L2, L3 | `compass/cost/features.py`, `compass/engines/atom/features.py` (from `launch_features.py`, `mono.py`, `parity/mono.py`'s `Recording`, `validate/bound.py`'s `_split`), `compass/engines/atom/parity/{__init__,mono}.py`, `compass/engines/atom/validate/bound.py`, `compass/pricing/step/{step_linear,step_labels,step_linear_fit}.py`, `compass/pricing/step/fit/{host,host_blocks,samples}.py`, `compass/pricing/op/capture/__init__.py`, `compass/engines/atom/runner/projection.py`, `tests/compass/test_feature_providers.py` | 700 / 120 | A1 | W10 |
+| W12 | `BatchView`'s neutral fields | L1 | `scripts/compass/rename_batchview.py`, `compass/cost/shape.py`, the renamed uses | 250 / 0 | A1 | W11 |
+| W13 | Vendor-neutral device schema | L1, L3 | `compass/cost/spec/{fields,layers,machine}.py`, `compass/cost/artifacts/keys.py`, `compass/cost/devices/*.json`, `compass/engines/atom/capture/driverless.py`, `compass/tools/validate/project.py`, `compass/engines/atom/run/__init__.py` (`with_aiter`), `compass/engines/atom/runner/{pp_send,overrides}.py`, `compass/tools/parity/recurrence.py`, `tests/compass/test_spec_vendor.py` | 500 / 150 | A8 | W2 |
+| W14 | Engine adapter interface and ATOM's adapter | L3 | `compass/engines/__init__.py` (`EngineAdapter`, `adapter`), `compass/engines/atom/__init__.py`, `compass/engines/atom/runner/overrides.py` (`build_arch`), `tests/compass/test_engine_adapter.py` | 300 / 100 | A4, A8 | W4, W6, W11, W13 |
+| W15 | The record format in L1; step and op independent | L1, L2, L3, L4 | `compass/cost/{records,flydsl_signature}.py`, `compass/cost/artifacts/` (the shared publishing), `compass/pricing/step/fit/{host,host_blocks,samples,publish,steps}.py`, `compass/pricing/step/calib/check.py`, `compass/pricing/step/step_labels.py`, `compass/pricing/op/fit/ops.py`, `compass/pricing/op/capture/__init__.py`, the writers and readers in `compass/engines/atom/{parity,run,drive}/` and `compass/tools/validate/runs.py`, `tests/compass/test_records.py` | 500 / 80 | A1 | W11 |
+| W16 | L2 free of ATOM's drivers; the CLI's two edges | L1, L2, L3, L4 | `compass/pricing/op/exchange.py` (from `bench/ops.py`), `compass/pricing/op/fit/ops.py`, `compass/pricing/op/capture/{__init__,peers}.py`, `compass/pricing/step/fit/{steps,launch_pool}.py`, `compass/pricing/step/calib/deploy.py`, `compass/engines/atom/bench/{ops,measure}.py`, `compass/engines/atom/drive/{record,runfile}.py`, `compass/engines/atom/validate/bound.py`, `compass/cost/refusal.py`, `compass/tools/cli.py`, `tests/compass/test_refusal.py` | 450 / 60 | A1 | W14, W15 |
+| W17 | The compass distribution | all | `compass/pyproject.toml`, `compass_harness/pyproject.toml`, `scripts/compass/acceptance/standalone.sh` | 150 / 0 | A2 | W5, W8, W12, W16 |
+| W18 | Stage 1 with no GPU, and H100 | L1, L4 | `scripts/compass/acceptance/roofline_nogpu.sh`, its run templates and readings file (one `measure memory` on MI308X), `compass/cost/devices/h100.json` | 250 / 0 | A4, A8 | W14, W17 |
+| W19 | MVP containers | L4 | `scripts/compass/acceptance/mvp_env.sh` | 150 / 0 | A5 | W17 |
+| W20 | vLLM adapter: plugins, device, topology, hooks | L3 | `compass/engines/vllm/{__init__,plugin,topology,clock_modules}.py`, `HOOKS.md`, `compass/pyproject.toml` entry points, `pyproject.toml` (`compass.engines.vllm` in `compass-no-atom`), `tests/compass/engines/test_vllm_topology.py` | 600 / 120 | A5, A6 | W18, W19 |
+| W21 | vLLM adapter: runner, projection, walker | L3 | `compass/engines/vllm/{runner,project,walk}.py`, `tests/compass/engines/test_vllm_walk.py` | 700 / 150 | A5 | W20 |
+| W22 | SGLang adapter: plugins, device, topology, hooks | L3 | `compass/engines/sglang/{__init__,plugin,topology,clock_modules}.py`, `HOOKS.md`, `compass/pyproject.toml` entry points, `pyproject.toml` (`compass.engines.sglang` in `compass-no-atom`), `tests/compass/engines/test_sglang_topology.py` | 600 / 120 | A5, A6 | W18, W19 |
+| W23 | SGLang adapter: runner, projection, walker | L3 | `compass/engines/sglang/{runner,project,walk}.py`, `tests/compass/engines/test_sglang_walk.py` | 700 / 150 | A5 | W22 |
+| W24 | The MVP check | L4 | `scripts/compass/acceptance/mvp.sh` | 250 / 0 | A5, A6 | W7, W21, W23, W32 |
+| W25 | Simulated against real on MI308X | L4 | `scripts/compass/acceptance/mvp_compare.sh` | 250 / 0 | A7 | W24 |
+| W26 | The RFC | — | `compass/RFC.md` | prose 500 / 0 | A9 | W25 |
+| W28 | Split drive's tool modules (#4832) | L1, L2, L3, L4 | `scripts/compass/split_census.py` with its line in `scripts/compass/README.md`, `compass/cost/{node,records}.py`, `compass/pricing/step/accuracy.py` (`GATE`), `compass/tools/drive/{bundle,clock_pair,gpu,jit_cache,serve}.py`, `compass/engines/atom/drive/{aiter_jit,bundle,clock_pair,gpu,identity,jit_cache,reuse,serve}.py`, the modules reading what moves, the alias table, the tests and scripts naming what moves, `tests/compass/test_split_census.py` | 550 / 120 | A1 | W15, W16 |
+| W29 | Split parity's tool modules (#4832) | L1, L3, L4 | `compass/cost/{node,records}.py`, `compass/tools/parity/{__init__,blocked,client_run}.py`, `blocked.cpp`, `compass/engines/atom/parity/{__init__,blocked,client_run,served}.py`, the modules reading what moves, the alias table, the tests and scripts naming what moves | 300 / 40 | A1 | W28 |
+| W30 | Split bench, report and advice; ATOM's bench runner into the adapter (#4832) | L1, L2, L3, L4 | `compass/cost/{extrapolation,records}.py`, `compass/pricing/op/exchange.py`, `compass/tools/report/extrapolation.py`, `compass/engines/atom/advice/check.py`, `compass/engines/atom/bench/{measure,ops,runner}.py` (`runner` from `compass/tools/bench/`), `compass/engines/atom/report/{extrapolation,split}.py`, the modules reading what moves, the alias table, the tests and scripts naming what moves | 250 / 30 | A1 | W28 |
+| W31 | The two cycles inside a layer, and their contracts | L1, L3, L4 | `compass/engines/atom/run/modules.py` (`_build`, `walked`), `compass/engines/atom/validate/bound.py`, `compass/engines/atom/drive/{run,lacking}.py`, `compass/tools/validate/{__main__,runs}.py`, `compass/cost/records.py` (`sides`, `CLIENT_RUN`, `EXPORT`), `compass/tools/report/curves.py` (from `validate/curves.py`), `compass/tools/report/{html,ops,prometheus,kv_receive}.py`, `compass/tools/advice/{results,dashboard}.py`, `pyproject.toml` (`compass-tools-acyclic`, `compass-drive-not-validate`), the alias table, the tests and scripts naming what moves | 200 / 0 | A1 | W11, W15 |
+| W32 | The recording authority in L0, and the MVP's authority process | L0, L3, L4 | `compass/core/{step_table,recording,runfile}.py` (from `engines/atom/detect/determinism.py`, `run/__init__.py`'s `_RecordingAuthority` and `PER_RUN`), `compass/core/clock/channels.py` (`FRONTEND`, `TRAFFIC`), `compass/engines/atom/run/{__init__,__main__}.py`, `compass/engines/atom/detect/scenario.py`, `compass/tools/authority.py`, the alias table, the tests and scripts naming what moves, `tests/compass/core/test_recording.py` | 300 / 120 | A5 | W4 |
+| W27 | Contracts without ignore lists; the gate and the standalone check at the tip | all | `pyproject.toml` `[tool.importlinter]` | 20 / 0 | A1, A2, A3 | W1 to W26, W28 to W32 |
+
+W1 is held after approval and lands at the owner's time; every other task waits for it.
+W20 and W22, W21 and W23, and W29 and W30 run in parallel. W18's one reading and W25's
+runs take an MI308X node; every other task runs on the CPU gate container. Each task from
+W3 on deletes the ignore lines of the D125 rows it owns. W28 to W32 come after W27 in
+number only: W27 is the last task.
+
+---
+
+## Decision log
+
+| # | Decision | Date |
+|---|---|---|
+| D124 | Compass becomes the top-level package `compass/` in five layers and its own distribution (`compass/pyproject.toml`, package dir `.`), ATOM's `pyproject.toml` also packaging it; one held move-only PR moves every file of `atom/compass` but `design/` to its layered path by a script-derived table, a tool module going to the ATOM adapter when it imports `atom` or an adapter module imports it, then split (D138); it rewrites the moved package's imports and the repository paths naming moved files (Ruling on #4816, Q1), and leaves `atom.compass` a `sys.modules` alias whose finder returns the moved module objects. | 2026-12-14 (#4815) |
+| D125 | Layers L0 core, L1 cost, L2 pricing, L3 engines, L4 tools; `artifacts` in L1 (Ruling on #4816, Q2); contracts `compass-layers`, `compass-no-atom` (direct imports), `compass-pricing-independent`, `compass-engines-independent` (Ruling on #4816), `compass-tools-acyclic` and `compass-drive-not-validate` in `pyproject.toml`, run by a test the task gate selects for any change under `compass/`, landed after the move with shrinking ignore lists, each class of their lines owned by a task. | 2026-12-14 (#4815) |
+| D126 | L0 takes the LP runtime, the engine-neutral event loop, the shims and run-file reading; `LPRuntime.observe` gives three lifecycle events, and ATOM's metrics sampler is one observer; the recording authority and its step table move to L0, ATOM keeping its summaries in a subclass, and an MVP run's authority is the process `python -m compass.tools.authority`. | 2026-12-14 (#4815) |
+| D127 | Each LP's channel table and its members come from its engine's adapter, chosen by the run file's `engine`; `compass_harness` depends only on `compass`. | 2026-12-14 (#4815) |
+| D128 | Clock hooks are installed at run time from each adapter's declared module list, revising `01` D1's change 2, D9's item 2 and D1's detector (3); `compass.tools.clock_scan` reports reads outside it; ATOM's plain clock reads move to the list, its semantic hooks stay and are listed; native clock reads get source changes. | 2026-12-14 (#4815) |
+| D129 | A dict registry and one `build_backend(run, deployment)` in L1, called at every construction site, with `Deployment` the engine facts a builder reads; `Module`, the shared roofline helpers and `StepFallbackBackend` move to L1; a run file may carry its readings in place of a store. | 2026-12-14 (#4815) |
+| D130 | Step feature providers: an L1 interface keyed by engine and architecture with `LaunchFeatures`' four methods, ATOM's implementations and its two-batch-overlap split in its adapter, `BatchView.mono` removed. | 2026-12-14 (#4815) |
+| D131 | `BatchView` fields renamed to engine-neutral names by a checked-in script. | 2026-12-14 (#4815) |
+| D132 | The device schema names its vendor, pins software as a map, declares PP carriers by name and holds the arch tables, each reader changed with it; the roofline keeps its derates, bandwidth curve and kernel floor; H100 from its datasheet; a non-AMD device under ATOM states `build_arch`; `measure device` and `measure memory` are optional stage-1 probes. | 2026-12-14 (#4815) |
+| D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists, with the contract each part keeps. | 2026-12-14 (#4815) |
+| D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. | 2026-12-14 (#4815) |
+| D135 | Four acceptance scripts under `scripts/compass/acceptance/`; a run's digest is its step table's, which L0's recording authority writes. | 2026-12-14 (#4815) |
+| D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. | 2026-12-14 (#4815) |
+| D137 | The RFC is `compass/RFC.md`, written after the MVP's results, its stage 1 shipping the two probes. | 2026-12-14 (#4815) |
+| D138 | Each of the 44 tool modules the move sends to the ATOM adapter splits per definition: ATOM-bound by #4832's census rule, or read by ATOM's part and nothing else, readers counting the CLI's `importlib` dispatch, `__main__` blocks and the readers #4814's tasks add (cohesion), stays; the rest leaves for `cost/records.py`, `cost/node.py`, `cost/extrapolation.py` or a D136 destination when the ATOM part or L2 reads it, else for `compass/tools/`; `scripts/compass/split_census.py` computes it; cut into W28 to W30 by subpackage, `detect/determinism` going to L0 in W32 (Ruling on #4816). | 2026-12-14 (#4815) |

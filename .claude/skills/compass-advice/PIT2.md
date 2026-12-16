@@ -254,8 +254,9 @@ What a row's state means:
 - **calibrate.sh refuses a resume (`started with other inputs`):** its `inputs`
   hold the commit's SHA as `tree`, `DURATION_S`, the traces, the arguments and
   the store.
-  - After a commit that touched only `atom/compass` (the laws' ATOM digest
-    leaves it out), copy `inputs` aside and move its first line to the new
+  - After a commit that touched only `compass`, outside the LP runtime's
+    real-run code in `compass/core/runtime.py` (the laws' ATOM digest
+    leaves the rest out), copy `inputs` aside and move its first line to the new
     commit (`cal_fits.sh`'s header).
   - After any other commit, calibrate anew.
 - **A record taken while a kernel compiled, or while the tree had uncommitted
@@ -281,7 +282,7 @@ What a row's state means:
   - only your own processes, never another user's.
 - **`docker exec NAME python3 - <<EOF` runs nothing:** without `-i` the heredoc
   never reaches the container. Use `docker exec -i`.
-- **`from atom.utils import envs` at a module's top in `atom/compass/kv`**
+- **`from atom.utils import envs` at a module's top in `compass/engines/atom/kv`**
   loads torch, which `test_kv_driverless_import` refuses. Import it where it is
   used.
 - **A high-concurrency 1P1D point stalls with the clock stuck** (`PD

@@ -26,6 +26,7 @@ from types import SimpleNamespace
 
 import pytest
 import test_vertical_slice
+import torch
 from test_lmcache_lp import (
     BANDWIDTH,
     BLOCK_BYTES,
@@ -561,6 +562,11 @@ def _machine(out: Path, gpu: str) -> Path:
 
 
 @NEEDS_A_RUN
+@pytest.mark.skipif(
+    not torch.cuda.is_available(),
+    reason="it measures memory on the GPUs HIP_VISIBLE_DEVICES names, which takes "
+    "a driver",
+)
 def test_a_one_deployment_run_loads_a_stored_prefix_back(
     tmp_path, monkeypatch, lmcache_port  # noqa: F811
 ):
