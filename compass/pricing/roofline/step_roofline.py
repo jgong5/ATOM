@@ -1561,20 +1561,27 @@ class StepFallbackBackend(CostBackend):
         return getattr(self.first, "all_gather_s", self.roofline.all_gather_s)(rows)
 
     def price(self, batch_view: BatchView) -> StepCost:
+        """The first backend's step, or the roofline's with the first's
+        declines stated on each of its terms that carries seconds. The roofline
+        prices some parts at 0 s, such as a drafter's on a step it runs nothing
+        on, and a decline stated on a 0-second term reads as a refusal priced at
+        nothing (`CostTerm`); a step whose every term is 0 s still raises so."""
         try:
             return self.first.price(batch_view)
         except CostRefused as refused:
             declined, cost = refused.declined, self.roofline.price(batch_view)
-        fell = [
-            [
-                dataclasses.replace(
-                    t, provenance=dataclasses.replace(t.provenance, refusals=declined)
-                )
-                for t in terms
-            ]
-            for terms in (cost.terms, cost.draft_terms)
-        ]
-        return StepCost(fell[0], draft_terms=fell[1])
+        carries = any(t.seconds > 0 for t in (*cost.terms, *cost.draft_terms))
+
+        def stated(term: CostTerm) -> CostTerm:
+            if carries and term.seconds <= 0:
+                return term
+            provenance = dataclasses.replace(term.provenance, refusals=declined)
+            return dataclasses.replace(term, provenance=provenance)
+
+        return StepCost(
+            [stated(t) for t in cost.terms],
+            draft_terms=[stated(t) for t in cost.draft_terms],
+        )
 
     def describe(self) -> str:
         return f"{self.first.describe()}; below it, {self.roofline.describe()}"

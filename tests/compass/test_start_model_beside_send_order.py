@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 from aiperf.common.enums import CreditPhase
-from compass_harness.aiperf_start import ENV, ORIGIN, StartModel
+from compass_harness.aiperf_start import ENV, ORIGIN, Sent, StartModel
 from compass_harness.scheduler import FIRE_ORDER, ClockPacedLoopScheduler
 from compass_harness.traffic_lp import (
     CONN_POOL_ENV,
@@ -116,27 +116,29 @@ class _StampRuntime:
 
 
 def _pooled(credit_s: float) -> list:
-    """Requests 0 and 1 sent at 1.0 s, 1 on worker w, whose one idle
-    connection went idle at 0.9915 s under a 10 ms keepalive: each one's
-    stamp's extra words."""
+    """Requests 0 and 1 sent at 1.0 s, sessions of one turn each, routed to
+    workers 0 and 1; worker 1's one idle connection went idle at 0.9915 s
+    under a 10 ms keepalive: each one's stamp's extra words."""
     t = TrafficLP.__new__(TrafficLP)
     t.rt, t.http, t.ingress, t.seed = _StampRuntime(1.0), "http", None, None
     t.jitter_median, t.open, t._unstamped = 0.0, {}, []
     t.aiperf_order, t._workers = False, {}
     t.credit_s, t._issue_free = credit_s, -math.inf
     t.conn_pool = ConnPool(0.01)
-    t.conn_pool.release("w", 0.9915)
+    t.conn_pool.release(1, 0.9915)
     stamps = []
     t._pub = SimpleNamespace(send_pyobj=stamps.append)
     keys = [credit_key(CreditPhase.PROFILING, 0, n) for n in (0, 1)]
-    t._workers = {keys[0]: "v", keys[1]: "w"}
+    t._sent = {
+        k: Sent(f"s{n}", None, f"s{n}", 0, True, False, 2) for n, k in enumerate(keys)
+    }
     t._unstamped = [((0,), keys[0]), ((1,), keys[1])]
     t._stamp_sends()
     return [tuple(s[3:]) for s in stamps]
 
 
 def test_under_a_credit_time_a_request_takes_its_connection_at_its_issue():
-    # Sent together, request 1 takes w's connection 8.5 ms idle and keeps it;
+    # Sent together, request 1 takes worker 1's connection 8.5 ms idle and keeps it;
     # issued 2 ms after request 0 it finds it 10.5 ms idle, past the keepalive.
     assert _pooled(0.0) == [("new", True), ()]
     assert _pooled(0.002) == [("new", True), ("new", True)]
